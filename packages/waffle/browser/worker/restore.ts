@@ -6,12 +6,19 @@ import { PAGE_BYTES } from "../../memory/wasm-pages.js"
 import {
   ArrayBufferConstructor,
   Int32ArrayConstructor,
+  Uint32ArrayConstructor,
   Uint8ArrayConstructor,
-  atomicsLoad,
+  arrayBufferLength,
   atomicsCompareExchange,
+  atomicsLoad,
   isFailedAllocation,
   isInstance,
+  isUint32Array,
+  mathMin,
+  numberIsSafeInteger,
   rethrowStackExhaustion,
+  typedArrayFill,
+  typedArrayLength,
   typedArraySet,
   wasmMemoryBuffer,
   wasmMemoryByteLength,
@@ -21,7 +28,13 @@ import { isOwnerFaulted } from "../../proc/control.js"
 import { readArena } from "./capture.js"
 import { type CommandContinuation, ForkError } from "./continuation.js"
 import { ContinuationFailure } from "./completion.js"
-import type { RestoreSource } from "./contracts.js"
+import {
+  CapturedMemoryKind,
+  SPARSE_SNAPSHOT_PAGE_BYTES,
+  type CapturedMemory,
+  type RestoreSource,
+  type SparseCapturedMemory,
+} from "./contracts.js"
 import { WorkerMessageType } from "./message-types.js"
 
 type Poison = (error: unknown, errno?: number) => void
@@ -40,12 +53,67 @@ function instantiate(
   }
 }
 
+function validateSparse(captured: SparseCapturedMemory, totalBytes: number): void {
+  if (captured.pageBytes !== SPARSE_SNAPSHOT_PAGE_BYTES)
+    throw new ContinuationFailure(ForkError.Protocol)
+  if (!isUint32Array(captured.indices)) throw new ContinuationFailure(ForkError.Protocol)
+  const dataBytes = arrayBufferLength(captured.data)
+  const count = typedArrayLength(captured.indices)
+  if (dataBytes === undefined || dataBytes !== count * captured.pageBytes)
+    throw new ContinuationFailure(ForkError.Protocol)
+  const maxPages = totalBytes / captured.pageBytes
+  let previous = -1
+  for (let i = 0; i < count; i++) {
+    const index = captured.indices[i]!
+    if (index <= previous || index >= maxPages) throw new ContinuationFailure(ForkError.Protocol)
+    previous = index
+  }
+}
+
+function validateCapturedMemory(captured: CapturedMemory, initialBytes: number): number {
+  const { totalBytes } = captured
+  if (!numberIsSafeInteger(totalBytes)) throw new ContinuationFailure(ForkError.Protocol)
+  const delta = totalBytes - initialBytes
+  if (delta < 0 || delta % PAGE_BYTES !== 0) throw new ContinuationFailure(ForkError.Lost)
+  if (captured.kind === CapturedMemoryKind.DENSE) {
+    const dataBytes = arrayBufferLength(captured.data)
+    if (dataBytes === undefined || dataBytes !== totalBytes)
+      throw new ContinuationFailure(ForkError.Protocol)
+    return delta
+  }
+  if (captured.kind === CapturedMemoryKind.SPARSE) {
+    validateSparse(captured, totalBytes)
+    return delta
+  }
+  throw new ContinuationFailure(ForkError.Protocol)
+}
+
+function installSparse(
+  target: Uint8Array,
+  captured: SparseCapturedMemory,
+  initialBytes: number,
+): void {
+  const { data, indices, pageBytes } = captured
+  const count = typedArrayLength(indices)
+  let cursor = 0
+  for (let i = 0; i < count; i++) {
+    const offset = indices[i]! * pageBytes
+    const clearEnd = mathMin(offset, initialBytes)
+    if (cursor < clearEnd) typedArrayFill(target, 0, cursor, clearEnd)
+    const chunk = new Uint8ArrayConstructor(data, i * pageBytes, pageBytes)
+    typedArraySet(target, chunk, offset)
+    cursor = offset + pageBytes
+  }
+  if (cursor < initialBytes) typedArrayFill(target, 0, cursor, initialBytes)
+}
+
 function install(memory: WebAssembly.Memory, source: RestoreSource, poison: Poison): void {
   const { snapshot } = source
-  if (!snapshot.memory) throw new ContinuationFailure(ForkError.Protocol)
-  const delta = snapshot.memory.byteLength - wasmMemoryByteLength(memory)
-  if (delta < 0 || delta % PAGE_BYTES) throw new ContinuationFailure(ForkError.Lost)
-  if (delta) {
+  const captured = snapshot.memory
+  if (!captured) throw new ContinuationFailure(ForkError.Protocol)
+  const initialBytes = wasmMemoryByteLength(memory)
+  const delta = validateCapturedMemory(captured, initialBytes)
+  if (delta > 0) {
     try {
       memory.grow(delta / PAGE_BYTES)
     } catch (error) {
@@ -53,9 +121,16 @@ function install(memory: WebAssembly.Memory, source: RestoreSource, poison: Pois
       throw error
     }
   }
-  typedArraySet(wasmMemoryBytes(memory), new Uint8ArrayConstructor(snapshot.memory))
-  // The bootstrap request lives for the whole command. Only the installed bytes remain.
-  snapshot.memory = new ArrayBufferConstructor(0)
+  const target = wasmMemoryBytes(memory)
+  if (captured.kind === CapturedMemoryKind.SPARSE) {
+    installSparse(target, captured, initialBytes)
+    // The bootstrap request lives for the whole command. Only the installed bytes remain.
+    captured.data = new ArrayBufferConstructor(0)
+    captured.indices = new Uint32ArrayConstructor(0)
+  } else {
+    typedArraySet(target, new Uint8ArrayConstructor(captured.data, 0, captured.totalBytes))
+    captured.data = new ArrayBufferConstructor(0)
+  }
   readArena(memory, snapshot.arena, snapshot.generation)
 }
 

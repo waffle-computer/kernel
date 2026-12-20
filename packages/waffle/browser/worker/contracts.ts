@@ -64,6 +64,30 @@ export interface ContinuationProbe {
   readonly afterGrant?: boolean
 }
 
+export const CapturedMemoryKind = {
+  DENSE: "dense",
+  SPARSE: "sparse",
+} as const
+export type CapturedMemoryKind = (typeof CapturedMemoryKind)[keyof typeof CapturedMemoryKind]
+
+export const SPARSE_SNAPSHOT_PAGE_BYTES = 4096
+
+interface DenseCapturedMemory {
+  readonly kind: typeof CapturedMemoryKind.DENSE
+  readonly totalBytes: number
+  data: ArrayBuffer
+}
+
+export interface SparseCapturedMemory {
+  readonly kind: typeof CapturedMemoryKind.SPARSE
+  readonly totalBytes: number
+  readonly pageBytes: number
+  indices: Uint32Array<ArrayBuffer>
+  data: ArrayBuffer
+}
+
+export type CapturedMemory = DenseCapturedMemory | SparseCapturedMemory
+
 export interface CapturedImage {
   readonly rooted: boolean
   readonly id: number
@@ -71,7 +95,7 @@ export interface CapturedImage {
   readonly generation: number
   readonly top: number
   readonly topChunk: number
-  memory?: ArrayBuffer
+  memory?: CapturedMemory
 }
 
 export interface RestoreSource {

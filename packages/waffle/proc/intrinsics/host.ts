@@ -146,8 +146,13 @@ const fillMethod = prototype.fill
 export function typedArrayByteLength(view: TypedArray): number {
   return apply(byteLengthGetter, view, noArguments)
 }
-export function typedArrayFill(view: Uint8Array, value: number): void {
-  apply(fillMethod, view, [value])
+export function typedArrayFill(
+  view: Uint8Array,
+  value: number,
+  start?: number,
+  end?: number,
+): void {
+  apply(fillMethod, view, [value, start, end])
 }
 export function typedArraySet(
   view: TypedArray,
@@ -234,6 +239,9 @@ export function mapClear<K, V>(map: Map<K, V>): void {
 }
 export function isInt32Array(value: unknown): value is Int32Array {
   return apply(tagGetter, value, noArguments) === "Int32Array"
+}
+export function isUint32Array(value: unknown): value is Uint32Array {
+  return apply(tagGetter, value, noArguments) === "Uint32Array"
 }
 export function isBigInt64Array(value: unknown): value is BigInt64Array {
   return apply(tagGetter, value, noArguments) === "BigInt64Array"

@@ -21,7 +21,7 @@ type Send = (message: RestorePageMessage) => void
 type Ticket = ReturnType<ContinuationPage["begin"]>
 interface Pending {
   readonly attempt: Reservation
-  readonly admitted?: ReturnType<typeof Promise.withResolvers<void>>
+  readonly admitted: ReturnType<typeof Promise.withResolvers<void>>
   copied?: ReturnType<typeof Promise.withResolvers<void>>
   readonly prepared: ReturnType<typeof Promise.withResolvers<RestoreImage>>
   readonly released: ReturnType<typeof Promise.withResolvers<void>>
@@ -42,20 +42,23 @@ export class RestoreTransport implements ContinuationPage {
 
   begin(attempt: Reservation, fail: (error: unknown) => void): Ticket {
     const { sourceImage } = attempt
-    const admitted = attempt.threaded ? Promise.withResolvers<void>() : undefined
+    const admitted = Promise.withResolvers<void>()
     const prepared = Promise.withResolvers<RestoreImage>()
     const released = Promise.withResolvers<void>()
     const drop = () => this.pending.delete(sourceImage)
     const ticket: Ticket = {
-      shared: admitted && {
-        admitted: admitted.promise,
-        copy: () => {
-          const copied = Promise.withResolvers<void>()
-          this.send({ kind: RestoreStep.COPY, attempt })
-          entry.copied = copied
-          return copied.promise
-        },
-      },
+      admitted: admitted.promise,
+      shared: attempt.threaded
+        ? {
+            admitted: admitted.promise,
+            copy: () => {
+              const copied = Promise.withResolvers<void>()
+              this.send({ kind: RestoreStep.COPY, attempt })
+              entry.copied = copied
+              return copied.promise
+            },
+          }
+        : undefined,
       prepare: (transport, request, parent) => {
         entry.parent = parent
         this.send({
@@ -96,7 +99,7 @@ export class RestoreTransport implements ContinuationPage {
       },
       rollback: async (reason) => {
         entry.cancelling = true
-        admitted?.resolve()
+        admitted.resolve()
         if (entry.parent) prepared.reject(reason)
         try {
           this.send({
@@ -189,7 +192,7 @@ export class RestoreTransport implements ContinuationPage {
     if (entry.cancelling) return
     switch (event.kind) {
       case RestoreStep.ADMITTED:
-        return entry.admitted?.resolve()
+        return entry.admitted.resolve()
       case RestoreStep.EXPIRE:
         return entry.expire?.()
       case RestoreStep.READY: {

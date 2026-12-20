@@ -25,6 +25,7 @@ import {
 } from "../../core/control/bootstrap-claim.ts"
 import type { WorkerPipeBroker } from "../../proc/worker-pipes.js"
 import type { WorkerSource } from "../worker/source.js"
+import { CapturedMemoryKind } from "../worker/contracts.js"
 import { WorkerMessageType } from "../worker/message-types.js"
 
 /**
@@ -379,8 +380,11 @@ export class WorkerImage {
       if (outcome && readOutcome(outcome))
         throw new ProcessError(ProcessErrno.SRCH, "process exited before worker publication")
       const ports: Transferable[] = [published.filesystem.port]
-      const snapshot = published.continuation?.restore?.snapshot
-      if (snapshot?.memory) ports.push(snapshot.memory)
+      const memory = published.continuation?.restore?.snapshot.memory
+      if (memory) {
+        ports.push(memory.data)
+        if (memory.kind === CapturedMemoryKind.SPARSE) ports.push(memory.indices.buffer)
+      }
       if (published.notifications) ports.push(published.notifications.port)
       if (published.network) ports.push(published.network.port)
       if (published.socketLane) ports.push(published.socketLane.port)

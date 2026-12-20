@@ -21,6 +21,7 @@ import { supportsContinuation } from "../browser/process-broker/threads/main-lau
 import { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
 import { ContinuationFailure } from "../browser/worker/completion.js"
 import {
+  CapturedMemoryKind,
   type RuntimeWorkerMessage,
   type RuntimeWorkerRequest,
 } from "../browser/worker/contracts.js"
@@ -102,10 +103,16 @@ function launchProbe(point: Fault) {
       calls++
       if (point === Fault.POST) throw cause
       // One extra page exceeds the fixed module's maximum. The real memory.grow must fail.
-      const original = snapshot.memory!
+      const captured = snapshot.memory!
+      if (captured.kind === CapturedMemoryKind.SPARSE) {
+        snapshot.memory = { ...captured, totalBytes: captured.totalBytes + PAGE_BYTES }
+        send(request, transfer)
+        return
+      }
+      const original = captured.data
       const extended = new ArrayBuffer(original.byteLength + PAGE_BYTES)
       new Uint8Array(extended).set(new Uint8Array(original))
-      snapshot.memory = extended
+      snapshot.memory = { ...captured, totalBytes: extended.byteLength, data: extended }
       send(
         request,
         transfer.map((buffer) => (buffer === original ? extended : buffer)),
@@ -577,7 +584,11 @@ test("pre-ready restore failure posts unmarked RESTORE_FAILED before flipping co
         arena: 0,
         top: 0,
         topChunk: 0,
-        memory: new ArrayBuffer(PAGE_BYTES),
+        memory: {
+          kind: CapturedMemoryKind.DENSE,
+          totalBytes: PAGE_BYTES,
+          data: new ArrayBuffer(PAGE_BYTES),
+        },
         generation: 1,
         rooted: "invalid" as unknown as boolean,
       },
@@ -672,9 +683,20 @@ async function restoreProbe(
       checkActive: () => {},
     })
   }
+  const { memory: rawMemory, ...arenaFields } = buildRestoreArenaMemory(1)
   const source = {
     control,
-    snapshot: { id: 9, ...buildRestoreArenaMemory(1), generation: 1, rooted: false },
+    snapshot: {
+      id: 9,
+      ...arenaFields,
+      memory: {
+        kind: CapturedMemoryKind.DENSE,
+        totalBytes: rawMemory.byteLength,
+        data: rawMemory,
+      },
+      generation: 1,
+      rooted: false,
+    },
   }
   return { restoring: restoreCommand(command, source, activate), posted }
 }
