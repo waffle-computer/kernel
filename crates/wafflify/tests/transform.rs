@@ -818,9 +818,71 @@ fn hinted_instructions(wasm: &[u8]) -> Vec<(u32, u32, bool, &'static str)> {
         .collect()
 }
 
+/// Every `BrTable` in defined function `index` as `(targets, default, outer_trap_depth)`, along
+/// with whether closing the outermost block immediately reaches `Unreachable`.
+fn function_br_tables(wasm: &[u8], index: u32) -> (bool, Vec<(Vec<u32>, u32, u32)>) {
+    use wasmparser::{Payload, TypeRef};
+    let mut imported = 0u32;
+    let mut defined = 0u32;
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        match payload.expect("parse") {
+            Payload::ImportSection(reader) => {
+                imported += reader
+                    .into_imports()
+                    .filter(|i| matches!(i.as_ref().expect("import").ty, TypeRef::Func(_)))
+                    .count() as u32;
+            }
+            Payload::CodeSectionEntry(body) => {
+                if imported + defined == index {
+                    return scan_body_br_tables(&body);
+                }
+                defined += 1;
+            }
+            _ => {}
+        }
+    }
+    panic!("no function {index}");
+}
+
+fn scan_body_br_tables(body: &wasmparser::FunctionBody<'_>) -> (bool, Vec<(Vec<u32>, u32, u32)>) {
+    use wasmparser::Operator;
+    let mut nesting = 0u32;
+    let mut closed_outer = false;
+    let mut has_outer_trap = false;
+    let mut tables = Vec::new();
+    for op in body.get_operators_reader().expect("operators") {
+        let op = op.expect("operator");
+        if closed_outer {
+            has_outer_trap = matches!(op, Operator::Unreachable);
+            closed_outer = false;
+        }
+        match op {
+            Operator::Block { .. }
+            | Operator::Loop { .. }
+            | Operator::If { .. }
+            | Operator::TryTable { .. } => nesting += 1,
+            Operator::End => {
+                if nesting == 1 {
+                    closed_outer = true;
+                }
+                nesting = nesting.saturating_sub(1);
+            }
+            Operator::BrTable { targets } => {
+                let entries = targets
+                    .targets()
+                    .map(|target| target.expect("br_table target"))
+                    .collect();
+                tables.push((entries, targets.default(), nesting.saturating_sub(1)));
+            }
+            _ => {}
+        }
+    }
+    (has_outer_trap, tables)
+}
+
 /// Uniform nonempty gap-free compiler `route()` checks collapse to direct `br`, while multi-target
 /// routes, `entry_restore` (including single-group restores), and guest `br_table` instructions
-/// keep their `br_table`.
+/// keep their `br_table` with their exact trap or guest default targets.
 #[test]
 fn uniform_compiler_routes_collapse_while_restore_multi_target_and_guest_tables_stay() {
     let input = program(
@@ -836,37 +898,233 @@ fn uniform_compiler_routes_collapse_while_restore_multi_target_and_guest_tables_
               (local.set $n (i32.sub (local.get $n) (i32.const 1)))
               (br_if $l (local.get $n))))
           (func $guest_switch (param $k i32)
-            (block $b
-              (br_table $b $b $b (local.get $k)))
+            (block $done
+              (block $default
+                (block $arm0
+                  (br_table $arm0 $default (local.get $k)))
+                (call $log (i32.const 10))
+                (br $done))
+              (call $log (i32.const 20)))
             (call $log (call $fork)))
           (func (export "_start")
             (call $single_loop (i32.const 2))
             (call $nested_two (i32.const 1))
-            (call $guest_switch (i32.const 0)))"#,
+            (call $guest_switch (i32.const 0))
+            (call $guest_switch (i32.const 99)))"#,
     );
     let output = transform(&input, &TransformOptions::default()).expect("transform");
     // Input functions: 4 imports (suspend, log, log64, logf64), then $fork (4), $fork_small (5),
     // $single_loop (6), $nested_two (7), $guest_switch (8), _start (9). All 6 defined functions
     // are in the closure, so their copies sit at copy_base + 0..6.
-    let copy_tables = |ordinal: u32| {
-        operators(&output.bytes, output.stats.copy_base + ordinal)
-            .into_iter()
-            .filter(|op| op.starts_with("BrTable"))
-            .count()
-    };
-    // $single_loop: only entry_restore keeps br_table; entry route and loop route both collapse.
-    assert_eq!(copy_tables(2), 1, "$single_loop keeps only entry_restore");
-    // $nested_two: entry_restore + inner 2-site route keep br_table; outer 2-entry uniform route
-    // into the loop collapses to `br`.
-    assert_eq!(copy_tables(3), 2, "$nested_two keeps restore + inner route");
-    // $guest_switch: entry_restore + guest `br_table $b $b $b`; uniform route collapses.
+    let (single_trap, single_tables) =
+        function_br_tables(&output.bytes, output.stats.copy_base + 2);
+    assert!(single_trap, "$single_loop copy has outer trap block");
     assert_eq!(
-        copy_tables(4),
+        single_tables.len(),
+        1,
+        "$single_loop keeps only entry_restore"
+    );
+    assert_eq!(
+        single_tables[0].1, single_tables[0].2,
+        "$single_loop restore defaults to trap"
+    );
+
+    let (nested_trap, nested_tables) =
+        function_br_tables(&output.bytes, output.stats.copy_base + 3);
+    assert!(nested_trap, "$nested_two copy has outer trap block");
+    assert_eq!(
+        nested_tables.len(),
+        2,
+        "$nested_two keeps restore + inner route"
+    );
+    for (entries, default, trap_depth) in &nested_tables {
+        assert_eq!(
+            default, trap_depth,
+            "$nested_two compiler table defaults to trap"
+        );
+        assert!(entries.iter().all(|target| target != trap_depth));
+    }
+
+    let (guest_trap, guest_tables) = function_br_tables(&output.bytes, output.stats.copy_base + 4);
+    assert!(guest_trap, "$guest_switch copy has outer trap block");
+    assert_eq!(
+        guest_tables.len(),
         2,
         "$guest_switch keeps restore + guest table"
     );
-    let (_, forks) = round_trip(&input);
-    assert_eq!(forks, 5);
+    // First table is compiler entry_restore (defaults to outer trap); second is guest br_table
+    // (defaults to the guest's own $default block, never the outer trap).
+    assert_eq!(
+        guest_tables[0].1, guest_tables[0].2,
+        "$guest_switch restore defaults to trap"
+    );
+    assert_ne!(
+        guest_tables[1].1, guest_tables[1].2,
+        "$guest_switch guest default stays guest"
+    );
+
+    let (expected, forks) = round_trip(&input);
+    assert_eq!(forks, 6);
+    assert!(expected.logs.contains(&"i32 10".to_string()));
+    assert!(expected.logs.contains(&"i32 20".to_string()));
+}
+
+fn rewind_with_saved_site(wasm: &[u8], replacement_site: u32) -> Result<(), wasmtime::Trap> {
+    use wafflify::abi::{self, Mode, header, record};
+    let engines = oracle::engine();
+    let module = wasmtime::Module::new(&engines.transformed, wasm).expect("compile");
+    let mut store = wasmtime::Store::new(&engines.transformed, ());
+    store.set_fuel(oracle::TRANSFORMED_FUEL).expect("fuel");
+    let mut linker = wasmtime::Linker::new(&engines.transformed);
+    linker.func_wrap("env", "log", |_: i32| {}).unwrap();
+    linker.func_wrap("env", "log64", |_: i64| {}).unwrap();
+    linker.func_wrap("env", "logf64", |_: f64| {}).unwrap();
+    linker
+        .func_wrap(
+            abi::INTRINSIC_MODULE,
+            abi::SUSPEND_IMPORT,
+            |_: i32, _: i32| 0i32,
+        )
+        .unwrap();
+    linker
+        .func_wrap(abi::HOST_MODULE, abi::FORK_RESERVE_IMPORT, || 0i32)
+        .unwrap();
+    linker
+        .func_wrap(abi::HOST_MODULE, abi::FORK_RESUME_IMPORT, || 0i32)
+        .unwrap();
+    let instance = linker
+        .instantiate(&mut store, &module)
+        .expect("instantiate");
+    instance
+        .get_typed_func::<(), ()>(&mut store, abi::ROOT_EXPORT)
+        .unwrap()
+        .call(&mut store, ())
+        .expect("capture run");
+    let state = instance
+        .get_typed_func::<(), i32>(&mut store, abi::STATE_EXPORT)
+        .unwrap()
+        .call(&mut store, ())
+        .unwrap();
+    assert_eq!(state as u32, Mode::Captured.value());
+    let arena = instance
+        .get_typed_func::<(), i32>(&mut store, abi::ARENA_EXPORT)
+        .unwrap()
+        .call(&mut store, ())
+        .unwrap() as usize;
+    let memory = instance
+        .get_memory(&mut store, oracle::MEMORY_EXPORT)
+        .unwrap();
+    let data = memory.data_mut(&mut store);
+    let read_u32 =
+        |buf: &[u8], offset: usize| u32::from_le_bytes(buf[offset..offset + 4].try_into().unwrap());
+    let mut top = read_u32(data, arena + header::TOP as usize) as usize;
+    let mut trailer = top - record::TRAILER_BYTES as usize;
+    if read_u32(data, trailer + record::FUNCTION_ID as usize) == record::GLOBALS_IMAGE_MARKER {
+        let globals_bytes = read_u32(data, trailer + record::SITE_ID as usize) as usize;
+        top = trailer - globals_bytes;
+        trailer = top - record::TRAILER_BYTES as usize;
+    }
+    let site_offset = trailer + record::SITE_ID as usize;
+    data[site_offset..site_offset + 4].copy_from_slice(&replacement_site.to_le_bytes());
+    instance
+        .get_typed_func::<i32, ()>(&mut store, abi::REWIND_EXPORT)
+        .unwrap()
+        .call(&mut store, arena as i32)
+        .expect("rewind setup");
+    instance
+        .get_typed_func::<(), ()>(&mut store, abi::ROOT_EXPORT)
+        .unwrap()
+        .call(&mut store, ())
+        .map_err(|error| {
+            error
+                .downcast_ref::<wasmtime::Trap>()
+                .copied()
+                .expect("wasm trap")
+        })
+}
+
+/// Chunked restore tables in `wide_restore(330)` keep trap defaults and sparse trap holes for
+/// out-of-chunk sites, and corrupting a saved site to an out-of-range index traps in both whole
+/// and split copies.
+#[test]
+fn restore_tables_keep_trap_defaults_sparse_holes_and_trap_on_invalid_saved_sites() {
+    let wide = transform(&wide_restore(330), &TransformOptions::default()).expect("transform");
+    assert!(
+        wide.stats.outlined_functions > 0,
+        "expected chunked restore functions"
+    );
+    let mut checked_tables = 0usize;
+    let mut saw_sparse_hole_table = false;
+    let rewind_end =
+        wide.stats.resume_base + wide.stats.split_copies + wide.stats.outlined_functions;
+    for func in wide.stats.copy_base..rewind_end {
+        if !wide.stats.is_rewind_function(func) {
+            continue;
+        }
+        let (has_trap, tables) = function_br_tables(&wide.bytes, func);
+        if tables.is_empty() {
+            continue;
+        }
+        assert!(
+            has_trap,
+            "rewind function {func} must wrap restore in outer trap block"
+        );
+        for (entries, default, trap_depth) in tables {
+            assert_eq!(
+                default, trap_depth,
+                "rewind function {func} br_table default must trap"
+            );
+            let has_valid = entries.iter().any(|target| *target != trap_depth);
+            let has_hole = entries.contains(&trap_depth);
+            if has_valid && has_hole {
+                saw_sparse_hole_table = true;
+            }
+            checked_tables += 1;
+        }
+    }
+    assert!(checked_tables > 0);
+    assert!(
+        saw_sparse_hole_table,
+        "expected sparse out-of-chunk trap holes in wide_restore(330)"
+    );
+
+    let one_site = program(
+        r#"(func (export "_start")
+            (call $log (call $fork)))"#,
+    );
+    let whole = transform(
+        &one_site,
+        &TransformOptions {
+            split_copies_above: u32::MAX,
+            ..TransformOptions::default()
+        },
+    )
+    .expect("whole transform");
+    let split = transform(
+        &one_site,
+        &TransformOptions {
+            split_copies_above: 0,
+            ..TransformOptions::default()
+        },
+    )
+    .expect("split transform");
+    assert_eq!(whole.stats.split_copies, 0);
+    assert!(split.stats.split_copies > 0);
+
+    for (label, wasm) in [("whole", &whole.bytes), ("split", &split.bytes)] {
+        assert_eq!(
+            rewind_with_saved_site(wasm, 0),
+            Ok(()),
+            "{label}: valid site 0 should resume"
+        );
+        for invalid in [1u32, u32::MAX] {
+            assert_eq!(
+                rewind_with_saved_site(wasm, invalid),
+                Err(wasmtime::Trap::UnreachableCodeReached),
+                "{label}: invalid site {invalid} must trap"
+            );
+        }
+    }
 }
 
 /// A function whose copy is over the optimizing tier's cutoff because of its entry restore: each

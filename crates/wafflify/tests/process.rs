@@ -1068,6 +1068,42 @@ fn outlined_work() -> Vec<u8> {
     ))
 }
 
+fn collect_branch_hints(
+    section: wasmparser::BranchHintSectionReader<'_>,
+    out: &mut Vec<(u32, u32, bool)>,
+) {
+    for function in section {
+        let function = function.unwrap();
+        let before = out.len();
+        for hint in function.hints {
+            let hint = hint.unwrap();
+            out.push((function.func, hint.func_offset, hint.taken));
+        }
+        assert!(
+            out.len() > before,
+            "empty branch hint list for function {}",
+            function.func
+        );
+    }
+}
+
+fn opcode_at_offset(body: &wasmparser::FunctionBody<'_>, offset: u32) -> &'static str {
+    let start = body.range().start;
+    let mut reader = body.get_operators_reader().unwrap();
+    while !reader.eof() {
+        let (operator, position) = reader.read_with_offset().unwrap();
+        if position - start != u64::from(offset) {
+            continue;
+        }
+        return match operator {
+            Operator::If { .. } => "if",
+            Operator::BrIf { .. } => "br_if",
+            _ => "other",
+        };
+    }
+    "none"
+}
+
 /// Each `(function, offset, taken)` entry in `metadata.code.branch_hint` alongside the opcode at
 /// `offset`. Also asserts no function carries an empty hint list.
 fn processed_hints(module: &[u8]) -> Vec<(u32, u32, bool, &'static str)> {
@@ -1078,21 +1114,8 @@ fn processed_hints(module: &[u8]) -> Vec<(u32, u32, bool, &'static str)> {
         match payload.unwrap() {
             Payload::CodeSectionEntry(body) => bodies.push(body),
             Payload::CustomSection(reader) => {
-                let KnownCustom::BranchHints(section) = reader.as_known() else {
-                    continue;
-                };
-                for function in section {
-                    let function = function.unwrap();
-                    let count = raw.len();
-                    for hint in function.hints {
-                        let hint = hint.unwrap();
-                        raw.push((function.func, hint.func_offset, hint.taken));
-                    }
-                    assert!(
-                        raw.len() > count,
-                        "empty branch hint list for function {}",
-                        function.func
-                    );
+                if let KnownCustom::BranchHints(section) = reader.as_known() {
+                    collect_branch_hints(section, &mut raw);
                 }
             }
             _ => {}
@@ -1101,22 +1124,7 @@ fn processed_hints(module: &[u8]) -> Vec<(u32, u32, bool, &'static str)> {
     raw.into_iter()
         .map(|(function, offset, taken)| {
             let body = &bodies[(function - imported) as usize];
-            let start = body.range().start;
-            let mut reader = body.get_operators_reader().unwrap();
-            let mut name = "none";
-            while !reader.eof() {
-                let (operator, position) = reader.read_with_offset().unwrap();
-                if position - start != u64::from(offset) {
-                    continue;
-                }
-                name = match operator {
-                    Operator::If { .. } => "if",
-                    Operator::BrIf { .. } => "br_if",
-                    _ => "other",
-                };
-                break;
-            }
-            (function, offset, taken, name)
+            (function, offset, taken, opcode_at_offset(body, offset))
         })
         .collect()
 }

@@ -158,19 +158,36 @@ fn scan_rewind(body: FunctionBody<'_>, mode_global: u32, function: &mut Function
     Ok(())
 }
 
+fn exported_func_index(
+    exports: wasmparser::ExportSectionReader<'_>,
+    name: &str,
+) -> Result<Option<u32>> {
+    for export in exports {
+        let export = export?;
+        if export.kind == ExternalKind::Func && export.name == name {
+            return Ok(Some(export.index));
+        }
+    }
+    Ok(None)
+}
+
+fn first_global_get(body: FunctionBody<'_>) -> Result<Option<u32>> {
+    for op in body.get_operators_reader()? {
+        if let Operator::GlobalGet { global_index } = op? {
+            return Ok(Some(global_index));
+        }
+    }
+    Ok(None)
+}
+
 fn mode_global_index(bytes: &[u8], imports: u32) -> Result<u32> {
     let mut state_func = None;
     let mut next = imports;
     for payload in Parser::new(0).parse_all(bytes) {
         match payload? {
             Payload::ExportSection(exports) => {
-                for export in exports {
-                    let export = export?;
-                    if export.kind == ExternalKind::Func
-                        && export.name == wafflify::abi::STATE_EXPORT
-                    {
-                        state_func = Some(export.index);
-                    }
+                if let Some(index) = exported_func_index(exports, wafflify::abi::STATE_EXPORT)? {
+                    state_func = Some(index);
                 }
             }
             Payload::CodeSectionEntry(body) => {
@@ -179,10 +196,8 @@ fn mode_global_index(bytes: &[u8], imports: u32) -> Result<u32> {
                 if Some(index) != state_func {
                     continue;
                 }
-                for op in body.get_operators_reader()? {
-                    if let Operator::GlobalGet { global_index } = op? {
-                        return Ok(global_index);
-                    }
+                if let Some(global_index) = first_global_get(body)? {
+                    return Ok(global_index);
                 }
             }
             _ => {}
