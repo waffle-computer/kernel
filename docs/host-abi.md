@@ -311,8 +311,9 @@ Some limits follow from running in a browser:
   another, for example with `sem_post`, may not have added its stretch yet.
 - A thread that computes while its process is stopped counts until its next check for signals,
   where it stops.
-- When the runtime ends a Worker from outside, its last stretch is measured in steps of 10 ms,
-  and can be missed but never counted twice.
+- When the runtime ends a Worker from outside (including `SIGKILL`), its last stretch is
+  preserved in microseconds in its directory CPU slot until the process owner folds it into the
+  process and machine totals, and is never lost or counted twice.
 - A borrowed fork child runs in its parent's image until `exec`. Until then its time counts for
   the parent, and it reads the parent's clocks.
 
@@ -2620,11 +2621,17 @@ compressed control-parent links. Immutable root ownership separately retains the
 controller, output, and shutdown lifetime after intermediate controllers disappear;
 it does not grant arbitrary ancestors signal authority while a direct owner lives.
 
-Pipe publication owners are enrolled before descriptor export under the spawn
-admission fence. Owner collection freezes old cursors and releases owner metadata;
-a delayed Worker cannot reenroll a collected identity. Cursor cells themselves
-are not reused: retained endpoint views have no cursor-incarnation field, and the
-separate cursor arena defaults to 1,048,576 cells (16 MiB), with an explicit maximum up to 16,777,216 cells. Slot reuse never recycles these cells.
+The process service enrolls a PID before it exports descriptors. The PID owns its writer
+publication cursors and reader close markers. The pipe owns the consumption cursor of each
+writer ring. Revoking a PID stops its publications and markers and freezes every consumption
+cursor in that registry, including those of closed writers. A read commits only if it advances
+the cursor it copied from. A live reader can replace a frozen cursor at the same position and
+retry. A stopped reader cannot commit a late copy.
+
+The registry holds up to 65,536 tagged cells. A cell can be reused only after its last hold
+drops, and retires when its tag runs out. Admission leaves room for cursor replacement.
+If no replacement fits, a read returns the bytes already taken or `ENFILE` if it took none.
+The unread suffix stays in the pipe.
 
 ## Runtime-authored error diagnostics
 

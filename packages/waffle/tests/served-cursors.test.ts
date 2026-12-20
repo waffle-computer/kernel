@@ -425,7 +425,7 @@ test("another root's notices in flight do not hold a request whose post was lost
 test("a guest pipe pair publishes two status words in one notice, a host pipe publishes none", async () => {
   const { open, cursors, forwarded, joins } = images()
   const { guest } = open(KEY)
-  const pipe = new PipeController({ relay: "manual" })
+  const pipe = new PipeController()
   const read = pipe.retain(ROOT, "read")
   const write = pipe.retain(ROOT, "write")
   try {

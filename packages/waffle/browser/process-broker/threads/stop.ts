@@ -53,23 +53,64 @@ export async function stopExecSiblings(
   for (const result of results) if (result.status === "rejected") throw result.reason
 }
 
+function joinAbortSettlement(
+  first: Promise<void> | undefined,
+  second: Promise<void> | undefined,
+): Promise<void> | undefined {
+  if (!first) return second
+  if (!second) return first
+  return Promise.allSettled([first, second]).then(() => {})
+}
+
+function resolveAbortOwnerRetire(
+  host: ThreadLaunchHost,
+  record: ThreadImageRecord,
+): Promise<void> | undefined {
+  if (record.ownerRetire) return record.ownerRetire
+  if (record.ownerImage === undefined) return undefined
+  const retired = host.images.retireProcessOwnerImage(record.ownerImage)
+  record.ownerRetire = retired
+  return retired
+}
+
+function finishAbortedWorker(
+  main: RuntimeChild,
+  worker: ThreadWorkerRecord,
+  ownerRetire: Promise<void> | undefined,
+): void {
+  if (worker.stopping) return
+  if (!ownerRetire) {
+    workerLeft(main, worker)
+    return
+  }
+  const leave = () => workerLeft(main, worker)
+  void ownerRetire.then(leave, leave)
+}
+
 /**
  * A thread image whose start was never posted: release what it attached and its admission. A
- * refused post aborts its image, and then so does the launch that posted it.
+ * refused post aborts its image, and then so does the launch that posted it. Returns a settlement
+ * promise whenever Worker cleanup or owner retirement (`IMAGE_SETTLED`) is still in flight.
  */
 export function abortThreadImage(
   host: ThreadLaunchHost,
   main: RuntimeChild,
   record: ThreadImageRecord,
-): void {
+): Promise<void> | undefined {
   const { worker } = record
-  if (record.posted || worker.thread !== record) return
+  if (record.posted) return undefined
+  if (worker.thread !== record) return record.abortSettling
   worker.state = ThreadWorkerState.STOPPING
+  let ownerRetire: Promise<void> | undefined
   try {
     main.attachments?.detach(record, DetachWitness.UNPOSTED)
+    ownerRetire = resolveAbortOwnerRetire(host, record)
     record.threadPark.abortUnposted()
     // A stop that began first ends the Worker, settles its alias and reports its own failure.
-    if (worker.stopping) return
+    if (worker.stopping) {
+      record.abortSettling = joinAbortSettlement(worker.stopping, ownerRetire)
+      return record.abortSettling
+    }
     const terminated = worker.image.acquired
       ? worker.image.terminate(true, undefined, () => {}, workerDrain(worker))
       : undefined
@@ -80,14 +121,19 @@ export function abortThreadImage(
       worker.ticket.abort()
       worker.alias.abortBeforeTransfer()
       settleCharges(worker.charges, true)
-      return
+      record.abortSettling = ownerRetire
+      return ownerRetire
     }
     host.workers.threads?.leaving(worker)
-    worker.stopping = stopAbortedAlias(worker, terminated).finally(() => workerLeft(main, worker))
-    worker.stopping.catch((error) => host.images.report(error))
+    const workerStop = stopAbortedAlias(worker, terminated)
+    workerStop.catch((error) => host.images.report(error))
+    const settled = joinAbortSettlement(workerStop, ownerRetire) ?? workerStop
+    worker.stopping = settled.finally(() => workerLeft(main, worker))
+    record.abortSettling = worker.stopping
+    return worker.stopping
   } finally {
     threadLeft(host, main, record, true)
-    if (!worker.stopping) workerLeft(main, worker)
+    finishAbortedWorker(main, worker, ownerRetire)
   }
 }
 

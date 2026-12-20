@@ -9,12 +9,12 @@ import {
 
 // Pause one party at every named step of the pipe and run another party's operation there,
 // then check that the pipe still delivers every committed byte once and in order, wakes waiters whenever it returns a page, and holds no stray shared page once drained.
-// Three realms stand in for the page (relay and one writer) and two guest Workers.
+// Three realms stand in for the page (one writer) and two guest Workers.
 type Controller = InstanceType<PipeRealm["pipes"]["PipeController"]>
 type Registry = InstanceType<PipeRealm["pipes"]["PipePublicationRegistry"]>
 type Endpoint = ReturnType<Controller["retain"]>
 type RealmName = "page" | "a" | "b"
-type Mode = "direct" | "relay"
+type Mode = "direct" | "shared"
 /** Where cursors live: in the pipe, or in reusable cells of a shared registry. */
 type Backing = "local" | "registry"
 
@@ -25,7 +25,7 @@ const realms: Record<RealmName, PipeRealm> = {
 }
 
 /** One scenario's pipe: the page owns the controller, writer 0 and the host reader; guest a
- * owns reader 1 and writer 1; guest b owns reader 2 (relay) and writers 2 and 3. */
+ * owns reader 1 and writer 1; guest b owns reader 2 (shared) and writers 2 and 3. */
 class World {
   readonly streams = new Streams()
   readonly pipe: Controller
@@ -51,15 +51,16 @@ class World {
       for (let pid = 1; pid < 64; pid++) this.registry.registerProcess(pid)
     }
     this.pipe = new page.pipes.PipeController({
-      relay: "manual",
       maxWriters: 3,
       maxReaders: 3,
       registry: this.registry,
     })
-    for (const realm of [page, a, b])
+    for (const realm of [page, a, b]) {
+      realm.observe("read.committed", () => this.streams.committed())
       realm.observe("pool.given", () => {
         this.given = Atomics.load(this.pipe.notification, 0)
       })
+    }
     const host = this.pipe.retain(1, "read")
     this.writers[0] = this.pipe.retain(10, "write")
     this.writers[1] = a.adopt(this.pipe.retain(11, "write"))
@@ -79,9 +80,6 @@ class World {
     const used = pipeSharedPagesInUse(this.any.handle())
     return used.bytes + used.records
   }
-  pump(): void {
-    if (this.mode === "relay") this.pipe.pumpRelay()
-  }
   /** Retire the last bystander, returning its cells, and open a new one that takes freed
    * cells (the main pipe's, if a reclaim just released some). A paused party acting on a
    * cell it no longer holds would corrupt this bystander, which `checkBystander` catches. */
@@ -93,7 +91,6 @@ class World {
       capacity: 8,
       maxWriters: 1,
       maxReaders: 1,
-      relay: "manual",
     })
     const reader = pipe.retain(60, "read"),
       writer = pipe.retain(61, "write")
@@ -124,17 +121,16 @@ class World {
   readAll(reader: number): void {
     for (let round = 0; round < 4; round++) {
       if (this.streams.take(this.readers[reader], 65536) > 0) round = 0
-      else if (this.mode === "relay") return
+      else if (this.mode === "shared") return
     }
   }
   /** Top-level step. Every page returned must be followed by a wake before the step ends, and
-   * once the relay has run, the pipe must satisfy the page invariant. */
+   * the pipe must satisfy the page invariant. */
   step(run: () => void): void {
     this.given = undefined
     run()
     if (this.given !== undefined && Atomics.load(this.pipe.notification, 0) === this.given)
       this.missedWakes++
-    this.pump()
     for (const problem of auditPipePages(this.any.handle()))
       this.problems.push(`after step ${this.steps}: ${problem}`)
     this.steps++
@@ -178,21 +174,19 @@ const actions: readonly Action[] = [
   },
   { name: "a reads 1", uses: ["a"], run: (w) => void w.streams.take(w.readers[1], 1) },
   { name: "a reads all", uses: ["a"], run: (w) => w.readAll(1) },
-  // One large read and no retry, so no fresh demand hides a ring the relay forgot.
   { name: "a reads once", uses: ["a"], run: (w) => void w.streams.take(w.readers[1], 65536) },
   {
     name: "b reads once",
     uses: ["b"],
-    modes: ["relay"],
+    modes: ["shared"],
     run: (w) => void w.streams.take(w.readers[2], 65536),
   },
   {
     name: "b reads all",
     uses: ["b"],
-    modes: ["relay"],
+    modes: ["shared"],
     run: (w) => w.readAll(2),
   },
-  { name: "page pumps", uses: ["page"], modes: ["relay"], run: (w) => w.pump() },
   {
     name: "page revokes a's writer",
     uses: ["page"],
@@ -204,11 +198,10 @@ const actions: readonly Action[] = [
   {
     name: "b closes its reader and the page reuses the slot",
     uses: ["b", "page"],
-    modes: ["relay"],
+    modes: ["shared"],
     run: (w) => {
       w.readers[2]?.close()
       w.readers[2] = undefined
-      // A closed reader's slot stays busy (ENFILE) until the relay recovers its delivery.
       try {
         w.readers[2] = realms.b.adopt(w.host!.forProcess(40 + w.revoked))
       } catch (error) {
@@ -248,7 +241,7 @@ const actions: readonly Action[] = [
   {
     name: "b's reader slot is reused, then the page churns",
     uses: ["b", "page"],
-    modes: ["relay"],
+    modes: ["shared"],
     backings: ["registry"],
     run: (w) => {
       w.readers[2]?.close()
@@ -265,25 +258,20 @@ function workload(world: World): void {
     () => streams.write(writers[0], 0, 5000),
     () => streams.write(writers[1], 1, 100),
     () => streams.take(world.readers[1], 3000),
-    () => world.pump(),
     () => streams.take(world.readers[2], 100),
-    () => world.pump(),
     () => streams.write(writers[0], 0, 65536),
     () => streams.write(writers[1], 1, 65536),
     () => streams.write(writers[2], 2, 4096),
     () => world.readAll(1),
-    () => world.pump(),
     () => world.readAll(2),
-    () => world.pump(),
     () => world.readAll(1),
     () => streams.write(writers[1], 1, 4097),
     () => streams.take(world.readers[1], 64),
     () => streams.write(writers[0], 0, 300),
     () => streams.take(world.readers[2], 300),
-    () => world.pump(),
     () => {
-      // Read a delivery, close, and reuse the slot before the relay runs again.
-      if (world.mode !== "relay") return
+      // Read, close and reuse the same slot.
+      if (world.mode !== "shared") return
       streams.take(world.readers[2], 65536)
       world.readers[2]?.close()
       world.readers[2] = undefined
@@ -303,9 +291,7 @@ function workload(world: World): void {
       writers[2] = undefined
     },
     () => streams.write(writers[3], 3, 9000),
-    () => world.pump(),
     () => world.readAll(1),
-    () => world.pump(),
     () => world.readAll(2),
   ]
   for (const run of steps) world.step(run)
@@ -316,14 +302,12 @@ function settle(world: World): void {
   const drain = () => {
     for (let round = 0; round < 200 && streams.pending > 0; round++) {
       for (const reader of [1, 2]) streams.take(world.readers[reader], 65536)
-      world.pump()
     }
   }
   drain()
   expect(streams.pending).toBe(0)
   for (const [index, writer] of world.writers.entries())
     if (writer && streams.write(writer, index, 1) === 1) drain()
-  world.pump()
   expect(streams.pending).toBe(0)
 }
 
@@ -397,7 +381,7 @@ function applies(action: Action, paused: RealmName, mode: Mode, backing: Backing
 }
 
 for (const backing of ["local", "registry"] as const)
-  for (const mode of ["direct", "relay"] as const) {
+  for (const mode of ["direct", "shared"] as const) {
     const cells = backing === "registry" ? " on registry cells" : ""
     describe(`${mode} pipe${cells}, one party paused while another runs`, () => {
       test("the workload alone stays exact", () => {

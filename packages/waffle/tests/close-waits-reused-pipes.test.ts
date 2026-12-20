@@ -46,7 +46,7 @@ function reusingProgram() {
   const buffers = new OwnPipeBuffers({ registry, limit: Infinity })
   const program: PipeProgram = {
     broker,
-    open: () => new PipeController({ ...LIMITS, registry, buffers, relay: "manual" }),
+    open: () => new PipeController({ ...LIMITS, registry, buffers }),
   }
   /** The process owner drops pipe `id` once the page retired it. */
   const ownerDrops = async (id: string) => {

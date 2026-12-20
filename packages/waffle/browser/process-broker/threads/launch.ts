@@ -117,7 +117,7 @@ export function createThreadImages(host: ThreadLaunchHost): ProcessThreadImages 
     evict: () => host.workers.threads?.evict() ?? false,
   }
   const images: ProcessThreadImages = new ProcessThreadImages(
-    { build: (payload) => buildThreadImage(host, payload, images), idle },
+    { build: (payload, onAbort) => buildThreadImage(host, payload, images, onAbort), idle },
     {
       threadReady: (key) => host.images.threadReady(key),
       threadFailed: (ticket) => host.images.threadFailed(ticket),
@@ -131,6 +131,7 @@ async function buildThreadImage(
   host: ThreadLaunchHost,
   payload: ThreadLaunchPayload,
   images: ProcessThreadImages,
+  onAbort?: (settling: Promise<void>) => void,
 ): Promise<BuiltThreadImage> {
   const main = host.mainImage(payload.pid, payload.mainImage)
   const shared = main?.sharedGuest
@@ -183,7 +184,8 @@ async function buildThreadImage(
     key = record.ownerImage
     if (!reused) constructWorker(host, main, worker, pool?.take(source))
   } catch (error) {
-    abortThreadImage(host, main, record)
+    const settling = abortThreadImage(host, main, record)
+    if (settling) onAbort?.(settling)
     if (record.ownerImage !== undefined && noRoom(error))
       throw new ProcessError(ProcessErrno.AGAIN, "no room for a thread the owner already bound")
     throw error
@@ -413,7 +415,9 @@ function publishThreadImage(
       }
       host.processFailed(main, record, error)
     },
-    publicationFailed: () => abortThreadImage(host, main, record),
+    publicationFailed: () => {
+      void abortThreadImage(host, main, record)
+    },
   }
   const hooks = main.continuation && host.images.continuationHooks?.()
   if (hooks && continuation) {
@@ -550,6 +554,9 @@ function threadAttachment(
         ended: (key) => {
           host.images.processOwnerImageStopSettled(key)
           host.images.notifyExecutionStopped(key)
+        },
+        onUnpostedRetire: (settled) => {
+          record.ownerRetire ??= settled
         },
       })
     default:

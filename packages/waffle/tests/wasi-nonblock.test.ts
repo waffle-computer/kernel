@@ -5,7 +5,7 @@ import { nonblockGuest } from "./fixtures/wasi-nonblock.js"
 
 const encoder = new TextEncoder()
 function pipe() {
-  const controller = new PipeController({ capacity: 8, relay: "manual" })
+  const controller = new PipeController({ capacity: 8 })
   return {
     controller,
     reader: controller.retain(1, "read"),

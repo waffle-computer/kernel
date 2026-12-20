@@ -400,7 +400,7 @@ test(
     const registry = new PipePublicationRegistry()
     const claim = releaseClaim()
     const gate = new Int32Array(new SharedArrayBuffer(RELEASE_GATE_BYTES))
-    const pipe = new PipeController({ registry, relay: "manual" })
+    const pipe = new PipeController({ registry })
     registry.registerProcess(PIPE_PID)
     const reader = pipe.retain(PIPE_PID, PipeDirection.READ)
     const read = () => reader.tryRead([new Uint8Array(1)])
@@ -429,8 +429,6 @@ test(
           expect(read()).toBe(-EAGAIN)
           await lanes.signal(Signal.SIGKILL)
           expect(registry.isRevoked(lanes.pid)).toBe(true)
-          // The second reader put the pipe in relay mode. Forward the writer EOF to its delivery ring.
-          pipe.pumpRelay()
           expect(read()).toBe(PIPE_EOF)
           reader.close()
           expect(pipe.closed).toBe(true)

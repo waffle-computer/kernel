@@ -17,12 +17,12 @@ import {
   type PipeSharedHandle,
 } from "../pipes.js"
 
-/** Longest wait, in milliseconds, between a refused holder reopen and its next attempt. A relay
+/** Longest wait, in milliseconds, between a refused holder reopen and its next attempt. A process
  * leaving the ring's section does not always notify, so the wait is bounded. */
 const HOLDER_REOPEN_RECHECK = 10
 
 /**
- * One pipe's shared state without an endpoint or a relay: what the process owner and the
+ * One pipe's shared state without an endpoint: what the process owner and the
  * page's receipt use to reserve, verify, bind and release a child's ends. It never disposes.
  */
 export class SharedPipe {
@@ -36,12 +36,12 @@ export class SharedPipe {
     // Port delivery can run after guest code. Missing optional fields must not invoke
     // inherited accessors with a shared handle or the image's claim as receiver.
     const claim = objectHasOwn(options, "bootstrapClaim") ? options.bootstrapClaim : undefined
-    const registry = objectHasOwn(handle, "registry") ? handle.registry : undefined
+    const registry = handle.registry
     const claimed = {
       __proto__: null,
       ...handle,
       ...(claim ? { bootstrapClaim: claim } : {}),
-      ...(registry && claim ? { registry: { ...registry, bootstrapClaim: claim } } : {}),
+      registry: claim ? { ...registry, bootstrapClaim: claim } : registry,
     }
     const allocate = objectHasOwn(options, "allocateShared") ? options.allocateShared : undefined
     this.state = new PipeState(claimed, allocate)
@@ -85,8 +85,8 @@ export class SharedPipe {
   /**
    * One more reference for `holder`, the only process that reserves on this pipe, on its home
    * ring for `mode`. When the last release froze that ring, it is reopened in place: the advanced
-   * incarnation fences earlier holders, a writer ring keeps its committed records, and a reader
-   * ring must be drained first. A temporary refusal waits on the pipe under `signal` and retries.
+   * incarnation fences earlier holders, a writer ring keeps its committed records, and
+   * readers continue at the shared cursor. A temporary refusal waits on the pipe under `signal` and retries.
    * `undefined` means the pipe closed first, so the caller needs a fresh pipe. A home slot past
    * its last incarnation raises ENFILE.
    */
@@ -119,14 +119,6 @@ export class SharedPipe {
 
 /** The shared part of an endpoint handle: no process, slot, lifetime or bootstrap claim. */
 export function pipeSharedHandle(handle: PipeEndpointHandle): PipeSharedHandle {
-  return {
-    id: handle.id,
-    buffer: handle.buffer,
-    capacity: handle.capacity,
-    maxWriters: handle.maxWriters,
-    maxReaders: handle.maxReaders,
-    wake: handle.wake,
-    use: handle.use,
-    ...(handle.registry ? { registry: handle.registry } : {}),
-  }
+  const { id, buffer, capacity, maxWriters, maxReaders, wake, use, registry } = handle
+  return { id, buffer, capacity, maxWriters, maxReaders, wake, use, registry }
 }

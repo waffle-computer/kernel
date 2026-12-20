@@ -44,8 +44,8 @@ export function gpuFixturePipes(
   rootPid: number,
   broker: Parameters<typeof announcePipe>[0],
 ) {
-  const stdout = new PipeController({ relay: "manual" }),
-    stdin = new PipeController({ relay: "manual" })
+  const stdout = new PipeController(),
+    stdin = new PipeController()
   const input = stdin.retain(rootPid, "write"),
     output = stdout.retain(rootPid, "read")
   announcePipe(broker, rootPid, input)

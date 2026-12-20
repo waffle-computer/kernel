@@ -6,8 +6,7 @@ export const MICROS_PER_TICK = (MS_PER_SECOND / CLOCK_TICKS_PER_SECOND) * MICROS
 const NS_PER_MICRO = 1000n
 const toBigInt = BigInt
 const floor = Math.floor
-const max = Math.max
-const min = Math.min
+const isFiniteNumber = Number.isFinite
 const round = Math.round
 
 export function clockTicks(ms: number): number {
@@ -19,26 +18,35 @@ export function wholeMicros(ms: number): number {
   return round(ms * MICROS_PER_MS)
 }
 
+/** Whole non-negative microseconds since boot as a BigInt, clamped at zero. */
+export function wholeMicrosBigInt(ms: number): bigint {
+  const micros = wholeMicros(ms)
+  if (!isFiniteNumber(micros) || micros <= 0) return 0n
+  return toBigInt(micros)
+}
+
 /** What a guest reads: CPU time is kept in microseconds, WASI times are nanoseconds. */
 export function microsToNs(micros: number): bigint {
   return toBigInt(micros) * NS_PER_MICRO
 }
 
 /** The start mark of an image that waits or has no running guest. */
-export const NOT_RUNNING = 0
-/** Marks stop here after about 497 days of uptime, and then measure nothing. */
-const LAST_MARK = 0xffff_ffff
-
-/** When a running image's current stretch began: ticks since boot, plus one so it is never 0. */
-export function startMark(sinceBootMs: number): number {
-  return min(LAST_MARK, max(0, clockTicks(sinceBootMs)) + 1)
-}
+export const NOT_RUNNING_MICROS = 0n
+/** Maximum signed non-negative 63-bit microsecond mark. */
+const MAX_MARK_MICROS = 0x7fff_ffff_ffff_ffffn
 
 /**
- * Whole ticks since `mark`, for a reader in another realm. Clocks of two realms can disagree after
- * the device sleeps, so an image that seems to start in the future has run for no time.
+ * When a running image's current stretch began: whole microseconds since boot clamped >= 0,
+ * plus one so an active mark never collides with `NOT_RUNNING_MICROS` (`0n`).
  */
-export function ticksSinceMark(mark: number, sinceBootMs: number): number {
-  if (mark === NOT_RUNNING) return 0
-  return max(0, startMark(sinceBootMs) - mark)
+export function startMarkMicros(sinceBootMs: number): bigint {
+  const micros = wholeMicrosBigInt(sinceBootMs)
+  return micros >= MAX_MARK_MICROS ? MAX_MARK_MICROS : micros + 1n
+}
+
+/** Whole microseconds elapsed since `mark`, clamped >= 0n. */
+export function microsSinceMark(mark: bigint, sinceBootMs: number): bigint {
+  if (mark === NOT_RUNNING_MICROS) return 0n
+  const nowMark = startMarkMicros(sinceBootMs)
+  return nowMark > mark ? nowMark - mark : 0n
 }

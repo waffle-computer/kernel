@@ -18,8 +18,6 @@ export const PipeClosedBit = {
   EOF: 2,
   READER_HANGUP: 4,
   HAS_READERS: 8,
-  /** Every writer closed and the relay has nothing left to deliver. */
-  DRAINED: 16,
   HIDE_HANGUP: 0x1000_0000,
 } as const
 
@@ -33,9 +31,8 @@ export function closedSequence(generation: number, bits: number, hideHangup: boo
 const COUNTED_BYTES = 2 ** 32
 
 /**
- * How many scans found news for a reader: bytes a writer published, or a step of the handoff word (a
- * relay delivery, or a short read that left bytes behind). The two are compared apart, because in one
- * sum a step could make up for bytes that a wrapped count lacks.
+ * A scan compares published bytes and short reads independently. Summing them
+ * could hide a short read when the byte count wraps.
  *
  * The byte count alone looks the same after exactly 4 GiB without an edge. Each write takes a ticket
  * and carries at most one capacity, so that many bytes need many tickets, whose 64-bit count does not
@@ -45,7 +42,7 @@ const COUNTED_BYTES = 2 ** 32
 export class ReadableEdges {
   private count = 0
   private published = 0
-  private handoff = 0
+  private shortReads = 0
   private tickets = 0n
   private readonly wrapTickets: number
 
@@ -54,15 +51,15 @@ export class ReadableEdges {
   }
 
   /** The count after one more scan. */
-  scan(published: number, handoff: number, tickets: bigint): number {
+  scan(published: number, shortReads: number, tickets: bigint): number {
     if (
       published === this.published &&
-      handoff === this.handoff &&
+      shortReads === this.shortReads &&
       tickets - this.tickets < this.wrapTickets
     )
       return this.count
     this.published = published
-    this.handoff = handoff
+    this.shortReads = shortReads
     this.tickets = tickets
     this.count = (this.count + 1) | 0
     return this.count

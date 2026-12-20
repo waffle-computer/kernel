@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { tmpdir } from "node:os"
 import { START_DIAGNOSTIC_WORDS } from "../proc/start-diagnostic.ts"
-import { HEADER_BYTES } from "../proc/directory/admission.ts"
+import { HEADER_BYTES, SECONDARY_CPU_POOL_BYTES } from "../proc/directory/admission.ts"
 import { TTY_TABLE_BYTES } from "../proc/tty/table.ts"
 import { PARK_LANE_BYTES } from "../core/control/park-lane.ts"
 import { MAX_PROCESS_THREADS } from "../core/control/thread-limits.ts"
@@ -63,7 +63,9 @@ function withExecutionObservation(expected: string[]) {
   expect(expected.filter((event) => event.includes(oldDirectory))).toHaveLength(2)
   // Each slot owns native return, its diagnostic, logical P/Q/kind, image admission, pgid/sid/execCommitted, STAMP_WITNESS, jobStop, jobStopAck, sigchldFlags, sigchldInfo, the arbiter, run state, filesystem context, memory size, controlling terminal, CPU times and one secondary task id per thread the process may run.
   const directoryBytes =
-    HEADER_BYTES + 1024 * (110 + MAX_PROCESS_THREADS + START_DIAGNOSTIC_WORDS) * 8
+    HEADER_BYTES +
+    1024 * (117 + MAX_PROCESS_THREADS + START_DIAGNOSTIC_WORDS) * 8 +
+    SECONDARY_CPU_POOL_BYTES
   const events = expected.map((event) =>
     event.replace(
       oldDirectory,
@@ -203,7 +205,7 @@ function withReusableRegistryCells(expected: string[]) {
   expect(expected.filter((event) => event.includes(oldRegistry))).toHaveLength(2)
   return expected
     .map((event) =>
-      event.replace(oldRegistry, '"initial":1056784,"maximum":1056784,"growable":true'),
+      event.replace(oldRegistry, '"initial":1056792,"maximum":1056792,"growable":true'),
     )
     .toSorted()
 }

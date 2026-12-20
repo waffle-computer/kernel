@@ -127,7 +127,7 @@ export async function browserQuietStartFailure(
     output: Uint8Array[] = [],
     ports: MessagePort[] = [],
     notices: WorkerProcessMessage[] = []
-  const pipe = new PipeController({ capacity: 64, maxReaders: 4, maxWriters: 8, relay: "manual" })
+  const pipe = new PipeController({ capacity: 64, maxReaders: 4, maxWriters: 8 })
   const descriptors = new DescriptorTable()
   const root = createWorkerProcessTransport({
     pid: identities.pid(),

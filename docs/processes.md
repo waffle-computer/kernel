@@ -93,30 +93,19 @@ interrupts during execution and during teardown.
 
 ## Pipes and `AF_UNIX` stream sockets
 
-- **Pipes:** Each pipe is a 64 KiB shared-memory ring buffer supporting up to 16 writers and 16 readers by default. Writes that complete before another write starts are strictly ordered across processes. A read goes on across writes until its buffer is full or the pipe is empty. Nonblocking flags (`FDFLAG_NONBLOCK`), `poll_oneoff` readiness, and `EPIPE`/`SIGPIPE` follow POSIX rules.
+- **Pipes:** By default a pipe supports 16 writers and 16 readers. Each writer has a 64 KiB ring backed by pages from the pipe. Writes that complete before another write starts are strictly ordered across processes. A read goes on across writes until its buffer is full or the pipe is empty. Nonblocking flags (`FDFLAG_NONBLOCK`), `poll_oneoff` readiness, and `EPIPE`/`SIGPIPE` follow POSIX rules.
 - **Unix-domain sockets:** Guests in the same runtime can listen on and connect to pathname stream sockets (real VFS nodes like `/tmp/app.sock`) and Linux abstract names (`\0worker.sock`). Bytes travel over the same in-memory stream rings as loopback TCP. See [Unix-domain stream sockets](unix-sockets.md).
 
-Pipe and FIFO reads differ from Linux in two cases, because Waffle takes no lock where Linux holds
-the pipe's mutex:
+A pipe or FIFO has one unread stream. Readers share the position in each writer's ring, even
+after a child inherits the read end or a FIFO reader closes and reopens. A nonblocking read takes
+queued bytes immediately. Once the pipe is empty, it returns `EAGAIN` while any writer is open
+and end of file after the last writer closes. Opening a FIFO writer again clears end of file.
 
-- While another thread reads the same end, a read can return early. Its bytes are still
-  consecutive: it stops at the first byte the other thread took.
-- Once more than one process has held the read end, or a FIFO's read end was opened again while a
-  writer held it, a relay hands each reader its bytes. While a writer is still open, a read returns
-  what the relay already delivered, which can be less than the pipe holds. After the last writer
-  closed, a read waits for a full delivery instead, or returns `EAGAIN` on a nonblocking end until
-  that delivery makes the end readable again, also for an `EPOLLET` watch. A full delivery holds
-  at most the pipe's capacity, so a larger read returns that much. Two cases leave the relay without
-  the pages for a full delivery, and a read then returns the part it could deliver. One is a writer
-  that stopped for good inside a write. The other is a FIFO that holds more than two pipefuls after
-  its last writer closed, for example because writers kept coming back while nobody read: the relay
-  stages at most two, and a full ring can come on top, so a FIFO holds about three pipefuls where
-  Linux holds one.
-
-Either way a read can come back short while the pipe still holds bytes. A program with an `EPOLLET`
-watch may then wait for the next event, as `epoll(7)` allows: such a read gives the watch another
-event, as if the bytes it left had arrived after it. So reading until a short read is enough, as on
-Linux.
+Two readers can race to take the next bytes. The first to advance the position gets those bytes.
+The other tries again if it has read nothing. If it already took some bytes, it returns that
+consecutive prefix. A read can also stop at the end of a 64 KiB kernel reply. When a positive
+short read leaves bytes behind, an `EPOLLET` watch gets another event. A program can therefore
+wait for an event after a short read, as on Linux.
 
 Pipe descriptors created by `runtime_proc.pipe` carry `FD_FDSTAT_SET_FLAGS`.
 Use `fcntl(F_SETFL)` to change `O_NONBLOCK`, or ask libc's `pipe2` for

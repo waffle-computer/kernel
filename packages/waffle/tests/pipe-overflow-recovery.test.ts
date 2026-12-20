@@ -35,7 +35,6 @@ function openPipe(victimWrites: boolean, usedSlot: boolean) {
     registry,
     maxWriters: WRITER_SLOTS,
     maxReaders: 2,
-    relay: "manual",
   })
   const claim = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
   initializeBootstrapClaim(claim)

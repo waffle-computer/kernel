@@ -9,7 +9,12 @@ import {
   type HoldWorkerLifetime,
   type WorkerLifetimeReply,
 } from "../../core/worker-exit-lock.js"
-import { bindRootContext, imageCharge, publishControllingTty } from "./procfs.js"
+import {
+  bindRootContext,
+  chargeProcessUsage,
+  imageCharge,
+  publishControllingTty,
+} from "./procfs.js"
 import { controlLoad } from "../control.js"
 import {
   directoryReaperPid,
@@ -59,7 +64,7 @@ import type {
   RestoreDiagnostic,
 } from "./service-messages.js"
 import { WakeTick } from "./wake.js"
-import { OwnerLaneView, type OwnerRequestCopy } from "./lane.js"
+import type { OwnerLaneView, OwnerRequestCopy } from "./lane.js"
 import {
   decodeOwnerRequestFrame,
   OwnerRequestKind,
@@ -106,7 +111,6 @@ import {
 import {
   ContinuationKind,
   serveSpawn,
-  threadImageBase,
   type OwnerImage,
   type OwnerLaunchPayload,
   type OwnerRequestSource,
@@ -588,7 +592,7 @@ export class ProcessOwnerService {
       return
     }
     const retire: unknown = message.retire
-    this.chargeProcessUsage(root, message.pid)
+    chargeProcessUsage(root, message.pid, this.images.values())
     const confirmed = serveChildConfirmed(root, message.slot, message.pid, retire === true)
     this.postPageMessage({
       type: OwnerPageType.PROCESS_CONFIRMED,
@@ -659,13 +663,6 @@ export class ProcessOwnerService {
         root: root.key,
         outcome: transition.outcome,
       })
-    }
-  }
-
-  /** Charge what each stopped image still ran before its row is collectible. */
-  private chargeProcessUsage(root: OwnerRoot, pid: number): void {
-    for (const image of this.images.values()) {
-      if (image.root === root && image.handle.pid === pid) image.lane.chargeUsage?.()
     }
   }
 
@@ -741,7 +738,7 @@ export class ProcessOwnerService {
     // A launched CPU image (it has a park lane; page-held command and embedder channels do not)
     // has its permit decided in this turn, after the member joined any job stop in progress.
     if (message.parkLane) {
-      if (row) lane.chargeUsage = imageCharge(image.handle, message.parkLane)
+      if (row) lane.chargeUsage = imageCharge(image.handle)
       root.threads?.registerMain({
         key: message.key,
         handle: image.handle,
@@ -781,33 +778,12 @@ export class ProcessOwnerService {
       this.refuseImage(message)
       return
     }
-    const admission = {
-      key: message.key,
-      parkLane: message.parkLane,
-      copyControl: message.copyControl,
-    }
-    let binding: ReturnType<OwnerThreadSpawns["bind"]>
-    try {
-      binding = this.threadSpawns.bind(message.ticket, main.handle.pid, admission)
-    } catch (error) {
-      if (!(error instanceof ProcessError)) throw error
+    const admitted = this.threadSpawns.admitImage(main, row, message)
+    if (!admitted) {
       this.refuseImage(message)
       return
     }
-    const lane = new OwnerLaneView({ lane: message.lane, body: message.body })
-    const park = new Int32Array(message.parkLane, 0, 1)
-    const image: OwnerImage = {
-      ...threadImageBase(main),
-      claim: message.claim,
-      key: message.key,
-      lane,
-      park,
-      retired: false,
-      exited: false,
-      startArg: binding.startArg,
-      ...(binding.signals ? { threadSignals: binding.signals } : {}),
-    }
-    lane.chargeUsage = imageCharge(main.handle, message.parkLane)
+    const { image, lane, park } = admitted
     addImagePark(main.root, main.handle.pid, park)
     this.images.set(message.key, image)
     this.received.set(message.key, 0)

@@ -10,7 +10,10 @@ import {
 } from "../core/control/bootstrap-claim.ts"
 import { reviveTaggedCells } from "../core/control/cells.ts"
 import type { RuntimeWorkerRequest } from "../browser/worker.js"
-import { claimBootstrapCapabilities } from "../browser/process-broker/bootstrap-claims.js"
+import {
+  claimBootstrapCapabilities,
+  claimImageCapabilities,
+} from "../browser/process-broker/bootstrap-claims.js"
 import { createRuntimeTerminalCodec } from "../browser/runtime-terminals.js"
 import { DescriptorTable } from "../core/descriptors.js"
 import { FilesystemSection } from "../core/filesystem-section.js"
@@ -33,7 +36,11 @@ import {
   workerProcessTtyTable,
   WorkerProcessClient,
 } from "../proc/worker-client.js"
-import { WorkerPipeBroker, createWorkerPipeCodec } from "../proc/worker-pipes.js"
+import {
+  WorkerPipeBroker,
+  createWorkerPipeCodec,
+  isWorkerPipeDescriptorToken,
+} from "../proc/worker-pipes.js"
 import { VfsRuntimeClient, createSiblingVfsIdentity } from "../vfs/runtime-bridge.js"
 import { failFirstWorkerImport } from "./first-worker-import.js"
 import { createTestVfsIdentity } from "./vfs-test-fs.js"
@@ -205,7 +212,7 @@ test.each(["diagnostic", "synthetic-file", "filesystem"] as const)(
   },
 )
 
-// A retired image's pipe handle must not reach the relay owner's callback, nor be answered by
+// A retired image's pipe handle must not reach the broker callback, nor be answered by
 // a controller another process already attached for the same pipe.
 test("a retired image's pipe handles reach neither the import callback nor a cached controller", () => {
   const pipe = new PipeController({ capacity: 8 })
@@ -231,7 +238,7 @@ test("a retired image's pipe handles reach neither the import callback nor a cac
     "retired before it started",
   )
   expect(seen).toEqual([])
-  const broker = new WorkerPipeBroker({ relay: "manual" })
+  const broker = new WorkerPipeBroker()
   const cached = broker.attach(pipe.retain(pid, "write").handle())
   const won = allocateBootstrapClaim()
   expect(broker.attach({ ...pipe.retain(pid, "write").handle(), ...claimed(won) })).toBe(cached)
@@ -243,3 +250,32 @@ test("a retired image's pipe handles reach neither the import callback nor a cac
   pipe.dispose()
   other.dispose()
 })
+
+for (const enrolled of [true, false]) {
+  test(`a retired image loses its endpoint and its nested registry, enrolled ${enrolled}`, () => {
+    const registry = enrolled ? new PipePublicationRegistry() : undefined
+    registry?.registerProcess(1)
+    const pipe = new PipeController({ registry })
+    try {
+      const original = pipe.retain(1, "read").handle()
+      const runtimeProcess = createWorkerProcessTransport()
+      runtimeProcess.resources.push({ kind: "pipe", endpoint: original })
+      const claim = allocateBootstrapClaim()
+      const stamped = claimImageCapabilities(claim.buffer, { filesystem: {}, runtimeProcess })
+      const token = stamped.runtimeProcess.resources.at(-1)
+      if (!isWorkerPipeDescriptorToken(token)) throw new Error("missing pipe token")
+      expect(token.endpoint.bootstrapClaim).toBe(claim.buffer)
+      expect(token.endpoint.registry.bootstrapClaim).toBe(claim.buffer)
+      expect(retireBootstrap(claim)).toBe(true)
+      expect(() => attachPipeEndpoint(token.endpoint)).toThrow("retired before it started")
+      expect(() => attachPipePublicationRegistry(token.endpoint.registry)).toThrow(
+        "retired before it started",
+      )
+      expect(original.bootstrapClaim).toBeUndefined()
+      expect(original.registry.bootstrapClaim).toBeUndefined()
+      expect(attachPipeEndpoint(original).live).toBe(true)
+    } finally {
+      pipe.dispose()
+    }
+  })
+}

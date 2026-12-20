@@ -17,7 +17,6 @@ function openRing(pipes: Pipes, registry: production.PipePublicationRegistry) {
     maxWriters: 1,
     maxReaders: 1,
     capacity: 4096,
-    relay: "manual",
   })
   const reader = pipe.retain(READER, PipeDirection.READ)
   const writer = pipe.retain(WRITER, PipeDirection.WRITE)

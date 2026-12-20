@@ -30,8 +30,6 @@ export async function createTransferPipe(
   let params
   try {
     controller = new PipeController({
-      reopenable: false,
-      relay: "manual",
       allocateShared(length) {
         const buffer = reservations.buffer(CONTROL, { kind: FIXED, length: bytes(length) })
         reservations.charge(CONTROL, buffer)?.defer()
@@ -39,7 +37,6 @@ export async function createTransferPipe(
         return buffer
       },
     })
-    controller.startRelay()
     params = controller.sharedHandle()
   } catch (error) {
     refund()

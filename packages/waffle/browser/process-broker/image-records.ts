@@ -164,6 +164,10 @@ export interface ThreadImageRecord {
   sibling?: FilesystemConnection
   wakeSignalWait?: () => void
   ownerImage?: number
+  /** Settlement of `RETIRE_IMAGE` started during an unposted abort, if any. */
+  ownerRetire?: Promise<void>
+  /** Combined abort settlement promise (Worker cleanup + owner retirement), if still in flight. */
+  abortSettling?: Promise<void>
   output?: TerminalOutputReader
   posted: boolean
   /** True once the image posted `THREAD_STARTED`, before guest code enters. */

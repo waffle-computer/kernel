@@ -56,7 +56,6 @@ import { RootDirectories } from "./process-broker/root-directories.js"
 import { GroupMembership } from "./process-broker/group-membership.js"
 import { idleRoom } from "./process-broker/threads/memory-room.js"
 import { ReadyWorkerPool } from "./process-broker/worker-pool.js"
-import { yieldTask } from "../proc/supervisor/task-turn.js"
 import { type ProcessStartState } from "./process-start.js"
 import { snapshotHostIdentity, type RuntimeHostIdentity } from "./process-context.js"
 import { type MemoryGroupHandle, type MemoryGroupSnapshot } from "../group/state.js"
@@ -293,9 +292,6 @@ export class BrowserProcessBroker {
     this.pipes = new WorkerPipeBroker({
       allocateShared: (length) =>
         options.reservations.buffer("control", { kind: "fixed-buffer", length: bytes(length) }),
-      // Shell pipelines relay one write per reader request; a clamped timer would pace
-      // each of those writes at 4 ms.
-      relayYield: yieldTask,
       forward: {
         register: (rootPid, pipe) => this.owners.pipeRegistered(rootPid, pipe),
         retire: (rootPid, id) => this.owners.pipeRetired(rootPid, id),

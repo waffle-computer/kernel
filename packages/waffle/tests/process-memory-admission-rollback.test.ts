@@ -19,7 +19,7 @@ import { createWorkerProcessTransport, workerProcessState } from "../proc/worker
 import { noRootRecord } from "./fixtures/unused-process-filesystem.js"
 
 const controlQuota = 64 * 1024 ** 2
-const registryBytes = 1_056_784
+const registryBytes = 1_056_792
 
 function fixture(budgetBytes: number) {
   const platform = declareSharedMemoryPlatform({

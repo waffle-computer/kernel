@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test"
 import { PipeDirection } from "../core/slot-kind.js"
-import { PipeController, PipeErrno, type PipeEndpoint } from "../proc/pipes.js"
+import { PipeController, type PipeEndpoint } from "../proc/pipes.js"
 import { PipeRealm, eachStep, type PipePausePoint } from "./fixtures/pipe-interleave.ts"
 
 // Writers that stop, close, open or change slots at every step, and a reader that sees the hangup.
 // A read beside it returns all that is left, every write stays whole, and then comes the end.
 const { READ, WRITE } = PipeDirection
-const AGAIN = -PipeErrno.AGAIN
+
 const ID_SHIFT = 4
 const READER = 100
 const OTHER_READER = 101
@@ -22,15 +22,15 @@ class Writes {
   readonly reader: PipeEndpoint
   private next = 0
   constructor(
-    private readonly relay: boolean,
+    private readonly sharedReader: boolean,
     maxWriters: number,
   ) {
-    this.pipe = new PipeController({ relay: "manual", maxWriters })
+    this.pipe = new PipeController({ maxWriters })
     this.reader = this.pipe.retain(READER, READ)
   }
-  /** Give the read end a second process for a moment, which turns the relay on. */
+  /** Give the read end a second process for a moment, then close it. */
   start(): void {
-    if (this.relay) this.pipe.retain(OTHER_READER, READ).close()
+    if (this.sharedReader) this.pipe.retain(OTHER_READER, READ).close()
   }
   put(end: PipeEndpoint, size: number): void {
     const id = this.next++
@@ -45,14 +45,10 @@ class Writes {
     for (const size of this.sizes.values()) total += size
     return total - this.stream.length
   }
-  /** One read; with a relay it may need turns. Returns how many bytes it got. */
+  /** Bytes returned by one read. */
   take(size: number, end = this.reader): number {
     const buffer = new Uint8Array(size)
-    let count = end.tryRead([buffer])
-    for (let turn = 0; this.relay && count === AGAIN && turn < 4; turn++) {
-      this.pipe.pumpRelay()
-      count = end.tryRead([buffer])
-    }
+    const count = end.tryRead([buffer])
     for (const byte of buffer.subarray(0, Math.max(0, count))) this.stream.push(byte)
     return count
   }
@@ -111,12 +107,12 @@ const LAYOUTS = [
 
 /** The late writer has its ticket and stops; the others write, close and read meanwhile. */
 function stoppedWriter(
-  relay: boolean,
+  sharedReader: boolean,
   layout: (typeof LAYOUTS)[number],
   point: PipePausePoint,
   act: { taken: number; closes: boolean; earlier: boolean; third: boolean },
 ): boolean {
-  const writes = new Writes(relay, layout.maxWriters)
+  const writes = new Writes(sharedReader, layout.maxWriters)
   const late = writes.pipe.retain(layout.late, WRITE)
   const newer = writes.pipe.retain(layout.newer, WRITE)
   writes.start()
@@ -139,7 +135,7 @@ function stoppedWriter(
   return stopped
 }
 
-for (const mode of ["direct", "relay"] as const)
+for (const mode of ["direct", "shared"] as const)
   describe(`a ${mode} pipe with a writer stopped between its ticket and its bytes`, () => {
     for (const layout of LAYOUTS)
       test(layout.name, () => {
@@ -152,7 +148,7 @@ for (const mode of ["direct", "relay"] as const)
           [false, true],
         )
         for (const [point, taken, closes, earlier, third] of orders)
-          if (stoppedWriter(mode === "relay", layout, point, { taken, closes, earlier, third }))
+          if (stoppedWriter(mode === "shared", layout, point, { taken, closes, earlier, third }))
             stopped++
         expect(stopped).toBeGreaterThan(orders.length / 2)
       })

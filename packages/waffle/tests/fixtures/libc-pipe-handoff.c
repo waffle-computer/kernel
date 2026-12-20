@@ -150,6 +150,8 @@ int main(int argc, char **argv) {
     drain(self, DIRECT, closed, 1);
     drain(self, CHILD, closed, 0);
     drain(self, PARENT, closed, 0);
+    drain(self, CHILD, closed, 1);
+    drain(self, PARENT, closed, 1);
   }
   say("one reader and inherited readers drained hello in order, open and closed\n");
   pipeline(self, self);

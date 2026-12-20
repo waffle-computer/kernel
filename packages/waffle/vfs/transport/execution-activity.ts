@@ -1,4 +1,3 @@
-import { ticksSinceMark } from "../../core/control/clock-ticks.js"
 import type { ContextKey } from "../types.js"
 import {
   IMAGE_INACTIVE,
@@ -116,25 +115,6 @@ export class ExecutionActivity {
       counts.set(lane.baseContextKey, entry)
     }
     return counts
-  }
-
-  /**
-   * Ticks each of a context's images has run since its last wait, one entry per image. `/proc` adds
-   * them to the time their process has finished, so a busy loop shows while it runs. Nothing stores
-   * them.
-   */
-  runningTicks(sinceBootMs: number): ReadonlyMap<ContextKey, readonly number[]> {
-    const ticks = new Map<ContextKey, number[]>()
-    for (const lane of this.lanes.values()) {
-      const words = imageParkLane(lane)
-      if (!words || !this.current(lane) || imageActivity(lane) <= IMAGE_INACTIVE) continue
-      const mark = Atomics.load(words, ParkLaneWord.START_MARK) >>> 0
-      const ran = ticksSinceMark(mark, sinceBootMs)
-      const context = ticks.get(lane.baseContextKey)
-      if (context) context.push(ran)
-      else ticks.set(lane.baseContextKey, [ran])
-    }
-    return ticks
   }
 
   /** Task state follows the active context, including a child borrowing its parent's lane. */
