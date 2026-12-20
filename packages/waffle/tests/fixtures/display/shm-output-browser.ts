@@ -138,6 +138,11 @@ async function pressure(url: string, host: HTMLElement) {
   const owner = createDisplayOwner(() => {}, { worker: url + "?limit=1800" })
   try {
     const out = await owner.display.createShmOutput(97, 8, 8)
+    await rejected(owner.display.createShmOutput(97, 64, 64), DisplayShmErrorCode.pixelMemoryLimit)
+    const excessive = change(out.root, 1, 64, 40)
+    await rejected(out.stage([excessive]), DisplayShmErrorCode.pixelMemoryLimit)
+    if (excessive.frame.pixels.byteLength !== 64 * 64 * 4)
+      throw new Error("Rejected credit moved pixels")
     const layers = [{ image: out.root, x: 0, y: 0 }]
     const first = await out.stage([change(out.root, 1, 8, 41)])
     await out.present(target(host), layers, first)
@@ -146,7 +151,7 @@ async function pressure(url: string, host: HTMLElement) {
     check(host, [41, 41, 41, 41, 41])
     await out.present(target(host), layers, await out.stage([patch(out.root, 2, 99)]))
     check(host, [99, 41, 41, 41, 41])
-    out.dispose()
+    await out.dispose()
     const next = await owner.display.createShmOutput(97, 8, 8)
     await next.present(
       target(host),
@@ -167,7 +172,7 @@ export async function verifyOutputs(display: RuntimeDisplay, url: string) {
     const b = frame.contentDocument!.body
     const out = await display.createShmOutput(93, 8, 8)
     await crossing(out, a, b)
-    out.dispose()
+    await out.dispose()
     vacant(a)
     vacant(b)
     await pressure(url, a)
@@ -176,6 +181,7 @@ export async function verifyOutputs(display: RuntimeDisplay, url: string) {
     await sequences(display, a)
     await unplaced(display, a)
     await quotaAndSpans(display, a)
+    await invalidRoot(display, a)
   } finally {
     frame.remove()
     a.remove()
@@ -216,7 +222,7 @@ async function overflow(display: RuntimeDisplay, a: HTMLElement, b: HTMLElement)
     await out.attach(target(a))
     expect(a, 10, 36)
   } finally {
-    out.dispose()
+    await out.dispose()
   }
 }
 
@@ -237,8 +243,9 @@ async function admission(display: RuntimeDisplay, host: HTMLElement) {
     await attempt
     check(host, [10, 10, 10, 10, 10])
     const stale = out.attach(target(host))
-    out.dispose()
+    const drained = out.dispose()
     await rejected(stale)
+    await drained
     vacant(host)
     await other.present(
       target(host),
@@ -247,8 +254,8 @@ async function admission(display: RuntimeDisplay, host: HTMLElement) {
     )
     check(host, [80, 80, 80, 80, 80])
   } finally {
-    out.dispose()
-    other.dispose()
+    await out.dispose()
+    await other.dispose()
   }
 }
 
@@ -324,4 +331,26 @@ async function quotaAndSpans(display: RuntimeDisplay, host: HTMLElement) {
   await direct.presentShm(change(out.root, 1, 8, 77).frame)
   direct.dispose()
   next.remove()
+}
+
+async function invalidRoot(display: RuntimeDisplay, host: HTMLElement) {
+  const out = await display.createShmOutput(101, 8, 8)
+  try {
+    const child = await out.createImage()
+    const invalid = await out.stage([change(child, 1, 2, 62), change(out.root, 1, 2, 10)])
+    await rejected(out.retain(invalid), DisplayShmErrorCode.invalidFrame)
+    vacant(host)
+    const good = await out.stage([change(child, 1, 2, 22), change(out.root, 1, 8, 12)])
+    await out.present(
+      target(host),
+      [
+        { image: out.root, x: 0, y: 0 },
+        { image: child, x: 1, y: 0 },
+      ],
+      good,
+    )
+    check(host, [12, 22, 12, 12, 12])
+  } finally {
+    await out.dispose()
+  }
 }

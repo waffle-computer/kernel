@@ -54,7 +54,7 @@ export class OutputRevisions {
       await owner.request({ op: OutputOp.open, width, height, imageId })
       return owner.handle
     } catch (error) {
-      owner.dispose()
+      await owner.dispose()
       throw error
     }
   }
@@ -64,7 +64,7 @@ export class OutputRevisions {
     owner.receive(receipt)
   }
   failAll() {
-    for (const owner of this.#outputs.values()) owner.dispose(false)
+    for (const owner of this.#outputs.values()) void owner.dispose(false)
   }
 }
 
@@ -197,7 +197,7 @@ class OutputOwner {
       this.#port.post({ root: this.#root, ticket, command }, [])
     } catch (error) {
       reject(error)
-      this.dispose(false)
+      void this.dispose(false)
     }
     return promise
   }
@@ -220,7 +220,7 @@ class OutputOwner {
       try {
         send?.()
       } catch {
-        this.dispose()
+        void this.dispose()
       }
       return
     }
@@ -249,7 +249,7 @@ class OutputOwner {
     if (this.#closed) return this.#close()
     if (result.status === OutputResult.failed) {
       pending.reject(new DisplayShmError(result.code, result.message))
-      if (pending.decided) this.dispose()
+      if (pending.decided) void this.dispose()
       return
     }
     if (pending.error) pending.reject(pending.error)
@@ -295,6 +295,7 @@ class OutputOwner {
     try {
       if (
         !target.current() ||
+        this.#closed ||
         this.#pending !== pending ||
         target.signal.aborted ||
         host.ownerDocument !== doc ||
@@ -325,7 +326,7 @@ class OutputOwner {
       try {
         target.installed(sink)
       } catch {
-        this.dispose()
+        void this.dispose()
       }
     }
   }
@@ -343,7 +344,7 @@ class OutputOwner {
         [],
       )
     } catch {
-      this.dispose(false)
+      void this.dispose(false)
     }
   }
   dispose(send = true): Promise<void> {

@@ -120,7 +120,9 @@ test("abort closes an unconsumed output once and suppresses the old callback", a
   e.done(2)
   await expect(p).rejects.toThrow("cancelled")
   expect(d.result()).toEqual([0, 0])
-  o.dispose()
+  const retire = o.dispose()
+  e.done(3)
+  await retire
 })
 test("retirement rejects an outstanding proposal and late bitmaps cannot revive its owner", async () => {
   const e = endpoint()
@@ -155,7 +157,9 @@ test("a stale reservation cannot transfer bytes or complete another upload", asy
   expect(e.sent.map((s) => s.command.op)).toEqual([OutputOp.open, OutputOp.reserve, OutputOp.stage])
   e.done(2)
   await p
-  o.dispose()
+  const retire = o.dispose()
+  e.done(3)
+  await retire
 })
 test("fragment overflow includes a late patch after subtraction splits", () => {
   const root = { id: 1, x: 0, y: 0, width: 100, height: 12 }
@@ -214,4 +218,32 @@ test("a target moved to another document during preparation cannot consume the p
   await expect(p).rejects.toThrow("destination")
   expect(replacement.frames.size).toBe(0)
   e.revisions.failAll("stop")
+})
+test("retiring during validation refuses the image and also drains the quota", async () => {
+  const e = endpoint()
+  const o = await e.opening
+  const d = destination()
+  const p = o.attach({
+    ...d.target,
+    current() {
+      void o.dispose()
+      return true
+    },
+  })
+  const closed = e.ready(2)
+  d.frames.get(1)!()
+  await expect(p).rejects.toThrow("retired")
+  expect(closed()).toBe(1)
+  expect(d.result()).toEqual([0, 0])
+  expect(e.sent.at(-1)?.command).toEqual({ op: OutputOp.decide, installed: false })
+  e.done(2)
+  expect(e.used()).toBe(1)
+  e.done(3)
+  await o.dispose()
+  expect(e.used()).toBe(0)
+})
+test("exactly 32 disjoint regions preserve their individual bounds", () => {
+  const root = { id: 1, x: 0, y: 0, width: 128, height: 80 }
+  const areas = Array.from({ length: 32 }, (_, i) => ({ x: 3 * i, y: 2, width: 1, height: 1 }))
+  expect(sceneDamage(root, [root], [root], new Map([[1, areas]]))).toEqual(areas)
 })

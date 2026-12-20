@@ -77,6 +77,9 @@ export class ShmScene {
     const batch = this.content.batches.get(ticket)
     if (!batch) throw new Error("Unknown batch")
     try {
+      const root = batch.get(this.root)?.frame
+      if (root && (root.width !== this.bounds.width || root.height !== this.bounds.height))
+        throw new RangeError("Invalid retained root extent")
       if (this.layout.some((l) => batch.has(l.id))) throw new Error("Image has a live placement")
       const { permanent, work } = cost(this.content, batch, [])
       const undo: (() => void)[] = []

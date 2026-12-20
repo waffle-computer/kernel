@@ -87,6 +87,7 @@ function harness() {
 test("a pending snapshot pins output memory through close, then drains without publication", async () => {
   const h = harness()
   const inUse = h.account.used
+  expect(inUse).toBe(28)
   expect(inUse).toBeGreaterThan(8)
   h.service.dispose()
   expect(h.service.active).toBe(true)
