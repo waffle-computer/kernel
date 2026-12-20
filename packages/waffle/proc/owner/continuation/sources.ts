@@ -1,10 +1,24 @@
 import { RUNTIME_FD_BASE, type SourceSlot } from "../../../core/fd-numbering.js"
 import { NodeKinds } from "../../../core/node-kinds.js"
-import { arrayAppend, SetConstructor, setHas, setAdd } from "../../intrinsics.js"
+import {
+  arrayAppend,
+  SetConstructor,
+  setAdd,
+  setHas,
+  typedArrayByteLength,
+} from "../../intrinsics.js"
 import { ProcessErrno, ProcessError } from "../../types.js"
-import type { OwnerRequestBody, OwnerWireBinding } from "../request-codec.js"
+import { OWNER_BODY_MAX_BYTES } from "../lane.js"
+import {
+  OwnerRequestKind,
+  REQUEST_VERSION,
+  readSpawnBody,
+  writeSpawnPayload,
+  type OwnerRequestBody,
+  type OwnerWireBinding,
+} from "../request-codec.js"
 import { ResourceKind } from "../resource-kind.js"
-import { isInteger, type Reader, type Writer } from "../wire-io.js"
+import { isInteger, Reader, Writer } from "../wire-io.js"
 
 const malformed = () => new ProcessError(ProcessErrno.INVAL, "Invalid threaded fork attachments")
 
@@ -14,7 +28,7 @@ function claimForkSlot(seen: Set<number>, slot: SourceSlot): void {
 }
 
 /** One group per attachment, in resource order. Only the kernel supplies grants and flags. */
-export function writeForkSources(writer: Writer, request: OwnerRequestBody): void {
+function writeForkSources(writer: Writer, request: OwnerRequestBody): void {
   const groups: SourceSlot[][] = []
   const seen = new SetConstructor<number>()
   for (let i = 0; i < request.resources.length; i++) arrayAppend(groups, [])
@@ -43,10 +57,7 @@ export function writeForkSources(writer: Writer, request: OwnerRequestBody): voi
   }
 }
 
-export function readForkSources(
-  reader: Reader,
-  readSpawnBody: (reader: Reader) => OwnerRequestBody,
-): OwnerRequestBody {
+function readForkSources(reader: Reader): OwnerRequestBody {
   const seen = new SetConstructor<number>()
   const bindings: OwnerWireBinding[] = []
   const groups = reader.count(12)
@@ -69,4 +80,23 @@ export function readForkSources(
       throw malformed()
   }
   return { ...body, bindings }
+}
+
+export function encodeThreadedReserve(request: OwnerRequestBody): Uint8Array {
+  const writer = new Writer()
+  writer.u8(REQUEST_VERSION)
+  writer.u8(OwnerRequestKind.THREADED_RESERVE)
+  writeForkSources(writer, request)
+  writeSpawnPayload(writer, { ...request, bindings: [] })
+  return writer.finish()
+}
+
+export function decodeThreadedReserve(bytes: Uint8Array, length?: number): OwnerRequestBody {
+  const frameLength = length ?? typedArrayByteLength(bytes)
+  if (frameLength > OWNER_BODY_MAX_BYTES)
+    throw new ProcessError(ProcessErrno.TOOBIG, "owner request exceeds the lane body limit")
+  const reader = new Reader(bytes, frameLength)
+  if (reader.u8() !== REQUEST_VERSION || reader.u8() !== OwnerRequestKind.THREADED_RESERVE)
+    throw malformed()
+  return readForkSources(reader)
 }

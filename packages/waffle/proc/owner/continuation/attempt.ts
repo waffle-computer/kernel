@@ -1,5 +1,5 @@
 import type { ContextKey } from "../../../vfs/types.js"
-import { EAGAIN, EINTR, ENOMEM, ENOSYS } from "../../../core/control/errno.js"
+import { EAGAIN, EINTR, EINVAL, ENOMEM, ENOSYS } from "../../../core/control/errno.js"
 import { PARK_LANE_BYTES, ParkLaneWord, PermitState } from "../../../core/control/park-lane.js"
 import { NodeKinds } from "../../../core/node-kinds.js"
 import {
@@ -21,14 +21,16 @@ import {
   ProcessError,
   type SpawnRequest,
 } from "../../types.js"
-import { reserveForkChild } from "../fork.js"
+import { bodyNeedsAttachment, reserveForkChild } from "../fork.js"
 import type { LaneKernel } from "../kernel-lane.js"
 import { describeFailures } from "../../../core/control/error-causes.js"
 import { RestoreStep } from "../message-types.js"
 import type { MainRegistration, RestoreDiagnostic } from "../service-messages.js"
 import { OWNER_MAX_REQUEST_ID, type OwnerRequestArea } from "../lane.js"
 import type { OwnerRequestBody } from "../request-codec.js"
+import { namedPipeIds, type NamedPipeFence } from "../pipes/fence.js"
 import { ResourceKind } from "../resource-kind.js"
+export { decodeThreadedReserve } from "./sources.js"
 import {
   ContinuationKind,
   buildOwnerLaunchTransport,
@@ -562,6 +564,27 @@ export class OwnerContinuations {
   pending(parent: OwnerImage): boolean {
     const main = parent.root.threads?.mainImage(parent.handle.pid)
     return main !== undefined && this.attempts.has(main)
+  }
+
+  async admitReserve(
+    image: OwnerImage,
+    id: number,
+    body: OwnerRequestBody,
+    claimed: () => void,
+    fence: NamedPipeFence,
+    isActive: () => boolean,
+    isKernelStopped: () => boolean,
+  ): Promise<Reply | undefined> {
+    if (!isActive()) return
+    if (this.pending(image)) return -EAGAIN
+    if (bodyNeedsAttachment(body) && image.lane.attached() !== id) return -EINVAL
+    const names = namedPipeIds(body)
+    if (names.length) await fence.wait(image, image.lane, names)
+    if (!isActive()) return
+    if (!isBootAdmissionOpen(image.root) || isKernelStopped()) return -EAGAIN
+    const { root } = image
+    root.jobControl.onResume ??= (pid) => this.reconcile(root, pid)
+    return this.reserve(image, id, body, claimed)
   }
 
   reserve(

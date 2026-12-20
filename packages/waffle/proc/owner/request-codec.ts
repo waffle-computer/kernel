@@ -1,4 +1,3 @@
-import { readForkSources, writeForkSources } from "./continuation/sources.js"
 import type { WorkerDescriptorBinding } from "./worker-transport.js"
 import {
   arrayAppend,
@@ -296,7 +295,11 @@ export type DecodedOwnerRequest =
   | DecodedTimerOwnerRequest
   | DecodedLimitOwnerRequest
   | DecodedThreadOwnerRequest
-  | { readonly kind: typeof OwnerRequestKind.THREADED_RESERVE; readonly body: OwnerRequestBody }
+  | {
+      readonly kind: typeof OwnerRequestKind.THREADED_RESERVE
+      readonly bytes: Uint8Array
+      readonly length: number
+    }
   | { readonly kind: typeof OwnerRequestKind.CONTINUATION_RESERVE; readonly body: OwnerRequestBody }
   | {
       readonly kind: typeof OwnerRequestKind.CONTINUATION_FINISH
@@ -1017,7 +1020,7 @@ function writeBindingsAndTail(
     writer.u8(optional.hostPrograms === CommandPrograms.GUEST ? 1 : 0)
 }
 
-function writeSpawnPayload(writer: Writer, request: OwnerRequestBody): void {
+export function writeSpawnPayload(writer: Writer, request: OwnerRequestBody): void {
   const optional = readSpawnOptionalFields(request)
   writer.u32(optional.flags)
   writer.string(request.executable)
@@ -1054,15 +1057,6 @@ export function encodeOwnerRequest(
   writer.u8(REQUEST_VERSION)
   writer.u8(kind)
   writeSpawnPayload(writer, request)
-  return writer.finish()
-}
-
-export function encodeThreadedReserve(request: OwnerRequestBody): Uint8Array {
-  const writer = new Writer()
-  writer.u8(REQUEST_VERSION)
-  writer.u8(OwnerRequestKind.THREADED_RESERVE)
-  writeForkSources(writer, request)
-  writeSpawnPayload(writer, { ...request, bindings: [] })
   return writer.finish()
 }
 
@@ -1290,7 +1284,7 @@ export function decodeOwnerRequestFrame(bytes: Uint8Array, length?: number): Dec
     case OwnerRequestKind.CONTINUATION_RESERVE:
       return { kind, body: readSpawnBody(reader) }
     case OwnerRequestKind.THREADED_RESERVE:
-      return { kind, body: readForkSources(reader, readSpawnBody) }
+      return { kind, bytes, length: frameLength }
     case OwnerRequestKind.CONTINUATION_FINISH: {
       const reserveId = reader.u32()
       const errno = reader.u8()
@@ -1587,7 +1581,7 @@ function readSpawnTail(
   }
 }
 
-function readSpawnBody(reader: Reader): OwnerRequestBody {
+export function readSpawnBody(reader: Reader): OwnerRequestBody {
   const flags = reader.u32()
   if (flags & ~FLAGS) throw malformed()
   const executable = reader.string()

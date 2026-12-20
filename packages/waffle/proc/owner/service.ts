@@ -1422,7 +1422,11 @@ export class ProcessOwnerService {
     const threaded = frame.kind === OwnerRequestKind.THREADED_RESERVE
     if (threaded !== (image.continuation === ContinuationKind.THREADED))
       throw new ProcessError(ENOSYS, "reserve request does not match the image")
-    const { body } = frame
+    const mod = await import("./continuation/attempt.ts")
+    const body =
+      frame.kind === OwnerRequestKind.THREADED_RESERVE
+        ? mod.decodeThreadedReserve(frame.bytes, frame.length)
+        : frame.body
     const kernel = this.kernel
     if (
       !kernel ||
@@ -1431,14 +1435,13 @@ export class ProcessOwnerService {
     )
       return -ENOSYS
     if (!this.continuations) {
-      const { OwnerContinuations, RestoreTransport } = await import("./continuation/attempt.ts")
       const page =
         this.page.continuation ??
-        (this.restoreTransport ??= new RestoreTransport((event) => {
+        (this.restoreTransport ??= new mod.RestoreTransport((event) => {
           if (!this.postPageMessage({ type: OwnerPageType.RESTORE, event }))
             throw new OwnerFaulted()
         }))
-      this.continuations ??= new OwnerContinuations({
+      this.continuations ??= new mod.OwnerContinuations({
         kernel,
         page,
         prepareMain: (root, message) => {
@@ -1456,16 +1459,15 @@ export class ProcessOwnerService {
         ...(this.barrier ? { barrier: this.barrier } : {}),
       })
     }
-    if (!this.isImageCurrent(image)) return
-    if (this.continuations.pending(image)) return -ProcessErrno.AGAIN
-    if (bodyNeedsAttachment(body) && image.lane.attached() !== id) return -ProcessErrno.INVAL
-    const names = namedPipeIds(body)
-    if (names.length) await this.fence.wait(image, image.lane, names)
-    if (!this.isImageCurrent(image) || !this.doorbell) return
-    if (!isBootAdmissionOpen(image.root) || this.kernelStopped) return -ProcessErrno.AGAIN
-    const { root } = image
-    root.jobControl.onResume ??= (pid) => this.continuations?.reconcile(root, pid)
-    return this.continuations.reserve(image, id, body, claimed)
+    return this.continuations.admitReserve(
+      image,
+      id,
+      body,
+      claimed,
+      this.fence,
+      () => this.isImageCurrent(image) && Boolean(this.doorbell),
+      () => this.kernelStopped,
+    )
   }
 
   private failedContinuationCleanup(parent: OwnerImage, event: RestoreDiagnostic): void {

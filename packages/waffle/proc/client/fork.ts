@@ -46,9 +46,9 @@ import { OwnerAttachmentPort } from "../owner/attachment.js"
 import type { OwnerRequestLane } from "../owner/lane.js"
 import {
   encodeOwnerForkExec,
-  encodeThreadedReserve,
   encodeOwnerRequest,
   OwnerRequestKind,
+  type OwnerRequestBody,
   writeContinuationFinish,
   encodeOwnerStartStatus,
   writeOwnerForkCancelFixed,
@@ -193,7 +193,7 @@ interface ContinuationContext extends ForkLaneContext {
 function reserveOnce(
   ctx: ContinuationContext,
   describe: () => OwnerSpawnPlan,
-  threaded: boolean,
+  encodeReserve?: (request: OwnerRequestBody) => Uint8Array,
 ): number {
   ctx.parkIfStopped()
   checkOwnerWait(ctx)
@@ -204,8 +204,8 @@ function reserveOnce(
     throw error
   }
   const plan = describe()
-  const body = threaded
-    ? encodeThreadedReserve(plan.request)
+  const body = encodeReserve
+    ? encodeReserve(plan.request)
     : encodeOwnerRequest(plan.request, OwnerRequestKind.CONTINUATION_RESERVE)
   const { id, result } = publishForkPlan(ctx, body, plan, ctx.parkIfStopped)
   if (result === -EINTR) throw new RestartError(RestartClass.NOINTR)
@@ -219,11 +219,11 @@ export function runContinuationReserve(
   ctx: ContinuationContext,
   describe: () => OwnerSpawnPlan,
   dispatcher?: SignalDispatcherHandle,
-  threaded = false,
+  encodeReserve?: (request: OwnerRequestBody) => Uint8Array,
 ): number {
   const result = runInterruptibleImport(
     dispatcher,
-    () => reserveOnce(ctx, describe, threaded),
+    () => reserveOnce(ctx, describe, encodeReserve),
     () => -ENOSYS,
     { postEffect: false },
   )

@@ -7,11 +7,8 @@ import { createWorkerPipeCodec } from "../proc/worker-pipes.js"
 import { splitSpawnResources } from "../proc/owner/attachment.js"
 import { exportExactSpawnBindings } from "../proc/owner/exact-bindings.js"
 import { OWNER_BODY_MAX_BYTES } from "../proc/owner/lane.js"
-import {
-  decodeOwnerRequestFrame,
-  encodeThreadedReserve,
-  OwnerRequestKind,
-} from "../proc/owner/request-codec.js"
+import { decodeOwnerRequestFrame, OwnerRequestKind } from "../proc/owner/request-codec.js"
+import { decodeThreadedReserve, encodeThreadedReserve } from "../proc/owner/continuation/sources.js"
 import { ProcessErrno } from "../proc/types.js"
 import { continuationBody } from "./fixtures/continuation-owner.js"
 import { openLane } from "./fixtures/relay-lane-ops.js"
@@ -31,7 +28,7 @@ function aliases(count: number) {
 function decoded(bytes: Uint8Array) {
   const frame = decodeOwnerRequestFrame(bytes)
   if (frame.kind !== OwnerRequestKind.THREADED_RESERVE) throw new Error("wrong reserve opcode")
-  return frame.body
+  return decodeThreadedReserve(frame.bytes, frame.length)
 }
 
 test("one attachment and eight bytes per alias, including the last guest slot", () => {

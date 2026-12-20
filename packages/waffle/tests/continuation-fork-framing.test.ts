@@ -17,7 +17,7 @@ import {
   finish,
   result,
 } from "./fixtures/continuation-owner.js"
-import { encodeThreadedReserve } from "../proc/owner/request-codec.js"
+import { encodeThreadedReserve } from "../proc/owner/continuation/sources.js"
 import { EAGAIN } from "../core/control/errno.js"
 import { eventually } from "./fixtures/relay-lanes.js"
 import { readAdmission } from "./fixtures/s2a2-harness.js"

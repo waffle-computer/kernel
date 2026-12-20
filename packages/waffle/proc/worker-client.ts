@@ -1235,17 +1235,17 @@ export class WorkerProcessClient {
   continuationReserve(
     request: SpawnRequest,
     dispatcher: import("../core/control/signal-restart.js").SignalDispatcherHandle,
-    threaded = false,
+    encodeThreaded?: (request: import("./owner/request-codec.js").OwnerRequestBody) => Uint8Array,
   ): number {
     return runContinuationReserve(
       this.continuationLane(false),
       () =>
         this.ownerRequest(this.pid, request, this.options.describeSpawn?.("process"), {
           dropCloexec: false,
-          ...(threaded ? { forkSnapshot: true } : {}),
+          ...(encodeThreaded ? { forkSnapshot: true } : {}),
         }),
       dispatcher,
-      threaded,
+      encodeThreaded,
     )
   }
 

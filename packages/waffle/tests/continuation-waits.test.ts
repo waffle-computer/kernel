@@ -2,6 +2,7 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { Worker } from "node:worker_threads"
 import { EAGAIN, EIO } from "../core/control/errno.js"
 import { runContinuationReserve, runContinuationFinish } from "../proc/client/fork.js"
+import { encodeThreadedReserve } from "../proc/owner/continuation/sources.js"
 import { ParkLaneWord } from "../core/control/park-lane.js"
 import { controlLoad, markOwnerFaulted } from "../proc/control.js"
 import { RunState } from "../proc/directory/admission.js"
@@ -213,7 +214,12 @@ function immediate(f: Fixture) {
     lane,
     observed,
     reserve: (request = continuationBody, threaded = false) =>
-      runContinuationReserve(ctx, () => ({ request }), undefined, threaded),
+      runContinuationReserve(
+        ctx,
+        () => ({ request }),
+        undefined,
+        threaded ? encodeThreadedReserve : undefined,
+      ),
     finish: (id: number) => runContinuationFinish(ctx, id, 0),
     stop: () => {
       stopped = true

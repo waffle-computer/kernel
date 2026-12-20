@@ -7,7 +7,8 @@ import { STATUS_FLAG_NONBLOCK, slotTableByteLength } from "../vfs/kernel/index.j
 import type { StageForkSlot } from "../vfs/kernel/process-table.js"
 import { StageCompletions } from "../vfs/kernel/stage-completions.js"
 import { packTaskBinding } from "../vfs/kernel/task-binding.js"
-import { decodeForkPart, dispatchAuthorityFrame } from "../vfs/transport/authority-lane.js"
+import { dispatchAuthorityFrame } from "../vfs/transport/authority-lane.js"
+import { decodeForkPart } from "../vfs/transport/fork-snapshot.js"
 import { idleLane } from "../vfs/transport/dispatcher-state.js"
 import {
   AuthorityOpcode,

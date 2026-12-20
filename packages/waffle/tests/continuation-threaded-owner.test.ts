@@ -22,9 +22,9 @@ import { allocateSharedControl } from "../memory/control.js"
 import { allocateOwnerRequestArea, OwnerRequestLane } from "../proc/owner/lane.js"
 import { decodeLimitReply, encodeOwnerPrlimit } from "../proc/owner/limits/codec.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
+import { encodeThreadedReserve } from "../proc/owner/continuation/sources.js"
 import {
   encodeOwnerRequest,
-  encodeThreadedReserve,
   OwnerRequestKind,
   writeOwnerForkReserveFixed,
 } from "../proc/owner/request-codec.js"

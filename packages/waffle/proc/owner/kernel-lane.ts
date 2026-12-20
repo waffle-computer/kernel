@@ -9,11 +9,15 @@ import type {
 } from "../../vfs/kernel/process-table.js"
 import {
   decodeStageContextReply,
-  decodeForkPart,
   decodeReadyStages,
   encodeSpawnFdsFrame,
   encodeStageContextPayload,
 } from "../../vfs/transport/authority-lane.js"
+
+let forkSnapshotModule: Promise<typeof import("../../vfs/transport/fork-snapshot.js")> | undefined
+function loadForkSnapshot(): Promise<typeof import("../../vfs/transport/fork-snapshot.js")> {
+  return (forkSnapshotModule ??= import("../../vfs/transport/fork-snapshot.js"))
+}
 import type { ImageRecord } from "../../vfs/kernel/image-record.js"
 import { Errno, isVfsErrnoError } from "../../vfs/errno.js"
 import {
@@ -291,12 +295,13 @@ export class LaneKernel {
         if (!pending) return { failure: kernelError(Errno.EIO, "Unexpected pending stage") }
         return { wait: this.registerStage(childContextKey, pending(childContextKey)) }
       }
-      const forkRequest = flags & StageContextFlagBit.FORK_SNAPSHOT
-      if (forkRequest | replyFlags) {
-        if (!forkRequest || (replyFlags & ReplyFlagBit.FORK_SNAPSHOT) === 0)
+      if (options.forkSnapshot) {
+        if ((replyFlags & ReplyFlagBit.FORK_SNAPSHOT) === 0)
           return { failure: kernelError(Errno.EIO, "Unexpected STAGE_CONTEXT reply flags") }
         return { wait: this.collectFork(reply, childContextKey, options.forkSignal) }
       }
+      if (replyFlags !== 0)
+        return { failure: kernelError(Errno.EIO, "Unexpected STAGE_CONTEXT reply flags") }
       try {
         return stageResult(reply, childContextKey)
       } catch (failure) {
@@ -350,6 +355,7 @@ export class LaneKernel {
     const key = encodeContextKey(childContextKey)
     const forkSlots: StageForkSlot[] = []
     try {
+      const { decodeForkPart } = await loadForkSnapshot()
       const { total, stagedCwd } = decodeForkPart(first.bytes, first.flags ?? 0, forkSlots)
       while (forkSlots.length < total) {
         await this.barrier?.(FORK_PART_DECODED)
