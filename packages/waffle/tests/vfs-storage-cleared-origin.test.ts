@@ -98,6 +98,7 @@ const EXTENT = opfsExtentFileName(PROVISION.extent)
 test.each([
   [EXTENT, PROVISION],
   [DISKFS_OPFS_RESERVE, { kind: OpfsIoKind.HOLD_RESERVE, bytes: BLOCK_SIZE }],
+  [DISKFS_OPFS_RESERVE, { kind: OpfsIoKind.HOLD_RESERVE, bytes: { atLeast: BLOCK_SIZE } }],
 ] as const)("a clear after finding %s prevents even its first sync open", async (name, body) => {
   const storage = withBrowserStorage()
   const dir = "cleared-before-open"

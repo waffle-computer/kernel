@@ -1,3 +1,4 @@
+import { ReserveGrowthError, sizeReserve, type ReserveSize } from "./reserve-file.js"
 import {
   reportWorkerLifetime,
   WorkerLifetimeType,
@@ -149,7 +150,7 @@ export type OpfsIoRequest =
       readonly incarnation: number
       readonly kind: typeof OpfsIoKind.HOLD_RESERVE
       /** Left out, the reserve stays as it is. */
-      readonly bytes: number | undefined
+      readonly bytes: ReserveSize | undefined
     }
   | {
       readonly id: number
@@ -188,7 +189,7 @@ export type OpfsIoResponse =
       readonly slots?: readonly [ArrayBuffer, ArrayBuffer]
       /** `OPEN` and `DETACH`: the open-intent token `meta` holds, absent when it ends before one. */
       readonly openToken?: ArrayBuffer
-      /** `HOLD_RESERVE`: the length of the reserve. */
+      /** `HOLD_RESERVE`: the prior length for a minimum request, the resulting length otherwise. */
       readonly reserved?: number
       readonly lengths?: readonly number[]
     }
@@ -197,6 +198,7 @@ export type OpfsIoResponse =
       readonly ok: false
       readonly fatalFault?: boolean
       readonly uncertainClose?: true
+      readonly reserveBefore?: number
     })
 
 interface OpfsSyncAccessHandle {
@@ -329,6 +331,12 @@ function workerFailure(
   if (kind === OpfsIoKind.OPEN && name === "NotFoundError") return { code: OpfsIoErrorCode.ENOENT }
   if (NO_SPACE_ERRORS.has(name)) return { code: OpfsIoErrorCode.ENOSPC }
   return { code: OpfsIoErrorCode.EIO }
+}
+
+function resizeReserve(handle: OpfsSyncAccessHandle, bytes: number): void {
+  handle.truncate(bytes)
+  const held = handle.getSize()
+  if (held !== bytes) throw shortWrite(held, bytes)
 }
 
 /** Firefox writes less than asked, often nothing, where others throw `QuotaExceededError`. */
@@ -464,13 +472,15 @@ export class OpfsIoWorkerEngine {
     try {
       return await this.dispatch(req)
     } catch (failure) {
-      const error = await this.storageLostInstead(req.kind, failure)
+      const growth = failure instanceof ReserveGrowthError ? failure : undefined
+      const error = await this.storageLostInstead(req.kind, growth ? growth.cause : failure)
       const err = error as { message?: string }
       return {
         response: {
           id: req.id,
           ok: false,
           ...workerFailure(req.kind, error),
+          ...(growth && { reserveBefore: growth.before }),
           message: String(err?.message ?? error),
           ...(this.uncertainClose ? { uncertainClose: true as const } : {}),
           ...(this.faulted ? { fatalFault: true } : {}),
@@ -792,19 +802,15 @@ export class OpfsIoWorkerEngine {
   }
 
   /**
-   * Make the reserve file `bytes` long, and answer its length. Every engine counts the length against the quota, whether
-   * or not it was written. Chromium gives the room back only once the handle is closed too.
+   * Every engine counts the reserve length against quota, even without writes. Chromium gives
+   * the room back only once the handle is closed too.
    */
-  private async holdReserve(bytes: number | undefined): Promise<number> {
+  private async holdReserve(bytes: ReserveSize | undefined): Promise<number> {
     this.assertWritableVolume()
     if (this.uncertainClose) throw new Error("Uncertain OPFS handle close")
     const held = await this.withVolumeFile(DISKFS_OPFS_RESERVE, true, (handle) => {
       try {
-        const before = handle.getSize()
-        if (bytes === undefined || before === bytes) return before
-        handle.truncate(bytes)
-        if (handle.getSize() !== bytes) throw shortWrite(handle.getSize(), bytes)
-        return bytes
+        return sizeReserve(handle.getSize(), bytes, (size) => resizeReserve(handle, size))
       } finally {
         this.tryClose(handle)
       }
