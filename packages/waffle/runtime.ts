@@ -179,9 +179,11 @@ import { createNetworkSlot } from "./runtime/network.js"
 import {
   compileLeasedWasm,
   createProgramDefinitions,
+  releaseCompilerBinding,
   snapshotPreparedReceipts,
   type PreparedReceipt,
   type ProgramDefinition,
+  type WafflifyBinding,
 } from "./runtime/program-definition.js"
 export type {
   PreparedReceipt,
@@ -353,6 +355,13 @@ export function createRuntimeWith(
   return constructRuntime(options, false, brokerStrategies)
 }
 
+const compilerBindings = new WeakMap<Runtime, WafflifyBinding>()
+
+/** Internal seam for testing runtime-owned compiler cache lifecycle without public surface. */
+export function runtimeCompilerBinding(runtime: Runtime): WafflifyBinding | undefined {
+  return compilerBindings.get(runtime)
+}
+
 function constructRuntime(
   options: RuntimeOptions,
   useWafflify: boolean,
@@ -369,6 +378,7 @@ function constructRuntime(
   let receipts: ReturnType<typeof snapshotPreparedReceipts>
   let hostIdentity: ReturnType<typeof snapshotHostIdentity>
   let reservations: RuntimeReservations
+  let bounded = false
   let restoreControlAllocator: () => void
   try {
     receipts = snapshotPreparedReceipts(options.preparedReceipts)
@@ -377,6 +387,7 @@ function constructRuntime(
     // Only omission selects the default; null, foreign and recovered defaults are refused.
     const platform =
       declared === undefined ? defaultSharedMemoryPlatform : validateDeclaration(declared)
+    bounded = platform.kind === "bounded"
     reservations = pageSharedMemoryLedger(platform).openRuntime(platform)
     restoreControlAllocator = installSharedControlAllocator((length) =>
       reservations.buffer("control", { kind: "fixed-buffer", length: bytes(length) }),
@@ -432,12 +443,21 @@ function constructRuntime(
     }
     void filesystem.retire().then(settled, settled)
   }
+  const compiler: WafflifyBinding | undefined =
+    useWafflify || bounded
+      ? {
+          ...(useWafflify ? { reservations: { admit: reservations.admit } } : {}),
+          bounded,
+        }
+      : undefined
+  const releaseCompiler = () => releaseCompilerBinding(compiler)
   /**
    * A construction failed after the filesystem started: stop its Workers and free this page, as a
    * failed startup does. Workers that cannot be stopped keep the charges and the page guard until
    * the filesystem's own disposal proves them stopped, whatever else that disposal reports.
    */
   const abandonConstruction = (failure: unknown): never => {
+    releaseCompiler()
     try {
       filesystem.abandon(failure)
     } catch (kept) {
@@ -457,7 +477,6 @@ function constructRuntime(
       return abandonConstruction(error)
     }
   }
-  const compiler = useWafflify ? { reservations: { admit: reservations.admit } } : undefined
   const adapters = new Map<string, AdapterExecution>()
   const bindings = new ExecutableBindingStore<RegisteredExecutable | ScriptExecutable>({
     statFileIdentity: (path) => filesystem.statFileIdentity(path),
@@ -1021,6 +1040,7 @@ function constructRuntime(
       if (disposalPreparation)
         return filesystem.boundedByKernelExit(finishDisposal(disposalPreparation, true))
       disposed = true
+      releaseCompiler()
       filesystem.cancelUnsentStartup()
       // Every wait on the kernel from here on, requests already in flight included, is timed.
       filesystem.beginShutdown()
@@ -1232,6 +1252,7 @@ function constructRuntime(
     await activateProcesses()
     return commandOwner!
   })
+  if (compiler) compilerBindings.set(runtime, compiler)
   return Object.freeze(runtime)
 }
 

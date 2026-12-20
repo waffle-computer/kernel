@@ -3,13 +3,13 @@ import { SharedFilesystem } from "../browser/shared-fs.js"
 import type { SharedFilesystemState } from "../browser/shared-fs-state.js"
 import type { ExtentDisk, ExtentWriteBatchItem } from "../vfs/diskfs/disk.js"
 import { DiskfsDriver, FaultingMemoryDisk } from "../vfs/diskfs/index.js"
-import { OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
+import { isDiskfsOpfsExtentName, OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
 import type { OpfsIoWorkerEngine } from "../vfs/diskfs/opfs-io-worker.js"
 import { SyncCaller } from "../vfs/engine-helpers.js"
 import { VfsEngine } from "../vfs/engine.js"
 import { Errno } from "../vfs/errno.js"
 import { PageLifecycle, PageSignal } from "../vfs/ownership/page-lifecycle.js"
-import { BLOCK_SIZE, DriverKind, StorageBackend } from "../vfs/types.js"
+import { BLOCK_SIZE, DriverKind, StorageBackend, type SyncResult } from "../vfs/types.js"
 import {
   BG_SYNC_DEBOUNCE_MS,
   BG_SYNC_MAX_WAIT_MS,
@@ -193,9 +193,12 @@ class ObservingEngine extends VfsEngine {
   }
 }
 
-/** Memory disk that can refuse batches (`ENOSPC`) or hold root publication on demand. */
+/** Memory disk that can refuse batches (`ENOSPC`), hold publication, or simulate park/fault state. */
 class ControllableDisk extends FaultingMemoryDisk {
   full = false
+  holding = false
+  faulted = false
+  loss: Error | undefined
   refusals = 0
   publishes = 0
   beforeFullRefusal: (() => Promise<void>) | undefined
@@ -962,18 +965,23 @@ test("park clears pending timer and window cleanly and reattach resumes writes m
   expect(clock.firedCount).toBe(firedAtDispose)
 })
 
-async function createTwoVolumeParkPauseHarness(
+async function createParkPauseHarness(
   primaryName: string,
-  secondaryName: string,
+  secondaryName: string | undefined,
   mountTmpfs: boolean,
 ): Promise<{
+  storage: ReturnType<typeof withBrowserStorage>
   clock: ControlledSyncClock
   getEngine: () => ObservingEngine
   fs: SharedFilesystem
   page: DrivenPage
+  holdVolumeAOp: (kind: (typeof OpfsIoKind)[keyof typeof OpfsIoKind]) => {
+    entered: Promise<void>
+    release: () => void
+  }
   holdVolumeBPublish: () => { entered: Promise<void>; release: () => void }
 }> {
-  withBrowserStorage()
+  const storage = withBrowserStorage()
   const clock = new ControlledSyncClock()
   let engine!: ObservingEngine
   const engines: OpfsIoWorkerEngine[] = []
@@ -987,6 +995,7 @@ async function createTwoVolumeParkPauseHarness(
   const Kernel = kernelWorkerClass({
     host: {
       backgroundSyncClock: clock,
+      parkBudgetMs: SUBPROCESS_TEST_MS,
       createEngine: (tmpfsBudget) => {
         engine = new ObservingEngine(clock, { tmpfsBudget })
         return engine
@@ -1012,33 +1021,48 @@ async function createTwoVolumeParkPauseHarness(
     await fs.dispose()
   })
   await fs.ready()
+  const engineA = engines.at(-1)!
   if (mountTmpfs) await fs.mounts.mount({ at: "/tmp", type: DriverKind.TMPFS })
-  const enginesBeforeMount = engines.length
-  const secondWorkspace = await createBrowserWorkspacesApi().create({ name: secondaryName })
-  await fs.mounts.mount(diskMount(secondWorkspace.id))
-  expect(engines.length).toBeGreaterThan(enginesBeforeMount)
-  const holdVolumeBPublish = () => {
+  let engineB = engineA
+  if (secondaryName !== undefined) {
+    const enginesBeforeMount = engines.length
+    const secondWorkspace = await createBrowserWorkspacesApi().create({ name: secondaryName })
+    await fs.mounts.mount(diskMount(secondWorkspace.id))
+    expect(engines.length).toBeGreaterThan(enginesBeforeMount)
+    engineB = engines.at(-1)!
+  }
+  const holdIoOn = (
+    targetEngine: OpfsIoWorkerEngine,
+    kind: (typeof OpfsIoKind)[keyof typeof OpfsIoKind],
+  ) => {
     const entered = Promise.withResolvers<void>()
-    const releaseB = Promise.withResolvers<void>()
-    releases.push(releaseB.resolve)
-    const engineB = engines.at(-1)!
-    const originalHandle = engineB.handle.bind(engineB)
-    let holdNextPublish = true
-    engineB.handle = async (request) => {
-      if (holdNextPublish && request.kind === OpfsIoKind.PUBLISH_ROOT) {
-        holdNextPublish = false
+    const releaseHold = Promise.withResolvers<void>()
+    releases.push(releaseHold.resolve)
+    const originalHandle = targetEngine.handle.bind(targetEngine)
+    let holdNext = true
+    targetEngine.handle = async (request) => {
+      if (holdNext && request.kind === kind) {
+        holdNext = false
         entered.resolve()
-        await releaseB.promise
+        await releaseHold.promise
       }
       return originalHandle(request)
     }
-    return { entered: entered.promise, release: releaseB.resolve }
+    return { entered: entered.promise, release: releaseHold.resolve }
   }
-  return { clock, getEngine: () => engine, fs, page, holdVolumeBPublish }
+  return {
+    storage,
+    clock,
+    getEngine: () => engine,
+    fs,
+    page,
+    holdVolumeAOp: (kind) => holdIoOn(engineA, kind),
+    holdVolumeBPublish: () => holdIoOn(engineB, OpfsIoKind.PUBLISH_ROOT),
+  }
 }
 
 test("buffered write on an already-gated volume during closeGates is scheduled after reattach", async () => {
-  const { clock, getEngine, fs, page, holdVolumeBPublish } = await createTwoVolumeParkPauseHarness(
+  const { clock, getEngine, fs, page, holdVolumeBPublish } = await createParkPauseHarness(
     "park-close-gates-a",
     "park-close-gates-b",
     false,
@@ -1252,7 +1276,7 @@ test("metadata changes schedule background saves, cache invalidations alone do n
 })
 
 test("4 MiB buffered write on an already-gated volume during closeGates does not wedge park or tmpfs", async () => {
-  const { clock, getEngine, fs, page, holdVolumeBPublish } = await createTwoVolumeParkPauseHarness(
+  const { clock, getEngine, fs, page, holdVolumeBPublish } = await createParkPauseHarness(
     "park-pressure-a",
     "park-pressure-b",
     true,
@@ -1317,6 +1341,7 @@ test("unmounting the last owned disk prunes scheduler state eagerly and on wake"
       ownedDrivers: () => (owned ? [driverA, driverB] : []),
       syncDriver: async (driver) => {
         synced.push(driver)
+        return { kind: "volatile", throughMutation: 0n }
       },
       syncPressureEpoch: async () => undefined,
     },
@@ -1367,4 +1392,243 @@ test("unmounting the last owned disk prunes scheduler state eagerly and on wake"
   expect(harness.clock.pendingCount).toBe(0)
   await harness.clock.advanceBy(IDLE_SETTLE_MS)
   expect(harness.clock.pendingCount).toBe(0)
+})
+
+const KernelParkRaceMode = Object.freeze({
+  NORMAL: "normal",
+  RETRY: "retry",
+} as const)
+type KernelParkRaceMode = (typeof KernelParkRaceMode)[keyof typeof KernelParkRaceMode]
+
+function installExtentQuotaFailureHook(storage: {
+  hooks: { write?: (fileName: string) => void }
+}): void {
+  storage.hooks.write = (fileName) => {
+    if (!isDiskfsOpfsExtentName(fileName)) return
+    throw new DOMException("Quota exceeded", "QuotaExceededError")
+  }
+}
+
+test.each([{ mode: KernelParkRaceMode.NORMAL }, { mode: KernelParkRaceMode.RETRY }])(
+  "queued $mode kernel background sync behind park() does not wedge commitChain or mutationChain",
+  async ({ mode }) => {
+    const { storage, clock, getEngine, fs, page, holdVolumeAOp } = await createParkPauseHarness(
+      `park-kernel-race-${mode}`,
+      undefined,
+      true,
+    )
+    const engine = getEngine()
+    const rootMount = engine.listMounts().find((m) => dec.decode(m.at) === "/")!
+    const driverA = engine.getDriverForMount(rootMount.id) as DiskfsDriver
+
+    await fs.writeFile("/a.txt", "init")
+    await fs.sync()
+
+    const root = await engine.openRoot("/")
+    const fileA = await root.open("a.txt", { access: "readwrite" })
+    if (mode === KernelParkRaceMode.RETRY) installExtentQuotaFailureHook(storage)
+    try {
+      await fileA.write(enc.encode("before-park"), { offset: 0n })
+      if (mode === KernelParkRaceMode.RETRY) {
+        await clock.advanceBy(BG_SYNC_DEBOUNCE_MS)
+        while (!driverA.awaitsRetry || clock.pendingCount === 0) await settleAsyncWork()
+        expect(driverA.awaitsRetry).toBe(true)
+        expect(clock.scheduledDelays.at(-1)).toBe(FIRST_COMMIT_RETRY_MS)
+        storage.hooks.write = undefined
+      } else {
+        expect(clock.pendingCount).toBe(1)
+      }
+
+      // Pause park()'s commitInternal() before closeGate(): for retry, pause in WRITE_RUNS while
+      // awaitsRetry is still true so the retry wake dispatches onto commitChain.
+      const hold = holdVolumeAOp(
+        mode === KernelParkRaceMode.RETRY ? OpfsIoKind.WRITE_RUNS : OpfsIoKind.PUBLISH_ROOT,
+      )
+      page.emit(PageSignal.Hidden)
+      await hold.entered
+      expect(fs.state.parked).not.toBe(true)
+      expect(driverA.isHolding).toBe(false)
+
+      // Queue a buffered write and a kernel background sync wake on commitChain behind park().
+      const queuedWrite = fileA.write(enc.encode("queued-before-gate"), { offset: 0n })
+      await settleAsyncWork()
+      const syncsBeforeWake = engine.kernelSyncTimes.length
+      await clock.advanceBy(
+        mode === KernelParkRaceMode.RETRY ? FIRST_COMMIT_RETRY_MS : BG_SYNC_DEBOUNCE_MS,
+      )
+      expect(engine.kernelSyncTimes.length).toBe(syncsBeforeWake + 1)
+
+      hold.release()
+      await waitForFsState(fs, (state) => state.parked === true)
+      await queuedWrite
+      expect(driverA.isHolding).toBe(true)
+      expect(driverA.hasPendingWrites).toBe(true)
+
+      // Neither commitChain nor VfsEngine.mutationChain may wedge while parked.
+      await fileA.write(enc.encode("while-parked-ok-now!"), { offset: 0n })
+      await fs.writeFile("/tmp/alive.txt", "ok")
+      expect(dec.decode(await fs.readFile("/tmp/alive.txt"))).toBe("ok")
+
+      // Reattach schedules and durably commits the buffered write.
+      const commitBeforeReattach = driverA.currentCommitSequence
+      page.emit(PageSignal.Visible)
+      await waitForFsState(fs, (state) => state.parked === false)
+      expect(driverA.hasPendingWrites).toBe(true)
+      expect(clock.pendingCount).toBe(1)
+      expect(clock.scheduledDelays.at(-1)).toBe(BG_SYNC_DEBOUNCE_MS)
+
+      const syncsBeforePostReattach = engine.kernelSyncTimes.length
+      await clock.advanceBy(BG_SYNC_DEBOUNCE_MS)
+      expect(engine.kernelSyncTimes.length).toBe(syncsBeforePostReattach + 1)
+      while (driverA.currentCommitSequence === commitBeforeReattach) await settleAsyncWork()
+      expect(driverA.currentCommitSequence).toBeGreaterThan(commitBeforeReattach)
+      expect(driverA.hasPendingWrites).toBe(false)
+      expect(clock.pendingCount).toBe(0)
+      expect(dec.decode((await root.readFile("a.txt")).bytes)).toBe("while-parked-ok-now!")
+    } finally {
+      storage.hooks.write = undefined
+      await fileA.close()
+      await root.close()
+    }
+  },
+)
+
+test("syncAll(KERNEL) skips holding volumes without wedging while explicit page sync still waits at gate", async () => {
+  const { getEngine, fs, page } = await createParkPauseHarness(
+    "park-sync-all-kernel",
+    undefined,
+    true,
+  )
+  const engine = getEngine()
+  const rootMount = engine.listMounts().find((m) => dec.decode(m.at) === "/")!
+  const driverA = engine.getDriverForMount(rootMount.id) as DiskfsDriver
+
+  await fs.writeFile("/a.txt", "init")
+  await fs.sync()
+
+  const root = await engine.openRoot("/")
+  const fileA = await root.open("a.txt", { access: "readwrite" })
+  try {
+    page.emit(PageSignal.Hidden)
+    await waitForFsState(fs, (state) => state.parked === true)
+
+    await fileA.write(enc.encode("parked-dirty"), { offset: 0n })
+    expect(driverA.hasPendingWrites).toBe(true)
+
+    // Best-effort kernel syncAll skips holding volumes cleanly and leaves dirty work intact.
+    const kernelResults = await engine.syncAll(SyncCaller.KERNEL)
+    const durableForA = kernelResults.filter(
+      (res) => res.kind === "durable" && res.volume === driverA.volumeId,
+    )
+    expect(durableForA).toEqual([])
+    expect(driverA.hasPendingWrites).toBe(true)
+
+    await fs.writeFile("/tmp/after-kernel-sync.txt", "ok")
+    expect(dec.decode(await fs.readFile("/tmp/after-kernel-sync.txt"))).toBe("ok")
+
+    // Explicit page sync must NOT falsely skip while parked; it waits until reattach.
+    let explicitSettled = false
+    const explicitSync = fs.sync().then((res) => {
+      explicitSettled = true
+      return res
+    })
+    await settleAsyncWork()
+    expect(explicitSettled).toBe(false)
+
+    const commitBeforeReattach = driverA.currentCommitSequence
+    page.emit(PageSignal.Visible)
+    await waitForFsState(fs, (state) => state.parked === false)
+
+    const pageResults: readonly SyncResult[] = await explicitSync
+    expect(explicitSettled).toBe(true)
+    expect(
+      pageResults.some((res) => res.kind === "durable" && res.volume === driverA.volumeId),
+    ).toBe(true)
+    expect(driverA.currentCommitSequence).toBeGreaterThan(commitBeforeReattach)
+    expect(driverA.hasPendingWrites).toBe(false)
+    expect(dec.decode((await root.readFile("a.txt")).bytes)).toBe("parked-dirty")
+  } finally {
+    await fileA.close()
+    await root.close()
+  }
+})
+
+async function writeRootFile(
+  root: Awaited<ReturnType<VfsEngine["openRoot"]>>,
+  name: string,
+  bytes: Uint8Array,
+): Promise<void> {
+  const handle = await root.open(name, { create: true, truncate: true, access: "readwrite" })
+  try {
+    await handle.write(bytes, { offset: 0n })
+  } finally {
+    await handle.close()
+  }
+}
+
+test("syncBackground rejects with fault and rolls back when volume is both holding and faulted", async () => {
+  // Pre-chain fault precedence: a volume whose gate is closed AND faulted must reject with its fault.
+  const diskA = new ControllableDisk()
+  const driverA = await DiskfsDriver.open(diskA, { formatIfEmpty: true })
+  const engineA = new VfsEngine()
+  await engineA.mount({ at: "/", driver: driverA })
+  const rootA = await engineA.openRoot("/")
+  try {
+    await writeRootFile(rootA, "f.txt", enc.encode("committed"))
+    await driverA.sync(BigInt(Number.MAX_SAFE_INTEGER))
+    await writeRootFile(rootA, "f.txt", enc.encode("uncommitted"))
+    expect(driverA.hasPendingWrites).toBe(true)
+
+    diskA.holding = true
+    diskA.faulted = true
+    await expect(engineA.syncDriver(driverA, SyncCaller.KERNEL)).rejects.toThrow(
+      "Publication faulted",
+    )
+    expect(driverA.isFaulted).toBe(true)
+    // Wait for queued fault settlement rollback on commitChain and confirm uncommitted write dropped.
+    await settleAsyncWork()
+    expect(driverA.hasPendingWrites).toBe(false)
+  } finally {
+    await rootA.close()
+    await driverA.release().catch(() => undefined)
+    await diskA.close()
+  }
+
+  // On-chain / post-barrier fault precedence: a background sync waiting behind a barrier must
+  // reject if the volume becomes both holding and faulted before the next sync step.
+  const diskB = new ControllableDisk()
+  const driverB = await DiskfsDriver.open(diskB, { formatIfEmpty: true })
+  const engineB = new VfsEngine()
+  await engineB.mount({ at: "/", driver: driverB })
+  const rootB = await engineB.openRoot("/")
+  const barrierEntered = Promise.withResolvers<void>()
+  const releaseBarrier = Promise.withResolvers<void>()
+  try {
+    await writeRootFile(rootB, "b.txt", enc.encode("v1"))
+    diskB.beforePublish = async () => {
+      diskB.beforePublish = undefined
+      barrierEntered.resolve()
+      await releaseBarrier.promise
+    }
+    const firstSync = driverB.sync(BigInt(Number.MAX_SAFE_INTEGER))
+    await barrierEntered.promise
+
+    await writeRootFile(rootB, "b.txt", enc.encode("v2"))
+    const bgSync = engineB.syncDriver(driverB, SyncCaller.KERNEL)
+    await settleAsyncWork()
+
+    diskB.holding = true
+    diskB.loss = new Error("detached storage lost")
+    diskB.faulted = true
+    releaseBarrier.resolve()
+    await firstSync
+
+    await expect(bgSync).rejects.toThrow("detached storage lost")
+    expect(driverB.isFaulted).toBe(true)
+  } finally {
+    releaseBarrier.resolve()
+    await rootB.close()
+    await driverB.release().catch(() => undefined)
+    await diskB.close()
+  }
 })

@@ -13,7 +13,7 @@ import {
   wasmMemoryBytes,
 } from "../../proc/intrinsics.js"
 import { ContinuationFailure } from "./completion.js"
-import { ForkError, type LiveBindings, type Runner } from "./continuation.js"
+import { ForkError, type LiveBindings, type Runner } from "./continuation-types.js"
 import type { RuntimeWorkerHost } from "./contracts.js"
 import { WorkerMessageType } from "./message-types.js"
 

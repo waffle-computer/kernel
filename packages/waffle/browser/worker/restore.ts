@@ -19,7 +19,8 @@ import {
 } from "../../proc/intrinsics.js"
 import { isOwnerFaulted } from "../../proc/control.js"
 import { readArena } from "./capture.js"
-import { type CommandContinuation, ForkError } from "./continuation.js"
+import type { CommandContinuation } from "./continuation.js"
+import { ForkError } from "./continuation-types.js"
 import { ContinuationFailure } from "./completion.js"
 import type { RestoreSource } from "./contracts.js"
 import { WorkerMessageType } from "./message-types.js"
@@ -140,7 +141,7 @@ export async function restoreCommand(
     if (!memory) install(image.memory, source, poison)
     command.replay(arena)
     if (!activated) command.fail(ForkError.Lost)
-    return await command.complete(null)
+    return command.complete(null)
   } catch (error) {
     // Guest code that ran out of stack has left by a trap, which stands for its fault.
     if (granted && isInstance(guestOutcome(error), GuestFault)) throw error

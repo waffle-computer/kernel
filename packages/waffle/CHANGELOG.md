@@ -1,5 +1,28 @@
 # @waffle-os/runtime
 
+## 0.0.208
+
+### Patch Changes
+
+- 7957cdd: Fix a WebKit shutdown race that could leave the last frame visible after disposing a display.
+- e105315: On persistent workspaces, programs can now finish small reads while Diskfs writes an unrelated file, as long as the write leaves the blocks safe to read.
+- a82c9eb: Diskfs lets writes that fit in memory proceed while it saves a published file, symlink or tree. Watchers see the change as soon as readers can see it. The durable call still waits for storage to confirm the commit.
+- 9547a57: Track background sync scheduling per Diskfs driver in the kernel Worker and trigger background saves or predecessor waits from accepted buffered writes once unfrozen resident blocks cross 4 MiB or 8 MiB.
+- 2ccdd8f: Add `DisplaySurface.rebindSink(canvas)` for zero-copy cross-document display canvas rebinding with per-document observers and shutdown clear-check compatibility.
+- 1150064: Add `display.createShmOutput()` to stage opaque software image groups and publish committed frames to a document-local canvas.
+- 94209cd: Skip starting new Diskfs commits for best-effort kernel background syncs when a volume's storage gate is holding, preventing queued background wakes behind a park from wedging the commit and mutation chains while preserving explicit sync semantics and post-reattach flushing.
+- 4797f48: Keep `/proc/<pid>/stat` and `/proc/stat` CPU accounting monotonic across `SIGKILL`, lane detach, and process exit settlement by moving per-image live CPU slots into `ProcessDirectory` with owner-only per-row seqlock folding.
+- a406a3c: Deliver an uncaught guest error once to the process's terminal or redirected stderr. If another thread replaces stderr during delivery, stop before writing to the new destination.
+- f7c8508: Nonblocking reads from inherited pipes and reopened FIFOs now return queued bytes immediately. Once the last writer closes, readers drain those bytes before seeing EOF.
+
+  The pipe layout changes from 9 to 10. Use the same runtime build in the host and every bundled Worker. Embedders can remove the pipe relay options and calls to `pumpRelay()` or `startRelay()`. The broker still watches for closure and recovers stopped Workers.
+
+- 848f62b: A program that runs out of stack now ends by `SIGSEGV` (status 139), as it does on Linux. Before, it exited with status 1 and printed the browser's own `RangeError`, and a stack that ran out inside a system call could come back to the program as `EIO` or `ENOMEM`.
+- 742a43b: Copy full descriptor tables across multipart VFS staging snapshots during threaded `fork()`, loading fork request and snapshot codecs on demand.
+- 05ec4a8: The runtime now rejects inconsistent filesystem replies when starting a child process. If cleanup also fails, the caller receives the original spawn error and the runtime reports the cleanup failure separately.
+- 7ea27c9: Waffle checks OPFS storage again after a file lookup completes. If site data was cleared during the lookup, the worker can report the loss before trying to open the old file, which could leave storage unusable across tabs in Chromium.
+- 02a7475: Bound the filesystem Worker's background sync debounce to five seconds from the first unsaved change so continuous writes cannot starve automatic saves.
+
 ## 0.0.207
 
 ### Patch Changes

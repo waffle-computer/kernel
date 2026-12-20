@@ -129,8 +129,11 @@ async function syncAttachedDriver(
 ): Promise<SyncResult | undefined> {
   if (attachment.release) return hearDriverLastCommit(host, attachment, caller)
   const { driver } = attachment
-  const result = await driver.sync(BigInt(Number.MAX_SAFE_INTEGER))
-  if (result.kind === "durable") await host.emitWatchDurable(driver, result)
+  const result =
+    caller === SyncCaller.KERNEL && driver.syncBackground
+      ? await driver.syncBackground()
+      : await driver.sync(BigInt(Number.MAX_SAFE_INTEGER))
+  if (result?.kind === "durable") await host.emitWatchDurable(driver, result)
   return result
 }
 
