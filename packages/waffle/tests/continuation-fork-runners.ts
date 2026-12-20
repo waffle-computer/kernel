@@ -5,7 +5,9 @@ import { InterruptProfile } from "../core/interrupt-profile.js"
 import { sha256Hex } from "../interrupt/admitted-store.js"
 import { ContinuationAbi as abi } from "../interrupt/continuation-abi.js"
 import { type PreparedReceipt, WAFFLIFY_REVISION } from "../interrupt/prepared.js"
-import { WasmForkImport, WasmImportModule } from "../memory/wasm-format.js"
+import { MapPolicy, MapProfile } from "../interrupt/rewind-map.js"
+import { WasmForkImport, WasmImportModule, WasmSection } from "../memory/wasm-format.js"
+import { uleb } from "./fixtures/n1-wasm-programs.js"
 
 /**
  * Hand-written runners for the continuation ABI. A receipt pins even a malformed command, so each
@@ -68,7 +70,8 @@ function words(values: readonly number[]) {
   return Array.from(bytes, (byte) => `\\${byte.toString(16).padStart(2, "0")}`).join("")
 }
 
-// One valid header and first chunk, with the top record just past the chunk header.
+// One valid header and first chunk, with an empty globals-image trailer at the top of the chunk.
+const GLOBALS_IMAGE_MARKER = 0xffff_ffff
 const arenaData = `
   (data (i32.const ${ARENA}) "${words([
     abi.arena_magic,
@@ -80,7 +83,7 @@ const arenaData = `
     firstChunk,
     0,
   ])}")
-  (data (i32.const ${firstChunk}) "${words([0, 0, capacity, 0])}")
+  (data (i32.const ${firstChunk}) "${words([0, 0, capacity, 0, 0, GLOBALS_IMAGE_MARKER])}")
   (data (i32.const 16) "${words([32, 1])}")
   (data (i32.const 32) "X")`
 
@@ -165,9 +168,14 @@ const mixedRaw = `(module
     (drop (call $resume))
     (drop (call $begin))))`
 
+const RUNNER_DEFINED_FUNCS = 4
+const RUNNER_BASE_IMPORTS = 7
+
 function runnerWat({ first, parent = "", child = "", extra = "" }: Runner) {
   const proc = WasmImportModule.RuntimeProc
   const { exports } = abi
+  const importedFuncs = RUNNER_BASE_IMPORTS + (extra ? 1 : 0)
+  const totalFuncs = importedFuncs + RUNNER_DEFINED_FUNCS
   return `(module
   (import "${proc}" "__waffle_fatal" (func (result i32)))
   (import "${proc}" "${WasmForkImport.Reserve}" (func $reserve (result i32)))
@@ -177,6 +185,8 @@ function runnerWat({ first, parent = "", child = "", extra = "" }: Runner) {
   (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
   (import "wasi_snapshot_preview1" "proc_raise" (func $raise (param i32) (result i32)))
   (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
+  (table (export "${exports.copies_table}") 0 0 funcref)
+  (table (export "${exports.funcs_table}") ${totalFuncs} ${totalFuncs} funcref)
   (memory (export "memory") 2)
   ${arenaData}
   (global $mode (mut i32) (i32.const ${modes.NORMAL}))
@@ -194,6 +204,44 @@ function runnerWat({ first, parent = "", child = "", extra = "" }: Runner) {
         (if (global.get $parent) (then ${parent}) (else ${child}))
         (return)))
     ${first}))`
+}
+
+function appendMinimalRewindMap(
+  wasm: Uint8Array<ArrayBuffer>,
+  importedFuncs: number,
+  totalFuncs: number,
+): Uint8Array<ArrayBuffer> {
+  const payload: number[] = []
+  const push = (...values: number[]) => payload.push(...values)
+  push(...uleb(abi.abi_revision))
+  push(MapProfile.Ordinary, MapPolicy.Countdown)
+  push(...uleb(1))
+  push(...uleb(totalFuncs), ...uleb(importedFuncs))
+  // holeFlags: FATAL at index 0
+  push(1, ...uleb(0))
+  // pass globals (mode..arena = 0), abiGlobal = 2, hasCountdown = 1, countdownGlobal = 0
+  push(0, 0, 0, 0, 0, 0, 2, 1, 0)
+  // globalsPayloadBytes = 0, savedGlobals = 0
+  push(0, 0)
+  // 5 empty numeric global accessor groups (getCount = 0, setCount = 0)
+  push(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+  // leaf, root_wrapper, rewind, grow, pop_chunk
+  push(
+    ...uleb(importedFuncs),
+    ...uleb(importedFuncs + 3),
+    ...uleb(importedFuncs + 2),
+    ...uleb(importedFuncs),
+    ...uleb(importedFuncs),
+  )
+  // optFlags = 0, copiesTable = 0, funcsTable = 1, guestTables = 0, tagCount = 0, layouts = 0, closures = 0
+  push(0, 0, 1, 0, 0, 0, 0)
+  const nameBytes = Array.from(new TextEncoder().encode(abi.companion.rewind_map_section))
+  const sectionBody = uleb(nameBytes.length).concat(nameBytes, payload)
+  const section = ([WasmSection.Custom] as number[]).concat(uleb(sectionBody.length), sectionBody)
+  const combined = new Uint8Array(wasm.byteLength + section.length)
+  combined.set(wasm, 0)
+  combined.set(section, wasm.byteLength)
+  return combined
 }
 
 async function compile(name: string, wat: string) {
@@ -222,7 +270,13 @@ async function selfReceipt(bytes: Uint8Array<ArrayBuffer>): Promise<PreparedRece
 export async function buildRunnerProbes() {
   const prepared: Record<string, { bytes: Uint8Array<ArrayBuffer>; receipt: PreparedReceipt }> = {}
   for (const [name, runner] of Object.entries(runners)) {
-    const bytes = await compile(`${name}.wat`, runnerWat(runner))
+    const importedFuncs = RUNNER_BASE_IMPORTS + (runner.extra ? 1 : 0)
+    const rawBytes = await compile(`${name}.wat`, runnerWat(runner))
+    const bytes = appendMinimalRewindMap(
+      rawBytes,
+      importedFuncs,
+      importedFuncs + RUNNER_DEFINED_FUNCS,
+    )
     prepared[name] = { bytes, receipt: await selfReceipt(bytes) }
   }
   return { prepared, raw: { [MIXED_RAW]: await compile(`${MIXED_RAW}.wat`, mixedRaw) } }

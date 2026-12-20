@@ -1,6 +1,7 @@
 import type { ExecCaller } from "../proc/table.js"
 import { bootEpochNs } from "../core/control/boot-clock.js"
-import { continuationHooks } from "./process-broker/continuation/hooks.js"
+import { CompanionModuleCache } from "../interrupt/companion-store.js"
+import { continuationHooks, registerCompanionCache } from "./process-broker/continuation/hooks.js"
 import type { RestoreLauncher } from "./process-broker/continuation/launch.js"
 import { RestoreStep } from "../proc/owner/message-types.js"
 import type { RestorePageMessage } from "../proc/owner/service-messages.js"
@@ -221,6 +222,7 @@ export class BrowserProcessBroker {
   private readonly served: ServedAttachments
   private readonly images: ProcessImages
   private readonly sharedGuests: SharedMemoryHost
+  private readonly companions: CompanionModuleCache
   private readonly fences = new Map<number, Promise<void>>()
   /** Fences the supervisor took for a retirement, which reports their failure itself. */
   private readonly retirementFences = new WeakSet<Promise<void>>()
@@ -256,6 +258,7 @@ export class BrowserProcessBroker {
     this.restores ??= loadRestoreLauncher({
       images: this.images,
       receipts: this.owners.receipts,
+      companions: this.companions,
       workers: this.workers,
       hooks: () => continuationHooks(this),
       disposed: () => this.suspended,
@@ -287,6 +290,8 @@ export class BrowserProcessBroker {
       (error) => this.report(error),
       strategies?.retirementClock ?? hostPumpClock,
     )
+    this.companions = new CompanionModuleCache({ reservations: options.reservations })
+    registerCompanionCache(this, this.companions)
     // The host's collection is the method itself, called with the broker as its receiver.
     this.collectRuntimeProcess =
       strategies?.collectProcess?.((pid, directory) => this.collectFromRoots(pid, directory)) ??
@@ -496,6 +501,7 @@ export class BrowserProcessBroker {
       {
         transport: this.transport,
         sharedGuests: this.sharedGuests,
+        companions: this.companions,
         workers: this.workers,
         pipes: this.pipes,
         pipeReturns: this.pipeReturns,
@@ -1489,6 +1495,7 @@ export class BrowserProcessBroker {
     suspendBrokerProcesses({
       stopHelpers: () => {
         this.forkPrecommit.dispose()
+        this.companions.dispose()
         this.accesses.dispose()
         this.workers.dispose()
         const { clear } = this.pumpClock
@@ -1598,7 +1605,10 @@ export class BrowserProcessBroker {
             this.images.unproven,
           ],
           {
-            disposeForkPrecommit: () => this.forkPrecommit.dispose(),
+            disposeForkPrecommit: () => {
+              this.forkPrecommit.dispose()
+              this.companions.dispose()
+            },
             closeWatches: () => this.membership.closeWatches(),
             observationOwners: this.observationOwners.values(),
             stopTracking: this.stopTracking,

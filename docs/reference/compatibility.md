@@ -12,8 +12,8 @@ describes this checkout.
 | Component                     | Published on npm                                                                                                                                                    | Kernel source                                                                  |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | Runtime                       | [`@waffle-os/runtime@0.0.179`](https://www.npmjs.com/package/@waffle-os/runtime/v/0.0.179) at [6e3bce3a](https://github.com/waffle-computer/kernel/commit/6e3bce3a) | [Workspace package](../../packages/waffle/package.json) with unreleased changes |
-| Runtime `waffleHostInterface` | 6                                                                                                                                                                   | 9                                                                              |
-| Program set                   | [`@waffle-os/base@0.0.25`](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25), interface 4, 35 commands                                                        | Base sources require interface 9 and include threaded `dd`, 36 commands in all |
+| Runtime `waffleHostInterface` | 6                                                                                                                                                                   | 10                                                                              |
+| Program set                   | [`@waffle-os/base@0.0.25`](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25), interface 4, 35 commands                                                        | Base sources require interface 10 and include threaded `dd`, 36 commands in all |
 | Waffle wasi-libc              | `waffle-v0.4.10`                                                                                                                                                    | [`waffle-v0.4.33`](../../packages/waffle/scripts/wasi-libc.json)                |
 | Filesystem storage            | `memory`, `opfs`, `indexeddb`, `auto`                                                                                                                               | `memory` by default, `opfs` for persistence                                    |
 
@@ -37,7 +37,7 @@ guest imports.
 The two npm packages in the table differ on this check. The
 [quickstart](../getting-started.md) exercises one working command.
 It doesn't establish compatibility for the other commands. For interface
-9, choose a runtime and programs qualified together or rebuild from the
+10, choose a runtime and programs qualified together or rebuild from the
 matching sources. Rebuild C and [C++20](../cpp.md) guests with the
 corresponding sysroot. Check [Wafflify receipts](../contributor/wafflify.md)
 separately for prepared programs.

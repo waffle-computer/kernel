@@ -1,3 +1,4 @@
+import type { CompanionModuleCache } from "../../interrupt/companion-store.js"
 import { ThreadParkManager } from "./threads/park.js"
 import type { ContextKey } from "../../vfs/types.js"
 import { isMainSpareEligible, MainImageLauncher, type MainImage } from "./threads/main-launch.js"
@@ -204,6 +205,7 @@ export class ProcessImages {
       readonly pipeReturns: PipeReturns
       readonly rootDirectories: RootDirectories
       readonly sharedGuests: SharedMemoryHost
+      readonly companions: CompanionModuleCache
       readonly terminalOutputs: TerminalOutputs
       readonly admission: SenderAdmission
       readonly commands: CommandScopes
@@ -1141,6 +1143,7 @@ export class ProcessImages {
   private threadLaunchHost(): ThreadLaunchHost {
     return (this.#threadHost ??= {
       reservations: this.options.reservations,
+      companions: this.owners.companions,
       threadParks: this.threadParks,
       socketLanes: this.socketLanes,
       egress: this.egress,

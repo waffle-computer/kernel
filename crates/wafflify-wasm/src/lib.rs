@@ -7,6 +7,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::{Cell, RefCell};
 use wafflify::interrupt::Profile;
+use wafflify::lazy::{SynthesisOptions, TargetOrdinals, synthesize_companion as synthesize};
 use wafflify::{MAX_INPUT_BYTES, ProcessOptions};
 use wafflify_cli::{check_cutoff, receipt_json};
 
@@ -101,6 +102,28 @@ pub extern "C" fn process(supervised: bool) -> bool {
             Err(error) => {
                 call.output.clear();
                 call.message = error;
+                false
+            }
+        }
+    })
+}
+
+/// Synthesizes the whole-closure lazy companion for a prepared ABI 2 `main.wasm` buffer placed
+/// into `input` via [`allocate`]. On success `output`/`output_len` holds the companion Wasm
+/// bytes; on failure `message`/`message_len` holds a UTF-8 diagnostic.
+#[unsafe(no_mangle)]
+pub extern "C" fn synthesize_companion() -> bool {
+    CALL.with_borrow_mut(|call| {
+        let input = std::mem::take(&mut call.input);
+        match synthesize(&input, TargetOrdinals::All, &SynthesisOptions::default()) {
+            Ok(companion) => {
+                call.output = companion.bytes;
+                call.message.clear();
+                true
+            }
+            Err(error) => {
+                call.output.clear();
+                call.message = error.to_string();
                 false
             }
         }

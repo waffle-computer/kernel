@@ -19,12 +19,12 @@ test("the host interface pins the wafflify revision", () => {
   expect({
     waffleHostInterface: runtimeManifest.waffleHostInterface,
     wafflifyRevision: WAFFLIFY_REVISION,
-  }).toEqual({ waffleHostInterface: 9, wafflifyRevision: 6 })
+  }).toEqual({ waffleHostInterface: 10, wafflifyRevision: 7 })
 })
 
 test("parseHostInterface and assertWaffleFamilyManifest enforce positive safe integer contracts", () => {
   const provided = parseHostInterface(runtimeManifest.waffleHostInterface, "runtime")
-  expect(Number(provided)).toBe(9)
+  expect(Number(provided)).toBe(10)
   expect(
     assertWaffleFamilyManifest(
       {

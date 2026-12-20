@@ -1,3 +1,7 @@
+import type {
+  CompanionCacheOptions,
+  CompanionModuleCache,
+} from "../../../interrupt/companion-store.js"
 import { bytes, type RuntimeReservations } from "../../../memory/reservations.js"
 import type { PublicationProbe } from "../../../proc/owner/message-types.js"
 import type { ThreadParkHold } from "../threads/park.js"
@@ -40,6 +44,8 @@ export interface ContinuationHooks {
   diagnostic?(event: import("../../../proc/owner/service-messages.js").RestoreDiagnostic): void
   readonly reserveSignal?: number
   readonly stopUnwindMs?: number
+  readonly companionDeadlineMs?: number
+  readonly companionSynthesize?: CompanionCacheOptions["synthesizeHook"]
   begin?(attempt: ContinuationAttempt): void
   readonly failParentRewind?: boolean
   readonly exitParent?: PublicationProbe
@@ -62,6 +68,16 @@ export interface ContinuationHooks {
 
 /** Private to the command owner. A test can intercept one broker without handing it out. */
 const installed = new WeakMap<BrowserProcessBroker, ContinuationHooks>()
+const companionCaches = new WeakMap<BrowserProcessBroker, CompanionModuleCache>()
+
+/** Bind `broker`'s per-runtime companion module cache for private hook eviction. */
+export function registerCompanionCache(
+  broker: BrowserProcessBroker,
+  cache: CompanionModuleCache,
+): void {
+  companionCaches.set(broker, cache)
+}
+
 export async function installContinuationHooks(
   runtime: Parameters<typeof commandOwners.get>[0],
   hooks: ContinuationHooks,
@@ -78,6 +94,17 @@ export async function installContinuationHooks(
 
 export function continuationHooks(broker: BrowserProcessBroker) {
   return installed.get(broker)
+}
+
+/** Evict cached compiled continuation companions on `runtime`'s broker (for test coverage). */
+export async function evictContinuationCompanions(
+  runtime: Parameters<typeof commandOwners.get>[0],
+  key?: string,
+): Promise<void> {
+  const owner = commandOwners.get(runtime)
+  if (!owner) throw new Error("unregistered runtime")
+  const { broker } = await owner()
+  companionCaches.get(broker)?.evict(key)
 }
 
 const attempts = new WeakMap<WorkerImage, ContinuationAttempt>()
@@ -97,6 +124,7 @@ export function probeFork(
   const {
     reserveSignal,
     failParentRewind,
+    companionDeadlineMs,
     capture,
     beforeFinish,
     rewinding,
@@ -104,7 +132,7 @@ export function probeFork(
     afterGrant,
   } = hooks
   if (!capture && !beforeFinish && !rewinding && !rewindCheckpoint && !afterGrant)
-    return { reserveSignal, failParentRewind }
+    return { reserveSignal, failParentRewind, companionDeadlineMs }
   const gate = reservations.buffer("control", {
     kind: "fixed-buffer",
     length: bytes(Int32Array.BYTES_PER_ELEMENT),
@@ -134,6 +162,7 @@ export function probeFork(
     gate,
     reserveSignal,
     failParentRewind,
+    companionDeadlineMs,
     capture: Boolean(capture),
     beforeFinish: Boolean(beforeFinish),
     rewinding: Boolean(rewinding),

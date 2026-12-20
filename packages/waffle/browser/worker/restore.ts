@@ -8,6 +8,7 @@ import {
   Int32ArrayConstructor,
   Uint32ArrayConstructor,
   Uint8ArrayConstructor,
+  WasmInstanceConstructor,
   arrayBufferLength,
   atomicsCompareExchange,
   atomicsLoad,
@@ -47,7 +48,7 @@ function instantiate(
   poison: Poison,
 ): WebAssembly.Instance {
   try {
-    return new WebAssembly.Instance(module, imports)
+    return new WasmInstanceConstructor(module, imports)
   } catch (error) {
     if (isFailedAllocation(error)) poison(error, ENOMEM)
     throw error
@@ -177,6 +178,7 @@ export async function restoreCommand(
   }
   function gate(instance: WebAssembly.Instance, memory: WebAssembly.Memory) {
     if (stopped()) return command.fail(ForkError.Lost)
+    command.clearLazySlots()
     readArena(memory, arena, source.snapshot.generation)
     readyPosted = true
     post({ type: WorkerMessageType.RESTORE_READY, id })
@@ -214,10 +216,14 @@ export async function restoreCommand(
     const instance = instantiate(request.module, command.imports(rooted), poison)
     const image = command.restore(instance)
     if (!memory) install(image.memory, source, poison)
+    if (source.companionModule && source.lazyOrdinals && source.lazyOrdinals.length > 0) {
+      command.bindRestoreCompanion(source.companionModule, source.lazyOrdinals, poison)
+    }
     command.replay(arena)
     if (!activated) command.fail(ForkError.Lost)
     return command.complete(null)
   } catch (error) {
+    command.clearLazySlots()
     // Guest code that ran out of stack has left by a trap, which stands for its fault.
     if (granted && isInstance(guestOutcome(error), GuestFault)) throw error
     if (activated) throw command.failure(error)

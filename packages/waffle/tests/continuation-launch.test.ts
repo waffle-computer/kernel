@@ -35,6 +35,7 @@ import { PARK_LANE_BYTES, ParkLaneWord, PermitState } from "../core/control/park
 import { resumeCommand } from "../core/wasi.js"
 import { preparedContinuations } from "../core/wasi/preview1-abi-summary.js"
 import { registerSendOrThrowPost } from "../core/worker-post.js"
+import { CompanionModuleCache } from "../interrupt/companion-store.js"
 import { ContinuationAbi } from "../interrupt/continuation-abi.js"
 import { defaultSharedMemoryPlatform } from "../memory/platform.js"
 import { bytes, declareSharedMemoryPlatform, SharedMemoryLedger } from "../memory/reservations.js"
@@ -385,6 +386,7 @@ async function runRestoreControlCase(mode: ControlFault) {
     processOwnerImageStopped: (key, proven) => ownerHost.imageStopped(key, proven),
     report() {},
   }
+  const companions = new CompanionModuleCache({ reservations })
   const images = new ProcessImages(
     { table, filesystem, registry, reservations },
     {
@@ -398,6 +400,7 @@ async function runRestoreControlCase(mode: ControlFault) {
         set: setTimeout,
         clear: clearTimeout,
       }),
+      companions,
       terminalOutputs,
       admission: {} as SenderAdmission,
       commands: new CommandScopes(),
@@ -438,6 +441,7 @@ async function runRestoreControlCase(mode: ControlFault) {
           rollback: async () => {},
         }) as unknown as Awaited<ReturnType<SpawnReceipts["prepareRestore"]>>,
     },
+    companions,
     send(event) {
       if (event.kind === RestoreStep.FAILED) failed.resolve(event)
     },

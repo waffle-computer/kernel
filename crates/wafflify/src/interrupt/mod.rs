@@ -21,10 +21,12 @@ pub mod signatures;
 mod types;
 
 pub(crate) use growth::Growth;
+pub(crate) use sections::finalize_uninstrumented;
 
 use crate::MAX_INPUT_BYTES;
 use crate::functions::FunctionMap;
 use crate::hints::FunctionHints;
+use crate::rewind_map::RewindMapDraft;
 use alloc::string::String;
 use alloc::vec::Vec;
 use wasmparser::{BinaryReaderError, Validator, WasmFeatures};
@@ -203,15 +205,18 @@ pub fn instrument(
             bytes.len()
         )));
     }
-    instrument_transformed(bytes, options, hints)
+    instrument_transformed(bytes, options, hints, None)
 }
 
 /// [`instrument`] on the fork transform's output, which is not held to the input limit: the
-/// transform can grow a module that was within it to several times its size.
+/// transform can grow a module that was within it to several times its size. When `rewind_map`
+/// is `Some`, also emits `__wafflify_funcs`, its active identity elements, all generated table
+/// exports, and the finalized `wafflify.rewind_map` custom section.
 pub(crate) fn instrument_transformed(
     bytes: &[u8],
     options: &InterruptOptions,
     hints: &[FunctionHints],
+    rewind_map: Option<&RewindMapDraft>,
 ) -> Result<Instrumented, InterruptError> {
     if options.interval == 0 || options.interval > MAX_INTERVAL {
         return Err(InterruptError::new("interval must be a positive i32"));
@@ -221,7 +226,7 @@ pub(crate) fn instrument_transformed(
             "original module is not valid WebAssembly: {reason}"
         ))
     })?;
-    let (output, mut stats, functions) = sections::rewrite(bytes, options, hints)?;
+    let (output, mut stats, functions) = sections::rewrite(bytes, options, hints, rewind_map)?;
     validate(&output).map_err(|reason| {
         InterruptError::new(alloc::format!(
             "rewritten module failed validation: {reason}"

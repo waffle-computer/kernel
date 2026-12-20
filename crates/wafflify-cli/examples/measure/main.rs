@@ -6,6 +6,7 @@ use std::fs;
 use std::time::Instant;
 use wafflify::{
     OPTIMIZING_TIER_MAX_BODY_BYTES, ProcessOptions, TransformStats, fork_transform, instrument,
+    process,
 };
 use wasmparser::{Parser, Payload, TypeRef};
 
@@ -64,8 +65,7 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let fork = fork_transform(&bytes, &options).map_err(|error| error.to_string())?;
     let transform_ms = started.elapsed().as_secs_f64() * 1000.;
-    let output = instrument(&fork.bytes, &options.interrupt, &fork.hints)
-        .map_err(|error| error.to_string())?;
+    let output = process(&bytes, &options).map_err(|error| error.to_string())?;
     let plain_bytes = instrument(&bytes, &options.interrupt, &[])
         .map_err(|error| error.to_string())?
         .bytes;
@@ -73,7 +73,7 @@ fn main() -> Result<()> {
     let after = bodies(&output.bytes)?;
     let stats = &fork.stats;
     let (largest, breaches) = rewind_sizes(&after, before.imports, stats);
-    let hot = loops::hot_functions(&bytes, &fork, before.imports)?;
+    let hot = loops::hot_functions(&bytes, &fork, &output.bytes, before.imports)?;
     fs::write(plain, &plain_bytes)?;
     fs::write(candidate, &output.bytes)?;
     fs::write(raw, &fork.bytes)?;

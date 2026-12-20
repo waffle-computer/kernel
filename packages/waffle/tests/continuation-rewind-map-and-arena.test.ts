@@ -1,0 +1,442 @@
+import { expect, test } from "bun:test"
+import { InterruptProfile } from "../core/interrupt-profile.js"
+import { sha256Hex } from "../interrupt/admitted-store.js"
+import {
+  ArenaWalkError,
+  MAX_WALK_CHUNKS,
+  MAX_WALK_FRAMES,
+  walkArena,
+} from "../interrupt/arena-walk.js"
+import { ContinuationAbi as abi } from "../interrupt/continuation-abi.js"
+import { compileInterruptibleOwned } from "../interrupt/loader-internal.js"
+import {
+  ClosureKind,
+  decodeRewindMap,
+  extractRewindMap,
+  lazyOrdinalsOf,
+  MapPolicy,
+  MapProfile,
+  type RewindMap,
+} from "../interrupt/rewind-map.js"
+import { loadWafflify } from "../interrupt/wafflify.js"
+import { WasmImportKind, WasmSection } from "../memory/wasm-format.js"
+import { ExecutableFormatError } from "../proc/start-failure.js"
+import { uleb } from "./fixtures/n1-wasm-programs.js"
+import { compileWat } from "./fixtures/preview1-runtime.js"
+
+const prepare = await loadWafflify()
+const encoder = new TextEncoder()
+
+function buildCustomSection(name: string, payload: readonly number[]): Uint8Array {
+  const nameBytes = Array.from(encoder.encode(name))
+  const body = uleb(nameBytes.length).concat(nameBytes, payload)
+  return new Uint8Array(([WasmSection.Custom] as number[]).concat(uleb(body.length), body))
+}
+
+function appendSection(wasm: Uint8Array, section: Uint8Array): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(wasm.byteLength + section.byteLength)
+  out.set(wasm, 0)
+  out.set(section, wasm.byteLength)
+  return out
+}
+
+function readUleb(bytes: Uint8Array, start: number): readonly [number, number] {
+  let value = 0
+  let at = start
+  for (let shift = 0; ; shift += 7) {
+    const byte = bytes[at++]!
+    value |= (byte & 0x7f) << shift
+    if ((byte & 0x80) === 0) return [value, at]
+  }
+}
+
+function readCustomSectionName(bytes: Uint8Array, payloadStart: number): readonly [string, number] {
+  const [nameLen, nameStart] = readUleb(bytes, payloadStart)
+  const nameEnd = nameStart + nameLen
+  return [new TextDecoder().decode(bytes.subarray(nameStart, nameEnd)), nameEnd]
+}
+
+function stripCustomSection(wasm: Uint8Array, targetName: string): Uint8Array<ArrayBuffer> {
+  const out: number[] = Array.from(wasm.subarray(0, 8))
+  let at = 8
+  while (at < wasm.byteLength) {
+    const start = at
+    const id = wasm[at++]!
+    const [size, payloadStart] = readUleb(wasm, at)
+    const payloadEnd = payloadStart + size
+    const isTarget =
+      id === WasmSection.Custom && readCustomSectionName(wasm, payloadStart)[0] === targetName
+    if (!isTarget) {
+      for (let i = start; i < payloadEnd; i++) out.push(wasm[i]!)
+    }
+    at = payloadEnd
+  }
+  return new Uint8Array(out)
+}
+
+function extractRawRewindMapPayload(wasm: Uint8Array): Uint8Array {
+  let at = 8
+  while (at < wasm.byteLength) {
+    const id = wasm[at++]!
+    const [size, payloadStart] = readUleb(wasm, at)
+    const payloadEnd = payloadStart + size
+    if (id === WasmSection.Custom) {
+      const [name, contentStart] = readCustomSectionName(wasm, payloadStart)
+      if (name === abi.companion.rewind_map_section) return wasm.slice(contentStart, payloadEnd)
+    }
+    at = payloadEnd
+  }
+  throw new Error("missing rewind map section")
+}
+
+async function samplePreparedFork() {
+  const wat = `(module
+    (import "wafflify" "suspend" (func $suspend (param i32 i32) (result i32)))
+    (import "runtime_proc" "fork_reserve" (func $reserve (result i32)))
+    (import "runtime_proc" "fork_resume" (func $resume (result i32)))
+    (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+    (memory (export "memory") 2)
+    (table 2 funcref)
+    (tag $t (param i32))
+    (global $g (mut i32) (i32.const 1))
+    (func $callee (result i32)
+      (global.set $g (i32.add (global.get $g) (i32.const 1)))
+      (if (i32.eqz (call $reserve))
+        (then
+          (drop (call $suspend (i32.const 1024) (i32.const 65536)))
+          (return (call $resume))))
+      (global.get $g))
+    (func $indirect_reader (result i32)
+      (drop (table.size 0))
+      (call $callee))
+    (func (export "_start")
+      (drop
+        (block $caught (result i32)
+          (try_table (catch $t $caught)
+            (drop (call $indirect_reader)))
+          (i32.const 0)))
+      (call $exit (i32.const 0))))`
+  const raw = await compileWat("sample-fork.wat", wat)
+  return prepare(raw, InterruptProfile.Ordinary)
+}
+
+async function rebindReceipt(
+  base: Awaited<ReturnType<typeof samplePreparedFork>>,
+  bytes: Uint8Array<ArrayBuffer>,
+) {
+  return {
+    ...base.receipt,
+    output: { bytes: bytes.byteLength, sha256: await sha256Hex(bytes) },
+  }
+}
+
+test("ABI 2 admission validates rewind_map, tables, tags, accessors and rejects tampering", async () => {
+  const prepared = await samplePreparedFork()
+  const map = extractRewindMap(prepared.bytes)
+  expect(map.abiRevision).toBe(abi.abi_revision)
+  expect(map.profile).toBe(MapProfile.Ordinary)
+  expect(map.tagCount).toBe(1)
+  expect(map.guestTables.length).toBe(1)
+  expect(map.guestTables[0]?.maximum).toBeUndefined()
+  expect(lazyOrdinalsOf(map).length).toBeGreaterThan(0)
+
+  // Baseline valid module loads cleanly.
+  const admitted = await compileInterruptibleOwned(prepared.bytes, InterruptProfile.Ordinary, {
+    prepared: prepared.receipt,
+  })
+  expect(admitted).toBeInstanceOf(WebAssembly.Module)
+
+  // Missing wafflify.rewind_map section is rejected.
+  const withoutMap = stripCustomSection(prepared.bytes, abi.companion.rewind_map_section)
+  expect(WebAssembly.validate(withoutMap)).toBe(true)
+  await expect(
+    compileInterruptibleOwned(withoutMap, InterruptProfile.Ordinary, {
+      prepared: await rebindReceipt(prepared, withoutMap),
+    }),
+  ).rejects.toBeInstanceOf(ExecutableFormatError)
+
+  // Duplicate wafflify.rewind_map section is rejected.
+  const rawPayload = extractRawRewindMapPayload(prepared.bytes)
+  const duplicated = appendSection(
+    prepared.bytes,
+    buildCustomSection(abi.companion.rewind_map_section, Array.from(rawPayload)),
+  )
+  await expect(
+    compileInterruptibleOwned(duplicated, InterruptProfile.Ordinary, {
+      prepared: await rebindReceipt(prepared, duplicated),
+    }),
+  ).rejects.toBeInstanceOf(ExecutableFormatError)
+
+  // Truncated and trailing-byte payloads are rejected.
+  expect(() => decodeRewindMap(rawPayload.subarray(0, rawPayload.byteLength - 1))).toThrow(
+    ExecutableFormatError,
+  )
+  expect(() => decodeRewindMap(new Uint8Array([...rawPayload, 0]))).toThrow(ExecutableFormatError)
+
+  // Wrong ABI version (1) and Uninstrumented profile (0) are rejected.
+  const wrongVersion = rawPayload.slice()
+  wrongVersion[0] = 1
+  expect(() => decodeRewindMap(wrongVersion)).toThrow(ExecutableFormatError)
+
+  const uninstrumented = rawPayload.slice()
+  uninstrumented[1] = MapProfile.Uninstrumented
+  uninstrumented[2] = MapPolicy.Countdown
+  uninstrumented[3] = 0
+  const uninstrumentedWasm = appendSection(
+    withoutMap,
+    buildCustomSection(abi.companion.rewind_map_section, Array.from(uninstrumented)),
+  )
+  await expect(
+    compileInterruptibleOwned(uninstrumentedWasm, InterruptProfile.Ordinary, {
+      prepared: await rebindReceipt(prepared, uninstrumentedWasm),
+    }),
+  ).rejects.toBeInstanceOf(ExecutableFormatError)
+
+  // Mutating exported accessor, tag, or reserved table names is rejected.
+  for (const name of [
+    abi.exports.get_i32,
+    `${abi.exports.tag_prefix}0`,
+    abi.exports.copies_table,
+    abi.exports.funcs_table,
+    `${abi.exports.guest_table_prefix}0`,
+  ]) {
+    const mutated = prepared.bytes.slice()
+    const pattern = encoder.encode(name)
+    const offset = Buffer.from(mutated).indexOf(pattern)
+    expect(offset).toBeGreaterThan(0)
+    mutated[offset + pattern.length - 1] = "Z".charCodeAt(0)
+    expect(WebAssembly.validate(mutated)).toBe(true)
+    await expect(
+      compileInterruptibleOwned(mutated, InterruptProfile.Ordinary, {
+        prepared: await rebindReceipt(prepared, mutated),
+      }),
+    ).rejects.toBeInstanceOf(ExecutableFormatError)
+  }
+})
+
+test("raw guest input exporting reserved __wafflify_* or carrying wafflify.rewind_map is refused", async () => {
+  const reservedExportWat = `(module
+    (import "wafflify" "suspend" (func $suspend (param i32 i32) (result i32)))
+    (memory (export "memory") 1)
+    (func (export "__wafflify_custom"))
+    (func (export "_start") (drop (call $suspend (i32.const 1024) (i32.const 65536)))))`
+  const reservedExportBytes = await compileWat("reserved-export.wat", reservedExportWat)
+  expect(() => prepare(reservedExportBytes, InterruptProfile.Ordinary)).toThrow(/__wafflify_/)
+
+  const plainWat = `(module
+    (import "wafflify" "suspend" (func $suspend (param i32 i32) (result i32)))
+    (memory (export "memory") 1)
+    (func (export "_start") (drop (call $suspend (i32.const 1024) (i32.const 65536)))))`
+  const plainBytes = await compileWat("reserved-section.wat", plainWat)
+  const withSection = appendSection(
+    plainBytes,
+    buildCustomSection(abi.companion.rewind_map_section, [0]),
+  )
+  expect(() => prepare(withSection, InterruptProfile.Ordinary)).toThrow(/rewind_map/)
+})
+
+test("admission rejects fabricated maximum on an unbounded guest table", async () => {
+  const prepared = await samplePreparedFork()
+  const withoutMap = stripCustomSection(prepared.bytes, abi.companion.rewind_map_section)
+  // Tamper the table section byte in `prepared.bytes` where table 0 has (min=2, no max):
+  // Wasm table entry encoding: 0x70 (funcref), 0x00 (no max), 0x02 (min=2).
+  // Re-encoding limits without changing section length isn't needed: tamper the map's guest table
+  // entry to claim hasMax=1, max=2 while the actual Wasm table has no maximum.
+  const payload = extractRawRewindMapPayload(prepared.bytes)
+  const map = decodeRewindMap(payload)
+  expect(map.guestTables).toEqual([{ tableIdx: 0, minimum: 2, maximum: undefined }])
+  // Locate `[guestTablesCount=1, tableIdx=0, min=2, hasMax=0]` near the end of payload.
+  const needle = Uint8Array.of(1, 0, 2, 0)
+  const idx = Buffer.from(payload).indexOf(needle)
+  expect(idx).toBeGreaterThan(0)
+  const fabricated = new Uint8Array(payload.byteLength + 1)
+  fabricated.set(payload.subarray(0, idx + 3), 0)
+  fabricated[idx + 3] = 1
+  fabricated[idx + 4] = 2
+  fabricated.set(payload.subarray(idx + 4), idx + 5)
+  const patched = appendSection(
+    withoutMap,
+    buildCustomSection(abi.companion.rewind_map_section, Array.from(fabricated)),
+  )
+  await expect(
+    compileInterruptibleOwned(patched, InterruptProfile.Ordinary, {
+      prepared: await rebindReceipt(prepared, patched),
+    }),
+  ).rejects.toBeInstanceOf(ExecutableFormatError)
+})
+
+function syntheticMap(globalsPayloadBytes: number): RewindMap {
+  const emptyAccessor = {
+    getFidx: undefined,
+    getHiFidx: undefined,
+    getGlobals: [],
+    setFidx: undefined,
+    setGlobals: [],
+  }
+  return {
+    abiRevision: abi.abi_revision,
+    profile: MapProfile.Ordinary,
+    policy: MapPolicy.Countdown,
+    interval: 1,
+    totalFunctions: 10,
+    importedFunctions: 2,
+    fatalFidx: 0,
+    rawWaitFidxs: undefined,
+    startFidx: undefined,
+    startWrapperFidx: undefined,
+    modeGlobal: 0,
+    topGlobal: 1,
+    chunkGlobal: 2,
+    limitGlobal: 3,
+    startedGlobal: 4,
+    arenaGlobal: 5,
+    abiGlobal: 6,
+    countdownGlobal: 7,
+    globalsPayloadBytes,
+    savedGlobals: [],
+    accessors: [emptyAccessor, emptyAccessor, emptyAccessor, emptyAccessor, emptyAccessor],
+    leafFidx: 2,
+    rootWrapperFidx: 3,
+    rewindFidx: 4,
+    growFidx: 5,
+    popChunkFidx: 6,
+    recordHelpers: undefined,
+    threadRoots: undefined,
+    waitWrappers: undefined,
+    copiesTableIdx: 0,
+    funcsTableIdx: 1,
+    guestTables: [],
+    tagCount: 0,
+    layouts: [
+      // Layout 0: 8-byte trailer + 8-byte payload = 16 bytes
+      { saveFidx: 7, restoreFidx: 8, recordBytes: 16, types: [0x7f, 0x7f] },
+      // Layout 1: 8-byte trailer only = 8 bytes
+      { saveFidx: 7, restoreFidx: 8, recordBytes: 8, types: [] },
+    ],
+    closures: [
+      // Ordinal 0: Eager (2 sites)
+      {
+        finalFuncIdx: 2,
+        kind: { kind: ClosureKind.Eager, copyFidx: 9 },
+        compact: false,
+        allLive: false,
+        origLocalCount: 0,
+        siteCount: 2,
+        siteLayouts: [0, 1],
+      },
+      // Ordinal 1: Lazy (compact, 2 sites -> layout 0)
+      {
+        finalFuncIdx: 3,
+        kind: { kind: ClosureKind.Lazy },
+        compact: true,
+        allLive: false,
+        origLocalCount: 2,
+        siteCount: 2,
+        siteLayouts: [0],
+      },
+      // Ordinal 2: Lazy (1 site -> layout 1)
+      {
+        finalFuncIdx: 4,
+        kind: { kind: ClosureKind.Lazy },
+        compact: false,
+        allLive: false,
+        origLocalCount: 0,
+        siteCount: 1,
+        siteLayouts: [1],
+      },
+    ],
+  }
+}
+
+function writeU32s(view: DataView, offset: number, values: readonly number[]): void {
+  for (let i = 0; i < values.length; i++) view.setUint32(offset + i * 4, values[i]!, true)
+}
+
+test("walkArena handles exact chunk fills, mixed eager/lazy frames, and rejects corruptions", () => {
+  const map = syntheticMap(8)
+  const mem = new ArrayBuffer(65536)
+  const view = new DataView(mem)
+  const arena = 1024
+  const firstChunk = arena + abi.header.bytes // 1056
+  // First chunk holds header (16) + one 16-byte record (ordinal 1, site 0) = exact fill (32 bytes)!
+  const firstCap = 32
+  const secondChunk = 2048
+  const secondCap = 64
+  // Second chunk holds header (16) + eager frame (8 B, ord 0 site 1) + lazy frame (8 B, ord 2 site 0)
+  // + globals image (8 B payload + 8 B trailer = 16 B) => top = 2048 + 48 = 2096.
+  const top = secondChunk + 16 + 8 + 8 + 16
+  writeU32s(view, arena, [
+    abi.arena_magic,
+    abi.abi_revision,
+    1,
+    firstChunk,
+    firstCap,
+    top,
+    secondChunk,
+    0,
+  ])
+  // First chunk: previous_base=0, previous_top=0, capacity=32, flags=0; record at +16 (payload 8B + trailer [site=0, ord=1])
+  writeU32s(view, firstChunk, [0, 0, firstCap, 0, 11, 22, 0, 1])
+  // Second chunk: exact fill previous_top === firstChunk + firstCap (1088)
+  writeU32s(view, secondChunk, [
+    firstChunk,
+    firstChunk + firstCap,
+    secondCap,
+    0,
+    // eager frame (8 B): [site=1, ord=0]
+    1,
+    0,
+    // lazy frame (8 B): [site=0, ord=2]
+    0,
+    2,
+    // globals image (16 B): 8 B payload + [payloadBytes=8, GLOBALS_IMAGE_MARKER]
+    0xaa,
+    0xbb,
+    8,
+    abi.record.globals_image_marker,
+  ])
+
+  const walked = walkArena(mem, arena, map)
+  expect(walked.chunksVisited).toBe(2)
+  expect(walked.frames).toEqual([
+    { ordinal: 2, siteId: 0 },
+    { ordinal: 0, siteId: 1 },
+    { ordinal: 1, siteId: 0 },
+  ])
+  expect(walked.lazyOrdinals).toEqual([1, 2])
+
+  // Corruptions must throw ArenaWalkError.
+  const corrupt = (mutate: (v: DataView) => void) => {
+    const copy = mem.slice(0)
+    mutate(new DataView(copy))
+    expect(() => walkArena(copy, arena, map)).toThrow(ArenaWalkError)
+  }
+
+  // 1. Bad magic
+  corrupt((v) => v.setUint32(arena, 0xdeadbeef, true))
+  // 2. Wrong ABI revision
+  corrupt((v) => v.setUint32(arena + abi.header.abi_revision, 1, true))
+  // 3. Zero generation
+  corrupt((v) => v.setUint32(arena + abi.header.generation, 0, true))
+  // 4. Bad globals marker
+  corrupt((v) => v.setUint32(top - 4, 0x1234, true))
+  // 5. Cycle in chunk chain (second chunk points to itself)
+  corrupt((v) => v.setUint32(secondChunk + abi.chunk.previous_base, secondChunk, true))
+  // 6. Misaligned grown chunk
+  corrupt((v) => v.setUint32(secondChunk + abi.chunk.previous_base, firstChunk + 4, true))
+  // 7. Out-of-range ordinal
+  corrupt((v) => v.setUint32(secondChunk + 28, 99, true))
+  // 8. Out-of-range site
+  corrupt((v) => v.setUint32(secondChunk + 24, 99, true))
+  // 9. Underflowing frame record (make first chunk hold only 8 bytes after header for a 16-byte record)
+  corrupt((v) => {
+    v.setUint32(firstChunk + abi.chunk.capacity, 24, true)
+    v.setUint32(arena + abi.header.first_chunk_capacity, 24, true)
+    v.setUint32(secondChunk + abi.chunk.previous_top, firstChunk + 24, true)
+    v.setUint32(firstChunk + 16, 0, true)
+    v.setUint32(firstChunk + 20, 1, true)
+  })
+  expect(MAX_WALK_CHUNKS).toBeGreaterThan(0)
+  expect(MAX_WALK_FRAMES).toBeGreaterThan(0)
+  expect(WasmImportKind.Table).toBe(1)
+})

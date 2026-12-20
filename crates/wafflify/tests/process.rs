@@ -573,7 +573,7 @@ fn process_sizes_bodies_for_their_checkpoints() {
         .into_iter()
         .filter(|(_, bytes)| *bytes > cutoff)
         .count();
-    assert_eq!(crossing, 2, "the fixture's normal body and copy both cross");
+    assert_eq!(crossing, 1, "the fixture's normal body crosses in main");
     let (processed, _) = processed_within_limits(&input);
     let fork = processed.fork.expect("the module imports the intrinsic");
     assert_eq!(fork.split_copies, 1, "{fork:?}");
@@ -1180,7 +1180,7 @@ fn supervised_waits_and_start_gate_are_in_final_sizes() {
     options.interrupt.profile = Profile::Supervised;
     let input = common::module(include_str!("fixtures/threaded.wat"));
     let (result, targets) = processed_with(&input, &options);
-    assert_eq!(result.interrupt.waits, 3);
-    assert!(targets.widest >= 3, "Start, normal and rewind wait calls");
+    assert_eq!(result.interrupt.waits, 2);
+    assert!(targets.widest >= 2, "Start and normal wait calls");
     assert_eq!(result.cutoff_breaches, 0);
 }

@@ -214,6 +214,18 @@ export class SharedGuestBackings {
         if (Atomics.load(new Int32Array(buffer, guard.address, 1), 0) !== guard.complete)
           throw new Error("fork: incomplete shared initializer")
       },
+      inspectHidden: <T>(visitor: (bytes: Uint8Array) => T): T => {
+        this.assertSharedGuestAdmission(record)
+        const target = record.memory!
+        if (
+          record.mappers.size ||
+          record.aliases.size !== 1 ||
+          record.aliases.values().next().value?.phase !== AliasPhase.Reserved
+        )
+          throw new Error("fork: backing is not hidden")
+        const buffer = target.buffer
+        return visitor(new Uint8Array(buffer, 0, buffer.byteLength))
+      },
       alias: (tid: number) => this.sharedGuestAlias(record, tid),
       mapper: (name: string) => this.sharedGuestMapper(record, name),
       seal: () => sealSharedGuest(record),

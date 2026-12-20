@@ -829,9 +829,13 @@ async function finishPrepared(
   if (forked && !summary.valid) throw new ExecutableFormatError(summary.reason)
   declareModuleMemory(module, bytes)
   if (forked) {
-    const { validateContinuation } = await import("./continuation-admission.js")
+    const [{ validateContinuation }, { recordContinuationImage }] = await Promise.all([
+      import("./continuation-admission.js"),
+      import("./companion-store.js"),
+    ])
     try {
-      await validateContinuation(module, bytes, profile)
+      const rewindMap = await validateContinuation(module, bytes, profile)
+      recordContinuationImage(module, receipt.output.sha256, profile, bytes, rewindMap)
     } catch (error) {
       if (error instanceof WebAssembly.CompileError)
         throw new ExecutableFormatError(error.message, { cause: error })

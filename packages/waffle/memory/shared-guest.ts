@@ -94,6 +94,8 @@ export interface SharedGuestMapper {
 export interface SharedGuestBacking {
   /** Copy the fenced source into an unpublished backing, before the first alias transfers. */
   copyFrom(source: WebAssembly.Memory, guard: import("./declarations.js").InitializerGuard): void
+  /** Synchronously inspect copied bytes of a still-hidden backing before the first alias transfers. */
+  inspectHidden<T>(visitor: (bytes: Uint8Array) => T): T
   readonly id: symbol
   readonly owner: BackingOwner
   /**

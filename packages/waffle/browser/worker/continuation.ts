@@ -1,5 +1,5 @@
 import { CwdRoute } from "../../core/wasi/preview1-flags.ts"
-import { ENOMEM, ENOSYS } from "../../core/control/errno.js"
+import { EAGAIN, ENOMEM, ENOSYS } from "../../core/control/errno.js"
 import { forgetHandlerError, leavesImport } from "../../core/control/handler-error.js"
 import { RuntimeSignalMode } from "../../core/control/signal-restart.js"
 import { GuestExit, GuestFault, guestOutcome } from "../../core/control/guest-exit.js"
@@ -21,17 +21,30 @@ import {
   Int32ArrayConstructor,
   isFailedAllocation,
   isInstance,
+  objectCreate,
+  rethrowStackExhaustion,
+  wasmInstanceExports,
   wasmModuleImports,
 } from "../../proc/intrinsics.js"
 import { ProcessError } from "../../proc/types.js"
 import { encodeThreadedReserve } from "../../proc/client/threaded-reserve.js"
 import { capture } from "./capture.js"
+import {
+  buildCompanionImports,
+  clearLazySlots,
+  copiesTableOf,
+  installLazySlots,
+  instantiateBoundCompanion,
+  prepareParentCompanion,
+  type BoundCompanion,
+  type CompanionHostCallbacks,
+} from "./companion.js"
 import { ContinuationFailure } from "./completion.js"
 import { ForkError, type LiveBindings, type Runner } from "./continuation-types.js"
 import { ForkPausePoint, type RuntimeWorkerRequest, type RuntimeWorkerHost } from "./contracts.js"
 
 function runner(instance: WebAssembly.Instance, shared?: WebAssembly.Memory): Runner {
-  const exports = instance.exports
+  const exports = wasmInstanceExports(instance)
   return {
     memory: shared ?? (exports.memory as WebAssembly.Memory),
     rewindThread: exports[abi.exports.rewind_thread] as Runner["rewindThread"],
@@ -63,6 +76,14 @@ type Imported = (...args: number[]) => unknown
 export class CommandContinuation {
   private injected = false
   private startup?: WebAssembly.Imports
+  private mainInstance?: WebAssembly.Instance
+  private copiesTable?: WebAssembly.Table
+  private fatalBoundary?: Imported
+  private wait32Boundary?: Imported
+  private wait64Boundary?: Imported
+  private companion?: BoundCompanion
+  private readonly installedLazy: number[] = []
+  private companionRequestSeq = 0
   private image!: Runner
   private live?: LiveBindings
   private id?: number
@@ -102,12 +123,12 @@ export class CommandContinuation {
 
   imports(rooted: boolean | undefined, startup?: WebAssembly.Imports): WebAssembly.Imports {
     this.startup = startup
-    const imports: WebAssembly.Imports = Object.create(null)
+    const imports: WebAssembly.Imports = objectCreate(null)
     const entries = wasmModuleImports(this.request.module)
     const observeRewind = Boolean(this.request.continuation?.probe?.rewindCheckpoint)
     for (let i = 0; i < entries.length; i++) {
       const { module, name } = entries[i]!
-      const namespace = (imports[module] ??= Object.create(null))
+      const namespace = (imports[module] ??= objectCreate(null))
       if (
         module === WasmImportModule.Env &&
         name === WASM_MEMORY_NAME &&
@@ -127,9 +148,11 @@ export class CommandContinuation {
       }
       const proc = module === WasmImportModule.RuntimeProc
       if (observeRewind && proc && name === WASM_FATAL_IMPORT) {
-        namespace[name] = this.exit.boundary((...args: number[]) =>
+        const boundary = this.exit.boundary((...args: number[]) =>
           this.invokeObservedFatal(module, name, args),
         )
+        this.fatalBoundary = boundary
+        namespace[name] = boundary
         continue
       }
       if (observeRewind && proc && name === WasmForkImport.Resume) {
@@ -138,14 +161,20 @@ export class CommandContinuation {
         )
         continue
       }
-      namespace[name] = this.exit.boundary((...args: number[]) =>
+      const boundary = this.exit.boundary((...args: number[]) =>
         this.invoke(module, name, proc, args),
       )
+      if (proc && name === WASM_FATAL_IMPORT) this.fatalBoundary = boundary
+      if (proc && name === WasmWaitImport.Wait32) this.wait32Boundary = boundary
+      if (proc && name === WasmWaitImport.Wait64) this.wait64Boundary = boundary
+      namespace[name] = boundary
     }
     return imports
   }
 
   bind(instance: WebAssembly.Instance, live: LiveBindings): void {
+    this.mainInstance = instance
+    this.copiesTable = copiesTableOf(instance)
     this.image = runner(instance, this.request.sharedMemory)
     this.startup = undefined
     if (this.hidden) live.wasi[resumeCommand]()
@@ -160,8 +189,48 @@ export class CommandContinuation {
   }
 
   restore(instance: WebAssembly.Instance): Runner {
+    this.mainInstance = instance
+    this.copiesTable = copiesTableOf(instance)
     this.image = runner(instance, this.request.sharedMemory)
     return this.image
+  }
+
+  /** Instantiate and bind a restoring child's companion under the same restricted boundary. */
+  bindRestoreCompanion(
+    module: WebAssembly.Module,
+    ordinals: readonly number[],
+    poison: (error: unknown, errno?: number) => void,
+  ): void {
+    if (ordinals.length === 0) return
+    const mainInstance = this.mainInstance
+    const table = this.copiesTable
+    if (!mainInstance || !table || !this.fatalBoundary) {
+      throw new ContinuationFailure(ForkError.Protocol)
+    }
+    try {
+      const imports = buildCompanionImports(mainInstance, this.companionHost())
+      const bound = instantiateBoundCompanion(module, imports, ordinals)
+      installLazySlots(table, bound, this.installedLazy)
+    } catch (error) {
+      this.clearLazySlots()
+      if (!isInstance(guestOutcome(error), GuestFault)) {
+        poison(error, isFailedAllocation(error) ? ENOMEM : EAGAIN)
+      }
+      throw error
+    }
+  }
+
+  clearLazySlots(): void {
+    clearLazySlots(this.copiesTable, this.installedLazy)
+  }
+
+  private companionHost(): CompanionHostCallbacks {
+    return {
+      memory: this.image.memory,
+      fatal: this.fatalBoundary!,
+      wait32: this.wait32Boundary,
+      wait64: this.wait64Boundary,
+    }
   }
 
   private invoke(module: string, name: string, proc: boolean, args: number[]): unknown {
@@ -221,6 +290,11 @@ export class CommandContinuation {
     const invalid = threaded ? !dispatcher.forkDeferred : dispatcher.isInCriticalSection
     if (this.depth || dispatcher.dispatching || invalid) return -ENOSYS
     const { args, env, continuation, runtimeProcess } = this.request
+    const lazyOrdinals = continuation?.lazyOrdinals
+    if (lazyOrdinals && lazyOrdinals.length > 0) {
+      const preparedErrno = this.ensureParentCompanion(lazyOrdinals, threaded)
+      if (preparedErrno !== 0) return -preparedErrno
+    }
     const request = {
       executable: continuation!.executable,
       argv: args,
@@ -242,6 +316,7 @@ export class CommandContinuation {
         threaded ? encodeThreadedReserve : undefined,
       )
     } catch (error) {
+      this.clearLazySlots()
       checkActive()
       if (leavesImport(error)) throw error
       if (isInstance(error, ProcessError) || isFailedAllocation(error)) {
@@ -250,16 +325,59 @@ export class CommandContinuation {
       }
       throw error
     }
-    if (id < 0) return id
+    if (id < 0) {
+      this.clearLazySlots()
+      return id
+    }
     this.id = id
     this.deferred = threaded
     checkActive()
     return 0
   }
 
+  /** Guarantee parent companion is instantiated and all lazy slots are installed before unwind. */
+  private ensureParentCompanion(lazyOrdinals: readonly number[], threaded: boolean): number {
+    const table = this.copiesTable
+    const mainInstance = this.mainInstance
+    if (!table || !mainInstance || !this.fatalBoundary) return EAGAIN
+    if (this.companion) {
+      try {
+        installLazySlots(table, this.companion, this.installedLazy)
+        return 0
+      } catch (error) {
+        rethrowStackExhaustion(error)
+        this.clearLazySlots()
+        return isFailedAllocation(error) ? ENOMEM : EAGAIN
+      }
+    }
+    const { dispatcher, checkActive } = this.live!
+    const continuation = this.request.continuation!
+    const outcome = prepareParentCompanion({
+      mainInstance,
+      table,
+      host: this.companionHost(),
+      ordinals: lazyOrdinals,
+      installed: this.installedLazy,
+      warmModule: continuation.wholeCompanionModule,
+      transferSab: continuation.companionTransfer,
+      parkLane: this.request.parkLane!,
+      post: this.post,
+      nextRequestId: () => ++this.companionRequestSeq,
+      deadlineMs: continuation.probe?.companionDeadlineMs,
+      checkActive,
+      ownerFault: this.request.processOwner?.fault,
+      threaded,
+      dispatcher,
+    })
+    if (!outcome.ok) return outcome.errno
+    this.companion = outcome.bound
+    return 0
+  }
+
   private resume(): number {
     if (this.result === undefined || this.image.state() !== abi.modes.NORMAL)
       return this.fail(ForkError.Protocol)
+    this.clearLazySlots()
     this.live!.checkActive()
     const result = this.result
     this.result = undefined
@@ -273,6 +391,7 @@ export class CommandContinuation {
   }
 
   fail(message: string): never {
+    this.clearLazySlots()
     if (!this.fatal) {
       this.fatal = new ContinuationFailure(message)
       this.poison?.(this.fatal)
@@ -369,6 +488,7 @@ export class CommandContinuation {
       }
       run()
     } finally {
+      if (this.result !== undefined || this.id === undefined) this.clearLazySlots()
       this.live?.wasi.descriptors.superviseKernelWaits(undefined)
       this.live?.wasi.state.opts.fs.supervisePathWaits?.(undefined)
     }

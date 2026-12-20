@@ -71,13 +71,13 @@ impl Emitter<'_, '_> {
     /// has no hint.
     pub(super) fn prologue(&mut self) -> Result<(), RuntimeError> {
         self.open(BlockType::Empty, Label::Trap);
-        self.ins(self.mode());
+        self.emit_mode()?;
         self.ins(Instruction::If(BlockType::Empty));
         self.labels.push(Label::Check);
         if self.chunks.is_empty() {
             self.entry_restore(0..self.plan.groups.len())?;
         } else {
-            self.restore_calls();
+            self.restore_calls()?;
         }
         self.close();
         self.push_values();
@@ -98,7 +98,7 @@ impl Emitter<'_, '_> {
 
     /// Picks the restore function of the recorded site's saved set and calls it with the
     /// frame's values.
-    fn restore_calls(&mut self) {
+    fn restore_calls(&mut self) -> Result<(), RuntimeError> {
         let chunks = self.chunks;
         let done = self.open(BlockType::Empty, Label::Check);
         let mut labels = alloc::vec![NONE; chunks.len()];
@@ -114,7 +114,7 @@ impl Emitter<'_, '_> {
                 chunk_of(*group).map_or(self.depth(TRAP), |chunk| self.depth(labels[chunk]))
             })
             .collect();
-        self.branch_on_site(depths);
+        self.branch_on_site(depths)?;
         for chunk in 0..chunks.len() as u32 {
             self.close();
             self.push_values();
@@ -125,6 +125,7 @@ impl Emitter<'_, '_> {
             self.ins(Instruction::Br(self.depth(done)));
         }
         self.close();
+        Ok(())
     }
 
     /// Pops the frame's record: the site in its trailer picks which saved set to restore. Sites
@@ -144,7 +145,7 @@ impl Emitter<'_, '_> {
                 self.depth(label.unwrap_or(TRAP))
             })
             .collect();
-        self.branch_on_site(depths);
+        self.branch_on_site(depths)?;
         for group in chunk {
             self.close();
             let saved = self.plan.groups[group].clone();
@@ -156,22 +157,22 @@ impl Emitter<'_, '_> {
     }
 
     /// Branches on the site in the top record's trailer.
-    fn branch_on_site(&mut self, depths: Vec<u32>) {
+    fn branch_on_site(&mut self, depths: Vec<u32>) -> Result<(), RuntimeError> {
         let trap = self.depth(TRAP);
-        self.ins(Instruction::GlobalGet(self.shared.globals.top));
+        self.emit_top()?;
         self.ins(Instruction::I32Const(
             crate::abi::record::TRAILER_BYTES as i32,
         ));
         self.ins(Instruction::I32Sub);
         self.ins(Instruction::I32Load(runtime::memarg(0)));
         self.ins(Instruction::BrTable(Cow::Owned(depths), trap));
+        Ok(())
     }
 
     /// Pops a record with `saved`'s layout into those locals and the site local.
     fn restore(&mut self, saved: &[(u32, ValType)]) -> Result<(), RuntimeError> {
-        let (_, restore) = self.shared.layout_helpers(&types_of(saved))?;
         self.ins(Instruction::I32Const(self.function_id as i32));
-        self.ins(Instruction::Call(restore));
+        self.emit_restore_call(&types_of(saved))?;
         self.ins(Instruction::LocalSet(self.plan.site_local));
         for (local, _) in saved.iter().rev() {
             self.ins(Instruction::LocalSet(*local));

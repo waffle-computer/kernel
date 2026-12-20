@@ -110,6 +110,8 @@ function constructRestoreImage(
 }
 
 async function abortRestoreImage(deps: RestoreImageHost, main: MainImage): Promise<void> {
+  main.companionResponder?.close()
+  main.continuationPin?.release()
   const worker = main.workerImage!
   const shared = main.sharedGuest
   if (shared) {
@@ -162,6 +164,8 @@ export function prepareRestoreImage(
     launch,
     deps.admissions,
     (image) => {
+      image.companionResponder?.close()
+      image.continuationPin?.release()
       deps.detachAttachments(image, DetachWitness.UNPOSTED)
       deps.lifetimes.workerStopped(image.transport.lifetime, true)
       deps.directories.stopped(image.identity.directory, image.directoryToken, true)

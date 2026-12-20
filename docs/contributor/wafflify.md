@@ -77,6 +77,9 @@ charges it to the page's shared-memory budget until the call returns:
 - A module that imports `wafflify.suspend` also runs the fork transform,
   which takes 24 bytes per input byte. At the same sizes it peaked at 21.4
   to 21.9.
+- On-demand companion synthesis from a prepared ABI 2 continuation module
+  uses `wafflifyCompanionMemoryBytes` (16 MiB plus 16 bytes per prepared
+  module byte) charged through the same temporary page-memory ledger.
 
 A page that cannot afford the charge refuses the launch with `ENOMEM`. When
 the memory a module needs is above the 4 GiB a wasm32 memory can hold, the
@@ -105,10 +108,10 @@ requires the production thresholds, interval, policy and transform settings.
 
 ## Ship the receipt with the program
 
-Revision 6 receipts record `source` and `output` byte counts and SHA-256
+Revision 7 receipts record `source` and `output` byte counts and SHA-256
 digests, the interrupt `profile`, `fork` set to `"continuation"` or `null`,
 and `functions` runs mapping output indices to source indices. The receipt
-revision and the continuation ABI revision are separate numbers.
+revision and the continuation ABI revision (2) are separate numbers.
 
 Use `prepared` in a program descriptor or supply trusted `preparedReceipts`
 for [filesystem executables](../guides/configure-program-loading.md#run-an-executable-file).

@@ -58,10 +58,13 @@
 use core::ops::Range;
 use std::collections::BTreeSet;
 use wafflify::abi::{self, Mode, chunk, header};
+use wafflify::arena;
 use wafflify::interrupt;
+use wafflify::lazy::{SynthesisOptions, TargetOrdinals, synthesize_companion};
+use wafflify::rewind_map::{ClosureKind, RewindMap};
 use wafflify::runtime::{self, PAGE_BYTES, PAGE_SHIFT};
 use wasmtime::{
-    Caller, Config, Engine, Extern, Instance, Linker, Module, Store, Trap, Val, ValType,
+    Caller, Config, Engine, Extern, Instance, Linker, Module, Ref, Store, Trap, Val, ValType,
     WasmBacktrace,
 };
 
@@ -644,6 +647,66 @@ fn zero(ty: &ValType) -> Val {
 struct Run {
     store: Store<Host>,
     instance: Instance,
+    /// Whole-closure companion instance bound for SameInstance rewinds, when lazy ordinals exist.
+    companion: Option<BoundCompanion>,
+    /// Lazy ordinals currently installed in `__wafflify_copies`, cleared after rewind resumes.
+    installed_lazy: Vec<u32>,
+}
+
+struct BoundCompanion {
+    instance: Instance,
+    ordinals: Vec<u32>,
+}
+
+/// Companion synthesis context passed alongside `main` bytes to the oracle driver.
+struct CompanionContext<'a> {
+    main_bytes: &'a [u8],
+    map: Option<RewindMap>,
+    options: SynthesisOptions,
+}
+
+impl<'a> CompanionContext<'a> {
+    fn from_bytes(main_bytes: &'a [u8], options: SynthesisOptions) -> Self {
+        let map = RewindMap::extract(main_bytes).ok();
+        CompanionContext {
+            main_bytes,
+            map,
+            options,
+        }
+    }
+
+    fn has_lazy(&self) -> bool {
+        self.map.as_ref().is_some_and(|map| {
+            map.closures
+                .iter()
+                .any(|entry| matches!(entry.kind, ClosureKind::Lazy))
+        })
+    }
+}
+
+/// Links and instantiates a companion module against `main`'s exports and host fatal check.
+fn instantiate_companion(
+    engine: &Engine,
+    store: &mut Store<Host>,
+    main: &Instance,
+    companion_bytes: &[u8],
+) -> wasmtime::Result<Instance> {
+    let module = Module::new(engine, companion_bytes)?;
+    let mut linker = Linker::<Host>::new(engine);
+    linker.func_wrap(interrupt::HOST_MODULE, interrupt::FATAL_IMPORT, || 0i32)?;
+    let memory = main
+        .get_memory(&mut *store, MEMORY_EXPORT)
+        .ok_or_else(|| wasmtime::Error::msg("main missing memory export"))?;
+    linker.define(&*store, "env", MEMORY_EXPORT, Extern::Memory(memory))?;
+    let exports: Vec<(String, Extern)> = main
+        .exports(&mut *store)
+        .filter(|export| export.name().starts_with(abi::RESERVED_EXPORT_PREFIX))
+        .map(|export| (String::from(export.name()), export.into_extern()))
+        .collect();
+    for (name, ext) in exports {
+        linker.define(&*store, abi::COMPANION_MAIN_MODULE, &name, ext)?;
+    }
+    linker.instantiate(store, &module)
 }
 
 impl Run {
@@ -651,7 +714,96 @@ impl Run {
         let mut store = Store::new(engine, host);
         store.set_fuel(fuel)?;
         let instance = linker(engine).instantiate(&mut store, module)?;
-        Ok(Run { store, instance })
+        Ok(Run {
+            store,
+            instance,
+            companion: None,
+            installed_lazy: Vec::new(),
+        })
+    }
+
+    fn install_lazy_slots(
+        &mut self,
+        companion: &Instance,
+        ordinals: &[u32],
+    ) -> wasmtime::Result<()> {
+        if ordinals.is_empty() {
+            return Ok(());
+        }
+        let table = self
+            .instance
+            .get_table(&mut self.store, abi::COPIES_TABLE_EXPORT)
+            .ok_or_else(|| wasmtime::Error::msg("missing __wafflify_copies export"))?;
+        for &ordinal in ordinals {
+            let name = format!("{}{ordinal}", abi::COMPANION_COPY_EXPORT_PREFIX);
+            let func = companion
+                .get_func(&mut self.store, &name)
+                .ok_or_else(|| wasmtime::Error::msg(format!("companion missing export {name}")))?;
+            table.set(&mut self.store, u64::from(ordinal), Ref::Func(Some(func)))?;
+            self.installed_lazy.push(ordinal);
+        }
+        Ok(())
+    }
+
+    fn clear_lazy_slots(&mut self) {
+        if self.installed_lazy.is_empty() {
+            return;
+        }
+        let Some(table) = self
+            .instance
+            .get_table(&mut self.store, abi::COPIES_TABLE_EXPORT)
+        else {
+            self.installed_lazy.clear();
+            return;
+        };
+        for ordinal in self.installed_lazy.drain(..) {
+            let _ = table.set(&mut self.store, u64::from(ordinal), Ref::Func(None));
+        }
+    }
+
+    fn prepare_same_instance_companion(
+        &mut self,
+        engine: &Engine,
+        ctx: &CompanionContext<'_>,
+    ) -> wasmtime::Result<()> {
+        if !ctx.has_lazy() {
+            return Ok(());
+        }
+        if self.companion.is_none() {
+            let synthesized =
+                synthesize_companion(ctx.main_bytes, TargetOrdinals::All, &ctx.options)
+                    .map_err(|error| wasmtime::Error::msg(error.to_string()))?;
+            let instance =
+                instantiate_companion(engine, &mut self.store, &self.instance, &synthesized.bytes)?;
+            self.companion = Some(BoundCompanion {
+                instance,
+                ordinals: synthesized.ordinals,
+            });
+        }
+        let bound = self.companion.as_ref().expect("bound companion");
+        let instance = bound.instance;
+        let ordinals = bound.ordinals.clone();
+        self.install_lazy_slots(&instance, &ordinals)
+    }
+
+    fn prepare_fresh_instance_companion(
+        &mut self,
+        engine: &Engine,
+        ctx: &CompanionContext<'_>,
+        lazy_ordinals: &[u32],
+    ) -> wasmtime::Result<()> {
+        if lazy_ordinals.is_empty() {
+            return Ok(());
+        }
+        let synthesized = synthesize_companion(
+            ctx.main_bytes,
+            TargetOrdinals::Subset(lazy_ordinals),
+            &ctx.options,
+        )
+        .map_err(|error| wasmtime::Error::msg(error.to_string()))?;
+        let instance =
+            instantiate_companion(engine, &mut self.store, &self.instance, &synthesized.bytes)?;
+        self.install_lazy_slots(&instance, &synthesized.ordinals)
     }
 
     fn memory(&mut self) -> wasmtime::Memory {
@@ -792,7 +944,10 @@ impl Run {
             .collect();
         let mut globals: Vec<(String, String)> = exports
             .into_iter()
-            .filter(|(name, _)| !abi::PASS_EXPORTS.contains(&name.as_str()))
+            .filter(|(name, _)| {
+                !abi::PASS_EXPORTS.contains(&name.as_str())
+                    && !name.starts_with(abi::RESERVED_EXPORT_PREFIX)
+            })
             .map(|(name, global)| (name, render(&global.get(&mut self.store))))
             .collect();
         globals.sort();
@@ -862,12 +1017,21 @@ fn run_reference(engines: &Engines, module: &Module, plan: Plan) -> Outcome {
 /// Runs the transformed module, resuming every capture.
 pub fn transformed(engines: &Engines, wasm: &[u8], resume: Resume) -> Outcome {
     let module = Module::new(&engines.transformed, wasm).expect("transformed module");
-    run_transformed(engines, &module, resume, Plan::default(), TRANSFORMED_FUEL)
+    let ctx = CompanionContext::from_bytes(wasm, SynthesisOptions::default());
+    run_transformed(
+        engines,
+        &module,
+        &ctx,
+        resume,
+        Plan::default(),
+        TRANSFORMED_FUEL,
+    )
 }
 
 fn run_transformed(
     engines: &Engines,
     module: &Module,
+    ctx: &CompanionContext<'_>,
     resume: Resume,
     plan: Plan,
     fuel: u64,
@@ -882,7 +1046,7 @@ fn run_transformed(
         Err(error) => return Outcome::failed(&error),
     };
     let mut captures = Captures::default();
-    let end = drive(engines, module, &mut run, &mut captures, resume);
+    let end = drive(engines, module, ctx, &mut run, &mut captures, resume);
     captures.final_mode = run.mode();
     run.finish(end, captures)
 }
@@ -891,6 +1055,7 @@ fn run_transformed(
 fn drive(
     engines: &Engines,
     module: &Module,
+    ctx: &CompanionContext<'_>,
     run: &mut Run,
     captures: &mut Captures,
     resume: Resume,
@@ -899,7 +1064,9 @@ fn drive(
         return End::Reached;
     }
     loop {
-        let results = match run.start(engines.entry_args) {
+        let start_result = run.start(engines.entry_args);
+        run.clear_lazy_slots();
+        let results = match start_result {
             Ok(results) => results,
             Err(end) => return end,
         };
@@ -923,11 +1090,35 @@ fn drive(
         let place = run.store.data().captures() as usize;
         captures.chunk_growth.resize(place, 0);
         captures.chunk_growth.push(grown as u64);
+        let walk_lazy = if let Some(map) = &ctx.map {
+            let snapshot = run.memory().data(&run.store);
+            match arena::walk(snapshot, base as u32, map) {
+                Ok(walk) => walk.lazy_ordinals,
+                Err(error) => {
+                    return End::Trapped(Trapped {
+                        code: None,
+                        function: Some(format!("{}arena_walk: {error}", runtime::GENERATED_PREFIX)),
+                    });
+                }
+            }
+        } else {
+            Vec::new()
+        };
         if run.store.data_mut().capture() {
             return End::Reached;
         }
-        if resume == Resume::FreshInstance {
-            *run = run.fork(&engines.transformed, module);
+        let prep = match resume {
+            Resume::SameInstance => run.prepare_same_instance_companion(&engines.transformed, ctx),
+            Resume::FreshInstance => {
+                *run = run.fork(&engines.transformed, module);
+                run.prepare_fresh_instance_companion(&engines.transformed, ctx, &walk_lazy)
+            }
+        };
+        if let Err(error) = prep {
+            return End::Trapped(Trapped {
+                code: None,
+                function: Some(format!("{}companion: {error}", runtime::GENERATED_PREFIX)),
+            });
         }
         if let Err(end) = run.rewind(base) {
             return end;
@@ -1112,11 +1303,12 @@ fn mirrored_runs(
     engines: &Engines,
     plain: &Module,
     output: &Module,
+    ctx: &CompanionContext<'_>,
     resume: Resume,
     (mut plan, fuel): (Plan, u64),
 ) -> Runs {
     let grew = |outcome: &Outcome| outcome.chunk_growth.iter().any(|pages| *pages > 0);
-    let mut actual = run_transformed(engines, output, resume, plan.clone(), fuel);
+    let mut actual = run_transformed(engines, output, ctx, resume, plan.clone(), fuel);
     let mut regrown = grew(&actual).then(|| mirrored_reference(engines, plain, &actual));
     for _ in 1..MIRROR_ROUNDS {
         let ends = regrown.as_ref().map(Outcome::stop);
@@ -1124,7 +1316,7 @@ fn mirrored_runs(
             break;
         };
         plan.stop = Some(end);
-        actual = run_transformed(engines, output, resume, plan.clone(), fuel);
+        actual = run_transformed(engines, output, ctx, resume, plan.clone(), fuel);
         regrown = grew(&actual).then(|| mirrored_reference(engines, plain, &actual));
     }
     Runs { actual, regrown }
@@ -1136,6 +1328,7 @@ struct Comparer<'a> {
     plain: Module,
     /// The transformed module's bytes, compiled again for each larger stack.
     output: &'a [u8],
+    companion: CompanionContext<'a>,
     expected: &'a Outcome,
     check: Check,
     suspends: Suspends,
@@ -1165,7 +1358,14 @@ impl Comparer<'_> {
         };
         let output = Module::new(&engines.transformed, self.output).expect("transformed module");
         let plan = (self.plan.clone(), budget.fuel);
-        mirrored_runs(&engines, &self.plain, &output, resume, plan)
+        mirrored_runs(
+            &engines,
+            &self.plain,
+            &output,
+            &self.companion,
+            resume,
+            plan,
+        )
     }
 
     /// Runs the module, and judges the runs. When the run overflowed into a mismatch, whether
@@ -1176,7 +1376,14 @@ impl Comparer<'_> {
     /// stops where it did before, and that end stands as the mismatch.
     fn judged(&self, output: &Module, resume: Resume) -> Judged {
         let plan = (self.plan.clone(), TRANSFORMED_FUEL);
-        let mut runs = mirrored_runs(self.engines, &self.plain, output, resume, plan);
+        let mut runs = mirrored_runs(
+            self.engines,
+            &self.plain,
+            output,
+            &self.companion,
+            resume,
+            plan,
+        );
         let mut reason = self.reason(&runs);
         let mut budget = Budget {
             stack: TRANSFORMED_STACK,
@@ -1256,11 +1463,31 @@ pub fn compare_with(
     expected: &Outcome,
     suspends: Suspends,
 ) -> Result<Compared, Mismatch> {
+    compare_with_synthesis(
+        engines,
+        plain,
+        output,
+        expected,
+        suspends,
+        SynthesisOptions::default(),
+    )
+}
+
+/// [`compare_with`], passing explicit [`SynthesisOptions`] to companion synthesis.
+pub fn compare_with_synthesis(
+    engines: &Engines,
+    plain: &[u8],
+    output: &[u8],
+    expected: &Outcome,
+    suspends: Suspends,
+    synthesis: SynthesisOptions,
+) -> Result<Compared, Mismatch> {
     let check = Check::of(expected);
     let comparer = Comparer {
         engines,
         plain: Module::new(&engines.reference, plain).expect("reference module"),
         output,
+        companion: CompanionContext::from_bytes(output, synthesis),
         expected,
         check,
         suspends,
@@ -1366,8 +1593,19 @@ pub fn round_trip_with_args(wasm: &[u8], args: Option<&'static [i32]>) -> (Outco
         let output = wafflify::transform(wasm, &options)
             .unwrap_or_else(|error| panic!("transform failed under {options:?}: {error}"));
         assert_bodies_fit(wasm, &output);
-        let compared = compare_with(&engine, wasm, &output.bytes, &expected, Suspends::Captured)
-            .unwrap_or_else(|mismatch| panic!("{options:?}: {mismatch:?}"));
+        let synthesis = SynthesisOptions {
+            split_copies_above: options.split_copies_above,
+            outline_above: options.outline_above,
+        };
+        let compared = compare_with_synthesis(
+            &engine,
+            wasm,
+            &output.bytes,
+            &expected,
+            Suspends::Captured,
+            synthesis,
+        )
+        .unwrap_or_else(|mismatch| panic!("{options:?}: {mismatch:?}"));
         assert!(
             compared.fuel_retries <= fuel_retries_allowed(&options),
             "{options:?}: {} fuel retries",

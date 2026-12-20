@@ -192,23 +192,16 @@ fn the_runtime_loads_a_prepared_fork_module_and_names_its_copies() {
     );
     let names = lookups(&report);
     assert_eq!(names, expected);
-    // The copies are named after their functions: `$work` and `$outer` appear twice.
-    for function in ["work", "outer"] {
+    // Under ABI 2, `$work` and `$outer` are lazy: only their normal bodies live in `main.wasm`
+    // (rewind copies are synthesized on demand from `wafflify.rewind_map`).
+    for function in ["work", "outer", "plain"] {
         let count = names
             .iter()
             .flatten()
             .filter(|name| *name == function)
             .count();
-        assert_eq!(count, 2, "{function} in {names:?}");
+        assert_eq!(count, 1, "{function} in {names:?}");
     }
-    assert_eq!(
-        names
-            .iter()
-            .flatten()
-            .filter(|name| *name == "plain")
-            .count(),
-        1
-    );
 }
 
 #[test]

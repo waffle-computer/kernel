@@ -5,6 +5,7 @@ import {
   WAFFLIFY_INITIAL_PAGES,
   WAFFLIFY_MAXIMUM_BYTES,
   WAFFLIFY_MAXIMUM_INPUT_BYTES,
+  wafflifyCompanionMemoryBytes,
   wafflifyMemoryBytes,
 } from "../memory/wafflify-limits.js"
 import { withWafflifyMemory, type WafflifyReservations } from "../memory/wafflify.js"
@@ -16,11 +17,17 @@ import { parsePreparedReceipt, type PreparedReceipt } from "./prepared.js"
 interface Driver extends WebAssembly.Exports {
   allocate(length: number): number
   process(supervised: boolean): number
+  synthesize_companion(): number
   output(): number
   output_len(): number
   message(): number
   message_len(): number
   exhausted(): number
+}
+
+export interface CompanionSynthesisRun {
+  readonly bytes: Uint8Array<ArrayBuffer>
+  readonly memoryBytes: number
 }
 
 export interface WafflifyResult {
@@ -143,6 +150,20 @@ export function wafflifyPages(source: Uint8Array): WasmPages {
   return pages(bytes / PAGE_BYTES)
 }
 
+/** The memory one companion synthesis call on prepared `source` gets. */
+function wafflifyCompanionPages(source: Uint8Array): WasmPages {
+  checkInput(source)
+  const bytes = wafflifyCompanionMemoryBytes(source.byteLength)
+  if (bytes > WAFFLIFY_MAXIMUM_BYTES)
+    throw new WafflifyMemoryError(
+      `Wafflify needs ${mib(bytes)} MiB to synthesize a companion for a ${mib(source.byteLength)} MiB module; ` +
+        `its memory holds at most ${mib(WAFFLIFY_MAXIMUM_BYTES)} MiB`,
+      source.byteLength,
+      bytes,
+    )
+  return pages(bytes / PAGE_BYTES)
+}
+
 /** Runs one driver call, naming a trap that was the heap reaching the call's memory. */
 function bounded<T>(driver: Driver, source: Uint8Array, memoryBytes: number, call: () => T): T {
   try {
@@ -173,12 +194,12 @@ function checkInput(source: Uint8Array): void {
     throw new WebAssembly.CompileError("Wafflify input exceeds the size limit")
 }
 
-function processModule(
+function runDriver(
   module: WebAssembly.Module,
   source: Uint8Array,
-  profile: InterruptRewriteProfile,
   maximumPages: WasmPages,
-): WafflifyRun {
+  invoke: (driver: Driver) => number,
+): { readonly driver: Driver; readonly buffer: ArrayBuffer; readonly success: number } {
   checkInput(source)
   const memory = new WebAssembly.Memory({ initial: WAFFLIFY_INITIAL_PAGES, maximum: maximumPages })
   const driver = new WebAssembly.Instance(module, { env: { memory } }).exports as Driver
@@ -189,16 +210,43 @@ function processModule(
   if (offset === REFUSED)
     throw new WebAssembly.CompileError("Wafflify input exceeds the size limit")
   view(memory.buffer, offset, source.byteLength).set(source)
-  const success = bounded(driver, source, memoryBytes, () =>
-    driver.process(profile === InterruptProfile.Supervised),
-  )
+  const success = bounded(driver, source, memoryBytes, () => invoke(driver))
   // Both calls can grow memory and detach the old buffer. No view escapes this invocation.
-  const buffer = memory.buffer
+  return { driver, buffer: memory.buffer, success }
+}
+
+function processModule(
+  module: WebAssembly.Module,
+  source: Uint8Array,
+  profile: InterruptRewriteProfile,
+  maximumPages: WasmPages,
+): WafflifyRun {
+  const { driver, buffer, success } = runDriver(module, source, maximumPages, (d) =>
+    d.process(profile === InterruptProfile.Supervised),
+  )
   const message = decoder.decode(view(buffer, driver.message(), driver.message_len()))
   if (!success) throw new WebAssembly.CompileError(message)
   return {
     bytes: view(buffer, driver.output(), driver.output_len()).slice(),
     receipt: parsePreparedReceipt(JSON.parse(message)),
+    memoryBytes: buffer.byteLength,
+  }
+}
+
+function synthesizeCompanionModule(
+  module: WebAssembly.Module,
+  source: Uint8Array,
+  maximumPages: WasmPages,
+): CompanionSynthesisRun {
+  const { driver, buffer, success } = runDriver(module, source, maximumPages, (d) =>
+    d.synthesize_companion(),
+  )
+  if (!success) {
+    const message = decoder.decode(view(buffer, driver.message(), driver.message_len()))
+    throw new WebAssembly.CompileError(message)
+  }
+  return {
+    bytes: view(buffer, driver.output(), driver.output_len()).slice(),
     memoryBytes: buffer.byteLength,
   }
 }
@@ -220,6 +268,13 @@ export async function loadWafflify(url = new URL("./wafflify.wasm", import.meta.
   ) => processModule(module, source, profile, maximumPages)
 }
 
+/** Load the packaged driver for on-demand companion synthesis. */
+export async function loadWafflifyCompanion(url = new URL("./wafflify.wasm", import.meta.url)) {
+  const module = await compile(url)
+  return (source: Uint8Array, maximumPages: WasmPages = wafflifyCompanionPages(source)) =>
+    synthesizeCompanionModule(module, source, maximumPages)
+}
+
 /** One compilation per cache. A transient load failure leaves the next request free to retry. */
 export function pageWafflify({ reservations, url }: WafflifyPage) {
   let loaded: ReturnType<typeof loadWafflify> | undefined
@@ -233,5 +288,19 @@ export function pageWafflify({ reservations, url }: WafflifyPage) {
     return withWafflifyMemory(reservations, maximumPages, () =>
       process(source, profile, maximumPages),
     )
+  }
+}
+
+/** Lazy page-side whole-closure companion synthesizer backed by `withWafflifyMemory`. */
+export function pageCompanionSynthesizer({ reservations, url }: WafflifyPage) {
+  let loaded: ReturnType<typeof loadWafflifyCompanion> | undefined
+  return async (source: Uint8Array): Promise<CompanionSynthesisRun> => {
+    loaded ??= loadWafflifyCompanion(url).catch((error) => {
+      loaded = undefined
+      throw error
+    })
+    const synthesize = await loaded
+    const maximumPages = wafflifyCompanionPages(source)
+    return withWafflifyMemory(reservations, maximumPages, () => synthesize(source, maximumPages))
   }
 }

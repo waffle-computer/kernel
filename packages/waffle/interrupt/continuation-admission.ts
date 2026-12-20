@@ -1,27 +1,44 @@
 import { InterruptProfile, type InterruptRewriteProfile } from "../core/interrupt-profile.js"
+import { Cursor, instruction } from "../memory/code.js"
 import {
   declareThreadModule,
+  decodeWasmLimits,
   inspectStaticCommand,
   moduleMemoryDeclarations,
+  type WasmLimits,
 } from "../memory/declarations.js"
 import {
+  WasmImportKind,
   WasmOp,
   WasiThreads,
   WasmValType,
   WasmMutability,
+  WasmSection,
   WASM_F32_BYTES,
   WASM_F64_BYTES,
   WASM_V128_BYTES,
 } from "../memory/wasm-format.js"
 import { ExecutableFormatError } from "../proc/start-failure.js"
 import { ContinuationAbi as abi } from "./continuation-abi.js"
+import {
+  extractRewindMap,
+  MapProfile,
+  NUMERIC_TYPE_SLOTS,
+  NumericTypeSlot,
+  type RewindMap,
+} from "./rewind-map.js"
 
-type Globals = NonNullable<
-  ReturnType<NonNullable<ReturnType<typeof inspectStaticCommand>>["global"]>
->
+type StaticCommand = NonNullable<ReturnType<typeof inspectStaticCommand>>
+type Globals = NonNullable<ReturnType<StaticCommand["global"]>>
 
-// The loader has already compiled the bytes. Skip the immediate of a validated numeric
-// initializer without mistaking a byte of its payload for an end opcode.
+const TABLE_INITIALIZER = 0x40
+const TABLE_HAS_MAXIMUM = 1
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+
+function fail(reason: string): never {
+  throw new ExecutableFormatError(reason)
+}
+
 function skipImmediate(reader: Globals["body"], op: number): void {
   switch (op) {
     case WasmOp.I32Const:
@@ -45,15 +62,21 @@ function skipImmediate(reader: Globals["body"], op: number): void {
       return
     default:
       if (op >= WasmOp.NumericFirst && op <= WasmOp.NumericLast) return
-      throw new ExecutableFormatError("unsupported continuation global initializer")
+      fail("unsupported continuation global initializer")
   }
 }
 
-function validRevision(global: Globals | undefined): boolean {
-  if (!global) return false
-  const { index, body } = global
-  if (body.u32() <= index) return false
-  for (let i = 0; i < index; i++) {
+function validRevision(
+  global: Globals | undefined,
+  importedGlobals: number,
+  expectedGlobalIndex: number,
+): boolean {
+  if (!global || global.index !== expectedGlobalIndex) return false
+  const definedIndex = global.index - importedGlobals
+  if (definedIndex < 0) return false
+  const { body } = global
+  if (body.u32() <= definedIndex) return false
+  for (let i = 0; i < definedIndex; i++) {
     const type = body.byte()
     if (type === WasmValType.Ref || type === WasmValType.RefNull) return false
     body.byte()
@@ -68,13 +91,281 @@ function validRevision(global: Globals | undefined): boolean {
   )
 }
 
+interface ParsedExport {
+  readonly kind: number
+  readonly index: number
+}
+
+function parseExports(command: StaticCommand): Map<string, ParsedExport> {
+  const bytes = command.sections.get(WasmSection.Export)
+  const out = new Map<string, ParsedExport>()
+  if (!bytes) return out
+  const cursor = new Cursor(bytes, fail)
+  const count = cursor.leb()
+  for (let i = 0; i < count; i++) {
+    const len = cursor.leb()
+    const start = cursor.at
+    cursor.skip(len)
+    const name = utf8.decode(cursor.bytes.subarray(start, start + len))
+    const kind = cursor.byte()
+    const index = cursor.leb()
+    out.set(name, { kind, index })
+  }
+  if (cursor.at !== cursor.bytes.length) fail("trailing export section bytes")
+  return out
+}
+
+function parseTables(command: StaticCommand): readonly WasmLimits[] {
+  const bytes = command.sections.get(WasmSection.Table)
+  if (!bytes) return []
+  const cursor = new Cursor(bytes, fail)
+  const count = cursor.leb()
+  const out: WasmLimits[] = []
+  for (let i = 0; i < count; i++) {
+    const initialized = cursor.bytes[cursor.at] === TABLE_INITIALIZER
+    if (initialized) cursor.expect(TABLE_INITIALIZER, 0)
+    cursor.expect(WasmValType.FuncRef)
+    const limits = decodeWasmLimits(
+      () => cursor.leb(),
+      (flags) => {
+        if (flags > TABLE_HAS_MAXIMUM) fail("invalid continuation table limits")
+      },
+    )
+    if (initialized) {
+      while (cursor.bytes[cursor.at] !== WasmOp.End) instruction(cursor)
+      cursor.skip(1)
+    }
+    out.push(limits)
+  }
+  if (cursor.at !== cursor.bytes.length) fail("trailing table section bytes")
+  return out
+}
+
+function countDefinedTags(command: StaticCommand): number {
+  const bytes = command.sections.get(WasmSection.Tag)
+  if (!bytes) return 0
+  return new Cursor(bytes, fail).leb()
+}
+
+function validateTables(
+  exports: ReadonlyMap<string, ParsedExport>,
+  tables: readonly WasmLimits[],
+  map: RewindMap,
+  allowedReserved: Set<string>,
+): void {
+  const expected = new Map<
+    string,
+    { readonly idx: number; readonly min: number; readonly max: number | undefined }
+  >()
+  const { copies_table, funcs_table, guest_table_prefix } = abi.exports
+  expected.set(copies_table, {
+    idx: map.copiesTableIdx,
+    min: map.closures.length,
+    max: map.closures.length,
+  })
+  expected.set(funcs_table, {
+    idx: map.funcsTableIdx,
+    min: map.totalFunctions,
+    max: map.totalFunctions,
+  })
+  for (const guest of map.guestTables) {
+    expected.set(`${guest_table_prefix}${guest.tableIdx}`, {
+      idx: guest.tableIdx,
+      min: guest.minimum,
+      max: guest.maximum,
+    })
+  }
+  for (const [name, spec] of expected) {
+    allowedReserved.add(name)
+    const entry = exports.get(name)
+    const limits = tables[spec.idx]
+    if (
+      !entry ||
+      entry.kind !== WasmImportKind.Table ||
+      entry.index !== spec.idx ||
+      !limits ||
+      limits.initial !== spec.min ||
+      limits.maximum !== spec.max
+    )
+      fail(`continuation table export ${name} does not match rewind_map`)
+  }
+  for (const [name, entry] of exports) {
+    if (entry.kind === WasmImportKind.Table && !expected.has(name))
+      fail(`unexpected continuation table export ${name}`)
+  }
+}
+
+function validateTags(
+  command: StaticCommand,
+  exports: ReadonlyMap<string, ParsedExport>,
+  map: RewindMap,
+  allowedReserved: Set<string>,
+): void {
+  const totalTags = command.importedTags + countDefinedTags(command)
+  if (totalTags !== map.tagCount) fail("continuation tag count disagrees with rewind_map")
+  for (let index = 0; index < map.tagCount; index++) {
+    const name = `${abi.exports.tag_prefix}${index}`
+    allowedReserved.add(name)
+    const entry = exports.get(name)
+    if (!entry || entry.kind !== WasmImportKind.Tag || entry.index !== index)
+      fail(`missing or mismatched continuation tag export ${name}`)
+  }
+}
+
+const ACCESSOR_SPECS = Object.freeze([
+  {
+    slot: NumericTypeSlot.I32,
+    valType: WasmValType.I32,
+    getName: abi.exports.get_i32,
+    setName: abi.exports.set_i32,
+  },
+  {
+    slot: NumericTypeSlot.I64,
+    valType: WasmValType.I64,
+    getName: abi.exports.get_i64,
+    setName: abi.exports.set_i64,
+  },
+  {
+    slot: NumericTypeSlot.F32,
+    valType: WasmValType.F32,
+    getName: abi.exports.get_f32,
+    setName: abi.exports.set_f32,
+  },
+  {
+    slot: NumericTypeSlot.F64,
+    valType: WasmValType.F64,
+    getName: abi.exports.get_f64,
+    setName: abi.exports.set_f64,
+  },
+] as const)
+
+function requireExportedFunc(
+  command: StaticCommand,
+  exports: ReadonlyMap<string, ParsedExport>,
+  name: string,
+  expectedFidx: number,
+  params: readonly number[],
+  results: readonly number[],
+  allowedReserved: Set<string>,
+): void {
+  allowedReserved.add(name)
+  const entry = exports.get(name)
+  if (
+    !entry ||
+    entry.kind !== WasmImportKind.Function ||
+    entry.index !== expectedFidx ||
+    !command.matches(name, params, results)
+  )
+    fail(`invalid continuation accessor export ${name}`)
+}
+
+function validateAccessors(
+  command: StaticCommand,
+  exports: ReadonlyMap<string, ParsedExport>,
+  map: RewindMap,
+  allowedReserved: Set<string>,
+): void {
+  const i32 = [WasmValType.I32]
+  const i64 = [WasmValType.I64]
+  for (const spec of ACCESSOR_SPECS) {
+    const group = map.accessors[spec.slot]
+    if (group.getGlobals.length > 0) {
+      if (group.getFidx === undefined) fail("missing getter index")
+      requireExportedFunc(
+        command,
+        exports,
+        spec.getName,
+        group.getFidx,
+        i32,
+        [spec.valType],
+        allowedReserved,
+      )
+    }
+    if (group.setGlobals.length > 0) {
+      if (group.setFidx === undefined) fail("missing setter index")
+      requireExportedFunc(
+        command,
+        exports,
+        spec.setName,
+        group.setFidx,
+        [spec.valType, WasmValType.I32],
+        [],
+        allowedReserved,
+      )
+    }
+  }
+  const v128 = map.accessors[NumericTypeSlot.V128]
+  if (v128.getGlobals.length > 0) {
+    if (v128.getFidx === undefined || v128.getHiFidx === undefined) fail("missing v128 getter")
+    requireExportedFunc(
+      command,
+      exports,
+      abi.exports.get_v128_lo,
+      v128.getFidx,
+      i32,
+      i64,
+      allowedReserved,
+    )
+    requireExportedFunc(
+      command,
+      exports,
+      abi.exports.get_v128_hi,
+      v128.getHiFidx,
+      i32,
+      i64,
+      allowedReserved,
+    )
+  }
+  if (v128.setGlobals.length > 0) {
+    if (v128.setFidx === undefined) fail("missing v128 setter")
+    requireExportedFunc(
+      command,
+      exports,
+      abi.exports.set_v128,
+      v128.setFidx,
+      [WasmValType.I32, WasmValType.I64, WasmValType.I64],
+      [],
+      allowedReserved,
+    )
+  }
+  // Ensure `NUMERIC_TYPE_SLOTS` length matches validated accessors.
+  if (map.accessors.length !== NUMERIC_TYPE_SLOTS.length) fail("unexpected accessor table length")
+}
+
+function validateReservedExportsAndHoles(
+  exports: ReadonlyMap<string, ParsedExport>,
+  map: RewindMap,
+  allowedReserved: ReadonlySet<string>,
+): void {
+  const holes = new Set<number>()
+  if (map.fatalFidx !== undefined) holes.add(map.fatalFidx)
+  if (map.rawWaitFidxs !== undefined) {
+    holes.add(map.rawWaitFidxs[0])
+    holes.add(map.rawWaitFidxs[1])
+  }
+  if (map.startFidx !== undefined) holes.add(map.startFidx)
+  if (map.startWrapperFidx !== undefined) holes.add(map.startWrapperFidx)
+  const prefix = abi.companion.reserved_export_prefix
+  for (const [name, entry] of exports) {
+    if (name.startsWith(prefix) && !allowedReserved.has(name))
+      fail(`unexpected reserved continuation export ${name}`)
+    if (entry.kind === WasmImportKind.Function && holes.has(entry.index))
+      fail(`continuation export ${name} exposes restricted function ${entry.index}`)
+  }
+}
+
 export async function validateContinuation(
   module: WebAssembly.Module,
   bytes: Uint8Array,
   profile: InterruptRewriteProfile,
-): Promise<void> {
+): Promise<RewindMap> {
   const memory = moduleMemoryDeclarations(module)
   const threaded = profile === InterruptProfile.Supervised
+  const expectedProfile = threaded ? MapProfile.Supervised : MapProfile.Ordinary
+  const map = extractRewindMap(bytes)
+  if (map.profile !== expectedProfile)
+    fail("continuation rewind_map profile does not match admission profile")
+
   const command = inspectStaticCommand(bytes, threaded)
   const { root, state, arena, rewind, rewind_thread, abi_global } = abi.exports
   const i32 = [WasmValType.I32]
@@ -82,28 +373,46 @@ export async function validateContinuation(
     !command ||
     memory?.length !== 1 ||
     memory[0]?.kind !== (threaded ? "shared" : "private") ||
+    command.functions.length !== map.importedFunctions ||
+    command.totalFunctions !== map.totalFunctions ||
     !command.matches(root, [], []) ||
     !command.matches(state, [], i32) ||
     !command.matches(arena, [], i32) ||
     !command.matches(rewind, i32, []) ||
-    !validRevision(command.global(abi_global))
+    !validRevision(command.global(abi_global), command.importedGlobals, map.abiGlobal)
   )
-    throw new ExecutableFormatError("invalid continuation command or ABI revision")
-  const exports = WebAssembly.Module.exports(module)
+    fail("invalid continuation command or ABI revision")
+
+  const exports = parseExports(command)
+  const tables = parseTables(command)
+  const allowedReserved = new Set<string>([state, arena, rewind, abi_global])
+  if (threaded) allowedReserved.add(rewind_thread)
+  validateTables(exports, tables, map, allowedReserved)
+  validateTags(command, exports, map, allowedReserved)
+  validateAccessors(command, exports, map, allowedReserved)
+  validateReservedExportsAndHoles(exports, map, allowedReserved)
+
   if (!threaded) {
-    if (exports.some((entry) => entry.name === rewind_thread || entry.name === WasiThreads.Start))
-      throw new ExecutableFormatError("threaded continuation requires supervision")
-    return
+    if (
+      exports.has(rewind_thread) ||
+      exports.has(WasiThreads.Start) ||
+      map.threadRoots !== undefined ||
+      map.startFidx !== undefined
+    )
+      fail("threaded continuation requires supervision")
+    return map
   }
   const declaration = command.thread
   if (
     !declaration ||
+    !map.threadRoots ||
+    map.startFidx === undefined ||
     !command.matches(WasiThreads.Start, [WasmValType.I32, WasmValType.I32], []) ||
-    !command.matches(rewind_thread, [WasmValType.I32, WasmValType.I32, WasmValType.I32], []) ||
-    exports.some((entry) => entry.kind === "table")
+    !command.matches(rewind_thread, [WasmValType.I32, WasmValType.I32, WasmValType.I32], [])
   )
-    throw new ExecutableFormatError("invalid threaded continuation command")
+    fail("invalid threaded continuation command")
   const { inspectInitializer } = await import("./threaded-initializer.js")
   const initializerGuard = inspectInitializer(command, declaration.initialPages)
   declareThreadModule(module, Object.freeze({ ...declaration, initializerGuard }))
+  return map
 }

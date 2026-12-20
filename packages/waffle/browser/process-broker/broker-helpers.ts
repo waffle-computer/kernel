@@ -1,3 +1,4 @@
+import type { CompanionModuleCache } from "../../interrupt/companion-store.js"
 import type { RestorePageMessage } from "../../proc/owner/service-messages.js"
 import type { RestoreStep } from "../../proc/owner/message-types.js"
 import type { ContinuationHooks } from "./continuation/hooks.js"
@@ -788,6 +789,7 @@ export function reportRestoreCleanupFailure(
 export function loadRestoreLauncher(options: {
   readonly images: ProcessImages
   readonly receipts: SpawnReceipts
+  readonly companions: CompanionModuleCache
   readonly workers: ReadyWorkerPool
   readonly hooks: () => ContinuationHooks | undefined
   readonly disposed: () => boolean
@@ -808,6 +810,7 @@ export function loadRestoreLauncher(options: {
       new RestoreLauncher({
         images: options.images,
         receipts: options.receipts,
+        companions: options.companions,
         hooks: options.hooks,
         disposed: options.disposed,
         canTakeMainSpare: (launchOptions) =>

@@ -25,9 +25,12 @@ use crate::interrupt::{Growth, InterruptOptions};
 use crate::ir;
 use crate::liveness::SolveBudget;
 use crate::module::{self, Module, ScanError};
+use crate::rewind_map::{
+    ClosureEntry, ClosureKind, GuestTable, LayoutEntry, NumericType, RewindMapDraft, TypeAccessors,
+};
 use crate::runtime::{self, Levers, PassFunctions, PassGlobals, RuntimeError, Shared, TypeTable};
 use alloc::borrow::Cow;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -255,10 +258,10 @@ impl TransformStats {
 
     /// Whether a function index before interrupt instrumentation names a rewind copy,
     /// split prologue, resume body or outlined rewind region. Helpers and normal regions
-    /// are outside these two ranges.
+    /// are outside this range.
     pub fn is_rewind_function(&self, index: u32) -> bool {
-        let end = self.resume_base + self.split_copies + self.outlined_functions;
-        self.copies().contains(&index) || (self.resume_base..end).contains(&index)
+        let resume_end = self.resume_base + self.split_copies + self.outlined_functions;
+        self.copies().contains(&index) || (self.resume_base..resume_end).contains(&index)
     }
 }
 
@@ -267,11 +270,14 @@ pub struct Transformed {
     pub bytes: Vec<u8>,
     /// The same hints as a list, for a pass that moves code after this one.
     pub hints: Vec<FunctionHints>,
-    /// Where each defined function and rewind copy came from.
+    /// Where each defined function and eager rewind copy came from.
     pub functions: FunctionMap,
     pub stats: TransformStats,
     /// Every body the pass sized against a limit, with its size once instrumented.
     pub targets: Vec<Target>,
+    /// Pre-instrumentation rewind metadata for `interrupt::instrument_transformed` or
+    /// standalone finalization.
+    pub(crate) rewind_map: Option<RewindMapDraft>,
 }
 
 /// A body the pass sized, and the limit it meets once instrumented.
@@ -431,14 +437,168 @@ fn name_facts<'a>(reader: wasmparser::NameSectionReader<'a>, facts: &mut Facts<'
     }
 }
 
+/// An eager rewind copy emitted in `main.wasm`.
+struct EagerCopy {
+    ordinal: u32,
+    input_func: u32,
+    ty: u32,
+    body: Vec<u8>,
+}
+
+/// Indexed global accessors planned for `main.wasm`, keeping all mutable globals private.
+struct AccessorPlan {
+    groups: [TypeAccessors; 5],
+    count: u32,
+}
+
+impl AccessorPlan {
+    fn build(module: &Module<'_>, pass: &PassGlobals, base: u32) -> AccessorPlan {
+        let mut groups = core::array::from_fn(|_| TypeAccessors::default());
+        for (index, &(ty, mutable)) in module.global_types.iter().enumerate() {
+            let Some(kind) = NumericType::from_val_type(ty) else {
+                continue;
+            };
+            let group = &mut groups[kind as usize];
+            group.get_globals.push(index as u32);
+            if mutable {
+                group.set_globals.push(index as u32);
+            }
+        }
+        // The six pass mutable i32 globals are accessed by companions (`mode`, `top`, ...).
+        let i32_group = &mut groups[NumericType::I32 as usize];
+        for global in [
+            pass.mode,
+            pass.top,
+            pass.chunk,
+            pass.limit,
+            pass.started,
+            pass.arena,
+        ] {
+            i32_group.get_globals.push(global);
+            i32_group.set_globals.push(global);
+        }
+        let mut next = base;
+        for kind in NumericType::ALL {
+            let group = &mut groups[kind as usize];
+            if !group.get_globals.is_empty() {
+                group.get_fidx = Some(next);
+                next += 1;
+                if kind == NumericType::V128 {
+                    group.get_hi_fidx = Some(next);
+                    next += 1;
+                }
+            }
+            if !group.set_globals.is_empty() {
+                group.set_fidx = Some(next);
+                next += 1;
+            }
+        }
+        AccessorPlan {
+            groups,
+            count: next - base,
+        }
+    }
+
+    fn emit(&self, shared: &mut Shared) -> Result<Vec<Typed<Function>>, RuntimeError> {
+        use ValType::{I32, I64};
+        let mut out = Vec::with_capacity(self.count as usize);
+        for kind in NumericType::ALL {
+            let group = &self.groups[kind as usize];
+            if !group.get_globals.is_empty() {
+                if kind == NumericType::V128 {
+                    let ty = shared.types.index(&[I32], &[I64])?;
+                    out.push((ty, runtime::global_v128_getter_lane(&group.get_globals, 0)));
+                    out.push((ty, runtime::global_v128_getter_lane(&group.get_globals, 1)));
+                } else {
+                    let ty = shared.types.index(&[I32], &[kind.val_type()])?;
+                    out.push((ty, runtime::global_getter(&group.get_globals)));
+                }
+            }
+            if !group.set_globals.is_empty() {
+                if kind == NumericType::V128 {
+                    let ty = shared.types.index(&[I32, I64, I64], &[])?;
+                    out.push((ty, runtime::global_v128_setter(&group.set_globals)));
+                } else {
+                    let ty = shared.types.index(&[kind.val_type(), I32], &[])?;
+                    out.push((ty, runtime::global_setter(&group.set_globals)));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn exports(&self) -> Vec<(&'static str, u32)> {
+        let mut out = Vec::with_capacity(self.count as usize);
+        for kind in NumericType::ALL {
+            let group = &self.groups[kind as usize];
+            if let Some(fidx) = group.get_fidx {
+                out.push((kind.get_export_name(), fidx));
+            }
+            if let Some(fidx) = group.get_hi_fidx {
+                out.push((abi::GET_V128_HI_EXPORT, fidx));
+            }
+            if let Some(fidx) = group.set_fidx {
+                out.push((kind.set_export_name(), fidx));
+            }
+        }
+        out
+    }
+}
+
+/// Checks sound eager-in-`main` escapes for a closure function and records guest tables it reads
+/// or calls indirectly.
+fn scan_closure_escapes(
+    ir: &ir::FunctionIr<'_>,
+    module: &Module<'_>,
+    start: Option<u32>,
+) -> (bool, BTreeSet<u32>) {
+    let mut force_eager = false;
+    let mut tables = BTreeSet::new();
+    let table_count = module.table_limits.len() as u32;
+    for op in &ir.ops {
+        match *op {
+            wasmparser::Operator::MemoryInit { .. } | wasmparser::Operator::DataDrop { .. } => {
+                force_eager = true;
+            }
+            wasmparser::Operator::GlobalGet { global_index } => {
+                if module
+                    .global_types
+                    .get(global_index as usize)
+                    .is_some_and(|(ty, _)| crate::admit::is_reference(*ty))
+                {
+                    force_eager = true;
+                }
+            }
+            wasmparser::Operator::RefFunc { function_index } if start == Some(function_index) => {
+                force_eager = true;
+            }
+            wasmparser::Operator::CallIndirect { table_index, .. }
+            | wasmparser::Operator::TableGet { table: table_index }
+            | wasmparser::Operator::TableSize { table: table_index } => {
+                if table_index < table_count {
+                    tables.insert(table_index);
+                } else {
+                    force_eager = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    (force_eager, tables)
+}
+
 /// The transformed code of every defined function.
 struct Code {
     section: CodeSection,
     /// Per input defined function, by position.
     sizing: Vec<Sizing>,
     sized: Sizes,
-    /// Rewind copies, encoded, with their type indices, by ordinal.
-    copies: Vec<Typed<Vec<u8>>>,
+    /// Eager rewind copies emitted into `main.wasm` (at `stats.copy_base..`).
+    eager_copies: Vec<EagerCopy>,
+    /// Closure metadata in ordinal order (`0..closure_count`).
+    closures: Vec<ClosureEntry>,
+    /// Guest tables referenced by at least one lazy closure function.
+    lazy_guest_tables: BTreeSet<u32>,
     placed: Placed,
     hints: Vec<FunctionHints>,
     stats: TransformStats,
@@ -548,9 +708,12 @@ fn emit_code(
     admission: &mut Admission,
     limits: Limits,
 ) -> Result<Code, TransformError> {
-    let budget = &mut SolveBudget::default();
+    let budget = &mut SolveBudget::new(limits.solve_work);
     let mut hints = Vec::new();
-    let mut copy_bodies: Vec<Typed<Vec<u8>>> = Vec::new();
+    let mut eager_copies: Vec<EagerCopy> = Vec::new();
+    let mut eager_sizes: Vec<(usize, usize, u32)> = Vec::new();
+    let mut closures: Vec<ClosureEntry> = Vec::with_capacity(closure.len() as usize);
+    let mut lazy_guest_tables = BTreeSet::new();
     let mut copy_hints: Vec<(u32, Vec<BranchHint>)> = Vec::new();
     let mut pending = Pending::default();
     let mut sizing = Vec::new();
@@ -600,11 +763,21 @@ fn emit_code(
             function,
         )?;
         allocations = returned;
+        let (force_eager, referenced_tables) = scan_closure_escapes(&ir, module, limits.start);
+        let ordinal = copies.ordinal[&function];
         let emitted = if admission.is_admitted() {
-            let ordinal = copies.ordinal[&function];
             let thresholds = limits.of(input_bytes);
-            emit::function(&ir, shared, remap, copies, ordinal, thresholds)
-                .map_err(|error| emit_error(module, function, error))?
+            emit::function(
+                &ir,
+                shared,
+                remap,
+                copies,
+                &module.function_types,
+                ordinal,
+                thresholds,
+                force_eager,
+            )
+            .map_err(|error| emit_error(module, function, error))?
         } else {
             None
         };
@@ -614,48 +787,81 @@ fn emit_code(
             pending
                 .normal
                 .push((reencoded(remap, &body, None)?, None, allowance));
-            let copy = unreachable_body();
-            measure_rewind_body(&mut stats, copy.len(), Allowance::None);
-            copy_bodies.push((ty, copy));
+            closures.push(ClosureEntry {
+                final_func_idx: remap.function(function),
+                kind: ClosureKind::Untouched,
+                compact: false,
+                all_live: false,
+                orig_local_count: ir.locals.len() as u32,
+                site_count: 0,
+                site_layouts: Vec::new(),
+            });
             sizing.push(Sizing::Untouched);
             continue;
         };
         sizing.push(Sizing::of(&emitted));
         let mut outlined = Vec::new();
-        for function in core::mem::take(&mut emitted.outlined) {
-            let ty = shared.types.index(&function.params, &function.results)?;
-            outlined.push((ty, function.body));
+        for outlined_fn in core::mem::take(&mut emitted.outlined) {
+            let ty = shared
+                .types
+                .index(&outlined_fn.params, &outlined_fn.results)?;
+            outlined.push((ty, outlined_fn.body));
         }
         let normal_outlined = outlined.split_off(emitted.rewind_outlined as usize);
         let rewind_group = pending.group(REWIND, (function, 0), outlined);
         let normal_group =
             pending.group(NORMAL, (function, emitted.rewind_outlined), normal_outlined);
-        let copy_index = copies.base + copies.ordinal[&function];
-        match emitted.rewind {
+        let closure_kind = match emitted.rewind {
             Rewind::Whole(copy) => {
-                sized.insert(copy_index, (copy.sized(), copy.widest));
+                let slot = eager_copies.len();
+                eager_sizes.push((slot, copy.sized(), copy.widest));
                 let copy_bytes = copy.body.byte_len();
                 stats.copy_body_bytes += copy_bytes;
                 debug_assert!(copy.hints.is_empty());
                 let allowance = Allowance::rewind(emitted.wide);
                 measure_rewind_body(&mut stats, copy_bytes, allowance);
-                copy_bodies.push((ty, copy.body.into_raw_body()));
+                eager_copies.push(EagerCopy {
+                    ordinal,
+                    input_func: function,
+                    ty,
+                    body: copy.body.into_raw_body(),
+                });
+                ClosureKind::Eager {
+                    copy_fidx: slot as u32,
+                }
             }
             Rewind::Split(split) => {
-                sized.insert(
-                    copy_index,
-                    (split.prologue.sized(), split.prologue.widest()),
-                );
+                let slot = eager_copies.len();
+                eager_sizes.push((slot, split.prologue.sized(), split.prologue.widest()));
                 let resume_type = shared.types.index(&split.params, &ir.results)?;
-                pending
-                    .prologues
-                    .push((copy_bodies.len(), split.prologue, rewind_group));
+                pending.prologues.push((slot, split.prologue, rewind_group));
                 pending
                     .resumes
                     .push((function, (resume_type, split.resume), rewind_group));
-                copy_bodies.push((ty, unreachable_body()));
+                eager_copies.push(EagerCopy {
+                    ordinal,
+                    input_func: function,
+                    ty,
+                    body: unreachable_body(),
+                });
+                ClosureKind::Eager {
+                    copy_fidx: slot as u32,
+                }
             }
-        }
+            Rewind::Lazy => {
+                lazy_guest_tables.extend(referenced_tables);
+                ClosureKind::Lazy
+            }
+        };
+        closures.push(ClosureEntry {
+            final_func_idx: remap.function(function),
+            kind: closure_kind,
+            compact: emitted.compact,
+            all_live: ir.all_live,
+            orig_local_count: emitted.orig_local_count,
+            site_count: emitted.sites,
+            site_layouts: emitted.site_layouts,
+        });
         let record = runtime::record_bytes(&emitted.layout)?;
         if record > runtime::MAX_RECORD_BYTES {
             let detail = format!("a {record}-byte record");
@@ -683,13 +889,24 @@ fn emit_code(
             .normal
             .push((emitted.function, normal_group, allowance));
     }
-    // Every layout exists by now, so the resume bodies' indices are known.
-    let resume_base = shared.after_layouts();
+    // Every layout exists by now, so eager copies sit right at `after_layouts()`, followed by
+    // split resume bodies and outlined functions.
+    let copy_base = shared.after_layouts();
+    let copy_count = eager_copies.len() as u32;
+    for (slot, body_sized, widest) in eager_sizes {
+        sized.insert(copy_base + slot as u32, (body_sized, widest));
+    }
+    for entry in &mut closures {
+        if let ClosureKind::Eager { copy_fidx } = &mut entry.kind {
+            *copy_fidx += copy_base;
+        }
+    }
+    let resume_base = copy_base + copy_count;
     let mut section = CodeSection::new();
     let placed = place(
         pending,
         resume_base,
-        (&mut section, &mut copy_bodies),
+        (&mut section, &mut eager_copies),
         (&mut copy_hints, &mut sized),
         &mut stats,
     );
@@ -697,11 +914,15 @@ fn emit_code(
     for (index, function_hints) in copy_hints {
         push_hints(&mut hints, index, function_hints);
     }
+    stats.copy_base = copy_base;
+    stats.copy_count = copy_count;
     Ok(Code {
         section,
         sizing,
         sized,
-        copies: copy_bodies,
+        eager_copies,
+        closures,
+        lazy_guest_tables,
         placed,
         hints,
         stats,
@@ -761,7 +982,7 @@ fn reencoded(
 fn place(
     pending: Pending,
     resume_base: u32,
-    (section, copy_bodies): (&mut CodeSection, &mut [Typed<Vec<u8>>]),
+    (section, eager_copies): (&mut CodeSection, &mut [EagerCopy]),
     (copy_hints, sized): (&mut Vec<(u32, Vec<BranchHint>)>, &mut Sizes),
     stats: &mut TransformStats,
 ) -> Placed {
@@ -785,7 +1006,7 @@ fn place(
         let bytes = prologue.finish(resume, first_of(REWIND, group));
         stats.copy_body_bytes += bytes.len();
         measure_rewind_body(stats, bytes.len(), Allowance::None);
-        copy_bodies[slot].1 = bytes;
+        eager_copies[slot].body = bytes;
     }
     let mut placed = Placed {
         bodies: Vec::new(),
@@ -878,18 +1099,14 @@ fn unreachable_body() -> Vec<u8> {
 }
 
 /// Rewind copies, by ordinal: every defined closure function, in index order.
-fn copies_of(module: &Module<'_>, closure: &Closure, base: u32, table: u32) -> Copies {
+fn copies_of(module: &Module<'_>, closure: &Closure, table: u32) -> Copies {
     let imported = module.imported_functions();
     let ordinal = (imported..module.function_count())
         .filter(|function| closure.contains(*function))
         .enumerate()
         .map(|(ordinal, function)| (function, ordinal as u32))
         .collect();
-    Copies {
-        base,
-        ordinal,
-        table,
-    }
+    Copies { ordinal, table }
 }
 
 /// The generated functions, in index order, with their type indices.
@@ -920,7 +1137,7 @@ struct Roots {
 struct Root {
     input: u32,
     output: u32,
-    copy: Option<u32>,
+    ordinal: Option<u32>,
 }
 
 impl Root {
@@ -928,6 +1145,7 @@ impl Root {
         &self,
         module: &Module<'_>,
         shared: &Shared,
+        copies_table: u32,
         saved: &[(u32, ValType)],
     ) -> Result<Typed<Function>, RuntimeError> {
         let ty = module.function_types[self.input as usize];
@@ -935,7 +1153,7 @@ impl Root {
         let wrapper = runtime::root(
             shared,
             self.output,
-            self.copy.map(|copy| (copy, ty)),
+            self.ordinal.map(|ordinal| (ordinal, ty, copies_table)),
             &params,
             &results,
             saved,
@@ -944,11 +1162,14 @@ impl Root {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn generate(
     module: &Module<'_>,
     shared: &mut Shared,
     roots: Roots,
-    copies: Vec<Typed<Vec<u8>>>,
+    copies_table: u32,
+    accessors: &AccessorPlan,
+    eager_copies: &[EagerCopy],
     resumes: Vec<Typed<Vec<u8>>>,
     saved_globals: &[(u32, ValType)],
     stats: &mut TransformStats,
@@ -958,10 +1179,6 @@ fn generate(
         types: Vec::new(),
         bodies: Vec::new(),
     };
-    let copy_count = copies.len();
-    for (ty, body) in copies {
-        stats.copy_bytes += generated.push_encoded(ty, body);
-    }
     let image: Vec<ValType> = saved_globals.iter().map(|(_, ty)| *ty).collect();
     // Every layout exists by now, so the chunk class covers every record.
     let largest = shared.largest_record(&image)?;
@@ -970,7 +1187,9 @@ fn generate(
             shared.types.index(&[I32, I32], &[I32])?,
             runtime::leaf(shared),
         ),
-        roots.main.wrapper(module, shared, saved_globals)?,
+        roots
+            .main
+            .wrapper(module, shared, copies_table, saved_globals)?,
         (shared.types.index(&[I32], &[])?, runtime::rewind(shared)),
         (
             shared.types.index(&[], &[I32])?,
@@ -1003,10 +1222,13 @@ fn generate(
         }
     }
     if let (Some(root), Some(thread)) = (roots.thread, shared.functions.thread) {
-        let (ty, body) = root.wrapper(module, shared, saved_globals)?;
+        let (ty, body) = root.wrapper(module, shared, copies_table, saved_globals)?;
         stats.runtime_bytes += generated.push(ty, body);
         let ty = shared.types.index(&[I32; 3], &[])?;
         stats.runtime_bytes += generated.push(ty, runtime::rewind_thread(shared, thread));
+    }
+    for (ty, body) in accessors.emit(shared)? {
+        stats.runtime_bytes += generated.push(ty, body);
     }
     let layouts = shared.layouts.clone();
     for layout in &layouts {
@@ -1020,8 +1242,17 @@ fn generate(
         stats.layout_helper_bytes += generated.push(restore, restore_body);
     }
     stats.layouts = layouts.len() as u32;
-    // The generated functions start with the copies, then the leaf.
-    let placed = shared.functions.leaf + (generated.bodies.len() - copy_count) as u32;
+    let placed_copies = shared.functions.leaf + generated.bodies.len() as u32;
+    if placed_copies != stats.copy_base {
+        return Err(RuntimeError::ResumeIndex {
+            called: stats.copy_base,
+            placed: placed_copies,
+        });
+    }
+    for copy in eager_copies {
+        stats.copy_bytes += generated.push_encoded(copy.ty, copy.body.clone());
+    }
+    let placed = shared.functions.leaf + generated.bodies.len() as u32;
     if placed != stats.resume_base {
         let called = stats.resume_base;
         return Err(RuntimeError::ResumeIndex { called, placed });
@@ -1044,6 +1275,7 @@ struct Limits {
     /// What instrumentation adds to each body.
     growth: Growth,
     start: Option<u32>,
+    solve_work: u64,
 }
 
 impl Limits {
@@ -1062,9 +1294,32 @@ impl Limits {
     }
 }
 
-/// Transforms one module.
+/// Transforms one module into a linkable ABI 2 module (with `__wafflify_funcs`, table exports,
+/// and `wafflify.rewind_map` carrying the uninstrumented profile).
 pub fn transform(bytes: &[u8], options: &TransformOptions) -> Result<Transformed, TransformError> {
-    transform_before(bytes, options, None)
+    transform_with_budget(bytes, options, crate::liveness::MAX_MODULE_SOLVE_WORK)
+}
+
+/// Like [`transform`], using an explicit liveness solver work budget.
+pub fn transform_with_budget(
+    bytes: &[u8],
+    options: &TransformOptions,
+    solve_work: u64,
+) -> Result<Transformed, TransformError> {
+    let mut transformed = transform_before_with_budget(bytes, options, None, solve_work)?;
+    let draft = transformed
+        .rewind_map
+        .as_ref()
+        .ok_or_else(|| TransformError::Output(String::from("missing rewind map draft")))?;
+    let finalized =
+        crate::interrupt::finalize_uninstrumented(&transformed.bytes, draft, &transformed.hints)
+            .map_err(|error| TransformError::Output(error.reason))?;
+    Validator::new_with_features(WasmFeatures::all())
+        .validate_all(&finalized)
+        .map_err(|error| TransformError::Output(format!("{error}")))?;
+    transformed.stats.output_bytes = finalized.len();
+    transformed.bytes = finalized;
+    Ok(transformed)
 }
 
 /// Transforms one module that `instrumentation` will instrument, when given, so the split,
@@ -1074,6 +1329,20 @@ pub(crate) fn transform_before(
     bytes: &[u8],
     options: &TransformOptions,
     instrumentation: Option<&InterruptOptions>,
+) -> Result<Transformed, TransformError> {
+    transform_before_with_budget(
+        bytes,
+        options,
+        instrumentation,
+        crate::liveness::MAX_MODULE_SOLVE_WORK,
+    )
+}
+
+fn transform_before_with_budget(
+    bytes: &[u8],
+    options: &TransformOptions,
+    instrumentation: Option<&InterruptOptions>,
+    solve_work: u64,
 ) -> Result<Transformed, TransformError> {
     let profile = match instrumentation.map(|options| options.profile) {
         Some(crate::interrupt::Profile::Supervised) => Profile::Threaded,
@@ -1092,13 +1361,15 @@ pub(crate) fn transform_before(
     let threaded = crate::threaded::admit(&mut module, &closure);
     let mut admission = core::mem::take(&mut module.admission);
     let levers = options.levers;
-    let originals = module.function_count() - 1;
-    let copies = copies_of(&module, &closure, originals, facts.tables);
-    let mut functions = PassFunctions::after(originals + copies.ordinal.len() as u32, &levers);
+    let originals = module.function_count() - DROPPED_IMPORTS;
+    let copies = copies_of(&module, &closure, facts.tables);
+    let globals = PassGlobals::after(module.globals);
+    let mut functions = PassFunctions::after(originals, &levers);
     if threaded.is_some() {
         functions = functions.with_thread();
     }
-    let globals = PassGlobals::after(module.globals);
+    let accessors = AccessorPlan::build(&module, &globals, functions.accessors_base);
+    functions = functions.with_accessors(accessors.count);
     // The output's last global is the pass's ABI revision.
     let growth = instrumentation.map_or(Growth::default(), |options| {
         let imported = module.imported_functions() - DROPPED_IMPORTS;
@@ -1110,6 +1381,7 @@ pub(crate) fn transform_before(
         suspend,
         leaf: functions.leaf,
     };
+    let start_input = threaded.as_ref().map(|shape| shape.start);
     let mut code = emit_code(
         &mut module,
         &closure,
@@ -1122,11 +1394,13 @@ pub(crate) fn transform_before(
             outline_above: options.outline_above,
             compact_captures_up_to: options.compact_captures_up_to,
             growth,
-            start: threaded.as_ref().map(|shape| shape.start),
+            start: start_input,
+            solve_work,
         },
     )?;
     let globals_image: Vec<ValType> = facts.saved_globals.iter().map(|(_, ty)| *ty).collect();
     let image_bytes = runtime::record_bytes(&globals_image)?;
+    let globals_payload_bytes = runtime::payload_bytes(&globals_image)?;
     let (Some(root), true) = (module.root, admission.is_admitted()) else {
         admission.name_functions(|function| module.name(function).map(String::from));
         return Err(TransformError::Rejected {
@@ -1135,13 +1409,17 @@ pub(crate) fn transform_before(
         });
     };
     code.stats.globals_image_bytes = image_bytes;
-    let entry = |input| Root {
-        input,
-        output: remap.function(input),
-        copy: copies
+    let entry = |input| {
+        let ordinal = copies
             .ordinal
             .get(&input)
-            .map(|ordinal| copies.base + ordinal),
+            .copied()
+            .filter(|&ord| code.closures[ord as usize].site_count > 0);
+        Root {
+            input,
+            output: remap.function(input),
+            ordinal,
+        }
     };
     let roots = Roots {
         main: entry(root),
@@ -1151,7 +1429,9 @@ pub(crate) fn transform_before(
         &module,
         &mut shared,
         roots,
-        core::mem::take(&mut code.copies),
+        copies.table,
+        &accessors,
+        &code.eager_copies,
         core::mem::take(&mut code.placed.bodies),
         &facts.saved_globals,
         &mut code.stats,
@@ -1164,7 +1444,13 @@ pub(crate) fn transform_before(
         &code.placed.resumed[..],
         &code.placed.outlined[..],
     );
-    let sources = function_map(&module, &remap, &copies, resumed);
+    let sources = function_map(
+        &module,
+        &remap,
+        code.stats.copy_base,
+        &code.eager_copies,
+        resumed,
+    );
     let writer = Writer {
         module: &module,
         facts: &facts,
@@ -1172,17 +1458,73 @@ pub(crate) fn transform_before(
         remap,
         generated: &generated,
         copies: &copies,
+        copy_base: code.stats.copy_base,
+        eager_copies: &code.eager_copies,
+        accessors: &accessors,
         resumed,
-        copies_table: code.stats.indirect_sites > 0,
         root: functions.root,
         out: wasm_encoder::Module::new(),
         written: 0,
     };
-    code.stats.copy_base = copies.base;
-    code.stats.copy_count = copies.ordinal.len() as u32;
-    code.stats.copy_table = (code.stats.indirect_sites > 0).then_some(copies.table);
+    code.stats.copy_table = Some(copies.table);
     let output = writer.write(bytes, code.section, &code.hints)?;
     verify(&output, profile)?;
+    let total_functions = originals + generated.bodies.len() as u32;
+    let guest_tables: Vec<GuestTable> = code
+        .lazy_guest_tables
+        .iter()
+        .map(|&table_idx| {
+            let (minimum, maximum) = module.table_limits[table_idx as usize];
+            GuestTable {
+                table_idx,
+                minimum,
+                maximum,
+            }
+        })
+        .collect();
+    let layouts: Vec<LayoutEntry> = shared
+        .layouts
+        .iter()
+        .enumerate()
+        .map(|(index, types)| {
+            let save_fidx = functions.layout_helper(index as u32);
+            Ok(LayoutEntry {
+                save_fidx,
+                restore_fidx: save_fidx + 1,
+                record_bytes: runtime::record_bytes(types)?,
+                types: types.clone(),
+            })
+        })
+        .collect::<Result<Vec<_>, RuntimeError>>()?;
+    let draft = RewindMapDraft {
+        total_functions,
+        imported_functions: module.imported_functions() - DROPPED_IMPORTS,
+        start_fidx: start_input.map(|s| remap.function(s)),
+        mode_global: globals.mode,
+        top_global: globals.top,
+        chunk_global: globals.chunk,
+        limit_global: globals.limit,
+        started_global: globals.started,
+        arena_global: globals.arena,
+        abi_global: globals.abi,
+        globals_payload_bytes,
+        saved_globals: facts.saved_globals.clone(),
+        accessors: accessors.groups,
+        leaf_fidx: functions.leaf,
+        root_wrapper_fidx: functions.root,
+        rewind_fidx: functions.rewind,
+        grow_fidx: functions.grow,
+        pop_chunk_fidx: functions.pop_chunk,
+        record_helpers: levers
+            .record_helpers
+            .then_some([functions.push, functions.pop]),
+        thread_roots: functions.thread.map(|thread| [thread, thread + 1]),
+        copies_table_idx: copies.table,
+        guest_tables,
+        tag_count: module.tag_count,
+        layouts,
+        closures: code.closures,
+    };
     let mut stats = code.stats;
     stats.branch_hint_bytes = hints::encoded_len(&code.hints);
     stats.input_bytes = bytes.len();
@@ -1202,6 +1544,7 @@ pub(crate) fn transform_before(
         functions: sources,
         stats,
         targets,
+        rewind_map: Some(draft),
     })
 }
 
@@ -1258,26 +1601,21 @@ fn target_bytes(
     options.outline_above
 }
 
-/// Each defined function at its new index, then each rewind copy, each resume body and each
+/// Each defined function at its new index, then each eager rewind copy, each resume body and each
 /// outlined function, mapped to its source.
 fn function_map(
     module: &Module<'_>,
     remap: &Remap,
-    copies: &Copies,
+    copy_base: u32,
+    eager_copies: &[EagerCopy],
     (resume_base, resumed, outlined): (u32, &[u32], &[(u32, u32)]),
 ) -> FunctionMap {
     let mut map = FunctionMap::default();
     for function in module.imported_functions()..module.function_count() {
         map.push(remap.function(function), function);
     }
-    let mut copied: Vec<(u32, u32)> = copies
-        .ordinal
-        .iter()
-        .map(|(function, ordinal)| (copies.base + ordinal, *function))
-        .collect();
-    copied.sort_unstable();
-    for (copy, function) in copied {
-        map.push(copy, function);
+    for (slot, copy) in eager_copies.iter().enumerate() {
+        map.push(copy_base + slot as u32, copy.input_func);
     }
     for (resume, function) in (resume_base..).zip(resumed) {
         map.push(resume, *function);
@@ -1342,11 +1680,12 @@ struct Writer<'w, 'a> {
     remap: Remap,
     generated: &'w Generated,
     copies: &'w Copies,
+    copy_base: u32,
+    eager_copies: &'w [EagerCopy],
+    accessors: &'w AccessorPlan,
     /// The first resume body's index, the input function of each resume body, and the input
     /// function and region of each outlined function after them.
     resumed: (u32, &'w [u32], &'w [(u32, u32)]),
-    /// Whether any copy rewinds through an indirect site, so the copies table is written.
-    copies_table: bool,
     root: u32,
     out: wasm_encoder::Module,
     /// Sections the writer has passed: globals and exports are written once each.
@@ -1470,7 +1809,7 @@ impl Writer<'_, '_> {
         Ok(())
     }
 
-    /// The input's tables, then the copies table, which holds each copy at its ordinal.
+    /// The input's tables, then `__wafflify_copies` (`min = max = closure_count`).
     fn tables(
         &mut self,
         reader: Option<wasmparser::TableSectionReader<'_>>,
@@ -1481,15 +1820,13 @@ impl Writer<'_, '_> {
             self.remap.parse_table_section(&mut section, reader)?;
         }
         let count = self.copies.ordinal.len() as u64;
-        if self.copies_table {
-            section.table(wasm_encoder::TableType {
-                element_type: wasm_encoder::RefType::FUNCREF,
-                table64: false,
-                minimum: count,
-                maximum: Some(count),
-                shared: false,
-            });
-        }
+        section.table(wasm_encoder::TableType {
+            element_type: wasm_encoder::RefType::FUNCREF,
+            table64: false,
+            minimum: count,
+            maximum: Some(count),
+            shared: false,
+        });
         if !section.is_empty() {
             self.out.section(&section);
         }
@@ -1505,14 +1842,20 @@ impl Writer<'_, '_> {
         if let Some(reader) = reader {
             self.remap.parse_element_section(&mut section, reader)?;
         }
-        if self.copies_table {
-            let base = self.copies.base;
-            let functions: Vec<u32> = (0..self.copies.ordinal.len() as u32)
-                .map(|ordinal| base + ordinal)
-                .collect();
+        // Populate only eager copies in `__wafflify_copies`, grouped into contiguous ordinal runs.
+        let mut index = 0;
+        while index < self.eager_copies.len() {
+            let start_ordinal = self.eager_copies[index].ordinal;
+            let mut functions = Vec::new();
+            let mut expected = start_ordinal;
+            while index < self.eager_copies.len() && self.eager_copies[index].ordinal == expected {
+                functions.push(self.copy_base + index as u32);
+                index += 1;
+                expected += 1;
+            }
             section.active(
                 Some(self.copies.table),
-                &ConstExpr::i32_const(0),
+                &ConstExpr::i32_const(start_ordinal as i32),
                 wasm_encoder::Elements::Functions(Cow::Owned(functions)),
             );
         }
@@ -1608,6 +1951,13 @@ impl Writer<'_, '_> {
             ExportKind::Global,
             self.shared.globals.abi,
         );
+        for (name, fidx) in self.accessors.exports() {
+            section.export(name, ExportKind::Func, fidx);
+        }
+        for tag in 0..self.module.tag_count {
+            let name = format!("{}{tag}", abi::TAG_EXPORT_PREFIX);
+            section.export(&name, ExportKind::Tag, tag);
+        }
         self.out.section(&section);
         Ok(())
     }
@@ -1648,10 +1998,13 @@ impl Writer<'_, '_> {
         let fixed = self.shared.functions;
         let named = fixed.names(&self.shared.levers);
         functions.extend(named.map(|(index, name)| (index, String::from(name))));
-        for (function, ordinal) in &self.copies.ordinal {
-            if let Some(name) = self.module.names.get(function) {
-                let copy = format!("{name}{}", runtime::REWIND_COPY_SUFFIX);
-                functions.push((self.copies.base + ordinal, copy));
+        for (name, fidx) in self.accessors.exports() {
+            functions.push((fidx, String::from(name)));
+        }
+        for (slot, copy) in self.eager_copies.iter().enumerate() {
+            if let Some(name) = self.module.names.get(&copy.input_func) {
+                let name = format!("{name}{}", runtime::REWIND_COPY_SUFFIX);
+                functions.push((self.copy_base + slot as u32, name));
             }
         }
         let (resume_base, resumed, outlined) = self.resumed;

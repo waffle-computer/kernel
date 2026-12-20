@@ -140,7 +140,7 @@ const mismatches: readonly (readonly [string, (receipt: PreparedReceipt) => unkn
     (r) => ({ ...r, output: { ...r.output, bytes: r.output.bytes + 1 } }),
   ],
   ["a receipt with another tool revision", (r) => ({ ...r, revision: WAFFLIFY_REVISION + 1 })],
-  ["a receipt from stale revision 5", (r) => ({ ...r, revision: 5 })],
+  ["a receipt from stale revision 6", (r) => ({ ...r, revision: 6 })],
   ["a receipt with another profile", (r) => ({ ...r, profile: InterruptProfile.Supervised })],
   [
     "a receipt with a fork profile the bytes lack",
@@ -275,7 +275,7 @@ test("a receipt that refers back to itself registers, and its program is refused
 
 test("a receipt from another tool revision names the rebuild", async () => {
   const { bytes, receipt } = await prepare(wasiCat())
-  for (const revision of [5, WAFFLIFY_REVISION + 1]) {
+  for (const revision of [6, WAFFLIFY_REVISION + 1]) {
     const stale = { ...receipt, revision }
     expect(() => readPreparedReceipt(stale)).toThrow(TypeError)
     expect(() => readPreparedReceipt(stale)).toThrow(
