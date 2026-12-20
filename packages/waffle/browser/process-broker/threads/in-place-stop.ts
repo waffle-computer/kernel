@@ -1,0 +1,400 @@
+import type { RuntimeReservations } from "../../../memory/reservations.js"
+import { sharedArrayBufferMaxByteLength } from "../../../proc/intrinsics/host.js"
+import type { ResolvedExecutable } from "../../../proc/registry.js"
+import { ImagePhase, type ProcessTable } from "../../../proc/table.js"
+import type { WorkerProcessBroker } from "../../../proc/worker-broker.js"
+import {
+  workerProcessDirectoryId,
+  type WorkerProcessTransport,
+} from "../../../proc/worker-client.js"
+import type { VfsIdentity as FilesystemIdentity } from "../../../vfs/runtime-bridge.js"
+import { isBuiltinPreview1Source, type WorkerSource } from "../../worker/source.js"
+import type { ProcessFilesystem } from "../contracts.js"
+import { filesystemIdentity } from "../descriptor-transport.js"
+import {
+  createEndedWorkerStop,
+  createInPlaceHandoff,
+  createMainWorkerRecord,
+  expectedInPlaceNextBytes,
+  fitsInPlaceMappedBytes,
+  IN_PLACE_UNWIND_MS,
+  InPlaceHandoffState,
+  isInPlaceTargetEligible,
+  watchIdleMainWorker,
+  type InPlaceHandoff,
+} from "../exec/in-place.js"
+import type { InPlaceExecCandidate } from "../exec/reservations.js"
+import type { ImageHost, MainWorkerRecord, RuntimeChild } from "../image-records.js"
+import type { MappedDirectories } from "../mapped-directories.js"
+import { settleStop } from "../native-consumers.js"
+import type { PipeReturns } from "../pipes/returns.js"
+import type { HeldLifetimes } from "../retirement/held-lifetimes.js"
+import type { SocketLaneManager } from "../socket-lanes.js"
+import type { TerminalOutputs } from "../terminal-outputs.js"
+import { mappedBytesLimit } from "../workers/stop-drain.js"
+import { inPlaceAttachShapes } from "./main-launch.js"
+import { MAIN_THREAD, mainAttachmentDrain, revokeMainAttachments } from "./main-revocation.js"
+
+export interface InPlacePlanHost {
+  readonly filesystem: ProcessFilesystem
+  readonly table: ProcessTable
+  readonly reservations: RuntimeReservations
+  readonly preview1Worker?: () => WorkerSource
+  readonly socketLanes: SocketLaneManager
+  readonly terminalOutputs: TerminalOutputs
+  readonly children: Map<number, RuntimeChild>
+  readonly pendingInPlace: Map<number, InPlaceHandoff>
+  readonly activeHandoffs: Set<InPlaceHandoff>
+  currentChild(child: RuntimeChild): boolean
+}
+
+function hasThreadSibling(table: ProcessTable, pid: number, logicalPid: number): boolean {
+  for (const other of table.values()) {
+    if (
+      other.pid !== pid &&
+      other.processKind === "thread" &&
+      other.processIdentity.pid === logicalPid
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+function isInPlaceSourceEligible(
+  host: InPlacePlanHost,
+  pid: number,
+  child: RuntimeChild | undefined,
+): child is RuntimeChild {
+  if (!child || !child.builtinPreview1) return false
+  if (child.sharedGuest || child.group || child.graphics) return false
+  if (child.stopped || child.stopping || child.failed || child.replacing) return false
+  if (!child.workerImage?.acquired || !child.workerImage.posted || !child.workerImage.exitProvable) {
+    return false
+  }
+  if (!child.attachments?.canEnd(MAIN_THREAD)) return false
+  if (
+    !host.filesystem.endLane ||
+    !host.filesystem.revokeLane ||
+    !host.filesystem.retirePredecessor
+  ) {
+    return false
+  }
+  const record = host.table.get(pid)
+  if (record?.processKind !== "process" || !host.currentChild(child)) return false
+  if (record.image.phase !== ImagePhase.CURRENT || record.image.generation !== child.generation) {
+    return false
+  }
+  if (record.image.request?.worker) return false
+  return !hasThreadSibling(host.table, pid, record.processIdentity.pid)
+}
+
+/**
+ * Checks all 5 eligibility gates for reusing Worker #1 in place on a single-threaded
+ * private-memory `execve`, returning the exact pre-seal attach shapes and handoff factory.
+ */
+export function planInPlaceExec(
+  host: InPlacePlanHost,
+  pid: number,
+  resolved: ResolvedExecutable,
+  transport: WorkerProcessTransport,
+): InPlaceExecCandidate | undefined {
+  if (!isInPlaceTargetEligible(resolved)) return undefined
+  const execSource = host.preview1Worker?.()
+  if (!execSource || !isBuiltinPreview1Source(execSource)) return undefined
+  const child = host.children.get(pid)
+  if (!isInPlaceSourceEligible(host, pid, child)) return undefined
+  const filesystem = filesystemIdentity(transport)
+  const hasOwner = child.ownerImage !== undefined
+  const needsSocketLane = host.socketLanes.willNeedLane(resolved.module, transport, filesystem)
+  const limit = mappedBytesLimit(host.reservations)
+  const expectedNext = expectedInPlaceNextBytes({
+    workerRecord: child.workerRecord,
+    transport,
+    hasOwner,
+    needsSocketLane,
+    limit,
+  })
+  if (!fitsInPlaceMappedBytes(child.workerRecord, expectedNext, limit)) return undefined
+  const rootPid = child.identity.rootPid
+  const attachShapes = inPlaceAttachShapes({
+    hasOwner,
+    hasTerminalBudget: host.terminalOutputs.hasBudget(rootPid),
+    needsNotifications: true,
+    needsSocketLane,
+  })
+  return {
+    attachShapes,
+    createHandoff: (attachHeadroom) => {
+      const handoff = createInPlaceHandoff({
+        sourcePid: pid,
+        sourceGeneration: child.generation,
+        rootPid,
+        attachHeadroom,
+        acquireTerminalBudget: () => host.terminalOutputs.holdBudget(rootPid),
+        onHeld: (active) => host.activeHandoffs.add(active),
+        onReleased: (active) => host.activeHandoffs.delete(active),
+        onUnregisterPending: (pending) => {
+          if (host.pendingInPlace.get(pid) === pending) host.pendingInPlace.delete(pid)
+        },
+      })
+      host.pendingInPlace.set(pid, handoff)
+      return handoff
+    },
+  }
+}
+
+export interface InPlaceStopHost {
+  readonly filesystem: ProcessFilesystem
+  readonly transport: WorkerProcessBroker
+  readonly pipeReturns: PipeReturns
+  readonly directories: MappedDirectories
+  readonly lifetimes: HeldLifetimes
+  readonly terminalOutputs: TerminalOutputs
+  readonly host: ImageHost
+  readonly children: Map<number, RuntimeChild>
+  readonly imageStops: Map<number, Promise<void>>
+  lanesStopped(pid: number, identity: Pick<FilesystemIdentity, "contextKey">, proven: boolean): void
+  imageFence(child: RuntimeChild): Promise<void>
+  disposeNetwork(child: RuntimeChild): void
+  stopNotifications(child: RuntimeChild, errors: unknown[]): Promise<boolean>
+  runStopPhysical(child: RuntimeChild, replacing: boolean): Promise<void>
+}
+
+interface UnwindPhaseResult {
+  readonly ok: boolean
+  readonly error?: unknown
+}
+
+async function waitForCleanUnwind(
+  deps: InPlaceStopHost,
+  child: RuntimeChild,
+  handoff: InPlaceHandoff,
+  signal: AbortSignal,
+): Promise<UnwindPhaseResult> {
+  const unwind = Promise.withResolvers<boolean>()
+  child.execUnwind = unwind
+  const timeoutMs = deps.host.continuationHooks?.()?.stopUnwindMs ?? IN_PLACE_UNWIND_MS
+  const timer = setTimeout(() => unwind.resolve(false), timeoutMs)
+  const onAbort = () => unwind.resolve(false)
+  signal.addEventListener("abort", onAbort, { once: true })
+  if (child.failed || signal.aborted) unwind.resolve(false)
+
+  const errors: unknown[] = []
+  try {
+    await child.launch.pending?.acquired
+    deps.host.revokeExecAccess(
+      child.context.pid,
+      workerProcessDirectoryId(child.transport),
+      child.generation,
+    )
+    await settleStop(() => deps.imageFence(child), errors)
+    deps.disposeNetwork(child)
+    if (!child.revoked) await settleStop(() => revokeMainAttachments(child), errors)
+    if (child.notifications) await deps.stopNotifications(child, errors)
+    const unwound = await unwind.promise
+    const ok =
+      unwound &&
+      errors.length === 0 &&
+      !child.failed &&
+      !signal.aborted &&
+      !deps.host.suspended() &&
+      handoff.state === InPlaceHandoffState.EMPTY &&
+      child.workerImage?.exitProvable === true
+    if (!ok) return { ok: false, error: errors[0] ?? new Error("in-place exec unwind failed") }
+    await settleStop(
+      () => child.controllerStopping?.pending ?? child.capturedControllerStop?.(),
+      errors,
+    )
+    await settleStop(() => child.cleanup?.(), errors)
+    if (errors.length > 0 || child.failed || signal.aborted || deps.host.suspended()) {
+      return { ok: false, error: errors[0] ?? new Error("in-place exec cleanup failed") }
+    }
+    return { ok: true }
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener("abort", onAbort)
+    if (child.execUnwind === unwind) child.execUnwind = undefined
+  }
+}
+
+function retainGenerationCharges(
+  deps: InPlaceStopHost,
+  child: RuntimeChild,
+  workerRecord: MainWorkerRecord,
+): void {
+  const pid = child.context.pid
+  const detached = child.workerImage!.detachExitObserver()
+  const directory = child.identity.directory
+  const directoryToken = child.directoryToken
+  const rootPid = child.identity.rootPid
+  const lifetime = child.transport.lifetime
+  const contextKey = child.filesystem.contextKey
+  const outputCharge = child.outputCharge
+  child.outputCharge = undefined
+  const settleOrder = child.settleOutputOrder
+  child.settleOutputOrder = undefined
+  const notificationHold = child.notificationHold
+  child.notificationHold = undefined
+
+  workerRecord.charges.push(
+    (proven) => detached.settleTicket(proven),
+    (proven) => deps.directories.stopped(directory, directoryToken, proven),
+    (proven) => {
+      if (proven) deps.pipeReturns.imageStopped(rootPid, directoryToken)
+      else deps.pipeReturns.imageUnproven(rootPid, directoryToken)
+    },
+    (proven) => deps.lifetimes.workerStopped(lifetime, proven),
+    (proven) => deps.lanesStopped(pid, { contextKey }, proven),
+  )
+  if (outputCharge) {
+    workerRecord.charges.push((proven) => {
+      if (proven) {
+        outputCharge.undefer()
+        outputCharge.release()
+      } else {
+        outputCharge.unproven()
+      }
+    })
+  }
+  if (settleOrder) workerRecord.charges.push(settleOrder)
+  if (notificationHold) {
+    workerRecord.charges.push((proven) => notificationHold.settleGuest(proven))
+  }
+  for (const charge of child.attachments!.end(MAIN_THREAD)) {
+    workerRecord.charges.push(charge)
+  }
+  child.attachments!.retire()
+}
+
+function retireOutgoingState(deps: InPlaceStopHost, child: RuntimeChild): void {
+  child.stopped = true
+  child.controllerNativeStop?.imageReturned()
+  child.output?.retire()
+  deps.terminalOutputs.service(child.identity.rootPid)
+  deps.host.retireController(child.context.pid, child.controller)
+  child.adapter = undefined
+}
+
+async function endFilesystemContext(
+  deps: InPlaceStopHost,
+  child: RuntimeChild,
+  workerRecord: MainWorkerRecord,
+  handoff: InPlaceHandoff,
+  signal: AbortSignal,
+  canContinue: () => boolean,
+): Promise<unknown> {
+  try {
+    const unmapped = await deps.filesystem.endLane!(child.filesystem)
+    workerRecord.charges.push((proven) => {
+      if (proven) unmapped()
+    })
+    if (!canContinue() || handoff.state !== InPlaceHandoffState.EMPTY) return undefined
+    const successor = deps.transport.execSuccessor(child.context.pid)
+    if (!successor) throw new Error("exec lost its successor before context retirement")
+    await deps.filesystem.retirePredecessor!(
+      child.filesystem,
+      filesystemIdentity(successor).contextKey,
+      signal,
+    )
+    return undefined
+  } catch (error) {
+    return error
+  }
+}
+
+/**
+ * Unwinds an eligible single-threaded private-memory main image in place and hands its live
+ * Worker over into `handoff`'s 4-state slot (`EMPTY -> HELD`), or physically stops Worker #1
+ * once on any unwind failure, timeout, cancellation, idle failure, or VFS rejection.
+ */
+export async function runInPlaceStopReplacing(
+  deps: InPlaceStopHost,
+  child: RuntimeChild,
+  handoff: InPlaceHandoff,
+  signal: AbortSignal,
+): Promise<void> {
+  const pid = child.context.pid
+  let replacementError: unknown
+
+  const execute = async (): Promise<void> => {
+    handoff.holdTerminalBudget()
+    const phase = await waitForCleanUnwind(deps, child, handoff, signal)
+    if (!phase.ok) {
+      void handoff.close()
+      await deps.runStopPhysical(child, true)
+      if (!signal.aborted) replacementError = phase.error
+      return
+    }
+    const workerRecord = child.workerRecord ?? createMainWorkerRecord()
+    child.workerRecord = undefined
+    workerRecord.largestGeneration = Math.max(
+      workerRecord.largestGeneration,
+      workerRecord.mappedBytes - workerRecord.earlierBytes,
+    )
+    workerRecord.earlierBytes = workerRecord.mappedBytes
+
+    const drain = mainAttachmentDrain(deps.host, child)
+    workerRecord.late = workerRecord.late.concat(drain ?? []).filter(({ pending }) => pending())
+    child.workerImage!.endThread()
+    retainGenerationCharges(deps, child, workerRecord)
+    const prepared = child.workerImage!.handOver()
+    retireOutgoingState(deps, child)
+
+    let idleFailed = false
+    let idleError: unknown
+    const idleWatch = watchIdleMainWorker(prepared, (error) => {
+      idleFailed = true
+      idleError = error
+    })
+    const stopIdle = createEndedWorkerStop(prepared.worker, prepared.exit, workerRecord)
+    const canContinue = () =>
+      !signal.aborted && !idleFailed && !deps.host.suspended() && !prepared.exit.settled
+
+    const fsError = await endFilesystemContext(
+      deps,
+      child,
+      workerRecord,
+      handoff,
+      signal,
+      canContinue,
+    )
+    // One synchronous transfer-or-stop step: either transfer into the live EMPTY slot before
+    // removing `child`, or physically terminate Worker #1 inside `stopReplacing()` before returning.
+    const transferred =
+      fsError === undefined &&
+      canContinue() &&
+      handoff.acceptIdle({
+        prepared,
+        workerRecord,
+        stopIdle,
+        stopIdleWatch: () => idleWatch.stop(),
+      })
+    if (transferred) {
+      idleWatch.setOnFail((error) => handoff.failIdle(error))
+      if (deps.children.get(pid) === child) deps.children.delete(pid)
+      if (deps.imageStops.get(pid) === child.stopping) deps.imageStops.delete(pid)
+      return
+    }
+    idleWatch.stop()
+    try {
+      await stopIdle()
+    } finally {
+      if (deps.children.get(pid) === child) deps.children.delete(pid)
+    }
+    if (signal.aborted) return
+    replacementError =
+      fsError ?? idleError ?? new Error("in-place exec Worker transfer aborted")
+  }
+
+  child.stopping = execute()
+  deps.imageStops.set(pid, child.stopping)
+  await child.stopping
+  if (replacementError !== undefined) throw replacementError
+}
+
+/** Tracks additional shared-control bytes mapped into a built-in main Worker across generations. */
+export function recordMainControlBytes(child: RuntimeChild, buffer: SharedArrayBuffer): void {
+  if (!child.workerRecord) return
+  child.workerRecord.mappedBytes += sharedArrayBufferMaxByteLength(buffer)
+}

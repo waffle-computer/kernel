@@ -289,7 +289,9 @@ describe("Non-threaded shared-memory Wasm profile & admission", () => {
       retired: () => Promise.resolve(),
     }
     const pid = await broker.adoptRoot({
-      memory: [{ kind: "private", maximumPages: pages(2), origin: "defined" }],
+      memory: [
+        { kind: "private", initialPages: pages(1), maximumPages: pages(2), origin: "defined" },
+      ],
     })
     const record = table.get(pid)!
     const fakeContext = {

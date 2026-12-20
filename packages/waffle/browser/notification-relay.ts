@@ -12,6 +12,9 @@ import {
   type WorkerSource,
 } from "./worker/source.js"
 
+/** Size in bytes of each notification bridge's shared state buffer (sequence, fence, active park). */
+export const NOTIFICATION_STATE_BYTES = 12
+
 export interface NotificationConnection {
   readonly port: MessagePort
   /** Sequence, external lifetime fence, then the id of the guest's active park (0: none). */
@@ -54,6 +57,12 @@ export interface NotificationBridge {
   /** Settles once the relay can no longer publish to this connection: after the relay
    * dropped it, or after the host's termination operation returns for the last one. */
   readonly closed: Promise<void>
+  /**
+   * Settles once the underlying `SharedRelay` Worker itself terminates (distinct from an
+   * individual bridge's `"dropped"` acknowledgment while other members keep the relay alive).
+   * Resolves `true` on clean termination, `false` if termination threw or rejected.
+   */
+  readonly relayStopped: Promise<boolean>
   dispose(): Promise<void>
 }
 
@@ -65,7 +74,10 @@ class SharedRelay {
   private readonly members = new Map<number, () => Promise<void>>()
   /** Removed bridges waiting for the relay to acknowledge their drop. */
   private readonly drops = new Map<number, ReturnType<typeof Promise.withResolvers<void>>>()
+  private readonly exit = Promise.withResolvers<boolean>()
   private nextId = 1
+
+  readonly stopped: Promise<boolean> = this.exit.promise
 
   constructor(
     private readonly source: string | (() => Worker),
@@ -126,6 +138,10 @@ class SharedRelay {
       this.drops.delete(id)
       stopped.then(dropped.resolve, dropped.reject)
     }
+    stopped.then(
+      () => this.exit.resolve(true),
+      () => this.exit.resolve(false),
+    )
     return stopped
   }
 }
@@ -146,7 +162,7 @@ export function createNotificationBridge(source?: WorkerSource): NotificationBri
   let state: Int32Array
   let relay: SharedRelay
   try {
-    state = new Int32Array(allocateSharedControl(12))
+    state = new Int32Array(allocateSharedControl(NOTIFICATION_STATE_BYTES))
     relay = relayFor(worker)
   } catch (error) {
     channel.port1.close()
@@ -178,5 +194,5 @@ export function createNotificationBridge(source?: WorkerSource): NotificationBri
     void dispose().catch(() => {})
     throw error
   }
-  return { connection: { port: channel.port2, state }, closed, dispose }
+  return { connection: { port: channel.port2, state }, closed, relayStopped: relay.stopped, dispose }
 }

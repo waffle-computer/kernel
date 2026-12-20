@@ -4,9 +4,10 @@ import {
   type SharedMemoryModuleDeclaration,
 } from "../../memory/declarations.js"
 import { WASM_MEMORY_NAME, WasiThreads, WasmImportModule } from "../../memory/wasm-format.js"
-import type { GroupMemoryShape } from "../../memory/charges.js"
+import type { BufferShape, GroupMemoryShape } from "../../memory/charges.js"
 import {
   GroupPlan,
+  type AttachHeadroom,
   type ProcessGuestPlan,
   type ProcessPlan,
   type Ticket,
@@ -14,6 +15,7 @@ import {
 import { preview1Launch } from "../../programs/preview1.js"
 import type { RuntimeWorkerRequest } from "../worker.js"
 import type { WorkerLaunchOptions } from "./contracts.js"
+import type { InPlaceHandoff } from "./exec/in-place.js"
 import type { SharedGuestImages } from "./image-records.js"
 import type { PreloadedImage } from "./exec/preloaded-image.js"
 import type { ReplacementReservation } from "../../proc/supervisor/helpers.js"
@@ -43,6 +45,10 @@ export interface WorkerAdmission {
   readonly sharedGuest: SharedGuestImages | undefined
   /** The Worker of an `exec`, which already has the program's private memory. */
   readonly preloaded?: PreloadedImage
+  /** Pre-seal counted attach headroom consumed once inside `MainImageLauncher.attach()`. */
+  readonly attachHeadroom?: AttachHeadroom
+  /** Closure-owned 4-state handoff slot for an in-place single-threaded `execve`. */
+  readonly inPlace?: InPlaceHandoff
 }
 
 /** A normal launch admits its image on demand. Exec can reserve the same plan before commit. */
@@ -99,6 +105,58 @@ export class WorkerAdmissions {
     }
   }
 
+  /**
+   * Reserves an in-place exec successor plan and its counted post-seal attach headroom without
+   * creating a second Worker or any growable SABs pre-seal. On refusal (e.g. `ENOMEM`), releases
+   * all pre-allocated buffers and re-stages the VFS park so the caller stays untouched.
+   */
+  reserveInPlace(
+    transport: WorkerProcessTransport,
+    executable: string,
+    laneId: number,
+    module: WebAssembly.Module,
+    attachShapes: readonly BufferShape[],
+    createHandoff: (attachHeadroom: AttachHeadroom) => InPlaceHandoff,
+  ): ReplacementReservation {
+    const admitted = this.admit(transport, executable, laneId, { request: { module } }, undefined)
+    const { ticket, buffers } = admitted
+    let attachHeadroom: AttachHeadroom | undefined
+    let inPlace: InPlaceHandoff | undefined
+    try {
+      attachHeadroom = this.host.reservations.reserveBuffers(attachShapes)
+      inPlace = createHandoff(attachHeadroom)
+    } catch (error) {
+      attachHeadroom?.release()
+      this.releaseReservedBuffers(laneId, buffers, true)
+      ticket.abort()
+      throw error
+    }
+    this.reserved.set(transport, { ...admitted, attachHeadroom, inPlace })
+    return {
+      release: () => {
+        if (this.reserved.delete(transport)) {
+          this.releaseReservedBuffers(laneId, buffers, false)
+          ticket.abort()
+        }
+        return inPlace.close()
+      },
+    }
+  }
+
+  private releaseReservedBuffers(
+    laneId: number,
+    buffers: ImageControlBuffers,
+    restagePark: boolean,
+  ): void {
+    this.host.reservations.release("control", buffers.memory.buffer)
+    this.host.reservations.release("control", buffers.claim.buffer)
+    if (buffers.preAttachedVfs) {
+      if (restagePark) this.parks.stageForLane(laneId, buffers.threadPark)
+      return
+    }
+    buffers.threadPark.abortUnposted()
+  }
+
   private preload(
     { ticket, buffers }: WorkerAdmission,
     laneId: number,
@@ -137,6 +195,11 @@ export class WorkerAdmissions {
   /** Whether `transport` already holds a preloaded exec Worker from `reserve()`. */
   hasPreloaded(transport: WorkerProcessTransport): boolean {
     return this.reserved.get(transport)?.preloaded !== undefined
+  }
+
+  /** Whether `transport` holds an in-place exec Worker handoff from `reserveInPlace()`. */
+  hasInPlace(transport: WorkerProcessTransport): boolean {
+    return this.reserved.get(transport)?.inPlace !== undefined
   }
 
   /** Rollback owns the ticket until the launcher registers the child for cleanup. */

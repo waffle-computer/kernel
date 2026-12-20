@@ -68,12 +68,16 @@ function moduleImportsRuntimeNet(module: WebAssembly.Module): boolean {
   }
 }
 
-function needsSocketLane(options: WorkerLaunchOptions, transport: WorkerProcessTransport): boolean {
-  if (moduleImportsRuntimeNet(options.request.module)) return true
+function needsSocketLaneFor(module: WebAssembly.Module, transport: WorkerProcessTransport): boolean {
+  if (moduleImportsRuntimeNet(module)) return true
   for (let i = 0; i < transport.resources.length; i++) {
     if (isSocketKernelFdToken(transport.resources[i])) return true
   }
   return false
+}
+
+function needsSocketLane(options: WorkerLaunchOptions, transport: WorkerProcessTransport): boolean {
+  return needsSocketLaneFor(options.request.module, transport)
 }
 
 function prepareSocketLane(
@@ -195,6 +199,16 @@ export class SocketLaneManager {
   private readonly holdsByImageKey = new Map<number, Set<SocketLaneHold>>()
 
   constructor(private readonly host: SocketLaneBrokerHost) {}
+
+  /** Whether launching `module` on `transport` and `filesystem` will allocate a socket lane. */
+  willNeedLane(
+    module: WebAssembly.Module,
+    transport: WorkerProcessTransport,
+    filesystem: FilesystemIdentity,
+  ): boolean {
+    if (!this.host.activateSocketRouter || !filesystem.slotTable) return false
+    return needsSocketLaneFor(module, transport)
+  }
 
   prepare(
     options: WorkerLaunchOptions,

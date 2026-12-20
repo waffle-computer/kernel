@@ -4,8 +4,13 @@ import { deliverWorkerFailure } from "./worker/stderr.ts"
 import { installBootEpoch } from "../core/control/boot-clock.js"
 import { reopenRoot } from "../core/wasi/constants.js"
 import { memoryPublisher } from "../proc/directory/memory-pages.js"
-import { WasmJsKind } from "../memory/wasm-format.js"
 import { preview1BootstrapExecutor, preview1Executor } from "./worker/preview1.js"
+import {
+  bindWorkerGuestInstance,
+  createWorkerStdioWriters,
+  launchWorkerGuest,
+  prepareWorkerGuestImports,
+} from "./worker/guest-launch.js"
 import { relayedPipeWait } from "./worker/relayed-pipe-wait.js"
 import { loadRelays } from "./worker/relays.js"
 import {
@@ -14,7 +19,15 @@ import {
   threadSpawnNamespace,
   withThreadSpawn,
 } from "./worker/thread-entry.js"
-import { endIdleWatch, leaveWorkerIdle, settleThread } from "./worker/thread-end.js"
+import {
+  endIdleWatch,
+  finishThreadImage as reportThreadImageFinished,
+  leaveExecWorkerIdle,
+  leaveWorkerIdle,
+  settleThread,
+} from "./worker/thread-end.js"
+import { clearHeldGuest } from "./worker/held-guest.js"
+import { forgetHandlerError } from "../core/control/handler-error.js"
 export { preview1Executor } from "./worker/preview1.js"
 
 import {
@@ -22,7 +35,6 @@ import {
   checkProcessObservation,
   acquireObservedProcess,
   isProcessExecutionTerminated,
-  observedProcessExit,
   type ProcessObserver,
 } from "../proc/observation.js"
 import { prepareGraphics } from "./display/prepare-graphics.js"
@@ -50,7 +62,7 @@ import {
   socketImporter,
   workerSignalProbe,
 } from "./worker/process-bindings.js"
-import { bindImportedMemory, createWorkerMemorySampler, startStep } from "./worker/memory.js"
+import { createWorkerMemorySampler, startStep } from "./worker/memory.js"
 import {
   WorkerForkController,
   createWorkerSignalView,
@@ -77,10 +89,8 @@ import {
   attachGroupMember,
   createJobStopController,
   bindImageParks,
-  entryMemory,
   instantiateGuestModule,
   noGroup,
-  writeWorkerFile,
   type GroupAttachment,
 } from "./worker/job-stop.js"
 import { startWorkerCpuClock, type WorkerCpuClock } from "./worker/cpu-clock.js"
@@ -92,7 +102,6 @@ import {
   processOutcome,
   readOutcome,
   markStarted,
-  SIGNAL_STATUS_BASE,
   settledCheck,
   waitStatus,
 } from "../proc/outcome.js"
@@ -111,7 +120,7 @@ import {
   revokeVfsIdentity as revokeFilesystem,
 } from "../vfs/runtime-bridge.js"
 import { type Wasi, WasiExit, type Stream } from "../core/index.js"
-import { exitReason, GuestFault, guestOutcome } from "../core/control/guest-exit.js"
+import { exitReason, guestOutcome } from "../core/control/guest-exit.js"
 import type { TerminalOutputWriter } from "./terminal-output.js"
 import {
   closeDiscardedStdio,
@@ -141,10 +150,6 @@ import {
   observeWorkerWrites,
   workerWrites,
   Int32ArrayConstructor,
-  typedArrayLength,
-  typedArrayBuffer,
-  isInstance,
-  reflectApply,
   SetConstructor,
   rethrowStackExhaustion,
 } from "../proc/intrinsics.ts"
@@ -152,16 +157,17 @@ import type { GuestOperationBinding, ObservedPreview1Bootstrap } from "./operati
 import { claimBootstrap } from "../core/control/bootstrap-claim.ts"
 
 import { awaitWorkerLifetime } from "../core/worker-exit-lock.js"
-import { NodeKinds } from "../core/node-kinds.js"
-import { writeAll } from "../core/wasi/chunks.js"
-import { OutputStream, WorkerMessageType } from "./worker/message-types.js"
+import { WorkerMessageType } from "./worker/message-types.js"
 import {
   describeWorkerError,
   cleanupReport,
+  finishWorkerError,
+  handleWorkerTerminalEvent,
   pollWasmFatal,
   reportFaultedWorker,
   workerCompletionMessage,
   workerFinishResult,
+  workerTerminalResult,
 } from "./worker/completion.js"
 import {
   faultedResult,
@@ -251,13 +257,25 @@ async function bootstrapWorker<R extends RuntimeWorkerRequest>(
     hooks.postToHost({ type: WorkerMessageType.SHARED_CONTROL_ALLOCATION, buffer }),
   )
   const restoreAllocator = installSharedControlAllocator(allocateShared)
+  let unwoundExecGeneration: number | undefined
   try {
-    await bootstrapAllocated(req, executor, host, hooks, allocateShared, operations, loads)
+    unwoundExecGeneration = await bootstrapAllocated(
+      req,
+      executor,
+      host,
+      hooks,
+      allocateShared,
+      operations,
+      loads,
+    )
   } finally {
     if (req.copyControl) observeWorkerWrites(undefined)
     restoreAllocator()
   }
   if (req.threadEntry) await leaveWorkerIdle(req.threadEntry.launch, host, hooks)
+  else if (unwoundExecGeneration !== undefined) {
+    await leaveExecWorkerIdle(unwoundExecGeneration, host, hooks)
+  }
 }
 async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   req: R,
@@ -267,7 +285,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   allocateShared: (length: number) => SharedArrayBuffer,
   operations: GuestOperationBinding | undefined,
   loads: WorkerBootstrapLoads,
-): Promise<void> {
+): Promise<number | undefined> {
   const restore = req.continuation?.restore
   const workerStarted = () =>
     postToHost({ type: WorkerMessageType.PHASE, name: "worker-start", duration: 0 })
@@ -314,6 +332,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   let observer: ProcessObserver | undefined
   let terminated = false
   let replaced = false
+  let cleanExecUnwind = false
   let lastObservationFailure: unknown
   let deadline: DiagnosticDeadline | undefined
   let requestedSignal: ControlCells | undefined = executor.requestedSignal
@@ -606,6 +625,21 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     attempt(releaseNetworkPort)
     attempt(() => closeOptionalPort(req.processOwner?.kick))
     const filesystemReleased = attempt(() => fs.dispose())
+    wasi = null
+    boundMemory = undefined
+    process = undefined
+    forkController = undefined
+    signalDispatcher = undefined
+    continuation = undefined
+    hostOutput = undefined
+    memorySampler = undefined
+    socketNetwork = undefined
+    kernelSockets = undefined
+    graphics = undefined
+    discardedStdio = []
+    offerOutput = undefined
+    clearHeldGuest()
+    forgetHandlerError()
     return { descriptorsReleased, filesystemReleased }
   }
   const publishCompletion = (
@@ -636,8 +670,13 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     }
     if (observer?.read().kind === "terminated") terminated = true
     if (terminated) {
-      if (!cleanupErrors.length) return
-      const message = cleanupErrors.join("\n")
+      if (!cleanupErrors.length && released) {
+        if (replaced && !req.threadEntry && req.runtimeProcess !== undefined) {
+          cleanExecUnwind = true
+        }
+        return
+      }
+      const message = cleanupErrors.join("\n") || "Worker replacement cleanup incomplete"
       if (!replaced) throw new Error(message)
       const { CLEANUP_ERROR: type } = WorkerMessageType
       postToHost({ type, replaced, code: 126, message, cleanupErrors, sleep: sleepMode })
@@ -680,34 +719,23 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       }),
     )
   }
-  /**
-   * A secondary thread image that returned, or failed before it could run guest code, ends alone: it
-   * forgets the process's descriptors without closing them and releases only its own lanes.
-   */
   const finishThreadImage = (result: WorkerResult): void => {
-    const cleanupErrors: string[] = []
-    const attempt = (cleanup: () => void): void => {
-      try {
-        cleanup()
-      } catch (error) {
-        cleanupErrors.push(describeWorkerError(error))
-      }
-    }
     jobStop.clear()
-    attempt(() => notifications?.dispose())
-    attempt(() => forkController?.dispose())
-    attempt(() => wasi?.dropWatches())
-    attempt(() => wasi?.descriptors.forget())
-    attempt(() => disposeKernelSockets(kernelSockets, releaseSocketLanePort))
-    attempt(() => (graphics ? graphics.detach() : releaseGraphicsPort()))
-    attempt(() => closeOptionalPort(req.processOwner?.kick))
-    attempt(() => fs.dispose())
-    postToHost({
-      type: WorkerMessageType.THREAD_RETURNED,
-      launch: req.threadEntry!.launch,
-      ...("error" in result ? { error: describeWorkerError(result.error) } : {}),
-      ...(cleanupErrors.length ? { cleanupErrors } : {}),
-    })
+    reportThreadImageFinished(
+      req.threadEntry!.launch,
+      result,
+      [
+        () => notifications?.dispose(),
+        () => forkController?.dispose(),
+        () => wasi?.dropWatches(),
+        () => wasi?.descriptors.forget(),
+        () => disposeKernelSockets(kernelSockets, releaseSocketLanePort),
+        () => (graphics ? graphics.detach() : releaseGraphicsPort()),
+        () => closeOptionalPort(req.processOwner?.kick),
+        () => fs.dispose(),
+      ],
+      postToHost,
+    )
   }
   const deliverFailure = (error: unknown, report: ReturnType<typeof cleanupReport>) =>
     deliverWorkerFailure(error, report, {
@@ -774,6 +802,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       cleanupErrors,
       attempt,
     )
+    runtimeProcess = null
   }
   /**
    * What `error` stands for. Before entry nothing the guest did can have ended it. A fork child
@@ -781,59 +810,42 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
    */
   const endedBy = (error: unknown): unknown =>
     started || (granted && req.continuation?.restore) ? guestOutcome(error) : exitReason(error)
-  const terminalResult = (error: unknown): Extract<WorkerResult, { code: number }> | null => {
-    if (isInstance(error, WasiExit)) return { code: error.code }
-    if (isInstance(error, GuestFault))
-      return { code: SIGNAL_STATUS_BASE + error.signal, signal: error.signal, faulted: true }
-    const signal =
-      isInstance(error, RuntimeWorkerSignal) ||
-      (processSignalExit && isInstance(error, processSignalExit))
-        ? error.signal
-        : executor.terminalSignal?.(error)
-    return signal === undefined ? null : { code: SIGNAL_STATUS_BASE + signal, signal }
+  const terminalResult = (error: unknown): Extract<WorkerResult, { code: number }> | null =>
+    workerTerminalResult(error, processSignalExit, executor.terminalSignal)
+  const markTerminated = () => {
+    terminated = true
   }
-  const finishError = (thrown: unknown): void => {
-    const error = endedBy(thrown)
-    if (observer && isProcessExecutionTerminated(error, observer)) {
-      terminated = true
-      finish({ code: 0 })
-    } else if (observer && observedProcessExit(error, observer)) {
-      const result = observedProcessExit(error, observer)!
-      localOutcome = result
-      finish({
-        code: waitStatus(result),
-        signal: result.kind === ProcessExitKind.SIGNALED ? result.code : undefined,
-      })
-    } else finish(terminalResult(error) ?? { error })
-  }
-  const onError = (event: WorkerTerminalEvent) => {
-    const error = endedBy(event.error)
-    if (observer && isProcessExecutionTerminated(error, observer)) {
-      terminated = true
-      event.preventDefault()
-      finish({ code: 0 })
-      return
-    }
-    const result = terminalResult(error)
-    if (result) {
-      event.preventDefault()
-      finish(result)
-    }
-  }
-  const onRejection = (event: WorkerTerminalEvent) => {
-    const error = endedBy(event.reason)
-    if (observer && isProcessExecutionTerminated(error, observer)) {
-      terminated = true
-      event.preventDefault()
-      finish({ code: 0 })
-      return
-    }
-    const result = terminalResult(error)
-    if (result) {
-      event.preventDefault()
-      finish(result)
-    }
-  }
+  const finishError = (thrown: unknown): void =>
+    finishWorkerError({
+      error: endedBy(thrown),
+      observer,
+      terminalResult,
+      markTerminated,
+      recordLocalOutcome: (result) => {
+        localOutcome = result
+      },
+      finish,
+    })
+  const onError = (event: WorkerTerminalEvent) =>
+    handleWorkerTerminalEvent({
+      event,
+      rawError: event.error,
+      endedBy,
+      observer,
+      terminalResult,
+      markTerminated,
+      finish,
+    })
+  const onRejection = (event: WorkerTerminalEvent) =>
+    handleWorkerTerminalEvent({
+      event,
+      rawError: event.reason,
+      endedBy,
+      observer,
+      terminalResult,
+      markTerminated,
+      finish,
+    })
   const acquire = <T>(read: () => T): T =>
     observer ? acquireObservedProcess(observer, read) : read()
   const initializeObservation = (): void => {
@@ -909,67 +921,54 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     executor: WorkerExecutor<R>,
     bindingsContext: WorkerBindingsContext<R>,
     bindMemory: (memory: WebAssembly.Memory) => void,
-  ): WebAssembly.Imports | undefined => {
-    // A group member's PIE image imports the shared memory, its own table, bases and stack.
-    const imports = wasi!.imports(req.module, groupMember.bindings(req.module))
-    const leave = (error: unknown) => wasi!.leave(error)
-    // Linking binds WASI views for a real Wasm start section, which runs inside instantiation.
-    // Snapshot before a hook can mutate in place; memory replacement cannot preserve those views.
-    const memories = executor.imports
-      ? WebAssembly.Module.imports(req.module)
-          .filter((entry) => entry.kind === WasmJsKind.Memory)
-          .map((entry) => ({ ...entry, memory: imports[entry.module]?.[entry.name] }))
-      : undefined
-    // A custom executor may add imports for modules other than req.module. Observe the
-    // bootstrap-owned functions before policy hooks, then preserve their complete result.
-    const prepared = executor.instantiate
-      ? (memorySampler?.imports(req.module, imports, leave) ?? imports)
-      : imports
-    const linked = executor.imports?.(prepared, bindingsContext) ?? prepared
-    if (done) return undefined
-    if (memories?.some((entry) => linked[entry.module]?.[entry.name] !== entry.memory)) {
-      throw new TypeError("executor imports hook cannot replace imported memory")
-    }
-    bindImportedMemory(req.module, linked, bindMemory)
-    const instanceImports = executor.instantiate
-      ? linked
-      : (memorySampler?.imports(req.module, linked, leave) ?? linked)
-    startStep(memorySampler, "instantiating")
-    return instanceImports
-  }
+  ): WebAssembly.Imports | undefined =>
+    prepareWorkerGuestImports({
+      module: req.module,
+      wasi: wasi!,
+      groupMember,
+      memorySampler,
+      executor,
+      bindingsContext,
+      bindMemory,
+      isDone: () => done,
+    })
   const bindGuestInstance = (
     instance: WebAssembly.Instance,
     context: WorkerSetupContext<R>,
     bindMemory: (memory: WebAssembly.Memory) => void,
     instantiating: number,
-  ): WorkerExecutionContext<R> => {
-    checkActive()
-    bindMemory(entryMemory(instance, groupMember.memory))
-    if (typeof instance.exports._start !== "function")
-      throw new ExecutableFormatError("guest has no _start entry point")
-    signalDispatcher?.bind(instance.exports.__waffle_signal_dispatch)
-    postToHost({
-      type: WorkerMessageType.PHASE,
-      name: "instantiate",
-      duration: perfNow() - instantiating,
+  ): WorkerExecutionContext<R> =>
+    bindWorkerGuestInstance({
+      instance,
+      context,
+      wasi: wasi!,
+      process,
+      groupMember,
+      signalDispatcher,
+      bindMemory,
+      checkActive,
+      postToHost,
+      durationMs: perfNow() - instantiating,
     })
-    return { ...context, wasi: wasi!, instance, process }
-  }
   const launchGuest = (
     executor: WorkerExecutor<R>,
     executionContext: WorkerExecutionContext<R>,
     instance: WebAssembly.Instance,
     enter: () => void,
-  ) => {
-    checkActive()
-    executor.initialize?.(executionContext)
-    if (done) return
-    checkActive()
-    const exited = wasi!.launch(instance, enter)
-    if (addListener) reflectApply(addListener, host, ["error", onError])
-    if (addListener) reflectApply(addListener, host, ["unhandledrejection", onRejection])
-    return { completion: executor.run(executionContext, exited) }
-  }
+  ) =>
+    launchWorkerGuest({
+      executor,
+      executionContext,
+      instance,
+      wasi: wasi!,
+      host,
+      addListener,
+      onError,
+      onRejection,
+      enter,
+      checkActive,
+      isDone: () => done,
+    })
   let continuation: import("./worker/continuation.js").CommandContinuation | undefined
   try {
     if (!restore) initializeObservation()
@@ -1011,36 +1010,14 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       )
       const stdio = initial.stdio
       discardedStdio = initial.discarded
-      // Default terminal descriptions must post directly: routing their callbacks back through
-      // the live fd would recurse, or send an inherited terminal into a redirected file.
-      const output = (type: OutputStream, data: Uint8Array): number => {
-        checkActive()
-        const target = type === OutputStream.STDERR ? 2 : 1
-        if (hostOutput) return hostOutput.write(target, [data])
-        postToHost({ type, data }, [typedArrayBuffer(data) as ArrayBuffer])
-        return typedArrayLength(data)
-      }
-      const write = (type: OutputStream, data: Uint8Array): number => {
-        checkActive()
-        const fd = type === OutputStream.STDERR ? 2 : 1
-        if (!wasi) {
-          const stream = stdio?.[fd]
-          if (stream) return stream.write([data])
-          return output(type, data)
-        }
-        const descriptor = wasi.descriptors.get(fd)
-        if (!descriptor || (descriptor.rightsBase & (1n << 6n)) === 0n) return -8
-        const resource = descriptor.resource
-        if (resource.kind === NodeKinds.PATH) return -8
-        if (resource.kind === NodeKinds.DIRECTORY) return -31
-        // Like preview1, an empty write neither appends nor moves the shared file cursor.
-        if (!typedArrayLength(data)) return 0
-        if (resource.kind !== NodeKinds.FILE)
-          return writeAll([data], (rest) => resource.write(rest))
-        return writeWorkerFile(fs, resource, data, false)
-      }
-      const post = (type: OutputStream, data: Uint8Array) =>
-        write(type, data) === typedArrayLength(data)
+      const { output, post } = createWorkerStdioWriters({
+        checkActive,
+        hostOutput,
+        postToHost,
+        getWasi: () => wasi,
+        stdio,
+        fs,
+      })
       const identity = createProcessIdentity(runtimeState, req.hostIdentity)
       const context: WorkerSetupContext<R> = {
         identity,
@@ -1471,9 +1448,8 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         })
       })
       if (code !== undefined) finish({ code: code ?? 0 })
-      return
-    }
-    const startCommand = async () => {
+    } else {
+      const startCommand = async () => {
       const { context, runtimeState } = initial!
       const binding = bind(initial!)
       if (!binding) return
@@ -1566,14 +1542,16 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       await runGuest(activeWasi, instance, executionContext)
     }
     await startCommand()
+    }
   } catch (error) {
     finishError(continuation?.failure(error) ?? error)
   } finally {
     try {
       await pendingFinish
-      await settleThread(req, background)
+      await settleThread(req, background, cleanExecUnwind)
     } finally {
       detachTerminalListeners(removeListener, host, onError, onRejection)
     }
   }
+  return cleanExecUnwind ? req.runtimeProcess?.generation : undefined
 }

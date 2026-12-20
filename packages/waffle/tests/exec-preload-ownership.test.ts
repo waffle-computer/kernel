@@ -80,7 +80,14 @@ function fixture() {
     executable: TARGET,
     guest: {
       kind: "declared",
-      memories: [{ kind: "private", origin: "defined", maximumPages: pages(MAX_PAGES) }],
+      memories: [
+        {
+          kind: "private",
+          origin: "defined",
+          initialPages: pages(1),
+          maximumPages: pages(MAX_PAGES),
+        },
+      ],
     },
     group: GroupPlan.NONE,
     controls: false,

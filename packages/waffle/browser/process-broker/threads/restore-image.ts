@@ -128,7 +128,18 @@ async function abortRestoreImage(deps: RestoreImageHost, main: MainImage): Promi
     main.notifications?.dispose(),
     worker.acquired ? undefined : shared?.retiring,
   ])
-  if (!worker.posted) deps.detachAttachments(main, DetachWitness.UNPOSTED)
+  if (!worker.posted) {
+    deps.detachAttachments(main, DetachWitness.UNPOSTED)
+    if (main.outputCharge) {
+      main.outputCharge.undefer()
+      main.outputCharge.release()
+      main.outputCharge = undefined
+    }
+    main.settleOutputOrder?.(true)
+    main.settleOutputOrder = undefined
+    main.notificationHold?.abortUnposted()
+    main.notificationHold = undefined
+  }
   try {
     await worker.terminate(true, undefined, () => {})
     // Logical rollback can finish while the host is still proving this Worker's exit.

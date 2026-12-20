@@ -80,7 +80,9 @@ test("registry budget refusal leaves an external root unpublished and its bootst
   try {
     await expect(
       f.broker.adoptRuntimeRoot(f.root, {
-        memory: [{ kind: "private", maximumPages: pages(1), origin: "defined" }],
+        memory: [
+          { kind: "private", initialPages: pages(1), maximumPages: pages(1), origin: "defined" },
+        ],
         stop() {
           stops++
         },

@@ -18,6 +18,7 @@ export const WorkerMessageType = objectFreeze({
   THREAD_STARTED: "thread-started",
   THREAD_RETURNED: "thread-returned",
   THREAD_ENDED: "thread-ended",
+  EXEC_UNWOUND: "exec-unwound",
   IDLE_FAILED: "idle-failed",
 })
 

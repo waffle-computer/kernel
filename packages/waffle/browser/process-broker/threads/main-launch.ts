@@ -7,7 +7,15 @@ import { filesystemIdentity } from "../descriptor-transport.js"
 import { registerOwnerWithThreadPark, ThreadParkRecipient } from "./park.js"
 import { abandonSharedGuest, transferSharedGuest } from "./shared-memory.js"
 import type { RestoreLaunch } from "../continuation/launch.js"
+import type { BufferShape } from "../../../memory/charges.js"
 import { bytes } from "../../../memory/reservations.js"
+import {
+  OWNER_BODY_INITIAL_BYTES,
+  OWNER_BODY_MAX_BYTES,
+  OWNER_LANE_BYTES,
+} from "../../../proc/owner/lane.js"
+import { NET_LANE_BYTES } from "../../net/socket-lane-layout.js"
+import { TERMINAL_ORDER_BYTES, TERMINAL_OUTPUT_BUFFER_BYTES } from "../../terminal-output.js"
 import type { WorkerAdmissions, WorkerAdmission } from "../worker-plan.js"
 import { lostImageReleases, MAIN_THREAD, settleExecLane } from "./main-revocation.js"
 import { MAIN_THREAD_ID } from "../../../proc/directory/arbiter.js"
@@ -15,7 +23,10 @@ import { WorkerImage, type PreparedWorker } from "../worker-image.js"
 import { isBuiltinPreview1Source } from "../../worker/source.js"
 import { claimBootstrapCapabilities, claimImageCapabilities } from "../bootstrap-claims.js"
 import { processStartRecord, type ProcessStartRecord } from "../../process-start.js"
-import { createNotificationBridge } from "../../notification-relay.js"
+import {
+  createNotificationBridge,
+  NOTIFICATION_STATE_BYTES,
+} from "../../notification-relay.js"
 import type { ImageHost, RuntimeChild } from "../image-records.js"
 import type {
   VfsConnection as FilesystemConnection,
@@ -31,8 +42,14 @@ import { preview1Launch } from "../../../programs/preview1.js"
 import type { GraphicsConnection } from "../../display/protocol.js"
 import type { GuestOperationBinding } from "../../operations/protocol.js"
 import type { WorkerLaunchOptions } from "../contracts.js"
+import {
+  createMainWorkerRecord,
+  createNotificationStateHold,
+  type InPlaceHandoff,
+} from "../exec/in-place.js"
 import type { PreloadedImage } from "../exec/preloaded-image.js"
 import type { ProcessImages } from "../process-images.js"
+import { requestMappedBytes } from "../workers/stop-drain.js"
 import {
   AttachmentName,
   filesystemAttachment,
@@ -75,6 +92,40 @@ export function isMainSpareEligible(
     return false
   }
   return true
+}
+
+export interface InPlaceAttachShapesInput {
+  readonly hasOwner: boolean
+  readonly hasTerminalBudget: boolean
+  readonly needsNotifications: boolean
+  readonly needsSocketLane: boolean
+}
+
+/** Exact buffer shapes constructed during successor `MainImageLauncher.attach()`. */
+export function inPlaceAttachShapes(input: InPlaceAttachShapesInput): BufferShape[] {
+  const shapes: BufferShape[] = [
+    { kind: "fixed-buffer", length: bytes(TERMINAL_OUTPUT_BUFFER_BYTES) },
+  ]
+  if (!input.hasTerminalBudget) {
+    shapes.push({ kind: "fixed-buffer", length: bytes(TERMINAL_ORDER_BYTES) })
+  }
+  if (input.needsNotifications) {
+    shapes.push({ kind: "fixed-buffer", length: bytes(NOTIFICATION_STATE_BYTES) })
+  }
+  if (input.needsSocketLane) {
+    shapes.push({ kind: "fixed-buffer", length: bytes(NET_LANE_BYTES) })
+  }
+  if (input.hasOwner) {
+    shapes.push(
+      { kind: "fixed-buffer", length: bytes(OWNER_LANE_BYTES) },
+      {
+        kind: "growable-buffer",
+        initial: OWNER_BODY_INITIAL_BYTES,
+        maximum: bytes(OWNER_BODY_MAX_BYTES),
+      },
+    )
+  }
+  return shapes
 }
 
 // Only the built-in command launcher can transfer the loader's decision across realms.
@@ -166,6 +217,16 @@ export class MainImageLauncher {
       unmap(main)
       main.threadPark!.abortUnposted()
       main.output?.retire()
+      this.owners.terminalOutputs.service(main.identity.rootPid)
+      if (main.outputCharge) {
+        main.outputCharge.undefer()
+        main.outputCharge.release()
+        main.outputCharge = undefined
+      }
+      main.settleOutputOrder?.(true)
+      main.settleOutputOrder = undefined
+      main.notificationHold?.abortUnposted()
+      main.notificationHold = undefined
       void main.notifications?.dispose()
       throw error
     }
@@ -182,6 +243,8 @@ export class MainImageLauncher {
     const filesystem = filesystemIdentity(transport)
     const { ticket, sharedGuest, buffers } = admission
     const { memory, claim, threadPark } = buffers
+    threadPark.retainControl(this.options.reservations.charge("control", memory.buffer))
+    threadPark.retainControl(this.options.reservations.charge("control", claim.buffer))
     const stopUnwindMs = this.host.continuationHooks?.()?.stopUnwindMs
     const workerImage = new WorkerImage(start, memory, claim, context?.outcome, this.owners.pipes, {
       ...(stopUnwindMs !== undefined ? { stopUnwindMs } : {}),
@@ -202,6 +265,7 @@ export class MainImageLauncher {
       launch: {},
       start,
       ticket,
+      builtinPreview1: options[preview1Launch] === true && isBuiltinPreview1Source(options.worker),
       memory,
       identity: {
         pid: state.pid,
@@ -235,13 +299,34 @@ export class MainImageLauncher {
     admission: WorkerAdmission,
     restore?: RestoreRegistration,
   ) {
-    child.output = this.owners.terminalOutputs.open(child.identity.rootPid)
-    const notification = options.notificationWorker ?? this.options.notificationWorker
-    if (notification !== undefined || options[preview1Launch])
-      child.notifications = createNotificationBridge(notification)
-    const attachments = this.mainImageAttachments(child, options, admission.buffers, restore)
-    child.attachments = attachments
-    return attachments.attach(MAIN_THREAD)
+    const run = () => {
+      const tracked = this.owners.terminalOutputs.openTracked(child.identity.rootPid)
+      admission.inPlace?.releaseTerminalBudget()
+      child.output = tracked.reader
+      child.settleOutputOrder = tracked.settleOrder
+      const outputCharge = this.options.reservations.charge(
+        "control",
+        tracked.reader.connection.buffer,
+      )
+      if (outputCharge) {
+        if (this.options.processesPrivate?.() === false) outputCharge.expose()
+        outputCharge.defer()
+        child.outputCharge = outputCharge
+      }
+      const notification = options.notificationWorker ?? this.options.notificationWorker
+      if (notification !== undefined || options[preview1Launch]) {
+        const bridge = createNotificationBridge(notification)
+        child.notifications = bridge
+        const stateBuffer = bridge.connection.state.buffer as SharedArrayBuffer
+        const stateCharge = this.options.reservations.charge("control", stateBuffer)
+        if (stateCharge && this.options.processesPrivate?.() === false) stateCharge.expose()
+        child.notificationHold = createNotificationStateHold(stateCharge, bridge.relayStopped)
+      }
+      const attachments = this.mainImageAttachments(child, options, admission.buffers, restore)
+      child.attachments = attachments
+      return attachments.attach(MAIN_THREAD)
+    }
+    return admission.attachHeadroom ? admission.attachHeadroom.consume(run) : run()
   }
 
   construct(
@@ -249,8 +334,9 @@ export class MainImageLauncher {
     options: WorkerLaunchOptions,
     preloaded?: PreloadedImage,
     acquired?: PreparedWorker | Worker,
+    inPlace?: InPlaceHandoff,
   ) {
-    const prepared = this.resolvePreparedWorker(child, options, preloaded, acquired)
+    const prepared = this.resolvePreparedWorker(child, options, preloaded, acquired, inPlace)
     child.workerImage!.construct(
       this.owners.workers,
       options.worker,
@@ -269,7 +355,13 @@ export class MainImageLauncher {
     options: WorkerLaunchOptions,
     preloaded: PreloadedImage | undefined,
     acquired: PreparedWorker | Worker | undefined,
+    inPlace: InPlaceHandoff | undefined,
   ): PreparedWorker | Worker | undefined {
+    if (inPlace) {
+      const claimed = inPlace.claimIdle()
+      child.workerRecord = claimed.workerRecord
+      return claimed.prepared
+    }
     if (preloaded) return preloaded.handOver()
     if (acquired) return acquired
     if (
@@ -340,6 +432,10 @@ export class MainImageLauncher {
     }
     const group = child.group?.launch()
     if (group) Object.assign(request, { memoryGroup: group.request })
+    if (child.builtinPreview1 && !sharedGuest && !child.group && !options.graphics) {
+      const record = (child.workerRecord ??= createMainWorkerRecord())
+      record.mappedBytes += requestMappedBytes(request)
+    }
     child.workerImage!.publish(request, group, operations, events)
     if (sharedGuest?.memory) {
       this.options.filesystem.registerSharedGuestMemory?.(
@@ -427,6 +523,10 @@ export class MainImageLauncher {
         register: () => this.registerOwnerImage(child, transport, filesystem, restore),
         retire: (key) => this.host.retireProcessOwnerImage(key),
         stopped: (key, proven) => this.host.processOwnerImageStopped(key, proven),
+        ended: (key) => {
+          this.host.processOwnerImageStopSettled(key)
+          this.host.notifyExecutionStopped(key)
+        },
       }),
       // Revoke lanes before waking supervised waits.
       wait,

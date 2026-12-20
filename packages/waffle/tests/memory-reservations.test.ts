@@ -53,7 +53,9 @@ const plan = (n = 1): ProcessPlan => ({
   executable: "fixture",
   guest: {
     kind: "declared",
-    memories: [{ kind: "private", origin: "defined", maximumPages: pages(n) }],
+    memories: [
+      { kind: "private", origin: "defined", initialPages: pages(1), maximumPages: pages(n) },
+    ],
   },
   group: "none",
   connection: false,
@@ -183,7 +185,7 @@ test("module declarations use actual imported and defined byte limits and errno 
   const module = new WebAssembly.Module(source)
   declareModuleMemory(module, source)
   expect(moduleMemoryDeclarations(module)).toEqual([
-    { kind: "private", maximumPages: pages(2), origin: "defined" },
+    { kind: "private", initialPages: pages(1), maximumPages: pages(2), origin: "defined" },
   ])
   const runtime = new SharedMemoryLedger(bounded(PAGE_BYTES)).openRuntime(bounded(PAGE_BYTES))
   try {

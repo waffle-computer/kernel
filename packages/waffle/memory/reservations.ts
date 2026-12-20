@@ -97,6 +97,16 @@ interface SharedMemoryContradiction {
 export interface Headroom {
   readonly bytes: ReservedBytes
 }
+/**
+ * Counted pre-seal headroom for buffer shapes constructed later on attach. Consuming releases
+ * the headroom and runs `attach` inside one atomic ledger transfer; releasing returns unconsumed
+ * headroom immediately without constructing any backing.
+ */
+export interface AttachHeadroom {
+  readonly bytes: ReservedBytes
+  consume<T>(attach: () => T): T
+  release(): void
+}
 export type GroupBacking =
   | {
       readonly kind: "growable"
@@ -198,6 +208,12 @@ export interface RuntimeReservations {
   readonly groups: GroupMemorySource
   readonly sharedGuests: SharedGuestSource
   buffer(label: RuntimeBufferLabel, shape: BufferShape): SharedArrayBuffer
+  /**
+   * Reserves counted headroom for buffer shapes without constructing any SAB ahead of demand.
+   * Consuming releases the headroom and runs `attach` in one ledger transfer; releasing returns
+   * unconsumed headroom immediately.
+   */
+  reserveBuffers(shapes: readonly BufferShape[]): AttachHeadroom
   /** Admits the data segments a filesystem root may still build, as one promise charged at its
    * full amount on every platform, before any consumer starts. The owner builds each segment
    * later, in another agent, so nothing is constructed or charged again when one appears. The
@@ -418,6 +434,7 @@ export class SharedMemoryLedger {
       sharedGuests: { create: (input) => this.sharedGuests.create(runtime, input) },
       buffer: (label, shape) =>
         this.construct(runtime, label, shape, () => this.allocations.buffer(shape)),
+      reserveBuffers: (shapes) => this.reserveBuffers(runtime, shapes),
       dataCapacity: (root, amount) => this.promiseCapacity(runtime, root, amount),
       ownsBuffer: (label, buffer) => {
         const holder = this.values.get(buffer)
@@ -626,6 +643,48 @@ export class SharedMemoryLedger {
       throw error
     }
     return () => this.holders.delete(holder)
+  }
+  private reserveBuffers(runtime: symbol, shapes: readonly BufferShape[]): AttachHeadroom {
+    if (!this.runtimes.has(runtime)) throw new Error("Reservation runtime is disposed")
+    let declared = 0
+    let charged = 0
+    for (const shape of shapes) {
+      declared += shapeBytes(shape)
+      charged += chargeBytes(this.platform, shape)
+    }
+    this.capacity(charged)
+    if (declared === 0 && charged === 0) {
+      return {
+        bytes: bytes(0),
+        consume: <T>(attach: () => T): T => attach(),
+        release: () => {},
+      }
+    }
+    const holder = this.record(
+      runtime,
+      "headroom",
+      { kind: "capacity-promise", bytes: bytes(declared) },
+      declared,
+      charged,
+      "ticket",
+    )
+    let released = false
+    const release = (): void => {
+      if (released) return
+      released = true
+      this.holders.delete(holder)
+    }
+    return {
+      bytes: bytes(charged),
+      consume: <T>(attach: () => T): T => {
+        if (released) return attach()
+        return this.holders.transfer(() => {
+          release()
+          return attach()
+        })
+      },
+      release,
+    }
   }
   private headroom(runtime: symbol, shape: GroupMemoryShape): Headroom {
     const charged = chargeBytes(this.platform, shape)

@@ -1,14 +1,35 @@
 import { fatalInterrupt } from "../../interrupt/check.js"
-import type { ProcessObserver } from "../../proc/observation.js"
+import {
+  isProcessExecutionTerminated,
+  observedProcessExit,
+  type ProcessObserver,
+} from "../../proc/observation.js"
 import { WasiExit } from "../../core/index.js"
+import { GuestFault } from "../../core/control/guest-exit.js"
 import { ExecutionUnwind } from "../../core/unwind.js"
 import { arrayAppend, isInstance } from "../../proc/intrinsics/core.js"
-import { type OutcomeWord, readOutcome, waitStatus } from "../../proc/outcome.js"
+import {
+  type OutcomeWord,
+  readOutcome,
+  SIGNAL_STATUS_BASE,
+  waitStatus,
+} from "../../proc/outcome.js"
 import { describeStartError, wasmExceptionDiagnostic } from "../../proc/start-diagnostic.ts"
 import { startFailure } from "../../proc/start-failure.js"
-import { FIRST_IMAGE_GENERATION, ProcessExitKind, type ProcessExit } from "../../proc/types.js"
+import {
+  FIRST_IMAGE_GENERATION,
+  ProcessExitKind,
+  type ProcessExit,
+} from "../../proc/types.js"
 
-import type { FaultedResult, RuntimeWorkerMessage, SleepMode, WorkerResult } from "./contracts.js"
+import {
+  RuntimeWorkerSignal,
+  type FaultedResult,
+  type RuntimeWorkerMessage,
+  type SleepMode,
+  type WorkerResult,
+  type WorkerTerminalEvent,
+} from "./contracts.js"
 import { WorkerMessageType } from "./message-types.js"
 
 // How a finished runtime Worker reports: its exit or start-failure message to the page, and the
@@ -206,4 +227,72 @@ export function reportFaultedWorker<D>(
     claimSignal(result.signal)
     throw error
   }
+}
+
+/** Classifies a thrown value into an exited/signaled `WorkerResult`, or null for an ordinary error. */
+export function workerTerminalResult(
+  error: unknown,
+  processSignalExit: (abstract new (...args: never[]) => { readonly signal: number }) | undefined,
+  terminalSignal: ((error: unknown) => number | undefined) | undefined,
+): Extract<WorkerResult, { code: number }> | null {
+  if (isInstance(error, WasiExit)) return { code: error.code }
+  if (isInstance(error, GuestFault))
+    return { code: SIGNAL_STATUS_BASE + error.signal, signal: error.signal, faulted: true }
+  const signal =
+    isInstance(error, RuntimeWorkerSignal) ||
+    (processSignalExit && isInstance(error, processSignalExit))
+      ? error.signal
+      : terminalSignal?.(error)
+  return signal === undefined ? null : { code: SIGNAL_STATUS_BASE + signal, signal }
+}
+
+/** Handles `finishError` for a thrown exception in worker bootstrap. */
+export function finishWorkerError(options: {
+  readonly error: unknown
+  readonly observer: ProcessObserver | undefined
+  readonly terminalResult: (error: unknown) => Extract<WorkerResult, { code: number }> | null
+  readonly markTerminated: () => void
+  readonly recordLocalOutcome: (outcome: ProcessExit) => void
+  readonly finish: (result: WorkerResult) => void
+}): void {
+  const { error, observer, terminalResult, markTerminated, recordLocalOutcome, finish } = options
+  if (observer && isProcessExecutionTerminated(error, observer)) {
+    markTerminated()
+    finish({ code: 0 })
+    return
+  }
+  if (observer && observedProcessExit(error, observer)) {
+    const result = observedProcessExit(error, observer)!
+    recordLocalOutcome(result)
+    finish({
+      code: waitStatus(result),
+      signal: result.kind === ProcessExitKind.SIGNALED ? result.code : undefined,
+    })
+    return
+  }
+  finish(terminalResult(error) ?? { error })
+}
+
+/** Handles global Worker `error` / `unhandledrejection` terminal events. */
+export function handleWorkerTerminalEvent(options: {
+  readonly event: WorkerTerminalEvent
+  readonly rawError: unknown
+  readonly endedBy: (error: unknown) => unknown
+  readonly observer: ProcessObserver | undefined
+  readonly terminalResult: (error: unknown) => Extract<WorkerResult, { code: number }> | null
+  readonly markTerminated: () => void
+  readonly finish: (result: WorkerResult) => void
+}): void {
+  const { event, rawError, endedBy, observer, terminalResult, markTerminated, finish } = options
+  const error = endedBy(rawError)
+  if (observer && isProcessExecutionTerminated(error, observer)) {
+    markTerminated()
+    event.preventDefault()
+    finish({ code: 0 })
+    return
+  }
+  const result = terminalResult(error)
+  if (!result) return
+  event.preventDefault()
+  finish(result)
 }

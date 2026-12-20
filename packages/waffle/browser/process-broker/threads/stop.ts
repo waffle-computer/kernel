@@ -4,6 +4,7 @@ import type { RuntimeWorkerMessage } from "../../worker/contracts.js"
 import type { WorkerMessageType } from "../../worker/message-types.js"
 import type { RuntimeChild, ThreadImageRecord } from "../image-records.js"
 import type { StopDrain, WorkerImage } from "../worker-image.js"
+import { combineDrains } from "../workers/stop-drain.js"
 import { DetachWitness } from "./attachments.js"
 import type { ThreadLaunchHost } from "./launch.js"
 import { processRuns, revokeMainAttachments } from "./main-revocation.js"
@@ -340,17 +341,7 @@ async function stopRunningWorker(
  * messages are still on their way.
  */
 function workerDrain({ late }: ThreadWorkerRecord, thread?: StopDrain): StopDrain {
-  const drains = late.concat(thread ?? [])
-  return {
-    pending: () => drains.some(({ pending }) => pending()),
-    drain: () => {
-      const waits = drains.flatMap(({ drain }) => drain() ?? [])
-      return waits.length ? Promise.all(waits).then(() => {}) : undefined
-    },
-    terminated: () => {
-      for (const { terminated } of drains) terminated()
-    },
-  }
+  return combineDrains(late, thread)
 }
 
 /** Settle the thread's revocation. Returns what its attachment port still has to drain. */

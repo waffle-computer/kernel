@@ -1,0 +1,404 @@
+import { PARK_LANE_BYTES } from "../../../core/control/park-lane.js"
+import { WorkerLifetimeType, type WorkerLifetimeReply } from "../../../core/worker-exit-lock.js"
+import {
+  moduleMemoryDeclarations,
+  sharedMemoryModuleDeclaration,
+} from "../../../memory/declarations.js"
+import type { AttachHeadroom, BufferCharge } from "../../../memory/reservations.js"
+import { sharedArrayBufferMaxByteLength } from "../../../proc/intrinsics/host.js"
+import { OWNER_BODY_MAX_BYTES, OWNER_LANE_BYTES } from "../../../proc/owner/lane.js"
+import type { ResolvedExecutable } from "../../../proc/registry.js"
+import { ProcessErrno, ProcessError } from "../../../proc/types.js"
+import type { WorkerProcessTransport } from "../../../proc/worker-client.js"
+import { NET_LANE_BYTES } from "../../net/socket-lane-layout.js"
+import { TERMINAL_OUTPUT_BUFFER_BYTES } from "../../terminal-output.js"
+import type { RuntimeWorkerMessage } from "../../worker/contracts.js"
+import { WorkerMessageType } from "../../worker/message-types.js"
+import { filesystemIdentity } from "../descriptor-transport.js"
+import type { MainWorkerRecord } from "../image-records.js"
+import {
+  installInterimWorkerHandlers,
+  type PreparedWorker,
+  type WorkerExitObserver,
+} from "../worker-image.js"
+import { combineDrains } from "../workers/stop-drain.js"
+
+/** Maximum declared `initialPages` (16 MiB) eligible for single-threaded in-place `execve`. */
+const IN_PLACE_EXEC_MAX_INITIAL_PAGES = 256
+
+/** Default grace period for a replaced main Worker to post `EXEC_UNWOUND`. */
+export const IN_PLACE_UNWIND_MS = 1000
+
+/** Four-state handoff lifecycle for an in-place exec Worker slot. */
+export const InPlaceHandoffState = Object.freeze({
+  EMPTY: "empty",
+  HELD: "held",
+  CLAIMED: "claimed",
+  CLOSED: "closed",
+} as const)
+export type InPlaceHandoffState = (typeof InPlaceHandoffState)[keyof typeof InPlaceHandoffState]
+
+/** Tracks both mappers (guest Worker + `SharedRelay` Worker) of a 12-byte notification state SAB. */
+export interface NotificationStateHold {
+  settleGuest(proven: boolean): void
+  abortUnposted(): void
+}
+
+/** An ended main Worker transferred into an in-place reservation slot between images. */
+interface HeldIdleWorker {
+  readonly prepared: PreparedWorker
+  readonly workerRecord: MainWorkerRecord
+  readonly stopIdle: () => Promise<void>
+  readonly stopIdleWatch: () => void
+}
+
+/** Closure-owned 4-state handoff slot independent of `WorkerAdmissions.reserved` WeakMap state. */
+export interface InPlaceHandoff {
+  readonly state: InPlaceHandoffState
+  readonly sourcePid: number
+  readonly sourceGeneration: number
+  readonly rootPid: number
+  holdTerminalBudget(): void
+  releaseTerminalBudget(): void
+  acceptIdle(idle: HeldIdleWorker): boolean
+  claimIdle(): { readonly prepared: PreparedWorker; readonly workerRecord: MainWorkerRecord }
+  failIdle(error: unknown): void
+  close(): Promise<void>
+}
+
+export function createMainWorkerRecord(): MainWorkerRecord {
+  return {
+    mappedBytes: 0,
+    earlierBytes: 0,
+    largestGeneration: 0,
+    charges: [],
+    late: [],
+  }
+}
+
+/**
+ * Holds a deferred `BufferCharge` for `notifications.state.buffer` (12 B) until BOTH the guest
+ * Worker's physical exit AND the `SharedRelay` Worker's actual termination settle cleanly.
+ * Marks permanent `unproven()` debt if either stop is unproven or fails.
+ */
+export function createNotificationStateHold(
+  charge: BufferCharge | undefined,
+  relayStopped: Promise<boolean>,
+): NotificationStateHold {
+  if (!charge) {
+    return {
+      settleGuest: () => {},
+      abortUnposted: () => {},
+    }
+  }
+  charge.defer()
+  let guestDone = false
+  let guestProven = false
+  let relayDone = false
+  let relayProven = false
+  let settled = false
+
+  const tryFinish = (): void => {
+    if (settled) return
+    if ((guestDone && !guestProven) || (relayDone && !relayProven)) {
+      settled = true
+      charge.unproven()
+      return
+    }
+    if (!guestDone || !relayDone) return
+    settled = true
+    charge.undefer()
+    charge.release()
+  }
+
+  void relayStopped.then(
+    (proven) => {
+      relayDone = true
+      relayProven = proven
+      tryFinish()
+    },
+    () => {
+      relayDone = true
+      relayProven = false
+      tryFinish()
+    },
+  )
+
+  return {
+    settleGuest(proven: boolean): void {
+      if (guestDone) return
+      guestDone = true
+      guestProven = proven
+      tryFinish()
+    },
+    abortUnposted(): void {
+      if (guestDone) return
+      guestDone = true
+      guestProven = true
+      tryFinish()
+    },
+  }
+}
+
+/**
+ * Eligibility condition 3: built-in Preview 1 private-memory Wasm target with a known single
+ * defined private memory and `initialPages <= 256` (16 MiB).
+ */
+export function isInPlaceTargetEligible(
+  resolved: ResolvedExecutable,
+): resolved is Extract<ResolvedExecutable, { kind: "module" }> {
+  if (resolved.kind !== "module" || resolved.execution?.preview1 !== true) return false
+  if (sharedMemoryModuleDeclaration(resolved.module)) return false
+  const memories = moduleMemoryDeclarations(resolved.module)
+  if (!memories || memories.length !== 1) return false
+  const memory = memories[0]!
+  return (
+    memory.kind === "private" &&
+    memory.origin === "defined" &&
+    memory.initialPages <= IN_PLACE_EXEC_MAX_INITIAL_PAGES
+  )
+}
+
+export interface ExpectedInPlaceBytesInput {
+  readonly workerRecord: MainWorkerRecord | undefined
+  readonly transport: WorkerProcessTransport
+  readonly hasOwner: boolean
+  readonly needsSocketLane: boolean
+  readonly limit: number
+}
+
+/** Predicts the next generation's tracked SAB bytes from known launch buffers and `largestGeneration`. */
+export function expectedInPlaceNextBytes({
+  workerRecord,
+  transport,
+  hasOwner,
+  needsSocketLane,
+  limit,
+}: ExpectedInPlaceBytesInput): number {
+  let known = sharedArrayBufferMaxByteLength(filesystemIdentity(transport).sab) + PARK_LANE_BYTES
+  known += TERMINAL_OUTPUT_BUFFER_BYTES
+  if (hasOwner) known += OWNER_LANE_BYTES + OWNER_BODY_MAX_BYTES
+  if (needsSocketLane) known += NET_LANE_BYTES
+  const currentGeneration = workerRecord ? workerRecord.mappedBytes - workerRecord.earlierBytes : 0
+  const observedLargest = Math.max(workerRecord?.largestGeneration ?? 0, currentGeneration)
+  return Math.max(known, Math.min(observedLargest, limit / 2))
+}
+
+/** True when Worker #1's cumulative tracked `mappedBytes` plus the expected next generation fits. */
+export function fitsInPlaceMappedBytes(
+  workerRecord: MainWorkerRecord | undefined,
+  expectedNext: number,
+  limit: number,
+): boolean {
+  return (workerRecord?.mappedBytes ?? 0) + expectedNext <= limit
+}
+
+/** Settles all accumulated prior-generation charges on `record` exactly once. */
+export function settleMainWorkerCharges(
+  record: MainWorkerRecord | undefined,
+  proven: boolean,
+): void {
+  if (!record) return
+  for (const settle of record.charges.splice(0)) settle(proven)
+}
+
+/**
+ * Single idempotent physical stop helper for an ended main Worker, shared by outgoing
+ * cancellation/failure and held-slot teardown. Reuses `combineDrains` (`drain()` before
+ * `worker.terminate()`, `terminated()` after), awaits physical exit proof, and settles every
+ * accumulated charge on `record.charges[]` once.
+ */
+export function createEndedWorkerStop(
+  worker: Worker,
+  exit: WorkerExitObserver,
+  record: MainWorkerRecord,
+): () => Promise<void> {
+  let stopping: Promise<void> | undefined
+  return () =>
+    (stopping ??= (async () => {
+      const drain = combineDrains(record.late)
+      record.late = []
+      let proven = false
+      try {
+        const draining = drain.drain()
+        if (draining) await draining
+        worker.onmessage = null
+        worker.onerror = null
+        const stopped: unknown = worker.terminate()
+        if (stopped !== undefined) await stopped
+        drain.terminated()
+        const proof = Promise.withResolvers<boolean>()
+        exit.whenExited(proof.resolve)
+        exit.expectExit(true, false, stopped)
+        proven = await proof.promise
+        if (!proven) throw new Error("reused Worker exit is unproven")
+      } catch (error) {
+        if (!proven) exit.cancel()
+        throw error
+      } finally {
+        settleMainWorkerCharges(record, proven)
+      }
+    })())
+}
+
+function isLifetimeReport(data: RuntimeWorkerMessage | undefined): data is WorkerLifetimeReply {
+  return typeof data === "object" && data !== null && data.type === WorkerLifetimeType.REPORT
+}
+
+export interface IdleMainWorkerWatch {
+  setOnFail(next: (error: unknown) => void): void
+  stop(): void
+}
+
+/**
+ * Installs continuous idle failure monitoring (`onerror`, `IDLE_FAILED`, unexpected messages, and
+ * premature exit) across `endLane`, `retirePredecessor`, and the held reservation slot while still
+ * forwarding any `WorkerLifetimeType.REPORT` to `exit.identify`.
+ */
+export function watchIdleMainWorker(
+  prepared: PreparedWorker,
+  onFail: (error: unknown) => void,
+): IdleMainWorkerWatch {
+  let active = true
+  let handler = onFail
+  const fail = (error: unknown): void => {
+    if (!active) return
+    active = false
+    handler(error)
+  }
+  prepared.worker.onmessage = ({ data }: MessageEvent<RuntimeWorkerMessage>) => {
+    if (isLifetimeReport(data)) {
+      prepared.exit.identify(data)
+      return
+    }
+    if (data?.type === WorkerMessageType.IDLE_FAILED) {
+      fail(new ProcessError(ProcessErrno.IO, `idle exec Worker failed: ${data.message}`))
+      return
+    }
+    fail(new ProcessError(ProcessErrno.IO, "idle exec Worker posted unexpected message"))
+  }
+  prepared.worker.onerror = (event) => {
+    event.preventDefault()
+    fail(event.error ?? new ProcessError(ProcessErrno.IO, event.message || "idle exec Worker failed"))
+  }
+  prepared.exit.whenExited(() => {
+    fail(new ProcessError(ProcessErrno.IO, "idle exec Worker exited before successor launch"))
+  })
+  return {
+    setOnFail(next: (error: unknown) => void): void {
+      handler = next
+    },
+    stop(): void {
+      active = false
+    },
+  }
+}
+
+export interface CreateInPlaceHandoffOptions {
+  readonly sourcePid: number
+  readonly sourceGeneration: number
+  readonly rootPid: number
+  readonly attachHeadroom: AttachHeadroom
+  readonly acquireTerminalBudget: () => () => void
+  readonly onHeld: (handoff: InPlaceHandoff) => void
+  readonly onReleased: (handoff: InPlaceHandoff) => void
+  readonly onUnregisterPending: (handoff: InPlaceHandoff) => void
+}
+
+/** Creates the reservation-owned 4-state handoff slot (`EMPTY`/`HELD`/`CLAIMED`/`CLOSED`). */
+export function createInPlaceHandoff(options: CreateInPlaceHandoffOptions): InPlaceHandoff {
+  let state: InPlaceHandoffState = InPlaceHandoffState.EMPTY
+  let held: HeldIdleWorker | undefined
+  let idleFailure: unknown
+  let stopping: Promise<void> | undefined
+  let releaseBudget: (() => void) | undefined
+
+  const releaseTerminalBudget = (): void => {
+    const release = releaseBudget
+    releaseBudget = undefined
+    release?.()
+  }
+
+  const startHeldStop = (idle: HeldIdleWorker): Promise<void> => {
+    idle.stopIdleWatch()
+    const stop = idle.stopIdle().finally(() => options.onReleased(handoff))
+    // Keep failure observable to `close()` / `stopAll()` without unhandled rejections if `failIdle` started early.
+    stop.catch(() => {})
+    return stop
+  }
+
+  const handoff: InPlaceHandoff = {
+    get state() {
+      return state
+    },
+    sourcePid: options.sourcePid,
+    sourceGeneration: options.sourceGeneration,
+    rootPid: options.rootPid,
+    holdTerminalBudget(): void {
+      if (releaseBudget || state === InPlaceHandoffState.CLOSED) return
+      releaseBudget = options.acquireTerminalBudget()
+    },
+    releaseTerminalBudget,
+    acceptIdle(idle: HeldIdleWorker): boolean {
+      if (state !== InPlaceHandoffState.EMPTY) return false
+      state = InPlaceHandoffState.HELD
+      held = idle
+      options.onHeld(handoff)
+      return true
+    },
+    failIdle(error: unknown): void {
+      if (state !== InPlaceHandoffState.HELD || !held) return
+      idleFailure = error
+      state = InPlaceHandoffState.CLOSED
+      const idle = held
+      held = undefined
+      options.onUnregisterPending(handoff)
+      releaseTerminalBudget()
+      options.attachHeadroom.release()
+      stopping = startHeldStop(idle)
+    },
+    claimIdle(): { readonly prepared: PreparedWorker; readonly workerRecord: MainWorkerRecord } {
+      if (state !== InPlaceHandoffState.HELD || !held) {
+        throw idleFailure ?? new ProcessError(ProcessErrno.IO, "in-place exec Worker is unavailable")
+      }
+      if (held.prepared.exit.settled) {
+        handoff.failIdle(
+          new ProcessError(ProcessErrno.IO, "in-place exec Worker exited before successor launch"),
+        )
+        throw idleFailure
+      }
+      state = InPlaceHandoffState.CLAIMED
+      const idle = held
+      held = undefined
+      idle.stopIdleWatch()
+      options.onUnregisterPending(handoff)
+      options.onReleased(handoff)
+      const interim = installInterimWorkerHandlers(idle.prepared.worker, idle.prepared.exit)
+      return {
+        prepared: { worker: idle.prepared.worker, exit: idle.prepared.exit, interim },
+        workerRecord: idle.workerRecord,
+      }
+    },
+    close(): Promise<void> {
+      options.onUnregisterPending(handoff)
+      releaseTerminalBudget()
+      options.attachHeadroom.release()
+      if (state === InPlaceHandoffState.EMPTY) {
+        state = InPlaceHandoffState.CLOSED
+        return Promise.resolve()
+      }
+      if (state === InPlaceHandoffState.HELD && held) {
+        state = InPlaceHandoffState.CLOSED
+        const idle = held
+        held = undefined
+        stopping = startHeldStop(idle)
+        return stopping
+      }
+      if (state === InPlaceHandoffState.CLOSED) {
+        return stopping ?? Promise.resolve()
+      }
+      return Promise.resolve()
+    },
+  }
+  return handoff
+}

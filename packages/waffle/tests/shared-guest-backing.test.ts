@@ -266,7 +266,9 @@ test("L5 counted bounded constructor refusal refunds provisional holder and pres
     executable: "ordinary",
     guest: {
       kind: "declared",
-      memories: [{ kind: "private", origin: "defined", maximumPages: pages(1) }],
+      memories: [
+        { kind: "private", origin: "defined", initialPages: pages(1), maximumPages: pages(1) },
+      ],
     },
     group: "none",
     controls: true,
