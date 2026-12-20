@@ -2,18 +2,9 @@ import assert from "node:assert/strict"
 import { MAX_PROCESS_THREADS } from "../../core/control/thread-limits.js"
 import { inspectSharedMemorySource, inspectStaticCommand } from "../../memory/declarations.js"
 import { WasiThreads, WasmSection } from "../../memory/wasm-format.js"
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { availableParallelism, tmpdir } from "node:os"
-import { basename, dirname, join, resolve } from "node:path"
+import { basename, join, resolve } from "node:path"
 import {
   functionNames,
   wasiBuildConfiguration,
@@ -25,6 +16,12 @@ import { readWasiLibcSource } from "../../../../tools/wasi-libc-install.ts"
 import { cThreadCompilerEnvironment } from "../../scripts/build-c-thread-fixture.ts"
 import { developmentSysroot, pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
 import { CommandCleanupError, startOwned, type OwnedCommand } from "../../scripts/owned-command.ts"
+import {
+  computePthreadCacheKey,
+  prepareCachedArtifacts,
+  resolveCacheRoot,
+  type PthreadCacheRecipe,
+} from "./cache.ts"
 import { busyPage, signalLocks } from "./page.js"
 
 const singleton = "exit-only"
@@ -323,8 +320,9 @@ function buildConcurrency(): number {
 }
 
 interface BoundedPool {
-  readonly tasks: readonly (() => Promise<void>)[]
+  readonly tasks: readonly ((signal: AbortSignal) => Promise<void>)[]
   readonly signal: AbortSignal
+  readonly abortSiblings: (reason: unknown) => void
   next: number
   failed: boolean
   firstError?: unknown
@@ -335,12 +333,13 @@ async function runPoolWorker(pool: BoundedPool): Promise<void> {
   while (!pool.failed && !pool.signal.aborted && pool.next < pool.tasks.length) {
     const task = pool.tasks[pool.next++]!
     try {
-      await task()
+      await task(pool.signal)
     } catch (error) {
       if (error instanceof CommandCleanupError) pool.cleanupError ??= error
       if (!pool.failed) {
         pool.failed = true
         pool.firstError = error
+        pool.abortSiblings(error)
       }
       throw error
     }
@@ -348,14 +347,24 @@ async function runPoolWorker(pool: BoundedPool): Promise<void> {
 }
 
 async function runBounded(
-  tasks: readonly (() => Promise<void>)[],
+  tasks: readonly ((signal: AbortSignal) => Promise<void>)[],
   concurrency: number,
   signal: AbortSignal,
 ): Promise<void> {
   signal.throwIfAborted()
   if (tasks.length === 0) return
   const limit = Math.max(1, Math.min(concurrency, tasks.length))
-  const pool: BoundedPool = { tasks, signal, next: 0, failed: false }
+  const local = new AbortController()
+  const poolSignal = AbortSignal.any([signal, local.signal])
+  const pool: BoundedPool = {
+    tasks,
+    signal: poolSignal,
+    abortSiblings: (reason) => {
+      if (!local.signal.aborted) local.abort(reason)
+    },
+    next: 0,
+    failed: false,
+  }
   const settled = await Promise.allSettled(Array.from({ length: limit }, () => runPoolWorker(pool)))
   for (const item of settled) {
     if (item.status === "fulfilled") continue
@@ -400,37 +409,18 @@ function programFlags(program: string, input: string): string[] {
   ]
 }
 
-function cacheReady(cacheDir: string, programs: readonly string[]): boolean {
-  if (!existsSync(cacheDir)) return false
-  for (const program of programs) {
-    if (!existsSync(join(cacheDir, program))) return false
-    if (!existsSync(join(cacheDir, `${program}.wasm`))) return false
-  }
-  return true
-}
-
-function publishCache(
-  sourceDir: string,
-  cacheDir: string,
-  programs: readonly string[],
-  signal: AbortSignal,
-): void {
-  signal.throwIfAborted()
-  const staging = `${cacheDir}.staging.${process.pid}`
-  rmSync(staging, { recursive: true, force: true })
-  mkdirSync(staging, { recursive: true })
-  try {
-    for (const program of programs) {
-      signal.throwIfAborted()
-      copyFileSync(join(sourceDir, program), join(staging, program))
-      copyFileSync(join(sourceDir, `${program}.wasm`), join(staging, `${program}.wasm`))
-    }
-    signal.throwIfAborted()
-    mkdirSync(dirname(cacheDir), { recursive: true })
-    rmSync(cacheDir, { recursive: true, force: true })
-    renameSync(staging, cacheDir)
-  } finally {
-    rmSync(staging, { recursive: true, force: true })
+function buildCacheRecipe(programs: readonly string[]): PthreadCacheRecipe {
+  return {
+    programs,
+    unthreaded: Array.from(unthreaded).toSorted(),
+    sockets,
+    unwinding,
+    cancelPrograms: Object.keys(cancelCases),
+    maxProcessThreads: MAX_PROCESS_THREADS,
+    threadedMaxMemory: THREADED_MAX_MEMORY,
+    unthreadedMaxMemory: UNTHREADED_MAX_MEMORY,
+    signalLocksSource,
+    signalLocksFlags,
   }
 }
 
@@ -449,36 +439,39 @@ async function compilePrograms(
     join(directory, signalLocks + ".c"),
     await readWasiLibcSource(waffle, signalLocksSource),
   )
-  const compileTasks = programs.flatMap((program): (() => Promise<void>)[] => {
-    const input = join(sourceDirectory(program, directory), program + ".c")
-    const flags = programFlags(program, input)
-    const wasmPath = program + ".wasm"
-    const maximum = unthreaded.has(program) ? UNTHREADED_MAX_MEMORY : THREADED_MAX_MEMORY
-    const objects = sockets.includes(program)
-      ? [config.processObject, config.socketsObject]
-      : [config.processObject]
-    return [
-      () => invoke(["cc"].concat(flags, ["-o", program]), directory, 0, signal).then(() => {}),
-      () =>
-        invoke(
-          [config.linker, `--target=${target}`, `--sysroot=${sysroot}`].concat(
-            flags,
-            [
-              "--no-wasm-opt",
-              "-Wl,--import-memory",
-              "-Wl,--shared-memory",
-              `-Wl,--max-memory=${maximum}`,
-            ],
-            objects,
-            program === signalLocks ? signalLocksFlags : [],
-            ["-o", wasmPath],
-          ),
-          directory,
-          0,
-          signal,
-        ).then(() => {}),
-    ]
-  })
+  const compileTasks = programs.flatMap(
+    (program): ((taskSignal: AbortSignal) => Promise<void>)[] => {
+      const input = join(sourceDirectory(program, directory), program + ".c")
+      const flags = programFlags(program, input)
+      const wasmPath = program + ".wasm"
+      const maximum = unthreaded.has(program) ? UNTHREADED_MAX_MEMORY : THREADED_MAX_MEMORY
+      const objects = sockets.includes(program)
+        ? [config.processObject, config.socketsObject]
+        : [config.processObject]
+      return [
+        (taskSignal) =>
+          invoke(["cc"].concat(flags, ["-o", program]), directory, 0, taskSignal).then(() => {}),
+        (taskSignal) =>
+          invoke(
+            [config.linker, `--target=${target}`, `--sysroot=${sysroot}`].concat(
+              flags,
+              [
+                "--no-wasm-opt",
+                "-Wl,--import-memory",
+                "-Wl,--shared-memory",
+                `-Wl,--max-memory=${maximum}`,
+              ],
+              objects,
+              program === signalLocks ? signalLocksFlags : [],
+              ["-o", wasmPath],
+            ),
+            directory,
+            0,
+            taskSignal,
+          ).then(() => {}),
+      ]
+    },
+  )
   await runBounded(compileTasks, concurrency, signal)
 }
 
@@ -487,39 +480,47 @@ async function compile(directory: string, signal: AbortSignal) {
   const programs = entries.map(([program]) => program)
   const concurrency = buildConcurrency()
   const devSysrootActive = Boolean(process.env.WAFFLE_DEV_SYSROOT)
-  const rawCacheDir = process.env.PTHREAD_FIXTURE_CACHE?.trim()
-  const cacheDir = !devSysrootActive && rawCacheDir ? rawCacheDir : undefined
-  const hit = cacheDir !== undefined && cacheReady(cacheDir, programs)
-  const binaryDir = hit ? cacheDir : directory
-  if (hit) console.log(`Using cached pthread conformance binaries: ${cacheDir}`)
-  else await compilePrograms(directory, programs, concurrency, signal)
-
+  const cacheRoot = devSysrootActive
+    ? undefined
+    : resolveCacheRoot(process.env.PTHREAD_FIXTURE_CACHE)
+  const cacheKey = cacheRoot
+    ? computePthreadCacheKey({ recipe: buildCacheRecipe(programs) })
+    : undefined
   const wasms = new Map<string, Uint8Array<ArrayBuffer>>()
-  for (const program of programs) {
-    const wasm = new Uint8Array(readFileSync(join(binaryDir, `${program}.wasm`)))
-    checkLink(program, wasm)
-    wasms.set(program, wasm)
-  }
-
-  const runsRoot = join(directory, "runs")
-  mkdirSync(runsRoot, { recursive: true })
   const oracleOutputs = new Map<string, Oracle>()
-  const oracleTasks: (() => Promise<void>)[] = []
-  for (const [program, modes] of entries) {
-    for (const [mode, code] of Object.entries(modes)) {
-      const key = `${program}\0${mode}`
-      oracleTasks.push(async () => {
-        const runCwd = join(runsRoot, `${program}-${mode}`)
-        mkdirSync(runCwd, { recursive: true })
-        const stdout = await invoke([join(binaryDir, program), mode], runCwd, code, signal)
-        if (!stdout.length && !program.startsWith("posix-"))
-          throw new Error(`Missing Linux output for ${mode}`)
-        oracleOutputs.set(key, { mode, code, stdout })
-      })
-    }
-  }
-  await runBounded(oracleTasks, concurrency, signal)
-  if (cacheDir && !hit) publishCache(directory, cacheDir, programs, signal)
+  await prepareCachedArtifacts({
+    scratchDir: directory,
+    cacheRoot,
+    cacheKey,
+    programs,
+    signal,
+    onCacheHit: (entryDir) => console.log(`Using cached pthread conformance binaries: ${entryDir}`),
+    compile: (outputDir) => compilePrograms(outputDir, programs, concurrency, signal),
+    verify: async (binaryDir) => {
+      for (const program of programs) {
+        const wasm = new Uint8Array(readFileSync(join(binaryDir, `${program}.wasm`)))
+        checkLink(program, wasm)
+        wasms.set(program, wasm)
+      }
+      const runsRoot = join(directory, "runs")
+      mkdirSync(runsRoot, { recursive: true })
+      const oracleTasks: ((taskSignal: AbortSignal) => Promise<void>)[] = []
+      for (const [program, modes] of entries) {
+        for (const [mode, code] of Object.entries(modes)) {
+          const key = `${program}\0${mode}`
+          oracleTasks.push(async (taskSignal) => {
+            const runCwd = join(runsRoot, `${program}-${mode}`)
+            mkdirSync(runCwd, { recursive: true })
+            const stdout = await invoke([join(binaryDir, program), mode], runCwd, code, taskSignal)
+            if (!stdout.length && !program.startsWith("posix-"))
+              throw new Error(`Missing Linux output for ${mode}`)
+            oracleOutputs.set(key, { mode, code, stdout })
+          })
+        }
+      }
+      await runBounded(oracleTasks, concurrency, signal)
+    },
+  })
 
   return entries.map(([program, modes]): Fixture => {
     const oracle = Object.keys(modes)

@@ -1,7 +1,14 @@
 // The owners check reading its comparison base through Git instead of `--base-map`.
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
-import { mustPass, ownersMustFail, ownersMustPass, realMap, withEnv } from "./harness.ts"
+import {
+  mustPass,
+  ownersMustFail,
+  ownersMustPass,
+  realMap,
+  runParallelProbes,
+  withEnv,
+} from "./harness.ts"
 import { seededMap, type ProbeWorkspace } from "./workspace.ts"
 
 // The Git-backed comparison probes use a disposable repository inside the probe directory, with
@@ -71,39 +78,54 @@ export async function gitBaseProbes(workspace: ProbeWorkspace): Promise<void> {
   })
 
   // Both CLI probes and the in-process probes only read the finished fixture repository above.
-  await Promise.all([
-    mustPass(
-      "a comparison base commit without the map",
-      ["check:owners", "--base-ref", emptyCommit],
-      "",
-      env,
-    ),
-    mustPass(
-      "the default Git comparison base through the CLI",
-      ["check:owners"],
-      "",
-      defaultBaseOverrides,
-    ),
-    (async () => {
+  await runParallelProbes([
+    (signal) =>
+      mustPass(
+        "a comparison base commit without the map",
+        ["check:owners", "--base-ref", emptyCommit],
+        "",
+        env,
+        signal,
+      ),
+    (signal) =>
+      mustPass(
+        "the default Git comparison base through the CLI",
+        ["check:owners"],
+        "",
+        defaultBaseOverrides,
+        signal,
+      ),
+    async (signal) => {
       await ownersMustFail(
         "a comparison base ref that does not exist",
         { baseRef: "refs/quality-probe/missing", env: processEnv },
         "comparison base refs/quality-probe/missing is not a commit",
+        signal,
       )
       await ownersMustFail(
         "a comparison base map that does not parse",
         { baseRef: brokenCommit, env: processEnv },
         "does not parse",
+        signal,
       )
-      await ownersMustPass("a comparison base with today's map", { baseRef: base, env: processEnv })
-      await ownersMustPass("the default Git comparison base in-process", {
-        env: withEnv(defaultBaseOverrides),
-      })
+      await ownersMustPass(
+        "a comparison base with today's map",
+        { baseRef: base, env: processEnv },
+        "",
+        signal,
+      )
+      await ownersMustPass(
+        "the default Git comparison base in-process",
+        { env: withEnv(defaultBaseOverrides) },
+        "",
+        signal,
+      )
       await ownersMustFail(
         "a known violation added against the Git comparison base",
         { mapPath: recorded, baseRef: base, env: processEnv },
         "known violations may only shrink; added: proc/abi.ts imports proc/table.ts",
+        signal,
       )
-    })(),
+    },
   ])
 }

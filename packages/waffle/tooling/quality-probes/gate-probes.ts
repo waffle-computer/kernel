@@ -2,7 +2,7 @@
 // sources that break them.
 import { rm, writeFile } from "node:fs/promises"
 import { join, relative } from "node:path"
-import { mustFail, repository, root, runGate } from "./harness.ts"
+import { mustFail, repository, root, runGate, runParallelProbes } from "./harness.ts"
 import { RESTRICTED_PROPERTY_CALLS, type ProbeWorkspace } from "./workspace.ts"
 
 function cloneSource(name: string, salt: number): string {
@@ -105,10 +105,10 @@ async function lintAndSiteProbes(workspace: ProbeWorkspace): Promise<void> {
   ]
   const waffleChecks = baseChecks.concat(runtimeChecks, hostfsChecks)
   try {
-    const [waffleLint, relayLint, siteCheck] = await Promise.all([
-      runGate(["lint"]),
-      runGate(["--cwd", "../waffle-relay", "lint"]),
-      runGate(["--cwd", "../../site", "typecheck"]),
+    const [waffleLint, relayLint, siteCheck] = await runParallelProbes([
+      (signal) => runGate(["lint"], {}, signal),
+      (signal) => runGate(["--cwd", "../waffle-relay", "lint"], {}, signal),
+      (signal) => runGate(["--cwd", "../../site", "typecheck"], {}, signal),
     ])
     assertBatchFailed("lint", waffleLint, waffleChecks)
     assertBatchFailed("relay lint", relayLint, relayChecks)
@@ -140,10 +140,10 @@ async function typeSourceFormatProbes(workspace: ProbeWorkspace): Promise<void> 
   const probeRel = relative(root, probe)
   const jsRel = relative(root, javascript)
   try {
-    const [toolingCheck, sourceCheck, formatCheck] = await Promise.all([
-      runGate(["check:tooling"]),
-      runGate(["check:source"]),
-      runGate(["format:check"]),
+    const [toolingCheck, sourceCheck, formatCheck] = await runParallelProbes([
+      (signal) => runGate(["check:tooling"], {}, signal),
+      (signal) => runGate(["check:source"], {}, signal),
+      (signal) => runGate(["format:check"], {}, signal),
     ])
     assertBatchFailed("check:tooling", toolingCheck, [
       {
@@ -219,13 +219,16 @@ async function duplicateProbes(workspace: ProbeWorkspace): Promise<void> {
   const exactRel = relative(root, exactCopy)
   const structRel = relative(root, structB)
   try {
-    const [dupesResult] = await Promise.all([
-      runGate(["duplicates"]),
-      mustFail(
-        "rejected duplicate scope override",
-        ["duplicates", "--pattern", "**/*.quality-never"],
-        "rejected argument",
-      ),
+    const [dupesResult] = await runParallelProbes([
+      (signal) => runGate(["duplicates"], {}, signal),
+      (signal) =>
+        mustFail(
+          "rejected duplicate scope override",
+          ["duplicates", "--pattern", "**/*.quality-never"],
+          "rejected argument",
+          {},
+          signal,
+        ),
     ])
     assertBatchFailed("duplicates", dupesResult, [
       {
