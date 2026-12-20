@@ -205,11 +205,13 @@ async function publishDiskfs(
         ? await driver.replaceContentFromStage(stage, ctx.parent.ino, ctx.leaf, {
             turn: ctx.turn,
             durable,
+            waitAtPressure: ctx.hasWritePressure(),
           })
         : await driver.commitFileStage(stage, ctx.parent.ino, ctx.leaf, {
             exclusive: true,
             turn: ctx.turn,
             durable,
+            waitAtPressure: ctx.hasWritePressure(),
           })
       return {
         replace,

@@ -9,6 +9,7 @@ import {
 } from "./bytes.js"
 import { Sha256Hasher } from "./diskfs/crc32.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "./errno.js"
+import type { AcceptedWritePressure } from "./shared/engine-sync.js"
 import type { PublicationTurn } from "./shared/publication.js"
 import { isDirectoryAncestor } from "./parent-chain.js"
 import {
@@ -120,6 +121,7 @@ export interface RootedPublishContext {
   readonly leaf: Uint8Array
   readonly trailingSlash: boolean
   readonly linkChainTag: string
+  hasWritePressure(): boolean
   emitMutation(
     kind: WatchChange["kind"],
     entryKind: InodeRecord["kind"],
@@ -128,6 +130,7 @@ export interface RootedPublishContext {
     mutationSeq: bigint,
     parentInode: InodeId,
     name: Uint8Array,
+    writePressure?: AcceptedWritePressure,
   ): Promise<void>
 }
 

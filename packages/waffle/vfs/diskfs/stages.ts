@@ -74,9 +74,9 @@ export interface DiskfsStageHost extends DiskDirEntryOps {
   readonly committedReceiptsRoot: PhysicalRef
   readonly activeStages: Map<bigint, FileStageHandle>
   readonly ownerEpoch: bigint
-  readonly commitSequence: bigint
   readonly readOnlyDriver: boolean
   readonly released: boolean
+  nextCommitSequence(): bigint
   allocIno(): bigint
   allocIncarnation(): bigint
   nextContentVersion(current?: bigint): bigint
@@ -472,17 +472,6 @@ export async function deleteStageRecord(
   host.markDirty()
 }
 
-export async function cleanupFileStage(
-  host: DiskfsStageHost,
-  stage: FileStageHandle,
-): Promise<void> {
-  if (stage.closed) return
-  if (!host.readOnlyDriver && !host.released) await deleteStageRecord(host, stage)
-  // Only mark stage closed AFTER B+tree cleanup mutations succeed!
-  stage.closed = true
-  host.activeStages.delete(stage.stageId)
-}
-
 export async function reconcileOpReceipt(
   btree: CowBTree,
   committedReceiptsRoot: PhysicalRef,
@@ -557,7 +546,7 @@ export async function recordOperationReceipt(
     host.roots.receipts,
     key,
     encodeReceipt({
-      commitSequence: host.commitSequence + 1n,
+      commitSequence: host.nextCommitSequence(),
       mutationSeq,
       targetIno,
       fingerprint,

@@ -1,4 +1,5 @@
 import { bytesEqual, encodeBytePath } from "../bytes.js"
+import { publishedWritePressure } from "../diskfs/commit/write-pressure.js"
 import { DiskfsDriver } from "../diskfs/engine.js"
 import type { VfsEngine } from "../engine.js"
 import { Errno, isVfsErrnoError, VfsErrnoError, type ErrnoCode } from "../errno.js"
@@ -12,6 +13,7 @@ import {
   DEFAULT_GUEST_UID,
   ROOT_CALLER,
   type CallerContext,
+  type CommitReceipt,
   type ContentVersion,
   type EntryVersion,
   type FileIdentity,
@@ -101,7 +103,12 @@ export function emitHostPublish(
   ctx: RootedPublishContext,
   replace: boolean,
   ino: InodeId,
-  published: { readonly mutationSeq: bigint; readonly entryVersion: EntryVersion },
+  published: {
+    readonly mutationSeq: bigint
+    readonly entryVersion: EntryVersion
+    readonly writeWatermark?: Promise<CommitReceipt>
+    readonly unfrozenBlocks?: number
+  },
 ): Promise<void> {
   return ctx.emitMutation(
     replace ? WatchChangeKind.MODIFY : WatchChangeKind.CREATE,
@@ -111,6 +118,7 @@ export function emitHostPublish(
     published.mutationSeq,
     ctx.parent.ino,
     ctx.leaf,
+    publishedWritePressure(published),
   )
 }
 
@@ -470,6 +478,7 @@ async function replaceDiskfsWithExpected(
       turn: ctx.turn,
       durable,
       expectEntry,
+      waitAtPressure: ctx.hasWritePressure(),
     })
   } catch (err) {
     if (hasErrno(err, Errno.ESTALE)) {

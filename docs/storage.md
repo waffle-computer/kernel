@@ -261,8 +261,17 @@ the file cannot be opened, the volume saves without a reserve and asks again in 
 delete that empties no whole extent file makes room inside the volume but gives none back to the
 site, so after many small ones the reserve can stay smaller.
 
-Nothing limits how much a program can write before the first commit is refused: one that never
-pauses postpones the background commit, and its writes wait in memory.
+In a runtime's filesystem worker, a background commit runs after 40 ms of idle time, at most 5
+seconds after the first unsaved change, or once buffered writes and visible staged publications
+reach 4 MiB of unfrozen pending blocks. Visible publications overlap a running commit until
+unfrozen pending blocks reach 8 MiB, unless a pending operation receipt needs that barrier to
+settle first. Past 8 MiB, new writes wait for the running barrier before proceeding. Under
+sustained writes, pending data plateaus near two epochs of about 16 MiB, plus open stages and
+pinned snapshots. Discarded stages reclaim their unreachable unfrozen data and metadata pages in
+memory without starting a commit. Aborting a stage always drops its live handle even if deleting
+the on-disk stage record fails, leaving mount recovery to sweep that record on reopen. Direct
+`workspaces.open()` sessions run without a background scheduler, so their uncommitted writes stay
+in memory until `sync()` or `close()`.
 
 A failure while the commit itself is being made final is different: a flush that fails, a storage
 Worker that stopped, or storage the browser took away. The kernel cannot tell then what reached the

@@ -13,6 +13,7 @@ import {
   type RootedPublishContext,
   type RootedRegistration,
 } from "../rooted.js"
+import type { AcceptedWritePressure } from "./engine-sync.js"
 import { BusyPublication, runPublication, type PublicationTurn } from "./publication.js"
 import type {
   BytePath,
@@ -52,7 +53,11 @@ export interface EnginePublishHost {
   ): Promise<ExistingTarget>
   resolveParentAndLeaf(rawPath: Uint8Array, policy: ResolvePolicy): Promise<PublishTarget>
   runSerializedMutation<T>(fn: () => Promise<T>): Promise<T>
-  emitMutationAndInvalidate(event: MutationWatchEvent): Promise<void>
+  hasWritePressure(): boolean
+  emitMutationAndInvalidate(
+    event: MutationWatchEvent,
+    writePressure?: AcceptedWritePressure,
+  ): Promise<void>
   emitWatchDurable(driver: FilesystemDriver, receipt: CommitReceipt): Promise<void>
 }
 
@@ -241,18 +246,22 @@ async function executePublishCallback<T>(
     leaf: target.leaf,
     trailingSlash: target.trailingSlash,
     linkChainTag: compactLinkChainTag(target.linkChainTag),
-    emitMutation: (kind, entryKind, inode, file, mutation, parentInode, name) =>
-      host.emitMutationAndInvalidate({
-        mountId: target.mount.id,
-        driver: target.mount.driver,
-        mutation,
-        kind,
-        entryKind,
-        file,
-        inode,
-        parentInode,
-        name,
-      }),
+    hasWritePressure: () => host.hasWritePressure(),
+    emitMutation: (kind, entryKind, inode, file, mutation, parentInode, name, writePressure) =>
+      host.emitMutationAndInvalidate(
+        {
+          mountId: target.mount.id,
+          driver: target.mount.driver,
+          mutation,
+          kind,
+          entryKind,
+          file,
+          inode,
+          parentInode,
+          name,
+        },
+        writePressure,
+      ),
   }).catch((error: unknown) => {
     if (error instanceof BusyPublication) throw error
     // It may have changed its target before it failed, without reporting that. A volume that

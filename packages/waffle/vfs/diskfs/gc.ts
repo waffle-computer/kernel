@@ -222,16 +222,17 @@ async function traceSingleRootSet(
 }
 
 /**
- * The blocks of `pending` that `roots` reach. An operation rewrites every page above the one it
- * changes, so only a pending page names a pending block, and the walk skips the rest.
+ * The unfrozen blocks of `pending` that `roots` reach. An operation rewrites every page above the
+ * one it changes, and frozen pages are never rewritten in place, so only an unfrozen pending page
+ * names an unfrozen pending block, and the walk skips frozen and on-disk subtrees.
  */
 async function reachablePendingBlocks(
   btree: CowBTree,
   roots: DiskfsRoots,
-  pending: ReadonlyMap<bigint, Uint8Array>,
+  pending: PendingBlockStore,
 ): Promise<ReadonlySet<bigint>> {
   const reachable = new Set<bigint>()
-  const enter = (ref: PhysicalRef) => pending.has(ref.pbn)
+  const enter = (ref: PhysicalRef) => pending.has(ref.pbn) && !pending.isFrozen(ref.pbn)
   for (const key of ALL_TREE_KEYS)
     await btree.visitAllNodes(
       roots[key],
@@ -246,9 +247,9 @@ async function reachablePendingBlocks(
 }
 
 /**
- * Forget the blocks of `pending` that `roots` do not reach, and list those that may be allocated
- * again. A revision pinned while a block waited may still name it, and is traced by block number, so
- * such a block waits for a later call.
+ * Forget the unfrozen blocks of `pending` that `roots` do not reach, and list those that may be
+ * allocated again. Frozen blocks belong to the in-flight barrier and stay untouched; a revision
+ * pinned while a block waited may still name it, so such a block waits for a later call.
  */
 export async function evictUnreachableBlocks(
   btree: CowBTree,
@@ -257,7 +258,7 @@ export async function evictUnreachableBlocks(
   revisions: DiskRevisions,
 ): Promise<readonly bigint[]> {
   const reachable = await reachablePendingBlocks(btree, roots, pending)
-  const dropped = Array.from(pending.keys()).filter((pbn) => !reachable.has(pbn))
+  const dropped = pending.unfrozenPbns().filter((pbn) => !reachable.has(pbn))
   return pending.drop(dropped, revisions.pinnedPendingPbns(), (pbn) => btree.evictCachedPage(pbn))
 }
 
