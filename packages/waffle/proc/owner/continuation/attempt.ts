@@ -90,6 +90,7 @@ export interface RestoreImage extends OwnerRequestArea {
 }
 
 interface RestoreTicket {
+  readonly admitted: Promise<void>
   readonly shared?: {
     admitted: Promise<void>
     copy(): Promise<void>
@@ -221,8 +222,9 @@ class Attempt {
     Promise.withResolvers<Reply>()
   private readonly closed = Promise.withResolvers<void>()
   private ticket?: RestoreTicket
-  private attaching?: Promise<RestoreImage>
+  private attaching?: Promise<void>
   private registration?: RestoreImage
+  private finished = false
   private ttyHolder?: number
   private cancelDeadline?: () => void
   private abandoned = false
@@ -274,24 +276,30 @@ class Attempt {
     if (this.reservation.threaded) {
       if (!this.ticket.shared) throw new Error("fork: missing shared admission")
       await this.ticket.shared.admitted
-    } else {
-      const stage: PreparedStage = {}
-      this.staging = runStagePhase(parent, prepared, undefined, true, host, stage, {
-        dropCloexec: false,
-      })
-      try {
-        await this.staging
-      } finally {
-        this.staging = undefined
-      }
       if (this.phase !== Phase.STAGING) return
       if (!liveParent(parent)) return void this.retire()
-      this.limits = parent.root.limits.snapshot(parent.handle.pid)
-      await this.attach(this.materialize(stage), Phase.STAGING)
+      this.phase = Phase.CAPTURE
+      this.reply!.resolve(0)
+      this.reply = undefined
+      return
     }
+    const stage: PreparedStage = {}
+    const staging = runStagePhase(parent, prepared, undefined, true, host, stage, {
+      dropCloexec: false,
+    })
+    this.staging = staging
+    const clearStaging = () => {
+      if (this.staging === staging) this.staging = undefined
+    }
+    void staging.then(clearStaging, clearStaging)
+    await Promise.all([staging, this.ticket.admitted])
     if (this.phase !== Phase.STAGING) return
     if (!liveParent(parent)) return void this.retire()
+    this.limits = parent.root.limits.snapshot(parent.handle.pid)
+    const launch = this.materialize(stage)
     this.phase = Phase.CAPTURE
+    this.startPrivateAttach(launch)
+    if (this.phase !== Phase.CAPTURE) return
     this.reply!.resolve(0)
     this.reply = undefined
   }
@@ -313,20 +321,65 @@ class Attempt {
     return { transport, publishedRequest }
   }
 
+  private startPrivateAttach({ transport, publishedRequest }: PreparedRestore): void {
+    let pending: Promise<RestoreImage>
+    try {
+      pending = this.ticket!.prepare(transport, publishedRequest, this.parent)
+    } catch (error) {
+      this.abort(error)
+      return
+    }
+    this.sent = true
+    const attaching = this.completePrivateAttach(pending)
+      .catch((error: unknown) => this.abort(error))
+      .finally(() => {
+        if (this.attaching === attaching) this.attaching = undefined
+      })
+    this.attaching = attaching
+  }
+
+  private async completePrivateAttach(pending: Promise<RestoreImage>): Promise<void> {
+    const registration = await pending
+    if (this.phase !== Phase.CAPTURE) return this.host.refuse(registration)
+    this.registration = registration
+    if (!liveParent(this.parent)) return void this.retire()
+    if (this.ticket!.failed()) {
+      throw this.ticket!.failure?.() ?? new Error("fork: child preparation failed")
+    }
+    this.tryRestorePrivate()
+  }
+
+  private tryRestorePrivate(): void {
+    if (this.phase !== Phase.CAPTURE || !this.registration || !this.finished) return
+    if (!liveParent(this.parent)) return void this.retire()
+    if (this.ticket!.failed()) {
+      return this.abort(this.ticket!.failure?.() ?? new Error("fork: child restore failed"))
+    }
+    this.restore()
+  }
+
   private async attach(
     { transport, publishedRequest }: PreparedRestore,
     phase: Phase,
   ): Promise<void> {
     const { parent, host } = this
-    this.attaching = this.ticket!.prepare(transport, publishedRequest, parent)
+    const pending = this.ticket!.prepare(transport, publishedRequest, parent)
     this.sent = true
-    const registration = await this.attaching
-    this.attaching = undefined
-    if (this.phase !== phase) return host.refuse(registration)
-    this.registration = registration
-    if (!liveParent(parent)) return void this.retire()
-    if (this.ticket!.failed())
-      throw this.ticket!.failure?.() ?? new Error("fork: child preparation failed")
+    const attaching = (async () => {
+      const registration = await pending
+      if (this.phase !== phase) return host.refuse(registration)
+      this.registration = registration
+      if (!liveParent(parent)) return void this.retire()
+      if (this.ticket!.failed()) {
+        throw this.ticket!.failure?.() ?? new Error("fork: child preparation failed")
+      }
+    })()
+    this.attaching = attaching
+    try {
+      await attaching
+    } finally {
+      if (this.attaching === attaching) this.attaching = undefined
+    }
   }
 
   private async copy(signal: AbortSignal): Promise<PreparedRestore> {
@@ -358,12 +411,14 @@ class Attempt {
   }
 
   finish(errno: number, publishReply: (pid: number) => void): Reply | Promise<Reply> {
-    if (this.reply) return -EAGAIN
+    if (this.reply || this.finished) return -EAGAIN
     this.publishReply = publishReply
     this.reply = Promise.withResolvers<Reply>()
+    this.finished = true
     if (this.phase === Phase.CAPTURE) {
       if (errno) this.abort(new ProcessError(errno, "fork: snapshot transfer failed"))
-      else this.restore()
+      else if (this.reservation.threaded) this.restore()
+      else this.tryRestorePrivate()
     }
     this.reconcile()
     return this.reply.promise

@@ -491,7 +491,7 @@ test("disposing during page preparation fences the late image before the root re
   expect(f.pages.some((msg) => msg.type === OwnerPageType.ROOT_RETIRED)).toBe(false)
   gate.resolve()
   await eventually(() => f.pages.some((msg) => msg.type === OwnerPageType.ROOT_RETIRED), true)
-  expect(lane.result(id)).toBeUndefined()
+  expect(lane.result(id)).toBe(0)
   expect(permit(attempt.child)).toBe(PermitState.REVOKED)
   released(f, attempt)
 })

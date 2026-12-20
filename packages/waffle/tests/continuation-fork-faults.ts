@@ -54,13 +54,23 @@ async function abortEof(run: ForkRun) {
 /** Abort while the page still prepares the stage, after the kernel retained the writer. */
 async function inflightEof(run: ForkRun) {
   const stage = run.gate("stage before reply")
-  const command = await run.launch(Guest.HOOKS, { prepare: stage.hold }, Refusal.EAGAIN)
+  let constructed = false
+  const command = await run.launch(
+    Guest.HOOKS,
+    {
+      prepare: stage.hold,
+      construct: () => {
+        constructed = true
+      },
+    },
+    Refusal.EAGAIN,
+  )
   const fork = await stage.wait(command)
   check(fork.retaining(), "Stage reached the page without a retained child")
   fork.attempt.fail(injected("abort before the stage reply"))
   stage.release()
   await refused(run, command)
-  check(!run.copies.length, "Aborted stage captured the parent")
+  check(!constructed, "Aborted stage constructed the child worker")
 }
 
 /** A failed launch step rolls back with EAGAIN, and the child's ticket returns after proof. */

@@ -2,7 +2,11 @@ import { bytes, type RuntimeReservations } from "../../../memory/reservations.js
 import type { PublicationProbe } from "../../../proc/owner/message-types.js"
 import type { ThreadParkHold } from "../threads/park.js"
 import type { WorkerImage } from "../worker-image.js"
-import type { ContinuationProbe, RewindInterruptWitness } from "../../worker/contracts.js"
+import type {
+  CapturedMemory,
+  ContinuationProbe,
+  RewindInterruptWitness,
+} from "../../worker/contracts.js"
 import { commandOwners } from "../../command-owner.js"
 import type { BrowserProcessBroker } from "../../process-broker.js"
 
@@ -23,8 +27,9 @@ export interface ContinuationAttempt {
   terminateParent(): Promise<void>
 }
 interface ContinuationSnapshot {
-  readonly memory: ArrayBuffer
+  readonly memory: CapturedMemory
   readonly bytes: number
+  readonly transferredBytes: number
   readonly arena: number
   readonly generation: number
   readonly top: number

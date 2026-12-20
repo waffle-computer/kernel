@@ -99,6 +99,7 @@ export const TWICE = { committed: 2, aborted: 0 } as const
 export class ForkRun {
   private readonly releases: (() => void)[] = []
   private readonly forks = new Map<number, ForkObservation>()
+  private readonly prepared = new Set<number>()
   private readonly adopted: number[] = []
   private readonly rolledBack: number[] = []
   private readonly settled: { pid: number; committed: boolean }[] = []
@@ -152,12 +153,14 @@ export class ForkRun {
     this.uninstall = await installContinuationHooks(this.runtime, {
       ...hooks,
       begin: (attempt) => {
+        check(!this.forks.has(attempt.pid), `Duplicate attempt ${attempt.pid}`)
+        this.forks.set(attempt.pid, new ForkObservation(this.broker, attempt))
         this.begun.push(attempt.pid)
         hooks.begin?.(attempt)
       },
       prepare: (attempt) => {
-        check(!this.forks.has(attempt.pid), `Duplicate preparation of ${attempt.pid}`)
-        this.forks.set(attempt.pid, new ForkObservation(this.broker, attempt))
+        check(!this.prepared.has(attempt.pid), `Duplicate preparation of ${attempt.pid}`)
+        this.prepared.add(attempt.pid)
         return hooks.prepare?.(attempt)
       },
       snapshot: (attempt, snapshot) => {
