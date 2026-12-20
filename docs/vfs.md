@@ -158,6 +158,16 @@ kernel ends the watch, and the handle then closes. `onEvent`, if set, receives t
 same batches. `onError` reports a watch that could not be registered, and `onClose` runs once when
 the handle closes for any reason.
 
+An isolated edit on an idle watch delivers on a microtask in the same turn, with no timer wait.
+Follow-up changes that arrive within an 8 ms burst window are batched in commit order, without
+deduplicating or dropping events, up to 256 events or 64 KiB per message. A single mutation that
+fans out across more hard links (up to 512 short names within the engine's 64 KiB projection limit)
+flushes earlier buffered events first and delivers intact in one batch. `runtime.filesystem.sync()`,
+`root.sync()`, `drain()` and storage park flush buffered watch events before replying, so listeners
+receive every event committed before the barrier. Explicit `watch.close()` and runtime or
+filesystem disposal cancel watches immediately and discard buffered events; call `sync()` or
+`drain()` before disposing if you need trailing events delivered first.
+
 On a [Linux host directory mount](guides/node-host.md#read-a-linux-directory), watches report
 changes committed through this Waffle runtime. If an editor or another process writes directly
 to the host directory, refresh your view explicitly. Reread the file or list the directory

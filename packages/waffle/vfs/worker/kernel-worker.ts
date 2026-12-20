@@ -60,7 +60,7 @@ import {
   StorageBackend,
 } from "../types.js"
 import { ExecutableLeaseTable } from "./executable-leases.js"
-import { HostWatches } from "./host/host-watches.js"
+import { HostWatches, type HostWatchClock } from "./host/host-watches.js"
 import { LazyPathRegistry } from "./lazy-paths.js"
 import { KernelCells } from "./kernel-cells.js"
 import { KernelEndpointHolds } from "./kernel-endpoint-holds.js"
@@ -162,6 +162,20 @@ interface WorkerMessageScope {
 /** How long one attempt of a storage park may hold requests at closed gates. */
 const DEFAULT_PARK_BUDGET_MS = 1_500
 
+/** Remote root method name that acts as a synchronous watch flush barrier. */
+const ROOT_SYNC_METHOD = "sync"
+
+const WATCH_FLUSH_BARRIER_REQUESTS: ReadonlySet<KernelWorkerRequest["type"]> = new Set([
+  KernelRequestType.SYNC,
+  KernelRequestType.DRAIN,
+  KernelRequestType.PARK_STORAGE,
+])
+
+function flushesHostWatchesBeforeReply(req: KernelWorkerRequest): boolean {
+  if (WATCH_FLUSH_BARRIER_REQUESTS.has(req.type)) return true
+  return req.type === KernelRequestType.OBJECT_CALL && req.method === ROOT_SYNC_METHOD
+}
+
 /** Reports a startup stage the kernel reached while mounting a workspace during `init`. */
 type StartupStageReport = (event: StartupStageEvent) => void
 type StartupStageEvent = DistributiveOmit<HostStartupStageNotification, "type">
@@ -239,6 +253,8 @@ export interface KernelWorkerHostOptions {
   readonly parkBudgetMs?: number
   /** Monotonic clock and timer source for background sync scheduling. */
   readonly backgroundSyncClock?: BackgroundSyncClock
+  /** Monotonic clock, timer, and microtask source for host watch burst batching. */
+  readonly hostWatchClock?: HostWatchClock
 }
 
 /**
@@ -346,7 +362,7 @@ export class VfsKernelWorkerHost {
     this.parkBudgetMs = options.parkBudgetMs ?? DEFAULT_PARK_BUDGET_MS
     this.engine =
       options.createEngine?.(this.tmpfsBudget) ?? new VfsEngine({ tmpfsBudget: this.tmpfsBudget })
-    this.hostWatches = new HostWatches(this.engine, () => this.emitEvent)
+    this.hostWatches = new HostWatches(this.engine, () => this.emitEvent, options.hostWatchClock)
     this.supervisor = new LaneSupervisor()
     this.pinRegistry = new PinWordRegistry()
     // Only the network layer reads drop events, and only for sockets: posting pipe, terminal and
@@ -588,6 +604,7 @@ export class VfsKernelWorkerHost {
       response: formatErrorResponse(req.id, err),
     }))
     const task = response.then(async (handled) => {
+      if (flushesHostWatchesBeforeReply(req)) this.hostWatches.flushAll()
       await deliverHandledRequest(handled, deliver)
       return handled
     })
