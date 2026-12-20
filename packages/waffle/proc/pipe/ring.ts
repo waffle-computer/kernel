@@ -1066,13 +1066,17 @@ export class Ring extends PipeSlot {
       this.bytes.canMap(low(published) + this.atomicBytes - 1, low(consumed))
     )
   }
-  head(): PipeRecord | undefined {
+  /** Null proves the ring was empty with its writer open. An unavailable
+   * record or stopped publication needs a fresh pipe-wide observation. */
+  head(): PipeRecord | null | undefined {
     for (;;) {
       const consumed = this.load(1)
       const words = splitWord(consumed)
       const position = words[LOW]!,
         index = (words[HIGH]! >>> 2) & RECORD_MASK
-      if (index === recordCounter(this.load(0))) return undefined
+      const published = this.load(0)
+      if (index === recordCounter(published))
+        return !stopped(published) && position === low(published) ? null : undefined
       const slot = this.recordSlot(index)
       if (slot >= 0) return this.recordAt(slot, index, position)
       // No slot means another reader consumed the record meanwhile: look at the one after it.

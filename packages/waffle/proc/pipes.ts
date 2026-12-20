@@ -209,7 +209,7 @@ export class PipeState {
       writerSlots,
       (_, slot) => new Ring(space, HEADER + slot * ringBytes, slot, wake, this.registry),
     )
-    this.sources = new PipeSources(this.buffer, this.writers)
+    this.sources = new PipeSources(this.buffer, this.writers, this.control)
     this.readers = arrayFrom(
       readerSlots,
       (_, slot) =>
@@ -471,8 +471,9 @@ export class PipeState {
   contents(): PipeContents {
     for (;;) {
       const generation = atomicsLoad(this.control, PipeControl.GENERATION)
-      const ended = this.eof()
-      const nbytes = this.sources.queued()
+      const open = this.sources.openBytes()
+      const ended = open === undefined && this.eof()
+      const nbytes = open ?? this.sources.queued()
       if (atomicsLoad(this.control, PipeControl.GENERATION) === generation) return { nbytes, ended }
     }
   }
@@ -1145,6 +1146,7 @@ export class PipeEndpoint implements Stream {
     const asked = request ?? wanted
     for (;;) {
       const taken = this.state.sources.take(chunks, wanted, this)
+      if (taken === null) return this.live ? -PipeErrno.AGAIN : -PipeErrno.BADF
       if (taken > 0) {
         if (taken < asked) this.state.fellShort()
         this.state.signal()

@@ -130,3 +130,49 @@ test("a writer admitted during the count invalidates an empty read", () => {
   expect(output).toEqual(byte)
   expectDrained(endpoint)
 })
+
+for (const action of ["read", "poll"] as const) {
+  test(`a second writer admitted during a single-slot ${action} publishes before the count`, () => {
+    const pipe = new PipeController({ maxWriters: 2 })
+    controllers.push(pipe)
+    const reader = pipe.retain(1, PipeDirection.READ)
+    const first = pipe.retain(2, PipeDirection.WRITE)
+    const endpoint = duringCount(reader, 1, () => {
+      const next = pipe.retain(3, PipeDirection.WRITE)
+      expect(next.tryWrite([byte])).toBe(1)
+      next.close()
+    })
+    if (action === "poll")
+      expect(endpoint.readiness()).toMatchObject({ readable: true, hangup: false, nbytes: 1 })
+    const output = new Uint8Array(1)
+    expect(endpoint.tryRead([output])).toBe(1)
+    expect(output).toEqual(byte)
+    first.close()
+    expectDrained(endpoint)
+  })
+}
+
+test("an empty single-slot read checks reader lifetime after sampling", () => {
+  const pipe = new PipeController()
+  controllers.push(pipe)
+  const reader = pipe.retain(1, PipeDirection.READ)
+  const writer = pipe.retain(2, PipeDirection.WRITE)
+  const endpoint = duringCount(reader, 1, () => reader.close())
+  expect(endpoint.tryRead([new Uint8Array(1)])).toBe(-PipeErrno.BADF)
+  writer.close()
+})
+
+test("a single writer publishing after the ticket ceiling still makes progress", () => {
+  const pipe = new PipeController()
+  controllers.push(pipe)
+  const reader = pipe.retain(1, PipeDirection.READ)
+  const writer = pipe.retain(2, PipeDirection.WRITE)
+  const endpoint = duringCount(reader, 1, () => {
+    expect(writer.tryWrite([byte])).toBe(1)
+  })
+  const output = new Uint8Array(1)
+  expect(endpoint.tryRead([output])).toBe(1)
+  expect(output).toEqual(byte)
+  writer.close()
+  expectDrained(endpoint)
+})
