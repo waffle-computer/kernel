@@ -582,6 +582,8 @@ export interface FilesystemDriver {
   sync(throughMutation: bigint, writeWatermark?: Promise<CommitReceipt>): Promise<SyncResult>
   /** Save `targetEpoch` only if it is still the current uncommitted working epoch. */
   syncAcceptedEpoch?(targetEpoch: Promise<CommitReceipt>): Promise<CommitReceipt | undefined>
+  /** Best-effort background sync: skips starting a commit while storage is holding (e.g. parked). */
+  syncBackground?(): Promise<CommitReceipt | undefined>
 
   /** Pin an immutable content snapshot for openRevision / executable leases. */
   captureRevision(context: CallerContext, inode: InodeId): Promise<ContentRoot>
