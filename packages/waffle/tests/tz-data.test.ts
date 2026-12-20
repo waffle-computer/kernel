@@ -232,12 +232,14 @@ describe("core/tz startup index and lazy split", () => {
 describe("core/tz case-sensitive lookup and ambient Intl resolution", () => {
   test("explicit lookup and validation are strictly case-sensitive and reject invalid paths", () => {
     expect(isValidTimeZoneId("America/New_York")).toBe(true)
+    expect(isValidTimeZoneId("America/Coral_Harbour")).toBe(true)
     expect(isValidTimeZoneId("US/Eastern")).toBe(true)
     expect(isValidTimeZoneId("UTC")).toBe(true)
     expect(isValidTimeZoneId("Etc/UTC")).toBe(true)
     expect(isValidTimeZoneId("Etc/GMT")).toBe(true)
     expect(isValidTimeZoneId("Factory")).toBe(true)
     expect(validateExplicitTimeZone("America/New_York")).toBe("America/New_York")
+    expect(validateExplicitTimeZone("America/Coral_Harbour")).toBe("America/Coral_Harbour")
     expect(validateExplicitTimeZone("Factory")).toBe("Factory")
 
     const rejected = [
@@ -245,6 +247,7 @@ describe("core/tz case-sensitive lookup and ambient Intl resolution", () => {
       " ",
       "america/new_york",
       "AMERICA/NEW_YORK",
+      "america/coral_harbour",
       "utc",
       "europe/dublin",
       "etc/gmt+5",
@@ -294,6 +297,8 @@ describe("core/tz case-sensitive lookup and ambient Intl resolution", () => {
       ["Iceland", "Atlantic/Reykjavik"],
       ["Africa/Asmera", "Africa/Asmara"],
       ["Africa/Timbuktu", "Africa/Bamako"],
+      ["America/Coral_Harbour", "America/Atikokan"],
+      ["america/coral_harbour", "America/Atikokan"],
       ["America/Virgin", "America/St_Thomas"],
       ["Antarctica/South_Pole", "Antarctica/McMurdo"],
       ["Pacific/Ponape", "Pacific/Pohnpei"],

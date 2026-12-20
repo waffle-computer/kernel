@@ -48,6 +48,7 @@ export const DEFAULT_ZONE_TAB_PATH = "/usr/share/zoneinfo/zone.tab"
 const ECMA402_PRIMARY_LINK_OVERRIDES: readonly (readonly [string, string])[] = [
   ["Africa/Asmera", "Africa/Asmara"],
   ["Africa/Timbuktu", "Africa/Bamako"],
+  ["America/Coral_Harbour", "America/Atikokan"],
   ["America/Virgin", "America/St_Thomas"],
   ["Antarctica/South_Pole", "Antarctica/McMurdo"],
   ["Atlantic/Jan_Mayen", "Arctic/Longyearbyen"],

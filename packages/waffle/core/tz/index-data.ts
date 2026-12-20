@@ -14,4 +14,4 @@ export const TZ_LINKS =
 export const TZ_PRIMARY_LINK_INDICES =
   "0,1,2,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,35,36,38,39,41,44,47,48,49,53,54,58,60,61,64,65,68,74,75,76,77,78,80,83,84,86,87,88,90,91,101,102,104,105,112,115,116,156,158,159,160,161,162,163,165,166,167,168,170,171,172,173,174,175,178,179,180,192,193,194,195,196,197,198,199,215,217,219,220,221,223,226,227"
 export const TZ_AMBIENT_OVERRIDES =
-  "Africa/Asmera=Africa/Asmara\nAfrica/Timbuktu=Africa/Bamako\nAmerica/Virgin=America/St_Thomas\nAntarctica/South_Pole=Antarctica/McMurdo\nAtlantic/Jan_Mayen=Arctic/Longyearbyen\nIceland=Atlantic/Reykjavik\nPacific/Ponape=Pacific/Pohnpei\nPacific/Truk=Pacific/Chuuk\nPacific/Yap=Pacific/Chuuk"
+  "Africa/Asmera=Africa/Asmara\nAfrica/Timbuktu=Africa/Bamako\nAmerica/Coral_Harbour=America/Atikokan\nAmerica/Virgin=America/St_Thomas\nAntarctica/South_Pole=Antarctica/McMurdo\nAtlantic/Jan_Mayen=Arctic/Longyearbyen\nIceland=Atlantic/Reykjavik\nPacific/Ponape=Pacific/Pohnpei\nPacific/Truk=Pacific/Chuuk\nPacific/Yap=Pacific/Chuuk"
