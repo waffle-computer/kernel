@@ -40,6 +40,7 @@ export interface DiskfsPublicCommitHost {
   readonly commitFailure: () => FailedCommit | undefined
   readonly commitSequence: () => bigint
   readonly diskFaulted: () => boolean
+  readonly volumeFaulted: () => boolean
   readonly faultRollbackPending: () => boolean
   readonly roomOwed: () => boolean
   assertAdmissible(): void
@@ -126,7 +127,7 @@ export function runDiskfsPublicOp<T extends DiskfsPublishMutation>(
           await host.settleFault()
           if (
             !durable &&
-            host.diskFaulted() &&
+            host.volumeFaulted() &&
             !(isVfsErrnoError(error) && error.errno === Errno.EIO)
           ) {
             host.assertWritable()

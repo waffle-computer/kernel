@@ -558,35 +558,40 @@ test("two competing freezes settle in turn on re-entry without throwing a second
   }
 })
 
-test("predecessor barrier fault at admission handoff returns EIO instead of stale EEXIST on exclusive replaceFile", async () => {
-  await using env = await mounted()
-  const { disk, driver, root } = env
-  await stageAndReplace(root, "dup.txt", enc.encode("uncommitted"), "op-seed", "visible")
+test.each([
+  { label: "at admission handoff (10 turns)", turns: 10 },
+  { label: "during operation lookup (11 turns)", turns: 11 },
+])(
+  "predecessor barrier fault $label returns EIO instead of stale EEXIST on exclusive replaceFile",
+  async ({ turns }) => {
+    await using env = await mounted()
+    const { disk, driver, root } = env
+    await stageAndReplace(root, "dup.txt", enc.encode("uncommitted"), "op-seed", "visible")
 
-  const barrier = disk.holdRoot()
-  const syncing = observe(driver.sync(0n))
-  await barrier.entered.promise
+    const barrier = disk.holdRoot()
+    const syncing = observe(driver.sync(0n))
+    await barrier.entered.promise
 
-  const stage = await root.stageFile()
-  await stage.write(enc.encode("second"))
-  await stage.finish()
+    const stage = await root.stageFile()
+    await stage.write(enc.encode("second"))
+    await stage.finish()
 
-  const pub = observe(
-    root.replaceFile("dup.txt", stage, {
-      operation: "op-fresh-exclusive",
-      exclusive: true,
-      durability: "visible",
-    }),
-  )
-  // Reject the held root barrier at the admission-to-savepoint handoff.
-  for (let i = 0; i < 10; i++) await Promise.resolve()
-  barrier.release.reject(new VfsErrnoError(Errno.EIO, "root barrier failed"))
+    const pub = observe(
+      root.replaceFile("dup.txt", stage, {
+        operation: "op-fresh-exclusive",
+        exclusive: true,
+        durability: "visible",
+      }),
+    )
+    for (let i = 0; i < turns; i++) await Promise.resolve()
+    barrier.release.reject(new VfsErrnoError(Errno.EIO, "root barrier failed"))
 
-  await expect(pub.work).rejects.toMatchObject({ errno: Errno.EIO })
-  await expect(syncing.work).rejects.toMatchObject({ errno: Errno.EIO })
-  await expect(root.stat("dup.txt")).rejects.toMatchObject({ errno: Errno.ENOENT })
-  await stage.abort().catch(() => {})
-})
+    await expect(pub.work).rejects.toMatchObject({ errno: Errno.EIO })
+    await expect(syncing.work).rejects.toMatchObject({ errno: Errno.EIO })
+    await expect(root.stat("dup.txt")).rejects.toMatchObject({ errno: Errno.ENOENT })
+    await stage.abort().catch(() => {})
+  },
+)
 
 test("reopened volume verifies successor receipt commitSequence across overlapping visible publications", async () => {
   const disk = new ControlledStageDisk()

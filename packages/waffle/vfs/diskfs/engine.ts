@@ -960,6 +960,7 @@ export class DiskfsDriver implements FilesystemDriver {
       commitFailure: () => this.commitFailure,
       commitSequence: () => this.commitSequence,
       diskFaulted: () => Boolean(this.disk.faulted),
+      volumeFaulted: () => this.isFaulted,
       faultRollbackPending: () => this.faultRollbackPending,
       roomOwed: () => Boolean(this.room?.owed),
       assertAdmissible: () => this.assertAdmissible(),
