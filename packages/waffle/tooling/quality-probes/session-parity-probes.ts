@@ -14,7 +14,7 @@ import {
   probeOperations,
   seeded,
 } from "./transport-fixtures.ts"
-import { seededMap, type ProbeWorkspace } from "./workspace.ts"
+import { seededMap, seededOwnershipMap, type ProbeWorkspace } from "./workspace.ts"
 
 async function assertOwnersParity(
   label: string,
@@ -74,14 +74,20 @@ async function assertProjectionParity(
 
 async function fileMutationParityProbes(workspace: ProbeWorkspace): Promise<void> {
   const { kernelSeed } = workspace
+  const map = await seededOwnershipMap(workspace)
   await writeFile(kernelSeed, 'export type { ProcessTable } from "../../proc/table.js";\n')
   await assertOwnersParity("same-path violation write", {}, 1, "imports proc/table.ts")
   await writeFile(kernelSeed, "export const clean = 1;\n")
-  await assertOwnersParity("same-path overwrite to clean", {}, 0)
+  await assertOwnersParity("same-path overwrite to clean", ownersOptions(map), 0)
   await rm(kernelSeed)
-  await assertOwnersParity("deleted file", {}, 0)
+  await assertOwnersParity("deleted file", ownersOptions(map), 0)
   await writeFile(kernelSeed, 'export type { ProcessTable } from "../../proc/table.js";\n')
-  await assertOwnersParity("recreated file with caller violation", {}, 1, "imports proc/table.ts")
+  await assertOwnersParity(
+    "recreated file with caller violation",
+    ownersOptions(map),
+    1,
+    "imports proc/table.ts",
+  )
 }
 
 async function extensionlessResolutionParityProbes(
@@ -94,7 +100,7 @@ async function extensionlessResolutionParityProbes(
   const bareImport = `import type { Target } from "./${extName}";\nexport type Probe = Target;\n`
   await mkdir(extDir, { recursive: true })
   await writeFile(join(extDir, "index.ts"), "export type Target = string;\n")
-  const extMap = await seededMap(workspace, {
+  const extMap = await seededOwnershipMap(workspace, {
     "Retired imports": `| \`vfs/worker/${extName}/index.ts\` | | \`tty-owner\` |`,
   })
   await writeFile(extFile, "export type Target = number;\n")

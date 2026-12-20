@@ -2,37 +2,32 @@
 // violations, all seeded at production paths.
 import { mkdir, rm, writeFile } from "node:fs/promises"
 import { basename, join } from "node:path"
-import {
-  mustFail,
-  ownersCheck,
-  ownersMustFail,
-  ownersMustPass,
-  ownersOptions,
-  realMap,
-} from "./harness.ts"
-import { seededMap, type ProbeWorkspace } from "./workspace.ts"
+import { mustFail, ownersCheck, ownersMustFail, ownersMustPass, ownersOptions } from "./harness.ts"
+import { seededMap, seededOwnershipMap, type ProbeWorkspace } from "./workspace.ts"
 
-async function retiredImportProbes(workspace: ProbeWorkspace): Promise<void> {
+async function retiredImportProbes(workspace: ProbeWorkspace, baseMap: string): Promise<void> {
   const { kernelSeed, nestedSeed } = workspace
   const seed = `vfs/worker/${basename(kernelSeed)}`
   // Names and a module no production module loads, retired only in this seeded map.
-  const retired = await seededMap(workspace, {
+  const retiredRows = {
     "Retired imports": [
       "| `vfs/kernel/process-table.ts` | `CreateProcessOptions` | `fd-reopen-from-kernel` |",
       "| `vfs/kernel/index.ts` | `SLOT_WORDS` | `fd-reopen-from-kernel` |",
       "| `adapter/net.ts` | | `single-network-module` |",
     ].join("\n"),
-  })
-  // Each spelling resolves to vfs/kernel/process-table.ts.
+  }
+  const retiredFull = await seededMap(workspace, retiredRows)
+  // Each spelling resolves to vfs/kernel/process-table.ts. Keep the first probe on the full CLI map.
   await writeFile(
     kernelSeed,
     'import type { CreateProcessOptions } from ".././/kernel/./process-table.js";\nexport type Probe = CreateProcessOptions;\n',
   )
   await mustFail(
     "retired name through another path spelling",
-    ownersCheck(retired),
+    ownersCheck(retiredFull),
     `${seed}:1 loads CreateProcessOptions from vfs/kernel/process-table.ts`,
   )
+  const retired = await seededOwnershipMap(workspace, retiredRows)
   await writeFile(kernelSeed, 'export const probe = () => import("../kernel/process-table.js");\n')
   await ownersMustFail(
     "retired module through a literal dynamic import",
@@ -64,7 +59,7 @@ async function retiredImportProbes(workspace: ProbeWorkspace): Promise<void> {
   )
   await rm(nestedSeed, { recursive: true })
   // An exemption covers one importer and the names it lists, and nothing else.
-  const exempted = await seededMap(workspace, {
+  const exempted = await seededOwnershipMap(workspace, {
     "Retired imports":
       "| `vfs/kernel/index.ts` | `SLOT_WORDS`, `slotTableByteLength` | `fd-reopen-from-kernel` |",
     "Retired import exemptions": `| \`${seed}\` | \`vfs/kernel/index.ts\` | \`SLOT_WORDS\` |`,
@@ -89,11 +84,11 @@ async function retiredImportProbes(workspace: ProbeWorkspace): Promise<void> {
   )
   await ownersMustFail(
     "an exemption added in the same change as its import",
-    ownersOptions(exempted, realMap),
+    ownersOptions(exempted, baseMap),
     `retired import exemptions may only shrink; added: ${seed} imports SLOT_WORDS from vfs/kernel/index.ts`,
   )
   await rm(kernelSeed)
-  const stale = await seededMap(workspace, {
+  const stale = await seededOwnershipMap(workspace, {
     "Retired import exemptions": "| `proc/abi.ts` | `adapter/net.ts` | |",
   })
   await ownersMustFail(
@@ -104,51 +99,56 @@ async function retiredImportProbes(workspace: ProbeWorkspace): Promise<void> {
 }
 
 export async function ownershipProbes(workspace: ProbeWorkspace): Promise<void> {
-  const { kernelSeed } = workspace
-  await retiredImportProbes(workspace)
-  const seed = `vfs/worker/${basename(kernelSeed)}`
-  await writeFile(kernelSeed, 'export type { ProcessTable } from "../../proc/table.js";\n')
-  await ownersMustFail(
-    "import from a caller the owners map does not allow",
-    {},
-    `${seed}:1 imports proc/table.ts`,
-  )
-  const recorded = await seededMap(workspace, {
-    "Known violations": `| \`${seed} imports proc/table.ts\` | \`fd-reopen-from-kernel\` |`,
-  })
-  await ownersMustPass("a violation the comparison base already records", ownersOptions(recorded))
-  await ownersMustFail(
-    "a violation recorded in the same change that adds it",
-    ownersOptions(recorded, realMap),
-    `known violations may only shrink; added: ${seed} imports proc/table.ts`,
-  )
-  await writeFile(kernelSeed, 'export type Probe = import("../../proc/table.js").ProcessTable;\n')
-  await ownersMustFail(
-    "owner import through an inline import type",
-    {},
-    `${seed}:1 imports proc/table.ts`,
-  )
-  await writeFile(kernelSeed, "export class QualityProbeProcessTable {}\n")
-  await ownersMustPass(
-    "a state name outside its owner is advisory",
-    {},
-    `advisory: ${seed}:1 declares QualityProbeProcessTable`,
-  )
-  await rm(kernelSeed)
-  const missing = await seededMap(workspace, {
-    Owners: "| Probe | `proc/quality-probe-missing.ts` | | | |",
-  })
-  await ownersMustFail(
-    "owners map row naming a missing module",
-    ownersOptions(missing),
-    "proc/quality-probe-missing.ts does not exist",
-  )
-  const fixed = await seededMap(workspace, {
-    "Known violations": "| `proc/abi.ts imports proc/table.ts` | `tty-owner` |",
-  })
-  await ownersMustFail(
-    "known violation that no longer occurs",
-    ownersOptions(fixed),
-    "known violation no longer occurs; remove its row: proc/abi.ts imports proc/table.ts",
-  )
+  const { directory, kernelSeed, transportSeed } = workspace
+  const baseMap = await seededOwnershipMap(workspace, {}, join(directory, "owners-base.md"))
+  try {
+    await retiredImportProbes(workspace, baseMap)
+    const seed = `vfs/worker/${basename(kernelSeed)}`
+    await writeFile(kernelSeed, 'export type { ProcessTable } from "../../proc/table.js";\n')
+    await ownersMustFail(
+      "import from a caller the owners map does not allow",
+      ownersOptions(baseMap),
+      `${seed}:1 imports proc/table.ts`,
+    )
+    const recorded = await seededOwnershipMap(workspace, {
+      "Known violations": `| \`${seed} imports proc/table.ts\` | \`fd-reopen-from-kernel\` |`,
+    })
+    await ownersMustPass("a violation the comparison base already records", ownersOptions(recorded))
+    await ownersMustFail(
+      "a violation recorded in the same change that adds it",
+      ownersOptions(recorded, baseMap),
+      `known violations may only shrink; added: ${seed} imports proc/table.ts`,
+    )
+    await writeFile(kernelSeed, 'export type Probe = import("../../proc/table.js").ProcessTable;\n')
+    await ownersMustFail(
+      "owner import through an inline import type",
+      ownersOptions(baseMap),
+      `${seed}:1 imports proc/table.ts`,
+    )
+    await writeFile(kernelSeed, "export class QualityProbeProcessTable {}\n")
+    await ownersMustPass(
+      "a state name outside its owner is advisory",
+      ownersOptions(baseMap),
+      `advisory: ${seed}:1 declares QualityProbeProcessTable`,
+    )
+    await rm(kernelSeed)
+    const missing = await seededOwnershipMap(workspace, {
+      Owners: "| Probe | `proc/quality-probe-missing.ts` | | | |",
+    })
+    await ownersMustFail(
+      "owners map row naming a missing module",
+      ownersOptions(missing),
+      "proc/quality-probe-missing.ts does not exist",
+    )
+    const fixed = await seededOwnershipMap(workspace, {
+      "Known violations": "| `proc/abi.ts imports proc/table.ts` | `tty-owner` |",
+    })
+    await ownersMustFail(
+      "known violation that no longer occurs",
+      ownersOptions(fixed),
+      "known violation no longer occurs; remove its row: proc/abi.ts imports proc/table.ts",
+    )
+  } finally {
+    await rm(transportSeed, { recursive: true, force: true })
+  }
 }

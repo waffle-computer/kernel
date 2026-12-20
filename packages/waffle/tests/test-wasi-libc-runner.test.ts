@@ -6,6 +6,7 @@ import { join, resolve } from "node:path"
 import { CommandCleanupError, startOwned } from "../scripts/owned-command.ts"
 import { forkVerification } from "../tooling/libc/continuation.ts"
 import { cachedFixtureFiles } from "../tooling/libc/fixtures.ts"
+import { runThreadFixtures, threadFixtures } from "../tooling/libc/threads.ts"
 import { publishFixtureCacheStaged, runBounded, runLibcPhases } from "../tooling/test-wasi-libc.ts"
 import { FORK_CONTROLS, forkArtifactBatches, forkVerifiedArtifacts } from "./fork-libc-tooling.ts"
 
@@ -257,10 +258,53 @@ test("Bun and all fork browser engines share fresh continuation fixtures", async
     [
       "bun",
       "test",
+      "--parallel=3",
       "./tests/continuation-fork.test.ts",
       "./tests/continuation-launch.test.ts",
       "./tests/continuation-release.test.ts",
     ],
     ["bun", "tests/fork-libc-browser-runner.ts", "chromium", "firefox", "webkit"],
   ])
+})
+
+test("runThreadFixtures runs every guest in an isolated subprocess and prioritizes CommandCleanupError", async () => {
+  const seen: string[] = []
+  let active = 0
+  let peak = 0
+  await runThreadFixtures({
+    repo: "/repo",
+    built: "/built",
+    concurrency: 3,
+    async run(command) {
+      expect(command[2]).toBe("--run-fixture")
+      expect(command[3]).toBe("/repo")
+      expect(command[4]).toBe("/built")
+      seen.push(command[5]!)
+      active += 1
+      peak = Math.max(peak, active)
+      await Bun.sleep(5)
+      active -= 1
+    },
+  })
+  const expectedGuests = threadFixtures.files.filter((file) => file.endsWith(".wasm"))
+  expect(seen.toSorted()).toEqual(expectedGuests.toSorted())
+  expect(peak).toBeLessThanOrEqual(3)
+
+  const cleanupError = new CommandCleanupError("unretired thread fixture")
+  let started = 0
+  const caught = await captureRejection(
+    runThreadFixtures({
+      repo: "/repo",
+      built: "/built",
+      concurrency: 2,
+      async run() {
+        const index = started++
+        if (index === 0) throw new Error("ordinary thread fixture failure")
+        await Bun.sleep(10)
+        throw cleanupError
+      },
+    }),
+  )
+  expect(caught).toBe(cleanupError)
+  expect(started).toBe(2)
 })

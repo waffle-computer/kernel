@@ -43,6 +43,7 @@ export async function matrix(fixtures: Map<string, Uint8Array<ArrayBuffer>>, bun
   await runIsolatedPages({
     label: "cpp-conformance",
     names: ["chromium", "firefox", "webkit"],
+    parallelEngines: true,
     scratchRoot: process.env.WASI_LIBC_SCRATCH_ROOT,
     port: 0,
     sources: { ...runtimeHostRoutes, "/cpp.js": "cpp-conformance/page.ts" },

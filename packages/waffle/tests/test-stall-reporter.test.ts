@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test"
+import { expect, test } from "bun:test"
 import {
   chmodSync,
   existsSync,
@@ -14,18 +14,24 @@ import { join } from "node:path"
 
 const reporter = join(import.meta.dir, "..", "tooling", "test-stall", "reporter.ts")
 const linux = process.platform === "linux"
+const linuxTest = linux ? test.concurrent : test.skip
 /** Hang caps for a run to end or retire; the run itself takes about a second. */
 const SETTLE_MS = 30_000
 
-const scratches: string[] = []
-afterEach(() => {
-  for (const dir of scratches.splice(0)) rmSync(dir, { recursive: true, force: true })
-})
+type ScratchFactory = (prefix: string) => string
 
-function scratchDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratches.push(dir)
-  return dir
+async function withScratch(run: (scratchDir: ScratchFactory) => Promise<void>): Promise<void> {
+  const created: string[] = []
+  const scratchDir: ScratchFactory = (prefix) => {
+    const dir = mkdtempSync(join(tmpdir(), prefix))
+    created.push(dir)
+    return dir
+  }
+  try {
+    await run(scratchDir)
+  } finally {
+    for (const dir of created) rmSync(dir, { recursive: true, force: true })
+  }
 }
 
 /**
@@ -33,6 +39,7 @@ function scratchDir(prefix: string): string {
  * `path` replaces PATH, to stand in or leave out the tools the stall report runs.
  */
 function start(
+  scratchDir: ScratchFactory,
   fixture: string,
   stallSeconds: string,
   path = process.env.PATH,
@@ -100,146 +107,181 @@ async function until(done: () => boolean, what: string): Promise<void> {
   }
 }
 
-test("a run that blocks forever fails with the file in flight and its threads", async () => {
-  const reported = start("stall-hang.fixture.ts", "1")
-  expect(await reported.run.exited).toBe(1)
-  const output = await reported.output()
-  expect(output).toMatch(/\[test-stall\] no test started or ended for \d+ s\./)
-  expect(output).toMatch(
-    /pid \d+: a test is in flight in tooling\/fixtures\/stall-hang\.fixture\.ts/,
-  )
-  expect(output).toContain("[test-stall] stopping the test run.")
-  if (!linux) return
-  expect(output).toMatch(/\[test-stall\] threads of pid \d+: \S*bun test /)
-  expect(output).toMatch(/\n {2}\d+ .+ state=\w wchan=/)
-  expect(reported.marked()).toEqual([])
-  expect(readdirSync(reported.temp)).toEqual([])
-}, 60_000)
+test.concurrent(
+  "a run that blocks forever fails with the file in flight and its threads",
+  () =>
+    withScratch(async (scratchDir) => {
+      const reported = start(scratchDir, "stall-hang.fixture.ts", "1")
+      expect(await reported.run.exited).toBe(1)
+      const output = await reported.output()
+      expect(output).toMatch(/\[test-stall\] no test started or ended for \d+ s\./)
+      expect(output).toMatch(
+        /pid \d+: a test is in flight in tooling\/fixtures\/stall-hang\.fixture\.ts/,
+      )
+      expect(output).toContain("[test-stall] stopping the test run.")
+      if (!linux) return
+      expect(output).toMatch(/\[test-stall\] threads of pid \d+: \S*bun test /)
+      expect(output).toMatch(/\n {2}\d+ .+ state=\w wchan=/)
+      expect(reported.marked()).toEqual([])
+      expect(readdirSync(reported.temp)).toEqual([])
+    }),
+  60_000,
+)
 
-test("a run that passes keeps its exit code and retires the children its tests left", async () => {
-  const reported = start("stall-pass.fixture.ts", "300")
-  expect(await reported.run.exited).toBe(0)
-  const output = await reported.output()
-  expect(output).toContain("1 pass")
-  expect(output).not.toContain("[test-stall]")
-  if (!linux) return
-  expect(reported.marked()).toEqual([])
-  expect(readdirSync(reported.temp)).toEqual([])
-}, 60_000)
+test.concurrent(
+  "a run that passes keeps its exit code and retires the children its tests left",
+  () =>
+    withScratch(async (scratchDir) => {
+      const reported = start(scratchDir, "stall-pass.fixture.ts", "300")
+      expect(await reported.run.exited).toBe(0)
+      const output = await reported.output()
+      expect(output).toContain("1 pass")
+      expect(output).not.toContain("[test-stall]")
+      if (!linux) return
+      expect(reported.marked()).toEqual([])
+      expect(readdirSync(reported.temp)).toEqual([])
+    }),
+  60_000,
+)
 
-test("a test slower than Bun's default limit passes", async () => {
-  const reported = start("stall-slow.fixture.ts", "300")
-  expect(await reported.run.exited).toBe(0)
-  expect(await reported.output()).toContain("1 pass")
-}, 60_000)
+test.concurrent(
+  "a test slower than Bun's default limit passes",
+  () =>
+    withScratch(async (scratchDir) => {
+      const reported = start(scratchDir, "stall-slow.fixture.ts", "300")
+      expect(await reported.run.exited).toBe(0)
+      expect(await reported.output()).toContain("1 pass")
+    }),
+  60_000,
+)
 
-test("the Bun processes a test starts collect with one marker", async () => {
-  // This suite may itself run with the setting, so clear it for the run under test.
-  const reported = start("gc-marker.fixture.ts", "300", process.env.PATH, {
-    BUN_JSC_numberOfGCMarkers: undefined,
-  })
-  expect(await reported.run.exited).toBe(0)
-  expect(await reported.output()).toContain("1 pass")
-}, 60_000)
+test.concurrent(
+  "the Bun processes a test starts collect with one marker",
+  () =>
+    withScratch(async (scratchDir) => {
+      // This suite may itself run with the setting, so clear it for the run under test.
+      const reported = start(scratchDir, "gc-marker.fixture.ts", "300", process.env.PATH, {
+        BUN_JSC_numberOfGCMarkers: undefined,
+      })
+      expect(await reported.run.exited).toBe(0)
+      expect(await reported.output()).toContain("1 pass")
+    }),
+  60_000,
+)
 
-test.skipIf(!linux)(
+linuxTest(
   "each test owns the commands it starts as it would under a plain bun test",
-  async () => {
-    const reported = start("stall-owner.fixture.ts", "300")
-    expect(await reported.run.exited).toBe(0)
-    expect(await reported.output()).toContain("1 pass")
-    expect(reported.marked()).toEqual([])
-  },
+  () =>
+    withScratch(async (scratchDir) => {
+      const reported = start(scratchDir, "stall-owner.fixture.ts", "300")
+      expect(await reported.run.exited).toBe(0)
+      expect(await reported.output()).toContain("1 pass")
+      expect(reported.marked()).toEqual([])
+    }),
   60_000,
 )
 
-test.skipIf(!linux)(
+linuxTest(
   "SIGTERM to the reporter stops the run and retires all of it",
-  async () => {
-    const reported = start("stall-hang.fixture.ts", "300")
-    await until(() => existsSync(reported.ready), "the test to block")
-    reported.run.kill("SIGTERM")
-    expect(await reported.run.exited).toBe(143)
-    expect(reported.marked()).toEqual([])
-    expect(readdirSync(reported.temp)).toEqual([])
-  },
+  () =>
+    withScratch(async (scratchDir) => {
+      const reported = start(scratchDir, "stall-hang.fixture.ts", "300")
+      await until(() => existsSync(reported.ready), "the test to block")
+      reported.run.kill("SIGTERM")
+      expect(await reported.run.exited).toBe(143)
+      expect(reported.marked()).toEqual([])
+      expect(readdirSync(reported.temp)).toEqual([])
+    }),
   60_000,
 )
 
-test.skipIf(!linux)(
+linuxTest(
   "a reporter killed outright still has its run retired",
-  async () => {
-    const reported = start("stall-hang.fixture.ts", "300")
-    await until(() => existsSync(reported.ready), "the test to block")
-    reported.run.kill("SIGKILL")
-    await reported.run.exited
-    await until(() => reported.marked().length === 0, "the run to retire")
-    await until(() => readdirSync(reported.temp).length === 0, "the scratch to go")
-  },
+  () =>
+    withScratch(async (scratchDir) => {
+      const reported = start(scratchDir, "stall-hang.fixture.ts", "300")
+      await until(() => existsSync(reported.ready), "the test to block")
+      reported.run.kill("SIGKILL")
+      await reported.run.exited
+      await until(() => reported.marked().length === 0, "the run to retire")
+      await until(() => readdirSync(reported.temp).length === 0, "the scratch to go")
+    }),
   60_000,
 )
 
 /** A stand-in gdb that never finishes and whose own child inherits its stdout. */
-function hangingGdb(started?: string): string {
+function hangingGdb(scratchDir: ScratchFactory, started?: string): string {
   const tools = scratchDir("stall-tools-")
   const mark = started ? `: > '${started}'\n` : ""
   writeFileSync(join(tools, "gdb"), `#!/bin/sh\n${mark}/bin/sleep 600\n`, { mode: 0o755 })
   return tools
 }
 
-test.skipIf(!linux)(
+linuxTest(
   "a stack tool that hangs cannot keep SIGTERM from stopping a stalled run",
-  async () => {
-    // The stall report must yield to the signal and retire the tool's child, which holds the
-    // tool's output pipe open.
-    const started = join(scratchDir("stall-tool-"), "started")
-    const tools = hangingGdb(started)
-    const stubbed = start("stall-hang.fixture.ts", "1", `${tools}:${process.env.PATH}`)
-    await until(() => existsSync(started), "the stack tool to start")
-    stubbed.run.kill("SIGTERM")
-    expect(await stubbed.run.exited).toBe(143)
-    expect(stubbed.marked()).toEqual([])
-    expect(readdirSync(stubbed.temp)).toEqual([])
-  },
+  () =>
+    withScratch(async (scratchDir) => {
+      // The stall report must yield to the signal and retire the tool's child, which holds the
+      // tool's output pipe open.
+      const started = join(scratchDir("stall-tool-"), "started")
+      const tools = hangingGdb(scratchDir, started)
+      const stubbed = start(
+        scratchDir,
+        "stall-hang.fixture.ts",
+        "1",
+        `${tools}:${process.env.PATH}`,
+      )
+      await until(() => existsSync(started), "the stack tool to start")
+      stubbed.run.kill("SIGTERM")
+      expect(await stubbed.run.exited).toBe(143)
+      expect(stubbed.marked()).toEqual([])
+      expect(readdirSync(stubbed.temp)).toEqual([])
+    }),
   60_000,
 )
 
-test.skipIf(!linux)(
+linuxTest(
   "a stalled run stops even when no stack tool is installed",
-  async () => {
-    // An empty PATH: no bun, gdb, sudo or pgrep to find.
-    const reported = start("stall-hang.fixture.ts", "1", scratchDir("no-tools-"))
-    expect(await reported.run.exited).toBe(1)
-    const output = await reported.output()
-    expect(output).toMatch(
-      /pid \d+: a test is in flight in tooling\/fixtures\/stall-hang\.fixture\.ts/,
-    )
-    expect(output).toContain("(gdb could not attach)")
-    expect(output).toContain("[test-stall] stopping the test run.")
-    expect(reported.marked()).toEqual([])
-    expect(readdirSync(reported.temp)).toEqual([])
-  },
+  () =>
+    withScratch(async (scratchDir) => {
+      // An empty PATH: no bun, gdb, sudo or pgrep to find.
+      const reported = start(scratchDir, "stall-hang.fixture.ts", "1", scratchDir("no-tools-"))
+      expect(await reported.run.exited).toBe(1)
+      const output = await reported.output()
+      expect(output).toMatch(
+        /pid \d+: a test is in flight in tooling\/fixtures\/stall-hang\.fixture\.ts/,
+      )
+      expect(output).toContain("(gdb could not attach)")
+      expect(output).toContain("[test-stall] stopping the test run.")
+      expect(reported.marked()).toEqual([])
+      expect(readdirSync(reported.temp)).toEqual([])
+    }),
   60_000,
 )
 
-test.skipIf(!linux)(
+linuxTest(
   "a stall stays a failure when its test finishes while the stacks are collected",
-  async () => {
-    const root = scratchDir("stall-release-")
-    const started = join(root, "tool-started")
-    const release = join(root, "release")
-    const tools = hangingGdb(started)
-    const reported = start("stall-release.fixture.ts", "1", `${tools}:${process.env.PATH}`, {
-      STALL_RELEASE: release,
-    })
-    await until(() => existsSync(started), "the stack tool to start")
-    // The stalled test passes now, while the stack tool still runs.
-    writeFileSync(release, "")
-    expect(await reported.run.exited).toBe(1)
-    expect(await reported.output()).toContain("[test-stall] no test started or ended")
-    expect(reported.marked()).toEqual([])
-    expect(readdirSync(reported.temp)).toEqual([])
-  },
+  () =>
+    withScratch(async (scratchDir) => {
+      const root = scratchDir("stall-release-")
+      const started = join(root, "tool-started")
+      const release = join(root, "release")
+      const tools = hangingGdb(scratchDir, started)
+      const reported = start(
+        scratchDir,
+        "stall-release.fixture.ts",
+        "1",
+        `${tools}:${process.env.PATH}`,
+        { STALL_RELEASE: release },
+      )
+      await until(() => existsSync(started), "the stack tool to start")
+      // The stalled test passes now, while the stack tool still runs.
+      writeFileSync(release, "")
+      expect(await reported.run.exited).toBe(1)
+      expect(await reported.output()).toContain("[test-stall] no test started or ended")
+      expect(reported.marked()).toEqual([])
+      expect(readdirSync(reported.temp)).toEqual([])
+    }),
   60_000,
 )
 
@@ -247,19 +289,20 @@ for (const [loss, lose] of [
   ["deleted", (marks: string) => rmSync(marks)],
   ["unreadable", (marks: string) => chmodSync(marks, 0o000)],
 ] as const)
-  test.skipIf(!linux)(
+  linuxTest(
     `a progress file that is ${loss} stops the run and retires all of it`,
-    async () => {
-      const reported = start("stall-hang.fixture.ts", "300")
-      await until(() => existsSync(reported.ready), "the test to block")
-      const [progress] = readdirSync(reported.temp).filter((name) =>
-        name.startsWith("waffle-test-progress-"),
-      )
-      lose(join(reported.temp, progress!, "marks"))
-      expect(await reported.run.exited).toBe(1)
-      expect(await reported.output()).toContain("[test-stall] cannot read the progress marks")
-      expect(reported.marked()).toEqual([])
-      expect(readdirSync(reported.temp)).toEqual([])
-    },
+    () =>
+      withScratch(async (scratchDir) => {
+        const reported = start(scratchDir, "stall-hang.fixture.ts", "300")
+        await until(() => existsSync(reported.ready), "the test to block")
+        const [progress] = readdirSync(reported.temp).filter((name) =>
+          name.startsWith("waffle-test-progress-"),
+        )
+        lose(join(reported.temp, progress!, "marks"))
+        expect(await reported.run.exited).toBe(1)
+        expect(await reported.output()).toContain("[test-stall] cannot read the progress marks")
+        expect(reported.marked()).toEqual([])
+        expect(readdirSync(reported.temp)).toEqual([])
+      }),
     60_000,
   )

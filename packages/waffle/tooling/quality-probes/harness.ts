@@ -29,7 +29,7 @@ async function exitRetiringGroup(child: Bun.Subprocess): Promise<number> {
   }
 }
 
-async function runGate(
+export async function runGate(
   args: string[],
   env: Record<string, string> = {},
 ): Promise<{ exit: number; output: string }> {

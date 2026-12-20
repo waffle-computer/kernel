@@ -35,8 +35,11 @@ function fits(frames: number): boolean {
   }
 }
 
+let lastFitting = 0
+
 /** How many frames of `below` fit now. The engine's compiler tiers change it between calls. */
 function framesThatFit(): number {
+  if (lastFitting > 0 && fits(lastFitting) && !fits(lastFitting + 1)) return lastFitting
   let fitting = 0
   let over = 1
   while (fits(over)) {
@@ -48,6 +51,7 @@ function framesThatFit(): number {
     if (fits(middle)) fitting = middle
     else over = middle
   }
+  lastFitting = fitting
   return fitting
 }
 

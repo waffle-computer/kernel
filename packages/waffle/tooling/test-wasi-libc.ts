@@ -62,7 +62,7 @@ import {
   runOwned,
   startOwned,
 } from "../scripts/owned-command.ts"
-import { testProcessEnv } from "../scripts/test-unit.ts"
+import { parallelChildEnv, testProcessEnv } from "../scripts/test-unit.ts"
 import { buildSignalFixtures } from "../tests/signal-libc-tooling.ts"
 import { buildSocketFixtures } from "./libc/socket-fixtures.ts"
 import { inPublicLoopback, publicLoopbackEnv } from "../tests/public-loopback.ts"
@@ -322,11 +322,13 @@ async function runOwnedToolOp(op: ToolOp): Promise<void> {
 
 /** Every `bun test` of this suite starts here, so each gets the environment of a unit test run. */
 async function run(command: string[], env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const bunTestArgs = command[0] === "bun" && command[1] === "test" ? command.slice(1) : undefined
+  const childEnv = bunTestArgs ? parallelChildEnv(bunTestArgs, env) : env
   try {
     await runOwned(command, {
       cwd: repo,
       signal: controller.signal,
-      env: { ...testProcessEnv(env), TMPDIR: temporary, TMP: temporary, TEMP: temporary },
+      env: { ...testProcessEnv(childEnv), TMPDIR: temporary, TMP: temporary, TEMP: temporary },
     })
   } catch (error) {
     if (error instanceof CommandCleanupError) safeToRemove = false
@@ -1350,14 +1352,13 @@ async function exerciseCommandLookups(path: string): Promise<void> {
 }
 
 async function runHostVerification(continuations: () => Promise<void>): Promise<void> {
-  await runThreadFixtures(repo, fixtures)
-  await runVfsStockRouteProof(join(root, "vfs-guest.wasm"))
   const tasks: (() => Promise<void>)[] = [
     () =>
       run(
         [
           "bun",
           "test",
+          "--parallel=4",
           "./tests/wasi-libc.test.ts",
           "./tests/libc-cwd-routing.test.ts",
           "./tests/libc-root-paths.test.ts",
@@ -1380,6 +1381,9 @@ async function runHostVerification(continuations: () => Promise<void>): Promise<
         ],
         { ...process.env, WAFFLE_LIBC_FIXTURES: fixtures, WASI_LIBC_SCRATCH_ROOT: scratch },
       ),
+    continuations,
+    () => runThreadFixtures({ repo, built: fixtures, run, signal: controller.signal }),
+    () => runVfsStockRouteProof(join(root, "vfs-guest.wasm")),
     () =>
       run(
         inPublicLoopback(["bun", "test", "./tests/udp-relay-libc.test.ts"]),
@@ -1389,7 +1393,6 @@ async function runHostVerification(continuations: () => Promise<void>): Promise<
           WASI_LIBC_SCRATCH_ROOT: scratch,
         }),
       ),
-    continuations,
     ...forkArtifactBatches().map(
       (batch) => () => runOwnedToolOp({ kind: VERIFY_FORK_ARTIFACTS, root: fixtures, sdk, batch }),
     ),
@@ -1436,7 +1439,9 @@ async function runVerificationPhase(): Promise<void> {
   const fork = await prepareContinuationGate(forkToolRunner(), scratch, controller.signal)
   await runBounded(
     [
+      fork.browsers,
       () => runHostVerification(fork.host),
+      runLibcFixtureBrowserRunner,
       () =>
         run(["bun", "tests/signal-libc-browser-runner.ts", "chromium", "firefox", "webkit"], {
           ...process.env,
@@ -1454,7 +1459,6 @@ async function runVerificationPhase(): Promise<void> {
           ],
           { ...process.env, WAFFLE_LIBC_FIXTURES: fixtures, STORAGE_SCRATCH_ROOT: scratch },
         ),
-      fork.browsers,
       () =>
         run(
           [
@@ -1518,7 +1522,6 @@ async function runVerificationPhase(): Promise<void> {
             WASI_LIBC_SCRATCH_ROOT: scratch,
           },
         ),
-      runLibcFixtureBrowserRunner,
     ],
     4,
   )

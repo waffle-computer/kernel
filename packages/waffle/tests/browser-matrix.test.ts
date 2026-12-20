@@ -521,6 +521,7 @@ async function discoverCommands(
   /** Stall the entry after its report and stop it this long after that report exists. */
   stallAfterReportMs?: number,
   extraArgs: readonly string[] = [],
+  sleepMs = 5,
 ): Promise<{
   commands: string[]
   failures: unknown
@@ -562,7 +563,7 @@ export async function runBrowserSuite(command, options) {
     "storage-ports.jsonl",
     JSON.stringify({ command: command.slice(1), port: options?.env?.STORAGE_TEST_PORT ?? null }) + "\\n",
   );
-  await Bun.sleep(5);
+  if (${sleepMs} > 0) await Bun.sleep(${sleepMs});
   active--;
   running.delete(run);
   if (!beside.delete(run)) appendFileSync("alone.jsonl", JSON.stringify(command.slice(1)) + "\\n");
@@ -640,9 +641,16 @@ export async function runBrowserSuite(command, options) {
 async function verifyMatrixBlocking(failing: readonly string[]): Promise<void> {
   const expectedArgvs = failing.map(expectedCommandArgv)
   const result = await discoveryLimit(() =>
-    discoverCommands(undefined, undefined, {
-      MATRIX_FAIL_COMMANDS: JSON.stringify(expectedArgvs),
-    }),
+    discoverCommands(
+      undefined,
+      undefined,
+      {
+        MATRIX_FAIL_COMMANDS: JSON.stringify(expectedArgvs),
+      },
+      undefined,
+      [],
+      0,
+    ),
   )
   expect(result.failed).toBe(true)
   expect(result.commands.toSorted()).toEqual(expectedFullCommands)

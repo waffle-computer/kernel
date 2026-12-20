@@ -286,7 +286,7 @@ async function timedOutStall(startDelayMs: number): Promise<unknown> {
 }
 
 // Bun timing out a stalled test reaps its control before the next test starts.
-test.skipIf(process.platform !== "linux")(
+test.concurrent.skipIf(process.platform !== "linux")(
   "a timed-out stall test releases and reaps its control before the next test",
   async () => {
     expect(await timedOutStall(0)).toEqual({
@@ -300,7 +300,7 @@ test.skipIf(process.platform !== "linux")(
 )
 
 // A test timed out before it opens its stall must not open one during the next test.
-test.skipIf(process.platform !== "linux")(
+test.concurrent.skipIf(process.platform !== "linux")(
   "a stall test timed out before its stall never starts a control later",
   async () => {
     expect(await timedOutStall(1_700)).toEqual({
@@ -439,7 +439,7 @@ test.serial.skipIf(process.platform !== "linux")(
   supervisedCap(orphanSupervisorGraceMs),
 )
 
-test("one-time control preparation remains a successful reported process", async () => {
+test.concurrent("one-time control preparation remains a successful reported process", async () => {
   await temporary(async (root) => {
     const resultPath = join(root, "prepare.json")
     const { code, stderr } = await invoke(root, ["--prepare", "--result", resultPath])
@@ -452,7 +452,7 @@ test("one-time control preparation remains a successful reported process", async
   })
 })
 
-test("prepared control engines do not admit the dispatcher flag as an engine", async () => {
+test.concurrent("prepared control engines do not admit the dispatcher flag as an engine", async () => {
   await temporary(async (root) => {
     const resultPath = join(root, "prepared.json")
     const { code, stderr } = await invoke(root, ["chromium", "--prepared", "--result", resultPath])
@@ -483,13 +483,13 @@ async function phaseEvidence(root: string, flagFirst: boolean): Promise<void> {
 }
 
 // Each runs the prepare, chromium and webkit phases in turn.
-test(
+test.concurrent(
   "split control phases retain separate preparation and engine evidence",
   () => temporary((root) => phaseEvidence(root, false)),
   testCap(3, childCapMs),
 )
 
-test(
+test.concurrent(
   "leading prepared flags keep each engine report and sidecars separate",
   () => temporary((root) => phaseEvidence(root, true)),
   testCap(3, childCapMs),

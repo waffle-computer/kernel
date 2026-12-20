@@ -56,48 +56,54 @@ export async function gitBaseProbes(workspace: ProbeWorkspace): Promise<void> {
   fixtureGit(directory, ["init", "--quiet", "--bare", join(directory, "base.git")])
   const env = fixtureEnv(directory)
   const processEnv = withEnv(env)
-  await ownersMustFail(
-    "a comparison base ref that does not exist",
-    { baseRef: "refs/quality-probe/missing", env: processEnv },
-    "comparison base refs/quality-probe/missing is not a commit",
-  )
-  // An exemptions row with one cell instead of three.
   const broken = await readFile(
     await seededMap(workspace, { "Retired import exemptions": "| `proc/abi.ts` |" }),
     "utf8",
   )
-  await ownersMustFail(
-    "a comparison base map that does not parse",
-    { baseRef: fixtureCommit(directory, broken), env: processEnv },
-    "does not parse",
-  )
-  // Subprocess case whose success requires the fixture GIT_DIR (this commit only exists there).
-  await mustPass(
-    "a comparison base commit without the map",
-    ["check:owners", "--base-ref", fixtureCommit(directory, undefined)],
-    "",
-    env,
-  )
+  const brokenCommit = fixtureCommit(directory, broken)
+  const emptyCommit = fixtureCommit(directory, undefined)
   const base = fixtureCommit(directory, await readFile(realMap, "utf8"))
-  await ownersMustPass("a comparison base with today's map", { baseRef: base, env: processEnv })
   fixtureGit(directory, ["update-ref", "HEAD", base])
   fixtureGit(directory, ["update-ref", "refs/remotes/origin/main", base])
   const defaultBaseOverrides = { ...env, GITHUB_BASE_REF: "", GITHUB_ACTIONS: "" }
-  await mustPass(
-    "the default Git comparison base through the CLI",
-    ["check:owners"],
-    "",
-    defaultBaseOverrides,
-  )
-  await ownersMustPass("the default Git comparison base in-process", {
-    env: withEnv(defaultBaseOverrides),
-  })
   const recorded = await seededMap(workspace, {
     "Known violations": "| `proc/abi.ts imports proc/table.ts` | `tty-owner` |",
   })
-  await ownersMustFail(
-    "a known violation added against the Git comparison base",
-    { mapPath: recorded, baseRef: base, env: processEnv },
-    "known violations may only shrink; added: proc/abi.ts imports proc/table.ts",
-  )
+
+  // Both CLI probes and the in-process probes only read the finished fixture repository above.
+  await Promise.all([
+    mustPass(
+      "a comparison base commit without the map",
+      ["check:owners", "--base-ref", emptyCommit],
+      "",
+      env,
+    ),
+    mustPass(
+      "the default Git comparison base through the CLI",
+      ["check:owners"],
+      "",
+      defaultBaseOverrides,
+    ),
+    (async () => {
+      await ownersMustFail(
+        "a comparison base ref that does not exist",
+        { baseRef: "refs/quality-probe/missing", env: processEnv },
+        "comparison base refs/quality-probe/missing is not a commit",
+      )
+      await ownersMustFail(
+        "a comparison base map that does not parse",
+        { baseRef: brokenCommit, env: processEnv },
+        "does not parse",
+      )
+      await ownersMustPass("a comparison base with today's map", { baseRef: base, env: processEnv })
+      await ownersMustPass("the default Git comparison base in-process", {
+        env: withEnv(defaultBaseOverrides),
+      })
+      await ownersMustFail(
+        "a known violation added against the Git comparison base",
+        { mapPath: recorded, baseRef: base, env: processEnv },
+        "known violations may only shrink; added: proc/abi.ts imports proc/table.ts",
+      )
+    })(),
+  ])
 }

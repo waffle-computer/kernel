@@ -1,8 +1,14 @@
 // The disposable paths one probe run owns, created fresh and removed even when a gate fails or
 // times out.
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
-import { basename, join } from "node:path"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { basename, join, relative } from "node:path"
 import { realMap, repository, root } from "./harness.ts"
+
+export const RESTRICTED_PROPERTY_CALLS = [
+  "(stream: ReadableStream) => stream.getReader().releaseLock()",
+  "(word: Int32Array) => Atomics.wait(word, 0, 0)",
+  "(word: Int32Array) => globalThis.Atomics.wait(word, 0, 0)",
+] as const
 
 export interface ProbeWorkspace {
   /** The probe run's own directory under `tooling/`, inside the linted and type-checked tree. */
@@ -17,9 +23,9 @@ export interface ProbeWorkspace {
   readonly kernelSeed: string
   /** Shipped sources where lint must reject restricted properties under each override. */
   readonly shippedSeeds: {
-    readonly runtime: string
-    readonly hostfs: string
-    readonly relay: string
+    readonly runtime: readonly string[]
+    readonly hostfs: readonly string[]
+    readonly relay: readonly string[]
   }
   /** A nested browser directory whose `runtime.ts` must not escape checks for the root one. */
   readonly nestedSeed: string
@@ -28,6 +34,10 @@ export interface ProbeWorkspace {
   readonly transportSeed: string
   readonly testingCaller: string
   readonly probeManifest: string
+}
+
+function numberedSeeds(directory: string, name: string): readonly string[] {
+  return RESTRICTED_PROPERTY_CALLS.map((_, index) => join(directory, `${name}-${index}.ts`))
 }
 
 export async function createProbeWorkspace(): Promise<ProbeWorkspace> {
@@ -43,9 +53,9 @@ export async function createProbeWorkspace(): Promise<ProbeWorkspace> {
     orphanWorker: join(root, "tests", "fixtures", `${name}-worker.ts`),
     kernelSeed: join(root, "vfs", "worker", `${name}.ts`),
     shippedSeeds: {
-      runtime: join(root, "browser", `${name}.ts`),
-      hostfs: join(root, "vfs", "hostfs", `${name}.ts`),
-      relay: join(repository, "packages", "waffle-relay", "src", `${name}.ts`),
+      runtime: numberedSeeds(join(root, "browser"), name),
+      hostfs: numberedSeeds(join(root, "vfs", "hostfs"), name),
+      relay: numberedSeeds(join(repository, "packages", "waffle-relay", "src"), name),
     },
     nestedSeed: join(root, "browser", name),
     ownersMap: join(directory, "owners.md"),
@@ -59,7 +69,9 @@ export async function removeProbeWorkspace(workspace: ProbeWorkspace): Promise<v
   await rm(workspace.transportSeed, { recursive: true, force: true })
   await rm(workspace.testingCaller, { force: true })
   await rm(workspace.kernelSeed, { force: true })
-  for (const seed of Object.values(workspace.shippedSeeds)) await rm(seed, { force: true })
+  for (const seeds of Object.values(workspace.shippedSeeds)) {
+    for (const seed of seeds) await rm(seed, { force: true })
+  }
   await rm(workspace.nestedSeed, { recursive: true, force: true })
   await rm(workspace.directory, { recursive: true, force: true })
   await rm(workspace.entry, { force: true })
@@ -83,4 +95,45 @@ export async function seededMap(
   }
   await writeFile(workspace.ownersMap, lines.join("\n"))
   return workspace.ownersMap
+}
+
+function replaceSectionRows(lines: string[], heading: string, replacementRows: readonly string[]) {
+  const section = lines.indexOf(`## ${heading}`)
+  const separator = lines.findIndex((line, index) => index > section && /^\|[\s:|-]+\|$/.test(line))
+  let end = separator + 1
+  while (end < lines.length && lines[end]!.startsWith("|")) end += 1
+  lines.splice(separator + 1, end - (separator + 1), ...replacementRows)
+}
+
+/**
+ * Copies the real owners map's Parties, Owners, Changes, Retired imports and Known violations,
+ * replacing the full TypeScript operation sets with one synthetic import-table row so caller,
+ * retired-import and file-mutation probes do not rebuild an unrelated full-package TS program.
+ */
+export async function seededOwnershipMap(
+  workspace: ProbeWorkspace,
+  rows: Record<string, string> = {},
+  destination = workspace.ownersMap,
+): Promise<string> {
+  const { transportSeed } = workspace
+  await mkdir(transportSeed, { recursive: true })
+  await writeFile(join(transportSeed, "ownership-abi.md"), "- `ownership_probe`: `ok`\n")
+  await writeFile(
+    join(transportSeed, "ownership-imports.ts"),
+    "export const ownershipProbeImports = { ok: () => 0 };\n",
+  )
+  const rel = relative(root, transportSeed)
+  const probeRow = `| Ownership probe | \`${rel}/ownership-abi.md\` \`ownership_probe\` | \`${rel}/\` | \`${rel}/ownership-imports.ts\` \`ownershipProbeImports\` |`
+  const lines = (await readFile(realMap, "utf8")).split("\n")
+  replaceSectionRows(lines, "Operation sets", [probeRow])
+  replaceSectionRows(lines, "Operation violations", [])
+  for (const [heading, row] of Object.entries(rows)) {
+    const section = lines.indexOf(`## ${heading}`)
+    const separator = lines.findIndex(
+      (line, index) => index > section && /^\|[\s:|-]+\|$/.test(line),
+    )
+    lines.splice(separator + 1, 0, row)
+  }
+  await writeFile(destination, lines.join("\n"))
+  return destination
 }

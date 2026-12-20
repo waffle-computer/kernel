@@ -316,7 +316,7 @@ const slowControlPriority = new Map<string, number>(
 function controlConcurrency(engine: string): number {
   const configured = Number(process.env.PAGE_RUNNER_CONTROL_CONCURRENCY)
   if (Number.isInteger(configured) && configured > 0) return configured
-  return engine === "webkit" ? 2 : 4
+  return engine === "webkit" ? 3 : 4
 }
 
 function scheduleControls(tasks: readonly ControlTask[]): ControlTask[] {

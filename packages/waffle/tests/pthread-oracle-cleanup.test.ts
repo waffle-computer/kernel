@@ -9,6 +9,7 @@ import {
   startOwned,
 } from "../scripts/owned-command.ts"
 import { oracleResult } from "./pthread-conformance/build.ts"
+import { parseRunnerArgs } from "./pthread-conformance/runner.ts"
 import { CHILD_LIMIT_MS, testCap } from "./subprocess-caps.ts"
 
 const program = "posix-sem-unlink-7-1"
@@ -111,3 +112,34 @@ test.skipIf(process.platform !== "linux")(
   },
   testCap(2, CHILD_LIMIT_MS + OWNED_CLEANUP_MS),
 )
+
+test("pthread runner CLI parses default, --bun and sharded engine selections", () => {
+  expect(parseRunnerArgs([])).toEqual({
+    runBun: true,
+    browserEngines: ["chromium", "firefox", "webkit"],
+  })
+  expect(parseRunnerArgs(["--bun"])).toEqual({
+    runBun: true,
+    browserEngines: [],
+  })
+  expect(parseRunnerArgs(["--no-bun", "--engines", "chromium,firefox"])).toEqual({
+    runBun: false,
+    browserEngines: ["chromium", "firefox"],
+  })
+  expect(parseRunnerArgs(["--engines=webkit"])).toEqual({
+    runBun: true,
+    browserEngines: ["webkit"],
+  })
+  for (const invalid of [
+    ["--bun", "--no-bun"],
+    ["--bun", "--engines", "webkit"],
+    ["--engines"],
+    ["--engines", ""],
+    ["--engines", "webkit,webkit"],
+    ["--engines", "safari"],
+    ["--engines", "webkit", "--engines", "firefox"],
+    ["--unknown"],
+  ]) {
+    expect(() => parseRunnerArgs(invalid), invalid.join(" ")).toThrow(/usage:/)
+  }
+})

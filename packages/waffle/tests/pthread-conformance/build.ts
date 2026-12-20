@@ -2,9 +2,18 @@ import assert from "node:assert/strict"
 import { MAX_PROCESS_THREADS } from "../../core/control/thread-limits.js"
 import { inspectSharedMemorySource, inspectStaticCommand } from "../../memory/declarations.js"
 import { WasiThreads, WasmSection } from "../../memory/wasm-format.js"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { basename, join, resolve } from "node:path"
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { availableParallelism, tmpdir } from "node:os"
+import { basename, dirname, join, resolve } from "node:path"
 import {
   functionNames,
   wasiBuildConfiguration,
@@ -307,7 +316,130 @@ function sourceDirectory(program: string, scratch: string) {
   return program.startsWith("posix-") ? openPosix : import.meta.dir
 }
 
-async function compile(directory: string, signal: AbortSignal) {
+const MAX_BUILD_CONCURRENCY = 8
+
+function buildConcurrency(): number {
+  return Math.max(1, Math.min(availableParallelism(), MAX_BUILD_CONCURRENCY))
+}
+
+interface BoundedPool {
+  readonly tasks: readonly (() => Promise<void>)[]
+  readonly signal: AbortSignal
+  next: number
+  failed: boolean
+  firstError?: unknown
+  cleanupError?: CommandCleanupError
+}
+
+async function runPoolWorker(pool: BoundedPool): Promise<void> {
+  while (!pool.failed && !pool.signal.aborted && pool.next < pool.tasks.length) {
+    const task = pool.tasks[pool.next++]!
+    try {
+      await task()
+    } catch (error) {
+      if (error instanceof CommandCleanupError) pool.cleanupError ??= error
+      if (!pool.failed) {
+        pool.failed = true
+        pool.firstError = error
+      }
+      throw error
+    }
+  }
+}
+
+async function runBounded(
+  tasks: readonly (() => Promise<void>)[],
+  concurrency: number,
+  signal: AbortSignal,
+): Promise<void> {
+  signal.throwIfAborted()
+  if (tasks.length === 0) return
+  const limit = Math.max(1, Math.min(concurrency, tasks.length))
+  const pool: BoundedPool = { tasks, signal, next: 0, failed: false }
+  const settled = await Promise.allSettled(Array.from({ length: limit }, () => runPoolWorker(pool)))
+  for (const item of settled) {
+    if (item.status === "fulfilled") continue
+    if (item.reason instanceof CommandCleanupError) pool.cleanupError ??= item.reason
+  }
+  if (pool.cleanupError) throw pool.cleanupError
+  if (pool.failed) throw pool.firstError
+  signal.throwIfAborted()
+}
+
+function syntheticOracles(program: string): Oracle[] {
+  if (program === explicitExit)
+    return [{ mode: "recursive", code: 1, stdout: Array.from(Buffer.from("recursive\n")) }]
+  if (program !== cancelProbe) return []
+  // Before glibc fixed bug 12683, a read canceled on Linux could take the byte and lose it, so
+  // the native run can't say what is right here. And glibc resends no SIGCANCEL to a thread
+  // outside a system call, so its native run of `restarting` never ends; musl cancels the read.
+  return [
+    {
+      mode: "committed",
+      code: 0,
+      stdout: Array.from(Buffer.from("committed canceled 1 consistent 1\n")),
+    },
+    {
+      mode: "restarting",
+      code: 0,
+      stdout: Array.from(Buffer.from("restarting canceled 1\n")),
+    },
+  ]
+}
+
+function programFlags(program: string, input: string): string[] {
+  if (program.startsWith("posix-"))
+    return ["-O2", "-pthread", "-std=gnu99", "-w", "-DVERBOSE=0", input]
+  return [
+    "-O2",
+    "-pthread",
+    "-Wall",
+    "-Werror",
+    `-DWAFFLE_MAX_PROCESS_THREADS=${MAX_PROCESS_THREADS}`,
+    input,
+  ]
+}
+
+function cacheReady(cacheDir: string, programs: readonly string[]): boolean {
+  if (!existsSync(cacheDir)) return false
+  for (const program of programs) {
+    if (!existsSync(join(cacheDir, program))) return false
+    if (!existsSync(join(cacheDir, `${program}.wasm`))) return false
+  }
+  return true
+}
+
+function publishCache(
+  sourceDir: string,
+  cacheDir: string,
+  programs: readonly string[],
+  signal: AbortSignal,
+): void {
+  signal.throwIfAborted()
+  const staging = `${cacheDir}.staging.${process.pid}`
+  rmSync(staging, { recursive: true, force: true })
+  mkdirSync(staging, { recursive: true })
+  try {
+    for (const program of programs) {
+      signal.throwIfAborted()
+      copyFileSync(join(sourceDir, program), join(staging, program))
+      copyFileSync(join(sourceDir, `${program}.wasm`), join(staging, `${program}.wasm`))
+    }
+    signal.throwIfAborted()
+    mkdirSync(dirname(cacheDir), { recursive: true })
+    rmSync(cacheDir, { recursive: true, force: true })
+    renameSync(staging, cacheDir)
+  } finally {
+    rmSync(staging, { recursive: true, force: true })
+  }
+}
+
+async function compilePrograms(
+  directory: string,
+  programs: readonly string[],
+  concurrency: number,
+  signal: AbortSignal,
+): Promise<void> {
   const target = WASI_THREADS_TARGET
   const waffle = resolve(import.meta.dir, "../..")
   const { path: sysroot } =
@@ -317,74 +449,84 @@ async function compile(directory: string, signal: AbortSignal) {
     join(directory, signalLocks + ".c"),
     await readWasiLibcSource(waffle, signalLocksSource),
   )
-  const fixtures: Fixture[] = []
-  for (const [program, modes] of Object.entries(cases)) {
-    const posix = program.startsWith("posix-")
+  const compileTasks = programs.flatMap((program): (() => Promise<void>)[] => {
     const input = join(sourceDirectory(program, directory), program + ".c")
-    const flags = posix
-      ? ["-O2", "-pthread", "-std=gnu99", "-w", "-DVERBOSE=0", input]
-      : [
-          "-O2",
-          "-pthread",
-          "-Wall",
-          "-Werror",
-          `-DWAFFLE_MAX_PROCESS_THREADS=${MAX_PROCESS_THREADS}`,
-          input,
-        ]
+    const flags = programFlags(program, input)
     const wasmPath = program + ".wasm"
     const maximum = unthreaded.has(program) ? UNTHREADED_MAX_MEMORY : THREADED_MAX_MEMORY
     const objects = sockets.includes(program)
       ? [config.processObject, config.socketsObject]
       : [config.processObject]
-    await invoke(["cc"].concat(flags, ["-o", program]), directory, 0, signal)
-    // Keep the fixture raw even when Clang finds Binaryen on PATH.
-    await invoke(
-      [config.linker, `--target=${target}`, `--sysroot=${sysroot}`].concat(
-        flags,
-        [
-          "--no-wasm-opt",
-          "-Wl,--import-memory",
-          "-Wl,--shared-memory",
-          `-Wl,--max-memory=${maximum}`,
-        ],
-        objects,
-        program === signalLocks ? signalLocksFlags : [],
-        ["-o", wasmPath],
-      ),
-      directory,
-      0,
-      signal,
-    )
-    const wasm = new Uint8Array(readFileSync(join(directory, wasmPath)))
+    return [
+      () => invoke(["cc"].concat(flags, ["-o", program]), directory, 0, signal).then(() => {}),
+      () =>
+        invoke(
+          [config.linker, `--target=${target}`, `--sysroot=${sysroot}`].concat(
+            flags,
+            [
+              "--no-wasm-opt",
+              "-Wl,--import-memory",
+              "-Wl,--shared-memory",
+              `-Wl,--max-memory=${maximum}`,
+            ],
+            objects,
+            program === signalLocks ? signalLocksFlags : [],
+            ["-o", wasmPath],
+          ),
+          directory,
+          0,
+          signal,
+        ).then(() => {}),
+    ]
+  })
+  await runBounded(compileTasks, concurrency, signal)
+}
+
+async function compile(directory: string, signal: AbortSignal) {
+  const entries = Object.entries(cases)
+  const programs = entries.map(([program]) => program)
+  const concurrency = buildConcurrency()
+  const devSysrootActive = Boolean(process.env.WAFFLE_DEV_SYSROOT)
+  const rawCacheDir = process.env.PTHREAD_FIXTURE_CACHE?.trim()
+  const cacheDir = !devSysrootActive && rawCacheDir ? rawCacheDir : undefined
+  const hit = cacheDir !== undefined && cacheReady(cacheDir, programs)
+  const binaryDir = hit ? cacheDir : directory
+  if (hit) console.log(`Using cached pthread conformance binaries: ${cacheDir}`)
+  else await compilePrograms(directory, programs, concurrency, signal)
+
+  const wasms = new Map<string, Uint8Array<ArrayBuffer>>()
+  for (const program of programs) {
+    const wasm = new Uint8Array(readFileSync(join(binaryDir, `${program}.wasm`)))
     checkLink(program, wasm)
-    const oracle: Oracle[] = []
-    for (const [mode, code] of Object.entries(modes)) {
-      const stdout = await invoke([join(directory, program), mode], directory, code, signal)
-      if (!stdout.length && !program.startsWith("posix-"))
-        throw new Error(`Missing Linux output for ${mode}`)
-      oracle.push({ mode, code, stdout })
-    }
-    if (program === explicitExit)
-      oracle.push({ mode: "recursive", code: 1, stdout: Array.from(Buffer.from("recursive\n")) })
-    // Before glibc fixed bug 12683, a read canceled on Linux could take the byte and lose it, so
-    // the native run can't say what is right here.
-    if (program === cancelProbe)
-      oracle.push({
-        mode: "committed",
-        code: 0,
-        stdout: Array.from(Buffer.from("committed canceled 1 consistent 1\n")),
-      })
-    // glibc resends no SIGCANCEL to a thread outside a system call, so its native run of this
-    // mode never ends. musl, like the runtime's libc, cancels the read.
-    if (program === cancelProbe)
-      oracle.push({
-        mode: "restarting",
-        code: 0,
-        stdout: Array.from(Buffer.from("restarting canceled 1\n")),
-      })
-    fixtures.push({ program, wasm, oracle })
+    wasms.set(program, wasm)
   }
-  return fixtures
+
+  const runsRoot = join(directory, "runs")
+  mkdirSync(runsRoot, { recursive: true })
+  const oracleOutputs = new Map<string, Oracle>()
+  const oracleTasks: (() => Promise<void>)[] = []
+  for (const [program, modes] of entries) {
+    for (const [mode, code] of Object.entries(modes)) {
+      const key = `${program}\0${mode}`
+      oracleTasks.push(async () => {
+        const runCwd = join(runsRoot, `${program}-${mode}`)
+        mkdirSync(runCwd, { recursive: true })
+        const stdout = await invoke([join(binaryDir, program), mode], runCwd, code, signal)
+        if (!stdout.length && !program.startsWith("posix-"))
+          throw new Error(`Missing Linux output for ${mode}`)
+        oracleOutputs.set(key, { mode, code, stdout })
+      })
+    }
+  }
+  await runBounded(oracleTasks, concurrency, signal)
+  if (cacheDir && !hit) publishCache(directory, cacheDir, programs, signal)
+
+  return entries.map(([program, modes]): Fixture => {
+    const oracle = Object.keys(modes)
+      .map((mode) => oracleOutputs.get(`${program}\0${mode}`)!)
+      .concat(syntheticOracles(program))
+    return { program, wasm: wasms.get(program)!, oracle }
+  })
 }
 
 // Compile and retire all native processes before opening a page. Only the bytes cross that boundary.

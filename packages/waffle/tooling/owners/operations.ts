@@ -722,6 +722,28 @@ function calleeName(expr: ts.Expression): string | undefined {
   return undefined
 }
 
+function isDirectCallableDeclaration(decl: ts.Declaration): boolean {
+  return (
+    ts.isFunctionDeclaration(decl) || ts.isMethodDeclaration(decl) || ts.isMethodSignature(decl)
+  )
+}
+
+function mayCallAllowedDeclaration(
+  call: ts.CallExpression,
+  allowedDecls: ReadonlySet<ts.Declaration>,
+  checker: ts.TypeChecker,
+): boolean {
+  const callee = call.expression
+  if (!ts.isIdentifier(callee) && !ts.isPropertyAccessExpression(callee)) return true
+  let symbol = checker.getSymbolAtLocation(callee)
+  if (!symbol) return true
+  if (symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol)
+  const decls = symbol.declarations
+  if (!decls || decls.length === 0) return true
+  if (!decls.every(isDirectCallableDeclaration)) return true
+  return decls.some((decl) => allowedDecls.has(decl))
+}
+
 function collectCallMessageSenders(
   file: ts.SourceFile,
   call: ts.CallExpression,
@@ -731,6 +753,7 @@ function collectCallMessageSenders(
   checker: ts.TypeChecker,
   sites: Site[],
 ): void {
+  if (!mayCallAllowedDeclaration(call, allowedDecls, checker)) return
   const sig = checker.getResolvedSignature(call)
   if (!sig?.declaration || !allowedDecls.has(sig.declaration)) return
   const params = sig.getParameters()

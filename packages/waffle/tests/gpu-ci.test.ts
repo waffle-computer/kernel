@@ -8,11 +8,11 @@ import { SubprocessBudget } from "./owned-subprocess.ts"
 const workflow = readFileSync(new URL("../../../.github/workflows/ci.yml", import.meta.url), "utf8")
 const parallelJobIndex = workflow.indexOf("\n  browser-parallel:\n")
 const browserJobIndex = workflow.indexOf("\n  browser-webkit:\n")
-const relayServerIndex = workflow.indexOf("\n  relay-server:\n")
+const rustSdkIndex = workflow.indexOf("\n  rust-sdk:\n")
 const parallelJob = workflow.slice(parallelJobIndex, browserJobIndex)
 const browserIndex = workflow.indexOf("Resolve the Playwright browser cache key", browserJobIndex)
 const producer = workflow.slice(browserJobIndex, browserIndex)
-const consumer = workflow.slice(browserIndex, relayServerIndex)
+const consumer = workflow.slice(browserIndex, rustSdkIndex)
 test("the producer restores the pinned SDK even when every compiled fixture cache hits", () => {
   const steps = producer.split(/(?=      - )/)
   const sdk = steps.find((step) => step.includes("id: sdk"))

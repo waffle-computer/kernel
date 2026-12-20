@@ -132,6 +132,7 @@ test("each package preparation and parity job takes the verified Wafflify group 
     "program-smoke",
     "browser-parallel",
     "browser-webkit",
+    "rust-sdk",
     "wafflify",
   ])
 })
