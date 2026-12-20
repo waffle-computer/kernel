@@ -101,7 +101,11 @@ import type {
   MountManager,
   RuntimeViewGrants,
 } from "./vfs/public/types.js"
-import type { BrowserProcessBroker, BrowserProcessBrokerOptions } from "./browser/process-broker.js"
+import type {
+  BrokerStrategies,
+  BrowserProcessBroker,
+  BrowserProcessBrokerOptions,
+} from "./browser/process-broker.js"
 export type { WorkerMemoryObservation } from "./browser/process-broker.js"
 import type { OperationDiagnostics } from "./browser/operations/types.js"
 export type {
@@ -343,6 +347,14 @@ export function createWafflifyTestRuntime(options: RuntimeOptions = {}): Runtime
   return constructRuntime(options, true)
 }
 
+/** Internal test entry only. Replaces broker strategies without marking processes handed out. */
+export function createRuntimeWith(
+  options: RuntimeOptions = {},
+  brokerStrategies?: BrokerStrategies,
+): Runtime {
+  return constructRuntime(options, false, brokerStrategies)
+}
+
 const compilerBindings = new WeakMap<Runtime, WafflifyBinding>()
 
 /** Internal seam for testing runtime-owned compiler cache lifecycle without public surface. */
@@ -350,7 +362,11 @@ export function runtimeCompilerBinding(runtime: Runtime): WafflifyBinding | unde
   return compilerBindings.get(runtime)
 }
 
-function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtime {
+function constructRuntime(
+  options: RuntimeOptions,
+  useWafflify: boolean,
+  brokerStrategies?: BrokerStrategies,
+): Runtime {
   const observeOperations = options.observeOperations === true
   // Read once: the hand-out latch and the hand-out itself must see the same embedder code.
   const { processHost } = options
@@ -389,6 +405,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
   let filesystem: SharedFilesystem
   let identities: ProcessIdentityAllocator
   let registry: ExecutableRegistry | undefined
+  let host: BrowserProcessBroker | undefined
   try {
     if (typeof SharedArrayBuffer !== "function")
       throw new Error("Page runtime requires SharedArrayBuffer and cross-origin isolation")
@@ -410,6 +427,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
       (result) => {
         startupStop = result
       },
+      () => host?.reclaimMainSpare?.() ?? Promise.resolve(false),
     )
   } catch (error) {
     // No instance escaped. The stop already requested by the constructor owns the proof.
@@ -508,12 +526,13 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
   const consumers = new Set<RuntimeConsumer>()
   const disposalHooks = new Set<() => void | Promise<void>>()
   let disposed = false
-  let host: BrowserProcessBroker | undefined
   let ownedActivation: Promise<BrowserProcessBroker> | undefined
   let activation: Promise<ProcessService> | undefined
+  let publicProcessesActivation: Promise<ProcessService> | undefined
   let displayOwner: RuntimeDisplayOwner | undefined
   let ownedDisplay: Promise<RuntimeDisplayOwner | undefined> | undefined
   let displayActivation: Promise<RuntimeDisplay> | undefined
+  let displayHandedOut = false
   let disposal: Promise<void> | undefined
   let disposalPreparation: Promise<() => Promise<void>> | undefined
   let terminationFence: Promise<void> | undefined
@@ -534,7 +553,8 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
     if (processesHandedOut) return
     processesHandedOut = true
     filesystem.handOutLanes()
-    host?.exposeCommandRoots()
+    host?.exposeCommandRoots?.()
+    host?.disableMainSpare?.()
   }
   let commandOwner: CommandOwner | undefined
   let hostService: HostProcessService | undefined
@@ -605,13 +625,29 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
     if (!name || typeof launch !== "function")
       throw new TypeError("Adapter name and launcher are required")
     if (adapters.has(name)) throw new Error(`Adapter already registered: ${name}`)
+    const trusted = trustedLaunchers.has(launch)
+    const invoke = (context: ProcessContext) =>
+      launch({ ...context, identity: createProcessIdentity(context, hostIdentity) }, service!)
     const execution: AdapterExecution = Object.freeze({
       kind,
-      ...(trustedLaunchers.has(launch) ? { preview1: true as const } : {}),
-      launch: (context: ProcessContext) =>
-        ownLaunch(() =>
-          launch({ ...context, identity: createProcessIdentity(context, hostIdentity) }, service!),
-        ),
+      ...(trusted ? { preview1: true as const } : {}),
+      launch: trusted
+        ? (context: ProcessContext) => ownLaunch(() => invoke(context))
+        : (context: ProcessContext) =>
+            ownLaunch(() => {
+              host?.disableMainSpare?.()
+              if (!host?.hasUnstoppedMainSpare?.()) return invoke(context)
+              return host
+                .settleMainSpare()
+                .then(() => {
+                  assertLive()
+                })
+                .catch((error: unknown) => {
+                  host?.markNeverConstructed?.(error, context.pid)
+                  throw error
+                })
+                .then(() => invoke(context))
+            }),
     })
     adapters.set(name, execution)
     let registered = true
@@ -669,6 +705,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
       const hostOptions: BrowserProcessBrokerOptions = {
         reservations,
         processesPrivate: () => !processesHandedOut,
+        canSpeculateMain: () => !processesHandedOut && !displayHandedOut,
         hostIdentity,
         bootEpochNs: filesystem.bootEpochNs,
         filesystem: {
@@ -739,8 +776,10 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
       }
       const created = await (processHost
         ? processHost(hostOptions)
-        : import("./browser/process-broker.js").then(
-            ({ BrowserProcessBroker }) => new BrowserProcessBroker(hostOptions),
+        : import("./browser/process-broker.js").then(({ BrowserProcessBroker, createBrokerWith }) =>
+            brokerStrategies
+              ? createBrokerWith(hostOptions, brokerStrategies)
+              : new BrowserProcessBroker(hostOptions),
           ))
       host = created
       if (observeOperations && !disposed) {
@@ -942,26 +981,58 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
     },
     display() {
       if (disposed) return Promise.reject(new Error("Runtime is disposed"))
+      if (!displayHandedOut) {
+        displayHandedOut = true
+        host?.disableMainSpare?.()
+      }
       ownedDisplay ??= import("./browser/display/owner.js").then(({ createDisplayOwner }) => {
         if (disposed) return undefined
         displayOwner = createDisplayOwner(assertLive, { worker: options.workers?.display })
         return displayOwner
       })
       owner.display = ownedDisplay
-      displayActivation ??= ownedDisplay.then((owner) => {
-        assertLive()
-        if (!owner) throw new Error("Runtime is disposed")
-        return owner.display
-      })
+      if (!displayActivation) {
+        const pending = Promise.all([
+          ownedDisplay,
+          Promise.resolve().then(async () => {
+            host?.disableMainSpare?.()
+            await host?.settleMainSpare?.()
+          }),
+        ]).then(([createdDisplay]) => {
+          assertLive()
+          if (!createdDisplay) throw new Error("Runtime is disposed")
+          return createdDisplay.display
+        })
+        const guarded = pending.catch((error: unknown) => {
+          if (!disposed && displayActivation === guarded) displayActivation = undefined
+          throw error
+        })
+        displayActivation = guarded
+      }
       return displayActivation
     },
     network() {
       return networkSlot.activate()
     },
     processes() {
+      if (disposed) return Promise.reject(new Error("Runtime is disposed"))
       // The service, and every record it reaches, leaves the runtime here.
       handOutProcesses()
-      return activateProcesses()
+      if (publicProcessesActivation) return publicProcessesActivation
+      const pending = activateProcesses().then(async (activated) => {
+        host?.disableMainSpare?.()
+        await host?.settleMainSpare?.()
+        assertLive()
+        return activated
+      })
+      const guarded = pending.catch((error: unknown) => {
+        if (!disposed && publicProcessesActivation === guarded) {
+          publicProcessesActivation = undefined
+        }
+        throw error
+      })
+      publicProcessesActivation = guarded
+      return guarded
     },
     dispose() {
       // A caller stops waiting once the kernel's exit is overdue; disposal itself goes on.

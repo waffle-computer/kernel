@@ -48,6 +48,10 @@ import { TerminalOutputs } from "./process-broker/terminal-outputs.js"
 import { CommandLaunch } from "./process-broker/command-launch.js"
 import { requestSignalIfPresent, SignalDispatch } from "./process-broker/signal-dispatch.js"
 import { commandJobCollected } from "./process-broker/retirement/command-leader.js"
+import {
+  checkBootRootCleanup,
+  retireBootRootProcess,
+} from "./process-broker/retirement/boot-cleanup.js"
 import { CommandScopes } from "./process-broker/command-scopes.js"
 import { ExecStaging } from "./process-broker/exec/staging.js"
 import { ForkPrecommitCache } from "./process-broker/fork-precommit.js"
@@ -55,6 +59,8 @@ import { ProcessImages } from "./process-broker/process-images.js"
 import { RootDirectories } from "./process-broker/root-directories.js"
 import { GroupMembership } from "./process-broker/group-membership.js"
 import { idleRoom } from "./process-broker/threads/memory-room.js"
+import { isMainSpareEligible } from "./process-broker/threads/main-launch.js"
+import type { SpareClock } from "./process-broker/workers/spare-worker.js"
 import { ReadyWorkerPool } from "./process-broker/worker-pool.js"
 import { type ProcessStartState } from "./process-start.js"
 import { snapshotHostIdentity, type RuntimeHostIdentity } from "./process-context.js"
@@ -62,15 +68,7 @@ import { type MemoryGroupHandle, type MemoryGroupSnapshot } from "../group/state
 import { type ExecAccessBroker } from "../proc/exec-access.js"
 import type { VfsIdentity as FilesystemIdentity } from "../vfs/runtime-bridge.js"
 
-import { controlLoad } from "../proc/control.js"
-import {
-  collectDirectoryJob,
-  collectDirectoryProcess,
-  directoryGroups,
-  directoryProcesses,
-  directoryReaperPid,
-  isCollectedProcess,
-} from "../proc/directory.js"
+import { directoryReaperPid } from "../proc/directory.js"
 import type { BootOutcome } from "../proc/directory/boot-state.js"
 import type { TtyTransferRecord } from "../proc/tty/controller.js"
 import type { ProcessSupervisor, RootProcessOptions } from "../proc/supervisor.js"
@@ -144,13 +142,17 @@ export interface BrokerPumpClock {
 type CollectRuntimeProcess = (pid: number, directory?: string) => void
 
 /** What a test may replace in one broker. Each is resolved once, at construction. */
-interface BrokerStrategies {
+export interface BrokerStrategies {
   readonly pumpClock?: BrokerPumpClock
   readonly retirementClock?: BrokerPumpClock
   /** Wraps the broker's process collection, so a test can fail or observe it. */
   readonly collectProcess?: (collect: CollectRuntimeProcess) => CollectRuntimeProcess
   /** Proves the process-owner Worker's exit through these locks instead of the host's own. */
   readonly ownerLocks?: LockManager
+  /** Drives the clean built-in main Worker spare's idle expiration clock in tests. */
+  readonly mainSpareClock?: SpareClock
+  /** Supplies the Web Locks manager for clean built-in main Worker spare tests. */
+  readonly mainSpareLocks?: () => LockManager | undefined
 }
 
 const hostPumpClock: BrokerPumpClock = { set: setTimeout, clear: clearTimeout }
@@ -196,7 +198,7 @@ export class BrowserProcessBroker {
   private readonly pipes: WorkerPipeBroker
   /** Gives the buffers of closed pipes back to the programs that made them. */
   private readonly pipeReturns = new PipeReturns()
-  private readonly workers = new ReadyWorkerPool()
+  private readonly workers: ReadyWorkerPool
   private readonly rootDirectories: RootDirectories
   private readonly signals: SignalDispatch
   private readonly commands = new CommandScopes()
@@ -247,6 +249,13 @@ export class BrowserProcessBroker {
           images: this.images,
           receipts: this.owners.receipts,
           hooks: () => continuationHooks(this),
+          disposed: () => this.suspended,
+          canTakeMainSpare: (launchOptions) =>
+            isMainSpareEligible(launchOptions, undefined, undefined, this.workers.speculatesMain) &&
+            this.workers.hasMainSpare() &&
+            !this.workers.hasPendingMainSpareStop(),
+          hasReclaimableMainSpare: () => this.workers.hasReclaimableMainSpare(),
+          evictAndSettleMainSpare: () => this.workers.evictAndSettleMainSpare(),
           send: (event) => this.owners.host.restoreEvent(event),
           report: (error) => this.report(error),
         }),
@@ -261,6 +270,12 @@ export class BrowserProcessBroker {
     // A broker with no runtime counts every Worker from this realm's zero.
     const epoch = options.bootEpochNs ?? bootEpochNs()
     this.pumpClock = strategies?.pumpClock ?? hostPumpClock
+    this.workers = new ReadyWorkerPool({
+      report: (error) => this.report(error),
+      canSpeculateMain: () => options.canSpeculateMain?.() ?? options.processesPrivate?.() ?? true,
+      mainSpareClock: strategies?.mainSpareClock,
+      mainSpareLocks: strategies?.mainSpareLocks,
+    })
     this.sharedGuests = new SharedMemoryHost(
       options.reservations,
       (error) => this.report(error),
@@ -860,81 +875,29 @@ export class BrowserProcessBroker {
   onProcessFault(listener: (error: unknown) => void): () => void {
     return this.owners.onFault(listener)
   }
-  private collectBootChildren(root: WorkerProcessTransport): boolean {
-    let remaining = false
-    for (const child of directoryProcesses(root.directory)) {
-      if (child.pid === root.pid) continue
-      if (this.tryCollectBootChild(root.directory, child)) continue
-      remaining = true
-    }
-    return remaining
-  }
-  private tryCollectBootChild(
-    directory: SharedArrayBuffer,
-    child: ReturnType<typeof directoryProcesses> extends Generator<infer T> ? T : never,
-  ): boolean {
-    try {
-      if (controlLoad(child.confirmed, 0) === 0 || controlLoad(child.jobConfirmed, 0) === 0) {
-        return false
-      }
-      collectDirectoryProcess({ directory, slot: child.slot, pid: child.pid })
-      this.transport.reconcileAutoReaped(child.pid, 0)
-      return true
-    } catch (error) {
-      if (isCollectedProcess(error)) return true
-      throw error
-    }
-  }
-  private collectBootJobs(root: WorkerProcessTransport, ownJob: number): void {
-    const supervisor = this.supervisor
-    if (!supervisor) return
-    for (const group of directoryGroups(root.directory)) {
-      if (group.id === ownJob) continue
-      this.tryCollectBootJob(root.directory, supervisor, group)
-    }
-  }
-  private tryCollectBootJob(
-    directory: SharedArrayBuffer,
-    supervisor: ProcessSupervisor,
-    group: ReturnType<typeof directoryGroups> extends Generator<infer T> ? T : never,
-  ): void {
-    try {
-      if (supervisor.job(group.id)) {
-        supervisor.reapShutdownJob(group.id)
-        return
-      }
-      if (controlLoad(group.pending) === 0) collectDirectoryJob(directory, group.slot, group.id)
-    } catch (error) {
-      if (!isCollectedProcess(error)) throw error
-    }
-  }
   checkBootCleanup(root: WorkerProcessTransport): boolean {
-    const remainingChildren = this.collectBootChildren(root)
-    const rootState = workerProcessState(root)
-    this.collectBootJobs(root, rootState.job)
-    const cleanupReady = this.checkCommandCleanup(root, true)
-    this.supervisor?.checkProcessRetirement(root.pid)
-    if (!cleanupReady || remainingChildren) return false
-    if (controlLoad(rootState.confirmed, 0) === 0) return false
-    return (
-      !this.images.has(root.pid) &&
-      !this.images.pendingStop(root.pid) &&
-      !this.launches.isActive(root.pid)
-    )
+    return checkBootRootCleanup(root, {
+      transport: this.transport,
+      supervisor: this.supervisor,
+      checkCommandCleanup: (transport, mayCollect) =>
+        this.checkCommandCleanup(transport, mayCollect),
+      hasActiveRootWork: (pid) =>
+        this.images.has(pid) ||
+        Boolean(this.images.pendingStop(pid)) ||
+        this.launches.isActive(pid),
+    })
   }
-  async retireBootRoot(root: WorkerProcessTransport): Promise<void> {
-    const owner = this.observationOwners.get(root.pid)
-    const currentTransport = this.transport.get(root.pid) ?? root
-    await this.quiesceProcess(root.pid)
-    await this.retireProcess(root.pid)
-    await this.rootExit(root.pid, 0)
-    this.rootStopped(root.pid)
-    this.images.lanesStopped(root.pid, filesystemIdentity(currentTransport), true)
-    if (currentTransport !== root) {
-      this.images.lanesStopped(root.pid, filesystemIdentity(root), true)
-    }
-    await owner?.join()
-    this.pipes.pump()
+  retireBootRoot(root: WorkerProcessTransport): Promise<void> {
+    return retireBootRootProcess(root, {
+      currentTransport: (pid, fallback) => this.transport.get(pid) ?? fallback,
+      observationJoin: (pid) => this.observationOwners.get(pid)?.join(),
+      quiesceProcess: (pid) => this.quiesceProcess(pid),
+      retireProcess: (pid) => this.retireProcess(pid),
+      rootExit: (pid, code) => this.rootExit(pid, code),
+      rootStopped: (pid) => this.rootStopped(pid),
+      lanesStopped: (pid, identity, proven) => this.images.lanesStopped(pid, identity, proven),
+      pumpPipes: () => this.pipes.pump(),
+    })
   }
   hostTtyOpen(
     rootPid: number,
@@ -987,6 +950,28 @@ export class BrowserProcessBroker {
   exposeCommandRoots(): void {
     this.images.exposeAllThreadParks()
     for (const root of this.commands.roots()) this.images.exposeCommandRoot(root)
+  }
+  /** Permanently disables clean main-spare speculation and discards any standing spare. */
+  disableMainSpare(): void {
+    this.workers.disableMainSpare()
+  }
+  /** True while any clean main-spare stop has not yet reached physical exit proof. */
+  hasUnstoppedMainSpare(): boolean {
+    return this.workers.hasUnstoppedMainSpare()
+  }
+  /** Records a pre-construction launch failure so retirement does not fault the observation. */
+  markNeverConstructed(error: unknown, pid: number): void {
+    if (typeof error === "object" && error !== null) {
+      this.launches.markNeverConstructed(error, pid)
+    }
+  }
+  /** Joins any in-flight or retryable clean main-spare stop until physical exit proof settles. */
+  settleMainSpare(): Promise<void> {
+    return this.workers.settleMainSpare()
+  }
+  /** Reclaims a standing or stopping clean main spare for another runtime Worker constructor. */
+  reclaimMainSpare(): Promise<boolean> {
+    return this.workers.evictAndSettleMainSpare()
   }
   /**
    * A command root whose adoption failed never ran: its lanes return once the kernel let go and
@@ -1551,7 +1536,7 @@ export class BrowserProcessBroker {
       retireFencedProcesses: () => this.supervisor?.retireFencedProcesses(),
       collectStops: (physicalHandles, failedControllers) => {
         const imageStops = this.images.stopAll()
-        if (this.workers.threads) imageStops.push(this.workers.threads.settled())
+        imageStops.push(this.workers.settled())
         const records = this.controllers.disposalRecords()
         return collectDisposalStopTasks({
           imageStops,

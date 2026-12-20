@@ -238,6 +238,11 @@ export class ThreadAttachmentEpoch {
     return charges
   }
 
+  /** Whether this epoch has retired and refuses any further thread attachments. */
+  get retired(): boolean {
+    return this.#retired
+  }
+
   /** No thread attaches after this; each provider closes once its last thread detached with proof. */
   retire(): void {
     this.#retired = true

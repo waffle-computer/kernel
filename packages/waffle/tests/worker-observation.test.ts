@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { UnprovenWorkers } from "../browser/process-broker/worker-observation.js"
+import { UnprovenWorkers } from "../browser/process-broker/workers/worker-observation.js"
 import { collectGarbage } from "./collect-garbage.ts"
 
 function sample(pid: number, bytes: bigint) {
