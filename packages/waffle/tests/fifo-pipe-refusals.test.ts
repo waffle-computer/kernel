@@ -21,7 +21,7 @@ afterEach(() => {
 })
 
 test("a FIFO end whose holder slot has no incarnation left fails ENFILE", async () => {
-  const controller = new PipeController({ relay: "manual", capacity: 64, reopenable: true })
+  const controller = new PipeController({ capacity: 64 })
   controllers.push(controller)
   const handle = controller.sharedHandle()
   const fifo = fifoPipe(new SharedPipe(handle))
@@ -40,7 +40,7 @@ test("a FIFO end whose holder slot has no incarnation left fails ENFILE", async 
 })
 
 test("a transfer on a FIFO end after its node ended the mapping fails and maps nothing", async () => {
-  const controller = new PipeController({ relay: "manual", capacity: 64, reopenable: true })
+  const controller = new PipeController({ capacity: 64 })
   controllers.push(controller)
   const mapped: string[] = []
   const unmapped: string[] = []

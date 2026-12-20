@@ -16,7 +16,6 @@ import { GuestWatchReadKind } from "../core/guest-watch.js"
 import { PosixTeardownKind } from "../browser/worker/stdio.js"
 import { RowPublishKind } from "../proc/directory.js"
 import { WorkspaceBusy } from "../vfs/diskfs/workspace-lock.js"
-import { RingBindKind } from "../proc/pipe/ring.js"
 import { UntransferableReason } from "../proc/owner/attachment.js"
 import { ObservationSourceKind, ProgramLoadKind } from "../proc/types.js"
 import { OfdResourceKind } from "../vfs/kernel/ofd.js"
@@ -93,7 +92,6 @@ const TABLES: Readonly<Record<string, object>> = {
   GroupPlan,
   FilesystemWait,
   RootBinding,
-  RingBindKind,
   AuthorityOpcode,
   DoorbellState,
   FcntlFdCmd,

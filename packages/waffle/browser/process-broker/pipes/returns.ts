@@ -200,5 +200,7 @@ function staysMapped(pipe: PipeSharedHandle, { pid, stop }: LaunchedImage): bool
 
 /** Whether process `pid` of the pipe's root has ended. Its registry row goes when it is reaped. */
 function ended(pipe: PipeSharedHandle, pid: number): boolean {
-  return !pipe.registry || attachPipePublicationRegistry(pipe.registry).isRevoked(pid)
+  const registry = attachPipePublicationRegistry(pipe.registry)
+  // Without PID enrollment every image may still hold a copy, even without a startup token.
+  return registry.local || registry.isRevoked(pid)
 }

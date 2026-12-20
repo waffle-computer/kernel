@@ -18,7 +18,7 @@ afterEach(() => {
 })
 
 function fixture() {
-  const pipe = new PipeController({ relay: "manual", capacity: 4096 })
+  const pipe = new PipeController({ capacity: 4096 })
   controllers.push(pipe)
   const reader = pipe.retain(1, "read")
   const writer = pipe.retain(2, "write")
@@ -165,7 +165,7 @@ for (const pollFirst of [true, false]) {
 }
 
 test("competing readers cannot use a stale pin to skip another writer's ticket", () => {
-  const { pipe, reader, writer, state } = fixture()
+  const { pipe, reader, writer } = fixture()
   const producer = new PipeRealm()
   const first = producer.pipes.attachPipeEndpoint(tracked(writer))
   const second = attachPipeEndpoint(tracked(writer))
@@ -178,13 +178,16 @@ test("competing readers cannot use a stale pin to skip another writer's ticket",
   expect(first.tryWrite([input[0]!])).toBe(1024)
   expect(producer.settled).toBe(true)
   expect(second.tryWrite([input[2]!])).toBe(1024)
-  const selected = state.sources.pin(false)!
+  const consumer = new PipeRealm()
+  const competing = consumer.adopt(reader.forProcess(4))
   const output = new Uint8Array(1024)
-  expect(reader.tryRead([output])).toBe(1024)
-  expect(output).toEqual(input[0]!)
-  expect(state.sources.takeFrom(selected, [output], 1024, false)).toBe(-PipeErrno.AGAIN)
-  expect(output).toEqual(input[0]!)
-  expect(reader.tryRead([output])).toBe(1024)
+  consumer.pause("read.copied", () => {
+    const prior = new Uint8Array(1024)
+    expect(reader.tryRead([prior])).toBe(1024)
+    expect(prior).toEqual(input[0]!)
+  })
+  expect(competing.tryRead([output])).toBe(1024)
+  expect(consumer.settled).toBe(true)
   expect(output).toEqual(input[1]!)
   expect(reader.tryRead([output])).toBe(1024)
   expect(output).toEqual(input[2]!)
@@ -202,7 +205,7 @@ test("a proven stop finishes a last close, then waits for an unrelated section t
   const before = Atomics.load(writer.notification, 0)
   ring.leave(other.mode)
   expect(Atomics.load(writer.notification, 0)).not.toBe(before)
-  pipe.pumpRelay()
+  pipe.sweepLifecycle()
   expect(ring.incarnation).toBe(writer.incarnation + 1)
 })
 
@@ -254,7 +257,6 @@ test("two same-PID producers and two direct consumers transfer every record inta
     })
     received.sort((a, b) => a - b)
     expect(received).toEqual(Array.from({ length: 2 * rounds }, (_, i) => i))
-    expect(pipe.mode).toBe("direct")
     expect(reader.readiness().nbytes).toBe(0)
   } finally {
     Atomics.store(gate, 0, 1)

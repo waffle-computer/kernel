@@ -640,7 +640,7 @@ describe("JobStopController, parkWorkerSleep, PipeEndpoint, ProcessABI.poll, and
   })
 
   test("PipeEndpoint.read invokes checkActive during private-wake blocking fallback (<=10ms cap)", () => {
-    const pipe = new PipeController({ relay: "manual" })
+    const pipe = new PipeController()
     let checks = 0
     const reader = attachPipeEndpoint(pipe.retain(1, "read").handle(), {
       checkActive: () => {
@@ -665,7 +665,7 @@ describe("JobStopController, parkWorkerSleep, PipeEndpoint, ProcessABI.poll, and
     // Inherited pipe created with its own private wake word (distinct from state.wake).
     const privateWake = new Int32Array(new SharedArrayBuffer(4))
     expect(privateWake.buffer).not.toBe(state.wake.buffer)
-    const foreignPipe = new PipeController({ relay: "manual", wake: privateWake })
+    const foreignPipe = new PipeController({ wake: privateWake })
     const rawReader = foreignPipe.retain(state.pid, "read")
     const writer = foreignPipe.retain(state.pid + 1, "write")
     const token: WorkerPipeDescriptorToken = {

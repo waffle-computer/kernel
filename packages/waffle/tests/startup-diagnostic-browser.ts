@@ -30,7 +30,7 @@ export async function browserStartupDiagnostic(
     table = new ProcessTable(identities),
     registry = new ExecutableRegistry()
   registry.register("fixture", { module: preview1CommandModule, adapter: "fixture" })
-  const pipe = new PipeController({ capacity: 64, maxReaders: 2, maxWriters: 2, relay: "manual" })
+  const pipe = new PipeController({ capacity: 64, maxReaders: 2, maxWriters: 2 })
   const ports: MessagePort[] = [],
     errors: unknown[] = [],
     notices: WorkerProcessMessage[] = []

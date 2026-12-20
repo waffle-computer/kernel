@@ -137,8 +137,8 @@ test(
 test(
   "a close succeeds and reports one fault when the page refuses another root's release",
   async () => {
-    const broker = new WorkerPipeBroker({ relay: "manual" })
-    const controller = new PipeController({ capacity: 64, relay: "manual" })
+    const broker = new WorkerPipeBroker()
+    const controller = new PipeController({ capacity: 64 })
     try {
       await withRelayLanes(
         async (lanes) => {

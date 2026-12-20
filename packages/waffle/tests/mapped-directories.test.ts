@@ -101,7 +101,7 @@ async function settledUnmap(
 
 /** A pipe the page's broker attached, for root `root` when given. */
 function attachedPipe(root?: number, host = ARRIVED) {
-  const pipes = new WorkerPipeBroker({ relay: "manual" })
+  const pipes = new WorkerPipeBroker()
   const controller = new PipeController({ capacity: 8 })
   const reader = controller.retain(1, "read")
   pipes.attach(structuredClone(reader.handle()), root)
@@ -191,7 +191,7 @@ test("a pipe the kernel maps with no adopted root is served and reported", async
 /** The page's server over a broker that makes kernel FIFO pipes for `ROOT_PID`. */
 function fifoServer() {
   const ledger = kernelLedger()
-  const pipes = new WorkerPipeBroker({ relay: "manual" })
+  const pipes = new WorkerPipeBroker()
   const errors: unknown[] = []
   const server = kernelEndpointServer(
     new ServedAttachments(pipes, ARRIVED),

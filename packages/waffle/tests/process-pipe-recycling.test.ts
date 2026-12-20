@@ -1,3 +1,4 @@
+import { OWNERS_OFFSET } from "../proc/pipe/registry.js"
 import { expect, test } from "bun:test"
 type PipePublicationRegistry = import("../proc/pipes.js").PipePublicationRegistry
 
@@ -19,23 +20,23 @@ const { WorkerPipeBroker, WorkerPipeHost } =
 
 const STOP = 1n << 32n
 const REVOKED = 1n << 31n
-/** Cell region offset for a one-process registry: 16-byte header plus one owner row. */
-const CELL_BASE = 24
+/** Cell region offset for a one-process registry: header plus one owner row. */
+const CELL_BASE = OWNERS_OFFSET + BigInt64Array.BYTES_PER_ELEMENT
 const bytes = new Uint8Array([120])
 
 function ownerWords(registry: PipePublicationRegistry): BigInt64Array {
   const handle = registry.handle()
-  return new BigInt64Array(handle.buffer, 16, handle.processCapacity)
+  return new BigInt64Array(handle.buffer, OWNERS_OFFSET, handle.processCapacity)
 }
 
-test("3001 pipe-backed child lifetimes reuse two owner slots and root exit leaves no owners or relays", () => {
+test("3001 pipe-backed child lifetimes reuse two owner slots and root exit leaves no owners or controllers", () => {
   const registry = new PipePublicationRegistry({
     processCapacity: 2,
     cellsPerProcess: 1,
     maxCells: 1 << 16,
   })
   const cloned = attachPipePublicationRegistry(structuredClone(registry.handle()))
-  const broker = new WorkerPipeBroker({ relay: "manual" })
+  const broker = new WorkerPipeBroker()
   registry.registerProcess(1)
   let completed = 0
   let stale: ReturnType<typeof attachPipeEndpoint> | undefined
@@ -46,7 +47,6 @@ test("3001 pipe-backed child lifetimes reuse two owner slots and root exit leave
       maxWriters: 1,
       maxReaders: 1,
       registry: cloned,
-      relay: "manual",
     })
     try {
       const reader = controller.retain(pid, "read"),
@@ -83,7 +83,6 @@ test("3001 pipe-backed child lifetimes reuse two owner slots and root exit leave
       maxWriters: 1,
       maxReaders: 1,
       registry,
-      relay: "manual",
     })
     try {
       const reader = root.retain(1, "read"),
@@ -177,7 +176,7 @@ for (const phase of ["before-owner-store", "before-final-check", "after-final-ch
         !raced &&
         array instanceof BigInt64Array &&
         array.buffer === buffer &&
-        array.byteOffset === 16
+        array.byteOffset === OWNERS_OFFSET
       // The first row load finds the owner, the second is the final check.
       if (row) ownerLoads++
       if (row && ownerLoads === 2 && phase === "before-final-check") recycle()
@@ -221,7 +220,9 @@ for (const operation of ["revoke", "collectProcess"] as const) {
       replacement: bigint,
     ) => {
       const owner =
-        array instanceof BigInt64Array && array.buffer === buffer && array.byteOffset === 16
+        array instanceof BigInt64Array &&
+        array.buffer === buffer &&
+        array.byteOffset === OWNERS_OFFSET
       const point =
         owner && (operation === "revoke" ? (replacement & REVOKED) !== 0n : replacement === 0n)
       if (!raced && owner && point) {

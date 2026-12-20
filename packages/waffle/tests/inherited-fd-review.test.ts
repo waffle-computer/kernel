@@ -263,7 +263,7 @@ test("empty child bindings leave every stdio fd closed", async () => {
 for (const phase of ["normal", "setup-failure", "binding-failure", "fatal", "dispose"] as const)
   test(`discarded executor pipe closes once and reaches EOF after ${phase}`, async () => {
     const transport = await spawn([{ child: 2, parent: 2 }])
-    const pipe = new PipeController({ capacity: 8, relay: "manual" })
+    const pipe = new PipeController({ capacity: 8 })
     const reader = pipe.retain(999, "read")
     const writer = pipe.retain(transport.pid, "write")
     const close = writer.close.bind(writer)

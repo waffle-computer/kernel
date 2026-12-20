@@ -448,7 +448,7 @@ function fenceFixture() {
     faulted: () => host.faulted,
     recheckMs: 60_000,
   })
-  const pipe = new PipeController({ relay: "manual" })
+  const pipe = new PipeController()
   const end = pipe.retain(transport.pid, "read")
   cleanups.push(() => {
     end.close()
@@ -457,7 +457,7 @@ function fenceFixture() {
   const register = () => pipeDirectory.register(pipeSharedHandle(end.handle()))
   /** Another registered pipe of the same root. */
   const other = () => {
-    const second = new PipeController({ relay: "manual" })
+    const second = new PipeController()
     const secondEnd = second.retain(transport.pid, "read")
     cleanups.push(() => {
       secondEnd.close()
@@ -566,7 +566,7 @@ test("each guest wrapper of one lane publishes the next id after the last one", 
 test("a reservation is the child's hold until it is bound or released", () => {
   const registry = new PipePublicationRegistry()
   for (const pid of [1, 2, 3]) registry.registerProcess(pid)
-  const pipe = new PipeController({ relay: "manual", registry })
+  const pipe = new PipeController({ registry })
   const reader = pipe.retain(1, "read")
   cleanups.push(() => {
     reader.close()
@@ -591,7 +591,7 @@ test("a reservation is the child's hold until it is bound or released", () => {
 test("the pipe directory stays bounded across 1,000 created and closed pipes", () => {
   const directory = new OwnerPipeDirectory()
   for (let index = 0; index < 1000; index++) {
-    const pipe = new PipeController({ relay: "manual" })
+    const pipe = new PipeController()
     const reader = pipe.retain(1, "read")
     directory.register(pipeSharedHandle(reader.handle()))
     reader.close()
@@ -605,7 +605,7 @@ test("the pipe directory's sweep threshold follows a live peak down at the next 
   const directory = new OwnerPipeDirectory()
   const pipes: { close(): void }[] = []
   const register = (open: boolean) => {
-    const pipe = new PipeController({ relay: "manual" })
+    const pipe = new PipeController()
     const reader = pipe.retain(1, "read")
     directory.register(pipeSharedHandle(reader.handle()))
     pipes.push({ close: () => (reader.close(), pipe.dispose()) })
@@ -635,7 +635,7 @@ test("the pipe directory's sweep threshold follows a live peak down at the next 
 
 test("the first registration of a pipe id wins", () => {
   const directory = new OwnerPipeDirectory()
-  const pipe = new PipeController({ relay: "manual" })
+  const pipe = new PipeController()
   const reader = pipe.retain(1, "read")
   cleanups.push(() => {
     reader.close()

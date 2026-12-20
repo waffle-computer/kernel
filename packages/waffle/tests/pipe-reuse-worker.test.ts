@@ -31,7 +31,7 @@ test.each(["finish", "already dead", "deadline"] as const)(
   async (scenario) => {
     const registry = new PipePublicationRegistry({ processCapacity: 8, cellsPerProcess: 4 })
     for (let pid = 1; pid <= 6; pid++) registry.registerProcess(pid)
-    const pipe = new PipeController({ registry, capacity: 8, maxReaders: 2, relay: "manual" })
+    const pipe = new PipeController({ registry, capacity: 8, maxReaders: 2 })
     const old = pipe.retain(2, "read")
     const reader = pipe.retain(3, "read")
     const writer = pipe.retain(1, "write")
@@ -41,7 +41,7 @@ test.each(["finish", "already dead", "deadline"] as const)(
     const gate = new Int32Array(new SharedArrayBuffer(4))
     const child = worker()
     const pool = new ReadyWorkerPool()
-    const pipes = new WorkerPipeBroker({ relay: "manual" })
+    const pipes = new WorkerPipeBroker()
     pipes.attach(reader.handle())
     const start = { pid: 3, parentPid: 1, job: 1, generation: 1, executable: "/reclaim", at: {} }
     const outcome = outcomeWord()
@@ -89,8 +89,6 @@ test.each(["finish", "already dead", "deadline"] as const)(
       const byte = Uint8Array.of(7)
       expect(writer.tryWrite([byte])).toBe(1)
       const received = new Uint8Array(1)
-      expect(next.tryRead([received])).toBe(-PipeErrno.AGAIN)
-      pipe.pumpRelay()
       expect(next.tryRead([received])).toBe(1)
       expect(received).toEqual(byte)
       const stopped = attachPipeEndpoint({ ...writer.handle(), bootstrapClaim: claim.buffer })
@@ -108,7 +106,7 @@ test.each(["finish", "already dead", "deadline"] as const)(
 )
 
 test("a pre-cloned blocked Bun Worker reads 3001 reused writer lifetimes", async () => {
-  const pipe = new PipeController({ relay: "manual" })
+  const pipe = new PipeController()
   const reader = pipe.retain(1, "read"),
     root = pipe.retain(2, "write")
   const gate = new Int32Array(new SharedArrayBuffer(4))
@@ -139,7 +137,6 @@ for (const terminate of [false, true]) {
     const pipe = new PipeController({
       capacity: 8,
       maxWriters: terminate ? 2 : 1,
-      relay: "manual",
     })
     const reader = pipe.retain(1, "read"),
       writer = pipe.retain(2, "write")
@@ -188,71 +185,3 @@ for (const terminate of [false, true]) {
     }
   })
 }
-
-test.each(["reader", "pump"] as const)(
-  "a stop during relay promotion leaves the %s able to finish the handoff",
-  async (first) => {
-    const registry = new PipePublicationRegistry({ processCapacity: 8, cellsPerProcess: 4 })
-    for (const pid of [1, 2, 3]) registry.registerProcess(pid)
-    const pipe = new PipeController({ registry, relay: "manual" })
-    const reader = pipe.retain(1, "read")
-    const writer = pipe.retain(2, "write")
-    const pipes = new WorkerPipeBroker({ relay: "manual" })
-    pipes.attach(reader.handle())
-    const claim = new Int32Array(new SharedArrayBuffer(4))
-    initializeBootstrapClaim(claim)
-    const start = { pid: 3, parentPid: 1, job: 1, generation: 1, executable: "/reader", at: {} }
-    const image = new WorkerImage(start, new BigInt64Array(1), claim, outcomeWord(), pipes, {
-      stopUnwindMs: 0,
-    })
-    const pool = new ReadyWorkerPool()
-    const child = worker()
-    const gate = new Int32Array(new SharedArrayBuffer(4))
-    try {
-      image.construct(
-        pool,
-        () => child,
-        () => ({ controlAllocated() {}, stopped() {}, failed() {} }),
-        undefined,
-        () => {},
-      )
-      const input = Uint8Array.of(11, 22, 33, 44)
-      const result = new Uint8Array(input.length)
-      expect(writer.tryWrite([input])).toBe(input.length)
-      expect(reader.tryRead([result.subarray(0, 1)])).toBe(1)
-      const paused = message(child)
-      child.postMessage({
-        handle: { ...writer.handle(), bootstrapClaim: claim.buffer },
-        gate,
-        operation: "promote",
-      })
-      expect(await paused).toBe("selecting relay")
-      expect(retireBootstrap(claim)).toBe(false)
-      expect(pipe.mode).toBe("direct")
-      await image.terminate(false, undefined, () => pipe.revoke(start.pid))
-      // No further write or close wakes the pipe before the pinned tail is delivered.
-      const tail = result.subarray(1)
-      if (first === "pump") pipes.pump()
-      else expect(reader.tryRead([tail])).toBe(-PipeErrno.AGAIN)
-      expect(pipe.mode).toBe("relay")
-      if (first === "pump") expect(reader.tryRead([tail])).toBe(-PipeErrno.AGAIN)
-      pipes.pump()
-      expect(reader.tryRead([tail])).toBe(tail.length)
-      expect(result).toEqual(input)
-      writer.close()
-      expect(reader.tryRead([tail])).toBe(0)
-      reader.close()
-      pipes.pump()
-      expect(pipes.size).toBe(0)
-      expect(registry.cellsInUse).toBe(0)
-    } finally {
-      Atomics.store(gate, 0, 1)
-      Atomics.notify(gate, 0)
-      await child.terminate()
-      pool.dispose()
-      pipes.dispose()
-      pipe.dispose()
-    }
-  },
-  15_000,
-)

@@ -46,7 +46,7 @@ export function claimImageCapabilities<Filesystem extends object>(
 ) {
   const stamp = <T extends object>(record: T): Claimed<T> => ({ ...record, bootstrapClaim: claim })
   const endpoint = (handle: PipeEndpointHandle) =>
-    stamp(handle.registry ? { ...handle, registry: stamp(handle.registry) } : handle)
+    stamp({ ...handle, registry: stamp(handle.registry) })
   const token = (value: unknown): unknown => {
     if (isWorkerPipeDescriptorToken(value)) return { ...value, endpoint: endpoint(value.endpoint) }
     if (isWorkerTtyDescriptorToken(value)) return stamp(value)

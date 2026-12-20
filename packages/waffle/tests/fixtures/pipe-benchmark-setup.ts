@@ -14,13 +14,13 @@ const Process = { Reader: 1, Writer: 2, Shell: 3, Peer: 4 } as const
 
 /** The standalone controls keep the original benchmark's two process histories.
  * All Workers in a registered workload share the same process table. */
-export function benchmarkPipes(mode: Readers, manual = false) {
+export function benchmarkPipes(mode: Readers) {
   const standalone = mode === Readers.Direct || mode === Readers.AfterChildExit
   const registry = standalone ? undefined : new PipePublicationRegistry()
   for (const pid of Object.values(Process)) registry?.registerProcess(pid)
   const controllers: PipeController[] = []
   function open(reverse = false) {
-    const controller = new PipeController({ registry, ...(manual ? { relay: "manual" } : {}) })
+    const controller = new PipeController({ registry })
     controllers.push(controller)
     const readerPid = reverse ? Process.Writer : Process.Reader
     const writerPid = reverse ? Process.Reader : Process.Writer

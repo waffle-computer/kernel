@@ -20,7 +20,7 @@ function inheritedResult(worker: Worker): Promise<unknown> {
 }
 
 test("worker pipe codec preserves shared NONBLOCK through real WASI after transfer", async () => {
-  const pipe = new PipeController({ relay: "manual" })
+  const pipe = new PipeController()
   const reader = pipe.retain(1, "read")
   const writer = pipe.retain(1, "write")
   const parent = nonblockGuest({ 0: reader, 1: writer })
@@ -53,7 +53,7 @@ test("worker pipe codec preserves shared NONBLOCK through real WASI after transf
 })
 
 test("browser guarded pipe endpoint preserves shared flag writes", () => {
-  const pipe = new PipeController({ relay: "manual" })
+  const pipe = new PipeController()
   const reader = pipe.retain(1, "read")
   const writer = pipe.retain(1, "write")
   const guest = nonblockGuest({ 0: guardedStream(reader, () => {}), 1: writer })

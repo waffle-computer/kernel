@@ -213,3 +213,48 @@ test("closing both ends of a blocked pipe cancels I/O cleanly and releases reser
     await runtime.dispose()
   }
 }, 60000)
+
+for (const lost of [false, true]) {
+  test(`service pipe backing survives a lost kernel until stop proof, lost ${lost}`, async () => {
+    const platform = defaultSharedMemoryPlatform
+    const reservations = new SharedMemoryLedger(platform).openRuntime(platform)
+    const failure = new Error("create failed")
+    const servicePipes = new Map<string, () => void>()
+    const host = {
+      accepting: true,
+      failure: undefined as Error | undefined,
+      servicePipes,
+      async callKernel() {
+        if (lost) this.failure = failure
+        throw failure
+      },
+    }
+    let stop: (() => void) | undefined
+    const active = () => {
+      const { reservedBytes, awaitingReleaseBytes } = reservations.snapshot()
+      return reservedBytes - awaitingReleaseBytes
+    }
+    try {
+      const pending = createTransferPipe(
+        host as unknown as VfsWorkerHostClient,
+        reservations,
+        (release) => {
+          stop = release
+          return () => true
+        },
+      )
+      expect(active()).toBeGreaterThan(0)
+      expect(servicePipes.size).toBe(1)
+      await expect(pending).rejects.toBe(failure)
+      expect(servicePipes.size).toBe(lost ? 1 : 0)
+      expect(active() > 0).toBe(lost)
+      stop!()
+      stop!()
+      expect(servicePipes.size).toBe(0)
+      expect(active()).toBe(0)
+    } finally {
+      stop?.()
+      reservations.dispose()
+    }
+  })
+}

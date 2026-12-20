@@ -10,18 +10,16 @@ test("the real pipe constructor and inherited endpoint controls enforce their re
   const grant = {
     kind: "bounded" as const,
     state: new SharedArrayBuffer(8),
-    limit: pipeBytes + 156,
+    limit: pipeBytes + 24 + 14 * 16 + 4 + 5 * 4,
   }
   const allocateShared = createSharedControlAllocator(grant, () => {})
-  const controller = new PipeController({ ...limits, relay: "manual", allocateShared })
+  const controller = new PipeController({ ...limits, allocateShared })
   const read = controller.retain(1, "read"),
     write = controller.retain(1, "write")
   const inherited = attachPipeEndpoint(structuredClone(write.handle()), { allocateShared })
   const duplicate = inherited.forProcess(2)
-  expect(consumedControlBytes(grant)).toBeGreaterThan(pipeBytes)
-  expect(() => new PipeController({ ...limits, relay: "manual", allocateShared })).toThrow(
-    ProcessError,
-  )
+  expect(consumedControlBytes(grant)).toBe(grant.limit)
+  expect(() => new PipeController({ ...limits, allocateShared })).toThrow(ProcessError)
   expect(consumedControlBytes(grant)).toBeLessThanOrEqual(grant.limit)
   duplicate.close()
   inherited.close()

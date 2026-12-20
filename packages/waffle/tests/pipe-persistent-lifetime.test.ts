@@ -20,7 +20,7 @@ const byte = new Uint8Array([120])
 test("one registry-backed worker pipe survives 3001 inherited writer identities", () => {
   const registry = new PipePublicationRegistry()
   registry.registerProcess(1)
-  const pipe = new PipeController({ registry, relay: "manual" })
+  const pipe = new PipeController({ registry })
   const reader = pipe.retain(1, "read"),
     writer = pipe.retain(1, "write")
   const backing = registry.handle().buffer
@@ -43,8 +43,8 @@ test("one registry-backed worker pipe survives 3001 inherited writer identities"
       expect(stale.tryWrite([byte])).toBe(-PipeErrno.BADF)
       expect(attached.handle().buffer.byteLength).toBe(pipeReservationBytes())
       expect(backing.byteLength).toBe(initialBytes)
-      // One publication cell per child; a fresh direct writer slot also binds a reader
-      // lease. A reclaimed slot returns the cell it replaces, so usage stops at 15 slots.
+      // Each writer maps a publication and a pipe-owned consumption cell.
+      // A reclaimed slot returns the cell it replaces, so usage stops at 15 slots.
       const slots = Math.min(index + 1, 15)
       expect(Atomics.load(allocated, 0)).toBeLessThanOrEqual(initialCells + 2 * slots + 1)
       expect(registry.cellsInUse).toBe(initialCells + 2 * slots)

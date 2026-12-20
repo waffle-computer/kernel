@@ -19,7 +19,7 @@ afterEach(() => {
   for (const pipe of pipes.splice(0)) pipe.dispose()
 })
 function controller(options: ConstructorParameters<typeof PipeController>[0] = {}) {
-  const pipe = new PipeController({ relay: "manual", ...options })
+  const pipe = new PipeController(options)
   pipes.push(pipe)
   return pipe
 }
@@ -38,20 +38,19 @@ function readAll(reader: PipeEndpoint): number {
 
 describe("an edge-triggered reader gets every write", () => {
   const writing = new PipeRealm()
-  for (const relay of [false, true])
+  for (const sharedReader of [false, true])
     for (const writers of [1, 2])
-      test(`${relay ? "relay" : "direct"}, ${writers} writer(s): it looks at every step of a write`, async () => {
+      test(`${sharedReader ? "shared" : "direct"}, ${writers} writer(s): it looks at every step of a write`, async () => {
         for (let step = 1, reached = true; reached; step++) {
           reached = false
           const pipe = controller()
           const reader = pipe.retain(READER, READ)
           const ends = [2, 3].slice(0, writers).map((pid) => pipe.retain(pid, WRITE))
-          if (relay) pipe.retain(READER + 1, READ).close()
+          if (sharedReader) pipe.retain(READER + 1, READ).close()
           const watch = await watchPipeEdges(pipe, reader)
           let got = 0
           /** One turn of its loop: wait without a timeout, then read if there was an event. */
           const look = () => {
-            if (relay) pipe.pumpRelay()
             if (watch.wait() & PollEvent.POLLIN) got += readAll(reader)
           }
           const late = writing.adopt(ends.at(-1)!)

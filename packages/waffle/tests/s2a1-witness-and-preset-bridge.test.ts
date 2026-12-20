@@ -596,7 +596,7 @@ test("Gate 4: buffer-free no-lifetime fallback adopts new/existing shared jobs, 
   const kernelLosses: unknown[] = []
   let failExit = false
 
-  const pipe = new PipeController({ relay: "manual" })
+  const pipe = new PipeController()
   const receipts = new SpawnReceipts({
     filesystem: {
       exitSpawned: async (contextKey: number, retiresChildContextKey?: number) => {

@@ -9,7 +9,7 @@ import { createWorkerPipeCodec } from "../proc/worker-pipes.js"
 import { nonblockGuest } from "./fixtures/wasi-nonblock.js"
 
 test("actual WASI guarded pipe flag writes reject revocation without changing shared flags", () => {
-  const pipe = new PipeController({ relay: "manual" })
+  const pipe = new PipeController()
   const reader = pipe.retain(1, "read")
   const duplicate = pipe.duplicate(reader)
   let active = true
@@ -34,7 +34,7 @@ test("actual WASI guarded pipe flag writes reject revocation without changing sh
 })
 
 test("actual WASI guarded own-field stream flags stay on the stream across dup", () => {
-  const pipe = new PipeController({ relay: "manual" })
+  const pipe = new PipeController()
   const reader = pipe.retain(1, "read")
   const writer = pipe.retain(1, "write")
   const stream: Stream = {
@@ -66,7 +66,7 @@ test("actual WASI guarded own-field stream flags stay on the stream across dup",
 })
 
 test("guarded flags remain shared after actual Worker codec transfer and reject revoked writes", async () => {
-  const pipe = new PipeController({ relay: "manual" })
+  const pipe = new PipeController()
   const reader = pipe.retain(1, "read")
   const writer = pipe.retain(1, "write")
   const parent = nonblockGuest({ 0: guardedStream(reader, () => {}), 1: writer })

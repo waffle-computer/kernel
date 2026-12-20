@@ -11,7 +11,7 @@ import {
 import { PipeRingRelay, pipeReservation } from "../vfs/worker/pipe-ring-relay.js"
 
 // A FIFO's reader stays open past the end of the file. Linux returns 0 only with no writer and no
-// byte left, so a writer that opens, writes and closes is read next, however late the relay is.
+// byte left, so a writer that opens, writes and closes is read next.
 const { READ, WRITE } = PipeDirection
 const AGAIN = -PipeErrno.AGAIN
 const USER = 7n
@@ -21,9 +21,9 @@ afterEach(() => {
   for (const pipe of pipes.splice(0)) pipe.dispose()
 })
 
-/** A FIFO that the relay serves: its reader opened again while a writer held it. */
+/** A reopened FIFO: its reader opened again while a writer held it. */
 async function fifoAtItsEnd() {
-  const pipe = new PipeController({ relay: "manual", capacity: 64, reopenable: true })
+  const pipe = new PipeController({ capacity: 64 })
   pipes.push(pipe)
   const kernel = new PipeRingRelay({
     map: async () => pipe.sharedHandle(),
@@ -61,47 +61,39 @@ async function fifoAtItsEnd() {
   }
   const end = shared.view(pipeReservation(target))
   first.close()
-  pipe.pumpRelay()
-  expect(pipe.mode).toBe("relay")
   expect(await read()).toBe(0)
   return { pipe, kernel, target, end, openWriter, read, poll }
 }
 
 test("a writer that returned and closed again is read before the end shows", async () => {
-  const { pipe, openWriter, read } = await fifoAtItsEnd()
+  const { openWriter, read } = await fifoAtItsEnd()
   for (const text of ["a", "bc", "d"]) {
     const writer = await openWriter()
     writer.tryWrite([new TextEncoder().encode(text)])
     writer.close()
-    // The relay has not run since, so the delivery still stands at the earlier end.
-    expect(await read()).toBe(AGAIN)
-    pipe.pumpRelay()
     expect(await read()).toBe(text)
-    pipe.pumpRelay()
     expect(await read()).toBe(0)
   }
 })
 
 test("an open writer is no end, and its close is one again", async () => {
-  const { pipe, openWriter, read } = await fifoAtItsEnd()
+  const { openWriter, read } = await fifoAtItsEnd()
   const writer = await openWriter()
   expect(await read()).toBe(AGAIN)
   writer.close()
   expect(await read()).toBe(0)
-  pipe.pumpRelay()
   expect(await read()).toBe(0)
 })
 
-test("an ask for the returned writer's bytes wakes the pipe once, not on every read", async () => {
+test("empty reads leave the wake unchanged and a waiting read can be cancelled", async () => {
   const { kernel, target, pipe, openWriter, read } = await fifoAtItsEnd()
   const writer = await openWriter()
   writer.tryWrite([new TextEncoder().encode("a")])
-  expect(await read()).toBe(AGAIN)
+  expect(await read()).toBe("a")
   const { wake } = pipe.sharedHandle()
   const before = Atomics.load(wake, 0)
   for (let n = 0; n < 3; n++) expect(await read()).toBe(AGAIN)
   expect(Atomics.load(wake, 0)).toBe(before)
-  // So a read that waits does wait: nothing but the relay can end it.
   const canceled = new AbortController()
   const waiting = kernel.serviceIO(target, new Uint8Array(8), canceled.signal)
   await new Promise((resolve) => setTimeout(resolve, 0))
@@ -110,33 +102,28 @@ test("an ask for the returned writer's bytes wakes the pipe once, not on every r
 })
 
 test("a read that waits gets the returned writer's bytes", async () => {
-  const { pipe, kernel, target, openWriter } = await fifoAtItsEnd()
+  const { kernel, target, openWriter } = await fifoAtItsEnd()
   const writer = await openWriter()
   writer.tryWrite([new TextEncoder().encode("late")])
   writer.close()
   const bytes = new Uint8Array(8)
   const waiting = kernel.serviceIO(target, bytes, new AbortController().signal)
-  // Its first attempt meets the earlier end.
   await new Promise((resolve) => setTimeout(resolve, 0))
-  pipe.pumpRelay()
   expect(await waiting).toBe(4)
   expect(new TextDecoder().decode(bytes.subarray(0, 4))).toBe("late")
 })
 
 test("poll reports no hangup while the returned writer is open", async () => {
-  const { pipe, openWriter, read, poll } = await fifoAtItsEnd()
+  const { openWriter, read, poll } = await fifoAtItsEnd()
   const { READABLE, HANGUP } = EndpointReadiness
   const atEnd = { bits: READABLE | HANGUP, nbytes: 0 }
   expect(await poll()).toEqual(atEnd)
   const writer = await openWriter()
-  // The relay has not run since, so the delivery still stands at the earlier end.
   expect(await poll()).toEqual({ bits: 0, nbytes: 0 })
   writer.tryWrite([new TextEncoder().encode("ab")])
   expect(await poll()).toEqual({ bits: READABLE, nbytes: 2 })
   writer.close()
   expect(await poll()).toEqual({ bits: READABLE | HANGUP, nbytes: 2 })
-  expect(await read()).toBe(AGAIN)
-  pipe.pumpRelay()
   expect(await read()).toBe("ab")
   expect(await poll()).toEqual(atEnd)
 })

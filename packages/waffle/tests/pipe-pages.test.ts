@@ -17,7 +17,7 @@ function disposeControllers(): void {
 }
 afterEach(disposeControllers)
 function controller(options: ConstructorParameters<typeof PipeController>[0] = {}) {
-  const pipe = new PipeController({ relay: "manual", ...options })
+  const pipe = new PipeController(options)
   controllers.push(pipe)
   return pipe
 }
@@ -109,8 +109,8 @@ test("a default pipe reserves about a tenth of its former 2.5 MiB, whatever its 
   expect(bytes).toBe(pipeReservationBytes())
   expect(bytes).toBeLessThan(300 * 1024)
   // Payload pages no longer scale with slots: each extra writer slot adds 10 KiB of
-  // reserved pages, and a reader slot only its 328-byte header and page tables.
-  expect(pipeReservationBytes({ maxReaders: 32 }) - bytes).toBe(16 * 328)
+  // reserved pages, and a reader slot only its slot header.
+  expect(pipeReservationBytes({ maxReaders: 32 }) - bytes).toBe(16 * 48)
   expect(pipeReservationBytes({ maxWriters: 32 }) - bytes).toBeLessThan(16 * 11 * 1024)
 })
 
@@ -188,7 +188,7 @@ test("a writer can always write PIPE_BUF bytes while others hold every shared pa
     }
   }
   expect(streams.pending).toBeGreaterThanOrEqual(65536)
-  // Writers leave the delivery reserve and write into their own reserved pages.
+  // The shared pool is full. Writers still have their own reserved pages.
   const shared = pipeSharedPagesInUse(reader.handle()).bytes
   expect(shared).toBe(16)
   expect(writers[3]!.tryWrite([streams.payload(3, 4096)])).toBe(4096)
@@ -226,31 +226,6 @@ test("an atomic write that cannot get its pages leaves none behind", () => {
   drain(reader, streams)
 })
 
-test("relay deliveries progress while writers hold every shared page they may take", () => {
-  const pipe = controller()
-  const first = pipe.retain(1, "read"),
-    second = first.forProcess(2)
-  expect(pipe.mode).toBe("relay")
-  const writers = [3, 4, 5].map((pid) => pipe.retain(pid, "write"))
-  const streams = new Streams(3)
-  for (const [index, writer] of writers.entries()) {
-    for (;;) {
-      const count = writer.tryWrite([streams.payload(index, 65536)])
-      if (count < 0) break
-      streams.wrote(index, count)
-    }
-  }
-  const buffer = new Uint8Array(65536)
-  for (let round = 0; round < 200 && streams.pending > 0; round++) {
-    for (const reader of [first, second]) {
-      const count = reader.tryRead([buffer])
-      if (count > 0) streams.check(buffer.subarray(0, count))
-    }
-    pipe.pumpRelay()
-  }
-  expect(streams.pending).toBe(0)
-})
-
 test.each([8, 64, 4096, 8192, 65536])(
   "multi-writer traffic keeps every write whole and ordered (capacity %i)",
   (capacity) => {
@@ -286,39 +261,35 @@ test.each([8, 64, 4096, 8192, 65536])(
   },
 )
 
-test("relay traffic delivers every byte exactly once and in order", () => {
+test("competing readers take every byte exactly once and in order", () => {
   const action = fc.record({
     length: fc.integer({ min: 1, max: 3000 }),
     readSize: fc.integer({ min: 1, max: 5000 }),
     reader: fc.integer({ min: 0, max: 2 }),
-    pump: fc.boolean(),
   })
   traffic(action, 8000, (steps) => {
     const pipe = controller({ capacity: 8192 })
     const readers = [pipe.retain(1, "read")]
     readers.push(readers[0]!.forProcess(2), readers[0]!.forProcess(3))
-    expect(pipe.mode).toBe("relay")
     const writer = pipe.retain(4, "write")
     const streams = new Streams(1)
-    for (const { length, readSize, reader, pump } of steps) {
+    for (const { length, readSize, reader } of steps) {
       streams.write(writer, 0, length)
       const buffer = new Uint8Array(readSize)
       const read = readers[reader]!.tryRead([buffer])
       if (read > 0) streams.check(buffer.subarray(0, read))
-      if (pump) pipe.pumpRelay()
     }
-    drainRelay(pipe, readers, streams)
+    drainReaders(readers, streams)
   })
 })
 
-function drainRelay(pipe: PipeController, readers: readonly PipeEndpoint[], streams: Streams) {
+function drainReaders(readers: readonly PipeEndpoint[], streams: Streams) {
   for (let round = 0; round < 500 && streams.pending > 0; round++) {
     for (const reader of readers) {
       const buffer = new Uint8Array(4096)
       const read = reader.tryRead([buffer])
       if (read > 0) streams.check(buffer.subarray(0, read))
     }
-    pipe.pumpRelay()
   }
   expect(streams.pending).toBe(0)
 }

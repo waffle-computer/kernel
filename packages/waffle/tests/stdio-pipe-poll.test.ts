@@ -87,7 +87,7 @@ test.each([
 ])(
   "stdio writer reports a lost reader on fd $fd (full=$full, kernel=$kernel)",
   ({ fd, full, kernel }) => {
-    const pipe = new PipeController({ relay: "manual", capacity: 8 })
+    const pipe = new PipeController({ capacity: 8 })
     const reader = pipe.retain(1, "read")
     const writer = pipe.retain(1, "write")
     try {
@@ -112,7 +112,7 @@ test.each([
 )
 
 test("a reader on stdout keeps its queued bytes and hangup, and ordinary stderr stays writable", () => {
-  const pipe = new PipeController({ relay: "manual" })
+  const pipe = new PipeController()
   const reader = pipe.retain(1, "read")
   const writer = pipe.retain(1, "write")
   try {

@@ -2,9 +2,15 @@ import { describe, expect, spyOn, test } from "bun:test"
 import { PipeReturns, inheritedPipes } from "../browser/process-broker/pipes/returns.js"
 import { PipeDirection } from "../core/slot-kind.js"
 import { createSharedControlAllocator, CONTROL_GRANT_STATE_BYTES } from "../memory/control.js"
-import { PipeControl, PipeMode } from "../proc/pipe/control.js"
+import { PipeControl, PipeFlag } from "../proc/pipe/control.js"
 import { OwnPipeBuffers, type OwnPipeBuffersOptions } from "../proc/pipe/own-buffers.js"
-import { BUFFER_USE_AT, returnPipeBuffer, wantPipeBuffer } from "../proc/pipe/reuse.js"
+import {
+  BUFFER_USE_AT,
+  returnPipeBuffer,
+  wantPipeBuffer,
+  trackPipeBuffer,
+  servesUse,
+} from "../proc/pipe/reuse.js"
 import {
   LAST_INCARNATION,
   RING_EPOCH_AT,
@@ -48,7 +54,6 @@ function program(options: Partial<OwnPipeBuffersOptions> = {}) {
   const returns = new PipeReturns()
   const retired: string[] = []
   const broker = new WorkerPipeBroker({
-    relay: "manual",
     returns,
     forward: { register() {}, retire: (_root, id) => void retired.push(id) },
   })
@@ -56,7 +61,7 @@ function program(options: Partial<OwnPipeBuffersOptions> = {}) {
   returns.imageMapped(ROOT, maker, MAKER)
   const buffers = new OwnPipeBuffers({ registry, limit: Infinity, ...options })
   const open = (limits: PipeLimits = LIMITS): Ends => {
-    const controller = new PipeController({ ...limits, registry, buffers, relay: "manual" })
+    const controller = new PipeController({ ...limits, registry, buffers })
     const reader = controller.retain(MAKER, PipeDirection.READ)
     const writer = controller.retain(MAKER, PipeDirection.WRITE)
     const handle = reader.handle()
@@ -140,16 +145,21 @@ describe("a program uses the buffer of a pipe it closed again", () => {
   test("a reused pipe does not pay for the epoll watch of the old one", () => {
     const page = program()
     const old = page.open()
-    const mode = () => Atomics.load(new Int32Array(old.handle.buffer), PipeControl.MODE)
+    const mode = () => Atomics.load(new Int32Array(old.handle.buffer), PipeControl.WATCHED)
     new SharedPipe(old.handle).epollState(RIGHT_FD_READ)
-    expect(mode()).toBe(PipeMode.WATCHED)
+    expect(mode()).toBe(PipeFlag.SET)
+    const edges = new Int32Array(old.handle.buffer, 40, 1)
+    expect(old.writer.tryWrite([bytes("ab")])).toBe(2)
+    expect(old.reader.tryRead([new Uint8Array(1)], 2)).toBe(1)
+    expect(Atomics.load(edges, 0)).toBe(1)
     page.close(old)
     page.ownerAnswers()
     const next = page.open()
     expect(next.handle.buffer).toBe(old.handle.buffer)
     expect(mode()).toBe(0)
+    expect(Atomics.load(edges, 0)).toBe(0)
     new SharedPipe(next.handle).epollState(RIGHT_FD_READ)
-    expect(mode()).toBe(PipeMode.WATCHED)
+    expect(mode()).toBe(PipeFlag.SET)
   })
 
   test("pipes closed unread leave no page taken and none shared by two writers", () => {
@@ -342,7 +352,7 @@ describe("the page returns no buffer a stopped program may still use", () => {
     expect(read(next!.reader)).toBe("new")
   })
 
-  test("a relay loop that wakes after the return loads nothing from the buffer", async () => {
+  test("a closure observer that wakes after the return loads nothing from the buffer", async () => {
     const page = program()
     const first = page.open()
     const realm = new PipeRealm()
@@ -350,11 +360,10 @@ describe("the page returns no buffer a stopped program may still use", () => {
     const { promise: turn, resolve: wakeLoop } = Promise.withResolvers<"ok">()
     const asleep = { async: true, value: turn } as const
     const waitAsync = spyOn(realm.atomics, "waitAsync").mockReturnValue(asleep)
-    const relay = realm.pipes.attachPipeController(first.handle)
-    relay.startRelay()
+    const observer = realm.pipes.attachPipeController(first.handle, { onClosed() {} })
     expect(waitAsync).toHaveBeenCalledTimes(1)
     page.close(first)
-    relay.dispose()
+    observer.dispose()
     page.ownerAnswers()
     const next = page.open()
     expect(next.handle.buffer).toBe(first.handle.buffer)
@@ -557,7 +566,6 @@ describe("a program whose quota is used up", () => {
     const returns = new PipeReturns()
     returns.imageMapped(ROOT, {}, maker)
     const broker = new WorkerPipeBroker({
-      relay: "manual",
       returns,
       forward: { register() {}, retire: (_root, id) => returns.ownerRetired(id) },
     })
@@ -615,3 +623,31 @@ describe("a program whose quota is used up", () => {
     expect(page.registry.wake[0]).toBe(before)
   })
 })
+
+for (const enrolled of [true, false]) {
+  test(`return fences an image without an inherited token when enrollment is unknown, enrolled ${enrolled}`, () => {
+    const registry = enrolled ? new PipePublicationRegistry() : undefined
+    registry?.registerProcess(MAKER)
+    registry?.registerProcess(CHILD)
+    const pipe = new PipeController({ registry })
+    const handle = pipe.sharedHandle()
+    trackPipeBuffer(handle.buffer)
+    const image = {}
+    const returns = new PipeReturns()
+    returns.imageMapped(ROOT, image, CHILD)
+    returns.kernelMapped(handle.id)
+    pipe.retain(MAKER, PipeDirection.READ).close()
+    expect(pipe.closed).toBe(true)
+    pipe.dispose()
+    returns.retired(ROOT, handle)
+    returns.ownerRetired(handle.id)
+    expect(servesUse(handle)).toBe(true)
+    returns.kernelUnmapped(handle.id)
+    expect(servesUse(handle)).toBe(!enrolled)
+    returns.imageUnproven(ROOT, image)
+    expect(returns.pending(handle.id)).toBe(!enrolled)
+    returns.imageStopped(ROOT, image)
+    expect(servesUse(handle)).toBe(false)
+    expect(returns.pending(handle.id)).toBe(false)
+  })
+}

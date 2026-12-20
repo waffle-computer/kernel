@@ -68,11 +68,7 @@ async function expectRetired(broker: WorkerPipeBroker): Promise<void> {
   while (broker.size !== 0 && performance.now() < deadline) await Bun.sleep(1)
   expect(broker.size).toBe(0)
 }
-function pairFixture(
-  relay: "auto" | "manual" = "manual",
-  cellsPerProcess = 32,
-  processCapacity = 16,
-) {
+function pairFixture(cellsPerProcess = 32, processCapacity = 16) {
   const transport = createWorkerProcessTransport({ capacity: processCapacity })
   const messages: WorkerProcessMessage[] = []
   const registry = new PipePublicationRegistry({
@@ -93,7 +89,6 @@ function pairFixture(
       | undefined,
   }
   const broker = new WorkerPipeBroker({
-    relay,
     forward: {
       register: (root, pipe) => route.forward?.register(root, pipe),
       retire: (root, id) => route.forward?.retire(root, id),
@@ -112,8 +107,8 @@ function pairFixture(
   return { transport, messages, notices, route, registry, broker, host }
 }
 /** A host pipe reader exported from process 1, imported into process 2, then closed in process 1. */
-function inheritedReaderFixture(relay: "auto" | "manual") {
-  const f = pairFixture(relay)
+function inheritedReaderFixture() {
+  const f = pairFixture()
   const [reader, writer] = f.host.createPipe()
   const source = new DescriptorTable()
   cleanups.push(() => source.dispose())
@@ -134,7 +129,7 @@ function inheritedReaderFixture(relay: "auto" | "manual") {
   return { broker: f.broker, writer, inherited }
 }
 function processFixture(cellsPerProcess = 32, processCapacity = 16) {
-  const pair = pairFixture("manual", cellsPerProcess, processCapacity)
+  const pair = pairFixture(cellsPerProcess, processCapacity)
   const executableRegistry = new ExecutableRegistry()
   executableRegistry.register("fixture", { module: emptyModule, adapter: "preview1" })
   const contexts = new Map<number, ProcessContext>()
@@ -226,7 +221,7 @@ function processFixture(cellsPerProcess = 32, processCapacity = 16) {
   }
 }
 
-test("worker pipe factory synchronously creates shared-wake endpoints and announces a manual controller", () => {
+test("worker pipe factory synchronously creates shared-wake endpoints and announces a controller", () => {
   const f = pairFixture()
   const [reader, writer] = f.host.createPipe()
   cleanups.push(() => {
@@ -235,7 +230,6 @@ test("worker pipe factory synchronously creates shared-wake endpoints and announ
   })
   expect(reader).toBeInstanceOf(PipeEndpoint)
   expect(f.notices).toHaveLength(1)
-  // Attaching succeeds only when the worker has not already claimed the relay supervisor.
   f.broker.attach(f.notices[0]!)
   expect(writer.tryWrite([encoder.encode("hello")])).toBe(5)
   expect(output(reader)).toBe("hello")
@@ -257,7 +251,7 @@ test("broker deduplicates structured-cloned SAB wrappers using the stable pipe i
 
 test("broker retires closed pipes across repeated default-capacity shell pipelines", () => {
   const transport = createWorkerProcessTransport()
-  const broker = new WorkerPipeBroker({ relay: "manual" })
+  const broker = new WorkerPipeBroker()
   const host = new WorkerPipeHost({ transport })
   cleanups.push(() => broker.dispose())
   for (let iteration = 0; iteration < 4; iteration++) {
@@ -276,7 +270,7 @@ test("broker retires closed pipes across repeated default-capacity shell pipelin
 })
 
 test("automatic broker retires final-closed pipes without another embedding pump", async () => {
-  const f = pairFixture("auto")
+  const f = pairFixture()
   const [reader, writer] = f.host.createPipe()
   cleanups.push(() => {
     reader.close()
@@ -289,7 +283,7 @@ test("automatic broker retires final-closed pipes without another embedding pump
 })
 
 test("automatic broker retires registry-revoked endpoints without guest cleanup", async () => {
-  const f = pairFixture("auto")
+  const f = pairFixture()
   const [reader, writer] = f.host.createPipe()
   cleanups.push(() => {
     reader.close()
@@ -325,8 +319,8 @@ test("broker keeps pipes alive for transferred descendants and EOF readers", () 
   expect(f.broker.size).toBe(0)
 })
 
-test("already-closed pipe announcements do not retain a relay controller", async () => {
-  const f = pairFixture("auto")
+test("already-closed pipe announcements do not retain a controller", async () => {
+  const f = pairFixture()
   const [reader, writer] = f.host.createPipe()
   const handle = structuredClone(reader.handle())
   cleanups.push(() => {
@@ -337,7 +331,7 @@ test("already-closed pipe announcements do not retain a relay controller", async
   writer.close()
   f.broker.attach(handle)
   await expectRetired(f.broker)
-  // A duplicated/delayed notice cannot resurrect the same dead pipe's background relay.
+  // A duplicated/delayed notice cannot resurrect the same dead pipe's closure observer.
   f.broker.attach(structuredClone(handle))
   await expectRetired(f.broker)
 })
@@ -419,29 +413,13 @@ test("shared pipe tokens reject imports into the wrong process", () => {
   f.host.codec().discard(token)
 })
 
-test("broker owns relay pumping for readers inherited into another process", () => {
-  const { broker, writer, inherited } = inheritedReaderFixture("manual")
-  expect(writer.tryWrite([encoder.encode("relay")])).toBe(5)
+test("a codec import reads inherited bytes immediately, even when the writer closes", () => {
+  const { writer, inherited } = inheritedReaderFixture()
+  expect(writer.tryWrite([encoder.encode("hello")])).toBe(5)
+  expect(output(inherited)).toBe("hello")
   expect(output(inherited)).toBe(-PipeErrno.AGAIN)
-  broker.pump()
-  expect(output(inherited)).toBe("relay")
   writer.close()
-  broker.pump()
   expect(output(inherited)).toBe("")
-})
-
-test("codec import automatically attaches the one responsive relay supervisor", async () => {
-  const { writer, inherited } = inheritedReaderFixture("auto")
-  writer.tryWrite([encoder.encode("auto")])
-  // Readiness does not reserve shared pipe bytes. A nonblocking read posts the demand
-  // that lets the responsive controller deliver them to this reader's process ring.
-  let result = output(inherited)
-  const deadline = performance.now() + 1000
-  while (result === -PipeErrno.AGAIN && performance.now() < deadline) {
-    await inherited.waitReadable()
-    result = output(inherited)
-  }
-  expect(result).toBe("auto")
 })
 
 function checkChildPipeTransfer(
@@ -544,7 +522,7 @@ test("sixteen distinct child workers each use IPC and return their registry cell
   expect(f.broker.size).toBe(0)
 })
 
-/** One long-lived root on the real worker-process stack: supervisor, process broker, pipe relay
+/** One long-lived root on the real worker-process stack: supervisor, process broker, pipe broker
  * and the root's own client. Every message crosses structured cloning, as between workers. */
 function rootRuntime(
   capacity: number,
@@ -562,7 +540,6 @@ function rootRuntime(
   registry.registerProcess(rootState.pid)
   const forward: { to?: OwnerHarness["pipeForward"] } = {}
   const pipes = new WorkerPipeBroker({
-    relay: "manual",
     forward: {
       register: (root, pipe) => forward.to?.register(root, pipe),
       retire: (root, id) => forward.to?.retire(root, id),
@@ -952,10 +929,10 @@ for (const preserveExisting of [false, true]) {
     const registry = new PipePublicationRegistry({
       processCapacity: 8,
       cellsPerProcess: 1,
-      maxCells: preserveExisting ? 7 : 3,
+      maxCells: preserveExisting ? 6 : 3,
     })
     registry.registerProcess(1)
-    const broker = new WorkerPipeBroker({ relay: "manual" })
+    const broker = new WorkerPipeBroker()
     const messages: PipeEndpointHandle[] = []
     cleanups.push(() => broker.dispose())
     const host = new WorkerPipeHost({
@@ -1038,4 +1015,76 @@ test("uncomposed codecs fail explicitly on unsupported streams and tokens", () =
   const fd = descriptors.open(terminal, 3n, 3n)
   expect(() => codec.export(descriptors.get(fd)!, 2)).toThrow("unsupported")
   expect(() => codec.import({ kind: "unknown" }, 2)).toThrow("unsupported")
+})
+
+test("continuous shared-wake pipe traffic does not starve page MessagePort tasks", async () => {
+  const { broker, host, registry } = pairFixture()
+  const pairs = Array.from({ length: 4 }, () => host.createPipe())
+  for (const [reader] of pairs) broker.attach(reader.handle(), 1)
+  let standaloneClosed = false
+  const standalone = new PipeController({
+    registry,
+    onClosed: () => {
+      standaloneClosed = true
+    },
+  })
+  const standaloneRead = standalone.retain(1, "read")
+  const standaloneWrite = standalone.retain(1, "write")
+  cleanups.push(() => {
+    standaloneRead.close()
+    standaloneWrite.close()
+    standalone.dispose()
+    for (const [reader, writer] of pairs) {
+      reader.close()
+      writer.close()
+    }
+  })
+
+  const stop = new Int32Array(new SharedArrayBuffer(4))
+  const ready = new Int32Array(new SharedArrayBuffer(4))
+  const spinner = new Worker(
+    `
+      const { workerData } = require("node:worker_threads");
+      const { wake, stop, ready } = workerData;
+      Atomics.store(ready, 0, 1);
+      Atomics.notify(ready, 0);
+      while (Atomics.load(stop, 0) === 0) {
+        Atomics.add(wake, 0, 1);
+        Atomics.notify(wake, 0);
+      }
+    `,
+    { eval: true, workerData: { wake: registry.wake, stop, ready } },
+  )
+  const channel = new MessageChannel()
+  try {
+    while (Atomics.load(ready, 0) === 0) await Bun.sleep(1)
+    for (let i = 0; i < 10; i++) {
+      const received = new Promise<number>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`MessagePort starved at turn ${i}`)), 5000)
+        channel.port2.onmessage = (event) => {
+          clearTimeout(timer)
+          resolve(event.data as number)
+        }
+      })
+      channel.port1.postMessage(i)
+      expect(await received).toBe(i)
+    }
+    expect(broker.size).toBe(pairs.length)
+    expect(standaloneClosed).toBe(false)
+  } finally {
+    Atomics.store(stop, 0, 1)
+    channel.port1.close()
+    channel.port2.close()
+    await spinner.terminate()
+  }
+  for (const [reader, writer] of pairs) {
+    reader.close()
+    writer.close()
+  }
+  standaloneRead.close()
+  standaloneWrite.close()
+  await expectRetired(broker)
+  const deadline = performance.now() + 1000
+  while (!standaloneClosed && performance.now() < deadline) await Bun.sleep(1)
+  expect(standaloneClosed).toBe(true)
 })

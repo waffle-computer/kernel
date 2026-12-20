@@ -422,7 +422,7 @@ const CLOSED_FD = 40
 async function exerciseClosedPipe(lanes: TtyLanes) {
   for (const fd of [0, 1, 2]) expect(lanes.a.call("fd_close", fd)).toBe(0)
   const { source, target, pipes, staging } = execStaging(lanes)
-  const controller = new PipeController({ relay: "manual" })
+  const controller = new PipeController()
   const end = controller.retain(lanes.pid, "write")
   target.bindings.push({
     fd: CLOSED_FD,

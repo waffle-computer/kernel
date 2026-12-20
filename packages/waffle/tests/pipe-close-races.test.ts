@@ -32,23 +32,22 @@ interface Race {
 }
 type Ends = ReturnType<typeof makePipe>
 
-function makePipe(relay: boolean) {
+function makePipe(sharedReader: boolean) {
   const realm = new PipeRealm()
-  const pipe = new PipeController({ relay: "manual" })
+  const pipe = new PipeController()
   controllers.push(pipe)
   const reader = pipe.retain(1, PipeDirection.READ)
   const writer = pipe.retain(2, PipeDirection.WRITE)
-  // A second reader process makes the pipe relay for good.
-  if (relay) pipe.retain(3, PipeDirection.READ).close()
+  if (sharedReader) pipe.retain(3, PipeDirection.READ).close()
   const view = new realm.pipes.SharedPipe(pipe.sharedHandle())
   return { realm, pipe, reader, writer, view }
 }
 
 /** Every result of `call` with `step` run before one of its atomic loads, for each load. */
-function resultsOf(relay: boolean, prepare: (ends: Ends) => Race): number[] {
+function resultsOf(sharedReader: boolean, prepare: (ends: Ends) => Race): number[] {
   const results = new Set<number>()
   for (let at = 1; ; at++) {
-    const ends = makePipe(relay)
+    const ends = makePipe(sharedReader)
     const { step, call, after } = prepare(ends)
     const { atomics } = ends.realm
     const { load } = atomics
@@ -95,9 +94,7 @@ const writePolls = {
       view.epollState(RIGHT_FD_WRITE).mask,
 }
 
-// The last writer writes and closes while another reader opens, and the relay takes the byte out of
-// the writer's ring. The first reader then finds no writers and an empty ring, but not the end.
-test("a byte the relay just took is read before end of file", () => {
+test("an inherited reader sees the final byte before end of file", () => {
   const results = resultsOf(false, ({ realm, pipe, reader, writer }) => {
     const first = realm.adopt(reader)
     let second: PipeEndpoint | undefined
@@ -106,15 +103,12 @@ test("a byte the relay just took is read before end of file", () => {
         writer.tryWrite([byte])
         writer.close()
         second = pipe.retain(4, PipeDirection.READ)
-        read(second)
-        pipe.pumpRelay()
       },
       call: () => read(first),
       after: (result) => {
         expect(result).not.toBe(END_OF_FILE)
         const bytes = Math.max(result, 0) + Math.max(read(second!), 0)
         expect(bytes).toBe(1)
-        pipe.pumpRelay()
         expect(read(first)).toBe(END_OF_FILE)
         expect(read(second!)).toBe(END_OF_FILE)
       },
@@ -174,8 +168,8 @@ describe("a pipe with no readers", () => {
   })
 })
 
-for (const relay of [false, true]) {
-  const mode = relay ? "relay" : "direct"
+for (const sharedReader of [false, true]) {
+  const mode = sharedReader ? "shared" : "direct"
 
   describe(`a ${mode} pipe with no writers`, () => {
     const steps: Record<string, (ends: Ends) => () => void> = {
@@ -189,7 +183,7 @@ for (const relay of [false, true]) {
     for (const [name, stepOf] of Object.entries(steps)) {
       const brieflyOpen = name.startsWith("a writer")
       test(`ends a read while ${name}`, () => {
-        const results = resultsOf(relay, (ends) => {
+        const results = resultsOf(sharedReader, (ends) => {
           const reader = ends.realm.adopt(ends.reader)
           ends.writer.close()
           return { step: stepOf(ends), call: () => read(reader) }
@@ -198,7 +192,7 @@ for (const relay of [false, true]) {
       })
       for (const [kind, poll] of Object.entries(readPolls)) {
         test(`reports the hangup to ${kind} while ${name}`, () => {
-          const results = resultsOf(relay, (ends) => {
+          const results = resultsOf(sharedReader, (ends) => {
             const call = poll(ends)
             ends.writer.close()
             return { step: stepOf(ends), call }
@@ -206,7 +200,7 @@ for (const relay of [false, true]) {
           expectOnly(results, brieflyOpen ? [POLLHUP, NOTHING_READY] : [POLLHUP])
         })
         test(`reports its unread bytes and the hangup to ${kind} while ${name}`, () => {
-          const results = resultsOf(relay, (ends) => {
+          const results = resultsOf(sharedReader, (ends) => {
             const call = poll(ends)
             ends.writer.tryWrite([byte])
             ends.writer.close()
@@ -226,19 +220,17 @@ for (const relay of [false, true]) {
           writer.close()
         }
       },
-      // The supervisor takes the byte out of the writer's ring.
-      "before a reader opens and the relay runs": ({ pipe, writer }) => {
+      "before a reader opens": ({ pipe, writer }) => {
         return () => {
           writer.tryWrite([byte])
           writer.close()
-          read(pipe.retain(4, PipeDirection.READ))
-          pipe.pumpRelay()
+          pipe.retain(4, PipeDirection.READ)
         }
       },
     }
     for (const [name, stepOf] of Object.entries(steps)) {
       test(`never ends a read before the last byte, ${name}`, () => {
-        const results = resultsOf(relay, (ends) => {
+        const results = resultsOf(sharedReader, (ends) => {
           const reader = ends.realm.adopt(ends.reader)
           return { step: stepOf(ends), call: () => read(reader) }
         })
@@ -246,7 +238,7 @@ for (const relay of [false, true]) {
       })
       for (const [kind, poll] of Object.entries(readPolls)) {
         test(`never reports the hangup to ${kind} without the last byte, ${name}`, () => {
-          const results = resultsOf(relay, (ends) => {
+          const results = resultsOf(sharedReader, (ends) => {
             return { call: poll(ends), step: stepOf(ends) }
           })
           expectOnly(results, [NOTHING_READY, POLLIN, POLLIN | POLLHUP])
@@ -311,7 +303,7 @@ function runUntil(
   }
 }
 function twoSlots() {
-  const pipe = new PipeController({ relay: "manual", maxReaders: 2 })
+  const pipe = new PipeController({ maxReaders: 2 })
   controllers.push(pipe)
   const old = pipe.retain(1, PipeDirection.READ)
   const writer = pipe.retain(2, PipeDirection.WRITE)
@@ -386,11 +378,9 @@ describe("a reader that opens while the only other one closes", () => {
   })
 })
 
-// After the last close a relay read can return EAGAIN while the bytes wait for a delivery. An
-// `EPOLLET` watch must still hear when that read would get on, as the kernel's registry reports it.
 describe("an edge-triggered watch after the last close", () => {
   async function watched() {
-    const pipe = new PipeController({ relay: "manual" })
+    const pipe = new PipeController()
     controllers.push(pipe)
     const reader = pipe.retain(10, PipeDirection.READ)
     const other = pipe.retain(11, PipeDirection.READ)
@@ -402,7 +392,7 @@ describe("an edge-triggered watch after the last close", () => {
   }
 
   test("on a direct pipe hears the bytes, the close and nothing for the read after it", async () => {
-    const pipe = new PipeController({ relay: "manual" })
+    const pipe = new PipeController()
     controllers.push(pipe)
     const reader = pipe.retain(10, PipeDirection.READ)
     const writer = pipe.retain(12, PipeDirection.WRITE)
@@ -417,33 +407,14 @@ describe("an edge-triggered watch after the last close", () => {
     watch.close()
   })
 
-  test("hears the end once another reader drains the last byte", async () => {
-    const { pipe, reader, other, writer, watch } = await watched()
+  test("reports the last write and hangup once across competing readers", async () => {
+    const { reader, other, writer, watch } = await watched()
     expect(readOne(other)).toBe(AGAIN)
     expect(writer.tryWrite([byte])).toBe(1)
     writer.close()
     expect(watch.wait()).toBe(POLLIN | POLLHUP)
-    // The delivery to the other reader is an edge here too, as Linux wakes every reader.
-    pipe.pumpRelay()
-    watch.wait()
-    expect(readOne(reader)).toBe(AGAIN)
-    expect(watch.wait()).toBe(NOTHING_READY)
     expect(readOne(other)).toBe(1)
-    expect(watch.wait() & POLLHUP).toBe(POLLHUP)
-    expect(readOne(reader)).toBe(END_OF_FILE)
-    watch.close()
-  })
-
-  test("hears the delivery a read that returned EAGAIN waits for", async () => {
-    const { pipe, reader, writer, watch } = await watched()
-    expect(writer.tryWrite([byte])).toBe(1)
-    writer.close()
-    expect(watch.wait()).toBe(POLLIN | POLLHUP)
-    expect(readOne(reader)).toBe(AGAIN)
     expect(watch.wait()).toBe(NOTHING_READY)
-    pipe.pumpRelay()
-    expect(watch.wait() & POLLIN).toBe(POLLIN)
-    expect(readOne(reader)).toBe(1)
     expect(readOne(reader)).toBe(END_OF_FILE)
     watch.close()
   })
@@ -462,7 +433,6 @@ describe("an edge-triggered watch after the last close", () => {
       const { end, edges } = turns[turn % turns.length]!
       if (edges.wait() === NOTHING_READY) continue
       read = Math.max(readOne(end), 0)
-      pipe.pumpRelay()
     }
     expect(read).toBe(1)
     watch.close()

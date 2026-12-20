@@ -1221,7 +1221,7 @@ test("a kernel-released that races a failed stop still releases the authority la
 test("a retired pipe's hold ends once the owner reports it dropped the pipe", async () => {
   const worker = new InProcessOwnerWorker()
   const { host, key, root, filesystem } = chargedOwner(() => worker as unknown as Worker)
-  const pipes = [new PipeController({ relay: "manual" }), new PipeController({ relay: "manual" })]
+  const pipes = [new PipeController(), new PipeController()]
   const [retired, live] = pipes.map((pipe) => pipe.retain(root.pid, "read"))
   try {
     host.registerImage(key, root, filesystem)
@@ -1730,7 +1730,7 @@ test("a retired unstarted command keeps its request area charged until counted p
   const baseline = reservations.snapshot().reservedBytes
   const image = host.registerImage(key, root, filesystem, "command")
   const lanes = Reflect.get(host, "lanes") as Map<number, unknown>
-  const pipe = new PipeController({ relay: "manual" })
+  const pipe = new PipeController()
   const end = pipe.retain(root.pid, "read")
   try {
     const withArea = baseline + OWNER_LANE_BYTES + OWNER_BODY_MAX_BYTES
