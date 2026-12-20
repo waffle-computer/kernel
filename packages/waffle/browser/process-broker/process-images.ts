@@ -68,6 +68,7 @@ import { type RuntimeHostIdentity } from "../process-context.js"
 import {
   directoryAdmissionVersion,
   directoryReaperPid,
+  settlePendingDirectoryDiagnostic,
   commitDirectoryAdmission,
   isCollectedProcess,
 } from "../../proc/directory.js"
@@ -1173,6 +1174,8 @@ export class ProcessImages {
     child.acknowledged = alone
     // The terminal claim comes first; resources retire after it.
     reportImageExit(context, data, entered)
+    if (!entered && data.type === WorkerMessageType.ERROR)
+      settlePendingDirectoryDiagnostic(child.transport)
     this.disposeNotifications(child)
     this.disposeNetwork(child)
     if (alone) child.reaped = this.options.filesystem.reap(filesystem)
@@ -1216,8 +1219,10 @@ export class ProcessImages {
       throw error
     }
     // The terminal claim comes first; the network and an unstarted bootstrap retire after it.
-    if (status !== 0) context.startFailed(event.error ?? new Error(event.message))
-    else
+    if (status !== 0) {
+      context.startFailed(event.error ?? new Error(event.message))
+      settlePendingDirectoryDiagnostic(child.transport)
+    } else
       context.fail(
         new Error(event.message),
         child.threadPark?.permitted ? MAIN_THREAD_ID : undefined,
@@ -1485,6 +1490,7 @@ export class ProcessImages {
       const errors: unknown[] = []
       if (child.replacing) await settleStop(() => this.stopAcceptedAdapter(child), errors)
       await settleStop(() => this.stopNativeResources(child), errors)
+      if (!replacing) settlePendingDirectoryDiagnostic(child.transport)
       if (errors.length) {
         // Cleanup after a failed terminate proves nothing: keep group memory and capacity.
         child.group?.failed()
@@ -1525,6 +1531,7 @@ export class ProcessImages {
     if (!replacing && !child.replacing) this.host.signalStop(child.context.pid)
     const fence = replacing ? this.imageFence(child) : this.host.quiesceProcess(child.context.pid)
     child.stopping = (fence ? fence.then(stop) : stop()).catch((error) => {
+      if (!replacing) settlePendingDirectoryDiagnostic(child.transport)
       this.host.failObservation(child.context.pid, error)
       child.group?.failed()
       child.workerImage?.stopFailed([error])

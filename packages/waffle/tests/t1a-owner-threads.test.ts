@@ -100,7 +100,14 @@ type Process = ReturnType<typeof process>
 class CheckedOutcome extends OutcomeCell {
   readonly #onCheck: () => void
   constructor(source: OutcomeCell, onCheck: () => void) {
-    super(source.cells, source.pid, source.validity, source.diagnostic, source.arbiter)
+    super(
+      source.cells,
+      source.pid,
+      source.validity,
+      source.diagnostic,
+      source.arbiter,
+      source.diagnosticPool,
+    )
     this.#onCheck = onCheck
   }
   override check(): void {

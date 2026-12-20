@@ -25,7 +25,17 @@ import {
   reviveTaggedCells,
   type TaggedCellsTransfer,
 } from "./control.ts"
-import { OUTCOME_TAG_MASK } from "./directory/admission.ts"
+import {
+  OUTCOME_TAG_MASK,
+  OutcomeTag,
+  type DiagnosticPoolDescriptor,
+} from "./directory/admission.ts"
+import {
+  readDirectoryDiagnostic,
+  settleUnavailableDirectoryDiagnostic,
+  validateDiagnosticPool,
+  writeDirectoryDiagnostic,
+} from "./directory/diagnostic-pool.ts"
 import {
   arbiterSelection,
   SELECTION_LIMIT,
@@ -66,6 +76,7 @@ export interface OutcomeCellTransfer extends BootstrapClaimed {
   running: bigint
   validity: CellValidity
   diagnostic?: TaggedCellsTransfer
+  diagnosticPool?: DiagnosticPoolDescriptor
   arbiter?: TaggedCellsTransfer
 }
 export interface OutcomeWordTransfer extends BootstrapClaimed {
@@ -94,6 +105,7 @@ export class OutcomeCell {
   readonly pid: number
   readonly validity: CellValidity
   readonly diagnostic?: TaggedCells
+  readonly diagnosticPool?: DiagnosticPoolDescriptor
   /** The row's process arbiter: a terminal claim moves it to `EXITING` before its own CAS. */
   readonly arbiter?: TaggedCells
   private readonly identity: BigInt64Array
@@ -103,11 +115,13 @@ export class OutcomeCell {
     validity: CellValidity,
     diagnostic?: TaggedCells,
     arbiter?: TaggedCells,
+    diagnosticPool?: DiagnosticPoolDescriptor,
   ) {
     this.cells = cells
     this.pid = pid
     this.validity = validity
     this.diagnostic = diagnostic
+    this.diagnosticPool = diagnosticPool
     this.arbiter = arbiter
     this.running = BigIntConstructor(pid) << 3n
     this.identity = new BigInt64ArrayConstructor(validity.buffer, validity.byteOffset, 1)
@@ -137,10 +151,6 @@ const STANDALONE_WORDS =
     (START_DIAGNOSTIC_WORDS * Int32ArrayConstructor.BYTES_PER_ELEMENT) /
       BigInt64ArrayConstructor.BYTES_PER_ELEMENT,
   )
-function diagnosticCells(word: OutcomeWord): ControlCells | undefined {
-  if (isInstance(word, OutcomeCell)) return word.diagnostic
-  return standaloneDiagnostic(word)
-}
 function standaloneDiagnostic(word: BigInt64Array): Int32Array {
   return new Int32ArrayConstructor(
     typedArrayBuffer(word),
@@ -149,9 +159,9 @@ function standaloneDiagnostic(word: BigInt64Array): Int32Array {
     START_DIAGNOSTIC_WORDS,
   )
 }
-function writeDiagnostic(word: OutcomeWord, text: string): void {
-  const cells = diagnosticCells(word)
-  if (!cells || controlCas(cells, 0, 0, -1) !== 0) return
+function writeStandaloneDiagnostic(word: BigInt64Array, text: string): void {
+  const cells = standaloneDiagnostic(word)
+  if (controlCas(cells, 0, 0, -1) !== 0) return
   const bytes = diagnosticBytes(text),
     length = typedArrayLength(bytes)
   for (let offset = 0; offset < length; offset += Int32ArrayConstructor.BYTES_PER_ELEMENT) {
@@ -164,6 +174,14 @@ function writeDiagnostic(word: OutcomeWord, text: string): void {
     controlStore(cells, cell, value)
   }
   controlStore(cells, 0, length + 1)
+}
+function writeDiagnostic(word: OutcomeWord, text: string): void {
+  if (isInstance(word, OutcomeCell)) {
+    if (!word.diagnostic) return
+    writeDirectoryDiagnostic(word.diagnostic, word.diagnosticPool, word.pid, text)
+    return
+  }
+  writeStandaloneDiagnostic(word, text)
 }
 function publishDiagnostic(word: OutcomeWord, text: string): void {
   try {
@@ -179,16 +197,13 @@ function settleUnavailableDiagnostic(word: OutcomeWord): void {
       atomicsStore(word, STANDALONE_DIAGNOSTIC_WORD, DIAGNOSTIC_COMPLETE_EMPTY)
       return
     }
-    if (word.diagnostic) controlStore(word.diagnostic, 0, 1)
+    if (word.diagnostic) settleUnavailableDirectoryDiagnostic(word.diagnostic)
   } catch {
     // Collection revokes diagnostic writes along with the original process incarnation.
   }
 }
-/** Null means the winning producer is still copying its diagnostic. */
-export function readStartDiagnostic(word: OutcomeWord): string | null {
-  if (readOutcome(word)?.kind !== ProcessExitKind.START_FAILED) return ""
-  const cells = diagnosticCells(word)
-  if (!cells) return ""
+function readStandaloneDiagnostic(word: BigInt64Array): string | null {
+  const cells = standaloneDiagnostic(word)
   const published = controlLoad(cells)
   if (published <= 0) return null
   const length = published - 1
@@ -199,6 +214,15 @@ export function readStartDiagnostic(word: OutcomeWord): string | null {
     bytes[offset] = controlLoad(cells, cell) >>> ((offset & 3) * 8)
   }
   return diagnosticText(bytes)
+}
+/** Null means the winning producer is still copying its diagnostic. */
+export function readStartDiagnostic(word: OutcomeWord): string | null {
+  if (readOutcome(word)?.kind !== ProcessExitKind.START_FAILED) return ""
+  if (isInstance(word, OutcomeCell)) {
+    if (!word.diagnostic) return ""
+    return readDirectoryDiagnostic(word.diagnostic, word.diagnosticPool, word.pid, word.validity)
+  }
+  return readStandaloneDiagnostic(word)
 }
 /** Standalone outcomes do not recycle and use the zero running sentinel. */
 export function outcomeWord(source?: OutcomeWord | SharedArrayBuffer): OutcomeWord {
@@ -227,6 +251,13 @@ export function serializeOutcome(source: OutcomeWord): OutcomeCellTransfer | Out
       running: source.running,
       validity: source.validity,
       diagnostic: source.diagnostic ? serializeTaggedCells(source.diagnostic) : undefined,
+      diagnosticPool: source.diagnosticPool
+        ? {
+            buffer: source.diagnosticPool.buffer,
+            claimsByteOffset: source.diagnosticPool.claimsByteOffset,
+            slotsByteOffset: source.diagnosticPool.slotsByteOffset,
+          }
+        : undefined,
       arbiter: source.arbiter ? serializeTaggedCells(source.arbiter) : undefined,
     }
   outcomeWord(source)
@@ -255,6 +286,7 @@ export function reviveOutcome(source: OutcomeTransfer): OutcomeWord {
       source.validity,
       source.diagnostic ? reviveTaggedCells(source.diagnostic) : undefined,
       source.arbiter ? reviveTaggedCells(source.arbiter) : undefined,
+      source.diagnosticPool ? validateDiagnosticPool(source.diagnosticPool) : undefined,
     )
   }
   throw new TypeError("invalid outcome transfer")
@@ -381,7 +413,7 @@ function outcomeTag(kind: ProcessExit["kind"]): bigint {
  * publication. Every other selection is below it.
  */
 const OVERSIZED_SELECTION = SELECTION_LIMIT - 1
-const START_FAILED_TAG = 3n
+const START_FAILED_TAG = OutcomeTag.START_FAILED
 /** `exited 126`: a startup failure that lost the race with executable entry. */
 const ENTERED_FAILURE_OUTCOME = terminalValue({ kind: ProcessExitKind.EXITED, code: 126 }, false)
 /**

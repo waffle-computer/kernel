@@ -8,6 +8,7 @@ import {
 import { installSharedControlAllocator } from "../memory/control.js"
 import {
   CPU_MAIN_SLOT_WORDS,
+  DIAGNOSTIC_POOL_BYTES,
   directoryBytes,
   HEADER_BYTES,
   JOB_WORDS,
@@ -50,10 +51,14 @@ test("the process row includes run state, image context, linear memory, terminal
 
 test("a root's directory is declared and charged at the width the row layout gives it", () => {
   const declared =
-    HEADER_BYTES + ROOT_CAPACITY * (PROCESS_WORDS + JOB_WORDS) * 8 + SECONDARY_CPU_POOL_BYTES
+    HEADER_BYTES +
+    ROOT_CAPACITY * (PROCESS_WORDS + JOB_WORDS) * 8 +
+    SECONDARY_CPU_POOL_BYTES +
+    DIAGNOSTIC_POOL_BYTES
   expect(declared).toBe(directoryBytes(ROOT_CAPACITY))
-  // Per-row CPU fold seqlock + 48-byte main slot + directory-wide 4 KiB secondary pool.
-  expect(declared).toBe(9_621_552)
+  // Per-row CPU fold seqlock, 48-byte main slot and diagnostic slot index, plus
+  // directory-wide 4 KiB secondary CPU pool and 16-slot (131,328 B) diagnostic tail pool.
+  expect(declared).toBe(1_364_272)
   checkBudget(declared, declared)
   checkBudget(declared, declared - 1)
 })

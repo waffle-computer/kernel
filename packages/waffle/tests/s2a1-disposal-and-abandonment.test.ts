@@ -24,7 +24,6 @@ import { ProcessIdentityAllocator } from "../proc/identity.js"
 import { claimOutcome } from "../proc/outcome.js"
 import type { OwnerLaunchPayload } from "../proc/owner/spawn.js"
 import { ExecutableRegistry } from "../proc/registry.js"
-import { START_DIAGNOSTIC_WORDS } from "../proc/start-diagnostic.js"
 import type { SpawnFinalizer } from "../proc/supervisor/spawn-finalizer.js"
 import { ProcessTable } from "../proc/table.js"
 import { createWorkerProcessTransport, type WorkerProcessTransport } from "../proc/worker-client.js"
@@ -38,12 +37,10 @@ import {
   spawnableFilesystem,
 } from "./owner-page-helpers.js"
 import { createTestVfsIdentity } from "./vfs-test-fs.js"
-import { HEADER_BYTES, PROCESS_WORDS } from "../proc/directory/admission.js"
+import { HEADER_BYTES, PROCESS_WORDS, STAMP_WITNESS } from "../proc/directory/admission.js"
 
 /** The owner Worker's lock client id, distinct from the page's. */
 const OWNER_LOCK_CLIENT = "owner-worker"
-
-const STAMP_WITNESS = 86 + START_DIAGNOSTIC_WORDS
 
 const minimalWasm = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))
 
