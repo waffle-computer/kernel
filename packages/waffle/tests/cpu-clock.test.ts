@@ -2,29 +2,39 @@ import { afterEach, expect, test } from "bun:test"
 import { startWorkerCpuClock, type WorkerCpuClock } from "../browser/worker/cpu-clock.js"
 import { createJobStopController } from "../browser/worker/job-stop.js"
 import {
-  MICROS_PER_TICK,
-  NOT_RUNNING,
-  startMark,
-  ticksSinceMark,
+  microsSinceMark,
+  NOT_RUNNING_MICROS,
+  startMarkMicros,
 } from "../core/control/clock-ticks.js"
-import { PARK_LANE_BYTES, parkLaneStartMark } from "../core/control/park-lane.js"
-import { directoryRow, PROCESS_WORDS, SLOT_CPU } from "../proc/directory/admission.js"
+import { PARK_LANE_BYTES, ParkLaneWord } from "../core/control/park-lane.js"
+import { directoryRow, PROCESS_WORDS } from "../proc/directory/admission.js"
 import {
+  type BoundCpuSlot,
+  cpuHalfWords,
+  CpuSlotWord,
+  extractCpuSeq,
+  findFreeSecondaryCpuSlot,
+} from "../proc/directory/cpu-slots.js"
+import {
+  addSlotCpu,
+  bindMainCpuSlot,
+  bindSecondaryCpuSlot,
   chargeCpuTime,
   childrenCpuTime,
   cpuAccount,
   cpuMicros,
   creditChildCpuTime,
   emptyCpuWord,
+  foldImageCpuSlot,
   handOverThreadCpuTime,
   inheritedThreadCpuTime,
   MAX_CPU_MICROS,
   processCpuTime,
+  readRawProcessCpu,
 } from "../proc/directory/cpu-time.js"
-import { type DirectoryHandle, returnDirectoryProcess } from "../proc/directory.js"
+import { directoryState, type DirectoryHandle, returnDirectoryProcess } from "../proc/directory.js"
 import { atomicsWait, observeWorkerWrites } from "../proc/intrinsics/core.js"
 import { controlLoad, controlStore } from "../core/control/cells.js"
-import { imageCharge } from "../proc/owner/procfs.js"
 import { OwnerThreads } from "../proc/owner/threads.js"
 import { selectOutcome } from "../proc/outcome.js"
 import { encodeJobStop, JOB_STOP_ACK_FUTEX } from "../proc/signals.js"
@@ -34,7 +44,6 @@ import { accountOf } from "./fixtures/cpu-time.js"
 import { procRows } from "./fixtures/proc-rows.js"
 
 const HOUR_MS = 3_600_000
-const LAST_MARK = 0xffff_ffff
 /** A wait that really sleeps, as briefly as one can. */
 const SHORTEST_WAIT_MS = 0.001
 /** Ends a wait that should have returned at once. */
@@ -45,10 +54,18 @@ afterEach(() => {
   for (const step of cleanup.splice(0).toReversed()) step()
 })
 
+let nextPublicTid = 10_000
+
 interface TimelineOptions {
   readonly secondary?: boolean
   /** Uptime when the realm's own clock reads zero. Realms disagree after a device sleep. */
   readonly bootAt?: number
+}
+
+function activeStartMark(slot: BoundCpuSlot): bigint {
+  const ctrl = Atomics.load(slot.words, slot.base + CpuSlotWord.CTRL)
+  const half = cpuHalfWords(extractCpuSeq(ctrl) & 1n)
+  return Atomics.load(slot.words, slot.base + half.start)
 }
 
 /** One image on a clock the test moves. `wait` blocks for `ms`, `run` computes for `ms`. */
@@ -68,7 +85,23 @@ function timeline(
   }
   const boot = { sinceBoot: () => bootAt + at, bootEpochMs: 0 }
   const lane = new SharedArrayBuffer(PARK_LANE_BYTES)
-  const charge = imageCharge(process, lane, boot)
+  let bound: BoundCpuSlot
+  if (secondary) {
+    const publicTid = nextPublicTid++
+    Atomics.store(new Int32Array(lane), ParkLaneWord.SECONDARY_TASK, publicTid)
+    const poolIndex = findFreeSecondaryCpuSlot(process.directory)
+    if (poolIndex === undefined) throw new Error("secondary CPU pool exhausted")
+    const logicalPid = directoryState(process).processIdentity.pid
+    bound = bindSecondaryCpuSlot(process, logicalPid, publicTid, poolIndex, boot.sinceBoot())
+  } else {
+    bound = bindMainCpuSlot(process, boot.sinceBoot())
+  }
+  let charged = false
+  const charge = () => {
+    if (charged) return
+    charged = true
+    foldImageCpuSlot(process, bound, boot.sinceBoot())
+  }
   const clock: WorkerCpuClock = startWorkerCpuClock({
     lane,
     laneId: 1,
@@ -77,13 +110,17 @@ function timeline(
     now,
     boot,
   })
-  cleanup.push(() => clock.stop())
+  cleanup.push(() => {
+    clock.stop()
+    charge()
+  })
   const word = new Int32Array(new SharedArrayBuffer(4))
   return {
     clock,
+    bound,
     /** The process owner's charge, as it stops this image. */
     charge,
-    mark: () => Atomics.load(parkLaneStartMark(lane), 0) >>> 0,
+    mark: () => activeStartMark(bound),
     lane,
     run: (ms: number) => {
       at += ms
@@ -96,33 +133,34 @@ function timeline(
   }
 }
 
-const own = (handle: DirectoryHandle) => processCpuTime(accountOf(handle))
-const machine = (handle: DirectoryHandle) =>
-  Number(Atomics.load(directoryRow(handle.directory, handle.slot), SLOT_CPU))
+const own = (handle: DirectoryHandle) => processCpuTime(handle.directory, handle.slot, handle.pid)
+const machine = (handle: DirectoryHandle) => {
+  const totals: number[] = []
+  addSlotCpu(handle.directory, totals)
+  return totals[handle.slot] ?? 0
+}
 
-test("a start mark is never zero, stops at its maximum and never reads backwards", () => {
-  expect(startMark(0)).toBe(1)
-  expect(startMark(9.99)).toBe(1)
-  expect(startMark(10)).toBe(2)
-  expect(startMark(-HOUR_MS)).toBe(1)
-  expect(startMark(LAST_MARK * 10 + HOUR_MS)).toBe(LAST_MARK)
-  expect(ticksSinceMark(startMark(0), 25)).toBe(2)
-  expect(ticksSinceMark(startMark(HOUR_MS), 25)).toBe(0)
-  expect(ticksSinceMark(NOT_RUNNING, HOUR_MS)).toBe(0)
-  expect(ticksSinceMark(LAST_MARK, LAST_MARK * 10 + HOUR_MS)).toBe(0)
+test("a microsecond start mark is never zero and never reads backwards", () => {
+  expect(startMarkMicros(0)).toBe(1n)
+  expect(startMarkMicros(9.99)).toBe(9_991n)
+  expect(startMarkMicros(10)).toBe(10_001n)
+  expect(startMarkMicros(-HOUR_MS)).toBe(1n)
+  expect(microsSinceMark(startMarkMicros(0), 25)).toBe(25_000n)
+  expect(microsSinceMark(startMarkMicros(HOUR_MS), 25)).toBe(0n)
+  expect(microsSinceMark(NOT_RUNNING_MICROS, HOUR_MS)).toBe(0n)
 })
 
 test("a stretch that starts in the first 10 ms after boot is counted", () => {
   const { root } = procRows(1, 1)
   const image = timeline(root)
-  expect(image.mark()).not.toBe(NOT_RUNNING)
+  expect(image.mark()).not.toBe(NOT_RUNNING_MICROS)
   image.run(5)
   image.wait(100)
   expect(own(root)).toBe(5_000)
-  expect(image.mark()).not.toBe(NOT_RUNNING)
+  expect(image.mark()).not.toBe(NOT_RUNNING_MICROS)
 })
 
-test("stretches far shorter than the mark's 10 ms steps add up exactly", () => {
+test("stretches far shorter than 10 ms add up exactly", () => {
   const { root } = procRows(1, 1)
   const image = timeline(root, { bootAt: HOUR_MS })
   for (let count = 0; count < 2_000; count++) {
@@ -149,7 +187,7 @@ test("waiting takes no time, and a reading settles the stretch so far", () => {
   run(3)
   clock.stop()
   expect(own(root)).toBe(45_000)
-  expect(mark()).toBe(NOT_RUNNING)
+  expect(mark()).toBe(NOT_RUNNING_MICROS)
 })
 
 test("a wait that returns at once reads no clock and belongs to the running stretch", () => {
@@ -212,7 +250,7 @@ test("images whose clocks disagree by an hour still add only what they ran", () 
   const { root } = procRows(1, 1)
   let last = 0
   for (const bootAt of [HOUR_MS, 0, 2 * HOUR_MS, 5]) {
-    const { clock, run, wait } = timeline(root, { secondary: true, bootAt })
+    const { clock, run, wait, charge } = timeline(root, { secondary: true, bootAt })
     run(10)
     wait(10)
     run(5)
@@ -220,6 +258,7 @@ test("images whose clocks disagree by an hour still add only what they ran", () 
     expect(clock.threadTime()).toBe(15_000)
     last = clock.processTime()
     clock.stop()
+    charge()
   }
   expect(own(root)).toBe(60_000)
 })
@@ -240,15 +279,18 @@ test("exec hands the calling thread's time to the new main thread, and not to it
   const main = timeline(root)
   main.run(30)
   main.clock.stop()
+  main.charge()
   const caller = timeline(root, { secondary: true })
   caller.run(12)
   handOverThreadCpuTime(accountOf(root), caller.clock.threadTime())
   caller.clock.stop()
+  caller.charge()
   const next = timeline(root)
   next.run(1)
   expect(next.clock.threadTime()).toBe(13_000)
   expect(next.clock.processTime()).toBe(43_000)
   next.clock.stop()
+  next.charge()
   expect(timeline(root, { secondary: true }).clock.threadTime()).toBe(0)
 })
 
@@ -267,7 +309,7 @@ test("a Worker killed inside a stretch is charged for it once", () => {
   expect(own(root)).toBe(50_000)
 })
 
-test("a Worker killed while it waits, or between its swap and its add, adds nothing more", () => {
+test("a Worker killed while it waits, or after owner seal, adds nothing more", () => {
   const { root } = procRows(1, 1)
   const image = timeline(root)
   image.run(50)
@@ -277,28 +319,30 @@ test("a Worker killed while it waits, or between its swap and its add, adds noth
   expect(own(root)).toBe(50_000)
   const killed = timeline(root)
   killed.run(50)
-  expect(Atomics.exchange(parkLaneStartMark(killed.lane), 0, NOT_RUNNING)).not.toBe(NOT_RUNNING)
   killed.charge()
-  expect(own(root)).toBe(50_000)
+  expect(own(root)).toBe(100_000)
+  killed.run(25)
+  killed.clock.settle()
+  killed.clock.stop()
+  killed.charge()
+  expect(own(root)).toBe(100_000)
 })
 
 test("the owner never charges less than nothing or more than the image's age", () => {
   const { root } = procRows(1, 1)
   let now = 1_000
   const clock = { sinceBoot: () => now, bootEpochMs: 0 }
-  const stop = (mark: number, ranMs: number) => {
-    const lane = new SharedArrayBuffer(PARK_LANE_BYTES)
-    const charge = imageCharge(root, lane, clock)
-    Atomics.store(parkLaneStartMark(lane), 0, mark)
+  const stop = (mark: bigint, ranMs: number) => {
+    const bound = bindMainCpuSlot(root, clock.sinceBoot())
+    Atomics.store(bound.words, bound.base + CpuSlotWord.HALF_0_START, mark)
     now += ranMs
     const before = own(root)!
-    charge()
+    foldImageCpuSlot(root, bound, clock.sinceBoot())
     return own(root)! - before
   }
-  expect(stop(startMark(HOUR_MS), 500)).toBe(0)
-  expect(stop(startMark(0), 70)).toBe(7 * MICROS_PER_TICK)
-  expect(stop(LAST_MARK, 70)).toBe(0)
-  expect(stop(NOT_RUNNING, 70)).toBe(0)
+  expect(stop(startMarkMicros(HOUR_MS), 500)).toBe(0)
+  expect(stop(startMarkMicros(0), 70)).toBe(70_000)
+  expect(stop(NOT_RUNNING_MICROS, 70)).toBe(0)
 })
 
 test("a late add lands on an uncollected process and is dropped once its row is reused", () => {
@@ -309,6 +353,7 @@ test("a late add lands on an uncollected process and is dropped once its row is 
   rows.exit(child)
   image.wait(10)
   expect(own(child)).toBe(10_000)
+  image.charge()
   rows.reap(child)
   returnDirectoryProcess(child)
   const next = rows.add(3, 3)
@@ -353,7 +398,7 @@ test("a full word stays full and keeps its pid, and a pid needs only its low 15 
   chargeCpuTime(account, words(), 50)
   creditChildCpuTime(account, MAX_CPU_MICROS)
   creditChildCpuTime(account, MAX_CPU_MICROS)
-  expect(processCpuTime(account)).toBe(MAX_CPU_MICROS)
+  expect(readRawProcessCpu(account)).toBe(MAX_CPU_MICROS)
   expect(childrenCpuTime(account)).toBe(MAX_CPU_MICROS)
   expect(cpuMicros(emptyCpuWord(pid), pid)).toBe(0)
   expect(cpuMicros(emptyCpuWord(pid), pid - 1)).toBeUndefined()

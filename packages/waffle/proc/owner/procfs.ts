@@ -1,59 +1,100 @@
 import type { ContextKey } from "../../vfs/types.js"
 import { bootClock, type BootClock } from "../../core/control/boot-clock.js"
-import {
-  MICROS_PER_TICK,
-  NOT_RUNNING,
-  startMark,
-  ticksSinceMark,
-} from "../../core/control/clock-ticks.js"
-import { parkLaneStartMark } from "../../core/control/park-lane.js"
 import { controlStore } from "../control.js"
-import { directoryRow } from "../directory/admission.js"
-import { chargeCpuTime, cpuAccount } from "../directory/cpu-time.js"
+import {
+  bindMainCpuSlot,
+  bindSecondaryCpuSlot,
+  foldImageCpuSlot,
+  type FoldImageCpuSlotHooks,
+} from "../directory/cpu-time.js"
 import {
   directoryState,
   isCollectedProcess,
   peekDirectoryProcess,
   type DirectoryHandle,
 } from "../directory.js"
+import { readOutcome } from "../outcome.js"
+import type { OwnerImage, OwnerRoot } from "./spawn.js"
 
 /**
- * The owner's charge for an image it stops, made once: before the process can be waited for, or when
- * the image retires. A stretch belongs to whoever swaps its mark out, so it never counts twice, and
- * this lane is not read again. The mark comes from another realm's clock, so the charge is at most
- * the time since the image registered here.
+ * Bind `handle`'s main CPU ping-pong slot and return the owner's one-shot finalizer.
+ * Folding is gated on the bound `gen`, so a late `RETIRE_IMAGE` from a superseded `exec`
+ * predecessor is a guaranteed no-op.
  */
 export function imageCharge(
   handle: DirectoryHandle,
-  lane: SharedArrayBuffer,
   clock: BootClock = bootClock,
+  hooks?: FoldImageCpuSlotHooks,
 ): () => void {
-  const mark = parkLaneStartMark(lane)
-  const registered = startMark(clock.sinceBoot())
+  const bound = bindMainCpuSlot(handle, clock.sinceBoot())
   let charged = false
   return () => {
     if (charged) return
     charged = true
-    const now = clock.sinceBoot()
-    const began = Atomics.exchange(mark, 0, NOT_RUNNING) >>> 0
-    const ticks = Math.min(ticksSinceMark(began, now), ticksSinceMark(registered, now))
-    if (ticks > 0) chargeImage(handle, ticks * MICROS_PER_TICK)
+    foldImageCpuSlot(handle, bound, clock.sinceBoot(), hooks)
   }
 }
 
-/** A separate-memory thread charges its leader, and nothing once the leader is collected. */
-function chargeImage(handle: DirectoryHandle, micros: number): void {
+/**
+ * Bind a `FREE` secondary CPU pool slot for a secondary thread of `handle` and return the
+ * owner's one-shot finalizer.
+ */
+export function secondaryImageCharge(
+  handle: DirectoryHandle,
+  logicalPid: number,
+  publicTid: number,
+  poolIndex: number,
+  clock: BootClock = bootClock,
+  hooks?: FoldImageCpuSlotHooks,
+): () => void {
+  const bound = bindSecondaryCpuSlot(handle, logicalPid, publicTid, poolIndex, clock.sinceBoot())
+  let charged = false
+  return () => {
+    if (charged) return
+    charged = true
+    foldImageCpuSlot(handle, bound, clock.sinceBoot(), hooks)
+  }
+}
+
+function isKilledTypedSibling(
+  image: OwnerImage,
+  leaderPid: number,
+  cache: Map<number, boolean>,
+): boolean {
+  const execPid = image.handle.pid
+  const cached = cache.get(execPid)
+  if (cached !== undefined) return cached
+  let killed = false
   try {
-    const state = directoryState(handle)
-    const charged =
-      state.processKind === "thread"
-        ? peekDirectoryProcess(handle.directory, state.processIdentity.pid)
-        : state
-    if (!charged) return
-    const account = cpuAccount(directoryRow(handle.directory, charged.slot), charged.pid)
-    chargeCpuTime(account, directoryRow(handle.directory, handle.slot), micros)
+    const state = directoryState(image.handle)
+    killed =
+      state.processKind === "thread" &&
+      state.processIdentity.pid === leaderPid &&
+      readOutcome(state.signals.outcome) !== null
   } catch (error) {
     if (!isCollectedProcess(error)) throw error
+  }
+  cache.set(execPid, killed)
+  return killed
+}
+
+/**
+ * Fold every registered image (main and secondary threads) on `pid`, plus every registered
+ * image on any sibling `processKind: "thread"` row of logical leader `pid` whose outcome is
+ * already selected. Leaves surviving running typed threads (`outcome === null`) untouched.
+ */
+export function chargeProcessUsage(
+  root: OwnerRoot,
+  pid: number,
+  images: Iterable<OwnerImage>,
+): void {
+  const siblingKilled = new Map<number, boolean>()
+  for (const image of images) {
+    if (image.root !== root) continue
+    if (image.handle.pid === pid || isKilledTypedSibling(image, pid, siblingKilled)) {
+      image.lane.chargeUsage?.()
+      image.lane.chargeUsage = undefined
+    }
   }
 }
 

@@ -142,6 +142,7 @@ export function liveImage(image: ImageLife): boolean {
 /** The owner record of an image announcing `thread_exit`, with its process's thread and signal stores. */
 export interface ExitingImage extends ThreadCaller {
   exited: boolean
+  readonly lane?: { chargeUsage?: () => void }
   readonly root: {
     readonly threads?: OwnerThreads
     readonly pendingSignals?: Pick<PendingSignals, "dropThread">
@@ -150,13 +151,15 @@ export interface ExitingImage extends ThreadCaller {
 
 /**
  * Serve `thread_exit` for `image`, `current` when its row and generation still admit it. The thread
- * frees its place and its signal life ends in this turn, as at retirement: nothing pending on it
- * is delivered later. Returns the guest's result.
+ * frees its place, folds its secondary CPU slot, and ends its signal life in this turn, as at
+ * retirement: nothing pending on it is delivered later. Returns the guest's result.
  */
 export function announceThreadExit(image: ExitingImage, current: boolean): number {
   const threads = image.root.threads
   if (!threads) return -ENOSYS
   if (!current || !threads.threadExit(image)) return -ProcessErrno.SRCH
+  image.lane?.chargeUsage?.()
+  if (image.lane) image.lane.chargeUsage = undefined
   image.exited = true
   image.root.pendingSignals?.dropThread(image.key)
   return 0

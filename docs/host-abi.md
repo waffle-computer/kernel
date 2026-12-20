@@ -311,8 +311,9 @@ Some limits follow from running in a browser:
   another, for example with `sem_post`, may not have added its stretch yet.
 - A thread that computes while its process is stopped counts until its next check for signals,
   where it stops.
-- When the runtime ends a Worker from outside, its last stretch is measured in steps of 10 ms,
-  and can be missed but never counted twice.
+- When the runtime ends a Worker from outside (including `SIGKILL`), its last stretch is
+  preserved in microseconds in its directory CPU slot until the process owner folds it into the
+  process and machine totals, and is never lost or counted twice.
 - A borrowed fork child runs in its parent's image until `exec`. Until then its time counts for
   the parent, and it reads the parent's clocks.
 

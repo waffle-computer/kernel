@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { NOT_RUNNING } from "../core/control/clock-ticks.js"
-import { parkLaneStartMark } from "../core/control/park-lane.js"
+import { CpuFoldWord, directoryRowCpuFold } from "../proc/directory/admission.js"
 import { processCpuTime } from "../proc/directory/cpu-time.js"
-import { accountOf } from "./fixtures/cpu-time.js"
 import { LaunchObserver } from "./fixtures/launch-observer.js"
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import {
@@ -51,14 +49,18 @@ test(
     await eventually(() => service.isIdleWorker(worker), true)
     await eventually(() => launch.waitOf(launch.main!)?.address, GO)
 
-    const account = accountOf(launch.main!.runtimeProcess!)
-    const used = processCpuTime(account)
+    const mainHandle = launch.main!.runtimeProcess!
+    const used = processCpuTime(mainHandle.directory, mainHandle.slot, mainHandle.pid)
     expect(used).toBeGreaterThanOrEqual(BUSY_US)
-    expect(Atomics.load(parkLaneStartMark(launch.images.parkLanes.get(worker)!), 0)).toBe(
-      NOT_RUNNING,
-    )
+    // Secondary CPU slot has been folded and freed once the thread Worker became idle.
+    expect(
+      Atomics.load(
+        directoryRowCpuFold(mainHandle.directory, mainHandle.slot),
+        CpuFoldWord.SECONDARY_COUNT,
+      ),
+    ).toBe(0)
     await Bun.sleep(IDLE_MS)
-    expect(processCpuTime(account)).toBe(used)
+    expect(processCpuTime(mainHandle.directory, mainHandle.slot, mainHandle.pid)).toBe(used)
 
     const { memory } = launch.images
     launch.images.signal(GO)
