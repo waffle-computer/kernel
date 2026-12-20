@@ -267,6 +267,82 @@ test("an inconclusive meta read after lookup preserves the volume and releases t
   expect(storage.readFiles).toHaveLength(reads)
 })
 
+test("opening an uncached existing extent without eviction verifies meta once after lookup", async () => {
+  const storage = withBrowserStorage()
+  const dir = "read-once-under-cap"
+  const request = await openEngine(dir)
+  expect(await request(PROVISION)).toMatchObject({ ok: true })
+  // Detach and reopen so e3 exists on disk without being cached, with free handle slots.
+  expect(await request({ kind: OpfsIoKind.DETACH, stamp: false })).toMatchObject({ ok: true })
+  expect(await request({ ...openRequest(dir), create: false })).toMatchObject({ ok: true })
+  const meta = `${DISKFS_OPFS_ROOT}/${dir}/${DISKFS_OPFS_META}`
+  const readsBefore = storage.readFiles.length
+  const opensBefore = storage.openedSyncHandles.length
+
+  expect(
+    await request({ kind: OpfsIoKind.READ, extent: PROVISION.extent, block: 0 }),
+  ).toMatchObject({ ok: true })
+  expect(storage.readFiles.slice(readsBefore)).toEqual([meta])
+  expect(storage.openedSyncHandles.slice(opensBefore)).toEqual([
+    `${DISKFS_OPFS_ROOT}/${dir}/${EXTENT}`,
+  ])
+})
+
+test.each([
+  ["cleared before lookup (bucket)", "before", "clearBucket"],
+  ["cleared before lookup (severed)", "before", "clearAndSever"],
+  ["cleared after lookup", "after", "clearBucket"],
+  ["replaced in same bucket before lookup", "before", "replaceWithExtent"],
+  ["replaced in same bucket before lookup without extent", "before", "replaceEmpty"],
+  ["replaced in same bucket after lookup", "after", "replaceWithExtent"],
+] as const)(
+  "an uncached existing-extent read without eviction loses the volume when %s",
+  async (_, timing, mutation) => {
+    const storage = withBrowserStorage()
+    const dir = `read-loss-${timing}-${mutation}`
+    const request = await openEngine(dir)
+    expect(await request(PROVISION)).toMatchObject({ ok: true })
+    expect(await request({ kind: OpfsIoKind.DETACH, stamp: false })).toMatchObject({ ok: true })
+    expect(await request({ ...openRequest(dir), create: false })).toMatchObject({ ok: true })
+    const disks = storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)!
+    const volume = disks.peekDirectory(dir)!
+    const apply = () => {
+      if (mutation === "clearBucket") {
+        storage.opfs.clearBucket()
+        storage.opfs.addDirectory("replacement")
+        return
+      }
+      if (mutation === "clearAndSever") {
+        storage.opfs.clearAndSever()
+        return
+      }
+      const foreign = volume.peekFile(DISKFS_OPFS_META)!
+      foreign.fill(9)
+      disks.evict(dir)
+      disks.addDirectory(dir)
+      const replaced = disks.peekDirectory(dir)!
+      replaced.setFile(DISKFS_OPFS_META, foreign)
+      if (mutation === "replaceWithExtent") replaced.setFile(EXTENT, new Uint8Array(BLOCK_SIZE))
+    }
+    const opensBefore = storage.openedSyncHandles.length
+    const readsBefore = storage.readFiles.length
+    const closed: string[] = []
+    storage.hooks.close = (file) => closed.push(file)
+    if (timing === "before") apply()
+    else afterLookup(volume, EXTENT, apply)
+
+    expect(
+      await request({ kind: OpfsIoKind.READ, extent: PROVISION.extent, block: 0 }),
+    ).toMatchObject(LOST)
+    expect(storage.openedSyncHandles).toHaveLength(opensBefore)
+    expect(closed).toEqual([])
+    expect(storage.opfs.originBroken).toBe(false)
+    if (timing === "after" && mutation === "clearBucket") {
+      expect(storage.readFiles).toHaveLength(readsBefore)
+    }
+  },
+)
+
 describe.each(CLEARS)("as %s clears site data", (_engine, clear) => {
   test("a live volume after Clear site data is storage-lost, never breaks the origin, and opens again", async () => {
     const storage = withBrowserStorage()

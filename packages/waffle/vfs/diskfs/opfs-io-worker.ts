@@ -778,7 +778,12 @@ export class OpfsIoWorkerEngine {
     if (this.cap <= META_ONLY_OPFS_HANDLES) {
       throw new VfsErrnoError(Errno.EMFILE, "OPFS handle cap 1 permits metadata access only")
     }
-    await this.verifyStorage()
+    if (this.leaseClosed) throw this.loseStorage()
+    // Creating a file or evicting a handle must not run against cleared or replaced storage.
+    // Existing-file lookups without eviction mutate nothing before `verifyVolumeOpen()`.
+    if (create || this.extentHandles.size + this.pendingOpens >= this.cap - 1) {
+      await this.verifyStorage()
+    }
     // Reserve permit strictly BEFORE opening a new sync handle (Spec Section 5.1 & 6.2).
     while (this.extentHandles.size + this.pendingOpens >= this.cap - 1) {
       this.evictOldest()
