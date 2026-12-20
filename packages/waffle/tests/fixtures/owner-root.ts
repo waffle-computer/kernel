@@ -1,3 +1,4 @@
+import type { KernelLaneStep } from "../../proc/owner/kernel-lane.js"
 import { bootEpochNs } from "../../core/control/boot-clock.js"
 import { PARK_LANE_BYTES } from "../../core/control/park-lane.js"
 import { controlLoad } from "../../proc/control.js"
@@ -43,6 +44,7 @@ export function mountOwnerRoot(
   cleanup: (() => void)[],
   page: Omit<OwnerPage, "postMessage"> = {},
   barrier?: (step: OwnerSpawnStep) => Promise<void> | void,
+  kernelBarrier?: (step: KernelLaneStep) => Promise<void> | void,
 ) {
   const doorbell = new SharedArrayBuffer(OWNER_DOORBELL_BYTES)
   const pages: OwnerPageMessage[] = []
@@ -53,6 +55,7 @@ export function mountOwnerRoot(
       postMessage: (message) => pages.push(message),
     },
     barrier,
+    kernelBarrier,
   )
   cleanup.push(() => service.stop())
   service.handle({ type: OwnerControlType.DOORBELL, doorbell, bootEpochNs: bootEpochNs() })

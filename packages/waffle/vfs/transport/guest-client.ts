@@ -1,14 +1,16 @@
-import { GuestReplyWait } from "./guest-async-wait.js"
-import { terminalReply, ackReadFrame, assertFrameMatch } from "./guest-reply.js"
 import type { DiagnosticDeadline } from "../../core/control/diagnostic.js"
 import {
+  GuestReplyWait,
+  ackReadFrame,
+  assertFrameMatch,
   decodeDiagnosticWriteReply,
   prepareDiagnosticWriteFrame,
   recordDiagnosticSubmit,
   runDiagnosticLaneSync,
+  terminalReply,
   waitDiagnosticAttach,
   waitDiagnosticReply,
-} from "./diagnostic-wait.js"
+} from "./guest-reply.js"
 import { writeRequestHeader, ringGuestDoorbell } from "./guest-request.js"
 import {
   BigIntConstructor,

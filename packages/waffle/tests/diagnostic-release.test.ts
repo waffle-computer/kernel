@@ -8,7 +8,7 @@ import {
   WORD_REQUEST_INCARNATION,
   WORD_STATE,
 } from "../vfs/transport/lane-layout.js"
-import { waitDiagnosticReply } from "../vfs/transport/diagnostic-wait.js"
+import { waitDiagnosticReply } from "../vfs/transport/guest-reply.js"
 import { createSiblingVfsIdentity, VfsRuntimeClient } from "../vfs/runtime-bridge.js"
 import {
   createTestVfsConnection,

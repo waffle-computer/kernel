@@ -481,6 +481,8 @@ export const AuthorityOpcode = {
   STAGED_READY: 0x106,
   /** Consume one completed spawn stage by child context key in arg0. */
   COLLECT_STAGED: 0x107,
+  /** Next frozen fork part. arg0 names the child, arg1 the next slot ordinal. */
+  COLLECT_FORK: 0x108,
 } as const
 // Frozen in place for the same reason as VfsOpcode.
 objectFreeze(AuthorityOpcode)
@@ -800,8 +802,9 @@ export const ReplyFlagBit = objectFreeze({
   MAGIC_LINK: 1 << 6,
   /** EINTR left a download under replyEpoch. Resume in OPENAT/TRUNCATE_AT arg2's high word. */
   DOWNLOAD: 1 << 7,
+  FORK_MORE: 1 << 8,
   /** No diagnostic data was accepted. A driver errno alone cannot establish this. */
-  WRITE_REFUSED: 1 << 8,
+  WRITE_REFUSED: 1 << 9,
 } as const)
 
 export const ProbeFlagBit = objectFreeze({

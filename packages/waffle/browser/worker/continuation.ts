@@ -25,6 +25,7 @@ import {
   wasmModuleImports,
 } from "../../proc/intrinsics.js"
 import { ProcessError } from "../../proc/types.js"
+import { encodeThreadedReserve } from "../../proc/client/threaded-reserve.js"
 import type { WorkerProcessClient } from "../../proc/worker-client.js"
 import { ContinuationFailure } from "./completion.js"
 import { ForkPausePoint, type RuntimeWorkerRequest, type RuntimeWorkerHost } from "./contracts.js"
@@ -261,7 +262,11 @@ export class CommandContinuation {
     }
     let id: number
     try {
-      id = client.continuationReserve(request, dispatcher, threaded)
+      id = client.continuationReserve(
+        request,
+        dispatcher,
+        threaded ? encodeThreadedReserve : undefined,
+      )
     } catch (error) {
       checkActive()
       if (leavesImport(error)) throw error

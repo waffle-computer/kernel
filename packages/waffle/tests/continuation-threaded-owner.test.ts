@@ -16,11 +16,13 @@ import { SharedPipe } from "../proc/pipe/shared-pipe.js"
 import { PipeController } from "../proc/pipes.js"
 import { committedReservations, type CommittedResource } from "../proc/owner/attachment.js"
 import { ResourceKind } from "../proc/owner/resource-kind.js"
+import { ContinuationKind } from "../proc/owner/spawn.js"
 import { MAIN_THREAD_ID, claimArbiterExecing } from "../proc/directory/arbiter.js"
 import { allocateSharedControl } from "../memory/control.js"
 import { allocateOwnerRequestArea, OwnerRequestLane } from "../proc/owner/lane.js"
 import { decodeLimitReply, encodeOwnerPrlimit } from "../proc/owner/limits/codec.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
+import { encodeThreadedReserve } from "../proc/owner/continuation/sources.js"
 import {
   encodeOwnerRequest,
   OwnerRequestKind,
@@ -39,7 +41,6 @@ import {
   continuationOwner,
   finish,
   permit,
-  reserve,
   result,
 } from "./fixtures/continuation-owner.js"
 import { eventually, TEST_CAP_MS, tryReadStream } from "./fixtures/relay-lanes.js"
@@ -49,6 +50,30 @@ const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => {
   while (cleanup.length) await cleanup.pop()!()
 })
+
+function reserve(lane: OwnerRequestLane) {
+  return lane.publish(encodeThreadedReserve(continuationBody))
+}
+
+test.each([ContinuationKind.PRIVATE, ContinuationKind.THREADED])(
+  "a mismatched reserve refuses its attachment once on a %s image",
+  async (kind) => {
+    const threaded = kind === ContinuationKind.THREADED
+    const { main, pages, tickets, leader } = await continuationOwner(cleanup, { threaded })
+    const before = Array.from(new Int32Array(leader.identity))
+    const body = { ...continuationBody, launchData: true }
+    const request = threaded
+      ? encodeOwnerRequest(body, OwnerRequestKind.CONTINUATION_RESERVE)
+      : encodeThreadedReserve(body)
+    const id = main.lane.publish(request, () => {})
+    expect(await result(main.lane, id)).toBe(-ENOSYS)
+    expect(pages.filter((message) => message.type === OwnerPageType.REFUSED)).toEqual([
+      { type: OwnerPageType.REFUSED, key: main.registration.key, id },
+    ])
+    expect(tickets).toEqual([])
+    expect(Array.from(new Int32Array(leader.identity))).toEqual(before)
+  },
+)
 
 const startArg = 0x6754
 const secondaryKey = 9
@@ -193,10 +218,7 @@ test("an active external producer refuses finish and disposes the reserve attach
   const { leaderControl, main, tickets, pages, env } = await threadedOwner()
   const { lane } = main
   Atomics.store(leaderControl, CopyWord.PRODUCER, ProducerState.MAPPED)
-  const body = encodeOwnerRequest(
-    { ...continuationBody, launchData: true },
-    OwnerRequestKind.CONTINUATION_RESERVE,
-  )
+  const body = encodeThreadedReserve({ ...continuationBody, launchData: true })
   const id = lane.publish(body, () => {})
   expect(await result(lane, id)).toBe(0)
   expect(await result(lane, finish(lane, id))).toBe(-EAGAIN)
@@ -268,30 +290,27 @@ async function forkWithWriter() {
     cloexec: false,
     grant: { base: RIGHT_FD_WRITE, inheriting: 0n },
   })
-  const body = encodeOwnerRequest(
-    {
-      ...continuationBody,
-      bindings: [
-        {
-          fd,
-          reference: 0,
-          rightsBase: RIGHT_FD_WRITE,
-          rightsInheriting: 0n,
-          sourceSlot: { fd, incarnation: table.require(fd).slotIncarnation },
-        },
-      ],
-      resources: [
-        {
-          kind: ResourceKind.PIPE,
-          pipeId: handle.id,
-          mode: writer.mode,
-          slot: writer.slot,
-          incarnation: writer.incarnation,
-        },
-      ],
-    },
-    OwnerRequestKind.CONTINUATION_RESERVE,
-  )
+  const body = encodeThreadedReserve({
+    ...continuationBody,
+    bindings: [
+      {
+        fd,
+        reference: 0,
+        rightsBase: RIGHT_FD_WRITE,
+        rightsInheriting: 0n,
+        sourceSlot: { fd, incarnation: table.require(fd).slotIncarnation },
+      },
+    ],
+    resources: [
+      {
+        kind: ResourceKind.PIPE,
+        pipeId: handle.id,
+        mode: writer.mode,
+        slot: writer.slot,
+        incarnation: writer.incarnation,
+      },
+    ],
+  })
   const id = lane.publish(body, () => {})
   expect(await result(lane, id)).toBe(0)
   const attempt = f.tickets[0]!

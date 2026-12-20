@@ -417,7 +417,7 @@ export async function runStagePhase(
   cwdStaged: boolean,
   host: Pick<OwnerSpawnHost, "kernel" | "barrier">,
   out: PreparedStage,
-  options?: Pick<LaneStageContextOptions, "dropCloexec" | "forkSnapshot">,
+  options?: Pick<LaneStageContextOptions, "dropCloexec" | "forkSnapshot" | "forkSignal">,
 ): Promise<void> {
   if (
     (options?.dropCloexec === false || options?.forkSnapshot) &&
@@ -433,6 +433,7 @@ export async function runStagePhase(
     out.staged = await stageKernelContext(image, prepared, undefined, cwdStaged, host.kernel, out, {
       dropCloexec: false,
       forkSnapshot: true,
+      forkSignal: options.forkSignal,
     })
     await host.barrier?.("cloned")
     return
@@ -609,7 +610,7 @@ function stageKernelContext(
   out: PreparedStage,
   options: Pick<
     LaneStageContextOptions,
-    "actions" | "sourceFds" | "guestFds" | "heldFds" | "dropCloexec" | "forkSnapshot"
+    "actions" | "sourceFds" | "guestFds" | "heldFds" | "dropCloexec" | "forkSnapshot" | "forkSignal"
   >,
 ): Promise<StageContextResult> {
   if (!kernel) throw fail(ProcessErrno.BADF, "runtime has no filesystem kernel")
@@ -621,6 +622,7 @@ function stageKernelContext(
       dropCloexec: false,
       includeCwd,
       forkSnapshot: true,
+      forkSignal: options.forkSignal,
     })
   }
   const expectedGrants: StageExpectedGrant[] = []
@@ -1472,11 +1474,6 @@ export function materializeStagedBindings(
       prepared.resources,
       staged,
       image.root.machineId,
-      {
-        kernelFds: prepared.kernelFds,
-        kernelIncarnations: prepared.kernelIncarnations,
-        kernelResources: prepared.kernelResources,
-      },
     )
     return {
       bindings: finalized.bindings,

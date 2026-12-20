@@ -5,6 +5,7 @@ import type {
   FsContextTable,
   StageContextRequest,
   StageContextResult,
+  StageForkSlot,
 } from "./process-table.js"
 
 export interface PendingStage {
@@ -24,13 +25,25 @@ interface Completion {
   errno?: ErrnoCode
 }
 
+interface ForkRemainder {
+  readonly slots: readonly StageForkSlot[]
+  readonly next: number
+}
+
 /** One authority attachment. The record owns the suspended operation and its successful result. */
 export class StageCompletions {
   private readonly entries = new Map<ContextKey, Completion>()
   private closed = false
+  private forks?: {
+    readonly remaining: Map<ContextKey, ForkRemainder>
+    readonly unsubscribe: () => void
+  }
 
   constructor(
-    private readonly table: FsContextTable,
+    private readonly table: Pick<
+      FsContextTable,
+      "stageContext" | "getProcess" | "retireStagedContext" | "onContextRelease"
+    >,
     private readonly wake: () => void,
   ) {}
 
@@ -93,6 +106,27 @@ export class StageCompletions {
     return task
   }
 
+  saveFork(key: ContextKey, slots: readonly StageForkSlot[], next: number): void {
+    if (this.closed || !this.table.getProcess(key)?.staged) throw stageGone()
+    this.forks ??= {
+      remaining: new Map(),
+      unsubscribe: this.table.onContextRelease((released) => this.discardFork(released)),
+    }
+    this.forks.remaining.set(key, { slots, next })
+  }
+
+  forkPart(key: ContextKey, position: bigint): ForkRemainder {
+    const result = this.forks?.remaining.get(key)
+    if (!result || position !== BigInt(result.next)) throw stageGone()
+    return result
+  }
+
+  discardFork(key: ContextKey): void {
+    if (!this.forks?.remaining.delete(key) || this.forks.remaining.size) return
+    this.forks.unsubscribe()
+    this.forks = undefined
+  }
+
   /** Admission is sealed and no in-flight request can leave a new continuation behind. */
   async interruptPending(): Promise<void> {
     const releases: Promise<void>[] = []
@@ -110,6 +144,8 @@ export class StageCompletions {
   close(): void {
     this.closed = true
     this.entries.clear()
+    this.forks?.unsubscribe()
+    this.forks = undefined
   }
 }
 

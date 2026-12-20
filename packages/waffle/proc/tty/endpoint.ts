@@ -85,7 +85,7 @@ export const TtyOwnerRequestKind = objectFreeze({
   TTY_DESCRIBE: 15,
   /** Change a slave's mode (`chmod`/`fchmod` of `/dev/pts/N`). */
   TTY_SET_MODE: 40,
-  TTY_DIAGNOSTIC: 46,
+  TTY_DIAGNOSTIC: 47,
 } as const)
 
 /** The flag bits after a read's or write's `TtyWait`: the job-control signal of its direction. */

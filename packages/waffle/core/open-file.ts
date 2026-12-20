@@ -37,6 +37,7 @@ interface SharedOfdCells {
   readonly identity: FilesystemIdentity
 }
 
+export const DIRECTORY_OFD_BYTES = 32
 const OFD_FLAG_LOCKED = 1
 const OFD_FLAG_ORIGIN_CLOSED = 2
 
@@ -174,7 +175,7 @@ export function shareDirectoryOfd(
 ): SharedArrayBuffer {
   const existing = getSharedOfd(resource)
   if (existing) return existing.buffer
-  const shared = buffer ?? allocateSharedControl(32)
+  const shared = buffer ?? allocateSharedControl(DIRECTORY_OFD_BYTES)
   const { cells, idPair } = buffer
     ? {
         cells: new Int32ArrayConstructor(shared),
