@@ -330,8 +330,10 @@ export class DisplayService {
   #disposeFromHost(): void {
     void this.dispose().then(
       async () => {
-        if (this.#surfaces.consumeVisibleClear()) await flushWorkerPresentation()
-        this.send({ type: ServiceMessageType.disposed })
+        const clearDeadline = this.#surfaces.consumeVisibleClear()
+          ? await flushWorkerPresentation()
+          : undefined
+        this.send({ type: ServiceMessageType.disposed, clearDeadline })
       },
       () => this.send({ type: ServiceMessageType.disposed, failed: true }),
     )
@@ -731,25 +733,24 @@ function classifyShmError(error: unknown): DisplayShmErrorCode {
 // A suspended page may never deliver an animation frame.
 const WORKER_CLEAR_FLUSH_TIMEOUT_MS = 1000
 
-function flushWorkerPresentation(): Promise<void> {
+function flushWorkerPresentation(): Promise<number | undefined> {
   if (
     typeof globalThis.document !== "undefined" ||
     typeof globalThis.requestAnimationFrame !== "function"
   ) {
-    return Promise.resolve()
+    return Promise.resolve(undefined)
   }
-  return new Promise<void>((resolve) => {
-    // The page terminates this worker on acknowledgement. Give the canvas
-    // one complete rendering opportunity before sending it.
-    const finish = () => {
+  return new Promise<number | undefined>((resolve) => {
+    const deadline = performance.timeOrigin + performance.now() + WORKER_CLEAR_FLUSH_TIMEOUT_MS
+    const finish = (until?: number) => {
       clearTimeout(timer)
       cancelAnimationFrame(frame)
-      resolve()
+      resolve(until)
     }
     let frame = globalThis.requestAnimationFrame(() => {
-      frame = globalThis.requestAnimationFrame(finish)
+      frame = globalThis.requestAnimationFrame(() => finish(deadline))
     })
-    const timer = setTimeout(finish, WORKER_CLEAR_FLUSH_TIMEOUT_MS)
+    const timer = setTimeout(() => finish(), WORKER_CLEAR_FLUSH_TIMEOUT_MS)
   })
 }
 

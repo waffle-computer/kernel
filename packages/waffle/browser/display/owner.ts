@@ -1,3 +1,4 @@
+import { observeClear } from "./visible-clear.js"
 import { GpuBindings, type DisplayGpuClient, type DisplayGpuBinding } from "./gpu-bindings.js"
 import {
   createGraphicsSession,
@@ -159,6 +160,7 @@ interface ServiceRetirement {
 }
 
 interface ServiceCleanup {
+  cancel?: () => void
   readonly resolve: () => void
   readonly reject: (error: Error) => void
 }
@@ -306,6 +308,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
     try {
       if (frame !== undefined) cancelAnimationFrame(frame)
       frame = undefined
+      owner.cleanup?.cancel?.()
       owner.cleanup = undefined
       revisions.failAll("Display service retired")
       rejectAllPresents("Display service retired")
@@ -415,9 +418,17 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
         return
       case ServiceMessageType.disposed: {
         const cleanup = owner.cleanup
-        owner.cleanup = undefined
-        if (data.failed) cleanup?.reject(new Error("Display service cleanup retained"))
-        else cleanup?.resolve()
+        if (!cleanup || cleanup.cancel) return
+        const finish = () => {
+          owner.cleanup = undefined
+          if (data.failed) cleanup.reject(new Error("Display service cleanup retained"))
+          else cleanup.resolve()
+        }
+        if (data.failed || !data.clearDeadline) return finish()
+        const placeholders: HTMLCanvasElement[] = []
+        for (const s of surfaces.values())
+          if (s.state === SurfaceState.transferred) placeholders.push(s.element)
+        cleanup.cancel = observeClear(placeholders, data.clearDeadline, finish)
         return
       }
       case ServiceMessageType.retirementFailed:
