@@ -60,7 +60,7 @@ export class ReadyWorkerPool {
   }
 
   get speculatesMain(): boolean {
-    return !this.disposed && this.canSpeculateMain()
+    return !this.disposed && !this.mainSpare.isDisabled && this.canSpeculateMain()
   }
 
   /** Secondary-thread-only public idle semantics. */

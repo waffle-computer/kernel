@@ -14,7 +14,6 @@ import {
 } from "./notification-layout.js"
 import {
   createModuleWorker,
-  isBuiltinNotificationSource,
   RuntimeService,
   serviceWorkerSource,
   type WorkerSource,
@@ -23,8 +22,8 @@ import {
 /** Size in bytes of each notification bridge's shared state buffer (sequence, fence, active park). */
 export const NOTIFICATION_STATE_BYTES = 12
 
-/** Bounded grace window for a newly started built-in relay Worker to report its lifetime anchors. */
-const RELAY_IDENTIFY_MS = 1000
+/** Bounded grace window for a newly started relay Worker to report its lifetime anchors. */
+const RELAY_IDENTIFY_MS = 2000
 
 export interface NotificationConnection {
   readonly port: MessagePort
@@ -106,17 +105,14 @@ class SharedRelay {
   private detachClose: (() => void) | undefined
   private watch: RelayExitWatch | undefined
   private identified: ReturnType<typeof Promise.withResolvers<void>> | undefined
-  private readonly explicitLocks: boolean
 
   readonly stopped: Promise<boolean> = this.exit.promise
 
   constructor(
     private readonly source: string | (() => Worker),
     private readonly registry: Map<string | (() => Worker), SharedRelay>,
-    private readonly builtin: boolean,
     locksOverride?: LockManager,
   ) {
-    this.explicitLocks = locksOverride !== undefined
     this.worker = createModuleWorker(source)
     this.worker.onerror = () => {
       this.removeFromRegistry()
@@ -252,7 +248,7 @@ class SharedRelay {
     this.removeFromRegistry()
     if (this.stopping) return this.stopping
     const waitIdentify =
-      this.posted && this.watch && !this.watch.ready && (this.builtin || this.explicitLocks)
+      this.posted && this.watch && !this.watch.ready
         ? this.awaitIdentified(RELAY_IDENTIFY_MS)
         : undefined
     const terminate = (): Promise<void> => {
@@ -344,7 +340,7 @@ function relayFor(source: WorkerSource, locksOverride?: LockManager): SharedRela
   const key = source instanceof URL ? source.href : source
   let relay = registry.get(key)
   if (!relay) {
-    relay = new SharedRelay(key, registry, isBuiltinNotificationSource(source), locksOverride)
+    relay = new SharedRelay(key, registry, locksOverride)
     registry.set(key, relay)
   }
   return relay

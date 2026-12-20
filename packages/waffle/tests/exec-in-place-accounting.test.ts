@@ -128,6 +128,7 @@ class ControlledNotificationWorker {
   private readonly locks?: FakeLocks
   private readonly clientId: string
   private readonly reportClient: boolean
+  private readonly reportGate?: Promise<void>
 
   constructor(
     options: {
@@ -135,12 +136,14 @@ class ControlledNotificationWorker {
       readonly locks?: FakeLocks
       readonly clientId?: string
       readonly reportClient?: boolean
+      readonly reportGate?: Promise<void>
     } = {},
   ) {
     this.autoExitOnTerminate = options.autoExitOnTerminate ?? true
     this.locks = options.locks
     this.clientId = options.clientId ?? "notify-worker"
     this.reportClient = options.reportClient ?? true
+    this.reportGate = options.reportGate
   }
 
   addEventListener(type: string, listener: EventListener): void {
@@ -200,15 +203,20 @@ class ControlledNotificationWorker {
   }
 
   private emitLifetimeReport(exitName: string): void {
-    queueMicrotask(() => {
-      if (this.exited) return
+    const send = () => {
+      if (this.exited || this.terminated) return
       const reply: WorkerLifetimeReply = {
         type: WorkerLifetimeType.REPORT,
         name: exitName,
         ...(this.reportClient ? { client: this.clientId } : {}),
       }
       this.onmessage?.(new MessageEvent("message", { data: reply }))
-    })
+    }
+    if (this.reportGate) {
+      void this.reportGate.then(send)
+      return
+    }
+    queueMicrotask(send)
   }
 }
 
@@ -1091,6 +1099,44 @@ test(
         expect(ledger.snapshot().reservedBytes).toBe(base - NOTIFICATION_STATE_BYTES)
         expect(ledger.snapshot().debtBytes).toBe(NOTIFICATION_STATE_BYTES)
       }
+
+      // Ordering 6: Non-builtin SharedRelay stopped BEFORE its WorkerLifetimeType.REPORT arrives
+      // awaits the report before terminating, proving exit with zero new debt.
+      {
+        const locks = new FakeLocks()
+        const reportGate = Promise.withResolvers<void>()
+        const relay = new ControlledNotificationWorker({
+          autoExitOnTerminate: false,
+          locks,
+          clientId: "relay-slow-start-1",
+          reportGate: reportGate.promise,
+        })
+        const debtBefore = ledger.snapshot().debtBytes
+        const bridge = createNotificationBridgeWithLocks(
+          () => relay.asWorker(),
+          locks as unknown as LockManager,
+        )
+        const charge = reservations.charge(
+          "control",
+          bridge.connection.state.buffer as SharedArrayBuffer,
+        )
+        const hold = createNotificationStateHold(charge, bridge.relayStopped)
+
+        const disposing = bridge.dispose()
+        await flushMicrotasks()
+        expect(relay.terminated).toBe(false)
+
+        reportGate.resolve()
+        await disposing
+        expect(relay.terminated).toBe(true)
+        expect(relay.exited).toBe(false)
+
+        hold.settleGuest(true)
+        relay.completePhysicalExit()
+        await flushMicrotasks()
+        expect(await bridge.relayStopped).toBe(true)
+        expect(ledger.snapshot().debtBytes).toBe(debtBefore)
+      }
     } finally {
       reservations.dispose()
       restoreControl()
@@ -1356,6 +1402,25 @@ test(
   SUBPROCESS_TEST_MS,
 )
 
+function isMainPreloadMessage(msg: unknown): boolean {
+  return (
+    typeof msg === "object" &&
+    msg !== null &&
+    "type" in msg &&
+    (msg as { type?: unknown }).type === MAIN_PRELOAD
+  )
+}
+
+function isBootstrapMessage(msg: unknown): boolean {
+  return typeof msg === "object" && msg !== null && "runtimeProcess" in msg
+}
+
+function nonSpareWorkersOf(
+  workers: readonly ControlledSpareWorker[],
+): readonly ControlledSpareWorker[] {
+  return workers.filter((w) => !w.posted.some(isMainPreloadMessage))
+}
+
 test(
   "transport handOut() disables in-place reservation and late exposure before stopReplacing falls back to a fresh Worker",
   async () => {
@@ -1401,17 +1466,145 @@ test(
         h.launchGen2(pid, transport2)
         await reservation.release()
         expect(worker1.posted).toHaveLength(1)
-        const nonSpareWorkers = h.createdWorkers.filter(
-          (w) =>
-            !w.posted.some(
-              (msg) =>
-                typeof msg === "object" &&
-                msg !== null &&
-                "type" in msg &&
-                (msg as { type?: unknown }).type === MAIN_PRELOAD,
-            ),
+        expect(nonSpareWorkersOf(h.createdWorkers)).toHaveLength(2)
+      } finally {
+        await h.dispose()
+      }
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+async function holdInPlaceWorker(h: ReturnType<typeof createInPlaceBrokerHarness>) {
+  const { pid, transport1, worker1 } = await h.launchGen1()
+  const { transport2, reservation } = h.reserveGen2(pid, transport1)
+  const stopping = h.images.stopReplacing(pid, transport1.generation, new AbortController().signal)
+  await flushMicrotasks()
+  worker1.deliverMessage({
+    type: WorkerMessageType.EXEC_UNWOUND,
+    generation: transport1.generation,
+  })
+  await stopping
+  expect(worker1.terminateCalls).toBe(0)
+  return { pid, transport1, transport2, worker1, reservation }
+}
+
+async function assertHeldFallbackToFreshWorker(
+  h: ReturnType<typeof createInPlaceBrokerHarness>,
+  pid: number,
+  transport2: WorkerProcessTransport,
+  worker1: ControlledSpareWorker,
+  reservation: { release(): Promise<void> | void },
+): Promise<void> {
+  h.launchGen2(pid, transport2)
+  onLaterMacrotask(() => worker1.completePhysicalExit())
+  await reservation.release()
+  expect(worker1.terminateCalls).toBe(1)
+  expect(worker1.exited).toBe(true)
+  expect(worker1.posted).toHaveLength(1)
+  const gen2Workers = h.createdWorkers.filter(
+    (w) => w !== worker1 && w.posted.some(isBootstrapMessage),
+  )
+  expect(gen2Workers).toHaveLength(1)
+  expect(h.ledger.snapshot().debtBytes).toBe(0)
+}
+
+test(
+  "exposure during asynchronous retirement or while HELD retires Worker #1 once and launches generation 2 on a fresh Worker",
+  async () => {
+    // 1. Exposure while owner retirement is gated after EXEC_UNWOUND: stops Worker #1 once at
+    //    transfer and launches generation 2 on a fresh Worker #2.
+    {
+      let privateRuntime = true
+      const h = createInPlaceBrokerHarness({ processesPrivate: () => privateRuntime })
+      try {
+        const { pid, transport1, worker1 } = await h.launchGen1()
+        const { transport2, reservation } = h.reserveGen2(pid, transport1)
+        const retireGate = Promise.withResolvers<void>()
+        h.vfsHooks.retireOwnerGate = retireGate.promise
+
+        const stopping = h.images.stopReplacing(
+          pid,
+          transport1.generation,
+          new AbortController().signal,
         )
-        expect(nonSpareWorkers).toHaveLength(2)
+        await flushMicrotasks()
+        worker1.deliverMessage({
+          type: WorkerMessageType.EXEC_UNWOUND,
+          generation: transport1.generation,
+        })
+        await flushMicrotasks()
+
+        privateRuntime = false
+        h.images.exposeAllThreadParks()
+        h.workers.disableMainSpare()
+        onLaterMacrotask(() => completeTerminatedWorkers(h.createdWorkers))
+        await h.workers.settleMainSpare()
+
+        retireGate.resolve()
+        onLaterMacrotask(() => worker1.completePhysicalExit())
+        await stopping
+        expect(worker1.terminateCalls).toBe(1)
+        expect(worker1.exited).toBe(true)
+
+        h.launchGen2(pid, transport2)
+        await reservation.release()
+        expect(worker1.posted).toHaveLength(1)
+        const nonSpares = nonSpareWorkersOf(h.createdWorkers)
+        expect(nonSpares).toHaveLength(2)
+        expect(nonSpares[1]!.posted).toHaveLength(1)
+        expect(h.ledger.snapshot().debtBytes).toBe(0)
+      } finally {
+        await h.dispose()
+      }
+    }
+
+    // 2. Exposure while already HELD via exposeAllThreadParks(): evicts held Worker #1 once and
+    //    routes generation 2 to a fresh Worker #2.
+    {
+      let privateRuntime = true
+      const h = createInPlaceBrokerHarness({ processesPrivate: () => privateRuntime })
+      try {
+        const { pid, transport2, worker1, reservation } = await holdInPlaceWorker(h)
+        privateRuntime = false
+        h.images.exposeAllThreadParks()
+        h.workers.disableMainSpare()
+        await flushMicrotasks()
+        expect(worker1.terminateCalls).toBe(1)
+        onLaterMacrotask(() => completeTerminatedWorkers(h.createdWorkers))
+        await h.workers.settleMainSpare()
+        await assertHeldFallbackToFreshWorker(h, pid, transport2, worker1, reservation)
+      } finally {
+        await h.dispose()
+      }
+    }
+
+    // 3. Exposure while HELD via disableMainSpare() alone (exercising the claim-time eligibility
+    //    gate without exposeAllThreadParks()): retires Worker #1 once and launches fresh Worker #2.
+    {
+      const h = createInPlaceBrokerHarness()
+      try {
+        const { pid, transport2, worker1, reservation } = await holdInPlaceWorker(h)
+        h.workers.disableMainSpare()
+        onLaterMacrotask(() => completeTerminatedWorkers(h.createdWorkers))
+        await h.workers.settleMainSpare()
+        expect(worker1.terminateCalls).toBe(0)
+        await assertHeldFallbackToFreshWorker(h, pid, transport2, worker1, reservation)
+        expect(nonSpareWorkersOf(h.createdWorkers)).toHaveLength(2)
+      } finally {
+        await h.dispose()
+      }
+    }
+
+    // 4. Transport handOut(pid) while HELD evicts Worker #1 once and launches gen-2 on another Worker.
+    {
+      const h = createInPlaceBrokerHarness()
+      try {
+        const { pid, transport1, transport2, worker1, reservation } = await holdInPlaceWorker(h)
+        expect(h.images.handOut(pid)).toBe(transport1)
+        await flushMicrotasks()
+        expect(worker1.terminateCalls).toBe(1)
+        await assertHeldFallbackToFreshWorker(h, pid, transport2, worker1, reservation)
       } finally {
         await h.dispose()
       }

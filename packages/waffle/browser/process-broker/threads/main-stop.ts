@@ -2,8 +2,12 @@ import {
   reclaimSettledDirectoryDiagnostic,
   settlePendingDirectoryDiagnostic,
 } from "../../../proc/directory.js"
-import { workerProcessDirectoryId } from "../../../proc/worker-client.js"
+import {
+  workerProcessDirectoryId,
+  type WorkerProcessTransport,
+} from "../../../proc/worker-client.js"
 import type { ProcessFilesystem } from "../contracts.js"
+import { filesystemIdentity } from "../descriptor-transport.js"
 import { settleMainWorkerCharges } from "../exec/in-place.js"
 import type { ImageHost, RuntimeChild } from "../image-records.js"
 import type { MappedDirectories } from "../mapped-directories.js"
@@ -22,7 +26,7 @@ import {
   mainAttachmentDrain,
   revokeMainAttachments,
 } from "./main-revocation.js"
-import { retireSharedGuest, type SharedMemoryHost } from "./shared-memory.js"
+import { abandonSharedGuest, retireSharedGuest, type SharedMemoryHost } from "./shared-memory.js"
 
 export interface MainStopHost {
   readonly filesystem: ProcessFilesystem
@@ -275,4 +279,73 @@ export function runMainPhysicalStop(
     stopMainUnproven(deps, child)
     throw error
   })
+}
+
+/**
+ * Awaits the replaced main image's physical exit proof (and shared guest retirement if threaded),
+ * then retires the predecessor filesystem context into the exec successor's context.
+ */
+export async function retireReplacedMainContext(
+  deps: Pick<MainStopHost, "filesystem">,
+  child: RuntimeChild,
+  execSuccessor: () => WorkerProcessTransport | undefined,
+  signal: AbortSignal,
+): Promise<void> {
+  if (signal.aborted) return
+  const cancelled = Promise.withResolvers<false>()
+  const cancel = () => cancelled.resolve(false)
+  signal.addEventListener("abort", cancel, { once: true })
+  try {
+    const proof = child.execExit!.then(async (proven) => {
+      if (proven) await child.sharedGuest?.retiring
+      return proven
+    })
+    const proven = await Promise.race([proof, cancelled.promise])
+    if (signal.aborted) return
+    if (!proven) throw new Error("outgoing Worker exit is unproven")
+    const successor = execSuccessor()
+    if (!successor) throw new Error("exec lost its successor before context retirement")
+    await deps.filesystem.retirePredecessor!(
+      child.filesystem,
+      filesystemIdentity(successor).contextKey,
+      signal,
+    )
+  } finally {
+    signal.removeEventListener("abort", cancel)
+  }
+}
+
+/**
+ * A start request that never reached its Worker: release what it would have carried. The park
+ * hold is the guest's from allocation, before any attachment exists, so its unposted witness is
+ * given here too (it is idempotent after the park attachment's own).
+ */
+export function abortMainChildStartup(
+  deps: Pick<MainStopHost, "sharedGuests" | "terminalOutputs" | "disposeNetwork"> & {
+    disposeNotifications(child: RuntimeChild): void
+  },
+  child: RuntimeChild,
+): void {
+  child.failed = true
+  child.attachments?.detach(MAIN_THREAD, DetachWitness.UNPOSTED)
+  child.attachments?.retire()
+  if (child.sharedGuest && !child.sharedGuest.memory && !child.sharedGuest.retiring)
+    abandonSharedGuest(deps.sharedGuests, child.sharedGuest)
+  child.threadPark?.abortUnposted()
+  child.output?.retire()
+  deps.terminalOutputs.service(child.identity.rootPid)
+  if (child.outputCharge) {
+    const charge = child.outputCharge
+    child.outputCharge = undefined
+    charge.undefer()
+    charge.release()
+  }
+  const settleOrder = child.settleOutputOrder
+  child.settleOutputOrder = undefined
+  settleOrder?.(true)
+  const notificationHold = child.notificationHold
+  child.notificationHold = undefined
+  notificationHold?.abortUnposted()
+  deps.disposeNotifications(child)
+  deps.disposeNetwork(child)
 }

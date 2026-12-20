@@ -394,6 +394,7 @@ export class MainImageLauncher {
   ): PreparedWorker | Worker | undefined {
     if (inPlace) {
       const claimed = inPlace.claimIdle()
+      if (!claimed) return undefined
       child.workerRecord = claimed.workerRecord
       return claimed.prepared
     }

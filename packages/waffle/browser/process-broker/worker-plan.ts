@@ -202,6 +202,11 @@ export class WorkerAdmissions {
     return this.reserved.get(transport)?.inPlace !== undefined
   }
 
+  /** Returns the reserved in-place exec handoff for `transport`, if any. */
+  inPlaceFor(transport: WorkerProcessTransport): InPlaceHandoff | undefined {
+    return this.reserved.get(transport)?.inPlace
+  }
+
   /** Drops in-place handoff metadata when late exposure falls back to a fresh Worker. */
   clearInPlace(transport: WorkerProcessTransport): void {
     const reserved = this.reserved.get(transport)

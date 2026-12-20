@@ -1,8 +1,8 @@
 import { ThreadParkManager } from "./threads/park.js"
 import type { ContextKey } from "../../vfs/types.js"
 import { isMainSpareEligible, MainImageLauncher, type MainImage } from "./threads/main-launch.js"
-import { QUOTA_EXCEEDED_ERROR } from "./workers/spare-worker.js"
-import { AttachmentName, DetachWitness } from "./threads/attachments.js"
+import { isWorkerQuotaError, QUOTA_EXCEEDED_ERROR } from "./workers/spare-worker.js"
+import { AttachmentName, type DetachWitness } from "./threads/attachments.js"
 import type { RestoreRegistration } from "../../proc/owner/service-messages.js"
 import type { RestoreLaunch, RestoringWorker } from "./continuation/launch.js"
 import {
@@ -50,7 +50,9 @@ import {
   type InPlaceStopHost,
 } from "./threads/in-place-stop.js"
 import {
+  abortMainChildStartup,
   detachMainAttachments,
+  retireReplacedMainContext,
   runMainPhysicalStop,
   settleMainUnmapping,
   stopFormerMainImage,
@@ -69,7 +71,6 @@ import {
 import type { ThreadLaunchPayload } from "../../proc/owner/thread-spawns.ts"
 import type { ThreadLaunchHost } from "./threads/launch.js"
 import {
-  abandonSharedGuest,
   reserveSharedFork,
   bindSharedGuest,
   type SharedMemoryHost,
@@ -265,6 +266,7 @@ export class ProcessImages {
     const lanes = (transport.data as { filesystem?: { contextKey: ContextKey } } | undefined)
       ?.filesystem
     if (lanes) this.options.filesystem.exposeProcess?.(lanes.contextKey)
+    this.evictIneligibleHandoffs()
     return transport
   }
 
@@ -384,7 +386,23 @@ export class ProcessImages {
       child.notificationHold?.expose()
       exposeMainWorkerCharges(child.workerRecord)
     }
-    for (const handoff of this.#activeHandoffs) handoff.expose()
+    for (const handoff of Array.from(this.#activeHandoffs)) {
+      handoff.expose()
+      void handoff.evictForExposure()
+    }
+    for (const handoff of Array.from(this.#pendingInPlace.values())) {
+      void handoff.evictForExposure()
+    }
+  }
+
+  /** Evicts any held or pending in-place exec handoff whose eligibility was revoked by exposure. */
+  evictIneligibleHandoffs(): void {
+    for (const handoff of Array.from(this.#activeHandoffs)) {
+      if (!handoff.canReuse()) void handoff.evictForExposure()
+    }
+    for (const handoff of Array.from(this.#pendingInPlace.values())) {
+      if (!handoff.canReuse()) void handoff.evictForExposure()
+    }
   }
 
   /** Resolve the root directory transport owning a live child with filesystem context `contextKey`. */
@@ -609,7 +627,8 @@ export class ProcessImages {
       handoff.sourceGeneration === generation &&
       handoff.state === InPlaceHandoffState.EMPTY &&
       successor !== undefined &&
-      this.canReuseInPlace(child, successor)
+      handoff.canReuse() &&
+      this.canReuseInPlace(child.transport, successor)
     ) {
       await runInPlaceStopReplacing(this.inPlaceStopHost(), child, handoff, signal)
       return
@@ -619,28 +638,12 @@ export class ProcessImages {
       if (successor) this.admissions.clearInPlace(successor)
     }
     await this.stopPhysical(child, true)
-    if (signal.aborted) return
-    const cancelled = Promise.withResolvers<false>()
-    const cancel = () => cancelled.resolve(false)
-    signal.addEventListener("abort", cancel, { once: true })
-    try {
-      const proof = child.execExit!.then(async (proven) => {
-        if (proven) await child.sharedGuest?.retiring
-        return proven
-      })
-      const proven = await Promise.race([proof, cancelled.promise])
-      if (signal.aborted) return
-      if (!proven) throw new Error("outgoing Worker exit is unproven")
-      const successor = this.owners.transport.execSuccessor(pid)
-      if (!successor) throw new Error("exec lost its successor before context retirement")
-      await this.options.filesystem.retirePredecessor!(
-        child.filesystem,
-        filesystemIdentity(successor).contextKey,
-        signal,
-      )
-    } finally {
-      signal.removeEventListener("abort", cancel)
-    }
+    await retireReplacedMainContext(
+      { filesystem: this.options.filesystem },
+      child,
+      () => this.owners.transport.execSuccessor(pid),
+      signal,
+    )
   }
 
   private inPlaceStopHost(): InPlaceStopHost {
@@ -659,6 +662,8 @@ export class ProcessImages {
       disposeNetwork: (child) => this.disposeNetwork(child),
       stopNotifications: (child, errors) => this.stopNotifications(child, errors),
       runStopPhysical: (child, replacing) => this.runStopPhysical(child, replacing),
+      processesPrivate: () => this.options.processesPrivate?.() !== false,
+      clearInPlace: (successor) => this.admissions.clearInPlace(successor),
     }
   }
 
@@ -680,11 +685,14 @@ export class ProcessImages {
     }
   }
 
-  private canReuseInPlace(child: RuntimeChild, successor: WorkerProcessTransport): boolean {
+  private canReuseInPlace(
+    source: WorkerProcessTransport,
+    successor: WorkerProcessTransport,
+  ): boolean {
     if (this.options.processesPrivate?.() === false) return false
     if (this.options.canSpeculateMain?.() === false) return false
     if (!this.owners.workers.speculatesMain) return false
-    if (this.handedOut(child.transport) || this.handedOut(successor)) return false
+    if (this.handedOut(source) || this.handedOut(successor)) return false
     return true
   }
 
@@ -704,7 +712,8 @@ export class ProcessImages {
       pendingInPlace: this.#pendingInPlace,
       activeHandoffs: this.#activeHandoffs,
       currentChild: (child) => this.currentChild(child),
-      canReuseInPlace: (child, successor) => this.canReuseInPlace(child, successor),
+      processesPrivate: () => this.options.processesPrivate?.() !== false,
+      canReuseInPlace: (source, successor) => this.canReuseInPlace(source, successor),
     }
     return planInPlaceExec(planHost, pid, resolved, transport)
   }
@@ -893,29 +902,18 @@ export class ProcessImages {
     }
   }
 
-  private launchOwnedWorker<T extends RuntimeWorkerRequest>(
-    context: ProcessContext,
+  private prepareLaunchSlot<T extends RuntimeWorkerRequest>(
+    transport: WorkerProcessTransport,
     options: WorkerLaunchOptions<T>,
-    diagnostics: OperationOwner | undefined,
-    egress: NetworkEgress | undefined,
-    sharedMemory?: SharedMemoryModuleDeclaration,
-  ): ProcessHandle {
-    if (this.host.suspended()) {
-      options.network?.dispose()
-      throw new Error("Process broker is disposed")
-    }
-    const transport = this.owners.transport.get(context.pid)
-    if (
-      !transport ||
-      transport.generation !== context.generation ||
-      this.children.has(context.pid)
-    ) {
-      options.network?.dispose()
-      throw new Error(
-        !transport ? "process has no admitted worker transport" : "process already has a worker",
-      )
-    }
+    sharedMemory: SharedMemoryModuleDeclaration | undefined,
+  ): Promise<void> | undefined {
     const hasPreloaded = this.admissions.hasPreloaded(transport)
+    const pendingInPlace = this.admissions.inPlaceFor(transport)
+    let evictedInPlaceStop: Promise<void> | undefined
+    if (pendingInPlace && (pendingInPlace.evictedForExposure || !pendingInPlace.canReuse())) {
+      evictedInPlaceStop = pendingInPlace.evictForExposure()
+      this.admissions.clearInPlace(transport)
+    }
     const hasInPlace = this.admissions.hasInPlace(transport)
     const eligibleForMainSpare =
       !hasPreloaded &&
@@ -939,6 +937,32 @@ export class ProcessImages {
         throw error
       }
     }
+    return evictedInPlaceStop
+  }
+
+  private launchOwnedWorker<T extends RuntimeWorkerRequest>(
+    context: ProcessContext,
+    options: WorkerLaunchOptions<T>,
+    diagnostics: OperationOwner | undefined,
+    egress: NetworkEgress | undefined,
+    sharedMemory?: SharedMemoryModuleDeclaration,
+  ): ProcessHandle {
+    if (this.host.suspended()) {
+      options.network?.dispose()
+      throw new Error("Process broker is disposed")
+    }
+    const transport = this.owners.transport.get(context.pid)
+    if (
+      !transport ||
+      transport.generation !== context.generation ||
+      this.children.has(context.pid)
+    ) {
+      options.network?.dispose()
+      throw new Error(
+        !transport ? "process has no admitted worker transport" : "process already has a worker",
+      )
+    }
+    const evictedInPlaceStop = this.prepareLaunchSlot(transport, options, sharedMemory)
     const state = workerProcessState(transport)
     const filesystem = filesystemIdentity(transport)
     const admission = this.admissions.forLaunch(
@@ -983,6 +1007,10 @@ export class ProcessImages {
         operations,
       )
     } catch (error) {
+      const inPlaceRoom =
+        evictedInPlaceStop ??
+        (admission.inPlace?.evictedForExposure ? admission.inPlace.evictForExposure() : undefined)
+      if (inPlaceRoom && isWorkerQuotaError(error)) launchRoom.set(error, inPlaceRoom)
       child.group?.abort()
       admission.attachHeadroom?.release()
       // Does nothing once a Worker can have the memory, as an exec's has before this launch.
@@ -1052,34 +1080,16 @@ export class ProcessImages {
     }
   }
 
-  /**
-   * A start request that never reached its Worker: release what it would have carried. The park
-   * hold is the guest's from allocation, before any attachment exists, so its unposted witness is
-   * given here too (it is idempotent after the park attachment's own).
-   */
   private abortChildStartup(child: RuntimeChild): void {
-    child.failed = true
-    child.attachments?.detach(MAIN_THREAD, DetachWitness.UNPOSTED)
-    child.attachments?.retire()
-    if (child.sharedGuest && !child.sharedGuest.memory && !child.sharedGuest.retiring)
-      abandonSharedGuest(this.owners.sharedGuests, child.sharedGuest)
-    child.threadPark?.abortUnposted()
-    child.output?.retire()
-    this.owners.terminalOutputs.service(child.identity.rootPid)
-    if (child.outputCharge) {
-      const charge = child.outputCharge
-      child.outputCharge = undefined
-      charge.undefer()
-      charge.release()
-    }
-    const settleOrder = child.settleOutputOrder
-    child.settleOutputOrder = undefined
-    settleOrder?.(true)
-    const notificationHold = child.notificationHold
-    child.notificationHold = undefined
-    notificationHold?.abortUnposted()
-    this.disposeNotifications(child)
-    this.disposeNetwork(child)
+    abortMainChildStartup(
+      {
+        sharedGuests: this.owners.sharedGuests,
+        terminalOutputs: this.owners.terminalOutputs,
+        disposeNotifications: (target) => this.disposeNotifications(target),
+        disposeNetwork: (target) => this.disposeNetwork(target),
+      },
+      child,
+    )
   }
   /**
    * The owner reserved a thread for `thread-spawn` and asks for its image. The thread component

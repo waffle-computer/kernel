@@ -60,11 +60,16 @@ export interface InPlaceHandoff {
   readonly sourcePid: number
   readonly sourceGeneration: number
   readonly rootPid: number
+  readonly evictedForExposure: boolean
+  canReuse(): boolean
   holdTerminalBudget(): void
   releaseTerminalBudget(): void
   acceptIdle(idle: HeldIdleWorker): boolean
-  claimIdle(): { readonly prepared: PreparedWorker; readonly workerRecord: MainWorkerRecord }
+  claimIdle():
+    | { readonly prepared: PreparedWorker; readonly workerRecord: MainWorkerRecord }
+    | undefined
   expose(): void
+  evictForExposure(): Promise<void>
   failIdle(error: unknown): void
   close(): Promise<void>
 }
@@ -328,6 +333,8 @@ export interface CreateInPlaceHandoffOptions {
   readonly sourceGeneration: number
   readonly rootPid: number
   readonly attachHeadroom: AttachHeadroom
+  readonly canReuse: () => boolean
+  readonly exposeOnEvict?: () => boolean
   readonly acquireTerminalBudget: () => () => void
   readonly onHeld: (handoff: InPlaceHandoff) => void
   readonly onReleased: (handoff: InPlaceHandoff) => void
@@ -339,6 +346,7 @@ export function createInPlaceHandoff(options: CreateInPlaceHandoffOptions): InPl
   let state: InPlaceHandoffState = InPlaceHandoffState.EMPTY
   let held: HeldIdleWorker | undefined
   let idleFailure: unknown
+  let exposedOut = false
   let stopping: Promise<void> | undefined
   let releaseBudget: (() => void) | undefined
 
@@ -356,6 +364,18 @@ export function createInPlaceHandoff(options: CreateInPlaceHandoffOptions): InPl
     return stop
   }
 
+  const closeHeld = (expose: boolean): Promise<void> => {
+    const idle = held!
+    held = undefined
+    state = InPlaceHandoffState.CLOSED
+    options.onUnregisterPending(handoff)
+    releaseTerminalBudget()
+    options.attachHeadroom.release()
+    if (expose) exposeMainWorkerCharges(idle.workerRecord)
+    stopping = startHeldStop(idle)
+    return stopping
+  }
+
   const handoff: InPlaceHandoff = {
     get state() {
       return state
@@ -363,13 +383,19 @@ export function createInPlaceHandoff(options: CreateInPlaceHandoffOptions): InPl
     sourcePid: options.sourcePid,
     sourceGeneration: options.sourceGeneration,
     rootPid: options.rootPid,
+    get evictedForExposure() {
+      return exposedOut
+    },
+    canReuse(): boolean {
+      return !exposedOut && options.canReuse()
+    },
     holdTerminalBudget(): void {
       if (releaseBudget || state === InPlaceHandoffState.CLOSED) return
       releaseBudget = options.acquireTerminalBudget()
     },
     releaseTerminalBudget,
     acceptIdle(idle: HeldIdleWorker): boolean {
-      if (state !== InPlaceHandoffState.EMPTY) return false
+      if (state !== InPlaceHandoffState.EMPTY || !handoff.canReuse()) return false
       state = InPlaceHandoffState.HELD
       held = idle
       options.onHeld(handoff)
@@ -378,19 +404,19 @@ export function createInPlaceHandoff(options: CreateInPlaceHandoffOptions): InPl
     failIdle(error: unknown): void {
       if (state !== InPlaceHandoffState.HELD || !held) return
       idleFailure = error
-      state = InPlaceHandoffState.CLOSED
-      const idle = held
-      held = undefined
-      options.onUnregisterPending(handoff)
-      releaseTerminalBudget()
-      options.attachHeadroom.release()
-      stopping = startHeldStop(idle)
+      void closeHeld(false)
     },
-    claimIdle(): { readonly prepared: PreparedWorker; readonly workerRecord: MainWorkerRecord } {
+    claimIdle():
+      | { readonly prepared: PreparedWorker; readonly workerRecord: MainWorkerRecord }
+      | undefined {
+      if (idleFailure !== undefined) throw idleFailure
+      if (exposedOut) return undefined
+      if (!handoff.canReuse()) {
+        void handoff.evictForExposure()
+        return undefined
+      }
       if (state !== InPlaceHandoffState.HELD || !held) {
-        throw (
-          idleFailure ?? new ProcessError(ProcessErrno.IO, "in-place exec Worker is unavailable")
-        )
+        throw new ProcessError(ProcessErrno.IO, "in-place exec Worker is unavailable")
       }
       if (held.prepared.exit.settled) {
         handoff.failIdle(
@@ -413,6 +439,13 @@ export function createInPlaceHandoff(options: CreateInPlaceHandoffOptions): InPl
     expose(): void {
       if (held) exposeMainWorkerCharges(held.workerRecord)
     },
+    evictForExposure(): Promise<void> {
+      exposedOut = true
+      if (state === InPlaceHandoffState.HELD && held) {
+        return closeHeld(Boolean(options.exposeOnEvict?.()))
+      }
+      return stopping ?? Promise.resolve()
+    },
     close(): Promise<void> {
       options.onUnregisterPending(handoff)
       releaseTerminalBudget()
@@ -422,11 +455,7 @@ export function createInPlaceHandoff(options: CreateInPlaceHandoffOptions): InPl
         return Promise.resolve()
       }
       if (state === InPlaceHandoffState.HELD && held) {
-        state = InPlaceHandoffState.CLOSED
-        const idle = held
-        held = undefined
-        stopping = startHeldStop(idle)
-        return stopping
+        return closeHeld(false)
       }
       if (state === InPlaceHandoffState.CLOSED) {
         return stopping ?? Promise.resolve()

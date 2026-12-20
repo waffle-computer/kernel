@@ -16,6 +16,7 @@ import {
   createInPlaceHandoff,
   createMainWorkerRecord,
   expectedInPlaceNextBytes,
+  exposeMainWorkerCharges,
   fitsInPlaceMappedBytes,
   hasEligibleInPlacePrivateMemory,
   IN_PLACE_UNWIND_MS,
@@ -47,7 +48,8 @@ export interface InPlacePlanHost {
   readonly pendingInPlace: Map<number, InPlaceHandoff>
   readonly activeHandoffs: Set<InPlaceHandoff>
   currentChild(child: RuntimeChild): boolean
-  canReuseInPlace(child: RuntimeChild, successor: WorkerProcessTransport): boolean
+  processesPrivate(): boolean
+  canReuseInPlace(source: WorkerProcessTransport, successor: WorkerProcessTransport): boolean
 }
 
 function hasThreadSibling(table: ProcessTable, pid: number, logicalPid: number): boolean {
@@ -111,7 +113,8 @@ export function planInPlaceExec(
   if (!execSource || !isBuiltinPreview1Source(execSource)) return undefined
   const child = host.children.get(pid)
   if (!isInPlaceSourceEligible(host, pid, child)) return undefined
-  if (!host.canReuseInPlace(child, transport)) return undefined
+  const sourceTransport = child.transport
+  if (!host.canReuseInPlace(sourceTransport, transport)) return undefined
   const filesystem = filesystemIdentity(transport)
   const hasOwner = child.ownerImage !== undefined
   const needsSocketLane = host.socketLanes.willNeedLane(resolved.module, transport, filesystem)
@@ -139,6 +142,8 @@ export function planInPlaceExec(
         sourceGeneration: child.generation,
         rootPid,
         attachHeadroom,
+        canReuse: () => host.canReuseInPlace(sourceTransport, transport),
+        exposeOnEvict: () => !host.processesPrivate(),
         acquireTerminalBudget: () => host.terminalOutputs.holdBudget(rootPid),
         onHeld: (active) => host.activeHandoffs.add(active),
         onReleased: (active) => host.activeHandoffs.delete(active),
@@ -167,6 +172,8 @@ export interface InPlaceStopHost {
   disposeNetwork(child: RuntimeChild): void
   stopNotifications(child: RuntimeChild, errors: unknown[]): Promise<boolean>
   runStopPhysical(child: RuntimeChild, replacing: boolean): Promise<void>
+  processesPrivate(): boolean
+  clearInPlace(successor: WorkerProcessTransport): void
 }
 
 interface UnwindPhaseResult {
@@ -367,10 +374,33 @@ async function endFilesystemContext(
   }
 }
 
+async function stopRetiredForExposure(
+  deps: InPlaceStopHost,
+  child: RuntimeChild,
+  handoff: InPlaceHandoff,
+  workerRecord: MainWorkerRecord,
+  stopIdle: () => Promise<void>,
+  adapter: RuntimeChild["adapter"],
+): Promise<void> {
+  const pid = child.context.pid
+  if (!deps.processesPrivate()) exposeMainWorkerCharges(workerRecord)
+  child.workerRecord = undefined
+  const successor = deps.transport.execSuccessor(pid)
+  if (successor) deps.clearInPlace(successor)
+  void handoff.close()
+  try {
+    await stopIdle()
+  } finally {
+    await settleStop(() => adapter?.terminate(), [])
+    if (deps.children.get(pid) === child) deps.children.delete(pid)
+    if (deps.imageStops.get(pid) === child.stopping) deps.imageStops.delete(pid)
+  }
+}
+
 /**
  * Unwinds an eligible single-threaded private-memory main image in place and hands its live
  * Worker over into `handoff`'s 4-state slot (`EMPTY -> HELD`), or physically stops Worker #1
- * once on any unwind failure, timeout, cancellation, idle failure, or VFS rejection.
+ * once on any unwind failure, timeout, cancellation, idle failure, exposure, or VFS rejection.
  */
 export async function runInPlaceStopReplacing(
   deps: InPlaceStopHost,
@@ -392,7 +422,7 @@ export async function runInPlaceStopReplacing(
       return
     }
     const workerRecord = child.workerRecord ?? createMainWorkerRecord()
-    child.workerRecord = undefined
+    child.workerRecord = workerRecord
     workerRecord.largestGeneration = Math.max(
       workerRecord.largestGeneration,
       workerRecord.mappedBytes - workerRecord.earlierBytes,
@@ -425,6 +455,11 @@ export async function runInPlaceStopReplacing(
       signal,
       canContinue,
     )
+    if (fsError === undefined && canContinue() && !handoff.canReuse()) {
+      idleWatch.stop()
+      await stopRetiredForExposure(deps, child, handoff, workerRecord, stopIdle, adapter)
+      return
+    }
     // One synchronous transfer-or-stop step: either transfer into the live EMPTY slot before
     // removing `child`, or physically terminate Worker #1 inside `stopReplacing()` before returning.
     const transferred =
@@ -436,6 +471,7 @@ export async function runInPlaceStopReplacing(
         stopIdle,
         stopIdleWatch: () => idleWatch.stop(),
       })
+    child.workerRecord = undefined
     if (transferred) {
       idleWatch.setOnFail((error) => handoff.failIdle(error))
       if (deps.children.get(pid) === child) deps.children.delete(pid)

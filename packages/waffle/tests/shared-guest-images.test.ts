@@ -272,8 +272,8 @@ test("a filesystem revocation that fails to settle keeps the backing as debt", a
     "filesystem lane did not settle",
   )
   expect(backing.retire()).toEqual({ kind: "debt" })
-  // The fence settles the process's control quota, so a failed fence keeps it as debt too.
-  expect(runtime.snapshot().debtBytes).toBe(declaredBytes + CONTROL_GRANT_BYTES)
+  // The fence settles the process's control quota and state word, so a failed fence keeps both as debt.
+  expect(runtime.snapshot().debtBytes).toBe(declaredBytes + controlBytes)
 })
 
 test("the fence joins the revoke settlement and in-flight stops, then retires to baseline on proof", async () => {

@@ -206,9 +206,9 @@ test("L3 uncertain transfer cannot abort, repeated failure retains only one heap
   backing.fail(new Error("duplicate aggregate failure"))
   expect(backing.retire().kind).toBe("debt")
   // The bootstrap that may have escaped also carried the process's control quota state word.
-  expect(runtime.snapshot().debtBytes).toBe(heapBytes + CONTROL_GRANT_BYTES)
+  expect(runtime.snapshot().debtBytes).toBe(heapBytes + workerBytes)
   await initial.stop(worker.lifecycle)
-  expect(runtime.snapshot().debtBytes).toBe(heapBytes + CONTROL_GRANT_BYTES)
+  expect(runtime.snapshot().debtBytes).toBe(heapBytes + workerBytes)
   expect(
     runtime.snapshot().holders.filter((holder) => holder.scope === "shared-guest"),
   ).toHaveLength(1)
@@ -240,11 +240,11 @@ test("L4 a failed stop retains the heap once plus the process's one control quot
   expect(() => imagesFence(backing)).toThrow("requires sealed admission")
   expect(siblingWorker.worker.threadId).not.toBe(-1)
   expect(runtime.snapshot().sharedGuests[0]?.fence).toBe("pending")
-  expect(runtime.snapshot().debtBytes).toBe(heapBytes + CONTROL_GRANT_BYTES)
+  expect(runtime.snapshot().debtBytes).toBe(heapBytes + workerBytes)
   runtime.dispose()
   const fresh = ledger.openRuntime(platform)
   runtimes.add(fresh)
-  expect(fresh.snapshot().debtBytes).toBe(heapBytes + CONTROL_GRANT_BYTES)
+  expect(fresh.snapshot().debtBytes).toBe(heapBytes + workerBytes)
   expect(backing.retire().kind).toBe("debt")
 })
 
@@ -432,7 +432,7 @@ test("a failed image and unfinished runtime disposal never become release", asyn
   runtime.dispose()
   const fresh = ledger.openRuntime(platform)
   runtimes.add(fresh)
-  expect(fresh.snapshot().debtBytes).toBe(heapBytes + CONTROL_GRANT_BYTES)
+  expect(fresh.snapshot().debtBytes).toBe(heapBytes + workerBytes)
   const next = fresh.sharedGuests.create({ owner, ...shape })
   expect(next.id).not.toBe(backing.id)
   expect(() => fresh.admit(plan(initial))).toThrow("scope mismatch")
@@ -440,7 +440,7 @@ test("a failed image and unfinished runtime disposal never become release", asyn
   expect(fresh.snapshot().sharedGuests.find((entry) => entry.id === next.id)?.phase).toBe("live")
   fresh.dispose()
   expect(fresh.snapshot().sharedGuests.every((entry) => entry.phase === "debt")).toBe(true)
-  expect(fresh.snapshot().debtBytes).toBe(2 * heapBytes + CONTROL_GRANT_BYTES)
+  expect(fresh.snapshot().debtBytes).toBe(2 * heapBytes + workerBytes)
 })
 
 test("successful stop is cached before reentrant hooks and no-entry Workers can roll back", async () => {

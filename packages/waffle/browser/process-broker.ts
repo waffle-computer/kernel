@@ -231,7 +231,7 @@ export class BrowserProcessBroker {
   private timer: ReturnType<typeof setTimeout> | null = null
   private readonly pumpClock: BrokerPumpClock
   private readonly collectRuntimeProcess: CollectRuntimeProcess
-  private readonly onError: ((error: unknown) => void) | undefined
+  private readonly onErrorStrategy: ((error: unknown) => void) | undefined
   private readonly onLaunchHandle:
     | ((context: ProcessContext, handle: ProcessHandle) => ProcessHandle)
     | undefined
@@ -278,7 +278,7 @@ export class BrowserProcessBroker {
     // A broker with no runtime counts every Worker from this realm's zero.
     const epoch = options.bootEpochNs ?? bootEpochNs()
     this.pumpClock = strategies?.pumpClock ?? hostPumpClock
-    this.onError = options.onError ?? strategies?.onError
+    this.onErrorStrategy = strategies?.onError
     this.onLaunchHandle = strategies?.onLaunchHandle
     this.workers = new ReadyWorkerPool({
       report: (error) => this.report(error),
@@ -964,6 +964,7 @@ export class BrowserProcessBroker {
   /** Permanently disables clean main-spare speculation and discards any standing spare. */
   disableMainSpare(): void {
     this.workers.disableMainSpare()
+    this.images.evictIneligibleHandoffs()
   }
   /** True while any clean main-spare stop has not yet reached physical exit proof. */
   hasUnstoppedMainSpare(): boolean {
@@ -1597,6 +1598,6 @@ export class BrowserProcessBroker {
     })
   }
   private report(error: unknown): void {
-    reportBrokerError(this.onError, error)
+    reportBrokerError(this.options.onError ?? this.onErrorStrategy, error)
   }
 }
