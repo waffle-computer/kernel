@@ -1061,7 +1061,6 @@ export function decodeStageContextReply(
   readonly stagedCwd?: string
 } {
   if (forkSnapshot) return decodeForkSnapshotReply(payload)
-  if (payload.byteLength === 0) return { preopenFds: [], vfsEntries: [] }
   const cursor = new BinaryCursor(payload)
   const preopenCount = cursor.readU16()
   const vfsCount = cursor.readU16()

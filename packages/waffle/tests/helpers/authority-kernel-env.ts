@@ -1,3 +1,4 @@
+import type { FsContextTableOptions } from "../../vfs/kernel/process-table-options.js"
 import type { FifoPipes } from "../../vfs/kernel/fifo.js"
 import type { BootClock } from "../../core/control/boot-clock.js"
 import { LaneKernel, type KernelLaneStep } from "../../proc/owner/kernel-lane.js"
@@ -24,6 +25,7 @@ export function makeLaneSab(ownerEpoch: number): SharedArrayBuffer {
  */
 export async function createKernelEnv(
   options: {
+    readonly openWithContent?: FsContextTableOptions["openWithContent"]
     readonly fifoPipes?: FifoPipes
     readonly locks?: VfsLockManager
     readonly endpointHolds?: EndpointHoldHooks
@@ -35,6 +37,7 @@ export async function createKernelEnv(
   const pinRegistry = new PinWordRegistry()
   const processTable = new FsContextTable(engine, {
     pinRegistry,
+    openWithContent: options.openWithContent,
     endpointHolds: options.endpointHolds,
     fifoPipes: () => options.fifoPipes,
     clock: options.clock,
