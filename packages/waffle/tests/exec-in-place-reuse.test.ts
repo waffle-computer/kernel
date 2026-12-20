@@ -6,14 +6,18 @@ import { IMAGE_PRELOAD, MAIN_PRELOAD } from "../browser/worker/preload.js"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
 import { EBADF, ENOMEM } from "../core/control/errno.js"
 import { allocateSharedControl } from "../memory/control.js"
-import { bytes, declareSharedMemoryPlatform } from "../memory/reservations.js"
+import {
+  bytes,
+  declareSharedMemoryPlatform,
+  SharedMemoryLedger,
+  type SharedMemoryPlatform,
+} from "../memory/reservations.js"
 import { isFailedAllocation } from "../proc/intrinsics.js"
 import { OWNER_BODY_MAX_BYTES } from "../proc/owner/lane.js"
 import { ProcessExitKind, WaitIdOptions, WaitIdType } from "../proc/types.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { createRuntime, createRuntimeWith } from "../runtime.js"
 import { ExecutionKind } from "../proc/registry.js"
-import { collectGarbage } from "./collect-garbage.js"
 import { until } from "./fixtures/lazy-exec.js"
 import {
   flushMicrotasks,
@@ -463,77 +467,97 @@ async function waitForFile(
   }, `file ${path}`)
 }
 
+const PAGE_LEDGER_KEY = Symbol.for("waffle.shared-memory.ledger")
+const LEDGER_HOST = globalThis as typeof globalThis & {
+  [PAGE_LEDGER_KEY]?: SharedMemoryLedger
+}
+
 /**
- * Calibrates exact `reservedBefore` (caller + optional helper live) and exact single-byte
- * `execNeed` (delta while Worker #1 stays alive running the in-place successor).
+ * Runs `fn` against a fresh isolated `SharedMemoryLedger` whose finalizer is withheld so prior
+ * tests' `awaiting-collection` buffers cannot be GC'd mid-assertion on 1-byte headroom checks.
  */
-async function calibrateSilentInPlaceBytes(withHelper: boolean, previousResidual: number) {
-  const harness = new RuntimeQuotaHarness()
-  const { clock } = manualClock()
-  const restore = harness.install()
+async function withIsolatedLedger<T>(
+  platform: SharedMemoryPlatform,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const previous = LEDGER_HOST[PAGE_LEDGER_KEY]
+  LEDGER_HOST[PAGE_LEDGER_KEY] = new SharedMemoryLedger(platform, undefined, () => ({
+    register() {},
+  }))
+  try {
+    return await fn()
+  } finally {
+    if (previous === undefined) delete LEDGER_HOST[PAGE_LEDGER_KEY]
+    else LEDGER_HOST[PAGE_LEDGER_KEY] = previous
+  }
+}
+
+/**
+ * Calibrates exact `execNeed` (live byte delta while Worker #1 stays alive running the in-place
+ * successor) on a fresh isolated ledger with zero `awaiting-collection` interference.
+ */
+async function calibrateSilentInPlaceBytes(withHelper: boolean) {
   const platform = declareSharedMemoryPlatform({
     kind: "bounded",
     budgetBytes: bytes(512 * 1024 * 1024),
     counts: BOUNDED_COUNTS,
   })
-  const runtime = createRuntimeWith(
-    { filesystem: { storage: "memory" }, sharedMemory: platform },
-    { mainSpareClock: clock, mainSpareLocks: () => harness.locks as unknown as LockManager },
-  )
-  try {
-    await runtime.filesystem.mkdirp("/tmp")
-    await installBinaries(runtime, [
-      { path: "/bin/caller", bytes: SILENT_RETRY_CALLER },
-      { path: "/bin/target", bytes: PAUSED_TARGET },
-      { path: "/bin/hold", bytes: HOLD_READY_PROGRAM },
-    ])
-    const baseReserved = runtime.sharedMemory.snapshot().reservedBytes
-    const freshFsBytes = Math.max(0, baseReserved - previousResidual)
-    const helperIn = withHelper ? new TransformStream<Uint8Array, Uint8Array>() : undefined
-    const helperWriter = helperIn?.writable.getWriter()
-    const helper = helperIn
-      ? runtime.spawn("/bin/hold", [], { stdin: helperIn.readable })
-      : undefined
-    if (helper) await waitForFile(runtime, "/tmp/hold-ready")
-    const callerIn = new TransformStream<Uint8Array, Uint8Array>()
-    const callerWriter = callerIn.writable.getWriter()
-    const child = runtime.spawn("/bin/caller", [], { stdin: callerIn.readable })
-    await waitForFile(runtime, "/tmp/ready")
-    // Allow any asynchronous main-spare warmup to settle before sampling.
-    await flushMicrotasks()
-    const reservedBefore = runtime.sharedMemory.snapshot().reservedBytes
-    const callerAndHelperDelta = reservedBefore - baseReserved
+  return withIsolatedLedger(platform, async () => {
+    const harness = new RuntimeQuotaHarness()
+    const { clock } = manualClock()
+    const restore = harness.install()
+    const runtime = createRuntimeWith(
+      { filesystem: { storage: "memory" }, sharedMemory: platform },
+      { mainSpareClock: clock, mainSpareLocks: () => harness.locks as unknown as LockManager },
+    )
+    try {
+      await runtime.filesystem.mkdirp("/tmp")
+      await installBinaries(runtime, [
+        { path: "/bin/caller", bytes: SILENT_RETRY_CALLER },
+        { path: "/bin/target", bytes: PAUSED_TARGET },
+        { path: "/bin/hold", bytes: HOLD_READY_PROGRAM },
+      ])
+      const helperIn = withHelper ? new TransformStream<Uint8Array, Uint8Array>() : undefined
+      const helperWriter = helperIn?.writable.getWriter()
+      const helper = helperIn
+        ? runtime.spawn("/bin/hold", [], { stdin: helperIn.readable })
+        : undefined
+      if (helper) await waitForFile(runtime, "/tmp/hold-ready")
+      const callerIn = new TransformStream<Uint8Array, Uint8Array>()
+      const callerWriter = callerIn.writable.getWriter()
+      const child = runtime.spawn("/bin/caller", [], {
+        stdin: callerIn.readable,
+        stdout: { onChunk: () => {} },
+      })
+      await waitForFile(runtime, "/tmp/ready")
+      await flushMicrotasks()
+      const before = runtime.sharedMemory.snapshot()
+      expect(before.awaitingReleaseBytes).toBe(0)
+      const reservedBefore = before.reservedBytes
 
-    await callerWriter.write(new Uint8Array([1]))
-    await waitForFile(runtime, "/tmp/target-ready")
-    const reservedAfter = runtime.sharedMemory.snapshot().reservedBytes
-    const execNeed = reservedAfter - reservedBefore
-    expect(imagePreloadCount(harness)).toBe(0)
+      await callerWriter.write(new Uint8Array([1]))
+      await waitForFile(runtime, "/tmp/target-ready")
+      const after = runtime.sharedMemory.snapshot()
+      expect(after.awaitingReleaseBytes).toBe(0)
+      const execNeed = after.reservedBytes - reservedBefore
+      expect(imagePreloadCount(harness)).toBe(0)
 
-    await callerWriter.write(new Uint8Array([1]))
-    await callerWriter.close()
-    await helperWriter?.close()
-    expect((await child.result).exit).toMatchObject({
-      kind: ProcessExitKind.EXITED,
-      code: TARGET_EXIT,
-    })
-    if (helper) await helper.result
-    await runtime.dispose()
-    await collectGarbage()
-    await flushMicrotasks()
-    await collectGarbage()
-    const residualAfterDispose = runtime.sharedMemory.snapshot().reservedBytes
-    return {
-      freshFsBytes,
-      callerAndHelperDelta,
-      execNeed,
-      residualAfterDispose,
+      await callerWriter.write(new Uint8Array([1]))
+      await callerWriter.close()
+      await helperWriter?.close()
+      expect((await child.result).exit).toMatchObject({
+        kind: ProcessExitKind.EXITED,
+        code: TARGET_EXIT,
+      })
+      if (helper) await helper.result
+      await runtime.dispose()
+      return { reservedBefore, execNeed }
+    } finally {
+      harness.releaseAllHeldExits()
+      await runtime.dispose().catch(() => {})
+      restore()
     }
-  } finally {
-    harness.releaseAllHeldExits()
-    await runtime.dispose().catch(() => {})
-    restore()
-  }
+  })
 }
 
 test(
@@ -667,45 +691,20 @@ test(
 test(
   "silent sole-writer execve succeeds at exact headroom total (0 new terminal order bytes) and returns recoverable ENOMEM 1 byte short of the 131,072-byte owner body",
   async () => {
-    // Part 0: Read residual bytes currently held by the page ledger after GC.
-    const probe = createRuntime({
-      filesystem: { storage: "memory" },
-      sharedMemory: declareSharedMemoryPlatform({
-        kind: "bounded",
-        budgetBytes: bytes(512 * 1024 * 1024),
-        counts: BOUNDED_COUNTS,
-      }),
-    })
-    await probe.dispose()
-    await collectGarbage()
-    await flushMicrotasks()
-    await collectGarbage()
-    const initialResidual = probe.sharedMemory.snapshot().reservedBytes
-
     // Part 1: Calibrate exact bytes without helper (silent sole-writer exact fit).
-    const exact = await calibrateSilentInPlaceBytes(false, initialResidual)
+    const exact = await calibrateSilentInPlaceBytes(false)
     expect(exact.execNeed).toBeGreaterThan(OWNER_BODY_MAX_BYTES)
 
     // Part 2: Silent sole-writer succeeds at EXACT headroom total (0 extra bytes for order word).
-    // Pin availableBytes to exact.execNeed right before triggering execve via allocateSharedControl
-    // so the test is immune to cross-runtime GC timing while testing the exact single-byte boundary.
-    let afterPart2Residual = exact.residualAfterDispose
-    {
+    const exactPlatform = declareSharedMemoryPlatform({
+      kind: "bounded",
+      budgetBytes: bytes(exact.reservedBefore + exact.execNeed + 2 * 1024 * 1024),
+      counts: BOUNDED_COUNTS,
+    })
+    await withIsolatedLedger(exactPlatform, async () => {
       const harness = new RuntimeQuotaHarness()
       const { clock } = manualClock()
       const restore = harness.install()
-      const headroomSlack = 2 * 1024 * 1024
-      const exactPlatform = declareSharedMemoryPlatform({
-        kind: "bounded",
-        budgetBytes: bytes(
-          exact.residualAfterDispose +
-            exact.freshFsBytes +
-            exact.callerAndHelperDelta +
-            exact.execNeed +
-            headroomSlack,
-        ),
-        counts: BOUNDED_COUNTS,
-      })
       const runtime = createRuntimeWith(
         { filesystem: { storage: "memory" }, sharedMemory: exactPlatform },
         { mainSpareClock: clock, mainSpareLocks: () => harness.locks as unknown as LockManager },
@@ -726,7 +725,9 @@ test(
         })
         await waitForFile(runtime, "/tmp/ready")
         await flushMicrotasks()
-        const avail = runtime.sharedMemory.snapshot().availableBytes!
+        const snap = runtime.sharedMemory.snapshot()
+        expect(snap.awaitingReleaseBytes).toBe(0)
+        const avail = snap.availableBytes!
         expect(avail).toBeGreaterThanOrEqual(exact.execNeed)
         if (avail > exact.execNeed) filler = allocateSharedControl(avail - exact.execNeed)
         expect(runtime.sharedMemory.snapshot().availableBytes).toBe(exact.execNeed)
@@ -744,33 +745,22 @@ test(
         harness.releaseAllHeldExits()
         await runtime.dispose().catch(() => {})
         restore()
-        await collectGarbage()
-        await flushMicrotasks()
-        await collectGarbage()
-        afterPart2Residual = runtime.sharedMemory.snapshot().reservedBytes
       }
-    }
+    })
 
     // Part 3: 1 byte short of exact headroom (specifically 1 byte short of 131,072-byte growable
     // owner body, the last shape in inPlaceAttachShapes) returns pre-seal -ENOMEM; caller stays
     // alive, writes stdout, and retries cleanly in place after helper exits.
-    const withHelper = await calibrateSilentInPlaceBytes(true, afterPart2Residual)
-    {
+    const withHelper = await calibrateSilentInPlaceBytes(true)
+    const shortPlatform = declareSharedMemoryPlatform({
+      kind: "bounded",
+      budgetBytes: bytes(withHelper.reservedBefore + withHelper.execNeed + 2 * 1024 * 1024),
+      counts: BOUNDED_COUNTS,
+    })
+    await withIsolatedLedger(shortPlatform, async () => {
       const harness = new RuntimeQuotaHarness()
       const { clock } = manualClock()
       const restore = harness.install()
-      const headroomSlack = 2 * 1024 * 1024
-      const shortPlatform = declareSharedMemoryPlatform({
-        kind: "bounded",
-        budgetBytes: bytes(
-          withHelper.residualAfterDispose +
-            withHelper.freshFsBytes +
-            withHelper.callerAndHelperDelta +
-            withHelper.execNeed +
-            headroomSlack,
-        ),
-        counts: BOUNDED_COUNTS,
-      })
       const runtime = createRuntimeWith(
         { filesystem: { storage: "memory" }, sharedMemory: shortPlatform },
         { mainSpareClock: clock, mainSpareLocks: () => harness.locks as unknown as LockManager },
@@ -797,7 +787,9 @@ test(
         })
         await waitForFile(runtime, "/tmp/ready")
         await flushMicrotasks()
-        const avail = runtime.sharedMemory.snapshot().availableBytes!
+        const snap = runtime.sharedMemory.snapshot()
+        expect(snap.awaitingReleaseBytes).toBe(0)
+        const avail = snap.availableBytes!
         const targetShort = withHelper.execNeed - 1
         expect(avail).toBeGreaterThanOrEqual(targetShort)
         if (avail > targetShort) filler = allocateSharedControl(avail - targetShort)
@@ -828,7 +820,7 @@ test(
         await runtime.dispose().catch(() => {})
         restore()
       }
-    }
+    })
   },
   SUBPROCESS_TEST_MS,
 )
