@@ -14,7 +14,9 @@ import {
 import { dirname, resolve } from "node:path"
 import { test } from "node:test"
 import {
+  DEFAULT_OPTIMIZER_TIMEOUT_MS,
   rustProcessLink,
+  stageProgram,
   verifyStandaloneWasiModule,
   verifyWasiGuest,
   waffleLibcProfileImports,
@@ -840,3 +842,42 @@ for (const target of WASI_TARGETS) {
     })
   })
 }
+
+test("stageProgram exports a generous optimizer timeout default and rejects invalid overrides before invoking wasm-opt", () => {
+  assert.ok(Number.isSafeInteger(DEFAULT_OPTIMIZER_TIMEOUT_MS))
+  assert.ok(DEFAULT_OPTIMIZER_TIMEOUT_MS >= 1_800_000)
+  fixture((root) => {
+    const source = resolve(root, "input.wasm")
+    const destination = resolve(root, "staged.wasm")
+    writeFileSync(source, importingModuleWithMemory("env", "noop"))
+    let called = 0
+    const optimizerExecute = () => {
+      called++
+      return ""
+    }
+    for (const optimizerTimeoutMs of [
+      0,
+      -1,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      1.5,
+    ]) {
+      assert.throws(
+        () =>
+          stageProgram(source, destination, {}, undefined, {
+            optimizerExecutable: resolve(root, "missing-wasm-opt"),
+            optimizerExecute,
+            optimizerTimeoutMs,
+          }),
+        /Optimizer timeoutMs must be a positive integer/,
+      )
+    }
+    assert.equal(called, 0)
+    assert.equal(existsSync(destination), false)
+    assert.deepEqual(
+      readdirSync(root).filter((name) => name.startsWith(".program-stage-")),
+      [],
+    )
+  })
+})

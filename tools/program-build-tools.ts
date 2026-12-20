@@ -16,7 +16,12 @@ import {
 } from "node:fs"
 import { createRequire } from "node:module"
 import { basename, dirname, resolve } from "node:path"
-import { assertSeparateSource, optimizeProgram, verifyCommandTables } from "./program-optimize.ts"
+import {
+  assertSeparateSource,
+  optimizeProgram,
+  verifyCommandTables,
+  type OptimizerOptions,
+} from "./program-optimize.ts"
 import {
   CWD_ROUTE_IMPORT,
   WASM_MEMORY_NAME,
@@ -77,6 +82,7 @@ export {
   type ProgramPreparation,
 }
 export {
+  DEFAULT_OPTIMIZER_TIMEOUT_MS,
   programReleaseEnvironment,
   programCOptimizationFlags,
   programOptimizerPath,
@@ -848,6 +854,8 @@ export function validatePreparedProgram(
 
 export interface StageProgramOptions {
   readonly optimizerExecutable?: string
+  readonly optimizerTimeoutMs?: number
+  readonly optimizerExecute?: OptimizerOptions["execute"]
   /** Omit generated TypeScript reference modules for JSON-only publications when false. */
   readonly emitReferences?: boolean
   /** Also publish `<name>-symbols.json` and, by default, its TypeScript reference. */
@@ -921,7 +929,11 @@ export function stageProgram(
           : {}),
         verify,
       },
-      { executable: options.optimizerExecutable },
+      {
+        executable: options.optimizerExecutable,
+        execute: options.optimizerExecute,
+        timeoutMs: options.optimizerTimeoutMs,
+      },
     )
     const named = readFileSync(candidate)
     const stripped = stripWasmNames(named)

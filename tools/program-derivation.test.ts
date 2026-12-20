@@ -1,9 +1,15 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { test } from "node:test"
 import { brotliDecompressSync, gunzipSync } from "node:zlib"
-import { stageProgram, stripWasmNames } from "./program-build-tools.ts"
+import {
+  DEFAULT_OPTIMIZER_TIMEOUT_MS,
+  stageProgram,
+  stripWasmNames,
+  type StageProgramOptions,
+} from "./program-build-tools.ts"
 import {
   programBytesIdentity,
   validateProgramDerivation,
@@ -576,5 +582,46 @@ test("a stepped program's symbols name the stripped bytes", () => {
     validateProgramDerivation(receipt, readFileSync(output), undefined, sidecar, testStep)
     const parsed = JSON.parse(sidecar.toString())
     assert.deepEqual(parsed.source, receipt.operations[1]?.output)
+  })
+})
+
+test("stageProgram forwards default and explicit optimizerTimeoutMs and rejects invalid values", () => {
+  steppedFixture((_directory, source, output) => {
+    const timeouts: (number | undefined)[] = []
+    const optimizerExecute: NonNullable<StageProgramOptions["optimizerExecute"]> = (
+      command,
+      args,
+      options,
+    ) => {
+      if (args[0] !== "--version") timeouts.push(options.timeout)
+      return execFileSync(command, args, options)
+    }
+    stageProgram(source, output, {}, undefined, { optimizerExecute })
+    stageProgram(source, output, {}, undefined, { optimizerExecute, optimizerTimeoutMs: 90_000 })
+    assert.deepEqual(timeouts, [DEFAULT_OPTIMIZER_TIMEOUT_MS, 90_000])
+
+    let rejectedCalls = 0
+    const mustNotRun: NonNullable<StageProgramOptions["optimizerExecute"]> = () => {
+      rejectedCalls++
+      return ""
+    }
+    for (const optimizerTimeoutMs of [
+      0,
+      -1,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      1.5,
+    ]) {
+      assert.throws(
+        () =>
+          stageProgram(source, output, {}, undefined, {
+            optimizerExecute: mustNotRun,
+            optimizerTimeoutMs,
+          }),
+        /Optimizer timeoutMs must be a positive integer/,
+      )
+    }
+    assert.equal(rejectedCalls, 0)
   })
 })
