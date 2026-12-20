@@ -110,7 +110,9 @@ export class MetaImage {
     try {
       const found = await file.getFile()
       if (found.size !== this.size) return true
-      const bytes = await found.slice(0, this.bytes.byteLength).arrayBuffer()
+      const blob =
+        found.size <= this.bytes.byteLength ? found : found.slice(0, this.bytes.byteLength)
+      const bytes = await blob.arrayBuffer()
       return !bytesEqual(new Uint8Array(bytes), this.bytes)
     } catch (error) {
       if (isMissing(error)) return true

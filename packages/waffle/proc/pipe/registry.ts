@@ -19,6 +19,7 @@ import {
   sharedArrayBufferMaxByteLength,
   typedArrayBuffer,
   typedArrayLength,
+  rethrowStackExhaustion,
 } from "../intrinsics.ts"
 import { allocateSharedControl } from "../../memory/allocator.js"
 import { ProcessError } from "../types.js"
@@ -344,6 +345,7 @@ export class PipePublicationRegistry {
     try {
       sharedArrayBufferGrow(buffer, target)
     } catch (error) {
+      rethrowStackExhaustion(error)
       // Another allocator can grow beyond our target between reading length and grow().
       // That operation cannot shrink the buffer, but its RangeError is not an allocation
       // failure if the cell we actually need is already available.
@@ -507,7 +509,8 @@ export class PipePublicationRegistry {
   private tryEnter(ref: number): boolean {
     try {
       return this.enter(ref)
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       return false
     }
   }

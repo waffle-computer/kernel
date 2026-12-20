@@ -13,6 +13,7 @@ import {
   objectEntries,
   reflectApply,
   unlistenAbort,
+  rethrowStackExhaustion,
 } from "../../proc/intrinsics.ts"
 import { controlWait, type ControlCells } from "../../proc/control.js"
 import { NodeKinds } from "../../core/node-kinds.js"
@@ -520,7 +521,8 @@ export function processPollWait(
   if (recording) {
     try {
       observedPoll = recording.observePipePoll({ ...options, writer: recording.writer })
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       observedPoll = undefined
     }
   }

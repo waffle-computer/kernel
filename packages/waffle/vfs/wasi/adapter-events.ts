@@ -12,7 +12,7 @@ import type {
 } from "../../core/filesystem.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { DescriptorSlotChanged } from "../../core/relay/endpoint.js"
-import { atomicsStore } from "../../proc/intrinsics/core.js"
+import { atomicsStore, rethrowStackExhaustion } from "../../proc/intrinsics/core.js"
 import { KickFlag } from "../../proc/intrinsics/host.js"
 import { Errno, isVfsErrnoError } from "../errno.js"
 import type { SlotDescription } from "../kernel/ofd.js"
@@ -348,7 +348,8 @@ export function createVfsEventAdapter(
     eventFdUnwatch: (watchToken): void => {
       try {
         guestEventFdUnwatchSync(client, watchToken)
-      } catch {
+      } catch (error) {
+        rethrowStackExhaustion(error)
         // Best-effort cleanup if the lane detached or owner was lost.
       }
     },
@@ -410,7 +411,8 @@ export function createVfsEventAdapter(
     epollNotifySignal: (signo): void => {
       try {
         guestEpollNotifySignalSync(client, signo)
-      } catch {
+      } catch (error) {
+        rethrowStackExhaustion(error)
         // Best-effort notification if lane detached or owner lost.
       }
     },

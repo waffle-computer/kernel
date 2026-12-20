@@ -247,6 +247,7 @@ export const enforcedModules = [
   "browser/terminal-output.ts",
   "core/control/guest-exit.ts",
   "core/descriptors.ts",
+  "core/wasi/stream.ts",
   "group/member.ts",
   "group/protocol.ts",
   "link/dylink.ts",

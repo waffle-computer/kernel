@@ -16,6 +16,7 @@ import {
   typedArrayBuffer,
   pipePause,
   typedArrayLength,
+  rethrowStackExhaustion,
 } from "./intrinsics.ts"
 import type { HoldWhile, Readiness, Stream } from "../core/descriptors.js"
 import type { KernelEndpoint } from "../core/filesystem.js"
@@ -740,6 +741,7 @@ export class PipeState {
         REOPEN_REFUSED
       )
     } catch (error) {
+      rethrowStackExhaustion(error)
       // Retirement won: admission or the cursor's RETIRED check refused the reopen.
       if (this.closed) return undefined
       throw error
@@ -1092,6 +1094,7 @@ export class PipeEndpoint implements Stream {
         this.descriptionId,
       )
     } catch (error) {
+      rethrowStackExhaustion(error)
       throw this.live ? error : closedEnd()
     }
   }

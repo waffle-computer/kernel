@@ -8,6 +8,7 @@ import {
   encodeUtf8Prefix,
   decodeUtf8,
   Int32ArrayConstructor,
+  rethrowStackExhaustion,
 } from "./intrinsics.ts"
 import type { StartFailure } from "./start-errno.ts"
 
@@ -26,7 +27,8 @@ export function errorInstance<T>(
 ): value is T {
   try {
     return isInstance(value, constructor)
-  } catch {
+  } catch (error) {
+    rethrowStackExhaustion(error)
     return false
   }
 }

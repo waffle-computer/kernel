@@ -22,7 +22,12 @@ import {
   LOCK_SH,
   LOCK_UN,
 } from "../../core/wasi/lock-commands.js"
-import { atomicsLoad, atomicsStore, isInstance } from "../../proc/intrinsics/core.js"
+import {
+  atomicsLoad,
+  atomicsStore,
+  isInstance,
+  rethrowStackExhaustion,
+} from "../../proc/intrinsics/core.js"
 import { decodePathBytes, encodePathBytes, isCanonicalPath } from "../../core/path-bytes.js"
 import { ExecutionUnwind } from "../../core/unwind.js"
 import { EBADF, EIO } from "../../core/control/errno.js"
@@ -455,7 +460,8 @@ export function createVfsLockAdapter(
       if (fd === null) return
       try {
         client.fcntlLockSync(fd, { style: LockStyle.POSIX, type: "unlock" })
-      } catch {
+      } catch (error) {
+        rethrowStackExhaustion(error)
         // A closed lane or exited process has already released them in the kernel.
       }
     },

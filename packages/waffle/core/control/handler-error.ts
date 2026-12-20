@@ -1,6 +1,6 @@
 // What a guest's signal handler threw, so the imports that run handlers can let it through. See
 // docs/host-abi.md#errors-that-leave-a-signal-handler.
-import { objectFreeze } from "../../proc/intrinsics/core.ts"
+import { objectFreeze, isStackExhaustion } from "../../proc/intrinsics/core.ts"
 
 const NOTHING_THROWN: unknown = objectFreeze({})
 /**
@@ -32,4 +32,12 @@ export function recordHandlerError(error: unknown): void {
  */
 export function leftHandler(error: unknown): boolean {
   return error === lastThrown
+}
+
+/**
+ * Whether an import must rethrow `error` instead of answering with an errno: it left a signal
+ * handler, or the guest's stack ran out. Linux ends a program for either, and never fails the call.
+ */
+export function leavesImport(error: unknown): boolean {
+  return leftHandler(error) || isStackExhaustion(error)
 }
