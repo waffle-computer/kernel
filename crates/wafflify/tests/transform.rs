@@ -685,8 +685,10 @@ fn normal_bodies_add_only_a_capture_after_each_site() {
     );
 }
 
-/// Every mode test is hinted not taken, the hints point at those `if`s, and an input's own
-/// hints (whose offsets the pass invalidates) are replaced, with copies whole and split.
+/// Only normal-path mode tests are hinted not taken (`if` in per-site bodies and normal-outlined
+/// regions, `br_if` in compact bodies). Rewind copies, split prologues, resume bodies and
+/// rewind-outlined regions carry zero hints, zero-hint functions are omitted from
+/// `metadata.code.branch_hint`, and an input's own hints are replaced.
 #[test]
 fn mode_tests_are_hinted_not_taken() {
     let input = program(
@@ -695,6 +697,9 @@ fn mode_tests_are_hinted_not_taken() {
                 (call $log (call $fork))
                 (local.set 0 (i32.add (local.get 0) (i32.const 1)))
                 (br_if $again (i32.lt_u (local.get 0) (i32.const 3)))))
+          (func $compact
+            (call $log (call $fork))
+            (call $log (call $fork)))
           (func $hinted (param i32)
             local.get 0
             (@metadata.code.branch_hint "\01") if
@@ -706,16 +711,52 @@ fn mode_tests_are_hinted_not_taken() {
         split_copies_above: 0,
         ..TransformOptions::default()
     };
-    for options in [TransformOptions::default(), split] {
+    let outlined = TransformOptions {
+        split_copies_above: 0,
+        outline_above: 0,
+        ..TransformOptions::default()
+    };
+    for options in [TransformOptions::default(), split, outlined] {
         let output = transform(&input, &options).expect("transform");
         assert!(output.stats.branch_hints > 0);
+        let entries = branch_hint_entries(&output.bytes);
+        assert!(
+            entries.iter().all(|(_, count)| *count > 0),
+            "empty hint entries in {entries:?}"
+        );
         let hinted = hinted_instructions(&output.bytes);
         assert_eq!(hinted.len(), output.stats.branch_hints as usize);
         for (function, offset, taken, instruction) in hinted {
+            assert!(
+                !output.stats.is_rewind_function(function),
+                "rewind function {function} must not carry branch hints"
+            );
             assert!(!taken, "function {function} offset {offset} hinted taken");
-            assert_eq!(instruction, "if", "function {function} offset {offset}");
+            assert!(
+                matches!(instruction, "if" | "br_if"),
+                "function {function} offset {offset} pointed at {instruction}"
+            );
         }
     }
+}
+
+/// Every `(function, hint_count)` record in `metadata.code.branch_hint`.
+fn branch_hint_entries(wasm: &[u8]) -> Vec<(u32, usize)> {
+    use wasmparser::{KnownCustom, Payload};
+    let mut entries = Vec::new();
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        let Payload::CustomSection(reader) = payload.expect("parse") else {
+            continue;
+        };
+        let KnownCustom::BranchHints(section) = reader.as_known() else {
+            continue;
+        };
+        for function in section {
+            let function = function.expect("hinted function");
+            entries.push((function.func, function.hints.count() as usize));
+        }
+    }
+    entries
 }
 
 /// Each branch hint as (function, offset, taken, the hinted instruction's name).
@@ -765,16 +806,67 @@ fn hinted_instructions(wasm: &[u8]) -> Vec<(u32, u32, bool, &'static str)> {
                 if position - start != u64::from(offset) {
                     continue;
                 }
-                name = if matches!(operator, Operator::If { .. }) {
-                    "if"
-                } else {
-                    "other"
+                name = match operator {
+                    Operator::If { .. } => "if",
+                    Operator::BrIf { .. } => "br_if",
+                    _ => "other",
                 };
                 break;
             }
             (function, offset, taken, name)
         })
         .collect()
+}
+
+/// Uniform nonempty gap-free compiler `route()` checks collapse to direct `br`, while multi-target
+/// routes, `entry_restore` (including single-group restores), and guest `br_table` instructions
+/// keep their `br_table`.
+#[test]
+fn uniform_compiler_routes_collapse_while_restore_multi_target_and_guest_tables_stay() {
+    let input = program(
+        r#"(func $single_loop (param $n i32)
+            (loop $l
+              (call $log (call $fork))
+              (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+              (br_if $l (local.get $n))))
+          (func $nested_two (param $n i32)
+            (loop $l
+              (call $log (call $fork))
+              (call $log (call $fork))
+              (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+              (br_if $l (local.get $n))))
+          (func $guest_switch (param $k i32)
+            (block $b
+              (br_table $b $b $b (local.get $k)))
+            (call $log (call $fork)))
+          (func (export "_start")
+            (call $single_loop (i32.const 2))
+            (call $nested_two (i32.const 1))
+            (call $guest_switch (i32.const 0)))"#,
+    );
+    let output = transform(&input, &TransformOptions::default()).expect("transform");
+    // Input functions: 4 imports (suspend, log, log64, logf64), then $fork (4), $fork_small (5),
+    // $single_loop (6), $nested_two (7), $guest_switch (8), _start (9). All 6 defined functions
+    // are in the closure, so their copies sit at copy_base + 0..6.
+    let copy_tables = |ordinal: u32| {
+        operators(&output.bytes, output.stats.copy_base + ordinal)
+            .into_iter()
+            .filter(|op| op.starts_with("BrTable"))
+            .count()
+    };
+    // $single_loop: only entry_restore keeps br_table; entry route and loop route both collapse.
+    assert_eq!(copy_tables(2), 1, "$single_loop keeps only entry_restore");
+    // $nested_two: entry_restore + inner 2-site route keep br_table; outer 2-entry uniform route
+    // into the loop collapses to `br`.
+    assert_eq!(copy_tables(3), 2, "$nested_two keeps restore + inner route");
+    // $guest_switch: entry_restore + guest `br_table $b $b $b`; uniform route collapses.
+    assert_eq!(
+        copy_tables(4),
+        2,
+        "$guest_switch keeps restore + guest table"
+    );
+    let (_, forks) = round_trip(&input);
+    assert_eq!(forks, 5);
 }
 
 /// A function whose copy is over the optimizing tier's cutoff because of its entry restore: each

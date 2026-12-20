@@ -207,7 +207,7 @@ pub struct TransformStats {
     /// Transformed functions whose liveness was over the solver's limits.
     pub all_live_functions: u32,
     pub globals_image_bytes: u32,
-    /// Mode tests hinted not taken, and the encoded size of their custom section.
+    /// Normal-path mode tests hinted not taken, and the encoded size of their custom section.
     pub branch_hints: u32,
     pub branch_hint_bytes: usize,
     /// Encoded bytes of the rewind copies, and of the copies of transformed functions only.
@@ -636,8 +636,7 @@ fn emit_code(
                 sized.insert(copy_index, (copy.sized(), copy.widest));
                 let copy_bytes = copy.body.byte_len();
                 stats.copy_body_bytes += copy_bytes;
-                stats.branch_hints += copy.hints.len() as u32;
-                copy_hints.push((copy_index, copy.hints));
+                debug_assert!(copy.hints.is_empty());
                 let allowance = Allowance::rewind(emitted.wide);
                 measure_rewind_body(&mut stats, copy_bytes, allowance);
                 copy_bodies.push((ty, copy.body.into_raw_body()));
@@ -709,8 +708,12 @@ fn emit_code(
     })
 }
 
-/// Records one function's hints: functions come in increasing index order.
+/// Records one function's hints: functions come in increasing index order, and functions with no
+/// hints are omitted so they take zero bytes in `metadata.code.branch_hint`.
 fn push_hints(list: &mut Vec<FunctionHints>, function: u32, hints: Vec<BranchHint>) {
+    if hints.is_empty() {
+        return;
+    }
     list.push(FunctionHints { function, hints });
 }
 
@@ -836,8 +839,10 @@ fn finish(
     stats: &mut TransformStats,
 ) -> Vec<u8> {
     let hints = core::mem::take(&mut body.hints);
-    stats.branch_hints += hints.len() as u32;
-    copy_hints.push((index, hints));
+    if !hints.is_empty() {
+        stats.branch_hints += hints.len() as u32;
+        copy_hints.push((index, hints));
+    }
     body.finish(first)
 }
 

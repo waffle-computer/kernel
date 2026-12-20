@@ -10,7 +10,7 @@ use wafflify::interrupt::{InterruptOptions, Profile};
 use wafflify::{ProcessOptions, TransformOptions, process};
 
 /// The revision and the digest its output has. Bump both together.
-const PINNED: (u32, u64) = (5, 0xe7dc_b785_e6c0_bd33);
+const PINNED: (u32, u64) = (6, 0xb7bb_71ed_78f0_d7c9);
 
 fn modules() -> Vec<(Profile, TransformOptions, String)> {
     let fork = format!(
@@ -193,12 +193,12 @@ fn hash_output(digest: &mut u64, processed: &wafflify::Processed) {
 }
 
 #[test]
-fn threaded_continuations_have_a_separate_revision_five_digest() {
+fn threaded_continuations_have_a_separate_revision_six_digest() {
     let mut options = ProcessOptions::default();
     options.interrupt.profile = Profile::Supervised;
     let source = common::module(include_str!("fixtures/threaded.wat"));
     let processed = process(&source, &options).unwrap();
     let mut digest = 0xcbf2_9ce4_8422_2325;
     hash_output(&mut digest, &processed);
-    assert_eq!((wafflify::REVISION, digest), (5, 0xb2bf_a140_2f39_4f71));
+    assert_eq!((wafflify::REVISION, digest), (6, 0x4bf3_2327_a7f1_5f9f));
 }

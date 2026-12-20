@@ -269,7 +269,7 @@ pub struct Copies {
 
 /// A function's rewind path: its copy, whole or split.
 pub enum Rewind {
-    /// The copy, in the copy's slot, with its mode-test hints.
+    /// The copy, in the copy's slot.
     Whole(Patched),
     Split(Split),
 }
@@ -1172,13 +1172,15 @@ impl Emitter<'_, '_> {
         self.out.instruction(instruction);
     }
 
-    /// `global.get $mode; if`, hinted not taken.
+    /// `global.get $mode; if`, hinted not taken on the normal path.
     fn if_mode(&mut self) {
         self.ins(self.mode());
-        self.hints.push(BranchHint {
-            branch_func_offset: self.out.byte_len() as u32,
-            branch_hint_value: NOT_TAKEN,
-        });
+        if !self.copy {
+            self.hints.push(BranchHint {
+                branch_func_offset: self.out.byte_len() as u32,
+                branch_hint_value: NOT_TAKEN,
+            });
+        }
         self.ins(Instruction::If(BlockType::Empty));
     }
 
@@ -1551,7 +1553,13 @@ impl Emitter<'_, '_> {
     }
 
     /// Branches on the site local to the label of each site from `first`; any other site traps.
+    /// A nonempty, gap-free uniform range is dominated by an earlier restore or route check of the
+    /// restored site, so a direct branch preserves the trap contract.
     fn route(&mut self, first: u32, targets: &[u32]) {
+        if let Some(label) = uniform_route_target(targets) {
+            self.ins(Instruction::Br(self.depth(label)));
+            return;
+        }
         let depths: Vec<u32> = targets
             .iter()
             .map(|label| self.depth(if *label == NONE { TRAP } else { *label }))
@@ -1565,17 +1573,19 @@ impl Emitter<'_, '_> {
         self.ins(Instruction::BrTable(Cow::Owned(depths), default));
     }
 
-    /// The capture after a site, hinted not taken. Per-site form: push the site's record through
-    /// its layout's save helper and return typed zeros. Compact form: branch to `$capture` with
-    /// the site.
+    /// The capture after a site, hinted not taken on the normal path. Per-site form: push the
+    /// site's record through its layout's save helper and return typed zeros. Compact form:
+    /// branch to `$capture` with the site.
     fn post_check(&mut self, site: u32) -> Result<(), RuntimeError> {
         if self.capture_label != NONE {
             self.ins(Instruction::I32Const(site as i32));
             self.ins(self.mode());
-            self.hints.push(BranchHint {
-                branch_func_offset: self.out.byte_len() as u32,
-                branch_hint_value: NOT_TAKEN,
-            });
+            if !self.copy {
+                self.hints.push(BranchHint {
+                    branch_func_offset: self.out.byte_len() as u32,
+                    branch_hint_value: NOT_TAKEN,
+                });
+            }
             self.ins(Instruction::BrIf(self.depth(self.capture_label)));
             self.ins(Instruction::Drop);
             return Ok(());
@@ -1977,9 +1987,22 @@ impl Emitter<'_, '_> {
     }
 }
 
+/// The single label a nonempty, gap-free compiler `route()` table targets, or `None` when the
+/// table is empty, contains a `NONE` hole, or targets more than one label.
+fn uniform_route_target(targets: &[u32]) -> Option<u32> {
+    let &label = targets.first()?;
+    if label == NONE {
+        return None;
+    }
+    targets
+        .iter()
+        .all(|&target| target == label)
+        .then_some(label)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Body, Budget, OutlineCost, Patched, compact_wins};
+    use super::{Body, Budget, NONE, OutlineCost, Patched, compact_wins, uniform_route_target};
     use wasm_encoder::Function;
 
     const CUTOFF: usize = crate::OPTIMIZING_TIER_MAX_BODY_BYTES as usize;
@@ -2059,5 +2082,16 @@ mod tests {
         assert!(compact_wins(500, 501, 500));
         assert!(!compact_wins(500, 500, 500));
         assert!(!compact_wins(501, 600, 500));
+    }
+
+    #[test]
+    fn uniform_route_target_only_collapses_nonempty_gap_free_single_label_tables() {
+        assert_eq!(uniform_route_target(&[]), None);
+        assert_eq!(uniform_route_target(&[NONE]), None);
+        assert_eq!(uniform_route_target(&[NONE, NONE]), None);
+        assert_eq!(uniform_route_target(&[3, NONE, 3]), None);
+        assert_eq!(uniform_route_target(&[3, 4]), None);
+        assert_eq!(uniform_route_target(&[3]), Some(3));
+        assert_eq!(uniform_route_target(&[3, 3, 3]), Some(3));
     }
 }
