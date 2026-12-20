@@ -36,8 +36,16 @@ export function prepareWorkerGuestImports<R extends RuntimeWorkerRequest>(option
   readonly bindMemory: (memory: WebAssembly.Memory) => void
   readonly isDone: () => boolean
 }): WebAssembly.Imports | undefined {
-  const { module, wasi, groupMember, memorySampler, executor, bindingsContext, bindMemory, isDone } =
-    options
+  const {
+    module,
+    wasi,
+    groupMember,
+    memorySampler,
+    executor,
+    bindingsContext,
+    bindMemory,
+    isDone,
+  } = options
   // A group member's PIE image imports the shared memory, its own table, bases and stack.
   const imports = wasi.imports(module, groupMember.bindings(module))
   const leave = (error: unknown) => wasi.leave(error)
@@ -177,8 +185,7 @@ export function createWorkerStdioWriters(options: {
     if (resource.kind === NodeKinds.DIRECTORY) return -31
     // Like preview1, an empty write neither appends nor moves the shared file cursor.
     if (!typedArrayLength(data)) return 0
-    if (resource.kind !== NodeKinds.FILE)
-      return writeAll([data], (rest) => resource.write(rest))
+    if (resource.kind !== NodeKinds.FILE) return writeAll([data], (rest) => resource.write(rest))
     return writeWorkerFile(fs, resource, data, false)
   }
   const post = (type: OutputStream, data: Uint8Array) =>

@@ -69,7 +69,11 @@ function isInPlaceSourceEligible(
   if (!child || !child.builtinPreview1) return false
   if (child.sharedGuest || child.group || child.graphics) return false
   if (child.stopped || child.stopping || child.failed || child.replacing) return false
-  if (!child.workerImage?.acquired || !child.workerImage.posted || !child.workerImage.exitProvable) {
+  if (
+    !child.workerImage?.acquired ||
+    !child.workerImage.posted ||
+    !child.workerImage.exitProvable
+  ) {
     return false
   }
   if (!child.attachments?.canEnd(MAIN_THREAD)) return false
@@ -383,8 +387,7 @@ export async function runInPlaceStopReplacing(
       if (deps.children.get(pid) === child) deps.children.delete(pid)
     }
     if (signal.aborted) return
-    replacementError =
-      fsError ?? idleError ?? new Error("in-place exec Worker transfer aborted")
+    replacementError = fsError ?? idleError ?? new Error("in-place exec Worker transfer aborted")
   }
 
   child.stopping = execute()

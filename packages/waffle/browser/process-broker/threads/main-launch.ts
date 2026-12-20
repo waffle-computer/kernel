@@ -23,10 +23,7 @@ import { WorkerImage, type PreparedWorker } from "../worker-image.js"
 import { isBuiltinPreview1Source } from "../../worker/source.js"
 import { claimBootstrapCapabilities, claimImageCapabilities } from "../bootstrap-claims.js"
 import { processStartRecord, type ProcessStartRecord } from "../../process-start.js"
-import {
-  createNotificationBridge,
-  NOTIFICATION_STATE_BYTES,
-} from "../../notification-relay.js"
+import { createNotificationBridge, NOTIFICATION_STATE_BYTES } from "../../notification-relay.js"
 import type { ImageHost, RuntimeChild } from "../image-records.js"
 import type {
   VfsConnection as FilesystemConnection,

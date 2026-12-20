@@ -71,13 +71,8 @@ export class ExecReservations {
         )
       }
     }
-    return this.admissions.reserve(
-      transport,
-      executable,
-      laneId,
-      module,
-      keptImage,
-      (ticket) => this.preload(module, ticket),
+    return this.admissions.reserve(transport, executable, laneId, module, keptImage, (ticket) =>
+      this.preload(module, ticket),
     )
   }
 

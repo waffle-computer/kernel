@@ -68,7 +68,10 @@ function moduleImportsRuntimeNet(module: WebAssembly.Module): boolean {
   }
 }
 
-function needsSocketLaneFor(module: WebAssembly.Module, transport: WorkerProcessTransport): boolean {
+function needsSocketLaneFor(
+  module: WebAssembly.Module,
+  transport: WorkerProcessTransport,
+): boolean {
   if (moduleImportsRuntimeNet(module)) return true
   for (let i = 0; i < transport.resources.length; i++) {
     if (isSocketKernelFdToken(transport.resources[i])) return true

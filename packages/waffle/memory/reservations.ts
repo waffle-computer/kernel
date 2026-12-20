@@ -1018,12 +1018,24 @@ export class SharedMemoryLedger {
       this.holders.delete(holder)
       throw error
     }
+    const stateHolder = this.values.get(state)
+    if (stateHolder) stateHolder.deferred = true
     const grant: SharedControlGrant = { kind: "bounded", state, limit: CONTROL_GRANT_BYTES }
     const seen = new WeakSet<SharedArrayBuffer>()
     let closed = false
     let received = 0
     const settle = () => {
       this.holders.delete(holder)
+      if (stateHolder) {
+        stateHolder.deferred = false
+        if (
+          !stateHolder.receipts &&
+          stateHolder.state !== ChargeState.Debt &&
+          !stateHolder.unproven
+        ) {
+          this.holders.delete(stateHolder)
+        }
+      }
       // The grant's state word went only to Workers now stopped. Without exit proof (a memory
       // group member), a Worker may still map the word.
       if (stopUnmaps) this.releaseProven(state, runtime, "control")
@@ -1059,6 +1071,12 @@ export class SharedMemoryLedger {
         closed = true
         holder.unproven = true
         holder.state = ChargeState.Debt
+        if (stateHolder) {
+          stateHolder.unproven = true
+          stateHolder.exposed = true
+          stateHolder.deferred = false
+          stateHolder.state = ChargeState.Debt
+        }
       },
     }
   }

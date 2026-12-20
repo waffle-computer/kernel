@@ -119,6 +119,11 @@ class SharedRelay {
     return dropped.promise
   }
 
+  /** Stop a freshly created relay if bridge setup failed before `add()`. */
+  releaseIfEmpty(): void {
+    if (!this.members.size) void this.stop().catch(() => {})
+  }
+
   private acknowledge(id: number): void {
     const dropped = this.drops.get(id)
     this.drops.delete(id)
@@ -160,11 +165,12 @@ export function createNotificationBridge(source?: WorkerSource): NotificationBri
   const worker = serviceWorkerSource(RuntimeService.Notification, source)
   const channel = new MessageChannelConstructor()
   let state: Int32Array
-  let relay: SharedRelay
+  let relay: SharedRelay | undefined
   try {
-    state = new Int32Array(allocateSharedControl(NOTIFICATION_STATE_BYTES))
     relay = relayFor(worker)
+    state = new Int32Array(allocateSharedControl(NOTIFICATION_STATE_BYTES))
   } catch (error) {
+    relay?.releaseIfEmpty()
     channel.port1.close()
     channel.port2.close()
     throw error
@@ -194,5 +200,10 @@ export function createNotificationBridge(source?: WorkerSource): NotificationBri
     void dispose().catch(() => {})
     throw error
   }
-  return { connection: { port: channel.port2, state }, closed, relayStopped: relay.stopped, dispose }
+  return {
+    connection: { port: channel.port2, state },
+    closed,
+    relayStopped: relay.stopped,
+    dispose,
+  }
 }

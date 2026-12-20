@@ -16,11 +16,7 @@ import {
 } from "../../proc/outcome.js"
 import { describeStartError, wasmExceptionDiagnostic } from "../../proc/start-diagnostic.ts"
 import { startFailure } from "../../proc/start-failure.js"
-import {
-  FIRST_IMAGE_GENERATION,
-  ProcessExitKind,
-  type ProcessExit,
-} from "../../proc/types.js"
+import { FIRST_IMAGE_GENERATION, ProcessExitKind, type ProcessExit } from "../../proc/types.js"
 
 import {
   RuntimeWorkerSignal,

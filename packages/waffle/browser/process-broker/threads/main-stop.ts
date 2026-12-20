@@ -57,8 +57,7 @@ export async function stopFormerMainImage(
 ): Promise<void> {
   await revokeMainAttachments(child)
   await terminateMainImage(deps.host, child)
-  if (!(await child.workerImage!.exitProof()))
-    throw new Error("exec main Worker exit is unproven")
+  if (!(await child.workerImage!.exitProof())) throw new Error("exec main Worker exit is unproven")
   const unmapped = await deps.filesystem.endLane!(child.filesystem)
   unmapped()
   child.attachments!.detach(MAIN_THREAD, DetachWitness.STOPPED)

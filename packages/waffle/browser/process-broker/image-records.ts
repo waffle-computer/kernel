@@ -27,10 +27,7 @@ import type {
   ThreadAttachmentProvider,
 } from "./threads/attachments.js"
 import type { ThreadParkHold } from "./threads/park.js"
-import type {
-  ThreadWorkerRecord,
-  WorkerCharge,
-} from "./threads/worker-record.js"
+import type { ThreadWorkerRecord, WorkerCharge } from "./threads/worker-record.js"
 import type { StopDrain, WorkerImage } from "./worker-image.js"
 import type { NotificationStateHold } from "./exec/in-place.js"
 import type { SharedGuestAlias, SharedGuestBacking } from "../../memory/shared-guest.js"

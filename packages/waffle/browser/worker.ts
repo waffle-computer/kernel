@@ -1450,98 +1450,101 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       if (code !== undefined) finish({ code: code ?? 0 })
     } else {
       const startCommand = async () => {
-      const { context, runtimeState } = initial!
-      const binding = bind(initial!)
-      if (!binding) return
-      const { enter, bindMemory, bindingsContext, startClock, snapshotInherited } = binding
-      const activeWasi = bindingsContext.wasi
-      socketNetwork = await attachWorkerSockets(req.network, activeWasi, checkActive)
-      if (executor.kind !== "host") {
-        await installWorkerLibcProfile(
-          activeWasi,
-          req.module,
-          checkActive,
-          req.threadEntry?.rooted,
-          modules.libcProfile,
-        )
-        snapshotInherited()
-      }
-      // Exit sealed entry after bootstrap. Report this image's cleanup without replacing the winner.
-      if (!permit.await(runtimeState, checkActive, binding.secondaryTask))
-        return finish(req.threadEntry ? { threadReturned: true } : { code: 0 })
-      if (executor.kind === "host") {
-        // No realm error listeners: finish() reaps the identity, which only run() may allow
-        // after it has stopped its helpers. Errors outside run() stay worker failures.
-        finish({ code: await executor.run(hostProgramContext(bindingsContext, bindMemory, enter)) })
-        return
-      }
-      // From its grant a thread image's failure is its process's outcome, as any image's is.
-      started = req.threadEntry !== undefined
-      /** Run the guest: a thread image enters `wasi_thread_start`, a main image its command. */
-      const runGuest = async (
-        guestWasi: Wasi,
-        instance: WebAssembly.Instance,
-        executionContext: ReturnType<typeof bindGuestInstance>,
-      ): Promise<void> => {
-        if (req.threadEntry) {
-          finish(
-            runThreadEntry({
-              continuation,
-              wasi: guestWasi,
-              instance,
-              entry: req.threadEntry,
-              parkLane: req.parkLane!,
-              reportStarted: () => postToHost({ type: WorkerMessageType.THREAD_STARTED }),
-              checkActive,
-              entering: () => {
-                startClock()
-                parkWhileJobStopped()
-                checkFatal()
-              },
-            }),
+        const { context, runtimeState } = initial!
+        const binding = bind(initial!)
+        if (!binding) return
+        const { enter, bindMemory, bindingsContext, startClock, snapshotInherited } = binding
+        const activeWasi = bindingsContext.wasi
+        socketNetwork = await attachWorkerSockets(req.network, activeWasi, checkActive)
+        if (executor.kind !== "host") {
+          await installWorkerLibcProfile(
+            activeWasi,
+            req.module,
+            checkActive,
+            req.threadEntry?.rooted,
+            modules.libcProfile,
           )
+          snapshotInherited()
+        }
+        // Exit sealed entry after bootstrap. Report this image's cleanup without replacing the winner.
+        if (!permit.await(runtimeState, checkActive, binding.secondaryTask))
+          return finish(req.threadEntry ? { threadReturned: true } : { code: 0 })
+        if (executor.kind === "host") {
+          // No realm error listeners: finish() reaps the identity, which only run() may allow
+          // after it has stopped its helpers. Errors outside run() stay worker failures.
+          finish({
+            code: await executor.run(hostProgramContext(bindingsContext, bindMemory, enter)),
+          })
           return
         }
-        if (continuation) {
-          const code = continuation.complete(guestWasi.launch(instance, enter))
-          finish({ code: code ?? 0 })
-          return
+        // From its grant a thread image's failure is its process's outcome, as any image's is.
+        started = req.threadEntry !== undefined
+        /** Run the guest: a thread image enters `wasi_thread_start`, a main image its command. */
+        const runGuest = async (
+          guestWasi: Wasi,
+          instance: WebAssembly.Instance,
+          executionContext: ReturnType<typeof bindGuestInstance>,
+        ): Promise<void> => {
+          if (req.threadEntry) {
+            finish(
+              runThreadEntry({
+                continuation,
+                wasi: guestWasi,
+                instance,
+                entry: req.threadEntry,
+                parkLane: req.parkLane!,
+                reportStarted: () => postToHost({ type: WorkerMessageType.THREAD_STARTED }),
+                checkActive,
+                entering: () => {
+                  startClock()
+                  parkWhileJobStopped()
+                  checkFatal()
+                },
+              }),
+            )
+            return
+          }
+          if (continuation) {
+            const code = continuation.complete(guestWasi.launch(instance, enter))
+            finish({ code: code ?? 0 })
+            return
+          }
+          const launched = launchGuest(executor, executionContext, instance, enter)
+          if (!launched) return
+          const { completion } = launched
+          // Synchronous commands claim their result before guest-scheduled microtasks can run.
+          finish({ code: typeof completion === "number" ? completion : await completion })
         }
-        const launched = launchGuest(executor, executionContext, instance, enter)
-        if (!launched) return
-        const { completion } = launched
-        // Synchronous commands claim their result before guest-scheduled microtasks can run.
-        finish({ code: typeof completion === "number" ? completion : await completion })
+        const instantiating = perfNow()
+        const instanceImports = prepareGuestImports(executor, bindingsContext, bindMemory)
+        if (instanceImports === undefined) return
+        workerWrites?.checkpoint()
+        const instance = await instantiateGuestModule(
+          req.module,
+          continuation?.imports(activeWasi.state.rootedSnapshot, instanceImports) ??
+            instanceImports,
+          executor,
+          bindingsContext,
+          groupMember.memory,
+          bindMemory,
+          enter,
+          startupCancelled,
+          checkFatal,
+        )
+        if (done) return
+        const executionContext = bindGuestInstance(instance, context, bindMemory, instantiating)
+        await Promise.race([executor.instantiated?.(executionContext), startupCancelled])
+        if (done) return
+        continuation?.bind(instance, {
+          wasi: activeWasi,
+          client: runtimeProcess!,
+          dispatcher: signalDispatcher!,
+          imports: instanceImports,
+          checkActive,
+        })
+        await runGuest(activeWasi, instance, executionContext)
       }
-      const instantiating = perfNow()
-      const instanceImports = prepareGuestImports(executor, bindingsContext, bindMemory)
-      if (instanceImports === undefined) return
-      workerWrites?.checkpoint()
-      const instance = await instantiateGuestModule(
-        req.module,
-        continuation?.imports(activeWasi.state.rootedSnapshot, instanceImports) ?? instanceImports,
-        executor,
-        bindingsContext,
-        groupMember.memory,
-        bindMemory,
-        enter,
-        startupCancelled,
-        checkFatal,
-      )
-      if (done) return
-      const executionContext = bindGuestInstance(instance, context, bindMemory, instantiating)
-      await Promise.race([executor.instantiated?.(executionContext), startupCancelled])
-      if (done) return
-      continuation?.bind(instance, {
-        wasi: activeWasi,
-        client: runtimeProcess!,
-        dispatcher: signalDispatcher!,
-        imports: instanceImports,
-        checkActive,
-      })
-      await runGuest(activeWasi, instance, executionContext)
-    }
-    await startCommand()
+      await startCommand()
     }
   } catch (error) {
     finishError(continuation?.failure(error) ?? error)

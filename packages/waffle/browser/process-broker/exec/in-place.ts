@@ -279,7 +279,9 @@ export function watchIdleMainWorker(
   }
   prepared.worker.onerror = (event) => {
     event.preventDefault()
-    fail(event.error ?? new ProcessError(ProcessErrno.IO, event.message || "idle exec Worker failed"))
+    fail(
+      event.error ?? new ProcessError(ProcessErrno.IO, event.message || "idle exec Worker failed"),
+    )
   }
   prepared.exit.whenExited(() => {
     fail(new ProcessError(ProcessErrno.IO, "idle exec Worker exited before successor launch"))
@@ -359,7 +361,9 @@ export function createInPlaceHandoff(options: CreateInPlaceHandoffOptions): InPl
     },
     claimIdle(): { readonly prepared: PreparedWorker; readonly workerRecord: MainWorkerRecord } {
       if (state !== InPlaceHandoffState.HELD || !held) {
-        throw idleFailure ?? new ProcessError(ProcessErrno.IO, "in-place exec Worker is unavailable")
+        throw (
+          idleFailure ?? new ProcessError(ProcessErrno.IO, "in-place exec Worker is unavailable")
+        )
       }
       if (held.prepared.exit.settled) {
         handoff.failIdle(
