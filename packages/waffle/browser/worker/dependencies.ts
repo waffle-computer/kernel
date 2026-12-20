@@ -1,12 +1,59 @@
+import { moduleNeedsFilesystemExtension } from "../../core/wasi.js"
 import { startWorkerLifetime, type WorkerLifetimeReply } from "../../core/worker-exit-lock.js"
 import { WasiThreads, WasmImportModule, WasmWaitImport } from "../../memory/wasm-format.js"
 import { ExecutableFormatError } from "../../proc/start-failure.js"
-import type { RuntimeWorkerHost, RuntimeWorkerRequest } from "./contracts.js"
+import type {
+  HostProgramExecutor,
+  RuntimeWorkerHost,
+  RuntimeWorkerRequest,
+  WorkerBootstrapLoads,
+  WorkerExecutor,
+} from "./contracts.js"
 import { holdGuest } from "./held-guest.js"
 import { captureWorkerHost } from "./host-hooks.js"
 import { WorkerMessageType } from "./message-types.js"
 import type { ImagePreload } from "./preload.js"
+import { canResumeCommand } from "./preview1.js"
 import type { SupervisedWaitImage } from "./supervised-waits.js"
+
+export type LibcProfileModule = typeof import("../../core/wasi/libc-profile.js")
+
+export function loadWorkerLibcProfile(
+  module: WebAssembly.Module,
+): Promise<LibcProfileModule> | undefined {
+  if (!moduleNeedsFilesystemExtension(module)) return undefined
+  const loading = import("../../core/wasi/libc-profile.js")
+  loading.catch(() => {})
+  return loading
+}
+
+/**
+ * Kick off all lazy Worker bootstrap modules concurrently alongside `processModules` and
+ * `relays`, while keeping non-forking and non-libc-profile programs free of those chunks.
+ */
+export function loadBootstrapModules<R extends RuntimeWorkerRequest>(
+  req: R,
+  executor: WorkerExecutor<R> | HostProgramExecutor<R>,
+  loads: WorkerBootstrapLoads,
+  background: (Promise<unknown> | undefined)[],
+) {
+  const processModules = requestedProcessModules(req, loads.loadProcessClient)
+  const supervisedWaits = loadSupervisedWaits(req)
+  const continuation = canResumeCommand(req, executor) ? import("./continuation.js") : undefined
+  const restore = req.continuation?.restore && continuation ? import("./restore.js") : undefined
+  const libcProfile = executor.kind !== "host" ? loadWorkerLibcProfile(req.module) : undefined
+  continuation?.catch(() => {})
+  restore?.catch(() => {})
+  background.push(
+    processModules?.client,
+    processModules?.host,
+    supervisedWaits,
+    continuation,
+    restore,
+    libcProfile,
+  )
+  return { processModules, supervisedWaits, continuation, restore, libcProfile }
+}
 
 /**
  * Whether this Worker runs a threaded process image (as opposed to an ordinary process or a
@@ -74,7 +121,7 @@ export function takeLifetimeReady(
   return startWorkerLifetime(lifetime, send) ?? inherited
 }
 
-export function requestedProcessModules(
+function requestedProcessModules(
   req: RuntimeWorkerRequest,
   loadClient?: () => Promise<typeof import("../../proc/worker-client.js")>,
 ) {
