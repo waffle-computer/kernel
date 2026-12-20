@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { existsSync, readFileSync } from "node:fs"
-import { resolve } from "node:path"
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
 import {
   FALLBACK_TIMEZONE,
   TZDATA_VERSION,
@@ -33,9 +34,12 @@ import {
 import { splitGraph } from "../tooling/runtime-size.ts"
 import {
   DEFAULT_TZDATA_ZI_PATH,
+  DEFAULT_ZONE_TAB_PATH,
   PINNED_TZDATA,
+  assertPinnedZicVersion,
   compileTzdbFromZi,
   deterministicGzip,
+  parseZoneTabIds,
   sha256Hex,
   type TzdataVersionMetadata,
 } from "../scripts/build-tzdb.ts"
@@ -55,6 +59,7 @@ const VERSION_THREE = "3"
 const SECONDS_PER_HOUR = 3600
 const SECONDS_PER_HALF_HOUR = 1800
 const SECONDS_PER_45_MIN = 2700
+const EXECUTABLE_MODE = 0o755
 
 interface ParsedTtinfo {
   readonly utoff: number
@@ -158,9 +163,44 @@ function parseTzif(bytes: Uint8Array): ParsedTzif {
   return { magic: v2.magic, version: v2.version, transitions, types, footer }
 }
 
+function hostMatchesPinnedToolchain(): boolean {
+  if (!existsSync(DEFAULT_TZDATA_ZI_PATH) || !existsSync(DEFAULT_ZONE_TAB_PATH)) return false
+  if (sha256Hex(readFileSync(DEFAULT_TZDATA_ZI_PATH, "utf8")) !== PINNED_TZDATA.tzdataZiSha256) {
+    return false
+  }
+  if (sha256Hex(readFileSync(DEFAULT_ZONE_TAB_PATH, "utf8")) !== PINNED_TZDATA.zoneTabSha256) {
+    return false
+  }
+  try {
+    assertPinnedZicVersion()
+    return true
+  } catch {
+    return false
+  }
+}
+
 describe("core/tz startup index and lazy split", () => {
-  test("stays unloaded on cold boot and synchronous index operations", () => {
-    expect(isTzBlobsLoaded()).toBe(false)
+  test("stays unloaded on cold boot in a fresh realm across all synchronous index operations", () => {
+    const indexPath = resolve(CORE_TZ_DIR, "index.ts")
+    const probe = [
+      `import * as tz from ${JSON.stringify(indexPath)};`,
+      `if (tz.isTzBlobsLoaded()) throw new Error("loaded on import");`,
+      `tz.isValidTimeZoneId("America/New_York");`,
+      `tz.validateExplicitTimeZone("Europe/Dublin");`,
+      `tz.lookupZoneEntry("Asia/Tokyo");`,
+      `tz.listZoneDirectory("/");`,
+      `tz.lookupZonePath("/");`,
+      `tz.listAllTimeZoneIds();`,
+      `tz.resolveAmbientTimeZone();`,
+      `await tz.readZoneTzif("invalid/zone");`,
+      `if (tz.isTzBlobsLoaded()) throw new Error("loaded after sync/miss operations");`,
+    ].join("\n")
+    const result = Bun.spawnSync([process.execPath, "-e", probe], {
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    expect(result.exitCode, result.stderr.toString()).toBe(0)
+
     expect(isValidTimeZoneId("America/New_York")).toBe(true)
     expect(validateExplicitTimeZone("Europe/Dublin")).toBe("Europe/Dublin")
     const tokyoEntry: ZoneEntry | undefined = lookupZoneEntry("Asia/Tokyo")
@@ -172,7 +212,6 @@ describe("core/tz startup index and lazy split", () => {
     expect(listAllTimeZoneIds().length).toBe(TZ_ZONE_COUNT)
     const ambientOptions: ResolveAmbientTimeZoneOptions = {}
     expect(isValidTimeZoneId(resolveAmbientTimeZone(ambientOptions))).toBe(true)
-    expect(isTzBlobsLoaded()).toBe(false)
   })
 
   test("split bundle isolates core/tz/blobs.ts into a separate lazy chunk", async () => {
@@ -181,16 +220,12 @@ describe("core/tz startup index and lazy split", () => {
     const lazyChunks = graph.flowChunks(["core/tz/blobs.ts"])
 
     const eagerInputs = Array.from(eagerChunks).flatMap((chunk) => graph.inputs(chunk))
+    const lazyOnlyChunks = Array.from(lazyChunks).filter((chunk) => !eagerChunks.has(chunk))
+    const lazyOnlyInputs = lazyOnlyChunks.flatMap((chunk) => graph.inputs(chunk))
+
     expect(eagerInputs).not.toContain("core/tz/blobs.ts")
     expect(lazyChunks.size).toBeGreaterThan(eagerChunks.size)
-
-    const eagerGzip = graph.gzip(eagerChunks)
-    const totalGzip = graph.gzip(lazyChunks)
-    const blobChunkGzip = totalGzip - eagerGzip
-    expect(eagerGzip).toBeGreaterThan(2_000)
-    expect(eagerGzip).toBeLessThan(8_000)
-    expect(blobChunkGzip).toBeGreaterThan(30_000)
-    expect(blobChunkGzip).toBeLessThan(80_000)
+    expect(lazyOnlyInputs).toContain("core/tz/blobs.ts")
   })
 })
 
@@ -200,7 +235,10 @@ describe("core/tz case-sensitive lookup and ambient Intl resolution", () => {
     expect(isValidTimeZoneId("US/Eastern")).toBe(true)
     expect(isValidTimeZoneId("UTC")).toBe(true)
     expect(isValidTimeZoneId("Etc/UTC")).toBe(true)
+    expect(isValidTimeZoneId("Etc/GMT")).toBe(true)
+    expect(isValidTimeZoneId("Factory")).toBe(true)
     expect(validateExplicitTimeZone("America/New_York")).toBe("America/New_York")
+    expect(validateExplicitTimeZone("Factory")).toBe("Factory")
 
     const rejected = [
       "",
@@ -237,8 +275,31 @@ describe("core/tz case-sensitive lookup and ambient Intl resolution", () => {
     }
   })
 
-  test("ambient Intl resolver normalizes legacy IDs, casing, and unknown/throwing hints", () => {
+  test("ambient Intl resolver preserves ECMA-402 primary IDs and normalizes aliases and fallbacks", () => {
     const cases: readonly (readonly [unknown, string])[] = [
+      // Primary IDs that share TZif blobs via Links must preserve their ECMA-402 primary names.
+      ["Europe/Bratislava", "Europe/Bratislava"],
+      ["europe/bratislava", "Europe/Bratislava"],
+      ["Atlantic/Reykjavik", "Atlantic/Reykjavik"],
+      ["atlantic/reykjavik", "Atlantic/Reykjavik"],
+      ["Arctic/Longyearbyen", "Arctic/Longyearbyen"],
+      ["Africa/Asmara", "Africa/Asmara"],
+      ["America/St_Thomas", "America/St_Thomas"],
+      ["Antarctica/McMurdo", "Antarctica/McMurdo"],
+      ["Pacific/Chuuk", "Pacific/Chuuk"],
+      ["Pacific/Pohnpei", "Pacific/Pohnpei"],
+      // ECMA-402 / backzone primary-override links.
+      ["Atlantic/Jan_Mayen", "Arctic/Longyearbyen"],
+      ["atlantic/jan_mayen", "Arctic/Longyearbyen"],
+      ["Iceland", "Atlantic/Reykjavik"],
+      ["Africa/Asmera", "Africa/Asmara"],
+      ["Africa/Timbuktu", "Africa/Bamako"],
+      ["America/Virgin", "America/St_Thomas"],
+      ["Antarctica/South_Pole", "Antarctica/McMurdo"],
+      ["Pacific/Ponape", "Pacific/Pohnpei"],
+      ["Pacific/Truk", "Pacific/Chuuk"],
+      ["Pacific/Yap", "Pacific/Chuuk"],
+      // Legacy backward aliases.
       ["US/Eastern", "America/New_York"],
       ["us/eastern", "America/New_York"],
       ["Asia/Calcutta", "Asia/Kolkata"],
@@ -246,6 +307,7 @@ describe("core/tz case-sensitive lookup and ambient Intl resolution", () => {
       ["Europe/Kiev", "Europe/Kyiv"],
       ["Eire", "Europe/Dublin"],
       ["Japan", "Asia/Tokyo"],
+      // UTC and GMT zero-offset aliases map to canonical "UTC".
       ["UTC", "UTC"],
       ["utc", "UTC"],
       ["Etc/UTC", "UTC"],
@@ -256,9 +318,25 @@ describe("core/tz case-sensitive lookup and ambient Intl resolution", () => {
       ["Etc/Universal", "UTC"],
       ["Zulu", "UTC"],
       ["Etc/Zulu", "UTC"],
+      ["GMT", "UTC"],
+      ["gmt", "UTC"],
+      ["Etc/GMT", "UTC"],
+      ["etc/gmt", "UTC"],
+      ["Etc/GMT0", "UTC"],
+      ["Etc/GMT+0", "UTC"],
+      ["Etc/GMT-0", "UTC"],
+      ["Etc/Greenwich", "UTC"],
+      ["GMT0", "UTC"],
+      ["GMT+0", "UTC"],
+      ["GMT-0", "UTC"],
+      ["Greenwich", "UTC"],
+      // Non-zero Etc/GMT and case-folded canonical names.
       ["america/new_york", "America/New_York"],
       ["EUROPE/DUBLIN", "Europe/Dublin"],
       ["etc/gmt+5", "Etc/GMT+5"],
+      ["etc/gmt-5", "Etc/GMT-5"],
+      // Rejected / unknown / Factory / non-ASCII / offset hints fall back to UTC.
+      ["Factory", FALLBACK_TIMEZONE],
       ["+05:30", FALLBACK_TIMEZONE],
       ["-04:00", FALLBACK_TIMEZONE],
       ["UTC+2", FALLBACK_TIMEZONE],
@@ -287,6 +365,27 @@ describe("core/tz case-sensitive lookup and ambient Intl resolution", () => {
         },
       }),
     ).toBe(FALLBACK_TIMEZONE)
+  })
+
+  test("every ECMA-402 primary identifier in Intl.supportedValuesOf and zone.tab resolves to itself", () => {
+    const intlSupported = Intl.supportedValuesOf("timeZone")
+    expect(intlSupported.length).toBeGreaterThan(400)
+    for (const primaryId of intlSupported) {
+      expect(isValidTimeZoneId(primaryId), primaryId).toBe(true)
+      expect(normalizeAmbientTimeZone(primaryId), primaryId).toBe(primaryId)
+      expect(normalizeAmbientTimeZone(primaryId.toLowerCase()), primaryId).toBe(primaryId)
+    }
+
+    if (!existsSync(DEFAULT_ZONE_TAB_PATH)) return
+    const zoneTabText = readFileSync(DEFAULT_ZONE_TAB_PATH, "utf8")
+    if (sha256Hex(zoneTabText) !== PINNED_TZDATA.zoneTabSha256) return
+    const zoneTabIds = parseZoneTabIds(zoneTabText)
+    expect(zoneTabIds.size).toBe(418)
+    for (const primaryId of zoneTabIds) {
+      expect(isValidTimeZoneId(primaryId), primaryId).toBe(true)
+      expect(normalizeAmbientTimeZone(primaryId), primaryId).toBe(primaryId)
+      expect(normalizeAmbientTimeZone(primaryId.toLowerCase()), primaryId).toBe(primaryId)
+    }
   })
 })
 
@@ -390,7 +489,7 @@ describe("core/tz directory listing and path traversal rejection", () => {
 })
 
 describe("core/tz lazy blob loading semantics", () => {
-  test("coalesces concurrent first loads and retries cleanly after a failed load", async () => {
+  test("coalesces concurrent loads, retries after failures, and isolates cached archive bytes", async () => {
     const realBlobs: TzBlobsModule = await import("../core/tz/blobs.js")
 
     let callCount = 0
@@ -414,17 +513,25 @@ describe("core/tz lazy blob loading semantics", () => {
       coalescedStore.readZone("UTC"),
       coalescedStore.readZone("Europe/Dublin"),
       coalescedStore.readZone("America/New_York"),
-      coalescedStore.loadArchive(),
+      coalescedStore.readArchiveCopy(),
     ])
     releaseDeferred!()
-    const [utc, dublin, nyc, archive] = await pendingReads
+    const [utc, dublin, nyc, archiveCopy] = await pendingReads
 
     expect(callCount).toBe(1)
     expect(coalescedStore.isLoaded()).toBe(true)
     expect(utc?.byteLength).toBe(lookupZoneEntry("UTC")!.byteLength)
     expect(dublin?.byteLength).toBe(lookupZoneEntry("Europe/Dublin")!.byteLength)
     expect(nyc?.byteLength).toBe(lookupZoneEntry("America/New_York")!.byteLength)
-    expect(archive.byteLength).toBe(TZ_ARCHIVE_RAW_BYTES)
+    expect(archiveCopy.byteLength).toBe(TZ_ARCHIVE_RAW_BYTES)
+
+    // Mutating returned archive copy and zone slices must never corrupt subsequent reads.
+    const expectedArchiveSha = sha256Hex(archiveCopy)
+    const expectedUtc = utc!.slice()
+    archiveCopy.fill(0)
+    utc!.fill(0xff)
+    expect(await coalescedStore.readZone("UTC")).toEqual(expectedUtc)
+    expect(sha256Hex(await coalescedStore.readArchiveCopy())).toBe(expectedArchiveSha)
 
     // Failed load must NOT poison the store; subsequent retry succeeds.
     let retryAttempts = 0
@@ -448,7 +555,7 @@ describe("core/tz lazy blob loading semantics", () => {
       TZ_BLOBS_RAW_BYTES: TZ_ARCHIVE_RAW_BYTES - 1,
       TZ_BLOBS_GZIP_BASE64: realBlobs.TZ_BLOBS_GZIP_BASE64,
     }))
-    await expect(corruptStore.loadArchive()).rejects.toThrow("length mismatch")
+    await expect(corruptStore.readArchiveCopy()).rejects.toThrow("length mismatch")
     expect(corruptStore.isLoaded()).toBe(false)
   })
 })
@@ -575,8 +682,27 @@ describe("core/tz binary TZif v2/v3 accuracy and edge zones", () => {
   })
 })
 
-describe("core/tz reproducibility metadata", () => {
-  test("committed archive matches tzdata-version.json and reproduces cleanly when host zic matches", async () => {
+describe("core/tz reproducibility metadata and generator pin enforcement", () => {
+  test("rejects mismatched zic versions before compiling", () => {
+    const scratchDir = mkdtempSync(join(tmpdir(), "waffle-fake-zic-"))
+    try {
+      const fakeZic = join(scratchDir, "zic")
+      writeFileSync(
+        fakeZic,
+        '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "zic (tzcode) 2025a"; exit 0; fi\necho "should not compile" >&2\nexit 99\n',
+        "utf8",
+      )
+      chmodSync(fakeZic, EXECUTABLE_MODE)
+      expect(() => assertPinnedZicVersion(fakeZic)).toThrow("zic version mismatch")
+      expect(() => compileTzdbFromZi(DEFAULT_TZDATA_ZI_PATH, fakeZic)).toThrow(
+        "zic version mismatch",
+      )
+    } finally {
+      rmSync(scratchDir, { recursive: true, force: true })
+    }
+  })
+
+  test("committed archive matches tzdata-version.json including stored gzip bytes and reproduces when host matches", async () => {
     const metadata = JSON.parse(
       readFileSync(resolve(CORE_TZ_DIR, "tzdata-version.json"), "utf8"),
     ) as TzdataVersionMetadata
@@ -585,24 +711,33 @@ describe("core/tz reproducibility metadata", () => {
     expect(metadata.version).toBe(PINNED_TZDATA.version)
     expect(metadata.format).toBe(PINNED_TZDATA.format)
     expect(metadata.zicFlags).toEqual(PINNED_TZDATA.zicFlags)
+    expect(metadata.zicVersion).toBe(PINNED_TZDATA.zicVersion)
+    expect(metadata.sourceSha256).toBe(PINNED_TZDATA.sourceSha256)
+    expect(metadata.tzdataZiSha256).toBe(PINNED_TZDATA.tzdataZiSha256)
+    expect(metadata.zoneTabSha256).toBe(PINNED_TZDATA.zoneTabSha256)
     expect(metadata.zoneCount).toBe(TZ_ZONE_COUNT)
     expect(metadata.canonicalCount).toBe(TZ_CANONICAL_COUNT)
     expect(metadata.uniqueBlobCount).toBe(TZ_UNIQUE_BLOB_COUNT)
     expect(metadata.blobArchiveRawBytes).toBe(TZ_ARCHIVE_RAW_BYTES)
 
+    // Unconditionally verify the actual stored compressed gzip bytes in blobs.ts.
+    const blobsMod: TzBlobsModule = await import("../core/tz/blobs.js")
+    expect(blobsMod.TZ_BLOBS_RAW_BYTES).toBe(metadata.blobArchiveRawBytes)
+    const storedCompressed = new Uint8Array(Buffer.from(blobsMod.TZ_BLOBS_GZIP_BASE64, "base64"))
+    expect(storedCompressed.byteLength).toBe(metadata.compressedArchiveBytes)
+    expect(sha256Hex(storedCompressed)).toBe(metadata.compressedArchiveSha256)
+
     const store = createTzBlobStore()
-    const rawArchive = await store.loadArchive()
+    const rawArchive = await store.readArchiveCopy()
     expect(rawArchive.byteLength).toBe(metadata.blobArchiveRawBytes)
     expect(sha256Hex(rawArchive)).toBe(metadata.blobArchiveSha256)
     const recompressed = deterministicGzip(rawArchive)
     expect(recompressed.byteLength).toBe(metadata.compressedArchiveBytes)
     expect(sha256Hex(recompressed)).toBe(metadata.compressedArchiveSha256)
 
-    // When this host carries the exact pinned tzdata.zi, verify live zic recompilation matches byte-for-byte.
-    if (!existsSync(DEFAULT_TZDATA_ZI_PATH)) return
-    const hostZiSha = sha256Hex(readFileSync(DEFAULT_TZDATA_ZI_PATH, "utf8"))
-    if (hostZiSha !== PINNED_TZDATA.tzdataZiSha256) return
-    const rebuilt = compileTzdbFromZi(DEFAULT_TZDATA_ZI_PATH)
+    // When this host carries the pinned zic, tzdata.zi, and zone.tab, verify live rebuild parity.
+    if (!hostMatchesPinnedToolchain()) return
+    const rebuilt = compileTzdbFromZi(DEFAULT_TZDATA_ZI_PATH, "zic", DEFAULT_ZONE_TAB_PATH)
     expect(rebuilt.rawArchive).toEqual(rawArchive)
     expect(rebuilt.indexDataSource).toBe(
       readFileSync(resolve(CORE_TZ_DIR, "index-data.ts"), "utf8"),

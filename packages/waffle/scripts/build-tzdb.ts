@@ -35,9 +35,28 @@ export const PINNED_TZDATA = {
     "backward",
   ],
   tzdataZiSha256: "a37ece24ccd153ebad2c458f430023eb6811f6c6648c77096442a22e3b5065cf",
+  zoneTabSha256: "e2e8e31c4e10f44576c79345e76060591dbb3eef6ce14e006afc8a373caa9593",
 } as const
 
 export const DEFAULT_TZDATA_ZI_PATH = "/usr/share/zoneinfo/tzdata.zi"
+export const DEFAULT_ZONE_TAB_PATH = "/usr/share/zoneinfo/zone.tab"
+
+/**
+ * Non-primary IANA links whose ECMA-402 §6.5 / `backzone` primary identifier differs from the
+ * flattened `tzdata.zi` blob-sharing target (each pair still shares identical TZif bytes).
+ */
+const ECMA402_PRIMARY_LINK_OVERRIDES: readonly (readonly [string, string])[] = [
+  ["Africa/Asmera", "Africa/Asmara"],
+  ["Africa/Timbuktu", "Africa/Bamako"],
+  ["America/Virgin", "America/St_Thomas"],
+  ["Antarctica/South_Pole", "Antarctica/McMurdo"],
+  ["Atlantic/Jan_Mayen", "Arctic/Longyearbyen"],
+  ["Iceland", "Atlantic/Reykjavik"],
+  ["Pacific/Ponape", "Pacific/Pohnpei"],
+  ["Pacific/Truk", "Pacific/Chuuk"],
+  ["Pacific/Yap", "Pacific/Chuuk"],
+]
+
 const TZIF_MAGIC_ASCII = "TZif"
 const TZIF_MAGIC_LENGTH = 4
 const DUBLIN_ZONE_ID = "Europe/Dublin"
@@ -49,12 +68,14 @@ const GZIP_OS_BYTE_INDEX = 9
 const GZIP_OS_UNKNOWN = 0xff
 const GZIP_LEVEL_MAX = 9
 const TEMP_PREFIX = "waffle-build-tzdb-"
+const ZONE_TAB_ID_COLUMN = 2
 
 const CliFlag = {
   CHECK: "--check",
   FETCH: "--fetch",
   TARBALL: "--tarball",
   ZI: "--zi",
+  ZONE_TAB: "--zone-tab",
   ZIC: "--zic",
 } as const
 
@@ -67,9 +88,11 @@ export interface TzdataVersionMetadata {
   readonly sourceSha256: string
   readonly sourceFiles: readonly string[]
   readonly tzdataZiSha256: string
+  readonly zoneTabSha256: string
   readonly zoneCount: number
   readonly canonicalCount: number
   readonly linkCount: number
+  readonly primaryZoneTabCount: number
   readonly uniqueBlobCount: number
   readonly blobArchiveRawBytes: number
   readonly blobArchiveSha256: string
@@ -95,6 +118,7 @@ interface CliOptions {
   readonly fetch: boolean
   readonly tarballPath?: string
   readonly ziPath?: string
+  readonly zoneTabPath?: string
   readonly zicBin: string
 }
 
@@ -164,6 +188,18 @@ function parseDeclarations(sources: readonly string[]): ParsedDeclarations {
   }
 }
 
+export function parseZoneTabIds(zoneTabText: string): ReadonlySet<string> {
+  const ids = new Set<string>()
+  for (const rawLine of zoneTabText.split("\n")) {
+    const trimmed = rawLine.trim()
+    if (trimmed.length === 0 || trimmed.startsWith("#")) continue
+    const columns = trimmed.split("\t")
+    const zoneId = columns[ZONE_TAB_ID_COLUMN]?.trim()
+    if (zoneId !== undefined && zoneId.length > 0) ids.add(zoneId)
+  }
+  return ids
+}
+
 function collectCompiledZoneFiles(
   rootDir: string,
   currentDir: string,
@@ -226,6 +262,45 @@ function assertDeclarationsMatchCompiled(
   }
 }
 
+function computeEcma402LinkMetadata(
+  sortedLinks: readonly string[],
+  zoneTabIds: ReadonlySet<string>,
+  files: ReadonlyMap<string, Uint8Array>,
+): {
+  readonly primaryLinkIndices: readonly number[]
+  readonly ambientOverrideLines: readonly string[]
+} {
+  for (const zoneId of zoneTabIds) {
+    if (!files.has(zoneId)) {
+      throw new Error(`zone.tab primary identifier missing from compiled archive: ${zoneId}`)
+    }
+  }
+  const primaryLinkIndices: number[] = []
+  for (let index = 0; index < sortedLinks.length; index += 1) {
+    if (zoneTabIds.has(sortedLinks[index]!)) primaryLinkIndices.push(index)
+  }
+  const linkSet = new Set(sortedLinks)
+  const ambientOverrideLines: string[] = []
+  for (const [aliasId, primaryTarget] of ECMA402_PRIMARY_LINK_OVERRIDES) {
+    if (!linkSet.has(aliasId) || zoneTabIds.has(aliasId)) {
+      throw new Error(`Invalid ECMA-402 ambient override source: ${aliasId}`)
+    }
+    if (!zoneTabIds.has(primaryTarget)) {
+      throw new Error(`ECMA-402 ambient override target not in zone.tab: ${primaryTarget}`)
+    }
+    const aliasBytes = files.get(aliasId)
+    const targetBytes = files.get(primaryTarget)
+    if (aliasBytes === undefined || targetBytes === undefined) {
+      throw new Error(`Missing compiled TZif bytes for override ${aliasId} -> ${primaryTarget}`)
+    }
+    if (Buffer.compare(aliasBytes, targetBytes) !== 0) {
+      throw new Error(`ECMA-402 override ${aliasId} -> ${primaryTarget} bytes differ`)
+    }
+    ambientOverrideLines.push(`${aliasId}=${primaryTarget}`)
+  }
+  return { primaryLinkIndices, ambientOverrideLines }
+}
+
 function deduplicateBlobs(
   canonicals: readonly string[],
   files: ReadonlyMap<string, Uint8Array>,
@@ -263,6 +338,8 @@ function renderIndexDataSource(params: {
   readonly blobLengths: readonly number[]
   readonly canonicalBlobAliases: readonly string[]
   readonly linkLines: readonly string[]
+  readonly primaryLinkIndices: readonly number[]
+  readonly ambientOverrideLines: readonly string[]
   readonly rawArchiveBytes: number
 }): string {
   const zoneCount = params.canonicals.length + params.linkLines.length
@@ -280,6 +357,10 @@ function renderIndexDataSource(params: {
     `export const TZ_CANONICAL_BLOB_ALIASES = ${JSON.stringify(params.canonicalBlobAliases.join("\n"))}`,
     "export const TZ_LINKS =",
     `  ${JSON.stringify(params.linkLines.join("\n"))}`,
+    "export const TZ_PRIMARY_LINK_INDICES =",
+    `  ${JSON.stringify(params.primaryLinkIndices.join(","))}`,
+    "export const TZ_AMBIENT_OVERRIDES =",
+    `  ${JSON.stringify(params.ambientOverrideLines.join("\n"))}`,
     "",
   ].join("\n")
 }
@@ -308,9 +389,11 @@ function renderVersionJson(metadata: TzdataVersionMetadata): string {
     sourceFileLines.join(",\n"),
     "  ],",
     `  "tzdataZiSha256": ${JSON.stringify(metadata.tzdataZiSha256)},`,
+    `  "zoneTabSha256": ${JSON.stringify(metadata.zoneTabSha256)},`,
     `  "zoneCount": ${metadata.zoneCount},`,
     `  "canonicalCount": ${metadata.canonicalCount},`,
     `  "linkCount": ${metadata.linkCount},`,
+    `  "primaryZoneTabCount": ${metadata.primaryZoneTabCount},`,
     `  "uniqueBlobCount": ${metadata.uniqueBlobCount},`,
     `  "blobArchiveRawBytes": ${metadata.blobArchiveRawBytes},`,
     `  "blobArchiveSha256": ${JSON.stringify(metadata.blobArchiveSha256)},`,
@@ -324,6 +407,7 @@ function renderVersionJson(metadata: TzdataVersionMetadata): string {
 function buildTzdbArtifactsFromCompiledDir(
   compiledDir: string,
   declarationSources: readonly string[],
+  zoneTabText: string,
   zicVersion: string,
 ): GeneratedTzdbArtifacts {
   const declarations = parseDeclarations(declarationSources)
@@ -332,13 +416,20 @@ function buildTzdbArtifactsFromCompiledDir(
   assertNegativeDstPreserved(files)
   assertDeclarationsMatchCompiled(declarations, files)
 
+  const zoneTabIds = parseZoneTabIds(zoneTabText)
   const canonicalIndexById = new Map<string, number>()
   for (let index = 0; index < declarations.canonicals.length; index += 1) {
     canonicalIndexById.set(declarations.canonicals[index]!, index)
   }
-  const linkLines = Array.from(declarations.links.keys())
-    .toSorted(compareAscii)
-    .map((linkName) => `${linkName}=${canonicalIndexById.get(declarations.links.get(linkName)!)!}`)
+  const sortedLinks = Array.from(declarations.links.keys()).toSorted(compareAscii)
+  const linkLines = sortedLinks.map(
+    (linkName) => `${linkName}=${canonicalIndexById.get(declarations.links.get(linkName)!)!}`,
+  )
+  const { primaryLinkIndices, ambientOverrideLines } = computeEcma402LinkMetadata(
+    sortedLinks,
+    zoneTabIds,
+    files,
+  )
 
   const { uniqueBlobs, blobLengths, canonicalBlobAliases } = deduplicateBlobs(
     declarations.canonicals,
@@ -357,9 +448,11 @@ function buildTzdbArtifactsFromCompiledDir(
     sourceSha256: PINNED_TZDATA.sourceSha256,
     sourceFiles: PINNED_TZDATA.sourceFiles,
     tzdataZiSha256: PINNED_TZDATA.tzdataZiSha256,
+    zoneTabSha256: PINNED_TZDATA.zoneTabSha256,
     zoneCount: declarations.canonicals.length + linkLines.length,
     canonicalCount: declarations.canonicals.length,
     linkCount: linkLines.length,
+    primaryZoneTabCount: zoneTabIds.size,
     uniqueBlobCount: uniqueBlobs.length,
     blobArchiveRawBytes: rawArchive.byteLength,
     blobArchiveSha256: sha256Hex(rawArchive),
@@ -374,6 +467,8 @@ function buildTzdbArtifactsFromCompiledDir(
       blobLengths,
       canonicalBlobAliases,
       linkLines,
+      primaryLinkIndices,
+      ambientOverrideLines,
       rawArchiveBytes: rawArchive.byteLength,
     }),
     blobsSource: renderBlobsSource(rawArchive.byteLength, gzipBase64),
@@ -382,14 +477,34 @@ function buildTzdbArtifactsFromCompiledDir(
   }
 }
 
-function readZicVersion(zicBin = "zic"): string {
-  return execFileSync(zicBin, ["--version"], { encoding: "utf8" }).trim()
+/** Verifies `zic --version` matches the pinned `PINNED_TZDATA.zicVersion` before compiling. */
+export function assertPinnedZicVersion(zicBin = "zic"): string {
+  const actual = execFileSync(zicBin, ["--version"], { encoding: "utf8" }).trim()
+  if (actual !== PINNED_TZDATA.zicVersion) {
+    throw new Error(
+      `zic version mismatch: expected ${JSON.stringify(PINNED_TZDATA.zicVersion)}, got ${JSON.stringify(actual)}`,
+    )
+  }
+  return actual
+}
+
+function readVerifiedZoneTab(zoneTabPath: string): string {
+  const zoneTabText = readFileSync(zoneTabPath, "utf8")
+  const actualSha = sha256Hex(zoneTabText)
+  if (actualSha !== PINNED_TZDATA.zoneTabSha256) {
+    throw new Error(
+      `zone.tab SHA-256 mismatch at ${zoneTabPath}: expected ${PINNED_TZDATA.zoneTabSha256}, got ${actualSha}`,
+    )
+  }
+  return zoneTabText
 }
 
 export function compileTzdbFromZi(
   ziPath = DEFAULT_TZDATA_ZI_PATH,
   zicBin = "zic",
+  zoneTabPath = DEFAULT_ZONE_TAB_PATH,
 ): GeneratedTzdbArtifacts {
+  const zicVersion = assertPinnedZicVersion(zicBin)
   const ziText = readFileSync(ziPath, "utf8")
   const actualSha = sha256Hex(ziText)
   if (actualSha !== PINNED_TZDATA.tzdataZiSha256) {
@@ -397,19 +512,20 @@ export function compileTzdbFromZi(
       `tzdata.zi SHA-256 mismatch at ${ziPath}: expected ${PINNED_TZDATA.tzdataZiSha256}, got ${actualSha}`,
     )
   }
-  const zicVersion = readZicVersion(zicBin)
+  const zoneTabText = readVerifiedZoneTab(zoneTabPath)
   const scratchDir = mkdtempSync(join(tmpdir(), TEMP_PREFIX))
   try {
     const outputDir = join(scratchDir, "zoneinfo")
     const zicArgs: readonly string[] = PINNED_TZDATA.zicFlags
     execFileSync(zicBin, zicArgs.concat(["-d", outputDir, ziPath]))
-    return buildTzdbArtifactsFromCompiledDir(outputDir, [ziText], zicVersion)
+    return buildTzdbArtifactsFromCompiledDir(outputDir, [ziText], zoneTabText, zicVersion)
   } finally {
     rmSync(scratchDir, { recursive: true, force: true })
   }
 }
 
 function compileTzdbFromTarball(tarballPath: string, zicBin = "zic"): GeneratedTzdbArtifacts {
+  const zicVersion = assertPinnedZicVersion(zicBin)
   const tarballBytes = new Uint8Array(readFileSync(tarballPath))
   const actualSha = sha256Hex(tarballBytes)
   if (actualSha !== PINNED_TZDATA.sourceSha256) {
@@ -417,7 +533,6 @@ function compileTzdbFromTarball(tarballPath: string, zicBin = "zic"): GeneratedT
       `tzdata tarball SHA-256 mismatch at ${tarballPath}: expected ${PINNED_TZDATA.sourceSha256}, got ${actualSha}`,
     )
   }
-  const zicVersion = readZicVersion(zicBin)
   const scratchDir = mkdtempSync(join(tmpdir(), TEMP_PREFIX))
   try {
     const extractDir = join(scratchDir, "src")
@@ -425,11 +540,12 @@ function compileTzdbFromTarball(tarballPath: string, zicBin = "zic"): GeneratedT
     mkdirSync(extractDir, { recursive: true })
     mkdirSync(outputDir, { recursive: true })
     execFileSync("tar", ["-xzf", tarballPath, "-C", extractDir])
+    const zoneTabText = readVerifiedZoneTab(join(extractDir, "zone.tab"))
     const inputPaths = PINNED_TZDATA.sourceFiles.map((fileName) => join(extractDir, fileName))
     const sources = inputPaths.map((filePath) => readFileSync(filePath, "utf8"))
     const zicArgs: readonly string[] = PINNED_TZDATA.zicFlags
     execFileSync(zicBin, zicArgs.concat(["-d", outputDir], inputPaths))
-    return buildTzdbArtifactsFromCompiledDir(outputDir, sources, zicVersion)
+    return buildTzdbArtifactsFromCompiledDir(outputDir, sources, zoneTabText, zicVersion)
   } finally {
     rmSync(scratchDir, { recursive: true, force: true })
   }
@@ -455,6 +571,7 @@ function parseCliArgs(args: readonly string[]): CliOptions {
   let fetchMode = false
   let tarballPath: string | undefined
   let ziPath: string | undefined
+  let zoneTabPath: string | undefined
   let zicBin = "zic"
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!
@@ -474,13 +591,17 @@ function parseCliArgs(args: readonly string[]): CliOptions {
       ziPath = args[++index]
       continue
     }
+    if (arg === CliFlag.ZONE_TAB) {
+      zoneTabPath = args[++index]
+      continue
+    }
     if (arg === CliFlag.ZIC) {
       zicBin = args[++index] ?? "zic"
       continue
     }
     throw new Error(`Unknown build-tzdb argument: ${arg}`)
   }
-  return { check, fetch: fetchMode, tarballPath, ziPath, zicBin }
+  return { check, fetch: fetchMode, tarballPath, ziPath, zoneTabPath, zicBin }
 }
 
 function coreTzDirectory(): string {
@@ -520,7 +641,11 @@ async function runCli(args: readonly string[]): Promise<void> {
       rmSync(scratchDir, { recursive: true, force: true })
     }
   } else {
-    artifacts = compileTzdbFromZi(options.ziPath ?? DEFAULT_TZDATA_ZI_PATH, options.zicBin)
+    artifacts = compileTzdbFromZi(
+      options.ziPath ?? DEFAULT_TZDATA_ZI_PATH,
+      options.zicBin,
+      options.zoneTabPath ?? DEFAULT_ZONE_TAB_PATH,
+    )
   }
 
   const tzDir = coreTzDirectory()

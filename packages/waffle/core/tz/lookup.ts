@@ -1,14 +1,14 @@
 import {
+  TZ_AMBIENT_OVERRIDES,
   TZ_ARCHIVE_RAW_BYTES,
   TZ_BLOB_LENGTHS,
   TZ_CANONICAL_BLOB_ALIASES,
   TZ_CANONICAL_NAMES,
   TZ_LINKS,
+  TZ_PRIMARY_LINK_INDICES,
 } from "./index-data.js"
 
-const ASCII_UPPER_A = 65
-const ASCII_UPPER_Z = 90
-const ASCII_CASE_DELTA = 32
+const NON_PRINTABLE_ASCII_RE = /[^!-~]/
 const PATH_SEPARATOR = "/"
 const ROOT_DIR_KEY = ""
 const ROOT_DIR_ALIAS = "/"
@@ -16,10 +16,11 @@ const DOT_SEGMENT = "."
 const PARENT_SEGMENT = ".."
 const NUL_CHAR = "\0"
 const ENTRY_SEPARATOR = "\n"
-const LENGTH_SEPARATOR = ","
+const LIST_SEPARATOR = ","
 const PAIR_SEPARATOR = "="
-const IANA_UTC_PRIMARY = "Etc/UTC"
 const ECMA_UTC_CANONICAL = "UTC"
+const EXCLUDED_AMBIENT_ZONE = "Factory"
+const UTC_AMBIENT_TARGETS = new Set(["Etc/UTC", "Etc/GMT"])
 
 export const ZoneEntryKind = {
   DIRECTORY: "directory",
@@ -77,30 +78,17 @@ function compareAscii(left: string, right: string): number {
   return 0
 }
 
-/** Lowercases ASCII A-Z only, preserving non-ASCII code points identically across locales. */
-export function toAsciiLower(input: string): string {
-  let out = ""
-  let changed = false
-  for (let index = 0; index < input.length; index += 1) {
-    const code = input.charCodeAt(index)
-    if (code >= ASCII_UPPER_A && code <= ASCII_UPPER_Z) {
-      if (!changed) {
-        out = input.slice(0, index)
-        changed = true
-      }
-      out += String.fromCharCode(code + ASCII_CASE_DELTA)
-      continue
-    }
-    if (changed) out += input[index]!
-  }
-  return changed ? out : input
+/** Lowercases printable ASCII strings, rejecting non-ASCII, control, and whitespace characters. */
+export function toAsciiLower(input: string): string | undefined {
+  if (NON_PRINTABLE_ASCII_RE.test(input)) return undefined
+  return input.toLowerCase()
 }
 
 function parseBlobOffsets(lengthsText: string): {
   readonly offsets: Uint32Array
   readonly lengths: Uint32Array
 } {
-  const parts = lengthsText.split(LENGTH_SEPARATOR)
+  const parts = lengthsText.split(LIST_SEPARATOR)
   const offsets = new Uint32Array(parts.length)
   const lengths = new Uint32Array(parts.length)
   let cursor = 0
@@ -116,7 +104,7 @@ function parseBlobOffsets(lengthsText: string): {
   return { offsets, lengths }
 }
 
-function parseCanonicalBlobAliases(text: string): ReadonlyMap<number, number> {
+function parseIndexPairs(text: string): ReadonlyMap<number, number> {
   const aliases = new Map<number, number>()
   if (text.length === 0) return aliases
   for (const line of text.split(ENTRY_SEPARATOR)) {
@@ -127,8 +115,44 @@ function parseCanonicalBlobAliases(text: string): ReadonlyMap<number, number> {
   return aliases
 }
 
-function ambientTargetForCanonical(canonicalId: string): string {
-  return canonicalId === IANA_UTC_PRIMARY ? ECMA_UTC_CANONICAL : canonicalId
+function parseStringPairs(text: string): ReadonlyMap<string, string> {
+  const pairs = new Map<string, string>()
+  if (text.length === 0) return pairs
+  for (const line of text.split(ENTRY_SEPARATOR)) {
+    const splitAt = line.indexOf(PAIR_SEPARATOR)
+    if (splitAt < 0) continue
+    pairs.set(line.slice(0, splitAt), line.slice(splitAt + 1))
+  }
+  return pairs
+}
+
+function parseIndexSet(text: string): ReadonlySet<number> {
+  const indices = new Set<number>()
+  if (text.length === 0) return indices
+  for (const token of text.split(LIST_SEPARATOR)) {
+    indices.add(Number(token))
+  }
+  return indices
+}
+
+function ambientTargetForCanonical(canonicalId: string): string | undefined {
+  if (canonicalId === EXCLUDED_AMBIENT_ZONE) return undefined
+  if (UTC_AMBIENT_TARGETS.has(canonicalId)) return ECMA_UTC_CANONICAL
+  return canonicalId
+}
+
+function ambientTargetForLink(
+  linkIndex: number,
+  linkId: string,
+  canonicalId: string,
+  primaryLinkIndices: ReadonlySet<number>,
+  ambientOverrides: ReadonlyMap<string, string>,
+): string {
+  const override = ambientOverrides.get(linkId)
+  if (override !== undefined) return override
+  if (primaryLinkIndices.has(linkIndex)) return linkId
+  if (UTC_AMBIENT_TARGETS.has(canonicalId)) return ECMA_UTC_CANONICAL
+  return canonicalId
 }
 
 function ensureDirectoryMap(
@@ -191,19 +215,24 @@ function populateCanonicals(
       byteLength: lengths[blobIndex]!,
     }
     zonesById.set(id, entry)
-    ambientByLowerId.set(toAsciiLower(id), ambientTargetForCanonical(id))
+    const ambientTarget = ambientTargetForCanonical(id)
+    if (ambientTarget !== undefined) ambientByLowerId.set(id.toLowerCase(), ambientTarget)
     insertZoneIntoTree(dirBuilders, entry)
   }
 }
 
 function populateLinks(
   canonicals: readonly string[],
+  primaryLinkIndices: ReadonlySet<number>,
+  ambientOverrides: ReadonlyMap<string, string>,
   zonesById: Map<string, ZoneEntry>,
   ambientByLowerId: Map<string, string>,
   dirBuilders: Map<string, Map<string, ZoneDirectoryEntry>>,
 ): void {
   if (TZ_LINKS.length === 0) return
-  for (const line of TZ_LINKS.split(ENTRY_SEPARATOR)) {
+  const lines = TZ_LINKS.split(ENTRY_SEPARATOR)
+  for (let linkIndex = 0; linkIndex < lines.length; linkIndex += 1) {
+    const line = lines[linkIndex]!
     const splitAt = line.indexOf(PAIR_SEPARATOR)
     if (splitAt < 0) continue
     const linkId = line.slice(0, splitAt)
@@ -218,7 +247,10 @@ function populateLinks(
       byteLength: target.byteLength,
     }
     zonesById.set(linkId, entry)
-    ambientByLowerId.set(toAsciiLower(linkId), ambientTargetForCanonical(canonicalId))
+    ambientByLowerId.set(
+      linkId.toLowerCase(),
+      ambientTargetForLink(linkIndex, linkId, canonicalId, primaryLinkIndices, ambientOverrides),
+    )
     insertZoneIntoTree(dirBuilders, entry)
   }
 }
@@ -243,7 +275,9 @@ function getTzIndex(): TzIndex {
   if (cachedIndex !== undefined) return cachedIndex
   const canonicals = TZ_CANONICAL_NAMES.split(ENTRY_SEPARATOR)
   const { offsets, lengths } = parseBlobOffsets(TZ_BLOB_LENGTHS)
-  const blobAliases = parseCanonicalBlobAliases(TZ_CANONICAL_BLOB_ALIASES)
+  const blobAliases = parseIndexPairs(TZ_CANONICAL_BLOB_ALIASES)
+  const primaryLinkIndices = parseIndexSet(TZ_PRIMARY_LINK_INDICES)
+  const ambientOverrides = parseStringPairs(TZ_AMBIENT_OVERRIDES)
   const zonesById = new Map<string, ZoneEntry>()
   const ambientByLowerId = new Map<string, string>()
   const dirBuilders = new Map<string, Map<string, ZoneDirectoryEntry>>()
@@ -257,7 +291,14 @@ function getTzIndex(): TzIndex {
     ambientByLowerId,
     dirBuilders,
   )
-  populateLinks(canonicals, zonesById, ambientByLowerId, dirBuilders)
+  populateLinks(
+    canonicals,
+    primaryLinkIndices,
+    ambientOverrides,
+    zonesById,
+    ambientByLowerId,
+    dirBuilders,
+  )
   const { dirsByPath, childrenByDir } = finalizeDirectoryMaps(dirBuilders)
   const allIds = Array.from(zonesById.keys()).toSorted(compareAscii)
   cachedIndex = { zonesById, ambientByLowerId, dirsByPath, childrenByDir, allIds }
@@ -356,7 +397,7 @@ export function listAllTimeZoneIds(): readonly string[] {
   return getTzIndex().allIds
 }
 
-/** Internal helper for ambient ECMA-402 resolution: maps ASCII-lowercased IDs to canonical IDs. */
+/** Internal helper for ambient ECMA-402 resolution: maps ASCII-lowercased IDs to primary IDs. */
 export function lookupAmbientCanonicalId(asciiLowerId: string): string | undefined {
   return getTzIndex().ambientByLowerId.get(asciiLowerId)
 }

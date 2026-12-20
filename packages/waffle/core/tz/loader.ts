@@ -9,8 +9,8 @@ export interface TzBlobsModule {
 }
 
 export interface TzBlobStore {
-  /** Lazily loads and caches the concatenated raw TZif archive, coalescing concurrent callers. */
-  loadArchive(): Promise<Uint8Array>
+  /** Lazily loads the concatenated raw TZif archive and returns a fresh unshared copy. */
+  readArchiveCopy(): Promise<Uint8Array>
   /** Reads a fresh copy of the slim TZif bytes for a validated `ZoneEntry`. */
   readEntry(entry: ZoneEntry): Promise<Uint8Array>
   /** Case-sensitive zone lookup + lazy TZif read. Returns `undefined` without loading blobs on miss. */
@@ -57,7 +57,7 @@ function defaultLoadBlobsModule(): Promise<TzBlobsModule> {
 
 /**
  * Creates a lazy TZif blob store with concurrent first-load coalescing and retry on failed load.
- * Never caches a rejected import or decode promise.
+ * Keeps the cached decompressed archive private and never caches a rejected import or decode promise.
  */
 export function createTzBlobStore(
   loadModule: () => Promise<TzBlobsModule> = defaultLoadBlobsModule,
@@ -65,7 +65,7 @@ export function createTzBlobStore(
   let archiveBytes: Uint8Array | undefined
   let inFlight: Promise<Uint8Array> | undefined
 
-  const loadArchive = (): Promise<Uint8Array> => {
+  const ensureArchive = (): Promise<Uint8Array> => {
     if (archiveBytes !== undefined) return Promise.resolve(archiveBytes)
     if (inFlight !== undefined) return inFlight
     const pending = decodeBlobsModule(loadModule).then(
@@ -83,8 +83,10 @@ export function createTzBlobStore(
     return pending
   }
 
+  const readArchiveCopy = async (): Promise<Uint8Array> => (await ensureArchive()).slice()
+
   const readEntry = async (entry: ZoneEntry): Promise<Uint8Array> => {
-    const archive = await loadArchive()
+    const archive = await ensureArchive()
     const end = entry.offset + entry.byteLength
     if (entry.offset < 0 || entry.byteLength < 0 || end > archive.byteLength) {
       throw new RangeError(`TZif slice out of bounds for ${entry.id}`)
@@ -100,7 +102,7 @@ export function createTzBlobStore(
 
   const isLoaded = (): boolean => archiveBytes !== undefined
 
-  return { loadArchive, readEntry, readZone, isLoaded }
+  return { readArchiveCopy, readEntry, readZone, isLoaded }
 }
 
 const defaultBlobStore = createTzBlobStore()

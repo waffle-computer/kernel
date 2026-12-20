@@ -18,9 +18,11 @@
     "backward"
   ],
   "tzdataZiSha256": "a37ece24ccd153ebad2c458f430023eb6811f6c6648c77096442a22e3b5065cf",
+  "zoneTabSha256": "e2e8e31c4e10f44576c79345e76060591dbb3eef6ce14e006afc8a373caa9593",
   "zoneCount": 598,
   "canonicalCount": 345,
   "linkCount": 253,
+  "primaryZoneTabCount": 418,
   "uniqueBlobCount": 345,
   "blobArchiveRawBytes": 206817,
   "blobArchiveSha256": "6896e0b92c85419a11a7d3a729fe0a6d816cb3d86e84bf2573deed9f2b73f02b",
