@@ -16,8 +16,11 @@ export interface BuiltThreadImage {
    * already, so its retirement answers the spawn, and the launch is not tried again.
    */
   admit(): void
-  /** Ends an image that was never admitted: no Worker runs guest code and its charges return. */
-  abort(): void
+  /**
+   * Ends an image that was never admitted: no Worker runs guest code and its charges return.
+   * Returns a settlement promise when owner retirement or Worker cleanup is still in flight.
+   */
+  abort(): Promise<void> | void
   /** True once the image reports its start section ran; false when it stops first. */
   readonly started: Promise<boolean>
   /** Settles once the image's stop began; an image aborted before its start never settles it. */
@@ -49,7 +52,10 @@ export interface ThreadImageSteps {
    * owner's attachment binds the reservation (`ADMIT_THREAD` with the payload's ticket), which
    * happens once. So a build throws that it found no room only while nothing is bound.
    */
-  build(payload: ThreadLaunchPayload): Promise<BuiltThreadImage>
+  build(
+    payload: ThreadLaunchPayload,
+    onAbort?: (settling: Promise<void>) => void,
+  ): Promise<BuiltThreadImage>
   readonly idle?: IdleThreadWorkers
 }
 
@@ -286,25 +292,44 @@ export class ProcessThreadImages {
   /** The admitted image, or undefined once the launch was refused, queued or reported failed. */
   async #admitted(launch: Launch): Promise<BuiltThreadImage | undefined> {
     let image: BuiltThreadImage | undefined
+    let deferredAbort: Promise<void> | undefined
     try {
-      image = await this.steps.build(launch.payload)
+      image = await this.steps.build(launch.payload, (settling) => {
+        deferredAbort = settling
+      })
       // A runtime disposed while the image was built admits nothing more.
       if (this.#disposed) return this.#discard(launch, image)
       image.admit()
       return image
     } catch (error) {
       if (image) this.#discard(launch, image)
+      else if (deferredAbort) this.#deferVacate(launch, deferredAbort)
       else if (!launch.reuses) this.#running--
       this.#buildFailed(launch, error, image !== undefined)
       return undefined
     }
   }
 
-  /** End an image that was never admitted and free its place. A reused Worker frees its own. */
+  /** End an image that was never admitted and free its place once any abort settlement completes. */
   #discard(launch: Launch, image: BuiltThreadImage): undefined {
+    const settling = this.#abort(image)
+    if (settling) {
+      this.#deferVacate(launch, settling)
+      return undefined
+    }
     if (!launch.reuses) this.#running--
-    this.#abort(image)
     return undefined
+  }
+
+  /**
+   * Keep `#anyLeaving` true until `settling` resolves, decrementing `#running` (for non-reused
+   * Workers) strictly before `workerLeaving` decrements `#workersLeaving` and runs `#serveQueue`.
+   */
+  #deferVacate(launch: Launch, settling: Promise<void>): void {
+    const release = () => {
+      if (!launch.reuses) this.#running--
+    }
+    this.workerLeaving(settling.then(release, release))
   }
 
   #buildFailed(launch: Launch, error: unknown, bound: boolean): void {
@@ -315,11 +340,12 @@ export class ProcessThreadImages {
     this.#failed(launch.payload)
   }
 
-  #abort(image: BuiltThreadImage): void {
+  #abort(image: BuiltThreadImage): Promise<void> | undefined {
     try {
-      image.abort()
+      return image.abort() ?? undefined
     } catch (error) {
       this.replies.report(error)
+      return undefined
     }
   }
 }

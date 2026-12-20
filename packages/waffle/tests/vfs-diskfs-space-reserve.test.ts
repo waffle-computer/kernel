@@ -1,3 +1,5 @@
+import { PublicRootedHandle } from "../vfs/public/handles.js"
+import { drain, Gate, observe, publish } from "./fixtures/diskfs-publication.js"
 import { expect, jest, setDefaultTimeout, test } from "bun:test"
 import { DiskfsDriver, EXTENT_STATE_RECLAIMING } from "../vfs/diskfs/index.js"
 import { DiskfsAllocator } from "../vfs/diskfs/allocator.js"
@@ -33,6 +35,7 @@ const FEW_RECORDS = 100
 const dec = new TextDecoder()
 
 interface Volume {
+  readonly engine: VfsEngine
   readonly disk: SiteDisk
   readonly driver: DiskfsDriver
   readonly root: VfsRootedFilesystem
@@ -51,7 +54,7 @@ async function open(disk: SiteDisk, caches: Partial<typeof NO_CACHE> = {}): Prom
     await root.close()
     await driver.release()
   }
-  return { disk, driver, root, close }
+  return { engine, disk, driver, root, close }
 }
 
 async function write(root: VfsRootedFilesystem, name: string, blocks: number): Promise<void> {
@@ -508,6 +511,40 @@ test("closing a volume while writes wait frees what was deleted", async () => {
   await volume.close()
 })
 
+test("a rooted publication repays its reserve before the next volume mutation", async () => {
+  const { engine, driver, root, disk, close } = await openReserving(0)
+  const handle = new PublicRootedHandle(Symbol(), engine, root, driver, new Map())
+  const freezing = new Gate()
+  const collecting = new Gate()
+  const gates = [freezing, collecting]
+  try {
+    await write(root, "waiting", MOST_WAITING)
+    await root.unlink("saved")
+    disk.beforePublish = async () => gates.shift()?.wait()
+    const publication = observe(handle.replaceSymlink("link", "waiting", publish))
+    await freezing.entered.promise
+    expect(disk.reserved).toBeLessThan(FULL_RESERVE)
+    const stage = observe(driver.openFileStage())
+    await drain()
+    expect(stage.done()).toBe(false)
+    freezing.release.resolve()
+    await collecting.entered.promise
+    expect(stage.done()).toBe(false)
+    expect(publication.done()).toBe(false)
+    collecting.release.resolve()
+    await publication.work
+    const accepted = await stage.work
+    expect(disk.reserved).toBe(FULL_RESERVE)
+    await driver.abortFileStage(accepted)
+    expect(await savedNames(disk)).toEqual(["link", "waiting"])
+  } finally {
+    freezing.release.resolve()
+    collecting.release.resolve()
+    await handle.close()
+    await close()
+  }
+})
+
 test("a file deleted while its first commit lands frees its space", async () => {
   const { root, disk, close } = await openReserving(Number.POSITIVE_INFINITY)
   await write(root, "fresh", SAVED)
@@ -597,7 +634,8 @@ test("a delete finds room on every nearly full site where it would without a res
 })
 
 test("saves that borrow the reserve and return it leave the room of it", async () => {
-  const { root, disk, driver, close } = await openReserving(Number.POSITIVE_INFINITY, "small")
+  const initial = await openReserving(Number.POSITIVE_INFINITY, "small")
+  const { root, disk, driver } = initial
   await write(root, "gap", 5 * WAITING)
   await write(root, "part", 2 * WAITING)
   await root.sync()
@@ -611,7 +649,7 @@ test("saves that borrow the reserve and return it leave the room of it", async (
   expect(free).toBeGreaterThan(2 * WAITING)
   disk.reserved = FULL_RESERVE - Math.ceil(free / STEP) * STEP
   disk.blocks = disk.used
-  const volume = await crash({ root, disk, driver, close })
+  const volume = await crash(initial)
   const room = () => volume.disk.reserved + Number(volume.driver.freeBlockCount)
   const before = room()
   for (let step = 0; step < WAITING; step++) {

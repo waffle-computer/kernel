@@ -210,7 +210,7 @@ describe("a transfer whose end goes away inside it", () => {
 
   const halfFull = () => {
     const realm = new PipeRealm()
-    const pipe = new realm.pipes.PipeController({ capacity: CAPACITY, relay: "manual" })
+    const pipe = new realm.pipes.PipeController({ capacity: CAPACITY })
     const reader = pipe.retain(1, "read")
     const writer = pipe.retain(2, "write")
     expect(writer.tryWrite([new Uint8Array(HALF)])).toBe(HALF)

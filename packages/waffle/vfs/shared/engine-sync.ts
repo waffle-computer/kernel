@@ -1,6 +1,6 @@
-import { lostWrites, SyncCaller, type DriverAttachment, type MountNode } from "../engine-helpers.js"
+import { lostWrites, SyncCaller, type DriverAttachment } from "../engine-helpers.js"
 import { throwFailures } from "./failures.js"
-import type { CommitReceipt, FilesystemDriver, SyncResult, VolumeId } from "../types.js"
+import type { CommitReceipt, FilesystemDriver, SyncResult } from "../types.js"
 
 /** Resident unfrozen block count sampled on the volume chain when a buffered write succeeded. */
 export interface AcceptedWritePressure {
@@ -65,7 +65,6 @@ export class EngineChangeHub {
 export interface EngineSyncHost {
   readonly driverAttachments: WeakMap<FilesystemDriver, DriverAttachment>
   readonly attachedDrivers: Set<DriverAttachment>
-  readonly mounts: ReadonlyMap<string, MountNode>
   emitWatchDurable(driver: FilesystemDriver, receipt: CommitReceipt): Promise<void>
 }
 
@@ -121,20 +120,6 @@ export async function syncAttachedDriverEpoch(
   if (!receipt) return undefined
   await host.emitWatchDurable(driver, receipt)
   return receipt
-}
-
-/** Notify durable commit receipt to watchers on mounts matching `volumeId`. */
-export async function notifyVolumeDurableCommit(
-  host: EngineSyncHost,
-  volumeId: VolumeId,
-  receipt: CommitReceipt,
-): Promise<void> {
-  const seen = new Set<FilesystemDriver>()
-  for (const mount of host.mounts.values()) {
-    if (mount.driver.volumeId !== volumeId || seen.has(mount.driver)) continue
-    seen.add(mount.driver)
-    await host.emitWatchDurable(mount.driver, receipt)
-  }
 }
 
 async function syncAttachedDriver(

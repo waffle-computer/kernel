@@ -217,7 +217,7 @@ test("the sequence limit leaves room to settle every published wait", () => {
 test("zero-time, mixed, pre-entry, and write-end subscriptions leave the pipe recorder idle", () => {
   const { enroll, sample } = setup()
   const descriptors = new DescriptorTable()
-  const pipe = new PipeController({ capacity: 8, relay: "manual" })
+  const pipe = new PipeController({ capacity: 8 })
   const rights = RIGHT_FD_READ | RIGHT_POLL_FD_READWRITE
   const readFd = descriptors.open(pipe.retain(1, "read"), rights, 0n)
   const writeFd = descriptors.open(pipe.retain(1, "write"), rights, 0n)
@@ -258,7 +258,7 @@ test("zero-time, mixed, pre-entry, and write-end subscriptions leave the pipe re
 test("a recorder failure leaves the wait result and cleanup unchanged", () => {
   const { enroll, live, sample } = setup()
   const descriptors = new DescriptorTable()
-  const pipe = new PipeController({ capacity: 8, relay: "manual" })
+  const pipe = new PipeController({ capacity: 8 })
   const readFd = descriptors.open(
     pipe.retain(1, "read"),
     RIGHT_FD_READ | RIGHT_POLL_FD_READWRITE,

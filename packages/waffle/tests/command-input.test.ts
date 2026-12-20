@@ -3,7 +3,7 @@ import { CommandInput } from "../browser/command-input.js"
 import { PipeController, PipeErrno, type PipeEndpoint } from "../proc/pipes.js"
 
 test("command stdin yields to a task while the source produces only empty chunks", async () => {
-  const pipe = new PipeController({ relay: "manual" })
+  const pipe = new PipeController()
   const reader = pipe.retain(1, "read")
   const writer = pipe.retain(2, "write")
   let pulls = 0
@@ -56,7 +56,7 @@ function scriptedSource(chunks: readonly unknown[], close: boolean) {
 
 /** Feeds `source` to a command's stdin until it closes; answers what arrived and what failed. */
 async function fedInput(source: ReadableStream<Uint8Array>) {
-  const pipe = new PipeController({ relay: "manual" })
+  const pipe = new PipeController()
   const reader = pipe.retain(1, "read")
   const writer = pipe.retain(2, "write")
   const errors: unknown[] = []
@@ -97,7 +97,7 @@ const CAPACITY = 65_536
 test.each([CAPACITY, CAPACITY + 1, 69_622, 69_632, 69_633, 135_168, 200_000])(
   "command stdin of %i bytes goes in while the reader pauses between sips",
   async (size) => {
-    const pipe = new PipeController({ relay: "manual" })
+    const pipe = new PipeController()
     const reader = pipe.retain(1, "read")
     const errors: unknown[] = []
     const bytes = Uint8Array.from({ length: size }, (_, index) => index % 251)

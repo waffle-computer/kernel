@@ -37,7 +37,6 @@ function smallPipe(pipes: Pipes, registry: Registry): Controller {
     capacity: 8,
     maxWriters: 1,
     maxReaders: 1,
-    relay: "manual",
   })
 }
 /** Reader first, so the writer's ring binds its consumed cursor to the reader directly. */
@@ -94,7 +93,7 @@ for (const point of ["read.loaded", "read.copied"] as const)
       roundTrip(bystander!, 7)
       roundTrip(bystander!, 8)
       // The reader's hold was the cell's last one: it is free now.
-      expect(cells.cellsInUse).toBe(4)
+      expect(cells.cellsInUse).toBe(3)
     })
 
 test("an endpoint and controller retained across retirement never reach the cells' next pipe", () => {
@@ -108,10 +107,14 @@ test("an endpoint and controller retained across retirement never reach the cell
   pair[1].close()
   expect(pipe.closed).toBe(true)
   const next = openPair(smallPipe(production, cells), 4, 3)
-  // The new pipe really reuses the old pipe's four cells.
+  // The new pipe really reuses the old pipe's three cells.
   expect(mappedCells(next[0].handle())).toEqual(old)
   roundTrip(next, 2)
-  const values = old.map((index) => Atomics.load(cells.canonical(index), 0))
+  const consumed = mappedCell(next[1].handle(), 1)
+  const expected = old.map((index) => {
+    const cursor = Atomics.load(cells.canonical(index), 0)
+    return index === consumed ? cursor | (1n << 32n) : cursor
+  })
   const [reader, writer] = stale.map((handle) => attachPipeEndpoint(handle))
   expect(writer!.tryWrite([new Uint8Array([3])])).toBe(-PipeErrno.BADF)
   expect(reader!.tryRead([new Uint8Array(1)])).toBe(-PipeErrno.BADF)
@@ -119,12 +122,11 @@ test("an endpoint and controller retained across retirement never reach the cell
   expect(writer!.readiness().writable).toBe(false)
   reader!.close()
   writer!.close()
-  // The old controller still holds the old rings: revoking through it freezes only them.
+  // Only the consumption cursor is stopped by an unrelated revoke.
   pipe.revoke(1)
   pipe.revoke(2)
-  pipe.pumpRelay()
   expect(() => pipe.retain(5, "write")).toThrow()
-  expect(old.map((index) => Atomics.load(cells.canonical(index), 0))).toEqual(values)
+  expect(old.map((index) => Atomics.load(cells.canonical(index), 0))).toEqual(expected)
   roundTrip(next, 4)
 })
 
@@ -159,7 +161,7 @@ test("a default registry outlives 70000 pipes, more than its 65536 cells", () =>
     writer.close()
     if (!pipe.closed) throw new Error(`pipe ${index} did not retire`)
   }
-  // 280000 cell uses. The free stack reuses the same few cells until each runs out of tags
+  // 210000 cell uses. The free stack reuses the same few cells until each runs out of tags
   // after 32767 uses and retires, so only a handful of cells were ever touched.
   expect(cells.cellsInUse).toBe(0)
   expect(Atomics.load(allocated, 0)).toBeLessThanOrEqual(16)
@@ -178,6 +180,7 @@ test("a cell that runs out of tags retires instead of repeating a reference", ()
   }
   expect(ref >>> 16).toBe(0x7ffe)
   expect(cells.enter(ref)).toBe(false)
+  expect(cells.charges).toBe(1)
   const next = cells.allocate(1)
   expect(next).toBe(1)
   expect(cells.cellsInUse).toBe(1)

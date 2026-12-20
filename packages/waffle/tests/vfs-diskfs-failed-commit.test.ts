@@ -1,3 +1,5 @@
+import { PublicRootedHandle } from "../vfs/public/handles.js"
+import { drain, Gate, observe, publish } from "./fixtures/diskfs-publication.js"
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { DiskfsDriver, FaultingMemoryDisk } from "../vfs/diskfs/index.js"
 import type { ExtentDisk, ExtentWriteBatchItem } from "../vfs/diskfs/disk.js"
@@ -544,6 +546,49 @@ test.each([
   await root.close()
   await driver.release()
   expect(rollbacks).toBe(1)
+})
+
+test("a read fault during publication waits for the landing root before rolling back", async () => {
+  const disk = new BreakingDisk()
+  const { engine, driver, root, close } = await open(disk, { dataCacheLimit: 1 })
+  const handle = new PublicRootedHandle(Symbol(), engine, root, driver, new Map())
+  const gate = new Gate()
+  let rollbacks = 0
+  const stop = driver.onRollback(() => {
+    rollbacks++
+  })
+  try {
+    await write(root, "cold", 2)
+    await root.sync()
+    disk.onPublish = () => gate.wait()
+    const publication = observe(handle.replaceSymlink("link", "cold", publish))
+    await gate.entered.promise
+    await root.rename("link", "later")
+    disk.readsBreak = true
+    await expect(root.readFile("cold")).rejects.toMatchObject({ errno: Errno.EIO })
+    disk.readsBreak = false
+    await drain()
+    expect(driver.isFaulted).toBe(true)
+    expect(rollbacks).toBe(0)
+    expect(publication.done()).toBe(false)
+    gate.release.resolve()
+    const saved = await publication.work
+    await drain()
+    expect(rollbacks).toBe(1)
+    expect(await names(root)).toEqual(["cold", "link"])
+    expect((await driver.reconcile(publish.operation, new Uint8Array()))?.commitSequence).toBe(
+      saved.receipt.commit,
+    )
+    expect(await handle.reconcile(publish.operation)).toEqual({
+      status: "committed",
+      receipt: saved.receipt,
+    })
+  } finally {
+    gate.release.resolve()
+    stop()
+    await handle.close()
+    await close()
+  }
 })
 
 test("a broken disk found while a root is being published keeps what that root holds", async () => {

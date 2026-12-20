@@ -25,12 +25,11 @@ function disposeControllers(): void {
 }
 afterEach(disposeControllers)
 
-function open(writers = 1, capacity = CAPACITY, relay = false) {
-  const pipe = new PipeController({ relay: "manual", capacity, maxWriters: 8 })
+function open(writers = 1, capacity = CAPACITY, sharedReader = false) {
+  const pipe = new PipeController({ capacity, maxWriters: 8 })
   controllers.push(pipe)
   const reader = pipe.retain(1, "read")
-  // A second reading process turns the relay on.
-  const other = relay ? reader.forProcess(2) : undefined
+  const other = sharedReader ? reader.forProcess(2) : undefined
   const ends = Array.from({ length: writers }, (_, index) => pipe.retain(3 + index, "write"))
   return { pipe, reader, other, writers: ends, writer: ends[0]! }
 }
@@ -64,14 +63,13 @@ describe("a writable pipe takes a write of PIPE_BUF bytes", () => {
     [8192, false],
     [8192, true],
     [16_384, false],
-  ])("at every fill level (capacity %i, relay %p)", (capacity, relay) => {
+  ])("at every fill level (capacity %i, shared %p)", (capacity, sharedReader) => {
     const atomic = Math.min(PIPE_BUF, capacity)
-    const { pipe, reader, writer } = open(1, capacity, relay)
+    const { reader, writer } = open(1, capacity, sharedReader)
     for (let level = 0; level <= capacity; level++) {
       if (level) expect(writer.tryWrite([new Uint8Array(level)])).toBe(level)
       expect(holdsContract(writer, capacity)).toBe(capacity - level >= atomic)
       for (let idle = 0; idle < 3;) {
-        pipe.pumpRelay()
         idle = reader.tryRead([new Uint8Array(capacity)]) > 0 ? 0 : idle + 1
       }
     }
@@ -116,7 +114,7 @@ describe("a writable pipe takes a write of PIPE_BUF bytes", () => {
     [8192, true],
     [65_536, false],
     [65_536, true],
-  ])("under any traffic of four writers (capacity %i, relay %p)", (capacity, relay) => {
+  ])("under any traffic of four writers (capacity %i, shared %p)", (capacity, sharedReader) => {
     const step = fc.record({
       writer: fc.integer({ min: 0, max: 3 }),
       length: fc.oneof(
@@ -128,15 +126,13 @@ describe("a writable pipe takes a write of PIPE_BUF bytes", () => {
       read: fc.integer({ min: 0, max: 3000 }),
       from: fc.boolean(),
       probe: fc.integer({ min: 0, max: 3 }),
-      pump: fc.boolean(),
     })
     const seen = { writable: 0, full: 0 }
     const property = fc.property(fc.array(step, { maxLength: 4000, size: "max" }), (steps) => {
-      const { pipe, reader, other, writers } = open(4, capacity, relay)
-      for (const { writer, length, read, from, probe, pump } of steps) {
+      const { reader, other, writers } = open(4, capacity, sharedReader)
+      for (const { writer, length, read, from, probe } of steps) {
         writers[writer]!.tryWrite([new Uint8Array(length)])
         if (read) (from && other ? other : reader).tryRead([new Uint8Array(read)])
-        if (pump) pipe.pumpRelay()
         if (holdsContract(writers[probe]!, capacity)) seen.writable++
         else seen.full++
       }
@@ -182,8 +178,8 @@ describe("a reader that frees a few bytes at a time wakes the writer once enough
   })
 
   /** Read the pipe dry in sips, and note after which of them a scan finds a new edge. */
-  function edges(relay: boolean, scanFull: boolean) {
-    const { pipe, reader, writer } = open(1, CAPACITY, relay)
+  function edges(sharedReader: boolean, scanFull: boolean) {
+    const { reader, writer } = open(1, CAPACITY, sharedReader)
     const state = new PipeState(writer.handle())
     const scan = () => state.epollState(RIGHT_FD_WRITE)
     let last = scan().outSeq
@@ -196,7 +192,6 @@ describe("a reader that frees a few bytes at a time wakes the writer once enough
       const count = reader.tryRead([new Uint8Array(SIP)])
       idle = count > 0 ? 0 : idle + 1
       freed += Math.max(0, count)
-      if (relay) pipe.pumpRelay()
       const { mask, outSeq } = scan()
       expect((mask & PollEvent.POLLOUT) !== 0).toBe(writer.readiness().writable)
       if (!(mask & PollEvent.POLLOUT) || outSeq === last) continue
@@ -212,8 +207,8 @@ describe("a reader that frees a few bytes at a time wakes the writer once enough
     [false, false],
     [true, true],
     [true, false],
-  ])("one EPOLLET edge (relay %p, the full pipe was scanned %p)", (relay, scanFull) => {
-    expect(edges(relay, scanFull)).toEqual([true])
+  ])("one EPOLLET edge (shared %p, the full pipe was scanned %p)", (sharedReader, scanFull) => {
+    expect(edges(sharedReader, scanFull)).toEqual([true])
   })
 
   test("a pipe filled and drained between two scans is an edge, a read alone is none", () => {
@@ -245,23 +240,5 @@ describe("a reader that frees a few bytes at a time wakes the writer once enough
     const after = state.epollState(RIGHT_FD_WRITE)
     expect(after.mask & PollEvent.POLLOUT).not.toBe(0)
     expect(after.outSeq).not.toBe(before.outSeq)
-  })
-
-  test("pages that only a reader's delivery gives back make an edge between two scans", () => {
-    const { pipe, reader, writer } = open(1, CAPACITY, true)
-    const state = new PipeState(writer.handle())
-    const scan = () => state.epollState(RIGHT_FD_WRITE).outSeq
-    // One delivery holds every shared page a writer may take, and the writer's ring is empty.
-    expect(reader.tryRead([new Uint8Array(CAPACITY)])).toBe(-PipeErrno.AGAIN)
-    expect(writer.tryWrite([new Uint8Array(CAPACITY)])).toBe(CAPACITY)
-    pipe.pumpRelay()
-    expect(pipeSharedPagesInUse(writer.handle()).bytes).toBe(16)
-    const before = scan()
-    // Its two reserved pages take these.
-    expect(writer.tryWrite([new Uint8Array(2 * PIPE_BUF)])).toBe(2 * PIPE_BUF)
-    expect(writer.tryWrite([new Uint8Array(PIPE_BUF)])).toBe(-PipeErrno.AGAIN)
-    expect(take(reader, CAPACITY)).toBe(CAPACITY)
-    expect(writer.readiness().writable).toBe(true)
-    expect(scan()).not.toBe(before)
   })
 })

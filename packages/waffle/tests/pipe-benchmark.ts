@@ -1,6 +1,5 @@
 import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
 import { SharedPipe } from "../proc/pipe/shared-pipe.js"
-import { PipeErrno, type PipeController, type PipeEndpoint } from "../proc/pipes.js"
 import { benchmarkPipes, median, Readers } from "./fixtures/pipe-benchmark-setup.js"
 import { unrelatedExits } from "./fixtures/pipe-benchmark-exits.js"
 import { SMALL_BYTES, STREAM_BYTES, workerRows } from "./fixtures/pipe-benchmark-workloads.js"
@@ -43,16 +42,8 @@ const started = { wall: performance.now(), cpu: process.cpuUsage() }
 
 type OpenPipe = ReturnType<typeof benchmarkPipes>["open"]
 
-/** Allow at most one delivery turn when a read needs the supervisor. */
-function readWithDelivery(controller: PipeController, reader: PipeEndpoint, buffer: Uint8Array) {
-  const got = reader.tryRead([buffer])
-  if (got !== -PipeErrno.AGAIN) return got
-  controller.pumpRelay()
-  return reader.tryRead([buffer])
-}
-
 function transfer(open: OpenPipe, bytes: number, writes: number, capacity: number) {
-  const { controller, reader, writer } = open()
+  const { reader, writer } = open()
   const data = new Uint8Array(bytes)
   const buffer = new Uint8Array(capacity)
   return () => {
@@ -61,7 +52,7 @@ function transfer(open: OpenPipe, bytes: number, writes: number, capacity: numbe
     }
     let left = bytes * writes
     while (left > 0) {
-      const got = readWithDelivery(controller, reader, buffer)
+      const got = reader.tryRead([buffer])
       if (got <= 0 || got > left) throw new Error(`read ${got} with ${left} bytes left`)
       left -= got
     }
@@ -120,7 +111,7 @@ function sampleCalls(call: () => unknown, calls: number) {
 }
 
 function singleThread(mode: Readers) {
-  const pipes = benchmarkPipes(mode, true)
+  const pipes = benchmarkPipes(mode)
   const nanosPerCall: Record<string, number> = {}
   const cpuNanosPerCall: Record<string, number> = {}
   try {

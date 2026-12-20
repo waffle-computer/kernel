@@ -1,11 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { pipeSharedPagesInUse } from "../proc/pipes.js"
-import {
-  PipeRealm,
-  PipeStreams as Streams,
-  auditPipePages,
-  plainRealm,
-} from "./fixtures/pipe-interleave.ts"
+import { PipeRealm, auditPipePages, plainRealm } from "./fixtures/pipe-interleave.ts"
 
 type Controller = InstanceType<PipeRealm["pipes"]["PipeController"]>
 type Endpoint = ReturnType<Controller["retain"]>
@@ -16,10 +11,10 @@ function sharedTotal(endpoint: Endpoint): number {
   return used.bytes + used.records
 }
 
-describe("scavenger, relay recovery, and waiter wake interleavings", () => {
+describe("scavenger and waiter wake interleavings", () => {
   test("an unfenced sweep paused for half the lap space never frees a live page", () => {
     const page = new PipeRealm()
-    const pipe = new page.pipes.PipeController({ capacity: 8192, relay: "manual" })
+    const pipe = new page.pipes.PipeController({ capacity: 8192 })
     const reader = pipe.retain(1, "read")
     const victim = pipe.retain(2, "write")
     const fillers = [pipe.retain(3, "write"), pipe.retain(4, "write")]
@@ -58,7 +53,7 @@ describe("scavenger, relay recovery, and waiter wake interleavings", () => {
 
   test("an unfenced sweep paused on a loaded entry across half the 16-bit lap space keeps it", () => {
     const page = new PipeRealm()
-    const pipe = new page.pipes.PipeController({ capacity: 8192, relay: "manual" })
+    const pipe = new page.pipes.PipeController({ capacity: 8192 })
     const reader = pipe.retain(1, "read")
     // Slot 0, so the scavenger reaches this ring's live entry first.
     const victim = pipe.retain(16, "write")
@@ -91,43 +86,9 @@ describe("scavenger, relay recovery, and waiter wake interleavings", () => {
     expect(live).toBe(4096)
   }, 30000)
 
-  for (const drained of [100, 1] as const) {
-    test(`a relay recovery racing a reader that drains ${drained === 100 ? "all" : "one byte"} of its delivery`, () => {
-      const page = new PipeRealm()
-      const pipe = new page.pipes.PipeController({ relay: "manual" })
-      const host = pipe.retain(1, "read")
-      const writer = pipe.retain(4, "write")
-      const first = plainRealm.adopt(host.forProcess(2)),
-        second = plainRealm.adopt(host.forProcess(3))
-      host.close()
-      expect(pipe.mode).toBe("relay")
-      const streams = new Streams()
-      const size = drained === 100 ? 100 : 61440
-      expect(streams.write(writer, 0, size)).toBe(size)
-      expect(streams.write(writer, 0, 100)).toBe(100)
-      expect(streams.take(first, size)).toBe(AGAIN)
-      pipe.pumpRelay()
-      expect(streams.take(second, 100)).toBe(AGAIN)
-      page.pause("relay.head", () => {
-        expect(streams.take(first, drained === 100 ? 100 : 1)).toBe(drained === 100 ? 100 : 1)
-      })
-      pipe.pumpRelay()
-      expect(page.settled).toBe(true)
-      for (let round = 0; round < 64 && streams.pending > 0; round++) {
-        streams.take(first, 65536)
-        streams.take(second, 65536)
-        pipe.pumpRelay()
-      }
-      expect(streams.pending).toBe(0)
-      first.close()
-      pipe.pumpRelay()
-      expect(sharedTotal(second)).toBe(0)
-    })
-  }
-
   test("a write that fails to publish wakes waiters when it returns pages", () => {
     const page = new PipeRealm()
-    const pipe = new page.pipes.PipeController({ relay: "manual" })
+    const pipe = new page.pipes.PipeController()
     const reader = pipe.retain(1, "read"),
       writer = pipe.retain(2, "write")
     let observed = 0
@@ -142,7 +103,7 @@ describe("scavenger, relay recovery, and waiter wake interleavings", () => {
 
   test("a reservation that gives back a shared record page wakes waiters", () => {
     const page = new PipeRealm()
-    const pipe = new page.pipes.PipeController({ relay: "manual" })
+    const pipe = new page.pipes.PipeController()
     const reader = pipe.retain(1, "read")
     const fillers = [pipe.retain(3, "write"), pipe.retain(4, "write")]
     const writer = pipe.retain(2, "write")
@@ -170,7 +131,7 @@ describe("tag-back and reader lap interleavings", () => {
   for (const consumed of [4095, 16383] as const) {
     test(`a tag-back that lands after the reader passed the page frees it (${consumed === 4095 ? "first page" : "whole ring"} read)`, () => {
       const page = new PipeRealm()
-      const pipe = new page.pipes.PipeController({ capacity: 16384, relay: "manual" })
+      const pipe = new page.pipes.PipeController({ capacity: 16384 })
       const reader = pipe.retain(1, "read")
       const wrapper = pipe.retain(2, "write")
       const guestReader = plainRealm.adopt(reader)

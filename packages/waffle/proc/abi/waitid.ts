@@ -7,8 +7,8 @@ import {
   runInterruptibleImport,
 } from "../../core/control/signal-restart.js"
 import { type ControlCells, controlLoad, controlWait } from "../control.js"
-import { directoryRow, SigchldCode } from "../directory/admission.js"
-import { cpuAccount, waitedCpuTime } from "../directory/cpu-time.js"
+import { SigchldCode } from "../directory/admission.js"
+import { waitedCpuTime } from "../directory/cpu-time.js"
 import {
   collectWaitedChild,
   directoryProcesses,
@@ -102,7 +102,7 @@ function waitIdResultFromStateEvent(
 
 /** The CPU time of a child and of the children it waited for. */
 function childCpuMicros(child: DirectoryHandle): number {
-  return waitedCpuTime(cpuAccount(directoryRow(child.directory, child.slot), child.pid))
+  return waitedCpuTime(child.directory, child.slot, child.pid)
 }
 
 /** A supervisor child with no directory row has no CPU clock. */

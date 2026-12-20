@@ -38,7 +38,7 @@ export async function browserRuntimeDiagnostic(
   const connection = createFilesystemConnection(),
     runtimeProcess = createWorkerProcessTransport()
   const pid = workerProcessState(runtimeProcess).pid
-  const pipe = new PipeController({ capacity: 64, maxWriters: 2, maxReaders: 2, relay: "manual" })
+  const pipe = new PipeController({ capacity: 64, maxWriters: 2, maxReaders: 2 })
   const reader = pipe.retain(pid + 1, "read"),
     writer = pipe.retain(pid, "write")
   runtimeProcess.resources.push({ kind: "pipe", endpoint: writer.handle() })

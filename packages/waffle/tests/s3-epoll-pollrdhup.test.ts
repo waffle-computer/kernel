@@ -2868,7 +2868,7 @@ describe("Slice S3: Round 1 review regressions", () => {
   })
 
   test("inheriting the second of two independent pipe readers binds the child to B (not A) across descriptionId and WirePipe", async () => {
-    const controller = new PipeController({ capacity: 64, relay: "manual" })
+    const controller = new PipeController({ capacity: 64 })
     const readA = controller.retain(10, PipeDirection.READ)
     const readB = controller.retain(10, PipeDirection.READ)
     const writer = controller.retain(10, PipeDirection.WRITE)

@@ -2059,7 +2059,7 @@ for (const moved of [false, true])
 
 test("supplied class streams keep immediate I/O, process capabilities and prototype cleanup", async () => {
   const { PipeController, PipeEndpoint } = await import("../proc/pipes.js")
-  const pipe = new PipeController({ relay: "manual" })
+  const pipe = new PipeController()
   const reader = pipe.retain(1, "read"),
     writer = pipe.retain(1, "write")
   try {

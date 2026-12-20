@@ -19,7 +19,7 @@ const OPENER = 1
 function pageServer() {
   const directories = new MappedDirectories()
   const registry = new PipePublicationRegistry()
-  const broker = new WorkerPipeBroker({ relay: "manual" })
+  const broker = new WorkerPipeBroker()
   const errors: unknown[] = []
   const server = kernelEndpointServer(
     new ServedAttachments(broker, { rootOf: () => ROOT_PID, noticesArrived: () => true }),

@@ -37,7 +37,6 @@ export function browserPipeRegistryReuse(): void {
       capacity: 8,
       maxWriters: 1,
       maxReaders: 1,
-      relay: "manual",
     })
     const reader = pipe.retain(1, "read"),
       writer = pipe.retain(2, "write")
@@ -73,10 +72,12 @@ export async function holdPipeWrite({
   await startWorkerLifetime(lifetime, (message) => globalThis.postMessage(message))
   const state = new PipeState(handle)
   const ring = state.writers[handle.slot]!
-  const pause = () => {
-    globalThis.postMessage("paused")
-    Atomics.wait(gate, 0, 0)
-    return false
+  const pause = {
+    get live(): boolean {
+      globalThis.postMessage("paused")
+      Atomics.wait(gate, 0, 0)
+      return false
+    },
   }
   ring.write(
     [new Uint8Array(size)],
@@ -91,8 +92,8 @@ export async function holdPipeWrite({
 export async function browserPipeStop(): Promise<void> {
   const registry = new PipePublicationRegistry({ processCapacity: 4, cellsPerProcess: 4 })
   for (const pid of [1, 2, 3]) registry.registerProcess(pid)
-  const pipe = new PipeController({ registry, maxWriters: 1, relay: "manual" })
-  const pipes = new WorkerPipeBroker({ relay: "manual" })
+  const pipe = new PipeController({ registry, maxWriters: 1 })
+  const pipes = new WorkerPipeBroker()
   const reader = pipe.retain(1, "read")
   const writer = pipe.retain(2, "write")
   pipes.attach(reader.handle())

@@ -2,6 +2,7 @@ import { refusePending } from "../shared/pending.js"
 import type { ArchiveMetadata } from "../archive/format.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { FilesystemUsage } from "../kernel/statfs.js"
+import type { PublicationTurn } from "../shared/publication.js"
 import type { TmpfsDriver } from "../tmpfs.js"
 import {
   MutationKind,
@@ -50,6 +51,13 @@ import {
   type DiskfsCommitRoot,
   type DiskfsSyncHost,
 } from "./commit/commit-root.js"
+import {
+  runDiskfsPublicOp as executeDiskfsPublicOp,
+  type DiskfsPublicCommitHost,
+  type DiskfsPublishMutation,
+  type DiskfsPublishOptions,
+  type PublishedDiskfsOp,
+} from "./commit/public-commit.js"
 import { publicationFault, type ExtentDisk } from "./disk.js"
 import { BLOCKS_PER_EXTENT, bytesToUuid, type PhysicalRef } from "./format.js"
 import { runBoundedTracingGc, type DiskfsGcHost, type GcMetrics, type GcOptions } from "./gc.js"
@@ -65,11 +73,8 @@ import {
   applyDiskfsReplaceSymlinkWithReceipt,
   applyDiskfsUnpublishSealedTree,
   bootstrapDiskfsVolume,
-  publicCommitMeta,
-  replaysDurableReceipt,
   reclaimDetachedSubtreeIfDir,
   restoreDiskfsArchiveMetadata,
-  type DiskfsPublicCommitMeta,
   type DiskfsPublicOpResult,
   type DiskfsPublishTreeOptions,
   type DiskfsReplaceContentOptions,
@@ -105,11 +110,9 @@ import { cloneRoots, type DiskfsRoots, type RootRecord } from "./root-record.js"
 import {
   appendToFileStageAtomically,
   cleanupFileStage,
-  commitDiskFileStage,
+  applyDiskFileStage,
   createFileStage,
   reconcileOpReceipt,
-  type DiskfsStageCommitHost,
-  type DiskfsStageCommitResult,
   type DiskfsStageHost,
   type FileStageHandle,
   type StageCommitOptions,
@@ -796,14 +799,12 @@ export class DiskfsDriver implements FilesystemDriver {
 
   private stageHost(): DiskfsStageHost {
     return {
-      volumeId: this.volumeId,
       btree: this.btree,
       roots: this.roots,
       committedReceiptsRoot: this.committed.roots.receipts,
       activeStages: this.activeStages,
       ownerEpoch: this.ownerEpoch,
       commitSequence: this.commitSequence,
-      mutationSeq: this.mutationSeq,
       readOnlyDriver: this.readOnlyDriver,
       released: this.released,
       allocIno: () => this.nextIno++,
@@ -813,6 +814,10 @@ export class DiskfsDriver implements FilesystemDriver {
       nextMutationSeq: () => ++this.mutationSeq,
       markDirty: () => {
         this.dirty = true
+      },
+      tryGetInodeRecord: async (ino) => {
+        const node = await this.inodeCache.loadWorking(this.btree, this.roots.inodes, ino)
+        return node && this.versions.record(node)
       },
       onStageCreated: () => {
         this.persistedStageCount++
@@ -875,29 +880,13 @@ export class DiskfsDriver implements FilesystemDriver {
     stage: FileStageHandle,
     parentIno: InodeId,
     name: Uint8Array,
-    options: StageCommitOptions & { readonly durable?: boolean } = {},
-  ): Promise<DiskfsStageCommitResult> {
-    this.assertAdmissible()
-    return this.runOperation(async () => {
-      await this.settleBarrier()
-      if (this.commitFailure && options.durable === false) {
-        await this.full.admitGrowth(this.commitFailure)
-      }
-      return commitDiskFileStage(this.stageCommitHost(), stage, parentIno, name, options)
-    })
-  }
-
-  private stageCommitHost(): DiskfsStageCommitHost {
-    return {
-      stages: this.stageHost(),
-      withOpRollback: (fn) => this.withOpRollback(fn),
-      tryGetInodeRecord: async (ino) => {
-        const node = await this.inodeCache.loadWorking(this.btree, this.roots.inodes, ino)
-        return node && this.versions.record(node)
-      },
-      applyOp: (durable, op) => this.applyPublicOp(op, () => durable),
-      mutationSeq: () => this.mutationSeq,
-    }
+    options: StageCommitOptions & DiskfsPublishOptions = {},
+  ): Promise<PublishedDiskfsOp<DiskfsPublicOpResult>> {
+    return this.runDiskfsPublicOp(
+      options,
+      () => applyDiskFileStage(this.stageHost(), stage, parentIno, name, options),
+      stage,
+    )
   }
 
   /** Internal owner-authorized archive metadata/seal restoration (§16.2). */
@@ -914,21 +903,12 @@ export class DiskfsDriver implements FilesystemDriver {
     stage: FileStageHandle,
     parentIno: InodeId,
     name: Uint8Array,
-    options: DiskfsReplaceContentOptions,
-  ): Promise<DiskfsPublicOpResult & DiskfsPublicCommitMeta> {
+    options: DiskfsReplaceContentOptions & DiskfsPublishOptions,
+  ): Promise<PublishedDiskfsOp<DiskfsPublicOpResult>> {
     return this.runDiskfsPublicOp(
-      options.durable !== false,
-      () => {
-        if (stage.closed || !this.activeStages.has(stage.stageId)) {
-          throw new VfsErrnoError(Errno.EBADF, "FileStage is closed")
-        }
-        return applyDiskfsReplaceContent(this.stageHost(), stage, parentIno, name, options)
-      },
-      () => {
-        stage.tailUsed = 0
-        stage.closed = true
-        this.activeStages.delete(stage.stageId)
-      },
+      options,
+      () => applyDiskfsReplaceContent(this.stageHost(), stage, parentIno, name, options),
+      stage,
     )
   }
 
@@ -937,9 +917,9 @@ export class DiskfsDriver implements FilesystemDriver {
     parentIno: InodeId,
     name: Uint8Array,
     targetBytes: Uint8Array,
-    options: DiskfsReplaceSymlinkOptions,
-  ): Promise<DiskfsPublicOpResult & DiskfsPublicCommitMeta> {
-    return this.runDiskfsPublicOp(options.durable !== false, () =>
+    options: DiskfsReplaceSymlinkOptions & DiskfsPublishOptions,
+  ): Promise<PublishedDiskfsOp<DiskfsPublicOpResult>> {
+    return this.runDiskfsPublicOp(options, () =>
       this.full.grow(() =>
         applyDiskfsReplaceSymlinkWithReceipt(
           this.stageHost(),
@@ -957,9 +937,9 @@ export class DiskfsDriver implements FilesystemDriver {
     parentIno: InodeId,
     name: Uint8Array,
     source: TmpfsDriver,
-    options: DiskfsPublishTreeOptions,
-  ): Promise<DiskfsPublicOpResult & DiskfsPublicCommitMeta> {
-    return this.runDiskfsPublicOp(options.durable !== false, () =>
+    options: DiskfsPublishTreeOptions & DiskfsPublishOptions,
+  ): Promise<PublishedDiskfsOp<DiskfsPublicOpResult>> {
+    return this.runDiskfsPublicOp(options, () =>
       this.full.grow(() =>
         applyDiskfsPublishSealedTree(this.stageHost(), parentIno, name, source, options),
       ),
@@ -970,71 +950,43 @@ export class DiskfsDriver implements FilesystemDriver {
   unpublishSealedTree(
     parentIno: InodeId,
     name: Uint8Array,
-    options: DiskfsUnpublishTreeOptions,
-  ): Promise<
-    {
-      readonly mutationSeq: bigint
-      readonly targetIno: InodeId
-      readonly removed: EntryVersion
-    } & DiskfsPublicCommitMeta
-  > {
-    return this.runDiskfsPublicOp(true, () =>
+    options: DiskfsUnpublishTreeOptions & { readonly turn?: PublicationTurn },
+  ) {
+    return this.runDiskfsPublicOp(options, () =>
       applyDiskfsUnpublishSealedTree(this.stageHost(), parentIno, name, options),
     )
   }
 
-  private runDiskfsPublicOp<T extends { readonly mutationSeq: bigint }>(
-    durable: boolean,
-    fn: () => Promise<T>,
-    onCommitted?: () => void,
-  ): Promise<T & DiskfsPublicCommitMeta> {
-    this.assertAdmissible()
-    return this.runOperation(async () => {
-      await this.settleBarrier()
-      if (this.commitFailure && !durable) await this.full.admitGrowth(this.commitFailure)
-      const { result, receipt } = await this.applyPublicOp(
-        fn,
-        (applied) => durable && !replaysDurableReceipt(applied),
-      )
-      const meta = publicCommitMeta(this.volumeId, durable, result, receipt)
-      onCommitted?.()
-      return { ...result, ...meta }
-    })
-  }
-
-  /**
-   * On the chain with no barrier in flight: run `op` and, when `durable` says so, commit it. An
-   * operation whose own commit finds no room is undone, so its caller may try it again; what was
-   * uncommitted before it stays.
-   */
-  private async applyPublicOp<T>(
+  private runDiskfsPublicOp<T extends DiskfsPublishMutation>(
+    options: DiskfsPublishOptions,
     op: () => Promise<T>,
-    durable: (result: T) => boolean,
-  ): Promise<{ readonly result: T; readonly receipt: CommitReceipt }> {
-    let barrier: CommitBarrier | undefined
-    try {
-      if (this.commitFailure) await this.dropUnreachableBlocks(this.commitFailure)
-      const result = await this.withOpRollback(async () => {
-        const applied = await op()
-        if (durable(applied)) barrier = await this.freezeWithRoom()
-        return applied
-      })
-      const receipt = await barrier?.epoch.outcome
-      await this.room?.settle()
-      return { result, receipt: receipt ?? this.appliedReceipt() }
-    } catch (error) {
-      this.rollbackIfFaulted()
-      throw error
-    }
+    stage?: FileStageHandle,
+  ): Promise<PublishedDiskfsOp<T>> {
+    return executeDiskfsPublicOp(this.publicCommitHost(), options, op, stage)
   }
 
-  /** The commit an operation that is not committed yet was applied over. */
-  private appliedReceipt(): CommitReceipt {
+  private publicCommitHost(): DiskfsPublicCommitHost {
     return {
-      kind: "durable",
-      volume: this.volumeId,
-      commit: this.commitSequence,
-      throughMutation: this.mutationSeq,
+      volumeId: this.volumeId,
+      activeStages: this.activeStages,
+      barrier: () => this.barrier,
+      commitFailure: () => this.commitFailure,
+      commitSequence: () => this.commitSequence,
+      diskFaulted: () => Boolean(this.disk.faulted),
+      roomOwed: () => Boolean(this.room?.owed),
+      assertAdmissible: () => this.assertAdmissible(),
+      runOperation: (operation) => this.runOperation(operation),
+      syncHost: () => this.syncHost(),
+      settleBarrier: () => this.settleBarrier(),
+      admitGrowth: (failure) => this.full.admitGrowth(failure),
+      dropUnreachableBlocks: (failure) => this.dropUnreachableBlocks(failure),
+      withOpRollback: (fn) => this.withOpRollback(fn),
+      freezeWithRoom: () => this.freezeWithRoom(),
+      settleRoom: async () => {
+        await this.room?.settle()
+      },
+      settleFault: () => this.settleFault(),
+      rollbackIfFaulted: () => this.rollbackIfFaulted(),
     }
   }
 

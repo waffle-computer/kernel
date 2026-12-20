@@ -335,8 +335,7 @@ export class PipeRingRelay {
     const pipe = await (target.adopted ? this.adopted(target.user) : this.use(target))
     if (!this.mappedBy(target.user, pipe))
       throw new VfsErrnoError(Errno.ENOTSUP, "The pipe is not served to the kernel")
-    const fifo = target.adopted === true
-    return transfer(pipe.view(pipeReservation(target)), op, request, count, reply, fifo)
+    return transfer(pipe.view(pipeReservation(target)), op, request, count, reply)
   }
 
   /**
@@ -424,7 +423,6 @@ export class PipeRingRelay {
     if (signal.aborted) throw new VfsErrnoError(Errno.ECANCELED, "Pipe transfer canceled")
     if (!pipe) throw new VfsErrnoError(Errno.EBADF, "Pipe mapping ended")
     const end = pipe.view(pipeReservation(target))
-    const fifo = target.adopted === true
     const wake = () => notify(end.notification)
     signal.addEventListener("abort", wake, { once: true })
     try {
@@ -432,9 +430,7 @@ export class PipeRingRelay {
         if (signal.aborted) throw new VfsErrnoError(Errno.ECANCELED, "Pipe transfer canceled")
         const observed = Atomics.load(end.notification, 0)
         const result =
-          target.direction === PipeDirection.READ
-            ? Number(read(end, bytes, bytes.byteLength, fifo).res)
-            : end.tryWrite([bytes])
+          target.direction === PipeDirection.READ ? end.tryRead([bytes]) : end.tryWrite([bytes])
         if (result >= 0) return result
         if (result !== -PipeErrno.AGAIN)
           throw new VfsErrnoError(KERNEL_ERRNO[-result] ?? Errno.EIO, "Pipe transfer failed")
@@ -566,27 +562,17 @@ export class PipeRingRelay {
   }
 }
 
-/**
- * A read of up to `asked` bytes into `into`, which may hold fewer. Linux's `pipe_read` returns 0 only
- * with no writers and no bytes left, so a FIFO read that meets an earlier writer's end of file after
- * another one opened waits for the relay.
- */
-function read(end: PipeEndpoint, into: Uint8Array, asked: number, fifo: boolean): RelayReply {
-  const result = end.tryRead([into], asked)
-  if (result !== 0 || !fifo || into.byteLength === 0 || !end.resumesAfterEnd(into.byteLength))
-    return { res: BigInt(result), replyBytes: Math.max(result, 0) }
-  return { res: BigInt(-PipeErrno.AGAIN), replyBytes: 0 }
-}
-
 function transfer(
   end: PipeEndpoint,
   op: number,
   request: Uint8Array,
   count: number,
   reply: Uint8Array,
-  fifo: boolean,
 ): RelayReply {
-  if (op === EndpointIoOp.READ) return read(end, reply.subarray(0, count), count, fifo)
+  if (op === EndpointIoOp.READ) {
+    const result = end.tryRead([reply.subarray(0, count)], count)
+    return { res: BigInt(result), replyBytes: Math.max(result, 0) }
+  }
   if (op === EndpointIoOp.WRITE) return { res: BigInt(end.tryWrite([request])), replyBytes: 0 }
   if (op === EndpointIoOp.UNREAD) return { res: BigInt(end.unreadBytes()), replyBytes: 0 }
   if (op !== EndpointIoOp.POLL) throw new VfsErrnoError(Errno.EINVAL, `Unknown relay op ${op}`)

@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { PipeDirection } from "../core/slot-kind.js"
 import { PollEvent } from "../core/wasi/poll-event.js"
-import { PipeController, PipeErrno, PipeState, type PipeEndpoint } from "../proc/pipes.js"
+import { PipeController, PipeErrno, type PipeEndpoint } from "../proc/pipes.js"
 import { PipeRealm, auditPipePages, eachStep } from "./fixtures/pipe-interleave.ts"
 import { watchPipeEdges } from "./fixtures/pipe-epoll.ts"
 
 // A read goes on across writes until its buffer is full or the pipe is empty, as Linux's
-// pipe_read does, whether the reader takes the bytes itself or a relay delivers them.
+// pipe_read does, including after another process held the read end.
 const SELECTION_AT = 32
 /** The records on one page. The last reader of a page frees it. */
 const RECORD_PAGE = 64
@@ -18,7 +18,7 @@ afterEach(() => {
   for (const pipe of open.splice(0)) pipe.dispose()
 })
 function controller(options: ConstructorParameters<typeof PipeController>[0] = {}) {
-  const pipe = new PipeController({ relay: "manual", ...options })
+  const pipe = new PipeController(options)
   open.push(pipe)
   return pipe
 }
@@ -38,20 +38,14 @@ function numbers(from: number, count: number): number[] {
 
 const realms = { first: new PipeRealm(), second: new PipeRealm(), stale: new PipeRealm() }
 
-for (const mode of ["direct", "relay"] as const) {
+for (const mode of ["direct", "shared"] as const) {
   describe(`${mode} pipe`, () => {
     function pair(options?: ConstructorParameters<typeof PipeController>[0]) {
       const pipe = controller(options)
       const reader = pipe.retain(1, READ)
       const writer = pipe.retain(2, WRITE)
-      if (mode === "relay") pipe.retain(3, READ).close()
-      /** Read as a program that retries at EAGAIN, giving the relay one turn. */
-      const take = (size: number) => {
-        const first = read(reader, size)
-        if (mode === "direct" || first !== AGAIN) return first
-        pipe.pumpRelay()
-        return read(reader, size)
-      }
+      if (mode === "shared") pipe.retain(3, READ).close()
+      const take = (size: number) => read(reader, size)
       return { pipe, reader, writer, take }
     }
 
@@ -100,13 +94,9 @@ for (const mode of ["direct", "relay"] as const) {
     })
 
     test("a vectored read fills every buffer in turn", () => {
-      const { pipe, reader, writer } = pair()
+      const { reader, writer } = pair()
       for (const from of [0, 4, 8]) writer.tryWrite([bytes(from, 4)])
       const buffers = [3, 0, 6, 10].map((size) => new Uint8Array(size))
-      if (mode === "relay") {
-        expect(reader.tryRead(buffers)).toBe(AGAIN)
-        pipe.pumpRelay()
-      }
       expect(reader.tryRead(buffers)).toBe(12)
       expect(buffers.flatMap((buffer) => Array.from(buffer))).toEqual(
         numbers(0, 12).concat(Array.from({ length: 7 }, () => 0)),
@@ -180,24 +170,20 @@ describe("two threads read one end", () => {
 
   // EAGAIN means the pipe was empty. An edge-triggered watch reports these bytes only once, so a
   // read that lost a claim to the other thread has to try again while there are bytes left.
-  for (const relay of [false, true]) {
+  for (const sharedReader of [false, true]) {
     for (const sizes of [[4], [1, 3], [1, 1, 2]]) {
-      const name = `${relay ? "relay" : "direct"} writes of ${sizes.join(", ")}`
+      const name = `${sharedReader ? "shared" : "direct"} writes of ${sizes.join(", ")}`
       test(`${name}: losing a byte to the other is no EAGAIN`, () => {
         for (let step = 1, reached = true; reached; step++) {
           reached = false
           const pipe = controller()
           const reader = pipe.retain(1, READ)
           const writers = [pipe.retain(2, WRITE), pipe.retain(3, WRITE)]
-          if (relay) pipe.retain(4, READ).close()
+          if (sharedReader) pipe.retain(4, READ).close()
           let from = 0
           for (const [index, size] of sizes.entries()) {
             writers[index % 2]!.tryWrite([bytes(from, size)])
             from += size
-          }
-          if (relay) {
-            expect(read(reader, 64)).toBe(AGAIN)
-            pipe.pumpRelay()
           }
           const first = realms.first.adopt(reader)
           const second = realms.second.adopt(reader)
@@ -286,316 +272,41 @@ describe("two threads read one end", () => {
   })
 })
 
-function relayed(options?: ConstructorParameters<typeof PipeController>[0]) {
-  const pipe = controller(options)
-  const readers = [pipe.retain(1, READ), pipe.retain(2, READ)] as const
-  return { pipe, readers, writer: pipe.retain(3, WRITE) }
-}
-
-// The read found the pipe empty. Then the last writer writes and closes, and a second process
-// reads too, so the relay takes those bytes from the writers.
-test("a read is no end of file while a relay that just started holds the last bytes", () => {
-  for (let step = 1, reached = true; reached; step++) {
-    reached = false
-    const pipe = controller()
-    const reader = pipe.retain(1, READ)
-    const writer = pipe.retain(2, WRITE)
-    const first = realms.first.adopt(reader)
-    const act = (n: number) => {
-      if (n !== step) return
-      reached = true
-      writer.tryWrite([bytes(0, 10)])
-      writer.close()
-      const other = pipe.retain(3, READ)
-      read(other, 64)
-      pipe.pumpRelay()
-      other.close()
-    }
-    const own = eachStep(realms.first, act, () => read(first, 64))
-    if (typeof own === "number") expect(own).toBe(AGAIN)
-    else expect(own).toEqual(numbers(0, 10))
+test("random readers, writers and sizes never see a short read at the end", () => {
+  let seed = 7
+  const random = (below: number) => {
+    seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0
+    return (seed >>> 16) % below
   }
-})
-
-test("a larger read raises an ask the relay has not answered", () => {
-  const { pipe, readers, writer } = relayed()
-  const [reader] = readers
-  expect(read(reader, 1)).toBe(AGAIN)
-  expect(read(reader, 64)).toBe(AGAIN)
-  writer.tryWrite([bytes(0, 10)])
-  writer.tryWrite([bytes(10, 20)])
-  pipe.pumpRelay()
-  expect(read(reader, 64)).toEqual(numbers(0, 30))
-})
-
-// A read asks the relay for bytes only after it found its delivery empty. The relay can deliver in
-// between. An ask made after that belongs to no waiting read: left behind, it would take the start of
-// the next writes into a delivery of its own size, and a later, larger read would return only that.
-describe("a delivery that arrives while its read gives up", () => {
-  /** A blocked read that asked once meets the relay's turn at `step`, then takes the delivery. */
-  function readAgainst(step: number) {
-    const { pipe, readers, writer } = relayed()
-    const reader = realms.first.adopt(readers[0])
-    expect(read(reader, 64)).toBe(AGAIN)
-    writer.tryWrite([bytes(0, 10)])
-    writer.tryWrite([bytes(10, 20)])
-    let reached = false
-    const act = (n: number) => {
-      if (n !== step) return
-      reached = true
-      pipe.pumpRelay()
+  for (let round = 0; round < 400; round++) {
+    const pipe = controller({ capacity: 64 << random(3), maxWriters: 3 })
+    const readers = [pipe.retain(1, READ), pipe.retain(2, READ)] as const
+    const writers = [3, 4, 5].map((pid) => pipe.retain(pid, WRITE))
+    const capacity = readers[0].handle().capacity
+    let written = 0
+    const seen: number[] = []
+    const step = (ended: boolean) => {
+      const size = 1 + random(capacity * 2)
+      const got = read(readers[random(2)]!, size)
+      if (typeof got === "number") return
+      const most = Math.min(size, written - seen.length)
+      if (ended) expect(got.length).toBe(most)
+      seen.push(...got)
     }
-    let got = eachStep(realms.first, act, () => read(reader, 64))
-    // The relay's own wake lets the read go on before the relay looks again.
-    if (got === AGAIN && reached) got = read(reader, 64)
-    if (!reached) pipe.pumpRelay()
-    expect(reached ? got : read(reader, 64)).toEqual(numbers(0, 30))
-    return { pipe, reader, writer, reached }
-  }
-  function writeOnes(writer: PipeEndpoint, count: number): void {
-    for (let at = 0; at < count; at++) expect(writer.tryWrite([bytes(at, 1)])).toBe(1)
-  }
-
-  for (const ended of [false, true])
-    test(`it leaves no ask behind, with the writer ${ended ? "closed" : "open"}`, () => {
-      for (let step = 1, reached = true; reached; step++) {
-        const after = readAgainst(step)
-        reached = after.reached
-        const { pipe, reader, writer } = after
-        pipe.pumpRelay()
-        writeOnes(writer, 300)
-        if (ended) writer.close()
-        pipe.pumpRelay()
-        expect(read(reader, 512)).toBe(AGAIN)
-        pipe.pumpRelay()
-        expect(read(reader, 512)).toEqual(numbers(0, 300))
-      }
-    })
-})
-
-describe("a relay pipe after its last writer closed", () => {
-  test("a delivery made for a smaller read is swapped for a full one", () => {
-    const { pipe, readers, writer } = relayed()
-    const [reader] = readers
-    expect(read(reader, 10)).toBe(AGAIN)
-    for (const from of [0, 30, 60]) writer.tryWrite([bytes(from, 30)])
-    writer.close()
-    pipe.pumpRelay()
-    // The relay delivered ten bytes; the read asks for the rest rather than return only those.
-    expect(read(reader, 64)).toBe(AGAIN)
-    pipe.pumpRelay()
-    expect(read(reader, 64)).toEqual(numbers(0, 64))
-    expect(read(reader, 64)).toBe(AGAIN)
-    pipe.pumpRelay()
-    expect(read(reader, 64)).toEqual(numbers(64, 26))
-    expect(read(reader, 64)).toEqual([])
-  })
-
-  test("a delivery made before the last write is swapped for a full one", () => {
-    const { pipe, readers, writer } = relayed()
-    const [reader] = readers
-    writer.tryWrite([bytes(0, 10)])
-    expect(read(reader, 64)).toBe(AGAIN)
-    pipe.pumpRelay()
-    writer.tryWrite([bytes(10, 20)])
-    writer.close()
-    expect(read(reader, 64)).toBe(AGAIN)
-    pipe.pumpRelay()
-    expect(read(reader, 64)).toEqual(numbers(0, 30))
-  })
-
-  test("with a writer still open, a delivery that is already there is returned as it is", () => {
-    const { pipe, readers, writer } = relayed()
-    const [reader] = readers
-    writer.tryWrite([bytes(0, 10)])
-    expect(read(reader, 64)).toBe(AGAIN)
-    pipe.pumpRelay()
-    writer.tryWrite([bytes(10, 20)])
-    expect(read(reader, 64)).toEqual(numbers(0, 10))
-  })
-
-  test("a read for more than the pipe can deliver at once takes the largest delivery", () => {
-    const capacity = 64
-    const { pipe, readers, writer } = relayed({ capacity })
-    const [reader] = readers
-    const other = pipe.retain(4, WRITE)
-    let total = 0
-    // Unread bytes beyond one capacity: what the relay staged, and the rings it emptied, refilled.
-    expect(read(reader, capacity)).toBe(AGAIN)
-    for (let round = 0; round < 4; round++) {
-      for (const end of [writer, other])
-        for (let moved = end.tryWrite([bytes(total, 8)]); moved > 0;) {
-          total += moved
-          moved = end.tryWrite([bytes(total, 8)])
-        }
-      pipe.pumpRelay()
+    for (let turn = 0; turn < 30; turn++) {
+      const moved = writers[random(3)]!.tryWrite([bytes(written, 1 + random(20))])
+      written += Math.max(0, moved)
+      step(false)
     }
-    expect(total).toBeGreaterThan(capacity)
-    writer.close()
-    other.close()
-    const sizes: number[] = []
-    for (let turn = 0; turn < 20 && sizes.at(-1) !== 0; turn++) {
-      const got = read(reader, 1000)
-      if (typeof got !== "number") sizes.push(got.length)
-      else pipe.pumpRelay()
-    }
-    const full = Math.floor(total / capacity)
-    expect(sizes).toEqual(
-      Array.from({ length: full }, () => capacity).concat(total % capacity || [], 0),
-    )
-  })
-
-  /** Four writers fill the pipe with 3001-byte writes until none can write more. */
-  function fillFromWriters(pipe: PipeController, first: PipeEndpoint) {
-    const writers = [first].concat([4, 5, 6].map((pid) => pipe.retain(pid, WRITE)))
-    let total = 0
-    for (let blocked = 0; blocked < writers.length;)
-      for (const writer of writers) {
-        const moved = writer.tryWrite([new Uint8Array(3001)])
-        blocked = moved > 0 ? 0 : blocked + 1
-        total += Math.max(0, moved)
-      }
-    return { writers, total }
-  }
-
-  // Several writers' unread pages fill the pool, so a full delivery needs all of them back.
-  test("a full delivery has its pages though several writers filled the pipe", () => {
-    const { pipe, readers, writer: first } = relayed({ maxWriters: 4 })
-    const [reader] = readers
-    const { writers, total } = fillFromWriters(pipe, first)
     for (const writer of writers) writer.close()
-    let left = total
-    for (let turn = 0; turn < 20 && left > 0; turn++) {
-      const got = read(reader, 65_536)
-      if (typeof got === "number") pipe.pumpRelay()
-      else {
-        expect(got.length).toBe(Math.min(65_536, left))
-        left -= got.length
-      }
+    for (let turn = 0; turn < 4000 && seen.length < written; turn++) {
+      step(true)
     }
-    expect(left).toBe(0)
-    pipe.pumpRelay()
-    expect(auditPipePages(reader.handle())).toEqual([])
-  })
-
-  // A writer stopped for good inside a write keeps its ring's pages, so the relay cannot always
-  // make a full delivery. The read then takes what there is instead of asking for ever.
-  test("pages that never come back shorten a read but do not stop it", () => {
-    const { pipe, readers, writer: first } = relayed({ maxWriters: 4 })
-    const [reader] = readers
-    const { writers, total } = fillFromWriters(pipe, first)
-    const state = new PipeState(first.handle())
-    for (const [slot, ring] of state.writers.entries())
-      ring.enterWrite(writers.find((writer) => writer.handle().slot === slot)!.incarnation)
-    for (const writer of writers) writer.close()
-    const sizes: number[] = []
-    for (let turn = 0; turn < 20 && sizes.at(-1) !== 0; turn++) {
-      const got = read(reader, 65_536)
-      if (typeof got === "number") pipe.pumpRelay()
-      else sizes.push(got.length)
-    }
-    expect(sizes[0]).toBeLessThan(65_536)
-    expect(sizes.reduce((sum, size) => sum + size, 0)).toBe(total)
-    expect(sizes.at(-1)).toBe(0)
-  })
-
-  // Each reader asks again and again before the other got to read: the worst order.
-  for (const [large, small] of [
-    [64, 10],
-    [100, 7],
-    [64, 64],
-  ] as const) {
-    for (const ended of [true, false]) {
-      test(`readers of ${large} and ${small} bytes taking turns both get on, ${ended ? "ended" : "open"}`, () => {
-        const { pipe, readers, writer } = relayed()
-        writer.tryWrite([bytes(0, 200)])
-        if (ended) writer.close()
-        const seen: number[] = []
-        let turns = 0
-        while (seen.length < 200 && turns < 200) {
-          const size = turns % 2 ? small : large
-          const got = read(readers[turns % 2]!, size)
-          if (typeof got !== "number") {
-            if (ended) expect(got.length).toBe(Math.min(size, 200 - seen.length))
-            seen.push(...got)
-          }
-          pipe.pumpRelay()
-          turns++
-        }
-        expect(seen).toEqual(numbers(0, 200))
-      })
-    }
+    expect(seen).toEqual(numbers(0, written))
+    expect(auditPipePages(readers[0].handle())).toEqual([])
+    pipe.dispose()
   }
-
-  test("a reader that stopped reading gives its delivery to the one that asks", () => {
-    const { pipe, readers, writer } = relayed()
-    const [silent, asking] = readers
-    writer.tryWrite([bytes(0, 20)])
-    expect(read(silent, 64)).toBe(AGAIN)
-    pipe.pumpRelay()
-    expect(read(asking, 64)).toBe(AGAIN)
-    pipe.pumpRelay()
-    expect(read(asking, 64)).toEqual(numbers(0, 20))
-  })
-
-  // A delivery that stays with its reader for a turn leaves the other one waiting. Nothing else
-  // moves then, so the relay itself must wake the pipe again, or that reader waits for ever.
-  test("a delivery that waits a turn for its reader wakes the pipe", () => {
-    const { pipe, readers, writer } = relayed()
-    const [first, second] = readers
-    writer.tryWrite([bytes(0, 20)])
-    expect(read(first, 64)).toBe(AGAIN)
-    pipe.pumpRelay()
-    // The second reader takes the delivery back once, so the next one waits a turn.
-    expect(read(second, 64)).toBe(AGAIN)
-    pipe.pumpRelay()
-    expect(read(first, 64)).toBe(AGAIN)
-    const before = Atomics.load(pipe.notification, 0)
-    pipe.pumpRelay()
-    expect(Atomics.load(pipe.notification, 0)).not.toBe(before)
-    expect(read(second, 64)).toEqual(numbers(0, 20))
-  })
-
-  test("random readers, writers and sizes never see a short read at the end", () => {
-    let seed = 7
-    const random = (below: number) => {
-      seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0
-      return (seed >>> 16) % below
-    }
-    for (let round = 0; round < 400; round++) {
-      const pipe = controller({ capacity: 64 << random(3), maxWriters: 3 })
-      const readers = [pipe.retain(1, READ), pipe.retain(2, READ)] as const
-      const writers = [3, 4, 5].map((pid) => pipe.retain(pid, WRITE))
-      const capacity = readers[0].handle().capacity
-      let written = 0
-      const seen: number[] = []
-      const step = (ended: boolean) => {
-        const size = 1 + random(capacity * 2)
-        const got = read(readers[random(2)]!, size)
-        if (typeof got === "number") return
-        const most = Math.min(size, capacity, written - seen.length)
-        if (ended) expect(got.length).toBe(most)
-        seen.push(...got)
-      }
-      for (let turn = 0; turn < 30; turn++) {
-        const moved = writers[random(3)]!.tryWrite([bytes(written, 1 + random(20))])
-        written += Math.max(0, moved)
-        step(false)
-        if (random(2)) pipe.pumpRelay()
-      }
-      for (const writer of writers) writer.close()
-      for (let turn = 0; turn < 4000 && seen.length < written; turn++) {
-        step(true)
-        if (random(2)) pipe.pumpRelay()
-      }
-      expect(seen).toEqual(numbers(0, written))
-      pipe.pumpRelay()
-      expect(auditPipePages(readers[0].handle())).toEqual([])
-      pipe.dispose()
-    }
-  })
 })
-
 // Both threads were told once. The first one's EAGAIN would let it wait for an event that never
 // comes, with three bytes in the pipe.
 test("an edge-triggered watch on a direct pipe is not left with bytes after EAGAIN", async () => {
@@ -613,42 +324,4 @@ test("an edge-triggered watch on a direct pipe is not left with bytes after EAGA
   expect(read(first, 3)).toBe(AGAIN)
   expect(watch.wait()).toBe(0)
   watch.close()
-})
-
-describe("an edge-triggered epoll watch on a relay pipe", () => {
-  async function watched() {
-    const pipe = controller()
-    const reader = pipe.retain(10, READ)
-    const other = pipe.retain(11, READ)
-    const writer = pipe.retain(12, WRITE)
-    return { pipe, reader, other, writer, watch: await watchPipeEdges(pipe, reader) }
-  }
-
-  test("reports the delivery after a read that returned EAGAIN", async () => {
-    const { pipe, reader, writer, watch } = await watched()
-    writer.tryWrite([bytes(0, 10)])
-    expect(watch.wait() & PollEvent.POLLIN).not.toBe(0)
-    expect(read(reader, 64)).toBe(AGAIN)
-    expect(watch.wait()).toBe(0)
-    pipe.pumpRelay()
-    expect(watch.wait() & PollEvent.POLLIN).not.toBe(0)
-    expect(read(reader, 64)).toEqual(numbers(0, 10))
-    watch.close()
-  })
-
-  test("reports the full delivery that a read after the last close waited for", async () => {
-    const { pipe, reader, writer, watch } = await watched()
-    expect(read(reader, 64)).toBe(AGAIN)
-    writer.tryWrite([bytes(0, 10)])
-    pipe.pumpRelay()
-    writer.tryWrite([bytes(10, 20)])
-    writer.close()
-    expect(watch.wait() & PollEvent.POLLIN).not.toBe(0)
-    expect(read(reader, 64)).toBe(AGAIN)
-    expect(watch.wait()).toBe(0)
-    pipe.pumpRelay()
-    expect(watch.wait() & PollEvent.POLLIN).not.toBe(0)
-    expect(read(reader, 64)).toEqual(numbers(0, 30))
-    watch.close()
-  })
 })

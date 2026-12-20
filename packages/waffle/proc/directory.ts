@@ -18,6 +18,9 @@ import {
   PROCESS_SIGCHLD_INFO,
   PROCESS_CPU,
   PROCESS_EXEC_THREAD_CPU,
+  PROCESS_CPU_FOLD_SEQ,
+  PROCESS_CPU_MAIN,
+  CPU_MAIN_SLOT_WORDS,
   SLOT_CPU,
   ProcessRow,
   JobRow,
@@ -31,6 +34,7 @@ import {
   DIRECTORY_MAX_RESERVED,
   DIRECTORY_MAX_INTENT,
   directoryCapacity,
+  directoryLiveTypedThreads,
   directoryRow as row,
   wakeDirectory,
   directoryWake,
@@ -53,6 +57,7 @@ import {
   type DirectoryStampUnit,
   ProcessKindWord,
 } from "./directory/admission.js"
+import { resetMainCpuSlotForReuse } from "./directory/cpu-slots.js"
 import {
   cpuAccount,
   creditChildCpuTime,
@@ -195,6 +200,7 @@ import {
 } from "./signals.js"
 import {
   arrayAppend,
+  atomicsAdd,
   atomicsCompareExchange,
   atomicsLoad,
   atomicsStore,
@@ -614,10 +620,19 @@ function clearRowWords(raw: BigInt64Array, pid: number, preserveWitness: boolean
   const zero = packedControl(pid, 0)
   const noTime = emptyCpuWord(pid)
   const length = typedArrayLength(raw)
+  const cpuMainEnd = PROCESS_CPU_MAIN + CPU_MAIN_SLOT_WORDS
   for (let i = 1; i < length; i++) {
-    if (i === SLOT_CPU || (preserveWitness && i === STAMP_WITNESS)) continue
+    if (
+      i === SLOT_CPU ||
+      i === PROCESS_CPU_FOLD_SEQ ||
+      (i >= PROCESS_CPU_MAIN && i < cpuMainEnd) ||
+      (preserveWitness && i === STAMP_WITNESS)
+    ) {
+      continue
+    }
     atomicsStore(raw, i, clearedWord(i, zero, noTime))
   }
+  resetMainCpuSlotForReuse(raw)
 }
 
 /** A new process's value of row word `index`: no event, no time, or `zero`. */
@@ -768,6 +783,7 @@ function reserveDirectoryProcessIntent(
     if (existing) joinDirectoryJob(handle.directory, existing, liveParent)
     storeRowContext(raw, pid, options?.contextKey)
     options?.beforePublish?.()
+    if (kind === "thread") atomicsAdd(directoryLiveTypedThreads(handle.directory), 0, 1)
     // A new job stays private until its leader owns an initialized process row.
     // No fallible allocation remains once other workers can join the published job.
     if (created) atomicsStore(created.raw, 0, phaseToken(job, RowPhase.LIVE))
@@ -1022,7 +1038,15 @@ function finishCollectionStep(
     // Settle any phase-2 or phase-1 caller-fatal jobs owned by this frozen caller before freeing.
     settleDirectoryJobLifetimes(directory, undefined, deferWake)
     // No positive link or frozen forwarding dependency can now introduce a new link to pid.
-    atomicsCompareExchange(raw, 0, retiring, phaseToken(pid, RowPhase.COLLECTED))
+    // Snapshot PROCESS_KIND strictly before the RETIRING -> COLLECTED CAS.
+    const isTypedThread =
+      atomicsLoad(raw, PROCESS_KIND) === packedControl(pid, ProcessKindWord.THREAD)
+    if (
+      atomicsCompareExchange(raw, 0, retiring, phaseToken(pid, RowPhase.COLLECTED)) === retiring &&
+      isTypedThread
+    ) {
+      atomicsAdd(directoryLiveTypedThreads(directory), 0, -1)
+    }
     freeReturnedProcess(raw, pid)
     if (!deferWake) wakeDirectory(directory)
     return
@@ -1169,7 +1193,7 @@ export function collectWaitedChild(handle: DirectoryHandle): WaitedProcess {
   // The normal collecting CAS below validates this capture. It must remain possible to
   // collect a confirmed process whose job has already been sealed.
   const raw = row(handle.directory, handle.slot)
-  const joined = waitedCpuTime(cpuAccount(raw, handle.pid))
+  const joined = waitedCpuTime(handle.directory, handle.slot, handle.pid)
   const parentWord = atomicsLoad(raw, PROCESS_PARENT)
   const kind = atomicsLoad(raw, PROCESS_KIND)
   const waited = { exit: collectDirectoryProcess(handle), cpuMicros: joined }
@@ -1284,12 +1308,16 @@ function finishDirectoryJob(directory: SharedArrayBuffer, slot: number, job: num
   settleDirectoryJobLifetimes(directory)
   mapForEach(members, (member, pid) => {
     const raw = row(directory, member.slot)
-    atomicsCompareExchange(
-      raw,
-      0,
-      phaseToken(pid, RowPhase.RETIRING),
-      phaseToken(pid, RowPhase.COLLECTED),
-    )
+    const retiringToken = phaseToken(pid, RowPhase.RETIRING)
+    const isTypedThread =
+      atomicsLoad(raw, PROCESS_KIND) === packedControl(pid, ProcessKindWord.THREAD)
+    if (
+      atomicsCompareExchange(raw, 0, retiringToken, phaseToken(pid, RowPhase.COLLECTED)) ===
+        retiringToken &&
+      isTypedThread
+    ) {
+      atomicsAdd(directoryLiveTypedThreads(directory), 0, -1)
+    }
     freeReturnedProcess(raw, pid)
   })
   atomicsCompareExchange(group, 0, retiring, ROW_FREE)

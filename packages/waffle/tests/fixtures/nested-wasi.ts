@@ -154,14 +154,14 @@ export function nestedWasi(shared: boolean): void {
   const nestedFs = new MemFS()
   nestedFs.writeFile("/nested", "nested-file")
   const diagnostics: string[] = []
-  const input = new PipeController({ capacity: 256, relay: "manual" })
-  const output = new PipeController({ capacity: 256, relay: "manual" })
+  const input = new PipeController({ capacity: 256 })
+  const output = new PipeController({ capacity: 256 })
   const stdin = input.retain(1, "read"),
     feeder = input.retain(2, "write")
   const stdout = output.retain(1, "write"),
     reader = output.retain(2, "read")
-  const nestedInput = new PipeController({ capacity: 256, relay: "manual" })
-  const nestedOutput = new PipeController({ capacity: 256, relay: "manual" })
+  const nestedInput = new PipeController({ capacity: 256 })
+  const nestedOutput = new PipeController({ capacity: 256 })
   const nestedStdin = nestedInput.retain(1, "read"),
     nestedFeeder = nestedInput.retain(2, "write")
   const nestedStdout = nestedOutput.retain(1, "write"),

@@ -1,15 +1,17 @@
 import { afterEach, expect, test } from "bun:test"
+import { PipeDirection } from "../core/slot-kind.js"
 import {
+  attachPipePublicationRegistry,
   pipeRingOffset,
   pipeSharedPagesInUse,
   type PipeController as ProductionPipeController,
 } from "../proc/pipes.js"
+import { auditPipePages, PipeRealm } from "./fixtures/pipe-interleave.ts"
 import { isolatedPipes } from "./fixtures/pipes-intrinsics.ts"
 
 // Every page outside a ring's unread window must return to the pipe's shared pool, whichever
-// path left it behind: a failed publication, a reader stopped after its consuming CAS, a slot
-// reused before the relay looked at it, or a relay drain racing its own recovery.
-const { pipes, atomics: A, hooks } = isolatedPipes()
+// path left it behind: a failed publication, a reader stopped after its consuming CAS, or a reused slot.
+const { pipes, hooks } = isolatedPipes()
 const { PipeController, PipeErrno } = pipes
 type PipeController = ProductionPipeController
 type Endpoint = ReturnType<PipeController["retain"]>
@@ -19,7 +21,7 @@ afterEach(() => {
   for (const controller of controllers.splice(0)) controller.dispose()
 })
 function controller(options: ConstructorParameters<typeof PipeController>[0] = {}) {
-  const pipe = new PipeController({ relay: "manual", ...options })
+  const pipe = new PipeController(options)
   controllers.push(pipe)
   return pipe
 }
@@ -27,18 +29,6 @@ function shared(endpoint: Endpoint) {
   return pipeSharedPagesInUse(endpoint.handle())
 }
 const none = { bytes: 0, records: 0 }
-/** Read until `count` bytes arrive, pumping the relay between attempts. */
-function receive(pipe: PipeController, reader: Endpoint, count: number): number {
-  const buffer = new Uint8Array(65536)
-  let received = 0
-  for (let round = 0; round < 64 && received < count; round++) {
-    const result = reader.tryRead([buffer])
-    if (result > 0) received += result
-    else pipe.pumpRelay()
-  }
-  return received
-}
-/** Run `during` the first time pipe code copies payload into this pipe's buffer. */
 function duringCopyIn(buffer: SharedArrayBuffer, during: () => void): () => boolean {
   const copy = hooks.typedArrayCopy
   let fired = false
@@ -68,105 +58,6 @@ test("a writer revoked during its copy returns the pages it mapped", () => {
   expect(shared(reader)).toEqual(none)
 })
 
-test("a relay delivery to a reader that closes mid-copy returns its pages", () => {
-  const pipe = controller()
-  const first = pipe.retain(1, "read"),
-    second = first.forProcess(2),
-    third = first.forProcess(3)
-  const writer = pipe.retain(4, "write")
-  expect(pipe.mode).toBe("relay")
-  expect(writer.tryWrite([new Uint8Array(65536)])).toBe(65536)
-  expect(first.tryRead([new Uint8Array(65536)])).toBe(-PipeErrno.AGAIN)
-  const restore = duringCopyIn(first.handle().buffer, () => first.close())
-  try {
-    pipe.pumpRelay()
-  } finally {
-    expect(restore()).toBe(true)
-  }
-  second.close()
-  expect(receive(pipe, third, 65536)).toBe(65536)
-  expect(writer.tryWrite([new Uint8Array(65536)])).toBe(65536)
-  expect(receive(pipe, third, 65536)).toBe(65536)
-  pipe.pumpRelay()
-  expect(shared(third)).toEqual(none)
-})
-
-test("drained relay readers replaced before the next pump return their pages", () => {
-  const pipe = controller({ capacity: 8192, maxReaders: 5 })
-  const live = pipe.retain(1, "read")
-  const writer = pipe.retain(10, "write")
-  const readers = [2, 3, 4, 5].map((pid) => live.forProcess(pid))
-  expect(pipe.mode).toBe("relay")
-  let pid = 20
-  for (const [index, reader] of readers.entries()) {
-    expect(writer.tryWrite([new Uint8Array([index])])).toBe(1)
-    expect(reader.tryRead([new Uint8Array(1)])).toBe(-PipeErrno.AGAIN)
-    pipe.pumpRelay()
-    expect(reader.tryRead([new Uint8Array(1)])).toBe(1)
-    reader.close()
-    readers[index] = live.forProcess(pid++)
-  }
-  pipe.pumpRelay()
-  expect(shared(live)).toEqual(none)
-  expect(writer.tryWrite([new Uint8Array(10)])).toBe(10)
-  expect(receive(pipe, live, 10)).toBe(10)
-})
-
-test("a relay delivery drained while the relay recovers it returns its pages", () => {
-  const pipe = controller()
-  const first = pipe.retain(1, "read"),
-    second = first.forProcess(2)
-  const writer = pipe.retain(3, "write")
-  expect(writer.tryWrite([new Uint8Array(100)])).toBe(100)
-  expect(first.tryRead([new Uint8Array(100)])).toBe(-PipeErrno.AGAIN)
-  pipe.pumpRelay()
-  expect(second.tryRead([new Uint8Array(100)])).toBe(-PipeErrno.AGAIN)
-  // The relay sees the delivery unread and the other reader's demand, then the owner drains it.
-  const demand = new Int32Array(second.handle().buffer, pipeRingOffset(second.handle()) + 32, 1)
-  const load = A.load
-  let drained = false
-  A.load = ((array: Int32Array, index: number) => {
-    if (!drained && array.byteOffset === demand.byteOffset && array.buffer === demand.buffer) {
-      drained = true
-      expect(first.tryRead([new Uint8Array(100)])).toBe(100)
-    }
-    return load(array, index)
-  }) as typeof A.load
-  try {
-    pipe.pumpRelay()
-  } finally {
-    A.load = load
-  }
-  expect(drained).toBe(true)
-  expect(shared(first)).toEqual(none)
-})
-
-test("returning a drained delivery's page wakes a writer waiting for it", () => {
-  const pipe = controller()
-  const first = pipe.retain(1, "read"),
-    second = first.forProcess(2)
-  const greedy = pipe.retain(3, "write"),
-    blocked = pipe.retain(4, "write")
-  expect(pipe.mode).toBe("relay")
-  expect(greedy.tryWrite([new Uint8Array(100)])).toBe(100)
-  expect(first.tryRead([new Uint8Array(100)])).toBe(-PipeErrno.AGAIN)
-  pipe.pumpRelay()
-  expect(first.tryRead([new Uint8Array(100)])).toBe(100)
-  // The drained delivery still holds one shared page; two writers take the rest above the
-  // delivery reserve, and the blocked writer fills its own two reserved pages.
-  expect(greedy.tryWrite([new Uint8Array(65436)])).toBe(65436)
-  const extra = pipe.retain(5, "write")
-  expect(extra.tryWrite([new Uint8Array(12288)])).toBe(12288)
-  expect(shared(first).bytes).toBe(16)
-  expect(blocked.tryWrite([new Uint8Array(8192)])).toBe(8192)
-  expect(blocked.tryWrite([new Uint8Array(1)])).toBe(-PipeErrno.AGAIN)
-  const observed = Atomics.load(pipe.notification, 0)
-  pipe.pumpRelay()
-  expect(Atomics.load(pipe.notification, 0)).not.toBe(observed)
-  expect(blocked.tryWrite([new Uint8Array(1)])).toBe(1)
-  second.close()
-})
-
 function message(worker: Worker): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("pipe page worker timed out")), 10000)
@@ -189,15 +80,14 @@ function message(worker: Worker): Promise<unknown> {
   })
 }
 /** Start a real Worker reading `endpoint`. It stops for good after its consuming CAS on the
- * ring of `consumedBy`: the source writer in direct mode, its own delivery ring in relay mode. */
-async function stoppedAfterConsume(endpoint: Endpoint, consumedBy = endpoint): Promise<Worker> {
+ * writer's ring, before returning pages. */
+async function stoppedAfterConsume(endpoint: Endpoint): Promise<Worker> {
   const child = new Worker(new URL("./fixtures/pipe-page-worker.ts", import.meta.url))
   const handle = endpoint.handle()
   const ready = message(child)
   child.postMessage({
     handle: structuredClone(handle),
     gate: new Int32Array(new SharedArrayBuffer(4)),
-    consumed: pipeRingOffset(consumedBy.handle()) + 16,
   })
   expect(await ready).toBe("ready")
   return child
@@ -209,7 +99,7 @@ test("a direct reader Worker terminated after its consuming CAS leaks no pages",
     writer = pipe.retain(2, "write")
   expect(writer.tryWrite([new Uint8Array(65536)])).toBe(65536)
   expect(shared(reader).bytes).toBe(15)
-  const consumed = stoppedAfterConsume(reader, writer)
+  const consumed = stoppedAfterConsume(reader)
   const child = await consumed
   try {
     expect(await message(child)).toBe("consumed")
@@ -226,21 +116,16 @@ test("a direct reader Worker terminated after its consuming CAS leaks no pages",
   expect(shared(next)).toEqual(none)
 }, 20000)
 
-test("a relay reader Worker terminated after its consuming CAS leaks no pages", async () => {
+test("an inherited reader Worker terminated after its consuming CAS leaks no pages", async () => {
   const pipe = controller()
   const host = pipe.retain(1, "read")
   const doomed = host.forProcess(2),
     live = host.forProcess(3)
   const writer = pipe.retain(4, "write")
-  expect(pipe.mode).toBe("relay")
   const child = await stoppedAfterConsume(doomed)
   try {
     expect(writer.tryWrite([new Uint8Array(65536)])).toBe(65536)
     const consumed = message(child)
-    for (let round = 0; round < 50 && shared(live).bytes < 16; round++) {
-      pipe.pumpRelay()
-      await Bun.sleep(5)
-    }
     expect(await consumed).toBe("consumed")
   } finally {
     await child.terminate()
@@ -248,8 +133,122 @@ test("a relay reader Worker terminated after its consuming CAS leaks no pages", 
   pipe.revoke(2)
   doomed.close()
   host.close()
-  pipe.pumpRelay()
-  expect(shared(live)).toEqual(none)
   expect(writer.tryWrite([new Uint8Array(65536)])).toBe(65536)
-  expect(receive(pipe, live, 65536)).toBe(65536)
+  expect(live.tryRead([new Uint8Array(65536)])).toBe(65536)
+  expect(shared(live)).toEqual(none)
 }, 20000)
+
+const RECORD_SHIFT = 34n
+const ALLOCATED_BIT = 1n << 33n
+const CAPACITY = 65536
+const WRAPS_BYTES = 2 ** 32
+const LAST_RECORD_LAP = 0x1ffffc00
+const RECORD_CAPACITY = 1024
+const RECORDS_PER_PAGE = 64
+
+function cursorCell(endpoint: Endpoint, offset: number): BigInt64Array {
+  const handle = endpoint.handle()
+  const mapped = Atomics.load(new Int32Array(handle.buffer, pipeRingOffset(handle) + offset, 1), 0)
+  return attachPipePublicationRegistry(handle.registry).canonical(mapped - 1)
+}
+
+for (const point of ["read.committed", "release.page"] as const) {
+  for (const revokeReader of [true, false]) {
+    test(`a ${revokeReader ? "revoked" : "stalled"} reader paused at ${point} cannot unmap wrapped payload pages`, () => {
+      const pipe = controller({ maxWriters: 1, capacity: CAPACITY })
+      const readerA = pipe.retain(1, PipeDirection.READ)
+      const readerB = pipe.retain(2, PipeDirection.READ)
+      const writer = pipe.retain(3, PipeDirection.WRITE)
+      const realmA = new PipeRealm()
+      const pausedA = realmA.adopt(readerA)
+      const chunk = new Uint8Array(CAPACITY)
+      const drain = new Uint8Array(CAPACITY)
+      const distinct = new Uint8Array(CAPACITY)
+      for (let i = 0; i < distinct.length; i++) distinct[i] = (i * 31 + 7) & 0xff
+
+      expect(writer.tryWrite([chunk])).toBe(CAPACITY)
+      // For release.page, pause on the last page (hit 16), which is the writer's reserved page
+      // and therefore reuses the exact same physical ID after wrap.
+      const hit = point === "release.page" ? 16 : 1
+      realmA.pause(
+        point,
+        () => {
+          if (revokeReader) pipe.revoke(1)
+          for (let left = WRAPS_BYTES - CAPACITY; left > 0; left -= CAPACITY) {
+            if (writer.tryWrite([chunk]) !== CAPACITY || readerB.tryRead([drain]) !== CAPACITY)
+              throw new Error("wrap stream failed")
+          }
+          expect(writer.tryWrite([distinct])).toBe(CAPACITY)
+        },
+        hit,
+      )
+
+      const first = new Uint8Array(CAPACITY)
+      expect(pausedA.tryRead([first])).toBe(CAPACITY)
+      expect(realmA.settled).toBe(true)
+      expect(auditPipePages(readerB.handle())).toEqual([])
+      // Every unread page (15 shared + 1 reserved) must remain mapped before reading.
+      expect(shared(readerB).bytes).toBe(15)
+      const handle = writer.handle()
+      const entries = new BigInt64Array(handle.buffer, pipeRingOffset(handle) + 48, 16)
+      for (let page = 0; page < 16; page++)
+        expect(Number(Atomics.load(entries, page) & 0xffffn)).toBeGreaterThan(0)
+
+      const got = new Uint8Array(CAPACITY)
+      expect(readerB.tryRead([got])).toBe(CAPACITY)
+      expect(got).toEqual(distinct)
+      expect(readerB.tryRead([got])).toBe(-PipeErrno.AGAIN)
+      expect(auditPipePages(readerB.handle())).toEqual([])
+    }, 30000)
+  }
+
+  test(`a revoked reader paused at ${point} cannot unmap wrapped record pages`, () => {
+    const pipe = controller({ maxWriters: 1, capacity: CAPACITY })
+    const readerA = pipe.retain(1, PipeDirection.READ)
+    const readerB = pipe.retain(2, PipeDirection.READ)
+    const writer = pipe.retain(3, PipeDirection.WRITE)
+    const realmA = new PipeRealm()
+    const pausedA = realmA.adopt(readerA)
+    const one = Uint8Array.of(1)
+    const sink = new Uint8Array(1)
+
+    // Consume the first 63 records so record 63 is the last entry on record page 0.
+    for (let i = 0; i < RECORDS_PER_PAGE - 1; i++) {
+      expect(writer.tryWrite([one])).toBe(1)
+      expect(readerB.tryRead([sink])).toBe(1)
+    }
+    expect(writer.tryWrite([one])).toBe(1)
+    const distinct = Uint8Array.of(0x5a, 0xa5, 0x3c)
+
+    realmA.pause(point, () => {
+      pipe.revoke(1)
+      // Jump the drained writer/consumer cursors to the start of the last record lap,
+      // then stream 1024 records through B so every record page wraps cleanly back to lap 0.
+      expect(readerB.tryRead([sink])).toBe(-PipeErrno.AGAIN)
+      const published = cursorCell(writer, 24)
+      const consumed = cursorCell(writer, 28)
+      const bytes = Atomics.load(published, 0) & 0xffffffffn
+      const jumped = ALLOCATED_BIT | (BigInt(LAST_RECORD_LAP) << RECORD_SHIFT) | bytes
+      Atomics.store(published, 0, jumped)
+      Atomics.store(consumed, 0, jumped)
+      for (let i = 0; i < RECORD_CAPACITY; i++) {
+        if (writer.tryWrite([one]) !== 1 || readerB.tryRead([sink]) !== 1)
+          throw new Error("record wrap stream failed")
+      }
+      expect(writer.tryWrite([distinct])).toBe(distinct.length)
+    })
+
+    expect(pausedA.tryRead([sink])).toBe(1)
+    expect(realmA.settled).toBe(true)
+    expect(auditPipePages(readerB.handle())).toEqual([])
+    const handle = writer.handle()
+    const recordEntry = new BigInt64Array(handle.buffer, pipeRingOffset(handle) + 48 + 16 * 8, 1)
+    expect(Number(Atomics.load(recordEntry, 0) & 0xffffn)).toBeGreaterThan(0)
+
+    const got = new Uint8Array(distinct.length)
+    expect(readerB.tryRead([got])).toBe(distinct.length)
+    expect(got).toEqual(distinct)
+    expect(readerB.tryRead([got])).toBe(-PipeErrno.AGAIN)
+    expect(auditPipePages(readerB.handle())).toEqual([])
+  }, 30000)
+}
