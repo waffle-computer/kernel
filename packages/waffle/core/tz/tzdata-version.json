@@ -1,0 +1,29 @@
+{
+  "version": "2026e",
+  "format": "main",
+  "zicFlags": ["-b", "slim"],
+  "zicVersion": "zic (tzcode) 2026e",
+  "sourceUrl": "https://data.iana.org/time-zones/releases/tzdata2026e.tar.gz",
+  "sourceSha256": "b26882805f26aac59d5b222978e6580484b834ccdc98be89df2f05a6dc53a652",
+  "sourceFiles": [
+    "africa",
+    "antarctica",
+    "asia",
+    "australasia",
+    "europe",
+    "northamerica",
+    "southamerica",
+    "etcetera",
+    "factory",
+    "backward"
+  ],
+  "tzdataZiSha256": "a37ece24ccd153ebad2c458f430023eb6811f6c6648c77096442a22e3b5065cf",
+  "zoneCount": 598,
+  "canonicalCount": 345,
+  "linkCount": 253,
+  "uniqueBlobCount": 345,
+  "blobArchiveRawBytes": 206817,
+  "blobArchiveSha256": "6896e0b92c85419a11a7d3a729fe0a6d816cb3d86e84bf2573deed9f2b73f02b",
+  "compressedArchiveBytes": 49030,
+  "compressedArchiveSha256": "1819e01a29ab09d5e4be811bd37b0df42a1fd3790b116067507b0ddb3f01ef22"
+}

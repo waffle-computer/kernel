@@ -4,9 +4,9 @@ import {
   type WatchBatch,
   type WatchDrainResult,
   type WatchFileSystem,
-} from "./filesystem.js"
-import { EAGAIN, EBADF, ECANCELED, ENOTSUP } from "./control/errno.js"
-import { pathByteLength, writePathBytes } from "./path-bytes.js"
+} from "../filesystem.js"
+import { EAGAIN, EBADF, ECANCELED, ENOTSUP } from "../control/errno.js"
+import { pathByteLength, writePathBytes } from "../path-bytes.js"
 import {
   arrayAppend,
   atomicsLoad,
@@ -18,8 +18,8 @@ import {
   mapSet,
   mapSize,
   objectFreeze,
-} from "../proc/intrinsics/core.js"
-import { WatchBatchKind } from "./watch-batch-kind.js"
+} from "../../proc/intrinsics/core.js"
+import { WatchBatchKind } from "../watch-batch-kind.js"
 
 // Guest watch ids and their records: the runtime_fs watch_* contract in docs/host-abi.md.
 const CHANGE = 1

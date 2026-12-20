@@ -21,7 +21,7 @@ import {
   type TtyDeviceIdentity,
   type TtyDeviceKind,
 } from "../filesystem.js"
-import { type GuestWatchTable } from "../guest-watch.js"
+import { type GuestWatchTable } from "./guest-watch.js"
 import { type MemoryViews } from "../memory-views.js"
 import type { SignalDispatcherHandle } from "../control/signal-restart.js"
 import { decodePathBytes, snapshotPathBytes } from "../path-bytes.js"

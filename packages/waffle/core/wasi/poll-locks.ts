@@ -58,7 +58,7 @@ import {
   LockRangeFault,
   resolveLockRange,
 } from "./lock-commands.js"
-import { GuestWatchReadKind, GuestWatchTable } from "../guest-watch.js"
+import { GuestWatchReadKind, GuestWatchTable } from "./guest-watch.js"
 import { markResourceOfdLocked, resourceOfdId } from "../open-file.js"
 import {
   RIGHT_FD_READ,
