@@ -101,10 +101,10 @@ test("request-id-exhaustion: exactly two ids suffice through both supervised wai
   const f = await continuationOwner(cleanup)
   remaining(f, 2)
   const gate = Promise.withResolvers<void>()
-  f.hooks.prepare = () => gate.promise
+  f.hooks.admitted = () => gate.promise
   const worker = launch(f)
   cleanup.push(async () => gate.resolve())
-  await eventually(() => f.tickets[0]?.transport !== undefined, true)
+  await eventually(() => f.tickets[0] !== undefined, true)
   const attempt = f.tickets[0]!
   expect(attempt.reservation).toMatchObject({ id: OWNER_MAX_REQUEST_ID - 1, attachment: true })
   await worker.recheck()

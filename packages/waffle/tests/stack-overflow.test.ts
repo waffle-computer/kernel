@@ -25,7 +25,7 @@ import {
   runOverflowingGuest,
 } from "./fixtures/stack-overflow-run.js"
 import { SweepCall } from "./fixtures/stack-overflow-sweep-layout.js"
-import { FrameLocals, SWEEP_OFFSETS, sweepSources } from "./fixtures/stack-overflow-sweep.js"
+import { BUN_SWEEP_OFFSETS, FrameLocals, sweepSources } from "./fixtures/stack-overflow-sweep.js"
 import { runSweep, sweepFailure } from "./fixtures/stack-overflow-sweep-run.js"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
 import { CHILD_LIMIT_MS, SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
@@ -253,8 +253,11 @@ for (const call of Object.values(SweepCall))
   test(
     `a stack that ends inside ${call} ends only that program`,
     async () => {
-      const outcome = await runSweep(await sweepSources(call, SWEEP_OFFSETS, FrameLocals.BUN), true)
-      expect(sweepFailure(outcome, SWEEP_OFFSETS.count)).toBeUndefined()
+      const outcome = await runSweep(
+        await sweepSources(call, BUN_SWEEP_OFFSETS, FrameLocals.BUN),
+        true,
+      )
+      expect(sweepFailure(outcome, BUN_SWEEP_OFFSETS.count)).toBeUndefined()
     },
     SWEEP_TEST_CAP_MS,
   )

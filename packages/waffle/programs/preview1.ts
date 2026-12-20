@@ -9,6 +9,9 @@ export const launchRoom = new WeakMap<object, Promise<void>>()
 
 export const preview1Workers = new WeakMap<Runtime, WorkerSource>()
 
+/** At most two retries: one for main-spare pre-clear, one for idle-thread memory/slot reclaim. */
+const MAX_PREVIEW1_LAUNCH_RETRIES = 2
+
 export function programLauncher(runtime: Runtime): GuestLauncher {
   const source = preview1Workers.get(runtime)
   // Resolved per launch: a host whose programs all use their own adapters needs no source.
@@ -24,12 +27,15 @@ export function programLauncher(runtime: Runtime): GuestLauncher {
           interruptible: context.interruptible,
         },
       })
-    try {
-      return launch()
-    } catch (error) {
-      const room = launchRoom.get(error as object)
-      if (!room) throw error
-      return room.then(launch)
+    const attempt = (retriesLeft: number): ReturnType<GuestLauncher> => {
+      try {
+        return launch()
+      } catch (error) {
+        const room = retriesLeft > 0 ? launchRoom.get(error as object) : undefined
+        if (!room) throw error
+        return room.then(() => attempt(retriesLeft - 1))
+      }
     }
+    return attempt(MAX_PREVIEW1_LAUNCH_RETRIES)
   }
 }

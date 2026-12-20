@@ -57,6 +57,11 @@ const browserDefaults: Readonly<Record<RuntimeService, () => Worker>> = {
     }),
 }
 
+/** True only for the runtime's own built-in browser Preview 1 Worker factory. */
+export function isBuiltinPreview1Source(source: WorkerSource): boolean {
+  return source === browserDefaults[RuntimeService.Preview1]
+}
+
 /**
  * The source a page starts `service` from: the embedder's, else the browser default. A host with
  * no DOM `Worker`, such as Node, has no default and passes each source it starts; `nodeWorkers()`

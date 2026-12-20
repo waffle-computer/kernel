@@ -1,10 +1,17 @@
 import { ThreadParkManager } from "./threads/park.js"
 import type { ContextKey } from "../../vfs/types.js"
-import { MainImageLauncher, type MainImage } from "./threads/main-launch.js"
+import { isMainSpareEligible, MainImageLauncher, type MainImage } from "./threads/main-launch.js"
+import { QUOTA_EXCEEDED_ERROR } from "./workers/spare-worker.js"
 import { AttachmentName, DetachWitness } from "./threads/attachments.js"
 import type { RestoreRegistration } from "../../proc/owner/service-messages.js"
 import type { RestoreLaunch, RestoringWorker } from "./continuation/launch.js"
-import { UnprovenWorkers } from "./worker-observation.js"
+import {
+  findRestoreParent,
+  prepareRestoreImage,
+  retireContinuationParents as retirePreparedContinuationParents,
+  type RestoreImageHost,
+} from "./threads/restore-image.js"
+import { UnprovenWorkers } from "./workers/worker-observation.js"
 import type { ExecCaller, ReplacementAdmission } from "../../proc/table.js"
 import { commandRootBuffers, commandRootReleased } from "../command-owner.js"
 import { checkGuestImage } from "./guest-admission.js"
@@ -738,8 +745,20 @@ export class ProcessImages {
         error !== null
       ) {
         // The first try gave up the grant of an image with graphics, so there is no second one.
-        const room = options[preview1Launch] && !graphics && idleRoom(error, this.owners.workers)
-        if (room) launchRoom.set(error, room)
+        const room =
+          launchRoom.get(error) ??
+          (options[preview1Launch] && !graphics && idleRoom(error, this.owners.workers))
+        if (room) {
+          launchRoom.set(
+            error,
+            room.catch((stopError: unknown) => {
+              if (typeof stopError === "object" && stopError !== null) {
+                this.host.neverConstructed(stopError, context.pid)
+              }
+              throw stopError
+            }),
+          )
+        }
         this.host.neverConstructed(error, context.pid)
       }
       try {
@@ -777,6 +796,27 @@ export class ProcessImages {
       throw new Error(
         !transport ? "process has no admitted worker transport" : "process already has a worker",
       )
+    }
+    const hasPreloaded = this.admissions.hasPreloaded(transport)
+    const eligibleForMainSpare =
+      !hasPreloaded &&
+      isMainSpareEligible(options, undefined, sharedMemory, this.owners.workers.speculatesMain)
+    const takesStandingSpare =
+      eligibleForMainSpare &&
+      this.owners.workers.hasMainSpare() &&
+      !this.owners.workers.hasUnstoppedMainSpare()
+    if (
+      options[preview1Launch] === true &&
+      !options.graphics &&
+      !takesStandingSpare &&
+      this.owners.workers.hasReclaimableMainSpare()
+    ) {
+      const room = this.owners.workers.evictAndSettleMainSpareRoom()
+      if (room) {
+        const error = new DOMException("Waiting for spare Worker slot", QUOTA_EXCEEDED_ERROR)
+        launchRoom.set(error, room)
+        throw error
+      }
     }
     const state = workerProcessState(transport)
     const filesystem = filesystemIdentity(transport)
@@ -849,117 +889,45 @@ export class ProcessImages {
     return child
   }
 
-  /** Keep the owner alive to unwind hidden children before closing its kernel lane.
-   * An image can be between the reserve reply and finish, with no request to join. */
   retireContinuationParents(): Promise<void> | undefined {
-    const pending: Promise<void>[] = []
-    for (const child of this.children.values()) {
-      if (!child.continuation || !child.ownerImage) continue
-      const settled = this.host.retireProcessOwnerImage(child.ownerImage)
-      if (settled) pending.push(settled)
-    }
-    if (pending.length) return Promise.all(pending).then(() => {})
+    return retirePreparedContinuationParents(this.children.values(), (ownerImage) =>
+      this.host.retireProcessOwnerImage(ownerImage),
+    )
   }
 
   reserveRestore(parent: RuntimeChild, pid: number) {
     return reserveSharedFork(this.owners.sharedGuests, parent, pid)
   }
 
-  restoreParent({
-    parentPid: pid,
-    sourceImage,
-    generation,
-    threaded,
-  }: RestoreRegistration["attempt"]) {
-    const parent = this.children.get(pid)
-    const entry = threaded?.entry
-    const thread = entry && parent?.sharedGuest?.threads.get(entry.tid)
-    const current = entry ? thread?.ownerImage : parent?.ownerImage
-    if (
-      !parent?.continuation ||
-      current !== sourceImage ||
-      (entry &&
-        (thread?.startArg !== entry.startArg ||
-          thread.worker.state !== ThreadWorkerState.RUNNING)) ||
-      Boolean(parent.sharedGuest) !== Boolean(threaded) ||
-      parent.generation !== generation
-    )
-      throw new ProcessError(ProcessErrno.SRCH, "fork: no prepared parent")
-    return parent
+  restoreParent(attempt: RestoreRegistration["attempt"]) {
+    return findRestoreParent(this.children, attempt)
   }
 
   prepareRestore(launch: RestoreLaunch): RestoringWorker {
-    const { egress } = launch
-    const { main, options, admission, control, posted } = this.main.prepareRestore(
-      launch,
-      this.admissions,
-      (image) => {
-        this.detachAttachments(image, DetachWitness.UNPOSTED)
-        this.#lifetimes.workerStopped(image.transport.lifetime, true)
-        this.#directories.stopped(image.identity.directory, image.directoryToken, true)
-        this.owners.pipeReturns.imageStopped(image.identity.rootPid, image.directoryToken)
-      },
-    )
-    return {
-      main,
-      control,
-      construct: () => this.main.construct(main, options),
-      post: (source, events) =>
-        this.main.publish(main, options, admission, posted, events, undefined, source),
-      abort: () => this.abortRestore(main),
-      adopt: (context, events) => {
-        const child = this.installImage(main, context, {}, egress)
-        const handle = this.acceptAdapter(context.pid, context.generation, {
-          terminate: () => this.stopWorker(child),
-        })!
-        if (child.sharedGuest) bindSharedGuest(context, child.sharedGuest, options)
-        child.workerImage!.adopt(context.outcome)
-        context.registerRevocation(() => child.output!.close())
-        context.registerRevocation(() => revokeMainAttachmentsNow(child))
-        this.egress.acceptImage(child.ownerImage!, context.pid)
-        this.host.watch()
-        events(
-          (data) => this.childMessage(child, options, data),
-          (event) => this.childError(child, event),
-        )
-        return handle
-      },
-    }
+    return prepareRestoreImage(launch, this.restoreHost())
   }
 
-  private async abortRestore(main: MainImage) {
-    const worker = main.workerImage!
-    const shared = main.sharedGuest
-    if (shared) {
-      shared.backing.seal("exit")
-      shared.sealed = true
+  private restoreHost(): RestoreImageHost {
+    return {
+      main: this.main,
+      admissions: this.admissions,
+      workers: this.owners.workers,
+      sharedGuests: this.owners.sharedGuests,
+      pipeReturns: this.owners.pipeReturns,
+      lifetimes: this.#lifetimes,
+      directories: this.#directories,
+      egress: this.egress,
+      host: this.host,
+      detachAttachments: (child, witness) => this.detachAttachments(child, witness),
+      settleUnmapping: (child) => this.settleUnmapping(child),
+      stopUnproven: (child) => this.stopUnproven(child),
+      installImage: (main, context, options, egress) =>
+        this.installImage(main, context, options, egress),
+      acceptAdapter: (pid, generation, handle) => this.acceptAdapter(pid, generation, handle),
+      stopWorker: (child) => this.stopWorker(child),
+      childMessage: (child, options, data) => this.childMessage(child, options, data),
+      childError: (child, event) => this.childError(child, event),
     }
-    worker.retireUnstarted()
-    main.threadPark!.wake()
-    main.output?.retire()
-    if (!worker.acquired) {
-      main.ticket!.abort()
-      if (shared) abandonSharedGuest(this.owners.sharedGuests, shared)
-    }
-    const releases = await Promise.allSettled([
-      revokeMainAttachments(main),
-      main.notifications?.dispose(),
-      worker.acquired ? undefined : shared?.retiring,
-    ])
-    if (!worker.posted) this.detachAttachments(main, DetachWitness.UNPOSTED)
-    try {
-      await worker.terminate(true, undefined, () => {})
-      // Logical rollback can finish while the host is still proving this Worker's exit.
-      void this.settleUnmapping(main)
-    } catch (error) {
-      worker.stopFailed([error])
-      shared?.backing.fail(error)
-      this.#directories.stopped(main.identity.directory, main.directoryToken, false)
-      this.stopUnproven(main)
-      this.host.report(error)
-    }
-    const failed = releases.find((result) => result.status === "rejected")
-    if (failed) throw failed.reason
   }
 
   /**

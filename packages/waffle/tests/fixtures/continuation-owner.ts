@@ -95,6 +95,7 @@ function pageFor(env: KernelEnv) {
   const errors: unknown[] = []
   const deadlines: { expire(): void; cancelled: boolean }[] = []
   const hooks: {
+    admitted?: () => Promise<void>
     copy?: () => Promise<void>
     prepare?: () => Promise<void>
     rollback?: () => Promise<void>
@@ -111,9 +112,22 @@ function pageFor(env: KernelEnv) {
     begin(reservation, fail) {
       const entry = ticket(reservation, fail, FIRST_RESTORE_KEY + tickets.length)
       tickets.push(entry)
+      const admitted = Promise.withResolvers<void>()
+      if (hooks.admitted) {
+        void hooks.admitted().then(
+          () => admitted.resolve(),
+          (error: unknown) => {
+            fail(error)
+            admitted.resolve()
+          },
+        )
+      } else {
+        admitted.resolve()
+      }
       return {
+        admitted: admitted.promise,
         shared: reservation.threaded && {
-          admitted: Promise.resolve(),
+          admitted: admitted.promise,
           async copy() {
             await hooks.copy?.()
           },
@@ -131,6 +145,7 @@ function pageFor(env: KernelEnv) {
           return entry.failed
         },
         async rollback(reason) {
+          admitted.resolve()
           entry.rollbacks.push(reason)
           await hooks.rollback?.()
         },

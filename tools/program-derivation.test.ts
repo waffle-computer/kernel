@@ -3,7 +3,12 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { resolve } from "node:path"
 import { test } from "node:test"
 import { brotliDecompressSync, gunzipSync } from "node:zlib"
-import { stageProgram, stripWasmNames } from "./program-build-tools.ts"
+import {
+  DEFAULT_OPTIMIZER_TIMEOUT_MS,
+  MAX_OPTIMIZER_TIMEOUT_MS,
+  stageProgram,
+  stripWasmNames,
+} from "./program-build-tools.ts"
 import {
   programBytesIdentity,
   validateProgramDerivation,
@@ -576,5 +581,35 @@ test("a stepped program's symbols name the stripped bytes", () => {
     validateProgramDerivation(receipt, readFileSync(output), undefined, sidecar, testStep)
     const parsed = JSON.parse(sidecar.toString())
     assert.deepEqual(parsed.source, receipt.operations[1]?.output)
+  })
+})
+
+test("stageProgram accepts bounded optimizerTimeoutMs overrides and rejects out-of-range values", () => {
+  steppedFixture((directory, source, output) => {
+    const baseline = stageProgram(source, resolve(directory, "default.wasm"))
+    const bounded = stageProgram(source, output, {}, undefined, {
+      optimizerTimeoutMs: MAX_OPTIMIZER_TIMEOUT_MS,
+    })
+    assert.deepEqual(bounded, baseline)
+    validateProgramDerivation(bounded, readFileSync(output))
+    const custom = stageProgram(source, resolve(directory, "custom.wasm"), {}, undefined, {
+      optimizerTimeoutMs: DEFAULT_OPTIMIZER_TIMEOUT_MS,
+    })
+    assert.deepEqual(custom, baseline)
+    for (const optimizerTimeoutMs of [
+      0,
+      -1,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      1.5,
+      MAX_OPTIMIZER_TIMEOUT_MS + 1,
+      Number.MAX_SAFE_INTEGER,
+    ]) {
+      assert.throws(
+        () => stageProgram(source, output, {}, undefined, { optimizerTimeoutMs }),
+        /Optimizer timeoutMs must be an integer between 1 and 2147483647/,
+      )
+    }
   })
 })

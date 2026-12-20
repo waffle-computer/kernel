@@ -75,3 +75,31 @@ test("only explicit success proves release and initiating text is redacted", asy
   transport.receive(malformed)
   await expect(release).rejects.toThrow("unproved page release")
 })
+
+test("private ADMITTED resolves on receipt and settles cleanly on rollback", async () => {
+  const sent: RestorePageMessage[] = []
+  const transport = new RestoreTransport((event) => sent.push(event))
+  const first = transport.begin(attempt, () => {
+    throw new Error("unexpected abort")
+  })
+  let admitted = false
+  const waiting = first.admitted.then(() => {
+    admitted = true
+  })
+  await Promise.resolve()
+  expect(admitted).toBe(false)
+  transport.receive({ kind: RestoreStep.ADMITTED, attempt })
+  await waiting
+  expect(admitted).toBe(true)
+  const releaseFirst = first.rollback(new Error("done"))
+  transport.receive({ kind: RestoreStep.RELEASED, attempt, ok: true })
+  await releaseFirst
+
+  const second = transport.begin(attempt, () => {
+    throw new Error("unexpected abort")
+  })
+  const releaseSecond = second.rollback(new Error("cancelled before admitted"))
+  await second.admitted
+  transport.receive({ kind: RestoreStep.RELEASED, attempt, ok: true })
+  await releaseSecond
+})

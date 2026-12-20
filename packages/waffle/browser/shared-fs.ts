@@ -331,6 +331,7 @@ export class SharedFilesystem {
     private readonly observeStartupStop?: (
       result: Promise<void> | FilesystemStartupStopError,
     ) => void,
+    reclaimWorkerSlot?: () => Promise<boolean>,
   ) {
     const storage = resolveStorageKind(options.storage, options.mounts)
     const ownership = options.workspaceOwnership
@@ -378,7 +379,11 @@ export class SharedFilesystem {
     const workspace = options.name ?? "waffle-workspace"
     // Allocate every backing before any Worker exists, so a failed allocation owns no Worker,
     // and return what was charged: nothing received it.
-    const opfsIo = runtimeOpfsIoHost.owner({ worker: workerSource, opfsIo: options.opfsIo })
+    const opfsIo = runtimeOpfsIoHost.owner({
+      worker: workerSource,
+      opfsIo: options.opfsIo,
+      ...(reclaimWorkerSlot ? { reclaimWorkerSlot } : {}),
+    })
     let mounts: ReturnType<typeof kernelMounts>
     // The init view goes directly to this source, even for callers outside createRuntime
     // that never hand out process lanes. Classify the same source we actually start.

@@ -134,6 +134,11 @@ export class WorkerAdmissions {
     return reserved
   }
 
+  /** Whether `transport` already holds a preloaded exec Worker from `reserve()`. */
+  hasPreloaded(transport: WorkerProcessTransport): boolean {
+    return this.reserved.get(transport)?.preloaded !== undefined
+  }
+
   /** Rollback owns the ticket until the launcher registers the child for cleanup. */
   claim(transport: WorkerProcessTransport): void {
     this.reserved.delete(transport)

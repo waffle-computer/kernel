@@ -28,6 +28,12 @@ import {
 } from "../../core/worker-exit-lock.js"
 import { MessageChannelConstructor } from "../../proc/intrinsics/host.js"
 
+const QUOTA_EXCEEDED_ERROR = "QuotaExceededError"
+
+function isQuotaExceededError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === QUOTA_EXCEEDED_ERROR
+}
+
 /** Whether the host worker's exit was observed, could not be proven, or is still undecided. */
 const ExitOutcome = objectFreeze({
   PENDING: "pending",
@@ -66,10 +72,10 @@ export interface PageOpfsIo {
 class PageOpfsWorker implements PageOpfsIo {
   readonly mount: { readonly opfsPort: MessagePort; readonly opfsControl: MessagePort }
   readonly retireFailed: Promise<void>
-  private readonly trims = new MessageChannelConstructor()
+  private readonly trims: MessageChannel
   private finishTrim?: (ok: boolean) => void
-  private readonly io = new MessageChannelConstructor()
-  private readonly control = new MessageChannelConstructor()
+  private readonly io: MessageChannel
+  private readonly control: MessageChannel
   private readonly retireFailedSignal = Promise.withResolvers<void>()
   private readonly target: Worker
   private worker: Worker | undefined
@@ -89,10 +95,13 @@ class PageOpfsWorker implements PageOpfsIo {
     /** A stop was requested, or its exit can no longer be proven. */
     private readonly onStopping?: () => void,
   ) {
-    this.retireFailed = this.retireFailedSignal.promise
-    this.mount = { opfsPort: this.io.port1, opfsControl: this.control.port2 }
     this.target = launch(source)
     this.worker = this.target
+    this.trims = new MessageChannelConstructor()
+    this.io = new MessageChannelConstructor()
+    this.control = new MessageChannelConstructor()
+    this.retireFailed = this.retireFailedSignal.promise
+    this.mount = { opfsPort: this.io.port1, opfsControl: this.control.port2 }
   }
 
   get stopping(): boolean {
@@ -356,6 +365,8 @@ export interface OpfsSource {
   readonly opfsIo?: () => Worker
   readonly limit?: number
   readonly locks?: LockManager
+  /** Reclaims a speculative Worker slot on `QuotaExceededError`; resolves true if a slot freed. */
+  readonly reclaimWorkerSlot?: () => Promise<boolean>
 }
 
 export interface OpfsCatalogWorkerClient {
@@ -666,11 +677,12 @@ export class OpfsIoHost {
     await this.borrowCatalogHandle(borrower)
     let workerExited = false
     let worker: PageOpfsWorker
+    const onExit = () => {
+      workerExited = true
+      this.completeCatalogRetirement(worker)
+    }
     try {
-      worker = new PageOpfsWorker(source, () => {
-        workerExited = true
-        this.completeCatalogRetirement(worker)
-      })
+      worker = await createPageOpfsWorker(source, onExit, () => assertWaiting(borrower ?? {}))
     } catch (error) {
       await this.returnCatalogHandle()
       throw error
@@ -711,6 +723,17 @@ export class OpfsIoHost {
     await this.returnCatalogHandle()
     if (hasRunError) throw runError
     return result as T
+  }
+
+  async stageAsync(owner: OpfsOwner, source: OpfsSource): Promise<OpfsOffer> {
+    try {
+      return this.stage(owner, source)
+    } catch (error) {
+      if (!isQuotaExceededError(error) || !source.reclaimWorkerSlot) throw error
+      if (!(await source.reclaimWorkerSlot())) throw error
+      if (owner.stopped) throw new VfsErrnoError(Errno.ECANCELED, "OPFS owner stopped")
+      return this.stage(owner, source)
+    }
   }
 
   stage(owner: OpfsOwner, source: OpfsSource): OpfsOffer {
@@ -852,7 +875,7 @@ export class OpfsOwner {
 
   private async openWithPermits(requested: number | undefined): Promise<OpfsLease> {
     if (this.ended) throw new VfsErrnoError(Errno.ECANCELED, "OPFS owner stopped")
-    const offer = this.host.stage(this, this.source)
+    const offer = await this.host.stageAsync(this, this.source)
     try {
       return { ...offer, maxHandles: await this.grant(offer.leaseId, requested) }
     } catch (error) {
@@ -1075,6 +1098,21 @@ function sendCatalogRequest(
     })
     port.postMessage({ ...req, id }, transfer)
   })
+}
+
+async function createPageOpfsWorker(
+  source: OpfsSource,
+  onExit: () => void,
+  assertAlive: () => void,
+): Promise<PageOpfsWorker> {
+  try {
+    return new PageOpfsWorker(source, onExit)
+  } catch (error) {
+    if (!isQuotaExceededError(error) || !source.reclaimWorkerSlot) throw error
+    if (!(await source.reclaimWorkerSlot())) throw error
+    assertAlive()
+    return new PageOpfsWorker(source, onExit)
+  }
 }
 
 export const runtimeOpfsIoHost = new OpfsIoHost()
