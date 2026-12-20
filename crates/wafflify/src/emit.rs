@@ -2258,30 +2258,13 @@ impl Emitter<'_, '_> {
     }
 
     fn emit_main_rewind_call(&mut self, callee: Callee) {
-        let EmitEnv::Main {
-            remap,
-            copies,
-            func_types,
-        } = &self.env
-        else {
-            unreachable!();
-        };
-        let table = copies.table;
         match callee {
-            Callee::Direct(function) => {
-                if let Some(&ordinal) = copies.ordinal.get(&function) {
-                    let type_index = func_types[function as usize];
-                    self.ins(Instruction::I32Const(ordinal as i32));
-                    self.ins(Instruction::CallIndirect {
-                        type_index,
-                        table_index: table,
-                    });
-                    return;
-                }
-                let target = remap.function(function);
-                self.ins(Instruction::Call(target));
-            }
+            Callee::Direct(function) => self.emit_main_direct_rewind_call(function),
             Callee::Indirect { type_index, .. } => {
+                let EmitEnv::Main { copies, .. } = &self.env else {
+                    unreachable!();
+                };
+                let table = copies.table;
                 self.emit_top().expect("main top global is direct");
                 self.ins(Instruction::I32Const(FUNCTION_ID_FROM_TOP));
                 self.ins(Instruction::I32Sub);
@@ -2294,33 +2277,36 @@ impl Emitter<'_, '_> {
         }
     }
 
-    fn emit_companion_rewind_call(&mut self, callee: Callee) -> Result<(), RuntimeError> {
-        let EmitEnv::Companion(env) = &self.env else {
+    fn emit_main_direct_rewind_call(&mut self, function: u32) {
+        let EmitEnv::Main {
+            remap,
+            copies,
+            func_types,
+        } = &self.env
+        else {
             unreachable!();
         };
+        if let Some(&ordinal) = copies.ordinal.get(&function) {
+            let table = copies.table;
+            let type_index = func_types[function as usize];
+            self.ins(Instruction::I32Const(ordinal as i32));
+            self.ins(Instruction::CallIndirect {
+                type_index,
+                table_index: table,
+            });
+            return;
+        }
+        let target = remap.function(function);
+        self.ins(Instruction::Call(target));
+    }
+
+    fn emit_companion_rewind_call(&mut self, callee: Callee) -> Result<(), RuntimeError> {
         match callee {
-            Callee::Direct(function) => {
-                let Some(&ordinal) = env.closure_by_fidx.get(&function) else {
-                    return self.emit_companion_call_main(function, env, 0);
-                };
-                if let Some(&local_copy) = env.local_copies.get(&ordinal) {
-                    self.ins(Instruction::Call(local_copy));
-                    return Ok(());
-                }
-                let (params, results) = env
-                    .main_func_sigs
-                    .get(function as usize)
-                    .ok_or(RuntimeError::UnencodableOperator(0))?;
-                let comp_ty = self.shared.types.index(params, results)?;
-                let copies_table = env.copies_table;
-                self.ins(Instruction::I32Const(ordinal as i32));
-                self.ins(Instruction::CallIndirect {
-                    type_index: comp_ty,
-                    table_index: copies_table,
-                });
-                Ok(())
-            }
+            Callee::Direct(function) => self.emit_companion_direct_rewind_call(function),
             Callee::Indirect { type_index, .. } => {
+                let EmitEnv::Companion(env) = &self.env else {
+                    unreachable!();
+                };
                 let (params, results) = env
                     .main_type_sigs
                     .get(type_index as usize)
@@ -2338,6 +2324,31 @@ impl Emitter<'_, '_> {
                 Ok(())
             }
         }
+    }
+
+    fn emit_companion_direct_rewind_call(&mut self, function: u32) -> Result<(), RuntimeError> {
+        let EmitEnv::Companion(env) = &self.env else {
+            unreachable!();
+        };
+        let Some(&ordinal) = env.closure_by_fidx.get(&function) else {
+            return self.emit_companion_call_main(function, env, 0);
+        };
+        if let Some(&local_copy) = env.local_copies.get(&ordinal) {
+            self.ins(Instruction::Call(local_copy));
+            return Ok(());
+        }
+        let (params, results) = env
+            .main_func_sigs
+            .get(function as usize)
+            .ok_or(RuntimeError::UnencodableOperator(0))?;
+        let comp_ty = self.shared.types.index(params, results)?;
+        let copies_table = env.copies_table;
+        self.ins(Instruction::I32Const(ordinal as i32));
+        self.ins(Instruction::CallIndirect {
+            type_index: comp_ty,
+            table_index: copies_table,
+        });
+        Ok(())
     }
 
     /// A split site in the copy: normal call and `br $after`, the end of `$rw`, the rewind

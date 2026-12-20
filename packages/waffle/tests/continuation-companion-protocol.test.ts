@@ -895,6 +895,15 @@ test("timed-out cold preparation detaches stalled per-image compile and stalled 
   let driverCache: CompanionModuleCache | undefined
   try {
     // 1. Stalled per-image synthesis through real CompanionModuleCache:
+    //    (0) Already-aborted signal rejects before inserting a pending slot.
+    cache = new CompanionModuleCache({ reservations, pendingLifetimeMs: 15_000 })
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await expect(cache.prepareWhole(admitted, { signal: preAborted.signal })).rejects.toThrow(
+      /cancelled/,
+    )
+    expect(cache.pendingSize).toBe(0)
+
     //    (a) Waiter 1 cancels while Waiter 2 stays live -> Waiter 2 completes and caches.
     cache = new CompanionModuleCache({ reservations, pendingLifetimeMs: 15_000 })
     const holdStarted = Promise.withResolvers<void>()

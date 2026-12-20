@@ -144,35 +144,41 @@ export class BoundedPendingSlot<T> {
     }
   }
 
+  private detachWaiter(
+    entry: ActiveWork<T>,
+    waiter: PendingWaiter<T>,
+    reason: Error,
+    onIdle?: () => void,
+  ): void {
+    if (!entry.waiters.delete(waiter)) return
+    waiter.cleanup()
+    if (entry.waiters.size === 0 && this.active === entry) {
+      this.detachEntry(entry, onIdle)
+    }
+    waiter.reject(reason)
+  }
+
   private attachWaiter(entry: ActiveWork<T>, options: PendingRunOptions): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
-      const { signal, deadlineMs, label, onIdle } = options
-      let waiterTimer: ReturnType<typeof setTimeout> | undefined
-      const cleanup = () => {
-        if (waiterTimer !== undefined) {
-          clearTimeout(waiterTimer)
-          waiterTimer = undefined
-        }
+    const { signal, deadlineMs, label, onIdle } = options
+    const deferred = Promise.withResolvers<T>()
+    let waiterTimer: ReturnType<typeof setTimeout> | undefined
+    const onAbort = () => this.detachWaiter(entry, waiter, new Error(`${label} cancelled`), onIdle)
+    const waiter: PendingWaiter<T> = {
+      resolve: deferred.resolve,
+      reject: deferred.reject,
+      cleanup() {
+        if (waiterTimer !== undefined) clearTimeout(waiterTimer)
+        waiterTimer = undefined
         signal?.removeEventListener("abort", onAbort)
-      }
-      const detachWaiter = (reason: Error) => {
-        if (!entry.waiters.delete(waiter)) return
-        cleanup()
-        if (entry.waiters.size === 0 && this.active === entry) {
-          this.detachEntry(entry, onIdle)
-        }
-        reject(reason)
-      }
-      const onAbort = () => detachWaiter(new Error(`${label} cancelled`))
-      const waiter: PendingWaiter<T> = { resolve, reject, cleanup }
-      entry.waiters.add(waiter)
-      signal?.addEventListener("abort", onAbort, { once: true })
-      if (deadlineMs !== undefined) {
-        waiterTimer = setTimeout(
-          () => detachWaiter(new Error(`${label} timed out`)),
-          clampLifetimeMs(deadlineMs),
-        )
-      }
-    })
+      },
+    }
+    entry.waiters.add(waiter)
+    signal?.addEventListener("abort", onAbort, { once: true })
+    if (deadlineMs !== undefined) {
+      const onTimeout = () =>
+        this.detachWaiter(entry, waiter, new Error(`${label} timed out`), onIdle)
+      waiterTimer = setTimeout(onTimeout, clampLifetimeMs(deadlineMs))
+    }
+    return deferred.promise
   }
 }

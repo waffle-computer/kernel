@@ -152,6 +152,10 @@ export class CompanionModuleCache {
     return this.compiled.size
   }
 
+  get pendingSize(): number {
+    return this.pending.size
+  }
+
   /** Return the cached compiled whole-closure companion module, refreshing LRU recency. */
   getCached(module: WebAssembly.Module): WebAssembly.Module | undefined {
     if (this.disposed) return undefined
@@ -173,6 +177,8 @@ export class CompanionModuleCache {
     options?: PrepareCompanionOptions,
   ): Promise<PreparedCompanion> {
     if (this.disposed) return Promise.reject(new Error("companion cache is disposed"))
+    if (options?.signal?.aborted)
+      return Promise.reject(new Error("companion preparation cancelled"))
     const record = imageRecords.get(module)
     if (!record) return Promise.reject(new Error("module has no retained continuation metadata"))
     const key = record.key
@@ -184,24 +190,12 @@ export class CompanionModuleCache {
     const hook = options?.hook ?? this.synthesizeHook
     const lifetimeMs = options?.deadlineMs ?? this.pendingLifetimeMs
     const currentSlot = slot
+    const start = (producerSignal: AbortSignal, isCurrent: () => boolean) => {
+      const run = () => this.synthesizeAndCompile(record, producerSignal, lifetimeMs, isCurrent)
+      return hook ? hook(record, run) : run()
+    }
     return currentSlot.run(
-      (producerSignal, isCurrent) => {
-        const run = async (): Promise<PreparedCompanion> => {
-          const { bytes } = await this.synthesizer.synthesize(record.admittedBytes, {
-            signal: producerSignal,
-            deadlineMs: lifetimeMs,
-          })
-          if (this.disposed || !isCurrent()) {
-            throw new Error("companion synthesis superseded before compilation")
-          }
-          const compiledModule = await WebAssembly.compile(bytes)
-          if (this.disposed || !isCurrent()) {
-            throw new Error("companion synthesis superseded during compilation")
-          }
-          return { module: compiledModule, bytes }
-        }
-        return hook ? hook(record, run) : run()
-      },
+      start,
       {
         signal: options?.signal,
         deadlineMs: options?.deadlineMs,
@@ -217,6 +211,26 @@ export class CompanionModuleCache {
         this.retain(key, prepared.module, prepared.bytes.byteLength)
       },
     )
+  }
+
+  private async synthesizeAndCompile(
+    record: ContinuationImageRecord,
+    signal: AbortSignal,
+    lifetimeMs: number,
+    isCurrent: () => boolean,
+  ): Promise<PreparedCompanion> {
+    const { bytes } = await this.synthesizer.synthesize(record.admittedBytes, {
+      signal,
+      deadlineMs: lifetimeMs,
+    })
+    if (this.disposed || !isCurrent()) {
+      throw new Error("companion synthesis superseded before compilation")
+    }
+    const compiledModule = await WebAssembly.compile(bytes)
+    if (this.disposed || !isCurrent()) {
+      throw new Error("companion synthesis superseded during compilation")
+    }
+    return { module: compiledModule, bytes }
   }
 
   /** Return a cached whole-closure companion module or synthesize and cache one on demand. */
