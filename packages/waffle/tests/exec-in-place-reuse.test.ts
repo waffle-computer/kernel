@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { isInPlaceTargetEligible } from "../browser/process-broker/exec/in-place.js"
-import { BrowserProcessBroker } from "../browser/process-broker.js"
+import { NOTIFICATION_STATE_BYTES } from "../browser/notification-relay.js"
 import { workerCompletionMessage, workerFinishResult } from "../browser/worker/completion.js"
 import { IMAGE_PRELOAD, MAIN_PRELOAD } from "../browser/worker/preload.js"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
@@ -12,6 +12,7 @@ import {
   SharedMemoryLedger,
   type SharedMemoryPlatform,
 } from "../memory/reservations.js"
+import { ChargeState } from "../memory/shared-guest.js"
 import { isFailedAllocation } from "../proc/intrinsics.js"
 import { OWNER_BODY_MAX_BYTES } from "../proc/owner/lane.js"
 import { ProcessExitKind, WaitIdOptions, WaitIdType } from "../proc/types.js"
@@ -430,6 +431,27 @@ const CALLER_NATIVE_REFUSAL = await makeExecCallerFor("in-place-call-refusal.wat
 const CALLER_257 = await makeExecCallerFor("in-place-call-257.wat", "/bin/over-cap")
 const CALLER_SHARED_TARGET = await makeExecCallerFor("in-place-call-shared.wat", "/bin/shared")
 const SHARED_CALLER = await makeExecCallerFor("in-place-shared-caller.wat", "/bin/target", true)
+const DEFINED_SHARED_CALLER = await compileWat(
+  "in-place-defined-shared-caller.wat",
+  `(module
+    (import "runtime_proc" "exec" (func $exec (param i32 i32) (result i32)))
+    (memory (export "memory") 1 2 shared)
+    (data (i32.const 64) "${encodeExecJson(JSON.parse(SIMPLE_EXEC_REQ))}")
+    (func (export "_start")
+      (drop (call $exec (i32.const 64) (i32.const ${SIMPLE_EXEC_REQ.length})))
+      unreachable))`,
+)
+const OVER_CAP_CALLER = await compileWat(
+  "in-place-257-caller.wat",
+  `(module
+    (import "runtime_proc" "exec" (func $exec (param i32 i32) (result i32)))
+    (memory (export "memory") 257 257)
+    (data (i32.const 64) "${encodeExecJson(JSON.parse(SIMPLE_EXEC_REQ))}")
+    (func (export "_start")
+      (drop (call $exec (i32.const 64) (i32.const ${SIMPLE_EXEC_REQ.length})))
+      unreachable))`,
+)
+const NOTIFICATION_WORKER_URL = new URL("../browser/notification-worker.ts", import.meta.url).href
 
 async function installBinaries(
   runtime: ReturnType<typeof createRuntimeWith>,
@@ -478,14 +500,27 @@ const LEDGER_HOST = globalThis as typeof globalThis & {
  */
 async function withIsolatedLedger<T>(
   platform: SharedMemoryPlatform,
-  fn: () => Promise<T>,
+  fn: (controls: { readonly fireAllReceipts: () => number }) => Promise<T>,
 ): Promise<T> {
   const previous = LEDGER_HOST[PAGE_LEDGER_KEY]
-  LEDGER_HOST[PAGE_LEDGER_KEY] = new SharedMemoryLedger(platform, undefined, () => ({
-    register() {},
-  }))
+  const receiptIds = new Set<number>()
+  let deliverReceipt: ((id: number) => void) | undefined
+  LEDGER_HOST[PAGE_LEDGER_KEY] = new SharedMemoryLedger(platform, undefined, (receive) => {
+    deliverReceipt = receive
+    return {
+      register(_target: object, id: number) {
+        receiptIds.add(id)
+      },
+    }
+  })
+  const fireAllReceipts = (): number => {
+    const ids = Array.from(receiptIds)
+    receiptIds.clear()
+    for (const id of ids) deliverReceipt?.(id)
+    return ids.length
+  }
   try {
-    return await fn()
+    return await fn({ fireAllReceipts })
   } finally {
     if (previous === undefined) delete LEDGER_HOST[PAGE_LEDGER_KEY]
     else LEDGER_HOST[PAGE_LEDGER_KEY] = previous
@@ -833,17 +868,14 @@ test(
     const restore = harness.install()
     const hostDiagnostics: unknown[] = []
     const runtime = createRuntimeWith(
+      { filesystem: { storage: "memory" } },
       {
-        filesystem: { storage: "memory" },
-        processHost: (options) =>
-          new BrowserProcessBroker({
-            ...options,
-            onError: (error) => {
-              hostDiagnostics.push(error)
-            },
-          }),
+        mainSpareClock: clock,
+        mainSpareLocks: () => harness.locks as unknown as LockManager,
+        onError: (error) => {
+          hostDiagnostics.push(error)
+        },
       },
-      { mainSpareClock: clock, mainSpareLocks: () => harness.locks as unknown as LockManager },
     )
     try {
       await installBinaries(runtime, [
@@ -858,6 +890,9 @@ test(
       expect(refused.exit).toMatchObject({ kind: ProcessExitKind.EXITED, code: 126 })
       expect(hostDiagnostics.map(String).join("\n")).toContain("couldn't create Table")
       expect(imagePreloadCount(harness)).toBe(0)
+      expect(
+        harness.countedWorkers("waffle-preview1").some((entry) => bootstrapPostCount(entry) >= 2),
+      ).toBe(true)
 
       // 2. Generation-2 native RangeError allocation refusal in worker/completion.ts -> exit 126 + diagnostic.
       const nativeRangeError = new RangeError("WebAssembly.Memory(): could not allocate memory")
@@ -903,9 +938,10 @@ test(
 )
 
 test(
-  "ineligible targets (initialPages > 256, zero memories, shared target) and callers (custom preview1, shared caller) fall back to PreloadedImage",
+  "ineligible targets (initialPages > 256, zero memories, shared target) and callers (custom preview1, imported/defined shared caller, 257-page private caller) fall back to PreloadedImage",
   async () => {
-    // 1. Built-in runtime fallback cases: 257 initialPages, 0 memories, shared target, shared caller.
+    // 1. Built-in runtime fallback cases: 257 target, 0 memories, shared target, imported shared
+    //    caller, defined shared caller, and 257-page private caller.
     {
       const harness = new RuntimeQuotaHarness()
       const { clock } = manualClock()
@@ -922,6 +958,8 @@ test(
           { path: "/bin/call-257", bytes: CALLER_257 },
           { path: "/bin/call-shared", bytes: CALLER_SHARED_TARGET },
           { path: "/bin/shared-caller", bytes: SHARED_CALLER },
+          { path: "/bin/defined-shared-caller", bytes: DEFINED_SHARED_CALLER },
+          { path: "/bin/over-cap-caller", bytes: OVER_CAP_CALLER },
         ])
 
         const before257 = imagePreloadCount(harness)
@@ -952,13 +990,36 @@ test(
           workersBeforeSharedTarget,
         )
 
-        const beforeSharedCaller = imagePreloadCount(harness)
-        const rSharedCaller = await runtime.run("/bin/shared-caller")
-        expect(rSharedCaller.exit).toMatchObject({
+        const beforeImportedSharedCaller = imagePreloadCount(harness)
+        const rImportedSharedCaller = await runtime.run("/bin/shared-caller")
+        expect(rImportedSharedCaller.exit).toMatchObject({
           kind: ProcessExitKind.EXITED,
           code: TARGET_EXIT,
         })
-        expect(imagePreloadCount(harness)).toBe(beforeSharedCaller + 1)
+        expect(imagePreloadCount(harness)).toBe(beforeImportedSharedCaller + 1)
+
+        const beforeDefinedSharedCaller = imagePreloadCount(harness)
+        const rDefinedSharedCaller = await runtime.run("/bin/defined-shared-caller")
+        expect(rDefinedSharedCaller.exit).toMatchObject({
+          kind: ProcessExitKind.EXITED,
+          code: TARGET_EXIT,
+        })
+        expect(imagePreloadCount(harness)).toBe(beforeDefinedSharedCaller + 1)
+
+        const beforeOverCapCaller = imagePreloadCount(harness)
+        const rOverCapCaller = await runtime.run("/bin/over-cap-caller")
+        expect(rOverCapCaller.exit).toMatchObject({
+          kind: ProcessExitKind.EXITED,
+          code: TARGET_EXIT,
+        })
+        expect(imagePreloadCount(harness)).toBe(beforeOverCapCaller + 1)
+
+        // None of the ineligible runs above may have reused any preview1 Worker across execve.
+        expect(
+          harness
+            .countedWorkers("waffle-preview1")
+            .every((entry) => bootstrapPostCount(entry) <= 1),
+        ).toBe(true)
       } finally {
         harness.releaseAllHeldExits()
         await runtime.dispose().catch(() => {})
@@ -992,6 +1053,302 @@ test(
         await runtime.dispose().catch(() => {})
       }
     }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+test(
+  "late runtime.processes() and runtime.display() exposure disable in-place execve admission",
+  async () => {
+    // 1. Late runtime.processes() disables in-place reuse after an earlier reuse succeeded.
+    {
+      const harness = new RuntimeQuotaHarness()
+      const { clock } = manualClock()
+      const restore = harness.install()
+      const runtime = createRuntimeWith(
+        { filesystem: { storage: "memory" } },
+        { mainSpareClock: clock, mainSpareLocks: () => harness.locks as unknown as LockManager },
+      )
+      try {
+        await installBinaries(runtime, [
+          { path: "/bin/caller", bytes: SIMPLE_EXEC_CALLER },
+          { path: "/bin/target", bytes: TARGET_PROGRAM },
+        ])
+
+        const first = await runtime.run("/bin/caller")
+        expect(first.exit).toMatchObject({ kind: ProcessExitKind.EXITED, code: TARGET_EXIT })
+        expect(imagePreloadCount(harness)).toBe(0)
+        expect(
+          harness
+            .countedWorkers("waffle-preview1")
+            .some((entry) => bootstrapPostCount(entry) === 2),
+        ).toBe(true)
+
+        await runtime.processes()
+        const workersBeforeSecond = harness.countedWorkers("waffle-preview1").length
+        const second = await runtime.run("/bin/caller")
+        expect(second.exit).toMatchObject({ kind: ProcessExitKind.EXITED, code: TARGET_EXIT })
+        expect(imagePreloadCount(harness)).toBe(1)
+        const secondWorkers = harness.countedWorkers("waffle-preview1").slice(workersBeforeSecond)
+        expect(secondWorkers.every((entry) => bootstrapPostCount(entry) <= 1)).toBe(true)
+      } finally {
+        harness.releaseAllHeldExits()
+        await runtime.dispose().catch(() => {})
+        restore()
+      }
+    }
+
+    // 2. runtime.display() disables in-place reuse via canSpeculateMain().
+    {
+      const harness = new RuntimeQuotaHarness()
+      const { clock } = manualClock()
+      const restore = harness.install()
+      const runtime = createRuntimeWith(
+        { filesystem: { storage: "memory" } },
+        { mainSpareClock: clock, mainSpareLocks: () => harness.locks as unknown as LockManager },
+      )
+      try {
+        await installBinaries(runtime, [
+          { path: "/bin/caller", bytes: SIMPLE_EXEC_CALLER },
+          { path: "/bin/target", bytes: TARGET_PROGRAM },
+        ])
+        await runtime.display()
+        const result = await runtime.run("/bin/caller")
+        expect(result.exit).toMatchObject({ kind: ProcessExitKind.EXITED, code: TARGET_EXIT })
+        expect(imagePreloadCount(harness)).toBe(1)
+        expect(
+          harness
+            .countedWorkers("waffle-preview1")
+            .every((entry) => bootstrapPostCount(entry) <= 1),
+        ).toBe(true)
+      } finally {
+        harness.releaseAllHeldExits()
+        await runtime.dispose().catch(() => {})
+        restore()
+      }
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+test(
+  "repeated in-place execs retire predecessor ownLaunch handles while runtime stays live without terminating successors",
+  async () => {
+    const harness = new RuntimeQuotaHarness()
+    const { clock } = manualClock()
+    const restore = harness.install()
+    const terminatedGenerations: number[] = []
+    const runtime = createRuntimeWith(
+      { filesystem: { storage: "memory" } },
+      {
+        mainSpareClock: clock,
+        mainSpareLocks: () => harness.locks as unknown as LockManager,
+        onLaunchHandle: (context, handle) => ({
+          terminate() {
+            terminatedGenerations.push(context.generation)
+            return handle.terminate()
+          },
+        }),
+      },
+    )
+    try {
+      await installBinaries(runtime, [
+        { path: "/bin/caller", bytes: SIMPLE_EXEC_CALLER },
+        { path: "/bin/target", bytes: TARGET_PROGRAM },
+      ])
+
+      for (let runIndex = 0; runIndex < 3; runIndex++) {
+        const result = await runtime.run("/bin/caller")
+        expect(result.exit).toMatchObject({ kind: ProcessExitKind.EXITED, code: TARGET_EXIT })
+        expect(TEXT_DECODER.decode(result.stdout.bytes)).toBe("reused-ok")
+      }
+      expect(imagePreloadCount(harness)).toBe(0)
+      const reusedWorkers = harness
+        .countedWorkers("waffle-preview1")
+        .filter((entry) => bootstrapPostCount(entry) === 2)
+      expect(reusedWorkers).toHaveLength(3)
+
+      // All three gen-1 predecessor handles settled right at transfer while the runtime stays live.
+      expect(terminatedGenerations).toEqual([1, 2, 1, 2, 1, 2])
+
+      // Runtime disposal observes zero leftover gen-1 handles in physicalStops.
+      await runtime.dispose()
+      expect(terminatedGenerations).toEqual([1, 2, 1, 2, 1, 2])
+    } finally {
+      harness.releaseAllHeldExits()
+      await runtime.dispose().catch(() => {})
+      restore()
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+function releaseTerminatedPreview1(harness: RuntimeQuotaHarness): void {
+  for (const guest of harness.countedWorkers("waffle-preview1")) {
+    if (guest.terminated && !guest.exited) guest.completePhysicalExit()
+  }
+}
+
+function countTwelveByteControls(rt: ReturnType<typeof createRuntimeWith>): number {
+  return rt.sharedMemory
+    .snapshot()
+    .holders.filter((h) => h.label === "control" && h.declaredBytes === NOTIFICATION_STATE_BYTES)
+    .length
+}
+
+function allNotifyWorkersExited(harness: RuntimeQuotaHarness): boolean {
+  return harness.countedWorkers("waffle-notify").every((entry) => entry.terminated && entry.exited)
+}
+
+function liveGuestMemoryCount(rt: ReturnType<typeof createRuntimeWith>): number {
+  return rt.sharedMemory
+    .snapshot()
+    .holders.filter((h) => h.label === "guest-memory" && h.declaredBytes > 0).length
+}
+
+function controlDebtCount(rt: ReturnType<typeof createRuntimeWith>): number {
+  return rt.sharedMemory
+    .snapshot()
+    .holders.filter((h) => h.label === "control" && h.state === ChargeState.Debt).length
+}
+
+test(
+  "SharedRelay retains 12-byte notification state charges past drop and terminate() return until actual physical exit, and custom workers.notification stays exposed",
+  async () => {
+    const platform = declareSharedMemoryPlatform({
+      kind: "bounded",
+      budgetBytes: bytes(512 * 1024 * 1024),
+      counts: BOUNDED_COUNTS,
+    })
+
+    // 1. Built-in SharedRelay under RuntimeQuotaHarness.holdAllTerminated:
+    //    drop (non-last), terminate() return (last, exited === false), and physical exit are independent.
+    await withIsolatedLedger(platform, async () => {
+      const harness = new RuntimeQuotaHarness()
+      const { clock } = manualClock()
+      const restore = harness.install()
+      const runtime = createRuntimeWith(
+        { filesystem: { storage: "memory" }, sharedMemory: platform },
+        { mainSpareClock: clock, mainSpareLocks: () => harness.locks as unknown as LockManager },
+      )
+      try {
+        await runtime.filesystem.mkdirp("/tmp")
+        await installBinaries(runtime, [
+          { path: "/bin/hold", bytes: HOLD_READY_PROGRAM },
+          { path: "/bin/caller", bytes: SIMPLE_EXEC_CALLER },
+          { path: "/bin/target", bytes: TARGET_PROGRAM },
+        ])
+
+        const helperIn = new TransformStream<Uint8Array, Uint8Array>()
+        const helperWriter = helperIn.writable.getWriter()
+        const helper = runtime.spawn("/bin/hold", [], { stdin: helperIn.readable })
+        await waitForFile(runtime, "/tmp/hold-ready")
+
+        const baselineBeforeExec = countTwelveByteControls(runtime)
+        const notifyBefore = harness.countedWorkers("waffle-notify")
+        expect(notifyBefore).toHaveLength(1)
+        const relayWorker = notifyBefore[0]!
+
+        harness.holdAllTerminated = true
+
+        // Run caller -> target (2 more bridges on the SAME live relay Worker).
+        const execResult = await runtime.run("/bin/caller")
+        expect(execResult.exit).toMatchObject({ kind: ProcessExitKind.EXITED, code: TARGET_EXIT })
+        expect(imagePreloadCount(harness)).toBe(0)
+
+        // Release ONLY the exec guest preview1 Worker exit; relay is still alive (non-last drops).
+        releaseTerminatedPreview1(harness)
+        await Bun.sleep(20)
+        expect(relayWorker.terminated).toBe(false)
+        expect(relayWorker.exited).toBe(false)
+        expect(countTwelveByteControls(runtime)).toBe(baselineBeforeExec + 2)
+
+        // End helper (last bridge) -> relay.terminate() returns, but exited stays false!
+        await helperWriter.close()
+        expect((await helper.result).exit).toMatchObject({
+          kind: ProcessExitKind.EXITED,
+          code: 0,
+        })
+        // Release ONLY guest preview1 exits (NOT waffle-notify).
+        releaseTerminatedPreview1(harness)
+        await until(() => relayWorker.terminated, "relay terminate() call")
+        await Bun.sleep(20)
+        expect(relayWorker.exited).toBe(false)
+        // ALL 3 notification state charges MUST remain reserved while relay exited === false!
+        expect(countTwelveByteControls(runtime)).toBe(baselineBeforeExec + 2)
+
+        // Now prove physical exit of the notification Worker: all 3 state charges release cleanly.
+        harness.holdAllTerminated = false
+        relayWorker.completePhysicalExit()
+        await until(
+          () => countTwelveByteControls(runtime) === baselineBeforeExec - 1,
+          "notification state charges to release after relay physical exit",
+        )
+        // Zero control/notification debt (bounded guest-control quota consumed by execve is separate).
+        expect(controlDebtCount(runtime)).toBe(0)
+        await runtime.dispose()
+      } finally {
+        harness.holdAllTerminated = false
+        harness.releaseAllHeldExits()
+        await runtime.dispose().catch(() => {})
+        restore()
+      }
+    })
+
+    // 2. Custom workers.notification with processesPrivate() === true classifies state as exposed:
+    //    undeferred after both physical exits, settled only by finalization receipt (not directly, not debt).
+    await withIsolatedLedger(platform, async ({ fireAllReceipts }) => {
+      const harness = new RuntimeQuotaHarness()
+      const { clock } = manualClock()
+      const restore = harness.install()
+      let customNotifyCount = 0
+      const runtime = createRuntimeWith(
+        {
+          filesystem: { storage: "memory" },
+          workers: {
+            notification: () => {
+              customNotifyCount++
+              return new Worker(NOTIFICATION_WORKER_URL, {
+                type: "module",
+                name: "waffle-notify",
+              })
+            },
+          },
+          sharedMemory: platform,
+        },
+        { mainSpareClock: clock, mainSpareLocks: () => harness.locks as unknown as LockManager },
+      )
+      try {
+        await installBinaries(runtime, [
+          { path: "/bin/caller", bytes: SIMPLE_EXEC_CALLER },
+          { path: "/bin/target", bytes: TARGET_PROGRAM },
+        ])
+        const beforeCount = countTwelveByteControls(runtime)
+        const result = await runtime.run("/bin/caller")
+        expect(result.exit).toMatchObject({ kind: ProcessExitKind.EXITED, code: TARGET_EXIT })
+        expect(customNotifyCount).toBeGreaterThanOrEqual(1)
+        // Wait for both guest and custom notification Worker to physically exit.
+        await until(
+          () => allNotifyWorkersExited(harness),
+          "custom notification worker physical exit",
+        )
+        await until(() => liveGuestMemoryCount(runtime) === 0, "guest physical exit settlement")
+        await Bun.sleep(20)
+        // Exposed charges stay reserved after both proofs (zero control debt, awaiting receipt).
+        expect(controlDebtCount(runtime)).toBe(0)
+        expect(countTwelveByteControls(runtime)).toBe(beforeCount + 2)
+
+        // Delivering finalization receipts now settles the undeferred exposed charges.
+        expect(fireAllReceipts()).toBeGreaterThan(0)
+        expect(countTwelveByteControls(runtime)).toBe(beforeCount)
+        expect(controlDebtCount(runtime)).toBe(0)
+        await runtime.dispose()
+      } finally {
+        harness.releaseAllHeldExits()
+        await runtime.dispose().catch(() => {})
+        restore()
+      }
+    })
   },
   SUBPROCESS_TEST_MS,
 )

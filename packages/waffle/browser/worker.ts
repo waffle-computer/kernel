@@ -277,6 +277,13 @@ async function bootstrapWorker<R extends RuntimeWorkerRequest>(
     await leaveExecWorkerIdle(unwoundExecGeneration, host, hooks)
   }
 }
+function bindTerminalSignal(executor: {
+  readonly terminalSignal?: (error: unknown) => number | undefined
+}): ((error: unknown) => number | undefined) | undefined {
+  if (typeof executor.terminalSignal !== "function") return undefined
+  return (error: unknown) => executor.terminalSignal?.(error)
+}
+
 async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   req: R,
   executor: WorkerExecutor<R> | HostProgramExecutor<R>,
@@ -810,8 +817,9 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
    */
   const endedBy = (error: unknown): unknown =>
     started || (granted && req.continuation?.restore) ? guestOutcome(error) : exitReason(error)
+  const terminalSignal = bindTerminalSignal(executor)
   const terminalResult = (error: unknown): Extract<WorkerResult, { code: number }> | null =>
-    workerTerminalResult(error, processSignalExit, executor.terminalSignal)
+    workerTerminalResult(error, processSignalExit, terminalSignal)
   const markTerminated = () => {
     terminated = true
   }

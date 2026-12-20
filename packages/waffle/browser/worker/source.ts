@@ -62,6 +62,11 @@ export function isBuiltinPreview1Source(source: WorkerSource): boolean {
   return source === browserDefaults[RuntimeService.Preview1]
 }
 
+/** True only for the runtime's own built-in browser Notification Worker factory. */
+export function isBuiltinNotificationSource(source: WorkerSource): boolean {
+  return source === browserDefaults[RuntimeService.Notification]
+}
+
 /**
  * The source a page starts `service` from: the embedder's, else the browser default. A host with
  * no DOM `Worker`, such as Node, has no default and passes each source it starts; `nodeWorkers()`

@@ -17,6 +17,7 @@ import {
   createMainWorkerRecord,
   expectedInPlaceNextBytes,
   fitsInPlaceMappedBytes,
+  hasEligibleInPlacePrivateMemory,
   IN_PLACE_UNWIND_MS,
   InPlaceHandoffState,
   isInPlaceTargetEligible,
@@ -24,7 +25,7 @@ import {
   type InPlaceHandoff,
 } from "../exec/in-place.js"
 import type { InPlaceExecCandidate } from "../exec/reservations.js"
-import type { ImageHost, MainWorkerRecord, RuntimeChild } from "../image-records.js"
+import type { ExecUnwindWait, ImageHost, MainWorkerRecord, RuntimeChild } from "../image-records.js"
 import type { MappedDirectories } from "../mapped-directories.js"
 import { settleStop } from "../native-consumers.js"
 import type { PipeReturns } from "../pipes/returns.js"
@@ -46,6 +47,7 @@ export interface InPlacePlanHost {
   readonly pendingInPlace: Map<number, InPlaceHandoff>
   readonly activeHandoffs: Set<InPlaceHandoff>
   currentChild(child: RuntimeChild): boolean
+  canReuseInPlace(child: RuntimeChild, successor: WorkerProcessTransport): boolean
 }
 
 function hasThreadSibling(table: ProcessTable, pid: number, logicalPid: number): boolean {
@@ -68,6 +70,7 @@ function isInPlaceSourceEligible(
 ): child is RuntimeChild {
   if (!child || !child.builtinPreview1) return false
   if (child.sharedGuest || child.group || child.graphics) return false
+  if (!hasEligibleInPlacePrivateMemory(child.launchMemories)) return false
   if (child.stopped || child.stopping || child.failed || child.replacing) return false
   if (
     !child.workerImage?.acquired ||
@@ -108,6 +111,7 @@ export function planInPlaceExec(
   if (!execSource || !isBuiltinPreview1Source(execSource)) return undefined
   const child = host.children.get(pid)
   if (!isInPlaceSourceEligible(host, pid, child)) return undefined
+  if (!host.canReuseInPlace(child, transport)) return undefined
   const filesystem = filesystemIdentity(transport)
   const hasOwner = child.ownerImage !== undefined
   const needsSocketLane = host.socketLanes.willNeedLane(resolved.module, transport, filesystem)
@@ -170,20 +174,70 @@ interface UnwindPhaseResult {
   readonly error?: unknown
 }
 
+interface UnwindTracker {
+  readonly settled: Promise<void>
+  readonly unwound: () => boolean
+  readonly failure: () => { readonly error: unknown } | undefined
+  readonly hasFailed: () => boolean
+  dispose(): void
+}
+
+function startUnwindTracker(
+  deps: InPlaceStopHost,
+  child: RuntimeChild,
+  signal: AbortSignal,
+): UnwindTracker {
+  let unwound = false
+  let unwindFailure: { readonly error: unknown } | undefined = child.idleFailure
+  const settled = Promise.withResolvers<void>()
+  const failUnwind = (error: unknown): void => {
+    unwindFailure ??= { error }
+    settled.resolve()
+  }
+  const timeoutMs = deps.host.continuationHooks?.()?.stopUnwindMs ?? IN_PLACE_UNWIND_MS
+  const timer = setTimeout(() => {
+    if (!unwound) failUnwind(new Error("in-place exec unwind failed"))
+  }, timeoutMs)
+  const unwind: ExecUnwindWait = {
+    acknowledge(generation: number): void {
+      if (generation !== child.generation || unwound) return
+      unwound = true
+      clearTimeout(timer)
+      settled.resolve()
+    },
+    fail: failUnwind,
+  }
+  child.execUnwind = unwind
+  const onAbort = () => failUnwind(new Error("in-place exec unwind aborted"))
+  signal.addEventListener("abort", onAbort, { once: true })
+  if (child.failed || child.idleFailure || signal.aborted) {
+    failUnwind(child.idleFailure?.error ?? new Error("in-place exec unwind failed"))
+  }
+  return {
+    settled: settled.promise,
+    unwound: () => unwound,
+    failure: () => unwindFailure ?? child.idleFailure,
+    hasFailed: () =>
+      unwindFailure !== undefined ||
+      child.idleFailure !== undefined ||
+      child.failed ||
+      signal.aborted ||
+      deps.host.suspended(),
+    dispose(): void {
+      clearTimeout(timer)
+      signal.removeEventListener("abort", onAbort)
+      if (child.execUnwind === unwind) child.execUnwind = undefined
+    },
+  }
+}
+
 async function waitForCleanUnwind(
   deps: InPlaceStopHost,
   child: RuntimeChild,
   handoff: InPlaceHandoff,
   signal: AbortSignal,
 ): Promise<UnwindPhaseResult> {
-  const unwind = Promise.withResolvers<boolean>()
-  child.execUnwind = unwind
-  const timeoutMs = deps.host.continuationHooks?.()?.stopUnwindMs ?? IN_PLACE_UNWIND_MS
-  const timer = setTimeout(() => unwind.resolve(false), timeoutMs)
-  const onAbort = () => unwind.resolve(false)
-  signal.addEventListener("abort", onAbort, { once: true })
-  if (child.failed || signal.aborted) unwind.resolve(false)
-
+  const tracker = startUnwindTracker(deps, child, signal)
   const errors: unknown[] = []
   try {
     await child.launch.pending?.acquired
@@ -196,29 +250,33 @@ async function waitForCleanUnwind(
     deps.disposeNetwork(child)
     if (!child.revoked) await settleStop(() => revokeMainAttachments(child), errors)
     if (child.notifications) await deps.stopNotifications(child, errors)
-    const unwound = await unwind.promise
+    await tracker.settled
     const ok =
-      unwound &&
+      tracker.unwound() &&
+      !tracker.hasFailed() &&
       errors.length === 0 &&
-      !child.failed &&
-      !signal.aborted &&
-      !deps.host.suspended() &&
       handoff.state === InPlaceHandoffState.EMPTY &&
       child.workerImage?.exitProvable === true
-    if (!ok) return { ok: false, error: errors[0] ?? new Error("in-place exec unwind failed") }
+    if (!ok) {
+      return {
+        ok: false,
+        error: tracker.failure()?.error ?? errors[0] ?? new Error("in-place exec unwind failed"),
+      }
+    }
     await settleStop(
       () => child.controllerStopping?.pending ?? child.capturedControllerStop?.(),
       errors,
     )
     await settleStop(() => child.cleanup?.(), errors)
-    if (errors.length > 0 || child.failed || signal.aborted || deps.host.suspended()) {
-      return { ok: false, error: errors[0] ?? new Error("in-place exec cleanup failed") }
+    if (errors.length > 0 || tracker.hasFailed()) {
+      return {
+        ok: false,
+        error: tracker.failure()?.error ?? errors[0] ?? new Error("in-place exec cleanup failed"),
+      }
     }
     return { ok: true }
   } finally {
-    clearTimeout(timer)
-    signal.removeEventListener("abort", onAbort)
-    if (child.execUnwind === unwind) child.execUnwind = undefined
+    tracker.dispose()
   }
 }
 
@@ -252,6 +310,7 @@ function retainGenerationCharges(
     (proven) => deps.lanesStopped(pid, { contextKey }, proven),
   )
   if (outputCharge) {
+    workerRecord.expose.push(() => outputCharge.expose())
     workerRecord.charges.push((proven) => {
       if (proven) {
         outputCharge.undefer()
@@ -263,6 +322,7 @@ function retainGenerationCharges(
   }
   if (settleOrder) workerRecord.charges.push(settleOrder)
   if (notificationHold) {
+    workerRecord.expose.push(() => notificationHold.expose())
     workerRecord.charges.push((proven) => notificationHold.settleGuest(proven))
   }
   for (const charge of child.attachments!.end(MAIN_THREAD)) {
@@ -322,6 +382,7 @@ export async function runInPlaceStopReplacing(
   let replacementError: unknown
 
   const execute = async (): Promise<void> => {
+    child.replacing = true
     handoff.holdTerminalBudget()
     const phase = await waitForCleanUnwind(deps, child, handoff, signal)
     if (!phase.ok) {
@@ -343,10 +404,11 @@ export async function runInPlaceStopReplacing(
     child.workerImage!.endThread()
     retainGenerationCharges(deps, child, workerRecord)
     const prepared = child.workerImage!.handOver()
+    const adapter = child.adapter
     retireOutgoingState(deps, child)
 
-    let idleFailed = false
-    let idleError: unknown
+    let idleFailed = child.idleFailure !== undefined
+    let idleError: unknown = child.idleFailure?.error
     const idleWatch = watchIdleMainWorker(prepared, (error) => {
       idleFailed = true
       idleError = error
@@ -378,12 +440,16 @@ export async function runInPlaceStopReplacing(
       idleWatch.setOnFail((error) => handoff.failIdle(error))
       if (deps.children.get(pid) === child) deps.children.delete(pid)
       if (deps.imageStops.get(pid) === child.stopping) deps.imageStops.delete(pid)
+      // Retire the outgoing `ownLaunch` registration now that `child.stopped` is true and the
+      // Worker transferred, releasing `physicalStops` without touching Worker #1 or gen + 1.
+      if (adapter) await adapter.terminate()
       return
     }
     idleWatch.stop()
     try {
       await stopIdle()
     } finally {
+      await settleStop(() => adapter?.terminate(), [])
       if (deps.children.get(pid) === child) deps.children.delete(pid)
     }
     if (signal.aborted) return

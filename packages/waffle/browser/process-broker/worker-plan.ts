@@ -202,6 +202,17 @@ export class WorkerAdmissions {
     return this.reserved.get(transport)?.inPlace !== undefined
   }
 
+  /** Drops in-place handoff metadata when late exposure falls back to a fresh Worker. */
+  clearInPlace(transport: WorkerProcessTransport): void {
+    const reserved = this.reserved.get(transport)
+    if (!reserved?.inPlace) return
+    this.reserved.set(transport, {
+      ticket: reserved.ticket,
+      buffers: reserved.buffers,
+      sharedGuest: reserved.sharedGuest,
+    })
+  }
+
   /** Rollback owns the ticket until the launcher registers the child for cleanup. */
   claim(transport: WorkerProcessTransport): void {
     this.reserved.delete(transport)

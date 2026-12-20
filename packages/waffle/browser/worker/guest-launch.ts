@@ -1,5 +1,7 @@
+import { EBADF, EISDIR } from "../../core/control/errno.js"
 import type { Stream, Wasi } from "../../core/index.js"
 import { NodeKinds } from "../../core/node-kinds.js"
+import { RIGHT_FD_WRITE } from "../../core/rights.js"
 import { writeAll } from "../../core/wasi/chunks.js"
 import { WasmJsKind } from "../../memory/wasm-format.js"
 import type { ProcessABI } from "../../proc/abi.js"
@@ -179,10 +181,10 @@ export function createWorkerStdioWriters(options: {
       return output(type, data)
     }
     const descriptor = wasi.descriptors.get(fd)
-    if (!descriptor || (descriptor.rightsBase & (1n << 6n)) === 0n) return -8
+    if (!descriptor || (descriptor.rightsBase & RIGHT_FD_WRITE) === 0n) return -EBADF
     const resource = descriptor.resource
-    if (resource.kind === NodeKinds.PATH) return -8
-    if (resource.kind === NodeKinds.DIRECTORY) return -31
+    if (resource.kind === NodeKinds.PATH) return -EBADF
+    if (resource.kind === NodeKinds.DIRECTORY) return -EISDIR
     // Like preview1, an empty write neither appends nor moves the shared file cursor.
     if (!typedArrayLength(data)) return 0
     if (resource.kind !== NodeKinds.FILE) return writeAll([data], (rest) => resource.write(rest))

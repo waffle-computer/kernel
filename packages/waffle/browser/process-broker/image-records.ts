@@ -30,7 +30,14 @@ import type { ThreadParkHold } from "./threads/park.js"
 import type { ThreadWorkerRecord, WorkerCharge } from "./threads/worker-record.js"
 import type { StopDrain, WorkerImage } from "./worker-image.js"
 import type { NotificationStateHold } from "./exec/in-place.js"
+import type { MemoryDeclaration } from "../../memory/declarations.js"
 import type { SharedGuestAlias, SharedGuestBacking } from "../../memory/shared-guest.js"
+
+/** Active in-place exec unwind waiter with independent acknowledgment and failure latching. */
+export interface ExecUnwindWait {
+  acknowledge(generation: number): void
+  fail(error: unknown): void
+}
 
 /**
  * Accumulated mappings, delayed prior-generation settlement callbacks, and pending attachment
@@ -45,6 +52,8 @@ export interface MainWorkerRecord {
   largestGeneration: number
   /** Delayed settlement callbacks for prior generations; run once on physical Worker exit proof. */
   readonly charges: WorkerCharge[]
+  /** Exposure upgrades for retained prior-generation deferred controls on late service handout. */
+  readonly expose: (() => void)[]
   /** Pending StopDrains from prior generations' owner attachment ports. */
   late: StopDrain[]
 }
@@ -116,6 +125,8 @@ export interface RuntimeChild {
   ticket?: Ticket
   /** True when launched with the built-in Preview 1 launcher and built-in Worker source. */
   builtinPreview1?: boolean
+  /** Declared memories recorded for this launch's module (used for in-place exec eligibility). */
+  readonly launchMemories?: readonly MemoryDeclaration[]
   /** Accumulated mappings, delayed charges, and drains across in-place exec generations. */
   workerRecord?: MainWorkerRecord
   /** Deferred charge for `output.connection.buffer` (65,568 B). */
@@ -124,8 +135,10 @@ export interface RuntimeChild {
   settleOutputOrder?: (proven: boolean) => void
   /** Two-mapper deferred hold for `notifications.state.buffer` (12 B). */
   notificationHold?: NotificationStateHold
-  /** Resolves `true` on authenticated `EXEC_UNWOUND`, `false` on fault, abort, or timeout. */
-  execUnwind?: ReturnType<typeof Promise.withResolvers<boolean>>
+  /** Active in-place exec unwind waiter (acknowledgment and failure latched independently). */
+  execUnwind?: ExecUnwindWait
+  /** Sticky idle/unwind failure latched independently of `EXEC_UNWOUND` acknowledgment. */
+  idleFailure?: { readonly error: unknown }
   /** A threaded process's shared memory and its secondary thread images. */
   sharedGuest?: SharedGuestImages
 }

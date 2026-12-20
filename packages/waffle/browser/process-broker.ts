@@ -153,6 +153,10 @@ export interface BrokerStrategies {
   readonly mainSpareClock?: SpareClock
   /** Supplies the Web Locks manager for clean built-in main Worker spare tests. */
   readonly mainSpareLocks?: () => LockManager | undefined
+  /** Observes non-fatal broker diagnostics in tests without exposing the process service. */
+  readonly onError?: (error: unknown) => void
+  /** Wraps accepted launch handles in tests without exposing the process service. */
+  readonly onLaunchHandle?: (context: ProcessContext, handle: ProcessHandle) => ProcessHandle
 }
 
 const hostPumpClock: BrokerPumpClock = { set: setTimeout, clear: clearTimeout }
@@ -227,6 +231,10 @@ export class BrowserProcessBroker {
   private timer: ReturnType<typeof setTimeout> | null = null
   private readonly pumpClock: BrokerPumpClock
   private readonly collectRuntimeProcess: CollectRuntimeProcess
+  private readonly onError: ((error: unknown) => void) | undefined
+  private readonly onLaunchHandle:
+    | ((context: ProcessContext, handle: ProcessHandle) => ProcessHandle)
+    | undefined
   private readonly transport: WorkerProcessBroker
   private readonly owners: OwnerRoots
   private restores?: Promise<RestoreLauncher>
@@ -270,6 +278,8 @@ export class BrowserProcessBroker {
     // A broker with no runtime counts every Worker from this realm's zero.
     const epoch = options.bootEpochNs ?? bootEpochNs()
     this.pumpClock = strategies?.pumpClock ?? hostPumpClock
+    this.onError = options.onError ?? strategies?.onError
+    this.onLaunchHandle = strategies?.onLaunchHandle
     this.workers = new ReadyWorkerPool({
       report: (error) => this.report(error),
       canSpeculateMain: () => options.canSpeculateMain?.() ?? options.processesPrivate?.() ?? true,
@@ -1240,7 +1250,8 @@ export class BrowserProcessBroker {
     context: ProcessContext,
     options: WorkerLaunchOptions<T>,
   ): ProcessHandle {
-    return this.images.launchWorker(context, options)
+    const handle = this.images.launchWorker(context, options)
+    return this.onLaunchHandle ? this.onLaunchHandle(context, handle) : handle
   }
   /** The group whose launched member runs as `pid`. Trusted embedder use only. */
   memoryGroupOf(pid: number): MemoryGroupHandle | undefined {
@@ -1586,6 +1597,6 @@ export class BrowserProcessBroker {
     })
   }
   private report(error: unknown): void {
-    reportBrokerError(this.options.onError, error)
+    reportBrokerError(this.onError, error)
   }
 }

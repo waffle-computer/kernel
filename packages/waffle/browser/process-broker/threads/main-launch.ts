@@ -1,4 +1,4 @@
-import { threadModuleDeclaration } from "../../../memory/declarations.js"
+import { moduleMemoryDeclarations, threadModuleDeclaration } from "../../../memory/declarations.js"
 import { probeFork } from "../continuation/hooks.js"
 import { preparedContinuations } from "../../../core/wasi/preview1-abi-summary.js"
 import type { RestoreRegistration } from "../../../proc/owner/service-messages.js"
@@ -20,7 +20,12 @@ import type { WorkerAdmissions, WorkerAdmission } from "../worker-plan.js"
 import { lostImageReleases, MAIN_THREAD, settleExecLane } from "./main-revocation.js"
 import { MAIN_THREAD_ID } from "../../../proc/directory/arbiter.js"
 import { WorkerImage, type PreparedWorker } from "../worker-image.js"
-import { isBuiltinPreview1Source } from "../../worker/source.js"
+import {
+  isBuiltinNotificationSource,
+  isBuiltinPreview1Source,
+  RuntimeService,
+  serviceWorkerSource,
+} from "../../worker/source.js"
 import { claimBootstrapCapabilities, claimImageCapabilities } from "../bootstrap-claims.js"
 import { processStartRecord, type ProcessStartRecord } from "../../process-start.js"
 import { createNotificationBridge, NOTIFICATION_STATE_BYTES } from "../../notification-relay.js"
@@ -42,6 +47,7 @@ import type { WorkerLaunchOptions } from "../contracts.js"
 import {
   createMainWorkerRecord,
   createNotificationStateHold,
+  hasEligibleInPlacePrivateMemory,
   type InPlaceHandoff,
 } from "../exec/in-place.js"
 import type { PreloadedImage } from "../exec/preloaded-image.js"
@@ -68,6 +74,24 @@ function liveImage(child: MainImage): child is RuntimeChild {
 
 function imageSharedMemory(child: MainImage): ArrayBufferLike | undefined {
   return child.group?.group.buffer() ?? child.sharedGuest?.memory?.buffer
+}
+
+function recordInPlaceLaunchBytes(
+  child: MainImage,
+  options: WorkerLaunchOptions,
+  request: Parameters<typeof requestMappedBytes>[0],
+): void {
+  if (
+    !child.builtinPreview1 ||
+    child.sharedGuest ||
+    child.group ||
+    options.graphics ||
+    !hasEligibleInPlacePrivateMemory(child.launchMemories)
+  ) {
+    return
+  }
+  const record = (child.workerRecord ??= createMainWorkerRecord())
+  record.mappedBytes += requestMappedBytes(request)
 }
 
 /**
@@ -256,6 +280,11 @@ export class MainImageLauncher {
         )
       },
     })
+    const declaredMemories = moduleMemoryDeclarations(options.request.module)
+    const launchMemories =
+      declaredMemories && options.memories?.length
+        ? declaredMemories.concat(options.memories)
+        : declaredMemories
     const child: MainImage = {
       generation: transport.generation,
       transport,
@@ -263,6 +292,7 @@ export class MainImageLauncher {
       start,
       ticket,
       builtinPreview1: options[preview1Launch] === true && isBuiltinPreview1Source(options.worker),
+      ...(launchMemories ? { launchMemories } : {}),
       memory,
       identity: {
         pid: state.pid,
@@ -316,8 +346,16 @@ export class MainImageLauncher {
         child.notifications = bridge
         const stateBuffer = bridge.connection.state.buffer as SharedArrayBuffer
         const stateCharge = this.options.reservations.charge("control", stateBuffer)
-        if (stateCharge && this.options.processesPrivate?.() === false) stateCharge.expose()
-        child.notificationHold = createNotificationStateHold(stateCharge, bridge.relayStopped)
+        const exposed =
+          this.options.processesPrivate?.() === false ||
+          !isBuiltinNotificationSource(
+            serviceWorkerSource(RuntimeService.Notification, notification),
+          )
+        child.notificationHold = createNotificationStateHold(
+          stateCharge,
+          bridge.relayStopped,
+          exposed,
+        )
       }
       const attachments = this.mainImageAttachments(child, options, admission.buffers, restore)
       child.attachments = attachments
@@ -429,10 +467,7 @@ export class MainImageLauncher {
     }
     const group = child.group?.launch()
     if (group) Object.assign(request, { memoryGroup: group.request })
-    if (child.builtinPreview1 && !sharedGuest && !child.group && !options.graphics) {
-      const record = (child.workerRecord ??= createMainWorkerRecord())
-      record.mappedBytes += requestMappedBytes(request)
-    }
+    recordInPlaceLaunchBytes(child, options, request)
     child.workerImage!.publish(request, group, operations, events)
     if (sharedGuest?.memory) {
       this.options.filesystem.registerSharedGuestMemory?.(

@@ -3,6 +3,7 @@ import { WorkerLifetimeType, type WorkerLifetimeReply } from "../../../core/work
 import {
   moduleMemoryDeclarations,
   sharedMemoryModuleDeclaration,
+  type MemoryDeclaration,
 } from "../../../memory/declarations.js"
 import type { AttachHeadroom, BufferCharge } from "../../../memory/reservations.js"
 import { sharedArrayBufferMaxByteLength } from "../../../proc/intrinsics/host.js"
@@ -42,6 +43,7 @@ export type InPlaceHandoffState = (typeof InPlaceHandoffState)[keyof typeof InPl
 export interface NotificationStateHold {
   settleGuest(proven: boolean): void
   abortUnposted(): void
+  expose(): void
 }
 
 /** An ended main Worker transferred into an in-place reservation slot between images. */
@@ -62,6 +64,7 @@ export interface InPlaceHandoff {
   releaseTerminalBudget(): void
   acceptIdle(idle: HeldIdleWorker): boolean
   claimIdle(): { readonly prepared: PreparedWorker; readonly workerRecord: MainWorkerRecord }
+  expose(): void
   failIdle(error: unknown): void
   close(): Promise<void>
 }
@@ -72,25 +75,32 @@ export function createMainWorkerRecord(): MainWorkerRecord {
     earlierBytes: 0,
     largestGeneration: 0,
     charges: [],
+    expose: [],
     late: [],
   }
 }
 
 /**
  * Holds a deferred `BufferCharge` for `notifications.state.buffer` (12 B) until BOTH the guest
- * Worker's physical exit AND the `SharedRelay` Worker's actual termination settle cleanly.
- * Marks permanent `unproven()` debt if either stop is unproven or fails.
+ * Worker's physical exit AND the `SharedRelay` Worker's actual physical exit settle cleanly.
+ * Marks permanent `unproven()` debt if either stop is unproven or fails. When exposed (custom
+ * `workers.notification` or `!processesPrivate()`), undefers after both proofs without releasing
+ * directly so finalization receipts settle it.
  */
 export function createNotificationStateHold(
   charge: BufferCharge | undefined,
   relayStopped: Promise<boolean>,
+  initiallyExposed = false,
 ): NotificationStateHold {
   if (!charge) {
     return {
       settleGuest: () => {},
       abortUnposted: () => {},
+      expose: () => {},
     }
   }
+  let exposed = initiallyExposed
+  if (exposed) charge.expose()
   charge.defer()
   let guestDone = false
   let guestProven = false
@@ -108,7 +118,7 @@ export function createNotificationStateHold(
     if (!guestDone || !relayDone) return
     settled = true
     charge.undefer()
-    charge.release()
+    if (!exposed) charge.release()
   }
 
   void relayStopped.then(
@@ -137,7 +147,24 @@ export function createNotificationStateHold(
       guestProven = true
       tryFinish()
     },
+    expose(): void {
+      exposed = true
+      charge.expose()
+    },
   }
+}
+
+/** True when a module declared exactly one defined private memory with `initialPages <= 256`. */
+export function hasEligibleInPlacePrivateMemory(
+  memories: readonly MemoryDeclaration[] | undefined,
+): boolean {
+  if (!memories || memories.length !== 1) return false
+  const memory = memories[0]!
+  return (
+    memory.kind === "private" &&
+    memory.origin === "defined" &&
+    memory.initialPages <= IN_PLACE_EXEC_MAX_INITIAL_PAGES
+  )
 }
 
 /**
@@ -149,14 +176,7 @@ export function isInPlaceTargetEligible(
 ): resolved is Extract<ResolvedExecutable, { kind: "module" }> {
   if (resolved.kind !== "module" || resolved.execution?.preview1 !== true) return false
   if (sharedMemoryModuleDeclaration(resolved.module)) return false
-  const memories = moduleMemoryDeclarations(resolved.module)
-  if (!memories || memories.length !== 1) return false
-  const memory = memories[0]!
-  return (
-    memory.kind === "private" &&
-    memory.origin === "defined" &&
-    memory.initialPages <= IN_PLACE_EXEC_MAX_INITIAL_PAGES
-  )
+  return hasEligibleInPlacePrivateMemory(moduleMemoryDeclarations(resolved.module))
 }
 
 export interface ExpectedInPlaceBytesInput {
@@ -199,7 +219,14 @@ export function settleMainWorkerCharges(
   proven: boolean,
 ): void {
   if (!record) return
+  record.expose.length = 0
   for (const settle of record.charges.splice(0)) settle(proven)
+}
+
+/** Upgrades all retained prior-generation deferred charges on `record` to externally exposed. */
+export function exposeMainWorkerCharges(record: MainWorkerRecord | undefined): void {
+  if (!record) return
+  for (const expose of record.expose) expose()
 }
 
 /**
@@ -382,6 +409,9 @@ export function createInPlaceHandoff(options: CreateInPlaceHandoffOptions): InPl
         prepared: { worker: idle.prepared.worker, exit: idle.prepared.exit, interim },
         workerRecord: idle.workerRecord,
       }
+    },
+    expose(): void {
+      if (held) exposeMainWorkerCharges(held.workerRecord)
     },
     close(): Promise<void> {
       options.onUnregisterPending(handoff)

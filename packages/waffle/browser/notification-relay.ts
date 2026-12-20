@@ -1,3 +1,10 @@
+import { LifetimeAnchors, lifetimeLocks } from "../core/lifetime.js"
+import {
+  bunWorkers,
+  WorkerLifetimeType,
+  type HoldWorkerLifetime,
+  type WorkerLifetimeReply,
+} from "../core/worker-exit-lock.js"
 import { MessageChannelConstructor } from "../proc/intrinsics/host.js"
 import { allocateSharedControl } from "../memory/control.js"
 import {
@@ -7,6 +14,7 @@ import {
 } from "./notification-layout.js"
 import {
   createModuleWorker,
+  isBuiltinNotificationSource,
   RuntimeService,
   serviceWorkerSource,
   type WorkerSource,
@@ -14,6 +22,9 @@ import {
 
 /** Size in bytes of each notification bridge's shared state buffer (sequence, fence, active park). */
 export const NOTIFICATION_STATE_BYTES = 12
+
+/** Bounded grace window for a newly started built-in relay Worker to report its lifetime anchors. */
+const RELAY_IDENTIFY_MS = 1000
 
 export interface NotificationConnection {
   readonly port: MessagePort
@@ -58,12 +69,24 @@ export interface NotificationBridge {
    * dropped it, or after the host's termination operation returns for the last one. */
   readonly closed: Promise<void>
   /**
-   * Settles once the underlying `SharedRelay` Worker itself terminates (distinct from an
-   * individual bridge's `"dropped"` acknowledgment while other members keep the relay alive).
-   * Resolves `true` on clean termination, `false` if termination threw or rejected.
+   * Settles once the underlying `SharedRelay` Worker physically exits (via Web Locks lifetime
+   * anchors or Bun's trusted `close` event), distinct from an individual bridge's `"dropped"`
+   * acknowledgment and from `terminate()` returning before physical exit. Resolves `true` on
+   * proven physical exit, `false` if termination threw/rejected or exit cannot be proven.
    */
   readonly relayStopped: Promise<boolean>
   dispose(): Promise<void>
+}
+
+interface RelayExitWatch {
+  readonly lifetime: LifetimeAnchors
+  ready: boolean
+}
+
+function isLifetimeReply(
+  data: NotificationRelayNotice | WorkerLifetimeReply | undefined,
+): data is WorkerLifetimeReply {
+  return typeof data === "object" && data !== null && data.type === WorkerLifetimeType.REPORT
 }
 
 /** One relay Worker serves every bridge on this page that uses the same source. It
@@ -76,30 +99,53 @@ class SharedRelay {
   private readonly drops = new Map<number, ReturnType<typeof Promise.withResolvers<void>>>()
   private readonly exit = Promise.withResolvers<boolean>()
   private nextId = 1
+  private posted = false
+  private stopping: Promise<void> | undefined
+  private exitSettled = false
+  private watchingClose = false
+  private detachClose: (() => void) | undefined
+  private watch: RelayExitWatch | undefined
+  private identified: ReturnType<typeof Promise.withResolvers<void>> | undefined
+  private readonly explicitLocks: boolean
 
   readonly stopped: Promise<boolean> = this.exit.promise
 
   constructor(
     private readonly source: string | (() => Worker),
     private readonly registry: Map<string | (() => Worker), SharedRelay>,
+    private readonly builtin: boolean,
+    locksOverride?: LockManager,
   ) {
+    this.explicitLocks = locksOverride !== undefined
     this.worker = createModuleWorker(source)
     this.worker.onerror = () => {
+      this.removeFromRegistry()
+      this.resolveIdentified()
       for (const dispose of Array.from(this.members.values())) void dispose().catch(() => {})
     }
-    this.worker.onmessage = ({ data }: MessageEvent<NotificationRelayNotice>) => {
+    this.worker.onmessage = ({
+      data,
+    }: MessageEvent<NotificationRelayNotice | WorkerLifetimeReply>) => {
+      if (isLifetimeReply(data)) {
+        this.identify(data)
+        return
+      }
       const id = data?.id
       if (data?.type === "dropped") return this.acknowledge(id)
-      void this.members
-        .get(id)?.()
-        .catch(() => {})
+      if (id !== undefined) {
+        void this.members
+          .get(id)?.()
+          .catch(() => {})
+      }
     }
+    this.installExitWitness(locksOverride)
   }
 
   /** Posts the connection; throws before the relay knows it. */
   add(port: MessagePort, state: Int32Array, dispose: () => Promise<void>): number {
     const id = this.nextId++
     this.worker.postMessage({ id, port, state } satisfies NotificationRelayControl, [port])
+    this.posted = true
     this.members.set(id, dispose)
     return id
   }
@@ -124,6 +170,78 @@ class SharedRelay {
     if (!this.members.size) void this.stop().catch(() => {})
   }
 
+  private installExitWitness(locksOverride?: LockManager): void {
+    const locks = locksOverride ?? (bunWorkers ? undefined : lifetimeLocks())
+    if (locks) {
+      const lifetime = new LifetimeAnchors(locks, "waffle-notify")
+      this.watch = { lifetime, ready: false }
+      try {
+        this.worker.postMessage({
+          type: WorkerLifetimeType.HOLD,
+          arm: lifetime.arm,
+        } satisfies HoldWorkerLifetime)
+      } catch (error) {
+        this.releaseWatch()
+        try {
+          this.worker.terminate()
+        } catch {
+          /* Best-effort cleanup of a relay that failed before any bridge attached. */
+        }
+        throw error
+      }
+      return
+    }
+    if (!bunWorkers || typeof this.worker.addEventListener !== "function") return
+    const onClose = (event: Event): void => {
+      if (!event.isTrusted) return
+      this.clearClose()
+      this.removeFromRegistry()
+      this.settleExit(true)
+    }
+    this.detachClose = () => this.worker.removeEventListener?.("close", onClose)
+    this.worker.addEventListener("close", onClose)
+    this.watchingClose = true
+  }
+
+  private identify({ name, client }: WorkerLifetimeReply): void {
+    const watch = this.watch
+    if (!watch || watch.lifetime.arm.exit !== name || watch.ready) return
+    this.resolveIdentified()
+    if (!client) {
+      this.releaseWatch()
+      return
+    }
+    watch.ready = true
+    watch.lifetime.identify(client)
+    watch.lifetime.awaitExit(
+      () => {
+        this.removeFromRegistry()
+        this.settleExit(true)
+      },
+      () => this.settleExit(false),
+      false,
+    )
+  }
+
+  private awaitIdentified(boundMs: number): Promise<void> | undefined {
+    if (!this.watch || this.watch.ready) return undefined
+    if (this.identified) return this.identified.promise
+    const wait = (this.identified = Promise.withResolvers<void>())
+    const cap = setTimeout(wait.resolve, boundMs)
+    void wait.promise.then(() => clearTimeout(cap))
+    return wait.promise
+  }
+
+  private resolveIdentified(): void {
+    const pending = this.identified
+    this.identified = undefined
+    pending?.resolve()
+  }
+
+  private removeFromRegistry(): void {
+    if (this.registry.get(this.source) === this) this.registry.delete(this.source)
+  }
+
   private acknowledge(id: number): void {
     const dropped = this.drops.get(id)
     this.drops.delete(id)
@@ -131,43 +249,117 @@ class SharedRelay {
   }
 
   private stop(): Promise<void> {
-    if (this.registry.get(this.source) === this) this.registry.delete(this.source)
-    let stopped: Promise<void>
-    try {
-      stopped = Promise.resolve(this.worker.terminate())
-    } catch (error) {
-      stopped = Promise.reject(error)
+    this.removeFromRegistry()
+    if (this.stopping) return this.stopping
+    const waitIdentify =
+      this.posted && this.watch && !this.watch.ready && (this.builtin || this.explicitLocks)
+        ? this.awaitIdentified(RELAY_IDENTIFY_MS)
+        : undefined
+    const terminate = (): Promise<void> => {
+      let rawStopped: unknown
+      let stopped: Promise<void>
+      try {
+        rawStopped = this.worker.terminate()
+        stopped = Promise.resolve(rawStopped as void | Promise<void>)
+      } catch (error) {
+        this.failExitProof()
+        return Promise.reject(error)
+      }
+      stopped.then(
+        () => this.expectPhysicalExit(rawStopped),
+        () => this.failExitProof(),
+      )
+      return stopped
     }
+    const stopped = waitIdentify ? waitIdentify.then(terminate) : terminate()
+    this.stopping = stopped
     // Termination supersedes outstanding acknowledgments: those drops settle with its result.
     for (const [id, dropped] of Array.from(this.drops)) {
       this.drops.delete(id)
       stopped.then(dropped.resolve, dropped.reject)
     }
-    stopped.then(
-      () => this.exit.resolve(true),
-      () => this.exit.resolve(false),
-    )
     return stopped
+  }
+
+  private expectPhysicalExit(rawStopped: unknown): void {
+    if (this.exitSettled) return
+    if (!this.posted) {
+      this.releaseWatch()
+      this.clearClose()
+      this.settleExit(true)
+      return
+    }
+    const watch = this.watch
+    if (watch?.ready) {
+      watch.lifetime.expectExit(rawStopped)
+      return
+    }
+    if (this.watchingClose) return
+    this.releaseWatch()
+    this.settleExit(false)
+  }
+
+  private failExitProof(): void {
+    this.releaseWatch()
+    this.clearClose()
+    this.settleExit(false)
+  }
+
+  private releaseWatch(): void {
+    this.watch?.lifetime.release()
+    this.watch = undefined
+    this.resolveIdentified()
+  }
+
+  private clearClose(): void {
+    const detach = this.detachClose
+    this.detachClose = undefined
+    detach?.()
+  }
+
+  private settleExit(proven: boolean): void {
+    if (this.exitSettled) return
+    this.exitSettled = true
+    this.releaseWatch()
+    this.clearClose()
+    this.exit.resolve(proven)
   }
 }
 
 const relays = new Map<string | (() => Worker), SharedRelay>()
+const relaysByLocks = new WeakMap<LockManager, Map<string | (() => Worker), SharedRelay>>()
 
-function relayFor(source: WorkerSource): SharedRelay {
+function relayMapFor(locksOverride?: LockManager): Map<string | (() => Worker), SharedRelay> {
+  if (!locksOverride) return relays
+  let scoped = relaysByLocks.get(locksOverride)
+  if (!scoped) {
+    scoped = new Map()
+    relaysByLocks.set(locksOverride, scoped)
+  }
+  return scoped
+}
+
+function relayFor(source: WorkerSource, locksOverride?: LockManager): SharedRelay {
+  const registry = relayMapFor(locksOverride)
   const key = source instanceof URL ? source.href : source
-  let relay = relays.get(key)
-  if (!relay) relays.set(key, (relay = new SharedRelay(key, relays)))
+  let relay = registry.get(key)
+  if (!relay) {
+    relay = new SharedRelay(key, registry, isBuiltinNotificationSource(source), locksOverride)
+    registry.set(key, relay)
+  }
   return relay
 }
 
-/** Page-owned. No guest closure is needed to fence or stop forwarding to the guest. */
-export function createNotificationBridge(source?: WorkerSource): NotificationBridge {
+function createBridge(
+  source: WorkerSource | undefined,
+  locksOverride?: LockManager,
+): NotificationBridge {
   const worker = serviceWorkerSource(RuntimeService.Notification, source)
   const channel = new MessageChannelConstructor()
   let state: Int32Array
   let relay: SharedRelay | undefined
   try {
-    relay = relayFor(worker)
+    relay = relayFor(worker, locksOverride)
     state = new Int32Array(allocateSharedControl(NOTIFICATION_STATE_BYTES))
   } catch (error) {
     relay?.releaseIfEmpty()
@@ -206,4 +398,17 @@ export function createNotificationBridge(source?: WorkerSource): NotificationBri
     relayStopped: relay.stopped,
     dispose,
   }
+}
+
+/** Page-owned. No guest closure is needed to fence or stop forwarding to the guest. */
+export function createNotificationBridge(source?: WorkerSource): NotificationBridge {
+  return createBridge(source)
+}
+
+/** Internal test seam: drives `SharedRelay`'s Web Locks exit witness against an injected `LockManager`. */
+export function createNotificationBridgeWithLocks(
+  source: WorkerSource | undefined,
+  locks: LockManager,
+): NotificationBridge {
+  return createBridge(source, locks)
 }

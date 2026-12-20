@@ -37,7 +37,11 @@ import {
 import type { GraphicsGrant } from "../display/protocol.js"
 import { bytes } from "../../memory/reservations.js"
 import { ExecReservations } from "./exec/reservations.js"
-import { InPlaceHandoffState, type InPlaceHandoff } from "./exec/in-place.js"
+import {
+  exposeMainWorkerCharges,
+  InPlaceHandoffState,
+  type InPlaceHandoff,
+} from "./exec/in-place.js"
 import {
   planInPlaceExec,
   recordMainControlBytes,
@@ -190,6 +194,7 @@ export class ProcessImages {
       | "preview1Worker"
       | "observeOperations"
       | "processesPrivate"
+      | "canSpeculateMain"
       | "activateSocketRouter"
       | "currentSocketRouter"
     >,
@@ -366,17 +371,20 @@ export class ProcessImages {
   /** Embedder code may reach `root`'s buffers: they keep their charges until their receipts. */
   exposeCommandRoot(root: WorkerProcessTransport): void {
     this.#lifetimes.exposeAll()
-    this.threadParks.exposeAll()
-    this.owners.terminalOutputs.exposeAll()
-    for (const child of this.children.values()) child.outputCharge?.expose()
+    this.exposeAllThreadParks()
     for (const { buffer } of commandRootBuffers(root)) this.options.reservations.expose(buffer)
   }
 
-  /** Upgrade all live and future per-Worker park holds to externally exposed. */
+  /** Upgrade all live and future per-Worker park holds and deferred controls to externally exposed. */
   exposeAllThreadParks(): void {
     this.threadParks.exposeAll()
     this.owners.terminalOutputs.exposeAll()
-    for (const child of this.children.values()) child.outputCharge?.expose()
+    for (const child of this.children.values()) {
+      child.outputCharge?.expose()
+      child.notificationHold?.expose()
+      exposeMainWorkerCharges(child.workerRecord)
+    }
+    for (const handoff of this.#activeHandoffs) handoff.expose()
   }
 
   /** Resolve the root directory transport owning a live child with filesystem context `contextKey`. */
@@ -595,15 +603,21 @@ export class ProcessImages {
     if (!child || child.generation !== generation)
       throw new Error("replacement lost its image owner")
     const handoff = this.#pendingInPlace.get(pid)
+    const successor = this.owners.transport.execSuccessor(pid)
     if (
       handoff &&
       handoff.sourceGeneration === generation &&
-      handoff.state === InPlaceHandoffState.EMPTY
+      handoff.state === InPlaceHandoffState.EMPTY &&
+      successor !== undefined &&
+      this.canReuseInPlace(child, successor)
     ) {
       await runInPlaceStopReplacing(this.inPlaceStopHost(), child, handoff, signal)
       return
     }
-    if (handoff && handoff.sourceGeneration === generation) void handoff.close()
+    if (handoff && handoff.sourceGeneration === generation) {
+      void handoff.close()
+      if (successor) this.admissions.clearInPlace(successor)
+    }
     await this.stopPhysical(child, true)
     if (signal.aborted) return
     const cancelled = Promise.withResolvers<false>()
@@ -666,6 +680,14 @@ export class ProcessImages {
     }
   }
 
+  private canReuseInPlace(child: RuntimeChild, successor: WorkerProcessTransport): boolean {
+    if (this.options.processesPrivate?.() === false) return false
+    if (this.options.canSpeculateMain?.() === false) return false
+    if (!this.owners.workers.speculatesMain) return false
+    if (this.handedOut(child.transport) || this.handedOut(successor)) return false
+    return true
+  }
+
   private planInPlaceExec(
     pid: number,
     resolved: ResolvedExecutable,
@@ -682,6 +704,7 @@ export class ProcessImages {
       pendingInPlace: this.#pendingInPlace,
       activeHandoffs: this.#activeHandoffs,
       currentChild: (child) => this.currentChild(child),
+      canReuseInPlace: (child, successor) => this.canReuseInPlace(child, successor),
     }
     return planInPlaceExec(planHost, pid, resolved, transport)
   }
@@ -700,7 +723,8 @@ export class ProcessImages {
 
   stopAll(): Promise<void>[] {
     this.#threads.dispose()
-    for (const child of this.children.values()) child.execUnwind?.resolve(false)
+    const disposed = new Error("Process broker is disposed")
+    for (const child of this.children.values()) child.execUnwind?.fail(disposed)
     const childStops = Array.from(this.children.values(), (child) =>
       Promise.resolve().then(() => this.stop(child)),
     )
@@ -1165,8 +1189,10 @@ export class ProcessImages {
       return true
     }
     if (data.type === WorkerMessageType.OBSERVATION_ERROR) {
-      child.execUnwind?.resolve(false)
-      this.host.report(new Error(data.message))
+      const error = new Error(data.message)
+      child.idleFailure ??= { error }
+      child.execUnwind?.fail(error)
+      this.host.report(error)
       return true
     }
     if (data.type === WorkerMessageType.TERMINAL_OUTPUT) {
@@ -1175,11 +1201,13 @@ export class ProcessImages {
       return true
     }
     if (data.type === WorkerMessageType.EXEC_UNWOUND) {
-      if (data.generation === child.generation) child.execUnwind?.resolve(true)
+      child.execUnwind?.acknowledge(data.generation)
       return true
     }
     if (data.type === WorkerMessageType.IDLE_FAILED) {
-      child.execUnwind?.resolve(false)
+      const error = new ProcessError(ProcessErrno.IO, `idle exec Worker failed: ${data.message}`)
+      child.idleFailure ??= { error }
+      child.execUnwind?.fail(error)
       return true
     }
     return false
@@ -1212,10 +1240,12 @@ export class ProcessImages {
       return
     }
     if (data.type === WorkerMessageType.CLEANUP_ERROR) {
-      child.execUnwind?.resolve(false)
+      const cleanupError = new Error(`Worker replacement cleanup: ${data.message}`)
+      child.idleFailure ??= { error: cleanupError }
+      child.execUnwind?.fail(cleanupError)
       if (this.options.table.get(context.pid)?.image.phase === ImagePhase.RETIRING) {
         child.failed = true
-        context.fail(new Error(`Worker replacement cleanup: ${data.message}`))
+        context.fail(cleanupError)
         return
       }
       if (replacedCleanupFailed(context, data)) return
@@ -1232,7 +1262,7 @@ export class ProcessImages {
       options.onMessage?.(data, context)
       return
     }
-    child.execUnwind?.resolve(false)
+    child.execUnwind?.fail(new Error("Worker ended during in-place exec unwind"))
     if (!deferCompletion(child, data, this.host)) this.finishWorkerMessage(child, data, entered)
   }
   private childProcessMessage(
@@ -1302,7 +1332,9 @@ export class ProcessImages {
       return
     }
     child.failed = true
-    child.execUnwind?.resolve(false)
+    child.execUnwind?.fail(
+      event.error ?? new Error(event.message || "Worker failed during in-place exec unwind"),
+    )
     confirmClaimantCrash(child, MAIN_THREAD_ID)
     let status: number
     try {
