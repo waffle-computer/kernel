@@ -25,7 +25,6 @@ import {
 import { DiskfsAllocator, type AllocatorSnapshot } from "./allocator.js"
 import { CowBTree, type BTreeStorage } from "./btree.js"
 import {
-  decodeDirEntry,
   digestToHex,
   diskVersionTokens,
   type DiskVersionTokens,
@@ -56,7 +55,7 @@ import { BLOCKS_PER_EXTENT, bytesToUuid, type PhysicalRef } from "./format.js"
 import { runBoundedTracingGc, type DiskfsGcHost, type GcMetrics, type GcOptions } from "./gc.js"
 import { ReadEpochs, type GcPacerOptions } from "./gc-pacer.js"
 import { DiskfsGcSchedule, type DiskfsGcScheduleHost } from "./gc-schedule.js"
-import { KeyTag, encodeDirEntryKey, encodeU64Key, validateDiskfsKey } from "./keys.js"
+import { KeyTag, encodeU64Key, validateDiskfsKey } from "./keys.js"
 import { DiskInodeCache } from "./inode-cache.js"
 import { DiskReadView } from "./read-view.js"
 import { applyDiskfsMutation, type DiskfsMutationHost } from "./mutations.js"
@@ -82,6 +81,7 @@ import {
   cacheDiskDataBlock,
   createDiskDirEntryOps,
   deleteDiskInodeAndBlocks,
+  lookupDiskEntry,
   reclaimDiskOpenOrphanIfDead,
   readDiskDataBlock,
   readDiskDirectoryPage,
@@ -89,6 +89,7 @@ import {
   readDiskParentLinks,
   readDiskRawBlock,
   readDiskRawBlockDirect,
+  readDiskSymlink,
   warmDiskMetadataTrees,
   type CachedDataBlock,
   type DiskDirEntryHost,
@@ -119,7 +120,11 @@ import { EpochBlocks, type EpochBlocksHost } from "./commit/epoch-blocks.js"
 import { CommitRoom, type CommitRoomHost } from "./commit/commit-room.js"
 import { compareTrees, countHeldBlocks, findLiveBlocks } from "./commit/live-blocks.js"
 import { dropWaitingBlocks } from "./commit/waiting-blocks.js"
-import { loadDiskfsAllocator, runDiskfsCrashRecovery } from "./commit/recovery.js"
+import {
+  finishDiskfsRollback,
+  loadDiskfsAllocator,
+  runDiskfsCrashRecovery,
+} from "./commit/recovery.js"
 import {
   attachWritePressure,
   runAcceptedEpochSync,
@@ -511,19 +516,9 @@ export class DiskfsDriver implements FilesystemDriver {
     directory: InodeId,
     name: Uint8Array,
   ): Promise<LookupResult | undefined> {
-    return this.reads.run(async () => {
-      // One snapshot for the entry and its inode: a rename between the two may free the old target.
-      const { dirEntries, inodes } = this.view.roots
-      const dir = await this.view.directory(directory, inodes)
-      const raw = await this.btree.getRaw(dirEntries, encodeDirEntryKey(dir.ino, name))
-      if (!raw) return undefined
-      const entry = decodeDirEntry(raw)
-      const target = await this.view.inode(entry.targetIno, inodes)
-      return {
-        inode: this.versions.record(target),
-        entryVersion: this.versions.entryVersion(dir.ino, entry.entryVersion),
-      }
-    })
+    return this.reads.run(() =>
+      lookupDiskEntry(this.view, this.btree, this.versions, directory, name),
+    )
   }
 
   getattr(_context: CallerContext, inode: InodeId): Promise<InodeRecord> {
@@ -531,13 +526,7 @@ export class DiskfsDriver implements FilesystemDriver {
   }
 
   readlink(_context: CallerContext, inode: InodeId): Promise<ReadlinkResult> {
-    return this.reads.run(async () => {
-      const node = await this.view.inode(inode)
-      if (node.kind !== NodeKinds.SYMLINK || !node.inlineData) {
-        throw new VfsErrnoError(Errno.EINVAL, "Not a symlink")
-      }
-      return { target: new Uint8Array(node.inlineData), magicLink: false }
-    })
+    return this.reads.run(() => readDiskSymlink(this.view, inode))
   }
 
   readPages(
@@ -648,12 +637,18 @@ export class DiskfsDriver implements FilesystemDriver {
         canAcceptPressureSync: () =>
           !this.readOnlyDriver &&
           !this.closing &&
+          !this.disk.holding &&
           this.hasPendingWrites &&
           this.dirty &&
           !this.commitFailure,
       },
       targetEpoch,
     )
+  }
+
+  /** Whether the underlying storage gate is currently holding disk I/O (e.g. during park). */
+  get isHolding(): boolean {
+    return this.disk.holding === true
   }
 
   /** Whether `epoch` is still the active working epoch's outcome promise. */
@@ -1303,25 +1298,18 @@ export class DiskfsDriver implements FilesystemDriver {
     this.roots = cloneRoots(snap.roots)
     this.openOrphanCount = snap.openOrphanCount
     this.persistedStageCount = snap.persistedStageCount
-    // Invalidate live stages whose uncommitted creation/appends just rolled back!
-    for (const [id, st] of Array.from(this.activeStages)) {
-      if (!st.dirtySinceCommit) continue
-      st.closed = true
-      this.activeStages.delete(id)
-    }
-    this.pendingBlocks.clear()
-    this.dataCache.clear()
-    this.inodeCache.clear()
-    this.btree.clearCache()
     this.dirty = false
     this.commitFailure = undefined
-    for (const listener of this.rollbackListeners) {
-      try {
-        listener()
-      } catch {
-        // Keep delivering rollback fences to all observers.
-      }
-    }
+    finishDiskfsRollback(
+      this.activeStages,
+      [
+        this.pendingBlocks,
+        this.dataCache,
+        this.inodeCache,
+        { clear: () => this.btree.clearCache() },
+      ],
+      this.rollbackListeners,
+    )
   }
 
   onRollback(listener: () => void): () => void {

@@ -214,7 +214,6 @@ export interface OfdHost {
   readonly inodeWrites: InodeWriteSerializer
   runSerializedMutation<T>(fn: () => Promise<T>): Promise<T>
   hasWritePressure(): boolean
-  notifyNamespaceChange(): void
   notifyDriverWriteWithoutInode(
     driver: FilesystemDriver,
     writePressure?: AcceptedWritePressure,

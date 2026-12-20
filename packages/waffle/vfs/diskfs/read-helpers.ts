@@ -8,7 +8,9 @@ import {
   type EntryVersion,
   type InodeId,
   type InodeRecord,
+  type LookupResult,
   type ParentLink,
+  type ReadlinkResult,
 } from "../types.js"
 import type { CowBTree } from "./btree.js"
 import {
@@ -18,7 +20,9 @@ import {
   encodeOrphan,
   verifyDataBlock,
   type DiskInode,
+  type DiskVersionTokens,
 } from "./codec.js"
+import type { DiskReadView } from "./read-view.js"
 import type { ExtentDisk, ExtentWriteBatchItem } from "./disk.js"
 import {
   CorruptDiskError,
@@ -643,4 +647,34 @@ export async function readDiskParentLinks(
     links.push({ parent: decoded.parentIno, name: decoded.name })
   }
   return { links, truncated }
+}
+
+/** Look up `name` in `directory` against one consistent root snapshot. */
+export async function lookupDiskEntry(
+  view: DiskReadView,
+  btree: CowBTree,
+  versions: DiskVersionTokens,
+  directory: InodeId,
+  name: Uint8Array,
+): Promise<LookupResult | undefined> {
+  // One snapshot for the entry and its inode: a rename between the two may free the old target.
+  const { dirEntries, inodes } = view.roots
+  const dir = await view.directory(directory, inodes)
+  const raw = await btree.getRaw(dirEntries, encodeDirEntryKey(dir.ino, name))
+  if (!raw) return undefined
+  const entry = decodeDirEntry(raw)
+  const target = await view.inode(entry.targetIno, inodes)
+  return {
+    inode: versions.record(target),
+    entryVersion: versions.entryVersion(dir.ino, entry.entryVersion),
+  }
+}
+
+/** Read a symlink target from `view` or throw `EINVAL` for non-symlinks. */
+export async function readDiskSymlink(view: DiskReadView, inode: InodeId): Promise<ReadlinkResult> {
+  const node = await view.inode(inode)
+  if (node.kind !== NodeKinds.SYMLINK || !node.inlineData) {
+    throw new VfsErrnoError(Errno.EINVAL, "Not a symlink")
+  }
+  return { target: new Uint8Array(node.inlineData), magicLink: false }
 }

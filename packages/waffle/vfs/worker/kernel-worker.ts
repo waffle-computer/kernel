@@ -1104,6 +1104,7 @@ export class VfsKernelWorkerHost {
     const failures = await closeUnmountedDisk(mounted)
     if (failures.length > 0) this.closeFailures.set(mounted, failures)
     this.retiringDisks.delete(mounted)
+    this.bgSync.forgetDriver(mounted.driver)
   }
 
   /**
@@ -1450,6 +1451,7 @@ export class VfsKernelWorkerHost {
       return await park.park()
     } finally {
       if (park.parked) this.bgSync.onParked()
+      else this.bgSync.onReattached()
     }
   }
 

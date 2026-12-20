@@ -1006,7 +1006,6 @@ export class VfsEngine {
       inodeWrites: this.inodeWrites,
       runSerializedMutation: (fn) => this.runSerializedMutation(fn),
       hasWritePressure: () => this.changes.hasDriverChangeListeners,
-      notifyNamespaceChange: () => this.changes.notifyNamespaceChange(),
       notifyDriverWriteWithoutInode: (driver, writePressure) => {
         this.changes.notifyNamespaceChange()
         this.changes.notifyDriverChange(driver, true, writePressure)

@@ -13,9 +13,11 @@ import { BLOCK_SIZE, DriverKind, StorageBackend } from "../vfs/types.js"
 import {
   BG_SYNC_DEBOUNCE_MS,
   BG_SYNC_MAX_WAIT_MS,
+  BackgroundSyncScheduler,
   FIRST_COMMIT_RETRY_MS,
   MAX_COMMIT_RETRY_MS,
   type BackgroundSyncClock,
+  type BackgroundSyncDriver,
 } from "../vfs/worker/host/background-sync.js"
 import { VfsKernelWorkerHost } from "../vfs/worker/kernel-worker.js"
 import { KernelRequestType, type KernelWorkerRequest } from "../vfs/worker/protocol.js"
@@ -960,7 +962,17 @@ test("park clears pending timer and window cleanly and reattach resumes writes m
   expect(clock.firedCount).toBe(firedAtDispose)
 })
 
-test("buffered write on an already-gated volume during closeGates is scheduled after reattach", async () => {
+async function createTwoVolumeParkPauseHarness(
+  primaryName: string,
+  secondaryName: string,
+  mountTmpfs: boolean,
+): Promise<{
+  clock: ControlledSyncClock
+  getEngine: () => ObservingEngine
+  fs: SharedFilesystem
+  page: DrivenPage
+  holdVolumeBPublish: () => { entered: Promise<void>; release: () => void }
+}> {
   withBrowserStorage()
   const clock = new ControlledSyncClock()
   let engine!: ObservingEngine
@@ -987,7 +999,7 @@ test("buffered write on an already-gated volume during closeGates is scheduled a
       worker: () => new Kernel() as unknown as Worker,
       opfsIo: () => new GatedOpfsWorker().asWorker(),
       storage: "opfs",
-      name: "park-close-gates-a",
+      name: primaryName,
       workspaceOwnership: { onBusy: "error", park: "hidden" },
     },
     undefined,
@@ -1000,39 +1012,54 @@ test("buffered write on an already-gated volume during closeGates is scheduled a
     await fs.dispose()
   })
   await fs.ready()
+  if (mountTmpfs) await fs.mounts.mount({ at: "/tmp", type: DriverKind.TMPFS })
   const enginesBeforeMount = engines.length
-  const secondWorkspace = await createBrowserWorkspacesApi().create({ name: "park-close-gates-b" })
+  const secondWorkspace = await createBrowserWorkspacesApi().create({ name: secondaryName })
   await fs.mounts.mount(diskMount(secondWorkspace.id))
   expect(engines.length).toBeGreaterThan(enginesBeforeMount)
+  const holdVolumeBPublish = () => {
+    const entered = Promise.withResolvers<void>()
+    const releaseB = Promise.withResolvers<void>()
+    releases.push(releaseB.resolve)
+    const engineB = engines.at(-1)!
+    const originalHandle = engineB.handle.bind(engineB)
+    let holdNextPublish = true
+    engineB.handle = async (request) => {
+      if (holdNextPublish && request.kind === OpfsIoKind.PUBLISH_ROOT) {
+        holdNextPublish = false
+        entered.resolve()
+        await releaseB.promise
+      }
+      return originalHandle(request)
+    }
+    return { entered: entered.promise, release: releaseB.resolve }
+  }
+  return { clock, getEngine: () => engine, fs, page, holdVolumeBPublish }
+}
+
+test("buffered write on an already-gated volume during closeGates is scheduled after reattach", async () => {
+  const { clock, getEngine, fs, page, holdVolumeBPublish } = await createTwoVolumeParkPauseHarness(
+    "park-close-gates-a",
+    "park-close-gates-b",
+    false,
+  )
+  const engine = getEngine()
 
   await fs.writeFile("/a.txt", "before-park")
   await fs.writeFile("/mnt/b.txt", "before-park-b")
 
   // Pause volume B's park root publication so volume A is already gated while park.parked is false.
-  const entered = Promise.withResolvers<void>()
-  const releaseB = Promise.withResolvers<void>()
-  releases.push(releaseB.resolve)
-  const engineB = engines.at(-1)!
-  const originalHandle = engineB.handle.bind(engineB)
-  let holdNextPublish = true
-  engineB.handle = async (request) => {
-    if (holdNextPublish && request.kind === OpfsIoKind.PUBLISH_ROOT) {
-      holdNextPublish = false
-      entered.resolve()
-      await releaseB.promise
-    }
-    return originalHandle(request)
-  }
+  const hold = holdVolumeBPublish()
 
   const root = await fs.root("/")
   const fileA = await root.open("a.txt", { access: "readwrite" })
   page.emit(PageSignal.Hidden)
-  await entered.promise
+  await hold.entered
   expect(fs.state.parked).not.toBe(true)
 
   // Land a buffered write on already-gated volume A before closeGates finishes.
   await fileA.write(enc.encode("during-close-gates"), { offset: 0n })
-  releaseB.resolve()
+  hold.release()
   await waitForFsState(fs, (state) => state.parked === true)
   expect(clock.pendingCount).toBe(0)
 
@@ -1222,4 +1249,122 @@ test("metadata changes schedule background saves, cache invalidations alone do n
   expect(engine.kernelSyncTimes.length).toBe(syncsBeforeWake)
   expect(diskB2.publishes).toBe(b2PublishesBefore)
   expect(clock.pendingCount).toBe(0)
+})
+
+test("4 MiB buffered write on an already-gated volume during closeGates does not wedge park or tmpfs", async () => {
+  const { clock, getEngine, fs, page, holdVolumeBPublish } = await createTwoVolumeParkPauseHarness(
+    "park-pressure-a",
+    "park-pressure-b",
+    true,
+  )
+  const engine = getEngine()
+
+  await fs.writeFile("/a.bin", "init")
+  await fs.writeFile("/mnt/b.txt", "before-park-b")
+
+  const hold = holdVolumeBPublish()
+
+  const root = await fs.root("/")
+  const fileA = await root.open("a.bin", { access: "readwrite" })
+  page.emit(PageSignal.Hidden)
+  await hold.entered
+  expect(fs.state.parked).not.toBe(true)
+
+  // Write 4 MiB (1,024 blocks) on already-gated volume A while volume B is still closing gates.
+  const fourMib = new Uint8Array(1_024 * BLOCK_SIZE).fill(0x5a)
+  await fileA.write(fourMib, { offset: 0n })
+  hold.release()
+  await waitForFsState(fs, (state) => state.parked === true)
+
+  // Neither volume A's commitChain nor the global mutationChain (tmpfs) may be wedged while parked.
+  await fileA.write(enc.encode("tail"), { offset: BigInt(fourMib.byteLength) })
+  await fs.writeFile("/tmp/alive.txt", "ok")
+  expect(dec.decode(await fs.readFile("/tmp/alive.txt"))).toBe("ok")
+
+  // Reattach schedules and commits volume A's pending writes cleanly.
+  page.emit(PageSignal.Visible)
+  await waitForFsState(fs, (state) => state.parked === false)
+  expect(clock.pendingCount).toBe(1)
+  await clock.advanceBy(BG_SYNC_DEBOUNCE_MS)
+  expect(engine.kernelSyncTimes.length).toBeGreaterThanOrEqual(1)
+
+  await fileA.close()
+  await root.close()
+})
+
+test("unmounting the last owned disk prunes scheduler state eagerly and on wake", async () => {
+  const clock = new ControlledSyncClock()
+  const synced: BackgroundSyncDriver[] = []
+  let owned = true
+  let canSync = true
+  const driverA: BackgroundSyncDriver = {
+    awaitsRetry: false,
+    hasPendingWrites: true,
+    isHolding: false,
+    isWorkingEpoch: () => true,
+  }
+  const driverB: BackgroundSyncDriver = {
+    awaitsRetry: false,
+    hasPendingWrites: false,
+    isHolding: false,
+    isWorkingEpoch: () => true,
+  }
+  const scheduler = new BackgroundSyncScheduler<BackgroundSyncDriver>(
+    {
+      canSync: () => canSync,
+      isParked: () => false,
+      isOwnedDriver: (driver) => owned && (driver === driverA || driver === driverB),
+      ownedDrivers: () => (owned ? [driverA, driverB] : []),
+      syncDriver: async (driver) => {
+        synced.push(driver)
+      },
+      syncPressureEpoch: async () => undefined,
+    },
+    clock,
+  )
+
+  // Last owned disk unmounts while a wake is armed without forgetDriver: onWake must prune it.
+  scheduler.noteChange(driverA, true)
+  expect(clock.pendingCount).toBe(1)
+  owned = false
+  canSync = false
+  await clock.advanceBy(BG_SYNC_DEBOUNCE_MS)
+  expect(synced).toEqual([])
+  expect(clock.pendingCount).toBe(0)
+
+  // Re-enabling ownership and triggering work on driverB must never resurrect pruned driverA.
+  owned = true
+  canSync = true
+  scheduler.noteChange(driverB, true)
+  await clock.advanceBy(BG_SYNC_DEBOUNCE_MS)
+  expect(synced).toEqual([driverB])
+
+  // Eager forgetDriver cancels an armed timer and removes the driver immediately.
+  scheduler.noteChange(driverA, true)
+  expect(clock.pendingCount).toBe(1)
+  scheduler.forgetDriver(driverA)
+  expect(clock.pendingCount).toBe(0)
+  await clock.advanceBy(IDLE_SETTLE_MS)
+  expect(synced).toEqual([driverB])
+
+  // End-to-end Worker host: unmounting the sole Diskfs mount cancels its armed timer eagerly.
+  const disk = new ControllableDisk()
+  const harness = await createWorkerHarness({
+    disks: new Map([["solo", disk]]),
+    mounts: [
+      { at: "/", type: DriverKind.TMPFS },
+      { at: "/solo", workspace: "solo" },
+    ],
+  })
+  await harness.request({
+    type: KernelRequestType.WRITE_FILE,
+    path: "/solo/item.txt",
+    bytes: enc.encode("hello"),
+  })
+  expect(harness.clock.pendingCount).toBe(1)
+  const mount = harness.engine.listMounts().find((m) => dec.decode(m.at) === "/solo")!
+  await harness.request({ type: KernelRequestType.MOUNT_REMOVE, mountId: mount.id })
+  expect(harness.clock.pendingCount).toBe(0)
+  await harness.clock.advanceBy(IDLE_SETTLE_MS)
+  expect(harness.clock.pendingCount).toBe(0)
 })

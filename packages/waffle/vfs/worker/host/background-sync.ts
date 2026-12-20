@@ -42,6 +42,7 @@ const HOST_BACKGROUND_SYNC_CLOCK: BackgroundSyncClock = {
 export interface BackgroundSyncDriver {
   readonly awaitsRetry: boolean
   readonly hasPendingWrites: boolean
+  readonly isHolding: boolean
   isWorkingEpoch(epoch: Promise<CommitReceipt>): boolean
 }
 
@@ -111,7 +112,7 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
       this.cancelArmedTimer()
       return
     }
-    if (!this.host.isOwnedDriver(driver)) return
+    if (!this.host.isOwnedDriver(driver) || driver.isHolding) return
     const state = this.stateFor(driver)
     if (this.tryHandleWritePressure(driver, state, writePressure)) return
     if (driver.awaitsRetry && !mayFreeRoom) {
@@ -128,6 +129,15 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
     this.reconcileTimer()
   }
 
+  /** Forget an unmounted/closed driver eagerly so its reference and timer never linger. */
+  forgetDriver(driver: D): void {
+    const state = this.drivers.get(driver)
+    if (!state) return
+    state.attemptGen++
+    this.drivers.delete(driver)
+    this.reconcileTimer()
+  }
+
   /** Storage parked: drop pre-park timer, per-driver windows, pressure signals, and in-flight follow-ups. */
   onParked(): void {
     for (const state of this.drivers.values()) state.attemptGen++
@@ -135,11 +145,12 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
     this.cancelArmedTimer()
   }
 
-  /** Storage reattached: schedule each owned driver's pending in-memory writes or retries. */
+  /** Storage reattached (or park aborted): schedule each owned driver's pending writes or retries. */
   onReattached(): void {
     if (this.disposed || !this.host.canSync() || this.host.isParked()) return
     const now = this.clock.now()
     for (const driver of this.host.ownedDrivers()) {
+      if (driver.isHolding) continue
       if (driver.awaitsRetry) {
         const state = this.stateFor(driver)
         state.retryDelayMs = FIRST_COMMIT_RETRY_MS
@@ -209,8 +220,21 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
     if (isIdleState(state)) this.drivers.delete(driver)
   }
 
+  private pruneUnownedDrivers(): void {
+    for (const [driver, state] of Array.from(this.drivers)) {
+      if (this.host.isOwnedDriver(driver)) continue
+      state.attemptGen++
+      this.drivers.delete(driver)
+    }
+  }
+
   private reconcileTimer(): void {
-    if (this.disposed || !this.host.canSync() || this.host.isParked()) {
+    if (this.disposed || this.host.isParked()) {
+      this.cancelArmedTimer()
+      return
+    }
+    if (!this.host.canSync()) {
+      this.pruneUnownedDrivers()
       this.cancelArmedTimer()
       return
     }
@@ -235,6 +259,7 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
         this.drivers.delete(driver)
         continue
       }
+      if (driver.isHolding) continue
       const due = this.driverDueAt(driver, state, now)
       if (due === undefined) continue
       earliest = earliest === undefined ? due : Math.min(earliest, due)
@@ -267,7 +292,11 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
   private onWake(gen: number): void {
     if (gen !== this.timerGen) return
     this.clearArmedTimerFields()
-    if (this.disposed || !this.host.canSync() || this.host.isParked()) return
+    if (this.disposed || this.host.isParked()) return
+    if (!this.host.canSync()) {
+      this.pruneUnownedDrivers()
+      return
+    }
     const now = this.clock.now()
     const dueNormal: Array<[D, DriverSyncState]> = []
     const dueRetry: Array<[D, DriverSyncState]> = []
@@ -291,7 +320,7 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
       this.drivers.delete(driver)
       return
     }
-    if (state.inFlightAuto) return
+    if (state.inFlightAuto || driver.isHolding) return
     if (state.firstDirtyAt !== undefined && state.lastDirtyAt !== undefined) {
       if (targetWakeAt(state.firstDirtyAt, state.lastDirtyAt) > now) return
       state.firstDirtyAt = undefined
@@ -361,9 +390,10 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
       this.disposed ||
       !this.host.canSync() ||
       this.host.isParked() ||
-      !this.host.isOwnedDriver(driver)
+      !this.host.isOwnedDriver(driver) ||
+      driver.isHolding
     ) {
-      this.drivers.delete(driver)
+      if (!driver.isHolding) this.drivers.delete(driver)
       this.reconcileTimer()
       return
     }
