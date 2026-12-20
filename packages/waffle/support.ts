@@ -3,13 +3,16 @@ export interface RuntimeSupport {
   readonly worker: boolean
   /** Shared memory was written in a module worker and read back by the page. */
   readonly sharedArrayBuffer: boolean
+  /** `false` when WebGPU is unavailable or skipped via `{ webgpu: false }`. */
   readonly webgpu: boolean
   /** Omitted unless the JSPI smoke test was requested. */
   readonly jspi?: boolean
 }
 
-/** @public Selects the optional live JSPI check. */
+/** @public Selects optional live capability checks. */
 export interface RuntimeSupportOptions {
+  /** Whether to probe WebGPU adapter and device creation. Defaults to `true`. */
+  readonly webgpu?: boolean
   readonly jspi?: boolean
 }
 
@@ -137,7 +140,7 @@ export async function probeRuntimeSupport(
 ): Promise<RuntimeSupport> {
   const [worker, webgpu, jspi] = await Promise.all([
     probeWorker(),
-    probeWebGpu(),
+    options.webgpu === false ? false : probeWebGpu(),
     options.jspi ? probeJspi() : undefined,
   ])
   return { ...worker, webgpu, ...(jspi === undefined ? {} : { jspi }) }
