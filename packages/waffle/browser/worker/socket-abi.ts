@@ -36,6 +36,7 @@ import {
   typedArrayLength,
   typedArraySet,
   typedArraySubarray,
+  rethrowStackExhaustion,
   wasmMemoryBytes,
 } from "../../proc/intrinsics.ts"
 
@@ -206,7 +207,8 @@ export function createRuntimeNetImports(options: SocketAbiOptions): RuntimeNetIm
     let handle: number
     try {
       handle = host.adoptKernelFd(kernelFd, "socket", expectedSlotIncarnation)
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       return -EBADF
     }
     const expectedGrant = resolveSocketGrant(host.descriptorControl, handle)
@@ -222,6 +224,7 @@ export function createRuntimeNetImports(options: SocketAbiOptions): RuntimeNetIm
     try {
       guestFd = descriptors.add(desc, { rightsBase, rightsInheriting: 0n, cloexec })
     } catch (error) {
+      rethrowStackExhaustion(error)
       host.release(handle)
       return isInstance(error, RangeErrorConstructor) ? -EMFILE : -EBADF
     }
@@ -240,7 +243,8 @@ export function createRuntimeNetImports(options: SocketAbiOptions): RuntimeNetIm
     try {
       const handle = host.adoptKernelFd(kernelFd, "socket", expectedSlotIncarnation)
       host.release(handle)
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       // Slot was already closed or replaced by a sibling; never touch the replacement.
     }
   }
@@ -307,7 +311,8 @@ export function createRuntimeNetImports(options: SocketAbiOptions): RuntimeNetIm
         refuseUnmappableEndpoint(entry.resource)
       }
       return true
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       return false
     }
   }

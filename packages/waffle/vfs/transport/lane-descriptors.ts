@@ -1,4 +1,6 @@
+import { RIGHT_FD_WRITE } from "../../core/rights.js"
 import type { FsContext } from "../kernel/process-table.js"
+import type { RequestSnapshot } from "./dispatcher-state.js"
 import { ROOT_GRANT_AUTHORITY_FD } from "./slot-description.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { DescriptorBorrow, ProcessFdEntry, ProcessFdTable } from "../kernel/ofd.js"
@@ -99,4 +101,21 @@ export class LaneDescriptors implements DescriptorBorrow {
     this.entries.length = 0
     this.retained = false
   }
+}
+
+/** The private mode is only for a checked, unpositioned stderr transfer. */
+export function requireDiagnosticWrite(req: RequestSnapshot, file: boolean): void {
+  const right = req.grantRequirements[0]
+  if (
+    !file ||
+    req.arg0 !== 2n ||
+    req.arg1 !== 0n ||
+    req.arg2 <= 0n ||
+    req.grantRequirements.length !== 1 ||
+    right?.fd !== 2 ||
+    right.right !== RIGHT_FD_WRITE ||
+    right.inheriting ||
+    right.anyOf
+  )
+    throw new VfsErrnoError(Errno.EINVAL, "invalid diagnostic write")
 }

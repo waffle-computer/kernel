@@ -9,6 +9,7 @@ import {
   typedArraySet,
   wasmMemoryBuffer,
   wasmMemoryByteLength,
+  rethrowStackExhaustion,
   wasmMemoryBytes,
 } from "../../proc/intrinsics.js"
 import { ContinuationFailure } from "./completion.js"
@@ -76,6 +77,7 @@ export function capture(
       ])
     }
   } catch (error) {
+    rethrowStackExhaustion(error)
     errno = !allocated && isFailedAllocation(error) ? ENOMEM : EAGAIN
   }
   if (!errno) beforeFinish?.()

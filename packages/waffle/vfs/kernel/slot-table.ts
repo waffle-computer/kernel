@@ -18,6 +18,7 @@ import {
   typedArrayByteOffset,
   objectFreeze,
   typedArrayLength,
+  rethrowStackExhaustion,
 } from "../../proc/intrinsics/core.js"
 import { SLOT_CLOSED, type SlotClosed } from "../../core/slot-closed.js"
 import type { SlotKindValue } from "../../core/slot-kind.js"
@@ -37,7 +38,8 @@ export function sharedArrayBufferByteLength(value: unknown): number | undefined 
   if (!sabByteLengthGetter || typeof value !== "object" || value === null) return undefined
   try {
     return reflectApply(sabByteLengthGetter, value, []) as number
-  } catch {
+  } catch (error) {
+    rethrowStackExhaustion(error)
     return undefined
   }
 }

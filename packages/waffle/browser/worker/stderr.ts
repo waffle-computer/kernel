@@ -1,5 +1,5 @@
 import { isSlotRelayedEndpoint } from "../../core/descriptor-adopt.js"
-import { WasiExit } from "../../core/index.js"
+import { WasiExit, type Wasi } from "../../core/index.js"
 import type { Descriptor, DescriptorTable } from "../../core/descriptors.js"
 import { descriptorSlotIncarnation, descriptorSlotDescId } from "../../core/descriptor-binding.js"
 import { NodeKinds } from "../../core/node-kinds.js"
@@ -14,7 +14,9 @@ import {
 } from "../../core/slot-kind.js"
 import { SLOT_CLOSED } from "../../core/slot-closed.js"
 import { EBADF, EAGAIN, ENOTSUP } from "../../core/control/errno.js"
-import type { DiagnosticDeadline } from "../../core/control/diagnostic.js"
+import { DiagnosticDeadline } from "../../core/control/diagnostic.js"
+import type { TerminalOutputWriter } from "../terminal-output.js"
+import type { RuntimeWorkerMessage } from "./contracts.js"
 import {
   typedArrayLength,
   reflectApply,
@@ -38,8 +40,8 @@ import { posixToWasiErrno } from "../../vfs/wasi/errno-map.js"
 import type { VfsRuntimeClient } from "../../vfs/runtime-bridge.js"
 import { drainWithin } from "../diagnostic.js"
 import { diagnosticStream } from "../guarded-stream.js"
-import type { DiagnosticOutput } from "./stdio.js"
-import { describeWorkerError } from "./completion.js"
+import { diagnosticOutput, type DiagnosticOutput } from "./stdio.js"
+import { describeWorkerError, type cleanupReport } from "./completion.js"
 import { writeWorkerFile } from "./job-stop.js"
 
 const STDERR = 2
@@ -205,4 +207,47 @@ export async function writeRuntimeDiagnostic(error: unknown, sink: DiagnosticSin
   }
   const bytes = encodeUtf8Text(`${describeWorkerError(error)}\n`)
   await drainWithin(bytes, writer, deadline)
+}
+
+export interface WorkerFailureDelivery {
+  readonly fs: VfsRuntimeClient
+  readonly wasi: Wasi | null
+  readonly revoked: () => boolean
+  readonly diagnosticClock?: () => number
+  readonly createTerminal?: (
+    deadline: DiagnosticDeadline,
+  ) => (slot: SharedSlotSnapshot, data: Uint8Array) => number
+  readonly offerOutput?: TerminalOutputWriter["tryWrite"]
+  readonly postToHost: (message: RuntimeWorkerMessage) => void
+  readonly defaultTarget?: (entry: Descriptor) => 1 | 2 | undefined
+  readonly pendingLanding: boolean
+  readonly onDeadline: (deadline: DiagnosticDeadline) => void
+}
+
+export async function deliverWorkerFailure(
+  error: unknown,
+  report: ReturnType<typeof cleanupReport>,
+  ctx: WorkerFailureDelivery,
+): Promise<void> {
+  try {
+    const deadline = new DiagnosticDeadline(
+      () => !ctx.wasi?.descriptors.kernelAttached || !ctx.revoked(),
+      ctx.diagnosticClock,
+    )
+    ctx.onDeadline(deadline)
+    ctx.fs.client.finishWithin(deadline)
+    const terminal = ctx.createTerminal?.(deadline)
+    if (ctx.wasi)
+      await writeRuntimeDiagnostic(error, {
+        fs: ctx.fs,
+        table: ctx.wasi.descriptors,
+        deadline,
+        terminal,
+        output: diagnosticOutput(ctx.offerOutput, ctx.postToHost),
+        defaultTarget: ctx.defaultTarget,
+        pendingLanding: ctx.pendingLanding,
+      })
+  } catch (failure) {
+    report.diagnostic(failure)
+  }
 }

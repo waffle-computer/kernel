@@ -53,6 +53,8 @@ export {
   weakMapSet,
   weakMapHas,
   weakMapDelete,
+  isStackExhaustion,
+  rethrowStackExhaustion,
 } from "./intrinsics/core.ts"
 export {
   MessageChannelConstructor,

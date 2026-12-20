@@ -915,6 +915,7 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
           },
         })
         const dirMock = {
+          isSameEntry: async (other: unknown) => other === dirMock,
           getDirectoryHandle: async () => dirMock,
           getFileHandle: async (fileName: string, opts?: { create?: boolean }) => {
             if (!files.has(fileName)) {
@@ -1400,6 +1401,7 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
       }
     }
     const dirMock = {
+      isSameEntry: async (other: unknown) => other === dirMock,
       getDirectoryHandle: async () => dirMock,
       async *values() {
         yield { name: DISKFS_OPFS_ROOT, kind: "directory" } as const

@@ -9,6 +9,7 @@ import {
   Uint8ArrayConstructor,
   wasmMemoryBuffer,
   wasmMemoryByteLength,
+  rethrowStackExhaustion,
 } from "../../proc/intrinsics.js"
 
 const integer = Number.isInteger
@@ -50,7 +51,8 @@ export function createDisplayImports(
           for (let index = 0; index < surfaces.length; index++)
             dataViewSetUint32(output, index * 4, surfaces[index]!.id, true)
         return surfaces.length
-      } catch {
+      } catch (error) {
+        rethrowStackExhaustion(error)
         return GPU_ERRNO.invalid
       }
     },
@@ -64,7 +66,8 @@ export function createDisplayImports(
           return readSurfaceInfo(new Int32ArrayConstructor(surfaces[index]!.info), output)
         }
         return -EBADF
-      } catch {
+      } catch (error) {
+        rethrowStackExhaustion(error)
         return GPU_ERRNO.invalid
       }
     },

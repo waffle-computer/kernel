@@ -11,7 +11,7 @@ import {
 import { type DescriptorTable, type Readiness, type Stream } from "../../core/descriptors.js"
 import { isStream } from "../../core/descriptor-binding.js"
 import type { OpenedDescriptor } from "../../core/wasi/descriptor-call.js"
-import { objectFreeze } from "../intrinsics/core.js"
+import { objectFreeze, rethrowStackExhaustion } from "../intrinsics/core.js"
 import type { ControlCells } from "../../core/control/cells.js"
 import { EFAULT, ENOSYS } from "../../core/control/errno.js"
 import {
@@ -222,6 +222,7 @@ function invokeCleanup(cleanup: () => void): CleanupResult {
     cleanup()
     return { failed: false, error: undefined }
   } catch (error) {
+    rethrowStackExhaustion(error)
     return { failed: true, error }
   }
 }

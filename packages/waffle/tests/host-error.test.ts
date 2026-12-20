@@ -119,15 +119,25 @@ const propagated = [
   ["a thrown string", "stop"],
 ] as const
 
+/** What `hostErrorErrno` throws for `error`. */
+function thrownBy(error: unknown): { readonly error: unknown } | undefined {
+  try {
+    hostErrorErrno(error)
+  } catch (thrown) {
+    return { error: thrown }
+  }
+  return undefined
+}
+
 for (const [realm, run] of realms) {
   test(`host errors keep their errnos in ${realm}`, () => {
     const errnos = run(() => mapped.map(([, error]) => hostErrorErrno(error)))
     expect(errnos).toEqual(mapped.map(([, , errno]) => errno))
   })
 
-  test(`every other throw has no errno in ${realm}`, () => {
-    const errnos = run(() => propagated.map(([, error]) => hostErrorErrno(error)))
-    expect(errnos).toEqual(propagated.map(() => undefined))
+  test(`every other throw goes on in ${realm}`, () => {
+    const same = run(() => propagated.map(([, error]) => thrownBy(error)?.error === error))
+    expect(same).toEqual(propagated.map(() => true))
   })
 }
 
@@ -174,12 +184,8 @@ for (const [realm, run] of realms) {
   })
 }
 
-/** What a fork reservation returns or throws when the owner's reply throws `failure`. */
-async function reservationOutcome(
-  failure: unknown,
-  realm: (action: () => void) => void,
-  beforeThrow: () => void = () => {},
-): Promise<unknown> {
+/** A command that can fork, whose owner answers a reservation with `answer`. */
+async function forkingCommand(answer: () => number) {
   const bytes = await compileWat(
     "fork-reserve.wat",
     `(module (import "runtime_proc" "${WasmForkImport.Reserve}" (func (result i32))))`,
@@ -196,16 +202,24 @@ async function reservationOutcome(
   )
   const imports = continuation.imports(undefined)
   continuation.bind({ exports: {} }, {
-    client: {
-      continuationReserve: () => {
-        beforeThrow()
-        throw failure
-      },
-    },
+    client: { continuationReserve: answer },
     dispatcher: { dispatchAfterEffect: () => {} },
     checkActive: () => {},
   } as unknown as LiveBindings)
   const reserve = imports.runtime_proc![WasmForkImport.Reserve] as () => number
+  return { continuation, reserve }
+}
+
+/** What a fork reservation returns or throws when the owner's reply throws `failure`. */
+async function reservationOutcome(
+  failure: unknown,
+  realm: (action: () => void) => void,
+  beforeThrow: () => void = () => {},
+): Promise<unknown> {
+  const { reserve } = await forkingCommand(() => {
+    beforeThrow()
+    throw failure
+  })
   let outcome: unknown
   realm(() => {
     try {
@@ -225,9 +239,17 @@ for (const [realm, run] of realms) {
 }
 
 test("a fork reservation rethrows what left a handler, even a failed allocation", async () => {
-  const overflow = new RangeError("Maximum call stack size exceeded")
-  const leaveHandler = () => recordHandlerError(overflow)
-  expect(await reservationOutcome(overflow, (action) => action(), leaveHandler)).toBe(overflow)
+  const failure = failedAllocation()
+  const leaveHandler = () => recordHandlerError(failure)
+  expect(await reservationOutcome(failure, (action) => action(), leaveHandler)).toBe(failure)
+})
+
+test("a stack that ends while a fork is captured stays a stack overflow", async () => {
+  const { continuation, reserve } = await forkingCommand(() => 1)
+  expect(callGuest(reserve)).toBe(0)
+  const overflow = new RangeError("Maximum call stack size exceeded.")
+  expect(continuation.failure(overflow)).toBe(overflow)
+  expect(continuation.failure(new Error("lost"))).toBeInstanceOf(ContinuationFailure)
 })
 
 test("a string that left an earlier handler does not hide a fork's failed allocation", async () => {

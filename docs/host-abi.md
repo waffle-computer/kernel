@@ -387,14 +387,14 @@ initial-thread value to `1` before calling. A local ID means something only in t
 current execution row and image generation. Local 2 of a typed row is that row's
 second thread, never the group leader's. The query reads no guest memory.
 
-| Condition                                                                          | Result                                        |
-| ---------------------------------------------------------------------------------- | --------------------------------------------- |
-| Pending fork landing                                                               | Traps, as every other import does             |
-| Borrowed fork child, or a host without a process owner                             | `-ENOSYS`                                     |
-| `selector < 1` or `selector >= 2^29`                                               | `-EINVAL`, before any lookup                  |
-| No granted, live thread with that local ID in the caller's current generation      | `-ESRCH`                                      |
-| Local `1`                                                                          | The row's execution ID E, the main thread's T |
-| A shared secondary                                                                 | Its T, which `/proc/P/task/T` names           |
+| Condition                                                                     | Result                                        |
+| ----------------------------------------------------------------------------- | --------------------------------------------- |
+| Pending fork landing                                                          | Traps, as every other import does             |
+| Borrowed fork child, or a host without a process owner                        | `-ENOSYS`                                     |
+| `selector < 1` or `selector >= 2^29`                                          | `-EINVAL`, before any lookup                  |
+| No granted, live thread with that local ID in the caller's current generation | `-ESRCH`                                      |
+| Local `1`                                                                     | The row's execution ID E, the main thread's T |
+| A shared secondary                                                            | Its T, which `/proc/P/task/T` names           |
 
 The process owner answers in one turn on the caller's own request lane. It checks the
 caller's row incarnation, generation and admitting epoch, so an exec seal or exit ends
@@ -416,16 +416,16 @@ and sends `sig` to that thread alone. A `sig` of `0` only checks that the thread
 call reads no guest memory and never runs a handler before it returns: a signal the caller
 sends to itself is taken at its next delivery point, like one from another thread.
 
-| Condition                                                                          | Result                       |
-| ---------------------------------------------------------------------------------- | ---------------------------- |
-| Pending fork landing                                                               | Traps, as every import does  |
-| Borrowed fork child, or a host without a process owner                             | `-ENOSYS`                    |
-| `selector < 1` or `selector >= 2^29`                                               | `-EINVAL`, before any lookup |
-| `sig` is not `0`, `1..31` or `34..64`                                              | `-EINVAL`, before any lookup |
-| The process selected its exit                                                      | `0`, nothing is sent         |
-| The process sealed an exec                                                         | `-ESRCH`                     |
-| No granted, live thread with that local ID in the caller's current generation      | `-ESRCH`                     |
-| Otherwise                                                                          | `0`                          |
+| Condition                                                                     | Result                       |
+| ----------------------------------------------------------------------------- | ---------------------------- |
+| Pending fork landing                                                          | Traps, as every import does  |
+| Borrowed fork child, or a host without a process owner                        | `-ENOSYS`                    |
+| `selector < 1` or `selector >= 2^29`                                          | `-EINVAL`, before any lookup |
+| `sig` is not `0`, `1..31` or `34..64`                                         | `-EINVAL`, before any lookup |
+| The process selected its exit                                                 | `0`, nothing is sent         |
+| The process sealed an exec                                                    | `-ESRCH`                     |
+| No granted, live thread with that local ID in the caller's current generation | `-ESRCH`                     |
+| Otherwise                                                                     | `0`                          |
 
 The process owner serves the send in one turn, in Linux's order:
 
@@ -2140,11 +2140,63 @@ A spawned child starts with nothing pending. Its mask follows the order under
 
 Whatever a handler throws leaves the import that ran it unchanged and never becomes an errno: a
 trap, a stack overflow, a guest exception such as `siglongjmp`'s or `pthread_exit`'s, an exit, or a
-JavaScript error. A trap or an overflow then ends the program with exit status 1 and a diagnostic,
-as one outside a handler does, where Linux would end it by `SIGSEGV` or another signal. A guest that
-catches the error can go on: the host has cleared the wait's registration, and later signals run
-their handlers. A wait under a temporary mask leaves that mask in place, as a `siglongjmp` does. What
-the import had already done stays done: bytes a read took from a pipe are in the guest's memory.
+JavaScript error. A trap then ends the program with exit status 1 and a diagnostic, as one outside a
+handler does, where Linux would end it by `SIGSEGV` or another signal. An overflow ends it [by
+`SIGSEGV`](#stack-overflow). A guest that catches the error can go on: the host has cleared the
+wait's registration, and later signals run their handlers. A wait under a temporary mask leaves that
+mask in place, as a `siglongjmp` does. What the import had already done stays done: bytes a read took
+from a pipe are in the guest's memory.
+
+### Stack overflow
+
+A guest's calls use the engine's stack for its Worker. The engine fixes that size when it starts the
+Worker, and the `Worker` constructor has no option for it. A Bun Worker has about 4 MB, and neither
+`resourceLimits.stackSizeMb` nor JavaScriptCore's `maxPerThreadStackUsage` raises it. How many calls
+fit depends on the guest's frames and on how far the engine has optimised them, so the same guest
+can fit in one run and not in another. The [measurements](benchmarks/README.md#guest-stack) show how
+much that varies.
+
+A guest that uses the stack up ends by `SIGSEGV`, status 139, with every thread of its process, as a
+program does on Linux that has no alternate signal stack. Its own `SIGSEGV` handler does not run,
+because there is no stack left to run it on. Nothing is written to the guest's stderr. This covers
+the engine's stack only. A guest that overflows the shadow stack it keeps in linear memory is not
+stopped.
+
+On Linux a system call runs on a kernel stack of its own. An import runs on what the guest left of
+the engine's stack, so the stack can end halfway through one. That error never becomes an errno. The
+import records it and throws a trap, as for any other [exit](#leaving-a-guest), and when the stack has
+no room for a trap, the engine's own error leaves instead. The call may have taken effect, in part or
+in full, as with a program that `SIGKILL` ends inside a system call. The Worker releases nothing
+itself and waits for nothing, because its own state may be half changed. It reports how the program
+ended, and the page stops it and recovers what it shared as for a killed program. Output the guest
+was told it wrote is still delivered.
+
+A guest should not catch the overflow and run on. Firefox lets a `catch_all` have the engine's error
+once any JavaScript `catch` or `finally` has handled it, so every import of the runtime throws a trap
+or a fresh error. If a guest catches one all the same, for example because an embedder's wrapper
+around an import handled it, the runtime has the overflow on record. The guest then ends at its next
+import or checkpoint, or when it returns.
+
+The runtime cannot end a guest for an overflow it never saw. That would take a guest that overflows
+in its own code, catches the error, and goes on. Chromium, Firefox, WebKit and Bun did not let a
+guest catch such an error in any test.
+
+A JavaScript import of the embedder that recurses without end looks the same to the engine, and ends
+the guest the same way. So does one that passes too many arguments in one call, as in
+`String.fromCharCode(...bytes)` with a huge array, because engines report that as the same error.
+
+Two places differ, because the program has not begun there. An overflow in the code of a module's
+Wasm start section is a failure to start, not a signal. Inside an import that the start section
+calls, it is a `SIGSEGV` as anywhere else. A fork child resumes as deep in its calls as its parent
+was. It ends by `SIGSEGV` from the moment it may run; before that, an overflow fails the parent's
+`fork`.
+
+Every `catch` in the code that a guest Worker loads has to let the overflow out, usually with
+`rethrowStackExhaustion` as its first line. `tests/overflow-catches.test.ts` reads each of them and
+fails for one that could turn the error into an errno, collect it or drop it. A `catch` that may
+keep it, for example one that runs only after the guest has left, needs an entry with the reason in
+`tests/overflow-catches/waivers.ts`. The test reads `catch` clauses only. Check by hand that a
+`finally` block, a promise's `.catch(…)` or the second argument of its `then` keeps no overflow.
 
 ### Kernel-internal waits are killable only
 
@@ -3289,20 +3341,20 @@ reports as `DT_SOCK`, as it does filetype 5 (`SOCKET_DGRAM`).
 `struct statfs`, 88 little-endian bytes, and requires `buf_len == 88`; any other length returns
 `EINVAL` without writing any destination byte. A span outside guest memory returns `EFAULT`.
 
-| Offset | Field       | Meaning                                                                                |
-| ------ | ----------- | -------------------------------------------------------------------------------------- |
-| 0      | `f_type`    | The filesystem's magic number (below)                                                  |
-| 4      | `f_bsize`   | Block size in bytes                                                                    |
-| 8      | `f_blocks`  | u64 total blocks                                                                       |
-| 16     | `f_bfree`   | u64 free blocks                                                                        |
-| 24     | `f_bavail`  | u64 blocks free to an unprivileged process                                             |
-| 32     | `f_files`   | u64 total inodes                                                                       |
-| 40     | `f_ffree`   | u64 free inodes                                                                        |
+| Offset | Field       | Meaning                                                                                   |
+| ------ | ----------- | ----------------------------------------------------------------------------------------- |
+| 0      | `f_type`    | The filesystem's magic number (below)                                                     |
+| 4      | `f_bsize`   | Block size in bytes                                                                       |
+| 8      | `f_blocks`  | u64 total blocks                                                                          |
+| 16     | `f_bfree`   | u64 free blocks                                                                           |
+| 24     | `f_bavail`  | u64 blocks free to an unprivileged process                                                |
+| 32     | `f_files`   | u64 total inodes                                                                          |
+| 40     | `f_ffree`   | u64 free inodes                                                                           |
 | 48     | `f_fsid`    | Two u32 words: the low and high halves of the device number the filesystem's files report |
-| 56     | `f_namelen` | Longest file name, 255                                                                 |
-| 60     | `f_frsize`  | Fragment size, equal to `f_bsize`                                                      |
-| 64     | `f_flags`   | `ST_VALID` (`0x20`) and the mount's `ST_RDONLY` (1), `ST_NODEV` (4) and `ST_NOEXEC` (8) |
-| 68     | spare       | Zero, with the padding to 88 bytes                                                     |
+| 56     | `f_namelen` | Longest file name, 255                                                                    |
+| 60     | `f_frsize`  | Fragment size, equal to `f_bsize`                                                         |
+| 64     | `f_flags`   | `ST_VALID` (`0x20`) and the mount's `ST_RDONLY` (1), `ST_NODEV` (4) and `ST_NOEXEC` (8)   |
+| 68     | spare       | Zero, with the padding to 88 bytes                                                        |
 
 The filesystem that holds the inode answers, through its driver's `statfs` hook, and the mount
 supplies `f_fsid` and `f_flags`, as Linux's `statfs_by_dentry` and `calculate_f_flags` do:
@@ -3343,15 +3395,15 @@ bytes, and requires `buf_len == 64`, with the same `EINVAL` and `EFAULT` rules. 
 sources `/proc/uptime`, `/proc/loadavg` and `/proc/meminfo` read, through the filesystem kernel's
 `SYSTEM_INFO` request with the load query (1), so it needs no mounted procfs.
 
-| Offset | Field       | Meaning                                                                       |
-| ------ | ----------- | ----------------------------------------------------------------------------- |
-| 0      | `uptime`    | Seconds since boot, a partial second rounded up                               |
-| 4      | `loads`     | Three u32 load averages, 1, 5 and 15 minutes, with 16 fraction bits           |
-| 16     | `totalram`  | `MemTotal`, in `mem_unit` units                                               |
-| 20     | `freeram`   | `MemFree`, in `mem_unit` units                                                |
-| 40     | `procs`     | u16 task count, the low 16 bits of `/proc/loadavg`'s                          |
-| 52     | `mem_unit`  | 1 when the memory totals fit in a u32 byte count, otherwise 4096 or more      |
-| other  |             | Zero: shared, buffer, swap and high memory, padding and the reserved bytes    |
+| Offset | Field      | Meaning                                                                    |
+| ------ | ---------- | -------------------------------------------------------------------------- |
+| 0      | `uptime`   | Seconds since boot, a partial second rounded up                            |
+| 4      | `loads`    | Three u32 load averages, 1, 5 and 15 minutes, with 16 fraction bits        |
+| 16     | `totalram` | `MemTotal`, in `mem_unit` units                                            |
+| 20     | `freeram`  | `MemFree`, in `mem_unit` units                                             |
+| 40     | `procs`    | u16 task count, the low 16 bits of `/proc/loadavg`'s                       |
+| 52     | `mem_unit` | 1 when the memory totals fit in a u32 byte count, otherwise 4096 or more   |
+| other  |            | Zero: shared, buffer, swap and high memory, padding and the reserved bytes |
 
 As in Linux's `do_sysinfo`, memory is counted in whole 4096-byte pages: with `mem_unit` 1 the
 words hold the pages' bytes, and with `mem_unit` 4096 they hold pages. From 16 TiB, where a page
@@ -3707,12 +3759,12 @@ It returns 0 or a negative errno:
 - raising a hard limit is `-63` (`EPERM`), since no Waffle process holds `CAP_SYS_RESOURCE`.
   Lowering one is allowed and cannot be undone, as on Linux.
 
-| Resource | Starts at (soft and hard) | Enforced |
-| -------- | ------------------------- | -------- |
-| `RLIMIT_NOFILE` (7) | 4096, the descriptor table's size; a hard limit above it is `EPERM` | yes |
-| `RLIMIT_NPROC` (6) | 33: the main thread and the 32 secondary threads of [Thread limits](#thread-limits) | yes, per process |
-| `RLIMIT_STACK` (3) | `RLIM_INFINITY`. libc does not read it: a program's stack is fixed when it is linked, so libc keeps this limit with the program, starting at that size | no; stored and reported |
-| every other resource | `RLIM_INFINITY` | no; stored and reported |
+| Resource             | Starts at (soft and hard)                                                                                                                              | Enforced                |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------- |
+| `RLIMIT_NOFILE` (7)  | 4096, the descriptor table's size; a hard limit above it is `EPERM`                                                                                    | yes                     |
+| `RLIMIT_NPROC` (6)   | 33: the main thread and the 32 secondary threads of [Thread limits](#thread-limits)                                                                    | yes, per process        |
+| `RLIMIT_STACK` (3)   | `RLIM_INFINITY`. libc does not read it: a program's stack is fixed when it is linked, so libc keeps this limit with the program, starting at that size | no; stored and reported |
+| every other resource | `RLIM_INFINITY`                                                                                                                                        | no; stored and reported |
 
 `RLIMIT_NOFILE` lives in the filesystem kernel beside the descriptor table it bounds. A new
 descriptor, from `open`, `dup`, `pipe`, `socket` or any other call, takes the lowest free number

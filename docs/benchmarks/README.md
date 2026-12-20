@@ -136,6 +136,40 @@ recursive ones. Bun 1.4.4 on x86-64 Linux, 9 rounds on a shared machine:
 | 1,500 folders, 300 recursive watches | 498 ms | 417–625 ms   | 510 ms     |
 | 1,500 folders, each recursive        | 992 ms | 788–1,138 ms | 1,011 ms   |
 
+## Guest stack
+
+How deep a guest that does nothing but call itself gets in a Worker, over the frame shapes the probe
+tried:
+
+| Engine       | Calls before the overflow |
+| ------------ | ------------------------- |
+| Bun 1.4.4    | 8,000–16,500              |
+| Chromium 159 | 9,070                     |
+| Firefox 159  | 16,000–91,000             |
+| WebKit 27.2  | 10,000–11,000             |
+
+The engine's compiler tier matters as much as the guest. A trivial function in a Bun Worker reached
+63,467 calls with the JIT and 25,175 in the interpreter. libpng's `pngvalid --size
+--progressive-read` frees about 15,000 images by recursion when it exits. It passes in a Bun
+Worker's default 4 MB, and this is what it did with less, one run for each cell:
+
+| JavaScriptCore tiers           | 3.0, 2.5, 2.0 and 1.5 MB |
+| ------------------------------ | ------------------------ |
+| Default                        | overflows at every size  |
+| Interpreter only               | overflows at every size  |
+| Baseline compiler only         | overflows at every size  |
+| Optimising compiler from early | passes at every size     |
+
+A Wasm `catch_all` around the overflow caught it in none of the four engines, whether the last call
+was to Wasm or to a JavaScript import. It caught an ordinary JavaScript error in all four. Firefox
+also let it catch an overflow that a JavaScript `catch` or `finally` had handled and passed on:
+
+| Engine        | Error                                            |
+| ------------- | ------------------------------------------------ |
+| Bun, WebKit   | `RangeError`: Maximum call stack size exceeded.  |
+| Chromium      | `RangeError`: Maximum call stack size exceeded   |
+| Firefox       | `InternalError`: too much recursion              |
+
 ## Large modules
 
 `bun run bench:large-module` grows real modules to the sizes of large desktop programs and

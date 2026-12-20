@@ -11,6 +11,8 @@ import { DiagnosticDeadline } from "../core/control/diagnostic.js"
 import { ProcessErrno, ProcessError } from "../proc/types.js"
 import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import { runDiagnosticLaneSync } from "../vfs/transport/diagnostic-wait.js"
+import { LaneUse } from "../vfs/transport/lane-use.js"
+import { LaneReleaseSection } from "../vfs/transport/release-section.js"
 import { isLaneCloseError } from "../vfs/wasi/adapter-helpers.js"
 
 class Writes extends TmpfsDriver {
@@ -178,6 +180,7 @@ test("poisoned Error[Symbol.hasInstance] and String cannot bypass diagnostic qua
   let closeEio = true
   const lostBudget = new DiagnosticDeadline(() => true)
   const errnoBudget = new DiagnosticDeadline(() => true)
+  const laneUse = new LaneUse(new LaneReleaseSection(undefined))
   try {
     Object.defineProperty(Error, Symbol.hasInstance, {
       configurable: true,
@@ -190,7 +193,8 @@ test("poisoned Error[Symbol.hasInstance] and String cannot bypass diagnostic qua
     lostThrown = capture(() =>
       runDiagnosticLaneSync(
         lostBudget,
-        () => 1,
+        laneUse,
+        () => laneUse.begin(),
         () => {},
         () => {
           throw new VfsOwnerLostError("lost")
@@ -226,7 +230,8 @@ test("poisoned Error[Symbol.hasInstance] and String cannot bypass diagnostic qua
     errnoThrown = capture(() =>
       runDiagnosticLaneSync(
         errnoBudget,
-        () => 1,
+        laneUse,
+        () => laneUse.begin(),
         () => {},
         () => {
           throw new VfsErrnoError(Errno.EBADF, "closed")

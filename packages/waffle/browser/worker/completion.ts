@@ -8,7 +8,7 @@ import { describeStartError, wasmExceptionDiagnostic } from "../../proc/start-di
 import { startFailure } from "../../proc/start-failure.js"
 import { FIRST_IMAGE_GENERATION, ProcessExitKind, type ProcessExit } from "../../proc/types.js"
 
-import type { RuntimeWorkerMessage, SleepMode, WorkerResult } from "./contracts.js"
+import type { FaultedResult, RuntimeWorkerMessage, SleepMode, WorkerResult } from "./contracts.js"
 import { WorkerMessageType } from "./message-types.js"
 
 // How a finished runtime Worker reports: its exit or start-failure message to the page, and the
@@ -177,5 +177,33 @@ export function cleanupReport(failure: () => unknown) {
       collect(error)
       if (failure()) reportedTransportFailure = true
     },
+  }
+}
+
+/**
+ * The stack may have run out halfway through a change to shared state. Cleanup here would build on
+ * that, so this image only reports its end, and the page stops it as it stops a killed Worker.
+ */
+export function reportFaultedWorker<D>(
+  result: FaultedResult,
+  select: (result: FaultedResult) => D,
+  publish: (
+    result: FaultedResult,
+    decision: D,
+    released: boolean,
+    cleanupErrors: string[],
+    attempt: (cleanup: () => void) => boolean,
+  ) => void,
+  claimSignal: (signal: number) => void,
+): void {
+  try {
+    publish(result, select(result), false, [], (cleanup) => {
+      cleanup()
+      return true
+    })
+  } catch (error) {
+    // The page learns of the end from this Worker's error event, and how it ended from the claim.
+    claimSignal(result.signal)
+    throw error
   }
 }

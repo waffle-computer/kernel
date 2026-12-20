@@ -124,7 +124,11 @@ export type DisplayServiceReply =
   | { readonly type: MessageType["retirementFailed"]; readonly grant: number }
   | { readonly type: MessageType["retired"]; readonly grant: number }
   | { readonly type: MessageType["closed"]; readonly grant: number; readonly id: number }
-  | { readonly type: MessageType["disposed"]; readonly failed?: boolean }
+  | {
+      readonly type: MessageType["disposed"]
+      readonly failed?: boolean
+      readonly clearDeadline?: number
+    }
   | {
       readonly type: MessageType["surfaceRetained"]
       readonly id: number

@@ -1,7 +1,13 @@
 import { MAX_DESCRIPTOR, type DescriptorTable } from "../../core/descriptors.js"
 import type { StageFileAction } from "../../vfs/kernel/process-table.js"
 import type { OpenOptions } from "../../vfs/types.js"
-import { arrayAppend, arrayIsArray, objectHasOwn, objectValues } from "../intrinsics.ts"
+import {
+  arrayAppend,
+  arrayIsArray,
+  objectHasOwn,
+  objectValues,
+  rethrowStackExhaustion,
+} from "../intrinsics.ts"
 import {
   checkedCgroup,
   checkedJobLifetime,
@@ -306,7 +312,8 @@ export function parseSpawnRequestJson(
   let request: unknown
   try {
     request = JSON.parse(decode.decode(bytes))
-  } catch {
+  } catch (error) {
+    rethrowStackExhaustion(error)
     throw new ProcessError(ProcessErrno.INVAL, "invalid spawn JSON")
   }
   if (replacing && request && typeof request === "object") {

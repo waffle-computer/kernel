@@ -4,6 +4,7 @@ import {
   isInstance,
   numberIsInteger,
   PromiseConstructor,
+  rethrowStackExhaustion,
   scheduleTimeout,
   StringConstructor,
   typedArrayLength,
@@ -43,6 +44,7 @@ export function drainWithin(
       deadline.checkProgress()
       return write(typedArraySubarray(bytes, offset))
     } catch (error) {
+      rethrowStackExhaustion(error)
       if (isInstance(error, ProcessError)) return fail(error.errno, error.message)
       return fail(
         ProcessErrno.IO,

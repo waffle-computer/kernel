@@ -10,6 +10,7 @@ import {
 import { typedArrayByteLength } from "../../proc/intrinsics/host.js"
 import { Errno } from "../errno.js"
 import { VfsOwnerLostError } from "../shared/owner-lost.js"
+import type { LaneUse } from "./lane-use.js"
 import type { TerminalReply } from "./guest-client-encoding.js"
 import { assertFrameMatch } from "./guest-reply.js"
 import {
@@ -42,22 +43,29 @@ export function decodeDiagnosticWriteReply(
 
 export function runDiagnosticLaneSync<T>(
   budget: DiagnosticDeadline,
+  use: LaneUse,
   acquire: () => number,
   waitAttach: () => void,
   run: (inc: number) => T,
-  release: () => void,
+  resumeWrites: () => void,
 ): T {
   let acquired = false
   try {
     const inc = acquire()
     acquired = true
     waitAttach()
-    return run(inc)
+    const result = run(inc)
+    use.end()
+    return result
   } catch (error) {
+    if (acquired) {
+      use.cutOff = error
+      use.keepsCutOff(error)
+    }
     if (isInstance(error, VfsOwnerLostError)) budget.quarantine("diagnostic attachment lost")
     throw error
   } finally {
-    if (acquired) release()
+    if (acquired) resumeWrites()
   }
 }
 

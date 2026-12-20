@@ -24,6 +24,9 @@ import { makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.js"
 import { kernelText, mapProcRows, procfsKernelHost } from "./helpers/procfs-kernel.js"
 import { ROOT_CALLER } from "../vfs/types.js"
 
+/** What an import's error becomes in a guest that nothing ended. */
+const unchanged = (error: unknown) => error
+
 const cleanup: (() => unknown)[] = []
 afterEach(async () => {
   for (const step of cleanup.splice(0).toReversed()) await step()
@@ -106,16 +109,20 @@ test("a stale observation in finally preserves the import exception", () => {
   const sampler = createWorkerMemorySampler(new SharedArrayBuffer(8), memoryPublisher(root))
   sampler.bind(memory)
   const original = new Error("the original failure")
-  const imports = sampler.imports(sampledHostImportsGuest(), {
-    fixture: {
-      grow: () => 0,
-      fail() {
-        commitMemoryImage(root, 1)
-        memory.grow(1)
-        throw original
+  const imports = sampler.imports(
+    sampledHostImportsGuest(),
+    {
+      fixture: {
+        grow: () => 0,
+        fail() {
+          commitMemoryImage(root, 1)
+          memory.grow(1)
+          throw original
+        },
       },
     },
-  })
+    unchanged,
+  )
   const fail = imports.fixture!.fail
   if (typeof fail !== "function") throw new Error("missing sampled import")
   expect(fail).toThrow(original)

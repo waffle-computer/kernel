@@ -5,6 +5,9 @@ import { createWorkerMemorySampler } from "../browser/worker/memory.js"
 import { isSharedArrayBuffer } from "../proc/intrinsics.js"
 import { replaceNativeProperty } from "./fixtures/native-property.js"
 
+/** What an import's error becomes in a guest that nothing ended. */
+const unchanged = (error: unknown) => error
+
 function cell() {
   const value = new BigInt64Array(new SharedArrayBuffer(8))
   Atomics.store(value, 0, -1n)
@@ -54,20 +57,24 @@ test("unchanged capacity is published at host entry, return and throw boundaries
   const bytes = cell()
   const sampler = createWorkerMemorySampler(bytes.buffer)
   sampler.bind(new WebAssembly.Memory({ initial: 1 }))
-  const linked = sampler.imports(sampledHostImportsGuest(), {
-    fixture: {
-      grow() {
-        expect(Atomics.load(bytes, 0)).toBe(65536n)
-        Atomics.store(bytes, 0, -2n)
-        return 17
-      },
-      fail() {
-        expect(Atomics.load(bytes, 0)).toBe(65536n)
-        Atomics.store(bytes, 0, -3n)
-        throw Error("host failure")
+  const linked = sampler.imports(
+    sampledHostImportsGuest(),
+    {
+      fixture: {
+        grow() {
+          expect(Atomics.load(bytes, 0)).toBe(65536n)
+          Atomics.store(bytes, 0, -2n)
+          return 17
+        },
+        fail() {
+          expect(Atomics.load(bytes, 0)).toBe(65536n)
+          Atomics.store(bytes, 0, -3n)
+          throw Error("host failure")
+        },
       },
     },
-  })
+    unchanged,
+  )
   const grow = linked.fixture!.grow,
     fail = linked.fixture!.fail
   if (typeof grow !== "function" || typeof fail !== "function")
@@ -103,7 +110,7 @@ for (const shared of [false, true])
     }
     Object.freeze(imports.fixture)
     Object.freeze(imports)
-    const linked = sampler.imports(sampledHostImportsGuest(), imports)
+    const linked = sampler.imports(sampledHostImportsGuest(), imports, unchanged)
     const grow = linked.fixture!.grow,
       fail = linked.fixture!.fail
     if (typeof grow !== "function" || typeof fail !== "function")
@@ -117,6 +124,36 @@ for (const shared of [false, true])
     sampler.sample()
     expect(Atomics.load(bytes, 0)).toBe(262144n)
   })
+
+test("an import's error leaves for the guest after the sample it caused", () => {
+  const bytes = cell()
+  const sampler = createWorkerMemorySampler(bytes.buffer)
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2 })
+  sampler.bind(memory)
+  const thrown = new Error("thrown by the import")
+  const left = new Error("what the guest gets")
+  const seen: unknown[] = []
+  const linked = sampler.imports(
+    sampledHostImportsGuest(),
+    {
+      fixture: {
+        grow() {},
+        fail() {
+          memory.grow(1)
+          throw thrown
+        },
+      },
+    },
+    (error) => {
+      seen.push(error, Atomics.load(bytes, 0))
+      return left
+    },
+  )
+  const fail = linked.fixture!.fail
+  if (typeof fail !== "function") throw new Error("missing wrapped import")
+  expect(() => fail()).toThrow(left)
+  expect(seen).toEqual([thrown, 131072n])
+})
 
 test("an observation requires one 64-bit shared cell", () => {
   expect(() => createWorkerMemorySampler(new SharedArrayBuffer(16))).toThrow(TypeError)
@@ -178,18 +215,22 @@ test("sampled calls preserve receiver, arguments, thrown values and returned pro
   const failure = new Error("original host failure")
   type Receiver = { name: string; observedThis?: unknown; observedArgs: unknown[] }
   const receiver: Receiver = { name: "receiver", observedArgs: [] }
-  const linked = sampler.imports(sampledHostImportsGuest(), {
-    fixture: {
-      grow(this: Receiver, ...args: unknown[]) {
-        this.observedThis = this
-        this.observedArgs = args
-        return result
-      },
-      fail() {
-        throw failure
+  const linked = sampler.imports(
+    sampledHostImportsGuest(),
+    {
+      fixture: {
+        grow(this: Receiver, ...args: unknown[]) {
+          this.observedThis = this
+          this.observedArgs = args
+          return result
+        },
+        fail() {
+          throw failure
+        },
       },
     },
-  })
+    unchanged,
+  )
   const grow = linked.fixture!.grow,
     fail = linked.fixture!.fail
   if (typeof grow !== "function" || typeof fail !== "function")

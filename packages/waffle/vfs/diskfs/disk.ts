@@ -1,3 +1,4 @@
+import type { ReserveSize } from "./reserve-file.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { BLOCK_SIZE } from "../types.js"
 import {
@@ -45,10 +46,10 @@ export interface ExtentDisk {
   truncateExtent(extent: number, blockCount: number): Promise<void>
   reclaimExtent(extent: number): Promise<void>
   /**
-   * Keep `bytes` of storage aside instead of what was kept before, or as much as before if left
-   * out. Answers how much that is. See `SpaceReserve`.
+   * Measure the reserve when omitted. An exact size returns the resulting length. A minimum
+   * returns the previous length, even on a refused extension via `ReserveGrowthError`.
    */
-  holdReserve?(bytes?: number): Promise<number>
+  holdReserve?(bytes?: ReserveSize): Promise<number>
   /** File lengths in whole blocks, in request order, on storage that charges by file length. */
   extentLengths?(extents: readonly number[]): Promise<readonly number[]>
   close(): Promise<void>

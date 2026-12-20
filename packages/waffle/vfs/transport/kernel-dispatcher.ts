@@ -1,4 +1,4 @@
-import { requireDiagnosticWrite } from "./write-frame-puller.js"
+import { requireDiagnosticWrite } from "./lane-descriptors.js"
 import { withPendingContent } from "./pending-wait.js"
 import { bindMutationAuthority, releaseMutationAuthority } from "../mutation-authority.js"
 import { StageCompletions } from "../kernel/stage-completions.js"

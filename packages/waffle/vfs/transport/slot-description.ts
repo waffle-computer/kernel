@@ -407,13 +407,11 @@ export function dup2Slot(
     (BigInt((options.expectedSrcIncarnation ?? 0) >>> 0) << 32n) |
       BigInt((options.expectedDestIncarnation ?? 0) >>> 0),
   )
-  try {
+  return client.runReleases(() => {
     const description = decodeSlotReply(newFd, reply)
     if (releasesHere(reply)) options.replacedHold?.()
     return description
-  } finally {
-    client.releasesRan()
-  }
+  })
 }
 
 /** Whether the lane claimed the releases `reply` hands it (`ReplyFlagBit.RELEASE_HERE`). */
@@ -573,12 +571,10 @@ export function closeHeldSlot(
     BigIntConstructor(incarnation >>> 0),
     0n,
   )
-  try {
+  client.runReleases(() => {
     if (reply.errno !== 0) throw new VfsErrnoError(reply.errno as ErrnoCode, "Slot close failed")
     if (releasesHere(reply)) release()
-  } finally {
-    client.releasesRan()
-  }
+  })
 }
 
 /** A `CLOSE_MANY` entry: its fd, then at this offset its expected incarnation. */
@@ -612,11 +608,9 @@ export function closeSlots(
     )
     if (errno === 0) errno = reply.errno
     // The verdicts are this lane's to act on only while the reply flag says the lane claimed them.
-    try {
+    client.runReleases(() => {
       if (released && releasesHere(reply)) reportReleases(slots, start, reply.payload, released)
-    } finally {
-      client.releasesRan()
-    }
+    })
   }
   if (errno !== 0) throw new VfsErrnoError(errno as ErrnoCode, "Slot close failed")
 }

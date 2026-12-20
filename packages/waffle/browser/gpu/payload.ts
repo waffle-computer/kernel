@@ -8,6 +8,7 @@ import {
   dataViewGetUint32,
   dataViewSetUint32,
   Int32ArrayConstructor,
+  rethrowStackExhaustion,
   sharedArrayBufferByteLength,
   typedArrayBuffer,
   typedArrayByteOffset,
@@ -107,7 +108,8 @@ export class PayloadDirectory {
         length,
       )
       typedArraySet(target, this.span(offset, length))
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       return terminalErrno(terminate(GPU_TERMINAL.service))
     }
     atomicsStore(this.#words, word, pair(handle.generation, layout.consumed))
