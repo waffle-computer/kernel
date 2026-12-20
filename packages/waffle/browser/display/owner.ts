@@ -1,3 +1,4 @@
+import { observeClear } from "./visible-clear.js"
 import { GpuBindings, type DisplayGpuClient, type DisplayGpuBinding } from "./gpu-bindings.js"
 import {
   createGraphicsSession,
@@ -159,8 +160,42 @@ interface ServiceRetirement {
 }
 
 interface ServiceCleanup {
+  cancel?: () => void
   readonly resolve: () => void
   readonly reject: (error: Error) => void
+}
+
+function collectPlaceholders(
+  owner: ServiceOwner,
+  surfaces: Iterable<SurfaceOwner>,
+): HTMLCanvasElement[] {
+  const placeholders = new Set<HTMLCanvasElement>()
+  for (const surface of surfaces) {
+    if (surface.state === SurfaceState.transferred) placeholders.add(surface.element)
+  }
+  for (const ref of owner.disposedCanvases) {
+    const element = ref.deref()
+    if (element) placeholders.add(element)
+  }
+  return Array.from(placeholders)
+}
+
+function finishCleanup(
+  owner: ServiceOwner,
+  data: Extract<DisplayServiceReply, { type: typeof ServiceMessageType.disposed }>,
+  surfaces: Iterable<SurfaceOwner>,
+) {
+  const cleanup = owner.cleanup
+  if (!cleanup || cleanup.cancel) return
+  const finish = () => {
+    owner.cleanup = undefined
+    if (data.failed) cleanup.reject(new Error("Display service cleanup retained"))
+    else cleanup.resolve()
+  }
+  if (data.failed || !data.clearDeadline) return finish()
+  const lifetime = new AbortController()
+  cleanup.cancel = () => lifetime.abort()
+  observeClear(collectPlaceholders(owner, surfaces), data.clearDeadline, lifetime.signal, finish)
 }
 
 interface PendingPresent {
@@ -175,6 +210,7 @@ interface ServiceOwner {
   readonly incarnation: ServiceIncarnation
   readonly readers: ServiceReaderFence
   readonly exposed: Map<GrantOwner, Set<GraphicsOpen>>
+  readonly disposedCanvases: WeakRef<HTMLCanvasElement>[]
   cleanup: ServiceCleanup | undefined
   retirement: ServiceRetirement | undefined
   readonly retirementStarted: Promise<ServiceRetirement>
@@ -306,7 +342,9 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
     try {
       if (frame !== undefined) cancelAnimationFrame(frame)
       frame = undefined
+      owner.cleanup?.cancel?.()
       owner.cleanup = undefined
+      owner.disposedCanvases.length = 0
       revisions.failAll("Display service retired")
       rejectAllPresents("Display service retired")
       for (const surface of surfaces.values()) {
@@ -413,13 +451,9 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
           )
         }
         return
-      case ServiceMessageType.disposed: {
-        const cleanup = owner.cleanup
-        owner.cleanup = undefined
-        if (data.failed) cleanup?.reject(new Error("Display service cleanup retained"))
-        else cleanup?.resolve()
+      case ServiceMessageType.disposed:
+        finishCleanup(owner, data, surfaces.values())
         return
-      }
       case ServiceMessageType.retirementFailed:
       case ServiceMessageType.retired:
       case ServiceMessageType.closed: {
@@ -468,6 +502,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       readers,
       incarnation: serviceIncarnation(++incarnation),
       exposed: new Map(),
+      disposedCanvases: [],
       cleanup: undefined,
       phase: "starting",
       retirement: undefined,
@@ -752,6 +787,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
         },
         dispose() {
           if (owned.state === SurfaceState.disposed) return
+          const wasTransferred = owned.state === SurfaceState.transferred
           revisions.cancelSurface(id, "Surface disposed")
           rejectPresentsForSurface(id, "Surface disposed")
           if (owned.holder !== undefined) {
@@ -764,6 +800,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
           surfaces.delete(id)
           releaseImageSurface(imageId)
           if (!service) return
+          if (wasTransferred) service.disposedCanvases.push(new WeakRef(element))
           try {
             post({ type: ServiceMessageType.surfaceDispose, id })
           } catch {

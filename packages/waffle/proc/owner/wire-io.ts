@@ -14,6 +14,7 @@ import {
   typedArrayByteLength,
   typedArrayByteOffset,
   typedArraySet,
+  rethrowStackExhaustion,
 } from "../intrinsics.ts"
 import { ProcessErrno, ProcessError } from "../types.js"
 import { OWNER_BODY_MAX_BYTES } from "./lane.js"
@@ -159,7 +160,8 @@ export class Reader {
       return decodeUtf8Strict(
         new Uint8ArrayConstructor(typedArrayBuffer(this.bytes), this.byteOffset + at, count),
       )
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       throw wireMalformed()
     }
   }

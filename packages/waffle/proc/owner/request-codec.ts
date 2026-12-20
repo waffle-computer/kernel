@@ -164,6 +164,7 @@ export const OwnerRequestKind = objectFreeze({
   THREAD_EXIT: ThreadOwnerRequestKind.THREAD_EXIT,
   THREAD_SIGNAL_WAIT: ThreadOwnerRequestKind.THREAD_SIGNAL_WAIT,
   PRLIMIT: LimitOwnerRequestKind.PRLIMIT,
+  THREADED_RESERVE: 46,
 } as const)
 
 /** 24-byte child-mode signal snapshot carried by `FORK_EXEC`. */
@@ -294,6 +295,11 @@ export type DecodedOwnerRequest =
   | DecodedTimerOwnerRequest
   | DecodedLimitOwnerRequest
   | DecodedThreadOwnerRequest
+  | {
+      readonly kind: typeof OwnerRequestKind.THREADED_RESERVE
+      readonly bytes: Uint8Array
+      readonly length: number
+    }
   | { readonly kind: typeof OwnerRequestKind.CONTINUATION_RESERVE; readonly body: OwnerRequestBody }
   | {
       readonly kind: typeof OwnerRequestKind.CONTINUATION_FINISH
@@ -1014,7 +1020,7 @@ function writeBindingsAndTail(
     writer.u8(optional.hostPrograms === CommandPrograms.GUEST ? 1 : 0)
 }
 
-function writeSpawnPayload(writer: Writer, request: OwnerRequestBody): void {
+export function writeSpawnPayload(writer: Writer, request: OwnerRequestBody): void {
   const optional = readSpawnOptionalFields(request)
   writer.u32(optional.flags)
   writer.string(request.executable)
@@ -1277,6 +1283,8 @@ export function decodeOwnerRequestFrame(bytes: Uint8Array, length?: number): Dec
     case OwnerRequestKind.SPAWN:
     case OwnerRequestKind.CONTINUATION_RESERVE:
       return { kind, body: readSpawnBody(reader) }
+    case OwnerRequestKind.THREADED_RESERVE:
+      return { kind, bytes, length: frameLength }
     case OwnerRequestKind.CONTINUATION_FINISH: {
       const reserveId = reader.u32()
       const errno = reader.u8()
@@ -1573,7 +1581,7 @@ function readSpawnTail(
   }
 }
 
-function readSpawnBody(reader: Reader): OwnerRequestBody {
+export function readSpawnBody(reader: Reader): OwnerRequestBody {
   const flags = reader.u32()
   if (flags & ~FLAGS) throw malformed()
   const executable = reader.string()

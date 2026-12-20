@@ -63,6 +63,7 @@ import {
   typedArrayBuffer,
   typedArrayByteLength,
   typedArrayCopy,
+  rethrowStackExhaustion,
 } from "../intrinsics.ts"
 import { claimSignalfdLocal } from "../owner/signals.js"
 import {
@@ -635,6 +636,7 @@ export function installCreatedEventStream(
       cloexec,
     })
   } catch (error) {
+    rethrowStackExhaustion(error)
     host.fs.release(handle)
     return isInstance(error, RangeErrorConstructor) ? -EMFILE : -EBADF
   }

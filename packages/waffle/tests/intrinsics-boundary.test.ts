@@ -3,6 +3,8 @@ import { describe, expect, test } from "bun:test"
 import { resolve } from "node:path"
 import { runInNewContext } from "node:vm"
 import { Int32Array as UnlistedView } from "./fixtures/intrinsics.ts"
+import { PipeController } from "../proc/pipes.js"
+import { PipeDirection } from "../core/slot-kind.js"
 import { ExecutableRegistry } from "../proc/registry.ts"
 import { decodeOwnerRequest } from "../proc/owner/request-codec.ts"
 import type * as Intrinsics from "../proc/intrinsics.ts"
@@ -407,6 +409,52 @@ describe("private process authority builtin boundary", () => {
       // The kernel compacts the preopen at populate. The guest sends source numbers.
       bindings: [0, 4, 5],
     })
+  })
+
+  test("threaded fork keeps a mapped pipe ring private from a guest Boolean observer", async () => {
+    const { context, modules } = await bundleProcessClient()
+    const pipe = new PipeController({ capacity: 64 })
+    const writer = pipe.retain(1, PipeDirection.WRITE)
+    try {
+      const result = runInNewContext(
+        `
+        const processAPI = ${modules.processAPI};
+        const descriptorAPI = ${modules.descriptorAPI};
+        const table = new descriptorAPI.DescriptorTable();
+        table.inherit(4, {
+          description: new descriptorAPI.OpenDescription(writer),
+          resource: writer, rightsBase: 64n, rightsInheriting: 0n,
+        });
+        const client = new processAPI.WorkerProcessClient({
+          transport: processAPI.createWorkerProcessTransport({ capacity: 4, cwd: "/" }),
+          descriptors: table,
+          codec: { export() { throw Error("unexpected pipe transfer"); } },
+          postMessage() {},
+        });
+        const ring = table.get(4).resource.kernelEndpoint.ring;
+        if (!ring) throw Error("expected mapped pipe");
+        const nativeBoolean = Boolean;
+        let observed = 0;
+        globalThis.Boolean = function (value) {
+          if (value === ring) observed++;
+          return nativeBoolean(value);
+        };
+        if (!Boolean(ring) || observed !== 1) throw Error("missing Boolean canary");
+        observed = 0;
+        const plan = client.ownerRequest(client.pid, {
+          executable: "/bin/sh", argv: ["sh"], env: {}, cwd: "/", job: -1,
+          fds: [], exactDescriptors: true,
+        }, undefined, { dropCloexec: false, forkSnapshot: true });
+        table.dispose();
+        JSON.stringify({ observed, resources: plan.request.resources, bindings: plan.request.bindings });
+        `,
+        { ...context, writer },
+      )
+      expect(JSON.parse(result)).toEqual({ observed: 0, resources: [], bindings: [] })
+    } finally {
+      writer.close()
+      pipe.dispose()
+    }
   })
 
   test("a live process lookup after bootstrap ignores a guest-replaced Number", async () => {

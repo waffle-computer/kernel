@@ -31,9 +31,7 @@ function waitMasked(state: WasiState, prepared: PreparedPoll, masked: boolean): 
   try {
     return waitPreparedPoll(state, prepared, { postEffect: !masked, readyBeforeSignal: masked })
   } catch (error) {
-    const errno = hostErrorErrno(error)
-    if (errno === undefined) throw error
-    return errno
+    return hostErrorErrno(error)
   }
 }
 

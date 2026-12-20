@@ -27,6 +27,7 @@ import {
   reflectApply,
   typedArrayBuffer,
   typedArrayByteOffset,
+  rethrowStackExhaustion,
 } from "../proc/intrinsics.js"
 
 const now = performance.now.bind(performance)
@@ -220,7 +221,8 @@ export class NotificationWaitScope {
         if (remaining === 0) return settled("timed-out")
         try {
           park(observed)
-        } catch {
+        } catch (error) {
+          rethrowStackExhaustion(error)
           // An unreachable relay cannot wake this guest: close the set instead of sleeping.
           retire()
           this.cleanupStep(() => this.dispose())
@@ -278,6 +280,7 @@ export class NotificationWaitScope {
     try {
       step()
     } catch (error) {
+      rethrowStackExhaustion(error)
       this.cleanupError ??= { error }
     }
   }

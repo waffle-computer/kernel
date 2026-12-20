@@ -26,6 +26,7 @@ import {
   setAdd,
   setDelete,
   setHas,
+  rethrowStackExhaustion,
 } from "./intrinsics.ts"
 import { spawnError } from "./start-failure.js"
 import type { ExecAccessTicket, OwnerSpawnTicket } from "./abi.js"
@@ -479,7 +480,8 @@ export class WorkerProcessClient {
         transport: this.options.transport,
         ...notice,
       })
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       // The page also checks the cells itself; teardown revokes what is left.
     }
   }
@@ -650,7 +652,8 @@ export class WorkerProcessClient {
     let target: ReturnType<WorkerProcessClient["find"]>
     try {
       target = this.find(pid, true)
-    } catch {
+    } catch (error) {
+      rethrowStackExhaustion(error)
       throw new ProcessError(ProcessErrno.CHILD, "not a retained child process")
     }
     if (
@@ -1173,6 +1176,7 @@ export class WorkerProcessClient {
     try {
       sig = checkedKillSignal(signal)
     } catch (error) {
+      rethrowStackExhaustion(error)
       return Promise.reject(error)
     }
     if (!Number.isInteger(pgid) || pgid < 0) return Promise.resolve(-ProcessErrno.INVAL)
@@ -1258,16 +1262,17 @@ export class WorkerProcessClient {
   continuationReserve(
     request: SpawnRequest,
     dispatcher: import("../core/control/signal-restart.js").SignalDispatcherHandle,
-    threaded = false,
+    encodeThreaded?: (request: import("./owner/request-codec.js").OwnerRequestBody) => Uint8Array,
   ): number {
     return runContinuationReserve(
       this.continuationLane(false),
       () =>
         this.ownerRequest(this.pid, request, this.options.describeSpawn?.("process"), {
           dropCloexec: false,
-          ...(threaded ? { forkSnapshot: true } : {}),
+          ...(encodeThreaded ? { forkSnapshot: true } : {}),
         }),
       dispatcher,
+      encodeThreaded,
     )
   }
 

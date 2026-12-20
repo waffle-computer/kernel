@@ -1,4 +1,4 @@
-import { scheduleTimeout } from "../proc/intrinsics.ts"
+import { rethrowStackExhaustion, scheduleTimeout } from "../proc/intrinsics.ts"
 import { ProcessErrno, ProcessError } from "../proc/types.js"
 
 /** Diagnostic delivery must not retain a dead/stalled process indefinitely. */
@@ -34,6 +34,7 @@ export function drainDiagnostic(
       try {
         written = write(bytes.subarray(offset))
       } catch (error) {
+        rethrowStackExhaustion(error)
         const reason = error instanceof Error ? error.message : String(error)
         fail(29 /* WASI EIO */, `diagnostic write threw (${reason})`)
       }

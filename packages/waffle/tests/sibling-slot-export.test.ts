@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { ENOTSUP } from "../core/control/errno.js"
+import { ESTALE, ENOTSUP } from "../core/control/errno.js"
 import { ProcessError } from "../core/control/errors.js"
 import { descriptorKernelFd } from "../core/descriptors.js"
 import { RIGHTS_ALL } from "../core/rights.js"
@@ -196,12 +196,16 @@ test("an exact exec from lane B keeps a descriptor only lane A opened, at its nu
 })
 
 /** B's codec, running `change` once B has listed its descriptors and starts to describe the file. */
-function codecWithChange(b: KernelLane, change: () => void): WorkerDescriptorCodec {
+function codecWithChange(
+  b: KernelLane,
+  change: () => void,
+  target = SIBLING_FD,
+): WorkerDescriptorCodec {
   const codec = createFilesystemDescriptorCodec(b.fs)
   return {
     ...codec,
     export(descriptor, ...rest) {
-      if (descriptorKernelFd(descriptor) === SIBLING_FD) change()
+      if (descriptorKernelFd(descriptor) === target) change()
       return codec.export(descriptor, ...rest)
     },
   }
@@ -227,22 +231,36 @@ for (const [name, change] of Object.entries(CHANGES)) {
       expect(fds).not.toContain(SIBLING_FD)
     })
   })
+}
 
-  test(`a fork from lane B leaves out a file that lane A ${name} meanwhile`, async () => {
+test.each(Object.keys(CHANGES))(
+  "a fork from lane B leaves out a directory that lane A %s during export",
+  async (name) => {
     await withSiblingLanes(async (a, b) => {
-      const codec = codecWithChange(b, () => change(a))
+      const root = 3
+      let attempted = false
+      const codec = codecWithChange(
+        b,
+        () => {
+          attempted = true
+          if (name === "closed") expect(a.call("fd_close", root)).toBe(0)
+          else expect(a.wasi.descriptors.dupTo(SIBLING_FD, root, true)).toBe(root)
+          throw new ProcessError(ESTALE, "directory changed during export")
+        },
+        root,
+      )
       const plan = processClient(b, [], undefined, codec).ownerRequest(
         PID,
         { ...request(), job: -1 },
         undefined,
         { dropCloexec: false, forkSnapshot: true },
       )
-      const fds = plan.request.bindings.map((binding) => binding.fd)
-      expect(fds.length).toBeGreaterThan(0)
-      expect(fds).not.toContain(SIBLING_FD)
+      expect(attempted).toBeTrue()
+      expect(plan.request.bindings).toEqual([])
+      expect(plan.request.resources).toEqual([])
     })
-  })
-}
+  },
+)
 
 test("lane B's inheritable descriptors include one only lane A opened", async () => {
   await withSiblingLanes(async (_a, b) => {
@@ -286,4 +304,17 @@ test("an exact exec from lane B refuses lane A's callback stdio and leaves the i
     expect(b.wasi.descriptors.get(0)).toBeDefined()
     expect(readText(b, SIBLING_FD)).toBe(TEXT)
   }, false)
+})
+
+test("a threaded reserve sends one cursor for directory aliases adopted by a sibling", async () => {
+  await withSiblingLanes(async (a, b) => {
+    CHANGES.replaced(a)
+    const plan = processClient(b, []).ownerRequest(PID, { ...request(), job: -1 }, undefined, {
+      dropCloexec: false,
+      forkSnapshot: true,
+    })
+    expect(plan.request.bindings.map(({ fd }) => fd)).toEqual([3, SIBLING_FD])
+    expect(plan.request.resources).toHaveLength(1)
+    expect(plan.request.bindings.map(({ reference }) => reference)).toEqual([0, 0])
+  })
 })

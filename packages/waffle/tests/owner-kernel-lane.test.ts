@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
+import { ENXIO } from "../core/control/errno.js"
+import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import { WakeTick } from "../proc/owner/wake.js"
 import { KernelLaneLost, LaneKernel, type KernelLaneStep } from "../proc/owner/kernel-lane.js"
 import { wakeVfsLaneLost } from "../vfs/runtime-bridge.js"
@@ -9,6 +11,7 @@ import { DOORBELL_RECHECK_MS, VfsKernelDispatcher } from "../vfs/transport/kerne
 import {
   AuthorityOpcode,
   DoorbellState,
+  LANE_PAYLOAD_BYTES,
   LANE_TOTAL_BYTES,
   LaneState,
   WORD_ARG0_HI,
@@ -282,6 +285,25 @@ test("a stopped lane keeps no view of its buffer while the owner still holds the
   await held.kernel.stopped()
   expect(await collectGarbage(() => held.buffer.deref() === undefined, 3_000)).toBe(true)
   expect(held.kernel).toBeInstanceOf(LaneKernel)
+})
+
+test("an oversized direct spawn reply still reports a rejected retirement", async () => {
+  const childContextKey = 42
+  const lane = authority(async (request) => {
+    if (request.type === "retireStagedContext") throw new VfsErrnoError(Errno.ENXIO)
+    return {
+      childContextKey,
+      preopenFds: [],
+      vfsEntries: [],
+      stagedCwd: "/".repeat(LANE_PAYLOAD_BYTES - 1),
+    }
+  })
+  const stage = lane.owner().stageSpawnContext({ parentContextKey: 9, childContextKey }, () => {
+    throw new Error("a direct reply cannot park")
+  })
+  await expect(stage).rejects.toMatchObject({ errno: ENXIO })
+  expect(lane.served).toHaveLength(2)
+  expect(lane.served[1]).toEqual({ type: "retireStagedContext", contextKey: childContextKey })
 })
 
 test("a corrupted stage echo cancels the requested key before reporting failure", async () => {

@@ -445,3 +445,12 @@ test("an instance that caught the error of an early host call is dropped", async
   expect(holdGuest(new WebAssembly.Module(bytes))).toBe(0)
   expect(enterHeldGuest({ host: { check: () => {} } })).toBeUndefined()
 })
+
+test("a start section that runs out of stack is not reported as ENOMEM", async () => {
+  const bytes = await compileWat(
+    "start-overflow",
+    `(module (memory (export "memory") 1) (func $recurse (call $recurse)) (start $recurse))`,
+  )
+  expect(holdGuest(new WebAssembly.Module(bytes))).toBe(0)
+  expect(enterHeldGuest({})).toBeUndefined()
+})

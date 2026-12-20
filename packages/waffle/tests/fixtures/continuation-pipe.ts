@@ -1,3 +1,4 @@
+import { slotTableByteLength } from "../../vfs/kernel/index.js"
 import { expect } from "bun:test"
 import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../../core/rights.js"
 import { PipeDirection } from "../../core/slot-kind.js"
@@ -38,7 +39,7 @@ function servedPipe() {
 
 export async function pipeFixture(
   cleanup: (() => Promise<void>)[],
-  options: { late?: boolean; rejectRelease?: boolean; inheritReader?: boolean },
+  options: { late?: boolean; rejectRelease?: boolean; inheritReader?: boolean; capacity?: number },
 ) {
   const { pipe, reader, writer, faults, relay, page } = servedPipe()
   const held = Promise.withResolvers<void>()
@@ -84,15 +85,22 @@ export async function pipeFixture(
     reader.close()
     pipe.revoke(PARENT)
     page.stop()
-    if (options.rejectRelease) {
-      await expect(env.dispose()).rejects.toThrow("not served to the kernel")
-      return
+    if (!options.rejectRelease) return env.dispose()
+    const error = await env.dispose().catch((failure: unknown) => failure)
+    const failures = error instanceof AggregateError ? error.errors : [error]
+    expect(failures).toHaveLength(acquired.length)
+    for (const failure of failures) {
+      expect(failure).toMatchObject({
+        message: expect.stringContaining("not served to the kernel"),
+      })
     }
-    await env.dispose()
   })
   const table = env.processTable
   const caller = { ...ROOT_CALLER, contextKey: PARENT }
-  const parent = env.attachGuest(caller).client
+  const parent = env.attachGuest(
+    caller,
+    options.capacity ? new SharedArrayBuffer(slotTableByteLength(options.capacity)) : undefined,
+  ).client
   const { kernel } = await env.attachAuthority()
   const source = table.requireProcess(PARENT).fds
   const [read, write] = source.installPipe({
@@ -113,7 +121,7 @@ export async function pipeFixture(
   async function afterHold() {
     await held.promise
     if (!options.rejectRelease) return
-    relay.ended(acquired[0]!)
+    for (const id of acquired) relay.ended(id)
     page.stop()
   }
   return {

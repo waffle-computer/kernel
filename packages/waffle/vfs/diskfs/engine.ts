@@ -61,13 +61,7 @@ import {
 } from "./commit/public-commit.js"
 import { publicationFault, type ExtentDisk } from "./disk.js"
 import { BLOCKS_PER_EXTENT, bytesToUuid, type PhysicalRef } from "./format.js"
-import {
-  resumeReclaimingExtents,
-  runBoundedTracingGc,
-  type DiskfsGcHost,
-  type GcMetrics,
-  type GcOptions,
-} from "./gc.js"
+import { runBoundedTracingGc, type DiskfsGcHost, type GcMetrics, type GcOptions } from "./gc.js"
 import { ReadEpochs, type GcPacerOptions } from "./gc-pacer.js"
 import { DiskfsGcSchedule, type DiskfsGcScheduleHost } from "./gc-schedule.js"
 import { KeyTag, encodeDirEntryKey, encodeU64Key, validateDiskfsKey } from "./keys.js"
@@ -118,7 +112,6 @@ import {
   applyDiskFileStage,
   createFileStage,
   reconcileOpReceipt,
-  sweepRecoveryTrees,
   type DiskfsStageHost,
   type FileStageHandle,
   type StageCommitOptions,
@@ -129,6 +122,7 @@ import { EpochBlocks, type EpochBlocksHost } from "./commit/epoch-blocks.js"
 import { CommitRoom, type CommitRoomHost } from "./commit/commit-room.js"
 import { compareTrees, countHeldBlocks, findLiveBlocks } from "./commit/live-blocks.js"
 import { dropWaitingBlocks } from "./commit/waiting-blocks.js"
+import { loadDiskfsAllocator, runDiskfsCrashRecovery } from "./commit/recovery.js"
 import { SpaceReserve } from "./commit/space-reserve.js"
 import { VolumeRelease, type VolumeReleaseHost } from "./commit/volume-release.js"
 import { NodeKinds } from "../../core/node-kinds.js"
@@ -1000,6 +994,12 @@ export class DiskfsDriver implements FilesystemDriver {
     return this.commitFailure !== undefined
   }
 
+  /** Writes or stage appends acknowledged in memory without a commit holding them yet. */
+  get hasPendingWrites(): boolean {
+    if (this.released || this.relinquished || this.isFaulted) return false
+    return this.hasUncommittedWork()
+  }
+
   get isReleased(): boolean {
     return this.released
   }
@@ -1122,16 +1122,7 @@ export class DiskfsDriver implements FilesystemDriver {
   }
 
   private async initAllocatorFromRoots(rootRecord: RootRecord): Promise<void> {
-    await this.allocator.loadFromTrees(
-      this.btree,
-      rootRecord.roots.extents,
-      rootRecord.roots.freeIntervals,
-      rootRecord.roots.reservedIntervals,
-      rootRecord.allocatedBlocks,
-      rootRecord.highWaterMark,
-    )
-    for (const { extentId, allocatedBlocks } of this.allocator.listExtents())
-      if (allocatedBlocks > 0) this.blocks.noteExtent(extentId)
+    await loadDiskfsAllocator(this.allocator, this.btree, this.blocks, rootRecord)
     this.committed = this.captureSnapshot()
   }
 
@@ -1307,19 +1298,24 @@ export class DiskfsDriver implements FilesystemDriver {
   private async runCrashRecovery(): Promise<void> {
     this.inRecovery = true
     try {
-      this.ownerEpoch++
-      const res = await sweepRecoveryTrees(this.btree, this.roots, this.ownerEpoch, async (ino) => {
-        await reclaimDetachedSubtreeIfDir(this.stageHost(), ino)
+      await runDiskfsCrashRecovery({
+        btree: this.btree,
+        roots: this.roots,
+        nextOwnerEpoch: () => ++this.ownerEpoch,
+        reclaimDetachedSubtree: (ino) => reclaimDetachedSubtreeIfDir(this.stageHost(), ino),
+        setRecoveryCounts: (orphans, stages) => {
+          this.openOrphanCount = orphans
+          this.persistedStageCount = stages
+        },
+        commitCleaned: async () => {
+          this.dirty = true
+          await this.commitInternal()
+        },
+        captureSnapshot: () => {
+          this.committed = this.captureSnapshot()
+        },
+        gcHost: () => this.gcHost(),
       })
-      this.openOrphanCount = res.remainingOrphans
-      this.persistedStageCount = res.remainingStages
-      if (res.cleaned) {
-        this.dirty = true
-        await this.commitInternal()
-      } else {
-        this.committed = this.captureSnapshot()
-      }
-      await resumeReclaimingExtents(this.gcHost())
     } finally {
       this.inRecovery = false
     }

@@ -23,6 +23,7 @@ import {
   typedArrayBuffer,
   pipePause,
   typedArrayLength,
+  rethrowStackExhaustion,
 } from "./intrinsics.ts"
 import type { HoldWhile, Readiness, Stream } from "../core/descriptors.js"
 import type { KernelEndpoint } from "../core/filesystem.js"
@@ -155,6 +156,7 @@ function awaitHandoff(generation: Int32Array, seen: number): void {
   } catch (error) {
     // A supervised Worker can block. A failed resume is an image unwind.
     if (workerWrites) throw error
+    rethrowStackExhaustion(error)
     handoffWaits = false
   }
 }
@@ -862,6 +864,7 @@ export class PipeState {
         REOPEN_REFUSED
       )
     } catch (error) {
+      rethrowStackExhaustion(error)
       // Retirement won: admission or the cursor's RETIRED check refused the reopen.
       if (this.closed) return undefined
       throw error
@@ -1236,6 +1239,7 @@ export class PipeEndpoint implements Stream {
         this.descriptionId,
       )
     } catch (error) {
+      rethrowStackExhaustion(error)
       throw this.live ? error : closedEnd()
     }
   }

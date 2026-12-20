@@ -59,6 +59,7 @@ const runners = [
   "guest-exit",
   "sleeping-workers",
   "handler-errors",
+  "stack-overflow",
   "boot-clock",
   "operation-diagnostics",
   "gpu",
@@ -775,6 +776,11 @@ test.concurrent("CI shards dispatch each command in the full browser matrix exac
   expect(full.commands.filter((command) => command.includes(handlerErrorsRunner))).toEqual([
     JSON.stringify([handlerErrorsRunner, "chromium", "firefox"]),
     JSON.stringify([handlerErrorsRunner, "webkit"]),
+  ])
+  const stackOverflowRunner = "tests/stack-overflow-browser-runner.ts"
+  expect(full.commands.filter((command) => command.includes(stackOverflowRunner))).toEqual([
+    JSON.stringify([stackOverflowRunner, "chromium", "firefox"]),
+    JSON.stringify([stackOverflowRunner, "webkit"]),
   ])
   const idleThreadRunner = "tests/idle-thread-worker-browser-runner.ts"
   expect(full.commands.filter((command) => command.includes(idleThreadRunner))).toEqual([
