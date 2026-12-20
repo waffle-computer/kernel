@@ -1,10 +1,13 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { ProcessExitKind } from "../../proc/types.ts"
 import { runLibcGuestFixture } from "../../tests/libc-guest-runner.ts"
 import { developmentSysroot, pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
 
+const selfPath = fileURLToPath(import.meta.url)
+const RUN_FIXTURE_FLAG = "--run-fixture"
 const threaded = "wasm32-wasip1-threads"
 const plain = "wasm32-wasip1"
 
@@ -155,15 +158,39 @@ export async function buildThreadFixtures(options: {
   }
 }
 
-/** Run the threaded guests before the other host commands take the runtime. */
-export async function runThreadFixtures(repo: string, built: string): Promise<void> {
+async function runSingleThreadFixture(
+  repo: string,
+  built: string,
+  entry: (typeof guests)[number],
+): Promise<void> {
   const decoder = new TextDecoder()
-  for (const { fixture, file } of guests) {
-    const result = await runLibcGuestFixture(built, file, fixture.programPath)
-    const expected = readFileSync(join(repo, `tests/fixtures/${fixture.name}.expected`), "utf8")
-    assert.equal(decoder.decode(result.stderr.bytes), "", file)
-    assert.equal(decoder.decode(result.stdout.bytes), expected, file)
-    assert.equal(result.exit?.kind, ProcessExitKind.EXITED, file)
-    assert.equal(result.exit?.code, 0, file)
-  }
+  const result = await runLibcGuestFixture(built, entry.file, entry.fixture.programPath)
+  const expected = readFileSync(join(repo, `tests/fixtures/${entry.fixture.name}.expected`), "utf8")
+  assert.equal(decoder.decode(result.stderr.bytes), "", entry.file)
+  assert.equal(decoder.decode(result.stdout.bytes), expected, entry.file)
+  assert.equal(result.exit?.kind, ProcessExitKind.EXITED, entry.file)
+  assert.equal(result.exit?.code, 0, entry.file)
 }
+
+/** Individual isolated Bun subprocess tasks for every threaded guest fixture. */
+export function threadFixtureTasks(options: {
+  readonly repo: string
+  readonly built: string
+  readonly run: (command: string[]) => Promise<void>
+}): (() => Promise<void>)[] {
+  const { repo, built, run } = options
+  return guests.map(
+    (entry) => () => run([process.execPath, selfPath, RUN_FIXTURE_FLAG, repo, built, entry.file]),
+  )
+}
+
+async function runCli(): Promise<void> {
+  const [flag, repo, built, file] = process.argv.slice(2)
+  if (flag !== RUN_FIXTURE_FLAG || !repo || !built || !file)
+    throw new Error(`usage: bun threads.ts ${RUN_FIXTURE_FLAG} <repo> <built> <file>`)
+  const entry = guests.find((guest) => guest.file === file)
+  if (!entry) throw new Error(`Unknown thread fixture: ${file}`)
+  await runSingleThreadFixture(repo, built, entry)
+}
+
+if (import.meta.main) await runCli()

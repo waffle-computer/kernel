@@ -10,6 +10,7 @@ import {
   lengthFollowingViewMessage,
   lengthFollowingViews,
 } from "./length-following-views.ts"
+import { CommandCleanupError } from "../../scripts/owned-command.ts"
 import { gateProbes } from "./gate-probes.ts"
 import { gitBaseProbes } from "./git-base-probes.ts"
 import { checkStopped, root, stopProbes } from "./harness.ts"
@@ -35,16 +36,20 @@ process.once("SIGINT", stopProbes)
 process.once("SIGTERM", stopProbes)
 
 // Each invocation owns only its workspace's fresh paths. Cleanup also runs when a child fails or
-// times out.
+// times out, unless retirement could not be confirmed.
 const workspace = await createProbeWorkspace()
+let cleanupFailed = false
 try {
   await gateProbes(workspace)
   await ownershipProbes(workspace)
   await gitBaseProbes(workspace)
   await operationProbes(workspace)
   await sessionParityProbes(workspace)
+} catch (error) {
+  if (error instanceof CommandCleanupError) cleanupFailed = true
+  throw error
 } finally {
-  await removeProbeWorkspace(workspace)
+  if (!cleanupFailed) await removeProbeWorkspace(workspace)
   process.removeListener("SIGINT", stopProbes)
   process.removeListener("SIGTERM", stopProbes)
 }

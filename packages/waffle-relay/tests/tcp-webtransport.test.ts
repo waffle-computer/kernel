@@ -170,23 +170,6 @@ function hangingSession(phase: "session" | "stream") {
   }
   return { factory, record }
 }
-test("session readiness and stream-creation hangs fall back within the complete probe bound", async () => {
-  for (const phase of ["session", "stream"] as const) {
-    const { factory, record } = hangingSession(phase)
-    const run = fixture(factory)
-    try {
-      await run.relay.connect(target, new AbortController().signal)
-      expect({ phase, ...record, sockets: run.sockets() }).toEqual({
-        phase,
-        entered: phase === "session" ? ["session"] : ["session", "stream"],
-        closes: 1,
-        sockets: 1,
-      })
-    } finally {
-      await run.relay.close()
-    }
-  }
-}, 9000)
 
 test("a caller abort after submitting the open header never creates a WebSocket", async () => {
   const raw = mockStream(new Uint8Array())
@@ -281,27 +264,6 @@ async function headerSubmitted(
   ])
 }
 
-test("a forced WebTransport carrier setup that never becomes ready fails within the probe bound", async () => {
-  for (const phase of ["session", "stream"] as const) {
-    const { factory, record } = hangingSession(phase)
-    const run = fixture(factory, undefined, { carriers: ["webtransport"] })
-    try {
-      await expect(run.relay.connect(target, new AbortController().signal)).rejects.toHaveProperty(
-        "code",
-        "ENETUNREACH",
-      )
-      expect({ phase, ...record, sockets: run.sockets() }).toEqual({
-        phase,
-        entered: phase === "session" ? ["session"] : ["session", "stream"],
-        closes: 1,
-        sockets: 0,
-      })
-    } finally {
-      await run.relay.close()
-    }
-  }
-}, 9000)
-
 test("a session that closes before it is ready fails setup retryably", async () => {
   for (const carriers of [["webtransport"], ["webtransport", "websocket"]] as const) {
     let closes = 0
@@ -334,68 +296,6 @@ test("a session that closes before it is ready fails setup retryably", async () 
   }
 })
 
-test("a target dial longer than three seconds still opens over WebTransport", async () => {
-  const stream = mockStream(okReply(), 3500)
-  const { factory, counts } = countedSession(stream)
-  const run = fixture(factory)
-  try {
-    const connection = await run.relay.connect(target, new AbortController().signal)
-    expect(connection.remote).toEqual(remote)
-    expect(run.relay.carrier).toBe("webtransport")
-    expect(stream.headers.length).toBe(1)
-    expect(counts).toEqual({ sessions: 1, streams: 1 })
-    expect(run.sockets()).toBe(0)
-  } finally {
-    await run.relay.close()
-  }
-}, 9000)
-
-test("a target timeout after the probe bound maps to ETIMEDOUT without a WebSocket", async () => {
-  const denied = mockStream(encodeOpenHeader({ v: 1, ok: false, code: "target-timeout" }), 3500)
-  const replied = fixture(countedSession(denied).factory)
-  try {
-    await expect(
-      replied.relay.connect(target, new AbortController().signal),
-    ).rejects.toHaveProperty("code", "ETIMEDOUT")
-    expect(denied.headers.length).toBe(1)
-    expect(replied.sockets()).toBe(0)
-  } finally {
-    await replied.relay.close()
-  }
-  const silent = mockStream(new Uint8Array())
-  const deadline = fixture(countedSession(silent).factory, undefined, { connectTimeoutMs: 4000 })
-  try {
-    await expect(
-      deadline.relay.connect(target, new AbortController().signal),
-    ).rejects.toHaveProperty("code", "ETIMEDOUT")
-    expect(silent.headers.length).toBe(1)
-    expect(deadline.sockets()).toBe(0)
-  } finally {
-    await deadline.relay.close()
-  }
-}, 15000)
-
-test("a failure after the open header is handed off never dials again or falls back", async () => {
-  for (const delay of [0, 3500]) {
-    const stream = mockStream(new Uint8Array())
-    const { factory, counts } = countedSession(stream)
-    const run = fixture(factory)
-    try {
-      const opening = run.relay.connect(target, new AbortController().signal)
-      void opening.catch(() => {})
-      await headerSubmitted(stream, opening)
-      await new Promise((resolve) => setTimeout(resolve, delay))
-      stream.output().error(new Error("relay stream lost"))
-      await expect(opening).rejects.toHaveProperty("code", "ECONNRESET")
-      expect(stream.headers.length).toBe(1)
-      expect(counts).toEqual({ sessions: 1, streams: 1 })
-      expect(run.sockets()).toBe(0)
-    } finally {
-      await run.relay.close()
-    }
-  }
-}, 15000)
-
 test("a caller abort that lands after stream allocation never submits the open header", async () => {
   const stream = mockStream()
   const abort = new AbortController()
@@ -419,51 +319,6 @@ test("a caller abort that lands after stream allocation never submits the open h
     await run.relay.close()
   }
 })
-
-test("cancelling one opening stream leaves another stream on the same session dialing", async () => {
-  const cancelled = mockStream(new Uint8Array())
-  const slow = mockStream(okReply(), 3500)
-  const streams = [cancelled, slow]
-  let sessions = 0
-  let closes = 0
-  const run = fixture(() => {
-    sessions++
-    const live = session(cancelled)
-    return {
-      ...live,
-      createBidirectionalStream: async () => streams.shift()!,
-      close(info) {
-        closes++
-        // A closed session ends every stream on it, like a real WebTransport session.
-        for (const stream of [cancelled, slow]) stream.output().error(new Error("session closed"))
-        live.close(info)
-      },
-    }
-  })
-  try {
-    const abort = new AbortController()
-    const first = run.relay.connect(target, abort.signal)
-    void first.catch(() => {})
-    await headerSubmitted(cancelled, first)
-    const second = run.relay.connect(target, new AbortController().signal)
-    void second.catch(() => {})
-    await headerSubmitted(slow, second)
-    const reason = new Error("first caller cancelled")
-    abort.abort(reason)
-    await expect(first).rejects.toBe(reason)
-    const connection = await second
-    expect(connection.remote).toEqual(remote)
-    expect(run.relay.carrier).toBe("webtransport")
-    expect({ sessions, closes, sockets: run.sockets() }).toEqual({
-      sessions: 1,
-      closes: 0,
-      sockets: 0,
-    })
-    expect([cancelled.headers.length, slow.headers.length]).toEqual([1, 1])
-  } finally {
-    await run.relay.close()
-  }
-}, 15000)
 
 function endStreams(streams: readonly ReturnType<typeof mockStream>[]): void {
   for (const stream of streams)
@@ -1035,37 +890,6 @@ test("a session that ends while a stream is allocated fails that setup at once",
   }
 })
 
-test("a discovery request that never answers fails setup retryably at the probe deadline", async () => {
-  let requests = 0
-  let factories = 0
-  const carrier = new WebTransportCarrier({
-    endpoint: "https://relay.example/",
-    fetch: Object.assign(
-      () => {
-        requests++
-        return new Promise<Response>(() => {})
-      },
-      { preconnect: () => {} },
-    ),
-    factory: () => {
-      factories++
-      throw new Error("must not construct")
-    },
-  })
-  try {
-    const opened = carrier.open({
-      token: "page-only-token",
-      target,
-      signal: new AbortController().signal,
-      windowBytes: 262144,
-    }).opened
-    await expect(opened).rejects.toHaveProperty("retryable", true)
-    expect({ requests, factories }).toEqual({ requests: 1, factories: 0 })
-  } finally {
-    await carrier.close()
-  }
-}, 9000)
-
 // A transport whose stream writes stay in flight until the test releases them, as a browser write
 // is in flight until its promise reaction runs. Sink aborts and transport closes are recorded.
 function handoffTransport(options: {
@@ -1155,23 +979,6 @@ test("a session closes its transport only after the stream aborts it started rea
     "close during data": expected,
   })
 })
-
-test("a write held past the cleanup deadline keeps the transport open until the abort reaches the sink", async () => {
-  // The public close settles on its own deadline. The physical close still waits for the abort:
-  // closing the transport first is the order Chromium does not handle.
-  const relay = handoffTransport({ reply: false })
-  const run = fixture(relay.factory, undefined, { carriers: ["webtransport"] })
-  const opening = run.relay.connect(target, new AbortController().signal)
-  void opening.catch(() => {})
-  await relay.writing
-  const closing = run.relay.close()
-  await expect(closing).rejects.toThrow()
-  expect(relay.order).toEqual([])
-  relay.release()
-  await opening.catch(() => {})
-  await microtasks(20)
-  expect(relay.order).toEqual(["stream abort", "transport close"])
-}, 15000)
 
 /** Transports whose stream writes stay in flight until `release()`; `later` builds any after `first`. */
 function stuckTransports(options: { first?: number; later?: () => WebTransportLike } = {}) {
@@ -1439,7 +1246,219 @@ test("a fresh session allocation failure starts the WebTransport cooldown", asyn
   }
 })
 
-test("a stream abort that never settles still lets the session close its transport", async () => {
+test("a transport close that throws leaves the relay close rejected", async () => {
+  const relay = handoffTransport({ reply: true, close: "throws" })
+  const run = fixture(relay.factory, undefined, { carriers: ["webtransport"] })
+  await run.relay.connect(target, new AbortController().signal)
+  await expect(run.relay.close()).rejects.toThrow()
+  expect(relay.order).toEqual(["stream abort", "transport close"])
+})
+
+async function rejected(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise
+  } catch (error) {
+    return error
+  }
+  throw new Error("Expected promise to reject")
+}
+
+// Independent mock-stream timeout tests grouped together so their real-timer waits overlap
+// without interleaving with tests that spy on global timers or inspect process unhandledRejection.
+// Rejections are awaited via `rejected()` before calling `expect()` synchronously so Bun's
+// async `expect().rejects` matcher does not serialize concurrent tests across timers.
+test.concurrent("session readiness and stream-creation hangs fall back within the complete probe bound", async () => {
+  for (const phase of ["session", "stream"] as const) {
+    const { factory, record } = hangingSession(phase)
+    const run = fixture(factory)
+    try {
+      await run.relay.connect(target, new AbortController().signal)
+      expect({ phase, ...record, sockets: run.sockets() }).toEqual({
+        phase,
+        entered: phase === "session" ? ["session"] : ["session", "stream"],
+        closes: 1,
+        sockets: 1,
+      })
+    } finally {
+      await run.relay.close()
+    }
+  }
+}, 9000)
+
+test.concurrent("a forced WebTransport carrier setup that never becomes ready fails within the probe bound", async () => {
+  for (const phase of ["session", "stream"] as const) {
+    const { factory, record } = hangingSession(phase)
+    const run = fixture(factory, undefined, { carriers: ["webtransport"] })
+    try {
+      const error = await rejected(run.relay.connect(target, new AbortController().signal))
+      expect(error).toHaveProperty("code", "ENETUNREACH")
+      expect({ phase, ...record, sockets: run.sockets() }).toEqual({
+        phase,
+        entered: phase === "session" ? ["session"] : ["session", "stream"],
+        closes: 1,
+        sockets: 0,
+      })
+    } finally {
+      await run.relay.close()
+    }
+  }
+}, 9000)
+
+test.concurrent("a target dial longer than three seconds still opens over WebTransport", async () => {
+  const stream = mockStream(okReply(), 3500)
+  const { factory, counts } = countedSession(stream)
+  const run = fixture(factory)
+  try {
+    const connection = await run.relay.connect(target, new AbortController().signal)
+    expect(connection.remote).toEqual(remote)
+    expect(run.relay.carrier).toBe("webtransport")
+    expect(stream.headers.length).toBe(1)
+    expect(counts).toEqual({ sessions: 1, streams: 1 })
+    expect(run.sockets()).toBe(0)
+  } finally {
+    await run.relay.close()
+  }
+}, 9000)
+
+test.concurrent("a target timeout after the probe bound maps to ETIMEDOUT without a WebSocket", async () => {
+  const denied = mockStream(encodeOpenHeader({ v: 1, ok: false, code: "target-timeout" }), 3500)
+  const replied = fixture(countedSession(denied).factory)
+  try {
+    const error = await rejected(replied.relay.connect(target, new AbortController().signal))
+    expect(error).toHaveProperty("code", "ETIMEDOUT")
+    expect(denied.headers.length).toBe(1)
+    expect(replied.sockets()).toBe(0)
+  } finally {
+    await replied.relay.close()
+  }
+  const silent = mockStream(new Uint8Array())
+  const deadline = fixture(countedSession(silent).factory, undefined, { connectTimeoutMs: 4000 })
+  try {
+    const error = await rejected(deadline.relay.connect(target, new AbortController().signal))
+    expect(error).toHaveProperty("code", "ETIMEDOUT")
+    expect(silent.headers.length).toBe(1)
+    expect(deadline.sockets()).toBe(0)
+  } finally {
+    await deadline.relay.close()
+  }
+}, 15000)
+
+test.concurrent("a failure after the open header is handed off never dials again or falls back", async () => {
+  for (const delay of [0, 3500]) {
+    const stream = mockStream(new Uint8Array())
+    const { factory, counts } = countedSession(stream)
+    const run = fixture(factory)
+    try {
+      const opening = run.relay.connect(target, new AbortController().signal)
+      void opening.catch(() => {})
+      await headerSubmitted(stream, opening)
+      await new Promise((resolve) => setTimeout(resolve, delay))
+      stream.output().error(new Error("relay stream lost"))
+      const error = await rejected(opening)
+      expect(error).toHaveProperty("code", "ECONNRESET")
+      expect(stream.headers.length).toBe(1)
+      expect(counts).toEqual({ sessions: 1, streams: 1 })
+      expect(run.sockets()).toBe(0)
+    } finally {
+      await run.relay.close()
+    }
+  }
+}, 15000)
+
+test.concurrent("cancelling one opening stream leaves another stream on the same session dialing", async () => {
+  const cancelled = mockStream(new Uint8Array())
+  const slow = mockStream(okReply(), 3500)
+  const streams = [cancelled, slow]
+  let sessions = 0
+  let closes = 0
+  const run = fixture(() => {
+    sessions++
+    const live = session(cancelled)
+    return {
+      ...live,
+      createBidirectionalStream: async () => streams.shift()!,
+      close(info) {
+        closes++
+        // A closed session ends every stream on it, like a real WebTransport session.
+        for (const stream of [cancelled, slow]) stream.output().error(new Error("session closed"))
+        live.close(info)
+      },
+    }
+  })
+  try {
+    const abort = new AbortController()
+    const first = run.relay.connect(target, abort.signal)
+    void first.catch(() => {})
+    await headerSubmitted(cancelled, first)
+    const second = run.relay.connect(target, new AbortController().signal)
+    void second.catch(() => {})
+    await headerSubmitted(slow, second)
+    const reason = new Error("first caller cancelled")
+    abort.abort(reason)
+    expect(await rejected(first)).toBe(reason)
+    const connection = await second
+    expect(connection.remote).toEqual(remote)
+    expect(run.relay.carrier).toBe("webtransport")
+    expect({ sessions, closes, sockets: run.sockets() }).toEqual({
+      sessions: 1,
+      closes: 0,
+      sockets: 0,
+    })
+    expect([cancelled.headers.length, slow.headers.length]).toEqual([1, 1])
+  } finally {
+    await run.relay.close()
+  }
+}, 15000)
+
+test.concurrent("a discovery request that never answers fails setup retryably at the probe deadline", async () => {
+  let requests = 0
+  let factories = 0
+  const carrier = new WebTransportCarrier({
+    endpoint: "https://relay.example/",
+    fetch: Object.assign(
+      () => {
+        requests++
+        return new Promise<Response>(() => {})
+      },
+      { preconnect: () => {} },
+    ),
+    factory: () => {
+      factories++
+      throw new Error("must not construct")
+    },
+  })
+  try {
+    const opened = carrier.open({
+      token: "page-only-token",
+      target,
+      signal: new AbortController().signal,
+      windowBytes: 262144,
+    }).opened
+    expect(await rejected(opened)).toHaveProperty("retryable", true)
+    expect({ requests, factories }).toEqual({ requests: 1, factories: 0 })
+  } finally {
+    await carrier.close()
+  }
+}, 9000)
+
+test.concurrent("a write held past the cleanup deadline keeps the transport open until the abort reaches the sink", async () => {
+  // The public close settles on its own deadline. The physical close still waits for the abort:
+  // closing the transport first is the order Chromium does not handle.
+  const relay = handoffTransport({ reply: false })
+  const run = fixture(relay.factory, undefined, { carriers: ["webtransport"] })
+  const opening = run.relay.connect(target, new AbortController().signal)
+  void opening.catch(() => {})
+  await relay.writing
+  const closing = run.relay.close()
+  expect(await rejected(closing)).toBeInstanceOf(Error)
+  expect(relay.order).toEqual([])
+  relay.release()
+  await opening.catch(() => {})
+  await microtasks(20)
+  expect(relay.order).toEqual(["stream abort", "transport close"])
+}, 15000)
+
+test.concurrent("a stream abort that never settles still lets the session close its transport", async () => {
   // The session waits for the abort to reach the sink, never for the sink's abort to settle.
   const settles = handoffTransport({ reply: true, stallAbort: true })
   const run = fixture(settles.factory, undefined, { carriers: ["webtransport"] })
@@ -1450,7 +1469,7 @@ test("a stream abort that never settles still lets the session close its transpo
   await settles.writing
   const closing = run.relay.close()
   settles.release()
-  await expect(closing).resolves.toBeUndefined()
+  expect(await closing).toBeUndefined()
   expect(settles.order).toEqual(["stream abort", "transport close"])
 
   const hangs = handoffTransport({ reply: true, stallAbort: true, close: "hangs" })
@@ -1462,17 +1481,9 @@ test("a stream abort that never settles still lets the session close its transpo
   await hangs.writing
   const unsettled = stuck.relay.close()
   hangs.release()
-  await expect(unsettled).rejects.toThrow()
+  expect(await rejected(unsettled)).toBeInstanceOf(Error)
   expect(hangs.order).toEqual(["stream abort", "transport close"])
 }, 15000)
-
-test("a transport close that throws leaves the relay close rejected", async () => {
-  const relay = handoffTransport({ reply: true, close: "throws" })
-  const run = fixture(relay.factory, undefined, { carriers: ["webtransport"] })
-  await run.relay.connect(target, new AbortController().signal)
-  await expect(run.relay.close()).rejects.toThrow()
-  expect(relay.order).toEqual(["stream abort", "transport close"])
-})
 
 test("a draining connection does not make new connects fall back", async () => {
   const replacement = controlledSession()

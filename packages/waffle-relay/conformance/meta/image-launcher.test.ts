@@ -162,7 +162,16 @@ test("every container carries the run and owner labels, and the sweep removes th
 /** The row cap a launch must fail within (support/rows.ts). */
 const ROW_CAP_MS = 30_000
 
-test("a launch whose container is never created fails inside the row cap", async () => {
+async function rejectedMessage(promise: Promise<unknown>): Promise<string> {
+  try {
+    await promise
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error)
+  }
+  throw new Error("Expected promise to reject")
+}
+
+test.concurrent("a launch whose container is never created fails inside the row cap", async () => {
   const directory = scratch()
   // A CLI that never asks the daemon for anything, standing in for a stalled `docker run`.
   const cli = join(directory, "docker")
@@ -172,7 +181,7 @@ test("a launch whose container is never created fails inside the row cap", async
   const launcher = imageLauncher("relay:test", { run: docker.run, cli })
   const started = performance.now()
   try {
-    await expect(launchWith({ destinations: [] }, launcher)).rejects.toThrow(
+    expect(await rejectedMessage(launchWith({ destinations: [] }, launcher))).toContain(
       "server not ready within 20 s",
     )
     expect(performance.now() - started).toBeLessThan(ROW_CAP_MS)
@@ -192,7 +201,7 @@ const hasDocker = docker("version", "--format", "{{.Server.Version}}").status ==
  */
 const LATE_CREATE_S = 25
 
-test.skipIf(!hasDocker)(
+test.concurrent.skipIf(!hasDocker)(
   "a container the daemon creates after its launch gave up is removed by the run's sweep",
   async () => {
     const directory = scratch()
@@ -252,7 +261,7 @@ wait
       docker("ps", "-aq", "--filter", `label=${launcher.label}`).stdout.split("\n").filter(Boolean)
     const started = performance.now()
     try {
-      await expect(launchWith({ destinations: [] }, naming)).rejects.toThrow(
+      expect(await rejectedMessage(launchWith({ destinations: [] }, naming))).toContain(
         "server not ready within 20 s",
       )
       expect(performance.now() - started).toBeLessThan(ROW_CAP_MS)

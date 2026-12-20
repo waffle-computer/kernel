@@ -1,3 +1,7 @@
+import {
+  reclaimSettledDirectoryDiagnostic,
+  settlePendingDirectoryDiagnostic,
+} from "../../../proc/directory.js"
 import { workerProcessDirectoryId } from "../../../proc/worker-client.js"
 import type { ProcessFilesystem } from "../contracts.js"
 import { settleMainWorkerCharges } from "../exec/in-place.js"
@@ -95,6 +99,7 @@ export function stopMainUnproven(
 export function settleMainUnmapping(
   deps: Pick<MainStopHost, "pipeReturns" | "directories" | "lifetimes" | "sharedGuests" | "host">,
   child: MainImage,
+  replacing = false,
 ): Promise<void> | undefined {
   const directory = child.identity.directory
   const token = child.directoryToken
@@ -133,15 +138,18 @@ export function settleMainUnmapping(
     settleOrder?.(proven)
     notificationHold?.settleGuest(proven)
     settleMainWorkerCharges(workerRecord, proven)
+    if (proven && !replacing) reclaimSettledDirectoryDiagnostic(child.transport)
     detachMainAttachments(child, proven ? DetachWitness.STOPPED : DetachWitness.UNPROVEN)
   }
   if (child.group || !detached) {
     // A group member's stop is no exit proof for SAB unmapping: its Worker may still map lanes.
     // When the platform still provides a trusted Worker close observer (e.g. Bun without WebLocks),
-    // forward positive execution stop to the process owner once the observer confirms exit.
-    if (child.group && detached && ownerImage !== undefined) {
+    // forward positive execution stop and reclaim settled diagnostics once exit is confirmed.
+    if (child.group && detached) {
       detached.observer.whenExited((proven) => {
-        if (proven) deps.host.notifyExecutionStopped(ownerImage)
+        if (!proven) return
+        if (ownerImage !== undefined) deps.host.notifyExecutionStopped(ownerImage)
+        if (!replacing) reclaimSettledDirectoryDiagnostic(child.transport)
       })
     }
     settle(!child.group)
@@ -222,6 +230,7 @@ export function runMainPhysicalStop(
     const errors: unknown[] = []
     if (child.replacing) await settleStop(() => stopAcceptedAdapter(child), errors)
     await settleStop(() => stopMainNativeResources(deps, child), errors)
+    if (!replacing) settlePendingDirectoryDiagnostic(child.transport)
     if (errors.length) {
       // Cleanup after a failed terminate proves nothing: keep group memory and capacity.
       child.group?.failed()
@@ -238,6 +247,7 @@ export function runMainPhysicalStop(
     if (exit) child.execExit = exit.promise
     const proof = (proven: boolean) => {
       if (proven && ownerImage !== undefined) deps.host.notifyExecutionStopped(ownerImage)
+      if (proven && !replacing) reclaimSettledDirectoryDiagnostic(child.transport)
       exit?.resolve(proven)
     }
     // An unproven group stop leaves an exec to the Worker's own exit proof.
@@ -247,7 +257,7 @@ export function runMainPhysicalStop(
     if (child.group) child.group.stopped(() => proof(true), proveByExit)
     else if (exit) void child.workerImage!.exitProof().then(exit.resolve)
     if (ownerImage !== undefined) deps.host.processOwnerImageStopSettled(ownerImage)
-    const unmapped = settleMainUnmapping(deps, child)
+    const unmapped = settleMainUnmapping(deps, child, replacing)
     if (unmapped) deps.unproven.retain(child, unmapped)
     if (deps.children.get(child.context.pid) === child) deps.children.delete(child.context.pid)
     // Its accepted bytes stay with the root; its unused credit returns to other writers.
@@ -258,6 +268,7 @@ export function runMainPhysicalStop(
   }
   const fence = replacing ? deps.imageFence(child) : deps.host.quiesceProcess(child.context.pid)
   return (fence ? fence.then(stop) : stop()).catch((error) => {
+    if (!replacing) settlePendingDirectoryDiagnostic(child.transport)
     deps.host.failObservation(child.context.pid, error)
     child.group?.failed()
     child.workerImage?.stopFailed([error])

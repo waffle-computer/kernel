@@ -17,10 +17,11 @@ import {
 import { START_DIAGNOSTIC_WORDS } from "../start-diagnostic.ts"
 import { ProcessErrno, ProcessError } from "../types.ts"
 
-/* The directory is a header, then one row per process slot, then one row per job slot, then the fixed secondary CPU pool. */
+/* The directory is a header, then one row per process slot, then one row per job slot,
+ * then the fixed secondary CPU pool, then the fixed 16-slot start-diagnostic tail pool. */
 export const HEADER_BYTES = 48
 /** Bytes of one BigInt64 word, in the header and in every row. */
-const WORD_BYTES = 8
+export const WORD_BYTES = 8
 /** BigInt64 words before the first row. */
 export const HEADER_WORDS = HEADER_BYTES / WORD_BYTES
 /** Header Int32 word at byte 0: seqlock bumped before (even -> odd) and after (odd -> even)
@@ -60,10 +61,35 @@ export const ProcessRow = objectFreeze({
   TERMINAL_ADMISSION: 76,
   TERMINAL_STOPPED: 77,
   NATIVE_RETURN: 78,
-  DIAGNOSTIC: 79,
+  DIAGNOSTIC_SLOT: 79,
 } as const)
 /** Low bits of an outcome word: 0 while the process runs, its exit kind once it has exited. */
 export const OUTCOME_TAG_MASK = 3n
+/** Tag values packed into the low two bits (`OUTCOME_TAG_MASK`) of `ProcessRow.OUTCOME`. */
+export const OutcomeTag = objectFreeze({
+  LIVE: 0n,
+  EXITED: 1n,
+  SIGNALED: 2n,
+  START_FAILED: 3n,
+} as const)
+/** Values stored in `ProcessRow.DIAGNOSTIC_SLOT` (packed with the row's PID tag). */
+export const DiagnosticSlotState = objectFreeze({
+  PENDING: 0,
+  COMPLETE_EMPTY: -1,
+  SLOT_INDEX_BASE: 1,
+} as const)
+/** Values stored in `DIAGNOSTIC_POOL_CLAIMS` (`0n` free, `packedControl(pid, CLAIMED)` busy). */
+export const DiagnosticPoolClaim = objectFreeze({
+  FREE: 0n,
+  CLAIMED: 1,
+} as const)
+/** Values stored in cell 0 of a diagnostic pool slot (packed with the row's PID tag). */
+export const DiagnosticCellHead = objectFreeze({
+  WRITING: -1,
+  SETTLING: 0,
+  LENGTH_BASE: 1,
+  CLEARED: 0n,
+} as const)
 /** Word indexes of a job row. Word 0 is the row token. */
 export const JobRow = objectFreeze({
   OWNER: 1,
@@ -99,7 +125,7 @@ export const JobLifetimeWord = objectFreeze({
 /** Words of a process observation lifetime cell: the directory domain, then the observation state. */
 export const ObservationWord = objectFreeze({ DOMAIN: 0, STATE: 1 } as const)
 export const ObservationState = objectFreeze({ ACTIVE: 1, TERMINATED: 2 } as const)
-export const PROCESS_ID = ProcessRow.DIAGNOSTIC + START_DIAGNOSTIC_WORDS
+export const PROCESS_ID = ProcessRow.DIAGNOSTIC_SLOT + 1
 export const PROCESS_PARENT = PROCESS_ID + 1
 export const PROCESS_KIND = PROCESS_ID + 2
 /** Values of the `PROCESS_KIND` word. */
@@ -165,6 +191,12 @@ export const CPU_SECONDARY_SLOT_WORDS = 8
 export const SECONDARY_CPU_POOL_SLOTS = MAX_RUNTIME_THREADS
 export const SECONDARY_CPU_POOL_BYTES =
   SECONDARY_CPU_POOL_SLOTS * CPU_SECONDARY_SLOT_WORDS * WORD_BYTES
+export const DIAGNOSTIC_POOL_SLOTS = 16
+export const DIAGNOSTIC_POOL_CLAIMS_BYTES = DIAGNOSTIC_POOL_SLOTS * WORD_BYTES
+export const DIAGNOSTIC_POOL_SLOT_BYTES = START_DIAGNOSTIC_WORDS * WORD_BYTES
+export const DIAGNOSTIC_POOL_SLOTS_BYTES = DIAGNOSTIC_POOL_SLOTS * DIAGNOSTIC_POOL_SLOT_BYTES
+export const DIAGNOSTIC_POOL_BYTES = DIAGNOSTIC_POOL_CLAIMS_BYTES + DIAGNOSTIC_POOL_SLOTS_BYTES
+const DIRECTORY_TAIL_BYTES = SECONDARY_CPU_POOL_BYTES + DIAGNOSTIC_POOL_BYTES
 export const PROCESS_WORDS = PROCESS_CPU_MAIN + CPU_MAIN_SLOT_WORDS
 
 /** Int32 word offsets inside `PROCESS_CPU_FOLD_SEQ`. */
@@ -236,14 +268,55 @@ export const DIRECTORY_MAX_RESERVED = 0xffffn
 export const DIRECTORY_MAX_INTENT = 0x7fffffffn
 
 export function directoryBytes(capacity: number): number {
-  return HEADER_BYTES + capacity * SLOT_BYTES + SECONDARY_CPU_POOL_BYTES
+  return HEADER_BYTES + capacity * SLOT_BYTES + DIRECTORY_TAIL_BYTES
 }
 
 export function directoryCapacity(directory: SharedArrayBuffer): number {
   const capacity =
-    (sharedArrayBufferByteLength(directory) - HEADER_BYTES - SECONDARY_CPU_POOL_BYTES) / SLOT_BYTES
+    (sharedArrayBufferByteLength(directory) - HEADER_BYTES - DIRECTORY_TAIL_BYTES) / SLOT_BYTES
   if (!numberIsInteger(capacity) || capacity < 1) throw new TypeError("invalid process directory")
   return capacity
+}
+
+/** Byte offsets of the fixed 16-slot start-diagnostic tail pool within one directory SAB. */
+export interface DiagnosticPoolDescriptor {
+  readonly buffer: SharedArrayBuffer
+  readonly claimsByteOffset: number
+  readonly slotsByteOffset: number
+}
+
+/** Compute the directory's diagnostic pool descriptor using captured intrinsics only. */
+export function directoryDiagnosticPoolOffsets(
+  directory: SharedArrayBuffer,
+): DiagnosticPoolDescriptor {
+  const capacity = directoryCapacity(directory)
+  const claimsByteOffset = HEADER_BYTES + capacity * SLOT_BYTES + SECONDARY_CPU_POOL_BYTES
+  return {
+    buffer: directory,
+    claimsByteOffset,
+    slotsByteOffset: claimsByteOffset + DIAGNOSTIC_POOL_CLAIMS_BYTES,
+  }
+}
+
+/** Directory-wide 16-word diagnostic pool claim table (`0n` free, `packedControl(pid, 1)` busy). */
+export function directoryDiagnosticPoolClaims(directory: SharedArrayBuffer): BigInt64Array {
+  const { claimsByteOffset } = directoryDiagnosticPoolOffsets(directory)
+  return new BigInt64ArrayConstructor(directory, claimsByteOffset, DIAGNOSTIC_POOL_SLOTS)
+}
+
+/** View over one 1,025-word diagnostic pool slot (`0 .. DIAGNOSTIC_POOL_SLOTS - 1`). */
+export function directoryDiagnosticPoolSlot(
+  directory: SharedArrayBuffer,
+  slotIndex: number,
+): BigInt64Array {
+  if (!numberIsInteger(slotIndex) || slotIndex < 0 || slotIndex >= DIAGNOSTIC_POOL_SLOTS)
+    throw new TypeError("invalid diagnostic pool slot")
+  const { slotsByteOffset } = directoryDiagnosticPoolOffsets(directory)
+  return new BigInt64ArrayConstructor(
+    directory,
+    slotsByteOffset + slotIndex * DIAGNOSTIC_POOL_SLOT_BYTES,
+    START_DIAGNOSTIC_WORDS,
+  )
 }
 
 /** Header Int32 view for `SECONDARY_CPU_POOL_USED` (`0 .. MAX_RUNTIME_THREADS`). */

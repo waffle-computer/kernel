@@ -87,6 +87,20 @@ test("an expected exit 1 still fails while a reported port stays bound", async (
   }
 }, 60_000)
 
+test("held-port detection still fails when FORCE_COLOR=1 is inherited", async () => {
+  const pidFile = join(scratch, "held-color.pid")
+  try {
+    const outcome = (await probe("exit1", "SIGTERM", {
+      FORCE_COLOR: "1",
+      PROBE_EXPECT: EXIT_1,
+      STUB_HELD_PID_FILE: pidFile,
+    })) as { error?: string }
+    expect(outcome.error).toMatch(/^TCP 127\.0\.0\.1:\d+ not released: /)
+  } finally {
+    if (existsSync(pidFile)) process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL")
+  }
+}, 60_000)
+
 test("exit 0 fails a stop that expects exit 1", async () => {
   expect(await probe("exit", "SIGTERM", { PROBE_EXPECT: EXIT_1 })).toEqual({
     error: "server stopped with SIGTERM ended with exit 0",

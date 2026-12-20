@@ -1096,7 +1096,7 @@ jobs:
       - run: bun run relay:check
       - name: Check the relay ledger and harness
         working-directory: packages/waffle-relay
-        run: bun conformance/run.ts --no-build -- bun test --timeout 300000 conformance/meta
+        run: bun conformance/run.ts --no-build -- bun test --parallel=4 --timeout 300000 conformance/meta
       - name: Prepare pinned ledger-free allocation reference
         run: bun packages/waffle/tooling/prepare-allocation-reference.ts
       # strace for the root collector's death tests, which trace their child as production does.
@@ -1108,12 +1108,19 @@ jobs:
           sudo apt-get update --error-on=any --no-list-cleanup "${ubuntu[@]}"
           sudo apt-get install -y --no-install-recommends "${ubuntu[@]}" strace
           test -x /usr/bin/strace
+      - name: Cache unit test timings for parallel scheduling
+        uses: actions/cache@v4
+        with:
+          path: packages/waffle/.build/unit-test-timings.json
+          key: ${{ runner.os }}-${{ runner.arch }}-unit-test-timings-v1-${{ hashFiles('packages/waffle/tests/**/*.test.ts') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-unit-test-timings-v1-
       # A stalled run fails with its files in flight and thread stacks instead of hanging the job.
       - name: Run package tests
         env:
           RELAY_SELECTED: ${{ needs.artifacts.outputs.relay }}
         run: |
-          args=(./tests --parallel=4)
+          mkdir -p packages/waffle/.build
+          args=(./tests --parallel=4 --timings=.build/unit-test-timings.json --update-timings)
           if [[ "$RELAY_SELECTED" != true ]]; then
             args+=(
               --path-ignore-patterns '**/network-relay-runner.test.ts'
@@ -1453,6 +1460,24 @@ jobs:
         env:
           STORAGE_SCRATCH_ROOT: ${{ runner.temp }}
         run: bun packages/waffle/tests/large-module-browser-runner.ts chromium
+      - name: Identify host C compiler for pthread fixtures
+        id: pthread-cc
+        if: needs.artifacts.outputs.browser == 'true'
+        run: echo "version=$(cc --version | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Restore pthread conformance fixtures
+        id: pthread-fixtures
+        if: needs.artifacts.outputs.browser == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/pthread-fixtures
+          key: pthread-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.pthread-cc.outputs.version }}-${{ env.WASI_SDK_SHA256 }}-${{ hashFiles('packages/waffle/tests/pthread-conformance/**', 'packages/waffle/core/control/thread-limits.ts', 'packages/waffle/scripts/wasi-libc.json', 'packages/waffle/scripts/build-wasi-libc.sh', 'packages/waffle/scripts/fixture-sysroot.ts', 'packages/waffle/scripts/build-c-thread-fixture.ts', 'packages/waffle/tests/fixtures/libc-fixture.h', 'tools/program-build-tools.ts', 'tools/waffle-process.cfg', 'tools/wasi-libc-install.ts', 'tools/tar-gz.ts', 'tools/ci-release-download.ts') }}
+      - name: Compare pthreads with Linux in Chromium and Firefox
+        if: needs.artifacts.outputs.browser == 'true'
+        env:
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
+          PROCESS_SCRATCH_ROOT: ${{ runner.temp }}
+          PTHREAD_FIXTURE_CACHE: ${{ runner.temp }}/pthread-fixtures
+        run: bun packages/waffle/tests/pthread-conformance/runner.ts --no-bun --engines chromium,firefox
       - name: Run Chromium and Firefox browser matrix
         id: browser-tests
         if: needs.artifacts.outputs.browser == 'true'
@@ -1743,17 +1768,6 @@ jobs:
             sudo apt-get install -y --no-install-recommends "${ubuntu[@]}" pkg-config libexpat1-dev
           fi
           bun run test:wayland-sdk
-      - name: Run mixed C and Rust Unix commands on both Waffle memory profiles
-        if: needs.artifacts.outputs.libc == 'true'
-        # A backstop above the sum of the caps in tools/rust-sdk/caps.ts, which report a hang
-        # themselves; caps.test.ts checks it. Either way the step ends inside the job's timeout with
-        # its log.
-        timeout-minutes: 33
-        env:
-          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
-        run: |
-          bun tools/rust-sdk/install-nightly.ts
-          bun run test:rust-sdk
       # The libc gate runs its process and signal fixtures on Waffle Workers in all three engines,
       # then under Node through nodeWorkers() against the packed package.
       - run: bun run test:libc
@@ -1764,12 +1778,24 @@ jobs:
           WASMTIME: wasmtime
           WASI_LIBC_FIXTURE_CACHE: ${{ runner.temp }}/libc-fixtures
           WASI_LIBC_SYSROOT_CACHE: ${{ runner.temp }}/libc-sysroot
-      - name: Compare pthreads with Linux in Bun, Chromium, Firefox and WebKit
+      - name: Identify host C compiler for pthread fixtures
+        id: pthread-cc
+        if: needs.artifacts.outputs.browser == 'true'
+        run: echo "version=$(cc --version | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Cache pthread conformance fixtures
+        id: pthread-fixtures
+        if: needs.artifacts.outputs.browser == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pthread-fixtures
+          key: pthread-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.pthread-cc.outputs.version }}-${{ env.WASI_SDK_SHA256 }}-${{ hashFiles('packages/waffle/tests/pthread-conformance/**', 'packages/waffle/core/control/thread-limits.ts', 'packages/waffle/scripts/wasi-libc.json', 'packages/waffle/scripts/build-wasi-libc.sh', 'packages/waffle/scripts/fixture-sysroot.ts', 'packages/waffle/scripts/build-c-thread-fixture.ts', 'packages/waffle/tests/fixtures/libc-fixture.h', 'tools/program-build-tools.ts', 'tools/waffle-process.cfg', 'tools/wasi-libc-install.ts', 'tools/tar-gz.ts', 'tools/ci-release-download.ts') }}
+      - name: Compare pthreads with Linux in Bun and WebKit
         if: needs.artifacts.outputs.browser == 'true'
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
           PROCESS_SCRATCH_ROOT: ${{ runner.temp }}
-        run: bun packages/waffle/tests/pthread-conformance/runner.ts
+          PTHREAD_FIXTURE_CACHE: ${{ runner.temp }}/pthread-fixtures
+        run: bun packages/waffle/tests/pthread-conformance/runner.ts --engines webkit
       - name: Escalate hung browser closes in the installed engines
         if: needs.artifacts.outputs.browser == 'true'
         working-directory: packages/waffle
@@ -1806,6 +1832,80 @@ jobs:
       - name: Show kernel crash and out-of-memory records
         if: failure() && needs.artifacts.outputs.browser == 'true'
         run: sudo -n dmesg --ctime | grep -i -E 'segfault|general protection|out of memory|killed process' | tail -n 40 || true
+      - uses: ./.github/actions/save-release-downloads
+        if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
+
+  rust-sdk:
+    name: Rust SDK
+    needs: artifacts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.libc == 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/release-downloads
+      - uses: ./.github/actions/setup-tools
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Restore Bun package downloads
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-bun-pm-v2-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'site/bun.lock') }}
+      - uses: ./.github/actions/wafflify-wasm
+      - name: Install shared network artifact
+        id: network-artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: waffle-network-artifact
+          path: packages/waffle/browser/net
+      - name: Verify exact-input network artifact before installation
+        run: |
+          bun run --cwd packages/waffle tooling/build-network.ts --verify
+          echo 'WAFFLE_NETWORK_PREBUILT=1' >> "$GITHUB_ENV"
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun run prepare:package
+      - uses: actions/cache/restore@v4
+        id: sdk
+        with:
+          path: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
+          key: ${{ runner.os }}-wasi-sdk-35-${{ env.WASI_SDK_SHA256 }}
+      - name: Install pinned wasi-sdk 35
+        if: steps.sdk.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          node "$GITHUB_WORKSPACE/tools/ci-release-download.ts" https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-x86_64-linux.tar.gz wasi-sdk.tar.gz 300000
+          printf '%s  %s\n' "$WASI_SDK_SHA256" wasi-sdk.tar.gz | sha256sum --check --status
+          tar -xzf wasi-sdk.tar.gz
+          rm wasi-sdk.tar.gz
+      - name: Cache Rust SDK toolchain and Cargo inputs
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.rustup/toolchains
+            ~/.rustup/update-hashes
+            ~/.cargo/registry
+            ~/.cargo/git
+            .build/cargo-waffle
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-sdk-v1-${{ hashFiles('rust-toolchain.toml', 'tools/rust-sdk/target.ts', 'tools/rust-sdk/cargo-waffle/**', 'tools/rust-sdk/mixed/*.lock', 'tools/rust-sdk/libc-source/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-rust-sdk-v1-${{ hashFiles('rust-toolchain.toml', 'tools/rust-sdk/target.ts') }}-
+            ${{ runner.os }}-${{ runner.arch }}-rust-sdk-v1-
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.98.1"
+      - name: Run mixed C and Rust Unix commands on both Waffle memory profiles
+        # A backstop above the sum of the caps in tools/rust-sdk/caps.ts, which report a hang
+        # themselves; caps.test.ts checks it. Either way the step ends inside the job's timeout with
+        # its log.
+        timeout-minutes: 33
+        env:
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
+        run: |
+          bun tools/rust-sdk/install-nightly.ts
+          bun run test:rust-sdk
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
@@ -1960,6 +2060,7 @@ jobs:
         program-smoke,
         browser-parallel,
         browser-webkit,
+        rust-sdk,
         relay-server,
         wafflify,
       ]
@@ -1998,6 +2099,7 @@ jobs:
           PROGRAM_SMOKE: ${{ needs.program-smoke.result }}
           BROWSER_PARALLEL: ${{ needs.browser-parallel.result }}
           BROWSER_WEBKIT: ${{ needs.browser-webkit.result }}
+          RUST_SDK: ${{ needs.rust-sdk.result }}
           RELAY_SERVER: ${{ needs.relay-server.result }}
           WAFFLIFY: ${{ needs.wafflify.result }}
         run: |
@@ -2079,6 +2181,7 @@ jobs:
           check_conditional program-smoke "$PROGRAM_SMOKE" "$PROGRAM_SDK"
           check_conditional browser-parallel "$BROWSER_PARALLEL" "$BROWSER_SELECTED"
           check_conditional browser-webkit "$BROWSER_WEBKIT" "$LIBC_OR_BROWSER"
+          check_conditional rust-sdk "$RUST_SDK" "$LIBC"
           check_conditional relay-server "$RELAY_SERVER" "$RELAY_SERVER_SELECTED"
           check_conditional wafflify "$WAFFLIFY" "$WAFFLIFY_SELECTED"
       - name: Full CI verified
@@ -2096,6 +2199,7 @@ jobs:
         program-smoke,
         browser-parallel,
         browser-webkit,
+        rust-sdk,
         relay-server,
         wafflify,
         gate,
@@ -2141,6 +2245,7 @@ jobs:
           PROGRAM_SMOKE_RESULT: ${{ needs.program-smoke.result }}
           BROWSER_PARALLEL_RESULT: ${{ needs.browser-parallel.result }}
           BROWSER_WEBKIT_RESULT: ${{ needs.browser-webkit.result }}
+          RUST_SDK_RESULT: ${{ needs.rust-sdk.result }}
           RELAY_SERVER_RESULT: ${{ needs.relay-server.result }}
           WAFFLIFY_RESULT: ${{ needs.wafflify.result }}
         run: |
@@ -2167,6 +2272,7 @@ jobs:
           record_job "program-smoke" "$PROGRAM_SMOKE_RESULT"
           record_job "browser-parallel" "$BROWSER_PARALLEL_RESULT"
           record_job "browser-webkit" "$BROWSER_WEBKIT_RESULT"
+          record_job "rust-sdk" "$RUST_SDK_RESULT"
           record_job "relay-server" "$RELAY_SERVER_RESULT"
           record_job "wafflify" "$WAFFLIFY_RESULT"
       - name: Publish CI report
@@ -2183,6 +2289,7 @@ jobs:
           PROGRAM_SMOKE_RESULT: ${{ needs.program-smoke.result }}
           BROWSER_PARALLEL_RESULT: ${{ needs.browser-parallel.result }}
           BROWSER_WEBKIT_RESULT: ${{ needs.browser-webkit.result }}
+          RUST_SDK_RESULT: ${{ needs.rust-sdk.result }}
           RELAY_SERVER_RESULT: ${{ needs.relay-server.result }}
           WAFFLIFY_RESULT: ${{ needs.wafflify.result }}
           PR_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
@@ -2196,7 +2303,7 @@ jobs:
           any_cancelled=false
           for result in \
             "$GATE_RESULT" "$CLASSIFY_RESULT" "$RELEASE_SMOKE_RESULT" "$ARTIFACTS_RESULT" "$CORE_RESULT" "$PROGRAM_SMOKE_RESULT" \
-            "$BROWSER_PARALLEL_RESULT" "$BROWSER_WEBKIT_RESULT" "$RELAY_SERVER_RESULT" "$WAFFLIFY_RESULT"; do
+            "$BROWSER_PARALLEL_RESULT" "$BROWSER_WEBKIT_RESULT" "$RUST_SDK_RESULT" "$RELAY_SERVER_RESULT" "$WAFFLIFY_RESULT"; do
             if [[ "$result" == cancelled ]]; then
               any_cancelled=true
               break

@@ -91,6 +91,7 @@ import { type RuntimeHostIdentity } from "../process-context.js"
 import {
   directoryAdmissionVersion,
   directoryReaperPid,
+  settlePendingDirectoryDiagnostic,
   commitDirectoryAdmission,
   isCollectedProcess,
 } from "../../proc/directory.js"
@@ -1272,6 +1273,8 @@ export class ProcessImages {
     child.acknowledged = alone
     // The terminal claim comes first; resources retire after it.
     reportImageExit(context, data, entered)
+    if (!entered && data.type === WorkerMessageType.ERROR)
+      settlePendingDirectoryDiagnostic(child.transport)
     this.disposeNotifications(child)
     this.disposeNetwork(child)
     if (alone) child.reaped = this.options.filesystem.reap(filesystem)
@@ -1316,8 +1319,10 @@ export class ProcessImages {
       throw error
     }
     // The terminal claim comes first; the network and an unstarted bootstrap retire after it.
-    if (status !== 0) context.startFailed(event.error ?? new Error(event.message))
-    else
+    if (status !== 0) {
+      context.startFailed(event.error ?? new Error(event.message))
+      settlePendingDirectoryDiagnostic(child.transport)
+    } else
       context.fail(
         new Error(event.message),
         child.threadPark?.permitted ? MAIN_THREAD_ID : undefined,
@@ -1571,8 +1576,8 @@ export class ProcessImages {
   private runStopPhysical(child: RuntimeChild, replacing: boolean): Promise<void> {
     return runMainPhysicalStop(this.mainStopHost(), child, replacing)
   }
-  private settleUnmapping(child: MainImage): Promise<void> | undefined {
-    return settleMainUnmapping(this.mainStopHost(), child)
+  private settleUnmapping(child: MainImage, replacing = false): Promise<void> | undefined {
+    return settleMainUnmapping(this.mainStopHost(), child, replacing)
   }
   /** The image's stop failed: what its Worker could reach stays held. */
   private stopUnproven(child: MainImage): void {

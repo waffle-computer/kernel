@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test"
 import { createWorkerProcessTransport, workerProcessState } from "../proc/worker-client.ts"
-import { START_DIAGNOSTIC_WORDS } from "../proc/start-diagnostic.ts"
-import { HEADER_BYTES, SECONDARY_CPU_POOL_BYTES } from "../proc/directory/admission.ts"
+import {
+  DIAGNOSTIC_POOL_BYTES,
+  HEADER_BYTES,
+  SECONDARY_CPU_POOL_BYTES,
+  directoryBytes,
+} from "../proc/directory/admission.ts"
 import { MAX_PROCESS_THREADS } from "../core/control/thread-limits.ts"
 import {
   collectDirectoryProcess,
@@ -78,7 +82,11 @@ for (const nativeFirst of [false, true]) {
 }
 
 test("each admitted execution costs sixteen control bytes and successful churn has no count quota", () => {
-  const grant = { kind: "bounded", state: new SharedArrayBuffer(8), limit: 64 * 1024 } as const
+  const grant = {
+    kind: "bounded",
+    state: new SharedArrayBuffer(8),
+    limit: directoryBytes(2) + 64 * 1024,
+  } as const
   const receipts: SharedArrayBuffer[] = []
   const restore = installSharedControlAllocator(
     createSharedControlAllocator(grant, (buffer) => receipts.push(buffer)),
@@ -103,10 +111,12 @@ test("each admitted execution costs sixteen control bytes and successful churn h
 test("directory backing includes tagged diagnostics, logical identity, image admission, the arbiter, secondary task ids and CPU slots at both bounds", () => {
   const expected = (capacity: number) =>
     HEADER_BYTES +
-    capacity * (117 + MAX_PROCESS_THREADS + START_DIAGNOSTIC_WORDS) * 8 +
-    SECONDARY_CPU_POOL_BYTES
+    capacity * (117 + MAX_PROCESS_THREADS + 1) * 8 +
+    SECONDARY_CPU_POOL_BYTES +
+    DIAGNOSTIC_POOL_BYTES
   expect(createWorkerProcessTransport({ capacity: 1 }).directory.byteLength).toBe(expected(1))
   expect(createWorkerProcessTransport().directory.byteLength).toBe(expected(1024))
+  expect(createWorkerProcessTransport().directory.byteLength).toBe(1_364_272)
   expect(createWorkerProcessTransport({ capacity: 65536 }).directory.byteLength).toBe(
     expected(65536),
   )

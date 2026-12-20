@@ -289,6 +289,7 @@ export const enforcedModules = [
   "proc/directory/admission.ts",
   "proc/directory/cpu-slots.ts",
   "proc/directory/cpu-time.ts",
+  "proc/directory/diagnostic-pool.ts",
   "proc/directory/memory-pages.ts",
   "proc/directory/reserved-row.ts",
   "proc/directory/state.ts",
