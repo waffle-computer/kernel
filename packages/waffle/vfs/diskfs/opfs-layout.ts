@@ -111,7 +111,7 @@ export class StorageRoot {
 
   /** `found` has the name of each of the two directories that existed when the root was found. */
   constructor(
-    private readonly opfs: FileSystemDirectoryHandle,
+    readonly opfs: FileSystemDirectoryHandle,
     suffix: string,
     private readonly found: ReadonlySet<string>,
   ) {
@@ -285,8 +285,9 @@ async function takeBack(
   name: string,
   error: unknown,
 ): Promise<void> {
-  if (domErrorName(error) === "InvalidStateError" || !(await isCurrentOpfsRoot(opfs))) return
+  if (domErrorName(error) === "InvalidStateError") return
   try {
+    if (!(await isCurrentOpfsRoot(opfs))) return
     // removeEntry can delete a file too. Verify the directory, then account for a clear
     // while the browser was returning it.
     await opfs.getDirectoryHandle(name)

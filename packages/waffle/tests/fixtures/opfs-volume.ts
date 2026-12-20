@@ -50,6 +50,8 @@ export function loseAtStartup(storage: FakeBrowserStorage, lost?: () => void, di
   storage.hooks.onReadFile = (path) => {
     if (!path.startsWith(`${DISKFS_OPFS_ROOT}/${dir}`)) return
     if (!path.endsWith(`/${DISKFS_OPFS_META}`)) return
+    // Lose the mounted volume, after the presence check and the first sync open.
+    if (!storage.openedSyncHandles.includes(path)) return
     lost?.()
     throw new DOMException("A requested file could not be found", "NotFoundError")
   }

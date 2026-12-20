@@ -1,3 +1,4 @@
+import { sizeReserve } from "../../vfs/diskfs/reserve-file.js"
 import { FaultingMemoryDisk } from "../../vfs/diskfs/index.js"
 import type { ExtentDisk, ExtentWriteBatchItem } from "../../vfs/diskfs/disk.js"
 import type { BlockAddress } from "../../vfs/diskfs/format.js"
@@ -63,8 +64,9 @@ export class SiteDisk implements ExtentDisk {
     if (!reserving) return
     this.holdReserve = async (bytes) => {
       if (this.onReserve) await this.onReserve()
-      if (bytes !== undefined) this.resizeReserve(bytes / BLOCK_SIZE)
-      return this.reserved * BLOCK_SIZE
+      return sizeReserve(this.reserved * BLOCK_SIZE, bytes, (size) =>
+        this.resizeReserve(size / BLOCK_SIZE),
+      )
     }
   }
 
