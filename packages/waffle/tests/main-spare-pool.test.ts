@@ -27,6 +27,7 @@ import {
   type PreparedWorker,
 } from "../browser/process-broker/worker-image.js"
 import { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
+import { SpareWorkerSlot } from "../browser/process-broker/workers/spare-worker.js"
 import { ThreadWorkerPool } from "../browser/process-broker/threads/worker-pool.js"
 import type { SharedGuestImages } from "../browser/process-broker/image-records.js"
 import { createRuntime } from "../runtime.js"
@@ -664,5 +665,94 @@ test("firstSpawnGzip excludes threads/launch.ts and ThreadWorkerPool, and create
   } finally {
     await runtime.dispose()
     restore()
+  }
+})
+
+test("concurrent settleStopping waiters join a shared retry until physical exit proof and both reject if the shared retry fails", async () => {
+  for (const secondFails of [false, true]) {
+    const locks = new FakeLocks()
+    const reported: unknown[] = []
+    const slot = new SpareWorkerSlot({
+      label: "main spare worker",
+      preloadType: MAIN_PRELOAD,
+      report: (error) => reported.push(error),
+      allowBunClose: false,
+      idleMs: IDLE_THREAD_WORKER_MS,
+      clock: manualClock().clock,
+      locks: () => locks,
+    })
+
+    let terminateCalls = 0
+    const firstTerminate = Promise.withResolvers<void>()
+    const retryFailure = new Error("persistent retry refusal")
+    const fakeWorker = new ControlledSpareWorker({ locks, clientId: "concurrent-retry-1" })
+    const originalTerminate = fakeWorker.terminate.bind(fakeWorker)
+    fakeWorker.terminate = (() => {
+      terminateCalls++
+      if (terminateCalls === 1) return firstTerminate.promise
+      if (secondFails) return Promise.reject(retryFailure)
+      return originalTerminate()
+    }) as Worker["terminate"]
+
+    const restore = swapGlobalWorker(
+      class {
+        constructor() {
+          return fakeWorker
+        }
+      } as unknown as typeof Worker,
+    )
+    try {
+      const source = builtinPreview1()
+      slot.fill(source)
+      await flushMicrotasks()
+
+      // Start an expiry/eviction stop whose first terminate() stays pending.
+      slot.discard()
+      expect(terminateCalls).toBe(1)
+      expect(slot.hasPendingStop).toBe(true)
+
+      let waiter1Settled = false
+      let waiter2Settled = false
+      const waiter1 = slot.settleStopping().finally(() => {
+        waiter1Settled = true
+      })
+      const waiter2 = slot.settleStopping().finally(() => {
+        waiter2Settled = true
+      })
+      await flushMicrotasks()
+      expect(waiter1Settled).toBe(false)
+      expect(waiter2Settled).toBe(false)
+
+      // First termination rejects, triggering one shared retry across both waiters.
+      firstTerminate.reject(new Error("transient first terminate refusal"))
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(terminateCalls).toBe(2)
+
+      if (secondFails) {
+        await expect(waiter1).rejects.toThrow("persistent retry refusal")
+        await expect(waiter2).rejects.toThrow("persistent retry refusal")
+        expect(terminateCalls).toBe(2)
+        expect(slot.hasRetryableStop).toBe(true)
+        continue
+      }
+
+      // Neither waiter may resolve while physical exit proof is still withheld.
+      expect(slot.hasPendingStop).toBe(true)
+      expect(waiter1Settled).toBe(false)
+      expect(waiter2Settled).toBe(false)
+
+      onLaterMacrotask(() => fakeWorker.completePhysicalExit())
+      await Promise.all([waiter1, waiter2])
+      expect(waiter1Settled).toBe(true)
+      expect(waiter2Settled).toBe(true)
+      expect(slot.hasPendingStop).toBe(false)
+      expect(terminateCalls).toBe(2)
+      expect(reported).toHaveLength(1)
+    } finally {
+      fakeWorker.completePhysicalExit()
+      slot.dispose()
+      restore()
+    }
   }
 })

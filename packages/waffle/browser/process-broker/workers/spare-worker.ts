@@ -226,15 +226,18 @@ export class SpareWorkerSlot {
   }
 
   /**
-   * Retries failed un-terminated stops once, awaits every stop currently in flight, and
-   * propagates any remaining stop failure before callers proceed with demand or hand-out.
+   * Retries failed un-terminated stops once, awaits every stop currently in flight (including a
+   * shared retry started by a concurrent waiter), and propagates any remaining stop failure before
+   * callers proceed with demand or hand-out.
    */
   async settleStopping(alreadyAttempted?: Iterable<StoppingSpare>): Promise<void> {
     const retried = new Set(alreadyAttempted)
-    this.retryFailed(retried)
-    await Promise.all(Array.from(this.#stopping, (entry) => entry.stop))
-    if (this.retryFailed(retried)) {
-      await Promise.all(Array.from(this.#stopping, (entry) => entry.stop))
+    const awaited = new Map<StoppingSpare, Promise<void>>()
+    for (;;) {
+      this.retryFailed(retried)
+      const pending = this.#collectInFlightStops(awaited, retried)
+      if (!pending.length) break
+      await Promise.all(pending)
     }
     this.#throwFailed()
   }
@@ -243,6 +246,21 @@ export class SpareWorkerSlot {
   async settleQuietly(): Promise<void> {
     this.retryFailed()
     await Promise.all(Array.from(this.#stopping, (entry) => entry.stop))
+  }
+
+  #collectInFlightStops(
+    awaited: Map<StoppingSpare, Promise<void>>,
+    retried: Set<StoppingSpare>,
+  ): Promise<void>[] {
+    const pending: Promise<void>[] = []
+    for (const entry of Array.from(this.#stopping)) {
+      if (!entry.inFlight) continue
+      const previous = awaited.get(entry)
+      if (previous !== undefined && previous !== entry.stop) retried.add(entry)
+      awaited.set(entry, entry.stop)
+      pending.push(entry.stop)
+    }
+    return pending
   }
 
   /** Disposal settlement: retries failed stops and throws any remaining stop failures. */
