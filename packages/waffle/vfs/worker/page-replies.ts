@@ -52,20 +52,35 @@ function toHostWatchEvents(
   }))
 }
 
+const HOST_WATCH_NOTIFICATION_TYPE = "watch-event" as const
+
+export function hostWatchEventsNotification(
+  watchId: number,
+  events: HostWatchNotification["events"],
+): HostWatchNotification {
+  return { type: HOST_WATCH_NOTIFICATION_TYPE, watchId, kind: WatchBatchKind.events, events }
+}
+
 /** The page notification for one engine batch: changes that pass the filter, or the gap overflow. */
 export function toHostWatchNotification(
   watchId: number,
   batch: WatchBatch,
   filterFile: string | undefined,
 ): HostWatchNotification | undefined {
-  if (batch.kind === "gap")
-    return { type: "watch-event", watchId, kind: WatchBatchKind.overflow, events: [] }
+  if (batch.kind === "gap") {
+    return {
+      type: HOST_WATCH_NOTIFICATION_TYPE,
+      watchId,
+      kind: WatchBatchKind.overflow,
+      events: [],
+    }
+  }
   const events = toHostWatchEvents(batch, filterFile)
-  return events && { type: "watch-event", watchId, kind: WatchBatchKind.events, events }
+  return events && hostWatchEventsNotification(watchId, events)
 }
 
 export function closedHostWatchNotification(watchId: number): HostWatchNotification {
-  return { type: "watch-event", watchId, kind: WatchBatchKind.closed, events: [] }
+  return { type: HOST_WATCH_NOTIFICATION_TYPE, watchId, kind: WatchBatchKind.closed, events: [] }
 }
 
 export function okResponse(
