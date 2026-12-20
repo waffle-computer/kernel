@@ -5,6 +5,7 @@ import type { WatchBatch } from "../core/filesystem.js"
 import { WatchBatchKind } from "../core/watch-batch-kind.js"
 import { createRuntime } from "../index.js"
 import { VfsEngine } from "../vfs/engine.js"
+import { Errno, isVfsErrnoError, VfsErrnoError } from "../vfs/errno.js"
 import { PageLifecycle, PageSignal } from "../vfs/ownership/page-lifecycle.js"
 import type { FilesystemWatchHandle } from "../vfs/runtime-bridge.js"
 import { TmpfsDriver } from "../vfs/tmpfs.js"
@@ -221,6 +222,48 @@ test("runtime.filesystem.sync() flushes buffered host watch events synchronously
   expect(watch.closeCount()).toBe(0)
 })
 
+test("rejected runtime.filesystem.sync() flushes buffered host watch events before rejection settles", async () => {
+  const { clock, runtime, getEngine } = createControlledRuntime()
+  await runtime.filesystem.ready()
+  class FailingSyncTmpfs extends TmpfsDriver {
+    override async sync(): Promise<never> {
+      throw new VfsErrnoError(Errno.ENOSPC, "No space left on device")
+    }
+  }
+  await getEngine().mount({
+    at: "/fail",
+    driver: new FailingSyncTmpfs({
+      volumeId: "tmpfs:fail-sync-all",
+      uid: DEFAULT_GUEST_UID,
+      gid: DEFAULT_GUEST_GID,
+    }),
+    type: DriverKind.TMPFS,
+    createMountPoint: true,
+  })
+  const watch = recordWatch((opts) => runtime.filesystem.watch("/", opts))
+  cleanup.push(() => watch.handle.close())
+  await runtime.filesystem.drain()
+
+  await primeLeadingAndBufferSecond(
+    clock,
+    (path, data) => runtime.filesystem.writeFile(path, data),
+    watch,
+  )
+
+  let caught: unknown
+  try {
+    await runtime.filesystem.sync()
+  } catch (err) {
+    caught = err
+    expect(clock.pendingTimerCount).toBe(0)
+    expect(watch.eventNames()).toContain("buffered")
+  }
+  expect(isVfsErrnoError(caught)).toBe(true)
+  if (isVfsErrnoError(caught)) expect(caught.errno).toBe(Errno.ENOSPC)
+  await runtime.dispose()
+  expect(watch.eventNames()).toContain("buffered")
+})
+
 test("root.sync() (OBJECT_CALL sync) flushes buffered host watch events synchronously before replying", async () => {
   const { clock, runtime } = createControlledRuntime()
   await runtime.filesystem.ready()
@@ -240,6 +283,50 @@ test("root.sync() (OBJECT_CALL sync) flushes buffered host watch events synchron
   expect(clock.pendingTimerCount).toBe(0)
   expect(watch.eventNames()).toContain("buffered")
   expect(watch.closeCount()).toBe(0)
+})
+
+test("rejected root.sync() flushes buffered host watch events before rejection settles", async () => {
+  const { clock, runtime, getEngine } = createControlledRuntime()
+  await runtime.filesystem.ready()
+  class FailingSyncTmpfs extends TmpfsDriver {
+    override async sync(): Promise<never> {
+      throw new VfsErrnoError(Errno.ENOSPC, "No space left on device")
+    }
+  }
+  await getEngine().mount({
+    at: "/fail-root",
+    driver: new FailingSyncTmpfs({
+      volumeId: "tmpfs:fail-root-sync",
+      uid: DEFAULT_GUEST_UID,
+      gid: DEFAULT_GUEST_GID,
+    }),
+    type: DriverKind.TMPFS,
+    createMountPoint: true,
+  })
+  const root = await runtime.filesystem.root("/fail-root")
+  cleanup.push(() => root.close())
+  const watch = recordWatch((opts) => runtime.filesystem.watch("/fail-root", opts))
+  cleanup.push(() => watch.handle.close())
+  await runtime.filesystem.drain()
+
+  await primeLeadingAndBufferSecond(
+    clock,
+    (path, data) => runtime.filesystem.writeFile(`/fail-root${path}`, data),
+    watch,
+  )
+
+  let caught: unknown
+  try {
+    await root.sync()
+  } catch (err) {
+    caught = err
+    expect(clock.pendingTimerCount).toBe(0)
+    expect(watch.eventNames()).toContain("buffered")
+  }
+  expect(isVfsErrnoError(caught)).toBe(true)
+  if (isVfsErrnoError(caught)) expect(caught.errno).toBe(Errno.ENOSPC)
+  await runtime.dispose()
+  expect(watch.eventNames()).toContain("buffered")
 })
 
 test("SharedFilesystem.drain() flushes buffered host watch events synchronously before replying", async () => {
@@ -314,6 +401,7 @@ test("runtime.dispose() cancels held watch timers immediately with one onClose a
   const countBeforeDispose = watch.batches.length
 
   await runtime.dispose()
+  expect(clock.pendingTimerCount).toBe(0)
   clock.advanceBy(HOST_WATCH_BURST_WINDOW_MS * 4)
   await settleTurns()
 
@@ -332,6 +420,7 @@ test("SharedFilesystem.dispose() cancels held watch timers immediately with one 
   const countBeforeDispose = watch.batches.length
 
   await fs.dispose()
+  expect(clock.pendingTimerCount).toBe(0)
   clock.advanceBy(HOST_WATCH_BURST_WINDOW_MS * 4)
   await settleTurns()
 
@@ -351,6 +440,7 @@ test("SharedFilesystem.beginRuntimeDispose() cancels held watch timers immediate
 
   fs.beginRuntimeDispose()
   await settleTurns()
+  expect(clock.pendingTimerCount).toBe(0)
   clock.advanceBy(HOST_WATCH_BURST_WINDOW_MS * 4)
   await settleTurns()
 
@@ -375,6 +465,7 @@ test("explicit watch.close() cancels held watch timer immediately with one onClo
   watch.handle.close()
   await watch.handle.closed
   await runtime.filesystem.drain()
+  expect(clock.pendingTimerCount).toBe(0)
   clock.advanceBy(HOST_WATCH_BURST_WINDOW_MS * 4)
   await settleTurns()
 

@@ -551,6 +551,7 @@ test("HostWatches normal root close flushes buffered events before closed; unmou
   expect(clock.pendingTimerCount).toBe(1)
 
   await watches.close(explicitWatch)
+  expect(clock.pendingTimerCount).toBe(0)
   clock.advanceBy(HOST_WATCH_BURST_WINDOW_MS * 2)
   await settleMicrotasks()
   expect(clock.pendingTimerCount).toBe(0)
@@ -585,4 +586,35 @@ test("HostWatches normal root close flushes buffered events before closed; unmou
   expect(engine.watches.size).toBe(0)
   expect(clock.pendingTimerCount).toBe(0)
   expect(delivered).toHaveLength(2)
+})
+
+test("reentrant cancel during pre-flush suppresses the incoming oversized batch", () => {
+  const clock = new ControlledWatchClock()
+  const delivered: HostWatchNotification[] = []
+  const batcher = new HostWatchBatcher(
+    1,
+    () => (notification) => {
+      if (notification.type === "watch-event") delivered.push(notification)
+      if (delivered.length === 2) batcher.cancel()
+    },
+    clock,
+  )
+
+  batcher.push(makeEventNotification(1, [{ type: "change", name: "lead" }]))
+  clock.flushMicrotasks()
+  expect(delivered).toHaveLength(1)
+
+  clock.setNow(2)
+  batcher.push(makeEventNotification(1, [{ type: "change", name: "buffered" }]))
+  expect(clock.pendingTimerCount).toBe(1)
+
+  const fanout = Array.from({ length: 512 }, (_, i) => ({
+    type: "change" as const,
+    name: `l${i}`,
+  }))
+  batcher.push(makeEventNotification(1, fanout))
+
+  expect(delivered).toHaveLength(2)
+  expect(delivered[1]?.events).toEqual([{ type: "change", name: "buffered" }])
+  expect(clock.pendingTimerCount).toBe(0)
 })

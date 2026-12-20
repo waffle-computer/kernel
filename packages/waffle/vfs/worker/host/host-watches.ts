@@ -116,6 +116,7 @@ export class HostWatchBatcher {
     const incomingBytes = hostWatchEventsBytes(events)
     if (this.wouldExceedCapacity(incomingCount, incomingBytes)) {
       this.flush()
+      if (this.closed) return
     }
     if (incomingCount >= HOST_WATCH_MAX_EVENTS || incomingBytes >= HOST_WATCH_MAX_BYTES) {
       this.cancelScheduled()

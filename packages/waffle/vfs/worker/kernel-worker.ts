@@ -165,6 +165,17 @@ const DEFAULT_PARK_BUDGET_MS = 1_500
 /** Remote root method name that acts as a synchronous watch flush barrier. */
 const ROOT_SYNC_METHOD = "sync"
 
+const WATCH_FLUSH_BARRIER_REQUESTS: ReadonlySet<KernelWorkerRequest["type"]> = new Set([
+  KernelRequestType.SYNC,
+  KernelRequestType.DRAIN,
+  KernelRequestType.PARK_STORAGE,
+])
+
+function flushesHostWatchesBeforeReply(req: KernelWorkerRequest): boolean {
+  if (WATCH_FLUSH_BARRIER_REQUESTS.has(req.type)) return true
+  return req.type === KernelRequestType.OBJECT_CALL && req.method === ROOT_SYNC_METHOD
+}
+
 /** Reports a startup stage the kernel reached while mounting a workspace during `init`. */
 type StartupStageReport = (event: StartupStageEvent) => void
 type StartupStageEvent = DistributiveOmit<HostStartupStageNotification, "type">
@@ -593,6 +604,7 @@ export class VfsKernelWorkerHost {
       response: formatErrorResponse(req.id, err),
     }))
     const task = response.then(async (handled) => {
+      if (flushesHostWatchesBeforeReply(req)) this.hostWatches.flushAll()
       await deliverHandledRequest(handled, deliver)
       return handled
     })
@@ -691,7 +703,6 @@ export class VfsKernelWorkerHost {
     if (req.type === KernelRequestType.MOUNT_LIST) return ok(req.id, this.engine.listMounts())
     if (req.type === KernelRequestType.DRAIN) {
       await this.joinAdmitted()
-      this.hostWatches.flushAll()
       return { response: { id: req.id, ok: true } }
     }
     if (isSpecRequest(req)) return this.dispatchSpecRequest(req)
@@ -709,11 +720,8 @@ export class VfsKernelWorkerHost {
           req.id,
           this.remote.encode(await this.openPublicRoot(req.path, req.options)),
         )
-      case KernelRequestType.OBJECT_CALL: {
-        const result = await this.remote.call(req.handle, req.method, req.args)
-        if (req.method === ROOT_SYNC_METHOD) this.hostWatches.flushAll()
-        return this.remoteReply(req.id, result)
-      }
+      case KernelRequestType.OBJECT_CALL:
+        return this.remoteReply(req.id, await this.remote.call(req.handle, req.method, req.args))
       case KernelRequestType.OBJECT_RELEASE:
         this.remote.release(req.handle)
         return ok(req.id)
@@ -951,16 +959,10 @@ export class VfsKernelWorkerHost {
         await this.hostWatches.close(req.watchId)
         return { response: { id: req.id, ok: true } }
       }
-      case KernelRequestType.SYNC: {
-        const results = await this.engine.syncAll(SyncCaller.PAGE)
-        this.hostWatches.flushAll()
-        return ok(req.id, results)
-      }
-      case KernelRequestType.PARK_STORAGE: {
-        const parked = await this.parkStorage()
-        this.hostWatches.flushAll()
-        return ok(req.id, parked)
-      }
+      case KernelRequestType.SYNC:
+        return ok(req.id, await this.engine.syncAll(SyncCaller.PAGE))
+      case KernelRequestType.PARK_STORAGE:
+        return ok(req.id, await this.parkStorage())
       case KernelRequestType.REATTACH_STORAGE:
         await (await this.storageParkLoaded()).reattach()
         this.bgSync.onReattached()
