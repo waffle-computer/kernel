@@ -64,7 +64,10 @@ import {
   emptyCpuWord,
   waitedCpuTime,
 } from "./directory/cpu-time.js"
-import { settlePendingDiagnostic } from "./directory/diagnostic-pool.js"
+import {
+  reclaimSettledPendingDiagnostic,
+  settlePendingDiagnostic,
+} from "./directory/diagnostic-pool.js"
 import {
   checkDirectoryJobAdmission,
   refuseClosingDirectoryJob,
@@ -981,9 +984,17 @@ export function confirmDirectoryProcessWithPolicy(
 export function confirmDirectoryProcess(handle: DirectoryHandle): void {
   confirmDirectoryProcessWithPolicy(handle)
 }
-/** Settle a dead producer's still-pending startup diagnostic to completed-empty. */
+/** Settle a failed-start producer's still-pending startup diagnostic to completed-empty. */
 export function settlePendingDirectoryDiagnostic(handle: DirectoryHandle): boolean {
   return settlePendingDiagnostic(handle.directory, row(handle.directory, handle.slot), handle.pid)
+}
+/** Reclaim settled/pending diagnostic pool slots once a producer's physical exit is proven. */
+export function reclaimSettledDirectoryDiagnostic(handle: DirectoryHandle): boolean {
+  return reclaimSettledPendingDiagnostic(
+    handle.directory,
+    row(handle.directory, handle.slot),
+    handle.pid,
+  )
 }
 /**
  * Releasing the last pending job unit can let `collectDirectoryJob` retire this row before

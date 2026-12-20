@@ -35,6 +35,7 @@ import {
   DiagnosticCellHead,
   DiagnosticPoolClaim,
   DiagnosticSlotState,
+  HEADER_BYTES,
   OUTCOME_TAG_MASK,
   OutcomeTag,
   ProcessRow,
@@ -51,9 +52,9 @@ const SETTLE_DIAGNOSTIC_ATTEMPTS = 2
 
 /** Validate a structured-cloned diagnostic pool descriptor before attaching it to an OutcomeCell. */
 export function validateDiagnosticPool(pool: DiagnosticPoolDescriptor): DiagnosticPoolDescriptor {
-  if (!pool || typeof pool !== "object" || !isSharedArrayBuffer(pool.buffer))
-    throw new TypeError("invalid diagnostic pool transfer")
-  const { claimsByteOffset, slotsByteOffset } = pool
+  if (!pool || typeof pool !== "object") throw new TypeError("invalid diagnostic pool transfer")
+  const { buffer, claimsByteOffset, slotsByteOffset } = pool
+  if (!isSharedArrayBuffer(buffer)) throw new TypeError("invalid diagnostic pool transfer")
   if (
     !numberIsInteger(claimsByteOffset) ||
     !numberIsInteger(slotsByteOffset) ||
@@ -63,14 +64,14 @@ export function validateDiagnosticPool(pool: DiagnosticPoolDescriptor): Diagnost
     slotsByteOffset % WORD_BYTES !== 0
   )
     throw new TypeError("invalid diagnostic pool transfer")
-  const byteLength = sharedArrayBufferByteLength(pool.buffer)
+  const byteLength = sharedArrayBufferByteLength(buffer)
   const claimsEnd = claimsByteOffset + DIAGNOSTIC_POOL_CLAIMS_BYTES
   const slotsEnd = slotsByteOffset + DIAGNOSTIC_POOL_SLOTS_BYTES
   if (claimsEnd > byteLength || slotsEnd > byteLength)
     throw new TypeError("invalid diagnostic pool transfer")
   if (slotsByteOffset < claimsEnd && claimsByteOffset < slotsEnd)
     throw new TypeError("invalid diagnostic pool transfer")
-  return { buffer: pool.buffer, claimsByteOffset, slotsByteOffset }
+  return { buffer, claimsByteOffset, slotsByteOffset }
 }
 
 function poolClaimsView(pool: DiagnosticPoolDescriptor): BigInt64Array {
@@ -166,6 +167,23 @@ function writeTaggedDiagnosticWords(
   return true
 }
 
+function abortClaimedDiagnosticSlot(
+  slotCell: TaggedCells,
+  pool: DiagnosticPoolDescriptor,
+  pid: number,
+  slotIndex: number,
+): void {
+  releaseDiagnosticPoolSlot(pool, slotIndex, pid)
+  if (
+    controlCas(slotCell, 0, DiagnosticSlotState.PENDING, DiagnosticSlotState.COMPLETE_EMPTY) ===
+      DiagnosticSlotState.PENDING &&
+    pool.claimsByteOffset >= HEADER_BYTES &&
+    pool.slotsByteOffset >= HEADER_BYTES
+  ) {
+    wakeDirectory(pool.buffer)
+  }
+}
+
 function publishClaimedDiagnosticSlot(
   slotCell: TaggedCells,
   pool: DiagnosticPoolDescriptor,
@@ -184,11 +202,11 @@ function publishClaimedDiagnosticSlot(
     atomicsCompareExchange(slotRaw, 0, DiagnosticCellHead.CLEARED, writingWord) !==
     DiagnosticCellHead.CLEARED
   ) {
-    releaseDiagnosticPoolSlot(pool, slotIndex, pid)
+    abortClaimedDiagnosticSlot(slotCell, pool, pid, slotIndex)
     return
   }
   if (!writeTaggedDiagnosticWords(slotRaw, pid, bytes, length)) {
-    releaseDiagnosticPoolSlot(pool, slotIndex, pid)
+    abortClaimedDiagnosticSlot(slotCell, pool, pid, slotIndex)
     return
   }
   const slotState = DiagnosticSlotState.SLOT_INDEX_BASE + slotIndex
@@ -199,7 +217,12 @@ function publishClaimedDiagnosticSlot(
     return
   }
   const publishedWord = packedControl(pid, DiagnosticCellHead.LENGTH_BASE + length)
-  atomicsCompareExchange(slotRaw, 0, writingWord, publishedWord)
+  if (
+    atomicsCompareExchange(slotRaw, 0, writingWord, publishedWord) !== writingWord &&
+    controlLoad(slotCell) === DiagnosticSlotState.COMPLETE_EMPTY
+  ) {
+    releaseDiagnosticPoolSlot(pool, slotIndex, pid)
+  }
 }
 
 /**
@@ -322,27 +345,21 @@ function cancelPendingDiagnosticSlot(
 ): boolean {
   const slotRaw = directoryDiagnosticPoolSlot(directory, slotIndex)
   if (!tryCancelPendingHead(slotRaw, pid, BigIntConstructor(pid))) return false
-  atomicsCompareExchange(
-    raw,
-    ProcessRow.DIAGNOSTIC_SLOT,
-    packedControl(pid, slotState),
-    packedControl(pid, DiagnosticSlotState.COMPLETE_EMPTY),
+  const expected = packedControl(pid, slotState)
+  return (
+    atomicsCompareExchange(
+      raw,
+      ProcessRow.DIAGNOSTIC_SLOT,
+      expected,
+      packedControl(pid, DiagnosticSlotState.COMPLETE_EMPTY),
+    ) === expected
   )
-  reclaimDiagnosticPoolSlots(directory, pid)
-  return true
 }
 
-function claimPendingSlotAsEmpty(
-  directory: SharedArrayBuffer,
-  raw: BigInt64Array,
-  pid: number,
-): boolean {
+function claimPendingSlotAsEmpty(raw: BigInt64Array, pid: number): boolean {
   const pending = packedControl(pid, DiagnosticSlotState.PENDING)
   const empty = packedControl(pid, DiagnosticSlotState.COMPLETE_EMPTY)
-  if (atomicsCompareExchange(raw, ProcessRow.DIAGNOSTIC_SLOT, pending, empty) !== pending)
-    return false
-  reclaimDiagnosticPoolSlots(directory, pid)
-  return true
+  return atomicsCompareExchange(raw, ProcessRow.DIAGNOSTIC_SLOT, pending, empty) === pending
 }
 
 function settleLivePendingDiagnostic(
@@ -355,10 +372,8 @@ function settleLivePendingDiagnostic(
     const slotWord = atomicsLoad(raw, ProcessRow.DIAGNOSTIC_SLOT)
     if (slotWord >> 32n !== pidBits) return false
     const slotState = NumberConstructor(bigIntAsIntN(32, slotWord))
-    if (slotState === DiagnosticSlotState.COMPLETE_EMPTY)
-      return reclaimDiagnosticPoolSlots(directory, pid)
-    if (slotState === DiagnosticSlotState.PENDING && claimPendingSlotAsEmpty(directory, raw, pid))
-      return true
+    if (slotState === DiagnosticSlotState.COMPLETE_EMPTY) return false
+    if (slotState === DiagnosticSlotState.PENDING && claimPendingSlotAsEmpty(raw, pid)) return true
     if (slotState === DiagnosticSlotState.PENDING) continue
     const slotIndex = slotState - DiagnosticSlotState.SLOT_INDEX_BASE
     if (slotIndex < 0 || slotIndex >= DIAGNOSTIC_POOL_SLOTS) return false
@@ -368,8 +383,9 @@ function settleLivePendingDiagnostic(
 }
 
 /**
- * Once a failed-start producer can no longer publish, settle any still-pending diagnostic on
- * `raw` to completed-empty by exact PID and pending state, preserving published text and errno.
+ * Settle any still-pending startup diagnostic on `raw` to completed-empty by exact PID and
+ * pending state so readers observe `""` immediately, preserving committed text and errno.
+ * Leaves pool slot claims held until physical producer exit is proven or the collected row frees.
  */
 export function settlePendingDiagnostic(
   directory: SharedArrayBuffer,
@@ -385,4 +401,31 @@ export function settlePendingDiagnostic(
   const settled = settleLivePendingDiagnostic(directory, raw, pid)
   if (settled && !deferWake) wakeDirectory(directory)
   return settled
+}
+
+/**
+ * Once a failed-start producer's physical exit is proven, settle any still-pending diagnostic and
+ * reclaim its unclaimed/settled tail pool slots. Preserves committed diagnostics until collection.
+ */
+export function reclaimSettledPendingDiagnostic(
+  directory: SharedArrayBuffer,
+  raw: BigInt64Array,
+  pid: number,
+): boolean {
+  const token = atomicsLoad(raw, 0)
+  const liveToken = phaseToken(pid, RowPhase.LIVE)
+  const collectedToken = phaseToken(pid, RowPhase.COLLECTED)
+  if (token !== liveToken && token !== collectedToken) return false
+  if ((atomicsLoad(raw, ProcessRow.OUTCOME) & OUTCOME_TAG_MASK) !== OutcomeTag.START_FAILED)
+    return false
+  if (token === collectedToken)
+    return atomicsLoad(raw, 0) === collectedToken && reclaimDiagnosticPoolSlots(directory, pid)
+  settlePendingDiagnostic(directory, raw, pid)
+  if (atomicsLoad(raw, 0) !== liveToken) return false
+  if (
+    atomicsLoad(raw, ProcessRow.DIAGNOSTIC_SLOT) !==
+    packedControl(pid, DiagnosticSlotState.COMPLETE_EMPTY)
+  )
+    return false
+  return reclaimDiagnosticPoolSlots(directory, pid)
 }
