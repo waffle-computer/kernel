@@ -1051,39 +1051,6 @@ export function finalizeExactStage(
   return { bindings, resources }
 }
 
-/** Optional kernel `(fd, incarnation) -> originalIndex` fallback when bindings omit `sourceSlot`. */
-export interface ForkKernelFallback {
-  readonly kernelFds: readonly number[]
-  readonly kernelIncarnations: readonly number[]
-  readonly kernelResources: readonly number[]
-}
-
-function slotMatchKey(fd: number, incarnation: number): string {
-  return `${fd}:${incarnation}`
-}
-
-function buildReserveSlotMap(
-  reserveBindings: readonly OwnerWireBinding[],
-  kernelFallback: ForkKernelFallback | undefined,
-): Map<string, number> {
-  const bySlot = new Map<string, number>()
-  for (let i = 0; i < reserveBindings.length; i++) {
-    const binding = reserveBindings[i]!
-    const source = binding.sourceSlot
-    if (source && source.incarnation > 0) {
-      bySlot.set(slotMatchKey(source.fd, source.incarnation), binding.reference)
-    }
-  }
-  if (!kernelFallback) return bySlot
-  for (let i = 0; i < kernelFallback.kernelFds.length; i++) {
-    const inc = kernelFallback.kernelIncarnations[i] ?? 0
-    if (inc <= 0) continue
-    const key = slotMatchKey(kernelFallback.kernelFds[i]!, inc)
-    if (!bySlot.has(key)) bySlot.set(key, kernelFallback.kernelResources[i]!)
-  }
-  return bySlot
-}
-
 function isCompatibleForkOriginal(
   resource: StageForkResource,
   original: ExactStageResource | undefined,
@@ -1116,46 +1083,38 @@ function isCompatibleForkOriginal(
   }
 }
 
-interface ForkSnapshotMatch {
-  readonly matchedByDesc: Map<number, number>
-  readonly matchedDirSlotByFd: Map<number, number>
-}
-
 function matchForkSnapshotOriginals(
   forkSlots: readonly StageForkSlot[],
-  bySlot: ReadonlyMap<string, number>,
+  bindings: readonly OwnerWireBinding[],
   originalResources: readonly ExactStageResource[],
-): ForkSnapshotMatch {
-  const matchedByDesc = new Map<number, number>()
-  const matchedDirSlotByFd = new Map<number, number>()
-  const claimedOriginals = new Set<number>()
-  for (let i = 0; i < forkSlots.length; i++) {
-    const slot = forkSlots[i]!
-    if (slot.slotIncarnation <= 0) continue
-    const origIdx = bySlot.get(slotMatchKey(slot.fd, slot.slotIncarnation))
-    if (origIdx === undefined) continue
-    const original = originalResources[origIdx]
-    if (!isCompatibleForkOriginal(slot.resource, original)) continue
-    if (!matchedByDesc.has(slot.description) && !claimedOriginals.has(origIdx)) {
-      matchedByDesc.set(slot.description, origIdx)
-      claimedOriginals.add(origIdx)
-    }
+): Map<number, number> {
+  const byFd = new Map<number, OwnerWireBinding>()
+  for (const binding of bindings) byFd.set(binding.fd, binding)
+  const matched = new Map<number, number>()
+  const claimed = new Set<number>()
+  for (const slot of forkSlots) {
+    const binding = byFd.get(slot.fd)
+    const source = binding?.sourceSlot
     if (
-      slot.resource.kind === StageForkResourceKind.DIRECTORY &&
-      original?.kind === ResourceKind.VFS &&
-      original.kernelFd === slot.fd
-    ) {
-      matchedDirSlotByFd.set(slot.fd, origIdx)
-    }
+      !binding ||
+      source?.fd !== slot.fd ||
+      !source.incarnation ||
+      source.incarnation !== slot.slotIncarnation
+    )
+      continue
+    const index = binding.reference
+    if (matched.has(slot.description) || claimed.has(index)) continue
+    if (!isCompatibleForkOriginal(slot.resource, originalResources[index])) continue
+    matched.set(slot.description, index)
+    claimed.add(index)
   }
-  return { matchedByDesc, matchedDirSlotByFd }
+  return matched
 }
 
 interface ForkFinalizeContext {
   readonly originalResources: readonly ExactStageResource[]
   readonly resources: ExactStageResource[]
   readonly matchedByDesc: ReadonlyMap<number, number>
-  readonly matchedDirSlotByFd: ReadonlyMap<number, number>
   readonly refByDesc: Map<number, number>
   readonly rootMachineId: string | undefined
 }
@@ -1259,11 +1218,6 @@ function resolveForkSlotReference(slot: StageForkSlot, ctx: ForkFinalizeContext)
     return index
   }
   if (resource.kind === StageForkResourceKind.DIRECTORY) {
-    const dirOrig = ctx.matchedDirSlotByFd.get(slot.fd)
-    if (dirOrig !== undefined && ctx.resources[dirOrig]!.kind === ResourceKind.DROPPED) {
-      ctx.resources[dirOrig] = ctx.originalResources[dirOrig]!
-      return dirOrig
-    }
     const descOrig = ctx.matchedByDesc.get(slot.description)
     const index = ctx.resources.length
     ctx.resources.push({
@@ -1301,26 +1255,18 @@ export function finalizeForkSnapshot(
   originalResources: readonly ExactStageResource[],
   staged: StageContextResult | undefined,
   rootMachineId?: string,
-  kernelFallback?: ForkKernelFallback,
 ): ExactStageFinalized {
   const forkSlots = staged?.forkSlots
   if (forkSlots === undefined) {
     throw new ProcessError(EIO, "missing authoritative fork snapshot slots in kernel result")
   }
-  const bySlot = buildReserveSlotMap(reserveBindings, kernelFallback)
-  const { matchedByDesc, matchedDirSlotByFd } = matchForkSnapshotOriginals(
-    forkSlots,
-    bySlot,
-    originalResources,
-  )
   const resources: ExactStageResource[] = Array.from(originalResources, () => ({
     kind: ResourceKind.DROPPED,
   }))
   const ctx: ForkFinalizeContext = {
     originalResources,
     resources,
-    matchedByDesc,
-    matchedDirSlotByFd,
+    matchedByDesc: matchForkSnapshotOriginals(forkSlots, reserveBindings, originalResources),
     refByDesc: new Map(),
     rootMachineId,
   }

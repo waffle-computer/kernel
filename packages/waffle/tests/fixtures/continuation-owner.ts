@@ -1,3 +1,4 @@
+import type { KernelLaneStep } from "../../proc/owner/kernel-lane.js"
 import { expect } from "bun:test"
 import {
   COPY_CONTROL_BYTES,
@@ -165,6 +166,7 @@ export async function continuationOwner(
     threaded?: boolean
     contextKey?: number
     body?: OwnerRequestBody
+    kernelBarrier?: (step: KernelLaneStep, lane: SharedArrayBuffer) => Promise<void> | void
     barrier?: (step: OwnerSpawnStep) => Promise<void> | void
   } = {},
 ) {
@@ -180,6 +182,7 @@ export async function continuationOwner(
       reportError: (error) => page.errors.push(error),
     },
     options.barrier,
+    options.kernelBarrier && ((step) => options.kernelBarrier!(step, authority.sab)),
   )
   const { leader, service, doorbell, pages } = owner
   const { directory } = leader
