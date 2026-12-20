@@ -42,8 +42,8 @@ export interface TimerExpiry {
 }
 
 // Exec drops sender information, but a blocked private delivery still belongs to main.
-const inheritedSignal = objectFreeze({ code: SiCode.SI_USER, pid: 0, status: 0 } as const)
-type PendingRecord = ClaimedQueuedValue | TimerExpiry | typeof inheritedSignal
+const inheritedSignal = objectFreeze({ code: SiCode.SI_USER, pid: 0, uid: 0, value: 0 } as const)
+type PendingRecord = ClaimedQueuedValue | TimerExpiry
 
 /** The siginfo a claim returns for `record`. Claiming a timer's signal starts a new overrun count. */
 function claimRecord(record: PendingRecord): ClaimedSignalInfo {

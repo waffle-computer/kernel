@@ -21,6 +21,7 @@ import {
   encodeContextKey,
   DoorbellState,
   ERRNO_OWNER_LOST,
+  FRAME_LEN_NONE,
   GUEST_FRAME_SEQ_START,
   LANE_CONTROL_BYTES,
   LANE_CONTROL_WORDS,
@@ -80,6 +81,7 @@ import { SequenceWait, WakeTick } from "./wake.js"
 const REPLY_RECHECK_MS = 250
 /** The fds of every reply other than a successful clone, which no caller reads. */
 const NO_FDS: number[] = []
+const NO_REPLY_FLAGS = 0
 const NO_BYTES = new Uint8Array(0)
 
 /** Advance the strictly serial authority-lane sequence counter in positive 31-bit ints (`1..0x7fffffff`). */
@@ -101,6 +103,16 @@ export type KernelLaneStep = "publishing" | "waiting" | "held"
 export class KernelLaneLost extends ProcessError {
   constructor(readonly published: boolean) {
     super(29, "filesystem kernel is lost")
+  }
+}
+
+/** Spawn returns the original failure to the caller and reports a failed retirement separately. */
+export class StageRollbackError extends AggregateError {
+  constructor(
+    failure: unknown,
+    readonly cleanup: unknown,
+  ) {
+    super([failure, cleanup], "Stage and retirement failed", { cause: failure })
   }
 }
 
@@ -150,7 +162,7 @@ type Reply =
       readonly errno: number
       readonly res: bigint
       readonly fds: number[]
-      readonly bytes: Uint8Array
+      readonly bytes?: Uint8Array
       readonly flags?: number
     }
   | { readonly kind: typeof ReplyKind.lost; readonly published: boolean }
@@ -282,18 +294,25 @@ export class LaneKernel {
       if (reply.errno) throw kernelError(reply.errno, "STAGE_CONTEXT failed")
       if (reply.res !== arg1)
         return { failure: kernelError(Errno.EIO, "Unexpected staged context key") }
-      if (((reply.flags ?? 0) & ReplyFlagBit.STAGE_PENDING) !== 0) {
-        if (!pending) return { failure: kernelError(Errno.EIO, "Unexpected pending stage") }
+      const forkSnapshot = (flags & StageContextFlagBit.FORK_SNAPSHOT) !== 0
+      if (reply.flags === ReplyFlagBit.STAGE_PENDING) {
+        if (!pending || forkSnapshot || reply.bytes?.byteLength !== FRAME_LEN_NONE)
+          return { failure: kernelError(Errno.EIO, "Unexpected pending stage") }
+        // The callback takes rollback ownership, including when it throws.
         return { wait: this.registerStage(childContextKey, pending(childContextKey)) }
       }
       try {
-        return stageResult(reply, childContextKey)
+        return stageResult(reply, childContextKey, forkSnapshot)
       } catch (failure) {
         return { failure }
       }
     })
     if ("failure" in stage) {
-      await this.retireStagedContext(childContextKey)
+      try {
+        await this.retireStagedContext(childContextKey)
+      } catch (cleanup) {
+        throw new StageRollbackError(stage.failure, cleanup)
+      }
       throw stage.failure
     }
     return "wait" in stage ? stage.wait : stage
@@ -337,6 +356,8 @@ export class LaneKernel {
         )
         if (reply.kind === ReplyKind.lost) throw new KernelLaneLost(true)
         if (reply.errno) throw kernelError(reply.errno, "STAGED_READY failed")
+        if (reply.flags !== NO_REPLY_FLAGS || !reply.bytes)
+          throw kernelError(Errno.EIO, "Invalid staged readiness reply")
         const ready = decodeReadyStages(reply.bytes)
         for (const key of ready) await this.collectOne(key)
         if (!ready.length && !this.rescan && stages.size)
@@ -368,7 +389,7 @@ export class LaneKernel {
       if (reply.kind === ReplyKind.lost) throw new KernelLaneLost(true)
       if (reply.errno) throw kernelError(reply.errno, "COLLECT_STAGED failed")
       if (reply.res !== arg0) throw kernelError(Errno.EIO, "Unexpected collected context key")
-      waiter.resolve(stageResult(reply, key))
+      waiter.resolve(stageResult(reply, key, false))
     } catch (error) {
       waiter.reject(error)
     } finally {
@@ -588,13 +609,12 @@ export class LaneKernel {
         }
         const frameLen = atomicsLoad(ctrl, WORD_FRAME_LEN)
         if (readReply === ReplyRead.BYTES) {
-          const len = frameLen > 0 && frameLen <= LANE_PAYLOAD_BYTES ? frameLen : 0
           return {
             kind: ReplyKind.done,
             errno,
             res,
             fds: NO_FDS,
-            bytes: len > 0 ? payloadBytes.slice(0, len) : NO_BYTES,
+            bytes: replyBytes(payloadBytes, frameLen),
             flags: atomicsLoad(ctrl, WORD_REPLY_FLAGS),
           }
         }
@@ -654,11 +674,19 @@ export class LaneKernel {
   }
 }
 
+/** Preserve invalid lengths for operation-specific rollback. Only a true zero is an empty frame. */
+function replyBytes(payload: Uint8Array, length: number): Uint8Array | undefined {
+  if (length < FRAME_LEN_NONE || length > LANE_PAYLOAD_BYTES) return undefined
+  return length === FRAME_LEN_NONE ? NO_BYTES : payload.slice(0, length)
+}
+
 function stageResult(
   reply: Extract<Reply, { kind: typeof ReplyKind.done }>,
   childContextKey: ContextKey,
+  forkSnapshot: boolean,
 ): StageContextResult {
-  const forkSnapshot = ((reply.flags ?? 0) & ReplyFlagBit.FORK_SNAPSHOT) !== 0
+  const expected = forkSnapshot ? ReplyFlagBit.FORK_SNAPSHOT : NO_REPLY_FLAGS
+  if (reply.flags !== expected || !reply.bytes) throw kernelError(Errno.EIO, "Invalid stage reply")
   return { childContextKey, ...decodeStageContextReply(reply.bytes, forkSnapshot) }
 }
 

@@ -169,7 +169,7 @@ function secondaryWait(options: {
       if (options.lateReplyWake) owedWakes++
       else Atomics.add(fixture.park, 0, 1)
       if (!found) return undefined
-      const info = { code: SiCode.SI_USER, pid: 0, status: 0 }
+      const info = { code: SiCode.SI_USER, pid: 0, uid: 0, value: 0 }
       return { signal: Signal.SIGUSR1, info }
     },
     nowNs: () => now,

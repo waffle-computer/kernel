@@ -70,7 +70,7 @@ import {
 } from "../directory/boot-state.js"
 import { clearParentStartReceipts, publishSigchld } from "./sigchld.js"
 import {
-  isStandardClaim,
+  isChildClaim,
   SiCode,
   type ClaimedSignalInfo,
   type ClaimedQueuedValue,
@@ -549,42 +549,31 @@ function settleOwnerDelivery(
 }
 
 /**
- * Process delivery to the caller's own row with `tgkill`'s siginfo (`SI_TKILL`, the caller's
- * process and user): `thread_kill` to the main image, and `SIGKILL` or `SIGSTOP` to any thread of
- * the process.
+ * Process delivery to the caller's own row with the siginfo `sent`: `thread_kill` to the main
+ * image, and `SIGKILL` or `SIGSTOP` to any thread of the process.
  */
 export function deliverToCallerRow(
   image: OwnerImage,
   row: DirectoryProcess,
   signal: number,
+  sent: ClaimedQueuedValue,
   preSwept: readonly number[],
 ): GuestSignalOutcome {
-  return deliverWithSiginfo(
-    image.root,
-    row,
-    ProcessSet.MAIN,
-    signal,
-    tkillInfo(image, row),
-    preSwept,
-  )
-}
-
-/** `tgkill`'s siginfo for a signal the caller sends within its own process. */
-function tkillInfo(image: OwnerImage, row: DirectoryProcess): ClaimedQueuedValue {
-  return { code: SiCode.SI_TKILL, pid: row.processIdentity.pid, uid: image.caller.uid, value: 0 }
+  return deliverWithSiginfo(image.root, row, ProcessSet.MAIN, signal, sent, preSwept)
 }
 
 /**
- * Keep a job-control `signal` sent to the caller's main image pending there with `tgkill`'s
- * siginfo, which no secondary takes. The caller has applied its send-time effects. `REFUSED`
+ * Keep a job-control `signal` sent to the caller's main image pending there with the siginfo
+ * `sent`, which no secondary takes. The caller has applied its send-time effects. `REFUSED`
  * means the main image's cell does not keep it, caught or blocked, and it takes `kill`'s path.
  */
 export function queueJobControlForMain(
   image: OwnerImage,
   row: DirectoryProcess,
   signal: number,
+  sent: ClaimedQueuedValue,
 ): QueuedValueAction {
-  return publishSignalValue(image.root, row, ProcessSet.MAIN, signal, tkillInfo(image, row))
+  return publishSignalValue(image.root, row, ProcessSet.MAIN, signal, sent)
 }
 
 /**
@@ -1168,7 +1157,7 @@ function recordForStandardSignal(signal: number, sigchldInfoWord: bigint): Signa
 }
 
 function recordForQueuedSignal(signal: number, queued: ClaimedSignalInfo): SignalfdRecord {
-  if (isStandardClaim(queued)) return { signo: signal, ...queued }
+  if (isChildClaim(queued)) return { signo: signal, ...queued }
   if (queued.code !== SiCode.SI_TIMER) {
     return {
       signo: signal,

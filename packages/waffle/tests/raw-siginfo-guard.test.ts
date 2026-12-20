@@ -57,7 +57,7 @@ const CASES: readonly RecordCase[] = [
   {
     name: "kill",
     signal: Signal.SIGUSR1,
-    info: { code: SiCode.SI_USER, pid: 0, status: 0 },
+    info: { code: SiCode.SI_USER, pid: 0, uid: 0, value: 0 },
     words: [SiCode.SI_USER, 0, 0, 0, 0, 0],
   },
   {

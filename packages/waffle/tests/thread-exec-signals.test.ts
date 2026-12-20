@@ -10,6 +10,7 @@ import { MAIN_THREAD_ID } from "../proc/directory/arbiter.js"
 import { allocateOwnerRequestArea, type OwnerRequestLane } from "../proc/owner/lane.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
 import {
+  encodeOwnerKillPid,
   encodeOwnerSignalDisposition,
   encodeOwnerSignalMask,
   encodeOwnerSigqueue,
@@ -19,6 +20,8 @@ import { readOutcome } from "../proc/outcome.js"
 import {
   blockedPendingSignals,
   changeSignalMask,
+  requestSelfSignal,
+  SignalAction,
   SignalClaim,
   SignalDisposition,
   signalDisposition,
@@ -115,6 +118,7 @@ async function execProcess() {
     sendThread: (signal: number) => ask(f.main, encodeOwnerThreadKill(SECONDARY_ID, signal)),
     sendMain: (signal: number) =>
       ask(secondary.lane, encodeOwnerThreadKill(MAIN_THREAD_ID, signal)),
+    raiseOnMain: (signal: number) => ask(f.main, encodeOwnerThreadKill(MAIN_THREAD_ID, signal)),
     sendProcess,
     queueProcess: (signal: number) =>
       ask(f.main, encodeOwnerSigqueue(f.child.pid, signal, QUEUED_VALUE)),
@@ -209,6 +213,34 @@ test("a queued signal that only main blocked acts on the new image", async () =>
   expect(f.outcome()).toMatchObject({ code: Signal.SIGTERM })
 })
 
+test("a caught signal sent to the process after the seal ends the program that cannot catch it", async () => {
+  const f = await execProcess()
+  await f.dispose(Signal.SIGUSR1, RuntimeSignalMode.HANDLE)
+  await f.setMask(f.main, bit(Signal.SIGUSR1))
+  f.seal(f.secondary.key)
+  f.sendProcess(Signal.SIGUSR1)
+  expect(f.commit()).toBe(Signal.SIGUSR1)
+})
+
+test("the owner refuses every signal main still sends itself after the seal", async () => {
+  const f = await execProcess()
+  await f.setMask(f.secondary.lane, bit(Signal.SIGPIPE, Signal.SIGTSTP))
+  f.seal(f.secondary.key)
+  const { pid } = f.child
+  const sends = [Signal.SIGSTOP, Signal.SIGTSTP, Signal.SIGCONT, Signal.SIGUSR1]
+    .map((signal) => encodeOwnerKillPid(pid, signal))
+    .concat(
+      [Signal.SIGPIPE, Signal.SIGTSTP].map((signal) =>
+        encodeOwnerThreadKill(MAIN_THREAD_ID, signal),
+      ),
+    )
+  for (const body of sends)
+    expect(await laneResult(f.main, f.main.publish(body))).toBe(-ProcessErrno.SRCH)
+  expect(f.outcome()).toBeNull()
+  expect(f.commit()).toBe(0)
+  expect(blockedPendingSignals(f.signalState)).toBe(0n)
+})
+
 test("a secondary's exec drops the signals pending on main alone", async () => {
   const f = await execProcess()
   const both = bit(Signal.SIGUSR1, Signal.SIGUSR2)
@@ -220,6 +252,27 @@ test("a secondary's exec drops the signals pending on main alone", async () => {
   expect(f.commit()).toBe(0)
   expect(f.outcome()).toBeNull()
   expect(blockedPendingSignals(f.signalState)).toBe(bit(Signal.SIGUSR1))
+})
+
+test("a secondary's exec drops a caught signal main has not handled yet", async () => {
+  const f = await execProcess()
+  await f.dispose(Signal.SIGUSR1, RuntimeSignalMode.HANDLE)
+  // What main's `raise` sends once the process has a second thread.
+  await f.raiseOnMain(Signal.SIGUSR1)
+  f.seal(f.secondary.key)
+  expect(f.commit()).toBe(0)
+  expect(f.outcome()).toBeNull()
+  expect(controlLoad(f.signalState, Signal.SIGUSR1)).toBe(SignalDisposition.DEFAULT)
+})
+
+test("a secondary's exec leaves no cell fenced", async () => {
+  const f = await execProcess()
+  await f.setMask(f.secondary.lane, bit(Signal.SIGUSR2))
+  f.seal(f.secondary.key)
+  expect(f.commit()).toBe(0)
+  const { signals } = directoryState(f.child)
+  expect(requestSelfSignal(signals, Signal.SIGWINCH).action).toBe(SignalAction.IGNORE)
+  expect(requestSelfSignal(signals, Signal.SIGUSR2).action).toBe(SignalAction.BLOCKED)
 })
 
 test("main's exec keeps the signals pending on main alone", async () => {

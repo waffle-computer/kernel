@@ -161,6 +161,10 @@ export class OpfsExtentDisk implements ExtentDisk {
     return this.gate.state === StorageGateState.CLOSED
   }
 
+  waitIfParked(): Promise<void> | undefined {
+    return this.gate.waitIfClosed()
+  }
+
   get initialMetaSlots(): readonly [Uint8Array, Uint8Array] | undefined {
     return this._initialMetaSlots
   }

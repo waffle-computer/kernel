@@ -64,6 +64,7 @@ import {
   encodeOwnerTimerGettime,
   encodeOwnerTimerSettime,
   type ClaimedSignalInfo,
+  SiCode,
   type RawItimerspec,
   type RawItimerval,
 } from "./owner/timer-codec.js"
@@ -138,6 +139,7 @@ import {
 export { workerProcessTtyTable } from "./tty/client.js"
 import type { TtyEndpoint } from "./tty/endpoint.js"
 import { ProcessIdentityAllocator } from "./identity.js"
+import { MAIN_THREAD_ID } from "./directory/arbiter.js"
 import { waitIdDirectory } from "./abi/waitid.js"
 import {
   claimWaitEvent,
@@ -1044,11 +1046,26 @@ export class WorkerProcessClient {
     )
   }
   /**
+   * This main image has asked for a thread. Every other thread of its process descends from that
+   * one, so the image knows it may have company before any other thread runs.
+   */
+  private threaded = false
+  /**
+   * Whether the main image sends itself `signal` with `threadKill`: the owner then keeps it the
+   * main image's own. Otherwise a secondary could take one main blocks, or `exec` while a caught
+   * one waits for its handler and leave it to the new program.
+   */
+  raisesThroughOwner(signal: number): boolean {
+    if (!this.options.processOwner) return false
+    return this.threaded || (controlLoad(this.signals.signalState, signal) & SIGNAL_BLOCKED) !== 0
+  }
+  /**
    * `wasi.thread-spawn`: the owner reserves a thread id and the page launches its image. Returns
    * the thread id once the image ran its start section, or a negated errno.
    */
   threadSpawn(startArg: number, rooted: boolean): number {
     if (!this.options.processOwner) return -ProcessErrno.NOTSUP
+    this.threaded = true
     return this.threadRequest(encodeOwnerThreadSpawn(startArg, rooted))
   }
   /** `thread_id_of`: the owner resolves a local thread of this image's set to its public task ID. */
@@ -1063,6 +1080,12 @@ export class WorkerProcessClient {
   threadKill(selector: number, signal: number): number {
     if (!this.options.processOwner) return -ENOSYS
     return this.threadRequest(encodeOwnerThreadKill(selector, signal))
+  }
+  /** The `SIGPIPE` this main image's write raised: its own, and `SI_USER` as on Linux. */
+  raiseSigpipe(): number {
+    if (!this.options.processOwner) return -ENOSYS
+    const frame = encodeOwnerThreadKill(MAIN_THREAD_ID, Signal.SIGPIPE, SiCode.SI_USER)
+    return this.threadRequest(frame)
   }
   /**
    * `thread_exit`: this secondary announces its exit, so the owner frees its place before libc

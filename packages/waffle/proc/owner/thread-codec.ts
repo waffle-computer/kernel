@@ -21,6 +21,8 @@ import { EIO } from "../../core/control/errno.js"
 import { SIGSET_BYTES } from "../../core/control/signal-restart.js"
 import {
   type ClaimedSignalInfo,
+  type SelfSendCode,
+  SiCode,
   decodeClaimQueuedSignalReply,
   encodeClaimQueuedSignalReply,
 } from "./timer-codec.ts"
@@ -32,9 +34,10 @@ const REQUEST_VERSION = 1
 const SCALAR_FRAME_BYTES = 6
 const SPAWN_BYTES = SCALAR_FRAME_BYTES + 1
 const SCALAR_OFFSET = 2
-/** `THREAD_KILL` adds the signal after the selector. */
+/** `THREAD_KILL` adds the signal and its `si_code` after the selector. */
 const SIGNAL_OFFSET = SCALAR_FRAME_BYTES
-const KILL_BYTES = SIGNAL_OFFSET + Int32ArrayConstructor.BYTES_PER_ELEMENT
+const CODE_OFFSET = SIGNAL_OFFSET + Int32ArrayConstructor.BYTES_PER_ELEMENT
+const KILL_BYTES = CODE_OFFSET + Int32ArrayConstructor.BYTES_PER_ELEMENT
 /**
  * `THREAD_SIGNAL_WAIT` adds the 64-bit wait set after its zero scalar. `setBigUint64` keeps its low
  * 64 bits, as `asUintN` would, without a lookup on the guest-reachable `BigInt`.
@@ -74,6 +77,8 @@ export type DecodedThreadOwnerRequest =
       readonly selector: number
       /** The guest's signal number as a signed word. The owner checks it. */
       readonly signal: number
+      /** Chosen by the Worker, never by the guest. */
+      readonly code: SelfSendCode
     }
   | { readonly kind: typeof ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING }
   | { readonly kind: typeof ThreadOwnerRequestKind.THREAD_EXIT }
@@ -112,11 +117,19 @@ export function encodeOwnerThreadIdOf(selector: number): Uint8Array {
   return encodeScalar(ThreadOwnerRequestKind.THREAD_ID_OF, selector)
 }
 
-/** `thread_kill`: `tgkill` to a local thread in the caller's current thread set. */
-export function encodeOwnerThreadKill(selector: number, signal: number): Uint8Array {
+/**
+ * `thread_kill`: `tgkill` to a local thread in the caller's current thread set. `code` is `SI_USER`
+ * for the `SIGPIPE` the main image's own write raises.
+ */
+export function encodeOwnerThreadKill(
+  selector: number,
+  signal: number,
+  code: SelfSendCode = SiCode.SI_TKILL,
+): Uint8Array {
   const frame = encodeScalar(ThreadOwnerRequestKind.THREAD_KILL, selector, KILL_BYTES)
   const view = new DataViewConstructor(typedArrayBuffer(frame), 0, KILL_BYTES)
   dataViewSetInt32(view, SIGNAL_OFFSET, signal | 0, true)
+  dataViewSetInt32(view, CODE_OFFSET, code, true)
   return frame
 }
 
@@ -201,8 +214,11 @@ export function decodeThreadOwnerRequestFrame(
   )
   const value = dataViewGetUint32(view, SCALAR_OFFSET, true)
   if (kind === ThreadOwnerRequestKind.THREAD_ID_OF) return { kind, selector: value }
-  if (kind === ThreadOwnerRequestKind.THREAD_KILL)
-    return { kind, selector: value, signal: dataViewGetInt32(view, SIGNAL_OFFSET, true) }
+  if (kind === ThreadOwnerRequestKind.THREAD_KILL) {
+    const code = dataViewGetInt32(view, CODE_OFFSET, true)
+    if (code !== SiCode.SI_TKILL && code !== SiCode.SI_USER) throw malformed()
+    return { kind, selector: value, signal: dataViewGetInt32(view, SIGNAL_OFFSET, true), code }
+  }
   if (kind === ThreadOwnerRequestKind.THREAD_SIGNAL_WAIT) {
     if (value !== NO_ARGUMENT) throw malformed()
     return { kind, set: dataViewGetBigUint64(view, WAIT_SET_OFFSET, true) }
