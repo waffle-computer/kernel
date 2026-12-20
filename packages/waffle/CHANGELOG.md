@@ -1,5 +1,51 @@
 # @waffle-os/runtime
 
+## 0.0.207
+
+### Patch Changes
+
+- 7a7091d: When browser processes outlive the five-second SIGKILL confirmation window, the test runner now includes their process state and kernel wait channel when available.
+- 94801a5: `close` and `dup2` return once the pipe, FIFO or terminal end they closed is released, so every thread sees it closed at once. A nonblocking `read`, `write`, `poll` or `epoll_wait` right after a close could miss the end of file, the `EPIPE` or the hangup when another thread had made the pipe or terminal, and `epoll_wait` could miss it on any FIFO. A close still returns at once while another thread is reading or writing that end.
+- 16ba84f: `exec` and `fork` no longer fail with `EBADF` when another thread closes or replaces a descriptor at the same time. The new program gets the files that were open when the kernel copied the table, each with its own close-on-exec flag. They also no longer fail on a pipe whose memory is gone, and a pipe that the kernel cannot map for lack of memory now fails the call instead of going missing.
+- 0c48f78: In Safari and Bun, a memory group member now stops waiting if its wait closes while the Worker is collecting garbage between futex wait steps.
+- 8160a46: On persistent workspaces, `statfs`, `fstatfs`, `statvfs` and `fstatvfs` now report the Diskfs volume's block budget, free space and mount flags. Programs can check whether a mount is read-only. The counts include pending writes and cannot predict how much storage the browser will grant.
+- 479b4a1: `exec` now gets the new program's memory while the old program can still carry on. When the browser has no memory left, `exec` returns `ENOMEM` and the caller keeps running. Before, the process could end with status 126.
+- 3cd7a46: A volume whose disk broke takes unsaved writes back as soon as any call finds it, also a read or the first call after the disk broke. Until now only a write that failed on the disk did that, and otherwise files showed changes that could never be saved.
+- 2741800: Rebuild Preview 1 guests with Waffle libc 0.4.33 to read load averages with `getloadavg` and list the guest's IPv4 and IPv6 loopback addresses with `getifaddrs`. Link `waffle-process.o` for load averages and `waffle-sockets.o` for addresses. The caller's nice value is zero. `setpriority` rejects attempts to change it.
+- a3f7d94: The kernel now checks for pending signal handlers as system calls such as `stat` and `open` return, on both the main thread and workers. This lets a shell notice Ctrl-C while looking up a command. Completed calls keep their results. Signals arriving after the check may wait for the next delivery point.
+
+  Rebuild guests that install handlers with Waffle libc 0.4.32. It retries deferred delivery after the outermost unlock so a handler can call `close` without waiting on its own thread's lock.
+
+- 48c7988: The last output of a booted system no longer gets lost. When PID 1 exits or crashes, or the system is rebooted or stopped, everything the programs wrote to the console and to terminals from `openTerminal()` reaches the host, followed by the end of the stream, also when the host starts to read later. Before, the stop dropped up to 64 KiB of unread output. The stop still never waits for the host to read.
+- 36b842c: A volume on a full site mounts again after a tab crashed, or was closed, while a program still had a deleted file open. Opening it has to save that the file is gone, and failed with `ENOSPC` when not a single block was free, so nothing on the volume could be deleted either.
+- 6dbaf6a: Waffle now checks whether a failed OPFS root listing used the current storage bucket. A stale or unverified root gives an I/O error, so you can retry the open with fresh handles. Never clear site data automatically in response to `STORAGE_RESTART_REQUIRED`. Another tab may already have saved new files.
+- a5e74a8: If an OPFS worker fails to start and refuses to stop, Waffle retries shutdown before allowing another runtime on the page. A failed catalog worker also keeps its lock and handle permit until shutdown succeeds.
+- 9d6df93: Create files with their final metadata before downloading their bytes. Guest lookups return immediately. Opens and executable launches share one download per inode. Use `createPending`, `servePending` and `fillPending` for known files. `registerLazyPaths` now accepts only directory prefixes.
+
+  Diskfs can open existing volumes. Once this version commits a change, older runtimes refuse to open the volume.
+
+- 190336d: When a thread unblocks several pending fatal signals at once, Waffle now reports the same terminating signal as Linux. For example, SIGSEGV takes priority over SIGHUP.
+- f54368e: `ioctl(fd, FIONREAD)` on the write end of a pipe or FIFO now gives the bytes nobody has read yet, as on Linux. It always gave 0 before.
+- 5ce3480: A caught signal that the main thread raises just before another thread calls `exec` no longer reaches the new program. The new program has no handler for it, so the signal could kill it. The main thread of a program that has started a thread now sends its own `raise` and `SIGPIPE` signals through the process owner, which adds about 0.2 ms to such a `raise`. A `SIGPIPE` sent this way reports `SI_USER` and the process ID, as on Linux. In a program without threads, only a `SIGPIPE` that it blocks changes, in the sender it reports.
+- ec32319: Repeated writes to a full 2 GiB volume no longer scan the whole volume on every refusal. Waffle keeps up to 1 MiB available for deletes and small updates, and checks for space again when files shrink or snapshots release their blocks.
+- 011e4d8: When the process owner refuses a launch during registration, it now releases the terminal references transferred for that launch. Previously, a closed terminal could keep a PTY slot occupied and cause later opens to fail with `ENOSPC`.
+- e23641b: Release the kernel Worker's reference to a file stage after replacing a file or its contents. A failed publication leaves the stage available to retry.
+- 55d0a37: `runtimeAvailability()` reports whether this page can start a runtime after a failed startup or disposal. Workspace presence now waits for the previous runtime to release the page before calling `start` again. Hiding the page, following another leader or leaving cancels that wait.
+- fe00161: A program that waits for a pipe or FIFO with `EPOLLET` and stops reading at a short read no longer hangs with bytes left in the pipe. `epoll(7)` allows this, and tokio reads that way. On Linux a short read means the pipe is empty, but here a read could also return less than the pipe held: after a second process had the read end, after a FIFO's read end was opened again, while another thread read the same end, or when it asked for more than 64 KiB. Such a read now gives the watch another event.
+
+  A watch also no longer misses an event when almost exactly 4 GiB went through a pipe since its last one.
+
+  The pipe layout version goes from 8 to 9, so the host and every prebundled worker must use the same `@waffle-os/runtime` version.
+
+- 36b842c: Deleting saved files on a full site frees their space, also while other writes wait to be saved, and also after the volume was closed or a tab crashed in between. Each OPFS volume holds back up to 16 MiB of the site's quota for the commits that free space, so new writes reach the limit that much earlier.
+- ca0233c: After a failed workspace open, Waffle checks that its storage root is still current before cleaning up. In Chromium, even looking up a directory through an old root after a site data clear can delete files another tab has just saved.
+- 2162d57: Keep fatal signals pending while a process is stopped. SIGCONT lets them take effect in Linux signal order, and SIGKILL still ends the process immediately. After a terminal hangup, the session leader's exit now resumes the former foreground group.
+- 043857a: A program that polls a terminal immediately after a blocked read, write or settings change now sees the updated readiness. Previously the call could return before the terminal published its changes.
+- f1bc216: After `tcsetattr`, an `EPOLLET` watch on a terminal slave now reports readable input and writable output again, even when the settings stay the same. As on Linux, `TCSAFLUSH` drops pending input, so an input-only watch stays quiet.
+- dedd735: Use `shared.local.reply(bytes)` for terminal emulator responses so they leave the last typist's size in effect. A blocked write no longer changes the size. Revoking a view discards any input the terminal has yet to accept. If the terminal fails, the local output reader receives the error and the mirrors end.
+- 15ff8ab: A thread that returns now ends as soon as its Worker reports that nothing of it is left running. Its ids, filesystem lane and place in the process are free at that point, and only its memory charge waits for the Worker to exit. Before, all of it waited for the exit.
+- 4959cb9: A process's next thread runs on the Worker its last one left, so it starts without loading a Worker. A process keeps up to one idle Worker per reported CPU, or one on a page with a memory budget, and they stop with the process, after 30 seconds without a new thread, or when another launch needs their place or memory.
+
 ## 0.0.206
 
 ### Patch Changes

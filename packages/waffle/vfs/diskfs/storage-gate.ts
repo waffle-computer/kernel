@@ -26,6 +26,12 @@ export class StorageGate {
     return this.current
   }
 
+  /** Check without entering the gate. After a wait the caller must check again, even on failure. */
+  waitIfClosed(): Promise<void> | undefined {
+    if (this.failure) throw this.failure
+    if (this.current === StorageGateState.CLOSED) return this.changed.promise
+  }
+
   /** Run `send` once the gate lets it leave. It counts as in flight until it settles. */
   async pass<T>(send: () => Promise<T>): Promise<T> {
     while (this.current !== StorageGateState.OPEN) {

@@ -318,7 +318,8 @@ export class SharedFilesystem {
 
   /**
    * `lifecycle` replaces the page's own lifecycle controller, which a filesystem with a
-   * persistent OPFS root loads on its first use.
+   * persistent OPFS root loads on its first use. If construction throws before returning an
+   * instance, `observeStartupStop` reports the whole cleanup or its terminal synchronous failure.
    */
   constructor(
     options: SharedFilesystemOptions = {},
@@ -326,6 +327,9 @@ export class SharedFilesystem {
     reservations?: RuntimeReservations,
     embedderKernel = false,
     lifecycle?: Pick<PageLifecycle, "watch">,
+    private readonly observeStartupStop?: (
+      result: Promise<void> | FilesystemStartupStopError,
+    ) => void,
   ) {
     const storage = resolveStorageKind(options.storage, options.mounts)
     const ownership = options.workspaceOwnership
@@ -410,7 +414,7 @@ export class SharedFilesystem {
       mounts = opfsIo.prepare(kernelMounts(options.mounts, storage, workspace))
     } catch (error) {
       buffers.releaseUnpublished()
-      stopAfterFailure(error, () => opfsIo.stop(false))
+      stopAfterFailure(error, () => opfsIo.stop(false), observeStartupStop)
       throw error
     }
     this.opfsIo = opfsIo
@@ -419,7 +423,7 @@ export class SharedFilesystem {
       worker = createModuleWorker(serviceWorkerSource(RuntimeService.Filesystem, workerSource))
     } catch (error) {
       buffers.releaseUnpublished()
-      stopAfterFailure(error, () => opfsIo.stop(false))
+      stopAfterFailure(error, () => opfsIo.stop(false), observeStartupStop)
       throw error
     }
     this.kernelWorker = worker
@@ -538,7 +542,8 @@ export class SharedFilesystem {
     })
     if (ownershipSignal)
       this.startupStep(() => this.abandonStartupOn(ownershipSignal), abortStartup)
-    if (rootIsDiskfs) this.watchLifecycle(ownership?.park, lifecycle)
+    if (rootIsDiskfs)
+      this.startupStep(() => this.watchLifecycle(ownership?.park, lifecycle), abortStartup)
     this.authorityLanes = new AuthorityLanePool({
       allocator: this.allocator,
       ownerEpoch: this.ownerEpoch,
@@ -580,12 +585,36 @@ export class SharedFilesystem {
       return step()
     } catch (error) {
       abort?.()
-      stopAfterFailure(error, () => this.stopWorkers())
+      const observe = this.observeStartupStop
+      stopAfterFailure(
+        error,
+        () => this.stopWorkers(),
+        observe && this.readyPromise !== undefined
+          ? (stop) => observe(this.joinStartupStop(stop))
+          : observe,
+      )
       // Construction throws with no instance left to retire; report an unproven stop directly.
       if (!this.kernelStopped)
         throw new FilesystemStartupStopError(error, new Error("Kernel Worker exit is unproven"))
       throw error
     }
+  }
+
+  /**
+   * Once the readiness handlers are installed, a refused init can still retry a throwing stop
+   * through failStartup. Join that attempt without requesting another stop or bounding its proof.
+   */
+  private joinStartupStop(stop: Promise<void> | FilesystemStartupStopError): Promise<void> {
+    const attempt = stop instanceof FilesystemStartupStopError ? Promise.reject(stop) : stop
+    return attempt.catch(async (failure: unknown) => {
+      if (this.kernelStopFailed) await this.readyPromise.catch(() => {})
+      // An ownership abort can have taken over cleanup before the init reply.
+      if (this.disposal) await this.disposal.catch(() => {})
+      if (this.kernelStopped) return
+      const retry = this.opfsStopAttempt ?? this.kernelExit
+      if (retry) return retry
+      throw failure
+    })
   }
 
   /** An aborted startup disposes the filesystem, cancelling a waiting workspace lock. */

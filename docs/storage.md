@@ -159,6 +159,45 @@ commit. If the last close of a volume lost writes, the syncs that run meanwhile 
 next one does. After that, syncs no longer report it. An `unmount()`, a `close()` or an earlier sync
 that already failed with the same cause does not count, so you can hear of one failure twice.
 
+### Start another runtime on the same page
+
+A call to `dispose()` can reject while a Worker is still stopping. A final sync error can also
+reject the call after the Worker has stopped. Keep the error for reporting whether the save
+succeeded. To decide whether to start again, read `runtimeAvailability()` from
+`@waffle-os/runtime`. It also works when `createRuntime()` threw before returning a runtime.
+
+- `RuntimeAvailabilityState.Free` means the page has no owner. Only `createRuntime()` claims it.
+- `RuntimeAvailabilityState.Held` covers a running runtime, startup and unfinished cleanup.
+  Start disposal before waiting for your own runtime. Await `snapshot.changed(signal)` and read
+  `runtimeAvailability()` again. Another owner may have claimed the page.
+- `RuntimeAvailabilityState.Unavailable` means cleanup failed and the page remains occupied.
+  `snapshot.error` holds the failure. End the start attempt.
+
+Both occupied states offer `snapshot.released(signal?)`. Capture the snapshot before disposal
+to release a resource when that particular owner leaves, even if a later stop attempt succeeds.
+Aborting either wait rejects it with the signal's reason and leaves shutdown running.
+
+## Diskfs capacity
+
+On a persistent workspace, `statfs`, `fstatfs`, `statvfs` and `fstatvfs` report the whole Diskfs
+volume in 4 KiB blocks. A bind mount of a subdirectory reports the same counts and device number.
+Check `ST_RDONLY` on the mount you use. A read-only bind can show room for growth even though
+writes through it fail with `EROFS`.
+
+- `f_blocks` is the configured capacity, 2 GiB by default. File data and filesystem records share
+  it. The two superblock slots and the separate OPFS reserve file sit outside this budget.
+- `f_bfree` counts unused capacity and reusable blocks. Pending writes already take space.
+  Blocks set aside for metadata stay in use. Deleted data can still belong to an open file, an
+  older revision or a recovery root. Space returns when the allocator can reuse it.
+- `f_bavail` is how many of those blocks ordinary growth can use while leaving room for commits,
+  recovery and operations such as deletes. A write can need extra blocks to update file records.
+  A volume opened directly for reading skips crash recovery and counts the allocations on disk
+  with the recovery work known to that view.
+
+Reading the counts does not save changes or check the browser's storage quota. Even with room
+left in the volume, a write or sync can fail with `ENOSPC`. A retryable quota or I/O error leaves
+pending writes charged and does not by itself set `f_bavail` to zero or make the mount read-only.
+
 ## When storage is full
 
 A write is saved by a later commit: `sync()`, `O_SYNC` or the background commit that follows a
@@ -357,6 +396,11 @@ what it created before it rejects. Every page passes the same workspace name to 
 | `"leader"`   | This page's runtime holds the workspace. `presence.lease.signal` aborts when it parks, loses its storage or leaves. `lease.serve` serves followers' views.                 |
 | `"parked"`   | This page leads, but its runtime parked its storage while the page is hidden.                                                                                              |
 | `"ended"`    | `leave()` ran, a start failed, the runtime hit a `fault` or lost its storage, or the app disposed it. `state.error` holds a failure.                                       |
+
+While `role` is `"starting"`, `wait: "retirement"` means this page is waiting for a previous
+runtime to release it. Presence calls `start` only once the page is free. If cleanup leaves
+the page unavailable, presence ends with the error. Hiding the page, following another leader
+or leaving cancels the wait.
 
 A hidden page never starts a runtime; it waits until shown. When the leader page closes or crashes,
 the first visible follower starts its own runtime, which boots from what is stored. The leader's

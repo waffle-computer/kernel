@@ -84,20 +84,15 @@ class PageOpfsWorker implements PageOpfsIo {
   private exitWatch: { readonly lifetime: LifetimeAnchors; ready: boolean } | undefined
 
   constructor(
-    worker: Worker,
-    private readonly explicitLocks?: LockManager,
+    source: OpfsSource,
     private readonly onExit?: () => void,
     /** A stop was requested, or its exit can no longer be proven. */
     private readonly onStopping?: () => void,
   ) {
-    this.target = worker
-    this.worker = worker
     this.retireFailed = this.retireFailedSignal.promise
     this.mount = { opfsPort: this.io.port1, opfsControl: this.control.port2 }
-    this.control.port1.onmessage = this.onControlMessage
-    worker.addEventListener("error", this.onWorkerError)
-    worker.addEventListener("messageerror", this.onWorkerError)
-    this.armWorker(worker)
+    this.target = launch(source)
+    this.worker = this.target
   }
 
   get stopping(): boolean {
@@ -147,25 +142,38 @@ class PageOpfsWorker implements PageOpfsIo {
     return this.exitWait.promise
   }
 
+  private stopListening(worker: Worker): void {
+    worker.removeEventListener("error", this.onWorkerError)
+    worker.removeEventListener("messageerror", this.onWorkerError)
+    worker.removeEventListener("message", this.onLifetimeReply)
+  }
+
   private requestStop(retiring: Worker): void {
     // A synchronous close is intentional. If termination throws, keep the Worker for retry
     // and its full grant out of the trim candidates until exit is proven.
     this.finishTrim?.(false)
     this.stopRequested = true
     this.onStopping?.()
-    const stopped = retiring.terminate()
-    this.worker = undefined
-    retiring.removeEventListener("error", this.onWorkerError)
-    retiring.removeEventListener("messageerror", this.onWorkerError)
-    retiring.removeEventListener("message", this.onLifetimeReply)
     if (!this.portAttached) {
-      // The Worker never received `attach-port`, so it holds no workspace handles.
+      // A Worker can identify itself before the port transfer fails. Keep watching its
+      // anchors or trusted close in case terminate throws and it exits before the retry.
+      this.stopListening(retiring)
+      if (this.exitWatch?.ready) this.exitWatch.lifetime.expectExit()
+      else this.releaseWatch()
+      this.trims.port1.close()
       this.trims.port2.close()
       this.io.port2.close()
+    }
+    const stopped = retiring.terminate()
+    this.worker = undefined
+    if (!this.portAttached) {
+      // The Worker never received `attach-port`, so it holds no workspace handles.
+      if (this.watchingClose) retiring.removeEventListener("close", this.onClose)
       this.markExited()
       this.confirmRetired()
       return
     }
+    this.stopListening(retiring)
     if (this.exitOutcome === ExitOutcome.EXITED) {
       this.confirmRetired()
       return
@@ -178,18 +186,20 @@ class PageOpfsWorker implements PageOpfsIo {
     this.markUnprovable()
   }
 
-  private armWorker(worker: Worker): void {
-    const locks = this.explicitLocks ?? (bunWorkers ? undefined : lifetimeLocks())
+  /** Register the Worker for shutdown before installing listeners or posting its first message. */
+  start(explicitLocks?: LockManager): void {
+    const worker = this.target
+    this.control.port1.onmessage = this.onControlMessage
+    worker.addEventListener("error", this.onWorkerError)
+    worker.addEventListener("messageerror", this.onWorkerError)
+    const locks = explicitLocks ?? (bunWorkers ? undefined : lifetimeLocks())
     if (!locks && bunWorkers) {
-      if (typeof worker.addEventListener === "function") {
-        this.watchingClose = true
-        worker.addEventListener("close", this.onClose)
-      }
-      this.attachPortOrAbort(worker)
+      this.watchingClose = true
+      worker.addEventListener("close", this.onClose)
+      this.attachPort(worker)
       return
     }
     if (!locks) {
-      this.abortStartup(worker)
       throw new StorageUnavailableError(
         "Web Locks API is unavailable for OPFS worker lifetime proof",
       )
@@ -197,40 +207,10 @@ class PageOpfsWorker implements PageOpfsIo {
     const lifetime = new LifetimeAnchors(locks, "waffle-opfs-io")
     this.exitWatch = { lifetime, ready: false }
     worker.addEventListener("message", this.onLifetimeReply)
-    try {
-      worker.postMessage({
-        type: WorkerLifetimeType.HOLD,
-        arm: lifetime.arm,
-      } satisfies HoldWorkerLifetime)
-    } catch (error) {
-      this.abortStartup(worker)
-      throw error
-    }
-  }
-
-  private attachPortOrAbort(worker: Worker): void {
-    try {
-      this.attachPort(worker)
-    } catch (error) {
-      this.abortStartup(worker)
-      throw error
-    }
-  }
-
-  private abortStartup(worker: Worker): void {
-    this.worker = undefined
-    this.releaseWatch()
-    worker.removeEventListener("error", this.onWorkerError)
-    worker.removeEventListener("messageerror", this.onWorkerError)
-    worker.removeEventListener("message", this.onLifetimeReply)
-    if (this.watchingClose) worker.removeEventListener("close", this.onClose)
-    this.trims.port1.close()
-    this.trims.port2.close()
-    this.io.port1.close()
-    this.io.port2.close()
-    this.control.port1.close()
-    this.control.port2.close()
-    worker.terminate()
+    worker.postMessage({
+      type: WorkerLifetimeType.HOLD,
+      arm: lifetime.arm,
+    } satisfies HoldWorkerLifetime)
   }
 
   private attachPort(worker: Worker): void {
@@ -328,6 +308,8 @@ class PageOpfsWorker implements PageOpfsIo {
   private markExited(): void {
     if (this.exitOutcome === ExitOutcome.EXITED) return
     this.exitOutcome = ExitOutcome.EXITED
+    // A failed attachment can still have a stop retry pending when exit arrives.
+    if (this.stopRequested && !this.portAttached) this.worker = undefined
     this.trims.port1.close()
     this.onExit?.()
     this.releaseWatch()
@@ -355,8 +337,18 @@ class PageOpfsWorker implements PageOpfsIo {
   }
 }
 
+/** Direct callers supply their own Worker and retain it if startup and cleanup both throw. */
 export function createPageOpfsIo(worker: Worker, locks?: LockManager): PageOpfsIo {
-  return new PageOpfsWorker(worker, locks)
+  const io = new PageOpfsWorker({ opfsIo: () => worker })
+  try {
+    io.start(locks)
+    return io
+  } catch (error) {
+    io.mount.opfsPort.close()
+    io.mount.opfsControl.close()
+    void io.stop(false)?.catch(() => {})
+    throw error
+  }
 }
 
 export interface OpfsSource {
@@ -675,7 +667,7 @@ export class OpfsIoHost {
     let workerExited = false
     let worker: PageOpfsWorker
     try {
-      worker = new PageOpfsWorker(launch(source), source.locks, () => {
+      worker = new PageOpfsWorker(source, () => {
         workerExited = true
         this.completeCatalogRetirement(worker)
       })
@@ -687,6 +679,7 @@ export class OpfsIoHost {
     let runError: unknown
     let hasRunError = false
     try {
+      worker.start(source.locks)
       result = await runOnCatalogWorker(worker, this.trimTimeout, this.handoffMs, run)
     } catch (error) {
       runError = error
@@ -727,9 +720,15 @@ export class OpfsIoHost {
       owner.exited(leaseId)
       this.changed()
     }
-    const io = new PageOpfsWorker(launch(source), source.locks, exited, this.changed)
+    const io = new PageOpfsWorker(source, exited, this.changed)
     const volume: Volume = { owner, io, cap: 0, pinned: false, accepted: false }
     owner.track(leaseId, volume)
+    try {
+      io.start(source.locks)
+    } catch (error) {
+      owner.reject(leaseId)
+      throw error
+    }
     return { ...io.mount, ownerRuntimeId: owner.id, leaseId }
   }
 

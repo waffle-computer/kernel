@@ -88,9 +88,10 @@ export function sharedPendingSignals(row: DirectoryProcess, store: PendingSignal
 
 /** The siginfo a standard delivery implies: `kill`'s `SI_USER`, or the child's for `SIGCHLD`. */
 function standardInfo(signal: number, sigchldInfoWord: bigint): ClaimedSignalInfo {
-  if (signal !== Signal.SIGCHLD) return { code: SiCode.SI_USER, pid: 0, status: 0 }
-  const info = unpackSigchldInfo(sigchldInfoWord)
-  return { code: info.code, pid: info.pid, status: info.status }
+  if (signal !== Signal.SIGCHLD) return { code: SiCode.SI_USER, pid: 0, uid: 0, value: 0 }
+  const { code, pid, status } = unpackSigchldInfo(sigchldInfoWord)
+  if (code === SiCode.SI_USER) return { code, pid, uid: 0, value: 0 }
+  return { code, pid, status }
 }
 
 /**

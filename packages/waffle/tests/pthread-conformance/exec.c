@@ -107,6 +107,19 @@ static void *after_raises(void *rounds) {
   return rounds;
 }
 
+static void ignored_here(int signal) { (void)signal; }
+
+// Main raises a caught signal without pause until its thread replaces the program. Whatever main
+// raised is main's own, so the new program must not die from one whose handler had not run yet.
+static void raise_until_replaced(int rounds) {
+  REQUIRE(signal(SIGUSR1, ignored_here) != SIG_ERR);
+  start(after_raises, &rounds);
+  for (;;) {
+    raise(SIGUSR1);
+    atomic_fetch_add(&raises, 1);
+  }
+}
+
 // Main raises without pause and exits if a raise fails, until its thread replaces the program.
 // The exec stops main, so main must never see it as a failed raise or end the process instead.
 // The signal is ignored, so one left over cannot end the new program.
@@ -147,6 +160,14 @@ int main(int argc, char **argv) {
     return 0;
   }
   if (!strcmp(mode, "clean")) return 0;
+  if (!strcmp(mode, "raised")) {
+    race_with_exec("raising");
+    return 0;
+  }
+  if (!strcmp(mode, "raising")) {
+    REQUIRE(argc == 3);
+    raise_until_replaced(atoi(argv[2]));
+  }
   if (!strcmp(mode, "refused")) {
     race_with_exec("exit-on-refusal");
     return 0;

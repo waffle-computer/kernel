@@ -433,12 +433,17 @@ The process owner serves the send in one turn, in Linux's order:
   takes it, even while the main thread blocks it. Where the process keeps it pending (blocked, or
   handled), the owner records the sender as `sigqueue` does, and `claim_signal`, `sigtimedwait`
   and `signalfd` report `SI_TKILL` (`-6`) with the process ID and uid. This holds for
-  `SIGCONT`, `SIGTSTP`, `SIGTTIN` and `SIGTTOU` too. The main image's `raise` of a signal it
-  blocks, and the `SIGPIPE` its write to a pipe with no reader raises while it blocks `SIGPIPE`,
-  are sent this way, so they too stay the main thread's. A repeated send while one is pending keeps
-  the first sender. While the main thread blocks the signal, one sent to the process beside it is a
-  second delivery. For the same signal number, the main thread takes its own delivery first,
-  then the process's ordinary delivery, then queued process records in arrival order.
+  `SIGCONT`, `SIGTSTP`, `SIGTTIN` and `SIGTTOU` too. The main image's own `raise`, and the
+  `SIGPIPE` its write to a pipe with no reader raises, are sent this way while it blocks the
+  signal or once it has started a thread. No secondary can take either signal, and an `exec` by
+  a secondary drops both. That `SIGPIPE` reports `SI_USER` (`0`) with the
+  process ID and uid, as on Linux. Otherwise, a raised `SIGCHLD` or job-control signal, and any
+  `raise` in a booted runtime, take `kill`'s path to the image's own process. The main image
+  delivers every other signal it sends itself without the owner, with a sender of `SI_USER` and
+  process ID `0`. A repeated send while one is pending keeps the first sender. While the main
+  thread blocks the signal, one sent to the process beside it is a second delivery. For the same
+  signal number, the main thread takes its own delivery first, then the process's ordinary
+  delivery, then queued process records in arrival order.
   While it leaves the signal unblocked, the send still merges
   with a `kill` the process has pending, where Linux delivers both. `SIGKILL` and `SIGSTOP` act on
   the whole process wherever they are sent.
@@ -3299,11 +3304,14 @@ supplies `f_fsid` and `f_flags`, as Linux's `statfs_by_dentry` and `calculate_f_
 
 - tmpfs, including `/tmp` and `/dev/shm`, reports `TMPFS_MAGIC` (`0x01021994`) and its byte
   budget as 4096-byte blocks; free inodes are the budget's remaining room for empty inodes;
+- Diskfs reports `0x46464157` (the bytes `WAFF`) and the
+  [volume's virtual capacity](storage.md#diskfs-capacity) in 4096-byte blocks.
+  Both inode counts are zero because there is no fixed inode pool.
 - procfs reports `PROC_SUPER_MAGIC` (`0x9fa0`) with zero counts;
 - devfs reports `TMPFS_MAGIC` for `/dev` and `DEVPTS_SUPER_MAGIC` (`0x1cd1`) for `/dev/pts` and
   every node beneath it, with zero counts and `ST_RDONLY`;
 - a host mount reports the host filesystem's own answer;
-- a filesystem without the hook, diskfs among them, answers `ENOSYS`.
+- a filesystem without the hook answers `ENOSYS`.
 
 `path_statfs` takes `path_filestat_ext`'s arguments. `lookupflags` bit 0 follows a final symbolic
 link; any other bit returns `EINVAL`. `dirfd` must hold `RIGHT_PATH_FILESTAT_GET`. A followed

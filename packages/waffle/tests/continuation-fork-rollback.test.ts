@@ -321,8 +321,7 @@ async function verifyFailure(fault: Fault, cut: number) {
   if (fault === Fault.RELEASE) {
     await eventually(() => owner.diagnostics().length, 1)
     hidden(f)
-    const primary =
-      cut === FIRST_REPLY ? "Unexpected STAGE_CONTEXT reply flags" : "COLLECT_FORK failed"
+    const primary = cut === FIRST_REPLY ? "Invalid stage reply" : "COLLECT_FORK failed"
     expect(ticket.rollbacks).toHaveLength(1)
     expect(ticket.rollbacks[0]).toMatchObject({ errno: EIO, message: primary })
     expect(owner.diagnostics()[0]).toMatchObject({

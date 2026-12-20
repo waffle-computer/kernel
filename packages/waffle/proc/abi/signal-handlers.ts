@@ -56,7 +56,6 @@ import {
   claimedSignalPending,
   stopsByDefault,
   takeMaskedPendingSignalWithInfo,
-  SIGNAL_BLOCKED,
   takeSignalWithInfo,
   threadSignalHint,
   threadSignalSet,
@@ -66,7 +65,7 @@ import {
   SignalDispositionOutcome,
 } from "../signals.js"
 import {
-  isStandardClaim,
+  isChildClaim,
   MAX_HOST_TIMEOUT_MS,
   RAW_TIMESPEC_BYTES,
   SiCode,
@@ -217,11 +216,11 @@ interface ClaimedManagedQueuedSignal {
 type ClaimedManagedSignal = ClaimedStandardSignal | ClaimedManagedQueuedSignal
 
 /**
- * A claimed signal's record: a queued sender's pid, uid and value, a timer's id, value and overrun,
- * or the code, pid and status of a standard delivery a secondary took.
+ * A claimed signal's record: a sender's pid, uid and value, a timer's id, value and overrun, or a
+ * child's code, pid and status.
  */
 function writeQueuedSiginfo(view: DataView, queued: ClaimedSignalInfo): void {
-  if (isStandardClaim(queued)) {
+  if (isChildClaim(queued)) {
     const { code, pid, status } = queued
     writeRawSiginfo(view, { code, pid, status })
     return
@@ -353,6 +352,8 @@ interface ManagedSignalService {
   threadSignalWait?(set: bigint): ThreadSignalWaitClaim | undefined
   /** `thread_kill` within the caller's process; returns 0 or a negated errno. */
   threadKill?(selector: number, signal: number): number
+  /** Whether the main image sends itself this signal with `threadKill`. */
+  raisesThroughOwner?(signal: number): boolean
   isBooted?(): boolean
 }
 
@@ -528,26 +529,23 @@ export function createManagedSignalBackend(
   }
 
   /**
-   * `raise` of a signal the main image blocks, sent through the owner as `thread_kill(1, sig)`:
-   * it stays the main image's own (`SI_TKILL`), so no secondary takes it from the process. Without
-   * a process owner the process has no secondary, and `-ENOSYS` sends it the local way.
+   * `raise` on a main image that blocks the signal or has started a thread, sent through the owner
+   * as `thread_kill(1, sig)`: it stays the main image's own (`SI_TKILL`), so no secondary takes it
+   * from the process or passes it to a program it execs. `-ENOSYS` sends it the local way.
    */
-  const raiseBlockedOnMain = (sig: number): number => {
-    if (host.inChildMode() || !host.service.threadKill) return -ENOSYS
-    if ((controlLoad(host.signalView.signals.signalState, sig) & SIGNAL_BLOCKED) === 0)
-      return -ENOSYS
-    const result = host.service.threadKill(MAIN_THREAD_ID, sig)
+  const raiseOwnedByMain = (sig: number): number => {
+    if (host.inChildMode() || !host.service.raisesThroughOwner?.(sig)) return -ENOSYS
+    const result = host.service.threadKill!(MAIN_THREAD_ID, sig)
     host.checkFatal()
+    host.afterJobControlAction()
+    dispatchIfDeliverable()
     return result
   }
 
   const jobControlSignal = (signal: number, baseMode: number): number => {
     if (baseMode === RuntimeSignalMode.RAISE) {
-      const directed = raiseBlockedOnMain(signal)
-      if (directed !== -ENOSYS) {
-        host.afterJobControlAction()
-        return directed
-      }
+      const directed = raiseOwnedByMain(signal)
+      if (directed !== -ENOSYS) return directed
       if (host.service.signalDisposition) {
         host.service.kill(host.pid, signal)
       } else {
@@ -663,7 +661,7 @@ export function createManagedSignalBackend(
   }
 
   const raiseStandardSignal = (sig: number): number => {
-    const directed = raiseBlockedOnMain(sig)
+    const directed = raiseOwnedByMain(sig)
     if (directed !== -ENOSYS) return directed
     if (
       !host.inChildMode() &&
