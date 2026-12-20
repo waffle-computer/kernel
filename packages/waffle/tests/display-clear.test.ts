@@ -43,7 +43,7 @@ async function fixture(budget = 1000) {
   const worker = {
     onmessage: null as ((e: MessageEvent<DisplayServiceReply>) => void) | null,
     postMessage(message: DisplayServiceRequest | ServiceBootstrap) {
-      if (message.type === Message.shmPresent) {
+      if (message.type === Message.shmPresent && message.requestId !== undefined) {
         const data = { type: Message.shmPresented, id: message.id, requestId: message.requestId }
         this.onmessage?.(new MessageEvent("message", { data }))
       }
