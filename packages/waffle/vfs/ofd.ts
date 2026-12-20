@@ -719,8 +719,15 @@ async function streamFromOfd(
   advanceCursor: boolean,
 ): Promise<number> {
   if (signal?.aborted) throw new VfsErrnoError(Errno.EINTR, "Read interrupted")
+  // One Diskfs range copies a consistent snapshot before delivery. Only a
+  // transfer spanning reads needs a pinned revision. Bound the scratch even at EOF.
+  const singleRange =
+    maxBytes <= chunkSize &&
+    maxBytes <= BLOCK_SIZE &&
+    shared.nodeKind === NodeKinds.FILE &&
+    shared.mount.driver.kind === DriverKind.DISKFS
   const attempt = async () => {
-    const rev = await tryCaptureOfdRevision(shared, caller)
+    const rev = singleRange ? undefined : await tryCaptureOfdRevision(shared, caller)
     try {
       return await streamFromOfdLoop(
         shared,
@@ -787,6 +794,10 @@ async function streamFromOfdLoop(
     const want = Math.min(available - totalSent, scratch.byteLength)
     const slice = scratch.subarray(0, want)
     const n = await readChunkOrEnd(readChunk, slice, curOffset, totalSent)
+    // A single range can wait for a held read epoch after the loop's interrupt check.
+    if (signal?.aborted && !rev && shared.mount.driver.kind === DriverKind.DISKFS) {
+      throw new VfsErrnoError(Errno.EINTR, "Read interrupted")
+    }
     if (n === 0) break
     const isFinal = totalSent + n >= available || n < want
     const delivery = await onChunk(slice.subarray(0, n), isFinal)
