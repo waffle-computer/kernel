@@ -37,8 +37,8 @@ function expectDrained(reader: PipeEndpoint) {
   })
 }
 
-/** Open a writer after the reader chose the slots to count. A read also
- * scans the writer mask once before the count, looking for a record. */
+/** Interleave after the mask load. A multi-slot read scans first for a
+ * record, then checks contents on a miss. */
 function duringCount(reader: PipeEndpoint, scans: number, run: () => void) {
   const guest = new PipeRealm()
   const endpoint = guest.adopt(reader)
@@ -131,7 +131,38 @@ test("a writer admitted during the count invalidates an empty read", () => {
   expectDrained(endpoint)
 })
 
+/** The first mask load sees only the parent. Its successor claims an
+ * earlier slot and the parent closes before the reader samples its cursor. */
+function handoff(action: "read" | "poll", closeChild: boolean) {
+  const pipe = new PipeController({ maxWriters: 2 })
+  controllers.push(pipe)
+  const reader = pipe.retain(1, PipeDirection.READ)
+  const parent = pipe.retain(3, PipeDirection.WRITE)
+  let child: PipeEndpoint | undefined
+  const endpoint = duringCount(reader, 1, () => {
+    child = parent.forProcess(4)
+    parent.close()
+    if (closeChild) child.close()
+  })
+  const output = new Uint8Array(1)
+  if (action === "read") expect(endpoint.tryRead([output])).toBe(closeChild ? 0 : again)
+  if (action === "poll")
+    expect(endpoint.readiness()).toMatchObject({ readable: closeChild, hangup: closeChild })
+  expect(child).toBeDefined()
+  if (!closeChild) {
+    expect(endpoint.tryRead([output])).toBe(again)
+    expect(child!.tryWrite([byte])).toBe(1)
+    child!.close()
+    expect(endpoint.tryRead([output])).toBe(1)
+    expect(output).toEqual(byte)
+  }
+  expectDrained(endpoint)
+}
+
 for (const action of ["read", "poll"] as const) {
+  test(`a single-slot ${action} sees an inherited writer`, () => handoff(action, false))
+  test(`a single-slot ${action} sees the inherited writer close`, () => handoff(action, true))
+
   test(`a second writer admitted during a single-slot ${action} publishes before the count`, () => {
     const pipe = new PipeController({ maxWriters: 2 })
     controllers.push(pipe)

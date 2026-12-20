@@ -1122,6 +1122,8 @@ for (const check of ["read", "readiness"] as const)
       const handle = writer.handle(),
         pidOffset = ringOffset(handle),
         original = Atomics.load
+      // Keep the multi-slot scan under test even though only the parent remains open.
+      controller.retain(14, "write").close()
       // A read looks for bytes before it checks for EOF. Readiness checks for EOF first.
       const eofVisit = check === "read" ? 2 : 1
       let visits = 0,
