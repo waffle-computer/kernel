@@ -948,16 +948,29 @@ export class OpfsIoWorkerEngine {
   ): Promise<void> {
     this.assertWritableVolume()
     const toCreate = createExtents?.length ? new Set(createExtents) : undefined
+    const verifiedCreated = toCreate ? new Set<number>() : undefined
     for (const run of runs) {
-      const slot = await this.reserveAndAcquireExtent(
-        run.extent,
-        toCreate?.has(run.extent) ?? false,
-      )
+      const creating = toCreate?.has(run.extent) ?? false
+      const slot = await this.reserveAndAcquireExtent(run.extent, creating)
       const view = new Uint8Array(run.bytes)
       const n = slot.handle.write(view, { at: run.startBlock * BLOCK_SIZE })
       if (n !== view.byteLength) throw shortWrite(n, view.byteLength)
       slot.dirty = true
       this.touchedExtents.add(run.extent)
+      if (creating && !verifiedCreated!.has(run.extent)) {
+        await this.verifyCreatedExtent(slot)
+        verifiedCreated!.add(run.extent)
+      }
+    }
+  }
+
+  private async verifyCreatedExtent(slot: ExtentHandleSlot): Promise<void> {
+    try {
+      // Verify directory name resolves to the newly created extent file (§6.2).
+      await this.dirHandle!.getFileHandle(opfsExtentFileName(slot.extent), { create: false })
+    } catch (err) {
+      this.closeExtent(slot)
+      throw err
     }
   }
 

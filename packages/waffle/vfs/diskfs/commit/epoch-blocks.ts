@@ -220,17 +220,11 @@ export class EpochBlocks {
   async write(pbns?: readonly bigint[]): Promise<void> {
     const items = sortedPendingWriteItems(this.host.pending, compareWriteItems, pbns)
     const unprovisioned = this.unprovisionedExtents()
-    if (
-      unprovisioned.length === 0 ||
-      items.length === 0 ||
-      !this.host.disk.writeBatchCreatingExtents
-    ) {
-      await this.provisionExtentIds(unprovisioned)
-      await writeDiskItems(this.host.disk, items, () => this.host.syncDiskFault())
-      this.host.allocator.noteWritten(items.map(({ address }) => address))
-      return
-    }
-    const { createdByWrite, separate } = partitionExtentsByItems(unprovisioned, items)
+    const canCreateOnWrite =
+      unprovisioned.length > 0 && items.length > 0 && this.host.disk.writeBatchCreatingExtents
+    const { createdByWrite, separate } = canCreateOnWrite
+      ? partitionExtentsByItems(unprovisioned, items)
+      : { createdByWrite: [] as number[], separate: unprovisioned }
     await this.provisionExtentIds(separate)
     await this.writeItems(items, createdByWrite)
     this.host.allocator.noteWritten(items.map(({ address }) => address))

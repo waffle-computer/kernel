@@ -254,6 +254,53 @@ test("WRITE_RUNS with createExtents rejects empty meta replacement and bucket cl
   expect(storage.opfs.hasDirectory("fresh-after-clear")).toBe(true)
 })
 
+test("missing newly created e0 entry rejects before root publication and leaves next mount clean", async () => {
+  const storage = withBrowserStorage()
+  const dir = "evicted-e0-on-create"
+  const volume = await volumeDir(storage, dir)
+  const reservedBefore = runtimeOpfsIoHost.reservedHandles
+  let evicted = false
+  let reachedReady = false
+
+  storage.hooks.onSyncHandleOpened = (path) => {
+    if (!evicted && path.endsWith(`/${EXTENT_ZERO}`)) {
+      evicted = true
+      volume.evict(EXTENT_ZERO)
+    }
+  }
+
+  const first = openOpfsVolume(cleanup, dir)
+  first.fs.onStateChange = (state) => {
+    if (state.status === "ready") reachedReady = true
+  }
+
+  expect(await rejection(first.fs.ready())).toBeInstanceOf(Error)
+  expect(evicted).toBe(true)
+  expect(reachedReady).toBe(false)
+  expect(first.fs.state.status).toBe("failed")
+  expect(runtimeOpfsIoHost.reservedHandles).toBe(reservedBefore)
+  expect(storage.locks.held(workspaceLockName(dir))).toBe(false)
+
+  // Neither superblock slot was published when e0 vanished before verification.
+  const metaBytes = storage.opfs
+    .peekDirectory(DISKFS_OPFS_ROOT)!
+    .peekDirectory(dir)!
+    .peekFile(DISKFS_OPFS_META)!
+  expect(isAllZeroBytes(metaBytes.subarray(0, BLOCK_SIZE))).toBe(true)
+  expect(isAllZeroBytes(metaBytes.subarray(BLOCK_SIZE, BLOCK_SIZE * 2))).toBe(true)
+
+  // Next mount formats cleanly and persists subsequent writes.
+  const second = openOpfsVolume(cleanup, dir)
+  await second.fs.ready()
+  await second.fs.writeFile("/recovered.txt", "ok")
+  await second.fs.sync()
+  await second.fs.dispose()
+
+  const third = openOpfsVolume(cleanup, dir)
+  await third.fs.ready()
+  expect(new TextDecoder().decode(await third.fs.readFile("/recovered.txt"))).toBe("ok")
+})
+
 test.each([
   ["open-token meta flush", 1],
   ["extent data flush", 2],
@@ -303,7 +350,33 @@ test.each([
         expect(recovered.currentCommitSequence).toBe(1n)
         await recovered.release()
       })
+      return
     }
+    // Step 3 (superblock flush failure): e0 was already durably flushed.
+    // Case A: the written superblock slot survived on disk -> clean reopen at commit 1.
+    await withOpfsDisk(dir, false, async (disk) => {
+      const recovered = await DiskfsDriver.open(disk, { formatIfEmpty: false, autoGc: false })
+      expect(recovered.currentCommitSequence).toBe(1n)
+      await recovered.release()
+    })
+    // Case B: the unflushed superblock slot was lost on crash -> empty slots stay corrupt under
+    // formatIfEmpty: false and cleanly reformat under formatIfEmpty: true.
+    const metaAfterLostSlot = new Uint8Array(metaBytes)
+    metaAfterLostSlot.fill(0, 0, BLOCK_SIZE * 2)
+    storage.opfs
+      .peekDirectory(DISKFS_OPFS_ROOT)!
+      .peekDirectory(dir)!
+      .setFile(DISKFS_OPFS_META, metaAfterLostSlot)
+    await withOpfsDisk(dir, false, async (disk) => {
+      expect(
+        await rejection(DiskfsDriver.open(disk, { formatIfEmpty: false, autoGc: false })),
+      ).toBeInstanceOf(CorruptDiskError)
+    })
+    await withOpfsDisk(dir, false, async (disk) => {
+      const recovered = await DiskfsDriver.open(disk, { formatIfEmpty: true, autoGc: false })
+      expect(recovered.currentCommitSequence).toBe(1n)
+      await recovered.release()
+    })
   },
 )
 
