@@ -93,11 +93,21 @@ export class FullVolume {
   private refused: RefusedGrowth | undefined
   private revisionDrops = 0
   /** Estimate since the last refusal. The operation savepoint restores it on rollback. */
-  freedBytes = 0
+  private freedBytes = 0
 
   constructor(private readonly host: FullVolumeHost) {
     const share = host.maxBlocks / SLACK_DIVISOR
     this.slackBlocks = share < MOST_SLACK_BLOCKS ? share : MOST_SLACK_BLOCKS
+  }
+
+  /** Capture the current freed-byte estimate for an operation savepoint. */
+  captureFreedBytes(): number {
+    return this.freedBytes
+  }
+
+  /** Restore a savepointed freed-byte estimate when an operation rolls back. */
+  restoreFreedBytes(bytes: number): void {
+    this.freedBytes = bytes
   }
 
   /** The current mutation, commit or recovery turn sets the allocator's ceiling. */

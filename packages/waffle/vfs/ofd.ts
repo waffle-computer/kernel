@@ -32,6 +32,7 @@ import {
   type PreparedMutation,
   type SyncResult,
 } from "./types.js"
+import type { AcceptedWritePressure } from "./shared/engine-sync.js"
 import type { MutationWatchEvent } from "./watch.js"
 import { NodeKinds } from "../core/node-kinds.js"
 
@@ -248,8 +249,12 @@ export interface OfdHost {
   readonly locks: VfsLockManager
   readonly inodeWrites: InodeWriteSerializer
   runSerializedMutation<T>(fn: () => Promise<T>): Promise<T>
-  notifyNamespaceChange(): void
-  emitWatchMutation(event: MutationWatchEvent): Promise<void>
+  hasWritePressure(): boolean
+  notifyDriverWriteWithoutInode(
+    driver: FilesystemDriver,
+    writePressure?: AcceptedWritePressure,
+  ): void
+  emitWatchMutation(event: MutationWatchEvent, writePressure?: AcceptedWritePressure): Promise<void>
   emitWatchDurable(driver: FilesystemDriver, receipt: CommitReceipt): Promise<void>
   releaseMountRef(mountId: MountId): Promise<void>
 }
@@ -900,6 +905,14 @@ function writeFrames(
   }
 }
 
+function shouldWaitAtWritePressure(
+  host: OfdHost,
+  shared: SharedOfdState,
+  byteLength: number,
+): boolean {
+  return !shared.syncOnWrite && byteLength > 0 && host.hasWritePressure()
+}
+
 async function streamWriteToOfd(
   host: OfdHost,
   shared: SharedOfdState,
@@ -951,6 +964,7 @@ async function streamWriteToOfd(
     try {
       chunk = await pullFrame()
       if (!chunk || chunk.byteLength === 0) break
+      const waitAtPressure = shouldWaitAtWritePressure(host, shared, chunk.byteLength)
       applied = await applyWriteFrame(host, shared, caller, watchStream, {
         kind: MutationKind.WRITE,
         inode: shared.inode,
@@ -958,6 +972,7 @@ async function streamWriteToOfd(
         bytes: chunk,
         append,
         afterWrite,
+        ...(waitAtPressure ? { waitAtPressure: true } : {}),
       })
     } catch (err) {
       if (totalAccepted > 0) break
@@ -1147,23 +1162,40 @@ async function syncFramedWrite(
   }
 }
 
+function bufferedWritePressure(
+  shared: SharedOfdState,
+  applied: StoredWrite,
+): AcceptedWritePressure | undefined {
+  if (shared.syncOnWrite || !applied.writeWatermark || applied.unfrozenBlocks === undefined) {
+    return undefined
+  }
+  return { epoch: applied.writeWatermark, unfrozenBlocks: applied.unfrozenBlocks }
+}
+
 async function emitWriteMutation(
   host: OfdHost,
   shared: SharedOfdState,
   applied: StoredWrite,
   coalesceStream?: symbol,
 ): Promise<void> {
-  if (!applied.inode) return host.notifyNamespaceChange()
-  await host.emitWatchMutation({
-    coalesceStream,
-    mountId: shared.mount.id,
-    driver: shared.mount.driver,
-    mutation: applied.mutationSeq,
-    kind: WatchChangeKind.MODIFY,
-    entryKind: applied.inode.kind,
-    file: applied.inode.fileIdentity,
-    inode: shared.inode,
-  })
+  const writePressure = bufferedWritePressure(shared, applied)
+  if (!applied.inode) {
+    host.notifyDriverWriteWithoutInode(shared.mount.driver, writePressure)
+    return
+  }
+  await host.emitWatchMutation(
+    {
+      coalesceStream,
+      mountId: shared.mount.id,
+      driver: shared.mount.driver,
+      mutation: applied.mutationSeq,
+      kind: WatchChangeKind.MODIFY,
+      entryKind: applied.inode.kind,
+      file: applied.inode.fileIdentity,
+      inode: shared.inode,
+    },
+    writePressure,
+  )
 }
 
 async function writeToOfd(
@@ -1187,6 +1219,7 @@ async function writeToOfd(
   const useAppend = explicitOffset === undefined && (shared.append || forceAppend)
   const offset = explicitOffset ?? shared.offset
 
+  const waitAtPressure = shouldWaitAtWritePressure(host, shared, bytes.byteLength)
   const applied = await host.runSerializedMutation(async () => {
     if (diagnostic) {
       if (diagnostic.signal.aborted)
@@ -1199,6 +1232,7 @@ async function writeToOfd(
       offset,
       bytes,
       append: useAppend,
+      ...(waitAtPressure ? { waitAtPressure: true } : {}),
     })
     if (!storedBytes(applied)) return undefined
     if (!shared.syncOnWrite && explicitOffset === undefined) {

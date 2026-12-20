@@ -1,4 +1,8 @@
+import type { DiskfsAllocator } from "./allocator.js"
 import type { CowBTree } from "./btree.js"
+import type { EpochBlocks } from "./commit/epoch-blocks.js"
+import type { DiskInodeCache } from "./inode-cache.js"
+import type { DiskReadView } from "./read-view.js"
 import type { PendingBlockStore } from "./revision-pins.js"
 
 /** The pending-block writes one operation made, kept so a failed operation can undo them. */
@@ -8,7 +12,7 @@ export interface OpUndoLog {
   readonly prevBlocks: Map<bigint, Uint8Array>
 }
 
-export function openOpUndo(): OpUndoLog {
+function openOpUndo(): OpUndoLog {
   return { newPbns: [], newPbnSet: new Set(), prevBlocks: new Map() }
 }
 
@@ -24,7 +28,7 @@ export function noteBlockWrite(undo: OpUndoLog, pbn: bigint, prev: Uint8Array | 
 }
 
 /** Fold a nested operation's undo log into its parent's, once the nested operation succeeded. */
-export function mergeNestedUndo(parent: OpUndoLog | undefined, child: OpUndoLog): void {
+function mergeNestedUndo(parent: OpUndoLog | undefined, child: OpUndoLog): void {
   if (!parent) return
   if (child.newPbns.length === 0 && child.prevBlocks.size === 0) return
   const childNew: bigint[] = []
@@ -54,7 +58,7 @@ function mergeNestedUndoLog(
 }
 
 /** Undo one failed operation's pending-block writes and drop stale B+tree page cache entries. */
-export function revertPendingBlockUndo(
+function revertPendingBlockUndo(
   pendingBlocks: PendingBlockStore,
   btree: CowBTree,
   undo: OpUndoLog,
@@ -68,5 +72,55 @@ export function revertPendingBlockUndo(
   for (const [pbn, prevBytes] of undo.prevBlocks) {
     pending.set(pbn, prevBytes)
     btree.evictCachedPage(pbn)
+  }
+}
+
+export interface DiskfsOpRollbackHost<S> {
+  readonly allocator: DiskfsAllocator
+  readonly blocks: EpochBlocks
+  readonly pendingBlocks: PendingBlockStore
+  readonly btree: CowBTree
+  readonly view: DiskReadView
+  readonly inodeCache: DiskInodeCache
+  captureState(): S
+  restoreState(saved: S): void
+  syncDiskFault(): void
+  noteMayFreeChange(): void
+}
+
+/** Run `fn` inside a nested or outermost savepoint, restoring volume state and pending blocks on throw. */
+export async function runWithOpRollback<S, T>(
+  host: DiskfsOpRollbackHost<S>,
+  fn: () => Promise<T>,
+  mayFree = true,
+): Promise<T> {
+  const saved = host.captureState()
+  host.allocator.beginSavepoint()
+  const prevUndo = host.blocks.undo
+  const undo = openOpUndo()
+  host.blocks.undo = undo
+  const outermost = !prevUndo
+  if (outermost) host.view.beginOp()
+  let published = false
+  try {
+    const result = await fn()
+    host.allocator.commitSavepoint()
+    mergeNestedUndo(prevUndo, undo)
+    published = outermost
+    if (outermost && mayFree) host.noteMayFreeChange()
+    return result
+  } catch (err) {
+    host.syncDiskFault()
+    host.restoreState(saved)
+    // Nothing else saw this operation's blocks: every revision was pinned before it began.
+    host.blocks.forget(undo.newPbns)
+    host.allocator.rollbackSavepoint()
+    revertPendingBlockUndo(host.pendingBlocks, host.btree, undo)
+    // The outermost op's overlay goes with `endOp`; reads never saw it.
+    if (!outermost) host.inodeCache.forgetOpWrites()
+    throw err
+  } finally {
+    host.blocks.undo = prevUndo
+    if (outermost) host.view.endOp(published)
   }
 }

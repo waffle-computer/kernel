@@ -1,3 +1,7 @@
+import { PRESSURE_SAVE_BLOCKS } from "../../diskfs/commit/write-pressure.js"
+import type { AcceptedWritePressure } from "../../shared/engine-sync.js"
+import type { CommitReceipt } from "../../types.js"
+
 /** Idle quiet window before an automatic background sync runs. */
 export const BG_SYNC_DEBOUNCE_MS = 40
 
@@ -12,12 +16,12 @@ export const MAX_COMMIT_RETRY_MS = 30_000
 
 const COMMIT_RETRY_BACKOFF_FACTOR = 2
 
-const TimerKind = Object.freeze({
-  NONE: "none",
+const AutoSyncKind = Object.freeze({
   NORMAL: "normal",
   RETRY: "retry",
+  PRESSURE: "pressure",
 } as const)
-type TimerKind = (typeof TimerKind)[keyof typeof TimerKind]
+type AutoSyncKind = (typeof AutoSyncKind)[keyof typeof AutoSyncKind]
 
 /** Monotonic clock and one-shot timer source for background sync scheduling. */
 export interface BackgroundSyncClock {
@@ -34,161 +38,424 @@ const HOST_BACKGROUND_SYNC_CLOCK: BackgroundSyncClock = {
   },
 }
 
-/** Kernel Worker callbacks that the background sync scheduler drives. */
-interface BackgroundSyncHost {
+/** Driver surface observed by per-driver background scheduling. */
+export interface BackgroundSyncDriver {
+  readonly awaitsRetry: boolean
+  readonly hasPendingWrites: boolean
+  readonly isHolding: boolean
+  isWorkingEpoch(epoch: Promise<CommitReceipt>): boolean
+}
+
+/** Kernel Worker callbacks that the per-driver background sync scheduler drives. */
+interface BackgroundSyncHost<D extends BackgroundSyncDriver> {
   canSync(): boolean
   isParked(): boolean
-  hasPendingDiskWrites(): boolean
-  hasUnsavedDisks(): boolean
-  syncAll(): Promise<unknown>
-  retryCommits(): Promise<void>
+  isOwnedDriver(driver: D): boolean
+  ownedDrivers(): readonly D[]
+  syncDriver(driver: D): Promise<unknown>
+  syncPressureEpoch(
+    driver: D,
+    targetEpoch: Promise<CommitReceipt>,
+  ): Promise<CommitReceipt | undefined>
+}
+
+interface DriverSyncState {
+  firstDirtyAt: number | undefined
+  lastDirtyAt: number | undefined
+  retryAt: number | undefined
+  retryDelayMs: number
+  inFlightAuto: boolean
+  attemptGen: number
+  pendingPressureEpoch: Promise<CommitReceipt> | undefined
 }
 
 function targetWakeAt(firstDirtyAt: number, lastDirtyAt: number): number {
   return Math.min(lastDirtyAt + BG_SYNC_DEBOUNCE_MS, firstDirtyAt + BG_SYNC_MAX_WAIT_MS)
 }
 
+function isIdleState(state: DriverSyncState): boolean {
+  return (
+    !state.inFlightAuto &&
+    state.firstDirtyAt === undefined &&
+    state.retryAt === undefined &&
+    state.pendingPressureEpoch === undefined
+  )
+}
+
 /**
- * Bounded-window background sync scheduler for the VFS Kernel Worker.
+ * Per-driver bounded-window and write-pressure background sync scheduler for the VFS Kernel Worker.
  *
- * Uses one monotonic clock and one timer. Ordinary changes open a window bounded by
- * `min(lastDirtyAt + 40 ms, firstDirtyAt + 5,000 ms)` and keep any earlier or due armed wake so
- * continuous writes under a timer floor cannot starve background saves. Failed-commit retry
- * backoff remains separate from the dirty window timestamps.
+ * Uses one monotonic clock and one shared wake timer armed for the earliest due driver. Dirty
+ * windows, accepted-write pressure eligibility, retry backoff, and in-flight automatic attempts
+ * are associated with the original driver object reference so work on one disk never disturbs
+ * retry backoff or state on another disk or a replacement mounted under the same volume ID.
  */
-export class BackgroundSyncScheduler {
+export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
   private readonly clock: BackgroundSyncClock
+  private readonly drivers = new Map<D, DriverSyncState>()
   private disposed = false
-  private firstDirtyAt: number | undefined
-  private lastDirtyAt: number | undefined
-  private timerKind: TimerKind = TimerKind.NONE
   private cancelTimer: (() => void) | undefined
   private armedWakeAt: number | undefined
   private timerGen = 0
-  private attemptGen = 0
 
   constructor(
-    private readonly host: BackgroundSyncHost,
+    private readonly host: BackgroundSyncHost<D>,
     clock: BackgroundSyncClock = HOST_BACKGROUND_SYNC_CLOCK,
   ) {
     this.clock = clock
   }
 
-  /** Record an accepted namespace change and ensure a bounded background wake is armed. */
-  noteChange(): void {
+  /** Record an accepted mutation (and optional buffered-write pressure sample) on `driver`. */
+  noteChange(driver: D, mayFreeRoom = true, writePressure?: AcceptedWritePressure): void {
     if (this.disposed || !this.host.canSync()) return
     if (this.host.isParked()) {
       this.cancelArmedTimer()
-      this.clearWindow()
+      return
+    }
+    if (!this.host.isOwnedDriver(driver) || driver.isHolding) return
+    const state = this.stateFor(driver)
+    if (this.tryHandleWritePressure(driver, state, writePressure)) return
+    if (driver.awaitsRetry && !mayFreeRoom) {
+      this.keepMetadataUnderRetry(state)
       return
     }
     const now = this.clock.now()
-    const first = this.firstDirtyAt ?? now
-    this.firstDirtyAt = first
-    this.lastDirtyAt = now
-    const target = targetWakeAt(first, now)
-    if (this.timerKind === TimerKind.RETRY) this.cancelArmedTimer()
-    if (this.timerKind === TimerKind.NORMAL) {
-      if (this.keepsArmedWake(now, target)) return
-      this.cancelArmedTimer()
+    state.firstDirtyAt = state.firstDirtyAt ?? now
+    state.lastDirtyAt = now
+    if (state.retryAt !== undefined) {
+      state.retryAt = undefined
+      state.retryDelayMs = FIRST_COMMIT_RETRY_MS
     }
-    this.armNormal(now, target)
+    this.reconcileTimer()
   }
 
-  /** Storage parked: drop pre-park timer, window, and any superseded in-flight retry follow-up. */
+  /** Forget an unmounted/closed driver eagerly so its reference and timer never linger. */
+  forgetDriver(driver: D): void {
+    const state = this.drivers.get(driver)
+    if (!state) return
+    state.attemptGen++
+    this.drivers.delete(driver)
+    this.reconcileTimer()
+  }
+
+  /** Storage parked: drop pre-park timer, per-driver windows, pressure signals, and in-flight follow-ups. */
   onParked(): void {
-    this.attemptGen++
+    for (const state of this.drivers.values()) state.attemptGen++
+    this.drivers.clear()
     this.cancelArmedTimer()
-    this.clearWindow()
   }
 
-  /** Storage reattached: schedule uncommitted disk writes from memory, or any pending retries. */
+  /** Storage reattached (or park aborted): schedule each owned driver's pending writes or retries. */
   onReattached(): void {
     if (this.disposed || !this.host.canSync() || this.host.isParked()) return
-    if (this.host.hasPendingDiskWrites()) {
-      this.noteChange()
-      return
+    const now = this.clock.now()
+    for (const driver of this.host.ownedDrivers()) {
+      if (driver.isHolding) continue
+      if (driver.awaitsRetry) {
+        const state = this.stateFor(driver)
+        state.retryDelayMs = FIRST_COMMIT_RETRY_MS
+        state.retryAt = now + FIRST_COMMIT_RETRY_MS
+        continue
+      }
+      if (driver.hasPendingWrites) this.noteChange(driver, true)
     }
-    this.scheduleCommitRetry(FIRST_COMMIT_RETRY_MS)
+    this.reconcileTimer()
   }
 
-  /** Disposal: cancel any armed timer and discard pending window and attempt state. */
+  /** Disposal: cancel the armed timer and discard all pending per-driver state. */
   dispose(): void {
     this.disposed = true
-    this.attemptGen++
+    for (const state of this.drivers.values()) state.attemptGen++
+    this.drivers.clear()
     this.cancelArmedTimer()
-    this.clearWindow()
   }
 
-  private keepsArmedWake(now: number, target: number): boolean {
-    if (this.armedWakeAt === undefined) return false
-    return this.armedWakeAt <= target || this.armedWakeAt <= now
+  private tryHandleWritePressure(
+    driver: D,
+    state: DriverSyncState,
+    writePressure: AcceptedWritePressure | undefined,
+  ): boolean {
+    if (!writePressure || writePressure.unfrozenBlocks < PRESSURE_SAVE_BLOCKS) return false
+    if (driver.awaitsRetry) return false
+    if (state.inFlightAuto) {
+      state.pendingPressureEpoch = writePressure.epoch
+      state.firstDirtyAt = undefined
+      state.lastDirtyAt = undefined
+      this.reconcileTimer()
+      return true
+    }
+    state.firstDirtyAt = undefined
+    state.lastDirtyAt = undefined
+    state.retryAt = undefined
+    state.pendingPressureEpoch = undefined
+    this.reconcileTimer()
+    this.startPressureSync(driver, state, writePressure.epoch)
+    return true
   }
 
-  private armNormal(now: number, target: number): void {
+  private keepMetadataUnderRetry(state: DriverSyncState): void {
+    if (!state.inFlightAuto && state.retryAt === undefined && state.firstDirtyAt === undefined) {
+      state.retryAt = this.clock.now() + state.retryDelayMs
+    }
+    this.reconcileTimer()
+  }
+
+  private stateFor(driver: D): DriverSyncState {
+    const existing = this.drivers.get(driver)
+    if (existing) return existing
+    const created: DriverSyncState = {
+      firstDirtyAt: undefined,
+      lastDirtyAt: undefined,
+      retryAt: undefined,
+      retryDelayMs: FIRST_COMMIT_RETRY_MS,
+      inFlightAuto: false,
+      attemptGen: 0,
+      pendingPressureEpoch: undefined,
+    }
+    this.drivers.set(driver, created)
+    return created
+  }
+
+  private pruneIfIdle(driver: D, state: DriverSyncState): void {
+    if (isIdleState(state)) this.drivers.delete(driver)
+  }
+
+  private pruneUnownedDrivers(): void {
+    for (const [driver, state] of Array.from(this.drivers)) {
+      if (this.host.isOwnedDriver(driver)) continue
+      state.attemptGen++
+      this.drivers.delete(driver)
+    }
+  }
+
+  private reconcileTimer(): void {
+    if (this.disposed || this.host.isParked()) {
+      this.cancelArmedTimer()
+      return
+    }
+    if (!this.host.canSync()) {
+      this.pruneUnownedDrivers()
+      this.cancelArmedTimer()
+      return
+    }
+    const now = this.clock.now()
+    const earliest = this.earliestDueAt(now)
+    if (earliest === undefined) {
+      this.cancelArmedTimer()
+      return
+    }
+    if (this.armedWakeAt !== undefined) {
+      if (this.armedWakeAt <= earliest || this.armedWakeAt <= now) return
+      this.cancelArmedTimer()
+    }
+    this.armWake(now, earliest)
+  }
+
+  private earliestDueAt(now: number): number | undefined {
+    let earliest: number | undefined
+    for (const [driver, state] of Array.from(this.drivers)) {
+      if (!this.host.isOwnedDriver(driver)) {
+        state.attemptGen++
+        this.drivers.delete(driver)
+        continue
+      }
+      if (driver.isHolding) continue
+      const due = this.driverDueAt(driver, state, now)
+      if (due === undefined) continue
+      earliest = earliest === undefined ? due : Math.min(earliest, due)
+    }
+    return earliest
+  }
+
+  private driverDueAt(driver: D, state: DriverSyncState, now: number): number | undefined {
+    if (state.firstDirtyAt !== undefined && state.lastDirtyAt !== undefined) {
+      const target = targetWakeAt(state.firstDirtyAt, state.lastDirtyAt)
+      if (state.inFlightAuto && target <= now) return undefined
+      return target
+    }
+    if (state.inFlightAuto || state.retryAt === undefined) return undefined
+    if (!driver.awaitsRetry) {
+      state.retryAt = undefined
+      this.pruneIfIdle(driver, state)
+      return undefined
+    }
+    return state.retryAt
+  }
+
+  private armWake(now: number, target: number): void {
     const delayMs = Math.max(0, target - now)
     const gen = ++this.timerGen
-    this.timerKind = TimerKind.NORMAL
     this.armedWakeAt = now + delayMs
-    this.cancelTimer = this.clock.after(delayMs, () => this.onNormalWake(gen))
+    this.cancelTimer = this.clock.after(delayMs, () => this.onWake(gen))
   }
 
-  private onNormalWake(gen: number): void {
+  private onWake(gen: number): void {
     if (gen !== this.timerGen) return
     this.clearArmedTimerFields()
-    if (this.disposed || !this.host.canSync() || this.host.isParked()) {
-      this.clearWindow()
+    if (this.disposed || this.host.isParked()) return
+    if (!this.host.canSync()) {
+      this.pruneUnownedDrivers()
       return
     }
-    if (this.firstDirtyAt === undefined || this.lastDirtyAt === undefined) return
-    const target = targetWakeAt(this.firstDirtyAt, this.lastDirtyAt)
     const now = this.clock.now()
-    if (target - now > 0) {
-      this.armNormal(now, target)
-      return
+    const dueNormal: Array<[D, DriverSyncState]> = []
+    const dueRetry: Array<[D, DriverSyncState]> = []
+    for (const [driver, state] of Array.from(this.drivers)) {
+      this.classifyDueDriver(driver, state, now, dueNormal, dueRetry)
     }
-    // Consume the window before `syncAll` so changes arriving during the call start a fresh one.
-    this.clearWindow()
-    const attempt = ++this.attemptGen
-    const afterSync = () => {
-      if (attempt !== this.attemptGen) return
-      this.scheduleCommitRetry(FIRST_COMMIT_RETRY_MS)
-    }
-    void this.host.syncAll().then(afterSync, afterSync)
+    for (const [driver, state] of dueNormal) this.startNormalSync(driver, state)
+    for (const [driver, state] of dueRetry) this.startRetrySync(driver, state)
+    this.reconcileTimer()
   }
 
-  private scheduleCommitRetry(delayMs: number): void {
+  private classifyDueDriver(
+    driver: D,
+    state: DriverSyncState,
+    now: number,
+    dueNormal: Array<[D, DriverSyncState]>,
+    dueRetry: Array<[D, DriverSyncState]>,
+  ): void {
+    if (!this.host.isOwnedDriver(driver)) {
+      state.attemptGen++
+      this.drivers.delete(driver)
+      return
+    }
+    if (state.inFlightAuto || driver.isHolding) return
+    if (state.firstDirtyAt !== undefined && state.lastDirtyAt !== undefined) {
+      if (targetWakeAt(state.firstDirtyAt, state.lastDirtyAt) > now) return
+      state.firstDirtyAt = undefined
+      state.lastDirtyAt = undefined
+      state.retryAt = undefined
+      dueNormal.push([driver, state])
+      return
+    }
+    if (state.retryAt === undefined || state.retryAt > now) return
+    state.retryAt = undefined
+    if (driver.awaitsRetry) {
+      dueRetry.push([driver, state])
+      return
+    }
+    this.pruneIfIdle(driver, state)
+  }
+
+  private startNormalSync(driver: D, state: DriverSyncState): void {
+    this.runDriverSync(driver, state, AutoSyncKind.NORMAL)
+  }
+
+  private startRetrySync(driver: D, state: DriverSyncState): void {
+    this.runDriverSync(driver, state, AutoSyncKind.RETRY)
+  }
+
+  private runDriverSync(driver: D, state: DriverSyncState, kind: AutoSyncKind): void {
+    state.inFlightAuto = true
+    const attempt = ++state.attemptGen
+    void this.host.syncDriver(driver).then(
+      () => this.onAutoSyncFinished(driver, state, attempt, true, kind, false),
+      () => this.onAutoSyncFinished(driver, state, attempt, false, kind, false),
+    )
+  }
+
+  private startPressureSync(
+    driver: D,
+    state: DriverSyncState,
+    targetEpoch: Promise<CommitReceipt>,
+  ): void {
+    state.inFlightAuto = true
+    const attempt = ++state.attemptGen
+    void this.host.syncPressureEpoch(driver, targetEpoch).then(
+      (receipt) =>
+        this.onAutoSyncFinished(
+          driver,
+          state,
+          attempt,
+          true,
+          AutoSyncKind.PRESSURE,
+          receipt === undefined,
+        ),
+      () => this.onAutoSyncFinished(driver, state, attempt, false, AutoSyncKind.PRESSURE, false),
+    )
+  }
+
+  private onAutoSyncFinished(
+    driver: D,
+    state: DriverSyncState,
+    attempt: number,
+    succeeded: boolean,
+    kind: AutoSyncKind,
+    skipped: boolean,
+  ): void {
+    if (attempt !== state.attemptGen) return
+    state.inFlightAuto = false
     if (
       this.disposed ||
-      this.timerKind !== TimerKind.NONE ||
-      this.firstDirtyAt !== undefined ||
+      !this.host.canSync() ||
       this.host.isParked() ||
-      !this.host.hasUnsavedDisks()
+      !this.host.isOwnedDriver(driver) ||
+      driver.isHolding
     ) {
+      if (!driver.isHolding) this.drivers.delete(driver)
+      this.reconcileTimer()
       return
     }
-    const gen = ++this.timerGen
-    this.timerKind = TimerKind.RETRY
-    this.armedWakeAt = this.clock.now() + delayMs
-    this.cancelTimer = this.clock.after(delayMs, () => this.onRetryWake(gen, delayMs))
+    if (!succeeded || driver.awaitsRetry) {
+      this.handleFailedAutoSync(driver, state, kind)
+      return
+    }
+    this.handleSucceededAutoSync(driver, state, skipped)
   }
 
-  private onRetryWake(gen: number, delayMs: number): void {
-    if (gen !== this.timerGen) return
-    this.clearArmedTimerFields()
-    if (this.disposed || this.host.isParked() || !this.host.hasUnsavedDisks()) return
-    const attempt = ++this.attemptGen
-    const next = Math.min(COMMIT_RETRY_BACKOFF_FACTOR * delayMs, MAX_COMMIT_RETRY_MS)
-    const afterRetry = () => {
-      if (attempt !== this.attemptGen) return
-      this.scheduleCommitRetry(next)
+  private handleFailedAutoSync(driver: D, state: DriverSyncState, kind: AutoSyncKind): void {
+    state.pendingPressureEpoch = undefined
+    if (driver.awaitsRetry) {
+      const nextDelay =
+        kind === AutoSyncKind.RETRY
+          ? Math.min(COMMIT_RETRY_BACKOFF_FACTOR * state.retryDelayMs, MAX_COMMIT_RETRY_MS)
+          : FIRST_COMMIT_RETRY_MS
+      state.retryDelayMs = nextDelay
+      if (state.firstDirtyAt === undefined) state.retryAt = this.clock.now() + nextDelay
     }
-    void this.host.retryCommits().then(afterRetry, afterRetry)
+    this.dispatchDueOrReconcile(driver, state)
+  }
+
+  private handleSucceededAutoSync(driver: D, state: DriverSyncState, skipped: boolean): void {
+    state.retryDelayMs = FIRST_COMMIT_RETRY_MS
+    state.retryAt = undefined
+    const successor = state.pendingPressureEpoch
+    state.pendingPressureEpoch = undefined
+    if (successor !== undefined && driver.isWorkingEpoch(successor)) {
+      state.firstDirtyAt = undefined
+      state.lastDirtyAt = undefined
+      this.reconcileTimer()
+      this.startPressureSync(driver, state, successor)
+      return
+    }
+    if (skipped && driver.hasPendingWrites && state.firstDirtyAt === undefined) {
+      const now = this.clock.now()
+      state.firstDirtyAt = now
+      state.lastDirtyAt = now
+    }
+    this.dispatchDueOrReconcile(driver, state)
+  }
+
+  private dispatchDueOrReconcile(driver: D, state: DriverSyncState): void {
+    if (
+      state.firstDirtyAt !== undefined &&
+      state.lastDirtyAt !== undefined &&
+      targetWakeAt(state.firstDirtyAt, state.lastDirtyAt) <= this.clock.now()
+    ) {
+      state.firstDirtyAt = undefined
+      state.lastDirtyAt = undefined
+      state.retryAt = undefined
+      this.reconcileTimer()
+      this.startNormalSync(driver, state)
+      return
+    }
+    this.pruneIfIdle(driver, state)
+    this.reconcileTimer()
   }
 
   private clearArmedTimerFields(): void {
     this.cancelTimer = undefined
-    this.timerKind = TimerKind.NONE
     this.armedWakeAt = undefined
   }
 
@@ -197,10 +464,5 @@ export class BackgroundSyncScheduler {
     this.timerGen++
     this.clearArmedTimerFields()
     cancel?.()
-  }
-
-  private clearWindow(): void {
-    this.firstDirtyAt = undefined
-    this.lastDirtyAt = undefined
   }
 }

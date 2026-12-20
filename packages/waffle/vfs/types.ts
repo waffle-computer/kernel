@@ -461,6 +461,8 @@ export type PreparedMutation =
       readonly append: boolean
       /** A streamed synchronous write may only continue if this prefix survives. */
       readonly afterWrite?: Promise<CommitReceipt>
+      /** Buffered write under Worker pressure may join an already-running barrier at 8 MiB. */
+      readonly waitAtPressure?: boolean
     }
   | {
       readonly kind: "truncate"
@@ -511,6 +513,8 @@ export interface AppliedMutation {
   readonly mutationSeq: bigint
   /** In-process outcome of the diskfs epoch that received this write. */
   readonly writeWatermark?: Promise<CommitReceipt>
+  /** Resident unfrozen block count sampled on the volume chain for a positive diskfs write. */
+  readonly unfrozenBlocks?: number
   readonly inode?: InodeRecord
   readonly entryVersion?: NamespaceVersion
   readonly bytesWritten?: number
@@ -576,6 +580,8 @@ export interface FilesystemDriver {
   peekDirectory?(inode: InodeId, limit: number): readonly DirectoryEntry[]
   apply(context: CallerContext, transaction: PreparedMutation): Promise<AppliedMutation>
   sync(throughMutation: bigint, writeWatermark?: Promise<CommitReceipt>): Promise<SyncResult>
+  /** Save `targetEpoch` only if it is still the current uncommitted working epoch. */
+  syncAcceptedEpoch?(targetEpoch: Promise<CommitReceipt>): Promise<CommitReceipt | undefined>
 
   /** Pin an immutable content snapshot for openRevision / executable leases. */
   captureRevision(context: CallerContext, inode: InodeId): Promise<ContentRoot>
