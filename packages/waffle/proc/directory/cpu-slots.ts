@@ -106,11 +106,11 @@ export function nextCpuGen(gen: bigint): bigint {
   return gen >= MAX_GEN || gen < FIRST_GEN ? FIRST_GEN : gen + 1n
 }
 
-export function cpuHalfWords(activeIdx: number): {
+export function cpuHalfWords(activeBit: bigint): {
   readonly settled: number
   readonly start: number
 } {
-  return activeIdx === 0
+  return activeBit === CPU_SLOT_ZERO
     ? { settled: CpuSlotWord.HALF_0_SETTLED, start: CpuSlotWord.HALF_0_START }
     : { settled: CpuSlotWord.HALF_1_SETTLED, start: CpuSlotWord.HALF_1_START }
 }
@@ -237,7 +237,7 @@ export function readMainSlotMicros(
     const c1 = atomicsLoad(table.words, base + CpuSlotWord.CTRL)
     const phase = extractCpuPhase(c1)
     if (phase !== CpuSlotPhase.LIVE && phase !== CpuSlotPhase.SEALING) return 0n
-    const half = cpuHalfWords(Number(extractCpuSeq(c1) & 1n))
+    const half = cpuHalfWords(extractCpuSeq(c1) & 1n)
     const settled = atomicsLoad(table.words, base + half.settled)
     const start = includeLive ? atomicsLoad(table.words, base + half.start) : NOT_RUNNING_MICROS
     const registered = includeLive ? atomicsLoad(table.words, base + CpuSlotWord.REGISTERED) : 0n
@@ -281,7 +281,7 @@ export function readSecondarySlotMicros(
         ? atomicsLoad(pool, base + CpuSlotWord.OWNER_TID) >> 32n
         : atomicsLoad(pool, base + CpuSlotWord.OWNER_ROW) & LOWER_32_MASK
     if (ownerField !== matchValue) return 0n
-    const half = cpuHalfWords(Number(extractCpuSeq(c1) & 1n))
+    const half = cpuHalfWords(extractCpuSeq(c1) & 1n)
     const settled = atomicsLoad(pool, base + half.settled)
     const start = includeLive ? atomicsLoad(pool, base + half.start) : NOT_RUNNING_MICROS
     const registered = includeLive ? atomicsLoad(pool, base + CpuSlotWord.REGISTERED) : 0n
@@ -317,7 +317,7 @@ export function resetMainCpuSlotForReuse(raw: BigInt64Array): void {
     if (extractCpuPhase(cur) !== CpuSlotPhase.LIVE) break
     const sealing = packCpuCtrl(oldGen, extractCpuSeq(cur), CpuSlotPhase.SEALING)
     if (atomicsCompareExchange(raw, ctrlIdx, cur, sealing) !== cur) continue
-    const half = cpuHalfWords(Number(extractCpuSeq(sealing) & 1n))
+    const half = cpuHalfWords(extractCpuSeq(sealing) & 1n)
     sealedSettled = atomicsLoad(raw, PROCESS_CPU_MAIN + half.settled)
     break
   }

@@ -129,7 +129,7 @@ export function startWorkerCpuClock(options: WorkerCpuClockOptions): WorkerCpuCl
       return
     }
     const nextSeq = (extractCpuSeq(cur) + 1n) & CPU_PUBLISH_SEQ_MASK
-    const inactive = cpuHalfWords(Number(nextSeq & 1n))
+    const inactive = cpuHalfWords(nextSeq & 1n)
     atomicsStore(slot.words, slot.base + inactive.settled, clampSettledBigInt(slotSettled))
     atomicsStore(slot.words, slot.base + inactive.start, nextStart)
     if (invokeHooks) options.hooks?.beforePublishCas?.()
@@ -189,7 +189,8 @@ export function startWorkerCpuClock(options: WorkerCpuClockOptions): WorkerCpuCl
         ? processCpuTime(process.directory, leader.slot, leader.pid)
         : undefined
       // Monotonic fallback if the leader row was collected or `rowFoldSeq` exhausted retries.
-      processSeen = current ?? processSeen + (threadUsed - threadSeen)
+      if (current === undefined) processSeen += threadUsed - threadSeen
+      else if (current > processSeen) processSeen = current
       threadSeen = threadUsed
       return processSeen
     },

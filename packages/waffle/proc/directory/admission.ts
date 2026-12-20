@@ -9,6 +9,7 @@ import {
   BigInt64ArrayConstructor,
   BigIntConstructor,
   Int32ArrayConstructor,
+  numberIsInteger,
   objectFreeze,
   sharedArrayBufferByteLength,
   Uint32ArrayConstructor,
@@ -241,7 +242,7 @@ export function directoryBytes(capacity: number): number {
 export function directoryCapacity(directory: SharedArrayBuffer): number {
   const capacity =
     (sharedArrayBufferByteLength(directory) - HEADER_BYTES - SECONDARY_CPU_POOL_BYTES) / SLOT_BYTES
-  if (!Number.isInteger(capacity) || capacity < 1) throw new TypeError("invalid process directory")
+  if (!numberIsInteger(capacity) || capacity < 1) throw new TypeError("invalid process directory")
   return capacity
 }
 
@@ -268,7 +269,7 @@ export function directorySecondaryCpuPool(directory: SharedArrayBuffer): BigInt6
 /** Per-row 2-element Int32 view over `PROCESS_CPU_FOLD_SEQ` (`[rowFoldSeq, rowSecondaryCount]`). */
 export function directoryRowCpuFold(directory: SharedArrayBuffer, slot: number): Int32Array {
   const capacity = directoryCapacity(directory)
-  if (!Number.isInteger(slot) || slot < 0 || slot >= capacity)
+  if (!numberIsInteger(slot) || slot < 0 || slot >= capacity)
     throw new TypeError("invalid process directory slot")
   return new Int32ArrayConstructor(
     directory,
@@ -288,7 +289,7 @@ export function directoryRow(
   job = false,
 ): BigInt64Array {
   const capacity = directoryCapacity(directory)
-  if (!Number.isInteger(slot) || slot < 0 || slot >= capacity)
+  if (!numberIsInteger(slot) || slot < 0 || slot >= capacity)
     throw new TypeError("invalid process directory slot")
   return new BigInt64ArrayConstructor(
     directory,

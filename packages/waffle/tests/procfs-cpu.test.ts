@@ -78,7 +78,7 @@ test(
     await eventually(() => env.guestLane.result(spawn), tid)
     const setStart = (slot: BoundCpuSlot, sinceBootMs: number) => {
       const ctrl = Atomics.load(slot.words, slot.base + CpuSlotWord.CTRL)
-      const half = cpuHalfWords(Number(extractCpuSeq(ctrl) & 1n))
+      const half = cpuHalfWords(extractCpuSeq(ctrl) & 1n)
       Atomics.store(slot.words, slot.base + half.start, startMarkMicros(sinceBootMs))
     }
     const mainSlot = locateMainCpuSlot(env.root.directory, env.root.slot)!

@@ -204,7 +204,7 @@ test("a held network reply, busy loop and blocked ring contribute zero, one and 
   await activity(lane, IMAGE_INACTIVE)
   const rootRow = directoryRow(directory, slot)
   const ctrl = Atomics.load(rootRow, PROCESS_CPU_MAIN + CpuSlotWord.CTRL)
-  const activeHalf = cpuHalfWords(Number(extractCpuSeq(ctrl) & 1n))
+  const activeHalf = cpuHalfWords(extractCpuSeq(ctrl) & 1n)
   expect(Atomics.load(rootRow, PROCESS_CPU_MAIN + activeHalf.start)).toBe(NOT_RUNNING_MICROS)
   expect(await userTicks()).toBe(500)
   expect(usedTicks(m.rows.root).own).toBe(500)

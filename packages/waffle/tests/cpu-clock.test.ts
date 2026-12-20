@@ -64,7 +64,7 @@ interface TimelineOptions {
 
 function activeStartMark(slot: BoundCpuSlot): bigint {
   const ctrl = Atomics.load(slot.words, slot.base + CpuSlotWord.CTRL)
-  const half = cpuHalfWords(Number(extractCpuSeq(ctrl) & 1n))
+  const half = cpuHalfWords(extractCpuSeq(ctrl) & 1n)
   return Atomics.load(slot.words, slot.base + half.start)
 }
 

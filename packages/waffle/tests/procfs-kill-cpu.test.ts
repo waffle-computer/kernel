@@ -623,7 +623,7 @@ test(
     // Seed settled microseconds in leader, killedTyped main, killedTyped secondary, and aliveTyped.
     const seedSettled = (row: BigInt64Array, base: number, micros: bigint) => {
       const ctrl = Atomics.load(row, base + CpuSlotWord.CTRL)
-      const half = cpuHalfWords(Number(extractCpuSeq(ctrl) & 1n))
+      const half = cpuHalfWords(extractCpuSeq(ctrl) & 1n)
       Atomics.store(row, base + half.settled, micros)
     }
     seedSettled(directoryRow(env.root.directory, leader.slot), PROCESS_CPU_MAIN, 10_000n)
@@ -890,7 +890,7 @@ test(
     const row = directoryRow(env.root.directory, env.root.slot)
     const gen1 = extractCpuGen(Atomics.load(row, PROCESS_CPU_MAIN + CpuSlotWord.CTRL))
     const half1 = cpuHalfWords(
-      Number(extractCpuSeq(Atomics.load(row, PROCESS_CPU_MAIN + CpuSlotWord.CTRL)) & 1n),
+      extractCpuSeq(Atomics.load(row, PROCESS_CPU_MAIN + CpuSlotWord.CTRL)) & 1n,
     )
     Atomics.store(row, PROCESS_CPU_MAIN + half1.settled, 50_000n)
     // Commit exec generation 2 and register successor BEFORE predecessor's RETIRE_IMAGE arrives.
@@ -1097,3 +1097,41 @@ test(
   },
   TEST_CAP_MS,
 )
+
+test("poisoned global Number cannot break ping-pong half flips or guest CPU reads", async () => {
+  let ms = 0
+  const now = () => ms
+  const { root } = makeS2a2OwnerEnv({ capacity: 4 })
+  const parent = directoryState(root)
+  const child = reserveDirectoryProcess(root, CHILD, root.pid, parent.job, root.pid, parent.jobSlot)
+  const files = await mountedCpuFiles(root.directory, now, child.pid)
+  const charge = imageCharge(child, files.clock)
+  const worker = startWorkerCpuClock({
+    lane: files.lane,
+    laneId: files.laneId,
+    process: child,
+    secondary: false,
+    now,
+    boot: files.clock,
+  })
+  cleanup.push(() => worker.stop())
+  const originalNumber = globalThis.Number
+  let firstProcess = 0
+  let secondProcess = 0
+  try {
+    globalThis.Number = (() => 0) as unknown as NumberConstructor
+    ms = 40
+    worker.settle()
+    firstProcess = worker.processTime()
+    ms = 90
+    worker.settle()
+    secondProcess = worker.processTime()
+    worker.stop()
+  } finally {
+    globalThis.Number = originalNumber
+  }
+  expect(firstProcess).toBe(40_000)
+  expect(secondProcess).toBe(90_000)
+  charge()
+  expect(processCpuTime(root.directory, child.slot, child.pid)).toBe(90_000)
+})

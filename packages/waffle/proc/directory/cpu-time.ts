@@ -14,6 +14,8 @@ import {
   NumberConstructor,
   numberIsSafeInteger,
   objectFreeze,
+  typedArrayBuffer,
+  typedArrayByteOffset,
 } from "../intrinsics.ts"
 import {
   CPU_SECONDARY_SLOT_WORDS,
@@ -166,7 +168,9 @@ export function readRawProcessCpu(account: CpuAccount): number | undefined {
 export function chargeCpuTime(account: CpuAccount, machine: BigInt64Array, micros: number): void {
   if (micros <= 0) return
   const duration = BigIntConstructor(micros)
-  const sameRow = account.row === machine
+  const sameRow =
+    typedArrayBuffer(account.row) === typedArrayBuffer(machine) &&
+    typedArrayByteOffset(account.row) === typedArrayByteOffset(machine)
   const machineFold = rowCpuFoldFromRaw(machine)
   const leaderFold = sameRow ? undefined : rowCpuFoldFromRaw(account.row)
   atomicsAdd(machineFold, CpuFoldWord.SEQ, CPU_FOLD_SEQ_STEP)
@@ -324,7 +328,7 @@ export function foldImageCpuSlot(
 ): number {
   const sealedCtrl = sealSlotForFold(slotRef)
   if (sealedCtrl === undefined) return 0
-  const half = cpuHalfWords(NumberConstructor(extractCpuSeq(sealedCtrl) & 1n))
+  const half = cpuHalfWords(extractCpuSeq(sealedCtrl) & 1n)
   const settled = atomicsLoad(slotRef.words, slotRef.base + half.settled)
   const start = atomicsLoad(slotRef.words, slotRef.base + half.start)
   const registered = atomicsLoad(slotRef.words, slotRef.base + CpuSlotWord.REGISTERED)

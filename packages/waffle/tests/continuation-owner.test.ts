@@ -151,7 +151,7 @@ for (const retireFirst of [false, true]) {
     const childRow = directoryRow(f.leader.directory, child.slot)
     const running = () => {
       const ctrl = Atomics.load(childRow, PROCESS_CPU_MAIN + CpuSlotWord.CTRL)
-      const half = cpuHalfWords(Number(extractCpuSeq(ctrl) & 1n))
+      const half = cpuHalfWords(extractCpuSeq(ctrl) & 1n)
       Atomics.store(childRow, PROCESS_CPU_MAIN + half.start, startMarkMicros(bootClock.sinceBoot()))
     }
     expect(usedTicks(handle).own).toBe(0)
