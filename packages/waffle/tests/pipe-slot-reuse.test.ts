@@ -46,8 +46,10 @@ function fence(handle: PipeEndpointHandle, owner: number, refs: number, epoch: n
   expect(Atomics.load(view.refs, 0)).toBe(refs)
   expect(Atomics.load(view.epoch, 0)).toBe(BigInt(epoch))
 }
-function sameWord(a: ArrayBufferView, b: ArrayBufferView) {
-  return a.buffer === b.buffer && a.byteOffset === b.byteOffset
+function sameWord(a: ArrayBufferView, b: ArrayBufferView, index = 0) {
+  const bytes =
+    "BYTES_PER_ELEMENT" in a ? (a as { BYTES_PER_ELEMENT: number }).BYTES_PER_ELEMENT : 1
+  return a.buffer === b.buffer && a.byteOffset + index * bytes === b.byteOffset
 }
 function readByte(reader: ReturnType<typeof fixture>["reader"], value = 123) {
   const output = new Uint8Array(1)
@@ -119,7 +121,7 @@ for (const phase of ["before-revoke", "after-revoke"] as const) {
       cas = A.compareExchange
     let paused = false
     A.compareExchange = ((array: BigInt64Array, index: number, old: bigint, next: bigint) => {
-      if (!paused && sameWord(array, state.published)) {
+      if (!paused && sameWord(array, state.published, index)) {
         paused = true
         if (phase === "before-revoke") fence(handle, 2, 1, EPOCH_WRITING | 1)
         pipe.revoke(2)
@@ -466,7 +468,7 @@ test("completed-before-started order survives a scan paused on a reused ring", (
   let inserted = false
   A.load = ((array: BigInt64Array, index: number) => {
     const value = load(array, index)
-    if (!inserted && sameWord(array, published)) {
+    if (!inserted && sameWord(array, published, index)) {
       inserted = true
       fence(next.handle(), 4, 1, 256)
       expect(next.tryWrite([new Uint8Array([10])])).toBe(1)

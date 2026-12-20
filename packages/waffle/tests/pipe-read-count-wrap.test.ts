@@ -78,3 +78,29 @@ test("the write tickets show a wrapped byte count, also when their own low half 
   expect(wrapped).not.toBe(first)
   expect(edges.scan(1, 0, 1n + BigInt(COUNTED_BYTES))).toBe(wrapped)
 })
+
+test("admitting an idle writer at 2 GiB does not repeat EPOLLIN", async () => {
+  const pipe = new PipeController()
+  pipes.push(pipe)
+  const reader = pipe.retain(10, READ)
+  const writer = pipe.retain(20, WRITE)
+  const watch = await watchPipeEdges(pipe, reader)
+  const buffer = new Uint8Array(CAPACITY)
+  const HALF_COUNTED = COUNTED_BYTES / 2
+  for (let moved = 0; moved < HALF_COUNTED - CAPACITY; moved += CAPACITY) {
+    if (writer.tryWrite([buffer]) !== CAPACITY || reader.tryRead([buffer]) !== CAPACITY)
+      throw new Error("2 GiB stream failed")
+  }
+  expect(writer.tryWrite([buffer])).toBe(CAPACITY)
+  expect(watch.wait()).toBe(PollEvent.POLLIN)
+  expect(watch.wait()).toBe(0)
+  // Retaining a second writer switches counting from openBytes() to queued() with identical bytes.
+  const idle = pipe.retain(21, WRITE)
+  expect(watch.wait()).toBe(0)
+  // Draining and writing again still delivers a real EPOLLIN event.
+  expect(reader.tryRead([buffer])).toBe(CAPACITY)
+  expect(idle.tryWrite([buffer.subarray(0, 1)])).toBe(1)
+  expect(watch.wait()).toBe(PollEvent.POLLIN)
+  expect(watch.wait()).toBe(0)
+  watch.close()
+}, 30000)

@@ -38,7 +38,14 @@ import {
   stopped,
 } from "./cursor-word.js"
 import { BUFFER_USE_AT } from "./reuse.js"
-import { CELL_INDEX, CELL_TAG_SHIFT, CellWord, type PipePublicationRegistry } from "./registry.js"
+import {
+  CELL_INDEX,
+  CELL_TAG_SHIFT,
+  CURSOR_OFFSET,
+  CURSOR_STRIDE,
+  CellWord,
+  type PipePublicationRegistry,
+} from "./registry.js"
 
 // Pipe control words (0-23), write sequence (24), source selection (32), short-read
 // counter (40), layout word (44), writer mask (48) and which pipe the buffer serves
@@ -127,6 +134,9 @@ const RESERVED_PAGES = 2
 const HINT_BYTES = RESERVED_PAGES * Int32ArrayConstructor.BYTES_PER_ELEMENT
 const PAGE_MAPS = 2
 const PAGE_IDS = 0xfffe
+const PAGE_ID_MASK = 0xffff
+const PAGE_WRAP_SHIFT = 16
+const PAGE_WRAP_MASK = 0xffff
 function records(capacity: number): number {
   return mathMin(capacity, 1024)
 }
@@ -142,6 +152,24 @@ function scratchFor(count: number): Uint8Array {
   if (typedArrayLength(scratch) < count)
     scratch = new Uint8ArrayConstructor(mathMax(count, typedArrayLength(scratch) * 2))
   return scratch
+}
+let releasePages = new Int32ArrayConstructor(16)
+let releaseEntries = new BigInt64ArrayConstructor(16)
+function recordRelease(count: number, page: number, entry: bigint): number {
+  if (typedArrayLength(releasePages) <= count) {
+    const size = mathMax(count + 1, typedArrayLength(releasePages) * 2)
+    const nextPages = new Int32ArrayConstructor(size)
+    const nextEntries = new BigInt64ArrayConstructor(size)
+    for (let i = 0; i < count; i++) {
+      nextPages[i] = releasePages[i]!
+      nextEntries[i] = releaseEntries[i]!
+    }
+    releasePages = nextPages
+    releaseEntries = nextEntries
+  }
+  releasePages[count] = page
+  releaseEntries[count] = entry
+  return count + 1
 }
 
 export interface PoolLayout {
@@ -369,22 +397,26 @@ const KEEP = 0,
   FREE = 1,
   RETAG = 2
 /** One ring's virtual pages for payload bytes or write records. All reads and updates use
- * the full 64-bit entry, keeping the physical id + 1 (low half, 0 = unmapped) and lap
- * (high half) together. The lap uses every cursor bit above the ring offset.
+ * the full 64-bit entry, keeping physical id + 1 (low bits 0..15, 0 = unmapped), wrap epoch
+ * (low bits 16..31) and lap (high half) together. The lap uses every cursor bit above the ring
+ * offset, and the wrap epoch advances whenever a page's lap wraps or is remapped at or below its
+ * previous lap.
  *
- * The producer maps or retags a page before copying into it. A consumer that commits past
- * the page's end clears only the exact entry it read. Its CAS cannot free a page that the
- * producer has already retagged for the next lap.
+ * The producer maps or retags a page before copying into it. A consumer snapshots each entry
+ * before its committing CAS and clears only that exact entry afterward, so a stalled release or
+ * unfenced sweep cannot clear a later mapping even after counter wrap with the same physical id.
  */
 class PageMap {
   private readonly pageMask: number
   private readonly lapMask: number
   private readonly wrapMask: number
+  foundPage = 0
+  foundEntry = NO_ENTRY
   constructor(
     private readonly entries: BigInt64Array,
     private readonly hints: Int32Array,
     private readonly pool: PagePool,
-    /** First writer-reserved physical id,. */
+    /** First writer-reserved physical id. */
     private readonly reserved: number,
     private readonly unitShift: number,
     private readonly spanShift: number,
@@ -395,7 +427,7 @@ class PageMap {
     this.wrapMask = counterBits === 32 ? -1 : (1 << counterBits) - 1
   }
   private id(page: number): number {
-    return low(atomicsLoad(this.entries, page))
+    return low(atomicsLoad(this.entries, page)) & PAGE_ID_MASK
   }
   private page(position: number): number {
     return (position >>> this.unitShift) & this.pageMask
@@ -411,12 +443,40 @@ class PageMap {
   find(position: number): number {
     const page = this.page(position)
     const words = splitWord(atomicsLoad(this.entries, page))
-    const id = words[LOW]!,
+    const id = words[LOW]! & PAGE_ID_MASK,
       tag = words[HIGH]!
     if (!id) return -1
     const lap = this.lap(position)
     if (tag !== lap && tag !== ((lap + 1) & this.lapMask)) return -1
     return id - 1
+  }
+  /** Like `find`, and also records `foundPage` and `foundEntry` (the exact entry that owns this
+   * lap, inverting a concurrent producer retag for `tagBack` symmetry) for post-commit release. */
+  findExpected(position: number): number {
+    const page = this.page(position)
+    const entry = atomicsLoad(this.entries, page)
+    const words = splitWord(entry)
+    const lowWord = words[LOW]!,
+      id = lowWord & PAGE_ID_MASK,
+      tag = words[HIGH]!
+    if (!id) return -1
+    const lap = this.lap(position)
+    if (tag === lap) {
+      this.foundPage = page
+      this.foundEntry = entry
+      return id - 1
+    }
+    if (tag !== ((lap + 1) & this.lapMask)) return -1
+    const wrap = lowWord >>> PAGE_WRAP_SHIFT
+    const prevWrap = tag === 0 ? (wrap - 1) & PAGE_WRAP_MASK : wrap
+    this.foundPage = page
+    this.foundEntry = pack((prevWrap << PAGE_WRAP_SHIFT) | id, lap)
+    return id - 1
+  }
+  /** Producer: map the single page holding `position` and return its physical id, or -1. */
+  ensureOne(position: number): number {
+    const at = this.wrap(position)
+    return this.mapId(at, true)
   }
   /** Producer: map pages for [position, position + count). Returns the units now mapped. */
   ensure(position: number, count: number): number {
@@ -425,35 +485,39 @@ class PageMap {
     while (covered < count) {
       const at = this.wrap(position + covered)
       const room = unit - (at & (unit - 1))
-      if (!this.map(at, covered + room >= count)) break
+      if (this.mapId(at, covered + room >= count) < 0) break
       covered += room
     }
     return mathMin(covered, count)
   }
-  private map(position: number, last: boolean): boolean {
+  private mapId(position: number, last: boolean): number {
     const page = this.page(position),
       lap = this.lap(position)
     for (;;) {
       const entry = atomicsLoad(this.entries, page)
       const words = splitWord(entry)
-      const id = words[LOW]!,
+      const lowWord = words[LOW]!,
+        id = lowWord & PAGE_ID_MASK,
         tag = words[HIGH]!
       pipePause("map.loaded")
-      if (id && tag === lap) return true
-      if (!id) return this.allocate(page, lap, last)
+      if (id && tag === lap) return id - 1
+      const prevWrap = lowWord >>> PAGE_WRAP_SHIFT
+      const wrap = lap <= tag ? (prevWrap + 1) & PAGE_WRAP_MASK : prevWrap
+      if (!id) return this.allocate(page, lap, wrap, last)
       // The previous lap still owns it: keep the page unless its consumer frees it first.
-      if (atomicsCompareExchange(this.entries, page, entry, pack(id, lap)) === entry) return true
+      const next = pack((wrap << PAGE_WRAP_SHIFT) | id, lap)
+      if (atomicsCompareExchange(this.entries, page, entry, next) === entry) return id - 1
     }
   }
   /** The page a write ends in prefers a reserved page, so an idle writer holds no shared page. */
-  private allocate(page: number, lap: number, last: boolean): boolean {
+  private allocate(page: number, lap: number, wrap: number, last: boolean): number {
     let id = last ? this.takeReserved(page) : -1
     if (id < 0) id = this.pool.take()
     // A failed take may have scavenged this ring's own reserved pages; look again.
     if (id < 0) id = this.takeReserved(page)
-    if (id < 0) return false
-    atomicsStore(this.entries, page, pack(id + 1, lap))
-    return true
+    if (id < 0) return -1
+    atomicsStore(this.entries, page, pack((wrap << PAGE_WRAP_SHIFT) | (id + 1), lap))
+    return id
   }
   private takeReserved(page: number): number {
     for (let slot = 0; slot < RESERVED_PAGES; slot++) {
@@ -487,7 +551,8 @@ class PageMap {
     for (let page = 0; page < typedArrayLength(this.entries); page++) {
       const entry = atomicsLoad(this.entries, page)
       const words = splitWord(entry)
-      const id = words[LOW]!,
+      const lowWord = words[LOW]!,
+        id = lowWord & PAGE_ID_MASK,
         tag = words[HIGH]!
       if (!id) continue
       if (!fenced) consumed = consumedAt()
@@ -496,7 +561,7 @@ class PageMap {
       if (verdict === KEEP) continue
       const released =
         verdict === RETAG
-          ? this.tagBack(page, entry, id, tag, consumedAt, published)
+          ? this.tagBack(page, entry, lowWord, tag, consumedAt, published)
           : this.clear(page, entry)
       freed = released || freed
     }
@@ -508,13 +573,16 @@ class PageMap {
   private tagBack(
     page: number,
     entry: bigint,
-    id: number,
+    lowWord: number,
     tag: number,
     consumedAt: () => number,
     published: number,
   ): boolean {
+    const id = lowWord & PAGE_ID_MASK
+    const wrap = lowWord >>> PAGE_WRAP_SHIFT
     const lap = (tag - 1) & this.lapMask
-    const retagged = pack(id, lap)
+    const prevWrap = tag === 0 ? (wrap - 1) & PAGE_WRAP_MASK : wrap
+    const retagged = pack((prevWrap << PAGE_WRAP_SHIFT) | id, lap)
     pipePause("sweep.retag")
     if (atomicsCompareExchange(this.entries, page, entry, retagged) !== entry) return false
     if (this.judge(page, lap, consumedAt(), published, true) !== FREE) return false
@@ -540,20 +608,10 @@ class PageMap {
     if (age === 1 && offset + 2 ** this.spanShift >= window) return RETAG
     return KEEP
   }
-  /** Consumer: after committing [from, from + count), free each page whose end it passed. */
-  release(from: number, count: number): void {
-    const unit = 1 << this.unitShift
-    const end = from + count
-    for (let start = from - (from & (unit - 1)); start + unit <= end; start += unit) {
-      const position = this.wrap(start)
-      const page = this.page(position),
-        entry = atomicsLoad(this.entries, page)
-      const words = splitWord(entry)
-      const id = words[LOW]!,
-        tag = words[HIGH]!
-      pipePause("release.page")
-      if (id && tag === this.lap(position)) this.clear(page, entry)
-    }
+  /** Consumer: after committing past a page's end, clear the exact entry captured before commit. */
+  releaseCaptured(page: number, expected: bigint): void {
+    pipePause("release.page")
+    this.clear(page, expected)
   }
   /** The ring's producer, on an empty ring: free the partly used page at its position.
    * Returns whether it freed one. */
@@ -562,7 +620,7 @@ class PageMap {
     const page = this.page(position),
       entry = atomicsLoad(this.entries, page)
     const words = splitWord(entry)
-    const id = words[LOW]!,
+    const id = words[LOW]! & PAGE_ID_MASK,
       tag = words[HIGH]!
     if (!id || tag !== this.lap(position)) return false
     if (sharedOnly && id - 1 >= this.pool.shared) return false
@@ -584,7 +642,7 @@ class PageMap {
   private keeps(position: number, consumed: number): boolean {
     const page = this.page(position)
     const words = splitWord(atomicsLoad(this.entries, page))
-    const id = words[LOW]!,
+    const id = words[LOW]! & PAGE_ID_MASK,
       tag = words[HIGH]!
     if (!id) return false
     return (
@@ -592,8 +650,12 @@ class PageMap {
     )
   }
   private clear(page: number, entry: bigint): boolean {
-    if (atomicsCompareExchange(this.entries, page, entry, NO_ENTRY) !== entry) return false
-    const id = low(entry) - 1
+    const words = splitWord(entry)
+    const lowWord = words[LOW]!
+    // Clear only the physical id; preserve (wrap, lap) so the next mapping advances wrap on wrap.
+    const cleared = pack(lowWord & ~PAGE_ID_MASK, words[HIGH]!)
+    if (atomicsCompareExchange(this.entries, page, entry, cleared) !== entry) return false
+    const id = (lowWord & PAGE_ID_MASK) - 1
     if (id < this.pool.shared) this.pool.give(id)
     return true
   }
@@ -694,6 +756,14 @@ const NO_ENTRY = 0n
 const NO_RESERVATION = 0n
 /** Index of the consumed cursor in the mapping words. */
 const CONSUMED_CURSOR = 1
+/** Sentinel returned by `drainHeldSingle` when the held consumption cell is stopped before progress. */
+const RENEW_NEEDED = -0x7fff_ffff
+export const SingleDrainStatus = objectFreeze({
+  STOPPED: 0,
+  DRAINED: 1,
+  MULTI_WRITER: 2,
+} as const)
+export type SingleDrainStatus = (typeof SingleDrainStatus)[keyof typeof SingleDrainStatus]
 export interface PipeRecord {
   ticket: bigint
   end: number
@@ -708,14 +778,10 @@ export class PipeSlot {
   private readonly localPublished: BigInt64Array
   private readonly localConsumed: BigInt64Array
   protected readonly mapping: Int32Array
-  // Cached raw views of the mapped registry cells, keyed by mapping word (reference + 1).
-  private publicationMapped = 0
-  private publicationCell?: BigInt64Array
-  private consumptionMapped = 0
-  private consumptionCell?: BigInt64Array
-  /** The registry's cell words, for validating loads without a call into the registry. `cursor`
-   * renews them with each mapping it caches, so they cover every mapped cell. */
+  /** Cached registry cell views, grown on demand so cursor operations allocate no per-cell views. */
   private cellWords?: Int32Array
+  private cellCursors?: BigInt64Array
+  private mappedCells = 0
   readonly epoch: BigInt64Array
   private readonly reservation: BigInt64Array
   constructor(
@@ -875,7 +941,8 @@ export class PipeSlot {
     const value = this.load(0) & ~(STOP | ALLOCATED)
     const ref = this.registry.allocate(pid)
     try {
-      atomicsOr(this.registry.canonical(ref), 0, value)
+      const index = ref & CELL_INDEX
+      atomicsOr(this.registry.cellCursors(index), index * CURSOR_STRIDE + CURSOR_OFFSET, value)
       if (this.writer && atomicsLoad(this.mapping, CONSUMED_CURSOR) === UNMAPPED)
         this.bindConsumption()
       if (atomicsCompareExchange(this.mapping, 0, old, ref + 1) !== old)
@@ -893,27 +960,21 @@ export class PipeSlot {
     this.registry.leave(ref)
     throw new Error("pipe endpoint is closed")
   }
-  /** Map a registry cell: its cursor, and cell words that reach it. */
-  private mapCell(ref: number): BigInt64Array {
-    const cell = this.registry.canonical(ref)
-    this.cellWords = this.registry.cellWords(ref & CELL_INDEX)
-    return cell
+  private syncCells(index: number): void {
+    this.cellWords = this.registry.cellWords(index)
+    this.cellCursors = this.registry.cellCursors(index)
+    this.mappedCells = typedArrayLength(this.cellWords) / CellWord.Stride
   }
-  /** Raw cursor for a mapping word from `hold`: the registry cell, or the local cursor. */
-  protected cursor(at: 0 | 1, mapped: number): BigInt64Array {
+  /** Backing 64-bit view for a mapping word from `hold`: registry cursors or the local word. */
+  protected cursorView(at: 0 | 1, mapped: number): BigInt64Array {
     if (mapped <= 0) return at ? this.localConsumed : this.localPublished
-    if (at === 0) {
-      if (this.publicationMapped !== mapped) {
-        this.publicationCell = this.mapCell(mapped - 1)
-        this.publicationMapped = mapped
-      }
-      return this.publicationCell!
-    }
-    if (this.consumptionMapped !== mapped) {
-      this.consumptionCell = this.mapCell(mapped - 1)
-      this.consumptionMapped = mapped
-    }
-    return this.consumptionCell!
+    const index = (mapped - 1) & CELL_INDEX
+    if (index >= this.mappedCells) this.syncCells(index)
+    return this.cellCursors!
+  }
+  /** Element index inside `cursorView(at, mapped)`. */
+  protected cursorSlot(mapped: number): number {
+    return mapped <= 0 ? 0 : ((mapped - 1) & CELL_INDEX) * CURSOR_STRIDE + CURSOR_OFFSET
   }
   /** Load a cursor (0 published, 1 consumed). A registry cell may be released and reused
    * at any time nobody holds it, so its load is validated against the cell's tag after. */
@@ -921,11 +982,13 @@ export class PipeSlot {
     for (;;) {
       const mapped = atomicsLoad(this.mapping, at)
       if (mapped <= 0) return atomicsLoad(at ? this.localConsumed : this.localPublished, 0)
-      const value = atomicsLoad(this.cursor(at, mapped), 0)
-      // The cell's epoch word still carries the reference's tag (registry.current, inlined).
       const ref = mapped - 1
+      const index = ref & CELL_INDEX
+      if (index >= this.mappedCells) this.syncCells(index)
+      const value = atomicsLoad(this.cellCursors!, index * CURSOR_STRIDE + CURSOR_OFFSET)
+      // The cell's epoch word still carries the reference's tag (registry.current, inlined).
       if (
-        atomicsLoad(this.cellWords!, (ref & CELL_INDEX) * CellWord.Stride + CellWord.Epoch) >>>
+        atomicsLoad(this.cellWords!, index * CellWord.Stride + CellWord.Epoch) >>>
           CELL_TAG_SHIFT ===
         ref >>> CELL_TAG_SHIFT
       )
@@ -959,7 +1022,7 @@ export class PipeSlot {
     for (;;) {
       const mapped = this.hold(at)
       if (mapped === RETIRED) return
-      const value = atomicsOr(this.cursor(at, mapped), 0, STOP)
+      const value = atomicsOr(this.cursorView(at, mapped), this.cursorSlot(mapped), STOP)
       this.drop(mapped)
       atomicsStore(at ? this.localConsumed : this.localPublished, 0, value | STOP)
       if (atomicsCompareExchange(this.mapping, at, mapped, RETIRED) !== mapped) continue
@@ -978,7 +1041,7 @@ export class PipeSlot {
   }
   protected freeze(at: 0 | 1): void {
     const mapped = this.hold(at)
-    atomicsOr(this.cursor(at, mapped), 0, STOP)
+    atomicsOr(this.cursorView(at, mapped), this.cursorSlot(mapped), STOP)
     this.drop(mapped)
   }
   freezeOwner(): void {
@@ -993,6 +1056,15 @@ export class Ring extends PipeSlot {
   private readonly atomicBytes: number
   private readonly bytes: PageMap
   private readonly records: PageMap
+  private readonly headRecord: PipeRecord = { ticket: 0n, end: 0, index: 0, remaining: 0 }
+  private stoppedConsumed = 0n
+  private lastComplete = false
+  private lastNextConsumed = 0n
+  private expectedRemaining = 0
+  private reservedRecordPageId = -1
+  /** True when the last `head()` returned `undefined` because the ring was stopped and empty. */
+  headStoppedEmpty = false
+  singleStatus: SingleDrainStatus = SingleDrainStatus.STOPPED
   constructor(
     private readonly space: PipeSpace,
     offset: number,
@@ -1069,14 +1141,19 @@ export class Ring extends PipeSlot {
   /** Null proves the ring was empty with its writer open. An unavailable
    * record or stopped publication needs a fresh pipe-wide observation. */
   head(): PipeRecord | null | undefined {
+    this.headStoppedEmpty = false
     for (;;) {
       const consumed = this.load(1)
       const words = splitWord(consumed)
       const position = words[LOW]!,
         index = (words[HIGH]! >>> 2) & RECORD_MASK
       const published = this.load(0)
-      if (index === recordCounter(published))
-        return !stopped(published) && position === low(published) ? null : undefined
+      if (index === recordCounter(published)) {
+        if (position !== low(published)) return undefined
+        if (!stopped(published)) return null
+        this.headStoppedEmpty = true
+        return undefined
+      }
       const slot = this.recordSlot(index)
       if (slot >= 0) return this.recordAt(slot, index, position)
       // No slot means another reader consumed the record meanwhile: look at the one after it.
@@ -1085,12 +1162,11 @@ export class Ring extends PipeSlot {
   }
   private recordAt(slot: number, index: number, position: number): PipeRecord {
     const end = this.space.ends[slot * RecordStride.Words + RecordWord.End]!
-    return {
-      index,
-      end,
-      remaining: (end - position) >>> 0,
-      ticket: atomicsLoad(this.space.tickets, slot * RecordStride.Tickets),
-    }
+    this.headRecord.index = index
+    this.headRecord.end = end
+    this.headRecord.remaining = (end - position) >>> 0
+    this.headRecord.ticket = atomicsLoad(this.space.tickets, slot * RecordStride.Tickets)
+    return this.headRecord
   }
   private recordSlot(record: number): number {
     const id = this.records.find(record)
@@ -1098,9 +1174,15 @@ export class Ring extends PipeSlot {
     const perPage = this.space.layout.recordPage
     return id * perPage + (record & (perPage - 1))
   }
+  private recordSlotExpected(record: number): number {
+    const id = this.records.findExpected(record)
+    if (id < 0) return -1
+    const perPage = this.space.layout.recordPage
+    return id * perPage + (record & (perPage - 1))
+  }
   write(
     chunks: readonly Uint8Array[],
-    valid: () => boolean,
+    writer: { readonly live: boolean },
     sequence: BigInt64Array,
     incarnation: number,
     imageOwner = 0,
@@ -1115,7 +1197,14 @@ export class Ring extends PipeSlot {
     try {
       mapped = this.hold(0)
       const ticket = atomicsAdd(sequence, 0, 1n) + 1n
-      return this.writeEntered(chunks, valid, ticket, wholes, this.cursor(0, mapped))
+      return this.writeEntered(
+        chunks,
+        writer,
+        ticket,
+        wholes,
+        this.cursorView(0, mapped),
+        this.cursorSlot(mapped),
+      )
     } finally {
       this.drop(mapped)
       this.leaveWrite(mode)
@@ -1127,12 +1216,13 @@ export class Ring extends PipeSlot {
   }
   private writeEntered(
     chunks: readonly Uint8Array[],
-    valid: () => boolean,
+    writer: { readonly live: boolean },
     ticket: bigint,
     wholes: WholeWrite,
     publication: BigInt64Array,
+    pubSlot: number,
   ): number {
-    const published = atomicsLoad(publication, 0)
+    const published = atomicsLoad(publication, pubSlot)
     const publishedWords = splitWord(published)
     const position = publishedWords[LOW]!,
       flags = publishedWords[HIGH]!
@@ -1158,14 +1248,15 @@ export class Ring extends PipeSlot {
     }
     pipePause("write.reserved")
     this.copyIn(chunks, position, count)
-    const slot = this.recordSlot(record)
+    const perPage = this.space.layout.recordPage
+    const slot = this.reservedRecordPageId * perPage + (record & (perPage - 1))
     atomicsStore(this.space.tickets, slot * RecordStride.Tickets, ticket)
     this.space.ends[slot * RecordStride.Words + RecordWord.End] = (position + count) >>> 0
     pipePause("write.copied")
     // Payload AND record metadata become visible in one canonical CAS. Revocation captures
     // precisely this committed prefix; unused tickets never block readers behind a zombie.
     const next = pack((position + count) >>> 0, (flags & 3) | (((record + 1) & RECORD_MASK) << 2))
-    if (valid() && atomicsCompareExchange(publication, 0, published, next) === published)
+    if (writer.live && atomicsCompareExchange(publication, pubSlot, published, next) === published)
       return count
     pipePause("write.failed")
     // Nothing was published, so the pages just mapped lie outside the unread window.
@@ -1175,7 +1266,9 @@ export class Ring extends PipeSlot {
   /** Map the record slot and at least `minimum` payload bytes. Returns the bytes mapped. */
   private reserve(position: number, record: number, count: number, minimum: number): number {
     if (!count) return 0
-    if (this.records.ensure(record, 1)) {
+    const recordId = this.records.ensureOne(record)
+    if (recordId >= 0) {
+      this.reservedRecordPageId = recordId
       pipePause("write.record")
       const mapped = this.bytes.ensure(position, count)
       if (mapped >= minimum) return mapped
@@ -1214,20 +1307,24 @@ export class Ring extends PipeSlot {
       if (copied === count) break
     }
   }
-  /** Copy committed bytes into private scratch; false when this view raced a reclaimed page. */
-  private copyOut(copy: Uint8Array, position: number, count: number): boolean {
+  /** Copy committed bytes into private scratch and record every completed page's pre-commit
+   * entry for post-commit release. Returns the number of pages to release, or -1 on a stale view. */
+  private copyOut(copy: Uint8Array, position: number, count: number): number {
     const unit = this.space.layout.pageBytes
+    let releases = 0
     for (let at = 0; at < count;) {
       const source = (position + at) >>> 0,
         offset = source & (unit - 1)
-      const id = this.bytes.find(source)
-      if (id < 0) return false
+      const id = this.bytes.findExpected(source)
+      if (id < 0) return -1
       const piece = mathMin(count - at, unit - offset),
         base = id * unit + offset
       typedArrayCopy(copy, at, this.space.payload, base, base + piece)
+      if (offset + piece === unit)
+        releases = recordRelease(releases, this.bytes.foundPage, this.bytes.foundEntry)
       at += piece
     }
-    return true
+    return releases
   }
   /**
    * Take bytes from the head record, or from `expected` only. `filled` bytes of `chunks` already
@@ -1240,21 +1337,108 @@ export class Ring extends PipeSlot {
     filled: number,
     wanted: number,
   ): number {
+    this.expectedRemaining = expected.remaining
     for (;;) {
       const mapped = this.hold(CONSUMED_CURSOR)
       let consumed: bigint
       try {
-        const cursor = this.cursor(CONSUMED_CURSOR, mapped)
-        consumed = atomicsLoad(cursor, 0)
+        const cursors = this.cursorView(CONSUMED_CURSOR, mapped)
+        const cursorAt = this.cursorSlot(mapped)
+        consumed = atomicsLoad(cursors, cursorAt)
         // Recheck after every load, including a successor a killer's scan missed.
         if (!reader.live || mapped <= UNMAPPED) return -PipeErrno.BADF
         if (!stopped(consumed))
-          return this.readHeld(chunks, wanted, cursor, consumed, expected, filled)
+          return this.commitHeldRecord(
+            chunks,
+            wanted,
+            cursors,
+            cursorAt,
+            consumed,
+            expected.index,
+            filled,
+          )
       } finally {
         this.drop(mapped)
       }
       if (!this.renew(mapped, consumed, reader))
         return reader.live ? -PipeErrno.NFILE : -PipeErrno.BADF
+    }
+  }
+  /**
+   * Drain consecutive records while this ring is the pipe's sole writer. Holds the consumption
+   * cursor once across consecutive records, re-checking reader liveness after every cursor load
+   * and exiting immediately if a second writer is admitted or another reader interleaves.
+   */
+  readSingleWriter(
+    chunks: readonly Uint8Array[],
+    reader: { readonly live: boolean },
+    expected: PipeRecord,
+    wanted: number,
+    writerMask: Int32Array,
+    soleMask: number,
+  ): number {
+    this.singleStatus = SingleDrainStatus.STOPPED
+    for (;;) {
+      const mapped = this.hold(CONSUMED_CURSOR)
+      let outcome: number
+      try {
+        outcome = this.drainHeldSingle(
+          chunks,
+          reader,
+          mapped,
+          expected.index,
+          wanted,
+          writerMask,
+          soleMask,
+        )
+      } finally {
+        this.drop(mapped)
+      }
+      if (outcome !== RENEW_NEEDED) return outcome
+      if (!this.renew(mapped, this.stoppedConsumed, reader))
+        return reader.live ? -PipeErrno.NFILE : -PipeErrno.BADF
+    }
+  }
+  private drainHeldSingle(
+    chunks: readonly Uint8Array[],
+    reader: { readonly live: boolean },
+    mapped: number,
+    firstRecord: number,
+    wanted: number,
+    writerMask: Int32Array,
+    soleMask: number,
+  ): number {
+    const cursors = this.cursorView(CONSUMED_CURSOR, mapped)
+    const cursorAt = this.cursorSlot(mapped)
+    let taken = 0
+    let expectedRecord = firstRecord
+    let expectedConsumed: bigint | undefined
+    for (;;) {
+      const consumed = atomicsLoad(cursors, cursorAt)
+      if (!reader.live || mapped <= UNMAPPED) return taken || -PipeErrno.BADF
+      if (stopped(consumed)) {
+        if (taken > 0) return taken
+        this.stoppedConsumed = consumed
+        return RENEW_NEEDED
+      }
+      if (expectedConsumed !== undefined && consumed !== expectedConsumed) return taken
+      const step = this.commitHeldRecord(
+        chunks,
+        wanted,
+        cursors,
+        cursorAt,
+        consumed,
+        expectedRecord,
+        taken,
+        writerMask,
+        soleMask,
+      )
+      if (step <= 0) return taken || step
+      taken += step
+      if (taken === wanted || !this.lastComplete || this.singleStatus === SingleDrainStatus.DRAINED)
+        return taken
+      expectedRecord = (expectedRecord + 1) & RECORD_MASK
+      expectedConsumed = this.lastNextConsumed
     }
   }
   /** Renew exactly the frozen snapshot. A scan may stop the candidate even
@@ -1268,7 +1452,12 @@ export class Ring extends PipeSlot {
       return reader.live && atomicsLoad(this.mapping, CONSUMED_CURSOR) !== mapped
     }
     pipePause("renew.allocated")
-    atomicsOr(this.registry.canonical(ref), 0, consumed & ~STOP)
+    const index = ref & CELL_INDEX
+    atomicsOr(
+      this.registry.cellCursors(index),
+      index * CURSOR_STRIDE + CURSOR_OFFSET,
+      consumed & ~STOP,
+    )
     const previous = atomicsCompareExchange(this.mapping, CONSUMED_CURSOR, mapped, ref + 1)
     if (previous === mapped) {
       pipePause("renew.swapped")
@@ -1276,47 +1465,73 @@ export class Ring extends PipeSlot {
     } else this.registry.leave(ref)
     return true
   }
-  private readHeld(
+  private commitHeldRecord(
     chunks: readonly Uint8Array[],
     wanted: number,
     consumption: BigInt64Array,
+    cursorAt: number,
     consumed: bigint,
-    expected: PipeRecord,
+    expectedRecord: number,
     filled: number,
+    writerMask?: Int32Array,
+    soleMask?: number,
   ): number {
     const consumedWords = splitWord(consumed)
     const position = consumedWords[LOW]!,
       flags = consumedWords[HIGH]!
     const record = (flags >>> 2) & RECORD_MASK
-    if (record !== expected.index) return -PipeErrno.AGAIN
+    if (record !== expectedRecord) return -PipeErrno.AGAIN
     const publishedWords = splitWord(this.load(0))
     const written = publishedWords[LOW]!,
       writtenFlags = publishedWords[HIGH]!
-    if (record === ((writtenFlags >>> 2) & RECORD_MASK))
+    const writtenRecord = (writtenFlags >>> 2) & RECORD_MASK
+    if (record === writtenRecord) {
+      if (writerMask !== undefined && atomicsLoad(writerMask, 0) === soleMask)
+        this.singleStatus = SingleDrainStatus.DRAINED
       return writtenFlags & 1 ? 0 : -PipeErrno.AGAIN
-    const slot = this.recordSlot(record)
+    }
+    if (filled > 0 && writerMask !== undefined && atomicsLoad(writerMask, 0) !== soleMask) {
+      this.singleStatus = SingleDrainStatus.MULTI_WRITER
+      return -PipeErrno.AGAIN
+    }
+    const slot = this.recordSlotExpected(record)
     if (slot < 0) return -PipeErrno.AGAIN
+    const recordPage = this.records.foundPage
+    const recordEntry = this.records.foundEntry
     const remaining =
       (this.space.ends[slot * RecordStride.Words + RecordWord.End]! - position) >>> 0
-    if (filled && remaining !== expected.remaining) return -PipeErrno.AGAIN
+    if (filled && writerMask === undefined && remaining !== this.expectedRemaining)
+      return -PipeErrno.AGAIN
     // A stale view can read a reused record; clamp so it never copies past committed bytes.
     const count = mathMin(wanted - filled, remaining, (written - position) >>> 0)
     if (!count) return -PipeErrno.AGAIN
     pipePause("read.loaded")
     // Copy before the CAS: a consumer that loses the race must leave the caller's buffer alone.
     const copy = scratchFor(count)
-    if (!this.copyOut(copy, position, count)) return -PipeErrno.AGAIN
+    const releases = this.copyOut(copy, position, count)
+    if (releases < 0) return -PipeErrno.AGAIN
     pipePause("read.copied")
     const complete = count === remaining
-    const next = pack(
-      (position + count) >>> 0,
-      (flags & 3) | (((record + (complete ? 1 : 0)) & RECORD_MASK) << 2),
-    )
-    if (atomicsCompareExchange(consumption, 0, consumed, next) !== consumed) return -PipeErrno.AGAIN
+    const nextRecord = (record + (complete ? 1 : 0)) & RECORD_MASK
+    const next = pack((position + count) >>> 0, (flags & 3) | (nextRecord << 2))
+    if (atomicsCompareExchange(consumption, cursorAt, consumed, next) !== consumed)
+      return -PipeErrno.AGAIN
     pipePause("read.committed")
-    this.bytes.release(position, count)
-    if (complete) this.records.release(record, 1)
+    for (let i = 0; i < releases; i++)
+      this.bytes.releaseCaptured(releasePages[i]!, releaseEntries[i]!)
+    const recordUnitMask = this.space.layout.recordPage - 1
+    if (complete && (record & recordUnitMask) === recordUnitMask)
+      this.records.releaseCaptured(recordPage, recordEntry)
     copyInto(chunks, filled, copy, count)
+    this.lastComplete = complete
+    this.lastNextConsumed = next
+    if (
+      complete &&
+      nextRecord === writtenRecord &&
+      writerMask !== undefined &&
+      atomicsLoad(writerMask, 0) === soleMask
+    )
+      this.singleStatus = SingleDrainStatus.DRAINED
     return count
   }
 }

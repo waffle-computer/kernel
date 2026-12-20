@@ -5,9 +5,11 @@ import {
   numberIsInteger,
   SharedArrayBufferConstructor,
   atomicsAdd,
+  atomicsLoad,
   atomicsNotify,
   atomicsWaitAsync,
   objectFreeze,
+  scheduleTimeout,
 } from "../intrinsics.ts"
 
 export const PipeErrno = objectFreeze({
@@ -51,6 +53,20 @@ export function defaultPipeWake(allocate = allocateSharedControl): Int32Array {
 export function waitChanged(word: Int32Array, observed: number): Promise<unknown> {
   const result = atomicsWaitAsync(word, 0, observed)
   return Promise.resolve(result.value)
+}
+/** Wait for `word` to move past `observed`, yielding a macrotask turn when it already moved
+ * so continuous traffic cannot starve page MessagePort or timer tasks. */
+export async function waitChangedMacrotask(word: Int32Array, observed: number): Promise<void> {
+  if (atomicsLoad(word, 0) !== observed) {
+    await new Promise<void>((resolve) => scheduleTimeout(resolve, 0))
+    return
+  }
+  const result = atomicsWaitAsync(word, 0, observed)
+  if (!result.async) {
+    await new Promise<void>((resolve) => scheduleTimeout(resolve, 0))
+    return
+  }
+  await result.value
 }
 export function notify(word: Int32Array): void {
   atomicsAdd(word, 0, 1)

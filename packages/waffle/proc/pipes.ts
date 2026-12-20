@@ -43,6 +43,7 @@ import {
   RingRefs,
   defaultPipeWake,
   waitChanged,
+  waitChangedMacrotask,
   notify,
   allocatePipeBuffer,
   validLimit,
@@ -78,7 +79,7 @@ import {
   WholeWrite,
   pipeSpace,
 } from "./pipe/ring.js"
-import { PipeSources } from "./pipe/source.js"
+import { PipeSources, SINGLE_WRITER_STOPPED, TAKE_SINGLE_STOPPED_EMPTY } from "./pipe/source.js"
 import { blockOnPipe } from "./pipe/blocking.js"
 import type {
   PipeEndpointHandle,
@@ -151,7 +152,10 @@ export class PipeState {
   private readonly bootstrap?: Int32Array
   readonly reservationOwner: number
   private lastReader = 0
+  private lastReaderPid = 0
+  private lastReaderSlot = -1
   private lastWriter?: PipeSlot
+  private lastAlive = 0
   private readonly readableEdges: ReadableEdges
   private readonly writableEdges = new WritableEdges()
   readonly checkActive?: () => void
@@ -262,30 +266,26 @@ export class PipeState {
       return true
     }
   }
+  private slotAlive(index: number): boolean {
+    const reader = index >= this.writers.length
+    const ring = reader ? this.readers[index - this.writers.length]! : this.writers[index]!
+    if (reader) return this.readerPending(ring)
+    const pid = ring.owner
+    if (!pid) return false
+    if (pid !== RECLAIMING && this.registry.isRevoked(mathAbs(pid))) return false
+    return pid < 0 ? !ring.closed : ring.references > 0
+  }
   /** Retire the pipe if no slot is alive. The one winning CAS releases its registry cells:
    * every endpoint is then dead, and an operation still running holds the cells it uses. */
   private retireIdle(generation: number): boolean {
     if (generation === 0) return false
-    let alive = false
-    for (let index = 0; index < this.writers.length + this.readers.length; index++) {
-      const ring =
-        index < this.writers.length
-          ? this.writers[index]!
-          : this.readers[index - this.writers.length]!
-      const pid = ring.owner
-      const reader = index >= this.writers.length
-      if (
-        reader
-          ? this.readerPending(ring)
-          : pid &&
-            (pid === RECLAIMING || !this.registry.isRevoked(mathAbs(pid))) &&
-            (pid < 0 ? !ring.closed : ring.references > 0)
-      ) {
-        alive = true
-        break
-      }
+    if (this.slotAlive(this.lastAlive)) return false
+    const total = this.writers.length + this.readers.length
+    for (let index = 0; index < total; index++) {
+      if (!this.slotAlive(index)) continue
+      this.lastAlive = index
+      return false
     }
-    if (alive) return false
     // A new reservation changes the generation AFTER publishing its negative owner but
     // BEFORE publishing references. A scan that passed that slot cannot retire the pipe.
     if (
@@ -328,7 +328,13 @@ export class PipeState {
   }
   private readerAlive(ring: PipeSlot): boolean {
     const pid = ring.owner
-    return pid > 0 && ring.references > 0 && !this.registry.isRevoked(pid)
+    if (pid <= 0 || ring.references <= 0) return false
+    if (this.registry.local) return true
+    if (pid !== this.lastReaderPid) {
+      this.lastReaderPid = pid
+      this.lastReaderSlot = this.registry.ownerSlot(pid)
+    }
+    return !this.registry.isRevokedAt(pid, this.lastReaderSlot)
   }
   /**
    * Who can still read this pipe, as one observation. A slot scanned empty can take a reader
@@ -431,15 +437,14 @@ export class PipeState {
   private writerEpollStats(): { readonly anyFull: boolean; readonly consumed: number } {
     let anyFull = false
     let consumed = 0
-    for (let i = 0; i < this.writers.length; i++) {
-      const ring = this.writers[i]!
+    this.sources.forEachAdmittedWriter((ring) => {
       const pid = ring.owner
-      if (pid === RING_UNOWNED) continue
+      if (pid === RING_UNOWNED) return
       consumed = (consumed + low(ring.load(1))) | 0
       const liveWriter =
         pid > 0 && ring.references > 0 && !ring.closed && !this.registry.isRevoked(pid)
       if (liveWriter && !ring.writable) anyFull = true
-    }
+    })
     return { anyFull, consumed }
   }
 
@@ -472,15 +477,23 @@ export class PipeState {
     for (;;) {
       const generation = atomicsLoad(this.control, PipeControl.GENERATION)
       const open = this.sources.openBytes()
-      const ended = open === undefined && this.eof()
-      const nbytes = open ?? this.sources.queued()
+      const singleOpen = open !== undefined && open >= 0
+      const ended = singleOpen ? false : this.eof()
+      let nbytes: number
+      if (singleOpen) nbytes = open
+      else
+        nbytes =
+          open === SINGLE_WRITER_STOPPED && ended
+            ? this.sources.stoppedBytes
+            : this.sources.queued()
       if (atomicsLoad(this.control, PipeControl.GENERATION) === generation) return { nbytes, ended }
     }
   }
   /** After a positive short read an edge-triggered caller may sleep. Count
    * the suffix as new before waking it, independently of the published count. */
   fellShort(): void {
-    if (this.watched && this.sources.queued() > 0) atomicsAdd(this.shortReads, 0, 1)
+    if (this.watched && !this.sources.drained && this.sources.queued() > 0)
+      atomicsAdd(this.shortReads, 0, 1)
   }
   /** A reference for `pid`'s end with its lifetime cell: a reservation bound at once. */
   retain(
@@ -611,8 +624,7 @@ export class PipeState {
     ring.freezeOwner()
   }
   private freezeConsumption(): void {
-    for (let index = 0; index < this.writers.length; index++)
-      this.writers[index]!.freezeConsumption()
+    this.sources.forEachAdmittedWriter((ring) => ring.freezeConsumption())
   }
   private reserveSlot(pid: number, mode: PipeDirection): PipeReservation {
     const rings = mode === PipeDirection.WRITE ? this.writers : this.readers
@@ -899,8 +911,7 @@ export class PipeState {
     return cleared
   }
   sweepPendingWriters(): void {
-    for (let index = 0; index < this.writers.length; index++)
-      this.sweepPendingWriter(this.writers[index]!)
+    this.sources.forEachAdmittedWriter((ring) => this.sweepPendingWriter(ring))
   }
   finishAbandonedRelease(ring: PipeSlot, mode: PipeDirection, incarnation: number): void {
     if (!servesUse(this)) return
@@ -932,12 +943,14 @@ export class PipeState {
   private sweepAbandonedWriter(ring: Ring, owner: number, incarnation: number): void {
     const reservation = ring.beginReservation(this.reservationOwner, owner, true)
     if (reservation === undefined) return
+    let advanced = false
     try {
       // A reclaim may have won before the reservation. Never advance its replacement.
       const lo = low(atomicsLoad(ring.epoch, 0))
       if (!(lo & EPOCH_NEEDS_SWEEP) || ring.owner !== owner || incarnationOf(lo) !== incarnation)
         return
       if (!this.advanceReserved(ring, owner, incarnation)) return
+      advanced = true
       try {
         ring.sweep(true)
       } finally {
@@ -945,7 +958,7 @@ export class PipeState {
       }
     } finally {
       ring.releaseReservation(reservation)
-      this.signal()
+      if (advanced) this.signal()
     }
   }
   recoverReservations(owner: number): void {
@@ -975,6 +988,10 @@ export class PipeEndpoint implements Stream {
   readonly kernelEndpoint: KernelEndpoint
   private readonly lifetime: Int32Array
   private readonly flags: Int32Array
+  private readonly slotRing: PipeSlot
+  private readonly writerRing: Ring | undefined
+  private readonly localRegistry: boolean
+  private readonly ownerSlot: number
   constructor(
     private readonly state: PipeState,
     readonly pid: number,
@@ -986,6 +1003,10 @@ export class PipeEndpoint implements Stream {
     readonly descriptionId?: string,
   ) {
     this.notification = state.wake
+    this.writerRing = mode === PipeDirection.WRITE ? state.writers[slot] : undefined
+    this.slotRing = this.writerRing ?? state.readers[slot]!
+    this.localRegistry = state.registry.local
+    this.ownerSlot = this.localRegistry ? -1 : state.registry.ownerSlot(pid)
     const endpoint = {
       slotKind: SlotKind.PIPE,
       endpointId: 0,
@@ -1013,18 +1034,15 @@ export class PipeEndpoint implements Stream {
     this.lifetime = new Int32ArrayConstructor(lifetime)
     this.flags = new Int32ArrayConstructor(fdflags, 0, 1)
   }
-  private get ring(): PipeSlot {
-    return (this.mode === PipeDirection.WRITE ? this.state.writers : this.state.readers)[this.slot]!
-  }
   get live(): boolean {
-    const ring = this.ring
+    const ring = this.slotRing
     return (
       !this.state.disposed &&
       lifetimeOpen(atomicsLoad(this.lifetime, 0), this.state.use) &&
       ring.owner === this.pid &&
       ring.references > 0 &&
       ring.incarnation === this.incarnation &&
-      !this.state.registry.isRevoked(this.pid)
+      (this.localRegistry || !this.state.registry.isRevokedAt(this.pid, this.ownerSlot))
     )
   }
   get fdflags(): number {
@@ -1103,7 +1121,7 @@ export class PipeEndpoint implements Stream {
       return
     }
     if (atomicsLoad(this.lifetime, 0) === lifetimeWord(this.state.use, PipeLifetime.CLOSED))
-      this.state.finishAbandonedRelease(this.ring, this.mode, this.incarnation)
+      this.state.finishAbandonedRelease(this.slotRing, this.mode, this.incarnation)
   }
   /** False when the end was not `from`, or its cell serves an end of a later pipe. */
   private moveLifetime(from: PipeLifetimeState, to: PipeLifetimeState): boolean {
@@ -1117,7 +1135,7 @@ export class PipeEndpoint implements Stream {
   /** Every byte at once, or `undefined` when the write may go in parts. */
   writeWhole(chunks: readonly Uint8Array[]): number | undefined {
     const result = this.writeNow(chunks, WholeWrite.ALL)
-    return result === -PipeErrno.AGAIN && !this.state.writers[this.slot]!.atomic(length(chunks))
+    return result === -PipeErrno.AGAIN && !this.writerRing!.atomic(length(chunks))
       ? undefined
       : result
   }
@@ -1127,9 +1145,9 @@ export class PipeEndpoint implements Stream {
     const readers = this.state.readerPresence()
     if (readers !== PipeReaders.LIVE)
       return readers === PipeReaders.GONE ? -PipeErrno.PIPE : -PipeErrno.AGAIN
-    const result = this.state.writers[this.slot]!.write(
+    const result = this.writerRing!.write(
       chunks,
-      () => this.live,
+      this,
       this.state.sources.sequence,
       this.incarnation,
       this.state.reservationOwner,
@@ -1140,9 +1158,9 @@ export class PipeEndpoint implements Stream {
   }
   /** `request` is what the program asked for, when `chunks` holds only the part one reply can carry. */
   tryRead(chunks: readonly Uint8Array[], request?: number): number {
-    if (this.mode !== PipeDirection.READ || !this.live) return -PipeErrno.BADF
+    if (this.mode !== PipeDirection.READ) return -PipeErrno.BADF
     const wanted = length(chunks)
-    if (!wanted) return 0
+    if (!wanted) return this.live ? 0 : -PipeErrno.BADF
     const asked = request ?? wanted
     for (;;) {
       const taken = this.state.sources.take(chunks, wanted, this)
@@ -1152,11 +1170,22 @@ export class PipeEndpoint implements Stream {
         this.state.signal()
         return taken
       }
-      if (taken < 0 && taken !== -PipeErrno.AGAIN) return taken
+      if (taken === TAKE_SINGLE_STOPPED_EMPTY) {
+        const eofResult = this.confirmSingleEof()
+        if (eofResult !== undefined) return eofResult
+      } else if (taken < 0 && taken !== -PipeErrno.AGAIN) return taken
       const { nbytes, ended } = this.state.contents()
       if (!this.live) return -PipeErrno.BADF
       if (!nbytes) return ended ? 0 : -PipeErrno.AGAIN
     }
+  }
+  private confirmSingleEof(): number | undefined {
+    if (!this.live) return -PipeErrno.BADF
+    const unchanged =
+      this.state.eof() &&
+      atomicsLoad(this.state.control, PipeControl.GENERATION) ===
+        this.state.sources.stoppedGeneration
+    return unchanged ? 0 : undefined
   }
   read(chunks: readonly Uint8Array[], held?: HoldWhile): number {
     return blockOnPipe(this.notification, this.state, () => this.tryRead(chunks), held)
@@ -1171,7 +1200,7 @@ export class PipeEndpoint implements Stream {
       const hangup = readers === PipeReaders.GONE
       const readiness = {
         readable: false,
-        writable: readers !== PipeReaders.PENDING && this.state.writers[this.slot]!.writable,
+        writable: readers !== PipeReaders.PENDING && this.writerRing!.writable,
         hangup,
         nbytes: 0,
       }
@@ -1336,7 +1365,7 @@ export class PipeController {
       const observed = atomicsLoad(this.state.wake, 0)
       this.sweepLifecycle()
       if (this.closed) break
-      await waitChanged(this.state.wake, observed)
+      await waitChangedMacrotask(this.state.wake, observed)
     }
     this.reportClosed()
   }

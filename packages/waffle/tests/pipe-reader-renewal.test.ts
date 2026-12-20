@@ -192,7 +192,11 @@ test("a scan still stops a prepared read after marker reuse and an overlapping r
   let reused = false
   killer.atomics.or = ((view: BigInt64Array, index: number, mask: bigint) => {
     const prior = freeze(view, index, mask)
-    if (reused || view.buffer !== marker.buffer || view.byteOffset !== marker.byteOffset)
+    if (
+      reused ||
+      view.buffer !== marker.buffer ||
+      view.byteOffset + index * view.BYTES_PER_ELEMENT !== marker.byteOffset
+    )
       return prior
     reused = true
     const next = pipe.retain(4, READ)

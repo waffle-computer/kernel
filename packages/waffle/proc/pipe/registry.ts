@@ -24,7 +24,7 @@ import { allocateSharedControl } from "../../memory/allocator.js"
 import { ProcessError } from "../types.js"
 import { requireBootstrapClaim, type BootstrapClaimed } from "../../core/control/bootstrap-claim.ts"
 import { allocatePipeBuffer, defaultPipeWake, notify, PipeErrno, validLimit } from "./control.js"
-import { ALLOCATED, STOP, high, low, pack } from "./cursor-word.js"
+import { ALLOCATED, HIGH, LOW, STOP, high, low, pack, splitWord, stopped } from "./cursor-word.js"
 
 export interface PipePublicationRegistryHandle extends BootstrapClaimed {
   buffer: SharedArrayBuffer
@@ -35,8 +35,10 @@ export interface PipePublicationRegistryHandle extends BootstrapClaimed {
 }
 
 const OWNER_REVOKED = 1n << 31n
+const OWNER_REVOKED_LOW = 0x8000_0000
 /** Owner-table word of a slot no process occupies. */
 const NO_OWNER = 0n
+const NO_OWNER_SLOT = -1
 function registryPid(value: bigint): number {
   return NumberConstructor(value >> 32n)
 }
@@ -50,6 +52,9 @@ const CELL_HOLDS = 0xffff
 export const CELL_TAG_SHIFT = 16
 const LAST_CELL_TAG = 0x7ffe
 const MAX_CELLS = 1 << 16
+// Each 16-byte cell holds two 64-bit words: [epoch|owner] at +0 and [cursor] at +1.
+export const CURSOR_STRIDE = 2
+export const CURSOR_OFFSET = 1
 // Fixed standalone arenas have no owner table. Their pipe invalidates slots locally.
 const LOCAL = 0
 const PIPE_OWNER = -1
@@ -109,6 +114,7 @@ export function localPipeRegistry(
 export class PipePublicationRegistry {
   readonly wake: Int32Array
   private readonly owners: BigInt64Array
+  private readonly ownerCapacity: number
   private readonly allocated: Int32Array
   private readonly charged: Int32Array
   private readonly admissionLimit: number
@@ -117,6 +123,8 @@ export class PipePublicationRegistry {
   private readonly free: BigInt64Array
   /** The cells this Worker has seen, `CellWord.Stride` words each. `cellWords` extends it. */
   private cells: Int32Array
+  /** The same cells as 64-bit words, `CURSOR_STRIDE` each, so cursor ops never allocate views. */
+  private cursors: BigInt64Array
   private mappedCells = 0
   private readonly cellBase: number
   private readonly maxCells: number
@@ -161,17 +169,26 @@ export class PipePublicationRegistry {
     this.charged = new Int32ArrayConstructor(buffer, CHARGED_OFFSET, 1)
     this.free = new BigInt64ArrayConstructor(buffer, FREE_OFFSET, 1)
     this.owners = new BigInt64ArrayConstructor(buffer, OWNERS_OFFSET, processCapacity)
-    this.cells = this.mapCells()
+    this.ownerCapacity = processCapacity
+    this.cells = new Int32ArrayConstructor(buffer, this.cellBase, 0)
+    this.cursors = new BigInt64ArrayConstructor(buffer, this.cellBase, 0)
+    this.mapCells()
   }
   /** View every cell the buffer backs now. The length is explicit: see docs/shared-memory.md. */
   private mapCells(): Int32Array {
     const { buffer } = this.data
     this.mappedCells = mathFloor((sharedArrayBufferByteLength(buffer) - this.cellBase) / CELL_BYTES)
-    return (this.cells = new Int32ArrayConstructor(
+    this.cells = new Int32ArrayConstructor(
       buffer,
       this.cellBase,
       this.mappedCells * CellWord.Stride,
-    ))
+    )
+    this.cursors = new BigInt64ArrayConstructor(
+      buffer,
+      this.cellBase,
+      this.mappedCells * CURSOR_STRIDE,
+    )
+    return this.cells
   }
   handle(): PipePublicationRegistryHandle {
     return { ...this.data }
@@ -224,10 +241,36 @@ export class PipePublicationRegistry {
     }
     throw new ProcessError(PipeErrno.NFILE, "pipe process registry is full")
   }
+  ownerSlot(pid: number): number {
+    if (this.local) return NO_OWNER_SLOT
+    if (!numberIsInteger(pid) || pid <= 0 || pid > 0x7fffffff)
+      throw new Error("invalid registry process")
+    const capacity = this.ownerCapacity
+    for (let probe = 0; probe < capacity; probe++) {
+      const slot = (pid + probe) % capacity
+      if (splitWord(atomicsLoad(this.owners, slot))[HIGH]! === pid) return slot
+    }
+    return NO_OWNER_SLOT
+  }
   isRevoked(pid: number): boolean {
     if (this.local) return false
-    const owner = this.process(pid)
-    return !owner || (owner.value & OWNER_REVOKED) !== 0n
+    if (!numberIsInteger(pid) || pid <= 0 || pid > 0x7fffffff)
+      throw new Error("invalid registry process")
+    const capacity = this.ownerCapacity
+    for (let probe = 0; probe < capacity; probe++) {
+      const slot = (pid + probe) % capacity
+      const words = splitWord(atomicsLoad(this.owners, slot))
+      if (words[HIGH]! === pid) return (words[LOW]! & OWNER_REVOKED_LOW) !== 0
+    }
+    return true
+  }
+  isRevokedAt(pid: number, slot: number): boolean {
+    if (this.local) return false
+    if (slot >= 0) {
+      const words = splitWord(atomicsLoad(this.owners, slot))
+      if (words[HIGH]! === pid) return (words[LOW]! & OWNER_REVOKED_LOW) !== 0
+    }
+    return this.isRevoked(pid)
   }
   /** A charge covers an in-flight allocation until recycling finishes, including
    * any time a stopped Worker or scanner holds a displaced cell. Final tags stay charged. */
@@ -318,7 +361,7 @@ export class PipePublicationRegistry {
     // Publish the fixed owner before rechecking enrollment. Revoke marks the row before scanning.
     const value = atomicsLoad(this.owners, owner.slot)
     if (registryPid(value) === pid && !(value & OWNER_REVOKED)) return ref
-    atomicsOr(this.canonical(ref), 0, STOP)
+    atomicsOr(this.cursors, (ref & CELL_INDEX) * CURSOR_STRIDE + CURSOR_OFFSET, STOP)
     this.leave(ref)
     throw new Error("pipe process is revoked")
   }
@@ -327,19 +370,14 @@ export class PipePublicationRegistry {
   }
   private createCell(pid: number, limit: number): number {
     const index = this.claim(limit)
-    const tag =
-      atomicsLoad(this.cellWords(index), index * CellWord.Stride + CellWord.Epoch) >>>
-      CELL_TAG_SHIFT
+    const cells = this.cellWords(index)
+    const base = index * CellWord.Stride
+    const tag = atomicsLoad(cells, base + CellWord.Epoch) >>> CELL_TAG_SHIFT
     const ref = (tag << CELL_TAG_SHIFT) | index
-    const cell = this.canonical(ref)
     // Nobody can enter a cell with no holds, so these stores precede any other use of it.
-    atomicsStore(this.cellWords(index), index * CellWord.Stride + CellWord.Owner, pid)
-    atomicsStore(cell, 0, ALLOCATED)
-    atomicsStore(
-      this.cellWords(index),
-      index * CellWord.Stride + CellWord.Epoch,
-      (tag << CELL_TAG_SHIFT) | 1,
-    )
+    atomicsStore(cells, base + CellWord.Owner, pid)
+    atomicsStore(this.cursors, index * CURSOR_STRIDE + CURSOR_OFFSET, ALLOCATED)
+    atomicsStore(cells, base + CellWord.Epoch, (tag << CELL_TAG_SHIFT) | 1)
     return ref
   }
   /** Take one hold on this incarnation of a cell. False once it was released. */
@@ -373,6 +411,11 @@ export class PipePublicationRegistry {
    * longer one. */
   cellWords(index: number): Int32Array {
     return index < this.mappedCells ? this.cells : this.mapCells()
+  }
+  /** 64-bit cursor words covering every cell up to `index` or further; paired with `cellWords`. */
+  cellCursors(index: number): BigInt64Array {
+    if (index >= this.mappedCells) this.mapCells()
+    return this.cursors
   }
   /** Raw cursor view of a cell. Callers act on it only while holding the reference. */
   canonical(ref: number): BigInt64Array {
@@ -419,34 +462,64 @@ export class PipePublicationRegistry {
    * reports that one. */
   private freezeCells(pid: number): void {
     const limit = atomicsLoad(this.allocated, 0)
+    if (limit > this.mappedCells) this.mapCells()
+    const cells = this.cells
+    const cursors = this.cursors
     let failure: unknown
     for (let index = 0; index < limit; index++) {
-      try {
-        this.freezeCell(index, pid)
-      } catch (error) {
-        failure ??= error
-      }
+      if (!this.freezeCell(index, pid, cells, cursors))
+        failure ??= new RangeError("pipe cursor hold limit reached")
     }
     if (failure !== undefined) throw failure
   }
-  private freezeCell(index: number, pid: number): void {
-    const epoch = atomicsLoad(this.cellWords(index), index * CellWord.Stride + CellWord.Epoch)
-    if (!(epoch & CELL_HOLDS)) return
-    const at = index * CellWord.Stride + CellWord.Owner
-    const owner = atomicsLoad(this.cellWords(index), at)
-    if (owner !== pid && owner !== PIPE_OWNER) return
+  /** Freeze cell `index` if owned by `pid` or pipe-owned. Returns `false` only on hold overflow. */
+  private freezeCell(
+    index: number,
+    pid: number,
+    cells: Int32Array,
+    cursors: BigInt64Array,
+  ): boolean {
+    const epochAt = index * CellWord.Stride + CellWord.Epoch
+    const ownerAt = index * CellWord.Stride + CellWord.Owner
+    const cursorAt = index * CURSOR_STRIDE + CURSOR_OFFSET
+    const epoch = atomicsLoad(cells, epochAt)
+    const holds = epoch & CELL_HOLDS
+    if (!holds) return true
+    const owner = atomicsLoad(cells, ownerAt)
+    if (owner !== pid && owner !== PIPE_OWNER) return true
+    // STOP is monotonic for one (index, tag) incarnation: skip hold + OR if already stopped.
+    const tag = epoch >>> CELL_TAG_SHIFT
+    if (
+      stopped(atomicsLoad(cursors, cursorAt)) &&
+      atomicsLoad(cells, epochAt) >>> CELL_TAG_SHIFT === tag
+    )
+      return true
+    if (holds === CELL_HOLDS) return false
     const ref = (epoch & ~CELL_HOLDS) | index
-    if (!this.enter(ref)) return
+    const heldDirectly = atomicsCompareExchange(cells, epochAt, epoch, epoch + 1) === epoch
+    if (!heldDirectly && !this.tryEnter(ref)) return this.cellNotSaturated(cells, epochAt, tag)
+    const heldOwner = atomicsLoad(cells, ownerAt)
+    if (heldOwner === pid || heldOwner === PIPE_OWNER) atomicsOr(cursors, cursorAt, STOP)
+    const previous = atomicsAdd(cells, epochAt, -1)
+    if ((previous & CELL_HOLDS) === 1) this.releaseCell(index, previous >>> CELL_TAG_SHIFT)
+    return true
+  }
+  private tryEnter(ref: number): boolean {
     try {
-      const held = atomicsLoad(this.cellWords(index), at)
-      if (held === pid || held === PIPE_OWNER) atomicsOr(this.canonical(ref), 0, STOP)
-    } finally {
-      this.leave(ref)
+      return this.enter(ref)
+    } catch {
+      return false
     }
   }
+  private cellNotSaturated(cells: Int32Array, epochAt: number, tag: number): boolean {
+    const epoch = atomicsLoad(cells, epochAt)
+    return epoch >>> CELL_TAG_SHIFT !== tag || (epoch & CELL_HOLDS) !== CELL_HOLDS
+  }
   revoke(pid: number): void {
+    const owner = this.markRevoked(pid)
+    if (!owner) return
     try {
-      if (this.markRevoked(pid)) this.freezeCells(pid)
+      this.freezeCells(pid)
     } finally {
       notify(this.wake)
     }
@@ -457,10 +530,11 @@ export class PipePublicationRegistry {
    */
   collectProcess(pid: number): void {
     const owner = this.markRevoked(pid)
+    if (!owner) return
     try {
-      if (owner) this.freezeCells(pid)
+      this.freezeCells(pid)
     } finally {
-      if (owner) atomicsCompareExchange(this.owners, owner.slot, owner.value, NO_OWNER)
+      atomicsCompareExchange(this.owners, owner.slot, owner.value, NO_OWNER)
       notify(this.wake)
     }
   }

@@ -218,7 +218,8 @@ class KindAudit {
   ring(index: number, consumed: number, published: number): void {
     const entries = this.kind.entries(index)
     for (let page = 0; page < entries.length; page++) {
-      const [id, tag] = halves(Atomics.load(entries, page))
+      const [lowWord, tag] = halves(Atomics.load(entries, page))
+      const id = lowWord & 0xffff
       if (!id) continue
       const where = `ring ${index} ${this.kind.name} page ${page} (id ${id - 1}, lap ${tag})`
       this.own(where, id - 1, index)

@@ -866,7 +866,7 @@ describe("ordered record adversarial boundaries", () => {
         !inserted &&
         array instanceof BigInt64Array &&
         array.buffer === commit.buffer &&
-        array.byteOffset === commit.byteOffset
+        array.byteOffset + index * array.BYTES_PER_ELEMENT === commit.byteOffset
       ) {
         inserted = true
         writer.tryWrite([encode.encode("first")])

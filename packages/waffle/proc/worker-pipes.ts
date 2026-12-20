@@ -2,6 +2,7 @@ import { OpenDescription } from "../core/descriptors.js"
 import { requireBootstrapClaim, type BootstrapClaimed } from "../core/control/bootstrap-claim.ts"
 import {
   Int32ArrayConstructor,
+  atomicsLoad,
   isInstance,
   isSharedArrayBuffer,
   sharedArrayBufferByteLength,
@@ -9,7 +10,7 @@ import {
   typedArrayByteOffset,
 } from "./intrinsics.ts"
 import { PipeDirection } from "../core/slot-kind.js"
-import { allocatePipeBuffer } from "./pipe/control.js"
+import { allocatePipeBuffer, waitChangedMacrotask } from "./pipe/control.js"
 import {
   PipeController,
   PipeEndpoint,
@@ -354,9 +355,17 @@ interface AttachedPipe {
   /** Made for the fs kernel's FIFO holder: no process owner's pipe directory mirrors it. */
   readonly kernel?: true
 }
+interface ClosurePump {
+  readonly wake: Int32Array
+  readonly buffer: SharedArrayBuffer
+  readonly byteOffset: number
+  readonly pipes: Map<string, PipeController>
+  stopped: boolean
+}
 /** One controller per pipe, identified across structured-cloned SAB wrappers by its stable id. */
 export class WorkerPipeBroker {
   private readonly controllers = new Map<string, AttachedPipe>()
+  private readonly closurePumps = new Map<SharedArrayBuffer, Map<number, ClosurePump>>()
   private disposed = false
   constructor(private readonly options: WorkerPipeBrokerOptions = {}) {}
   get size(): number {
@@ -375,12 +384,8 @@ export class WorkerPipeBroker {
     const existing = this.controllers.get(handle.id)
     if (existing) return existing.controller
     if (this.options.returns?.pending(handle.id) || !servesUse(handle)) return RETIRED_PIPE
-    let controller: PipeController | undefined = undefined
-    controller = attachPipeController(handle, {
+    const controller = attachPipeController(handle, {
       allocateShared: this.options.allocateShared,
-      onClosed: () => {
-        if (controller) this.retire(handle.id, controller)
-      },
     })
     this.controllers.set(handle.id, {
       controller,
@@ -388,6 +393,7 @@ export class WorkerPipeBroker {
     })
     if (root !== undefined) this.options.forward?.register(root, pipeSharedHandle(handle))
     if (controller.closed) this.retire(handle.id, controller)
+    else this.watchClosure(handle.id, controller)
     return controller
   }
   /**
@@ -410,16 +416,14 @@ export class WorkerPipeBroker {
    */
   createKernelPipe(root: number, registry: PipePublicationRegistry): PipeSharedHandle {
     if (this.disposed) throw new Error("worker pipe broker is disposed")
-    let controller: PipeController | undefined = undefined
-    controller = new PipeController({
+    const controller = new PipeController({
       registry,
       allocateShared: this.options.allocateShared,
-      onClosed: () => {
-        if (controller) this.retire(id, controller)
-      },
     })
     const id = controller.sharedHandle().id
     this.controllers.set(id, { controller, root, kernel: true })
+    if (controller.closed) this.retire(id, controller)
+    else this.watchClosure(id, controller)
     return controller.sharedHandle()
   }
   /** The kernel asks to map pipe `id`. False once the pipe retired: its buffer may be reused. */
@@ -488,12 +492,57 @@ export class WorkerPipeBroker {
     for (const { controller } of this.controllers.values())
       controller.acknowledgeWorkerStopped(deadImageId)
   }
+  private watchClosure(id: string, controller: PipeController): void {
+    const wake = controller.notification
+    const buffer = typedArrayBuffer(wake) as SharedArrayBuffer
+    const byteOffset = typedArrayByteOffset(wake)
+    let byOffset = this.closurePumps.get(buffer)
+    if (!byOffset) {
+      byOffset = new Map()
+      this.closurePumps.set(buffer, byOffset)
+    }
+    let pump = byOffset.get(byteOffset)
+    let created = false
+    if (!pump || pump.stopped) {
+      pump = { wake, buffer, byteOffset, pipes: new Map(), stopped: false }
+      byOffset.set(byteOffset, pump)
+      created = true
+    }
+    pump.pipes.set(id, controller)
+    if (created) void this.runClosurePump(pump)
+  }
+  private unwatchClosure(id: string, controller: PipeController): void {
+    const wake = controller.notification
+    const buffer = typedArrayBuffer(wake) as SharedArrayBuffer
+    const byteOffset = typedArrayByteOffset(wake)
+    const byOffset = this.closurePumps.get(buffer)
+    const pump = byOffset?.get(byteOffset)
+    if (!pump) return
+    pump.pipes.delete(id)
+    if (pump.pipes.size > 0 || pump.stopped) return
+    pump.stopped = true
+    byOffset!.delete(byteOffset)
+    if (byOffset!.size === 0) this.closurePumps.delete(buffer)
+  }
+  private async runClosurePump(pump: ClosurePump): Promise<void> {
+    while (!this.disposed && !pump.stopped && pump.pipes.size > 0) {
+      const observed = atomicsLoad(pump.wake, 0)
+      for (const [id, controller] of pump.pipes) {
+        if (this.disposed || pump.stopped) return
+        controller.sweepLifecycle()
+        if (controller.closed) this.retire(id, controller)
+      }
+      if (this.disposed || pump.stopped || pump.pipes.size === 0) return
+      await waitChangedMacrotask(pump.wake, observed)
+    }
+  }
   private retire(id: string, controller: PipeController): void {
     // EOF is not terminal: readers may still drain committed bytes, and inherited child
     // endpoints outlive their creator. Only the shared all-references-closed state retires.
     const attached = this.controllers.get(id)
     // Attached first: the buffer of a pipe that has retired may serve another one.
     if (attached?.controller !== controller || !controller.closed) return
+    this.unwatchClosure(id, controller)
     this.controllers.delete(id)
     controller.dispose()
     if (attached.root === undefined || attached.kernel) return
@@ -506,6 +555,10 @@ export class WorkerPipeBroker {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    for (const byOffset of this.closurePumps.values()) {
+      for (const pump of byOffset.values()) pump.stopped = true
+    }
+    this.closurePumps.clear()
     for (const { controller } of this.controllers.values()) controller.dispose()
     this.controllers.clear()
   }

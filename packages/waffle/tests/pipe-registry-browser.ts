@@ -72,10 +72,12 @@ export async function holdPipeWrite({
   await startWorkerLifetime(lifetime, (message) => globalThis.postMessage(message))
   const state = new PipeState(handle)
   const ring = state.writers[handle.slot]!
-  const pause = () => {
-    globalThis.postMessage("paused")
-    Atomics.wait(gate, 0, 0)
-    return false
+  const pause = {
+    get live(): boolean {
+      globalThis.postMessage("paused")
+      Atomics.wait(gate, 0, 0)
+      return false
+    },
   }
   ring.write(
     [new Uint8Array(size)],

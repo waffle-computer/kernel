@@ -1016,3 +1016,75 @@ test("uncomposed codecs fail explicitly on unsupported streams and tokens", () =
   expect(() => codec.export(descriptors.get(fd)!, 2)).toThrow("unsupported")
   expect(() => codec.import({ kind: "unknown" }, 2)).toThrow("unsupported")
 })
+
+test("continuous shared-wake pipe traffic does not starve page MessagePort tasks", async () => {
+  const { broker, host, registry } = pairFixture()
+  const pairs = Array.from({ length: 4 }, () => host.createPipe())
+  for (const [reader] of pairs) broker.attach(reader.handle(), 1)
+  let standaloneClosed = false
+  const standalone = new PipeController({
+    registry,
+    onClosed: () => {
+      standaloneClosed = true
+    },
+  })
+  const standaloneRead = standalone.retain(1, "read")
+  const standaloneWrite = standalone.retain(1, "write")
+  cleanups.push(() => {
+    standaloneRead.close()
+    standaloneWrite.close()
+    standalone.dispose()
+    for (const [reader, writer] of pairs) {
+      reader.close()
+      writer.close()
+    }
+  })
+
+  const stop = new Int32Array(new SharedArrayBuffer(4))
+  const ready = new Int32Array(new SharedArrayBuffer(4))
+  const spinner = new Worker(
+    `
+      const { workerData } = require("node:worker_threads");
+      const { wake, stop, ready } = workerData;
+      Atomics.store(ready, 0, 1);
+      Atomics.notify(ready, 0);
+      while (Atomics.load(stop, 0) === 0) {
+        Atomics.add(wake, 0, 1);
+        Atomics.notify(wake, 0);
+      }
+    `,
+    { eval: true, workerData: { wake: registry.wake, stop, ready } },
+  )
+  const channel = new MessageChannel()
+  try {
+    while (Atomics.load(ready, 0) === 0) await Bun.sleep(1)
+    for (let i = 0; i < 10; i++) {
+      const received = new Promise<number>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`MessagePort starved at turn ${i}`)), 5000)
+        channel.port2.onmessage = (event) => {
+          clearTimeout(timer)
+          resolve(event.data as number)
+        }
+      })
+      channel.port1.postMessage(i)
+      expect(await received).toBe(i)
+    }
+    expect(broker.size).toBe(pairs.length)
+    expect(standaloneClosed).toBe(false)
+  } finally {
+    Atomics.store(stop, 0, 1)
+    channel.port1.close()
+    channel.port2.close()
+    await spinner.terminate()
+  }
+  for (const [reader, writer] of pairs) {
+    reader.close()
+    writer.close()
+  }
+  standaloneRead.close()
+  standaloneWrite.close()
+  await expectRetired(broker)
+  const deadline = performance.now() + 1000
+  while (!standaloneClosed && performance.now() < deadline) await Bun.sleep(1)
+  expect(standaloneClosed).toBe(true)
+})
