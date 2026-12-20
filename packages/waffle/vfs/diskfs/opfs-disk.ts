@@ -1,3 +1,4 @@
+import { ReserveGrowthError, type ReserveSize } from "./reserve-file.js"
 import { bytesEqual } from "../bytes.js"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
 import type { StorageErrorDetail } from "../runtime-error.js"
@@ -372,7 +373,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     return lengths
   }
 
-  async holdReserve(bytes?: number): Promise<number> {
+  async holdReserve(bytes?: ReserveSize): Promise<number> {
     this.assertWritable()
     const { reserved } = await this.send({ kind: OpfsIoKind.HOLD_RESERVE, bytes })
     if (reserved === undefined) throw new Error("OPFS reserve length missing")
@@ -569,7 +570,10 @@ export class OpfsExtentDisk implements ExtentDisk {
       if (!this.starting && response.code === OpfsIoErrorCode.STORAGE_HANDOFF_TIMEOUT) {
         throw new VfsErrnoError(Errno.EIO, response.message)
       }
-      throw opfsIoError(response)
+      const error = opfsIoError(response)
+      if (!this.faulted && response.reserveBefore !== undefined)
+        throw new ReserveGrowthError(response.reserveBefore, error)
+      throw error
     }
     return response
   }
