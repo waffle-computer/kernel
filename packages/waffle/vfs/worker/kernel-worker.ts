@@ -144,6 +144,7 @@ import {
   isSocketScopeRequest,
   type SocketScopeRequest,
 } from "./socket-scopes.js"
+import { BackgroundSyncScheduler, type BackgroundSyncClock } from "./host/background-sync.js"
 import {
   checkDisks,
   closeDisks,
@@ -157,10 +158,6 @@ interface WorkerMessageScope {
   onmessage: ((event: MessageEvent) => void) | null
   postMessage(message: unknown, transfer?: Transferable[]): void
 }
-
-/** How soon a failed background commit is tried again, and the longest wait it backs off to. */
-const FIRST_COMMIT_RETRY_MS = 1_000
-const MAX_COMMIT_RETRY_MS = 30_000
 
 /** How long one attempt of a storage park may hold requests at closed gates. */
 const DEFAULT_PARK_BUDGET_MS = 1_500
@@ -240,6 +237,8 @@ export interface KernelWorkerHostOptions {
   readonly joinAdmitted?: (join: () => Promise<void>) => Promise<void>
   /** How long one attempt of a storage park may hold requests (default 1,500 ms). */
   readonly parkBudgetMs?: number
+  /** Monotonic clock and timer source for background sync scheduling. */
+  readonly backgroundSyncClock?: BackgroundSyncClock
 }
 
 /**
@@ -295,7 +294,7 @@ export class VfsKernelWorkerHost {
   private readonly spawns: SpawnHost
   private config: KernelWorkerInitConfig = { mounts: [] }
   private nextViewId = 1
-  private bgSyncTimer: ReturnType<typeof setTimeout> | undefined
+  private readonly bgSync: BackgroundSyncScheduler
   private initialized = false
   private initPromise: Promise<void> | undefined
   /** Where the diskfs root at `/` is stored, once it mounted. */
@@ -564,33 +563,19 @@ export class VfsKernelWorkerHost {
       this.engine,
     )
     this.viewHost = new RuntimeViewHost(this.engine, this.supervisor)
+    this.bgSync = new BackgroundSyncScheduler(
+      {
+        canSync: () => !this.disposed && this.initialized && this.ownedDisks().length > 0,
+        isParked: () => this.storagePark?.parked === true,
+        hasUnsavedDisks: () => this.unsavedDisks().length > 0,
+        syncAll: () => this.engine.syncAll(SyncCaller.KERNEL),
+        retryCommits: () => this.retryCommits(),
+      },
+      options.backgroundSyncClock,
+    )
     this.unsubAutoSync = this.engine.onNamespaceChange(() => {
-      this.scheduleBackgroundSync()
+      this.bgSync.noteChange()
     })
-  }
-
-  private scheduleBackgroundSync(): void {
-    if (this.disposed || !this.initialized || this.ownedDisks().length === 0) return
-    if (this.bgSyncTimer !== undefined) clearTimeout(this.bgSyncTimer)
-    this.bgSyncTimer = setTimeout(() => {
-      this.bgSyncTimer = undefined
-      if (this.disposed || this.ownedDisks().length === 0) return
-      const retry = () => this.scheduleCommitRetry(FIRST_COMMIT_RETRY_MS)
-      void this.engine.syncAll(SyncCaller.KERNEL).then(retry, retry)
-    }, 40)
-  }
-
-  /**
-   * After `delayMs`, try again the commits that failed while their writes wait in memory, such as
-   * for space another workspace frees. Tries less and less often, until none waits.
-   */
-  private scheduleCommitRetry(delayMs: number): void {
-    if (this.disposed || this.bgSyncTimer !== undefined || this.unsavedDisks().length === 0) return
-    this.bgSyncTimer = setTimeout(() => {
-      this.bgSyncTimer = undefined
-      const next = Math.min(2 * delayMs, MAX_COMMIT_RETRY_MS)
-      void this.retryCommits().then(() => this.scheduleCommitRetry(next))
-    }, delayMs)
   }
 
   private unsavedDisks(): MountedDiskHandle[] {
@@ -969,9 +954,10 @@ export class VfsKernelWorkerHost {
       case KernelRequestType.SYNC:
         return ok(req.id, await this.engine.syncAll(SyncCaller.PAGE))
       case KernelRequestType.PARK_STORAGE:
-        return ok(req.id, await (await this.storageParkLoaded()).park())
+        return ok(req.id, await this.parkStorage())
       case KernelRequestType.REATTACH_STORAGE:
         await (await this.storageParkLoaded()).reattach()
+        this.bgSync.onReattached()
         return ok(req.id)
       case KernelRequestType.CHECK_STORAGE:
         await checkDisks(this.mountedDisks)
@@ -1466,6 +1452,16 @@ export class VfsKernelWorkerHost {
     } catch {}
   }
 
+  /** Park every OPFS volume and drop pre-park background sync scheduling once parked. */
+  private async parkStorage(): Promise<boolean> {
+    const park = await this.storageParkLoaded()
+    try {
+      return await park.park()
+    } finally {
+      if (park.parked) this.bgSync.onParked()
+    }
+  }
+
   /** The storage park coordinator, loaded with the first park: a kernel that never parks skips it. */
   private storageParkLoaded(): Promise<StoragePark> {
     this.storageParkLoading ??= import("../ownership/storage-park.js").then(({ StoragePark }) => {
@@ -1607,10 +1603,7 @@ export class VfsKernelWorkerHost {
     // The page answers until it disposes the kernel; from here on nothing waits for an answer.
     this.page.stop()
     this.unsubAutoSync()
-    if (this.bgSyncTimer !== undefined) {
-      clearTimeout(this.bgSyncTimer)
-      this.bgSyncTimer = undefined
-    }
+    this.bgSync.dispose()
     const failures: unknown[] = []
     const attempt = async (step: () => Promise<unknown>) => {
       try {
