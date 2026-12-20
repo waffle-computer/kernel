@@ -475,6 +475,73 @@ async function compilePrograms(
   await runBounded(compileTasks, concurrency, signal)
 }
 
+type CaseEntry = readonly [string, Readonly<Record<string, number>>]
+
+function verifyProgramModules(
+  binaryDir: string,
+  programs: readonly string[],
+  wasms: Map<string, Uint8Array<ArrayBuffer>>,
+): void {
+  for (const program of programs) {
+    const wasm = new Uint8Array(readFileSync(join(binaryDir, `${program}.wasm`)))
+    checkLink(program, wasm)
+    wasms.set(program, wasm)
+  }
+}
+
+async function runOracleCase(
+  binaryDir: string,
+  runsRoot: string,
+  program: string,
+  mode: string,
+  code: number,
+  oracleOutputs: Map<string, Oracle>,
+  taskSignal: AbortSignal,
+): Promise<void> {
+  const runCwd = join(runsRoot, `${program}-${mode}`)
+  mkdirSync(runCwd, { recursive: true })
+  const stdout = await invoke([join(binaryDir, program), mode], runCwd, code, taskSignal)
+  if (!stdout.length && !program.startsWith("posix-"))
+    throw new Error(`Missing Linux output for ${mode}`)
+  oracleOutputs.set(`${program}\0${mode}`, { mode, code, stdout })
+}
+
+function buildOracleTasks(
+  binaryDir: string,
+  runsRoot: string,
+  entries: readonly CaseEntry[],
+  oracleOutputs: Map<string, Oracle>,
+): ((taskSignal: AbortSignal) => Promise<void>)[] {
+  const tasks: ((taskSignal: AbortSignal) => Promise<void>)[] = []
+  for (const [program, modes] of entries) {
+    for (const [mode, code] of Object.entries(modes)) {
+      tasks.push((taskSignal) =>
+        runOracleCase(binaryDir, runsRoot, program, mode, code, oracleOutputs, taskSignal),
+      )
+    }
+  }
+  return tasks
+}
+
+async function verifyCompiledArtifacts(options: {
+  readonly binaryDir: string
+  readonly scratchDir: string
+  readonly entries: readonly CaseEntry[]
+  readonly programs: readonly string[]
+  readonly concurrency: number
+  readonly wasms: Map<string, Uint8Array<ArrayBuffer>>
+  readonly oracleOutputs: Map<string, Oracle>
+  readonly signal: AbortSignal
+}): Promise<void> {
+  const { binaryDir, scratchDir, entries, programs, concurrency, wasms, oracleOutputs, signal } =
+    options
+  verifyProgramModules(binaryDir, programs, wasms)
+  const runsRoot = join(scratchDir, "runs")
+  mkdirSync(runsRoot, { recursive: true })
+  const oracleTasks = buildOracleTasks(binaryDir, runsRoot, entries, oracleOutputs)
+  await runBounded(oracleTasks, concurrency, signal)
+}
+
 async function compile(directory: string, signal: AbortSignal) {
   const entries = Object.entries(cases)
   const programs = entries.map(([program]) => program)
@@ -496,30 +563,17 @@ async function compile(directory: string, signal: AbortSignal) {
     signal,
     onCacheHit: (entryDir) => console.log(`Using cached pthread conformance binaries: ${entryDir}`),
     compile: (outputDir) => compilePrograms(outputDir, programs, concurrency, signal),
-    verify: async (binaryDir) => {
-      for (const program of programs) {
-        const wasm = new Uint8Array(readFileSync(join(binaryDir, `${program}.wasm`)))
-        checkLink(program, wasm)
-        wasms.set(program, wasm)
-      }
-      const runsRoot = join(directory, "runs")
-      mkdirSync(runsRoot, { recursive: true })
-      const oracleTasks: ((taskSignal: AbortSignal) => Promise<void>)[] = []
-      for (const [program, modes] of entries) {
-        for (const [mode, code] of Object.entries(modes)) {
-          const key = `${program}\0${mode}`
-          oracleTasks.push(async (taskSignal) => {
-            const runCwd = join(runsRoot, `${program}-${mode}`)
-            mkdirSync(runCwd, { recursive: true })
-            const stdout = await invoke([join(binaryDir, program), mode], runCwd, code, taskSignal)
-            if (!stdout.length && !program.startsWith("posix-"))
-              throw new Error(`Missing Linux output for ${mode}`)
-            oracleOutputs.set(key, { mode, code, stdout })
-          })
-        }
-      }
-      await runBounded(oracleTasks, concurrency, signal)
-    },
+    verify: (binaryDir) =>
+      verifyCompiledArtifacts({
+        binaryDir,
+        scratchDir: directory,
+        entries,
+        programs,
+        concurrency,
+        wasms,
+        oracleOutputs,
+        signal,
+      }),
   })
 
   return entries.map(([program, modes]): Fixture => {

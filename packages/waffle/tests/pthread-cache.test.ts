@@ -11,7 +11,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { startOwned } from "../scripts/owned-command.ts"
+import { CommandCleanupError, startOwned, type OwnedResult } from "../scripts/owned-command.ts"
 import {
   cacheEntryDir,
   cacheEntryReady,
@@ -107,6 +107,135 @@ test("partial cache publication preserves unrelated sentinel files and tolerates
   })
 })
 
+interface CoordinatedPublisher {
+  readonly id: string
+  readonly script: string
+  readonly waitsForGo: boolean
+}
+
+interface PublisherCoordinator {
+  readonly controller: AbortController
+  readonly goFile: string
+  failure: Error | undefined
+}
+
+function recordPublisherFailure(coordinator: PublisherCoordinator, error: Error): void {
+  if (coordinator.failure) return
+  coordinator.failure = error
+  coordinator.controller.abort(error)
+}
+
+function launchCoordinatedPublisher(
+  spec: CoordinatedPublisher,
+  coordinator: PublisherCoordinator,
+): Promise<OwnedResult> {
+  const command = startOwned([process.execPath, "-e", spec.script], {
+    output: "pipe",
+    signal: coordinator.controller.signal,
+    timeoutMs: CHILD_LIMIT_MS,
+  })
+  const settled = command.result.then(
+    (result) => {
+      if (spec.waitsForGo && !existsSync(coordinator.goFile)) {
+        recordPublisherFailure(
+          coordinator,
+          new Error(
+            `publisher ${spec.id} exited before readiness (code ${result.exitCode}): ${result.stderr}`,
+          ),
+        )
+      }
+      return result
+    },
+    (error: unknown) => {
+      const failure = error instanceof Error ? error : new Error(String(error))
+      recordPublisherFailure(coordinator, failure)
+      throw error
+    },
+  )
+  void settled.catch(() => undefined)
+  return settled
+}
+
+async function waitForPublishersReady(
+  readyDir: string,
+  expectedReady: number,
+  coordinator: PublisherCoordinator,
+  timeoutMs: number,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!coordinator.failure && readdirSync(readyDir).length < expectedReady) {
+    if (Date.now() >= deadline) {
+      const seen = readdirSync(readyDir).length
+      recordPublisherFailure(
+        coordinator,
+        new Error(`timed out waiting for ${expectedReady} publishers (saw ${seen})`),
+      )
+      return
+    }
+    await Bun.sleep(5)
+  }
+}
+
+function collectPublisherResults(
+  outcomes: readonly PromiseSettledResult<OwnedResult>[],
+  earlyFailure: Error | undefined,
+): OwnedResult[] {
+  let cleanupError: CommandCleanupError | undefined
+  let firstError: unknown
+  let hasError = false
+  const results: OwnedResult[] = []
+  for (const outcome of outcomes) {
+    if (outcome.status === "fulfilled") {
+      results.push(outcome.value)
+      continue
+    }
+    if (outcome.reason instanceof CommandCleanupError) cleanupError ??= outcome.reason
+    if (!hasError) {
+      hasError = true
+      firstError = outcome.reason
+    }
+  }
+  if (cleanupError) throw cleanupError
+  if (earlyFailure) throw earlyFailure
+  if (hasError) throw firstError
+  return results
+}
+
+async function runCoordinatedPublishers(
+  specs: readonly CoordinatedPublisher[],
+  readyDir: string,
+  goFile: string,
+  readyTimeoutMs = CHILD_LIMIT_MS,
+): Promise<OwnedResult[]> {
+  const coordinator: PublisherCoordinator = {
+    controller: new AbortController(),
+    goFile,
+    failure: undefined,
+  }
+  const expectedReady = specs.filter((spec) => spec.waitsForGo).length
+  const tracked: Promise<OwnedResult>[] = []
+  let outcomes: PromiseSettledResult<OwnedResult>[]
+  try {
+    for (const spec of specs) tracked.push(launchCoordinatedPublisher(spec, coordinator))
+    await waitForPublishersReady(readyDir, expectedReady, coordinator, readyTimeoutMs)
+    if (!coordinator.failure) writeFileSync(goFile, "go")
+  } catch (error) {
+    recordPublisherFailure(coordinator, error instanceof Error ? error : new Error(String(error)))
+  } finally {
+    outcomes = await Promise.allSettled(tracked)
+  }
+  return collectPublisherResults(outcomes, coordinator.failure)
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH"
+  }
+}
+
 test(
   "competing cold publishers leave the winning immutable entry intact with no leftover staging dirs",
   async () => {
@@ -121,8 +250,8 @@ test(
       writeFileSync(join(fixtureDir, "alpha.c"), "int main(void) { return 0; }\n")
       const key = computePthreadCacheKey(sampleKeyOptions(fixtureDir))
 
-      // Pre-publish a winning entry, record its directory and file inodes, then race two cold
-      // subprocess publishers against the same root and key simultaneously.
+      // Pre-publish a winning entry, record its directory and file inodes, then race cold
+      // subprocess publishers against both the existing entry and a fresh key simultaneously.
       const winnerEntry = publishCacheEntry({
         sourceDir: winnerSrc,
         cacheRoot,
@@ -133,7 +262,6 @@ test(
       const winnerDirIno = statSync(winnerEntry).ino
       const winnerFileIno = statSync(join(winnerEntry, "alpha.wasm")).ino
 
-      // Also test competing unseeded cold publishers synchronized at a start gate racing on a fresh key.
       const raceKey = computePthreadCacheKey(
         sampleKeyOptions(fixtureDir, { ccVersion: "cc (Test) 13.3.1" }),
       )
@@ -157,23 +285,21 @@ test(
           `console.log(published);`,
         ].join("\n")
 
-      const spawnPublisher = (src: string, targetKey: string, id: string, waitForGo: boolean) =>
-        startOwned([process.execPath, "-e", publishScript(src, targetKey, id, waitForGo)], {
-          output: "pipe",
-          timeoutMs: CHILD_LIMIT_MS,
-        }).result
-
-      const existingRace = spawnPublisher(racerSrc, key, "existing", false)
-      const coldRacers = [
-        spawnPublisher(winnerSrc, raceKey, "r0", true),
-        spawnPublisher(racerSrc, raceKey, "r1", true),
-        spawnPublisher(winnerSrc, raceKey, "r2", true),
-        spawnPublisher(racerSrc, raceKey, "r3", true),
-      ]
-      while (readdirSync(readyDir).length < coldRacers.length) await Bun.sleep(5)
-      writeFileSync(goFile, "go")
-
-      const results = await Promise.all([existingRace].concat(coldRacers))
+      const results = await runCoordinatedPublishers(
+        [
+          {
+            id: "existing",
+            script: publishScript(racerSrc, key, "existing", false),
+            waitsForGo: false,
+          },
+          { id: "r0", script: publishScript(winnerSrc, raceKey, "r0", true), waitsForGo: true },
+          { id: "r1", script: publishScript(racerSrc, raceKey, "r1", true), waitsForGo: true },
+          { id: "r2", script: publishScript(winnerSrc, raceKey, "r2", true), waitsForGo: true },
+          { id: "r3", script: publishScript(racerSrc, raceKey, "r3", true), waitsForGo: true },
+        ],
+        readyDir,
+        goFile,
+      )
 
       for (const ran of results) {
         expect(ran.stopped).toBe(false)
@@ -193,6 +319,48 @@ test(
     })
   },
   testCap(3, CHILD_LIMIT_MS),
+)
+
+test(
+  "a publisher exiting before readiness cancels and drains siblings before temp cleanup",
+  async () => {
+    await withTempDir(async (dir) => {
+      const readyDir = join(dir, "ready")
+      const goFile = join(dir, "go")
+      const pidFileA = join(dir, "sib-a.pid")
+      const pidFileB = join(dir, "sib-b.pid")
+      mkdirSync(readyDir, { recursive: true })
+      const waitingSibling = (id: string, pidFile: string) =>
+        [
+          'import { existsSync, writeFileSync } from "node:fs";',
+          `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+          `writeFileSync(${JSON.stringify(join(readyDir, id))}, "1");`,
+          `while (!existsSync(${JSON.stringify(goFile)})) await Bun.sleep(5);`,
+        ].join("\n")
+      const earlyExit = [
+        'import { existsSync } from "node:fs";',
+        `while (!existsSync(${JSON.stringify(pidFileA)}) || !existsSync(${JSON.stringify(pidFileB)})) await Bun.sleep(5);`,
+        'console.error("publisher crashed before ready");',
+        "process.exit(2);",
+      ].join("\n")
+
+      const run = runCoordinatedPublishers(
+        [
+          { id: "sib-a", script: waitingSibling("sib-a", pidFileA), waitsForGo: true },
+          { id: "sib-b", script: waitingSibling("sib-b", pidFileB), waitsForGo: true },
+          { id: "crashed", script: earlyExit, waitsForGo: true },
+        ],
+        readyDir,
+        goFile,
+      )
+
+      await expect(run).rejects.toThrow("publisher crashed exited before readiness (code 2)")
+      expect(existsSync(goFile)).toBe(false)
+      expect(pidAlive(Number(readFileSync(pidFileA, "utf8")))).toBe(false)
+      expect(pidAlive(Number(readFileSync(pidFileB, "utf8")))).toBe(false)
+    })
+  },
+  testCap(2, CHILD_LIMIT_MS),
 )
 
 test("same-path cache reuse hits on identical inputs and rebuilds when any input changes", async () => {

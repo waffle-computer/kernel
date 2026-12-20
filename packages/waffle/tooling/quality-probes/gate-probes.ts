@@ -2,6 +2,7 @@
 // sources that break them.
 import { rm, writeFile } from "node:fs/promises"
 import { join, relative } from "node:path"
+import { CommandCleanupError } from "../../scripts/owned-command.ts"
 import { mustFail, repository, root, runGate, runParallelProbes } from "./harness.ts"
 import { RESTRICTED_PROPERTY_CALLS, type ProbeWorkspace } from "./workspace.ts"
 
@@ -79,6 +80,18 @@ async function removeFiles(paths: readonly string[]): Promise<void> {
   for (const path of paths) await rm(path, { force: true })
 }
 
+async function withProbeFiles(paths: readonly string[], run: () => Promise<void>): Promise<void> {
+  let cleanupFailed = false
+  try {
+    await run()
+  } catch (error) {
+    if (error instanceof CommandCleanupError) cleanupFailed = true
+    throw error
+  } finally {
+    if (!cleanupFailed) await removeFiles(paths)
+  }
+}
+
 async function lintAndSiteProbes(workspace: ProbeWorkspace): Promise<void> {
   const { directory, site, shippedSeeds } = workspace
   const probeVar = join(directory, "probe-var.ts")
@@ -104,7 +117,12 @@ async function lintAndSiteProbes(workspace: ProbeWorkspace): Promise<void> {
     },
   ]
   const waffleChecks = baseChecks.concat(runtimeChecks, hostfsChecks)
-  try {
+  const files = [probeVar, probeGlobal, site].concat(
+    shippedSeeds.runtime,
+    shippedSeeds.hostfs,
+    shippedSeeds.relay,
+  )
+  await withProbeFiles(files, async () => {
     const [waffleLint, relayLint, siteCheck] = await runParallelProbes([
       (signal) => runGate(["lint"], {}, signal),
       (signal) => runGate(["--cwd", "../waffle-relay", "lint"], {}, signal),
@@ -119,15 +137,7 @@ async function lintAndSiteProbes(workspace: ProbeWorkspace): Promise<void> {
         match: (output) => output.includes("2322"),
       },
     ])
-  } finally {
-    await removeFiles(
-      [probeVar, probeGlobal, site].concat(
-        shippedSeeds.runtime,
-        shippedSeeds.hostfs,
-        shippedSeeds.relay,
-      ),
-    )
-  }
+  })
 }
 
 async function typeSourceFormatProbes(workspace: ProbeWorkspace): Promise<void> {
@@ -139,7 +149,7 @@ async function typeSourceFormatProbes(workspace: ProbeWorkspace): Promise<void> 
   )
   const probeRel = relative(root, probe)
   const jsRel = relative(root, javascript)
-  try {
+  await withProbeFiles([probe, javascript], async () => {
     const [toolingCheck, sourceCheck, formatCheck] = await runParallelProbes([
       (signal) => runGate(["check:tooling"], {}, signal),
       (signal) => runGate(["check:source"], {}, signal),
@@ -171,9 +181,7 @@ async function typeSourceFormatProbes(workspace: ProbeWorkspace): Promise<void> 
         match: (output) => output.includes(probeRel),
       },
     ])
-  } finally {
-    await removeFiles([probe, javascript])
-  }
+  })
 }
 
 async function unusedProbes(workspace: ProbeWorkspace): Promise<void> {
@@ -183,7 +191,7 @@ async function unusedProbes(workspace: ProbeWorkspace): Promise<void> {
   await writeFile(entry, "export const unusedEntryExport = 1;\n")
   const probeRel = relative(root, probe)
   const workerRel = relative(root, orphanWorker)
-  try {
+  await withProbeFiles([probe, orphanWorker, entry], async () => {
     const result = await runGate(["unused"])
     assertBatchFailed("unused", result, [
       {
@@ -202,9 +210,7 @@ async function unusedProbes(workspace: ProbeWorkspace): Promise<void> {
         match: (output) => output.includes("unusedEntryExport"),
       },
     ])
-  } finally {
-    await removeFiles([probe, orphanWorker, entry])
-  }
+  })
 }
 
 async function duplicateProbes(workspace: ProbeWorkspace): Promise<void> {
@@ -218,7 +224,7 @@ async function duplicateProbes(workspace: ProbeWorkspace): Promise<void> {
   await writeFile(structB, structuralCloneSource("qualityStructRenamed", 3))
   const exactRel = relative(root, exactCopy)
   const structRel = relative(root, structB)
-  try {
+  await withProbeFiles([probe, exactCopy, structA, structB], async () => {
     const [dupesResult] = await runParallelProbes([
       (signal) => runGate(["duplicates"], {}, signal),
       (signal) =>
@@ -242,9 +248,7 @@ async function duplicateProbes(workspace: ProbeWorkspace): Promise<void> {
         match: (output) => output.includes("has no baseline entry") && output.includes(structRel),
       },
     ])
-  } finally {
-    await removeFiles([probe, exactCopy, structA, structB])
-  }
+  })
 }
 
 export async function gateProbes(workspace: ProbeWorkspace): Promise<void> {

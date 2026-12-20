@@ -46,22 +46,46 @@ async function withTempDir(run: (dir: string) => Promise<void>): Promise<void> {
   }
 }
 
+const GrandchildMode = {
+  inherit: "inherit",
+  ignoreTerm: "ignore-term",
+  scrubbedEnv: "scrubbed-env",
+} as const
+type GrandchildMode = (typeof GrandchildMode)[keyof typeof GrandchildMode]
+
+const sleepBin = Bun.which("sleep") ?? "/usr/bin/sleep"
+
 function writeSlowSibling(
   scriptPath: string,
   pidFile: string,
   lateMarker: string,
-  ignoreTerm: boolean,
+  mode: GrandchildMode,
 ): void {
+  const ignoreTerm = mode === GrandchildMode.ignoreTerm
   const termHandler = ignoreTerm ? 'process.on("SIGTERM", () => {});' : ""
+  const spawnChild =
+    mode === GrandchildMode.scrubbedEnv
+      ? [
+          `const child = Bun.spawn([${JSON.stringify(sleepBin)}, "60"], {`,
+          '  env: { LANG: "C" },',
+          '  stdin: "ignore",',
+          '  stdout: "ignore",',
+          '  stderr: "ignore",',
+          "});",
+        ].join("\n")
+      : [
+          `const child = Bun.spawn([process.execPath, "-e", ${JSON.stringify(`${termHandler} setInterval(() => {}, 1000);`)}], {`,
+          '  stdin: "ignore",',
+          '  stdout: "ignore",',
+          '  stderr: "ignore",',
+          "});",
+        ].join("\n")
   writeFileSync(
     scriptPath,
     [
       'import { writeFileSync } from "node:fs";',
       termHandler,
-      `const child = Bun.spawn([process.execPath, "-e", ${JSON.stringify(`${termHandler} setInterval(() => {}, 1000);`)}], {`,
-      '  stdout: "ignore",',
-      '  stderr: "ignore",',
-      "});",
+      spawnChild,
       `writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify({ leader: process.pid, child: child.pid }));`,
       "await Bun.sleep(60_000);",
       `writeFileSync(${JSON.stringify(lateMarker)}, "escaped");`,
@@ -71,12 +95,12 @@ function writeSlowSibling(
 
 function driverEnv(nestedOwner: boolean): NodeJS.ProcessEnv {
   const env = { ...process.env }
-  if (nestedOwner) env.WAFFLE_OWNED_COMMAND = "outer-probe-owner"
+  if (nestedOwner) env.WAFFLE_OWNED_COMMAND = "outer"
   else delete env.WAFFLE_OWNED_COMMAND
   return env
 }
 
-async function runMismatchCase(nestedOwner: boolean): Promise<void> {
+async function runMismatchCase(nestedOwner: boolean, mode: GrandchildMode): Promise<void> {
   await withTempDir(async (dir) => {
     const slowScript = join(dir, "slow-sibling.ts")
     const fastScript = join(dir, "fast-mismatch.ts")
@@ -85,7 +109,7 @@ async function runMismatchCase(nestedOwner: boolean): Promise<void> {
     const reportFile = join(dir, "report.json")
     const driverScript = join(dir, "driver.ts")
 
-    writeSlowSibling(slowScript, pidFile, lateMarker, false)
+    writeSlowSibling(slowScript, pidFile, lateMarker, mode)
     writeFileSync(fastScript, 'console.error("actual diagnostic text"); process.exit(1);\n')
     writeFileSync(
       driverScript,
@@ -137,13 +161,19 @@ async function runMismatchCase(nestedOwner: boolean): Promise<void> {
 
 linuxTest(
   "a fast diagnostic mismatch drains and retires a detached live sibling and its grandchild before cleanup",
-  () => runMismatchCase(false),
+  () => runMismatchCase(false, GrandchildMode.inherit),
   testCap(2, CHILD_LIMIT_MS + OWNED_CLEANUP_MS),
 )
 
 linuxTest(
   "a fast diagnostic mismatch drains and retires a nested live sibling and its grandchild before cleanup",
-  () => runMismatchCase(true),
+  () => runMismatchCase(true, GrandchildMode.inherit),
+  testCap(2, CHILD_LIMIT_MS + OWNED_CLEANUP_MS),
+)
+
+linuxTest(
+  "a fast diagnostic mismatch under an outer owner drains and retires a scrubbed-env grandchild before cleanup",
+  () => runMismatchCase(true, GrandchildMode.scrubbedEnv),
   testCap(2, CHILD_LIMIT_MS + OWNED_CLEANUP_MS),
 )
 
@@ -160,8 +190,8 @@ linuxTest(
       const reportFile = join(dir, "report.json")
       const driverScript = join(dir, "driver.ts")
 
-      writeSlowSibling(slowA, pidFileA, lateA, true)
-      writeSlowSibling(slowB, pidFileB, lateB, true)
+      writeSlowSibling(slowA, pidFileA, lateA, GrandchildMode.ignoreTerm)
+      writeSlowSibling(slowB, pidFileB, lateB, GrandchildMode.ignoreTerm)
       writeFileSync(
         driverScript,
         [
