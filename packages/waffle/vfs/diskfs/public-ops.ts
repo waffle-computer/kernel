@@ -12,7 +12,6 @@ import {
   BLOCK_SIZE,
   MAX_FILE_SIZE,
   ROOT_CALLER,
-  type CommitReceipt,
   type DirectoryCursor,
   type EntryVersion,
   type InodeId,
@@ -292,7 +291,6 @@ export interface DiskfsReplaceContentOptions {
   readonly ifSize?: bigint
   readonly ifSingleLink?: boolean
   readonly opId?: string
-  readonly durable?: boolean
   readonly linkChainTag?: string
 }
 
@@ -300,7 +298,6 @@ export interface DiskfsReplaceSymlinkOptions {
   readonly exclusive?: boolean
   readonly expectEntry?: EntryVersion
   readonly opId?: string
-  readonly durable?: boolean
   readonly linkChainTag?: string
 }
 
@@ -312,7 +309,6 @@ export interface SealedExternalLinkRef {
 export interface DiskfsPublishTreeOptions {
   readonly exclusive: boolean
   readonly opId?: string
-  readonly durable?: boolean
   readonly linkChainTag?: string
   readonly externalLinks?: ReadonlyMap<InodeId, SealedExternalLinkRef>
 }
@@ -331,47 +327,6 @@ export interface DiskfsPublicOpResult {
   readonly replayed?: boolean
   readonly replayedDurable?: boolean
   readonly replayedCommit?: bigint
-}
-
-export interface DiskfsPublicCommitMeta {
-  readonly receipt: CommitReceipt
-  readonly durableCommitted: boolean
-  readonly durableWatermark?: CommitReceipt
-}
-
-type ReplayableOp = Pick<
-  DiskfsPublicOpResult,
-  "mutationSeq" | "replayed" | "replayedDurable" | "replayedCommit"
->
-
-/** The operation only answered a receipt that is durable already: it needs no commit. */
-export function replaysDurableReceipt(res: ReplayableOp): boolean {
-  return Boolean(res.replayed && res.replayedDurable)
-}
-
-/** What an operation reports of its commit: `applied` is the receipt it ended with. */
-export function publicCommitMeta(
-  volumeId: string,
-  durable: boolean,
-  res: ReplayableOp,
-  applied: CommitReceipt,
-): DiskfsPublicCommitMeta {
-  const skipCommit = Boolean(res.replayed && (!durable || res.replayedDurable))
-  const durableCommitted = durable && !skipCommit
-  const committed: CommitReceipt = skipCommit
-    ? {
-        kind: "durable",
-        volume: volumeId,
-        commit: res.replayedCommit ?? applied.commit,
-        throughMutation: res.mutationSeq,
-      }
-    : applied
-  const receipt = res.replayed ? { ...committed, throughMutation: res.mutationSeq } : committed
-  return {
-    receipt,
-    durableCommitted,
-    ...(durableCommitted ? { durableWatermark: committed } : {}),
-  }
 }
 
 /**
@@ -404,7 +359,7 @@ export async function applyDiskfsReplaceContent(
       }
       const committedRec = await host.btree.get(host.committedReceiptsRoot, key)
       // Idempotent retry: delete the unused stage and replay the stored receipt without touching
-      // live inodes. The caller closes the stage once this is committed.
+      // live inodes. The caller closes the stage once the operation is visible.
       await deleteStageRecord(host, stage)
       return {
         mutationSeq: rec.mutationSeq,

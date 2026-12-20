@@ -1,10 +1,10 @@
-import { bytesEqual, concatBytes, encodeBytePath } from "../bytes.js"
+import { bytesEqual, encodeBytePath } from "../bytes.js"
 import { DiskfsDriver } from "../diskfs/engine.js"
 import type { VfsEngine } from "../engine.js"
-import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
+import { Errno, isVfsErrnoError, VfsErrnoError, type ErrnoCode } from "../errno.js"
 import { readFromRevision } from "../ofd.js"
 import { ACCESS_EXEC, ACCESS_WRITE, checkInodeAccess } from "../permissions.js"
-import type { RootedPublishContext, VfsRootedFilesystem } from "../rooted.js"
+import type { RootedPublishContext } from "../rooted.js"
 import { TmpfsDriver } from "../tmpfs.js"
 import {
   WatchChangeKind,
@@ -12,7 +12,6 @@ import {
   DEFAULT_GUEST_UID,
   ROOT_CALLER,
   type CallerContext,
-  type CommitReceipt,
   type ContentVersion,
   type EntryVersion,
   type FileIdentity,
@@ -21,14 +20,10 @@ import {
 import { type KernelRequestType, type KernelWorkerRequest } from "./protocol.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 
-/** Rights are judged in `replacesExisting` or `matchReplaceCandidate`, against the entry found. */
-export const HOST_PUBLISH = { followFinalSymlink: false, requireParentWrite: false } as const
-
 const PUBLISH_MOUNT_FLAGS = { readOnly: false, noexec: false, nodev: false } as const
 
 export interface HostPublish {
-  readonly root: VfsRootedFilesystem
-  readonly leaf: Uint8Array
+  readonly path: Uint8Array
   readonly bytes: Uint8Array
   readonly mode: number
   readonly exclusive: boolean
@@ -119,15 +114,6 @@ export function emitHostPublish(
   )
 }
 
-/** Where a symlink at `link` points: absolute targets as-is, relative ones from its directory. */
-export function symlinkReferent(link: Uint8Array, target: Uint8Array): Uint8Array {
-  if (target[0] === 0x2f) return target
-  let end = link.byteLength
-  while (end > 1 && link[end - 1] === 0x2f) end--
-  const slash = link.lastIndexOf(0x2f, end - 1)
-  return concatBytes([link.subarray(0, slash + 1), target])
-}
-
 function hasErrno(err: unknown, errno: number): boolean {
   return isVfsErrnoError(err) && err.errno === errno
 }
@@ -205,6 +191,20 @@ export interface ConditionalReplaceResult {
   readonly contentVersion: ContentVersion
 }
 
+const CONDITIONAL_PUBLISH_OPTIONS = {
+  caller: ROOT_CALLER,
+  followFinalSymlink: false,
+  directoryErrno: Errno.EAGAIN,
+  mapResolveError: mapConditionalResolveError,
+} as const
+
+function mapConditionalResolveError(err: unknown): never {
+  if (hasErrno(err, Errno.ENOENT) || hasErrno(err, Errno.ENOTDIR)) {
+    throw new VfsErrnoError(Errno.EAGAIN, "Conditional writeFile target does not exist")
+  }
+  throw err
+}
+
 /**
  * Conditional whole-file replacement (`ifContent` + optional `ifIdentity`/`ifContentVersion`)
  * without following a final symlink and without creating a missing file or directory.
@@ -219,66 +219,52 @@ export async function replaceWholeFileIfMatches(
   ifContentVersion: ContentVersion | undefined,
 ): Promise<ConditionalReplaceResult> {
   const target = encodeBytePath(path)
-  if (isDirectoryLeaf(lastComponent(target))) {
+  const inspected = await engine
+    .inspectPathPublish(target, {
+      caller: ROOT_CALLER,
+      followFinalSymlink: false,
+      directoryErrno: Errno.EAGAIN,
+    })
+    .catch(mapConditionalResolveError)
+  if (inspected.trailingSlash) {
     throw new VfsErrnoError(Errno.EAGAIN, "Conditional writeFile requires a regular file")
   }
-  const parent = await openConditionalParent(engine, target)
-  try {
-    if (parent.trailingSlash) {
-      throw new VfsErrnoError(Errno.EAGAIN, "Conditional writeFile requires a regular file")
-    }
-    const driver = engine.getDriverForMount(parent.mountId)
-    if (durable && !(driver instanceof DiskfsDriver)) {
-      throw new VfsErrnoError(Errno.ENOTSUP, `A ${driver?.kind} mount cannot commit durably`)
-    }
-    if (driver instanceof TmpfsDriver) {
-      return await publishConditionalTmpfs(
-        engine,
-        driver,
-        parent.parentRoot,
-        parent.leaf,
-        bytes,
-        ifContent,
-        ifIdentity,
-        ifContentVersion,
-      )
-    }
-    if (driver instanceof DiskfsDriver) {
-      return await publishConditionalDiskfs(
-        engine,
-        driver,
-        parent.mountId,
-        parent.parentRoot,
-        parent.leaf,
-        bytes,
-        durable,
-        ifContent,
-        ifIdentity,
-        ifContentVersion,
-      )
-    }
-    return await rejectConditionalUnsupported(engine, parent.parentRoot, parent.leaf)
-  } finally {
-    await parent.parentRoot.close()
+  if (durable && !(inspected.driver instanceof DiskfsDriver)) {
+    throw new VfsErrnoError(Errno.ENOTSUP, `A ${inspected.driver.kind} mount cannot commit durably`)
   }
-}
-
-async function openConditionalParent(engine: VfsEngine, target: Uint8Array) {
-  try {
-    return await engine.openParentRootForPath(target, ROOT_CALLER)
-  } catch (err) {
-    if (hasErrno(err, Errno.ENOENT) || hasErrno(err, Errno.ENOTDIR)) {
-      throw new VfsErrnoError(Errno.EAGAIN, "Conditional writeFile target does not exist")
-    }
-    throw err
+  if (inspected.readOnly) {
+    throw new VfsErrnoError(Errno.EROFS, "Mount is read-only")
   }
+  if (inspected.driver instanceof TmpfsDriver) {
+    return publishConditionalTmpfs(
+      engine,
+      inspected.driver,
+      target,
+      bytes,
+      ifContent,
+      ifIdentity,
+      ifContentVersion,
+    )
+  }
+  if (inspected.driver instanceof DiskfsDriver) {
+    return publishConditionalDiskfs(
+      engine,
+      inspected.driver,
+      target,
+      bytes,
+      durable,
+      ifContent,
+      ifIdentity,
+      ifContentVersion,
+    )
+  }
+  return rejectConditionalUnsupported(engine, target)
 }
 
 async function publishConditionalTmpfs(
   engine: VfsEngine,
   driver: TmpfsDriver,
-  root: VfsRootedFilesystem,
-  leaf: Uint8Array,
+  path: Uint8Array,
   bytes: Uint8Array,
   ifContent: Uint8Array,
   ifIdentity: FileIdentity | undefined,
@@ -286,14 +272,21 @@ async function publishConditionalTmpfs(
 ): Promise<ConditionalReplaceResult> {
   let file!: FileIdentity
   let contentVersion!: ContentVersion
-  await engine.runRootedPublish(root, leaf, HOST_PUBLISH, async (ctx) => {
-    if (ctx.driver !== driver) throw new VfsErrnoError(Errno.EXDEV, "Mount changed")
-    const expectEntry = await matchReplaceCandidate(ctx, ifContent, ifIdentity, ifContentVersion)
-    const published = replaceTmpfsWithExpected(driver, ctx, bytes, expectEntry)
-    file = published.entryVersion.file
-    contentVersion = published.entryVersion.content
-    await emitHostPublish(ctx, true, published.inode.ino, published)
-  })
+  await engine.runPathPublish(
+    path,
+    { ...CONDITIONAL_PUBLISH_OPTIONS, requireParentWrite: false },
+    async (ctx) => {
+      if (ctx.trailingSlash) {
+        throw new VfsErrnoError(Errno.EAGAIN, "Conditional writeFile requires a regular file")
+      }
+      if (ctx.driver !== driver) throw new VfsErrnoError(Errno.EXDEV, "Mount changed")
+      const expectEntry = await matchReplaceCandidate(ctx, ifContent, ifIdentity, ifContentVersion)
+      const published = replaceTmpfsWithExpected(driver, ctx, bytes, expectEntry)
+      file = published.entryVersion.file
+      contentVersion = published.entryVersion.content
+      await emitHostPublish(ctx, true, published.inode.ino, published)
+    },
+  )
   return { durable: false, file, contentVersion }
 }
 
@@ -302,16 +295,23 @@ type DiskfsCommitResult =
   | Awaited<ReturnType<DiskfsDriver["replaceContentFromStage"]>>
   | Awaited<ReturnType<DiskfsDriver["commitFileStage"]>>
 
+export interface StagedPathPublishOptions {
+  readonly caller: CallerContext
+  readonly followFinalSymlink: boolean
+  readonly directoryErrno?: ErrnoCode
+  readonly mapResolveError?: (error: unknown) => never
+}
+
 /**
  * Shared diskfs staged publish lifecycle for both ordinary host writes and conditional
- * in-place replacements: stages bytes, runs the caller's publish callback under
- * `runRootedPublish`, aborts the stage on failure, and emits durable commit notifications.
+ * in-place replacements: stages bytes once, walks `path` from `/` under `runPathPublish` on
+ * every turn (including re-entry), and aborts the stage on failure.
  */
 export async function runDiskfsStagedPublish<T>(
   engine: VfsEngine,
   driver: DiskfsDriver,
-  root: VfsRootedFilesystem,
-  leaf: Uint8Array,
+  path: Uint8Array,
+  publishOptions: StagedPathPublishOptions,
   bytes: Uint8Array,
   stageMeta: Parameters<DiskfsDriver["openFileStage"]>[0],
   durable: boolean,
@@ -325,55 +325,47 @@ export async function runDiskfsStagedPublish<T>(
   }>,
 ): Promise<{ readonly durable: boolean; readonly value: T }> {
   const stage = await driver.openFileStage(stageMeta)
-  let durableCommitted = false
-  let watermark: CommitReceipt | undefined
-  let value!: T
   try {
     if (bytes.byteLength > 0) await driver.appendFileStage(stage, bytes)
-    await engine.runRootedPublish(root, leaf, HOST_PUBLISH, async (ctx) => {
-      if (ctx.driver !== driver) throw new VfsErrnoError(Errno.EXDEV, "Mount changed")
-      const result = await commit(ctx, stage)
-      value = result.value
-      await emitHostPublish(ctx, result.replace, result.committed.targetIno, result.committed)
-      durableCommitted =
-        "durableCommitted" in result.committed ? result.committed.durableCommitted : durable
-      watermark =
-        ("durableWatermark" in result.committed ? result.committed.durableWatermark : undefined) ??
-        result.committed.receipt
-    })
+    const value = await engine.runPathPublish(
+      path,
+      { ...publishOptions, requireParentWrite: false },
+      async (ctx) => {
+        if (ctx.driver !== driver) throw new VfsErrnoError(Errno.EXDEV, "Mount changed")
+        const result = await commit(ctx, stage)
+        await emitHostPublish(ctx, result.replace, result.committed.targetIno, result.committed)
+        return result.value
+      },
+    )
+    return { durable, value }
   } catch (err) {
     await driver.abortFileStage(stage).catch(() => {})
     throw err
   }
-  if (!durable || !watermark) return { durable: false, value }
-  await engine.notifyDurableCommit(driver.volumeId, watermark)
-  return { durable: durableCommitted && watermark.kind === "durable", value }
 }
 
 async function publishConditionalDiskfs(
   engine: VfsEngine,
   driver: DiskfsDriver,
-  mountId: string,
-  root: VfsRootedFilesystem,
-  leaf: Uint8Array,
+  path: Uint8Array,
   bytes: Uint8Array,
   durable: boolean,
   ifContent: Uint8Array,
   ifIdentity: FileIdentity | undefined,
   ifContentVersion: ContentVersion | undefined,
 ): Promise<ConditionalReplaceResult> {
-  if (engine.listMounts().find((mount) => mount.id === mountId)?.readOnly) {
-    throw new VfsErrnoError(Errno.EROFS, "Mount is read-only")
-  }
   const { durable: committedDurable, value } = await runDiskfsStagedPublish(
     engine,
     driver,
-    root,
-    leaf,
+    path,
+    CONDITIONAL_PUBLISH_OPTIONS,
     bytes,
     { mode: 0o644, uid: DEFAULT_GUEST_UID, gid: DEFAULT_GUEST_GID },
     durable,
     async (ctx, stage) => {
+      if (ctx.trailingSlash) {
+        throw new VfsErrnoError(Errno.EAGAIN, "Conditional writeFile requires a regular file")
+      }
       const expectEntry = await matchReplaceCandidate(ctx, ifContent, ifIdentity, ifContentVersion)
       const committed = await replaceDiskfsWithExpected(driver, stage, ctx, durable, expectEntry)
       return {
@@ -389,14 +381,14 @@ async function publishConditionalDiskfs(
   return { durable: committedDurable, file: value.file, contentVersion: value.contentVersion }
 }
 
-async function rejectConditionalUnsupported(
-  engine: VfsEngine,
-  root: VfsRootedFilesystem,
-  leaf: Uint8Array,
-): Promise<never> {
-  await engine.runRootedPublish(root, leaf, HOST_PUBLISH, async () => {
-    throw new VfsErrnoError(Errno.EAGAIN, "Conditional writeFile target does not match")
-  })
+async function rejectConditionalUnsupported(engine: VfsEngine, path: Uint8Array): Promise<never> {
+  await engine.runPathPublish(
+    path,
+    { ...CONDITIONAL_PUBLISH_OPTIONS, requireParentWrite: false },
+    async () => {
+      throw new VfsErrnoError(Errno.EAGAIN, "Conditional writeFile target does not match")
+    },
+  )
   throw new VfsErrnoError(Errno.EAGAIN, "Conditional writeFile target does not match")
 }
 
@@ -475,6 +467,7 @@ async function replaceDiskfsWithExpected(
 ) {
   try {
     return await driver.replaceContentFromStage(stage, ctx.parent.ino, ctx.leaf, {
+      turn: ctx.turn,
       durable,
       expectEntry,
     })
@@ -484,17 +477,4 @@ async function replaceDiskfsWithExpected(
     }
     throw err
   }
-}
-
-export function isDirectoryLeaf(leaf: Uint8Array): boolean {
-  if (leaf.byteLength === 0) return true
-  if (leaf.byteLength > 2 || leaf[0] !== 0x2e) return false
-  return leaf.byteLength === 1 || leaf[1] === 0x2e
-}
-
-/** The final component of `path`, ignoring trailing slashes; empty for the root. */
-export function lastComponent(path: Uint8Array): Uint8Array {
-  let end = path.byteLength
-  while (end > 0 && path[end - 1] === 0x2f) end--
-  return path.subarray(path.lastIndexOf(0x2f, end - 1) + 1, end)
 }
