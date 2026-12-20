@@ -75,13 +75,11 @@ export function observeClear(
     while (!stopped && elements.length) {
       const clear = ready(ctx, elements.at(-1)!, deadline)
       if (stopped || expired(deadline)) return stop()
-      if (!clear) {
-        frame = requestAnimationFrame(check)
-        return
-      }
+      if (!clear) break
       elements.pop()
     }
-    stop()
+    if (stopped || !elements.length) return stop()
+    frame = requestAnimationFrame(check)
   }
   const timer = setTimeout(stop, deadline - performance.timeOrigin - performance.now())
   document.addEventListener("visibilitychange", stop)
