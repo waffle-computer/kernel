@@ -1,7 +1,7 @@
 # Build C programs with Waffle libc
 
 Use the sysroot that matches your runtime and target. This checkout pins
-[Waffle libc 0.4.32](https://github.com/waffle-computer/wasi-libc/tree/bce386b58c956d6dd9af7639f4ef51d4b6f4bb95)
+[Waffle libc 0.4.33](https://github.com/waffle-computer/wasi-libc/tree/fa7cdac81b02d9df48e5ca51272689d022349482)
 with WASI SDK 35.0 in `packages/waffle/scripts/wasi-libc.json`.
 
 | Target or link choice | What it enables |
@@ -60,7 +60,7 @@ when it interrupts the point's wait. A call that has completed returns its resul
 acts at the next point, and `PTHREAD_CANCEL_ASYNCHRONOUS` also acts only at points. A canceled
 thread runs its cleanup handlers and thread-specific destructors, and `pthread_join` returns
 `PTHREAD_CANCELED`. Canceling another thread, like `pthread_kill`, needs `waffle-process.o`; without
-it both return `ENOSYS`. The [libc README](https://github.com/waffle-computer/wasi-libc/tree/bce386b58c956d6dd9af7639f4ef51d4b6f4bb95#readme)
+it both return `ENOSYS`. The [libc README](https://github.com/waffle-computer/wasi-libc/tree/fa7cdac81b02d9df48e5ca51272689d022349482#readme)
 lists every point.
 
 Every thread runs as `SCHED_OTHER` at priority 0, because a program cannot change how a browser
@@ -162,6 +162,12 @@ The patched `libc.a` provides `sigaction`, `signal`, `sigprocmask`, `pthread_sig
   Libc derives `statvfs` and `fstatvfs` from the same records as musl does, and
   `sysinfo` fills Linux's 32-bit record. All five need `waffle-process.o` and fail with `ENOSYS`
   without it.
+- With `_GNU_SOURCE` or `_BSD_SOURCE`, `<stdlib.h>` declares `getloadavg`. It reads the guest's
+  one-, five- and fifteen-minute load averages in one `sysinfo` call. If that call fails,
+  `getloadavg` returns -1 and leaves the output array untouched.
+- With `waffle-sockets.o`, `getifaddrs` lists only the guest's `lo` addresses, `127.0.0.1/8`
+  and `::1/128`. Release each list with `freeifaddrs`. Without the sockets profile the call
+  clears the output pointer and fails with `ENOSYS`. IPv6 zone IDs still have to be numeric.
 - `<sys/mount.h>` has musl's constants, and `mount`, `umount` and `umount2` fail with `EPERM`: only
   the page mounts filesystems. `<utmp.h>` and `<utmpx.h>` are musl's, with no records.
 - `<sys/random.h>` declares `getrandom` and `GRND_NONBLOCK`, `GRND_RANDOM` and `GRND_INSECURE`, all of
@@ -175,6 +181,10 @@ The patched `libc.a` provides `sigaction`, `signal`, `sigprocmask`, `pthread_sig
   the hard limit cannot be raised. `sysconf(_SC_OPEN_MAX)` reads the `RLIMIT_NOFILE` soft limit. All
   of them need `waffle-process.o`.
 - `<malloc.h>` declares `memalign`, as does `<stdlib.h>` under `_GNU_SOURCE` or `_BSD_SOURCE`.
+- `getpriority(PRIO_PROCESS, 0)` returns the caller's fixed nice value of zero.
+  With `waffle-process.o` the caller can also pass its own PID or thread ID.
+  `setpriority` accepts zero for the caller. A negative nice value fails with `EACCES`
+  and a positive one with `EPERM`. Both calls reject `PRIO_PGRP` and `PRIO_USER` with `ENOTSUP`.
 
 ## Build and link
 
