@@ -2,6 +2,7 @@ import { refusePending } from "../shared/pending.js"
 import type { ArchiveMetadata } from "../archive/format.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { FilesystemUsage } from "../kernel/statfs.js"
+import type { PublicationTurn } from "../shared/publication.js"
 import type { TmpfsDriver } from "../tmpfs.js"
 import {
   MutationKind,
@@ -25,7 +26,6 @@ import {
 import { DiskfsAllocator, type AllocatorSnapshot } from "./allocator.js"
 import { CowBTree, type BTreeStorage } from "./btree.js"
 import {
-  decodeDirEntry,
   digestToHex,
   diskVersionTokens,
   type DiskVersionTokens,
@@ -42,21 +42,28 @@ import {
   type DiskfsCompactionHost,
 } from "./compaction.js"
 import {
-  encodeDiskfsCommitRoot,
   openEpoch,
   publishDiskfsCommitRootBarrier,
   runDiskfsSync,
+  writeDiskfsCommitEpoch,
   type CommitBarrier,
   type CommittedSnapshot,
   type DiskfsCommitRoot,
   type DiskfsSyncHost,
 } from "./commit/commit-root.js"
+import {
+  runDiskfsPublicOp as executeDiskfsPublicOp,
+  type DiskfsPublicCommitHost,
+  type DiskfsPublishMutation,
+  type DiskfsPublishOptions,
+  type PublishedDiskfsOp,
+} from "./commit/public-commit.js"
 import { publicationFault, type ExtentDisk } from "./disk.js"
 import { BLOCKS_PER_EXTENT, bytesToUuid, type PhysicalRef } from "./format.js"
 import { runBoundedTracingGc, type DiskfsGcHost, type GcMetrics, type GcOptions } from "./gc.js"
 import { ReadEpochs, type GcPacerOptions } from "./gc-pacer.js"
 import { DiskfsGcSchedule, type DiskfsGcScheduleHost } from "./gc-schedule.js"
-import { KeyTag, encodeDirEntryKey, encodeU64Key, validateDiskfsKey } from "./keys.js"
+import { KeyTag, encodeU64Key, validateDiskfsKey } from "./keys.js"
 import { DiskInodeCache } from "./inode-cache.js"
 import { DiskReadView } from "./read-view.js"
 import { applyDiskfsMutation, type DiskfsMutationHost } from "./mutations.js"
@@ -66,11 +73,8 @@ import {
   applyDiskfsReplaceSymlinkWithReceipt,
   applyDiskfsUnpublishSealedTree,
   bootstrapDiskfsVolume,
-  publicCommitMeta,
-  replaysDurableReceipt,
   reclaimDetachedSubtreeIfDir,
   restoreDiskfsArchiveMetadata,
-  type DiskfsPublicCommitMeta,
   type DiskfsPublicOpResult,
   type DiskfsPublishTreeOptions,
   type DiskfsReplaceContentOptions,
@@ -82,6 +86,7 @@ import {
   cacheDiskDataBlock,
   createDiskDirEntryOps,
   deleteDiskInodeAndBlocks,
+  lookupDiskEntry,
   reclaimDiskOpenOrphanIfDead,
   readDiskDataBlock,
   readDiskDirectoryPage,
@@ -89,6 +94,7 @@ import {
   readDiskParentLinks,
   readDiskRawBlock,
   readDiskRawBlockDirect,
+  readDiskSymlink,
   warmDiskMetadataTrees,
   type CachedDataBlock,
   type DiskDirEntryHost,
@@ -104,11 +110,9 @@ import { cloneRoots, type DiskfsRoots, type RootRecord } from "./root-record.js"
 import {
   appendToFileStageAtomically,
   cleanupFileStage,
-  commitDiskFileStage,
+  applyDiskFileStage,
   createFileStage,
   reconcileOpReceipt,
-  type DiskfsStageCommitHost,
-  type DiskfsStageCommitResult,
   type DiskfsStageHost,
   type FileStageHandle,
   type StageCommitOptions,
@@ -119,12 +123,21 @@ import { EpochBlocks, type EpochBlocksHost } from "./commit/epoch-blocks.js"
 import { CommitRoom, type CommitRoomHost } from "./commit/commit-room.js"
 import { compareTrees, countHeldBlocks, findLiveBlocks } from "./commit/live-blocks.js"
 import { dropWaitingBlocks } from "./commit/waiting-blocks.js"
-import { loadDiskfsAllocator, runDiskfsCrashRecovery } from "./commit/recovery.js"
+import {
+  finishDiskfsRollback,
+  loadDiskfsAllocator,
+  runDiskfsCrashRecovery,
+} from "./commit/recovery.js"
+import {
+  attachWritePressure,
+  runAcceptedEpochSync,
+  shouldWaitForPressureBarrier,
+} from "./commit/write-pressure.js"
 import { SpaceReserve } from "./commit/space-reserve.js"
 import { VolumeRelease, type VolumeReleaseHost } from "./commit/volume-release.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { OpenInodes } from "./open-inodes.js"
-import { mergeNestedUndo, openOpUndo, revertPendingBlockUndo } from "./op-undo.js"
+import { runWithOpRollback } from "./op-undo.js"
 import { allocateDeviceId } from "../device-ids.js"
 
 export type { FileStageHandle } from "./stages.js"
@@ -506,19 +519,9 @@ export class DiskfsDriver implements FilesystemDriver {
     directory: InodeId,
     name: Uint8Array,
   ): Promise<LookupResult | undefined> {
-    return this.reads.run(async () => {
-      // One snapshot for the entry and its inode: a rename between the two may free the old target.
-      const { dirEntries, inodes } = this.view.roots
-      const dir = await this.view.directory(directory, inodes)
-      const raw = await this.btree.getRaw(dirEntries, encodeDirEntryKey(dir.ino, name))
-      if (!raw) return undefined
-      const entry = decodeDirEntry(raw)
-      const target = await this.view.inode(entry.targetIno, inodes)
-      return {
-        inode: this.versions.record(target),
-        entryVersion: this.versions.entryVersion(dir.ino, entry.entryVersion),
-      }
-    })
+    return this.reads.run(() =>
+      lookupDiskEntry(this.view, this.btree, this.versions, directory, name),
+    )
   }
 
   getattr(_context: CallerContext, inode: InodeId): Promise<InodeRecord> {
@@ -526,13 +529,7 @@ export class DiskfsDriver implements FilesystemDriver {
   }
 
   readlink(_context: CallerContext, inode: InodeId): Promise<ReadlinkResult> {
-    return this.reads.run(async () => {
-      const node = await this.view.inode(inode)
-      if (node.kind !== NodeKinds.SYMLINK || !node.inlineData) {
-        throw new VfsErrnoError(Errno.EINVAL, "Not a symlink")
-      }
-      return { target: new Uint8Array(node.inlineData), magicLink: false }
-    })
+    return this.reads.run(() => readDiskSymlink(this.view, inode))
   }
 
   readPages(
@@ -575,7 +572,13 @@ export class DiskfsDriver implements FilesystemDriver {
 
   async apply(_context: CallerContext, tx: PreparedMutation): Promise<AppliedMutation> {
     this.assertAdmissible()
-    return this.runOperation(() => this.full.apply(tx, () => this.applyMutation(tx)))
+    return this.runOperation(async () => {
+      if (shouldWaitForPressureBarrier(tx, this.barrier, this.pendingBlocks.unfrozenCount)) {
+        await this.settleBarrier()
+      }
+      const applied = await this.full.apply(tx, () => this.applyMutation(tx))
+      return attachWritePressure(tx, applied, this.pendingBlocks.unfrozenCount)
+    })
   }
 
   private applyMutation(tx: PreparedMutation): Promise<AppliedMutation> {
@@ -627,6 +630,33 @@ export class DiskfsDriver implements FilesystemDriver {
   /** Single commit coordinator; delegates epoch freezing and off-chain barrier waits to `commit-root.ts`. */
   sync(_throughMutation: bigint, writeWatermark?: Promise<CommitReceipt>): Promise<CommitReceipt> {
     return runDiskfsSync(this.syncHost(), writeWatermark)
+  }
+
+  /** Save `targetEpoch` only while it remains the current uncommitted working epoch on the chain. */
+  syncAcceptedEpoch(targetEpoch: Promise<CommitReceipt>): Promise<CommitReceipt | undefined> {
+    return runAcceptedEpochSync(
+      {
+        ...this.syncHost(),
+        canAcceptPressureSync: () =>
+          !this.readOnlyDriver &&
+          !this.closing &&
+          !this.disk.holding &&
+          this.hasPendingWrites &&
+          this.dirty &&
+          !this.commitFailure,
+      },
+      targetEpoch,
+    )
+  }
+
+  /** Whether the underlying storage gate is currently holding disk I/O (e.g. during park). */
+  get isHolding(): boolean {
+    return this.disk.holding === true
+  }
+
+  /** Whether `epoch` is still the active working epoch's outcome promise. */
+  isWorkingEpoch(epoch: Promise<CommitReceipt>): boolean {
+    return this.working.outcome === epoch
   }
 
   private syncHost(): DiskfsSyncHost {
@@ -769,14 +799,12 @@ export class DiskfsDriver implements FilesystemDriver {
 
   private stageHost(): DiskfsStageHost {
     return {
-      volumeId: this.volumeId,
       btree: this.btree,
       roots: this.roots,
       committedReceiptsRoot: this.committed.roots.receipts,
       activeStages: this.activeStages,
       ownerEpoch: this.ownerEpoch,
       commitSequence: this.commitSequence,
-      mutationSeq: this.mutationSeq,
       readOnlyDriver: this.readOnlyDriver,
       released: this.released,
       allocIno: () => this.nextIno++,
@@ -786,6 +814,10 @@ export class DiskfsDriver implements FilesystemDriver {
       nextMutationSeq: () => ++this.mutationSeq,
       markDirty: () => {
         this.dirty = true
+      },
+      tryGetInodeRecord: async (ino) => {
+        const node = await this.inodeCache.loadWorking(this.btree, this.roots.inodes, ino)
+        return node && this.versions.record(node)
       },
       onStageCreated: () => {
         this.persistedStageCount++
@@ -848,29 +880,13 @@ export class DiskfsDriver implements FilesystemDriver {
     stage: FileStageHandle,
     parentIno: InodeId,
     name: Uint8Array,
-    options: StageCommitOptions & { readonly durable?: boolean } = {},
-  ): Promise<DiskfsStageCommitResult> {
-    this.assertAdmissible()
-    return this.runOperation(async () => {
-      await this.settleBarrier()
-      if (this.commitFailure && options.durable === false) {
-        await this.full.admitGrowth(this.commitFailure)
-      }
-      return commitDiskFileStage(this.stageCommitHost(), stage, parentIno, name, options)
-    })
-  }
-
-  private stageCommitHost(): DiskfsStageCommitHost {
-    return {
-      stages: this.stageHost(),
-      withOpRollback: (fn) => this.withOpRollback(fn),
-      tryGetInodeRecord: async (ino) => {
-        const node = await this.inodeCache.loadWorking(this.btree, this.roots.inodes, ino)
-        return node && this.versions.record(node)
-      },
-      applyOp: (durable, op) => this.applyPublicOp(op, () => durable),
-      mutationSeq: () => this.mutationSeq,
-    }
+    options: StageCommitOptions & DiskfsPublishOptions = {},
+  ): Promise<PublishedDiskfsOp<DiskfsPublicOpResult>> {
+    return this.runDiskfsPublicOp(
+      options,
+      () => applyDiskFileStage(this.stageHost(), stage, parentIno, name, options),
+      stage,
+    )
   }
 
   /** Internal owner-authorized archive metadata/seal restoration (§16.2). */
@@ -887,21 +903,12 @@ export class DiskfsDriver implements FilesystemDriver {
     stage: FileStageHandle,
     parentIno: InodeId,
     name: Uint8Array,
-    options: DiskfsReplaceContentOptions,
-  ): Promise<DiskfsPublicOpResult & DiskfsPublicCommitMeta> {
+    options: DiskfsReplaceContentOptions & DiskfsPublishOptions,
+  ): Promise<PublishedDiskfsOp<DiskfsPublicOpResult>> {
     return this.runDiskfsPublicOp(
-      options.durable !== false,
-      () => {
-        if (stage.closed || !this.activeStages.has(stage.stageId)) {
-          throw new VfsErrnoError(Errno.EBADF, "FileStage is closed")
-        }
-        return applyDiskfsReplaceContent(this.stageHost(), stage, parentIno, name, options)
-      },
-      () => {
-        stage.tailUsed = 0
-        stage.closed = true
-        this.activeStages.delete(stage.stageId)
-      },
+      options,
+      () => applyDiskfsReplaceContent(this.stageHost(), stage, parentIno, name, options),
+      stage,
     )
   }
 
@@ -910,9 +917,9 @@ export class DiskfsDriver implements FilesystemDriver {
     parentIno: InodeId,
     name: Uint8Array,
     targetBytes: Uint8Array,
-    options: DiskfsReplaceSymlinkOptions,
-  ): Promise<DiskfsPublicOpResult & DiskfsPublicCommitMeta> {
-    return this.runDiskfsPublicOp(options.durable !== false, () =>
+    options: DiskfsReplaceSymlinkOptions & DiskfsPublishOptions,
+  ): Promise<PublishedDiskfsOp<DiskfsPublicOpResult>> {
+    return this.runDiskfsPublicOp(options, () =>
       this.full.grow(() =>
         applyDiskfsReplaceSymlinkWithReceipt(
           this.stageHost(),
@@ -930,9 +937,9 @@ export class DiskfsDriver implements FilesystemDriver {
     parentIno: InodeId,
     name: Uint8Array,
     source: TmpfsDriver,
-    options: DiskfsPublishTreeOptions,
-  ): Promise<DiskfsPublicOpResult & DiskfsPublicCommitMeta> {
-    return this.runDiskfsPublicOp(options.durable !== false, () =>
+    options: DiskfsPublishTreeOptions & DiskfsPublishOptions,
+  ): Promise<PublishedDiskfsOp<DiskfsPublicOpResult>> {
+    return this.runDiskfsPublicOp(options, () =>
       this.full.grow(() =>
         applyDiskfsPublishSealedTree(this.stageHost(), parentIno, name, source, options),
       ),
@@ -943,71 +950,43 @@ export class DiskfsDriver implements FilesystemDriver {
   unpublishSealedTree(
     parentIno: InodeId,
     name: Uint8Array,
-    options: DiskfsUnpublishTreeOptions,
-  ): Promise<
-    {
-      readonly mutationSeq: bigint
-      readonly targetIno: InodeId
-      readonly removed: EntryVersion
-    } & DiskfsPublicCommitMeta
-  > {
-    return this.runDiskfsPublicOp(true, () =>
+    options: DiskfsUnpublishTreeOptions & { readonly turn?: PublicationTurn },
+  ) {
+    return this.runDiskfsPublicOp(options, () =>
       applyDiskfsUnpublishSealedTree(this.stageHost(), parentIno, name, options),
     )
   }
 
-  private runDiskfsPublicOp<T extends { readonly mutationSeq: bigint }>(
-    durable: boolean,
-    fn: () => Promise<T>,
-    onCommitted?: () => void,
-  ): Promise<T & DiskfsPublicCommitMeta> {
-    this.assertAdmissible()
-    return this.runOperation(async () => {
-      await this.settleBarrier()
-      if (this.commitFailure && !durable) await this.full.admitGrowth(this.commitFailure)
-      const { result, receipt } = await this.applyPublicOp(
-        fn,
-        (applied) => durable && !replaysDurableReceipt(applied),
-      )
-      const meta = publicCommitMeta(this.volumeId, durable, result, receipt)
-      onCommitted?.()
-      return { ...result, ...meta }
-    })
-  }
-
-  /**
-   * On the chain with no barrier in flight: run `op` and, when `durable` says so, commit it. An
-   * operation whose own commit finds no room is undone, so its caller may try it again; what was
-   * uncommitted before it stays.
-   */
-  private async applyPublicOp<T>(
+  private runDiskfsPublicOp<T extends DiskfsPublishMutation>(
+    options: DiskfsPublishOptions,
     op: () => Promise<T>,
-    durable: (result: T) => boolean,
-  ): Promise<{ readonly result: T; readonly receipt: CommitReceipt }> {
-    let barrier: CommitBarrier | undefined
-    try {
-      if (this.commitFailure) await this.dropUnreachableBlocks(this.commitFailure)
-      const result = await this.withOpRollback(async () => {
-        const applied = await op()
-        if (durable(applied)) barrier = await this.freezeWithRoom()
-        return applied
-      })
-      const receipt = await barrier?.epoch.outcome
-      await this.room?.settle()
-      return { result, receipt: receipt ?? this.appliedReceipt() }
-    } catch (error) {
-      this.rollbackIfFaulted()
-      throw error
-    }
+    stage?: FileStageHandle,
+  ): Promise<PublishedDiskfsOp<T>> {
+    return executeDiskfsPublicOp(this.publicCommitHost(), options, op, stage)
   }
 
-  /** The commit an operation that is not committed yet was applied over. */
-  private appliedReceipt(): CommitReceipt {
+  private publicCommitHost(): DiskfsPublicCommitHost {
     return {
-      kind: "durable",
-      volume: this.volumeId,
-      commit: this.commitSequence,
-      throughMutation: this.mutationSeq,
+      volumeId: this.volumeId,
+      activeStages: this.activeStages,
+      barrier: () => this.barrier,
+      commitFailure: () => this.commitFailure,
+      commitSequence: () => this.commitSequence,
+      diskFaulted: () => Boolean(this.disk.faulted),
+      roomOwed: () => Boolean(this.room?.owed),
+      assertAdmissible: () => this.assertAdmissible(),
+      runOperation: (operation) => this.runOperation(operation),
+      syncHost: () => this.syncHost(),
+      settleBarrier: () => this.settleBarrier(),
+      admitGrowth: (failure) => this.full.admitGrowth(failure),
+      dropUnreachableBlocks: (failure) => this.dropUnreachableBlocks(failure),
+      withOpRollback: (fn) => this.withOpRollback(fn),
+      freezeWithRoom: () => this.freezeWithRoom(),
+      settleRoom: async () => {
+        await this.room?.settle()
+      },
+      settleFault: () => this.settleFault(),
+      rollbackIfFaulted: () => this.rollbackIfFaulted(),
     }
   }
 
@@ -1271,25 +1250,18 @@ export class DiskfsDriver implements FilesystemDriver {
     this.roots = cloneRoots(snap.roots)
     this.openOrphanCount = snap.openOrphanCount
     this.persistedStageCount = snap.persistedStageCount
-    // Invalidate live stages whose uncommitted creation/appends just rolled back!
-    for (const [id, st] of Array.from(this.activeStages)) {
-      if (!st.dirtySinceCommit) continue
-      st.closed = true
-      this.activeStages.delete(id)
-    }
-    this.pendingBlocks.clear()
-    this.dataCache.clear()
-    this.inodeCache.clear()
-    this.btree.clearCache()
     this.dirty = false
     this.commitFailure = undefined
-    for (const listener of this.rollbackListeners) {
-      try {
-        listener()
-      } catch {
-        // Keep delivering rollback fences to all observers.
-      }
-    }
+    finishDiskfsRollback(
+      this.activeStages,
+      [
+        this.pendingBlocks,
+        this.dataCache,
+        this.inodeCache,
+        { clear: () => this.btree.clearCache() },
+      ],
+      this.rollbackListeners,
+    )
   }
 
   onRollback(listener: () => void): () => void {
@@ -1369,52 +1341,43 @@ export class DiskfsDriver implements FilesystemDriver {
     }
   }
 
-  private async withOpRollback<T>(fn: () => Promise<T>, mayFree = true): Promise<T> {
-    const savedRoots = cloneRoots(this.roots)
-    const savedNextIno = this.nextIno
-    const savedNextInc = this.nextIncarnation
-    const savedMutSeq = this.mutationSeq
-    this.allocator.beginSavepoint()
-    const savedDirty = this.dirty
-    const savedFailure = this.commitFailure
-    const savedFreed = this.full.freedBytes
-    const savedOrphanCount = this.openOrphanCount
-    const savedStageCount = this.persistedStageCount
-    const prevUndo = this.blocks.undo
-    const undo = openOpUndo()
-    this.blocks.undo = undo
-    const outermost = !prevUndo
-    if (outermost) this.view.beginOp()
-    let published = false
-    try {
-      const result = await fn()
-      this.allocator.commitSavepoint()
-      mergeNestedUndo(prevUndo, undo)
-      published = outermost
-      if (outermost && mayFree) this.commitFailure?.noteChange()
-      return result
-    } catch (err) {
-      this.syncDiskFault()
-      this.roots = savedRoots
-      this.nextIno = savedNextIno
-      this.nextIncarnation = savedNextInc
-      this.mutationSeq = savedMutSeq
-      // Nothing else saw this operation's blocks: every revision was pinned before it began.
-      this.blocks.forget(undo.newPbns)
-      this.allocator.rollbackSavepoint()
-      this.dirty = savedDirty
-      this.commitFailure = savedFailure
-      this.full.freedBytes = savedFreed
-      this.openOrphanCount = savedOrphanCount
-      this.persistedStageCount = savedStageCount
-      revertPendingBlockUndo(this.pendingBlocks, this.btree, undo)
-      // The outermost op's overlay goes with `endOp`; reads never saw it.
-      if (!outermost) this.inodeCache.forgetOpWrites()
-      throw err
-    } finally {
-      this.blocks.undo = prevUndo
-      if (outermost) this.view.endOp(published)
-    }
+  private withOpRollback<T>(fn: () => Promise<T>, mayFree = true): Promise<T> {
+    return runWithOpRollback(
+      {
+        allocator: this.allocator,
+        blocks: this.blocks,
+        pendingBlocks: this.pendingBlocks,
+        btree: this.btree,
+        view: this.view,
+        inodeCache: this.inodeCache,
+        captureState: () => ({
+          roots: cloneRoots(this.roots),
+          nextIno: this.nextIno,
+          nextIncarnation: this.nextIncarnation,
+          mutationSeq: this.mutationSeq,
+          dirty: this.dirty,
+          commitFailure: this.commitFailure,
+          freedBytes: this.full.captureFreedBytes(),
+          openOrphanCount: this.openOrphanCount,
+          persistedStageCount: this.persistedStageCount,
+        }),
+        restoreState: (saved) => {
+          this.roots = saved.roots
+          this.nextIno = saved.nextIno
+          this.nextIncarnation = saved.nextIncarnation
+          this.mutationSeq = saved.mutationSeq
+          this.dirty = saved.dirty
+          this.commitFailure = saved.commitFailure
+          this.full.restoreFreedBytes(saved.freedBytes)
+          this.openOrphanCount = saved.openOrphanCount
+          this.persistedStageCount = saved.persistedStageCount
+        },
+        syncDiskFault: () => this.syncDiskFault(),
+        noteMayFreeChange: () => this.commitFailure?.noteChange(),
+      },
+      fn,
+      mayFree,
+    )
   }
 
   /** A turn on the chain that changes the volume. */
@@ -1561,39 +1524,25 @@ export class DiskfsDriver implements FilesystemDriver {
     }
   }
 
-  private async writeEpoch(options: CommitOptions | undefined): Promise<DiskfsCommitRoot> {
-    const rootInc = this.allocIncarnation()
-    const serialized = await this.allocator.prepareAndSerializeCommit({
-      btree: this.btree,
-      existingExtentsRoot: this.roots.extents,
-      existingFreeRoot: this.roots.freeIntervals,
-      excludeExtents: this.blocks.excludedExtents,
-      reuseFirst: this.room?.siteIsFull === true,
-      maxBlocks: this.maxBlocks,
-      pendingGcFree: options?.pendingGcFree,
-    })
-    this.roots.extents = serialized.extents
-    this.roots.freeIntervals = serialized.freeIntervals
-    this.roots.reservedIntervals = serialized.reservedIntervals
-    const rootPbn = serialized.rootPbn
-    const root = encodeDiskfsCommitRoot({
+  private writeEpoch(options: CommitOptions | undefined): Promise<DiskfsCommitRoot> {
+    return writeDiskfsCommitEpoch({
       uuid: this.uuid,
-      rootPbn,
-      rootIncarnation: rootInc,
+      allocator: this.allocator,
+      btree: this.btree,
+      blocks: this.blocks,
+      roots: this.roots,
+      maxBlocks: this.maxBlocks,
+      reuseFirst: this.room?.siteIsFull === true,
       activeSlot: this.activeSlot,
       commitSequence: this.commitSequence,
       nextIno: this.nextIno,
-      nextIncarnation: this.nextIncarnation,
+      allocIncarnation: () => this.allocIncarnation(),
+      currentNextIncarnation: () => this.nextIncarnation,
       mutationSeq: this.mutationSeq,
       ownerEpoch: this.ownerEpoch,
-      allocatedBlocks: this.allocator.currentAllocatedBlocks,
-      highWaterMark: this.allocator.currentHighWaterMark,
-      roots: this.roots,
-      borrowedBlocks: this.room?.borrowedAfter(options?.pendingGcFree !== undefined) ?? 0,
+      borrowedBlocks: () => this.room?.borrowedAfter(options?.pendingGcFree !== undefined) ?? 0,
+      pendingGcFree: options?.pendingGcFree,
     })
-    this.blocks.place(rootPbn, root.rootPage)
-    await this.blocks.write()
-    return root
   }
 
   private freezeEpoch(root: DiskfsCommitRoot, options: CommitOptions | undefined): CommitBarrier {

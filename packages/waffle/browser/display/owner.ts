@@ -1,5 +1,14 @@
 import { isObservablePlaceholder, observeClear } from "./visible-clear.js"
 import { readElementMetrics, SurfaceObservers } from "./surface-observers.js"
+import { OutputResult, type ShmOutput } from "./shm-output.js"
+export type {
+  ShmBatch,
+  ShmChange,
+  ShmImage,
+  ShmOutput,
+  ShmPlacement,
+  ShmTarget,
+} from "./shm-output.js"
 import { GpuBindings, type DisplayGpuClient, type DisplayGpuBinding } from "./gpu-bindings.js"
 import {
   createGraphicsSession,
@@ -103,6 +112,7 @@ export interface DisplayGraphicsGrant extends GraphicsGrant {
 export interface RuntimeDisplay {
   readonly formats: typeof DisplayPixelFormat
   readonly errorCodes: typeof DisplayShmErrorCode
+  createShmOutput(imageId: number, width: number, height: number): Promise<ShmOutput>
   createSurface(canvas: HTMLCanvasElement, options?: DisplaySurfaceOptions): DisplaySurface
   /**
    * Stage a synchronized revision of software updates for `group`. The display worker prepares
@@ -522,6 +532,12 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
     }
   }
   const handleReply = (owner: ServiceOwner, data: DisplayServiceReply) => {
+    if (data.type === ServiceMessageType.output) {
+      const { receipt } = data
+      if (service === owner && owner.phase === "live") revisions.outputs.receive(receipt)
+      else if (receipt.result.status === OutputResult.ready) receipt.result.image.close()
+      return
+    }
     if (service !== owner || owner.phase !== "live") return
     switch (data.type) {
       case ServiceMessageType.gpuResult:
@@ -835,10 +851,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       pendingRebinds.delete(requestId)
       removePendingSink(owned, canvas)
       reject(error instanceof Error ? error : new Error(String(error)))
-      if (
-        service === targetService &&
-        !(error instanceof DOMException && error.name === "DataCloneError")
-      ) {
+      if (service === targetService && !isDataCloneError(error)) {
         failService(targetService)
       }
     }
@@ -901,7 +914,54 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
     return { grant: publicGrant, open }
   }
 
+  let softwareImages = 0
+  function checkQuota(imageId: number | undefined) {
+    if (surfaces.size + softwareImages + retainedSurfaceCount >= DISPLAY_SURFACE_LIMIT)
+      throw new RangeError("Display surface limit")
+    if (imageId !== undefined) {
+      if (!Number.isSafeInteger(imageId) || imageId < 1)
+        throw new RangeError("Invalid surface image identity")
+      const used =
+        (imageSurfaceCounts.get(imageId) ?? 0) + (retainedImageSurfaceCounts.get(imageId) ?? 0)
+      if (used >= DISPLAY_IMAGE_SURFACE_LIMIT) throw new RangeError("Image display surface limit")
+    }
+  }
   const display: RuntimeDisplay = Object.freeze({
+    async createShmOutput(imageId: number, width: number, height: number) {
+      assertLive()
+      if (!Number.isSafeInteger(imageId) || imageId < 1) throw new RangeError("Invalid image owner")
+      checkQuota(imageId)
+      const owner = activate()
+      return revisions.outputs.open(
+        {
+          serviceDrained: () => owner.retirementStarted.then((retirement) => retirement.settled),
+          claim(key) {
+            assertLive()
+            checkQuota(key)
+            if (nextSurface > 0xffffffff) throw new RangeError("Surface identities exhausted")
+            softwareImages++
+            imageSurfaceCounts.set(key, (imageSurfaceCounts.get(key) ?? 0) + 1)
+            return nextSurface++
+          },
+          release(key) {
+            softwareImages--
+            releaseImageSurface(key)
+          },
+          post(request, transfer) {
+            if (service !== owner) throw new Error("Expired service")
+            try {
+              post({ type: ServiceMessageType.output, request }, transfer)
+            } catch (error) {
+              if (!isDataCloneError(error)) failService(owner)
+              throw error
+            }
+          },
+        },
+        imageId,
+        width,
+        height,
+      )
+    },
     formats: DisplayPixelFormat,
     errorCodes: DisplayShmErrorCode,
     createSurface(
@@ -909,16 +969,8 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       surfaceOptions: DisplaySurfaceOptions = {},
     ): DisplaySurface {
       assertLive()
-      if (surfaces.size + retainedSurfaceCount >= DISPLAY_SURFACE_LIMIT)
-        throw new RangeError("Display surface limit")
       const imageId = surfaceOptions.imageId
-      if (imageId !== undefined) {
-        if (!Number.isSafeInteger(imageId) || imageId < 1)
-          throw new RangeError("Invalid surface image identity")
-        const used =
-          (imageSurfaceCounts.get(imageId) ?? 0) + (retainedImageSurfaceCounts.get(imageId) ?? 0)
-        if (used >= DISPLAY_IMAGE_SURFACE_LIMIT) throw new RangeError("Image display surface limit")
-      }
+      checkQuota(imageId)
       if (isCanvasOwned(surfaces.values(), element)) throw new Error("Canvas already owned")
       if (nextSurface > 0xffffffff) throw new RangeError("Surface identities exhausted")
       const id = nextSurface++
@@ -936,7 +988,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
           } catch (error) {
             pendingPresents.delete(requestId)
             reject(error instanceof Error ? error : new Error(String(error)))
-            if (service && !(error instanceof DOMException && error.name === "DataCloneError")) {
+            if (service && !isDataCloneError(error)) {
               failService(service)
             }
           }
@@ -1047,7 +1099,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
           revision,
           error instanceof Error ? error.message : String(error),
         )
-        if (service && !(error instanceof DOMException && error.name === "DataCloneError")) {
+        if (service && !isDataCloneError(error)) {
           failService(service)
         }
       }
@@ -1304,6 +1356,10 @@ function serviceIncarnation(value: number): ServiceIncarnation {
   if (!Number.isSafeInteger(value) || value < 1)
     throw new RangeError("Service identities exhausted")
   return value as ServiceIncarnation
+}
+
+function isDataCloneError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "DataCloneError"
 }
 
 function createDisplayWorker(options: DisplayOwnerOptions): Worker {

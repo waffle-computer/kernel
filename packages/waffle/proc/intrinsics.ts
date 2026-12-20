@@ -91,6 +91,7 @@ export {
   stringSlice,
   stringIncludes,
   encodeUtf8Prefix,
+  encodeUtf8Text,
   decodeUtf8,
   decodeUtf8Strict,
   stringIsWellFormed,

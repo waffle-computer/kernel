@@ -7,6 +7,8 @@ import {
   atomicsLoad,
   atomicsNotify,
   atomicsStore,
+  BigIntConstructor,
+  NumberConstructor,
   BigInt64ArrayConstructor,
   DataViewConstructor,
   Int32ArrayConstructor,
@@ -56,7 +58,7 @@ export const OWNER_BODY_INITIAL_BYTES = 8_192
 const OwnerLanePhase = objectFreeze({ PENDING: 1, CLAIMED: 2, DONE: 3, CANCELLED: 4, PARKED: 5 })
 
 function packed(id: number, phase: number): bigint {
-  return (BigInt(id) << 8n) | BigInt(phase)
+  return (BigIntConstructor(id) << 8n) | BigIntConstructor(phase)
 }
 
 /** The image half of an owner request area: its lane and its private body region. */
@@ -119,6 +121,7 @@ function ringOwnerDoorbell(doorbell: Int32Array, kickPort?: MessagePort): void {
  * idle or DONE, so the owner never reads a body that is being written.
  */
 export class OwnerRequestLane {
+  finishing?: import("../../core/control/diagnostic.js").DiagnosticDeadline
   private readonly state: BigInt64Array
   private readonly words: Int32Array
   private readonly doorbell: Int32Array
@@ -213,9 +216,10 @@ export class OwnerRequestLane {
   }
   /** Throws unless the next `publish` can succeed: the lane is idle and ids remain. */
   checkIdle(allowReservedFinalId = false): void {
+    this.finishing?.check()
     if (this.finishFor !== undefined)
       throw new ProcessError(ProcessErrno.AGAIN, "owner request id reserved for fork finish")
-    const phase = Number(atomicsLoad(this.state, 0) & 0xffn)
+    const phase = NumberConstructor(atomicsLoad(this.state, 0) & 0xffn)
     if (
       phase === OwnerLanePhase.PENDING ||
       phase === OwnerLanePhase.CLAIMED ||
@@ -233,7 +237,7 @@ export class OwnerRequestLane {
    * attachment window relies on.
    */
   get nextId(): number {
-    return Number(atomicsLoad(this.state, 0) >> 8n) + 1
+    return NumberConstructor(atomicsLoad(this.state, 0) >> 8n) + 1
   }
   /** The attachment of request `id` is on the attachment port. */
   markAttached(id: number): void {
@@ -301,8 +305,8 @@ export class OwnerLaneView {
   /** The id of a published request no one has claimed or cancelled yet. */
   pending(): number | undefined {
     const word = atomicsLoad(this.state, 0)
-    if (Number(word & 0xffn) !== OwnerLanePhase.PENDING) return undefined
-    return Number(word >> 8n)
+    if (NumberConstructor(word & 0xffn) !== OwnerLanePhase.PENDING) return undefined
+    return NumberConstructor(word >> 8n)
   }
   /**
    * Claim the pending request, then copy its body exactly once. A declared length beyond the
@@ -333,7 +337,7 @@ export class OwnerLaneView {
   }
   /** The id in the state word: the latest request the image published. */
   published(): number {
-    return Number(atomicsLoad(this.state, 0) >> 8n)
+    return NumberConstructor(atomicsLoad(this.state, 0) >> 8n)
   }
   /** The id of the latest request whose attachment the producer posted. */
   attached(): number {

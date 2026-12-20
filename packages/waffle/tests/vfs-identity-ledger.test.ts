@@ -1,3 +1,12 @@
+import { registerGuestImage } from "../browser/process-broker/owner-roots.js"
+import { PARK_LANE_BYTES } from "../core/control/park-lane.js"
+import { OwnerRequestLane } from "../proc/owner/lane.js"
+import { encodeOwnerThreadSpawn } from "../proc/owner/thread-codec.js"
+import type { ThreadLaunchPayload } from "../proc/owner/thread-spawns.js"
+import { PipePublicationRegistry } from "../proc/pipes.js"
+import { createWorkerProcessTransport } from "../proc/worker-client.js"
+import { reserveOwnerChild } from "./owner-harness.js"
+import { InProcessOwnerWorker, ownerHostOver } from "./owner-page-helpers.js"
 import { bootEpochNs } from "../core/control/boot-clock.js"
 import { afterEach, expect, test } from "bun:test"
 import { SharedFilesystem } from "../adapter/host.js"
@@ -474,3 +483,49 @@ for (const malformed of [VfsBacking.Lane, VfsBacking.SlotTable])
     const before: string[] = malformed === VfsBacking.SlotTable ? [VfsBacking.SlotTable] : []
     expect(rolledBack).toEqual(before.concat(VfsBacking.Lane, VfsBacking.Cell, VfsBacking.Cell))
   })
+
+test("real image registrations retain the epoch table after main retires, through sibling settlement", async () => {
+  const { fs, reservations, collect } = await boundedFilesystem()
+  const identity = fs.createPrivateIdentity()
+  const connection = fs.connect(identity)
+  cleanups.push(() => connection.port.close())
+  await fs.drain()
+  const table = reservations.charge("filesystem-slot-table", identity.slotTable)!
+  const laneCharge = reservations.charge("filesystem-root", identity.sab)!
+  const worker = new InProcessOwnerWorker()
+  const spawn = Promise.withResolvers<ThreadLaunchPayload>()
+  const host = ownerHostOver(worker, { launchThread: spawn.resolve })
+  cleanups.push(() => host.dispose())
+  const leader = createWorkerProcessTransport({ capacity: 8 })
+  leader.data = { pipeRegistry: new PipePublicationRegistry().handle() }
+  const root = host.registerRoot(leader, fs.rootIdentity)
+  const child = reserveOwnerChild(leader)
+  const main = registerGuestImage(host, fs, root, child, identity, {
+    parkLane: new SharedArrayBuffer(PARK_LANE_BYTES),
+    exitClaimant: new Int32Array(new SharedArrayBuffer(4)),
+  })
+  const lane = new OwnerRequestLane(main.channel, main.channel.doorbell)
+  const id = lane.publish(encodeOwnerThreadSpawn(1, true))
+  const { ticket, tid } = await spawn.promise
+  const parkLane = new SharedArrayBuffer(PARK_LANE_BYTES)
+  const thread = registerGuestImage(host, fs, root, child, identity, {
+    thread: { mainImage: main.key, ticket, parkLane },
+    parkLane,
+    claim: new Int32Array(new SharedArrayBuffer(4)),
+  })
+  host.threadReady(thread.key)
+  while (lane.result(id) === undefined) await Bun.sleep(1)
+  expect(lane.result(id)).toBe(tid)
+  host.imageStopped(main.key, true)
+  await host.retireImage(main.key)
+  await fs.reapProcess(identity)
+  fs.releaseLanes(identity, true)
+  await fs.dispose()
+  collect(identity.slotTable)
+  expect(laneCharge.charged).toBe(false)
+  expect(table.charged).toBe(true)
+  host.imageStopped(thread.key, true)
+  expect(table.charged).toBe(true)
+  await host.retireImage(thread.key)
+  expect(table.charged).toBe(false)
+}, 30000)

@@ -11,6 +11,7 @@ export interface LaunchedBacking {
 }
 
 interface RegistrationBacking {
+  readonly epoch?: import("../../../proc/owner/spawn.js").DiagnosticEpoch
   readonly registration: OwnerControlMessage
   readonly root?: RegistrationBacking
   readonly inherited?: LaunchedBacking

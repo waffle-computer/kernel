@@ -1,3 +1,4 @@
+import type { retainOwnerSlots } from "../../core/control/owner-slots.js"
 import type { ContextKey } from "../../vfs/types.js"
 import type { CreatorLane } from "../../vfs/transport/lane-layout.js"
 import type { ExecSelection, ExecSnapshot } from "../../vfs/kernel/exec-successor.js"
@@ -207,6 +208,8 @@ export interface ProcessFilesystem {
   revoke(identity: FilesystemIdentity): void
   reap(identity: FilesystemIdentity): void | Promise<void>
   quiesce(identity: FilesystemIdentity): Promise<void>
+  /** The registration holds the table until the owner proves it dropped the image. */
+  [retainOwnerSlots]?(context: ContextKey): (proven: boolean) => void
   /**
    * Every Worker that held the process's lanes has physically stopped. Called once per process,
    * after its fence and its ticket's physical stop. With `unmapped` false (an unproven exit, or a

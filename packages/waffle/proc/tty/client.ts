@@ -38,6 +38,7 @@ import {
 
 /** Minimal structural surface of `OwnerRequestLane` used by guest TTY requests. */
 interface TtyRequestLane {
+  readonly finishing?: import("../../core/control/diagnostic.js").DiagnosticDeadline
   checkIdle(): void
   publish(body: Uint8Array): number
   result(id: number): number | undefined
@@ -154,7 +155,8 @@ function pollTtyLaneLoop(
       throw new ProcessError(EINTR, "TTY operation interrupted")
     }
     if (cancelOutcome) return cancelOutcome
-    atomicsWait(ctx.wake, 0, sequence)
+    ctx.lane.finishing?.check()
+    atomicsWait(ctx.wake, 0, sequence, ctx.lane.finishing?.remaining())
   }
 }
 

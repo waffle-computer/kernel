@@ -1,7 +1,9 @@
+import type { OutputRequest, OutputReceipt } from "./shm-output.js"
 import type { DisplayShmErrorCode, DisplayShmFrame, GraphicsOpen } from "./protocol.js"
 
 /** `type` discriminator of every message between the page owner and the display service Worker. */
 export const ServiceMessageType = {
+  output: "shm-output",
   bootstrap: "bootstrap",
   gpuBind: "gpu-bind",
   gpuUnbind: "gpu-unbind",
@@ -83,6 +85,7 @@ export type GpuBindingOperation =
 export type GpuBindingRequest = GpuBindingKey & { readonly requestId: number } & GpuBindingOperation
 
 export type DisplayServiceRequest =
+  | { readonly type: MessageType["output"]; readonly request: OutputRequest }
   | GpuBindingRequest
   | {
       readonly type: MessageType["open"]
@@ -127,6 +130,7 @@ export type DisplayServiceRequest =
   | { readonly type: MessageType["latch"]; readonly group: number; readonly revision: number }
 
 export type DisplayServiceReply =
+  | { readonly type: MessageType["output"]; readonly receipt: OutputReceipt }
   | { readonly type: MessageType["gpuResult"]; readonly requestId: number; readonly ok: boolean }
   | { readonly type: MessageType["gpuOpened"]; readonly grant: number; readonly id: number }
   | { readonly type: MessageType["retirementFailed"]; readonly grant: number }

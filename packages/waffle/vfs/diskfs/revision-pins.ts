@@ -72,6 +72,11 @@ export class PendingBlockStore implements ReadonlyMap<bigint, Uint8Array> {
     return this.map.size
   }
 
+  /** Resident unfrozen blocks (data and working tree pages) in O(1), excluding the frozen epoch. */
+  get unfrozenCount(): number {
+    return this.map.size - this.frozen.size
+  }
+
   /** The underlying immutable-while-pinned map reference (for snapshot sharing tests). */
   get currentSnapshot(): ReadonlyMap<bigint, Uint8Array> {
     return this.map

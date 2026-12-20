@@ -11,6 +11,7 @@ export function imageRegistration(
   transport: WorkerProcessTransport,
   filesystem: VfsIdentity,
   extra?: OwnerImageRegistration,
+  fault?: SharedArrayBuffer,
 ): Omit<Extract<OwnerControlMessage, { type: typeof OwnerControlType.IMAGE }>, "lane" | "body"> {
   const ttyTransfers: number[] = []
   for (const resource of transport.resources) {
@@ -19,6 +20,16 @@ export function imageRegistration(
   }
   return {
     type: OwnerControlType.IMAGE,
+    ...(fault && extra?.parkLane
+      ? {
+          diagnostic: {
+            slots: new Int32Array(filesystem.slotTable),
+            revocations: filesystem.revocations,
+            fault,
+            claimant: extra.exitClaimant,
+          },
+        }
+      : {}),
     ...(extra?.continuation ? { continuation: true as const } : {}),
     ...(extra?.restore ? { restore: extra.restore } : {}),
     key,

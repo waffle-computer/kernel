@@ -3,7 +3,7 @@ import type { DiskfsAllocator } from "../allocator.js"
 import type { CowBTree } from "../btree.js"
 import { resumeReclaimingExtents, type DiskfsGcHost } from "../gc.js"
 import type { DiskfsRoots, RootRecord } from "../root-record.js"
-import { sweepRecoveryTrees } from "../stages.js"
+import { sweepRecoveryTrees, type FileStageHandle } from "../stages.js"
 import type { EpochBlocks } from "./epoch-blocks.js"
 
 /** Hydrate the allocator from a durable root record and record its occupied extents. */
@@ -49,4 +49,25 @@ export async function runDiskfsCrashRecovery(host: DiskfsCrashRecoveryHost): Pro
     host.captureSnapshot()
   }
   await resumeReclaimingExtents(host.gcHost())
+}
+
+/** Invalidate uncommitted stages, clear transient caches, and notify rollback listeners. */
+export function finishDiskfsRollback(
+  activeStages: Map<bigint, FileStageHandle>,
+  caches: readonly { clear(): void }[],
+  rollbackListeners: ReadonlySet<() => void>,
+): void {
+  for (const [id, stage] of Array.from(activeStages)) {
+    if (!stage.dirtySinceCommit) continue
+    stage.closed = true
+    activeStages.delete(id)
+  }
+  for (const cache of caches) cache.clear()
+  for (const listener of rollbackListeners) {
+    try {
+      listener()
+    } catch {
+      // Keep delivering rollback fences to all observers.
+    }
+  }
 }

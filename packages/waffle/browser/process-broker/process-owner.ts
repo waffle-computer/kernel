@@ -220,6 +220,8 @@ export type ImageHolder = (typeof ImageHolder)[keyof typeof ImageHolder]
 
 /** What a guest image registers beside its request area. */
 export interface OwnerImageRegistration {
+  readonly exitClaimant?: Int32Array | null | undefined
+  readonly claim?: Int32Array
   readonly continuation?: true
   readonly restore?: import("../../proc/owner/service-messages.js").RestoreRegistration
   readonly parkLane?: SharedArrayBuffer
@@ -791,6 +793,7 @@ export class ProcessOwnerHost {
               type: OwnerControlType.ADMIT_THREAD,
               key,
               mainImage: extra.thread.mainImage,
+              claim: extra.claim,
               ticket: extra.thread.ticket,
               lane: area.lane,
               body: area.body,
@@ -799,7 +802,14 @@ export class ProcessOwnerHost {
               kickPort: kickChannel.port1,
             }
           : {
-              ...imageRegistration(key, root, transport, filesystem, extra),
+              ...imageRegistration(
+                key,
+                root,
+                transport,
+                filesystem,
+                extra,
+                holder === ImageHolder.GUEST ? this.fault : undefined,
+              ),
               ...(holder === ImageHolder.COMMAND ? { hostCommand: true } : {}),
               lane: area.lane,
               body: area.body,
@@ -1113,6 +1123,7 @@ export class ProcessOwnerHost {
   dispose(): void {
     if (this.disposed) return this.retryStop()
     this.disposed = true
+    markOwnerFaulted(this.fault)
     this.dropQueued()
     this.tryStopWorker()
     this.releaseRetireAcks()
@@ -1355,6 +1366,7 @@ export class ProcessOwnerHost {
         throw new ProcessError(ProcessErrno.SRCH, "process owner root is retired")
       this.ownerBackings.set(message.key, {
         registration: message,
+        epoch: message.diagnostic,
         root,
         ...(inherited ? { inherited } : {}),
       })
@@ -1365,7 +1377,11 @@ export class ProcessOwnerHost {
       const main = this.ownerBackings.get(message.mainImage)
       if (!main || !("registration" in main))
         throw new ProcessError(ProcessErrno.SRCH, "thread's main image is retired")
-      this.ownerBackings.set(message.key, { registration: message, root: main.root })
+      this.ownerBackings.set(message.key, {
+        registration: message,
+        root: main.root,
+        epoch: main.epoch,
+      })
     }
     if (this.worker && this.exitWatch?.ready !== false) this.send(this.worker, message, transfer)
     else this.queued.push({ message, transfer })
@@ -1776,6 +1792,7 @@ export class ProcessOwnerHost {
   private enterFault(error: unknown): void {
     if (this.faulted || this.disposed) return
     this.faulted = error
+    markOwnerFaulted(this.fault)
     this.releaseRetireAcks()
     const directories = new Set<SharedArrayBuffer>()
     const parks = new Set<SharedArrayBuffer>()
@@ -1794,7 +1811,6 @@ export class ProcessOwnerHost {
     this.tryStopWorker()
     // Step 1 of the receipt fence: no join may hold a receipt, a port or a SAB past the fault.
     this.releaseJoins(error)
-    markOwnerFaulted(this.fault)
     // Every guest waiting on a lane or per-Worker park word rechecks the fault word now.
     for (const directory of directories) wakeDirectory(directory)
     for (const park of parks) {

@@ -9,13 +9,11 @@ import {
   OUTCOME_TAG_MASK,
   NO_THREAD,
   PROCESS_THREAD_IDS,
-  SLOT_CPU,
   ProcessKindWord,
   ProcessRow,
   PROCESS_CONTEXT,
   PROCESS_MEMORY_PAGES,
   PROCESS_CTTY,
-  PROCESS_CPU,
   PROCESS_CHILD_CPU,
   PROCESS_ID,
   PROCESS_KIND,
@@ -28,7 +26,14 @@ import {
   phaseToken,
 } from "./admission.js"
 import { isCatchableSignal, isWaitablePendingCell } from "../signals.js"
-import { cpuMicros as readCpuMicros } from "./cpu-time.js"
+import {
+  addSlotCpu,
+  addSlotCpuSettled,
+  cpuMicros as readCpuMicros,
+  readGroupCpuMicros,
+  type CpuRowSlot,
+} from "./cpu-time.js"
+export { addSlotCpu, addSlotCpuSettled, readGroupCpuMicros, type CpuRowSlot }
 import { readMemoryPages } from "./memory-pages.js"
 import { slotTable, slotToken, slotWord, type SlotTable } from "./state.js"
 import { atomicsLoad, objectFreeze } from "../intrinsics.ts"
@@ -52,8 +57,7 @@ export interface ProcRow {
   readonly state: ProcState
   /** The filesystem context key of the image the row runs; `NO_CONTEXT` when it names none. */
   readonly contextKey: ContextKey
-  /** Finished stretches of this process, and the time of its waited children, in microseconds. */
-  readonly cpuMicros: number
+  /** The time of this process's waited children, in microseconds. */
   readonly childCpuMicros: number
   readonly memoryPages: number
   readonly ttySlot: number | undefined
@@ -136,7 +140,6 @@ function decode(table: SlotTable, slot: number, pid: number): ProcRow | undefine
     sid: session!,
     state: stateOf(outcome, run!),
     contextKey: key!,
-    cpuMicros: cpuWord(table, slot, PROCESS_CPU, pid),
     childCpuMicros: cpuWord(table, slot, PROCESS_CHILD_CPU, pid),
     memoryPages: pages!,
     ttySlot: terminal ? terminal - 1 : undefined,
@@ -168,6 +171,10 @@ export interface ProcTaskGroup extends ProcRow {
   readonly taskContextKey: ContextKey
   /** The contexts of every row in the group: the leader's, and those of separate-memory threads. */
   readonly contextKeys: readonly ContextKey[]
+  /** Every live execution row in the group (leader + typed-thread rows) for CPU accounting. */
+  readonly cpuRowSlots: readonly CpuRowSlot[]
+  /** True only for a borrowed Phase 1 fork child whose CPU usage reads zero until exec. */
+  readonly borrowedFork: boolean
 }
 
 /** The filesystem supplies the live context and attachment half of task membership. */
@@ -229,6 +236,7 @@ function captureGroup(
   if (pid === undefined) return undefined
   const tids = [pid]
   const contextKeys: ContextKey[] = []
+  const cpuRowSlots: CpuRowSlot[] = []
   let leader: ProcRow | undefined
   let taskRow = NO_THREAD
   let taskContextKey: ContextKey | undefined
@@ -237,6 +245,7 @@ function captureGroup(
     const id = Number(token >> 32n)
     if (id <= 0 || token !== phaseToken(id, RowPhase.LIVE)) continue
     if (slotWord(table, slot, PROCESS_ID, id) !== pid) continue
+    cpuRowSlots.push({ slot, pid: id })
     const contextKey = slotWord(table, slot, PROCESS_CONTEXT, id)
     if (contextKey === undefined) continue
     contextKeys.push(contextKey)
@@ -249,7 +258,16 @@ function captureGroup(
   if (!leader || taskContextKey === undefined) return undefined
   if (leader.state === ProcState.ZOMBIE) tids.length = 1
   if (!tids.includes(tid)) return undefined
-  return { ...leader, tids, tid, taskRow, taskContextKey, contextKeys }
+  return {
+    ...leader,
+    tids,
+    tid,
+    taskRow,
+    taskContextKey,
+    contextKeys,
+    cpuRowSlots,
+    borrowedFork: false,
+  }
 }
 
 /** Directory-only readers request a leader. Procfs can resolve any visible task. */
@@ -299,16 +317,6 @@ export function collectProcIdentities(
     if (!isAnchor(table, slot, pid, token)) continue
     const contextKey = slotWord(table, slot, PROCESS_CONTEXT, pid)
     if (contextKey !== undefined) contexts.add(contextKey)
-  }
-}
-
-/** Microseconds of every slot ever used. Reaping a process leaves its contribution on the machine. */
-export function addSlotCpu(directory: SharedArrayBuffer, totals: number[], cpus?: number): void {
-  const table = slotTable(directory, false)
-  for (let slot = 0; slot < table.used; slot++) {
-    const used = atomicsLoad(table.words, table.base + slot * table.stride + SLOT_CPU)
-    const cpu = cpus === undefined ? slot : slot % cpus
-    totals[cpu] = (totals[cpu] ?? 0) + Number(used)
   }
 }
 

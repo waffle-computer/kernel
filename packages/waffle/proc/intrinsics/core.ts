@@ -172,15 +172,16 @@ const bufferGetter = descriptor(prototype, "buffer")!.get!
 const offsetGetter = descriptor(prototype, "byteOffset")!.get!
 const lengthGetter = descriptor(prototype, "length")!.get!
 
+const noArguments: readonly unknown[] = []
 type TypedArray = Int32Array | Uint8Array | Uint32Array | BigInt64Array
 export function typedArrayBuffer(view: TypedArray): ArrayBufferLike {
-  return apply(bufferGetter, view, [])
+  return apply(bufferGetter, view, noArguments)
 }
 export function typedArrayByteOffset(view: TypedArray): number {
-  return apply(offsetGetter, view, [])
+  return apply(offsetGetter, view, noArguments)
 }
 export function typedArrayLength(view: TypedArray): number {
-  return apply(lengthGetter, view, [])
+  return apply(lengthGetter, view, noArguments)
 }
 // Private collections must not pass their receiver or entries through guest methods.
 export const MapConstructor = Map
@@ -195,7 +196,9 @@ const mapIteratorNext = objectGetPrototypeOf(new MapConstructor().values()).next
 ) => IteratorResult<unknown>
 const mapSizeGetter = descriptor(Map.prototype, "size")!.get!
 export function mapFirst<V>(map: ReadonlyMap<unknown, V>): V | undefined {
-  return apply(mapIteratorNext, apply(mapValuesMethod, map, []), []).value as V | undefined
+  return apply(mapIteratorNext, apply(mapValuesMethod, map, noArguments), noArguments).value as
+    | V
+    | undefined
 }
 export function mapGet<K, V>(map: ReadonlyMap<K, V>, key: K): V | undefined {
   return apply(mapGetMethod, map, [key])
@@ -210,7 +213,7 @@ export function mapDelete<K, V>(map: Map<K, V>, key: K): boolean {
   return apply(mapDeleteMethod, map, [key])
 }
 export function mapSize(map: ReadonlyMap<unknown, unknown>): number {
-  return apply(mapSizeGetter, map, [])
+  return apply(mapSizeGetter, map, noArguments)
 }
 export function mapForEach<K, V>(
   map: ReadonlyMap<K, V>,

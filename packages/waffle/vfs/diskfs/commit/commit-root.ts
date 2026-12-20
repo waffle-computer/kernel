@@ -1,6 +1,9 @@
 import { BLOCK_SIZE, type CommitReceipt } from "../../types.js"
-import type { AllocatorSnapshot } from "../allocator.js"
+import type { AllocatorSnapshot, DiskfsAllocator } from "../allocator.js"
+import type { CowBTree } from "../btree.js"
+import type { FreeIntervalRecord } from "../codec.js"
 import type { ExtentDisk } from "../disk.js"
+import type { EpochBlocks } from "./epoch-blocks.js"
 import {
   EXTENT_SIZE,
   FORMAT_MAJOR_V1,
@@ -79,6 +82,63 @@ export function encodeDiskfsCommitRoot(input: DiskfsCommitRootInput): DiskfsComm
     nextSequence,
     borrowedBlocks: input.borrowedBlocks,
   }
+}
+
+/** Inputs for serializing allocator trees, encoding the next root, and writing pending blocks. */
+export interface DiskfsEpochWriteInput {
+  readonly uuid: Uint8Array
+  readonly allocator: DiskfsAllocator
+  readonly btree: CowBTree
+  readonly blocks: EpochBlocks
+  readonly roots: DiskfsRoots
+  readonly maxBlocks: bigint
+  readonly reuseFirst: boolean
+  readonly activeSlot: 0 | 1
+  readonly commitSequence: bigint
+  readonly nextIno: bigint
+  readonly allocIncarnation: () => bigint
+  readonly currentNextIncarnation: () => bigint
+  readonly mutationSeq: bigint
+  readonly ownerEpoch: bigint
+  readonly borrowedBlocks: () => number
+  readonly pendingGcFree?: readonly FreeIntervalRecord[]
+}
+
+/** Serialize allocator trees, encode the next RootRecord, and write the epoch's pending blocks. */
+export async function writeDiskfsCommitEpoch(
+  input: DiskfsEpochWriteInput,
+): Promise<DiskfsCommitRoot> {
+  const rootInc = input.allocIncarnation()
+  const serialized = await input.allocator.prepareAndSerializeCommit({
+    btree: input.btree,
+    existingExtentsRoot: input.roots.extents,
+    existingFreeRoot: input.roots.freeIntervals,
+    excludeExtents: input.blocks.excludedExtents,
+    reuseFirst: input.reuseFirst,
+    maxBlocks: input.maxBlocks,
+    pendingGcFree: input.pendingGcFree,
+  })
+  input.roots.extents = serialized.extents
+  input.roots.freeIntervals = serialized.freeIntervals
+  input.roots.reservedIntervals = serialized.reservedIntervals
+  const root = encodeDiskfsCommitRoot({
+    uuid: input.uuid,
+    rootPbn: serialized.rootPbn,
+    rootIncarnation: rootInc,
+    activeSlot: input.activeSlot,
+    commitSequence: input.commitSequence,
+    nextIno: input.nextIno,
+    nextIncarnation: input.currentNextIncarnation(),
+    mutationSeq: input.mutationSeq,
+    ownerEpoch: input.ownerEpoch,
+    allocatedBlocks: input.allocator.currentAllocatedBlocks,
+    highWaterMark: input.allocator.currentHighWaterMark,
+    roots: input.roots,
+    borrowedBlocks: input.borrowedBlocks(),
+  })
+  input.blocks.place(serialized.rootPbn, root.rootPage)
+  await input.blocks.write()
+  return root
 }
 
 /**
@@ -220,7 +280,7 @@ async function executeSyncStep(
   return { kind: SyncStepKind.JOIN, epoch: (await host.startCommit()).epoch }
 }
 
-async function awaitEpochOutcome(
+export async function awaitEpochOutcome(
   host: DiskfsSyncHost,
   outcome: Promise<CommitReceipt>,
 ): Promise<CommitReceipt> {

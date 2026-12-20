@@ -55,7 +55,7 @@ export class SoftwareTexture {
   }
 }
 
-function swizzleRow(
+export function swizzleRow(
   source: Uint8Array,
   from: number,
   data: Uint8ClampedArray,

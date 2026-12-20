@@ -1,3 +1,6 @@
+import type { DiagnosticDeadline } from "../core/control/diagnostic.ts"
+import { terminalDiagnostic } from "../proc/owner/tty/codec.ts"
+import { deliverWorkerFailure } from "./worker/stderr.ts"
 import { installBootEpoch } from "../core/control/boot-clock.js"
 import { reopenRoot } from "../core/wasi/constants.js"
 import { memoryPublisher } from "../proc/directory/memory-pages.js"
@@ -114,6 +117,7 @@ import {
   closeDiscardedStdio,
   disposeProcessDescriptors,
   hostOutputWriter,
+  defaultDiagnosticTarget,
   initialStdio,
   ownedStreams,
   type PosixTeardownMode,
@@ -154,14 +158,14 @@ import { writeAll } from "../core/wasi/chunks.js"
 import { OutputStream, WorkerMessageType } from "./worker/message-types.js"
 import {
   describeWorkerError,
+  cleanupReport,
   pollWasmFatal,
+  reportFaultedWorker,
   workerCompletionMessage,
   workerFinishResult,
-  writeRuntimeDiagnostic,
 } from "./worker/completion.js"
 import {
   faultedResult,
-  type FaultedResult,
   ForkPausePoint,
   RuntimeWorkerSignal,
   type HostProgramExecutor,
@@ -275,6 +279,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   const recording = operations ? await captureOperations(operations) : undefined
   const threadPark = req.parkLane ? new Int32ArrayConstructor(req.parkLane, 0, 1) : undefined
   const fs = new FilesystemClient(req.filesystem, threadPark, {
+    onRequest: loads.onFilesystemRequest,
     loadRelay: loads.loadRelay,
     loadSyntheticRelay: loads.loadSyntheticRelay,
   })
@@ -311,7 +316,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   let terminated = false
   let replaced = false
   let lastObservationFailure: unknown
-  let diagnosticWrite = false
+  let deadline: DiagnosticDeadline | undefined
   let requestedSignal: ControlCells | undefined = executor.requestedSignal
     ? new Int32ArrayConstructor(executor.requestedSignal)
     : undefined
@@ -402,27 +407,44 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     if (arbiter && permit.tid !== undefined && execOutlives(arbiter, permit.tid)) unwindReplaced()
     if (isSettled?.()) checkFatal()
   }
+  const claimPublished = (
+    outcome: OutcomeWord,
+    result: Pick<ProcessExit, "kind" | "code">,
+    diagnostic?: string,
+    won?: () => void,
+  ) => {
+    const winner = claimThreadOutcome(
+      outcome,
+      result,
+      permit.tid,
+      () => {
+        onClaim()
+        won?.()
+      },
+      diagnostic,
+    )
+    if (!winner) {
+      leaveReplaced()
+      return undefined
+    }
+    localOutcome = winner
+    if (req.runtimeProcess) wakeDirectory(req.runtimeProcess.directory)
+    return localOutcome
+  }
   /** Undefined when another thread's exec outlives this image, which then reports nothing. */
   const claim = (
     result: Pick<ProcessExit, "kind" | "code">,
     diagnostic?: string,
+    won?: () => void,
   ): ProcessExit | undefined => {
     const selected = observedOutcome()
     if (selected) return selected
     try {
-      if (outcome) {
-        const winner = claimThreadOutcome(outcome, result, permit.tid, onClaim, diagnostic)
-        if (!winner) {
-          leaveReplaced()
-          return undefined
-        }
-        localOutcome = winner
-        if (req.runtimeProcess) wakeDirectory(req.runtimeProcess.directory)
-        return localOutcome
-      }
+      if (outcome) return claimPublished(outcome, result, diagnostic, won)
     } catch (error) {
       detachCollectedProcess(error)
     }
+    if (!req.runtimeProcess && !localOutcome && !terminated) won?.()
     return (localOutcome ??= processOutcome(result))
   }
   const defaultSignal = (signal: number): void => {
@@ -463,15 +485,6 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     parkWhileJobStopped()
     checkFatal()
   }
-  // Only the synchronous host-authored diagnostic write may use still-owned I/O after its
-  // terminal claim. Guest calls remain guarded, and revocation still retires that authority.
-  const checkIoActive = () => {
-    if (!diagnosticWrite) {
-      checkActive()
-      return
-    }
-    if (revoked()) throw new WasiExit(1)
-  }
   // Ownership begins before setup/namespaces can fail or finish the process.
   const ownedStdio = executor.stdio ? { ...executor.stdio } : undefined
   let wasi: Wasi | null = null
@@ -491,7 +504,8 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   // Import/capture before executor hooks or guest entry can poison builtins.
   let boundMemory: WebAssembly.Memory | undefined
   let graphics: GraphicsGuest | undefined
-  let writeDiagnostic: ((data: Uint8Array) => number) | undefined
+  let defaultTarget: ReturnType<typeof defaultDiagnosticTarget>
+  let offerOutput: TerminalOutputWriter["tryWrite"] | undefined
   let pendingFinish: Promise<void> | undefined
   const finish = (result: WorkerResult): void => {
     if (done) return
@@ -539,17 +553,22 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       started &&
       "error" in result &&
       !settled
+    let wonFailure = false
+    const recordWin = () => {
+      wonFailure = true
+    }
     let winner: ProcessExit | null | undefined = null
     if (!terminated && !observationFailure) {
       winner =
         replacementFailure || runtimeDiagnostic || !executor.complete || startupFailure
-          ? claim(ownResult, startupDiagnostic)
+          ? claim(ownResult, startupDiagnostic, recordWin)
           : settled
     }
     return {
       settled,
       observationFailure,
-      runtimeDiagnostic: runtimeDiagnostic && (!threaded || claimed),
+      runtimeDiagnostic: runtimeDiagnostic && wonFailure,
+      lostFailure: runtimeDiagnostic && !wonFailure,
       winner,
       ownCode,
       ownSignal,
@@ -651,7 +670,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     postToHost(
       workerCompletionMessage(result, completed, {
         legacy: executor.complete !== undefined,
-        settled: settled !== null || (threaded && !claimed),
+        settled: decision.lostFailure || settled !== null || (threaded && !claimed),
         claimed: threaded ? claimed : undefined,
         runtime: req.runtimeProcess !== undefined,
         startupFailure,
@@ -691,62 +710,46 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       ...(cleanupErrors.length ? { cleanupErrors } : {}),
     })
   }
-  /**
-   * The stack may have run out halfway through a change to shared state. Cleanup here would build on
-   * that, so this image only reports its end, and the page stops it as it stops a killed Worker.
-   */
-  const finishFaulted = (result: FaultedResult): void => {
-    try {
-      const decision = selectCompletion(result)
-      publishCompletion(result, decision, false, [], (cleanup) => {
-        cleanup()
-        return true
-      })
-    } catch (error) {
-      // The page learns of the end from this Worker's error event, and how it ended from the claim.
-      claim({ kind: ProcessExitKind.SIGNALED, code: result.signal })
-      throw error
-    }
-  }
+  const deliverFailure = (error: unknown, report: ReturnType<typeof cleanupReport>) =>
+    deliverWorkerFailure(error, report, {
+      fs,
+      wasi,
+      revoked,
+      diagnosticClock: loads.diagnosticClock,
+      createTerminal:
+        req.processOwner && req.runtimeProcess
+          ? (next) =>
+              terminalDiagnostic(req.processOwner!, req.runtimeProcess!, threadPark, next, () =>
+                fs.client.diagnosticAdmitted(),
+              )
+          : undefined,
+      offerOutput,
+      postToHost,
+      defaultTarget,
+      pendingLanding: forkController?.hasPendingLanding === true,
+      onDeadline: (next) => {
+        deadline = next
+      },
+    })
   const finishOwned = async (result: WorkerResult): Promise<void> => {
     if (req.threadEntry && ("threadReturned" in result || !started)) {
       finishThreadImage(result)
       return
     }
     if (faultedResult(result)) {
-      finishFaulted(result)
+      reportFaultedWorker(result, selectCompletion, publishCompletion, (signal) =>
+        claim({ kind: ProcessExitKind.SIGNALED, code: signal }),
+      )
       return
     }
     const decision = selectCompletion(result)
     const { settled, winner, runtimeDiagnostic, replacementFailure, startupFailure } = decision
-    const cleanupErrors: string[] = []
-    const collect = (error: unknown): void => {
-      if (error instanceof AggregateError && error.errors.length)
-        for (const cause of error.errors) collect(cause)
-      else cleanupErrors.push(describeWorkerError(error))
-    }
-    const attempt = (cleanup: () => void): boolean => {
-      try {
-        cleanup()
-        return true
-      } catch (error) {
-        collect(error)
-        return false
-      }
-    }
+    const report = cleanupReport(() => deadline?.unresolved)
+    const { attempt, collect, cleanupErrors } = report
     attempt(() => notifications?.dispose())
     // The page reclaims group memory only after this agent physically stops.
     attempt(() => groupMember.dispose())
-    if (runtimeDiagnostic && "error" in result) {
-      try {
-        const pending = writeRuntimeDiagnostic(result.error, wasi, fs, (data) =>
-          writeDiagnostic!(data),
-        )
-        if (pending) await pending
-      } catch (error) {
-        collect(error)
-      }
-    }
+    if (runtimeDiagnostic && "error" in result) await deliverFailure(result.error, report)
     attempt(() => executor.beforeFinish?.())
     attempt(() => forkController?.dispose())
     attempt(() => memorySampler?.sample())
@@ -764,10 +767,11 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     }
     const released = releaseWorkerResources(settled, attempt)
     const { descriptorsReleased, filesystemReleased } = released
+    if (deadline?.unresolved) collect(deadline.unresolved)
     publishCompletion(
       result,
       decision,
-      descriptorsReleased && filesystemReleased,
+      descriptorsReleased && filesystemReleased && !deadline?.unresolved,
       cleanupErrors,
       attempt,
     )
@@ -989,15 +993,21 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         signalClaim,
       })
       const workerInterrupted = workerSignalProbe(signalView, executor, signalClaim)
-      hostOutput = hostOutputWriter(req.terminalOutput, {
-        checkActive: checkIoActive,
-        interrupted: workerInterrupted ?? (() => false),
-        doorbell: () => postToHost({ type: WorkerMessageType.TERMINAL_OUTPUT }),
-      })
+      hostOutput = hostOutputWriter(
+        req.terminalOutput,
+        {
+          checkActive,
+          interrupted: workerInterrupted ?? (() => false),
+          doorbell: () => postToHost({ type: WorkerMessageType.TERMINAL_OUTPUT }),
+        },
+        (offer) => {
+          offerOutput = offer
+        },
+      )
       const initial = initialStdio(
         runtimeState,
         ownedStdio,
-        checkIoActive,
+        checkActive,
         hostOutput,
         req.runtimeProcess,
         req.threadEntry !== undefined,
@@ -1006,22 +1016,20 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       discardedStdio = initial.discarded
       // Default terminal descriptions must post directly: routing their callbacks back through
       // the live fd would recurse, or send an inherited terminal into a redirected file.
-      const output = (type: OutputStream, data: Uint8Array, immediate = false): number => {
-        checkIoActive()
+      const output = (type: OutputStream, data: Uint8Array): number => {
+        checkActive()
         const target = type === OutputStream.STDERR ? 2 : 1
-        if (hostOutput)
-          return immediate ? hostOutput.tryWrite(target, [data]) : hostOutput.write(target, [data])
+        if (hostOutput) return hostOutput.write(target, [data])
         postToHost({ type, data }, [typedArrayBuffer(data) as ArrayBuffer])
         return typedArrayLength(data)
       }
-      const write = (type: OutputStream, data: Uint8Array, immediate = false): number => {
-        if (immediate) checkIoActive()
-        else checkActive()
+      const write = (type: OutputStream, data: Uint8Array): number => {
+        checkActive()
         const fd = type === OutputStream.STDERR ? 2 : 1
         if (!wasi) {
           const stream = stdio?.[fd]
-          if (stream) return immediate ? (stream.tryWrite?.([data]) ?? -58) : stream.write([data])
-          return output(type, data, immediate)
+          if (stream) return stream.write([data])
+          return output(type, data)
         }
         const descriptor = wasi.descriptors.get(fd)
         if (!descriptor || (descriptor.rightsBase & (1n << 6n)) === 0n) return -8
@@ -1031,18 +1039,8 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         // Like preview1, an empty write neither appends nor moves the shared file cursor.
         if (!typedArrayLength(data)) return 0
         if (resource.kind !== NodeKinds.FILE)
-          return immediate
-            ? (resource.tryWrite?.([data]) ?? -58)
-            : writeAll([data], (rest) => resource.write(rest))
-        return writeWorkerFile(fs, resource, data, immediate)
-      }
-      writeDiagnostic = (data) => {
-        diagnosticWrite = true
-        try {
-          return write(OutputStream.STDERR, data, true)
-        } finally {
-          diagnosticWrite = false
-        }
+          return writeAll([data], (rest) => resource.write(rest))
+        return writeWorkerFile(fs, resource, data, false)
       }
       const post = (type: OutputStream, data: Uint8Array) =>
         write(type, data) === typedArrayLength(data)
@@ -1201,8 +1199,9 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       const reservedFds = bindingTargets(req.runtimeProcess, req.network, hostCallFd)
       const netImports: Record<string, (...args: number[]) => number> = {}
       const raiseSigpipe = createRaiseSigpipe({
+        isDiagnosticWrite: () => deadline?.writingStream === true,
         signalClaim,
-        isDiagnosticWrite: () => diagnosticWrite,
+
         isProtectedInit: () =>
           Boolean(runtimeProcess?.isBooted() && runtimeProcess.processIdentity.pid === 1),
         signalView,
@@ -1254,9 +1253,10 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         raiseSigpipe,
         cpuClock: () => cpuClock,
       })
+      defaultTarget = defaultDiagnosticTarget(wasi.descriptors, stdio)
       installRelays(
         wasi.descriptors,
-        relayedPipeWait(runtimeState, allocateShared, checkIoActive, workerInterrupted, threaded),
+        relayedPipeWait(runtimeState, allocateShared, checkActive, workerInterrupted, threaded),
       )
       kernelSockets = prepareKernelSockets(socketModule, {
         socketLane: req.socketLane,
@@ -1293,7 +1293,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
           { ProcessABI, ProcessSignalExit, SecondaryTask, installEventFdMaterializers },
           { createRuntimeTerminalCodec, installRuntimeTerminals },
         ] = hostModules!
-        if (threaded) installRuntimeTerminals(wasi.descriptors, hostOutput, checkIoActive)
+        if (threaded) installRuntimeTerminals(wasi.descriptors, hostOutput, checkActive)
         startStep(memorySampler, "modules-loaded")
         processSignalExit = ProcessSignalExit
         const clientOptions = processBindingOptions(
@@ -1309,7 +1309,6 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
             controlGrant: req.controlGrant,
             postMessage: (message) => postToHost(message),
             checkActive,
-            checkIoActive,
             interrupted: workerInterrupted,
             park: threadPark,
             parkIfStopped: parkWhileJobStopped,
@@ -1483,7 +1482,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       if (!binding) return
       const { enter, bindMemory, bindingsContext, startClock, snapshotInherited } = binding
       const activeWasi = bindingsContext.wasi
-      socketNetwork = await attachWorkerSockets(req.network, activeWasi, checkActive, checkIoActive)
+      socketNetwork = await attachWorkerSockets(req.network, activeWasi, checkActive)
       if (executor.kind !== "host") {
         await installWorkerLibcProfile(activeWasi, req.module, checkActive, req.threadEntry?.rooted)
         snapshotInherited()

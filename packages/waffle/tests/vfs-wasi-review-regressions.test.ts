@@ -552,7 +552,6 @@ describe("guest spawn and exec take no filesystem lane from the admitted control
         controlGrant: { kind: "unbounded" },
         postMessage() {},
         checkActive() {},
-        checkIoActive() {},
         onThreadSpawn() {},
       },
       {

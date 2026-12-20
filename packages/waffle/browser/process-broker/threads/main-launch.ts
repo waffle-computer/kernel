@@ -407,11 +407,11 @@ export class MainImageLauncher {
     restore?: RestoreRegistration,
   ): OwnerRegistration | undefined {
     const owner = registerOwnerWithThreadPark(child.threadPark, (extra) =>
-      this.host.processOwnerImage(
-        transport,
-        filesystem,
-        child.continuation ? { ...extra, restore, continuation: true } : extra,
-      ),
+      this.host.processOwnerImage(transport, filesystem, {
+        ...extra,
+        exitClaimant: child.sharedGuest?.threaded ? child.sharedGuest.exitClaimant : null,
+        ...(child.continuation ? { restore, continuation: true } : {}),
+      }),
     )
     if (!owner) return undefined
     child.ownerImage = owner.key

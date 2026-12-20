@@ -32,6 +32,7 @@ import {
   type PreparedMutation,
   type SyncResult,
 } from "./types.js"
+import type { AcceptedWritePressure } from "./shared/engine-sync.js"
 import type { MutationWatchEvent } from "./watch.js"
 import { NodeKinds } from "../core/node-kinds.js"
 
@@ -124,6 +125,7 @@ export interface VfsOpenFile {
       /** Control files check the current writer. Stored files keep the opener's credentials. */
       readonly writer?: CallerContext
       readonly stageBuffer?: Uint8Array
+      readonly diagnostic?: boolean
       readonly nonBlock?: boolean
       readonly signal?: AbortSignal
       /** Place this write at EOF even when the description lacks `O_APPEND`. */
@@ -188,6 +190,15 @@ export interface SharedOfdState {
   rendered: Promise<Uint8Array> | undefined
 }
 
+/** Only an admission refusal, never an error from a driver. */
+export class DiagnosticBusy extends Error {}
+
+/** The borrow belongs to the writing request. The driver still receives the opener. */
+interface DiagnosticMutation {
+  signal: AbortSignal
+  authority: CallerContext
+}
+
 /** Per-inode write serializer so multi-frame writes/appends never interleave on the same inode. */
 export class InodeWriteSerializer {
   private readonly chains = new Map<string, Promise<void>>()
@@ -206,14 +217,44 @@ export class InodeWriteSerializer {
     })
     return next
   }
+
+  runImmediate<T>(fsId: string, inode: InodeId, fn: () => Promise<T>): Promise<T> {
+    const key = `${fsId}:${inode.toString(16)}`
+    if (this.chains.has(key)) throw new DiagnosticBusy()
+    return this.run(fsId, inode, fn)
+  }
+}
+
+function prepareDiagnosticWrite(
+  shared: SharedOfdState,
+  caller: CallerContext,
+  opts: NonNullable<Parameters<VfsOpenFile["writeFramed"]>[1]>,
+): DiagnosticMutation {
+  if (
+    !opts.stageBuffer ||
+    !opts.signal ||
+    opts.offset !== undefined ||
+    opts.append ||
+    shared.device ||
+    shared.mount.driver.writeControl ||
+    shared.fifo ||
+    shared.directory
+  )
+    throw new VfsErrnoError(Errno.EINVAL, "diagnostic requires a staged regular file")
+  if (shared.inFlightOps) throw new DiagnosticBusy()
+  return { signal: opts.signal, authority: opts.writer ?? caller }
 }
 
 export interface OfdHost {
   readonly locks: VfsLockManager
   readonly inodeWrites: InodeWriteSerializer
   runSerializedMutation<T>(fn: () => Promise<T>): Promise<T>
-  notifyNamespaceChange(): void
-  emitWatchMutation(event: MutationWatchEvent): Promise<void>
+  hasWritePressure(): boolean
+  notifyDriverWriteWithoutInode(
+    driver: FilesystemDriver,
+    writePressure?: AcceptedWritePressure,
+  ): void
+  emitWatchMutation(event: MutationWatchEvent, writePressure?: AcceptedWritePressure): Promise<void>
   emitWatchDurable(driver: FilesystemDriver, receipt: CommitReceipt): Promise<void>
   releaseMountRef(mountId: MountId): Promise<void>
 }
@@ -429,6 +470,27 @@ export function createOpenFileHandle(
       }
       const writer = shared.mount.driver.writeControl ? (opts?.writer ?? caller) : caller
       const stageBuf = opts?.stageBuffer
+      if (opts?.diagnostic) {
+        const diagnostic = prepareDiagnosticWrite(shared, caller, opts)
+        return withInFlight(() =>
+          runOnCursorQueue(shared, () =>
+            host.inodeWrites.runImmediate(shared.mount.fsId, shared.inode, async () => {
+              const written = await streamWriteToOfd(
+                host,
+                shared,
+                writer,
+                pullFrame,
+                undefined,
+                stageBuf,
+                false,
+                diagnostic,
+              )
+              opts.placed?.(shared.offset)
+              return written
+            }),
+          ),
+        )
+      }
       if (opts?.offset !== undefined) {
         return withInFlight(() =>
           host.inodeWrites.run(shared.mount.fsId, shared.inode, () =>
@@ -843,6 +905,14 @@ function writeFrames(
   }
 }
 
+function shouldWaitAtWritePressure(
+  host: OfdHost,
+  shared: SharedOfdState,
+  byteLength: number,
+): boolean {
+  return !shared.syncOnWrite && byteLength > 0 && host.hasWritePressure()
+}
+
 async function streamWriteToOfd(
   host: OfdHost,
   shared: SharedOfdState,
@@ -851,6 +921,7 @@ async function streamWriteToOfd(
   explicitOffset: bigint | undefined,
   stageBuffer: Uint8Array | undefined,
   forceAppend = false,
+  diagnostic?: DiagnosticMutation,
 ): Promise<number> {
   if (shared.device && shared.mount.driver.writeDevice) {
     return writeDeviceFramed(
@@ -875,6 +946,7 @@ async function streamWriteToOfd(
       explicitOffset,
       stageBuffer,
       forceAppend,
+      diagnostic,
     )
   }
   const useAppend = explicitOffset === undefined && (shared.append || forceAppend)
@@ -892,6 +964,7 @@ async function streamWriteToOfd(
     try {
       chunk = await pullFrame()
       if (!chunk || chunk.byteLength === 0) break
+      const waitAtPressure = shouldWaitAtWritePressure(host, shared, chunk.byteLength)
       applied = await applyWriteFrame(host, shared, caller, watchStream, {
         kind: MutationKind.WRITE,
         inode: shared.inode,
@@ -899,6 +972,7 @@ async function streamWriteToOfd(
         bytes: chunk,
         append,
         afterWrite,
+        ...(waitAtPressure ? { waitAtPressure: true } : {}),
       })
     } catch (err) {
       if (totalAccepted > 0) break
@@ -995,6 +1069,7 @@ async function stageAndPublishRegularWrite(
   explicitOffset: bigint | undefined,
   staged: Uint8Array,
   forceAppend: boolean,
+  diagnostic?: DiagnosticMutation,
 ): Promise<number> {
   const cap = staged.byteLength
   let stagedLen = 0
@@ -1009,6 +1084,8 @@ async function stageAndPublishRegularWrite(
     }
     stagedLen += take
   }
+  if (diagnostic && (diagnostic.signal.aborted || stagedLen !== cap))
+    throw new VfsErrnoError(Errno.EINTR, "incomplete diagnostic write")
   if (stagedLen === 0) return 0
   return writeToOfd(
     host,
@@ -1017,6 +1094,7 @@ async function stageAndPublishRegularWrite(
     staged.subarray(0, stagedLen),
     explicitOffset,
     forceAppend,
+    diagnostic,
   )
 }
 
@@ -1084,23 +1162,40 @@ async function syncFramedWrite(
   }
 }
 
+function bufferedWritePressure(
+  shared: SharedOfdState,
+  applied: StoredWrite,
+): AcceptedWritePressure | undefined {
+  if (shared.syncOnWrite || !applied.writeWatermark || applied.unfrozenBlocks === undefined) {
+    return undefined
+  }
+  return { epoch: applied.writeWatermark, unfrozenBlocks: applied.unfrozenBlocks }
+}
+
 async function emitWriteMutation(
   host: OfdHost,
   shared: SharedOfdState,
   applied: StoredWrite,
   coalesceStream?: symbol,
 ): Promise<void> {
-  if (!applied.inode) return host.notifyNamespaceChange()
-  await host.emitWatchMutation({
-    coalesceStream,
-    mountId: shared.mount.id,
-    driver: shared.mount.driver,
-    mutation: applied.mutationSeq,
-    kind: WatchChangeKind.MODIFY,
-    entryKind: applied.inode.kind,
-    file: applied.inode.fileIdentity,
-    inode: shared.inode,
-  })
+  const writePressure = bufferedWritePressure(shared, applied)
+  if (!applied.inode) {
+    host.notifyDriverWriteWithoutInode(shared.mount.driver, writePressure)
+    return
+  }
+  await host.emitWatchMutation(
+    {
+      coalesceStream,
+      mountId: shared.mount.id,
+      driver: shared.mount.driver,
+      mutation: applied.mutationSeq,
+      kind: WatchChangeKind.MODIFY,
+      entryKind: applied.inode.kind,
+      file: applied.inode.fileIdentity,
+      inode: shared.inode,
+    },
+    writePressure,
+  )
 }
 
 async function writeToOfd(
@@ -1110,6 +1205,7 @@ async function writeToOfd(
   bytes: Uint8Array,
   explicitOffset: bigint | undefined,
   forceAppend = false,
+  diagnostic?: DiagnosticMutation,
 ): Promise<number> {
   if (shared.device && shared.mount.driver.writeDevice)
     return shared.mount.driver.writeDevice(caller, shared.inode, bytes)
@@ -1123,13 +1219,20 @@ async function writeToOfd(
   const useAppend = explicitOffset === undefined && (shared.append || forceAppend)
   const offset = explicitOffset ?? shared.offset
 
+  const waitAtPressure = shouldWaitAtWritePressure(host, shared, bytes.byteLength)
   const applied = await host.runSerializedMutation(async () => {
+    if (diagnostic) {
+      if (diagnostic.signal.aborted)
+        throw new VfsErrnoError(Errno.EINTR, "diagnostic cancelled before mutation")
+      authorizeMutation(diagnostic.authority)
+    }
     const applied = await shared.mount.driver.apply(caller, {
       kind: MutationKind.WRITE,
       inode: shared.inode,
       offset,
       bytes,
       append: useAppend,
+      ...(waitAtPressure ? { waitAtPressure: true } : {}),
     })
     if (!storedBytes(applied)) return undefined
     if (!shared.syncOnWrite && explicitOffset === undefined) {

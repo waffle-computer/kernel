@@ -352,6 +352,8 @@ export class RuntimeWorkerSignal extends ExecutionUnwind {
 
 /** What a bootstrap loads, replaceable where it runs in-process. */
 export interface WorkerBootstrapLoads {
+  readonly diagnosticClock?: () => number
+  readonly onFilesystemRequest?: (opcode: number) => void
   readonly loadProcessClient?: () => Promise<typeof import("../../proc/worker-client.js")>
   /** The pipe-end relay's chunk; the production import by default. */
   readonly loadRelay?: RelayedEndpointsLoader

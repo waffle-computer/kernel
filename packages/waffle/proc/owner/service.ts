@@ -1,3 +1,4 @@
+import { mainImage } from "./continuation/main-image.js"
 import { installBootEpoch } from "../../core/control/boot-clock.js"
 import type { ContextKey } from "../../vfs/types.js"
 import { ENOSYS } from "../../core/control/errno.js"
@@ -8,7 +9,12 @@ import {
   type HoldWorkerLifetime,
   type WorkerLifetimeReply,
 } from "../../core/worker-exit-lock.js"
-import { bindRootContext, imageCharge, publishControllingTty } from "./procfs.js"
+import {
+  bindRootContext,
+  chargeProcessUsage,
+  imageCharge,
+  publishControllingTty,
+} from "./procfs.js"
 import { controlLoad } from "../control.js"
 import {
   directoryReaperPid,
@@ -58,7 +64,7 @@ import type {
   RestoreDiagnostic,
 } from "./service-messages.js"
 import { WakeTick } from "./wake.js"
-import { OwnerLaneView, type OwnerRequestCopy } from "./lane.js"
+import type { OwnerLaneView, OwnerRequestCopy } from "./lane.js"
 import {
   decodeOwnerRequestFrame,
   OwnerRequestKind,
@@ -99,11 +105,12 @@ import {
   isTtyCallerSignalIgnoredOrBlocked,
   isTtyCallerSignalPending,
   serveGuestTtyRequest,
+  serveTtyDiagnostic,
+  preserveBackgroundDenial,
 } from "./tty/guest.js"
 import {
   ContinuationKind,
   serveSpawn,
-  threadImageBase,
   type OwnerImage,
   type OwnerLaunchPayload,
   type OwnerRequestSource,
@@ -585,7 +592,7 @@ export class ProcessOwnerService {
       return
     }
     const retire: unknown = message.retire
-    this.chargeProcessUsage(root, message.pid)
+    chargeProcessUsage(root, message.pid, this.images.values())
     const confirmed = serveChildConfirmed(root, message.slot, message.pid, retire === true)
     this.postPageMessage({
       type: OwnerPageType.PROCESS_CONFIRMED,
@@ -659,13 +666,6 @@ export class ProcessOwnerService {
     }
   }
 
-  /** Charge what each stopped image still ran before its row is collectible. */
-  private chargeProcessUsage(root: OwnerRoot, pid: number): void {
-    for (const image of this.images.values()) {
-      if (image.root === root && image.handle.pid === pid) image.lane.chargeUsage?.()
-    }
-  }
-
   /** Sequence state exists only while the image is registered; a late forward never recreates it. */
   private noticeReceived(key: number, seq: number): void {
     const received = this.received.get(key)
@@ -698,7 +698,7 @@ export class ProcessOwnerService {
     const root = this.roots.get(message.root)
     if (!root || !this.doorbell || (message.parkLane && !isBootAdmissionOpen(root)))
       return this.refuseBeforeAdoption(message, root)
-    const image = this.mainImage(root, message)
+    const image = mainImage(root, message)
     const row = this.liveRow(image)
     if (message.parkLane && !admitsMainImage(image, row))
       return this.refuseBeforeAdoption(message, root)
@@ -715,35 +715,6 @@ export class ProcessOwnerService {
     if (root && message.ttyTransfers)
       for (const id of message.ttyTransfers) root.ttys.releaseTransfer(id)
     this.refuseImage(message)
-  }
-
-  private mainImage(root: OwnerRoot, message: MainRegistration, restored = false): OwnerImage {
-    const threaded = restored ? ContinuationKind.PRE_EXEC : ContinuationKind.THREADED
-    const profile = message.copyControl ? threaded : ContinuationKind.PRIVATE
-    const lane = new OwnerLaneView({ lane: message.lane, body: message.body })
-    const park =
-      message.parkLane && message.parkLane.byteLength >= 4
-        ? new Int32Array(message.parkLane, 0, 1)
-        : undefined
-    return {
-      key: message.key,
-      holder: message.key,
-      root,
-      handle: { directory: message.directory, slot: message.slot, pid: message.pid },
-      generation: message.generation,
-      contextKey: message.contextKey,
-      ...(message.vfsLaneId === undefined ? {} : { vfsLaneId: message.vfsLaneId }),
-      caller: message.caller,
-      ...(message.cgroup === undefined ? {} : { cgroup: message.cgroup }),
-      ...(message.hostPrograms === undefined ? {} : { hostPrograms: message.hostPrograms }),
-      ...(message.commandTransfer ? { commandTransfer: message.commandTransfer } : {}),
-      ...(message.hostCommand ? { hostCommand: true } : {}),
-      ...(message.continuation ? { continuation: profile } : {}),
-      lane,
-      ...(park ? { park } : {}),
-      retired: false,
-      exited: false,
-    }
   }
 
   private installMain(
@@ -767,7 +738,7 @@ export class ProcessOwnerService {
     // A launched CPU image (it has a park lane; page-held command and embedder channels do not)
     // has its permit decided in this turn, after the member joined any job stop in progress.
     if (message.parkLane) {
-      if (row) lane.chargeUsage = imageCharge(image.handle, message.parkLane)
+      if (row) lane.chargeUsage = imageCharge(image.handle)
       root.threads?.registerMain({
         key: message.key,
         handle: image.handle,
@@ -807,32 +778,12 @@ export class ProcessOwnerService {
       this.refuseImage(message)
       return
     }
-    const admission = {
-      key: message.key,
-      parkLane: message.parkLane,
-      copyControl: message.copyControl,
-    }
-    let binding: ReturnType<OwnerThreadSpawns["bind"]>
-    try {
-      binding = this.threadSpawns.bind(message.ticket, main.handle.pid, admission)
-    } catch (error) {
-      if (!(error instanceof ProcessError)) throw error
+    const admitted = this.threadSpawns.admitImage(main, row, message)
+    if (!admitted) {
       this.refuseImage(message)
       return
     }
-    const lane = new OwnerLaneView({ lane: message.lane, body: message.body })
-    const park = new Int32Array(message.parkLane, 0, 1)
-    const image: OwnerImage = {
-      ...threadImageBase(main),
-      key: message.key,
-      lane,
-      park,
-      retired: false,
-      exited: false,
-      startArg: binding.startArg,
-      ...(binding.signals ? { threadSignals: binding.signals } : {}),
-    }
-    lane.chargeUsage = imageCharge(main.handle, message.parkLane)
+    const { image, lane, park } = admitted
     addImagePark(main.root, main.handle.pid, park)
     this.images.set(message.key, image)
     this.received.set(message.key, 0)
@@ -872,7 +823,14 @@ export class ProcessOwnerService {
   }
 
   private reconcileRootLifecycles(root: OwnerRoot): void {
-    reconcileOwnerGroupLifecycles(root, (outcome) => this.postSignalNotice(root.key, outcome))
+    reconcileOwnerGroupLifecycles(
+      root,
+      (outcome) => this.postSignalNotice(root.key, outcome),
+      (sid, pid) => {
+        for (const image of this.images.values())
+          if (image.root === root) preserveBackgroundDenial(image, sid, pid)
+      },
+    )
     root.threads?.reconcileCopies()
     this.continuations?.reconcile(root)
     if (!this.kernel?.hasPendingStages) return
@@ -1147,6 +1105,11 @@ export class ProcessOwnerService {
         case OwnerRequestKind.PRLIMIT:
           emitRefused = false
           ;({ result, replyPayload } = serveLimitOwnerRequest(image, frame))
+          break
+        case OwnerRequestKind.TTY_DIAGNOSTIC:
+          emitRefused = false
+          isTtyOp = true
+          result = serveTtyDiagnostic(image, frame)
           break
         case OwnerRequestKind.TTY_OPENPT:
         case OwnerRequestKind.TTY_OPEN_PEER:
@@ -1447,7 +1410,7 @@ export class ProcessOwnerService {
         prepareMain: (root, message) => {
           if (!this.live(root) || this.images.has(message.key) || root.threads?.image(message.key))
             throw new ProcessError(ProcessErrno.AGAIN, "restore image key is not available")
-          const child = this.mainImage(root, message, true)
+          const child = mainImage(root, message, true)
           return () => this.installMain(child, message)
         },
         refuse: (registration) => this.refuseImage(registration),

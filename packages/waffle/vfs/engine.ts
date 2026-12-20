@@ -39,7 +39,6 @@ import {
   retainAndVerifyRootDirectory,
   stepMountDotDot,
   traverseMountedChildren,
-  SyncCaller,
   walkVirtualDirectory,
   EntryBoundRoots,
   type DriverAttachment,
@@ -48,10 +47,19 @@ import {
   type OpenTruncation,
   type ResolvePolicy,
   type RetainedDirRef,
+  type SyncCaller,
   type UnifiedResolveResult,
   type WasiEngineHost,
 } from "./engine-helpers.js"
 export type { RetainedDirRef, WasiEngineHost } from "./engine-helpers.js"
+import {
+  inspectPathPublishOp,
+  runPathPublishOp,
+  runRootedPublishOp,
+  type EnginePublishHost,
+  type PathPublishInspectOptions,
+  type PathPublishOptions,
+} from "./shared/engine-publish.js"
 import { fenceUnmount, type UnmountOptions } from "./engine-unmount.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "./errno.js"
 import { VfsLockManager } from "./locks.js"
@@ -87,7 +95,6 @@ export type {
 import {
   compactLinkChainTag,
   createRootedHandle,
-  followPublishFinalSymlinks,
   openFusedRevisionStream,
   rootSymlinkPolicy,
   type FusedReadStream,
@@ -119,7 +126,6 @@ import {
   type SyncResult,
   type VfsExecutableLease,
   type VfsExecutableProbe,
-  type VolumeId,
   RootBinding,
 } from "./types.js"
 import { VfsWatchManager } from "./watch.js"
@@ -127,7 +133,16 @@ import { retainWalkedInode, retryVanishedInode, useWalkedInode } from "./walk-re
 import { NodeKinds } from "../core/node-kinds.js"
 import { OpenAccess } from "../core/open-access.js"
 import { openPathOnly, openTarget } from "./engine-wasi-ops.js"
-import { throwFailures } from "./shared/failures.js"
+import {
+  EngineChangeHub,
+  syncAllAttachedDrivers,
+  syncAttachedDriverEpoch,
+  syncSingleAttachedDriver,
+  type AcceptedWritePressure,
+  type DriverChangeListener,
+  type EngineSyncHost,
+} from "./shared/engine-sync.js"
+export type { DriverChangeListener } from "./shared/engine-sync.js"
 
 export interface MountDriverOptions {
   readonly at: BytePath
@@ -167,7 +182,7 @@ export class VfsEngine {
   private readonly attachedDrivers = new Set<DriverAttachment>()
   private readonly registeredRoots = new WeakMap<VfsRootedFilesystem, RootedRegistration>()
   private readonly entryBoundRoots: EntryBoundRoots
-  private readonly namespaceListeners = new Set<() => void>()
+  private readonly changes = new EngineChangeHub()
   private readonly inodeWrites = new InodeWriteSerializer()
   private rootMount: MountNode | undefined
   private memfdMount: MountNode | undefined
@@ -187,28 +202,30 @@ export class VfsEngine {
 
   /** Subscribe to every namespace, mount, or file/metadata change for transport cache invalidation. */
   onNamespaceChange(listener: () => void): () => void {
-    this.namespaceListeners.add(listener)
-    return () => {
-      this.namespaceListeners.delete(listener)
-    }
+    return this.changes.onNamespaceChange(listener)
+  }
+
+  /** Subscribe to accepted mutations on a concrete driver (excludes mount-table invalidations). */
+  onDriverChange(listener: DriverChangeListener): () => void {
+    return this.changes.onDriverChange(listener)
   }
 
   private notifyNamespaceChange(): void {
-    for (const listener of this.namespaceListeners) {
-      try {
-        listener()
-      } catch {
-        // Keep delivering invalidations after a listener fails.
-      }
-    }
+    this.changes.notifyNamespaceChange()
   }
 
   private async emitMutationAndInvalidate(
     event: Parameters<VfsWatchManager["emitMutation"]>[0],
+    writePressure?: AcceptedWritePressure,
   ): Promise<void> {
     this.entryBoundRoots.noteChange(event)
-    this.notifyNamespaceChange()
+    this.changes.notifyNamespaceChange()
     await this.watches.emitMutation(event)
+    this.changes.notifyDriverChange(
+      event.driver,
+      event.kind !== WatchChangeKind.METADATA,
+      writePressure,
+    )
   }
 
   /** Serialize every namespace/metadata mutation and watch watermark publication. */
@@ -862,135 +879,95 @@ export class VfsEngine {
     }
   }
 
+  private syncHost(): EngineSyncHost {
+    return {
+      driverAttachments: this.driverAttachments,
+      attachedDrivers: this.attachedDrivers,
+      emitWatchDurable: (driver, receipt) => this.emitWatchDurable(driver, receipt),
+    }
+  }
+
   /**
    * Sync every filesystem in use, also one unmounted while something still holds it open. One that
    * fails does not keep the others from being saved.
    */
-  async syncAll(caller: SyncCaller): Promise<readonly SyncResult[]> {
-    const results: SyncResult[] = []
-    const failures: unknown[] = []
-    // Taken at once: a volume released while others sync may fail its last commit meanwhile.
-    for (const attachment of Array.from(this.attachedDrivers)) {
-      try {
-        const result = await this.syncAttached(attachment, caller)
-        if (result) results.push(result)
-      } catch (error) {
-        failures.push(error)
-      }
-    }
-    throwFailures(failures, "Sync failed")
-    return results
-  }
-
-  private async syncAttached(
-    attachment: DriverAttachment,
-    caller: SyncCaller,
-  ): Promise<SyncResult | undefined> {
-    if (attachment.release) return this.hearLastCommit(attachment, caller)
-    const { driver } = attachment
-    const result = await driver.sync(BigInt(Number.MAX_SAFE_INTEGER))
-    if (result.kind === "durable") await this.emitWatchDurable(driver, result)
-    return result
+  syncAll(caller: SyncCaller): Promise<readonly SyncResult[]> {
+    return syncAllAttachedDrivers(this.syncHost(), caller)
   }
 
   /**
-   * A driver commits for the last time in its release. Whoever closed its last file may have nobody
-   * to tell what that lost, so a sync fails with it: one that runs meanwhile, or else the next one.
+   * Sync one attached driver through its existing attachment sync and watch path, without looking
+   * up a replacement by `volumeId`.
    */
-  private async hearLastCommit(
-    attachment: DriverAttachment,
-    caller: SyncCaller,
-  ): Promise<undefined> {
-    if (caller === SyncCaller.KERNEL) return
-    const lost = await lostWrites(attachment.driver)
-    if (lost.length > 0 && caller === SyncCaller.PAGE) this.attachedDrivers.delete(attachment)
-    throwFailures(lost, "Last commit failed")
+  syncDriver(driver: FilesystemDriver, caller: SyncCaller): Promise<SyncResult | undefined> {
+    return syncSingleAttachedDriver(this.syncHost(), driver, caller)
   }
 
-  /** Notify durable commit receipt to watchers in strict publication order. */
-  async notifyDurableCommit(volumeId: VolumeId, receipt: CommitReceipt): Promise<void> {
-    const seen = new Set<FilesystemDriver>()
-    for (const mount of this.mounts.values()) {
-      if (mount.driver.volumeId !== volumeId || seen.has(mount.driver)) continue
-      seen.add(mount.driver)
-      await this.emitWatchDurable(mount.driver, receipt)
-    }
+  /**
+   * Save one accepted working epoch on the original attached driver and publish its durable watch
+   * watermark. Returns `undefined` if the driver detached/released or the epoch already retired.
+   */
+  syncDriverEpoch(
+    driver: FilesystemDriver,
+    targetEpoch: Promise<CommitReceipt>,
+  ): Promise<CommitReceipt | undefined> {
+    return syncAttachedDriverEpoch(this.syncHost(), driver, targetEpoch)
   }
 
   /** Execute an atomic rooted publish/retire operation inside the serialized mutation queue. */
-  async runRootedPublish<T>(
+  runRootedPublish<T>(
     rooted: VfsRootedFilesystem,
     path: BytePath | (() => Promise<Uint8Array>),
     options: { readonly followFinalSymlink: boolean; readonly requireParentWrite?: boolean },
     fn: (ctx: RootedPublishContext) => Promise<T>,
   ): Promise<T> {
-    const reg = this.resolveRegisteredRoot(rooted)
-    return this.runSerializedMutation(async () => {
-      await reg.assertLive()
-      const mount = this.requireActiveMount(reg.mountId)
-      if (mount.flags.readOnly) throw new VfsErrnoError(Errno.EROFS, "Mount is read-only")
-      const policy = this.confinedPolicy(
-        mount,
-        reg.rootInode,
-        reg.caller,
-        true,
-        reg.absoluteSymlinks,
-      )
-      const raw = typeof path === "function" ? await path() : encodeBytePath(path)
-      const initial = await this.resolveParentAndLeaf(raw, policy)
-      const target = options.followFinalSymlink
-        ? await followPublishFinalSymlinks(
-            { ...initial, driver: initial.mount.driver },
-            reg.caller,
-            reg.absoluteSymlinks,
-            async (cur, nextPath) => {
-              const res = await this.resolveParentAndLeaf(nextPath, {
-                ...policy,
-                startMount: cur.mount,
-                startDir: cur.parent.ino,
-              })
-              return { ...res, driver: res.mount.driver }
-            },
-          )
-        : initial
-      if (options.requireParentWrite !== false) {
-        checkInodeAccess(reg.caller, target.parent, ACCESS_WRITE | ACCESS_EXEC, target.mount.flags)
-      }
-      const result = await fn({
-        mountId: target.mount.id,
-        driver: target.mount.driver,
-        parent: target.parent,
-        leaf: target.leaf,
-        trailingSlash: target.trailingSlash,
-        linkChainTag: compactLinkChainTag(target.linkChainTag),
-        emitMutation: (kind, entryKind, inode, file, mutation, parentInode, name) =>
-          this.emitMutationAndInvalidate({
-            mountId: target.mount.id,
-            driver: target.mount.driver,
-            mutation,
-            kind,
-            entryKind,
-            file,
-            inode,
-            parentInode,
-            name,
-          }),
-      }).catch((error: unknown) => {
-        // It may have changed its target before it failed, without reporting that. A volume that
-        // took more than this back says so through `onRollback`.
-        this.entryBoundRoots.noteChange({
-          driver: target.mount.driver,
-          parentInode: target.parent.ino,
-          name: target.leaf,
-        })
-        throw error
-      })
-      await this.entryBoundRoots.check(mount.driver)
-      return result
-    })
+    return runRootedPublishOp(
+      this.publishHost(),
+      this.resolveRegisteredRoot(rooted),
+      path,
+      options,
+      fn,
+    )
   }
 
-  private emitWatchDurable(driver: FilesystemDriver, receipt: CommitReceipt): Promise<void> {
+  /**
+   * Read-only namespace walk matching `runPathPublish` so host whole-file callers can choose a
+   * staging driver before entering the serialized mutation queue.
+   */
+  inspectPathPublish(path: BytePath, options: PathPublishInspectOptions) {
+    return inspectPathPublishOp(this.publishHost(), path, options)
+  }
+
+  /**
+   * Execute an atomic host-namespace publish inside the serialized mutation queue. Every turn
+   * rewalks `path` from `/` across active mounts so re-entry after a yield sees the live path.
+   */
+  runPathPublish<T>(
+    path: BytePath,
+    options: PathPublishOptions,
+    fn: (ctx: RootedPublishContext) => Promise<T>,
+  ): Promise<T> {
+    return runPathPublishOp(this.publishHost(), path, options, fn)
+  }
+
+  private publishHost(): EnginePublishHost {
+    return {
+      entryBoundRoots: this.entryBoundRoots,
+      requireRootMount: () => this.requireRootMount(),
+      requireActiveMount: (id) => this.requireActiveMount(id),
+      confinedPolicy: (mount, rootInode, caller, followFinal, absoluteSymlinks) =>
+        this.confinedPolicy(mount, rootInode, caller, followFinal, absoluteSymlinks),
+      unconfinedPolicy: (root, caller, followFinal) =>
+        this.unconfinedPolicy(root, caller, followFinal),
+      resolveExisting: (rawPath, policy, parsed) => this.resolveExisting(rawPath, policy, parsed),
+      resolveParentAndLeaf: (rawPath, policy) => this.resolveParentAndLeaf(rawPath, policy),
+      runSerializedMutation: (fn) => this.runSerializedMutation(fn),
+      emitMutationAndInvalidate: (event) => this.emitMutationAndInvalidate(event),
+      emitWatchDurable: (driver, receipt) => this.emitWatchDurable(driver, receipt),
+    }
+  }
+
+  emitWatchDurable(driver: FilesystemDriver, receipt: CommitReceipt): Promise<void> {
     return this.runSerializedMutation(async () => {
       this.watches.emitDurableForDriver(driver, receipt)
     })
@@ -1007,8 +984,13 @@ export class VfsEngine {
       locks: this.locks,
       inodeWrites: this.inodeWrites,
       runSerializedMutation: (fn) => this.runSerializedMutation(fn),
-      notifyNamespaceChange: () => this.notifyNamespaceChange(),
-      emitWatchMutation: (event) => this.emitMutationAndInvalidate(event),
+      hasWritePressure: () => this.changes.hasDriverChangeListeners,
+      notifyDriverWriteWithoutInode: (driver, writePressure) => {
+        this.changes.notifyNamespaceChange()
+        this.changes.notifyDriverChange(driver, true, writePressure)
+      },
+      emitWatchMutation: (event, writePressure) =>
+        this.emitMutationAndInvalidate(event, writePressure),
       emitWatchDurable: (driver, receipt) => this.emitWatchDurable(driver, receipt),
       releaseMountRef: (mountId) => this.releaseMountRef(mountId),
     }
@@ -1143,6 +1125,7 @@ export class VfsEngine {
       const unsubRollback = driver.onRollback?.(() => {
         this.rollbackSeq++
         this.entryBoundRoots.suspectAll(driver)
+        this.notifyNamespaceChange()
       })
       attachment = {
         fsId: `fs-${this.nextFsSeq++}`,

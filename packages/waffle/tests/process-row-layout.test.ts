@@ -7,6 +7,8 @@ import {
 } from "../memory/reservations.js"
 import { installSharedControlAllocator } from "../memory/control.js"
 import {
+  CPU_MAIN_SLOT_WORDS,
+  directoryBytes,
   HEADER_BYTES,
   JOB_WORDS,
   PROCESS_ARBITER,
@@ -15,6 +17,9 @@ import {
   PROCESS_CPU,
   PROCESS_CHILD_CPU,
   PROCESS_EXEC_THREAD_CPU,
+  PROCESS_CPU_FOLD_SEQ,
+  PROCESS_CPU_MAIN,
+  SECONDARY_CPU_POOL_BYTES,
   SLOT_CPU,
   PROCESS_MEMORY_PAGES,
   PROCESS_RUN_STATE,
@@ -37,14 +42,18 @@ test("the process row includes run state, image context, linear memory, terminal
   expect(PROCESS_EXEC_THREAD_CPU).toBe(PROCESS_CHILD_CPU + 1)
   expect(SLOT_CPU).toBe(PROCESS_EXEC_THREAD_CPU + 1)
   expect(PROCESS_THREAD_IDS).toBe(SLOT_CPU + 1)
-  expect(PROCESS_WORDS).toBe(PROCESS_THREAD_IDS + MAX_PROCESS_THREADS)
-  expect(PROCESS_WORDS - PROCESS_THREAD_IDS).toBe(MAX_PROCESS_THREADS)
+  expect(PROCESS_CPU_FOLD_SEQ).toBe(PROCESS_THREAD_IDS + MAX_PROCESS_THREADS)
+  expect(PROCESS_CPU_MAIN).toBe(PROCESS_CPU_FOLD_SEQ + 1)
+  expect(PROCESS_WORDS).toBe(PROCESS_CPU_MAIN + CPU_MAIN_SLOT_WORDS)
+  expect(PROCESS_CPU_FOLD_SEQ - PROCESS_THREAD_IDS).toBe(MAX_PROCESS_THREADS)
 })
 
 test("a root's directory is declared and charged at the width the row layout gives it", () => {
-  const declared = HEADER_BYTES + ROOT_CAPACITY * (PROCESS_WORDS + JOB_WORDS) * 8
-  // One eight-byte task id per secondary thread in each row: 32 ids cost 256 KiB per default root.
-  expect(declared).toBe(9_560_104)
+  const declared =
+    HEADER_BYTES + ROOT_CAPACITY * (PROCESS_WORDS + JOB_WORDS) * 8 + SECONDARY_CPU_POOL_BYTES
+  expect(declared).toBe(directoryBytes(ROOT_CAPACITY))
+  // Per-row CPU fold seqlock + 48-byte main slot + directory-wide 4 KiB secondary pool.
+  expect(declared).toBe(9_621_552)
   checkBudget(declared, declared)
   checkBudget(declared, declared - 1)
 })

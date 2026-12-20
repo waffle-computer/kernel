@@ -763,6 +763,27 @@ export class TtyController {
     return pair.discipline.takesWhole(role, count)
   }
 
+  backgroundSlave(caller: TtyCaller): number | undefined {
+    const pair = this.controllingPairFor(caller)
+    if (pair?.discipline.tostop && this.isBackgroundOnCtty(caller, pair))
+      return pair.slaveEndpointId
+    return undefined
+  }
+
+  /** Cleanup cannot stop a job or leave a waiter behind. */
+  diagnostic(
+    caller: TtyCaller,
+    endpointId: number,
+    bytes: Uint8Array,
+    suppressed: boolean,
+  ): number {
+    const entry = this.requireHeldEndpoint(caller.holder, endpointId)
+    if (entry.role !== TtyRole.SLAVE || this.host.isCallerStopped?.(caller)) return -EIO
+    if (!suppressed && this.backgroundSlave(caller) === endpointId) return -EIO
+    const op = this.writeAdmitted(caller, entry, bytes, true)
+    return op.kind === "done" ? op.result : -EIO
+  }
+
   /** Write to a held master or slave endpoint (supports blocking park + TOSTOP check). */
   write(
     caller: TtyCaller,
@@ -775,6 +796,16 @@ export class TtyController {
     const stopped = this.checkFirstPassStopped(caller)
     if (stopped) return stopped
     if (entry.role === TtyRole.SLAVE) this.checkBackgroundWrite(caller, entry.pair)
+    return this.writeAdmitted(caller, entry, bytes, nonBlock, park)
+  }
+
+  private writeAdmitted(
+    caller: TtyCaller,
+    entry: EndpointLookup,
+    bytes: Uint8Array,
+    nonBlock: boolean,
+    park?: TtyParkContext,
+  ): TtyOpResult {
     if (!entry.pair.discipline.masterOpen) return { kind: "done", result: -EIO }
     if (bytes.byteLength === 0) return { kind: "done", result: 0 }
 

@@ -55,7 +55,7 @@ export function storeGrantRequirements(
   requirements: readonly GrantRequirement[],
 ): void {
   for (let slot = 0; slot < GRANT_REQUIREMENT_SLOTS; slot++) {
-    const requirement = requirements[slot]
+    const requirement = slot < requirements.length ? requirements[slot] : undefined
     const rights = requirement === undefined ? GRANT_RIGHT_NONE : encodedRights(requirement)
     atomicsStore(ctrl, requirementWord(slot, GrantRequirementWord.FD), requirement?.fd ?? 0)
     storeI64(

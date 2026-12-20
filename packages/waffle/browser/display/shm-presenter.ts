@@ -627,7 +627,7 @@ function clipRect(
   }
 }
 
-function validateDimensions(width: number, height: number): void {
+export function validateDimensions(width: number, height: number): void {
   if (
     !Number.isInteger(width) ||
     !Number.isInteger(height) ||
@@ -671,7 +671,7 @@ interface RectSpan {
   readonly neededBytes: number
 }
 
-function validateFrameData(frame: DisplayShmFrame): void {
+export function validateFrameData(frame: DisplayShmFrame): void {
   if (frame.packedRects !== undefined) {
     for (const rect of frame.packedRects) {
       resolvePackedRect(frame.width, frame.height, frame.pixels.byteLength, rect)
@@ -725,7 +725,7 @@ function resolvePackedRect(
   return { clipped, startByte, neededBytes }
 }
 
-function isCompleteFrame(frame: DisplayShmFrame): boolean {
+export function isCompleteFrame(frame: DisplayShmFrame): boolean {
   if (frame.packedRects !== undefined) {
     return coversSurface(frame.packedRects, frame.width, frame.height)
   }

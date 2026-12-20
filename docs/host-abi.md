@@ -311,8 +311,9 @@ Some limits follow from running in a browser:
   another, for example with `sem_post`, may not have added its stretch yet.
 - A thread that computes while its process is stopped counts until its next check for signals,
   where it stops.
-- When the runtime ends a Worker from outside, its last stretch is measured in steps of 10 ms,
-  and can be missed but never counted twice.
+- When the runtime ends a Worker from outside (including `SIGKILL`), its last stretch is
+  preserved in microseconds in its directory CPU slot until the process owner folds it into the
+  process and machine totals, and is never lost or counted twice.
 - A borrowed fork child runs in its parent's image until `exec`. Until then its time counts for
   the parent, and it reads the parent's clocks.
 
@@ -2634,30 +2635,35 @@ The unread suffix stays in the pipe.
 
 ## Runtime-authored error diagnostics
 
-After an executor fails, the runtime writes its diagnostic to the inherited stderr
-before closing descriptors and acknowledging completion. Unlike a live program's
-blocking writes, this drain uses only immediate `tryWrite` stream operations. Short
-writes preserve byte order; `EAGAIN` yields to the event loop. Every positive write
-resets a five-second no-progress deadline, so a reader that keeps draining receives
-the complete diagnostic even when delivery takes longer than five seconds overall.
-The post-entry worker uses the `drainDiagnostic` helper and
-`DIAGNOSTIC_STALL_TIMEOUT_MS` constant, publicly available from
-`@waffle-os/runtime/adapter/worker` and `@waffle-os/runtime/adapter/node` without loading browser globals.
-Redirected regular-file stderr uses the same bounded policy: acquire its shared offset
-lock without waiting and use `tryWrite` / `tryAppend` filesystem operations, yielding
-on `EAGAIN` rather than waiting for the offset lock.
-The execution failure claims its terminal outcome before delivery begins; signals
-arriving during backpressure cannot replace that outcome. Only the synchronous
-runtime-owned diagnostic write can use the still-owned stderr after that claim,
-and revocation still retires its authority.
+When a failure after entry wins the process outcome, that Worker writes the diagnostic
+to fd 2 before releasing descriptors and acknowledging completion. A competing failure,
+an earlier exit or a signal that already won leaves no diagnostic to drain. A signal
+that arrives during delivery cannot replace the selected outcome.
 
-If the reader is closed, the stream lacks immediate writes, the process is revoked,
-or no bytes can be written for five seconds, delivery stops and the unwritten tail
-is discarded. The failure records its error and unwritten byte count on the
-host diagnostic/cleanup path; descriptor and filesystem teardown still run and the
-original terminal outcome is published. A stalled stderr reader must not retain a
-dead child forever. This bounded policy applies only to runtime-authored diagnostics,
-not to ordinary guest I/O or application-selected blocking pipe semantics.
+The Worker binds stderr before formatting the error. Each attempt requires the same
+binding and write permission. Closing, replacing or narrowing fd 2 stops the drain,
+even if the new descriptor refers to the same file. A terminal must still be a live
+slave held by the image. Its normal output processing and job control apply. A denied
+write cannot suspend the exiting job or signal another process. The guest and shell
+remain responsible for terminal modes.
+
+A short write advances by the accepted source bytes. An immediate refusal with
+`EAGAIN` yields to the event loop. A regular file gets one staged write per attempt
+at its shared offset or, for append, the end selected under the file lock. Contention
+can refuse an attempt before it starts. The Worker never retries bytes that might
+already have reached the file, even if notification or synchronization failed.
+
+Only positive progress renews the five-second deadline. It covers lookup, delivery
+and dependent cleanup. The host receives any unwritten count or, after an uncertain
+write, the confirmed prefix, unconfirmed span and remaining unsubmitted count.
+Independent cleanup continues. An unconfirmed release requires the broker to fence
+the Worker before reclaiming its resources. Ordinary guest writes and exits retain
+their existing behavior.
+
+Adapters can use `drainDiagnostic` and `DIAGNOSTIC_STALL_TIMEOUT_MS` from
+`@waffle-os/runtime/adapter/worker` and `@waffle-os/runtime/adapter/node` without
+loading browser globals. Standalone streams use immediate `tryWrite` and standalone
+files use `tryWrite` or `tryAppend`.
 
 ## Mixed notification waits
 

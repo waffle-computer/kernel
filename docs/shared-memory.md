@@ -138,6 +138,20 @@ The filesystem kernel maps a pipe's existing buffers, and allocates none, only w
 
 Each threaded image also has a separate 12-byte control for copying its address space. It records the copy request and whether the Worker can write. The main image also uses it to exclude a filesystem producer mapping. The charge follows the park lane through Worker and process owner retirement. The main image retains it through the filesystem producer detach receipt.
 
+### Process owner views of stderr
+
+Each guest epoch registers its existing slot table, revocation cells, owner fault word
+and, for threaded execution, exit claimant with the process owner. Secondary images
+share that registration and supply their own bootstrap claim. A lane-only stop closes
+admission on that claim before revoking the lane. An open release section can finish.
+
+The page retains the backing for each registration, including a secondary whose main
+image has retired. Clearing, reusing or refunding the table requires the kernel and
+guest drop proofs and either settlement of every registration or proven owner exit.
+An unsent registration can roll back immediately. An ambiguous send retains the hold.
+A retirement acknowledgement alone cannot release it. Exposure still follows the
+backing, and unproven stops retain their debt. Unrelated lane refunds remain independent.
+
 ## External roots
 
 Root adoption constructs the charged pipe registry and publishes it into `transport.data`. Await `adoptRuntimeRoot(transport, { memory })` before reading `workerProcessPipeRegistry(transport)` or posting a bootstrap request; `memory` lists the root's declared memories, or `[]`. Include `service.rootControlGrant(pid)` as `controlGrant` in the bootstrap request and forward `shared-control-allocation` messages to `service.rootControlAllocated(pid, buffer)`. If the embedder terminates a non-group root itself, call `service.rootStopped(pid)` after successful physical termination.
@@ -148,7 +162,9 @@ Root adoption constructs the charged pipe registry and publishes it into `transp
 
 ### Filesystem connections
 
-While a runtime runs, a process's filesystem lane returns once nothing can reach it any more: a Worker-hosted process's lane after the Worker physically stopped, the kernel confirmed it released the process and finished every request the process had running (a kernel that fails to answer keeps the charge until it is proven stopped), and the parent reaped it, since an exited child's transport and its lane stay reachable until then, the 24-byte process-owner lane and its per-image growable 128 KiB request body (8 KiB initial, charged at its 128 KiB maximum) after the guest stopped, the page dropped its join view, and the owner Worker acknowledged retirement or proved exit, each Worker's 40-byte park lane, including the start of the image's current stretch of running, its runnable state, secondary task id and thread signal hint, stays deferred while any managed recipient (guest Worker, ProcessOwner, VFS kernel, or socket router) holds it, refunds once every recipient settles with proven unmapping/retirement/release/detach and while never exposed externally (a late process-service handout or embedder Worker upgrades it to wait for its receipt, and a permanent exit-proof failure on the guest Worker, ProcessOwner, or VFS kernel transitions it to permanent debt across disposal and finalization; socket lanes are no longer mapped in ProcessOwner), the process owner's 68 KiB authority lane on the VFS kernel once the kernel acknowledged its fence or proved exit and the owner reported it dropped the lane or proved exit (it is control memory, so an owner whose exit is unproven keeps it charged past disposal, and once lanes are handed out or posted to an embedder `workers.fs` Worker it waits for its receipt), and a page-hosted command's or command root's lane after its filesystem work quiesced. A memory group member's lanes and owner lane stay charged, because the group's exit proof covers its backing, not the member alone.
+While a runtime runs, a process's filesystem lane returns once nothing can reach it any more: a Worker-hosted process's lane after the Worker physically stopped, the kernel confirmed it released the process and finished every request the process had running (a kernel that fails to answer keeps the charge until it is proven stopped), and the parent reaped it, since an exited child's transport and its lane stay reachable until then, the 24-byte process-owner lane and its per-image growable 128 KiB request body (8 KiB initial, charged at its 128 KiB maximum) after the guest stopped, the page dropped its join view, and the owner Worker acknowledged retirement or proved exit, each Worker's 36-byte park lane, including its runnable state, secondary task id and thread signal hint, stays deferred while any managed recipient (guest Worker, ProcessOwner, VFS kernel, or socket router) holds it, refunds once every recipient settles with proven unmapping/retirement/release/detach and while never exposed externally (a late process-service handout or embedder Worker upgrades it to wait for its receipt, and a permanent exit-proof failure on the guest Worker, ProcessOwner, or VFS kernel transitions it to permanent debt across disposal and finalization; socket lanes are no longer mapped in ProcessOwner), the process owner's 68 KiB authority lane on the VFS kernel once the kernel acknowledged its fence or proved exit and the owner reported it dropped the lane or proved exit (it is control memory, so an owner whose exit is unproven keeps it charged past disposal, and once lanes are handed out or posted to an embedder `workers.fs` Worker it waits for its receipt), and a page-hosted command's or command root's lane after its filesystem work quiesced. A memory group member's lanes and owner lane stay charged, because the group's exit proof covers its backing, not the member alone.
+
+Each process directory carries per-image CPU accounting inside its single fixed-length `SharedArrayBuffer` (charged in full before construction): each process row holds an 8-byte CPU fold seqlock and secondary-slot count alongside a 48-byte main-image two-half ping-pong slot, and the directory appends a fixed 64-slot (4 KiB) secondary-thread CPU pool shared across all rows.
 
 ### Command roots
 

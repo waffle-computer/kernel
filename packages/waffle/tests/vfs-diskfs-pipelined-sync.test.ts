@@ -888,9 +888,9 @@ describe("diskfs pipelined sync: root barriers run off the mutation path", () =>
     const iter = root.watch({ recursive: true, signal: ac.signal })[Symbol.asyncIterator]()
     const receipt = (commit: bigint) =>
       ({ kind: "durable", volume: driver.volumeId, commit, throughMutation: commit }) as const
-    await engine.notifyDurableCommit(driver.volumeId, receipt(3n))
-    await engine.notifyDurableCommit(driver.volumeId, receipt(2n))
-    await engine.notifyDurableCommit(driver.volumeId, receipt(4n))
+    await engine.emitWatchDurable(driver, receipt(3n))
+    await engine.emitWatchDurable(driver, receipt(2n))
+    await engine.emitWatchDurable(driver, receipt(4n))
     const seen: bigint[] = []
     for (let i = 0; i < 2; i++) {
       const next = await iter.next()

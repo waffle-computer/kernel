@@ -1,3 +1,4 @@
+import { verifyOutputs } from "./shm-output-browser.js"
 import { createRuntime } from "../../../runtime.js"
 import {
   createDisplayOwner,
@@ -535,6 +536,7 @@ export async function runDisplayShmBrowserTest(workerUrl: string, tightWorkerUrl
     await verifyFailedBatchInvalidation(display, elements)
     const cornerAfterEvict = await verifyLruEvictionPartialRejection(tightWorkerUrl, elements)
     const afterShutdown = await verifyHealthyShutdownClearsCanvas(workerUrl, elements)
+    await verifyOutputs(display, tightWorkerUrl)
 
     return {
       status: "passed",
