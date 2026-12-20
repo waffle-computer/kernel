@@ -308,6 +308,20 @@ export class OpfsExtentDisk implements ExtentDisk {
   }
 
   async writeBatch(items: readonly ExtentWriteBatchItem[]): Promise<void> {
+    await this.sendWriteBatch(items)
+  }
+
+  async writeBatchCreatingExtents(
+    items: readonly ExtentWriteBatchItem[],
+    createExtents: readonly number[],
+  ): Promise<void> {
+    await this.sendWriteBatch(items, createExtents)
+  }
+
+  private async sendWriteBatch(
+    items: readonly ExtentWriteBatchItem[],
+    createExtents?: readonly number[],
+  ): Promise<void> {
     this.assertWritable()
     if (items.length === 0) return
     const ordered = isSortedByAddress(items)
@@ -317,7 +331,12 @@ export class OpfsExtentDisk implements ExtentDisk {
         )
     const runs = coalesceWriteRuns(ordered)
     const transfer = runs.map((r) => r.bytes)
-    await this.send({ kind: OpfsIoKind.WRITE_RUNS, runs }, transfer)
+    await this.send(
+      createExtents?.length
+        ? { kind: OpfsIoKind.WRITE_RUNS, runs, createExtents }
+        : { kind: OpfsIoKind.WRITE_RUNS, runs },
+      transfer,
+    )
   }
 
   async readMeta(slot: 0 | 1, into: Uint8Array): Promise<void> {

@@ -8,7 +8,7 @@ import {
   type ExtentLocalityGroup,
 } from "../codec.js"
 import { crc32 } from "../crc32.js"
-import type { ExtentDisk } from "../disk.js"
+import type { ExtentDisk, ExtentWriteBatchItem } from "../disk.js"
 import type { PhysicalRef } from "../format.js"
 import { noteBlockWrite, type OpUndoLog } from "../op-undo.js"
 import { compareWriteItems } from "../public-ops.js"
@@ -111,17 +111,44 @@ export class EpochBlocks {
     this.provisioned.delete(extentId)
   }
 
+  /** Unprovisioned active extents that already have allocated blocks. */
+  private unprovisionedExtents(): number[] {
+    const missing: number[] = []
+    for (const { extentId, state, allocatedBlocks } of this.host.allocator.listExtents()) {
+      if (state !== EXTENT_STATE_ACTIVE || allocatedBlocks === 0) continue
+      if (this.provisioned.has(extentId)) continue
+      missing.push(extentId)
+    }
+    return missing
+  }
+
   /**
    * Make the files of extents that were added since the last write. That takes room on the site, so
    * it belongs to a commit, which may use the reserve, and not to the operation that needed them.
    */
-  private async provisionExtents(): Promise<void> {
-    for (const { extentId, state, allocatedBlocks } of this.host.allocator.listExtents()) {
-      if (state !== EXTENT_STATE_ACTIVE || allocatedBlocks === 0) continue
-      if (this.provisioned.has(extentId)) continue
+  private async provisionExtentIds(extentIds: readonly number[]): Promise<void> {
+    for (const extentId of extentIds) {
       await this.host.disk.provisionExtent(extentId)
       this.provisioned.add(extentId)
     }
+  }
+
+  private async writeItems(
+    items: readonly ExtentWriteBatchItem[],
+    createdByWrite: readonly number[],
+  ): Promise<void> {
+    const writeCreating = this.host.disk.writeBatchCreatingExtents
+    if (createdByWrite.length === 0 || !writeCreating) {
+      await writeDiskItems(this.host.disk, items, () => this.host.syncDiskFault())
+      return
+    }
+    try {
+      await writeCreating.call(this.host.disk, items, createdByWrite)
+    } catch (err) {
+      this.host.syncDiskFault()
+      throw err
+    }
+    for (const extentId of createdByWrite) this.provisioned.add(extentId)
   }
 
   private reserve(group: ExtentLocalityGroup): bigint {
@@ -191,9 +218,35 @@ export class EpochBlocks {
 
   /** Write `pbns`, or everything in memory, in disk order. */
   async write(pbns?: readonly bigint[]): Promise<void> {
-    await this.provisionExtents()
     const items = sortedPendingWriteItems(this.host.pending, compareWriteItems, pbns)
-    await writeDiskItems(this.host.disk, items, () => this.host.syncDiskFault())
+    const unprovisioned = this.unprovisionedExtents()
+    if (
+      unprovisioned.length === 0 ||
+      items.length === 0 ||
+      !this.host.disk.writeBatchCreatingExtents
+    ) {
+      await this.provisionExtentIds(unprovisioned)
+      await writeDiskItems(this.host.disk, items, () => this.host.syncDiskFault())
+      this.host.allocator.noteWritten(items.map(({ address }) => address))
+      return
+    }
+    const { createdByWrite, separate } = partitionExtentsByItems(unprovisioned, items)
+    await this.provisionExtentIds(separate)
+    await this.writeItems(items, createdByWrite)
     this.host.allocator.noteWritten(items.map(({ address }) => address))
   }
+}
+
+function partitionExtentsByItems(
+  extentIds: readonly number[],
+  items: readonly ExtentWriteBatchItem[],
+): { readonly createdByWrite: number[]; readonly separate: number[] } {
+  const writtenExtents = new Set(items.map(({ address }) => address.extent))
+  const createdByWrite: number[] = []
+  const separate: number[] = []
+  for (const extentId of extentIds) {
+    if (writtenExtents.has(extentId)) createdByWrite.push(extentId)
+    else separate.push(extentId)
+  }
+  return { createdByWrite, separate }
 }
