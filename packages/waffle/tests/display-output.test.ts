@@ -581,3 +581,53 @@ test("stationary present handles abort, refusal, validation-time retirement, and
   await o2.dispose()
   expect(e2.used()).toBe(0)
 })
+
+test("stationary present rejects synchronous signal abort inside current without removing sink", async () => {
+  const e = endpoint()
+  const o = await e.opening
+  const d = connectedDestination()
+  const layers = [{ image: o.root, x: 0, y: 0 }]
+
+  const cold = o.present(d.target, layers)
+  e.ready(2)
+  d.frames.get(1)!()
+  e.done(2)
+  await cold
+  const sink = d.canvases[0]!
+
+  const aborting = new AbortController()
+  const aborted = o.present(
+    {
+      ...d.target,
+      signal: aborting.signal,
+      current() {
+        aborting.abort()
+        return true
+      },
+    },
+    layers,
+  )
+  const closeCount = e.ready(3)
+  expect(closeCount()).toBe(1)
+  expect(d.result()).toEqual([1, 1])
+  expect(sink.removed).toBe(false)
+  expect(sink.parentElement).toBe(d.host)
+  expect(e.sent.at(-1)?.command).toEqual({ op: OutputOp.decide, installed: false })
+  e.done(3)
+  await expect(aborted).rejects.toThrow("Stale")
+  expect(o.retired.aborted).toBe(false)
+
+  const recovered = o.present(d.target, layers)
+  const recoverClose = e.ready(4)
+  expect(recoverClose()).toBe(0)
+  expect(d.result()).toEqual([2, 2])
+  expect(d.canvases).toHaveLength(1)
+  expect(sink.parentElement).toBe(d.host)
+  e.done(4)
+  await recovered
+
+  const drain = o.dispose()
+  e.done(5)
+  await drain
+  expect(e.used()).toBe(0)
+})
