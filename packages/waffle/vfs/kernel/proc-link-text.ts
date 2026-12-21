@@ -1,7 +1,6 @@
 import { objectFreeze } from "../../proc/intrinsics/core.js"
 import { DeviceEndpoint, SlotKind, endpointInode } from "../../core/slot-kind.js"
 import { SyntheticDirectory, syntheticFileFromCode } from "../../core/synthetic-files.js"
-import { MAX_PTYS } from "../../core/tty-table-boot.js"
 import { EventFdProcLabel } from "../../core/wasi/event-fd-constants.js"
 import { TtyRole, type TtyTableView } from "../../proc/tty/table.js"
 import type { VfsOpenFile } from "../ofd.js"
@@ -99,7 +98,7 @@ function endpointLinkText(
 /** A slave's `/dev/pts` entry, by the table slot that publishes its endpoint. */
 function slaveLinkText(endpointId: number, ttyTable: TtyTableView | undefined): string {
   if (!ttyTable) return ProcLinkText.DELETED
-  for (let slot = 0; slot < MAX_PTYS; slot++) {
+  for (let slot = 0; slot < ttyTable.capacity; slot++) {
     const snapshot = ttyTable.readSlot(slot)
     if (snapshot.live && snapshot.slaveEndpointId === endpointId >>> 0) {
       return `${ProcLinkText.PTS_DIRECTORY}${slot}`

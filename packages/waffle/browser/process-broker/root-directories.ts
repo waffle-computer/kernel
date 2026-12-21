@@ -5,6 +5,7 @@ import { allocateSharedControl, type SharedControlGrant } from "../../memory/con
 import { isInt32Array } from "../../proc/intrinsics/host.js"
 import type { MemoryDeclaration } from "../../memory/declarations.js"
 import { bytes, GroupPlan, type LaunchedTicket, type Ticket } from "../../memory/reservations.js"
+import { runtimeBudgetBytes } from "../../memory/runtime-budget.js"
 import { controlLoad, TaggedCells, type ControlCells } from "../../proc/control.js"
 import {
   directoryGroups,
@@ -20,7 +21,11 @@ import {
   type PipePublicationRegistryHandle,
 } from "../../proc/pipes.js"
 import { createSignalState, type SignalTransport } from "../../proc/signals.js"
-import { TTY_TABLE_BYTES } from "../../proc/tty/table.js"
+import {
+  DEFAULT_BOUNDED_PTY_CAPACITY,
+  DEFAULT_ROOT_PTY_CAPACITY,
+  ttyTableBytes,
+} from "../../proc/tty/table.js"
 import type { ProcessSupervisor, RootProcessOptions } from "../../proc/supervisor.js"
 import {
   ProcessExitKind,
@@ -431,11 +436,15 @@ export class RootDirectories {
                 maximum: bytes(maximum),
               }),
           })
+      const rootPtyCapacity =
+        runtimeBudgetBytes(this.options.reservations) !== null
+          ? DEFAULT_BOUNDED_PTY_CAPACITY
+          : DEFAULT_ROOT_PTY_CAPACITY
       const ttyTable =
         data.ttyTable?.buffer ??
         this.options.reservations.buffer("control", {
           kind: "fixed-buffer",
-          length: bytes(TTY_TABLE_BYTES),
+          length: bytes(ttyTableBytes(rootPtyCapacity)),
         })
       const task =
         directoryReaperPid(transport.directory) !== 0 ? { taskPid: state.pid } : undefined

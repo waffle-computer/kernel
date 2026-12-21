@@ -10,7 +10,7 @@ import {
   SECONDARY_CPU_POOL_BYTES,
 } from "../proc/directory/admission.ts"
 import { EXEC_COMPLETION_BYTES } from "../proc/exec.ts"
-import { TTY_TABLE_BYTES } from "../proc/tty/table.ts"
+import { DEFAULT_ROOT_PTY_CAPACITY, ttyTableBytes } from "../proc/tty/table.ts"
 import { PARK_LANE_BYTES } from "../core/control/park-lane.ts"
 import { MAX_PROCESS_THREADS } from "../core/control/thread-limits.ts"
 import { EVENT_NOTIFY_BYTES } from "../vfs/transport/lane-layout.ts"
@@ -238,10 +238,10 @@ function give(events: string[], purposes: readonly string[], descriptor: Descrip
   for (const purpose of purposes)
     for (const outcome of outcomes) events.push(allocation(purpose, descriptor, outcome))
 }
-/** Each adopted runtime root allocates the TTY readiness table, 64 group words, and 8-byte console identity. */
+/** Each adopted runtime root allocates the TTY readiness table, group words, and 8-byte console identity. */
 function withRootTtyTables(expected: string[]) {
   const events = expected.slice()
-  give(events, ["connection"], fixed(TTY_TABLE_BYTES))
+  give(events, ["connection"], fixed(ttyTableBytes(DEFAULT_ROOT_PTY_CAPACITY)))
   events.sort()
   return events
 }

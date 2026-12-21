@@ -2,13 +2,18 @@ import type { Readiness } from "../../core/descriptors.js"
 import { PollEvent } from "../../core/wasi/poll-event.js"
 import {
   checkedTtyTableWords,
-  MAX_PTYS,
+  DEFAULT_BOUNDED_PTY_CAPACITY,
+  DEFAULT_COMMAND_PTY_CAPACITY,
+  DEFAULT_ROOT_PTY_CAPACITY,
+  MAX_PTYS_HARD,
   readTtyTableBootTime,
   stampTtyTableBootTimeOnce,
-  TTY_CONSOLE_OFFSET,
-  TTY_TABLE_BYTES,
+  tryTtyTableCapacity,
   TTY_TABLE_SLOT_WORDS,
-  TTY_GROUP_OFFSET,
+  ttyConsoleOffset,
+  ttyGroupOffset,
+  ttyTableBytes,
+  ttyTableCapacity,
 } from "../../core/tty-table-boot.js"
 import { packedControl } from "../../core/control/cells.js"
 import { allocateSharedControl } from "../../memory/control.ts"
@@ -34,7 +39,15 @@ import {
   Uint8ArrayConstructor,
 } from "../intrinsics.ts"
 
-export { MAX_PTYS, TTY_TABLE_BYTES }
+export {
+  DEFAULT_BOUNDED_PTY_CAPACITY,
+  DEFAULT_COMMAND_PTY_CAPACITY,
+  DEFAULT_ROOT_PTY_CAPACITY,
+  MAX_PTYS_HARD,
+  tryTtyTableCapacity,
+  ttyTableBytes,
+  ttyTableCapacity,
+}
 export const MAX_TTY_GENERATION = 0xffff_ffff
 export const TTY_MASTER_INGRESS_CAP = 65_536
 export const TTY_READABLE_CAP = 65_536
@@ -321,9 +334,10 @@ export function decodeWinsize(src: Uint8Array): TtyWinsize {
 }
 
 /**
- * Shared `TtyTable` layout: 64 cache-line-aligned slots (64 B each), then one 64-bit
- * session and foreground group per slot. The latter changes independently of I/O readiness.
- * The process owner is the sole writer; guests and devfs read coherently via word 0's seqlock.
+ * Shared `TtyTable` layout: `capacity` 96-byte slots, then `capacity` 64-bit session/foreground
+ * group words, followed by one 8-byte console identity word. The group array changes independently
+ * of I/O readiness. The process owner is the sole writer; guests and devfs read coherently via
+ * word 0's seqlock.
  */
 const SLOT_WORDS = TTY_TABLE_SLOT_WORDS
 
@@ -444,16 +458,18 @@ export interface TtySlotPublish {
 
 export function allocateTtyTable(
   allocateShared?: (bytes: number) => SharedArrayBuffer,
+  capacity = DEFAULT_COMMAND_PTY_CAPACITY,
 ): SharedArrayBuffer {
-  return allocateShared ? allocateShared(TTY_TABLE_BYTES) : allocateSharedControl(TTY_TABLE_BYTES)
+  const size = ttyTableBytes(capacity)
+  return allocateShared ? allocateShared(size) : allocateSharedControl(size)
 }
 
 function checkedTtyTable(buffer: unknown): Int32Array {
   return checkedTtyTableWords(buffer)
 }
 
-function checkedSlot(slot: number): number {
-  if (typeof slot !== "number" || slot % 1 !== 0 || slot < 0 || slot >= MAX_PTYS)
+function checkedSlot(slot: number, capacity: number): number {
+  if (typeof slot !== "number" || slot % 1 !== 0 || slot < 0 || slot >= capacity)
     throw new RangeError("invalid tty slot")
   return slot
 }
@@ -461,6 +477,7 @@ function checkedSlot(slot: number): number {
 /** Owner-only writer for `TtyTable`. Updates each slot under its per-slot seqlock. */
 export class TtyTableWriter {
   readonly buffer: SharedArrayBuffer
+  readonly capacity: number
   private readonly words: Int32Array
   private readonly groups: BigInt64Array
   private readonly consoleCell: BigInt64Array
@@ -471,20 +488,25 @@ export class TtyTableWriter {
     slave: new MapConstructor<number, number>(),
   }
   constructor(buffer: SharedArrayBuffer, onSlotNotify?: (slot: number) => void) {
+    this.capacity = ttyTableCapacity(buffer)
     this.words = checkedTtyTable(buffer)
-    this.groups = new BigInt64ArrayConstructor(buffer, TTY_GROUP_OFFSET, MAX_PTYS)
-    this.consoleCell = new BigInt64ArrayConstructor(buffer, TTY_CONSOLE_OFFSET, 1)
+    this.groups = new BigInt64ArrayConstructor(buffer, ttyGroupOffset(this.capacity), this.capacity)
+    this.consoleCell = new BigInt64ArrayConstructor(buffer, ttyConsoleOffset(this.capacity), 1)
     this.buffer = buffer
     this.onSlotNotify = onSlotNotify
   }
   publishConsole(slot: number, generation: number): void {
-    atomicsStore(this.consoleCell, 0, packedControl(generation >>> 0, checkedSlot(slot) + 1))
+    atomicsStore(
+      this.consoleCell,
+      0,
+      packedControl(generation >>> 0, checkedSlot(slot, this.capacity) + 1),
+    )
   }
   publishForeground(slot: number, sid: number, pgid: number): void {
-    atomicsStore(this.groups, checkedSlot(slot), packedControl(sid, pgid))
+    atomicsStore(this.groups, checkedSlot(slot, this.capacity), packedControl(sid, pgid))
   }
   publish(slot: number, state: TtySlotPublish): void {
-    const base = checkedSlot(slot) * SLOT_WORDS
+    const base = checkedSlot(slot, this.capacity) * SLOT_WORDS
     const prevMasterBits = atomicsLoad(this.words, base + W_MASTER_READY)
     const prevMasterNbytes = atomicsLoad(this.words, base + W_MASTER_NBYTES)
     const prevMasterSpace = atomicsLoad(this.words, base + W_MASTER_SPACE)
@@ -627,7 +649,7 @@ export class TtyTableWriter {
     if (masterChanged || slaveChanged) this.onSlotNotify?.(slot)
   }
   notifySlot(slot: number): void {
-    const base = checkedSlot(slot) * SLOT_WORDS
+    const base = checkedSlot(slot, this.capacity) * SLOT_WORDS
     atomicsAdd(this.words, base + W_MASTER_NOTIFY, 1)
     atomicsNotify(this.words, base + W_MASTER_NOTIFY)
     atomicsAdd(this.words, base + W_SLAVE_NOTIFY, 1)
@@ -656,13 +678,15 @@ const DEAD_AT_ONCE: TtyAtOnce = objectFreeze({ read: true, writeRoom: ANY_WRITE_
 /** Read-only view of `TtyTable` used by guest `TtyEndpoint` proxies and devfs lookups. */
 export class TtyTableView {
   readonly buffer: SharedArrayBuffer
+  readonly capacity: number
   private readonly words: Int32Array
   private readonly groups: BigInt64Array
   private readonly consoleCell: BigInt64Array
   constructor(buffer: SharedArrayBuffer) {
+    this.capacity = ttyTableCapacity(buffer)
     this.words = checkedTtyTable(buffer)
-    this.groups = new BigInt64ArrayConstructor(buffer, TTY_GROUP_OFFSET, MAX_PTYS)
-    this.consoleCell = new BigInt64ArrayConstructor(buffer, TTY_CONSOLE_OFFSET, 1)
+    this.groups = new BigInt64ArrayConstructor(buffer, ttyGroupOffset(this.capacity), this.capacity)
+    this.consoleCell = new BigInt64ArrayConstructor(buffer, ttyConsoleOffset(this.capacity), 1)
     this.buffer = buffer
   }
   consoleIdentity(): { readonly slot: number; readonly generation: number } | undefined {
@@ -670,26 +694,26 @@ export class TtyTableView {
     if (word === 0n) return undefined
     const generation = NumberConstructor((word >> 32n) & 0xffff_ffffn)
     const slot = NumberConstructor(bigIntAsIntN(32, word)) - 1
-    if (generation <= 0 || slot < 0 || slot >= MAX_PTYS) return undefined
+    if (generation <= 0 || slot < 0 || slot >= this.capacity) return undefined
     return { slot, generation }
   }
   get bootTimeNs(): bigint {
     return readTtyTableBootTime(this.words)
   }
   notificationCell(slot: number, role: TtyRole): Int32Array {
-    const base = checkedSlot(slot) * SLOT_WORDS
+    const base = checkedSlot(slot, this.capacity) * SLOT_WORDS
     const word = base + (role === TtyRole.MASTER ? W_MASTER_NOTIFY : W_SLAVE_NOTIFY)
     return typedArraySubarray(this.words, word, word + 1)
   }
   /** A recycled slot under a different session never supplies the former session's tpgid. */
   foregroundGroup(slot: number, sid: number): number | undefined {
-    const word = atomicsLoad(this.groups, checkedSlot(slot))
+    const word = atomicsLoad(this.groups, checkedSlot(slot, this.capacity))
     if (NumberConstructor(word >> 32n) !== sid) return undefined
     const group = NumberConstructor(bigIntAsIntN(32, word))
     return group > 0 ? group : undefined
   }
   readSlot(slot: number): TtySlotSnapshot {
-    const base = checkedSlot(slot) * SLOT_WORDS
+    const base = checkedSlot(slot, this.capacity) * SLOT_WORDS
     for (;;) {
       const before = atomicsLoad(this.words, base + W_SEQ)
       if ((before & 1) !== 0) continue
@@ -792,7 +816,7 @@ export function ttyEpollState(
   role: TtyRole,
 ): TtyEpollReadiness {
   const expectedId = ptyId >>> 0
-  for (let slot = 0; slot < MAX_PTYS; slot++) {
+  for (let slot = 0; slot < table.capacity; slot++) {
     const snap = table.readSlot(slot)
     if (!snap.live) continue
     const matchId = role === TtyRole.MASTER ? snap.masterEndpointId : snap.slaveEndpointId

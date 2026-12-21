@@ -225,30 +225,42 @@ async function answers(guest: GuestSession, running: GuestSession[]): Promise<bo
 
 /** @browserEntry `fork`, `spawn` and `exec` in a page whose WebAssembly memories are all taken. */
 export async function memoryLimitCases(guests: Readonly<Record<string, WafflifyResult>>) {
-  const runtime = createRuntime({
-    filesystem: { storage: "memory" },
-    workers: {
-      fs: `/${runtimeHostEntries.fs}`,
-      notification: `/${runtimeHostEntries.notification}`,
-      preview1: `/${runtimeHostEntries.preview1}`,
-      processOwner: `/${runtimeHostEntries.processOwner}`,
-    },
-  })
+  const programs = Object.entries(guests).map(([path, { bytes, receipt }]) => ({
+    path,
+    source: async () => bytes,
+    prepared: receipt,
+  }))
+  const createTestRuntime = (fsWorker: string) =>
+    createRuntime({
+      filesystem: { storage: "memory" },
+      workers: {
+        fs: fsWorker,
+        notification: `/${runtimeHostEntries.notification}`,
+        preview1: `/${runtimeHostEntries.preview1}`,
+        processOwner: `/${runtimeHostEntries.processOwner}`,
+      },
+    })
+  const runtime = createTestRuntime(`/${runtimeHostEntries.fs}`)
+  let held: Record<string, number>
+  let raced: { started: number; refused: number }
   try {
-    const programs = Object.entries(guests).map(([path, { bytes, receipt }]) => ({
-      path,
-      source: async () => bytes,
-      prepared: receipt,
-    }))
     await installPrograms(runtime, [defineProgramPackage({ name: "memory-limit", programs })])
-    const held: Record<string, number> = {}
+    held = {}
     for (const refusal of refusals)
       held[`${refusal[0]} ${refusal[1]}`] = await exercise(runtime, refusal)
     for (const path of execCallers)
       held[`${path} ${MemoryRequest.EXEC}`] = await refusedExec(runtime, path)
-    const raced = await racedExec(runtime)
-    return { held, raced, programs: await atProgramLimit(runtime) }
+    raced = await racedExec(runtime)
   } finally {
     await runtime.dispose()
+  }
+  // Test the kernel's own program limit on a capped VFS host so Chromium (~124 Wasm memories)
+  // and Firefox both reach EAGAIN before exhausting browser WebAssembly memories.
+  const capped = createTestRuntime("/memory-limit-fs-worker.js")
+  try {
+    await installPrograms(capped, [defineProgramPackage({ name: "memory-limit", programs })])
+    return { held, raced, programs: await atProgramLimit(capped) }
+  } finally {
+    await capped.dispose()
   }
 }

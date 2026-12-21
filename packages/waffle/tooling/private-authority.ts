@@ -34,6 +34,9 @@ const trustedModules: Readonly<Record<string, string>> = {
   "browser/gpu/command-reader.ts":
     "Service-only physical reader admission, never imported by guests.",
   "browser/display/owner.ts": "Page-only display, grant and service lifecycle owner.",
+  "browser/audio/owner.ts": "Page-only Web Audio context, capture coordinator and grant owner.",
+  "browser/audio/worklet.ts":
+    "Trusted AudioWorkletGlobalScope mixer processor, never a guest implementation.",
   "browser/display/revision-latch.ts": "Page-only rAF revision latch coordinator.",
   "browser/display/service-worker.ts":
     "Dedicated display service entry, never a guest implementation.",
@@ -136,6 +139,8 @@ const trustedModules: Readonly<Record<string, string>> = {
   "proc/tty/discipline.ts": "Process-owner Worker TTY line discipline; guests never import it.",
   "proc/tty/controller.ts":
     "Process-owner Worker TTY controller and slot authority; guests never import it.",
+  "proc/tty/controller-ioctl.ts":
+    "Process-owner Worker TTY ioctl dispatch and session/termios handlers; guests never import it.",
   "proc/tty/caller.ts": "Process-owner Worker TTY caller identity; guests never import it.",
   "proc/tty/slave-access.ts":
     "Process-owner Worker devpts slave permission policy; guests never import it.",
@@ -219,6 +224,10 @@ export const enforcedModules = [
   "browser/display/protocol.ts",
   "browser/display/guest.ts",
   "browser/display/surface-info.ts",
+  "browser/audio/protocol.ts",
+  "browser/audio/ring.ts",
+  "browser/audio/guest.ts",
+  "browser/audio/prepare-audio.ts",
   "browser/gpu/guest.ts",
   "browser/gpu/ring.ts",
   "browser/gpu/payload.ts",
@@ -367,6 +376,8 @@ const transportOnlyModules = new Set(["core/memory-views.ts"])
 const roots = [
   "browser/preview1-worker.ts",
   "browser/worker.ts",
+  "browser/audio/prepare-audio.ts",
+  "browser/audio/guest.ts",
   "browser/media/prepare-media.ts",
   "browser/media/guest.ts",
   "proc/worker-client.ts",
@@ -397,6 +408,13 @@ const containers = new Set([
   "WeakSet",
 ])
 const authority = new Set([
+  "AudioConnection",
+  "AudioGrant",
+  "AudioSlotBacking",
+  "AudioPcmRing",
+  "GuestAudioSlot",
+  "AudioGuest",
+  "AudioGuestRegistry",
   "GraphicsConnection",
   "GraphicsGrant",
   "GraphicsOpen",

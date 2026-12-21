@@ -5,6 +5,7 @@ import {
   LANE_TOTAL_BYTES,
   LaneState,
   MAX_ADMITTED_LANES,
+  MAX_ADMITTED_LANES_HARD,
   NAMESPACE_EPOCH_DISABLED,
   NAMESPACE_EPOCH_WRAP_LIMIT,
   WORD_DOORBELL_STATE,
@@ -39,7 +40,7 @@ export interface AdmittedLane {
  * (Spec Sections 9.4 & 10.1 + frozen Phase 0 transport decision).
  */
 export class LaneSupervisor {
-  readonly maxLanes: number
+  private _maxLanes: number
   readonly ownerEpoch: number
 
   private readonly lanes = new Map<number, LaneView>()
@@ -52,14 +53,32 @@ export class LaneSupervisor {
 
   constructor(options: SupervisorOptions = {}) {
     const limit = options.maxLanes ?? MAX_ADMITTED_LANES
-    if (!Number.isInteger(limit) || limit <= 0 || limit > MAX_ADMITTED_LANES) {
-      throw new VfsErrnoError(Errno.EINVAL, `maxLanes must be in 1..${MAX_ADMITTED_LANES}`)
+    if (!Number.isInteger(limit) || limit <= 0 || limit > MAX_ADMITTED_LANES_HARD) {
+      throw new VfsErrnoError(Errno.EINVAL, `maxLanes must be in 1..${MAX_ADMITTED_LANES_HARD}`)
     }
-    this.maxLanes = limit
+    this._maxLanes = limit
     this.ownerEpoch = options.ownerEpoch ?? 1
     const initEpoch = options.initialNamespaceEpoch ?? 1
     this.namespaceEpoch =
       initEpoch > 0 && initEpoch < NAMESPACE_EPOCH_WRAP_LIMIT ? initEpoch : NAMESPACE_EPOCH_DISABLED
+  }
+
+  get maxLanes(): number {
+    return this._maxLanes
+  }
+
+  /** Update the admitted guest-lane limit before guest lanes exceed the new bound. */
+  setMaxLanes(limit: number): void {
+    if (!Number.isInteger(limit) || limit <= 0 || limit > MAX_ADMITTED_LANES_HARD) {
+      throw new VfsErrnoError(Errno.EINVAL, `maxLanes must be in 1..${MAX_ADMITTED_LANES_HARD}`)
+    }
+    if (limit < this.guestLaneCount()) {
+      throw new VfsErrnoError(
+        Errno.EBUSY,
+        `Cannot lower maxLanes to ${limit} below ${this.guestLaneCount()} active guest lanes`,
+      )
+    }
+    this._maxLanes = limit
   }
 
   get currentNamespaceEpoch(): number {

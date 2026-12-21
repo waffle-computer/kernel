@@ -8,6 +8,7 @@ import {
 } from "../../core/filesystem.js"
 import { leavesImport } from "../../core/control/handler-error.js"
 import { encodePathBytes } from "../../core/path-bytes.js"
+import { MAX_PTYS_HARD } from "../../core/tty-table-boot.js"
 import { inodeFiletype } from "../../core/wasi/filestat.js"
 import {
   E2BIG,
@@ -150,7 +151,7 @@ function parseTtySlotGeneration(
   if (
     !Number.isInteger(slot) ||
     slot < 0 ||
-    slot >= 64 ||
+    slot >= MAX_PTYS_HARD ||
     !Number.isInteger(generation) ||
     generation <= 0 ||
     generation > 0xffff_ffff

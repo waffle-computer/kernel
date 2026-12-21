@@ -3,9 +3,9 @@ import type {
   PreviewConnection,
   PreviewRequestOptions,
   PreviewSink,
-} from "./net/helper.js"
-export type { PreviewRequestOptions } from "./net/helper.js"
-import type { PreviewRequest } from "./net/http1.js"
+} from "../browser/net/helper.js"
+export type { PreviewRequestOptions } from "../browser/net/helper.js"
+import type { PreviewRequest } from "../browser/net/http1.js"
 import type { PreviewHostOptions, PreviewHostRelay } from "./preview-host.js"
 
 /** A server transport, independent of the guest engine or worker owning it. */

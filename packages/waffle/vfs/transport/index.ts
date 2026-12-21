@@ -1,12 +1,17 @@
 export { VfsGuestClient } from "./guest-client.js"
 export { VfsKernelDispatcher } from "./kernel-dispatcher.js"
 export {
+  DEFAULT_BOUNDED_ADMITTED_LANES,
+  DEFAULT_DESKTOP_ADMITTED_LANES,
   DoorbellState,
+  eventNotifyBytes,
+  eventNotifyCapacity,
   FcntlFdCmd,
   LANE_PAYLOAD_BYTES,
   LANE_TOTAL_BYTES,
   LaneState,
   MAX_ADMITTED_LANES,
+  MAX_ADMITTED_LANES_HARD,
   NAMESPACE_EPOCH_DISABLED,
   NAMESPACE_EPOCH_WRAP_LIMIT,
   VfsOpcode,
