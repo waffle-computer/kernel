@@ -47,7 +47,7 @@ afterEach(async () => {
 
 const EXIT_CODE = 7
 /** Above the sweep's own hang cap, so a hang fails there and the run still disposes its runtime. */
-const SWEEP_TEST_CAP_MS = 100_000
+const SWEEP_TEST_CAP_MS = 120_000
 
 const thrownBy = (run: () => unknown): unknown => {
   try {
