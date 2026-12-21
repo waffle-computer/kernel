@@ -98,6 +98,27 @@ function runIsolated(scenario: string) {
   expect(child.status).toBe(0)
 }
 
+test.each(["audioWorklet", "media"] as const)(
+  "a throwing workers.%s getter leaves the page free before filesystem startup",
+  async (option) => {
+    let starts = 0
+    let stops = 0
+    const Kernel = kernelWorkerClass({ onStart: () => starts++, onStop: () => stops++ })
+    const failure = new Error("Worker option unavailable")
+    const workers = {
+      fs: () => new Kernel() as unknown as Worker,
+      get [option](): never {
+        throw failure
+      },
+    }
+    expect(() => createRuntime({ filesystem: { storage: "memory" }, workers })).toThrow(failure)
+    expect(starts).toBe(0)
+    expect(stops).toBe(starts)
+    expect(runtimeAvailability().state).toBe(RuntimeAvailabilityState.Free)
+    await createTestRuntime().filesystem.ready()
+  },
+)
+
 describe("Runtime lazy audio() and media() facades", () => {
   test("firstSpawnGzip and core/index.ts never eagerly load browser/audio or browser/media", async () => {
     const root = resolve(import.meta.dir, "..")

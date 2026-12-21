@@ -93,7 +93,6 @@ export interface MediaOwnerOptions {
   readonly bounded?: boolean
   readonly worker?: WorkerSource
   readonly workerFactory?: () => MediaWorkerLike
-  readonly assertLive?: () => void
   readonly retireTimeoutMs?: number
   readonly joinTimeoutMs?: number
 }
@@ -322,7 +321,6 @@ export function createMediaOwner(
 
   const assertLive = (): void => {
     checkLive()
-    options.assertLive?.()
     if (disposed) throw new Error("Media owner disposed")
   }
 

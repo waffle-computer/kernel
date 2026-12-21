@@ -399,11 +399,16 @@ function constructRuntime(
 ): Runtime {
   const observeOperations = options.observeOperations === true
   // Read once: the hand-out latch and the hand-out itself must see the same embedder code.
-  const { processHost } = options
-  const preview1Worker = options.workers?.preview1
-  const processOwnerWorker = options.workers?.processOwner
-  const filesystemWorker = options.workers?.fs
-  const opfsIo = options.workers?.opfsIo
+  const { processHost, workers } = options
+  // Resolve startup inputs before claiming the page. An embedder's getter can throw.
+  const preview1Worker = workers?.preview1
+  const processOwnerWorker = workers?.processOwner
+  const filesystemWorker = workers?.fs
+  const opfsIo = workers?.opfsIo
+  const audioWorklet = workers?.audioWorklet
+  const mediaWorker = workers?.media
+  const loadAudio = hardwareLoaders?.loadAudio
+  const loadMedia = hardwareLoaders?.loadMedia
   const owner = new PageRuntimeOwner()
   let receipts: ReturnType<typeof snapshotPreparedReceipts>
   let hostIdentity: ReturnType<typeof snapshotHostIdentity>
@@ -613,24 +618,24 @@ function constructRuntime(
   })
   const audioSlot = createAudioSlot({
     reservations,
-    workletUrl: options.workers?.audioWorklet,
+    workletUrl: audioWorklet,
     isDisposed: () => disposed,
     assertLive,
     attachOwned: (pending) => {
       owner.audio = pending
     },
-    loadOwner: hardwareLoaders?.loadAudio,
+    loadOwner: loadAudio,
   })
   const mediaSlot = createMediaSlot({
     reservations,
     bounded,
-    worker: options.workers?.media,
+    worker: mediaWorker,
     isDisposed: () => disposed,
     assertLive,
     attachOwned: (pending) => {
       owner.media = pending
     },
-    loadOwner: hardwareLoaders?.loadMedia,
+    loadOwner: loadMedia,
   })
   const buildProgramDefinition = createProgramDefinitions({
     compiler,
