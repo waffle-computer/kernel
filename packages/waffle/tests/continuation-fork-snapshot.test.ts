@@ -3,7 +3,7 @@ import { createRuntimeTerminalCodec } from "../browser/runtime-terminals.js"
 import { RUNTIME_FD_BASE } from "../core/fd-numbering.js"
 import { EAGAIN, ENOTCAPABLE, SUCCESS } from "../core/control/errno.js"
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../core/fd-flags.js"
-import { resourceOfdId, shareDirectoryOfd } from "../core/open-file.js"
+import { DIRECTORY_OFD_BYTES, resourceOfdId, shareDirectoryOfd } from "../core/open-file.js"
 import { NodeKinds } from "../core/node-kinds.js"
 import {
   RIGHT_FD_FDSTAT_SET_FLAGS,
@@ -607,7 +607,7 @@ test("matches surviving host attachments by incarnation and description while di
   const staleHostToken = { customHostSink: "stale" }
   const identity = createTestVfsIdentity()
   const directory = { kind: NodeKinds.DIRECTORY, handle: dirFd }
-  const dirCursorSab = shareDirectoryOfd(directory, identity)
+  const dirCursorSab = shareDirectoryOfd(directory, identity.owner)
   const ttyAFdflagsSab = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)
   const synthAOffsetSab = new SharedArrayBuffer(BigInt64Array.BYTES_PER_ELEMENT)
   const siblingSynthOffsetSab = new SharedArrayBuffer(BigInt64Array.BYTES_PER_ELEMENT)
@@ -1361,3 +1361,14 @@ for (const narrowFirst of [true, false]) {
     )
   }
 }
+
+test("an inherited directory keeps its original lock identity when its lane changes", () => {
+  const cells = new SharedArrayBuffer(DIRECTORY_OFD_BYTES)
+  const first = { kind: NodeKinds.DIRECTORY, handle: 10 }
+  const restored = { kind: NodeKinds.DIRECTORY, handle: 12 }
+  shareDirectoryOfd(first, 17, cells)
+  shareDirectoryOfd(restored, 23, cells)
+  const id = resourceOfdId(first)
+  expect(id).toStartWith("17:")
+  expect(resourceOfdId(restored)).toBe(id)
+})

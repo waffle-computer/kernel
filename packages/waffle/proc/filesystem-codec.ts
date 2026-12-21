@@ -179,7 +179,7 @@ export function createFilesystemDescriptorCodec(
       }
       const dirOfd =
         resource.kind === NodeKinds.DIRECTORY
-          ? shareDirectoryOfd(resource, client.connection)
+          ? shareDirectoryOfd(resource, client.connection.owner)
           : undefined
       const kernelFd = descriptorKernelFd(descriptor) ?? client.kernelFd(resource.handle)
       const slotIncarnation = descriptorSlotIncarnation(descriptor)
@@ -217,9 +217,9 @@ export function createFilesystemDescriptorCodec(
       if (!identity) throw new TypeError("filesystem import requires a process identity")
       if (token.resource === NodeKinds.PATH) return importPathOnly(token, client)
       // The page keeps the cloned fd itself; a guest adopts it into its client.
-      if (!client) return new OpenDescription(importedResource(token, identity, token.kernelFd))
+      if (!client) return new OpenDescription(importedResource(token, identity.owner, token.kernelFd))
       const handle = client.adoptKernelFd(token.kernelFd, token.resource)
-      return new OpenDescription(importedResource(token, identity, handle), () => {
+      return new OpenDescription(importedResource(token, identity.owner, handle), () => {
         client.release(handle)
       })
     },
@@ -319,7 +319,7 @@ function importPathOnly(
 /** Rebuild an imported descriptor's resource around `handle`, sharing its kernel OFD state. */
 function importedResource(
   token: FilesystemKernelFdToken,
-  identity: VfsIdentity,
+  owner: number,
   handle: number,
 ): Resource {
   if (token.resource === NodeKinds.FILE) {
@@ -329,7 +329,7 @@ function importedResource(
   if (token.resource !== NodeKinds.DIRECTORY)
     throw new TypeError("filesystem resource kind is unknown")
   const resource: Resource = { kind: NodeKinds.DIRECTORY, handle }
-  if (isSharedArrayBuffer(token.ofd)) shareDirectoryOfd(resource, identity, token.ofd)
+  if (isSharedArrayBuffer(token.ofd)) shareDirectoryOfd(resource, owner, token.ofd)
   return resource
 }
 
