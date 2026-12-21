@@ -278,6 +278,9 @@ export function sharedArrayBufferByteLength(buffer: SharedArrayBuffer): number {
 export function sharedArrayBufferMaxByteLength(buffer: SharedArrayBuffer): number {
   return apply(sharedMaxLength!, buffer, noArguments)
 }
+export function sharedArrayBufferGrowable(buffer: SharedArrayBuffer): boolean {
+  return sharedGrowable ? Boolean(apply(sharedGrowable, buffer, noArguments)) : false
+}
 export function sharedArrayBufferGrow(buffer: SharedArrayBuffer, length: number): void {
   apply(sharedGrow!, buffer, [length])
 }

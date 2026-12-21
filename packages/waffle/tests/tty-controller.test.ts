@@ -75,7 +75,7 @@ import {
   encodeTermios,
   encodeWinsize,
   ensureTtyTableBootTime,
-  MAX_PTYS,
+  DEFAULT_COMMAND_PTY_CAPACITY,
   MAX_TTY_GENERATION,
   TERMIOS_BYTES,
   TermiosCC,
@@ -820,11 +820,11 @@ describe("TtyController — table publication, slots, locks, and lifecycle", () 
     controller.dispose()
   })
 
-  test("MAX_PTYS exhaustion returns ENOSPC and recovers cleanly after release", () => {
+  test("PTY capacity exhaustion returns ENOSPC and recovers cleanly after release", () => {
     const { controller } = makeController()
     const c = makeCaller()
     const ids: number[] = []
-    for (let i = 0; i < MAX_PTYS; i++) {
+    for (let i = 0; i < DEFAULT_COMMAND_PTY_CAPACITY; i++) {
       ids.push(controller.openPtmx(c, 0).endpointId)
     }
     expect(() => controller.openPtmx(c, 0)).toThrow(ProcessError)

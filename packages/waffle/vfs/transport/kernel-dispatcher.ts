@@ -63,6 +63,7 @@ import {
   ERRNO_NONE,
   ERRNO_OWNER_LOST,
   EVENT_NOTIFY_SLOT_UNASSIGNED,
+  eventNotifyCapacity,
   FRAME_LEN_NONE,
   FrameEof,
   LANE_PAYLOAD_BYTES,
@@ -223,10 +224,12 @@ export class VfsKernelDispatcher {
     this.onWatchWake = options.onWatchWake
     this.relayEndpoints = options.relayEndpoints
     this.eventWaits = new VfsEventNotifyManager(
-      options.eventNotify,
+      undefined,
       (laneId) => this.attached.get(laneId),
       this.onWatchWake,
+      this.supervisor.maxLanes,
     )
+    if (options.eventNotify) this.setEventNotify(options.eventNotify)
     this.lazyPaths = options.lazyPaths
     this.doorbellWait =
       options.doorbellWait ??
@@ -593,8 +596,11 @@ export class VfsKernelDispatcher {
     return this.eventWaits.sab
   }
 
-  /** Bind the page-allocated `EVENT_NOTIFY_BYTES` table before any guest lane attaches. */
+  /** Bind the page-allocated event-notify table and align supervisor lane capacity before any guest lane attaches. */
   setEventNotify(sab: SharedArrayBuffer): void {
+    const capacity = eventNotifyCapacity(sab)
+    this.eventWaits.assertReplaceable()
+    this.supervisor.setMaxLanes(capacity)
     this.eventWaits.setSab(sab)
   }
 

@@ -662,7 +662,9 @@ terminal subsystem (`proc/tty/`):
   Allocates a new locked pseudoterminal master, writes its descriptor number at `out_fd` (`u32 LE`),
   and returns `0` or `-errno`. Supported `flags` bits are `1` (`O_CLOEXEC`), `2` (`O_NONBLOCK`),
   and `4` (`O_NOCTTY`); unknown bits return `-EINVAL` (`-28`). Out-of-bounds `out_fd` returns
-  `-EFAULT` (`-21`) without allocating a slot. Returns `-ENOSPC` when all 64 PTY slots are live.
+  `-EFAULT` (`-21`) without allocating a slot. Returns `-ENOSPC` when all PTY slots in the root's
+  `TtyTable` (`64` for command scopes, `128` for bounded roots, `256` for desktop roots, up to
+  `1,024`) are live.
 - `runtime_proc.tty_open_peer(master_fd: i32, flags: i32, out_fd: i32) -> i32`:
   Opens the slave peer of `master_fd`, writing the new descriptor number at `out_fd` (`u32 LE`)
   and returning `0` or `-errno`. Fails with `-EIO` (`-29`) while the pair is locked (`TIOCSPTLCK`),

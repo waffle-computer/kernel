@@ -10,7 +10,7 @@ import { KickFlag } from "../../proc/intrinsics/host.js"
 import type { VfsGuestClient } from "./guest-client.js"
 import type { TerminalReply } from "./guest-client-encoding.js"
 import {
-  MAX_ADMITTED_LANES,
+  eventNotifyCapacity,
   EVENT_NOTIFY_SLOT_UNASSIGNED,
   VfsOpcode,
   WORD_WATCH_KICK_ARMED,
@@ -21,6 +21,7 @@ const TIMER_SETTIME_BYTES = 32
 
 /** Per-lane event-notify slot view, watch-kick arming, and monotonic wait-token allocation. */
 export class GuestEventNotify {
+  private readonly capacity: number
   private slot: number
   private cachedWord: Int32Array | undefined
   private nextToken = 1
@@ -29,17 +30,18 @@ export class GuestEventNotify {
     private readonly sab: SharedArrayBuffer | undefined,
     initialSlot: number | undefined,
   ) {
+    this.capacity = sab === undefined ? 0 : eventNotifyCapacity(sab)
     this.slot = initialSlot ?? EVENT_NOTIFY_SLOT_UNASSIGNED
   }
 
   word(querySlot: () => number): Int32Array | undefined {
     if (this.cachedWord) return this.cachedWord
-    if (!this.sab) return undefined
+    if (!this.sab || this.capacity === 0) return undefined
     if (this.slot === EVENT_NOTIFY_SLOT_UNASSIGNED) {
       const assigned = querySlot()
-      if (assigned >= 0 && assigned < MAX_ADMITTED_LANES) this.slot = assigned
+      if (assigned >= 0 && assigned < this.capacity) this.slot = assigned
     }
-    if (this.slot < 0 || this.slot >= MAX_ADMITTED_LANES) return undefined
+    if (this.slot < 0 || this.slot >= this.capacity) return undefined
     this.cachedWord = new Int32ArrayConstructor(
       this.sab,
       this.slot * Int32Array.BYTES_PER_ELEMENT,
