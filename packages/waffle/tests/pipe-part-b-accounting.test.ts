@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import { bootEpochNs } from "../core/control/boot-clock.js"
 import { PipeReturns } from "../browser/process-broker/pipes/returns.js"
 import { ServedCells } from "../browser/process-broker/served-cells.js"
@@ -55,6 +55,7 @@ import { KernelEndpointLedger } from "../vfs/worker/kernel-endpoint-ledger.js"
 import type { KernelEndpointServer } from "../vfs/worker/host-client.js"
 
 import { FakeFinalizer, withIsolatedLedger } from "./fixtures/fake-finalizer.js"
+import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
 import { FakeLocks } from "./fixtures/fake-locks.js"
 import { ControlledSpareWorker, flushMicrotasks } from "./fixtures/main-spare-harness.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
@@ -75,6 +76,8 @@ import {
   BUFFER,
 } from "./fixtures/sibling-guests.js"
 import { createTestVfsIdentity } from "./vfs-test-fs.js"
+
+useGlobalWorkerRestore(afterEach)
 
 const ROOT = 1
 const CREATOR_PID = 10
