@@ -60,7 +60,6 @@ export class RestoreTransport implements ContinuationPage {
           }
         : undefined,
       prepare: (transport, request, parent) => {
-        entry.parent = parent
         this.send({
           kind: RestoreStep.PREPARE,
           attempt,
@@ -79,12 +78,13 @@ export class RestoreTransport implements ContinuationPage {
             parentCaller: parent.caller,
           },
         })
+        entry.parent = parent
         return prepared.promise
       },
       restore: (ready, expire) => {
+        this.send({ kind: RestoreStep.RESTORE, attempt })
         entry.ready = ready
         entry.expire = expire
-        this.send({ kind: RestoreStep.RESTORE, attempt })
       },
       failed: () => entry.control !== undefined && Atomics.load(entry.control, 0) !== SUCCESS,
       failure: () => {
@@ -120,8 +120,8 @@ export class RestoreTransport implements ContinuationPage {
       },
     }
     const entry: Pending = { attempt, admitted, prepared, released, ticket, fail }
-    this.pending.set(sourceImage, entry)
     this.send({ kind: RestoreStep.BEGIN, attempt })
+    this.pending.set(sourceImage, entry)
     return ticket
   }
 
