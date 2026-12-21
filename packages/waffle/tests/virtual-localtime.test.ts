@@ -317,6 +317,58 @@ async function finishStagedBytes(
   return stage
 }
 
+type DiskConflictVariant =
+  | {
+      readonly ifVersion: EntryVersion
+      readonly ifSize?: bigint
+      readonly ifSingleLink?: boolean
+    }
+  | {
+      readonly ifVersion?: undefined
+      readonly ifSize?: bigint
+      readonly ifSingleLink?: boolean
+    }
+
+async function assertDiskBytesReceiptConflicts(
+  retryRoot: PublicRootedHandle,
+  operation: string,
+  payload: Uint8Array,
+  variants: readonly DiskConflictVariant[],
+): Promise<void> {
+  for (const variant of variants) {
+    await expectErrno(
+      retryRoot.replaceFile("etc/localtime", payload, {
+        operation,
+        ...variant,
+        durability: "durable",
+      }),
+      Errno.EINVAL,
+      RECEIPT_CONFLICT_PATTERN,
+    )
+  }
+}
+
+async function assertDiskStageReceiptConflicts(
+  retryRoot: PublicRootedHandle,
+  operation: string,
+  payload: Uint8Array,
+  variants: readonly DiskConflictVariant[],
+): Promise<void> {
+  for (const variant of variants) {
+    const stage = await finishStagedBytes(retryRoot, payload)
+    await expectErrno(
+      retryRoot.replaceFile("etc/localtime", stage, {
+        operation,
+        ...variant,
+        durability: "durable",
+      }),
+      Errno.EINVAL,
+      RECEIPT_CONFLICT_PATTERN,
+    )
+    await stage.abort()
+  }
+}
+
 describe("Virtual /etc/localtime unified VFS view", () => {
   test("preserves bare empty root while resolving /etc/localtime and rejects invalid paths", async () => {
     // Bare engine without even /usr/share/zoneinfo mounted keeps readdir("/") completely empty [].
@@ -1242,59 +1294,32 @@ describe("Virtual /etc/localtime unified VFS view", () => {
       expect(pubBytes2.version).toEqual(pubBytes1.version)
       expect(collector.changeCount()).toBe(changesAfterBytes)
 
-      // Conflicting retries varying ifVersion, ifSize (omitted/changed), or ifSingleLink must fail RECEIPT_CONFLICT.
-      await expectErrno(
-        retryRoot.replaceFile("etc/localtime", bytesPayload, {
-          operation: "op-disk-bytes",
-          ifSize: virtualStat.size,
-          ifSingleLink: true,
-          durability: "durable",
-        }),
-        Errno.EINVAL,
-        RECEIPT_CONFLICT_PATTERN,
+      // Conflicting retries varying ifVersion, ifSize (omitted/changed), or ifSingleLink (omitted/false) must fail RECEIPT_CONFLICT.
+      const conditionalConflicts: readonly DiskConflictVariant[] = [
+        { ifSize: virtualStat.size, ifSingleLink: true },
+        { ifVersion: BOGUS_ENTRY_VERSION, ifSize: virtualStat.size, ifSingleLink: true },
+        { ifVersion: virtualStat.version, ifSingleLink: true },
+        { ifVersion: virtualStat.version, ifSize: virtualStat.size + 1n, ifSingleLink: true },
+        { ifVersion: virtualStat.version, ifSize: virtualStat.size },
+        { ifVersion: virtualStat.version, ifSize: virtualStat.size, ifSingleLink: false },
+      ]
+      await assertDiskBytesReceiptConflicts(
+        retryRoot,
+        "op-disk-bytes",
+        bytesPayload,
+        conditionalConflicts,
       )
-      await expectErrno(
-        retryRoot.replaceFile("etc/localtime", bytesPayload, {
-          operation: "op-disk-bytes",
-          ifVersion: BOGUS_ENTRY_VERSION,
-          ifSize: virtualStat.size,
-          ifSingleLink: true,
-          durability: "durable",
-        }),
-        Errno.EINVAL,
-        RECEIPT_CONFLICT_PATTERN,
-      )
-      await expectErrno(
-        retryRoot.replaceFile("etc/localtime", bytesPayload, {
-          operation: "op-disk-bytes",
-          ifVersion: virtualStat.version,
-          ifSingleLink: true,
-          durability: "durable",
-        }),
-        Errno.EINVAL,
-        RECEIPT_CONFLICT_PATTERN,
-      )
-      await expectErrno(
-        retryRoot.replaceFile("etc/localtime", bytesPayload, {
-          operation: "op-disk-bytes",
-          ifVersion: virtualStat.version,
-          ifSize: virtualStat.size + 1n,
-          ifSingleLink: true,
-          durability: "durable",
-        }),
-        Errno.EINVAL,
-        RECEIPT_CONFLICT_PATTERN,
-      )
-      await expectErrno(
-        retryRoot.replaceFile("etc/localtime", bytesPayload, {
-          operation: "op-disk-bytes",
-          ifVersion: virtualStat.version,
-          ifSize: virtualStat.size,
-          durability: "durable",
-        }),
-        Errno.EINVAL,
-        RECEIPT_CONFLICT_PATTERN,
-      )
+      await inner.unlink("etc/localtime")
+
+      // Omitted ifSingleLink vs explicit ifSingleLink: false must also produce distinct digests (bytes).
+      await publicRoot.replaceFile("etc/localtime", bytesPayload, {
+        operation: "op-disk-bytes-omitted-link",
+        ifVersion: virtualStat.version,
+        durability: "durable",
+      })
+      await assertDiskBytesReceiptConflicts(retryRoot, "op-disk-bytes-omitted-link", bytesPayload, [
+        { ifVersion: virtualStat.version, ifSingleLink: false },
+      ])
       await inner.unlink("etc/localtime")
 
       // 2. Durable replaceFile (finished stage) with matching virtual ifVersion + ifSize + ifSingleLink
@@ -1322,26 +1347,24 @@ describe("Virtual /etc/localtime unified VFS view", () => {
       expect(pubStage2.version).toEqual(pubStage1.version)
       expect(collector.changeCount()).toBe(changesAfterStage)
 
-      const conflictCases = [
-        { ifSize: virtualStat.size, ifSingleLink: true },
-        { ifVersion: BOGUS_ENTRY_VERSION, ifSize: virtualStat.size, ifSingleLink: true },
-        { ifVersion: virtualStat.version, ifSingleLink: true },
-        { ifVersion: virtualStat.version, ifSize: virtualStat.size + 1n, ifSingleLink: true },
-        { ifVersion: virtualStat.version, ifSize: virtualStat.size },
-      ] as const
-      for (const variant of conflictCases) {
-        const stage = await finishStagedBytes(retryRoot, stagePayload)
-        await expectErrno(
-          retryRoot.replaceFile("etc/localtime", stage, {
-            operation: "op-disk-stage",
-            ...variant,
-            durability: "durable",
-          }),
-          Errno.EINVAL,
-          RECEIPT_CONFLICT_PATTERN,
-        )
-        await stage.abort()
-      }
+      await assertDiskStageReceiptConflicts(
+        retryRoot,
+        "op-disk-stage",
+        stagePayload,
+        conditionalConflicts,
+      )
+      await inner.unlink("etc/localtime")
+
+      // Omitted ifSingleLink vs explicit ifSingleLink: false must also produce distinct digests (stage).
+      const stageOmitted = await finishStagedBytes(publicRoot, stagePayload)
+      await publicRoot.replaceFile("etc/localtime", stageOmitted, {
+        operation: "op-disk-stage-omitted-link",
+        ifVersion: virtualStat.version,
+        durability: "durable",
+      })
+      await assertDiskStageReceiptConflicts(retryRoot, "op-disk-stage-omitted-link", stagePayload, [
+        { ifVersion: virtualStat.version, ifSingleLink: false },
+      ])
       await inner.unlink("etc/localtime")
 
       // 3. Durable replaceSymlink with matching virtual ifVersion

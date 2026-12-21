@@ -155,6 +155,17 @@ interface FileBindingMeta {
   readonly contentDigest: Uint8Array
 }
 
+const OptionalBoolTag = {
+  OMITTED: 0,
+  FALSE: 1,
+  TRUE: 2,
+} as const
+
+function encodeOptionalBool(value: boolean | undefined): number {
+  if (value === undefined) return OptionalBoolTag.OMITTED
+  return value ? OptionalBoolTag.TRUE : OptionalBoolTag.FALSE
+}
+
 function computeFileBindingDigest(
   meta: FileBindingMeta,
   parentIno: InodeId,
@@ -172,7 +183,7 @@ function computeFileBindingDigest(
       options.exclusive ? 1 : 0,
       options.expectEntry ? 1 : 0,
       options.ifSize !== undefined ? 1 : 0,
-      options.ifSingleLink ? 1 : 0,
+      encodeOptionalBool(options.ifSingleLink),
     ]),
   )
   if (options.expectEntry) {
