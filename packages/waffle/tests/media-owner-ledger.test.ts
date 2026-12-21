@@ -14,9 +14,9 @@ import {
   createMediaOwner,
   settleMediaCharges,
   type MediaGrantOptions,
-  type MediaSession,
   type OwnedMediaGrant,
-  type RuntimeMedia,
+  type OwnedMediaSession,
+  type OwnedRuntimeMedia,
 } from "../browser/media/owner.js"
 import {
   MediaCommandOpcode,
@@ -106,8 +106,8 @@ describe("MediaOwner lifecycle, fence teardown, and shared-memory ledger account
     })
 
     // Creating sessions and grants spawns ZERO Workers.
-    const mediaApi: RuntimeMedia = owner.media
-    const session: MediaSession = mediaApi.createMediaSession()
+    const mediaApi: OwnedRuntimeMedia = owner.media
+    const session: OwnedMediaSession = mediaApi.createMediaSession()
     const defaultGrantOpts: MediaGrantOptions = {}
     const grant: OwnedMediaGrant = session.grant()
     void defaultGrantOpts

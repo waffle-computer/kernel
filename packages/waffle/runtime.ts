@@ -90,7 +90,6 @@ export type {
   MediaGrant,
   MediaGrantOptions,
   MediaSession,
-  OwnedMediaGrant,
   RuntimeMedia,
 } from "./browser/media/owner.js"
 
@@ -193,7 +192,11 @@ export type {
   RuntimeFilesystem,
   RuntimeSupervisor,
 } from "./runtime/capabilities.js"
-import { createAudioSlot, createMediaSlot } from "./runtime/audio-media.js"
+import {
+  createAudioSlot,
+  createMediaSlot,
+  type HardwareOwnerLoaders,
+} from "./runtime/audio-media.js"
 import { createNetworkSlot } from "./runtime/network.js"
 import {
   compileLeasedWasm,
@@ -376,8 +379,9 @@ export function createWafflifyTestRuntime(options: RuntimeOptions = {}): Runtime
 export function createRuntimeWith(
   options: RuntimeOptions = {},
   brokerStrategies?: BrokerStrategies,
+  hardwareLoaders?: HardwareOwnerLoaders,
 ): Runtime {
-  return constructRuntime(options, false, brokerStrategies)
+  return constructRuntime(options, false, brokerStrategies, hardwareLoaders)
 }
 
 const compilerBindings = new WeakMap<Runtime, WafflifyBinding>()
@@ -391,6 +395,7 @@ function constructRuntime(
   options: RuntimeOptions,
   useWafflify: boolean,
   brokerStrategies?: BrokerStrategies,
+  hardwareLoaders?: HardwareOwnerLoaders,
 ): Runtime {
   const observeOperations = options.observeOperations === true
   // Read once: the hand-out latch and the hand-out itself must see the same embedder code.
@@ -614,6 +619,7 @@ function constructRuntime(
     attachOwned: (pending) => {
       owner.audio = pending
     },
+    loadOwner: hardwareLoaders?.loadAudio,
   })
   const mediaSlot = createMediaSlot({
     reservations,
@@ -624,6 +630,7 @@ function constructRuntime(
     attachOwned: (pending) => {
       owner.media = pending
     },
+    loadOwner: hardwareLoaders?.loadMedia,
   })
   const buildProgramDefinition = createProgramDefinitions({
     compiler,

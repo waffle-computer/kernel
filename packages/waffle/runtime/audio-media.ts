@@ -1,153 +1,111 @@
-import type { RuntimeAudio } from "../browser/audio/owner.js"
-import type { RuntimeMedia } from "../browser/media/owner.js"
+import type { AudioOwner, RuntimeAudio } from "../browser/audio/owner.js"
+import type { MediaOwner, RuntimeMedia } from "../browser/media/owner.js"
 import type { WorkerSource } from "../browser/worker/source.js"
 import type { RuntimeReservations } from "../memory/reservations.js"
 
-interface ManagedLazyOwner<TFacade> {
-  readonly facade: TFacade
+interface HardwareOwner {
   retained(): boolean
   suspend(): void
   dispose(): Promise<void>
 }
 
-/** Lazily activated page service slot with synchronous suspend and fenced async disposal. */
-export interface LazyHardwareSlot<TFacade> {
-  activate(): Promise<TFacade>
+interface LazyHardwareSlot<Facade> {
+  activate(): Promise<Facade>
   suspend(failures: unknown[]): void
   retire(attempt: (operation: () => unknown) => Promise<void>, failures: unknown[]): Promise<void>
 }
 
-interface LazySlotConfig<TFacade> {
-  readonly label: string
+/** Internal test seam for the two dynamic imports. */
+export interface HardwareOwnerLoaders {
+  readonly loadAudio?: () => Promise<typeof import("../browser/audio/owner.js")>
+  readonly loadMedia?: () => Promise<typeof import("../browser/media/owner.js")>
+}
+
+interface SlotOptions {
+  readonly reservations: RuntimeReservations
   readonly isDisposed: () => boolean
   readonly assertLive: () => void
   readonly attachOwned: (pending: Promise<unknown>) => void
-  readonly load: () => Promise<ManagedLazyOwner<TFacade> | undefined>
 }
 
-function createLazyHardwareSlot<TFacade>({
-  label,
-  isDisposed,
-  assertLive,
-  attachOwned,
-  load,
-}: LazySlotConfig<TFacade>): LazyHardwareSlot<TFacade> {
-  let owned: Promise<ManagedLazyOwner<TFacade> | undefined> | undefined
-  let current: ManagedLazyOwner<TFacade> | undefined
-  let activation: Promise<TFacade> | undefined
+function createLazyHardwareSlot<Module, Owner extends HardwareOwner, Facade>(
+  { isDisposed, assertLive, attachOwned }: SlotOptions,
+  label: string,
+  load: () => Promise<Module>,
+  create: (module: Module) => Owner,
+  facade: (owner: Owner) => Facade,
+): LazyHardwareSlot<Facade> {
+  let current: Owner | undefined
+  let activation: Promise<Facade> | undefined
+
+  async function activate(): Promise<Facade> {
+    const module = await load()
+    // Publish synchronously with construction. Disposal either sees the owner
+    // or prevents construction, even if the import never settles.
+    assertLive()
+    current = create(module)
+    return facade(current)
+  }
 
   return {
     activate() {
       if (isDisposed()) return Promise.reject(new Error("Runtime is disposed"))
       if (activation) return activation
-      const pendingOwner = load().then((created) => {
-        if (!created) return undefined
-        current = created
-        return created
-      })
-      owned = pendingOwner
-      attachOwned(pendingOwner)
-      const pendingFacade = pendingOwner.then((created) => {
-        assertLive()
-        if (!created) throw new Error("Runtime is disposed")
-        return created.facade
-      })
-      const guarded = pendingFacade.catch((error: unknown) => {
-        if (!isDisposed() && activation === guarded) {
-          activation = undefined
-          owned = undefined
-        }
+      activation = activate().catch((error: unknown) => {
+        activation = undefined
         throw error
       })
-      activation = guarded
-      return guarded
+      attachOwned(activation)
+      return activation
     },
     suspend(failures) {
-      if (!current) return
       try {
-        current.suspend()
+        current?.suspend()
       } catch (error) {
         failures.push(error)
       }
     },
     async retire(attempt, failures) {
-      const pending = owned
-      if (!pending) return
+      const owner = current
+      if (!owner) return
       const before = failures.length
-      await attempt(async () => (await pending)?.dispose())
-      if (current?.retained() && failures.length === before) {
+      await attempt(() => owner.dispose())
+      if (owner.retained() && failures.length === before) {
         failures.push(new Error(`${label} retirement is retained`))
       }
     },
   }
 }
 
-export function createAudioSlot({
-  reservations,
-  workletUrl,
-  isDisposed,
-  assertLive,
-  attachOwned,
-  loadOwner = () => import("../browser/audio/owner.js"),
-}: {
-  readonly reservations: RuntimeReservations
-  readonly workletUrl: string | URL | undefined
-  readonly isDisposed: () => boolean
-  readonly assertLive: () => void
-  readonly attachOwned: (pending: Promise<unknown>) => void
-  readonly loadOwner?: () => Promise<typeof import("../browser/audio/owner.js")>
-}): LazyHardwareSlot<RuntimeAudio> {
-  return createLazyHardwareSlot({
-    label: "Audio",
-    isDisposed,
-    assertLive,
-    attachOwned,
-    load: async () => {
-      const { createAudioOwner } = await loadOwner()
-      if (isDisposed()) return undefined
-      const created = createAudioOwner({ reservations, workletUrl, assertLive })
-      return {
-        facade: created.audio,
-        retained: () => created.retained(),
-        suspend: () => created.suspend(),
-        dispose: () => created.dispose(),
-      }
-    },
-  })
+export function createAudioSlot(
+  options: SlotOptions & {
+    readonly workletUrl: string | URL | undefined
+    readonly loadOwner?: HardwareOwnerLoaders["loadAudio"]
+  },
+): LazyHardwareSlot<RuntimeAudio> {
+  const { reservations, workletUrl, assertLive } = options
+  return createLazyHardwareSlot(
+    options,
+    "Audio",
+    options.loadOwner ?? (() => import("../browser/audio/owner.js")),
+    ({ createAudioOwner }) => createAudioOwner({ reservations, workletUrl, assertLive }),
+    (owner: AudioOwner) => owner.audio,
+  )
 }
 
-export function createMediaSlot({
-  reservations,
-  bounded,
-  worker,
-  isDisposed,
-  assertLive,
-  attachOwned,
-  loadOwner = () => import("../browser/media/owner.js"),
-}: {
-  readonly reservations: RuntimeReservations
-  readonly bounded: boolean
-  readonly worker: WorkerSource | undefined
-  readonly isDisposed: () => boolean
-  readonly assertLive: () => void
-  readonly attachOwned: (pending: Promise<unknown>) => void
-  readonly loadOwner?: () => Promise<typeof import("../browser/media/owner.js")>
-}): LazyHardwareSlot<RuntimeMedia> {
-  return createLazyHardwareSlot({
-    label: "Media",
-    isDisposed,
-    assertLive,
-    attachOwned,
-    load: async () => {
-      const { createMediaOwner } = await loadOwner()
-      if (isDisposed()) return undefined
-      const created = createMediaOwner(assertLive, { reservations, bounded, worker })
-      return {
-        facade: created.media,
-        retained: () => created.retained(),
-        suspend: () => created.suspend(),
-        dispose: () => created.dispose(),
-      }
-    },
-  })
+export function createMediaSlot(
+  options: SlotOptions & {
+    readonly bounded: boolean
+    readonly worker: WorkerSource | undefined
+    readonly loadOwner?: HardwareOwnerLoaders["loadMedia"]
+  },
+): LazyHardwareSlot<RuntimeMedia> {
+  const { reservations, bounded, worker, assertLive } = options
+  return createLazyHardwareSlot(
+    options,
+    "Media",
+    options.loadOwner ?? (() => import("../browser/media/owner.js")),
+    ({ createMediaOwner }) => createMediaOwner(assertLive, { reservations, bounded, worker }),
+    (owner: MediaOwner) => owner.publicMedia,
+  )
 }

@@ -166,7 +166,6 @@ export type {
   MediaSession,
   MediaGrant,
   MediaGrantOptions,
-  OwnedMediaGrant,
   PreparedReceipt,
   RuntimeOptions,
   RuntimeNetwork,

@@ -414,6 +414,7 @@ const containers = new Set([
 const authority = new Set([
   "AudioConnection",
   "AudioGrant",
+  "OwnedAudioGrant",
   "AudioSlotBacking",
   "AudioPcmRing",
   "GuestAudioSlot",
@@ -425,6 +426,7 @@ const authority = new Set([
   "GuestGpuConnection",
   "MediaConnection",
   "MediaGrant",
+  "OwnedMediaGrant",
   "MediaOpen",
   "SharedMediaBacking",
   "GuestMediaConnection",

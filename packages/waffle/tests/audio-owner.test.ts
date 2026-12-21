@@ -11,7 +11,7 @@ import {
   AudioHeaderWord,
   AudioOpenStatus,
   AudioSlotState,
-  type AudioGrant,
+  type OwnedAudioGrant,
 } from "../browser/audio/protocol.js"
 import { AudioPcmRing } from "../browser/audio/ring.js"
 import { bytes, declareSharedMemoryPlatform } from "../memory/platform.js"
@@ -51,7 +51,7 @@ function withheldFinalization(budgetBytes: number) {
 }
 
 async function openSlotThroughPort(
-  grant: AudioGrant,
+  grant: OwnedAudioGrant,
   slotIndex: number,
   direction: AudioDirection,
   channels = 2,
@@ -98,7 +98,7 @@ describe("browser/audio page owner lifecycle, capabilities, and capture safety",
     )
 
     // Session creation allocates 0 B until an eligible image actually mints a grant.
-    const openedGrants: AudioGrant[] = []
+    const openedGrants: OwnedAudioGrant[] = []
     const session = harness.owner.createAudioSession({ playback: true }, (grant) =>
       openedGrants.push(grant),
     )
@@ -624,7 +624,7 @@ describe("browser/audio shared-memory ledger and BufferCharge refund proofs", ()
     const { ledger, platform } = withheldFinalization(4 * 1024 * 1024)
     const reservations = ledger.openRuntime(platform)
     let resolveMedia!: (stream: { getAudioTracks(): readonly { stop(): void }[] }) => void
-    let grant!: AudioGrant
+    let grant!: OwnedAudioGrant
     let sourceTrackStops = 0
     const harness = createFakeAudioHarness({
       reservations,
@@ -685,7 +685,7 @@ describe("browser/audio shared-memory ledger and BufferCharge refund proofs", ()
     })
 
     const openAndRevokeOne = async (): Promise<{
-      readonly grantRef: WeakRef<AudioGrant>
+      readonly grantRef: WeakRef<OwnedAudioGrant>
       readonly bufferRef: WeakRef<SharedArrayBuffer>
     }> => {
       const grant = harness.owner.grant({ capture: true, slotBytes: 16 * 1024 })
@@ -714,7 +714,7 @@ describe("browser/audio shared-memory ledger and BufferCharge refund proofs", ()
     }
 
     const refs: {
-      readonly grantRef: WeakRef<AudioGrant>
+      readonly grantRef: WeakRef<OwnedAudioGrant>
       readonly bufferRef: WeakRef<SharedArrayBuffer>
     }[] = []
     for (let i = 0; i < 6; i++) {

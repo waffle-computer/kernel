@@ -1,3 +1,4 @@
+import { GrantHandoff } from "../grant-handoff.js"
 import { MessageChannelConstructor } from "../../proc/intrinsics.js"
 import { allocateSharedControl, installSharedControlAllocator } from "../../memory/control.js"
 import {
@@ -62,6 +63,9 @@ export interface MediaGrantOptions {
   readonly replyBytes?: number
   readonly uploadArenaBytes?: number
   readonly downloadArenaBytes?: number
+}
+
+interface OwnedMediaGrantOptions extends MediaGrantOptions {
   /** Marks allocated SAB charges as externally exposed (retiring on GC after positive proofs). */
   readonly exposed?: boolean
   /** Typed test seam permitting smaller arenas for deterministic strip-readback tests. */
@@ -75,8 +79,9 @@ export interface MediaGuestStopOutcome {
   readonly exposed: boolean
 }
 
-/** Extended standalone grant handle with typed ledger-settlement hooks for tests and Slice A3. */
+/** Extended standalone grant handle with typed ledger-settlement hooks for tests and broker integration. */
 export interface OwnedMediaGrant extends MediaGrant {
+  readonly connection: MediaConnection
   readonly charges: readonly BufferCharge[]
   serviceProven(): boolean
   /** Applies the broker attachment-epoch refund/debt policy once guest Workers settle. */
@@ -93,19 +98,33 @@ export interface MediaOwnerOptions {
   readonly joinTimeoutMs?: number
 }
 
+/** Public media facade returned by `runtime.media()` without internal ledger controls. */
 export interface RuntimeMedia {
-  grant(options?: MediaGrantOptions): OwnedMediaGrant
+  grant(options?: MediaGrantOptions): MediaGrant
   createMediaSession(options?: MediaGrantOptions): MediaSession
   readonly workerStarted: boolean
 }
 
 export interface MediaSession {
+  grant(): MediaGrant
+  dispose(): void
+}
+
+/** Internal standalone media surface returning `OwnedMediaGrant` handles with exact-proof hooks. */
+export interface OwnedRuntimeMedia {
+  grant(options?: OwnedMediaGrantOptions): OwnedMediaGrant
+  createMediaSession(options?: OwnedMediaGrantOptions): OwnedMediaSession
+  readonly workerStarted: boolean
+}
+
+export interface OwnedMediaSession {
   grant(): OwnedMediaGrant
   dispose(): void
 }
 
 export interface MediaOwner {
-  readonly media: RuntimeMedia
+  readonly media: OwnedRuntimeMedia
+  readonly publicMedia: RuntimeMedia
   retained(): boolean
   suspend(): void
   dispose(): Promise<void>
@@ -216,6 +235,16 @@ function rollbackAllocated(allocated: readonly AllocatedBuffer[]): void {
   }
 }
 
+const handoff = new GrantHandoff<MediaGrant, OwnedMediaGrant>((grant) => {
+  grant.connection.port.close()
+  grant.settleGuestStop({ everPosted: false, guestProven: true, exposed: false })
+})
+
+/** Private handoff. The claimant must settle charges after guest and service retirement. */
+export function claimMediaGrant(grant: MediaGrant): OwnedMediaGrant {
+  return handoff.claim(grant)
+}
+
 function publishGrantTerminal(grant: GrantRecord, reason: number): void {
   Atomics.store(grant.revocation, GrantRevocation.flag, GrantRevocation.revoked)
   Atomics.notify(grant.revocation, GrantRevocation.flag)
@@ -306,7 +335,10 @@ export function createMediaOwner(
     }
     Atomics.store(grant.revocation, GrantRevocation.flag, GrantRevocation.revoked)
     Atomics.notify(grant.revocation, GrantRevocation.flag)
+    grant.port.onmessage = null
     grant.port.close()
+    grant.workerHost?.grantsOnWorker.delete(grant)
+    grant.workerHost = undefined
     grants.delete(grant.id)
     grant.resolveRetired()
   }
@@ -604,7 +636,7 @@ export function createMediaOwner(
     }
   }
 
-  const createGrant = (grantOptions: MediaGrantOptions = {}): OwnedMediaGrant => {
+  const createOwnedGrant = (grantOptions: OwnedMediaGrantOptions = {}): OwnedMediaGrant => {
     assertLive()
     const allowSmall = Boolean(grantOptions.allowSmallTestArena)
     const commandBytes = validatePowerOfTwo(
@@ -738,15 +770,29 @@ export function createMediaOwner(
     }
   }
 
-  const createMediaSession = (sessionOptions?: MediaGrantOptions): MediaSession => {
+  const createPublicGrant = (options: MediaGrantOptions = {}): MediaGrant => {
+    const { commandBytes, replyBytes, uploadArenaBytes, downloadArenaBytes } = options
+    const owned = createOwnedGrant({
+      commandBytes,
+      replyBytes,
+      uploadArenaBytes,
+      downloadArenaBytes,
+    })
+    return handoff.publish(owned, { id: owned.id })
+  }
+
+  const createSessionWith = <TGrant extends MediaGrant>(
+    mint: (opts?: MediaGrantOptions) => TGrant,
+    sessionOptions?: MediaGrantOptions,
+  ): { grant(): TGrant; dispose(): void } => {
     assertLive()
-    const active = new Set<OwnedMediaGrant>()
+    const active = new Set<TGrant>()
     let sessionDisposed = false
     return {
       grant() {
         assertLive()
         if (sessionDisposed) throw new Error("Media session disposed")
-        const g = createGrant(sessionOptions)
+        const g = mint(sessionOptions)
         active.add(g)
         void g.retired().then(() => active.delete(g))
         return g
@@ -759,6 +805,12 @@ export function createMediaOwner(
       },
     }
   }
+
+  const createOwnedSession = (sessionOptions?: OwnedMediaGrantOptions): OwnedMediaSession =>
+    createSessionWith(createOwnedGrant, sessionOptions)
+
+  const createPublicSession = (sessionOptions?: MediaGrantOptions): MediaSession =>
+    createSessionWith(createPublicGrant, sessionOptions)
 
   const requestHealthyCleanup = (target: ServiceHostState): Promise<void> => {
     const cleanupPromise = new Promise<void>((resolve, reject) => {
@@ -816,9 +868,17 @@ export function createMediaOwner(
     for (const grant of Array.from(grants.values())) revokeGrant(grant)
   }
 
-  const media: RuntimeMedia = Object.freeze({
-    grant: createGrant,
-    createMediaSession,
+  const media: OwnedRuntimeMedia = Object.freeze({
+    grant: createOwnedGrant,
+    createMediaSession: createOwnedSession,
+    get workerStarted(): boolean {
+      return host !== undefined
+    },
+  })
+
+  const publicMedia: RuntimeMedia = Object.freeze({
+    grant: createPublicGrant,
+    createMediaSession: createPublicSession,
     get workerStarted(): boolean {
       return host !== undefined
     },
@@ -826,6 +886,7 @@ export function createMediaOwner(
 
   return {
     media,
+    publicMedia,
     retained: () => retained || (host !== undefined && host.phase !== "joined"),
     suspend,
     dispose(): Promise<void> {

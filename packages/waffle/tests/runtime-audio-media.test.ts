@@ -9,17 +9,20 @@ import {
   type Runtime,
   type RuntimeOptions,
 } from "../index.js"
+import { createRuntimeWith } from "../runtime.js"
 import {
   AUDIO_HEADER_BYTES,
-  AUDIO_LIMITS,
   AUDIO_REVOCATION_BYTES,
   AudioContextStateName,
   AudioRevocationCell,
 } from "../browser/audio/protocol.js"
 import { GrantRevocation } from "../browser/display/protocol.js"
-import type { RuntimeReservations } from "../memory/reservations.js"
-import { createAudioSlot, createMediaSlot } from "../runtime/audio-media.js"
+import { claimAudioGrant } from "../browser/audio/owner.js"
+import { claimMediaGrant } from "../browser/media/owner.js"
+import type { HardwareOwnerLoaders } from "../runtime/audio-media.js"
+import { spawnSync } from "node:child_process"
 import { splitGraph } from "../tooling/runtime-size.js"
+import { collectGarbage } from "./collect-garbage.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "./helpers/test-worker.js"
 import {
@@ -27,7 +30,7 @@ import {
   createInProcessMediaHost,
   flushMicrotasks,
 } from "./helpers/media-harness.js"
-import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
+import { CHILD_LIMIT_MS, SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
 useGlobalWorkerRestore(afterEach)
@@ -64,6 +67,37 @@ function createTestRuntime(options: RuntimeOptions = {}): Runtime {
   return runtime
 }
 
+function assertNoRawLedgerControls(grant: object): void {
+  for (const hidden of [
+    "connection",
+    "attachThread",
+    "charges",
+    "exposeCharges",
+    "settleCharges",
+    "settleGuestStop",
+  ]) {
+    expect(Reflect.has(grant, hidden), `public grant must not expose ${hidden}`).toBe(false)
+  }
+}
+
+function withLoaders(loaders: HardwareOwnerLoaders): Runtime {
+  const runtime = createRuntimeWith({ filesystem: { storage: "memory" } }, undefined, loaders)
+  runtimes.push(runtime)
+  return runtime
+}
+
+// The page ledger spans runtimes. Start with a fresh page for exact byte and permanent debt checks.
+function runIsolated(scenario: string) {
+  const path = resolve(import.meta.dir, "fixtures/runtime-grants.ts")
+  const child = spawnSync(process.execPath, [path, scenario], {
+    encoding: "utf8",
+    timeout: CHILD_LIMIT_MS,
+  })
+  expect(child.error).toBeUndefined()
+  expect(child.stderr).toBe("")
+  expect(child.status).toBe(0)
+}
+
 describe("Runtime lazy audio() and media() facades", () => {
   test("firstSpawnGzip and core/index.ts never eagerly load browser/audio or browser/media", async () => {
     const root = resolve(import.meta.dir, "..")
@@ -85,26 +119,21 @@ describe("Runtime lazy audio() and media() facades", () => {
     expect(coreInputs.filter((path) => /browser\/(?:audio|media)\//.test(path))).toEqual([])
   })
 
-  test("creating and disposing a runtime activates neither audio nor media and allocates 0 audio/media bytes", async () => {
-    let mediaWorkerCalls = 0
-    const runtime = createTestRuntime({
-      sharedMemory: boundedPlatform(64 * 1024 * 1024),
-      workers: {
-        media: () => {
-          mediaWorkerCalls++
-          throw new Error("media worker must not start when unused")
-        },
-        audioWorklet: new URL("https://example.test/worklet.js"),
-      },
-    })
-    expect(mediaWorkerCalls).toBe(0)
+  test("creating and disposing a runtime never requests the audio or media owner modules", async () => {
+    let calls = 0
+    const unexpectedLoad = async () => {
+      calls++
+      throw new Error("unused owner loaded")
+    }
+    const runtime = withLoaders({ loadAudio: unexpectedLoad, loadMedia: unexpectedLoad })
+    expect(calls).toBe(0)
     await runtime.dispose()
-    expect(mediaWorkerCalls).toBe(0)
+    expect(calls).toBe(0)
     await expect(runtime.audio()).rejects.toThrow("Runtime is disposed")
     await expect(runtime.media()).rejects.toThrow("Runtime is disposed")
   })
 
-  test("audio() and media() coalesce concurrent calls, hide teardown methods, and reject after dispose", async () => {
+  test("audio() and media() coalesce concurrent calls, hide teardown and ledger controls, and reject after dispose", async () => {
     const runtime = createTestRuntime({
       sharedMemory: boundedPlatform(64 * 1024 * 1024),
     })
@@ -122,15 +151,43 @@ describe("Runtime lazy audio() and media() facades", () => {
 
     expect(Object.isFrozen(audio)).toBe(true)
     expect(Object.isFrozen(media)).toBe(true)
-    expect("dispose" in audio).toBe(false)
-    expect("suspend" in audio).toBe(false)
-    expect("retained" in audio).toBe(false)
-    expect("dispose" in media).toBe(false)
-    expect("suspend" in media).toBe(false)
-    expect("retained" in media).toBe(false)
+    for (const hidden of ["dispose", "suspend", "retained"]) {
+      expect(Reflect.has(audio, hidden)).toBe(false)
+      expect(Reflect.has(media, hidden)).toBe(false)
+    }
+
+    const directAudioGrant = audio.grant({ playback: true, slotBytes: 16 * 1024 })
+    const audioSession = audio.createAudioSession({ playback: true, slotBytes: 16 * 1024 })
+    const sessionAudioGrant = audioSession.mintGrant(1)
+    const directMediaGrant = media.grant()
+    const mediaSession = media.createMediaSession()
+    const sessionMediaGrant = mediaSession.grant()
+
+    for (const grant of [
+      directAudioGrant,
+      sessionAudioGrant,
+      directMediaGrant,
+      sessionMediaGrant,
+    ]) {
+      expect(Object.isFrozen(grant)).toBe(true)
+      assertNoRawLedgerControls(grant)
+    }
 
     expect(audio.state).toBe(AudioContextStateName.UNINITIALIZED)
     expect(media.workerStarted).toBe(false)
+
+    audioSession.dispose()
+    mediaSession.dispose()
+    directAudioGrant.dispose()
+    directMediaGrant.dispose()
+    await Promise.all([
+      directAudioGrant.retired(),
+      sessionAudioGrant.retired(),
+      directMediaGrant.retired(),
+      sessionMediaGrant.retired(),
+    ])
+    expect(() => claimAudioGrant(directAudioGrant)).toThrow("already claimed or retired")
+    expect(() => claimMediaGrant(sessionMediaGrant)).toThrow("already claimed or retired")
 
     await runtime.dispose()
 
@@ -143,7 +200,7 @@ describe("Runtime lazy audio() and media() facades", () => {
     await expect(runtime.media()).rejects.toThrow("Runtime is disposed")
   })
 
-  test("runtime.dispose() synchronously suspends audio/media grants, disposes cleanly, and returns charges to 0 B on proven teardown", async () => {
+  test("runtime.dispose() synchronously suspends audio/media grants, terminates media worker, and keeps claimed grants charged until private settlement", async () => {
     const codecs = createFakeCodecController()
     const host = createInProcessMediaHost({ env: codecs.env, bounded: true })
     let workerCreations = 0
@@ -164,199 +221,145 @@ describe("Runtime lazy audio() and media() facades", () => {
     expect(runtime.sharedMemory.snapshot().reservedBytes).toBe(baselineBytes)
     expect(workerCreations).toBe(0)
 
-    const audioGrant = audio.grant({ playback: true, slotBytes: 16 * 1024 })
-    const expectedAudioBytes = AUDIO_REVOCATION_BYTES + AUDIO_HEADER_BYTES + 16 * 1024
-    expect(runtime.sharedMemory.snapshot().reservedBytes).toBe(baselineBytes + expectedAudioBytes)
+    const runLiveAndDispose = async (): Promise<void> => {
+      const handle = audio.grant({ playback: true, slotBytes: 16 * 1024 })
+      const audioGrant = claimAudioGrant(handle)
+      expect(() => claimAudioGrant(handle)).toThrow("already claimed or retired")
+      const expectedAudioBytes = AUDIO_REVOCATION_BYTES + AUDIO_HEADER_BYTES + 16 * 1024
+      expect(runtime.sharedMemory.snapshot().reservedBytes).toBe(baselineBytes + expectedAudioBytes)
 
-    const mediaGrant = media.grant({
-      allowSmallTestArena: true,
-      uploadArenaBytes: 65536,
-      downloadArenaBytes: 65536,
-    })
-    const expectedMediaBytes =
-      runtime.sharedMemory.snapshot().reservedBytes - (baselineBytes + expectedAudioBytes)
-    expect(expectedMediaBytes).toBeGreaterThan(0)
-    expect(workerCreations).toBe(0)
+      const mediaGrant = claimMediaGrant(media.grant())
+      expect(workerCreations).toBe(0)
 
-    // Opening the media connection lazily invokes the configured workers.media factory.
-    mediaGrant.connection.port.postMessage({ type: "open", id: mediaGrant.connection.shared.id })
-    await flushMicrotasks(6)
-    expect(workerCreations).toBe(1)
-    expect(media.workerStarted).toBe(true)
+      mediaGrant.connection.port.postMessage({ type: "open", id: mediaGrant.connection.shared.id })
+      await flushMicrotasks(6)
+      expect(workerCreations).toBe(1)
+      expect(media.workerStarted).toBe(true)
 
-    const audioRevocation = new Int32Array(audioGrant.connection.revocation, 0, 16)
-    const mediaRevocation = new Int32Array(mediaGrant.connection.revocation, 0, 16)
-    expect(Atomics.load(audioRevocation, AudioRevocationCell.FLAG)).toBe(AudioRevocationCell.LIVE)
-    expect(Atomics.load(mediaRevocation, GrantRevocation.flag)).toBe(0)
+      const audioRevocation = new Int32Array(audioGrant.connection.revocation, 0, 16)
+      const mediaRevocation = new Int32Array(mediaGrant.connection.revocation, 0, 16)
+      expect(Atomics.load(audioRevocation, AudioRevocationCell.FLAG)).toBe(AudioRevocationCell.LIVE)
+      expect(Atomics.load(mediaRevocation, GrantRevocation.flag)).toBe(0)
 
-    // Trigger dispose: synchronous suspension must mark both grants revoked immediately.
-    const disposing = runtime.dispose()
-    expect(Atomics.load(audioRevocation, AudioRevocationCell.FLAG)).toBe(
-      AudioRevocationCell.REVOKED,
-    )
-    expect(Atomics.load(mediaRevocation, GrantRevocation.flag)).toBe(GrantRevocation.revoked)
+      // Trigger dispose: synchronous suspension marks both grants revoked immediately.
+      const disposing = runtime.dispose()
+      expect(Atomics.load(audioRevocation, AudioRevocationCell.FLAG)).toBe(
+        AudioRevocationCell.REVOKED,
+      )
+      expect(Atomics.load(mediaRevocation, GrantRevocation.flag)).toBe(GrantRevocation.revoked)
 
-    await disposing
-    expect(host.terminatedCount()).toBe(1)
-    expect(audio.state).toBe(AudioContextStateName.CLOSED)
-
-    // Proven guest settlement releases all audio & media charges cleanly with 0 B debt.
-    const beforeSettle = runtime.sharedMemory.snapshot().reservedBytes
-    audioGrant.settleCharges({ everPosted: true, guestProven: true })
-    mediaGrant.settleGuestStop({ guestProven: true, everPosted: true, exposed: false })
-    expect(runtime.sharedMemory.snapshot().reservedBytes).toBe(
-      beforeSettle - expectedAudioBytes - expectedMediaBytes,
-    )
-    expect(runtime.sharedMemory.snapshot().debtBytes).toBe(0)
-    expect(runtimeAvailability().state).toBe(RuntimeAvailabilityState.Free)
-  })
-
-  test("audio and media default grant sizes match documented budgets and settle to 0 B before runtime.dispose()", async () => {
-    const runtime = createTestRuntime({
-      sharedMemory: boundedPlatform(64 * 1024 * 1024),
-    })
-    const baselineBytes = runtime.sharedMemory.snapshot().reservedBytes
-    const audio = await runtime.audio()
-    const media = await runtime.media()
-
-    const audioGrant = audio.grant({ playback: true })
-    const expectedAudioBytes =
-      AUDIO_REVOCATION_BYTES + AUDIO_HEADER_BYTES + AUDIO_LIMITS.defaultSlotBytes
-    expect(runtime.sharedMemory.snapshot().reservedBytes).toBe(baselineBytes + expectedAudioBytes)
-
-    const mediaGrant = media.grant()
-    const afterBoth = runtime.sharedMemory.snapshot().reservedBytes
-    expect(afterBoth).toBeGreaterThan(baselineBytes + expectedAudioBytes)
-
-    audioGrant.dispose()
-    mediaGrant.dispose()
-    await Promise.all([audioGrant.retired(), mediaGrant.retired()])
-    audioGrant.settleCharges({ everPosted: true, guestProven: true })
-    mediaGrant.settleGuestStop({ guestProven: true, everPosted: true, exposed: false })
-    expect(runtime.sharedMemory.snapshot().reservedBytes).toBe(baselineBytes)
-    expect(runtime.sharedMemory.snapshot().debtBytes).toBe(0)
-
-    await runtime.dispose()
-    expect(runtime.sharedMemory.snapshot().reservedBytes).toBeLessThanOrEqual(baselineBytes)
-    expect(runtime.sharedMemory.snapshot().debtBytes).toBe(0)
-  })
-
-  test("unproven media Worker crash propagates retained failure from runtime.dispose() and keeps debt charged", async () => {
-    // Run in an isolated child process because a retained runtime holds the global page guard by design.
-    const runtimeEntry = new URL("../index.js", import.meta.url).href
-    const kernelFixture = new URL("./fixtures/runtime-kernel-worker.js", import.meta.url).href
-    const mediaHarness = new URL("./helpers/media-harness.js", import.meta.url).href
-    const script = `
-      import { bytes, createRuntime, declareSharedMemoryPlatform, runtimeAvailability, RuntimeAvailabilityState } from ${JSON.stringify(runtimeEntry)};
-      import { kernelWorkerClass } from ${JSON.stringify(kernelFixture)};
-      import { createFakeCodecController, createInProcessMediaHost, flushMicrotasks } from ${JSON.stringify(mediaHarness)};
-
-      globalThis.Worker = kernelWorkerClass({ seed: ["/app"] });
-      const codecs = createFakeCodecController();
-      const host = createInProcessMediaHost({ env: codecs.env, bounded: true });
-      const platform = declareSharedMemoryPlatform({
-        kind: "bounded",
-        budgetBytes: bytes(64 * 1024 * 1024),
-        counts: { fixedBuffer: true, sharedMemory: true, privateMemory: false },
-      });
-      const runtime = createRuntime({
-        sharedMemory: platform,
-        filesystem: { storage: "memory" },
-        workers: {
-          fs: "https://example.test/filesystem.js",
-          media: () => host.workerFactory(),
-        },
-      });
-      const media = await runtime.media();
-      const grant = media.grant({
-        allowSmallTestArena: true,
-        uploadArenaBytes: 65536,
-        downloadArenaBytes: 65536,
-      });
-      grant.connection.port.postMessage({ type: "open", id: grant.connection.shared.id });
-      await flushMicrotasks(6);
-
-      // Crash the media Worker while holding an active reader fence.
-      host.simulateCrashHoldingReader();
-      await grant.retired();
-
-      let disposeError = "";
-      try {
-        await runtime.dispose();
-      } catch (error) {
-        disposeError = error instanceof Error ? error.message : String(error);
-      }
-
-      const snap = runtime.sharedMemory.snapshot();
-      const avail = runtimeAvailability();
-      console.log(JSON.stringify({
-        serviceProven: grant.serviceProven(),
-        disposeError,
-        debtBytes: snap.debtBytes,
-        unavailable: avail.state === RuntimeAvailabilityState.Unavailable,
-      }));
-    `
-    const child = Bun.spawnSync([process.execPath, "--eval", script], { stderr: "pipe" })
-    expect(child.stderr.toString()).toBe("")
-    expect(child.exitCode).toBe(0)
-    const report = JSON.parse(child.stdout.toString()) as {
-      serviceProven: boolean
-      disposeError: string
-      debtBytes: number
-      unavailable: boolean
+      await disposing
+      expect(host.terminatedCount()).toBe(1)
+      expect(audio.state).toBe(AudioContextStateName.CLOSED)
+      expect(mediaGrant.charges.every((charge) => charge.charged)).toBe(true)
+      audioGrant.settleCharges({ everPosted: false, guestProven: true })
+      mediaGrant.settleGuestStop({ everPosted: true, guestProven: true, exposed: false })
+      expect(mediaGrant.charges.every((charge) => !charge.charged)).toBe(true)
+      audioGrant.connection.port.close()
+      mediaGrant.connection.port.close()
     }
-    expect(report.serviceProven).toBe(false)
-    expect(report.disposeError).toMatch(/Media/i)
-    expect(report.debtBytes).toBeGreaterThan(0)
-    expect(report.unavailable).toBe(true)
+
+    await runLiveAndDispose()
+    expect(runtimeAvailability().state).toBe(RuntimeAvailabilityState.Free)
+
+    const settled = await collectGarbage(
+      () => runtime.sharedMemory.snapshot().reservedBytes <= baselineBytes,
+    )
+    expect(settled).toBe(true)
+    expect(runtime.sharedMemory.snapshot().debtBytes).toBe(0)
   })
 
-  test("failed audio/media slot activation resets cached promise when runtime stays live", async () => {
-    let audioAttempts = 0
-    let mediaAttempts = 0
-    const audioSlot = createAudioSlot({
-      reservations: undefined as unknown as RuntimeReservations,
-      workletUrl: undefined,
-      isDisposed: () => false,
-      assertLive: () => {},
-      attachOwned: () => {},
-      loadOwner: async () => {
-        audioAttempts++
-        if (audioAttempts === 1) throw new Error("transient audio load failure")
-        return import("../browser/audio/owner.js")
+  test("direct and session grants retire without a claimant, leaving no inherited bytes", () => {
+    runIsolated("unused")
+  })
+
+  test("a Worker clone stays charged through service retirement until private exit settlement", () => {
+    runIsolated("posted")
+  })
+
+  test("a crashed media Worker leaves permanent debt and blocks runtime replacement", () => {
+    runIsolated("crash")
+  })
+
+  test("failed dynamic import for audio/media during runtime.dispose() never locks the page and allows successor runtime", async () => {
+    for (const service of ["audio", "media"] as const) {
+      const load = Promise.withResolvers<never>()
+      const runtime = withLoaders({ loadAudio: () => load.promise, loadMedia: () => load.promise })
+      const activation = runtime[service]()
+      const disposing = runtime.dispose()
+      const failure = new Error(`simulated ${service} import failure`)
+      load.reject(failure)
+      await expect(activation).rejects.toBe(failure)
+      await disposing
+      await runtime.dispose()
+      expect(runtimeAvailability().state).toBe(RuntimeAvailabilityState.Free)
+
+      const successor = createTestRuntime()
+      expect(successor.disposed).toBe(false)
+      await successor.dispose()
+    }
+  })
+
+  test("delayed successful dynamic import resolving after runtime.dispose() starts leaks no owner and allows successor runtime", async () => {
+    let audioOwnerConstructed = 0
+    let mediaOwnerConstructed = 0
+    const audioLoad = Promise.withResolvers<typeof import("../browser/audio/owner.js")>()
+    const mediaLoad = Promise.withResolvers<typeof import("../browser/media/owner.js")>()
+    const runtime = withLoaders({
+      loadAudio: () => audioLoad.promise,
+      loadMedia: () => mediaLoad.promise,
+    })
+    const outcomes = Promise.allSettled([runtime.audio(), runtime.media()])
+    await runtime.dispose()
+    const successor = createTestRuntime()
+    const [realAudio, realMedia] = await Promise.all([
+      import("../browser/audio/owner.js"),
+      import("../browser/media/owner.js"),
+    ])
+    audioLoad.resolve({
+      ...realAudio,
+      createAudioOwner: (...args) => {
+        audioOwnerConstructed++
+        return realAudio.createAudioOwner(...args)
       },
     })
-    const mediaSlot = createMediaSlot({
-      reservations: undefined as unknown as RuntimeReservations,
-      bounded: false,
-      worker: undefined,
-      isDisposed: () => false,
-      assertLive: () => {},
-      attachOwned: () => {},
-      loadOwner: async () => {
-        mediaAttempts++
-        if (mediaAttempts === 1) throw new Error("transient media load failure")
+    mediaLoad.resolve({
+      ...realMedia,
+      createMediaOwner: (...args) => {
+        mediaOwnerConstructed++
+        return realMedia.createMediaOwner(...args)
+      },
+    })
+
+    for (const outcome of await outcomes) {
+      expect(outcome.status).toBe("rejected")
+      if (outcome.status === "rejected") expect(outcome.reason.message).toBe("Runtime is disposed")
+    }
+    expect(audioOwnerConstructed).toBe(0)
+    expect(mediaOwnerConstructed).toBe(0)
+    expect(successor.disposed).toBe(false)
+    await successor.dispose()
+  })
+
+  test("failed activations retry while the runtime stays live", async () => {
+    let audioAttempts = 0
+    let mediaAttempts = 0
+    const runtime = withLoaders({
+      loadAudio: async () => {
+        if (++audioAttempts === 1) throw new Error("transient audio load failure")
+        return import("../browser/audio/owner.js")
+      },
+      loadMedia: async () => {
+        if (++mediaAttempts === 1) throw new Error("transient media load failure")
         return import("../browser/media/owner.js")
       },
     })
-
-    await expect(audioSlot.activate()).rejects.toThrow("transient audio load failure")
-    await expect(mediaSlot.activate()).rejects.toThrow("transient media load failure")
-
-    const audio = await audioSlot.activate()
-    const media = await mediaSlot.activate()
+    await expect(runtime.audio()).rejects.toThrow("transient audio load failure")
+    await expect(runtime.media()).rejects.toThrow("transient media load failure")
+    expect((await runtime.audio()).state).toBe(AudioContextStateName.UNINITIALIZED)
+    expect((await runtime.media()).workerStarted).toBe(false)
     expect(audioAttempts).toBe(2)
     expect(mediaAttempts).toBe(2)
-    expect(audio.state).toBe(AudioContextStateName.UNINITIALIZED)
-    expect(media.workerStarted).toBe(false)
-
-    const failures: unknown[] = []
-    await audioSlot.retire(async (op) => {
-      await op()
-    }, failures)
-    await mediaSlot.retire(async (op) => {
-      await op()
-    }, failures)
-    expect(failures).toEqual([])
+    await runtime.dispose()
   })
 })

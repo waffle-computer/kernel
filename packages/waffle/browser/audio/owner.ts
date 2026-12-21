@@ -1,3 +1,5 @@
+import { createSessionWith, validateGrantOptions, type ValidatedGrantOptions } from "./session.js"
+import { GrantHandoff } from "../grant-handoff.js"
 import { allocateSharedControl } from "../../memory/control.js"
 import { bytes } from "../../memory/platform.js"
 import type { BufferCharge, RuntimeReservations } from "../../memory/reservations.js"
@@ -52,6 +54,8 @@ import {
   type AudioThreadPort,
   type AudioWorkletCommand,
   type AudioWorkletReply,
+  type OwnedAudioGrant,
+  type OwnedAudioSession,
   type RuntimeAudio,
 } from "./protocol.js"
 import { AudioPcmRing, initializeAudioSlotBuffer } from "./ring.js"
@@ -134,14 +138,6 @@ export interface AudioOwnerOptions {
   readonly detachTimeoutMs?: number
   readonly reuseLockTimeoutMs?: number
   readonly resumeTimeoutMs?: number
-}
-
-interface ValidatedGrantOptions {
-  readonly playback: boolean
-  readonly capture: boolean
-  readonly maxPlaybackStreams: number
-  readonly maxCaptureStreams: number
-  readonly slotBytes: number
 }
 
 interface SlotDetachInFlight {
@@ -246,76 +242,6 @@ function defaultGetUserMedia(constraints: MediaStreamConstraints): Promise<Audio
     return Promise.reject(new Error("navigator.mediaDevices.getUserMedia is unavailable"))
   }
   return devices.getUserMedia(constraints)
-}
-
-function validateBooleanFlag(value: unknown, field: string): boolean {
-  if (value === undefined) return false
-  if (typeof value !== "boolean") {
-    throw new TypeError(`Audio grant option '${field}' must be a boolean`)
-  }
-  return value
-}
-
-function validateStreamCount(
-  enabled: boolean,
-  requested: number | undefined,
-  defaultCount: number,
-  maxPerGrant: number,
-  field: string,
-): number {
-  if (!enabled) {
-    if (requested !== undefined && requested !== 0) {
-      throw new RangeError(`Audio grant option '${field}' must be 0 when capability is disabled`)
-    }
-    return 0
-  }
-  if (requested === undefined) return defaultCount
-  if (!Number.isInteger(requested) || requested < 1 || requested > maxPerGrant) {
-    throw new RangeError(`Audio grant option '${field}' must be an integer in 1..${maxPerGrant}`)
-  }
-  return requested
-}
-
-function validateSlotBytes(requested: number | undefined): number {
-  if (requested === undefined) return AUDIO_LIMITS.defaultSlotBytes
-  if (
-    !Number.isInteger(requested) ||
-    requested < AUDIO_LIMITS.minSlotBytes ||
-    requested > AUDIO_LIMITS.maxSlotBytes ||
-    requested % AUDIO_LIMITS.slotBytesAlign !== 0
-  ) {
-    throw new RangeError(
-      `Audio grant slotBytes must be a ${AUDIO_LIMITS.slotBytesAlign}-byte multiple in ${AUDIO_LIMITS.minSlotBytes}..${AUDIO_LIMITS.maxSlotBytes}`,
-    )
-  }
-  return requested
-}
-
-function validateGrantOptions(options: AudioGrantOptions): ValidatedGrantOptions {
-  if (typeof options !== "object" || options === null) {
-    throw new TypeError("Audio grant options must be an object")
-  }
-  const playback = validateBooleanFlag(options.playback, "playback")
-  const capture = validateBooleanFlag(options.capture, "capture")
-  if (!playback && !capture) {
-    throw new TypeError("Audio grant must enable playback, capture, or both")
-  }
-  const maxPlaybackStreams = validateStreamCount(
-    playback,
-    options.maxPlaybackStreams,
-    AUDIO_LIMITS.defaultMaxPlaybackStreams,
-    AUDIO_LIMITS.maxPlaybackStreamsPerGrant,
-    "maxPlaybackStreams",
-  )
-  const maxCaptureStreams = validateStreamCount(
-    capture,
-    options.maxCaptureStreams,
-    AUDIO_LIMITS.defaultMaxCaptureStreams,
-    AUDIO_LIMITS.maxCaptureStreamsPerGrant,
-    "maxCaptureStreams",
-  )
-  const slotBytes = validateSlotBytes(options.slotBytes)
-  return { playback, capture, maxPlaybackStreams, maxCaptureStreams, slotBytes }
 }
 
 function isAudioGuestMessage(value: unknown): value is AudioGuestMessage {
@@ -591,6 +517,16 @@ function markSlotMixerFaulted(header: Int32Array): void {
 
 function markGrantServiceUnproven(grant: ManagedGrant): void {
   if (!grant.retiredSettled) grant.serviceProven = false
+}
+
+const handoff = new GrantHandoff<AudioGrant, OwnedAudioGrant>((grant) => {
+  grant.connection.port.close()
+  grant.settleCharges({ everPosted: false, guestProven: true })
+})
+
+/** Private handoff. The claimant must settle charges after guest and service retirement. */
+export function claimAudioGrant(grant: AudioGrant): OwnedAudioGrant {
+  return handoff.claim(grant)
 }
 
 /**
@@ -1307,10 +1243,10 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
     })
   }
 
-  const createGrantInternal = (
+  const createOwnedGrant = (
     rawOptions: AudioGrantOptions,
     onRevoke?: () => void,
-  ): AudioGrant => {
+  ): OwnedAudioGrant => {
     checkLive()
     const validated = validateGrantOptions(rawOptions)
     if (
@@ -1472,56 +1408,28 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
     }
   }
 
-  const createGrant = (rawOptions: AudioGrantOptions): AudioGrant => createGrantInternal(rawOptions)
+  const createPublicGrant = (options: AudioGrantOptions, onRevoke?: () => void): AudioGrant => {
+    const owned = createOwnedGrant(options, onRevoke)
+    const { id, playback, capture, maxPlaybackStreams, maxCaptureStreams, slotBytes } = owned
+    return handoff.publish(owned, {
+      id,
+      playback,
+      capture,
+      maxPlaybackStreams,
+      maxCaptureStreams,
+      slotBytes,
+    })
+  }
 
   const createAudioSession = (
     rawOptions: AudioGrantOptions,
-    onOpen?: (grant: AudioGrant) => void,
-  ): AudioSession => {
-    checkLive()
-    const validated = validateGrantOptions(rawOptions)
-    const issued = new Map<number, AudioGrant>()
-    let sessionDisposed = false
-    const frozenOptions: AudioGrantOptions = Object.freeze({
-      playback: validated.playback,
-      capture: validated.capture,
-      maxPlaybackStreams: validated.maxPlaybackStreams,
-      maxCaptureStreams: validated.maxCaptureStreams,
-      slotBytes: validated.slotBytes,
-    })
+    onOpen?: (grant: OwnedAudioGrant) => void,
+  ): OwnedAudioSession => createSessionWith(checkLive, rawOptions, createOwnedGrant, onOpen)
 
-    return {
-      options: frozenOptions,
-      mintGrant(imageId: number): AudioGrant {
-        if (sessionDisposed) {
-          throw new Error("Audio session is disposed")
-        }
-        checkLive()
-        const existing = issued.get(imageId)
-        if (existing) return existing
-        let mintedRef: AudioGrant | undefined
-        const removeIssued = (): void => {
-          if (mintedRef && issued.get(imageId) === mintedRef) {
-            issued.delete(imageId)
-          }
-        }
-        const minted = createGrantInternal(frozenOptions, removeIssued)
-        mintedRef = minted
-        issued.set(imageId, minted)
-        void minted.retired().then(removeIssued)
-        onOpen?.(minted)
-        return minted
-      },
-      dispose(): void {
-        if (sessionDisposed) return
-        sessionDisposed = true
-        for (const grant of Array.from(issued.values())) {
-          grant.dispose()
-        }
-        issued.clear()
-      },
-    }
-  }
+  const createPublicAudioSession = (
+    rawOptions: AudioGrantOptions,
+    onOpen?: (grant: AudioGrant) => void,
+  ): AudioSession => createSessionWith(checkLive, rawOptions, createPublicGrant, onOpen)
 
   const resume = async (resumeOptions: AudioResumeOptions = {}): Promise<AudioContextStateName> => {
     checkLive()
@@ -1614,8 +1522,8 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
     get state(): AudioContextStateName {
       return readState()
     },
-    grant: createGrant,
-    createAudioSession,
+    grant: (grantOptions: AudioGrantOptions) => createPublicGrant(grantOptions),
+    createAudioSession: createPublicAudioSession,
     resume,
   })
 
@@ -1624,7 +1532,7 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
     get state(): AudioContextStateName {
       return readState()
     },
-    grant: createGrant,
+    grant: (options) => createOwnedGrant(options),
     createAudioSession,
     resume,
     retained: () => retained,
