@@ -273,7 +273,8 @@ test("peer admission observes receipt before ACK without granting user commands 
 test("an unacknowledged peer readiness keeps the original operation bound and no capability", async () => {
   const driver = new PeerDriverFixture()
   driver.holdPeerReadyAcknowledgement = true
-  void driver.peerAdmissionObserved.promise.then(expireOperation)
+  // The first probe has to return in time: a later one must still be bound by the same deadline.
+  void driver.peerAdmissionObserved.promise.then(() => Bun.sleep(0)).then(expireOperation)
   await fixture(
     driver,
     async (host) => {

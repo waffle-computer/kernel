@@ -365,7 +365,12 @@ for (const pauseAfter of [0, 1, 2]) {
           const result = await running
           expect(result.exit).toBe(2)
           expect(driver.observations).toHaveLength(pauseAfter)
-          expect(result.failures.length).toBeGreaterThan(0)
+          // The first failure names what ended the run, so a run or case deadline cannot stand in.
+          expect(result.failures[0]).toMatchObject(
+            aborted
+              ? { category: "interrupted" }
+              : { detail: "TimeoutError: The operation timed out." },
+          )
           expect(result.cleanup.server.status).toBe("confirmed")
           expect(result.cleanup.scratch.status).toBe("confirmed")
         },
