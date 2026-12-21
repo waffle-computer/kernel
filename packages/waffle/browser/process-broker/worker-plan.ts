@@ -23,6 +23,12 @@ import type { ReplacementReservation } from "../../proc/supervisor/helpers.js"
 import type { WorkerProcessTransport } from "../../proc/worker-client.js"
 import { retainGraphicsControls } from "./graphics-launch.js"
 import {
+  MainImageAdmissionGate,
+  type AdmittedLaunchReservation,
+  type MainImageRequest,
+} from "./sleep/admission.js"
+import { existingReservation, type LaunchTransfer } from "./sleep/admission-reservation.js"
+import {
   allocateImageControlBuffers,
   type ImageControlBuffers,
   type ThreadParkHold,
@@ -72,12 +78,48 @@ export interface WorkerAdmission {
 /** A normal launch admits its image on demand. Exec can reserve the same plan before commit. */
 export class WorkerAdmissions {
   private readonly reserved = new WeakMap<WorkerProcessTransport, WorkerAdmission>()
+  private admissionGate?: MainImageAdmissionGate
 
   constructor(
     private readonly host: SharedMemoryHost,
     private readonly parks: ThreadParkManager,
     private readonly groupShape: () => GroupMemoryShape,
   ) {}
+
+  get gate(): MainImageAdmissionGate {
+    return (this.admissionGate ??= new MainImageAdmissionGate(this.host.reservations))
+  }
+
+  get active(): boolean {
+    return this.admissionGate?.active ?? false
+  }
+
+  externalRelease(): void {
+    this.admissionGate?.externalRelease()
+  }
+
+  dispose(): void {
+    this.admissionGate?.dispose()
+  }
+
+  admitBeforeAttach(
+    transport: WorkerProcessTransport,
+    executable: string,
+    request: MainImageRequest,
+  ): Promise<AdmittedLaunchReservation> {
+    if (this.reserved.has(transport)) return Promise.resolve(existingReservation)
+    const plan = workerPlan(
+      transport.pid,
+      executable,
+      request.module ? { request: { module: request.module } } : undefined,
+      this.groupShape,
+    )
+    return this.gate.admitBeforeAttach(transport, plan, request)
+  }
+
+  releaseBeforeAttach(transport: WorkerProcessTransport): void {
+    this.admissionGate?.forLaunch(transport)?.release()
+  }
 
   /**
    * The charges come first, then the Worker that `preload` starts. A Worker that an earlier attempt
@@ -96,7 +138,9 @@ export class WorkerAdmissions {
       const { ticket } = kept
       this.reserved.set(transport, { ticket, buffers, sharedGuest: undefined, preloaded: kept })
       const release = () => {
-        if (this.reserved.delete(transport)) this.releaseReservedBuffers(laneId, buffers, false)
+        if (!this.reserved.delete(transport)) return
+        this.releaseReservedBuffers(laneId, buffers, false)
+        this.admissionGate?.externalRelease()
       }
       return { preloaded: kept, release }
     }
@@ -116,7 +160,10 @@ export class WorkerAdmissions {
       release: () => {
         if (!this.reserved.delete(transport)) return
         this.releaseReservedBuffers(laneId, admitted.buffers, false)
-        if (preloaded) return
+        if (preloaded) {
+          this.admissionGate?.externalRelease()
+          return
+        }
         ticket.abort()
         if (!sharedGuest) return
         abandonSharedGuest(this.host, sharedGuest)
@@ -253,17 +300,48 @@ export class WorkerAdmissions {
     options: WorkerPlanOptions,
     sharedGuest: SharedGuestImages | undefined,
   ): WorkerAdmission {
-    let ticket: Ticket | undefined
+    const held = this.admissionGate?.forLaunch(transport)
     try {
-      ticket = this.host.reservations.admit(
+      if (!held) return this.allocate(transport, executable, laneId, options, sharedGuest)
+      return held.launch(options.request.module, (transfer) =>
+        this.allocate(transport, executable, laneId, options, sharedGuest, transfer),
+      )
+    } catch (error) {
+      if (sharedGuest) abandonSharedGuest(this.host, sharedGuest)
+      throw error
+    }
+  }
+
+  private allocate(
+    transport: WorkerProcessTransport,
+    executable: string,
+    laneId: number,
+    options: WorkerPlanOptions,
+    sharedGuest: SharedGuestImages | undefined,
+    transfer?: LaunchTransfer,
+  ): WorkerAdmission {
+    let ticket = transfer?.ticket
+    let buffers: ImageControlBuffers | undefined
+    try {
+      if (ticket && (sharedGuest || options.memoryGroup || options.memories?.length))
+        throw new Error("A private image reservation cannot admit additional memories")
+      ticket ??= this.host.reservations.admit(
         workerPlan(transport.pid, executable, options, this.groupShape, sharedGuest),
+        transfer,
       )
       if (options.graphics) retainGraphicsControls(ticket, options.graphics)
-      const buffers = allocateImageControlBuffers(this.parks, laneId, transport.pid)
-      return { ticket, sharedGuest, buffers }
+      buffers = allocateImageControlBuffers(this.parks, laneId, transport.pid)
+      if (!transfer) return { ticket, sharedGuest, buffers }
+      return {
+        ticket,
+        sharedGuest,
+        buffers,
+        attachHeadroom: transfer.attachHeadroom,
+        companion: transfer.companion?.reserve(buffers.threadPark),
+      }
     } catch (error) {
+      if (buffers) this.releaseReservedBuffers(laneId, buffers, true)
       ticket?.abort()
-      if (sharedGuest) abandonSharedGuest(this.host, sharedGuest)
       throw error
     }
   }
@@ -276,7 +354,7 @@ export class WorkerAdmissions {
 function workerPlan(
   pid: number,
   executable: string,
-  options: WorkerPlanOptions,
+  options: WorkerPlanOptions | undefined,
   groupShape: () => GroupMemoryShape,
   shared?: SharedGuestImages,
 ): ProcessPlan {
@@ -287,13 +365,16 @@ function workerPlan(
     pid,
     executable,
     guest,
-    group: workerGroupPlan(options, groupShape),
+    group: options ? workerGroupPlan(options, groupShape) : GroupPlan.NONE,
     connection: true,
     controls: true,
   }
 }
 
-function workerGuestPlan(options: WorkerPlanOptions): ProcessGuestPlan {
+function workerGuestPlan(options: WorkerPlanOptions | undefined): ProcessGuestPlan {
+  // The supervisor resolves ordinary spawns after attaching their VFS context. Reserve the
+  // control grant now, then charge the actual declarations once at synchronous launch.
+  if (!options) return { kind: "declared", memories: [] }
   const memories = moduleMemoryDeclarations(options.request.module)
   if (options.memoryGroup) return { kind: "declared", memories: options.memories ?? [] }
   if (memories) return { kind: "declared", memories: memories.concat(options.memories ?? []) }
