@@ -38,7 +38,12 @@ import {
   type WorkerProcessTransport,
 } from "../../proc/worker-client.js"
 import type { VfsIdentity as FilesystemIdentity } from "../../vfs/runtime-bridge.js"
-import type { ProcessController, ProcessFilesystem, RuntimeLaunch } from "./contracts.js"
+import type {
+  ProcessController,
+  ProcessFilesystem,
+  RuntimeLaunch,
+  SupervisorModule,
+} from "./contracts.js"
 import { filesystemIdentity } from "./descriptor-transport.js"
 import {
   nativeStopHandle,
@@ -858,8 +863,6 @@ async function cleanupFailedRootAdoption(options: {
   if (options.suspended || options.faulted) return
   await options.retire().catch(() => {})
 }
-
-type SupervisorModule = { readonly ProcessSupervisor: typeof ProcessSupervisor }
 
 interface ActivateBrokerSupervisorOptions {
   readonly activate?: (() => Promise<SupervisorModule>) | undefined

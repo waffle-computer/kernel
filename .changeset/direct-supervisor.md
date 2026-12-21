@@ -2,4 +2,4 @@
 "@waffle-os/runtime": patch
 ---
 
-Load about 40 KB less compressed JavaScript when a page starts its first program.
+Keep guest-only process and filesystem code out of the page, so it loads about 44 KB less compressed JavaScript at startup and 89 KB less by the time its first program starts.
