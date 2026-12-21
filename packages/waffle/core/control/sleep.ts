@@ -85,3 +85,20 @@ export class SleepControl {
     return atomicsCompareExchange(this.words, REQUEST, token, NO_REQUEST) === token
   }
 }
+
+export const WasmSleepImport = objectFreeze({
+  READ: "sleep_read",
+  PPOLL: "sleep_ppoll",
+  RESERVE: "sleep_reserve",
+  RESUME: "sleep_resume",
+} as const)
+export const PREPARE_SLEEP_EXPORT = "__wafflify_prepare_sleep"
+
+export interface SleepHooks {
+  readonly control: SleepControl
+  readonly idleSleepTimeoutMs: number
+  eligible(): boolean
+  advertise(): void
+  yield(wait: SleepWait, token: number): void
+  retry(): { readonly wait: SleepWait; readonly refused: boolean; readonly sleepId?: number } | undefined
+}
