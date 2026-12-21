@@ -217,6 +217,7 @@ async function stageProductionWorkspace(
   manifestPath: string,
   stagedRoot: string,
   signal?: AbortSignal,
+  prebuiltConfig?: ProductionKnipConfig,
 ): Promise<string> {
   signal?.throwIfAborted()
   const sourceRoot = dirname(manifestPath)
@@ -237,7 +238,7 @@ async function stageProductionWorkspace(
     symlinkSync(sourceNodeModules, join(stagedRoot, "node_modules"), "dir")
   }
   const configPath = join(stagedRoot, "knip.production.json")
-  const config = buildProductionKnipConfig(manifestPath)
+  const config = prebuiltConfig ?? buildProductionKnipConfig(manifestPath)
   writeFileSync(configPath, JSON.stringify(config, null, 2), "utf8")
   return configPath
 }
@@ -248,15 +249,25 @@ interface RunProductionKnipOptions {
   readonly signal?: AbortSignal
 }
 
-export async function runProductionKnip(options: RunProductionKnipOptions = {}): Promise<string> {
+const defaultManifestPath = resolve(packageRoot, "package.json")
+
+async function executeProductionKnip(
+  options: RunProductionKnipOptions = {},
+  prebuiltConfig?: ProductionKnipConfig,
+): Promise<string> {
   const forwarded = validateForwardedArgs(options.extraArgs ?? [])
-  const manifestPath = resolve(options.manifestPath ?? join(packageRoot, "package.json"))
+  const manifestPath = resolve(options.manifestPath ?? defaultManifestPath)
   options.signal?.throwIfAborted()
   const stagedRoot = mkdtempSync(
     join(process.env.WAFFLE_SCRATCH_ROOT ?? tmpdir(), "waffle-knip-prod-"),
   )
   try {
-    const configPath = await stageProductionWorkspace(manifestPath, stagedRoot, options.signal)
+    const configPath = await stageProductionWorkspace(
+      manifestPath,
+      stagedRoot,
+      options.signal,
+      prebuiltConfig,
+    )
     const knipEntry = resolveKnipEntrypoint()
     const command = [
       process.execPath,
@@ -293,6 +304,10 @@ export async function runProductionKnip(options: RunProductionKnipOptions = {}):
   }
 }
 
+export async function runProductionKnip(options: RunProductionKnipOptions = {}): Promise<string> {
+  return executeProductionKnip(options)
+}
+
 interface ParsedCli {
   readonly manifestPath?: string
   readonly extraArgs: string[]
@@ -313,6 +328,8 @@ function parseCliArgs(argv: readonly string[]): ParsedCli {
   return { manifestPath, extraArgs: validateForwardedArgs(rawExtra) }
 }
 
+const defaultProductionKnipConfig = buildProductionKnipConfig(defaultManifestPath)
+
 async function main(): Promise<void> {
   const { manifestPath, extraArgs } = parseCliArgs(process.argv.slice(2))
   const controller = new AbortController()
@@ -324,7 +341,14 @@ async function main(): Promise<void> {
   process.on("SIGINT", onSignal)
   process.on("SIGTERM", onSignal)
   try {
-    const output = await runProductionKnip({ manifestPath, extraArgs, signal: controller.signal })
+    const prebuiltConfig =
+      manifestPath === undefined || resolve(manifestPath) === defaultManifestPath
+        ? defaultProductionKnipConfig
+        : undefined
+    const output = await executeProductionKnip(
+      { manifestPath, extraArgs, signal: controller.signal },
+      prebuiltConfig,
+    )
     if (output.length > 0) process.stdout.write(output)
   } catch (error) {
     if (!interrupted) throw error
@@ -335,7 +359,7 @@ async function main(): Promise<void> {
   if (interrupted) process.kill(process.pid, interrupted)
 }
 
-export default buildProductionKnipConfig()
+export default defaultProductionKnipConfig
 
 if (import.meta.main) {
   await main()
