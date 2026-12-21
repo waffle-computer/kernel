@@ -77,7 +77,9 @@ test("an external root's logical exit keeps its charge until its physical-stop r
   const { broker, reservations } = boundedRootFixture()
   try {
     const pid = await broker.adoptRoot({
-      memory: [{ kind: "private", maximumPages: pages(2), origin: "defined" }],
+      memory: [
+        { kind: "private", initialPages: pages(1), maximumPages: pages(2), origin: "defined" },
+      ],
     })
     const allocate = createSharedControlAllocator(broker.rootControlGrant(pid), (buffer) =>
       broker.rootControlAllocated(pid, buffer),

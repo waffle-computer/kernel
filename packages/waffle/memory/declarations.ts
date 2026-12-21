@@ -16,6 +16,7 @@ export { decodeWasmLimits, type WasmLimits }
 export type MemoryDeclaration =
   | {
       readonly kind: "private"
+      readonly initialPages: WasmPages
       readonly maximumPages: WasmPages
       readonly origin: "defined" | "imported"
     }
@@ -84,7 +85,12 @@ function memory(reader: Reader, origin: MemoryDeclaration["origin"]): MemoryDecl
         maximumPages: pages(value.maximum ?? 65_536),
         origin,
       })
-    : Object.freeze({ kind: "private", maximumPages: pages(value.maximum ?? 65_536), origin })
+    : Object.freeze({
+        kind: "private",
+        initialPages: pages(value.initial),
+        maximumPages: pages(value.maximum ?? 65_536),
+        origin,
+      })
 }
 function imported(reader: Reader, result: MemoryDeclaration[]): void {
   reader.name()

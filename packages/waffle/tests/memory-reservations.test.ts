@@ -53,7 +53,9 @@ const plan = (n = 1): ProcessPlan => ({
   executable: "fixture",
   guest: {
     kind: "declared",
-    memories: [{ kind: "private", origin: "defined", maximumPages: pages(n) }],
+    memories: [
+      { kind: "private", origin: "defined", initialPages: pages(1), maximumPages: pages(n) },
+    ],
   },
   group: "none",
   connection: false,
@@ -183,7 +185,7 @@ test("module declarations use actual imported and defined byte limits and errno 
   const module = new WebAssembly.Module(source)
   declareModuleMemory(module, source)
   expect(moduleMemoryDeclarations(module)).toEqual([
-    { kind: "private", maximumPages: pages(2), origin: "defined" },
+    { kind: "private", initialPages: pages(1), maximumPages: pages(2), origin: "defined" },
   ])
   const runtime = new SharedMemoryLedger(bounded(PAGE_BYTES)).openRuntime(bounded(PAGE_BYTES))
   try {
@@ -631,7 +633,7 @@ test("failed physical stop retains even unused guest control headroom", () => {
   const runtime = new SharedMemoryLedger(bounded()).openRuntime(bounded())
   const ticket = runtime.admit({ ...plan(0), controls: true })
   ticket.launched().failed([new Error("Worker.terminate failed")])
-  expect(runtime.snapshot().debtBytes).toBe(CONTROL_GRANT_BYTES)
+  expect(runtime.snapshot().debtBytes).toBe(CONTROL_GRANT_BYTES + CONTROL_GRANT_STATE_BYTES)
 })
 
 test("a simulated 6 GiB pool admits concurrent guests and active fixed groups", () => {
@@ -1254,13 +1256,13 @@ for (const disposeFirst of [false, true])
       launched.stopped(false)
     } else {
       launched.stopped(false)
-      // Before disposal, neither declared guest memory nor unused control quota is refunded.
-      expect(runtime.snapshot().debtBytes).toBe(guestMemoryBytes + CONTROL_GRANT_BYTES)
+      // Before disposal, declared guest memory, unused control quota, and grant state stay debt.
+      expect(runtime.snapshot().debtBytes).toBe(expectedWorkerCharge)
       expect(runtime.snapshot().reservedBytes).toBe(expectedWorkerCharge)
       runtime.dispose()
     }
     const afterDispose = runtime.snapshot()
-    expect(afterDispose.debtBytes).toBe(guestMemoryBytes + CONTROL_GRANT_BYTES)
+    expect(afterDispose.debtBytes).toBe(expectedWorkerCharge)
     expect(afterDispose.holders.filter((holder) => holder.label === "guest-memory")).toHaveLength(1)
     expect(
       afterDispose.holders
@@ -1268,10 +1270,49 @@ for (const disposeFirst of [false, true])
         .map((holder) => holder.declaredBytes),
     ).toEqual([CONTROL_GRANT_BYTES])
     expect(afterDispose.holders.filter((holder) => holder.label === "control")).toHaveLength(1)
-    // Finalizing the control state still leaves the unproven guest memory and quota debt.
+    // Finalizing the control state still leaves guest memory, quota, and 8-byte state as debt.
     if (ticket.control.kind === "bounded") collect(ticket.control.state)
-    expect(runtime.snapshot().reservedBytes).toBe(guestMemoryBytes + CONTROL_GRANT_BYTES)
+    expect(runtime.snapshot().reservedBytes).toBe(expectedWorkerCharge)
+    expect(runtime.snapshot().debtBytes).toBe(expectedWorkerCharge)
   })
+
+test("unproven exit retains the 8-byte grant state charge across receipts before and after failure", () => {
+  const expectedTotal = CONTROL_GRANT_BYTES + CONTROL_GRANT_STATE_BYTES
+  const counts = { fixedBuffer: true, sharedMemory: false, privateMemory: false }
+  for (const receiptBeforeStop of [true, false]) {
+    const platform = declareSharedMemoryPlatform({
+      kind: "bounded",
+      budgetBytes: bytes(expectedTotal * 2),
+      counts,
+    })
+    const { ledger, collect } = withheldFinalization(platform)
+    const runtime = ledger.openRuntime(platform)
+    const ticket = runtime.admit({ ...plan(0), controls: true })
+    const launched = ticket.launched()
+    expect(runtime.snapshot().reservedBytes).toBe(expectedTotal)
+    expect(runtime.snapshot().debtBytes).toBe(0)
+
+    if (receiptBeforeStop && ticket.control.kind === "bounded") {
+      collect(ticket.control.state)
+      expect(runtime.snapshot().reservedBytes).toBe(expectedTotal)
+      expect(runtime.snapshot().debtBytes).toBe(0)
+    }
+
+    launched.stopped(false)
+    expect(runtime.snapshot().reservedBytes).toBe(expectedTotal)
+    expect(runtime.snapshot().debtBytes).toBe(expectedTotal)
+
+    if (!receiptBeforeStop && ticket.control.kind === "bounded") {
+      collect(ticket.control.state)
+      expect(runtime.snapshot().reservedBytes).toBe(expectedTotal)
+      expect(runtime.snapshot().debtBytes).toBe(expectedTotal)
+    }
+
+    runtime.dispose()
+    expect(runtime.snapshot().reservedBytes).toBe(expectedTotal)
+    expect(runtime.snapshot().debtBytes).toBe(expectedTotal)
+  }
+})
 
 test("a late positive exit proof refunds declared guest memory and unused control quota after disposal", () => {
   const guestPages = 32 // 2 MiB

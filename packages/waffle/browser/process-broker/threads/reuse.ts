@@ -1,10 +1,13 @@
 import { onlineCpuCount } from "../../../core/control/thread-limits.js"
 import { runtimeBudgetBytes } from "../../../memory/runtime-budget.js"
 import type { RuntimeReservations } from "../../../memory/reservations.js"
-import { sharedArrayBufferMaxByteLength } from "../../../proc/intrinsics/host.js"
 import { readOutcome } from "../../../proc/outcome.js"
-import type { RuntimeWorkerRequest } from "../../worker/contracts.js"
 import type { RuntimeChild, SharedGuestImages } from "../image-records.js"
+import {
+  BOUNDED_MAPPED_BYTES,
+  requestMappedBytes,
+  UNBOUNDED_MAPPED_BYTES,
+} from "../workers/stop-drain.js"
 import type { ThreadWorkerPool } from "./worker-pool.js"
 import { ThreadWorkerState, type ThreadWorkerRecord } from "./worker-record.js"
 
@@ -22,13 +25,7 @@ interface ReuseLimits {
  * A page with a memory budget, such as an iPhone's. The one idle Worker costs about what the spare
  * one does.
  */
-const BOUNDED_LIMITS: ReuseLimits = { idleWorkers: 1, mappedBytes: 2 * 1024 * 1024 }
-
-/**
- * A realm holds the buffers of its ended threads until it collects them, and the page can't see
- * that. Past this many bytes the Worker's exit returns them.
- */
-const UNBOUNDED_MAPPED_BYTES = 16 * 1024 * 1024
+const BOUNDED_LIMITS: ReuseLimits = { idleWorkers: 1, mappedBytes: BOUNDED_MAPPED_BYTES }
 
 function reuseLimits(reservations: RuntimeReservations): ReuseLimits {
   if (runtimeBudgetBytes(reservations) !== null) return BOUNDED_LIMITS
@@ -37,21 +34,7 @@ function reuseLimits(reservations: RuntimeReservations): ReuseLimits {
 }
 
 /** What a thread's start request maps into its Worker for that thread alone. */
-export function threadBytes(request: RuntimeWorkerRequest): number {
-  const { filesystem, processOwner, terminalOutput, socketLane, parkLane, copyControl } = request
-  const buffers = [
-    filesystem.sab,
-    processOwner?.lane,
-    processOwner?.body,
-    terminalOutput?.buffer,
-    socketLane?.lane,
-    parkLane,
-    copyControl,
-  ]
-  let total = 0
-  for (const buffer of buffers) if (buffer) total += sharedArrayBufferMaxByteLength(buffer)
-  return total
-}
+export const threadBytes = requestMappedBytes
 
 /**
  * What the next thread of `shared` is expected to map. Threads that run the same code differ: one

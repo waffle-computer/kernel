@@ -20,7 +20,7 @@ import {
 export const QUOTA_EXCEEDED_ERROR = "QuotaExceededError"
 
 /** True when a host refused Worker construction due to the native Worker slot quota. */
-export function isWorkerQuotaError(error: unknown): boolean {
+export function isWorkerQuotaError(error: unknown): error is DOMException {
   return error instanceof DOMException && error.name === QUOTA_EXCEEDED_ERROR
 }
 
@@ -105,6 +105,11 @@ export class SpareWorkerSlot {
 
   get hasSpare(): boolean {
     return this.#spare !== undefined
+  }
+
+  /** True once `disable()` permanently turned off speculative fills for this slot. */
+  get isDisabled(): boolean {
+    return this.#disabled
   }
 
   /** True while any unassigned stop has not yet reached physical exit proof (including failed stops). */

@@ -1221,18 +1221,32 @@ Any WASI thread may call `exec`. Success never returns to the caller. The new
 image keeps the same PID, parent, job, children, waiters and cancellation
 authority. The parent observes one result for the whole process.
 
-The runtime resolves the executable and reserves the new filesystem context
-before it stops any thread. The built-in Preview 1 launcher also gets the new
-image's memory at this point. A shared memory is made by the page. A private one
-is made in the new program's Worker, which starts before the commit and receives
-only the compiled module. The new program runs no code until the old one has stopped.
-A program with a Wasm start section is the exception: its memory is tried at this point, then given
+The runtime resolves the executable, checks explicit descriptor actions and reserves
+the new filesystem context before it stops any thread. For an eligible single-threaded
+private-memory process targeting a built-in Preview 1 private-memory program whose
+declared initial memory fits within 16 MiB (256 Wasm pages) and whose cumulative
+Worker mapped memory stays within the reuse limit, the launcher reserves the new
+image's page budget and attach headroom up front and reuses the calling Worker in
+place after the old image unwinds cleanly. In that path, path, permission, format,
+explicit descriptor, page-budget (`-ENOMEM`) and signal-withdrawal checks stay
+before the commit, while a native engine allocation refusal happens when the reused
+Worker instantiates the new image and ends the launched process with exit status 126
+and a host diagnostic.
+
+For every other built-in Preview 1 `exec` (shared memory, multi-threaded callers,
+larger or undeclared private initial memory, reused Workers at their mapped-memory
+limit, or custom launchers), the launcher also gets the new image's memory before
+commit. A shared memory is made by the page. A private one is made in the new
+program's Worker, which starts before the commit and receives only the compiled
+module. The new program runs no code until the old one has stopped. A program with a
+Wasm start section is the exception: its memory is tried at this point, then given
 back and made again when the program starts.
 
-Both images count against the page budget, and both hold their memory, until the old
-Workers stop. Near the limit, `exec` can return `-ENOMEM` even if the new program would
-fit on its own. The old program, with all its threads, can keep running and try again.
-`exec` returns `-EIO` if the new Worker fails to start, or if it does not answer
+Both images count against the page budget, and both hold their memory or retained
+Worker charges, until the old Workers stop physically. Near the limit, `exec` can
+return `-ENOMEM` even if the new program would fit on its own. The old program, with
+all its threads, can keep running and try again. When a fresh preloaded Worker is
+started, `exec` returns `-EIO` if that Worker fails to start or does not answer
 within 60 seconds.
 
 A child of the [Phase 1 interface](#fork-phase-1) is the exception. It has no process of

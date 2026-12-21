@@ -5,6 +5,7 @@ import type {
   RuntimeWorkerHost,
   RuntimeWorkerMessage,
   ThreadEntry,
+  WorkerResult,
   WorkerTerminalEvent,
 } from "./contracts.js"
 import type { captureWorkerHost } from "./host-hooks.js"
@@ -22,8 +23,16 @@ import { WorkerMessageType } from "./message-types.js"
 export async function settleThread(
   { threadEntry }: { readonly threadEntry?: ThreadEntry },
   background: readonly (Promise<unknown> | undefined)[],
+  execUnwound = false,
 ): Promise<void> {
-  if (threadEntry) await Promise.allSettled(background)
+  if (threadEntry || execUnwound) await Promise.allSettled(background)
+}
+
+function waitMacrotask(): Promise<void> {
+  return new Promise<void>((resolve) => {
+    if (scheduleImmediate) scheduleImmediate(resolve)
+    else scheduleTimeout(resolve, 0)
+  })
 }
 
 /**
@@ -35,10 +44,7 @@ async function reportThreadEnded(
   launch: number,
   post: (message: RuntimeWorkerMessage) => void,
 ): Promise<void> {
-  await new Promise<void>((resolve) => {
-    if (scheduleImmediate) scheduleImmediate(resolve)
-    else scheduleTimeout(resolve, 0)
-  })
+  await waitMacrotask()
   post({ type: WorkerMessageType.THREAD_ENDED, launch })
 }
 
@@ -53,10 +59,12 @@ function watchIdleWorker(
   launch: number,
   host: RuntimeWorkerHost,
   { postToHost, addListener, removeListener }: ReturnType<typeof captureWorkerHost>,
+  onFailed?: () => void,
 ): void {
   if (!addListener || !removeListener) return
   const failed = (event: WorkerTerminalEvent) => {
     event.preventDefault()
+    onFailed?.()
     const message = describeWorkerError(event.reason ?? event.error)
     postToHost({ type: WorkerMessageType.IDLE_FAILED, launch, message })
   }
@@ -81,4 +89,48 @@ export async function leaveWorkerIdle(
 ): Promise<void> {
   watchIdleWorker(launch, host, hooks)
   await reportThreadEnded(launch, hooks.postToHost)
+}
+
+/**
+ * A secondary thread image that returned, or failed before it could run guest code, ends alone: it
+ * forgets the process's descriptors without closing them and releases only its own lanes.
+ */
+export function finishThreadImage(
+  launch: number,
+  result: WorkerResult,
+  cleanups: readonly (() => void)[],
+  postToHost: (message: RuntimeWorkerMessage) => void,
+): void {
+  const cleanupErrors: string[] = []
+  for (const cleanup of cleanups) {
+    try {
+      cleanup()
+    } catch (error) {
+      cleanupErrors.push(describeWorkerError(error))
+    }
+  }
+  postToHost({
+    type: WorkerMessageType.THREAD_RETURNED,
+    launch,
+    ...("error" in result ? { error: describeWorkerError(result.error) } : {}),
+    ...(cleanupErrors.length ? { cleanupErrors } : {}),
+  })
+}
+
+/**
+ * The replaced main image of `generation` unwound cleanly: watch for idle errors and report
+ * `EXEC_UNWOUND` on a fresh macrotask so any already-pending rejection reports first.
+ */
+export async function leaveExecWorkerIdle(
+  generation: number,
+  host: RuntimeWorkerHost,
+  hooks: ReturnType<typeof captureWorkerHost>,
+): Promise<void> {
+  let failed = false
+  watchIdleWorker(generation, host, hooks, () => {
+    failed = true
+  })
+  await waitMacrotask()
+  if (failed) return
+  hooks.postToHost({ type: WorkerMessageType.EXEC_UNWOUND, generation })
 }

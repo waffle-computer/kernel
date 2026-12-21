@@ -21,7 +21,7 @@ import {
   sharedMemoryModuleDeclaration,
 } from "../memory/declarations.js"
 import { isThreadedWorkerRequest } from "../browser/worker/dependencies.js"
-import { CONTROL_GRANT_BYTES } from "../memory/control.js"
+import { CONTROL_GRANT_BYTES, CONTROL_GRANT_STATE_BYTES } from "../memory/control.js"
 import type { RuntimeWorkerRequest } from "../browser/worker/contracts.js"
 import { BrowserProcessBroker } from "../browser/process-broker.js"
 import { ProcessIdentityAllocator } from "../proc/identity.js"
@@ -289,7 +289,9 @@ describe("Non-threaded shared-memory Wasm profile & admission", () => {
       retired: () => Promise.resolve(),
     }
     const pid = await broker.adoptRoot({
-      memory: [{ kind: "private", maximumPages: pages(2), origin: "defined" }],
+      memory: [
+        { kind: "private", initialPages: pages(1), maximumPages: pages(2), origin: "defined" },
+      ],
     })
     const record = table.get(pid)!
     const fakeContext = {
@@ -516,8 +518,9 @@ describe("SharedGuestBacking lifecycle: full max charge, exec seal, waffle-fs ma
     await a1.stop(noopStop)
     registry.failDetach(ctx1, new Error("vfs detach timed out"))
     expect(b1.retire()).toEqual({ kind: "debt" })
-    // The backing's failed fence also keeps its process control quota as debt.
-    expect(rt.snapshot().debtBytes).toBe(bytes(32 * PAGE_BYTES + CONTROL_GRANT_BYTES))
+    // The backing's failed fence also keeps its process control quota and state word as debt.
+    const controlQuotaBytes = CONTROL_GRANT_BYTES + CONTROL_GRANT_STATE_BYTES
+    expect(rt.snapshot().debtBytes).toBe(bytes(32 * PAGE_BYTES + controlQuotaBytes))
 
     // Case 2: VFS detached cleanly, but Worker stop failed (unproven stop).
     const b2 = rt.sharedGuests.create({
@@ -536,6 +539,6 @@ describe("SharedGuestBacking lifecycle: full max charge, exec seal, waffle-fs ma
     registry.handleDetached(ctx2, att2.attachSeq)
     a2.failed(new Error("worker did not report physical stop"))
     expect(b2.retire()).toEqual({ kind: "debt" })
-    expect(rt.snapshot().debtBytes).toBe(bytes(64 * PAGE_BYTES + 2 * CONTROL_GRANT_BYTES))
+    expect(rt.snapshot().debtBytes).toBe(bytes(64 * PAGE_BYTES + 2 * controlQuotaBytes))
   })
 })

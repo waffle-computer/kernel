@@ -329,6 +329,7 @@ test("meminfo keeps publication and startup authority off the process host handl
         "groups",
         "sharedGuests",
         "buffer",
+        "reserveBuffers",
         "dataCapacity",
         "ownsBuffer",
         "expose",

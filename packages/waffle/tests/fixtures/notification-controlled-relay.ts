@@ -6,6 +6,7 @@ import {
   NotificationPark,
   NotificationRelayType,
 } from "../../browser/notification-layout.js"
+import { WorkerLifetimeType } from "../../core/worker-exit-lock.js"
 import type { NotificationRelayRequest } from "../../browser/notification-relay.js"
 
 // Control native settlement order while executing the actual relay source, without adding a
@@ -27,6 +28,8 @@ export async function controlledNotificationRelay() {
     NotificationCell,
     NotificationPark,
     NotificationRelayType,
+    WorkerLifetimeType,
+    reportWorkerLifetime: () => Promise.resolve(),
     connection: { id: 1, port, state },
     waits,
     postMessage: (value: unknown) => notices.push(value),
@@ -46,6 +49,7 @@ export async function controlledNotificationRelay() {
   const binding = "createNotificationWaiters(import.meta.url)"
   if (source.split(binding).length !== 2) throw new Error("expected one relay wait binding")
   const script = source
+    .replace(/import \{[^}]+\} from "\.\.\/core\/worker-exit-lock\.js"\n/, "")
     .replace(/import \{[^}]+\} from "\.\/notification-blocking-wait\.js"\n/, "")
     .replace(/import \{[^}]+\} from "\.\/notification-layout\.js"\n/, "")
     .replace(binding, "globalThis.controlledWaiters()")
