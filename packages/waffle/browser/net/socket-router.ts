@@ -202,14 +202,19 @@ export class KernelSocketRouter {
     return this.drops.fence.waitingCount
   }
 
-  /** The filesystem checks live FDs separately. A lane must also be idle between frames. */
+  /**
+   * The filesystem checks live FDs separately. A lane must also be idle between frames.
+   * `sendCallDeadline` and `recvCallDeadline` are not signs of work: each stays after its call has
+   * returned, until the next call replaces it. A call still in progress is an `activeOp`, or keeps
+   * the only thread that can ask to sleep inside its socket import.
+   */
   canSleep(imageKey: number): boolean {
     const lanes = this.lanesByImageKey.get(imageKey)
     if (this.disposed || !lanes?.size) return false
     for (const lane of lanes) {
       if (lane.detached || lane.forkFenced || lane.activeOp || lane.activeControl) return false
       if (lane.heldSend || lane.pollWatches.size || lane.externalPollWake) return false
-      if (lane.peekState || lane.sendCallDeadline || lane.recvCallDeadline) return false
+      if (lane.peekState) return false
     }
     return true
   }
