@@ -141,7 +141,7 @@ export function sleepHarness(refuseWake = false) {
       events.push("quiesce")
     },
   }
-  bindSleepLanes(fs, {
+  bindSleepLanes(initial, {
     async detach(identity, unmapped) {
       expect(unmapped).toBe(true)
       expect(transport.data).toEqual({ filesystem: { contextKey: initial.contextKey } })

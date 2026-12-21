@@ -1,4 +1,4 @@
-import { bindSleepLanes } from "./shared-fs-sleep.js"
+import { bindSleepLanes, type SleepBinding } from "./shared-fs-sleep.js"
 import { retainOwnerSlots } from "../core/control/owner-slots.js"
 import type { CreatorLane } from "../vfs/transport/lane-layout.js"
 import type { ExecSelection } from "../vfs/kernel/exec-successor.js"
@@ -290,6 +290,7 @@ export class SharedFilesystem {
   private readonly allocateLane: LaneAllocator | undefined
   private readonly allocateAuthorityLane: LaneAllocator | undefined
   private readonly releaseAuthorityLane: ((sab: SharedArrayBuffer) => void) | undefined
+  private readonly sleepBinding: SleepBinding
   private readonly reservations: RuntimeReservations | undefined
   /** Rolled-back lanes and slot tables kept for reuse (owned here and shared with `successors`). */
   private readonly spareLanes: SharedArrayBuffer[] = []
@@ -458,12 +459,12 @@ export class SharedFilesystem {
       this.coreBackings = buffers.createCoreBackings()
       this.allocator = this.coreBackings.allocator
       this.rootIdentity = this.mintIdentity()
-      bindSleepLanes(this, {
+      this.sleepBinding = {
         detach: (identity, unmapped) =>
           this.track(this.successors.sleep.detach(identity, unmapped)),
         attach: (dormant, wakeEpoch, park) =>
           this.track(this.successors.sleep.attach(this.rootIdentity, dormant, wakeEpoch, park)),
-      })
+      }
       mounts = opfsIo.prepare(kernelMounts(options.mounts, storage, workspace))
     } catch (error) {
       buffers.releaseUnpublished()
@@ -822,6 +823,7 @@ export class SharedFilesystem {
 
   /** Record a ledger lane (and optional context slot table) under the process holding it. */
   private chargeLane(identity: VfsIdentity, chargeSlotTable = true): VfsIdentity {
+    if (chargeSlotTable) bindSleepLanes(identity, this.sleepBinding)
     const charge = this.reservations?.charge("filesystem-root", identity.sab)
     const context =
       chargeSlotTable && this.reservations ? chargeContext(this.reservations, identity) : undefined

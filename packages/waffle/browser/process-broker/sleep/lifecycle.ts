@@ -194,12 +194,12 @@ export class PageSleep {
       deps.forgetLane(filesystem.contextKey)
       if (!proven) {
         this.retire(child)
-        await detachSleepContext(deps.filesystem, filesystem, false)
+        await detachSleepContext(filesystem, false)
       }
     }
     if (!proven) throw new Error("Sleeping Worker exit unproven")
     try {
-      const dormant = await detachSleepContext(deps.filesystem, filesystem, true)
+      const dormant = await detachSleepContext(filesystem, true)
       data.filesystem = dormant
       deps.admissions.externalRelease()
       return dormant

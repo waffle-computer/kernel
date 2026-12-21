@@ -67,11 +67,11 @@ for (const proven of [true, false]) {
     const { fs, ledger, initial } = await fixture()
     const before = ledger.snapshot()
     const drop = fs[retainOwnerSlots](initial.contextKey)
-    const dormant = await detachSleepContext(fs, initial, true)
+    const dormant = await detachSleepContext(initial, true)
     expect(Object.values(dormant).some((v) => v instanceof SharedArrayBuffer)).toBe(false)
     expect(fs.hasPrimaryLanes).toBe(false)
     expect(fs.contextForLane(initial.laneId)).toBeUndefined()
-    const wake = await attachWakeLane(fs, dormant, 1)
+    const wake = await attachWakeLane(dormant, 1)
     const fresh = wake.identity
     expect(fresh.slotTable).not.toBe(initial.slotTable)
     expect(fresh.laneId).not.toBe(initial.laneId)
@@ -100,13 +100,13 @@ for (const proven of [true, false]) {
         .snapshot()
         .holders.some((h) => h.state === ChargeState.Debt && h.label === "filesystem-root"),
     ).toBe(false)
-    const retry = await attachWakeLane(fs, dormant, 2)
+    const retry = await attachWakeLane(dormant, 2)
     await wake.rollback(false)
     expect(fs.contextForLane(retry.identity.laneId)).toBe(initial.contextKey)
-    const again = await detachSleepContext(fs, retry.identity, true)
+    const again = await detachSleepContext(retry.identity, true)
     expect(again.expectedIncarnation).toBe(dormant.expectedIncarnation)
-    await expect(attachWakeLane(fs, again, 2)).rejects.toThrow()
-    const third = await attachWakeLane(fs, again, 3)
+    await expect(attachWakeLane(again, 2)).rejects.toThrow()
+    const third = await attachWakeLane(again, 3)
     await third.rollback(true)
     await fs.exitSpawned(initial.contextKey)
     fs.releaseLanes(dormant)
@@ -115,9 +115,9 @@ for (const proven of [true, false]) {
 
 test("late handout flushes old spares and new wake mappings wait for receipts", async () => {
   const { fs, initial, ledger } = await fixture()
-  const dormant = await detachSleepContext(fs, initial, true)
+  const dormant = await detachSleepContext(initial, true)
   fs.handOutLanes()
-  const wake = await attachWakeLane(fs, dormant, 1)
+  const wake = await attachWakeLane(dormant, 1)
   expect(wake.identity.sab).not.toBe(initial.sab)
   expect(wake.identity.slotTable).not.toBe(initial.slotTable)
   const before = ledger.snapshot()
@@ -130,11 +130,11 @@ test("late handout flushes old spares and new wake mappings wait for receipts", 
 })
 
 test("custom kernel keeps mapped lane and table, private cells release independently", async () => {
-  const { fs, initial, ledger } = await fixture(true)
+  const { initial, ledger } = await fixture(true)
   const before = ledger.snapshot()
-  const dormant = await detachSleepContext(fs, initial, true)
+  const dormant = await detachSleepContext(initial, true)
   expect(ledger.snapshot().reservedBytes).toBe(before.reservedBytes - 2 * VFS_CELL_BYTES)
-  const wake = await attachWakeLane(fs, dormant, 1)
+  const wake = await attachWakeLane(dormant, 1)
   await wake.rollback(false)
   const debt = ledger
     .snapshot()
@@ -143,9 +143,9 @@ test("custom kernel keeps mapped lane and table, private cells release independe
 })
 
 test("sleep accounts for exactly one idle lane and table, wake reclaims them once", async () => {
-  const { fs, ledger, initial } = await fixture()
+  const { ledger, initial } = await fixture()
   const before = ledger.snapshot()
-  const dormant = await detachSleepContext(fs, initial, true)
+  const dormant = await detachSleepContext(initial, true)
   const asleep = ledger.snapshot()
   const idle = asleep.holders.filter((h) => h.state === ChargeState.Idle)
   expect(idle).toHaveLength(2)
@@ -156,7 +156,7 @@ test("sleep accounts for exactly one idle lane and table, wake reclaims them onc
   expect(asleep.uncollectedBytes - before.uncollectedBytes).toBe(2 * VFS_CELL_BYTES)
   expect(asleep.awaitingReleaseBytes).toBe(before.awaitingReleaseBytes)
   expect(asleep.debtBytes).toBe(before.debtBytes)
-  const wake = await attachWakeLane(fs, dormant, 1)
+  const wake = await attachWakeLane(dormant, 1)
   const awake = ledger.snapshot()
   expect(awake.reservedBytes).toBe(before.reservedBytes)
   expect(awake.holders.some((h) => h.state === ChargeState.Idle)).toBe(false)
@@ -165,9 +165,9 @@ test("sleep accounts for exactly one idle lane and table, wake reclaims them onc
 
 test("page joins duplicate rollbacks and cannot retry until kernel and park settle", async () => {
   const { fs, worker, initial } = await fixture()
-  const dormant = await detachSleepContext(fs, initial, true)
+  const dormant = await detachSleepContext(initial, true)
   let released = 0
-  const wake = await attachWakeLane(fs, dormant, 1, {
+  const wake = await attachWakeLane(dormant, 1, {
     sab: new SharedArrayBuffer(4),
     release() {
       released++
@@ -187,7 +187,7 @@ test("page joins duplicate rollbacks and cannot retry until kernel and park sett
   const first = wake.rollback(true)
   try {
     expect(wake.rollback(false)).toBe(first)
-    await expect(attachWakeLane(fs, dormant, 2)).rejects.toThrow()
+    await expect(attachWakeLane(dormant, 2)).rejects.toThrow()
     expect(released).toBe(0)
   } finally {
     gate.resolve()
@@ -195,7 +195,7 @@ test("page joins duplicate rollbacks and cannot retry until kernel and park sett
   }
   expect(released).toBe(1)
   expect(fs.contextForLane(wake.identity.laneId)).toBeUndefined()
-  const retry = await attachWakeLane(fs, dormant, 2)
+  const retry = await attachWakeLane(dormant, 2)
   await retry.rollback(true)
 })
 
@@ -216,8 +216,8 @@ test("the kernel Worker serves a preserved cwd, alias and offset on the newly tr
   } finally {
     guest.close()
   }
-  const dormant = await detachSleepContext(fs, identity, true)
-  const wake = await attachWakeLane(fs, dormant, 1)
+  const dormant = await detachSleepContext(identity, true)
+  const wake = await attachWakeLane(dormant, 1)
   const connection = fs.connect(wake.identity)
   const resumed = new VfsGuestClient({ ...connection, doorbellPort: connection.port })
   try {
@@ -234,8 +234,8 @@ test("the kernel Worker serves a preserved cwd, alias and offset on the newly tr
 
 test("a provisional guest stop after kernel disposal releases the detached image exactly once", async () => {
   const { fs, initial, ledger } = await fixture()
-  const dormant = await detachSleepContext(fs, initial, true)
-  const wake = await attachWakeLane(fs, dormant, 1)
+  const dormant = await detachSleepContext(initial, true)
+  const wake = await attachWakeLane(dormant, 1)
   fs.connect(wake.identity).port.close()
   const lane = ledger.charge("filesystem-root", wake.identity.sab)!
   const table = ledger.charge("filesystem-slot-table", wake.identity.slotTable)!

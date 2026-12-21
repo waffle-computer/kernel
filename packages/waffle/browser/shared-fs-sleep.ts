@@ -7,7 +7,6 @@ import {
   fsErrno,
   isVfsTemplateRevoked,
   revokeVfsIdentity,
-  type VfsConnection,
   type VfsIdentity,
   type VfsIdentityBackings,
 } from "../vfs/runtime-bridge.js"
@@ -16,11 +15,7 @@ import type { ParkHoldHandle } from "../vfs/worker/park-registry.js"
 import { RollbackError } from "./rollback-error.js"
 import type { ContextLaneRecycler, SharedFsSuccessorHost } from "./shared-fs-lanes.js"
 
-interface PageFilesystem {
-  connect(identity: VfsIdentity): VfsConnection
-}
-
-interface SleepBinding {
+export interface SleepBinding {
   detach(identity: VfsIdentity, unmapped: boolean): Promise<DormantFilesystemIdentity>
   attach(
     dormant: DormantFilesystemIdentity,
@@ -29,33 +24,39 @@ interface SleepBinding {
   ): Promise<WakeLane>
 }
 
-// Only the actual page owner is a key. No borrowed filesystem facade gains this authority.
-const bindings = new WeakMap<PageFilesystem, SleepBinding>()
+// The broker receives a facade, not the SharedFilesystem object. Authenticate each lane by
+// the exact issued identity, then transfer the binding to its opaque dormant successor.
+const bindings = new WeakMap<VfsIdentity | DormantFilesystemIdentity, SleepBinding>()
 
-export function bindSleepLanes(owner: PageFilesystem, binding: SleepBinding): void {
-  bindings.set(owner, binding)
+export function bindSleepLanes(identity: VfsIdentity, binding: SleepBinding): void {
+  bindings.set(identity, binding)
 }
 
 export async function detachSleepContext(
-  owner: PageFilesystem,
   identity: VfsIdentity,
   unmapped: boolean,
 ): Promise<DormantFilesystemIdentity> {
-  const binding = bindings.get(owner)
-  if (!binding) throw new VfsErrnoError(Errno.ECANCELED, "Missing page filesystem")
-  return binding.detach(identity, unmapped)
+  const binding = bindings.get(identity)
+  if (!binding) throw new VfsErrnoError(Errno.ECANCELED, "Missing sleep lane")
+  bindings.delete(identity)
+  const dormant = await binding.detach(identity, unmapped)
+  if (unmapped) bindings.set(dormant, binding)
+  return dormant
 }
 
 export async function attachWakeLane(
-  owner: PageFilesystem,
   dormant: DormantFilesystemIdentity,
   wakeEpoch: number,
   park?: ParkHoldHandle,
 ): Promise<WakeLane> {
-  const binding = bindings.get(owner)
-  if (binding) return binding.attach(dormant, wakeEpoch, park)
-  park?.release()
-  throw new VfsErrnoError(Errno.ECANCELED, "Missing page filesystem")
+  const binding = bindings.get(dormant)
+  if (!binding) {
+    park?.release()
+    throw new VfsErrnoError(Errno.ECANCELED, "Missing dormant lane")
+  }
+  const result = await binding.attach(dormant, wakeEpoch, park)
+  bindSleepLanes(result.identity, binding)
+  return result
 }
 
 export interface DormantFilesystemIdentity extends Pick<

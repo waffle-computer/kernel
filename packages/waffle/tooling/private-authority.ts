@@ -84,6 +84,11 @@ const trustedModules: Readonly<Record<string, string>> = {
   "proc/owner/kernel-lane.ts": "Process-owner Worker only: its authority lane on the VFS kernel.",
   "proc/owner/backing.ts":
     "Page and dedicated process-owner Worker only; guests import only its types.",
+  "proc/owner/tty/root.ts": "Owner-side terminal signal routing and readiness notifications.",
+  "proc/owner/continuation/sleep.ts":
+    "Process owner only. Joins authenticated capture receipts and owner lane replies.",
+  "proc/owner/continuation/sleep-epochs.ts":
+    "Process owner only. Retains dormant identities and authorizes hidden main registrations.",
   "proc/owner/continuation/main-image.ts":
     "Owner-side image registration, never loaded by the guest.",
   "proc/owner/service.ts": "Process-owner Worker only: its turns never run guest code.",

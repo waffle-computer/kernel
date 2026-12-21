@@ -555,6 +555,19 @@ export class LaneKernel {
     })
   }
 
+  async canSleep(contextKey: ContextKey): Promise<boolean> {
+    const reply = await this.turn(() =>
+      this.call(AuthorityOpcode.CHECK_SLEEP_ELIGIBLE, {
+        flags: 0,
+        arg0: encodeContextKey(contextKey),
+        arg1: 0n,
+        arg2: 0n,
+        readReply: ReplyRead.NONE,
+      }),
+    )
+    return reply.kind === ReplyKind.done && reply.errno === 0
+  }
+
   /** Resolves once the record is gone: on the kernel's reply, or after loss only on `stopped`. */
   async exitProcess(contextKey: ContextKey): Promise<void> {
     const reply = await this.turn(() =>

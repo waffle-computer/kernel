@@ -234,7 +234,7 @@ export class HiddenWake {
     try {
       const lane = await hold.attach(() => {
         park = deps.parks.allocate(transport.pid)
-        return attachWakeLane(deps.filesystem, dormant, events.wake.wakeEpoch, park.vfsHold())
+        return attachWakeLane(dormant, events.wake.wakeEpoch, park.vfsHold())
       })
       this.rollback = lane.rollback
       this.cancel.signal.throwIfAborted()
