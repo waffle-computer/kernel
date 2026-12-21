@@ -1,14 +1,31 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { BrowserObservation } from "../../testing/page-runner/browser-observation.js"
 import { loadBootstrap } from "./bootstrap-control.js"
-import { bounded, type DriverObservationBinding } from "../../testing/page-runner/driver.js"
+import {
+  bounded,
+  type DocumentRetirement,
+  type DriverObservationBinding,
+} from "../../testing/page-runner/driver.js"
 import { PeerDriverFixture } from "./peer-driver-fixture.js"
 import { runPageSuite, type SuiteAdapter } from "../../testing/page-runner/suite-host.js"
 
 import type { HostCase, HostWorkerCallback } from "../../testing/page-runner/protocol.js"
 import { RUNNER_TMPDIR_LAYOUT, scratchTemplate } from "../../testing/browser-tmpdir.js"
+import { restoreHeldClocks } from "./held-clock.js"
+import { expectPassed, expireOperation, hangCaps } from "./suite-limits.js"
+
+restoreHeldClocks(afterEach)
+
+/** An observation whose document never retires: the deadline passes as the wait for it starts. */
+class UnretiredObservation extends BrowserObservation {
+  override documentRetirement(): Promise<DocumentRetirement> {
+    const retirement = super.documentRetirement()
+    expireOperation()
+    return retirement
+  }
+}
 
 class ObservedPeerFixture extends PeerDriverFixture {
   private bootstrap: string | undefined
@@ -37,7 +54,9 @@ class ObservedPeerFixture extends PeerDriverFixture {
   async observe(binding: DriverObservationBinding): Promise<BrowserObservation> {
     expect(binding.window).toBe(this.selected)
     expect(await this.url()).toBe(binding.bootstrapURL)
-    const ledger = new BrowserObservation(binding.expectedURL, binding.consumers, async () => {
+    const Observation =
+      this.closeMode === "never-retire" ? UnretiredObservation : BrowserObservation
+    const ledger = new Observation(binding.expectedURL, binding.consumers, async () => {
       this.detached.push(binding.expectedURL)
     })
     this.ledgers.set(this.selected, ledger)
@@ -112,14 +131,7 @@ async function reloadCallbackControl(
     ],
     policy: { listIds: () => ["peer"], check() {} },
     assets: async () => ({}),
-    budgets: () => ({
-      hello: 300,
-      heartbeat: 1000,
-      case: 1000,
-      operation: 250,
-      group: 2000,
-      run: 4000,
-    }),
+    budgets: () => hangCaps,
   }
   try {
     const result = await runPageSuite(adapter, () => driver, {
@@ -131,8 +143,7 @@ async function reloadCallbackControl(
       expect(result.exit).not.toBe(0)
       expect(JSON.stringify(result)).toContain("owned peer document retirement timed out")
     } else {
-      expect(result.failures).toEqual([])
-      expect(result.exit).toBe(0)
+      expectPassed(result)
     }
     expect(callbacks).toHaveLength(mode === "complete" ? 1 : 0)
     if (mode !== "complete") {
@@ -165,7 +176,7 @@ async function reloadCallbackControl(
     expect(driver.auditDispatches).toBe(rootCommand ? 1 : 0)
   } finally {
     release.resolve()
-    await bounded(Promise.allSettled(callbacks), 500, "callback release")
+    await bounded(Promise.allSettled(callbacks), hangCaps.operation, "callback release")
     await waiting?.catch(() => {})
     await driver.stop()
     await rm(root, { recursive: true, force: true })
