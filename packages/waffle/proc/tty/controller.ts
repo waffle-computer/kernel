@@ -1307,7 +1307,7 @@ export class TtyController {
   private stepWaiter(pair: TtyPair, waiter: TtyWaiter): "removed" | "waiting" {
     if (waiter.settled) return "removed"
     if (waiter.kind === TtyWaiterKind.RESUMING_READ) {
-      trackRead(waiter, this.now)
+      if (!pair.closingMaster) trackRead(waiter, this.now)
       return "waiting"
     }
     if (!isParked(waiter)) return this.stepDormant(pair, waiter)
@@ -1570,9 +1570,17 @@ export class TtyController {
       this.host.signalSessionLeader(prevSid, Signal.SIGCONT)
     }
     this.wakeWaiters(pair)
+    this.shareLeftovers(pair)
     pair.discipline.discardSlaveInput()
     pair.closingMaster = false
     this.publish(pair)
+  }
+
+  /** A resuming read may belong to a program that a signal took out of the call and that never
+   * asks again. The readers that still wait take the last bytes before it does. */
+  private shareLeftovers(pair: TtyPair): void {
+    for (const waiter of pair.waiters)
+      if (waiter.kind === TtyWaiterKind.RESUMING_READ) trackRead(waiter, this.now)
   }
 
   private maybeDestroyPair(pair: TtyPair): void {
