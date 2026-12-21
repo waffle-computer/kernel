@@ -1,5 +1,38 @@
 # @waffle-os/relay
 
+## 0.0.209
+
+### Patch Changes
+
+- 94b5387: Wafflify now builds lazy rewind bodies in a companion module when a program forks. It also drops redundant branch hints from rewind bodies and simplifies uniform branches. Rebuild prepared programs with Wafflify revision 7 for continuation ABI 2 and `waffleHostInterface` 10.
+- Updated dependencies [0947062]
+- Updated dependencies [137e5f0]
+- Updated dependencies [4722538]
+- Updated dependencies [9a6688e]
+- Updated dependencies [a7ffc90]
+- Updated dependencies [019f24b]
+- Updated dependencies [0b38f38]
+- Updated dependencies [f88670c]
+- Updated dependencies [16af4cb]
+- Updated dependencies [e2a71b7]
+- Updated dependencies [a84abf9]
+- Updated dependencies [b85e4b9]
+- Updated dependencies [fdbe1d1]
+- Updated dependencies [2a647da]
+- Updated dependencies [4dc5169]
+- Updated dependencies [b557803]
+- Updated dependencies [89e1884]
+- Updated dependencies [a39c6c5]
+- Updated dependencies [1f4639e]
+- Updated dependencies [3b6567f]
+- Updated dependencies [e096b73]
+- Updated dependencies [4197de3]
+- Updated dependencies [f80810f]
+- Updated dependencies [2d7db1a]
+- Updated dependencies [f85f121]
+- Updated dependencies [94b5387]
+  - @waffle-os/runtime@0.0.209
+
 ## 0.0.208
 
 ### Patch Changes
