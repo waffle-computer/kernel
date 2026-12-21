@@ -329,6 +329,18 @@ function findChildIndex(children: readonly InternalChild[], key: Uint8Array): nu
   return best
 }
 
+/**
+ * Evict the oldest entries of a full cache, 1/64 of its limit at a time. Finding the first live
+ * entry of a `Map` steps over every one deleted before it, so evicting one by one repeats that.
+ */
+export function evictOldest(cache: Map<bigint, unknown>, limit: number): void {
+  let left = Math.max(1, limit >> 6)
+  for (const key of cache.keys()) {
+    cache.delete(key)
+    if (--left === 0) return
+  }
+}
+
 interface CachedBTreeNode {
   readonly incarnation: bigint
   readonly crc: number
