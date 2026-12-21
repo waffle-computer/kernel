@@ -297,6 +297,8 @@ export class ProcessOwnerHost {
   >()
   /** Command-root areas, returned once the owner settles their image or stops. */
   private readonly commandAreas = new Map<number, OwnerRequestArea>()
+  /** Areas whose settlement `registerImage` took responsibility for inside its own `try/catch`. */
+  private readonly adoptedAreas = new WeakSet<OwnerRequestArea>()
   /** Command images that take host spawns: registered and not yet retired. */
   private readonly liveCommands = new Set<number>()
   /** Pending page host spawns by image key; rejected synchronously when they can never finish. */
@@ -419,6 +421,11 @@ export class ProcessOwnerHost {
   releaseArea(area: OwnerRequestArea): void {
     this.options.release?.(area.lane)
     this.options.release?.(area.body)
+  }
+
+  /** True once `registerImage` entered its own settlement `try/catch` for `area`. */
+  adoptedArea(area: OwnerRequestArea): boolean {
+    return this.adoptedAreas.has(area)
   }
 
   /** The canonical attach point created a controller: mirror it to the owner's directory. */
@@ -786,6 +793,7 @@ export class ProcessOwnerHost {
     // Register the settlement witness before posting so any fault or ambiguous send settles it.
     if (extra?.onSettled) this.imageSettledHooks.set(key, extra.onSettled)
     extra?.onAccepted?.()
+    this.adoptedAreas.add(area)
     try {
       this.post(
         extra?.thread

@@ -9,6 +9,7 @@ import {
   BrowserProcessBroker,
   type BrowserProcessBrokerOptions,
 } from "../browser/process-broker.js"
+import { OwnerRoots } from "../browser/process-broker/owner-roots.js"
 import { ProcessOwnerHost } from "../browser/process-broker/process-owner.js"
 import { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
@@ -306,6 +307,65 @@ async function expectReject(promise: Promise<unknown>, pattern: RegExp | string)
   throw new Error(`Expected promise to reject matching ${String(pattern)}`)
 }
 
+async function waitUntil(predicate: () => boolean, label: string, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (predicate()) return
+    await flushMicrotasks(4)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  if (!predicate()) throw new Error(`Timed out waiting for: ${label}`)
+}
+
+function holderKey(holder: { readonly label: string; readonly declaredBytes: number }): string {
+  return `${holder.label}:${holder.declaredBytes}`
+}
+
+function extraHolders(
+  before: ReturnType<Runtime["sharedMemory"]["snapshot"]>,
+  after: ReturnType<Runtime["sharedMemory"]["snapshot"]>,
+): readonly { readonly label: string; readonly declaredBytes: number }[] {
+  const counts = new Map<string, number>()
+  for (const holder of before.holders) {
+    const key = holderKey(holder)
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  const extra: { readonly label: string; readonly declaredBytes: number }[] = []
+  for (const holder of after.holders) {
+    const key = holderKey(holder)
+    const remaining = counts.get(key) ?? 0
+    if (remaining > 0) {
+      counts.set(key, remaining - 1)
+      continue
+    }
+    extra.push({ label: holder.label, declaredBytes: holder.declaredBytes })
+  }
+  return extra
+}
+
+async function assertHostOnlyBootCreatesNoSpare(executable: string, cwd: string): Promise<void> {
+  const { harness, restore, runtime } = createBootHarnessRuntime()
+  try {
+    runtime.registerProgram("/bin/host-cmd", {
+      command: {
+        load: async () => async () => 0,
+      },
+    })
+    await runtime.filesystem.mkdirp("/bin")
+    await runtime.filesystem.mkdirp("/tmp")
+    await runtime.filesystem.writeFile("/bin/host-cmd", new Uint8Array([1]), { mode: 0o755 })
+
+    const booted = await runtime.boot(executable, { cwd })
+    const outcome = await booted.result
+    expect(outcome.kind).toBe(BootOutcomeKind.INIT_EXITED)
+    expect(harness.spares().length).toBe(0)
+  } finally {
+    harness.releaseAllHeldExits()
+    await runtime.dispose()
+    restore()
+  }
+}
+
 test("createRuntime constructs zero process-owner/preview1 Workers, keeps runtime entry free of process modules, and preserves injected processHost + activation retry/disposal chain", async () => {
   const graph = await splitGraph(["runtime.ts"])
   const eagerModules = Array.from(graph.flowChunks([])).flatMap((chunk) => graph.inputs(chunk))
@@ -528,6 +588,7 @@ test("host-only command and openTerminal never trigger cold preview1 spare fill"
       },
     })
     await runtime.filesystem.mkdirp("/bin")
+    await runtime.filesystem.mkdirp("/tmp")
     await runtime.filesystem.writeFile("/bin/host-cmd", new Uint8Array([1]), { mode: 0o755 })
 
     const terminal = runtime.openTerminal()
@@ -542,11 +603,19 @@ test("host-only command and openTerminal never trigger cold preview1 spare fill"
     const hostResult = await runtime.run("/bin/host-cmd")
     expect(hostResult.exit?.kind).toBe("start-failed")
     expect(harness.spares().length).toBe(0)
+
+    const traversalRun = await runtime.run("/tmp/../bin/host-cmd")
+    expect(traversalRun.exit?.kind).toBe("start-failed")
+    expect(harness.spares().length).toBe(0)
   } finally {
     harness.releaseAllHeldExits()
     await runtime.dispose()
     restore()
   }
+
+  await assertHostOnlyBootCreatesNoSpare("host-cmd", "/bin")
+  await assertHostOnlyBootCreatesNoSpare("../bin/host-cmd", "/tmp")
+  await assertHostOnlyBootCreatesNoSpare("/tmp/../bin/host-cmd", "/")
 })
 
 test("synchronous runtime.spawn().kill() before launch creates zero process-owner/preview1 Workers and leaves zero unretired roots", async () => {
@@ -643,31 +712,72 @@ test("runtime.boot() with graphics starts display() concurrently without specula
   const unhandled: unknown[] = []
   const onUnhandled = (reason: unknown) => unhandled.push(reason)
   process.on("unhandledRejection", onUnhandled)
-  let failingRuntime: Runtime | undefined
   try {
-    const hostGate = Promise.withResolvers<void>()
-    failingRuntime = createRuntime({
-      filesystem: { storage: "memory" },
-      workers: {
-        display: () => {
-          throw new Error("display worker init failed")
+    // Case A: owner activation rejects first while display() rejects later.
+    {
+      const hostGate = Promise.withResolvers<void>()
+      const displayGate = Promise.withResolvers<never>()
+      const failingRuntime = createRuntime({
+        filesystem: { storage: "memory" },
+        processHost: async () => {
+          await hostGate.promise
+          throw new Error("process host init failed")
         },
-      },
-      processHost: async () => {
-        await hostGate.promise
-        throw new Error("process host init failed")
-      },
-    })
-    const fakeSession = {} as NonNullable<Parameters<Runtime["boot"]>[1]>["graphics"]
-    const bootPromise = failingRuntime.boot("/sbin/init", { graphics: fakeSession })
-    hostGate.resolve()
-    await expect(bootPromise).rejects.toThrow()
-    await flushMicrotasks(10)
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    expect(unhandled).toEqual([])
+      })
+      let displayCalls = 0
+      const displaySpy = spyOn(failingRuntime, "display").mockImplementation(() => {
+        displayCalls++
+        return displayGate.promise
+      })
+      try {
+        const fakeSession = {} as NonNullable<Parameters<Runtime["boot"]>[1]>["graphics"]
+        const bootPromise = failingRuntime.boot("/sbin/init", { graphics: fakeSession })
+        hostGate.resolve()
+        await expectReject(bootPromise, "process host init failed")
+        displayGate.reject(new Error("late display init failed"))
+        await flushMicrotasks(10)
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        expect(displayCalls).toBe(1)
+        expect(unhandled).toEqual([])
+      } finally {
+        displaySpy.mockRestore()
+        await failingRuntime.dispose().catch(() => {})
+      }
+    }
+
+    // Case B: display() rejects first while owner activation rejects later.
+    {
+      const hostGate = Promise.withResolvers<void>()
+      const displayGate = Promise.withResolvers<never>()
+      const failingRuntime = createRuntime({
+        filesystem: { storage: "memory" },
+        processHost: async () => {
+          await hostGate.promise
+          throw new Error("late process host init failed")
+        },
+      })
+      let displayCalls = 0
+      const displaySpy = spyOn(failingRuntime, "display").mockImplementation(() => {
+        displayCalls++
+        return displayGate.promise
+      })
+      try {
+        const fakeSession = {} as NonNullable<Parameters<Runtime["boot"]>[1]>["graphics"]
+        const bootPromise = failingRuntime.boot("/sbin/init", { graphics: fakeSession })
+        displayGate.reject(new Error("display init failed"))
+        await expectReject(bootPromise, "display init failed")
+        hostGate.resolve()
+        await flushMicrotasks(10)
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        expect(displayCalls).toBe(1)
+        expect(unhandled).toEqual([])
+      } finally {
+        displaySpy.mockRestore()
+        await failingRuntime.dispose().catch(() => {})
+      }
+    }
   } finally {
     process.off("unhandledRejection", onUnhandled)
-    await failingRuntime?.dispose().catch(() => {})
   }
 })
 
@@ -733,37 +843,136 @@ test("ProcessOwnerHost Worker constructor failure during runtime.boot() cleans u
   }
 })
 
-test("post-adoption commit failure in adoptCommandRoot explicitly retires the adopted root instead of leaking it", async () => {
-  const { harness, restore, runtime } = createBootHarnessRuntime()
-  const originalRegisterImage = ProcessOwnerHost.prototype.registerImage
-  const registerImageSpy = spyOn(ProcessOwnerHost.prototype, "registerImage")
-  try {
-    await installBytesProgram(runtime, "/bin/exit0", EXIT_ZERO_BYTES)
-    let failedOnce = false
-    registerImageSpy.mockImplementation(function (this: ProcessOwnerHost, ...args) {
-      if (!failedOnce) {
-        failedOnce = true
-        throw new Error("synthetic post-commit registerCommandImage failure")
-      }
-      return originalRegisterImage.apply(this, args)
-    })
+test("post-adoption commit failures in registerCommandImage and registerRoot release all root buffers and owner request areas with GC withheld", async () => {
+  // 1. runtime.run(): warm once so one-time broker/owner buffers are in the baseline, then verify
+  // both registerImage() and registerRoot() post-commit failures return exact reservedBytes & holders.
+  {
+    const { harness, restore, runtime } = createBootHarnessRuntime()
+    const originalRegisterImage = ProcessOwnerHost.prototype.registerImage
+    const originalRegisterRoot = OwnerRoots.prototype.registerRoot
+    const registerImageSpy = spyOn(ProcessOwnerHost.prototype, "registerImage")
+    const registerRootSpy = spyOn(OwnerRoots.prototype, "registerRoot")
+    try {
+      await installBytesProgram(runtime, "/bin/exit0", EXIT_ZERO_BYTES)
+      await runtime.filesystem.ready()
+      const preWarmFsHolders = countFilesystemHolders(runtime)
+      const warm = await runtime.run("/bin/exit0")
+      expect(warm.exit).toMatchObject({ kind: "exited", code: 0 })
+      await waitUntil(() => {
+        const snap = runtime.sharedMemory.snapshot()
+        return (
+          snap.holders.every((h) => h.label !== "pipe-registry" && h.declaredBytes < 1_000_000) &&
+          snap.holders.every((h) => !(h.label === "control" && h.declaredBytes === 131_072)) &&
+          countFilesystemHolders(runtime) === preWarmFsHolders
+        )
+      }, "warm command root buffers and guest memory settled")
+      const baseline = runtime.sharedMemory.snapshot()
 
-    const beforeHolders = countFilesystemHolders(runtime)
-    await expectReject(
-      runtime.run("/bin/exit0"),
-      "synthetic post-commit registerCommandImage failure",
-    )
-    registerImageSpy.mockRestore()
-    await flushMicrotasks(10)
-    await new Promise((resolve) => setTimeout(resolve, 20))
+      let failImageOnce = true
+      registerImageSpy.mockImplementation(function (this: ProcessOwnerHost, ...args) {
+        if (failImageOnce) {
+          failImageOnce = false
+          throw new Error("synthetic post-commit registerCommandImage failure")
+        }
+        return originalRegisterImage.apply(this, args)
+      })
+      await expectReject(
+        runtime.run("/bin/exit0"),
+        "synthetic post-commit registerCommandImage failure",
+      )
+      registerImageSpy.mockRestore()
+      await waitUntil(
+        () =>
+          extraHolders(baseline, runtime.sharedMemory.snapshot()).every(
+            (h) => h.label === "control" && h.declaredBytes <= 16,
+          ),
+        "registerCommandImage failure released root buffers and owner request area",
+      )
+      const afterImageFail = runtime.sharedMemory.snapshot()
+      const imageFailExtra = extraHolders(baseline, afterImageFail)
+      expect(imageFailExtra.every((h) => h.label === "control" && h.declaredBytes <= 16)).toBe(true)
+      expect(afterImageFail.reservedBytes - baseline.reservedBytes).toBeLessThanOrEqual(16)
 
-    const next = await runtime.run("/bin/exit0")
-    expect(next.exit).toMatchObject({ kind: "exited", code: 0 })
-    expect(countFilesystemHolders(runtime)).toBe(beforeHolders)
-  } finally {
-    registerImageSpy.mockRestore()
-    harness.releaseAllHeldExits()
-    await runtime.dispose()
-    restore()
+      let failRootOnce = true
+      registerRootSpy.mockImplementation(function (this: OwnerRoots, ...args) {
+        if (failRootOnce) {
+          failRootOnce = false
+          throw new Error("synthetic post-commit registerRoot failure")
+        }
+        return originalRegisterRoot.apply(this, args)
+      })
+      await expectReject(runtime.run("/bin/exit0"), "synthetic post-commit registerRoot failure")
+      registerRootSpy.mockRestore()
+      await waitUntil(
+        () =>
+          extraHolders(afterImageFail, runtime.sharedMemory.snapshot()).every(
+            (h) => h.label === "control" && h.declaredBytes <= 16,
+          ),
+        "registerRoot failure released root buffers and owner request area",
+      )
+      const afterRootFail = runtime.sharedMemory.snapshot()
+      const rootFailExtra = extraHolders(afterImageFail, afterRootFail)
+      expect(rootFailExtra.every((h) => h.label === "control" && h.declaredBytes <= 16)).toBe(true)
+      expect(afterRootFail.reservedBytes - afterImageFail.reservedBytes).toBeLessThanOrEqual(16)
+
+      const next = await runtime.run("/bin/exit0")
+      expect(next.exit).toMatchObject({ kind: "exited", code: 0 })
+    } finally {
+      registerImageSpy.mockRestore()
+      registerRootSpy.mockRestore()
+      harness.releaseAllHeldExits()
+      await runtime.dispose()
+      restore()
+    }
+  }
+
+  // 2. runtime.boot(): post-commit registerRoot() failure releases all four command root buffers
+  // (directory, commandTransfer, pipe-registry, ttyTable), owner request area, and private VfsIdentity.
+  {
+    const { harness, restore, runtime } = createBootHarnessRuntime()
+    const originalRegisterRoot = OwnerRoots.prototype.registerRoot
+    const registerRootSpy = spyOn(OwnerRoots.prototype, "registerRoot")
+    try {
+      await installBytesProgram(runtime, "/sbin/init", EXIT_ZERO_BYTES)
+      await runtime.filesystem.ready()
+      const baselineFsHolders = countFilesystemHolders(runtime)
+
+      let failBootRootOnce = true
+      registerRootSpy.mockImplementation(function (this: OwnerRoots, ...args) {
+        if (failBootRootOnce) {
+          failBootRootOnce = false
+          throw new Error("synthetic boot post-commit registerRoot failure")
+        }
+        return originalRegisterRoot.apply(this, args)
+      })
+      await expectReject(
+        runtime.boot("/sbin/init"),
+        "synthetic boot post-commit registerRoot failure",
+      )
+      registerRootSpy.mockRestore()
+      await waitUntil(
+        () => {
+          const snap = runtime.sharedMemory.snapshot()
+          return (
+            snap.holders.every((h) => h.label !== "pipe-registry") &&
+            snap.holders.every((h) => h.declaredBytes < 1_000_000) &&
+            countFilesystemHolders(runtime) === baselineFsHolders
+          )
+        },
+        "boot registerRoot failure released all root buffers and filesystem holders",
+      )
+      const afterBootFail = runtime.sharedMemory.snapshot()
+      expect(afterBootFail.holders.filter((h) => h.label === "pipe-registry")).toHaveLength(0)
+      expect(afterBootFail.holders.filter((h) => h.declaredBytes >= 1_000_000)).toHaveLength(0)
+      expect(
+        afterBootFail.holders.filter((h) => h.label === "control" && h.declaredBytes === 131_072),
+      ).toHaveLength(0)
+      expect(countFilesystemHolders(runtime)).toBe(baselineFsHolders)
+    } finally {
+      registerRootSpy.mockRestore()
+      harness.releaseAllHeldExits()
+      await runtime.dispose()
+      restore()
+    }
   }
 })
