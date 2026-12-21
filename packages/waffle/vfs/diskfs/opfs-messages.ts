@@ -4,6 +4,8 @@ import type { StorageErrorDetail } from "../runtime-error.js"
 export const OpfsMessage = {
   ATTACH: "attach-port",
   TRIM_HANDLES: "trim-handles",
+  /** Nothing was released. A later request may retry once volume identity can be checked. */
+  TRIM_DEFERRED: "trim-deferred",
   FAULTED: "volume-faulted",
   FAULT_OBSERVED: "fault-observed",
   /** I/O Worker to its disk: a sync handle open found its file held and is waiting. */
@@ -17,6 +19,8 @@ export const OpfsMessage = {
   LOST: "lost",
   UNAVAILABLE: "unavailable",
 } as const
+
+export type OpfsTrimReply = boolean | typeof OpfsMessage.TRIM_DEFERRED
 
 export interface OpfsTrim {
   readonly type: typeof OpfsMessage.TRIM_HANDLES

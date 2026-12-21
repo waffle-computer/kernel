@@ -16,7 +16,7 @@ import {
   WORKSPACE_CATALOG_DIR,
   workspaceCatalogSlotName,
 } from "../vfs/diskfs/opfs-layout.js"
-import { MIN_RUNTIME_OPFS_HANDLES } from "../vfs/diskfs/opfs-messages.js"
+import { MIN_RUNTIME_OPFS_HANDLES, OpfsMessage } from "../vfs/diskfs/opfs-messages.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { OwnerLossReason, VfsError } from "../vfs/runtime-error.js"
 import { VfsErrorCode } from "../vfs/shared/error-code.js"
@@ -33,6 +33,7 @@ import {
   holdFile,
   volumeDir,
 } from "./fixtures/cleared-origin.js"
+import type { FakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import type { FakeOpfsDirectory } from "./fixtures/fake-opfs.js"
 import { failedState, lockReleased, openOpfsVolume } from "./fixtures/opfs-volume.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
@@ -94,6 +95,118 @@ function afterLookup(dir: FakeOpfsDirectory, name: string, change: () => void) {
 
 const PROVISION = { kind: OpfsIoKind.PROVISION, extent: 3 }
 const EXTENT = opfsExtentFileName(PROVISION.extent)
+
+/** Interrupt verification after the first block reaches a new extent. */
+async function loseWrittenExtent(
+  interrupt: (storage: FakeBrowserStorage, volume: FakeOpfsDirectory) => void,
+) {
+  const storage = withBrowserStorage()
+  const dir = "cleared-after-write"
+  const engine = new OpfsIoWorkerEngine()
+  const request = engineRequests(engine)
+  expect(await request(openRequest(dir))).toMatchObject({ ok: true })
+  const volume = await volumeDir(storage, dir)
+  const closed: string[] = []
+  const reads: string[] = []
+  let written: number | undefined
+  storage.hooks.close = (file) => closed.push(file)
+  storage.hooks.onGetFile = (path, create) => {
+    if (create || !path.endsWith(`/${EXTENT}`)) return
+    storage.hooks.onGetFile = undefined
+    written = volume.peekFile(EXTENT)?.length
+    storage.hooks.onReadFile = (file) => reads.push(file)
+    interrupt(storage, volume)
+  }
+
+  const { extent } = PROVISION
+  const answer = await request({
+    kind: OpfsIoKind.WRITE_RUNS,
+    runs: [{ extent, startBlock: 0, bytes: new ArrayBuffer(BLOCK_SIZE) }],
+    createExtents: [extent],
+  })
+  expect(written).toBe(BLOCK_SIZE)
+  return { answer, closed, reads, request, engine, storage }
+}
+
+const CHECK = { kind: OpfsIoKind.CHECK }
+
+test("clearing site files after an extent write loses storage without closing the handle", async () => {
+  const { answer, closed, request } = await loseWrittenExtent(({ opfs }) => opfs.clearFiles())
+  expect(answer).toMatchObject(LOST)
+  expect(await request(CHECK)).toMatchObject(LOST)
+  expect(closed).toEqual([])
+})
+
+test("losing just the written extent closes its handle and keeps the volume", async () => {
+  const { answer, closed, request } = await loseWrittenExtent((_, volume) => volume.evict(EXTENT))
+  expect(answer).toMatchObject({ ok: false, code: OpfsIoErrorCode.EIO })
+  expect(await request(CHECK)).toMatchObject({ ok: true })
+  expect(closed).toEqual([EXTENT])
+})
+
+test("a replacement bucket after an extent write is never read through the old root", async () => {
+  const saved = new Uint8Array([5, 8])
+  const { answer, closed, reads, request, storage } = await loseWrittenExtent(({ opfs }) => {
+    opfs.clearBucket()
+    opfs.setFile("replacement", saved)
+  })
+  expect(answer).toMatchObject(LOST)
+  expect(await request(CHECK)).toMatchObject(LOST)
+  expect(reads).toEqual([])
+  expect(closed).toEqual([])
+  expect(storage.opfs.peekFile("replacement")).toEqual(saved)
+})
+
+test("a failed root comparison after an extent write blocks cleanup until identity is proven", async () => {
+  const { answer, closed, reads, request, engine, storage } = await loseWrittenExtent(
+    (site, volume) => {
+      volume.evict(EXTENT)
+      site.setGetDirectory(() => Promise.reject(invalidState()))
+    },
+  )
+  const failed = { ok: false, code: OpfsIoErrorCode.EIO }
+  expect(answer).toMatchObject(failed)
+  expect(await engine.trim(MIN_RUNTIME_OPFS_HANDLES)).toBe(OpfsMessage.TRIM_DEFERRED)
+  expect(await request(CHECK)).toMatchObject(failed)
+  expect(
+    await request({ kind: OpfsIoKind.READ, extent: PROVISION.extent, block: 0 }),
+  ).toMatchObject(failed)
+  expect(await request({ kind: OpfsIoKind.DETACH, stamp: false })).toMatchObject(failed)
+  expect(reads).toEqual([])
+  expect(closed).toEqual([])
+
+  storage.setGetDirectory(undefined)
+  expect(await request(CHECK)).toMatchObject({ ok: true })
+  expect(closed).toEqual([])
+  expect(await request(PROVISION)).toMatchObject({ ok: true })
+  expect(closed).toEqual([EXTENT])
+})
+
+test("a clear followed by a failed comparison leaves the extent for Worker retirement", async () => {
+  const { answer, closed, reads, request, storage } = await loseWrittenExtent((site) => {
+    site.opfs.clearBucket()
+    site.setGetDirectory(() => Promise.reject(new DOMException("denied", "SecurityError")))
+  })
+  expect(answer).toMatchObject({ ok: false, code: OpfsIoErrorCode.STORAGE_UNAVAILABLE })
+  storage.setGetDirectory(undefined)
+  expect(await request(CHECK)).toMatchObject(LOST)
+  expect(reads).toEqual([])
+  expect(closed).toEqual([])
+})
+
+test("a failed write cannot probe meta through a replaced bucket during error classification", async () => {
+  const storage = withBrowserStorage()
+  const request = await openEngine("write-replaced")
+  expect(await request(PROVISION)).toMatchObject({ ok: true })
+  const before = storage.readFiles.length
+  storage.hooks.write = () => {
+    storage.opfs.clearBucket()
+    throw invalidState()
+  }
+  const run = { extent: PROVISION.extent, startBlock: 0, bytes: new ArrayBuffer(BLOCK_SIZE) }
+  expect(await request({ kind: OpfsIoKind.WRITE_RUNS, runs: [run] })).toMatchObject(LOST)
+  expect(storage.readFiles).toHaveLength(before)
+})
 
 test.each([
   [EXTENT, PROVISION],

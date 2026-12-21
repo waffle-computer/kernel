@@ -15,7 +15,7 @@ import {
   type AudioWorkletCommand,
   type AudioWorkletReply,
 } from "../../browser/audio/protocol.js"
-import { WaffleAudioMixerEngine } from "../../browser/audio/worklet.js"
+import { WaffleAudioMixerEngine } from "../../browser/audio/mixer-engine.js"
 import type { RuntimeReservations } from "../../memory/reservations.js"
 
 export interface FakeAudioHarness {

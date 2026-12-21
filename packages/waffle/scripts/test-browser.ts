@@ -113,6 +113,11 @@ const parallel: SuiteBatch[] = [
         targetEngines: ["chromium"],
       },
       {
+        runner: "tests/vite-audio-media-browser-runner.ts",
+        engines: ["chromium"],
+        targetEngines: ["chromium"],
+      },
+      {
         runner: asyncGpuRunner,
         engines: ["chromium", "firefox"],
         targetEngines: ["chromium", "firefox"],

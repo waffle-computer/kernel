@@ -64,6 +64,9 @@
     "./browser/worker/support.ts",
     "./browser/display/service-worker.ts",
     "./browser/display/worker-entry.ts",
+    "./browser/media/service-worker.ts",
+    "./browser/media/worker-entry.ts",
+    "./browser/audio/worklet.ts",
     "./testing/page-runner/framework-bootstrap-main.ts",
     "./testing/storage-browser-runner.ts",
     "./tests/**",
@@ -80,6 +83,9 @@
     "./dist/browser/process-owner-worker.js",
     "./dist/browser/worker/support.js",
     "./dist/browser/display/service-worker.js",
+    "./dist/browser/media/service-worker.js",
+    "./dist/browser/media/worker-entry.js",
+    "./dist/browser/audio/worklet.js",
     "./dist/testing/page-runner/framework-bootstrap.js",
     "./dist/tooling/program/program-build-tools.js",
     "./dist/tooling/program/program-build-tools.ts",
@@ -185,6 +191,16 @@
       "types": "./browser/display/worker-entry.ts",
       "bun": "./browser/display/worker-entry.ts",
       "browser": "./browser/display/worker-entry.ts"
+    },
+    "./workers/media": {
+      "types": "./browser/media/worker-entry.ts",
+      "bun": "./browser/media/worker-entry.ts",
+      "browser": "./browser/media/worker-entry.ts"
+    },
+    "./workers/audio-worklet": {
+      "types": "./browser/audio/worklet.ts",
+      "bun": "./browser/audio/worklet.ts",
+      "browser": "./browser/audio/worklet.ts"
     },
     "./tooling": {
       "types": "./tooling/program/program-build-tools.ts",

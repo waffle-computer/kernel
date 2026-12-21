@@ -69,6 +69,8 @@ const runners = [
 ]
 const networkControls = "network-controls"
 const nativeGpu = "gpu-native"
+const viteConsumer = "vite-audio-media"
+const chromiumRunners = [nativeGpu, viteConsumer]
 const presentGpu = "gpu-present"
 const asyncGpu = "gpu-async"
 const memoryLimit = "memory-limit"
@@ -149,7 +151,7 @@ function expectedFailureMessage(entry: string): string {
 }
 function expectedFullMatrixCommands(): string[] {
   const entries: string[] = [
-    `${nativeGpu}:chromium`,
+    ...chromiumRunners.map((name) => `${name}:chromium`),
     `${presentGpu}:chromium`,
     `${asyncGpu}:chromium,firefox`,
     `${asyncGpu}:webkit`,
@@ -245,7 +247,8 @@ if (isSplitParallel || isPairedParallel) {
 if (process.env.MATRIX_FAIL.split("|").includes(name + ":" + engines)) throw Error("fixture failure");
 `
 
-const nativeGpuFixture = `
+function chromiumFixture(name: string) {
+  return `
 import { appendFileSync, existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 const names = ${JSON.stringify(runners)};
 ${parallelFinishedHelper}
@@ -253,18 +256,19 @@ const engines = process.argv.slice(2);
 const scratch = process.env.STORAGE_SCRATCH_ROOT;
 const supervised = Boolean(process.env.WAFFLE_BROWSER_PARENT);
 const ownedScratch = Boolean(scratch && existsSync(scratch) && scratch === process.env.PROCESS_SCRATCH_ROOT);
-appendFileSync("gpu-native.invocations", JSON.stringify({ engines, supervised, ownedScratch }) + "\\n");
-if (!names.every(parallelFinished)) throw Error("early native GPU");
-if (names.some((entry) => existsSync(entry + ".webkit.finished"))) throw Error("late native GPU");
-if (!scratch || !statSync(scratch).isDirectory() || realpathSync(scratch) !== scratch) throw Error("native GPU scratch not an actual directory");
+appendFileSync("${name}.invocations", JSON.stringify({ engines, supervised, ownedScratch }) + "\\n");
+if (!names.every(parallelFinished)) throw Error("early ${name}");
+if (names.some((entry) => existsSync(entry + ".webkit.finished"))) throw Error("late ${name}");
+if (!scratch || !statSync(scratch).isDirectory() || realpathSync(scratch) !== scratch) throw Error("${name} scratch not an actual directory");
 if (process.platform === "linux") {
-  if (!scratch.startsWith(process.cwd() + "/wb-")) throw Error("native GPU scratch not supervisor-owned");
-  if (!readFileSync("/proc/" + process.ppid + "/cmdline", "utf8").includes("/scripts/browser-supervisor.ts")) throw Error("native GPU supervisor not running");
-  if (!statSync(process.env.WAFFLE_BROWSER_SHM_ROOT).isDirectory()) throw Error("native GPU shared scratch missing");
+  if (!scratch.startsWith(process.cwd() + "/wb-")) throw Error("${name} scratch not supervisor-owned");
+  if (!readFileSync("/proc/" + process.ppid + "/cmdline", "utf8").includes("/scripts/browser-supervisor.ts")) throw Error("${name} supervisor not running");
+  if (!statSync(process.env.WAFFLE_BROWSER_SHM_ROOT).isDirectory()) throw Error("${name} shared scratch missing");
 }
-writeFileSync("gpu-native.scratch", scratch);
-if (process.env.MATRIX_FAIL?.split("|").includes("gpu-native:chromium")) throw Error("native GPU fixture failure");
+writeFileSync("${name}.scratch", scratch);
+if (process.env.MATRIX_FAIL?.split("|").includes("${name}:chromium")) throw Error("${name} fixture failure");
 `
+}
 
 const asyncGpuFixture = `
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
@@ -359,7 +363,8 @@ async function runMatrix(failing: readonly string[]): Promise<void> {
         join(root, runner === "storage" ? "testing" : "tests", `${runner}-browser-runner.ts`),
         fixture,
       )
-    await writeFile(join(root, "tests/gpu-native-browser-runner.ts"), nativeGpuFixture)
+    for (const name of chromiumRunners)
+      await writeFile(join(root, `tests/${name}-browser-runner.ts`), chromiumFixture(name))
     await writeFile(join(root, "tests/gpu-present-browser-runner.ts"), presentGpuFixture)
     await writeFile(join(root, "tests/gpu-async-browser-runner.ts"), asyncGpuFixture)
     await writeFile(join(root, "tests/memory-limit-browser-runner.ts"), memoryLimitFixture)
@@ -387,7 +392,7 @@ async function runMatrix(failing: readonly string[]): Promise<void> {
       cleanupError = error instanceof CommandCleanupError ? error : undefined
       failure = error
     }
-    for (const runner of [nativeGpu]) {
+    for (const runner of chromiumRunners) {
       const discovery = Bun.file(join(root, `${runner}.invocations`))
       expect(await discovery.exists()).toBe(true)
       const invocations: unknown[] = (await discovery.text())
@@ -493,9 +498,11 @@ for (const runner of reporterControls)
     await matrix([`${runner}:${isolatedEngines(runner)}`])
   })
 
-test.concurrent("native GPU failure remains blocking in its single supervised Chromium invocation", async () => {
-  await matrix([`${nativeGpu}:chromium`])
-})
+for (const runner of chromiumRunners) {
+  test.concurrent(`${runner} failure remains blocking in its single supervised Chromium invocation`, async () => {
+    await matrix([`${runner}:chromium`])
+  })
+}
 
 /** A discovery run stopped at its deadline, with the report its entry wrote first, if any. */
 class DiscoveryTimeout extends Error {

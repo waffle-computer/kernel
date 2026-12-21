@@ -45,6 +45,11 @@ function dependencyNames(manifest: unknown, field: string): string[] {
 const DISPLAY_WORKER_ENTRY =
   /^(.+?)[\\/](?:dist[\\/])?browser[\\/]display[\\/]service-worker\.[jt]s$/
 
+/** Where the runtime keeps the audio owner whose default worklet URL Vite compiles into JS. */
+const AUDIO_OWNER_ENTRY = /^(.+?)[\\/](?:dist[\\/])?browser[\\/]audio[\\/]owner\.([jt]s)$/
+const DEFAULT_AUDIO_WORKLET_FN =
+  /function defaultWorkletUrl\(\)[^{]*\{[\s\S]*?return new URL\([^)]*\)\.href;?\s*\}/
+
 /** The package name in `directory`, or undefined without a manifest this can read. */
 function packageName(directory: string): unknown {
   try {
@@ -61,6 +66,14 @@ function isRuntimeDisplay(input: unknown): boolean {
   if (typeof input !== "string") return false
   const root = DISPLAY_WORKER_ENTRY.exec(input)?.[1]
   return root !== undefined && packageName(root) === RUNTIME_PACKAGE
+}
+
+/** File extension (`ts` or `js`) when `id` is the runtime's own audio owner module. */
+function runtimeAudioOwnerExtension(id: string): string | undefined {
+  const clean = id.split("?", 1)[0] ?? id
+  const match = AUDIO_OWNER_ENTRY.exec(clean)
+  if (!match?.[1] || !match[2]) return undefined
+  return packageName(match[1]) === RUNTIME_PACKAGE ? match[2] : undefined
 }
 
 /**
@@ -110,6 +123,16 @@ export function waffle(options: WaffleViteOptions = {}): Plugin {
         optimizeDeps: { exclude: Array.from(new Set(exclude)) },
         worker: { format: "es", plugins: () => [workerOutput()] },
       }
+    },
+    transform(code, id) {
+      const ext = runtimeAudioOwnerExtension(id)
+      if (!ext || !DEFAULT_AUDIO_WORKLET_FN.test(code)) return null
+      const replaced = code.replace(
+        DEFAULT_AUDIO_WORKLET_FN,
+        "function defaultWorkletUrl() { return __waffleAudioWorkletUrl; }",
+      )
+      const specifier = JSON.stringify(`./worklet.${ext}?worker&url`)
+      return `import __waffleAudioWorkletUrl from ${specifier};\n${replaced}`
     },
     configureServer: options.isolationHeaders === false ? undefined : addIsolationHeaders,
     configurePreviewServer: options.isolationHeaders === false ? undefined : addIsolationHeaders,
