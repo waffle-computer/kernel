@@ -1,6 +1,11 @@
 import { MessageChannelConstructor } from "../../proc/intrinsics.js"
-import { allocateSharedControl } from "../../memory/control.js"
-import { bytes, type BufferCharge, type RuntimeReservations } from "../../memory/reservations.js"
+import { allocateSharedControl, installSharedControlAllocator } from "../../memory/control.js"
+import {
+  SharedMemoryAdmissionError,
+  bytes,
+  type BufferCharge,
+  type RuntimeReservations,
+} from "../../memory/reservations.js"
 import {
   GrantRevocation,
   OPEN_CONTROL_BYTES,
@@ -122,6 +127,7 @@ interface GrantRecord {
 interface ServiceHostState {
   readonly incarnation: number
   readonly fence: ServiceReaderFence
+  readonly fenceCharge: BufferCharge | undefined
   readonly worker: MediaWorkerLike
   phase: "live" | "closing" | "joined" | "retained"
   readonly grantsOnWorker: Set<GrantRecord>
@@ -330,6 +336,9 @@ export function createMediaOwner(
         }
         finalizeGrant(grant, false)
       }
+      if (joinProof === undefined) {
+        target.fenceCharge?.unproven()
+      }
       target.grantsOnWorker.clear()
       target.phase = "retained"
       retained = true
@@ -338,49 +347,90 @@ export function createMediaOwner(
       } catch {
         /* Best-effort terminate on forced failure; charges remain retained as unproven debt. */
       }
+      if (joinProof !== undefined) {
+        target.fenceCharge?.release()
+      }
       if (host === target) host = undefined
     })()
     return target.forcedRetirement
   }
 
-  const ensureWorker = (): ServiceHostState | undefined => {
-    if (host && host.phase === "live") return host
-    let worker: MediaWorkerLike
+  const allocateFence = (): {
+    readonly fence: ServiceReaderFence
+    readonly fenceCharge: BufferCharge | undefined
+  } => {
+    if (!options.reservations) return { fence: createServiceReaders(), fenceCharge: undefined }
+    const restore = installSharedControlAllocator((length) =>
+      options.reservations!.buffer("control", { kind: "fixed-buffer", length: bytes(length) }),
+    )
+    try {
+      const fence = createServiceReaders()
+      const fenceCharge = options.reservations.charge("control", fence.bootstrap)
+      return { fence, fenceCharge }
+    } finally {
+      restore()
+    }
+  }
+
+  const ensureWorker = ():
+    | { readonly ok: true; readonly host: ServiceHostState }
+    | { readonly ok: false; readonly reason: number } => {
+    if (host && host.phase === "live") return { ok: true, host }
+    let fence: ServiceReaderFence
+    let fenceCharge: BufferCharge | undefined
+    try {
+      const allocated = allocateFence()
+      fence = allocated.fence
+      fenceCharge = allocated.fenceCharge
+    } catch (error) {
+      const reason =
+        error instanceof SharedMemoryAdmissionError ? GPU_TERMINAL.resource : GPU_TERMINAL.service
+      return { ok: false, reason }
+    }
+    let worker: MediaWorkerLike | undefined
     try {
       worker = options.workerFactory
         ? options.workerFactory()
         : createDefaultMediaWorker(options.worker)
-    } catch {
-      return undefined
-    }
-    const fence = createServiceReaders()
-    const incarnation = nextIncarnation++
-    const state: ServiceHostState = {
-      incarnation,
-      fence,
-      worker,
-      phase: "live",
-      grantsOnWorker: new Set(),
-      cleanupResolve: undefined,
-      cleanupReject: undefined,
-      forcedRetirement: undefined,
-    }
-    worker.onmessage = (event) => handleServiceReply(state, event.data as MediaServiceReply)
-    worker.onerror = () => {
-      void forceFailService(state, "Media service worker crashed")
-    }
-    host = state
-    try {
-      worker.postMessage({
-        type: MediaServiceMessageType.BOOTSTRAP,
-        readers: fence.bootstrap,
+      const incarnation = nextIncarnation++
+      const state: ServiceHostState = {
         incarnation,
-        bounded,
-      })
+        fence,
+        fenceCharge,
+        worker,
+        phase: "live",
+        grantsOnWorker: new Set(),
+        cleanupResolve: undefined,
+        cleanupReject: undefined,
+        forcedRetirement: undefined,
+      }
+      worker.onmessage = (event) => handleServiceReply(state, event.data as MediaServiceReply)
+      worker.onerror = () => {
+        void forceFailService(state, "Media service worker crashed")
+      }
+      host = state
+      try {
+        worker.postMessage({
+          type: MediaServiceMessageType.BOOTSTRAP,
+          readers: fence.bootstrap,
+          incarnation,
+          bounded,
+        })
+      } catch {
+        void forceFailService(state, "Failed to post media bootstrap message")
+      }
+      return { ok: true, host: state }
     } catch {
-      void forceFailService(state, "Failed to post media bootstrap message")
+      fenceCharge?.release()
+      if (worker) {
+        try {
+          void worker.terminate()
+        } catch {
+          /* Best-effort Worker rollback after startup failure. */
+        }
+      }
+      return { ok: false, reason: GPU_TERMINAL.service }
     }
-    return state
   }
 
   const handleServiceReply = (target: ServiceHostState, reply: MediaServiceReply): void => {
@@ -413,19 +463,21 @@ export function createMediaOwner(
         const grant = grants.get(reply.grant)
         if (!grant || grant.workerHost !== target || !grant.cancelPending) return
         grant.cancelPending = false
+        // Keep revoking/non-live grants attached to their Worker until RETIRED settles them.
+        if (
+          grant.state !== "live" ||
+          target.phase !== "live" ||
+          Atomics.load(grant.control, OpenControl.status) !== OpenStatus.pending
+        )
+          return
         target.grantsOnWorker.delete(grant)
         grant.workerHost = undefined
-        if (
-          grant.state === "live" &&
-          Atomics.load(grant.control, OpenControl.status) === OpenStatus.pending
-        ) {
-          Atomics.compareExchange(
-            grant.control,
-            OpenControl.claim,
-            OpenClaim.opening,
-            OpenClaim.unopened,
-          )
-        }
+        Atomics.compareExchange(
+          grant.control,
+          OpenControl.claim,
+          OpenClaim.opening,
+          OpenClaim.unopened,
+        )
         return
       }
       case MediaServiceMessageType.OPENED:
@@ -472,8 +524,13 @@ export function createMediaOwner(
         publishGrantTerminal(grant, GPU_TERMINAL.protocol)
         return
       }
-      const target = ensureWorker()
-      if (!target || target.phase !== "live") {
+      const started = ensureWorker()
+      if (!started.ok) {
+        publishGrantTerminal(grant, started.reason)
+        return
+      }
+      const target = started.host
+      if (target.phase !== "live") {
         publishGrantTerminal(grant, GPU_TERMINAL.service)
         return
       }
@@ -740,6 +797,7 @@ export function createMediaOwner(
     }
     target.phase = "joined"
     await target.worker.terminate()
+    target.fenceCharge?.release()
     if (host === target) host = undefined
   }
 

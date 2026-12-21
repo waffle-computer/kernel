@@ -752,6 +752,40 @@ function emitReadError(
   })
 }
 
+function beginOutputDownloadAlloc(
+  ctx: CodecOpsContext,
+  requestId: number,
+  slot: MediaCodecSlot,
+  outputId: number,
+  size: number,
+) {
+  const existingPending = slot.pendingReads.get(requestId)
+  if (existingPending && !existingPending.cancelled) {
+    emitReadError(
+      ctx,
+      requestId,
+      slot.id,
+      outputId,
+      MEDIA_ERRNO.busy,
+      RetryDisposition.RETRY_AFTER_DRAIN,
+    )
+    return undefined
+  }
+  const alloc = ctx.downloadArena.serviceBeginDownloadWrite(size, slot.id)
+  if (!alloc) {
+    emitReadError(
+      ctx,
+      requestId,
+      slot.id,
+      outputId,
+      MEDIA_ERRNO.again,
+      RetryDisposition.RETRY_AFTER_DRAIN,
+    )
+    return undefined
+  }
+  return alloc
+}
+
 function readAudioOutput(
   ctx: CodecOpsContext,
   cmd: DecodedMediaCommand,
@@ -788,18 +822,8 @@ function readAudioOutput(
     )
     return
   }
-  const alloc = ctx.downloadArena.serviceBeginDownloadWrite(size, slot.id)
-  if (!alloc) {
-    emitReadError(
-      ctx,
-      cmd.requestId,
-      slot.id,
-      record.outputId,
-      MEDIA_ERRNO.again,
-      RetryDisposition.RETRY_AFTER_DRAIN,
-    )
-    return
-  }
+  const alloc = beginOutputDownloadAlloc(ctx, cmd.requestId, slot, record.outputId, size)
+  if (!alloc) return
   try {
     audio.copyTo(alloc.view, copyOpts)
   } catch {
@@ -880,18 +904,8 @@ function readVideoOutput(
     )
     return
   }
-  const alloc = ctx.downloadArena.serviceBeginDownloadWrite(size, slot.id)
-  if (!alloc) {
-    emitReadError(
-      ctx,
-      cmd.requestId,
-      slot.id,
-      record.outputId,
-      MEDIA_ERRNO.again,
-      RetryDisposition.RETRY_AFTER_DRAIN,
-    )
-    return
-  }
+  const alloc = beginOutputDownloadAlloc(ctx, cmd.requestId, slot, record.outputId, size)
+  if (!alloc) return
 
   const key = rangeKeyOf(alloc.handle.slotId, alloc.handle.generation)
   record.activeCopies++
@@ -942,7 +956,9 @@ function settleVideoCopy(
   layout: readonly { readonly offset: number; readonly stride: number }[] | undefined,
   ok: boolean,
 ): void {
-  slot.pendingReads.delete(pending.requestId)
+  if (slot.pendingReads.get(pending.requestId) === pending) {
+    slot.pendingReads.delete(pending.requestId)
+  }
   const shouldClose = pending.cancelled || autoRelease || !ctx.isLive()
   if (!ctx.isLive()) {
     // Sealed/retired connection: close frame without touching shared memory.
@@ -1089,7 +1105,9 @@ export function handleFlush(ctx: CodecOpsContext, cmd: DecodedMediaCommand): voi
           return undefined
         slot.pendingFlush = undefined
         const errno = pending.failedErrno ?? MEDIA_ERRNO.io
-        if (slot.state !== MediaCodecState.FAULTED) slot.state = MediaCodecState.FAULTED
+        if (slot.state !== MediaCodecState.FAULTED) {
+          faultCodecSlot(ctx, slot, errno, "Codec flush failed")
+        }
         reply(errno, RetryDisposition.PERMANENT)
         return undefined
       })
@@ -1100,6 +1118,10 @@ export function handleFlush(ctx: CodecOpsContext, cmd: DecodedMediaCommand): voi
 /** Pumps queued encoded chunks into `downloadArena` and finalizes `FLUSH` once drained or timed out. */
 export function pumpSlotEncodedOutputs(ctx: CodecOpsContext, slot: MediaCodecSlot): void {
   ctx.reapReleasedRanges(slot)
+  if (slot.state === MediaCodecState.FAULTED || slot.state === MediaCodecState.CLOSED) {
+    ctx.slots.dropQueuedEncoded(slot)
+    return
+  }
   while (slot.queuedEncoded.length > 0) {
     const next = slot.queuedEncoded[0]!
     const alloc = ctx.downloadArena.serviceBeginDownloadWrite(next.bytes.byteLength, slot.id)

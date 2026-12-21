@@ -74,6 +74,25 @@ function withheldFinalization(budget: number) {
   return { runtime, collect }
 }
 
+async function waitForReplies(
+  driver: GuestMediaDriver,
+  connId: number,
+  minCount: number,
+  timeoutMs = 2000,
+) {
+  const deadline = Date.now() + timeoutMs
+  const collected: ReturnType<GuestMediaDriver["drainReplies"]>["replies"] = []
+  while (collected.length < minCount) {
+    for (const r of driver.drainReplies(connId).replies) collected.push(r)
+    if (collected.length >= minCount) return collected
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out waiting for ${minCount} replies (got ${collected.length})`)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2))
+  }
+  return collected
+}
+
 describe("MediaOwner lifecycle, fence teardown, and shared-memory ledger accounting", () => {
   test("lazy Worker spawn (0 Workers on owner/session/grant) and healthy retirement order before fence.close and terminate", async () => {
     const codecs = createFakeCodecController()
@@ -199,10 +218,10 @@ describe("MediaOwner lifecycle, fence teardown, and shared-memory ledger account
       expect(ring.terminal()?.reason).toBe(GPU_TERMINAL.service)
     }
 
-    // All affected charges across BOTH connections became permanent unproven debt!
-    expect(runtime.snapshot().debtBytes).toBe(totalReserved)
+    // All affected charges across BOTH connections plus the 64 B reader fence became permanent unproven debt!
+    expect(runtime.snapshot().debtBytes).toBe(totalReserved + 64)
     await owner.dispose().catch(() => {})
-    expect(runtime.snapshot().debtBytes).toBe(totalReserved)
+    expect(runtime.snapshot().debtBytes).toBe(totalReserved + 64)
   })
 
   test("P1 #1: disposing a posted grant during forced join never refunds charges to zero", async () => {
@@ -228,11 +247,11 @@ describe("MediaOwner lifecycle, fence teardown, and shared-memory ledger account
     grant.dispose()
     await grant.retired()
 
-    // Even if guest stop proves clean, serviceProven() MUST be false and all 6,619,456 bytes stay unproven debt!
+    // Even if guest stop proves clean, serviceProven() MUST be false and all grant + fence bytes stay unproven debt!
     expect(grant.serviceProven()).toBe(false)
     grant.settleGuestStop({ guestProven: true, everPosted: true, exposed: false })
-    expect(runtime.snapshot().debtBytes).toBe(6_619_456)
-    expect(runtime.snapshot().reservedBytes).toBe(6_619_456)
+    expect(runtime.snapshot().debtBytes).toBe(6_619_456 + 64)
+    expect(runtime.snapshot().reservedBytes).toBe(6_619_456 + 64)
     await owner.dispose().catch(() => {})
   })
 
@@ -310,8 +329,7 @@ describe("MediaOwner lifecycle, fence teardown, and shared-memory ledger account
         kind: MediaCodecKind.VIDEO_DECODER,
         config: { codec: "avc1.42001F", codedWidth: 16, codedHeight: 16 },
       })
-      await new Promise((r) => setTimeout(r, 40))
-      const opened = driver.drainReplies(1).replies
+      const opened = await waitForReplies(driver, 1, 1)
       expect(opened[0]!.opcode).toBe(MediaReplyOpcode.OPEN_CODEC)
       const dec = codecs.decoders[0]!
 
@@ -319,8 +337,7 @@ describe("MediaOwner lifecycle, fence teardown, and shared-memory ledger account
       for (let i = 0; i < MEDIA_LIMITS.maxHeldOutputsBounded + 1; i++) {
         dec.emitOutput(codecs.makeFrame({ timestamp: i }))
       }
-      await new Promise((r) => setTimeout(r, 40))
-      const replies = driver.drainReplies(1).replies
+      const replies = await waitForReplies(driver, 1, MEDIA_LIMITS.maxHeldOutputsBounded + 1)
       const frames = replies.filter((r) => r.opcode === MediaReplyOpcode.OUTPUT_VIDEO_FRAME)
       const errs = replies.filter((r) => r.opcode === MediaReplyOpcode.CODEC_ERROR)
       expect(frames.length).toBe(MEDIA_LIMITS.maxHeldOutputsBounded)
@@ -449,6 +466,129 @@ describe("MediaOwner lifecycle, fence teardown, and shared-memory ledger account
     } finally {
       await owner.dispose()
     }
+  })
+
+  test("R2 P1 #1: delayed CLOSED cancellation ack arriving after grant.dispose() keeps grant attached for RETIRED without hurting live sibling", async () => {
+    const codecs = createFakeCodecController()
+    const host = createInProcessMediaHost({ env: codecs.env, bounded: true })
+    let releaseDelayedClosed: (() => void) | undefined
+    let releaseDelayedRevoke: (() => void) | undefined
+    const owner = createMediaOwner(() => {}, {
+      workerFactory: () => {
+        const inner = host.workerFactory()
+        let ownerOnMessage: ((event: { readonly data: unknown }) => void) | null = null
+        return {
+          get onmessage() {
+            return ownerOnMessage
+          },
+          set onmessage(fn) {
+            ownerOnMessage = fn
+            inner.onmessage = (event) => {
+              const reply = event.data as { readonly type?: string; readonly grant?: number }
+              if (reply.type === "closed" && reply.grant === 1 && !releaseDelayedClosed) {
+                releaseDelayedClosed = () => ownerOnMessage?.(event)
+                return
+              }
+              ownerOnMessage?.(event)
+            }
+          },
+          get onerror() {
+            return inner.onerror
+          },
+          set onerror(fn) {
+            inner.onerror = fn
+          },
+          postMessage(msg) {
+            if (msg.type === "revoke" && msg.grant === 1) {
+              releaseDelayedRevoke = () => inner.postMessage(msg)
+              return
+            }
+            inner.postMessage(msg)
+          },
+          terminate: () => inner.terminate(),
+        }
+      },
+      retireTimeoutMs: 500,
+      joinTimeoutMs: 120,
+    })
+
+    const grantA = owner.media.grant({
+      allowSmallTestArena: true,
+      uploadArenaBytes: 65536,
+      downloadArenaBytes: 65536,
+    })
+    const grantB = owner.media.grant({
+      allowSmallTestArena: true,
+      uploadArenaBytes: 65536,
+      downloadArenaBytes: 65536,
+    })
+    try {
+      // Open both grants on the shared Worker.
+      grantA.connection.port.postMessage({ type: "open", id: 1 })
+      grantB.connection.port.postMessage({ type: "open", id: 1 })
+      await flushMicrotasks(6)
+      Atomics.store(
+        new Int32Array(grantB.connection.shared.control, 0, 16),
+        OpenControl.claim,
+        OpenClaim.open,
+      )
+
+      // Interrupt grantA's open -> CANCEL_OPEN processed by Worker, CLOSED ack held in flight.
+      grantA.connection.port.postMessage({ type: "cancel-open", id: 1 })
+      await flushMicrotasks(6)
+      expect(releaseDelayedClosed).toBeDefined()
+
+      // Dispose grantA BEFORE delayed CLOSED arrives, then deliver CLOSED BEFORE RETIRED!
+      grantA.dispose()
+      await flushMicrotasks(2)
+      expect(releaseDelayedRevoke).toBeDefined()
+      releaseDelayedClosed!()
+      await flushMicrotasks(2)
+      releaseDelayedRevoke!()
+      await grantA.retired()
+      expect(grantA.serviceProven()).toBe(true)
+      expect(host.terminatedCount()).toBe(0)
+
+      // Sibling grantB remains completely usable on the same healthy shared Worker!
+      const driverB = new GuestMediaDriver(grantB.connection)
+      driverB.sendCommand(1, MediaCommandOpcode.CODEC_OPEN, {
+        kind: MediaCodecKind.VIDEO_DECODER,
+        config: { codec: "avc1.42001F", codedWidth: 16, codedHeight: 16 },
+      })
+      const sibOpened = await waitForReplies(driverB, 1, 1)
+      expect(sibOpened[0]!.opcode).toBe(MediaReplyOpcode.OPEN_CODEC)
+      expect(sibOpened[0]!.status).toBe(0)
+    } finally {
+      await owner.dispose()
+    }
+    expect(host.terminatedCount()).toBe(1)
+  })
+
+  test("R2 P1 #2: reader-fence allocation failure fails open() cleanly with -ENOMEM and constructs zero Workers", async () => {
+    const exactGrantBytes = 6_619_456
+    const { runtime } = withheldFinalization(exactGrantBytes)
+    let constructedWorkers = 0
+    const owner = createMediaOwner(() => {}, {
+      reservations: runtime,
+      workerFactory: () => {
+        constructedWorkers++
+        throw new Error("Worker should never be constructed when reader fence allocation fails")
+      },
+    })
+
+    // Exact budget holds 1 default grant, leaving 0 bytes for the 64-byte ServiceReaderFence!
+    const grant = owner.media.grant()
+    expect(runtime.snapshot().reservedBytes).toBe(exactGrantBytes)
+    expect(runtime.snapshot().availableBytes).toBe(0)
+
+    const control = new Int32Array(grant.connection.shared.control, 0, 16)
+    grant.connection.port.postMessage({ type: "open", id: 1 })
+    await flushMicrotasks(4)
+
+    expect(Atomics.load(control, OpenControl.status)).toBe(MEDIA_ERRNO.nomem)
+    expect(owner.media.workerStarted).toBe(false)
+    expect(constructedWorkers).toBe(0)
+    await owner.dispose()
   })
 
   test("ledger handles partial ENOMEM rollback, never-posted rollback, failed secondary after sibling post, and exposed charge GC before & after positive proofs", async () => {

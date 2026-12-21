@@ -426,9 +426,18 @@ function runVideoRoundtrip(
     }
     return true
   }
-  const countBrightBytes = (bytes: Uint8Array): number => {
+  const countBrightPixels = (bytes: Uint8Array, rows: number): number => {
     let count = 0
-    for (let i = 0; i < bytes.byteLength; i++) {
+    if (format === "BGRX" || format === "BGRA" || format === "RGBA" || format === "RGBX") {
+      // Check actual color channels (0, 1, 2), never the unused X/alpha byte at index + 3.
+      for (let i = 0; i + 3 < bytes.byteLength; i += 4) {
+        if (bytes[i]! > 180 && bytes[i + 1]! > 180 && bytes[i + 2]! > 180) count++
+      }
+      return count
+    }
+    // Planar YUV (I420 / NV12 / I422 / I444 / I420A): check actual Y luma plane samples.
+    const yLimit = Math.min(width * rows, bytes.byteLength)
+    for (let i = 0; i < yLimit; i++) {
       if (bytes[i]! > 180) count++
     }
     return count
@@ -443,7 +452,8 @@ function runVideoRoundtrip(
     const fullReply = client.awaitMatching((r) => r.requestId === fullReq, stash, "full frame fbig")
     fullFrameErrno = fullReply.status
 
-    // Read four 32-row strips cleanly via rect!
+    // Read four 32-row strips cleanly via rect, validating layout and pixels on EVERY strip!
+    validLayout = true
     for (let strip = 0; strip < 4; strip++) {
       const stripReq = client.send(MediaCommandOpcode.READ_FRAME, {
         codecId: decId,
@@ -465,9 +475,11 @@ function runVideoRoundtrip(
         length: Number(stripReply.meta.length),
       })
       readBytes += bytes.byteLength
-      nonZeroPixels += countBrightBytes(bytes)
+      const stripBright = countBrightPixels(bytes, 32)
+      if (stripBright <= 0) throw new Error(`Strip ${strip} decoded zero bright luma/RGB pixels`)
+      nonZeroPixels += stripBright
       layoutCount = Array.isArray(stripReply.meta.layout) ? stripReply.meta.layout.length : 0
-      validLayout = checkLayout(stripReply.meta.layout)
+      validLayout = validLayout && checkLayout(stripReply.meta.layout)
     }
   } else {
     const readReq = client.send(MediaCommandOpcode.READ_FRAME, {
@@ -484,7 +496,7 @@ function runVideoRoundtrip(
       length: Number(readReply.meta.length),
     })
     readBytes = bytes.byteLength
-    nonZeroPixels = countBrightBytes(bytes)
+    nonZeroPixels = countBrightPixels(bytes, height)
     layoutCount = Array.isArray(readReply.meta.layout) ? readReply.meta.layout.length : 0
     validLayout = checkLayout(readReply.meta.layout)
   }

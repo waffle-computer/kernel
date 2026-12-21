@@ -1387,4 +1387,166 @@ describe("MediaService codec epochs, continuous admission, strips, reset, and cr
     expect(codecs.closedFrames).toBe(codecs.allocatedFrames)
     expect(codecs.closedCodecs).toBe(codecs.allocatedCodecs)
   })
+
+  test("R2 P1 #3 & #4: cancelled copy settlement never erases reused requestId, and rejected FLUSH faults codec, frees staging credit, and blocks stale chunk pumping", async () => {
+    const smallData = 8192
+    const arenaBytes = 2112 + smallData
+    const { codecs, host, owner, driver, connId } = await openConnectedPair({
+      bounded: true,
+      allowSmallTestArena: true,
+      uploadArenaBytes: arenaBytes,
+      downloadArenaBytes: arenaBytes,
+    })
+    try {
+      // --- R2 P1 #3: Cancelled copy settlement must NOT erase newer read reusing requestId 42 ---
+      driver.sendCommand(connId, MediaCommandOpcode.CODEC_OPEN, {
+        kind: MediaCodecKind.VIDEO_DECODER,
+        config: { codec: "avc1.42001F", codedWidth: 16, codedHeight: 16 },
+      })
+      await flushMicrotasks(4)
+      const decId = Number(driver.drainReplies(connId).replies[0]!.meta.codecId)
+      const dec1 = codecs.decoders[0]!
+
+      codecs.deferCopyTo = true
+      dec1.emitOutput(codecs.makeFrame({ timestamp: 1 }))
+      await flushMicrotasks(2)
+      const out1 = Number(driver.drainReplies(connId).replies[0]!.meta.outputId)
+
+      // Start deferred READ_FRAME with requestId = 42.
+      driver.sendCommand(
+        connId,
+        MediaCommandOpcode.READ_FRAME,
+        { codecId: decId, outputId: out1, flags: MediaReadFlag.AUTO_RELEASE },
+        undefined,
+        42,
+      )
+      host.service()!.pumpOnce()
+      await flushMicrotasks(2)
+      expect(codecs.pendingCopies.length).toBe(1)
+      const oldCopy42 = codecs.pendingCopies.shift()!
+
+      // First RESET cancels old read 42 (-ECANCELED before RESET_DONE).
+      driver.sendCommand(connId, MediaCommandOpcode.RESET, { codecId: decId })
+      host.service()!.pumpOnce()
+      await flushMicrotasks(2)
+      const r1 = driver.drainReplies(connId).replies
+      expect(r1.some((r) => r.requestId === 42 && r.status === MEDIA_ERRNO.canceled)).toBe(true)
+      expect(r1.some((r) => r.opcode === MediaReplyOpcode.RESET_DONE)).toBe(true)
+
+      // Reconfigure fresh decoder, emit frame 2, and start a NEW deferred READ_FRAME reusing requestId = 42!
+      driver.sendCommand(connId, MediaCommandOpcode.CODEC_CONFIGURE, {
+        codecId: decId,
+        config: { codec: "avc1.42001F", codedWidth: 16, codedHeight: 16 },
+      })
+      host.service()!.pumpOnce()
+      await flushMicrotasks(4)
+      driver.drainReplies(connId)
+
+      const dec2 = codecs.decoders[1]!
+      dec2.emitOutput(codecs.makeFrame({ timestamp: 2 }))
+      await flushMicrotasks(2)
+      const out2 = Number(driver.drainReplies(connId).replies[0]!.meta.outputId)
+
+      driver.sendCommand(
+        connId,
+        MediaCommandOpcode.READ_FRAME,
+        { codecId: decId, outputId: out2, flags: MediaReadFlag.AUTO_RELEASE },
+        undefined,
+        42,
+      )
+      host.service()!.pumpOnce()
+      await flushMicrotasks(2)
+      expect(codecs.pendingCopies.length).toBe(1)
+      const newCopy42 = codecs.pendingCopies.shift()!
+
+      // Settle the OLD cancelled read 42 FIRST -> MUST NOT delete new read 42 from pendingReads!
+      oldCopy42.resolve()
+      await flushMicrotasks(4)
+      expect(driver.drainReplies(connId).replies).toEqual([])
+
+      // Issue a SECOND RESET -> new read 42 MUST still be tracked and receive -ECANCELED before RESET_DONE!
+      const secondReset = driver.sendCommand(connId, MediaCommandOpcode.RESET, { codecId: decId })
+      host.service()!.pumpOnce()
+      await flushMicrotasks(2)
+      const r2 = driver.drainReplies(connId).replies
+      const cancelIdx = r2.findIndex((r) => r.requestId === 42 && r.status === MEDIA_ERRNO.canceled)
+      const doneIdx = r2.findIndex((r) => r.requestId === secondReset.requestId)
+      expect(cancelIdx).toBeGreaterThanOrEqual(0)
+      expect(doneIdx).toBeGreaterThan(cancelIdx)
+
+      // Now settle newCopy42 -> MUST NOT publish a stale READ_DONE(42) after RESET_DONE!
+      newCopy42.resolve()
+      await flushMicrotasks(4)
+      expect(driver.drainReplies(connId).replies).toEqual([])
+      codecs.deferCopyTo = false
+
+      // --- R2 P1 #4: Rejected FLUSH routes through faultCodecSlot, closes codec, frees staging, blocks queued chunk pump ---
+      driver.sendCommand(connId, MediaCommandOpcode.CODEC_OPEN, {
+        kind: MediaCodecKind.VIDEO_ENCODER,
+        config: { codec: "avc1.42001F", width: 16, height: 16 },
+      })
+      await flushMicrotasks(4)
+      const encId = Number(driver.drainReplies(connId).replies[0]!.meta.codecId)
+      const enc = codecs.encoders[0]!
+
+      // Stage a multi-strip upload and emit two 8 KiB encoded chunks into the 8 KiB arena (2nd queues in staging!).
+      driver.sendCommand(connId, MediaCommandOpcode.BEGIN_FRAME_UPLOAD, {
+        codecId: encId,
+        uploadId: 500,
+        format: "I420",
+        codedWidth: 16,
+        codedHeight: 16,
+        totalBytes: 384,
+      })
+      host.service()!.pumpOnce()
+      await flushMicrotasks(2)
+      driver.drainReplies(connId)
+
+      enc.emitOutput(codecs.makeEncodedChunk(new Uint8Array(8192).fill(0x11), "key", 1))
+      enc.emitOutput(codecs.makeEncodedChunk(new Uint8Array(8192).fill(0x22), "delta", 2))
+      await flushMicrotasks(2)
+      const firstChunkReply = driver
+        .drainReplies(connId)
+        .replies.find((r) => r.opcode === MediaReplyOpcode.OUTPUT_CHUNK)!
+      expect(firstChunkReply).toBeDefined()
+      expect(host.service()!.creditSnapshot().stagingUsed).toBe(384 + 8192)
+
+      // Start deferred FLUSH, then reject it!
+      codecs.deferFlush = true
+      const flushReq = driver.sendCommand(connId, MediaCommandOpcode.FLUSH, { codecId: encId })
+      host.service()!.pumpOnce()
+      await flushMicrotasks(2)
+      enc.pendingFlush!.reject(new Error("Native flush hardware error"))
+      await flushMicrotasks(4)
+
+      const flushReplies = driver.drainReplies(connId).replies
+      expect(
+        flushReplies.some(
+          (r) => r.opcode === MediaReplyOpcode.CODEC_ERROR && r.status === MEDIA_ERRNO.io,
+        ),
+      ).toBe(true)
+      const flushDone = flushReplies.find((r) => r.requestId === flushReq.requestId)!
+      expect(flushDone.opcode).toBe(MediaReplyOpcode.FLUSH_DONE)
+      expect(flushDone.status).toBe(MEDIA_ERRNO.io)
+      expect(enc.closed).toBe(true)
+      // Both staged upload (384 B) and queued encoded chunk (8192 B) credit freed to 0!
+      expect(host.service()!.creditSnapshot().stagingUsed).toBe(0)
+
+      // Read first chunk to free downloadArena and pump service -> MUST NOT emit stale 2nd OUTPUT_CHUNK!
+      const readFirst = driver.arenaRead(connId, {
+        slotId: Number(firstChunkReply.meta.slotId),
+        generation: Number(firstChunkReply.meta.generation),
+        offset: Number(firstChunkReply.meta.offset),
+        length: Number(firstChunkReply.meta.byteLength),
+      })
+      expect(readFirst.status).toBe(0)
+      host.service()!.pumpOnce()
+      await flushMicrotasks(4)
+      expect(driver.drainReplies(connId).replies).toEqual([])
+    } finally {
+      await owner.dispose()
+    }
+    expect(codecs.closedFrames).toBe(codecs.allocatedFrames)
+    expect(codecs.closedCodecs).toBe(codecs.allocatedCodecs)
+  })
 })
