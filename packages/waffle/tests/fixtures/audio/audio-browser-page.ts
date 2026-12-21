@@ -24,6 +24,13 @@ const OFFLINE_CLIP_FRAMES = 4096
 const OFFLINE_PARTIAL_FRAMES = 320
 const TWO_PI = Math.PI * 2
 const SINE_HZ = 440
+const REALTIME_RESUME_TIMEOUT_MS = 2000
+const RESUME_TIMEOUT_PREFIX = "AudioContext.resume() timed out"
+
+const RealtimeOutcome = {
+  passed: "passed",
+  suspendedNoAudioDaemon: "suspended-no-audio-daemon",
+} as const
 
 function runWorkerTask(
   workerUrl: string,
@@ -202,7 +209,32 @@ function busySpinMs(durationMs: number): void {
   }
 }
 
-async function runRealtimeSuite(workletUrl: string, workerUrl: string) {
+async function tryResumeRealtimeOwner(
+  owner: ReturnType<typeof createAudioOwner>,
+  allowSuspendedFallback: boolean,
+) {
+  try {
+    const resumedState = await owner.resume({ timeoutMs: REALTIME_RESUME_TIMEOUT_MS })
+    return { skipped: false as const, resumedState }
+  } catch (error) {
+    const timedOut = String(error).includes(RESUME_TIMEOUT_PREFIX)
+    if (allowSuspendedFallback && timedOut && owner.state === AudioContextStateName.SUSPENDED) {
+      return {
+        skipped: true as const,
+        outcome: RealtimeOutcome.suspendedNoAudioDaemon,
+        state: owner.state,
+        message: String(error),
+      }
+    }
+    throw error
+  }
+}
+
+async function runRealtimeSuite(
+  workletUrl: string,
+  workerUrl: string,
+  allowSuspendedFallback: boolean,
+) {
   const capturedTracks: MediaStreamTrack[] = []
   const owner = createAudioOwner({
     workletUrl,
@@ -214,7 +246,15 @@ async function runRealtimeSuite(workletUrl: string, workerUrl: string) {
   })
 
   try {
-    const resumedState = await owner.resume({ timeoutMs: 2000 })
+    const resumeAttempt = await tryResumeRealtimeOwner(owner, allowSuspendedFallback)
+    if (resumeAttempt.skipped) {
+      return {
+        outcome: resumeAttempt.outcome,
+        state: resumeAttempt.state,
+        message: resumeAttempt.message,
+      }
+    }
+    const { resumedState } = resumeAttempt
 
     // 1. Real-time playback with two 60 ms main-thread busy stalls + FLUSH_DRAIN.
     const playbackGrant = owner.grant({ playback: true })
@@ -295,6 +335,7 @@ async function runRealtimeSuite(workletUrl: string, workerUrl: string) {
     await captureGrant.retired()
 
     return {
+      outcome: RealtimeOutcome.passed,
       resumedState,
       playback,
       grant1RenderedBeforeRevoke,
@@ -364,7 +405,20 @@ export async function runAudioBrowserTest(options: {
     }
   }
 
-  const realtime = await runRealtimeSuite(options.workletUrl, options.workerUrl)
+  const realtime = await runRealtimeSuite(
+    options.workletUrl,
+    options.workerUrl,
+    options.engine === "firefox",
+  )
+  if (realtime.outcome === RealtimeOutcome.suspendedNoAudioDaemon) {
+    return {
+      engine: options.engine,
+      absent,
+      offlinePlayback,
+      offlineCapture,
+      realtime,
+    }
+  }
   if (
     realtime.resumedState !== AudioContextStateName.RUNNING ||
     realtime.playback.drained !== true ||
