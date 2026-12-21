@@ -261,8 +261,9 @@ export function claimMediaGrant(grant: MediaGrant): OwnedMediaGrant {
 
 function clearOpeningClaim(control: Int32Array): void {
   const claim = Atomics.load(control, OpenControl.claim)
-  if (claim <= FIRST_MEDIA_CLAIM)
-    Atomics.compareExchange(control, OpenControl.claim, claim, OpenClaim.unopened)
+  if (claim > FIRST_MEDIA_CLAIM) return
+  Atomics.compareExchange(control, OpenControl.claim, claim, OpenClaim.unopened)
+  Atomics.notify(control, OpenControl.claim)
 }
 
 function publishGrantTerminal(grant: GrantRecord, reason: number): void {

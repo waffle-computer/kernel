@@ -27,6 +27,7 @@ import {
   MEDIA_ERRNO,
   MEDIA_LIMITS,
 } from "../browser/media/protocol.js"
+import type { MediaSignalHooks } from "../browser/media/guest.js"
 import { installMediaServiceWorker } from "../browser/media/service-bootstrap.js"
 import { bootstrapWorkerEntry } from "../browser/worker/bootstrap.js"
 import {
@@ -847,6 +848,58 @@ test("only the opening port can cancel, including detach before and after OPEN d
     first.port.close()
     second.port.close()
     survivor.port.close()
+    await owner.dispose()
+    grant.settleGuestStop({ everPosted: true, guestProven: true, exposed: false })
+  }
+})
+
+test("a thread waits only for its own cancelled open", async () => {
+  const { owner, grant, claim, host } = threadedGrant()
+  const first = grant.attachThread()
+  const second = grant.attachThread()
+  const connect = (
+    { port, claimToken }: typeof first,
+    hooks: MediaSignalHooks,
+    live?: () => void,
+  ) => new GuestMediaDriver({ ...grant.connection, port, claimToken }, hooks, live)
+  const sent = (type: string) => host.events.filter((event) => event === `to-worker:${type}`).length
+  let interrupted = true
+  let waiting = () => {}
+  let stopped = false
+  const interruptPending = () => {
+    waiting()
+    return interrupted
+  }
+  const opener = connect(first, { interruptPending }, () => {
+    if (stopped) throw new Error("stopped")
+  })
+  const sibling = connect(second, {})
+  try {
+    expect(opener.open().status).toBe(MEDIA_ERRNO.intr)
+    // The page cannot run between these calls, so the cancellation stays pending.
+    expect(opener.open().status).toBe(MEDIA_ERRNO.intr)
+    expect(sibling.open().status).toBe(MEDIA_ERRNO.mfile)
+    interrupted = false
+    waiting = () => {
+      stopped = true
+    }
+    expect(() => opener.open()).toThrow("stopped")
+    stopped = false
+    waiting = () => {}
+    await waitForMedia(() => claim() === OpenClaim.unopened)
+    expect(sent("open")).toBe(1)
+    expect(sent("cancel-open")).toBe(1)
+
+    interrupted = true
+    expect(opener.open().status).toBe(MEDIA_ERRNO.intr)
+    interrupted = false
+    waiting = () => grant.dispose()
+    expect(opener.open().status).toBe(MEDIA_ERRNO.pipe)
+    await grant.retired()
+    expect(grant.serviceProven()).toBe(true)
+  } finally {
+    opener.guest.detach()
+    sibling.guest.detach()
     await owner.dispose()
     grant.settleGuestStop({ everPosted: true, guestProven: true, exposed: false })
   }

@@ -1,13 +1,17 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
-import { EINVAL, ENODEV } from "../core/control/errno.js"
+import { EINTR, EINVAL, EMFILE, ENODEV } from "../core/control/errno.js"
 import * as audioOwner from "../browser/audio/owner.js"
 import { AUDIO_LIMITS } from "../browser/audio/protocol.js"
+import { MediaServiceMessageType } from "../browser/media/protocol.js"
+import type { MediaServiceRequest } from "../browser/media/service.js"
+import { DispatchFlags, RuntimeSignalMode } from "../core/control/signal-restart.js"
 import {
   SharedMemoryAdmissionError,
   type BufferCharge,
   type RuntimeReservations,
 } from "../memory/reservations.js"
 import type { HardwareOwnerLoaders } from "../runtime/audio-media.js"
+import { Signal } from "../proc/types.js"
 import { createRuntimeWith, type AudioGrant, type AudioSession, type Runtime } from "../runtime.js"
 import { rejection } from "./fixtures/catalog-mount-harness.js"
 import { hardwareGuest, hardwareImports, playbackGuest } from "./fixtures/hardware-guest.js"
@@ -319,5 +323,117 @@ test("an image whose audio buffers are refused fails to start and returns the on
   left = Infinity
   const next = await runtime.spawn("/granted", [], { audio: sessions.audio }).result
   expect(next.exit).toMatchObject({ kind: "exited", code: 0 })
+  expect(runtime.sharedMemory.snapshot().debtBytes).toBe(0)
+})
+
+/** Opens with the usual EINTR loop, then checks that the connection counts as open. */
+function retryingGuest() {
+  return compileWat(
+    "retrying.wat",
+    `(module
+    (import "runtime_media" "open" (func $open (param i32 i32) (result i32)))
+    (import "runtime_media" "close" (func $close (param i32) (result i32)))
+    (import "runtime_proc" "signal" (func $signal (param i32 i32) (result i32)))
+    (import "runtime_proc" "claim_signal" (func $claim (param i32) (result i32)))
+    (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
+    (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+    (memory (export "memory") 1 1)
+    (func (export "__waffle_signal_dispatch") (result i32)
+      (if (i32.ne (call $claim (i32.const 256)) (i32.const ${Signal.SIGUSR1}))
+        (then (return (i32.const ${DispatchFlags.NONE}))))
+      (i32.store (i32.const 128) (i32.const 64))
+      (i32.store (i32.const 132) (i32.const 1))
+      (drop (call $write (i32.const 1) (i32.const 128) (i32.const 1) (i32.const 136)))
+      (i32.const ${DispatchFlags.RAN}))
+    (func (export "_start") (local $status i32) (local $interrupted i32)
+      (drop (call $signal (i32.const ${Signal.SIGUSR1}) (i32.const ${RuntimeSignalMode.HANDLE})))
+      (loop $retry
+        (local.set $status (call $open (i32.const 0) (i32.const 64)))
+        (if (i32.eq (local.get $status) (i32.const ${-EINTR}))
+          (then
+            (local.set $interrupted (i32.const 1))
+            (br $retry))))
+      (if (local.get $status) (then (call $exit (i32.sub (i32.const 0) (local.get $status)))))
+      (if (i32.eqz (local.get $interrupted)) (then unreachable))
+      (if (i32.ne (call $open (i32.const 0) (i32.const 68)) (i32.const ${-EMFILE})) (then unreachable))
+      (if (call $close (i32.load (i32.const 64))) (then unreachable))))`,
+  )
+}
+
+/** The media Worker gets its messages only on release, so a first open and its cancel stay pending. */
+function heldMediaWorker() {
+  const opening = Promise.withResolvers<void>()
+  const cancelling = Promise.withResolvers<void>()
+  const revoking = Promise.withResolvers<void>()
+  let forward: (() => void)[] | undefined = []
+  const start = () => {
+    const worker = new Worker(mediaWorker)
+    const post = worker.postMessage.bind(worker)
+    worker.postMessage = (message: MediaServiceRequest) => {
+      if (forward) forward.push(() => post(message))
+      else post(message)
+      if (message.type === MediaServiceMessageType.OPEN) opening.resolve()
+      if (message.type === MediaServiceMessageType.CANCEL_OPEN) cancelling.resolve()
+      if (message.type === MediaServiceMessageType.REVOKE) revoking.resolve()
+    }
+    return worker
+  }
+  const release = () => {
+    const held = forward ?? []
+    forward = undefined
+    for (const send of held) send()
+  }
+  return {
+    start,
+    release,
+    opening: opening.promise,
+    cancelling: cancelling.promise,
+    revoking: revoking.promise,
+  }
+}
+
+async function interruptedOpen() {
+  const worker = heldMediaWorker()
+  const { runtime, install, sessions } = await setup(worker.start)
+  await install("/retrying", retryingGuest())
+  let handled = 0
+  let wake = () => {}
+  const command = runtime.spawn("/retrying", [], {
+    media: sessions.media,
+    stdout: {
+      onChunk: ({ length }) => {
+        handled += length
+        wake()
+      },
+    },
+  })
+  const signal = async () => {
+    const next = Promise.withResolvers<void>()
+    wake = next.resolve
+    await command.signal(Signal.SIGUSR1)
+    await Promise.race([next.promise, command.result])
+  }
+  await worker.opening
+  await signal()
+  await worker.cancelling
+  return { runtime, command, signal, worker, handled: () => handled }
+}
+
+test("retrying an interrupted media open waits for its cancellation, even through a second signal", async () => {
+  const { runtime, command, signal, worker, handled } = await interruptedOpen()
+  await signal()
+  expect(handled()).toBe(2)
+  worker.release()
+  expect((await command.result).exit).toMatchObject({ kind: "exited", code: 0 })
+  expect(runtime.sharedMemory.snapshot().debtBytes).toBe(0)
+})
+
+test("SIGKILL ends a media open that waits for an earlier cancellation", async () => {
+  const { runtime, command, worker } = await interruptedOpen()
+  const killed = command.kill()
+  // The kill has reached the process. The service can now acknowledge its retirement.
+  await worker.revoking
+  worker.release()
+  expect((await killed).exit).toMatchObject({ kind: "signaled" })
   expect(runtime.sharedMemory.snapshot().debtBytes).toBe(0)
 })

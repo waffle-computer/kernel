@@ -80,6 +80,10 @@ image whose buffers do not fit in shared memory fails to start with `ENOMEM`.
 `runtime_media.open(0, out)` writes the image's connection ID to `out`. Threads share
 one command queue and one completion queue. A concurrent second reader gets `-EBUSY`.
 
+`open` returns `-EMFILE` while another thread is opening the connection and once it is open. A
+signal cancels a pending `open`, which returns `-EINTR`. The same thread can retry at once: its
+next `open` first waits for the cancellation to finish, and a signal interrupts that wait too.
+
 | Import                                           | Operation                                                                                                       |
 | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
 | `append(id, cmd, len)`                           | Submit a framed codec command.                                                                                  |

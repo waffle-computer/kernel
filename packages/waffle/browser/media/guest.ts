@@ -17,7 +17,16 @@ import { GPU_ERRNO, GPU_TERMINAL, GpuResourceError } from "../gpu/protocol.js"
 import { RecordRing, RingResultKind } from "../gpu/ring.js"
 import { LogicalAppend } from "../gpu/transport.js"
 import { ProcessError } from "../../core/control/errors.js"
-import { EBADF, EBUSY, EINTR, EINVAL, EMFILE, ENOBUFS, ENODEV } from "../../core/control/errno.js"
+import {
+  EBADF,
+  EBUSY,
+  EINTR,
+  EINVAL,
+  EMFILE,
+  ENOBUFS,
+  ENODEV,
+  SUCCESS,
+} from "../../core/control/errno.js"
 import {
   atomicsCompareExchange,
   atomicsExchange,
@@ -348,10 +357,9 @@ export function createMediaGuest(
     return reason !== undefined ? terminalErrnoOf(reason) : -EMFILE
   }
 
-  const registry: MediaConnectionRegistry = {
-    open(flags: number, outPtr: number): number {
-      const output = guestOutput(memory, outPtr, U32_BYTES)
-      if (flags !== 0) return MEDIA_ERRNO.invalid
+  const claimOpen = (): number => {
+    for (;;) {
+      live()
       if (atomicsLoad(revocation, GrantRevocation.flag)) {
         synchronize(entry)
         return MEDIA_ERRNO.pipe
@@ -364,7 +372,21 @@ export function createMediaGuest(
         OpenClaim.unopened,
         connection.claimToken,
       )
-      if (previous !== OpenClaim.unopened) return contendingOpenErrno(previous)
+      if (previous === OpenClaim.unopened) return SUCCESS
+      if (previous !== connection.claimToken) return contendingOpenErrno(previous)
+      // Only this thread's own interrupted open leaves its token here. The page clears the
+      // claim once the service has dropped that attempt.
+      if (interruptPending && interruptPending()) return -EINTR
+      atomicsWait(entry.control, OpenControl.claim, connection.claimToken, WAIT_SLICE_MS)
+    }
+  }
+
+  const registry: MediaConnectionRegistry = {
+    open(flags: number, outPtr: number): number {
+      const output = guestOutput(memory, outPtr, U32_BYTES)
+      if (flags !== 0) return MEDIA_ERRNO.invalid
+      const refused = claimOpen()
+      if (refused !== SUCCESS) return refused
       try {
         const openMsg: MediaOpen = {
           __proto__: null,
