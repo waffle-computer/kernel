@@ -225,6 +225,8 @@ export interface SpawnRequest {
   hostTerminalMaster?: number
   /** Host command selector. The page checks the actual root and live session. */
   hostGraphics?: number
+  hostAudio?: number
+  hostMedia?: number
   /** Host-only: per-command program policy inherited by the child and its descendants. */
   hostPrograms?: CommandPrograms
 }

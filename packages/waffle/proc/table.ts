@@ -103,6 +103,9 @@ export interface ProcessRecord {
   commandPrograms?: CommandPrograms
   /** Page command selector only. A live grant belongs to the current image. */
   commandGraphics?: { readonly id: number; active(): boolean }
+  /** Resolved against the live command root before each image launch. */
+  commandAudio?: number
+  commandMedia?: number
   image: ProcessImage
   replacement?: ProcessReplacement
   /** Made by the first exec that is withdrawn while it waits for its program. */
