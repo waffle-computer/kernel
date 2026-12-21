@@ -709,8 +709,9 @@ function createActiveRegistry(context: ActiveGuestContext): AudioGuestRegistry {
       if (state === AudioSlotState.OPEN) {
         try {
           closeSlot(slot, gen, true)
-        } catch {
-          /* Continue closing remaining slots. */
+        } catch (error) {
+          rethrowStackExhaustion(error)
+          // Other close failures do not prevent closing the remaining slots.
         }
       } else if (state === AudioSlotState.OPENING) {
         cancelPendingOpen(slot, gen, live, send)

@@ -333,6 +333,7 @@ export function createMediaGuest(
     try {
       send({ __proto__: null, type: MediaMessageType.CLOSE, id: shared.id })
     } catch (error) {
+      rethrowStackExhaustion(error)
       if (!ignoreSendError) throw error
     }
   }
@@ -389,8 +390,9 @@ export function createMediaGuest(
           // Post CANCEL_OPEN before returning -EINTR so invoke dispatches outside try/catch.
           try {
             send({ __proto__: null, type: MediaMessageType.CANCEL_OPEN, id: shared.id })
-          } catch {
-            /* Best-effort cancel notification before signal dispatch. */
+          } catch (error) {
+            rethrowStackExhaustion(error)
+            // A closed port cannot receive the cancellation.
           }
           return -EINTR
         }
