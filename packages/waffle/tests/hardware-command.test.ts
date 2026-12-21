@@ -1,0 +1,179 @@
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
+import { EINVAL } from "../core/control/errno.js"
+import { createRuntime, type AudioGrant, type Runtime } from "../runtime.js"
+import { expectAbsent, hardwareGuest, hardwareImports } from "./fixtures/hardware-guest.js"
+import { compileWat } from "./fixtures/preview1-runtime.js"
+import { SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
+
+setDefaultTimeout(SUBPROCESS_TEST_MS)
+let active: Runtime | undefined
+afterEach(async () => {
+  const runtime = active
+  active = undefined
+  await runtime?.dispose()
+})
+
+async function setup() {
+  const runtime = createRuntime({
+    filesystem: { storage: "memory" },
+    workers: {
+      fs: new URL("../browser/fs-worker.ts", import.meta.url),
+      processOwner: new URL("../browser/process-owner-worker.ts", import.meta.url),
+      preview1: new URL("../browser/preview1-worker.ts", import.meta.url),
+      media: new URL("../browser/media/service-worker.ts", import.meta.url),
+    },
+  })
+  active = runtime
+  const grants: AudioGrant[] = []
+  const audio = (await runtime.audio()).createAudioSession({ playback: true }, (grant) => {
+    grants.push(grant)
+  })
+  const codecs = await runtime.media()
+  const media = codecs.createMediaSession()
+  const install = async (name: string, bytes: Promise<Uint8Array>) =>
+    runtime.filesystem.writeFile(name, await bytes, { mode: 0o755 })
+  return { runtime, grants, codecs, install, sessions: { audio, media } }
+}
+
+// Zero channels reaches argument validation only with an audio grant and needs no sound device.
+const granted = `
+  (if (i32.ne (call $audio (i32.const 0) (i32.const 32)) (i32.const ${-EINVAL})) (then unreachable))
+  (if (call $media (i32.const 0) (i32.const 64)) (then unreachable))`
+
+const closeMedia = "(if (call $close (i32.load (i32.const 64))) (then unreachable))"
+
+function launcher(replace: boolean) {
+  const request = JSON.stringify({
+    executable: "/child",
+    argv: ["/child"],
+    cwd: "/",
+    env: {},
+    fds: [],
+    ...(replace ? {} : { job: -1 }),
+  })
+  const args = `(i32.const 512) (i32.const ${request.length})`
+  const spawn = `(if (call $wait (call $job (call $spawn ${args})) (i32.const 0) (i32.const 256)) (then unreachable))`
+  return compileWat(
+    "launcher.wat",
+    `(module
+    ${replace ? hardwareImports : ""}
+    (import "runtime_fs" "cwd_route" (func (result i32)))
+    (import "runtime_proc" "spawn" (func $spawn (param i32 i32) (result i32)))
+    (import "runtime_proc" "job_of" (func $job (param i32) (result i32)))
+    (import "runtime_proc" "wait_job" (func $wait (param i32 i32 i32) (result i32)))
+    (import "runtime_proc" "exec" (func $exec (param i32 i32) (result i32)))
+    (memory (export "memory") 1 1)
+    (data (i32.const 512) "${request.replaceAll('"', "\\22")}")
+    (func (export "_start") ${replace ? `${granted} (drop (call $exec ${args})) unreachable` : spawn}))`,
+  )
+}
+
+test.each([false, true])(
+  "without sessions both devices are absent, threaded=%p",
+  async (threaded) => {
+    const { runtime, install, codecs } = await setup()
+    await install("/absent", hardwareGuest(expectAbsent, "", threaded))
+    const result = await runtime.spawn("/absent", []).result
+    expect(result.exit).toMatchObject({ kind: "exited", code: 0 })
+    expect(codecs.workerStarted).toBe(false)
+  },
+)
+
+test.each([false, true])(
+  "a selected image can use both services, threaded=%p",
+  async (threaded) => {
+    const { runtime, install, grants, sessions, codecs } = await setup()
+    await install("/selected", hardwareGuest(granted, closeMedia, threaded))
+    const result = await runtime.spawn("/selected", [], sessions).result
+    expect(result.exit).toMatchObject({ kind: "exited", code: 0 })
+    expect(grants).toHaveLength(1)
+    await grants[0]!.retired()
+    expect(codecs.workerStarted).toBe(true)
+    expect(runtime.sharedMemory.snapshot().debtBytes).toBe(0)
+  },
+)
+
+test("a PTY command passes both selections to a child without granting the parent or next command", async () => {
+  const { runtime, install, sessions, grants, codecs } = await setup()
+  await install("/shell", launcher(false))
+  await install("/child", hardwareGuest(granted, closeMedia))
+  await install("/next", hardwareGuest(expectAbsent, ""))
+  const terminal = runtime.openTerminal()
+  try {
+    const result = await runtime.spawn("/shell", [], { ...sessions, terminal }).result
+    expect(result.exit).toMatchObject({ code: 0 })
+    expect(grants).toHaveLength(1)
+    expect(codecs.workerStarted).toBe(true)
+    const next = await runtime.spawn("/next", [], { terminal }).result
+    expect(next.exit).toMatchObject({ code: 0 })
+    expect(grants).toHaveLength(1)
+  } finally {
+    await terminal.close()
+  }
+})
+
+test("exec grants a fresh pair and retires both images", async () => {
+  const { runtime, install, sessions, grants } = await setup()
+  await install("/exec", launcher(true))
+  await install("/child", hardwareGuest(granted, closeMedia))
+  const result = await runtime.spawn("/exec", [], sessions).result
+  expect(result.exit).toMatchObject({ code: 0 })
+  expect(grants).toHaveLength(2)
+  expect(grants[0]!.id).not.toBe(grants[1]!.id)
+  await Promise.all(grants.map((grant) => grant.retired()))
+  expect(runtime.sharedMemory.snapshot().debtBytes).toBe(0)
+})
+
+test("disposed sessions cannot launch another image", async () => {
+  const { runtime, sessions, install, grants, codecs } = await setup()
+  await install("/stale", hardwareGuest(expectAbsent, ""))
+  sessions.media.dispose()
+  await expect(runtime.spawn("/stale", [], sessions).result).rejects.toThrow(
+    "disposed hardware session",
+  )
+  expect(grants).toHaveLength(0)
+  expect(codecs.workerStarted).toBe(false)
+})
+
+test("SIGKILL during a media wait retires this image and leaves the sessions reusable", async () => {
+  const { runtime, sessions, install, grants } = await setup()
+  const waiting = compileWat(
+    "wait.wat",
+    `(module
+    ${hardwareImports}
+    (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
+    (import "runtime_media" "completions" (func $wait (param i32 i32 i32 i64 i32) (result i32)))
+    (memory (export "memory") 1 1)
+    (func (export "_start")
+      ${granted}
+      (i32.store (i32.const 128) (i32.const 64))
+      (i32.store (i32.const 132) (i32.const 4))
+      (if (call $write (i32.const 1) (i32.const 128) (i32.const 1) (i32.const 136)) (then unreachable))
+      (loop $pending
+        (drop (call $wait (i32.load (i32.const 64)) (i32.const 512) (i32.const 512) (i64.const -1) (i32.const 140)))
+        (br $pending))))`,
+  )
+  await install("/waiting", waiting)
+  const opened = Promise.withResolvers<void>()
+  const command = runtime.spawn("/waiting", [], {
+    ...sessions,
+    stdout: {
+      onChunk: () => {
+        opened.resolve()
+      },
+    },
+  })
+  await Promise.race([
+    opened.promise,
+    command.result.then((result) => {
+      throw new Error(`Exited before wait: ${JSON.stringify(result.exit)}`)
+    }),
+  ])
+  await command.kill()
+  expect((await command.result).exit).toMatchObject({ kind: "signaled" })
+  await grants[0]!.retired()
+  await install("/again", hardwareGuest(granted, closeMedia))
+  expect((await runtime.spawn("/again", [], sessions).result).exit).toMatchObject({ code: 0 })
+  expect(grants).toHaveLength(2)
+  expect(runtime.sharedMemory.snapshot().debtBytes).toBe(0)
+})

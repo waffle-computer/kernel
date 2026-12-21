@@ -2,6 +2,7 @@ import { mkdir, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { build } from "vite"
+import { hardwareGuest } from "./fixtures/hardware-guest.js"
 import { waffle } from "../vite.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
 import { BrowserRunnerLifecycle } from "../testing/browser-runner-lifecycle.js"
@@ -19,9 +20,8 @@ import workletUrl from "@waffle-os/runtime/workers/audio-worklet?worker&url"
 async function exercise(workers) {
   const runtime = createRuntime({ filesystem: { storage: "memory" }, workers })
   try {
-    const [audio, media] = await Promise.all([runtime.audio(), runtime.media()])
-    const { openGrants } = await import(${JSON.stringify(resolve(import.meta.dir, "fixtures/vite-grants.ts"))})
-    return await openGrants(audio.grant({ playback: true }), media.grant())
+    const { runHardwareCommands } = await import(${JSON.stringify(resolve(import.meta.dir, "fixtures/vite-grants.ts"))})
+    return await runHardwareCommands(runtime)
   } finally {
     await runtime.dispose()
   }
@@ -96,7 +96,13 @@ async function main() {
     await writeFile(join(root, "index.html"), '<script type="module" src="/main.ts"></script>')
     await writeFile(join(root, "main.ts"), consumer)
     const routes: Record<string, Blob> = {}
-    for (const { base, path } of cases) Object.assign(routes, await buildConsumer(root, base, path))
+    const ordinary = await hardwareGuest()
+    const threaded = await hardwareGuest(undefined, undefined, true)
+    for (const { base, path } of cases) {
+      Object.assign(routes, await buildConsumer(root, base, path))
+      routes[path + "private.wasm"] = new Blob([ordinary], { type: "application/wasm" })
+      routes[path + "threaded.wasm"] = new Blob([threaded], { type: "application/wasm" })
+    }
     const origin = runner.serve(routes)
     for (const { base, path } of cases) {
       const report = await runCase(runner, new URL(path, origin).href)
