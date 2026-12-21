@@ -1,3 +1,5 @@
+import { loadWafflify } from "../interrupt/wafflify.js"
+import { InterruptProfile } from "../core/interrupt-profile.js"
 import { WasmSleepImport, PREPARE_SLEEP_EXPORT } from "../memory/wasm-format.js"
 import {
   CapturedMemoryKind,
@@ -90,4 +92,38 @@ export async function sleepModule(
       ${startup}))`,
   )
   return new WebAssembly.Module(bytes)
+}
+
+export const SLEEP_ARENA = 1024
+
+export async function prepareSleepLeaf() {
+  const arena = SLEEP_ARENA
+  const args = `(i32.const ${arena}) (i32.const ${abi.static_arena.bytes})`
+  // Reading an immutable reference global keeps the rewind copy in the main module, without a companion service.
+  const bytes = await compileWat(
+    "sleep-leaf.wat",
+    `(module
+      (import "wafflify" "suspend" (func $suspend (param i32 i32) (result i32)))
+      (import "runtime_proc" "sleep_read" (func $read (param i32 i32 i32 i32) (result i32)))
+      (import "runtime_proc" "sleep_reserve" (func $reserve (param i32 i32) (result i32)))
+      (import "runtime_proc" "sleep_resume" (func $resume (result i32)))
+      (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+      (memory (export "memory") 2 4)
+      (global $ref funcref (ref.null func))
+      (data (i32.const 256) "\\00\\02\\00\\00\\07\\00\\00\\00")
+      (func (export "_start") (local $rc i32)
+        (drop (global.get $ref))
+        (loop $retry
+          (local.set $rc (call $read (i32.const 0) (i32.const 256) (i32.const 1) (i32.const 280)))
+          (if (i32.eqz (local.get $rc)) (then
+            (if (i32.ne (i32.load (i32.const 280)) (i32.const 2)) (then unreachable))
+            (call $exit (i32.load8_u (i32.const 512)))))
+          (if (i32.ne (local.get $rc) (i32.const ${SLEEP_YIELD_RC})) (then unreachable))
+          (if (call $reserve ${args}) (then unreachable))
+          (drop (call $suspend ${args}))
+          (if (call $resume) (then unreachable))
+          (br $retry))))`,
+  )
+  const prepare = await loadWafflify()
+  return prepare(bytes, InterruptProfile.Ordinary)
 }
