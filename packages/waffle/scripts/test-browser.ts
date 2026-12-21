@@ -52,6 +52,7 @@ const runners = [
   "tests/display-shm-browser-runner.ts",
   "tests/display-rebind-browser-runner.ts",
   "tests/audio-browser-runner.ts",
+  "tests/media-browser-runner.ts",
   "tests/guest-watch-browser-runner.ts",
   "tests/process-start-browser-runner.ts",
   "tests/kernel-relay-browser-runner.ts",
