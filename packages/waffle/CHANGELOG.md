@@ -1,5 +1,36 @@
 # @waffle-os/runtime
 
+## 0.0.209
+
+### Patch Changes
+
+- 0947062: Parallelize cold process activation imports and start the process-owner Worker before root adoption with owner-first cold main-Worker overlap.
+- 137e5f0: Add lazy `runtime.audio()` and `runtime.media()` facades on `Runtime`, `workers.media` and `workers.audioWorklet` options on `RuntimeOptions`, browser-only `./workers/media` and `./workers/audio-worklet` package exports, and Vite audio-worklet bundling in `waffle()`.
+- 4722538: Prewarm one expiring clean built-in preview1 main Worker spare after a private main process launches, and evict it ahead of competing Worker demand, `runtime.processes()`, `runtime.display()`, or OPFS I/O slot pressure.
+- 9a6688e: Fix a Chromium hang when site data is cleared while a workspace writes a new extent.
+- a7ffc90: Add single-savepoint `< 256 KiB` direct DiskFS complete-file publication, `Uint8Array` overloads on `RootedFilesystem.replaceFile` and `replaceContent` (with `CompletePublishOptions`, synchronous option/buffer snapshotting, and zero-copy transferable worker transport), and bounded `RootedFilesystem.statMany` (`MAX_BATCH_STAT_PATHS = 256`) with shared wire-error revival.
+- 019f24b: Add the kernel-owned `core/tz/` timezone data archive split into a synchronous startup ID index with ECMA-402 ambient `Intl` resolution and O(1) directory listing plus a lazy-loaded standard-IANA (`main`, negative-DST-preserving) slim TZif v2/v3 blob payload.
+- 0b38f38: Move per-process startup diagnostic storage out of each process directory row into a shared 16-slot tagged tail pool, shrinking default 1,024-capacity process directories from 9.18 MiB to 1.30 MiB while adding dead-producer pending diagnostic settlement and pre-reuse slot reclamation.
+- f88670c: Wire visible DiskFS staged publications into write-pressure scheduling and barrier overlap below 8 MiB, validate visible savepoint acceptance synchronously before commit, reclaim discarded stage data and metadata pages in memory without cleanup saves, and release aborted stage handles deterministically on cleanup failure.
+- 16af4cb: Scale `TtyTable`, `TtyController`, `devfs`, `/proc/<pid>/fd/*`, `LaneSupervisor`, and `VfsEventNotify` past 64 PTYs and 94 VFS lanes using self-describing fixed-length `SharedArrayBuffer` tables (rejecting growable buffers), on-demand controller arrays, lazy `ByteRing` backing, and kernel-init lane-limit derivation from `eventNotify`.
+- e2a71b7: Record continuation transport `prepare`, `restore`, and `begin` state only after the FIFO send succeeds so a throwing `PREPARE` send cannot leak `entry.parent` or leave an unhandled `prepared` rejection during rollback.
+- a84abf9: Avoid recomputing the default production Knip configuration twice on CLI startup.
+- b85e4b9: Batch burst host filesystem watch notifications in `HostWatches` with leading-edge microtask delivery, an 8 ms / 256-event / 64 KiB burst window, synchronous flushes on `sync`, `drain`, and storage park barriers, and immediate timer cancellation on explicit close and disposal.
+- fdbe1d1: Reuse the calling Worker in place on eligible single-threaded private-memory `execve`, reserving successor page budget and attach headroom before commit and deferring prior-generation refunds until physical Worker exit proof.
+- 2a647da: Grow the translated runtime network buffer in place via lazy-promoted resizable `ArrayBuffer` on unbounded runtimes while keeping exact-length copy growth on bounded runtimes.
+- 4dc5169: Skip the redundant zero-block extent flush during OPFS fresh volume format (preserving the open-intent identity barrier) and issue a contained read-only OPFS root hint after attaching I/O worker ports.
+- b557803: Speed up the WebAssembly bytecode scanner in `memory/code.ts` and `interrupt/threaded-initializer.ts` with a 256-entry opcode table, inline bitwise LEB128 decoding, and zero-allocation function body scanning while preserving all validation and policy rejections.
+- 89e1884: Optimize DiskFS CRC-32 with lazy slice-by-8 aligned word lookups, speed up `Sha256Hasher` with inline signed 32-bit operations and reusable padding/snapshot buffers, and use direct little-endian reads/writes in CoW B+tree 4 KiB page encoding and decoding.
+- a39c6c5: Raise the default `wasm-opt` timeout in `@waffle-os/runtime/tooling` to 30 minutes (`DEFAULT_OPTIMIZER_TIMEOUT_MS`) and add optional bounded `timeoutMs` / `optimizerTimeoutMs` overrides (up to `MAX_OPTIMIZER_TIMEOUT_MS`) for large Wasm modules.
+- 1f4639e: Unify per-image shared control buffer settlement across main, restore, in-place, and secondary Worker launches (including `TerminalOutputReader`, `TerminalOutputBudget.order`, secondary `claim`, and per-image `EXEC_COMPLETION_BYTES` buffers reused across `exec` and child-mode `forkExec`), and track physical-Worker Part B pipe buffer accounting per stable allocation identity across pipe reuse and root retirement.
+- 3b6567f: Add bounded, zeroed-before-reuse `SharedArrayBuffer` slab pools backed by `BufferCharge.idle()` / `reclaim()` ledger eviction for proven-unmapped filesystem lanes and slot tables (separating recycled slot-table charges from fresh cell charges), guest-only process owner request areas (capped at 32 KiB grown body, strictly excluding command areas), and page-retired terminal output rings, each capped at 8 entries with a 30 s idle expiry timer and immediate flush on runtime disposal.
+- e096b73: Optimize SHM software display BGRA-to-RGBA swizzle with split opaque and premultiplied `Uint32Array` word loops, an exact 256-entry reciprocal unpremultiply LUT, and unaligned byte fallbacks.
+- 4197de3: Pack private continuation `fork()` memory snapshots into 4 KiB sparse non-zero pages (falling back to a full dense buffer above 75% occupancy) and overlap private child restore preparation with parent unwind and capture.
+- f80810f: Raise the default interrupt module cache capacity to 64 entries (with a 128 MiB cap on bounded shared-memory platforms), statically bundle fork capture with lazy continuation loading, overlap worker bootstrap module imports, and memoize leased program compilation helper loads.
+- 2d7db1a: Add optional `webgpu?: boolean` (default `true`) to `RuntimeSupportOptions` so callers of `probeRuntimeSupport({ webgpu: false })` can skip WebGPU adapter and device creation while keeping the live module-Worker and `SharedArrayBuffer` check intact.
+- f85f121: Mount read-only `/usr/share/zoneinfo` (`ZoneinfoDriver`), add the unified filesystem-owned virtual `/etc/localtime` fallback symlink across VFS call paths, and add `RuntimeOptions.timezone` for per-runtime timezone configuration.
+- 94b5387: Wafflify now builds lazy rewind bodies in a companion module when a program forks. It also drops redundant branch hints from rewind bodies and simplifies uniform branches. Rebuild prepared programs with Wafflify revision 7 for continuation ABI 2 and `waffleHostInterface` 10.
+
 ## 0.0.208
 
 ### Patch Changes

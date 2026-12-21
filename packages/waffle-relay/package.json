@@ -1,6 +1,6 @@
 {
   "name": "@waffle-os/relay",
-  "version": "0.0.208",
+  "version": "0.0.209",
   "description": "Authenticated outbound TCP client for the Waffle relay.",
   "license": "MIT",
   "repository": {
