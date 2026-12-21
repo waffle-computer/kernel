@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
+import type { RuntimeWorkerMessage } from "../browser/worker/contracts.js"
+import { WorkerMessageType } from "../browser/worker/message-types.js"
 import { bytes, declareSharedMemoryPlatform } from "../memory/reservations.js"
 import { OwnerPageType } from "../proc/owner/message-types.js"
 import type { OwnerPageMessage } from "../proc/owner/service.js"
@@ -8,7 +10,7 @@ import { createRuntime } from "../runtime.js"
 import { bounded } from "../testing/page-runner/driver.js"
 import { withIsolatedLedger } from "./fixtures/fake-finalizer.js"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "./helpers/test-worker.js"
-import { prepareSleepLeaf } from "./sleep-worker-fixture.js"
+import { prepareSleepLeaf, SLEEP_ARENA } from "./sleep-worker-fixture.js"
 
 useGlobalWorkerRestore(afterEach)
 
@@ -21,7 +23,15 @@ const platform = declareSharedMemoryPlatform({
 // Observe the built-in owner without handing the process service to an adapter.
 function observeSleep() {
   const settled = Promise.withResolvers<void>()
+  const refused = Promise.withResolvers<void>()
   const trace: string[] = []
+  const hints: string[] = []
+  function observeGuest({ data }: MessageEvent<RuntimeWorkerMessage>) {
+    if (data.type === WorkerMessageType.SLEEP_ELIGIBLE) hints.push(data.type)
+    if (data.type !== WorkerMessageType.SLEEP_REFUSED) return
+    hints.push(data.type)
+    refused.resolve()
+  }
   let source: number | undefined
   function observe({ data }: MessageEvent<OwnerPageMessage>) {
     if (data.type === OwnerPageType.SLEEP_COMMITTED) source = data.joinKey.sourceImageKey
@@ -30,6 +40,7 @@ function observeSleep() {
       settled.resolve()
     }
     if (
+      data.type === OwnerPageType.SLEEP_BEGIN ||
       data.type === OwnerPageType.SLEEP_COMMITTED ||
       data.type === OwnerPageType.SLEEP_ABORTED ||
       data.type === OwnerPageType.WAKE_REQUEST ||
@@ -42,15 +53,21 @@ function observeSleep() {
     class extends Worker {
       constructor(url: string | URL, options?: WorkerOptions) {
         super(url, options)
+        if (options?.name === "waffle-preview1") this.addEventListener("message", observeGuest)
         if (options?.name === "waffle-process-owner") this.addEventListener("message", observe)
       }
     },
   )
-  return { trace, settled: settled.promise, restore }
+  return { trace, hints, settled: settled.promise, refused: refused.promise, restore }
 }
 
-async function readLine(ready: boolean) {
-  const prepared = await prepareSleepLeaf()
+const Input = { QUEUED: "queued", REFUSED: "refused", SETTLED: "settled" } as const
+
+async function readLine(point: (typeof Input)[keyof typeof Input]) {
+  const ready = point === Input.QUEUED
+  const refused = point === Input.REFUSED
+  // The generated preflight must refuse a misaligned arena before reserving an owner turn.
+  const prepared = await prepareSleepLeaf(refused ? SLEEP_ARENA + 1 : SLEEP_ARENA)
   const path = "/bin/sleep-read"
   await withIsolatedLedger(platform, async () => {
     const probe = observeSleep()
@@ -65,19 +82,35 @@ async function readLine(ready: boolean) {
       if (ready) expect(terminal.write(input)).toBe(input.length)
       const command = runtime.spawn(path, [], { terminal })
       if (!ready) {
-        await bounded(Promise.race([probe.settled, command.result]), 30_000, "idle sleep")
-        expect(probe.trace).toEqual([OwnerPageType.SLEEP_COMMITTED, OwnerPageType.IMAGE_SETTLED])
+        const signal = refused ? probe.refused : probe.settled
+        await bounded(Promise.race([signal, command.result]), 30_000, "idle sleep")
+        if (refused) expect(probe.hints).toContain(WorkerMessageType.SLEEP_REFUSED)
+        expect(probe.trace).toEqual(
+          refused
+            ? []
+            : [
+                OwnerPageType.SLEEP_BEGIN,
+                OwnerPageType.SLEEP_COMMITTED,
+                OwnerPageType.IMAGE_SETTLED,
+              ],
+        )
         expect(terminal.write(input)).toBe(input.length)
       }
       const result = await bounded(command.result, 30_000, "PTY read")
       expect(result.exit).toMatchObject({ kind: ProcessExitKind.EXITED, code: input[0] })
+      if (refused)
+        expect(probe.hints).toEqual([
+          WorkerMessageType.SLEEP_ELIGIBLE,
+          WorkerMessageType.SLEEP_REFUSED,
+        ])
       const woke = [
+        OwnerPageType.SLEEP_BEGIN,
         OwnerPageType.SLEEP_COMMITTED,
         OwnerPageType.IMAGE_SETTLED,
         OwnerPageType.WAKE_REQUEST,
         OwnerPageType.WAKE_COMMITTED,
       ]
-      expect(probe.trace).toEqual(ready ? [] : woke)
+      expect(probe.trace).toEqual(point === Input.SETTLED ? woke : [])
     } finally {
       probe.restore()
       await runtime.dispose()
@@ -85,9 +118,19 @@ async function readLine(ready: boolean) {
   })
 }
 
-test("a private process reads queued PTY input without sleeping", () => readLine(true), 90_000)
+test(
+  "a private process reads queued PTY input without sleeping",
+  () => readLine(Input.QUEUED),
+  90_000,
+)
 test(
   "a private process wakes on PTY input after its first image has settled",
-  () => readLine(false),
+  () => readLine(Input.SETTLED),
+  90_000,
+)
+
+test(
+  "preflight refusal retries the same PTY read without sleeping",
+  () => readLine(Input.REFUSED),
   90_000,
 )

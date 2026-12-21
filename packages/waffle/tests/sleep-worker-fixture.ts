@@ -1,3 +1,4 @@
+import { EINVAL } from "../core/control/errno.js"
 import { loadWafflify } from "../interrupt/wafflify.js"
 import { InterruptProfile } from "../core/interrupt-profile.js"
 import { WasmSleepImport, PREPARE_SLEEP_EXPORT } from "../memory/wasm-format.js"
@@ -96,8 +97,7 @@ export async function sleepModule(
 
 export const SLEEP_ARENA = 1024
 
-export async function prepareSleepLeaf() {
-  const arena = SLEEP_ARENA
+export async function prepareSleepLeaf(arena = SLEEP_ARENA) {
   const args = `(i32.const ${arena}) (i32.const ${abi.static_arena.bytes})`
   // Reading an immutable reference global keeps the rewind copy in the main module, without a companion service.
   const bytes = await compileWat(
@@ -119,7 +119,9 @@ export async function prepareSleepLeaf() {
             (if (i32.ne (i32.load (i32.const 280)) (i32.const 2)) (then unreachable))
             (call $exit (i32.load8_u (i32.const 512)))))
           (if (i32.ne (local.get $rc) (i32.const ${SLEEP_YIELD_RC})) (then unreachable))
-          (if (call $reserve ${args}) (then unreachable))
+          (local.set $rc (call $reserve ${args}))
+          (br_if $retry (i32.eq (local.get $rc) (i32.const ${-EINVAL})))
+          (if (local.get $rc) (then unreachable))
           (drop (call $suspend ${args}))
           (if (call $resume) (then unreachable))
           (br $retry))))`,
