@@ -29,7 +29,7 @@ import {
   wasmModuleImports,
 } from "../../proc/intrinsics.js"
 import { ProcessError } from "../../proc/types.js"
-import { encodeSnapshotReserve } from "../../proc/client/snapshot-reserve.js"
+import { encodeThreadedReserve } from "../../proc/client/threaded-reserve.js"
 import { capture } from "./capture.js"
 import {
   buildCompanionImports,
@@ -391,7 +391,11 @@ export class CommandContinuation {
     }
     let id: number
     try {
-      id = client.continuationReserve(request, dispatcher, threaded, encodeSnapshotReserve)
+      id = client.continuationReserve(
+        request,
+        dispatcher,
+        threaded ? encodeThreadedReserve : undefined,
+      )
     } catch (error) {
       this.clearLazySlots()
       checkActive()

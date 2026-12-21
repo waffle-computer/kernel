@@ -366,7 +366,7 @@ export const enforcedModules = [
   "proc/worker-client.ts",
   "proc/owner/lane.ts",
   "proc/client/fork.ts",
-  "proc/client/snapshot-reserve.ts",
+  "proc/client/threaded-reserve.ts",
   "proc/client/completion.ts",
   "proc/client/exec-access.ts",
   "proc/owner/client-lane.ts",

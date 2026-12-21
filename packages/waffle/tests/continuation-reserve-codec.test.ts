@@ -8,7 +8,7 @@ import { splitSpawnResources } from "../proc/owner/attachment.js"
 import { exportExactSpawnBindings } from "../proc/owner/exact-bindings.js"
 import { OWNER_BODY_MAX_BYTES } from "../proc/owner/lane.js"
 import { decodeOwnerRequestFrame, OwnerRequestKind } from "../proc/owner/request-codec.js"
-import { decodeSnapshotReserve, encodeSnapshotReserve } from "../proc/owner/continuation/sources.js"
+import { decodeThreadedReserve, encodeThreadedReserve } from "../proc/owner/continuation/sources.js"
 import { ProcessErrno } from "../proc/types.js"
 import { continuationBody } from "./fixtures/continuation-owner.js"
 import { openLane } from "./fixtures/relay-lane-ops.js"
@@ -27,15 +27,15 @@ function aliases(count: number) {
 
 function decoded(bytes: Uint8Array) {
   const frame = decodeOwnerRequestFrame(bytes)
-  if (frame.kind !== OwnerRequestKind.SNAPSHOT_RESERVE) throw new Error("wrong reserve opcode")
-  return decodeSnapshotReserve(frame.bytes, frame.length)
+  if (frame.kind !== OwnerRequestKind.THREADED_RESERVE) throw new Error("wrong reserve opcode")
+  return decodeThreadedReserve(frame.bytes, frame.length)
 }
 
 test("one attachment and eight bytes per alias, including the last guest slot", () => {
-  const first = encodeSnapshotReserve(aliases(1)).length
+  const first = encodeThreadedReserve(aliases(1)).length
   for (const count of [1, 2, RUNTIME_FD_BASE]) {
     const request = aliases(count)
-    const bytes = encodeSnapshotReserve(request)
+    const bytes = encodeThreadedReserve(request)
     expect(bytes.length).toBe(first + (count - 1) * 8)
     const body = decoded(bytes)
     expect(body.resources).toEqual(request.resources)
@@ -48,9 +48,9 @@ test("one attachment and eight bytes per alias, including the last guest slot", 
 
 test("the compact reserve still enforces the owner body limit before publishing", () => {
   const request = aliases(RUNTIME_FD_BASE)
-  const bytes = encodeSnapshotReserve({ ...request, argv: [""] }).length
+  const bytes = encodeThreadedReserve({ ...request, argv: [""] }).length
   const padded = (delta: number) =>
-    encodeSnapshotReserve({ ...request, argv: ["x".repeat(OWNER_BODY_MAX_BYTES - bytes + delta)] })
+    encodeThreadedReserve({ ...request, argv: ["x".repeat(OWNER_BODY_MAX_BYTES - bytes + delta)] })
   for (const delta of [-1, 0]) {
     const encoded = padded(delta)
     expect(encoded.length).toBe(OWNER_BODY_MAX_BYTES + delta)
@@ -63,7 +63,7 @@ test("bad group counts, truncated slots and ambiguous attachment references are 
   const request = aliases(2)
   const first = request.bindings[0]!
   const bad = expect.objectContaining({ errno: ProcessErrno.INVAL })
-  const bytes = encodeSnapshotReserve(request)
+  const bytes = encodeThreadedReserve(request)
   // Version and kind, group count, alias count, then pairs of u32s.
   for (const [at, value] of [
     [2, 2],
@@ -85,7 +85,7 @@ test("bad group counts, truncated slots and ambiguous attachment references are 
     [{ ...first, fd: 1 }],
     [{ ...first, sourceSlot: { fd: 0, incarnation: 0 } }],
   ]) {
-    expect(() => encodeSnapshotReserve({ ...request, bindings })).toThrow(bad)
+    expect(() => encodeThreadedReserve({ ...request, bindings })).toThrow(bad)
   }
 })
 
@@ -105,7 +105,7 @@ test(
           dropCloexec: false,
         })
         const split = splitSpawnResources(resources, undefined)
-        return encodeSnapshotReserve({
+        return encodeThreadedReserve({
           ...continuationBody,
           bindings,
           resources: split.resources,

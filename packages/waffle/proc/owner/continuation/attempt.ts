@@ -30,7 +30,7 @@ import { OWNER_MAX_REQUEST_ID, type OwnerRequestArea } from "../lane.js"
 import type { OwnerRequestBody } from "../request-codec.js"
 import { namedPipeIds, type NamedPipeFence } from "../pipes/fence.js"
 import { ResourceKind } from "../resource-kind.js"
-export { decodeSnapshotReserve } from "./sources.js"
+export { decodeThreadedReserve } from "./sources.js"
 import {
   ContinuationKind,
   buildOwnerLaunchTransport,
@@ -212,9 +212,6 @@ interface PreparedRestore {
   readonly publishedRequest: SpawnRequest
 }
 
-/** Without a snapshot, the child's table comes from what the caller exported. */
-type ForkStageOptions = { readonly forkSnapshot: true } | { readonly dropCloexec: false }
-
 type Reply = number | undefined
 
 /** A single owner turn makes each transition. Only the owner frame carries the parent's result. */
@@ -249,7 +246,6 @@ class Attempt {
     private readonly child: DirectoryStampUnit,
     private readonly prepared: PreparedSpawn,
     private readonly host: ContinuationHost,
-    private readonly stageOptions: ForkStageOptions,
     private readonly remove: () => void,
   ) {
     this.reservation = {
@@ -288,8 +284,9 @@ class Attempt {
       return
     }
     const stage: PreparedStage = {}
-    const { stageOptions } = this
-    const staging = runStagePhase(parent, prepared, undefined, true, host, stage, stageOptions)
+    const staging = runStagePhase(parent, prepared, undefined, true, host, stage, {
+      dropCloexec: false,
+    })
     this.staging = staging
     const clearStaging = () => {
       if (this.staging === staging) this.staging = undefined
@@ -387,8 +384,10 @@ class Attempt {
 
   private async copy(signal: AbortSignal): Promise<PreparedRestore> {
     const stage: PreparedStage = {}
-    const stageOptions = { ...this.stageOptions, forkSignal: signal }
-    await runStagePhase(this.parent, this.prepared, undefined, true, this.host, stage, stageOptions)
+    await runStagePhase(this.parent, this.prepared, undefined, true, this.host, stage, {
+      forkSnapshot: true,
+      forkSignal: signal,
+    })
     signal.throwIfAborted()
     const launch = this.materialize(stage)
     this.signals = captureForkSignalSnapshot(this.parent)
@@ -674,7 +673,7 @@ export class OwnerContinuations {
         request.cwd,
         parent.cgroup,
         request,
-        { deferValidation: body.forkSnapshot },
+        { deferValidation: Boolean(threaded) },
       )
       const attempt = new Attempt(
         parent,
@@ -684,7 +683,6 @@ export class OwnerContinuations {
         child,
         prepared,
         this.host,
-        body.forkSnapshot ? { forkSnapshot: true } : { dropCloexec: false },
         () => this.attempts.delete(main),
       )
       this.attempts.set(main, attempt)

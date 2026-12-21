@@ -324,7 +324,7 @@ describe("owner request codec", () => {
       "THREAD_EXIT",
       "THREAD_SIGNAL_WAIT",
       "PRLIMIT",
-      "SNAPSHOT_RESERVE",
+      "THREADED_RESERVE",
       "SLEEP_RESERVE",
       "SLEEP_FINISH",
     ])

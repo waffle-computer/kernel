@@ -16,7 +16,6 @@ import {
   exportExactExecBindings,
   exportExactSpawnBindings,
   exportLegacyBindings,
-  holdsSnapshotEndpoint,
   prepareExactExec,
   snapshotSpawnRequest,
 } from "./owner/exact-bindings.js"
@@ -1293,26 +1292,20 @@ export class WorkerProcessClient {
     return runSleepFinish(this.continuationLane(true), attemptId, errno)
   }
 
-  /**
-   * A woken image reaches its terminals only through the owner, so no export of its own can carry
-   * them. Its fork then uses the kernel's snapshot, as every fork of a threaded image does.
-   */
   continuationReserve(
     request: SpawnRequest,
     dispatcher: import("../core/control/signal-restart.js").SignalDispatcherHandle,
-    threaded: boolean,
-    encodeSnapshot: (request: import("./owner/request-codec.js").OwnerRequestBody) => Uint8Array,
+    encodeThreaded?: (request: import("./owner/request-codec.js").OwnerRequestBody) => Uint8Array,
   ): number {
-    const snapshot = threaded || holdsSnapshotEndpoint(this.options.descriptors)
     return runContinuationReserve(
       this.continuationLane(false),
       () =>
         this.ownerRequest(this.pid, request, this.options.describeSpawn?.("process"), {
           dropCloexec: false,
-          ...(snapshot ? { forkSnapshot: true } : {}),
+          ...(encodeThreaded ? { forkSnapshot: true } : {}),
         }),
       dispatcher,
-      snapshot ? encodeSnapshot : undefined,
+      encodeThreaded,
     )
   }
 
