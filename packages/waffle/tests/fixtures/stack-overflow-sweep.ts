@@ -30,16 +30,21 @@ const ARGUMENT_AT = ARGUMENTS + CHILD.length + 1
 const DIGITS = 5
 /** The first calling frame of a child that only counts its frames. */
 const PROBE = 99_999
-/** Children make calls in the last part of the probe's frames: a sixteenth, or less for a slow call. */
+/**
+ * Children make calls in the last part of the probe's frames: a sixteenth normally, or a twelfth
+ * for slow calls (`SLOW_LOCALS`) where WebKit JSC can tier `$down` up late in the probe and push
+ * the probe ~20 frames deeper than the untiered sweep children.
+ */
 const CALLING_SHARE = 16
-const SLOW_CALLING_SHARE = 32
+const SLOW_CALLING_SHARE = 12
 /** A slow call also gets larger frames, so a child makes fewer of them. */
 const SLOW_LOCALS = 512
 /**
  * A child then goes on without calls. An engine that optimises it halfway down makes its frames
- * smaller, and it would make hundreds of slow calls more.
+ * smaller, and it would make hundreds of slow calls more. Keep this above `probe / SLOW_CALLING_SHARE`
+ * on every engine (~50 on WebKit) so normal children never stop calling before overflow.
  */
-const MOST_SLOW_CALLS = 64
+const MOST_SLOW_CALLS = 96
 const IOVEC = 256
 const COUNT = 264
 const BYTE = 268
