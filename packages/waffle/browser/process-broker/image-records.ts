@@ -1,3 +1,4 @@
+import type { ContinuationImagePin } from "../../interrupt/companion-store.js"
 import type { ExecCaller } from "../../proc/table.js"
 import type { GraphicsGrant } from "../display/protocol.js"
 import type { MemberLease } from "../../group/state.js"
@@ -28,6 +29,7 @@ import type {
 } from "./threads/attachments.js"
 import type { ThreadParkHold } from "./threads/park.js"
 import type { ThreadWorkerRecord, WorkerCharge } from "./threads/worker-record.js"
+import type { CompanionTransferResponder } from "./continuation/companion-transfer.js"
 import type { StopDrain, WorkerImage } from "./worker-image.js"
 import type { ImageControlHold, NotificationStateHold } from "./exec/in-place.js"
 import type { MemoryDeclaration } from "../../memory/declarations.js"
@@ -66,6 +68,8 @@ export interface MainWorkerRecord {
  */
 export interface RuntimeChild {
   continuation?: WorkerLaunchOptions
+  continuationPin?: ContinuationImagePin
+  companionResponder?: CompanionTransferResponder
   readonly generation: number
   /** The launch's executable alias, applied to this image's spawns at page receipt. */
   readonly executableName?: (name: string) => string
@@ -209,6 +213,7 @@ export interface ThreadImageRecord {
   readonly claim: Int32Array<SharedArrayBuffer>
   readonly execCompletion: SharedArrayBuffer
   socketLane?: SocketLaneHold
+  companionResponder?: CompanionTransferResponder
   sibling?: FilesystemConnection
   wakeSignalWait?: () => void
   ownerImage?: number

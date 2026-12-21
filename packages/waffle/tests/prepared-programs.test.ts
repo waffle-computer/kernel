@@ -13,6 +13,7 @@ import {
   compileInterruptibleOwned,
 } from "../interrupt/loader-internal.js"
 import { ContinuationAbi } from "../interrupt/continuation-abi.js"
+import { readPreparedReceipt } from "../core/wasi/prepared-receipt.js"
 import { WAFFLIFY_REVISION, type PreparedReceipt } from "../interrupt/prepared.js"
 import { rewriteInterrupts } from "../interrupt/rewriter.js"
 import { bindSymbolSidecar, type WasmSymbolSidecar } from "../interrupt/symbols.js"
@@ -139,6 +140,7 @@ const mismatches: readonly (readonly [string, (receipt: PreparedReceipt) => unkn
     (r) => ({ ...r, output: { ...r.output, bytes: r.output.bytes + 1 } }),
   ],
   ["a receipt with another tool revision", (r) => ({ ...r, revision: WAFFLIFY_REVISION + 1 })],
+  ["a receipt from stale revision 6", (r) => ({ ...r, revision: 6 })],
   ["a receipt with another profile", (r) => ({ ...r, profile: InterruptProfile.Supervised })],
   [
     "a receipt with a fork profile the bytes lack",
@@ -273,10 +275,16 @@ test("a receipt that refers back to itself registers, and its program is refused
 
 test("a receipt from another tool revision names the rebuild", async () => {
   const { bytes, receipt } = await prepare(wasiCat())
-  const stale = { ...receipt, revision: WAFFLIFY_REVISION + 1 }
-  const compiling = compileInterruptibleOwned(bytes, resolveProfile, { prepared: stale })
-  await expect(compiling).rejects.toBeInstanceOf(ExecutableFormatError)
-  await expect(compiling).rejects.toThrow(/Rebuild the program package/)
+  for (const revision of [6, WAFFLIFY_REVISION + 1]) {
+    const stale = { ...receipt, revision }
+    expect(() => readPreparedReceipt(stale)).toThrow(TypeError)
+    expect(() => readPreparedReceipt(stale)).toThrow(
+      `wafflify revision ${revision}; this runtime loads revision ${WAFFLIFY_REVISION}`,
+    )
+    const compiling = compileInterruptibleOwned(bytes, resolveProfile, { prepared: stale })
+    await expect(compiling).rejects.toBeInstanceOf(ExecutableFormatError)
+    await expect(compiling).rejects.toThrow(/Rebuild the program package/)
+  }
 })
 
 test("a symbol sidecar binds to a prepared module through its receipt", async () => {

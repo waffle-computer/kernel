@@ -3050,6 +3050,11 @@ The 96-byte extended filestat, which adds a character device's number, requires
 Prepared programs from wafflify revision 5 require `waffleHostInterface` 8. Compact captures,
 grouped region stubs, per-exit sizing and the choice of outline when a target cannot be met
 change `process()` output.
+Prepared programs from wafflify revision 6 require `waffleHostInterface` 9. Dropping rewind-body
+branch hints and collapsing nonempty, gap-free uniform `route()` tables change `process()` output.
+Prepared programs from wafflify revision 7 require `waffleHostInterface` 10. Continuation ABI 2
+defers lazy rewind copies out of `main.wasm` into an on-demand companion module synthesized from
+`main`'s normal bodies and its `wafflify.rewind_map` custom section.
 
 Runtime instances that share memory must be the same build. A host page and a worker bundled
 with its own copy of `@waffle-os/runtime` (for example a prebundled shell worker) exchange pipe

@@ -96,6 +96,7 @@ use region::Target;
 use restore::groups;
 
 /// Maps the input's function indices to the output's.
+#[derive(Clone, Copy)]
 pub struct Remap {
     /// The suspend import's index in the input.
     pub suspend: u32,
@@ -139,24 +140,24 @@ pub fn type_rank(ty: ValType) -> u8 {
 
 /// Temporaries for one site's normalization. Empty unless values sit beneath its arguments.
 #[derive(Default)]
-struct SiteTemps {
-    args: Vec<u32>,
-    beneath: Vec<u32>,
-    results: Vec<u32>,
+pub(crate) struct SiteTemps {
+    pub(crate) args: Vec<u32>,
+    pub(crate) beneath: Vec<u32>,
+    pub(crate) results: Vec<u32>,
 }
 
 /// Temporaries for one routed construct.
 #[derive(Default)]
-struct NodeTemps {
-    condition: Option<u32>,
-    params: Vec<u32>,
-    outer: Vec<u32>,
+pub(crate) struct NodeTemps {
+    pub(crate) condition: Option<u32>,
+    pub(crate) params: Vec<u32>,
+    pub(crate) outer: Vec<u32>,
 }
 
 /// A pool of temporaries per value type, allocated with a stack discipline.
-struct Temps {
-    base: u32,
-    types: Vec<ValType>,
+pub(crate) struct Temps {
+    pub(crate) base: u32,
+    pub(crate) types: Vec<ValType>,
     free: BTreeMap<u8, Vec<u32>>,
 }
 
@@ -201,28 +202,28 @@ fn temp_key(ty: ValType) -> u8 {
 }
 
 /// Route planning for one function.
-struct Plan {
+pub(crate) struct Plan {
     /// Per node: its body joins its parent arm's check.
-    merged: Vec<bool>,
+    pub(crate) merged: Vec<bool>,
     /// Per node and arm: the arm hosts a routing check (the innermost arm of a chain with a site).
-    host: Vec<Vec<bool>>,
+    pub(crate) host: Vec<Vec<bool>>,
     /// Per node and arm: the head of its merge chain.
-    head: Vec<Vec<(u32, u32)>>,
+    pub(crate) head: Vec<Vec<(u32, u32)>>,
     /// Per node and arm: live sites in the arm's subtree, as (first ID, count).
-    range: Vec<Vec<(u32, u32)>>,
-    site_temps: Vec<SiteTemps>,
-    node_temps: Vec<NodeTemps>,
+    pub(crate) range: Vec<Vec<(u32, u32)>>,
+    pub(crate) site_temps: Vec<SiteTemps>,
+    pub(crate) node_temps: Vec<NodeTemps>,
     /// Per node: its parameters were spilled, so each arm reloads them.
-    spilled_params: Vec<bool>,
-    temps: Temps,
-    site_local: u32,
-    index_local: Option<u32>,
+    pub(crate) spilled_params: Vec<bool>,
+    pub(crate) temps: Temps,
+    pub(crate) site_local: u32,
+    pub(crate) index_local: Option<u32>,
     /// Per site: the locals its capture saves (live after it, its spilled values beneath and
     /// the spilled outer values of the constructs around it), in layout order.
-    site_saved: Vec<Vec<(u32, ValType)>>,
+    pub(crate) site_saved: Vec<Vec<(u32, ValType)>>,
     /// The distinct saved sets, each restored once by the entry restore, and each site's.
-    groups: Vec<Vec<(u32, ValType)>>,
-    group_of: Vec<usize>,
+    pub(crate) groups: Vec<Vec<(u32, ValType)>>,
+    pub(crate) group_of: Vec<usize>,
 }
 
 /// How a normal body captures a frame.
@@ -255,23 +256,74 @@ impl Plan {
         (self.groups, self.group_of) = groups(&self.site_saved);
         true
     }
+
+    /// Type of a local (original or temporary) in this plan.
+    pub(crate) fn local_type(&self, ir: &FunctionIr<'_>, local: u32) -> Option<ValType> {
+        if let Some(offset) = local.checked_sub(self.temps.base) {
+            return self.temps.types.get(offset as usize).copied();
+        }
+        ir.locals.get(local as usize).copied()
+    }
+
+    /// Installs authoritative per-site saved sets and rebuilds restore groups.
+    pub(crate) fn install_site_saved(&mut self, site_saved: Vec<Vec<(u32, ValType)>>) {
+        self.site_saved = site_saved;
+        (self.groups, self.group_of) = groups(&self.site_saved);
+    }
+}
+
+/// Canonical byte key for a numeric record layout, used to look up layout helpers in companions.
+pub(crate) fn layout_key(types: &[ValType]) -> Vec<u8> {
+    types.iter().map(|ty| type_rank(*ty)).collect()
+}
+
+/// Cross-module environment for companion rewind-copy emission.
+pub(crate) struct CompanionEnv {
+    pub funcs_table: u32,
+    pub copies_table: u32,
+    pub guest_tables: BTreeMap<u32, u32>,
+    /// Signature `(params, results)` of every function in `main.wasm` (`0..F_total`).
+    pub main_func_sigs: Vec<(Vec<ValType>, Vec<ValType>)>,
+    /// Signature `(params, results)` of every type index in `main.wasm`.
+    pub main_type_sigs: Vec<(Vec<ValType>, Vec<ValType>)>,
+    /// `main` final function index -> closure ordinal.
+    pub closure_by_fidx: BTreeMap<u32, u32>,
+    /// Closure ordinal -> companion local copy function index (for targets in this companion).
+    pub local_copies: BTreeMap<u32, u32>,
+    /// `main` global index -> `(slot, companion_getter_fidx)`.
+    pub global_get: BTreeMap<u32, (u32, u32)>,
+    /// `main` global index -> `(slot, companion_setter_fidx)`.
+    pub global_set: BTreeMap<u32, (u32, u32)>,
+    /// `layout_key(&types)` -> `(save_main_fidx, restore_main_fidx)`.
+    pub layout_helpers: BTreeMap<Vec<u8>, (u32, u32)>,
+}
+
+/// Target environment shared by `main` and companion emission.
+enum EmitEnv<'e> {
+    Main {
+        remap: &'e mut Remap,
+        copies: &'e Copies,
+        /// Input function index -> `main` type index.
+        func_types: &'e [u32],
+    },
+    Companion(&'e CompanionEnv),
 }
 
 /// Where the rewind copies are.
 pub struct Copies {
-    /// Function index of the first copy; a closure function's copy is at `base + ordinal`.
-    pub base: u32,
     /// Ordinal of each defined closure function, by input function index.
     pub ordinal: BTreeMap<u32, u32>,
-    /// The table of copies, by ordinal, for rewinding through an indirect site.
+    /// The `__wafflify_copies` table, by ordinal.
     pub table: u32,
 }
 
-/// A function's rewind path: its copy, whole or split.
+/// A function's rewind path: its copy (whole or split) when eager, or synthesized on demand.
 pub enum Rewind {
-    /// The copy, in the copy's slot, with its mode-test hints.
+    /// The copy, in the copy's slot.
     Whole(Patched),
     Split(Split),
+    /// Synthesized on demand from `main`'s normal body.
+    Lazy,
 }
 
 /// A copy over the split threshold.
@@ -405,6 +457,22 @@ pub struct Emitted {
     pub wide: bool,
     /// The normal body has the compact capture form.
     pub compact: bool,
+    /// Original local count (parameters + input declared locals) before pass temporaries.
+    pub orig_local_count: u32,
+    /// Layout ID per site (1 entry when `compact`, `sites` entries otherwise).
+    pub site_layouts: Vec<u32>,
+}
+
+/// Output of companion rewind-copy emission for one lazy closure ordinal.
+pub(crate) struct CompanionEmitted {
+    pub rewind: Rewind,
+    pub outlined: Vec<Outlined>,
+}
+
+struct FrameLocals {
+    values: Vec<ValType>,
+    locals: Vec<wasm_encoder::ValType>,
+    scratch: Vec<wasm_encoder::ValType>,
 }
 
 /// Labels the emitter can branch to.
@@ -427,8 +495,7 @@ struct Emitter<'e, 'a> {
     ir: &'e FunctionIr<'a>,
     plan: &'e Plan,
     shared: &'e mut Shared,
-    remap: &'e mut Remap,
-    copies: &'e Copies,
+    env: EmitEnv<'e>,
     /// Emitting the rewind copy rather than the normal body.
     copy: bool,
     /// Emitting a split copy's resume body: its prologue restored the locals, so the entry check
@@ -513,7 +580,9 @@ fn arm_range(ir: &FunctionIr<'_>, node: usize, arm: usize) -> (u32, u32) {
     (if count == 0 { 0 } else { first }, count)
 }
 
-fn plan(ir: &FunctionIr<'_>) -> Plan {
+/// Builds the structural route plan and temporary allocations without using `ir.site_live`.
+/// Returns the plan (with empty `site_saved`/`groups`/`group_of`) and each site's `site_outer`.
+pub(crate) fn plan_structural(ir: &FunctionIr<'_>) -> (Plan, Vec<Vec<u32>>) {
     let count = ir.nodes.len();
     let mut merged = vec![false; count];
     let mut spilled_params = vec![false; count];
@@ -592,25 +661,7 @@ fn plan(ir: &FunctionIr<'_>) -> Plan {
         &mut node_temps,
         &mut site_outer,
     );
-    let type_of = |local: u32| match local.checked_sub(temps.base) {
-        Some(offset) => temps.types[offset as usize],
-        None => ir.locals[local as usize],
-    };
-    let site_saved: Vec<Vec<(u32, ValType)>> = (0..ir.sites.len())
-        .map(|site| {
-            let mut saved: Vec<(u32, ValType)> = ir.site_live[site]
-                .iter()
-                .chain(&site_temps[site].beneath)
-                .chain(&site_outer[site])
-                .map(|local| (*local, type_of(*local)))
-                .collect();
-            saved.sort_by_key(|(local, ty)| (type_rank(*ty), *local));
-            saved.dedup();
-            saved
-        })
-        .collect();
-    let (groups, group_of) = groups(&site_saved);
-    Plan {
+    let plan = Plan {
         merged,
         host,
         head,
@@ -621,10 +672,35 @@ fn plan(ir: &FunctionIr<'_>) -> Plan {
         temps,
         site_local,
         index_local,
-        site_saved,
-        groups,
-        group_of,
-    }
+        site_saved: Vec::new(),
+        groups: Vec::new(),
+        group_of: Vec::new(),
+    };
+    (plan, site_outer)
+}
+
+fn plan(ir: &FunctionIr<'_>) -> Plan {
+    let (mut plan, site_outer) = plan_structural(ir);
+    let site_saved: Vec<Vec<(u32, ValType)>> = (0..ir.sites.len())
+        .map(|site| {
+            let mut saved: Vec<(u32, ValType)> = ir.site_live[site]
+                .iter()
+                .chain(&plan.site_temps[site].beneath)
+                .chain(&site_outer[site])
+                .map(|local| {
+                    let ty = plan
+                        .local_type(ir, *local)
+                        .expect("planned local index in range");
+                    (*local, ty)
+                })
+                .collect();
+            saved.sort_by_key(|(local, ty)| (type_rank(*ty), *local));
+            saved.dedup();
+            saved
+        })
+        .collect();
+    plan.install_site_saved(site_saved);
+    plan
 }
 
 /// Assigns temporaries in emission order: a routed construct's temporaries are held until it
@@ -766,43 +842,71 @@ pub struct Thresholds {
 /// Total selections per body, including an optional final selection at the default limit.
 const OUTLINE_ATTEMPTS: u32 = 4;
 
-/// Emits one closure function, splitting its copy when the copy's encoded body is over the
-/// split threshold and outlining the resume body when that is over the outline threshold.
+/// Emits one closure function for `main.wasm`. Emits its rewind copy eagerly only when
+/// `force_eager` holds or its normal body requires outlining; otherwise marks it [`Rewind::Lazy`]
+/// so the rewind copy is synthesized on demand from the normal body.
 /// Returns `None` when the function holds no live site and is left as it is.
+#[allow(clippy::too_many_arguments)]
 pub fn function(
     ir: &FunctionIr<'_>,
     shared: &mut Shared,
     remap: &mut Remap,
     copies: &Copies,
+    func_types: &[u32],
     function_id: u32,
     thresholds: Thresholds,
+    force_eager: bool,
 ) -> Result<Option<Emitted>, RuntimeError> {
     let Some(limit) = thresholds.compact_up_to else {
         return function_with(
             ir,
             shared,
-            remap,
-            copies,
+            (remap, copies, func_types),
             (function_id, thresholds),
             Capture::PerSite,
+            (force_eager, false),
         );
     };
     let args = (function_id, thresholds);
     let mark = shared.mark();
-    let Some(compact) = function_with(ir, shared, remap, copies, args, Capture::Compact)? else {
+    let Some(compact) = function_with(
+        ir,
+        shared,
+        (remap, copies, func_types),
+        args,
+        Capture::Compact,
+        (false, true),
+    )?
+    else {
         return Ok(None);
     };
     let compact_bytes = compact.function.sized();
     shared.rollback(mark);
-    let per_site = function_with(ir, shared, remap, copies, args, Capture::PerSite)?;
+    let per_site = function_with(
+        ir,
+        shared,
+        (remap, copies, func_types),
+        args,
+        Capture::PerSite,
+        (false, true),
+    )?;
     let Some(per_site) = per_site else {
         return Ok(None);
     };
-    if !compact_wins(compact_bytes, per_site.function.sized(), limit) {
-        return Ok(Some(per_site));
-    }
+    let winner = if compact_wins(compact_bytes, per_site.function.sized(), limit) {
+        Capture::Compact
+    } else {
+        Capture::PerSite
+    };
     shared.rollback(mark);
-    function_with(ir, shared, remap, copies, args, Capture::Compact)
+    function_with(
+        ir,
+        shared,
+        (remap, copies, func_types),
+        args,
+        winner,
+        (force_eager, false),
+    )
 }
 
 /// Whether a function keeps the compact form: its normal body is at most `limit` bytes once
@@ -814,10 +918,10 @@ fn compact_wins(compact_bytes: usize, per_site_bytes: usize, limit: u32) -> bool
 fn function_with(
     ir: &FunctionIr<'_>,
     shared: &mut Shared,
-    remap: &mut Remap,
-    copies: &Copies,
+    (remap, copies, func_types): (&mut Remap, &Copies, &[u32]),
     (function_id, thresholds): (u32, Thresholds),
     capture: Capture,
+    (force_eager, normal_only): (bool, bool),
 ) -> Result<Option<Emitted>, RuntimeError> {
     if ir.sites.is_empty() {
         return Ok(None);
@@ -827,6 +931,164 @@ fn function_with(
         Capture::Compact if plan.share() => Capture::Compact,
         _ => Capture::PerSite,
     };
+    let FrameLocals {
+        values,
+        locals,
+        scratch,
+    } = frame_locals(ir, &plan)?;
+    let mut layout: Vec<ValType> = Vec::new();
+    let mut largest = 0;
+    for saved in &plan.site_saved {
+        let record = runtime::record_bytes(&types_of(saved))?;
+        if record > largest {
+            largest = record;
+            layout = types_of(saved);
+        }
+    }
+    let none = Outline::default();
+    let mut emit = |body: Body, outline: &Outline, chunks: &[Range<usize>], measure: bool| {
+        let env = EmitEnv::Main {
+            remap: &mut *remap,
+            copies,
+            func_types,
+        };
+        emit_body(
+            ir,
+            &plan,
+            &mut *shared,
+            env,
+            (&values, &locals, &scratch),
+            (function_id, thresholds, capture),
+            (body, outline, chunks, measure),
+        )
+    };
+    let outlinable = values.len() <= outline::MAX_FUNCTION_VALUES;
+    let budget = Budget {
+        limit: thresholds.outline_above as usize,
+        entry: thresholds.growth.entry as usize,
+        input_over_cutoff: thresholds.input_over_cutoff,
+    };
+    let mut normal = emit(Body::Normal, &none, &[], false)?.body;
+    let outline_normal = outlinable && normal.sized() > budget.limit;
+    let mut outlined = Vec::new();
+    let (rewind, checks) = if !normal_only && (force_eager || outline_normal) {
+        let copy = emit(Body::Copy, &none, &[], false)?;
+        let checks = copy.checks;
+        let over = copy.body.sized() > thresholds.split_above as usize;
+        let rewind = if over && outlinable {
+            let prologue = prologue(&mut emit, &plan, &values, budget, &mut outlined)?;
+            let resume = outline_body(
+                &mut emit,
+                Body::Resume,
+                (ir, &values, &plan.merged, &scratch),
+                budget,
+                &mut outlined,
+            )?;
+            Rewind::Split(Split {
+                prologue,
+                params: values.clone(),
+                resume,
+            })
+        } else {
+            Rewind::Whole(copy.body)
+        };
+        (rewind, checks)
+    } else {
+        (Rewind::Lazy, 0)
+    };
+    let rewind_outlined = outlined.len() as u32;
+    if outline_normal {
+        normal = outline_body(
+            &mut emit,
+            Body::Normal,
+            (ir, &values, &plan.merged, &scratch),
+            budget,
+            &mut outlined,
+        )?;
+    }
+    let is_compact = capture == Capture::Compact && !outline_normal;
+    let site_layouts = if normal_only {
+        Vec::new()
+    } else if is_compact {
+        vec![shared.layout_id(&types_of(&plan.site_saved[0]))?]
+    } else {
+        plan.site_saved
+            .iter()
+            .map(|saved| shared.layout_id(&types_of(saved)))
+            .collect::<Result<Vec<u32>, _>>()?
+    };
+    Ok(Some(Emitted {
+        function: normal,
+        rewind,
+        outlined,
+        rewind_outlined,
+        layout,
+        sites: ir.sites.len() as u32,
+        checks,
+        wide: !outlinable,
+        compact: is_compact,
+        orig_local_count: ir.locals.len() as u32,
+        site_layouts,
+    }))
+}
+
+/// Emits one lazy function's rewind copy (whole or split/outlined) into a companion module from
+/// an authoritative `Plan`.
+pub(crate) fn companion_copy(
+    ir: &FunctionIr<'_>,
+    plan: &Plan,
+    shared: &mut Shared,
+    env: &CompanionEnv,
+    ordinal: u32,
+    thresholds: Thresholds,
+) -> Result<CompanionEmitted, RuntimeError> {
+    let FrameLocals {
+        values,
+        locals,
+        scratch,
+    } = frame_locals(ir, plan)?;
+    let none = Outline::default();
+    let mut emit = |body: Body, outline: &Outline, chunks: &[Range<usize>], measure: bool| {
+        emit_body(
+            ir,
+            plan,
+            &mut *shared,
+            EmitEnv::Companion(env),
+            (&values, &locals, &scratch),
+            (ordinal, thresholds, Capture::PerSite),
+            (body, outline, chunks, measure),
+        )
+    };
+    let outlinable = values.len() <= outline::MAX_FUNCTION_VALUES;
+    let budget = Budget {
+        limit: thresholds.outline_above as usize,
+        entry: thresholds.growth.entry as usize,
+        input_over_cutoff: false,
+    };
+    let mut outlined = Vec::new();
+    let copy = emit(Body::Copy, &none, &[], false)?;
+    let over = copy.body.sized() > thresholds.split_above as usize;
+    let rewind = if over && outlinable {
+        let prologue = prologue(&mut emit, plan, &values, budget, &mut outlined)?;
+        let resume = outline_body(
+            &mut emit,
+            Body::Resume,
+            (ir, &values, &plan.merged, &scratch),
+            budget,
+            &mut outlined,
+        )?;
+        Rewind::Split(Split {
+            prologue,
+            params: values.clone(),
+            resume,
+        })
+    } else {
+        Rewind::Whole(copy.body)
+    };
+    Ok(CompanionEmitted { rewind, outlined })
+}
+
+fn frame_locals(ir: &FunctionIr<'_>, plan: &Plan) -> Result<FrameLocals, RuntimeError> {
     let mut values: Vec<ValType> = ir.locals.clone();
     values.push(ValType::I32);
     if plan.index_local.is_some() {
@@ -845,136 +1107,94 @@ fn function_with(
     for ty in &ir.results {
         scratch.push(encode_type(*ty)?);
     }
-    let mut layout: Vec<ValType> = Vec::new();
-    let mut largest = 0;
-    for saved in &plan.site_saved {
-        let record = runtime::record_bytes(&types_of(saved))?;
-        if record > largest {
-            largest = record;
-            layout = types_of(saved);
+    Ok(FrameLocals {
+        values,
+        locals,
+        scratch,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_body(
+    ir: &FunctionIr<'_>,
+    plan: &Plan,
+    shared: &mut Shared,
+    env: EmitEnv<'_>,
+    (values, locals, scratch): (
+        &[ValType],
+        &[wasm_encoder::ValType],
+        &[wasm_encoder::ValType],
+    ),
+    (function_id, thresholds, capture): (u32, Thresholds, Capture),
+    (body, outline, chunks, measure): (Body, &Outline, &[Range<usize>], bool),
+) -> Result<Out, RuntimeError> {
+    let declared = match body {
+        Body::Normal if !outline.regions.is_empty() => {
+            locals.iter().chain(scratch).copied().collect()
         }
-    }
-    let none = Outline::default();
-    let mut emit = |body: Body, outline: &Outline, chunks: &[Range<usize>], measure: bool| {
-        let declared = match body {
-            Body::Normal if !outline.regions.is_empty() => {
-                locals.iter().chain(&scratch).copied().collect()
-            }
-            Body::Normal | Body::Copy | Body::Prologue => locals.clone(),
-            Body::Restore(_) => Vec::new(),
-            Body::Resume if outline.regions.is_empty() => Vec::new(),
-            Body::Resume | Body::Region(_) | Body::NormalRegion(_) => scratch.clone(),
-        };
-        let frame_results = match body {
-            Body::Region(region) | Body::NormalRegion(region) => {
-                outline.regions[region as usize].results(&values, &ir.results)
-            }
-            Body::Restore(_) => values.clone(),
-            _ => ir.results.clone(),
-        };
-        let mut emitter = Emitter {
-            ir,
-            plan: &plan,
-            shared: &mut *shared,
-            remap: &mut *remap,
-            copies,
-            copy: !matches!(body, Body::Normal | Body::NormalRegion(_)),
-            resume: matches!(body, Body::Resume | Body::Region(_)),
-            function_id,
-            out: Function::new_with_locals_types(declared),
-            labels: Vec::new(),
-            node_label: vec![NONE; ir.nodes.len()],
-            after_label: vec![NONE; ir.sites.len()],
-            rewind_label: vec![NONE; ir.sites.len()],
-            route_label: vec![NONE; ir.nodes.len()],
-            join_label: vec![NONE; ir.nodes.len()],
-            trampoline_label: BTreeMap::new(),
-            checks: 0,
-            hints: Vec::new(),
-            outline,
-            region: None,
-            chunks,
-            frame_results,
-            values: values.len() as u32,
-            region_label: vec![NONE; outline.regions.len()],
-            exit_label: Vec::new(),
-            captured_label: NONE,
-            capture,
-            capture_label: NONE,
-            calls: Vec::new(),
-            measure: measure.then(|| Measure::new(ir)),
-            growth: thresholds.growth,
-            grown: thresholds.growth.entry as usize,
-            widest: 0,
-        };
-        match body {
-            Body::Prologue => emitter.prologue()?,
-            Body::Restore(chunk) => emitter.restore_function(chunk)?,
-            Body::Region(region) | Body::NormalRegion(region) => emitter.region_body(region)?,
-            _ => emitter.body()?,
+        Body::Normal | Body::Copy | Body::Prologue => locals.to_vec(),
+        Body::Restore(_) => Vec::new(),
+        Body::Resume if outline.regions.is_empty() => Vec::new(),
+        Body::Resume | Body::Region(_) | Body::NormalRegion(_) => scratch.to_vec(),
+    };
+    let frame_results = match body {
+        Body::Region(region) | Body::NormalRegion(region) => {
+            outline.regions[region as usize].results(values, &ir.results)
         }
-        Ok(Out {
-            body: Patched {
-                body: emitter.out,
-                hints: emitter.hints,
-                calls: emitter.calls,
-                grown: emitter.grown,
-                widest: emitter.widest,
-            },
-            checks: emitter.checks,
-            measure: emitter.measure,
-        })
+        Body::Restore(_) => values.to_vec(),
+        _ => ir.results.clone(),
     };
-    let outlinable = values.len() <= outline::MAX_FUNCTION_VALUES;
-    let budget = Budget {
-        limit: thresholds.outline_above as usize,
-        entry: thresholds.growth.entry as usize,
-        input_over_cutoff: thresholds.input_over_cutoff,
+    let mut emitter = Emitter {
+        ir,
+        plan,
+        shared,
+        env,
+        copy: !matches!(body, Body::Normal | Body::NormalRegion(_)),
+        resume: matches!(body, Body::Resume | Body::Region(_)),
+        function_id,
+        out: Function::new_with_locals_types(declared),
+        labels: Vec::new(),
+        node_label: vec![NONE; ir.nodes.len()],
+        after_label: vec![NONE; ir.sites.len()],
+        rewind_label: vec![NONE; ir.sites.len()],
+        route_label: vec![NONE; ir.nodes.len()],
+        join_label: vec![NONE; ir.nodes.len()],
+        trampoline_label: BTreeMap::new(),
+        checks: 0,
+        hints: Vec::new(),
+        outline,
+        region: None,
+        chunks,
+        frame_results,
+        values: values.len() as u32,
+        region_label: vec![NONE; outline.regions.len()],
+        exit_label: Vec::new(),
+        captured_label: NONE,
+        capture,
+        capture_label: NONE,
+        calls: Vec::new(),
+        measure: measure.then(|| Measure::new(ir)),
+        growth: thresholds.growth,
+        grown: thresholds.growth.entry as usize,
+        widest: 0,
     };
-    let mut outlined = Vec::new();
-    let copy = emit(Body::Copy, &none, &[], false)?;
-    let checks = copy.checks;
-    let over = copy.body.sized() > thresholds.split_above as usize;
-    let rewind = if over && outlinable {
-        let prologue = prologue(&mut emit, &plan, &values, budget, &mut outlined)?;
-        let resume = outline_body(
-            &mut emit,
-            Body::Resume,
-            (ir, &values, &plan.merged, &scratch),
-            budget,
-            &mut outlined,
-        )?;
-        Rewind::Split(Split {
-            prologue,
-            params: values.clone(),
-            resume,
-        })
-    } else {
-        Rewind::Whole(copy.body)
-    };
-    let rewind_outlined = outlined.len() as u32;
-    let mut normal = emit(Body::Normal, &none, &[], false)?.body;
-    let outline_normal = outlinable && normal.sized() > budget.limit;
-    if outline_normal {
-        normal = outline_body(
-            &mut emit,
-            Body::Normal,
-            (ir, &values, &plan.merged, &scratch),
-            budget,
-            &mut outlined,
-        )?;
+    match body {
+        Body::Prologue => emitter.prologue()?,
+        Body::Restore(chunk) => emitter.restore_function(chunk)?,
+        Body::Region(region) | Body::NormalRegion(region) => emitter.region_body(region)?,
+        _ => emitter.body()?,
     }
-    Ok(Some(Emitted {
-        function: normal,
-        rewind,
-        outlined,
-        rewind_outlined,
-        layout,
-        sites: ir.sites.len() as u32,
-        checks,
-        wide: !outlinable,
-        compact: capture == Capture::Compact && !outline_normal,
-    }))
+    Ok(Out {
+        body: Patched {
+            body: emitter.out,
+            hints: emitter.hints,
+            calls: emitter.calls,
+            grown: emitter.grown,
+            widest: emitter.widest,
+        },
+        checks: emitter.checks,
+        measure: emitter.measure,
+    })
 }
 
 /// Emits one body: `(body, regions, restore functions, measure)`.
@@ -1157,7 +1377,7 @@ fn outline_body(
     Ok(body)
 }
 
-fn types_of(saved: &[(u32, ValType)]) -> Vec<ValType> {
+pub(crate) fn types_of(saved: &[(u32, ValType)]) -> Vec<ValType> {
     saved.iter().map(|(_, ty)| *ty).collect()
 }
 
@@ -1172,14 +1392,121 @@ impl Emitter<'_, '_> {
         self.out.instruction(instruction);
     }
 
-    /// `global.get $mode; if`, hinted not taken.
-    fn if_mode(&mut self) {
-        self.ins(self.mode());
-        self.hints.push(BranchHint {
-            branch_func_offset: self.out.byte_len() as u32,
-            branch_hint_value: NOT_TAKEN,
-        });
+    /// Reads `global_index` directly in `main`, or through the indexed getter in a companion.
+    pub(super) fn emit_global_get(&mut self, global_index: u32) -> Result<(), RuntimeError> {
+        match &self.env {
+            EmitEnv::Main { .. } => {
+                self.ins(Instruction::GlobalGet(global_index));
+                Ok(())
+            }
+            EmitEnv::Companion(env) => {
+                let &(slot, getter) = env
+                    .global_get
+                    .get(&global_index)
+                    .ok_or(RuntimeError::UnencodableOperator(0))?;
+                self.ins(Instruction::I32Const(slot as i32));
+                self.ins(Instruction::Call(getter));
+                Ok(())
+            }
+        }
+    }
+
+    /// Writes `global_index` directly in `main`, or through the indexed setter in a companion.
+    fn emit_global_set(&mut self, global_index: u32) -> Result<(), RuntimeError> {
+        match &self.env {
+            EmitEnv::Main { .. } => {
+                self.ins(Instruction::GlobalSet(global_index));
+                Ok(())
+            }
+            EmitEnv::Companion(env) => {
+                let &(slot, setter) = env
+                    .global_set
+                    .get(&global_index)
+                    .ok_or(RuntimeError::UnencodableOperator(0))?;
+                self.ins(Instruction::I32Const(slot as i32));
+                self.ins(Instruction::Call(setter));
+                Ok(())
+            }
+        }
+    }
+
+    /// Reads `$mode`.
+    pub(super) fn emit_mode(&mut self) -> Result<(), RuntimeError> {
+        self.emit_global_get(self.shared.globals.mode)
+    }
+
+    /// Reads `$top`.
+    pub(super) fn emit_top(&mut self) -> Result<(), RuntimeError> {
+        self.emit_global_get(self.shared.globals.top)
+    }
+
+    /// Calls `save_L` for `layout` directly in `main`, or via `__wafflify_funcs` in a companion.
+    fn emit_save_call(&mut self, layout: &[ValType]) -> Result<(), RuntimeError> {
+        match &self.env {
+            EmitEnv::Main { .. } => {
+                let (save, _) = self.shared.layout_helpers(layout)?;
+                self.ins(Instruction::Call(save));
+                Ok(())
+            }
+            EmitEnv::Companion(env) => {
+                let &(save_main, _) = env
+                    .layout_helpers
+                    .get(&layout_key(layout))
+                    .ok_or(RuntimeError::UnencodableOperator(0))?;
+                let ty = self
+                    .shared
+                    .types
+                    .index(&runtime::save_signature(layout), &[])?;
+                let funcs_table = env.funcs_table;
+                self.ins(Instruction::I32Const(save_main as i32));
+                self.ins(Instruction::CallIndirect {
+                    type_index: ty,
+                    table_index: funcs_table,
+                });
+                Ok(())
+            }
+        }
+    }
+
+    /// Calls `restore_L` for `layout` directly in `main`, or via `__wafflify_funcs` in a companion.
+    pub(super) fn emit_restore_call(&mut self, layout: &[ValType]) -> Result<(), RuntimeError> {
+        match &self.env {
+            EmitEnv::Main { .. } => {
+                let (_, restore) = self.shared.layout_helpers(layout)?;
+                self.ins(Instruction::Call(restore));
+                Ok(())
+            }
+            EmitEnv::Companion(env) => {
+                let &(_, restore_main) = env
+                    .layout_helpers
+                    .get(&layout_key(layout))
+                    .ok_or(RuntimeError::UnencodableOperator(0))?;
+                let ty = self
+                    .shared
+                    .types
+                    .index(&[ValType::I32], &runtime::restore_results(layout))?;
+                let funcs_table = env.funcs_table;
+                self.ins(Instruction::I32Const(restore_main as i32));
+                self.ins(Instruction::CallIndirect {
+                    type_index: ty,
+                    table_index: funcs_table,
+                });
+                Ok(())
+            }
+        }
+    }
+
+    /// `global.get $mode; if`, hinted not taken on the normal path.
+    pub(super) fn if_mode(&mut self) -> Result<(), RuntimeError> {
+        self.emit_mode()?;
+        if !self.copy {
+            self.hints.push(BranchHint {
+                branch_func_offset: self.out.byte_len() as u32,
+                branch_hint_value: NOT_TAKEN,
+            });
+        }
         self.ins(Instruction::If(BlockType::Empty));
+        Ok(())
     }
 
     fn open(&mut self, ty: BlockType, label: Label) -> u32 {
@@ -1207,10 +1534,6 @@ impl Emitter<'_, '_> {
             ([], [ty]) => BlockType::Result(encode_type(*ty)?),
             _ => BlockType::FunctionType(self.shared.types.index(params, results)?),
         })
-    }
-
-    fn mode(&self) -> Instruction<'static> {
-        Instruction::GlobalGet(self.shared.globals.mode)
     }
 
     fn body(&mut self) -> Result<(), RuntimeError> {
@@ -1245,12 +1568,11 @@ impl Emitter<'_, '_> {
         self.close();
         self.capture_label = NONE;
         let saved = self.plan.site_saved[0].clone();
-        let (save, _) = self.shared.layout_helpers(&types_of(&saved))?;
         for (local, _) in &saved {
             self.ins(Instruction::LocalGet(*local));
         }
         self.ins(Instruction::I32Const(self.function_id as i32));
-        self.ins(Instruction::Call(save));
+        self.emit_save_call(&types_of(&saved))?;
         for ty in self.ir.results.clone() {
             self.ins(zero(ty)?);
         }
@@ -1283,7 +1605,7 @@ impl Emitter<'_, '_> {
                 if stack.len() == 1 && self.region.is_some() {
                     break;
                 }
-                self.end_arm(&mut stack, node, arm);
+                self.end_arm(&mut stack, node, arm)?;
                 continue;
             };
             self.step(&mut stack, (node, arm, item), current)?;
@@ -1322,7 +1644,12 @@ impl Emitter<'_, '_> {
 
     /// The end of an arm: the next arm's `else`, or else the node's end, with a copy's implicit
     /// `else` and catch guard.
-    fn end_arm(&mut self, stack: &mut Vec<(u32, u32, usize, bool)>, node: u32, arm: u32) {
+    fn end_arm(
+        &mut self,
+        stack: &mut Vec<(u32, u32, usize, bool)>,
+        node: u32,
+        arm: u32,
+    ) -> Result<(), RuntimeError> {
         let ir = self.ir;
         self.mark(|measure, at| {
             measure.arms[node as usize][arm as usize].1 = at;
@@ -1332,18 +1659,19 @@ impl Emitter<'_, '_> {
         if (arm as usize) + 1 < self.ir.nodes[node as usize].arms.len() {
             self.ins(Instruction::Else);
             stack.push((node, arm + 1, 0, false));
-            return;
+            return Ok(());
         }
         if self.copy {
             self.implicit_else(node);
         }
         if node == 0 {
-            return;
+            return Ok(());
         }
         self.close();
         if self.copy {
-            self.catch_guard(node);
+            self.catch_guard(node)?;
         }
+        Ok(())
     }
 
     /// A child node. Before a construct that holds a site, a copy spills its operands and closes
@@ -1375,7 +1703,7 @@ impl Emitter<'_, '_> {
         }
         let data = &self.ir.nodes[node as usize];
         if data.kind == Kind::Loop && data.catch_target && !data.has_site {
-            self.guard();
+            self.guard()?;
         }
         let items = data.arms[arm as usize].items.len();
         let targets = self.targets(node, arm, 0, items);
@@ -1540,7 +1868,7 @@ impl Emitter<'_, '_> {
         let chain = self.chain(head);
         let targets = self.route_targets(&chain, first, count);
         self.checks += 1;
-        self.if_mode();
+        self.if_mode()?;
         self.labels.push(Label::Check);
         if head == (0, 0) && !self.resume {
             self.entry_restore(0..self.plan.groups.len())?;
@@ -1551,7 +1879,13 @@ impl Emitter<'_, '_> {
     }
 
     /// Branches on the site local to the label of each site from `first`; any other site traps.
+    /// A nonempty, gap-free uniform range is dominated by an earlier restore or route check of the
+    /// restored site, so a direct branch preserves the trap contract.
     fn route(&mut self, first: u32, targets: &[u32]) {
+        if let Some(label) = uniform_route_target(targets) {
+            self.ins(Instruction::Br(self.depth(label)));
+            return;
+        }
         let depths: Vec<u32> = targets
             .iter()
             .map(|label| self.depth(if *label == NONE { TRAP } else { *label }))
@@ -1565,31 +1899,32 @@ impl Emitter<'_, '_> {
         self.ins(Instruction::BrTable(Cow::Owned(depths), default));
     }
 
-    /// The capture after a site, hinted not taken. Per-site form: push the site's record through
-    /// its layout's save helper and return typed zeros. Compact form: branch to `$capture` with
-    /// the site.
+    /// The capture after a site, hinted not taken on the normal path. Per-site form: push the
+    /// site's record through its layout's save helper and return typed zeros. Compact form:
+    /// branch to `$capture` with the site.
     fn post_check(&mut self, site: u32) -> Result<(), RuntimeError> {
         if self.capture_label != NONE {
             self.ins(Instruction::I32Const(site as i32));
-            self.ins(self.mode());
-            self.hints.push(BranchHint {
-                branch_func_offset: self.out.byte_len() as u32,
-                branch_hint_value: NOT_TAKEN,
-            });
+            self.emit_mode()?;
+            if !self.copy {
+                self.hints.push(BranchHint {
+                    branch_func_offset: self.out.byte_len() as u32,
+                    branch_hint_value: NOT_TAKEN,
+                });
+            }
             self.ins(Instruction::BrIf(self.depth(self.capture_label)));
             self.ins(Instruction::Drop);
             return Ok(());
         }
-        self.if_mode();
+        self.if_mode()?;
         self.labels.push(Label::Check);
         let saved = self.plan.site_saved[site as usize].clone();
-        let (save, _) = self.shared.layout_helpers(&types_of(&saved))?;
         self.ins(Instruction::I32Const(site as i32));
         for (local, _) in &saved {
             self.ins(Instruction::LocalGet(*local));
         }
         self.ins(Instruction::I32Const(self.function_id as i32));
-        self.ins(Instruction::Call(save));
+        self.emit_save_call(&types_of(&saved))?;
         self.return_zeros()?;
         self.close();
         Ok(())
@@ -1625,17 +1960,19 @@ impl Emitter<'_, '_> {
         }
     }
 
-    fn guard(&mut self) {
-        self.if_mode();
+    fn guard(&mut self) -> Result<(), RuntimeError> {
+        self.if_mode()?;
         self.ins(Instruction::Unreachable);
         self.ins(Instruction::End);
+        Ok(())
     }
 
-    fn catch_guard(&mut self, node: u32) {
+    fn catch_guard(&mut self, node: u32) -> Result<(), RuntimeError> {
         let data = &self.ir.nodes[node as usize];
         if data.catch_target && data.kind != Kind::Loop {
-            self.guard();
+            self.guard()?;
         }
+        Ok(())
     }
 
     /// Branch depth in the output for an input label at the current point.
@@ -1682,12 +2019,14 @@ impl Emitter<'_, '_> {
 
     fn operator(&mut self, op: u32, stack: &[(u32, u32, usize, bool)]) -> Result<(), RuntimeError> {
         let operator = &self.ir.ops[op as usize];
-        let instruction = match operator {
+        match operator {
             Operator::Br { relative_depth } => {
-                Instruction::Br(self.branch_depth(*relative_depth, stack))
+                self.ins(Instruction::Br(self.branch_depth(*relative_depth, stack)));
+                return Ok(());
             }
             Operator::BrIf { relative_depth } => {
-                Instruction::BrIf(self.branch_depth(*relative_depth, stack))
+                self.ins(Instruction::BrIf(self.branch_depth(*relative_depth, stack)));
+                return Ok(());
             }
             Operator::BrTable { targets } => {
                 let depths = targets
@@ -1696,26 +2035,145 @@ impl Emitter<'_, '_> {
                     .collect::<Result<Vec<u32>, _>>()
                     .map_err(|_| RuntimeError::UnencodableOperator(op))?;
                 let default = self.branch_depth(targets.default(), stack);
-                Instruction::BrTable(Cow::Owned(depths), default)
+                self.ins(Instruction::BrTable(Cow::Owned(depths), default));
+                return Ok(());
             }
             Operator::Return if self.region.is_some() => {
-                Instruction::Br(self.exit_depth(Exit::Root))
+                self.ins(Instruction::Br(self.exit_depth(Exit::Root)));
+                return Ok(());
             }
-            other => self
-                .remap
-                .instruction(other.clone())
-                .map_err(|_| RuntimeError::UnencodableOperator(op))?,
+            _ => {}
+        }
+        if let EmitEnv::Companion(env) = self.env {
+            return self.companion_operator(op, env);
+        }
+        let EmitEnv::Main { remap, .. } = &mut self.env else {
+            unreachable!();
         };
+        let instruction = remap
+            .instruction(operator.clone())
+            .map_err(|_| RuntimeError::UnencodableOperator(op))?;
         self.put(&instruction);
         Ok(())
     }
 
-    fn call_instruction(&mut self, site: u32) -> Instruction<'static> {
-        match self.ir.sites[site as usize].callee {
-            Callee::Direct(function) => Instruction::Call(self.remap.function(function)),
-            Callee::Indirect { type_index, table } => Instruction::CallIndirect {
+    /// Emits one guest operator inside a companion, remapping calls, globals, tables and
+    /// `ref.func`, and erasing inert `elem.drop`.
+    fn companion_operator(&mut self, op: u32, env: &CompanionEnv) -> Result<(), RuntimeError> {
+        match &self.ir.ops[op as usize] {
+            Operator::Call { function_index } => {
+                self.emit_companion_call_main(*function_index, env, op)
+            }
+            Operator::CallIndirect {
                 type_index,
-                table_index: table,
+                table_index,
+            } => {
+                let (params, results) = env
+                    .main_type_sigs
+                    .get(*type_index as usize)
+                    .ok_or(RuntimeError::UnencodableOperator(op))?;
+                let comp_ty = self.shared.types.index(params, results)?;
+                let comp_table = *env
+                    .guest_tables
+                    .get(table_index)
+                    .ok_or(RuntimeError::UnencodableOperator(op))?;
+                self.ins(Instruction::CallIndirect {
+                    type_index: comp_ty,
+                    table_index: comp_table,
+                });
+                Ok(())
+            }
+            Operator::TableGet { table } => {
+                let comp_table = *env
+                    .guest_tables
+                    .get(table)
+                    .ok_or(RuntimeError::UnencodableOperator(op))?;
+                self.ins(Instruction::TableGet(comp_table));
+                Ok(())
+            }
+            Operator::TableSize { table } => {
+                let comp_table = *env
+                    .guest_tables
+                    .get(table)
+                    .ok_or(RuntimeError::UnencodableOperator(op))?;
+                self.ins(Instruction::TableSize(comp_table));
+                Ok(())
+            }
+            Operator::RefFunc { function_index } => {
+                self.ins(Instruction::I32Const(*function_index as i32));
+                self.ins(Instruction::TableGet(env.funcs_table));
+                Ok(())
+            }
+            Operator::GlobalGet { global_index } => self.emit_global_get(*global_index),
+            Operator::GlobalSet { global_index } => self.emit_global_set(*global_index),
+            Operator::ElemDrop { .. } => Ok(()),
+            Operator::MemoryInit { .. }
+            | Operator::DataDrop { .. }
+            | Operator::ReturnCall { .. }
+            | Operator::ReturnCallIndirect { .. }
+            | Operator::CallRef { .. }
+            | Operator::ReturnCallRef { .. } => Err(RuntimeError::UnencodableOperator(op)),
+            other => {
+                let instruction = RoundtripReencoder
+                    .instruction(other.clone())
+                    .map_err(|_| RuntimeError::UnencodableOperator(op))?;
+                self.put(&instruction);
+                Ok(())
+            }
+        }
+    }
+
+    fn emit_companion_call_main(
+        &mut self,
+        function_index: u32,
+        env: &CompanionEnv,
+        op: u32,
+    ) -> Result<(), RuntimeError> {
+        let (params, results) = env
+            .main_func_sigs
+            .get(function_index as usize)
+            .ok_or(RuntimeError::UnencodableOperator(op))?;
+        let comp_ty = self.shared.types.index(params, results)?;
+        self.ins(Instruction::I32Const(function_index as i32));
+        self.ins(Instruction::CallIndirect {
+            type_index: comp_ty,
+            table_index: env.funcs_table,
+        });
+        Ok(())
+    }
+
+    fn emit_normal_call(&mut self, site: u32) -> Result<(), RuntimeError> {
+        let callee = self.ir.sites[site as usize].callee;
+        match &self.env {
+            EmitEnv::Main { remap, .. } => {
+                let instruction = match callee {
+                    Callee::Direct(function) => Instruction::Call(remap.function(function)),
+                    Callee::Indirect { type_index, table } => Instruction::CallIndirect {
+                        type_index,
+                        table_index: table,
+                    },
+                };
+                self.ins(instruction);
+                Ok(())
+            }
+            EmitEnv::Companion(env) => match callee {
+                Callee::Direct(function) => self.emit_companion_call_main(function, env, 0),
+                Callee::Indirect { type_index, table } => {
+                    let (params, results) = env
+                        .main_type_sigs
+                        .get(type_index as usize)
+                        .ok_or(RuntimeError::UnencodableOperator(0))?;
+                    let comp_ty = self.shared.types.index(params, results)?;
+                    let comp_table = *env
+                        .guest_tables
+                        .get(&table)
+                        .ok_or(RuntimeError::UnencodableOperator(0))?;
+                    self.ins(Instruction::CallIndirect {
+                        type_index: comp_ty,
+                        table_index: comp_table,
+                    });
+                    Ok(())
+                }
             },
         }
     }
@@ -1743,8 +2201,7 @@ impl Emitter<'_, '_> {
                 self.ins(Instruction::LocalGet(index));
             }
         }
-        let call = self.call_instruction(site);
-        self.ins(call);
+        self.emit_normal_call(site)?;
         self.post_check(site)
     }
 
@@ -1786,25 +2243,118 @@ impl Emitter<'_, '_> {
         }
     }
 
-    /// The call a copy makes on a rewind: the callee's copy, found by the next record's
-    /// function ID for an indirect site. The leaf is its own copy.
-    fn rewind_call(&mut self, site: u32) -> Instruction<'static> {
-        match self.ir.sites[site as usize].callee {
-            Callee::Direct(function) => match self.copies.ordinal.get(&function) {
-                Some(ordinal) => Instruction::Call(self.copies.base + ordinal),
-                None => Instruction::Call(self.remap.function(function)),
-            },
+    /// The call a copy makes on a rewind: the callee's copy through `__wafflify_copies` (or
+    /// direct inside the same companion), found by the next record's function ID for an indirect
+    /// site. The leaf is its own copy.
+    fn emit_rewind_call(&mut self, site: u32) -> Result<(), RuntimeError> {
+        let callee = self.ir.sites[site as usize].callee;
+        match &self.env {
+            EmitEnv::Main { .. } => {
+                self.emit_main_rewind_call(callee);
+                Ok(())
+            }
+            EmitEnv::Companion(_) => self.emit_companion_rewind_call(callee),
+        }
+    }
+
+    fn emit_main_rewind_call(&mut self, callee: Callee) {
+        match callee {
+            Callee::Direct(function) => self.emit_main_direct_rewind_call(function),
+            Callee::Indirect { type_index, .. } => self.emit_main_indirect_rewind_call(type_index),
+        }
+    }
+
+    fn emit_main_indirect_rewind_call(&mut self, type_index: u32) {
+        let EmitEnv::Main { copies, .. } = &self.env else {
+            unreachable!();
+        };
+        let table = copies.table;
+        self.emit_top().expect("main top global is direct");
+        self.ins(Instruction::I32Const(FUNCTION_ID_FROM_TOP));
+        self.ins(Instruction::I32Sub);
+        self.ins(Instruction::I32Load(runtime::memarg(0)));
+        self.ins(Instruction::CallIndirect {
+            type_index,
+            table_index: table,
+        });
+    }
+
+    fn emit_main_direct_rewind_call(&mut self, function: u32) {
+        let EmitEnv::Main {
+            remap,
+            copies,
+            func_types,
+        } = &self.env
+        else {
+            unreachable!();
+        };
+        if let Some(&ordinal) = copies.ordinal.get(&function) {
+            let table = copies.table;
+            let type_index = func_types[function as usize];
+            self.ins(Instruction::I32Const(ordinal as i32));
+            self.ins(Instruction::CallIndirect {
+                type_index,
+                table_index: table,
+            });
+            return;
+        }
+        let target = remap.function(function);
+        self.ins(Instruction::Call(target));
+    }
+
+    fn emit_companion_rewind_call(&mut self, callee: Callee) -> Result<(), RuntimeError> {
+        match callee {
+            Callee::Direct(function) => self.emit_companion_direct_rewind_call(function),
             Callee::Indirect { type_index, .. } => {
-                self.ins(Instruction::GlobalGet(self.shared.globals.top));
-                self.ins(Instruction::I32Const(FUNCTION_ID_FROM_TOP));
-                self.ins(Instruction::I32Sub);
-                self.ins(Instruction::I32Load(runtime::memarg(0)));
-                Instruction::CallIndirect {
-                    type_index,
-                    table_index: self.copies.table,
-                }
+                self.emit_companion_indirect_rewind_call(type_index)
             }
         }
+    }
+
+    fn emit_companion_indirect_rewind_call(&mut self, type_index: u32) -> Result<(), RuntimeError> {
+        let EmitEnv::Companion(env) = &self.env else {
+            unreachable!();
+        };
+        let (params, results) = env
+            .main_type_sigs
+            .get(type_index as usize)
+            .ok_or(RuntimeError::UnencodableOperator(0))?;
+        let comp_ty = self.shared.types.index(params, results)?;
+        let copies_table = env.copies_table;
+        self.emit_top()?;
+        self.ins(Instruction::I32Const(FUNCTION_ID_FROM_TOP));
+        self.ins(Instruction::I32Sub);
+        self.ins(Instruction::I32Load(runtime::memarg(0)));
+        self.ins(Instruction::CallIndirect {
+            type_index: comp_ty,
+            table_index: copies_table,
+        });
+        Ok(())
+    }
+
+    fn emit_companion_direct_rewind_call(&mut self, function: u32) -> Result<(), RuntimeError> {
+        let EmitEnv::Companion(env) = &self.env else {
+            unreachable!();
+        };
+        let Some(&ordinal) = env.closure_by_fidx.get(&function) else {
+            return self.emit_companion_call_main(function, env, 0);
+        };
+        if let Some(&local_copy) = env.local_copies.get(&ordinal) {
+            self.ins(Instruction::Call(local_copy));
+            return Ok(());
+        }
+        let (params, results) = env
+            .main_func_sigs
+            .get(function as usize)
+            .ok_or(RuntimeError::UnencodableOperator(0))?;
+        let comp_ty = self.shared.types.index(params, results)?;
+        let copies_table = env.copies_table;
+        self.ins(Instruction::I32Const(ordinal as i32));
+        self.ins(Instruction::CallIndirect {
+            type_index: comp_ty,
+            table_index: copies_table,
+        });
+        Ok(())
     }
 
     /// A split site in the copy: normal call and `br $after`, the end of `$rw`, the rewind
@@ -1839,15 +2389,13 @@ impl Emitter<'_, '_> {
                 self.ins(Instruction::LocalGet(index));
             }
         }
-        let call = self.call_instruction(site);
-        self.ins(call);
+        self.emit_normal_call(site)?;
         self.ins(Instruction::Br(self.depth(self.after_label[site as usize])));
         self.close();
         for ty in params {
             self.ins(zero(ty)?);
         }
-        let rewind = self.rewind_call(site);
-        self.ins(rewind);
+        self.emit_rewind_call(site)?;
         self.close();
         self.post_check(site)?;
         if beneath.is_empty() {
@@ -1916,6 +2464,7 @@ impl Emitter<'_, '_> {
         let Some(open) = data.open else {
             return Ok(());
         };
+        let params = data.params.clone();
         let results = data.results.clone();
         let spilled = self.copy && self.plan.spilled_params[node as usize];
         let original = &self.ir.ops[open as usize];
@@ -1926,8 +2475,11 @@ impl Emitter<'_, '_> {
             Operator::TryTable { try_table } => try_table.ty,
             _ => wasmparser::BlockType::Empty,
         };
+        let is_companion = matches!(self.env, EmitEnv::Companion(_));
         let ty = if spilled {
             self.block_type(&[], &results)?
+        } else if is_companion {
+            self.block_type(&params, &results)?
         } else {
             RoundtripReencoder
                 .block_type(blockty)
@@ -1977,9 +2529,22 @@ impl Emitter<'_, '_> {
     }
 }
 
+/// The single label a nonempty, gap-free compiler `route()` table targets, or `None` when the
+/// table is empty, contains a `NONE` hole, or targets more than one label.
+fn uniform_route_target(targets: &[u32]) -> Option<u32> {
+    let &label = targets.first()?;
+    if label == NONE {
+        return None;
+    }
+    targets
+        .iter()
+        .all(|&target| target == label)
+        .then_some(label)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Body, Budget, OutlineCost, Patched, compact_wins};
+    use super::{Body, Budget, NONE, OutlineCost, Patched, compact_wins, uniform_route_target};
     use wasm_encoder::Function;
 
     const CUTOFF: usize = crate::OPTIMIZING_TIER_MAX_BODY_BYTES as usize;
@@ -2059,5 +2624,16 @@ mod tests {
         assert!(compact_wins(500, 501, 500));
         assert!(!compact_wins(500, 500, 500));
         assert!(!compact_wins(501, 600, 500));
+    }
+
+    #[test]
+    fn uniform_route_target_only_collapses_nonempty_gap_free_single_label_tables() {
+        assert_eq!(uniform_route_target(&[]), None);
+        assert_eq!(uniform_route_target(&[NONE]), None);
+        assert_eq!(uniform_route_target(&[NONE, NONE]), None);
+        assert_eq!(uniform_route_target(&[3, NONE, 3]), None);
+        assert_eq!(uniform_route_target(&[3, 4]), None);
+        assert_eq!(uniform_route_target(&[3]), Some(3));
+        assert_eq!(uniform_route_target(&[3, 3, 3]), Some(3));
     }
 }

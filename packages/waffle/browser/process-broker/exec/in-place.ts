@@ -259,6 +259,7 @@ export interface ExpectedInPlaceBytesInput {
   readonly transport: WorkerProcessTransport
   readonly hasOwner: boolean
   readonly needsSocketLane: boolean
+  readonly companionTransferBytes: number
   readonly limit: number
 }
 
@@ -268,12 +269,14 @@ export function expectedInPlaceNextBytes({
   transport,
   hasOwner,
   needsSocketLane,
+  companionTransferBytes,
   limit,
 }: ExpectedInPlaceBytesInput): number {
   let known =
     sharedArrayBufferMaxByteLength(filesystemIdentity(transport).sab) +
     PARK_LANE_BYTES +
-    EXEC_COMPLETION_BYTES
+    EXEC_COMPLETION_BYTES +
+    companionTransferBytes
   known += TERMINAL_OUTPUT_BUFFER_BYTES
   if (hasOwner) known += OWNER_LANE_BYTES + OWNER_BODY_MAX_BYTES
   if (needsSocketLane) known += NET_LANE_BYTES

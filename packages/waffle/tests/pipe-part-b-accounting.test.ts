@@ -17,6 +17,7 @@ import {
 import { ThreadParkManager } from "../browser/process-broker/threads/park.js"
 import { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
+import { CompanionModuleCache } from "../interrupt/companion-store.js"
 import { CellKind } from "../core/relay/description-cell.js"
 import { PipeDirection } from "../core/slot-kind.js"
 import {
@@ -1191,6 +1192,7 @@ async function runThreeWorkerInheritedPipeCase(secondaryProven: boolean): Promis
 
     const host: ThreadLaunchHost = {
       reservations: harness.reservations,
+      companions: new CompanionModuleCache({ reservations: harness.reservations }),
       threadParks,
       socketLanes,
       egress: { acceptImage: () => {} },

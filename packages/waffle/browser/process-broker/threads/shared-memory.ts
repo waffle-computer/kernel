@@ -120,6 +120,9 @@ export function reserveSharedFork(host: SharedMemoryHost, parent: RuntimeChild, 
       if (!source.memory || source.sealed) throw new Error("fork: source retired")
       shared.backing.copyFrom(source.memory, guard)
     },
+    inspectCopied<T>(visitor: (bytes: Uint8Array) => T): T {
+      return shared.backing.inspectHidden(visitor)
+    },
     async abandon() {
       abandonSharedGuest(host, shared)
       await shared.retiring

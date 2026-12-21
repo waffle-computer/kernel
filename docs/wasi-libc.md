@@ -1,7 +1,7 @@
 # Build C programs with Waffle libc
 
 Use the sysroot that matches your runtime and target. This checkout pins
-[Waffle libc 0.4.33](https://github.com/waffle-computer/wasi-libc/tree/fa7cdac81b02d9df48e5ca51272689d022349482)
+[Waffle libc 0.4.34](https://github.com/waffle-computer/wasi-libc/tree/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342)
 with WASI SDK 35.0 in `packages/waffle/scripts/wasi-libc.json`.
 
 | Target or link choice | What it enables |
@@ -12,6 +12,7 @@ with WASI SDK 35.0 in `packages/waffle/scripts/wasi-libc.json`.
 | `waffle-main-envp.o` | Add at the final command link only for a three-argument `main(argc, argv, envp)` |
 | `waffle-locks.o` | Advisory byte-range locks |
 | `waffle-sockets.o` | TCP, UDP and [Unix sockets](unix-sockets.md) with descriptor passing |
+| `waffle-idle-sleep.o` | Optional idle-sleep hooks. The default link leaves them inactive. |
 | `libwasi-emulated-mman.a` | Mapping operations including bounded [shared files](vfs.md#shared-memory-files) |
 
 Start with [build and link](#build-and-link). See [process calls](#process-calls)
@@ -60,7 +61,7 @@ when it interrupts the point's wait. A call that has completed returns its resul
 acts at the next point, and `PTHREAD_CANCEL_ASYNCHRONOUS` also acts only at points. A canceled
 thread runs its cleanup handlers and thread-specific destructors, and `pthread_join` returns
 `PTHREAD_CANCELED`. Canceling another thread, like `pthread_kill`, needs `waffle-process.o`; without
-it both return `ENOSYS`. The [libc README](https://github.com/waffle-computer/wasi-libc/tree/fa7cdac81b02d9df48e5ca51272689d022349482#readme)
+it both return `ENOSYS`. The [libc README](https://github.com/waffle-computer/wasi-libc/tree/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342#readme)
 lists every point.
 
 Every thread runs as `SCHED_OTHER` at priority 0, because a program cannot change how a browser

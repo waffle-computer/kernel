@@ -473,6 +473,48 @@ fn a_misplaced_hint_is_a_pass_bug() {
     assert!(error.reason.contains("no body"), "{error}");
 }
 
+#[test]
+fn process_moves_normal_hints_past_checkpoints_and_omits_rewind_hints() {
+    let input = common::module(&format!(
+        r#"(module {}
+            (memory (export "memory") 1)
+            (func $work (result i32) (local i32)
+              (loop $l
+                (drop (call $suspend (i32.const 1024) (i32.const 65536)))
+                (local.set 0 (i32.add (local.get 0) (i32.const 1)))
+                (br_if $l (i32.lt_u (local.get 0) (i32.const 3))))
+              (i32.const 0))
+            (func (export "_start") (drop (call $work))))"#,
+        common::SUSPEND
+    ));
+    let options = ProcessOptions::default();
+    let transformed = fork_transform(&input, &options).unwrap();
+    let processed = process(&input, &options).unwrap();
+    let fork = processed.fork.expect("fork transform ran");
+    assert_eq!(processed.interrupt.branch_hints, fork.branch_hints);
+    // Transformed hints live strictly on normal bodies ($work and _start), never on copies.
+    assert_eq!(transformed.hints.len(), 2);
+    for entry in &transformed.hints {
+        assert!(!fork.is_rewind_function(entry.function));
+        assert!(!entry.hints.is_empty());
+    }
+    let moved = processed_hints(&processed.bytes);
+    assert_eq!(moved.len(), fork.branch_hints as usize);
+    // Each normal body shifts up by one for the fatal import, and every moved hint lands on the
+    // shifted `if` past the entry (and loop) checkpoints.
+    let mut index = 0;
+    for entry in &transformed.hints {
+        for original in &entry.hints {
+            let (function, offset, taken, opcode) = moved[index];
+            assert_eq!(function, entry.function + 1);
+            assert!(offset > original.branch_func_offset);
+            assert!(!taken);
+            assert_eq!(opcode, "if");
+            index += 1;
+        }
+    }
+}
+
 /// A module with no fork whose one body is `nops` `nop`s and a `loop`.
 fn nops(nops: usize) -> Vec<u8> {
     let body = "nop ".repeat(nops);
@@ -531,7 +573,7 @@ fn process_sizes_bodies_for_their_checkpoints() {
         .into_iter()
         .filter(|(_, bytes)| *bytes > cutoff)
         .count();
-    assert_eq!(crossing, 2, "the fixture's normal body and copy both cross");
+    assert_eq!(crossing, 1, "the fixture's normal body crosses in main");
     let (processed, _) = processed_within_limits(&input);
     let fork = processed.fork.expect("the module imports the intrinsic");
     assert_eq!(fork.split_copies, 1, "{fork:?}");
@@ -1026,15 +1068,78 @@ fn outlined_work() -> Vec<u8> {
     ))
 }
 
+fn collect_branch_hints(
+    reader: wasmparser::CustomSectionReader<'_>,
+    out: &mut Vec<(u32, u32, bool)>,
+) {
+    let KnownCustom::BranchHints(section) = reader.as_known() else {
+        return;
+    };
+    for function in section {
+        let function = function.unwrap();
+        let before = out.len();
+        for hint in function.hints {
+            let hint = hint.unwrap();
+            out.push((function.func, hint.func_offset, hint.taken));
+        }
+        assert!(
+            out.len() > before,
+            "empty branch hint list for function {}",
+            function.func
+        );
+    }
+}
+
+fn opcode_at_offset(body: &wasmparser::FunctionBody<'_>, offset: u32) -> &'static str {
+    let start = body.range().start;
+    let mut reader = body.get_operators_reader().unwrap();
+    while !reader.eof() {
+        let (operator, position) = reader.read_with_offset().unwrap();
+        if position - start != u64::from(offset) {
+            continue;
+        }
+        return match operator {
+            Operator::If { .. } => "if",
+            Operator::BrIf { .. } => "br_if",
+            _ => "other",
+        };
+    }
+    "none"
+}
+
+/// Each `(function, offset, taken)` entry in `metadata.code.branch_hint` alongside the opcode at
+/// `offset`. Also asserts no function carries an empty hint list.
+fn processed_hints(module: &[u8]) -> Vec<(u32, u32, bool, &'static str)> {
+    let imported = function_imports(module).len() as u32;
+    let mut bodies = Vec::new();
+    let mut raw = Vec::new();
+    for payload in Parser::new(0).parse_all(module) {
+        match payload.unwrap() {
+            Payload::CodeSectionEntry(body) => bodies.push(body),
+            Payload::CustomSection(reader) => collect_branch_hints(reader, &mut raw),
+            _ => {}
+        }
+    }
+    raw.into_iter()
+        .map(|(function, offset, taken)| {
+            let body = &bodies[(function - imported) as usize];
+            (function, offset, taken, opcode_at_offset(body, offset))
+        })
+        .collect()
+}
+
 /// With the default thresholds, the transform outlines a normal body over the outline threshold
-/// and hints branches in the functions it outlines; instrumentation moves those hints with their
-/// branches, no body crosses the cutoff, and the program still forks and resumes the same way.
+/// and hints branches only in normal and normal-outlined bodies (zero hints on rewind copies,
+/// split prologues, resume bodies or rewind-outlined regions); instrumentation moves every hint
+/// to its branch's exact new offset, no body crosses the cutoff, and the program still forks and
+/// resumes the same way.
 #[test]
 fn hints_in_outlined_functions_ship_through_process() {
     let input = outlined_work();
     let processed = process(&input, &ProcessOptions::default()).unwrap();
     let fork = processed.fork.expect("the module imports the intrinsic");
     assert!(fork.normal_outlined_functions > 0, "{fork:?}");
+    assert!(fork.split_copies > 0, "{fork:?}");
     assert_eq!(processed.interrupt.branch_hints, fork.branch_hints);
     assert_eq!(processed.cutoff_breaches, 0);
     // Functions outlined from normal bodies follow the resume bodies and the functions outlined
@@ -1046,6 +1151,19 @@ fn hints_in_outlined_functions_ship_through_process() {
         hinted.iter().any(|function| outlined.contains(function)),
         "hinted {hinted:?}, outlined {outlined:?}"
     );
+    let detailed = processed_hints(&processed.bytes);
+    assert_eq!(detailed.len(), fork.branch_hints as usize);
+    for (function, offset, taken, opcode) in detailed {
+        assert!(
+            !fork.is_rewind_function(function - 1),
+            "rewind function {function} must not carry branch hints"
+        );
+        assert!(!taken, "function {function} offset {offset} hinted taken");
+        assert!(
+            matches!(opcode, "if" | "br_if"),
+            "function {function} offset {offset} pointed at {opcode}"
+        );
+    }
     let engines = oracle::engine();
     let expected = oracle::reference(&engines, &input);
     let comparison = oracle::compare(&engines, &input, &processed.bytes, &expected)
@@ -1062,7 +1180,7 @@ fn supervised_waits_and_start_gate_are_in_final_sizes() {
     options.interrupt.profile = Profile::Supervised;
     let input = common::module(include_str!("fixtures/threaded.wat"));
     let (result, targets) = processed_with(&input, &options);
-    assert_eq!(result.interrupt.waits, 3);
-    assert!(targets.widest >= 3, "Start, normal and rewind wait calls");
+    assert_eq!(result.interrupt.waits, 2);
+    assert!(targets.widest >= 2, "Start and normal wait calls");
     assert_eq!(result.cutoff_breaches, 0);
 }

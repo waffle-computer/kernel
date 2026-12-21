@@ -1,4 +1,11 @@
 import { describeFailures } from "../../../core/control/error-causes.js"
+import { walkArena, walkSparseArena, type ArenaWalk } from "../../../interrupt/arena-walk.js"
+import {
+  continuationImageOf,
+  type CompanionModuleCache,
+} from "../../../interrupt/companion-store.js"
+import type { RewindMap } from "../../../interrupt/rewind-map.js"
+import { WafflifyMemoryError } from "../../../interrupt/wafflify.js"
 import { SharedMemoryAdmissionError } from "../../../memory/shared-memory-refusal.js"
 import { isValidProgramBufferMeta } from "../../../memory/program-buffers.js"
 import { RollbackError } from "../../rollback-error.js"
@@ -71,6 +78,7 @@ export interface RestoringWorker {
 interface LaunchHost {
   readonly images: Pick<ProcessImages, "restoreParent" | "prepareRestore" | "reserveRestore">
   readonly receipts: Pick<SpawnReceipts, "prepareRestore">
+  readonly companions: CompanionModuleCache
   hooks?(): ContinuationHooks | undefined
   disposed?(): boolean
   canTakeMainSpare?(options: WorkerLaunchOptions): boolean
@@ -79,6 +87,18 @@ interface LaunchHost {
   allocationCreated?(allocationId: string, physicalWorker: object, rootPid: number): void
   send(event: RestoreControlMessage): void
   report(error: unknown): void
+}
+
+function walkOrdinarySnapshot(snapshot: CapturedImage, map: RewindMap): ArenaWalk {
+  const captured = snapshot.memory
+  if (!captured) throw new Error("fork: missing ordinary snapshot memory")
+  if (captured.kind === CapturedMemoryKind.SPARSE) {
+    return walkSparseArena(captured, snapshot.arena, map)
+  }
+  if (captured.data.byteLength !== captured.totalBytes) {
+    throw new Error("fork: ordinary snapshot memory length mismatch")
+  }
+  return walkArena(new Uint8Array(captured.data, 0, captured.totalBytes), snapshot.arena, map)
 }
 
 type Prepared = Awaited<ReturnType<SpawnReceipts["prepareRestore"]>>
@@ -107,6 +127,7 @@ class PendingRestore {
   private snapshot?: CapturedImage
   private authorized = false
   private closed = false
+  private readonly cancelPrepare = new AbortController()
   private releasing?: Promise<void>
   private readonly held: RuntimeWorkerMessage[] = []
   private events?: Events
@@ -212,7 +233,11 @@ class PendingRestore {
     let errno: number = ProcessErrno.AGAIN
     try {
       if (error instanceof RollbackError) this.rollbackFailure = error
-      if (error instanceof SharedMemoryAdmissionError || outOfMemory(error))
+      if (
+        error instanceof WafflifyMemoryError ||
+        error instanceof SharedMemoryAdmissionError ||
+        outOfMemory(error)
+      )
         errno = ProcessErrno.NOMEM
     } catch {
       // An unreadable thrown value still requires a rollback.
@@ -285,6 +310,16 @@ class PendingRestore {
     const worker = this.worker!
     const { probe } = this
     const isAlive = () => !this.closed && !this.host.disposed?.()
+    // A preparation allocation can fail with ENOMEM. Worker construction and posting
+    // still roll back with EAGAIN, including host RangeErrors at either boundary.
+    let companion: Pick<RestoreSource, "companionModule" | "lazyOrdinals"> | undefined
+    try {
+      companion = await this.prepareRestoreCompanion(snapshot)
+    } catch (error) {
+      this.preparationFailed(error)
+      return
+    }
+    if (!isAlive()) return
     if (probe?.hooks.construct) await probe.hooks.construct(probe.attempt)
     if (!isAlive()) return
     const acquiring = worker.construct(isAlive)
@@ -309,7 +344,25 @@ class PendingRestore {
       publicationFailed: (error) => this.fail(error),
     }
     const shared = this.backing && { guard: this.backing.guard, entry: this.key.threaded!.entry }
-    worker.post({ control: this.control!.buffer, snapshot, shared }, this.events)
+    worker.post({ control: this.control!.buffer, snapshot, shared, ...companion }, this.events)
+  }
+
+  private async prepareRestoreCompanion(
+    snapshot: CapturedImage,
+  ): Promise<Pick<RestoreSource, "companionModule" | "lazyOrdinals"> | undefined> {
+    const module = this.parent!.context.module
+    const record = continuationImageOf(module)
+    if (!record) throw new Error("fork: missing continuation metadata")
+    const walk = this.backing
+      ? this.backing.inspectCopied((bytes) => walkArena(bytes, snapshot.arena, record.rewindMap))
+      : walkOrdinarySnapshot(snapshot, record.rewindMap)
+    if (walk.lazyOrdinals.length === 0) return undefined
+    const companionModule = await this.host.companions.ensureWholeModule(module, {
+      hook: this.probe?.hooks.companionSynthesize,
+      signal: this.cancelPrepare.signal,
+      deadlineMs: this.probe?.hooks.companionDeadlineMs,
+    })
+    return { companionModule, lazyOrdinals: walk.lazyOrdinals }
   }
 
   private receiveWorker(data: RuntimeWorkerMessage) {
@@ -397,6 +450,7 @@ class PendingRestore {
   private async release(reason: Error) {
     if (this.closed) return
     this.closed = true
+    this.cancelPrepare.abort()
     this.probe?.abort.abort()
     if (this.control) Atomics.compareExchange(this.control, 0, NO_FAILURE, ProcessErrno.AGAIN)
     this.worker?.main.threadPark?.wake()

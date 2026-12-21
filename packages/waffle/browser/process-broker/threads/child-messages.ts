@@ -11,6 +11,7 @@ import { isVfsIdentityRevoked as isRevoked } from "../../../vfs/runtime-bridge.j
 import type { RuntimeWorkerMessage, RuntimeWorkerRequest } from "../../worker.js"
 import { WorkerMessageType } from "../../worker/message-types.js"
 import type { ProcessFilesystem, WorkerLaunchOptions } from "../contracts.js"
+import { isCompanionTransferMessage } from "../continuation/companion-transfer.js"
 import type { ImageHost, RuntimeChild } from "../image-records.js"
 import type { PipeReturns } from "../pipes/returns.js"
 import {
@@ -68,6 +69,10 @@ function handleImmediateChildMessage<T extends RuntimeWorkerRequest>(
     if (child.continuation && child.ownerImage) {
       deps.host.captured?.(child.ownerImage, data.snapshot)
     }
+    return true
+  }
+  if (isCompanionTransferMessage(data)) {
+    child.companionResponder?.receive(data)
     return true
   }
   if (data.type === WorkerMessageType.SHARED_CONTROL_ALLOCATION) {

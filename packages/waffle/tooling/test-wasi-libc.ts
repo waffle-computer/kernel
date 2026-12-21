@@ -368,8 +368,8 @@ function assertCompleted({ command, exitCode, stopped, stdout, stderr }: Capture
   const end = stopped ? "stopped before completion" : `exited ${exitCode}`
   assert.fail(`${command.join(" ")} ${end}\n${stdout}${stderr}`)
 }
-// The native-compared fixtures whose Waffle build links the sockets object. All open sockets but
-// libc-ppoll, whose imports must match linux-parity-libc.test.ts's build, which always links it.
+// Include the sockets object for every Linux parity fixture, even when the guest itself
+// opens no sockets. Both builders check the same exact final imports.
 const socketComparedFixtures: ReadonlySet<string> = new Set([
   "libc-socket-poll",
   "libc-socket-unconnected",
@@ -377,8 +377,12 @@ const socketComparedFixtures: ReadonlySet<string> = new Set([
   "libc-poll-fd-state",
   "libc-memfd-seals",
   "libc-linux-events",
+  "libc-opath-parity",
   "libc-statfs-parity",
+  "libc-signals-parity",
+  "libc-clock-parity",
   "libc-ppoll",
+  "libc-sched-parity",
 ])
 const preopenVariants = [
   ["patched", false],

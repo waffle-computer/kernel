@@ -1,6 +1,8 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { bootEpochNs } from "../core/control/boot-clock.js"
 import { IDLE_THREAD_WORKER_MS } from "../core/control/thread-limits.js"
+import { CompanionModuleCache } from "../interrupt/companion-store.js"
+import { CapturedMemoryKind } from "../browser/worker/contracts.js"
 import { declareThreadModule } from "../memory/declarations.js"
 import { defaultSharedMemoryPlatform } from "../memory/platform.js"
 import { pages, SharedMemoryLedger } from "../memory/reservations.js"
@@ -58,6 +60,10 @@ import { OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import { OpfsMessage } from "../vfs/diskfs/opfs-messages.js"
 import { preparedContinuations } from "../core/wasi/preview1-abi-summary.js"
 import { FakeLocks } from "./fixtures/fake-locks.js"
+import {
+  recordEmptyContinuationImage,
+  seedEmptyArenaBuffer,
+} from "./fixtures/continuation-owner.js"
 import {
   ControlledSpareWorker,
   flushMicrotasks,
@@ -506,6 +512,7 @@ test(
       processOwnerImageDrain: (key, fenced, runs) => ownerHost.imageDrain(key, fenced, runs),
       report() {},
     }
+    const companions = new CompanionModuleCache({ reservations })
     const images = new ProcessImages(
       {
         table,
@@ -522,6 +529,7 @@ test(
         pipeReturns: new PipeReturns(),
         rootDirectories: {} as RootDirectories,
         sharedGuests,
+        companions,
         terminalOutputs,
         admission: {} as SenderAdmission,
         commands: new CommandScopes(),
@@ -577,10 +585,13 @@ test(
         sourceMaximumPages: pages(2),
         threaded: true,
       })
+      recordEmptyContinuationImage(threadedModule, "main-spare-threaded")
+      const copiedArena = new ArrayBuffer(65536)
+      seedEmptyArenaBuffer(copiedArena, childTransport.generation, 64)
       const aliasTransferSpy = spyOn(childShared.alias, "transfer")
       const aliasStopSpy = spyOn(childShared.alias, "stop")
       const parentChild = {
-        context: { request: { executable: "/bin/shared" }, job },
+        context: { module: threadedModule, request: { executable: "/bin/shared" }, job },
         continuation: {
           [preview1Launch]: true,
           worker: builtinPreview1(),
@@ -599,6 +610,8 @@ test(
             copy() {
               copies++
             },
+            inspectCopied: <T>(visitor: (bytes: Uint8Array) => T): T =>
+              visitor(new Uint8Array(copiedArena)),
             abandon() {
               abandons++
               return Promise.resolve()
@@ -617,6 +630,7 @@ test(
               rollback: async () => {},
             }) as unknown as Awaited<ReturnType<SpawnReceipts["prepareRestore"]>>,
         },
+        companions,
         disposed: () => false,
         canTakeMainSpare: () => false,
         hasReclaimableMainSpare: () => workers.hasReclaimableMainSpare(),
@@ -745,6 +759,9 @@ test(
     const workers = new ReadyWorkerPool({
       mainSpareLocks: () => locks as unknown as LockManager,
     })
+    const restoreReservations = new SharedMemoryLedger(defaultSharedMemoryPlatform).openRuntime(
+      defaultSharedMemoryPlatform,
+    )
     try {
       // Fill standing clean main spare taking the sole slot.
       workers.fillMain(builtinPreview1())
@@ -756,6 +773,7 @@ test(
       let abortCalls = 0
       let rollbackCalls = 0
       const sent: RestoreControlMessage[] = []
+      const companions = new CompanionModuleCache({ reservations: restoreReservations })
       const launcher = new RestoreLauncher({
         images: {
           restoreParent: () => ({ context: { request: { executable: "/bin/noop" } } }) as never,
@@ -786,6 +804,7 @@ test(
               },
             }) as never,
         },
+        companions,
         disposed: () => workers.isDisposed,
         canTakeMainSpare: () => false,
         hasReclaimableMainSpare: () => workers.hasReclaimableMainSpare(),
@@ -835,9 +854,14 @@ test(
       const spare2 = createdSpares[1]!
       const abortOrder: string[] = []
       let constructResolved = false
+      const noopModule = new WebAssembly.Module(SHARED_MODULE_BYTES)
+      recordEmptyContinuationImage(noopModule, "main-spare-noop")
+      const emptyArena = new ArrayBuffer(65536)
+      const { firstChunk, top } = seedEmptyArenaBuffer(emptyArena, 1, 64)
       const launcher2 = new RestoreLauncher({
         images: {
-          restoreParent: () => ({ context: { request: { executable: "/bin/noop" } } }) as never,
+          restoreParent: () =>
+            ({ context: { module: noopModule, request: { executable: "/bin/noop" } } }) as never,
           reserveRestore: () => {
             throw new Error("unused")
           },
@@ -872,6 +896,7 @@ test(
           prepareRestore: async () =>
             ({ transport: {} as never, egress: undefined, rollback: async () => {} }) as never,
         },
+        companions,
         disposed: () => workers.isDisposed,
         canTakeMainSpare: () => true,
         hasReclaimableMainSpare: () => false,
@@ -890,7 +915,19 @@ test(
       })
       await flushMicrotasks()
       void launcher2.receive({ kind: RestoreStep.RESTORE, attempt: attempt2 })
-      launcher2.captured(1, { id: 2, arena: 0, top: 0, topChunk: 0, generation: 1, rooted: false })
+      launcher2.captured(1, {
+        id: 2,
+        arena: 0,
+        top,
+        topChunk: firstChunk,
+        generation: 1,
+        rooted: false,
+        memory: {
+          kind: CapturedMemoryKind.DENSE,
+          totalBytes: emptyArena.byteLength,
+          data: emptyArena,
+        },
+      })
       await until(() => spare2.terminated)
 
       // Dispose runtime while launch() is awaiting spare2 exit!
@@ -905,6 +942,7 @@ test(
       expect(createdSpares).toHaveLength(2)
     } finally {
       for (const spare of createdSpares) spare.completePhysicalExit()
+      restoreReservations.dispose()
       workers.dispose()
       restoreWorker()
     }
@@ -1027,6 +1065,7 @@ test(
       }
       const host: ThreadLaunchHost = {
         reservations,
+        companions: new CompanionModuleCache({ reservations }),
         threadParks,
         socketLanes,
         egress: { acceptImage() {} },

@@ -5,7 +5,7 @@
 
 /// The ABI revision. The pass exports it as `__wafflify_abi` and writes it into every arena
 /// header. The runner refuses a module whose revision differs, with `ENOEXEC`.
-pub const ABI_REVISION: u32 = 1;
+pub const ABI_REVISION: u32 = 2;
 
 /// The fork profile a prepared program's receipt names when the pass transformed it.
 pub const FORK_PROFILE: &str = "continuation";
@@ -44,7 +44,37 @@ pub const THREAD_ROOT_EXPORT: &str = "wasi_thread_start";
 pub const THREAD_REWIND_EXPORT: &str = "__wafflify_rewind_thread";
 /// Exported immutable i32 global holding [`ABI_REVISION`].
 pub const ABI_GLOBAL_EXPORT: &str = "__wafflify_abi";
-/// Every export the pass adds. An input that already exports one of these names is rejected.
+/// Prefix reserved for pass-generated exports. An input that imports `wafflify.suspend` and
+/// exports any name with this prefix is rejected.
+pub const RESERVED_EXPORT_PREFIX: &str = "__wafflify_";
+/// Custom section carrying the post-instrumentation rewind synthesis metadata.
+pub const REWIND_MAP_SECTION: &str = "wafflify.rewind_map";
+/// Exported funcref table holding rewind copies by closure ordinal (`min = max = closure_count`).
+pub const COPIES_TABLE_EXPORT: &str = "__wafflify_copies";
+/// Exported funcref table mapping every non-hole function index to its exact `funcref`.
+pub const FUNCS_TABLE_EXPORT: &str = "__wafflify_funcs";
+/// Export prefix for referenced guest tables: `__wafflify_table_<g>`.
+pub const GUEST_TABLE_EXPORT_PREFIX: &str = "__wafflify_table_";
+/// Export prefix for tags: `__wafflify_tag_<k>`.
+pub const TAG_EXPORT_PREFIX: &str = "__wafflify_tag_";
+/// Indexed global accessor exports (keeping mutable globals private in `main`).
+pub const GET_I32_EXPORT: &str = "__wafflify_get_i32";
+pub const SET_I32_EXPORT: &str = "__wafflify_set_i32";
+pub const GET_I64_EXPORT: &str = "__wafflify_get_i64";
+pub const SET_I64_EXPORT: &str = "__wafflify_set_i64";
+pub const GET_F32_EXPORT: &str = "__wafflify_get_f32";
+pub const SET_F32_EXPORT: &str = "__wafflify_set_f32";
+pub const GET_F64_EXPORT: &str = "__wafflify_get_f64";
+pub const SET_F64_EXPORT: &str = "__wafflify_set_f64";
+pub const GET_V128_LO_EXPORT: &str = "__wafflify_get_v128_lo";
+pub const GET_V128_HI_EXPORT: &str = "__wafflify_get_v128_hi";
+pub const SET_V128_EXPORT: &str = "__wafflify_set_v128";
+/// Import module name under which a companion imports `main`'s generated exports.
+pub const COMPANION_MAIN_MODULE: &str = "__wafflify_main";
+/// Prefix for a companion's per-ordinal lazy copy exports: `c<ordinal>`.
+pub const COMPANION_COPY_EXPORT_PREFIX: &str = "c";
+/// Every core export the pass adds. An input that already exports one of these names (or any
+/// name starting with [`RESERVED_EXPORT_PREFIX`]) is rejected.
 pub const PASS_EXPORTS: [&str; 5] = [
     THREAD_REWIND_EXPORT,
     STATE_EXPORT,

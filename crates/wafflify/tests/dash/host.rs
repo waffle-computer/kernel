@@ -4,7 +4,7 @@ use super::{Output, oracle};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use wafflify::{abi, interrupt};
-use wasmtime::{Caller, Extern, ExternType, InstancePre, Module, Val};
+use wasmtime::{Caller, Extern, ExternType, InstancePre, Memory, Module, Val};
 
 const WASI: &str = "wasi_snapshot_preview1";
 const FS: &str = "runtime_fs";
@@ -108,6 +108,7 @@ pub struct Host {
     reserved: bool,
     pub forking: bool,
     pub exit: Option<i32>,
+    pub memory: Option<Memory>,
 }
 
 impl Host {
@@ -283,6 +284,7 @@ fn dispatch(
     let memory = caller
         .get_export(oracle::MEMORY_EXPORT)
         .and_then(Extern::into_memory)
+        .or_else(|| state.lock().unwrap().memory)
         .unwrap();
     let mut host = state.lock().unwrap();
     // The only i64 argument used by these rows is the ignored clock precision.

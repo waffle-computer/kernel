@@ -1,9 +1,11 @@
 import { afterEach, expect, test } from "bun:test"
 import { isInPlaceTargetEligible } from "../browser/process-broker/exec/in-place.js"
 import { NOTIFICATION_STATE_BYTES } from "../browser/notification-relay.js"
+import type { RuntimeWorkerRequest } from "../browser/worker/contracts.js"
 import { workerCompletionMessage, workerFinishResult } from "../browser/worker/completion.js"
 import { IMAGE_PRELOAD, MAIN_PRELOAD } from "../browser/worker/preload.js"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
+import { COMPANION_TRANSFER_BYTES } from "../core/control/companion-transfer.js"
 import { EBADF, ENOMEM } from "../core/control/errno.js"
 import { allocateSharedControl } from "../memory/control.js"
 import {
@@ -16,9 +18,10 @@ import { ChargeState } from "../memory/shared-guest.js"
 import { isFailedAllocation } from "../proc/intrinsics.js"
 import { OWNER_BODY_MAX_BYTES } from "../proc/owner/lane.js"
 import { ProcessExitKind, WaitIdOptions, WaitIdType } from "../proc/types.js"
-import { defineProgramPackage, installPrograms } from "../programs/index.js"
+import { defineProgramPackage, installPrograms, type PreparedReceipt } from "../programs/index.js"
 import { createRuntime, createRuntimeWith } from "../runtime.js"
 import { ExecutionKind } from "../proc/registry.js"
+import { lazyExecTarget, TARGET_EXIT } from "./fixtures/exec-lazy-target.js"
 import { until } from "./fixtures/lazy-exec.js"
 import {
   flushMicrotasks,
@@ -33,7 +36,6 @@ import { guestModule, spawnImport } from "./threads-guest-module.js"
 
 useGlobalWorkerRestore(afterEach)
 
-const TARGET_EXIT = 42
 const RETURNED_MARKER = 128
 const BOUNDED_COUNTS = Object.freeze({
   fixedBuffer: true,
@@ -337,32 +339,6 @@ const SILENT_RETRY_CALLER = await compileWat(
         (br $again))))`,
 )
 
-// Target that creates tmp/target-ready, blocks for 1 byte on stdin, writes "reused-ok", exits 42.
-const PAUSED_TARGET = await compileWat(
-  "in-place-paused-target.wat",
-  `(module
-    (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
-    (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
-    (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
-    (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
-    (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
-    (memory (export "memory") 1 1)
-    (data (i32.const 128) "tmp/target-ready")
-    (data (i32.const 256) "reused-ok")
-    (func (export "_start")
-      (if (call $path_open (i32.const 3) (i32.const 0) (i32.const 128) (i32.const 16)
-            (i32.const 1) (i64.const 64) (i64.const 0) (i32.const 0) (i32.const 16))
-        (then unreachable))
-      (drop (call $fd_close (i32.load (i32.const 16))))
-      (i32.store (i32.const 24) (i32.const 64))
-      (i32.store (i32.const 28) (i32.const 1))
-      (drop (call $fd_read (i32.const 0) (i32.const 24) (i32.const 1) (i32.const 32)))
-      (i32.store (i32.const 24) (i32.const 256))
-      (i32.store (i32.const 28) (i32.const 9))
-      (drop (call $fd_write (i32.const 1) (i32.const 24) (i32.const 1) (i32.const 32)))
-      (call $proc_exit (i32.const ${TARGET_EXIT}))))`,
-)
-
 // Tries an explicit bad fd first (bindsBeforeSeal -> -EBADF), writes returned errno byte, then
 // executes valid /bin/target in place.
 const BAD_FD_EXEC_REQ = JSON.stringify({
@@ -455,12 +431,20 @@ const NOTIFICATION_WORKER_URL = new URL("../browser/notification-worker.ts", imp
 
 async function installBinaries(
   runtime: ReturnType<typeof createRuntimeWith>,
-  programs: readonly { readonly path: string; readonly bytes: Uint8Array }[],
+  programs: readonly {
+    readonly path: string
+    readonly bytes: Uint8Array
+    readonly prepared?: PreparedReceipt
+  }[],
 ): Promise<void> {
   await installPrograms(runtime, [
     defineProgramPackage({
       name: "in-place-reuse",
-      programs: programs.map((entry) => ({ path: entry.path, source: async () => entry.bytes })),
+      programs: programs.map(({ path, bytes, prepared }) => ({
+        path,
+        source: async () => bytes,
+        prepared,
+      })),
     }),
   ])
 }
@@ -549,7 +533,7 @@ async function calibrateSilentInPlaceBytes(withHelper: boolean) {
       await runtime.filesystem.mkdirp("/tmp")
       await installBinaries(runtime, [
         { path: "/bin/caller", bytes: SILENT_RETRY_CALLER },
-        { path: "/bin/target", bytes: PAUSED_TARGET },
+        lazyExecTarget,
         { path: "/bin/hold", bytes: HOLD_READY_PROGRAM },
       ])
       const helperIn = withHelper ? new TransformStream<Uint8Array, Uint8Array>() : undefined
@@ -724,7 +708,7 @@ test(
 )
 
 test(
-  "silent sole-writer execve succeeds at exact headroom total (0 new terminal order bytes) and returns recoverable ENOMEM 1 byte short of the 131,072-byte owner body",
+  "silent in-place exec of a cold lazy target fits exactly and returns recoverable ENOMEM one byte short",
   async () => {
     // Part 1: Calibrate exact bytes without helper (silent sole-writer exact fit).
     const exact = await calibrateSilentInPlaceBytes(false)
@@ -749,7 +733,7 @@ test(
         await runtime.filesystem.mkdirp("/tmp")
         await installBinaries(runtime, [
           { path: "/bin/caller", bytes: SILENT_RETRY_CALLER },
-          { path: "/bin/target", bytes: PAUSED_TARGET },
+          lazyExecTarget,
         ])
         const input = new TransformStream<Uint8Array, Uint8Array>()
         const writer = input.writable.getWriter()
@@ -768,7 +752,13 @@ test(
         expect(runtime.sharedMemory.snapshot().availableBytes).toBe(exact.execNeed)
         await writer.write(new Uint8Array([1]))
         await waitForFile(runtime, "/tmp/target-ready")
+        expect(runtime.sharedMemory.snapshot().availableBytes).toBe(0)
         expect(imagePreloadCount(harness)).toBe(0)
+        const reused = harness
+          .countedWorkers("waffle-preview1")
+          .find((entry) => bootstrapPostCount(entry) === 2)
+        const target = reused?.posted.at(-1) as RuntimeWorkerRequest | undefined
+        expect(target?.continuation?.companionTransfer?.byteLength).toBe(COMPANION_TRANSFER_BYTES)
         await writer.write(new Uint8Array([1]))
         await writer.close()
         const result = await child.result
@@ -783,9 +773,7 @@ test(
       }
     })
 
-    // Part 3: 1 byte short of exact headroom (specifically 1 byte short of 131,072-byte growable
-    // owner body, the last shape in inPlaceAttachShapes) returns pre-seal -ENOMEM; caller stays
-    // alive, writes stdout, and retries cleanly in place after helper exits.
+    // One byte short, the caller reports -ENOMEM and retries after the helper exits.
     const withHelper = await calibrateSilentInPlaceBytes(true)
     const shortPlatform = declareSharedMemoryPlatform({
       kind: "bounded",
@@ -805,7 +793,7 @@ test(
         await runtime.filesystem.mkdirp("/tmp")
         await installBinaries(runtime, [
           { path: "/bin/caller", bytes: SILENT_RETRY_CALLER },
-          { path: "/bin/target", bytes: PAUSED_TARGET },
+          lazyExecTarget,
           { path: "/bin/hold", bytes: HOLD_READY_PROGRAM },
         ])
         const helperIn = new TransformStream<Uint8Array, Uint8Array>()
@@ -834,6 +822,7 @@ test(
         await callerWriter.write(new Uint8Array([1]))
         await until(() => outBytes.length >= 1, "caller ENOMEM byte")
         expect(outBytes[0]! - RETURNED_MARKER).toBe(ENOMEM)
+        expect(runtime.sharedMemory.snapshot().debtBytes).toBe(0)
         expect(imagePreloadCount(harness)).toBe(0)
 
         // End helper to free memory, then retry exec in place on the same live Worker #1.

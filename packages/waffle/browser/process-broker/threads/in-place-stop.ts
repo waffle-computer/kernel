@@ -25,7 +25,7 @@ import {
   watchIdleMainWorker,
   type InPlaceHandoff,
 } from "../exec/in-place.js"
-import type { InPlaceExecCandidate } from "../exec/reservations.js"
+import type { InPlaceExecCandidate } from "../worker-plan.js"
 import type { ExecUnwindWait, ImageHost, MainWorkerRecord, RuntimeChild } from "../image-records.js"
 import type { MappedDirectories } from "../mapped-directories.js"
 import { settleStop } from "../native-consumers.js"
@@ -34,10 +34,11 @@ import type { HeldLifetimes } from "../retirement/held-lifetimes.js"
 import type { SocketLaneManager } from "../socket-lanes.js"
 import type { TerminalOutputs } from "../terminal-outputs.js"
 import { mappedBytesLimit } from "../workers/stop-drain.js"
-import { inPlaceAttachShapes } from "./main-launch.js"
+import { inPlaceAttachShapes, type MainImageLauncher } from "./main-launch.js"
 import { MAIN_THREAD, mainAttachmentDrain, revokeMainAttachments } from "./main-revocation.js"
 
 export interface InPlacePlanHost {
+  readonly main: Pick<MainImageLauncher, "planCompanion">
   readonly filesystem: ProcessFilesystem
   readonly table: ProcessTable
   readonly reservations: RuntimeReservations
@@ -118,12 +119,15 @@ export function planInPlaceExec(
   const filesystem = filesystemIdentity(transport)
   const hasOwner = child.ownerImage !== undefined
   const needsSocketLane = host.socketLanes.willNeedLane(resolved.module, transport, filesystem)
+  const companion =
+    hasOwner && resolved.interruptible ? host.main.planCompanion(resolved.module) : undefined
   const limit = mappedBytesLimit(host.reservations)
   const expectedNext = expectedInPlaceNextBytes({
     workerRecord: child.workerRecord,
     transport,
     hasOwner,
     needsSocketLane,
+    companionTransferBytes: companion?.transferBytes ?? 0,
     limit,
   })
   if (!fitsInPlaceMappedBytes(child.workerRecord, expectedNext, limit)) return undefined
@@ -136,6 +140,7 @@ export function planInPlaceExec(
   })
   return {
     attachShapes,
+    companion,
     createHandoff: (attachHeadroom) => {
       const handoff = createInPlaceHandoff({
         sourcePid: pid,
@@ -247,6 +252,7 @@ async function waitForCleanUnwind(
   const tracker = startUnwindTracker(deps, child, signal)
   const errors: unknown[] = []
   try {
+    child.companionResponder?.close()
     await child.launch.pending?.acquired
     deps.host.revokeExecAccess(
       child.context.pid,
@@ -333,6 +339,8 @@ function retainGenerationCharges(
 
 function retireOutgoingState(deps: InPlaceStopHost, child: RuntimeChild): void {
   child.stopped = true
+  child.companionResponder?.close()
+  child.continuationPin?.release()
   child.controllerNativeStop?.imageReturned()
   child.output?.retire()
   deps.terminalOutputs.service(child.identity.rootPid)

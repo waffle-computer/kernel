@@ -1237,6 +1237,39 @@ jobs:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.program_sdk == 'true'
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      # Remove with the .43 pin. Hosted run 50829154046 verified the ABI 2 inputs.
+      - name: Identify the ABI 2 transition while the live pin is still revision 5
+        id: cutover
+        if: >-
+          github.repository == 'waffle-computer/kernel' &&
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.forced) ||
+           (github.event_name == 'pull_request' && github.base_ref == 'main' &&
+            github.event.pull_request.head.repo.full_name == github.repository))
+        run: |
+          set -euo pipefail
+          # Pin every path, mode and blob outside this workflow. Generated release notes
+          # also vary with the squash SHA, so omit those only for the .209 projection.
+          producer=8eddbc41289f7570b4197568f9168fb5093f2d21ebc06828c75d5106d52849a2
+          release=13b81f77a4efb3a0b87daa550b7eb38391099712ab603accf1a23c30013578ca
+          fingerprint() {
+            git ls-tree -rz "$1" | grep -zvE "^100644 blob [0-9a-f]+"$'\t'"([.]github/workflows/ci[.]yml${2:-})$" | sha256sum | cut -d' ' -f1
+          }
+          if [[ "$(git rev-parse HEAD^1)" == 3b6567f7071a16138809ac92da27805b036fe14f &&
+                "$(fingerprint HEAD)" == "$producer" ]]; then
+            branch=speed/abi2-cutover-ci
+          elif [[ "$(fingerprint HEAD^1)" == "$producer" &&
+                  "$(fingerprint HEAD '|packages/waffle(-relay)?/CHANGELOG[.]md')" == "$release" ]] &&
+               git diff --quiet HEAD^1 HEAD -- .github/workflows/ci.yml; then
+            branch=release/abi2-0.0.209
+          else
+            exit 0
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == push || "$GITHUB_HEAD_REF" == "$branch" ]]; then
+            echo "::notice::Only the incompatible programs-v0.0.34 live smoke is deferred until .43"
+            echo 'defer_live=true' >> "$GITHUB_OUTPUT"
+          fi
       - uses: ./.github/actions/release-downloads
       - uses: ./.github/actions/setup-tools
         with:
@@ -1298,6 +1331,7 @@ jobs:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
         run: bun packages/waffle/tooling/libc/program-sdk-smoke.ts --with-c-build
       - name: Run SHA-256-pinned live program release smoke
+        if: steps.cutover.outputs.defer_live != 'true'
         run: bun run smoke:programs
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''

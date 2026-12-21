@@ -44,7 +44,7 @@ impl Emitter<'_, '_> {
         self.push_values();
         self.call_outlined(region);
         if sites > 0 {
-            self.if_mode();
+            self.if_mode()?;
             self.labels.push(Label::Check);
             self.return_zeros()?;
             self.close();
@@ -149,7 +149,7 @@ impl Emitter<'_, '_> {
             }
             let first = self.outline.regions[region as usize].first_site;
             if !targets.is_empty() {
-                self.region_check(first, &targets);
+                self.region_check(first, &targets)?;
             }
         }
         self.walk((node, arm), start as usize, end as usize, true)?;
@@ -169,7 +169,7 @@ impl Emitter<'_, '_> {
 
     /// The routing check at a region function's start: on a rewind, branch to the target that
     /// holds the recorded site.
-    fn region_check(&mut self, first: u32, targets: &[Target]) {
+    fn region_check(&mut self, first: u32, targets: &[Target]) -> Result<(), RuntimeError> {
         let region = self.region.map_or(0, |region| region as usize);
         let count = self.outline.regions[region].sites;
         let mut labels = vec![NONE; count as usize];
@@ -184,10 +184,11 @@ impl Emitter<'_, '_> {
             self.target_ranges(*target, &mut assign);
         }
         self.checks += 1;
-        self.if_mode();
+        self.if_mode()?;
         self.labels.push(Label::Check);
         self.route(first, &labels);
         self.close();
+        Ok(())
     }
 
     /// Returns from a region function: the function's results when it can return (zeros unless

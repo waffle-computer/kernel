@@ -15,6 +15,7 @@ import {
 import { preview1Launch } from "../../programs/preview1.js"
 import type { RuntimeWorkerRequest } from "../worker.js"
 import type { WorkerLaunchOptions } from "./contracts.js"
+import type { CompanionTransferResponder } from "./continuation/companion-transfer.js"
 import type { InPlaceHandoff } from "./exec/in-place.js"
 import type { SharedGuestImages } from "./image-records.js"
 import type { PreloadedImage } from "./exec/preloaded-image.js"
@@ -24,6 +25,7 @@ import { retainGraphicsControls } from "./graphics-launch.js"
 import {
   allocateImageControlBuffers,
   type ImageControlBuffers,
+  type ThreadParkHold,
   type ThreadParkManager,
 } from "./threads/park.js"
 import {
@@ -39,7 +41,23 @@ interface WorkerPlanOptions extends Pick<
   readonly request: { readonly module: WebAssembly.Module }
 }
 
+/** Source-image eligibility and handoff factory for single-threaded in-place `execve`. */
+export interface InPlaceExecCandidate {
+  readonly attachShapes: readonly BufferShape[]
+  readonly companion?: MainCompanionPlan
+  createHandoff(attachHeadroom: AttachHeadroom): InPlaceHandoff
+}
+
+type MainCompanion = WebAssembly.Module | CompanionTransferResponder
+
+export interface MainCompanionPlan {
+  readonly transferBytes: number
+  reserve(park: ThreadParkHold): MainCompanion
+}
+
 export interface WorkerAdmission {
+  /** The companion selected before exec commit, independent of subsequent cache eviction. */
+  readonly companion?: MainCompanion
   readonly ticket: Ticket
   readonly buffers: ImageControlBuffers
   readonly sharedGuest: SharedGuestImages | undefined
@@ -117,23 +135,24 @@ export class WorkerAdmissions {
     executable: string,
     laneId: number,
     module: WebAssembly.Module,
-    attachShapes: readonly BufferShape[],
-    createHandoff: (attachHeadroom: AttachHeadroom) => InPlaceHandoff,
+    candidate: InPlaceExecCandidate,
   ): ReplacementReservation {
     const admitted = this.admit(transport, executable, laneId, { request: { module } }, undefined)
     const { ticket, buffers } = admitted
     let attachHeadroom: AttachHeadroom | undefined
     let inPlace: InPlaceHandoff | undefined
+    let companion: MainCompanion | undefined
     try {
-      attachHeadroom = this.host.reservations.reserveBuffers(attachShapes)
-      inPlace = createHandoff(attachHeadroom)
+      attachHeadroom = this.host.reservations.reserveBuffers(candidate.attachShapes)
+      companion = candidate.companion?.reserve(buffers.threadPark)
+      inPlace = candidate.createHandoff(attachHeadroom)
     } catch (error) {
       attachHeadroom?.release()
       this.releaseReservedBuffers(laneId, buffers, true)
       ticket.abort()
       throw error
     }
-    this.reserved.set(transport, { ...admitted, attachHeadroom, inPlace })
+    this.reserved.set(transport, { ...admitted, attachHeadroom, inPlace, companion })
     return {
       release: () => {
         if (this.reserved.delete(transport)) {
@@ -218,6 +237,7 @@ export class WorkerAdmissions {
       ticket: reserved.ticket,
       buffers: reserved.buffers,
       sharedGuest: reserved.sharedGuest,
+      companion: reserved.companion,
     })
   }
 

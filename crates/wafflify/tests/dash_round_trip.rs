@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use wafflify::abi::{self, Mode};
-use wasmtime::{Instance, InstancePre, Module, Store};
+use wafflify::interrupt;
+use wafflify::lazy::{SynthesisOptions, TargetOrdinals, synthesize_companion};
+use wasmtime::{Extern, Instance, InstancePre, Linker, Module, Ref, Store};
 
 const FORK_ROWS: &[(&str, &str)] = &[
     (
@@ -110,12 +112,63 @@ enum Capture {
 
 struct Program {
     module: Module,
+    companion: Option<(Module, Vec<u32>)>,
     capture: Capture,
 }
 
 type Guest = Store<oracle::Host>;
 
-fn restore(store: &mut Guest, instance: Instance, image: &Image) {
+fn bind_companion(store: &mut Guest, instance: Instance, companion: Option<&(Module, Vec<u32>)>) {
+    let Some((comp_module, ordinals)) = companion else {
+        return;
+    };
+    if ordinals.is_empty() {
+        return;
+    }
+    let mut linker = Linker::<oracle::Host>::new(comp_module.engine());
+    linker
+        .func_wrap(interrupt::HOST_MODULE, interrupt::FATAL_IMPORT, || 0i32)
+        .unwrap();
+    let memory = instance
+        .get_memory(&mut *store, oracle::MEMORY_EXPORT)
+        .unwrap();
+    linker
+        .define(
+            &*store,
+            "env",
+            oracle::MEMORY_EXPORT,
+            Extern::Memory(memory),
+        )
+        .unwrap();
+    let exports: Vec<(String, Extern)> = instance
+        .exports(&mut *store)
+        .filter(|export| export.name().starts_with(abi::RESERVED_EXPORT_PREFIX))
+        .map(|export| (String::from(export.name()), export.into_extern()))
+        .collect();
+    for (name, ext) in exports {
+        linker
+            .define(&*store, abi::COMPANION_MAIN_MODULE, &name, ext)
+            .unwrap();
+    }
+    let comp_instance = linker.instantiate(&mut *store, comp_module).unwrap();
+    let table = instance
+        .get_table(&mut *store, abi::COPIES_TABLE_EXPORT)
+        .unwrap();
+    for &ordinal in ordinals {
+        let name = format!("{}{ordinal}", abi::COMPANION_COPY_EXPORT_PREFIX);
+        let func = comp_instance.get_func(&mut *store, &name).unwrap();
+        table
+            .set(&mut *store, u64::from(ordinal), Ref::Func(Some(func)))
+            .unwrap();
+    }
+}
+
+fn restore(
+    store: &mut Guest,
+    instance: Instance,
+    image: &Image,
+    companion: Option<&(Module, Vec<u32>)>,
+) {
     let memory = instance
         .get_memory(&mut *store, oracle::MEMORY_EXPORT)
         .unwrap();
@@ -127,6 +180,7 @@ fn restore(store: &mut Guest, instance: Instance, image: &Image) {
         )
         .unwrap();
     memory.data_mut(&mut *store).copy_from_slice(&image.memory);
+    bind_companion(store, instance, companion);
     instance
         .get_typed_func::<i32, ()>(&mut *store, abi::REWIND_EXPORT)
         .unwrap()
@@ -137,6 +191,7 @@ fn restore(store: &mut Guest, instance: Instance, image: &Image) {
 /// Each invocation owns one store. Its only guest input after the first call is the image.
 fn step(
     pre: &InstancePre<oracle::Host>,
+    companion: Option<&(Module, Vec<u32>)>,
     host: &Mutex<Host>,
     image: Option<&Image>,
     fuel: &mut u64,
@@ -145,9 +200,13 @@ fn step(
     let mut store = Store::new(pre.module().engine(), oracle::Host::default());
     store.set_fuel(*fuel).unwrap();
     let instance = pre.instantiate(&mut store).unwrap();
+    let memory = instance
+        .get_memory(&mut store, oracle::MEMORY_EXPORT)
+        .unwrap();
+    host.lock().unwrap().memory = Some(memory);
     let before = host.lock().unwrap().trace.len();
     if let Some(image) = image {
-        restore(&mut store, instance, image);
+        restore(&mut store, instance, image, companion);
     }
     let result = instance
         .get_typed_func::<(), ()>(&mut store, abi::ROOT_EXPORT)
@@ -200,7 +259,14 @@ fn run(program: &Program, script: &str) -> (Output, Vec<String>) {
     let mut image = None;
     let mut fuel = oracle::TRANSFORMED_FUEL;
     loop {
-        image = step(&pre, &host, image.as_ref(), &mut fuel, program.capture);
+        image = step(
+            &pre,
+            program.companion.as_ref(),
+            &host,
+            image.as_ref(),
+            &mut fuel,
+            program.capture,
+        );
         let mut state = host.lock().unwrap();
         if state.forking {
             let captured = image.as_ref().expect("fork must capture");
@@ -234,9 +300,25 @@ fn compile(input: &[u8], capture: Capture) -> Program {
     };
     let processed = wafflify::process(wasm, &Default::default()).expect("wafflify process");
     assert!(processed.fork.is_some());
+    let synth = synthesize_companion(
+        &processed.bytes,
+        TargetOrdinals::All,
+        &SynthesisOptions::default(),
+    )
+    .expect("synthesize companion");
     let engine = oracle::engine();
+    let companion = (!synth.ordinals.is_empty()).then(|| {
+        (
+            Module::new(&engine.transformed, synth.bytes).unwrap(),
+            synth.ordinals,
+        )
+    });
     let module = Module::new(&engine.transformed, processed.bytes).unwrap();
-    Program { module, capture }
+    Program {
+        module,
+        companion,
+        capture,
+    }
 }
 
 // Exercise the syscall instrumentation and driver even on hosts without the SDK.

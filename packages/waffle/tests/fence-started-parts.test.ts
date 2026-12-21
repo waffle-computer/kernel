@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import {
   buildProcessFence,
+  retireBrokerProcess,
   wrapExternalLaunchHandle,
 } from "../browser/process-broker/broker-helpers.js"
 import type { NativeStopHandle } from "../browser/process-broker/native-consumers.js"
@@ -131,4 +132,34 @@ test("a launch handle whose controller stop throws observes the owned stop it be
   await Bun.sleep(5)
   await afterUnhandledCheck()
   expect(unhandled).toEqual([])
+})
+
+test("retirement observes shutdown and the owner installed during launch acquisition", async () => {
+  const launch = Promise.withResolvers<void>()
+  const gate = Promise.withResolvers<void>()
+  const closed = Promise.withResolvers<void>()
+  const owner = { close: () => closed.resolve(), join: async () => {} }
+  let installed: typeof owner | undefined
+  let suspended = false
+  let stopped = false
+  const retiring = retireBrokerProcess(false, {
+    pendingAcquired: launch.promise,
+    observationOwner: () => installed,
+    suspended: () => suspended,
+    retirementGate: gate.promise,
+    stopImage() {
+      stopped = true
+      return Promise.resolve()
+    },
+    stopController: () => undefined,
+    finalizeProcess: async () => {},
+  })
+  installed = owner
+  suspended = true
+  launch.resolve()
+  await closed.promise
+  const shutdownFailure = new Error("shutdown failed")
+  gate.reject(shutdownFailure)
+  await expect(retiring).rejects.toBe(shutdownFailure)
+  expect(stopped).toBe(false)
 })

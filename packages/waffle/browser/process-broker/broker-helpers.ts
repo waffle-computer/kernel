@@ -8,6 +8,7 @@ import type { RootDirectories } from "./root-directories.js"
 import type { SignalDispatch } from "./signal-dispatch.js"
 import type { StartupDiagnostics } from "./startup-diagnostics.js"
 import { idleRoom } from "./threads/memory-room.js"
+import type { CompanionModuleCache } from "../../interrupt/companion-store.js"
 import type { RestorePageMessage } from "../../proc/owner/service-messages.js"
 import type { RestoreStep } from "../../proc/owner/message-types.js"
 import type { ContinuationHooks } from "./continuation/hooks.js"
@@ -18,7 +19,7 @@ import { isMainSpareEligible } from "./threads/main-launch.js"
 import { reportBrokerError } from "./threads/park.js"
 import type { ReadyWorkerPool } from "./worker-pool.js"
 import type { MemberLease } from "../../group/state.js"
-import { directoryProcesses } from "../../proc/directory.js"
+import { directoryProcesses, directoryReaperPid } from "../../proc/directory.js"
 import { joinStarted, type StartedPart } from "../../proc/supervisor/join-started.js"
 import type { SpawnFinalizer } from "../../proc/supervisor/spawn-finalizer.js"
 import { ProcOperation } from "../../proc/owner/proc-operation.js"
@@ -798,6 +799,7 @@ export function reportRestoreCleanupFailure(
 export function loadRestoreLauncher(options: {
   readonly images: ProcessImages
   readonly receipts: SpawnReceipts
+  readonly companions: CompanionModuleCache
   readonly workers: ReadyWorkerPool
   readonly hooks: () => ContinuationHooks | undefined
   readonly disposed: () => boolean
@@ -818,6 +820,7 @@ export function loadRestoreLauncher(options: {
       new RestoreLauncher({
         images: options.images,
         receipts: options.receipts,
+        companions: options.companions,
         hooks: options.hooks,
         disposed: options.disposed,
         canTakeMainSpare: (launchOptions) =>
@@ -982,6 +985,86 @@ export function activateBrokerSupervisor(
   return (options.activate?.() ?? import("../../proc/index.js")).then((proc) =>
     buildBrokerSupervisor(proc, options),
   )
+}
+
+export function quiesceBrokerProcess(
+  pid: number,
+  options: {
+    readonly hasImage: boolean
+    readonly imageQuiesceFinal: () => void | Promise<void>
+    readonly rootTransport: WorkerProcessTransport | undefined
+    readonly fences: Map<number, Promise<void>>
+    readonly hasController: boolean
+    readonly controllerQuiesced: boolean
+    readonly markControllerQuiesced: () => void
+    readonly collect: () => void
+    readonly buildFence: () => void | Promise<void>
+  },
+): void | Promise<void> {
+  if (options.hasImage) {
+    if (!options.rootTransport || directoryReaperPid(options.rootTransport.directory) !== 0) {
+      return options.imageQuiesceFinal()
+    }
+  }
+  const pending = options.fences.get(pid)
+  if (pending) return pending
+  // The supervisor drops settled fence promises before physical stop is scheduled.
+  // Retain completion only while this process still owns its controller.
+  if (options.hasController && options.controllerQuiesced) return
+  const complete = () => {
+    options.collect()
+    if (options.hasController) options.markControllerQuiesced()
+  }
+  let fence: void | Promise<void>
+  try {
+    fence = options.buildFence()
+  } catch (error) {
+    fence = Promise.reject(error)
+  }
+  if (fence) {
+    const next = Promise.resolve(fence).then(complete)
+    options.fences.set(pid, next)
+    return next
+  }
+  // Completion can throw (a pipe cell at its hold limit); that is this process's fence failing,
+  // so quiescing never throws and a caller's loop reaches every process.
+  try {
+    complete()
+  } catch (error) {
+    const failed = Promise.reject(error)
+    options.fences.set(pid, failed)
+    return failed
+  }
+}
+
+export async function retireBrokerProcess(
+  rejectedTransferFenced: boolean,
+  options: {
+    readonly pendingAcquired: Promise<void> | undefined
+    observationOwner(): Pick<NativeObservationOwner, "close" | "join"> | undefined
+    suspended(): boolean
+    readonly retirementGate: Promise<void>
+    readonly stopImage: () => Promise<void> | undefined
+    readonly stopController: () => Promise<void> | undefined
+    readonly finalizeProcess: () => Promise<void>
+  },
+): Promise<void> {
+  await options.pendingAcquired
+  options.observationOwner()?.close()
+  // A rejected transfer never entered a guest adapter. Its own fence is already
+  // complete, and shutdown waits for that rejection before it opens the global stop gate.
+  if (options.suspended() && !rejectedTransferFenced) {
+    await options.retirementGate
+    return
+  }
+  const owner = options.observationOwner()
+  const stopping = options.stopImage()
+  if (stopping) await stopping
+  else {
+    await options.stopController()
+    await options.finalizeProcess()
+  }
+  await owner?.join()
 }
 
 export async function adoptManagedRoot(options: {

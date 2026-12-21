@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
+import { COMPANION_TRANSFER_BYTES } from "../core/control/companion-transfer.js"
 import { bootEpochNs } from "../core/control/boot-clock.js"
 import { claimBootstrap } from "../core/control/bootstrap-claim.js"
 import type { LifetimeArm } from "../core/lifetime.js"
@@ -27,10 +28,17 @@ import type { SenderAdmission } from "../browser/process-broker/sender-admission
 import { TerminalOutputs } from "../browser/process-broker/terminal-outputs.js"
 import { SharedMemoryHost } from "../browser/process-broker/threads/shared-memory.js"
 import type { StopDrain } from "../browser/process-broker/worker-image.js"
+import {
+  BOUNDED_MAPPED_BYTES,
+  requestMappedBytes,
+} from "../browser/process-broker/workers/stop-drain.js"
 import { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
 import { TERMINAL_ORDER_BYTES, TERMINAL_OUTPUT_BUFFER_BYTES } from "../browser/terminal-output.js"
+import type { RuntimeWorkerRequest } from "../browser/worker/contracts.js"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
 import { RuntimeService, serviceWorkerSource } from "../browser/worker/source.js"
+import { CompanionModuleCache, continuationImageOf } from "../interrupt/companion-store.js"
+import { compileInterruptibleOwned } from "../interrupt/loader-internal.js"
 import {
   CONTROL_GRANT_BYTES,
   CONTROL_GRANT_STATE_BYTES,
@@ -62,7 +70,7 @@ import {
   OWNER_LANE_BYTES,
 } from "../proc/owner/lane.js"
 import { PipePublicationRegistry } from "../proc/pipes.js"
-import { ExecutableRegistry, ExecutionKind, type ResolvedExecutable } from "../proc/registry.js"
+import { ExecutableRegistry, ExecutionKind, type ResolvedModule } from "../proc/registry.js"
 import { ImagePhase, ProcessTable } from "../proc/table.js"
 import { ProcessExitKind, Signal, type ProcessContext, type ProcessExit } from "../proc/types.js"
 import type { WorkerProcessBroker } from "../proc/worker-broker.js"
@@ -74,6 +82,7 @@ import {
 import { ResourceKind } from "../proc/owner/resource-kind.js"
 import { WorkerPipeBroker } from "../proc/worker-pipes.js"
 import { preview1Launch } from "../programs/preview1.js"
+import { lazyExecTarget } from "./fixtures/exec-lazy-target.js"
 import { FakeLocks } from "./fixtures/fake-locks.js"
 import {
   ControlledSpareWorker,
@@ -97,6 +106,7 @@ const MODULE_BYTES = await compileWat(
 )
 const MODULE = new WebAssembly.Module(MODULE_BYTES)
 declareModuleMemory(MODULE, MODULE_BYTES)
+const MOCK_LANE_BYTES = 64
 const BUDGET_BYTES = 512 * 1024 * 1024
 
 function builtinPreview1() {
@@ -329,6 +339,7 @@ interface DrainEvent {
 }
 
 interface InPlaceBrokerHarnessOptions {
+  readonly successor?: WebAssembly.Module
   readonly unbounded?: boolean
   readonly counts?: CountedKinds
   readonly budgetBytes?: number
@@ -479,7 +490,10 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
     connect(identity: ReturnType<typeof createTestVfsIdentity>, parkHold?: { release(): void }) {
       const ch = new MessageChannel()
       openPorts.push(ch.port1, ch.port2)
-      const laneBuf = reservations.buffer("control", { kind: "fixed-buffer", length: bytes(64) })
+      const laneBuf = reservations.buffer("control", {
+        kind: "fixed-buffer",
+        length: bytes(MOCK_LANE_BYTES),
+      })
       reservations.charge("control", laneBuf)?.defer()
       vfsLaneCharges.set(identity.contextKey, laneBuf)
       if (parkHold) vfsParkHolds.set(identity.contextKey, parkHold)
@@ -626,6 +640,7 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
     revokeExecAccess: () => {},
   }
 
+  const companions = new CompanionModuleCache({ reservations })
   const images = new ProcessImages(
     {
       table,
@@ -643,6 +658,7 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
       pipeReturns,
       rootDirectories,
       sharedGuests,
+      companions,
       terminalOutputs,
       admission,
       commands,
@@ -653,19 +669,24 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
     host,
   )
 
-  const resolvedTarget: ResolvedExecutable = {
+  const resolvedTarget: ResolvedModule = {
     kind: "module",
-    module: MODULE,
+    module: opts.successor ?? MODULE,
     adapter: "waffle-preview1",
     execution: {
       kind: ExecutionKind.GUEST,
       preview1: true,
       launch: () => ({ terminate() {} }),
     },
-    interruptible: false,
+    interruptible: opts.successor !== undefined,
   }
 
-  function makeContext(pid: number, generation: number, outcome: OutcomeWord) {
+  function makeContext(
+    pid: number,
+    generation: number,
+    outcome: OutcomeWord,
+    target = { module: MODULE, interruptible: false },
+  ) {
     const revocations: (() => void)[] = []
     const context: ProcessContext = {
       pid,
@@ -673,9 +694,9 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
       parentPid: 1,
       rootPid: 1,
       job: 1,
-      module: MODULE,
+      module: target.module,
       request: { executable: "/bin/prog", argv: ["/bin/prog"], env: {}, cwd: "/", fds: [] },
-      interruptible: false,
+      interruptible: target.interruptible,
       outcome: outcome as never,
       exit: () => {},
       defaultSignal: () => {},
@@ -739,10 +760,10 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
       worker: builtinPreview1(),
       ...(opts.cleanup ? { cleanup: opts.cleanup } : {}),
       request: {
-        module: MODULE,
+        module: context.module,
         args: ["/bin/prog"],
         env: {},
-        interruptible: false,
+        interruptible: context.interruptible,
       },
     } as never)
     images.acceptAdapter(pid, transport.generation, handle)
@@ -780,15 +801,16 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
       pid,
       transport2.generation,
       workerProcessState(transport2).signals.outcome,
+      resolvedTarget,
     )
     return images.launchWorker(context, {
       [preview1Launch]: true,
       worker: builtinPreview1(),
       request: {
-        module: MODULE,
+        module: context.module,
         args: ["/bin/prog"],
         env: {},
-        interruptible: false,
+        interruptible: context.interruptible,
       },
     } as never)
   }
@@ -798,6 +820,7 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
     for (const worker of createdWorkers) worker.completePhysicalExit()
     await Promise.allSettled(images.stopAll())
     workers.dispose()
+    companions.dispose()
     terminalOutputs.clear()
     reservations.dispose()
     for (const port of openPorts) port.close()
@@ -811,6 +834,7 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
     finalizer,
     table,
     workers,
+    companions,
     images,
     pipeReturns,
     identities,
@@ -1533,6 +1557,15 @@ test(
 
 async function holdInPlaceWorker(h: ReturnType<typeof createInPlaceBrokerHarness>) {
   const { pid, transport1, worker1 } = await h.launchGen1()
+  return holdSuccessor(h, pid, transport1, worker1)
+}
+
+async function holdSuccessor(
+  h: ReturnType<typeof createInPlaceBrokerHarness>,
+  pid: number,
+  transport1: WorkerProcessTransport,
+  worker1: ControlledSpareWorker,
+) {
   const { transport2, reservation } = h.reserveGen2(pid, transport1)
   const stopping = h.images.stopReplacing(pid, transport1.generation, new AbortController().signal)
   await flushMicrotasks()
@@ -1926,88 +1959,160 @@ test(
   SUBPROCESS_TEST_MS,
 )
 
+async function ordinaryExecBudget(): Promise<number> {
+  const probe = createInPlaceBrokerHarness()
+  try {
+    const { pid, transport2, reservation } = await holdInPlaceWorker(probe)
+    probe.launchGen2(pid, transport2)
+    await reservation.release()
+    return probe.ledger.snapshot().reservedBytes
+  } finally {
+    await probe.dispose()
+  }
+}
+
+async function lazySuccessor() {
+  const module = await compileInterruptibleOwned(lazyExecTarget.bytes, undefined, {
+    prepared: lazyExecTarget.prepared,
+  })
+  expect(continuationImageOf(module)!.lazyOrdinals.length).toBeGreaterThan(0)
+  return module
+}
+
+async function checkExactBudget(budgetBytes: number, successor?: WebAssembly.Module, warm = false) {
+  const h = createInPlaceBrokerHarness({ budgetBytes, successor })
+  try {
+    const cached = warm && successor ? await h.companions.ensureWholeModule(successor) : undefined
+    const { pid, transport2, worker1, reservation } = await holdInPlaceWorker(h)
+    // The mock VFS connects after reservation. Production already staged this lane.
+    expect(h.ledger.snapshot().availableBytes).toBe(MOCK_LANE_BYTES)
+    h.companions.evict()
+    h.launchGen2(pid, transport2)
+    await reservation.release()
+    expect(worker1.posted).toHaveLength(2)
+    const { continuation } = worker1.posted[1] as RuntimeWorkerRequest
+    expect(continuation?.wholeCompanionModule).toBe(cached)
+    expect(continuation?.companionTransfer?.byteLength).toBe(
+      successor && !cached ? COMPANION_TRANSFER_BYTES : undefined,
+    )
+    expect(h.ledger.snapshot().availableBytes).toBe(0)
+    h.transports.delete(pid)
+    const exited = Promise.withResolvers<void>()
+    worker1.setPhysicalExitHook(exited.resolve)
+    const finalStop = h.images.stopFor(pid)
+    onLaterMacrotask(() => worker1.completePhysicalExit())
+    await finalStop
+    await exited.promise
+    h.terminalOutputs.retire(pid)
+    await flushMicrotasks()
+    expectSettledReserved(h)
+  } finally {
+    await h.dispose()
+  }
+}
+
+async function checkShortBudget(exact: number, successor?: WebAssembly.Module) {
+  const h = createInPlaceBrokerHarness({ budgetBytes: exact - MOCK_LANE_BYTES - 1, successor })
+  try {
+    const { pid, transport1, worker1 } = await h.launchGen1()
+    const before = h.ledger.snapshot()
+    expect(() => h.reserveGen2(pid, transport1)).toThrow(SharedMemoryAdmissionError)
+    expect(h.ledger.snapshot().holders).toEqual(before.holders)
+    expect(h.ledger.snapshot().reservedBytes).toBe(before.reservedBytes)
+    expect(worker1.terminateCalls).toBe(0)
+    expect(h.ownerExecutionStopped).toEqual([])
+    expect(h.transports.get(pid)).toBe(transport1)
+  } finally {
+    await h.dispose()
+  }
+}
+
 test(
-  "isolated bounded ledger: silent sole-writer in-place exec succeeds at exact headroom total (0 extra terminal order bytes) and refuses ENOMEM 1 byte short of 131,072-byte owner body",
+  "isolated bounded ledger: in-place exec fits exactly and rolls back one byte short",
   async () => {
-    // 1. Measure exact byte cost of gen-1 + in-place gen-2 on a clean isolated ledger.
-    let gen1Bytes = 0
-    let gen2Delta = 0
-    {
-      const probe = createInPlaceBrokerHarness()
-      try {
-        const { pid, transport1, worker1 } = await probe.launchGen1()
-        gen1Bytes = probe.ledger.snapshot().reservedBytes
-        const { transport2, reservation } = probe.reserveGen2(pid, transport1)
-        const stopping = probe.images.stopReplacing(
-          pid,
-          transport1.generation,
-          new AbortController().signal,
-        )
-        await flushMicrotasks()
-        worker1.deliverMessage({
-          type: WorkerMessageType.EXEC_UNWOUND,
-          generation: transport1.generation,
-        })
-        await stopping
-        probe.launchGen2(pid, transport2)
-        await reservation.release()
-        // Subtract mock filesystem's 64-byte laneBuf (which runs outside reserveInPlace in this unit harness).
-        gen2Delta = probe.ledger.snapshot().reservedBytes - gen1Bytes
-      } finally {
-        await probe.dispose()
-      }
-    }
+    const ordinary = await ordinaryExecBudget()
+    await checkExactBudget(ordinary)
+    await checkShortBudget(ordinary)
+    // Both targets declare two pages maximum. Only the cold lazy target needs a transfer.
+    const successor = await lazySuccessor()
+    const cold = ordinary + COMPANION_TRANSFER_BYTES
+    await checkShortBudget(cold, successor)
+    await checkExactBudget(cold, successor)
+  },
+  SUBPROCESS_TEST_MS,
+)
 
-    // 2. Exact headroom total: succeeds with 0 extra bytes for a new 4-byte terminal order word!
-    {
-      const exact = createInPlaceBrokerHarness({ budgetBytes: gen1Bytes + gen2Delta })
-      try {
-        const { pid, transport1, worker1 } = await exact.launchGen1()
-        expect(exact.ledger.snapshot().availableBytes).toBe(gen2Delta)
-        const { transport2, reservation } = exact.reserveGen2(pid, transport1)
-        const stopping = exact.images.stopReplacing(
-          pid,
-          transport1.generation,
-          new AbortController().signal,
-        )
-        await flushMicrotasks()
-        worker1.deliverMessage({
-          type: WorkerMessageType.EXEC_UNWOUND,
-          generation: transport1.generation,
-        })
-        await stopping
-        exact.launchGen2(pid, transport2)
-        await reservation.release()
-        expect(exact.ledger.snapshot().availableBytes).toBe(0)
-        exact.transports.delete(pid)
-        const finalStop = exact.images.stopFor(pid)
-        onLaterMacrotask(() => worker1.completePhysicalExit())
-        await finalStop
-        while (!worker1.exited) await Bun.sleep(2)
-        exact.terminalOutputs.retire(pid)
-        await flushMicrotasks()
-        expectSettledReserved(exact)
-      } finally {
-        await exact.dispose()
-      }
-    }
+test(
+  "a warm companion survives cache eviction between in-place reservation and publication",
+  async () => {
+    await checkExactBudget(await ordinaryExecBudget(), await lazySuccessor(), true)
+  },
+  SUBPROCESS_TEST_MS,
+)
 
-    // 3. 1 byte short of exact headroom (1 byte short of 131,072-byte growable owner body,
-    // subtracting the mock 64-byte post-seal laneBuf): reserveInPlace fails pre-seal with ENOMEM
-    // leaving 0 leaked bytes on the ledger and caller Worker #1 completely untouched.
-    {
-      const preSealNeed = gen2Delta - 64
-      const short = createInPlaceBrokerHarness({ budgetBytes: gen1Bytes + preSealNeed - 1 })
-      try {
-        const { pid, transport1, worker1 } = await short.launchGen1()
-        const beforeReserve = short.ledger.snapshot().reservedBytes
-        expect(short.ledger.snapshot().availableBytes).toBe(preSealNeed - 1)
-        expect(() => short.reserveGen2(pid, transport1)).toThrow(SharedMemoryAdmissionError)
-        expect(short.ledger.snapshot().reservedBytes).toBe(beforeReserve)
-        expect(worker1.terminateCalls).toBe(0)
-      } finally {
-        await short.dispose()
-      }
+test(
+  "withdrawing a reserved cold exec returns the transfer with the unposted park",
+  async () => {
+    const h = createInPlaceBrokerHarness({ successor: await lazySuccessor() })
+    try {
+      const { pid, transport1, worker1 } = await h.launchGen1()
+      const before = h.ledger.snapshot()
+      const { reservation } = h.reserveGen2(pid, transport1)
+      await reservation.release()
+      expect(h.ledger.snapshot().holders).toEqual(before.holders)
+      expect(worker1.terminateCalls).toBe(0)
+    } finally {
+      await h.dispose()
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+// Six warm images with a small control allocation each leave room for one more
+// warm launch, but the cold transfer would cross the physical Worker's reuse limit.
+async function fillReusedWorker(h: ReturnType<typeof createInPlaceBrokerHarness>) {
+  const { pid, worker1, transport1 } = await h.launchGen1()
+  const controlBytes = 24 * 1024
+  const generationBytes = requestMappedBytes(worker1.posted[0] as RuntimeWorkerRequest)
+  let current = transport1
+  for (let generation = 1; generation <= 6; generation++) {
+    const request = worker1.posted.at(-1) as RuntimeWorkerRequest
+    expect(requestMappedBytes(request)).toBe(generationBytes)
+    const allocate = createSharedControlAllocator(request.controlGrant, (buffer) =>
+      worker1.deliverMessage({ type: WorkerMessageType.SHARED_CONTROL_ALLOCATION, buffer }),
+    )
+    allocate(controlBytes)
+    if (generation === 6) break
+    const { transport2, reservation } = await holdSuccessor(h, pid, current, worker1)
+    const handle = h.launchGen2(pid, transport2)
+    h.images.acceptAdapter(pid, transport2.generation, handle)
+    await reservation.release()
+    current = transport2
+  }
+  const remaining = BOUNDED_MAPPED_BYTES - worker1.posted.length * (generationBytes + controlBytes)
+  expect(remaining).toBeGreaterThanOrEqual(generationBytes + controlBytes)
+  expect(remaining).toBeLessThan(generationBytes + COMPANION_TRANSFER_BYTES)
+  return { pid, current }
+}
+
+test(
+  "bounded in-place reuse rotates the Worker when only a warm companion would fit",
+  async () => {
+    const successor = await lazySuccessor()
+    const h = createInPlaceBrokerHarness({ successor })
+    try {
+      await h.companions.ensureWholeModule(successor)
+      const { pid, current } = await fillReusedWorker(h)
+      const warm = h.reserveGen2(pid, current)
+      await warm.reservation.release()
+      h.companions.evict()
+      const cold = h.reserveGen2(pid, current, false)
+      expect(cold.reservation.preloaded).toBeDefined()
+      await cold.reservation.release()
+      onLaterMacrotask(() => completeTerminatedWorkers(h.createdWorkers))
+      await cold.reservation.preloaded?.stop()
+    } finally {
+      await h.dispose()
     }
   },
   SUBPROCESS_TEST_MS,

@@ -9,9 +9,9 @@ import { ThreadImageWorkers } from "./threads-runtime-images.js"
 
 export type CThreadsRuntimeMode = "pair" | "repeat" | "nested"
 export const cThreadArtifactSha256 =
-  "e15ccbca75583ed99231f60caf9bae3c55b5723174992b50988b33f90d74abfa"
+  "011722326877651d6c7e1a9b449a6b1eb701e79153e5146e8472e5e9ebdaf9ba"
 export const cThreadReceiptSha256 =
-  "18b5783149d2dd50afd471ce3e9d084c8290045ec529a29aa41e69a9423eb4fd"
+  "eaa7c4447bc4a09f2d4043eeaf5e480aa085e6fba3ab4b68368b2babc1de8d7d"
 const EXECUTABLE = "/bin/c-threads"
 const PAGE = 65_536
 const BACKING = {

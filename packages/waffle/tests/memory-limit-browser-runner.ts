@@ -9,6 +9,11 @@ const limitedEngines = ["chromium", "firefox"]
 const guests = Object.entries(await buildMemoryGuests())
 const manifest = guests.map(([path, { receipt }]) => ({ path, receipt }))
 const binaries = new Map(guests.map(([path, { bytes }]) => [path, bytes]))
+// The first fork builds its rewind companion in the browser.
+binaries.set(
+  "/wafflify.wasm",
+  await Bun.file(new URL("../interrupt/wafflify.wasm", import.meta.url)).bytes(),
+)
 
 await runIsolatedPages({
   label: "memory-limit-browser",
