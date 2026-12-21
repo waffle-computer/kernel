@@ -372,6 +372,8 @@ export class ProcessOwnerService {
           timers: createOwnerTimerStore(() => this.roots.get(message.key), pendingSignals, {
             onFatal: (ownerRoot, fatalPids, signal) =>
               this.handleOwnerFatal(ownerRoot, fatalPids, signal),
+            // A sleeper keeps input that arrived during the stop until something reconciles it.
+            onResume: (ownerRoot) => this.sleep.reconcile(ownerRoot),
           }),
           bootState:
             directoryReaperPid(message.directory) !== 0 ? BootState.RUNNING : BootState.NONE,
