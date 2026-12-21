@@ -86,13 +86,7 @@ export class SleepControl {
   }
 }
 
-export const WasmSleepImport = objectFreeze({
-  READ: "sleep_read",
-  PPOLL: "sleep_ppoll",
-  RESERVE: "sleep_reserve",
-  RESUME: "sleep_resume",
-} as const)
-export const PREPARE_SLEEP_EXPORT = "__wafflify_prepare_sleep"
+export { WasmSleepImport, PREPARE_SLEEP_EXPORT } from "../../memory/wasm-format.js"
 
 export interface SleepHooks {
   readonly control: SleepControl

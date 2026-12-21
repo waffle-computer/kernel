@@ -13,6 +13,7 @@ import {
   WASM_MEMORY_NAME,
   WasiThreads,
   WasmForkImport,
+  WasmSleepImport,
   WasmImportModule,
   WasmWaitImport,
 } from "../memory/wasm-format.ts"
@@ -173,6 +174,10 @@ export const RUNTIME_PROC_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature>
   [WasmForkImport.Restore, fn([])],
   [WasmForkImport.Reserve, fn([])],
   [WasmForkImport.Resume, fn([])],
+  [WasmSleepImport.READ, fn([I32, I32, I32, I32])],
+  [WasmSleepImport.PPOLL, fn([I32, I32, I32, I32, I32])],
+  [WasmSleepImport.RESERVE, fn([I32, I32])],
+  [WasmSleepImport.RESUME, fn([])],
   ["spawn_error", fn([I32, I32, I32])],
   ["job_of", fn([I32])],
   ["pipe", fn([I32])],
