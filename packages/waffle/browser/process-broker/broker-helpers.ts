@@ -859,10 +859,12 @@ async function cleanupFailedRootAdoption(options: {
   await options.retire().catch(() => {})
 }
 
+type SupervisorModule = { readonly ProcessSupervisor: typeof ProcessSupervisor }
+
 interface ActivateBrokerSupervisorOptions {
-  readonly activate?: (() => Promise<typeof import("../../proc/index.js")>) | undefined
+  readonly activate?: (() => Promise<SupervisorModule>) | undefined
   readonly createSupervisor: (
-    proc: typeof import("../../proc/index.js"),
+    proc: SupervisorModule,
     config: ConstructorParameters<typeof ProcessSupervisor>[0],
   ) => ProcessSupervisor
   readonly attachRoots: boolean
@@ -925,7 +927,7 @@ async function finishChildExit(
 }
 
 function buildBrokerSupervisor(
-  proc: typeof import("../../proc/index.js"),
+  proc: SupervisorModule,
   options: ActivateBrokerSupervisorOptions,
 ): ProcessSupervisor {
   const supervisor = options.createSupervisor(proc, {
@@ -982,7 +984,7 @@ function buildBrokerSupervisor(
 export function activateBrokerSupervisor(
   options: ActivateBrokerSupervisorOptions,
 ): Promise<ProcessSupervisor> {
-  return (options.activate?.() ?? import("../../proc/index.js")).then((proc) =>
+  return (options.activate?.() ?? import("../../proc/supervisor.js")).then((proc) =>
     buildBrokerSupervisor(proc, options),
   )
 }
