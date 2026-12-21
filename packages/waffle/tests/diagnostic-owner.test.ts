@@ -107,6 +107,8 @@ function charge() {
   return {
     events,
     charged: true,
+    deferred: false,
+    pooled: false,
     idle() {
       events.push("idle")
       return false

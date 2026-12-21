@@ -856,7 +856,7 @@ async function cleanupFailedRootAdoption(options: {
   await options.retire().catch(() => {})
 }
 
-export function activateBrokerSupervisor(options: {
+interface ActivateBrokerSupervisorOptions {
   readonly activate?: (() => Promise<typeof import("../../proc/index.js")>) | undefined
   readonly createSupervisor: (
     proc: typeof import("../../proc/index.js"),
@@ -894,67 +894,94 @@ export function activateBrokerSupervisor(options: {
   readonly releaseAcquiredProcess: (pid: number) => void
   readonly retireRoots: () => void
   readonly report: (error: unknown) => void
-}): Promise<ProcessSupervisor> {
-  return (options.activate?.() ?? import("../../proc/index.js")).then((proc) => {
-    const supervisor = options.createSupervisor(proc, {
-      registry: options.registry,
-      commandGraphics: (root, id) => graphicsPolicy(options.commands, root, id),
-      commandPrograms: (rootPid) => options.commands.programsFor(rootPid),
-      table: options.table,
-      launch: (context) => options.launches.launch(context),
-      launchCommand: (context) => options.launches.launch(context),
-      canConfirmExit: (pid) =>
-        options.suspended() ||
-        (options.images.canConfirmExit(pid) ??
-          options.controllers.get(pid)?.canConfirmExit?.() ??
-          true),
-      quiesce: (pid) => options.retirementFence(pid),
-      retire: (pid) => options.retireProcess(pid),
-      stopImage: (...args) => options.images.stopReplacing(...args),
-      reserveReplacement: (...args) => options.images.execs.reserve(...args),
-      replacementRoom: (error) => idleRoom(error, options.workers),
-      commitReplacement: (...args) => options.images.commitReplacement(...args),
-      commitExec: (...args) => options.owners.commitExec(...args),
-      imageResolved: (pid, generation, argv, exePath) =>
-        options.publishImage(pid, generation, argv, exePath),
-      deliverSignal: (pid, signal) => options.signals.deliverManaged(pid, signal),
-      deliverJobSignal: (jobId, signal) => options.signals.deliverManagedJob(jobId, signal),
-      replacementFailed: (pid, error) => options.diagnostics.replacementFailed(pid, error),
-      staleImage: (pid) => {
-        const record = options.table.get(pid)
-        if (record) options.admission.traceProcess(record, "dropped", "stale-image")
-      },
-      startFailed: (pid, error, active) => options.diagnostics.startFailed(pid, error, active),
-      onError: (error) => options.report(error),
-      assertProgramsCoherent: options.rootDirectories.assertCoherent,
-    })
-    options.onSupervisor(supervisor)
-    supervisor.onChildExit((event) => {
-      options.revokeRuntimeProcess(event.pid)
-      const transport = options.transport.get(event.pid)
-      if (transport && !options.images.acknowledged(event.pid))
-        options.filesystem.revoke(filesystemIdentity(transport))
-      void (async () => {
-        const stopping = options.images.stopFor(event.pid)
-        if (stopping) await stopping
-        else {
-          await options.launches.pendingLaunches.get(event.pid)?.settled
-          if (!options.launches.isActive(event.pid)) await options.controllers.stop(event.pid)
-        }
-        options.observationOwners.get(event.pid)?.close()
-        options.retireRoots()
-      })().catch((error) => options.report(error))
-    })
-    supervisor.onProcessQuiescent((event) => {
-      options.fences.delete(event.pid)
-      options.releaseAcquiredProcess(event.pid)
-      options.membership.settleStopping()
-    })
-    supervisor.onJobReap(() => options.retireRoots())
-    if (options.attachRoots) options.rootDirectories.activateExisting(supervisor)
-    if (options.suspended()) supervisor.dispose()
-    return supervisor
+}
+
+async function stopExitedChild(
+  options: Pick<ActivateBrokerSupervisorOptions, "images" | "launches" | "controllers">,
+  pid: number,
+): Promise<void> {
+  const stopping = options.images.stopFor(pid)
+  if (stopping) {
+    await stopping
+    return
+  }
+  await options.launches.pendingLaunches.get(pid)?.settled
+  if (!options.launches.isActive(pid)) await options.controllers.stop(pid)
+}
+
+async function finishChildExit(
+  options: Pick<
+    ActivateBrokerSupervisorOptions,
+    "images" | "launches" | "controllers" | "observationOwners" | "retireRoots"
+  >,
+  pid: number,
+): Promise<void> {
+  await stopExitedChild(options, pid)
+  options.observationOwners.get(pid)?.close()
+  options.retireRoots()
+}
+
+function buildBrokerSupervisor(
+  proc: typeof import("../../proc/index.js"),
+  options: ActivateBrokerSupervisorOptions,
+): ProcessSupervisor {
+  const supervisor = options.createSupervisor(proc, {
+    registry: options.registry,
+    commandGraphics: (root, id) => graphicsPolicy(options.commands, root, id),
+    commandPrograms: (rootPid) => options.commands.programsFor(rootPid),
+    table: options.table,
+    launch: (context) => options.launches.launch(context),
+    launchCommand: (context) => options.launches.launch(context),
+    canConfirmExit: (pid) =>
+      options.suspended() ||
+      (options.images.canConfirmExit(pid) ??
+        options.controllers.get(pid)?.canConfirmExit?.() ??
+        true),
+    quiesce: (pid) => options.retirementFence(pid),
+    retire: (pid) => options.retireProcess(pid),
+    stopImage: (...args) => options.images.stopReplacing(...args),
+    reserveReplacement: (...args) => options.images.execs.reserve(...args),
+    replacementRoom: (error) => idleRoom(error, options.workers),
+    commitReplacement: (...args) => options.images.commitReplacement(...args),
+    commitExec: (...args) => options.owners.commitExec(...args),
+    imageResolved: (pid, generation, argv, exePath) =>
+      options.publishImage(pid, generation, argv, exePath),
+    deliverSignal: (pid, signal) => options.signals.deliverManaged(pid, signal),
+    deliverJobSignal: (jobId, signal) => options.signals.deliverManagedJob(jobId, signal),
+    replacementFailed: (pid, error) => options.diagnostics.replacementFailed(pid, error),
+    staleImage: (pid) => {
+      const record = options.table.get(pid)
+      if (record) options.admission.traceProcess(record, "dropped", "stale-image")
+    },
+    startFailed: (pid, error, active) => options.diagnostics.startFailed(pid, error, active),
+    onError: (error) => options.report(error),
+    assertProgramsCoherent: options.rootDirectories.assertCoherent,
   })
+  options.onSupervisor(supervisor)
+  supervisor.onChildExit((event) => {
+    options.revokeRuntimeProcess(event.pid)
+    const transport = options.transport.get(event.pid)
+    if (transport && !options.images.acknowledged(event.pid))
+      options.filesystem.revoke(filesystemIdentity(transport))
+    void finishChildExit(options, event.pid).catch((error) => options.report(error))
+  })
+  supervisor.onProcessQuiescent((event) => {
+    options.fences.delete(event.pid)
+    options.releaseAcquiredProcess(event.pid)
+    options.membership.settleStopping()
+  })
+  supervisor.onJobReap(() => options.retireRoots())
+  if (options.attachRoots) options.rootDirectories.activateExisting(supervisor)
+  if (options.suspended()) supervisor.dispose()
+  return supervisor
+}
+
+export function activateBrokerSupervisor(
+  options: ActivateBrokerSupervisorOptions,
+): Promise<ProcessSupervisor> {
+  return (options.activate?.() ?? import("../../proc/index.js")).then((proc) =>
+    buildBrokerSupervisor(proc, options),
+  )
 }
 
 export async function adoptManagedRoot(options: {

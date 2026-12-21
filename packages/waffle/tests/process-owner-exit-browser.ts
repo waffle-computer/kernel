@@ -16,6 +16,7 @@ import {
 import type { RuntimeWorkerRequest } from "../browser/worker.js"
 import { allocateSharedControl } from "../memory/control.js"
 import { bytes, declareSharedMemoryPlatform, SharedMemoryLedger } from "../memory/reservations.js"
+import { ChargeState } from "../memory/shared-guest.js"
 import { commandTransferBytes } from "../proc/command-transfer.js"
 import { atomicsWaitAsyncFor } from "../proc/intrinsics/host.js"
 import { OwnerRequestLane } from "../proc/owner/lane.js"
@@ -48,12 +49,13 @@ function boundedLedger() {
   })
   const ledger = new SharedMemoryLedger(platform, undefined, () => ({ register() {} }))
   Reflect.set(globalThis, Symbol.for("waffle.shared-memory.ledger"), ledger)
-  const holders = Reflect.get(ledger, "holders") as Map<number, unknown>
+  const holders = Reflect.get(ledger, "holders") as Map<number, { readonly state: ChargeState }>
   const values = Reflect.get(ledger, "values") as WeakMap<SharedArrayBuffer, { id: number }>
   return {
     platform,
     ledger,
     charged: (buffer: SharedArrayBuffer) => holders.has(values.get(buffer)!.id),
+    holderState: (buffer: SharedArrayBuffer) => holders.get(values.get(buffer)!.id)?.state,
   }
 }
 
@@ -894,7 +896,7 @@ function captureBusyGuest(holdNativeStop: boolean): {
  * while a busy non-group guest Worker continues executing after `terminate()` returns.
  */
 export async function guestExit({ forgedHint = false, lateRefund = false } = {}) {
-  const { platform, charged } = boundedLedger()
+  const { platform, ledger, charged, holderState } = boundedLedger()
   const hint = forgedHint ? observeExitHint("waffle-guest-exit-") : undefined
   const capture = captureBusyGuest(forgedHint || lateRefund)
   const runtime = createRuntime({
@@ -964,16 +966,24 @@ export async function guestExit({ forgedHint = false, lateRefund = false } = {})
     }
     if (forgedHint || lateRefund) capture.state.stop?.()
     Atomics.store(words, 1, 1)
-    const tracked: readonly SharedArrayBuffer[] = [
-      fsLane,
-      ownerLane,
-      ownerBody,
-      controlState,
-    ].concat(rootBuffers)
+    const pooledSlabs: readonly SharedArrayBuffer[] = [fsLane, ownerLane, ownerBody]
+    const directBuffers: readonly SharedArrayBuffer[] = [controlState].concat(rootBuffers)
+    const tracked: readonly SharedArrayBuffer[] = pooledSlabs.concat(directBuffers)
     await until(
-      () => tracked.every((buffer) => !charged(buffer)),
-      "Proven guest exit did not return all charges",
+      () =>
+        directBuffers.every((buffer) => !charged(buffer)) &&
+        pooledSlabs.every((buffer) =>
+          lateRefund ? !charged(buffer) : holderState(buffer) === ChargeState.Idle,
+        ),
+      "Proven guest exit did not settle all charges",
     )
+    if (!lateRefund) {
+      await runtime.dispose()
+      await until(
+        () => tracked.every((buffer) => !charged(buffer)),
+        "Runtime disposal did not return pooled guest slab charges",
+      )
+    }
     return {
       ...observed,
       fsLaneRefunded: !charged(fsLane),
@@ -981,6 +991,7 @@ export async function guestExit({ forgedHint = false, lateRefund = false } = {})
       ownerBodyRefunded: !charged(ownerBody),
       controlStateRefunded: !charged(controlState),
       rootRefunded: rootBuffers.every((buffer) => !charged(buffer)),
+      zeroDebt: ledger.snapshot().debtBytes === 0,
     }
   } finally {
     capture.restore()

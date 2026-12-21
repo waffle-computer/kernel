@@ -37,6 +37,19 @@ function releaseAll(charges: readonly BufferCharge[]): void {
   for (const charge of charges) charge.release()
 }
 
+function hasPreservedHold(charges: readonly BufferCharge[]): boolean {
+  for (const charge of charges) {
+    if (charge.deferred || charge.pooled) return true
+  }
+  return false
+}
+
+function releaseUnheld(charges: readonly BufferCharge[]): void {
+  for (const charge of charges) {
+    if (!charge.deferred && !charge.pooled) charge.release()
+  }
+}
+
 /**
  * Bounded, zero-on-return slab pool for proven-unmapped `SharedArrayBuffer` entries backed by
  * `BufferCharge.idle()` / `reclaim()`. Multi-buffer entries share one eviction callback so ledger
@@ -67,19 +80,27 @@ export class IdleSlabPool<T> {
 
   /**
    * Transition `charges` to `ChargeState.Idle` under one indivisible eviction registration, zero
-   * `value`, and keep it until checkout, ledger eviction, idle expiry, or disposal. If pooling is
-   * refused (disposed, full, or any charge is ineligible), releases all `charges` and returns false.
+   * `value`, and keep it until checkout, ledger eviction, idle expiry, or disposal. On refusal,
+   * rolls back any charges idled in this call, preserves active deferral/pool holds (and exposed or
+   * unproven charges), and releases un-held charges only when no active deferral or pool hold
+   * covers the group.
    */
   offer(value: T, charges: readonly BufferCharge[], zero: (value: T) => void): boolean {
-    if (this.disposed || this.entries.length >= this.capacity || charges.length === 0) {
-      releaseAll(charges)
+    if (charges.length === 0) return false
+    if (this.disposed || this.entries.length >= this.capacity) {
+      if (!hasPreservedHold(charges)) releaseUnheld(charges)
       return false
     }
     const entry: SlabPoolEntry<T> = { value, charges, active: true }
     const evict = () => this.removeEntry(entry)
+    const idled: BufferCharge[] = []
     for (const charge of charges) {
-      if (charge.idle(evict)) continue
-      releaseAll(charges)
+      if (charge.idle(evict)) {
+        idled.push(charge)
+        continue
+      }
+      for (const prior of idled) prior.reclaim()
+      if (!hasPreservedHold(charges)) releaseUnheld(charges)
       return false
     }
     zero(value)
@@ -98,7 +119,7 @@ export class IdleSlabPool<T> {
       entry.cancelTimer?.()
       entry.cancelTimer = undefined
       if (this.reclaimAll(entry.charges)) return entry.value
-      releaseAll(entry.charges)
+      releaseUnheld(entry.charges)
     }
     return undefined
   }

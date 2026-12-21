@@ -825,7 +825,8 @@ test("repeated runtime.run commands return their filesystem lanes with finalizat
     const {wasiCat}=await import(${url("./fixtures/wasi-cat.ts")});
     await installPrograms(runtime,[defineProgramPackage({name:"cat",programs:[{path:"/usr/bin/cat",source:async()=>wasiCat()}]})]);
     await runtime.filesystem.writeFile("/hello","hello");
-    const lanes=()=>runtime.sharedMemory.snapshot().holders.filter((holder)=>holder.label==="filesystem-root").length;
+    const lanes=()=>runtime.sharedMemory.snapshot().holders.filter((holder)=>holder.label==="filesystem-root"&&holder.state!=="idle").length;
+    const idleLanes=()=>runtime.sharedMemory.snapshot().holders.filter((holder)=>holder.label==="filesystem-root"&&holder.state==="idle").length;
     assert.deepEqual((await runtime.run("/usr/bin/cat",["/hello"])).exit,{kind:"exited",code:0,status:0});
     { ${settled} }
     const settledCount=lanes();
@@ -833,7 +834,9 @@ test("repeated runtime.run commands return their filesystem lanes with finalizat
     for (let cycle=0;cycle<6;cycle++) await runtime.run("/usr/bin/cat",["/hello"]);
     { ${settled} }
     assert.equal(lanes(),settledCount);
+    assert.ok(idleLanes()<=8);
     await runtime.dispose();
+    assert.equal(idleLanes(),0);
   `)
 })
 

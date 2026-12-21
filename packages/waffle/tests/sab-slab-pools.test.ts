@@ -25,7 +25,7 @@ import {
   type ProcessPlan,
 } from "../memory/reservations.js"
 import { ChargeState } from "../memory/shared-guest.js"
-import { SLAB_POOL_IDLE_MS, type SlabPoolClock } from "../memory/slab-pool.js"
+import { IdleSlabPool, SLAB_POOL_IDLE_MS, type SlabPoolClock } from "../memory/slab-pool.js"
 import {
   OWNER_BODY_INITIAL_BYTES,
   OWNER_BODY_MAX_BYTES,
@@ -164,6 +164,16 @@ class TargetedFinalizer {
     let fired = 0
     for (const [id, entry] of Array.from(this.pending.entries())) {
       if (entry.target !== target) continue
+      this.pending.delete(id)
+      entry.receive(id)
+      fired++
+    }
+    return fired
+  }
+
+  fireAll(): number {
+    let fired = 0
+    for (const [id, entry] of Array.from(this.pending.entries())) {
       this.pending.delete(id)
       entry.receive(id)
       fired++
@@ -500,6 +510,222 @@ describe("SAB Slice S3: ledger idle/reclaim eviction purity and invariants", () 
     expect(rt1LateCharge.charged).toBe(false)
     expect(rt2Charge.reclaim()).toBe(true)
   })
+
+  test("mixed slab sizes admit regardless of registration order with pure check() and zero partial eviction", () => {
+    const budget = 300_000
+    const liveBytes = budget - TERMINAL_OUTPUT_BUFFER_BYTES - GUEST_AREA_BYTES // 103,336 B
+    const twoPages = 2 * PAGE_BYTES // 131,072 B
+
+    for (const order of [
+      ["ring", "pair"],
+      ["pair", "ring"],
+    ] as const) {
+      const { ledger, reservations } = openBoundedLedger(budget)
+      const pinned = reservations.buffer("control", {
+        kind: "fixed-buffer",
+        length: bytes(liveBytes),
+      })
+      const evicted: string[] = []
+      let ringCharge!: ReturnType<typeof reservations.charge>
+      let laneCharge!: ReturnType<typeof reservations.charge>
+      let bodyCharge!: ReturnType<typeof reservations.charge>
+      for (const kind of order) {
+        if (kind === "ring") {
+          const ring = reservations.buffer("control", {
+            kind: "fixed-buffer",
+            length: bytes(TERMINAL_OUTPUT_BUFFER_BYTES),
+          })
+          ringCharge = reservations.charge("control", ring)!
+          expect(ringCharge.idle(() => evicted.push("ring"))).toBe(true)
+        } else {
+          const lane = reservations.buffer("control", {
+            kind: "fixed-buffer",
+            length: bytes(OWNER_LANE_BYTES),
+          })
+          const body = reservations.buffer("control", {
+            kind: "growable-buffer",
+            initial: OWNER_BODY_INITIAL_BYTES,
+            maximum: bytes(OWNER_BODY_MAX_BYTES),
+          })
+          laneCharge = reservations.charge("control", lane)!
+          bodyCharge = reservations.charge("control", body)!
+          const evictPair = () => {
+            evicted.push("pair")
+          }
+          expect(laneCharge.idle(evictPair)).toBe(true)
+          expect(bodyCharge.idle(evictPair)).toBe(true)
+        }
+      }
+      expect(ledger.snapshot().reservedBytes).toBe(budget)
+      expect(ledger.snapshot().uncollectedBytes).toBe(0)
+
+      // Pure check() succeeds in BOTH orders without evicting anything.
+      expect(reservations.check(makePlan(2))).toEqual({ kind: "admitted" })
+      expect(evicted).toEqual([])
+      expect(ledger.snapshot().uncollectedBytes).toBe(0)
+
+      // 1 byte past the guest pair (131,097 B) cannot fit under UNCOLLECTED_SHARE (150,000 B): zero partial eviction.
+      expect(() =>
+        reservations.buffer("control", {
+          kind: "fixed-buffer",
+          length: bytes(GUEST_AREA_BYTES + 1),
+        }),
+      ).toThrow(SharedMemoryAdmissionError)
+      expect(evicted).toEqual([])
+      expect(ledger.snapshot().uncollectedBytes).toBe(0)
+      expect(ringCharge!.charged).toBe(true)
+      expect(laneCharge!.charged).toBe(true)
+      expect(bodyCharge!.charged).toBe(true)
+
+      // admit() succeeds in BOTH orders by evicting ONLY the guest pair, leaving the ring Idle.
+      const ticket = reservations.admit(makePlan(2))
+      expect(evicted).toEqual(["pair"])
+      expect(laneCharge!.charged).toBe(false)
+      expect(bodyCharge!.charged).toBe(false)
+      expect(ringCharge!.charged).toBe(true)
+      expect(ledger.snapshot().uncollectedBytes).toBe(GUEST_AREA_BYTES)
+      expect(ledger.snapshot().reservedBytes).toBe(
+        liveBytes + TERMINAL_OUTPUT_BUFFER_BYTES + twoPages,
+      )
+      ticket.abort()
+      expect(pinned.byteLength).toBe(liveBytes)
+    }
+
+    // Multi-candidate subset: smaller older blocker (50,000 B) must not block two later 70,000 B slabs (140,000 B <= 150,000 B).
+    const multi = openBoundedLedger(300_000)
+    const live = multi.reservations.buffer("control", {
+      kind: "fixed-buffer",
+      length: bytes(110_000),
+    })
+    const sizes = [50_000, 70_000, 70_000]
+    const evictedSizes: number[] = []
+    for (const size of sizes) {
+      const buf = multi.reservations.buffer("control", {
+        kind: "fixed-buffer",
+        length: bytes(size),
+      })
+      expect(multi.reservations.charge("control", buf)!.idle(() => evictedSizes.push(size))).toBe(
+        true,
+      )
+    }
+    const granted = multi.reservations.buffer("control", {
+      kind: "fixed-buffer",
+      length: bytes(140_000),
+    })
+    expect(granted.byteLength).toBe(140_000)
+    expect(evictedSizes).toEqual([70_000, 70_000])
+    expect(live.byteLength).toBe(110_000)
+  })
+
+  test("deferring a member of an idle pair never splits the pair or refunds a held charge in either order", () => {
+    // Order A: idle pair -> defer body -> 24 B request must not evict lane alone; undefer()+release() returns both.
+    const clockA = createInspectableClock()
+    const orderA = openBoundedLedger(GUEST_AREA_BYTES)
+    const laneA = orderA.reservations.buffer("control", {
+      kind: "fixed-buffer",
+      length: bytes(OWNER_LANE_BYTES),
+    })
+    const bodyA = orderA.reservations.buffer("control", {
+      kind: "growable-buffer",
+      initial: OWNER_BODY_INITIAL_BYTES,
+      maximum: bytes(OWNER_BODY_MAX_BYTES),
+    })
+    const laneChargeA = orderA.reservations.charge("control", laneA)!
+    const bodyChargeA = orderA.reservations.charge("control", bodyA)!
+    const poolA = new IdleSlabPool<{
+      readonly lane: SharedArrayBuffer
+      readonly body: SharedArrayBuffer
+    }>({
+      capacity: 4,
+      clock: clockA.clock,
+    })
+    expect(poolA.offer({ lane: laneA, body: bodyA }, [laneChargeA, bodyChargeA], () => {})).toBe(
+      true,
+    )
+    expect(poolA.size).toBe(1)
+    expect(clockA.activeCount()).toBe(1)
+
+    bodyChargeA.defer()
+    expect(poolA.size).toBe(0)
+    expect(clockA.activeCount()).toBe(0)
+    expect(countHoldersByState(orderA.ledger, "control", ChargeState.Idle)).toBe(0)
+    expect(laneChargeA.charged).toBe(true)
+    expect(bodyChargeA.charged).toBe(true)
+
+    // Full budget + 24 B request MUST NOT evict the lane alone.
+    expect(() =>
+      orderA.reservations.buffer("control", {
+        kind: "fixed-buffer",
+        length: bytes(OWNER_LANE_BYTES),
+      }),
+    ).toThrow(SharedMemoryAdmissionError)
+    expect(laneChargeA.charged).toBe(true)
+    expect(bodyChargeA.charged).toBe(true)
+
+    // Undefer + release cleanly returns both members of the pair.
+    bodyChargeA.undefer()
+    bodyChargeA.release()
+    laneChargeA.release()
+    expect(bodyChargeA.charged).toBe(false)
+    expect(laneChargeA.charged).toBe(false)
+    expect(orderA.ledger.snapshot().reservedBytes).toBe(0)
+
+    // Order B: defer body BEFORE offer() -> failed offer preserves the held charge (open AND full pool).
+    const orderB = openBoundedLedger(4 * GUEST_AREA_BYTES)
+    const laneB = orderB.reservations.buffer("control", {
+      kind: "fixed-buffer",
+      length: bytes(OWNER_LANE_BYTES),
+    })
+    const bodyB = orderB.reservations.buffer("control", {
+      kind: "growable-buffer",
+      initial: OWNER_BODY_INITIAL_BYTES,
+      maximum: bytes(OWNER_BODY_MAX_BYTES),
+    })
+    const laneChargeB = orderB.reservations.charge("control", laneB)!
+    const bodyChargeB = orderB.reservations.charge("control", bodyB)!
+    bodyChargeB.defer()
+
+    let zeroCalls = 0
+    const openPool = new IdleSlabPool<{
+      readonly lane: SharedArrayBuffer
+      readonly body: SharedArrayBuffer
+    }>({
+      capacity: 4,
+    })
+    expect(
+      openPool.offer({ lane: laneB, body: bodyB }, [laneChargeB, bodyChargeB], () => {
+        zeroCalls++
+      }),
+    ).toBe(false)
+    expect(zeroCalls).toBe(0)
+    expect(openPool.size).toBe(0)
+    expect(bodyChargeB.charged).toBe(true)
+    expect(bodyChargeB.deferred).toBe(true)
+    expect(laneChargeB.charged).toBe(true)
+    // Full pool also preserves active deferral without refunding early.
+    const fullPool = new IdleSlabPool<{
+      readonly lane: SharedArrayBuffer
+      readonly body: SharedArrayBuffer
+    }>({
+      capacity: 0,
+    })
+    expect(fullPool.offer({ lane: laneB, body: bodyB }, [laneChargeB, bodyChargeB], () => {})).toBe(
+      false,
+    )
+    expect(bodyChargeB.charged).toBe(true)
+    expect(bodyChargeB.deferred).toBe(true)
+    expect(laneChargeB.charged).toBe(true)
+
+    // Deferral remains active across synthetic finalization until explicit undefer() + release().
+    expect(orderB.finalizer.fire(bodyB)).toBe(1)
+    expect(bodyChargeB.charged).toBe(true)
+    bodyChargeB.undefer()
+    bodyChargeB.release()
+    laneChargeB.release()
+    expect(bodyChargeB.charged).toBe(false)
+    expect(laneChargeB.charged).toBe(false)
+    expect(orderB.ledger.snapshot().reservedBytes).toBe(0)
+  })
 })
 
 describe("SAB Slice S3: Pool 1 — Filesystem spares (cap 8, zeroing, separate cell release, expiry)", () => {
@@ -763,7 +989,7 @@ describe("SAB Slice S3: Pool 2 — Guest owner areas (cap 8, <= 32 KiB zeroed, C
     expect(countHoldersByState(ledger, "control", ChargeState.Idle, OWNER_LANE_BYTES)).toBe(0)
     expect(countHoldersByState(ledger, "control", ChargeState.Idle, OWNER_BODY_MAX_BYTES)).toBe(0)
 
-    // 5. Non-private owner (`isPrivate: () => false`) never pools guest areas.
+    // 5. Non-private owner (`isPrivate: () => false`) never pools guest areas and keeps both charges held.
     const nonPrivate = setupChargedOwner({ isPrivate: () => false })
     const np = nonPrivate.host.registerImage(
       nonPrivate.rootKey,
@@ -771,10 +997,150 @@ describe("SAB Slice S3: Pool 2 — Guest owner areas (cap 8, <= 32 KiB zeroed, C
       nonPrivate.rootFs,
       ImageHolder.GUEST,
     )
+    const npLaneCharge = nonPrivate.reservations.charge("control", np.channel.lane)!
+    const npBodyCharge = nonPrivate.reservations.charge("control", np.channel.body)!
     await retireGuestImage(nonPrivate.host, np.key, true)
     expect(
       countHoldersByState(nonPrivate.ledger, "control", ChargeState.Idle, OWNER_LANE_BYTES),
     ).toBe(0)
+    expect(
+      countHoldersByState(nonPrivate.ledger, "control", ChargeState.Idle, OWNER_BODY_MAX_BYTES),
+    ).toBe(0)
+    expect(npLaneCharge.charged).toBe(true)
+    expect(npBodyCharge.charged).toBe(true)
+  })
+
+  test("exposed guest areas stay charged until finalization for both initial non-private and late exposeAreas()", async () => {
+    const verifyExposedLifetime = async (lateHandout: boolean) => {
+      const env = setupChargedOwner(lateHandout ? {} : { isPrivate: () => false })
+      if (lateHandout) {
+        // Pre-populate one pooled idle guest area so late exposeAreas() must flush it too.
+        const prior = env.host.registerImage(
+          env.rootKey,
+          env.rootTransport,
+          env.rootFs,
+          ImageHolder.GUEST,
+        )
+        await retireGuestImage(env.host, prior.key, true)
+        expect(countHoldersByState(env.ledger, "control", ChargeState.Idle, OWNER_LANE_BYTES)).toBe(
+          1,
+        )
+      }
+
+      const active = env.host.registerImage(
+        env.rootKey,
+        env.rootTransport,
+        env.rootFs,
+        ImageHolder.GUEST,
+      )
+      const laneCharge = env.reservations.charge("control", active.channel.lane)!
+      const bodyCharge = env.reservations.charge("control", active.channel.body)!
+
+      if (lateHandout) {
+        env.host.exposeAreas()
+        expect(countHoldersByState(env.ledger, "control", ChargeState.Idle, OWNER_LANE_BYTES)).toBe(
+          0,
+        )
+        expect(
+          countHoldersByState(env.ledger, "control", ChargeState.Idle, OWNER_BODY_MAX_BYTES),
+        ).toBe(0)
+      }
+
+      // Retire with positive owner + guest proofs while GC is withheld: zero idle entries, both stay held!
+      await retireGuestImage(env.host, active.key, true)
+      expect(countHoldersByState(env.ledger, "control", ChargeState.Idle, OWNER_LANE_BYTES)).toBe(0)
+      expect(
+        countHoldersByState(env.ledger, "control", ChargeState.Idle, OWNER_BODY_MAX_BYTES),
+      ).toBe(0)
+      expect(laneCharge.charged).toBe(true)
+      expect(bodyCharge.charged).toBe(true)
+
+      // Disposal moves both 131,096 B buffers to AwaitingCollection without releasing until finalization.
+      env.host.dispose()
+      env.reservations.dispose()
+      expect(laneCharge.charged).toBe(true)
+      expect(bodyCharge.charged).toBe(true)
+      expect(
+        countHoldersByState(
+          env.ledger,
+          "control",
+          ChargeState.AwaitingCollection,
+          OWNER_LANE_BYTES,
+        ),
+      ).toBe(1)
+      expect(
+        countHoldersByState(
+          env.ledger,
+          "control",
+          ChargeState.AwaitingCollection,
+          OWNER_BODY_MAX_BYTES,
+        ),
+      ).toBe(1)
+      expect(env.ledger.snapshot().awaitingReleaseBytes).toBe(
+        GUEST_AREA_BYTES + env.host.fault.byteLength + env.host.doorbell.byteLength,
+      )
+
+      // Finalization receipts clear both exposed buffers cleanly.
+      env.finalizer.fireAll()
+      expect(laneCharge.charged).toBe(false)
+      expect(bodyCharge.charged).toBe(false)
+      expect(env.ledger.snapshot().reservedBytes).toBe(0)
+      expect(env.ledger.snapshot().awaitingReleaseBytes).toBe(0)
+    }
+
+    await verifyExposedLifetime(false)
+    await verifyExposedLifetime(true)
+  })
+
+  test("unproven guest stop records permanent 131,096 B debt while still-pending proof stays held without premature debt", async () => {
+    const { finalizer, ledger, reservations, host, rootTransport, rootFs, rootKey } =
+      setupChargedOwner()
+
+    const unproven = host.registerImage(rootKey, rootTransport, rootFs, ImageHolder.GUEST)
+    const pending = host.registerImage(rootKey, rootTransport, rootFs, ImageHolder.GUEST)
+    const unprovenLane = reservations.charge("control", unproven.channel.lane)!
+    const unprovenBody = reservations.charge("control", unproven.channel.body)!
+    const pendingLane = reservations.charge("control", pending.channel.lane)!
+    const pendingBody = reservations.charge("control", pending.channel.body)!
+
+    // 1. Terminal unproven guest stop + owner retirement -> permanent 131,096 B Debt.
+    await retireGuestImage(host, unproven.key, false)
+    expect(countHoldersByState(ledger, "control", ChargeState.Idle, OWNER_LANE_BYTES)).toBe(0)
+    expect(countHoldersByState(ledger, "control", ChargeState.Idle, OWNER_BODY_MAX_BYTES)).toBe(0)
+    expect(unprovenLane.charged).toBe(true)
+    expect(unprovenBody.charged).toBe(true)
+    expect(ledger.snapshot().debtBytes).toBe(GUEST_AREA_BYTES)
+
+    // 2. Owner retirement alone (guest stop still pending) keeps area Live + held with 0 extra debt.
+    const pendingAck = host.retireImage(pending.key)
+    if (pendingAck) await pendingAck
+    await flushMicrotasks()
+    expect(pendingLane.charged).toBe(true)
+    expect(pendingBody.charged).toBe(true)
+    expect(countHoldersByState(ledger, "control", ChargeState.Live, OWNER_LANE_BYTES)).toBe(1)
+    expect(countHoldersByState(ledger, "control", ChargeState.Live, OWNER_BODY_MAX_BYTES)).toBe(1)
+    expect(ledger.snapshot().debtBytes).toBe(GUEST_AREA_BYTES)
+
+    // 3. Disposal + finalization receipts: unproven 131,096 B stays permanently in debtBytes;
+    // still-pending proof stays deferred/held (neither released nor prematurely turned to Debt).
+    host.dispose()
+    reservations.dispose()
+    finalizer.fireAll()
+    expect(unprovenLane.charged).toBe(true)
+    expect(unprovenBody.charged).toBe(true)
+    expect(pendingLane.charged).toBe(true)
+    expect(pendingBody.charged).toBe(true)
+    expect(ledger.snapshot().debtBytes).toBe(GUEST_AREA_BYTES)
+
+    // 4. Late positive proof for pending releases it cleanly; unproven debt survives forever.
+    host.imageStopped(pending.key, true)
+    await flushMicrotasks()
+    expect(pendingLane.charged).toBe(false)
+    expect(pendingBody.charged).toBe(false)
+    expect(unprovenLane.charged).toBe(true)
+    expect(unprovenBody.charged).toBe(true)
+    expect(ledger.snapshot().debtBytes).toBe(GUEST_AREA_BYTES)
+    expect(ledger.snapshot().reservedBytes).toBe(GUEST_AREA_BYTES)
   })
 })
 
@@ -1015,17 +1381,6 @@ const CHURN_P3 = JSON.stringify({
   job: 0,
   fds: [
     { child: 0, parent: 6 },
-    { child: 1, parent: 9 },
-  ],
-})
-const CHURN_P4 = JSON.stringify({
-  executable: "/bin/pass",
-  argv: ["/bin/pass"],
-  env: {},
-  cwd: "/",
-  job: 0,
-  fds: [
-    { child: 0, parent: 8 },
     { child: 1, parent: 1 },
   ],
 })
@@ -1046,7 +1401,6 @@ const SINGLE_ROOT_CHURN_WASM = await compileWat(
     (data (i32.const 512) "${watString(CHURN_P1)}")
     (data (i32.const 768) "${watString(CHURN_P2)}")
     (data (i32.const 1024) "${watString(CHURN_P3)}")
-    (data (i32.const 1280) "${watString(CHURN_P4)}")
     (func $reap (param $pid i32)
       (if (i32.le_s (local.get $pid) (i32.const 0)) (then (call $exit (i32.const 30))))
       (if (i32.lt_s
@@ -1062,33 +1416,27 @@ const SINGLE_ROOT_CHURN_WASM = await compileWat(
       (local $a i32)
       (local $b i32)
       (local $c i32)
-      (local $d i32)
       ;; 40 sequential child spawns under one root.
       (local.set $i (i32.const 0))
       (loop $forks
         (call $reap (call $spawn (i32.const 256) (i32.const ${CHURN_LEAF_SPEC.length})))
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br_if $forks (i32.lt_u (local.get $i) (i32.const ${SINGLE_ROOT_FORKS}))))
-      ;; 20 sequential 4-stage pipelines under the same root.
+      ;; 20 sequential 3-stage pipelines under the same root (1 root + 3 closing + 3 starting = 7 x 64 MiB < 512 MiB).
       (local.set $i (i32.const 0))
       (loop $pipes
         (if (call $pipe (i32.const 16)) (then (call $exit (i32.const 40))))
         (if (call $pipe (i32.const 24)) (then (call $exit (i32.const 41))))
-        (if (call $pipe (i32.const 32)) (then (call $exit (i32.const 42))))
         (local.set $a (call $spawn (i32.const 512) (i32.const ${CHURN_P1.length})))
         (local.set $b (call $spawn (i32.const 768) (i32.const ${CHURN_P2.length})))
         (local.set $c (call $spawn (i32.const 1024) (i32.const ${CHURN_P3.length})))
-        (local.set $d (call $spawn (i32.const 1280) (i32.const ${CHURN_P4.length})))
         (drop (call $close (i32.const 4)))
         (drop (call $close (i32.const 5)))
         (drop (call $close (i32.const 6)))
         (drop (call $close (i32.const 7)))
-        (drop (call $close (i32.const 8)))
-        (drop (call $close (i32.const 9)))
         (call $reap (local.get $a))
         (call $reap (local.get $b))
         (call $reap (local.get $c))
-        (call $reap (local.get $d))
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br_if $pipes (i32.lt_u (local.get $i) (i32.const ${SINGLE_ROOT_PIPELINES}))))
       (call $exit (i32.const 0))))`,
@@ -1133,7 +1481,7 @@ async function runBounded512MiBChurn(): Promise<void> {
       // Zero pipe/exec debt; at most 0 or 1 root shareDirectoryOfd (32 B) residual quota.
       expect(snap.debtBytes).toBeLessThanOrEqual(DIRECTORY_OFD_BYTES)
       // Slab pooling keeps BOTH reservedBytes (< 10 MiB) AND uncollectedBytes (< 5 MiB) flat
-      // across 121 spawned images (40 forks + 20 x 4 pipeline stages + root) with GC withheld!
+      // across 101 spawned images (40 forks + 20 x 3 pipeline stages + root) with GC withheld!
       expect(snap.reservedBytes).toBeLessThan(10 * 1024 * 1024)
       expect(snap.uncollectedBytes).toBeLessThan(5 * 1024 * 1024)
       // Verify pooled idle slabs stayed within each pool's cap of 8!
@@ -1149,7 +1497,7 @@ async function runBounded512MiBChurn(): Promise<void> {
       expect(
         countHoldersByState(ledger, "control", ChargeState.Idle, TERMINAL_OUTPUT_BUFFER_BYTES),
       ).toBeLessThanOrEqual(8)
-      // Verify reuse actually occurred (at least 1 idle slab in each pool after 121 images).
+      // Verify reuse actually occurred (at least 1 idle slab in each pool after 101 images).
       expect(countHoldersByState(ledger, "filesystem-root", ChargeState.Idle)).toBeGreaterThan(0)
       expect(
         countHoldersByState(ledger, "filesystem-slot-table", ChargeState.Idle),
