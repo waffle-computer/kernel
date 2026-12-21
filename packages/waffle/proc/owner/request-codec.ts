@@ -39,7 +39,12 @@ import {
   type WirePipe,
   type WireResource,
 } from "./attachment.ts"
-import { TtyOwnerRequestKind, TtyRoleWord, type TtyWait, type TtyWakeRead } from "../tty/endpoint.ts"
+import {
+  TtyOwnerRequestKind,
+  TtyRoleWord,
+  type TtyWait,
+  type TtyWakeRead,
+} from "../tty/endpoint.ts"
 import { TtyRole } from "../tty/table.ts"
 import {
   decodeTimerOwnerRequestFrame,

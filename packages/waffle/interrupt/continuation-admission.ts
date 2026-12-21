@@ -489,7 +489,7 @@ function validateSleepTracking(
   allowedReserved: Set<string>,
 ): void {
   const participates = command.functions.some(
-    entry => entry.module === abi.imports.host_module && entry.name === WasmSleepImport.RESERVE,
+    (entry) => entry.module === abi.imports.host_module && entry.name === WasmSleepImport.RESERVE,
   )
   if (!participates) return
 
@@ -498,8 +498,12 @@ function validateSleepTracking(
   for (const [position, index] of counters.entries()) {
     const tail = position - counters.length
     const saved = map.savedGlobals.at(tail)
-    if (saved?.index !== index || saved.valType !== WasmValType.I32 ||
-        accessors.getGlobals.at(tail) !== index || accessors.setGlobals.at(tail) !== index)
+    if (
+      saved?.index !== index ||
+      saved.valType !== WasmValType.I32 ||
+      accessors.getGlobals.at(tail) !== index ||
+      accessors.setGlobals.at(tail) !== index
+    )
       fail("inconsistent sleep capture counters")
   }
   if (map.countdownGlobal !== map.abiGlobal + counters.length + 1)
@@ -508,8 +512,15 @@ function validateSleepTracking(
   // Only the interrupt pass can append functions after the preflight.
   const wrappers = (map.waitWrappers?.length ?? 0) + Number(map.startWrapperFidx !== undefined)
   const i32 = WasmValType.I32
-  requireExportedFunc(command, exports, PREPARE_SLEEP_EXPORT, map.totalFunctions - wrappers - 1,
-    [i32, i32, i32], [i32], allowedReserved)
+  requireExportedFunc(
+    command,
+    exports,
+    PREPARE_SLEEP_EXPORT,
+    map.totalFunctions - wrappers - 1,
+    [i32, i32, i32],
+    [i32],
+    allowedReserved,
+  )
 }
 
 function validateReservedExportsAndHoles(

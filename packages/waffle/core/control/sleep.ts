@@ -94,5 +94,7 @@ export interface SleepHooks {
   eligible(): boolean
   advertise(): void
   yield(wait: SleepWait, token: number): void
-  retry(): { readonly wait: SleepWait; readonly refused: boolean; readonly sleepId?: number } | undefined
+  retry():
+    | { readonly wait: SleepWait; readonly refused: boolean; readonly sleepId?: number }
+    | undefined
 }

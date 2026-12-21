@@ -43,10 +43,13 @@ test("the launcher checks the four opt-in sleep import signatures", async () => 
   ] as const
   for (const [name, arity] of imports) {
     for (const count of [arity, arity + 1]) {
-      const source = await compileWat(name, `(module
+      const source = await compileWat(
+        name,
+        `(module
         (import "runtime_proc" "${name}" (func (param ${"i32 ".repeat(count)}) (result i32)))
         (memory (export "memory") 1 1)
-        (func (export "_start")))`)
+        (func (export "_start")))`,
+      )
       expect(inspectDefaultLauncherAbi(source, { rewritten: false }).valid).toBe(count === arity)
     }
   }

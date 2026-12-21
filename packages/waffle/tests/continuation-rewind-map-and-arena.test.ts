@@ -20,7 +20,12 @@ import {
   type RewindMap,
 } from "../interrupt/rewind-map.js"
 import { loadWafflify } from "../interrupt/wafflify.js"
-import { PREPARE_SLEEP_EXPORT, WasmImportKind, WasmSection, WasmValType } from "../memory/wasm-format.js"
+import {
+  PREPARE_SLEEP_EXPORT,
+  WasmImportKind,
+  WasmSection,
+  WasmValType,
+} from "../memory/wasm-format.js"
 import { PAGE_BYTES, WASM32_MAX_PAGES } from "../memory/wasm-pages.js"
 import { ExecutableFormatError } from "../proc/start-failure.js"
 import { uleb } from "./fixtures/n1-wasm-programs.js"
@@ -406,7 +411,9 @@ function replaceRewindMap(wasm: Uint8Array, map: RewindMap): Uint8Array<ArrayBuf
 }
 
 test("idle sleep preflight and both saved counters belong to the same ABI 2 image", async () => {
-  const source = await compileWat("sleep", `(module
+  const source = await compileWat(
+    "sleep",
+    `(module
     (import "wafflify" "suspend" (func $suspend (param i32 i32) (result i32)))
     (import "runtime_proc" "sleep_reserve" (func $reserve (param i32 i32) (result i32)))
     (import "runtime_proc" "sleep_resume" (func $resume (result i32)))
@@ -415,13 +422,16 @@ test("idle sleep preflight and both saved counters belong to the same ABI 2 imag
       (if (i32.eqz (call $reserve (i32.const 1024) (i32.const 65536)))
         (then
           (drop (call $suspend (i32.const 1024) (i32.const 65536)))
-          (drop (call $resume))))))`)
+          (drop (call $resume))))))`,
+  )
   const prepared = prepare(source, InterruptProfile.Ordinary)
   const map = extractRewindMap(prepared.bytes)
   const admitted = await compileInterruptibleOwned(prepared.bytes, InterruptProfile.Ordinary, {
     prepared: prepared.receipt,
   })
-  expect(WebAssembly.Module.exports(admitted).some(entry => entry.name === PREPARE_SLEEP_EXPORT)).toBe(true)
+  expect(
+    WebAssembly.Module.exports(admitted).some((entry) => entry.name === PREPARE_SLEEP_EXPORT),
+  ).toBe(true)
   const last = map.savedGlobals.at(-1)!
   expect(last.index).toBe(map.abiGlobal + 2)
   // Another mutable i32 would pass the generic saved-global validation.
@@ -430,9 +440,11 @@ test("idle sleep preflight and both saved counters belong to the same ABI 2 imag
     savedGlobals: map.savedGlobals.slice(0, -1).concat({ ...last, index: map.countdownGlobal! }),
   })
   const receipt = await rebindReceipt(prepared, tampered)
-  await expect(compileInterruptibleOwned(tampered, InterruptProfile.Ordinary, {
-    prepared: receipt,
-  })).rejects.toThrow("inconsistent sleep capture counters")
+  await expect(
+    compileInterruptibleOwned(tampered, InterruptProfile.Ordinary, {
+      prepared: receipt,
+    }),
+  ).rejects.toThrow("inconsistent sleep capture counters")
 })
 
 test("admission rejects mismatched root, rewind, thread-root, and global rewind_map bindings", async () => {

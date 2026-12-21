@@ -201,8 +201,12 @@ export function runSleepReserve(ctx: ContinuationContext, wait: SleepWait): Slee
   const result = awaitOwnerReply(ctx, id, () => lane.cancel(id), ctx.parkIfStopped)
   if (result < 0) return result
   const key = decodeSleepJoinKey(lane.reply(id))
-  if (result !== 0 || key.attemptId !== id || key.pid !== ctx.transport.pid ||
-      key.generation !== ctx.transport.generation)
+  if (
+    result !== 0 ||
+    key.attemptId !== id ||
+    key.pid !== ctx.transport.pid ||
+    key.generation !== ctx.transport.generation
+  )
     throw new ProcessError(EIO, "Invalid sleep reservation reply")
   lane.reserveFinish(id)
   return key

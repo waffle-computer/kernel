@@ -55,7 +55,11 @@ function channel() {
       ...area,
       doorbell,
       fault: allocateSharedControl(Int32Array.BYTES_PER_ELEMENT),
-      attachments: { postMessage() { throw new Error("Unexpected attachment") } },
+      attachments: {
+        postMessage() {
+          throw new Error("Unexpected attachment")
+        },
+      },
     },
     park,
     wake: state.wake,
@@ -63,7 +67,9 @@ function channel() {
     checkImage() {},
     checkAlive: service,
     parkIfStopped() {},
-    postMessage() { throw new Error("Unexpected page message") },
+    postMessage() {
+      throw new Error("Unexpected page message")
+    },
   }
   return { context, reply, requests }
 }
