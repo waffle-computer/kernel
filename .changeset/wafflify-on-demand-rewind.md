@@ -3,4 +3,4 @@
 "@waffle-os/relay": patch
 ---
 
-Move lazy continuation rewind copies out of `main.wasm` into on-demand companion modules synthesized from `main`'s normal bodies and its `wafflify.rewind_map` custom section, advancing continuation ABI to revision 2, `wafflify` revision to 7, and `waffleHostInterface` to 10.
+Wafflify now builds lazy rewind bodies in a companion module when a program forks. It also drops redundant branch hints from rewind bodies and simplifies uniform branches. Rebuild prepared programs with Wafflify revision 7 for continuation ABI 2 and `waffleHostInterface` 10.
