@@ -609,7 +609,7 @@ function writeU32s(view: DataView, offset: number, values: readonly number[]): v
   for (let i = 0; i < values.length; i++) view.setUint32(offset + i * 4, values[i]!, true)
 }
 
-test("walkArena handles exact chunk fills, mixed eager/lazy frames, and rejects corruptions", () => {
+function buildSyntheticTwoChunkArena(secondChunk: number) {
   const map = syntheticMap(8)
   const mem = new ArrayBuffer(65536)
   const view = new DataView(mem)
@@ -617,10 +617,9 @@ test("walkArena handles exact chunk fills, mixed eager/lazy frames, and rejects 
   const firstChunk = arena + abi.header.bytes // 1056
   // First chunk holds header (16) + one 16-byte record (ordinal 1, site 0) = exact fill (32 bytes)!
   const firstCap = 32
-  const secondChunk = 2048
   const secondCap = 64
   // Second chunk holds header (16) + eager frame (8 B, ord 0 site 1) + lazy frame (8 B, ord 2 site 0)
-  // + globals image (8 B payload + 8 B trailer = 16 B) => top = 2048 + 48 = 2096.
+  // + globals image (8 B payload + 8 B trailer = 16 B) => top = secondChunk + 48.
   const top = secondChunk + 16 + 8 + 8 + 16
   writeU32s(view, arena, [
     abi.arena_magic,
@@ -652,6 +651,11 @@ test("walkArena handles exact chunk fills, mixed eager/lazy frames, and rejects 
     8,
     abi.record.globals_image_marker,
   ])
+  return { map, mem, arena, firstChunk, secondChunk, top }
+}
+
+test("walkArena handles exact chunk fills, mixed eager/lazy frames, and rejects corruptions", () => {
+  const { map, mem, arena, firstChunk, secondChunk, top } = buildSyntheticTwoChunkArena(2048)
 
   const walked = walkArena(mem, arena, map)
   expect(walked.chunksVisited).toBe(2)
@@ -699,44 +703,10 @@ test("walkArena handles exact chunk fills, mixed eager/lazy frames, and rejects 
 })
 
 test("walkSparseArena matches walkArena across sparse non-zero pages and rejects malformed snapshots", () => {
-  const map = syntheticMap(8)
   const pageBytes = 4096
-  const totalBytes = 65536
-  const dense = new ArrayBuffer(totalBytes)
-  const view = new DataView(dense)
-  const arena = 1024
-  const firstChunk = arena + abi.header.bytes
-  const firstCap = 32
   // Place the grown chunk on page 4 so pages 1..3 remain omitted in the sparse snapshot.
-  const secondChunk = 4 * pageBytes
-  const secondCap = 64
-  const top = secondChunk + 16 + 8 + 8 + 16
-  writeU32s(view, arena, [
-    abi.arena_magic,
-    abi.abi_revision,
-    1,
-    firstChunk,
-    firstCap,
-    top,
-    secondChunk,
-    0,
-  ])
-  writeU32s(view, firstChunk, [0, 0, firstCap, 0, 11, 22, 0, 1])
-  writeU32s(view, secondChunk, [
-    firstChunk,
-    firstChunk + firstCap,
-    secondCap,
-    0,
-    1,
-    0,
-    0,
-    2,
-    0xaa,
-    0xbb,
-    8,
-    abi.record.globals_image_marker,
-  ])
-
+  const { map, mem: dense, arena } = buildSyntheticTwoChunkArena(4 * pageBytes)
+  const totalBytes = dense.byteLength
   const denseBytes = new Uint8Array(dense)
   const sparseData = new ArrayBuffer(2 * pageBytes)
   const sparseBytes = new Uint8Array(sparseData)

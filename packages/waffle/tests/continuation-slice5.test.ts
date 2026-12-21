@@ -24,7 +24,10 @@ import { processStartRecord } from "../browser/process-start.js"
 import { EAGAIN, ENOMEM } from "../core/control/errno.js"
 import { PARK_LANE_BYTES, ParkLaneWord, PermitState } from "../core/control/park-lane.js"
 import { resumeCommand } from "../core/wasi.js"
+import { CompanionModuleCache } from "../interrupt/companion-store.js"
 import { ContinuationAbi } from "../interrupt/continuation-abi.js"
+import { defaultSharedMemoryPlatform } from "../memory/platform.js"
+import { SharedMemoryLedger } from "../memory/reservations.js"
 import { PAGE_BYTES } from "../memory/wasm-pages.js"
 import { OwnerContinuations, type RestoreImage } from "../proc/owner/continuation/attempt.js"
 import { allocateOwnerRequestArea } from "../proc/owner/lane.js"
@@ -38,8 +41,10 @@ import {
   continuationOwner,
   finish,
   permit,
+  recordEmptyContinuationImage,
   reserve,
   result,
+  seedEmptyArenaBuffer,
 } from "./fixtures/continuation-owner.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
@@ -91,19 +96,7 @@ async function compileActiveDataModule(): Promise<WebAssembly.Module> {
 }
 
 function seedArena(memory: WebAssembly.Memory, generation = 1): void {
-  const { header, chunk, record, static_arena: region } = ContinuationAbi
-  const firstChunk = header.bytes
-  const capacity = region.bytes - header.bytes
-  const top = firstChunk + chunk.bytes + record.trailer_bytes
-  const view = new DataView(memory.buffer)
-  view.setUint32(header.magic, ContinuationAbi.arena_magic, true)
-  view.setUint32(header.abi_revision, ContinuationAbi.abi_revision, true)
-  view.setUint32(header.generation, generation, true)
-  view.setUint32(header.first_chunk_base, firstChunk, true)
-  view.setUint32(header.first_chunk_capacity, capacity, true)
-  view.setUint32(header.top, top, true)
-  view.setUint32(header.top_chunk_base, firstChunk, true)
-  view.setUint32(firstChunk + chunk.capacity, capacity, true)
+  seedEmptyArenaBuffer(memory.buffer, generation)
 }
 
 function capturePrivateSnapshot(memory: WebAssembly.Memory, id = 1) {
@@ -494,9 +487,15 @@ describe("sparse and dense private continuation snapshots", () => {
         contextKey: 2,
         attachment: false,
       }
+      recordEmptyContinuationImage(module, "slice5-synthetic")
+      const reservations = new SharedMemoryLedger(defaultSharedMemoryPlatform).openRuntime(
+        defaultSharedMemoryPlatform,
+      )
+      cleanup.push(async () => reservations.dispose())
+      const companions = new CompanionModuleCache({ reservations })
       const launcher = new RestoreLauncher({
         images: {
-          restoreParent: () => ({ workerImage }) as never,
+          restoreParent: () => ({ workerImage, context: { module } }) as never,
           reserveRestore: () => {
             throw new Error("unexpected shared reserve")
           },
@@ -510,6 +509,7 @@ describe("sparse and dense private continuation snapshots", () => {
               rollback: async () => {},
             }) as unknown as Awaited<ReturnType<SpawnReceipts["prepareRestore"]>>,
         },
+        companions,
         hooks: () => hooks,
         send: (event) => sentControl.push(event),
         report: (error) => {

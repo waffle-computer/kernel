@@ -21,7 +21,11 @@ import {
   instantiateBoundCompanion,
   prepareParentCompanion,
 } from "../browser/worker/companion.js"
-import type { RuntimeWorkerHost, RuntimeWorkerMessage } from "../browser/worker/contracts.js"
+import {
+  CapturedMemoryKind,
+  type RuntimeWorkerHost,
+  type RuntimeWorkerMessage,
+} from "../browser/worker/contracts.js"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
 import {
   COMPANION_TRANSFER_HEADER_WORDS,
@@ -33,7 +37,7 @@ import { EAGAIN, ENOMEM } from "../core/control/errno.js"
 import { SignalDispatchKind, type SignalDispatcherHandle } from "../core/control/signal-restart.js"
 import { InterruptProfile } from "../core/interrupt-profile.js"
 import { createRuntime, type Runtime } from "../index.js"
-import { walkArena } from "../interrupt/arena-walk.js"
+import { walkArena, walkSparseArena } from "../interrupt/arena-walk.js"
 import {
   CompanionModuleCache,
   continuationImageOf,
@@ -750,7 +754,10 @@ test("all-eager initial fork stack restores with empty lazy set even when cache 
       return run()
     },
     snapshot: async (_attempt, snapshot) => {
-      const walk = walkArena(snapshot.memory, snapshot.arena, map)
+      const walk =
+        snapshot.memory.kind === CapturedMemoryKind.SPARSE
+          ? walkSparseArena(snapshot.memory, snapshot.arena, map)
+          : walkArena(snapshot.memory.data, snapshot.arena, map)
       walkedLazySets.push(walk.lazyOrdinals)
       if (walkedLazySets.length === 1) {
         // Evict companion cache BEFORE child #1 runs prepareRestoreCompanion so any lazy frame
@@ -807,7 +814,15 @@ test("split-build denies further Worker chunk loads after reserve, fails snapsho
       const OrigArrayBuffer = globalThis.ArrayBuffer;
       globalThis.ArrayBuffer = new Proxy(OrigArrayBuffer, {
         construct(target, args) {
-          if (armView && args[0] === ${guestMemoryBytes} && Atomics.compareExchange(armView, 0, 1, 0) === 1) {
+          const size = args[0];
+          if (
+            armView &&
+            typeof size === "number" &&
+            size >= 4096 &&
+            size <= ${guestMemoryBytes} &&
+            size % 4096 === 0 &&
+            Atomics.compareExchange(armView, 0, 1, 0) === 1
+          ) {
             throw new RangeError("injected snapshot allocation failure");
           }
           return Reflect.construct(target, args, target);
