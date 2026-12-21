@@ -82,8 +82,6 @@ export interface ProgramBufferRegistry {
   unproven(allocationId: string, kinds: readonly ProgramBufferKind[]): void
   /** Upgrade specific `(allocationId, kind)` entries (pending, live, or upcoming) to externally exposed. */
   expose(allocationId: string, kinds: readonly ProgramBufferKind[]): void
-  /** Discard any pre-registered exposure keys for an allocation that settled without guest receipts. */
-  forget?(allocationId: string): void
   /** Upgrade all tracked program-buffer entries to externally exposed (wait for GC receipts). */
   exposeAll(): void
 }
@@ -235,13 +233,6 @@ export class ProgramBuffers implements ProgramBufferRegistry {
       }
       if (entry.state === ProgramBufferState.PENDING) entry.exposed = true
       else entry.holder.exposed = true
-    }
-  }
-
-  forget(allocationId: string): void {
-    if (this.exposedKeys.size === 0) return
-    for (const kind of ALL_PIPE_BUFFER_KINDS) {
-      this.exposedKeys.delete(entryKey(allocationId, kind))
     }
   }
 

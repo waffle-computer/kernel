@@ -9,7 +9,7 @@ type KernelPipe = NonNullable<ReturnType<KernelEndpointServer["create"]>>
 
 /** Exposure sink applied before posting mapped pipes or cells to an embedder `workers.fs`. */
 export interface KernelEndpointExposure {
-  readonly reservations: Pick<RuntimeReservations, "expose" | "programBuffers">
+  readonly reservations: Pick<RuntimeReservations, "expose" | "ownsBuffer" | "programBuffers">
 }
 
 /**
@@ -121,7 +121,7 @@ export class KernelEndpointLedger {
     if (handle.registry.wake.buffer instanceof SharedArrayBuffer) {
       reservations.expose(handle.registry.wake.buffer)
     }
-    if (mayBeProgramBuffer) {
+    if (mayBeProgramBuffer && !reservations.ownsBuffer("control", handle.buffer)) {
       reservations.programBuffers.expose(handle.allocationId ?? handle.id, PIPE_RING_KINDS)
     }
   }
@@ -131,7 +131,7 @@ export class KernelEndpointLedger {
     const { reservations } = this.exposure
     reservations.expose(cell)
     const allocationId = this.server.cellAllocationId?.(cellId)
-    if (allocationId !== undefined) {
+    if (allocationId !== undefined && !reservations.ownsBuffer("control", cell)) {
       reservations.programBuffers.expose(allocationId, PIPE_FLAGS_KINDS)
     }
   }

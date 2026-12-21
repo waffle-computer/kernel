@@ -1,7 +1,9 @@
 import {
   ALL_PIPE_BUFFER_KINDS,
+  PIPE_FLAGS_KINDS,
   PIPE_LIFETIME_KINDS,
   PIPE_RING_AND_FLAGS_KINDS,
+  PIPE_RING_KINDS,
   type ProgramBufferRegistry,
 } from "../../../memory/program-buffers.js"
 import type { RuntimeReservations } from "../../../memory/reservations.js"
@@ -526,10 +528,7 @@ export class PipeReturns implements PipeReturnSink {
     if (alloc.workers.size > 0 || alloc.pendingPipes.size > 0 || alloc.pendingCells.size > 0) return
     alloc.settled = true
     this.#allocations.delete(alloc.allocationId)
-    if (!alloc.hasGuestAllocation) {
-      this.programBuffers?.forget?.(alloc.allocationId)
-      return
-    }
+    if (!alloc.hasGuestAllocation) return
     if (alloc.unproven) {
       this.programBuffers?.unproven(alloc.allocationId, ALL_PIPE_BUFFER_KINDS)
       return
@@ -565,12 +564,13 @@ export function inheritedAllocationIds(
 
 /** Expose all pipe SABs and guest pipe allocations carried in a handed-out transport's `resources`. */
 export function exposeTransportPipes(
-  reservations: Pick<RuntimeReservations, "expose" | "programBuffers">,
+  reservations: Pick<RuntimeReservations, "expose" | "ownsBuffer" | "programBuffers">,
   resources: readonly unknown[],
 ): void {
   for (const token of resources) {
     if (!isWorkerPipeDescriptorToken(token)) continue
     const { endpoint } = token
+    const allocationId = endpoint.allocationId ?? endpoint.id
     reservations.expose(endpoint.buffer)
     reservations.expose(endpoint.fdflags)
     reservations.expose(endpoint.lifetime)
@@ -581,10 +581,12 @@ export function exposeTransportPipes(
     if (endpoint.registry.wake.buffer instanceof SharedArrayBuffer) {
       reservations.expose(endpoint.registry.wake.buffer)
     }
-    reservations.programBuffers.expose(
-      endpoint.allocationId ?? endpoint.id,
-      PIPE_RING_AND_FLAGS_KINDS,
-    )
+    if (!reservations.ownsBuffer("control", endpoint.buffer)) {
+      reservations.programBuffers.expose(allocationId, PIPE_RING_KINDS)
+    }
+    if (!reservations.ownsBuffer("control", endpoint.fdflags)) {
+      reservations.programBuffers.expose(allocationId, PIPE_FLAGS_KINDS)
+    }
   }
 }
 

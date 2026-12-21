@@ -150,17 +150,33 @@ function setupHarness(platform: SharedMemoryPlatform) {
   const registry = new PipePublicationRegistry()
   registry.registerProcess(CREATOR_PID)
 
-  const createCreator = (physicalWorker: object = {}) => {
+  const createCreator = (physicalWorker: object = {}, deferReceipts = false) => {
     const ticket = reservations.admit(makePlan(CREATOR_PID))
     const launched = ticket.launched()
     const seenAllocations: ProgramBufferMeta[] = []
-    const allocateShared = createSharedControlAllocator(ticket.control, (buffer, meta) => {
+    const deferredReceipts: {
+      readonly buffer: SharedArrayBuffer
+      readonly meta?: ProgramBufferMeta
+    }[] = []
+    const deliverReceipt = (buffer: SharedArrayBuffer, meta?: ProgramBufferMeta) => {
       launched.controlAllocated(buffer, meta)
       if (meta) {
         seenAllocations.push(meta)
         returns.allocationCreated(meta.allocationId, physicalWorker, ROOT)
       }
+    }
+    const allocateShared = createSharedControlAllocator(ticket.control, (buffer, meta) => {
+      if (deferReceipts) {
+        deferredReceipts.push({ buffer, meta })
+        return
+      }
+      deliverReceipt(buffer, meta)
     })
+    const flushControlReceipts = () => {
+      for (const receipt of deferredReceipts.splice(0)) {
+        deliverReceipt(receipt.buffer, receipt.meta)
+      }
+    }
     const buffers = new OwnPipeBuffers({
       registry,
       limit: Infinity,
@@ -195,7 +211,16 @@ function setupHarness(platform: SharedMemoryPlatform) {
       broker.attach(handle, ROOT)
       return { reader, writer, handle, allocationId, readCellId, writeCellId }
     }
-    return { ticket, launched, physicalWorker, imageToken, buffers, seenAllocations, openPipe }
+    return {
+      ticket,
+      launched,
+      physicalWorker,
+      imageToken,
+      buffers,
+      seenAllocations,
+      flushControlReceipts,
+      openPipe,
+    }
   }
 
   const flushOwnerDrops = () => {
@@ -641,35 +666,7 @@ describe("Part B physical-Worker pipe accounting", () => {
       try {
         const creator = harness.createCreator()
         const pipe = creator.openPipe()
-        const server: KernelEndpointServer = {
-          map: async (pipeId) =>
-            harness.broker.mapForKernel(pipeId) ? { ...pipe.handle, rootPid: ROOT } : undefined,
-          create: () => undefined,
-          release: async () => undefined,
-          unmap: (pipeId, recipients) => harness.broker.releaseKernelPipe(pipeId, recipients),
-          fault: () => {},
-          cell: (cellId, installer) => harness.cells.cell(cellId, installer),
-          cellAllocationId: (cellId) => harness.cells.allocationIdOf(cellId),
-          cellReleased: (cellId) => harness.cells.released(cellId),
-          terminalReleased: () => {},
-        }
-        const endpointLedger = new KernelEndpointLedger(server, {
-          reservations: harness.reservations,
-        })
-        const serving = endpointLedger.serving()
-
-        // Embedder workers.fs maps BOTH the pipe ring and its PIPE_FLAGS cell.
-        expect(await serving.map(pipe.handle.id, ROOT)).toBeDefined()
-        expect(await serving.cell(pipe.readCellId, ROOT)).toBeDefined()
-
-        // Everything closes, drops, and exits cleanly with 0 GC receipts fired.
-        pipe.reader.close()
-        pipe.writer.close()
-        harness.broker.pump()
-        harness.flushOwnerDrops()
-        serving.unmap(pipe.handle.id, [])
-        serving.cellReleased(pipe.readCellId)
-        harness.cells.released(pipe.writeCellId)
+        await mapAndReleasePipeThroughEmbedderFs(harness, pipe)
         harness.returns.imageStopped(ROOT, creator.imageToken)
         harness.returns.workerExited(creator.physicalWorker, true)
         creator.launched.stopped(true)
@@ -711,6 +708,17 @@ describe("Part B physical-Worker pipe accounting", () => {
         harness.reservations.dispose()
       }
     }
+  })
+
+  test("cross-channel map+unmap and cell+cellReleased before SHARED_CONTROL_ALLOCATION preserve exposure in both unbounded and bounded modes", async () => {
+    await runPreReceiptCrossChannelExposureCheck(declareSharedMemoryPlatform({ kind: "unbounded" }))
+    await runPreReceiptCrossChannelExposureCheck(
+      declareSharedMemoryPlatform({
+        kind: "bounded",
+        budgetBytes: bytes(256 * 1024 * 1024),
+        counts: BOUNDED_COUNTS,
+      }),
+    )
   })
 
   test("custom workers.fs (embedderKernel, processesPrivate === true) keeps mapped pipe ring and PIPE_FLAGS cells exposed until GC receipts", async () => {
@@ -859,6 +867,92 @@ async function assertExposedProgramBuffers(
   expect(
     ledger.snapshot().holders.filter((holder) => holder.scope === HolderScope.PROGRAM_BUFFER),
   ).toHaveLength(0)
+}
+
+function createExposedEndpointServing(
+  harness: ReturnType<typeof setupHarness>,
+  handle: PipeSharedHandle,
+): KernelEndpointServer {
+  const server: KernelEndpointServer = {
+    map: async (pipeId) =>
+      harness.broker.mapForKernel(pipeId) ? { ...handle, rootPid: ROOT } : undefined,
+    create: () => undefined,
+    release: async () => undefined,
+    unmap: (pipeId, recipients) => harness.broker.releaseKernelPipe(pipeId, recipients),
+    fault: () => {},
+    cell: (cellId, installer) => harness.cells.cell(cellId, installer),
+    cellAllocationId: (cellId) => harness.cells.allocationIdOf(cellId),
+    cellReleased: (cellId) => harness.cells.released(cellId),
+    terminalReleased: () => {},
+  }
+  return new KernelEndpointLedger(server, {
+    reservations: harness.reservations,
+  }).serving()
+}
+
+async function mapAndReleasePipeThroughEmbedderFs(
+  harness: ReturnType<typeof setupHarness>,
+  pipe: ReturnType<
+    ReturnType<typeof setupHarness>["createCreator"]
+  >["openPipe"] extends () => infer P
+    ? P
+    : never,
+): Promise<void> {
+  const serving = createExposedEndpointServing(harness, pipe.handle)
+  expect(await serving.map(pipe.handle.id, ROOT)).toBeDefined()
+  expect(await serving.cell(pipe.readCellId, ROOT)).toBeDefined()
+  pipe.reader.close()
+  pipe.writer.close()
+  harness.broker.pump()
+  harness.flushOwnerDrops()
+  serving.unmap(pipe.handle.id, [])
+  serving.cellReleased(pipe.readCellId)
+  harness.cells.released(pipe.writeCellId)
+}
+
+async function runPreReceiptCrossChannelExposureCheck(
+  platform: SharedMemoryPlatform,
+): Promise<void> {
+  const harness = setupHarness(platform)
+  try {
+    const creator = harness.createCreator({}, true)
+    const pipe = creator.openPipe()
+    // Embedder workers.fs maps and releases BOTH the pipe ring and PIPE_FLAGS cell BEFORE
+    // SHARED_CONTROL_ALLOCATION arrives on the creator Worker's message port.
+    await mapAndReleasePipeThroughEmbedderFs(harness, pipe)
+    expect(harness.returns.allocationRecordCount).toBe(0)
+
+    // Now the creator Worker's SHARED_CONTROL_ALLOCATION receipts arrive, then creator exits.
+    creator.flushControlReceipts()
+    harness.returns.imageStopped(ROOT, creator.imageToken)
+    harness.returns.workerExited(creator.physicalWorker, true)
+    creator.launched.stopped(true)
+
+    harness.broker.dispose()
+    harness.reservations.dispose()
+    const remaining = harness.ledger
+      .snapshot()
+      .holders.filter((holder) => holder.scope === HolderScope.PROGRAM_BUFFER)
+    expect(remaining).toHaveLength(3)
+    expect(remaining.filter((holder) => holder.declaredBytes === RING_BYTES)).toHaveLength(1)
+    expect(remaining.filter((holder) => holder.declaredBytes === ENDPOINT_CELL_BYTES)).toHaveLength(
+      2,
+    )
+    for (const holder of remaining) {
+      expect(holder.state).toBe(ChargeState.AwaitingCollection)
+    }
+    expect(harness.ledger.snapshot().debtBytes).toBe(0)
+
+    harness.finalizer.fireAll()
+    expect(
+      harness.ledger
+        .snapshot()
+        .holders.filter((holder) => holder.scope === HolderScope.PROGRAM_BUFFER),
+    ).toHaveLength(0)
+  } finally {
+    harness.broker.dispose()
+    harness.reservations.dispose()
+  }
 }
 
 async function runCustomFsWorkerPipeExposureCheck(
