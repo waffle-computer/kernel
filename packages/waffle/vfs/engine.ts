@@ -111,7 +111,6 @@ import {
   type MountType,
   type OpenOptions,
   type PathStat,
-  type ReadlinkResult,
   type RootOptions,
   type RootSymlinkPolicy,
   type SyncResult,
@@ -124,8 +123,8 @@ import {
   VIRTUAL_LOCALTIME_PATH,
   VirtualLocaltimeView,
   isLocaltimeComponent,
-  isVirtualEtcDirInode,
-  isVirtualLocaltimeInode,
+  isVirtualEtcParentRecord,
+  isVirtualLocaltimeRecord,
 } from "./shared/virtual-localtime.js"
 import {
   isPhysicalEtcDirectory,
@@ -724,7 +723,7 @@ export class VfsEngine {
   }
 
   private async readResolvedLink({ mount, inode }: ExistingTarget, caller: CallerContext) {
-    if (isVirtualLocaltimeInode(inode.ino)) return this.virtualLocaltime.readlink().target
+    if (isVirtualLocaltimeRecord(inode)) return this.virtualLocaltime.readlink().target
     this.retainMountRef(mount.id)
     try {
       retainWalkedInode(mount.driver, inode)
@@ -749,8 +748,9 @@ export class VfsEngine {
     symlinkPolicy: RootSymlinkPolicy,
     label: string,
   ) {
+    const virtualEtcParent = isVirtualEtcParentRecord(res.parent)
     this.retainMountRef(res.mount.id)
-    if (!isVirtualEtcDirInode(res.parent.ino)) {
+    if (!virtualEtcParent) {
       res.mount.driver.retainOpen(res.parent.ino, res.parent)
     }
     const { handle, registration } = createRootedHandle(
@@ -761,6 +761,7 @@ export class VfsEngine {
       symlinkPolicy,
       caller,
       Symbol(label),
+      virtualEtcParent,
     )
     this.registeredRoots.set(handle, registration)
     return {
@@ -916,10 +917,10 @@ export class VfsEngine {
    * engine does not keep.
    */
   async openFilePath(
-    file: Pick<VfsOpenFile, "mountId" | "inode" | "directory">,
+    file: Pick<VfsOpenFile, "mountId" | "inode" | "directory" | "virtualInode">,
     caller: CallerContext = ROOT_CALLER,
   ): Promise<Uint8Array | undefined> {
-    if (isVirtualLocaltimeInode(file.inode)) return encodeBytePath(VIRTUAL_LOCALTIME_PATH)
+    if (file.virtualInode) return encodeBytePath(VIRTUAL_LOCALTIME_PATH)
     const mount = this.mounts.get(file.mountId)
     if (!mount || mount.detached) return undefined
     try {
@@ -1006,8 +1007,16 @@ export class VfsEngine {
       entryBoundRoots: this.entryBoundRoots,
       requireRootMount: () => this.requireRootMount(),
       requireActiveMount: (id) => this.requireActiveMount(id),
-      confinedPolicy: (mount, rootInode, caller, followFinal, absoluteSymlinks) =>
-        this.confinedPolicy(mount, rootInode, caller, followFinal, absoluteSymlinks),
+      confinedPolicy: (mount, rootInode, caller, followFinal, absoluteSymlinks, virtualEtcParent) =>
+        this.confinedPolicy(
+          mount,
+          rootInode,
+          caller,
+          followFinal,
+          absoluteSymlinks,
+          true,
+          virtualEtcParent,
+        ),
       unconfinedPolicy: (root, caller, followFinal) =>
         this.unconfinedPolicy(root, caller, followFinal),
       resolveExisting: (rawPath, policy, parsed) => this.resolveExisting(rawPath, policy, parsed),
@@ -1061,18 +1070,49 @@ export class VfsEngine {
       checkEntryBoundRoots: (driver) => this.entryBoundRoots.check(driver),
       forgetRoot: (root) => this.entryBoundRoots.delete(root),
       resolveRegisteredRoot: (handle) => this.resolveRegisteredRoot(handle),
-      resolveRooted: async (mountId, rootInode, rawPath, followFinal, absoluteSymlinks, caller) => {
+      resolveRooted: async (
+        mountId,
+        rootInode,
+        rawPath,
+        followFinal,
+        absoluteSymlinks,
+        caller,
+        virtualEtcParent,
+      ) => {
         const mount = this.requireActiveMount(mountId)
         return this.resolveExisting(
           rawPath,
-          this.confinedPolicy(mount, rootInode, caller, followFinal, absoluteSymlinks),
+          this.confinedPolicy(
+            mount,
+            rootInode,
+            caller,
+            followFinal,
+            absoluteSymlinks,
+            true,
+            virtualEtcParent,
+          ),
         )
       },
-      resolveRootedParent: async (mountId, rootInode, rawPath, absoluteSymlinks, caller) => {
+      resolveRootedParent: async (
+        mountId,
+        rootInode,
+        rawPath,
+        absoluteSymlinks,
+        caller,
+        virtualEtcParent,
+      ) => {
         const mount = this.requireActiveMount(mountId)
         const res = await this.resolveParentAndLeaf(
           rawPath,
-          this.confinedPolicy(mount, rootInode, caller, true, absoluteSymlinks),
+          this.confinedPolicy(
+            mount,
+            rootInode,
+            caller,
+            true,
+            absoluteSymlinks,
+            true,
+            virtualEtcParent,
+          ),
         )
         return {
           mountId: res.mount.id,
@@ -1090,12 +1130,21 @@ export class VfsEngine {
         absoluteSymlinks,
         caller,
         assertLive,
+        virtualEtcParent,
       ) => {
         const mount = this.requireActiveMount(mountId)
         return this.openUnderPolicy(
           rawPath,
           options,
-          this.confinedPolicy(mount, rootInode, caller, !options.noFollow, absoluteSymlinks),
+          this.confinedPolicy(
+            mount,
+            rootInode,
+            caller,
+            !options.noFollow,
+            absoluteSymlinks,
+            true,
+            virtualEtcParent,
+          ),
           assertLive,
         )
       },
@@ -1107,19 +1156,27 @@ export class VfsEngine {
         absoluteSymlinks,
         caller,
         assertLive,
+        virtualEtcParent,
       ) => {
         await this.runSerializedMutation(async () => {
           await assertLive()
           const mount = this.requireActiveMount(mountId)
           await this.resolveExisting(rawPath, {
-            ...this.confinedPolicy(mount, rootInode, caller, true, absoluteSymlinks),
+            ...this.confinedPolicy(
+              mount,
+              rootInode,
+              caller,
+              true,
+              absoluteSymlinks,
+              true,
+              virtualEtcParent,
+            ),
             createMissingDirsMode: mode,
           })
         })
       },
       retainMountRef: (mountId) => this.retainMountRef(mountId),
       releaseMountRef: (mountId) => this.releaseMountRef(mountId),
-      readVirtualLink: (inode) => this.readVirtualLink(inode),
       virtualLocaltime: () => this.virtualLocaltime,
       isVirtualLocaltimeSlot: (mountId, parentIno, leaf) =>
         this.isVirtualLocaltimeSlot(mountId, parentIno, leaf),
@@ -1161,6 +1218,7 @@ export class VfsEngine {
     followFinal: boolean,
     absoluteSymlinks: ResolvePolicy["absoluteSymlinks"],
     confineToMount = true,
+    virtualEtcParent = false,
   ): ResolvePolicy {
     return {
       caller,
@@ -1168,6 +1226,7 @@ export class VfsEngine {
       startDir: rootInode,
       rootMount: mount,
       rootDir: rootInode,
+      ...(virtualEtcParent ? { startVirtualEtcParent: true, rootVirtualEtcParent: true } : {}),
       followFinal,
       allowMissingLeaf: false,
       confineToMount,
@@ -1389,14 +1448,6 @@ export class VfsEngine {
     }
   }
 
-  private readVirtualLink(inode: InodeId): ReadlinkResult | undefined {
-    return isVirtualLocaltimeInode(inode) ? this.virtualLocaltime.readlink() : undefined
-  }
-
-  private virtualInodeRecord(inode: InodeId, dev: bigint): InodeRecord | undefined {
-    return isVirtualLocaltimeInode(inode) ? this.virtualLocaltime.inodeRecord(dev) : undefined
-  }
-
   private async isVirtualLocaltimeSlot(
     mountId: MountId,
     parentIno: InodeId,
@@ -1501,8 +1552,7 @@ export class VfsEngine {
       emitMutation: (ev) => this.emitMutationAndInvalidate(ev),
       runMutation: (fn) => this.runSerializedMutation(fn),
       truncateOpened: (file, target) => this.truncateOpened(file, target),
-      readVirtualLink: (inode) => this.readVirtualLink(inode),
-      virtualInodeRecord: (inode, dev) => this.virtualInodeRecord(inode, dev),
+      readVirtualLocaltime: () => this.virtualLocaltime.readlink(),
       openParentRoot: async (rawPath, caller, cwd, rooted = true, followSource = false) => {
         const policy = policyFor(caller, followSource, cwd, rooted)
         const res = await this.resolveParentAndLeaf(rawPath, policy, followSource)

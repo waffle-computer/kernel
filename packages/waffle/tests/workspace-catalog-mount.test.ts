@@ -413,6 +413,7 @@ test("a named root reusing a published catalog id opens the existing volume with
     "/proc",
     "/dev",
     "/dev/shm",
+    "/usr/share/zoneinfo",
   ])
   expect(await named.readText("/kept.txt")).toBe("kept")
 })

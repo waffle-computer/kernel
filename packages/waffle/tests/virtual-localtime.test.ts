@@ -14,10 +14,12 @@ import {
   statAtWithCacheability,
   statfsAt,
   statfsOpenFile,
+  truncateOpenFile,
 } from "../vfs/engine-wasi-ops.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "../vfs/errno.js"
 import { OfdResourceKind, ProcessFdTable, type CanonicalOfd } from "../vfs/kernel/ofd.js"
 import { openInStagedNamespace, type StagedOpenContext } from "../vfs/kernel/staged-open.js"
+import { PublicRootedHandle } from "../vfs/public/handles.js"
 import { TmpfsDriver } from "../vfs/tmpfs.js"
 import {
   DEFAULT_GUEST_GID,
@@ -27,7 +29,7 @@ import {
   type CallerContext,
   type EntryVersion,
 } from "../vfs/types.js"
-import { VIRTUAL_LOCALTIME_INO } from "../vfs/shared/virtual-localtime.js"
+import { VIRTUAL_ETC_DIR_INO, VIRTUAL_LOCALTIME_INO } from "../vfs/shared/virtual-localtime.js"
 import { renamePath, symlinkPath, unlinkPath, writeWholeFile } from "../vfs/worker/host-file-io.js"
 import { VfsKernelWorkerHost } from "../vfs/worker/kernel-worker.js"
 import { readlinkPath, resolvePath } from "../vfs/worker/path-metadata.js"
@@ -654,5 +656,274 @@ describe("Virtual /etc/localtime unified VFS view", () => {
       rooted: true,
     })
     expect(unfollowed).toEqual(rootStatfs)
+  })
+
+  test("bounds lookups through a dangling /etc -> /tmp/localtime symlink and symlink loops", async () => {
+    const { engine, rootDriver } = await createEngine("Asia/Tokyo")
+    const root = await engine.openRoot("/")
+    await root.mkdir("tmp")
+    await root.symlink("/tmp/localtime", "etc")
+
+    let lookupCount = 0
+    const origLookup = rootDriver.lookup.bind(rootDriver)
+    rootDriver.lookup = (...args) => {
+      lookupCount += 1
+      return origLookup(...args)
+    }
+
+    await expectErrno(engine.statPath("/etc/localtime", { follow: false }), Errno.ENOENT)
+    await expectErrno(engine.statPath("/etc/localtime", { follow: true }), Errno.ENOENT)
+    await expectErrno(engine.statPath("/tmp/localtime", { follow: false }), Errno.ENOENT)
+    await expectErrno(engine.openPath("/etc/localtime", { access: "read" }), Errno.ENOENT)
+    expect(lookupCount).toBeLessThan(64)
+
+    // Symlink loop at /etc: /etc/localtime returns ELOOP and unrelated /tmp/localtime returns ENOENT in bounded steps.
+    await root.unlink("etc")
+    await root.symlink("/loop-a", "etc")
+    await root.symlink("/etc", "loop-a")
+    lookupCount = 0
+    await expectErrno(engine.statPath("/etc/localtime", { follow: false }), Errno.ELOOP)
+    await expectErrno(engine.statPath("/tmp/localtime", { follow: false }), Errno.ENOENT)
+    expect(lookupCount).toBeLessThan(200)
+    await root.close()
+  })
+
+  test("rejects ordinary host write on a separate /etc mount and through a symlink into it", async () => {
+    const { engine } = await createEngine("Asia/Tokyo")
+    const etcDriver = new TmpfsDriver({
+      volumeId: "separate-etc",
+      uid: DEFAULT_GUEST_UID,
+      gid: DEFAULT_GUEST_GID,
+    })
+    await engine.mount({ at: "/etc", driver: etcDriver, createMountPoint: true })
+
+    expect((await engine.statPath("/etc/localtime", { follow: false })).kind).toBe("symlink")
+    expect(await readlinkPath(engine, "/etc/localtime")).toBe("/usr/share/zoneinfo/Asia/Tokyo")
+
+    await expectErrno(
+      writeWholeFile(engine, {
+        id: 10,
+        type: KernelRequestType.WRITE_FILE,
+        path: "/etc/localtime",
+        bytes: encoder.encode("should-not-write"),
+      }),
+      Errno.EROFS,
+    )
+    expect(await listDirNames(engine, "/etc")).toEqual([])
+    expect(await readlinkPath(engine, "/etc/localtime")).toBe("/usr/share/zoneinfo/Asia/Tokyo")
+
+    const root = await engine.openRoot("/")
+    await root.symlink("/etc/localtime", "alias-localtime")
+    await expectErrno(
+      writeWholeFile(engine, {
+        id: 11,
+        type: KernelRequestType.WRITE_FILE,
+        path: "/alias-localtime",
+        bytes: encoder.encode("should-not-write-via-symlink"),
+      }),
+      Errno.EROFS,
+    )
+    expect(await listDirNames(engine, "/etc")).toEqual([])
+    expect(await readlinkPath(engine, "/etc/localtime")).toBe("/usr/share/zoneinfo/Asia/Tokyo")
+    await root.close()
+  })
+
+  test("enforces exclusive and version preconditions on PublicRootedHandle replaceFile and replaceContent", async () => {
+    const { engine, rootDriver } = await createEngine("Asia/Tokyo")
+    const inner = await engine.openRoot("/")
+    const publicRoot = new PublicRootedHandle(Symbol("pub"), engine, inner, rootDriver, new Map())
+    await inner.mkdir("etc")
+
+    const observedEvents: unknown[] = []
+    const ac = new AbortController()
+    const watchDone = (async () => {
+      try {
+        for await (const batch of publicRoot.watch({ recursive: true, signal: ac.signal })) {
+          observedEvents.push(batch)
+        }
+      } catch {
+        // aborted on cleanup
+      }
+    })()
+
+    try {
+      // Raw bytes exclusive replaceFile must fail EEXIST without publishing or emitting watch events.
+      await expectErrno(
+        publicRoot.replaceFile("etc/localtime", encoder.encode("raw-bytes"), {
+          exclusive: true,
+          operation: "op-raw-excl",
+          durability: "visible",
+        }),
+        Errno.EEXIST,
+      )
+      expect(await listDirNames(engine, "/etc")).toEqual([])
+      expect(await readlinkPath(engine, "/etc/localtime")).toBe("/usr/share/zoneinfo/Asia/Tokyo")
+      expect(observedEvents).toEqual([])
+
+      // Finished FileStage exclusive replaceFile must fail EEXIST and leave the stage usable elsewhere.
+      const stage = await publicRoot.stageFile()
+      await stage.write(encoder.encode("staged-bytes"))
+      await stage.finish()
+      await expectErrno(
+        publicRoot.replaceFile("etc/localtime", stage, {
+          exclusive: true,
+          operation: "op-stage-excl",
+          durability: "visible",
+        }),
+        Errno.EEXIST,
+      )
+      expect(await listDirNames(engine, "/etc")).toEqual([])
+      expect(observedEvents).toEqual([])
+
+      // Stale ifVersion and mismatched ifSize on finished stage must fail ESTALE and keep stage intact.
+      const bogusVersion: EntryVersion = {
+        file: "wrong",
+        content: "wrong",
+        metadata: "wrong",
+        entry: "wrong",
+      }
+      await expectErrno(
+        publicRoot.replaceFile("etc/localtime", stage, {
+          ifVersion: bogusVersion,
+          operation: "op-stage-stale",
+          durability: "visible",
+        }),
+        Errno.ESTALE,
+      )
+      await expectErrno(
+        publicRoot.replaceFile("etc/localtime", stage, {
+          ifSize: 999n,
+          operation: "op-stage-size",
+          durability: "visible",
+        }),
+        Errno.ESTALE,
+      )
+
+      // The failed stage must still publish cleanly to another destination.
+      await publicRoot.replaceFile("etc/other", stage, {
+        exclusive: true,
+        operation: "op-stage-other",
+        durability: "visible",
+      })
+      expect(decoder.decode((await inner.readFile("etc/other")).bytes)).toBe("staged-bytes")
+
+      // replaceContent with followFinalSymlink: false against virtual symlink fails EISDIR.
+      await expectErrno(
+        publicRoot.replaceContent("etc/localtime", encoder.encode("content"), {
+          followFinalSymlink: false,
+          operation: "op-rc-nofollow",
+          durability: "visible",
+        }),
+        Errno.EISDIR,
+      )
+
+      // Matching virtual ifVersion on non-exclusive replaceFile installs the physical override.
+      const virtualStat = await inner.stat("etc/localtime", { follow: false })
+      await publicRoot.replaceFile("etc/localtime", encoder.encode("custom-tz"), {
+        ifVersion: virtualStat.version,
+        operation: "op-replace-ifversion",
+        durability: "visible",
+      })
+      expect(decoder.decode((await inner.readFile("etc/localtime")).bytes)).toBe("custom-tz")
+    } finally {
+      ac.abort()
+      await watchDone
+      await publicRoot.close()
+    }
+  })
+
+  test("handles bare-root PublicRootedHandle replaceSymlink, recursive mkdir, and directory-onto-symlink rename", async () => {
+    const { engine, rootDriver } = await createEngine("Asia/Tokyo")
+    const inner = await engine.openRoot("/")
+    const publicRoot = new PublicRootedHandle(Symbol("pub"), engine, inner, rootDriver, new Map())
+    try {
+      // Bare root: public replaceSymlink must fail ENOENT (not EROFS) without materializing /etc.
+      await expectErrno(
+        publicRoot.replaceSymlink("etc/localtime", "/usr/share/zoneinfo/UTC", {
+          operation: "op-bare-sym",
+          durability: "visible",
+        }),
+        Errno.ENOENT,
+      )
+      await expectErrno(engine.statPath("/etc"), Errno.ENOENT)
+
+      // Bare root: recursive mkdir("etc/localtime") must fail EEXIST without materializing /etc.
+      await expectErrno(inner.mkdir("etc/localtime", { recursive: true }), Errno.EEXIST)
+      await expectErrno(engine.statPath("/etc"), Errno.ENOENT)
+
+      // Physical empty /etc: recursive mkdir("etc/localtime") must fail EEXIST, preserving virtual symlink.
+      await inner.mkdir("etc", { recursive: true })
+      await expectErrno(inner.mkdir("etc/localtime", { recursive: true }), Errno.EEXIST)
+      expect(await listDirNames(engine, "/etc")).toEqual([])
+      expect(await readlinkPath(engine, "/etc/localtime")).toBe("/usr/share/zoneinfo/Asia/Tokyo")
+
+      // Physical /etc/dir: renaming a directory onto virtual /etc/localtime must fail ENOTDIR.
+      await inner.mkdir("etc/dir")
+      await expectErrno(inner.rename("etc/dir", "etc/localtime"), Errno.ENOTDIR)
+      expect((await engine.statPath("/etc/dir", { follow: false })).kind).toBe("directory")
+      expect(await readlinkPath(engine, "/etc/localtime")).toBe("/usr/share/zoneinfo/Asia/Tokyo")
+    } finally {
+      await publicRoot.close()
+    }
+  })
+
+  test("never confuses physical inodes colliding with virtual inode numbers for virtual /etc/localtime", async () => {
+    const { engine, rootDriver } = await createEngine("Asia/Tokyo")
+    // Force TmpfsDriver's allocator to issue exact VIRTUAL_ETC_DIR_INO and VIRTUAL_LOCALTIME_INO.
+    ;(rootDriver as unknown as { nextIno: bigint }).nextIno = VIRTUAL_ETC_DIR_INO
+    const root = await engine.openRoot("/")
+    await root.mkdir("phys-dir")
+    await root.symlink("/usr", "other")
+
+    const physDirStat = await engine.statPath("/phys-dir", { follow: false })
+    const otherStat = await engine.statPath("/other", { follow: false })
+    expect(physDirStat.ino).toBe(VIRTUAL_ETC_DIR_INO)
+    expect(otherStat.ino).toBe(VIRTUAL_LOCALTIME_INO)
+
+    // Physical symlink at VIRTUAL_LOCALTIME_INO must return "/usr", never the virtual timezone target.
+    expect(await readlinkPath(engine, "/other")).toBe("/usr")
+    expect(decoder.decode(await root.readlink("other"))).toBe("/usr")
+    expect(await resolvePath(engine, "/other")).toEqual({
+      path: "/other",
+      kind: "symlink",
+      target: "/usr",
+    })
+    const otherPathFd = await openAtDir(engine, encodeBytePath("/other"), {
+      access: "path",
+      noFollow: true,
+    })
+    expect(decoder.decode((await readlinkOpenFile(engine, otherPathFd)).target)).toBe("/usr")
+    expect(decoder.decode((await engine.openFilePath(otherPathFd))!)).toBe("/other")
+    await otherPathFd.close()
+
+    // Physical directory at VIRTUAL_ETC_DIR_INO must NOT synthesize a virtual localtime child.
+    await expectErrno(engine.statPath("/phys-dir/localtime", { follow: false }), Errno.ENOENT)
+
+    // Virtual /etc/localtime still works and physical /other can be unlinked normally.
+    expect(await readlinkPath(engine, "/etc/localtime")).toBe("/usr/share/zoneinfo/Asia/Tokyo")
+    expect(await root.unlink("other")).toBe(true)
+    await root.close()
+  })
+
+  test("rejects O_DIRECTORY reopen and truncation on retained virtual O_PATH descriptors", async () => {
+    const { engine } = await createEngine("Asia/Tokyo")
+    const pathFd = await openAtDir(engine, encodeBytePath("/etc/localtime"), {
+      access: "path",
+      noFollow: true,
+    })
+    try {
+      await expectErrno(
+        reopenOpenFile(engine, pathFd, { access: "path", directory: true }),
+        Errno.ENOTDIR,
+      )
+      await expectErrno(truncateOpenFile(engine, pathFd, 0n, false), Errno.EINVAL)
+      await expectErrno(pathFd.truncate(0n), Errno.EBADF)
+      await expectErrno(pathFd.read(new Uint8Array(4)), Errno.EBADF)
+      await expectErrno(pathFd.write(new Uint8Array(4)), Errno.EBADF)
+      await expectErrno(pathFd.seek(0n, "start"), Errno.EBADF)
+      await expectErrno(readdirOpenDir(engine, pathFd), Errno.ENOTDIR)
+    } finally {
+      await pathFd.close()
+    }
   })
 })

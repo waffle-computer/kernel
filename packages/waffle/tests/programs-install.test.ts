@@ -171,12 +171,14 @@ test("a taken path rolls back every registration and created marker", async () =
 })
 
 test("invalid paths change nothing", async () => {
+  const usrBefore = await runtime.filesystem.lookup("/usr")
   const relative: ProgramPackage = {
     name: "relative",
     programs: [{ path: "/usr/bin/ok", aliases: ["bin/cat"], wasm: asset("cat.wasm") }],
   }
   expect(await failure(installPrograms(runtime, [relative], options))).toThrow(TypeError)
-  expect(await runtime.filesystem.lookup("/usr")).toBeUndefined()
+  expect(await runtime.filesystem.lookup("/usr/bin")).toBeUndefined()
+  expect(await runtime.filesystem.lookup("/usr")).toEqual(usrBefore)
   await installPrograms(runtime, [textutils], options)
 })
 

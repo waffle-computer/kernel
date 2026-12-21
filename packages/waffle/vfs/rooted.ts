@@ -1,12 +1,6 @@
 import { requireContent } from "./shared/pending.js"
 import { authorizeMutation } from "./mutation-authority.js"
-import {
-  clampDirPageLimit,
-  copyBytesFrom,
-  encodeBytePath,
-  parseBytePath,
-  validateSymlinkTarget,
-} from "./bytes.js"
+import { clampDirPageLimit, encodeBytePath, parseBytePath, validateSymlinkTarget } from "./bytes.js"
 import { Sha256Hasher } from "./diskfs/crc32.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "./errno.js"
 import type { AcceptedWritePressure } from "./shared/engine-sync.js"
@@ -14,7 +8,6 @@ import type { PublicationTurn } from "./shared/publication.js"
 import { isDirectoryAncestor } from "./parent-chain.js"
 import {
   createRevisionReader,
-  readFromRevision,
   toPathStat,
   type VfsOpenFile,
   type VfsRevisionReader,
@@ -33,14 +26,11 @@ import {
 import {
   WatchChangeKind,
   MutationKind,
-  DEFAULT_READ_FILE_MAX_BYTES,
   MAX_DIR_PAGE_ENTRIES,
-  MAX_READ_FILE_MAX_BYTES,
   SYMLOOP_MAX,
   type BytePath,
   type CallerContext,
   type CommitReceipt,
-  type ContentRoot,
   type DirectoryCursor,
   type DirectoryEntry,
   type DirectoryPage,
@@ -51,15 +41,25 @@ import {
   type MountFlags,
   type MountId,
   type OpenOptions,
-  type ReadlinkResult,
   type RootOptions,
   type RootSymlinkPolicy,
   type RootedCommonOperations,
   type WatchChange,
 } from "./types.js"
 import {
-  isVirtualEtcDirInode,
-  isVirtualLocaltimeInode,
+  createReaddirIterable,
+  readFileAtomically,
+  validateReadFileMaxBytes,
+} from "./shared/rooted-reads.js"
+export {
+  openFusedRevisionStream,
+  readBoundedBytes,
+  validateReadFileMaxBytes,
+  type FusedReadStream,
+} from "./shared/rooted-reads.js"
+import {
+  isVirtualEtcParentRecord,
+  isVirtualLocaltimeRecord,
   type VirtualLocaltimeView,
 } from "./shared/virtual-localtime.js"
 import { retryStaleRevision, retryVanishedInode, useWalkedInode } from "./walk-retry.js"
@@ -130,6 +130,7 @@ export interface RootedPublishContext {
   readonly linkChainTag: string
   isVirtualLocaltimeSlot(): Promise<boolean>
   assertVirtualLocaltimeVersion(expected: EntryVersion): void
+  virtualLocaltimeSize(): bigint
   hasWritePressure(): boolean
   emitMutation(
     kind: WatchChange["kind"],
@@ -173,15 +174,14 @@ export async function followPublishFinalSymlinks<
   absoluteSymlinks: RootSymlinkPolicy,
   resolveNext: (cur: T, target: Uint8Array) => Promise<T>,
   readVirtualLocaltime?: (
-    parentIno: InodeId,
-    leaf: Uint8Array,
+    cur: T,
   ) => Promise<{ readonly target: Uint8Array; readonly entryVersion: string } | undefined>,
 ): Promise<T> {
   let cur = initial
   let chain = cur.linkChainTag
   let hops = 0
   while (true) {
-    const found = isVirtualEtcDirInode(cur.parent.ino)
+    const found = isVirtualEtcParentRecord(cur.parent)
       ? undefined
       : await cur.driver.lookup(caller, cur.parent.ino, cur.leaf)
     let linkTarget: Uint8Array
@@ -202,9 +202,7 @@ export async function followPublishFinalSymlinks<
       linkTarget = link.target
       linkVersion = found.entryVersion
     } else {
-      const virtualLink = readVirtualLocaltime
-        ? await readVirtualLocaltime(cur.parent.ino, cur.leaf)
-        : undefined
+      const virtualLink = readVirtualLocaltime ? await readVirtualLocaltime(cur) : undefined
       if (!virtualLink) return { ...cur, linkChainTag: compactLinkChainTag(chain) }
       if (absoluteSymlinks === "reject-all") {
         throw new VfsErrnoError(Errno.ELOOP, "Symlinks are refused by root policy")
@@ -241,6 +239,8 @@ export interface RootedRegistration {
   readonly mountId: MountId
   readonly driver: FilesystemDriver
   readonly rootInode: InodeId
+  /** True when this temporary root wraps the bare-root synthetic `/etc` parent sentinel. */
+  readonly virtualEtcParent?: boolean
   /** The entries on its path below the mount, for a root bound to its entry. */
   readonly anchors: readonly EntryAnchor[] | undefined
   readonly absoluteSymlinks: RootSymlinkPolicy
@@ -265,6 +265,7 @@ export interface RootedHost {
     followFinal: boolean,
     absoluteSymlinks: RootSymlinkPolicy,
     caller: CallerContext,
+    virtualEtcParent?: boolean,
   ): Promise<RootedResolvedTarget>
   resolveRootedParent(
     mountId: MountId,
@@ -272,6 +273,7 @@ export interface RootedHost {
     rawPath: Uint8Array,
     absoluteSymlinks: RootSymlinkPolicy,
     caller: CallerContext,
+    virtualEtcParent?: boolean,
   ): Promise<RootedParentAndLeaf>
   openRooted(
     mountId: MountId,
@@ -281,6 +283,7 @@ export interface RootedHost {
     absoluteSymlinks: RootSymlinkPolicy,
     caller: CallerContext,
     assertLive: () => Promise<void>,
+    virtualEtcParent?: boolean,
   ): Promise<VfsOpenFile>
   mkdirRecursiveRooted(
     mountId: MountId,
@@ -290,10 +293,10 @@ export interface RootedHost {
     absoluteSymlinks: RootSymlinkPolicy,
     caller: CallerContext,
     assertLive: () => Promise<void>,
+    virtualEtcParent?: boolean,
   ): Promise<void>
   retainMountRef(mountId: MountId): void
   releaseMountRef(mountId: MountId): Promise<void>
-  readVirtualLink(inode: InodeId): ReadlinkResult | undefined
   virtualLocaltime(): VirtualLocaltimeView
   isVirtualLocaltimeSlot(mountId: MountId, parentIno: InodeId, leaf: Uint8Array): Promise<boolean>
 }
@@ -323,6 +326,7 @@ export function createRootedHandle(
   absoluteSymlinks: RootSymlinkPolicy,
   caller: CallerContext,
   ownerToken: symbol,
+  virtualEtcParent = false,
 ): { readonly handle: VfsRootedFilesystem; readonly registration: RootedRegistration } {
   let closed = false
   let expired = false
@@ -343,10 +347,25 @@ export function createRootedHandle(
   }
 
   const resolvePath = (path: BytePath, follow: boolean) =>
-    host.resolveRooted(mount.id, rootInode, encodeBytePath(path), follow, absoluteSymlinks, caller)
+    host.resolveRooted(
+      mount.id,
+      rootInode,
+      encodeBytePath(path),
+      follow,
+      absoluteSymlinks,
+      caller,
+      virtualEtcParent,
+    )
 
   const resolveParent = (path: BytePath) =>
-    host.resolveRootedParent(mount.id, rootInode, encodeBytePath(path), absoluteSymlinks, caller)
+    host.resolveRootedParent(
+      mount.id,
+      rootInode,
+      encodeBytePath(path),
+      absoluteSymlinks,
+      caller,
+      virtualEtcParent,
+    )
 
   // A no-follow remove walks its parent path under the refuse-all policy, so no link anywhere in
   // the path is followed. A missing parent means nothing is there, as for a missing target. The
@@ -356,7 +375,7 @@ export function createRootedHandle(
       await assertLive()
       const raw = encodeBytePath(path)
       const parent = await host
-        .resolveRootedParent(mount.id, rootInode, raw, "reject-all", caller)
+        .resolveRootedParent(mount.id, rootInode, raw, "reject-all", caller, virtualEtcParent)
         .catch(missingAsUndefined)
       if (!parent) return false
       try {
@@ -401,6 +420,7 @@ export function createRootedHandle(
         absoluteSymlinks,
         caller,
         assertLive,
+        virtualEtcParent,
       )
     },
     openRevision: async (path) => {
@@ -446,6 +466,7 @@ export function createRootedHandle(
           absoluteSymlinks,
           caller,
           assertLive,
+          virtualEtcParent,
         )
         return
       }
@@ -460,12 +481,20 @@ export function createRootedHandle(
       }
       await commitMutation(async () => {
         await srcReg.assertLive()
-        const srcStat = await source.stat(existing, { follow: false })
-        if (isVirtualLocaltimeInode(srcStat.ino)) {
+        const srcTarget = await host.resolveRooted(
+          srcReg.mountId,
+          srcReg.rootInode,
+          encodeBytePath(existing),
+          false,
+          srcReg.absoluteSymlinks,
+          caller,
+          srcReg.virtualEtcParent,
+        )
+        if (isVirtualLocaltimeRecord(srcTarget.inode)) {
           throw new VfsErrnoError(Errno.EROFS, "Cannot hard link virtual /etc/localtime")
         }
         // A socket name is its listener's address, so it has exactly one (docs/unix-sockets.md).
-        if (srcStat.kind === NodeKinds.SOCKET) {
+        if (srcTarget.inode.kind === NodeKinds.SOCKET) {
           throw new VfsErrnoError(Errno.ENOTSUP, "Hard links to sockets are not supported")
         }
         const { parent, leaf, trailingSlash } = await resolveParent(destination)
@@ -473,7 +502,7 @@ export function createRootedHandle(
           throw new VfsErrnoError(Errno.ENOTDIR, "Hardlink destination cannot have trailing slash")
         }
         if (
-          isVirtualEtcDirInode(parent.ino) ||
+          isVirtualEtcParentRecord(parent) ||
           (!(await mount.driver.lookup(caller, parent.ino, leaf)) &&
             (await host.isVirtualLocaltimeSlot(mount.id, parent.ino, leaf)))
         ) {
@@ -485,7 +514,7 @@ export function createRootedHandle(
           kind: MutationKind.LINK,
           parent: parent.ino,
           name: leaf,
-          targetIno: srcStat.ino,
+          targetIno: srcTarget.inode.ino,
           expectParentRevision: parent.dirRevision,
         })
         await host.emitWatchMutation({
@@ -513,8 +542,7 @@ export function createRootedHandle(
       await assertLive()
       return retryVanishedInode(async () => {
         const target = await resolvePath(path, false)
-        const virtual = host.readVirtualLink(target.inode.ino)
-        if (virtual) return virtual.target
+        if (isVirtualLocaltimeRecord(target.inode)) return host.virtualLocaltime().readlink().target
         return (await useWalkedInode(mount.driver.readlink(caller, target.inode.ino))).target
       })
     },
@@ -528,7 +556,7 @@ export function createRootedHandle(
       assertWritableMount(mount.flags)
       await commitMutation(async () => {
         const target = await resolvePath(path, options?.follow ?? true)
-        if (isVirtualLocaltimeInode(target.inode.ino)) {
+        if (isVirtualLocaltimeRecord(target.inode)) {
           throw new VfsErrnoError(Errno.EROFS, "Cannot modify virtual /etc/localtime")
         }
         assertOwnerOrRoot(caller, target.inode)
@@ -579,6 +607,7 @@ export function createRootedHandle(
             encodeBytePath(path),
             srcReg.absoluteSymlinks,
             caller,
+            srcReg.virtualEtcParent,
           )
         if (srcReg.mountId !== mount.id) {
           const src = await resolveSrcParent(from)
@@ -671,7 +700,7 @@ export function createRootedHandle(
       closed = true
       host.forgetRoot(registration)
       host.watches.closeOwner(ownerToken)
-      if (!isVirtualEtcDirInode(rootInode)) mount.driver.releaseOpen(rootInode)
+      if (!virtualEtcParent) mount.driver.releaseOpen(rootInode)
       await host.releaseMountRef(mount.id)
     },
   }
@@ -680,208 +709,13 @@ export function createRootedHandle(
     mountId: mount.id,
     driver: mount.driver,
     rootInode,
+    ...(virtualEtcParent ? { virtualEtcParent: true } : {}),
     anchors,
     absoluteSymlinks,
     caller,
     assertLive,
   }
   return { handle: rooted, registration }
-}
-
-export interface FusedReadStream {
-  readonly size: bigint
-  readonly version: EntryVersion
-  readChunk(into: Uint8Array, offset: bigint): Promise<number>
-  close(): Promise<void>
-}
-
-async function tryCaptureRevisionOrUndefined(
-  mount: RootedMountView,
-  caller: CallerContext,
-  ino: InodeId,
-) {
-  try {
-    return await useWalkedInode(mount.driver.captureRevision(caller, ino))
-  } catch (err) {
-    if (isVfsErrnoError(err) && err.errno === Errno.ENOTSUP) return undefined
-    throw err
-  }
-}
-
-function createRevisionBackedStream(
-  mount: RootedMountView,
-  target: RootedResolvedTarget,
-  rev: ContentRoot,
-  releaseMountOnce: () => Promise<void>,
-): FusedReadStream {
-  let closed = false
-  return {
-    size: rev.size,
-    version: {
-      file: target.inode.fileIdentity,
-      entry: target.entryVersion,
-      content: rev.contentVersion,
-      metadata: rev.metadataVersion,
-    },
-    readChunk: (into, offset) => readFromRevision(mount.driver, rev, into, offset),
-    close: async () => {
-      if (closed) return
-      closed = true
-      mount.driver.releaseRevision(rev)
-      await releaseMountOnce()
-    },
-  }
-}
-
-async function createVersionedFallbackSnapshot(
-  mount: RootedMountView,
-  target: RootedResolvedTarget,
-  maxBytes: number,
-  caller: CallerContext,
-  releaseMountOnce: () => Promise<void>,
-): Promise<FusedReadStream> {
-  // Non-revision virtual fallback is capped to <= 64 KiB. A generated file's render is one atomic
-  // copy; any other file is verified against its before and after metadata.
-  const cap = Math.min(maxBytes, 65_536)
-  const rendered = await renderedFile(mount, caller, target.inode.ino, cap)
-  if (rendered) {
-    await releaseMountOnce()
-    return snapshotStream(rendered, toPathStat(target.inode, target.entryVersion).version)
-  }
-  const before = await mount.driver.getattr(caller, target.inode.ino)
-  if (before.size > BigInt(cap)) {
-    throw new VfsErrnoError(Errno.ERANGE, `Fallback snapshot exceeds ceiling (${cap})`)
-  }
-  const snapBuf = new Uint8Array(Number(before.size))
-  const snapLen = await mount.driver.readRange(caller, target.inode.ino, 0n, snapBuf)
-  const after = await mount.driver.getattr(caller, target.inode.ino)
-  if (
-    after.contentVersion !== before.contentVersion ||
-    after.metadataVersion !== before.metadataVersion
-  ) {
-    throw new VfsErrnoError(Errno.ESTALE, "File changed while capturing non-revision snapshot")
-  }
-  const snapshot = snapLen === snapBuf.byteLength ? snapBuf : snapBuf.subarray(0, snapLen)
-  await releaseMountOnce()
-  return snapshotStream(snapshot, toPathStat(after, target.entryVersion).version)
-}
-
-/** A read stream over bytes already captured whole. */
-function snapshotStream(snapshot: Uint8Array, version: EntryVersion): FusedReadStream {
-  return {
-    size: BigInt(snapshot.byteLength),
-    version,
-    readChunk: async (into, offset) => copyBytesFrom(snapshot, offset, into),
-    close: async () => {},
-  }
-}
-
-/**
- * The whole content of a file its driver generates as it is read, or undefined for a stored
- * file. A generated file reports size 0, so the render, not the size, bounds the read.
- */
-async function renderedFile(
-  mount: RootedMountView,
-  caller: CallerContext,
-  ino: InodeId,
-  maxBytes: number,
-): Promise<Uint8Array | undefined> {
-  const driver = mount.driver
-  const renderFile = driver.renderFile
-  if (!renderFile) return undefined
-  const bytes = await useWalkedInode(renderFile.call(driver, caller, ino))
-  if (bytes.byteLength > maxBytes)
-    throw new VfsErrnoError(Errno.ERANGE, `File exceeds maxBytes (${maxBytes})`)
-  return bytes
-}
-
-/**
- * Open a single-revision streaming reader for the fused readFile RPC (Spec §10.2).
- * Revision-capable drivers stream directly from one pinned revision (zero whole-file buffers);
- * non-revision virtual drivers capture a bounded <=64 KiB version-verified snapshot.
- */
-export async function openFusedRevisionStream(
-  mount: RootedMountView,
-  target: RootedResolvedTarget,
-  maxBytes: number,
-  caller: CallerContext,
-  onReleaseMount: () => Promise<void>,
-): Promise<FusedReadStream> {
-  let mountReleased = false
-  const releaseMountOnce = async (): Promise<void> => {
-    if (mountReleased) return
-    mountReleased = true
-    await onReleaseMount()
-  }
-  if (target.inode.kind !== NodeKinds.FILE) {
-    await releaseMountOnce()
-    throw new VfsErrnoError(Errno.EISDIR, "Not a regular file")
-  }
-  try {
-    checkInodeAccess(caller, target.inode, ACCESS_READ, mount.flags)
-    requireContent(target.inode, mount.driver.kind)
-    const rev = await tryCaptureRevisionOrUndefined(mount, caller, target.inode.ino)
-    if (rev) {
-      if (rev.size > BigInt(maxBytes)) {
-        mount.driver.releaseRevision(rev)
-        throw new VfsErrnoError(Errno.ERANGE, `File exceeds maxBytes (${maxBytes})`)
-      }
-      return createRevisionBackedStream(mount, target, rev, releaseMountOnce)
-    }
-    return await createVersionedFallbackSnapshot(mount, target, maxBytes, caller, releaseMountOnce)
-  } catch (err) {
-    await releaseMountOnce()
-    throw err
-  }
-}
-
-async function readFileFromRevision(
-  mount: RootedMountView,
-  target: RootedResolvedTarget,
-  maxBytes: number,
-  caller: CallerContext,
-): Promise<{ readonly bytes: Uint8Array; readonly version: EntryVersion }> {
-  const rev = await useWalkedInode(mount.driver.captureRevision(caller, target.inode.ino))
-  try {
-    const bytes = await readBoundedBytes(rev.size, maxBytes, (buf) =>
-      readFromRevision(mount.driver, rev, buf, 0n),
-    )
-    return {
-      bytes,
-      version: {
-        file: target.inode.fileIdentity,
-        entry: target.entryVersion,
-        content: rev.contentVersion,
-        metadata: rev.metadataVersion,
-      },
-    }
-  } finally {
-    mount.driver.releaseRevision(rev)
-  }
-}
-
-async function readFileAtomically(
-  mount: RootedMountView,
-  target: RootedResolvedTarget,
-  maxBytes: number,
-  caller: CallerContext,
-): Promise<{ readonly bytes: Uint8Array; readonly version: EntryVersion }> {
-  if (target.inode.kind !== NodeKinds.FILE)
-    throw new VfsErrnoError(Errno.EISDIR, "Not a regular file")
-  checkInodeAccess(caller, target.inode, ACCESS_READ, mount.flags)
-  requireContent(target.inode, mount.driver.kind)
-  try {
-    return await readFileFromRevision(mount, target, maxBytes, caller)
-  } catch (err) {
-    if (!isVfsErrnoError(err) || err.errno !== Errno.ENOTSUP) throw err
-  }
-  const version = toPathStat(target.inode, target.entryVersion).version
-  const rendered = await renderedFile(mount, caller, target.inode.ino, maxBytes)
-  if (rendered) return { bytes: rendered, version }
-  const bytes = await readBoundedBytes(target.inode.size, maxBytes, (buf) =>
-    useWalkedInode(mount.driver.readRange(caller, target.inode.ino, 0n, buf)),
-  )
-  return { bytes, version }
 }
 
 async function applyMkdir(
@@ -894,7 +728,7 @@ async function applyMkdir(
 ): Promise<void> {
   const { parent, leaf } = await resolveParent(path)
   if (
-    isVirtualEtcDirInode(parent.ino) ||
+    isVirtualEtcParentRecord(parent) ||
     (!(await mount.driver.lookup(caller, parent.ino, leaf)) &&
       (await host.isVirtualLocaltimeSlot(mount.id, parent.ino, leaf)))
   ) {
@@ -940,7 +774,7 @@ async function applySymlink(
     throw new VfsErrnoError(Errno.ENOTDIR, "Symlink destination cannot have trailing slash")
   }
   if (
-    isVirtualEtcDirInode(parent.ino) ||
+    isVirtualEtcParentRecord(parent) ||
     (!(await mount.driver.lookup(caller, parent.ino, leaf)) &&
       (await host.isVirtualLocaltimeSlot(mount.id, parent.ino, leaf)))
   ) {
@@ -981,7 +815,7 @@ async function applyChmod(
   caller: CallerContext,
 ): Promise<EntryVersion> {
   const target = await resolvePath(path, true)
-  if (isVirtualLocaltimeInode(target.inode.ino)) {
+  if (isVirtualLocaltimeRecord(target.inode)) {
     throw new VfsErrnoError(Errno.EROFS, "Cannot modify virtual /etc/localtime")
   }
   assertOwnerOrRoot(caller, target.inode)
@@ -1021,7 +855,7 @@ async function applyReplaceSymlink(
   if (trailingSlash) {
     throw new VfsErrnoError(Errno.ENOTDIR, "Symlink path cannot have trailing slash")
   }
-  if (isVirtualEtcDirInode(parent.ino)) {
+  if (isVirtualEtcParentRecord(parent)) {
     throw new VfsErrnoError(Errno.ENOENT, "Physical /etc directory does not exist")
   }
   checkInodeAccess(caller, parent, ACCESS_WRITE | ACCESS_EXEC, mount.flags)
@@ -1075,7 +909,7 @@ async function isVisibleVirtualSource(
   src: RootedParentAndLeaf,
   caller: CallerContext,
 ): Promise<boolean> {
-  if (isVirtualEtcDirInode(src.parent.ino)) return true
+  if (isVirtualEtcParentRecord(src.parent)) return true
   const physical = await driver.lookup(caller, src.parent.ino, src.leaf)
   if (physical) return false
   return host.isVirtualLocaltimeSlot(src.mountId, src.parent.ino, src.leaf)
@@ -1100,7 +934,7 @@ async function applyRename(
     }
     throw new VfsErrnoError(Errno.EROFS, "Cannot rename virtual /etc/localtime")
   }
-  if (isVirtualEtcDirInode(dst.parent.ino)) {
+  if (isVirtualEtcParentRecord(dst.parent)) {
     throw new VfsErrnoError(Errno.ENOENT, "Physical /etc directory does not exist")
   }
   checkInodeAccess(caller, src.parent, ACCESS_WRITE | ACCESS_EXEC, mount.flags)
@@ -1122,6 +956,9 @@ async function applyRename(
     }
     if (options?.noReplace) {
       throw new VfsErrnoError(Errno.EEXIST, "Destination already exists")
+    }
+    if (srcLookup.inode.kind === NodeKinds.DIRECTORY) {
+      throw new VfsErrnoError(Errno.ENOTDIR, "Cannot overwrite non-directory with directory")
     }
   }
   validateRenameDest(
@@ -1201,7 +1038,7 @@ async function applyUnlink(
   caller: CallerContext,
 ): Promise<boolean> {
   const { parent, leaf, trailingSlash, linkChainTag } = await resolveParent(path)
-  if (isVirtualEtcDirInode(parent.ino)) {
+  if (isVirtualEtcParentRecord(parent)) {
     if (trailingSlash) {
       throw new VfsErrnoError(Errno.ENOTDIR, "Cannot unlink path with trailing slash")
     }
@@ -1266,7 +1103,7 @@ async function applyRmdir(
   caller: CallerContext,
 ): Promise<void> {
   const { parent, leaf } = await resolveParent(path)
-  if (isVirtualEtcDirInode(parent.ino)) {
+  if (isVirtualEtcParentRecord(parent)) {
     throw new VfsErrnoError(Errno.ENOTDIR, "Not a directory")
   }
   checkInodeAccess(caller, parent, ACCESS_WRITE | ACCESS_EXEC, mount.flags)
@@ -1308,7 +1145,7 @@ async function applyRemoveTree(
   { parent, leaf, trailingSlash }: RootedParentAndLeaf,
   caller: CallerContext,
 ): Promise<boolean> {
-  if (isVirtualEtcDirInode(parent.ino)) {
+  if (isVirtualEtcParentRecord(parent)) {
     throw new VfsErrnoError(Errno.EROFS, "Cannot unlink virtual /etc/localtime")
   }
   const existing = await mount.driver.lookup(caller, parent.ino, leaf)
@@ -1439,28 +1276,6 @@ async function verifyAnchorChain(
   }
 }
 
-export function validateReadFileMaxBytes(requested: number | undefined): number {
-  const maxBytes = requested ?? DEFAULT_READ_FILE_MAX_BYTES
-  if (!Number.isInteger(maxBytes) || maxBytes < 0 || maxBytes > MAX_READ_FILE_MAX_BYTES) {
-    throw new VfsErrnoError(Errno.EINVAL, `Invalid maxBytes (${maxBytes})`)
-  }
-  return maxBytes
-}
-
-export async function readBoundedBytes(
-  size: bigint,
-  maxBytes: number,
-  read: (buf: Uint8Array) => Promise<number>,
-  exceededMessage?: string,
-): Promise<Uint8Array> {
-  if (size > BigInt(maxBytes)) {
-    throw new VfsErrnoError(Errno.ERANGE, exceededMessage ?? `File exceeds maxBytes (${maxBytes})`)
-  }
-  const buf = new Uint8Array(Number(size))
-  const n = await read(buf)
-  return n === buf.byteLength ? buf : buf.subarray(0, n)
-}
-
 function assertVersionMatches(actual: EntryVersion, expected: EntryVersion | undefined): void {
   if (!expected) return
   if (
@@ -1470,103 +1285,5 @@ function assertVersionMatches(actual: EntryVersion, expected: EntryVersion | und
     actual.metadata !== expected.metadata
   ) {
     throw new VfsErrnoError(Errno.ESTALE, "Entry version mismatch")
-  }
-}
-
-function createReaddirIterable(
-  host: RootedHost,
-  mount: RootedMountView,
-  resolveDir: () => Promise<RootedResolvedTarget>,
-  pageEntries: number,
-  assertLive: () => Promise<void>,
-  caller: CallerContext,
-): AsyncIterable<readonly DirectoryEntry[]> {
-  return {
-    [Symbol.asyncIterator]: () =>
-      new BoundedReaddirIterator(host, mount, resolveDir, pageEntries, assertLive, caller),
-  }
-}
-
-class BoundedReaddirIterator implements AsyncIterator<readonly DirectoryEntry[]> {
-  private cursor: DirectoryCursor | undefined = {}
-  private dirInode: InodeId | undefined
-  private retained = false
-  private finished = false
-  private opChain: Promise<void> = Promise.resolve()
-
-  constructor(
-    private readonly host: RootedHost,
-    private readonly mount: RootedMountView,
-    private readonly resolveDir: () => Promise<RootedResolvedTarget>,
-    private readonly pageEntries: number,
-    private readonly assertLive: () => Promise<void>,
-    private readonly caller: CallerContext,
-  ) {}
-
-  next(): Promise<IteratorResult<readonly DirectoryEntry[]>> {
-    return this.runSerialized(() => this.nextInner())
-  }
-
-  return(): Promise<IteratorResult<readonly DirectoryEntry[]>> {
-    return this.runSerialized(async () => {
-      await this.cleanup()
-      return { value: undefined, done: true }
-    })
-  }
-
-  private runSerialized<T>(fn: () => Promise<T>): Promise<T> {
-    const res = this.opChain.then(fn, fn)
-    this.opChain = res.then(
-      () => undefined,
-      () => undefined,
-    )
-    return res
-  }
-
-  private async nextInner(): Promise<IteratorResult<readonly DirectoryEntry[]>> {
-    if (this.finished || !this.cursor) return { value: undefined, done: true }
-    try {
-      await this.assertLive()
-      await this.ensureOpened()
-      const page = await this.mount.driver.readDirectory(
-        this.caller,
-        this.dirInode!,
-        this.cursor,
-        this.pageEntries,
-      )
-      this.cursor = page.done ? undefined : page.nextCursor
-      if (page.done) await this.cleanup()
-      if (page.entries.length === 0 && page.done) return { value: undefined, done: true }
-      return { value: page.entries, done: false }
-    } catch (err) {
-      await this.cleanup()
-      throw err
-    }
-  }
-
-  private async ensureOpened(): Promise<void> {
-    if (this.dirInode !== undefined) return
-    const target = await this.resolveDir()
-    if (target.inode.kind !== NodeKinds.DIRECTORY) {
-      throw new VfsErrnoError(Errno.ENOTDIR, "Not a directory")
-    }
-    checkInodeAccess(this.caller, target.inode, ACCESS_READ, this.mount.flags)
-    this.dirInode = target.inode.ino
-    this.host.retainMountRef(this.mount.id)
-    this.mount.driver.retainOpen(this.dirInode, target.inode)
-    this.retained = true
-  }
-
-  private async cleanup(): Promise<void> {
-    if (this.finished) return
-    this.finished = true
-    if (this.cursor) {
-      this.mount.driver.closeDirectoryCursor?.(this.cursor)
-      this.cursor = undefined
-    }
-    if (!this.retained) return
-    this.retained = false
-    if (this.dirInode !== undefined) this.mount.driver.releaseOpen(this.dirInode)
-    await this.host.releaseMountRef(this.mount.id)
   }
 }

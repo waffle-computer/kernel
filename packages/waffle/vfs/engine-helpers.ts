@@ -47,8 +47,8 @@ import {
 } from "./types.js"
 import {
   isLocaltimeComponent,
-  isVirtualEtcDirInode,
-  isVirtualLocaltimeInode,
+  isVirtualEtcParentRecord,
+  isVirtualLocaltimeRecord,
   virtualEtcParentRecord,
 } from "./shared/virtual-localtime.js"
 import { TmpfsDriver, type TmpfsBudget } from "./tmpfs.js"
@@ -135,6 +135,12 @@ export interface ResolvePolicy {
   readonly startDir: InodeId
   readonly rootMount: MountNode
   readonly rootDir: InodeId
+  /** True when `startDir` is the synthetic bare-root `/etc` parent sentinel. */
+  readonly startVirtualEtcParent?: boolean
+  /** True when `rootDir` is the synthetic bare-root `/etc` parent sentinel. */
+  readonly rootVirtualEtcParent?: boolean
+  /** Disables virtual `/etc/localtime` fallback matching (used for physical `/etc` checks). */
+  readonly disableVirtualLocaltime?: boolean
   readonly followFinal: boolean
   readonly allowMissingLeaf: boolean
   readonly createMissingDirsMode?: number
@@ -186,10 +192,8 @@ export interface WasiEngineHost {
   runMutation<T>(fn: () => Promise<T>): Promise<T>
   /** Empty the file an `O_TRUNC` open reached; a failure closes `file` and throws. */
   truncateOpened(file: VfsOpenFile, target: OpenTruncation): Promise<VfsOpenFile>
-  /** Read the symlink target for a virtual inode not stored in any backing driver. */
-  readVirtualLink(inode: InodeId): ReadlinkResult | undefined
-  /** Return virtual inode metadata when `inode` is a virtual `/etc/localtime` handle. */
-  virtualInodeRecord(inode: InodeId, dev: bigint): InodeRecord | undefined
+  /** Read the symlink target for this engine's virtual `/etc/localtime` fallback. */
+  readVirtualLocaltime(): ReadlinkResult
   openParentRoot(
     rawPath: Uint8Array,
     caller: CallerContext,
@@ -388,7 +392,7 @@ async function createSpecialInodeInParent(
     leaf: Uint8Array,
   ) => Promise<boolean>,
 ): Promise<SocketNodeIdentity> {
-  if (isVirtualEtcDirInode(parent.ino)) {
+  if (isVirtualEtcParentRecord(parent)) {
     if (isLocaltimeComponent(leaf)) throw existingEntry(kind)
     throw new VfsErrnoError(Errno.ENOENT, "Parent directory does not exist")
   }
@@ -471,7 +475,7 @@ export function buildSharedOfdState(
     // A path-only description of a FIFO is no FIFO end: it never meets the FIFO table.
     fifo: inode.kind === NodeKinds.FIFO && options.access !== OpenAccess.PATH,
     device: openedDevice(mount.driver, inode),
-    ...(isVirtualLocaltimeInode(inode.ino) ? { virtualInode: inode } : {}),
+    ...(isVirtualLocaltimeRecord(inode) ? { virtualInode: inode } : {}),
     append: Boolean(options.append),
     syncOnWrite: Boolean(options.sync),
     offset: 0n,
@@ -806,6 +810,8 @@ export function resolveMutationParent(
     rootDir: policy.rootDir,
     startMount: policy.startMount,
     startDir: policy.startDir,
+    startVirtualEtcParent: policy.startVirtualEtcParent,
+    rootVirtualEtcParent: policy.rootVirtualEtcParent,
     caller: policy.caller,
     resolveExistingParent: (parent) => resolveExisting(parent, { ...policy, followFinal: true }),
     resolveMissingEtcParent,
@@ -843,6 +849,8 @@ async function resolveParentAndLeafTarget<
   readonly rootDir: InodeId
   readonly startMount: M
   readonly startDir: InodeId
+  readonly startVirtualEtcParent?: boolean
+  readonly rootVirtualEtcParent?: boolean
   readonly caller: CallerContext
   readonly resolveExistingParent: (
     parentBytes: Uint8Array,
@@ -872,7 +880,10 @@ async function resolveParentAndLeafTarget<
   if (parentComps.length === 0) {
     mount = parsed.absolute ? params.rootMount : params.startMount
     const dirIno = parsed.absolute ? params.rootDir : params.startDir
-    if (isVirtualEtcDirInode(dirIno)) {
+    const isVirtualEtc = parsed.absolute
+      ? params.rootVirtualEtcParent === true
+      : params.startVirtualEtcParent === true
+    if (isVirtualEtc) {
       if (!isLocaltimeComponent(leaf)) {
         throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
       }

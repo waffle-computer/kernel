@@ -77,6 +77,8 @@ export interface VfsOpenFile {
    */
   readonly fifo: boolean
   readonly device: SharedOfdState["device"]
+  /** Immutable metadata for a path-only virtual inode not stored in the mount's driver. */
+  readonly virtualInode?: InodeRecord
   /** A plain write can have an effect even when the guest supplies no bytes. */
   readonly control: boolean
   readonly append: boolean
@@ -378,6 +380,7 @@ export function createOpenFileHandle(
     nodeKind: shared.nodeKind,
     fifo: shared.fifo,
     device: shared.device,
+    ...(shared.virtualInode ? { virtualInode: shared.virtualInode } : {}),
     control: shared.mount.driver.writeControl !== undefined,
     get append(): boolean {
       return shared.append
@@ -397,7 +400,12 @@ export function createOpenFileHandle(
       }),
     read: (into, opts) => {
       ensureOpen()
-      if (shared.access === OpenAccess.WRITE) {
+      if (
+        shared.access === OpenAccess.WRITE ||
+        shared.access === OpenAccess.PATH ||
+        shared.access === OpenAccess.SEARCH ||
+        shared.virtualInode !== undefined
+      ) {
         return Promise.reject(new VfsErrnoError(Errno.EBADF, "Not open for reading"))
       }
       if (opts?.offset !== undefined) {
@@ -413,7 +421,12 @@ export function createOpenFileHandle(
     },
     readFramed: (maxBytes, chunkSize, onChunk, opts) => {
       ensureOpen()
-      if (shared.access === OpenAccess.WRITE) {
+      if (
+        shared.access === OpenAccess.WRITE ||
+        shared.access === OpenAccess.PATH ||
+        shared.access === OpenAccess.SEARCH ||
+        shared.virtualInode !== undefined
+      ) {
         return Promise.reject(new VfsErrnoError(Errno.EBADF, "Not open for reading"))
       }
       if (maxBytes <= 0 || chunkSize <= 0) return Promise.resolve(0)
@@ -448,7 +461,12 @@ export function createOpenFileHandle(
     },
     write: (bytes, opts) => {
       ensureOpen()
-      if (shared.access === OpenAccess.READ) {
+      if (
+        shared.access === OpenAccess.READ ||
+        shared.access === OpenAccess.PATH ||
+        shared.access === OpenAccess.SEARCH ||
+        shared.virtualInode !== undefined
+      ) {
         return Promise.reject(new VfsErrnoError(Errno.EBADF, "Not open for writing"))
       }
       if (opts?.offset !== undefined) {
@@ -468,7 +486,12 @@ export function createOpenFileHandle(
     },
     writeFramed: (pullFrame, opts) => {
       ensureOpen()
-      if (shared.access === OpenAccess.READ) {
+      if (
+        shared.access === OpenAccess.READ ||
+        shared.access === OpenAccess.PATH ||
+        shared.access === OpenAccess.SEARCH ||
+        shared.virtualInode !== undefined
+      ) {
         return Promise.reject(new VfsErrnoError(Errno.EBADF, "Not open for writing"))
       }
       const writer = shared.mount.driver.writeControl ? (opts?.writer ?? caller) : caller
@@ -520,8 +543,11 @@ export function createOpenFileHandle(
         ),
       )
     },
-    seek: (offset, whence) =>
-      withInFlight(() =>
+    seek: (offset, whence) => {
+      if (shared.access === OpenAccess.PATH || shared.virtualInode !== undefined) {
+        return Promise.reject(new VfsErrnoError(Errno.EBADF, "Path-only descriptor cannot seek"))
+      }
+      return withInFlight(() =>
         runOnCursorQueue(shared, async () => {
           const next = await seekTarget(shared, caller, offset, whence)
           if (next < 0n) throw new VfsErrnoError(Errno.EINVAL, "Seek before start of file")
@@ -529,7 +555,8 @@ export function createOpenFileHandle(
           shared.offset = next
           return next
         }),
-      ),
+      )
+    },
     truncate: (size, options) =>
       withInFlight(() =>
         host.inodeWrites.run(shared.mount.fsId, shared.inode, () =>
@@ -546,6 +573,9 @@ export function createOpenFileHandle(
       }),
     lock: async (request, holder) => {
       ensureOpen()
+      if (shared.access === OpenAccess.PATH || shared.virtualInode !== undefined) {
+        throw new VfsErrnoError(Errno.EBADF, "Path-only descriptor cannot be locked")
+      }
       if (request.style === LockStyle.FLOCK) {
         await host.locks.lock(lockTarget(), resolveLockHolder(holder), request)
         return
@@ -565,6 +595,9 @@ export function createOpenFileHandle(
     },
     getLock: async (request, holder) => {
       ensureOpen()
+      if (shared.access === OpenAccess.PATH || shared.virtualInode !== undefined) {
+        throw new VfsErrnoError(Errno.EBADF, "Path-only descriptor cannot query locks")
+      }
       if (request.style === LockStyle.FLOCK || request.type === "unlock") {
         throw new VfsErrnoError(Errno.EINVAL, "getRecordLock requires posix or ofd read/write lock")
       }
@@ -639,8 +672,14 @@ async function truncateOfd(
   size: bigint,
   growOnly: boolean,
 ): Promise<void> {
-  if (shared.access === OpenAccess.READ) {
+  if (shared.access === OpenAccess.PATH) {
+    throw new VfsErrnoError(Errno.EBADF, "Path-only descriptor cannot be truncated")
+  }
+  if (shared.access === OpenAccess.READ || shared.access === OpenAccess.SEARCH) {
     throw new VfsErrnoError(Errno.EINVAL, "Not open for writing")
+  }
+  if (shared.virtualInode) {
+    throw new VfsErrnoError(Errno.EROFS, "Cannot truncate virtual /etc/localtime")
   }
   assertWritableMount(shared.mount.flags)
   if (!growOnly && shared.mount.driver.writeControl) {

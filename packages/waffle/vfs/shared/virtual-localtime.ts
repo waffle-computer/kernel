@@ -2,7 +2,13 @@ import { NodeKinds } from "../../core/node-kinds.js"
 import { FALLBACK_TIMEZONE, validateExplicitTimeZone } from "../../core/tz/index.js"
 import { bytesEqual, isDot } from "../bytes.js"
 import { Errno, VfsErrnoError } from "../errno.js"
-import type { EntryVersion, InodeId, InodeRecord, ReadlinkResult } from "../types.js"
+import {
+  VirtualInodeKind,
+  type EntryVersion,
+  type InodeId,
+  type InodeRecord,
+  type ReadlinkResult,
+} from "../types.js"
 
 const utf8Encoder = new TextEncoder()
 
@@ -20,26 +26,30 @@ const VIRTUAL_LOCALTIME_NAME_BYTES: Uint8Array = utf8Encoder.encode(VIRTUAL_LOCA
 const ZONEINFO_MOUNT_PATH = "/usr/share/zoneinfo" as const
 
 /**
- * Reserved inode numbers outside every physical backend and synthetic-file range
- * (`core/synthetic-files.ts` uses `0x7fff_fffa..0x7fff_fffe`).
+ * Inode numbers reported in metadata for virtual `/etc/localtime` and the internal missing-`/etc`
+ * parent sentinel. Virtual identity is carried explicitly via `InodeRecord.virtualKind`, never
+ * inferred from raw inode numbers.
  */
 export const VIRTUAL_LOCALTIME_INO: InodeId = 0x7fff_fff9n
-/** Internal sentinel parent inode used only during missing-`/etc` mutation checks. */
-const VIRTUAL_ETC_DIR_INO: InodeId = 0x7fff_fff8n
+export const VIRTUAL_ETC_DIR_INO: InodeId = 0x7fff_fff8n
 
 const SYMLINK_MODE = 0o777
 const VIRTUAL_ETC_MODE = 0o755
 const ROOT_UID = 0
 const ROOT_GID = 0
 
-/** True iff `inode` is the reserved virtual `/etc/localtime` symlink inode. */
-export function isVirtualLocaltimeInode(inode: InodeId): boolean {
-  return inode === VIRTUAL_LOCALTIME_INO
+/** True iff `record` is the virtual `/etc/localtime` symlink inode. */
+export function isVirtualLocaltimeRecord(
+  record: Pick<InodeRecord, "virtualKind"> | undefined,
+): boolean {
+  return record?.virtualKind === VirtualInodeKind.LOCALTIME
 }
 
-/** True iff `inode` is the internal sentinel representing a missing physical `/etc` parent. */
-export function isVirtualEtcDirInode(inode: InodeId): boolean {
-  return inode === VIRTUAL_ETC_DIR_INO
+/** True iff `record` is the internal sentinel representing a missing physical `/etc` parent. */
+export function isVirtualEtcParentRecord(
+  record: Pick<InodeRecord, "virtualKind"> | undefined,
+): boolean {
+  return record?.virtualKind === VirtualInodeKind.ETC_PARENT
 }
 
 /** True iff `entryName` is the exact `"etc"` byte sequence. */
@@ -88,6 +98,7 @@ export function virtualEtcParentRecord(dev: bigint): InodeRecord {
     inodeSealed: true,
     treeSealed: true,
     readOnly: true,
+    virtualKind: VirtualInodeKind.ETC_PARENT,
   }
 }
 
@@ -137,6 +148,7 @@ export class VirtualLocaltimeView {
       inodeSealed: true,
       treeSealed: true,
       readOnly: true,
+      virtualKind: VirtualInodeKind.LOCALTIME,
     }
   }
 

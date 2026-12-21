@@ -85,7 +85,7 @@ import type {
   TreeStage,
 } from "./types.js"
 import { NodeKinds } from "../../core/node-kinds.js"
-import { isVirtualEtcDirInode } from "../shared/virtual-localtime.js"
+import { isVirtualEtcParentRecord } from "../shared/virtual-localtime.js"
 import { OpenAccess } from "../../core/open-access.js"
 
 export interface PublicRootedInternals {
@@ -766,16 +766,14 @@ export class PublicRootedHandle implements RootedFilesystem {
             : { followFinalSymlink: followFinal },
           run,
         ),
-      prepare: (ctx) => {
-        const expectEntry = unwrapExpectEntry(options.ifVersion, ctx.linkChainTag)
+      prepare: async (ctx) => {
+        const conditions = await resolvePublicPublishConditions(ctx, options, isReplaceContent)
         return {
           kind,
           ...(!isReplaceContent && options.exclusive !== undefined
             ? { exclusive: options.exclusive }
             : {}),
-          ...(expectEntry !== undefined ? { expectEntry } : {}),
-          ...(options.ifSize !== undefined ? { ifSize: options.ifSize } : {}),
-          ...(options.ifSingleLink !== undefined ? { ifSingleLink: options.ifSingleLink } : {}),
+          ...conditions,
           ...(ctx.linkChainTag ? { linkChainTag: ctx.linkChainTag } : {}),
           opId: options.operation,
         }
@@ -803,8 +801,8 @@ export class PublicRootedHandle implements RootedFilesystem {
         }
         // Re-check stage state INSIDE the serialized mutation lock so concurrent replaceFile/replaceContent cannot double-consume!
         assertFileStageReady(stageState, false)
+        const conditions = await resolvePublicPublishConditions(ctx, options, false)
         const sealedStage = stageState.state === StageState.SEALED
-        const expectEntry = unwrapExpectEntry(options.ifVersion, ctx.linkChainTag)
         if (stageState.diskfsDriver && stageState.diskfsHandle) {
           const committed = await stageState.diskfsDriver.commitFileStage(
             stageState.diskfsHandle,
@@ -812,9 +810,7 @@ export class PublicRootedHandle implements RootedFilesystem {
             ctx.leaf,
             {
               ...(options.exclusive !== undefined ? { exclusive: options.exclusive } : {}),
-              ...(expectEntry !== undefined ? { expectEntry } : {}),
-              ...(options.ifSize !== undefined ? { ifSize: options.ifSize } : {}),
-              ...(options.ifSingleLink !== undefined ? { ifSingleLink: options.ifSingleLink } : {}),
+              ...conditions,
               ...(sealedStage ? { sealed: true } : {}),
               ...(ctx.linkChainTag ? { linkChainTag: ctx.linkChainTag } : {}),
               opId: options.operation,
@@ -839,9 +835,7 @@ export class PublicRootedHandle implements RootedFilesystem {
         const published = ctx.driver.publishStagedFile(ctx.parent.ino, ctx.leaf, payload, {
           mode: stageState.mode,
           ...(options.exclusive !== undefined ? { exclusive: options.exclusive } : {}),
-          ...(expectEntry !== undefined ? { expectEntry } : {}),
-          ...(options.ifSize !== undefined ? { ifSize: options.ifSize } : {}),
-          ...(options.ifSingleLink !== undefined ? { ifSingleLink: options.ifSingleLink } : {}),
+          ...conditions,
           ...(sealedStage ? { sealed: true } : {}),
         })
         stageState.state = StageState.CONSUMED
@@ -924,16 +918,14 @@ export class PublicRootedHandle implements RootedFilesystem {
         }
         // Re-check stage state INSIDE the serialized mutation lock so concurrent publications cannot double-consume!
         assertFileStageReady(stageState, true)
-        const expectEntry = unwrapExpectEntry(options.ifVersion, ctx.linkChainTag)
+        const conditions = await resolvePublicPublishConditions(ctx, options, true)
         if (stageState.diskfsDriver && stageState.diskfsHandle) {
           const updated = await stageState.diskfsDriver.replaceContentFromStage(
             stageState.diskfsHandle,
             ctx.parent.ino,
             ctx.leaf,
             {
-              ...(expectEntry !== undefined ? { expectEntry } : {}),
-              ...(options.ifSize !== undefined ? { ifSize: options.ifSize } : {}),
-              ...(options.ifSingleLink !== undefined ? { ifSingleLink: options.ifSingleLink } : {}),
+              ...conditions,
               ...(ctx.linkChainTag ? { linkChainTag: ctx.linkChainTag } : {}),
               opId: options.operation,
               turn: ctx.turn,
@@ -958,9 +950,7 @@ export class PublicRootedHandle implements RootedFilesystem {
         }
         const payload = concatChunks(stageState.chunks, stageState.totalBytes)
         const updated = ctx.driver.replaceFileContent(ctx.parent.ino, ctx.leaf, payload, {
-          ...(expectEntry !== undefined ? { expectEntry } : {}),
-          ...(options.ifSize !== undefined ? { ifSize: options.ifSize } : {}),
-          ...(options.ifSingleLink !== undefined ? { ifSingleLink: options.ifSingleLink } : {}),
+          ...conditions,
         })
         stageState.state = StageState.CONSUMED
         stageState.chunks.length = 0
@@ -1014,18 +1004,7 @@ export class PublicRootedHandle implements RootedFilesystem {
         if (ctx.trailingSlash) {
           throw new VfsErrnoError(Errno.ENOTDIR, "Symlink destination cannot have trailing slash")
         }
-        if (isVirtualEtcDirInode(ctx.parent.ino)) {
-          throw new VfsErrnoError(Errno.ENOENT, "Physical /etc directory does not exist")
-        }
-        let expectEntry = unwrapExpectEntry(options.ifVersion, ctx.linkChainTag)
-        const existing = await ctx.driver.lookup(ROOT_CALLER, ctx.parent.ino, ctx.leaf)
-        if (!existing && (await ctx.isVirtualLocaltimeSlot())) {
-          if (options.exclusive) throw new VfsErrnoError(Errno.EEXIST, "File exists")
-          if (options.ifVersion) {
-            ctx.assertVirtualLocaltimeVersion(options.ifVersion)
-            expectEntry = undefined
-          }
-        }
+        const { expectEntry } = await resolvePublicPublishConditions(ctx, options, false)
         if (ctx.driver instanceof DiskfsDriver) {
           const updated = await ctx.driver.replaceSymlinkWithReceipt(
             ctx.parent.ino,
@@ -1140,6 +1119,7 @@ export class PublicRootedHandle implements RootedFilesystem {
     if (sealed.state !== StageState.SEALED) {
       throw new VfsErrnoError(Errno.EINVAL, `SealedTree cannot publish in state ${sealed.state}`)
     }
+    await resolvePublicPublishConditions(ctx, { exclusive: true }, false)
     if (ctx.driver instanceof DiskfsDriver) {
       const pub = await ctx.driver.publishSealedTree(ctx.parent.ino, ctx.leaf, sealed.snapshot, {
         exclusive: true,
@@ -1215,6 +1195,13 @@ export class PublicRootedHandle implements RootedFilesystem {
       async (ctx) => {
         if (!(ctx.driver instanceof DiskfsDriver)) {
           throw new VfsErrnoError(Errno.ENOTSUP, "unpublishTree requires a durable diskfs mount")
+        }
+        if (isVirtualEtcParentRecord(ctx.parent)) {
+          throw new VfsErrnoError(Errno.ENOENT, "Physical /etc directory does not exist")
+        }
+        const physical = await ctx.driver.lookup(ROOT_CALLER, ctx.parent.ino, ctx.leaf)
+        if (!physical && (await ctx.isVirtualLocaltimeSlot())) {
+          throw new VfsErrnoError(Errno.ENOTDIR, "unpublishTree requires a directory")
         }
         const expectEntry = unwrapExpectEntry(options.ifVersion, ctx.linkChainTag)!
         const retired = await ctx.driver.unpublishSealedTree(ctx.parent.ino, ctx.leaf, {
@@ -1487,4 +1474,41 @@ function concatChunks(chunks: readonly Uint8Array[], totalBytes: number): Uint8A
     pos += chunk.byteLength
   }
   return out
+}
+
+async function resolvePublicPublishConditions(
+  ctx: RootedPublishContext,
+  options: {
+    readonly exclusive?: boolean
+    readonly ifVersion?: EntryVersion
+    readonly ifSize?: bigint
+    readonly ifSingleLink?: boolean
+  },
+  isReplaceContent: boolean,
+): Promise<{
+  readonly expectEntry?: EntryVersion
+  readonly ifSize?: bigint
+  readonly ifSingleLink?: boolean
+}> {
+  if (isVirtualEtcParentRecord(ctx.parent)) {
+    throw new VfsErrnoError(Errno.ENOENT, "Physical /etc directory does not exist")
+  }
+  const expectEntry = unwrapExpectEntry(options.ifVersion, ctx.linkChainTag)
+  const existing = await ctx.driver.lookup(ROOT_CALLER, ctx.parent.ino, ctx.leaf)
+  if (existing || !(await ctx.isVirtualLocaltimeSlot())) {
+    return {
+      ...(expectEntry !== undefined ? { expectEntry } : {}),
+      ...(options.ifSize !== undefined ? { ifSize: options.ifSize } : {}),
+      ...(options.ifSingleLink !== undefined ? { ifSingleLink: options.ifSingleLink } : {}),
+    }
+  }
+  if (isReplaceContent) {
+    throw new VfsErrnoError(Errno.EISDIR, "replaceContent requires a regular file")
+  }
+  if (options.exclusive) throw new VfsErrnoError(Errno.EEXIST, "File exists")
+  if (options.ifVersion) ctx.assertVirtualLocaltimeVersion(options.ifVersion)
+  if (options.ifSize !== undefined && ctx.virtualLocaltimeSize() !== options.ifSize) {
+    throw new VfsErrnoError(Errno.ESTALE, "Entry size mismatch")
+  }
+  return {}
 }

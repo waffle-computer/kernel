@@ -39,8 +39,8 @@ import {
   VIRTUAL_ETC_PATH,
   isEtcComponent,
   isLocaltimeComponent,
-  isVirtualEtcDirInode,
-  isVirtualLocaltimeInode,
+  isVirtualEtcParentRecord,
+  isVirtualLocaltimeRecord,
   matchMissingEtcLocaltimeQueue,
   virtualEtcParentRecord,
   type VirtualLocaltimeView,
@@ -54,7 +54,7 @@ export interface VirtualLocaltimeEngineBridge {
   unconfinedRootPolicy(root: MountNode, followFinal: boolean): ResolvePolicy
 }
 
-/** True iff `(mount, ino)` is the active root's live `/etc` directory (or virtual sentinel). */
+/** True iff `(mount, ino)` is the active root's live physical `/etc` directory. */
 export async function isPhysicalEtcDirectory(
   bridge: VirtualLocaltimeEngineBridge,
   mount: MountNode,
@@ -62,7 +62,6 @@ export async function isPhysicalEtcDirectory(
 ): Promise<boolean> {
   const root = bridge.rootMount
   if (!root) return false
-  if (isVirtualEtcDirInode(ino)) return mount.id === root.id
   const etcEntry = await root.driver.lookup(ROOT_CALLER, root.rootInode, VIRTUAL_ETC_NAME_BYTES)
   if (!etcEntry) return false
   if (etcEntry.inode.kind === NodeKinds.DIRECTORY) {
@@ -77,10 +76,10 @@ export async function isPhysicalEtcDirectory(
   }
   if (etcEntry.inode.kind !== NodeKinds.SYMLINK) return false
   try {
-    const resolved = await bridge.resolveExisting(
-      encodeBytePath(VIRTUAL_ETC_PATH),
-      bridge.unconfinedRootPolicy(root, true),
-    )
+    const resolved = await bridge.resolveExisting(encodeBytePath(VIRTUAL_ETC_PATH), {
+      ...bridge.unconfinedRootPolicy(root, true),
+      disableVirtualLocaltime: true,
+    })
     return (
       resolved.inode.kind === NodeKinds.DIRECTORY &&
       resolved.mount.id === mount.id &&
@@ -92,40 +91,56 @@ export async function isPhysicalEtcDirectory(
   }
 }
 
-/** Resolves virtual `/etc/localtime` on a lookup miss inside `VfsEngine` path walks. */
-async function tryResolveMissingVirtualLocaltime(
+function virtualLocaltimeLookupResult(
   bridge: VirtualLocaltimeEngineBridge,
   curMount: MountNode,
-  curInode: InodeId,
-  comp: Uint8Array,
-  queue: Uint8Array[],
-  policy: ResolvePolicy,
-): Promise<LookupResult | undefined> {
-  if (policy.dryRunCreateDirs || policy.createMissingDirsMode !== undefined) return undefined
-  if (isVirtualEtcDirInode(curInode)) {
-    if (!isLocaltimeComponent(comp)) return undefined
-    return {
-      inode: bridge.view.inodeRecord(curMount.driver.devId),
-      entryVersion: bridge.view.entryVersion,
-    }
+  creatingDirs: boolean,
+): LookupResult {
+  if (creatingDirs) {
+    throw new VfsErrnoError(Errno.EEXIST, "Component exists and is not a directory")
   }
-  if (isLocaltimeComponent(comp) && (await isPhysicalEtcDirectory(bridge, curMount, curInode))) {
-    return {
-      inode: bridge.view.inodeRecord(curMount.driver.devId),
-      entryVersion: bridge.view.entryVersion,
-    }
-  }
-  const root = bridge.rootMount
-  if (!root || curMount.id !== root.id || curInode !== root.rootInode || !isEtcComponent(comp)) {
-    return undefined
-  }
-  const localtimeIdx = matchMissingEtcLocaltimeQueue(queue)
-  if (localtimeIdx < 0) return undefined
-  queue.splice(0, localtimeIdx + 1)
   return {
     inode: bridge.view.inodeRecord(curMount.driver.devId),
     entryVersion: bridge.view.entryVersion,
   }
+}
+
+/** Resolves virtual `/etc/localtime` on a lookup miss inside `VfsEngine` path walks. */
+async function tryResolveMissingVirtualLocaltime(
+  bridge: VirtualLocaltimeEngineBridge,
+  curMount: MountNode,
+  curRecord: InodeRecord,
+  comp: Uint8Array,
+  queue: Uint8Array[],
+  policy: ResolvePolicy,
+): Promise<LookupResult | undefined> {
+  if (policy.disableVirtualLocaltime) return undefined
+  const creatingDirs =
+    (policy.dryRunCreateDirs ?? false) || policy.createMissingDirsMode !== undefined
+  if (isVirtualEtcParentRecord(curRecord)) {
+    if (!isLocaltimeComponent(comp)) return undefined
+    return virtualLocaltimeLookupResult(bridge, curMount, creatingDirs)
+  }
+  if (
+    isLocaltimeComponent(comp) &&
+    (await isPhysicalEtcDirectory(bridge, curMount, curRecord.ino))
+  ) {
+    return virtualLocaltimeLookupResult(bridge, curMount, creatingDirs)
+  }
+  const root = bridge.rootMount
+  if (
+    !root ||
+    curMount.id !== root.id ||
+    curRecord.ino !== root.rootInode ||
+    !isEtcComponent(comp)
+  ) {
+    return undefined
+  }
+  const localtimeIdx = matchMissingEtcLocaltimeQueue(queue)
+  if (localtimeIdx < 0) return undefined
+  const result = virtualLocaltimeLookupResult(bridge, curMount, creatingDirs)
+  queue.splice(0, localtimeIdx + 1)
+  return result
 }
 
 /** Resolves the virtual `/etc` parent sentinel for bare-root mutations on `/etc/localtime`. */
@@ -199,10 +214,13 @@ export async function resolveUnifiedOnceOp(
   const curMount = parsed.absolute ? policy.rootMount : policy.startMount
   policy.onMountVisit?.(curMount.driver.kind)
   const curInode = parsed.absolute ? policy.rootDir : policy.startDir
-  const curRecord = isVirtualEtcDirInode(curInode)
+  const startVirtualEtc = parsed.absolute
+    ? policy.rootVirtualEtcParent === true
+    : policy.startVirtualEtcParent === true
+  const curRecord = startVirtualEtc
     ? virtualEtcParentRecord(curMount.driver.devId)
     : await curMount.driver.getattr(policy.caller, curInode)
-  const curEntryVersion = isVirtualEtcDirInode(curInode)
+  const curEntryVersion = startVirtualEtc
     ? "virtual:etc:parent"
     : await computeEntryVersionForDir(curMount, curInode, policy.caller)
   return walkComponents(
@@ -249,7 +267,7 @@ async function walkComponents(
     checkInodeAccess(policy.caller, curRecord, ACCESS_EXEC, curMount.flags)
     if (isDot(comp)) continue
     if (isDotDot(comp)) {
-      const climbed = await stepWalkDotDot(curMount, curInode, policy)
+      const climbed = await stepWalkDotDot(curMount, curRecord, policy)
       curMount = climbed.mount
       curInode = climbed.inode
       curRecord = climbed.record
@@ -257,7 +275,7 @@ async function walkComponents(
       continue
     }
 
-    const physicalFound = isVirtualEtcDirInode(curInode)
+    const physicalFound = isVirtualEtcParentRecord(curRecord)
       ? undefined
       : await curMount.driver.lookup(policy.caller, curInode, comp)
     const found =
@@ -265,7 +283,7 @@ async function walkComponents(
       (await tryResolveMissingVirtualLocaltime(
         host.virtualLocaltimeBridge,
         curMount,
-        curInode,
+        curRecord,
         comp,
         queue,
         policy,
@@ -307,7 +325,7 @@ async function walkComponents(
         host,
         curMount,
         curInode,
-        found.inode.ino,
+        found.inode,
         isFinalStep,
         queue,
         policy,
@@ -321,7 +339,7 @@ async function walkComponents(
       continue
     }
 
-    const isVirtual = isVirtualLocaltimeInode(found.inode.ino)
+    const isVirtual = isVirtualLocaltimeRecord(found.inode)
     const crossed = isVirtual
       ? { mount: curMount, inode: found.inode, entryVersion: found.entryVersion }
       : await traverseMountedChildren(
@@ -426,7 +444,7 @@ async function followSymlinkStep(
   host: EngineWalkHost,
   curMount: MountNode,
   curDir: InodeId,
-  symlinkIno: InodeId,
+  symlinkInode: InodeRecord,
   isLast: boolean,
   queue: Uint8Array[],
   policy: ResolvePolicy,
@@ -437,9 +455,9 @@ async function followSymlinkStep(
   readonly entryVersion: string
   readonly requireDir: boolean
 }> {
-  const link = isVirtualLocaltimeInode(symlinkIno)
+  const link = isVirtualLocaltimeRecord(symlinkInode)
     ? host.virtualLocaltimeBridge.view.readlink()
-    : await useWalkedInode(curMount.driver.readlink(policy.caller, symlinkIno))
+    : await useWalkedInode(curMount.driver.readlink(policy.caller, symlinkInode.ino))
   if (link.magicLink) rejectMagicSymlink(policy)
   const { nextMount, nextInode, trailingSlash } = applySymlinkTarget(
     link.target,
@@ -461,13 +479,13 @@ async function followSymlinkStep(
   }
 }
 
-async function stepWalkDotDot(curMount: MountNode, curInode: InodeId, policy: ResolvePolicy) {
-  if (isVirtualEtcDirInode(curInode)) {
+async function stepWalkDotDot(curMount: MountNode, curRecord: InodeRecord, policy: ResolvePolicy) {
+  if (isVirtualEtcParentRecord(curRecord)) {
     throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
   }
   const climbed = await stepMountDotDot(
     curMount,
-    curInode,
+    curRecord.ino,
     policy.rootMount,
     policy.rootDir,
     policy.caller,
