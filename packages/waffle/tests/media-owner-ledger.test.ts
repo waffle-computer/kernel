@@ -25,7 +25,7 @@ import {
   MEDIA_ERRNO,
   MEDIA_LIMITS,
 } from "../browser/media/protocol.js"
-import { installMediaServiceWorker } from "../browser/media/service-worker.js"
+import { installMediaServiceWorker } from "../browser/media/service-bootstrap.js"
 import { bootstrapWorkerEntry } from "../browser/worker/bootstrap.js"
 import {
   GuestMediaDriver,

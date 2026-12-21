@@ -76,6 +76,24 @@ type RuntimeDisplayOwner = ReturnType<
   (typeof import("./browser/display/owner.js"))["createDisplayOwner"]
 >
 
+import type { RuntimeAudio } from "./browser/audio/owner.js"
+export type {
+  AudioContextStateName,
+  AudioGrant,
+  AudioGrantOptions,
+  AudioResumeOptions,
+  AudioSession,
+  RuntimeAudio,
+} from "./browser/audio/owner.js"
+import type { RuntimeMedia } from "./browser/media/owner.js"
+export type {
+  MediaGrant,
+  MediaGrantOptions,
+  MediaSession,
+  OwnedMediaGrant,
+  RuntimeMedia,
+} from "./browser/media/owner.js"
+
 import type { RuntimeNetwork } from "./browser/net/runtime.js"
 export type {
   RuntimeNetwork,
@@ -175,6 +193,7 @@ export type {
   RuntimeFilesystem,
   RuntimeSupervisor,
 } from "./runtime/capabilities.js"
+import { createAudioSlot, createMediaSlot } from "./runtime/audio-media.js"
 import { createNetworkSlot } from "./runtime/network.js"
 import {
   compileLeasedWasm,
@@ -240,6 +259,8 @@ export interface RuntimeOptions extends FilesystemRuntimeOptions {
     readonly notification?: WorkerSource
     readonly processOwner?: WorkerSource
     readonly display?: WorkerSource
+    readonly media?: WorkerSource
+    readonly audioWorklet?: string | URL
   }
   /** Inject a host, not a second runtime. The factory receives this runtime's exact owners. */
   processHost?: (
@@ -297,6 +318,10 @@ export interface Runtime {
   network(): Promise<RuntimeNetwork>
   /** Lazy display ownership. Does not activate processes or start a GPU service. */
   display(): Promise<RuntimeDisplay>
+  /** Lazy Web Audio ownership. Does not activate processes or create an AudioContext until used. */
+  audio(): Promise<RuntimeAudio>
+  /** Lazy WebCodecs media ownership. Does not activate processes or start a media Worker until used. */
+  media(): Promise<RuntimeMedia>
   processes(): Promise<ProcessService>
   /** Pull a scalar snapshot without activating process services. */
   operationDiagnostics(): OperationDiagnostics
@@ -580,6 +605,25 @@ function constructRuntime(
     reservations,
     isDisposed: () => disposed,
     assertLive,
+  })
+  const audioSlot = createAudioSlot({
+    reservations,
+    workletUrl: options.workers?.audioWorklet,
+    isDisposed: () => disposed,
+    assertLive,
+    attachOwned: (pending) => {
+      owner.audio = pending
+    },
+  })
+  const mediaSlot = createMediaSlot({
+    reservations,
+    bounded,
+    worker: options.workers?.media,
+    isDisposed: () => disposed,
+    assertLive,
+    attachOwned: (pending) => {
+      owner.media = pending
+    },
   })
   const buildProgramDefinition = createProgramDefinitions({
     compiler,
@@ -1039,6 +1083,12 @@ function constructRuntime(
       }
       return displayActivation
     },
+    audio() {
+      return audioSlot.activate()
+    },
+    media() {
+      return mediaSlot.activate()
+    },
     network() {
       return networkSlot.activate()
     },
@@ -1141,14 +1191,16 @@ function constructRuntime(
           stops.map(([owner, stop]) => joinStop({ owner, stop, physicalStops, cleanupDebt })),
         )
         failures.push(...stopFailures(stopped))
-        const beforeDisplay = failures.length
+        const beforeServices = failures.length
         if (ownedDisplay) {
           const pendingDisplay = ownedDisplay
           await attempt(async () => (await pendingDisplay)?.dispose())
         }
-        if (displayOwner?.retained() && failures.length === beforeDisplay)
+        if (displayOwner?.retained() && failures.length === beforeServices)
           failures.push(new Error("Display retirement is retained"))
-        if (failures.length !== beforeDisplay) throwFailures()
+        await audioSlot.retire(attempt, failures)
+        await mediaSlot.retire(attempt, failures)
+        if (failures.length !== beforeServices) throwFailures()
         // Unsettled socket cleanup needs the filesystem: retain it like a failed physical stop.
         const networkRetirement = networkSlot.retire(attempt)
         const networkFailed = networkRetirement ? await networkRetirement : false
@@ -1222,6 +1274,8 @@ function constructRuntime(
       } catch (error) {
         failures.push(error)
       }
+      audioSlot.suspend(failures)
+      mediaSlot.suspend(failures)
       return filesystem.boundedByKernelExit(pendingDisposal)
     },
   }

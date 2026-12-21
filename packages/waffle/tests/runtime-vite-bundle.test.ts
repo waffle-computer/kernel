@@ -33,7 +33,12 @@ interface EmittedWorkerGraph {
 const DISPLAY_WORKER = "service-worker"
 const PUBLIC_DISPLAY_ENTRY = metadata.exports["./workers/display"].browser
 const PUBLIC_DISPLAY_WORKER = "worker-entry"
+const PUBLIC_MEDIA_ENTRY = metadata.exports["./workers/media"].browser
+const PUBLIC_AUDIO_WORKLET_ENTRY = metadata.exports["./workers/audio-worklet"].browser
 const GPU_REPLAY_MODULE = /\/browser\/gpu\/service\.[jt]s$/
+const DISPLAY_SERVICE_MODULE = /\/browser\/display\/service-worker\.[jt]s$/
+const MEDIA_SERVICE_MODULE = /\/browser\/media\/service-worker\.[jt]s$/
+const AUDIO_WORKLET_MODULE = /\/browser\/audio\/worklet\.[jt]s$/
 
 const EXPECTED_SHARED_SPLIT_WORKERS: readonly string[] = [
   "fs-worker",
@@ -96,6 +101,14 @@ async function buildWorkers(entry: string, plugins: Plugin[]): Promise<EmittedWo
   return graphs
 }
 
+/** True when any chunk in `graph` bundles a module matching `pattern`. */
+function graphHasModule(graph: EmittedWorkerGraph, pattern: RegExp): boolean {
+  for (const chunk of graph.chunks) {
+    if (chunk.modules.some((module) => pattern.test(module))) return true
+  }
+  return false
+}
+
 /** Workers whose entry another chunk imports or could import: WebKit evaluates those twice. */
 function reenterable(graphs: readonly EmittedWorkerGraph[]) {
   return graphs
@@ -149,6 +162,13 @@ for (const [kind, entry] of [
       const graphs = await buildWorkers(entry, [waffle({ isolationHeaders: false })])
       const split = graphs.filter(({ chunks }) => chunks.length > 1)
       expect(split.map(({ worker }) => worker)).toEqual([DISPLAY_WORKER])
+      expect(graphHasModule(split[0]!, DISPLAY_SERVICE_MODULE)).toBe(true)
+      const mediaGraphs = graphs.filter((graph) => graphHasModule(graph, MEDIA_SERVICE_MODULE))
+      expect(mediaGraphs).toHaveLength(1)
+      expect(mediaGraphs[0]!.chunks).toHaveLength(1)
+      const workletGraphs = graphs.filter((graph) => graphHasModule(graph, AUDIO_WORKLET_MODULE))
+      expect(workletGraphs).toHaveLength(1)
+      expect(workletGraphs[0]!.chunks).toHaveLength(1)
 
       const chunks = split.flatMap((graph) => graph.chunks)
       const replay = chunks.filter(({ modules }) =>
@@ -174,8 +194,11 @@ for (const [kind, entry] of [
           ? EXPECTED_SHARED_SPLIT_WORKERS.concat(["preview1-worker"])
           : EXPECTED_SHARED_SPLIT_WORKERS
       for (const worker of splitWorkers) {
-        const graph = graphs.find((item) => item.worker === worker)
-        expect(graph?.chunks.length, `${worker} should stay code-split`).toBeGreaterThan(1)
+        const matching = graphs.filter((item) => item.worker === worker)
+        expect(matching.length, `${worker} should be emitted`).toBeGreaterThan(0)
+        for (const graph of matching) {
+          expect(graph.chunks.length, `${worker} should stay code-split`).toBeGreaterThan(1)
+        }
       }
       expect(reenterable(graphs)).toEqual([])
     },
@@ -206,6 +229,75 @@ test(
       expect(inlined![0]!.modules.some((module) => GPU_REPLAY_MODULE.test(module))).toBe(true)
       expect(inlined![0]!.dynamicImports).toEqual([])
       expect(chunksOf(DISPLAY_WORKER)[0]!.length).toBeGreaterThan(1)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+  BUILD_TIMEOUT_MS,
+)
+
+test(
+  "a built Vite consumer using runtime.audio(), runtime.media(), and public worker entries emits compiled JS chunks with no raw TypeScript",
+  async () => {
+    const packageRoot = resolve(import.meta.dir, "..")
+    const root = await mkdtemp(join(tmpdir(), "waffle-vite-audio-media-"))
+    try {
+      const entry = join(root, "app.ts")
+      const runtime = JSON.stringify(join(packageRoot, "index.ts"))
+      const mediaPublic = JSON.stringify(`${join(packageRoot, PUBLIC_MEDIA_ENTRY)}?worker&inline`)
+      const workletPublic = JSON.stringify(
+        `${join(packageRoot, PUBLIC_AUDIO_WORKLET_ENTRY)}?worker&url`,
+      )
+      await writeFile(
+        entry,
+        [
+          `import { createRuntime } from ${runtime};`,
+          `import MediaWorker from ${mediaPublic};`,
+          `import workletUrl from ${workletPublic};`,
+          "async function start() {",
+          "  const runtime = createRuntime();",
+          "  const [audio, media] = await Promise.all([runtime.audio(), runtime.media()]);",
+          "  return { audio, media, MediaWorker, workletUrl };",
+          "}",
+          "Object.assign(globalThis, { __waffleConsumerStart: start });",
+        ].join("\n"),
+      )
+      const graphs: EmittedWorkerGraph[] = []
+      const result = await build({
+        configFile: false,
+        logLevel: "silent",
+        root,
+        plugins: [waffle({ isolationHeaders: false })],
+        worker: { format: "es", plugins: () => [captureEmittedWorkerGraphs(graphs)] },
+        build: {
+          write: false,
+          minify: false,
+          target: "esnext",
+          rolldownOptions: { input: entry },
+        },
+      })
+      const results = Array.isArray(result) ? result : [result]
+      const outputs = results.flatMap((output) => ("output" in output ? output.output : []))
+      const names = outputs.map((output) => output.fileName)
+      expect(names.filter((name) => /\.m?ts$/.test(name))).toEqual([])
+      const rawTs = outputs.filter((output) => {
+        const code = output.type === "chunk" ? output.code : String(output.source)
+        return code.includes(RAW_TYPESCRIPT_DATA_URL)
+      })
+      expect(rawTs.map((output) => output.fileName)).toEqual([])
+
+      // Both the runtime's default audio worklet and public audio-worklet export emit compiled JS registering the mixer.
+      const workletAssets = outputs.filter(
+        (output) => output.type === "asset" && /worklet-.*\.js$/.test(output.fileName),
+      )
+      expect(workletAssets.length).toBeGreaterThan(0)
+      for (const asset of workletAssets) {
+        const text = String(asset.type === "asset" ? asset.source : "")
+        expect(text).toContain("waffle-audio-mixer")
+      }
+      expect(graphs.some((graph) => graphHasModule(graph, MEDIA_SERVICE_MODULE))).toBe(true)
+      expect(graphs.some((graph) => graphHasModule(graph, AUDIO_WORKLET_MODULE))).toBe(true)
+      expect(reenterable(graphs)).toEqual([])
     } finally {
       await rm(root, { recursive: true, force: true })
     }

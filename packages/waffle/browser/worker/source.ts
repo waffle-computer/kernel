@@ -25,6 +25,7 @@ export const RuntimeService = {
   Preview1: "preview1",
   Notification: "notification",
   Display: "display",
+  Media: "media",
 } as const
 export type RuntimeService = (typeof RuntimeService)[keyof typeof RuntimeService]
 
@@ -55,7 +56,17 @@ const browserDefaults: Readonly<Record<RuntimeService, () => Worker>> = {
       type: "module",
       name: "waffle-display",
     }),
+  media: () =>
+    new Worker(new URL("../media/service-worker.ts", import.meta.url), {
+      type: "module",
+      name: "waffle-media",
+    }),
 }
+
+const BROWSER_ONLY_SERVICES: ReadonlySet<RuntimeService> = new Set([
+  RuntimeService.Display,
+  RuntimeService.Media,
+])
 
 /** True only for the runtime's own built-in browser Preview 1 Worker factory. */
 export function isBuiltinPreview1Source(source: WorkerSource): boolean {
@@ -70,7 +81,7 @@ export function isBuiltinNotificationSource(source: WorkerSource): boolean {
 /**
  * The source a page starts `service` from: the embedder's, else the browser default. A host with
  * no DOM `Worker`, such as Node, has no default and passes each source it starts; `nodeWorkers()`
- * from `@waffle-os/runtime/adapter/node` supplies every service but the browser-only display.
+ * from `@waffle-os/runtime/adapter/node` supplies every service but the browser-only display and media.
  */
 export function serviceWorkerSource(
   service: RuntimeService,
@@ -78,10 +89,9 @@ export function serviceWorkerSource(
 ): WorkerSource {
   if (source !== undefined) return source
   if (hasDomWorker()) return browserDefaults[service]
-  // nodeWorkers() has no display entry: the display service runs only in a browser host.
-  const remedy =
-    service === RuntimeService.Display
-      ? "the display service is browser-only, so pass workers.display as a Worker factory"
-      : `pass workers.${service} (${NODE_WORKERS_REMEDY})`
+  // nodeWorkers() has no browser-only service entries (display, media).
+  const remedy = BROWSER_ONLY_SERVICES.has(service)
+    ? `the ${service} service is browser-only, so pass workers.${service} as a Worker factory`
+    : `pass workers.${service} (${NODE_WORKERS_REMEDY})`
   throw new TypeError(`This host has no DOM Worker to start the ${service} service: ${remedy}`)
 }

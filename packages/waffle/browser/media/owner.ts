@@ -26,6 +26,12 @@ import {
   GPU_COMMAND_HEADER_BYTES,
   GPU_COMPLETION_HEADER_BYTES,
 } from "../display/generated/graphics-layout.js"
+import {
+  createModuleWorker,
+  RuntimeService,
+  serviceWorkerSource,
+  type WorkerSource,
+} from "../worker/source.js"
 import { MediaArena } from "./arena.js"
 import {
   MEDIA_ARENA_LAYOUT,
@@ -40,6 +46,8 @@ import {
   type SharedMediaBacking,
 } from "./protocol.js"
 import type { MediaServiceReply, MediaServiceRequest } from "./service.js"
+
+export type { MediaGrant } from "./protocol.js"
 
 /** Minimal Worker interface accepted by `createMediaOwner` for standalone and test injection. */
 export interface MediaWorkerLike {
@@ -78,8 +86,9 @@ export interface OwnedMediaGrant extends MediaGrant {
 export interface MediaOwnerOptions {
   readonly reservations?: RuntimeReservations
   readonly bounded?: boolean
-  readonly worker?: string | URL
+  readonly worker?: WorkerSource
   readonly workerFactory?: () => MediaWorkerLike
+  readonly assertLive?: () => void
   readonly retireTimeoutMs?: number
   readonly joinTimeoutMs?: number
 }
@@ -252,9 +261,10 @@ function waitWithTimeout<T>(
   })
 }
 
-function createDefaultMediaWorker(workerUrl: string | URL | undefined): MediaWorkerLike {
-  const url = workerUrl ?? new URL("./service-worker.ts", import.meta.url)
-  return new Worker(url, { type: "module" }) as unknown as MediaWorkerLike
+function createMediaWorker(worker: WorkerSource | undefined): MediaWorkerLike {
+  return createModuleWorker(
+    serviceWorkerSource(RuntimeService.Media, worker),
+  ) as unknown as MediaWorkerLike
 }
 
 /**
@@ -283,6 +293,7 @@ export function createMediaOwner(
 
   const assertLive = (): void => {
     checkLive()
+    options.assertLive?.()
     if (disposed) throw new Error("Media owner disposed")
   }
 
@@ -389,9 +400,7 @@ export function createMediaOwner(
     }
     let worker: MediaWorkerLike | undefined
     try {
-      worker = options.workerFactory
-        ? options.workerFactory()
-        : createDefaultMediaWorker(options.worker)
+      worker = options.workerFactory ? options.workerFactory() : createMediaWorker(options.worker)
       const incarnation = nextIncarnation++
       const state: ServiceHostState = {
         incarnation,
@@ -730,6 +739,7 @@ export function createMediaOwner(
   }
 
   const createMediaSession = (sessionOptions?: MediaGrantOptions): MediaSession => {
+    assertLive()
     const active = new Set<OwnedMediaGrant>()
     let sessionDisposed = false
     return {
@@ -806,13 +816,13 @@ export function createMediaOwner(
     for (const grant of Array.from(grants.values())) revokeGrant(grant)
   }
 
-  const media: RuntimeMedia = {
+  const media: RuntimeMedia = Object.freeze({
     grant: createGrant,
     createMediaSession,
     get workerStarted(): boolean {
       return host !== undefined
     },
-  }
+  })
 
   return {
     media,

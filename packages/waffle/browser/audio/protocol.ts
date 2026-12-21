@@ -466,11 +466,16 @@ export interface AudioResumeOptions {
   readonly timeoutMs?: number
 }
 
-export interface AudioOwner {
+export interface RuntimeAudio {
   readonly state: AudioContextStateName
   grant(options: AudioGrantOptions): AudioGrant
   createAudioSession(options: AudioGrantOptions, onOpen?: (grant: AudioGrant) => void): AudioSession
   resume(options?: AudioResumeOptions): Promise<AudioContextStateName>
+}
+
+export interface AudioOwner extends RuntimeAudio {
+  readonly audio: RuntimeAudio
+  retained(): boolean
   /** Synchronous revocation step run at the start of `runtime.dispose()`. */
   suspend(): void
   /** Global shutdown: revokes all grants, stops capture, shuts down the shared mixer, and closes AudioContext. */

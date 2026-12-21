@@ -260,6 +260,14 @@ The join proof is an allocation-local object identity, with no exported construc
 admission word uses captured atomics and constructors. [GPU service reader lifetime](architecture.md#gpu-service-reader-lifetime)
 describes the separate reader, normal grant acknowledgement and retained allocation obligations.
 
+## Audio and media boundaries
+
+`runtime.audio()` and `runtime.media()` return frozen page facades (`RuntimeAudio` and `RuntimeMedia`) that expose grant and session methods without exposing `suspend()`, `dispose()`, or internal owner state. Neither facade activates the process broker, and neither module loads until the embedder calls `runtime.audio()` or `runtime.media()`.
+
+For audio, `browser/audio/protocol.ts`, `browser/audio/ring.ts`, `browser/audio/guest.ts`, and `browser/audio/prepare-audio.ts` are enforced guest-reachable modules using captured intrinsics with zero payload exceptions. `browser/audio/owner.ts` runs only on the page, and `browser/audio/worklet.ts` with `browser/audio/mixer-engine.ts` runs only in `AudioWorkletGlobalScope`.
+
+For media, `browser/media/protocol.ts`, `browser/media/arena.ts`, `browser/media/guest.ts`, and `browser/media/prepare-media.ts` are enforced guest-reachable modules. `browser/media/owner.ts` runs only on the page, and the WebCodecs service (`browser/media/service-worker.ts`, `browser/media/worker-entry.ts`, `browser/media/service-bootstrap.ts`, `browser/media/service.ts`, `browser/media/codecs.ts`, `browser/media/slots.ts`, `browser/media/credit.ts`, and `browser/media/wire.ts`) runs only inside the dedicated media service Worker behind a `ServiceReaderFence`. Guest bundle-graph tests reject paths from guest modules into page owners, the worklet, or the dedicated media Worker.
+
 ## Translated private network
 
 The lazy network factory and its mutable nonshared buffer execute only in the trusted page realm. The loader fixes the sole OS import to Unsupported. Factory exports, buffer and scratch views never enter a guest capability or message. Both owners return copied outputs and refresh views after growth. Guest graph checks exclude the factory, owner, namespace and loader, including dynamic imports. A terminal throw discards the export object and retires JavaScript sockets without reentering Rust. External runtime capabilities retain their existing policy.

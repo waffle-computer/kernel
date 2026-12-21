@@ -35,6 +35,8 @@ const trustedModules: Readonly<Record<string, string>> = {
     "Service-only physical reader admission, never imported by guests.",
   "browser/display/owner.ts": "Page-only display, grant and service lifecycle owner.",
   "browser/audio/owner.ts": "Page-only Web Audio context, capture coordinator and grant owner.",
+  "browser/audio/mixer-engine.ts":
+    "Trusted AudioWorklet mixer core shared by worklet.ts and unit tests, never guest-reachable.",
   "browser/audio/worklet.ts":
     "Trusted AudioWorkletGlobalScope mixer processor, never a guest implementation.",
   "browser/display/revision-latch.ts": "Page-only rAF revision latch coordinator.",
@@ -61,6 +63,8 @@ const trustedModules: Readonly<Record<string, string>> = {
   "browser/media/service.ts": "Dedicated media service coordinator, never guest-reachable.",
   "browser/media/service-codec-ops.ts": "Dedicated media codec lifecycle and I/O dispatcher.",
   "browser/media/service-uploads.ts": "Dedicated media multi-strip frame upload staging owner.",
+  "browser/media/service-bootstrap.ts":
+    "Dedicated media service Worker bootstrap handler, never guest-reachable.",
   "browser/media/service-worker.ts": "Dedicated media service Worker entry, never guest-reachable.",
   "browser/media/worker-entry.ts": "Public entry of the dedicated media service Worker.",
   "browser/media/codecs.ts": "Service-only WebCodecs probing, normalization, and plane validation.",
