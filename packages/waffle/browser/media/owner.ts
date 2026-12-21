@@ -253,7 +253,7 @@ function waitWithTimeout<T>(
 }
 
 function createDefaultMediaWorker(workerUrl: string | URL | undefined): MediaWorkerLike {
-  const url = workerUrl ?? new URL("./service-worker.js", import.meta.url)
+  const url = workerUrl ?? new URL("./service-worker.ts", import.meta.url)
   return new Worker(url, { type: "module" }) as unknown as MediaWorkerLike
 }
 
