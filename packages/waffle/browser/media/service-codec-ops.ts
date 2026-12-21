@@ -250,12 +250,32 @@ export function handleCodecConfigure(ctx: CodecOpsContext, cmd: DecodedMediaComm
     })
     return
   }
+  if (slot.state === MediaCodecState.FAULTED) {
+    ctx.emit({
+      opcode: MediaReplyOpcode.CONFIGURE_DONE,
+      requestId: cmd.requestId,
+      status: MEDIA_ERRNO.io,
+      retryDisposition: RetryDisposition.PERMANENT,
+      meta: { codecId },
+    })
+    return
+  }
   if (slot.state === MediaCodecState.FLUSHING || slot.pendingConfigure) {
     ctx.emit({
       opcode: MediaReplyOpcode.CONFIGURE_DONE,
       requestId: cmd.requestId,
       status: MEDIA_ERRNO.busy,
       retryDisposition: RetryDisposition.RETRY_AFTER_DRAIN,
+      meta: { codecId },
+    })
+    return
+  }
+  if (slot.state !== MediaCodecState.UNCONFIGURED) {
+    ctx.emit({
+      opcode: MediaReplyOpcode.CONFIGURE_DONE,
+      requestId: cmd.requestId,
+      status: MEDIA_ERRNO.invalid,
+      retryDisposition: RetryDisposition.RECONFIGURE_REQUIRED,
       meta: { codecId },
     })
     return
@@ -292,6 +312,19 @@ export function handleCodecConfigure(ctx: CodecOpsContext, cmd: DecodedMediaComm
       if (!ctx.isLive()) return undefined
       if (pending.cancelled || slot.codecEpoch !== expectedEpoch) return undefined
       slot.pendingConfigure = undefined
+      if (slot.state !== MediaCodecState.UNCONFIGURED) {
+        ctx.emit({
+          opcode: MediaReplyOpcode.CONFIGURE_DONE,
+          requestId: cmd.requestId,
+          status: slot.state === MediaCodecState.FAULTED ? MEDIA_ERRNO.io : MEDIA_ERRNO.busy,
+          retryDisposition:
+            slot.state === MediaCodecState.FAULTED
+              ? RetryDisposition.PERMANENT
+              : RetryDisposition.RETRY_AFTER_DRAIN,
+          meta: { codecId },
+        })
+        return undefined
+      }
       if (!probed.supported) {
         ctx.emit({
           opcode: MediaReplyOpcode.CONFIGURE_DONE,
@@ -324,18 +357,28 @@ function instantiateAndConfigureCodec(
   if (!ctor) return false
   ctx.slots.closeNativeInstance(slot)
   const capturedEpoch = slot.codecEpoch
-  let instance: NativeCodecLike
+  const capturedInstanceEpoch = ++slot.instanceEpoch
+  let instance: NativeCodecLike | undefined
   try {
     instance = new ctor({
-      output: (output, metadata) => onCodecOutput(ctx, slot, capturedEpoch, output, metadata),
-      error: (error) => onCodecError(ctx, slot, capturedEpoch, error),
+      output: (output, metadata) =>
+        onCodecOutput(ctx, slot, capturedEpoch, capturedInstanceEpoch, output, metadata),
+      error: (error) => onCodecError(ctx, slot, capturedEpoch, capturedInstanceEpoch, error),
     })
     instance.ondequeue = () => {
-      if (slot.codecEpoch !== capturedEpoch || !ctx.isLive()) return
+      if (
+        slot.codecEpoch !== capturedEpoch ||
+        slot.instanceEpoch !== capturedInstanceEpoch ||
+        slot.state === MediaCodecState.FAULTED ||
+        slot.state === MediaCodecState.CLOSED ||
+        !ctx.isLive()
+      )
+        return
       ctx.scheduleTurn()
     }
     instance.configure(normalizedConfig)
   } catch {
+    if (instance) safeCloseResource(instance)
     ctx.slots.closeNativeInstance(slot)
     return false
   }
@@ -345,26 +388,43 @@ function instantiateAndConfigureCodec(
   return true
 }
 
+function isStaleOrTerminalCallback(
+  ctx: CodecOpsContext,
+  slot: MediaCodecSlot,
+  capturedEpoch: number,
+  capturedInstanceEpoch: number,
+): boolean {
+  return (
+    !ctx.isLive() ||
+    slot.codecEpoch !== capturedEpoch ||
+    slot.instanceEpoch !== capturedInstanceEpoch ||
+    slot.state === MediaCodecState.CLOSED ||
+    slot.state === MediaCodecState.FAULTED
+  )
+}
+
 function onCodecOutput(
   ctx: CodecOpsContext,
   slot: MediaCodecSlot,
   capturedEpoch: number,
+  capturedInstanceEpoch: number,
   output: unknown,
   metadata?: EncodedChunkMetadataLike,
 ): void {
   const isDecoder =
     slot.kind === MediaCodecKind.VIDEO_DECODER || slot.kind === MediaCodecKind.AUDIO_DECODER
-  if (!ctx.isLive() || slot.codecEpoch !== capturedEpoch || slot.state === MediaCodecState.CLOSED) {
+  const closeIfDecoder = () => {
     if (isDecoder && output && typeof (output as { close?: unknown }).close === "function") {
       safeCloseResource(output as { close(): void })
     }
+  }
+  if (isStaleOrTerminalCallback(ctx, slot, capturedEpoch, capturedInstanceEpoch)) {
+    closeIfDecoder()
     return
   }
   const ran = ctx.access.run(() => {
-    if (!ctx.isLive() || slot.codecEpoch !== capturedEpoch) {
-      if (isDecoder && output && typeof (output as { close?: unknown }).close === "function") {
-        safeCloseResource(output as { close(): void })
-      }
+    if (isStaleOrTerminalCallback(ctx, slot, capturedEpoch, capturedInstanceEpoch)) {
+      closeIfDecoder()
       return undefined
     }
     if (slot.kind === MediaCodecKind.VIDEO_DECODER) {
@@ -378,11 +438,7 @@ function onCodecOutput(
     handleEncodedChunkOutput(ctx, slot, output as EncodedChunkLike, metadata)
     return undefined
   })
-  if (ran === ServiceRun.closed && isDecoder) {
-    if (output && typeof (output as { close?: unknown }).close === "function") {
-      safeCloseResource(output as { close(): void })
-    }
-  }
+  if (ran === ServiceRun.closed) closeIfDecoder()
 }
 
 function handleDecodedVideoFrame(
@@ -485,6 +541,7 @@ function handleEncodedChunkOutput(
       try {
         chunk.copyTo(direct.view)
         ctx.downloadArena.serviceFinishDownloadWrite(direct.handle.slotId, direct.handle.generation)
+        slot.publishedEncodedRanges.add(rangeKeyOf(direct.handle.slotId, direct.handle.generation))
         ctx.emit({
           opcode: MediaReplyOpcode.OUTPUT_CHUNK,
           requestId: 0,
@@ -539,27 +596,29 @@ function onCodecError(
   ctx: CodecOpsContext,
   slot: MediaCodecSlot,
   capturedEpoch: number,
+  capturedInstanceEpoch: number,
   error: unknown,
 ): void {
-  if (!ctx.isLive() || slot.codecEpoch !== capturedEpoch || slot.state === MediaCodecState.CLOSED)
-    return
+  if (isStaleOrTerminalCallback(ctx, slot, capturedEpoch, capturedInstanceEpoch)) return
   ctx.access.run(() => {
-    if (!ctx.isLive() || slot.codecEpoch !== capturedEpoch) return undefined
+    if (isStaleOrTerminalCallback(ctx, slot, capturedEpoch, capturedInstanceEpoch)) return undefined
     const message = error instanceof Error ? error.message.slice(0, 256) : "Codec error"
     faultCodecSlot(ctx, slot, MEDIA_ERRNO.io, message)
     return undefined
   })
 }
 
-/** Transitions a codec slot to `faulted`, cleans up unpinned outputs/uploads, and emits `CODEC_ERROR`. */
+/** Transitions a codec slot to `faulted`, closes its native instance, cleans up outputs/uploads, and emits `CODEC_ERROR`. */
 function faultCodecSlot(
   ctx: CodecOpsContext,
   slot: MediaCodecSlot,
   errno: number,
   message: string,
 ): void {
-  if (slot.state === MediaCodecState.CLOSED) return
+  if (slot.state === MediaCodecState.CLOSED || slot.state === MediaCodecState.FAULTED) return
   slot.state = MediaCodecState.FAULTED
+  slot.instanceEpoch++
+  ctx.slots.closeNativeInstance(slot)
   abortCodecUploads(ctx.uploads, slot.id)
   ctx.slots.closeAllUnpinnedOutputs(slot)
   ctx.slots.dropQueuedEncoded(slot)
@@ -604,7 +663,12 @@ export function handleSubmitChunk(ctx: CodecOpsContext, cmd: DecodedMediaCommand
     reply(MEDIA_ERRNO.badf, RetryDisposition.PERMANENT)
     return
   }
-  const admission = ctx.slots.admitCodecInput(slot, ctx.reapReleasedRanges, chunkType)
+  const admission = ctx.slots.admitCodecInput(
+    slot,
+    ctx.reapReleasedRanges,
+    chunkType,
+    ctx.credit.availableStagingBytes,
+  )
   if (!admission.ok) {
     reply(admission.errno, admission.retryDisposition)
     return
@@ -1044,6 +1108,7 @@ export function pumpSlotEncodedOutputs(ctx: CodecOpsContext, slot: MediaCodecSlo
     try {
       alloc.view.set(next.bytes)
       ctx.downloadArena.serviceFinishDownloadWrite(alloc.handle.slotId, alloc.handle.generation)
+      slot.publishedEncodedRanges.add(rangeKeyOf(alloc.handle.slotId, alloc.handle.generation))
       ctx.emit({
         opcode: MediaReplyOpcode.OUTPUT_CHUNK,
         requestId: 0,
@@ -1137,6 +1202,16 @@ export function handleReset(ctx: CodecOpsContext, cmd: DecodedMediaCommand): voi
       opcode: MediaReplyOpcode.RESET_DONE,
       requestId: cmd.requestId,
       status: MEDIA_ERRNO.badf,
+      retryDisposition: RetryDisposition.PERMANENT,
+      meta: { codecId },
+    })
+    return
+  }
+  if (slot.state === MediaCodecState.FAULTED) {
+    ctx.emit({
+      opcode: MediaReplyOpcode.RESET_DONE,
+      requestId: cmd.requestId,
+      status: MEDIA_ERRNO.io,
       retryDisposition: RetryDisposition.PERMANENT,
       meta: { codecId },
     })

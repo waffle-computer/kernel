@@ -9,36 +9,26 @@ const host = globalThis as unknown as {
   onmessage: ((event: MessageEvent) => void) | null
 }
 
-/** Installs the dedicated media service message handler inside a Worker scope. */
-export function installMediaServiceWorker(scope: typeof host): void {
+/** Installs the dedicated media service handler once the service module has loaded. */
+export async function installMediaServiceWorker(
+  scope: typeof host,
+  loadService: () => Promise<typeof import("./service.js")> = () => import("./service.js"),
+): Promise<void> {
+  const mod = await loadService()
   let service: MediaService | undefined
-  let loading: Promise<typeof import("./service.js")> | undefined
-  const pending: MediaServiceRequest[] = []
-
-  const dispatch = (msg: MediaServiceRequest, mod: typeof import("./service.js")): void => {
-    if (msg.type === MediaServiceMessageType.BOOTSTRAP) {
-      const access = attachServiceAccess(msg.readers)
-      service = new mod.MediaService((reply: MediaServiceReply) => scope.postMessage(reply), {
-        access,
-      })
-      return
-    }
-    service?.receive(msg)
-  }
 
   scope.onmessage = (event: MessageEvent) => {
     const msg = event.data as MediaServiceRequest | undefined
     if (!msg || typeof msg !== "object" || !("type" in msg)) return
-    if (service) {
-      service.receive(msg)
+    if (msg.type === MediaServiceMessageType.BOOTSTRAP) {
+      const access = attachServiceAccess(msg.readers)
+      service = new mod.MediaService((reply: MediaServiceReply) => scope.postMessage(reply), {
+        access,
+        bounded: msg.bounded,
+      })
       return
     }
-    pending.push(msg)
-    loading ??= import("./service.js")
-    void loading.then((mod) => {
-      const queued = pending.splice(0)
-      for (const item of queued) dispatch(item, mod)
-    })
+    service?.receive(msg)
   }
 }
 
@@ -49,7 +39,7 @@ export function ensureMediaServiceWorker(): void {
   if (bootstrapped) return
   bootstrapped = true
   bootstrapWorkerEntry(host, async () => {
-    installMediaServiceWorker(host)
+    await installMediaServiceWorker(host)
   })
 }
 

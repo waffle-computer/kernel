@@ -244,7 +244,12 @@ export function handleSubmitFrame(ctx: UploadDispatchContext, cmd: DecodedMediaC
     reply(MEDIA_ERRNO.badf, RetryDisposition.PERMANENT)
     return
   }
-  const admission = ctx.slots.admitCodecInput(slot, ctx.reapReleasedRanges)
+  const admission = ctx.slots.admitCodecInput(
+    slot,
+    ctx.reapReleasedRanges,
+    undefined,
+    ctx.credit.availableStagingBytes,
+  )
   if (!admission.ok) {
     consume()
     reply(admission.errno, admission.retryDisposition)
@@ -612,7 +617,12 @@ export function handleUploadFrameStrip(ctx: UploadDispatchContext, cmd: DecodedM
       reply(MEDIA_ERRNO.badf, RetryDisposition.PERMANENT)
       return
     }
-    const admission = ctx.slots.admitCodecInput(slot, ctx.reapReleasedRanges)
+    const admission = ctx.slots.admitCodecInput(
+      slot,
+      ctx.reapReleasedRanges,
+      undefined,
+      ctx.credit.availableStagingBytes + upload.totalBytes,
+    )
     if (!admission.ok) {
       reply(admission.errno, admission.retryDisposition)
       return

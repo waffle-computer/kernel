@@ -91,6 +91,7 @@ export interface FakeCodecController {
   autoDecodeMode: "immediate-1" | "manual" | "zero-output" | "burst-2" | "null-format"
   autoEncodeChunkBytes: number
   autoEncodeMode: "immediate" | "manual"
+  throwOnConfigure: boolean
   makeFrame(options?: {
     format?: string | null
     width?: number
@@ -137,6 +138,7 @@ export function createFakeCodecController(): FakeCodecController {
     autoDecodeMode: "immediate-1",
     autoEncodeChunkBytes: 64,
     autoEncodeMode: "immediate",
+    throwOnConfigure: false,
     makeFrame(opts = {}) {
       const format = opts.format === undefined ? "I420" : opts.format
       const width = opts.width ?? 16
@@ -268,6 +270,7 @@ export function createFakeCodecController(): FakeCodecController {
       }
 
       configure(config: Record<string, unknown>): void {
+        if (controller.throwOnConfigure) throw new Error("Simulated native configure failure")
         this.configuredConfig = config
         this.state = "configured"
       }
@@ -492,7 +495,7 @@ export function createInProcessMediaHost(options: {
             {
               access,
               env: options.env,
-              bounded: options.bounded ?? false,
+              bounded: options.bounded ?? message.bounded,
               flushDrainTimeoutMs: options.flushDrainTimeoutMs,
               credit: options.credit,
             },

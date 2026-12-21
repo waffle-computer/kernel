@@ -129,21 +129,10 @@ function createMediaImports(context: {
   readonly live: () => void
   readonly synchronize: (entry: GuestMediaConnection) => void
   readonly hooks?: MediaSignalHooks
-  readonly isDispatchingSignal: () => boolean
-  readonly clearDispatchingSignal: () => void
-  readonly dispatchSignal: () => void
 }): WebAssembly.ModuleImports {
-  const {
-    registry,
-    memory,
-    live,
-    synchronize,
-    hooks,
-    isDispatchingSignal,
-    clearDispatchingSignal,
-    dispatchSignal,
-  } = context
+  const { registry, memory, live, synchronize, hooks } = context
   const interruptPending = hooks?.interruptPending
+  const signalDispatcher = hooks?.signalDispatcher
 
   const appendLoop = (entry: GuestMediaConnection, writer: LogicalAppend): number => {
     let writerAcquired = false
@@ -159,7 +148,6 @@ function createMediaImports(context: {
         synchronize(entry)
         if (interruptPending && interruptPending()) {
           cancelWriter()
-          dispatchSignal()
           return -EINTR
         }
         const seen = entry.commands.sequence()
@@ -206,17 +194,7 @@ function createMediaImports(context: {
       atomicsStore(entry.reader, ReaderControl.lock, ReaderLock.free)
     }
     try {
-      return awaitReplies(
-        entry,
-        destination,
-        output,
-        ns,
-        live,
-        synchronize,
-        releaseLock,
-        interruptPending,
-        dispatchSignal,
-      )
+      return awaitReplies(entry, destination, output, ns, live, synchronize, interruptPending)
     } finally {
       releaseLock()
     }
@@ -262,18 +240,18 @@ function createMediaImports(context: {
 
   const invoke = (operation: () => number): number => {
     live()
+    let status: number
     try {
-      return operation()
+      status = operation()
     } catch (error) {
-      if (isDispatchingSignal()) {
-        clearDispatchingSignal()
-        throw error
-      }
       rethrowStackExhaustion(error)
       live()
       if (error instanceof GpuResourceError) return GPU_ERRNO.resource
       return error instanceof ProcessError ? -error.errno : -EINVAL
     }
+    // Dispatch signals strictly outside the errno try/catch after locks/cancels complete.
+    if (status === -EINTR && signalDispatcher) signalDispatcher()
+    return status
   }
 
   return {
@@ -300,9 +278,6 @@ export function createAbsentMediaGuest(
     memory,
     live,
     synchronize() {},
-    isDispatchingSignal: () => false,
-    clearDispatchingSignal() {},
-    dispatchSignal() {},
   })
   return { imports, detach() {}, dispose() {} }
 }
@@ -348,14 +323,6 @@ export function createMediaGuest(
   }
 
   const interruptPending = hooks?.interruptPending
-  const signalDispatcher = hooks?.signalDispatcher
-  let dispatchingSignal = false
-  const dispatchSignal = (): void => {
-    if (!signalDispatcher) return
-    dispatchingSignal = true
-    signalDispatcher()
-    dispatchingSignal = false
-  }
 
   const retireShared = (reason: number, ignoreSendError: boolean): void => {
     const previous = atomicsExchange(entry.control, OpenControl.claim, OpenClaim.closed)
@@ -418,13 +385,12 @@ export function createMediaGuest(
         live()
         synchronize(entry)
         if (interruptPending && interruptPending()) {
-          // Post CANCEL_OPEN before invoking signalDispatcher (which may siglongjmp).
+          // Post CANCEL_OPEN before returning -EINTR so invoke dispatches outside try/catch.
           try {
             send({ __proto__: null, type: MediaMessageType.CANCEL_OPEN, id: shared.id })
           } catch {
             /* Best-effort cancel notification before signal dispatch. */
           }
-          dispatchSignal()
           return -EINTR
         }
         atomicsWait(entry.control, OpenControl.status, OpenStatus.pending, WAIT_SLICE_MS)
@@ -489,11 +455,6 @@ export function createMediaGuest(
     live,
     synchronize,
     hooks,
-    isDispatchingSignal: () => dispatchingSignal,
-    clearDispatchingSignal: () => {
-      dispatchingSignal = false
-    },
-    dispatchSignal,
   })
 
   return {
@@ -519,19 +480,13 @@ function awaitReplies(
   ns: bigint,
   live: () => void,
   synchronize: (entry: GuestMediaConnection) => void,
-  releaseLock: () => void,
   interruptPending: (() => boolean) | undefined,
-  dispatchSignal: () => void,
 ): number {
   const deadline = ns < 0n ? Infinity : performanceNow() + NumberConstructor(ns) / 1e6
   for (;;) {
     live()
     synchronize(entry)
-    if (interruptPending && interruptPending()) {
-      releaseLock()
-      dispatchSignal()
-      return -EINTR
-    }
+    if (interruptPending && interruptPending()) return -EINTR
     const seen = entry.replies.sequence()
     const result = drainReplyBatch(entry.replies, destination)
     if (result !== 0) {

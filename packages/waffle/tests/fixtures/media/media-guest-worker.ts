@@ -409,8 +409,32 @@ function runVideoRoundtrip(
   let fullFrameErrno = 0
   let readBytes = 0
   let layoutCount = 0
+  let validLayout = false
+  let nonZeroPixels = 0
+  const checkLayout = (rawLayout: unknown): boolean => {
+    if (!Array.isArray(rawLayout) || rawLayout.length === 0) return false
+    for (const item of rawLayout) {
+      if (typeof item !== "object" || item === null) return false
+      const plane = item as { offset?: unknown; stride?: unknown }
+      if (
+        typeof plane.offset !== "number" ||
+        typeof plane.stride !== "number" ||
+        plane.offset < 0 ||
+        plane.stride <= 0
+      )
+        return false
+    }
+    return true
+  }
+  const countBrightBytes = (bytes: Uint8Array): number => {
+    let count = 0
+    for (let i = 0; i < bytes.byteLength; i++) {
+      if (bytes[i]! > 180) count++
+    }
+    return count
+  }
   if (stripOnly) {
-    // Full-frame read must return -EFBIG against the deliberately small downloadArena!
+    // Full-frame read must return exact -EFBIG against the deliberately small downloadArena!
     const fullReq = client.send(MediaCommandOpcode.READ_FRAME, {
       codecId: decId,
       outputId,
@@ -419,7 +443,7 @@ function runVideoRoundtrip(
     const fullReply = client.awaitMatching((r) => r.requestId === fullReq, stash, "full frame fbig")
     fullFrameErrno = fullReply.status
 
-    // Read top and bottom strips cleanly via rect!
+    // Read four 32-row strips cleanly via rect!
     for (let strip = 0; strip < 4; strip++) {
       const stripReq = client.send(MediaCommandOpcode.READ_FRAME, {
         codecId: decId,
@@ -441,7 +465,9 @@ function runVideoRoundtrip(
         length: Number(stripReply.meta.length),
       })
       readBytes += bytes.byteLength
+      nonZeroPixels += countBrightBytes(bytes)
       layoutCount = Array.isArray(stripReply.meta.layout) ? stripReply.meta.layout.length : 0
+      validLayout = checkLayout(stripReply.meta.layout)
     }
   } else {
     const readReq = client.send(MediaCommandOpcode.READ_FRAME, {
@@ -458,12 +484,23 @@ function runVideoRoundtrip(
       length: Number(readReply.meta.length),
     })
     readBytes = bytes.byteLength
+    nonZeroPixels = countBrightBytes(bytes)
     layoutCount = Array.isArray(readReply.meta.layout) ? readReply.meta.layout.length : 0
+    validLayout = checkLayout(readReply.meta.layout)
   }
 
   client.send(MediaCommandOpcode.CODEC_CLOSE, { codecId: encId })
   client.send(MediaCommandOpcode.CODEC_CLOSE, { codecId: decId })
-  return { supported: true, codec: selectedCodec, format, readBytes, layoutCount, fullFrameErrno }
+  return {
+    supported: true,
+    codec: selectedCodec,
+    format,
+    readBytes,
+    layoutCount,
+    validLayout,
+    nonZeroPixels,
+    fullFrameErrno,
+  }
 }
 
 scope.onmessage = (event: MessageEvent) => {

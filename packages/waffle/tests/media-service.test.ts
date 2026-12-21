@@ -15,6 +15,7 @@ import { OpenControl, OpenStatus, ReaderControl, ReaderLock } from "../browser/d
 import { GPU_COMMAND_HEADER_BYTES } from "../browser/display/generated/graphics-layout.js"
 import { GPU_TERMINAL } from "../browser/gpu/protocol.js"
 import { RecordRing } from "../browser/gpu/ring.js"
+import { LogicalAppend } from "../browser/gpu/transport.js"
 import {
   GuestMediaDriver,
   createFakeCodecController,
@@ -133,8 +134,35 @@ describe("MediaService codec epochs, continuous admission, strips, reset, and cr
         await flushMicrotasks(2)
         driver.drainReplies(connId)
       }
+      // Verify manual queue saturation -> -EAGAIN -> async dequeue wake admits immediately without flushing!
+      codecs.autoDecodeMode = "manual"
+      const dec = codecs.decoders[0]!
+      dec.queueSize = 4
+      const blocked = driver.sendCommand(
+        connId,
+        MediaCommandOpcode.SUBMIT_CHUNK,
+        { codecId, chunkType: "delta", timestamp: 999_999 },
+        new Uint8Array([0, 0, 1, 0x41]),
+      )
+      host.service()!.pumpOnce()
+      await flushMicrotasks(2)
+      expect(
+        driver.drainReplies(connId).replies.find((r) => r.requestId === blocked.requestId)?.status,
+      ).toBe(MEDIA_ERRNO.again)
+
+      dec.triggerDequeue()
+      const resumed = driver.sendCommand(
+        connId,
+        MediaCommandOpcode.SUBMIT_CHUNK,
+        { codecId, chunkType: "delta", timestamp: 1_000_000 },
+        new Uint8Array([0, 0, 1, 0x41]),
+      )
+      await flushMicrotasks(4)
+      expect(
+        driver.drainReplies(connId).replies.find((r) => r.requestId === resumed.requestId)?.status,
+      ).toBe(0)
       expect(admittedDeltas).toBe(16)
-      expect(codecs.decoders[0]!.decodeCalls).toBe(17)
+      expect(dec.decodeCalls).toBe(18)
     } finally {
       await owner.dispose()
     }
@@ -498,48 +526,61 @@ describe("MediaService codec epochs, continuous admission, strips, reset, and cr
       expect(satReply.status).toBe(MEDIA_ERRNO.again)
       expect(satReply.retryDisposition).toBe(RetryDisposition.RETRY_AFTER_DRAIN)
 
-      // 3. Saturate the ENTIRE 512 KiB bulk-assembly cap with a paused bulk assembly!
-      const releasePausedBulk = credit.reserveBulkAssembly(MEDIA_LIMITS.bulkAssemblyCapBytes)
-      try {
-        expect(credit.snapshot().stagingUsed).toBe(MEDIA_LIMITS.maxUsableStagingBytes)
-        expect(credit.snapshot().bulkUsed).toBe(MEDIA_LIMITS.bulkAssemblyCapBytes)
+      // 3. Saturate the ENTIRE 512 KiB bulk-assembly cap with a REAL paused chunked LogicalAppend!
+      const ringA = new RecordRing(grantA.connection.shared.commands, GPU_COMMAND_HEADER_BYTES)
+      const bulkCmd = encodeMediaCommand(
+        MediaCommandOpcode.SUBMIT_CHUNK,
+        9001,
+        { codecId: codecA, chunkType: "key", timestamp: 0 },
+        new Uint8Array(MEDIA_LIMITS.bulkAssemblyCapBytes - 128),
+      )
+      // Pad logical length to exact 512 KiB by constructing a 512 KiB logical record!
+      const exact512PayloadLen =
+        MEDIA_LIMITS.bulkAssemblyCapBytes -
+        (bulkCmd.byteLength - (MEDIA_LIMITS.bulkAssemblyCapBytes - 128))
+      const exact512Cmd = encodeMediaCommand(
+        MediaCommandOpcode.SUBMIT_CHUNK,
+        9002,
+        { codecId: codecA, chunkType: "key", timestamp: 0 },
+        new Uint8Array(exact512PayloadLen),
+      )
+      expect(exact512Cmd.byteLength).toBe(MEDIA_LIMITS.bulkAssemblyCapBytes)
+      const pausedAppender = new LogicalAppend(ringA, exact512Cmd)
+      // Publish ONLY the first 64 KiB chunk so LogicalReader reserves all 512 KiB and pauses mid-assembly!
+      expect(pausedAppender.advance(64 * 1024)).toBe("progress")
+      host.service()!.pumpOnce()
+      await flushMicrotasks(2)
+      expect(credit.snapshot().stagingUsed).toBe(MEDIA_LIMITS.maxUsableStagingBytes)
+      expect(credit.snapshot().bulkUsed).toBe(MEDIA_LIMITS.bulkAssemblyCapBytes)
 
-        // Sibling B sends ABORT_FRAME_UPLOAD (<= 4 KiB) -> uses untouchable 512 KiB small-control reserve!
-        driverB.sendCommand(1, MediaCommandOpcode.ABORT_FRAME_UPLOAD, {
-          codecId: codecB,
-          uploadId: 22,
-        })
-        host.service()!.pumpOnce()
-        await flushMicrotasks(2)
-        const abortReply = driverB.drainReplies(1).replies[0]!
-        expect(abortReply.opcode).toBe(MediaReplyOpcode.ABORT_ACK)
-        expect(abortReply.status).toBe(0)
-        expect(credit.snapshot().stagingUsed).toBe(uhdI420Bytes + hdRgbaBytes)
+      // Sibling B sends ABORT_FRAME_UPLOAD (<= 4 KiB) -> uses untouchable 512 KiB small-control reserve!
+      driverB.sendCommand(1, MediaCommandOpcode.ABORT_FRAME_UPLOAD, {
+        codecId: codecB,
+        uploadId: 22,
+      })
+      host.service()!.pumpOnce()
+      await flushMicrotasks(2)
+      const abortReply = driverB.drainReplies(1).replies[0]!
+      expect(abortReply.opcode).toBe(MediaReplyOpcode.ABORT_ACK)
+      expect(abortReply.status).toBe(0)
+      expect(credit.snapshot().stagingUsed).toBe(uhdI420Bytes + hdRgbaBytes)
+      expect(credit.snapshot().bulkUsed).toBe(MEDIA_LIMITS.bulkAssemblyCapBytes)
 
-        // Pre-dispatch LogicalReader bulk-cap exhaustion on connection A (> 512 KiB while bulk is full)
-        // terminates connection A with GPU_TERMINAL.resource while sibling B remains live!
-        driverA.sendCommand(
-          1,
-          MediaCommandOpcode.SUBMIT_CHUNK,
-          { codecId: codecA, chunkType: "key", timestamp: 0 },
-          new Uint8Array(8192),
-        )
-        host.service()!.pumpOnce()
-        await flushMicrotasks(2)
-        const ringA = new RecordRing(grantA.connection.shared.commands, GPU_COMMAND_HEADER_BYTES)
-        expect(ringA.terminal()?.reason).toBe(GPU_TERMINAL.resource)
+      // Pre-dispatch LogicalReader bulk-cap exhaustion on connection B (> 4 KiB while 512 KiB bulk is held)
+      // terminates connection B with GPU_TERMINAL.resource while connection A's bulk assembly stays isolated!
+      const ringB = new RecordRing(grantB.connection.shared.commands, GPU_COMMAND_HEADER_BYTES)
+      driverB.sendCommand(
+        1,
+        MediaCommandOpcode.SUBMIT_CHUNK,
+        { codecId: codecB, chunkType: "key", timestamp: 0 },
+        new Uint8Array(8192),
+      )
+      host.service()!.pumpOnce()
+      await flushMicrotasks(2)
+      expect(ringB.terminal()?.reason).toBe(GPU_TERMINAL.resource)
 
-        // Sibling B is STILL live and unaffected!
-        driverB.sendCommand(1, MediaCommandOpcode.ABORT_FRAME_UPLOAD, {
-          codecId: codecB,
-          uploadId: 999,
-        })
-        host.service()!.pumpOnce()
-        await flushMicrotasks(2)
-        expect(driverB.drainReplies(1).replies[0]!.status).toBe(0)
-      } finally {
-        releasePausedBulk()
-      }
+      // Release paused writer cleanly before disposal.
+      pausedAppender.cancel(GPU_TERMINAL.closed)
     } finally {
       await owner.dispose()
     }
@@ -692,7 +733,7 @@ describe("MediaService codec epochs, continuous admission, strips, reset, and cr
       expect(errReply.status).toBe(MEDIA_ERRNO.notsup)
 
       // Reply-ring exhaustion: emit many replies into 4 KiB reply ring without draining -> GPU_TERMINAL.resource!
-      for (let i = 0; i < 80; i++) {
+      for (let i = 0; i < 120; i++) {
         driver.sendCommand(connId, MediaCommandOpcode.RESET, { codecId })
       }
       host.service()!.pumpOnce()
@@ -806,6 +847,324 @@ describe("MediaService codec epochs, continuous admission, strips, reset, and cr
     } finally {
       await owner.dispose()
     }
+  })
+
+  test("P1 #6: nested reentrant signalDispatcher unwind preserves exact thrown sentinel identity", async () => {
+    const codecs = createFakeCodecController()
+    const host = createInProcessMediaHost({ env: codecs.env, bounded: true })
+    const owner = createMediaOwner(() => {}, { workerFactory: host.workerFactory })
+    const grant = owner.media.grant({
+      allowSmallTestArena: true,
+      uploadArenaBytes: 65536,
+      downloadArenaBytes: 65536,
+    })
+    try {
+      grant.connection.port.postMessage({ type: "open", id: 1 })
+      await flushMicrotasks(4)
+      Atomics.store(new Int32Array(grant.connection.shared.control, 0, 16), OpenControl.claim, 2)
+
+      const unwindSentinel = { tag: "nested-siglongjmp-sentinel" }
+      let depth = 0
+      const driver = new GuestMediaDriver(grant.connection, {
+        interruptPending: () => true,
+        signalDispatcher: () => {
+          depth++
+          if (depth === 1) {
+            // Reenter completions() inside the first signal handler!
+            driver.drainReplies(1, 0n)
+            return
+          }
+          throw unwindSentinel
+        },
+      })
+
+      let caught: unknown
+      try {
+        driver.drainReplies(1, 0n)
+      } catch (error) {
+        caught = error
+      }
+      expect(depth).toBe(2)
+      expect(caught).toBe(unwindSentinel)
+    } finally {
+      await owner.dispose()
+    }
+  })
+
+  test("P1 #2, #3, #4, #5, #7 regressions: RESET invalidates encoded chunks, out-of-order strip AUTO_RELEASE closes frame, CONFIGURE rejects configured/flushing & closes throwing instance, 6-frame fault drops late outputs, and staging pressure rejects direct encode before encode()", async () => {
+    const smallData = 8192
+    const arenaBytes = 2112 + smallData
+    const { codecs, host, owner, driver, connId } = await openConnectedPair({
+      bounded: true,
+      allowSmallTestArena: true,
+      uploadArenaBytes: arenaBytes,
+      downloadArenaBytes: arenaBytes,
+    })
+    try {
+      // --- P1 #2: RESET invalidates published unclaimed READY encoded chunks & reclaims arena space ---
+      driver.sendCommand(connId, MediaCommandOpcode.CODEC_OPEN, {
+        kind: MediaCodecKind.VIDEO_ENCODER,
+        config: { codec: "avc1.42001F", width: 16, height: 16 },
+      })
+      driver.sendCommand(connId, MediaCommandOpcode.CODEC_OPEN, {
+        kind: MediaCodecKind.VIDEO_ENCODER,
+        config: { codec: "avc1.42001F", width: 16, height: 16 },
+      })
+      await flushMicrotasks(4)
+      const encOpens = driver.drainReplies(connId).replies
+      const encA = Number(encOpens[0]!.meta.codecId)
+      const encB = Number(encOpens[1]!.meta.codecId)
+      const nativeEncA = codecs.encoders[0]!
+      const nativeEncB = codecs.encoders[1]!
+
+      // Fill entire 8 KiB downloadArena with two 4 KiB encoded chunks from encA.
+      nativeEncA.emitOutput(codecs.makeEncodedChunk(new Uint8Array(4096).fill(0xaa), "key", 1))
+      nativeEncA.emitOutput(codecs.makeEncodedChunk(new Uint8Array(4096).fill(0xbb), "delta", 2))
+      await flushMicrotasks(2)
+      const encReplies = driver.drainReplies(connId).replies
+      const chunk0 = encReplies[0]!.meta
+      expect(encReplies.length).toBe(2)
+
+      // RESET encA -> both unclaimed READY encoded ranges are invalidated (-EBADF) and reclaimed!
+      driver.sendCommand(connId, MediaCommandOpcode.RESET, { codecId: encA })
+      host.service()!.pumpOnce()
+      await flushMicrotasks(2)
+      driver.drainReplies(connId)
+
+      const staleRead = driver.arenaRead(connId, {
+        slotId: Number(chunk0.slotId),
+        generation: Number(chunk0.generation),
+        offset: Number(chunk0.offset),
+        length: Number(chunk0.byteLength),
+      })
+      expect(staleRead.status).toBe(MEDIA_ERRNO.badf)
+
+      // Sibling encB can immediately publish into the reclaimed 8 KiB downloadArena!
+      nativeEncB.emitOutput(codecs.makeEncodedChunk(new Uint8Array(8192).fill(0xcc), "key", 3))
+      await flushMicrotasks(2)
+      const sibReplies = driver.drainReplies(connId).replies
+      expect(sibReplies.length).toBe(1)
+      expect(sibReplies[0]!.opcode).toBe(MediaReplyOpcode.OUTPUT_CHUNK)
+      const sibChunk = sibReplies[0]!.meta
+      const sibRead = driver.arenaRead(connId, {
+        slotId: Number(sibChunk.slotId),
+        generation: Number(sibChunk.generation),
+        offset: Number(sibChunk.offset),
+        length: Number(sibChunk.byteLength),
+      })
+      expect(sibRead.status).toBe(0)
+      expect(sibRead.bytes[0]).toBe(0xcc)
+
+      // --- P1 #4: CODEC_CONFIGURE rejects configured/flushing slots, and throwing .configure() closes local instance ---
+      const reCfgConfigured = driver.sendCommand(connId, MediaCommandOpcode.CODEC_CONFIGURE, {
+        codecId: encB,
+        config: { codec: "avc1.42001F", width: 16, height: 16 },
+      })
+      host.service()!.pumpOnce()
+      await flushMicrotasks(2)
+      expect(
+        driver.drainReplies(connId).replies.find((r) => r.requestId === reCfgConfigured.requestId)
+          ?.status,
+      ).toBe(MEDIA_ERRNO.invalid)
+
+      codecs.deferFlush = true
+      driver.sendCommand(connId, MediaCommandOpcode.FLUSH, { codecId: encB })
+      host.service()!.pumpOnce()
+      await flushMicrotasks(2)
+      const reCfgFlushing = driver.sendCommand(connId, MediaCommandOpcode.CODEC_CONFIGURE, {
+        codecId: encB,
+        config: { codec: "avc1.42001F", width: 16, height: 16 },
+      })
+      host.service()!.pumpOnce()
+      await flushMicrotasks(2)
+      expect(
+        driver.drainReplies(connId).replies.find((r) => r.requestId === reCfgFlushing.requestId)
+          ?.status,
+      ).toBe(MEDIA_ERRNO.busy)
+      nativeEncB.pendingFlush!.resolve()
+      await flushMicrotasks(4)
+      driver.drainReplies(connId)
+      codecs.deferFlush = false
+
+      // Throwing .configure() on unconfigured encA must close the newly constructed local instance!
+      const closedBeforeThrow = codecs.closedCodecs
+      const allocBeforeThrow = codecs.allocatedCodecs
+      codecs.throwOnConfigure = true
+      const throwCfg = driver.sendCommand(connId, MediaCommandOpcode.CODEC_CONFIGURE, {
+        codecId: encA,
+        config: { codec: "avc1.42001F", width: 16, height: 16 },
+      })
+      host.service()!.pumpOnce()
+      await flushMicrotasks(4)
+      expect(
+        driver.drainReplies(connId).replies.find((r) => r.requestId === throwCfg.requestId)?.status,
+      ).toBe(MEDIA_ERRNO.notsup)
+      expect(codecs.allocatedCodecs).toBe(allocBeforeThrow + 1)
+      expect(codecs.closedCodecs).toBe(closedBeforeThrow + 1)
+      codecs.throwOnConfigure = false
+
+      // --- P1 #7: downloadArena full + 30 MiB staged -> direct SUBMIT_FRAME returns -EAGAIN BEFORE calling native encode() ---
+      // Reconfigure encA, fill downloadArena + fill 30 MiB staging!
+      driver.sendCommand(connId, MediaCommandOpcode.CODEC_CONFIGURE, {
+        codecId: encA,
+        config: { codec: "avc1.42001F", width: 16, height: 16 },
+      })
+      host.service()!.pumpOnce()
+      await flushMicrotasks(4)
+      driver.drainReplies(connId)
+
+      nativeEncB.emitOutput(codecs.makeEncodedChunk(new Uint8Array(8192).fill(0xdd), "key", 4))
+      await flushMicrotasks(2)
+      const holdChunk = driver.drainReplies(connId).replies[0]!.meta
+      driver.sendCommand(connId, MediaCommandOpcode.BEGIN_FRAME_UPLOAD, {
+        codecId: encA,
+        uploadId: 777,
+        format: "I420",
+        codedWidth: 16,
+        codedHeight: 16,
+        totalBytes: MEDIA_LIMITS.maxUsableStagingBytes,
+      })
+      host.service()!.pumpOnce()
+      await flushMicrotasks(2)
+      expect(driver.drainReplies(connId).replies[0]!.status).toBe(0)
+
+      const callsBefore = nativeEncB.encodeCalls
+      const directWrite = driver.arenaWrite(connId, new Uint8Array(384).fill(0x11))
+      const directReq = driver.sendCommand(connId, MediaCommandOpcode.SUBMIT_FRAME, {
+        codecId: encB,
+        format: "I420",
+        codedWidth: 16,
+        codedHeight: 16,
+        timestamp: 5,
+        keyFrame: true,
+        ...directWrite.handle!,
+      })
+      host.service()!.pumpOnce()
+      await flushMicrotasks(2)
+      const directReplies = driver.drainReplies(connId).replies
+      const directAck = directReplies.find((r) => r.requestId === directReq.requestId)!
+      expect(directAck.status).toBe(MEDIA_ERRNO.again)
+      expect(directAck.retryDisposition).toBe(RetryDisposition.RETRY_AFTER_DRAIN)
+      expect(directAck.releasedArenaSlot).toBe(directWrite.handle!.slotId)
+      expect(nativeEncB.encodeCalls).toBe(callsBefore)
+      expect(directReplies.some((r) => r.opcode === MediaReplyOpcode.CODEC_ERROR)).toBe(false)
+
+      // Clean up staged 30 MiB and held arena chunk.
+      driver.sendCommand(connId, MediaCommandOpcode.ABORT_FRAME_UPLOAD, {
+        codecId: encA,
+        uploadId: 777,
+      })
+      host.service()!.pumpOnce()
+      await flushMicrotasks(2)
+      driver.drainReplies(connId)
+      driver.arenaRead(connId, {
+        slotId: Number(holdChunk.slotId),
+        generation: Number(holdChunk.generation),
+        offset: Number(holdChunk.offset),
+        length: Number(holdChunk.byteLength),
+      })
+
+      // --- P1 #3: Out-of-order strip reads where strip 2 has AUTO_RELEASE and resolves BEFORE strip 1 ---
+      driver.sendCommand(connId, MediaCommandOpcode.CODEC_OPEN, {
+        kind: MediaCodecKind.VIDEO_DECODER,
+        config: { codec: "avc1.42001F", codedWidth: 16, codedHeight: 16 },
+      })
+      await flushMicrotasks(4)
+      const decId = Number(driver.drainReplies(connId).replies[0]!.meta.codecId)
+      const nativeDec = codecs.decoders[codecs.decoders.length - 1]!
+
+      codecs.deferCopyTo = true
+      const framesBeforeStrip = codecs.closedFrames
+      nativeDec.emitOutput(codecs.makeFrame({ width: 16, height: 16, timestamp: 10 }))
+      await flushMicrotasks(2)
+      const frameOut = driver.drainReplies(connId).replies[0]!.meta
+      const outputId = Number(frameOut.outputId)
+
+      const s1Req = driver.sendCommand(connId, MediaCommandOpcode.READ_FRAME, {
+        codecId: decId,
+        outputId,
+        rect: { x: 0, y: 0, width: 16, height: 8 },
+        flags: MediaReadFlag.NONE,
+      })
+      const s2Req = driver.sendCommand(connId, MediaCommandOpcode.READ_FRAME, {
+        codecId: decId,
+        outputId,
+        rect: { x: 0, y: 8, width: 16, height: 8 },
+        flags: MediaReadFlag.AUTO_RELEASE,
+      })
+      host.service()!.pumpOnce()
+      await flushMicrotasks(2)
+      expect(codecs.pendingCopies.length).toBe(2)
+
+      // Resolve strip 2 (AUTO_RELEASE) FIRST, then strip 1 SECOND!
+      const copy1 = codecs.pendingCopies.shift()!
+      const copy2 = codecs.pendingCopies.shift()!
+      copy2.resolve()
+      await flushMicrotasks(2)
+      expect(codecs.closedFrames).toBe(framesBeforeStrip) // still pinned by strip 1!
+      copy1.resolve()
+      await flushMicrotasks(2)
+      expect(codecs.closedFrames).toBe(framesBeforeStrip + 1) // AUTO_RELEASE stayed latched -> closed!
+
+      const stripReplies = driver.drainReplies(connId).replies
+      for (const req of [s1Req.requestId, s2Req.requestId]) {
+        const rep = stripReplies.find((r) => r.requestId === req)!
+        expect(rep.status).toBe(0)
+        expect(
+          driver.arenaRead(connId, {
+            slotId: Number(rep.meta.slotId),
+            generation: Number(rep.meta.generation),
+            offset: Number(rep.meta.offset),
+            length: Number(rep.meta.length),
+          }).status,
+        ).toBe(0)
+      }
+      // Verify heldOutputs returned to 0!
+      host.service()!.pumpOnce()
+      const slotRef = host.service()!.slotTable.getSlot("1:1", decId)!
+      expect(slotRef.pinnedOutputs.size).toBe(0)
+      codecs.deferCopyTo = false
+
+      // --- P1 #5: 6-frame burst in bounded 4-surface mode -> frame 5 faults -ENOSPC, frame 6 closes with zero output, and CONFIGURE cannot revive ---
+      const framesBeforeBurst = codecs.allocatedFrames
+      const closedBeforeBurst = codecs.closedFrames
+      for (let i = 0; i < 6; i++) {
+        nativeDec.emitOutput(codecs.makeFrame({ timestamp: 100 + i }))
+      }
+      await flushMicrotasks(2)
+      const burstReplies = driver.drainReplies(connId).replies
+      const admittedFrames = burstReplies.filter(
+        (r) => r.opcode === MediaReplyOpcode.OUTPUT_VIDEO_FRAME,
+      )
+      const codecErrors = burstReplies.filter((r) => r.opcode === MediaReplyOpcode.CODEC_ERROR)
+      expect(admittedFrames.length).toBe(4)
+      expect(codecErrors.length).toBe(1)
+      expect(codecErrors[0]!.status).toBe(MEDIA_ERRNO.nospc)
+      expect(nativeDec.closed).toBe(true)
+      // All 6 frames allocated in the burst are closed (4 unpinned closed on fault + 5th overflow + 6th post-fault)!
+      expect(codecs.allocatedFrames - framesBeforeBurst).toBe(6)
+      expect(codecs.closedFrames - closedBeforeBurst).toBe(6)
+
+      // Faulted slot cannot be revived by CODEC_CONFIGURE or RESET (must CODEC_CLOSE).
+      const reviveCfg = driver.sendCommand(connId, MediaCommandOpcode.CODEC_CONFIGURE, {
+        codecId: decId,
+        config: { codec: "avc1.42001F", codedWidth: 16, codedHeight: 16 },
+      })
+      const reviveReset = driver.sendCommand(connId, MediaCommandOpcode.RESET, { codecId: decId })
+      host.service()!.pumpOnce()
+      await flushMicrotasks(2)
+      const reviveReplies = driver.drainReplies(connId).replies
+      expect(reviveReplies.find((r) => r.requestId === reviveCfg.requestId)?.status).toBe(
+        MEDIA_ERRNO.io,
+      )
+      expect(reviveReplies.find((r) => r.requestId === reviveReset.requestId)?.status).toBe(
+        MEDIA_ERRNO.io,
+      )
+    } finally {
+      await owner.dispose()
+    }
+    expect(codecs.closedFrames).toBe(codecs.allocatedFrames)
+    expect(codecs.closedCodecs).toBe(codecs.allocatedCodecs)
   })
 
   test("RESET racing async probe, full maxHeldOutputs pinned across RESET+reconfigure, probe quota + post-probe codec cap recheck, overflow -ENOSPC, and padded SUBMIT_FRAME", async () => {

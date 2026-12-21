@@ -65,6 +65,7 @@ export interface MediaCodecSlot {
   readonly kind: MediaCodecKind
   state: MediaCodecState
   codecEpoch: number
+  instanceEpoch: number
   instance: NativeCodecLike | undefined
   needsKeyFrame: boolean
   readonly maxHeldOutputs: number
@@ -72,6 +73,7 @@ export interface MediaCodecSlot {
   nextOutputId: number
   readonly liveOutputs: Map<number, PinnedOutputRecord>
   readonly pinnedOutputs: Set<PinnedOutputRecord>
+  readonly publishedEncodedRanges: Set<string>
   readonly pendingReads: Map<number, PendingReadRequest>
   pendingFlush: PendingFlushRequest | undefined
   pendingConfigure: PendingConfigureRequest | undefined
@@ -210,6 +212,7 @@ export class MediaSlotTable {
       kind,
       state: MediaCodecState.UNCONFIGURED,
       codecEpoch: 1,
+      instanceEpoch: 0,
       instance: undefined,
       needsKeyFrame: kind === MediaCodecKind.VIDEO_DECODER,
       maxHeldOutputs,
@@ -217,6 +220,7 @@ export class MediaSlotTable {
       nextOutputId: 1,
       liveOutputs: new Map(),
       pinnedOutputs: new Set(),
+      publishedEncodedRanges: new Set(),
       pendingReads: new Map(),
       pendingFlush: undefined,
       pendingConfigure: undefined,
@@ -244,6 +248,8 @@ export class MediaSlotTable {
     slot: MediaCodecSlot,
     reapReleasedRanges?: (slot: MediaCodecSlot) => void,
     chunkType?: MediaChunkType,
+    availableStagingBytes?: number,
+    minStagingBytes = 1,
   ): CodecAdmissionResult {
     if (reapReleasedRanges) reapReleasedRanges(slot)
     if (slot.state === MediaCodecState.FLUSHING) {
@@ -286,6 +292,13 @@ export class MediaSlotTable {
       }
     }
     if (browserQueueSizeOf(slot) >= slot.maxInFlight) {
+      return {
+        ok: false,
+        errno: MEDIA_ERRNO.again,
+        retryDisposition: RetryDisposition.RETRY_AFTER_DRAIN,
+      }
+    }
+    if (availableStagingBytes !== undefined && availableStagingBytes < minStagingBytes) {
       return {
         ok: false,
         errno: MEDIA_ERRNO.again,
@@ -340,8 +353,9 @@ export class MediaSlotTable {
 
   /** Called after a `copyTo` settles and decrements `activeCopies`. */
   finishOutputCopy(slot: MediaCodecSlot, record: PinnedOutputRecord, shouldClose: boolean): void {
+    if (shouldClose) record.closeOnCopyFinish = true
     record.activeCopies = Math.max(0, record.activeCopies - 1)
-    if ((shouldClose || record.closeOnCopyFinish) && record.activeCopies === 0) {
+    if (record.closeOnCopyFinish && record.activeCopies === 0) {
       slot.liveOutputs.delete(record.outputId)
       this.#closeRecordResource(slot, record)
       return
@@ -349,8 +363,9 @@ export class MediaSlotTable {
     this.prunePinnedRecord(slot, record)
   }
 
-  /** Removes a released `downloadArena` range key from all pinned outputs on `slot`. */
+  /** Removes a released `downloadArena` range key from all pinned outputs and encoded chunks on `slot`. */
   releaseRangeKey(slot: MediaCodecSlot, rangeKey: string): void {
+    slot.publishedEncodedRanges.delete(rangeKey)
     for (const record of Array.from(slot.pinnedOutputs)) {
       if (!record.pinnedRanges.delete(rangeKey)) continue
       this.prunePinnedRecord(slot, record)
@@ -428,6 +443,11 @@ export class MediaSlotTable {
       if (read.cancelled) continue
       read.cancelled = true
       cancelledRequests.push(read.requestId)
+    }
+    for (const key of Array.from(slot.publishedEncodedRanges)) {
+      const [slotStr, genStr] = key.split(":")
+      if (!invalidateReadyRange(Number(slotStr), Number(genStr))) continue
+      slot.publishedEncodedRanges.delete(key)
     }
     for (const record of Array.from(slot.pinnedOutputs)) {
       for (const key of Array.from(record.pinnedRanges)) {

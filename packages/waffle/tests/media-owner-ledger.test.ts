@@ -6,7 +6,7 @@ import {
   declareSharedMemoryPlatform,
   type ReservationAllocator,
 } from "../memory/reservations.js"
-import { GrantRevocation, OpenControl } from "../browser/display/protocol.js"
+import { GrantRevocation, OpenClaim, OpenControl, OpenStatus } from "../browser/display/protocol.js"
 import { GPU_COMMAND_HEADER_BYTES } from "../browser/display/generated/graphics-layout.js"
 import { GPU_TERMINAL } from "../browser/gpu/protocol.js"
 import { RecordRing } from "../browser/gpu/ring.js"
@@ -18,7 +18,15 @@ import {
   type OwnedMediaGrant,
   type RuntimeMedia,
 } from "../browser/media/owner.js"
-import { MediaCommandOpcode, MediaCodecKind } from "../browser/media/protocol.js"
+import {
+  MediaCommandOpcode,
+  MediaCodecKind,
+  MediaReplyOpcode,
+  MEDIA_ERRNO,
+  MEDIA_LIMITS,
+} from "../browser/media/protocol.js"
+import { installMediaServiceWorker } from "../browser/media/service-worker.js"
+import { bootstrapWorkerEntry } from "../browser/worker/bootstrap.js"
 import {
   GuestMediaDriver,
   createFakeCodecController,
@@ -195,6 +203,252 @@ describe("MediaOwner lifecycle, fence teardown, and shared-memory ledger account
     expect(runtime.snapshot().debtBytes).toBe(totalReserved)
     await owner.dispose().catch(() => {})
     expect(runtime.snapshot().debtBytes).toBe(totalReserved)
+  })
+
+  test("P1 #1: disposing a posted grant during forced join never refunds charges to zero", async () => {
+    const codecs = createFakeCodecController()
+    const host = createInProcessMediaHost({ env: codecs.env, bounded: true })
+    const { runtime } = withheldFinalization(64 * 1024 * 1024)
+    const owner = createMediaOwner(() => {}, {
+      reservations: runtime,
+      workerFactory: host.workerFactory,
+      retireTimeoutMs: 120,
+      joinTimeoutMs: 60,
+    })
+
+    const grant = owner.media.grant()
+    const reservedBytes = runtime.snapshot().reservedBytes
+    expect(reservedBytes).toBe(6_619_456)
+
+    grant.connection.port.postMessage({ type: "open", id: 1 })
+    await flushMicrotasks(4)
+
+    // Crash Worker while holding active reader, then IMMEDIATELY dispose the posted grant during bounded join!
+    host.simulateCrashHoldingReader()
+    grant.dispose()
+    await grant.retired()
+
+    // Even if guest stop proves clean, serviceProven() MUST be false and all 6,619,456 bytes stay unproven debt!
+    expect(grant.serviceProven()).toBe(false)
+    grant.settleGuestStop({ guestProven: true, everPosted: true, exposed: false })
+    expect(runtime.snapshot().debtBytes).toBe(6_619_456)
+    expect(runtime.snapshot().reservedBytes).toBe(6_619_456)
+    await owner.dispose().catch(() => {})
+  })
+
+  test("P1 #8: real installMediaServiceWorker receives bounded flag through BOOTSTRAP and enforces 4-surface cap", async () => {
+    const codecs = createFakeCodecController()
+    const { runtime } = withheldFinalization(64 * 1024 * 1024)
+    let workerInstance: {
+      onmessage: ((event: { readonly data: unknown }) => void) | null
+      onerror: ((event: unknown) => void) | null
+      postMessage: (msg: unknown) => void
+      terminate: () => void
+    }
+    const owner = createMediaOwner(() => {}, {
+      reservations: runtime,
+      workerFactory: () => {
+        const fakeScope = {
+          onmessage: null as ((event: MessageEvent) => void) | null,
+          postMessage(reply: unknown) {
+            queueMicrotask(() => workerInstance.onmessage?.({ data: reply }))
+          },
+        }
+        const pending: unknown[] = []
+        let ready = false
+        void installMediaServiceWorker(fakeScope, async () => {
+          const mod = await import("../browser/media/service.js")
+          return {
+            ...mod,
+            MediaService: class extends mod.MediaService {
+              constructor(
+                send: ConstructorParameters<typeof mod.MediaService>[0],
+                opts: ConstructorParameters<typeof mod.MediaService>[1],
+              ) {
+                super(send, { ...opts, env: codecs.env })
+              }
+            },
+          }
+        }).then(() => {
+          ready = true
+          for (const msg of pending.splice(0)) {
+            fakeScope.onmessage?.({ data: msg } as MessageEvent)
+          }
+        })
+        workerInstance = {
+          onmessage: null,
+          onerror: null,
+          postMessage(msg: unknown) {
+            if (!ready) {
+              pending.push(msg)
+              return
+            }
+            queueMicrotask(() => fakeScope.onmessage?.({ data: msg } as MessageEvent))
+          },
+          terminate() {},
+        }
+        return workerInstance
+      },
+      retireTimeoutMs: 250,
+      joinTimeoutMs: 120,
+    })
+
+    const grant = owner.media.grant({
+      allowSmallTestArena: true,
+      uploadArenaBytes: 65536,
+      downloadArenaBytes: 65536,
+    })
+    try {
+      grant.connection.port.postMessage({ type: "open", id: 1 })
+      await flushMicrotasks(8)
+      const control = new Int32Array(grant.connection.shared.control, 0, 16)
+      expect(Atomics.load(control, OpenControl.status)).toBe(OpenStatus.open)
+      Atomics.store(control, OpenControl.claim, OpenClaim.open)
+
+      const driver = new GuestMediaDriver(grant.connection)
+      driver.sendCommand(1, MediaCommandOpcode.CODEC_OPEN, {
+        kind: MediaCodecKind.VIDEO_DECODER,
+        config: { codec: "avc1.42001F", codedWidth: 16, codedHeight: 16 },
+      })
+      await new Promise((r) => setTimeout(r, 40))
+      const opened = driver.drainReplies(1).replies
+      expect(opened[0]!.opcode).toBe(MediaReplyOpcode.OPEN_CODEC)
+      const dec = codecs.decoders[0]!
+
+      // Emit 5 frames without releasing: bounded 4-surface cap must fault on the 5th frame!
+      for (let i = 0; i < MEDIA_LIMITS.maxHeldOutputsBounded + 1; i++) {
+        dec.emitOutput(codecs.makeFrame({ timestamp: i }))
+      }
+      await new Promise((r) => setTimeout(r, 40))
+      const replies = driver.drainReplies(1).replies
+      const frames = replies.filter((r) => r.opcode === MediaReplyOpcode.OUTPUT_VIDEO_FRAME)
+      const errs = replies.filter((r) => r.opcode === MediaReplyOpcode.CODEC_ERROR)
+      expect(frames.length).toBe(MEDIA_LIMITS.maxHeldOutputsBounded)
+      expect(errs.length).toBe(1)
+      expect(errs[0]!.status).toBe(MEDIA_ERRNO.nospc)
+    } finally {
+      await owner.dispose()
+    }
+  })
+
+  test("P1 #9: Worker construction throw and split-module import rejection wake open() cleanly without hanging", async () => {
+    // 1. Worker construction throws synchronously.
+    const throwingOwner = createMediaOwner(() => {}, {
+      workerFactory: () => {
+        throw new Error("Worker unavailable")
+      },
+    })
+    const grantA = throwingOwner.media.grant({
+      allowSmallTestArena: true,
+      uploadArenaBytes: 65536,
+      downloadArenaBytes: 65536,
+    })
+    const controlA = new Int32Array(grantA.connection.shared.control, 0, 16)
+    grantA.connection.port.postMessage({ type: "open", id: 1 })
+    await flushMicrotasks(4)
+    expect(Atomics.load(controlA, OpenControl.status)).toBe(MEDIA_ERRNO.pipe)
+    await throwingOwner.dispose()
+
+    const rejectSplitLoad = (): Promise<never> =>
+      Promise.reject(new Error("Split chunk load failed"))
+    // 2. Split-module dynamic import fails inside bootstrapWorkerEntry -> triggers worker.onerror -> wakes open().
+    const failingOwner = createMediaOwner(() => {}, {
+      workerFactory: () => {
+        const w = {
+          onmessage: null as ((event: { readonly data: unknown }) => void) | null,
+          onerror: null as ((event: unknown) => void) | null,
+          postMessage(msg: unknown) {
+            fakeScope.onmessage?.({ data: msg } as MessageEvent)
+          },
+          terminate() {},
+        }
+        const fakeScope = {
+          onmessage: null as ((event: MessageEvent) => void) | null,
+          postMessage(reply: unknown) {
+            w.onmessage?.({ data: reply })
+          },
+        }
+        bootstrapWorkerEntry(
+          fakeScope,
+          () => installMediaServiceWorker(fakeScope, rejectSplitLoad),
+          (error) => {
+            w.onerror?.(error)
+          },
+        )
+        return w
+      },
+      retireTimeoutMs: 120,
+      joinTimeoutMs: 50,
+    })
+    const grantB = failingOwner.media.grant({
+      allowSmallTestArena: true,
+      uploadArenaBytes: 65536,
+      downloadArenaBytes: 65536,
+    })
+    const controlB = new Int32Array(grantB.connection.shared.control, 0, 16)
+    grantB.connection.port.postMessage({ type: "open", id: 1 })
+    await flushMicrotasks(8)
+    expect(Atomics.load(controlB, OpenControl.status)).toBe(MEDIA_ERRNO.pipe)
+    await failingOwner.dispose().catch(() => {})
+  })
+
+  test("P2 #12: CANCEL_OPEN holds claim until Worker resets status to pending and replies CLOSED", async () => {
+    const codecs = createFakeCodecController()
+    let releaseWorkerCancel: (() => void) | undefined
+    const host = createInProcessMediaHost({ env: codecs.env, bounded: true })
+    const owner = createMediaOwner(() => {}, {
+      workerFactory: () => {
+        const inner = host.workerFactory()
+        return {
+          get onmessage() {
+            return inner.onmessage
+          },
+          set onmessage(fn) {
+            inner.onmessage = fn
+          },
+          get onerror() {
+            return inner.onerror
+          },
+          set onerror(fn) {
+            inner.onerror = fn
+          },
+          postMessage(msg) {
+            if (msg.type === "cancel-open") {
+              releaseWorkerCancel = () => inner.postMessage(msg)
+              return
+            }
+            inner.postMessage(msg)
+          },
+          terminate: () => inner.terminate(),
+        }
+      },
+    })
+    const grant = owner.media.grant({
+      allowSmallTestArena: true,
+      uploadArenaBytes: 65536,
+      downloadArenaBytes: 65536,
+    })
+    try {
+      const control = new Int32Array(grant.connection.shared.control, 0, 16)
+      Atomics.store(control, OpenControl.claim, OpenClaim.opening)
+      grant.connection.port.postMessage({ type: "open", id: 1 })
+      await flushMicrotasks(4)
+      expect(Atomics.load(control, OpenControl.status)).toBe(OpenStatus.open)
+
+      // Post CANCEL_OPEN while Worker hasn't processed it yet: claim MUST stay opening!
+      grant.connection.port.postMessage({ type: "cancel-open", id: 1 })
+      await flushMicrotasks(4)
+      expect(Atomics.load(control, OpenControl.claim)).toBe(OpenClaim.opening)
+      expect(releaseWorkerCancel).toBeDefined()
+
+      // Deliver CANCEL_OPEN to Worker -> status resets to pending AND claim resets to unopened!
+      releaseWorkerCancel!()
+      await flushMicrotasks(6)
+      expect(Atomics.load(control, OpenControl.status)).toBe(OpenStatus.pending)
+      expect(Atomics.load(control, OpenControl.claim)).toBe(OpenClaim.unopened)
+    } finally {
+      await owner.dispose()
+    }
   })
 
   test("ledger handles partial ENOMEM rollback, never-posted rollback, failed secondary after sibling post, and exposed charge GC before & after positive proofs", async () => {

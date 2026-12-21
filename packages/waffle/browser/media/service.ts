@@ -65,6 +65,7 @@ export type MediaServiceRequest =
       readonly type: typeof MediaServiceMessageType.BOOTSTRAP
       readonly readers: SharedArrayBuffer
       readonly incarnation: number
+      readonly bounded: boolean
     }
   | {
       readonly type: typeof MediaServiceMessageType.OPEN
@@ -190,7 +191,7 @@ export class MediaService {
           )
           break
         case MediaServiceMessageType.CANCEL_OPEN:
-          this.#cancelOpen(connKey(message.grant, message.id))
+          this.#cancelOpen(message.grant, message.id)
           break
         case MediaServiceMessageType.REVOKE:
           this.#revokeGrant(message.grant)
@@ -383,6 +384,11 @@ export class MediaService {
         this.#slots.releaseRangeKey(s, key)
       }
     }
+    for (const key of Array.from(slot.publishedEncodedRanges)) {
+      const [slotStr, genStr] = key.split(":")
+      if (!conn.downloadArena.serviceIsDownloadReleased(Number(slotStr), Number(genStr))) continue
+      slot.publishedEncodedRanges.delete(key)
+    }
     // Also check any tracked range on `slot` directly in case it was already reclaimed earlier.
     for (const record of Array.from(slot.pinnedOutputs)) {
       for (const key of Array.from(record.pinnedRanges)) {
@@ -521,9 +527,13 @@ export class MediaService {
     }
   }
 
-  #cancelOpen(key: string): void {
+  #cancelOpen(grant: number, id: number): void {
+    const key = connKey(grant, id)
     const conn = this.#connections.get(key)
-    if (!conn) return
+    if (!conn) {
+      this.send({ type: MediaServiceMessageType.CLOSED, grant, id })
+      return
+    }
     if (
       conn.phase !== "live" ||
       conn.inFlightNativeCopies > 0 ||

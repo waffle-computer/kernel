@@ -1,6 +1,7 @@
 import { basename } from "node:path"
 import { tmpdir } from "node:os"
 import { fileURLToPath } from "node:url"
+import { MEDIA_ERRNO } from "../browser/media/protocol.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
 import { GpuQualificationLifecycle } from "./gpu-browser-qualification.js"
 
@@ -74,13 +75,20 @@ async function runEngine(
       readonly status: string
       readonly mainResult: {
         readonly opus: { readonly supported: boolean; readonly decodedSamples: number }
-        readonly video: { readonly supported: boolean; readonly readBytes: number }
+        readonly video: {
+          readonly supported: boolean
+          readonly readBytes: number
+          readonly validLayout: boolean
+          readonly nonZeroPixels: number
+        }
       }
       readonly stripResult: {
         readonly stripResult: {
           readonly supported: boolean
           readonly fullFrameErrno: number
           readonly readBytes: number
+          readonly validLayout: boolean
+          readonly nonZeroPixels: number
         }
       }
     }
@@ -90,18 +98,27 @@ async function runEngine(
     if (!result.mainResult.opus.supported || result.mainResult.opus.decodedSamples <= 0) {
       throw new Error(`${engine} Opus roundtrip did not produce decoded audio samples`)
     }
-    // Chromium and Firefox must support video roundtrip + strip-based readback.
+    // Chromium and Firefox must support video roundtrip + exact -EFBIG strip-based readback + valid PlaneLayout + bright pixels.
     if (engine === "chromium" || engine === "firefox") {
-      if (!result.mainResult.video.supported || result.mainResult.video.readBytes <= 0) {
-        throw new Error(`${engine} video roundtrip did not decode pixel bytes`)
-      }
+      const video = result.mainResult.video
       if (
-        !result.stripResult.stripResult.supported ||
-        result.stripResult.stripResult.fullFrameErrno === 0 ||
-        result.stripResult.stripResult.readBytes <= 0
+        !video.supported ||
+        video.readBytes <= 0 ||
+        !video.validLayout ||
+        video.nonZeroPixels <= 0
+      ) {
+        throw new Error(`${engine} video roundtrip failed validation: ${JSON.stringify(video)}`)
+      }
+      const strip = result.stripResult.stripResult
+      if (
+        !strip.supported ||
+        strip.fullFrameErrno !== MEDIA_ERRNO.fbig ||
+        strip.readBytes <= 0 ||
+        !strip.validLayout ||
+        strip.nonZeroPixels <= 0
       ) {
         throw new Error(
-          `${engine} strip-based readback did not verify -EFBIG + rect strips: ${JSON.stringify(result.stripResult)}`,
+          `${engine} strip-based readback did not verify exact -EFBIG + valid PlaneLayout + bright pixels: ${JSON.stringify(strip)}`,
         )
       }
     }

@@ -106,6 +106,10 @@ export class PartitionedMediaCredit {
     return this.#staging.limit
   }
 
+  get availableStagingBytes(): number {
+    return this.#staging.limit - this.#staging.used
+  }
+
   snapshot(): MediaCreditSnapshot {
     return {
       totalUsed: this.#master.used,
