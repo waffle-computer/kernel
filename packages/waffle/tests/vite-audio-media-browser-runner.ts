@@ -5,6 +5,7 @@ import { build } from "vite"
 import { hardwareGuest } from "./fixtures/hardware-guest.js"
 import { waffle } from "../vite.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
+import type { Browser } from "playwright"
 import { BrowserRunnerLifecycle } from "../testing/browser-runner-lifecycle.js"
 
 const cases = [
@@ -62,8 +63,8 @@ async function buildConsumer(root: string, base: string, path: string) {
   return routes
 }
 
-async function runCase(runner: BrowserRunnerLifecycle, url: string) {
-  const context = await runner.newContext(await runner.launch("chromium"))
+async function runCase(runner: BrowserRunnerLifecycle, browser: Browser, url: string) {
+  const context = await runner.newContext(browser)
   try {
     const page = await context.newPage()
     const errors: string[] = []
@@ -104,9 +105,17 @@ async function main() {
       routes[path + "threaded.wasm"] = new Blob([threaded], { type: "application/wasm" })
     }
     const origin = runner.serve(routes)
-    for (const { base, path } of cases) {
-      const report = await runCase(runner, new URL(path, origin).href)
-      console.log(JSON.stringify({ base, report }))
+    const targets = process.argv.slice(2)
+    if (!targets.length) targets.push("chromium")
+    for (const engine of targets) {
+      if (engine !== "chromium" && engine !== "firefox" && engine !== "webkit")
+        throw new Error(`Unknown browser ${engine}`)
+      const browser = await runner.launch(engine)
+      for (const { base, path } of cases) {
+        const report = await runCase(runner, browser, new URL(path, origin).href)
+        console.log(JSON.stringify({ engine, base, report }))
+      }
+      await runner.closeBrowser(browser)
     }
   } finally {
     await runner.close()
