@@ -1092,6 +1092,65 @@ describe("SAB Slice S3: Pool 2 — Guest owner areas (cap 8, <= 32 KiB zeroed, C
     await verifyExposedLifetime(true)
   })
 
+  test("late exposeAreas() keeps a still-idle pooled guest pair charged until finalization", async () => {
+    const env = setupChargedOwner()
+    const idleGuest = env.host.registerImage(
+      env.rootKey,
+      env.rootTransport,
+      env.rootFs,
+      ImageHolder.GUEST,
+    )
+    const laneCharge = env.reservations.charge("control", idleGuest.channel.lane)!
+    const bodyCharge = env.reservations.charge("control", idleGuest.channel.body)!
+
+    // Retire with positive owner + guest proofs and leave the pair idle in the pool (no checkout).
+    await retireGuestImage(env.host, idleGuest.key, true)
+    expect(laneCharge.pooled).toBe(true)
+    expect(bodyCharge.pooled).toBe(true)
+    expect(countHoldersByState(env.ledger, "control", ChargeState.Idle, OWNER_LANE_BYTES)).toBe(1)
+    expect(countHoldersByState(env.ledger, "control", ChargeState.Idle, OWNER_BODY_MAX_BYTES)).toBe(
+      1,
+    )
+
+    // Late exposure drains the idle pool without releasing either charge.
+    env.host.exposeAreas()
+    expect(countHoldersByState(env.ledger, "control", ChargeState.Idle, OWNER_LANE_BYTES)).toBe(0)
+    expect(countHoldersByState(env.ledger, "control", ChargeState.Idle, OWNER_BODY_MAX_BYTES)).toBe(
+      0,
+    )
+    expect(laneCharge.pooled).toBe(false)
+    expect(bodyCharge.pooled).toBe(false)
+    expect(laneCharge.charged).toBe(true)
+    expect(bodyCharge.charged).toBe(true)
+
+    // Disposal moves the full 131,096 B idle-at-exposure pair to AwaitingCollection until GC.
+    env.host.dispose()
+    env.reservations.dispose()
+    expect(laneCharge.charged).toBe(true)
+    expect(bodyCharge.charged).toBe(true)
+    expect(
+      countHoldersByState(env.ledger, "control", ChargeState.AwaitingCollection, OWNER_LANE_BYTES),
+    ).toBe(1)
+    expect(
+      countHoldersByState(
+        env.ledger,
+        "control",
+        ChargeState.AwaitingCollection,
+        OWNER_BODY_MAX_BYTES,
+      ),
+    ).toBe(1)
+    expect(env.ledger.snapshot().awaitingReleaseBytes).toBe(
+      GUEST_AREA_BYTES + env.host.fault.byteLength + env.host.doorbell.byteLength,
+    )
+
+    // Finalization receipts clear both exposed buffers cleanly.
+    env.finalizer.fireAll()
+    expect(laneCharge.charged).toBe(false)
+    expect(bodyCharge.charged).toBe(false)
+    expect(env.ledger.snapshot().reservedBytes).toBe(0)
+    expect(env.ledger.snapshot().awaitingReleaseBytes).toBe(0)
+  })
+
   test("unproven guest stop records permanent 131,096 B debt while still-pending proof stays held without premature debt", async () => {
     const { finalizer, ledger, reservations, host, rootTransport, rootFs, rootKey } =
       setupChargedOwner()
@@ -1244,11 +1303,14 @@ describe("SAB Slice S3: Pool 3 — Terminal output rings (cap 8, zeroing, re-arm
       countHoldersByState(ledger, "control", ChargeState.Debt, TERMINAL_OUTPUT_BUFFER_BYTES),
     ).toBe(1)
 
-    // exposeAll() flushes pooled idle rings and prevents future rings from pooling.
+    // exposeAll() drains and exposes the 7 remaining pooled idle rings without releasing them ahead of finalization.
     outputs.exposeAll()
     expect(
       countHoldersByState(ledger, "control", ChargeState.Idle, TERMINAL_OUTPUT_BUFFER_BYTES),
     ).toBe(0)
+    expect(
+      countHoldersByState(ledger, "control", ChargeState.Live, TERMINAL_OUTPUT_BUFFER_BYTES),
+    ).toBe(7)
     const exposed = outputs.openTracked(5)
     exposed.reader.retire()
     exposed.settle(true)

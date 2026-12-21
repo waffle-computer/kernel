@@ -95,10 +95,10 @@ export class TerminalOutputs {
     }
   }
 
-  /** Upgrade all live and future terminal ring and budget order-word holds to externally exposed. */
+  /** Upgrade all pooled, live, and future terminal ring and budget order-word holds to exposed. */
   exposeAll(): void {
     this.#allExposed = true
-    this.#ringPool.flush()
+    this.#ringPool.expose()
     for (const track of this.#orders.values()) {
       track.exposed = true
       track.charge.expose()

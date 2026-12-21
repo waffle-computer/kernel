@@ -834,9 +834,11 @@ test("repeated runtime.run commands return their filesystem lanes with finalizat
     for (let cycle=0;cycle<6;cycle++) await runtime.run("/usr/bin/cat",["/hello"]);
     { ${settled} }
     assert.equal(lanes(),settledCount);
-    assert.ok(idleLanes()<=8);
+    assert.ok(idleLanes()>0&&idleLanes()<=8);
     await runtime.dispose();
-    assert.equal(idleLanes(),0);
+    const disposed=runtime.sharedMemory.snapshot();
+    assert.equal(disposed.holders.filter((holder)=>holder.label==="filesystem-root").length,0);
+    assert.equal(disposed.debtBytes,0);
   `)
 })
 

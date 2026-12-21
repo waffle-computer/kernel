@@ -59,12 +59,12 @@ export class GuestAreaRegistry {
   }
 
   /**
-   * Flush pooled guest areas, mark every active/in-flight guest area exposed, and disable future
-   * pooling once process services leave the runtime.
+   * Drain and expose pooled guest areas, mark every active/in-flight guest area exposed, and
+   * disable future pooling once process services leave the runtime.
    */
   exposeAreas(): void {
     this.areasExposed = true
-    this.pool.flush()
+    this.pool.expose()
     for (const entry of this.lanes.values()) {
       if (entry.poolable) this.markExposed(entry)
     }

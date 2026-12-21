@@ -124,6 +124,22 @@ export class IdleSlabPool<T> {
     return undefined
   }
 
+  /**
+   * Drain every currently pooled slab, reclaim its charges intact, and mark them externally
+   * exposed so late runtime exposure never refunds a pooled buffer ahead of finalization.
+   */
+  expose(): void {
+    const pending = this.entries.splice(0)
+    this.items.length = 0
+    for (const entry of pending) {
+      entry.active = false
+      entry.cancelTimer?.()
+      entry.cancelTimer = undefined
+      for (const charge of entry.charges) charge.reclaim()
+      for (const charge of entry.charges) charge.expose()
+    }
+  }
+
   /** Release every currently pooled slab and cancel all timers without permanently closing the pool. */
   flush(): void {
     const pending = this.entries.splice(0)
