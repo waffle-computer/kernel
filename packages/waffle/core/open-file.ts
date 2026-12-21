@@ -87,7 +87,7 @@ function initOfdCells(
   const cells = new Int32ArrayConstructor(buffer)
   const idPair = new BigUint64ArrayConstructor(buffer, 16, 1)
   const local = getLocalOfd(resource)
-  const originOwner = local?.originOwner || owner
+  const originOwner = local ? local.originOwner || owner : owner
   const originSeq = local ? local.originSeq : nextLocalOfdSeq++
   atomicsStore(idPair, OFD_ID_PAIR_INDEX, packOfdPair(originOwner, originSeq))
   atomicsStore(cells, OfdCell.IN_FLIGHT, OFD_IN_FLIGHT_NONE)
