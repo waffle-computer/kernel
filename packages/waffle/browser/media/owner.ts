@@ -232,6 +232,17 @@ function allocateTracked(
   return sab
 }
 
+function exposeGrant(grant: GrantRecord): void {
+  if (grant.exposed) return
+  grant.exposed = true
+  for (const charge of grant.charges) charge.expose()
+}
+
+function publicGrantOptions(options: MediaGrantOptions = {}): MediaGrantOptions {
+  const { commandBytes, replyBytes, uploadArenaBytes, downloadArenaBytes } = options
+  return { commandBytes, replyBytes, uploadArenaBytes, downloadArenaBytes }
+}
+
 function rollbackAllocated(allocated: readonly AllocatedBuffer[]): void {
   for (const item of allocated) {
     item.charge?.release()
@@ -318,6 +329,7 @@ export function createMediaOwner(
   checkLive: () => void = () => {},
   options: MediaOwnerOptions = {},
 ): MediaOwner {
+  const serviceWorker = options.worker
   const retireTimeoutMs = options.retireTimeoutMs ?? MEDIA_LIMITS.defaultRetireTimeoutMs
   const joinTimeoutMs = options.joinTimeoutMs ?? MEDIA_LIMITS.defaultJoinTimeoutMs
   const bounded = options.bounded ?? options.reservations?.snapshot().platform.kind === "bounded"
@@ -439,7 +451,7 @@ export function createMediaOwner(
     }
     let worker: MediaWorkerLike | undefined
     try {
-      worker = options.workerFactory ? options.workerFactory() : createMediaWorker(options.worker)
+      worker = options.workerFactory ? options.workerFactory() : createMediaWorker(serviceWorker)
       const incarnation = nextIncarnation++
       const state: ServiceHostState = {
         incarnation,
@@ -458,6 +470,7 @@ export function createMediaOwner(
       }
       host = state
       try {
+        if (serviceWorker !== undefined) fenceCharge?.expose()
         worker.postMessage({
           type: MediaServiceMessageType.BOOTSTRAP,
           readers: fence.bootstrap,
@@ -563,6 +576,8 @@ export function createMediaOwner(
 
   const openConnection = (grant: GrantRecord): void => {
     const started = ensureWorker()
+    // A supplied factory or bootstrap post can revoke the session synchronously.
+    if (disposed || grant.state !== "live") return
     if (!started.ok) {
       publishGrantTerminal(grant, started.reason)
       return
@@ -576,6 +591,7 @@ export function createMediaOwner(
     grant.workerHost = target
     target.grantsOnWorker.add(grant)
     try {
+      if (serviceWorker !== undefined) exposeGrant(grant)
       target.worker.postMessage({
         type: MediaServiceMessageType.OPEN,
         grant: grant.id,
@@ -739,12 +755,7 @@ export function createMediaOwner(
       retiredPromise,
       resolveRetired,
     }
-    const exposeCharges = (): void => {
-      if (record.exposed) return
-      record.exposed = true
-      for (const charge of charges) charge.expose()
-    }
-    if (exposed) exposeCharges()
+    if (exposed) exposeGrant(record)
     grants.set(record.id, record)
 
     const connection: MediaConnection = Object.freeze({
@@ -759,7 +770,7 @@ export function createMediaOwner(
       connection,
       charges,
       attachThread: () => ports.attach(),
-      exposeCharges,
+      exposeCharges: () => exposeGrant(record),
       dispose: () => revokeGrant(record),
       retired: () => record.retiredPromise,
       serviceProven: () => record.serviceProven,
@@ -777,13 +788,7 @@ export function createMediaOwner(
   }
 
   const createPublicGrant = (options: MediaGrantOptions = {}): MediaGrant => {
-    const { commandBytes, replyBytes, uploadArenaBytes, downloadArenaBytes } = options
-    const owned = createOwnedGrant({
-      commandBytes,
-      replyBytes,
-      uploadArenaBytes,
-      downloadArenaBytes,
-    })
+    const owned = createOwnedGrant(publicGrantOptions(options))
     return handoff.publish(owned, { id: owned.id })
   }
 
@@ -816,7 +821,7 @@ export function createMediaOwner(
     createSessionWith(createOwnedGrant, sessionOptions)
 
   const createPublicSession = (sessionOptions?: MediaGrantOptions): MediaSession => {
-    const session = createSessionWith(createPublicGrant, sessionOptions)
+    const session = createSessionWith(createPublicGrant, publicGrantOptions(sessionOptions))
     return mediaSessions.publish(session, publicMedia, () => claimMediaGrant(session.grant()))
   }
 
@@ -900,11 +905,12 @@ export function createMediaOwner(
     dispose(): Promise<void> {
       if (disposal) return disposal
       const activeGrants = Array.from(grants.values())
-      const target = host
       suspend()
       disposal = (async () => {
         const grantsRetiring = Promise.all(activeGrants.map((g) => g.retiredPromise))
         const grantsWait = await waitWithTimeout(grantsRetiring, retireTimeoutMs)
+        // A factory can call dispose() before it returns the Worker to ensureWorker.
+        const target = host
         if (grantsWait === JOIN_TIMEOUT_SENTINEL && target) {
           await forceFailService(target, "Timed out waiting for media grants to retire")
           throw new Error("Timed out waiting for media grants to retire")
