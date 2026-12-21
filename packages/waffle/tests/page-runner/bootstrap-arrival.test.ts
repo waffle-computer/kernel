@@ -13,14 +13,8 @@ import {
 } from "../../testing/page-runner/suite-host.js"
 import type { Budgets } from "../../testing/page-runner/protocol.js"
 import { RUNNER_TMPDIR_LAYOUT, scratchTemplate } from "../../testing/browser-tmpdir.js"
-import { restoreHeldClocks } from "./held-clock.js"
-import {
-  advanceClock,
-  expectPassed,
-  FAILED_TEARDOWN_MS,
-  hangCaps,
-  limitOperation,
-} from "./suite-limits.js"
+import { heldClock, restoreHeldClocks } from "./held-clock.js"
+import { expectPassed, FAILED_TEARDOWN_MS, hangCaps, limitOperation } from "./suite-limits.js"
 
 restoreHeldClocks(afterEach)
 
@@ -352,8 +346,11 @@ for (const pauseAfter of [0, 1, 2]) {
       const controller = new AbortController()
       const budgets: Budgets = { ...hangCaps, teardown: FAILED_TEARDOWN_MS }
       const limit = () => limitOperation(budgets)
-      // Without an abort, only the budget of the wait for the missing bootstrap can end the run.
-      if (!aborted) driver.mainMissing = () => advanceClock(budgets.hello - REMAINING_HELLO_MS)
+      if (!aborted && pauseAfter === 0) {
+        // Held to the end, so no pause can use up what is left before the host arms its timer.
+        const clock = heldClock()
+        driver.mainMissing = () => clock.step(budgets.hello - REMAINING_HELLO_MS)
+      }
       await suiteFixture(
         driver,
         async (running) => {

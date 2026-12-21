@@ -23,16 +23,11 @@ export const FAILED_TEARDOWN_MS = 1_000
 /** The real deadline of an operation that only its abort signal can end. */
 const LIMITED_OPERATION_MS = 250
 
-/** Moves the host's clock on by `ms` at once; time runs on from there. */
-export function advanceClock(ms: number): void {
-  const clock = heldClock()
-  clock.step(ms)
-  clock.release()
-}
-
-/** Puts the operation in progress past its deadline, wherever the test has brought it. */
+/** Puts the operation in progress past its deadline at once; time runs on from there. */
 export function expireOperation(): void {
-  advanceClock(hangCaps.operation)
+  const clock = heldClock()
+  clock.step(hangCaps.operation)
+  clock.release()
 }
 
 /**
