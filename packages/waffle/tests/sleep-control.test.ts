@@ -1,4 +1,8 @@
 import { expect, test } from "bun:test"
+import { hasSleepHooks } from "../browser/sleep-profile.js"
+import { participates } from "../browser/process-broker/threads/sleep-control.js"
+import { preparedContinuations } from "../core/wasi/preview1-abi-summary.js"
+import { PREPARE_SLEEP_EXPORT } from "../memory/wasm-format.js"
 import { allocateSharedControl } from "../memory/control.js"
 import { SleepControl, SLEEP_CONTROL_BYTES } from "../core/control/sleep.js"
 import { inspectDefaultLauncherAbi } from "../core/preview1-abi.js"
@@ -52,5 +56,26 @@ test("the launcher checks the four opt-in sleep import signatures", async () => 
       )
       expect(inspectDefaultLauncherAbi(source, { rewritten: false }).valid).toBe(count === arity)
     }
+  }
+})
+
+test("the page reserves a sleep control only for prepared images with a live wait hook", async () => {
+  for (const wait of ["", "sleep_read", "sleep_ppoll"]) {
+    const hook =
+      wait &&
+      `(import "runtime_proc" "${wait}" (func (param ${"i32 ".repeat(wait === "sleep_read" ? 4 : 5)}) (result i32)))`
+    const bytes = await compileWat(
+      "participation.wat",
+      `(module
+        ${hook}
+        (import "runtime_proc" "sleep_reserve" (func (param i32 i32) (result i32)))
+        (import "runtime_proc" "sleep_resume" (func (result i32)))
+        (func (export "${PREPARE_SLEEP_EXPORT}") (param i32 i32 i32) (result i32) i32.const 0))`,
+    )
+    const module = new WebAssembly.Module(bytes)
+    expect(participates(module)).toBe(false)
+    preparedContinuations.add(module)
+    expect(hasSleepHooks(module)).toBe(Boolean(wait))
+    expect(participates(module)).toBe(Boolean(wait))
   }
 })

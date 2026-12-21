@@ -86,7 +86,6 @@ export class SleepControl {
   }
 }
 
-
 export interface SleepHooks {
   readonly control: SleepControl
   readonly idleSleepTimeoutMs: number

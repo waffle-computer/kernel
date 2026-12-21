@@ -4,7 +4,12 @@ import { RestoreKind, type SleepRestoreSource } from "../browser/worker/contract
 import { WorkerMessageType } from "../browser/worker/message-types.js"
 import { EAGAIN } from "../core/control/errno.js"
 import { PARK_LANE_BYTES, ParkLaneWord, PermitState } from "../core/control/park-lane.js"
-import { SLEEP_CONTROL_BYTES, SLEEP_YIELD_RC, SleepControl, type SleepWait } from "../core/control/sleep.js"
+import {
+  SLEEP_CONTROL_BYTES,
+  SLEEP_YIELD_RC,
+  SleepControl,
+  type SleepWait,
+} from "../core/control/sleep.js"
 import { InterruptProfile } from "../core/interrupt-profile.js"
 import { ContinuationAbi as abi } from "../interrupt/continuation-abi.js"
 import { compileInterruptibleOwned } from "../interrupt/loader-internal.js"

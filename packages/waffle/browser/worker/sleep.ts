@@ -8,7 +8,8 @@ import {
   type SleepWait,
 } from "../../core/control/sleep.js"
 import { ContinuationAbi } from "../../interrupt/continuation-abi.js"
-import { WasmImportModule, WasmSleepImport } from "../../memory/wasm-format.js"
+import { hasSleepHooks, defaultIdleTimeoutMs } from "../sleep-profile.js"
+import { WasmSleepImport } from "../../memory/wasm-format.js"
 import { commandExecTransfer } from "../../proc/command-transfer.js"
 import { controlLoad } from "../../proc/control.js"
 import {
@@ -17,7 +18,6 @@ import {
   isSharedArrayBuffer,
   sharedArrayBufferGrowable,
   wasmMemoryBuffer,
-  wasmModuleImports,
 } from "../../proc/intrinsics.js"
 import { ProcessError } from "../../proc/types.js"
 import { ForkError, type LiveBindings, type Runner } from "./continuation-types.js"
@@ -26,8 +26,6 @@ import { privateSleepImage } from "./wake.js"
 import { WorkerMessageType } from "./message-types.js"
 
 const MAX_SLEEP_CHUNKS = 4
-const BOUNDED_IDLE_MS = 2_000
-const DESKTOP_IDLE_MS = 15_000
 const NO_EXEC = 0
 const NO_PRESSURE = 0
 const Phase = {
@@ -54,21 +52,6 @@ interface SleepHost {
   fail(message: string): never
 }
 
-function participating(module: WebAssembly.Module): boolean {
-  const entries = wasmModuleImports(module)
-  let reserve = false
-  let resume = false
-  let wait = false
-  for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i]!
-    if (entry.module !== WasmImportModule.RuntimeProc) continue
-    if (entry.name === WasmSleepImport.READ || entry.name === WasmSleepImport.PPOLL) wait = true
-    if (entry.name === WasmSleepImport.RESERVE) reserve = true
-    if (entry.name === WasmSleepImport.RESUME) resume = true
-  }
-  return wait && reserve && resume
-}
-
 /** A yielded import owns one critical section through reserve, replay and the libc retry. */
 export class WorkerSleep implements SleepHooks {
   readonly control: SleepControl
@@ -84,7 +67,7 @@ export class WorkerSleep implements SleepHooks {
   static create(host: SleepHost): WorkerSleep | undefined {
     const req = host.request
     if (!req.sleepControl || !req.runtimeProcess || !req.processOwner || !req.parkLane) return
-    if (!privateSleepImage(req) || !participating(req.module)) return
+    if (!privateSleepImage(req) || !hasSleepHooks(req.module)) return
     if (sharedArrayBufferGrowable(req.sleepControl)) return
     return new WorkerSleep(host, req.sleepControl)
   }
@@ -96,8 +79,8 @@ export class WorkerSleep implements SleepHooks {
     const { request } = host
     this.control = new SleepControl(buffer)
     this.handoff = commandExecTransfer(request.runtimeProcess!)
-    const idle = request.controlGrant.kind === "bounded" ? BOUNDED_IDLE_MS : DESKTOP_IDLE_MS
-    this.idleSleepTimeoutMs = request.idleSleepTimeoutMs ?? idle
+    this.idleSleepTimeoutMs =
+      request.idleSleepTimeoutMs ?? defaultIdleTimeoutMs(request.controlGrant.kind === "bounded")
   }
 
   bind(image: Runner, live: LiveBindings, source?: SleepRestoreSource): void {

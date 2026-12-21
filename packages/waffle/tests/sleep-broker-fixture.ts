@@ -48,6 +48,7 @@ import { createTestVfsIdentity } from "./vfs-test-fs.js"
 const participantBytes = await compileWat(
   "broker-sleep.wat",
   `(module
+  (import "runtime_proc" "${WasmSleepImport.READ}" (func (param i32 i32 i32 i32) (result i32)))
   (import "runtime_proc" "${WasmSleepImport.RESERVE}" (func (param i32 i32) (result i32)))
   (import "runtime_proc" "${WasmSleepImport.RESUME}" (func (result i32)))
   (memory (export "memory") 1 2)

@@ -2,37 +2,17 @@ import { SLEEP_CONTROL_BYTES, SleepControl } from "../../../core/control/sleep.j
 import { preparedContinuations } from "../../../core/wasi/preview1-abi-summary.js"
 import { bytes, type RuntimeReservations } from "../../../memory/reservations.js"
 import { runtimeBudgetBytes } from "../../../memory/runtime-budget.js"
-import {
-  WasmImportModule,
-  WasmJsKind,
-  PREPARE_SLEEP_EXPORT,
-  WasmSleepImport,
-} from "../../../memory/wasm-format.js"
+import { hasSleepHooks, defaultIdleTimeoutMs } from "../../sleep-profile.js"
 import type { MainImage } from "./main-launch.js"
 import type { ThreadParkHold } from "./park.js"
 
-const BOUNDED_IDLE_MS = 2_000
-const DESKTOP_IDLE_MS = 15_000
 const participants = new WeakMap<WebAssembly.Module, boolean>()
 
 export function participates(module: WebAssembly.Module): boolean {
   if (!preparedContinuations.has(module)) return false
   const known = participants.get(module)
   if (known !== undefined) return known
-  const imported = WebAssembly.Module.imports(module)
-  const has = (name: string) =>
-    imported.some(
-      (entry) =>
-        entry.module === WasmImportModule.RuntimeProc &&
-        entry.kind === WasmJsKind.Function &&
-        entry.name === name,
-    )
-  const enabled =
-    has(WasmSleepImport.RESERVE) &&
-    has(WasmSleepImport.RESUME) &&
-    WebAssembly.Module.exports(module).some(
-      (entry) => entry.name === PREPARE_SLEEP_EXPORT && entry.kind === WasmJsKind.Function,
-    )
+  const enabled = hasSleepHooks(module)
   participants.set(module, enabled)
   return enabled
 }
@@ -63,6 +43,6 @@ export function sleepControls(
   })
   park.retainControl(reservations.charge("control", sleepControl))
   const idleSleepTimeoutMs =
-    timeout ?? (runtimeBudgetBytes(reservations) === null ? DESKTOP_IDLE_MS : BOUNDED_IDLE_MS)
+    timeout ?? defaultIdleTimeoutMs(runtimeBudgetBytes(reservations) !== null)
   return { control: new SleepControl(sleepControl), request: { sleepControl, idleSleepTimeoutMs } }
 }
