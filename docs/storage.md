@@ -269,7 +269,10 @@ settle first. Past 8 MiB, new writes wait for the running barrier before proceed
 sustained writes, pending data plateaus near two epochs of about 16 MiB, plus open stages and
 pinned snapshots. Discarded stages reclaim their unreachable unfrozen data and metadata pages in
 memory without starting a commit. Aborting a stage always drops its live handle even if deleting
-the on-disk stage record fails, leaving mount recovery to sweep that record on reopen. Direct
+the on-disk stage record fails, leaving mount recovery to sweep that record on reopen. Complete-file
+diskfs publications strictly under 256 KiB commit directly in one savepoint without opening stage
+records, while files of 256 KiB or more stream through a stage outside the mutation queue so disk
+spills do not block concurrent operations. Direct
 `workspaces.open()` sessions run without a background scheduler, so their uncommitted writes stay
 in memory until `sync()` or `close()`.
 

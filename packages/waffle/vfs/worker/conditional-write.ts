@@ -281,6 +281,10 @@ function publishConditionalWholeFile(
     bytes,
     durable,
     stageMeta: { mode: 0o644, uid: DEFAULT_GUEST_UID, gid: DEFAULT_GUEST_GID },
+    rejectTrailingSlash: {
+      errno: Errno.EAGAIN,
+      message: "Conditional writeFile requires a regular file",
+    },
     enterPublish: (run) =>
       engine.runPathPublish(
         path,
@@ -288,9 +292,6 @@ function publishConditionalWholeFile(
         run,
       ),
     prepare: async (ctx) => {
-      if (ctx.trailingSlash) {
-        throw new VfsErrnoError(Errno.EAGAIN, "Conditional writeFile requires a regular file")
-      }
       const expectEntry = await matchReplaceCandidate(ctx, ifContent, ifIdentity, ifContentVersion)
       return { kind: CompleteFilePublishKind.REPLACE_CONTENT, expectEntry }
     },

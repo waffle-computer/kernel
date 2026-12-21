@@ -22,12 +22,17 @@ async function remoteRoot() {
     new Map(),
   )
   const table = new RemoteObjectTable()
-  const client = new RemoteObjectClient((id, method, args) => table.call(id, method, args))
+  const transfers: (readonly Transferable[] | undefined)[] = []
+  const client = new RemoteObjectClient((id, method, args, transfer) => {
+    transfers.push(transfer)
+    return table.call(id, method, args)
+  })
   const root = client.revive(table.encode(local)) as RootedFilesystem
   return {
     root,
     client,
     table,
+    transfers,
     async [Symbol.asyncDispose]() {
       await table.closeAll()
       await driver.release()
@@ -45,7 +50,9 @@ for (const method of [RemoteMethod.REPLACE_FILE, RemoteMethod.REPLACE_CONTENT] a
     await stage.write(content)
     await stage.finish()
     const publish = (path: string) =>
-      root[method](path, stage, { operation: path, durability: "visible" })
+      method === RemoteMethod.REPLACE_FILE
+        ? root.replaceFile(path, stage, { operation: path, durability: "visible" })
+        : root.replaceContent(path, stage, { operation: path, durability: "visible" })
     await expect(publish("missing/file")).rejects.toMatchObject({ errno: Errno.ENOENT })
     expect(table.get(handle)).toBeDefined()
     const file = await root.open("saved", { access: "write", create: true })
@@ -57,3 +64,40 @@ for (const method of [RemoteMethod.REPLACE_FILE, RemoteMethod.REPLACE_CONTENT] a
     await root.close()
   })
 }
+
+test("Uint8Array replaceFile/replaceContent transfers exact-size private buffers and never releases stage handles", async () => {
+  await using remote = await remoteRoot()
+  const { root, table, client, transfers } = remote
+  const rootHandle = client.handleOf(root)
+  const backing = new Uint8Array(4096)
+  backing.set(content, 100)
+  const subview = backing.subarray(100, 100 + content.byteLength)
+
+  transfers.length = 0
+  await root.replaceFile("direct.txt", subview, {
+    operation: "op-direct",
+    durability: "visible",
+    mode: 0o600,
+  })
+  expect(table.get(rootHandle)).toBeDefined()
+  expect(backing.buffer.byteLength).toBe(4096)
+  expect(transfers).toHaveLength(1)
+  expect(transfers[0]).toHaveLength(1)
+  const transferredBuf = transfers[0]![0] as ArrayBuffer
+  expect(transferredBuf).not.toBe(backing.buffer)
+  expect(transferredBuf.byteLength).toBe(content.byteLength)
+  expect((await root.readFile("direct.txt")).bytes).toEqual(content)
+
+  const nextBytes = new TextEncoder().encode("updated")
+  transfers.length = 0
+  await root.replaceContent("direct.txt", nextBytes, {
+    operation: "op-content",
+    durability: "visible",
+  })
+  expect(table.get(rootHandle)).toBeDefined()
+  expect(transfers).toHaveLength(1)
+  expect(transfers[0]).toHaveLength(1)
+  expect((transfers[0]![0] as ArrayBuffer).byteLength).toBe(nextBytes.byteLength)
+  expect((await root.readFile("direct.txt")).bytes).toEqual(nextBytes)
+  await root.close()
+})

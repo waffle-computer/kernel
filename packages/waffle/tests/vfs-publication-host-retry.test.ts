@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { PRESSURE_WAIT_BLOCKS } from "../vfs/diskfs/commit/write-pressure.js"
+import { COMPLETE_FILE_DIRECT_MAX_BYTES } from "../vfs/shared/staged-publish.js"
 import { Errno } from "../vfs/errno.js"
 import type { PublicRootedHandle } from "../vfs/public/handles.js"
 import { TmpfsDriver } from "../vfs/tmpfs.js"
@@ -56,17 +57,30 @@ async function readText(volume: Volume, path: string): Promise<string> {
 function hostWrite(
   volume: Volume,
   path: string,
-  text: string,
+  payload: string | Uint8Array,
   options: { readonly durable?: boolean; readonly exclusive?: boolean } = {},
 ) {
   return writeWholeFile(volume.engine, {
     id: 1,
     type: KernelRequestType.WRITE_FILE,
     path,
-    bytes: enc.encode(text),
+    bytes: typeof payload === "string" ? enc.encode(payload) : payload,
     ...options,
   })
 }
+
+const HOST_RETRY_PAYLOADS = [
+  {
+    label: "< 256 KiB direct",
+    payload: enc.encode("after"),
+    expectedStageOps: 0,
+  },
+  {
+    label: ">= 256 KiB staged",
+    payload: new Uint8Array(COMPLETE_FILE_DIRECT_MAX_BYTES).fill(0x61),
+    expectedStageOps: 1,
+  },
+] as const
 
 async function holdSync(volume: Volume) {
   await volume.append()
@@ -81,51 +95,54 @@ async function holdSync(volume: Volume) {
   }
 }
 
-test("host write rewalks /out after /out is renamed to /old and recreated during yield", async () => {
-  await using volume = await mounted()
-  const { root, driver } = volume
-  await seedDir(volume, "out")
-  await seedFile(volume, "/out/file", "before")
-
-  let stageOpens = 0
-  let stageAppends = 0
-  const origOpen = driver.openFileStage.bind(driver)
-  const origAppend = driver.appendFileStage.bind(driver)
-  driver.openFileStage = (...args) => {
-    stageOpens++
-    return origOpen(...args)
-  }
-  driver.appendFileStage = (...args) => {
-    stageAppends++
-    return origAppend(...args)
-  }
-
-  const held = await holdSync(volume)
-  await using events = watch(root)
-  try {
-    const write = observe(hostWrite(volume, "/out/file", "after", { durable: true }))
-    await drain()
-    expect(write.done()).toBe(false)
-
-    await root.rename("out", "old")
+test.each(HOST_RETRY_PAYLOADS)(
+  "host write rewalks /out after /out is renamed to /old and recreated during yield ($label)",
+  async ({ payload, expectedStageOps }) => {
+    await using volume = await mounted()
+    const { root, driver } = volume
     await seedDir(volume, "out")
+    await seedFile(volume, "/out/file", "before")
 
-    await held.release()
-    const result = await write.work
-    expect(result.durable).toBe(true)
-    expect(await readText(volume, "out/file")).toBe("after")
-    expect(await readText(volume, "old/file")).toBe("before")
-    expect(stageOpens).toBe(1)
-    expect(stageAppends).toBe(1)
-    const durableBatch = events.batches.find((batch) => batch.kind === "durable")
-    expect(durableBatch).toMatchObject({
-      kind: "durable",
-      receipt: { volume: driver.volumeId, throughMutation: driver.currentMutationSeq() },
-    })
-  } finally {
-    volume.disk.resume()
-  }
-})
+    let stageOpens = 0
+    let stageAppends = 0
+    const origOpen = driver.openFileStage.bind(driver)
+    const origAppend = driver.appendFileStage.bind(driver)
+    driver.openFileStage = (...args) => {
+      stageOpens++
+      return origOpen(...args)
+    }
+    driver.appendFileStage = (...args) => {
+      stageAppends++
+      return origAppend(...args)
+    }
+
+    const held = await holdSync(volume)
+    await using events = watch(root)
+    try {
+      const write = observe(hostWrite(volume, "/out/file", payload, { durable: true }))
+      await drain()
+      expect(write.done()).toBe(false)
+
+      await root.rename("out", "old")
+      await seedDir(volume, "out")
+
+      await held.release()
+      const result = await write.work
+      expect(result.durable).toBe(true)
+      expect((await root.readFile("out/file")).bytes).toEqual(payload)
+      expect(await readText(volume, "old/file")).toBe("before")
+      expect(stageOpens).toBe(expectedStageOps)
+      expect(stageAppends).toBe(expectedStageOps)
+      const durableBatch = events.batches.find((batch) => batch.kind === "durable")
+      expect(durableBatch).toMatchObject({
+        kind: "durable",
+        receipt: { volume: driver.volumeId, throughMutation: driver.currentMutationSeq() },
+      })
+    } finally {
+      volume.disk.resume()
+    }
+  },
+)
 
 test("host write fails ENOENT if /out is renamed away without replacement during yield", async () => {
   await using volume = await mounted()
@@ -213,11 +230,28 @@ test("visible host write and conditional replace proceed alongside a held sync b
 })
 
 test.each([
-  { label: "durable", durable: true },
-  { label: "visible at pressure limit", durable: false },
+  { label: "durable direct", durable: true, payload: enc.encode("after"), expectedAborts: 0 },
+  {
+    label: "durable staged",
+    durable: true,
+    payload: new Uint8Array(COMPLETE_FILE_DIRECT_MAX_BYTES).fill(0x62),
+    expectedAborts: 1,
+  },
+  {
+    label: "visible at pressure limit direct",
+    durable: false,
+    payload: enc.encode("after"),
+    expectedAborts: 0,
+  },
+  {
+    label: "visible at pressure limit staged",
+    durable: false,
+    payload: new Uint8Array(COMPLETE_FILE_DIRECT_MAX_BYTES).fill(0x63),
+    expectedAborts: 1,
+  },
 ])(
   "host write fails EXDEV and writes nothing when tmpfs is mounted at /out during yield ($label)",
-  async ({ durable }) => {
+  async ({ durable, payload, expectedAborts }) => {
     await using volume = await mounted()
     const { engine, driver } = volume
     await seedDir(volume, "out")
@@ -232,7 +266,7 @@ test.each([
 
     const held = await holdSync(volume)
     const stopPressure = durable ? undefined : engine.onDriverChange(() => {})
-    if (!durable) {
+    const fillPressure = async () => {
       const filler = await engine.openPath("/pressure-fill", {
         access: "write",
         create: true,
@@ -244,9 +278,21 @@ test.each([
         await filler.close()
       }
     }
+    if (!durable && expectedAborts === 0) {
+      await fillPressure()
+    } else if (!durable) {
+      // A >= 256 KiB stage spills pending blocks during appendFileStage; refill pressure once
+      // staging completes so commitFileStage still enters above PRESSURE_WAIT_BLOCKS.
+      const origAppend = driver.appendFileStage.bind(driver)
+      driver.appendFileStage = async (...args) => {
+        driver.appendFileStage = origAppend
+        await origAppend(...args)
+        await fillPressure()
+      }
+    }
     let mountId: string | undefined
     try {
-      const write = observe(hostWrite(volume, "/out/file", "after", { durable }))
+      const write = observe(hostWrite(volume, "/out/file", payload, { durable }))
       await drain()
       expect(write.done()).toBe(false)
 
@@ -254,7 +300,7 @@ test.each([
 
       await held.release()
       await expect(write.work).rejects.toMatchObject({ errno: Errno.EXDEV })
-      expect(stageAborts).toBe(1)
+      expect(stageAborts).toBe(expectedAborts)
       expect(
         await tmpfs.lookup(
           { uid: 0, gid: 0, groups: [], contextKey: 0, umask: 0 },
@@ -273,41 +319,44 @@ test.each([
   },
 )
 
-test("host write fails EROFS and aborts stage when a read-only mount covers /out during yield", async () => {
-  await using volume = await mounted()
-  const { engine, driver } = volume
-  await seedDir(volume, "out")
-  await seedFile(volume, "/out/file", "before")
-  await seedDir(volume, "ro-src")
-  const roRoot = await engine.openRoot("/ro-src")
-  let stageAborts = 0
-  const origAbort = driver.abortFileStage.bind(driver)
-  driver.abortFileStage = (stage) => {
-    stageAborts++
-    return origAbort(stage)
-  }
+test.each(HOST_RETRY_PAYLOADS)(
+  "host write fails EROFS and cleans up when a read-only mount covers /out during yield ($label)",
+  async ({ payload, expectedStageOps }) => {
+    await using volume = await mounted()
+    const { engine, driver } = volume
+    await seedDir(volume, "out")
+    await seedFile(volume, "/out/file", "before")
+    await seedDir(volume, "ro-src")
+    const roRoot = await engine.openRoot("/ro-src")
+    let stageAborts = 0
+    const origAbort = driver.abortFileStage.bind(driver)
+    driver.abortFileStage = (stage) => {
+      stageAborts++
+      return origAbort(stage)
+    }
 
-  const held = await holdSync(volume)
-  let mountId: string | undefined
-  try {
-    const write = observe(hostWrite(volume, "/out/file", "after", { durable: true }))
-    await drain()
-    expect(write.done()).toBe(false)
+    const held = await holdSync(volume)
+    let mountId: string | undefined
+    try {
+      const write = observe(hostWrite(volume, "/out/file", payload, { durable: true }))
+      await drain()
+      expect(write.done()).toBe(false)
 
-    mountId = (await engine.bindMount(roRoot, "/out", { readOnly: true })).id
+      mountId = (await engine.bindMount(roRoot, "/out", { readOnly: true })).id
 
-    await held.release()
-    await expect(write.work).rejects.toMatchObject({ errno: Errno.EROFS })
-    expect(stageAborts).toBe(1)
-    await engine.unmount(mountId)
-    mountId = undefined
-    expect(await readText(volume, "out/file")).toBe("before")
-  } finally {
-    if (mountId) await engine.unmount(mountId).catch(() => {})
-    await roRoot.close()
-    volume.disk.resume()
-  }
-})
+      await held.release()
+      await expect(write.work).rejects.toMatchObject({ errno: Errno.EROFS })
+      expect(stageAborts).toBe(expectedStageOps)
+      await engine.unmount(mountId)
+      mountId = undefined
+      expect(await readText(volume, "out/file")).toBe("before")
+    } finally {
+      if (mountId) await engine.unmount(mountId).catch(() => {})
+      await roRoot.close()
+      volume.disk.resume()
+    }
+  },
+)
 
 test("conditional write fails EXDEV and writes nothing when tmpfs is mounted at /out during yield", async () => {
   await using volume = await mounted()

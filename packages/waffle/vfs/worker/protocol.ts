@@ -197,13 +197,14 @@ export const RemoteMethod = objectFreeze({
   FILL_PENDING: "fillPending",
   REPLACE_FILE: "replaceFile",
   REPLACE_CONTENT: "replaceContent",
+  STAT_MANY: "statMany",
   ABORT: "abort",
   WATCH: "watch",
   READDIR: "readdir",
   READ: "read",
 } as const)
 
-/** These methods take ownership of their second argument on success. */
+/** These methods take ownership of their second argument on success when it is a FileStage. */
 export function consumesFileStage(method: string): boolean {
   return (
     method === RemoteMethod.REPLACE_FILE ||

@@ -193,6 +193,29 @@ function hostWrite(
   })
 }
 
+function injectNextStaleReplace(
+  driver: StaleReplaceTmpfsDriver | DiskfsDriver,
+  staged: boolean,
+): void {
+  if (driver instanceof StaleReplaceTmpfsDriver) {
+    driver.failNextReplaceStale = true
+    return
+  }
+  if (staged) {
+    const orig = driver.replaceContentFromStage.bind(driver)
+    driver.replaceContentFromStage = async () => {
+      driver.replaceContentFromStage = orig
+      throw new VfsErrnoError(Errno.ESTALE, "injected diskfs staged stale replace")
+    }
+    return
+  }
+  const orig = driver.replaceContentComplete.bind(driver)
+  driver.replaceContentComplete = async () => {
+    driver.replaceContentComplete = orig
+    throw new VfsErrnoError(Errno.ESTALE, "injected diskfs direct stale replace")
+  }
+}
+
 const BACKENDS: readonly BackendKind[] = ["tmpfs", "diskfs"]
 
 test.each(BACKENDS)(
@@ -375,6 +398,52 @@ test.each(BACKENDS)(
 )
 
 test.each(BACKENDS)(
+  "queued ordinary write following a cross-mount trailing-slash rename fails EISDIR before EXDEV (%s)",
+  async (kind) => {
+    const { engine, root } = await openBackend(kind)
+    const other = new TmpfsDriver({ rootMode: 0o777 })
+    try {
+      await root.mkdir("out")
+      await root.chmod("out", 0o777)
+      await seedFile(engine, "/out/file", "before")
+      await root.symlink("/out/file", "out/link")
+      const otherMount = await engine.mount({ at: "/other", driver: other, createMountPoint: true })
+      await root.symlink("/other/target/", "out/slashed-cross")
+
+      const holdEntered = Promise.withResolvers<void>()
+      const holdRelease = Promise.withResolvers<void>()
+      const holder = engine.runPathPublish(
+        encodeBytePath("/out/file"),
+        { caller: ROOT_CALLER, followFinalSymlink: false, requireParentWrite: false },
+        async () => {
+          holdEntered.resolve()
+          await holdRelease.promise
+        },
+      )
+      await holdEntered.promise
+
+      // Queue rename replacing /out/link with the cross-mount trailing-slash symlink ahead of write.
+      const swap = observe(root.rename("out/slashed-cross", "out/link"))
+      const write = observe(hostWrite(engine, "/out/link", enc.encode("after")))
+      await drain()
+      expect(swap.done()).toBe(false)
+      expect(write.done()).toBe(false)
+
+      holdRelease.resolve()
+      await holder
+      await swap.work
+
+      await expect(write.work).rejects.toMatchObject({ errno: Errno.EISDIR })
+      expect(await readText(engine, "/out/file")).toBe("before")
+      expect(await other.lookup(ROOT_CALLER, other.rootInode, enc.encode("target"))).toBeUndefined()
+      await engine.unmount(otherMount.id)
+    } finally {
+      await root.close()
+    }
+  },
+)
+
+test.each(BACKENDS)(
   "conditional write enforces followFinalSymlink:false, mapConditionalResolveError, and ESTALE->EAGAIN (%s)",
   async (kind) => {
     const { engine, driver, root } = await openBackend(kind)
@@ -435,15 +504,7 @@ test.each(BACKENDS)(
       ).rejects.toMatchObject({ errno: Errno.EAGAIN })
 
       // ESTALE from driver replace maps to EAGAIN and leaves no leaked stage on diskfs.
-      if (driver instanceof StaleReplaceTmpfsDriver) {
-        driver.failNextReplaceStale = true
-      } else {
-        const origReplace = driver.replaceContentFromStage.bind(driver)
-        driver.replaceContentFromStage = async () => {
-          driver.replaceContentFromStage = origReplace
-          throw new VfsErrnoError(Errno.ESTALE, "injected diskfs stale replace")
-        }
-      }
+      injectNextStaleReplace(driver, false)
       await expect(
         replaceWholeFileIfMatches(
           engine,
@@ -456,7 +517,21 @@ test.each(BACKENDS)(
         ),
       ).rejects.toMatchObject({ errno: Errno.EAGAIN })
       expect(await readText(engine, "/out/target")).toBe("match")
+
       if (driver instanceof DiskfsDriver) {
+        injectNextStaleReplace(driver, true)
+        await expect(
+          replaceWholeFileIfMatches(
+            engine,
+            "/out/target",
+            new Uint8Array(STAGE_SPILL_BYTES).fill(0x55),
+            false,
+            enc.encode("match"),
+            undefined,
+            undefined,
+          ),
+        ).rejects.toMatchObject({ errno: Errno.EAGAIN })
+        expect(await readText(engine, "/out/target")).toBe("match")
         expect(diskInternals(driver).activeStages.size).toBe(0)
       }
     } finally {

@@ -60,7 +60,9 @@ import {
 import {
   deleteStageRecord,
   encodeOpIdKey,
+  hashBytesSha256,
   recordOperationReceipt,
+  writeCompleteFileBlocks,
   type DiskfsStageHost,
   type FileStageHandle,
 } from "./stages.js"
@@ -329,48 +331,47 @@ export interface DiskfsPublicOpResult {
   readonly replayedCommit?: bigint
 }
 
-/**
- * Atomically replace an existing unsealed regular file's contents from a finished FileStage
- * using CoW B+tree re-keying (zero intermediate truncated state, durable receipt on opId).
- */
-export async function applyDiskfsReplaceContent(
+async function checkReplaceContentReceipt(
   host: DiskfsStageHost,
-  stage: FileStageHandle,
+  binding: Uint8Array,
+  opId: string | undefined,
+  stage?: FileStageHandle,
+): Promise<DiskfsPublicOpResult | undefined> {
+  if (opId === undefined) return undefined
+  const key = encodeOpIdKey(opId)
+  const existingRec = await host.btree.get(host.roots.receipts, key)
+  if (!existingRec) return undefined
+  const rec = decodeReceipt(existingRec)
+  if (!bytesEqual(rec.bindingDigest, binding)) {
+    throw new VfsErrnoError(Errno.EINVAL, "RECEIPT_CONFLICT: opId content or target mismatch")
+  }
+  const committedRec = await host.btree.get(host.committedReceiptsRoot, key)
+  // Idempotent retry: delete any unused stage and replay the stored receipt without touching
+  // live inodes. The caller closes the stage once the operation is visible.
+  if (stage) await deleteStageRecord(host, stage)
+  return {
+    mutationSeq: rec.mutationSeq,
+    targetIno: rec.targetIno,
+    entryVersion: rec.entryVersion,
+    replayed: true,
+    replayedDurable: committedRec !== undefined,
+    replayedCommit: rec.commitSequence,
+  }
+}
+
+async function validateReplaceContentTarget(
+  host: DiskfsStageHost,
   parentIno: InodeId,
   name: Uint8Array,
+  size: bigint,
+  contentDigest: Uint8Array,
   options: DiskfsReplaceContentOptions,
-): Promise<DiskfsPublicOpResult> {
-  validateEntryName(name)
-  const contentDigest = stage.contentHash.digest()
-  const binding = makeOpBinding(
-    "replaceContent",
-    parentIno,
-    name,
-    contentDigest,
-    options.linkChainTag,
-  )
-  if (options.opId !== undefined) {
-    const key = encodeOpIdKey(options.opId)
-    const existingRec = await host.btree.get(host.roots.receipts, key)
-    if (existingRec) {
-      const rec = decodeReceipt(existingRec)
-      if (!bytesEqual(rec.bindingDigest, binding)) {
-        throw new VfsErrnoError(Errno.EINVAL, "RECEIPT_CONFLICT: opId content or target mismatch")
-      }
-      const committedRec = await host.btree.get(host.committedReceiptsRoot, key)
-      // Idempotent retry: delete the unused stage and replay the stored receipt without touching
-      // live inodes. The caller closes the stage once the operation is visible.
-      await deleteStageRecord(host, stage)
-      return {
-        mutationSeq: rec.mutationSeq,
-        targetIno: rec.targetIno,
-        entryVersion: rec.entryVersion,
-        replayed: true,
-        replayedDurable: committedRec !== undefined,
-        replayedCommit: rec.commitSequence,
-      }
-    }
-  }
+): Promise<{
+  readonly dirEntry: ReturnType<typeof decodeDirEntry>
+  readonly target: DiskInode
+  readonly filling: boolean
+  readonly inline: boolean
+}> {
   const existingRaw = await host.btree.get(
     host.roots.dirEntries,
     encodeDirEntryKey(parentIno, name),
@@ -391,12 +392,107 @@ export async function applyDiskfsReplaceContent(
   if (options.ifSingleLink && target.nlink > 1n) {
     throw new VfsErrnoError(Errno.EAGAIN, "Target has multiple hardlinks (ifSingleLink)")
   }
-
   const filling = options.fill !== undefined
-  if (filling)
-    verifyFill(host.toRecord(target), options.fill, stage.size, digestToHex(contentDigest))
+  if (filling) {
+    verifyFill(host.toRecord(target), options.fill, size, digestToHex(contentDigest))
+  }
   // Give even a short pending file a real block. Its advertised st_blocks survives the fill.
-  const inline = stage.size <= BigInt(INLINE_DATA_MAX_BYTES) && (!filling || !stage.size)
+  const inline = size <= BigInt(INLINE_DATA_MAX_BYTES) && (!filling || !size)
+  return { dirEntry, target, filling, inline }
+}
+
+async function finalizeReplaceContentTarget(
+  host: DiskfsStageHost,
+  parentIno: InodeId,
+  dirEntry: ReturnType<typeof decodeDirEntry>,
+  target: DiskInode,
+  size: bigint,
+  contentDigest: Uint8Array,
+  binding: Uint8Array,
+  filling: boolean,
+  options: DiskfsReplaceContentOptions,
+  stageCleanup?: { readonly inode: InodeId; readonly stageId: bigint },
+): Promise<DiskfsPublicOpResult> {
+  target.size = size
+  target.verifiedDigest = new Uint8Array(contentDigest)
+  delete target.pending
+  if (!filling) {
+    const now = nowNs()
+    target.mtimeNs = now
+    target.ctimeNs = now
+    target.contentVersion = host.nextContentVersion(target.contentVersion)
+    target.metadataVersion = host.nextMetadataVersion(target.metadataVersion)
+  }
+  await host.putInode(target)
+
+  if (stageCleanup) {
+    // Remove stage inode & stage registry entry (its data blocks are now owned by target.ino)
+    await host.deleteInodeAndBlocks(stageCleanup.inode)
+    host.roots.stages = await host.btree.delete(
+      host.roots.stages,
+      encodeU64Key(KeyTag.STAGE, stageCleanup.stageId),
+    )
+    host.onStageRemoved()
+  }
+
+  const mutSeq = host.nextMutationSeq()
+  const rec = host.toRecord(target)
+  const entryVersion = appendLinkChainTag(
+    {
+      file: rec.fileIdentity,
+      entry: host.formatEntryVersion(parentIno, dirEntry.entryVersion),
+      content: rec.contentVersion,
+      metadata: rec.metadataVersion,
+    },
+    options.linkChainTag,
+  )
+  if (options.opId !== undefined) {
+    await recordOperationReceipt(
+      host,
+      options.opId,
+      new Uint8Array(0),
+      binding,
+      target.ino,
+      mutSeq,
+      entryVersion,
+      "published",
+    )
+  }
+  host.markDirty()
+  return { mutationSeq: mutSeq, targetIno: rec.ino, inode: rec, entryVersion }
+}
+
+/**
+ * Atomically replace an existing unsealed regular file's contents from a finished FileStage
+ * using CoW B+tree re-keying (zero intermediate truncated state, durable receipt on opId).
+ */
+export async function applyDiskfsReplaceContent(
+  host: DiskfsStageHost,
+  stage: FileStageHandle,
+  parentIno: InodeId,
+  name: Uint8Array,
+  options: DiskfsReplaceContentOptions,
+): Promise<DiskfsPublicOpResult> {
+  validateEntryName(name)
+  const contentDigest = stage.contentHash.digest()
+  const binding = makeOpBinding(
+    "replaceContent",
+    parentIno,
+    name,
+    contentDigest,
+    options.linkChainTag,
+  )
+  const replayed = await checkReplaceContentReceipt(host, binding, options.opId, stage)
+  if (replayed) return replayed
+
+  const { dirEntry, target, filling, inline } = await validateReplaceContentTarget(
+    host,
+    parentIno,
+    name,
+    stage.size,
+    contentDigest,
+    options,
+  )
   // Finalize stage tail into stage's own fileBlocks first when paged
   const stageNode = await host.requireInode(stage.inode)
   if (stage.tailUsed > 0 && !inline) {
@@ -424,51 +520,76 @@ export async function applyDiskfsReplaceContent(
     target.blocks = await rekeyStageBlocks(host, stage.inode, target.ino)
   }
 
-  target.size = stage.size
-  target.verifiedDigest = new Uint8Array(contentDigest)
-  delete target.pending
-  if (!filling) {
-    const now = nowNs()
-    target.mtimeNs = now
-    target.ctimeNs = now
-    target.contentVersion = host.nextContentVersion(target.contentVersion)
-    target.metadataVersion = host.nextMetadataVersion(target.metadataVersion)
-  }
-  await host.putInode(target)
-
-  // Remove stage inode & stage registry entry (its data blocks are now owned by target.ino)
-  await host.deleteInodeAndBlocks(stageNode.ino)
-  host.roots.stages = await host.btree.delete(
-    host.roots.stages,
-    encodeU64Key(KeyTag.STAGE, stage.stageId),
+  return finalizeReplaceContentTarget(
+    host,
+    parentIno,
+    dirEntry,
+    target,
+    stage.size,
+    contentDigest,
+    binding,
+    filling,
+    options,
+    { inode: stageNode.ino, stageId: stage.stageId },
   )
-  host.onStageRemoved()
+}
 
-  const mutSeq = host.nextMutationSeq()
-  const rec = host.toRecord(target)
-  const entryVersion = appendLinkChainTag(
-    {
-      file: rec.fileIdentity,
-      entry: host.formatEntryVersion(parentIno, dirEntry.entryVersion),
-      content: rec.contentVersion,
-      metadata: rec.metadataVersion,
-    },
+/**
+ * Atomically replace an existing unsealed regular file's contents from complete bytes in one
+ * savepoint without opening a FileStage (zero stage records, identical receipt binding).
+ */
+export async function applyDiskfsReplaceContentComplete(
+  host: DiskfsStageHost,
+  bytes: Uint8Array,
+  parentIno: InodeId,
+  name: Uint8Array,
+  options: DiskfsReplaceContentOptions,
+): Promise<DiskfsPublicOpResult> {
+  validateEntryName(name)
+  const size = BigInt(bytes.byteLength)
+  if (size > MAX_FILE_SIZE) throw new VfsErrnoError(Errno.EFBIG, "File offset exceeds maximum size")
+  const contentDigest = hashBytesSha256(bytes)
+  const binding = makeOpBinding(
+    "replaceContent",
+    parentIno,
+    name,
+    contentDigest,
     options.linkChainTag,
   )
-  if (options.opId !== undefined) {
-    await recordOperationReceipt(
-      host,
-      options.opId,
-      new Uint8Array(0),
-      binding,
-      target.ino,
-      mutSeq,
-      entryVersion,
-      "published",
-    )
+  const replayed = await checkReplaceContentReceipt(host, binding, options.opId)
+  if (replayed) return replayed
+
+  const { dirEntry, target, filling, inline } = await validateReplaceContentTarget(
+    host,
+    parentIno,
+    name,
+    size,
+    contentDigest,
+    options,
+  )
+  host.roots.fileBlocks = await host.btree.deletePrefix(
+    host.roots.fileBlocks,
+    encodeFileBlockPrefix(target.ino),
+  )
+  if (inline) {
+    target.inlineData = new Uint8Array(bytes)
+    target.blocks = 0n
+  } else {
+    delete target.inlineData
+    target.blocks = await writeCompleteFileBlocks(host, target.ino, bytes)
   }
-  host.markDirty()
-  return { mutationSeq: mutSeq, targetIno: rec.ino, inode: rec, entryVersion }
+
+  return finalizeReplaceContentTarget(
+    host,
+    parentIno,
+    dirEntry,
+    target,
+    size,
+    contentDigest,
+    binding,
+    filling,
+    options,
+  )
 }
 
 async function rekeyStageBlocks(

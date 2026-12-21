@@ -158,7 +158,8 @@ function publishHostWholeFile(
     driver,
     bytes: publish.bytes,
     durable,
-    stageMeta: meta,
+    stageMeta: { mode: meta.mode, uid: meta.uid, gid: meta.gid },
+    rejectTrailingSlash: { errno: Errno.EISDIR, message: "Not a file path" },
     enterPublish: (run) =>
       engine.runPathPublish(
         publish.path,
@@ -171,16 +172,9 @@ function publishHostWholeFile(
         run,
       ),
     prepare: async (ctx) => {
-      if (ctx.trailingSlash) throw new VfsErrnoError(Errno.EISDIR, "Not a file path")
       const replace = await replacesExisting(ctx, publish, HOST_CREATE_CALLER)
       if (replace) return { kind: CompleteFilePublishKind.REPLACE_CONTENT }
-      return {
-        kind: CompleteFilePublishKind.REPLACE_FILE,
-        exclusive: true,
-        mode: meta.mode,
-        uid: meta.uid,
-        gid: meta.gid,
-      }
+      return { kind: CompleteFilePublishKind.REPLACE_FILE, exclusive: true }
     },
     onPublished: async (ctx, published) => {
       const replace = published.kind === CompleteFilePublishKind.REPLACE_CONTENT

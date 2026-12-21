@@ -1,7 +1,6 @@
 import { HostPathRequests, appendPage } from "./host/path-requests.js"
 import { runtimeOpfsIoHost, type OpfsOwner } from "../diskfs/opfs-io-host.js"
-import { OwnerLossReason, VfsError, vfsErrorFromWire, wireVfsError } from "../runtime-error.js"
-import { VfsErrorCode } from "../shared/error-code.js"
+import { OwnerLossReason, VfsError, wireVfsError } from "../runtime-error.js"
 import { VfsOwnerLostError } from "../shared/owner-lost.js"
 import type { ExecSelection } from "../kernel/exec-successor.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
@@ -13,7 +12,7 @@ import {
 } from "../../core/worker-exit-lock.js"
 import { LifetimeAnchors, lifetimeLocks } from "../../core/lifetime.js"
 import { MessageChannelConstructor } from "../../proc/intrinsics/host.js"
-import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
+import { Errno, VfsErrnoError } from "../errno.js"
 import type { LastRefDrop } from "../kernel/ofd.js"
 import type { ImageRecord } from "../kernel/image-record.js"
 import type { TaskBinding } from "../kernel/task-binding.js"
@@ -38,7 +37,6 @@ import type {
   PendingHandler,
 } from "../types.js"
 import {
-  REPLY_SEND_FAILED,
   OpfsLeaseEvent,
   ViewPortMessageKind,
   type ViewPortReply,
@@ -48,7 +46,6 @@ import {
   type PageAnswer,
   type OpfsLease,
   ReplySendError,
-  UnsupportedFormatError,
   type AdmittedGuestLane,
   type ServedPipe,
   type SpawnedLaneReply,
@@ -88,6 +85,7 @@ import {
   openReadRectsChannel,
   type ProducerMemoryHandler,
 } from "./host-client-shared.js"
+import { decodeWorkerError } from "./host/error-codec.js"
 import { RemoteObjectClient } from "./remote-client.js"
 import type {
   LazyPathMaterializer,
@@ -196,13 +194,16 @@ export class VfsWorkerHostClient extends HostPathRequests {
   private readonly lazyPaths: LazyPathsHost
   /** Page proxies of kernel objects, mapped back to their kernel handle. */
   private readonly remotes = new RemoteObjectClient(
-    (handle, method, args) =>
-      this.call({
-        type: KernelRequestType.OBJECT_CALL,
-        handle,
-        method,
-        args,
-      }) as Promise<RemoteValue>,
+    (handle, method, args, transfer) =>
+      this.call(
+        {
+          type: KernelRequestType.OBJECT_CALL,
+          handle,
+          method,
+          args,
+        },
+        transfer,
+      ) as Promise<RemoteValue>,
   )
   private nextId = 1
   private disposed = false
@@ -1650,15 +1651,6 @@ function isolate(callback: () => void): void {
   } catch {
     // The callback's owner reports its own failures; cleanup continues.
   }
-}
-
-function decodeWorkerError(msg: Extract<KernelWorkerResponse, { readonly ok: false }>): Error {
-  if (msg.vfsError) return vfsErrorFromWire(msg.vfsError, msg.message)
-  if (msg.code === VfsErrorCode.UnsupportedFormat) return new UnsupportedFormatError(msg.message)
-  if (msg.code === REPLY_SEND_FAILED) return new ReplySendError(msg.message, msg.succeeded === true)
-  if (msg.code === VfsErrorCode.OwnerLost) return new VfsOwnerLostError(msg.message)
-  if (msg.errno !== undefined) return new VfsErrnoError(msg.errno as ErrnoCode, msg.message)
-  return new Error(msg.message)
 }
 
 function isAcquiredLeaseResult(value: unknown): value is { readonly leaseId: number } {

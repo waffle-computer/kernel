@@ -1,4 +1,8 @@
 import { Errno, VfsErrnoError } from "../errno.js"
+import { runWithTrustedWireBuffers } from "../public/complete-inputs.js"
+import type { StatManyOutcome } from "../public/types.js"
+import { mapStatManyErrors } from "./host/error-codec.js"
+import { encodeWorkerError } from "./page-replies.js"
 import {
   consumesFileStage,
   KernelRequestType,
@@ -14,6 +18,7 @@ import {
 /** Public Spec §12 members the page may invoke on a kernel object; nothing TS-private. */
 const REMOTE_METHODS = new Set([
   "stat",
+  RemoteMethod.STAT_MANY,
   "open",
   "openRevision",
   "readFile",
@@ -159,18 +164,25 @@ export class RemoteObjectTable {
     )
     let result: unknown
     try {
-      result = await (fn as (...a: unknown[]) => unknown).apply(target, resolved)
+      result = await runWithTrustedWireBuffers(() =>
+        (fn as (...a: unknown[]) => unknown).apply(target, resolved),
+      )
     } catch (error) {
       // Like close(2), a terminal call consumes the object even when it reports a failure.
       if (RELEASING_METHODS.has(method)) this.release(handle)
       throw error
     }
     if (RELEASING_METHODS.has(method) || isFinishedStep(method, result)) this.release(handle)
-    if (consumesFileStage(method)) {
-      const [, stage] = args
-      this.release((stage as RemoteHandleArg).remoteHandle)
+    if (consumesFileStage(method) && isRemoteHandleArg(args[1])) {
+      this.release(args[1].remoteHandle)
     }
     if (readInto) return { kind: RemoteValueKind.READ, bytes: readInto.subarray(0, Number(result)) }
+    if (method === RemoteMethod.STAT_MANY) {
+      return {
+        kind: RemoteValueKind.VALUE,
+        value: mapStatManyErrors(result as readonly StatManyOutcome[], encodeWorkerError),
+      }
+    }
     const encoded = this.encode(result)
     if (method === RemoteMethod.WATCH && encoded.kind === RemoteValueKind.REMOTE) {
       if (this.watchesEnded) return this.endedWatch(encoded.ref.handle, result as object)
@@ -199,6 +211,10 @@ export class RemoteObjectTable {
     this.endedWatches.clear()
     for (const value of remaining) await closeRemote(value).catch(() => {})
   }
+}
+
+function isRemoteHandleArg(arg: unknown): arg is RemoteHandleArg {
+  return typeof arg === "object" && arg !== null && "remoteHandle" in arg
 }
 
 function readBuffer(arg: unknown): Uint8Array | undefined {

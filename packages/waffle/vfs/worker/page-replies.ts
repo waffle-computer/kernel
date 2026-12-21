@@ -17,6 +17,7 @@ import {
   type KernelWorkerRequest,
   type KernelWorkerResponse,
 } from "./protocol.js"
+import type { WireWorkerError } from "./host/error-codec.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 
 // Charge two bytes per UTF-16 code unit plus room for each entry's metadata and framing.
@@ -122,28 +123,28 @@ export function reportPageReplyFailure(error: unknown): void {
   })
 }
 
-export function formatErrorResponse(
-  id: number,
-  err: unknown,
-): Extract<KernelWorkerResponse, { ok: false }> {
+export function encodeWorkerError(err: unknown): WireWorkerError {
   if (
     err instanceof UnsupportedFormatError ||
     (err instanceof CorruptDiskError && err.code === VfsErrorCode.UnsupportedFormat)
   ) {
-    return { id, ok: false, code: err.code, message: err.message }
+    return { code: err.code, message: err.message }
   }
   // Diskfs volumes in the kernel Worker are OPFS volumes.
   if (err instanceof CorruptDiskError && err.code === VfsErrorCode.CorruptDisk) {
-    return { id, ok: false, vfsError: { code: err.code, vfs: OPFS_VFS }, message: err.message }
+    return { vfsError: { code: err.code, vfs: OPFS_VFS }, message: err.message }
   }
-  if (err instanceof VfsError)
-    return { id, ok: false, vfsError: wireVfsError(err), message: err.message }
-  if (err instanceof VfsOwnerLostError)
-    return { id, ok: false, code: err.code, message: err.message }
-  if (isVfsErrnoError(err)) {
-    return { id, ok: false, errno: err.errno, message: err.message }
-  }
-  return { id, ok: false, message: err instanceof Error ? err.message : String(err) }
+  if (err instanceof VfsError) return { vfsError: wireVfsError(err), message: err.message }
+  if (err instanceof VfsOwnerLostError) return { code: err.code, message: err.message }
+  if (isVfsErrnoError(err)) return { errno: err.errno, message: err.message }
+  return { message: err instanceof Error ? err.message : String(err) }
+}
+
+export function formatErrorResponse(
+  id: number,
+  err: unknown,
+): Extract<KernelWorkerResponse, { ok: false }> {
+  return { id, ok: false, ...encodeWorkerError(err) }
 }
 
 export async function postPageReply(

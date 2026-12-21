@@ -1,5 +1,12 @@
 import { Errno, VfsErrnoError } from "../errno.js"
 import {
+  prepareStatManyCall,
+  snapshotBytePath,
+  snapshotOwnedBytes,
+  snapshotPublishOptions,
+} from "../public/complete-inputs.js"
+import { reviveStatManyResult, type WireStatManyOutcome } from "./host/error-codec.js"
+import {
   consumesFileStage,
   RemoteMethod,
   RemoteValueKind,
@@ -16,6 +23,12 @@ export function definedOptions<T extends object>(options: T): Partial<T> {
   return out
 }
 
+interface PreparedWireCall {
+  readonly wire: readonly unknown[]
+  readonly transfer: Transferable[] | undefined
+  readonly stageProxy: object | undefined
+}
+
 /**
  * Page-side proxy client for kernel `RemoteObjectTable` handles (`RootedFilesystem` roots,
  * handles, and async iterators).
@@ -30,6 +43,7 @@ export class RemoteObjectClient {
       handle: number,
       method: string,
       args: readonly unknown[],
+      transfer?: Transferable[],
     ) => Promise<RemoteValue>,
   ) {}
 
@@ -148,19 +162,81 @@ export class RemoteObjectClient {
     return iterator
   }
 
+  private resolveWireArg(arg: unknown): unknown {
+    const remote = typeof arg === "object" && arg !== null ? this.handles.get(arg) : undefined
+    return remote === undefined ? arg : { remoteHandle: remote }
+  }
+
+  private isKnownProxy(arg: unknown): arg is object {
+    return typeof arg === "object" && arg !== null && this.handles.has(arg)
+  }
+
+  private prepareWireCall(method: string, args: readonly unknown[]): PreparedWireCall {
+    if (method === RemoteMethod.REPLACE_FILE || method === RemoteMethod.REPLACE_CONTENT) {
+      return this.preparePublishWireCall(method === RemoteMethod.REPLACE_CONTENT, args)
+    }
+    if (method === RemoteMethod.STAT_MANY) {
+      return this.prepareStatManyWireCall(args)
+    }
+    const wire = Array.from(args, (arg) => this.resolveWireArg(arg))
+    const stageProxy = consumesFileStage(method) && this.isKnownProxy(args[1]) ? args[1] : undefined
+    return { wire, transfer: undefined, stageProxy }
+  }
+
+  private preparePublishWireCall(
+    isReplaceContent: boolean,
+    args: readonly unknown[],
+  ): PreparedWireCall {
+    const [rawPath, rawSource, rawOptions] = args
+    if (rawSource instanceof Uint8Array) {
+      const options = snapshotPublishOptions(rawOptions, isReplaceContent, !isReplaceContent)
+      const path = snapshotBytePath(rawPath, false)
+      const bytes = snapshotOwnedBytes(rawSource, false)
+      const transfer: Transferable[] = []
+      if (path instanceof Uint8Array && path.byteLength > 0) transfer.push(path.buffer)
+      if (bytes.byteLength > 0) transfer.push(bytes.buffer)
+      return {
+        wire: [path, bytes, options],
+        transfer: transfer.length > 0 ? transfer : undefined,
+        stageProxy: undefined,
+      }
+    }
+    if (this.isKnownProxy(rawSource)) {
+      const options = snapshotPublishOptions(rawOptions, isReplaceContent, false)
+      const path = snapshotBytePath(rawPath, false)
+      const transfer = path instanceof Uint8Array && path.byteLength > 0 ? [path.buffer] : undefined
+      return {
+        wire: [path, { remoteHandle: this.handles.get(rawSource)! }, options],
+        transfer,
+        stageProxy: rawSource,
+      }
+    }
+    throw new VfsErrnoError(Errno.EINVAL, "source must be a FileStage or Uint8Array")
+  }
+
+  private prepareStatManyWireCall(args: readonly unknown[]): PreparedWireCall {
+    const prepared = prepareStatManyCall(args[0], args[1], false)
+    const transfer: Transferable[] = []
+    for (const path of prepared.paths) {
+      if (path instanceof Uint8Array && path.byteLength > 0) transfer.push(path.buffer)
+    }
+    return {
+      wire: [prepared.paths, { follow: prepared.follow }],
+      transfer: transfer.length > 0 ? transfer : undefined,
+      stageProxy: undefined,
+    }
+  }
+
   private async callRemote(
     handle: number,
     method: string,
     args: readonly unknown[],
   ): Promise<unknown> {
-    const wire = Array.from(args, (arg) => {
-      const remote = typeof arg === "object" && arg !== null ? this.handles.get(arg) : undefined
-      return remote === undefined ? arg : { remoteHandle: remote }
-    })
-    const value = await this.invokeObjectCall(handle, method, wire)
-    if (consumesFileStage(method)) {
-      const [, stage] = args
-      this.consumed.add(stage as object)
+    const { wire, transfer, stageProxy } = this.prepareWireCall(method, args)
+    const value = await this.invokeObjectCall(handle, method, wire, transfer)
+    if (stageProxy !== undefined) this.consumed.add(stageProxy)
+    if (method === RemoteMethod.STAT_MANY && value.kind === RemoteValueKind.VALUE) {
+      return reviveStatManyResult(value.value as readonly WireStatManyOutcome[])
     }
     return this.revive(value)
   }
