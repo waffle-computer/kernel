@@ -124,7 +124,7 @@ export function createStandaloneProcImports(
       if (forkController.inChildMode) return -WASI_ENOSYS
       return options.inherited()[index! >>> 0] ?? -WASI_ENOENT
     },
-    [WasmSleepImport.RESERVE]: unsupportedSleep,
+    [WasmSleepImport.RESERVE]: (_arena, _length) => unsupportedSleep(),
     [WasmSleepImport.RESUME]: unsupportedSleep,
     ...forkImports,
     ...signalHandlers,
