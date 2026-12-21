@@ -3,7 +3,7 @@ import {
   type TtySlotSnapshot,
   type TtyTableView,
   ensureTtyTableBootTime,
-  MAX_PTYS,
+  MAX_PTYS_HARD,
   TTY_GROUP_ID,
 } from "../proc/tty/table.js"
 import { RetainedDirCursorTable, bytesEqual, compareBytes } from "./bytes.js"
@@ -269,11 +269,15 @@ function encodePtsIno(ptsId: number, generation: bigint): InodeId {
   return (generation << 32n) | BigInt(ptsId)
 }
 
+const ASCII_DIGIT_ZERO = 0x30
+const ASCII_DIGIT_NINE = 0x39
+const DECIMAL_RADIX = 10
+
 function decodePtsIno(ino: InodeId): PtsBinding | undefined {
   const generation = ino >> 32n
   if (generation <= 0n) return undefined
   const ptsId = Number(ino & 0xffff_ffffn)
-  if (ptsId < 0 || ptsId >= MAX_PTYS) return undefined
+  if (ptsId < 0 || ptsId >= MAX_PTYS_HARD) return undefined
   return { ptsId, generation }
 }
 
@@ -288,11 +292,16 @@ function livePtsSlot(view: TtyTableView, slot: number): TtySlotSnapshot | undefi
   return info.openable && info.generation !== 0 ? info : undefined
 }
 
-/** Every slot with its decimal name, in the name byte order a directory cursor resumes from. */
-const PTS_SLOTS_BY_NAME = Array.from({ length: MAX_PTYS }, (_, slot) => ({
-  slot,
-  name: utf8Encoder.encode(String(slot)),
-})).toSorted((left, right) => compareBytes(left.name, right.name))
+const ptsSlotNameCache = new Map<number, Uint8Array>()
+
+function ptsSlotNameBytes(slot: number): Uint8Array {
+  let bytes = ptsSlotNameCache.get(slot)
+  if (!bytes) {
+    bytes = utf8Encoder.encode(String(slot))
+    ptsSlotNameCache.set(slot, bytes)
+  }
+  return bytes
+}
 
 /**
  * Every named slave, locked ones included, then `ptmx`, as Linux's devpts lists them. Entries are in
@@ -301,25 +310,31 @@ const PTS_SLOTS_BY_NAME = Array.from({ length: MAX_PTYS }, (_, slot) => ({
 function ptsDirectoryEntries(view: TtyTableView | undefined): DirectoryEntry[] {
   if (!view) return [PTS_PTMX_DIR_ENTRY]
   const entries: DirectoryEntry[] = []
-  for (const { slot, name } of PTS_SLOTS_BY_NAME) {
+  for (let slot = 0; slot < view.capacity; slot++) {
     const info = livePtsSlot(view, slot)
     if (!info) continue
-    entries.push({ name, ino: encodePtsIno(slot, BigInt(info.generation)), kind: NodeKinds.DEVICE })
+    entries.push({
+      name: ptsSlotNameBytes(slot),
+      ino: encodePtsIno(slot, BigInt(info.generation)),
+      kind: NodeKinds.DEVICE,
+    })
   }
+  entries.sort((left, right) => compareBytes(left.name, right.name))
   entries.push(PTS_PTMX_DIR_ENTRY)
   return entries
 }
 
 function parsePtsSlotName(name: Uint8Array): number | undefined {
-  if (name.byteLength === 0 || name.byteLength > 2) return undefined
-  if (name.byteLength === 2 && name[0] === 0x30) return undefined
+  if (name.byteLength === 0) return undefined
+  if (name.byteLength > 1 && name[0] === ASCII_DIGIT_ZERO) return undefined
   let value = 0
   for (let i = 0; i < name.byteLength; i++) {
     const ch = name[i]!
-    if (ch < 0x30 || ch > 0x39) return undefined
-    value = value * 10 + (ch - 0x30)
+    if (ch < ASCII_DIGIT_ZERO || ch > ASCII_DIGIT_NINE) return undefined
+    value = value * DECIMAL_RADIX + (ch - ASCII_DIGIT_ZERO)
+    if (value >= MAX_PTYS_HARD) return undefined
   }
-  return value < MAX_PTYS ? value : undefined
+  return value
 }
 
 function validateTtyTableResolver(
@@ -462,7 +477,7 @@ export class DevfsDriver implements FilesystemDriver {
     const slot = parsePtsSlotName(name)
     if (slot === undefined) return undefined
     const view = this.resolveTtyTable(context)
-    if (!view) return undefined
+    if (!view || slot >= view.capacity) return undefined
     const info = livePtsSlot(view, slot)
     if (!info) return undefined
     const gen = BigInt(info.generation)
@@ -487,7 +502,9 @@ export class DevfsDriver implements FilesystemDriver {
 
   private getattrPts(context: CallerContext, inode: InodeId, pts: PtsBinding): InodeRecord {
     const view = this.resolveTtyTable(context)
-    if (!view) throw new VfsErrnoError(Errno.ENOENT, "PTY slave does not exist")
+    if (!view || pts.ptsId >= view.capacity) {
+      throw new VfsErrnoError(Errno.ENOENT, "PTY slave does not exist")
+    }
     const info = view.readSlot(pts.ptsId)
     if (!info.openable || BigInt(info.generation) !== pts.generation) {
       throw new VfsErrnoError(Errno.ENOENT, "PTY slave generation is no longer openable")

@@ -3,14 +3,7 @@ import { TtyDeviceKind, type TtyDeviceIdentity } from "../../core/filesystem.js"
 import { EINTR } from "../../core/control/errno.ts"
 import { ProcessErrno, ProcessError } from "../../core/control/errors.ts"
 import { type ControlCells, controlLoad, isOwnerFaulted } from "../control.js"
-import {
-  atomicsLoad,
-  atomicsWait,
-  isSharedArrayBuffer,
-  sharedArrayBufferByteLength,
-  typedArrayBuffer,
-  typedArrayByteOffset,
-} from "../intrinsics.ts"
+import { atomicsLoad, atomicsWait, typedArrayBuffer, typedArrayByteOffset } from "../intrinsics.ts"
 import {
   claimedSignalPending,
   isJobStopped,
@@ -28,10 +21,10 @@ import {
   type OwnerTtyRequestReply,
 } from "./endpoint.js"
 import {
+  tryTtyTableCapacity,
   TTY_FORK_CHILD_SIGTTIN,
   TTY_FORK_CHILD_SIGTTOU,
   TTY_JOB_CONTROL_RETRY,
-  TTY_TABLE_BYTES,
   TtyOpenFlag,
   TtyTableView,
 } from "./table.js"
@@ -58,9 +51,8 @@ export function workerProcessTtyTable(transport: WorkerProcessTransport): Shared
     throw new TypeError("Invalid admitted TTY table")
   requireBootstrapClaim(handle as BootstrapClaimed)
   const buffer = handle.buffer
-  if (!isSharedArrayBuffer(buffer) || sharedArrayBufferByteLength(buffer) < TTY_TABLE_BYTES)
-    throw new TypeError("Invalid admitted TTY table")
-  return buffer
+  if (tryTtyTableCapacity(buffer) === undefined) throw new TypeError("Invalid admitted TTY table")
+  return buffer as SharedArrayBuffer
 }
 
 export interface OwnerTtyLaneContext {

@@ -9,13 +9,15 @@ import {
   objectFreeze,
 } from "../../proc/intrinsics/core.js"
 import { OpenAccess } from "../../core/open-access.js"
-import { MAX_RUNTIME_THREADS } from "../../core/control/thread-limits.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { ContextKey, OpenOptions } from "../types.js"
 import {
   atomicsWaitAsync,
   atomicsWaitAsyncFor,
+  isSharedArrayBuffer,
   postCoalescedPortKick,
+  sharedArrayBufferByteLength,
+  sharedArrayBufferGrowable,
   type WaitAsyncResult,
 } from "../../proc/intrinsics/host.js"
 
@@ -33,16 +35,48 @@ export const LANE_CONTROL_BYTES = 4096
 export const LANE_CONTROL_WORDS = LANE_CONTROL_BYTES / Int32Array.BYTES_PER_ELEMENT
 export const LANE_PAYLOAD_BYTES = 65_536
 export const LANE_TOTAL_BYTES = LANE_CONTROL_BYTES + LANE_PAYLOAD_BYTES // 69,632 B (68 KiB)
-/** Guest lanes for running process images, apart from thread images. */
-const PROCESS_IMAGE_LANES = 30
+/** Hard architectural ceiling on guest lanes admitted per filesystem kernel. */
+export const MAX_ADMITTED_LANES_HARD = 1_024
+/** Default guest lanes admitted on bounded runtimes. */
+export const DEFAULT_BOUNDED_ADMITTED_LANES = 256
+/** Default guest lanes admitted on desktop runtimes. */
+export const DEFAULT_DESKTOP_ADMITTED_LANES = 512
+
+/** Fixed byte length of a `VfsEventNotify` SAB for `maxLanes` guest lanes (4 B per slot). */
+export function eventNotifyBytes(maxLanes: number): number {
+  if (!Number.isInteger(maxLanes) || maxLanes < 1 || maxLanes > MAX_ADMITTED_LANES_HARD) {
+    throw new VfsErrnoError(Errno.EINVAL, `maxLanes must be in 1..${MAX_ADMITTED_LANES_HARD}`)
+  }
+  return maxLanes * Int32Array.BYTES_PER_ELEMENT
+}
+
 /**
- * Guest lanes one filesystem kernel admits at once. Every guest image, a process's main image or
- * a thread image, holds one; thread images up to the page cap get lanes beside the process images'.
- * Each lane is allocated and charged when a guest attaches it.
+ * Validate a fixed-length `VfsEventNotify` SAB and derive its lane capacity (`byteLength / 4`).
+ * Explicitly rejects growable `SharedArrayBuffer`s even when their current `byteLength` matches.
  */
-export const MAX_ADMITTED_LANES = PROCESS_IMAGE_LANES + MAX_RUNTIME_THREADS
+export function eventNotifyCapacity(sab: unknown): number {
+  if (!isSharedArrayBuffer(sab) || sharedArrayBufferGrowable(sab)) {
+    throw new VfsErrnoError(Errno.EINVAL, "Invalid event-notify buffer")
+  }
+  const byteLength = sharedArrayBufferByteLength(sab)
+  if (byteLength % Int32Array.BYTES_PER_ELEMENT !== 0) {
+    throw new VfsErrnoError(Errno.EINVAL, "Invalid event-notify buffer size")
+  }
+  const capacity = byteLength / Int32Array.BYTES_PER_ELEMENT
+  if (capacity < 1 || capacity > MAX_ADMITTED_LANES_HARD) {
+    throw new VfsErrnoError(Errno.EINVAL, "Invalid event-notify buffer size")
+  }
+  return capacity
+}
+
+/**
+ * Default guest lanes one filesystem kernel admits at once (matches `DEFAULT_DESKTOP_ADMITTED_LANES`).
+ * Every guest image, a process's main image or a thread image, holds one; each lane is allocated
+ * and charged when a guest attaches it.
+ */
+export const MAX_ADMITTED_LANES = 512
 /** Bounded per-filesystem event-notify slot table, one 4-byte slot per guest lane, recycled on detach. */
-export const EVENT_NOTIFY_BYTES = MAX_ADMITTED_LANES * Int32Array.BYTES_PER_ELEMENT
+export const EVENT_NOTIFY_BYTES = eventNotifyBytes(MAX_ADMITTED_LANES)
 export const EVENT_NOTIFY_SLOT_UNASSIGNED = -1
 /** Default transport admission ceiling for single-syscall fused readFile & staged framed writes. */
 export const MAX_FUSED_READ_BYTES = 4 * 1024 * 1024 // 4 MiB

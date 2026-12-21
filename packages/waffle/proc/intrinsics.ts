@@ -135,6 +135,7 @@ export {
   createDeferredVoid,
   raceNativePromises,
   sharedArrayBufferMaxByteLength,
+  sharedArrayBufferGrowable,
   sharedArrayBufferGrow,
   dataViewGetUint32,
   dataViewSetUint32,

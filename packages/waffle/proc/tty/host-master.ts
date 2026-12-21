@@ -1,7 +1,7 @@
 import { EBUSY, EIO } from "../../core/control/errno.js"
 import { ProcessError, Signal } from "../types.js"
 import type { TtyDiscipline } from "./discipline.js"
-import { MAX_PTYS, TtyRole, type TtyTableWriter } from "./table.js"
+import { TtyRole, type TtyTableWriter } from "./table.js"
 import type { TtyControllerHost, TtyTransferRecord } from "./controller.js"
 
 function fail(errno: number, message: string): ProcessError {
@@ -105,7 +105,7 @@ export function attachSessionControllingTtyPair(
   generation: number,
   sessionId: number,
 ): boolean {
-  const pair = slot >= 0 && slot < MAX_PTYS ? access.slots[slot] : undefined
+  const pair = slot >= 0 && slot < access.slots.length ? access.slots[slot] : undefined
   if (!pair || pair.generation !== generation || !pair.openable || !pair.discipline.masterOpen) {
     return false
   }

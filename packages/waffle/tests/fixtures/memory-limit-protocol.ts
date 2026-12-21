@@ -35,5 +35,7 @@ export const REFUSED_FORK = -ENOMEM
 export const REFUSED_EXEC = -ENOMEM
 /** The page has memory, but the kernel runs as many programs as it can. */
 export const FORK_AT_PROGRAM_LIMIT = -EAGAIN
+/** Small VFS guest-lane cap used so Chromium and Firefox both hit the kernel limit before memory exhaustion. */
+export const PROGRAM_LIMIT_LANES = 16
 /** The spawned child never started, for want of a memory. */
 export const REFUSED_START = START_FAILED * KIND_SCALE + ENOMEM

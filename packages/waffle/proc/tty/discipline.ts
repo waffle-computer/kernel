@@ -360,6 +360,10 @@ export class TtyDiscipline {
   writeSlave(bytes: Uint8Array): number {
     if (!this.masterOpen) return -1
     if (bytes.byteLength === 0) return 0
+    if (this.stopped) return 0
+    if ((this.termios.oflag & TermiosOFlag.OPOST) === 0) {
+      return this.outputQueue.pushSlice(bytes, 0, bytes.byteLength)
+    }
     let consumed = 0
     for (let i = 0; i < bytes.byteLength; i++) {
       const b = bytes[i]!

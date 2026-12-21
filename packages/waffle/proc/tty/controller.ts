@@ -26,33 +26,25 @@ import {
   retainHostSlaveTransferPair,
   type HostMasterAccess,
 } from "./host-master.js"
+import { dispatchTtyIoctl, type TtyIoctlAccess } from "./controller-ioctl.js"
 import { TtyDiscipline, type TtyReadOutcome } from "./discipline.js"
 import {
-  decodeTermios,
-  decodeWinsize,
-  encodeTermios,
-  encodeWinsize,
-  MAX_PTYS,
   MAX_TTY_GENERATION,
-  TERMIOS_BYTES,
   TTY_FORK_CHILD_SIGTTIN_ERRNO,
   TTY_FORK_CHILD_SIGTTOU_ERRNO,
   TTY_JOB_CONTROL_RETRY,
   TTY_JOB_CONTROL_RETRY_ERRNO,
   TTY_OPEN_FLAGS_MASK,
-  TtyFlowAction,
   TtyFlushSelector,
-  TtyIoctl,
   TtyOpenFlag,
   TtyTableWriter,
-  WINSIZE_BYTES,
   type Termios,
   TtyRole,
 } from "./table.js"
 import { checkSlaveAccess, nextSlaveMode, SLAVE_INITIAL_MODE } from "./slave-access.js"
 import { SignalClaim } from "../signals.js"
 import { callerSignalClaim, HOST_TTY_CALLER, HOST_TTY_IMAGE_KEY, type TtyCaller } from "./caller.js"
-import { encodeTtyDescriptorReply, type DecodedTtyEndpoint } from "./endpoint.js"
+import { type DecodedTtyEndpoint } from "./endpoint.js"
 
 export interface TtyTransferRecord extends DecodedTtyEndpoint {
   readonly transferId: number
@@ -151,20 +143,6 @@ function fail(errno: number, message: string): ProcessError {
   return new ProcessError(errno, message)
 }
 
-function encodeU32(value: number): Uint8Array {
-  const out = new Uint8Array(Uint32Array.BYTES_PER_ELEMENT)
-  new DataView(out.buffer).setUint32(0, value >>> 0, true)
-  return out
-}
-
-/** Requests Linux serves only on a PTY master (`ptm_unix98_ops`); a slave gets ENOTTY. */
-const MASTER_ONLY_IOCTLS: ReadonlySet<number> = new Set([
-  TtyIoctl.TIOCGPTN,
-  TtyIoctl.TIOCSPTLCK,
-  TtyIoctl.TIOCGPTLCK,
-  TtyIoctl.TIOCGPTPEER,
-])
-
 /**
  * A handled SIGCONT interrupts a parked terminal wait with EINTR only for the image that runs the
  * handler: the main image outside a fork child for a process-directed SIGCONT, or the secondary
@@ -183,15 +161,14 @@ function interruptsOnHandledContinue(
  * transfer holds, and parked waiters for one runtime root.
  */
 export class TtyController {
+  readonly capacity: number
   private readonly writer: TtyTableWriter
   /** Logical pid -> imageKeys that parked/retried on job stop and await SIGCONT routing. */
   private readonly stoppedTtyWaiters = new Map<number, Set<number>>()
   private readonly host: TtyControllerHost
-  private readonly slots: (TtyPair | undefined)[] = Array.from(
-    { length: MAX_PTYS },
-    () => undefined,
-  )
-  private readonly generations: number[] = Array.from({ length: MAX_PTYS }, () => 0)
+  private readonly initialGeneration: number
+  private readonly slots: (TtyPair | undefined)[] = []
+  private readonly generations: number[] = []
   private readonly endpoints = new Map<number, EndpointLookup>()
   /**
    * Live holds per process epoch: holder (the epoch's main image key) -> (endpointId ->
@@ -209,16 +186,15 @@ export class TtyController {
 
   constructor(tableBuffer: SharedArrayBuffer, host: TtyControllerHost = DEFAULT_HOST) {
     this.writer = new TtyTableWriter(tableBuffer, host.onSlotNotify)
+    this.capacity = this.writer.capacity
     this.host = host
+    this.initialGeneration = host.initialGeneration ?? 0
     if (host.initialEndpointId !== undefined) this.nextEndpointId = host.initialEndpointId
-    if (host.initialGeneration !== undefined) {
-      for (let i = 0; i < MAX_PTYS; i++) this.generations[i] = host.initialGeneration
-    }
   }
 
   get liveCount(): number {
     let count = 0
-    for (let i = 0; i < MAX_PTYS; i++) if (this.slots[i]) count++
+    for (let i = 0; i < this.slots.length; i++) if (this.slots[i]) count++
     return count
   }
 
@@ -229,13 +205,13 @@ export class TtyController {
   /** Total parked waiters across all live PTY slots (for diagnostics & tests). */
   get parkedWaiterCount(): number {
     let count = 0
-    for (let i = 0; i < MAX_PTYS; i++) count += this.slots[i]?.waiters.length ?? 0
+    for (let i = 0; i < this.slots.length; i++) count += this.slots[i]?.waiters.length ?? 0
     return count
   }
 
   /** Prune cancelled or stale parked waiters immediately without waiting for I/O readiness. */
   pruneCancelledWaiters(imageKey?: number): void {
-    for (let i = 0; i < MAX_PTYS; i++) {
+    for (let i = 0; i < this.slots.length; i++) {
       const pair = this.slots[i]
       if (!pair || pair.waiters.length === 0) continue
       this.pruneCancelledOnPair(pair, imageKey)
@@ -330,7 +306,7 @@ export class TtyController {
 
   /** Hang up every open PTY pair in this root during forced boot teardown. */
   hangupAll(): void {
-    for (let i = 0; i < MAX_PTYS; i++) {
+    for (let i = 0; i < this.slots.length; i++) {
       const pair = this.slots[i]
       if (pair && pair.discipline.masterOpen) this.handleMasterLastClose(pair)
     }
@@ -372,13 +348,13 @@ export class TtyController {
 
   /** Release an uncommitted host controlling-TTY reservation on spawn rollback. */
   releaseHostSessionAttach(slot: number, generation: number): void {
-    const pair = slot >= 0 && slot < MAX_PTYS ? this.slots[slot] : undefined
+    const pair = slot >= 0 && slot < this.slots.length ? this.slots[slot] : undefined
     if (pair && pair.generation === generation) pair.pendingHostAttach = false
   }
 
   /** Check whether a reserved host controlling-TTY attachment is still live before commit. */
   isHostSessionAttachReady(slot: number, generation: number): boolean {
-    const pair = slot >= 0 && slot < MAX_PTYS ? this.slots[slot] : undefined
+    const pair = slot >= 0 && slot < this.slots.length ? this.slots[slot] : undefined
     return Boolean(
       pair &&
       pair.generation === generation &&
@@ -410,7 +386,7 @@ export class TtyController {
     flags: number,
   ): DecodedTtyEndpoint {
     if ((flags & ~TTY_OPEN_FLAGS_MASK) !== 0) throw fail(EINVAL, "invalid tty open flags")
-    const pair = slot >= 0 && slot < MAX_PTYS ? this.slots[slot] : undefined
+    const pair = slot >= 0 && slot < this.slots.length ? this.slots[slot] : undefined
     if (!pair || pair.generation !== expectedGeneration || !pair.openable) {
       throw fail(ENOENT, "PTY slave generation is not openable")
     }
@@ -423,7 +399,7 @@ export class TtyController {
    * only the slave's owner or root may, and a caller outside the tty group cannot set set-group-id.
    */
   setSlaveMode(caller: TtyCaller, slot: number, expectedGeneration: number, mode: number): void {
-    const pair = slot >= 0 && slot < MAX_PTYS ? this.slots[slot] : undefined
+    const pair = slot >= 0 && slot < this.slots.length ? this.slots[slot] : undefined
     if (!pair || pair.generation !== expectedGeneration) {
       throw fail(ENOENT, "PTY slave generation is gone")
     }
@@ -542,7 +518,7 @@ export class TtyController {
   /** Cancel the parked waiters of a retiring image. */
   cancelImageWaiters(imageKey: number): void {
     this.clearStoppedTtyWaiter(imageKey)
-    for (let i = 0; i < MAX_PTYS; i++) {
+    for (let i = 0; i < this.slots.length; i++) {
       const pair = this.slots[i]
       if (!pair) continue
       this.cancelWaitersForImage(pair, imageKey)
@@ -587,7 +563,7 @@ export class TtyController {
       return { sid: sessionId, pgid: previous }
     }
     let signalled: { readonly sid: number; readonly pgid: number } | undefined
-    for (let i = 0; i < MAX_PTYS; i++) {
+    for (let i = 0; i < this.slots.length; i++) {
       const pair = this.slots[i]
       if (!pair || pair.sid !== sessionId) continue
       const fg = pair.foregroundPgid
@@ -604,7 +580,7 @@ export class TtyController {
   /** Sessions whose leader exit still has terminal work, even after the last master closed. */
   trackedSessionIds(): number[] {
     const sids = Array.from(this.hungUpForeground.keys())
-    for (let i = 0; i < MAX_PTYS; i++) {
+    for (let i = 0; i < this.slots.length; i++) {
       const pair = this.slots[i]
       if (pair && pair.sid > 0) sids.push(pair.sid)
     }
@@ -621,7 +597,7 @@ export class TtyController {
   /** Image keys currently parked on any PTY waiter for `logicalPid`. */
   parkedImageKeysForLogical(logicalPid: number): number[] {
     const keys: number[] = []
-    for (let i = 0; i < MAX_PTYS; i++) {
+    for (let i = 0; i < this.slots.length; i++) {
       const pair = this.slots[i]
       if (!pair) continue
       for (let w = 0; w < pair.waiters.length; w++) {
@@ -642,7 +618,7 @@ export class TtyController {
 
   /** Called by owner right after SIGCONT clears `jobStop`: latch interrupted waiters and re-drive pairs. */
   onProcessContinued(logicalPid: number, interruptedImageKeys: ReadonlySet<number>): void {
-    for (let i = 0; i < MAX_PTYS; i++) {
+    for (let i = 0; i < this.slots.length; i++) {
       const pair = this.slots[i]
       if (!pair || pair.waiters.length === 0) continue
       if (!this.latchContinuedWaiters(pair, logicalPid, interruptedImageKeys)) continue
@@ -831,6 +807,30 @@ export class TtyController {
     return { kind: "parked" }
   }
 
+  private ioctlAccess(): TtyIoctlAccess {
+    return {
+      host: this.host,
+      writer: this.writer,
+      requireHeldEndpoint: (holder, id) => this.requireHeldEndpoint(holder, id),
+      checkFirstPassStopped: (caller) => this.checkFirstPassStopped(caller),
+      checkMutateAuthorization: (caller, entry) =>
+        this.checkMutateAuthorization(caller, entry as EndpointLookup),
+      checkSlaveMutate: (caller, pair) => this.checkSlaveMutate(caller, pair as TtyPair),
+      controllingPairFor: (caller) => this.controllingPairFor(caller),
+      setControllingTty: (pid, slot) => this.setControllingTty(pid, slot),
+      setForeground: (pair, pgid) => this.setForeground(pair as TtyPair, pgid),
+      attachSessionToPair: (pair, sid, pgid) =>
+        this.attachSessionToPair(pair as TtyPair, sid, pgid),
+      detachSessionFromPair: (pair) => this.detachSessionFromPair(pair as TtyPair),
+      openPeerByMaster: (caller, id, flags) => this.openPeerByMaster(caller, id, flags),
+      applyTermiosDirect: (pair, next, flushInput) =>
+        this.applyTermiosDirect(pair as TtyPair, next, flushInput),
+      afterIoProgress: (pair, signals) => this.afterIoProgress(pair as TtyPair, signals),
+      wakeWaiters: (pair) => this.wakeWaiters(pair as TtyPair),
+      publish: (pair) => this.publish(pair as TtyPair),
+    }
+  }
+
   /** Dispatch all 18 Linux generic TTY ioctl requests. */
   ioctl(
     caller: TtyCaller,
@@ -840,201 +840,12 @@ export class TtyController {
     payload: Uint8Array,
     park?: TtyParkContext,
   ): TtyOpResult {
-    const entry = this.requireHeldEndpoint(caller.holder, endpointId)
-    const req = request >>> 0
-    // Linux's hung_up_tty_ioctl: a slave whose master closed refuses every request.
-    if (entry.role === TtyRole.SLAVE && !entry.pair.discipline.masterOpen)
-      throw fail(req === TtyIoctl.TIOCSPGRP ? ENOTTY : EIO, "TTY slave is hung up")
-    const stopped = this.checkFirstPassStopped(caller)
-    if (stopped) return stopped
-    const termiosResult = this.tryIoctlTermios(caller, entry, req, argInt, payload, park)
-    if (termiosResult) return termiosResult
-    const sessionResult = this.tryIoctlSession(caller, entry, req, argInt)
-    if (sessionResult) return sessionResult
-    return this.ioctlPtyDevice(caller, entry, endpointId, req, argInt, payload)
-  }
-
-  private tryIoctlTermios(
-    caller: TtyCaller,
-    entry: EndpointLookup,
-    req: number,
-    argInt: number,
-    payload: Uint8Array,
-    park?: TtyParkContext,
-  ): TtyOpResult | undefined {
-    const pair = entry.pair
-    switch (req) {
-      case TtyIoctl.TCGETS: {
-        const out = new Uint8Array(TERMIOS_BYTES)
-        encodeTermios(pair.discipline.getTermios(), out)
-        return { kind: "done", result: 0, payload: out }
-      }
-      case TtyIoctl.TCSETS:
-        return this.handleTcsets(caller, entry, payload, false, false)
-      case TtyIoctl.TCSETSW:
-        return this.handleTcsets(caller, entry, payload, true, false, park)
-      case TtyIoctl.TCSETSF:
-        return this.handleTcsets(caller, entry, payload, true, true, park)
-      case TtyIoctl.TCFLSH:
-        return this.handleTcflsh(caller, entry, argInt)
-      case TtyIoctl.TCSBRK:
-        return this.handleTcsbrk(caller, entry, argInt, park)
-      case TtyIoctl.TCXONC:
-        return this.handleTcxonc(caller, entry, argInt)
-      default:
-        return undefined
-    }
-  }
-
-  private tryIoctlSession(
-    caller: TtyCaller,
-    entry: EndpointLookup,
-    req: number,
-    argInt: number,
-  ): TtyOpResult | undefined {
-    const pair = entry.pair
-    switch (req) {
-      case TtyIoctl.TIOCGPGRP: {
-        if (entry.role === TtyRole.SLAVE && this.controllingPairFor(caller) !== pair) {
-          throw fail(ENOTTY, "descriptor is not the caller's controlling terminal")
-        }
-        return { kind: "done", result: 0, payload: encodeU32(pair.foregroundPgid) }
-      }
-      case TtyIoctl.TIOCSPGRP:
-        return this.handleTiocspgrp(caller, entry, argInt)
-      case TtyIoctl.TIOCGSID: {
-        if (entry.role === TtyRole.SLAVE && this.controllingPairFor(caller) !== pair) {
-          throw fail(ENOTTY, "descriptor is not the caller's controlling terminal")
-        }
-        if (pair.sid === 0) throw fail(ENOTTY, "terminal has no controlling session")
-        return { kind: "done", result: 0, payload: encodeU32(pair.sid) }
-      }
-      case TtyIoctl.TIOCSCTTY:
-        return this.handleTiocsctty(caller, entry)
-      case TtyIoctl.TIOCNOTTY:
-        return this.handleTiocnotty(caller, entry)
-      default:
-        return undefined
-    }
-  }
-
-  private ioctlPtyDevice(
-    caller: TtyCaller,
-    entry: EndpointLookup,
-    endpointId: number,
-    req: number,
-    argInt: number,
-    payload: Uint8Array,
-  ): TtyOpResult {
-    const pair = entry.pair
-    if (MASTER_ONLY_IOCTLS.has(req) && entry.role !== TtyRole.MASTER) {
-      throw fail(ENOTTY, `TTY ioctl 0x${req.toString(16)} requires a PTY master`)
-    }
-    switch (req) {
-      case TtyIoctl.TIOCGWINSZ: {
-        const out = new Uint8Array(WINSIZE_BYTES)
-        encodeWinsize(pair.discipline.getWinsize(), out)
-        return { kind: "done", result: 0, payload: out }
-      }
-      case TtyIoctl.TIOCSWINSZ:
-        return this.handleTiocswinsz(caller, entry, payload)
-      case TtyIoctl.TIOCGPTN:
-        return { kind: "done", result: 0, payload: encodeU32(pair.slot) }
-      case TtyIoctl.TIOCSPTLCK:
-        pair.locked = argInt !== 0
-        this.publish(pair)
-        return { kind: "done", result: 0 }
-      case TtyIoctl.TIOCGPTLCK:
-        return { kind: "done", result: 0, payload: encodeU32(pair.locked ? 1 : 0) }
-      case TtyIoctl.TIOCGPTPEER: {
-        const peer = this.openPeerByMaster(caller, endpointId, argInt)
-        return { kind: "done", result: 0, payload: encodeTtyDescriptorReply(peer) }
-      }
-      case TtyIoctl.FIONREAD: {
-        const count =
-          entry.role === TtyRole.MASTER
-            ? pair.discipline.pendingOutputBytes
-            : pair.discipline.fionreadBytes
-        return { kind: "done", result: 0, payload: encodeU32(count) }
-      }
-      default:
-        throw fail(ENOTTY, `unsupported TTY ioctl 0x${req.toString(16)}`)
-    }
-  }
-
-  private handleTiocswinsz(
-    caller: TtyCaller,
-    entry: EndpointLookup,
-    payload: Uint8Array,
-  ): TtyOpResult {
-    const pair = entry.pair
-    this.checkMutateAuthorization(caller, entry)
-    if (payload.byteLength < WINSIZE_BYTES) throw fail(EINVAL, "truncated winsize payload")
-    const changed = pair.discipline.setWinsize(decodeWinsize(payload))
-    if (changed && pair.sid > 0 && pair.foregroundPgid > 0) {
-      this.host.signalGroup(pair.sid, pair.foregroundPgid, Signal.SIGWINCH)
-    }
-    this.writer.notifySlot(pair.slot)
-    return { kind: "done", result: 0 }
-  }
-
-  private handleTcflsh(caller: TtyCaller, entry: EndpointLookup, argInt: number): TtyOpResult {
-    const pair = entry.pair
-    this.checkMutateAuthorization(caller, entry)
-    if (
-      argInt !== TtyFlushSelector.TCIFLUSH &&
-      argInt !== TtyFlushSelector.TCOFLUSH &&
-      argInt !== TtyFlushSelector.TCIOFLUSH
-    ) {
-      throw fail(EINVAL, "invalid TCFLSH selector")
-    }
-    const signals = pair.discipline.flush(argInt)
-    this.afterIoProgress(pair, signals)
-    return { kind: "done", result: 0 }
-  }
-
-  private handleTcsbrk(
-    caller: TtyCaller,
-    entry: EndpointLookup,
-    argInt: number,
-    park?: TtyParkContext,
-  ): TtyOpResult {
-    const pair = entry.pair
-    this.checkMutateAuthorization(caller, entry)
-    if (argInt !== 0 && pair.discipline.pendingOutputBytes > 0 && pair.discipline.masterOpen) {
-      if (!park) return { kind: "done", result: -EAGAIN }
-      park.onPark()
-      pair.waiters.push({
-        kind: TtyWaiterKind.DRAIN,
-        imageKey: caller.imageKey,
-        caller,
-        role: entry.role,
-        flushInput: false,
-        park,
-        interrupted: false,
-        settled: false,
-      })
-      return { kind: "parked" }
-    }
-    return { kind: "done", result: 0 }
-  }
-
-  private handleTcxonc(caller: TtyCaller, entry: EndpointLookup, argInt: number): TtyOpResult {
-    this.checkMutateAuthorization(caller, entry)
-    if (
-      argInt !== TtyFlowAction.TCOOFF &&
-      argInt !== TtyFlowAction.TCOON &&
-      argInt !== TtyFlowAction.TCIOFF &&
-      argInt !== TtyFlowAction.TCION
-    ) {
-      throw fail(EINVAL, "invalid TCXONC action")
-    }
-    return { kind: "done", result: 0 }
+    return dispatchTtyIoctl(this.ioctlAccess(), caller, endpointId, request, argInt, payload, park)
   }
 
   /** Clean up every timer, wake all parked waiters with EIO, and clear all slots. */
   dispose(): void {
-    for (let i = 0; i < MAX_PTYS; i++) {
+    for (let i = 0; i < this.slots.length; i++) {
       const pair = this.slots[i]
       if (!pair) continue
       for (const waiter of pair.waiters) {
@@ -1057,39 +868,6 @@ export class TtyController {
     this.hungUpForeground.clear()
   }
 
-  private handleTcsets(
-    caller: TtyCaller,
-    entry: EndpointLookup,
-    payload: Uint8Array,
-    drain: boolean,
-    flushInput: boolean,
-    park?: TtyParkContext,
-  ): TtyOpResult {
-    const pair = entry.pair
-    this.checkMutateAuthorization(caller, entry)
-    if (payload.byteLength < TERMIOS_BYTES) throw fail(EINVAL, "truncated termios payload")
-    const next = decodeTermios(payload)
-    if (drain && pair.discipline.pendingOutputBytes > 0 && pair.discipline.masterOpen) {
-      if (!park) return { kind: "done", result: -EAGAIN }
-      park.onPark()
-      pair.waiters.push({
-        kind: TtyWaiterKind.DRAIN,
-        imageKey: caller.imageKey,
-        caller,
-        role: entry.role,
-        termios: next,
-        flushInput,
-        park,
-        interrupted: false,
-        settled: false,
-      })
-      return { kind: "parked" }
-    }
-    const signals = this.applyTermiosDirect(pair, next, flushInput)
-    this.afterIoProgress(pair, signals)
-    return { kind: "done", result: 0 }
-  }
-
   private applyTermiosDirect(pair: TtyPair, next: Termios, flushInput: boolean): readonly number[] {
     const signals: number[] = []
     if (flushInput) {
@@ -1098,80 +876,6 @@ export class TtyController {
     for (const s of pair.discipline.setTermiosNow(next)) signals.push(s)
     pair.termiosApplied = true
     return signals
-  }
-
-  private handleTiocspgrp(caller: TtyCaller, entry: EndpointLookup, pgid: number): TtyOpResult {
-    if (caller.forkChild) {
-      throw fail(EPERM, "terminal session control is unsupported in fork child mode")
-    }
-    const pair = entry.pair
-    if (entry.role !== TtyRole.SLAVE)
-      throw fail(ENOTTY, "TIOCSPGRP requires a controlling terminal slave")
-    if (this.controllingPairFor(caller) !== pair) {
-      throw fail(ENOTTY, "descriptor is not the caller's controlling terminal")
-    }
-    if (!Number.isInteger(pgid) || pgid <= 0) throw fail(EINVAL, "invalid process group id")
-    this.checkSlaveMutate(caller, pair)
-    if (pair.sid !== caller.sid) throw fail(EPERM, "terminal belongs to a different session")
-    if (!this.host.hasLiveGroupInSession(caller.sid, pgid)) {
-      throw fail(EPERM, "target process group is not in the caller's session")
-    }
-    this.setForeground(pair, pgid)
-    this.wakeWaiters(pair)
-    this.publish(pair)
-    return { kind: "done", result: 0 }
-  }
-
-  private handleTiocsctty(caller: TtyCaller, entry: EndpointLookup): TtyOpResult {
-    if (caller.forkChild) {
-      throw fail(EPERM, "terminal session control is unsupported in fork child mode")
-    }
-    const pair = entry.pair
-    if (entry.role !== TtyRole.SLAVE)
-      throw fail(EINVAL, "TIOCSCTTY requires a PTY slave descriptor")
-    if (!pair.openable || !pair.discipline.masterOpen) {
-      throw fail(EIO, "cannot attach hung-up terminal as controlling terminal")
-    }
-    if (caller.logicalPid !== caller.sid) {
-      throw fail(EPERM, "only a session leader can acquire a controlling terminal")
-    }
-    if (pair.sid === caller.sid) {
-      this.setControllingTty(caller.logicalPid, pair.slot)
-      return { kind: "done", result: 0 }
-    }
-    if (pair.sid !== 0 || pair.pendingHostAttach) {
-      throw fail(EPERM, "terminal is already controlled by another session")
-    }
-    const existing = this.controllingPairFor(caller)
-    if (existing && existing !== pair) {
-      throw fail(EPERM, "session already has a controlling terminal")
-    }
-    this.attachSessionToPair(pair, caller.sid, caller.pgid)
-    return { kind: "done", result: 0 }
-  }
-
-  private handleTiocnotty(caller: TtyCaller, entry: EndpointLookup): TtyOpResult {
-    if (caller.forkChild) {
-      throw fail(EPERM, "terminal session control is unsupported in fork child mode")
-    }
-    const pair = entry.pair
-    if (entry.role !== TtyRole.SLAVE || this.controllingPairFor(caller) !== pair) {
-      throw fail(ENOTTY, "descriptor is not the caller's controlling terminal")
-    }
-    if (caller.logicalPid !== caller.sid) {
-      // Non-leader detaches only its own /dev/tty association; session leader retains ctty.
-      this.setControllingTty(caller.logicalPid, undefined)
-      return { kind: "done", result: 0 }
-    }
-    const sid = pair.sid
-    const fg = pair.foregroundPgid
-    this.detachSessionFromPair(pair)
-    if (sid > 0 && fg > 0) {
-      this.host.signalGroup(sid, fg, Signal.SIGHUP)
-      this.host.signalGroup(sid, fg, Signal.SIGCONT)
-    }
-    this.publish(pair)
-    return { kind: "done", result: 0 }
   }
 
   private openSlavePair(caller: TtyCaller, pair: TtyPair, flags: number): DecodedTtyEndpoint {
@@ -1676,8 +1380,13 @@ export class TtyController {
   }
 
   private findFreeSlot(): number {
-    for (let i = 0; i < MAX_PTYS; i++) {
+    for (let i = 0; i < this.slots.length; i++) {
       if (!this.slots[i] && this.generations[i]! < MAX_TTY_GENERATION) return i
+    }
+    if (this.slots.length < this.capacity && this.initialGeneration < MAX_TTY_GENERATION) {
+      this.slots.push(undefined)
+      this.generations.push(this.initialGeneration)
+      return this.slots.length - 1
     }
     return -1
   }

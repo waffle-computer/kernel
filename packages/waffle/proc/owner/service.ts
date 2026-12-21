@@ -32,7 +32,7 @@ import { wakeParkWord } from "../signals.js"
 import { spawnError } from "../start-failure.js"
 import type { TtyCaller } from "../tty/caller.js"
 import { TtyController, type TtyParkContext } from "../tty/controller.js"
-import { allocateTtyTable } from "../tty/table.js"
+import { allocateTtyTable, DEFAULT_COMMAND_PTY_CAPACITY } from "../tty/table.js"
 import { ProcessErrno, ProcessError, ProcessExitKind, Signal } from "../types.js"
 import {
   deliverTtyGroupSignal,
@@ -318,7 +318,8 @@ export class ProcessOwnerService {
         if (this.kernel) this.releaseKernel(this.kernel)
         return
       case OwnerControlType.ROOT: {
-        const ttyTable = message.ttyTable ?? allocateTtyTable()
+        const ttyTable =
+          message.ttyTable ?? allocateTtyTable(undefined, DEFAULT_COMMAND_PTY_CAPACITY)
         const ttys = new TtyController(ttyTable, {
           signalGroup: (sessionId, pgid, signal, caller) => {
             const root = this.roots.get(message.key)
