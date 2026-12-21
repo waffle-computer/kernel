@@ -1,3 +1,4 @@
+import type { FsContext } from "../kernel/process-table.js"
 import { requireDiagnosticWrite } from "./lane-descriptors.js"
 import { withPendingContent } from "./pending-wait.js"
 import { bindMutationAuthority, releaseMutationAuthority } from "../mutation-authority.js"
@@ -27,6 +28,8 @@ import {
   cloneCaller,
   decodeWriteCount,
   idleLane,
+  guestLane,
+  type AttachLaneOptions,
   interruptRequest,
   isValidRequestIncarnation,
   resetLaneControlForAttach,
@@ -76,7 +79,6 @@ import {
   OWNER_EPOCH_NONE,
   ReplyFlagBit,
   VfsOpcode,
-  type CreatorLane,
   WORD_ATTACH_GENERATION,
   WORD_CANCEL,
   WORD_DOORBELL_SEQ,
@@ -99,8 +101,6 @@ import {
   WORD_STATE,
   WORD_WATCH_KICK_ARMED,
   compareAttachGeneration,
-  maxAttachGeneration,
-  nextAttachGeneration,
   storeI64,
   wakeLaneWaiters,
   wakeWatchWaiters,
@@ -135,7 +135,7 @@ export interface KernelDispatcherOptions {
   readonly relayEndpoints?: () => Promise<EndpointRelayServer>
   /** Host bridge for acquiring and detaching guest shared `WebAssembly.Memory` for `MAP_SHARED`. */
   readonly sharedMappingHost?: SharedMappingHost
-  /** Fixed `EVENT_NOTIFY_BYTES` event-notify SAB allocated via `RuntimeReservations.buffer("control")`. */
+  /** Fixed event-notify table sized by the page declaration, allocated via `RuntimeReservations.buffer("control")`. */
   readonly eventNotify?: SharedArrayBuffer
   /** Optional injected clock/timer hooks for `timerfd` tests. */
   readonly timerfdClock?: TimerfdClockHooks
@@ -145,19 +145,6 @@ export interface KernelDispatcherOptions {
   readonly epollHost?: EpollHostHooks
   /** Consumer callbacks for missing names and pending content. */
   readonly lazyPaths?: LazyPathLookup
-}
-
-export interface AttachLaneOptions {
-  readonly rootPid?: number | undefined
-  readonly creator?: CreatorLane | undefined
-  /** Kernel-owned authenticated caller credentials (including supplementary groups). */
-  readonly caller?: CallerContext
-  /** Monotonic attachment generation acknowledged in `WORD_ATTACH_GENERATION` once active. */
-  readonly generation?: number | undefined
-  /** Context shared descriptor slot table to attach and hydrate before acknowledging attach. */
-  readonly slotTable?: SharedArrayBuffer | undefined
-  /** The whole executing image park lane, or just a wake word for a non-guest lane. */
-  readonly park?: SharedArrayBuffer | undefined
 }
 
 /** No kernel record has this context, so a context exit never retires an authority lane. */
@@ -371,29 +358,7 @@ export class VfsKernelDispatcher {
     if (previous) this.retireLaneState(previous, false, true)
     if (pending) this.retireLaneState(pending, false, true)
     this.releaseRetainedPin(view.laneId)
-    const attachGeneration =
-      options.generation !== undefined && (options.generation | 0) !== 0
-        ? options.generation | 0
-        : nextAttachGeneration(
-            maxAttachGeneration(
-              maxAttachGeneration(
-                Atomics.load(view.ctrl, WORD_ATTACH_GENERATION),
-                previous?.attachGeneration ?? 0,
-              ),
-              pending?.attachGeneration ?? 0,
-            ),
-          )
-    const park = options.park ? new Int32Array(options.park) : undefined
-    const state = idleLane(
-      view,
-      port,
-      undefined,
-      caller.contextKey,
-      proc.incarnation,
-      attachGeneration,
-      park,
-    )
-    state.rootPid = options.rootPid
+    const state = guestLane(view, port, proc, options, previous, pending)
     state.comm = comm
     const retiring = this.retiring.get(view.laneId)
     if (!retiring) {
@@ -402,6 +367,44 @@ export class VfsKernelDispatcher {
     }
     this.pendingAttach.set(view.laneId, state)
     return this.finishPendingAttach(state, retiring)
+  }
+
+  /** Recheck on detach so that a stale request cannot take a successor's publication table. */
+  requireSleepLane(contextKey: ContextKey, laneId?: number): FsContext {
+    const proc = this.processTable.requireProcess(contextKey)
+    if (
+      proc.staged ||
+      !proc.fds.canSleep() ||
+      this.wasiExt.hasProcessWatches(contextKey) ||
+      this.sharedMappings.hasProducer(contextKey)
+    ) {
+      throw new VfsErrnoError(Errno.EAGAIN, "Context has resources that prevent sleep")
+    }
+    for (const state of this.attached.values()) {
+      if (state.baseContextKey !== contextKey) continue
+      if (laneId !== undefined && state.view.laneId !== laneId) break
+      if (
+        state.activeContextKey !== contextKey ||
+        state.processGeneration !== proc.incarnation ||
+        state.active ||
+        this.hasOtherLaneForContext(contextKey, state.view.laneId)
+      )
+        break
+      return proc
+    }
+    throw new VfsErrnoError(Errno.EAGAIN, "Sleep requires the sole idle process lane")
+  }
+
+  /** Wake binds a fresh lane to an existing incarnation, without creating or updating a caller. */
+  attachWakeLaneSettled(
+    view: LaneView,
+    proc: FsContext,
+    port: MessagePort,
+    options: AttachLaneOptions,
+  ): Promise<boolean> {
+    const state = guestLane(view, port, proc, options)
+    this.pendingAttach.set(view.laneId, state)
+    return this.finishPendingAttach(state, this.retiring.get(view.laneId) ?? Promise.resolve())
   }
 
   private async finishPendingAttach(

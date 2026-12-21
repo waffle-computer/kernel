@@ -1,3 +1,4 @@
+import { bindSleepLanes } from "./shared-fs-sleep.js"
 import { retainOwnerSlots } from "../core/control/owner-slots.js"
 import type { CreatorLane } from "../vfs/transport/lane-layout.js"
 import type { ExecSelection } from "../vfs/kernel/exec-successor.js"
@@ -446,6 +447,7 @@ export class SharedFilesystem {
       exposeProcess: (contextKey) => this.exposeProcess(contextKey),
       postingPark: (contextKey, laneId, park) => this.postingPark(contextKey, laneId, park),
       postingLane: (identity) => this.postingLane(identity),
+      unproven: () => this.filesystemBuffers.unproven(),
       exitSpawned: (contextKey, retiresChildContextKey) =>
         this.exitSpawned(contextKey, retiresChildContextKey),
       releaseLanes: (identity) => this.releaseLanes(identity),
@@ -456,6 +458,12 @@ export class SharedFilesystem {
       this.coreBackings = buffers.createCoreBackings()
       this.allocator = this.coreBackings.allocator
       this.rootIdentity = this.mintIdentity()
+      bindSleepLanes(this, {
+        detach: (identity, unmapped) =>
+          this.track(this.successors.sleep.detach(identity, unmapped)),
+        attach: (dormant, wakeEpoch, park) =>
+          this.track(this.successors.sleep.attach(this.rootIdentity, dormant, wakeEpoch, park)),
+      })
       mounts = opfsIo.prepare(kernelMounts(options.mounts, storage, workspace))
     } catch (error) {
       buffers.releaseUnpublished()
@@ -892,7 +900,7 @@ export class SharedFilesystem {
     charged.kernel = pending.then(() => {
       charged.kernelReleased = true
       for (const lane of charged.lanes.values()) lane.pinned = undefined
-      if (charged.slotTable) charged.slotTable.pinned = undefined
+      if (charged.currentAttachment) charged.currentAttachment.slotTable.pinned = undefined
     })
     charged.kernel.catch(() => {})
     return pending
@@ -907,11 +915,7 @@ export class SharedFilesystem {
   }
 
   [retainOwnerSlots](context: ContextKey) {
-    const settle = this.charges.retainSlots(context)
-    return (proven: boolean) => {
-      if (!proven) this.filesystemBuffers.unproven()
-      settle(proven)
-    }
+    return this.charges.retainSlots(context, this.filesystemBuffers)
   }
 
   /**
@@ -928,10 +932,7 @@ export class SharedFilesystem {
       unmapped,
       this.filesystemBuffers,
       (charged, refund) => this.releaseChargeOnKernel(charged, refund),
-      {
-        lane: (lane) => this.successors.recycleLane(lane),
-        slotTable: (slotTable) => this.successors.recycleSlotTable(slotTable),
-      },
+      this.successors.recycler,
     )
   }
 

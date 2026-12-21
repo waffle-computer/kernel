@@ -517,6 +517,8 @@ export const AuthorityOpcode = {
   COLLECT_STAGED: 0x107,
   /** Next frozen fork part. arg0 names the child, arg1 the next slot ordinal. */
   COLLECT_FORK: 0x108,
+  /** Check whether context arg0 can drop its sole lane and rebind every descriptor. */
+  CHECK_SLEEP_ELIGIBLE: 0x109,
 } as const
 // Frozen in place for the same reason as VfsOpcode.
 objectFreeze(AuthorityOpcode)

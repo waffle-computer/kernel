@@ -51,7 +51,7 @@ import {
   type PipeRingBinding,
 } from "./endpoint-holds.js"
 import type { FifoEnd } from "./fifo.js"
-import { FD_RIGHTS_ALL, installGrant, statusFlags } from "./ofd-metadata.js"
+import { canRebindForWake, FD_RIGHTS_ALL, installGrant, statusFlags } from "./ofd-metadata.js"
 import { slotMetaForResource, type GenerationStep, type SlotDescription } from "./ofd-slot-meta.js"
 export {
   FD_RIGHT_IOCTL,
@@ -391,12 +391,19 @@ export class ProcessFdTable {
       )
     }
     this.assertSlotTableFits(writer)
+    const previousLimit = this.maxFds
     this._slotTable = writer
     this.maxFds = Math.min(MAX_OPEN_FDS_PER_PROCESS, writer.capacity)
-    writer.clearAll()
-    for (const entry of this.entries.values()) {
-      entry.ofd.bindSlotTable(this)
-      this.syncSlot(entry)
+    try {
+      writer.clearAll()
+      for (const entry of this.entries.values()) {
+        entry.ofd.bindSlotTable(this)
+        this.syncSlot(entry)
+      }
+    } catch (error) {
+      this.detachSlotTable()
+      this.maxFds = previousLimit
+      throw error
     }
   }
 
@@ -598,6 +605,15 @@ export class ProcessFdTable {
       throw new VfsErrnoError(Errno.EACCES, `Descriptor ${fd} lacks required right`)
     }
     return entry
+  }
+
+  /** An unfinished slot reservation (including accept) or a lane-local resource blocks sleep. */
+  canSleep(): boolean {
+    if (this.reserved.size || this.exited || this.staged) return false
+    for (const { ofd } of this.entries.values()) {
+      if (!canRebindForWake(ofd, this.holds)) return false
+    }
+    return true
   }
 
   /** Every slot the process holds, its runtime band included, in no particular order. */
