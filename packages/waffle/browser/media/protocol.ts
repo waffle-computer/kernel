@@ -23,9 +23,6 @@ import {
   GPU_RECORD_LENGTH_OFFSET,
 } from "../display/generated/graphics-layout.js"
 
-/** Guest import module name for the WebCodecs media kernel ABI. */
-export const MEDIA_IMPORT_MODULE = "runtime_media"
-
 /** Fixed-length ring, arena, credit, and concurrency limits for `browser/media`. */
 export const MEDIA_LIMITS = objectFreeze({
   serviceBytes: 32 * 1024 * 1024,

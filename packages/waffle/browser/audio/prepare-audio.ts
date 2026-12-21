@@ -1,7 +1,8 @@
+import { WasmImportModule } from "../../memory/wasm-format.js"
 import { ExecutableFormatError } from "../../proc/start-failure.js"
 import { wasmModuleImports } from "../../proc/intrinsics.js"
 import type { AudioGuest, AudioGuestSignals } from "./guest.js"
-import { RUNTIME_AUDIO_MODULE, type AudioConnection } from "./protocol.js"
+import type { AudioConnection } from "./protocol.js"
 
 export interface PreparedAudioImage {
   readonly module: WebAssembly.Module
@@ -13,7 +14,7 @@ export interface PreparedAudioImage {
 export function importsAudio(module: WebAssembly.Module): boolean {
   const imports = wasmModuleImports(module)
   for (let idx = 0; idx < imports.length; idx++) {
-    if (imports[idx]!.module === RUNTIME_AUDIO_MODULE) return true
+    if (imports[idx]!.module === WasmImportModule.RuntimeAudio) return true
   }
   return false
 }

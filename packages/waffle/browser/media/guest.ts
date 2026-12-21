@@ -1,3 +1,4 @@
+import { WasmImportModule } from "../../memory/wasm-format.js"
 import {
   GrantRevocation,
   OpenClaim,
@@ -45,7 +46,6 @@ import { MediaArena } from "./arena.js"
 import {
   MEDIA_ARENA_LAYOUT,
   MEDIA_ERRNO,
-  MEDIA_IMPORT_MODULE,
   MediaArenaRole,
   MediaMessageType,
   type MediaConnection,
@@ -273,7 +273,7 @@ export function createAbsentMediaGuest(
   live: () => void,
 ): MediaGuest {
   const imports: WebAssembly.Imports = objectCreate(null)
-  imports[MEDIA_IMPORT_MODULE] = createMediaImports({
+  imports[WasmImportModule.RuntimeMedia] = createMediaImports({
     registry: ABSENT_REGISTRY,
     memory,
     live,
@@ -449,7 +449,7 @@ export function createMediaGuest(
   }
 
   const imports: WebAssembly.Imports = objectCreate(null)
-  imports[MEDIA_IMPORT_MODULE] = createMediaImports({
+  imports[WasmImportModule.RuntimeMedia] = createMediaImports({
     registry,
     memory,
     live,

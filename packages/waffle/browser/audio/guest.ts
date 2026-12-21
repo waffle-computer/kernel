@@ -1,3 +1,4 @@
+import { WasmImportModule } from "../../memory/wasm-format.js"
 import { ProcessError } from "../../core/control/errors.js"
 import { EBADF } from "../../core/control/errno.js"
 import {
@@ -48,7 +49,6 @@ import {
   drainStateOf,
   nextDrainWord,
   packAudioStreamId,
-  RUNTIME_AUDIO_MODULE,
   unpackAudioStreamId,
   type AudioConnection,
 } from "./protocol.js"
@@ -777,7 +777,7 @@ export function createAbsentAudioGuest(
   live: () => void,
 ): AudioGuest {
   const imports: WebAssembly.Imports = objectCreate(null)
-  imports[RUNTIME_AUDIO_MODULE] = createAudioImports(createAbsentRegistry(memory), live)
+  imports[WasmImportModule.RuntimeAudio] = createAudioImports(createAbsentRegistry(memory), live)
   return {
     imports,
     detach() {},
@@ -826,7 +826,11 @@ export function createAudioGuest(
     send,
   })
   const imports: WebAssembly.Imports = objectCreate(null)
-  imports[RUNTIME_AUDIO_MODULE] = createAudioImports(registry, live, signals.signalDispatcher)
+  imports[WasmImportModule.RuntimeAudio] = createAudioImports(
+    registry,
+    live,
+    signals.signalDispatcher,
+  )
 
   return {
     imports,

@@ -1,6 +1,7 @@
+import { WasmImportModule } from "../../memory/wasm-format.js"
 import { ErrorConstructor, wasmModuleImports } from "../../proc/intrinsics.js"
 import type { MediaGuest, MediaSignalHooks } from "./guest.js"
-import { MEDIA_IMPORT_MODULE, type MediaConnection } from "./protocol.js"
+import type { MediaConnection } from "./protocol.js"
 
 interface PreparedMediaImage {
   readonly module: WebAssembly.Module
@@ -11,7 +12,7 @@ interface PreparedMediaImage {
 export function importsMedia(module: WebAssembly.Module): boolean {
   const entries = wasmModuleImports(module)
   for (let index = 0; index < entries.length; index++) {
-    if (entries[index]!.module === MEDIA_IMPORT_MODULE) return true
+    if (entries[index]!.module === WasmImportModule.RuntimeMedia) return true
   }
   return false
 }

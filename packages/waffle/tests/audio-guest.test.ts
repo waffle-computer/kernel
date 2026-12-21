@@ -1,3 +1,4 @@
+import { WasmImportModule } from "../memory/wasm-format.js"
 import { describe, expect, test } from "bun:test"
 import { createAbsentAudioGuest, createAudioGuest } from "../browser/audio/guest.js"
 import { importsAudio, prepareAudio } from "../browser/audio/prepare-audio.js"
@@ -24,7 +25,6 @@ import {
   AudioWaitFlag,
   drainStateOf,
   packAudioStreamId,
-  RUNTIME_AUDIO_MODULE,
 } from "../browser/audio/protocol.js"
 import { AudioPcmRing } from "../browser/audio/ring.js"
 import { createFakeAudioHarness, waitUntil } from "./helpers/audio-harness.js"
@@ -110,7 +110,7 @@ const AUDIO_IMPORT_WASM = new Uint8Array([
   0x17,
   0x01,
   0x0d,
-  ...Array.from(RUNTIME_AUDIO_MODULE, (ch) => ch.charCodeAt(0)),
+  ...Array.from(WasmImportModule.RuntimeAudio, (ch) => ch.charCodeAt(0)),
   0x05,
   ...Array.from("close", (ch) => ch.charCodeAt(0)),
   0x00,
@@ -203,7 +203,7 @@ describe("browser/audio prepareAudio and ABSENT_REGISTRY", () => {
       () => {},
     )
     expect(absent).toBeDefined()
-    const api = absent!.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+    const api = absent!.imports[WasmImportModule.RuntimeAudio] as unknown as AudioImportTable
 
     writeOpenDesc(memory, 0, {
       direction: AudioDirection.PLAYBACK,
@@ -228,7 +228,9 @@ describe("browser/audio prepareAudio and ABSENT_REGISTRY", () => {
       () => memory,
       () => {},
     )
-    const directApi = directAbsent.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+    const directApi = directAbsent.imports[
+      WasmImportModule.RuntimeAudio
+    ] as unknown as AudioImportTable
     expect(directApi.open(0, 64)).toBe(AUDIO_ERRNO.NODEV)
   })
 })
@@ -243,7 +245,7 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
       () => memory,
       () => {},
     )
-    const api = guest.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+    const api = guest.imports[WasmImportModule.RuntimeAudio] as unknown as AudioImportTable
 
     // Playback slot (slotIndex 0): capacity 512, prefill 384 (capacity - prefill = 128).
     const playbackHeader = preOpenSlot(
@@ -323,7 +325,7 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
         },
       },
     )
-    const api = guest.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+    const api = guest.imports[WasmImportModule.RuntimeAudio] as unknown as AudioImportTable
 
     const header = preOpenSlot(
       grant.connection.slots[0]!.buffer,
@@ -427,7 +429,7 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
         },
       },
     )
-    const api = guest.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+    const api = guest.imports[WasmImportModule.RuntimeAudio] as unknown as AudioImportTable
 
     writeOpenDesc(memory, 0, {
       direction: AudioDirection.PLAYBACK,
@@ -487,7 +489,7 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
         },
       },
     )
-    const jumpApi = jumpGuest.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+    const jumpApi = jumpGuest.imports[WasmImportModule.RuntimeAudio] as unknown as AudioImportTable
     let caughtOpenUnwind: unknown
     try {
       jumpApi.open(0, 64)
@@ -548,7 +550,9 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
       () => memory,
       () => {},
     )
-    const exactApi = exactGuest.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+    const exactApi = exactGuest.imports[
+      WasmImportModule.RuntimeAudio
+    ] as unknown as AudioImportTable
     writeOpenDesc(memory, 0, {
       direction: AudioDirection.PLAYBACK,
       channels: 2,
@@ -595,8 +599,8 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
       () => memory,
       () => {},
     )
-    const apiA = guestA.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
-    const apiB = guestB.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+    const apiA = guestA.imports[WasmImportModule.RuntimeAudio] as unknown as AudioImportTable
+    const apiB = guestB.imports[WasmImportModule.RuntimeAudio] as unknown as AudioImportTable
 
     const slot = grant.connection.slots[0]!
     const header = preOpenSlot(slot.buffer, AudioDirection.PLAYBACK, 2, 2048, 512)
@@ -808,7 +812,9 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
       () => postFaultMem,
       () => {},
     )
-    const postFaultApi = postFaultGuest.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+    const postFaultApi = postFaultGuest.imports[
+      WasmImportModule.RuntimeAudio
+    ] as unknown as AudioImportTable
     writeOpenDesc(postFaultMem, 0, {
       direction: AudioDirection.PLAYBACK,
       channels: 2,
@@ -826,7 +832,9 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
       () => existingGrantMem,
       () => {},
     )
-    const existingApi = existingGuest.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+    const existingApi = existingGuest.imports[
+      WasmImportModule.RuntimeAudio
+    ] as unknown as AudioImportTable
     Atomics.store(hdr2, AudioHeaderWord.SLOT_STATE, AudioSlotState.FREE)
     writeOpenDesc(existingGrantMem, 0, {
       direction: AudioDirection.PLAYBACK,
