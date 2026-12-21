@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { MainImageAdmissionGate } from "../browser/process-broker/sleep/admission.js"
 import { CapturedMemoryKind, type CapturedImage } from "../browser/worker/contracts.js"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
@@ -6,7 +6,10 @@ import { SleepWaitKind, type SleepJoinKey } from "../core/control/sleep.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
 import { ProcessErrno, ProcessExitKind, Signal } from "../proc/types.js"
 import { eventually } from "./fixtures/relay-lanes.js"
+import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
 import { capture, sleepHarness } from "./sleep-broker-fixture.js"
+
+useGlobalWorkerRestore(afterEach)
 
 type Harness = ReturnType<typeof sleepHarness>
 
