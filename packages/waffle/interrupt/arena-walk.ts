@@ -7,6 +7,7 @@ export const MAX_WALK_FRAMES = 65_536
 export const MAX_WALK_CHUNKS = 4_096
 const WORD_ALIGN = 4
 const UINT32_MAX = 0xffff_ffff
+const WASM32_ADDRESS_SPACE_BYTES = UINT32_MAX + 1
 
 /** One frame record observed during an arena walk, in unwind (innermost-first) order. */
 interface FrameRecord {
@@ -95,7 +96,11 @@ function readSparseByte(
 
 function validateSparseSnapshot(snapshot: SparseArenaSnapshot): void {
   const { totalBytes, pageBytes, indices, data } = snapshot
-  if (!Number.isSafeInteger(totalBytes) || totalBytes < 0 || totalBytes > UINT32_MAX) {
+  if (
+    !Number.isSafeInteger(totalBytes) ||
+    totalBytes < 0 ||
+    totalBytes > WASM32_ADDRESS_SPACE_BYTES
+  ) {
     fail("invalid sparse snapshot totalBytes")
   }
   if (!Number.isSafeInteger(pageBytes) || pageBytes < WORD_ALIGN || pageBytes % WORD_ALIGN !== 0) {

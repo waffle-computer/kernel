@@ -21,6 +21,7 @@ import {
 } from "../interrupt/rewind-map.js"
 import { loadWafflify } from "../interrupt/wafflify.js"
 import { WasmImportKind, WasmSection, WasmValType } from "../memory/wasm-format.js"
+import { PAGE_BYTES, WASM32_MAX_PAGES } from "../memory/wasm-pages.js"
 import { ExecutableFormatError } from "../proc/start-failure.js"
 import { uleb } from "./fixtures/n1-wasm-programs.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
@@ -719,7 +720,14 @@ test("walkSparseArena matches walkArena across sparse non-zero pages and rejects
     data: sparseData,
   }
 
-  expect(walkSparseArena(snapshot, arena, map)).toEqual(walkArena(dense, arena, map))
+  const expected = walkArena(dense, arena, map)
+  expect(walkSparseArena(snapshot, arena, map)).toEqual(expected)
+  // Omitted trailing pages can extend the memory to the full wasm32 address space.
+  const fullBytes = WASM32_MAX_PAGES * PAGE_BYTES
+  expect(walkSparseArena({ ...snapshot, totalBytes: fullBytes }, arena, map)).toEqual(expected)
+  expect(() =>
+    walkSparseArena({ ...snapshot, totalBytes: fullBytes + pageBytes }, arena, map),
+  ).toThrow("invalid sparse snapshot totalBytes")
   expect(() =>
     walkSparseArena({ ...snapshot, indices: new Uint32Array([4, 0]) }, arena, map),
   ).toThrow(ArenaWalkError)
