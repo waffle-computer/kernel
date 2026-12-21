@@ -1,3 +1,4 @@
+import type { SleepJoinKey, SleepWait, WakeIdentity } from "../../core/control/sleep.js"
 import type { GraphicsConnection } from "../display/protocol.js"
 import type { ProgramBufferMeta, SharedControlGrant } from "../../memory/control.js"
 import type { NotificationConnection } from "../notification-relay.js"
@@ -99,18 +100,36 @@ export interface CapturedImage {
   memory?: CapturedMemory
 }
 
-export interface RestoreSource {
-  readonly shared?: {
-    readonly guard: { readonly address: number; readonly complete: number }
-    readonly entry?: { readonly tid: number; readonly startArg: number }
-  }
-  readonly control: SharedArrayBuffer
+export const RestoreKind = { SLEEP: "sleep" } as const
+
+interface RestoreImage {
   readonly snapshot: CapturedImage
   readonly companionModule?: WebAssembly.Module
   readonly lazyOrdinals?: readonly number[]
 }
 
+export interface SleepRestoreSource extends RestoreImage {
+  readonly kind: typeof RestoreKind.SLEEP
+  readonly wake: WakeIdentity
+  readonly wait: SleepWait
+  readonly shared?: never
+}
+
+interface ForkRestoreSource extends RestoreImage {
+  readonly kind?: never
+  readonly shared?: {
+    readonly guard: { readonly address: number; readonly complete: number }
+    readonly entry?: { readonly tid: number; readonly startArg: number }
+  }
+  readonly control: SharedArrayBuffer
+}
+
+export type RestoreSource = ForkRestoreSource | SleepRestoreSource
+
 export interface RuntimeWorkerRequest {
+  /** Page-owned pressure token and wait advertisement for a private continuation image. */
+  readonly sleepControl?: SharedArrayBuffer
+  readonly idleSleepTimeoutMs?: number
   /** A checked command delivered by the built-in launcher, including its restored descendants. */
   readonly continuation?: {
     readonly executable: string
@@ -185,6 +204,12 @@ interface WorkerCompletion {
   cleanupErrors?: string[]
 }
 export type RuntimeWorkerMessage =
+  | { type: typeof WorkerMessageType.SLEEP_ELIGIBLE }
+  | { type: typeof WorkerMessageType.SLEEP_REFUSED; token: number }
+  | { type: typeof WorkerMessageType.SLEEP_CAPTURE; joinKey: SleepJoinKey; snapshot: CapturedImage }
+  | { type: typeof WorkerMessageType.SLEEP_EXITED }
+  | { type: typeof WorkerMessageType.WAKE_READY; wake: WakeIdentity }
+  | { type: typeof WorkerMessageType.WAKE_FAILED; wake: WakeIdentity; errno: number; message: string }
   | {
       type: typeof WorkerMessageType.PAUSE_FORK
       point: ForkPausePoint
