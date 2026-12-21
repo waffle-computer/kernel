@@ -363,13 +363,6 @@ export interface ParentLink {
   readonly name: Uint8Array
 }
 
-export const VirtualInodeKind = objectFreeze({
-  LOCALTIME: "localtime",
-  ETC_PARENT: "etc-parent",
-} as const)
-
-type VirtualInodeKindValue = (typeof VirtualInodeKind)[keyof typeof VirtualInodeKind]
-
 export interface InodeRecord {
   readonly pendingDigest?: string
   readonly ino: InodeId
@@ -397,7 +390,7 @@ export interface InodeRecord {
   /** A character device's number in musl's `dev_t` layout; absent for every other inode. */
   readonly rdev?: bigint
   /** Internal virtual-node identity tag, never copied into public `InodeStat`/`PathStat`. */
-  readonly virtualKind?: VirtualInodeKindValue
+  readonly virtualKind?: "localtime" | "etc-parent"
 }
 
 export interface LookupResult {

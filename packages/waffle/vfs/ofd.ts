@@ -403,7 +403,6 @@ export function createOpenFileHandle(
       if (
         shared.access === OpenAccess.WRITE ||
         shared.access === OpenAccess.PATH ||
-        shared.access === OpenAccess.SEARCH ||
         shared.virtualInode !== undefined
       ) {
         return Promise.reject(new VfsErrnoError(Errno.EBADF, "Not open for reading"))
@@ -424,7 +423,6 @@ export function createOpenFileHandle(
       if (
         shared.access === OpenAccess.WRITE ||
         shared.access === OpenAccess.PATH ||
-        shared.access === OpenAccess.SEARCH ||
         shared.virtualInode !== undefined
       ) {
         return Promise.reject(new VfsErrnoError(Errno.EBADF, "Not open for reading"))
@@ -464,7 +462,6 @@ export function createOpenFileHandle(
       if (
         shared.access === OpenAccess.READ ||
         shared.access === OpenAccess.PATH ||
-        shared.access === OpenAccess.SEARCH ||
         shared.virtualInode !== undefined
       ) {
         return Promise.reject(new VfsErrnoError(Errno.EBADF, "Not open for writing"))
@@ -489,7 +486,6 @@ export function createOpenFileHandle(
       if (
         shared.access === OpenAccess.READ ||
         shared.access === OpenAccess.PATH ||
-        shared.access === OpenAccess.SEARCH ||
         shared.virtualInode !== undefined
       ) {
         return Promise.reject(new VfsErrnoError(Errno.EBADF, "Not open for writing"))
@@ -677,7 +673,7 @@ async function truncateOfd(
   if (shared.access === OpenAccess.PATH) {
     throw new VfsErrnoError(Errno.EBADF, "Path-only descriptor cannot be truncated")
   }
-  if (shared.access === OpenAccess.READ || shared.access === OpenAccess.SEARCH) {
+  if (shared.access === OpenAccess.READ) {
     throw new VfsErrnoError(Errno.EINVAL, "Not open for writing")
   }
   if (shared.virtualInode) {

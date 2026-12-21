@@ -1,14 +1,14 @@
 import { NodeKinds } from "../../core/node-kinds.js"
 import { FALLBACK_TIMEZONE, validateExplicitTimeZone } from "../../core/tz/index.js"
+import { objectFreeze } from "../../proc/intrinsics/core.js"
 import { bytesEqual, isDot } from "../bytes.js"
 import { Errno, VfsErrnoError } from "../errno.js"
-import {
-  VirtualInodeKind,
-  type EntryVersion,
-  type InodeId,
-  type InodeRecord,
-  type ReadlinkResult,
-} from "../types.js"
+import type { EntryVersion, InodeId, InodeRecord, ReadlinkResult } from "../types.js"
+
+const VirtualInodeKind = objectFreeze({
+  LOCALTIME: "localtime",
+  ETC_PARENT: "etc-parent",
+} as const)
 
 const utf8Encoder = new TextEncoder()
 
