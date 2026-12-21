@@ -136,13 +136,6 @@ function pollTtyLaneLoop(
   onCancelled: () => void,
   sleep?: SleepDeadline,
 ): OwnerTtyRequestReply | "retry" {
-  const withdraw =
-    sleep &&
-    (() => {
-      if (!ctx.lane.cancelParked(id)) return false
-      onCancelled()
-      return true
-    })
   for (;;) {
     const sequence = atomicsLoad(ctx.wake, 0)
     const result = ctx.lane.result(id)
@@ -160,7 +153,14 @@ function pollTtyLaneLoop(
     if (cancelOutcome) return cancelOutcome
     ctx.lane.finishing?.check()
     const timeout = ctx.lane.finishing?.remaining() ?? Infinity
-    const delay = sleep?.beforePark(timeout, withdraw) ?? timeout
+    const decision = sleep?.beforePark(timeout) ?? timeout
+    if (typeof decision !== "number" && ctx.lane.cancelParked(id)) {
+      onCancelled()
+      throw decision
+    }
+    // CLAIMED can precede PARKED as well as DONE. Both transitions wake the sampled
+    // word. After a lost withdrawal, wait for that wake even if the deadline expired.
+    const delay = typeof decision === "number" ? decision : timeout
     if (ctx.wait) ctx.wait(ctx.wake, sequence, delay)
     else atomicsWait(ctx.wake, 0, sequence, delay)
   }

@@ -39,7 +39,7 @@ export class SleepDeadline {
   }
 
   /** Called after sampling the park word and checking for a real result and signals. */
-  beforePark(timeoutMs: number, withdraw?: () => boolean): number {
+  beforePark(timeoutMs: number): number | SleepWithdrawal {
     if (this.deadlineMs === undefined) return timeoutMs
     if (!this.eligible()) {
       this.disarm()
@@ -49,11 +49,6 @@ export class SleepDeadline {
       this.deadlineMs - NumberConstructor(this.clock(CLOCK_MONOTONIC)) / NS_PER_MS_NUMBER
     const token = this.hooks.control.requested()
     if (!token && remaining > 0) return Math.min(timeoutMs, remaining)
-    // CLAIMED can precede PARKED as well as DONE. Both transitions wake the sampled
-    // park word. Never spin on an expired deadline while the owner holds the request.
-    if (withdraw && !withdraw()) return timeoutMs
-    this.disarm()
-    this.hooks.control.clear(token)
-    throw new SleepWithdrawal(this.wait, token)
+    return new SleepWithdrawal(this.wait, token)
   }
 }

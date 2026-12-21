@@ -492,6 +492,7 @@ function runParkPass<T>(
       ? Math.min(remainingMs, UNREGISTERED_ADAPTER_RECHECK_MS)
       : remainingMs
   const delay = options.sleepDeadline?.beforePark(capMs) ?? capMs
+  if (typeof delay !== "number") throw delay
   parkWord(sleepWord, expected, delay, options.wait)
   return undefined
 }

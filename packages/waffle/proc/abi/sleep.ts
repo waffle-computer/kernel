@@ -105,6 +105,7 @@ function runWait(host: SleepHost, backend: SignalHandlerBackend, operation: Wait
     return operation(wasi, retry, (wait) => new SleepDeadline(sleep, wait, eligible, host.nowNs))
   } catch (error) {
     if (!isInstance(error, SleepWithdrawal)) throw error
+    sleep.control.clear(error.token)
     sleep.yield(error.wait, error.token)
     return SLEEP_YIELD_RC
   }
