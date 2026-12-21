@@ -411,7 +411,7 @@ test("buildNodeModules drains started worker bundle before rejecting on module e
     await expect(
       buildNodeModules(
         root,
-        () => {},
+        async () => {},
         () => {},
       ),
     ).rejects.toThrow("missing-target")
