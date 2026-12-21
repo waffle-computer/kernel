@@ -12,9 +12,10 @@ import {
 import { createWorkerProcessTransport } from "../proc/worker-client.js"
 import { manualClock } from "./fixtures/manual-clock.js"
 
+const BUDGET = bytes(512 * 1024 ** 2)
 const platform = declareSharedMemoryPlatform({
   kind: "bounded",
-  budgetBytes: bytes(512 * 1024 ** 2),
+  budgetBytes: BUDGET,
   counts: { fixedBuffer: true, sharedMemory: true, privateMemory: false },
 })
 const plan: ProcessPlan = {
@@ -37,11 +38,13 @@ function fixture(target = 1) {
     softAwakeShellTarget: target,
   })
   const admit = () => gate.admitBeforeAttach(transport(), plan, request)
-  return { ...time, reservations, gate, admit }
+  const fill = () => reservations.reserveBuffers([{ kind: "fixed-buffer", length: BUDGET }])
+  return { ...time, reservations, gate, admit, fill }
 }
 
 test("concurrent admissions join one oldest-first wave and ignore late or wrong-token refusals", async () => {
-  const { gate, pending, admit } = fixture(2)
+  const { gate, pending, admit, fill } = fixture(2)
+  const full = fill()
   const youngest = control()
   const oldest = control()
   const wakes: SleepControl[] = []
@@ -57,14 +60,17 @@ test("concurrent admissions join one oldest-first wave and ignore late or wrong-
   gate.refused(oldest, token + 1)
   expect(oldest.clear(token)).toBe(true)
   expect(pending()).toBe(1)
+  full.release()
   gate.refused(oldest, token)
   for (const launch of await admissions) launch.release()
   expect(pending()).toBe(0)
+  const refilled = fill()
   const next = admit()
   expect(wakes).toEqual([oldest, youngest])
   expect(youngest.requested()).toBeGreaterThan(token)
   gate.refused(youngest, token)
   expect(youngest.requested()).toBeGreaterThan(token)
+  refilled.release()
   gate.untrack(youngest)
   ;(await next).release()
   expect(youngest.requested()).toBe(0)
@@ -72,7 +78,8 @@ test("concurrent admissions join one oldest-first wave and ignore late or wrong-
 })
 
 test("pressure expires without polling and CAS never cancels a successor's request", async () => {
-  const { gate, pending, advance, admit } = fixture()
+  const { gate, pending, advance, admit, fill } = fixture()
+  const full = fill()
   const image = control()
   gate.track(image, () => {})
   image.advertise(9n)
@@ -80,6 +87,7 @@ test("pressure expires without polling and CAS never cancels a successor's reque
   const token = image.requested()
   expect(image.clear(token)).toBe(true)
   expect(image.request(token + 1)).toBe(true)
+  full.release()
   advance(60_000)
   ;(await admission).release()
   expect(pending()).toBe(0)
@@ -103,12 +111,28 @@ test("busy shells above the soft target never hold unrelated work or wait for th
   gate.dispose()
 })
 
+test("a sleeper above the soft target is asked early while a launch with room goes straight on", async () => {
+  const { gate, pending, admit } = fixture()
+  const image = control()
+  const asked = Promise.withResolvers<void>()
+  gate.track(image, asked.resolve)
+  image.advertise(6n)
+  const admitted = await admit()
+  await asked.promise
+  expect(image.requested()).toBeGreaterThan(0)
+  expect(pending()).toBe(1)
+  const second = await admit()
+  gate.untrack(image)
+  expect(pending()).toBe(0)
+  admitted.release()
+  second.release()
+  gate.dispose()
+})
+
 test("only real exhaustion waits for the first prompt and an unrelated release interrupts that wait", async () => {
-  const { gate, reservations, pending, advance, admit } = fixture()
+  const { gate, reservations, pending, advance, admit, fill } = fixture()
   const booting = control()
   gate.track(booting, () => {})
-  const fill = () =>
-    reservations.reserveBuffers([{ kind: "fixed-buffer", length: bytes(512 * 1024 ** 2) }])
   const full = fill()
   const admission = admit()
   expect(pending()).toBe(1)
@@ -256,7 +280,8 @@ test("only a final collection receipt with real capacity wakes page waiters, eve
 })
 
 test("three oldest targets are fenced together and cancelling one waiter preserves the shared wave", async () => {
-  const { gate, admit, pending, reservations } = fixture()
+  const { gate, admit, pending, reservations, fill } = fixture()
+  const full = fill()
   const order: bigint[] = []
   const images = [8n, 4n, 3n, 9n, 5n].map((since) => {
     const image = control()
@@ -278,6 +303,8 @@ test("three oldest targets are fenced together and cancelling one waiter preserv
   expect(targeted).toHaveLength(3)
   gate.untrack(targeted[0]!)
   gate.untrack(targeted[1]!)
+  full.release()
+  await Promise.resolve()
   expect(reservations.snapshot().reservedBytes).toBe(0)
   gate.untrack(targeted[2]!)
   ;(await joined).release()
@@ -328,7 +355,8 @@ test("idle Workers go before any sleeper is asked, and one round of them is enou
 })
 
 test("disposal clears pressure tokens and rejects a waiter blocked on a teardown fence", async () => {
-  const { gate, admit, pending } = fixture()
+  const { gate, admit, pending, fill } = fixture()
+  fill()
   const image = control()
   gate.track(image, () => {})
   image.advertise(24n)

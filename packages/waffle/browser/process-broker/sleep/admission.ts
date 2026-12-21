@@ -158,10 +158,8 @@ export class MainImageAdmissionGate {
     this.ensureOpen(request.signal)
     const shapes = imageShapes(request)
     const excess = this.pressure.count - this.target + 1
-    if (excess > 0) {
-      const wave = this.pressure.evict(excess, request.signal)
-      if (wave) await wave
-    }
+    // The target only asks sleepers early. Nothing waits for them while the ledger has room.
+    if (excess > 0) void this.pressure.evict(excess)
     const deadline = this.clock.now() + FIRST_WAIT_TIMEOUT_MS
     const finish = () => {
       this.pending.delete(transport)
