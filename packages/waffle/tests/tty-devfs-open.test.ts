@@ -14,9 +14,11 @@ import {
   EROFS,
   SUCCESS,
 } from "../core/control/errno.ts"
+import { capturedCooperativePath } from "../core/embedder-paths.js"
 import { FDFLAG_APPEND, FDFLAG_DSYNC, FDFLAG_NONBLOCK } from "../core/fd-flags.js"
-import { ReservedDevice } from "../core/filesystem.js"
+import { ReservedDevice, TtyDeviceKind } from "../core/filesystem.js"
 import { NodeKinds } from "../core/node-kinds.js"
+import { DEFAULT_ROOT_PTY_CAPACITY, MAX_PTYS_HARD } from "../core/tty-table-boot.js"
 import {
   RIGHT_FD_FILESTAT_GET,
   RIGHT_FD_FILESTAT_SET_MODE,
@@ -193,8 +195,8 @@ function createDirectTtyDevices(
   }
 }
 
-function createHarness(caller = makeCaller()) {
-  const table = allocateTtyTable()
+function createHarness(caller = makeCaller(), capacity?: number) {
+  const table = allocateTtyTable(undefined, capacity)
   const controller = new TtyController(table)
   const fs = new TestVfs({ ttyTable: table, uid: caller.uid, groups: caller.groups ?? [] })
   const memory = new WebAssembly.Memory({ initial: 4 })
@@ -961,6 +963,83 @@ describe("devfs TTY device-open boundary", () => {
       expect(h.openP1("dev/ptmx").err).toBe(ENOSYS)
       expect(h.openMode("dev/ptmx").err).toBe(ENOSYS)
       expect(h.openCoop("dev/ptmx").err).toBe(ENOSYS)
+    } finally {
+      h.close()
+    }
+  })
+
+  test("guest path_open, path_open_mode, path_open_cooperative, and chmod succeed on slots >= 64 including reused three-digit slots", () => {
+    const caller = makeCaller()
+    const h = createHarness(caller, DEFAULT_ROOT_PTY_CAPACITY)
+    try {
+      const masters: Array<{ slot: number; generation: number; endpointId: number }> = []
+      for (let slot = 0; slot < DEFAULT_ROOT_PTY_CAPACITY; slot++) {
+        const master = h.controller.openPtmx(caller, 0)
+        expect(master.slot).toBe(slot)
+        h.controller.ioctl(caller, master.endpointId, TtyIoctl.TIOCSPTLCK, 0, new Uint8Array(0))
+        masters.push(master)
+      }
+
+      const verifyGuestSlot = (slot: number, generation: number, mode: number) => {
+        const path = `dev/pts/${slot}`
+        const st = h.pathStat(path)
+        expect(st.err).toBe(SUCCESS)
+        expect(st.filetype).toBe(FT_CHAR)
+        expect(st.ino).toBe((BigInt(generation) << 32n) | BigInt(slot))
+
+        for (const opened of [h.openP1(path), h.openMode(path), h.openCoop(path)]) {
+          expect(opened.err).toBe(SUCCESS)
+          const tag = `slot-${slot}-g${generation}\n`
+          const masterWrite = h.controller.write(
+            caller,
+            masters[slot]!.endpointId,
+            encoder.encode(tag),
+            false,
+          )
+          expect(masterWrite.kind).toBe("done")
+          const read = h.readFd(opened.fd, 64)
+          expect(read.err).toBe(SUCCESS)
+          expect(read.text).toBe(tag)
+          expect(h.p1Call("fd_close", opened.fd)).toBe(SUCCESS)
+        }
+
+        expect(h.chmod(path, mode)).toBe(SUCCESS)
+        expect(h.pathOwnership(path).mode).toBe(mode)
+      }
+
+      for (const slot of [63, 64, 99, 100, 127, 255]) {
+        verifyGuestSlot(slot, 1, 0o640)
+      }
+
+      // Close and reuse three-digit slot 100: generation increments, stale identity fails,
+      // and all three guest open paths plus chmod work on the new generation.
+      h.controller.closeHold(caller.imageKey, masters[100]!.endpointId)
+      expect(h.openP1("dev/pts/100").err).toBe(ENOENT)
+      const reused = h.controller.openPtmx(caller, 0)
+      expect(reused.slot).toBe(100)
+      expect(reused.generation).toBe(2)
+      h.controller.ioctl(caller, reused.endpointId, TtyIoctl.TIOCSPTLCK, 0, new Uint8Array(0))
+      masters[100] = reused
+      expect(() => h.controller.openSlaveBySlot(caller, 100, 1, 0)).toThrow()
+      verifyGuestSlot(100, 2, 0o600)
+
+      // Slot at or above live table capacity fails ENOENT; embedder path validator caps at MAX_PTYS_HARD.
+      expect(h.openP1("dev/pts/256").err).toBe(ENOENT)
+      expect(
+        capturedCooperativePath({
+          kind: "tty-device",
+          device: { kind: TtyDeviceKind.PTS, slot: MAX_PTYS_HARD - 1, generation: 1 },
+        }),
+      ).toEqual({
+        kind: "tty-device",
+        device: { kind: TtyDeviceKind.PTS, slot: MAX_PTYS_HARD - 1, generation: 1 },
+      })
+      expect(
+        capturedCooperativePath({
+          kind: "tty-device",
+          device: { kind: TtyDeviceKind.PTS, slot: MAX_PTYS_HARD, generation: 1 },
+        }),
+      ).toBeUndefined()
     } finally {
       h.close()
     }

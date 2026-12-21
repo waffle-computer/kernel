@@ -14,6 +14,7 @@ import {
 } from "./filesystem.js"
 import { isSyntheticFileName } from "./synthetic-files.js"
 import { SyntheticKind, SyntheticName } from "./synthetic-names.js"
+import { MAX_PTYS_HARD } from "./tty-table-boot.js"
 
 /** Why core refuses a `FileSystem.resolve()` result with EINVAL. */
 const RESOLVE_CONTRACT =
@@ -22,7 +23,6 @@ const RESOLVE_CONTRACT =
 const INODE = "inode"
 const ALIAS = "alias"
 const TTY_DEVICE = "tty-device"
-const PTS_SLOTS = 64
 
 /**
  * `fs.resolve()` with the embedder's result captured: an errno passes through, and anything but
@@ -92,7 +92,7 @@ function capturedTtyDevice(value: unknown): TtyDeviceIdentity | undefined {
   const { kind, slot, generation } = value as Record<string, unknown>
   if (kind === TtyDeviceKind.PTMX || kind === TtyDeviceKind.TTY) return { kind }
   if (kind !== TtyDeviceKind.PTS) return undefined
-  if (typeof slot !== "number" || !Number.isInteger(slot) || slot < 0 || slot >= PTS_SLOTS)
+  if (typeof slot !== "number" || !Number.isInteger(slot) || slot < 0 || slot >= MAX_PTYS_HARD)
     return undefined
   if (typeof generation !== "number" || !Number.isInteger(generation)) return undefined
   if (generation <= 0 || generation > 0xffff_ffff) return undefined
