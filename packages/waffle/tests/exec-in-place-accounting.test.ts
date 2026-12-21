@@ -28,7 +28,7 @@ import { TerminalOutputs } from "../browser/process-broker/terminal-outputs.js"
 import { SharedMemoryHost } from "../browser/process-broker/threads/shared-memory.js"
 import type { StopDrain } from "../browser/process-broker/worker-image.js"
 import { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
-import { TERMINAL_ORDER_BYTES } from "../browser/terminal-output.js"
+import { TERMINAL_ORDER_BYTES, TERMINAL_OUTPUT_BUFFER_BYTES } from "../browser/terminal-output.js"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
 import { RuntimeService, serviceWorkerSource } from "../browser/worker/source.js"
 import {
@@ -101,6 +101,32 @@ const BUDGET_BYTES = 512 * 1024 * 1024
 
 function builtinPreview1() {
   return serviceWorkerSource(RuntimeService.Preview1, undefined)
+}
+
+/** Active reserved bytes excluding proven-unmapped terminal rings held in the idle slab pool. */
+function activeReservedBytes(ledger: SharedMemoryLedger): number {
+  const snapshot = ledger.snapshot()
+  let idleRings = 0
+  for (const holder of snapshot.holders) {
+    if (
+      holder.label === "control" &&
+      holder.state === ChargeState.Idle &&
+      holder.declaredBytes === TERMINAL_OUTPUT_BUFFER_BYTES
+    ) {
+      idleRings += holder.declaredBytes
+    }
+  }
+  return snapshot.reservedBytes - idleRings
+}
+
+/** Assert zero active/leaked bytes remain, and that flushing idle terminal rings drops total to 0. */
+function expectSettledReserved(h: {
+  readonly ledger: SharedMemoryLedger
+  readonly terminalOutputs: TerminalOutputs
+}): void {
+  expect(activeReservedBytes(h.ledger)).toBe(0)
+  h.terminalOutputs.dispose()
+  expect(h.ledger.snapshot().reservedBytes).toBe(0)
 }
 
 /** Deterministic FinalizationRegistry substitute for firing early or withholding receipts. */
@@ -909,7 +935,7 @@ for (const privateMemory of [true, false]) {
           h.terminalOutputs.retire(pid)
           await flushMicrotasks()
           expect(h.finalizer.pending).toBeGreaterThan(0)
-          expect(h.ledger.snapshot().reservedBytes).toBe(0)
+          expectSettledReserved(h)
           expect(h.ledger.snapshot().debtBytes).toBe(0)
         } finally {
           await h.dispose()
@@ -1224,7 +1250,7 @@ for (const phase of ["endLane", "retirePredecessor"] as const) {
           kind: ProcessExitKind.SIGNALED,
           code: Signal.SIGTERM,
         })
-        expect(h.ledger.snapshot().reservedBytes).toBe(0)
+        expectSettledReserved(h)
         expect(h.ledger.snapshot().debtBytes).toBe(0)
       } finally {
         await h.dispose()
@@ -1262,7 +1288,7 @@ for (const phase of ["endLane", "retirePredecessor"] as const) {
         await flushMicrotasks()
 
         expect(worker1.terminateCalls).toBe(1)
-        expect(h.ledger.snapshot().reservedBytes).toBe(0)
+        expectSettledReserved(h)
       } finally {
         await h.dispose()
       }
@@ -1297,7 +1323,7 @@ test(
         h.terminalOutputs.retire(pid)
         await flushMicrotasks()
         expect(worker1.terminateCalls).toBe(1)
-        expect(h.ledger.snapshot().reservedBytes).toBe(0)
+        expectSettledReserved(h)
       } finally {
         await h.dispose()
       }
@@ -1331,7 +1357,7 @@ test(
         h.terminalOutputs.retire(pid)
         await flushMicrotasks()
         expect(worker1.terminateCalls).toBe(1)
-        expect(h.ledger.snapshot().reservedBytes).toBe(0)
+        expectSettledReserved(h)
       } finally {
         await h.dispose()
       }
@@ -1380,7 +1406,7 @@ test(
         await flushMicrotasks()
         expect(worker1.terminateCalls).toBe(1)
         expect(worker1.posted).toHaveLength(1)
-        expect(h.ledger.snapshot().reservedBytes).toBe(0)
+        expectSettledReserved(h)
         expect(h.ledger.snapshot().debtBytes).toBe(0)
       } finally {
         await h.dispose()
@@ -1421,7 +1447,7 @@ test(
         await flushMicrotasks()
         expect(worker1.terminateCalls).toBe(1)
         expect(worker1.posted).toHaveLength(1)
-        expect(h.ledger.snapshot().reservedBytes).toBe(0)
+        expectSettledReserved(h)
         expect(h.ledger.snapshot().debtBytes).toBe(0)
       } finally {
         cleanupGate.resolve()
@@ -1684,7 +1710,7 @@ test(
           kind: ProcessExitKind.SIGNALED,
           code: Signal.SIGINT,
         })
-        expect(h.ledger.snapshot().reservedBytes).toBe(0)
+        expectSettledReserved(h)
       } finally {
         await h.dispose()
       }
@@ -1719,7 +1745,7 @@ test(
         h.terminalOutputs.retire(pid)
         await flushMicrotasks()
         expect(worker1.terminateCalls).toBe(1)
-        expect(h.ledger.snapshot().reservedBytes).toBe(0)
+        expectSettledReserved(h)
       } finally {
         failNotify = false
         await h.dispose()
@@ -1748,7 +1774,7 @@ test(
         expect(worker1.terminateCalls).toBe(1)
         expect(h.drainEvents).toContainEqual({ key: 1, step: "drain" })
         expect(h.drainEvents).toContainEqual({ key: 1, step: "terminated" })
-        expect(h.ledger.snapshot().reservedBytes).toBe(0)
+        expectSettledReserved(h)
       } finally {
         failPost = false
         await h.dispose()
@@ -1788,7 +1814,7 @@ test(
         h.terminalOutputs.retire(pid)
         await flushMicrotasks()
         expect(worker1.terminateCalls).toBe(1)
-        expect(h.ledger.snapshot().reservedBytes).toBe(0)
+        expectSettledReserved(h)
       } finally {
         await h.dispose()
       }
@@ -1820,7 +1846,7 @@ test(
         h.terminalOutputs.retire(pid)
         await flushMicrotasks()
         expect(worker1.terminateCalls).toBe(1)
-        expect(h.ledger.snapshot().reservedBytes).toBe(0)
+        expectSettledReserved(h)
       } finally {
         await h.dispose()
       }
@@ -1960,7 +1986,7 @@ test(
         while (!worker1.exited) await Bun.sleep(2)
         exact.terminalOutputs.retire(pid)
         await flushMicrotasks()
-        expect(exact.ledger.snapshot().reservedBytes).toBe(0)
+        expectSettledReserved(exact)
       } finally {
         await exact.dispose()
       }

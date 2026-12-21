@@ -560,11 +560,18 @@ test("bounded declarations run the real guest and keep its reservation until phy
     await until(
       () => f.broker.workerMemory().length === 0 && onlyAdoptedRootLane(f.broker, f.root.pid),
     )
-    // The physical stop also returns the process's control grant state, park lane, request area
-    // (the lane and body region charged at its maximum), terminal output ring and order word,
-    // memory observation word, bootstrap claim, and per-image exec completion buffer, which went
-    // only to its stopped Workers.
-    expect(reservations.snapshot().reservedBytes).toBe(
+    // The physical stop returns the process's guest memory, control quota, control grant state,
+    // park lane, terminal order word, memory observation word, bootstrap claim, and per-image exec
+    // completion buffer immediately, while its proven-unmapped guest owner area (lane + body) and
+    // retired terminal output ring transition to ChargeState.Idle in their bounded slab pools.
+    const afterStop = reservations.snapshot()
+    const idleControlBytes = afterStop.holders
+      .filter((holder) => holder.label === "control" && holder.state === "idle")
+      .reduce((sum, holder) => sum + holder.declaredBytes, 0)
+    expect(idleControlBytes).toBe(
+      OWNER_LANE_BYTES + OWNER_BODY_MAX_BYTES + TERMINAL_OUTPUT_BUFFER_BYTES,
+    )
+    expect(afterStop.reservedBytes - idleControlBytes).toBe(
       before -
         8 * 65_536 -
         64 * 1024 * 1024 -
@@ -577,7 +584,7 @@ test("bounded declarations run the real guest and keep its reservation until phy
         EXEC_COMPLETION_BYTES -
         BigInt64Array.BYTES_PER_ELEMENT -
         Int32Array.BYTES_PER_ELEMENT +
-        reservations.snapshot().debtBytes,
+        afterStop.debtBytes,
     )
     expect(f.errors).toEqual([])
   } finally {

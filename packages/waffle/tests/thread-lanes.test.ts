@@ -85,8 +85,13 @@ test(
     })
     await eventually(() => images.memories.size, 1)
     const bytes = () => {
-      const { reservedBytes, awaitingReleaseBytes } = program.runtime.sharedMemory.snapshot()
-      return reservedBytes - awaitingReleaseBytes // Without what earlier runtimes left.
+      const snapshot = program.runtime.sharedMemory.snapshot()
+      let idlePoolBytes = 0
+      for (const holder of snapshot.holders) {
+        if (holder.state === "idle") idlePoolBytes += holder.declaredBytes
+      }
+      // Without what earlier runtimes left or bounded idle slab pools retain for reuse.
+      return snapshot.reservedBytes - snapshot.awaitingReleaseBytes - idlePoolBytes
     }
     const lanesBefore = lanes.size
     const bytesBefore = bytes()

@@ -371,9 +371,12 @@ export async function ownerVfsFixture(options: OwnerVfsOptions = {}) {
     flush,
     /** Lanes the kernel still serves. */
     kernelLanes: () => kernelLanes.size,
-    /** Lanes charged to the runtime ledger by the page's filesystem. */
+    /** Live lanes charged to the runtime ledger by the page's filesystem (excluding idle spares). */
     charges: () =>
-      reservations.snapshot().holders.filter((holder) => holder.label === "filesystem-root").length,
+      reservations
+        .snapshot()
+        .holders.filter((holder) => holder.label === "filesystem-root" && holder.state !== "idle")
+        .length,
     alive: (contextKey: number) => processTable.getProcess(contextKey) !== undefined,
     /** Lanes the page facade still reaches, attached or staged. */
     pageLanes: () => Array.from((Reflect.get(fs, "lanes") as Map<number, unknown>).keys()),

@@ -23,6 +23,7 @@ import {
   setDelete,
   setForEach,
   sharedArrayBufferByteLength,
+  typedArrayFill,
   typedArrayLength,
   typedArraySet,
   typedArraySubarray,
@@ -46,6 +47,12 @@ const DEFAULT_CAPACITY = 65536
 export const TERMINAL_OUTPUT_BUFFER_BYTES = HEADER_BYTES + DEFAULT_CAPACITY
 /** Byte size of one root's shared terminal order word. */
 export const TERMINAL_ORDER_BYTES = ORDER_BYTES
+
+/** Zero every byte of a proven-unmapped, retired terminal output ring before pooling. */
+export function resetTerminalOutputBuffer(buffer: SharedArrayBuffer): void {
+  const length = sharedArrayBufferByteLength(buffer)
+  typedArrayFill(new Uint8ArrayConstructor(buffer, 0, length), 0, 0, length)
+}
 // Signals publish on the process interrupt word, not this buffer's sequence.
 const SIGNAL_RESCAN_MS = 10
 /** Values of the `armed`, `want` and `closed` header words. */

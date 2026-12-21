@@ -453,7 +453,7 @@ type Outcome = "attach-refused" | "killed-in-reserve" | "retired"
  * successor's attach request after the source exited, its parent waited and the filesystem drained.
  */
 async function execOnce(f: Fixture, outcome: Outcome, exposed = false) {
-  const spare = f.spareLanes()[0]
+  const spare = f.spareLanes().at(-1)
   const image = await f.source()
   if (spare) expect(image.identity.sab).toBe(spare)
   // As the process service's `transportFor` does for a transport it hands out.
@@ -500,12 +500,13 @@ async function expectExecReleased(f: Fixture, outcome: Outcome): Promise<void> {
   expect(f.lanes()).toBe(0)
   expect(f.dispatcherLanes()).toBe(0)
   expect(f.diagnostics).toEqual([])
-  // Finalization receipts can lag behind teardown. Check the facade's live pool directly.
+  // Finalization receipts can lag behind teardown. Check the facade's live pool directly:
+  // both the exited source and the rolled-back or retired successor recycle into spareLanes.
   const spares = f.spareLanes()
-  expect(spares).toHaveLength(outcome === "retired" ? 0 : 1)
-  if (outcome === "retired") return
-  expect(spares[0]).toBe(successor.sab)
-  expect(f.reservations.ownsBuffer("filesystem-root", successor.sab)).toBe(true)
+  expect(spares).toHaveLength(2)
+  expect(spares).toContain(successor.sab)
+  expect(f.reservations.charge("filesystem-root", successor.sab)?.charged).toBe(true)
+  expect(f.reservations.ownsBuffer("filesystem-root", successor.sab)).toBe(false)
 }
 
 for (const outcome of ["attach-refused", "killed-in-reserve", "retired"] as const)
@@ -666,18 +667,29 @@ async function ownerLanesReturned(f: Fixture): Promise<void> {
   await until(() => onlyAdoptedRootLane(f.broker, f.root.pid), "launched owner lanes returned")
 }
 
-/** The kernel's release of a lane settles in its own turn: wait for the budget to come back. */
+/** Bytes held in idle slab pools (evictable on demand or disposal). */
+function idlePooledBytes(reservations: RuntimeReservations): number {
+  return reservations
+    .snapshot()
+    .holders.filter((holder) => holder.state === "idle")
+    .reduce((sum, holder) => sum + holder.declaredBytes, 0)
+}
+
+/** The kernel's release of a lane settles in its own turn: wait for active budget to come back. */
 async function budgetReturns(reservations: RuntimeReservations, baseline: number): Promise<void> {
   await until(
-    () => reservations.snapshot().availableBytes === baseline,
+    () => reservations.snapshot().availableBytes! + idlePooledBytes(reservations) === baseline,
     "the budget back at its baseline",
   )
 }
 
-/** Charged lanes on the ledger, attached or not. */
-function chargedLanes(reservations: RuntimeReservations): number {
-  return reservations.snapshot().holders.filter((holder) => holder.label === "filesystem-root")
-    .length
+/** Charged lanes on the ledger, attached or not (excludes idle slab-pooled spares when `liveOnly`). */
+function chargedLanes(reservations: RuntimeReservations, liveOnly = false): number {
+  return reservations
+    .snapshot()
+    .holders.filter(
+      (holder) => holder.label === "filesystem-root" && (!liveOnly || holder.state !== "idle"),
+    ).length
 }
 
 test("spawn and exit cycles return every lane at physical stop, with finalization withheld", async () => {
@@ -694,10 +706,11 @@ test("spawn and exit cycles return every lane at physical stop, with finalizatio
     await f.fs.drain()
     expect(f.alive(image.identity.contextKey)).toBe(false)
     await ownerLanesReturned(f)
-    // Every byte the cycle charged, lanes, owner lane and grant alike, came back.
+    // Every active byte came back; proven-unmapped slabs stay bounded in idle pools and reuse next cycle.
     await budgetReturns(reservations, baseline)
   }
-  expect(chargedLanes(reservations)).toBe(roots)
+  expect(chargedLanes(reservations, true)).toBe(roots)
+  expect(chargedLanes(reservations)).toBe(roots + 1)
   expect(f.diagnostics).toEqual([])
 })
 
@@ -807,15 +820,14 @@ for (const outcome of ["attach-refused", "killed-in-reserve", "retired"] as cons
     const reservations = withheldFinalization()
     const f = await fixture(async () => 0, reservations)
     const roots = chargedLanes(reservations)
-    // A rolled-back successor's lane and slot table stay as one spare, reused by every later rollback.
-    const spare = outcome === "retired" ? 0 : VFS_LANE_BYTES + VFS_SLOT_TABLE_BYTES
-    const baseline = reservations.snapshot().availableBytes! - spare
+    const baseline = reservations.snapshot().availableBytes!
     for (let cycle = 0; cycle < 6; cycle++) {
       expect(f.alive((await execOnce(f, outcome)).contextKey)).toBe(false)
       await ownerLanesReturned(f)
       await budgetReturns(reservations, baseline)
     }
-    expect(chargedLanes(reservations)).toBe(roots + (spare ? 1 : 0))
+    expect(chargedLanes(reservations, true)).toBe(roots)
+    expect(chargedLanes(reservations)).toBe(roots + 2)
   })
 
 test("a rolled-back successor's lane is capacity an immediate retry uses at the budget limit", async () => {
@@ -1699,7 +1711,7 @@ for (const kernel of ["answers late", "fails"] as const)
     expect(chargedLanes(reservations)).toBe(charged)
     if (kernel === "answers late") {
       release.resolve()
-      await until(() => chargedLanes(reservations) === charged - 1, "the lane's refund")
+      await until(() => chargedLanes(reservations, true) === charged - 1, "the lane's refund")
       return
     }
     // A failed release, with the kernel still running, proves nothing.
@@ -1818,10 +1830,11 @@ test("a refused spawn's lane never reaches the spare pool while its transport is
   }
   expect(refused).toBeDefined()
   expect(pooledWhileServed).toEqual([])
-  // The refused transport is gone, and nothing handed it out: its lane's charge came back.
+  // The refused transport is gone, and nothing handed it out: only now may its lane recycle
+  // into the idle spare pool, leaving zero live ownership and full active budget restored.
   await until(() => admitted(f, refused!.pid) === undefined, "the refused transport drop")
-  expect(spares.includes(refused!.sab)).toBe(false)
   expect(reservations.ownsBuffer("filesystem-root", refused!.sab)).toBe(false)
+  expect(spares.includes(refused!.sab)).toBe(true)
   await budgetReturns(reservations, baseline)
 })
 

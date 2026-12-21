@@ -1,12 +1,18 @@
 import { allocateSharedControl } from "../../memory/control.js"
 import { bytes, type BufferCharge, type RuntimeReservations } from "../../memory/reservations.js"
+import { IdleSlabPool, type SlabPoolClock } from "../../memory/slab-pool.js"
 import type { ProcessTable } from "../../proc/table.js"
 import {
+  resetTerminalOutputBuffer,
+  TERMINAL_OUTPUT_BUFFER_BYTES,
   TerminalOutputBudget,
   type TerminalOutputDelivery,
   type TerminalOutputReader,
 } from "../terminal-output.js"
 import type { RuntimeRootOptions } from "../process-broker.js"
+
+/** Bounded slab pool cap for proven-unmapped retired 65,568 B terminal rings (<= 512 KiB). */
+const TERMINAL_RING_POOL_MAX = 8
 
 interface OrderChargeTrack {
   readonly charge: BufferCharge
@@ -17,6 +23,7 @@ interface OrderChargeTrack {
 }
 
 interface RingChargeTrack {
+  buffer: SharedArrayBuffer | undefined
   charge: BufferCharge | undefined
   readerRetired: boolean
   workerDone: boolean
@@ -41,17 +48,25 @@ export class TerminalOutputs {
   readonly #holds = new Map<number, number>()
   readonly #orders = new Map<SharedArrayBuffer, OrderChargeTrack>()
   readonly #rings = new Set<RingChargeTrack>()
+  readonly #ringPool: IdleSlabPool<SharedArrayBuffer>
   #allExposed = false
+  #disposed = false
 
   constructor(
     private readonly options: {
       readonly table: ProcessTable
       readonly reservations?: RuntimeReservations
       readonly processesPrivate?: () => boolean
+      readonly ringPoolClock?: SlabPoolClock | undefined
     },
     private readonly suspended: () => boolean,
     private readonly report: (error: unknown) => void,
-  ) {}
+  ) {
+    this.#ringPool = new IdleSlabPool({
+      capacity: TERMINAL_RING_POOL_MAX,
+      clock: options.ringPoolClock,
+    })
+  }
 
   register(rootPid: number, output: TerminalOutputDelivery | undefined): void {
     this.#destinations.set(rootPid, output)
@@ -83,14 +98,22 @@ export class TerminalOutputs {
   /** Upgrade all live and future terminal ring and budget order-word holds to externally exposed. */
   exposeAll(): void {
     this.#allExposed = true
+    this.#ringPool.flush()
     for (const track of this.#orders.values()) {
       track.exposed = true
       track.charge.expose()
     }
     for (const track of this.#rings) {
       track.exposed = true
+      track.buffer = undefined
       track.charge?.expose()
     }
+  }
+
+  /** Flush all pooled rings and refuse future pool insertions once broker disposal starts. */
+  dispose(): void {
+    this.#disposed = true
+    this.#ringPool.dispose()
   }
 
   /**
@@ -102,6 +125,7 @@ export class TerminalOutputs {
   openTracked(rootPid: number): TrackedTerminalOutput {
     const budget = this.#ensureBudget(rootPid)
     const ringTrack: RingChargeTrack = {
+      buffer: undefined,
       charge: undefined,
       readerRetired: false,
       workerDone: false,
@@ -127,6 +151,7 @@ export class TerminalOutputs {
       ringTrack.charge = ringCharge
       if (this.#isExposed()) ringTrack.exposed = true
       if (ringTrack.exposed) ringCharge.expose()
+      else ringTrack.buffer = reader.connection.buffer
       ringCharge.defer()
       this.#rings.add(ringTrack)
       this.#tryFinishRing(ringTrack)
@@ -164,6 +189,7 @@ export class TerminalOutputs {
   }
 
   clear(): void {
+    this.dispose()
     this.#destinations.clear()
     this.#holds.clear()
     for (const budget of this.#budgets.values()) this.#budgetRemoved(budget)
@@ -201,6 +227,15 @@ export class TerminalOutputs {
 
   #allocate(length: number): SharedArrayBuffer {
     const reservations = this.options.reservations
+    if (
+      reservations &&
+      length === TERMINAL_OUTPUT_BUFFER_BYTES &&
+      !this.#disposed &&
+      !this.#isExposed()
+    ) {
+      const pooled = this.#ringPool.take()
+      if (pooled) return pooled
+    }
     if (reservations) {
       return reservations.buffer("control", {
         kind: "fixed-buffer",
@@ -251,15 +286,23 @@ export class TerminalOutputs {
     if (track.settled || !track.charge) return
     if (track.workerDone && !track.workerProven) {
       track.settled = true
+      track.buffer = undefined
       this.#rings.delete(track)
       track.charge.unproven()
       return
     }
     if (!track.readerRetired || !track.workerDone) return
     track.settled = true
+    const buffer = track.buffer
+    track.buffer = undefined
     this.#rings.delete(track)
     track.charge.undefer()
-    if (!track.exposed) track.charge.release()
+    if (track.exposed || this.#isExposed()) return
+    if (!buffer || buffer.byteLength !== TERMINAL_OUTPUT_BUFFER_BYTES || this.#disposed) {
+      track.charge.release()
+      return
+    }
+    this.#ringPool.offer(buffer, [track.charge], resetTerminalOutputBuffer)
   }
 
   #budgetRemoved(budget: TerminalOutputBudget): void {

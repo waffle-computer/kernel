@@ -297,6 +297,8 @@ export class OwnerRoots {
           maximum: bytes(maximum),
         }),
       release: (buffer) => options.reservations.release("control", buffer),
+      charge: (buffer) => options.reservations.charge("control", buffer),
+      isPrivate: () => options.processesPrivate?.() ?? true,
       // A private command tree's aliases are covered by the proof that every image unmapped.
       retainAlias: (original, alias) =>
         options.reservations.retainAlias(original, alias, !options.processesPrivate?.()),

@@ -1,4 +1,5 @@
 import type { ContextKey } from "../../vfs/types.js"
+import { IdleSlabPool } from "../../memory/slab-pool.js"
 import { OwnerEventForwarder } from "./signal-dispatch.js"
 import {
   namesRoot,
@@ -92,6 +93,15 @@ export {
 
 const nativePortPost = globalThis.MessagePort?.prototype.postMessage
 const WASI_EIO = 29
+/** Cap on pooled proven-unmapped guest owner areas (8 x ~128 KiB <= 1.0 MiB). */
+const GUEST_AREA_POOL_MAX = 8
+/** Skip pooling guest request bodies that grew past 32 KiB so large commands never pin backing. */
+const GUEST_AREA_POOL_MAX_BODY_BYTES = 32_768
+
+function zeroOwnerRequestArea(area: OwnerRequestArea): void {
+  new Uint8Array(area.lane, 0, area.lane.byteLength).fill(0)
+  new Uint8Array(area.body, 0, area.body.byteLength).fill(0)
+}
 
 /** The authority lane's hold: the owner maps it until its proven exit or its `kernel-released`. */
 const KERNEL_LANE = Symbol("kernel lane")
@@ -153,11 +163,18 @@ export class ProcessOwnerHost {
   private stopping = false
   private stopRequested = false
   private disposed = false
-  /** Guest-side stop proof for lanes that can be refunded directly. */
+  /** Guest-side stop proof for lanes that can be refunded or pooled directly. */
   private readonly guestLanes = new Map<
     number,
-    { readonly area: OwnerRequestArea; guest: "running" | "unmapped" | "unproven" }
+    {
+      readonly area: OwnerRequestArea
+      guest: "running" | "unmapped" | "unproven"
+      readonly poolable: boolean
+    }
   >()
+  /** Bounded slab pool of proven-unmapped `ImageHolder.GUEST` `{ lane, body }` pairs. */
+  private readonly guestAreaPool: IdleSlabPool<OwnerRequestArea>
+  private areasExposed = false
   /** Registered guest image identities for positive physical-stop `image-stopped` notifications. */
   private readonly imageIdentities = new Map<
     number,
@@ -235,6 +252,10 @@ export class ProcessOwnerHost {
   constructor(private readonly options: ProcessOwnerHostOptions) {
     this.fault = options.allocate(4)
     this.doorbell = options.allocate(OWNER_DOORBELL_BYTES)
+    this.guestAreaPool = new IdleSlabPool({
+      capacity: GUEST_AREA_POOL_MAX,
+      clock: options.areaPoolClock,
+    })
     this.events = new OwnerEventForwarder({
       isFaulted: () => this.faulted,
       isDisposed: () => this.disposed,
@@ -270,6 +291,40 @@ export class ProcessOwnerHost {
       },
       report: (error) => options.report(error),
     })
+  }
+
+  /** Flush pooled guest areas and disable future pooling once process services leave the runtime. */
+  exposeAreas(): void {
+    this.areasExposed = true
+    this.guestAreaPool.flush()
+  }
+
+  private canPoolGuestArea(): boolean {
+    return (
+      !this.disposed && !this.faulted && !this.areasExposed && (this.options.isPrivate?.() ?? true)
+    )
+  }
+
+  private acquireGuestArea(): OwnerRequestArea {
+    if (this.canPoolGuestArea()) {
+      const pooled = this.guestAreaPool.take()
+      if (pooled) return pooled
+    }
+    return this.allocateArea()
+  }
+
+  private recycleGuestArea(area: OwnerRequestArea): void {
+    if (!this.canPoolGuestArea() || area.body.byteLength > GUEST_AREA_POOL_MAX_BODY_BYTES) {
+      this.releaseArea(area)
+      return
+    }
+    const laneCharge = this.options.charge?.(area.lane)
+    const bodyCharge = this.options.charge?.(area.body)
+    if (!laneCharge || !bodyCharge) {
+      this.releaseArea(area)
+      return
+    }
+    this.guestAreaPool.offer(area, [laneCharge, bodyCharge], zeroOwnerRequestArea)
   }
 
   /**
@@ -641,16 +696,18 @@ export class ProcessOwnerHost {
     transport: WorkerProcessTransport,
     filesystem: VfsIdentity,
     holder: ImageHolder = ImageHolder.EMBEDDER,
-    area: OwnerRequestArea = this.allocateArea(),
+    area?: OwnerRequestArea,
     extra?: OwnerImageRegistration,
   ): { readonly key: number; readonly channel: ProcessOwnerChannel } {
+    const resolvedArea =
+      area ?? (holder === ImageHolder.GUEST ? this.acquireGuestArea() : this.allocateArea())
     const key = this.nextKey++
     const attempt = extra?.restore?.attempt
     const attachments = new MessageChannelConstructor()
     const kickChannel = new MessageChannelConstructor()
     if (holder === ImageHolder.GUEST) {
       const logicalPid = attempt ? transport.pid : workerProcessState(transport).processIdentity.pid
-      this.guestLanes.set(key, { area, guest: "running" })
+      this.guestLanes.set(key, { area: resolvedArea, guest: "running", poolable: true })
       this.imageIdentities.set(key, {
         root,
         logicalPid,
@@ -658,8 +715,8 @@ export class ProcessOwnerHost {
         generation: transport.generation,
       })
     }
-    if (holder === ImageHolder.COMMAND) this.commandAreas.set(key, area)
-    this.lanes.set(key, new OwnerLaneView(area))
+    if (holder === ImageHolder.COMMAND) this.commandAreas.set(key, resolvedArea)
+    this.lanes.set(key, new OwnerLaneView(resolvedArea))
     // The page end belongs to the join, not the image: image shutdown never touches it.
     this.joins.open(
       key,
@@ -669,7 +726,7 @@ export class ProcessOwnerHost {
     // Register the settlement witness before posting so any fault or ambiguous send settles it.
     if (extra?.onSettled) this.imageSettledHooks.set(key, extra.onSettled)
     extra?.onAccepted?.()
-    this.adoptedAreas.add(area)
+    this.adoptedAreas.add(resolvedArea)
     try {
       this.post(
         extra?.thread
@@ -679,8 +736,8 @@ export class ProcessOwnerHost {
               mainImage: extra.thread.mainImage,
               claim: extra.claim,
               ticket: extra.thread.ticket,
-              lane: area.lane,
-              body: area.body,
+              lane: resolvedArea.lane,
+              body: resolvedArea.body,
               parkLane: extra.thread.parkLane,
               copyControl: extra.copyControl,
               kickPort: kickChannel.port1,
@@ -695,8 +752,8 @@ export class ProcessOwnerHost {
                 holder === ImageHolder.GUEST ? this.fault : undefined,
               ),
               ...(holder === ImageHolder.COMMAND ? { hostCommand: true } : {}),
-              lane: area.lane,
-              body: area.body,
+              lane: resolvedArea.lane,
+              body: resolvedArea.body,
               ...(extra?.parkLane
                 ? { parkLane: extra.parkLane, copyControl: extra.copyControl }
                 : {}),
@@ -711,7 +768,8 @@ export class ProcessOwnerHost {
       attachments.port2.close()
       kickChannel.port2.close()
       this.commandAreas.delete(key)
-      if (holder !== ImageHolder.GUEST) this.guestLanes.set(key, { area, guest: "unmapped" })
+      if (holder !== ImageHolder.GUEST)
+        this.guestLanes.set(key, { area: resolvedArea, guest: "unmapped", poolable: false })
       this.imageStopped(key, true)
       // Nothing was published: the owner never settles an image it never registered.
       this.joins.ownerSettled(key)
@@ -741,8 +799,8 @@ export class ProcessOwnerHost {
     return {
       key,
       channel: {
-        lane: area.lane,
-        body: area.body,
+        lane: resolvedArea.lane,
+        body: resolvedArea.body,
         doorbell: this.doorbell,
         fault: this.fault,
         attachments: attachments.port2,
@@ -839,7 +897,9 @@ export class ProcessOwnerHost {
     if (!entry || this.ownerBackings.has(key) || entry.guest === "running" || this.lanes.has(key))
       return
     this.guestLanes.delete(key)
-    if (entry.guest === "unmapped") this.releaseArea(entry.area)
+    if (entry.guest !== "unmapped") return
+    if (entry.poolable) this.recycleGuestArea(entry.area)
+    else this.releaseArea(entry.area)
   }
 
   /**
@@ -1007,6 +1067,7 @@ export class ProcessOwnerHost {
   dispose(): void {
     if (this.disposed) return this.retryStop()
     this.disposed = true
+    this.guestAreaPool.dispose()
     markOwnerFaulted(this.fault)
     this.dropQueued()
     this.tryStopWorker()
@@ -1646,6 +1707,7 @@ export class ProcessOwnerHost {
   private enterFault(error: unknown): void {
     if (this.faulted || this.disposed) return
     this.faulted = error
+    this.guestAreaPool.dispose()
     markOwnerFaulted(this.fault)
     this.releaseRetireAcks()
     const directories = new Set<SharedArrayBuffer>()

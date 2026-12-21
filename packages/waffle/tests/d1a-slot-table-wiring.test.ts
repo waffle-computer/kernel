@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { SharedFilesystem } from "../browser/shared-fs.js"
+import { SPARE_LANES } from "../browser/shared-fs-lanes.js"
+import { ChargeState } from "../memory/shared-guest.js"
 import {
   SharedMemoryAdmissionError,
   SharedMemoryLedger,
@@ -684,15 +686,34 @@ describe("D1a-2a: slot-table ticketing, WORD_PIN_DESC_ID wiring, and attachSlotT
     fs.releaseLanes(spawned.identity)
     expect(reservations.ownsBuffer("filesystem-slot-table", spawned.identity.slotTable)).toBe(false)
 
-    // Exit parent + sibling: both lanes and slot table return cleanly to baseline!
+    // Exit parent + sibling: live lanes and slot tables return to baseline while proven-unmapped
+    // buffers enter the bounded idle slab pools (evictable on budget demand or disposal).
     await fs.detachLane(siblingConn)
     await fs.reapProcess(parent)
     fs.releaseLanes(parent)
     await fs.drain()
 
-    expect(holderCount(reservations, "filesystem-root")).toBe(baseLanes)
-    expect(holderCount(reservations, "filesystem-slot-table")).toBe(baseSlots)
-    expect(reservations.snapshot().availableBytes).toBe(baseAvailable)
+    const liveCount = (label: string) =>
+      reservations
+        .snapshot()
+        .holders.filter((h) => h.label === label && h.state === ChargeState.Live).length
+    const idleCount = (label: string) =>
+      reservations
+        .snapshot()
+        .holders.filter((h) => h.label === label && h.state === ChargeState.Idle).length
+    const idleBytes = reservations
+      .snapshot()
+      .holders.filter((h) => h.state === ChargeState.Idle)
+      .reduce((sum, h) => sum + h.declaredBytes, 0)
+    expect(liveCount("filesystem-root")).toBe(baseLanes)
+    expect(liveCount("filesystem-slot-table")).toBe(baseSlots)
+    expect(idleCount("filesystem-root")).toBe(
+      (Reflect.get(fs, "spareLanes") as SharedArrayBuffer[]).length,
+    )
+    expect(idleCount("filesystem-slot-table")).toBe(
+      (Reflect.get(fs, "spareSlotTables") as SharedArrayBuffer[]).length,
+    )
+    expect(reservations.snapshot().availableBytes! + idleBytes).toBe(baseAvailable)
   })
 
   test("I13: budget refusal on filesystem-slot-table leaves zero leaked filesystem-root charges or allocator IDs", async () => {
@@ -731,19 +752,21 @@ describe("D1a-2a: slot-table ticketing, WORD_PIN_DESC_ID wiring, and attachSlotT
     cleanups.push(() => parentConn.port.close())
     await fs.drain()
 
-    // Stage 6 successors simultaneously, then roll all 6 back: at most 4 stay in spareSlotTables and 2 refund.
+    // Stage SPARE_LANES + 2 successors simultaneously, then roll all back: at most SPARE_LANES
+    // stay in spareSlotTables and the excess 2 refund.
+    const totalStaged = SPARE_LANES + 2
     const staged = []
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < totalStaged; i++) {
       staged.push(await fs.reserveSuccessor(parent, { fds: [] }))
     }
     const baseSlots = holderCount(reservations, "filesystem-slot-table")
-    expect(baseSlots).toBe(1 + 1 + 6) // root + parent + 6 staged
+    expect(baseSlots).toBe(1 + 1 + totalStaged) // root + parent + staged
     for (const s of staged) {
       await s.rollback()
     }
     const spareSlots = Reflect.get(fs, "spareSlotTables") as SharedArrayBuffer[]
-    expect(spareSlots.length).toBe(4)
-    expect(holderCount(reservations, "filesystem-slot-table")).toBe(1 + 1 + 4)
+    expect(spareSlots.length).toBe(SPARE_LANES)
+    expect(holderCount(reservations, "filesystem-slot-table")).toBe(1 + 1 + SPARE_LANES)
 
     // createIdentity exposes both sab and slotTable so disposal leaves them awaiting collection.
     const external = fs.createIdentity()

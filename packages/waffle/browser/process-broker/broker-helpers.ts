@@ -1,3 +1,13 @@
+import type { ProcessSupervisor } from "../../proc/supervisor.js"
+import type { AdapterLaunches } from "./adapter-launches.js"
+import type { GroupMembership } from "./group-membership.js"
+import { graphicsPolicy } from "./graphics-launch.js"
+import type { OwnerRoots } from "./owner-roots.js"
+import type { ProcessControllers } from "./process-controllers.js"
+import type { RootDirectories } from "./root-directories.js"
+import type { SignalDispatch } from "./signal-dispatch.js"
+import type { StartupDiagnostics } from "./startup-diagnostics.js"
+import { idleRoom } from "./threads/memory-room.js"
 import type { RestorePageMessage } from "../../proc/owner/service-messages.js"
 import type { RestoreStep } from "../../proc/owner/message-types.js"
 import type { ContinuationHooks } from "./continuation/hooks.js"
@@ -844,6 +854,107 @@ async function cleanupFailedRootAdoption(options: {
   if (options.boot) options.dropArea()
   if (options.suspended || options.faulted) return
   await options.retire().catch(() => {})
+}
+
+export function activateBrokerSupervisor(options: {
+  readonly activate?: (() => Promise<typeof import("../../proc/index.js")>) | undefined
+  readonly createSupervisor: (
+    proc: typeof import("../../proc/index.js"),
+    config: ConstructorParameters<typeof ProcessSupervisor>[0],
+  ) => ProcessSupervisor
+  readonly attachRoots: boolean
+  readonly suspended: () => boolean
+  readonly registry: ExecutableRegistry
+  readonly table: ProcessTable
+  readonly filesystem: ProcessFilesystem
+  readonly commands: CommandScopes
+  readonly launches: AdapterLaunches
+  readonly images: ProcessImages
+  readonly controllers: ProcessControllers
+  readonly workers: ReadyWorkerPool
+  readonly owners: OwnerRoots
+  readonly signals: SignalDispatch
+  readonly diagnostics: StartupDiagnostics
+  readonly admission: SenderAdmission
+  readonly rootDirectories: RootDirectories
+  readonly transport: WorkerProcessBroker
+  readonly membership: GroupMembership
+  readonly fences: Map<number, Promise<void>>
+  readonly observationOwners: ReadonlyMap<number, NativeObservationOwner>
+  readonly onSupervisor: (supervisor: ProcessSupervisor) => void
+  readonly retirementFence: (pid: number) => void | Promise<void>
+  readonly retireProcess: (pid: number) => Promise<void>
+  readonly publishImage: (
+    pid: number,
+    generation: number,
+    argv: readonly string[],
+    exePath: string | undefined,
+  ) => void
+  readonly revokeRuntimeProcess: (pid: number) => void
+  readonly releaseAcquiredProcess: (pid: number) => void
+  readonly retireRoots: () => void
+  readonly report: (error: unknown) => void
+}): Promise<ProcessSupervisor> {
+  return (options.activate?.() ?? import("../../proc/index.js")).then((proc) => {
+    const supervisor = options.createSupervisor(proc, {
+      registry: options.registry,
+      commandGraphics: (root, id) => graphicsPolicy(options.commands, root, id),
+      commandPrograms: (rootPid) => options.commands.programsFor(rootPid),
+      table: options.table,
+      launch: (context) => options.launches.launch(context),
+      launchCommand: (context) => options.launches.launch(context),
+      canConfirmExit: (pid) =>
+        options.suspended() ||
+        (options.images.canConfirmExit(pid) ??
+          options.controllers.get(pid)?.canConfirmExit?.() ??
+          true),
+      quiesce: (pid) => options.retirementFence(pid),
+      retire: (pid) => options.retireProcess(pid),
+      stopImage: (...args) => options.images.stopReplacing(...args),
+      reserveReplacement: (...args) => options.images.execs.reserve(...args),
+      replacementRoom: (error) => idleRoom(error, options.workers),
+      commitReplacement: (...args) => options.images.commitReplacement(...args),
+      commitExec: (...args) => options.owners.commitExec(...args),
+      imageResolved: (pid, generation, argv, exePath) =>
+        options.publishImage(pid, generation, argv, exePath),
+      deliverSignal: (pid, signal) => options.signals.deliverManaged(pid, signal),
+      deliverJobSignal: (jobId, signal) => options.signals.deliverManagedJob(jobId, signal),
+      replacementFailed: (pid, error) => options.diagnostics.replacementFailed(pid, error),
+      staleImage: (pid) => {
+        const record = options.table.get(pid)
+        if (record) options.admission.traceProcess(record, "dropped", "stale-image")
+      },
+      startFailed: (pid, error, active) => options.diagnostics.startFailed(pid, error, active),
+      onError: (error) => options.report(error),
+      assertProgramsCoherent: options.rootDirectories.assertCoherent,
+    })
+    options.onSupervisor(supervisor)
+    supervisor.onChildExit((event) => {
+      options.revokeRuntimeProcess(event.pid)
+      const transport = options.transport.get(event.pid)
+      if (transport && !options.images.acknowledged(event.pid))
+        options.filesystem.revoke(filesystemIdentity(transport))
+      void (async () => {
+        const stopping = options.images.stopFor(event.pid)
+        if (stopping) await stopping
+        else {
+          await options.launches.pendingLaunches.get(event.pid)?.settled
+          if (!options.launches.isActive(event.pid)) await options.controllers.stop(event.pid)
+        }
+        options.observationOwners.get(event.pid)?.close()
+        options.retireRoots()
+      })().catch((error) => options.report(error))
+    })
+    supervisor.onProcessQuiescent((event) => {
+      options.fences.delete(event.pid)
+      options.releaseAcquiredProcess(event.pid)
+      options.membership.settleStopping()
+    })
+    supervisor.onJobReap(() => options.retireRoots())
+    if (options.attachRoots) options.rootDirectories.activateExisting(supervisor)
+    if (options.suspended()) supervisor.dispose()
+    return supervisor
+  })
 }
 
 export async function adoptManagedRoot(options: {

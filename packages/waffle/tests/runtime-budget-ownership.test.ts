@@ -851,6 +851,10 @@ test("runtime.run returns its child's filesystem lane after the lagging kernel e
     const {KernelRequestType}=await import(${url("../vfs/worker/protocol.ts")});
     const ledger=globalThis[Symbol.for("waffle.shared-memory.ledger")];
     const charged=(sab)=>Reflect.get(ledger,"holders").has(Reflect.get(ledger,"values").get(sab)?.id);
+    const liveCharged=(sab)=>{
+      const holder=Reflect.get(ledger,"values").get(sab);
+      return Boolean(holder&&Reflect.get(ledger,"holders").has(holder.id)&&holder.state!=="idle");
+    };
     let runtime;
     /** The child image whose filesystem contextKey is \`contextKey\`, read from the page's broker. */
     const imageOf=async(contextKey)=>{
@@ -889,7 +893,7 @@ test("runtime.run returns its child's filesystem lane after the lagging kernel e
         if (heldExit===undefined||data?.id!==heldExit) return super.deliver(data);
         heldExit=undefined;
         void nativelyStopped(childContextKey).then(()=>setImmediate(()=>{
-          chargedAtAck=charged(childLane);
+          chargedAtAck=liveCharged(childLane);
           super.deliver(data);
         }));
       }
@@ -899,16 +903,17 @@ test("runtime.run returns its child's filesystem lane after the lagging kernel e
     const {wasiCat}=await import(${url("./fixtures/wasi-cat.ts")});
     await installPrograms(runtime,[defineProgramPackage({name:"cat",programs:[{path:"/usr/bin/cat",source:async()=>wasiCat()}]})]);
     await runtime.filesystem.writeFile("/hello","hello");
-    const lanes=()=>runtime.sharedMemory.snapshot().holders.filter((holder)=>holder.label==="filesystem-root").length;
+    const lanes=()=>runtime.sharedMemory.snapshot().holders.filter((holder)=>holder.label==="filesystem-root"&&holder.state!=="idle").length;
     const before=lanes();
     assert.deepEqual((await runtime.run("/usr/bin/cat",["/hello"])).exit,{kind:"exited",code:0,status:0});
     ${settled}
     assert.equal(gated,1);
-    // The child's lane was still charged when its exit was acknowledged, and returned after.
+    // The child's lane was still live-charged when its exit was acknowledged, and pooled/returned after.
     assert.equal(chargedAtAck,true);
-    assert.equal(charged(childLane),false);
+    assert.equal(liveCharged(childLane),false);
     assert.equal(lanes(),before);
     await runtime.dispose();
+    assert.equal(charged(childLane),false);
   `)
 })
 
@@ -1810,7 +1815,7 @@ test("a command whose request area is denied fails its run and installs nothing"
     // Every image's request area: its 24-byte lane and its body region charged at 128 KiB. (The
     // root's directory goes back with its transport, through finalization this script withholds.)
     const charges=()=>{
-      const control=runtime.sharedMemory.snapshot().holders.filter((holder)=>holder.label==="control");
+      const control=runtime.sharedMemory.snapshot().holders.filter((holder)=>holder.label==="control"&&holder.state!=="idle");
       return {
         lanes:control.filter((holder)=>Number(holder.declaredBytes)===24).length,
         bodies:control.filter((holder)=>Number(holder.declaredBytes)===131072).length,
@@ -1852,6 +1857,10 @@ for (const pastDisposal of [false, true])
       const values=Reflect.get(ledger,"values");
       const holders=Reflect.get(ledger,"holders");
       const charged=(sab)=>holders.has(values.get(sab)?.id);
+      const active=(sab)=>{
+        const holder=values.get(sab);
+        return Boolean(holder&&holders.has(holder.id)&&holder.state!=="idle");
+      };
       let guestWorker;
       let guestRequest;
       let terminateCalls=0;
@@ -1918,10 +1927,14 @@ for (const pastDisposal of [false, true])
         const all=[fsLane,ownerLane,ownerBody,controlState,...rootBuffers];
         Worker.prototype.terminate.call(guestWorker);
         const deadline=Date.now()+5000;
-        while ((all.some(charged)||guestMemoryHolders()>0||guestControlHolders()>0)&&Date.now()<deadline) await new Promise((resolve)=>setTimeout(resolve,5));
-        assert.equal(all.filter(charged).length,0,"every buffer refunds once exit is proven");
+        while ((all.some(active)||guestMemoryHolders()>0||guestControlHolders()>0)&&Date.now()<deadline) await new Promise((resolve)=>setTimeout(resolve,5));
+        assert.equal(all.filter(active).length,0,"every buffer settles once exit is proven");
         assert.equal(guestMemoryHolders(),0,"guest memory refunds once exit is proven");
         assert.equal(guestControlHolders(),0,"control quota refunds once exit is proven");
+        if (!${pastDisposal}) {
+          await runtime.dispose();
+          assert.equal(all.filter(charged).length,0,"disposal flushes every pooled slab");
+        }
       } finally {
         if (guestWorker) Worker.prototype.terminate.call(guestWorker);
         await runtime.dispose().catch(()=>{});

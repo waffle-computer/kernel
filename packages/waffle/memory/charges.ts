@@ -68,6 +68,8 @@ export interface Holder {
   exposed: boolean
   deferred: boolean
   unproven: boolean
+  /** Live eviction callback for a slab-pooled `ChargeState.Idle` buffer holder. */
+  evict?: (() => void) | undefined
 }
 export function shapeBytes(shape: AllocationShape): number {
   if (shape.kind === "fixed-buffer") return shape.length
