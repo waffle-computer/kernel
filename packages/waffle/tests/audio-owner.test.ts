@@ -824,3 +824,57 @@ test("the playback limit counts open streams across grants until a grant is revo
   expect(await openSlotThroughPort(last, 0, AudioDirection.PLAYBACK)).toBe(AudioOpenStatus.READY)
   await harness.owner.dispose()
 })
+
+test("a capture open at the runtime limit is refused without asking for the microphone", async () => {
+  const harness = createFakeAudioHarness({ detachTimeoutMs: 60_000 })
+  const limit = AUDIO_LIMITS.maxCaptureStreamsRuntime
+  const grants = Array.from({ length: limit }, () => harness.owner.grant({ capture: true }))
+  const last = harness.owner.grant({ capture: true })
+  const open = (grant: OwnedAudioGrant) => openSlotThroughPort(grant, 0, AudioDirection.CAPTURE, 1)
+  expect(new Set(await Promise.all(grants.map(open)))).toEqual(new Set([AudioOpenStatus.READY]))
+
+  // The microphone stops as soon as its last stream closes, before the mixer detaches any of them.
+  harness.setHoldWorkletReplies(true)
+  const headers = grants.map(({ connection }) => new Int32Array(connection.slots[0]!.buffer))
+  for (const [index, { connection }] of grants.entries()) {
+    Atomics.store(headers[index]!, AudioHeaderWord.SLOT_STATE, AudioSlotState.CLOSING)
+    connection.port.postMessage({ type: AudioGuestMessageType.CLOSE, slotIndex: 0, generation: 1 })
+  }
+  await waitUntil(
+    () => harness.stats.stoppedTracks === 1 && harness.pendingWorkletReplyCount() === limit,
+  )
+  expect(await open(last)).toBe(AUDIO_ERRNO.MFILE)
+  expect(harness.stats.getUserMediaCalls).toBe(1)
+
+  harness.setHoldWorkletReplies(false)
+  expect(harness.flushNextWorkletReply()).toBe(true)
+  await waitUntil(() =>
+    headers.some(
+      (header) => Atomics.load(header, AudioHeaderWord.SLOT_STATE) === AudioSlotState.FREE,
+    ),
+  )
+  expect(await open(last)).toBe(AudioOpenStatus.READY)
+  expect(harness.stats.getUserMediaCalls).toBe(2)
+  while (harness.flushNextWorkletReply());
+  await harness.owner.dispose()
+})
+
+test("a closing slot is recycled however long a sibling's operation takes to finish", async () => {
+  const lockTimeoutMs = 20
+  const harness = createFakeAudioHarness({ reuseLockTimeoutMs: lockTimeoutMs })
+  const grant = harness.owner.grant({ playback: true })
+  const { connection } = grant
+  const ring = new AudioPcmRing(connection.slots[0]!.buffer)
+  const { header } = ring
+  const stateOf = () => Atomics.load(header, AudioHeaderWord.SLOT_STATE)
+  await openSlotThroughPort(grant, 0, AudioDirection.PLAYBACK)
+  expect(ring.pin(1, () => {})).toEqual({ ok: true })
+  Atomics.store(header, AudioHeaderWord.SLOT_STATE, AudioSlotState.CLOSING)
+  connection.port.postMessage({ type: AudioGuestMessageType.CLOSE, slotIndex: 0, generation: 1 })
+  await Bun.sleep(lockTimeoutMs * 5)
+  expect(stateOf()).toBe(AudioSlotState.CLOSING)
+
+  ring.unpin()
+  await waitUntil(() => stateOf() === AudioSlotState.FREE)
+  await harness.owner.dispose()
+})

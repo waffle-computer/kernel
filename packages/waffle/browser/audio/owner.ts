@@ -334,19 +334,16 @@ async function acquireGuestLockAsync(header: Int32Array, timeoutMs: number): Pro
   }
 }
 
+/** The last guest operation to finish wakes this. The slice only bounds how late an abort is seen. */
 async function waitForInFlightZero(
   header: Int32Array,
   shouldAbort: () => boolean,
-  timeoutMs: number,
 ): Promise<boolean> {
-  const deadline = performance.now() + timeoutMs
   for (;;) {
     if (atomicsLoad(header, AudioHeaderWord.IN_FLIGHT_GUEST_OPS) === AudioAtomicValue.ZERO) {
       return true
     }
     if (shouldAbort()) return false
-    const remaining = deadline - performance.now()
-    if (remaining <= 0) return false
     const seen = atomicsLoad(header, AudioHeaderWord.CLOSE_WAKE)
     if (atomicsLoad(header, AudioHeaderWord.IN_FLIGHT_GUEST_OPS) === AudioAtomicValue.ZERO) {
       return true
@@ -355,7 +352,7 @@ async function waitForInFlightZero(
       header,
       AudioHeaderWord.CLOSE_WAKE,
       seen,
-      Math.min(AUDIO_LIMITS.waitSliceMs, remaining),
+      AUDIO_LIMITS.waitSliceMs,
     )
     if (wait.async) await wait.value
   }
@@ -866,7 +863,6 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
         grant.revoked ||
         disposed ||
         atomicsLoad(slot.header, AudioHeaderWord.GENERATION) !== generation,
-      reuseLockTimeoutMs,
     )
     if (!drained || grant.revoked || disposed) return
     if (atomicsLoad(slot.header, AudioHeaderWord.GENERATION) !== generation) return
@@ -1098,6 +1094,12 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
       return
     }
 
+    // Refuse before asking for the microphone. Closing streams can hold the limit after it stops.
+    if (atStreamLimit(slot.direction)) {
+      await finishOpenFailure(AUDIO_ERRNO.MFILE)
+      return
+    }
+
     if (slot.direction === AudioDirection.CAPTURE) {
       const captureErr = await acquireSlotCapture(grant, slot, generation, isStillLive)
       if (captureErr !== AUDIO_ERRNO.OK) {
@@ -1112,7 +1114,8 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
       return
     }
 
-    // No await separates this check from the attach, so racing opens cannot pass it together.
+    // Other opens can attach while this one waits for the microphone. No await separates this
+    // check from the attach, so racing opens cannot pass it together.
     if (atStreamLimit(slot.direction)) {
       await finishOpenFailure(AUDIO_ERRNO.MFILE)
       return
