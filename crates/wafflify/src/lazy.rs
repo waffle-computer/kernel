@@ -6,6 +6,8 @@
 //! `interrupt::instrument_transformed` with `main`'s exact profile/policy/interval, and
 //! validates both uninstrumented and instrumented companion modules.
 
+mod tracking;
+
 use crate::abi;
 use crate::emit::{
     self, CompanionEnv, Outlined, Patched, Prologue, Rewind, Thresholds, layout_key, type_rank,
@@ -472,7 +474,7 @@ pub fn synthesize_companion(
                 entry.orig_local_count
             )));
         }
-        let (mut plan, site_outer) = emit::plan_structural(&ir);
+        let (mut plan, site_outer) = emit::plan_structural(&ir, map.tracking());
         validate_and_install_saved(
             ordinal,
             entry,
@@ -750,6 +752,7 @@ struct MainScanAcc<'a> {
     func_names: BTreeMap<u32, &'a str>,
     memory: Option<MemoryType>,
     imported_funcs: u32,
+    sleep_reserve: bool,
 }
 
 impl<'a> MainScanAcc<'a> {
@@ -824,8 +827,11 @@ impl<'a> MainScanAcc<'a> {
         reader: wasmparser::ImportSectionReader<'a>,
     ) -> Result<(), LazyError> {
         for import in reader.into_imports() {
-            match import?.ty {
+            let import = import?;
+            match import.ty {
                 TypeRef::Func(ty) | TypeRef::FuncExact(ty) => {
+                    self.sleep_reserve |= import.module == abi::HOST_MODULE
+                        && import.name == abi::SLEEP_RESERVE_IMPORT;
                     self.func_type_indices.push(ty);
                     self.imported_funcs += 1;
                 }
@@ -928,6 +934,9 @@ fn scan_main<'a>(
     if acc.tag_type_indices.len() as u32 != map.tag_count {
         return Err(LazyError::new("main tag count disagrees with rewind_map"));
     }
+    if acc.sleep_reserve != map.capture_globals().is_some() {
+        return Err(LazyError::new("sleep reserve and capture globals disagree"));
+    }
     let func_sigs = resolve_sig_list(acc.func_type_indices, &acc.type_sigs, "function")?;
     let tag_sigs = resolve_sig_list(acc.tag_type_indices, &acc.type_sigs, "tag")?;
     map.validate_bindings(&ModuleBindings {
@@ -989,6 +998,11 @@ fn strip_normal_body(
         strip_compact_captures(&no_interrupt, map, ordinal, entry, results)?
     } else {
         strip_per_site_captures(&no_interrupt, map, ordinal, entry, results)?
+    };
+
+    let after_capture = match map.tracking() {
+        Some(globals) => tracking::strip(after_capture, globals, map, entry)?,
+        None => after_capture,
     };
 
     // Pass 3: spill-temp palindrome stripping + zero synthetic local verification.
