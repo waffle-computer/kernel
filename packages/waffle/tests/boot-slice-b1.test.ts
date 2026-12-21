@@ -277,13 +277,16 @@ function countFilesystemHolders(runtime: Runtime): number {
   return runtime.sharedMemory
     .snapshot()
     .holders.filter(
-      (holder) => holder.label === "filesystem-root" || holder.label === "filesystem-slot-table",
+      (holder) =>
+        holder.state !== "idle" &&
+        (holder.label === "filesystem-root" || holder.label === "filesystem-slot-table"),
     ).length
 }
 
 function filesystemHolderBytes(runtime: Runtime): number {
   let total = 0
   for (const holder of runtime.sharedMemory.snapshot().holders) {
+    if (holder.state === "idle") continue
     if (
       holder.label === "filesystem-root" ||
       holder.label === "filesystem-slot-table" ||
@@ -293,6 +296,14 @@ function filesystemHolderBytes(runtime: Runtime): number {
     }
   }
   return total
+}
+
+function activeReservedBytes(snapshot: ReturnType<Runtime["sharedMemory"]["snapshot"]>): number {
+  let idle = 0
+  for (const holder of snapshot.holders) {
+    if (holder.state === "idle") idle += holder.declaredBytes
+  }
+  return snapshot.reservedBytes - idle
 }
 
 async function expectReject(promise: Promise<unknown>, pattern: RegExp | string): Promise<void> {
@@ -331,11 +342,13 @@ function extraHolders(
 ): readonly { readonly label: string; readonly declaredBytes: number }[] {
   const counts = new Map<string, number>()
   for (const holder of before.holders) {
+    if (holder.state === "idle") continue
     const key = holderKey(holder)
     counts.set(key, (counts.get(key) ?? 0) + 1)
   }
   const extra: { readonly label: string; readonly declaredBytes: number }[] = []
   for (const holder of after.holders) {
+    if (holder.state === "idle") continue
     const key = holderKey(holder)
     const remaining = counts.get(key) ?? 0
     if (remaining > 0) {
@@ -896,7 +909,9 @@ test("post-adoption commit failures in registerCommandImage and registerRoot rel
       const afterImageFail = runtime.sharedMemory.snapshot()
       const imageFailExtra = extraHolders(baseline, afterImageFail)
       expect(imageFailExtra.every((h) => h.label === "control" && h.declaredBytes <= 16)).toBe(true)
-      expect(afterImageFail.reservedBytes - baseline.reservedBytes).toBeLessThanOrEqual(16)
+      expect(
+        activeReservedBytes(afterImageFail) - activeReservedBytes(baseline),
+      ).toBeLessThanOrEqual(16)
 
       let failRootOnce = true
       registerRootSpy.mockImplementation(function (this: OwnerRoots, ...args) {
@@ -918,7 +933,9 @@ test("post-adoption commit failures in registerCommandImage and registerRoot rel
       const afterRootFail = runtime.sharedMemory.snapshot()
       const rootFailExtra = extraHolders(afterImageFail, afterRootFail)
       expect(rootFailExtra.every((h) => h.label === "control" && h.declaredBytes <= 16)).toBe(true)
-      expect(afterRootFail.reservedBytes - afterImageFail.reservedBytes).toBeLessThanOrEqual(16)
+      expect(
+        activeReservedBytes(afterRootFail) - activeReservedBytes(afterImageFail),
+      ).toBeLessThanOrEqual(16)
 
       const next = await runtime.run("/bin/exit0")
       expect(next.exit).toMatchObject({ kind: "exited", code: 0 })

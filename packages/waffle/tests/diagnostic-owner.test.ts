@@ -107,6 +107,16 @@ function charge() {
   return {
     events,
     charged: true,
+    deferred: false,
+    pooled: false,
+    idle() {
+      events.push("idle")
+      return false
+    },
+    reclaim() {
+      events.push("reclaim")
+      return false
+    },
     release() {
       events.push("release")
     },
@@ -148,14 +158,16 @@ for (const proof of ["settled", "unproven", "exposed", "rollback"]) {
     if (proof !== "rollback") {
       expect(slotCharge.events).not.toContain("release")
       expect(slotCharge.events).not.toContain("undefer")
-      expect(cell.events).toEqual([])
+      expect(cell.events).not.toContain("release")
+      expect(cell.events).not.toContain("undefer")
       secondary(proof !== "unproven")
     }
     if (proof === "exposed") {
       expect(slotCharge.events.slice(-2)).toEqual(["expose", "undefer"])
-      expect(cell.events).toEqual(["release"])
+      expect(cell.events.slice(-2)).toEqual(["undefer", "release"])
       return
     }
     expect(slotCharge.events.at(-1)).toBe(proof === "unproven" ? "debt" : "release")
+    expect(cell.events.at(-1)).toBe(proof === "unproven" ? "debt" : "release")
   })
 }

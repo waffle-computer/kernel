@@ -42,6 +42,7 @@ import {
   type SharedFilesystemCoreBackings,
 } from "./shared-fs-lanes.js"
 import { bytes, type RuntimeReservations } from "../memory/reservations.js"
+import type { SlabPoolClock } from "../memory/slab-pool.js"
 import { REVOCATION_WORD, RevocationState } from "../core/shared-fs-cells.js"
 import { encodeBytePath, parseBytePath } from "../vfs/bytes.js"
 import { Errno, isVfsErrnoError } from "../vfs/errno.js"
@@ -189,6 +190,36 @@ const KERNEL_EXIT_WAIT_MS = 3 * RECHECK_MS
 // A kernel without exit proof may still map the runtime's lanes after native termination.
 const unprovenKernelStops = new Set<SharedFilesystem>()
 
+/** Test-only strategies for one `SharedFilesystem` construction; resolved once and cleared. */
+export interface SharedFilesystemStrategies {
+  readonly poolClock?: SlabPoolClock
+}
+
+const filesystemStrategies = new WeakMap<SharedFilesystemOptions, SharedFilesystemStrategies>()
+
+function takeFilesystemStrategies(
+  options: SharedFilesystemOptions,
+): SharedFilesystemStrategies | undefined {
+  const strategies = filesystemStrategies.get(options)
+  filesystemStrategies.delete(options)
+  return strategies
+}
+
+/** Builds a `SharedFilesystem` with injected test strategies without expanding public options. */
+export function createSharedFilesystemWith(
+  options: SharedFilesystemOptions,
+  strategies: SharedFilesystemStrategies,
+  reservations?: RuntimeReservations,
+  embedderKernel = false,
+): SharedFilesystem {
+  filesystemStrategies.set(options, strategies)
+  try {
+    return new SharedFilesystem(options, undefined, reservations, embedderKernel)
+  } finally {
+    filesystemStrategies.delete(options)
+  }
+}
+
 /**
  * Page-side async filesystem façade backed by the authoritative `VfsKernelWorker`.
  * Owns no filesystem tree on the main thread; every mutation and guest lane routes
@@ -335,6 +366,7 @@ export class SharedFilesystem {
     ) => void,
     reclaimWorkerSlot?: () => Promise<boolean>,
   ) {
+    const strategies = takeFilesystemStrategies(options)
     const storage = resolveStorageKind(options.storage, options.mounts)
     const ownership = options.workspaceOwnership
     const onBusy = ownership?.onBusy ?? options.onBusy
@@ -400,6 +432,7 @@ export class SharedFilesystem {
       hasLaneAllocator: this.allocateLane !== undefined,
       spareLanes: this.spareLanes,
       spareSlotTables: this.spareSlotTables,
+      poolClock: strategies?.poolClock,
       lanes: this.lanes,
       staged: this.staged,
       charges: this.charges,
@@ -810,6 +843,7 @@ export class SharedFilesystem {
   /** The runtime handed its process service out: no lane is refunded before its receipt. */
   handOutLanes(): void {
     if (!this.charges.handOut()) return
+    this.successors.clearSpares()
     for (const contextKey of this.charges.contexts()) this.exposeProcess(contextKey)
     this.authorityLanes.exposeAll()
     this.parks.exposeAll()
@@ -894,6 +928,10 @@ export class SharedFilesystem {
       unmapped,
       this.filesystemBuffers,
       (charged, refund) => this.releaseChargeOnKernel(charged, refund),
+      {
+        lane: (lane) => this.successors.recycleLane(lane),
+        slotTable: (slotTable) => this.successors.recycleSlotTable(slotTable),
+      },
     )
   }
 
@@ -1149,7 +1187,10 @@ export class SharedFilesystem {
     if (!primary) this.charges.unpin(lane.contextKey, lane.laneId, false)
     this.parks.releaseForLane(lane.laneId)
     return () => {
-      if (!primary) this.charges.unpin(lane.contextKey, lane.laneId, true)
+      if (!primary)
+        this.charges.unpin(lane.contextKey, lane.laneId, true, (entry) =>
+          this.successors.recycleLane(entry),
+        )
     }
   }
 
@@ -1314,6 +1355,7 @@ export class SharedFilesystem {
 
   private async performDispose(): Promise<void> {
     this.disposed = true
+    this.successors.disposeSpares()
     this.charges.clearExposure()
     // A kernel awaiting admission is not asked anything, so no deadline runs on it.
     this.cancelUnsentStartup()
@@ -1476,7 +1518,7 @@ export class SharedFilesystem {
     this.eventBridges?.socketEpoll.onKernelStopped()
     this.filesystemBuffers.releaseKernelMemory(kernelInitSent(this.host))
     this.kernelRetirement.resolve()
-    this.successors.clearSpares()
+    this.successors.disposeSpares()
     this.charges.kernelStopped(this.rootIdentity.contextKey)
     this.parks.releaseAll()
     // The stopped kernel maps nothing: each pipe it still mapped returns to its server.

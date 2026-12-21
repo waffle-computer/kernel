@@ -12,6 +12,7 @@ import type { OwnedKernelInit } from "../vfs/worker/protocol.js"
 import { reservationUpdates, runtimeBudgetBytes } from "../memory/runtime-budget.js"
 import { allocateSharedControl } from "../memory/control.js"
 import { bytes, type BufferCharge, type RuntimeReservations } from "../memory/reservations.js"
+import { IdleSlabPool, type SlabPoolClock } from "../memory/slab-pool.js"
 import {
   VFS_CELL_BYTES,
   VFS_LANE_BYTES,
@@ -71,8 +72,10 @@ interface ReservedSuccessorLane {
   rollback(): Promise<void>
 }
 
-interface ChargedLane {
+export interface ChargedLane {
   readonly charge: BufferCharge
+  /** Non-owning reference so proven-unmapped backings can be zeroed and pooled without pinning GC. */
+  readonly ref?: WeakRef<SharedArrayBuffer>
   /** Strong pin while the kernel may still map this lane; avoids premature GC receipts. */
   pinned?: SharedArrayBuffer
   /** Guest Worker may still map this backing until `releaseLanes` proves or abandons exit. */
@@ -82,7 +85,7 @@ interface ChargedLane {
 /** A context's charged lanes and slot table, and the kernel's release of that context. */
 export interface ChargedLanes {
   readonly lanes: Map<number, ChargedLane>
-  /** The context's slot table, charged with the section and revocation cells minted with it. */
+  /** The context's slot table charge alone, separate from its own section and revocation cells. */
   slotTable?: ChargedLane
   ownerMappings?: number
   afterOwnerDrop?: () => void
@@ -94,24 +97,13 @@ export interface ChargedLanes {
   exposed?: boolean
 }
 
-/**
- * One charge over a context's slot table and its own section and revocation cells. Whatever can
- * reach the slot table can reach the cells, so they share every exposure, hold and release.
- */
-function contextCharge(charges: readonly BufferCharge[]): BufferCharge {
-  const each = (act: (charge: BufferCharge) => void) => () => {
-    for (const charge of charges) act(charge)
-  }
-  return {
-    get charged() {
-      return charges.some((charge) => charge.charged)
-    },
-    expose: each((charge) => charge.expose()),
-    defer: each((charge) => charge.defer()),
-    undefer: each((charge) => charge.undefer()),
-    unproven: each((charge) => charge.unproven()),
-    release: each((charge) => charge.release()),
-  }
+export interface ContextLaneRecycler {
+  readonly lane: (entry: ChargedLane) => void
+  readonly slotTable: (entry: ChargedLane) => void
+}
+
+function zeroBuffer(sab: SharedArrayBuffer): void {
+  new Uint8Array(sab, 0, sab.byteLength).fill(0)
 }
 
 /** An identity's own section and revocation cells; `revocations[0]` is the runtime's. */
@@ -119,7 +111,7 @@ export function ownCells(identity: VfsIdentity): SharedArrayBuffer[] {
   return [identity.sections].concat(identity.revocations.slice(1))
 }
 
-/** The slot table's charge with the identity's own cells, and the cells' charges alone. */
+/** The slot table's own charge, kept separate from the identity's own section and revocation cells. */
 export function chargeContext(
   reservations: RuntimeReservations,
   identity: VfsIdentity,
@@ -129,37 +121,46 @@ export function chargeContext(
   const cells = ownCells(identity).flatMap(
     (cell) => reservations.charge("filesystem-cell", cell) ?? [],
   )
-  return { charge: contextCharge([slotTable].concat(cells)), cells }
+  return { charge: slotTable, cells }
 }
 
 /**
- * An identity's backings from the page's ledger. A rolled-back lane that came from the spare
- * pool goes back to it while `keepsSpare()` allows.
+ * An identity's backings from the page's ledger. A rolled-back backing that came from a spare
+ * pool returns to it if the pool is still open and has room.
  */
 function ledgerBackings(
   reservations: RuntimeReservations,
-  spareLanes: SharedArrayBuffer[],
-  spareSlotTables: SharedArrayBuffer[],
-  keepsSpare: () => boolean,
+  lanePool: IdleSlabPool<SharedArrayBuffer>,
+  slotTablePool: IdleSlabPool<SharedArrayBuffer>,
 ): VfsIdentityBackings {
   const fixed = (length: number) => ({ kind: "fixed-buffer" as const, length: bytes(length) })
   let laneFromSpare = false
+  let slotTableFromSpare = false
   return {
     allocateLane: () => {
-      const spare = spareLanes.pop()
+      const spare = lanePool.take()
       laneFromSpare = spare !== undefined
       return spare ?? reservations.buffer("filesystem-root", fixed(VFS_LANE_BYTES))
     },
-    allocateSlotTable: () =>
-      spareSlotTables.pop() ??
-      reservations.buffer("filesystem-slot-table", fixed(VFS_SLOT_TABLE_BYTES)),
+    allocateSlotTable: () => {
+      const spare = slotTablePool.take()
+      slotTableFromSpare = spare !== undefined
+      return spare ?? reservations.buffer("filesystem-slot-table", fixed(VFS_SLOT_TABLE_BYTES))
+    },
     allocateCell: () => reservations.buffer("filesystem-cell", fixed(VFS_CELL_BYTES)),
     rollback: (sab, kind) => {
       if (kind === VfsBacking.Cell) return reservations.release("filesystem-cell", sab)
-      if (kind === VfsBacking.SlotTable) return reservations.release("filesystem-slot-table", sab)
-      if (!laneFromSpare || !keepsSpare()) return reservations.release("filesystem-root", sab)
-      new Uint8Array(sab).fill(0)
-      spareLanes.push(sab)
+      if (kind === VfsBacking.SlotTable) {
+        if (!slotTableFromSpare) return reservations.release("filesystem-slot-table", sab)
+        const charge = reservations.charge("filesystem-slot-table", sab)
+        if (!charge) return reservations.release("filesystem-slot-table", sab)
+        slotTablePool.offer(sab, [charge], zeroBuffer)
+        return
+      }
+      if (!laneFromSpare) return reservations.release("filesystem-root", sab)
+      const charge = reservations.charge("filesystem-root", sab)
+      if (!charge) return reservations.release("filesystem-root", sab)
+      lanePool.offer(sab, [charge], zeroBuffer)
     },
   }
 }
@@ -305,9 +306,9 @@ export class ContextLaneCharges {
   ): void {
     const charged: ChargedLanes = this.byContext.get(identity.contextKey) ?? { lanes: new Map() }
     pruneDetachedLanes(charged)
-    if (charge) charged.lanes.set(identity.laneId, { charge })
+    if (charge) charged.lanes.set(identity.laneId, { charge, ref: new WeakRef(identity.sab) })
     if (context && !charged.slotTable) {
-      charged.slotTable = { charge: context.charge }
+      charged.slotTable = { charge: context.charge, ref: new WeakRef(identity.slotTable) }
       charged.cells = context.cells
     }
     this.byContext.set(identity.contextKey, charged)
@@ -315,6 +316,7 @@ export class ContextLaneCharges {
       charged.exposed = true
       charge?.expose()
       context?.charge.expose()
+      for (const cell of context?.cells ?? []) cell.expose()
     }
   }
 
@@ -332,10 +334,12 @@ export class ContextLaneCharges {
     const charged = this.byContext.get(context)
     if (!charged?.slotTable) return () => {}
     deferLane(charged.slotTable)
+    for (const cell of charged.cells ?? []) cell.defer()
     charged.ownerMappings = (charged.ownerMappings ?? 0) + 1
     return (proven) => {
       if (!proven) {
         charged.slotTable?.charge.unproven()
+        for (const cell of charged.cells ?? []) cell.unproven()
         return
       }
       if (--charged.ownerMappings! !== 0) return
@@ -350,32 +354,49 @@ export class ContextLaneCharges {
     const charged = this.byContext.get(identity.contextKey)
     deferLane(charged?.lanes.get(identity.laneId))
     deferLane(charged?.slotTable)
+    for (const cell of charged?.cells ?? []) cell.defer()
   }
 
   /**
    * The kernel confirmed `laneId` is unmapped (or never attached it). Clear its strong pin so
-   * page wrappers can be collected. Return its bytes only when the guest itself is detached
-   * (`guestStopped`), never on a kernel attach refusal alone; a lane that left the runtime waits
-   * for its receipt.
+   * page wrappers can be collected. Return or recycle its bytes only when the guest itself is
+   * detached (`guestStopped`), never on a kernel attach refusal alone; a lane that left the
+   * runtime waits for its receipt.
    */
-  unpin(contextKey: ContextKey, laneId: number, guestStopped: boolean): void {
+  unpin(
+    contextKey: ContextKey,
+    laneId: number,
+    guestStopped: boolean,
+    recycleLane?: (entry: ChargedLane) => void,
+  ): void {
     const charged = this.byContext.get(contextKey)
     if (!charged) return
     const entry = charged.lanes.get(laneId)
     if (entry) {
       entry.pinned = undefined
-      if (guestStopped && entry.deferred) {
-        entry.deferred = false
-        entry.charge.undefer()
-      }
-      if (guestStopped) {
-        if (this.canRefund(contextKey)) entry.charge.release()
-        charged.lanes.delete(laneId)
-      }
+      if (guestStopped) this.finishUnpinnedLane(contextKey, laneId, charged, entry, recycleLane)
     }
     if (charged.lanes.size === 0 && !charged.slotTable && !charged.kernel) {
       this.byContext.delete(contextKey)
     }
+  }
+
+  private finishUnpinnedLane(
+    contextKey: ContextKey,
+    laneId: number,
+    charged: ChargedLanes,
+    entry: ChargedLane,
+    recycleLane?: (entry: ChargedLane) => void,
+  ): void {
+    if (entry.deferred) {
+      entry.deferred = false
+      entry.charge.undefer()
+    }
+    if (this.canRefund(contextKey)) {
+      if (recycleLane) recycleLane(entry)
+      else entry.charge.release()
+    }
+    charged.lanes.delete(laneId)
   }
 
   /** Pin `identity`'s lane and slot table while the kernel may still map them. */
@@ -412,6 +433,7 @@ export class ContextLaneCharges {
     charged.exposed = true
     for (const lane of charged.lanes.values()) lane.charge.expose()
     charged.slotTable?.charge.expose()
+    for (const cell of charged.cells ?? []) cell.expose()
   }
 
   /** Forget `context`'s charges and hand them back. */
@@ -456,11 +478,13 @@ export class ContextLaneCharges {
     unmapped: boolean,
     filesystemBuffers: FilesystemBuffers,
     releaseOnKernel: (charged: ChargedLanes, release: () => void) => void,
+    recycle?: ContextLaneRecycler,
   ): void {
     const { charged, leftRuntime } = this.take(contextKey)
     if (!unmapped) {
       for (const lane of charged?.lanes.values() ?? []) lane.charge.unproven()
       charged?.slotTable?.charge.unproven()
+      for (const cell of charged?.cells ?? []) cell.unproven()
       filesystemBuffers.unproven()
       return
     }
@@ -469,15 +493,41 @@ export class ContextLaneCharges {
       for (const lane of charged.lanes.values()) lane.charge.undefer()
       afterSlotDrop(charged, () => {
         charged.slotTable?.charge.undefer()
-        for (const cell of charged.cells ?? []) cell.release()
+        releaseCells(charged.cells)
       })
       return
     }
     releaseOnKernel(charged, () => {
-      for (const lane of charged.lanes.values()) lane.charge.release()
-      afterSlotDrop(charged, () => charged.slotTable?.charge.release())
+      settlePrivateLanes(charged, recycle)
+      afterSlotDrop(charged, () => settlePrivateSlotTable(charged, recycle))
     })
   }
+}
+
+function releaseCells(cells: readonly BufferCharge[] | undefined): void {
+  for (const cell of cells ?? []) {
+    cell.undefer()
+    cell.release()
+  }
+}
+
+function settlePrivateLanes(charged: ChargedLanes, recycle: ContextLaneRecycler | undefined): void {
+  for (const lane of charged.lanes.values()) {
+    lane.charge.undefer()
+    if (recycle) recycle.lane(lane)
+    else lane.charge.release()
+  }
+}
+
+function settlePrivateSlotTable(
+  charged: ChargedLanes,
+  recycle: ContextLaneRecycler | undefined,
+): void {
+  releaseCells(charged.cells)
+  if (!charged.slotTable) return
+  charged.slotTable.charge.undefer()
+  if (recycle) recycle.slotTable(charged.slotTable)
+  else charged.slotTable.charge.release()
 }
 
 function afterSlotDrop(charged: ChargedLanes, finish: () => void): void {
@@ -613,14 +663,15 @@ export class SharedFsEventCoordinator {
   }
 }
 
-/** Rolled-back lanes kept for reuse; more would hold reservations nothing may ask for again. */
-const SPARE_LANES = 4
+/** Bounded spare capacity per filesystem slab pool (8 x 69,632 B + 8 x 81,920 B <= 1.15 MiB). */
+export const SPARE_LANES = 8
 
 export interface SharedFsSuccessorHost {
   readonly reservations: RuntimeReservations | undefined
   readonly hasLaneAllocator: boolean
   readonly spareLanes: SharedArrayBuffer[]
   readonly spareSlotTables: SharedArrayBuffer[]
+  readonly poolClock?: SlabPoolClock | undefined
   readonly lanes: Map<number, VfsIdentity>
   readonly staged: StagedGuestLanes
   readonly charges: ContextLaneCharges
@@ -649,27 +700,68 @@ export interface SharedFsSuccessorHost {
  * `SharedFilesystem`.
  */
 export class SharedFsSuccessorLanes {
-  constructor(private readonly fs: SharedFsSuccessorHost) {}
+  private readonly lanePool: IdleSlabPool<SharedArrayBuffer>
+  private readonly slotTablePool: IdleSlabPool<SharedArrayBuffer>
+
+  constructor(private readonly fs: SharedFsSuccessorHost) {
+    this.lanePool = new IdleSlabPool({
+      capacity: SPARE_LANES,
+      items: fs.spareLanes,
+      clock: fs.poolClock,
+    })
+    this.slotTablePool = new IdleSlabPool({
+      capacity: SPARE_LANES,
+      items: fs.spareSlotTables,
+      clock: fs.poolClock,
+    })
+  }
 
   clearSpares(): void {
-    this.fs.spareLanes.length = 0
-    this.fs.spareSlotTables.length = 0
+    this.lanePool.flush()
+    this.slotTablePool.flush()
+  }
+
+  disposeSpares(): void {
+    this.lanePool.dispose()
+    this.slotTablePool.dispose()
   }
 
   takeSpareLane(): SharedArrayBuffer | undefined {
-    return this.fs.spareLanes.pop()
+    return this.lanePool.take()
+  }
+
+  recycleLane(entry: ChargedLane): void {
+    const sab = entry.ref?.deref()
+    if (!sab || !this.canPool()) {
+      entry.charge.release()
+      return
+    }
+    this.lanePool.offer(sab, [entry.charge], zeroBuffer)
+  }
+
+  recycleSlotTable(entry: ChargedLane): void {
+    const sab = entry.ref?.deref()
+    if (!sab || !this.canPool()) {
+      entry.charge.release()
+      return
+    }
+    this.slotTablePool.offer(sab, [entry.charge], zeroBuffer)
+  }
+
+  private canPool(): boolean {
+    return (
+      this.fs.hasLaneAllocator &&
+      !this.fs.isDisposed() &&
+      !this.fs.isKernelStopped() &&
+      !this.fs.charges.handedOut
+    )
   }
 
   /** Every new identity backing comes from this runtime's ledger; a standalone facade has none. */
   mintBackings(): VfsIdentityBackings | undefined {
     const reservations = this.fs.reservations
     if (!reservations) return undefined
-    return ledgerBackings(
-      reservations,
-      this.fs.spareLanes,
-      this.fs.spareSlotTables,
-      () => !this.fs.isDisposed() && this.fs.spareLanes.length < SPARE_LANES,
-    )
+    return ledgerBackings(reservations, this.lanePool, this.slotTablePool)
   }
 
   /** Charge the lane, reserve the context and attach before any irreversible exec work. */
@@ -845,30 +937,26 @@ export class SharedFsSuccessorLanes {
   }
 
   private recycleOrRelease(
-    pool: SharedArrayBuffer[],
+    pool: IdleSlabPool<SharedArrayBuffer>,
     sab: SharedArrayBuffer,
+    entry: ChargedLane | undefined,
     posted: boolean,
     charged: ChargedLanes | undefined,
     refund: () => void,
   ): void {
-    if (!posted) {
-      if (pool.length < SPARE_LANES) {
-        new Uint8Array(sab).fill(0)
-        pool.push(sab)
+    const offer = () => {
+      if (!entry || !this.canPool()) {
+        refund()
         return
       }
-      refund()
+      entry.charge.undefer()
+      pool.offer(sab, [entry.charge], zeroBuffer)
+    }
+    if (!posted) {
+      offer()
       return
     }
-    if (
-      (this.fs.isKernelStopped() || Boolean(charged?.kernelReleased)) &&
-      pool.length < SPARE_LANES
-    ) {
-      new Uint8Array(sab).fill(0)
-      pool.push(sab)
-      return
-    }
-    this.fs.releaseChargeOnKernel(charged, refund)
+    this.fs.releaseChargeOnKernel(charged, offer)
   }
 
   private spareLane(identity: VfsIdentity): void {
@@ -880,20 +968,22 @@ export class SharedFsSuccessorLanes {
       this.fs.releaseLanes(identity)
       return
     }
-    if (this.fs.spareLanes.length >= SPARE_LANES && this.fs.spareSlotTables.length >= SPARE_LANES) {
+    if (this.lanePool.full && this.slotTablePool.full) {
       this.fs.releaseLanes(identity)
       return
     }
     for (const cell of ownCells(identity)) this.fs.reservations?.release("filesystem-cell", cell)
     const charged = this.fs.charges.takeCharges(identity.contextKey)
-    const lanePosted = Boolean(charged?.lanes.get(identity.laneId)?.pinned)
+    const laneEntry = charged?.lanes.get(identity.laneId)
+    const lanePosted = Boolean(laneEntry?.pinned)
     const slotTablePosted = Boolean(charged?.slotTable?.pinned)
-    this.recycleOrRelease(this.fs.spareLanes, identity.sab, lanePosted, charged, () => {
+    this.recycleOrRelease(this.lanePool, identity.sab, laneEntry, lanePosted, charged, () => {
       for (const lane of charged?.lanes.values() ?? []) lane.charge.release()
     })
     this.recycleOrRelease(
-      this.fs.spareSlotTables,
+      this.slotTablePool,
       identity.slotTable,
+      charged?.slotTable,
       slotTablePosted,
       charged,
       () => {

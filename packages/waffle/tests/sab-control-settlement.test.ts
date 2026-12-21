@@ -28,6 +28,7 @@ import {
   type CountedKinds,
   type SharedMemoryDeclaration,
 } from "../memory/reservations.js"
+import { ChargeState } from "../memory/shared-guest.js"
 import { EXEC_COMPLETION_BYTES } from "../proc/exec.js"
 import { ProcessTable } from "../proc/table.js"
 import { ProcessExitKind } from "../proc/types.js"
@@ -155,10 +156,16 @@ class ControlledNotificationWorker {
   }
 }
 
-function countControlHolders(ledger: SharedMemoryLedger, declaredBytes: number): number {
+function countControlHolders(
+  ledger: SharedMemoryLedger,
+  declaredBytes: number,
+  state?: ChargeState,
+): number {
   let count = 0
   for (const holder of ledger.snapshot().holders) {
-    if (holder.label === "control" && holder.declaredBytes === declaredBytes) count++
+    if (holder.label !== "control" || holder.declaredBytes !== declaredBytes) continue
+    if (state !== undefined && holder.state !== state) continue
+    count++
   }
   return count
 }
@@ -166,7 +173,7 @@ function countControlHolders(ledger: SharedMemoryLedger, declaredBytes: number):
 async function waitUntilTerminalRingSettled(ledger: SharedMemoryLedger): Promise<void> {
   const deadline = Date.now() + 5_000
   while (Date.now() < deadline) {
-    if (countControlHolders(ledger, TERMINAL_OUTPUT_BUFFER_BYTES) === 0) return
+    if (countControlHolders(ledger, TERMINAL_OUTPUT_BUFFER_BYTES, ChargeState.Live) === 0) return
     await new Promise((resolve) => setTimeout(resolve, 10))
   }
 }
@@ -192,9 +199,10 @@ async function runNotificationReceiptOrder(
       expect(relay.exited).toBe(false)
 
       // Wait for the guest Worker's physical exit (`close` event) to settle its private controls
-      // (terminal ring released without GC because `processesPrivate()` is true).
+      // (terminal ring moves into the idle slab pool without GC because `processesPrivate()` is true).
       await waitUntilTerminalRingSettled(ledger)
-      expect(countControlHolders(ledger, TERMINAL_OUTPUT_BUFFER_BYTES)).toBe(0)
+      expect(countControlHolders(ledger, TERMINAL_OUTPUT_BUFFER_BYTES, ChargeState.Live)).toBe(0)
+      expect(countControlHolders(ledger, TERMINAL_OUTPUT_BUFFER_BYTES, ChargeState.Idle)).toBe(1)
 
       if (receiptOrder === "early") {
         // Fire EARLY receipt while custom relay has NOT proven physical exit yet.

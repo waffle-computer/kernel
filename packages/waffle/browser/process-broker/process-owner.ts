@@ -73,6 +73,7 @@ import { postSendsOrThrows } from "../../core/worker-post.js"
 import type { StopDrain } from "./worker-image.js"
 import { ATTACHMENT_DRAIN_MS, AttachmentJoins } from "./spawn-attachments.js"
 import { markOwnerFaulted } from "../../proc/control.js"
+import { GuestAreaRegistry, type GuestLaneEntry } from "./retirement/guest-areas.js"
 import {
   ImageHolder,
   type OwnerImageRegistration,
@@ -153,11 +154,10 @@ export class ProcessOwnerHost {
   private stopping = false
   private stopRequested = false
   private disposed = false
-  /** Guest-side stop proof for lanes that can be refunded directly. */
-  private readonly guestLanes = new Map<
-    number,
-    { readonly area: OwnerRequestArea; guest: "running" | "unmapped" | "unproven" }
-  >()
+  /** Guest area deferral, exposure, unproven debt, and proven-unmapped slab pool. */
+  private readonly guestAreas: GuestAreaRegistry
+  /** Live guest lane map (shared reference with `guestAreas.lanes`). */
+  private readonly guestLanes: Map<number, GuestLaneEntry>
   /** Registered guest image identities for positive physical-stop `image-stopped` notifications. */
   private readonly imageIdentities = new Map<
     number,
@@ -235,6 +235,17 @@ export class ProcessOwnerHost {
   constructor(private readonly options: ProcessOwnerHostOptions) {
     this.fault = options.allocate(4)
     this.doorbell = options.allocate(OWNER_DOORBELL_BYTES)
+    this.guestAreas = new GuestAreaRegistry({
+      clock: options.areaPoolClock,
+      allocate: () => this.allocateArea(),
+      release: (area) => this.releaseArea(area),
+      charge: options.charge,
+      isPrivate: options.isPrivate,
+      isClosed: () => this.disposed || Boolean(this.faulted),
+      isOwnerHolding: (key) => this.ownerBackings.has(key),
+      isLaneOpen: (key) => this.lanes.has(key),
+    })
+    this.guestLanes = this.guestAreas.lanes
     this.events = new OwnerEventForwarder({
       isFaulted: () => this.faulted,
       isDisposed: () => this.disposed,
@@ -270,6 +281,14 @@ export class ProcessOwnerHost {
       },
       report: (error) => options.report(error),
     })
+  }
+
+  /**
+   * Flush pooled guest areas, mark every active/in-flight guest area exposed, and disable future
+   * pooling once process services leave the runtime.
+   */
+  exposeAreas(): void {
+    this.guestAreas.exposeAreas()
   }
 
   /**
@@ -631,6 +650,90 @@ export class ProcessOwnerHost {
     return dropped.promise
   }
 
+  private buildImageControlMessage(
+    key: number,
+    root: number,
+    transport: WorkerProcessTransport,
+    filesystem: VfsIdentity,
+    holder: ImageHolder,
+    resolvedArea: OwnerRequestArea,
+    kickPort: MessagePort,
+    extra: OwnerImageRegistration | undefined,
+  ): OwnerControlMessage {
+    if (extra?.thread) {
+      return {
+        type: OwnerControlType.ADMIT_THREAD,
+        key,
+        mainImage: extra.thread.mainImage,
+        claim: extra.claim,
+        ticket: extra.thread.ticket,
+        lane: resolvedArea.lane,
+        body: resolvedArea.body,
+        parkLane: extra.thread.parkLane,
+        copyControl: extra.copyControl,
+        kickPort,
+      }
+    }
+    return {
+      ...imageRegistration(
+        key,
+        root,
+        transport,
+        filesystem,
+        extra,
+        holder === ImageHolder.GUEST ? this.fault : undefined,
+      ),
+      ...(holder === ImageHolder.COMMAND ? { hostCommand: true } : {}),
+      lane: resolvedArea.lane,
+      body: resolvedArea.body,
+      ...(extra?.parkLane ? { parkLane: extra.parkLane, copyControl: extra.copyControl } : {}),
+      kickPort,
+    }
+  }
+
+  private rollbackFailedRegistration(
+    key: number,
+    resolvedArea: OwnerRequestArea,
+    guestEntry: GuestLaneEntry | undefined,
+    attachments: MessageChannel,
+    kickChannel: MessageChannel,
+  ): void {
+    attachments.port2.close()
+    kickChannel.port2.close()
+    this.commandAreas.delete(key)
+    this.guestAreas.failRegistration(key, resolvedArea, guestEntry)
+    this.imageStopped(key, true)
+    // Nothing was published: the owner never settles an image it never registered.
+    this.joins.ownerSettled(key)
+    this.lanes.delete(key)
+    this.settleImageArea(key)
+    // Only a provably unsent registration (never recorded or dropped by dropUnsent) settles true;
+    // an ambiguous send keeps its ownerBacking and waits for proven ownerExited or unproven fault.
+    if (this.ownerBackings.has(key)) return
+    const onSettled = this.imageSettledHooks.get(key)
+    if (!onSettled) return
+    this.imageSettledHooks.delete(key)
+    onSettled(true)
+  }
+
+  private bindPagePorts(
+    key: number,
+    holder: ImageHolder,
+    attachments: MessageChannel,
+    kickChannel: MessageChannel,
+  ): void {
+    // Only page-held images (`embedder` and `command`) keep their attachment & kick ports on the page;
+    // a launched guest transfers both ports to its Worker and is never patched here.
+    if (holder === ImageHolder.GUEST) return
+    if (this.joins.has(key)) {
+      this.trackPageAttachmentPort(key, attachments.port2)
+      this.pageKickPorts.set(key, kickChannel.port2)
+      return
+    }
+    attachments.port2.close()
+    kickChannel.port2.close()
+  }
+
   /**
    * A guest image: the returned channel goes into its bootstrap. A runtime-launched guest
    * reports its physical stop through `imageStopped`, which with the owner's drop releases its
@@ -641,16 +744,19 @@ export class ProcessOwnerHost {
     transport: WorkerProcessTransport,
     filesystem: VfsIdentity,
     holder: ImageHolder = ImageHolder.EMBEDDER,
-    area: OwnerRequestArea = this.allocateArea(),
+    area?: OwnerRequestArea,
     extra?: OwnerImageRegistration,
   ): { readonly key: number; readonly channel: ProcessOwnerChannel } {
+    const resolvedArea =
+      area ?? (holder === ImageHolder.GUEST ? this.guestAreas.acquire() : this.allocateArea())
     const key = this.nextKey++
     const attempt = extra?.restore?.attempt
     const attachments = new MessageChannelConstructor()
     const kickChannel = new MessageChannelConstructor()
+    let guestEntry: GuestLaneEntry | undefined
     if (holder === ImageHolder.GUEST) {
       const logicalPid = attempt ? transport.pid : workerProcessState(transport).processIdentity.pid
-      this.guestLanes.set(key, { area, guest: "running" })
+      guestEntry = this.guestAreas.beginGuest(key, resolvedArea)
       this.imageIdentities.set(key, {
         root,
         logicalPid,
@@ -658,8 +764,8 @@ export class ProcessOwnerHost {
         generation: transport.generation,
       })
     }
-    if (holder === ImageHolder.COMMAND) this.commandAreas.set(key, area)
-    this.lanes.set(key, new OwnerLaneView(area))
+    if (holder === ImageHolder.COMMAND) this.commandAreas.set(key, resolvedArea)
+    this.lanes.set(key, new OwnerLaneView(resolvedArea))
     // The page end belongs to the join, not the image: image shutdown never touches it.
     this.joins.open(
       key,
@@ -669,80 +775,36 @@ export class ProcessOwnerHost {
     // Register the settlement witness before posting so any fault or ambiguous send settles it.
     if (extra?.onSettled) this.imageSettledHooks.set(key, extra.onSettled)
     extra?.onAccepted?.()
-    this.adoptedAreas.add(area)
+    this.adoptedAreas.add(resolvedArea)
     try {
       this.post(
-        extra?.thread
-          ? {
-              type: OwnerControlType.ADMIT_THREAD,
-              key,
-              mainImage: extra.thread.mainImage,
-              claim: extra.claim,
-              ticket: extra.thread.ticket,
-              lane: area.lane,
-              body: area.body,
-              parkLane: extra.thread.parkLane,
-              copyControl: extra.copyControl,
-              kickPort: kickChannel.port1,
-            }
-          : {
-              ...imageRegistration(
-                key,
-                root,
-                transport,
-                filesystem,
-                extra,
-                holder === ImageHolder.GUEST ? this.fault : undefined,
-              ),
-              ...(holder === ImageHolder.COMMAND ? { hostCommand: true } : {}),
-              lane: area.lane,
-              body: area.body,
-              ...(extra?.parkLane
-                ? { parkLane: extra.parkLane, copyControl: extra.copyControl }
-                : {}),
-              kickPort: kickChannel.port1,
-            },
+        this.buildImageControlMessage(
+          key,
+          root,
+          transport,
+          filesystem,
+          holder,
+          resolvedArea,
+          kickChannel.port1,
+          extra,
+        ),
         [kickChannel.port1],
         this.launchBackings.get(transport),
       )
       // A command image starts the owner with its first host spawn.
       if (holder !== ImageHolder.COMMAND) this.start()
     } catch (error) {
-      attachments.port2.close()
-      kickChannel.port2.close()
-      this.commandAreas.delete(key)
-      if (holder !== ImageHolder.GUEST) this.guestLanes.set(key, { area, guest: "unmapped" })
-      this.imageStopped(key, true)
-      // Nothing was published: the owner never settles an image it never registered.
-      this.joins.ownerSettled(key)
-      this.lanes.delete(key)
-      this.settleImageArea(key)
-      // Only a provably unsent registration (never recorded or dropped by dropUnsent) settles true;
-      // an ambiguous send keeps its ownerBacking and waits for proven ownerExited or unproven fault.
-      if (!this.ownerBackings.has(key)) {
-        const onSettled = this.imageSettledHooks.get(key)
-        if (onSettled) {
-          this.imageSettledHooks.delete(key)
-          onSettled(true)
-        }
-      }
+      this.rollbackFailedRegistration(key, resolvedArea, guestEntry, attachments, kickChannel)
       throw error
     }
-    // Only page-held images (`embedder` and `command`) keep their attachment & kick ports on the page;
-    // a launched guest transfers both ports to its Worker and is never patched here.
-    if (holder !== ImageHolder.GUEST && this.joins.has(key)) {
-      this.trackPageAttachmentPort(key, attachments.port2)
-      this.pageKickPorts.set(key, kickChannel.port2)
-    } else if (holder !== ImageHolder.GUEST) {
-      attachments.port2.close()
-      kickChannel.port2.close()
-    }
+    this.bindPagePorts(key, holder, attachments, kickChannel)
     if (holder === ImageHolder.COMMAND) this.liveCommands.add(key)
+    if (guestEntry) this.guestAreas.handoff(guestEntry)
     return {
       key,
       channel: {
-        lane: area.lane,
-        body: area.body,
+        lane: resolvedArea.lane,
+        body: resolvedArea.body,
         doorbell: this.doorbell,
         fault: this.fault,
         attachments: attachments.port2,
@@ -822,24 +884,17 @@ export class ProcessOwnerHost {
   }
 
   /**
-   * Record the guest's exit proof independently of the owner's drop. An unproven guest exit keeps
-   * the charge until collection even after the owner has dropped the lane.
+   * Record the guest's exit proof independently of the owner's drop. An unproven guest exit marks
+   * both area buffers permanent debt even after the owner drops the lane or the runtime disposes.
    */
   imageStopped(key: number, unmapped: boolean): void {
     this.joins.stopSettled(key)
     if (unmapped) this.notifyImageStopped(key)
-    const entry = this.guestLanes.get(key)
-    if (!entry) return
-    entry.guest = unmapped ? "unmapped" : "unproven"
-    this.settleLane(key)
+    this.guestAreas.stopped(key, unmapped)
   }
 
   private settleLane(key: number): void {
-    const entry = this.guestLanes.get(key)
-    if (!entry || this.ownerBackings.has(key) || entry.guest === "running" || this.lanes.has(key))
-      return
-    this.guestLanes.delete(key)
-    if (entry.guest === "unmapped") this.releaseArea(entry.area)
+    this.guestAreas.settle(key)
   }
 
   /**
@@ -1007,6 +1062,7 @@ export class ProcessOwnerHost {
   dispose(): void {
     if (this.disposed) return this.retryStop()
     this.disposed = true
+    this.guestAreas.dispose()
     markOwnerFaulted(this.fault)
     this.dropQueued()
     this.tryStopWorker()
@@ -1110,6 +1166,7 @@ export class ProcessOwnerHost {
         const error = new ProcessOwnerFault("process owner exit is unproven")
         this.ownerExitLost ??= { error }
         this.ownerExitDeferred?.reject(error)
+        this.guestAreas.markActiveOwnerAreasUnproven()
         this.settleAllImageHooks(false)
         this.options.ownerExitUnproven?.()
       }
@@ -1127,6 +1184,7 @@ export class ProcessOwnerHost {
     const error = new ProcessOwnerFault("process owner exit is unproven")
     this.ownerExitLost ??= { error }
     this.ownerExitDeferred?.reject(error)
+    this.guestAreas.markActiveOwnerAreasUnproven()
     this.settleAllImageHooks(false)
     this.options.ownerExitUnproven?.()
     this.enterFault(error)
@@ -1153,7 +1211,7 @@ export class ProcessOwnerHost {
     stoppingBackings.delete(this.ownerBackings)
     for (const release of this.releasing.values()) release.resolve(true)
     this.releasing.clear()
-    for (const key of this.guestLanes.keys()) this.settleLane(key)
+    this.guestAreas.settleAll()
     this.liveCommands.clear()
     for (const key of this.commandAreas.keys()) this.releaseCommandArea(key)
     this.settleAllImageHooks(true)
@@ -1646,6 +1704,7 @@ export class ProcessOwnerHost {
   private enterFault(error: unknown): void {
     if (this.faulted || this.disposed) return
     this.faulted = error
+    this.guestAreas.dispose()
     markOwnerFaulted(this.fault)
     this.releaseRetireAcks()
     const directories = new Set<SharedArrayBuffer>()

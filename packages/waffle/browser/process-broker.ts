@@ -9,6 +9,7 @@ import type { WorkerSource } from "./worker/source.js"
 import { SharedMemoryHost } from "./process-broker/threads/shared-memory.js"
 import { StartupDiagnostics } from "./process-broker/startup-diagnostics.js"
 import {
+  activateBrokerSupervisor,
   adoptManagedRoot,
   buildProcessFence,
   captureBrokerConsumerStop,
@@ -63,7 +64,6 @@ import { ForkPrecommitCache } from "./process-broker/fork-precommit.js"
 import { ProcessImages } from "./process-broker/process-images.js"
 import { RootDirectories } from "./process-broker/root-directories.js"
 import { GroupMembership } from "./process-broker/group-membership.js"
-import { idleRoom } from "./process-broker/threads/memory-room.js"
 import {
   maybeFillColdMainSpare,
   type ColdMainSpareHint,
@@ -628,70 +628,40 @@ export class BrowserProcessBroker {
     // Signal delivery can request a supervisor after suspension. It must not attach
     // roots whose fences suspension already owns. An activation in flight still retires them.
     const attachRoots = !this.suspended
-    return (this.activation ??= (this.options.activate?.() ?? import("../proc/index.js")).then(
-      (proc) => {
-        const supervisor = (this.supervisor = new proc.ProcessSupervisor({
-          registry: this.options.registry,
-          commandGraphics: (root, id) => graphicsPolicy(this.commands, root, id),
-          commandPrograms: (rootPid) => this.commands.programsFor(rootPid),
-          table: this.options.table,
-          launch: (context) => this.launches.launch(context),
-          launchCommand: (context) => this.launches.launch(context),
-          canConfirmExit: (pid) => {
-            return (
-              this.suspended ||
-              (this.images.canConfirmExit(pid) ??
-                this.controllers.get(pid)?.canConfirmExit?.() ??
-                true)
-            )
-          },
-          quiesce: (pid) => this.retirementFence(pid),
-          retire: (pid) => this.retireProcess(pid),
-          stopImage: (...args) => this.images.stopReplacing(...args),
-          reserveReplacement: (...args) => this.images.execs.reserve(...args),
-          replacementRoom: (error) => idleRoom(error, this.workers),
-          commitReplacement: (...args) => this.images.commitReplacement(...args),
-          commitExec: (...args) => this.owners.commitExec(...args),
-          imageResolved: (pid, generation, argv, exePath) =>
-            this.publishImage(pid, generation, argv, exePath),
-          deliverSignal: (pid, signal) => this.signals.deliverManaged(pid, signal),
-          deliverJobSignal: (jobId, signal) => this.signals.deliverManagedJob(jobId, signal),
-          replacementFailed: (pid, error) => this.diagnostics.replacementFailed(pid, error),
-          staleImage: (pid) => {
-            const record = this.options.table.get(pid)
-            if (record) this.admission.traceProcess(record, "dropped", "stale-image")
-          },
-          startFailed: (pid, error, active) => this.diagnostics.startFailed(pid, error, active),
-          onError: (error) => this.report(error),
-          assertProgramsCoherent: this.rootDirectories.assertCoherent,
-        }))
-        supervisor.onChildExit((event) => {
-          this.revokeRuntimeProcess(event.pid)
-          const transport = this.transport.get(event.pid)
-          if (transport && !this.images.acknowledged(event.pid))
-            this.options.filesystem.revoke(filesystemIdentity(transport))
-          void (async () => {
-            const stopping = this.images.stopFor(event.pid)
-            if (stopping) await stopping
-            else {
-              await this.launches.pendingLaunches.get(event.pid)?.settled
-              if (!this.launches.isActive(event.pid)) await this.controllers.stop(event.pid)
-            }
-            this.observationOwners.get(event.pid)?.close()
-            this.retireRoots()
-          })().catch((error) => this.report(error))
-        })
-        supervisor.onProcessQuiescent((event) => {
-          this.fences.delete(event.pid)
-          this.releaseAcquiredProcess(event.pid)
-          this.membership.settleStopping()
-        })
-        supervisor.onJobReap(() => this.retireRoots())
-        if (attachRoots) this.rootDirectories.activateExisting(supervisor)
-        if (this.suspended) supervisor.dispose()
-        return supervisor
+    return (this.activation ??= activateBrokerSupervisor({
+      activate: this.options.activate,
+      createSupervisor: (proc, config) => new proc.ProcessSupervisor(config),
+      attachRoots,
+      suspended: () => this.suspended,
+      registry: this.options.registry,
+      table: this.options.table,
+      filesystem: this.options.filesystem,
+      commands: this.commands,
+      launches: this.launches,
+      images: this.images,
+      controllers: this.controllers,
+      workers: this.workers,
+      owners: this.owners,
+      signals: this.signals,
+      diagnostics: this.diagnostics,
+      admission: this.admission,
+      rootDirectories: this.rootDirectories,
+      transport: this.transport,
+      membership: this.membership,
+      fences: this.fences,
+      observationOwners: this.observationOwners,
+      onSupervisor: (supervisor) => {
+        this.supervisor = supervisor
       },
-    ))
+      retirementFence: (pid) => this.retirementFence(pid),
+      retireProcess: (pid) => this.retireProcess(pid),
+      publishImage: (pid, generation, argv, exePath) =>
+        this.publishImage(pid, generation, argv, exePath),
+      revokeRuntimeProcess: (pid) => this.revokeRuntimeProcess(pid),
+      releaseAcquiredProcess: (pid) => this.releaseAcquiredProcess(pid),
+      retireRoots: () => this.retireRoots(),
+      report: (error) => this.report(error),
+    }))
   }
   /** Register an explicit adapter controller (including legacy transports), not a default adapter. */
   registerController(pid: number, controller: ProcessController): void {
@@ -747,7 +717,7 @@ export class BrowserProcessBroker {
     root: RootProcessOptions & { readonly memory: readonly MemoryDeclaration[] },
     controller: ProcessController = {},
   ): Promise<number> {
-    if (this.options.processesPrivate?.() === false) this.images.exposeAllThreadParks()
+    if (this.options.processesPrivate?.() === false) this.exposeProcessPools()
     const pid = this.rootDirectories.reserveExternal(root, controller)
     // Reservation transfers an external consumer's teardown capabilities to this owner.
     // Activation may fail after creating its table record; keep those capabilities until
@@ -889,7 +859,7 @@ export class BrowserProcessBroker {
     return this.adoptBrokerRoot(transport, options, programs, true, coldMainSpare, async () => {
       await this.transport.activate()
       await this.adoptRuntimeRoot(transport, options)
-      if (this.options.processesPrivate?.() === false) this.images.exposeAllThreadParks()
+      if (this.options.processesPrivate?.() === false) this.exposeProcessPools()
       this.owners.dropArea(transport.pid)
     })
   }
@@ -989,8 +959,12 @@ export class BrowserProcessBroker {
   }
   /** Embedder code may now reach every live command root: their buffers keep their charges. */
   exposeCommandRoots(): void {
-    this.images.exposeAllThreadParks()
+    this.exposeProcessPools()
     for (const root of this.commands.roots()) this.images.exposeCommandRoot(root)
+  }
+  private exposeProcessPools(): void {
+    this.owners.host.exposeAreas()
+    this.images.exposeAllThreadParks()
   }
   /** Permanently disables clean main-spare speculation and discards any standing spare. */
   disableMainSpare(): void {
@@ -1480,6 +1454,7 @@ export class BrowserProcessBroker {
     if (this.suspended) return this.owners.retryStop()
     const activation = this.activation
     this.suspended = true
+    this.terminalOutputs.dispose()
     const retiring = this.images.retireContinuationParents()
     if (retiring || this.restores) {
       this.restoreDrain = Promise.resolve(retiring)

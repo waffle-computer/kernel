@@ -972,8 +972,12 @@ async function boundedFilesystemFixture() {
     reservations.dispose()
   })
   await fs.ready()
-  const rootLanes = () =>
-    reservations.snapshot().holders.filter((holder) => holder.label === "filesystem-root").length
+  const rootLanes = (liveOnly = false) =>
+    reservations
+      .snapshot()
+      .holders.filter(
+        (holder) => holder.label === "filesystem-root" && (!liveOnly || holder.state !== "idle"),
+      ).length
   return { platform, reservations, Kernel, fake, fs, rootLanes }
 }
 
@@ -989,41 +993,34 @@ test("detached sibling lanes unpin after kernel detach so thread churn returns r
     return ref
   }
 
-  // Private PID: detached siblings unpin once the kernel detach settles and return receipts under GC.
+  // Private PID: detached siblings unpin once kernel detach settles and recycle into the bounded
+  // idle spare pool (no per-PID lane-map growth; zero live sibling lanes kept after drain).
   const privateId = fs.createPrivateIdentity()
   const privatePrimary = fs.connect(privateId)
   cleanup.push(() => privatePrimary.port.close())
-  const privateBaseline = rootLanes()
-  const privateRefs: WeakRef<SharedArrayBuffer>[] = []
-  for (let i = 0; i < 16; i++) privateRefs.push(churnOnce(privateId))
+  const privateBaseline = rootLanes(true)
+  for (let i = 0; i < 16; i++) churnOnce(privateId)
   await fs.drain()
-  expect(
-    await collectGarbage(
-      () =>
-        privateRefs.every((ref) => ref.deref() === undefined) && rootLanes() === privateBaseline,
-    ),
-  ).toBe(true)
-  // A subsequent thread prunes already-collected detached entries from the live PID's map.
-  const pruneRef = churnOnce(privateId)
+  expect(rootLanes(true)).toBe(privateBaseline)
+  expect(rootLanes()).toBeLessThanOrEqual(privateBaseline + 8)
+  expect(chargedLanes.get(privateId.contextKey)?.lanes.size).toBe(1)
+  // A subsequent thread reuses a pooled spare and drops from the live PID's map on detach.
+  churnOnce(privateId)
   await fs.drain()
-  expect(
-    await collectGarbage(() => pruneRef.deref() === undefined && rootLanes() === privateBaseline),
-  ).toBe(true)
-  const afterPruneRef = churnOnce(privateId)
+  expect(rootLanes(true)).toBe(privateBaseline)
+  expect(chargedLanes.get(privateId.contextKey)?.lanes.size).toBe(1)
+  churnOnce(privateId)
   expect(chargedLanes.get(privateId.contextKey)?.lanes.size).toBe(2)
   await fs.drain()
-  expect(
-    await collectGarbage(
-      () => afterPruneRef.deref() === undefined && rootLanes() === privateBaseline,
-    ),
-  ).toBe(true)
+  expect(rootLanes(true)).toBe(privateBaseline)
+  expect(chargedLanes.get(privateId.contextKey)?.lanes.size).toBe(1)
 
   // Exposed PID: detached siblings drop from the lane charges immediately on detach and collect while PID lives.
   const exposedId = fs.createPrivateIdentity()
   const exposedPrimary = fs.connect(exposedId)
   cleanup.push(() => exposedPrimary.port.close())
   fs.exposeProcess(exposedId.contextKey)
-  const exposedBaseline = rootLanes()
+  const exposedBaseline = rootLanes(true)
   const exposedRefs: WeakRef<SharedArrayBuffer>[] = []
   for (let i = 0; i < 16; i++) exposedRefs.push(churnOnce(exposedId))
   await fs.drain()
@@ -1031,11 +1028,13 @@ test("detached sibling lanes unpin after kernel detach so thread churn returns r
   expect(
     await collectGarbage(
       () =>
-        exposedRefs.every((ref) => ref.deref() === undefined) && rootLanes() === exposedBaseline,
+        exposedRefs.every((ref) => ref.deref() === undefined) &&
+        rootLanes(true) === exposedBaseline,
     ),
   ).toBe(true)
 
-  // Detach in flight: a sibling stays pinned until the kernel confirms detach, then collects.
+  // Detach in flight: a sibling stays pinned until the kernel confirms detach, then collects (exposed)
+  // or recycles into the idle spare pool (private).
   const detachGate = Promise.withResolvers<void>()
   const detachGuestLane = fs.host.detachGuestLane.bind(fs.host)
   let gatedLaneId: number | undefined
@@ -1047,17 +1046,19 @@ test("detached sibling lanes unpin after kernel detach so thread churn returns r
     }
     return pending
   }
-  const pendingRef = churnOnce(privateId)
+  const pendingRef = churnOnce(exposedId)
   await collectGarbage()
   expect(pendingRef.deref()).toBeDefined()
-  expect(rootLanes()).toBe(exposedBaseline + 1)
+  expect(rootLanes(true)).toBe(exposedBaseline + 1)
   detachGate.resolve()
   await fs.drain()
   expect(
-    await collectGarbage(() => pendingRef.deref() === undefined && rootLanes() === exposedBaseline),
+    await collectGarbage(
+      () => pendingRef.deref() === undefined && rootLanes(true) === exposedBaseline,
+    ),
   ).toBe(true)
 
-  // Without any finalization, a private sibling returns its bytes once its Worker is gone.
+  // Without any finalization, a private sibling returns its bytes to the idle pool once its Worker is gone.
   const withheldLedger = new SharedMemoryLedger(platform, undefined, () => ({ register() {} }))
   const withheldReservations = withheldLedger.openRuntime(platform)
   const withheldFake = new Kernel() as FakeWorker
@@ -1071,10 +1072,13 @@ test("detached sibling lanes unpin after kernel detach so thread churn returns r
     withheldReservations.dispose()
   })
   await withheldFs.ready()
-  const withheldLanes = () =>
-    withheldReservations.snapshot().holders.filter((holder) => holder.label === "filesystem-root")
-      .length
-  const withheldBase = withheldLanes()
+  const withheldLanes = (liveOnly = false) =>
+    withheldReservations
+      .snapshot()
+      .holders.filter(
+        (holder) => holder.label === "filesystem-root" && (!liveOnly || holder.state !== "idle"),
+      ).length
+  const withheldBase = withheldLanes(true)
   const withheldId = withheldFs.createPrivateIdentity()
   const withheldPrimary = withheldFs.connect(withheldId)
   const endSibling = () => {
@@ -1083,16 +1087,16 @@ test("detached sibling lanes unpin after kernel detach so thread churn returns r
     return withheldFs.endLane({ ...sibling })
   }
   const workerGone = await endSibling()
-  expect(withheldLanes()).toBe(withheldBase + 2)
+  expect(withheldLanes(true)).toBe(withheldBase + 2)
   workerGone()
-  expect(withheldLanes()).toBe(withheldBase + 1)
-  // One whose Worker is not known to be gone stays charged until the PID is released.
+  expect(withheldLanes(true)).toBe(withheldBase + 1)
+  // One whose Worker is not known to be gone stays charged live until the PID is released.
   await endSibling()
-  expect(withheldLanes()).toBe(withheldBase + 2)
+  expect(withheldLanes(true)).toBe(withheldBase + 2)
   withheldPrimary.port.close()
   await withheldFs.reapProcess(withheldId)
   withheldFs.releaseLanes(withheldId, true)
-  expect(withheldLanes()).toBe(withheldBase)
+  expect(withheldLanes(true)).toBe(withheldBase)
 })
 
 test("a refused ordinary or sibling lane attach rolls back kernel registration before unpinning", async () => {
@@ -1128,65 +1132,68 @@ test("a refused ordinary or sibling lane attach rolls back kernel registration b
   }
 
   // Case 1: connectSibling() races with kernel exitProcess (processTable.ensureProcess throws EBADF after registerExternalLane).
-  const retiredParent = fs.createPrivateIdentity()
-  const retiredConn = fs.connect(retiredParent)
-  cleanup.push(() => retiredConn.port.close())
-  await lastAttach
-  const baseline = rootLanes()
+  // Scoped so `retiredParent` releases its SAB reference before Case 2 reuses the pooled spare.
+  await (async () => {
+    const retiredParent = fs.createPrivateIdentity()
+    const retiredPort = fs.connect(retiredParent).port
+    await lastAttach
+    const baseline = rootLanes()
 
-  const siblingGate = Promise.withResolvers<void>()
-  gate = siblingGate
-  let siblingLaneId = -1
-  const siblingRef = (() => {
-    const conn = fs.connectSibling(retiredParent)
-    siblingLaneId = conn.laneId
-    conn.port.close()
-    return new WeakRef(conn.sab)
+    const siblingGate = Promise.withResolvers<void>()
+    gate = siblingGate
+    let siblingLaneId = -1
+    const siblingRef = (() => {
+      const conn = fs.connectSibling(retiredParent)
+      siblingLaneId = conn.laneId
+      conn.port.close()
+      return new WeakRef(conn.sab)
+    })()
+    // Process exits in the kernel while the sibling attachLane request is still in flight.
+    await fake.request({ type: "exitProcess", contextKey: retiredParent.contextKey })
+    // Real accounting pin holds the sibling lane before the refusal arrives.
+    expect(chargedLanes.get(retiredParent.contextKey)?.lanes.get(siblingLaneId)?.pinned).toBe(
+      siblingRef.deref(),
+    )
+    expect(siblingRef.deref()).toBeDefined()
+
+    let siblingReplyObserved = false
+    let siblingMappedAtReply: boolean | undefined
+    let siblingPinnedAtReply = false
+    let siblingErr: unknown
+    onReplyRejection = (err) => {
+      siblingReplyObserved = true
+      siblingErr = err
+      // At reply delivery, the kernel has already rolled back supervisor registration while the page still holds its pin.
+      siblingMappedAtReply = supervisor.hasLane(siblingLaneId)
+      siblingPinnedAtReply =
+        chargedLanes.get(retiredParent.contextKey)?.lanes.get(siblingLaneId)?.pinned ===
+        siblingRef.deref()
+    }
+    siblingGate.resolve()
+    await lastAttach?.catch(() => {})
+    expect(siblingReplyObserved).toBe(true)
+    expect(siblingErr).toBeInstanceOf(VfsErrnoError)
+    expect((siblingErr as VfsErrnoError).errno).toBe(Errno.EBADF)
+    expect(siblingMappedAtReply).toBe(false)
+    expect(siblingPinnedAtReply).toBe(true)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(
+      chargedLanes.get(retiredParent.contextKey)?.lanes.get(siblingLaneId)?.pinned,
+    ).toBeUndefined()
+    // Kernel refusal drops the page pin so the wrapper collects, while keeping the guest hold
+    // until the sibling or process proves exit.
+    expect(await collectGarbage(() => siblingRef.deref() === undefined)).toBe(true)
+    expect(rootLanes()).toBe(baseline + 1)
+    retiredPort.close()
+    await fs.reapProcess(retiredParent)
+    fs.releaseLanes(retiredParent, true)
+    await Promise.resolve()
+    expect(rootLanes(true)).toBe(baseline - 1)
   })()
-  // Process exits in the kernel while the sibling attachLane request is still in flight.
-  await fake.request({ type: "exitProcess", contextKey: retiredParent.contextKey })
-  // Real accounting pin holds the sibling lane before the refusal arrives.
-  expect(chargedLanes.get(retiredParent.contextKey)?.lanes.get(siblingLaneId)?.pinned).toBe(
-    siblingRef.deref(),
-  )
-  expect(siblingRef.deref()).toBeDefined()
-
-  let siblingReplyObserved = false
-  let siblingMappedAtReply: boolean | undefined
-  let siblingPinnedAtReply = false
-  let siblingErr: unknown
-  onReplyRejection = (err) => {
-    siblingReplyObserved = true
-    siblingErr = err
-    // At reply delivery, the kernel has already rolled back supervisor registration while the page still holds its pin.
-    siblingMappedAtReply = supervisor.hasLane(siblingLaneId)
-    siblingPinnedAtReply =
-      chargedLanes.get(retiredParent.contextKey)?.lanes.get(siblingLaneId)?.pinned ===
-      siblingRef.deref()
-  }
-  siblingGate.resolve()
-  await lastAttach?.catch(() => {})
-  expect(siblingReplyObserved).toBe(true)
-  expect(siblingErr).toBeInstanceOf(VfsErrnoError)
-  expect((siblingErr as VfsErrnoError).errno).toBe(Errno.EBADF)
-  expect(siblingMappedAtReply).toBe(false)
-  expect(siblingPinnedAtReply).toBe(true)
-  await Promise.resolve()
-  await Promise.resolve()
-  expect(
-    chargedLanes.get(retiredParent.contextKey)?.lanes.get(siblingLaneId)?.pinned,
-  ).toBeUndefined()
-  // Kernel refusal drops the page pin so the wrapper collects, while keeping the guest hold
-  // until the sibling or process proves exit.
-  expect(await collectGarbage(() => siblingRef.deref() === undefined)).toBe(true)
-  expect(rootLanes()).toBe(baseline + 1)
-  await fs.reapProcess(retiredParent)
-  fs.releaseLanes(retiredParent, true)
-  await Promise.resolve()
-  expect(rootLanes()).toBe(baseline - 1)
 
   // Case 2: connect() whose attachLane fails in dispatcher.attachLane also rolls back supervisor registration and unpins.
-  const directBaseline = rootLanes()
+  const directBaseline = rootLanes(true)
   const directGate = Promise.withResolvers<void>()
   gate = directGate
   let directLaneId = -1
@@ -1233,7 +1240,7 @@ test("a refused ordinary or sibling lane attach rolls back kernel registration b
   expect(lanesMap.has(directLaneId)).toBe(false)
   expect(chargedLanes.get(directContext)?.lanes.get(directLaneId)?.pinned).toBeUndefined()
   expect(await collectGarbage(() => directRef.deref() === undefined)).toBe(true)
-  expect(rootLanes()).toBe(directBaseline + 1)
+  expect(rootLanes(true)).toBe(directBaseline + 1)
   // Guest exit proof then returns the refused attach's lane charge.
   await fs.reapProcess({
     contextKey: directContext,
@@ -1244,7 +1251,7 @@ test("a refused ordinary or sibling lane attach rolls back kernel registration b
   } as unknown as Parameters<SharedFilesystem["reapProcess"]>[0])
   fs.releaseLanes({ contextKey: directContext }, true)
   await Promise.resolve()
-  expect(rootLanes()).toBe(directBaseline)
+  expect(rootLanes(true)).toBe(directBaseline)
 })
 
 test("reconnecting a lane supersedes a failing earlier attach without revoking or unpinning", async () => {

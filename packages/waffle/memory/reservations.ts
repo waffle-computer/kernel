@@ -1,3 +1,9 @@
+import {
+  EvictionKind,
+  selectEvictionPlan,
+  type EvictionCandidate,
+  type EvictionPlanItem,
+} from "./eviction-plan.js"
 import { issueGraphicsRetention, type GraphicsControlRetention } from "./graphics-retention.js"
 import { ReservationHolders } from "./reservation-holders.js"
 import { withRuntimeBudget } from "./runtime-budget.js"
@@ -199,6 +205,10 @@ export interface LaunchedTicket {
 export interface BufferCharge {
   /** Whether the ledger still holds this charge; false once released or collected. */
   readonly charged: boolean
+  /** Whether an active deferral currently holds this charge. */
+  readonly deferred: boolean
+  /** Whether this charge is currently idle-pooled under an eviction registration. */
+  readonly pooled: boolean
   /** Mark the buffer handed out beyond this runtime without holding it strongly. */
   expose(): void
   /** Hold the buffer across runtime disposal and page wrapper collection until exit proof. */
@@ -207,6 +217,17 @@ export interface BufferCharge {
   undefer(): void
   /** Keep the buffer charged as debt permanently once its holder's exit cannot be proven. */
   unproven(): void
+  /**
+   * Place a live, unexposed, non-deferred, non-unproven buffer into an idle slab pool while
+   * keeping its full reservation charged. Buffers sharing the same `evict` callback evict
+   * indivisibly. Returns `false` if the runtime is disposed or the holder cannot be pooled.
+   */
+  idle(evict: () => void): boolean
+  /**
+   * Reclaim an idle slab-pooled buffer back to `ChargeState.Live` and clear its eviction
+   * registration. Returns `false` if already evicted, exposed, or disposed.
+   */
+  reclaim(): boolean
   /** Return the buffer's charge if still live and unexposed, even after collection. */
   release(): void
 }
@@ -322,6 +343,25 @@ function shapeKey(shape: GroupMemoryShape): string {
  * the shared allocator included, may be reachable from a public bootstrap object, so it waits
  * for its receipt.
  */
+function idlePoolEvictable(holder: Holder): boolean {
+  return (
+    holder.state === ChargeState.Idle &&
+    holder.evict !== undefined &&
+    !holder.exposed &&
+    !holder.deferred &&
+    !holder.unproven
+  )
+}
+
+function idlePoolRefundable(holder: Holder): boolean {
+  if (!idlePoolEvictable(holder)) return false
+  return (
+    holder.label === "control" ||
+    holder.label === "filesystem-root" ||
+    holder.label === "filesystem-slot-table"
+  )
+}
+
 function refundable(holder: Holder, unprovenGroup: boolean): boolean {
   if (!holder.value && !holder.memory) return true
   if (holder.exposed || holder.deferred || holder.unproven) return false
@@ -329,6 +369,7 @@ function refundable(holder: Holder, unprovenGroup: boolean): boolean {
     return holder.state === ChargeState.Idle || holder.state === ChargeState.AwaitingCollection
   if (holder.scope === HolderScope.PROGRAM_BUFFER)
     return holder.state === ChargeState.AwaitingCollection && !unprovenGroup
+  if (idlePoolRefundable(holder)) return !unprovenGroup
   if (
     holder.label === "filesystem-root" ||
     holder.label === "filesystem-slot-table" ||
@@ -369,6 +410,8 @@ export class SharedMemoryLedger {
   private readonly weakReceipts = new Map<number, Holder>()
   private readonly values = new WeakMap<object, Holder>()
   private readonly headrooms = new WeakMap<Headroom, Holder>()
+  /** Indivisible idle slab-pool eviction groups keyed by their registered `evict` callback. */
+  private readonly idleEvictions = new Map<() => void, Set<Holder>>()
   /**
    * Page backing whose charge returned to admission before its collection receipt, on disposal or
    * because a new charge needed the room. The engine may still hold it, so a native refusal
@@ -419,6 +462,7 @@ export class SharedMemoryLedger {
       holder.state !== ChargeState.AwaitingCollection
     )
       return
+    this.reclaimIdleGroup(holder)
     this.holders.delete(holder)
     if (holder.scope === HolderScope.SHARED_GUEST) {
       this.sharedGuests.forget(holder)
@@ -472,7 +516,7 @@ export class SharedMemoryLedger {
       },
       expose: (buffer) => {
         const holder = this.values.get(buffer)
-        if (holder?.runtime === runtime) holder.exposed = true
+        if (holder?.runtime === runtime) this.exposeHolder(holder)
       },
       release: (label, buffer) => this.releaseProven(buffer, runtime, label),
       charge: (label, buffer) => this.bufferCharge(runtime, label, buffer),
@@ -554,48 +598,112 @@ export class SharedMemoryLedger {
   /** Admit a new charge, or refuse it and change nothing. */
   private capacity(requested: number): void {
     const before = this.holders.reservedBytes
-    const uncounted = this.roomFor(requested)
-    if (!uncounted) {
+    const plan = this.roomFor(requested)
+    if (!plan) {
       const refusal = this.refusal(requested)
-      if (requested <= refusal.available + this.finishedBytes()) this.prompt.refused()
+      if (requested <= refusal.available + this.reclaimableBytes()) this.prompt.refused()
       throw new SharedMemoryAdmissionError(refusal)
     }
-    if (!uncounted.length) return
-    for (const holder of uncounted) {
-      this.releaseOwned(holder)
-      if (holder.scope === HolderScope.SHARED_GUEST) this.sharedGuests.forget(holder)
-    }
+    if (!plan.length) return
+    for (const item of plan) this.commitEviction(item)
     const newBytes = before - this.holders.reservedBytes
     this.prompt.uncount(newBytes, this.uncollectedBytes(), this.uncollectedLimit())
   }
+  private commitEviction(item: EvictionPlanItem): void {
+    if (item.kind === EvictionKind.FINISHED) {
+      this.releaseOwned(item.holder)
+      if (item.holder.scope === HolderScope.SHARED_GUEST) this.sharedGuests.forget(item.holder)
+      return
+    }
+    for (const holder of item.holders) this.detachIdleEviction(holder)
+    try {
+      item.evict()
+    } finally {
+      for (const holder of item.holders) {
+        if (this.holders.get(holder.id) === holder) this.releaseOwned(holder)
+      }
+    }
+  }
+  private evictableIdleGroup(
+    evict: () => void,
+  ): { readonly holders: readonly Holder[]; readonly totalBytes: number } | undefined {
+    const members = this.idleEvictions.get(evict)
+    if (!members || members.size === 0) return undefined
+    const holders: Holder[] = []
+    let totalBytes = 0
+    for (const member of members) {
+      if (this.holders.get(member.id) !== member || !idlePoolEvictable(member)) return undefined
+      holders.push(member)
+      totalBytes += member.chargedBytes
+    }
+    if (totalBytes <= 0) return undefined
+    return { holders, totalBytes }
+  }
+  private evictionCandidate(
+    holder: Holder,
+    seenEvicts: ReadonlySet<() => void> | undefined,
+  ):
+    | {
+        readonly item: EvictionPlanItem
+        readonly totalBytes: number
+        readonly evict?: () => void
+      }
+    | undefined {
+    if (finished(holder)) {
+      if (holder.chargedBytes <= 0) return undefined
+      return { item: { kind: EvictionKind.FINISHED, holder }, totalBytes: holder.chargedBytes }
+    }
+    if (!idlePoolEvictable(holder)) return undefined
+    const evict = holder.evict!
+    if (seenEvicts?.has(evict)) return undefined
+    const group = this.evictableIdleGroup(evict)
+    if (!group) return undefined
+    return {
+      item: { kind: EvictionKind.IDLE_POOL, evict, holders: group.holders },
+      totalBytes: group.totalBytes,
+      evict,
+    }
+  }
   /**
-   * The finished programs' memories to stop counting so that a charge fits, oldest first. They
-   * stay charged until a charge needs their bytes, because the engine still holds them. It may
-   * not collect them for minutes while the page is idle, so waiting for that would refuse starts
-   * for memory no program uses. An engine that runs out of address space collects them itself
-   * before it refuses. It does not do that for touched pages, so `UNCOLLECTED_SHARE` limits how
-   * much the page can hold beyond its budget. Returns nothing if the charge doesn't fit.
+   * Purely selects finished memories and evictable idle slab-pool entries to stop counting so that
+   * `requested` fits within `UNCOLLECTED_SHARE`. Prefers oldest-first when feasible and falls back
+   * to exact subset selection so mixed slab sizes never cause order-dependent ENOMEM. Performs zero
+   * side effects so `check()` stays strictly pure; returns undefined if the charge cannot fit.
    */
-  private roomFor(requested: number): readonly Holder[] | undefined {
+  private roomFor(requested: number): readonly EvictionPlanItem[] | undefined {
     const budget = this.effectiveBudget()
     if (budget === null) return []
     const available = budget - this.holders.reservedBytes
-    let missing = requested - available
+    const missing = requested - available
     if (missing <= 0) return []
-    let allowed = this.uncollectedLimit() - this.uncollectedBytes()
-    const uncounted: Holder[] = []
+    const allowed = this.uncollectedLimit() - this.uncollectedBytes()
+    if (missing > allowed) return undefined
+    const candidates: EvictionCandidate[] = []
+    let seenEvicts: Set<() => void> | undefined
     for (const holder of this.holders.values()) {
-      if (!finished(holder) || holder.chargedBytes > allowed) continue
-      uncounted.push(holder)
-      allowed -= holder.chargedBytes
-      missing -= holder.chargedBytes
-      if (missing <= 0) return uncounted
+      const candidate = this.evictionCandidate(holder, seenEvicts)
+      if (!candidate) continue
+      if (candidate.evict) {
+        seenEvicts ??= new Set()
+        seenEvicts.add(candidate.evict)
+      }
+      if (candidate.totalBytes > allowed) continue
+      candidates.push({ item: candidate.item, totalBytes: candidate.totalBytes })
     }
-    return undefined
+    return selectEvictionPlan(candidates, missing, allowed)
   }
-  private finishedBytes(): number {
+  private reclaimableBytes(): number {
     let total = 0
-    for (const holder of this.holders.values()) if (finished(holder)) total += holder.chargedBytes
+    let seenEvicts: Set<() => void> | undefined
+    for (const holder of this.holders.values()) {
+      const candidate = this.evictionCandidate(holder, seenEvicts)
+      if (!candidate) continue
+      if (candidate.evict) {
+        seenEvicts ??= new Set()
+        seenEvicts.add(candidate.evict)
+      }
+      total += candidate.totalBytes
+    }
     return total
   }
   private refusal(requested: number) {
@@ -1170,12 +1278,20 @@ export class SharedMemoryLedger {
         holder.label === "memory-group" &&
         (holder.state === ChargeState.Live || holder.state === ChargeState.Debt || holder.unproven),
     )
+    const evicts = new Set<() => void>()
     for (const holder of owned) {
       if (holder.state === ChargeState.Debt) continue
+      const evict = holder.evict
+      const canRefund = refundable(holder, unprovenGroup)
+      if (evict) {
+        evicts.add(evict)
+        this.detachIdleEviction(holder)
+      }
       if (holder.scope === HolderScope.WORKER) holder.state = ChargeState.Debt
-      else if (refundable(holder, unprovenGroup)) this.releaseOwned(holder)
+      else if (canRefund) this.releaseOwned(holder)
       else holder.state = ChargeState.AwaitingCollection
     }
+    for (const evict of evicts) evict()
   }
   private unboundedControlGrant(
     runtime: symbol,
@@ -1316,6 +1432,76 @@ export class SharedMemoryLedger {
     const holder = this.values.get(buffer)
     if (holder) this.releaseHolder(holder, runtime, label)
   }
+  private detachIdleEviction(holder: Holder): void {
+    const evict = holder.evict
+    if (!evict) return
+    holder.evict = undefined
+    const group = this.idleEvictions.get(evict)
+    if (!group) return
+    group.delete(holder)
+    if (group.size === 0) this.idleEvictions.delete(evict)
+  }
+  private reclaimIdleGroup(holder: Holder): void {
+    const evict = holder.evict
+    if (!evict) return
+    const siblings = Array.from(this.idleEvictions.get(evict) ?? [holder])
+    for (const member of siblings) {
+      this.detachIdleEviction(member)
+      if (member.state === ChargeState.Idle) member.state = ChargeState.Live
+    }
+    evict()
+  }
+  private deferHolder(holder: Holder): void {
+    if (this.holders.get(holder.id) !== holder) return
+    holder.deferred = true
+    this.reclaimIdleGroup(holder)
+  }
+  private unprovenHolder(holder: Holder): void {
+    if (this.holders.get(holder.id) !== holder) return
+    holder.unproven = true
+    holder.exposed = true
+    holder.deferred = false
+    holder.state = ChargeState.Debt
+    this.reclaimIdleGroup(holder)
+  }
+  private exposeHolder(holder: Holder): void {
+    holder.exposed = true
+    const evict = holder.evict
+    if (!evict) return
+    const siblings = Array.from(this.idleEvictions.get(evict) ?? [holder])
+    for (const member of siblings) {
+      this.detachIdleEviction(member)
+      if (member === holder) member.state = ChargeState.AwaitingCollection
+      else if (member.state === ChargeState.Idle) member.state = ChargeState.Live
+    }
+    evict()
+    for (const member of siblings) {
+      if (member !== holder && !member.exposed && this.holders.get(member.id) === member) {
+        this.releaseOwned(member)
+      }
+    }
+  }
+  private idleHolder(holder: Holder, runtime: symbol, evict: () => void): boolean {
+    if (!this.runtimes.has(runtime) || this.holders.get(holder.id) !== holder) return false
+    if (holder.state !== ChargeState.Live || holder.evict !== undefined) return false
+    if (holder.exposed || holder.deferred || holder.unproven) return false
+    holder.state = ChargeState.Idle
+    holder.evict = evict
+    let group = this.idleEvictions.get(evict)
+    if (!group) {
+      group = new Set()
+      this.idleEvictions.set(evict, group)
+    }
+    group.add(holder)
+    return true
+  }
+  private reclaimHolder(holder: Holder, runtime: symbol): boolean {
+    if (!this.runtimes.has(runtime) || this.holders.get(holder.id) !== holder) return false
+    if (!idlePoolEvictable(holder)) return false
+    this.detachIdleEviction(holder)
+    holder.state = ChargeState.Live
+    return true
+  }
   private bufferCharge(
     runtime: symbol,
     label: RuntimeBufferLabel,
@@ -1328,21 +1514,27 @@ export class SharedMemoryLedger {
       get charged() {
         return holders.get(holder.id) === holder
       },
-      expose: () => void (holder.exposed = true),
-      defer: () => void (holder.deferred = true),
+      get deferred() {
+        return holders.get(holder.id) === holder && holder.deferred
+      },
+      get pooled() {
+        return (
+          holders.get(holder.id) === holder &&
+          holder.state === ChargeState.Idle &&
+          holder.evict !== undefined
+        )
+      },
+      expose: () => this.exposeHolder(holder),
+      defer: () => this.deferHolder(holder),
       undefer: () => {
         if (holders.get(holder.id) !== holder) return
         holder.deferred = false
         if (!holder.receipts && holder.state !== ChargeState.Debt && !holder.unproven)
           holders.delete(holder)
       },
-      unproven: () => {
-        if (holders.get(holder.id) !== holder) return
-        holder.unproven = true
-        holder.exposed = true
-        holder.deferred = false
-        holder.state = ChargeState.Debt
-      },
+      unproven: () => this.unprovenHolder(holder),
+      idle: (evict) => this.idleHolder(holder, runtime, evict),
+      reclaim: () => this.reclaimHolder(holder, runtime),
       release: () => this.releaseHolder(holder, runtime, label),
     }
   }
@@ -1351,11 +1543,15 @@ export class SharedMemoryLedger {
     if (runtime !== undefined && holder.runtime !== runtime) return
     if (label !== undefined && holder.label !== label) return
     const awaitingProof = runtime !== undefined && holder.state === ChargeState.AwaitingCollection
-    if (holder.state !== ChargeState.Live && !awaitingProof) return
+    const idlePooled = holder.state === ChargeState.Idle && holder.evict !== undefined
+    if (holder.state !== ChargeState.Live && !awaitingProof && !idlePooled) return
+    if (idlePooled) this.reclaimIdleGroup(holder)
+    if (this.holders.get(holder.id) !== holder) return
     holder.deferred = false
     this.releaseOwned(holder)
   }
   private releaseOwned(holder: Holder): void {
+    this.reclaimIdleGroup(holder)
     this.holders.delete(holder)
     holder.state = ChargeState.AwaitingCollection
     // Only page-constructed backing can outlive the release; a promise or headroom has none.

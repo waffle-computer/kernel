@@ -1,3 +1,5 @@
+import type { BufferCharge } from "../../../memory/reservations.js"
+import type { SlabPoolClock } from "../../../memory/slab-pool.js"
 import { objectFreeze } from "../../../proc/intrinsics/core.js"
 import type { BootOutcome } from "../../../proc/directory/boot-state.js"
 import type { ForkResumeTarget, PipeNoticeDisposition } from "../../../proc/owner/service.js"
@@ -62,6 +64,12 @@ export interface ProcessOwnerHostOptions {
   allocateGrowable(initial: number, maximum: number): SharedArrayBuffer
   /** Returns a guest image lane's charge once neither the guest nor the owner can map it. */
   release?(buffer: SharedArrayBuffer): void
+  /** Captures a ledger charge handle so proven-unmapped guest areas can be slab-pooled. */
+  charge?(buffer: SharedArrayBuffer): BufferCharge | undefined
+  /** False once the process service is exposed beyond this runtime; disables guest area pooling. */
+  isPrivate?(): boolean
+  /** Optional idle expiry clock for pooled guest areas; production uses the default unref'd timer. */
+  readonly areaPoolClock?: SlabPoolClock | undefined
   retainAlias?(original: SharedArrayBuffer, alias: SharedArrayBuffer): boolean
   reportStopFailure?(error: unknown): void
   launch(payload: OwnerLaunchPayload): void
