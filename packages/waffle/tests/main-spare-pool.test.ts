@@ -19,6 +19,7 @@ import {
   requestedProcessModules,
   takeLifetimeReady,
 } from "../browser/worker/dependencies.js"
+import { clearHeldGuest } from "../browser/worker/held-guest.js"
 import type { RuntimeWorkerRequest } from "../browser/worker/contracts.js"
 import { PreloadedImage } from "../browser/process-broker/exec/preloaded-image.js"
 import {
@@ -173,6 +174,8 @@ test("preloadMain arms lifetime only without selecting process modules, and prel
     // Calling takeLifetimeReady again sees nothing left to inherit.
     expect(takeLifetimeReady(undefined, (reply) => reports.push(reply))).toBeUndefined()
   } finally {
+    // Each preload left an instance that the next image of this process would enter.
+    clearHeldGuest()
     exit.cancel()
     secondExit.cancel()
   }
