@@ -1,6 +1,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { EINVAL } from "../core/control/errno.js"
 import { createRuntime, type AudioGrant, type Runtime } from "../runtime.js"
+import { rejection } from "./fixtures/catalog-mount-harness.js"
 import { expectAbsent, hardwareGuest, hardwareImports } from "./fixtures/hardware-guest.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
@@ -128,9 +129,8 @@ test("disposed sessions cannot launch another image", async () => {
   const { runtime, sessions, install, grants, codecs } = await setup()
   await install("/stale", hardwareGuest(expectAbsent, ""))
   sessions.media.dispose()
-  await expect(runtime.spawn("/stale", [], sessions).result).rejects.toThrow(
-    "disposed hardware session",
-  )
+  const error = await rejection(runtime.spawn("/stale", [], sessions).result)
+  expect(error).toEqual(new TypeError("Foreign or disposed hardware session"))
   expect(grants).toHaveLength(0)
   expect(codecs.workerStarted).toBe(false)
 })
@@ -176,4 +176,36 @@ test("SIGKILL during a media wait retires this image and leaves the sessions reu
   expect((await runtime.spawn("/again", [], sessions).result).exit).toMatchObject({ code: 0 })
   expect(grants).toHaveLength(2)
   expect(runtime.sharedMemory.snapshot().debtBytes).toBe(0)
+})
+
+test("a lookalike session cannot supply its own grant factory", async () => {
+  const { runtime, install, sessions, grants } = await setup()
+  await install("/fake", hardwareGuest(expectAbsent, ""))
+  let calls = 0
+  const fake = {
+    ...sessions.audio,
+    mintGrant(id: number) {
+      calls++
+      return sessions.audio.mintGrant(id)
+    },
+  }
+  const error = await rejection(runtime.spawn("/fake", [], { audio: fake }).result)
+  expect(error).toEqual(new TypeError("Foreign or disposed hardware session"))
+  expect(calls).toBe(0)
+  expect(grants).toHaveLength(0)
+})
+
+test("a throwing audio callback retires the unclaimed grant and releases its slots", async () => {
+  const { runtime } = await setup()
+  const before = runtime.sharedMemory.snapshot().reservedBytes
+  const failure = new Error("declined playback")
+  let rejected: AudioGrant | undefined
+  const session = (await runtime.audio()).createAudioSession({ playback: true }, (grant) => {
+    rejected = grant
+    throw failure
+  })
+  expect(() => session.mintGrant(1)).toThrow(failure)
+  expect(rejected).toBeDefined()
+  await rejected!.retired()
+  expect(runtime.sharedMemory.snapshot().reservedBytes).toBeLessThanOrEqual(before)
 })
