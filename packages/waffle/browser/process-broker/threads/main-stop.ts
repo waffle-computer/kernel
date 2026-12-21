@@ -39,6 +39,7 @@ export interface MainStopHost {
   readonly threads: PageThreads
   readonly host: ImageHost
   readonly children: Map<number, RuntimeChild>
+  onUnmapped?(child: MainImage, proven: boolean): void
   imageFence(child: RuntimeChild): Promise<void>
   disposeNetwork(child: RuntimeChild): void
   stopNotifications(child: RuntimeChild, errors: unknown[]): Promise<boolean>
@@ -105,7 +106,10 @@ export function stopMainUnproven(
 
 /** Settles all Worker-mapped resources once physical exit proof arrives. */
 export function settleMainUnmapping(
-  deps: Pick<MainStopHost, "pipeReturns" | "directories" | "lifetimes" | "sharedGuests" | "host">,
+  deps: Pick<
+    MainStopHost,
+    "pipeReturns" | "directories" | "lifetimes" | "sharedGuests" | "host" | "onUnmapped"
+  >,
   child: MainImage,
   replacing = false,
 ): Promise<void> | undefined {
@@ -143,6 +147,7 @@ export function settleMainUnmapping(
     settleMainWorkerCharges(workerRecord, proven)
     if (proven && !replacing) reclaimSettledDirectoryDiagnostic(child.transport)
     detachMainAttachments(child, proven ? DetachWitness.STOPPED : DetachWitness.UNPROVEN)
+    if (!child.sleepDetach) deps.onUnmapped?.(child, proven)
   }
   if (child.group || !detached) {
     // A group member's stop is no exit proof for SAB unmapping: its Worker may still map lanes.
@@ -274,6 +279,7 @@ export function runMainPhysicalStop(
   const fence = replacing ? deps.imageFence(child) : deps.host.quiesceProcess(child.context.pid)
   return (fence ? fence.then(stop) : stop()).catch((error) => {
     if (!replacing) settlePendingDirectoryDiagnostic(child.transport)
+    deps.onUnmapped?.(child, false)
     deps.host.failObservation(child.context.pid, error)
     child.group?.failed()
     child.workerImage?.stopFailed([error])

@@ -773,6 +773,8 @@ function guestFinished(type: RuntimeWorkerMessage["type"] | undefined): boolean 
     type === WorkerMessageType.ERROR ||
     type === WorkerMessageType.CLEANUP_ERROR ||
     type === WorkerMessageType.OBSERVATION_ERROR ||
+    type === WorkerMessageType.SLEEP_EXITED ||
+    type === WorkerMessageType.WAKE_FAILED ||
     type === WorkerMessageType.THREAD_RETURNED
   )
 }

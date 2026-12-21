@@ -1,10 +1,10 @@
 import { describeFailures } from "../../../core/control/error-causes.js"
-import { walkArena, walkSparseArena, type ArenaWalk } from "../../../interrupt/arena-walk.js"
+import { walkArena } from "../../../interrupt/arena-walk.js"
 import {
   continuationImageOf,
   type CompanionModuleCache,
 } from "../../../interrupt/companion-store.js"
-import type { RewindMap } from "../../../interrupt/rewind-map.js"
+import { walkOrdinarySnapshot } from "./snapshot.js"
 import { WafflifyMemoryError } from "../../../interrupt/wafflify.js"
 import { SharedMemoryAdmissionError } from "../../../memory/shared-memory-refusal.js"
 import { isValidProgramBufferMeta } from "../../../memory/program-buffers.js"
@@ -87,18 +87,6 @@ interface LaunchHost {
   allocationCreated?(allocationId: string, physicalWorker: object, rootPid: number): void
   send(event: RestoreControlMessage): void
   report(error: unknown): void
-}
-
-function walkOrdinarySnapshot(snapshot: CapturedImage, map: RewindMap): ArenaWalk {
-  const captured = snapshot.memory
-  if (!captured) throw new Error("fork: missing ordinary snapshot memory")
-  if (captured.kind === CapturedMemoryKind.SPARSE) {
-    return walkSparseArena(captured, snapshot.arena, map)
-  }
-  if (captured.data.byteLength !== captured.totalBytes) {
-    throw new Error("fork: ordinary snapshot memory length mismatch")
-  }
-  return walkArena(new Uint8Array(captured.data, 0, captured.totalBytes), snapshot.arena, map)
 }
 
 type Prepared = Awaited<ReturnType<SpawnReceipts["prepareRestore"]>>

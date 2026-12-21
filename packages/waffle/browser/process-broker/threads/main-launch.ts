@@ -1,3 +1,4 @@
+import { canSleepImage, sleepControls } from "./sleep-control.js"
 import { COMPANION_TRANSFER_BYTES } from "../../../core/control/companion-transfer.js"
 import { continuationImageOf, pinContinuationImage } from "../../../interrupt/companion-store.js"
 import { moduleMemoryDeclarations, threadModuleDeclaration } from "../../../memory/declarations.js"
@@ -80,6 +81,18 @@ import {
 export type MainImage = Omit<RuntimeChild, "context"> & { context?: ProcessContext }
 function liveImage(child: MainImage): child is RuntimeChild {
   return child.context !== undefined
+}
+
+function bootstrapTransport(child: MainImage): WorkerProcessTransport {
+  const { transport, filesystem } = child
+  if (!child.sleepWake) return transport
+  return {
+    ...transport,
+    exactDescriptors: true,
+    bindings: [],
+    resources: [],
+    data: { ...(transport.data as object), filesystem },
+  }
 }
 
 function imageSharedMemory(child: MainImage): ArrayBufferLike | undefined {
@@ -283,6 +296,7 @@ export class MainImageLauncher {
       if (!main.ownerImage) throw new Error("restore registration refused")
       return { control, posted }
     } catch (error) {
+      admission.attachHeadroom?.release()
       admission.ticket.abort()
       if (main.sharedGuest) abandonSharedGuest(this.owners.sharedGuests, main.sharedGuest)
       unmap(main)
@@ -308,8 +322,8 @@ export class MainImageLauncher {
     options: WorkerLaunchOptions,
     admission: WorkerAdmission,
     context?: ProcessContext,
+    filesystem = filesystemIdentity(transport),
   ) {
-    const filesystem = filesystemIdentity(transport)
     const { ticket, sharedGuest, buffers } = admission
     const { memory, claim, execCompletion, threadPark } = buffers
     const imageControls = this.lifecycle.trackImageControls([
@@ -317,6 +331,39 @@ export class MainImageLauncher {
       claim.buffer,
       execCompletion,
     ])
+    try {
+      return this.prepareTracked(
+        transport,
+        state,
+        start,
+        options,
+        admission,
+        context,
+        filesystem,
+        imageControls,
+      )
+    } catch (error) {
+      admission.attachHeadroom?.release()
+      ticket.abort()
+      imageControls.releaseUnposted()
+      threadPark.abortUnposted()
+      if (sharedGuest) abandonSharedGuest(this.owners.sharedGuests, sharedGuest)
+      throw error
+    }
+  }
+
+  private prepareTracked(
+    transport: WorkerProcessTransport,
+    state: Pick<RuntimeChild["identity"], "pid" | "parentPid" | "rootPid" | "job">,
+    start: ProcessStartRecord,
+    options: WorkerLaunchOptions,
+    admission: WorkerAdmission,
+    context: ProcessContext | undefined,
+    filesystem: FilesystemIdentity,
+    imageControls: ImageControlHold,
+  ) {
+    const { ticket, sharedGuest, buffers } = admission
+    const { memory, claim, threadPark } = buffers
     const stopUnwindMs = this.host.continuationHooks?.()?.stopUnwindMs
     const workerImage = new WorkerImage(start, memory, claim, context?.outcome, this.owners.pipes, {
       ...(stopUnwindMs !== undefined ? { stopUnwindMs } : {}),
@@ -383,6 +430,17 @@ export class MainImageLauncher {
     restore?: RestoreRegistration,
   ) {
     const run = () => {
+      const fs = this.options.filesystem
+      if (
+        child.sleepWake ||
+        (this.options.processesPrivate?.() && fs.exitSpawned && canSleepImage(child))
+      ) {
+        child.sleep = sleepControls(
+          this.options.reservations,
+          admission.buffers.threadPark,
+          this.options.idleSleepTimeoutMs,
+        )
+      }
       const tracked = this.owners.terminalOutputs.openTracked(child.identity.rootPid)
       admission.inPlace?.releaseTerminalBudget()
       child.output = tracked.reader
@@ -489,10 +547,7 @@ export class MainImageLauncher {
     const { transport, context, sharedGuest, filesystem } = child
     const processOwner = (posted[AttachmentName.OWNER] as OwnerRegistration | undefined)?.channel
     const fsConnection = posted[AttachmentName.FS] as FilesystemConnection
-    const records = {
-      filesystem: fsConnection,
-      runtimeProcess: transport,
-    }
+    const records = { filesystem: fsConnection, runtimeProcess: bootstrapTransport(child) }
     const capabilities = context
       ? claimBootstrapCapabilities(claim.buffer, {
           ...records,
@@ -510,6 +565,7 @@ export class MainImageLauncher {
       : undefined
     const request = {
       ...options.request,
+      ...child.sleep?.request,
       ...(processOwner ? { processOwner } : {}),
       continuation,
       hostIdentity: this.owners.hostIdentity,
@@ -671,6 +727,7 @@ export class MainImageLauncher {
             return connection
           },
           revoke: () => {
+            if (child.sleepDetach) return
             if (liveImage(child)) {
               this.lifecycle.settlePorts(child)
               if (child.replacing)
@@ -679,8 +736,10 @@ export class MainImageLauncher {
             this.options.filesystem.revoke(filesystem)
             if (liveImage(child)) return this.lifecycle.quiesce(child)
           },
-          stopped: (proven) =>
-            this.images.lanesStopped(transport.pid, { contextKey: filesystem.contextKey }, proven),
+          stopped: (proven) => {
+            if (!child.sleepDetach)
+              this.images.lanesStopped(transport.pid, { contextKey: filesystem.contextKey }, proven)
+          },
         },
         report,
       ),
@@ -728,11 +787,12 @@ export class MainImageLauncher {
         ...extra,
         exitClaimant: child.sharedGuest?.threaded ? child.sharedGuest.exitClaimant : null,
         ...(child.continuation ? { restore, continuation: true } : {}),
+        ...(child.sleepWake ? { sleepWake: child.sleepWake } : {}),
       }),
     )
     if (!owner) return undefined
     child.ownerImage = owner.key
-    if (!restore) this.images.egress.acceptImage(owner.key, child.identity.pid)
+    if (!restore && !child.sleepWake) this.images.egress.acceptImage(owner.key, child.identity.pid)
     return owner
   }
 }
