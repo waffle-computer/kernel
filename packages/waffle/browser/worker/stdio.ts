@@ -131,6 +131,7 @@ export function closeDiscardedStdio(
 /** Why a Worker tears down its POSIX descriptor state: the process exits, a thread member
  * leaves, or the image forgets the descriptors its process still owns. */
 export const PosixTeardownKind = objectFreeze({
+  SLEEP_DETACH: "sleep-detach",
   PROCESS_EXIT: "process-exit",
   THREAD_MEMBER: "thread-member",
   /**
@@ -141,6 +142,7 @@ export const PosixTeardownKind = objectFreeze({
 } as const)
 
 export type PosixTeardownMode =
+  | { readonly kind: typeof PosixTeardownKind.SLEEP_DETACH }
   | { readonly kind: typeof PosixTeardownKind.PROCESS_EXIT }
   | { readonly kind: typeof PosixTeardownKind.THREAD_MEMBER }
   | { readonly kind: typeof PosixTeardownKind.THREADED_PROCESS }
@@ -152,16 +154,18 @@ export function disposeProcessDescriptors(
 ): void {
   const tableOwned = tableOwnedStdio(wasi.descriptors, discarded)
   const errors: unknown[] = []
-  wasi.dropWatches()
-  const threaded = posixMode.kind === PosixTeardownKind.THREADED_PROCESS
+  const forget =
+    posixMode.kind === PosixTeardownKind.THREADED_PROCESS ||
+    posixMode.kind === PosixTeardownKind.SLEEP_DETACH
   try {
+    wasi.dropWatches()
     if (posixMode.kind === PosixTeardownKind.THREAD_MEMBER) wasi.suppressPosixClose()
-    else if (!threaded) wasi.releasePosixLocks()
+    else if (!forget) wasi.releasePosixLocks()
   } catch (error) {
     errors.push(error)
   }
   try {
-    if (threaded) wasi.descriptors.forget()
+    if (forget) wasi.descriptors.forget()
     else wasi.descriptors.dispose()
   } catch (error) {
     errors.push(error)

@@ -28,7 +28,13 @@ import {
 import { isOwnerFaulted } from "../../proc/control.js"
 import { readArena } from "./capture.js"
 import type { CommandContinuation } from "./continuation.js"
-import { ForkError } from "./continuation-types.js"
+import type { HiddenWake } from "./wake.js"
+import {
+  ForkError,
+  RestoreMode,
+  type ContinuationCompletion,
+  type LiveBindings,
+} from "./continuation-types.js"
 import { ContinuationFailure } from "./completion.js"
 import {
   CapturedMemoryKind,
@@ -136,12 +142,77 @@ function install(memory: WebAssembly.Memory, source: RestoreSource, poison: Pois
   readArena(memory, snapshot.arena, snapshot.generation)
 }
 
+function prepareRestore(command: CommandContinuation, source: RestoreSource, poison: Poison) {
+  const { rooted } = source.snapshot
+  if (typeof rooted !== "boolean") throw new ContinuationFailure(ForkError.Protocol)
+  const instance = instantiate(command.request.module, command.imports(rooted), poison)
+  const image = command.restore(instance)
+  if (!source.shared) install(image.memory, source, poison)
+  if (source.lazyOrdinals?.length) {
+    if (!source.companionModule) throw new ContinuationFailure(ForkError.Protocol)
+    command.bindRestoreCompanion(source.companionModule, source.lazyOrdinals, poison)
+  }
+  return { instance, image }
+}
+
+/** Bind the existing process before asking for adoption. The permit publishes only local state. */
+export function restoreSleep(
+  command: CommandContinuation,
+  attempt: HiddenWake,
+  bind: (instance: WebAssembly.Instance) => LiveBindings,
+  granted: () => void,
+): ContinuationCompletion {
+  const { request, post } = command
+  const { source } = attempt
+  const { arena, generation } = source.snapshot
+  const park = request.parkLane!
+  const words = new Int32ArrayConstructor(park)
+  const stopped = () =>
+    atomicsLoad(words, ParkLaneWord.PERMIT) === PermitState.REVOKED ||
+    isOwnerFaulted(request.processOwner!.fault)
+  let staged = false
+  function gate(resume: boolean): number {
+    if (stopped()) return command.fail(ForkError.Lost)
+    if (!resume) return SUCCESS
+    if (!staged || atomicsLoad(words, ParkLaneWord.PERMIT) !== PermitState.PENDING)
+      return command.fail(ForkError.Closed)
+    command.clearLazySlots()
+    readArena(image.memory, arena, generation)
+    post({ type: WorkerMessageType.WAKE_READY, wake: source.wake })
+    if (!awaitStartPermit(park, stopped, () => true)) return command.fail(ForkError.Lost)
+    attempt.grant()
+    granted()
+    command.activateStaged()
+    return SUCCESS
+  }
+
+  if (
+    !command.sleep ||
+    !request.runtimeProcess?.exactDescriptors ||
+    request.runtimeProcess.bindings.length
+  )
+    return command.fail(ForkError.Protocol)
+  command.restrict(RestoreMode.SLEEP, gate, attempt.poison)
+  const { instance, image } = prepareRestore(command, source, attempt.poison)
+  try {
+    command.stageLiveBindings(bind(instance), source)
+    staged = true
+    command.replay(arena)
+    if (attempt.hidden) command.fail(ForkError.Lost)
+    return command.complete(null)
+  } catch (error) {
+    command.clearLazySlots()
+    if (attempt.hidden) attempt.poison(error)
+    throw error
+  }
+}
+
 /** The only way out of restricted restore is through the resumed leaf, on this very stack. */
 export async function restoreCommand(
   command: CommandContinuation,
-  source: RestoreSource,
+  source: Extract<RestoreSource, { control: SharedArrayBuffer }>,
   activate: (instance: WebAssembly.Instance, checkControl: () => void) => void,
-): Promise<number | null | undefined> {
+): Promise<ContinuationCompletion | undefined> {
   const { request, post } = command
   const { id, arena } = source.snapshot
   const control = new Int32ArrayConstructor(source.control)
@@ -195,8 +266,6 @@ export async function restoreCommand(
     return 0
   }
   try {
-    const { rooted } = source.snapshot
-    if (typeof rooted !== "boolean") throw new ContinuationFailure(ForkError.Protocol)
     const memory = request.sharedMemory
     if (source.shared) {
       const { guard } = source.shared
@@ -209,16 +278,15 @@ export async function restoreCommand(
         throw new ContinuationFailure(ForkError.Protocol)
       readArena(memory, arena, source.snapshot.generation)
     } else if (memory) throw new ContinuationFailure(ForkError.Protocol)
-    command.restrict((resume) => {
-      if (!resume) return stopped() ? command.fail(ForkError.Lost) : SUCCESS
-      return gate(instance, image.memory)
-    }, poison)
-    const instance = instantiate(request.module, command.imports(rooted), poison)
-    const image = command.restore(instance)
-    if (!memory) install(image.memory, source, poison)
-    if (source.companionModule && source.lazyOrdinals && source.lazyOrdinals.length > 0) {
-      command.bindRestoreCompanion(source.companionModule, source.lazyOrdinals, poison)
-    }
+    command.restrict(
+      RestoreMode.FORK,
+      (resume) => {
+        if (!resume) return stopped() ? command.fail(ForkError.Lost) : SUCCESS
+        return gate(instance, image.memory)
+      },
+      poison,
+    )
+    const { instance, image } = prepareRestore(command, source, poison)
     command.replay(arena)
     if (!activated) command.fail(ForkError.Lost)
     return command.complete(null)

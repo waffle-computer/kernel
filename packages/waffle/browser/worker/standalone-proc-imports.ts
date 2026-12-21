@@ -1,3 +1,4 @@
+import { WasmSleepImport } from "../../memory/wasm-format.js"
 import type { Wasi } from "../../core/index.js"
 import { BigIntConstructor } from "../../proc/intrinsics.ts"
 import { createSignalHandlers, type SignalHandlerBackend } from "../../proc/abi/signal-handlers.js"
@@ -80,6 +81,11 @@ export function createStandaloneProcImports(
   }
   const signalHandlers = createSignalHandlers(() => signalBackend)
   const forkImports = forkController.buildForkImports(options.fatal)
+  const unsupportedSleep = () => {
+    forkController.assertNotLanding()
+    checkActive()
+    return -WASI_ENOSYS
+  }
   const imports: Record<string, (...args: number[]) => number | void> = {
     fd_reopen: (
       fd: number,
@@ -118,6 +124,8 @@ export function createStandaloneProcImports(
       if (forkController.inChildMode) return -WASI_ENOSYS
       return options.inherited()[index! >>> 0] ?? -WASI_ENOENT
     },
+    [WasmSleepImport.RESERVE]: unsupportedSleep,
+    [WasmSleepImport.RESUME]: unsupportedSleep,
     ...forkImports,
     ...signalHandlers,
   }

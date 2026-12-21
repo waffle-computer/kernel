@@ -1,3 +1,4 @@
+import { RestoreKind } from "./contracts.js"
 import { moduleNeedsFilesystemExtension } from "../../core/wasi.js"
 import { startWorkerLifetime, type WorkerLifetimeReply } from "../../core/worker-exit-lock.js"
 import { WasiThreads, WasmImportModule, WasmWaitImport } from "../../memory/wasm-format.js"
@@ -157,8 +158,7 @@ export function requestedProcessModules(
   const preloaded = preloadedModules
   preloadedModules = undefined
   if (!req.runtimeProcess) return null
-  if (preloaded && preloaded.shared === isThreadedWorkerRequest(req) && !loadClient)
-    return preloaded.loading
+  if (preloaded && preloaded.shared === needsTtyRelay(req) && !loadClient) return preloaded.loading
   return loadFallback(req, loadClient)
 }
 /**
@@ -183,12 +183,16 @@ export function loadProcessModulesFor(
   return { client, host }
 }
 
+function needsTtyRelay(req: RuntimeWorkerRequest): boolean {
+  return req.continuation?.restore?.kind === RestoreKind.SLEEP || isThreadedWorkerRequest(req)
+}
+
 function loadProcessModules(
   req: RuntimeWorkerRequest,
   loadClient = () => import("../../proc/worker-client.js"),
 ) {
   if (!req.runtimeProcess) return null
-  return loadProcessModulesFor(isThreadedWorkerRequest(req), loadClient)
+  return loadProcessModulesFor(needsTtyRelay(req), loadClient)
 }
 
 /**

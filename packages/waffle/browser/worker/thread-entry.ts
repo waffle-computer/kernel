@@ -1,3 +1,4 @@
+import { CompletionKind } from "./continuation-types.js"
 import type { Wasi } from "../../core/index.js"
 import { awaitThreadEnter } from "../../core/control/park-lane.ts"
 import { WasiThreads } from "../../memory/wasm-format.ts"
@@ -81,6 +82,8 @@ export function runThreadEntry(steps: ThreadEntrySteps): WorkerResult {
   if (!awaitThreadEnter(steps.parkLane, stopped)) return { threadReturned: true }
   steps.entering()
   const returned = steps.wasi.enterThread(steps.instance, steps.entry.tid, steps.entry.startArg)
-  const exited = steps.continuation ? steps.continuation.complete(returned) : returned
+  const completion = steps.continuation?.complete(returned)
+  if (completion?.kind === CompletionKind.SLEEP) throw new TypeError("thread cannot sleep")
+  const exited = completion ? completion.code : returned
   return exited === null ? { threadReturned: true } : { code: exited }
 }

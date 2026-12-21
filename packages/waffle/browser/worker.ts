@@ -1,10 +1,16 @@
+import { workerEntrypoints } from "./worker/image-lifetime.js"
+import type { HiddenWake } from "./worker/wake.js"
+import {
+  CompletionKind,
+  type ContinuationCompletion,
+  type LiveBindings,
+} from "./worker/continuation-types.js"
 import type { DiagnosticDeadline } from "../core/control/diagnostic.ts"
 import { terminalDiagnostic } from "../proc/owner/tty/codec.ts"
 import { deliverWorkerFailure } from "./worker/stderr.ts"
-import { installBootEpoch } from "../core/control/boot-clock.js"
 import { reopenRoot } from "../core/wasi/constants.js"
 import { memoryPublisher } from "../proc/directory/memory-pages.js"
-import { preview1BootstrapExecutor, preview1Executor } from "./worker/preview1.js"
+import { preview1Executor } from "./worker/preview1.js"
 import {
   bindWorkerGuestInstance,
   createWorkerStdioWriters,
@@ -16,10 +22,7 @@ import { relayedPipeWait } from "./worker/relayed-pipe-wait.js"
 import { loadRelays } from "./worker/relays.js"
 import { imageSignalClaim, threadSpawnNamespace, withThreadSpawn } from "./worker/thread-entry.js"
 import {
-  endIdleWatch,
   finishThreadImage as reportThreadImageFinished,
-  leaveExecWorkerIdle,
-  leaveWorkerIdle,
   settleThread,
 } from "./worker/thread-end.js"
 import { clearHeldGuest } from "./worker/held-guest.js"
@@ -35,11 +38,7 @@ import {
 } from "../proc/observation.js"
 import { prepareGraphics } from "./display/prepare-graphics.js"
 import type { GraphicsGuest } from "./gpu/guest.js"
-import {
-  createSharedControlAllocator,
-  installSharedControlAllocator,
-  type SharedControlAllocator,
-} from "../memory/control.js"
+import type { SharedControlAllocator } from "../memory/control.js"
 import {
   adoptStdio,
   attachWorkerSockets,
@@ -84,7 +83,7 @@ import {
 } from "../proc/directory/arbiter.js"
 import { isCollectedProcess, wakeDirectory } from "../proc/directory.js"
 import { ImagePermit } from "./worker/start-permit.js"
-import { captureWorkerHost, createSleepCell } from "./worker/host-hooks.js"
+import { type captureWorkerHost, createSleepCell } from "./worker/host-hooks.js"
 import {
   attachGroupMember,
   createJobStopController,
@@ -153,8 +152,7 @@ import {
   SetConstructor,
   rethrowStackExhaustion,
 } from "../proc/intrinsics.ts"
-import type { GuestOperationBinding, ObservedPreview1Bootstrap } from "./operations/protocol.js"
-import { claimBootstrap } from "../core/control/bootstrap-claim.ts"
+import type { GuestOperationBinding } from "./operations/protocol.js"
 
 import { awaitWorkerLifetime } from "../core/worker-exit-lock.js"
 import { WorkerMessageType } from "./worker/message-types.js"
@@ -172,6 +170,8 @@ import {
 import {
   faultedResult,
   ForkPausePoint,
+  RestoreKind,
+  type RestoreSource,
   RuntimeWorkerSignal,
   type HostProgramExecutor,
   type RuntimeWorkerHost,
@@ -214,73 +214,9 @@ function closeOptionalPort(port: MessagePort | undefined): void {
 
 export { preloadImage, preloadMain, preloadThread } from "./worker/dependencies.js"
 
-/** Instantiate one process using explicit capabilities; never creates a page runtime. */
-export function bootstrap<R extends RuntimeWorkerRequest>(
-  req: R,
-  executor: WorkerExecutor<R> | HostProgramExecutor<R>,
-  host: RuntimeWorkerHost = globalThis as unknown as RuntimeWorkerHost,
-  loads: WorkerBootstrapLoads = {},
-): Promise<void> {
-  return bootstrapWorker(req, executor, host, undefined, loads)
-}
+export const { bootstrap, bootstrapPreview1, bootstrapObservedPreview1 } =
+  workerEntrypoints(bootstrapAllocated)
 
-export async function bootstrapPreview1(request: RuntimeWorkerRequest): Promise<void> {
-  return bootstrap(request, await preview1BootstrapExecutor(request))
-}
-
-/** Internal entry point for the broker envelope. Executor requests never contain the binding. */
-export async function bootstrapObservedPreview1(
-  envelope: ObservedPreview1Bootstrap,
-): Promise<void> {
-  return bootstrapWorker(
-    envelope[0],
-    await preview1BootstrapExecutor(envelope[0]),
-    globalThis as unknown as RuntimeWorkerHost,
-    envelope[1],
-  )
-}
-
-async function bootstrapWorker<R extends RuntimeWorkerRequest>(
-  req: R,
-  executor: WorkerExecutor<R> | HostProgramExecutor<R>,
-  host: RuntimeWorkerHost,
-  operations?: GuestOperationBinding,
-  loads: WorkerBootstrapLoads = {},
-): Promise<void> {
-  // A Worker the broker already retired is being terminated: it must not report or enter.
-  if (!claimBootstrap(req.runtimeProcess)) return
-  endIdleWatch()
-  if (req.bootEpochNs !== undefined) installBootEpoch(req.bootEpochNs)
-  const hooks = captureWorkerHost(host)
-  if (!req.controlGrant) throw new TypeError("Worker bootstrap requires a shared control grant")
-  const allocateShared = createSharedControlAllocator(req.controlGrant, (buffer, meta) =>
-    hooks.postToHost({
-      type: WorkerMessageType.SHARED_CONTROL_ALLOCATION,
-      buffer,
-      ...(meta ? { meta } : {}),
-    }),
-  )
-  const restoreAllocator = installSharedControlAllocator(allocateShared)
-  let unwoundExecGeneration: number | undefined
-  try {
-    unwoundExecGeneration = await bootstrapAllocated(
-      req,
-      executor,
-      host,
-      hooks,
-      allocateShared,
-      operations,
-      loads,
-    )
-  } finally {
-    if (req.copyControl) observeWorkerWrites(undefined)
-    restoreAllocator()
-  }
-  if (req.threadEntry) await leaveWorkerIdle(req.threadEntry.launch, host, hooks)
-  else if (unwoundExecGeneration !== undefined) {
-    await leaveExecWorkerIdle(unwoundExecGeneration, host, hooks)
-  }
-}
 function bindTerminalSignal(executor: {
   readonly terminalSignal?: (error: unknown) => number | undefined
 }): ((error: unknown) => number | undefined) | undefined {
@@ -296,12 +232,14 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   allocateShared: SharedControlAllocator,
   operations: GuestOperationBinding | undefined,
   loads: WorkerBootstrapLoads,
+  wake: HiddenWake | undefined,
 ): Promise<number | undefined> {
   const restore = req.continuation?.restore
   const workerStarted = () =>
     postToHost({ type: WorkerMessageType.PHASE, name: "worker-start", duration: 0 })
   if (!restore) workerStarted()
   const lifetimeReady = takeLifetimeReady(req.lifetime, postToHost)
+  let sleepCommitted = false
   let started = false
   let granted = false
   const recording = operations ? await captureOperations(operations) : undefined
@@ -313,7 +251,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   })
   const threaded = isThreadedWorkerRequest(req)
   // The relays load beside the rest of bootstrap and install before the first adoption.
-  const relays = loadRelays(fs, threaded)
+  const relays = loadRelays(fs, threaded || wake !== undefined)
   relays.catch(() => {})
   const background: (Promise<unknown> | undefined)[] = [lifetimeReady, relays]
   const { cancellation, notifications, startupCancelled, cancelStartup } = startupControl(
@@ -371,6 +309,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   const checkFatal = () => {
     const retired = isRetired()
     const winner = observedOutcome()
+    if (wake?.hidden && winner) unwindRetired()
     if (winner?.kind === ProcessExitKind.SIGNALED) defaultSignal(winner.code)
     if (winner) throw new WasiExit(waitStatus(winner))
     if (retired) unwindRetired()
@@ -536,14 +475,17 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   let defaultTarget: ReturnType<typeof defaultDiagnosticTarget>
   let offerOutput: TerminalOutputWriter["tryWrite"] | undefined
   let pendingFinish: Promise<void> | undefined
-  const finish = (result: WorkerResult): void => {
-    if (done) return
+  const stopWorker = (): void => {
     done = true
     cpuClock?.stop()
     // Terminal output and descriptor teardown can still block after guest execution ends.
     if (req.copyControl) observeWorkerWrites(undefined)
     cancellation.abort()
     cancelStartup()
+  }
+  const finish = (result: WorkerResult): void => {
+    if (done) return
+    stopWorker()
     pendingFinish = finishOwned(result)
   }
   const finishingOutcome = (): ProcessExit | null => {
@@ -608,6 +550,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     }
   }
   const processTeardown = (): PosixTeardownMode => {
+    if (wake?.hidden || sleepCommitted) return { kind: PosixTeardownKind.SLEEP_DETACH }
     if (threaded || terminated) return { kind: PosixTeardownKind.THREADED_PROCESS }
     if (isThreadMember || hasSpawnedThread) return { kind: PosixTeardownKind.THREAD_MEMBER }
     return { kind: PosixTeardownKind.PROCESS_EXIT }
@@ -652,6 +595,23 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     clearHeldGuest()
     forgetHandlerError()
     return { descriptorsReleased, filesystemReleased }
+  }
+  // Neither a failed adoption nor a committed capture selects a logical exit.
+  const detachSleep = (): void => {
+    const { attempt, cleanupErrors } = cleanupReport(() => undefined)
+    attempt(stopWorker)
+    attempt(() => notifications?.dispose())
+    attempt(() => groupMember.dispose())
+    attempt(() => forkController?.dispose())
+    releaseWorkerResources(null, attempt)
+    runtimeProcess = null
+    if (cleanupErrors.length) throw new AggregateError(cleanupErrors, "sleep detach failed")
+    if (sleepCommitted) postToHost({ type: WorkerMessageType.SLEEP_EXITED })
+  }
+  const finishCommand = (completion: ContinuationCompletion): void => {
+    if (completion.kind === CompletionKind.EXIT) return finish({ code: completion.code ?? 0 })
+    sleepCommitted = true
+    detachSleep()
   }
   const publishCompletion = (
     result: WorkerResult,
@@ -827,7 +787,13 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   const markTerminated = () => {
     terminated = true
   }
-  const finishError = (thrown: unknown): void =>
+  const finishError = (thrown: unknown): void => {
+    if (sleepCommitted) throw thrown
+    if (wake?.hidden) {
+      wake.poison(thrown)
+      detachSleep()
+      throw thrown
+    }
     finishWorkerError({
       error: endedBy(thrown),
       observer,
@@ -838,6 +804,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       },
       finish,
     })
+  }
   const onError = (event: WorkerTerminalEvent) =>
     handleWorkerTerminalEvent({
       event,
@@ -982,8 +949,15 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       isDone: () => done,
     })
   let continuation: import("./worker/continuation.js").CommandContinuation | undefined
+  const canSleep = () =>
+    !isThreadMember &&
+    !forkController?.inChildMode &&
+    !forkController?.hasPendingLanding &&
+    arbiter !== undefined &&
+    readArbiter(arbiter).kind === ArbiterState.RUNNING
   try {
     if (!restore) initializeObservation()
+    wake?.validate(req)
     graphics = await prepareGraphics(req, () => boundMemory, checkActive)
     const modules = loadBootstrapModules(req, executor, loads, background)
     const runtime = modules.processModules ? await modules.processModules.client : null
@@ -1349,7 +1323,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         // The spawn bindings are the main image's: a thread image finds them in the kernel table,
         // and installing them again would replace the descriptors its siblings hold.
         if (req.threadEntry) secondaryTask = new SecondaryTask(runtimeProcess.pid)
-        else runtimeProcess.installBindings()
+        else if (!wake) runtimeProcess.installBindings()
         const inherited = req.threadEntry ?? restore?.snapshot
         if (inherited) inheritNamespace(wasi, inherited.rooted)
         startStep(memorySampler, "bindings-installed")
@@ -1360,6 +1334,8 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
           checkActive,
         })
         process = new ProcessABI({
+          wasi,
+          sleep: continuation?.sleep,
           reopenRoot: () => reopenRoot(wasi!.state),
           memory: () => {
             checkActive()
@@ -1409,7 +1385,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         startClock,
         secondaryTask,
         snapshotInherited: () => {
-          inherited = wasi!.descriptors.inheritable()
+          inherited = wake ? wake.rebind(fs, wasi!) : wasi!.descriptors.inheritable()
         },
       }
     }
@@ -1417,26 +1393,14 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       const { CommandContinuation } = await modules.continuation
       continuation = new CommandContinuation(req, postToHost)
     }
-    if (restore) {
+    const resume = async (restore: RestoreSource) => {
       if (!continuation) throw new ExecutableFormatError("restore requires a prepared command")
-      const [{ restoreCommand }, libcProfile] = await Promise.all([
+      const [{ restoreCommand, restoreSleep }, libcProfile] = await Promise.all([
         modules.restore!,
         modules.libcProfile,
       ])
       const command = continuation
-      const code = await restoreCommand(command, restore, (instance, checkControl) => {
-        const checkActivation = () => {
-          checkControl()
-          checkActive()
-        }
-        granted = true
-        initializeObservation()
-        workerStarted()
-        const state = setup()
-        command.pause(ForkPausePoint.AFTER_GRANT, restore.snapshot.id, checkActivation)
-        checkControl()
-        if (!permit.await(state.runtimeState, checkFatal)) return command.activationFailed()
-        checkActivation()
+      const prepareBindings = (instance: WebAssembly.Instance, state: ReturnType<typeof setup>) => {
         const binding = bind(state)
         if (!binding) return command.activationFailed()
         if (wasi!.needsFilesystemExtension(req.module))
@@ -1449,18 +1413,54 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         )
         if (!imports) return command.activationFailed()
         bindGuestInstance(instance, state.context, binding.bindMemory, perfNow())
-        signalDispatcher!.enterCritical()
-        checkActivation()
-        binding.enter()
-        command.bind(instance, {
+        const live: LiveBindings = {
           wasi: wasi!,
           client: runtimeProcess!,
           dispatcher: signalDispatcher!,
           imports,
           checkActive,
-        })
+          canSleep,
+          startWakeClock: binding.startClock,
+        }
+        return { live, enter: binding.enter }
+      }
+      if (restore.kind === RestoreKind.SLEEP) {
+        const stage = (instance: WebAssembly.Instance) => {
+          initializeObservation()
+          workerStarted()
+          return prepareBindings(instance, setup()).live
+        }
+        const adopt = () => {
+          permit.adoptWake()
+          granted = true
+          started = true
+        }
+        finishCommand(restoreSleep(command, wake!, stage, adopt))
+        return
+      }
+      const completion = await restoreCommand(command, restore, (instance, checkControl) => {
+        const checkActivation = () => {
+          checkControl()
+          checkActive()
+        }
+        granted = true
+        initializeObservation()
+        workerStarted()
+        const state = setup()
+        command.pause(ForkPausePoint.AFTER_GRANT, restore.snapshot.id, checkActivation)
+        checkControl()
+        if (!permit.await(state.runtimeState, checkFatal)) return command.activationFailed()
+        checkActivation()
+        const { live, enter } = prepareBindings(instance, state)
+        signalDispatcher!.enterCritical()
+        checkActivation()
+        enter()
+        command.bind(instance, live)
       })
-      if (code !== undefined) finish({ code: code ?? 0 })
+      if (completion) finishCommand(completion)
+    }
+    if (restore) {
+      await resume(restore)
     } else {
       const startCommand = async () => {
         const { context, runtimeState } = initial!
@@ -1518,6 +1518,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
           dispatcher: signalDispatcher!,
           imports: instanceImports,
           checkActive,
+          canSleep,
         })
         await runWorkerGuest({
           req,
@@ -1528,6 +1529,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
           enter,
           launchGuest: () => launchGuest(executor, executionContext, instance, enter),
           finish,
+          finishCommand,
           postToHost,
           checkActive,
           checkFatal,

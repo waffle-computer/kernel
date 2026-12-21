@@ -1,3 +1,4 @@
+import type { SleepJoinKey } from "../../core/control/sleep.js"
 import { EAGAIN, ENOMEM } from "../../core/control/errno.js"
 import { ContinuationAbi as abi } from "../../interrupt/continuation-abi.js"
 import {
@@ -141,12 +142,13 @@ export function readArena(memory: WebAssembly.Memory, arena: number, generation?
 
 export function capture(
   image: Runner,
-  id: number,
+  reservation: number | SleepJoinKey,
   live: LiveBindings,
   post: RuntimeWorkerHost["postMessage"],
   threaded: boolean,
   beforeFinish?: () => void,
 ) {
+  const id = typeof reservation === "number" ? reservation : reservation.attemptId
   live.checkActive()
   const address = image.arena() >>> 0
   const cursor = readArena(image.memory, address)
@@ -160,17 +162,22 @@ export function capture(
     } else {
       const { captured, transfer } = packPrivateMemory(image.memory)
       allocated = true
-      post(
-        { type: WorkerMessageType.CAPTURE, snapshot: { ...cursor, memory: captured, id, rooted } },
-        transfer,
-      )
+      const snapshot = { ...cursor, memory: captured, id, rooted }
+      if (typeof reservation === "number")
+        post({ type: WorkerMessageType.CAPTURE, snapshot }, transfer)
+      else post({ type: WorkerMessageType.SLEEP_CAPTURE, joinKey: reservation, snapshot }, transfer)
     }
   } catch (error) {
     rethrowStackExhaustion(error)
     errno = !allocated && isFailedAllocation(error) ? ENOMEM : EAGAIN
   }
   if (!errno) beforeFinish?.()
-  const result = live.client.continuationFinish(id, errno)
+  const result =
+    typeof reservation === "number"
+      ? live.client.continuationFinish(id, errno)
+      : live.client.sleepFinish(id, errno)
+  // Once acknowledged, this Worker no longer owns a live process or its descriptors.
+  if (typeof reservation !== "number" && result === 0) return { arena: address, result }
   live.checkActive()
   readArena(image.memory, address, cursor.generation)
   return { arena: address, result }
