@@ -1,8 +1,16 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { EINVAL, ENODEV } from "../core/control/errno.js"
-import { createRuntime, type AudioGrant, type Runtime } from "../runtime.js"
+import * as audioOwner from "../browser/audio/owner.js"
+import { AUDIO_LIMITS } from "../browser/audio/protocol.js"
+import {
+  SharedMemoryAdmissionError,
+  type BufferCharge,
+  type RuntimeReservations,
+} from "../memory/reservations.js"
+import type { HardwareOwnerLoaders } from "../runtime/audio-media.js"
+import { createRuntimeWith, type AudioGrant, type AudioSession, type Runtime } from "../runtime.js"
 import { rejection } from "./fixtures/catalog-mount-harness.js"
-import { hardwareGuest, hardwareImports } from "./fixtures/hardware-guest.js"
+import { hardwareGuest, hardwareImports, playbackGuest } from "./fixtures/hardware-guest.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
 
@@ -14,26 +22,32 @@ afterEach(async () => {
   await runtime?.dispose()
 })
 
-async function setup() {
-  const runtime = createRuntime({
+const mediaWorker = new URL("../browser/media/service-worker.ts", import.meta.url)
+
+async function setup(
+  media: string | URL | (() => Worker) = mediaWorker,
+  loaders: HardwareOwnerLoaders = {},
+) {
+  const options = {
     filesystem: { storage: "memory" },
     workers: {
       fs: new URL("../browser/fs-worker.ts", import.meta.url),
       processOwner: new URL("../browser/process-owner-worker.ts", import.meta.url),
       preview1: new URL("../browser/preview1-worker.ts", import.meta.url),
-      media: new URL("../browser/media/service-worker.ts", import.meta.url),
+      media,
     },
-  })
+  } as const
+  const runtime = createRuntimeWith(options, undefined, loaders)
   active = runtime
   const grants: AudioGrant[] = []
   const audio = (await runtime.audio()).createAudioSession({ playback: true }, (grant) => {
     grants.push(grant)
   })
   const codecs = await runtime.media()
-  const media = codecs.createMediaSession()
+  const session = codecs.createMediaSession()
   const install = async (name: string, bytes: Promise<Uint8Array>) =>
     runtime.filesystem.writeFile(name, await bytes, { mode: 0o755 })
-  return { runtime, grants, codecs, install, sessions: { audio, media } }
+  return { runtime, grants, codecs, install, sessions: { audio, media: session } }
 }
 
 // Zero channels reaches argument validation only with an audio grant and needs no sound device.
@@ -226,4 +240,84 @@ test("a throwing audio callback retires the unclaimed grant and releases its slo
   expect(rejected).toBeDefined()
   await rejected!.retired()
   expect(runtime.sharedMemory.snapshot().reservedBytes).toBeLessThanOrEqual(before)
+})
+
+/** Zero channels proves the grant without a sound device. The image then holds it until released. */
+const holdingGuest = () => playbackGuest({ channels: 0, status: -EINVAL, hold: true })
+
+function startHolder(runtime: Runtime, audio: AudioSession) {
+  const ready = Promise.withResolvers<void>()
+  let release!: () => void
+  const stdin = new ReadableStream<Uint8Array>({
+    start(controller) {
+      release = () => controller.close()
+    },
+  })
+  const command = runtime.spawn("/holding", [], {
+    audio,
+    stdin,
+    stdout: {
+      onChunk: () => {
+        ready.resolve()
+      },
+    },
+  })
+  const started = Promise.race([
+    ready.promise.then(() => true),
+    command.result.then(
+      () => false,
+      () => false,
+    ),
+  ])
+  return { command, started, release }
+}
+
+test("more processes than the runtime has capture streams can start", async () => {
+  const { runtime, install } = await setup()
+  await install("/holding", holdingGuest())
+  const audio = (await runtime.audio()).createAudioSession({ playback: true, capture: true })
+  const holders = Array.from({ length: AUDIO_LIMITS.maxCaptureStreamsRuntime + 1 }, () =>
+    startHolder(runtime, audio),
+  )
+  expect(await Promise.all(holders.map(({ started }) => started))).toEqual(holders.map(() => true))
+  for (const { release } of holders) release()
+  for (const { command } of holders)
+    expect((await command.result).exit).toMatchObject({ kind: "exited", code: 0 })
+  expect(runtime.sharedMemory.snapshot().debtBytes).toBe(0)
+})
+
+test("an image whose audio buffers are refused fails to start and returns the ones it got", async () => {
+  const charges: BufferCharge[] = []
+  let left = 0
+  const refusing = (reservations: RuntimeReservations): RuntimeReservations => ({
+    ...reservations,
+    buffer(label, shape) {
+      if (left-- > 0) return reservations.buffer(label, shape)
+      const cause = new RangeError("no shared memory")
+      throw new SharedMemoryAdmissionError({ kind: "platform", label, cause })
+    },
+    charge(label, buffer) {
+      const charge = reservations.charge(label, buffer)
+      if (charge) charges.push(charge)
+      return charge
+    },
+  })
+  const { runtime, install, sessions } = await setup(mediaWorker, {
+    loadAudio: async () => ({
+      ...audioOwner,
+      createAudioOwner: (options) =>
+        audioOwner.createAudioOwner({ ...options, reservations: refusing(options!.reservations!) }),
+    }),
+  })
+  await install("/granted", playbackGuest({ channels: 0, status: -EINVAL }))
+  const audio = (await runtime.audio()).createAudioSession({ playback: true, capture: true })
+  // The revocation cell and the playback stream fit. The capture stream does not.
+  left = 2
+  const refused = await runtime.spawn("/granted", [], { audio }).result
+  expect(refused.exit).toMatchObject({ kind: "start-failed", error: "ENOMEM" })
+  expect(charges.map(({ charged }) => charged)).toEqual([false, false])
+  left = Infinity
+  const next = await runtime.spawn("/granted", [], { audio: sessions.audio }).result
+  expect(next.exit).toMatchObject({ kind: "exited", code: 0 })
+  expect(runtime.sharedMemory.snapshot().debtBytes).toBe(0)
 })

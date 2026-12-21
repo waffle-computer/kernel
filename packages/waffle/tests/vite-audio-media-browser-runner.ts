@@ -2,7 +2,8 @@ import { mkdir, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { build } from "vite"
-import { hardwareGuest } from "./fixtures/hardware-guest.js"
+import { hardwareGuest, playbackGuest } from "./fixtures/hardware-guest.js"
+import { EMFILE } from "../core/control/errno.js"
 import { waffle } from "../vite.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
 import type { Browser } from "playwright"
@@ -97,12 +98,17 @@ async function main() {
     await writeFile(join(root, "index.html"), '<script type="module" src="/main.ts"></script>')
     await writeFile(join(root, "main.ts"), consumer)
     const routes: Record<string, Blob> = {}
-    const ordinary = await hardwareGuest()
-    const threaded = await hardwareGuest(undefined, undefined, true)
+    const programs = {
+      private: await hardwareGuest(),
+      threaded: await hardwareGuest(undefined, undefined, true),
+      holder: await playbackGuest({ streams: 8, hold: true }),
+      refused: await playbackGuest({ status: -EMFILE }),
+      player: await playbackGuest({ streams: 8 }),
+    }
     for (const { base, path } of cases) {
       Object.assign(routes, await buildConsumer(root, base, path))
-      routes[path + "private.wasm"] = new Blob([ordinary], { type: "application/wasm" })
-      routes[path + "threaded.wasm"] = new Blob([threaded], { type: "application/wasm" })
+      for (const [name, bytes] of Object.entries(programs))
+        routes[path + name + ".wasm"] = new Blob([bytes], { type: "application/wasm" })
     }
     const origin = runner.serve(routes)
     const targets = process.argv.slice(2)

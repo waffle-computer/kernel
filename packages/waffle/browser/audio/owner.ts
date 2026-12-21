@@ -1,4 +1,4 @@
-import { createSessionWith, validateGrantOptions, type ValidatedGrantOptions } from "./session.js"
+import { createSessionWith, validateGrantOptions } from "./session.js"
 import { audioSessions, GrantHandoff } from "../grant-handoff.js"
 import { allocateSharedControl } from "../../memory/control.js"
 import { bytes } from "../../memory/platform.js"
@@ -173,7 +173,6 @@ interface PendingAck {
 
 interface ManagedGrant {
   readonly id: number
-  readonly options: ValidatedGrantOptions
   readonly revocationBuffer: SharedArrayBuffer
   readonly revocation: Int32Array
   readonly slots: readonly ManagedSlot[]
@@ -199,6 +198,11 @@ const CAPTURE_CONSTRAINTS: MediaStreamConstraints = Object.freeze({
     noiseSuppression: false,
     autoGainControl: false,
   }),
+})
+
+const RUNTIME_STREAM_LIMIT: Readonly<Record<AudioDirection, number>> = Object.freeze({
+  [AudioDirection.PLAYBACK]: AUDIO_LIMITS.maxPlaybackStreamsRuntime,
+  [AudioDirection.CAPTURE]: AUDIO_LIMITS.maxCaptureStreamsRuntime,
 })
 
 const VALID_OPEN_FLAGS_MASK = AudioOpenFlag.EXACT_RATE
@@ -555,8 +559,6 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
 
   let nextGrantId = 1
   let nextSlotKey = 1
-  let activePlaybackQuota = 0
-  let activeCaptureQuota = 0
   let context: AudioContextLike | undefined
   let workletNode: AudioWorkletNodeLike | undefined
   let mixerInitPromise: Promise<boolean> | undefined
@@ -726,6 +728,18 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
     })()
     mixerInitPromise = init
     return init
+  }
+
+  /** A slot counts from its attach until a proven detach, or until its grant is revoked. */
+  const atStreamLimit = (direction: AudioDirection): boolean => {
+    let active = 0
+    for (const grant of grants.values()) {
+      if (grant.revoked) continue
+      for (const slot of grant.slots) {
+        if (slot.direction === direction && slot.attachedGeneration !== undefined) active++
+      }
+    }
+    return active >= RUNTIME_STREAM_LIMIT[direction]
   }
 
   const sendWorkletAttach = (slot: ManagedSlot, generation: number): Promise<boolean> => {
@@ -1097,6 +1111,12 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
       return
     }
 
+    // No await separates this check from the attach, so racing opens cannot pass it together.
+    if (atStreamLimit(slot.direction)) {
+      await finishOpenFailure(AUDIO_ERRNO.MFILE)
+      return
+    }
+
     writeNegotiatedGeometry(slot, sampleRate, msg.channels, capacityFrames)
     // Keep attachedGeneration outstanding until proven detached via DETACH_ACK.
     slot.attachedGeneration = generation
@@ -1202,8 +1222,6 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
     const onRevoke = grant.onRevoke
     grant.onRevoke = undefined
     onRevoke?.()
-    activePlaybackQuota -= grant.options.maxPlaybackStreams
-    activeCaptureQuota -= grant.options.maxCaptureStreams
     atomicsStore(grant.revocation, AudioRevocationCell.FLAG, AudioRevocationCell.REVOKED)
     atomicsNotify(grant.revocation, AudioRevocationCell.FLAG)
 
@@ -1249,16 +1267,6 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
   ): OwnedAudioGrant => {
     checkLive()
     const validated = validateGrantOptions(rawOptions)
-    if (
-      activePlaybackQuota + validated.maxPlaybackStreams >
-      AUDIO_LIMITS.maxPlaybackStreamsRuntime
-    ) {
-      throw new RangeError("Runtime playback stream quota exceeded")
-    }
-    if (activeCaptureQuota + validated.maxCaptureStreams > AUDIO_LIMITS.maxCaptureStreamsRuntime) {
-      throw new RangeError("Runtime capture stream quota exceeded")
-    }
-
     const charges: BufferCharge[] = []
     let revocationBuffer: SharedArrayBuffer
     const managedSlots: ManagedSlot[] = []
@@ -1323,7 +1331,6 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
     const id = nextGrantId++
     const managed: ManagedGrant = {
       id,
-      options: validated,
       revocationBuffer,
       revocation,
       slots: managedSlots,
@@ -1342,8 +1349,6 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
       resolveRetired,
       retiredReady,
     }
-    activePlaybackQuota += validated.maxPlaybackStreams
-    activeCaptureQuota += validated.maxCaptureStreams
     grants.set(id, managed)
     bindPagePort(managed, channel.port1)
 

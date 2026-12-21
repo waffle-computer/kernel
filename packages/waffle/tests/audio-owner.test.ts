@@ -807,3 +807,42 @@ describe("browser/audio shared-memory ledger and BufferCharge refund proofs", ()
     }
   })
 })
+
+test("racing capture opens stop at the runtime limit, and closing one stream admits the next", async () => {
+  const harness = createFakeAudioHarness()
+  const limit = AUDIO_LIMITS.maxCaptureStreamsRuntime
+  const grants = Array.from({ length: limit + 1 }, () => harness.owner.grant({ capture: true }))
+  const open = (grant: OwnedAudioGrant) => openSlotThroughPort(grant, 0, AudioDirection.CAPTURE, 1)
+  const statuses = await Promise.all(grants.map(open))
+  expect(statuses.filter((status) => status === AudioOpenStatus.READY)).toHaveLength(limit)
+  expect(statuses).toContain(AUDIO_ERRNO.MFILE)
+  expect(harness.engine()!.attachedCaptureCount).toBe(limit)
+
+  const refused = grants[statuses.indexOf(AUDIO_ERRNO.MFILE)]!
+  const { port, slots } = grants[statuses.indexOf(AudioOpenStatus.READY)]!.connection
+  const header = new Int32Array(slots[0]!.buffer)
+  Atomics.store(header, AudioHeaderWord.SLOT_STATE, AudioSlotState.CLOSING)
+  port.postMessage({ type: AudioGuestMessageType.CLOSE, slotIndex: 0, generation: 1 })
+  await waitUntil(() => Atomics.load(header, AudioHeaderWord.SLOT_STATE) === AudioSlotState.FREE)
+  expect(await open(refused)).toBe(AudioOpenStatus.READY)
+  await harness.owner.dispose()
+})
+
+test("the playback limit counts open streams across grants until a grant is revoked", async () => {
+  const harness = createFakeAudioHarness()
+  const { maxPlaybackStreamsPerGrant: size, maxPlaybackStreamsRuntime: limit } = AUDIO_LIMITS
+  const grants = Array.from({ length: limit / size + 1 }, () =>
+    harness.owner.grant({ playback: true, maxPlaybackStreams: size }),
+  )
+  const last = grants.at(-1)!
+  const open = (stream: number) =>
+    openSlotThroughPort(grants[Math.floor(stream / size)]!, stream % size, AudioDirection.PLAYBACK)
+  const statuses = await Promise.all(Array.from({ length: limit }, (_, stream) => open(stream)))
+  expect(new Set(statuses)).toEqual(new Set([AudioOpenStatus.READY]))
+  expect(await openSlotThroughPort(last, 0, AudioDirection.PLAYBACK)).toBe(AUDIO_ERRNO.MFILE)
+  // Revocation returns the streams before the mixer acknowledges their detach.
+  harness.setIgnoreDetach(true)
+  grants[0]!.dispose()
+  expect(await openSlotThroughPort(last, 0, AudioDirection.PLAYBACK)).toBe(AudioOpenStatus.READY)
+  await harness.owner.dispose()
+})

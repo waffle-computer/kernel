@@ -60,6 +60,12 @@ in frames and flags (bit 0 requires the exact rate). On success, `out` receives 
 giving the stream ID, actual sample rate, channels, render quantum, prefill and capacity.
 The last three values count frames.
 
+A runtime has at most 16 open playback streams and 4 open capture streams across all its
+processes. Starting a program uses none of them. `open` returns `-EMFILE` at that limit, or when
+the image already uses every stream its session grants it. A closed stream counts until the
+mixer has released it. The buffers for an image's streams are allocated when it starts, so an
+image whose buffers do not fit in shared memory fails to start with `ENOMEM`.
+
 | Import                                    | Operation                                                                                                                                        |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `write(id, pcm, frames)`                  | Queue interleaved float32 playback and return the frame count written.                                                                           |
