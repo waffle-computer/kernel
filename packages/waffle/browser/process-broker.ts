@@ -23,8 +23,10 @@ import {
   findRuntimeProcessLifetime,
   loadRestoreLauncher,
   processLifetimeKey,
+  quiesceBrokerProcess,
   quiesceUnstartedTransport,
   reportRestoreCleanupFailure,
+  retireBrokerProcess,
   retireBrokerRoots,
   revokeRootProcess,
   suspendBrokerProcesses,
@@ -77,8 +79,7 @@ import { type MemoryGroupHandle, type MemoryGroupSnapshot } from "../group/state
 import { type ExecAccessBroker } from "../proc/exec-access.js"
 import type { VfsIdentity as FilesystemIdentity } from "../vfs/runtime-bridge.js"
 
-import { directoryReaperPid } from "../proc/directory.js"
-import type { BootOutcome } from "../proc/directory/boot-state.js"
+import { type BootOutcome } from "../proc/directory/boot-state.js"
 import type { TtyTransferRecord } from "../proc/tty/controller.js"
 import type { ProcessSupervisor, RootProcessOptions } from "../proc/supervisor.js"
 import {
@@ -1350,42 +1351,17 @@ export class BrowserProcessBroker {
     return fence
   }
   private quiesceProcess(pid: number): void | Promise<void> {
-    if (this.images.has(pid)) {
-      const rootTransport = this.rootDirectories.transportFor(pid)
-      if (!rootTransport || directoryReaperPid(rootTransport.directory) !== 0) {
-        return this.images.quiesceFinal(pid)
-      }
-    }
-    const pending = this.fences.get(pid)
-    if (pending) return pending
-    const controller = this.controllers.get(pid)
-    // The supervisor drops settled fence promises before physical stop is scheduled.
-    // Retain completion only while this process still owns its controller.
-    if (controller && this.controllers.quiesced(pid)) return
-    const complete = () => {
-      this.collectRuntimeProcess(pid)
-      if (controller) this.controllers.markQuiesced(pid)
-    }
-    let fence: void | Promise<void>
-    try {
-      fence = this.processFence(pid)
-    } catch (error) {
-      fence = Promise.reject(error)
-    }
-    if (fence) {
-      const pending = Promise.resolve(fence).then(complete)
-      this.fences.set(pid, pending)
-      return pending
-    }
-    // Completion can throw (a pipe cell at its hold limit); that is this process's fence failing,
-    // so quiescing never throws and a caller's loop reaches every process.
-    try {
-      complete()
-    } catch (error) {
-      const failed = Promise.reject(error)
-      this.fences.set(pid, failed)
-      return failed
-    }
+    return quiesceBrokerProcess(pid, {
+      hasImage: this.images.has(pid),
+      imageQuiesceFinal: () => this.images.quiesceFinal(pid),
+      rootTransport: this.rootDirectories.transportFor(pid),
+      fences: this.fences,
+      hasController: this.controllers.get(pid) !== undefined,
+      controllerQuiesced: this.controllers.quiesced(pid),
+      markControllerQuiesced: () => this.controllers.markQuiesced(pid),
+      collect: () => this.collectRuntimeProcess(pid),
+      buildFence: () => this.processFence(pid),
+    })
   }
   private processFence(pid: number): void | Promise<void> {
     const controller = this.controllers.get(pid)
@@ -1417,23 +1393,17 @@ export class BrowserProcessBroker {
       releaseAcquired: () => this.releaseAcquiredProcess(pid),
     })
   }
-  private async retireProcess(pid: number, rejectedTransferFenced = false): Promise<void> {
-    await (this.images.launchPending(pid) ?? this.launches.pendingLaunches.get(pid))?.acquired
-    this.observationOwners.get(pid)?.close()
-    // A rejected transfer never entered a guest adapter. Its own fence is already
-    // complete, and shutdown waits for that rejection before it opens the global stop gate.
-    if (this.suspended && !rejectedTransferFenced) {
-      await this.retirementGate.promise
-      return
-    }
-    const owner = this.observationOwners.get(pid)
-    const stopping = this.images.stopFor(pid)
-    if (stopping) await stopping
-    else {
-      await this.controllers.stop(pid, rejectedTransferFenced)
-      await this.finalizeProcess(pid)
-    }
-    await owner?.join()
+  private retireProcess(pid: number, rejectedTransferFenced = false): Promise<void> {
+    return retireBrokerProcess(rejectedTransferFenced, {
+      pendingAcquired: (this.images.launchPending(pid) ?? this.launches.pendingLaunches.get(pid))
+        ?.acquired,
+      observationOwner: this.observationOwners.get(pid),
+      suspended: this.suspended,
+      retirementGate: this.retirementGate.promise,
+      stopImage: () => this.images.stopFor(pid),
+      stopController: () => this.controllers.stop(pid, rejectedTransferFenced),
+      finalizeProcess: () => this.finalizeProcess(pid),
+    })
   }
   private states() {
     return this.signals.states()
