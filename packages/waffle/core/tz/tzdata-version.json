@@ -26,6 +26,6 @@
   "uniqueBlobCount": 345,
   "blobArchiveRawBytes": 206817,
   "blobArchiveSha256": "6896e0b92c85419a11a7d3a729fe0a6d816cb3d86e84bf2573deed9f2b73f02b",
-  "compressedArchiveBytes": 49030,
-  "compressedArchiveSha256": "1819e01a29ab09d5e4be811bd37b0df42a1fd3790b116067507b0ddb3f01ef22"
+  "compressedArchiveBytes": 25410,
+  "compressedArchiveSha256": "b9e25fc68104c114e6f4aea5d1a839a7e28ff37858e0fad9d8958028b263bf7f"
 }
