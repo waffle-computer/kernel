@@ -6,7 +6,7 @@ const SECOND_HEADER = HEADER_BYTES + 7
 export const TZIF_MAGIC = 0x545a6966
 export const DELTA_MAGIC = 0x545a646c // TZdl
 export const TRANSITIONS = SECOND_HEADER + HEADER_BYTES
-const TIME_COUNT = TRANSITIONS - 12
+const TIME_COUNT = SECOND_HEADER + 32
 export const TIME_BYTES = 8
 export const LOW_WORD = 4
 
