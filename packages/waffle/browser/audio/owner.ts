@@ -1,3 +1,5 @@
+import { createSessionWith, validateGrantOptions, type ValidatedGrantOptions } from "./session.js"
+import { GrantHandoff } from "../grant-handoff.js"
 import { allocateSharedControl } from "../../memory/control.js"
 import { bytes } from "../../memory/platform.js"
 import type { BufferCharge, RuntimeReservations } from "../../memory/reservations.js"
@@ -52,8 +54,21 @@ import {
   type AudioThreadPort,
   type AudioWorkletCommand,
   type AudioWorkletReply,
+  type OwnedAudioGrant,
+  type OwnedAudioSession,
+  type RuntimeAudio,
 } from "./protocol.js"
 import { AudioPcmRing, initializeAudioSlotBuffer } from "./ring.js"
+
+export type {
+  AudioContextStateName,
+  AudioGrant,
+  AudioGrantOptions,
+  AudioOwner,
+  AudioResumeOptions,
+  AudioSession,
+  RuntimeAudio,
+} from "./protocol.js"
 
 /** Minimal Web Audio track interface for real `MediaStreamTrack` and typed test doubles. */
 export interface AudioMediaTrackLike {
@@ -110,7 +125,8 @@ interface AudioWorkletNodeInit {
 
 export interface AudioOwnerOptions {
   readonly reservations?: RuntimeReservations
-  readonly workletUrl?: string
+  readonly workletUrl?: string | URL
+  readonly assertLive?: () => void
   readonly createContext?: () => AudioContextLike
   readonly createWorkletNode?: (
     context: AudioContextLike,
@@ -122,14 +138,6 @@ export interface AudioOwnerOptions {
   readonly detachTimeoutMs?: number
   readonly reuseLockTimeoutMs?: number
   readonly resumeTimeoutMs?: number
-}
-
-interface ValidatedGrantOptions {
-  readonly playback: boolean
-  readonly capture: boolean
-  readonly maxPlaybackStreams: number
-  readonly maxCaptureStreams: number
-  readonly slotBytes: number
 }
 
 interface SlotDetachInFlight {
@@ -196,9 +204,12 @@ const CAPTURE_CONSTRAINTS: MediaStreamConstraints = Object.freeze({
 const VALID_OPEN_FLAGS_MASK = AudioOpenFlag.EXACT_RATE
 const DEFAULT_OUTPUT_CHANNELS = 2
 const MICROSECONDS_PER_SECOND = 1_000_000
+const DEFAULT_WORKLET_TS = "./worklet.ts"
+const DEFAULT_WORKLET_JS = "./worklet.js"
 
 function defaultWorkletUrl(): string {
-  return new URL("./worklet.ts", import.meta.url).href
+  const specifier = import.meta.url.endsWith(".js") ? DEFAULT_WORKLET_JS : DEFAULT_WORKLET_TS
+  return new URL(specifier, import.meta.url).href
 }
 
 function defaultCreateContext(): AudioContextLike {
@@ -231,76 +242,6 @@ function defaultGetUserMedia(constraints: MediaStreamConstraints): Promise<Audio
     return Promise.reject(new Error("navigator.mediaDevices.getUserMedia is unavailable"))
   }
   return devices.getUserMedia(constraints)
-}
-
-function validateBooleanFlag(value: unknown, field: string): boolean {
-  if (value === undefined) return false
-  if (typeof value !== "boolean") {
-    throw new TypeError(`Audio grant option '${field}' must be a boolean`)
-  }
-  return value
-}
-
-function validateStreamCount(
-  enabled: boolean,
-  requested: number | undefined,
-  defaultCount: number,
-  maxPerGrant: number,
-  field: string,
-): number {
-  if (!enabled) {
-    if (requested !== undefined && requested !== 0) {
-      throw new RangeError(`Audio grant option '${field}' must be 0 when capability is disabled`)
-    }
-    return 0
-  }
-  if (requested === undefined) return defaultCount
-  if (!Number.isInteger(requested) || requested < 1 || requested > maxPerGrant) {
-    throw new RangeError(`Audio grant option '${field}' must be an integer in 1..${maxPerGrant}`)
-  }
-  return requested
-}
-
-function validateSlotBytes(requested: number | undefined): number {
-  if (requested === undefined) return AUDIO_LIMITS.defaultSlotBytes
-  if (
-    !Number.isInteger(requested) ||
-    requested < AUDIO_LIMITS.minSlotBytes ||
-    requested > AUDIO_LIMITS.maxSlotBytes ||
-    requested % AUDIO_LIMITS.slotBytesAlign !== 0
-  ) {
-    throw new RangeError(
-      `Audio grant slotBytes must be a ${AUDIO_LIMITS.slotBytesAlign}-byte multiple in ${AUDIO_LIMITS.minSlotBytes}..${AUDIO_LIMITS.maxSlotBytes}`,
-    )
-  }
-  return requested
-}
-
-function validateGrantOptions(options: AudioGrantOptions): ValidatedGrantOptions {
-  if (typeof options !== "object" || options === null) {
-    throw new TypeError("Audio grant options must be an object")
-  }
-  const playback = validateBooleanFlag(options.playback, "playback")
-  const capture = validateBooleanFlag(options.capture, "capture")
-  if (!playback && !capture) {
-    throw new TypeError("Audio grant must enable playback, capture, or both")
-  }
-  const maxPlaybackStreams = validateStreamCount(
-    playback,
-    options.maxPlaybackStreams,
-    AUDIO_LIMITS.defaultMaxPlaybackStreams,
-    AUDIO_LIMITS.maxPlaybackStreamsPerGrant,
-    "maxPlaybackStreams",
-  )
-  const maxCaptureStreams = validateStreamCount(
-    capture,
-    options.maxCaptureStreams,
-    AUDIO_LIMITS.defaultMaxCaptureStreams,
-    AUDIO_LIMITS.maxCaptureStreamsPerGrant,
-    "maxCaptureStreams",
-  )
-  const slotBytes = validateSlotBytes(options.slotBytes)
-  return { playback, capture, maxPlaybackStreams, maxCaptureStreams, slotBytes }
 }
 
 function isAudioGuestMessage(value: unknown): value is AudioGuestMessage {
@@ -578,6 +519,16 @@ function markGrantServiceUnproven(grant: ManagedGrant): void {
   if (!grant.retiredSettled) grant.serviceProven = false
 }
 
+const handoff = new GrantHandoff<AudioGrant, OwnedAudioGrant>((grant) => {
+  grant.connection.port.close()
+  grant.settleCharges({ everPosted: false, guestProven: true })
+})
+
+/** Private handoff. The claimant must settle charges after guest and service retirement. */
+export function claimAudioGrant(grant: AudioGrant): OwnedAudioGrant {
+  return handoff.claim(grant)
+}
+
 /**
  * Create the lazy page-owned Web Audio service (`AudioOwner`).
  * Manages one shared `AudioContext`, one shared `WaffleAudioMixerProcessor` worklet node,
@@ -585,7 +536,9 @@ function markGrantServiceUnproven(grant: ManagedGrant): void {
  */
 export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
   const reservations = options.reservations
-  const workletUrl = options.workletUrl ?? defaultWorkletUrl()
+  const workletUrl =
+    options.workletUrl !== undefined ? String(options.workletUrl) : defaultWorkletUrl()
+  const assertLiveOption = options.assertLive
   const createContext = options.createContext ?? defaultCreateContext
   const createWorkletNode = options.createWorkletNode ?? defaultCreateWorkletNode
   const getUserMedia = options.getUserMedia ?? defaultGetUserMedia
@@ -609,7 +562,13 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
   let mixerInitPromise: Promise<boolean> | undefined
   let mixerFaulted = false
   let disposed = false
+  let retained = false
   let contextStateCode: AudioContextStateCode = AudioContextStateCode.UNINITIALIZED
+
+  const checkLive = (): void => {
+    assertLiveOption?.()
+    if (disposed) throw new Error("Audio owner is disposed")
+  }
 
   const allocateFixedBuffer = (length: number, charges: BufferCharge[]): SharedArrayBuffer => {
     if (reservations) {
@@ -711,6 +670,7 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
       for (const slot of grant.slots) {
         if (slot.attachedGeneration !== undefined) {
           slot.detachFailed = true
+          retained = true
           markGrantServiceUnproven(grant)
         }
         markSlotMixerFaulted(slot.header)
@@ -824,6 +784,7 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
         return true
       }
       slot.detachFailed = true
+      retained = true
       markGrantServiceUnproven(grant)
       atomicsStore(slot.header, AudioHeaderWord.SLOT_STATE, AudioSlotState.RETIRED)
       bumpSlotWake(slot.header)
@@ -1282,11 +1243,11 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
     })
   }
 
-  const createGrantInternal = (
+  const createOwnedGrant = (
     rawOptions: AudioGrantOptions,
     onRevoke?: () => void,
-  ): AudioGrant => {
-    if (disposed) throw new Error("Audio owner is disposed")
+  ): OwnedAudioGrant => {
+    checkLive()
     const validated = validateGrantOptions(rawOptions)
     if (
       activePlaybackQuota + validated.maxPlaybackStreams >
@@ -1447,57 +1408,32 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
     }
   }
 
-  const createGrant = (rawOptions: AudioGrantOptions): AudioGrant => createGrantInternal(rawOptions)
+  const createPublicGrant = (options: AudioGrantOptions, onRevoke?: () => void): AudioGrant => {
+    const owned = createOwnedGrant(options, onRevoke)
+    const { id, playback, capture, maxPlaybackStreams, maxCaptureStreams, slotBytes } = owned
+    return handoff.publish(owned, {
+      id,
+      playback,
+      capture,
+      maxPlaybackStreams,
+      maxCaptureStreams,
+      slotBytes,
+    })
+  }
 
   const createAudioSession = (
     rawOptions: AudioGrantOptions,
-    onOpen?: (grant: AudioGrant) => void,
-  ): AudioSession => {
-    const validated = validateGrantOptions(rawOptions)
-    const issued = new Map<number, AudioGrant>()
-    let sessionDisposed = false
-    const frozenOptions: AudioGrantOptions = Object.freeze({
-      playback: validated.playback,
-      capture: validated.capture,
-      maxPlaybackStreams: validated.maxPlaybackStreams,
-      maxCaptureStreams: validated.maxCaptureStreams,
-      slotBytes: validated.slotBytes,
-    })
+    onOpen?: (grant: OwnedAudioGrant) => void,
+  ): OwnedAudioSession => createSessionWith(checkLive, rawOptions, createOwnedGrant, onOpen)
 
-    return {
-      options: frozenOptions,
-      mintGrant(imageId: number): AudioGrant {
-        if (sessionDisposed || disposed) {
-          throw new Error("Audio session is disposed")
-        }
-        const existing = issued.get(imageId)
-        if (existing) return existing
-        let mintedRef: AudioGrant | undefined
-        const removeIssued = (): void => {
-          if (mintedRef && issued.get(imageId) === mintedRef) {
-            issued.delete(imageId)
-          }
-        }
-        const minted = createGrantInternal(frozenOptions, removeIssued)
-        mintedRef = minted
-        issued.set(imageId, minted)
-        void minted.retired().then(removeIssued)
-        onOpen?.(minted)
-        return minted
-      },
-      dispose(): void {
-        if (sessionDisposed) return
-        sessionDisposed = true
-        for (const grant of Array.from(issued.values())) {
-          grant.dispose()
-        }
-        issued.clear()
-      },
-    }
-  }
+  const createPublicAudioSession = (
+    rawOptions: AudioGrantOptions,
+    onOpen?: (grant: AudioGrant) => void,
+  ): AudioSession => createSessionWith(checkLive, rawOptions, createPublicGrant, onOpen)
 
   const resume = async (resumeOptions: AudioResumeOptions = {}): Promise<AudioContextStateName> => {
-    if (disposed || mixerFaulted) {
+    checkLive()
+    if (mixerFaulted) {
       throw new Error("Audio owner is closed")
     }
     const timeoutMs = resumeOptions.timeoutMs ?? defaultResumeTimeoutMs
@@ -1525,13 +1461,13 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
 
   const shutdownWorklet = async (): Promise<void> => {
     if (!workletNode || mixerFaulted) return
-    await new Promise<void>((resolve) => {
+    const acknowledged = await new Promise<boolean>((resolve) => {
       const timer = scheduleTimeout(() => {
         pendingShutdownAck = undefined
-        resolve()
+        resolve(false)
       }, detachTimeoutMs)
       pendingShutdownAck = {
-        resolve: () => resolve(),
+        resolve,
         timer,
       }
       try {
@@ -1539,9 +1475,10 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
       } catch {
         cancelTimeout(timer)
         pendingShutdownAck = undefined
-        resolve()
+        resolve(false)
       }
     })
+    if (!acknowledged) retained = true
     try {
       workletNode.disconnect()
       workletNode.port.onmessage = null
@@ -1551,6 +1488,12 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
       /* Ignore disconnect errors during shutdown. */
     }
     workletNode = undefined
+  }
+
+  const readState = (): AudioContextStateName => {
+    if (disposed || mixerFaulted) return AudioContextStateName.CLOSED
+    if (!context) return AudioContextStateName.UNINITIALIZED
+    return audioContextCodeToState(audioContextStateToCode(context.state))
   }
 
   const dispose = async (): Promise<void> => {
@@ -1568,20 +1511,31 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
         activeContext.close(),
         detachTimeoutMs,
         "AudioContext.close() timed out",
-      ).catch(() => {})
+      ).catch(() => {
+        retained = true
+      })
     }
     contextStateCode = AudioContextStateCode.CLOSED
   }
 
-  return {
+  const audio: RuntimeAudio = Object.freeze({
     get state(): AudioContextStateName {
-      if (disposed || mixerFaulted) return AudioContextStateName.CLOSED
-      if (!context) return AudioContextStateName.UNINITIALIZED
-      return audioContextCodeToState(audioContextStateToCode(context.state))
+      return readState()
     },
-    grant: createGrant,
+    grant: (grantOptions: AudioGrantOptions) => createPublicGrant(grantOptions),
+    createAudioSession: createPublicAudioSession,
+    resume,
+  })
+
+  return {
+    audio,
+    get state(): AudioContextStateName {
+      return readState()
+    },
+    grant: (options) => createOwnedGrant(options),
     createAudioSession,
     resume,
+    retained: () => retained,
     suspend,
     dispose,
   }

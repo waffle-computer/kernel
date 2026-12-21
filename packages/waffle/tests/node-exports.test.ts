@@ -37,6 +37,8 @@ test(
       .map(([key]) => key)
     expect(browserOnly).toEqual([
       "./workers/display",
+      "./workers/media",
+      "./workers/audio-worklet",
       "./testing/page-runner",
       "./testing/page-runner/page",
       "./testing/page-runner/playwright",

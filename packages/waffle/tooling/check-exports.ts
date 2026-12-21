@@ -20,6 +20,8 @@ const publicExports = [
   "./workers/notification",
   "./workers/process-owner",
   "./workers/display",
+  "./workers/media",
+  "./workers/audio-worklet",
   "./tooling",
 ]
 const testingExports = [

@@ -1,6 +1,11 @@
 import { resolve, relative } from "node:path"
 import { expect, test } from "bun:test"
-import { kernelWorkerFlows, splitGraph, type SplitGraph } from "../tooling/runtime-size"
+import {
+  kernelWorkerFlows,
+  runtimeSize,
+  splitGraph,
+  type SplitGraph,
+} from "../tooling/runtime-size"
 
 const FLOW_FIXTURE = resolve(import.meta.dir, "fixtures/size-flows")
 
@@ -169,4 +174,15 @@ test("the process broker imports only the tiny page issuance leaf", async () => 
   ).toEqual(["link/issuance.ts"])
   const staticInputs = staticEntryInputs(build.metafile, root)
   expect(Array.from(staticInputs)).not.toContain("proc/supervisor.ts")
+})
+
+test("runtimeSize measures independent mediaWorkerGzip and audioWorkletGzip without pulling audio/media into firstSpawnGzip", async () => {
+  const sizes = await runtimeSize()
+  expect(sizes.mediaWorkerGzip).toBeGreaterThan(0)
+  expect(sizes.audioWorkletGzip).toBeGreaterThan(0)
+  const runtimeGraph = await splitGraph(["runtime.ts"])
+  const firstSpawnInputs = Array.from(
+    runtimeGraph.flowChunks(["browser/process-broker.ts"]),
+  ).flatMap((chunk) => runtimeGraph.inputs(chunk))
+  expect(firstSpawnInputs.filter((path) => /^browser\/(?:audio|media)\//.test(path))).toEqual([])
 })

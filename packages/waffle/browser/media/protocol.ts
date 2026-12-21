@@ -298,10 +298,9 @@ export interface MediaOpen {
   readonly id: number
 }
 
-/** Lifecycle handle returned by `mediaOwner.grant()`. */
+/** Lifecycle handle returned by `runtime.media().grant()`. */
 export interface MediaGrant {
   readonly id: number
-  readonly connection: MediaConnection
   dispose(): void
   retired(): Promise<void>
 }

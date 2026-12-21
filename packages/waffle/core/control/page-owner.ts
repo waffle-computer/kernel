@@ -67,6 +67,8 @@ class Notice {
 /** The global guard retains the owner's resources. Other bundles can only read its snapshot. */
 export class PageRuntimeOwner {
   display?: Promise<unknown>
+  audio?: Promise<unknown>
+  media?: Promise<unknown>
   disposal?: Promise<void>
   private readonly change = new Notice()
   private readonly releaseNotice = new Notice()
