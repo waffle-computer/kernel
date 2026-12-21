@@ -81,8 +81,8 @@ const SHELL_PID = 100
 const PEER_PID = 50
 /** Image keys of shells count up from one. */
 const PEER_KEY = 1_000_000
-export const READ_BYTES = 4
-export const Mem = {
+const READ_BYTES = 4
+const Mem = {
   SUBS: 16,
   EVENTS: 256,
   COUNT: 512,
