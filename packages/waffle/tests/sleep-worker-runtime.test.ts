@@ -4,7 +4,13 @@ import { RestoreKind, type SleepRestoreSource } from "../browser/worker/contract
 import { WorkerMessageType } from "../browser/worker/message-types.js"
 import { EAGAIN } from "../core/control/errno.js"
 import { PARK_LANE_BYTES, ParkLaneWord, PermitState } from "../core/control/park-lane.js"
-import { SLEEP_CONTROL_BYTES, SleepControl, type SleepWait } from "../core/control/sleep.js"
+import { SLEEP_CONTROL_BYTES, SLEEP_YIELD_RC, SleepControl, type SleepWait } from "../core/control/sleep.js"
+import { InterruptProfile } from "../core/interrupt-profile.js"
+import { ContinuationAbi as abi } from "../interrupt/continuation-abi.js"
+import { compileInterruptibleOwned } from "../interrupt/loader-internal.js"
+import { extractRewindMap, lazyOrdinalsOf } from "../interrupt/rewind-map.js"
+import { loadWafflify } from "../interrupt/wafflify.js"
+import { compileWat } from "./fixtures/preview1-runtime.js"
 import { RIGHTS_ALL } from "../core/rights.js"
 import { readOutcome } from "../proc/outcome.js"
 import { allocateOwnerRequestArea, OWNER_DOORBELL_BYTES } from "../proc/owner/lane.js"
@@ -127,5 +133,43 @@ test("both Worker completion paths detach after the owner joins the capture, wit
   const module = await sleepModule()
   const first = await runImage(module)
   const second = await runImage(module, first)
+  expect(second.wait).toEqual(first.wait)
+})
+
+test("a generated sleep leaf rewinds, retries the same read and captures the next generation", async () => {
+  const arena = 1024
+  const args = `(i32.const ${arena}) (i32.const ${abi.static_arena.bytes})`
+  // Reading an immutable reference global keeps the rewind copy in the main module, without a companion service.
+  const bytes = await compileWat(
+    "sleep-leaf.wat",
+    `(module
+      (import "wafflify" "suspend" (func $suspend (param i32 i32) (result i32)))
+      (import "runtime_proc" "sleep_read" (func $read (param i32 i32 i32 i32) (result i32)))
+      (import "runtime_proc" "sleep_reserve" (func $reserve (param i32 i32) (result i32)))
+      (import "runtime_proc" "sleep_resume" (func $resume (result i32)))
+      (memory (export "memory") 2 4)
+      (global $ref funcref (ref.null func))
+      (data (i32.const 256) "\\00\\02\\00\\00\\07\\00\\00\\00")
+      (func (export "_start")
+        (drop (global.get $ref))
+        (loop $retry
+          (if (i32.ne (call $read (i32.const 0) (i32.const 256) (i32.const 1) (i32.const 280))
+                      (i32.const ${SLEEP_YIELD_RC})) (then unreachable))
+          (if (call $reserve ${args}) (then unreachable))
+          (drop (call $suspend ${args}))
+          (if (call $resume) (then unreachable))
+          (br $retry))))`,
+  )
+  const prepare = await loadWafflify()
+  const prepared = prepare(bytes, InterruptProfile.Ordinary)
+  expect(lazyOrdinalsOf(extractRewindMap(prepared.bytes))).toHaveLength(0)
+  const module = await compileInterruptibleOwned(prepared.bytes, InterruptProfile.Ordinary, {
+    prepared: prepared.receipt,
+  })
+  const first = await runImage(module)
+  const second = await runImage(module, first)
+  expect(first.snapshot.arena).toBe(arena)
+  expect(second.snapshot.generation).toBe(first.snapshot.generation + 1)
+  expect(second.snapshot.top).toBe(first.snapshot.top)
   expect(second.wait).toEqual(first.wait)
 })
