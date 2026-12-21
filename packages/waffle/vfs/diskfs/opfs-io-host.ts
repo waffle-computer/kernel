@@ -16,6 +16,7 @@ import {
   OPFS_QUEUE_WAIT_MS,
   OpfsMessage,
   type OpfsTrim,
+  type OpfsTrimReply,
 } from "./opfs-messages.js"
 import type { KernelWorkerMountConfig, OpfsLease, OpfsOffer } from "../worker/protocol.js"
 import { LifetimeAnchors, lifetimeLocks } from "../../core/lifetime.js"
@@ -57,7 +58,7 @@ export interface PageOpfsIo {
    * the page confirms a retry.
    */
   readonly retireFailed: Promise<void>
-  trim(cap: number, timeout: number): Promise<boolean>
+  trim(cap: number, timeout: number): Promise<OpfsTrimReply>
   readonly stopping: boolean
   /** A requested stop still waits for its proof of exit, which can still come. */
   readonly exiting: boolean
@@ -116,11 +117,12 @@ class PageOpfsWorker implements PageOpfsIo {
     return this.unavailable
   }
 
-  trim(newCap: number, timeout: number): Promise<boolean> {
+  trim(newCap: number, timeout: number): Promise<OpfsTrimReply> {
     if (this.stopping) return Promise.resolve(false)
-    const result = Promise.withResolvers<boolean>()
+    const result = Promise.withResolvers<OpfsTrimReply>()
     this.finishTrim = result.resolve
-    this.trims.port1.onmessage = ({ data }: MessageEvent<unknown>) => result.resolve(data === true)
+    this.trims.port1.onmessage = ({ data }: MessageEvent<unknown>) =>
+      result.resolve(data === OpfsMessage.TRIM_DEFERRED ? data : data === true)
     const timer = setTimeout(() => result.resolve(false), timeout)
     try {
       this.trims.port1.postMessage({ type: OpfsMessage.TRIM_HANDLES, newCap } satisfies OpfsTrim)
@@ -816,7 +818,9 @@ export class OpfsIoHost {
       if (missing <= 0) return
       const target = elastic ? Math.min(fair, volume.cap - missing) : volume.cap - missing
       const cap = Math.max(MIN_RUNTIME_OPFS_HANDLES, target)
-      if ((await volume.io.trim(cap, this.trimTimeout)) && !volume.io.stopping) {
+      const reply = await volume.io.trim(cap, this.trimTimeout)
+      if (reply === OpfsMessage.TRIM_DEFERRED) continue
+      if (reply && !volume.io.stopping) {
         volume.cap = cap
         this.changed()
       } else volume.pinned = true

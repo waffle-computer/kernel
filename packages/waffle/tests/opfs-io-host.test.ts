@@ -14,6 +14,8 @@ import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { openWorkspaceDisk } from "../vfs/public/browser-workspace-disk.js"
 import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
 import { WorkerLifetimeType, type HoldWorkerLifetime } from "../core/worker-exit-lock.js"
+import { volumeDir } from "./fixtures/cleared-origin.js"
+import { opfsExtentFileName } from "../vfs/diskfs/opfs-layout.js"
 import { FakeOpfsDirectory } from "./fixtures/fake-opfs.js"
 import { TestOpfsWorker, testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
@@ -148,6 +150,46 @@ test.each([4, 32, 64])("racing grants spend each of %i permits once", async (lim
   expect(host.reservedHandles).toBe(limit)
   await owner.stop(false)
   expect((await borrower(host).open()).maxHandles).toBe(limit)
+})
+
+test("a deferred extent close can lend handles again after root verification recovers", async () => {
+  const storage = withBrowserStorage()
+  const host = new OpfsIoHost(4)
+  const lease = await borrower(host).open()
+  const dirName = "retry-trim"
+  const disk = await OpfsExtentDisk.open({
+    port: lease.opfsPort,
+    maxHandles: lease.maxHandles,
+    handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
+    dirName,
+    incarnation: 1,
+  })
+  const dir = await volumeDir(storage, dirName)
+  const extent = 3
+  const name = opfsExtentFileName(extent)
+  const closes: string[] = []
+  storage.hooks.close = (file) => closes.push(file)
+  storage.hooks.onGetFile = (path, create) => {
+    if (create || !path.endsWith(`/${name}`)) return
+    storage.hooks.onGetFile = undefined
+    dir.evict(name)
+    storage.setGetDirectory(() =>
+      Promise.reject(new DOMException("unavailable", "InvalidStateError")),
+    )
+  }
+  const item = { address: { extent, block: 0 }, bytes: new Uint8Array(BLOCK_SIZE) }
+  const write = () => disk.writeBatchCreatingExtents([item], [extent])
+  const borrow = () => host.withCatalogHandle(async () => host.reservedHandles)
+  expect(await rejection(write())).toMatchObject({ errno: Errno.EIO })
+  expect(await rejection(borrow())).toMatchObject({ errno: Errno.EMFILE })
+  expect(host.reservedHandles).toBe(4)
+  expect(closes).toEqual([])
+  storage.setGetDirectory(undefined)
+  await disk.check()
+  expect(await borrow()).toBe(4)
+  expect(closes).toEqual([name])
+  await write()
+  expect((await borrower(host).open()).maxHandles).toBe(2)
 })
 
 test("a dirty trim failure fences the driver before the grant fails", async () => {
