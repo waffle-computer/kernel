@@ -86,6 +86,7 @@ export type MountSpec = { readonly createMountPoint?: boolean } & (
     }
   | { readonly at: BytePath; readonly type: "procfs" }
   | { readonly at: BytePath; readonly type: "devfs" }
+  | { readonly at: BytePath; readonly type: "zoneinfofs" }
 )
 
 interface FilesystemBudget {
@@ -125,6 +126,12 @@ export interface FilesystemRuntimeOptions {
   /** Only `tmpfsBytes`, the aggregate memory every tmpfs mount shares, is enforced. */
   readonly filesystemBudget?: Partial<Pick<FilesystemBudget, "tmpfsBytes">>
   readonly workspaceOwnership?: WorkspaceOwnershipOptions
+  /**
+   * Default IANA timezone identifier exposed via `/etc/localtime -> /usr/share/zoneinfo/<timezone>`.
+   * When omitted, resolves the host's ambient `Intl` timezone once (falling back to `"UTC"`).
+   * Invalid or non-matching explicit identifiers throw synchronously at runtime construction.
+   */
+  readonly timezone?: string
 }
 
 export interface OpenFile {

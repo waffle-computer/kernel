@@ -18,10 +18,67 @@ const NODE_MAGIC = 0x54504257 // "WBPT" little-endian
 const NODE_HEADER_BYTES = 24
 const NODE_CRC_OFFSET = BLOCK_SIZE - 4
 const NODE_BODY_LIMIT = NODE_CRC_OFFSET - NODE_HEADER_BYTES
+const NODE_MAGIC_OFFSET = 0
+const NODE_KIND_OFFSET = 4
+const NODE_LEVEL_OFFSET = 5
+const NODE_COUNT_OFFSET = 6
+const NODE_INCARNATION_OFFSET = 8
+const NODE_USED_END_OFFSET = 16
 const KIND_LEAF = 1
 const KIND_INTERNAL = 2
+const LEAF_ENTRY_HEADER_BYTES = 4
+const LEAF_VALUE_LEN_OFFSET = 2
+const INTERNAL_CHILD_HEADER_BYTES = 2
 const REF_ENCODED_BYTES = 20 // pbn(8) + incarnation(8) + crc(4)
+const REF_INCARNATION_OFFSET = 8
+const REF_CRC_OFFSET = 16
+const BYTE_MASK = 0xff
+const SHIFT_BYTE_1 = 8
+const SHIFT_BYTE_2 = 16
+const SHIFT_BYTE_3 = 24
+const WORD_BYTES = 4
+const PBN_HIGH_WORD_OFFSET = 4
+const PBN_HIGH_VALID_BITS = 11
+const U32_MASK_BIGINT = 0xffff_ffffn
+const U32_BITS_BIGINT = 32n
 export const MAX_TREE_HEIGHT = 16
+
+function writeU16Le(buf: Uint8Array, off: number, value: number): void {
+  buf[off] = value & BYTE_MASK
+  buf[off + 1] = (value >>> SHIFT_BYTE_1) & BYTE_MASK
+}
+
+function writeU32Le(buf: Uint8Array, off: number, value: number): void {
+  buf[off] = value & BYTE_MASK
+  buf[off + 1] = (value >>> SHIFT_BYTE_1) & BYTE_MASK
+  buf[off + 2] = (value >>> SHIFT_BYTE_2) & BYTE_MASK
+  buf[off + 3] = value >>> SHIFT_BYTE_3
+}
+
+function writeU64Le(buf: Uint8Array, off: number, value: bigint): void {
+  writeU32Le(buf, off, Number(value & U32_MASK_BIGINT))
+  writeU32Le(buf, off + WORD_BYTES, Number((value >> U32_BITS_BIGINT) & U32_MASK_BIGINT))
+}
+
+function readU16Le(buf: Uint8Array, off: number): number {
+  return buf[off]! | (buf[off + 1]! << SHIFT_BYTE_1)
+}
+
+function readU32Le(buf: Uint8Array, off: number): number {
+  return (
+    (buf[off]! |
+      (buf[off + 1]! << SHIFT_BYTE_1) |
+      (buf[off + 2]! << SHIFT_BYTE_2) |
+      (buf[off + 3]! << SHIFT_BYTE_3)) >>>
+    0
+  )
+}
+
+function readU64Le(buf: Uint8Array, off: number): bigint {
+  const lo = BigInt(readU32Le(buf, off))
+  const hi = BigInt(readU32Le(buf, off + WORD_BYTES))
+  return (hi << U32_BITS_BIGINT) | lo
+}
 
 export interface BTreeEntry {
   readonly key: Uint8Array
@@ -77,53 +134,64 @@ export interface BTreeStorage {
   nextIncarnation(): bigint
 }
 
+function encodeLeafBody(page: Uint8Array, entries: readonly BTreeEntry[]): number {
+  let pos = NODE_HEADER_BYTES
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!
+    const kLen = entry.key.byteLength
+    const vLen = entry.value.byteLength
+    const needed = LEAF_ENTRY_HEADER_BYTES + kLen + vLen
+    if (pos + needed > NODE_CRC_OFFSET) {
+      throw new VfsErrnoError(Errno.ERANGE, "B+tree leaf page overflow")
+    }
+    writeU16Le(page, pos, kLen)
+    writeU16Le(page, pos + LEAF_VALUE_LEN_OFFSET, vLen)
+    pos += LEAF_ENTRY_HEADER_BYTES
+    page.set(entry.key, pos)
+    pos += kLen
+    page.set(entry.value, pos)
+    pos += vLen
+  }
+  return pos
+}
+
+function encodeInternalBody(page: Uint8Array, children: readonly InternalChild[]): number {
+  const view = new DataView(page.buffer, page.byteOffset, page.byteLength)
+  let pos = NODE_HEADER_BYTES
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i]!
+    const kLen = child.key.byteLength
+    const needed = INTERNAL_CHILD_HEADER_BYTES + kLen + REF_ENCODED_BYTES
+    if (pos + needed > NODE_CRC_OFFSET) {
+      throw new VfsErrnoError(Errno.ERANGE, "B+tree internal page overflow")
+    }
+    writeU16Le(page, pos, kLen)
+    pos += INTERNAL_CHILD_HEADER_BYTES
+    page.set(child.key, pos)
+    pos += kLen
+    view.setBigUint64(pos, child.ref.pbn, true)
+    view.setBigUint64(pos + REF_INCARNATION_OFFSET, child.ref.incarnation, true)
+    writeU32Le(page, pos + REF_CRC_OFFSET, child.ref.crc >>> 0)
+    pos += REF_ENCODED_BYTES
+  }
+  return pos
+}
+
 function encodeBTreePageWithCrc(
   node: BTreeNode,
   incarnation: bigint,
 ): { readonly page: Uint8Array; readonly crc: number } {
   const page = new Uint8Array(BLOCK_SIZE)
-  const view = new DataView(page.buffer)
-  view.setUint32(0, NODE_MAGIC, true)
-  page[4] = node.kind === "leaf" ? KIND_LEAF : KIND_INTERNAL
-  page[5] = node.level
-  view.setUint16(6, node.kind === "leaf" ? node.entries.length : node.children.length, true)
-  view.setBigUint64(8, incarnation, true)
-  let pos = NODE_HEADER_BYTES
-
-  if (node.kind === "leaf") {
-    for (const entry of node.entries) {
-      const needed = 4 + entry.key.byteLength + entry.value.byteLength
-      if (pos + needed > NODE_CRC_OFFSET) {
-        throw new VfsErrnoError(Errno.ERANGE, "B+tree leaf page overflow")
-      }
-      view.setUint16(pos, entry.key.byteLength, true)
-      view.setUint16(pos + 2, entry.value.byteLength, true)
-      pos += 4
-      page.set(entry.key, pos)
-      pos += entry.key.byteLength
-      page.set(entry.value, pos)
-      pos += entry.value.byteLength
-    }
-  } else {
-    for (const child of node.children) {
-      const needed = 2 + child.key.byteLength + REF_ENCODED_BYTES
-      if (pos + needed > NODE_CRC_OFFSET) {
-        throw new VfsErrnoError(Errno.ERANGE, "B+tree internal page overflow")
-      }
-      view.setUint16(pos, child.key.byteLength, true)
-      pos += 2
-      page.set(child.key, pos)
-      pos += child.key.byteLength
-      view.setBigUint64(pos, child.ref.pbn, true)
-      view.setBigUint64(pos + 8, child.ref.incarnation, true)
-      view.setUint32(pos + 16, child.ref.crc >>> 0, true)
-      pos += REF_ENCODED_BYTES
-    }
-  }
-
-  view.setUint32(16, pos, true) // used byte end
+  const isLeaf = node.kind === "leaf"
+  writeU32Le(page, NODE_MAGIC_OFFSET, NODE_MAGIC)
+  page[NODE_KIND_OFFSET] = isLeaf ? KIND_LEAF : KIND_INTERNAL
+  page[NODE_LEVEL_OFFSET] = node.level
+  writeU16Le(page, NODE_COUNT_OFFSET, isLeaf ? node.entries.length : node.children.length)
+  writeU64Le(page, NODE_INCARNATION_OFFSET, incarnation)
+  const pos = isLeaf ? encodeLeafBody(page, node.entries) : encodeInternalBody(page, node.children)
+  writeU32Le(page, NODE_USED_END_OFFSET, pos)
   const checksum = crc32(page, 0, NODE_CRC_OFFSET)
-  view.setUint32(NODE_CRC_OFFSET, checksum, true)
+  writeU32Le(page, NODE_CRC_OFFSET, checksum)
   return { page, crc: checksum }
 }
 
@@ -136,34 +204,32 @@ function decodeBTreePage(
   if (page.byteLength !== BLOCK_SIZE) {
     throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "B+tree page is not 4 KiB")
   }
-  const view = new DataView(page.buffer, page.byteOffset, page.byteLength)
   const actualCrc = crc32(page, 0, NODE_CRC_OFFSET)
-  const storedCrc = view.getUint32(NODE_CRC_OFFSET, true)
+  const storedCrc = readU32Le(page, NODE_CRC_OFFSET)
   if (actualCrc !== storedCrc || actualCrc !== expected.crc >>> 0) {
     throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "B+tree page CRC mismatch")
   }
-  if (view.getUint32(0, true) !== NODE_MAGIC) {
+  if (readU32Le(page, NODE_MAGIC_OFFSET) !== NODE_MAGIC) {
     throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Invalid B+tree page magic")
   }
-  const inc = view.getBigUint64(8, true)
+  const inc = readU64Le(page, NODE_INCARNATION_OFFSET)
   if (inc !== expected.incarnation) {
     throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "B+tree page incarnation mismatch")
   }
-  const kind = page[4]
-  const level = page[5]!
-  const count = view.getUint16(6, true)
-  const usedEnd = view.getUint32(16, true)
+  const kind = page[NODE_KIND_OFFSET]
+  const level = page[NODE_LEVEL_OFFSET]!
+  const count = readU16Le(page, NODE_COUNT_OFFSET)
+  const usedEnd = readU32Le(page, NODE_USED_END_OFFSET)
   if (usedEnd < NODE_HEADER_BYTES || usedEnd > NODE_CRC_OFFSET) {
     throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "B+tree page length out of bounds")
   }
-  if (kind === KIND_LEAF) return decodeLeafBody(page, view, count, usedEnd, validateKey)
-  if (kind === KIND_INTERNAL) return decodeInternalBody(page, view, level, count, usedEnd)
+  if (kind === KIND_LEAF) return decodeLeafBody(page, count, usedEnd, validateKey)
+  if (kind === KIND_INTERNAL) return decodeInternalBody(page, level, count, usedEnd)
   throw new CorruptDiskError(VfsErrorCode.CorruptDisk, `Unknown B+tree node kind: ${kind}`)
 }
 
 function decodeLeafBody(
   page: Uint8Array,
-  view: DataView,
   count: number,
   usedEnd: number,
   validateKey?: (key: Uint8Array) => void,
@@ -171,11 +237,12 @@ function decodeLeafBody(
   const entries: BTreeEntry[] = []
   let pos = NODE_HEADER_BYTES
   for (let i = 0; i < count; i++) {
-    if (pos + 4 > usedEnd)
+    if (pos + LEAF_ENTRY_HEADER_BYTES > usedEnd) {
       throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Truncated leaf header")
-    const kLen = view.getUint16(pos, true)
-    const vLen = view.getUint16(pos + 2, true)
-    pos += 4
+    }
+    const kLen = readU16Le(page, pos)
+    const vLen = readU16Le(page, pos + LEAF_VALUE_LEN_OFFSET)
+    pos += LEAF_ENTRY_HEADER_BYTES
     if (pos + kLen + vLen > usedEnd) {
       throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Truncated leaf entry")
     }
@@ -191,27 +258,30 @@ function decodeLeafBody(
 
 function decodeInternalBody(
   page: Uint8Array,
-  view: DataView,
   level: number,
   count: number,
   usedEnd: number,
 ): InternalNode {
+  const view = new DataView(page.buffer, page.byteOffset, page.byteLength)
   const children: InternalChild[] = []
   let pos = NODE_HEADER_BYTES
   for (let i = 0; i < count; i++) {
-    if (pos + 2 > usedEnd)
+    if (pos + INTERNAL_CHILD_HEADER_BYTES > usedEnd) {
       throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Truncated internal header")
-    const kLen = view.getUint16(pos, true)
-    pos += 2
+    }
+    const kLen = readU16Le(page, pos)
+    pos += INTERNAL_CHILD_HEADER_BYTES
     if (pos + kLen + REF_ENCODED_BYTES > usedEnd) {
       throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Truncated internal child")
     }
     const key = page.slice(pos, pos + kLen)
     pos += kLen
     const pbn = view.getBigUint64(pos, true)
-    unpackPbn(pbn)
-    const incarnation = view.getBigUint64(pos + 8, true)
-    const crc = view.getUint32(pos + 16, true)
+    if (readU32Le(page, pos + PBN_HIGH_WORD_OFFSET) >>> PBN_HIGH_VALID_BITS !== 0) {
+      unpackPbn(pbn)
+    }
+    const incarnation = view.getBigUint64(pos + REF_INCARNATION_OFFSET, true)
+    const crc = readU32Le(page, pos + REF_CRC_OFFSET)
     pos += REF_ENCODED_BYTES
     children.push({ key, ref: { pbn, incarnation, crc } })
   }

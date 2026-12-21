@@ -152,6 +152,7 @@ import {
 export { FilesystemStartupStopError }
 import { chmodOnHost } from "../vfs/worker/write-file-options.js"
 import { rootMachineId } from "../core/synthetic-files.js"
+import { resolveAmbientTimeZone, validateExplicitTimeZone } from "../core/tz/index.js"
 
 import type {
   LazyPathMaterializer,
@@ -235,6 +236,7 @@ export class SharedFilesystem {
   readonly producerMemories = new ProducerMemoryRegistry()
   readonly rootIdentity: VfsIdentity
   readonly machineId: string | undefined
+  readonly timezone: string
   /** Spec §12 mount manager over the kernel Worker's namespace. */
   readonly mounts: MountManager
   ownershipLost = false
@@ -405,6 +407,10 @@ export class SharedFilesystem {
         })
       : storage === StorageBackend.OPFS
     this.machineId = rootMachineId(options.machineId, rootIsDiskfs)
+    this.timezone =
+      options.timezone !== undefined
+        ? validateExplicitTimeZone(options.timezone)
+        : resolveAmbientTimeZone()
     this.embedderKernel = embedderKernel
     this.onStateChange = options.onStateChange
     this.descriptor = getVfsDescriptor(storage)
@@ -471,6 +477,7 @@ export class SharedFilesystem {
         {
           mounts,
           bootEpochNs: this.bootEpochNs,
+          timezone: this.timezone,
           eventNotify: this.coreBackings.eventNotify,
           ...(options.filesystemBudget?.tmpfsBytes !== undefined
             ? { tmpfsBytes: options.filesystemBudget.tmpfsBytes }

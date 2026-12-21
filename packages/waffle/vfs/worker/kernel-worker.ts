@@ -4,6 +4,7 @@ import { encodeBytePath, type ParsedBytePath } from "../bytes.js"
 import { admitAfterExitLock } from "./exit-lock.js"
 import { ensureTtyTableBootTime, type TtyTableView } from "../../proc/tty/table.js"
 import { DevfsDriver } from "../devfs.js"
+import { ZoneinfoDriver } from "../shared/zoneinfofs.js"
 import { DiskfsDriver } from "../diskfs/engine.js"
 import { abortError, raceAbort } from "../diskfs/opfs-probe.js"
 import { diskVolumeId, WorkspaceBusy } from "../diskfs/workspace-lock.js"
@@ -1208,6 +1209,7 @@ export class VfsKernelWorkerHost {
       this.dispatcher.setEventNotify(config.eventNotify)
     }
     if (config.bootEpochNs !== undefined) installBootEpoch(config.bootEpochNs)
+    if (config.timezone !== undefined) this.engine.setTimezone(config.timezone)
     if (config.tmpfsBytes !== undefined) this.tmpfsBudget = new TmpfsBudget(config.tmpfsBytes)
     validateKernelMemory(config)
     const mounts = config.mounts
@@ -1241,6 +1243,7 @@ export class VfsKernelWorkerHost {
     }
     try {
       await this.retireHostMounts()
+      await this.engine.retireZoneinfoMounts()
     } catch (cleanup) {
       const message = `${String(failure)} (host cleanup failed: ${String(cleanup)})`
       if (isVfsErrnoError(failure)) return new VfsErrnoError(failure.errno, message)
@@ -1286,6 +1289,18 @@ export class VfsKernelWorkerHost {
         type: spec.type,
         createMountPoint: spec.createMountPoint ?? true,
       })
+    }
+    if (spec.type === DriverKind.ZONEINFOFS) {
+      const driver = new ZoneinfoDriver({ bootTimeNs: bootEpochNs() })
+      return this.engine.mount(
+        {
+          at: spec.at,
+          driver,
+          type: DriverKind.ZONEINFOFS,
+          createMountPoint: spec.createMountPoint ?? true,
+        },
+        HOST_CREATE_CALLER,
+      )
     }
     if (spec.type === DriverKind.HOST) {
       return this.hostDirectories!.mount(this.engine, spec, this.lifetime.signal)
@@ -1642,6 +1657,7 @@ export class VfsKernelWorkerHost {
     this.ttyTables.clear()
     this.procfs.clear()
     await attempt(() => this.retireHostMounts())
+    await attempt(() => this.engine.retireZoneinfoMounts())
     await this.closeOwnedDisks()
     for (const [{ workspace }, causes] of this.closeFailures)
       failures.push(workspaceFailure(workspace, causes))

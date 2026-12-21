@@ -14,5 +14,10 @@ export { TmpfsBudget, TmpfsDriver } from "./tmpfs.js"
 export { ProcfsDriver } from "./procfs.js"
 export type { ProcfsProcessSnapshot } from "./procfs-files.js"
 export { DevfsDriver } from "./devfs.js"
+export {
+  ZoneinfoDriver,
+  ZONEINFOFS_MOUNT_FLAGS,
+  type ZoneinfoDriverOptions,
+} from "./shared/zoneinfofs.js"
 export { type VfsRootedFilesystem } from "./rooted.js"
 export { VfsEngine } from "./engine.js"

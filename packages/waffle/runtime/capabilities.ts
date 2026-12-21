@@ -193,6 +193,7 @@ const filesystemCapabilities = {
   reconcile: CapabilityKind.async,
   state: CapabilityKind.readonly,
   machineId: CapabilityKind.readonly,
+  timezone: CapabilityKind.readonly,
   vfs: CapabilityKind.readonly,
   ownershipLost: CapabilityKind.readonly,
   onOwnershipLost: CapabilityKind.callback,

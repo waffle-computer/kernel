@@ -42,6 +42,7 @@ import type { DescriptionCellBinding } from "./endpoint-resource.js"
 import type { PinWordRegistry } from "./slot-table.js"
 import { socketKernelRightsToWasiMask, socketWasiRightsToKernelMask } from "./socket-rights.js"
 import { NodeKinds } from "../../core/node-kinds.js"
+import { OpenAccess } from "../../core/open-access.js"
 import { DeviceEndpoint, ENDPOINT_RESOURCE, type PipeDirection } from "../../core/slot-kind.js"
 import {
   finalLinkErrno,
@@ -213,8 +214,10 @@ class StagedNamespaceWalker {
   private readonly root: WalkNode
   private readonly rootId: DirId
   private readonly finalLink: FinalLinkMode
+  private readonly pathOnly: boolean
   private readonly directory: boolean
   private readonly create: boolean
+  private readonly originalPath: string
   private readonly reserved: ReservedDirs = {}
   private reservedLoaded = false
   private current: WalkNode
@@ -242,10 +245,12 @@ class StagedNamespaceWalker {
       record: rootRecord,
     }
     this.current = start
+    this.originalPath = path
     this.pending = path.split("/")
     if (options.create && options.exclusive) this.finalLink = "exclusive-create"
     else if (!options.noFollow) this.finalLink = "follow"
     else this.finalLink = "nofollow"
+    this.pathOnly = options.access === OpenAccess.PATH
     this.directory = options.directory === true
     this.create = options.create === true
   }
@@ -318,7 +323,10 @@ class StagedNamespaceWalker {
   private async step(part: string): Promise<WalkOutcome | undefined> {
     this.checkCurrentSearch()
     if (this.create && this.isFinal() && this.hasTrailingSlash()) this.refuseSlashedCreate(part)
-    const etcEntry = part === "." || servedSyntheticFile(part, this.ctx.hasMachineId) !== undefined
+    const etcEntry =
+      part === "." ||
+      this.ctx.engine.isVirtualLocaltimeName(part) ||
+      servedSyntheticFile(part, this.ctx.hasMachineId) !== undefined
     if (this.current.syntheticEtc && !etcEntry) {
       throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
     }
@@ -540,6 +548,9 @@ class StagedNamespaceWalker {
     nextPrefix: string | undefined,
     part: string,
   ): Promise<WalkOutcome | undefined> {
+    if (this.ctx.engine.isVirtualLocaltimeName(part) && (await this.isEtcDir())) {
+      return this.stepVirtualLocaltime()
+    }
     const file = servedSyntheticFile(part, this.ctx.hasMachineId)
     if (file !== undefined && (await this.isEtcDir())) {
       if (!this.isFinal()) throw new VfsErrnoError(Errno.ENOTDIR, "Not a directory")
@@ -563,6 +574,24 @@ class StagedNamespaceWalker {
       }
     }
     throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
+  }
+
+  private stepVirtualLocaltime(): WalkOutcome | undefined {
+    if (this.isFinal()) {
+      if (this.pathOnly && this.finalLink === "nofollow") {
+        return { kind: "physical", dir: this.ctx.cwd, path: this.originalPath }
+      }
+      this.refuseFinalLink()
+    }
+    if (++this.expansions > SYMLOOP_MAX) {
+      throw new VfsErrnoError(Errno.ELOOP, "Too many levels of symbolic links")
+    }
+    const target = this.ctx.engine.virtualLocaltimeTarget()
+    const rest = this.pending.slice(this.offset)
+    this.restart(this.root)
+    this.pending = target.split("/").concat(rest)
+    this.offset = 0
+    return undefined
   }
 
   private isSyntheticDir(prefix: string | undefined): boolean {

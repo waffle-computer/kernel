@@ -12,7 +12,13 @@ import {
   inspectStaticCommand,
   threadModuleDeclaration,
 } from "../memory/declarations.js"
-import { WasmElemSegment, WasmOp, WasmSection, WasmValType } from "../memory/wasm-format.js"
+import {
+  WasmAtomic,
+  WasmElemSegment,
+  WasmOp,
+  WasmSection,
+  WasmValType,
+} from "../memory/wasm-format.js"
 import { inspectInitializer } from "../interrupt/threaded-initializer.js"
 import { i32Const, uleb } from "./fixtures/n1-wasm-programs.js"
 import { ExecutableFormatError } from "../proc/start-errno.js"
@@ -293,3 +299,56 @@ test.each([WasmSection.Table, WasmSection.Element, WasmSection.Global, WasmSecti
     expect(() => inspectSection(id, (section) => section.concat(0))).toThrow(ExecutableFormatError)
   },
 )
+
+test("scans past memory.grow and rejects disallowed policy opcodes in function bodies", () => {
+  const target = [0x41, 0, 0x41, 8, 0xfc, 8, 1, 0, 0x0b]
+  const patchBody = (section: number[], replacement: readonly number[]) => {
+    const at = Buffer.from(section).indexOf(new Uint8Array(target))
+    expect(at).toBeGreaterThan(0)
+    expect(replacement.length).toBe(target.length)
+    return section.slice(0, at).concat(replacement, section.slice(at + target.length))
+  }
+  expect(() =>
+    inspectSection(WasmSection.Code, (section, start) =>
+      patchBody(
+        section,
+        [WasmOp.MemoryGrow, 0, WasmOp.Drop, WasmOp.Call].concat(start, [
+          WasmOp.Nop,
+          WasmOp.Nop,
+          WasmOp.Nop,
+          WasmOp.End,
+        ]),
+      ),
+    ),
+  ).toThrow("re-entered initializer")
+  expect(() =>
+    inspectSection(WasmSection.Code, (section) =>
+      patchBody(section, [
+        WasmOp.TableSet,
+        0,
+        WasmOp.Nop,
+        WasmOp.Nop,
+        WasmOp.Nop,
+        WasmOp.Nop,
+        WasmOp.Nop,
+        WasmOp.Nop,
+        WasmOp.End,
+      ]),
+    ),
+  ).toThrow("mutable table")
+  expect(() =>
+    inspectSection(WasmSection.Code, (section) =>
+      patchBody(section, [
+        WasmOp.PrefixAtomic,
+        WasmAtomic.Wait32,
+        2,
+        0,
+        WasmOp.Nop,
+        WasmOp.Nop,
+        WasmOp.Nop,
+        WasmOp.Nop,
+        WasmOp.End,
+      ]),
+    ),
+  ).toThrow("unsupervised wait")
+})

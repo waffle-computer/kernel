@@ -1,7 +1,41 @@
 import { fileURLToPath } from "node:url"
 import { expect, test } from "bun:test"
 import { OWNED_CLEANUP_MS } from "../scripts/owned-command.ts"
+import { assertUniformBytes } from "../tooling/network-growth.ts"
 import { SubprocessBudget } from "./owned-subprocess.ts"
+
+const PAGE_BYTES = 65_536
+
+test("assertUniformBytes accepts matching slices across alignment, chunk and resizable boundaries", () => {
+  const fixed = new ArrayBuffer(PAGE_BYTES + 193)
+  new Uint8Array(fixed).fill(0x5a)
+  assertUniformBytes(fixed, 0, 0, 0x5a)
+  assertUniformBytes(fixed, 3, 1, 0x5a)
+  assertUniformBytes(fixed, 3, PAGE_BYTES - 17, 0x5a)
+  assertUniformBytes(fixed, 0, PAGE_BYTES, 0x5a)
+  assertUniformBytes(fixed, 7, PAGE_BYTES + 137, 0x15a)
+  const resizable = new ArrayBuffer(128, { maxByteLength: PAGE_BYTES * 2 })
+  new Uint8Array(resizable).fill(0x3c)
+  assertUniformBytes(resizable, 5, 117, 0x3c)
+  resizable.resize(PAGE_BYTES + 64)
+  new Uint8Array(resizable).fill(0xc3)
+  assertUniformBytes(resizable, 11, PAGE_BYTES + 33, 0xc3)
+})
+
+test("assertUniformBytes reports exact offset and byte values on mismatch", () => {
+  const buffer = new ArrayBuffer(PAGE_BYTES + 128)
+  const view = new Uint8Array(buffer)
+  view.fill(0x2a)
+  view[3] = 0x2b
+  expect(() => assertUniformBytes(buffer, 3, 64, 0x2a)).toThrow(
+    "Byte mismatch at offset 0 of 64: expected 42, got 43",
+  )
+  view[3] = 0x2a
+  view[3 + PAGE_BYTES + 19] = 0x99
+  expect(() => assertUniformBytes(buffer, 3, PAGE_BYTES + 64, 0x2a)).toThrow(
+    `Byte mismatch at offset ${PAGE_BYTES + 19} of ${PAGE_BYTES + 64}: expected 42, got 153`,
+  )
+})
 
 // Each control runs in an owned child process whose limit is only a hang guard; speed is not
 // what it checks. Under stress-ng the slowest runs took 88 s (wasm) and 293 s (buffer, about 16 s

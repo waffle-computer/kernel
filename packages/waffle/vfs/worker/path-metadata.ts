@@ -8,6 +8,7 @@ import type { VfsRootedFilesystem } from "../rooted.js"
 import { ROOT_CALLER, type DirectoryEntry, type InodeId, type PathStat } from "../types.js"
 import type { Entry, EntryMetadata, HostResolvedPath } from "./protocol.js"
 import { NodeKinds } from "../../core/node-kinds.js"
+import { isVirtualLocaltimeRecord, VIRTUAL_LOCALTIME_PATH } from "../shared/virtual-localtime.js"
 
 export async function lookupPath(engine: VfsEngine, path: string): Promise<Entry | undefined> {
   const raw = encodeBytePath(path)
@@ -39,13 +40,8 @@ export async function lookupPath(engine: VfsEngine, path: string): Promise<Entry
 }
 
 export async function readlinkPath(engine: VfsEngine, path: string): Promise<string> {
-  const parent = await engine.openParentRootForPath(encodeBytePath(path), ROOT_CALLER)
-  try {
-    const bytes = await parent.parentRoot.readlink(parent.leaf)
-    return decodePathBytes(bytes)
-  } finally {
-    await parent.parentRoot.close()
-  }
+  const bytes = await engine.readlinkPath(encodeBytePath(path), ROOT_CALLER)
+  return decodePathBytes(bytes)
 }
 
 /**
@@ -59,28 +55,38 @@ export async function resolvePath(
   if (!path.startsWith("/")) {
     throw new VfsErrnoError(Errno.EINVAL, "Path resolution requires an absolute path")
   }
-  let stat: PathStat
+  const host = engine.wasiOpsHost()
+  let target: Awaited<ReturnType<typeof host.resolve>>
   try {
-    stat = await engine.statPath(encodeBytePath(path), { follow: false })
+    target = await host.resolve(encodeBytePath(path), host.policyFor(ROOT_CALLER, false))
   } catch (err) {
     if (isVfsErrnoError(err) && err.errno === Errno.ENOENT) return undefined
     throw err
   }
+  if (target.kind === "missing") return undefined
+  const { inode } = target
   const canonical = async (raw: string) =>
     decodePathBytes(await realpathAt(engine, encodeBytePath(raw)))
-  if (stat.kind === NodeKinds.DIRECTORY) return { path: await canonical(path), kind: "dir" }
+  if (inode.kind === NodeKinds.DIRECTORY) return { path: await canonical(path), kind: "dir" }
+  if (isVirtualLocaltimeRecord(inode)) {
+    return {
+      path: VIRTUAL_LOCALTIME_PATH,
+      kind: NodeKinds.SYMLINK,
+      target: decodePathBytes(host.readVirtualLocaltime().target),
+    }
+  }
   // A non-directory leaf is a real name: no trailing slash, `.` or `..` survived the walk.
   const slash = path.lastIndexOf("/")
   const parent = await canonical(path.slice(0, slash) || "/")
   const resolved = `${parent === "/" ? "" : parent}/${path.slice(slash + 1)}`
-  if (stat.kind === NodeKinds.SYMLINK) {
+  if (inode.kind === NodeKinds.SYMLINK) {
     return {
       path: resolved,
       kind: NodeKinds.SYMLINK,
       target: await readlinkPath(engine, resolved),
     }
   }
-  return { path: resolved, kind: leafKind(stat.kind) }
+  return { path: resolved, kind: leafKind(inode.kind) }
 }
 
 function entryTimes(stat: Pick<PathStat, "ino" | "mtimeNs" | "ctimeNs">) {

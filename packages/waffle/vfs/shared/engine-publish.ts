@@ -20,9 +20,15 @@ import type {
   CallerContext,
   CommitReceipt,
   FilesystemDriver,
+  InodeId,
   InodeRecord,
   MountId,
 } from "../types.js"
+import {
+  isLocaltimeComponent,
+  isVirtualEtcParentRecord,
+  type VirtualLocaltimeView,
+} from "./virtual-localtime.js"
 import { retryVanishedInode } from "../walk-retry.js"
 import type { MutationWatchEvent } from "../watch.js"
 
@@ -44,6 +50,7 @@ export interface EnginePublishHost {
     caller: CallerContext,
     followFinal: boolean,
     absoluteSymlinks: ResolvePolicy["absoluteSymlinks"],
+    virtualEtcParent?: boolean,
   ): ResolvePolicy
   unconfinedPolicy(root: MountNode, caller: CallerContext, followFinal: boolean): ResolvePolicy
   resolveExisting(
@@ -59,6 +66,8 @@ export interface EnginePublishHost {
     writePressure?: AcceptedWritePressure,
   ): Promise<void>
   emitWatchDurable(driver: FilesystemDriver, receipt: CommitReceipt): Promise<void>
+  virtualLocaltime(): VirtualLocaltimeView
+  isVirtualLocaltimeSlot(mountId: MountId, parentIno: InodeId, leaf: Uint8Array): Promise<boolean>
 }
 
 export interface PathPublishInspectOptions {
@@ -84,7 +93,14 @@ export function runRootedPublishOp<T>(
     await reg.assertLive()
     const mount = host.requireActiveMount(reg.mountId)
     if (mount.flags.readOnly) throw new VfsErrnoError(Errno.EROFS, "Mount is read-only")
-    const policy = host.confinedPolicy(mount, reg.rootInode, reg.caller, true, reg.absoluteSymlinks)
+    const policy = host.confinedPolicy(
+      mount,
+      reg.rootInode,
+      reg.caller,
+      true,
+      reg.absoluteSymlinks,
+      reg.virtualEtcParent,
+    )
     const raw = typeof path === "function" ? await path() : encodeBytePath(path)
     const initial = await host.resolveParentAndLeaf(raw, policy)
     const target = options.followFinalSymlink
@@ -97,11 +113,16 @@ export function runRootedPublishOp<T>(
               ...policy,
               startMount: cur.mount,
               startDir: cur.parent.ino,
+              startVirtualEtcParent: isVirtualEtcParentRecord(cur.parent),
             })
             return { ...res, driver: res.mount.driver }
           },
+          virtualLocaltimeReader(host),
         )
       : initial
+    if (isVirtualEtcParentRecord(target.parent)) {
+      throw new VfsErrnoError(Errno.ENOENT, "Physical /etc directory does not exist")
+    }
     if (options.requireParentWrite !== false) {
       checkInodeAccess(reg.caller, target.parent, ACCESS_WRITE | ACCESS_EXEC, target.mount.flags)
     }
@@ -169,7 +190,7 @@ export function runPathPublishOp<T>(
       throw error
     })
     if (target.mount.flags.readOnly) throw new VfsErrnoError(Errno.EROFS, "Mount is read-only")
-    if (options.requireParentWrite !== false) {
+    if (options.requireParentWrite !== false && !isVirtualEtcParentRecord(target.parent)) {
       checkInodeAccess(
         options.caller,
         target.parent,
@@ -206,6 +227,7 @@ async function resolvePathPublishTarget(
         ...policy,
         startMount: cur.mount,
         startDir: cur.parent.ino,
+        startVirtualEtcParent: isVirtualEtcParentRecord(cur.parent),
       }
       const next = await resolveUnconfinedLeaf(host, nextPath, nextPolicy, Errno.EISDIR)
       return {
@@ -214,7 +236,19 @@ async function resolvePathPublishTarget(
         trailingSlash: cur.trailingSlash || next.trailingSlash,
       }
     },
+    virtualLocaltimeReader(host),
   )
+}
+
+function virtualLocaltimeReader(host: EnginePublishHost) {
+  return async (cur: PublishTarget) => {
+    const isVirtual = isVirtualEtcParentRecord(cur.parent)
+      ? isLocaltimeComponent(cur.leaf)
+      : await host.isVirtualLocaltimeSlot(cur.mount.id, cur.parent.ino, cur.leaf)
+    if (!isVirtual) return undefined
+    const view = host.virtualLocaltime()
+    return { target: view.readlink().target, entryVersion: view.entryVersion }
+  }
 }
 
 async function resolveUnconfinedLeaf(
@@ -238,6 +272,7 @@ async function executePublishCallback<T>(
   target: PublishTarget,
   fn: (ctx: RootedPublishContext) => Promise<T>,
 ): Promise<T> {
+  const compactChain = compactLinkChainTag(target.linkChainTag)
   const result = await fn({
     turn,
     mountId: target.mount.id,
@@ -245,7 +280,14 @@ async function executePublishCallback<T>(
     parent: target.parent,
     leaf: target.leaf,
     trailingSlash: target.trailingSlash,
-    linkChainTag: compactLinkChainTag(target.linkChainTag),
+    linkChainTag: compactChain,
+    isVirtualLocaltimeSlot: () =>
+      isVirtualEtcParentRecord(target.parent)
+        ? Promise.resolve(isLocaltimeComponent(target.leaf))
+        : host.isVirtualLocaltimeSlot(target.mount.id, target.parent.ino, target.leaf),
+    assertVirtualLocaltimeVersion: (expected) =>
+      host.virtualLocaltime().assertVersionMatches(expected, compactChain),
+    virtualLocaltimeSize: () => BigInt(host.virtualLocaltime().targetBytes.byteLength),
     hasWritePressure: () => host.hasWritePressure(),
     emitMutation: (kind, entryKind, inode, file, mutation, parentInode, name, writePressure) =>
       host.emitMutationAndInvalidate(

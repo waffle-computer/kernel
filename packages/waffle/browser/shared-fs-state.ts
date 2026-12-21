@@ -69,6 +69,8 @@ export interface SharedFilesystemOptions {
   readonly opfsIo?: () => Worker
   /** Optional explicit 32-char lowercase hex machine-id(5) served via `/etc/machine-id`. */
   readonly machineId?: string
+  /** Optional explicit IANA timezone identifier served via `/etc/localtime -> /usr/share/zoneinfo/<timezone>`. */
+  readonly timezone?: string
   /** Called whenever lifecycle state changes. */
   readonly onStateChange?: SharedFilesystemStateObserver
   /**

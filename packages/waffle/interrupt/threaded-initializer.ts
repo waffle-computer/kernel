@@ -1,5 +1,11 @@
 import type { InitializerGuard, inspectStaticCommand } from "../memory/declarations.js"
-import { Cursor, instruction, skipLocals } from "../memory/code.js"
+import {
+  Cursor,
+  instruction,
+  scanFunctionBody,
+  skipLocals,
+  type CodePolicy,
+} from "../memory/code.js"
 import { decodeWasmLimits } from "../memory/limits.js"
 import { PAGE_BYTES } from "../memory/wasm-pages.js"
 import {
@@ -337,6 +343,13 @@ function functionBodies(command: Command) {
       const length = code.leb()
       return new Cursor(code.bytes.subarray(code.at, code.at + length), invalid)
     },
+    scan(index: number, policy: CodePolicy) {
+      const offset = offsets[index - first]
+      check(offset !== undefined)
+      code.at = offset
+      const length = code.leb()
+      scanFunctionBody(code, code.at + length, policy)
+    },
   }
 }
 
@@ -347,7 +360,7 @@ export function inspectInitializer(command: Command, initialPages: number): Init
   checkElements(command, start)
   const { constants, countdown, mutableI32 } = globalFacts(command, start)
   const fatal = imports(command)
-  const { first, wait, body } = functionBodies(command)
+  const { first, wait, body, scan } = functionBodies(command)
   waitWrapper(body(wait), fatal + 1)
   waitWrapper(body(wait + 1), fatal + 2)
   adapter(
@@ -376,9 +389,7 @@ export function inspectInitializer(command: Command, initialPages: number): Init
   const policy = { start, template: layout.template }
   for (let index = first; index < wait; index++) {
     if (index === start) continue
-    const reader = body(index)
-    skipLocals(reader)
-    while (reader.at < reader.bytes.length) instruction(reader, policy)
+    scan(index, policy)
   }
   return Object.freeze({ address, complete: Guard.Complete })
 }

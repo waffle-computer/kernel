@@ -149,7 +149,9 @@ test("a host write that runs out of space keeps the previous bytes", async () =>
   expect(failed).toBeInstanceOf(VfsErrnoError)
   expect(await fs.readFile("/file")).toEqual(previous)
   // The failed write left no private staging file behind.
-  const leftovers = (await fs.listFiles("/")).filter((path) => !/^\/(dev|proc)\//u.test(path))
+  const leftovers = (await fs.listFiles("/")).filter(
+    (path) => !/^\/(dev|proc|usr\/share\/zoneinfo)\//u.test(path),
+  )
   expect(leftovers).toEqual(["/file"])
   expect(await fs.writeFile("/empty", new Uint8Array())).toBeUndefined()
   expect(await fs.readFile("/empty")).toEqual(new Uint8Array())

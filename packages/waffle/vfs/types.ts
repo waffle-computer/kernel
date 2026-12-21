@@ -127,7 +127,7 @@ export interface MountFlags {
   readonly nodev: boolean
 }
 
-export type MountType = "tmpfs" | "diskfs" | "procfs" | "devfs" | "host" | "bind"
+export type MountType = "tmpfs" | "diskfs" | "procfs" | "devfs" | "zoneinfofs" | "host" | "bind"
 
 /** The filesystem drivers a mount can name and a driver reports as its `kind`. */
 export const DriverKind = objectFreeze({
@@ -135,6 +135,7 @@ export const DriverKind = objectFreeze({
   DISKFS: "diskfs",
   PROCFS: "procfs",
   DEVFS: "devfs",
+  ZONEINFOFS: "zoneinfofs",
   HOST: "host",
 } as const)
 
@@ -388,6 +389,8 @@ export interface InodeRecord {
   readonly deviceId?: string
   /** A character device's number in musl's `dev_t` layout; absent for every other inode. */
   readonly rdev?: bigint
+  /** Internal virtual-node identity tag, never copied into public `InodeStat`/`PathStat`. */
+  readonly virtualKind?: "localtime" | "etc-parent"
 }
 
 export interface LookupResult {
@@ -533,7 +536,7 @@ export interface AppliedMutation {
  * so no driver method may call back into the VFS.
  */
 export interface FilesystemDriver {
-  readonly kind: "tmpfs" | "diskfs" | "procfs" | "devfs" | "host"
+  readonly kind: "tmpfs" | "diskfs" | "procfs" | "devfs" | "zoneinfofs" | "host"
   readonly volumeId: VolumeId
   readonly devId: bigint
   readonly rootInode: InodeId
