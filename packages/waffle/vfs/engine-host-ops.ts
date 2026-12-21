@@ -41,6 +41,7 @@ import {
   type VfsExecutableProbe,
 } from "./types.js"
 import { NodeKinds } from "../core/node-kinds.js"
+import { isVirtualLocaltimeInode } from "./shared/virtual-localtime.js"
 
 const MAX_ROLLBACK_RETRIES = 8
 
@@ -648,6 +649,7 @@ export async function statPathWithCacheabilityOp(
       ...bridge.unconfinedPolicy(root, caller, options.follow ?? true, options.cwd),
       onMountVisit,
     })
+    if (isVirtualLocaltimeInode(target.inode.ino)) cacheable = false
     return { kind: "stat", stat: toPathStat(target.inode, target.entryVersion), cacheable }
   } catch (err) {
     if (isVfsErrnoError(err) && err.errno === Errno.ENOENT) {

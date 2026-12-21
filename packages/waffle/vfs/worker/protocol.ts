@@ -170,6 +170,8 @@ export interface KernelWorkerInitConfig {
    * platform declares no budget.
    */
   readonly memoryBytes?: number
+  /** Resolved per-runtime IANA timezone ID for the virtual `/etc/localtime` fallback symlink. */
+  readonly timezone?: string
 }
 
 /** Controls only a filesystem that owns its kernel sends. Never sent on a guest lane. */

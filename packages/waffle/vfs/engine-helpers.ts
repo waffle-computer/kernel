@@ -41,9 +41,16 @@ import {
   type MountId,
   type MountType,
   type OpenOptions,
+  type ReadlinkResult,
   type RootSymlinkPolicy,
   RootBinding,
 } from "./types.js"
+import {
+  isLocaltimeComponent,
+  isVirtualEtcDirInode,
+  isVirtualLocaltimeInode,
+  virtualEtcParentRecord,
+} from "./shared/virtual-localtime.js"
 import { TmpfsDriver, type TmpfsBudget } from "./tmpfs.js"
 import type { MutationWatchEvent } from "./watch.js"
 import { NodeKinds } from "../core/node-kinds.js"
@@ -179,6 +186,10 @@ export interface WasiEngineHost {
   runMutation<T>(fn: () => Promise<T>): Promise<T>
   /** Empty the file an `O_TRUNC` open reached; a failure closes `file` and throws. */
   truncateOpened(file: VfsOpenFile, target: OpenTruncation): Promise<VfsOpenFile>
+  /** Read the symlink target for a virtual inode not stored in any backing driver. */
+  readVirtualLink(inode: InodeId): ReadlinkResult | undefined
+  /** Return virtual inode metadata when `inode` is a virtual `/etc/localtime` handle. */
+  virtualInodeRecord(inode: InodeId, dev: bigint): InodeRecord | undefined
   openParentRoot(
     rawPath: Uint8Array,
     caller: CallerContext,
@@ -371,9 +382,21 @@ async function createSpecialInodeInParent(
   caller: CallerContext,
   emitMutation: (event: MutationWatchEvent) => Promise<void>,
   requestedMode: number,
+  isVirtualLocaltimeSlot?: (
+    mountId: MountId,
+    parentIno: InodeId,
+    leaf: Uint8Array,
+  ) => Promise<boolean>,
 ): Promise<SocketNodeIdentity> {
+  if (isVirtualEtcDirInode(parent.ino)) {
+    if (isLocaltimeComponent(leaf)) throw existingEntry(kind)
+    throw new VfsErrnoError(Errno.ENOENT, "Parent directory does not exist")
+  }
   checkInodeAccess(caller, parent, ACCESS_EXEC, mount.flags)
   if (await mount.driver.lookup(caller, parent.ino, leaf)) throw existingEntry(kind)
+  if (isVirtualLocaltimeSlot && (await isVirtualLocaltimeSlot(mount.id, parent.ino, leaf))) {
+    throw existingEntry(kind)
+  }
   if (trailingSlash) throw new VfsErrnoError(Errno.ENOENT, "Trailing '/' names a directory")
   if (mount.flags.readOnly) throw new VfsErrnoError(Errno.EROFS, "Mount is read-only")
   checkInodeAccess(caller, parent, ACCESS_WRITE | ACCESS_EXEC, mount.flags)
@@ -448,6 +471,7 @@ export function buildSharedOfdState(
     // A path-only description of a FIFO is no FIFO end: it never meets the FIFO table.
     fifo: inode.kind === NodeKinds.FIFO && options.access !== OpenAccess.PATH,
     device: openedDevice(mount.driver, inode),
+    ...(isVirtualLocaltimeInode(inode.ino) ? { virtualInode: inode } : {}),
     append: Boolean(options.append),
     syncOnWrite: Boolean(options.sync),
     offset: 0n,
@@ -769,6 +793,11 @@ export function resolveMutationParent(
   policy: ResolvePolicy,
   followSource: boolean,
   resolveExisting: (path: Uint8Array, policy: ResolvePolicy) => Promise<ExistingTarget>,
+  resolveMissingEtcParent?: (
+    leaf: Uint8Array,
+    parentComps: readonly Uint8Array[],
+    parsedAbsolute: boolean,
+  ) => Promise<{ readonly mount: MountNode; readonly parent: InodeRecord } | undefined>,
 ) {
   if (followSource) return resolveLinkSource(rawPath, policy, resolveExisting)
   return resolveParentAndLeafTarget({
@@ -779,6 +808,7 @@ export function resolveMutationParent(
     startDir: policy.startDir,
     caller: policy.caller,
     resolveExistingParent: (parent) => resolveExisting(parent, { ...policy, followFinal: true }),
+    resolveMissingEtcParent,
   })
 }
 
@@ -817,6 +847,11 @@ async function resolveParentAndLeafTarget<
   readonly resolveExistingParent: (
     parentBytes: Uint8Array,
   ) => Promise<{ readonly mount: M; readonly inode: InodeRecord; readonly linkChainTag: string }>
+  readonly resolveMissingEtcParent?: (
+    leaf: Uint8Array,
+    parentComps: readonly Uint8Array[],
+    parsedAbsolute: boolean,
+  ) => Promise<{ readonly mount: M; readonly parent: InodeRecord } | undefined>
 }): Promise<{
   readonly mount: M
   readonly parent: InodeRecord
@@ -837,13 +872,40 @@ async function resolveParentAndLeafTarget<
   if (parentComps.length === 0) {
     mount = parsed.absolute ? params.rootMount : params.startMount
     const dirIno = parsed.absolute ? params.rootDir : params.startDir
+    if (isVirtualEtcDirInode(dirIno)) {
+      if (!isLocaltimeComponent(leaf)) {
+        throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
+      }
+      return {
+        mount,
+        parent: virtualEtcParentRecord(mount.driver.devId),
+        leaf,
+        trailingSlash: parsed.trailingSlash,
+        linkChainTag: "",
+      }
+    }
     parent = await mount.driver.getattr(params.caller, dirIno)
   } else {
     const parentBytes = joinPathComponents(parentComps, parsed.absolute)
-    const parentTarget = await params.resolveExistingParent(parentBytes)
-    mount = parentTarget.mount
-    parent = parentTarget.inode
-    linkChainTag = parentTarget.linkChainTag
+    try {
+      const parentTarget = await params.resolveExistingParent(parentBytes)
+      mount = parentTarget.mount
+      parent = parentTarget.inode
+      linkChainTag = parentTarget.linkChainTag
+    } catch (err) {
+      const virtualParent =
+        isVfsErrnoError(err) && err.errno === Errno.ENOENT && params.resolveMissingEtcParent
+          ? await params.resolveMissingEtcParent(leaf, parentComps, parsed.absolute)
+          : undefined
+      if (!virtualParent) throw err
+      return {
+        mount: virtualParent.mount,
+        parent: virtualParent.parent,
+        leaf,
+        trailingSlash: parsed.trailingSlash,
+        linkChainTag: "",
+      }
+    }
   }
   if (parent.kind !== NodeKinds.DIRECTORY) {
     throw new VfsErrnoError(Errno.ENOTDIR, "Parent path is not a directory")
@@ -1246,6 +1308,11 @@ export async function createSpecialNodeOnEngine(params: {
     readonly trailingSlash: boolean
   }>
   readonly emitMutation: (ev: MutationWatchEvent) => Promise<void>
+  readonly isVirtualLocaltimeSlot?: (
+    mountId: MountId,
+    parentIno: InodeId,
+    leaf: Uint8Array,
+  ) => Promise<boolean>
 }): Promise<SocketNodeIdentity> {
   return params.runSerialized(async () => {
     const res = await params.resolveParentAndLeaf(params.rawPath, params.policy)
@@ -1258,6 +1325,7 @@ export async function createSpecialNodeOnEngine(params: {
       params.caller,
       params.emitMutation,
       params.requestedMode,
+      params.isVirtualLocaltimeSlot,
     )
   })
 }
@@ -1277,20 +1345,30 @@ export function unlinkMountNode(
   mounts.delete(node.id)
 }
 
-export async function retireHostMountNodes(
+export async function retireMountNodesByKind(
+  kind: FilesystemDriver["kind"],
   mounts: Map<MountId, MountNode>,
   detachedMounts: Map<MountId, MountNode>,
   unlink: (node: MountNode) => void,
   finalize: (node: MountNode) => Promise<void>,
 ): Promise<void> {
   for (const table of [mounts, detachedMounts]) {
-    for (const node of table.values()) {
-      if (node.driver.kind !== DriverKind.HOST) continue
+    for (const node of Array.from(table.values())) {
+      if (node.driver.kind !== kind) continue
       if (node.detached) table.delete(node.id)
       else unlink(node)
       await finalize(node)
     }
   }
+}
+
+export async function retireHostMountNodes(
+  mounts: Map<MountId, MountNode>,
+  detachedMounts: Map<MountId, MountNode>,
+  unlink: (node: MountNode) => void,
+  finalize: (node: MountNode) => Promise<void>,
+): Promise<void> {
+  return retireMountNodesByKind(DriverKind.HOST, mounts, detachedMounts, unlink, finalize)
 }
 
 export function retainDirectoryTarget(

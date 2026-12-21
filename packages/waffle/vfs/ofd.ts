@@ -178,6 +178,8 @@ export interface SharedOfdState {
   readonly nodeKind: NodeKind
   readonly fifo: boolean
   readonly device: ReturnType<typeof openedDevice>
+  /** Immutable metadata for a path-only virtual inode not stored in the mount's driver. */
+  readonly virtualInode?: InodeRecord
   append: boolean
   readonly syncOnWrite: boolean
   offset: bigint
@@ -312,7 +314,7 @@ async function finishFinalOfdRelease(host: OfdHost, shared: SharedOfdState): Pro
   shared.rendered = undefined
   if (shared.description)
     closeDriverDescription(shared.mount.driver, shared.inode, shared.description)
-  shared.mount.driver.releaseOpen(shared.inode)
+  if (!shared.virtualInode) shared.mount.driver.releaseOpen(shared.inode)
   await host.releaseMountRef(shared.mount.id)
 }
 
@@ -389,6 +391,7 @@ export function createOpenFileHandle(
     },
     stat: () =>
       withInFlight(async () => {
+        if (shared.virtualInode) return toInodeStat(shared.virtualInode)
         const rec = await shared.mount.driver.getattr(caller, shared.inode)
         return toInodeStat(rec)
       }),

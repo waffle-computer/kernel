@@ -85,6 +85,7 @@ import type {
   TreeStage,
 } from "./types.js"
 import { NodeKinds } from "../../core/node-kinds.js"
+import { isVirtualEtcDirInode } from "../shared/virtual-localtime.js"
 import { OpenAccess } from "../../core/open-access.js"
 
 export interface PublicRootedInternals {
@@ -1013,7 +1014,18 @@ export class PublicRootedHandle implements RootedFilesystem {
         if (ctx.trailingSlash) {
           throw new VfsErrnoError(Errno.ENOTDIR, "Symlink destination cannot have trailing slash")
         }
-        const expectEntry = unwrapExpectEntry(options.ifVersion, ctx.linkChainTag)
+        if (isVirtualEtcDirInode(ctx.parent.ino)) {
+          throw new VfsErrnoError(Errno.ENOENT, "Physical /etc directory does not exist")
+        }
+        let expectEntry = unwrapExpectEntry(options.ifVersion, ctx.linkChainTag)
+        const existing = await ctx.driver.lookup(ROOT_CALLER, ctx.parent.ino, ctx.leaf)
+        if (!existing && (await ctx.isVirtualLocaltimeSlot())) {
+          if (options.exclusive) throw new VfsErrnoError(Errno.EEXIST, "File exists")
+          if (options.ifVersion) {
+            ctx.assertVirtualLocaltimeVersion(options.ifVersion)
+            expectEntry = undefined
+          }
+        }
         if (ctx.driver instanceof DiskfsDriver) {
           const updated = await ctx.driver.replaceSymlinkWithReceipt(
             ctx.parent.ino,

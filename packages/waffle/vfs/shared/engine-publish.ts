@@ -20,9 +20,11 @@ import type {
   CallerContext,
   CommitReceipt,
   FilesystemDriver,
+  InodeId,
   InodeRecord,
   MountId,
 } from "../types.js"
+import type { VirtualLocaltimeView } from "./virtual-localtime.js"
 import { retryVanishedInode } from "../walk-retry.js"
 import type { MutationWatchEvent } from "../watch.js"
 
@@ -59,6 +61,8 @@ export interface EnginePublishHost {
     writePressure?: AcceptedWritePressure,
   ): Promise<void>
   emitWatchDurable(driver: FilesystemDriver, receipt: CommitReceipt): Promise<void>
+  virtualLocaltime(): VirtualLocaltimeView
+  isVirtualLocaltimeSlot(mountId: MountId, parentIno: InodeId, leaf: Uint8Array): Promise<boolean>
 }
 
 export interface PathPublishInspectOptions {
@@ -100,6 +104,7 @@ export function runRootedPublishOp<T>(
             })
             return { ...res, driver: res.mount.driver }
           },
+          virtualLocaltimeReader(host, initial.mount.id),
         )
       : initial
     if (options.requireParentWrite !== false) {
@@ -214,7 +219,16 @@ async function resolvePathPublishTarget(
         trailingSlash: cur.trailingSlash || next.trailingSlash,
       }
     },
+    virtualLocaltimeReader(host, rootMount.id),
   )
+}
+
+function virtualLocaltimeReader(host: EnginePublishHost, rootMountId: MountId) {
+  return async (parentIno: InodeId, leaf: Uint8Array) => {
+    if (!(await host.isVirtualLocaltimeSlot(rootMountId, parentIno, leaf))) return undefined
+    const view = host.virtualLocaltime()
+    return { target: view.readlink().target, entryVersion: view.entryVersion }
+  }
 }
 
 async function resolveUnconfinedLeaf(
@@ -238,6 +252,7 @@ async function executePublishCallback<T>(
   target: PublishTarget,
   fn: (ctx: RootedPublishContext) => Promise<T>,
 ): Promise<T> {
+  const compactChain = compactLinkChainTag(target.linkChainTag)
   const result = await fn({
     turn,
     mountId: target.mount.id,
@@ -245,7 +260,11 @@ async function executePublishCallback<T>(
     parent: target.parent,
     leaf: target.leaf,
     trailingSlash: target.trailingSlash,
-    linkChainTag: compactLinkChainTag(target.linkChainTag),
+    linkChainTag: compactChain,
+    isVirtualLocaltimeSlot: () =>
+      host.isVirtualLocaltimeSlot(target.mount.id, target.parent.ino, target.leaf),
+    assertVirtualLocaltimeVersion: (expected) =>
+      host.virtualLocaltime().assertVersionMatches(expected, compactChain),
     hasWritePressure: () => host.hasWritePressure(),
     emitMutation: (kind, entryKind, inode, file, mutation, parentInode, name, writePressure) =>
       host.emitMutationAndInvalidate(

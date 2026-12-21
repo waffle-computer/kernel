@@ -51,11 +51,17 @@ import {
   type MountFlags,
   type MountId,
   type OpenOptions,
+  type ReadlinkResult,
   type RootOptions,
   type RootSymlinkPolicy,
   type RootedCommonOperations,
   type WatchChange,
 } from "./types.js"
+import {
+  isVirtualEtcDirInode,
+  isVirtualLocaltimeInode,
+  type VirtualLocaltimeView,
+} from "./shared/virtual-localtime.js"
 import { retryStaleRevision, retryVanishedInode, useWalkedInode } from "./walk-retry.js"
 import type { MutationWatchEvent, VfsWatchManager } from "./watch.js"
 import { NodeKinds } from "../core/node-kinds.js"
@@ -122,6 +128,8 @@ export interface RootedPublishContext {
   readonly leaf: Uint8Array
   readonly trailingSlash: boolean
   readonly linkChainTag: string
+  isVirtualLocaltimeSlot(): Promise<boolean>
+  assertVirtualLocaltimeVersion(expected: EntryVersion): void
   hasWritePressure(): boolean
   emitMutation(
     kind: WatchChange["kind"],
@@ -164,33 +172,59 @@ export async function followPublishFinalSymlinks<
   caller: CallerContext,
   absoluteSymlinks: RootSymlinkPolicy,
   resolveNext: (cur: T, target: Uint8Array) => Promise<T>,
+  readVirtualLocaltime?: (
+    parentIno: InodeId,
+    leaf: Uint8Array,
+  ) => Promise<{ readonly target: Uint8Array; readonly entryVersion: string } | undefined>,
 ): Promise<T> {
   let cur = initial
   let chain = cur.linkChainTag
   let hops = 0
   while (true) {
-    const found = await cur.driver.lookup(caller, cur.parent.ino, cur.leaf)
-    if (!found || found.inode.kind !== NodeKinds.SYMLINK) {
-      return { ...cur, linkChainTag: compactLinkChainTag(chain) }
+    const found = isVirtualEtcDirInode(cur.parent.ino)
+      ? undefined
+      : await cur.driver.lookup(caller, cur.parent.ino, cur.leaf)
+    let linkTarget: Uint8Array
+    let linkVersion: string
+    if (found) {
+      if (found.inode.kind !== NodeKinds.SYMLINK) {
+        return { ...cur, linkChainTag: compactLinkChainTag(chain) }
+      }
+      if (absoluteSymlinks === "reject-all") {
+        throw new VfsErrnoError(Errno.ELOOP, "Symlinks are refused by root policy")
+      }
+      hops++
+      if (hops > SYMLOOP_MAX) {
+        throw new VfsErrnoError(Errno.ELOOP, "Too many levels of symbolic links")
+      }
+      const link = await cur.driver.readlink(caller, found.inode.ino)
+      if (link.magicLink) throw new VfsErrnoError(Errno.EACCES, "Magic links are forbidden")
+      linkTarget = link.target
+      linkVersion = found.entryVersion
+    } else {
+      const virtualLink = readVirtualLocaltime
+        ? await readVirtualLocaltime(cur.parent.ino, cur.leaf)
+        : undefined
+      if (!virtualLink) return { ...cur, linkChainTag: compactLinkChainTag(chain) }
+      if (absoluteSymlinks === "reject-all") {
+        throw new VfsErrnoError(Errno.ELOOP, "Symlinks are refused by root policy")
+      }
+      hops++
+      if (hops > SYMLOOP_MAX) {
+        throw new VfsErrnoError(Errno.ELOOP, "Too many levels of symbolic links")
+      }
+      linkTarget = virtualLink.target
+      linkVersion = virtualLink.entryVersion
     }
-    if (absoluteSymlinks === "reject-all") {
-      throw new VfsErrnoError(Errno.ELOOP, "Symlinks are refused by root policy")
-    }
-    hops++
-    if (hops > SYMLOOP_MAX) {
-      throw new VfsErrnoError(Errno.ELOOP, "Too many levels of symbolic links")
-    }
-    const link = await cur.driver.readlink(caller, found.inode.ino)
-    if (link.magicLink) throw new VfsErrnoError(Errno.EACCES, "Magic links are forbidden")
-    const linkParsed = parseBytePath(link.target)
+    const linkParsed = parseBytePath(linkTarget)
     if (linkParsed.absolute && absoluteSymlinks === "reject") {
       throw new VfsErrnoError(Errno.EACCES, "Absolute symlink rejected by root policy")
     }
     if (linkParsed.components.length === 0) {
       throw new VfsErrnoError(Errno.EISDIR, "Symlink resolves to directory")
     }
-    chain += `>${found.entryVersion}`
-    cur = await resolveNext(cur, link.target)
+    chain += `>${linkVersion}`
+    cur = await resolveNext(cur, linkTarget)
     chain += cur.linkChainTag
   }
 }
@@ -259,6 +293,9 @@ export interface RootedHost {
   ): Promise<void>
   retainMountRef(mountId: MountId): void
   releaseMountRef(mountId: MountId): Promise<void>
+  readVirtualLink(inode: InodeId): ReadlinkResult | undefined
+  virtualLocaltime(): VirtualLocaltimeView
+  isVirtualLocaltimeSlot(mountId: MountId, parentIno: InodeId, leaf: Uint8Array): Promise<boolean>
 }
 
 function matchAndUnwrapEntryCondition(
@@ -424,6 +461,9 @@ export function createRootedHandle(
       await commitMutation(async () => {
         await srcReg.assertLive()
         const srcStat = await source.stat(existing, { follow: false })
+        if (isVirtualLocaltimeInode(srcStat.ino)) {
+          throw new VfsErrnoError(Errno.EROFS, "Cannot hard link virtual /etc/localtime")
+        }
         // A socket name is its listener's address, so it has exactly one (docs/unix-sockets.md).
         if (srcStat.kind === NodeKinds.SOCKET) {
           throw new VfsErrnoError(Errno.ENOTSUP, "Hard links to sockets are not supported")
@@ -431,6 +471,13 @@ export function createRootedHandle(
         const { parent, leaf, trailingSlash } = await resolveParent(destination)
         if (trailingSlash) {
           throw new VfsErrnoError(Errno.ENOTDIR, "Hardlink destination cannot have trailing slash")
+        }
+        if (
+          isVirtualEtcDirInode(parent.ino) ||
+          (!(await mount.driver.lookup(caller, parent.ino, leaf)) &&
+            (await host.isVirtualLocaltimeSlot(mount.id, parent.ino, leaf)))
+        ) {
+          throw new VfsErrnoError(Errno.EEXIST, "File exists")
         }
         checkInodeAccess(caller, parent, ACCESS_WRITE | ACCESS_EXEC, mount.flags)
         authorizeMutation(caller)
@@ -466,6 +513,8 @@ export function createRootedHandle(
       await assertLive()
       return retryVanishedInode(async () => {
         const target = await resolvePath(path, false)
+        const virtual = host.readVirtualLink(target.inode.ino)
+        if (virtual) return virtual.target
         return (await useWalkedInode(mount.driver.readlink(caller, target.inode.ino))).target
       })
     },
@@ -479,6 +528,9 @@ export function createRootedHandle(
       assertWritableMount(mount.flags)
       await commitMutation(async () => {
         const target = await resolvePath(path, options?.follow ?? true)
+        if (isVirtualLocaltimeInode(target.inode.ino)) {
+          throw new VfsErrnoError(Errno.EROFS, "Cannot modify virtual /etc/localtime")
+        }
         assertOwnerOrRoot(caller, target.inode)
         authorizeMutation(caller)
         const applied = await mount.driver.apply(caller, {
@@ -520,9 +572,6 @@ export function createRootedHandle(
       await commitMutation(async () => {
         const srcReg = host.resolveRegisteredRoot(source)
         await srcReg.assertLive()
-        if (srcReg.mountId !== mount.id) {
-          throw new VfsErrnoError(Errno.EXDEV, "Cross-mount rename")
-        }
         const resolveSrcParent = (path: BytePath) =>
           host.resolveRootedParent(
             srcReg.mountId,
@@ -531,6 +580,13 @@ export function createRootedHandle(
             srcReg.absoluteSymlinks,
             caller,
           )
+        if (srcReg.mountId !== mount.id) {
+          const src = await resolveSrcParent(from)
+          if (await isVisibleVirtualSource(host, srcReg.driver, src, caller)) {
+            throw new VfsErrnoError(Errno.EROFS, "Cannot rename virtual /etc/localtime")
+          }
+          throw new VfsErrnoError(Errno.EXDEV, "Cross-mount rename")
+        }
         await applyRename(host, mount, resolveSrcParent, resolveParent, from, to, options, caller)
       })
     },
@@ -615,7 +671,7 @@ export function createRootedHandle(
       closed = true
       host.forgetRoot(registration)
       host.watches.closeOwner(ownerToken)
-      mount.driver.releaseOpen(rootInode)
+      if (!isVirtualEtcDirInode(rootInode)) mount.driver.releaseOpen(rootInode)
       await host.releaseMountRef(mount.id)
     },
   }
@@ -837,6 +893,13 @@ async function applyMkdir(
   caller: CallerContext,
 ): Promise<void> {
   const { parent, leaf } = await resolveParent(path)
+  if (
+    isVirtualEtcDirInode(parent.ino) ||
+    (!(await mount.driver.lookup(caller, parent.ino, leaf)) &&
+      (await host.isVirtualLocaltimeSlot(mount.id, parent.ino, leaf)))
+  ) {
+    throw new VfsErrnoError(Errno.EEXIST, "Path already exists")
+  }
   checkInodeAccess(caller, parent, ACCESS_WRITE | ACCESS_EXEC, mount.flags)
   const attrs = computeCreationAttributes(caller, parent, mode, "directory")
   authorizeMutation(caller)
@@ -876,6 +939,13 @@ async function applySymlink(
   if (trailingSlash) {
     throw new VfsErrnoError(Errno.ENOTDIR, "Symlink destination cannot have trailing slash")
   }
+  if (
+    isVirtualEtcDirInode(parent.ino) ||
+    (!(await mount.driver.lookup(caller, parent.ino, leaf)) &&
+      (await host.isVirtualLocaltimeSlot(mount.id, parent.ino, leaf)))
+  ) {
+    throw new VfsErrnoError(Errno.EEXIST, "File exists")
+  }
   checkInodeAccess(caller, parent, ACCESS_WRITE | ACCESS_EXEC, mount.flags)
   const attrs = computeCreationAttributes(caller, parent, 0o777, "symlink")
   authorizeMutation(caller)
@@ -911,6 +981,9 @@ async function applyChmod(
   caller: CallerContext,
 ): Promise<EntryVersion> {
   const target = await resolvePath(path, true)
+  if (isVirtualLocaltimeInode(target.inode.ino)) {
+    throw new VfsErrnoError(Errno.EROFS, "Cannot modify virtual /etc/localtime")
+  }
   assertOwnerOrRoot(caller, target.inode)
   assertVersionMatches(toPathStat(target.inode, target.entryVersion).version, ifVersion)
   const normalizedMode = normalizeChmodMode(caller, target.inode, mode)
@@ -948,13 +1021,22 @@ async function applyReplaceSymlink(
   if (trailingSlash) {
     throw new VfsErrnoError(Errno.ENOTDIR, "Symlink path cannot have trailing slash")
   }
+  if (isVirtualEtcDirInode(parent.ino)) {
+    throw new VfsErrnoError(Errno.ENOENT, "Physical /etc directory does not exist")
+  }
   checkInodeAccess(caller, parent, ACCESS_WRITE | ACCESS_EXEC, mount.flags)
   const existing = await mount.driver.lookup(caller, parent.ino, leaf)
   if (existing && existing.inode.kind === NodeKinds.DIRECTORY) {
     throw new VfsErrnoError(Errno.EISDIR, "Cannot replace directory with symlink")
   }
   if (existing) checkStickyRemoval(caller, parent, existing.inode)
-  else if (options?.ifVersion) throw new VfsErrnoError(Errno.ESTALE, "Expected entry missing")
+  else if (await host.isVirtualLocaltimeSlot(mount.id, parent.ino, leaf)) {
+    if (options?.exclusive) throw new VfsErrnoError(Errno.EEXIST, "File exists")
+    if (options?.ifVersion)
+      host.virtualLocaltime().assertVersionMatches(options.ifVersion, linkChainTag)
+  } else if (options?.ifVersion) {
+    throw new VfsErrnoError(Errno.ESTALE, "Expected entry missing")
+  }
 
   const driverCondition = existing
     ? matchAndUnwrapEntryCondition(existing.entryVersion, linkChainTag, options?.ifVersion)
@@ -987,6 +1069,18 @@ async function applyReplaceSymlink(
   return toPathStat(created, formatEntryWithChain(applied.entryVersion!, linkChainTag)).version
 }
 
+async function isVisibleVirtualSource(
+  host: RootedHost,
+  driver: FilesystemDriver,
+  src: RootedParentAndLeaf,
+  caller: CallerContext,
+): Promise<boolean> {
+  if (isVirtualEtcDirInode(src.parent.ino)) return true
+  const physical = await driver.lookup(caller, src.parent.ino, src.leaf)
+  if (physical) return false
+  return host.isVirtualLocaltimeSlot(src.mountId, src.parent.ino, src.leaf)
+}
+
 async function applyRename(
   host: RootedHost,
   mount: RootedMountView,
@@ -1000,6 +1094,15 @@ async function applyRename(
   const src = await resolveSrcParent(from)
   const dst = await resolveDstParent(to)
   if (src.mountId !== dst.mountId) throw new VfsErrnoError(Errno.EXDEV, "Cross-mount rename")
+  if (await isVisibleVirtualSource(host, mount.driver, src, caller)) {
+    if (src.trailingSlash) {
+      throw new VfsErrnoError(Errno.ENOTDIR, "Rename source trailing slash requires directory")
+    }
+    throw new VfsErrnoError(Errno.EROFS, "Cannot rename virtual /etc/localtime")
+  }
+  if (isVirtualEtcDirInode(dst.parent.ino)) {
+    throw new VfsErrnoError(Errno.ENOENT, "Physical /etc directory does not exist")
+  }
   checkInodeAccess(caller, src.parent, ACCESS_WRITE | ACCESS_EXEC, mount.flags)
   checkInodeAccess(caller, dst.parent, ACCESS_WRITE | ACCESS_EXEC, mount.flags)
   const srcLookup = await mount.driver.lookup(caller, src.parent.ino, src.leaf)
@@ -1013,6 +1116,14 @@ async function applyRename(
   checkStickyRemoval(caller, src.parent, srcLookup.inode)
 
   const dstLookup = await mount.driver.lookup(caller, dst.parent.ino, dst.leaf)
+  if (!dstLookup && (await host.isVirtualLocaltimeSlot(dst.mountId, dst.parent.ino, dst.leaf))) {
+    if (options?.exchange) {
+      throw new VfsErrnoError(Errno.EROFS, "Cannot exchange virtual /etc/localtime")
+    }
+    if (options?.noReplace) {
+      throw new VfsErrnoError(Errno.EEXIST, "Destination already exists")
+    }
+  }
   validateRenameDest(
     mount,
     dst,
@@ -1090,9 +1201,21 @@ async function applyUnlink(
   caller: CallerContext,
 ): Promise<boolean> {
   const { parent, leaf, trailingSlash, linkChainTag } = await resolveParent(path)
+  if (isVirtualEtcDirInode(parent.ino)) {
+    if (trailingSlash) {
+      throw new VfsErrnoError(Errno.ENOTDIR, "Cannot unlink path with trailing slash")
+    }
+    throw new VfsErrnoError(Errno.EROFS, "Cannot unlink virtual /etc/localtime")
+  }
   checkInodeAccess(caller, parent, ACCESS_WRITE | ACCESS_EXEC, mount.flags)
   const existing = await mount.driver.lookup(caller, parent.ino, leaf)
   if (!existing) {
+    if (await host.isVirtualLocaltimeSlot(mount.id, parent.ino, leaf)) {
+      if (trailingSlash) {
+        throw new VfsErrnoError(Errno.ENOTDIR, "Cannot unlink path with trailing slash")
+      }
+      throw new VfsErrnoError(Errno.EROFS, "Cannot unlink virtual /etc/localtime")
+    }
     if (ifVersion) throw new VfsErrnoError(Errno.ESTALE, "Expected entry missing")
     if (trailingSlash) throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
     return false
@@ -1143,9 +1266,17 @@ async function applyRmdir(
   caller: CallerContext,
 ): Promise<void> {
   const { parent, leaf } = await resolveParent(path)
+  if (isVirtualEtcDirInode(parent.ino)) {
+    throw new VfsErrnoError(Errno.ENOTDIR, "Not a directory")
+  }
   checkInodeAccess(caller, parent, ACCESS_WRITE | ACCESS_EXEC, mount.flags)
   const existing = await mount.driver.lookup(caller, parent.ino, leaf)
-  if (!existing) throw new VfsErrnoError(Errno.ENOENT, "Directory does not exist")
+  if (!existing) {
+    if (await host.isVirtualLocaltimeSlot(mount.id, parent.ino, leaf)) {
+      throw new VfsErrnoError(Errno.ENOTDIR, "Not a directory")
+    }
+    throw new VfsErrnoError(Errno.ENOENT, "Directory does not exist")
+  }
   checkStickyRemoval(caller, parent, existing.inode)
   if (mount.coveredBackingDirs.has(existing.inode.ino)) {
     throw new VfsErrnoError(Errno.EBUSY, "Cannot remove active mountpoint")
@@ -1177,8 +1308,16 @@ async function applyRemoveTree(
   { parent, leaf, trailingSlash }: RootedParentAndLeaf,
   caller: CallerContext,
 ): Promise<boolean> {
+  if (isVirtualEtcDirInode(parent.ino)) {
+    throw new VfsErrnoError(Errno.EROFS, "Cannot unlink virtual /etc/localtime")
+  }
   const existing = await mount.driver.lookup(caller, parent.ino, leaf)
-  if (!existing) return false
+  if (!existing) {
+    if (await host.isVirtualLocaltimeSlot(mount.id, parent.ino, leaf)) {
+      throw new VfsErrnoError(Errno.EROFS, "Cannot unlink virtual /etc/localtime")
+    }
+    return false
+  }
   if (trailingSlash && existing.inode.kind !== NodeKinds.DIRECTORY) {
     throw new VfsErrnoError(Errno.ENOTDIR, "Trailing slash requires a directory")
   }

@@ -415,6 +415,7 @@ function constructRuntime(
       ...(options.mounts ? { mounts: options.mounts } : {}),
       ...(options.filesystemBudget ? { filesystemBudget: options.filesystemBudget } : {}),
       ...(options.workspaceOwnership ? { workspaceOwnership: options.workspaceOwnership } : {}),
+      ...(options.timezone !== undefined ? { timezone: options.timezone } : {}),
       worker: filesystemWorker,
       opfsIo,
     }
