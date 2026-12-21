@@ -17,7 +17,12 @@ import { AudioPcmRing } from "../browser/audio/ring.js"
 import { bytes, declareSharedMemoryPlatform } from "../memory/platform.js"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../memory/reservations.js"
 import { collectGarbage } from "./collect-garbage.js"
-import { createFakeAudioHarness, createFakeTrack, waitUntil } from "./helpers/audio-harness.js"
+import {
+  createFakeAudioHarness,
+  createFakeTrack,
+  openSlotThroughPort,
+  waitUntil,
+} from "./helpers/audio-harness.js"
 
 function boundedPlatform(budgetBytes: number) {
   return declareSharedMemoryPlatform({
@@ -48,33 +53,6 @@ function withheldFinalization(budgetBytes: number) {
     for (const id of ids) callback(id)
   }
   return { platform, ledger, collect }
-}
-
-async function openSlotThroughPort(
-  grant: OwnedAudioGrant,
-  slotIndex: number,
-  direction: AudioDirection,
-  channels = 2,
-): Promise<number> {
-  const slot = grant.connection.slots[slotIndex]!
-  const header = new Int32Array(slot.buffer, 0, AUDIO_HEADER_BYTES / 4)
-  const generation = Atomics.load(header, AudioHeaderWord.GENERATION)
-  Atomics.store(header, AudioHeaderWord.OPEN_STATUS, AudioOpenStatus.PENDING)
-  Atomics.store(header, AudioHeaderWord.SLOT_STATE, AudioSlotState.OPENING)
-  grant.connection.port.postMessage({
-    type: AudioGuestMessageType.OPEN,
-    slotIndex,
-    generation,
-    direction,
-    channels,
-    sampleRate: 48_000,
-    ringFrames: 0,
-    flags: 0,
-  })
-  await waitUntil(
-    () => Atomics.load(header, AudioHeaderWord.OPEN_STATUS) !== AudioOpenStatus.PENDING,
-  )
-  return Atomics.load(header, AudioHeaderWord.OPEN_STATUS)
 }
 
 describe("browser/audio page owner lifecycle, capabilities, and capture safety", () => {

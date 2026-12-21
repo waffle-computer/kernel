@@ -66,6 +66,11 @@ the image already uses every stream its session grants it. A closed stream count
 mixer has released it. The buffers for an image's streams are allocated when it starts, so an
 image whose buffers do not fit in shared memory fails to start with `ENOMEM`.
 
+A signal cancels a pending `open`, which returns `-EINTR`. The same thread can retry at once: its
+next `open` in that direction first waits until the mixer has released the cancelled stream, and a
+signal interrupts that wait too. `open` does not wait for a stream that another thread cancelled,
+or for one that was closed.
+
 | Import                                    | Operation                                                                                                                                        |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `write(id, pcm, frames)`                  | Queue interleaved float32 playback and return the frame count written.                                                                           |

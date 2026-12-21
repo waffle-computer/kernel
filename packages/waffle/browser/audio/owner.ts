@@ -898,6 +898,7 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
         return
       }
       slot.ring.resetHeaderForReuse(generation + 1, contextStateCode)
+      bumpSlotWake(slot.header)
     } finally {
       slot.ring.unlockGuest()
     }

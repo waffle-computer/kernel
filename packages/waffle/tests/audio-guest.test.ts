@@ -28,7 +28,7 @@ import {
   packAudioStreamId,
 } from "../browser/audio/protocol.js"
 import { AudioPcmRing } from "../browser/audio/ring.js"
-import { createFakeAudioHarness, waitUntil } from "./helpers/audio-harness.js"
+import { createFakeAudioHarness, openSlotThroughPort, waitUntil } from "./helpers/audio-harness.js"
 
 interface AudioImportTable {
   open(descPtr: number, outPtr: number): number
@@ -1017,4 +1017,96 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
     await Promise.all([grant.retired(), warmup.retired()])
     await harness.owner.dispose()
   })
+})
+
+/** Two threads of one image. The first has had its only playback open interrupted. */
+async function cancelledOpen() {
+  const harness = createFakeAudioHarness()
+  // An open stream has started the mixer, so it can fault.
+  const other = harness.owner.grant({ playback: true })
+  expect(await openSlotThroughPort(other, 0, AudioDirection.PLAYBACK)).toBe(AudioOpenStatus.READY)
+  const grant = harness.owner.grant({ playback: true })
+  const memory = new WebAssembly.Memory({ initial: 1 })
+  writeOpenDesc(memory, 0, {
+    direction: AudioDirection.PLAYBACK,
+    channels: 2,
+    sampleRate: 48_000,
+    ringFrames: 0,
+    flags: AudioOpenFlag.NONE,
+  })
+  /** Runs where a wait checks for signals, and says whether one is pending. */
+  const poll = { signalled: () => true, live: () => {} }
+  const connect = (interruptPending: () => boolean, live: () => void) => {
+    const { port } = grant.attachThread()
+    const guest = createAudioGuest({ ...grant.connection, port }, () => memory, live, {
+      interruptPending,
+    })
+    const api = guest.imports[WasmImportModule.RuntimeAudio] as unknown as AudioImportTable
+    return () => api.open(0, 64)
+  }
+  const open = connect(
+    () => poll.signalled(),
+    () => poll.live(),
+  )
+  const sibling = connect(
+    () => false,
+    () => {},
+  )
+  const header = new Int32Array(grant.connection.slots[0]!.buffer, 0, AUDIO_HEADER_BYTES / 4)
+  expect(open()).toBe(AUDIO_ERRNO.INTR)
+  return { harness, grant, poll, open, sibling, header }
+}
+
+test("a thread waits only for its own cancelled audio open", async () => {
+  const { harness, grant, poll, open, sibling, header } = await cancelledOpen()
+  // The page cannot run between these calls, so the cancellation stays pending.
+  expect(open()).toBe(AUDIO_ERRNO.INTR)
+  expect(sibling()).toBe(AUDIO_ERRNO.MFILE)
+
+  let stopped = false
+  poll.live = () => {
+    if (stopped) throw new Error("stopped")
+  }
+  poll.signalled = () => {
+    stopped = true
+    return false
+  }
+  expect(open).toThrow("stopped")
+  stopped = false
+
+  poll.signalled = () => {
+    grant.dispose()
+    return false
+  }
+  expect(open()).toBe(AUDIO_ERRNO.PIPE)
+  expect(Atomics.load(header, AudioHeaderWord.GUEST_LOCK)).toBe(AudioLockState.FREE)
+  await grant.retired()
+  await harness.owner.dispose()
+})
+
+test("the page wakes a waiting audio open when it recycles the cancelled slot", async () => {
+  const { harness, header } = await cancelledOpen()
+  const seen = Atomics.load(header, AudioHeaderWord.WAKE)
+  const woken = Atomics.waitAsync(header, AudioHeaderWord.WAKE, seen, 5000)
+  expect(await woken.value).toBe("ok")
+  expect(Atomics.load(header, AudioHeaderWord.SLOT_STATE)).toBe(AudioSlotState.FREE)
+  await harness.owner.dispose()
+})
+
+test("a retired slot or a mixer fault ends the wait for a cancelled audio open", async () => {
+  const retired = await cancelledOpen()
+  retired.poll.signalled = () => {
+    Atomics.store(retired.header, AudioHeaderWord.SLOT_STATE, AudioSlotState.RETIRED)
+    return false
+  }
+  expect(retired.open()).toBe(AUDIO_ERRNO.MFILE)
+  await retired.harness.owner.dispose()
+
+  const faulted = await cancelledOpen()
+  faulted.poll.signalled = () => {
+    faulted.harness.triggerProcessorError()
+    return false
+  }
+  expect(faulted.open()).toBe(AUDIO_ERRNO.IO)
+  await faulted.harness.owner.dispose()
 })

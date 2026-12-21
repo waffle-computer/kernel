@@ -82,6 +82,8 @@ interface GuestAudioSlot {
   readonly direction: AudioDirection
   readonly ring: AudioPcmRing
   readonly header: Int32Array
+  /** The generation whose open this thread cancelled last. Other threads cannot see it. */
+  cancelledGeneration: number | undefined
 }
 
 interface AudioGuestRegistry {
@@ -183,7 +185,7 @@ function postControlMessage(
   type: typeof AudioGuestMessageType.CANCEL_OPEN | typeof AudioGuestMessageType.CLOSE,
   slotIndex: number,
   generation: number,
-): void {
+): boolean {
   try {
     send({
       __proto__: null,
@@ -191,8 +193,10 @@ function postControlMessage(
       slotIndex,
       generation,
     })
+    return true
   } catch (error) {
     rethrowStackExhaustion(error)
+    return false
   }
 }
 
@@ -246,7 +250,39 @@ function cancelPendingOpen(
   } finally {
     slot.ring.unlockGuest()
   }
-  if (messageType) postControlMessage(send, messageType, slot.slotIndex, expectedGeneration)
+  if (!messageType) return
+  if (!postControlMessage(send, messageType, slot.slotIndex, expectedGeneration)) return
+  slot.cancelledGeneration = expectedGeneration
+}
+
+function isOwnCancellationPending(slot: GuestAudioSlot): boolean {
+  return (
+    atomicsLoad(slot.header, AudioHeaderWord.SLOT_STATE) === AudioSlotState.CLOSING &&
+    atomicsLoad(slot.header, AudioHeaderWord.GENERATION) === slot.cancelledGeneration
+  )
+}
+
+/**
+ * Wait until the page has recycled or retired every slot whose open this thread cancelled. Until
+ * then the slot is not free and its stream can still count against the runtime limit, so a retry
+ * would be refused because of the caller's own cancelled attempt.
+ */
+function awaitOwnCancellations(context: ActiveGuestContext, direction: AudioDirection): number {
+  const { slots, revocation, live, signals } = context
+  for (let idx = 0; idx < slots.length; idx++) {
+    const slot = slots[idx]!
+    if (slot.direction !== direction) continue
+    for (;;) {
+      const seenWake = atomicsLoad(slot.header, AudioHeaderWord.WAKE)
+      if (!isOwnCancellationPending(slot)) break
+      live()
+      if (isRevoked(revocation)) return AUDIO_ERRNO.PIPE
+      if (isMixerFaulted(revocation)) return AUDIO_ERRNO.IO
+      if (signals.interruptPending?.()) return SIGNAL_DISPATCH_NEEDED
+      atomicsWait(slot.header, AudioHeaderWord.WAKE, seenWake, AUDIO_LIMITS.waitSliceMs)
+    }
+  }
+  return AUDIO_ERRNO.OK
 }
 
 function checkWaitTerminal(
@@ -386,6 +422,9 @@ function createActiveRegistry(context: ActiveGuestContext): AudioGuestRegistry {
     ) {
       return AUDIO_ERRNO.INVAL
     }
+
+    const settled = awaitOwnCancellations(context, direction)
+    if (settled !== AUDIO_ERRNO.OK) return settled
 
     const claimed = claimFreeSlot(slots, revocation, direction, live)
     if (!claimed.ok) return claimed.errno
@@ -812,6 +851,7 @@ export function createAudioGuest(
       direction: backing.direction,
       ring,
       header: ring.header,
+      cancelledGeneration: undefined,
     }
   }
   if (slots.length === 0) {
