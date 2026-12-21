@@ -30,16 +30,22 @@ const ARGUMENT_AT = ARGUMENTS + CHILD.length + 1
 const DIGITS = 5
 /** The first calling frame of a child that only counts its frames. */
 const PROBE = 99_999
-/** Children make calls in the last part of the probe's frames: a sixteenth, or less for a slow call. */
+/**
+ * Children make calls in the last part of the probe's frames: a sixteenth normally, a twentieth for
+ * browser slow calls (wide enough for WebKit JSC's ~19-frame late probe tier-up while keeping
+ * total WebKit spawns bounded), or a thirty-second for Bun slow calls (12 sweep children).
+ */
 const CALLING_SHARE = 16
-const SLOW_CALLING_SHARE = 32
+const BROWSER_SLOW_CALLING_SHARE = 20
+const BUN_SLOW_CALLING_SHARE = 32
 /** A slow call also gets larger frames, so a child makes fewer of them. */
 const SLOW_LOCALS = 512
 /**
  * A child then goes on without calls. An engine that optimises it halfway down makes its frames
- * smaller, and it would make hundreds of slow calls more.
+ * smaller, and it would make hundreds of slow calls more. Keep this comfortably above
+ * `probe / BROWSER_SLOW_CALLING_SHARE` (~30 on WebKit) while capping OMG tier-up spawns.
  */
-const MOST_SLOW_CALLS = 64
+const MOST_SLOW_CALLS = 48
 const IOVEC = 256
 const COUNT = 264
 const BYTE = 268
@@ -250,10 +256,16 @@ const sharing: Partial<Record<SweepCall, Sharing>> = {
   [SweepCall.FILE]: { ...unshared, after: unshared.after.concat(openFile) },
 }
 
+function callingShareFor(slow: boolean | undefined, locals: FrameLocals): number {
+  if (!slow) return CALLING_SHARE
+  if (locals === FrameLocals.BUN) return BUN_SLOW_CALLING_SHARE
+  return BROWSER_SLOW_CALLING_SHARE
+}
+
 /** Runs the child once per offset, and reports each child's wait status as two bytes. */
-function parentWat(call: SweepCall, offsets: SweepOffsets): string {
+function parentWat(call: SweepCall, offsets: SweepOffsets, locals: FrameLocals): string {
   const { fds, before, after } = sharing[call] ?? unshared
-  const callingShare = calls[call].slow ? SLOW_CALLING_SHARE : CALLING_SHARE
+  const callingShare = callingShareFor(calls[call].slow, locals)
   const none = "0".repeat(DIGITS)
   const json = request(CHILD, [CHILD, none.concat(none)], fds)
   const argumentAt = REQUEST + json.indexOf(none)
@@ -326,7 +338,7 @@ export async function sweepSources(
   locals: FrameLocals,
 ): Promise<SweepSources> {
   const [parent, child, leaf] = await Promise.all([
-    compileWat("sweep-parent", parentWat(call, offsets)),
+    compileWat("sweep-parent", parentWat(call, offsets, locals)),
     compileWat("sweep-child", childWat(calls[call], locals)),
     compileWat("sweep-leaf", `(module (memory (export "memory") 1) (func (export "_start")))`),
   ])

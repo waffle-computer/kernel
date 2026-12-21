@@ -17,8 +17,8 @@ import {
 } from "./stack-overflow-sweep-layout.js"
 
 const CLD_KILLED = 2
-/** For a hang. A sweep starts about a hundred programs, which takes a busy machine a while. */
-const SWEEP_CAP_MS = 50_000
+/** For a hang. A sweep starts well over a hundred programs, which takes a busy CI runner a while. */
+const SWEEP_CAP_MS = 90_000
 /**
  * The page's limit for a Worker it stops, far past the hang cap below: a stop that waited for a
  * Worker that will never leave a section would fail the sweep.
