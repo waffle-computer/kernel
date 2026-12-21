@@ -1,5 +1,5 @@
 import { createSessionWith, validateGrantOptions, type ValidatedGrantOptions } from "./session.js"
-import { GrantHandoff } from "../grant-handoff.js"
+import { audioSessions, GrantHandoff } from "../grant-handoff.js"
 import { allocateSharedControl } from "../../memory/control.js"
 import { bytes } from "../../memory/platform.js"
 import type { BufferCharge, RuntimeReservations } from "../../memory/reservations.js"
@@ -1429,7 +1429,11 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
   const createPublicAudioSession = (
     rawOptions: AudioGrantOptions,
     onOpen?: (grant: AudioGrant) => void,
-  ): AudioSession => createSessionWith(checkLive, rawOptions, createPublicGrant, onOpen)
+  ): AudioSession => {
+    const session = createSessionWith(checkLive, rawOptions, createPublicGrant, onOpen)
+    // A public numeric image id must never alias a broker launch.
+    return audioSessions.publish(session, audio, () => claimAudioGrant(session.mintGrant(Symbol())))
+  }
 
   const resume = async (resumeOptions: AudioResumeOptions = {}): Promise<AudioContextStateName> => {
     checkLive()

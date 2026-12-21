@@ -1,4 +1,4 @@
-import { GrantHandoff } from "../grant-handoff.js"
+import { GrantHandoff, mediaSessions } from "../grant-handoff.js"
 import { MessageChannelConstructor } from "../../proc/intrinsics.js"
 import { allocateSharedControl, installSharedControlAllocator } from "../../memory/control.js"
 import {
@@ -807,8 +807,10 @@ export function createMediaOwner(
   const createOwnedSession = (sessionOptions?: OwnedMediaGrantOptions): OwnedMediaSession =>
     createSessionWith(createOwnedGrant, sessionOptions)
 
-  const createPublicSession = (sessionOptions?: MediaGrantOptions): MediaSession =>
-    createSessionWith(createPublicGrant, sessionOptions)
+  const createPublicSession = (sessionOptions?: MediaGrantOptions): MediaSession => {
+    const session = createSessionWith(createPublicGrant, sessionOptions)
+    return mediaSessions.publish(session, publicMedia, () => claimMediaGrant(session.grant()))
+  }
 
   const requestHealthyCleanup = (target: ServiceHostState): Promise<void> => {
     const cleanupPromise = new Promise<void>((resolve, reject) => {
