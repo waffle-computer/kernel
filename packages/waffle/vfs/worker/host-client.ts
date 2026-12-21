@@ -1635,6 +1635,8 @@ export interface KernelEndpointServer {
    * `undefined` once nothing will. The page keeps the cell for the kernel until `cellReleased`.
    */
   cell(cellId: string, installer: number): Promise<SharedArrayBuffer | undefined>
+  /** Creator-minted pipe allocation id for a live `PIPE_FLAGS` cell, if any. */
+  cellAllocationId?(cellId: string): string | undefined
   /** The description that installed `cellId` is gone. */
   cellReleased(cellId: string): void
   /**

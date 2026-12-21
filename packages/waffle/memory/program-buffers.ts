@@ -7,6 +7,17 @@ const CELL_BYTES = Int32Array.BYTES_PER_ELEMENT
 
 const VALID_KINDS: ReadonlySet<string> = new Set(Object.values(ProgramBufferKind))
 
+/** Pipe ring buffer only (`251,720 B`), exposed when relayed to an embedder filesystem Worker. */
+export const PIPE_RING_KINDS: readonly ProgramBufferKind[] = objectFreeze([
+  ProgramBufferKind.PIPE_RING,
+])
+
+/** Pipe `fdflags` cells (`4 B` each), exposed when relayed to an embedder filesystem Worker. */
+export const PIPE_FLAGS_KINDS: readonly ProgramBufferKind[] = objectFreeze([
+  ProgramBufferKind.PIPE_READ_FLAGS,
+  ProgramBufferKind.PIPE_WRITE_FLAGS,
+])
+
 /** Creator-only lifetime cells (4 B each), unmapped once the creator physical Worker exits. */
 export const PIPE_LIFETIME_KINDS: readonly ProgramBufferKind[] = objectFreeze([
   ProgramBufferKind.PIPE_READ_LIFETIME,
@@ -28,6 +39,11 @@ export const ALL_PIPE_BUFFER_KINDS: readonly ProgramBufferKind[] = objectFreeze(
   ProgramBufferKind.PIPE_READ_FLAGS,
   ProgramBufferKind.PIPE_WRITE_FLAGS,
 ])
+
+const ProgramBufferState = objectFreeze({
+  PENDING: "pending",
+  HOLDER: "holder",
+} as const)
 
 function isCellKind(kind: ProgramBufferKind): boolean {
   return kind !== ProgramBufferKind.PIPE_RING
@@ -64,12 +80,16 @@ export interface ProgramBufferRegistry {
   finished(allocationId: string, kinds: readonly ProgramBufferKind[]): void
   /** Some mapper of `(allocationId, kind)` stopped without proof: hold permanently as Debt. */
   unproven(allocationId: string, kinds: readonly ProgramBufferKind[]): void
+  /** Upgrade specific `(allocationId, kind)` entries (pending, live, or upcoming) to externally exposed. */
+  expose(allocationId: string, kinds: readonly ProgramBufferKind[]): void
+  /** Discard any pre-registered exposure keys for an allocation that settled without guest receipts. */
+  forget?(allocationId: string): void
   /** Upgrade all tracked program-buffer entries to externally exposed (wait for GC receipts). */
   exposeAll(): void
 }
 
 export interface PendingProgramBuffer {
-  readonly state: "pending"
+  readonly state: typeof ProgramBufferState.PENDING
   readonly key: string
   readonly bytes: number
   readonly buffer: SharedArrayBuffer
@@ -79,7 +99,7 @@ export interface PendingProgramBuffer {
 }
 
 interface SettledProgramBuffer {
-  readonly state: "holder"
+  readonly state: typeof ProgramBufferState.HOLDER
   readonly key: string
   readonly holder: Holder
 }
@@ -99,6 +119,8 @@ export interface ProgramBufferLedgerHost {
  */
 export class ProgramBuffers implements ProgramBufferRegistry {
   private readonly entries = new Map<string, ProgramBufferEntry>()
+  /** Keys exposed before the creator's `SHARED_CONTROL_ALLOCATION` receipt reached the page. */
+  private readonly exposedKeys = new Set<string>()
   private allExposed = false
 
   constructor(private readonly host: ProgramBufferLedgerHost) {}
@@ -111,14 +133,15 @@ export class ProgramBuffers implements ProgramBufferRegistry {
   registerPending(meta: ProgramBufferMeta, buffer: SharedArrayBuffer): string | undefined {
     const key = entryKey(meta.allocationId, meta.kind)
     if (this.entries.has(key)) return undefined
+    const preExposed = this.exposedKeys.delete(key)
     this.entries.set(key, {
-      state: "pending",
+      state: ProgramBufferState.PENDING,
       key,
       bytes: buffer.byteLength,
       buffer,
       finished: false,
       unproven: false,
-      exposed: this.allExposed,
+      exposed: this.allExposed || preExposed,
     })
     return key
   }
@@ -128,7 +151,7 @@ export class ProgramBuffers implements ProgramBufferRegistry {
     const taken: PendingProgramBuffer[] = []
     for (const key of keys) {
       const entry = this.entries.get(key)
-      if (!entry || entry.state !== "pending") continue
+      if (!entry || entry.state !== ProgramBufferState.PENDING) continue
       this.entries.delete(key)
       taken.push(entry)
     }
@@ -138,41 +161,46 @@ export class ProgramBuffers implements ProgramBufferRegistry {
   /** Drop pending entries when a bounded quota is retained whole as unproven Debt. */
   discardPending(keys: readonly string[]): void {
     for (const key of keys) {
+      this.exposedKeys.delete(key)
       const entry = this.entries.get(key)
-      if (entry?.state === "pending") this.entries.delete(key)
+      if (entry?.state === ProgramBufferState.PENDING) this.entries.delete(key)
     }
   }
 
   /** Bind a newly split bounded `program-buffer` holder awaiting late `finished()` proof. */
   bindHolder(key: string, holder: Holder): void {
-    if (this.allExposed) holder.exposed = true
-    this.entries.set(key, { state: "holder", key, holder })
+    const preExposed = this.exposedKeys.delete(key)
+    if (this.allExposed || preExposed) holder.exposed = true
+    this.entries.set(key, { state: ProgramBufferState.HOLDER, key, holder })
   }
 
   /** Record an unbounded `program-buffer` holder on receipt. Returns key if new, else undefined. */
   registerHolder(meta: ProgramBufferMeta, holder: Holder): string | undefined {
     const key = entryKey(meta.allocationId, meta.kind)
     if (this.entries.has(key)) return undefined
-    if (this.allExposed) holder.exposed = true
-    this.entries.set(key, { state: "holder", key, holder })
+    const preExposed = this.exposedKeys.delete(key)
+    if (this.allExposed || preExposed) holder.exposed = true
+    this.entries.set(key, { state: ProgramBufferState.HOLDER, key, holder })
     return key
   }
 
   /** Mark one unbounded receipt unproven when its creator stopped without proof. */
   markKeyUnproven(key: string): void {
+    this.exposedKeys.delete(key)
     const entry = this.entries.get(key)
     if (!entry) return
     this.entries.delete(key)
-    if (entry.state === "holder") this.host.markUnproven(entry.holder)
+    if (entry.state === ProgramBufferState.HOLDER) this.host.markUnproven(entry.holder)
   }
 
   finished(allocationId: string, kinds: readonly ProgramBufferKind[]): void {
     for (const kind of kinds) {
       const key = entryKey(allocationId, kind)
+      this.exposedKeys.delete(key)
       const entry = this.entries.get(key)
       if (!entry) continue
-      if (entry.state === "pending") {
-        if (!entry.unproven) entry.finished = true
+      if (entry.state === ProgramBufferState.PENDING) {
+        entry.finished = !entry.unproven
         continue
       }
       this.entries.delete(key)
@@ -183,9 +211,10 @@ export class ProgramBuffers implements ProgramBufferRegistry {
   unproven(allocationId: string, kinds: readonly ProgramBufferKind[]): void {
     for (const kind of kinds) {
       const key = entryKey(allocationId, kind)
+      this.exposedKeys.delete(key)
       const entry = this.entries.get(key)
       if (!entry) continue
-      if (entry.state === "pending") {
+      if (entry.state === ProgramBufferState.PENDING) {
         entry.unproven = true
         entry.finished = false
         continue
@@ -195,10 +224,32 @@ export class ProgramBuffers implements ProgramBufferRegistry {
     }
   }
 
+  expose(allocationId: string, kinds: readonly ProgramBufferKind[]): void {
+    if (this.allExposed) return
+    for (const kind of kinds) {
+      const key = entryKey(allocationId, kind)
+      const entry = this.entries.get(key)
+      if (!entry) {
+        this.exposedKeys.add(key)
+        continue
+      }
+      if (entry.state === ProgramBufferState.PENDING) entry.exposed = true
+      else entry.holder.exposed = true
+    }
+  }
+
+  forget(allocationId: string): void {
+    if (this.exposedKeys.size === 0) return
+    for (const kind of ALL_PIPE_BUFFER_KINDS) {
+      this.exposedKeys.delete(entryKey(allocationId, kind))
+    }
+  }
+
   exposeAll(): void {
     this.allExposed = true
+    this.exposedKeys.clear()
     for (const entry of this.entries.values()) {
-      if (entry.state === "pending") entry.exposed = true
+      if (entry.state === ProgramBufferState.PENDING) entry.exposed = true
       else entry.holder.exposed = true
     }
   }

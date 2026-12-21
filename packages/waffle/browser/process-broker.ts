@@ -747,6 +747,7 @@ export class BrowserProcessBroker {
     root: RootProcessOptions & { readonly memory: readonly MemoryDeclaration[] },
     controller: ProcessController = {},
   ): Promise<number> {
+    if (this.options.processesPrivate?.() === false) this.images.exposeAllThreadParks()
     const pid = this.rootDirectories.reserveExternal(root, controller)
     // Reservation transfers an external consumer's teardown capabilities to this owner.
     // Activation may fail after creating its table record; keep those capabilities until
@@ -888,6 +889,7 @@ export class BrowserProcessBroker {
     return this.adoptBrokerRoot(transport, options, programs, true, coldMainSpare, async () => {
       await this.transport.activate()
       await this.adoptRuntimeRoot(transport, options)
+      if (this.options.processesPrivate?.() === false) this.images.exposeAllThreadParks()
       this.owners.dropArea(transport.pid)
     })
   }

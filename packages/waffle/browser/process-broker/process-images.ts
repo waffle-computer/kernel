@@ -18,12 +18,11 @@ import { checkGuestImage } from "./guest-admission.js"
 import { filesystemIdentity } from "./descriptor-transport.js"
 import { HeldLanes } from "./retirement/held-lanes.js"
 import { HeldLifetimes } from "./retirement/held-lifetimes.js"
-import { inheritedPipes, type PipeReturns } from "./pipes/returns.js"
+import { exposeTransportPipes, inheritedPipes, type PipeReturns } from "./pipes/returns.js"
 import { KernelMappedPipes, MappedDirectories } from "./mapped-directories.js"
 import { joinStarted, type StartedPart } from "../../proc/supervisor/join-started.js"
 import {
   canConfirmImageExit,
-  confirmClaimantCrash,
   replacedCleanupFailed,
   deferCompletion,
   reportImageExit,
@@ -49,8 +48,13 @@ import {
   type NotificationStateHold,
 } from "./exec/in-place.js"
 import {
+  handleChildProcessMessage,
+  handleMainChildError,
+  handleMainChildMessage,
+  type MainChildMessageHost,
+} from "./threads/child-messages.js"
+import {
   planInPlaceExec,
-  recordMainControlBytes,
   runInPlaceStopReplacing,
   type InPlacePlanHost,
   type InPlaceStopHost,
@@ -82,11 +86,7 @@ import {
   type SharedMemoryHost,
 } from "./threads/shared-memory.js"
 import { PageThreads } from "./threads/component.js"
-import {
-  type SenderAdmission,
-  senderRevoked,
-  type ChildExecAccessState,
-} from "./sender-admission.js"
+import { type SenderAdmission, type ChildExecAccessState } from "./sender-admission.js"
 import type { TerminalOutputs } from "./terminal-outputs.js"
 import type { CommandScopes } from "./command-scopes.js"
 import type { RootDirectories } from "./root-directories.js"
@@ -99,10 +99,9 @@ import {
   type ProcessStartState,
 } from "../process-start.js"
 import { type RuntimeHostIdentity } from "../process-context.js"
-import { settlePendingDirectoryDiagnostic, isCollectedProcess } from "../../proc/directory.js"
+import { isCollectedProcess } from "../../proc/directory.js"
 import { mayHoldPendingSignal } from "../../proc/signals.js"
 import { NO_THREAD_SIGNAL, parkLaneThreadSignal } from "../../core/control/park-lane.js"
-import { WORKER_PROCESS_MESSAGE } from "../../proc/owner/worker-transport.js"
 import { epochAdmits, MAIN_THREAD_ID } from "../../proc/directory/arbiter.js"
 import {
   MAIN_THREAD,
@@ -119,13 +118,11 @@ import {
 
 import {
   type ProcessContext,
-  type ProcessExit,
   type ProcessHandle,
   ProcessErrno,
   ProcessError,
 } from "../../proc/types.js"
-import { readOutcome, startStatus } from "../../proc/outcome.js"
-import { ProcOperation } from "../../proc/owner/proc-operation.js"
+import { readOutcome } from "../../proc/outcome.js"
 import type { WorkerProcessBroker } from "../../proc/worker-broker.js"
 import {
   workerProcessDirectoryId,
@@ -154,7 +151,6 @@ import type {
   WorkerLaunchOptions,
   WorkerMemoryObservation,
 } from "./contracts.js"
-import { WorkerMessageType } from "../worker/message-types.js"
 import { ExecutionKind, type ResolvedExecutable } from "../../proc/registry.js"
 import { ImagePhase } from "../../proc/table.js"
 import { GroupIntent } from "./group-membership.js"
@@ -218,6 +214,7 @@ export class ProcessImages {
     private readonly host: ImageHost,
   ) {
     const isPrivate = () => options.processesPrivate?.() ?? true
+    if (!isPrivate()) options.reservations.programBuffers.exposeAll()
     this.#lifetimes = new HeldLifetimes(options.reservations, isPrivate)
     this.threadParks = new ThreadParkManager(options.reservations, isPrivate)
     this.admissions = new WorkerAdmissions(this.owners.sharedGuests, this.threadParks, () =>
@@ -283,6 +280,7 @@ export class ProcessImages {
     this.#lifetimes.expose(transport.lifetime)
     this.threadParks.exposePid(pid)
     this.children.get(pid)?.imageControls?.expose()
+    exposeTransportPipes(this.options.reservations, transport.resources)
     const lanes = (transport.data as { filesystem?: { contextKey: ContextKey } } | undefined)
       ?.filesystem
     if (lanes) this.options.filesystem.exposeProcess?.(lanes.contextKey)
@@ -1201,7 +1199,8 @@ export class ProcessImages {
       if (!isCollectedProcess(error)) throw error
       selected = null
     }
-    this.childProcessMessage(
+    handleChildProcessMessage(
+      { host: this.host },
       main,
       data,
       main.sharedGuest!.launch!,
@@ -1221,202 +1220,29 @@ export class ProcessImages {
         if (thread.ownerImage === key) thread.worker.image.retireUnstarted()
     }
   }
-  private handleImmediateChildMessage<T extends RuntimeWorkerRequest>(
-    child: RuntimeChild,
-    options: WorkerLaunchOptions<T>,
-    data: RuntimeWorkerMessage,
-  ): boolean {
-    if (data.type === WorkerMessageType.CAPTURE) {
-      if (child.continuation && child.ownerImage)
-        this.host.captured?.(child.ownerImage, data.snapshot)
-      return true
+  private childMessageHost(): MainChildMessageHost {
+    return {
+      table: this.options.table,
+      filesystem: this.options.filesystem,
+      admission: this.owners.admission,
+      pipeReturns: this.owners.pipeReturns,
+      terminalOutputs: this.owners.terminalOutputs,
+      host: this.host,
+      currentChild: (child) => this.currentChild(child),
+      disposeNotifications: (child) => this.disposeNotifications(child),
+      disposeNetwork: (child) => this.disposeNetwork(child),
+      stopSafely: (child) => this.stopSafely(child),
     }
-    if (data.type === WorkerMessageType.SHARED_CONTROL_ALLOCATION) {
-      recordMainControlBytes(child, data.buffer)
-      if (!options.graphics) {
-        child.workerImage?.controlAllocated(data.buffer, data.meta)
-        if (data.meta) {
-          this.owners.pipeReturns.allocationCreated(
-            data.meta.allocationId,
-            child.physicalWorker,
-            child.identity.rootPid,
-          )
-        }
-      }
-      return true
-    }
-    if (data.type === WorkerMessageType.OBSERVATION_ERROR) {
-      const error = new Error(data.message)
-      child.idleFailure ??= { error }
-      child.execUnwind?.fail(error)
-      this.host.report(error)
-      return true
-    }
-    if (data.type === WorkerMessageType.TERMINAL_OUTPUT) {
-      // Bytes the guest was told it wrote are delivered even after a signal won.
-      this.owners.terminalOutputs.service(child.identity.rootPid)
-      return true
-    }
-    if (data.type === WorkerMessageType.EXEC_UNWOUND) {
-      child.execUnwind?.acknowledge(data.generation)
-      return true
-    }
-    if (data.type === WorkerMessageType.IDLE_FAILED) {
-      const error = new ProcessError(ProcessErrno.IO, `idle exec Worker failed: ${data.message}`)
-      child.idleFailure ??= { error }
-      child.execUnwind?.fail(error)
-      return true
-    }
-    return false
   }
   private childMessage<T extends RuntimeWorkerRequest>(
     child: RuntimeChild,
     options: WorkerLaunchOptions<T>,
     data: RuntimeWorkerMessage,
   ): void {
-    const context = child.context
-    const filesystem = child.filesystem
-    if (!this.currentChild(child)) {
-      this.owners.admission.traceProcess(child.identity, "dropped", "stale-image")
-      return
-    }
-    if (this.handleImmediateChildMessage(child, options, data)) return
-    const filesystemRevoked = data.type === WORKER_PROCESS_MESSAGE && isRevoked(filesystem)
-    let selected: ReturnType<typeof readOutcome>,
-      entered = false
-    try {
-      selected = readOutcome(context.outcome)
-      if (data.type === WorkerMessageType.ERROR) entered = startStatus(context.outcome) === 0
-    } catch (error) {
-      if (!isCollectedProcess(error)) throw error
-      if (data.type !== WORKER_PROCESS_MESSAGE) return
-      selected = null
-    }
-    if (data.type === WORKER_PROCESS_MESSAGE) {
-      this.childProcessMessage(child, data, options, selected, filesystemRevoked, child.ownerImage)
-      return
-    }
-    if (data.type === WorkerMessageType.CLEANUP_ERROR) {
-      const cleanupError = new Error(`Worker replacement cleanup: ${data.message}`)
-      child.idleFailure ??= { error: cleanupError }
-      child.execUnwind?.fail(cleanupError)
-      if (this.options.table.get(context.pid)?.image.phase === ImagePhase.RETIRING) {
-        child.failed = true
-        context.fail(cleanupError)
-        return
-      }
-      if (replacedCleanupFailed(context, data)) return
-      if (deferCompletion(child, data, this.host)) return
-      child.failed = true
-      if (data.cleanupErrors.length)
-        this.host.report(new Error(`${data.message}: ${data.cleanupErrors.join("; ")}`))
-      if (data.signal) context.defaultSignal(data.signal)
-      else context.exit(data.code)
-      this.stopSafely(child)
-      return
-    }
-    if (data.type !== WorkerMessageType.EXIT && data.type !== WorkerMessageType.ERROR) {
-      options.onMessage?.(data, context)
-      return
-    }
-    child.execUnwind?.fail(new Error("Worker ended during in-place exec unwind"))
-    if (!deferCompletion(child, data, this.host)) this.finishWorkerMessage(child, data, entered)
-  }
-  private childProcessMessage(
-    child: RuntimeChild,
-    data: WorkerProcessMessage,
-    options: WorkerLaunchOptions,
-    selected: ProcessExit | null,
-    filesystemRevoked: boolean,
-    key: number | undefined,
-  ): void {
-    if (workerProcessDirectoryId(data.transport) !== workerProcessDirectoryId(child.transport))
-      return
-    if (senderRevoked(selected, filesystemRevoked)) {
-      this.host.rejectRuntimeMessage(data, child.context.pid)
-      return
-    }
-    const message = this.executableMessage(data, options.executableName)
-    void this.host
-      .runtimeMessage(
-        message,
-        child.context.pid,
-        key === undefined ? undefined : { key, generation: child.generation },
-      )
-      .catch((error) => this.host.report(error))
-  }
-  private finishWorkerMessage(
-    child: RuntimeChild,
-    data: Extract<
-      RuntimeWorkerMessage,
-      { type: typeof WorkerMessageType.EXIT | typeof WorkerMessageType.ERROR }
-    >,
-    entered: boolean,
-  ): void {
-    const { context, filesystem } = child
-    // Another image of a threaded process may still be inside a lane section: the process's stop
-    // fences the lanes before anything is reaped.
-    const alone = !child.sharedGuest?.threads.size
-    child.acknowledged = alone
-    // The terminal claim comes first; resources retire after it.
-    reportImageExit(context, data, entered)
-    if (!entered && data.type === WorkerMessageType.ERROR)
-      settlePendingDirectoryDiagnostic(child.transport)
-    this.disposeNotifications(child)
-    this.disposeNetwork(child)
-    if (alone) child.reaped = this.options.filesystem.reap(filesystem)
-    if (child.reaped) void child.reaped.catch(() => {})
-    if (data.cleanupErrors?.length)
-      this.host.report(new Error(`Worker cleanup: ${data.cleanupErrors.join("; ")}`))
-  }
-  private executableMessage(
-    message: WorkerProcessMessage,
-    name?: (executable: string) => string,
-  ): WorkerProcessMessage {
-    if (!name) return message
-    if (message.operation === ProcOperation.EXEC)
-      return {
-        ...message,
-        request: { ...message.request, executable: name(message.request.executable) },
-      }
-    return message
+    handleMainChildMessage(this.childMessageHost(), child, options, data)
   }
   private childError(child: RuntimeChild, event: ErrorEvent): void {
-    const context = child.context
-    event.preventDefault()
-    if (!this.currentChild(child)) {
-      this.owners.admission.traceProcess(child.identity, "dropped", "stale-image")
-      return
-    }
-    child.failed = true
-    child.execUnwind?.fail(
-      event.error ?? new Error(event.message || "Worker failed during in-place exec unwind"),
-    )
-    confirmClaimantCrash(child, MAIN_THREAD_ID)
-    let status: number
-    try {
-      status = startStatus(context.outcome)
-    } catch (error) {
-      // Browser error delivery may outlive collection; it cannot target a recycled row.
-      if (
-        error instanceof ProcessError &&
-        (error.errno === ProcessErrno.SRCH || error.errno === ProcessErrno.CHILD)
-      ) {
-        this.disposeNetwork(child)
-        return
-      }
-      throw error
-    }
-    // The terminal claim comes first; the network and an unstarted bootstrap retire after it.
-    if (status !== 0) {
-      context.startFailed(event.error ?? new Error(event.message))
-      settlePendingDirectoryDiagnostic(child.transport)
-    } else
-      context.fail(
-        new Error(event.message),
-        child.threadPark?.permitted ? MAIN_THREAD_ID : undefined,
-      )
-    if (canConfirmImageExit(child)) this.disposeNetwork(child)
+    handleMainChildError(this.childMessageHost(), child, event)
   }
   private quiesceChild(child: RuntimeChild): void | Promise<void> {
     if (child.acknowledged) return

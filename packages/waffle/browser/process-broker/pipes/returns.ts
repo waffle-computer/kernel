@@ -4,6 +4,7 @@ import {
   PIPE_RING_AND_FLAGS_KINDS,
   type ProgramBufferRegistry,
 } from "../../../memory/program-buffers.js"
+import type { RuntimeReservations } from "../../../memory/reservations.js"
 import { attachPipePublicationRegistry, type PipeSharedHandle } from "../../../proc/pipes.js"
 import {
   expectPipeBuffer,
@@ -360,39 +361,13 @@ export class PipeReturns implements PipeReturnSink {
    * in-place exec Worker hands over to the next generation.
    */
   workerExited(physicalWorker: object, proven: boolean): void {
-    const root = this.#workerRoots.get(physicalWorker)
-    this.#workerRoots.delete(physicalWorker)
-    if (root !== undefined) {
-      const workers = this.#rootWorkers.get(root)
-      workers?.delete(physicalWorker)
-      if (workers?.size === 0) this.#rootWorkers.delete(root)
-      if (!proven) this.#unprovenRoots.add(root)
-    }
-    const lanes = this.#workerLanes.get(physicalWorker)
-    if (lanes) {
-      this.#workerLanes.delete(physicalWorker)
-      for (const key of lanes) {
-        if (this.#laneToWorker.get(key) === physicalWorker) this.#laneToWorker.delete(key)
-        if (!proven) this.#unprovenLanes.add(key)
-      }
-    }
+    this.#retireWorkerRoot(physicalWorker, proven)
+    this.#retireWorkerLanes(physicalWorker, proven)
     const allocs = this.#workerAllocations.get(physicalWorker)
     if (!allocs) return
     this.#workerAllocations.delete(physicalWorker)
     for (const alloc of allocs) {
-      alloc.workers.delete(physicalWorker)
-      if (!proven) {
-        this.#markUnproven(alloc)
-        this.#trySettleAllocation(alloc)
-        continue
-      }
-      if (alloc.creator === physicalWorker && !alloc.creatorSettled) {
-        alloc.creatorSettled = true
-        if (alloc.hasGuestAllocation && !alloc.unproven) {
-          this.programBuffers?.finished(alloc.allocationId, PIPE_LIFETIME_KINDS)
-        }
-      }
-      this.#trySettleAllocation(alloc)
+      this.#settleWorkerAllocation(alloc, physicalWorker, proven)
     }
   }
 
@@ -510,12 +485,51 @@ export class PipeReturns implements PipeReturnSink {
     )
   }
 
+  #retireWorkerRoot(physicalWorker: object, proven: boolean): void {
+    const root = this.#workerRoots.get(physicalWorker)
+    this.#workerRoots.delete(physicalWorker)
+    if (root === undefined) return
+    const workers = this.#rootWorkers.get(root)
+    workers?.delete(physicalWorker)
+    if (workers?.size === 0) this.#rootWorkers.delete(root)
+    if (!proven) this.#unprovenRoots.add(root)
+  }
+
+  #retireWorkerLanes(physicalWorker: object, proven: boolean): void {
+    const lanes = this.#workerLanes.get(physicalWorker)
+    if (!lanes) return
+    this.#workerLanes.delete(physicalWorker)
+    for (const key of lanes) {
+      if (this.#laneToWorker.get(key) === physicalWorker) this.#laneToWorker.delete(key)
+      if (!proven) this.#unprovenLanes.add(key)
+    }
+  }
+
+  #settleWorkerAllocation(alloc: AllocationRecord, physicalWorker: object, proven: boolean): void {
+    alloc.workers.delete(physicalWorker)
+    if (!proven) {
+      this.#markUnproven(alloc)
+      this.#trySettleAllocation(alloc)
+      return
+    }
+    if (alloc.creator === physicalWorker && !alloc.creatorSettled) {
+      alloc.creatorSettled = true
+      if (alloc.hasGuestAllocation && !alloc.unproven) {
+        this.programBuffers?.finished(alloc.allocationId, PIPE_LIFETIME_KINDS)
+      }
+    }
+    this.#trySettleAllocation(alloc)
+  }
+
   #trySettleAllocation(alloc: AllocationRecord): void {
     if (alloc.settled) return
     if (alloc.workers.size > 0 || alloc.pendingPipes.size > 0 || alloc.pendingCells.size > 0) return
     alloc.settled = true
     this.#allocations.delete(alloc.allocationId)
-    if (!alloc.hasGuestAllocation) return
+    if (!alloc.hasGuestAllocation) {
+      this.programBuffers?.forget?.(alloc.allocationId)
+      return
+    }
     if (alloc.unproven) {
       this.programBuffers?.unproven(alloc.allocationId, ALL_PIPE_BUFFER_KINDS)
       return
@@ -547,6 +561,31 @@ export function inheritedAllocationIds(
     for (const map of initialMaps) ids.add(map.handle.allocationId ?? map.handle.id)
   }
   return ids
+}
+
+/** Expose all pipe SABs and guest pipe allocations carried in a handed-out transport's `resources`. */
+export function exposeTransportPipes(
+  reservations: Pick<RuntimeReservations, "expose" | "programBuffers">,
+  resources: readonly unknown[],
+): void {
+  for (const token of resources) {
+    if (!isWorkerPipeDescriptorToken(token)) continue
+    const { endpoint } = token
+    reservations.expose(endpoint.buffer)
+    reservations.expose(endpoint.fdflags)
+    reservations.expose(endpoint.lifetime)
+    if (endpoint.wake.buffer instanceof SharedArrayBuffer) {
+      reservations.expose(endpoint.wake.buffer)
+    }
+    reservations.expose(endpoint.registry.buffer)
+    if (endpoint.registry.wake.buffer instanceof SharedArrayBuffer) {
+      reservations.expose(endpoint.registry.wake.buffer)
+    }
+    reservations.programBuffers.expose(
+      endpoint.allocationId ?? endpoint.id,
+      PIPE_RING_AND_FLAGS_KINDS,
+    )
+  }
 }
 
 function mayTouch(pipe: PipeSharedHandle, { pid, inherited }: LaunchedImage): boolean {

@@ -53,8 +53,8 @@ export class ServedCells {
   readonly #releasedEarly = new Set<string>()
   /** Ids handed to the fs kernel via `cell()` and not yet released by `released()`. */
   readonly #kernelMapped = new Set<string>()
-  /** Ids of `PIPE_FLAGS` cells with active Part B holds reported to `onPipeCell`. */
-  readonly #pipeCellIds = new Set<string>()
+  /** `PIPE_FLAGS` cell ids with active Part B holds mapped to their physical allocation id. */
+  readonly #pipeCells = new Map<string, string>()
   readonly #notices: NoticeWaits
 
   constructor(
@@ -81,10 +81,15 @@ export class ServedCells {
     if (this.#releasedEarly.delete(cellId)) return
     this.#posted.set(cellId, { rootPid, cell: cell.buffer })
     if (cell.kind === CellKind.PIPE_FLAGS && cell.allocationId !== undefined) {
-      this.#pipeCellIds.add(cellId)
+      this.#pipeCells.set(cellId, cell.allocationId)
       this.onPipeCell?.posted(cell.allocationId, cellId)
     }
     this.#notices.arrived(cellId)
+  }
+
+  /** Physical pipe allocation id recorded for a live `PIPE_FLAGS` cell, if any. */
+  allocationIdOf(cellId: string): string | undefined {
+    return this.#pipeCells.get(cellId)
   }
 
   /**
@@ -119,14 +124,14 @@ export class ServedCells {
     const hadKernel = this.#kernelMapped.delete(cellId)
     if (!hadPosted && !hadKernel) this.#releasedEarly.add(cellId)
     this.#notices.arrived(cellId)
-    if (this.#pipeCellIds.delete(cellId)) this.onPipeCell?.dropped(cellId)
+    if (this.#pipeCells.delete(cellId)) this.onPipeCell?.dropped(cellId)
   }
 
   /** The kernel refused the slot `cellId` was posted for; the post came first on the same port. */
   withdrawn(cellId: unknown): void {
     if (typeof cellId !== "string") return
     this.#posted.delete(cellId)
-    if (!this.#kernelMapped.has(cellId) && this.#pipeCellIds.delete(cellId)) {
+    if (!this.#kernelMapped.has(cellId) && this.#pipeCells.delete(cellId)) {
       this.onPipeCell?.dropped(cellId)
     }
   }
@@ -140,7 +145,7 @@ export class ServedCells {
     for (const [cellId, posted] of this.#posted) {
       if (posted.rootPid !== rootPid) continue
       this.#posted.delete(cellId)
-      if (!this.#kernelMapped.has(cellId) && this.#pipeCellIds.delete(cellId)) {
+      if (!this.#kernelMapped.has(cellId) && this.#pipeCells.delete(cellId)) {
         this.onPipeCell?.dropped(cellId)
       }
     }

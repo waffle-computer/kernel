@@ -5,6 +5,7 @@ import { MAX_PROCESS_THREADS } from "../../../core/control/thread-limits.js"
 import { readOutcome, serializeOutcome } from "../../../proc/outcome.js"
 import { sharedArrayBufferMaxByteLength } from "../../../proc/intrinsics/host.js"
 import { GroupPlan, type RuntimeReservations } from "../../../memory/reservations.js"
+import { isValidProgramBufferMeta } from "../../../memory/program-buffers.js"
 import type { ThreadLaunchPayload } from "../../../proc/owner/thread-spawns.ts"
 import type { GuestOperationBinding } from "../../operations/protocol.js"
 import type { WorkerProcessMessage } from "../../../proc/worker-client.js"
@@ -464,15 +465,6 @@ function publishThreadImage(
     | undefined
   const graphics = posted[AttachmentName.GRAPHICS] as GraphicsConnection | undefined
   const sibling = record.sibling!
-  if (sibling.attachGeneration !== undefined) {
-    host.pipeReturns.laneMapped(rootPid, sibling.laneId, sibling.attachGeneration, record.worker)
-  } else {
-    host.pipeReturns.workerRegistered(rootPid, record.worker)
-  }
-  const allocIds = inheritedAllocationIds([], sibling.initialPipeMaps)
-  if (allocIds.size > 0) {
-    host.pipeReturns.workerMappedAllocations(record.worker, allocIds, rootPid)
-  }
   const continuation = main.continuation && { executable: main.context.request.executable }
   const request: RuntimeWorkerRequest = {
     ...shared.launch!.request,
@@ -538,6 +530,15 @@ function publishThreadImage(
   }
   record.worker.image.publish(request, undefined, operations, events)
   record.posted = true
+  if (sibling.attachGeneration !== undefined) {
+    host.pipeReturns.laneMapped(rootPid, sibling.laneId, sibling.attachGeneration, record.worker)
+  } else {
+    host.pipeReturns.workerRegistered(rootPid, record.worker)
+  }
+  const allocIds = inheritedAllocationIds(main.transport.resources, sibling.initialPipeMaps)
+  if (allocIds.size > 0) {
+    host.pipeReturns.workerMappedAllocations(record.worker, allocIds, rootPid)
+  }
   host.socketLanes.publish(
     record.socketLane,
     false,
@@ -585,7 +586,7 @@ function threadMessage(
     case WorkerMessageType.SHARED_CONTROL_ALLOCATION:
       record.worker.mappedBytes += sharedArrayBufferMaxByteLength(data.buffer)
       record.worker.image.controlAllocated(data.buffer, data.meta)
-      if (data.meta) {
+      if (isValidProgramBufferMeta(data.buffer, data.meta)) {
         host.pipeReturns.allocationCreated(
           data.meta.allocationId,
           record.worker,

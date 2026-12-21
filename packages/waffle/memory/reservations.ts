@@ -662,7 +662,7 @@ export class SharedMemoryLedger {
       { kind: "capacity-promise", bytes: bytes(amount) },
       amount,
       amount,
-      "runtime",
+      HolderScope.RUNTIME,
     )
     try {
       this.registerReceipt(holder, root)
@@ -694,7 +694,7 @@ export class SharedMemoryLedger {
       { kind: "capacity-promise", bytes: bytes(declared) },
       declared,
       charged,
-      "ticket",
+      HolderScope.TICKET,
     )
     let released = false
     const release = (): void => {
@@ -719,7 +719,7 @@ export class SharedMemoryLedger {
     const value = Object.freeze({ bytes: bytes(charged) })
     this.headrooms.set(
       value,
-      this.record(runtime, "headroom", shape, shapeBytes(shape), charged, "ticket"),
+      this.record(runtime, "headroom", shape, shapeBytes(shape), charged, HolderScope.TICKET),
     )
     return value
   }
@@ -744,7 +744,7 @@ export class SharedMemoryLedger {
       shape,
       shapeBytes(shape),
       charged,
-      label === "memory-group" ? "pooled" : "runtime",
+      label === "memory-group" ? HolderScope.POOLED : HolderScope.RUNTIME,
     )
     let constructed = false
     try {
@@ -861,7 +861,7 @@ export class SharedMemoryLedger {
             { kind: "guest", memories: plan.guest.memories },
             declaredGuestBytes(plan.guest),
             amount,
-            "worker",
+            HolderScope.WORKER,
           )
         : undefined
     const group = typeof plan.group === "object" ? this.headroom(runtime, plan.group.create) : null
@@ -1032,7 +1032,7 @@ export class SharedMemoryLedger {
       shape,
       CONTROL_GRANT_BYTES,
       charge(CONTROL_GRANT_BYTES),
-      "worker",
+      HolderScope.WORKER,
     )
     let state: SharedArrayBuffer
     try {
@@ -1081,7 +1081,7 @@ export class SharedMemoryLedger {
         { kind: "fixed-buffer", length: bytes(residual) },
         residual,
         charge(residual),
-        "worker",
+        HolderScope.WORKER,
       )
       spent.state = ChargeState.Debt
     }
@@ -1172,7 +1172,7 @@ export class SharedMemoryLedger {
     )
     for (const holder of owned) {
       if (holder.state === ChargeState.Debt) continue
-      if (holder.scope === "worker") holder.state = ChargeState.Debt
+      if (holder.scope === HolderScope.WORKER) holder.state = ChargeState.Debt
       else if (refundable(holder, unprovenGroup)) this.releaseOwned(holder)
       else holder.state = ChargeState.AwaitingCollection
     }

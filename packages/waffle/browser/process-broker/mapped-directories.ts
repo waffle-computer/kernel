@@ -229,6 +229,7 @@ export function kernelEndpointServer(
     },
     fault: report,
     cell: (cellId, installer) => cells.cell(cellId, installer),
+    cellAllocationId: (cellId) => cells.allocationIdOf(cellId),
     cellReleased: (cellId) => cells.released(cellId),
     terminalReleased: releaseTerminal,
   }

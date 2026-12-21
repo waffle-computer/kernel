@@ -1,5 +1,6 @@
 import { describeFailures } from "../../../core/control/error-causes.js"
 import { SharedMemoryAdmissionError } from "../../../memory/shared-memory-refusal.js"
+import { isValidProgramBufferMeta } from "../../../memory/program-buffers.js"
 import { RollbackError } from "../../rollback-error.js"
 import { RestoreStep } from "../../../proc/owner/message-types.js"
 const NO_FAILURE = 0
@@ -327,7 +328,7 @@ class PendingRestore {
     }
     if (data.type === WorkerMessageType.SHARED_CONTROL_ALLOCATION) {
       this.worker!.main.workerImage!.controlAllocated(data.buffer, data.meta)
-      if (data.meta) {
+      if (isValidProgramBufferMeta(data.buffer, data.meta)) {
         this.host.allocationCreated?.(
           data.meta.allocationId,
           this.worker!.main.physicalWorker,

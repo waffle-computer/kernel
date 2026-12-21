@@ -220,7 +220,7 @@ export class MainImageLauncher {
     private readonly host: ImageHost,
     private readonly images: Pick<
       ProcessImages,
-      "socketLanes" | "egress" | "laneProcess" | "lanesStopped"
+      "socketLanes" | "egress" | "laneProcess" | "lanesStopped" | "handedOut"
     >,
     private readonly lifecycle: {
       mapped(child: MainImage): void
@@ -381,41 +381,43 @@ export class MainImageLauncher {
       admission.inPlace?.releaseTerminalBudget()
       child.output = tracked.reader
       child.settleOutput = tracked.settle
-      const notification = options.notificationWorker ?? this.options.notificationWorker
-      if (notification !== undefined || options[preview1Launch]) {
-        const exposed =
-          this.options.processesPrivate?.() === false ||
-          !isBuiltinNotificationSource(
-            serviceWorkerSource(RuntimeService.Notification, notification),
-          )
-        let stateBuffer: SharedArrayBuffer | undefined
-        let bridge: NotificationBridge
-        try {
-          bridge = createNotificationBridge(notification, (length) => {
-            stateBuffer = this.options.reservations.buffer("control", {
-              kind: "fixed-buffer",
-              length: bytes(length),
-            })
-            return stateBuffer
-          })
-        } catch (error) {
-          if (stateBuffer && !exposed) this.options.reservations.release("control", stateBuffer)
-          throw error
-        }
-        child.notifications = bridge
-        const allocated = bridge.connection.state.buffer as SharedArrayBuffer
-        const stateCharge = this.options.reservations.charge("control", allocated)
-        child.notificationHold = this.lifecycle.trackNotificationHold(
-          stateCharge,
-          bridge.relayStopped,
-          exposed,
-        )
-      }
+      this.attachNotifications(child, options)
       const attachments = this.mainImageAttachments(child, options, admission.buffers, restore)
       child.attachments = attachments
       return attachments.attach(MAIN_THREAD)
     }
     return admission.attachHeadroom ? admission.attachHeadroom.consume(run) : run()
+  }
+
+  private attachNotifications(child: MainImage, options: WorkerLaunchOptions): void {
+    const notification = options.notificationWorker ?? this.options.notificationWorker
+    if (notification === undefined && !options[preview1Launch]) return
+    const exposed =
+      this.options.processesPrivate?.() === false ||
+      !isBuiltinNotificationSource(serviceWorkerSource(RuntimeService.Notification, notification))
+    let stateBuffer: SharedArrayBuffer | undefined
+    const allocateState = (length: number): SharedArrayBuffer => {
+      stateBuffer = this.options.reservations.buffer("control", {
+        kind: "fixed-buffer",
+        length: bytes(length),
+      })
+      return stateBuffer
+    }
+    let bridge: NotificationBridge
+    try {
+      bridge = createNotificationBridge(notification, allocateState)
+    } catch (error) {
+      if (stateBuffer && !exposed) this.options.reservations.release("control", stateBuffer)
+      throw error
+    }
+    child.notifications = bridge
+    const allocated = bridge.connection.state.buffer as SharedArrayBuffer
+    const stateCharge = this.options.reservations.charge("control", allocated)
+    child.notificationHold = this.lifecycle.trackNotificationHold(
+      stateCharge,
+      bridge.relayStopped,
+      exposed,
+    )
   }
 
   construct(
@@ -481,21 +483,6 @@ export class MainImageLauncher {
     const { transport, context, sharedGuest, filesystem } = child
     const processOwner = (posted[AttachmentName.OWNER] as OwnerRegistration | undefined)?.channel
     const fsConnection = posted[AttachmentName.FS] as FilesystemConnection
-    const rootPid = child.identity.rootPid
-    if (fsConnection.attachGeneration !== undefined) {
-      this.owners.pipeReturns.laneMapped(
-        rootPid,
-        fsConnection.laneId,
-        fsConnection.attachGeneration,
-        child.physicalWorker,
-      )
-    } else {
-      this.owners.pipeReturns.workerRegistered(rootPid, child.physicalWorker)
-    }
-    const allocIds = inheritedAllocationIds(transport.resources, fsConnection.initialPipeMaps)
-    if (allocIds.size > 0) {
-      this.owners.pipeReturns.workerMappedAllocations(child.physicalWorker, allocIds, rootPid)
-    }
     const records = {
       filesystem: fsConnection,
       runtimeProcess: transport,
@@ -540,9 +527,12 @@ export class MainImageLauncher {
     }
     const group = child.group?.launch()
     if (group) Object.assign(request, { memoryGroup: group.request })
-    recordInPlaceLaunchBytes(child, options, request)
     child.workerImage!.publish(request, group, operations, events)
-    if (this.options.processesPrivate?.() === false) child.imageControls?.expose()
+    recordInPlaceLaunchBytes(child, options, request)
+    this.registerPublishedPipes(child, fsConnection)
+    if (this.options.processesPrivate?.() === false || this.images.handedOut(transport)) {
+      child.imageControls?.expose()
+    }
     if (sharedGuest?.memory) {
       this.options.filesystem.registerSharedGuestMemory?.(
         filesystem.contextKey,
@@ -571,6 +561,24 @@ export class MainImageLauncher {
     )
     if (isMainSpareEligible(options, sharedGuest, undefined, this.owners.workers.speculatesMain)) {
       this.owners.workers.fillMain(options.worker)
+    }
+  }
+
+  private registerPublishedPipes(child: MainImage, fsConnection: FilesystemConnection): void {
+    const rootPid = child.identity.rootPid
+    if (fsConnection.attachGeneration !== undefined) {
+      this.owners.pipeReturns.laneMapped(
+        rootPid,
+        fsConnection.laneId,
+        fsConnection.attachGeneration,
+        child.physicalWorker,
+      )
+    } else {
+      this.owners.pipeReturns.workerRegistered(rootPid, child.physicalWorker)
+    }
+    const allocIds = inheritedAllocationIds(child.transport.resources, fsConnection.initialPipeMaps)
+    if (allocIds.size > 0) {
+      this.owners.pipeReturns.workerMappedAllocations(child.physicalWorker, allocIds, rootPid)
     }
   }
 

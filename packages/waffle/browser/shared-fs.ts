@@ -1848,7 +1848,9 @@ export class SharedFilesystem {
    * synthetic-file cursors lanes posted through `server` too.
    */
   serveKernelEndpoints(server: KernelEndpointServer): Promise<void> {
-    const ledger = new KernelEndpointLedger(server)
+    const exposure =
+      this.embedderKernel && this.reservations ? { reservations: this.reservations } : undefined
+    const ledger = new KernelEndpointLedger(server, exposure)
     if (this.kernelStopped) ledger.stop()
     this.kernelEndpoints = ledger
     return this.host.serveKernelEndpoints(ledger.serving())

@@ -342,7 +342,11 @@ export function abortMainChildStartup(
   const notificationHold = child.notificationHold
   child.notificationHold = undefined
   notificationHold?.abortUnposted()
-  deps.pipeReturns.workerExited(child.physicalWorker, true)
+  // A claimed in-place Worker (`workerRecord !== undefined`) is still alive and owns prior
+  // generation pipe allocations; its real physical exit observer settles `pipeReturns` later.
+  if (child.workerRecord === undefined) {
+    deps.pipeReturns.workerExited(child.physicalWorker, true)
+  }
   deps.disposeNotifications(child)
   deps.disposeNetwork(child)
 }

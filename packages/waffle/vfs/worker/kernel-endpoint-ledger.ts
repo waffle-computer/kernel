@@ -1,9 +1,16 @@
+import { PIPE_FLAGS_KINDS, PIPE_RING_KINDS } from "../../memory/program-buffers.js"
+import type { RuntimeReservations } from "../../memory/reservations.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { KernelEndpointServer } from "./host-client.js"
 import type { KernelPipeRecipient } from "./protocol.js"
 
 /** A pipe's shared state, as the page serves it to the kernel. */
 type KernelPipe = NonNullable<ReturnType<KernelEndpointServer["create"]>>
+
+/** Exposure sink applied before posting mapped pipes or cells to an embedder `workers.fs`. */
+export interface KernelEndpointExposure {
+  readonly reservations: Pick<RuntimeReservations, "expose" | "programBuffers">
+}
 
 /**
  * The page's record of what one fs kernel maps from `server`: the pipes and description cells it
@@ -16,7 +23,10 @@ export class KernelEndpointLedger {
   private readonly cells = new Set<string>()
   private stopped = false
 
-  constructor(private readonly server: KernelEndpointServer) {}
+  constructor(
+    private readonly server: KernelEndpointServer,
+    private readonly exposure?: KernelEndpointExposure,
+  ) {}
 
   /** Only the page can associate a filesystem context with a live process root. */
   rootOf(contextKey: number): number | undefined {
@@ -63,6 +73,7 @@ export class KernelEndpointLedger {
       return undefined
     }
     this.pipes.set(pipeId, handle)
+    this.exposePipe(handle, true)
     return handle
   }
 
@@ -70,7 +81,9 @@ export class KernelEndpointLedger {
   private created(opener: number): KernelPipe | undefined {
     if (this.stopped) return undefined
     const handle = this.server.create(opener)
-    if (handle) this.pipes.set(handle.id, handle)
+    if (!handle) return undefined
+    this.pipes.set(handle.id, handle)
+    this.exposePipe(handle, false)
     return handle
   }
 
@@ -90,11 +103,36 @@ export class KernelEndpointLedger {
       return undefined
     }
     this.cells.add(cellId)
+    this.exposeCell(cellId, cell)
     return cell
   }
 
   private releaseCell(cellId: string): void {
     this.cells.delete(cellId)
     this.server.cellReleased(cellId)
+  }
+
+  private exposePipe(handle: KernelPipe, mayBeProgramBuffer: boolean): void {
+    if (!this.exposure) return
+    const { reservations } = this.exposure
+    reservations.expose(handle.buffer)
+    if (handle.wake.buffer instanceof SharedArrayBuffer) reservations.expose(handle.wake.buffer)
+    reservations.expose(handle.registry.buffer)
+    if (handle.registry.wake.buffer instanceof SharedArrayBuffer) {
+      reservations.expose(handle.registry.wake.buffer)
+    }
+    if (mayBeProgramBuffer) {
+      reservations.programBuffers.expose(handle.allocationId ?? handle.id, PIPE_RING_KINDS)
+    }
+  }
+
+  private exposeCell(cellId: string, cell: SharedArrayBuffer): void {
+    if (!this.exposure) return
+    const { reservations } = this.exposure
+    reservations.expose(cell)
+    const allocationId = this.server.cellAllocationId?.(cellId)
+    if (allocationId !== undefined) {
+      reservations.programBuffers.expose(allocationId, PIPE_FLAGS_KINDS)
+    }
   }
 }

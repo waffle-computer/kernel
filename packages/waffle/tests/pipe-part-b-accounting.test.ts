@@ -1,6 +1,22 @@
 import { describe, expect, test } from "bun:test"
+import { bootEpochNs } from "../core/control/boot-clock.js"
 import { PipeReturns } from "../browser/process-broker/pipes/returns.js"
 import { ServedCells } from "../browser/process-broker/served-cells.js"
+import { SocketLaneManager } from "../browser/process-broker/socket-lanes.js"
+import { TerminalOutputs } from "../browser/process-broker/terminal-outputs.js"
+import {
+  AttachmentName,
+  ThreadAttachmentEpoch,
+  type ThreadAttachmentProvider,
+} from "../browser/process-broker/threads/attachments.js"
+import {
+  createThreadImages,
+  stopThreadImages,
+  type ThreadLaunchHost,
+} from "../browser/process-broker/threads/launch.js"
+import { ThreadParkManager } from "../browser/process-broker/threads/park.js"
+import { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
+import { WorkerMessageType } from "../browser/worker/message-types.js"
 import { CellKind } from "../core/relay/description-cell.js"
 import { PipeDirection } from "../core/slot-kind.js"
 import {
@@ -9,15 +25,19 @@ import {
   createSharedControlAllocator,
   ProgramBufferKind,
   type ProgramBufferMeta,
+  type SharedControlGrant,
 } from "../memory/control.js"
 import { HolderScope } from "../memory/charges.js"
+import { isValidProgramBufferMeta, PIPE_RING_KINDS } from "../memory/program-buffers.js"
 import {
   bytes,
   declareSharedMemoryPlatform,
   GroupPlan,
+  pages,
   SharedMemoryLedger,
   type CountedKinds,
   type ProcessPlan,
+  type SharedMemoryDeclaration,
   type SharedMemoryPlatform,
 } from "../memory/reservations.js"
 import { ChargeState } from "../memory/shared-guest.js"
@@ -25,11 +45,36 @@ import { ENDPOINT_CELL_BYTES } from "../proc/pipe/control.js"
 import { OwnPipeBuffers } from "../proc/pipe/own-buffers.js"
 import { pipeLayoutOf, type PipeLimits } from "../proc/pipe/ring.js"
 import { PipeController, PipePublicationRegistry, type PipeSharedHandle } from "../proc/pipes.js"
+import { ProcessTable } from "../proc/table.js"
+import { ProcessExitKind } from "../proc/types.js"
+import { createWorkerProcessTransport, workerProcessState } from "../proc/worker-client.js"
+import { ResourceKind } from "../proc/owner/resource-kind.js"
 import { WorkerPipeBroker } from "../proc/worker-pipes.js"
+import { createRuntime } from "../runtime.js"
 import { KernelEndpointLedger } from "../vfs/worker/kernel-endpoint-ledger.js"
 import type { KernelEndpointServer } from "../vfs/worker/host-client.js"
 
-import { FakeFinalizer } from "./fixtures/fake-finalizer.js"
+import { FakeFinalizer, withIsolatedLedger } from "./fixtures/fake-finalizer.js"
+import { FakeLocks } from "./fixtures/fake-locks.js"
+import { ControlledSpareWorker, flushMicrotasks } from "./fixtures/main-spare-harness.js"
+import { compileWat } from "./fixtures/preview1-runtime.js"
+import {
+  bytes as watBytes,
+  DONE,
+  iovec,
+  loaded,
+  MAIN_COUNT,
+  MAIN_IOV,
+  PIPE,
+  READ_BUFFER,
+  spawnThread,
+  THREAD_COUNT,
+  THREAD_IOV,
+  threaded,
+  awaitWord,
+  BUFFER,
+} from "./fixtures/sibling-guests.js"
+import { createTestVfsIdentity } from "./vfs-test-fs.js"
 
 const ROOT = 1
 const CREATOR_PID = 10
@@ -399,6 +444,8 @@ describe("Part B physical-Worker pipe accounting", () => {
         },
         unproven: (allocationId, kinds) =>
           harness.reservations.programBuffers.unproven(allocationId, kinds),
+        expose: (allocationId, kinds) =>
+          harness.reservations.programBuffers.expose(allocationId, kinds),
         exposeAll: () => harness.reservations.programBuffers.exposeAll(),
       })
 
@@ -580,4 +627,593 @@ describe("Part B physical-Worker pipe accounting", () => {
       harness.reservations.dispose()
     }
   })
+
+  test("KernelEndpointLedger with embedder exposure exposes mapped pipe rings and PIPE_FLAGS cells even across pre-registration ordering", async () => {
+    for (const platform of [
+      declareSharedMemoryPlatform({ kind: "unbounded" }),
+      declareSharedMemoryPlatform({
+        kind: "bounded",
+        budgetBytes: bytes(128 * 1024 * 1024),
+        counts: BOUNDED_COUNTS,
+      }),
+    ]) {
+      const harness = setupHarness(platform)
+      try {
+        const creator = harness.createCreator()
+        const pipe = creator.openPipe()
+        const server: KernelEndpointServer = {
+          map: async (pipeId) =>
+            harness.broker.mapForKernel(pipeId) ? { ...pipe.handle, rootPid: ROOT } : undefined,
+          create: () => undefined,
+          release: async () => undefined,
+          unmap: (pipeId, recipients) => harness.broker.releaseKernelPipe(pipeId, recipients),
+          fault: () => {},
+          cell: (cellId, installer) => harness.cells.cell(cellId, installer),
+          cellAllocationId: (cellId) => harness.cells.allocationIdOf(cellId),
+          cellReleased: (cellId) => harness.cells.released(cellId),
+          terminalReleased: () => {},
+        }
+        const endpointLedger = new KernelEndpointLedger(server, {
+          reservations: harness.reservations,
+        })
+        const serving = endpointLedger.serving()
+
+        // Embedder workers.fs maps BOTH the pipe ring and its PIPE_FLAGS cell.
+        expect(await serving.map(pipe.handle.id, ROOT)).toBeDefined()
+        expect(await serving.cell(pipe.readCellId, ROOT)).toBeDefined()
+
+        // Everything closes, drops, and exits cleanly with 0 GC receipts fired.
+        pipe.reader.close()
+        pipe.writer.close()
+        harness.broker.pump()
+        harness.flushOwnerDrops()
+        serving.unmap(pipe.handle.id, [])
+        serving.cellReleased(pipe.readCellId)
+        harness.cells.released(pipe.writeCellId)
+        harness.returns.imageStopped(ROOT, creator.imageToken)
+        harness.returns.workerExited(creator.physicalWorker, true)
+        creator.launched.stopped(true)
+
+        // Also verify pre-registration exposure race: expose() before SHARED_CONTROL_ALLOCATION arrives.
+        const preAllocId = "pre-registered-alloc"
+        harness.reservations.programBuffers.expose(preAllocId, PIPE_RING_KINDS)
+        const preCreator = harness.createCreator()
+        const preTicket = preCreator.ticket
+        const preAlloc = createSharedControlAllocator(preTicket.control, (buffer, meta) => {
+          preCreator.launched.controlAllocated(buffer, meta)
+          if (meta)
+            harness.returns.allocationCreated(meta.allocationId, preCreator.physicalWorker, ROOT)
+        })
+        preAlloc(RING_BYTES, { kind: ProgramBufferKind.PIPE_RING, allocationId: preAllocId })
+        harness.returns.imageStopped(ROOT, preCreator.imageToken)
+        harness.returns.workerExited(preCreator.physicalWorker, true)
+        preCreator.launched.stopped(true)
+
+        // Dispose runtime while GC is still withheld -> exposed ring + 2 flags cells + pre-exposed ring MUST stay held!
+        harness.broker.dispose()
+        harness.reservations.dispose()
+        const remaining = harness.ledger
+          .snapshot()
+          .holders.filter((holder) => holder.scope === HolderScope.PROGRAM_BUFFER)
+        expect(remaining).toHaveLength(4)
+        expect(remaining.filter((holder) => holder.declaredBytes === RING_BYTES)).toHaveLength(2)
+        expect(harness.ledger.snapshot().debtBytes).toBe(0)
+
+        // Finalization receipts clear all 4 exposed holders cleanly.
+        harness.finalizer.fireAll()
+        expect(
+          harness.ledger
+            .snapshot()
+            .holders.filter((holder) => holder.scope === HolderScope.PROGRAM_BUFFER),
+        ).toHaveLength(0)
+      } finally {
+        harness.broker.dispose()
+        harness.reservations.dispose()
+      }
+    }
+  })
+
+  test("custom workers.fs (embedderKernel, processesPrivate === true) keeps mapped pipe ring and PIPE_FLAGS cells exposed until GC receipts", async () => {
+    await runCustomFsWorkerPipeExposureCheck(declareSharedMemoryPlatform({ kind: "unbounded" }))
+    await runCustomFsWorkerPipeExposureCheck(
+      declareSharedMemoryPlatform({
+        kind: "bounded",
+        budgetBytes: bytes(256 * 1024 * 1024),
+        counts: BOUNDED_COUNTS,
+      }),
+    )
+  }, 30_000)
+
+  test("runtime.boot('/sbin/init') with custom workers.preview1 exposes all 5 PROGRAM_BUFFER pipe holders with GC withheld", async () => {
+    await runCustomPreview1BootExposureCheck(declareSharedMemoryPlatform({ kind: "unbounded" }))
+    await runCustomPreview1BootExposureCheck(
+      declareSharedMemoryPlatform({
+        kind: "bounded",
+        budgetBytes: bytes(256 * 1024 * 1024),
+        counts: BOUNDED_COUNTS,
+      }),
+    )
+  }, 30_000)
+
+  test("secondary thread publishThreadImage registers inherited main.transport.resources pipe allocations on all 3 physical Workers", async () => {
+    await runThreeWorkerInheritedPipeCase(true)
+    await runThreeWorkerInheritedPipeCase(false)
+  })
+
+  test("isValidProgramBufferMeta rejects malformed metadata and accepts valid pipe buffer descriptors", () => {
+    const fixedRing = new SharedArrayBuffer(64)
+    const fixedCell = new SharedArrayBuffer(ENDPOINT_CELL_BYTES)
+    const growable = Reflect.construct(SharedArrayBuffer, [64, { maxByteLength: 128 }])
+    expect(
+      isValidProgramBufferMeta(fixedRing, {
+        kind: ProgramBufferKind.PIPE_RING,
+        allocationId: "alloc-ok",
+      }),
+    ).toBe(true)
+    expect(
+      isValidProgramBufferMeta(fixedCell, {
+        kind: ProgramBufferKind.PIPE_READ_FLAGS,
+        allocationId: "alloc-ok",
+      }),
+    ).toBe(true)
+    expect(isValidProgramBufferMeta(fixedRing, null)).toBe(false)
+    expect(isValidProgramBufferMeta(fixedRing, "bad")).toBe(false)
+    expect(
+      isValidProgramBufferMeta(fixedRing, { kind: ProgramBufferKind.PIPE_RING, allocationId: "" }),
+    ).toBe(false)
+    expect(
+      isValidProgramBufferMeta(fixedRing, {
+        kind: ProgramBufferKind.PIPE_RING,
+        allocationId: "x".repeat(129),
+      }),
+    ).toBe(false)
+    expect(isValidProgramBufferMeta(fixedRing, { kind: "unknown", allocationId: "alloc-1" })).toBe(
+      false,
+    )
+    expect(
+      isValidProgramBufferMeta(new SharedArrayBuffer(8), {
+        kind: ProgramBufferKind.PIPE_READ_FLAGS,
+        allocationId: "alloc-1",
+      }),
+    ).toBe(false)
+    expect(
+      isValidProgramBufferMeta(growable, {
+        kind: ProgramBufferKind.PIPE_RING,
+        allocationId: "alloc-1",
+      }),
+    ).toBe(false)
+  })
 })
+
+const FS_WORKER_URL = new URL("../browser/fs-worker.ts", import.meta.url)
+const PREVIEW1_WORKER_URL = new URL("../browser/preview1-worker.ts", import.meta.url)
+
+const TWO_THREAD_PIPE_VFS_WASM = await threaded(
+  `
+    (if (call $pipe (i32.const ${PIPE})) (then (call $proc_exit (i32.const 1))))
+    ${watBytes(BUFFER, "ok")}
+    ${iovec(MAIN_IOV, BUFFER, 2)}
+    (if (call $fd_write (i32.load (i32.const ${PIPE + 4})) (i32.const ${MAIN_IOV}) (i32.const 1) (i32.const ${MAIN_COUNT}))
+      (then (call $proc_exit (i32.const 2))))
+    ${spawnThread()}
+    ${awaitWord(DONE)}
+    (drop (call $fd_close (i32.load (i32.const ${PIPE}))))
+    (drop (call $fd_close (i32.load (i32.const ${PIPE + 4}))))
+  `,
+  `
+    (drop (call $fd_fdstat_set_flags ${loaded(PIPE)} (i32.const 0)))
+    ${iovec(THREAD_IOV, READ_BUFFER, 4)}
+    (drop (call $fd_read ${loaded(PIPE)} (i32.const ${THREAD_IOV}) (i32.const 1) (i32.const ${THREAD_COUNT})))
+  `,
+  `(import "wasi_snapshot_preview1" "fd_fdstat_set_flags" (func $fd_fdstat_set_flags (param i32 i32) (result i32)))`,
+)
+
+const INIT_PIPE_WASM = await compileWat(
+  "s2-init-pipe.wat",
+  `(module
+    (import "runtime_proc" "pipe" (func $pipe (param i32) (result i32)))
+    (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+    (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
+    (memory (export "memory") 1 1)
+    (func (export "_start")
+      (if (call $pipe (i32.const 16)) (then (call $proc_exit (i32.const 1))))
+      (drop (call $fd_close (i32.load (i32.const 16))))
+      (drop (call $fd_close (i32.load (i32.const 20))))
+      (call $proc_exit (i32.const 0))))`,
+)
+
+async function waitForSettledProgramBuffers(
+  ledger: SharedMemoryLedger,
+  expectedCount: number,
+): Promise<void> {
+  const deadline = Date.now() + 10_000
+  while (Date.now() < deadline) {
+    const snap = ledger.snapshot()
+    const liveGrants = snap.holders.some(
+      (holder) => holder.label === "guest-control" && holder.state === ChargeState.Live,
+    )
+    const progHolders = snap.holders.filter((holder) => holder.scope === HolderScope.PROGRAM_BUFFER)
+    if (!liveGrants && progHolders.length >= expectedCount && snap.debtBytes === 0) return
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
+async function assertExposedProgramBuffers(
+  ledger: SharedMemoryLedger,
+  expectedCount: number,
+  fireAllReceipts: () => number,
+  run: () => Promise<void>,
+): Promise<void> {
+  await run()
+  const afterDispose = ledger
+    .snapshot()
+    .holders.filter((holder) => holder.scope === HolderScope.PROGRAM_BUFFER)
+  expect(afterDispose).toHaveLength(expectedCount)
+  expect(afterDispose.some((holder) => holder.declaredBytes > ENDPOINT_CELL_BYTES)).toBe(true)
+  for (const holder of afterDispose) {
+    expect(holder.state).toBe(ChargeState.AwaitingCollection)
+  }
+  expect(ledger.snapshot().debtBytes).toBe(0)
+
+  fireAllReceipts()
+  expect(
+    ledger.snapshot().holders.filter((holder) => holder.scope === HolderScope.PROGRAM_BUFFER),
+  ).toHaveLength(0)
+}
+
+async function runCustomFsWorkerPipeExposureCheck(
+  platform: SharedMemoryDeclaration,
+): Promise<void> {
+  await withIsolatedLedger(platform, async ({ ledger, fireAllReceipts }) => {
+    await assertExposedProgramBuffers(ledger, 3, fireAllReceipts, async () => {
+      const runtime = createRuntime({
+        filesystem: { storage: "memory" },
+        sharedMemory: platform,
+        workers: { fs: () => new Worker(FS_WORKER_URL, { type: "module" }) },
+      })
+      try {
+        await runtime.filesystem.mkdirp("/bin")
+        await runtime.filesystem.writeFile("/bin/pipe-vfs", TWO_THREAD_PIPE_VFS_WASM, {
+          mode: 0o755,
+        })
+        const child = runtime.spawn("/bin/pipe-vfs", [])
+        const result = await child.result
+        expect(result.exit).toMatchObject({ kind: ProcessExitKind.EXITED, code: 0 })
+        const expectedBeforeDispose = platform.kind === "unbounded" ? 3 : 5
+        await waitForSettledProgramBuffers(ledger, expectedBeforeDispose)
+        expect(
+          ledger.snapshot().holders.filter((holder) => holder.scope === HolderScope.PROGRAM_BUFFER),
+        ).toHaveLength(expectedBeforeDispose)
+      } finally {
+        await runtime.dispose()
+      }
+    })
+  })
+}
+
+async function runCustomPreview1BootExposureCheck(
+  platform: SharedMemoryDeclaration,
+): Promise<void> {
+  await withIsolatedLedger(platform, async ({ ledger, fireAllReceipts }) => {
+    await assertExposedProgramBuffers(ledger, 5, fireAllReceipts, async () => {
+      const runtime = createRuntime({
+        filesystem: { storage: "memory" },
+        sharedMemory: platform,
+        workers: { preview1: () => new Worker(PREVIEW1_WORKER_URL, { type: "module" }) },
+      })
+      try {
+        await runtime.filesystem.mkdirp("/sbin")
+        await runtime.filesystem.writeFile("/sbin/init", INIT_PIPE_WASM, { mode: 0o755 })
+        const booted = await runtime.boot("/sbin/init")
+        await booted.result
+        await booted.console.closeAndDrain()
+        await waitForSettledProgramBuffers(ledger, 5)
+        expect(
+          ledger.snapshot().holders.filter((holder) => holder.scope === HolderScope.PROGRAM_BUFFER),
+        ).toHaveLength(5)
+      } finally {
+        await runtime.dispose()
+      }
+    })
+  })
+}
+
+function makeThreadHarnessProviders(
+  recordMap: Map<
+    number,
+    { ownerImage?: number; sibling?: ReturnType<typeof createTestVfsIdentity> }
+  >,
+  openPorts: MessagePort[],
+): ThreadAttachmentProvider[] {
+  const makeChannel = () => {
+    const ch = new MessageChannel()
+    openPorts.push(ch.port1, ch.port2)
+    return ch.port1
+  }
+  return [
+    {
+      name: AttachmentName.PARK,
+      attach: () => new SharedArrayBuffer(32),
+      revoke: () => {},
+      detach: () => {},
+    },
+    {
+      name: AttachmentName.WAIT,
+      attach: () => undefined,
+      revoke: () => {},
+      detach: () => {},
+    },
+    {
+      name: AttachmentName.SOCKET,
+      attach: () => undefined,
+      revoke: () => {},
+      detach: () => {},
+    },
+    {
+      name: AttachmentName.FS,
+      attach: ({ tid }) => {
+        const sibling = { ...createTestVfsIdentity(), port: makeChannel(), attachGeneration: 3 }
+        const entry = recordMap.get(tid)
+        if (entry) entry.sibling = sibling
+        return sibling
+      },
+      revoke: () => {},
+      detach: () => {},
+    },
+    {
+      name: AttachmentName.OWNER,
+      attach: ({ tid }) => {
+        const entry = recordMap.get(tid)
+        if (entry) entry.ownerImage = 99
+        return {
+          key: 99,
+          channel: {
+            doorbell: new SharedArrayBuffer(4),
+            lane: new SharedArrayBuffer(24),
+            body: new SharedArrayBuffer(128),
+            attachments: makeChannel(),
+            fault: new SharedArrayBuffer(4),
+          },
+        }
+      },
+      revoke: () => {},
+      detach: () => {},
+    },
+  ]
+}
+
+async function runThreeWorkerInheritedPipeCase(secondaryProven: boolean): Promise<void> {
+  const platform = declareSharedMemoryPlatform({
+    kind: "bounded",
+    budgetBytes: bytes(256 * 1024 * 1024),
+    counts: BOUNDED_COUNTS,
+  })
+  const harness = setupHarness(platform)
+  const locks = new FakeLocks()
+  const openPorts: MessagePort[] = []
+  let secondaryWorker!: ControlledSpareWorker
+  const workers = new ReadyWorkerPool({ canSpeculateMain: () => false })
+  const table = new ProcessTable()
+  const terminalOutputs = new TerminalOutputs(
+    { table, reservations: harness.reservations, processesPrivate: () => true },
+    () => false,
+    () => {},
+  )
+  const threadParks = new ThreadParkManager(harness.reservations, () => true)
+  const socketLanes = new SocketLaneManager({
+    reservations: harness.reservations,
+    suspended: () => false,
+    report: () => {},
+  })
+  try {
+    // Worker 1 (parent creator) allocates a 251,720 B pipe + 4 cells.
+    const parent = harness.createCreator()
+    const pipe = parent.openPipe()
+
+    // Worker 2 (child main) inherits the pipe via transport.resources (NO initialPipeMaps!).
+    const childMainWorker = {}
+    const childTransport = createWorkerProcessTransport({
+      pid: 20,
+      job: 20,
+    })
+    childTransport.resources.push({ kind: ResourceKind.PIPE, endpoint: pipe.handle })
+    harness.returns.workerMappedAllocations(childMainWorker, [pipe.allocationId], ROOT)
+
+    const backing = harness.reservations.sharedGuests.create({
+      owner: { directory: "d", pid: 20, generation: 1 },
+      initialPages: pages(1),
+      actualMaximumPages: pages(2),
+      sourceMaximumPages: pages(2),
+    })
+    const threadsMap = new Map<number, never>()
+    const sharedGuest = {
+      backing,
+      alias: backing.alias(1),
+      exitClaimant: new SharedArrayBuffer(4),
+      threaded: true,
+      nextWorker: 2,
+      workers: new Set(),
+      threads: threadsMap,
+      launch: {
+        worker: () => {
+          secondaryWorker = new ControlledSpareWorker({
+            locks,
+            clientId: `sec-${secondaryProven ? "ok" : "unproven"}`,
+            autoExitOnTerminate: false,
+            onTerminate: secondaryProven
+              ? undefined
+              : () => {
+                  throw new Error("secondary terminate refused")
+                },
+          })
+          return secondaryWorker.asWorker()
+        },
+        request: {
+          module: {} as WebAssembly.Module,
+          args: ["/bin/threaded-child"],
+          env: {},
+          interruptible: false,
+        },
+      },
+      sealed: false,
+      ended: false,
+    }
+    const attachments = new ThreadAttachmentEpoch(
+      1,
+      makeThreadHarnessProviders(
+        threadsMap as unknown as Map<
+          number,
+          { ownerImage?: number; sibling?: ReturnType<typeof createTestVfsIdentity> }
+        >,
+        openPorts,
+      ),
+      () => {},
+    )
+    const outcome = workerProcessState(childTransport).signals.outcome
+    const main = {
+      generation: 1,
+      transport: childTransport,
+      identity: { pid: 20, parentPid: CREATOR_PID, rootPid: ROOT, job: 20, directory: "d" },
+      physicalWorker: childMainWorker,
+      filesystem: createTestVfsIdentity(),
+      context: {
+        pid: 20,
+        parentPid: CREATOR_PID,
+        rootPid: ROOT,
+        job: 20,
+        generation: 1,
+        request: { executable: "/bin/threaded-child" },
+        outcome,
+        registerRevocation: () => () => {},
+      },
+      ownerImage: 1,
+      attachments,
+      sharedGuest,
+      stopping: false,
+    }
+
+    const host: ThreadLaunchHost = {
+      reservations: harness.reservations,
+      threadParks,
+      socketLanes,
+      egress: { acceptImage: () => {} },
+      laneProcess: () => ({ egress: undefined, image: { generation: 1 } }) as never,
+      filesystem: {
+        endLane: async () => () => {},
+        revokeLane: async () => {},
+      } as never,
+      workers,
+      pipes: harness.broker,
+      pipeReturns: harness.returns,
+      terminalOutputs,
+      hostIdentity: null,
+      bootEpochNs: bootEpochNs(),
+      images: {
+        threadReady: () => {},
+        threadFailed: () => {},
+        report: (error: unknown) => {
+          throw error
+        },
+        retireProcessOwnerImage: () => Promise.resolve(),
+        processOwnerImageStopSettled: () => {},
+        processOwnerImageStopped: () => {},
+        notifyExecutionStopped: () => {},
+        processOwnerImageDrain: () => ({
+          pending: () => false,
+          drain: () => undefined,
+          terminated: () => {},
+        }),
+        signalStop: () => {},
+      } as never,
+      registerPark: () => () => {},
+      mainImage: () => main as never,
+      enrollOperations: () => undefined,
+      processMessage: () => {},
+      processEnded: () => {},
+      processFailed: () => {},
+    }
+
+    // Worker 3 (secondary thread) launches via publishThreadImage() receiving main.transport.resources!
+    const threadImages = createThreadImages(host)
+    threadImages.launch({
+      pid: 20,
+      mainImage: 1,
+      tid: 2,
+      startArg: 0,
+      ticket: 1,
+      creator: 1,
+      rooted: true,
+    })
+    await flushMicrotasks(12)
+    expect(secondaryWorker).toBeDefined()
+
+    // Malformed SHARED_CONTROL_ALLOCATION on secondary thread MUST NOT insert into PipeReturns.
+    const secGrant = (secondaryWorker.posted[0] as { readonly controlGrant: SharedControlGrant })
+      .controlGrant
+    const badAlloc = createSharedControlAllocator(secGrant, (buffer, meta) => {
+      secondaryWorker.deliverMessage({
+        type: WorkerMessageType.SHARED_CONTROL_ALLOCATION,
+        buffer,
+        meta,
+      })
+    })
+    badAlloc(64, { kind: "invalid-kind", allocationId: "bad-thread-alloc" } as never)
+    expect(harness.returns.allocationRecordCount).toBe(1)
+
+    // All 3 physical Workers (parent, child main, secondary thread) MUST be registered on allocId!
+    expect(harness.returns.trackedWorkerCount).toBe(3)
+
+    // Close pipe ends, drop broker/owner/cells, and exit BOTH parent AND child main cleanly.
+    pipe.reader.close()
+    pipe.writer.close()
+    harness.broker.pump()
+    harness.flushOwnerDrops()
+    harness.cells.released(pipe.readCellId)
+    harness.cells.released(pipe.writeCellId)
+    harness.returns.imageStopped(ROOT, parent.imageToken)
+    harness.returns.workerExited(parent.physicalWorker, true)
+    parent.launched.stopped(true)
+    harness.returns.workerExited(childMainWorker, true)
+    harness.finalizer.fireAll()
+
+    // Charge MUST stay held in Debt solely because Worker 3 (secondary thread) is still alive!
+    expect(harness.returns.allocationRecordCount).toBe(1)
+    expect(harness.returns.trackedWorkerCount).toBe(1)
+    expect(harness.ledger.snapshot().debtBytes).toBe(RING_BYTES + 2 * ENDPOINT_CELL_BYTES)
+
+    // Now stop Worker 3 (secondary thread).
+    const secRecord = Array.from(sharedGuest.workers)[0] as {
+      readonly exited: PromiseWithResolvers<void>
+    }
+    const stops = stopThreadImages(host, main as never)
+    if (secondaryProven) {
+      queueMicrotask(() => secondaryWorker.completePhysicalExit())
+      await Promise.all(stops)
+      await secRecord.exited.promise
+      expect(harness.returns.allocationRecordCount).toBe(0)
+      expect(harness.returns.trackedWorkerCount).toBe(0)
+      expect(harness.ledger.snapshot().debtBytes).toBe(0)
+      return
+    }
+    await Promise.allSettled(stops)
+    await secRecord.exited.promise
+    harness.finalizer.fireAll()
+    expect(harness.returns.allocationRecordCount).toBe(0)
+    const debtProgHolders = harness.ledger
+      .snapshot()
+      .holders.filter(
+        (holder) =>
+          holder.scope === HolderScope.PROGRAM_BUFFER && holder.state === ChargeState.Debt,
+      )
+    expect(debtProgHolders).toHaveLength(3)
+    expect(debtProgHolders.reduce((sum, holder) => sum + holder.declaredBytes, 0)).toBe(
+      RING_BYTES + 2 * ENDPOINT_CELL_BYTES,
+    )
+  } finally {
+    terminalOutputs.clear()
+    workers.dispose()
+    for (const port of openPorts) port.close()
+    harness.broker.dispose()
+    harness.reservations.dispose()
+  }
+}
