@@ -198,7 +198,7 @@ const DEFAULT_OUTPUT_CHANNELS = 2
 const MICROSECONDS_PER_SECOND = 1_000_000
 
 function defaultWorkletUrl(): string {
-  return new URL("./worklet.js", import.meta.url).href
+  return new URL("./worklet.ts", import.meta.url).href
 }
 
 function defaultCreateContext(): AudioContextLike {
