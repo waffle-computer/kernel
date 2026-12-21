@@ -1061,7 +1061,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     const initial = restore ? undefined : setup()
     const imports = workerImportProfile(req.module)
     if (devices.needed(imports)) {
-      await devices.prepare(req.module, imports, () => boundMemory, checkActive, initial)
+      await devices.prepare(imports, () => boundMemory, checkActive, initial)
     }
     await awaitWorkerLifetime(lifetimeReady, startupCancelled)
     const settings = executorStartupOptions(initial)

@@ -527,7 +527,6 @@ export class WorkerDevices {
   }
 
   async prepare(
-    module: WebAssembly.Module,
     imports: ReturnType<typeof workerImportProfile>,
     memory: () => WebAssembly.Memory | undefined,
     live: () => void,
@@ -542,12 +541,12 @@ export class WorkerDevices {
     }
     if (this.hasAudio || imports.audio) {
       const { prepareAudio } = await import("../audio/prepare-audio.js")
-      this.audio = await prepareAudio({ module, audio: this.pendingAudio, signals }, memory, live)
+      this.audio = prepareAudio(this.pendingAudio, memory, live, signals)
       this.pendingAudio = undefined
     }
     if (this.hasMedia || imports.media) {
       const { prepareMedia } = await import("../media/prepare-media.js")
-      this.media = await prepareMedia({ module, media: this.pendingMedia }, memory, live, signals)
+      this.media = prepareMedia(this.pendingMedia, memory, live, signals)
       this.pendingMedia = undefined
     }
   }

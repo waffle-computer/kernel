@@ -1,7 +1,8 @@
 import { WasmImportModule } from "../memory/wasm-format.js"
 import { describe, expect, test } from "bun:test"
 import { createAbsentAudioGuest, createAudioGuest } from "../browser/audio/guest.js"
-import { importsAudio, prepareAudio } from "../browser/audio/prepare-audio.js"
+import { workerImportProfile } from "../browser/worker/fork-controller.js"
+import { prepareAudio } from "../browser/audio/prepare-audio.js"
 import {
   AUDIO_DEFAULT_QUANTUM_FRAMES,
   AUDIO_ERRNO,
@@ -181,29 +182,20 @@ async function spawnAudioSessionWorker(
 }
 
 describe("browser/audio prepareAudio and ABSENT_REGISTRY", () => {
-  test("returns undefined without imports/grant and binds ABSENT_REGISTRY when imported without grant", async () => {
+  test("selects only audio importers and binds ABSENT_REGISTRY when ungranted", async () => {
     const emptyModule = new WebAssembly.Module(EMPTY_WASM)
     const audioModule = new WebAssembly.Module(AUDIO_IMPORT_WASM)
     const memory = new WebAssembly.Memory({ initial: 1 })
 
-    expect(importsAudio(emptyModule)).toBe(false)
-    expect(importsAudio(audioModule)).toBe(true)
-
-    expect(
-      await prepareAudio(
-        { module: emptyModule },
-        () => memory,
-        () => {},
-      ),
-    ).toBeUndefined()
-
-    const absent = await prepareAudio(
-      { module: audioModule },
+    expect(workerImportProfile(emptyModule).audio).toBe(false)
+    expect(workerImportProfile(audioModule).audio).toBe(true)
+    const absent = prepareAudio(
+      undefined,
       () => memory,
       () => {},
     )
-    expect(absent).toBeDefined()
-    const api = absent!.imports[WasmImportModule.RuntimeAudio] as unknown as AudioImportTable
+    await WebAssembly.instantiate(audioModule, absent.imports)
+    const api = absent.imports[WasmImportModule.RuntimeAudio] as unknown as AudioImportTable
 
     writeOpenDesc(memory, 0, {
       direction: AudioDirection.PLAYBACK,
@@ -221,8 +213,8 @@ describe("browser/audio prepareAudio and ABSENT_REGISTRY", () => {
     expect(api.close(16)).toBe(AUDIO_ERRNO.BADF)
     // Out-of-bounds pointer returns -EINVAL.
     expect(api.open(0xffff_f000, 64)).toBe(AUDIO_ERRNO.INVAL)
-    absent!.detach()
-    absent!.dispose()
+    absent.detach()
+    absent.dispose()
 
     const directAbsent = createAbsentAudioGuest(
       () => memory,

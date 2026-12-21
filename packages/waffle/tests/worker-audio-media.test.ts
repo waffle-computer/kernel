@@ -44,7 +44,7 @@ test("the split Worker loads each device adapter only for its own imports", asyn
     ["media", "audio"],
   ] as const) {
     const guest = `browser/${device}/guest.ts`
-    const loaded = inputs([`browser/${device}/prepare-${device}.ts`, guest])
+    const loaded = inputs([`browser/${device}/prepare-${device}.ts`])
     expect(loaded).toContain(guest)
     expect(loaded.filter((path) => path.startsWith(`browser/${other}/`))).toEqual([])
   }
