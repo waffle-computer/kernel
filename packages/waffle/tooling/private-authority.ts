@@ -364,7 +364,7 @@ export const enforcedModules = [
   "proc/owner/request-codec.ts",
   "proc/owner/continuation/sources.ts",
   "proc/owner/timer-codec.ts",
-  "proc/owner/sleep-codec.ts",
+  "proc/owner/continuation/sleep-codec.ts",
   "proc/owner/limits/codec.ts",
   "proc/owner/thread-codec.ts",
   "proc/owner/thread-signals/pending.ts",

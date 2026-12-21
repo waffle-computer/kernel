@@ -3,7 +3,7 @@ import {
   isSleepOwnerRequestKind,
   SleepOwnerRequestKind,
   type DecodedSleepOwnerRequest,
-} from "./sleep-codec.ts"
+} from "./continuation/sleep-codec.ts"
 import { decodeTtyRequest } from "./tty/codec.js"
 import type { WorkerDescriptorBinding } from "./worker-transport.js"
 import {

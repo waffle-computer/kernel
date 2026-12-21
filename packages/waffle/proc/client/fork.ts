@@ -1,5 +1,5 @@
 import type { SleepJoinKey, SleepWait } from "../../core/control/sleep.ts"
-import { decodeSleepJoinKey, encodeSleepReserve, writeSleepFinish } from "../owner/sleep-codec.ts"
+import { decodeSleepJoinKey, encodeSleepReserve, writeSleepFinish } from "../owner/continuation/sleep-codec.ts"
 import { EAGAIN, EINTR, EIO, ENOSYS } from "../../core/control/errno.js"
 import {
   RestartClass,

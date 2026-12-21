@@ -14,7 +14,7 @@ import {
   OwnerRequestKind,
   type DecodedOwnerRequest,
 } from "../proc/owner/request-codec.js"
-import { encodeSleepJoinKey } from "../proc/owner/sleep-codec.js"
+import { encodeSleepJoinKey } from "../proc/owner/continuation/sleep-codec.js"
 import { createWorkerProcessTransport, workerProcessState } from "../proc/owner/worker-transport.js"
 
 const read = { kind: SleepWaitKind.READ, endpointId: 2, generation: 1, maxBytes: 32 } as const
