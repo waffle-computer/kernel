@@ -75,3 +75,8 @@ export function enterHeldGuest(imports: WebAssembly.Imports): WebAssembly.Instan
   }
   return guest.instance
 }
+
+/** Drop any preloaded held instance when a Worker unwinds cleanly for in-place reuse. */
+export function clearHeldGuest(): void {
+  held = undefined
+}

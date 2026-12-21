@@ -239,6 +239,11 @@ export type RuntimeWorkerMessage =
    * Worker any more, or touches what the page gave it.
    */
   | { type: typeof WorkerMessageType.THREAD_ENDED; launch: number }
+  /**
+   * A replaced single-threaded main image unwound cleanly and settled its background work:
+   * nothing of `generation` runs in this Worker any more, so it may run `generation + 1`.
+   */
+  | { type: typeof WorkerMessageType.EXEC_UNWOUND; generation: number }
   /** Something failed in this Worker after `launch` ended and before it runs another thread. */
   | { type: typeof WorkerMessageType.IDLE_FAILED; launch: number; message: string }
 

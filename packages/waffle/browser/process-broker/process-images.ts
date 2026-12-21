@@ -1,8 +1,8 @@
 import { ThreadParkManager } from "./threads/park.js"
 import type { ContextKey } from "../../vfs/types.js"
 import { isMainSpareEligible, MainImageLauncher, type MainImage } from "./threads/main-launch.js"
-import { QUOTA_EXCEEDED_ERROR } from "./workers/spare-worker.js"
-import { AttachmentName, DetachWitness } from "./threads/attachments.js"
+import { isWorkerQuotaError, QUOTA_EXCEEDED_ERROR } from "./workers/spare-worker.js"
+import { AttachmentName, type DetachWitness } from "./threads/attachments.js"
 import type { RestoreRegistration } from "../../proc/owner/service-messages.js"
 import type { RestoreLaunch, RestoringWorker } from "./continuation/launch.js"
 import {
@@ -38,6 +38,29 @@ import {
 import type { GraphicsGrant } from "../display/protocol.js"
 import { bytes } from "../../memory/reservations.js"
 import { ExecReservations } from "./exec/reservations.js"
+import {
+  exposeMainWorkerCharges,
+  InPlaceHandoffState,
+  type InPlaceHandoff,
+} from "./exec/in-place.js"
+import {
+  planInPlaceExec,
+  recordMainControlBytes,
+  runInPlaceStopReplacing,
+  type InPlacePlanHost,
+  type InPlaceStopHost,
+} from "./threads/in-place-stop.js"
+import {
+  abortMainChildStartup,
+  detachMainAttachments,
+  retireReplacedMainContext,
+  runMainPhysicalStop,
+  settleMainUnmapping,
+  stopFormerMainImage,
+  stopMainNativeResources,
+  stopMainUnproven,
+  type MainStopHost,
+} from "./threads/main-stop.js"
 import { validateSharedMemoryLaunch, WorkerAdmissions } from "./worker-plan.js"
 import type { NetworkEgress } from "../net/outbound.js"
 import { ProcessEgress } from "./network-egress.js"
@@ -49,10 +72,8 @@ import {
 import type { ThreadLaunchPayload } from "../../proc/owner/thread-spawns.ts"
 import type { ThreadLaunchHost } from "./threads/launch.js"
 import {
-  abandonSharedGuest,
   reserveSharedFork,
   bindSharedGuest,
-  retireSharedGuest,
   type SharedMemoryHost,
 } from "./threads/shared-memory.js"
 import { PageThreads } from "./threads/component.js"
@@ -76,7 +97,6 @@ import { type RuntimeHostIdentity } from "../process-context.js"
 import {
   directoryAdmissionVersion,
   directoryReaperPid,
-  reclaimSettledDirectoryDiagnostic,
   settlePendingDirectoryDiagnostic,
   commitDirectoryAdmission,
   isCollectedProcess,
@@ -87,8 +107,6 @@ import { WORKER_PROCESS_MESSAGE } from "../../proc/owner/worker-transport.js"
 import { epochAdmits, MAIN_THREAD_ID } from "../../proc/directory/arbiter.js"
 import {
   MAIN_THREAD,
-  hasThreadStops,
-  mainAttachmentDrain,
   revokeMainAttachments,
   revokeMainAttachmentsNow,
 } from "./threads/main-revocation.js"
@@ -128,7 +146,6 @@ import {
   type NativeReturnFollowers,
   observationKey,
   ownedAdapterHandle,
-  settleStop,
   type NativeStopHandle,
 } from "./native-consumers.js"
 import type {
@@ -151,6 +168,8 @@ export class ProcessImages {
   readonly execs: ExecReservations
   readonly unproven = new UnprovenWorkers()
   readonly #imageStops = new Map<number, Promise<void>>()
+  readonly #pendingInPlace = new Map<number, InPlaceHandoff>()
+  readonly #activeHandoffs = new Set<InPlaceHandoff>()
   readonly #threads = new PageThreads(
     () => this.threadLaunchHost(),
     (ticket, error) => {
@@ -177,6 +196,7 @@ export class ProcessImages {
       | "preview1Worker"
       | "observeOperations"
       | "processesPrivate"
+      | "canSpeculateMain"
       | "activateSocketRouter"
       | "currentSocketRouter"
     >,
@@ -202,7 +222,9 @@ export class ProcessImages {
     this.admissions = new WorkerAdmissions(this.owners.sharedGuests, this.threadParks, () =>
       options.reservations.sizing.groupShape(options.memoryGroups?.maximumPages),
     )
-    this.execs = new ExecReservations(this.admissions, options, owners, host)
+    this.execs = new ExecReservations(this.admissions, options, owners, host, {
+      plan: (pid, resolved, transport) => this.planInPlaceExec(pid, resolved, transport),
+    })
     this.egress = new ProcessEgress(options.table)
     this.main = new MainImageLauncher(options, owners, host, this, {
       mapped: (child) => {
@@ -245,6 +267,7 @@ export class ProcessImages {
     const lanes = (transport.data as { filesystem?: { contextKey: ContextKey } } | undefined)
       ?.filesystem
     if (lanes) this.options.filesystem.exposeProcess?.(lanes.contextKey)
+    this.evictIneligibleHandoffs()
     return transport
   }
 
@@ -351,13 +374,36 @@ export class ProcessImages {
   /** Embedder code may reach `root`'s buffers: they keep their charges until their receipts. */
   exposeCommandRoot(root: WorkerProcessTransport): void {
     this.#lifetimes.exposeAll()
-    this.threadParks.exposeAll()
+    this.exposeAllThreadParks()
     for (const { buffer } of commandRootBuffers(root)) this.options.reservations.expose(buffer)
   }
 
-  /** Upgrade all live and future per-Worker park holds to externally exposed. */
+  /** Upgrade all live and future per-Worker park holds and deferred controls to externally exposed. */
   exposeAllThreadParks(): void {
     this.threadParks.exposeAll()
+    this.owners.terminalOutputs.exposeAll()
+    for (const child of this.children.values()) {
+      child.outputCharge?.expose()
+      child.notificationHold?.expose()
+      exposeMainWorkerCharges(child.workerRecord)
+    }
+    for (const handoff of Array.from(this.#activeHandoffs)) {
+      handoff.expose()
+      void handoff.evictForExposure()
+    }
+    for (const handoff of Array.from(this.#pendingInPlace.values())) {
+      void handoff.evictForExposure()
+    }
+  }
+
+  /** Evicts any held or pending in-place exec handoff whose eligibility was revoked by exposure. */
+  evictIneligibleHandoffs(): void {
+    for (const handoff of Array.from(this.#activeHandoffs)) {
+      if (!handoff.canReuse()) void handoff.evictForExposure()
+    }
+    for (const handoff of Array.from(this.#pendingInPlace.values())) {
+      if (!handoff.canReuse()) void handoff.evictForExposure()
+    }
   }
 
   /** Resolve the root directory transport owning a live child with filesystem context `contextKey`. */
@@ -575,29 +621,102 @@ export class ProcessImages {
     const child = this.children.get(pid)
     if (!child || child.generation !== generation)
       throw new Error("replacement lost its image owner")
-    await this.stopPhysical(child, true)
-    if (signal.aborted) return
-    const cancelled = Promise.withResolvers<false>()
-    const cancel = () => cancelled.resolve(false)
-    signal.addEventListener("abort", cancel, { once: true })
-    try {
-      const proof = child.execExit!.then(async (proven) => {
-        if (proven) await child.sharedGuest?.retiring
-        return proven
-      })
-      const proven = await Promise.race([proof, cancelled.promise])
-      if (signal.aborted) return
-      if (!proven) throw new Error("outgoing Worker exit is unproven")
-      const successor = this.owners.transport.execSuccessor(pid)
-      if (!successor) throw new Error("exec lost its successor before context retirement")
-      await this.options.filesystem.retirePredecessor!(
-        child.filesystem,
-        filesystemIdentity(successor).contextKey,
-        signal,
-      )
-    } finally {
-      signal.removeEventListener("abort", cancel)
+    const handoff = this.#pendingInPlace.get(pid)
+    const successor = this.owners.transport.execSuccessor(pid)
+    if (
+      handoff &&
+      handoff.sourceGeneration === generation &&
+      handoff.state === InPlaceHandoffState.EMPTY &&
+      successor !== undefined &&
+      handoff.canReuse() &&
+      this.canReuseInPlace(child.transport, successor)
+    ) {
+      await runInPlaceStopReplacing(this.inPlaceStopHost(), child, handoff, signal)
+      return
     }
+    if (handoff && handoff.sourceGeneration === generation) {
+      void handoff.close()
+      if (successor) this.admissions.clearInPlace(successor)
+    }
+    await this.stopPhysical(child, true)
+    await retireReplacedMainContext(
+      { filesystem: this.options.filesystem },
+      child,
+      () => this.owners.transport.execSuccessor(pid),
+      signal,
+    )
+  }
+
+  private inPlaceStopHost(): InPlaceStopHost {
+    return {
+      filesystem: this.options.filesystem,
+      transport: this.owners.transport,
+      pipeReturns: this.owners.pipeReturns,
+      directories: this.#directories,
+      lifetimes: this.#lifetimes,
+      terminalOutputs: this.owners.terminalOutputs,
+      host: this.host,
+      children: this.children,
+      imageStops: this.#imageStops,
+      lanesStopped: (pid, identity, proven) => this.lanesStopped(pid, identity, proven),
+      imageFence: (child) => this.imageFence(child),
+      disposeNetwork: (child) => this.disposeNetwork(child),
+      stopNotifications: (child, errors) => this.stopNotifications(child, errors),
+      runStopPhysical: (child, replacing) => this.runStopPhysical(child, replacing),
+      processesPrivate: () => this.options.processesPrivate?.() !== false,
+      clearInPlace: (successor) => this.admissions.clearInPlace(successor),
+    }
+  }
+
+  private mainStopHost(): MainStopHost {
+    return {
+      filesystem: this.options.filesystem,
+      pipeReturns: this.owners.pipeReturns,
+      directories: this.#directories,
+      lifetimes: this.#lifetimes,
+      terminalOutputs: this.owners.terminalOutputs,
+      sharedGuests: this.owners.sharedGuests,
+      unproven: this.unproven,
+      threads: this.#threads,
+      host: this.host,
+      children: this.children,
+      imageFence: (child) => this.imageFence(child),
+      disposeNetwork: (child) => this.disposeNetwork(child),
+      stopNotifications: (child, errors) => this.stopNotifications(child, errors),
+    }
+  }
+
+  private canReuseInPlace(
+    source: WorkerProcessTransport,
+    successor: WorkerProcessTransport,
+  ): boolean {
+    if (this.options.processesPrivate?.() === false) return false
+    if (this.options.canSpeculateMain?.() === false) return false
+    if (!this.owners.workers.speculatesMain) return false
+    if (this.handedOut(source) || this.handedOut(successor)) return false
+    return true
+  }
+
+  private planInPlaceExec(
+    pid: number,
+    resolved: ResolvedExecutable,
+    transport: WorkerProcessTransport,
+  ) {
+    const planHost: InPlacePlanHost = {
+      filesystem: this.options.filesystem,
+      table: this.options.table,
+      reservations: this.options.reservations,
+      preview1Worker: this.options.preview1Worker,
+      socketLanes: this.socketLanes,
+      terminalOutputs: this.owners.terminalOutputs,
+      children: this.children,
+      pendingInPlace: this.#pendingInPlace,
+      activeHandoffs: this.#activeHandoffs,
+      currentChild: (child) => this.currentChild(child),
+      processesPrivate: () => this.options.processesPrivate?.() !== false,
+      canReuseInPlace: (source, successor) => this.canReuseInPlace(source, successor),
+    }
+    return planInPlaceExec(planHost, pid, resolved, transport)
   }
 
   pendingStop(pid: number): Promise<void> | undefined {
@@ -614,9 +733,15 @@ export class ProcessImages {
 
   stopAll(): Promise<void>[] {
     this.#threads.dispose()
-    return Array.from(this.children.values(), (child) =>
+    const disposed = new Error("Process broker is disposed")
+    for (const child of this.children.values()) child.execUnwind?.fail(disposed)
+    const childStops = Array.from(this.children.values(), (child) =>
       Promise.resolve().then(() => this.stop(child)),
     )
+    const handoffStops = Array.from(this.#activeHandoffs, (handoff) =>
+      Promise.resolve().then(() => handoff.close()),
+    )
+    return childStops.concat(handoffStops)
   }
 
   wake(): void {
@@ -794,6 +919,44 @@ export class ProcessImages {
     }
   }
 
+  private prepareLaunchSlot<T extends RuntimeWorkerRequest>(
+    transport: WorkerProcessTransport,
+    options: WorkerLaunchOptions<T>,
+    sharedMemory: SharedMemoryModuleDeclaration | undefined,
+  ): Promise<void> | undefined {
+    const hasPreloaded = this.admissions.hasPreloaded(transport)
+    const pendingInPlace = this.admissions.inPlaceFor(transport)
+    let evictedInPlaceStop: Promise<void> | undefined
+    if (pendingInPlace && (pendingInPlace.evictedForExposure || !pendingInPlace.canReuse())) {
+      evictedInPlaceStop = pendingInPlace.evictForExposure()
+      this.admissions.clearInPlace(transport)
+    }
+    const hasInPlace = this.admissions.hasInPlace(transport)
+    const eligibleForMainSpare =
+      !hasPreloaded &&
+      !hasInPlace &&
+      isMainSpareEligible(options, undefined, sharedMemory, this.owners.workers.speculatesMain)
+    const takesStandingSpare =
+      hasInPlace ||
+      (eligibleForMainSpare &&
+        this.owners.workers.hasMainSpare() &&
+        !this.owners.workers.hasUnstoppedMainSpare())
+    if (
+      options[preview1Launch] === true &&
+      !options.graphics &&
+      !takesStandingSpare &&
+      this.owners.workers.hasReclaimableMainSpare()
+    ) {
+      const room = this.owners.workers.evictAndSettleMainSpareRoom()
+      if (room) {
+        const error = new DOMException("Waiting for spare Worker slot", QUOTA_EXCEEDED_ERROR)
+        launchRoom.set(error, room)
+        throw error
+      }
+    }
+    return evictedInPlaceStop
+  }
+
   private launchOwnedWorker<T extends RuntimeWorkerRequest>(
     context: ProcessContext,
     options: WorkerLaunchOptions<T>,
@@ -816,27 +979,7 @@ export class ProcessImages {
         !transport ? "process has no admitted worker transport" : "process already has a worker",
       )
     }
-    const hasPreloaded = this.admissions.hasPreloaded(transport)
-    const eligibleForMainSpare =
-      !hasPreloaded &&
-      isMainSpareEligible(options, undefined, sharedMemory, this.owners.workers.speculatesMain)
-    const takesStandingSpare =
-      eligibleForMainSpare &&
-      this.owners.workers.hasMainSpare() &&
-      !this.owners.workers.hasUnstoppedMainSpare()
-    if (
-      options[preview1Launch] === true &&
-      !options.graphics &&
-      !takesStandingSpare &&
-      this.owners.workers.hasReclaimableMainSpare()
-    ) {
-      const room = this.owners.workers.evictAndSettleMainSpareRoom()
-      if (room) {
-        const error = new DOMException("Waiting for spare Worker slot", QUOTA_EXCEEDED_ERROR)
-        launchRoom.set(error, room)
-        throw error
-      }
-    }
+    const evictedInPlaceStop = this.prepareLaunchSlot(transport, options, sharedMemory)
     const state = workerProcessState(transport)
     const filesystem = filesystemIdentity(transport)
     const admission = this.admissions.forLaunch(
@@ -866,7 +1009,7 @@ export class ProcessImages {
       const posted = this.main.attach(child, options, admission)
       context.registerRevocation(() => child.output!.close())
       context.registerRevocation(() => revokeMainAttachmentsNow(child))
-      this.main.construct(child, options, admission.preloaded)
+      this.main.construct(child, options, admission.preloaded, undefined, admission.inPlace)
       this.host.watch()
       this.main.publish(
         child,
@@ -881,7 +1024,12 @@ export class ProcessImages {
         operations,
       )
     } catch (error) {
+      const inPlaceRoom =
+        evictedInPlaceStop ??
+        (admission.inPlace?.evictedForExposure ? admission.inPlace.evictForExposure() : undefined)
+      if (inPlaceRoom && isWorkerQuotaError(error)) launchRoom.set(error, inPlaceRoom)
       child.group?.abort()
+      admission.attachHeadroom?.release()
       // Does nothing once a Worker can have the memory, as an exec's has before this launch.
       admission.ticket.abort()
       if (!child.failed && !child.workerImage?.posted) this.abortChildStartup(child)
@@ -949,20 +1097,16 @@ export class ProcessImages {
     }
   }
 
-  /**
-   * A start request that never reached its Worker: release what it would have carried. The park
-   * hold is the guest's from allocation, before any attachment exists, so its unposted witness is
-   * given here too (it is idempotent after the park attachment's own).
-   */
   private abortChildStartup(child: RuntimeChild): void {
-    child.failed = true
-    child.attachments?.detach(MAIN_THREAD, DetachWitness.UNPOSTED)
-    child.attachments?.retire()
-    if (child.sharedGuest && !child.sharedGuest.memory && !child.sharedGuest.retiring)
-      abandonSharedGuest(this.owners.sharedGuests, child.sharedGuest)
-    child.threadPark?.abortUnposted()
-    this.disposeNotifications(child)
-    this.disposeNetwork(child)
+    abortMainChildStartup(
+      {
+        sharedGuests: this.owners.sharedGuests,
+        terminalOutputs: this.owners.terminalOutputs,
+        disposeNotifications: (target) => this.disposeNotifications(target),
+        disposeNetwork: (target) => this.disposeNetwork(target),
+      },
+      child,
+    )
   }
   /**
    * The owner reserved a thread for `thread-spawn` and asks for its image. The thread component
@@ -1056,6 +1200,45 @@ export class ProcessImages {
         if (thread.ownerImage === key) thread.worker.image.retireUnstarted()
     }
   }
+  private handleImmediateChildMessage<T extends RuntimeWorkerRequest>(
+    child: RuntimeChild,
+    options: WorkerLaunchOptions<T>,
+    data: RuntimeWorkerMessage,
+  ): boolean {
+    if (data.type === WorkerMessageType.CAPTURE) {
+      if (child.continuation && child.ownerImage)
+        this.host.captured?.(child.ownerImage, data.snapshot)
+      return true
+    }
+    if (data.type === WorkerMessageType.SHARED_CONTROL_ALLOCATION) {
+      recordMainControlBytes(child, data.buffer)
+      if (!options.graphics) child.workerImage?.controlAllocated(data.buffer)
+      return true
+    }
+    if (data.type === WorkerMessageType.OBSERVATION_ERROR) {
+      const error = new Error(data.message)
+      child.idleFailure ??= { error }
+      child.execUnwind?.fail(error)
+      this.host.report(error)
+      return true
+    }
+    if (data.type === WorkerMessageType.TERMINAL_OUTPUT) {
+      // Bytes the guest was told it wrote are delivered even after a signal won.
+      this.owners.terminalOutputs.service(child.identity.rootPid)
+      return true
+    }
+    if (data.type === WorkerMessageType.EXEC_UNWOUND) {
+      child.execUnwind?.acknowledge(data.generation)
+      return true
+    }
+    if (data.type === WorkerMessageType.IDLE_FAILED) {
+      const error = new ProcessError(ProcessErrno.IO, `idle exec Worker failed: ${data.message}`)
+      child.idleFailure ??= { error }
+      child.execUnwind?.fail(error)
+      return true
+    }
+    return false
+  }
   private childMessage<T extends RuntimeWorkerRequest>(
     child: RuntimeChild,
     options: WorkerLaunchOptions<T>,
@@ -1067,24 +1250,7 @@ export class ProcessImages {
       this.owners.admission.traceProcess(child.identity, "dropped", "stale-image")
       return
     }
-    if (data.type === WorkerMessageType.CAPTURE) {
-      if (child.continuation && child.ownerImage)
-        this.host.captured?.(child.ownerImage, data.snapshot)
-      return
-    }
-    if (data.type === WorkerMessageType.SHARED_CONTROL_ALLOCATION) {
-      if (!options.graphics) child.workerImage?.controlAllocated(data.buffer)
-      return
-    }
-    if (data.type === WorkerMessageType.OBSERVATION_ERROR) {
-      this.host.report(new Error(data.message))
-      return
-    }
-    if (data.type === WorkerMessageType.TERMINAL_OUTPUT) {
-      // Bytes the guest was told it wrote are delivered even after a signal won.
-      this.owners.terminalOutputs.service(child.identity.rootPid)
-      return
-    }
+    if (this.handleImmediateChildMessage(child, options, data)) return
     const filesystemRevoked = data.type === WORKER_PROCESS_MESSAGE && isRevoked(filesystem)
     let selected: ReturnType<typeof readOutcome>,
       entered = false
@@ -1101,9 +1267,12 @@ export class ProcessImages {
       return
     }
     if (data.type === WorkerMessageType.CLEANUP_ERROR) {
+      const cleanupError = new Error(`Worker replacement cleanup: ${data.message}`)
+      child.idleFailure ??= { error: cleanupError }
+      child.execUnwind?.fail(cleanupError)
       if (this.options.table.get(context.pid)?.image.phase === ImagePhase.RETIRING) {
         child.failed = true
-        context.fail(new Error(`Worker replacement cleanup: ${data.message}`))
+        context.fail(cleanupError)
         return
       }
       if (replacedCleanupFailed(context, data)) return
@@ -1120,6 +1289,7 @@ export class ProcessImages {
       options.onMessage?.(data, context)
       return
     }
+    child.execUnwind?.fail(new Error("Worker ended during in-place exec unwind"))
     if (!deferCompletion(child, data, this.host)) this.finishWorkerMessage(child, data, entered)
   }
   private childProcessMessage(
@@ -1189,6 +1359,9 @@ export class ProcessImages {
       return
     }
     child.failed = true
+    child.execUnwind?.fail(
+      event.error ?? new Error(event.message || "Worker failed during in-place exec unwind"),
+    )
     confirmClaimantCrash(child, MAIN_THREAD_ID)
     let status: number
     try {
@@ -1404,23 +1577,8 @@ export class ProcessImages {
   }
 
   /** A secondary called exec. Stop main without dropping the process or the caller's lane. */
-  private async stopFormerMain(child: RuntimeChild): Promise<void> {
-    await revokeMainAttachments(child)
-    await this.terminateMain(child)
-    if (!(await child.workerImage!.exitProof()))
-      throw new Error("exec main Worker exit is unproven")
-    const unmapped = await this.options.filesystem.endLane!(child.filesystem)
-    unmapped()
-    child.attachments!.detach(MAIN_THREAD, DetachWitness.STOPPED)
-  }
-
-  private terminateMain(child: RuntimeChild): Promise<void> {
-    return (child.mainStop ??= child.workerImage!.terminate(
-      Boolean(child.replacing),
-      child.group,
-      () => this.host.signalStop(child.context.pid),
-      mainAttachmentDrain(this.host, child),
-    ))
+  private stopFormerMain(child: RuntimeChild): Promise<void> {
+    return stopFormerMainImage({ filesystem: this.options.filesystem, host: this.host }, child)
   }
   private closeReplacementGroup(
     child: RuntimeChild,
@@ -1466,168 +1624,30 @@ export class ProcessImages {
   }
   private stopPhysical(child: RuntimeChild, replacing = false): void | Promise<void> {
     if (child.stopping) return child.stopping
-    this.owners.pipeReturns.imageStopping(child.identity.rootPid, child.directoryToken)
-    this.host.revokeExecAccess(
-      child.context.pid,
-      workerProcessDirectoryId(child.transport),
-      child.generation,
-    )
-    const stop = async () => {
-      const errors: unknown[] = []
-      if (child.replacing) await settleStop(() => this.stopAcceptedAdapter(child), errors)
-      await settleStop(() => this.stopNativeResources(child), errors)
-      if (!replacing) settlePendingDirectoryDiagnostic(child.transport)
-      if (errors.length) {
-        // Cleanup after a failed terminate proves nothing: keep group memory and capacity.
-        child.group?.failed()
-        child.workerImage?.stopFailed(errors)
-        this.stopUnproven(child)
-        throw new AggregateError(errors, "Child physical stop failed")
-      }
-      // The launch revocation backing stays strongly owned through physical guest stop.
-      child.graphics = undefined
-      child.controllerNativeStop?.imageReturned()
-      if (child.reaped) await child.reaped.catch(() => {})
-      const ownerImage = child.ownerImage
-      const exit = replacing ? Promise.withResolvers<boolean>() : undefined
-      if (exit) child.execExit = exit.promise
-      const proof = (proven: boolean) => {
-        if (proven && ownerImage !== undefined) this.host.notifyExecutionStopped(ownerImage)
-        if (proven && !replacing) reclaimSettledDirectoryDiagnostic(child.transport)
-        exit?.resolve(proven)
-      }
-      // An unproven group stop leaves an exec to the Worker's own exit proof.
-      const proveByExit = () => {
-        if (exit) void child.workerImage!.exitProof().then(proof)
-      }
-      if (child.group) child.group.stopped(() => proof(true), proveByExit)
-      else if (exit) void child.workerImage!.exitProof().then(exit.resolve)
-      if (ownerImage !== undefined) this.host.processOwnerImageStopSettled(ownerImage)
-      const unmapped = this.settleUnmapping(child, replacing)
-      if (unmapped) this.unproven.retain(child, unmapped)
-      if (this.children.get(child.context.pid) === child) this.children.delete(child.context.pid)
-      // Its accepted bytes stay with the root; its unused credit returns to other writers.
-      child.output?.retire()
-      this.owners.terminalOutputs.service(child.identity.rootPid)
-      this.host.retireController(child.context.pid, child.controller)
-      child.adapter = undefined
-    }
     // Select SIGKILL before the quiesce fence revokes the filesystem: a guest that notices the
     // revocation first would otherwise exit 1 instead of reporting the stop's SIGKILL (137).
     // No change once an outcome is settled; exec replacement must not end the process.
     if (!replacing && !child.replacing) this.host.signalStop(child.context.pid)
-    const fence = replacing ? this.imageFence(child) : this.host.quiesceProcess(child.context.pid)
-    child.stopping = (fence ? fence.then(stop) : stop()).catch((error) => {
-      if (!replacing) settlePendingDirectoryDiagnostic(child.transport)
-      this.host.failObservation(child.context.pid, error)
-      child.group?.failed()
-      child.workerImage?.stopFailed([error])
-      this.stopUnproven(child)
-      throw error
-    })
+    child.stopping = this.runStopPhysical(child, replacing)
     this.#imageStops.set(child.context.pid, child.stopping)
     return child.stopping
   }
+  private runStopPhysical(child: RuntimeChild, replacing: boolean): Promise<void> {
+    return runMainPhysicalStop(this.mainStopHost(), child, replacing)
+  }
   private settleUnmapping(child: MainImage, replacing = false): Promise<void> | undefined {
-    const directory = child.identity.directory
-    const token = child.directoryToken
-    const ownerImage = child.ownerImage
-    const detached = child.workerImage?.detachExitObserver()
-    const { rootPid } = child.identity
-    detached?.observer.whenExited((proven) => {
-      if (proven) this.owners.pipeReturns.imageStopped(rootPid, token)
-      else this.owners.pipeReturns.imageUnproven(rootPid, token)
-    })
-    // A shared alias settles its ticket through its own stop, on the same exit proof.
-    const shared = child.sharedGuest
-    const settleTicket = shared ? undefined : detached?.settleTicket
-    if (shared && detached && !shared.retiring)
-      retireSharedGuest(this.owners.sharedGuests, child, shared, detached.observer)
-    const settle = (proven: boolean) => {
-      settleTicket?.(proven)
-      this.#directories.stopped(directory, token, proven)
-      this.#lifetimes.workerStopped(child.transport.lifetime, proven)
-      if (proven && !replacing) reclaimSettledDirectoryDiagnostic(child.transport)
-      this.detachAttachments(child, proven ? DetachWitness.STOPPED : DetachWitness.UNPROVEN)
-    }
-    if (child.group || !detached) {
-      // A group member's stop is no exit proof for SAB unmapping: its Worker may still map lanes.
-      // When the platform still provides a trusted Worker close observer (e.g. Bun without WebLocks),
-      // forward positive execution stop and reclaim settled diagnostics once exit is confirmed.
-      if (child.group && detached) {
-        detached.observer.whenExited((proven) => {
-          if (!proven) return
-          if (ownerImage !== undefined) this.host.notifyExecutionStopped(ownerImage)
-          if (!replacing) reclaimSettledDirectoryDiagnostic(child.transport)
-        })
-      }
-      settle(!child.group)
-      return
-    }
-    let settled = false
-    const wait = new Promise<void>((resolve) => {
-      detached.observer.whenExited((proven) => {
-        settled = true
-        settle(proven)
-        resolve()
-      })
-    })
-    if (settled) return
-    // Both branches can leave the image table before their trusted close events arrive.
-    // Disposal joins the existing proof promise, never a second handle or a timer per image.
-    if (child.continuation) void this.owners.sharedGuests.track(wait)
-    return wait
+    return settleMainUnmapping(this.mainStopHost(), child, replacing)
   }
   /** The image's stop failed: what its Worker could reach stays held. */
   private stopUnproven(child: MainImage): void {
-    this.#lifetimes.workerStopped(child.transport.lifetime, false)
-    this.owners.pipeReturns.imageUnproven(child.identity.rootPid, child.directoryToken)
-    this.detachAttachments(child, DetachWitness.UNPROVEN)
+    stopMainUnproven(this.mainStopHost(), child)
   }
   /** The stop witness of the image's Worker: its attachments detach and the epoch closes. */
   private detachAttachments(child: MainImage, witness: DetachWitness): void {
-    child.attachments?.detach(MAIN_THREAD, witness)
-    child.attachments?.retire()
-  }
-  private async stopAcceptedAdapter(child: RuntimeChild): Promise<void> {
-    await child.launch.pending?.acquired
-    if (!child.adapter) throw new Error("replacement source has no accepted adapter cleanup handle")
-    await child.adapter.terminate()
+    detachMainAttachments(child, witness)
   }
   private stopNativeResources(child: RuntimeChild): Promise<void> {
-    if (child.nativeStopping) return child.nativeStopping
-    const stopped = Promise.withResolvers<void>()
-    child.nativeStopping = stopped.promise
-    void this.stopNativeResourcesNow(child).then(stopped.resolve, stopped.reject)
-    return stopped.promise
-  }
-  private async stopNativeResourcesNow(child: RuntimeChild): Promise<void> {
-    if (child.replacing) await this.imageFence(child)
-    if (child.stopped) return
-    child.stopped = true
-    const errors: unknown[] = []
-    // Its queued thread launches fail now, even when it runs no thread image yet. Its other images
-    // stop beside its main image; a process with none takes no extra turn before its own stop.
-    this.#threads.cancel(child)
-    const threadStops = hasThreadStops(child.sharedGuest) ? await this.#threads.stop(child) : []
-    this.disposeNetwork(child)
-    // Socket detach, filesystem quiescence and the owner's acknowledgement, before terminate's
-    // counted-message drain. The image fence usually joined them already.
-    if (!child.revoked) await settleStop(() => revokeMainAttachments(child), errors)
-    if (child.graphics) await settleStop(() => child.graphics!.retired(), errors)
-    if (child.notifications) await this.stopNotifications(child, errors)
-    if (child.workerImage) await settleStop(() => this.terminateMain(child), errors)
-    await settleStop(
-      () => child.controllerStopping?.pending ?? child.capturedControllerStop?.(),
-      errors,
-    )
-    await settleStop(() => child.cleanup?.(), errors)
-    for (const stopped of await Promise.allSettled(threadStops))
-      if (stopped.status === "rejected") {
-        if (child.replacing) errors.push(stopped.reason)
-        else this.host.report(stopped.reason)
-      }
-    if (errors.length) throw new AggregateError(errors, "Child native resource stop failed")
+    return stopMainNativeResources(this.mainStopHost(), child)
   }
   private stopSafely(child: RuntimeChild): void {
     try {

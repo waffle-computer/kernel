@@ -22,6 +22,7 @@ import {
   type WorkerProcessMessage,
 } from "../proc/worker-client.js"
 import { DescriptorTable } from "../core/descriptors.js"
+import { WorkerLifetimeType } from "../core/worker-exit-lock.js"
 import type { NotificationRuntimeRequest } from "./fixtures/notification-runtime-worker.js"
 import { processContextGuest } from "./fixtures/process-context-guest.js"
 import { attachOwner, ownerWorker, spawnableFilesystem } from "./owner-page-helpers.js"
@@ -30,6 +31,15 @@ import { publishHostSpawn } from "../proc/owner/host-spawn.js"
 
 function check(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message)
+}
+
+function isLifetimeHold(message: unknown): boolean {
+  return (
+    typeof message === "object" &&
+    message !== null &&
+    "type" in message &&
+    message.type === WorkerLifetimeType.HOLD
+  )
 }
 
 class Notices {
@@ -149,7 +159,7 @@ function controlTermination(helperUrl: string, fail: boolean) {
         workers.push(this.observed)
       }
       postMessage(message: unknown, transfer?: Transferable[] | StructuredSerializeOptions): void {
-        this.observed.requests++
+        if (!isLifetimeHold(message)) this.observed.requests++
         if (Array.isArray(transfer)) {
           super.postMessage(message, transfer)
           return

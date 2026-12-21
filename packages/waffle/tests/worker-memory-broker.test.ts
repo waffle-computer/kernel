@@ -672,7 +672,14 @@ async function groupAdapterFixture(maximumPages: number, variant = "issued") {
   const f = await fixture(false, Promise.resolve(), undefined, reservations, {
     ...program,
     memoryGroup: "new",
-    memories: [{ kind: "private", maximumPages: pages(maximumPages), origin: "defined" }],
+    memories: [
+      {
+        kind: "private",
+        initialPages: pages(1),
+        maximumPages: pages(maximumPages),
+        origin: "defined",
+      },
+    ],
   })
   return { f, reservations }
 }

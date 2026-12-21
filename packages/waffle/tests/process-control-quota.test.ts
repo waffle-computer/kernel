@@ -154,7 +154,7 @@ test("an unproven thread stop keeps the one quota as debt", async () => {
   backing.seal()
   await main.alias.stop(stopped)
   for (const thread of threads.slice(1)) await thread.alias.stop(stopped)
-  expect(runtime.snapshot().debtBytes).toBe(heapBytes + CONTROL_GRANT_BYTES)
+  expect(runtime.snapshot().debtBytes).toBe(heapBytes + quotaBytes)
 })
 
 test("a thread launch aborted mid-admission leaves the process quota charged", () => {

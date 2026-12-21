@@ -1,4 +1,4 @@
-import { type WasmPages } from "./platform.js"
+import { pages, type WasmPages } from "./platform.js"
 import { GroupPlan, type RuntimeReservations } from "./reservations.js"
 
 export type WafflifyReservations = Pick<RuntimeReservations, "admit">
@@ -19,7 +19,7 @@ export function withWafflifyMemory<T>(
     connection: false,
     guest: {
       kind: "declared",
-      memories: [{ kind: "private", origin: "imported", maximumPages }],
+      memories: [{ kind: "private", origin: "imported", initialPages: pages(0), maximumPages }],
     },
   })
   const active = ticket.launched()

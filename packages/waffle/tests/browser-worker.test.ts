@@ -124,6 +124,58 @@ test("injected worker executor observes live descriptors, then acknowledgement f
   }
 })
 
+test("custom executor terminalSignal preserves its executor receiver when run() throws", async () => {
+  const connection = createFilesystemConnection()
+  const messages: RuntimeWorkerMessage[] = []
+  const sentinelError = new Error("signal-translated failure")
+  const executor: WorkerExecutor & { readonly sentinel: number; seenThis?: unknown } = {
+    sentinel: Signal.SIGUSR1,
+    setup({ fs }) {
+      detachKernelDescriptors(fs)
+      fs.preopen = () => 1
+      fs.retain = (handle) => handle
+      fs.release = () => {}
+    },
+    run() {
+      throw sentinelError
+    },
+    terminalSignal(error) {
+      this.seenThis = this
+      return error === sentinelError ? this.sentinel : undefined
+    },
+  }
+  try {
+    await bootstrap(
+      {
+        controlGrant: { kind: "unbounded" },
+        module,
+        args: ["fixture"],
+        env: {},
+        filesystem: connection.client,
+      },
+      executor,
+      {
+        crossOriginIsolated: true,
+        postMessage(message) {
+          messages.push(message)
+        },
+      },
+    )
+    expect(executor.seenThis).toBe(executor)
+    expect(messages.filter((message) => message.type === "exit")).toEqual([
+      {
+        type: "exit",
+        code: 128 + Signal.SIGUSR1,
+        signal: Signal.SIGUSR1,
+        sleep: "atomics",
+      },
+    ])
+  } finally {
+    connection.client.port.close()
+    connection.server.port.close()
+  }
+})
+
 test("bootstrap captures explicit host methods before executor setup replaces them", async () => {
   const connection = createFilesystemConnection()
   const messages: RuntimeWorkerMessage[] = [],

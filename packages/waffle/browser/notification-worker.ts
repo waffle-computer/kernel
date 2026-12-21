@@ -1,3 +1,8 @@
+import {
+  reportWorkerLifetime,
+  WorkerLifetimeType,
+  type HoldWorkerLifetime,
+} from "../core/worker-exit-lock.js"
 import { NotificationCell, NotificationPark, NotificationRelayType } from "./notification-layout.js"
 import {
   createNotificationWaiters,
@@ -198,8 +203,14 @@ const connections = new Map<number, RelayConnection>()
 
 globalThis.onmessage = ({
   data,
-}: MessageEvent<NotificationRelayControl | NotificationBlockingRequest>) => {
-  if ("type" in data) return notificationBlockingWait(data)
+}: MessageEvent<NotificationRelayControl | NotificationBlockingRequest | HoldWorkerLifetime>) => {
+  if ("type" in data) {
+    if (data.type === WorkerLifetimeType.HOLD) {
+      void reportWorkerLifetime(data, (reply) => globalThis.postMessage(reply))
+      return
+    }
+    return notificationBlockingWait(data)
+  }
   if ("drop" in data) {
     connections.get(data.drop)?.dispose(false)
     return notice(data.drop, "dropped")

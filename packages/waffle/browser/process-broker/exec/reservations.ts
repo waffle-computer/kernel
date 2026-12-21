@@ -1,14 +1,31 @@
-import type { Ticket } from "../../../memory/reservations.js"
+import type { BufferShape } from "../../../memory/charges.js"
+import type { AttachHeadroom, Ticket } from "../../../memory/reservations.js"
 import type { ResolvedExecutable } from "../../../proc/registry.js"
 import type { ReplacementReservation } from "../../../proc/supervisor/helpers.js"
 import type { PreloadedProgram } from "../../../proc/supervisor/kept-images.js"
 import { ProcessErrno, ProcessError } from "../../../proc/types.js"
 import type { WorkerProcessBroker } from "../../../proc/worker-broker.js"
+import type { WorkerProcessTransport } from "../../../proc/worker-client.js"
 import type { BrowserProcessBrokerOptions } from "../contracts.js"
 import { filesystemIdentity } from "../descriptor-transport.js"
 import type { WorkerAdmissions } from "../worker-plan.js"
 import type { ReadyWorkerPool } from "../worker-pool.js"
+import type { InPlaceHandoff } from "./in-place.js"
 import { PreloadedImage } from "./preloaded-image.js"
+
+/** Source-image eligibility and handoff factory for single-threaded in-place `execve`. */
+export interface InPlaceExecCandidate {
+  readonly attachShapes: readonly BufferShape[]
+  createHandoff(attachHeadroom: AttachHeadroom): InPlaceHandoff
+}
+
+export interface InPlaceExecPlanner {
+  plan(
+    pid: number,
+    resolved: ResolvedExecutable,
+    transport: WorkerProcessTransport,
+  ): InPlaceExecCandidate | undefined
+}
 
 /** What an `exec` holds for its new program while the old one can still carry on. */
 export class ExecReservations {
@@ -20,11 +37,14 @@ export class ExecReservations {
       readonly workers: ReadyWorkerPool
     },
     private readonly host: { suspended(): boolean; report(error: unknown): void },
+    private readonly inPlace?: InPlaceExecPlanner,
   ) {}
 
   /**
-   * The default launcher has a complete plan at resolution. The successor transport claims this
-   * admission once, or the replacement releases it on every aborted path.
+   * The default launcher has a complete plan at resolution. Eligible single-threaded private-memory
+   * execs admit plan + attach headroom for in-place Worker reuse; all other execs preload in a
+   * fresh Worker. The successor transport claims this admission once, or the replacement releases
+   * it on every aborted path.
    */
   reserve(
     pid: number,
@@ -36,13 +56,23 @@ export class ExecReservations {
     const transport = this.owners.transport.execSuccessor(pid)
     if (!transport) throw new ProcessError(ProcessErrno.SRCH, "exec successor is gone")
     const { module } = resolved
-    return this.admissions.reserve(
-      transport,
-      executable,
-      filesystemIdentity(transport).laneId,
-      module,
-      kept instanceof PreloadedImage ? kept : undefined,
-      (ticket) => this.preload(module, ticket),
+    const laneId = filesystemIdentity(transport).laneId
+    const keptImage = kept instanceof PreloadedImage ? kept : undefined
+    if (!keptImage) {
+      const candidate = this.inPlace?.plan(pid, resolved, transport)
+      if (candidate) {
+        return this.admissions.reserveInPlace(
+          transport,
+          executable,
+          laneId,
+          module,
+          candidate.attachShapes,
+          (attachHeadroom) => candidate.createHandoff(attachHeadroom),
+        )
+      }
+    }
+    return this.admissions.reserve(transport, executable, laneId, module, keptImage, (ticket) =>
+      this.preload(module, ticket),
     )
   }
 

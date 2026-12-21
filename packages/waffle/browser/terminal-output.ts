@@ -42,6 +42,10 @@ const ORDER_BYTES = 4
 const ORDER_WORD = 0
 const STDERR = 0x80000000
 const DEFAULT_CAPACITY = 65536
+/** Byte size of one default per-Worker terminal output shared buffer (header + ring). */
+export const TERMINAL_OUTPUT_BUFFER_BYTES = HEADER_BYTES + DEFAULT_CAPACITY
+/** Byte size of one root's shared terminal order word. */
+export const TERMINAL_ORDER_BYTES = ORDER_BYTES
 // Signals publish on the process interrupt word, not this buffer's sequence.
 const SIGNAL_RESCAN_MS = 10
 /** Values of the `armed`, `want` and `closed` header words. */
@@ -351,6 +355,10 @@ export class TerminalOutputBudget {
   private readonly window: number
   constructor(readonly budget = TERMINAL_OUTPUT_BUDGET) {
     this.window = Math.floor(budget / RECORD_BYTES)
+  }
+  /** The root's shared order word mapped by every reader of this budget. */
+  get orderBuffer(): SharedArrayBuffer {
+    return this.order
   }
   /** A new image's buffer under this root. */
   open(capacity?: number): TerminalOutputReader {

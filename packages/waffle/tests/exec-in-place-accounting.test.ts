@@ -1,0 +1,1975 @@
+import { afterEach, expect, test } from "bun:test"
+import { bootEpochNs } from "../core/control/boot-clock.js"
+import { claimBootstrap } from "../core/control/bootstrap-claim.js"
+import type { LifetimeArm } from "../core/lifetime.js"
+import {
+  WorkerLifetimeType,
+  type HoldWorkerLifetime,
+  type WorkerLifetimeReply,
+} from "../core/worker-exit-lock.js"
+import {
+  createNotificationBridge,
+  createNotificationBridgeWithLocks,
+  NOTIFICATION_STATE_BYTES,
+  type NotificationRelayControl,
+} from "../browser/notification-relay.js"
+import {
+  createNotificationStateHold,
+  InPlaceHandoffState,
+} from "../browser/process-broker/exec/in-place.js"
+import { MAIN_PRELOAD } from "../browser/worker/preload.js"
+import { CommandScopes } from "../browser/process-broker/command-scopes.js"
+import type { ImageHost, ImageLaunch } from "../browser/process-broker/image-records.js"
+import { PipeReturns } from "../browser/process-broker/pipes/returns.js"
+import { ProcessImages } from "../browser/process-broker/process-images.js"
+import type { RootDirectories } from "../browser/process-broker/root-directories.js"
+import type { SenderAdmission } from "../browser/process-broker/sender-admission.js"
+import { TerminalOutputs } from "../browser/process-broker/terminal-outputs.js"
+import { SharedMemoryHost } from "../browser/process-broker/threads/shared-memory.js"
+import type { StopDrain } from "../browser/process-broker/worker-image.js"
+import { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
+import { TERMINAL_ORDER_BYTES } from "../browser/terminal-output.js"
+import { WorkerMessageType } from "../browser/worker/message-types.js"
+import { RuntimeService, serviceWorkerSource } from "../browser/worker/source.js"
+import { installSharedControlAllocator } from "../memory/control.js"
+import { declareModuleMemory } from "../memory/declarations.js"
+import {
+  bytes,
+  declareSharedMemoryPlatform,
+  SharedMemoryAdmissionError,
+  SharedMemoryLedger,
+  type CountedKinds,
+} from "../memory/reservations.js"
+import { ProcessIdentityAllocator } from "../proc/identity.js"
+import { claimOutcome, readOutcome, type OutcomeWord } from "../proc/outcome.js"
+import {
+  OWNER_BODY_INITIAL_BYTES,
+  OWNER_BODY_MAX_BYTES,
+  OWNER_LANE_BYTES,
+} from "../proc/owner/lane.js"
+import { PipePublicationRegistry } from "../proc/pipes.js"
+import { ExecutableRegistry, ExecutionKind, type ResolvedExecutable } from "../proc/registry.js"
+import { ImagePhase, ProcessTable } from "../proc/table.js"
+import { ProcessExitKind, Signal, type ProcessContext, type ProcessExit } from "../proc/types.js"
+import type { WorkerProcessBroker } from "../proc/worker-broker.js"
+import {
+  createWorkerProcessTransport,
+  workerProcessState,
+  type WorkerProcessTransport,
+} from "../proc/worker-client.js"
+import { WorkerPipeBroker } from "../proc/worker-pipes.js"
+import { preview1Launch } from "../programs/preview1.js"
+import { FakeLocks } from "./fixtures/fake-locks.js"
+import {
+  ControlledSpareWorker,
+  flushMicrotasks,
+  onLaterMacrotask,
+} from "./fixtures/main-spare-harness.js"
+import { manualClock } from "./fixtures/manual-clock.js"
+import { compileWat } from "./fixtures/preview1-runtime.js"
+import { swapGlobalWorker, useGlobalWorkerRestore } from "./helpers/test-worker.js"
+import { SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
+import { createTestVfsIdentity } from "./vfs-test-fs.js"
+
+useGlobalWorkerRestore(afterEach)
+
+const MODULE_BYTES = await compileWat(
+  "accounting-noop.wat",
+  `(module
+    (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+    (memory (export "memory") 1 2)
+    (func (export "_start") (call $exit (i32.const 0))))`,
+)
+const MODULE = new WebAssembly.Module(MODULE_BYTES)
+declareModuleMemory(MODULE, MODULE_BYTES)
+const BUDGET_BYTES = 512 * 1024 * 1024
+
+function builtinPreview1() {
+  return serviceWorkerSource(RuntimeService.Preview1, undefined)
+}
+
+/** Deterministic FinalizationRegistry substitute for firing early or withholding receipts. */
+class FakeFinalizer {
+  private readonly ids = new Set<number>()
+  private receive: ((id: number) => void) | undefined
+
+  factory = (receive: (id: number) => void) => {
+    this.receive = receive
+    return {
+      register: (_target: object, id: number) => {
+        this.ids.add(id)
+      },
+    }
+  }
+
+  fireAll(): number {
+    const ids = Array.from(this.ids)
+    this.ids.clear()
+    for (const id of ids) this.receive?.(id)
+    return ids.length
+  }
+
+  get pending(): number {
+    return this.ids.size
+  }
+}
+
+/** Controllable SharedRelay Worker for deterministic drop / terminate / physical exit tests. */
+class ControlledNotificationWorker {
+  onmessage: ((event: MessageEvent) => void) | null = null
+  onerror: ((event: ErrorEvent) => void) | null = null
+  terminateCalls = 0
+  terminated = false
+  exited = false
+  failTerminate = false
+  private readonly closeListeners = new Set<EventListener>()
+  private readonly exitGate = Promise.withResolvers<void>()
+  private readonly autoExitOnTerminate: boolean
+  private readonly locks?: FakeLocks
+  private readonly clientId: string
+  private readonly reportClient: boolean
+  private readonly reportGate?: Promise<void>
+
+  constructor(
+    options: {
+      readonly autoExitOnTerminate?: boolean
+      readonly locks?: FakeLocks
+      readonly clientId?: string
+      readonly reportClient?: boolean
+      readonly reportGate?: Promise<void>
+    } = {},
+  ) {
+    this.autoExitOnTerminate = options.autoExitOnTerminate ?? true
+    this.locks = options.locks
+    this.clientId = options.clientId ?? "notify-worker"
+    this.reportClient = options.reportClient ?? true
+    this.reportGate = options.reportGate
+  }
+
+  addEventListener(type: string, listener: EventListener): void {
+    if (type === "close") this.closeListeners.add(listener)
+  }
+
+  removeEventListener(type: string, listener: EventListener): void {
+    if (type === "close") this.closeListeners.delete(listener)
+  }
+
+  postMessage(message: NotificationRelayControl | HoldWorkerLifetime): void {
+    if ("type" in message && message.type === WorkerLifetimeType.HOLD) {
+      this.holdArm(message.arm)
+      return
+    }
+    if ("drop" in message) {
+      const id = message.drop
+      queueMicrotask(() => {
+        if (this.terminated || this.exited) return
+        this.onmessage?.(new MessageEvent("message", { data: { id, type: "dropped" } }))
+      })
+    }
+  }
+
+  terminate(): void {
+    this.terminateCalls++
+    if (this.failTerminate) throw new Error("notification relay terminate refused")
+    this.terminated = true
+    if (this.autoExitOnTerminate) this.completePhysicalExit()
+  }
+
+  completePhysicalExit(): void {
+    if (this.exited) return
+    this.exited = true
+    this.exitGate.resolve()
+    this.locks?.exit(this.clientId)
+    for (const listener of Array.from(this.closeListeners)) {
+      listener({ isTrusted: true } as Event)
+    }
+  }
+
+  asWorker(): Worker {
+    return this as unknown as Worker
+  }
+
+  private holdArm(arm: LifetimeArm): void {
+    const locks = this.locks
+    if (!locks) return
+    scheduleRelayLockHold({
+      locks,
+      clientId: this.clientId,
+      arm,
+      exitGate: this.exitGate.promise,
+      isExited: () => this.exited,
+      onGranted: () => this.emitLifetimeReport(arm.exit),
+    })
+  }
+
+  private emitLifetimeReport(exitName: string): void {
+    const send = () => {
+      if (this.exited || this.terminated) return
+      const reply: WorkerLifetimeReply = {
+        type: WorkerLifetimeType.REPORT,
+        name: exitName,
+        ...(this.reportClient ? { client: this.clientId } : {}),
+      }
+      this.onmessage?.(new MessageEvent("message", { data: reply }))
+    }
+    if (this.reportGate) {
+      void this.reportGate.then(send)
+      return
+    }
+    queueMicrotask(send)
+  }
+}
+
+function holdRelayAnchors(
+  locks: FakeLocks,
+  clientId: string,
+  anchors: readonly string[],
+  exitGate: Promise<void>,
+): void {
+  for (const anchor of anchors) {
+    void locks.as(clientId, () => locks.request(anchor, () => exitGate))
+  }
+}
+
+function scheduleRelayLockHold(input: {
+  readonly locks: FakeLocks
+  readonly clientId: string
+  readonly arm: LifetimeArm
+  readonly exitGate: Promise<void>
+  readonly isExited: () => boolean
+  readonly onGranted: () => void
+}): void {
+  const { locks, clientId, arm, exitGate, isExited, onGranted } = input
+  queueMicrotask(() => {
+    if (isExited()) return
+    void locks.as(clientId, () =>
+      locks.request(arm.exit, { ifAvailable: true }, (granted) => {
+        if (!granted) return
+        holdRelayAnchors(locks, clientId, arm.anchors, exitGate)
+        onGranted()
+        return exitGate
+      }),
+    )
+  })
+}
+
+function completeTerminatedWorkers(workers: readonly ControlledSpareWorker[]): void {
+  for (const worker of workers) {
+    if (worker.terminated && !worker.exited) worker.completePhysicalExit()
+  }
+}
+
+function deliverUnwindFault(
+  worker: ControlledSpareWorker,
+  generation: number,
+  faultType: typeof WorkerMessageType.CLEANUP_ERROR | typeof WorkerMessageType.IDLE_FAILED,
+): void {
+  if (faultType === WorkerMessageType.CLEANUP_ERROR) {
+    worker.deliverMessage({
+      type: WorkerMessageType.CLEANUP_ERROR,
+      replaced: true,
+      code: 126,
+      message: "cleanup failed",
+      cleanupErrors: ["fs busy"],
+      sleep: "atomics",
+    })
+    return
+  }
+  worker.deliverMessage({
+    type: WorkerMessageType.IDLE_FAILED,
+    launch: generation,
+    message: "idle rejection",
+  })
+}
+
+interface DrainEvent {
+  readonly key: number
+  readonly step: "drain" | "terminated"
+}
+
+interface InPlaceBrokerHarnessOptions {
+  readonly counts?: CountedKinds
+  readonly budgetBytes?: number
+  readonly stopUnwindMs?: number
+  readonly processesPrivate?: () => boolean
+  readonly cleanup?: () => void | Promise<void>
+  readonly failNotificationFactory?: () => boolean
+  readonly failWorkerTerminate?: () => Error | undefined
+  readonly failSecondPost?: () => boolean
+}
+
+function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
+  const counts: CountedKinds = opts.counts ?? {
+    fixedBuffer: true,
+    sharedMemory: true,
+    privateMemory: true,
+  }
+  const finalizer = new FakeFinalizer()
+  const platform = declareSharedMemoryPlatform({
+    kind: "bounded",
+    budgetBytes: bytes(opts.budgetBytes ?? BUDGET_BYTES),
+    counts,
+  })
+  const ledger = new SharedMemoryLedger(platform, undefined, finalizer.factory)
+  const reservations = ledger.openRuntime(platform)
+  const allocControl = (length: number) =>
+    reservations.buffer("control", { kind: "fixed-buffer", length: bytes(length) })
+  const restoreControl = installSharedControlAllocator(allocControl)
+  const withoutLedgerControl = <T>(fn: () => T): T => {
+    const restore = installSharedControlAllocator((length) => new SharedArrayBuffer(length))
+    try {
+      return fn()
+    } finally {
+      restore()
+    }
+  }
+
+  const locks = new FakeLocks()
+  const { clock } = manualClock()
+  const notifyWorkers: ControlledNotificationWorker[] = []
+  const createdWorkers: ControlledSpareWorker[] = []
+  let nextClient = 1
+  const restoreGlobalWorker = swapGlobalWorker(
+    class {
+      constructor(_url: string | URL, workerOptions?: WorkerOptions) {
+        if (workerOptions?.name === "waffle-notify") {
+          if (opts.failNotificationFactory?.()) {
+            throw new Error("injected notification attach refusal")
+          }
+          const relay = new ControlledNotificationWorker()
+          notifyWorkers.push(relay)
+          return relay.asWorker()
+        }
+        let postIndex = 0
+        const controlled = new ControlledSpareWorker({
+          locks,
+          clientId: `in-place-acct-${nextClient++}`,
+          autoExitOnTerminate: false,
+          onTerminate: () => {
+            const refusal = opts.failWorkerTerminate?.()
+            if (refusal) throw refusal
+          },
+          onPost: (message) => {
+            postIndex++
+            if (postIndex >= 2 && opts.failSecondPost?.()) {
+              throw new Error("injected gen-2 postMessage failure")
+            }
+            if (typeof message === "object" && message !== null && "runtimeProcess" in message) {
+              claimBootstrap(
+                (message as { runtimeProcess?: WorkerProcessTransport }).runtimeProcess,
+              )
+            }
+          },
+        })
+        createdWorkers.push(controlled)
+        return controlled.asWorker()
+      }
+    },
+  )
+
+  const identities = withoutLedgerControl(() => new ProcessIdentityAllocator())
+  const table = new ProcessTable(identities)
+  const pipes = withoutLedgerControl(() => new WorkerPipeBroker())
+  const pipeReturns = new PipeReturns()
+  const sharedGuests = new SharedMemoryHost(reservations, () => {}, {
+    set: setTimeout,
+    clear: clearTimeout,
+  })
+  const processesPrivate = opts.processesPrivate ?? (() => true)
+  const workers = new ReadyWorkerPool({
+    canSpeculateMain: processesPrivate,
+    mainSpareClock: clock,
+    mainSpareLocks: () => locks as unknown as LockManager,
+  })
+  const terminalOutputs = new TerminalOutputs(
+    { table, reservations, processesPrivate },
+    () => false,
+    () => {},
+  )
+  const commands = new CommandScopes()
+  const transports = new Map<number, WorkerProcessTransport>()
+  const successors = new Map<number, WorkerProcessTransport>()
+  const transportBroker = {
+    get: (pid: number) => transports.get(pid),
+    execSuccessor: (pid: number) => successors.get(pid),
+  } as unknown as WorkerProcessBroker
+  const rootDirectories = {
+    hasRoot: () => true,
+    transportFor: () => undefined,
+    bindPipeRegistry: () => {},
+  } as unknown as RootDirectories
+  const admission = {
+    traceProcess: () => {},
+  } as unknown as SenderAdmission
+
+  const ownerStopSettled: number[] = []
+  const ownerExecutionStopped: number[] = []
+  const ownerStopped: { key: number; proven: boolean }[] = []
+  const drainEvents: DrainEvent[] = []
+  const ownerCharges = new Map<number, { lane: SharedArrayBuffer; body: SharedArrayBuffer }>()
+  const ownerSettledHooks = new Map<number, (proven: boolean) => void>()
+  let nextOwnerKey = 1
+  const openPorts: MessagePort[] = []
+  const signalStops: number[] = []
+  const reports: unknown[] = []
+  let suspended = false
+
+  const vfsHooks = {
+    endLaneGate: undefined as Promise<void> | undefined,
+    endLaneError: undefined as unknown,
+    retireGate: undefined as Promise<void> | undefined,
+    retireError: undefined as unknown,
+    retireOwnerGate: undefined as Promise<void> | undefined,
+    endLaneUnmappedCount: 0,
+    lanesReleased: [] as { contextKey: number; proven: boolean }[],
+  }
+  const vfsLaneCharges = new Map<number, SharedArrayBuffer>()
+  const vfsParkHolds = new Map<number, { release(): void }>()
+  let nextContextKey = 1
+  const freshVfsIdentity = () => ({
+    ...withoutLedgerControl(() => createTestVfsIdentity()),
+    contextKey: nextContextKey++,
+  })
+
+  const filesystem = {
+    connect(identity: ReturnType<typeof createTestVfsIdentity>, parkHold?: { release(): void }) {
+      const ch = new MessageChannel()
+      openPorts.push(ch.port1, ch.port2)
+      const laneBuf = reservations.buffer("control", { kind: "fixed-buffer", length: bytes(64) })
+      reservations.charge("control", laneBuf)?.defer()
+      vfsLaneCharges.set(identity.contextKey, laneBuf)
+      if (parkHold) vfsParkHolds.set(identity.contextKey, parkHold)
+      return { ...identity, port: ch.port1 }
+    },
+    revoke() {},
+    revokeLane: async () => {},
+    endLane: async (identity: ReturnType<typeof createTestVfsIdentity>) => {
+      if (vfsHooks.endLaneGate) await vfsHooks.endLaneGate
+      if (vfsHooks.endLaneError !== undefined) throw vfsHooks.endLaneError
+      const hold = vfsParkHolds.get(identity.contextKey)
+      vfsParkHolds.delete(identity.contextKey)
+      hold?.release()
+      return () => {
+        vfsHooks.endLaneUnmappedCount++
+      }
+    },
+    retirePredecessor: async () => {
+      if (vfsHooks.retireGate) await vfsHooks.retireGate
+      if (vfsHooks.retireError !== undefined) throw vfsHooks.retireError
+    },
+    releaseLanes(identity: { contextKey: number }, proven: boolean) {
+      vfsHooks.lanesReleased.push({ contextKey: identity.contextKey, proven })
+      const hold = vfsParkHolds.get(identity.contextKey)
+      vfsParkHolds.delete(identity.contextKey)
+      if (proven) hold?.release()
+      const buf = vfsLaneCharges.get(identity.contextKey)
+      vfsLaneCharges.delete(identity.contextKey)
+      if (!buf) return
+      const charge = reservations.charge("control", buf)
+      if (!charge) return
+      if (proven) {
+        charge.undefer()
+        charge.release()
+      } else {
+        charge.unproven()
+      }
+    },
+    quiesce: async () => {},
+    reap: async () => {},
+  }
+
+  const host: ImageHost = {
+    continuationHooks: () =>
+      opts.stopUnwindMs !== undefined ? { stopUnwindMs: opts.stopUnwindMs } : undefined,
+    suspended: () => suspended,
+    processOwnerImage: (_transport, _filesystem, extra) => {
+      const key = nextOwnerKey++
+      const lane = reservations.buffer("control", {
+        kind: "fixed-buffer",
+        length: bytes(OWNER_LANE_BYTES),
+      })
+      const body = reservations.buffer("control", {
+        kind: "growable-buffer",
+        initial: OWNER_BODY_INITIAL_BYTES,
+        maximum: bytes(OWNER_BODY_MAX_BYTES),
+      })
+      reservations.charge("control", lane)?.defer()
+      reservations.charge("control", body)?.defer()
+      ownerCharges.set(key, { lane, body })
+      if (extra?.onSettled) ownerSettledHooks.set(key, extra.onSettled)
+      extra?.onAccepted?.()
+      const ch = new MessageChannel()
+      openPorts.push(ch.port1, ch.port2)
+      return {
+        key,
+        channel: {
+          doorbell: new SharedArrayBuffer(4),
+          lane,
+          body,
+          attachments: ch.port1,
+          fault: new SharedArrayBuffer(4),
+        },
+      }
+    },
+    threadReady: () => {},
+    threadFailed: () => {},
+    retireProcessOwnerImage: (key) => {
+      const finish = () => {
+        const settled = ownerSettledHooks.get(key)
+        ownerSettledHooks.delete(key)
+        settled?.(true)
+      }
+      if (vfsHooks.retireOwnerGate) return vfsHooks.retireOwnerGate.then(finish)
+      finish()
+      return Promise.resolve()
+    },
+    processOwnerImageStopSettled: (key) => {
+      ownerStopSettled.push(key)
+    },
+    processOwnerImageStopped: (key, proven) => {
+      ownerStopped.push({ key, proven })
+      const buffers = ownerCharges.get(key)
+      ownerCharges.delete(key)
+      if (!buffers) return
+      for (const buf of [buffers.lane, buffers.body]) {
+        const charge = reservations.charge("control", buf)
+        if (!charge) continue
+        if (proven) {
+          charge.undefer()
+          charge.release()
+        } else {
+          charge.unproven()
+        }
+      }
+    },
+    notifyExecutionStopped: (key) => {
+      ownerExecutionStopped.push(key)
+    },
+    processOwnerImageDrain: (key): StopDrain => ({
+      pending: () => true,
+      drain: async () => {
+        drainEvents.push({ key, step: "drain" })
+      },
+      terminated: () => {
+        drainEvents.push({ key, step: "terminated" })
+      },
+    }),
+    launchState: (): ImageLaunch => ({}),
+    nativeReturn: () => undefined,
+    takeController: () => ({ controllerQuiet: true }),
+    forgetController: () => {},
+    neverConstructed: () => {},
+    admitGroupMember: () => {
+      throw new Error("unused in unit harness")
+    },
+    sealExec: async () => {},
+    checkGroupIntents: () => {},
+    collect: () => {},
+    closeObservation: () => {},
+    failObservation: () => {},
+    finalizeProcess: async () => {},
+    retireController: () => {},
+    quiesceProcess: () => {},
+    signalStop: (pid) => {
+      signalStops.push(pid)
+    },
+    watch: () => {},
+    report: (error) => {
+      reports.push(error)
+    },
+    runtimeMessage: async () => {},
+    rejectRuntimeMessage: () => {},
+    revokeExecAccess: () => {},
+  }
+
+  const images = new ProcessImages(
+    {
+      table,
+      filesystem: filesystem as never,
+      registry: new ExecutableRegistry(),
+      reservations,
+      preview1Worker: builtinPreview1,
+      processesPrivate,
+      canSpeculateMain: processesPrivate,
+    },
+    {
+      transport: transportBroker,
+      workers,
+      pipes,
+      pipeReturns,
+      rootDirectories,
+      sharedGuests,
+      terminalOutputs,
+      admission,
+      commands,
+      signals: { registerPark: () => () => {} },
+      hostIdentity: null,
+      bootEpochNs: bootEpochNs(),
+    },
+    host,
+  )
+
+  const resolvedTarget: ResolvedExecutable = {
+    kind: "module",
+    module: MODULE,
+    adapter: "waffle-preview1",
+    execution: {
+      kind: ExecutionKind.GUEST,
+      preview1: true,
+      launch: () => ({ terminate() {} }),
+    },
+    interruptible: false,
+  }
+
+  function makeContext(pid: number, generation: number, outcome: OutcomeWord) {
+    const revocations: (() => void)[] = []
+    const context: ProcessContext = {
+      pid,
+      generation,
+      parentPid: 1,
+      rootPid: 1,
+      job: 1,
+      module: MODULE,
+      request: { executable: "/bin/prog", argv: ["/bin/prog"], env: {}, cwd: "/", fds: [] },
+      interruptible: false,
+      outcome: outcome as never,
+      exit: () => {},
+      defaultSignal: () => {},
+      startFailed: () => {},
+      fail: () => {},
+      registerRevocation: (fn: () => void) => {
+        revocations.push(fn)
+        return () => {}
+      },
+    } as unknown as ProcessContext
+    return { context, revocations }
+  }
+
+  async function launchGen1() {
+    const pid = identities.pid()
+    const job = identities.job()
+    withoutLedgerControl(() => table.createJob(0, false, job, undefined, undefined, pid))
+    const transport = withoutLedgerControl(() =>
+      createWorkerProcessTransport({
+        pid,
+        job,
+        identity: identities.buffer,
+      }),
+    )
+    const outcome = workerProcessState(transport).signals.outcome
+    const rootRecord = {
+      pid,
+      parentPid: 0,
+      rootPid: pid,
+      job,
+      processKind: "process" as const,
+      processIdentity: { pid, parentPid: 0, pgid: pid, sid: pid, uid: 0, euid: 0, gid: 0, egid: 0 },
+      outcome,
+      image: {
+        generation: transport.generation,
+        phase: ImagePhase.CURRENT,
+        request: { executable: "/bin/prog", argv: ["/bin/prog"], env: {}, cwd: "/", fds: [] },
+        revocations: new Set(),
+      },
+      revoked: false,
+      jobSafe: false,
+      result: null,
+    }
+    table.insert(rootRecord as never)
+    const fs1 = freshVfsIdentity()
+    transport.data = {
+      filesystem: fs1,
+      pipeRegistry: withoutLedgerControl(() => new PipePublicationRegistry().handle()),
+    }
+    transports.set(pid, transport)
+    const { context } = makeContext(pid, transport.generation, outcome)
+    const handle = images.launchWorker(context, {
+      [preview1Launch]: true,
+      worker: builtinPreview1(),
+      ...(opts.cleanup ? { cleanup: opts.cleanup } : {}),
+      request: {
+        module: MODULE,
+        args: ["/bin/prog"],
+        env: {},
+        interruptible: false,
+      },
+    } as never)
+    images.acceptAdapter(pid, transport.generation, handle)
+    // Wait for FakeLocks to identify the Worker lifetime arm so exitProvable === true.
+    await flushMicrotasks()
+    await flushMicrotasks()
+    return { pid, rootRecord, transport1: transport, fs1, worker1: createdWorkers[0]! }
+  }
+
+  function reserveGen2(pid: number, transport1: WorkerProcessTransport, expectInPlace = true) {
+    const transport2: WorkerProcessTransport = {
+      ...transport1,
+      generation: transport1.generation + 1,
+      data: {
+        filesystem: freshVfsIdentity(),
+        pipeRegistry: withoutLedgerControl(() => new PipePublicationRegistry().handle()),
+      },
+    }
+    successors.set(pid, transport2)
+    const reservation = images.execs.reserve(pid, "/bin/prog", resolvedTarget, undefined)
+    expect(reservation).toBeDefined()
+    if (expectInPlace) expect(reservation!.preloaded).toBeUndefined()
+    return { transport2, reservation: reservation! }
+  }
+
+  function launchGen2(pid: number, transport2: WorkerProcessTransport) {
+    transports.set(pid, transport2)
+    const record = table.get(pid)
+    if (record) {
+      ;(record.image as { generation: number; phase: ImagePhase }).generation =
+        transport2.generation
+      ;(record.image as { generation: number; phase: ImagePhase }).phase = ImagePhase.CURRENT
+    }
+    const { context } = makeContext(
+      pid,
+      transport2.generation,
+      workerProcessState(transport2).signals.outcome,
+    )
+    return images.launchWorker(context, {
+      [preview1Launch]: true,
+      worker: builtinPreview1(),
+      request: {
+        module: MODULE,
+        args: ["/bin/prog"],
+        env: {},
+        interruptible: false,
+      },
+    } as never)
+  }
+
+  async function dispose() {
+    suspended = true
+    for (const worker of createdWorkers) worker.completePhysicalExit()
+    await Promise.allSettled(images.stopAll())
+    workers.dispose()
+    terminalOutputs.clear()
+    reservations.dispose()
+    for (const port of openPorts) port.close()
+    restoreGlobalWorker()
+    restoreControl()
+  }
+
+  return {
+    ledger,
+    reservations,
+    finalizer,
+    table,
+    workers,
+    images,
+    terminalOutputs,
+    transports,
+    createdWorkers,
+    notifyWorkers,
+    ownerStopSettled,
+    ownerExecutionStopped,
+    ownerStopped,
+    drainEvents,
+    signalStops,
+    reports,
+    vfsHooks,
+    launchGen1,
+    reserveGen2,
+    launchGen2,
+    dispose,
+  }
+}
+
+for (const privateMemory of [true, false]) {
+  test(
+    `early FinalizationRegistry receipts and withheld receipts hold every prior-generation charge until physical exit (counts.privateMemory=${privateMemory})`,
+    async () => {
+      // Subcase A: Early FinalizationRegistry receipts fired while Worker #1 stays alive running gen-2.
+      {
+        const h = createInPlaceBrokerHarness({
+          counts: { fixedBuffer: true, sharedMemory: true, privateMemory },
+        })
+        try {
+          const { pid, transport1, worker1 } = await h.launchGen1()
+          const { transport2, reservation } = h.reserveGen2(pid, transport1)
+          const controller = new AbortController()
+          const stopping = h.images.stopReplacing(pid, transport1.generation, controller.signal)
+          await flushMicrotasks()
+          worker1.deliverMessage({
+            type: WorkerMessageType.EXEC_UNWOUND,
+            generation: transport1.generation,
+          })
+          await stopping
+
+          // Owner FIFO cleared before EXEC_COMMIT while processOwnerImageStopped waits for physical exit.
+          expect(h.ownerStopSettled).toEqual([1])
+          expect(h.ownerExecutionStopped).toEqual([1])
+          expect(h.ownerStopped).toEqual([])
+          expect(h.vfsHooks.endLaneUnmappedCount).toBe(0)
+
+          // Launch gen-2 on the exact same Worker #1 (zero second non-spare Worker constructed).
+          h.launchGen2(pid, transport2)
+          await reservation.release()
+          const nonSpareWorkers = h.createdWorkers.filter(
+            (w) =>
+              !w.posted.some(
+                (msg) =>
+                  typeof msg === "object" &&
+                  msg !== null &&
+                  "type" in msg &&
+                  (msg as { type?: unknown }).type === MAIN_PRELOAD,
+              ),
+          )
+          expect(nonSpareWorkers).toHaveLength(1)
+          expect(worker1.posted.length).toBe(2)
+
+          // Fire ALL early FinalizationRegistry receipts while Worker #1 is STILL ALIVE.
+          const reservedBeforeEarlyReceipts = h.ledger.snapshot().reservedBytes
+          expect(reservedBeforeEarlyReceipts).toBeGreaterThan(0)
+          expect(h.finalizer.fireAll()).toBeGreaterThan(0)
+          // Zero premature refund of claim, memory, notifications.state, terminalOutput/order, park, or owner!
+          expect(h.ledger.snapshot().reservedBytes).toBe(reservedBeforeEarlyReceipts)
+
+          // Physically stop gen-2 and prove Worker #1 exit; all gen-1 + gen-2 charges settle cleanly.
+          h.transports.delete(pid)
+          const finalStop = h.images.stopFor(pid)
+          onLaterMacrotask(() => worker1.completePhysicalExit())
+          await finalStop
+          while (!worker1.exited) await Bun.sleep(2)
+          h.terminalOutputs.retire(pid)
+          await flushMicrotasks()
+          expect(h.ownerStopped).toEqual([
+            { key: 1, proven: true },
+            { key: 2, proven: true },
+          ])
+          expect(h.vfsHooks.endLaneUnmappedCount).toBe(1)
+          expect(h.ledger.snapshot().reservedBytes).toBe(0)
+          expect(h.ledger.snapshot().debtBytes).toBe(0)
+        } finally {
+          await h.dispose()
+        }
+      }
+
+      // Subcase B: Withheld FinalizationRegistry receipts (zero GC receipts ever fire).
+      {
+        const h = createInPlaceBrokerHarness({
+          counts: { fixedBuffer: true, sharedMemory: true, privateMemory },
+        })
+        try {
+          const { pid, transport1, worker1 } = await h.launchGen1()
+          const { transport2, reservation } = h.reserveGen2(pid, transport1)
+          const stopping = h.images.stopReplacing(
+            pid,
+            transport1.generation,
+            new AbortController().signal,
+          )
+          await flushMicrotasks()
+          worker1.deliverMessage({
+            type: WorkerMessageType.EXEC_UNWOUND,
+            generation: transport1.generation,
+          })
+          await stopping
+          h.launchGen2(pid, transport2)
+          await reservation.release()
+
+          h.transports.delete(pid)
+          const finalStop = h.images.stopFor(pid)
+          onLaterMacrotask(() => worker1.completePhysicalExit())
+          await finalStop
+          while (!worker1.exited) await Bun.sleep(2)
+          h.terminalOutputs.retire(pid)
+          await flushMicrotasks()
+          expect(h.finalizer.pending).toBeGreaterThan(0)
+          expect(h.ledger.snapshot().reservedBytes).toBe(0)
+          expect(h.ledger.snapshot().debtBytes).toBe(0)
+        } finally {
+          await h.dispose()
+        }
+      }
+
+      // Subcase C: Failed physical stop after in-place reuse marks all retained charges as unproven debt.
+      {
+        let failTerminate = false
+        const h = createInPlaceBrokerHarness({
+          counts: { fixedBuffer: true, sharedMemory: true, privateMemory },
+          failWorkerTerminate: () => (failTerminate ? new Error("terminate boom") : undefined),
+        })
+        try {
+          const { pid, transport1, worker1 } = await h.launchGen1()
+          const { transport2, reservation } = h.reserveGen2(pid, transport1)
+          const stopping = h.images.stopReplacing(
+            pid,
+            transport1.generation,
+            new AbortController().signal,
+          )
+          await flushMicrotasks()
+          worker1.deliverMessage({
+            type: WorkerMessageType.EXEC_UNWOUND,
+            generation: transport1.generation,
+          })
+          await stopping
+          h.launchGen2(pid, transport2)
+          await reservation.release()
+
+          failTerminate = true
+          await expect(h.images.stopFor(pid)).rejects.toThrow()
+          h.terminalOutputs.retire(pid)
+          await flushMicrotasks()
+          expect(h.ownerStopped).toContainEqual({ key: 1, proven: false })
+          expect(h.ownerStopped).toContainEqual({ key: 2, proven: false })
+          expect(h.ledger.snapshot().debtBytes).toBeGreaterThan(0)
+          // Firing early receipts cannot erase unproven debt.
+          h.finalizer.fireAll()
+          expect(h.ledger.snapshot().debtBytes).toBeGreaterThan(0)
+        } finally {
+          failTerminate = false
+          await h.dispose()
+        }
+      }
+    },
+    SUBPROCESS_TEST_MS,
+  )
+}
+
+test(
+  "NotificationStateHold (12 B) tracks BOTH guest physical exit AND SharedRelay termination across all 3 orderings",
+  async () => {
+    const counts: CountedKinds = {
+      fixedBuffer: true,
+      sharedMemory: true,
+      privateMemory: true,
+    }
+    const finalizer = new FakeFinalizer()
+    const platform = declareSharedMemoryPlatform({
+      kind: "bounded",
+      budgetBytes: bytes(1024 * 1024),
+      counts,
+    })
+    const ledger = new SharedMemoryLedger(platform, undefined, finalizer.factory)
+    const reservations = ledger.openRuntime(platform)
+    const restoreControl = installSharedControlAllocator((length) =>
+      reservations.buffer("control", { kind: "fixed-buffer", length: bytes(length) }),
+    )
+    try {
+      // Ordering 1: Drop (non-last), terminate() return (last, exited === false), and physical exit
+      // are all independent under Bun trusted close.
+      {
+        const relay = new ControlledNotificationWorker({ autoExitOnTerminate: false })
+        const source = () => relay.asWorker()
+        const bridge1 = createNotificationBridge(source)
+        const bridge2 = createNotificationBridge(source)
+        const charge1 = reservations.charge(
+          "control",
+          bridge1.connection.state.buffer as SharedArrayBuffer,
+        )
+        const hold1 = createNotificationStateHold(charge1, bridge1.relayStopped)
+        const charge2 = reservations.charge(
+          "control",
+          bridge2.connection.state.buffer as SharedArrayBuffer,
+        )
+        const hold2 = createNotificationStateHold(charge2, bridge2.relayStopped)
+
+        // Drop bridge1 (individual "dropped" ack arrives, but relay Worker stays alive for bridge2).
+        await bridge1.dispose()
+        expect(relay.terminated).toBe(false)
+        expect(relay.exited).toBe(false)
+        hold1.settleGuest(true)
+        finalizer.fireAll()
+        await flushMicrotasks()
+        expect(ledger.snapshot().reservedBytes).toBe(2 * NOTIFICATION_STATE_BYTES)
+
+        // Drop bridge2 (last member -> terminate() returns, but relay exited === false!).
+        await bridge2.dispose()
+        expect(relay.terminated).toBe(true)
+        expect(relay.exited).toBe(false)
+        hold2.settleGuest(true)
+        finalizer.fireAll()
+        await flushMicrotasks()
+        // Both 12-byte state charges MUST remain reserved until actual physical exit!
+        expect(ledger.snapshot().reservedBytes).toBe(2 * NOTIFICATION_STATE_BYTES)
+        expect(ledger.snapshot().debtBytes).toBe(0)
+
+        // Actual physical exit settles both charges cleanly.
+        relay.completePhysicalExit()
+        await flushMicrotasks()
+        expect(ledger.snapshot().reservedBytes).toBe(0)
+        expect(ledger.snapshot().debtBytes).toBe(0)
+      }
+
+      // Ordering 2: SharedRelay physically exits BEFORE guest exits (early receipt fired while guest runs).
+      {
+        const relay = new ControlledNotificationWorker({ autoExitOnTerminate: true })
+        const bridge = createNotificationBridge(() => relay.asWorker())
+        const charge = reservations.charge(
+          "control",
+          bridge.connection.state.buffer as SharedArrayBuffer,
+        )
+        const hold = createNotificationStateHold(charge, bridge.relayStopped)
+
+        await bridge.dispose()
+        expect(relay.terminated).toBe(true)
+        expect(relay.exited).toBe(true)
+        await flushMicrotasks()
+        finalizer.fireAll()
+        expect(ledger.snapshot().reservedBytes).toBe(NOTIFICATION_STATE_BYTES)
+
+        hold.settleGuest(true)
+        await flushMicrotasks()
+        expect(ledger.snapshot().reservedBytes).toBe(0)
+      }
+
+      // Ordering 3: SharedRelay terminate() throws -> relayStopped resolves false -> permanent debt.
+      {
+        const relay = new ControlledNotificationWorker({ autoExitOnTerminate: false })
+        relay.failTerminate = true
+        const bridge = createNotificationBridge(() => relay.asWorker())
+        const charge = reservations.charge(
+          "control",
+          bridge.connection.state.buffer as SharedArrayBuffer,
+        )
+        const hold = createNotificationStateHold(charge, bridge.relayStopped)
+
+        await expect(bridge.dispose()).rejects.toThrow("notification relay terminate refused")
+        hold.settleGuest(true)
+        await flushMicrotasks()
+        finalizer.fireAll()
+        expect(ledger.snapshot().debtBytes).toBe(NOTIFICATION_STATE_BYTES)
+      }
+
+      // Ordering 4: Web Locks (LifetimeAnchors) physical exit witness via createNotificationBridgeWithLocks.
+      {
+        const locks = new FakeLocks()
+        const relay = new ControlledNotificationWorker({
+          autoExitOnTerminate: false,
+          locks,
+          clientId: "relay-locks-1",
+        })
+        const source = () => relay.asWorker()
+        const bridge1 = createNotificationBridgeWithLocks(source, locks as unknown as LockManager)
+        const bridge2 = createNotificationBridgeWithLocks(source, locks as unknown as LockManager)
+        await flushMicrotasks()
+        const charge1 = reservations.charge(
+          "control",
+          bridge1.connection.state.buffer as SharedArrayBuffer,
+        )
+        const charge2 = reservations.charge(
+          "control",
+          bridge2.connection.state.buffer as SharedArrayBuffer,
+        )
+        const hold1 = createNotificationStateHold(charge1, bridge1.relayStopped)
+        const hold2 = createNotificationStateHold(charge2, bridge2.relayStopped)
+
+        await bridge1.dispose()
+        hold1.settleGuest(true)
+        await bridge2.dispose()
+        hold2.settleGuest(true)
+        await flushMicrotasks()
+        // terminate() returned, but Web Locks anchors are still held by relay-locks-1!
+        expect(relay.terminated).toBe(true)
+        expect(relay.exited).toBe(false)
+        expect(ledger.snapshot().reservedBytes).toBe(3 * NOTIFICATION_STATE_BYTES)
+
+        relay.completePhysicalExit()
+        await flushMicrotasks()
+        expect(ledger.snapshot().reservedBytes).toBe(NOTIFICATION_STATE_BYTES)
+        expect(ledger.snapshot().debtBytes).toBe(NOTIFICATION_STATE_BYTES)
+      }
+
+      // Ordering 5: Exposed NotificationStateHold undefers on both proofs without releasing directly
+      // (both early pre-proof receipt and late post-proof receipt).
+      for (const earlyReceipt of [true, false]) {
+        const relay = new ControlledNotificationWorker({ autoExitOnTerminate: false })
+        const bridge = createNotificationBridge(() => relay.asWorker())
+        const charge = reservations.charge(
+          "control",
+          bridge.connection.state.buffer as SharedArrayBuffer,
+        )
+        const hold = createNotificationStateHold(charge, bridge.relayStopped, true)
+        const base = ledger.snapshot().reservedBytes
+        if (earlyReceipt) finalizer.fireAll()
+        expect(ledger.snapshot().reservedBytes).toBe(base)
+
+        await bridge.dispose()
+        hold.settleGuest(true)
+        relay.completePhysicalExit()
+        await flushMicrotasks()
+
+        const expectedAfterProof = earlyReceipt ? base - NOTIFICATION_STATE_BYTES : base
+        expect(ledger.snapshot().reservedBytes).toBe(expectedAfterProof)
+        if (!earlyReceipt) finalizer.fireAll()
+        expect(ledger.snapshot().reservedBytes).toBe(base - NOTIFICATION_STATE_BYTES)
+        expect(ledger.snapshot().debtBytes).toBe(NOTIFICATION_STATE_BYTES)
+      }
+
+      // Ordering 6: Non-builtin SharedRelay stopped BEFORE its WorkerLifetimeType.REPORT arrives
+      // awaits the report before terminating, proving exit with zero new debt.
+      {
+        const locks = new FakeLocks()
+        const reportGate = Promise.withResolvers<void>()
+        const relay = new ControlledNotificationWorker({
+          autoExitOnTerminate: false,
+          locks,
+          clientId: "relay-slow-start-1",
+          reportGate: reportGate.promise,
+        })
+        const debtBefore = ledger.snapshot().debtBytes
+        const bridge = createNotificationBridgeWithLocks(
+          () => relay.asWorker(),
+          locks as unknown as LockManager,
+        )
+        const charge = reservations.charge(
+          "control",
+          bridge.connection.state.buffer as SharedArrayBuffer,
+        )
+        const hold = createNotificationStateHold(charge, bridge.relayStopped)
+
+        const disposing = bridge.dispose()
+        await flushMicrotasks()
+        expect(relay.terminated).toBe(false)
+
+        reportGate.resolve()
+        await disposing
+        expect(relay.terminated).toBe(true)
+        expect(relay.exited).toBe(false)
+
+        hold.settleGuest(true)
+        relay.completePhysicalExit()
+        await flushMicrotasks()
+        expect(await bridge.relayStopped).toBe(true)
+        expect(ledger.snapshot().debtBytes).toBe(debtBefore)
+      }
+    } finally {
+      reservations.dispose()
+      restoreControl()
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+for (const phase of ["endLane", "retirePredecessor"] as const) {
+  test(
+    `cancellation during ${phase} closes EMPTY -> CLOSED, runs stopIdle once with combined drain + terminated(), and preserves winning terminating signal`,
+    async () => {
+      const h = createInPlaceBrokerHarness()
+      try {
+        const { pid, transport1, worker1 } = await h.launchGen1()
+        const { reservation } = h.reserveGen2(pid, transport1)
+        const gate = Promise.withResolvers<void>()
+        if (phase === "endLane") h.vfsHooks.endLaneGate = gate.promise
+        else h.vfsHooks.retireGate = gate.promise
+
+        const controller = new AbortController()
+        const stopping = h.images.stopReplacing(pid, transport1.generation, controller.signal)
+        await flushMicrotasks()
+        worker1.deliverMessage({
+          type: WorkerMessageType.EXEC_UNWOUND,
+          generation: transport1.generation,
+        })
+        await flushMicrotasks()
+        await flushMicrotasks()
+
+        // Cancel with a winning SIGTERM while suspended inside endLane / retirePredecessor.
+        const outcome = workerProcessState(transport1).signals.outcome
+        const sigterm: ProcessExit = {
+          kind: ProcessExitKind.SIGNALED,
+          code: Signal.SIGTERM,
+          status: 128 + Signal.SIGTERM,
+        }
+        claimOutcome(outcome, sigterm)
+        controller.abort()
+        await reservation.release()
+        gate.resolve()
+
+        h.transports.delete(pid)
+        onLaterMacrotask(() => worker1.completePhysicalExit())
+        await stopping
+        h.terminalOutputs.retire(pid)
+        await flushMicrotasks()
+
+        expect(worker1.terminateCalls).toBe(1)
+        expect(h.drainEvents).toEqual([
+          { key: 1, step: "drain" },
+          { key: 1, step: "terminated" },
+        ])
+        expect(readOutcome(outcome)).toMatchObject({
+          kind: ProcessExitKind.SIGNALED,
+          code: Signal.SIGTERM,
+        })
+        expect(h.ledger.snapshot().reservedBytes).toBe(0)
+        expect(h.ledger.snapshot().debtBytes).toBe(0)
+      } finally {
+        await h.dispose()
+      }
+    },
+    SUBPROCESS_TEST_MS,
+  )
+
+  test(
+    `rejected ${phase} runs stopIdle once inside stopReplacing, settles charges, and propagates error`,
+    async () => {
+      const h = createInPlaceBrokerHarness()
+      try {
+        const { pid, transport1, worker1 } = await h.launchGen1()
+        const { reservation } = h.reserveGen2(pid, transport1)
+        const failure = new Error(`${phase} failed`)
+        if (phase === "endLane") h.vfsHooks.endLaneError = failure
+        else h.vfsHooks.retireError = failure
+
+        const stopping = h.images.stopReplacing(
+          pid,
+          transport1.generation,
+          new AbortController().signal,
+        )
+        await flushMicrotasks()
+        worker1.deliverMessage({
+          type: WorkerMessageType.EXEC_UNWOUND,
+          generation: transport1.generation,
+        })
+        h.transports.delete(pid)
+        onLaterMacrotask(() => worker1.completePhysicalExit())
+        await expect(stopping).rejects.toThrow(`${phase} failed`)
+        await reservation.release()
+        h.terminalOutputs.retire(pid)
+        await flushMicrotasks()
+
+        expect(worker1.terminateCalls).toBe(1)
+        expect(h.ledger.snapshot().reservedBytes).toBe(0)
+      } finally {
+        await h.dispose()
+      }
+    },
+    SUBPROCESS_TEST_MS,
+  )
+}
+
+test(
+  "hung unwind timeout (stopUnwindMs) and CLEANUP_ERROR / IDLE_FAILED abort fallback cleanly to runStopPhysical once",
+  async () => {
+    // 1. Hung unwind timeout fallback.
+    {
+      const h = createInPlaceBrokerHarness({ stopUnwindMs: 25 })
+      try {
+        const { pid, transport1, worker1 } = await h.launchGen1()
+        const { reservation } = h.reserveGen2(pid, transport1)
+        const stopping = h.images
+          .stopReplacing(pid, transport1.generation, new AbortController().signal)
+          .then(
+            () => undefined,
+            (error: unknown) => error,
+          )
+        await Bun.sleep(40)
+        h.transports.delete(pid)
+        onLaterMacrotask(() => worker1.completePhysicalExit())
+        const failure = await stopping
+        expect(failure).toBeInstanceOf(Error)
+        expect((failure as Error).message).toContain("in-place exec unwind failed")
+        await reservation.release()
+        while (!worker1.exited) await Bun.sleep(2)
+        h.terminalOutputs.retire(pid)
+        await flushMicrotasks()
+        expect(worker1.terminateCalls).toBe(1)
+        expect(h.ledger.snapshot().reservedBytes).toBe(0)
+      } finally {
+        await h.dispose()
+      }
+    }
+
+    // 2. CLEANUP_ERROR and IDLE_FAILED abort immediately without waiting for stopUnwindMs.
+    for (const faultType of [
+      WorkerMessageType.CLEANUP_ERROR,
+      WorkerMessageType.IDLE_FAILED,
+    ] as const) {
+      const h = createInPlaceBrokerHarness({ stopUnwindMs: 5_000 })
+      try {
+        const { pid, transport1, worker1 } = await h.launchGen1()
+        const { reservation } = h.reserveGen2(pid, transport1)
+        const stopping = h.images.stopReplacing(
+          pid,
+          transport1.generation,
+          new AbortController().signal,
+        )
+        await flushMicrotasks()
+        deliverUnwindFault(worker1, transport1.generation, faultType)
+        h.transports.delete(pid)
+        onLaterMacrotask(() => worker1.completePhysicalExit())
+        await expect(stopping).rejects.toThrow(
+          faultType === WorkerMessageType.CLEANUP_ERROR
+            ? "Worker replacement cleanup: cleanup failed"
+            : "idle exec Worker failed: idle rejection",
+        )
+        await reservation.release()
+        while (!worker1.exited) await Bun.sleep(2)
+        h.terminalOutputs.retire(pid)
+        await flushMicrotasks()
+        expect(worker1.terminateCalls).toBe(1)
+        expect(h.ledger.snapshot().reservedBytes).toBe(0)
+      } finally {
+        await h.dispose()
+      }
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+test(
+  "IDLE_FAILED delivered after EXEC_UNWOUND while owner retirement or cleanup is gated aborts reuse with one joined stop and zero successor posts",
+  async () => {
+    // 1. Owner retirement gated: EXEC_UNWOUND arrives first, then IDLE_FAILED on a later turn.
+    {
+      const h = createInPlaceBrokerHarness()
+      try {
+        const { pid, transport1, worker1 } = await h.launchGen1()
+        const { reservation } = h.reserveGen2(pid, transport1)
+        const retireGate = Promise.withResolvers<void>()
+        h.vfsHooks.retireOwnerGate = retireGate.promise
+
+        const stopping = h.images.stopReplacing(
+          pid,
+          transport1.generation,
+          new AbortController().signal,
+        )
+        await flushMicrotasks()
+        worker1.deliverMessage({
+          type: WorkerMessageType.EXEC_UNWOUND,
+          generation: transport1.generation,
+        })
+        await flushMicrotasks()
+        worker1.deliverMessage({
+          type: WorkerMessageType.IDLE_FAILED,
+          launch: transport1.generation,
+          message: "late idle boom",
+        })
+        await flushMicrotasks()
+        retireGate.resolve()
+
+        h.transports.delete(pid)
+        onLaterMacrotask(() => worker1.completePhysicalExit())
+        await expect(stopping).rejects.toThrow("idle exec Worker failed: late idle boom")
+        await reservation.release()
+        while (!worker1.exited) await Bun.sleep(2)
+        h.terminalOutputs.retire(pid)
+        await flushMicrotasks()
+        expect(worker1.terminateCalls).toBe(1)
+        expect(worker1.posted).toHaveLength(1)
+        expect(h.ledger.snapshot().reservedBytes).toBe(0)
+        expect(h.ledger.snapshot().debtBytes).toBe(0)
+      } finally {
+        await h.dispose()
+      }
+    }
+
+    // 2. Post-unwind cleanup gated: EXEC_UNWOUND finishes owner retirement, then IDLE_FAILED fires during child.cleanup().
+    {
+      const cleanupGate = Promise.withResolvers<void>()
+      const h = createInPlaceBrokerHarness({ cleanup: () => cleanupGate.promise })
+      try {
+        const { pid, transport1, worker1 } = await h.launchGen1()
+        const { reservation } = h.reserveGen2(pid, transport1)
+        const stopping = h.images.stopReplacing(
+          pid,
+          transport1.generation,
+          new AbortController().signal,
+        )
+        await flushMicrotasks()
+        worker1.deliverMessage({
+          type: WorkerMessageType.EXEC_UNWOUND,
+          generation: transport1.generation,
+        })
+        await flushMicrotasks()
+        worker1.deliverMessage({
+          type: WorkerMessageType.IDLE_FAILED,
+          launch: transport1.generation,
+          message: "cleanup idle boom",
+        })
+        cleanupGate.resolve()
+
+        h.transports.delete(pid)
+        onLaterMacrotask(() => worker1.completePhysicalExit())
+        await expect(stopping).rejects.toThrow("idle exec Worker failed: cleanup idle boom")
+        await reservation.release()
+        while (!worker1.exited) await Bun.sleep(2)
+        h.terminalOutputs.retire(pid)
+        await flushMicrotasks()
+        expect(worker1.terminateCalls).toBe(1)
+        expect(worker1.posted).toHaveLength(1)
+        expect(h.ledger.snapshot().reservedBytes).toBe(0)
+        expect(h.ledger.snapshot().debtBytes).toBe(0)
+      } finally {
+        cleanupGate.resolve()
+        await h.dispose()
+      }
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+function isMainPreloadMessage(msg: unknown): boolean {
+  return (
+    typeof msg === "object" &&
+    msg !== null &&
+    "type" in msg &&
+    (msg as { type?: unknown }).type === MAIN_PRELOAD
+  )
+}
+
+function isBootstrapMessage(msg: unknown): boolean {
+  return typeof msg === "object" && msg !== null && "runtimeProcess" in msg
+}
+
+function nonSpareWorkersOf(
+  workers: readonly ControlledSpareWorker[],
+): readonly ControlledSpareWorker[] {
+  return workers.filter((w) => !w.posted.some(isMainPreloadMessage))
+}
+
+test(
+  "transport handOut() disables in-place reservation and late exposure before stopReplacing falls back to a fresh Worker",
+  async () => {
+    // 1. Transport exposure via handOut(pid) disables in-place planning.
+    {
+      const h = createInPlaceBrokerHarness()
+      try {
+        const { pid, transport1 } = await h.launchGen1()
+        expect(h.images.handOut(pid)).toBe(transport1)
+        const { reservation } = h.reserveGen2(pid, transport1, false)
+        expect(reservation.preloaded).toBeDefined()
+        await reservation.release()
+        await reservation.preloaded?.stop()
+      } finally {
+        await h.dispose()
+      }
+    }
+
+    // 2. Late runtime exposure after reserveGen2 bypasses in-place handoff cleanly at stopReplacing.
+    {
+      let privateRuntime = true
+      const h = createInPlaceBrokerHarness({ processesPrivate: () => privateRuntime })
+      try {
+        const { pid, transport1, worker1 } = await h.launchGen1()
+        const { transport2, reservation } = h.reserveGen2(pid, transport1)
+        privateRuntime = false
+        h.images.exposeAllThreadParks()
+        h.workers.disableMainSpare()
+        onLaterMacrotask(() => completeTerminatedWorkers(h.createdWorkers))
+        await h.workers.settleMainSpare()
+
+        const stopping = h.images.stopReplacing(
+          pid,
+          transport1.generation,
+          new AbortController().signal,
+        )
+        onLaterMacrotask(() => worker1.completePhysicalExit())
+        await stopping
+        expect(worker1.terminateCalls).toBe(1)
+        expect(worker1.exited).toBe(true)
+
+        // Gen-2 launches cleanly on a fresh Worker #2 instead of failing on the closed handoff.
+        h.launchGen2(pid, transport2)
+        await reservation.release()
+        expect(worker1.posted).toHaveLength(1)
+        expect(nonSpareWorkersOf(h.createdWorkers)).toHaveLength(2)
+      } finally {
+        await h.dispose()
+      }
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+async function holdInPlaceWorker(h: ReturnType<typeof createInPlaceBrokerHarness>) {
+  const { pid, transport1, worker1 } = await h.launchGen1()
+  const { transport2, reservation } = h.reserveGen2(pid, transport1)
+  const stopping = h.images.stopReplacing(pid, transport1.generation, new AbortController().signal)
+  await flushMicrotasks()
+  worker1.deliverMessage({
+    type: WorkerMessageType.EXEC_UNWOUND,
+    generation: transport1.generation,
+  })
+  await stopping
+  expect(worker1.terminateCalls).toBe(0)
+  return { pid, transport1, transport2, worker1, reservation }
+}
+
+async function assertHeldFallbackToFreshWorker(
+  h: ReturnType<typeof createInPlaceBrokerHarness>,
+  pid: number,
+  transport2: WorkerProcessTransport,
+  worker1: ControlledSpareWorker,
+  reservation: { release(): Promise<void> | void },
+): Promise<void> {
+  h.launchGen2(pid, transport2)
+  onLaterMacrotask(() => worker1.completePhysicalExit())
+  await reservation.release()
+  expect(worker1.terminateCalls).toBe(1)
+  expect(worker1.exited).toBe(true)
+  expect(worker1.posted).toHaveLength(1)
+  const gen2Workers = h.createdWorkers.filter(
+    (w) => w !== worker1 && w.posted.some(isBootstrapMessage),
+  )
+  expect(gen2Workers).toHaveLength(1)
+  expect(h.ledger.snapshot().debtBytes).toBe(0)
+}
+
+test(
+  "exposure during asynchronous retirement or while HELD retires Worker #1 once and launches generation 2 on a fresh Worker",
+  async () => {
+    // 1. Exposure while owner retirement is gated after EXEC_UNWOUND: stops Worker #1 once at
+    //    transfer and launches generation 2 on a fresh Worker #2.
+    {
+      let privateRuntime = true
+      const h = createInPlaceBrokerHarness({ processesPrivate: () => privateRuntime })
+      try {
+        const { pid, transport1, worker1 } = await h.launchGen1()
+        const { transport2, reservation } = h.reserveGen2(pid, transport1)
+        const retireGate = Promise.withResolvers<void>()
+        h.vfsHooks.retireOwnerGate = retireGate.promise
+
+        const stopping = h.images.stopReplacing(
+          pid,
+          transport1.generation,
+          new AbortController().signal,
+        )
+        await flushMicrotasks()
+        worker1.deliverMessage({
+          type: WorkerMessageType.EXEC_UNWOUND,
+          generation: transport1.generation,
+        })
+        await flushMicrotasks()
+
+        privateRuntime = false
+        h.images.exposeAllThreadParks()
+        h.workers.disableMainSpare()
+        onLaterMacrotask(() => completeTerminatedWorkers(h.createdWorkers))
+        await h.workers.settleMainSpare()
+
+        retireGate.resolve()
+        onLaterMacrotask(() => worker1.completePhysicalExit())
+        await stopping
+        expect(worker1.terminateCalls).toBe(1)
+        expect(worker1.exited).toBe(true)
+
+        h.launchGen2(pid, transport2)
+        await reservation.release()
+        expect(worker1.posted).toHaveLength(1)
+        const nonSpares = nonSpareWorkersOf(h.createdWorkers)
+        expect(nonSpares).toHaveLength(2)
+        expect(nonSpares[1]!.posted).toHaveLength(1)
+        expect(h.ledger.snapshot().debtBytes).toBe(0)
+      } finally {
+        await h.dispose()
+      }
+    }
+
+    // 2. Exposure while already HELD via exposeAllThreadParks(): evicts held Worker #1 once and
+    //    routes generation 2 to a fresh Worker #2.
+    {
+      let privateRuntime = true
+      const h = createInPlaceBrokerHarness({ processesPrivate: () => privateRuntime })
+      try {
+        const { pid, transport2, worker1, reservation } = await holdInPlaceWorker(h)
+        privateRuntime = false
+        h.images.exposeAllThreadParks()
+        h.workers.disableMainSpare()
+        await flushMicrotasks()
+        expect(worker1.terminateCalls).toBe(1)
+        onLaterMacrotask(() => completeTerminatedWorkers(h.createdWorkers))
+        await h.workers.settleMainSpare()
+        await assertHeldFallbackToFreshWorker(h, pid, transport2, worker1, reservation)
+      } finally {
+        await h.dispose()
+      }
+    }
+
+    // 3. Exposure while HELD via disableMainSpare() alone (exercising the claim-time eligibility
+    //    gate without exposeAllThreadParks()): retires Worker #1 once and launches fresh Worker #2.
+    {
+      const h = createInPlaceBrokerHarness()
+      try {
+        const { pid, transport2, worker1, reservation } = await holdInPlaceWorker(h)
+        h.workers.disableMainSpare()
+        onLaterMacrotask(() => completeTerminatedWorkers(h.createdWorkers))
+        await h.workers.settleMainSpare()
+        expect(worker1.terminateCalls).toBe(0)
+        await assertHeldFallbackToFreshWorker(h, pid, transport2, worker1, reservation)
+        expect(nonSpareWorkersOf(h.createdWorkers)).toHaveLength(2)
+      } finally {
+        await h.dispose()
+      }
+    }
+
+    // 4. Transport handOut(pid) while HELD evicts Worker #1 once and launches gen-2 on another Worker.
+    {
+      const h = createInPlaceBrokerHarness()
+      try {
+        const { pid, transport1, transport2, worker1, reservation } = await holdInPlaceWorker(h)
+        expect(h.images.handOut(pid)).toBe(transport1)
+        await flushMicrotasks()
+        expect(worker1.terminateCalls).toBe(1)
+        await assertHeldFallbackToFreshWorker(h, pid, transport2, worker1, reservation)
+      } finally {
+        await h.dispose()
+      }
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+test(
+  "between-image failures: pending signal / failed install, failed attach after WeakMap delete, failed publish after CLAIMED, idle Worker error in HELD, and stopAll()",
+  async () => {
+    // 1. Pending terminating signal at commitExec / failed install() -> reservation.release() stops HELD Worker once.
+    {
+      const h = createInPlaceBrokerHarness()
+      try {
+        const { pid, transport1, worker1 } = await h.launchGen1()
+        const { reservation } = h.reserveGen2(pid, transport1)
+        const stopping = h.images.stopReplacing(
+          pid,
+          transport1.generation,
+          new AbortController().signal,
+        )
+        await flushMicrotasks()
+        worker1.deliverMessage({
+          type: WorkerMessageType.EXEC_UNWOUND,
+          generation: transport1.generation,
+        })
+        await stopping
+        expect(worker1.terminateCalls).toBe(0)
+
+        const outcome = workerProcessState(transport1).signals.outcome
+        claimOutcome(outcome, {
+          kind: ProcessExitKind.SIGNALED,
+          code: Signal.SIGINT,
+        })
+        h.transports.delete(pid)
+        const releasing = reservation.release()
+        onLaterMacrotask(() => worker1.completePhysicalExit())
+        await releasing
+        // Calling release() a second time is idempotent and does not double-stop.
+        await reservation.release()
+        h.terminalOutputs.retire(pid)
+        await flushMicrotasks()
+
+        expect(worker1.terminateCalls).toBe(1)
+        expect(readOutcome(outcome)).toMatchObject({
+          kind: ProcessExitKind.SIGNALED,
+          code: Signal.SIGINT,
+        })
+        expect(h.ledger.snapshot().reservedBytes).toBe(0)
+      } finally {
+        await h.dispose()
+      }
+    }
+
+    // 2. Failed successor attach() AFTER WorkerAdmissions.forLaunch deleted WeakMap entry.
+    {
+      let failNotify = false
+      const h = createInPlaceBrokerHarness({ failNotificationFactory: () => failNotify })
+      try {
+        const { pid, transport1, worker1 } = await h.launchGen1()
+        const { transport2, reservation } = h.reserveGen2(pid, transport1)
+        const stopping = h.images.stopReplacing(
+          pid,
+          transport1.generation,
+          new AbortController().signal,
+        )
+        await flushMicrotasks()
+        worker1.deliverMessage({
+          type: WorkerMessageType.EXEC_UNWOUND,
+          generation: transport1.generation,
+        })
+        await stopping
+
+        failNotify = true
+        expect(() => h.launchGen2(pid, transport2)).toThrow("injected notification attach refusal")
+        // Reservation closure STILL owns the HELD slot even after WeakMap entry was deleted in forLaunch()!
+        h.transports.delete(pid)
+        const releasing = reservation.release()
+        onLaterMacrotask(() => worker1.completePhysicalExit())
+        await releasing
+        h.terminalOutputs.retire(pid)
+        await flushMicrotasks()
+        expect(worker1.terminateCalls).toBe(1)
+        expect(h.ledger.snapshot().reservedBytes).toBe(0)
+      } finally {
+        failNotify = false
+        await h.dispose()
+      }
+    }
+
+    // 3. Failed publish() AFTER claimIdle() moved slot HELD -> CLAIMED.
+    {
+      let failPost = false
+      const h = createInPlaceBrokerHarness({ failSecondPost: () => failPost })
+      try {
+        const { pid, transport1, worker1 } = await h.launchGen1()
+        const { transport2, reservation } = h.reserveGen2(pid, transport1)
+        const stopping = h.images.stopReplacing(
+          pid,
+          transport1.generation,
+          new AbortController().signal,
+        )
+        await flushMicrotasks()
+        worker1.deliverMessage({
+          type: WorkerMessageType.EXEC_UNWOUND,
+          generation: transport1.generation,
+        })
+        await stopping
+
+        failPost = true
+        expect(() => h.launchGen2(pid, transport2)).toThrow("injected gen-2 postMessage failure")
+        // Slot is CLAIMED, so reservation.release() does not double-stop; stopFor(pid) stops Worker #1 once.
+        await reservation.release()
+        expect(worker1.terminateCalls).toBe(0)
+
+        h.transports.delete(pid)
+        h.images.transportChanged(pid)
+        const stop = h.images.stopFor(pid)
+        onLaterMacrotask(() => worker1.completePhysicalExit())
+        await stop
+        while (!worker1.exited) await Bun.sleep(2)
+        h.terminalOutputs.retire(pid)
+        await flushMicrotasks()
+        expect(worker1.terminateCalls).toBe(1)
+        expect(h.drainEvents).toContainEqual({ key: 1, step: "drain" })
+        expect(h.drainEvents).toContainEqual({ key: 1, step: "terminated" })
+        expect(h.ledger.snapshot().reservedBytes).toBe(0)
+      } finally {
+        failPost = false
+        await h.dispose()
+      }
+    }
+
+    // 4. Idle Worker error (onerror) while HELD fails slot, starts stopIdle, and stopAll() joins it.
+    {
+      const h = createInPlaceBrokerHarness()
+      try {
+        const { pid, transport1, worker1 } = await h.launchGen1()
+        const { transport2, reservation } = h.reserveGen2(pid, transport1)
+        const stopping = h.images.stopReplacing(
+          pid,
+          transport1.generation,
+          new AbortController().signal,
+        )
+        await flushMicrotasks()
+        worker1.deliverMessage({
+          type: WorkerMessageType.EXEC_UNWOUND,
+          generation: transport1.generation,
+        })
+        await stopping
+
+        h.transports.delete(pid)
+        worker1.onerror?.(new ErrorEvent("error", { message: "idle boom" }))
+        await flushMicrotasks()
+        expect(worker1.terminateCalls).toBe(1)
+        expect(() => h.launchGen2(pid, transport2)).toThrow()
+        h.transports.delete(pid)
+        h.images.transportChanged(pid)
+
+        const joining = Promise.all(h.images.stopAll())
+        onLaterMacrotask(() => worker1.completePhysicalExit())
+        await joining
+        await reservation.release()
+        h.terminalOutputs.retire(pid)
+        await flushMicrotasks()
+        expect(worker1.terminateCalls).toBe(1)
+        expect(h.ledger.snapshot().reservedBytes).toBe(0)
+      } finally {
+        await h.dispose()
+      }
+    }
+
+    // 5. Mid-exec stopAll() while HELD terminates Worker #1 cleanly.
+    {
+      const h = createInPlaceBrokerHarness()
+      try {
+        const { pid, transport1, worker1 } = await h.launchGen1()
+        const { reservation } = h.reserveGen2(pid, transport1)
+        const stopping = h.images.stopReplacing(
+          pid,
+          transport1.generation,
+          new AbortController().signal,
+        )
+        await flushMicrotasks()
+        worker1.deliverMessage({
+          type: WorkerMessageType.EXEC_UNWOUND,
+          generation: transport1.generation,
+        })
+        await stopping
+
+        h.transports.delete(pid)
+        const allStopped = Promise.all(h.images.stopAll())
+        onLaterMacrotask(() => worker1.completePhysicalExit())
+        await allStopped
+        await reservation.release()
+        h.terminalOutputs.retire(pid)
+        await flushMicrotasks()
+        expect(worker1.terminateCalls).toBe(1)
+        expect(h.ledger.snapshot().reservedBytes).toBe(0)
+      } finally {
+        await h.dispose()
+      }
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+test(
+  "TerminalOutputs.holdBudget keeps silent sole-writer budget across exec and openTracked defers order-word charge across early receipts",
+  async () => {
+    const finalizer = new FakeFinalizer()
+    const platform = declareSharedMemoryPlatform({
+      kind: "bounded",
+      budgetBytes: bytes(1024 * 1024),
+      counts: { fixedBuffer: true, sharedMemory: true, privateMemory: true },
+    })
+    const ledger = new SharedMemoryLedger(platform, undefined, finalizer.factory)
+    const reservations = ledger.openRuntime(platform)
+    const restoreControl = installSharedControlAllocator((length) =>
+      reservations.buffer("control", { kind: "fixed-buffer", length: bytes(length) }),
+    )
+    const outputs = new TerminalOutputs(
+      {
+        table: new ProcessTable(new ProcessIdentityAllocator()),
+        reservations,
+        processesPrivate: () => true,
+      },
+      () => false,
+      () => {},
+    )
+    try {
+      expect(InPlaceHandoffState.EMPTY).toBe("empty")
+      expect(outputs.hasBudget(1)).toBe(false)
+
+      const gen1 = outputs.openTracked(1)
+      expect(outputs.hasBudget(1)).toBe(true)
+      const buf1 = gen1.reader.connection.buffer
+      const orderBefore = gen1.reader.connection.order
+      const reservedWithGen1 = ledger.snapshot().reservedBytes
+
+      // Hold budget across silent sole-writer replacement so retiring gen-1 does NOT prune budget.
+      const releaseHold = outputs.holdBudget(1)
+      gen1.reader.retire()
+      outputs.service(1)
+      expect(outputs.hasBudget(1)).toBe(true)
+
+      // Open gen-2: reuses the exact same 4-byte order SAB (0 new order bytes!).
+      const gen2 = outputs.openTracked(1)
+      releaseHold()
+      const buf2 = gen2.reader.connection.buffer
+      expect(gen2.reader.connection.order).toBe(orderBefore)
+      const expectedGen2OrderDelta = ledger.snapshot().reservedBytes - reservedWithGen1
+      // Only gen-2's output ring buffer was allocated; 0 bytes for order word!
+      expect(expectedGen2OrderDelta).toBe(buf2.byteLength)
+
+      // Retire both readers & clear budget, then fire EARLY receipt while gen-1/gen-2 Workers live.
+      gen2.reader.retire()
+      outputs.service(1)
+      expect(outputs.hasBudget(1)).toBe(false)
+      finalizer.fireAll()
+      // Order word (4 B) MUST stay reserved until BOTH gen-1 and gen-2 mappers settle!
+      expect(ledger.snapshot().reservedBytes).toBeGreaterThanOrEqual(TERMINAL_ORDER_BYTES)
+
+      gen1.settleOrder(true)
+      expect(ledger.snapshot().reservedBytes).toBeGreaterThanOrEqual(TERMINAL_ORDER_BYTES)
+      gen2.settleOrder(true)
+
+      // Release the two ring buffers explicitly to verify order word itself released to 0.
+      reservations.release("control", buf1)
+      reservations.release("control", buf2)
+      expect(ledger.snapshot().reservedBytes).toBe(0)
+      expect(ledger.snapshot().debtBytes).toBe(0)
+    } finally {
+      outputs.clear()
+      reservations.dispose()
+      restoreControl()
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+test(
+  "isolated bounded ledger: silent sole-writer in-place exec succeeds at exact headroom total (0 extra terminal order bytes) and refuses ENOMEM 1 byte short of 131,072-byte owner body",
+  async () => {
+    // 1. Measure exact byte cost of gen-1 + in-place gen-2 on a clean isolated ledger.
+    let gen1Bytes = 0
+    let gen2Delta = 0
+    {
+      const probe = createInPlaceBrokerHarness()
+      try {
+        const { pid, transport1, worker1 } = await probe.launchGen1()
+        gen1Bytes = probe.ledger.snapshot().reservedBytes
+        const { transport2, reservation } = probe.reserveGen2(pid, transport1)
+        const stopping = probe.images.stopReplacing(
+          pid,
+          transport1.generation,
+          new AbortController().signal,
+        )
+        await flushMicrotasks()
+        worker1.deliverMessage({
+          type: WorkerMessageType.EXEC_UNWOUND,
+          generation: transport1.generation,
+        })
+        await stopping
+        probe.launchGen2(pid, transport2)
+        await reservation.release()
+        // Subtract mock filesystem's 64-byte laneBuf (which runs outside reserveInPlace in this unit harness).
+        gen2Delta = probe.ledger.snapshot().reservedBytes - gen1Bytes
+      } finally {
+        await probe.dispose()
+      }
+    }
+
+    // 2. Exact headroom total: succeeds with 0 extra bytes for a new 4-byte terminal order word!
+    {
+      const exact = createInPlaceBrokerHarness({ budgetBytes: gen1Bytes + gen2Delta })
+      try {
+        const { pid, transport1, worker1 } = await exact.launchGen1()
+        expect(exact.ledger.snapshot().availableBytes).toBe(gen2Delta)
+        const { transport2, reservation } = exact.reserveGen2(pid, transport1)
+        const stopping = exact.images.stopReplacing(
+          pid,
+          transport1.generation,
+          new AbortController().signal,
+        )
+        await flushMicrotasks()
+        worker1.deliverMessage({
+          type: WorkerMessageType.EXEC_UNWOUND,
+          generation: transport1.generation,
+        })
+        await stopping
+        exact.launchGen2(pid, transport2)
+        await reservation.release()
+        expect(exact.ledger.snapshot().availableBytes).toBe(0)
+        exact.transports.delete(pid)
+        const finalStop = exact.images.stopFor(pid)
+        onLaterMacrotask(() => worker1.completePhysicalExit())
+        await finalStop
+        while (!worker1.exited) await Bun.sleep(2)
+        exact.terminalOutputs.retire(pid)
+        await flushMicrotasks()
+        expect(exact.ledger.snapshot().reservedBytes).toBe(0)
+      } finally {
+        await exact.dispose()
+      }
+    }
+
+    // 3. 1 byte short of exact headroom (1 byte short of 131,072-byte growable owner body,
+    // subtracting the mock 64-byte post-seal laneBuf): reserveInPlace fails pre-seal with ENOMEM
+    // leaving 0 leaked bytes on the ledger and caller Worker #1 completely untouched.
+    {
+      const preSealNeed = gen2Delta - 64
+      const short = createInPlaceBrokerHarness({ budgetBytes: gen1Bytes + preSealNeed - 1 })
+      try {
+        const { pid, transport1, worker1 } = await short.launchGen1()
+        const beforeReserve = short.ledger.snapshot().reservedBytes
+        expect(short.ledger.snapshot().availableBytes).toBe(preSealNeed - 1)
+        expect(() => short.reserveGen2(pid, transport1)).toThrow(SharedMemoryAdmissionError)
+        expect(short.ledger.snapshot().reservedBytes).toBe(beforeReserve)
+        expect(worker1.terminateCalls).toBe(0)
+      } finally {
+        await short.dispose()
+      }
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)

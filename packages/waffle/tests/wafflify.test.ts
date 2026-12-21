@@ -14,7 +14,7 @@ import { InterruptProfile } from "../core/interrupt-profile.js"
 import { InterruptModuleCache, admittedModuleDiagnostics } from "../interrupt/loader-internal.js"
 import { rewriteInterrupts } from "../interrupt/rewriter.js"
 import { loadWafflify, wafflifyPages } from "../interrupt/wafflify.js"
-import { WAFFLIFY_MAXIMUM_PAGES } from "../memory/wafflify-limits.js"
+import { WAFFLIFY_INITIAL_PAGES, WAFFLIFY_MAXIMUM_PAGES } from "../memory/wafflify-limits.js"
 import { parseModuleMemory } from "../memory/declarations.js"
 import { defaultSharedMemoryPlatform, pages } from "../memory/platform.js"
 import { SharedMemoryLedger } from "../memory/reservations.js"
@@ -37,7 +37,12 @@ test("the staged driver imports only its private memory, bounded by wasm32", asy
     { module: "env", name: "memory", kind: "memory" },
   ])
   expect(parseModuleMemory(bytes)).toEqual([
-    { kind: "private", origin: "imported", maximumPages: pages(WAFFLIFY_MAXIMUM_PAGES) },
+    {
+      kind: "private",
+      origin: "imported",
+      initialPages: pages(WAFFLIFY_INITIAL_PAGES),
+      maximumPages: pages(WAFFLIFY_MAXIMUM_PAGES),
+    },
   ])
 })
 

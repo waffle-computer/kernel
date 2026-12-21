@@ -424,7 +424,14 @@ test("PreloadedImage adopts a PreparedWorker without re-arming lifetime and rout
       executable: "/exec-a",
       guest: {
         kind: "declared",
-        memories: [{ kind: "private", origin: "defined", maximumPages: pages(TWO_PAGE_MAX) }],
+        memories: [
+          {
+            kind: "private",
+            origin: "defined",
+            initialPages: pages(1),
+            maximumPages: pages(TWO_PAGE_MAX),
+          },
+        ],
       },
       group: GroupPlan.NONE,
       controls: false,
@@ -461,7 +468,14 @@ test("PreloadedImage adopts a PreparedWorker without re-arming lifetime and rout
       executable: "/exec-b",
       guest: {
         kind: "declared",
-        memories: [{ kind: "private", origin: "defined", maximumPages: pages(TWO_PAGE_MAX) }],
+        memories: [
+          {
+            kind: "private",
+            origin: "defined",
+            initialPages: pages(1),
+            maximumPages: pages(TWO_PAGE_MAX),
+          },
+        ],
       },
       group: GroupPlan.NONE,
       controls: false,
