@@ -3,11 +3,11 @@ import {
   type SleepJoinKey,
   type SleepWait,
   type SleepEndpoint,
-} from "../../core/control/sleep.ts"
-import { dataViewSetUint32, objectFreeze, numberIsSafeInteger } from "../intrinsics.ts"
-import { ProcessErrno, ProcessError } from "../types.ts"
-import { OWNER_MAX_REQUEST_ID } from "./lane.ts"
-import { Reader, Writer } from "./wire-io.ts"
+} from "../../../core/control/sleep.ts"
+import { dataViewSetUint32, objectFreeze, numberIsSafeInteger } from "../../intrinsics.ts"
+import { ProcessErrno, ProcessError } from "../../types.ts"
+import { OWNER_MAX_REQUEST_ID } from "../lane.ts"
+import { Reader, Writer } from "../wire-io.ts"
 
 export const SleepOwnerRequestKind = objectFreeze({
   SLEEP_RESERVE: 48,
