@@ -607,7 +607,7 @@ test("matches surviving host attachments by incarnation and description while di
   const staleHostToken = { customHostSink: "stale" }
   const identity = createTestVfsIdentity()
   const directory = { kind: NodeKinds.DIRECTORY, handle: dirFd }
-  const dirCursorSab = shareDirectoryOfd(directory, identity.owner)
+  const dirCursorSab = shareDirectoryOfd(directory, identity)
   const ttyAFdflagsSab = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)
   const synthAOffsetSab = new SharedArrayBuffer(BigInt64Array.BYTES_PER_ELEMENT)
   const siblingSynthOffsetSab = new SharedArrayBuffer(BigInt64Array.BYTES_PER_ELEMENT)
@@ -1366,8 +1366,17 @@ test("an inherited directory keeps its original lock identity when its lane chan
   const cells = new SharedArrayBuffer(DIRECTORY_OFD_BYTES)
   const first = { kind: NodeKinds.DIRECTORY, handle: 10 }
   const restored = { kind: NodeKinds.DIRECTORY, handle: 12 }
-  shareDirectoryOfd(first, 17, cells)
-  shareDirectoryOfd(restored, 23, cells)
+  let detached = false
+  const lane = {
+    ...createTestVfsIdentity(),
+    get owner() {
+      if (detached) throw new Error("consulted a detached lane")
+      return 17
+    },
+  }
+  shareDirectoryOfd(first, lane, cells)
+  detached = true
+  shareDirectoryOfd(restored, createTestVfsIdentity(), cells)
   const id = resourceOfdId(first)
   expect(id).toStartWith("17:")
   expect(resourceOfdId(restored)).toBe(id)

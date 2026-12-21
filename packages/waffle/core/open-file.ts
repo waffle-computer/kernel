@@ -8,6 +8,7 @@ import {
 } from "../proc/intrinsics/core.ts"
 import type { Resource } from "./descriptors.js"
 import type { FileSystem } from "./filesystem.js"
+import type { VfsIdentity as FilesystemIdentity } from "../vfs/runtime-bridge.js"
 import { NodeKinds } from "./node-kinds.js"
 import { ErrorConstructor, objectFreeze } from "../proc/intrinsics/core.js"
 
@@ -170,11 +171,12 @@ export function releaseOriginOfd(fs: FileSystem, resource: LockableResource): vo
 /** Promote a directory description so inherited copies share one OFD identity and lock lifetime. */
 export function shareDirectoryOfd(
   resource: DirectoryResource,
-  owner: number,
+  identity: FilesystemIdentity,
   buffer?: SharedArrayBuffer,
 ): SharedArrayBuffer {
   const existing = getSharedOfd(resource)
   if (existing) return existing.buffer
+  const owner = identity.owner
   const shared = buffer ?? allocateSharedControl(DIRECTORY_OFD_BYTES)
   const { cells, idPair } = buffer
     ? {
