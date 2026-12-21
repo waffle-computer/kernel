@@ -5,7 +5,7 @@ import { collectDirectoryProcess } from "../proc/directory.js"
 import { allocateOwnerRequestArea } from "../proc/owner/lane.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
 import { HOST_TTY_IMAGE_KEY } from "../proc/tty/caller.js"
-import { MAX_PTYS } from "../proc/tty/table.js"
+import { DEFAULT_COMMAND_PTY_CAPACITY } from "../proc/tty/table.js"
 import { ProcessExitKind, Signal } from "../proc/types.js"
 import type { WorkerProcessTransport } from "../proc/worker-client.js"
 import { ROOT_CALLER } from "../vfs/types.js"
@@ -77,9 +77,9 @@ function terminals() {
     })
     return new Int32Array(parkLane)[ParkLaneWord.PERMIT]
   }
-  for (let i = 1; i < MAX_PTYS; i++) expect(open().ok).toBe(true)
+  for (let i = 1; i < DEFAULT_COMMAND_PTY_CAPACITY; i++) expect(open().ok).toBe(true)
   const master = open()
-  expect(master.slot).toBe(MAX_PTYS - 1)
+  expect(master.slot).toBe(DEFAULT_COMMAND_PTY_CAPACITY - 1)
   const slave = retain(HOST_TTY_IMAGE_KEY, master.endpointId!)
   const child = reserveOwnerChild(leader)
   expect(register(child, SOURCE, [slave.transferId])).toBe(PermitState.GRANTED)

@@ -974,7 +974,7 @@ test("an authority lane admits and clones fds even when all guest lane slots are
   const fd = await k.open("/full-table")
   const guestIds: number[] = []
   for (let i = 0; i < MAX_ADMITTED_LANES; i++) {
-    const id = 500 + i
+    const id = 2_000 + i
     const g = lane(id)
     Atomics.store(new Int32Array(g.sab), WORD_OWNER_EPOCH, 1)
     expect(
@@ -983,7 +983,7 @@ test("an authority lane admits and clones fds even when all guest lane slots are
     guestIds.push(id)
   }
   // One more guest lane hits the guest cap.
-  const overflow = lane(600)
+  const overflow = lane(2_000 + MAX_ADMITTED_LANES)
   expect(
     errno(await k.call({ type: "attachLane", ...overflow, contextKey: PARENT, caller: CALLER })),
   ).toBe(Errno.ENOMEM)

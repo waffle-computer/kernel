@@ -129,10 +129,14 @@ export type {
 } from "./tty/controller.js"
 export { TtyDiscipline } from "./tty/discipline.js"
 export {
-  MAX_PTYS,
+  DEFAULT_BOUNDED_PTY_CAPACITY,
+  DEFAULT_COMMAND_PTY_CAPACITY,
+  DEFAULT_ROOT_PTY_CAPACITY,
+  MAX_PTYS_HARD,
   TERMIOS_BYTES,
   WINSIZE_BYTES,
-  TTY_TABLE_BYTES,
+  ttyTableBytes,
+  ttyTableCapacity,
   TTY_OPEN_FLAGS_MASK,
   TTY_MASTER_INGRESS_CAP,
   TTY_READABLE_CAP,

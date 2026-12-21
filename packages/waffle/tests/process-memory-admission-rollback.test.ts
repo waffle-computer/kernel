@@ -1,5 +1,5 @@
 import { OWNER_BODY_MAX_BYTES, OWNER_DOORBELL_BYTES, OWNER_LANE_BYTES } from "../proc/owner/lane.js"
-import { TTY_TABLE_BYTES } from "../proc/tty/table.js"
+import { DEFAULT_BOUNDED_PTY_CAPACITY, ttyTableBytes } from "../proc/tty/table.js"
 import { groupLinkProgram } from "./fixtures/group-link-program.js"
 import { expect, test } from "bun:test"
 import { BrowserProcessBroker } from "../browser/process-broker.js"
@@ -148,7 +148,7 @@ test("group reply refusal aborts the unlaunched member while retaining its poole
     8 +
     ownerFault +
     ownerArea +
-    TTY_TABLE_BYTES +
+    ttyTableBytes(DEFAULT_BOUNDED_PTY_CAPACITY) +
     registryBytes +
     2 * 65_536 +
     16_400

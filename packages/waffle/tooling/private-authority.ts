@@ -139,6 +139,8 @@ const trustedModules: Readonly<Record<string, string>> = {
   "proc/tty/discipline.ts": "Process-owner Worker TTY line discipline; guests never import it.",
   "proc/tty/controller.ts":
     "Process-owner Worker TTY controller and slot authority; guests never import it.",
+  "proc/tty/controller-ioctl.ts":
+    "Process-owner Worker TTY ioctl dispatch and session/termios handlers; guests never import it.",
   "proc/tty/caller.ts": "Process-owner Worker TTY caller identity; guests never import it.",
   "proc/tty/slave-access.ts":
     "Process-owner Worker devpts slave permission policy; guests never import it.",

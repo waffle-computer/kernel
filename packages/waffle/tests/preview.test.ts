@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
 import { isBodylessHttpResponse } from "../browser/net/http1"
-import { PreviewRouter, type PreviewServer } from "../browser/preview"
-import { isPreviewFramingHeader } from "../browser/preview-protocol"
-import { activated } from "../browser/service-worker-activation"
+import { PreviewRouter, type PreviewServer } from "../preview/preview"
+import { isPreviewFramingHeader } from "../preview/preview-protocol"
+import { activated } from "../preview/service-worker-activation"
 
 test("replacing a registered server preserves it when an older owner unregisters", () => {
   const router = new PreviewRouter({

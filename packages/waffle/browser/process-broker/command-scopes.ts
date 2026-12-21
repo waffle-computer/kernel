@@ -20,7 +20,7 @@ import {
 import { atomicsWaitAsync } from "../../proc/intrinsics/host.js"
 import { readOutcome } from "../../proc/outcome.js"
 import { PipePublicationRegistry, type PipeEndpointHandle } from "../../proc/pipes.js"
-import { TTY_TABLE_BYTES } from "../../proc/tty/table.js"
+import { DEFAULT_COMMAND_PTY_CAPACITY, ttyTableBytes } from "../../proc/tty/table.js"
 import { WorkerPipeHost } from "../../proc/worker-pipes.js"
 import type { ProcessSupervisor } from "../../proc/supervisor.js"
 import { waitTaskTurn } from "../../proc/supervisor/task-turn.js"
@@ -66,7 +66,7 @@ export class CommandScopes {
     })
     const ttyTable = owner.reservations.buffer("control", {
       kind: "fixed-buffer",
-      length: bytes(TTY_TABLE_BYTES),
+      length: bytes(ttyTableBytes(DEFAULT_COMMAND_PTY_CAPACITY)),
     })
     initializeCommandExec(transport)
     transport.data = {

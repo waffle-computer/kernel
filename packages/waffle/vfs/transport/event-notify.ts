@@ -4,8 +4,10 @@ import { Errno, VfsErrnoError } from "../errno.js"
 import type { EventWaitToken } from "../kernel/event-waits.js"
 import type { AttachedLaneState, EventWaitSource, SlotWatchTarget } from "./dispatcher-state.js"
 import {
-  EVENT_NOTIFY_BYTES,
+  eventNotifyBytes,
+  eventNotifyCapacity,
   MAX_ADMITTED_LANES,
+  MAX_ADMITTED_LANES_HARD,
   EVENT_NOTIFY_SLOT_UNASSIGNED,
   WORD_WATCH_KICK_ARMED,
 } from "./lane-layout.js"
@@ -17,23 +19,30 @@ import {
 export class VfsEventNotifyManager {
   private _sab: SharedArrayBuffer | undefined
   private words: Int32Array | undefined
-  private readonly freeSlots: number[]
+  private _capacity: number
+  private nextSlot = 0
+  private readonly recycled: number[] = []
 
   constructor(
     sab: SharedArrayBuffer | undefined,
     private readonly lookupLane: (laneId: number) => AttachedLaneState | undefined,
     private readonly onWatchWake: ((laneId: number) => void) | undefined,
+    capacity = MAX_ADMITTED_LANES,
   ) {
-    if (sab) this.setSab(sab)
-    this.freeSlots = Array.from(
-      { length: MAX_ADMITTED_LANES },
-      (_, index) => MAX_ADMITTED_LANES - 1 - index,
-    )
+    if (!Number.isInteger(capacity) || capacity < 1 || capacity > MAX_ADMITTED_LANES_HARD) {
+      throw new VfsErrnoError(Errno.EINVAL, `maxLanes must be in 1..${MAX_ADMITTED_LANES_HARD}`)
+    }
+    this._capacity = capacity
+    if (sab !== undefined) this.setSab(sab)
+  }
+
+  get capacity(): number {
+    return this._capacity
   }
 
   private ensureWords(): Int32Array {
     if (!this.words) {
-      this._sab ??= allocateSharedControl(EVENT_NOTIFY_BYTES)
+      this._sab ??= allocateSharedControl(eventNotifyBytes(this._capacity))
       this.words = new Int32Array(this._sab)
     }
     return this.words
@@ -44,24 +53,34 @@ export class VfsEventNotifyManager {
     return this._sab!
   }
 
-  setSab(sab: SharedArrayBuffer): void {
-    if (sab.byteLength !== EVENT_NOTIFY_BYTES) {
-      throw new VfsErrnoError(Errno.EINVAL, "Invalid event-notify buffer size")
+  assertReplaceable(): void {
+    if (this.nextSlot > 0) {
+      throw new VfsErrnoError(
+        Errno.EBUSY,
+        "Cannot replace event-notify buffer after slots are allocated",
+      )
     }
+  }
+
+  setSab(sab: SharedArrayBuffer): void {
+    const nextCapacity = eventNotifyCapacity(sab)
+    this.assertReplaceable()
     this._sab = sab
     this.words = new Int32Array(sab)
+    this._capacity = nextCapacity
   }
 
   allocateSlot(): number {
-    const slot = this.freeSlots.pop()
-    if (slot === undefined) {
+    const slot = this.recycled.pop()
+    if (slot !== undefined) return slot
+    if (this.nextSlot >= this._capacity) {
       throw new VfsErrnoError(Errno.EAGAIN, "No free event-notify slots available")
     }
-    return slot
+    return this.nextSlot++
   }
 
   returnSlot(slot: number): void {
-    if (slot !== EVENT_NOTIFY_SLOT_UNASSIGNED) this.freeSlots.push(slot)
+    if (slot !== EVENT_NOTIFY_SLOT_UNASSIGNED) this.recycled.push(slot)
   }
 
   bumpSlot(slot: number): void {
@@ -75,7 +94,7 @@ export class VfsEventNotifyManager {
     const slot = state.eventNotifySlot
     state.eventNotifySlot = EVENT_NOTIFY_SLOT_UNASSIGNED
     if (wakeGuest && this.words) Atomics.add(this.words, slot, 1)
-    this.freeSlots.push(slot)
+    this.recycled.push(slot)
   }
 
   wakeLane(laneId: number): void {

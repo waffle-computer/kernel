@@ -1,15 +1,30 @@
-import { atomicsLoad, atomicsStore, Int32ArrayConstructor } from "../proc/intrinsics/core.js"
-import { isSharedArrayBuffer, sharedArrayBufferByteLength } from "../proc/intrinsics/host.js"
+import {
+  atomicsLoad,
+  atomicsStore,
+  Int32ArrayConstructor,
+  numberIsInteger,
+} from "../proc/intrinsics/core.js"
+import {
+  isSharedArrayBuffer,
+  sharedArrayBufferByteLength,
+  sharedArrayBufferGrowable,
+} from "../proc/intrinsics/host.js"
 
-/** Hard cap on live PTYs per runtime root (<= 12.25 MiB worst-case owner queue memory). */
-export const MAX_PTYS = 64
+/** Default PTY capacity for command scopes (`runtime.run`). */
+export const DEFAULT_COMMAND_PTY_CAPACITY = 64
+/** Default PTY capacity for bounded boot roots (indices `0..127`, console at slot `0`). */
+export const DEFAULT_BOUNDED_PTY_CAPACITY = 128
+/** Default PTY capacity for unbounded desktop boot roots (indices `0..255`, console at slot `0`). */
+export const DEFAULT_ROOT_PTY_CAPACITY = 256
+/** Hard architectural ceiling on live PTYs per runtime root (matches `ProcessDirectory` ceiling). */
+export const MAX_PTYS_HARD = 1_024
 /** 24 Int32 words (96 B, 8-byte aligned) per slot: 16 core words + 4 epoll direction seqs + 2 endpoint IDs + 2 err/hup seqs. */
 export const TTY_TABLE_SLOT_WORDS = 24
-/** Keep the readiness slots cache-line aligned. The session-tagged group array follows them. */
-export const TTY_GROUP_OFFSET = MAX_PTYS * TTY_TABLE_SLOT_WORDS * 4
-/** Dedicated 8-byte console identity word (`packedControl(generation, slot + 1)`, 0 when unset). */
-export const TTY_CONSOLE_OFFSET = TTY_GROUP_OFFSET + MAX_PTYS * 8
-export const TTY_TABLE_BYTES = TTY_CONSOLE_OFFSET + 8
+const TTY_TABLE_SLOT_BYTES = TTY_TABLE_SLOT_WORDS * Int32Array.BYTES_PER_ELEMENT
+const TTY_TABLE_GROUP_BYTES = BigInt64Array.BYTES_PER_ELEMENT
+const TTY_TABLE_ENTRY_BYTES = TTY_TABLE_SLOT_BYTES + TTY_TABLE_GROUP_BYTES
+const TTY_TABLE_CONSOLE_BYTES = BigInt64Array.BYTES_PER_ELEMENT
+const TTY_TABLE_MIN_BYTES = TTY_TABLE_ENTRY_BYTES + TTY_TABLE_CONSOLE_BYTES
 
 // Slot 0 words 12..14 hold the devfs mount boot timestamp (ns) under a seqlock.
 // Stamped once by the filesystem owner (`SharedFilesystem.setTtyTable`, `VfsKernelWorkerHost`,
@@ -19,11 +34,54 @@ const W_TABLE_BOOT_HI = 13
 const W_TABLE_BOOT_SEQ = 14
 const bigInt = BigInt
 
-export function checkedTtyTableWords(buffer: unknown): Int32Array {
-  if (!isSharedArrayBuffer(buffer) || sharedArrayBufferByteLength(buffer) !== TTY_TABLE_BYTES) {
-    throw new TypeError("invalid tty table shared buffer")
+function checkedTtyCapacity(capacity: number): number {
+  if (!numberIsInteger(capacity) || capacity < 1 || capacity > MAX_PTYS_HARD) {
+    throw new RangeError(`TTY table capacity must be an integer in 1..${MAX_PTYS_HARD}`)
   }
-  return new Int32ArrayConstructor(buffer)
+  return capacity
+}
+
+/** Byte offset of the session/foreground-group `BigInt64Array` for a table of `capacity` slots. */
+export function ttyGroupOffset(capacity: number): number {
+  return checkedTtyCapacity(capacity) * TTY_TABLE_SLOT_BYTES
+}
+
+/** Byte offset of the 8-byte console identity word for a table of `capacity` slots. */
+export function ttyConsoleOffset(capacity: number): number {
+  return ttyGroupOffset(capacity) + capacity * TTY_TABLE_GROUP_BYTES
+}
+
+/** Fixed byte length of a `TtyTable` SAB for `capacity` slots (`capacity * 104 + 8`). */
+export function ttyTableBytes(capacity: number): number {
+  return ttyConsoleOffset(capacity) + TTY_TABLE_CONSOLE_BYTES
+}
+
+/**
+ * Derive the slot capacity of a fixed-length `TtyTable` SAB, or `undefined` if `buffer` is not a
+ * valid fixed `TtyTable` SAB (explicitly rejecting growable `SharedArrayBuffer`s even when their
+ * current `byteLength` matches a valid fixed table size).
+ */
+export function tryTtyTableCapacity(buffer: unknown): number | undefined {
+  if (!isSharedArrayBuffer(buffer) || sharedArrayBufferGrowable(buffer)) return undefined
+  const byteLength = sharedArrayBufferByteLength(buffer)
+  if (byteLength < TTY_TABLE_MIN_BYTES) return undefined
+  const payloadBytes = byteLength - TTY_TABLE_CONSOLE_BYTES
+  if (payloadBytes % TTY_TABLE_ENTRY_BYTES !== 0) return undefined
+  const capacity = payloadBytes / TTY_TABLE_ENTRY_BYTES
+  if (capacity < 1 || capacity > MAX_PTYS_HARD) return undefined
+  return capacity
+}
+
+/** Validate a fixed-length `TtyTable` SAB and return its slot capacity. */
+export function ttyTableCapacity(buffer: unknown): number {
+  const capacity = tryTtyTableCapacity(buffer)
+  if (capacity === undefined) throw new TypeError("invalid tty table shared buffer")
+  return capacity
+}
+
+export function checkedTtyTableWords(buffer: unknown): Int32Array {
+  ttyTableCapacity(buffer)
+  return new Int32ArrayConstructor(buffer as SharedArrayBuffer)
 }
 
 export function readTtyTableBootTime(words: Int32Array): bigint {
