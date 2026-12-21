@@ -11,6 +11,7 @@ import { GPU_COMMAND_HEADER_BYTES } from "../browser/display/generated/graphics-
 import { GPU_TERMINAL } from "../browser/gpu/protocol.js"
 import { RecordRing } from "../browser/gpu/ring.js"
 import {
+  claimMediaGrant,
   createMediaOwner,
   settleMediaCharges,
   type MediaGrantOptions,
@@ -20,6 +21,7 @@ import {
 } from "../browser/media/owner.js"
 import {
   MediaCommandOpcode,
+  MediaMessageType,
   MediaCodecKind,
   MediaReplyOpcode,
   MEDIA_ERRNO,
@@ -690,4 +692,159 @@ describe("MediaOwner lifecycle, fence teardown, and shared-memory ledger account
     await expOwner.dispose()
     void collect
   })
+})
+
+async function waitForMedia(predicate: () => boolean) {
+  const deadline = performance.now() + 10_000
+  while (!predicate()) {
+    if (performance.now() > deadline) throw new Error("Media thread transition did not settle")
+    await flushMicrotasks(1)
+  }
+}
+
+function threadedGrant() {
+  const { runtime, collect } = withheldFinalization(64 * 1024 * 1024)
+  const host = createInProcessMediaHost({ env: createFakeCodecController().env })
+  const owner = createMediaOwner(() => {}, {
+    reservations: runtime,
+    workerFactory: host.workerFactory,
+  })
+  const handle = owner.publicMedia.grant()
+  const grant = claimMediaGrant(handle)
+  const { shared } = grant.connection
+  const control = new Int32Array(shared.control)
+  const claim = () => Atomics.load(control, OpenControl.claim)
+  const status = () => Atomics.load(control, OpenControl.status)
+  return { owner, handle, grant, control, claim, status, host, runtime, collect, id: shared.id }
+}
+
+test("a secondary media Worker can open and detach while the first thread keeps using the grant", async () => {
+  const { owner, handle, grant, runtime, host, id } = threadedGrant()
+  const worker = new Worker(new URL("./fixtures/media/open-thread.ts", import.meta.url))
+  const first = grant.attachThread()
+  const second = grant.attachThread()
+  const driver = new GuestMediaDriver(grant.connection)
+  const opened = Promise.withResolvers<unknown>()
+  const timeout = setTimeout(() => opened.reject(new Error("Media open did not settle")), 10_000)
+  try {
+    expect(new Set(Object.keys(handle))).toEqual(new Set(["id", "dispose", "retired"]))
+    expect(first.port).toBe(grant.connection.port)
+    expect(second.port).not.toBe(first.port)
+    grant.attachThread().closeUnposted()
+    expect(runtime.snapshot().reservedBytes).toBe(6_619_456)
+    expect(owner.media.workerStarted).toBe(false)
+    worker.onmessage = (event) => opened.resolve(event.data)
+    worker.onerror = opened.reject
+    worker.postMessage({ ...grant.connection, port: second.port }, [second.port])
+    expect(await opened.promise).toEqual({ status: 0, connId: id })
+    second.revoke()
+    second.revoke()
+    expect(driver.open().status).toBe(MEDIA_ERRNO.mfile)
+    expect(
+      driver.sendCommand(id, MediaCommandOpcode.CODEC_OPEN, {
+        kind: MediaCodecKind.VIDEO_DECODER,
+        config: { codec: "avc1.42001F", codedWidth: 16, codedHeight: 16 },
+      }).status,
+    ).toBe(0)
+    expect((await waitForReplies(driver, id, 1))[0]!.status).toBe(0)
+    expect(host.events.filter((event) => event === "to-worker:open")).toHaveLength(1)
+    expect(host.events).not.toContain("to-worker:cancel-open")
+    expect(driver.close(id)).toBe(0)
+    driver.guest.detach()
+    first.revoke()
+    await waitForMedia(() => host.events.includes("from-worker:closed"))
+    expect(host.events.filter((event) => event === "to-worker:close")).toHaveLength(1)
+  } finally {
+    clearTimeout(timeout)
+    await worker.terminate()
+    driver.guest.detach()
+    await owner.dispose()
+  }
+  expect(grant.serviceProven()).toBe(true)
+  expect(grant.charges.every((charge) => charge.deferred)).toBe(true)
+  grant.settleGuestStop({ everPosted: true, guestProven: true, exposed: false })
+  expect(runtime.snapshot().reservedBytes).toBe(0)
+  expect(runtime.snapshot().debtBytes).toBe(0)
+})
+
+test("only the opening port can cancel, including detach before and after OPEN delivery", async () => {
+  const { owner, grant, control, claim, status, host, id } = threadedGrant()
+  const first = grant.attachThread()
+  const second = grant.attachThread()
+  const interrupted = new GuestMediaDriver(grant.connection, { interruptPending: () => true })
+  const survivor = grant.attachThread()
+  try {
+    expect(interrupted.open().status).toBe(MEDIA_ERRNO.intr)
+    interrupted.guest.detach()
+    first.revoke()
+    await waitForMedia(() => claim() === OpenClaim.unopened)
+    expect(owner.media.workerStarted).toBe(false)
+
+    const bystander = grant.attachThread()
+    Atomics.store(control, OpenControl.claim, OpenClaim.opening)
+    second.port.postMessage({ type: MediaMessageType.OPEN, id })
+    bystander.revoke()
+    bystander.port.close()
+    await waitForMedia(() => status() === OpenStatus.open)
+    expect(claim()).toBe(OpenClaim.opening)
+    const exiting = grant.attachThread()
+    exiting.port.close()
+    exiting.revoke()
+    survivor.port.postMessage({ type: MediaMessageType.CANCEL_OPEN, id })
+    survivor.port.postMessage({ type: MediaMessageType.OPEN, id })
+    await flushMicrotasks()
+    expect(host.events).not.toContain("to-worker:cancel-open")
+    expect(host.events.filter((event) => event === "to-worker:open")).toHaveLength(1)
+
+    second.port.postMessage({ type: MediaMessageType.CANCEL_OPEN, id })
+    second.revoke()
+    await waitForMedia(() => claim() === OpenClaim.unopened)
+    expect(status()).toBe(OpenStatus.pending)
+    expect(host.events.filter((event) => event === "to-worker:cancel-open")).toHaveLength(1)
+    Atomics.store(control, OpenControl.claim, OpenClaim.opening)
+    survivor.port.postMessage({ type: MediaMessageType.OPEN, id })
+    await waitForMedia(() => status() === OpenStatus.open)
+    Atomics.store(control, OpenControl.claim, OpenClaim.open)
+    grant.dispose()
+    const late = grant.attachThread()
+    const driver = new GuestMediaDriver({ ...grant.connection, port: late.port })
+    expect(driver.open().status).toBe(MEDIA_ERRNO.pipe)
+    late.closeUnposted()
+    await grant.retired()
+    expect(grant.serviceProven()).toBe(true)
+  } finally {
+    first.port.close()
+    second.port.close()
+    survivor.port.close()
+    await owner.dispose()
+    grant.settleGuestStop({ everPosted: true, guestProven: true, exposed: false })
+  }
+})
+
+test("exposure on any thread defers every shared media buffer until proof and collection", async () => {
+  const { owner, grant, collect, runtime } = threadedGrant()
+  const initial = grant.attachThread()
+  const { shared, revocation } = grant.connection
+  try {
+    grant.exposeCharges()
+    grant.exposeCharges()
+    grant.attachThread().closeUnposted()
+    collect(revocation)
+    expect(grant.charges.every((charge) => charge.deferred)).toBe(true)
+    initial.revoke()
+    grant.dispose()
+    await grant.retired()
+    grant.settleGuestStop({ everPosted: true, guestProven: true, exposed: false })
+    expect(grant.charges.every((charge) => !charge.deferred)).toBe(true)
+    for (const charge of grant.charges) charge.release()
+    expect(runtime.snapshot().reservedBytes).toBe(6_619_456 - revocation.byteLength)
+    for (const value of Object.values(shared)) {
+      if (value instanceof SharedArrayBuffer) collect(value)
+    }
+    expect(runtime.snapshot().reservedBytes).toBe(0)
+    expect(runtime.snapshot().debtBytes).toBe(0)
+  } finally {
+    initial.port.close()
+    await owner.dispose()
+  }
 })
