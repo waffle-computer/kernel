@@ -25,7 +25,10 @@ function observeSleep() {
   let source: number | undefined
   function observe({ data }: MessageEvent<OwnerPageMessage>) {
     if (data.type === OwnerPageType.SLEEP_COMMITTED) source = data.joinKey.sourceImageKey
-    if (data.type === OwnerPageType.IMAGE_SETTLED && source === data.key) settled.resolve()
+    if (data.type === OwnerPageType.IMAGE_SETTLED && source === data.key) {
+      trace.push(data.type)
+      settled.resolve()
+    }
     if (
       data.type === OwnerPageType.SLEEP_COMMITTED ||
       data.type === OwnerPageType.SLEEP_ABORTED ||
@@ -63,13 +66,14 @@ async function readLine(ready: boolean) {
       const command = runtime.spawn(path, [], { terminal })
       if (!ready) {
         await bounded(Promise.race([probe.settled, command.result]), 30_000, "idle sleep")
-        expect(probe.trace).toEqual([OwnerPageType.SLEEP_COMMITTED])
+        expect(probe.trace).toEqual([OwnerPageType.SLEEP_COMMITTED, OwnerPageType.IMAGE_SETTLED])
         expect(terminal.write(input)).toBe(input.length)
       }
       const result = await bounded(command.result, 30_000, "PTY read")
       expect(result.exit).toMatchObject({ kind: ProcessExitKind.EXITED, code: input[0] })
       const woke = [
         OwnerPageType.SLEEP_COMMITTED,
+        OwnerPageType.IMAGE_SETTLED,
         OwnerPageType.WAKE_REQUEST,
         OwnerPageType.WAKE_COMMITTED,
       ]
