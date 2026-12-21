@@ -177,6 +177,14 @@ interface CompleteFilePublishRequest<T, TStage> {
   readonly mapCommitError?: (error: unknown) => never
 }
 
+/** Copy a SharedArrayBuffer-backed view once so concurrent writers cannot mutate it mid-publish. */
+export function snapshotSharedBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  if (bytes.buffer instanceof ArrayBuffer) return bytes as Uint8Array<ArrayBuffer>
+  const copy = new Uint8Array(bytes.byteLength)
+  copy.set(bytes)
+  return copy
+}
+
 /**
  * Canonical complete-file publication lifecycle across DiskFS and TmpFS.
  *
@@ -189,13 +197,15 @@ interface CompleteFilePublishRequest<T, TStage> {
 export function runCompleteFilePublish<T, TStage = never>(
   request: CompleteFilePublishRequest<T, TStage>,
 ): Promise<T> {
-  if (request.driver.kind === DriverKind.DISKFS) {
-    if (request.bytes.byteLength < COMPLETE_FILE_DIRECT_MAX_BYTES) {
-      return runDiskfsDirectPublish(request, request.driver)
+  const bytes = snapshotSharedBytes(request.bytes)
+  const owned = bytes === request.bytes ? request : { ...request, bytes }
+  if (owned.driver.kind === DriverKind.DISKFS) {
+    if (owned.bytes.byteLength < COMPLETE_FILE_DIRECT_MAX_BYTES) {
+      return runDiskfsDirectPublish(owned, owned.driver)
     }
-    return runDiskfsStagedPublish(request, request.driver)
+    return runDiskfsStagedPublish(owned, owned.driver)
   }
-  return runTmpfsCompletePublish(request, request.driver)
+  return runTmpfsCompletePublish(owned, owned.driver)
 }
 
 function enterPublishTurn<T, TStage>(

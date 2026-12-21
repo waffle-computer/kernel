@@ -753,3 +753,105 @@ test.each([
     }
   },
 )
+
+test("durable DiskFS host create, overwrite, and conditional replace snapshot SharedArrayBuffer views before hashing", async () => {
+  const disk = new PublicationDisk()
+  const driver = await DiskfsDriver.open(disk, {
+    formatIfEmpty: true,
+    autoGc: false,
+    volumeId: "diskfs:shared-host-snapshot",
+  })
+  const engine = new VfsEngine()
+  await engine.mount({ at: "/", driver })
+  const root = await engine.openRoot("/", {}, ROOT_CALLER)
+
+  const sendSharedView = async (
+    byte: number,
+  ): Promise<{ sender: Uint8Array; received: Uint8Array }> => {
+    const sab = new SharedArrayBuffer(64 * 1024)
+    const sender = new Uint8Array(sab)
+    sender.fill(byte)
+    const channel = new MessageChannel()
+    try {
+      const received = await new Promise<Uint8Array>((resolve) => {
+        channel.port2.onmessage = (event: MessageEvent<Uint8Array>) => resolve(event.data)
+        channel.port1.postMessage(sender)
+      })
+      return { sender, received }
+    } finally {
+      channel.port1.close()
+      channel.port2.close()
+    }
+  }
+
+  const verifyBytesAndDigest = async (name: string, expectedFill: number) => {
+    const path = `/out/${name}`
+    const stored = await readWholeFile(engine, path)
+    expect(stored.byteLength).toBe(64 * 1024)
+    expect(stored.every((b) => b === expectedFill)).toBe(true)
+    const digestBytes = new Uint8Array(await crypto.subtle.digest("SHA-256", stored.slice().buffer))
+    const expectedDigest = Array.from(digestBytes, (b) => b.toString(16).padStart(2, "0")).join("")
+    const outEntry = await driver.lookup(ROOT_CALLER, driver.rootInode, enc.encode("out"))
+    expect(outEntry).toBeDefined()
+    const found = await driver.lookup(ROOT_CALLER, outEntry!.inode.ino, encodeBytePath(name))
+    expect(found).toBeDefined()
+    const rev = await driver.captureRevision(ROOT_CALLER, found!.inode.ino)
+    try {
+      expect(rev.verifiedDigest).toBe(expectedDigest)
+    } finally {
+      driver.releaseRevision(rev)
+    }
+  }
+
+  try {
+    await root.mkdir("out")
+    await root.chmod("out", 0o777)
+
+    // 1. Durable creation via writeWholeFile: mutate sender right after call entry (before publish completes).
+    const createBuf = await sendSharedView(0x01)
+    const createOp = hostWrite(engine, "/out/shared.bin", createBuf.received, { durable: true })
+    createBuf.sender.fill(0x02)
+    await createOp
+    await verifyBytesAndDigest("shared.bin", 0x01)
+
+    // 2. Durable creation via writeWholeFile: mutate sender during publication (after hashing begins).
+    const createMidBuf = await sendSharedView(0x11)
+    const createMidOp = hostWrite(engine, "/out/shared-mid.bin", createMidBuf.received, {
+      durable: true,
+    })
+    await Promise.resolve()
+    createMidBuf.sender.fill(0x12)
+    await createMidOp
+    await verifyBytesAndDigest("shared-mid.bin", 0x11)
+
+    // 3. Durable overwrite via writeWholeFile: mutate sender immediately after call entry.
+    const overwriteBuf = await sendSharedView(0x03)
+    const overwriteOp = hostWrite(engine, "/out/shared.bin", overwriteBuf.received, {
+      durable: true,
+    })
+    overwriteBuf.sender.fill(0x04)
+    await overwriteOp
+    await verifyBytesAndDigest("shared.bin", 0x03)
+
+    // 4. Durable conditional replace via replaceWholeFileIfMatches: mutate both payload and expected.
+    const condPayload = await sendSharedView(0x05)
+    const condExpected = await sendSharedView(0x03)
+    const condOp = replaceWholeFileIfMatches(
+      engine,
+      "/out/shared.bin",
+      condPayload.received,
+      true,
+      condExpected.received,
+      undefined,
+      undefined,
+    )
+    condPayload.sender.fill(0x06)
+    condExpected.sender.fill(0x07)
+    await condOp
+    await verifyBytesAndDigest("shared.bin", 0x05)
+  } finally {
+    disk.resume()
+    await root.close()
+    await driver.release()
+  }
+})

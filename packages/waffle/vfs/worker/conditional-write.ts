@@ -6,7 +6,11 @@ import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
 import { readFromRevision } from "../ofd.js"
 import { ACCESS_EXEC, ACCESS_WRITE, checkInodeAccess } from "../permissions.js"
 import type { RootedPublishContext } from "../rooted.js"
-import { CompleteFilePublishKind, runCompleteFilePublish } from "../shared/staged-publish.js"
+import {
+  CompleteFilePublishKind,
+  runCompleteFilePublish,
+  snapshotSharedBytes,
+} from "../shared/staged-publish.js"
 import { TmpfsDriver } from "../tmpfs.js"
 import {
   WatchChangeKind,
@@ -227,6 +231,8 @@ export async function replaceWholeFileIfMatches(
   ifIdentity: FileIdentity | undefined,
   ifContentVersion: ContentVersion | undefined,
 ): Promise<ConditionalReplaceResult> {
+  const payload = snapshotSharedBytes(bytes)
+  const expected = snapshotSharedBytes(ifContent)
   const target = encodeBytePath(path)
   const inspected = await engine
     .inspectPathPublish(target, {
@@ -251,9 +257,9 @@ export async function replaceWholeFileIfMatches(
     engine,
     inspected.driver,
     target,
-    bytes,
+    payload,
     durable,
-    ifContent,
+    expected,
     ifIdentity,
     ifContentVersion,
   )

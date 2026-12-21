@@ -327,7 +327,9 @@ export class PublicRootedHandle implements RootedFilesystem {
     await this.assertStatLive()
     const outcomes: StatManyOutcome[] = []
     for (const path of prepared.paths) {
-      await this.assertStatLive()
+      if (this.closed) {
+        throw new VfsErrnoError(Errno.ESTALE, "Root capability closed or expired")
+      }
       outcomes.push(await this.statManyEntry(path, prepared.follow))
     }
     return outcomes

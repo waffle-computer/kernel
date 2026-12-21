@@ -8,7 +8,11 @@ import { assertProgramMount } from "../engine-host-ops.js"
 import type { VfsEngine } from "../engine.js"
 import type { VfsOpenFile } from "../ofd.js"
 import { Errno, VfsErrnoError, isVfsErrnoError, type ErrnoCode } from "../errno.js"
-import { CompleteFilePublishKind, runCompleteFilePublish } from "../shared/staged-publish.js"
+import {
+  CompleteFilePublishKind,
+  runCompleteFilePublish,
+  snapshotSharedBytes,
+} from "../shared/staged-publish.js"
 import { TmpfsDriver } from "../tmpfs.js"
 import {
   DEFAULT_GUEST_GID,
@@ -117,7 +121,8 @@ export async function writeWholeFile(
   readonly file?: FileIdentity
   readonly contentVersion?: ContentVersion
 }> {
-  const { path, bytes, durable = false, mode = 0o644, exclusive = false } = request
+  const { path, durable = false, mode = 0o644, exclusive = false } = request
+  const bytes = snapshotSharedBytes(request.bytes)
   const target = encodeBytePath(path)
   const directoryErrno = exclusive ? Errno.EEXIST : Errno.EISDIR
   const inspected = await engine.inspectPathPublish(target, {

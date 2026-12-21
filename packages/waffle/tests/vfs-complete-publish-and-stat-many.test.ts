@@ -952,17 +952,14 @@ describe("RootedFilesystem complete-file Uint8Array overloads and statMany", () 
       customDriver as never,
       new Map(),
     )
-    let copied = false
-    const guardBuf = new Uint8Array(16)
-    const origSet = Uint8Array.prototype.set
-    Uint8Array.prototype.set = function (
-      this: Uint8Array,
-      source: ArrayLike<number>,
-      offset?: number,
-    ) {
-      if (source === guardBuf) copied = true
-      return origSet.call(this, source, offset)
+    class GuardedBytes extends Uint8Array {
+      byteLengthReads = 0
+      override get byteLength(): number {
+        this.byteLengthReads++
+        return super.byteLength
+      }
     }
+    const guardBuf = new GuardedBytes(16)
     try {
       await expectErrno(
         directUnsupported.replaceFile("x", guardBuf, {
@@ -971,9 +968,8 @@ describe("RootedFilesystem complete-file Uint8Array overloads and statMany", () 
         }),
         Errno.ENOTSUP,
       )
-      expect(copied).toBe(false)
+      expect(guardBuf.byteLengthReads).toBe(0)
     } finally {
-      Uint8Array.prototype.set = origSet
       await directUnsupported.close()
       await tmp.release()
     }
