@@ -111,7 +111,11 @@ async function main() {
       if (engine !== "chromium" && engine !== "firefox" && engine !== "webkit")
         throw new Error(`Unknown browser ${engine}`)
       for (const { base, path } of cases) {
-        const report = await runCase(runner, await runner.launch(engine), new URL(path, origin).href)
+        const report = await runCase(
+          runner,
+          await runner.launch(engine),
+          new URL(path, origin).href,
+        )
         console.log(JSON.stringify({ engine, base, report }))
       }
     }
