@@ -46,6 +46,8 @@ import type { WorkerImage } from "../worker-image.js"
 import { watchFork, type ContinuationHooks, type ContinuationAttempt } from "./hooks.js"
 
 type Events = Parameters<WorkerImage["publish"]>[3]
+/** What the page knows about the image a child restores. */
+type RestoreModuleFacts = Pick<RestoreSource, "activeData" | "companionModule" | "lazyOrdinals">
 export interface RestoreLaunch {
   readonly shared?: RuntimeChild["sharedGuest"]
   readonly parent: RuntimeChild
@@ -312,7 +314,7 @@ class PendingRestore {
     const isAlive = () => !this.closed && !this.host.disposed?.()
     // A preparation allocation can fail with ENOMEM. Worker construction and posting
     // still roll back with EAGAIN, including host RangeErrors at either boundary.
-    let companion: Pick<RestoreSource, "companionModule" | "lazyOrdinals"> | undefined
+    let companion: RestoreModuleFacts
     try {
       companion = await this.prepareRestoreCompanion(snapshot)
     } catch (error) {
@@ -347,22 +349,21 @@ class PendingRestore {
     worker.post({ control: this.control!.buffer, snapshot, shared, ...companion }, this.events)
   }
 
-  private async prepareRestoreCompanion(
-    snapshot: CapturedImage,
-  ): Promise<Pick<RestoreSource, "companionModule" | "lazyOrdinals"> | undefined> {
+  private async prepareRestoreCompanion(snapshot: CapturedImage): Promise<RestoreModuleFacts> {
     const module = this.parent!.context.module
     const record = continuationImageOf(module)
     if (!record) throw new Error("fork: missing continuation metadata")
     const walk = this.backing
       ? this.backing.inspectCopied((bytes) => walkArena(bytes, snapshot.arena, record.rewindMap))
       : walkOrdinarySnapshot(snapshot, record.rewindMap)
-    if (walk.lazyOrdinals.length === 0) return undefined
+    const { activeData } = record
+    if (walk.lazyOrdinals.length === 0) return { activeData }
     const companionModule = await this.host.companions.ensureWholeModule(module, {
       hook: this.probe?.hooks.companionSynthesize,
       signal: this.cancelPrepare.signal,
       deadlineMs: this.probe?.hooks.companionDeadlineMs,
     })
-    return { companionModule, lazyOrdinals: walk.lazyOrdinals }
+    return { activeData, companionModule, lazyOrdinals: walk.lazyOrdinals }
   }
 
   private receiveWorker(data: RuntimeWorkerMessage) {

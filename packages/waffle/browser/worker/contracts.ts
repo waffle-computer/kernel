@@ -5,6 +5,7 @@ import type { NotificationWaitScope } from "../notification-wait.js"
 import type { TerminalOutputConnection } from "../terminal-output.js"
 import type { Preview1NetworkConnection } from "../preview1-network-types.js"
 import type { SocketLaneConnection } from "../net/socket-lane-layout.js"
+import type { ActiveDataRange } from "../../memory/active-data.js"
 import type { ProcessOwnerChannel } from "../process-broker/process-owner.js"
 import type { RuntimeHostIdentity, RuntimeProcessIdentity } from "../process-context.js"
 import { ExecutionUnwind } from "../../core/unwind.js"
@@ -107,6 +108,8 @@ export interface RestoreSource {
   readonly control: SharedArrayBuffer
   readonly snapshot: CapturedImage
   readonly companionModule?: WebAssembly.Module
+  /** Where instantiation may leave data the snapshot omits. Absent means anywhere. */
+  readonly activeData?: ActiveDataRange
   readonly lazyOrdinals?: readonly number[]
 }
 

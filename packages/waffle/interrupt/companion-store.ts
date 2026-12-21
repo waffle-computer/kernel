@@ -1,6 +1,7 @@
 import { COMPANION_PREPARE_DEADLINE_MS } from "../core/control/companion-transfer.js"
 import type { InterruptRewriteProfile } from "../core/interrupt-profile.js"
 import type { WafflifyReservations } from "../memory/wafflify.js"
+import type { ActiveDataRange } from "../memory/active-data.js"
 import { BoundedPendingSlot, type PendingWaitOptions } from "./pending-work.js"
 import { lazyOrdinalsOf, type RewindMap } from "./rewind-map.js"
 import {
@@ -17,6 +18,8 @@ export interface ContinuationImageRecord {
   readonly admittedBytes: Uint8Array<ArrayBuffer>
   readonly rewindMap: RewindMap
   readonly lazyOrdinals: readonly number[]
+  /** Memory a fresh instance's data segments cover. Absent when it is not known. */
+  readonly activeData: ActiveDataRange | undefined
 }
 
 /** Pin handle keeping a continuation image's admitted bytes alive while a process uses it. */
@@ -39,6 +42,7 @@ export function recordContinuationImage(
   profile: InterruptRewriteProfile,
   admittedBytes: Uint8Array<ArrayBuffer>,
   rewindMap: RewindMap,
+  activeData: ActiveDataRange | undefined,
 ): ContinuationImageRecord {
   const existing = imageRecords.get(module)
   if (existing) return existing
@@ -49,6 +53,7 @@ export function recordContinuationImage(
     admittedBytes,
     rewindMap,
     lazyOrdinals: lazyOrdinalsOf(rewindMap),
+    activeData,
   })
   imageRecords.set(module, record)
   return record
