@@ -15,6 +15,59 @@ const OFFSET_RECORD = 1000 - RECORD_HEADER
 const UDP_WILDCARD6 = 60
 /** `net_udp_send` source `[::1]:1`: family, port and the address's four big-endian words. */
 const UDP_SOURCE6 = [6, 1, 0, 0, 0, 1] as const
+const BYTE_MASK = 0xff
+const UNSET_FILL = -1
+const fillPattern = Buffer.allocUnsafe(PAGE)
+let cachedFillByte = UNSET_FILL
+
+function patternForByte(expected: number): Buffer {
+  if (cachedFillByte !== expected) {
+    fillPattern.fill(expected)
+    cachedFillByte = expected
+  }
+  return fillPattern
+}
+
+function failByteMismatch(
+  buffer: ArrayBuffer,
+  chunkByteOffset: number,
+  chunkLength: number,
+  baseOffset: number,
+  totalLength: number,
+  expected: number,
+): never {
+  const bytes = new Uint8Array(buffer, chunkByteOffset, chunkLength)
+  const index = bytes.findIndex((value) => value !== expected)
+  const actual = bytes[index]
+  assert.equal(
+    actual,
+    expected,
+    `Byte mismatch at offset ${baseOffset + index} of ${totalLength}: expected ${expected}, got ${actual}`,
+  )
+  throw new assert.AssertionError({
+    message: `Byte mismatch within ${totalLength} bytes: expected ${expected}`,
+  })
+}
+
+/** Verify every byte in `[byteOffset, byteOffset + byteLength)` equals `expected & 0xff`. */
+export function assertUniformBytes(
+  buffer: ArrayBuffer,
+  byteOffset: number,
+  byteLength: number,
+  expected: number,
+): void {
+  const byte = expected & BYTE_MASK
+  const pattern = patternForByte(byte)
+  let offset = 0
+  while (offset < byteLength) {
+    const chunkLength = Math.min(PAGE, byteLength - offset)
+    const view = Buffer.from(buffer, byteOffset + offset, chunkLength)
+    if (Buffer.compare(view, pattern.subarray(0, chunkLength)) !== 0)
+      failByteMismatch(buffer, byteOffset + offset, chunkLength, offset, byteLength, byte)
+    offset += chunkLength
+  }
+}
+
 function call(exports: Record<string, unknown>, name: string, ...args: number[]): number {
   const fn = exports[name]
   if (typeof fn !== "function") throw new Error(`Missing network export ${name}`)
@@ -133,8 +186,7 @@ function drainDatagrams(
   let taken = 0
   while (call(exports, "net_udp_head", id) === CHUNK_RECORD) {
     assert.equal(call(exports, "net_udp_take", id, CHUNK_RECORD, 1), CHUNK_RECORD)
-    const bytes = new Uint8Array(memory.buffer, pointer, CHUNK_RECORD)
-    assert.ok(bytes.every((byte) => byte === (id & 255)))
+    assertUniformBytes(memory.buffer, pointer, CHUNK_RECORD, id)
     taken += PAGE
   }
   assert.equal(taken, QUEUE_LIMIT)
@@ -153,7 +205,7 @@ function drain(
     count > 0;
     count = call(exports, "net_take", peer, PAGE)
   ) {
-    assert.ok(new Uint8Array(memory.buffer, pointer, count).every((byte) => byte === (id & 255)))
+    assertUniformBytes(memory.buffer, pointer, count, id)
     taken += count
   }
   assert.equal(taken, 1 << 20)

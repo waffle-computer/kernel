@@ -56,6 +56,57 @@ const pattern = /import('keep')/;`
   }
 })
 
+test("Node emission rejects disagreement between Bun's import scanner and Waffle's lexer", async () => {
+  const root = await mkdtemp(join(tmpdir(), "waffle-emission-disagree-"))
+  try {
+    await writeFile(join(root, "dep.ts"), "export const value = 1;")
+    const source = join(root, "index.ts")
+    const code = 'import { value } from "./dep";\nexport const out = value;\n'
+    expect(() =>
+      rewriteNodeImports(code, source, root, {
+        scanImports: () => [{ path: "./dep" }, { path: "./extra" }],
+      }),
+    ).toThrow("Bun import scanner disagrees with Waffle's syntax scanner")
+    expect(() =>
+      rewriteNodeImports(code, source, root, {
+        scanImports: () => [],
+      }),
+    ).toThrow("Bun import scanner disagrees with Waffle's syntax scanner")
+    expect(() =>
+      rewriteNodeImports(code, source, root, {
+        scanImports: () => [{ path: "./other" }],
+      }),
+    ).toThrow("Bun import scanner disagrees with Waffle's syntax scanner")
+    const emitted = rewriteNodeImports(code, source, root, {
+      scanImports: () => [{ path: "node:fs" }, { path: "./dep" }],
+    })
+    expect(emitted).toContain('from "./dep.js"')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("Node emission handles escaped relative specifiers, export-star and dot-preceded import", async () => {
+  const root = await mkdtemp(join(tmpdir(), "waffle-emission-escapes-"))
+  try {
+    await writeFile(join(root, "a.b.ts"), "export const value = 1;")
+    const source = join(root, "index.ts")
+    const code = [
+      'export * from "./a\\x2eb";',
+      'import { value } from "./a\\u002eb";',
+      'const same = obj.import("./keep");',
+      'const dynamic = import("./a\\u{2e}b");',
+    ].join("\n")
+    const emitted = rewriteNodeImports(code, source, root)
+    expect(emitted).toContain('export * from "./a.b.js"')
+    expect(emitted).toContain('import { value } from "./a.b.js"')
+    expect(emitted).toContain('const same = obj.import("./keep")')
+    expect(emitted).toContain('const dynamic = import("./a.b.js")')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("Node loads the dedicated Preview 1 entry without resolving more modules or assets", async () => {
   const entry = await Bun.file(
     new URL("../dist/browser/preview1-worker.js", import.meta.url),
@@ -348,4 +399,58 @@ test("generated network source retains Binaryen helper copyright and license att
   expect(source).toContain("Copyright 2015 WebAssembly Community Group participants")
   expect(source).toContain("Binaryen 132.0.0")
   expect(source).toContain("Apache-2.0; see LICENSES/Apache-2.0.txt")
+})
+
+test("buildNodeModules drains started worker bundle before rejecting on module emission error", async () => {
+  const root = await networkFixture()
+  try {
+    await seedNetwork(root)
+    await mkdir(join(root, "browser"), { recursive: true })
+    await writeFile(join(root, "browser/preview1-worker.ts"), "export const ready = true\n")
+    await writeFile(join(root, "index.ts"), 'export * from "./missing-target"\n')
+    await expect(
+      buildNodeModules(
+        root,
+        async () => {},
+        () => {},
+      ),
+    ).rejects.toThrow("missing-target")
+    await rm(join(root, "dist"), { recursive: true, force: true })
+    await Bun.sleep(50)
+    expect(existsSync(join(root, "dist"))).toBe(false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("buildNodeModules drains module batches with no unhandled rejection when worker bundle fails", async () => {
+  const root = await networkFixture()
+  try {
+    await seedNetwork(root)
+    const buildModule = new URL("../build.ts", import.meta.url).href
+    await mkdir(join(root, "browser"), { recursive: true })
+    await mkdir(join(root, "core"), { recursive: true })
+    await writeFile(
+      join(root, "browser/preview1-worker.ts"),
+      'import { nope } from "./nonexistent-worker-dep"\nexport const x = nope\n',
+    )
+    for (let i = 0; i < 40; i++)
+      await writeFile(join(root, `core/m${i}.ts`), `export const n${i} = ${i}\n`)
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--eval",
+        `import { buildNodeModules } from ${JSON.stringify(buildModule)};
+let caught = false;
+try { await buildNodeModules(${JSON.stringify(root)}, () => {}, () => {}); } catch { caught = true; }
+if (!caught) process.exit(2);`,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    )
+    const stderr = await new Response(child.stderr).text()
+    expect(await child.exited).toBe(0)
+    expect(stderr).not.toContain("Unhandled")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
