@@ -1,3 +1,4 @@
+import { gpuSchema } from "./fixtures/gpu/schema.ts"
 import { describe, expect, test } from "bun:test"
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -25,7 +26,7 @@ import { serviceAccess } from "./fixtures/gpu/service-access.js"
 import { SubprocessBudget } from "./owned-subprocess.ts"
 
 const packageRoot = resolve(import.meta.dir, "..")
-const tables: WireTables = gpuStream
+const tables: WireTables = gpuSchema
 const budget = new SubprocessBudget("gpu-wire-codegen.test.ts", 120_000)
 
 function hexToBytes(hex: string): Uint8Array {
@@ -70,7 +71,7 @@ describe("expanded W3C WebGPU browserEnums", () => {
       ["ASTC_12x12_unorm_srgb", "astc-12x12-unorm-srgb"],
     ]
     for (const [key, expectedName] of textureSamples) {
-      expect(gpuEnum(gpuStream, "enum.texture_format", enumValue("enum.texture_format", key))).toBe(
+      expect(gpuEnum(gpuSchema, "enum.texture_format", enumValue("enum.texture_format", key))).toBe(
         expectedName,
       )
     }
@@ -89,7 +90,7 @@ describe("expanded W3C WebGPU browserEnums", () => {
       ["snorm10__10__10__2", "snorm10-10-10-2"],
     ]
     for (const [key, expectedName] of vertexSamples) {
-      expect(gpuEnum(gpuStream, "enum.vertex_format", enumValue("enum.vertex_format", key))).toBe(
+      expect(gpuEnum(gpuSchema, "enum.vertex_format", enumValue("enum.vertex_format", key))).toBe(
         expectedName,
       )
     }
@@ -101,7 +102,7 @@ describe("expanded W3C WebGPU browserEnums", () => {
       ["one_minus_src1_alpha", "one-minus-src1-alpha"],
     ]
     for (const [key, expectedName] of blendSamples) {
-      expect(gpuEnum(gpuStream, "enum.blend_factor", enumValue("enum.blend_factor", key))).toBe(
+      expect(gpuEnum(gpuSchema, "enum.blend_factor", enumValue("enum.blend_factor", key))).toBe(
         expectedName,
       )
     }
@@ -125,18 +126,18 @@ describe("expanded W3C WebGPU browserEnums", () => {
       ["texture_compression_unaligned", "texture-compression-unaligned"],
     ]
     for (const [key, expectedName] of featureSamples) {
-      expect(gpuEnum(gpuStream, "enum.feature_name", enumValue("enum.feature_name", key))).toBe(
+      expect(gpuEnum(gpuSchema, "enum.feature_name", enumValue("enum.feature_name", key))).toBe(
         expectedName,
       )
     }
   })
 
   test("preserves deliberately restricted browserEnums policy", () => {
-    expect(gpuStream.browserEnums["enum.feature_level"]?.compatibility).toBeNull()
-    expect(gpuStream.browserEnums["enum.backend_type"]?.vulkan).toBeNull()
-    expect(gpuStream.browserEnums["enum.present_mode"]?.immediate).toBeNull()
-    expect(gpuStream.browserEnums["enum.composite_alpha_mode"]?.unpremultiplied).toBeNull()
-    expect(gpuStream.browserEnums["bitflag.texture_usage"]?.transient_attachment).toBeNull()
+    expect(gpuSchema.browserEnums["enum.feature_level"]?.compatibility).toBeNull()
+    expect(gpuSchema.browserEnums["enum.backend_type"]?.vulkan).toBeNull()
+    expect(gpuSchema.browserEnums["enum.present_mode"]?.immediate).toBeNull()
+    expect(gpuSchema.browserEnums["enum.composite_alpha_mode"]?.unpremultiplied).toBeNull()
+    expect(gpuSchema.browserEnums["bitflag.texture_usage"]?.transient_attachment).toBeNull()
   })
 
   test("replays newly mapped features, texture formats, vertex formats and dual-source blend factors end-to-end", async () => {
@@ -505,7 +506,7 @@ describe("expanded W3C WebGPU browserEnums", () => {
 
 describe("guest-local-future-id callback policy", () => {
   test("all six callback calls use guest-local-future-id and legacy token-as-future-id is rejected", () => {
-    const callbacks = gpuStream.calls.filter((call) => call.callback !== null)
+    const callbacks = gpuSchema.calls.filter((call) => call.callback !== null)
     expect(callbacks.map((call) => call.name)).toEqual([
       "instance.request_adapter",
       "adapter.request_device",

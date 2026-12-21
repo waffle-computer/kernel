@@ -1,3 +1,4 @@
+import { gpuSchema } from "./fixtures/gpu/schema.ts"
 import g2 from "./fixtures/gpu/async-expected.json"
 import { expect, test } from "bun:test"
 import { decodeCall } from "../browser/gpu/codec.ts"
@@ -98,7 +99,7 @@ test("generator rejects altered label target, receiver context and optional C ar
 test("all prior 88 layouts, private records and numeric enums stay unchanged", async () => {
   const { sha256 } = await import("../tooling/gpu-stream.ts")
   const digest = (value: unknown) => sha256(JSON.stringify(value))
-  expect(digest(gpuStream.calls.filter((call) => call.opcode <= 88))).toBe(expected.prior88.calls)
+  expect(digest(gpuSchema.calls.filter((call) => call.opcode <= 88))).toBe(expected.prior88.calls)
   const originalRecords = gpuStream.records.map((entry) =>
     entry.opcode === 0x1003
       ? { name: entry.name, opcode: entry.opcode, enabled: false, fields: [] }
