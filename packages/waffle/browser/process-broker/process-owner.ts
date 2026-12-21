@@ -47,6 +47,7 @@ import { workerProcessState, type WorkerProcessTransport } from "../../proc/work
 import { imageRegistration } from "./threads/owner-registration.js"
 import {
   rejectPendingControls,
+  rejectUnsentControl,
   requestBootForceStop,
   requestHostTtyOpen,
   requestHostTtyRead,
@@ -297,6 +298,8 @@ export class ProcessOwnerHost {
   >()
   /** Command-root areas, returned once the owner settles their image or stops. */
   private readonly commandAreas = new Map<number, OwnerRequestArea>()
+  /** Areas whose settlement `registerImage` took responsibility for inside its own `try/catch`. */
+  private readonly adoptedAreas = new WeakSet<OwnerRequestArea>()
   /** Command images that take host spawns: registered and not yet retired. */
   private readonly liveCommands = new Set<number>()
   /** Pending page host spawns by image key; rejected synchronously when they can never finish. */
@@ -419,6 +422,11 @@ export class ProcessOwnerHost {
   releaseArea(area: OwnerRequestArea): void {
     this.options.release?.(area.lane)
     this.options.release?.(area.body)
+  }
+
+  /** True once `registerImage` entered its own settlement `try/catch` for `area`. */
+  adoptedArea(area: OwnerRequestArea): boolean {
+    return this.adoptedAreas.has(area)
   }
 
   /** The canonical attach point created a controller: mirror it to the owner's directory. */
@@ -786,6 +794,7 @@ export class ProcessOwnerHost {
     // Register the settlement witness before posting so any fault or ambiguous send settles it.
     if (extra?.onSettled) this.imageSettledHooks.set(key, extra.onSettled)
     extra?.onAccepted?.()
+    this.adoptedAreas.add(area)
     try {
       this.post(
         extra?.thread
@@ -1413,56 +1422,15 @@ export class ProcessOwnerHost {
     }
     if (message.type === OwnerControlType.PIPE_REGISTER)
       this.dropOwnerPipe(message.root, message.pipe.id)
-    if (
-      message.type === OwnerControlType.EXEC_COMMIT ||
-      message.type === OwnerControlType.EXEC_SEAL
-    ) {
-      const pending = this.pendingExecTurns.get(message.id)
-      this.pendingExecTurns.delete(message.id)
-      pending?.reject(new ProcessError(ProcessErrno.SRCH, `${message.type} was not sent`))
-    }
-    if (message.type === OwnerControlType.CONFIRM_PROCESS) {
-      const pending = this.pendingConfirms.get(message.id)
-      this.pendingConfirms.delete(message.id)
-      pending?.reject(new ProcessError(ProcessErrno.SRCH, "confirm-process was not sent"))
-    }
-    if (message.type === OwnerControlType.BOOT_FORCE_STOP) {
-      const pending = this.pendingBootForceStops.get(message.id)
-      this.pendingBootForceStops.delete(message.id)
-      pending?.reject(new ProcessError(ProcessErrno.SRCH, "boot-force-stop was not sent"))
-    }
-    if (
-      message.type === OwnerControlType.SIGNAL_PID ||
-      message.type === OwnerControlType.SIGNAL_JOB ||
-      message.type === OwnerControlType.SIGNAL_TARGETS
-    ) {
-      const pending = this.pendingSignalRequests.get(message.id)
-      this.pendingSignalRequests.delete(message.id)
-      pending?.reject(new ProcessError(ProcessErrno.SRCH, "signal request was not sent"))
-    }
-    if (message.type === OwnerControlType.TTY_RETAIN_TRANSFER) {
-      const pending = this.pendingTtyRetains.get(message.id)
-      this.pendingTtyRetains.delete(message.id)
-      pending?.reject(new ProcessError(ProcessErrno.SRCH, "tty transfer request was not sent"))
-    }
-    if (
-      message.type === OwnerControlType.HOST_TTY_OPEN ||
-      message.type === OwnerControlType.HOST_TTY_WRITE ||
-      message.type === OwnerControlType.HOST_TTY_READ
-    ) {
-      const pending = this.pendingHostTty.get(message.id)
-      this.pendingHostTty.delete(message.id)
-      pending?.reject(new ProcessError(ProcessErrno.SRCH, "host tty request was not sent"))
-    }
-    if (message.type === OwnerControlType.SIGNALFD_SET_MASK) {
-      this.events.dropUnsentSignalfdMask(message.id)
-    } else if (
-      (message.type === OwnerControlType.EPOLL_WATCH_SIGNAL ||
-        message.type === OwnerControlType.EPOLL_WATCH_TTY) &&
-      message.id !== undefined
-    ) {
-      this.events.dropUnsentSignalfdMask(message.id)
-    }
+    rejectUnsentControl(message, {
+      execTurns: this.pendingExecTurns,
+      confirms: this.pendingConfirms,
+      bootForceStops: this.pendingBootForceStops,
+      signals: this.pendingSignalRequests,
+      ttyRetains: this.pendingTtyRetains,
+      hostTty: this.pendingHostTty,
+      dropSignalfdMask: (id) => this.events.dropUnsentSignalfdMask(id),
+    })
     // An owner that never received its lane never mapped it.
     if (message.type === OwnerControlType.KERNEL) this.releaseKernelLane()
     for (const item of transfer) if (item instanceof MessagePort) item.close()
@@ -1471,6 +1439,13 @@ export class ProcessOwnerHost {
   private dropQueued(): void {
     for (const { message, transfer } of this.queued) this.dropUnsent(message, transfer)
     this.queued = []
+  }
+
+  /** Synchronously acquire and start the process-owner Worker before root adoption or spare fill. */
+  ensureStarted(): void {
+    if (this.faulted) throw this.faulted
+    if (this.disposed) throw new ProcessError(WASI_EIO, "process owner is disposed")
+    this.start()
   }
 
   private start(): void {

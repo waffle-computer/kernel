@@ -25,6 +25,7 @@ import {
   isBuiltinPreview1Source,
   RuntimeService,
   serviceWorkerSource,
+  type WorkerSource,
 } from "../../worker/source.js"
 import { claimBootstrapCapabilities, claimImageCapabilities } from "../bootstrap-claims.js"
 import { processStartRecord, type ProcessStartRecord } from "../../process-start.js"
@@ -74,6 +75,40 @@ function liveImage(child: MainImage): child is RuntimeChild {
 
 function imageSharedMemory(child: MainImage): ArrayBufferLike | undefined {
   return child.group?.group.buffer() ?? child.sharedGuest?.memory?.buffer
+}
+
+/** Pre-launch hint allowing cold main-spare overlap during root adoption. */
+export interface ColdMainSpareHint {
+  readonly executable: string
+  readonly cwd?: string
+  readonly graphics?: boolean
+}
+
+/**
+ * Overlap a clean built-in Preview 1 spare boot with cold root adoption when the caller's target
+ * can still take the spare at launch time. Never throws into adoption.
+ */
+export function maybeFillColdMainSpare(
+  hint: ColdMainSpareHint | undefined,
+  options: {
+    readonly suspended: boolean
+    readonly speculatesMain: boolean
+    readonly preview1Worker?: () => WorkerSource
+    readonly mayLaunchBuiltinPreview1: (executable: string, cwd?: string) => boolean
+    readonly fillMain: (source: WorkerSource) => void
+  },
+): void {
+  if (!hint || hint.graphics) return
+  if (options.suspended || !options.speculatesMain || !options.preview1Worker) return
+  let source: WorkerSource
+  try {
+    source = options.preview1Worker()
+  } catch {
+    return
+  }
+  if (!isBuiltinPreview1Source(source)) return
+  if (!options.mayLaunchBuiltinPreview1(hint.executable, hint.cwd)) return
+  options.fillMain(source)
 }
 
 function recordInPlaceLaunchBytes(

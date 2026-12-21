@@ -1,6 +1,7 @@
 import { EACCES, ELOOP, ENOENT, ENOTDIR, ESTALE } from "../core/control/errno.js"
 import { ErrnoName } from "../core/control/errno-name.ts"
 import { defaultLauncherAbiSummary } from "../core/wasi/preview1-abi-summary.js"
+import { moduleMemoryDeclarations, sharedMemoryModuleDeclaration } from "../memory/declarations.js"
 import type { ExecutableCwdContext } from "../vfs/types.js"
 import type { HostAcquiredExecutableLease, HostExecutableProbe } from "../vfs/worker/protocol.js"
 import type { ExecutableBindingStore } from "./bindings.js"
@@ -303,10 +304,15 @@ function validateResolvedModulePrecommit(name: string, resolved: ResolvedModule)
   }
 }
 
+function hasParentTraversal(path: string): boolean {
+  return path.split("/").includes("..")
+}
+
 export class ExecutableRegistry {
   /** Standalone opaque-name table for non-VFS embeddings (`adapter/node.ts`). Unused in VFS mode. */
   private readonly entries = new Map<string, RegisteredExecutable | ScriptExecutable>()
   private readonly modules = new WeakMap<Executable["module"], Promise<WebAssembly.Module>>()
+  private readonly resolvedModules = new WeakMap<Executable["module"], WebAssembly.Module>()
   private readonly sharedLoads = new WeakMap<Promise<unknown>, SharedAsyncLoad<unknown>>()
   private readonly commands = new WeakMap<RegisteredCommand["load"], Promise<HostCommand>>()
 
@@ -337,6 +343,36 @@ export class ExecutableRegistry {
 
   has(name: string): boolean {
     return this.vfs ? this.vfs.bindings.hasPath(name) : this.entries.has(name)
+  }
+
+  /**
+   * Synchronous best-effort check for cold clean built-in Preview 1 Worker prewarming.
+   * Rejects host commands, scripts, non-Preview 1 adapters, parent-traversal paths (`..`) that
+   * cannot be resolved without VFS symlink checks, and already-compiled shared-memory modules;
+   * actual launch always rechecks full eligibility after executable resolution.
+   */
+  mayLaunchBuiltinPreview1(executable: string, cwd = "/"): boolean {
+    if (!executable || hasParentTraversal(executable) || hasParentTraversal(cwd)) return false
+    const looked = this.peekRegistered(executable, cwd)
+    if (!looked) return this.vfs !== undefined && this.vfs.rawWasmExecution.preview1 === true
+    if ("command" in looked || "script" in looked) return false
+    if (looked.execution?.preview1 !== true) return false
+    const module =
+      looked.module instanceof WebAssembly.Module
+        ? looked.module
+        : this.resolvedModules.get(looked.module)
+    if (!module) return true
+    if (sharedMemoryModuleDeclaration(module)) return false
+    return !moduleMemoryDeclarations(module)?.some((memory) => memory.kind === "shared")
+  }
+
+  private peekRegistered(
+    executable: string,
+    cwd: string,
+  ): RegisteredExecutable | ScriptExecutable | undefined {
+    if (!this.vfs) return this.entries.get(executable)
+    const candidate = executable.startsWith("/") ? executable : `${cwd}/${executable}`
+    return this.vfs.bindings.peekPath(candidate)
   }
 
   /** True when the registry can evaluate `checkSync` without an async VFS round trip. */
@@ -659,6 +695,7 @@ export class ExecutableRegistry {
         Promise.resolve(loaded).then((module) => {
           if (!(module instanceof WebAssembly.Module))
             throw new TypeError("executable loader did not return a compiled WebAssembly.Module")
+          this.resolvedModules.set(source, module)
           return module
         }),
       )

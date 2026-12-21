@@ -9,6 +9,7 @@ import type { WorkerSource } from "./worker/source.js"
 import { SharedMemoryHost } from "./process-broker/threads/shared-memory.js"
 import { StartupDiagnostics } from "./process-broker/startup-diagnostics.js"
 import {
+  adoptManagedRoot,
   buildProcessFence,
   captureBrokerConsumerStop,
   clearDisposedBrokerState,
@@ -18,8 +19,10 @@ import {
   disposeBrokerProcesses,
   finalizeStoppedBrokerProcess,
   findRuntimeProcessLifetime,
+  loadRestoreLauncher,
   processLifetimeKey,
   quiesceUnstartedTransport,
+  reportRestoreCleanupFailure,
   revokeRootProcess,
   runSuspendFences,
 } from "./process-broker/broker-helpers.js"
@@ -59,7 +62,10 @@ import { ProcessImages } from "./process-broker/process-images.js"
 import { RootDirectories } from "./process-broker/root-directories.js"
 import { GroupMembership } from "./process-broker/group-membership.js"
 import { idleRoom } from "./process-broker/threads/memory-room.js"
-import { isMainSpareEligible } from "./process-broker/threads/main-launch.js"
+import {
+  maybeFillColdMainSpare,
+  type ColdMainSpareHint,
+} from "./process-broker/threads/main-launch.js"
 import type { SpareClock } from "./process-broker/workers/spare-worker.js"
 import { ReadyWorkerPool } from "./process-broker/worker-pool.js"
 import { type ProcessStartState } from "./process-start.js"
@@ -243,31 +249,18 @@ export class BrowserProcessBroker {
   private restore(event: RestorePageMessage) {
     // A rollback report can outlive both the page entry and the source image.
     if (event.kind === RestoreStep.CLEANUP_FAILED) {
-      const hook = continuationHooks(this)?.diagnostic
-      const error = new Error(
-        `${event.message} (root ${event.attempt.root}, image ${event.attempt.sourceImage}, generation ${event.attempt.generation}, request ${event.attempt.id}, parent ${event.attempt.parentPid}, child ${event.attempt.pid}, context ${event.attempt.contextKey})\nInitiating failure ${event.primary}\nCleanup ${event.cleanup}`,
-      )
-      if (!hook) return this.report(error)
-      Object.freeze(event.attempt)
-      return reportBrokerError(() => hook(Object.freeze(event)), error)
+      reportRestoreCleanupFailure(event, continuationHooks(this), (error) => this.report(error))
+      return
     }
-    this.restores ??= import("./process-broker/continuation/launch.js").then(
-      ({ RestoreLauncher }) =>
-        new RestoreLauncher({
-          images: this.images,
-          receipts: this.owners.receipts,
-          hooks: () => continuationHooks(this),
-          disposed: () => this.suspended,
-          canTakeMainSpare: (launchOptions) =>
-            isMainSpareEligible(launchOptions, undefined, undefined, this.workers.speculatesMain) &&
-            this.workers.hasMainSpare() &&
-            !this.workers.hasPendingMainSpareStop(),
-          hasReclaimableMainSpare: () => this.workers.hasReclaimableMainSpare(),
-          evictAndSettleMainSpare: () => this.workers.evictAndSettleMainSpare(),
-          send: (event) => this.owners.host.restoreEvent(event),
-          report: (error) => this.report(error),
-        }),
-    )
+    this.restores ??= loadRestoreLauncher({
+      images: this.images,
+      receipts: this.owners.receipts,
+      workers: this.workers,
+      hooks: () => continuationHooks(this),
+      disposed: () => this.suspended,
+      send: (restoreEvent) => this.owners.host.restoreEvent(restoreEvent),
+      report: (error) => this.report(error),
+    })
     void this.restores
       .then((launcher) => launcher.receive(event))
       .catch((error) => this.report(error))
@@ -433,6 +426,7 @@ export class BrowserProcessBroker {
       },
       {
         suspended: () => this.suspended,
+        ownerFault: () => this.owners.fault(),
         supervisor: () => this.supervisor,
         controllerFor: (pid) => this.controllers.get(pid),
         registerController: (pid, controller) => this.registerController(pid, controller),
@@ -751,22 +745,49 @@ export class BrowserProcessBroker {
   adoptRuntimeRoot(transport: WorkerProcessTransport, options: RuntimeRootOptions): Promise<void> {
     return this.rootDirectories.adoptRuntime(transport, options, this.owners, this.activation)
   }
-  async adoptCommandRoot(
+  private adoptBrokerRoot(
     transport: WorkerProcessTransport,
     options: RuntimeRootOptions,
     programs: CommandPrograms,
+    boot: boolean,
+    coldMainSpare: ColdMainSpareHint | undefined,
+    adopt: () => Promise<void>,
   ): Promise<void> {
-    if (this.suspended || !this.supervisor) throw new Error("Process broker is unavailable")
-    this.options.assertProgramsCoherent?.()
-    this.commands.register(transport, options, programs, this.options)
-    try {
+    return adoptManagedRoot({
+      available: !this.suspended && Boolean(this.supervisor),
+      assertCoherent: this.options.assertProgramsCoherent,
+      ensureStarted: () => this.owners.ensureStarted(),
+      fillColdMainSpare: () =>
+        maybeFillColdMainSpare(coldMainSpare, {
+          suspended: this.suspended,
+          speculatesMain: this.workers.speculatesMain,
+          preview1Worker: this.options.preview1Worker,
+          mayLaunchBuiltinPreview1: (executable, cwd) =>
+            this.options.registry.mayLaunchBuiltinPreview1(executable, cwd),
+          fillMain: (source) => this.workers.fillMain(source),
+        }),
+      registerCommand: () => this.commands.register(transport, options, programs, this.options),
+      adopt,
+      isAdopted: () => this.rootDirectories.transportFor(transport.pid) !== undefined,
+      boot,
+      isSuspended: () => this.suspended,
+      isFaulted: () => this.owners.fault() !== undefined,
+      deleteCommand: () => this.commands.delete(transport.pid),
+      dropArea: () => this.owners.dropArea(transport.pid),
+      retire: () => (boot ? this.retireBootRoot(transport) : this.retireCommandRoot(transport)),
+    })
+  }
+  adoptCommandRoot(
+    transport: WorkerProcessTransport,
+    options: RuntimeRootOptions,
+    programs: CommandPrograms,
+    coldMainSpare?: ColdMainSpareHint,
+  ): Promise<void> {
+    return this.adoptBrokerRoot(transport, options, programs, false, coldMainSpare, async () => {
       await this.adoptRuntimeRoot(transport, options)
       if (!this.options.processesPrivate?.()) this.images.exposeCommandRoot(transport)
       this.owners.registerCommandImage(transport)
-    } catch (error) {
-      if (!this.rootDirectories.transportFor(transport.pid)) this.commands.delete(transport.pid)
-      throw error
-    }
+    })
   }
   private async retireRejectedCommand(transport: WorkerProcessTransport): Promise<void> {
     const lifetime = this.processLifetime(transport)
@@ -845,22 +866,17 @@ export class BrowserProcessBroker {
       },
     )
   }
-  async adoptBootRoot(
+  adoptBootRoot(
     transport: WorkerProcessTransport,
     options: RuntimeRootOptions,
     programs: CommandPrograms,
+    coldMainSpare?: ColdMainSpareHint,
   ): Promise<void> {
-    if (this.suspended || !this.supervisor) throw new Error("Process broker is unavailable")
-    this.options.assertProgramsCoherent?.()
-    this.commands.register(transport, options, programs, this.options)
-    try {
+    return this.adoptBrokerRoot(transport, options, programs, true, coldMainSpare, async () => {
       await this.transport.activate()
       await this.adoptRuntimeRoot(transport, options)
       this.owners.dropArea(transport.pid)
-    } catch (error) {
-      if (!this.rootDirectories.transportFor(transport.pid)) this.commands.delete(transport.pid)
-      throw error
-    }
+    })
   }
   startBootInit(
     root: WorkerProcessTransport,

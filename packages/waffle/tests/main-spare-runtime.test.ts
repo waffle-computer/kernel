@@ -192,46 +192,48 @@ test(
       // createRuntime() creates zero preview1 Workers.
       expect(harness.countedWorkers("waffle-preview1")).toHaveLength(0)
 
-      // Command 1 starts cold, refills one clean main spare after bootstrap post.
+      // Command 1 overlaps cold spare #1 during adoption, consumes it, and refills standing spare #2.
       const first = await runtime.run("/bin/noop")
       expect(first.exit?.code).toBe(0)
-      await until(() => harness.spares().length === 1)
+      await until(() => harness.spares().some((entry) => !entry.terminated))
       expect(harness.countedWorkers("waffle-preview1")).toHaveLength(2)
-      const firstSpare = harness.spares()[0]!
-      expect(firstSpare.terminated).toBe(false)
+      const firstStandingSpare = harness.spares().find((entry) => !entry.terminated)!
+      expect(firstStandingSpare.terminated).toBe(false)
 
-      // Command 2 takes the standing clean spare directly, then refills spare #2 after bootstrap post.
+      // Command 2 takes the standing clean spare directly, then refills spare #3 after bootstrap post.
       const second = await runtime.run("/bin/noop")
       expect(second.exit?.code).toBe(0)
-      await until(() => harness.spares().length === 2)
+      await until(() =>
+        harness.spares().some((entry) => !entry.terminated && entry !== firstStandingSpare),
+      )
       expect(harness.countedWorkers("waffle-preview1")).toHaveLength(3)
-      // First spare ran command 2's bootstrap and terminated on command 2 exit.
-      expect(firstSpare.posted.length).toBeGreaterThanOrEqual(2)
-      expect(firstSpare.terminated).toBe(true)
+      // Standing spare ran command 2's bootstrap and terminated on command 2 exit.
+      expect(firstStandingSpare.posted.length).toBeGreaterThanOrEqual(2)
+      expect(firstStandingSpare.terminated).toBe(true)
 
       // Unused command 2 spare expires cleanly after 30 s.
-      const secondSpare = harness.spares()[1]!
-      expect(secondSpare.terminated).toBe(false)
+      const secondStandingSpare = harness.spares().find((entry) => !entry.terminated)!
+      expect(secondStandingSpare.terminated).toBe(false)
       advance(IDLE_THREAD_WORKER_MS - 1)
-      expect(secondSpare.terminated).toBe(false)
+      expect(secondStandingSpare.terminated).toBe(false)
       advance(1)
-      expect(secondSpare.terminated).toBe(true)
-      await until(() => secondSpare.exited)
+      expect(secondStandingSpare.terminated).toBe(true)
+      await until(() => secondStandingSpare.exited)
 
-      // Command 3 refills spare #3, then dispose() without threads awaits its withheld exit proof.
+      // Command 3 refills a standing spare, then dispose() without threads awaits its withheld exit proof.
       const third = await runtime.run("/bin/noop")
       expect(third.exit?.code).toBe(0)
-      await until(() => harness.spares().length === 3)
-      const thirdSpare = harness.spares()[2]!
+      await until(() => harness.spares().some((entry) => !entry.terminated))
+      const thirdStandingSpare = harness.spares().find((entry) => !entry.terminated)!
       harness.holdTerminatedSpares = true
       let disposed = false
       const disposing = runtime.dispose().then(() => {
         disposed = true
       })
-      await until(() => thirdSpare.terminated)
+      await until(() => thirdStandingSpare.terminated)
       await flushMicrotasks()
       expect(disposed).toBe(false)
-      onLaterMacrotask(() => thirdSpare.completePhysicalExit())
+      onLaterMacrotask(() => thirdStandingSpare.completePhysicalExit())
       await disposing
       expect(disposed).toBe(true)
     } finally {
@@ -268,7 +270,8 @@ test(
       restoreCustom()
     }
 
-    // 2. Shared-memory launch never refills a clean main spare.
+    // 2. Shared-memory launch never keeps or refills a clean main spare, and once compiled
+    //    never speculates a cold spare either.
     const sharedHarness = new RuntimeQuotaHarness()
     const restoreShared = sharedHarness.install()
     const sharedRuntime = createRuntimeWith(
@@ -278,7 +281,10 @@ test(
     try {
       await installBasicPrograms(sharedRuntime)
       expect((await sharedRuntime.run("/bin/shared")).exit?.code).toBe(0)
-      expect(sharedHarness.spares()).toHaveLength(0)
+      expect(sharedHarness.spares().filter((entry) => !entry.terminated)).toHaveLength(0)
+      const sparesAfterFirst = sharedHarness.spares().length
+      expect((await sharedRuntime.run("/bin/shared")).exit?.code).toBe(0)
+      expect(sharedHarness.spares()).toHaveLength(sparesAfterFirst)
     } finally {
       await sharedRuntime.dispose()
       restoreShared()
@@ -328,10 +334,10 @@ test(
     try {
       await installBasicPrograms(runtime)
 
-      // Warm up spare #1 via command 1.
+      // Warm up a standing spare via command 1.
       expect((await runtime.run("/bin/noop")).exit?.code).toBe(0)
-      await until(() => harness.spares().length === 1)
-      const expiringSpare = harness.spares()[0]!
+      await until(() => harness.spares().some((entry) => !entry.terminated))
+      const expiringSpare = harness.spares().find((entry) => !entry.terminated)!
       await flushMicrotasks()
 
       // Part 1: Private launch during an in-progress spare expiry with slot release withheld.
@@ -367,10 +373,11 @@ test(
       // Part 2: Shared-memory main launch with a standing spare while withholding slot release.
       harness.slotCap = Number.POSITIVE_INFINITY
       expect((await runtime.run("/bin/noop")).exit?.code).toBe(0)
-      await until(() => harness.spares().length === 2)
-      const standingSpare = harness.spares()[1]!
+      await until(() => harness.spares().some((entry) => !entry.terminated))
+      const standingSpare = harness.spares().find((entry) => !entry.terminated)!
       expect(standingSpare.terminated).toBe(false)
       await flushMicrotasks()
+      const sparesBeforeShared = harness.spares().length
 
       harness.holdTerminatedSpares = true
       expect(harness.liveCountedSlots).toBe(1)
@@ -392,7 +399,7 @@ test(
       expect(sharedResult.exit?.code).toBe(0)
       expect(prepareSpy.mock.calls.length).toBe(preparesBeforeShared + 1)
       // Shared-memory launch did NOT refill a clean spare.
-      expect(harness.spares()).toHaveLength(2)
+      expect(harness.spares()).toHaveLength(sparesBeforeShared)
     } finally {
       evictSpy.mockRestore()
       prepareSpy.mockRestore()
@@ -1104,8 +1111,9 @@ test(
       try {
         await installBasicPrograms(runtime)
         expect((await runtime.run("/bin/noop")).exit?.code).toBe(0)
-        await until(() => harness.spares().length === 1)
-        const spare = harness.spares()[0]!
+        await until(() => harness.spares().some((entry) => !entry.terminated))
+        const spare = harness.spares().find((entry) => !entry.terminated)!
+        const sparesBeforeHandout = harness.spares().length
         await flushMicrotasks()
 
         harness.holdTerminatedSpares = true
@@ -1137,7 +1145,7 @@ test(
         harness.slotCap = Number.POSITIVE_INFINITY
         harness.holdTerminatedSpares = false
         expect((await runtime.run("/bin/noop")).exit?.code).toBe(0)
-        expect(harness.spares()).toHaveLength(1)
+        expect(harness.spares()).toHaveLength(sparesBeforeHandout)
       } finally {
         taken?.terminate()
         harness.releaseAllHeldExits()
@@ -1161,8 +1169,8 @@ test(
       try {
         await installBasicPrograms(runtime)
         expect((await runtime.run("/bin/noop")).exit?.code).toBe(0)
-        await until(() => harness.spares().length === 1)
-        const spare = harness.spares()[0]!
+        await until(() => harness.spares().some((entry) => !entry.terminated))
+        const spare = harness.spares().find((entry) => !entry.terminated)!
         await flushMicrotasks()
 
         harness.holdTerminatedSpares = true
@@ -1204,8 +1212,9 @@ test(
     try {
       await installBasicPrograms(runtime)
       expect((await runtime.run("/bin/noop")).exit?.code).toBe(0)
-      await until(() => harness.spares().length === 1)
-      const spare = harness.spares()[0]!
+      await until(() => harness.spares().some((entry) => !entry.terminated))
+      const spare = harness.spares().find((entry) => !entry.terminated)!
+      const sparesBeforeDisplay = harness.spares().length
       await flushMicrotasks()
 
       harness.holdTerminatedSpares = true
@@ -1231,7 +1240,7 @@ test(
       harness.slotCap = Number.POSITIVE_INFINITY
       harness.holdTerminatedSpares = false
       expect((await runtime.run("/bin/noop")).exit?.code).toBe(0)
-      expect(harness.spares()).toHaveLength(1)
+      expect(harness.spares()).toHaveLength(sparesBeforeDisplay)
     } finally {
       harness.releaseAllHeldExits()
       await runtime.dispose().catch(() => {})
@@ -1381,8 +1390,8 @@ test(
         { path: "/bin/target", bytes: PRIVATE_MODULE_BYTES },
       ])
       expect((await runtime.run("/bin/noop")).exit?.code).toBe(0)
-      await until(() => harness.spares().length === 1)
-      const spare1 = harness.spares()[0]!
+      await until(() => harness.spares().some((entry) => !entry.terminated))
+      const spare1 = harness.spares().find((entry) => !entry.terminated)!
       await flushMicrotasks()
 
       const execRun = await runtime.run("/bin/exec-caller")
@@ -1512,8 +1521,8 @@ test(
 
       // Warm up standing clean built-in main spare via a private command.
       expect((await runtime.run("/bin/noop")).exit?.code).toBe(0)
-      await until(() => harness.spares().length === 1)
-      const spare = harness.spares()[0]!
+      await until(() => harness.spares().some((entry) => !entry.terminated))
+      const spare = harness.spares().find((entry) => !entry.terminated)!
       await flushMicrotasks()
 
       // Register a late external adapter WITHOUT calling runtime.processes(), while exit is withheld.
@@ -1577,8 +1586,8 @@ test(
     try {
       await installBasicPrograms(runtime)
       expect((await runtime.run("/bin/noop")).exit?.code).toBe(0)
-      await until(() => harness.spares().length === 1)
-      const spare = harness.spares()[0]!
+      await until(() => harness.spares().some((entry) => !entry.terminated))
+      const spare = harness.spares().find((entry) => !entry.terminated)!
       await flushMicrotasks()
 
       harness.holdTerminatedSpares = true
@@ -1626,8 +1635,8 @@ test(
 
       // Part 1: One-shot expiry terminate() refusal while runtime is live.
       expect((await runtime.run("/bin/noop")).exit?.code).toBe(0)
-      await until(() => harness.spares().length === 1)
-      const spare1 = harness.spares()[0]!
+      await until(() => harness.spares().some((entry) => !entry.terminated))
+      const spare1 = harness.spares().find((entry) => !entry.terminated)!
       await flushMicrotasks()
 
       let terminateFailures = 0
@@ -1664,8 +1673,8 @@ test(
       // Part 2: Persistent expiry terminate() refusal propagates before installImage and processes().
       harness.slotCap = Number.POSITIVE_INFINITY
       expect((await runtime.run("/bin/noop")).exit?.code).toBe(0)
-      await until(() => harness.spares().length === 2)
-      const spare2 = harness.spares()[1]!
+      await until(() => harness.spares().some((entry) => !entry.terminated))
+      const spare2 = harness.spares().find((entry) => !entry.terminated)!
       await flushMicrotasks()
 
       let persistentCalls = 0

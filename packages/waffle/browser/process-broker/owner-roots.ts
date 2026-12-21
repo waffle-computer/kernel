@@ -176,9 +176,11 @@ export class OwnerRoots {
       readonly template: FilesystemIdentity
       readonly transport: WorkerProcessTransport
       /** Settles the kernel's `/proc` mapping of the root's directory with its drop. */
-      readonly procfsDropped: (dropped: Promise<void>) => void
+      procfsDropped: (dropped: Promise<void>) => void
     }
   >()
+  /** Teardown release proofs saved by `releaseAll()` so later `retireRoots()` calls join the real proof. */
+  private readonly releasedOnTeardown = new Map<number, Promise<boolean>>()
   private readonly rootKeyToPid = new Map<number, number>()
   private readonly templates = new Map<number, FilesystemIdentity>()
   /** Roots awaiting an enrollment and unreceived-witness sweep after owner stop + lane fence. */
@@ -354,6 +356,11 @@ export class OwnerRoots {
       },
       watchTty: (watching) => this.host.watchEpollTty(watching),
     })
+  }
+
+  /** Synchronously acquire and start the process-owner Worker before root adoption or spare fill. */
+  ensureStarted(): void {
+    this.host.ensureStarted()
   }
 
   /** The owner's key for the adopted root `rootPid`, if the owner serves it. */
@@ -650,15 +657,21 @@ export class OwnerRoots {
 
   registerRoot(transport: WorkerProcessTransport): void {
     const template = filesystemIdentity(transport)
+    const key = this.host.registerRoot(transport, template)
+    const record = {
+      key,
+      template,
+      transport,
+      procfsDropped: (_dropped: Promise<void>) => {},
+    }
+    this.roots.set(transport.pid, record)
+    this.rootKeyToPid.set(key, transport.pid)
+    this.templates.set(key, template)
     const data = transport.data as { readonly ttyTable?: { readonly buffer: SharedArrayBuffer } }
     if (data?.ttyTable?.buffer) {
       this.broker.options.filesystem.setTtyTable?.(template.contextKey, data.ttyTable.buffer)
     }
-    const key = this.host.registerRoot(transport, template)
-    const procfsDropped = this.mapProcfsDirectory(key, transport)
-    this.roots.set(transport.pid, { key, template, transport, procfsDropped })
-    this.rootKeyToPid.set(key, transport.pid)
-    this.templates.set(key, template)
+    record.procfsDropped = this.mapProcfsDirectory(key, transport)
   }
 
   /**
@@ -666,12 +679,18 @@ export class OwnerRoots {
    * that lane with `commandSpawn`. It cannot fail on allocation.
    */
   registerCommandImage(transport: WorkerProcessTransport): void {
-    const root = this.roots.get(transport.pid)!
+    const root = this.roots.get(transport.pid)
+    if (!root) throw new ProcessError(ProcessErrno.SRCH, "process is not an adopted runtime root")
     const area = this.takeArea(transport.pid)
-    this.images.set(
-      transport.pid,
-      this.host.registerImage(root.key, transport, root.template, ImageHolder.COMMAND, area),
-    )
+    try {
+      this.images.set(
+        transport.pid,
+        this.host.registerImage(root.key, transport, root.template, ImageHolder.COMMAND, area),
+      )
+    } catch (error) {
+      if (!this.host.adoptedArea(area)) this.host.releaseArea(area)
+      throw error
+    }
   }
 
   /** The owner channel of an adopted root's image, registered on first use. */
@@ -681,13 +700,20 @@ export class OwnerRoots {
     const root = this.roots.get(pid)
     if (!root || !transport || existing)
       throw new ProcessError(ProcessErrno.SRCH, "process is not an adopted runtime root")
-    const image = this.host.registerImage(
-      root.key,
-      transport,
-      root.template,
-      ImageHolder.EMBEDDER,
-      this.takeArea(pid),
-    )
+    const area = this.takeArea(pid)
+    let image: { readonly key: number; readonly channel: ProcessOwnerChannel }
+    try {
+      image = this.host.registerImage(
+        root.key,
+        transport,
+        root.template,
+        ImageHolder.EMBEDDER,
+        area,
+      )
+    } catch (error) {
+      if (!this.host.adoptedArea(area)) this.host.releaseArea(area)
+      throw error
+    }
     this.images.set(pid, image)
     return image.channel
   }
@@ -855,7 +881,13 @@ export class OwnerRoots {
   release(pid: number): Promise<boolean> {
     this.dropArea(pid)
     const root = this.roots.get(pid)
-    if (!root) return Promise.resolve(false)
+    if (!root) {
+      const prior = this.releasedOnTeardown.get(pid)
+      if (prior) return prior
+      // When the owner never mapped this root (e.g. registerRoot failed pre-post) and never faulted,
+      // nothing on the owner holds its buffers.
+      return Promise.resolve(this.host.failed === undefined)
+    }
     const image = this.images.get(pid)
     this.images.delete(pid)
     this.roots.delete(pid)
@@ -881,7 +913,11 @@ export class OwnerRoots {
   }
 
   private releaseAll(): void {
-    for (const pid of this.roots.keys()) void this.release(pid)
+    for (const pid of this.roots.keys()) {
+      const settled = this.release(pid)
+      this.releasedOnTeardown.set(pid, settled)
+      void settled.catch(() => {})
+    }
   }
 
   /**

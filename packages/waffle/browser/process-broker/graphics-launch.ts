@@ -117,6 +117,26 @@ export function graphicsPolicy(commands: Pick<CommandScopes, "rootFor">, pid: nu
   if (active()) return { id, active }
 }
 
+export function hasCommandImageGraphics(
+  context: ProcessContext,
+  table: ProcessTable,
+  commands: Pick<CommandScopes, "rootFor">,
+): boolean {
+  const { pid, generation, module } = context
+  const record = table.get(pid)
+  if (!record?.commandGraphics || record.rootPid === undefined) return false
+  const root = commands.rootFor(record.rootPid)
+  const command = root && roots.get(root)?.get(record.commandGraphics.id)
+  if (!command || !root || !importsGpu(module)) return false
+  return (
+    record.commandGraphics.active() &&
+    !record.revoked &&
+    !readOutcome(record.outcome) &&
+    record.image.generation === generation &&
+    record.image.phase === ImagePhase.CURRENT
+  )
+}
+
 export function commandImageGraphics(
   context: ProcessContext,
   table: ProcessTable,

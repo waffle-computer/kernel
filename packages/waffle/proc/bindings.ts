@@ -116,6 +116,11 @@ export class ExecutableBindingStore<TDef> {
     return this.reservedByPath.has(normalizeHostPathKey(path))
   }
 
+  peekPath(path: string): TDef | undefined {
+    const slot = this.reservedByPath.get(normalizeHostPathKey(path))
+    return slot && !slot.disposed ? slot.definition : undefined
+  }
+
   pathDirectories(): string[] {
     const dirs = new Set<string>()
     for (const path of this.reservedByPath.keys()) {

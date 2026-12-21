@@ -1180,7 +1180,7 @@ test("a command killed right after adoption keeps its root's buffers until the c
       const adopt=prototype.adoptCommandRoot;
       const retire=prototype.retireCommandRoot;
       let command, retiredState;
-      // Killed once adopted, before its first spawn: the process owner never starts.
+      // Killed once adopted, before its first spawn: the process owner already started at adoption.
       prototype.adoptCommandRoot=async function(...args){
         await adopt.apply(this,args);
         void command.kill();
@@ -1194,7 +1194,7 @@ test("a command killed right after adoption keeps its root's buffers until the c
       const before=directories();
       command=runtime.spawn("/usr/bin/cat",["/hello"]);
       assert.equal((await command.result).exit,null);
-      assert.equal(Reflect.get(owner,"worker"),undefined);
+      assert.notEqual(Reflect.get(owner,"worker"),undefined);
       assert.equal(retiredState,"live");
       // Once the command settled, its root's buffers return.
       await settled();
@@ -1735,6 +1735,12 @@ test("a command root whose adoption fails after admission keeps its lane while i
     const runtime=createRuntime({sharedMemory:platform});
     await runtime.processes();
     const commandBroker=(await commandOwners.get(runtime)()).broker;
+    // Simulate retirement also failing so the partial adoption leaves the transport served.
+    const retireCommandRoot=commandBroker.retireCommandRoot.bind(commandBroker);
+    commandBroker.retireCommandRoot=async function(transport){
+      commandBroker.retireCommandRoot=retireCommandRoot;
+      throw new Error("retirement failed");
+    };
     await assert.rejects(runtime.run("/usr/bin/true",[]),/owner refused the root/);
     ${settled}
     // The partial adoption left the root's transport, lane included, where transportFor serves it.

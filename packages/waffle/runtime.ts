@@ -691,15 +691,25 @@ function constructRuntime(
       )
     return promise
   }
+  const preloadProcessModules = (): void => {
+    void import("./proc/registry.js").catch(() => {})
+    void import("./proc/table.js").catch(() => {})
+    if (!processHost) void import("./browser/process-broker.js").catch(() => {})
+    void import("./proc/index.js").catch(() => {})
+  }
   const activateProcesses = (): Promise<ProcessService> => {
     if (disposed) return Promise.reject(new Error("Runtime is disposed"))
     if (activation) return activation
     const pendingHost = Promise.resolve().then(async (): Promise<BrowserProcessBroker> => {
-      await programCollection.awaitStartupSettled()
-      programCollection.assertCoherent()
-      const [activeRegistry, { ProcessTable }] = await Promise.all([
+      const startup = programCollection.awaitStartupSettled().then(() => {
+        programCollection.assertCoherent()
+      })
+      const brokerModulePromise = processHost ? undefined : import("./browser/process-broker.js")
+      const [, activeRegistry, { ProcessTable }, brokerModule] = await Promise.all([
+        startup,
         getRegistry(),
         import("./proc/table.js"),
+        brokerModulePromise,
       ])
       const table = new ProcessTable(identities)
       const hostOptions: BrowserProcessBrokerOptions = {
@@ -774,13 +784,13 @@ function constructRuntime(
           return context.execution.launch(context)
         },
       }
-      const created = await (processHost
-        ? processHost(hostOptions)
-        : import("./browser/process-broker.js").then(({ BrowserProcessBroker, createBrokerWith }) =>
-            brokerStrategies
-              ? createBrokerWith(hostOptions, brokerStrategies)
-              : new BrowserProcessBroker(hostOptions),
-          ))
+      const createHost = () => {
+        if (processHost) return processHost(hostOptions)
+        return brokerStrategies
+          ? brokerModule!.createBrokerWith(hostOptions, brokerStrategies)
+          : new brokerModule!.BrowserProcessBroker(hostOptions)
+      }
+      const created = await createHost()
       host = created
       if (observeOperations && !disposed) {
         await prepareOperationDiagnostics(
@@ -849,6 +859,7 @@ function constructRuntime(
         return Promise.reject(new Error("Cannot boot a runtime that already ran library commands"))
       }
       booted = true
+      preloadProcessModules()
       return import("./runtime/boot-system.js")
         .then(({ bootRuntimeSystem }) => bootRuntimeSystem(runtime, executable, bootOptions))
         .catch((error) => {
@@ -869,10 +880,12 @@ function constructRuntime(
         disposeSignal: commandDisposalSignal(runtime),
         cols,
         rows,
-        loadBackend: (initialCols, initialRows, isClosed) =>
-          import("./browser/host-terminal.js").then(({ createHostTerminalBackend }) =>
+        loadBackend: (initialCols, initialRows, isClosed) => {
+          preloadProcessModules()
+          return import("./browser/host-terminal.js").then(({ createHostTerminalBackend }) =>
             createHostTerminalBackend(runtime, initialCols, initialRows, isClosed),
-          ),
+          )
+        },
       })
     },
     spawn(executable, args, options) {
@@ -888,11 +901,21 @@ function constructRuntime(
           throw new TypeError("Terminal belongs to another runtime")
         if (handle.isClosed()) throw new Error("Terminal is closed")
       }
+      preloadProcessModules()
+      const runCommandModule = import("./browser/run-command.js")
+      void runCommandModule.catch(() => {})
       let active: RunningCommand | undefined
       let killedAt: number | undefined
       const pending = import("./proc/start-command.js").then(
         ({ startPreparedCommand }) =>
-          (active = startPreparedCommand(runtime, executable, input, started, killedAt)),
+          (active = startPreparedCommand(
+            runtime,
+            executable,
+            input,
+            started,
+            killedAt,
+            runCommandModule,
+          )),
       )
       const result = pending.then((command) => command.result)
       // Marked handled, as a stream's `closed` promise is: a caller that never reads the result gets

@@ -1,3 +1,12 @@
+import type { RestorePageMessage } from "../../proc/owner/service-messages.js"
+import type { RestoreStep } from "../../proc/owner/message-types.js"
+import type { ContinuationHooks } from "./continuation/hooks.js"
+import type { RestoreLauncher } from "./continuation/launch.js"
+import type { ProcessImages } from "./process-images.js"
+import type { SpawnReceipts } from "./spawn-receipts.js"
+import { isMainSpareEligible } from "./threads/main-launch.js"
+import { reportBrokerError } from "./threads/park.js"
+import type { ReadyWorkerPool } from "./worker-pool.js"
 import type { MemberLease } from "../../group/state.js"
 import { directoryProcesses } from "../../proc/directory.js"
 import { joinStarted, type StartedPart } from "../../proc/supervisor/join-started.js"
@@ -638,4 +647,112 @@ export async function disposeBrokerProcesses(ctx: BrokerDisposalContext): Promis
   ctx.retryGroupSeals()
   if (errors.length) throw new AggregateError(errors, "Process broker cleanup failed")
   ctx.clearState()
+}
+
+export function reportRestoreCleanupFailure(
+  event: Extract<RestorePageMessage, { readonly kind: typeof RestoreStep.CLEANUP_FAILED }>,
+  hooks: ContinuationHooks | undefined,
+  report: (error: unknown) => void,
+): void {
+  const hook = hooks?.diagnostic
+  const error = new Error(
+    `${event.message} (root ${event.attempt.root}, image ${event.attempt.sourceImage}, generation ${event.attempt.generation}, request ${event.attempt.id}, parent ${event.attempt.parentPid}, child ${event.attempt.pid}, context ${event.attempt.contextKey})\nInitiating failure ${event.primary}\nCleanup ${event.cleanup}`,
+  )
+  if (!hook) {
+    report(error)
+    return
+  }
+  Object.freeze(event.attempt)
+  reportBrokerError(() => hook(Object.freeze(event)), error)
+}
+
+export function loadRestoreLauncher(options: {
+  readonly images: ProcessImages
+  readonly receipts: SpawnReceipts
+  readonly workers: ReadyWorkerPool
+  readonly hooks: () => ContinuationHooks | undefined
+  readonly disposed: () => boolean
+  readonly send: Parameters<
+    ConstructorParameters<typeof RestoreLauncher>[0]["send"]
+  >[0] extends infer E
+    ? (event: E) => void
+    : never
+  readonly report: (error: unknown) => void
+}): Promise<RestoreLauncher> {
+  return import("./continuation/launch.js").then(
+    ({ RestoreLauncher }) =>
+      new RestoreLauncher({
+        images: options.images,
+        receipts: options.receipts,
+        hooks: options.hooks,
+        disposed: options.disposed,
+        canTakeMainSpare: (launchOptions) =>
+          isMainSpareEligible(
+            launchOptions,
+            undefined,
+            undefined,
+            options.workers.speculatesMain,
+          ) &&
+          options.workers.hasMainSpare() &&
+          !options.workers.hasPendingMainSpareStop(),
+        hasReclaimableMainSpare: () => options.workers.hasReclaimableMainSpare(),
+        evictAndSettleMainSpare: () => options.workers.evictAndSettleMainSpare(),
+        send: options.send,
+        report: options.report,
+      }),
+  )
+}
+
+async function cleanupFailedRootAdoption(options: {
+  readonly adopted: boolean
+  readonly boot: boolean
+  readonly suspended: boolean
+  readonly faulted: boolean
+  readonly deleteCommand: () => void
+  readonly dropArea: () => void
+  readonly retire: () => Promise<void>
+}): Promise<void> {
+  if (!options.adopted) {
+    options.deleteCommand()
+    return
+  }
+  if (options.boot) options.dropArea()
+  if (options.suspended || options.faulted) return
+  await options.retire().catch(() => {})
+}
+
+export async function adoptManagedRoot(options: {
+  readonly available: boolean
+  readonly assertCoherent?: () => void
+  readonly ensureStarted: () => void
+  readonly fillColdMainSpare: () => void
+  readonly registerCommand: () => void
+  readonly adopt: () => Promise<void>
+  readonly isAdopted: () => boolean
+  readonly boot: boolean
+  readonly isSuspended: () => boolean
+  readonly isFaulted: () => boolean
+  readonly deleteCommand: () => void
+  readonly dropArea: () => void
+  readonly retire: () => Promise<void>
+}): Promise<void> {
+  if (!options.available) throw new Error("Process broker is unavailable")
+  options.assertCoherent?.()
+  options.ensureStarted()
+  options.fillColdMainSpare()
+  options.registerCommand()
+  try {
+    await options.adopt()
+  } catch (error) {
+    await cleanupFailedRootAdoption({
+      adopted: options.isAdopted(),
+      boot: options.boot,
+      suspended: options.isSuspended(),
+      faulted: options.isFaulted(),
+      deleteCommand: options.deleteCommand,
+      dropArea: options.dropArea,
+      retire: options.retire,
+    })
+    throw error
+  }
 }
