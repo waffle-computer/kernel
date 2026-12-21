@@ -257,10 +257,7 @@ export interface ProcessController {
   retired?(): void
 }
 /** The supervisor module itself: a namespace of the `proc` barrel keeps all of it in the page. */
-export type SupervisorModule = Pick<
-  typeof import("../../proc/supervisor.js"),
-  "ProcessSupervisor"
->
+export type SupervisorModule = Pick<typeof import("../../proc/supervisor.js"), "ProcessSupervisor">
 export interface BrowserProcessBrokerOptions {
   readonly reservations: RuntimeReservations
   /**
