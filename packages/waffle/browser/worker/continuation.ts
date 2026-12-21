@@ -583,11 +583,20 @@ export class CommandContinuation {
         return { kind: CompletionKind.EXIT, code: null }
       if (mode === abi.modes.FAILED) this.fail(ForkError.Exhausted)
       if (mode !== abi.modes.CAPTURED) this.fail(ForkError.Protocol)
-      const key = this.sleep?.joinKey
-      if (key) {
-        const receipt = capture(this.image, key, this.live!, this.post, false)
+      const { sleep } = this
+      if (sleep?.joinKey) {
+        const describe = () => sleep.describe()
+        const receipt = capture(
+          this.image,
+          sleep.joinKey,
+          this.live!,
+          this.post,
+          false,
+          undefined,
+          describe,
+        )
         if (receipt.result === 0) return { kind: CompletionKind.SLEEP }
-        this.sleep!.abort()
+        sleep.abort()
         this.replay(receipt.arena)
         continue
       }

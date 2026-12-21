@@ -25,6 +25,7 @@ import {
 } from "./slot-kind.js"
 import {
   isSlotRelayedEndpoint,
+  type KeptDescription,
   type SlotMaterializer,
   unmappableEndpoint,
 } from "./descriptor-adopt.js"
@@ -171,6 +172,8 @@ export class DescriptorTable {
   readonly #reserved = new MapConstructor<number, true>()
   readonly #materializers = new MapConstructor<number, SlotMaterializer>()
   readonly #deviceMaterializers = new MapConstructor<number, SlotMaterializer>()
+  /** Descriptions this process held when it slept, by kernel id, and the one bound here for each. */
+  #kept?: Map<number, { readonly kept: KeptDescription; description?: OpenDescription }>
   readonly #tableId = nextTableId++
   readonly #forkStack: ForkTableSnapshot[] = []
   #control?: DescriptorControl
@@ -271,6 +274,14 @@ export class DescriptorTable {
   /** Build the stream of an adopted device slot of kind `deviceKind` (`DeviceEndpoint`). */
   setDeviceMaterializer(deviceKind: DeviceEndpointValue, materialize: SlotMaterializer): void {
     mapSet(this.#deviceMaterializers, deviceKind, materialize)
+  }
+  /** Adopt the slots of `descriptions` as the image that slept held them, before any adoption. */
+  restoreDescriptions(descriptions: readonly KeptDescription[]): void {
+    this.#kept = new MapConstructor()
+    for (let index = 0; index < descriptions.length; index++) {
+      const kept = descriptions[index]!
+      mapSet(this.#kept, kept.id, { kept })
+    }
   }
   /**
    * Enter Phase 1 fork child mode after the fs kernel has rewritten the borrowed slot table in
@@ -706,7 +717,16 @@ export class DescriptorTable {
       slot.slotKind === SlotKind.DEVICE
         ? mapGet(this.#deviceMaterializers, deviceKindOf(slot.endpointId))
         : mapGet(this.#materializers, slot.slotKind)
-    return describeResource(materialize?.(slot) ?? unmappableEndpoint(slot.slotKind))
+    const id = slot.binding.snapshot?.descId
+    const restored = this.#kept && id !== undefined ? mapGet(this.#kept, id) : undefined
+    // Duplicates shared one description before the sleep, and do again.
+    if (restored?.description && this.#hasSiblingInTable(restored.description))
+      return restored.description
+    const description = describeResource(
+      materialize?.(slot, restored?.kept) ?? unmappableEndpoint(slot.slotKind),
+    )
+    if (restored) restored.description = description
+    return description
   }
   /**
    * The open description of the endpoint slot a spawn or exec staged at `kernelFd` for this

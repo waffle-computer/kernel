@@ -1,4 +1,8 @@
-import { markUnmappableEndpoint, UnmappableEndpoint } from "../../core/descriptor-adopt.js"
+import {
+  markUnmappableEndpoint,
+  UnmappableEndpoint,
+  type KeptDescription,
+} from "../../core/descriptor-adopt.js"
 import type { DescriptorTable, Stream } from "../../core/descriptors.js"
 import type { AdoptedSlot, FileHandle } from "../../core/filesystem.js"
 import { SlotKind } from "../../core/slot-kind.js"
@@ -25,12 +29,16 @@ export function installRelayedTerminals(
 ): void {
   const transport = typeof tty === "function" ? tty : () => tty
   table.releaseTerminalsWith((endpointId) => transport().close(endpointId))
-  table.setSlotMaterializer(SlotKind.TTY, (slot) =>
-    slot.relay ? relayedTerminal(slot, transport()) : undefined,
+  table.setSlotMaterializer(SlotKind.TTY, (slot, kept) =>
+    slot.relay ? relayedTerminal(slot, transport(), kept) : undefined,
   )
 }
 
-function relayedTerminal(slot: AdoptedSlot, tty: RelayedTerminalTransport): Stream | undefined {
+function relayedTerminal(
+  slot: AdoptedSlot,
+  tty: RelayedTerminalTransport,
+  kept: KeptDescription | undefined,
+): Stream | undefined {
   let info: DecodedTtyEndpoint
   try {
     info = tty.describe(slot.endpointId)
@@ -41,6 +49,8 @@ function relayedTerminal(slot: AdoptedSlot, tty: RelayedTerminalTransport): Stre
   }
   // Opened through `/dev/tty` in another lane, it names that device here too.
   const described = slot.viaCtty ? { ...info, viaCtty: true } : info
+  // The image that slept mapped these flags, so this one does, and carries the terminal as it did.
+  if (kept?.cell) return tty.wrapRelayedEndpoint(described, undefined, kept.cell)
   return relayedView(described, tty, slot.binding.handle)
 }
 

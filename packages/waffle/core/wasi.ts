@@ -293,7 +293,9 @@ export class Wasi {
     this.descriptors.attachKernelControl(opts.fs.descriptorControl)
     this.guestWait = wasiWaitControl(opts)
     // A `/dev/null` slot another lane opened is the same device here.
-    this.descriptors.setDeviceMaterializer(DeviceEndpoint.NULL, () => createNullDevice())
+    this.descriptors.setDeviceMaterializer(DeviceEndpoint.NULL, (_slot, kept) =>
+      createNullDevice(kept?.fdflags),
+    )
     // The kernel never allocates the host-call number, so no descriptor can collide with it.
     if (opts.hostCallFd !== undefined) this.descriptors.reserve(opts.hostCallFd)
     this.args = opts.args.map((a) => encoder.encode(`${a}\0`))

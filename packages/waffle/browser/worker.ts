@@ -1216,6 +1216,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         cpuClock: () => cpuClock,
       })
       defaultTarget = defaultDiagnosticTarget(wasi.descriptors, stdio)
+      wake?.restoreDescriptions(wasi)
       installRelays(
         wasi.descriptors,
         relayedPipeWait(runtimeState, allocateShared, checkActive, workerInterrupted, threaded),

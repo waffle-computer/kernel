@@ -1,3 +1,4 @@
+import type { KeptDescription } from "../../core/descriptor-adopt.js"
 import type { SleepJoinKey } from "../../core/control/sleep.js"
 import { EAGAIN, ENOMEM } from "../../core/control/errno.js"
 import { ContinuationAbi as abi } from "../../interrupt/continuation-abi.js"
@@ -147,6 +148,7 @@ export function capture(
   post: RuntimeWorkerHost["postMessage"],
   threaded: boolean,
   beforeFinish?: () => void,
+  describe?: () => readonly KeptDescription[],
 ) {
   const id = typeof reservation === "number" ? reservation : reservation.attemptId
   live.checkActive()
@@ -173,7 +175,13 @@ export function capture(
       const snapshot = { ...cursor, memory: captured, id, rooted }
       if (typeof reservation === "number")
         post({ type: WorkerMessageType.CAPTURE, snapshot }, transfer)
-      else post({ type: WorkerMessageType.SLEEP_CAPTURE, joinKey: reservation, snapshot }, transfer)
+      else {
+        const sleeping = { ...snapshot, descriptions: describe?.() }
+        post(
+          { type: WorkerMessageType.SLEEP_CAPTURE, joinKey: reservation, snapshot: sleeping },
+          transfer,
+        )
+      }
     }
   } catch (error) {
     rethrowStackExhaustion(error)

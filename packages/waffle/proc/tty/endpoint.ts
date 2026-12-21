@@ -438,8 +438,8 @@ export class TtyEndpoint implements Stream {
   ) {
     this.notification = transport.table.notificationCell(slot, role)
     this.slotEndpoint = terminalSlot(endpointId, role, viaCtty)
-    if (relay) {
-      this.holdsNothing = true
+    if (relay) this.holdsNothing = true
+    if (relay && !fdflagsBuffer) {
       this.kernelHandle = relay.handle
       return
     }
@@ -448,7 +448,7 @@ export class TtyEndpoint implements Stream {
     this.slotEndpoint = {
       ...this.slotEndpoint,
       ttyFlags: cell,
-      hold: () => this.handHold(),
+      ...(relay ? {} : { hold: () => this.handHold() }),
     }
   }
 
@@ -814,7 +814,12 @@ export interface ChildTtySignalSnapshot {
 
 /** The guest-side owner transport: endpoint operations, opens, and adoption's describe. */
 export interface OwnerTtyTransport extends TtyEndpointTransport {
-  wrapRelayedEndpoint(info: DecodedTtyEndpoint, handle?: FileHandle): TtyEndpoint
+  /** A view the process's hold serves, over its flags cell when this realm maps it. */
+  wrapRelayedEndpoint(
+    info: DecodedTtyEndpoint,
+    handle?: FileHandle,
+    fdflagsBuffer?: SharedArrayBuffer,
+  ): TtyEndpoint
   openpt(flags: number): TtyEndpoint
   openPeer(masterEndpointId: number, flags: number): TtyEndpoint
   openSlave(slot: number, generation: number, flags: number): TtyEndpoint
@@ -844,14 +849,14 @@ export function createOwnerTtyTransport(
       const initial = (flags & TtyOpenFlag.NONBLOCK) !== 0 ? FDFLAG_NONBLOCK : 0
       return allocateTtyFdflags(initial, allocateShared)
     },
-    wrapRelayedEndpoint(info, handle) {
+    wrapRelayedEndpoint(info, handle, fdflagsBuffer) {
       return new TtyEndpoint(
         info.slot,
         info.generation,
         info.endpointId,
         info.role,
         transport,
-        undefined,
+        fdflagsBuffer,
         0,
         info.viaCtty,
         { handle },

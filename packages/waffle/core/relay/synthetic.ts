@@ -71,18 +71,20 @@ function relayedSyntheticFile(
 /**
  * Install the synthetic-file materializer of a lane that cannot map the offset cells its process
  * holds (a thread in its own realm): an adopted synthetic file whose offset the kernel serves is
- * read here at that offset, through `relay`. `machineId` is the root's, as the opener's text used.
+ * read here at that offset, through `relay`. One the process kept through a sleep maps its cell
+ * again. `machineId` is the root's, as the opener's text used.
  */
 export function installRelayedSyntheticFiles(
   table: DescriptorTable,
   relay: EndpointRelay,
   machineId: string | undefined,
 ): void {
-  table.setDeviceMaterializer(DeviceEndpoint.SYNTHETIC_FILE, (slot: AdoptedSlot) => {
+  table.setDeviceMaterializer(DeviceEndpoint.SYNTHETIC_FILE, (slot: AdoptedSlot, kept) => {
     const file = syntheticFileFromCode(deviceUnitOf(slot.endpointId))
     if (!slot.relay || file === undefined) return undefined
     const text = syntheticFileText(file, machineId)
     if (text === undefined) return undefined
+    if (kept?.cell) return createSyntheticFile(file, text, kept.fdflags, kept.cell)
     return relayedSyntheticFile(file, text, slot.binding.handle, relay)
   })
 }

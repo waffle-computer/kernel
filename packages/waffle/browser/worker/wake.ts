@@ -40,6 +40,12 @@ export class HiddenWake {
     if (!privateSleepImage(req)) throw new ExecutableFormatError("invalid sleep restore image")
   }
 
+  /** Before the first adoption: map what the image that slept mapped. */
+  restoreDescriptions(wasi: Wasi): void {
+    const { descriptions } = this.source.snapshot
+    if (descriptions) wasi.descriptors.restoreDescriptions(descriptions)
+  }
+
   /** A failed relay description normally leaves an opaque stream. That cannot replace an open
    * terminal on wake. Validate every live grant while the owner can still roll back. */
   rebind(fs: VfsRuntimeClient, wasi: Wasi): readonly number[] {

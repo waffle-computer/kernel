@@ -10,6 +10,7 @@ import type { ProcessOwnerChannel } from "../process-broker/process-owner.js"
 import type { RuntimeHostIdentity, RuntimeProcessIdentity } from "../process-context.js"
 import { ExecutionUnwind } from "../../core/unwind.js"
 import type { Wasi, Stream } from "../../core/index.js"
+import type { KeptDescription } from "../../core/descriptor-adopt.js"
 import type { LifetimeArm } from "../../core/lifetime.js"
 import type { WorkerLifetimeReply } from "../../core/worker-exit-lock.js"
 import type { MemoryGroupMemberRequest } from "../../group/protocol.js"
@@ -98,6 +99,8 @@ export interface CapturedImage {
   readonly top: number
   readonly topChunk: number
   memory?: CapturedMemory
+  /** A sleeping image's terminals and devices, for the image that wakes. */
+  readonly descriptions?: readonly KeptDescription[]
 }
 
 export const RestoreKind = { SLEEP: "sleep" } as const

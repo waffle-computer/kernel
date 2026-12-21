@@ -1,3 +1,7 @@
+import { descriptorSlotDescId } from "../../core/descriptor-binding.js"
+import type { KeptDescription } from "../../core/descriptor-adopt.js"
+import { NodeKinds } from "../../core/node-kinds.js"
+import { allocateSharedControl } from "../../memory/allocator.js"
 import { EAGAIN, ENOMEM, ENOSYS, SUCCESS } from "../../core/control/errno.js"
 import { forgetHandlerError, leavesImport } from "../../core/control/handler-error.js"
 import {
@@ -13,9 +17,13 @@ import { WasmSleepImport } from "../../memory/wasm-format.js"
 import { commandExecTransfer } from "../../proc/command-transfer.js"
 import { controlLoad } from "../../proc/control.js"
 import {
+  arrayAppend,
   isFailedAllocation,
   isInstance,
   isSharedArrayBuffer,
+  SetConstructor,
+  setAdd,
+  setHas,
   sharedArrayBufferGrowable,
   wasmMemoryBuffer,
 } from "../../proc/intrinsics.js"
@@ -209,6 +217,25 @@ export class WorkerSleep implements SleepHooks {
     this.reservation = result
     pending.phase = Phase.RESERVED
     return SUCCESS
+  }
+
+  /** The cells and flags of the terminals and devices this image holds, for the one that wakes. */
+  describe(): KeptDescription[] {
+    const kept: KeptDescription[] = []
+    const seen = new SetConstructor<number>()
+    const entries = this.live!.wasi.descriptors.snapshotAll()
+    for (let index = 0; index < entries.length; index++) {
+      const { descriptor } = entries[index]!
+      const { resource } = descriptor
+      if (resource.kind !== NodeKinds.TERMINAL && resource.kind !== NodeKinds.DEVICE) continue
+      const id = descriptorSlotDescId(descriptor)
+      if (id === undefined || setHas(seen, id)) continue
+      setAdd(seen, id)
+      const endpoint = resource.kernelEndpoint
+      const cell = endpoint?.ttyFlags ?? endpoint?.shareCursor?.(allocateSharedControl)
+      arrayAppend(kept, { id, ...(cell ? { cell } : {}), fdflags: resource.fdflags ?? 0 })
+    }
+    return kept
   }
 
   abort(): void {
