@@ -134,11 +134,14 @@ function passiveKernelSocketStream(handle: number, datagram?: boolean): Stream {
   return { ...stream, filetype: () => filetype }
 }
 
-/** Only a guest's client carries a connection. Naming its class here would ship it to the page. */
+/**
+ * Only a guest's client carries a connection. Naming its class here would ship it to the page.
+ * The captured own-property check never reads a prototype, which guest code may change.
+ */
 function isGuestClient(
   filesystem: VfsRuntimeClient | VfsIdentity | undefined,
 ): filesystem is VfsRuntimeClient {
-  return filesystem !== undefined && "connection" in filesystem
+  return filesystem !== undefined && objectHasOwn(filesystem, "connection")
 }
 
 /**
