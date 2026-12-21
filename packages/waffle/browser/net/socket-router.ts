@@ -202,6 +202,18 @@ export class KernelSocketRouter {
     return this.drops.fence.waitingCount
   }
 
+  /** The filesystem checks live FDs separately. A lane must also be idle between frames. */
+  canSleep(imageKey: number): boolean {
+    const lanes = this.lanesByImageKey.get(imageKey)
+    if (this.disposed || !lanes?.size) return false
+    for (const lane of lanes) {
+      if (lane.detached || lane.forkFenced || lane.activeOp || lane.activeControl) return false
+      if (lane.heldSend || lane.pollWatches.size || lane.externalPollWake) return false
+      if (lane.peekState || lane.sendCallDeadline || lane.recvCallDeadline) return false
+    }
+    return true
+  }
+
   /** Total active `poll_oneoff` endpoint watches retained across all attached worker lanes. */
   get pollWatchCount(): number {
     let total = 0
