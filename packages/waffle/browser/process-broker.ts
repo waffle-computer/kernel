@@ -1397,8 +1397,8 @@ export class BrowserProcessBroker {
     return retireBrokerProcess(rejectedTransferFenced, {
       pendingAcquired: (this.images.launchPending(pid) ?? this.launches.pendingLaunches.get(pid))
         ?.acquired,
-      observationOwner: this.observationOwners.get(pid),
-      suspended: this.suspended,
+      observationOwner: () => this.observationOwners.get(pid),
+      suspended: () => this.suspended,
       retirementGate: this.retirementGate.promise,
       stopImage: () => this.images.stopFor(pid),
       stopController: () => this.controllers.stop(pid, rejectedTransferFenced),

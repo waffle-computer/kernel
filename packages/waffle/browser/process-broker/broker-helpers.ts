@@ -903,8 +903,8 @@ export async function retireBrokerProcess(
   rejectedTransferFenced: boolean,
   options: {
     readonly pendingAcquired: Promise<void> | undefined
-    readonly observationOwner: NativeObservationOwner | undefined
-    readonly suspended: boolean
+    observationOwner(): Pick<NativeObservationOwner, "close" | "join"> | undefined
+    suspended(): boolean
     readonly retirementGate: Promise<void>
     readonly stopImage: () => Promise<void> | undefined
     readonly stopController: () => Promise<void> | undefined
@@ -912,20 +912,21 @@ export async function retireBrokerProcess(
   },
 ): Promise<void> {
   await options.pendingAcquired
-  options.observationOwner?.close()
+  options.observationOwner()?.close()
   // A rejected transfer never entered a guest adapter. Its own fence is already
   // complete, and shutdown waits for that rejection before it opens the global stop gate.
-  if (options.suspended && !rejectedTransferFenced) {
+  if (options.suspended() && !rejectedTransferFenced) {
     await options.retirementGate
     return
   }
+  const owner = options.observationOwner()
   const stopping = options.stopImage()
   if (stopping) await stopping
   else {
     await options.stopController()
     await options.finalizeProcess()
   }
-  await options.observationOwner?.join()
+  await owner?.join()
 }
 
 export async function adoptManagedRoot(options: {
