@@ -1251,8 +1251,8 @@ jobs:
           set -euo pipefail
           # Pin every path, mode and blob outside this workflow. Generated release notes
           # also vary with the squash SHA, so omit those only for the .209 projection.
-          producer=ee846a9c65a9eb3ad7d2beaa66fefdaeba5255b8740cacd25cfae5a0631e0dd1
-          release=53bf53811d7a09c8995f144c30f1f64d6f58f0d7b0cb95e412ecc2c9a6e45612
+          producer=dd1e05c2a5519422dd42b436ad133df630905f79903f3e905eafd32a4fb19819
+          release=2beb9c8cd85333a7917304df136927e2ba0438529bf8010cd6e01e9008c69453
           fingerprint() {
             git ls-tree -rz "$1" | grep -zvE "^100644 blob [0-9a-f]+"$'\t'"([.]github/workflows/ci[.]yml${2:-})$" | sha256sum | cut -d' ' -f1
           }

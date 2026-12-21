@@ -303,14 +303,22 @@ class PendingRestore {
     const snapshot = this.snapshot
     this.snapshot = undefined
     this.authorized = false
-    void this.launch(snapshot).catch((error) => this.preparationFailed(error))
+    void this.launch(snapshot).catch((error) => this.fail(error))
   }
 
   private async launch(snapshot: CapturedImage) {
     const worker = this.worker!
     const { probe } = this
     const isAlive = () => !this.closed && !this.host.disposed?.()
-    const companion = await this.prepareRestoreCompanion(snapshot)
+    // A preparation allocation can fail with ENOMEM. Worker construction and posting
+    // still roll back with EAGAIN, including host RangeErrors at either boundary.
+    let companion: Pick<RestoreSource, "companionModule" | "lazyOrdinals"> | undefined
+    try {
+      companion = await this.prepareRestoreCompanion(snapshot)
+    } catch (error) {
+      this.preparationFailed(error)
+      return
+    }
     if (!isAlive()) return
     if (probe?.hooks.construct) await probe.hooks.construct(probe.attempt)
     if (!isAlive()) return

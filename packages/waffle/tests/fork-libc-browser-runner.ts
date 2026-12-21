@@ -193,6 +193,11 @@ for (const entry of cases) {
 const continuationDir = process.env.WAFFLE_CONTINUATION_FIXTURES
 const continuationPath = "/continuations.js"
 if (continuationDir) {
+  // Prepared continuations load the companion driver beside the browser bundle on first fork.
+  binaries.set(
+    "wafflify.wasm",
+    new Uint8Array(readFileSync(new URL("../interrupt/wafflify.wasm", import.meta.url))),
+  )
   const manifest = readFileSync(resolve(continuationDir, CONTINUATION_MANIFEST))
   binaries.set(CONTINUATION_MANIFEST, new Uint8Array(manifest))
   const assets: unknown[] = JSON.parse(manifest.toString())
@@ -251,7 +256,7 @@ await runIsolatedPages({
     return new Response(asset, {
       headers: {
         ...headers,
-        "content-type": file === CONTINUATION_MANIFEST ? "application/json" : "application/wasm",
+        "Content-Type": file === CONTINUATION_MANIFEST ? "application/json" : "application/wasm",
       },
     })
   },
