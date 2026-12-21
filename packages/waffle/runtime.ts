@@ -76,6 +76,23 @@ type RuntimeDisplayOwner = ReturnType<
   (typeof import("./browser/display/owner.js"))["createDisplayOwner"]
 >
 
+import type { RuntimeAudio } from "./browser/audio/owner.js"
+export type {
+  AudioContextStateName,
+  AudioGrant,
+  AudioGrantOptions,
+  AudioResumeOptions,
+  AudioSession,
+  RuntimeAudio,
+} from "./browser/audio/owner.js"
+import type { RuntimeMedia } from "./browser/media/owner.js"
+export type {
+  MediaGrant,
+  MediaGrantOptions,
+  MediaSession,
+  RuntimeMedia,
+} from "./browser/media/owner.js"
+
 import type { RuntimeNetwork } from "./browser/net/runtime.js"
 export type {
   RuntimeNetwork,
@@ -175,6 +192,11 @@ export type {
   RuntimeFilesystem,
   RuntimeSupervisor,
 } from "./runtime/capabilities.js"
+import {
+  createAudioSlot,
+  createMediaSlot,
+  type HardwareOwnerLoaders,
+} from "./runtime/audio-media.js"
 import { createNetworkSlot } from "./runtime/network.js"
 import {
   compileLeasedWasm,
@@ -240,6 +262,8 @@ export interface RuntimeOptions extends FilesystemRuntimeOptions {
     readonly notification?: WorkerSource
     readonly processOwner?: WorkerSource
     readonly display?: WorkerSource
+    readonly media?: WorkerSource
+    readonly audioWorklet?: string | URL
   }
   /** Inject a host, not a second runtime. The factory receives this runtime's exact owners. */
   processHost?: (
@@ -297,6 +321,10 @@ export interface Runtime {
   network(): Promise<RuntimeNetwork>
   /** Lazy display ownership. Does not activate processes or start a GPU service. */
   display(): Promise<RuntimeDisplay>
+  /** Lazy Web Audio ownership. Does not activate processes or create an AudioContext until used. */
+  audio(): Promise<RuntimeAudio>
+  /** Lazy WebCodecs media ownership. Does not activate processes or start a media Worker until used. */
+  media(): Promise<RuntimeMedia>
   processes(): Promise<ProcessService>
   /** Pull a scalar snapshot without activating process services. */
   operationDiagnostics(): OperationDiagnostics
@@ -351,8 +379,9 @@ export function createWafflifyTestRuntime(options: RuntimeOptions = {}): Runtime
 export function createRuntimeWith(
   options: RuntimeOptions = {},
   brokerStrategies?: BrokerStrategies,
+  hardwareLoaders?: HardwareOwnerLoaders,
 ): Runtime {
-  return constructRuntime(options, false, brokerStrategies)
+  return constructRuntime(options, false, brokerStrategies, hardwareLoaders)
 }
 
 const compilerBindings = new WeakMap<Runtime, WafflifyBinding>()
@@ -366,14 +395,20 @@ function constructRuntime(
   options: RuntimeOptions,
   useWafflify: boolean,
   brokerStrategies?: BrokerStrategies,
+  hardwareLoaders?: HardwareOwnerLoaders,
 ): Runtime {
   const observeOperations = options.observeOperations === true
   // Read once: the hand-out latch and the hand-out itself must see the same embedder code.
-  const { processHost } = options
-  const preview1Worker = options.workers?.preview1
-  const processOwnerWorker = options.workers?.processOwner
-  const filesystemWorker = options.workers?.fs
-  const opfsIo = options.workers?.opfsIo
+  const { processHost, workers } = options
+  // Resolve startup inputs before claiming the page. An embedder's getter can throw.
+  const preview1Worker = workers?.preview1
+  const processOwnerWorker = workers?.processOwner
+  const filesystemWorker = workers?.fs
+  const opfsIo = workers?.opfsIo
+  const audioWorklet = workers?.audioWorklet
+  const mediaWorker = workers?.media
+  const loadAudio = hardwareLoaders?.loadAudio
+  const loadMedia = hardwareLoaders?.loadMedia
   const owner = new PageRuntimeOwner()
   let receipts: ReturnType<typeof snapshotPreparedReceipts>
   let hostIdentity: ReturnType<typeof snapshotHostIdentity>
@@ -580,6 +615,27 @@ function constructRuntime(
     reservations,
     isDisposed: () => disposed,
     assertLive,
+  })
+  const audioSlot = createAudioSlot({
+    reservations,
+    workletUrl: audioWorklet,
+    isDisposed: () => disposed,
+    assertLive,
+    attachOwned: (pending) => {
+      owner.audio = pending
+    },
+    loadOwner: loadAudio,
+  })
+  const mediaSlot = createMediaSlot({
+    reservations,
+    bounded,
+    worker: mediaWorker,
+    isDisposed: () => disposed,
+    assertLive,
+    attachOwned: (pending) => {
+      owner.media = pending
+    },
+    loadOwner: loadMedia,
   })
   const buildProgramDefinition = createProgramDefinitions({
     compiler,
@@ -1039,6 +1095,12 @@ function constructRuntime(
       }
       return displayActivation
     },
+    audio() {
+      return audioSlot.activate()
+    },
+    media() {
+      return mediaSlot.activate()
+    },
     network() {
       return networkSlot.activate()
     },
@@ -1141,14 +1203,16 @@ function constructRuntime(
           stops.map(([owner, stop]) => joinStop({ owner, stop, physicalStops, cleanupDebt })),
         )
         failures.push(...stopFailures(stopped))
-        const beforeDisplay = failures.length
+        const beforeServices = failures.length
         if (ownedDisplay) {
           const pendingDisplay = ownedDisplay
           await attempt(async () => (await pendingDisplay)?.dispose())
         }
-        if (displayOwner?.retained() && failures.length === beforeDisplay)
+        if (displayOwner?.retained() && failures.length === beforeServices)
           failures.push(new Error("Display retirement is retained"))
-        if (failures.length !== beforeDisplay) throwFailures()
+        await audioSlot.retire(attempt, failures)
+        await mediaSlot.retire(attempt, failures)
+        if (failures.length !== beforeServices) throwFailures()
         // Unsettled socket cleanup needs the filesystem: retain it like a failed physical stop.
         const networkRetirement = networkSlot.retire(attempt)
         const networkFailed = networkRetirement ? await networkRetirement : false
@@ -1222,6 +1286,8 @@ function constructRuntime(
       } catch (error) {
         failures.push(error)
       }
+      audioSlot.suspend(failures)
+      mediaSlot.suspend(failures)
       return filesystem.boundedByKernelExit(pendingDisposal)
     },
   }

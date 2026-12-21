@@ -423,7 +423,7 @@ export interface AudioThreadPort {
   closeUnposted(): void
 }
 
-/** Page-owned capability grant for one image (possibly multi-threaded). */
+/** Public page-owned capability grant for one image (possibly multi-threaded). */
 export interface AudioGrant {
   readonly id: number
   readonly playback: boolean
@@ -431,18 +431,22 @@ export interface AudioGrant {
   readonly maxPlaybackStreams: number
   readonly maxCaptureStreams: number
   readonly slotBytes: number
-  /** Pre-attached connection for the initial thread; sibling threads call `attachThread()`. */
-  readonly connection: AudioConnection
-  /** Attach an additional per-thread MessagePort sharing the grant's slots and revocation cell. */
-  attachThread(): AudioThreadPort
-  /** Record that the grant's SABs were exposed to an embedder or external Worker. */
-  exposeCharges(): void
   /** Synchronous logical revocation of only this grant's slots; sibling grants stay alive. */
   dispose(): void
   /** Settles strictly when the service side (worklet detach + capture stop) finishes. */
   retired(): Promise<void>
+}
+
+/** Internal/broker audio grant handle exposing exact ledger-settlement hooks. */
+export interface OwnedAudioGrant extends AudioGrant {
+  /** Pre-attached connection for the initial thread; sibling threads call `attachThread()`. */
+  readonly connection: AudioConnection
+  /** Attach an additional per-thread MessagePort sharing the grant's slots and revocation cell. */
+  attachThread(): AudioThreadPort
   /** Whether service retirement completed with full positive detach proof. */
   readonly serviceProven: boolean
+  /** Record that the grant's SABs were exposed to an embedder or external Worker. */
+  exposeCharges(): void
   /**
    * Finalize ledger charges once the broker has collected all guest Worker exit witnesses.
    * Mirrors `ThreadAttachmentEpoch`:
@@ -453,7 +457,7 @@ export interface AudioGrant {
   settleCharges(outcome: { readonly everPosted: boolean; readonly guestProven: boolean }): void
 }
 
-/** Lazy session factory mirroring `display.createGraphicsSession` for spawned commands. */
+/** Lazy public session factory mirroring `display.createGraphicsSession` for spawned commands. */
 export interface AudioSession {
   readonly options: AudioGrantOptions
   /** Lazily mint a grant only when an eligible image (importing `runtime_audio`) actually launches. */
@@ -462,15 +466,33 @@ export interface AudioSession {
   dispose(): void
 }
 
+/** Internal/broker session factory returning `OwnedAudioGrant` handles. */
+export interface OwnedAudioSession extends AudioSession {
+  /** Lazily mint an owned grant for broker-managed exact-proof settlement. */
+  mintGrant(imageId: number): OwnedAudioGrant
+}
+
 export interface AudioResumeOptions {
   readonly timeoutMs?: number
 }
 
-export interface AudioOwner {
+export interface RuntimeAudio {
   readonly state: AudioContextStateName
   grant(options: AudioGrantOptions): AudioGrant
   createAudioSession(options: AudioGrantOptions, onOpen?: (grant: AudioGrant) => void): AudioSession
   resume(options?: AudioResumeOptions): Promise<AudioContextStateName>
+}
+
+export interface AudioOwner {
+  readonly audio: RuntimeAudio
+  readonly state: AudioContextStateName
+  grant(options: AudioGrantOptions): OwnedAudioGrant
+  createAudioSession(
+    options: AudioGrantOptions,
+    onOpen?: (grant: OwnedAudioGrant) => void,
+  ): OwnedAudioSession
+  resume(options?: AudioResumeOptions): Promise<AudioContextStateName>
+  retained(): boolean
   /** Synchronous revocation step run at the start of `runtime.dispose()`. */
   suspend(): void
   /** Global shutdown: revokes all grants, stops capture, shuts down the shared mixer, and closes AudioContext. */

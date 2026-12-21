@@ -28,7 +28,7 @@ import {
   type AudioWorkletReply,
 } from "../browser/audio/protocol.js"
 import { AudioPcmRing, initializeAudioSlotBuffer } from "../browser/audio/ring.js"
-import { WaffleAudioMixerEngine } from "../browser/audio/worklet.js"
+import { WaffleAudioMixerEngine } from "../browser/audio/mixer-engine.js"
 
 function createConfiguredSlot(
   direction: AudioDirection,

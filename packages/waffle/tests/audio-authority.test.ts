@@ -63,7 +63,7 @@ describe("browser/audio private authority and bundle graph boundaries", () => {
       const inputs = Object.keys(result.metafile.inputs)
       expect(
         inputs.filter((path) =>
-          /(?:browser\/audio\/(?:owner|worklet)\.ts|\/runtime\.ts$|^runtime\.ts$|proc\/(?:supervisor|table|registry)\.ts$)/.test(
+          /(?:browser\/audio\/(?:owner|worklet|mixer-engine)\.ts|\/runtime\.ts$|^runtime\.ts$|proc\/(?:supervisor|table|registry)\.ts$)/.test(
             path,
           ),
         ),

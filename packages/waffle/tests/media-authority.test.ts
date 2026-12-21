@@ -60,7 +60,7 @@ describe("browser/media private authority and bundle isolation", () => {
         throw new Error(result.logs.map((log) => log.message).join("\n"))
       const inputs = Object.keys(result.metafile.inputs)
       const forbidden = inputs.filter((path) =>
-        /(?:^|\/)(?:runtime\.ts|browser\/media\/(?:owner|service|service-codec-ops|service-uploads|service-worker|worker-entry|codecs|slots|credit|wire)\.ts|browser\/display\/(?:owner|service-readers)\.ts|browser\/gpu\/access\.ts)$/.test(
+        /(?:^|\/)(?:runtime\.ts|browser\/media\/(?:owner|service|service-bootstrap|service-codec-ops|service-uploads|service-worker|worker-entry|codecs|slots|credit|wire)\.ts|browser\/display\/(?:owner|service-readers)\.ts|browser\/gpu\/access\.ts)$/.test(
           path,
         ),
       )
