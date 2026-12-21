@@ -16,6 +16,7 @@ import {
 import { AudioPcmRing } from "../browser/audio/ring.js"
 import { bytes, declareSharedMemoryPlatform } from "../memory/platform.js"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../memory/reservations.js"
+import { collectGarbage } from "./collect-garbage.js"
 import { createFakeAudioHarness, createFakeTrack, waitUntil } from "./helpers/audio-harness.js"
 
 function boundedPlatform(budgetBytes: number) {
@@ -725,12 +726,17 @@ describe("browser/audio shared-memory ledger and BufferCharge refund proofs", ()
     await scrub.retired()
     scrub.connection.port.close()
 
-    for (let round = 0; round < 8; round++) {
-      await Bun.sleep(10)
-      Bun.gc(true)
-      if (refs.every((entry) => entry.bufferRef.deref() === undefined)) break
+    const allCollected = () => {
+      for (const entry of refs) {
+        if (entry.bufferRef.deref() !== undefined || entry.grantRef.deref() !== undefined) {
+          return false
+        }
+      }
+      return true
     }
+    const settled = await collectGarbage(allCollected)
     expect(harness.stats.getUserMediaCalls).toBe(1)
+    expect(settled).toBe(true)
     expect(refs.filter((entry) => entry.bufferRef.deref() === undefined).length).toBe(refs.length)
     expect(refs.filter((entry) => entry.grantRef.deref() === undefined).length).toBe(refs.length)
     await harness.owner.dispose()
