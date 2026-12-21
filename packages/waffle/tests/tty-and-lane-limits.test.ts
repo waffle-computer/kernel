@@ -552,6 +552,14 @@ describe("Slice B1: decoupled VFS lanes & VfsEventNotify capacity derivation", (
         await host.dispose()
       })
 
+      const makeGuestLane = (laneId: number) => {
+        const sab = new SharedArrayBuffer(LANE_TOTAL_BYTES)
+        Atomics.store(new Int32Array(sab), WORD_OWNER_EPOCH, 1)
+        const ch = new MessageChannel()
+        ports.push(ch.port1, ch.port2)
+        return { laneId, sab, doorbellPort: ch.port1 }
+      }
+
       const eventNotify = new SharedArrayBuffer(eventNotifyBytes(laneCap))
       let reqId = 1
       const initReply = (
@@ -572,14 +580,6 @@ describe("Slice B1: decoupled VFS lanes & VfsEventNotify capacity derivation", (
         contextKey: 1,
         cwd: "/",
       })
-
-      const makeGuestLane = (laneId: number) => {
-        const sab = new SharedArrayBuffer(LANE_TOTAL_BYTES)
-        Atomics.store(new Int32Array(sab), WORD_OWNER_EPOCH, 1)
-        const ch = new MessageChannel()
-        ports.push(ch.port1, ch.port2)
-        return { laneId, sab, doorbellPort: ch.port1 }
-      }
 
       // Attach all laneCap guest lanes concurrently (exceeding old 94 cap!).
       for (let i = 0; i < laneCap; i++) {
@@ -641,6 +641,67 @@ describe("Slice B1: decoupled VFS lanes & VfsEventNotify capacity derivation", (
         expect(reply.ok).toBe(true)
       }
     }
+
+    // Explicit maxLanes option clamps admitted lanes below a larger installed eventNotify SAB.
+    const cappedPorts: MessagePort[] = []
+    cleanups.push(() => {
+      for (const port of cappedPorts) port.close()
+    })
+    const makeCappedLane = (laneId: number) => {
+      const sab = new SharedArrayBuffer(LANE_TOTAL_BYTES)
+      Atomics.store(new Int32Array(sab), WORD_OWNER_EPOCH, 1)
+      const ch = new MessageChannel()
+      cappedPorts.push(ch.port1, ch.port2)
+      return { laneId, sab, doorbellPort: ch.port1 }
+    }
+    const cappedHost = new VfsKernelWorkerHost(undefined, { maxLanes: 4 })
+    cleanups.push(() => cappedHost.dispose())
+    const cappedInit = (
+      await cappedHost.handleRequest({
+        id: 1,
+        type: "init",
+        config: {
+          mounts: [{ at: "/", type: "tmpfs", createMountPoint: false }],
+          eventNotify: new SharedArrayBuffer(eventNotifyBytes(100)),
+        },
+      })
+    ).response
+    expect(cappedInit.ok).toBe(true)
+    await cappedHost.handleRequest({
+      id: 2,
+      type: "initProcessCwd",
+      contextKey: 1,
+      cwd: "/",
+    })
+    for (let i = 0; i < 4; i++) {
+      const lane = makeCappedLane(20_000 + i)
+      const reply = (
+        await cappedHost.handleRequest({
+          id: 3 + i,
+          type: "attachLane",
+          laneId: lane.laneId,
+          sab: lane.sab,
+          doorbellPort: lane.doorbellPort,
+          contextKey: 1,
+          caller: TEST_CALLER,
+        })
+      ).response
+      expect(reply.ok).toBe(true)
+    }
+    const cappedOverflow = makeCappedLane(20_004)
+    const cappedOverflowReply = (
+      await cappedHost.handleRequest({
+        id: 7,
+        type: "attachLane",
+        laneId: cappedOverflow.laneId,
+        sab: cappedOverflow.sab,
+        doorbellPort: cappedOverflow.doorbellPort,
+        contextKey: 1,
+        caller: TEST_CALLER,
+      })
+    ).response
+    expect(cappedOverflowReply.ok).toBe(false)
+    if (!cappedOverflowReply.ok) expect(cappedOverflowReply.errno).toBe(Errno.ENOMEM)
 
     // Growable eventNotify is rejected at kernel init before attaching any lane.
     const badHost = new VfsKernelWorkerHost()

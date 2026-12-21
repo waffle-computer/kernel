@@ -16,6 +16,7 @@ await runIsolatedPages({
   sources: {
     "/tests.js": "memory-limit-browser.ts",
     "/memory-hog.js": "fixtures/memory-hog-worker.ts",
+    "/memory-limit-fs-worker.js": "fixtures/memory-limit-fs-worker.ts",
     ...runtimeHostRoutes,
   },
   route(path, headers) {

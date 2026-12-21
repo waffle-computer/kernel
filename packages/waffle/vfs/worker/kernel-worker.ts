@@ -256,6 +256,8 @@ export interface KernelWorkerHostOptions {
   readonly backgroundSyncClock?: BackgroundSyncClock
   /** Monotonic clock, timer, and microtask source for host watch burst batching. */
   readonly hostWatchClock?: HostWatchClock
+  /** Optional upper cap on admitted guest lanes (clamped by installed `eventNotify` capacity). */
+  readonly maxLanes?: number
 }
 
 /**
@@ -266,6 +268,7 @@ export interface KernelWorkerHostOptions {
 export class VfsKernelWorkerHost {
   private readonly hostDirectories: HostMounts | undefined
   private readonly engine: VfsEngine
+  private readonly maxLanesCap?: number
   private readonly supervisor: LaneSupervisor
   private readonly pinRegistry: PinWordRegistry
   private readonly processTable: FsContextTable
@@ -365,7 +368,10 @@ export class VfsKernelWorkerHost {
     this.engine =
       options.createEngine?.(this.tmpfsBudget) ?? new VfsEngine({ tmpfsBudget: this.tmpfsBudget })
     this.hostWatches = new HostWatches(this.engine, () => this.emitEvent, options.hostWatchClock)
-    this.supervisor = new LaneSupervisor()
+    this.maxLanesCap = options.maxLanes
+    this.supervisor = new LaneSupervisor(
+      options.maxLanes === undefined ? undefined : { maxLanes: options.maxLanes },
+    )
     this.pinRegistry = new PinWordRegistry()
     // Only the network layer reads drop events, and only for sockets: posting pipe, terminal and
     // device drops would cost every close a message nobody reads.
@@ -1207,6 +1213,9 @@ export class VfsKernelWorkerHost {
     this.config = config
     if (config.eventNotify !== undefined) {
       this.dispatcher.setEventNotify(config.eventNotify)
+      if (this.maxLanesCap !== undefined) {
+        this.supervisor.setMaxLanes(Math.min(this.supervisor.maxLanes, this.maxLanesCap))
+      }
     }
     if (config.bootEpochNs !== undefined) installBootEpoch(config.bootEpochNs)
     if (config.timezone !== undefined) this.engine.setTimezone(config.timezone)
