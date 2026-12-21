@@ -56,6 +56,57 @@ const pattern = /import('keep')/;`
   }
 })
 
+test("Node emission rejects disagreement between Bun's import scanner and Waffle's lexer", async () => {
+  const root = await mkdtemp(join(tmpdir(), "waffle-emission-disagree-"))
+  try {
+    await writeFile(join(root, "dep.ts"), "export const value = 1;")
+    const source = join(root, "index.ts")
+    const code = 'import { value } from "./dep";\nexport const out = value;\n'
+    expect(() =>
+      rewriteNodeImports(code, source, root, {
+        scanImports: () => [{ path: "./dep" }, { path: "./extra" }],
+      }),
+    ).toThrow("Bun import scanner disagrees with Waffle's syntax scanner")
+    expect(() =>
+      rewriteNodeImports(code, source, root, {
+        scanImports: () => [],
+      }),
+    ).toThrow("Bun import scanner disagrees with Waffle's syntax scanner")
+    expect(() =>
+      rewriteNodeImports(code, source, root, {
+        scanImports: () => [{ path: "./other" }],
+      }),
+    ).toThrow("Bun import scanner disagrees with Waffle's syntax scanner")
+    const emitted = rewriteNodeImports(code, source, root, {
+      scanImports: () => [{ path: "node:fs" }, { path: "./dep" }],
+    })
+    expect(emitted).toContain('from "./dep.js"')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("Node emission handles escaped relative specifiers, export-star and dot-preceded import", async () => {
+  const root = await mkdtemp(join(tmpdir(), "waffle-emission-escapes-"))
+  try {
+    await writeFile(join(root, "a.b.ts"), "export const value = 1;")
+    const source = join(root, "index.ts")
+    const code = [
+      'export * from "./a\\x2eb";',
+      'import { value } from "./a\\u002eb";',
+      'const same = obj.import("./keep");',
+      'const dynamic = import("./a\\u{2e}b");',
+    ].join("\n")
+    const emitted = rewriteNodeImports(code, source, root)
+    expect(emitted).toContain('export * from "./a.b.js"')
+    expect(emitted).toContain('import { value } from "./a.b.js"')
+    expect(emitted).toContain('const same = obj.import("./keep")')
+    expect(emitted).toContain('const dynamic = import("./a.b.js")')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("Node loads the dedicated Preview 1 entry without resolving more modules or assets", async () => {
   const entry = await Bun.file(
     new URL("../dist/browser/preview1-worker.js", import.meta.url),
