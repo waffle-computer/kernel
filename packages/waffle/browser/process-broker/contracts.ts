@@ -384,6 +384,8 @@ export interface WorkerLaunchOptions<T extends RuntimeWorkerRequest = RuntimeWor
     | "parkLane"
     | "exitClaimant"
     | "graphics"
+    | "audio"
+    | "media"
   >
   /** Join a memory group. Admission is reserved before the Worker is constructed. */
   memoryGroup?: MemoryGroupLaunch

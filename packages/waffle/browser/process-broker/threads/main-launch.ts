@@ -49,6 +49,7 @@ import {
   type WorkerProcessTransport,
 } from "../../../proc/worker-client.js"
 import { preview1Launch } from "../../../programs/preview1.js"
+import { exposeHardware, hardwareAttachment, hasHardware } from "./hardware-attachment.js"
 import type { GraphicsConnection } from "../../display/protocol.js"
 import type { GuestOperationBinding } from "../../operations/protocol.js"
 import type { WorkerLaunchOptions } from "../contracts.js"
@@ -130,6 +131,7 @@ function recordInPlaceLaunchBytes(
     child.sharedGuest ||
     child.group ||
     options.graphics ||
+    hasHardware(child) ||
     !hasEligibleInPlacePrivateMemory(child.launchMemories)
   ) {
     return
@@ -141,15 +143,16 @@ function recordInPlaceLaunchBytes(
 /**
  * True when a main Worker launch is eligible to take or refill the runtime's single expiring
  * clean built-in main Worker spare. Excludes custom Worker sources, non-built-in launchers,
- * memory groups, shared-memory guests, graphics sessions, and runtimes with exposed services.
+ * memory groups, shared-memory guests, graphics and hardware grants, and runtimes with exposed services.
  */
 export function isMainSpareEligible(
   options: WorkerLaunchOptions,
   sharedGuest: unknown,
   sharedMemory: unknown,
   canSpeculate: boolean,
+  hardware?: Pick<RuntimeChild, "audio" | "media">,
 ): boolean {
-  if (!canSpeculate) return false
+  if (!canSpeculate || (hardware && hasHardware(hardware))) return false
   if (options[preview1Launch] !== true) return false
   if (!isBuiltinPreview1Source(options.worker)) return false
   if (options.memoryGroup || sharedGuest || sharedMemory || options.graphics) return false
@@ -226,6 +229,7 @@ export class MainImageLauncher {
       "socketLanes" | "egress" | "laneProcess" | "lanesStopped" | "handedOut"
     >,
     private readonly lifecycle: {
+      hardware(context: ProcessContext): Pick<RuntimeChild, "audio" | "media">
       mapped(child: MainImage): void
       settlePorts(child: RuntimeChild): void
       attached(contextKey: number): void
@@ -369,10 +373,6 @@ export class MainImageLauncher {
       ...(options.executableName ? { executableName: options.executableName } : {}),
       ...(sharedGuest ? { sharedGuest } : {}),
     }
-    if (supportsContinuation(options, Boolean(sharedGuest), context)) {
-      child.continuation = options
-      child.continuationPin = pinContinuationImage(options.request.module)
-    }
     this.lifecycle.mapped(child)
     return child
   }
@@ -390,6 +390,13 @@ export class MainImageLauncher {
       this.attachNotifications(child, options)
       const attachments = this.mainImageAttachments(child, options, admission.buffers, restore)
       child.attachments = attachments
+      if (
+        !hasHardware(child) &&
+        supportsContinuation(options, Boolean(child.sharedGuest), child.context)
+      ) {
+        child.continuation = options
+        child.continuationPin = pinContinuationImage(options.request.module)
+      }
       return attachments.attach(MAIN_THREAD)
     }
     return admission.attachHeadroom ? admission.attachHeadroom.consume(run) : run()
@@ -469,6 +476,7 @@ export class MainImageLauncher {
         child.sharedGuest,
         undefined,
         this.owners.workers.speculatesMain,
+        child,
       )
     ) {
       return undefined
@@ -526,6 +534,8 @@ export class MainImageLauncher {
       parkLane: posted[AttachmentName.PARK] as SharedArrayBuffer,
       copyControl: threadPark.copyControl,
       exitClaimant: sharedGuest?.exitClaimant,
+      audio: posted.audio,
+      media: posted.media,
       graphics:
         (posted[AttachmentName.GRAPHICS] as GraphicsConnection | undefined) ??
         options.graphics?.connection,
@@ -535,6 +545,7 @@ export class MainImageLauncher {
     }
     const group = child.group?.launch()
     if (group) Object.assign(request, { memoryGroup: group.request })
+    this.exposeLaunchHardware(child)
     child.workerImage!.publish(request, group, operations, events)
     recordInPlaceLaunchBytes(child, options, request)
     this.registerPublishedPipes(child, fsConnection)
@@ -567,9 +578,27 @@ export class MainImageLauncher {
       this.images.laneProcess(transport.pid, child.generation, options.graphics),
       threadPark,
     )
-    if (isMainSpareEligible(options, sharedGuest, undefined, this.owners.workers.speculatesMain)) {
+    if (
+      isMainSpareEligible(
+        options,
+        sharedGuest,
+        undefined,
+        this.owners.workers.speculatesMain,
+        child,
+      )
+    ) {
       this.owners.workers.fillMain(options.worker)
     }
+  }
+
+  private exposeLaunchHardware(child: MainImage): void {
+    if (!hasHardware(child)) return
+    if (
+      !child.builtinPreview1 ||
+      this.options.processesPrivate?.() === false ||
+      this.images.handedOut(child.transport)
+    )
+      exposeHardware(child)
   }
 
   private registerPublishedPipes(child: MainImage, fsConnection: FilesystemConnection): void {
@@ -710,6 +739,12 @@ export class MainImageLauncher {
     // revoke/detach only close that thread's port while close(epoch) releases process-owned SABs.
     if (child.sharedGuest?.threaded && options.graphics) {
       providers.push(graphicsAttachment(options.graphics, this.options.reservations))
+    }
+    // Mint last. The epoch owns rollback even if an earlier provider refuses main.
+    if (child.context && options[preview1Launch] === true) {
+      Object.assign(child, this.lifecycle.hardware(child.context))
+      if (child.audio) providers.push(hardwareAttachment(child.audio, report))
+      if (child.media) providers.push(hardwareAttachment(child.media, report))
     }
     return new ThreadAttachmentEpoch(child.generation, providers, report)
   }
