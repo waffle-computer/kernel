@@ -1,3 +1,4 @@
+import { COMPANION_TRANSFER_BYTES } from "../../../core/control/companion-transfer.js"
 import { continuationImageOf, pinContinuationImage } from "../../../interrupt/companion-store.js"
 import { moduleMemoryDeclarations, threadModuleDeclaration } from "../../../memory/declarations.js"
 import { CompanionTransferResponder } from "../continuation/companion-transfer.js"
@@ -18,7 +19,7 @@ import {
 } from "../../../proc/owner/lane.js"
 import { NET_LANE_BYTES } from "../../net/socket-lane-layout.js"
 import { TERMINAL_ORDER_BYTES, TERMINAL_OUTPUT_BUFFER_BYTES } from "../../terminal-output.js"
-import type { WorkerAdmissions, WorkerAdmission } from "../worker-plan.js"
+import type { MainCompanionPlan, WorkerAdmissions, WorkerAdmission } from "../worker-plan.js"
 import { lostImageReleases, MAIN_THREAD, settleExecLane } from "./main-revocation.js"
 import { MAIN_THREAD_ID } from "../../../proc/directory/arbiter.js"
 import { WorkerImage, type PreparedWorker } from "../worker-image.js"
@@ -505,7 +506,7 @@ export class MainImageLauncher {
       ? probeFork(hooks, this.options.reservations, child.workerImage!, threadPark, events)
       : undefined
     const continuation = qualified
-      ? this.buildContinuationRequest(child, options, executable, threadPark, restore, probe)
+      ? this.buildContinuationRequest(child, options, executable, admission, restore, probe)
       : undefined
     const request = {
       ...options.request,
@@ -589,49 +590,47 @@ export class MainImageLauncher {
     }
   }
 
+  /** Keep a warm module alive through launch, or charge the cold transfer to this image's park. */
+  planCompanion(module: WebAssembly.Module): MainCompanionPlan | undefined {
+    if (!preparedContinuations.has(module)) return
+    const image = continuationImageOf(module)
+    if (!image?.lazyOrdinals.length) return
+    const warm = this.owners.companions.getCached(module)
+    if (warm) return { transferBytes: 0, reserve: () => warm }
+    return {
+      transferBytes: COMPANION_TRANSFER_BYTES,
+      reserve: (park) =>
+        new CompanionTransferResponder(this.options.reservations, park, (signal) => {
+          const hooks = this.host.continuationHooks?.()
+          return this.owners.companions.prepareWhole(module, {
+            hook: hooks?.companionSynthesize,
+            signal,
+            deadlineMs: hooks?.companionDeadlineMs,
+          })
+        }),
+    }
+  }
+
   private buildContinuationRequest(
     child: MainImage,
     options: WorkerLaunchOptions,
     executable: string,
-    threadPark: NonNullable<MainImage["threadPark"]>,
+    admission: WorkerAdmission,
     restore: RestoreSource | undefined,
     probe: ReturnType<typeof probeFork> | undefined,
   ) {
     // Restored threaded children cannot refork and receive neither warm nor cold companion fields.
-    if (restore?.shared) return { executable, restore, probe }
-    const module = options.request.module
-    const image = continuationImageOf(module)
-    if (!image || image.lazyOrdinals.length === 0) return { executable, restore, probe }
-    const warm = this.owners.companions.getCached(module)
-    if (warm) {
-      return {
-        executable,
-        restore,
-        probe,
-        lazyOrdinals: image.lazyOrdinals,
-        wholeCompanionModule: warm,
-      }
+    if (restore?.shared || !child.continuationPin) return { executable, restore, probe }
+    const companion =
+      admission.companion ??
+      this.planCompanion(options.request.module)?.reserve(admission.buffers.threadPark)
+    if (!companion) return { executable, restore, probe }
+    const lazyOrdinals = child.continuationPin.record.lazyOrdinals
+    if (!(companion instanceof CompanionTransferResponder)) {
+      return { executable, restore, probe, lazyOrdinals, wholeCompanionModule: companion }
     }
-    const responder = new CompanionTransferResponder(
-      this.options.reservations,
-      threadPark,
-      (signal) => {
-        const hooks = this.host.continuationHooks?.()
-        return this.owners.companions.prepareWhole(module, {
-          hook: hooks?.companionSynthesize,
-          signal,
-          deadlineMs: hooks?.companionDeadlineMs,
-        })
-      },
-    )
-    child.companionResponder = responder
-    return {
-      executable,
-      restore,
-      probe,
-      lazyOrdinals: image.lazyOrdinals,
-      companionTransfer: responder.sab,
-    }
+    child.companionResponder = companion
+    return { executable, restore, probe, lazyOrdinals, companionTransfer: companion.sab }
   }
 
   /**

@@ -723,6 +723,7 @@ export class ProcessImages {
     transport: WorkerProcessTransport,
   ) {
     const planHost: InPlacePlanHost = {
+      main: this.main,
       filesystem: this.options.filesystem,
       table: this.options.table,
       reservations: this.options.reservations,
