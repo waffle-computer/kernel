@@ -6,6 +6,7 @@ import {
   WasmImportModule,
   WasmWaitImport,
 } from "../../memory/wasm-format.js"
+import { SLEEP_YIELD_RC, WasmSleepImport } from "../control/sleep.js"
 import type { GuestExit } from "../control/guest-exit.js"
 import { forgetHandlerError } from "../control/handler-error.js"
 import type { DescriptorTable } from "../descriptors.js"
@@ -42,6 +43,8 @@ const OWN_DELIVERY: ReadonlySet<string> = new Set([
   WasmForkImport.Exit,
   WasmForkImport.Reserve,
   WasmForkImport.Resume,
+  WasmSleepImport.RESERVE,
+  WasmSleepImport.RESUME,
 ])
 
 /** Wraps the imports of one guest image. */
@@ -90,6 +93,9 @@ export class ImportBoundary {
     const signals = this.opts.signalDispatcher
     const delivers =
       SYSTEM_CALL_MODULES.has(imp.module) && !(runtimeProc && OWN_DELIVERY.has(imp.name))
+    // A withdrawn wait has no syscall result. The matching retry owns delivery.
+    const sleepWait =
+      runtimeProc && (imp.name === WasmSleepImport.READ || imp.name === WasmSleepImport.PPOLL)
     // Supervised waits own their resume gate. Their terminal sentinel must reach
     // the Wasm trap instruction without another, guest-catchable host callback.
     const supervisedWait =
@@ -99,7 +105,7 @@ export class ImportBoundary {
       try {
         guard(imp.name)
         const result = fn(...args)
-        if (supervisedWait) return result
+        if (supervisedWait || (sleepWait && result === SLEEP_YIELD_RC)) return result
         workerWrites?.checkpoint()
         refuse(result)
         if (delivers && signals?.deliveryHinted) signals.dispatchAfterEffect()

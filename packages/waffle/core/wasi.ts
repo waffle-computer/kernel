@@ -11,7 +11,12 @@ import {
   type OpenedDescriptor,
   type OpenedResource,
 } from "./wasi/descriptor-call.js"
-import { finishStreamWrite, readStream, writeStream } from "./wasi/stream-transfer.js"
+import {
+  finishStreamWrite,
+  readStream,
+  writeStream,
+  type TerminalRead,
+} from "./wasi/stream-transfer.js"
 import { FIRST_PREOPEN_FD } from "./fd-numbering.js"
 import {
   RIGHTS_ALL,
@@ -1024,6 +1029,39 @@ export class Wasi {
       )
   }
 
+  /** Both read ABIs use the same grant, iovec checks, result write and SYS restart. */
+  fdRead(
+    fd: number,
+    iovs: number,
+    count: number,
+    nreadPtr: number,
+    terminalRead?: TerminalRead,
+  ): number {
+    return withDescriptor(this.descriptors, fd, RIGHT_FD_READ, (entry) => {
+      if (!isOpenedDescriptor(entry)) return EBADF
+      const { resource } = entry
+      if (resource.kind === NodeKinds.DIRECTORY) return EISDIR
+      if (resource.kind === NodeKinds.SOCKET) {
+        return this.runSocketIo(iovs, count, nreadPtr, (chunks) =>
+          (resource.fdflags ?? 0) & FDFLAG_NONBLOCK
+            ? (resource.tryRead?.(chunks) ?? -ENOTSUP)
+            : resource.read(chunks),
+        )
+      }
+      if (resource.kind === NodeKinds.FILE) {
+        return this.runInterruptibleIo(
+          () => this.readIn(resource, this.iovecs(iovs, count), null),
+          nreadPtr,
+        )
+      }
+      return this.runInterruptibleIo(() => {
+        const chunks = this.checkedIovecs(iovs, count, nreadPtr)
+        if (typeof chunks === "number") return -chunks
+        return readStream(this.opts, this.descriptors, entry, resource, chunks, terminalRead)
+      }, nreadPtr)
+    })
+  }
+
   private functions() {
     const sizes = (list: Uint8Array[], countPtr: number, sizePtr: number) => {
       const view = this.view()
@@ -1215,31 +1253,8 @@ export class Wasi {
         writePathBytes(entry.preopen, this.state.memory.range(ptr, len))
         return SUCCESS
       },
-      fd_read: this.entryCall(
-        RIGHT_FD_READ,
-        (entry, iovs: number, count: number, nreadPtr: number) => {
-          const { resource } = entry
-          if (resource.kind === NodeKinds.DIRECTORY) return EISDIR
-          if (resource.kind === NodeKinds.SOCKET) {
-            return this.runSocketIo(iovs, count, nreadPtr, (chunks) =>
-              (resource.fdflags ?? 0) & FDFLAG_NONBLOCK
-                ? (resource.tryRead?.(chunks) ?? -ENOTSUP)
-                : resource.read(chunks),
-            )
-          }
-          if (resource.kind === NodeKinds.FILE) {
-            return this.runInterruptibleIo(
-              () => this.readIn(resource, this.iovecs(iovs, count), null),
-              nreadPtr,
-            )
-          }
-          return this.runInterruptibleIo(() => {
-            const chunks = this.checkedIovecs(iovs, count, nreadPtr)
-            if (typeof chunks === "number") return -chunks
-            return readStream(this.opts, this.descriptors, entry, resource, chunks)
-          }, nreadPtr)
-        },
-      ),
+      fd_read: (fd: number, iovs: number, count: number, out: number) =>
+        this.fdRead(fd, iovs, count, out),
       fd_readdir: this.descriptorCall(
         RIGHT_FD_READDIR,
         (resource, buf: number, bufLen: number, cookie: bigint, usedPtr: number) => {

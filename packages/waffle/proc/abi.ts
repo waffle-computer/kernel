@@ -113,9 +113,9 @@ import type { ClaimedSignalInfo } from "./owner/timer-codec.js"
 import type { ThreadSignalWaitClaim } from "./owner/thread-codec.ts"
 import { readOutcome } from "./outcome.js"
 import { WasiExit } from "../core/wasi.js"
+import { createSleepImports, type SleepHost } from "./abi/sleep.js"
 import { microsToNs } from "../core/control/clock-ticks.js"
 import type { CpuClock } from "../core/control/cpu-clock.js"
-import type { SupportedClock } from "../core/wasi/constants.js"
 
 const UNREGISTERED_JOB_WAIT_MS = 10
 /** `children_cpu_time` writes nanoseconds as a u64. */
@@ -346,7 +346,7 @@ export class SecondaryTask {
   }
 }
 
-export interface ProcessABIOptions {
+export interface ProcessABIOptions extends SleepHost {
   readonly reopenRoot?: () => Descriptor | undefined
   processIdentity: LogicalProcessIdentity
   /** Optional zero-service live parent PID reader for booted OS processes (orphan reparenting). */
@@ -382,8 +382,6 @@ export interface ProcessABIOptions {
   /** Fatal-only wait hook (never parks on job stop); used while waiting for committed exec replacement or owner spawn. */
   waitFatal?(milliseconds: number, word: ControlCells, expected: number): void
   now?(): number
-  /** Optional deterministic nanosecond clock override for `clock_nanosleep` unit tests. */
-  nowNs?(clockId: SupportedClock): bigint
   /** Poll kind 7: a memory group FUTEX watch by id. Undefined for an unknown watch. */
   futexReady?(id: number): boolean | undefined
   /** Returns true when this image is job-stopped; used to cancel unclaimed spawns before parking. */
@@ -733,6 +731,7 @@ export class ProcessABI {
             outCountPtr,
           ),
         ),
+      ...createSleepImports(options, this.signalBackend, (op) => this.result(op)),
       ...signalImports,
     })
   }

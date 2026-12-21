@@ -2,6 +2,7 @@ import { type ControlCells, controlLoad, controlWait } from "../control/cells.js
 import { rethrowStackExhaustion } from "../../proc/intrinsics/core.js"
 import { NodeKinds } from "../node-kinds.js"
 import { CLOCK_MONOTONIC, nowNs } from "./constants.js"
+import type { SleepDeadline } from "./sleep-deadline.js"
 import { nextChunkDelayMs } from "./timer-math.js"
 
 const Int32ArrayConstructor = Int32Array
@@ -305,6 +306,8 @@ export interface UnifiedWaitLoopOptions<T> {
    * from the interrupted wait, so that wait takes it first.
    */
   readonly readyBeforeSignal?: boolean
+  /** Only the opt-in terminal poll may withdraw while parked. */
+  readonly sleepDeadline?: SleepDeadline | undefined
   /** Absolute monotonic deadline in nanoseconds (`undefined` for unbounded wait). */
   readonly deadlineNs?: bigint | undefined
   /** Monotonic clock reader in nanoseconds (injectable for tests; defaults to `CLOCK_MONOTONIC`). */
@@ -462,6 +465,7 @@ function runParkPass<T>(
   const step = probeAndResolveRemaining(options, fsSeqBefore, readNowNs)
   if (step.done) return step.outcome
   const { remainingMs, result } = step
+  options.sleepDeadline?.arm()
   // Sample park AFTER probes so VFS/net RPC reply bumps during probes never cause self-waking spins.
   const sleepSeq = controlLoad(selected.word, 0)
   // Post-sample seq-cst Dekker re-checks for every park-only publisher:
@@ -487,7 +491,8 @@ function runParkPass<T>(
     result.hasUnregisteredAdapter || useFsWake
       ? Math.min(remainingMs, UNREGISTERED_ADAPTER_RECHECK_MS)
       : remainingMs
-  parkWord(sleepWord, expected, capMs, options.wait)
+  const delay = options.sleepDeadline?.beforePark(capMs) ?? capMs
+  parkWord(sleepWord, expected, delay, options.wait)
   return undefined
 }
 
@@ -540,6 +545,7 @@ export function runUnifiedWaitLoop<T>(options: UnifiedWaitLoopOptions<T>): WaitL
       if (outcome !== undefined) return outcome
     }
   } finally {
+    options.sleepDeadline?.disarm()
     options.cleanup?.()
   }
 }

@@ -7,11 +7,14 @@ import { isInstance } from "../intrinsics.ts"
 import type { DecodedTtyEndpoint, OwnerTtyTransport, TtyEndpoint } from "./endpoint.js"
 
 /** What adopting a terminal needs of a lane's owner transport. */
-type RelayedTerminalTransport = Pick<OwnerTtyTransport, "close" | "describe" | "wrapEndpoint">
+type RelayedTerminalTransport = Pick<
+  OwnerTtyTransport,
+  "close" | "describe" | "wrapRelayedEndpoint"
+>
 
 /**
  * Install the terminal materializer of a lane that adopts its process's descriptors from another
- * realm (a thread): an adopted terminal slot whose hold the kernel keeps for the process is served
+ * realm (a thread or a restored image): an adopted terminal slot whose hold the kernel keeps for the process is served
  * through this lane's own owner request area (`tty`), as a view that holds nothing itself. The
  * owner checks the process holds the endpoint before it describes it. The owner keeps the hold per
  * process, so the lane that closes the last slot gives it back, whichever lane installed it.
@@ -42,8 +45,8 @@ function relayedTerminal(slot: AdoptedSlot, tty: RelayedTerminalTransport): Stre
 }
 
 /**
- * A relayed terminal reads and writes its opener's shared fdflags cell via F_GETFL/F_SETFL on its
- * kernel slot handle, as a relayed pipe end does. Only the owner reaches the endpoint by the
+ * A relayed terminal uses F_GETFL/F_SETFL on its kernel slot handle, so the new view needs no
+ * shared fdflags cell. Only the owner reaches the endpoint by the
  * process's hold, so spawn and an explicit exec cannot carry it; an exact exec or fork snapshot
  * does.
  */
@@ -52,7 +55,7 @@ function relayedView(
   tty: RelayedTerminalTransport,
   handle: FileHandle,
 ): TtyEndpoint {
-  const view = tty.wrapEndpoint(described, 0).relayedView(handle)
+  const view = tty.wrapRelayedEndpoint(described, handle)
   view.withHandle = (next) => relayedView(described, tty, next)
   return markUnmappableEndpoint(view, UnmappableEndpoint.SNAPSHOT)
 }
