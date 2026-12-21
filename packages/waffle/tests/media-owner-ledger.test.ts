@@ -449,7 +449,7 @@ describe("MediaOwner lifecycle, fence teardown, and shared-memory ledger account
     })
     try {
       const control = new Int32Array(grant.connection.shared.control, 0, 16)
-      Atomics.store(control, OpenControl.claim, OpenClaim.opening)
+      Atomics.store(control, OpenControl.claim, grant.connection.claimToken)
       grant.connection.port.postMessage({ type: "open", id: 1 })
       await flushMicrotasks(4)
       expect(Atomics.load(control, OpenControl.status)).toBe(OpenStatus.open)
@@ -457,7 +457,7 @@ describe("MediaOwner lifecycle, fence teardown, and shared-memory ledger account
       // Post CANCEL_OPEN while Worker hasn't processed it yet: claim MUST stay opening!
       grant.connection.port.postMessage({ type: "cancel-open", id: 1 })
       await flushMicrotasks(4)
-      expect(Atomics.load(control, OpenControl.claim)).toBe(OpenClaim.opening)
+      expect(Atomics.load(control, OpenControl.claim)).toBe(grant.connection.claimToken)
       expect(releaseWorkerCancel).toBeDefined()
 
       // Deliver CANCEL_OPEN to Worker -> status resets to pending AND claim resets to unopened!
@@ -735,7 +735,9 @@ test("a secondary media Worker can open and detach while the first thread keeps 
     expect(owner.media.workerStarted).toBe(false)
     worker.onmessage = (event) => opened.resolve(event.data)
     worker.onerror = opened.reject
-    worker.postMessage({ ...grant.connection, port: second.port }, [second.port])
+    worker.postMessage({ ...grant.connection, port: second.port, claimToken: second.claimToken }, [
+      second.port,
+    ])
     expect(await opened.promise).toEqual({ status: 0, connId: id })
     second.revoke()
     second.revoke()
@@ -767,6 +769,25 @@ test("a secondary media Worker can open and detach while the first thread keeps 
   expect(runtime.snapshot().debtBytes).toBe(0)
 })
 
+test("exit between claiming media and posting OPEN releases only the dead thread's claim", async () => {
+  const { owner, grant, control, claim, host } = threadedGrant()
+  const first = grant.attachThread()
+  const bystander = grant.attachThread()
+  try {
+    Atomics.store(control, OpenControl.claim, first.claimToken)
+    bystander.revoke()
+    expect(claim()).toBe(first.claimToken)
+    first.revoke()
+    expect(claim()).toBe(OpenClaim.unopened)
+    expect(host.events).toHaveLength(0)
+  } finally {
+    first.port.close()
+    bystander.port.close()
+    await owner.dispose()
+    grant.settleGuestStop({ everPosted: true, guestProven: true, exposed: false })
+  }
+})
+
 test("only the opening port can cancel, including detach before and after OPEN delivery", async () => {
   const { owner, grant, control, claim, status, host, id } = threadedGrant()
   const first = grant.attachThread()
@@ -781,12 +802,18 @@ test("only the opening port can cancel, including detach before and after OPEN d
     expect(owner.media.workerStarted).toBe(false)
 
     const bystander = grant.attachThread()
-    Atomics.store(control, OpenControl.claim, OpenClaim.opening)
+    Atomics.store(control, OpenControl.claim, second.claimToken)
     second.port.postMessage({ type: MediaMessageType.OPEN, id })
     bystander.revoke()
     bystander.port.close()
     await waitForMedia(() => status() === OpenStatus.open)
-    expect(claim()).toBe(OpenClaim.opening)
+    expect(claim()).toBe(second.claimToken)
+    const reader = new GuestMediaDriver({
+      ...grant.connection,
+      port: survivor.port,
+      claimToken: survivor.claimToken,
+    })
+    expect(reader.close(id)).toBe(MEDIA_ERRNO.badf)
     const exiting = grant.attachThread()
     exiting.port.close()
     exiting.revoke()
@@ -801,13 +828,17 @@ test("only the opening port can cancel, including detach before and after OPEN d
     await waitForMedia(() => claim() === OpenClaim.unopened)
     expect(status()).toBe(OpenStatus.pending)
     expect(host.events.filter((event) => event === "to-worker:cancel-open")).toHaveLength(1)
-    Atomics.store(control, OpenControl.claim, OpenClaim.opening)
+    Atomics.store(control, OpenControl.claim, survivor.claimToken)
     survivor.port.postMessage({ type: MediaMessageType.OPEN, id })
     await waitForMedia(() => status() === OpenStatus.open)
     Atomics.store(control, OpenControl.claim, OpenClaim.open)
     grant.dispose()
     const late = grant.attachThread()
-    const driver = new GuestMediaDriver({ ...grant.connection, port: late.port })
+    const driver = new GuestMediaDriver({
+      ...grant.connection,
+      port: late.port,
+      claimToken: late.claimToken,
+    })
     expect(driver.open().status).toBe(MEDIA_ERRNO.pipe)
     late.closeUnposted()
     await grant.retired()

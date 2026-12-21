@@ -274,8 +274,13 @@ export interface SharedMediaBacking {
   readonly downloadArena: SharedArrayBuffer
 }
 
+/** A pending media claim identifies the opening port. Settled OpenClaim values are nonnegative. */
+export const FIRST_MEDIA_CLAIM = -1
+export const LAST_MEDIA_CLAIM = -0x80000000
+
 /** Cloneable launch authority passed into a guest Worker. */
 export interface MediaConnection {
+  readonly claimToken: number
   readonly port: MessagePort
   readonly revocation: SharedArrayBuffer
   readonly shared: SharedMediaBacking

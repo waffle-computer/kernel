@@ -34,6 +34,7 @@ import {
 } from "../worker/source.js"
 import { MediaArena } from "./arena.js"
 import {
+  FIRST_MEDIA_CLAIM,
   MEDIA_ARENA_LAYOUT,
   MEDIA_ERRNO,
   MEDIA_LIMITS,
@@ -245,6 +246,12 @@ const handoff = new GrantHandoff<MediaGrant, OwnedMediaGrant>((grant) => {
 /** Private handoff. The claimant must settle charges after guest and service retirement. */
 export function claimMediaGrant(grant: MediaGrant): OwnedMediaGrant {
   return handoff.claim(grant)
+}
+
+function clearOpeningClaim(control: Int32Array): void {
+  const claim = Atomics.load(control, OpenControl.claim)
+  if (claim <= FIRST_MEDIA_CLAIM)
+    Atomics.compareExchange(control, OpenControl.claim, claim, OpenClaim.unopened)
 }
 
 function publishGrantTerminal(grant: GrantRecord, reason: number): void {
@@ -514,12 +521,7 @@ export function createMediaOwner(
         target.grantsOnWorker.delete(grant)
         grant.workerHost = undefined
         grant.ports.releaseOpener()
-        Atomics.compareExchange(
-          grant.control,
-          OpenControl.claim,
-          OpenClaim.opening,
-          OpenClaim.unopened,
-        )
+        clearOpeningClaim(grant.control)
         return
       }
       case MediaServiceMessageType.OPENED:
@@ -590,12 +592,7 @@ export function createMediaOwner(
     const target = grant.workerHost
     if (!target) {
       if (grant.state === "live") {
-        Atomics.compareExchange(
-          grant.control,
-          OpenControl.claim,
-          OpenClaim.opening,
-          OpenClaim.unopened,
-        )
+        clearOpeningClaim(grant.control)
       }
       return
     }
@@ -662,7 +659,7 @@ export function createMediaOwner(
     const exposed = grantOptions.exposed
     const allocated: AllocatedBuffer[] = []
     const ports = new MediaThreadPorts({
-      opening: () => Atomics.load(record.control, OpenControl.claim) === OpenClaim.opening,
+      claim: () => Atomics.load(record.control, OpenControl.claim),
       closed: () => Atomics.load(record.control, OpenControl.claim) === OpenClaim.closed,
       open: () => openConnection(record),
       cancel: () => cancelOpen(record),
@@ -752,6 +749,7 @@ export function createMediaOwner(
 
     const connection: MediaConnection = Object.freeze({
       port: ports.initialPort,
+      claimToken: FIRST_MEDIA_CLAIM,
       revocation: revocationSab,
       shared,
     })

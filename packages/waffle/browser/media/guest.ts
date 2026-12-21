@@ -44,6 +44,7 @@ import {
 } from "../../proc/intrinsics.js"
 import { MediaArena } from "./arena.js"
 import {
+  FIRST_MEDIA_CLAIM,
   MEDIA_ARENA_LAYOUT,
   MEDIA_ERRNO,
   MediaArenaRole,
@@ -360,7 +361,7 @@ export function createMediaGuest(
         entry.control,
         OpenControl.claim,
         OpenClaim.unopened,
-        OpenClaim.opening,
+        connection.claimToken,
       )
       if (previous !== OpenClaim.unopened) return contendingOpenErrno(previous)
       try {
@@ -376,7 +377,7 @@ export function createMediaGuest(
         atomicsCompareExchange(
           entry.control,
           OpenControl.claim,
-          OpenClaim.opening,
+          connection.claimToken,
           OpenClaim.failed,
         )
         return atomicsLoad(entry.control, OpenControl.status)
@@ -401,12 +402,18 @@ export function createMediaGuest(
         atomicsCompareExchange(
           entry.control,
           OpenControl.claim,
-          OpenClaim.opening,
+          connection.claimToken,
           OpenClaim.failed,
         )
         return status
       }
-      atomicsCompareExchange(entry.control, OpenControl.claim, OpenClaim.opening, OpenClaim.open)
+      const claimed = atomicsCompareExchange(
+        entry.control,
+        OpenControl.claim,
+        connection.claimToken,
+        OpenClaim.open,
+      )
+      if (claimed !== connection.claimToken) return MEDIA_ERRNO.pipe
       dataViewSetUint32(output, 0, shared.id, true)
       return 0
     },
@@ -414,12 +421,10 @@ export function createMediaGuest(
     get(id: number): GuestMediaConnection {
       if (id !== shared.id) throw new ProcessError(EBADF, "Unknown media connection")
       const claim = atomicsLoad(entry.control, OpenControl.claim)
-      if (claim === OpenClaim.unopened || claim === OpenClaim.failed) {
-        throw new ProcessError(EBADF, "Unknown media connection")
-      }
       if (
-        claim === OpenClaim.opening &&
-        atomicsLoad(entry.control, OpenControl.status) === OpenStatus.pending
+        claim === OpenClaim.unopened ||
+        claim === OpenClaim.failed ||
+        claim <= FIRST_MEDIA_CLAIM
       ) {
         throw new ProcessError(EBADF, "Unknown media connection")
       }
@@ -432,19 +437,14 @@ export function createMediaGuest(
       const claim = atomicsLoad(entry.control, OpenControl.claim)
       if (claim === OpenClaim.unopened || claim === OpenClaim.failed) return -EBADF
       if (claim === OpenClaim.closed) return 0
-      if (
-        claim === OpenClaim.opening &&
-        atomicsLoad(entry.control, OpenControl.status) === OpenStatus.pending
-      ) {
-        return -EBADF
-      }
+      if (claim <= FIRST_MEDIA_CLAIM) return -EBADF
       retireShared(terminalReason, false)
       return 0
     },
 
     dispose(reason: number): void {
       const claim = atomicsLoad(entry.control, OpenControl.claim)
-      if (claim === OpenClaim.open || claim === OpenClaim.opening) retireShared(reason, true)
+      if (claim === OpenClaim.open || claim <= FIRST_MEDIA_CLAIM) retireShared(reason, true)
     },
   }
 
