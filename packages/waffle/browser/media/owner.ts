@@ -554,6 +554,13 @@ export function createMediaOwner(
       finalizeGrant(grant, true)
       return
     }
+    // Revocation is visible now. A forwarding Worker can call dispose() inside its
+    // OPEN post. Let that post return or fail before the service can see REVOKE.
+    queueMicrotask(() => retirePostedGrant(grant, target))
+  }
+
+  const retirePostedGrant = (grant: GrantRecord, target: ServiceHostState): void => {
+    if (grant.state === "retired") return
     if (target.phase !== "live") {
       // Bound to a closing/failed Worker: wait for forced retirement to settle it as failed,
       // or mark unproven immediately if that Worker already finished failing.

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { createMediaOwner, claimMediaGrant, type OwnedMediaGrant } from "../browser/media/owner.js"
 import { MediaMessageType, MediaServiceMessageType } from "../browser/media/protocol.js"
-import { OpenControl, OpenStatus } from "../browser/display/protocol.js"
+import { GrantRevocation, OpenControl, OpenStatus } from "../browser/display/protocol.js"
 import {
   SharedMemoryLedger,
   bytes,
@@ -16,7 +16,7 @@ afterEach(async () => {
   while (cleanup.length) await cleanup.pop()!()
 })
 
-function setup(starting?: () => void) {
+function setup(starting?: () => void, opening?: () => void) {
   const host = createInProcessMediaHost({ env: createFakeCodecController().env })
   const platform = declareSharedMemoryPlatform({
     kind: "bounded",
@@ -37,8 +37,10 @@ function setup(starting?: () => void) {
       const post = worker.postMessage.bind(worker)
       worker.postMessage = (message) => {
         if (message.type === MediaServiceMessageType.BOOTSTRAP) held.push(message.readers)
-        if (message.type === MediaServiceMessageType.OPEN)
+        if (message.type === MediaServiceMessageType.OPEN) {
           held.push(message.shared.uploadArena, message.shared.downloadArena)
+          opening?.()
+        }
         post(message)
         started.resolve()
       }
@@ -128,4 +130,40 @@ test("session options are captured before a command can issue a grant", async ()
     await grant.retired()
   }
   expect(reads).toBe(1)
+})
+
+test("disposal inside a forwarding OPEN retires the published connection before acknowledgement", async () => {
+  let revokedDuringPost = false
+  const { owner, host } = setup(undefined, () => {
+    session.dispose()
+    revokedDuringPost =
+      Atomics.load(new Int32Array(grant.connection.revocation), GrantRevocation.flag) ===
+      GrantRevocation.revoked
+  })
+  const session = owner.publicMedia.createMediaSession()
+  const grant = claimMediaGrant(session.grant())
+  const control = open(grant)
+  // The guest exits without performing another operation or closing the connection.
+  await grant.retired()
+  expect(revokedDuringPost).toBe(true)
+  expect(grant.serviceProven()).toBe(true)
+  expect(host.events.indexOf("to-worker:open")).toBeLessThan(
+    host.events.indexOf("to-worker:revoke"),
+  )
+  expect(Atomics.load(control, OpenControl.status)).toBeLessThan(0)
+  await retire(grant)
+})
+
+test("a forwarding OPEN that revokes and throws cannot prove retirement", async () => {
+  const { owner, host } = setup(undefined, () => {
+    session.dispose()
+    throw new Error("OPEN delivery failed")
+  })
+  const session = owner.publicMedia.createMediaSession()
+  const grant = claimMediaGrant(session.grant())
+  open(grant)
+  await grant.retired()
+  expect(grant.serviceProven()).toBe(false)
+  expect(owner.retained()).toBe(true)
+  expect(host.events).not.toContain("to-worker:revoke")
 })
