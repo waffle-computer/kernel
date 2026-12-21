@@ -1010,6 +1010,37 @@ describe("SAB Slice S3: Pool 2 — Guest owner areas (cap 8, <= 32 KiB zeroed, C
     expect(npBodyCharge.charged).toBe(true)
   })
 
+  const expectExposedAreaReleasedOnFinalization = (
+    env: ReturnType<typeof setupChargedOwner>,
+    laneCharge: { readonly charged: boolean },
+    bodyCharge: { readonly charged: boolean },
+  ) => {
+    env.host.dispose()
+    env.reservations.dispose()
+    expect(laneCharge.charged).toBe(true)
+    expect(bodyCharge.charged).toBe(true)
+    expect(
+      countHoldersByState(env.ledger, "control", ChargeState.AwaitingCollection, OWNER_LANE_BYTES),
+    ).toBe(1)
+    expect(
+      countHoldersByState(
+        env.ledger,
+        "control",
+        ChargeState.AwaitingCollection,
+        OWNER_BODY_MAX_BYTES,
+      ),
+    ).toBe(1)
+    expect(env.ledger.snapshot().awaitingReleaseBytes).toBe(
+      GUEST_AREA_BYTES + env.host.fault.byteLength + env.host.doorbell.byteLength,
+    )
+
+    env.finalizer.fireAll()
+    expect(laneCharge.charged).toBe(false)
+    expect(bodyCharge.charged).toBe(false)
+    expect(env.ledger.snapshot().reservedBytes).toBe(0)
+    expect(env.ledger.snapshot().awaitingReleaseBytes).toBe(0)
+  }
+
   test("exposed guest areas stay charged until finalization for both initial non-private and late exposeAreas()", async () => {
     const verifyExposedLifetime = async (lateHandout: boolean) => {
       const env = setupChargedOwner(lateHandout ? {} : { isPrivate: () => false })
@@ -1056,36 +1087,7 @@ describe("SAB Slice S3: Pool 2 — Guest owner areas (cap 8, <= 32 KiB zeroed, C
       expect(bodyCharge.charged).toBe(true)
 
       // Disposal moves both 131,096 B buffers to AwaitingCollection without releasing until finalization.
-      env.host.dispose()
-      env.reservations.dispose()
-      expect(laneCharge.charged).toBe(true)
-      expect(bodyCharge.charged).toBe(true)
-      expect(
-        countHoldersByState(
-          env.ledger,
-          "control",
-          ChargeState.AwaitingCollection,
-          OWNER_LANE_BYTES,
-        ),
-      ).toBe(1)
-      expect(
-        countHoldersByState(
-          env.ledger,
-          "control",
-          ChargeState.AwaitingCollection,
-          OWNER_BODY_MAX_BYTES,
-        ),
-      ).toBe(1)
-      expect(env.ledger.snapshot().awaitingReleaseBytes).toBe(
-        GUEST_AREA_BYTES + env.host.fault.byteLength + env.host.doorbell.byteLength,
-      )
-
-      // Finalization receipts clear both exposed buffers cleanly.
-      env.finalizer.fireAll()
-      expect(laneCharge.charged).toBe(false)
-      expect(bodyCharge.charged).toBe(false)
-      expect(env.ledger.snapshot().reservedBytes).toBe(0)
-      expect(env.ledger.snapshot().awaitingReleaseBytes).toBe(0)
+      expectExposedAreaReleasedOnFinalization(env, laneCharge, bodyCharge)
     }
 
     await verifyExposedLifetime(false)
@@ -1124,31 +1126,7 @@ describe("SAB Slice S3: Pool 2 — Guest owner areas (cap 8, <= 32 KiB zeroed, C
     expect(bodyCharge.charged).toBe(true)
 
     // Disposal moves the full 131,096 B idle-at-exposure pair to AwaitingCollection until GC.
-    env.host.dispose()
-    env.reservations.dispose()
-    expect(laneCharge.charged).toBe(true)
-    expect(bodyCharge.charged).toBe(true)
-    expect(
-      countHoldersByState(env.ledger, "control", ChargeState.AwaitingCollection, OWNER_LANE_BYTES),
-    ).toBe(1)
-    expect(
-      countHoldersByState(
-        env.ledger,
-        "control",
-        ChargeState.AwaitingCollection,
-        OWNER_BODY_MAX_BYTES,
-      ),
-    ).toBe(1)
-    expect(env.ledger.snapshot().awaitingReleaseBytes).toBe(
-      GUEST_AREA_BYTES + env.host.fault.byteLength + env.host.doorbell.byteLength,
-    )
-
-    // Finalization receipts clear both exposed buffers cleanly.
-    env.finalizer.fireAll()
-    expect(laneCharge.charged).toBe(false)
-    expect(bodyCharge.charged).toBe(false)
-    expect(env.ledger.snapshot().reservedBytes).toBe(0)
-    expect(env.ledger.snapshot().awaitingReleaseBytes).toBe(0)
+    expectExposedAreaReleasedOnFinalization(env, laneCharge, bodyCharge)
   })
 
   test("unproven guest stop records permanent 131,096 B debt while still-pending proof stays held without premature debt", async () => {
