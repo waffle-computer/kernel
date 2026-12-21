@@ -113,7 +113,7 @@ import type { ClaimedSignalInfo } from "./owner/timer-codec.js"
 import type { ThreadSignalWaitClaim } from "./owner/thread-codec.ts"
 import { readOutcome } from "./outcome.js"
 import { WasiExit } from "../core/wasi.js"
-import { createSleepImports, type SleepHost } from "./abi/sleep.js"
+import type { createSleepImports, SleepHost } from "./abi/sleep.js"
 import { microsToNs } from "../core/control/clock-ticks.js"
 import type { CpuClock } from "../core/control/cpu-clock.js"
 
@@ -347,6 +347,8 @@ export class SecondaryTask {
 }
 
 export interface ProcessABIOptions extends SleepHost {
+  /** The waits of an image that can sleep. Any other image keeps the plain ones it started with. */
+  readonly sleepImports?: typeof createSleepImports
   readonly reopenRoot?: () => Descriptor | undefined
   processIdentity: LogicalProcessIdentity
   /** Optional zero-service live parent PID reader for booted OS processes (orphan reparenting). */
@@ -731,7 +733,7 @@ export class ProcessABI {
             outCountPtr,
           ),
         ),
-      ...createSleepImports(options, this.signalBackend, (op) => this.result(op)),
+      ...options.sleepImports?.(options, this.signalBackend, (op) => this.result(op)),
       ...signalImports,
     })
   }

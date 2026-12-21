@@ -30,7 +30,8 @@ export function loadWorkerLibcProfile(
 
 /**
  * Kick off all lazy Worker bootstrap modules concurrently alongside `processModules` and
- * `relays`, while keeping non-forking and non-libc-profile programs free of those chunks.
+ * `relays`, while keeping programs that never fork, sleep or use the libc profile free of those
+ * chunks.
  */
 export function loadBootstrapModules<R extends RuntimeWorkerRequest>(
   req: R,
@@ -42,18 +43,21 @@ export function loadBootstrapModules<R extends RuntimeWorkerRequest>(
   const supervisedWaits = loadSupervisedWaits(req)
   const continuation = canResumeCommand(req, executor) ? import("./continuation.js") : undefined
   const restore = req.continuation?.restore && continuation ? import("./restore.js") : undefined
+  const sleep = req.sleepControl && continuation ? import("./sleep.js") : undefined
   const libcProfile = executor.kind !== "host" ? loadWorkerLibcProfile(req.module) : undefined
   continuation?.catch(() => {})
   restore?.catch(() => {})
+  sleep?.catch(() => {})
   background.push(
     processModules?.client,
     processModules?.host,
     supervisedWaits,
     continuation,
     restore,
+    sleep,
     libcProfile,
   )
-  return { processModules, supervisedWaits, continuation, restore, libcProfile }
+  return { processModules, supervisedWaits, continuation, restore, sleep, libcProfile }
 }
 
 /**

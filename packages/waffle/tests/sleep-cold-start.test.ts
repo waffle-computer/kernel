@@ -21,6 +21,8 @@ const HANG_MS = 60_000
 const TEST_MS = 150_000
 const SHELL = "/bin/shell"
 const ORDINARY = "/bin/ordinary"
+const EXEC = "/bin/exec"
+const PLAIN = "/bin/plain"
 /** Live program images that 512 MiB holds, one 64 MiB control grant each. */
 const ROOM = 7
 const LINE = "Q\n"
@@ -39,6 +41,40 @@ const ordinaryWat = `(module
   (data (i32.const 256) "\\00\\02\\00\\00\\07\\00\\00\\00")
   (func (export "_start")
     (drop (call $read (i32.const 0) (i32.const 256) (i32.const 1) (i32.const 280)))
+    (call $exit (i32.load8_u (i32.const 512)))))`
+
+/** Replaces itself with the shell. */
+const execRequest = JSON.stringify({
+  executable: SHELL,
+  argv: [SHELL],
+  env: {},
+  cwd: "/",
+  fds: [],
+  exactDescriptors: true,
+})
+const execWat = `(module
+  (import "runtime_proc" "exec" (func $exec (param i32 i32) (result i32)))
+  (memory (export "memory") 1 1)
+  (data (i32.const 64) "${execRequest.replaceAll('"', '\\"')}")
+  (func (export "_start")
+    (drop (call $exec (i32.const 64) (i32.const ${execRequest.length})))
+    unreachable))`
+
+/** Waits for its terminal with both sleep-capable calls, but has no way to sleep. */
+const plainWat = `(module
+  (import "runtime_proc" "sleep_ppoll" (func $poll (param i32 i32 i32 i32 i32) (result i32)))
+  (import "runtime_proc" "sleep_read" (func $read (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+  (memory (export "memory") 2 4)
+  (data (i32.const 256) "\\00\\02\\00\\00\\07\\00\\00\\00")
+  (data (i32.const 776) "\\01")
+  (func (export "_start")
+    (if (call $poll (i32.const 768) (i32.const 832) (i32.const 1) (i32.const 896) (i32.const 0))
+      (then unreachable))
+    (if (i32.ne (i32.load (i32.const 896)) (i32.const 1)) (then unreachable))
+    (if (i32.ne (call $read (i32.const 99) (i32.const 256) (i32.const 1) (i32.const 280)) (i32.const -8))
+      (then unreachable))
+    (if (call $read (i32.const 0) (i32.const 256) (i32.const 1) (i32.const 280)) (then unreachable))
     (call $exit (i32.load8_u (i32.const 512)))))`
 
 /** Counts the program images that told the page they can sleep. */
@@ -77,24 +113,28 @@ function open(runtime: Runtime, path: string) {
 interface Stage {
   readonly runtime: Runtime
   readonly ledger: SharedMemoryLedger
-  readonly programs: ReturnType<typeof watchPrograms>
+  readonly images: ReturnType<typeof watchPrograms>
 }
 
 async function stage(run: (stage: Stage) => Promise<void>) {
   const shell = await prepareSleepLeaf()
-  const ordinary = await compileWat("ordinary.wat", ordinaryWat)
+  const guests = [
+    { path: ORDINARY, bytes: await compileWat("ordinary.wat", ordinaryWat) },
+    { path: EXEC, bytes: await compileWat("exec.wat", execWat) },
+    { path: PLAIN, bytes: await compileWat("plain.wat", plainWat) },
+  ]
   await withIsolatedLedger(platform, async ({ ledger }) => {
-    const programs = watchPrograms()
+    const images = watchPrograms()
     const runtime = createRuntime({ sharedMemory: platform, filesystem: { storage: "memory" } })
     try {
-      const installed = [
+      const programs = [
         { path: SHELL, source: async () => shell.bytes, prepared: shell.receipt },
-        { path: ORDINARY, source: async () => ordinary },
+        ...guests.map(({ path, bytes }) => ({ path, source: async () => bytes })),
       ]
-      await installPrograms(runtime, [defineProgramPackage({ name: "cold", programs: installed })])
-      await run({ runtime, ledger, programs })
+      await installPrograms(runtime, [defineProgramPackage({ name: "cold", programs })])
+      await run({ runtime, ledger, images })
     } finally {
-      programs.restore()
+      images.restore()
       await bounded(runtime.dispose(), HANG_MS, "runtime disposal")
     }
   })
@@ -109,9 +149,9 @@ const liveImages = (ledger: SharedMemoryLedger) =>
 test(
   "terminals opened together with no sleeper live all start, however often that happens",
   () =>
-    stage(async ({ runtime, programs }) => {
+    stage(async ({ runtime, images }) => {
       for (const terminals of [ROOM + 2, ROOM + 2]) {
-        const waiting = programs.waiting(terminals)
+        const waiting = images.waiting(terminals)
         const shells = Array.from({ length: terminals }, () => open(runtime, SHELL))
         const ended = Promise.race(shells.map(({ result }) => result)).then((exit) => {
           throw new Error(`ended before any input: ${JSON.stringify(exit)}`)
@@ -125,6 +165,33 @@ test(
         )
         expect(exits).toEqual(exits.map(() => expect.objectContaining(typed)))
       }
+    }),
+  TEST_MS,
+)
+
+test(
+  "the first sleep-capable program of a runtime can arrive by exec",
+  () =>
+    stage(async ({ runtime, images }) => {
+      const waiting = images.waiting(1)
+      const program = open(runtime, EXEC)
+      const ended = program.result.then((exit) => {
+        throw new Error(`ended before any input: ${JSON.stringify(exit)}`)
+      })
+      await bounded(Promise.race([waiting, ended]), HANG_MS, "the new program waiting for input")
+      program.type()
+      expect(await bounded(program.result, HANG_MS, "its exit")).toMatchObject(typed)
+    }),
+  TEST_MS,
+)
+
+test(
+  "a program that cannot sleep reads and polls through the sleep-capable calls",
+  () =>
+    stage(async ({ runtime }) => {
+      const program = open(runtime, PLAIN)
+      program.type()
+      expect(await bounded(program.result, HANG_MS, "its exit")).toMatchObject(typed)
     }),
   TEST_MS,
 )

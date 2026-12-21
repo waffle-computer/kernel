@@ -25,6 +25,10 @@ import type { RuntimeWorkerHost, RuntimeWorkerRequest, SleepRestoreSource } from
 import { privateSleepImage } from "./wake.js"
 import { WorkerMessageType } from "./message-types.js"
 
+// One load brings all that a Worker needs to sleep and to wake.
+export { createSleepImports } from "../../proc/abi/sleep.js"
+export { HiddenWake } from "./wake.js"
+
 const MAX_SLEEP_CHUNKS = 4
 const NO_EXEC = 0
 const NO_PRESSURE = 0

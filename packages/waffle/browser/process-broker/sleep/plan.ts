@@ -15,6 +15,7 @@ import type { BrowserProcessBrokerOptions, WorkerLaunchOptions } from "../contra
 import type { SocketLaneManager } from "../socket-lanes.js"
 import { canSleepLaunch, participates } from "../threads/sleep-control.js"
 import type { MainImageRequest } from "./admission-reservation.js"
+import type { SleepComponent } from "./component.js"
 
 export class MainLaunchPlan {
   constructor(
@@ -26,6 +27,7 @@ export class MainLaunchPlan {
     private readonly children: ReadonlyMap<number, RuntimeChild>,
     private readonly sockets: SocketLaneManager,
     private readonly main: MainImageLauncher,
+    private readonly sleep: Pick<SleepComponent, "ready" | "load">,
   ) {}
 
   private parent(key: number) {
@@ -68,6 +70,12 @@ export class MainLaunchPlan {
     throw refuseUntil(this.holdImage(transport, context), "Waiting for an image reservation")
   }
 
+  /** An exec asks before it commits, since a load that fails must leave the caller running. */
+  loading(module: WebAssembly.Module): Promise<void> | undefined {
+    if (this.sleep.ready || !this.options.processesPrivate?.() || !participates(module)) return
+    return this.sleep.load()
+  }
+
   private async holdImage(
     transport: WorkerProcessTransport,
     context: ProcessContext,
@@ -99,12 +107,13 @@ export class MainLaunchPlan {
     return this.admit(transport, executable, module, { restore, wake, signal })
   }
 
-  private admit(
+  private async admit(
     transport: WorkerProcessTransport,
     executable: string,
     module: WebAssembly.Module | undefined,
     purpose: Pick<MainImageRequest, "restore" | "wake" | "laneAttached" | "signal">,
   ) {
+    if (!this.sleep.ready) await this.sleep.load(purpose.signal)
     // A last writer can sleep while this plan waits. Count the possible new order word.
     const attachShapes = inPlaceAttachShapes({
       hasOwner: true,

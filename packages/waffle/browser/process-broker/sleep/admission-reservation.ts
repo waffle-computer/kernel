@@ -69,12 +69,6 @@ export interface AdmittedLaunchReservation {
   release(): void
 }
 
-/** An exec successor already owns its ticket, controls, and staged lane. */
-export const existingReservation: AdmittedLaunchReservation = {
-  attach: (create) => create(),
-  release() {},
-}
-
 /** Single-use ownership across the asynchronous interval between VFS attach and launch. */
 export class PendingLaunch implements AdmittedLaunchReservation {
   private lane?: AttachHeadroom

@@ -1,6 +1,5 @@
-import { PageSleep } from "./sleep/lifecycle.js"
+import { SleepComponent } from "./sleep/component.js"
 import { MainLaunchPlan } from "./sleep/plan.js"
-import { bindMainImage } from "./sleep/stop.js"
 import type { CompanionModuleCache } from "../../interrupt/companion-store.js"
 import { ThreadParkManager } from "./threads/park.js"
 import type { ContextKey } from "../../vfs/types.js"
@@ -107,7 +106,7 @@ import { isCollectedProcess } from "../../proc/directory.js"
 import { mayHoldPendingSignal } from "../../proc/signals.js"
 import { NO_THREAD_SIGNAL, parkLaneThreadSignal } from "../../core/control/park-lane.js"
 import { epochAdmits, MAIN_THREAD_ID } from "../../proc/directory/arbiter.js"
-import { MAIN_THREAD, revokeMainAttachments } from "./threads/main-revocation.js"
+import { bindMainImage, MAIN_THREAD, revokeMainAttachments } from "./threads/main-revocation.js"
 import type { ImageHost, ImageLaunch, RuntimeChild, ThreadImageRecord } from "./image-records.js"
 import { ThreadWorkerState } from "./threads/worker-record.js"
 import {
@@ -159,7 +158,7 @@ import { GroupIntent } from "./group-membership.js"
 export class ProcessImages {
   private readonly children = new Map<number, RuntimeChild>()
   private readonly admissions: WorkerAdmissions
-  readonly sleep: PageSleep
+  readonly sleep: SleepComponent
   readonly plan: MainLaunchPlan
   private readonly main: MainImageLauncher
   readonly execs: ExecReservations
@@ -229,6 +228,7 @@ export class ProcessImages {
     )
     this.execs = new ExecReservations(this.admissions, options, owners, host, {
       plan: (pid, resolved, transport) => this.planInPlaceExec(pid, resolved, transport),
+      loading: (module) => this.plan.loading(module),
     })
     this.egress = new ProcessEgress(options.table)
     this.main = new MainImageLauncher(options, owners, host, this, {
@@ -270,14 +270,7 @@ export class ProcessImages {
       report: (error) => host.report(error),
     })
     if (!isPrivate()) this.socketLanes.exposeAll()
-    this.plan = new MainLaunchPlan(
-      options,
-      this.admissions,
-      this.children,
-      this.socketLanes,
-      this.main,
-    )
-    this.sleep = new PageSleep({
+    this.sleep = new SleepComponent(() => ({
       ...this.mainStopHost(),
       plan: this.plan,
       main: this.main,
@@ -310,7 +303,15 @@ export class ProcessImages {
           publicationFailed: (error) => host.report(error),
         }
       },
-    })
+    }))
+    this.plan = new MainLaunchPlan(
+      options,
+      this.admissions,
+      this.children,
+      this.socketLanes,
+      this.main,
+      this.sleep,
+    )
   }
 
   releaseBeforeAttach(transport: WorkerProcessTransport): void {

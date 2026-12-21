@@ -1,3 +1,4 @@
+import { SUCCESS } from "../../core/control/errno.js"
 import { WasmSleepImport } from "../../memory/wasm-format.js"
 import type { Wasi } from "../../core/index.js"
 import { BigIntConstructor } from "../../proc/intrinsics.ts"
@@ -124,6 +125,16 @@ export function createStandaloneProcImports(
       if (forkController.inChildMode) return -WASI_ENOSYS
       return options.inherited()[index! >>> 0] ?? -WASI_ENOENT
     },
+    // Without sleep, both waits are the plain operations.
+    [WasmSleepImport.READ]: (fd, iovs, count, out) => {
+      forkController.assertNotLanding()
+      checkActive()
+      const errno = options.wasi()!.fdRead(fd! >>> 0, iovs! >>> 0, count! >>> 0, out! >>> 0)
+      checkActive()
+      return errno === SUCCESS ? SUCCESS : -errno
+    },
+    [WasmSleepImport.PPOLL]: (subs, events, count, out, mask) =>
+      imports.ppoll!(subs!, events!, count!, out!, mask!),
     [WasmSleepImport.RESERVE]: (_arena, _length) => unsupportedSleep(),
     [WasmSleepImport.RESUME]: unsupportedSleep,
     ...forkImports,

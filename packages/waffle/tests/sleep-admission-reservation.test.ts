@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { NOTIFICATION_STATE_BYTES } from "../browser/notification-relay.js"
 import { CompanionTransferResponder } from "../browser/process-broker/continuation/companion-transfer.js"
+import { MainImageAdmissionGate } from "../browser/process-broker/sleep/admission.js"
 import { inPlaceAttachShapes } from "../browser/process-broker/threads/main-launch.js"
 import { ThreadParkManager } from "../browser/process-broker/threads/park.js"
 import { SharedMemoryHost } from "../browser/process-broker/threads/shared-memory.js"
@@ -64,6 +65,7 @@ function fixture(budget: number) {
   )
   const parks = new ThreadParkManager(reservations, () => true)
   const admissions = new WorkerAdmissions(host, parks, () => reservations.sizing.groupShape())
+  admissions.open(MainImageAdmissionGate)
   const transport = createWorkerProcessTransport({ capacity: 2 })
   const balances: number[] = []
   reservationUpdates(reservations)!((balance) => balances.push(balance))

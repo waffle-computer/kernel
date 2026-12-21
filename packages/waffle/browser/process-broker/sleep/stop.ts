@@ -1,7 +1,5 @@
-import type { ProcessContext, ProcessHandle } from "../../../proc/types.js"
-import type { RuntimeChild } from "../image-records.js"
 import type { MainImage } from "../threads/main-launch.js"
-import { revokeMainAttachments, revokeMainAttachmentsNow } from "../threads/main-revocation.js"
+import { revokeMainAttachments } from "../threads/main-revocation.js"
 import { DetachWitness } from "../threads/attachments.js"
 import {
   detachMainAttachments,
@@ -10,26 +8,6 @@ import {
   type MainStopHost,
 } from "../threads/main-stop.js"
 import { combineDrains } from "../workers/stop-drain.js"
-
-/** Keep exactly one set of supervisor revokers across all physical images of a generation. */
-export function bindMainImage(
-  context: ProcessContext,
-  binding: NonNullable<RuntimeChild["binding"]>,
-  disposeNetwork: (image: RuntimeChild) => void,
-  stopWorker: (image: RuntimeChild) => Promise<void>,
-  stopSleeper: (pid: number) => Promise<void> | undefined,
-): ProcessHandle {
-  context.registerRevocation(() => {
-    if (binding.current) disposeNetwork(binding.current)
-  })
-  context.registerRevocation(() => binding.current?.output?.close())
-  context.registerRevocation(() => {
-    if (binding.current) revokeMainAttachmentsNow(binding.current)
-  })
-  return {
-    terminate: () => (binding.current ? stopWorker(binding.current) : stopSleeper(context.pid)),
-  }
-}
 
 function sleepDrain(deps: MainStopHost, child: MainImage) {
   const late = child.workerRecord?.late

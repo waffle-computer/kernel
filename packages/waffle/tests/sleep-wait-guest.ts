@@ -13,6 +13,7 @@ import { EVENTTYPE_FD_READ } from "../core/wasi/constants.js"
 import { Iovec } from "../core/wasi/layout.js"
 import { SubscriptionFdReadwrite, SubscriptionRecord } from "../core/wasi/poll-layout.js"
 import { ProcessABI } from "../proc/abi.js"
+import { createSleepImports } from "../proc/abi/sleep.js"
 import { runMaskedPoll } from "../proc/abi/ppoll.js"
 import {
   allocateOwnerRequestArea,
@@ -144,6 +145,7 @@ export class SleepGuest implements SleepHooks {
       fs,
       wasi: this.wasi,
       ...(participating ? { sleep: this } : {}),
+      sleepImports: createSleepImports,
       nowNs: () => BigInt(this.now) * 1_000_000n,
       signals: this.signals,
       signalDispatcher: this.dispatcher,

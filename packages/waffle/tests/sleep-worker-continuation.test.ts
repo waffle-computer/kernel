@@ -4,12 +4,13 @@ import { CommandContinuation } from "../browser/worker/continuation.js"
 import { ForkError, type LiveBindings } from "../browser/worker/continuation-types.js"
 import {
   CapturedMemoryKind,
+  type RuntimeWorkerHost,
   type RuntimeWorkerMessage,
   type RuntimeWorkerRequest,
 } from "../browser/worker/contracts.js"
 import { CompletionKind, WorkerMessageType } from "../browser/worker/message-types.js"
 import { restoreCommand, restoreSleep } from "../browser/worker/restore.js"
-import { HiddenWake } from "../browser/worker/wake.js"
+import { HiddenWake, WorkerSleep } from "../browser/worker/sleep.js"
 import { EAGAIN, ENOMEM } from "../core/control/errno.js"
 import { PARK_LANE_BYTES, ParkLaneWord, PermitState } from "../core/control/park-lane.js"
 import {
@@ -54,7 +55,7 @@ function fixture(module: WebAssembly.Module, options: Options = {}) {
     processOwner: { fault: new SharedArrayBuffer(4) },
     continuation: { executable: "/bin/shell", lazyOrdinals: options.lazyOrdinals },
   } as unknown as RuntimeWorkerRequest
-  const command = new CommandContinuation(request, (message, transfer) => {
+  const post: RuntimeWorkerHost["postMessage"] = (message, transfer) => {
     events.push(message.type)
     if (message.type === WorkerMessageType.SLEEP_CAPTURE && options.throwPost)
       throw new Error("post failed")
@@ -65,7 +66,8 @@ function fixture(module: WebAssembly.Module, options: Options = {}) {
         options.revoke ? PermitState.REVOKED : PermitState.GRANTED,
       )
     posted.push(structuredClone(message, { transfer }))
-  })
+  }
+  const command = new CommandContinuation(request, post, WorkerSleep)
   const sleep = command.sleep!
   const read = () => {
     const retry = sleep.retry()

@@ -18,6 +18,7 @@ import {
 } from "../core/wasi/poll-layout.js"
 import { WasmSleepImport } from "../memory/wasm-format.js"
 import { ProcessABI } from "../proc/abi.js"
+import { createSleepImports } from "../proc/abi/sleep.js"
 import { type ControlCells, controlLoad, controlStore } from "../proc/control.js"
 import { directoryState } from "../proc/directory.js"
 import { decodeOwnerRequestFrame } from "../proc/owner/request-codec.js"
@@ -348,6 +349,7 @@ export class SleepShell implements SleepHooks {
       fs,
       wasi: this.wasi,
       sleep: this,
+      sleepImports: createSleepImports,
       nowNs: () => pty.now,
       signals: this.signals,
       signalDispatcher: dispatcher,

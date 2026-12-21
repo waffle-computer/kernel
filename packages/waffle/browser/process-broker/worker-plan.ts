@@ -22,13 +22,13 @@ import type { PreloadedImage } from "./exec/preloaded-image.js"
 import type { ReplacementReservation } from "../../proc/supervisor/helpers.js"
 import type { WorkerProcessTransport } from "../../proc/worker-client.js"
 import { retainGraphicsControls } from "./graphics-launch.js"
-import {
+import type {
+  AdmittedLaunchReservation,
+  IdleRoom,
   MainImageAdmissionGate,
-  type AdmittedLaunchReservation,
-  type IdleRoom,
-  type MainImageRequest,
+  MainImageRequest,
 } from "./sleep/admission.js"
-import { existingReservation, type LaunchTransfer } from "./sleep/admission-reservation.js"
+import type { LaunchTransfer } from "./sleep/admission-reservation.js"
 import {
   allocateImageControlBuffers,
   type ImageControlBuffers,
@@ -76,6 +76,12 @@ export interface WorkerAdmission {
   readonly inPlace?: InPlaceHandoff
 }
 
+/** An exec successor already owns its ticket, controls, and staged lane. */
+const existingReservation: AdmittedLaunchReservation = {
+  attach: (create) => create(),
+  release() {},
+}
+
 /** A normal launch admits its image on demand. Exec can reserve the same plan before commit. */
 export class WorkerAdmissions {
   private readonly reserved = new WeakMap<WorkerProcessTransport, WorkerAdmission>()
@@ -88,10 +94,14 @@ export class WorkerAdmissions {
     private readonly idleRoom?: IdleRoom,
   ) {}
 
+  /** The gate arrives with the page's sleep code. No launch reserves memory ahead before that. */
+  open(Gate: typeof MainImageAdmissionGate): void {
+    this.admissionGate ??= new Gate(this.host.reservations, { idleRoom: this.idleRoom })
+  }
+
   get gate(): MainImageAdmissionGate {
-    return (this.admissionGate ??= new MainImageAdmissionGate(this.host.reservations, {
-      idleRoom: this.idleRoom,
-    }))
+    if (!this.admissionGate) throw new Error("Image admission has not loaded")
+    return this.admissionGate
   }
 
   get active(): boolean {

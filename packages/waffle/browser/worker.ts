@@ -1054,6 +1054,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       runtime,
     )
     const waits = await modules.supervisedWaits
+    const sleep = await modules.sleep
     const installRelays = await relays.catch((error: unknown) => {
       // A hidden restore must fail before READY. Ordinary startup reports failure at
       // installation, after WASI has taken ownership of the launch descriptors.
@@ -1337,6 +1338,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         process = new ProcessABI({
           wasi,
           sleep: continuation?.sleep,
+          sleepImports: sleep?.createSleepImports,
           reopenRoot: () => reopenRoot(wasi!.state),
           memory: () => {
             checkActive()
@@ -1392,7 +1394,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     }
     if (modules.continuation) {
       const { CommandContinuation } = await modules.continuation
-      continuation = new CommandContinuation(req, postToHost)
+      continuation = new CommandContinuation(req, postToHost, sleep?.WorkerSleep)
     }
     const resume = async (restore: RestoreSource) => {
       if (!continuation) throw new ExecutableFormatError("restore requires a prepared command")

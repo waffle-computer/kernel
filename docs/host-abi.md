@@ -235,6 +235,9 @@ a blocking terminal wait. The process keeps its PID and file descriptions. A wak
 that process in the same page. The hooks require a prepared continuation with a checked
 `__wafflify_prepare_sleep` export to suspend. Other callers keep ordinary blocking behavior.
 
+The page loads its sleep code with the first program that has the hooks. If that load fails,
+the spawn or exec fails with `EAGAIN`, and the next one loads again.
+
 All arguments below are 32-bit integers. Results are signed 32-bit integers.
 
 - `runtime_proc.sleep_read(fd, iovs, iovcnt, nread)` uses the Preview 1 read layout.

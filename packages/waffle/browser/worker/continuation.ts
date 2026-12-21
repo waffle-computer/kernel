@@ -44,7 +44,7 @@ import {
   type InstalledLazySlots,
 } from "./companion.js"
 import { ContinuationFailure } from "./completion.js"
-import { WorkerSleep } from "./sleep.js"
+import type { WorkerSleep } from "./sleep.js"
 import {
   ForkError,
   RestoreMode,
@@ -122,8 +122,10 @@ export class CommandContinuation {
   constructor(
     readonly request: RuntimeWorkerRequest,
     readonly post: RuntimeWorkerHost["postMessage"],
+    /** Loaded only for an image that the page lets sleep. */
+    Sleep?: typeof WorkerSleep,
   ) {
-    this.sleep = WorkerSleep.create(this)
+    this.sleep = Sleep?.create(this)
   }
 
   outerWait(): boolean {

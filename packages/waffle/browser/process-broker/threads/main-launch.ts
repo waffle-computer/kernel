@@ -236,7 +236,7 @@ export class MainImageLauncher {
     private readonly host: ImageHost,
     private readonly images: Pick<
       ProcessImages,
-      "socketLanes" | "egress" | "laneProcess" | "lanesStopped" | "handedOut"
+      "socketLanes" | "egress" | "laneProcess" | "lanesStopped" | "handedOut" | "sleep"
     >,
     private readonly lifecycle: {
       mapped(child: MainImage): void
@@ -433,7 +433,10 @@ export class MainImageLauncher {
       const fs = this.options.filesystem
       if (
         child.sleepWake ||
-        (this.options.processesPrivate?.() && fs.exitSpawned && canSleepImage(child))
+        (this.options.processesPrivate?.() &&
+          fs.exitSpawned &&
+          canSleepImage(child) &&
+          this.images.sleep.ready)
       ) {
         child.sleep = sleepControls(
           this.options.reservations,

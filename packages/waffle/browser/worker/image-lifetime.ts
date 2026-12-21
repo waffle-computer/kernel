@@ -12,6 +12,7 @@ import {
   type HostProgramExecutor,
   type RuntimeWorkerHost,
   type RuntimeWorkerRequest,
+  type SleepRestoreSource,
   type WorkerBootstrapLoads,
   type WorkerExecutor,
 } from "./contracts.js"
@@ -19,7 +20,7 @@ import { captureWorkerHost } from "./host-hooks.js"
 import { WorkerMessageType } from "./message-types.js"
 import { preview1BootstrapExecutor } from "./preview1.js"
 import { endIdleWatch, leaveExecWorkerIdle, leaveWorkerIdle } from "./thread-end.js"
-import { HiddenWake } from "./wake.js"
+import type { HiddenWake } from "./wake.js"
 
 type ImageBootstrap = <R extends RuntimeWorkerRequest>(
   req: R,
@@ -31,6 +32,12 @@ type ImageBootstrap = <R extends RuntimeWorkerRequest>(
   loads: WorkerBootstrapLoads,
   wake: HiddenWake | undefined,
 ) => Promise<number | undefined>
+
+/** Without this code the Worker fails as a whole, which the page answers with another wake. */
+async function hiddenWake(source: SleepRestoreSource): Promise<HiddenWake> {
+  const { HiddenWake } = await import("./sleep.js")
+  return new HiddenWake(source)
+}
 
 /** Claim one image and scope the shared allocator to its entire bootstrap, including failures
  * before the process bindings exist. Only thread and exec retirement may reuse this realm. */
@@ -47,7 +54,7 @@ async function runImage<R extends RuntimeWorkerRequest>(
   endIdleWatch()
   const hooks = captureWorkerHost(host)
   const source = req.continuation?.restore
-  const wake = source?.kind === RestoreKind.SLEEP ? new HiddenWake(source) : undefined
+  const wake = source?.kind === RestoreKind.SLEEP ? await hiddenWake(source) : undefined
   let restoreAllocator: (() => void) | undefined
   let unwoundExecGeneration: number | undefined
   try {
