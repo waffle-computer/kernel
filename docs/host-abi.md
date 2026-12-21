@@ -60,27 +60,27 @@ in frames and flags (bit 0 requires the exact rate). On success, `out` receives 
 giving the stream ID, actual sample rate, channels, render quantum, prefill and capacity.
 The last three values count frames.
 
-| Import | Operation |
-| --- | --- |
-| `write(id, pcm, frames)` | Queue interleaved float32 playback and return the frame count written. |
-| `read(id, pcm, frames)` | Copy captured float32 samples and return the frame count read. |
-| `wait(id, min_frames, timeout_ns, flags)` | Wait for playback space or captured frames. Bit 0 waits through suspension. Bit 1 waits for drain. |
-| `status(id, out)` | Write six words for context state, available frames, free frames, xruns, latency in microseconds and flags, then a 64-bit processed frame count. |
-| `control(id, op, 0)` | Request drain (1) or drop buffered frames (2). |
-| `close(id)` | Release the stream. |
+| Import                                    | Operation                                                                                                                                        |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `write(id, pcm, frames)`                  | Queue interleaved float32 playback and return the frame count written.                                                                           |
+| `read(id, pcm, frames)`                   | Copy captured float32 samples and return the frame count read.                                                                                   |
+| `wait(id, min_frames, timeout_ns, flags)` | Wait for playback space or captured frames. Bit 0 waits through suspension. Bit 1 waits for drain.                                               |
+| `status(id, out)`                         | Write six words for context state, available frames, free frames, xruns, latency in microseconds and flags, then a 64-bit processed frame count. |
+| `control(id, op, 0)`                      | Request drain (1) or drop buffered frames (2).                                                                                                   |
+| `close(id)`                               | Release the stream.                                                                                                                              |
 
 ### Media connections
 
 `runtime_media.open(0, out)` writes the image's connection ID to `out`. Threads share
 one command queue and one completion queue. A concurrent second reader gets `-EBUSY`.
 
-| Import | Operation |
-| --- | --- |
-| `append(id, cmd, len)` | Submit a framed codec command. |
-| `completions(id, dst, len, timeout_ns, written)` | Copy replies to guest memory and write the byte count to `written`. |
-| `arena_write(id, handle, src, len)` | Copy bytes to the upload arena and write four 32-bit words to `handle` for slot, generation, offset and length. |
-| `arena_read(id, handle, dst, len)` | Claim and copy a download range using a handle from a reply. |
-| `close(id)` | Close the shared connection. |
+| Import                                           | Operation                                                                                                       |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `append(id, cmd, len)`                           | Submit a framed codec command.                                                                                  |
+| `completions(id, dst, len, timeout_ns, written)` | Copy replies to guest memory and write the byte count to `written`.                                             |
+| `arena_write(id, handle, src, len)`              | Copy bytes to the upload arena and write four 32-bit words to `handle` for slot, generation, offset and length. |
+| `arena_read(id, handle, dst, len)`               | Claim and copy a download range using a handle from a reply.                                                    |
+| `close(id)`                                      | Close the shared connection.                                                                                    |
 
 ## WebGPU presentation
 
