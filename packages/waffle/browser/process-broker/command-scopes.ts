@@ -11,6 +11,7 @@ import { controlLoad } from "../../proc/control.js"
 import {
   collectDirectoryJob,
   directoryCapacity,
+  directoryReaperPid,
   directoryGroups,
   directoryProcesses,
   idleDirectoryAdmission,
@@ -64,15 +65,19 @@ export class CommandScopes {
           maximum: bytes(maximum),
         }),
     })
-    const ttyTable = owner.reservations.buffer("control", {
-      kind: "fixed-buffer",
-      length: bytes(ttyTableBytes(DEFAULT_COMMAND_PTY_CAPACITY)),
-    })
+    // Boot shares registration with commands, but root adoption sizes its own PTY table.
+    const ttyTable =
+      directoryReaperPid(transport.directory) === 0
+        ? owner.reservations.buffer("control", {
+            kind: "fixed-buffer",
+            length: bytes(ttyTableBytes(DEFAULT_COMMAND_PTY_CAPACITY)),
+          })
+        : undefined
     initializeCommandExec(transport)
     transport.data = {
       filesystem: options.filesystem,
       pipeRegistry: registry.handle(),
-      ttyTable: { buffer: ttyTable },
+      ...(ttyTable ? { ttyTable: { buffer: ttyTable } } : {}),
     }
     this.#roots.set(transport.pid, {
       root: transport,
