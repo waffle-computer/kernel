@@ -243,6 +243,7 @@ for (const object of [
   "waffle-locks.o",
   "waffle-continuation-fork.o",
   "waffle-fork.o",
+  "waffle-idle-sleep.o",
   "waffle-sockets.o",
   "libsetjmp.a",
   "libwasi-emulated-signal.a",

@@ -85,6 +85,7 @@ export function wasiSysrootOutputs(target: WasiTarget = DEFAULT_WASI_TARGET): re
     `lib/${target}/libwasi-emulated-signal.a`,
     `lib/${target}/waffle-continuation-fork.o`,
     `lib/${target}/waffle-fork.o`,
+    `lib/${target}/waffle-idle-sleep.o`,
     `lib/${target}/waffle-locks.o`,
     `lib/${target}/waffle-main-envp.o`,
     `lib/${target}/waffle-process.o`,
