@@ -29,6 +29,7 @@ const MAX_SLEEP_CHUNKS = 4
 const BOUNDED_IDLE_MS = 2_000
 const DESKTOP_IDLE_MS = 15_000
 const NO_EXEC = 0
+const NO_PRESSURE = 0
 const Phase = {
   YIELDED: "yielded",
   RESERVED: "reserved",
@@ -114,7 +115,7 @@ export class WorkerSleep implements SleepHooks {
         phase: Phase.RETRY,
         wait: source.wait,
         sleepId: source.wake.sleepId,
-        token: 0,
+        token: NO_PRESSURE,
         refused: false,
       }
     }

@@ -16,7 +16,12 @@ import { restoreCommand, restoreSleep } from "../browser/worker/restore.js"
 import { HiddenWake } from "../browser/worker/wake.js"
 import { EAGAIN, ENOMEM } from "../core/control/errno.js"
 import { PARK_LANE_BYTES, ParkLaneWord, PermitState } from "../core/control/park-lane.js"
-import { SLEEP_CONTROL_BYTES, SLEEP_YIELD_RC, type SleepWait } from "../core/control/sleep.js"
+import {
+  SLEEP_CONTROL_BYTES,
+  SLEEP_YIELD_RC,
+  SleepWaitKind,
+  type SleepWait,
+} from "../core/control/sleep.js"
 import { resumeCommand } from "../core/wasi.js"
 import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
 import { seedEmptyArenaBuffer } from "./fixtures/continuation-owner.js"
@@ -32,6 +37,7 @@ interface Options {
   revoke?: boolean
   resleep?: boolean
   blocked?: boolean
+  nested?: boolean
   lazyOrdinals?: number[]
 }
 
@@ -77,6 +83,11 @@ function fixture(module: WebAssembly.Module, options: Options = {}) {
     sleep.yield(wait, token)
     return SLEEP_YIELD_RC
   }
+  let nested: (() => number) | undefined
+  const checkpoint = () => {
+    if (nested) expect(nested()).toBe(-EAGAIN)
+    return 0
+  }
   const live = {
     dispatcher,
     wasi: {
@@ -101,12 +112,20 @@ function fixture(module: WebAssembly.Module, options: Options = {}) {
         return options.abort || errno ? -EAGAIN : 0
       },
     },
-    imports: { runtime_proc: { [WasmSleepImport.READ]: read, __waffle_fatal: () => 0 } },
+    imports: {
+      runtime_proc: {
+        [WasmSleepImport.READ]: read,
+        [WasmSleepImport.PPOLL]: read,
+        __waffle_fatal: checkpoint,
+      },
+    },
     canSleep: () => !options.blocked,
     checkActive() {},
   } as unknown as LiveBindings
   function launch(dense = false) {
-    const instance = new WebAssembly.Instance(module, command.imports(true))
+    const imports = command.imports(true)
+    if (options.nested) nested = imports.runtime_proc![WasmSleepImport.READ] as () => number
+    const instance = new WebAssembly.Instance(module, imports)
     const memory = instance.exports.memory as WebAssembly.Memory
     if (dense) new Uint8Array(memory.buffer).fill(1)
     seedEmptyArenaBuffer(memory.buffer)
@@ -219,4 +238,41 @@ test("revoked sleep grant cannot publish staged bindings or retry", async () => 
   expect(run.dispatcher.isInCriticalSection).toBe(false)
   expect(run.retries).toEqual([])
   expect(run.posted).toEqual([{ type: WorkerMessageType.WAKE_READY, wake }])
+})
+
+test("a nested sleep_read never advertises even inside an allowed fatal checkpoint", async () => {
+  const module = await sleepModule({ startup: "(drop (call $checkpoint))" })
+  const run = fixture(module, { nested: true })
+  expect(run.launch().kind).toBe(CompletionKind.EXIT)
+  expect(run.events).toEqual([])
+})
+
+test("a masked poll takes its saved mask from the granted wake exactly once", async () => {
+  const poll = { kind: SleepWaitKind.POLL, endpoints: [wait], previousMask: 0x1234n } as const
+  const module = await sleepModule({
+    poll: true,
+    startup:
+      "(drop (call $poll (i32.const 0) (i32.const 0) (i32.const 1) (i32.const 0) (i32.const 8)))",
+  })
+  const run = fixture(module)
+  expect(run.restore({ ...restoreSource(), wait: poll }).kind).toBe(CompletionKind.EXIT)
+  expect(run.retries).toMatchObject([{ wait: poll, refused: false, sleepId: wake.sleepId }])
+  expect(run.dispatcher.isInCriticalSection).toBe(false)
+  const mismatch = fixture(module)
+  expect(() => mismatch.restore()).toThrow(ForkError.Closed)
+  expect(mismatch.retries).toEqual([])
+})
+
+test("a corrupt capture closes its owner turn without publishing guest memory", async () => {
+  const module = await sleepModule({
+    startup: `
+      (drop (call $read (i32.const 0) (i32.const 0) (i32.const 1) (i32.const 0)))
+      (drop (call $reserve (i32.const 0) (i32.const 65536)))
+      (i32.store (i32.const 0) (i32.const 0))
+      (global.set $mode (i32.const 3))`,
+  })
+  const run = fixture(module)
+  expect(() => run.launch()).toThrow(ForkError.Capture)
+  expect(run.replies).toEqual([EAGAIN])
+  expect(run.events).toEqual(["sleep-eligible", "reserve", "finish"])
 })

@@ -37,6 +37,7 @@ export function restoreSource(): SleepRestoreSource {
 /** Exercise the actual Wasm host boundaries, with only Wafflify's generated stack replaced. */
 export async function sleepModule(
   options: {
+    poll?: boolean
     preflight?: number
     rewind?: string
     startup?: string
@@ -49,6 +50,9 @@ export async function sleepModule(
     new Uint8Array(initial, 0, top),
     (byte) => "\\" + byte.toString(16).padStart(2, "0"),
   ).join("")
+  const pollImport = options.poll
+    ? `(import "runtime_proc" "${WasmSleepImport.PPOLL}" (func $poll (param i32 i32 i32 i32 i32) (result i32)))`
+    : ""
   const readCall = "(call $read (i32.const 0) (i32.const 256) (i32.const 1) (i32.const 280))"
   const startup =
     options.startup ??
@@ -60,6 +64,7 @@ export async function sleepModule(
   const bytes = await compileWat(
     "sleep-worker.wat",
     `(module
+    ${pollImport}
     (import "runtime_proc" "${WasmSleepImport.READ}" (func $read (param i32 i32 i32 i32) (result i32)))
     (import "runtime_proc" "${WasmSleepImport.RESERVE}" (func $reserve (param i32 i32) (result i32)))
     (import "runtime_proc" "${WasmSleepImport.RESUME}" (func $resume (result i32)))

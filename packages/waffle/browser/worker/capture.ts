@@ -151,7 +151,15 @@ export function capture(
   const id = typeof reservation === "number" ? reservation : reservation.attemptId
   live.checkActive()
   const address = image.arena() >>> 0
-  const cursor = readArena(image.memory, address)
+  let cursor
+  try {
+    cursor = readArena(image.memory, address)
+  } catch (error) {
+    // There is no trustworthy stack to replay. Close the reserved owner turn before failing.
+    if (typeof reservation !== "number")
+      live.client.sleepFinish(id, isFailedAllocation(error) ? ENOMEM : EAGAIN)
+    throw error
+  }
   let errno = 0
   let allocated = false
   try {

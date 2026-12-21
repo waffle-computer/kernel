@@ -209,7 +209,12 @@ export type RuntimeWorkerMessage =
   | { type: typeof WorkerMessageType.SLEEP_CAPTURE; joinKey: SleepJoinKey; snapshot: CapturedImage }
   | { type: typeof WorkerMessageType.SLEEP_EXITED }
   | { type: typeof WorkerMessageType.WAKE_READY; wake: WakeIdentity }
-  | { type: typeof WorkerMessageType.WAKE_FAILED; wake: WakeIdentity; errno: number; message: string }
+  | {
+      type: typeof WorkerMessageType.WAKE_FAILED
+      wake: WakeIdentity
+      errno: number
+      message: string
+    }
   | {
       type: typeof WorkerMessageType.PAUSE_FORK
       point: ForkPausePoint

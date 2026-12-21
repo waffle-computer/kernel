@@ -560,13 +560,14 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     attempt: (cleanup: () => void) => boolean,
   ) => {
     jobStop.clear()
+    const teardown = processTeardown()
     const descriptorsReleased = attempt(() => {
       if (!wasi) {
         const streams = ownedStreams(ownedStdio)
         closeDiscardedStdio(streams, new SetConstructor())
         return
       }
-      disposeProcessDescriptors(wasi, discardedStdio, processTeardown())
+      disposeProcessDescriptors(wasi, discardedStdio, teardown)
     })
     attempt(() => socketNetwork?.dispose())
     attempt(() => disposeKernelSockets(kernelSockets, releaseSocketLanePort))
@@ -578,7 +579,11 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     )
     attempt(releaseNetworkPort)
     attempt(() => closeOptionalPort(req.processOwner?.kick))
-    const filesystemReleased = attempt(() => fs.dispose())
+    const filesystemReleased = attempt(() => {
+      // Closing the adapter also releases cached directory handles. Sleep keeps the table live.
+      if (teardown.kind === PosixTeardownKind.SLEEP_DETACH) return fs.client.close()
+      fs.dispose()
+    })
     wasi = null
     boundMemory = undefined
     process = undefined

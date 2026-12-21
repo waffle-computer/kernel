@@ -72,7 +72,7 @@ export function isThreadedWorkerRequest(req: RuntimeWorkerRequest): boolean {
 /** Lifetime handshake and process modules started by a preload and consumed by bootstrap. */
 let preloadedLifetime: Promise<void> | undefined
 let preloadedModules:
-  | { readonly shared: boolean; readonly loading: ReturnType<typeof loadProcessModulesFor> }
+  | { readonly ttyRelay: boolean; readonly loading: ReturnType<typeof loadProcessModulesFor> }
   | undefined
 
 function armPreloadedLifetime(
@@ -97,7 +97,7 @@ function startPreload(
   ) => ReturnType<typeof loadProcessModulesFor> = loadProcessModulesFor,
 ): void {
   armPreloadedLifetime(lifetime, send)
-  preloadedModules = { shared, loading: loadModules(shared) }
+  preloadedModules = { ttyRelay: shared, loading: loadModules(shared) }
 }
 
 /**
@@ -158,7 +158,8 @@ export function requestedProcessModules(
   const preloaded = preloadedModules
   preloadedModules = undefined
   if (!req.runtimeProcess) return null
-  if (preloaded && preloaded.shared === needsTtyRelay(req) && !loadClient) return preloaded.loading
+  if (preloaded && preloaded.ttyRelay === needsTtyRelay(req) && !loadClient)
+    return preloaded.loading
   return loadFallback(req, loadClient)
 }
 /**
@@ -167,12 +168,12 @@ export function requestedProcessModules(
  * bind the live image inside fork_resume without yielding or re-entering the command.
  */
 export function loadProcessModulesFor(
-  shared: boolean,
+  ttyRelay: boolean,
   loadClient = () => import("../../proc/worker-client.js"),
 ) {
   const client = loadClient()
   const host = Promise.all([
-    shared ? import("../../proc/tty/relayed.js") : undefined,
+    ttyRelay ? import("../../proc/tty/relayed.js") : undefined,
     import("../../proc/filesystem-codec.js"),
     import("../../proc/worker-pipes.js"),
     import("../../proc/abi.js"),

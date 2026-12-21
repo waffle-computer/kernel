@@ -158,9 +158,9 @@ export function disposeProcessDescriptors(
     posixMode.kind === PosixTeardownKind.THREADED_PROCESS ||
     posixMode.kind === PosixTeardownKind.SLEEP_DETACH
   try {
-    wasi.dropWatches()
     if (posixMode.kind === PosixTeardownKind.THREAD_MEMBER) wasi.suppressPosixClose()
-    else if (!forget) wasi.releasePosixLocks()
+    wasi.dropWatches()
+    if (posixMode.kind === PosixTeardownKind.PROCESS_EXIT) wasi.releasePosixLocks()
   } catch (error) {
     errors.push(error)
   }
