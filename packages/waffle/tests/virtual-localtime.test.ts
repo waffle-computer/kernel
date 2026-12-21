@@ -48,13 +48,19 @@ const GUEST_CALLER: CallerContext = {
   umask: 0o022,
 }
 
-async function expectErrno(promise: Promise<unknown>, errno: ErrnoCode): Promise<void> {
+async function expectErrno(
+  promise: Promise<unknown>,
+  errno: ErrnoCode,
+  messagePattern?: RegExp,
+): Promise<void> {
   try {
     await promise
     throw new Error(`Expected VfsErrnoError(${errno}), but promise resolved`)
   } catch (err) {
     expect(err).toBeInstanceOf(VfsErrnoError)
-    expect((err as VfsErrnoError).errno).toBe(errno)
+    const vfsErr = err as VfsErrnoError
+    expect(vfsErr.errno).toBe(errno)
+    if (messagePattern) expect(vfsErr.message).toMatch(messagePattern)
   }
 }
 
@@ -216,6 +222,100 @@ const PENDING_FILE_OPTIONS = {
   size: 4n,
   sha256: "a".repeat(64),
 } as const
+
+const RECEIPT_CONFLICT_PATTERN = /RECEIPT_CONFLICT/
+
+interface LookupGate {
+  arm(targetName: string): {
+    readonly entered: Promise<void>
+    release(): void
+  }
+}
+
+function installLookupGate(driver: TmpfsDriver): LookupGate {
+  const origLookup = driver.lookup.bind(driver)
+  let pending:
+    | {
+        readonly targetName: string
+        readonly entered: PromiseWithResolvers<void>
+        readonly release: PromiseWithResolvers<void>
+      }
+    | undefined
+  driver.lookup = async (caller, parentIno, name) => {
+    const result = await origLookup(caller, parentIno, name)
+    if (pending && decoder.decode(name) === pending.targetName) {
+      const active = pending
+      pending = undefined
+      active.entered.resolve()
+      await active.release.promise
+    }
+    return result
+  }
+  return {
+    arm(targetName: string) {
+      const entered = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      pending = { targetName, entered, release }
+      return {
+        entered: entered.promise,
+        release: () => release.resolve(),
+      }
+    },
+  }
+}
+
+async function verifyCreatePendingOnDriver(
+  engine: VfsEngine,
+  driver: TmpfsDriver | DiskfsDriver,
+): Promise<void> {
+  // Bare root with an unrelated directory allocated at VIRTUAL_ETC_DIR_INO:
+  // createPending("etc/localtime") must fail ENOENT without creating /other/localtime.
+  ;(driver as unknown as { nextIno: bigint }).nextIno = VIRTUAL_ETC_DIR_INO
+  const inner = await engine.openRoot("/")
+  const publicRoot = new PublicRootedHandle(Symbol("pub"), engine, inner, driver, new Map())
+  await inner.mkdir("other")
+  expect((await engine.statPath("/other", { follow: false })).ino).toBe(VIRTUAL_ETC_DIR_INO)
+
+  const bareCollector = startWatchCollector(publicRoot)
+  try {
+    await expectErrno(publicRoot.createPending("etc/localtime", PENDING_FILE_OPTIONS), Errno.ENOENT)
+    await bareCollector.flush()
+    await expectErrno(engine.statPath("/other/localtime", { follow: false }), Errno.ENOENT)
+    await expectErrno(engine.statPath("/etc", { follow: false }), Errno.ENOENT)
+    expect(bareCollector.batches).toEqual([])
+  } finally {
+    await bareCollector.stop()
+  }
+
+  // Physical empty /etc: createPending("etc/localtime") must fail EEXIST with 0 watch events.
+  await inner.mkdir("etc")
+  const etcCollector = startWatchCollector(publicRoot)
+  try {
+    await expectErrno(publicRoot.createPending("etc/localtime", PENDING_FILE_OPTIONS), Errno.EEXIST)
+    await etcCollector.flush()
+    expect(await listDirNames(engine, "/etc")).toEqual([])
+    expect(await readlinkPath(engine, "/etc/localtime")).toBe("/usr/share/zoneinfo/Asia/Tokyo")
+    expect(etcCollector.batches).toEqual([])
+
+    // Positive control: creating a valid pending file succeeds and emits a watch change.
+    await publicRoot.createPending("etc/real-pending", PENDING_FILE_OPTIONS)
+    await etcCollector.flush()
+    expect(etcCollector.changeCount()).toBe(1)
+  } finally {
+    await etcCollector.stop()
+    await publicRoot.close()
+  }
+}
+
+async function finishStagedBytes(
+  root: PublicRootedHandle,
+  payload: Uint8Array,
+): Promise<Awaited<ReturnType<PublicRootedHandle["stageFile"]>>> {
+  const stage = await root.stageFile()
+  await stage.write(payload)
+  await stage.finish()
+  return stage
+}
 
 describe("Virtual /etc/localtime unified VFS view", () => {
   test("preserves bare empty root while resolving /etc/localtime and rejects invalid paths", async () => {
@@ -1026,65 +1126,60 @@ describe("Virtual /etc/localtime unified VFS view", () => {
     }
   })
 
-  test("rejects stage aborted while destination lookup is suspended for replaceFile and replaceContent", async () => {
+  test("rejects stage or sealed tree aborted while destination lookup is suspended", async () => {
     const { engine, rootDriver } = await createEngine("Asia/Tokyo")
     const inner = await engine.openRoot("/")
     const publicRoot = new PublicRootedHandle(Symbol("pub"), engine, inner, rootDriver, new Map())
     await writeFileAsRoot(engine, "/existing.txt", encoder.encode("keep-me"))
-
-    const origLookup = rootDriver.lookup.bind(rootDriver)
-    let armedGate:
-      | {
-          readonly entered: PromiseWithResolvers<void>
-          readonly release: PromiseWithResolvers<void>
-        }
-      | undefined
-    rootDriver.lookup = async (caller, parentIno, name) => {
-      const result = await origLookup(caller, parentIno, name)
-      if (armedGate && decoder.decode(name) === "existing.txt") {
-        const gate = armedGate
-        armedGate = undefined
-        gate.entered.resolve()
-        await gate.release.promise
-      }
-      return result
-    }
+    const lookupGate = installLookupGate(rootDriver)
 
     try {
-      const stage1 = await publicRoot.stageFile()
-      await stage1.write(encoder.encode("new-data"))
-      await stage1.finish()
-      const gate1 = {
-        entered: Promise.withResolvers<void>(),
-        release: Promise.withResolvers<void>(),
-      }
-      armedGate = gate1
+      // 1. replaceFile(stage) aborted during resolvePublicPublishConditions lookup
+      const stage1 = await finishStagedBytes(publicRoot, encoder.encode("new-data"))
+      const gate1 = lookupGate.arm("existing.txt")
       const rfPending = publicRoot.replaceFile("existing.txt", stage1, {
         operation: "op-abort-rf",
         durability: "visible",
       })
-      await gate1.entered.promise
+      await gate1.entered
       await stage1.abort()
-      gate1.release.resolve()
+      gate1.release()
       await expectErrno(rfPending, Errno.EINVAL)
       expect(decoder.decode((await inner.readFile("existing.txt")).bytes)).toBe("keep-me")
 
-      const stage2 = await publicRoot.stageFile()
-      await stage2.write(encoder.encode("new-body"))
-      await stage2.finish()
-      const gate2 = {
-        entered: Promise.withResolvers<void>(),
-        release: Promise.withResolvers<void>(),
-      }
-      armedGate = gate2
+      // 2. replaceContent(stage) with followFinalSymlink: false aborted during resolvePublicPublishConditions lookup
+      const stage2 = await finishStagedBytes(publicRoot, encoder.encode("new-body"))
+      const gate2 = lookupGate.arm("existing.txt")
       const rcPending = publicRoot.replaceContent("existing.txt", stage2, {
+        followFinalSymlink: false,
         operation: "op-abort-rc",
         durability: "visible",
       })
-      await gate2.entered.promise
+      await gate2.entered
       await stage2.abort()
-      gate2.release.resolve()
+      gate2.release()
       await expectErrno(rcPending, Errno.EINVAL)
+      expect(decoder.decode((await inner.readFile("existing.txt")).bytes)).toBe("keep-me")
+
+      // 3. publishTree(sealedTree) released during resolvePublicPublishConditions lookup
+      const treeStage = await publicRoot.stageTree()
+      await treeStage.root.replaceFile("nested.txt", encoder.encode("tree-data"), {
+        exclusive: true,
+        operation: "op-tree-inner",
+        durability: "visible",
+      })
+      const sealed = await treeStage.seal()
+      const gate3 = lookupGate.arm("new-tree")
+      const treePending = publicRoot.publishTree("new-tree", sealed, {
+        exclusive: true,
+        operation: "op-abort-tree",
+        durability: "visible",
+      })
+      await gate3.entered
+      await sealed.release()
+      gate3.release()
+      await expectErrno(treePending, Errno.EINVAL)
+      await expectErrno(engine.statPath("/new-tree", { follow: false }), Errno.ENOENT)
       expect(decoder.decode((await inner.readFile("existing.txt")).bytes)).toBe("keep-me")
     } finally {
       await publicRoot.close()
@@ -1092,61 +1187,12 @@ describe("Virtual /etc/localtime unified VFS view", () => {
   })
 
   test("rejects createPending against virtual /etc/localtime and bare-root sentinel on tmpfs and diskfs", async () => {
-    const verifyDriver = async (
-      engine: VfsEngine,
-      driver: TmpfsDriver | DiskfsDriver,
-    ): Promise<void> => {
-      // Bare root with an unrelated directory allocated at VIRTUAL_ETC_DIR_INO:
-      // createPending("etc/localtime") must fail ENOENT without creating /other/localtime.
-      ;(driver as unknown as { nextIno: bigint }).nextIno = VIRTUAL_ETC_DIR_INO
-      const inner = await engine.openRoot("/")
-      const publicRoot = new PublicRootedHandle(Symbol("pub"), engine, inner, driver, new Map())
-      await inner.mkdir("other")
-      expect((await engine.statPath("/other", { follow: false })).ino).toBe(VIRTUAL_ETC_DIR_INO)
-
-      const bareCollector = startWatchCollector(publicRoot)
-      try {
-        await expectErrno(
-          publicRoot.createPending("etc/localtime", PENDING_FILE_OPTIONS),
-          Errno.ENOENT,
-        )
-        await bareCollector.flush()
-        await expectErrno(engine.statPath("/other/localtime", { follow: false }), Errno.ENOENT)
-        await expectErrno(engine.statPath("/etc", { follow: false }), Errno.ENOENT)
-        expect(bareCollector.batches).toEqual([])
-      } finally {
-        await bareCollector.stop()
-      }
-
-      // Physical empty /etc: createPending("etc/localtime") must fail EEXIST with 0 watch events.
-      await inner.mkdir("etc")
-      const etcCollector = startWatchCollector(publicRoot)
-      try {
-        await expectErrno(
-          publicRoot.createPending("etc/localtime", PENDING_FILE_OPTIONS),
-          Errno.EEXIST,
-        )
-        await etcCollector.flush()
-        expect(await listDirNames(engine, "/etc")).toEqual([])
-        expect(await readlinkPath(engine, "/etc/localtime")).toBe("/usr/share/zoneinfo/Asia/Tokyo")
-        expect(etcCollector.batches).toEqual([])
-
-        // Positive control: creating a valid pending file succeeds and emits a watch change.
-        await publicRoot.createPending("etc/real-pending", PENDING_FILE_OPTIONS)
-        await etcCollector.flush()
-        expect(etcCollector.changeCount()).toBe(1)
-      } finally {
-        await etcCollector.stop()
-        await publicRoot.close()
-      }
-    }
-
     const tmp = await createEngine("Asia/Tokyo")
-    await verifyDriver(tmp.engine, tmp.rootDriver)
+    await verifyCreatePendingOnDriver(tmp.engine, tmp.rootDriver)
 
     const disk = await createDiskEngine("Asia/Tokyo")
     try {
-      await verifyDriver(disk.engine, disk.diskDriver)
+      await verifyCreatePendingOnDriver(disk.engine, disk.diskDriver)
     } finally {
       await disk.dispose()
     }
@@ -1170,11 +1216,13 @@ describe("Virtual /etc/localtime unified VFS view", () => {
     const collector = startWatchCollector(publicRoot)
 
     try {
-      // 1. Durable replaceFile (bytes) with matching virtual ifVersion
+      // 1. Durable replaceFile (bytes) with matching virtual ifVersion + ifSize + ifSingleLink
       const bytesPayload = encoder.encode("disk-bytes-tz")
       const pubBytes1 = await publicRoot.replaceFile("etc/localtime", bytesPayload, {
         operation: "op-disk-bytes",
         ifVersion: virtualStat.version,
+        ifSize: virtualStat.size,
+        ifSingleLink: true,
         durability: "durable",
       })
       await collector.flush()
@@ -1186,66 +1234,114 @@ describe("Virtual /etc/localtime unified VFS view", () => {
       const pubBytes2 = await retryRoot.replaceFile("etc/localtime", bytesPayload, {
         operation: "op-disk-bytes",
         ifVersion: virtualStat.version,
+        ifSize: virtualStat.size,
+        ifSingleLink: true,
         durability: "durable",
       })
       await collector.flush()
       expect(pubBytes2.version).toEqual(pubBytes1.version)
       expect(collector.changeCount()).toBe(changesAfterBytes)
 
-      // Conflicting retries (omitted or altered ifVersion) must fail EINVAL / RECEIPT_CONFLICT.
+      // Conflicting retries varying ifVersion, ifSize (omitted/changed), or ifSingleLink must fail RECEIPT_CONFLICT.
       await expectErrno(
         retryRoot.replaceFile("etc/localtime", bytesPayload, {
           operation: "op-disk-bytes",
+          ifSize: virtualStat.size,
+          ifSingleLink: true,
           durability: "durable",
         }),
         Errno.EINVAL,
+        RECEIPT_CONFLICT_PATTERN,
       )
       await expectErrno(
         retryRoot.replaceFile("etc/localtime", bytesPayload, {
           operation: "op-disk-bytes",
           ifVersion: BOGUS_ENTRY_VERSION,
+          ifSize: virtualStat.size,
+          ifSingleLink: true,
           durability: "durable",
         }),
         Errno.EINVAL,
+        RECEIPT_CONFLICT_PATTERN,
+      )
+      await expectErrno(
+        retryRoot.replaceFile("etc/localtime", bytesPayload, {
+          operation: "op-disk-bytes",
+          ifVersion: virtualStat.version,
+          ifSingleLink: true,
+          durability: "durable",
+        }),
+        Errno.EINVAL,
+        RECEIPT_CONFLICT_PATTERN,
+      )
+      await expectErrno(
+        retryRoot.replaceFile("etc/localtime", bytesPayload, {
+          operation: "op-disk-bytes",
+          ifVersion: virtualStat.version,
+          ifSize: virtualStat.size + 1n,
+          ifSingleLink: true,
+          durability: "durable",
+        }),
+        Errno.EINVAL,
+        RECEIPT_CONFLICT_PATTERN,
+      )
+      await expectErrno(
+        retryRoot.replaceFile("etc/localtime", bytesPayload, {
+          operation: "op-disk-bytes",
+          ifVersion: virtualStat.version,
+          ifSize: virtualStat.size,
+          durability: "durable",
+        }),
+        Errno.EINVAL,
+        RECEIPT_CONFLICT_PATTERN,
       )
       await inner.unlink("etc/localtime")
 
-      // 2. Durable replaceFile (finished stage) with matching virtual ifVersion
+      // 2. Durable replaceFile (finished stage) with matching virtual ifVersion + ifSize + ifSingleLink
       const stagePayload = encoder.encode("disk-stage-tz")
-      const stage1 = await publicRoot.stageFile()
-      await stage1.write(stagePayload)
-      await stage1.finish()
+      const stage1 = await finishStagedBytes(publicRoot, stagePayload)
       const pubStage1 = await publicRoot.replaceFile("etc/localtime", stage1, {
         operation: "op-disk-stage",
         ifVersion: virtualStat.version,
+        ifSize: virtualStat.size,
+        ifSingleLink: true,
         durability: "durable",
       })
       await collector.flush()
       const changesAfterStage = collector.changeCount()
 
-      const stage2 = await retryRoot.stageFile()
-      await stage2.write(stagePayload)
-      await stage2.finish()
+      const stage2 = await finishStagedBytes(retryRoot, stagePayload)
       const pubStage2 = await retryRoot.replaceFile("etc/localtime", stage2, {
         operation: "op-disk-stage",
         ifVersion: virtualStat.version,
+        ifSize: virtualStat.size,
+        ifSingleLink: true,
         durability: "durable",
       })
       await collector.flush()
       expect(pubStage2.version).toEqual(pubStage1.version)
       expect(collector.changeCount()).toBe(changesAfterStage)
 
-      const stage3 = await retryRoot.stageFile()
-      await stage3.write(stagePayload)
-      await stage3.finish()
-      await expectErrno(
-        retryRoot.replaceFile("etc/localtime", stage3, {
-          operation: "op-disk-stage",
-          durability: "durable",
-        }),
-        Errno.EINVAL,
-      )
-      await stage3.abort()
+      const conflictCases = [
+        { ifSize: virtualStat.size, ifSingleLink: true },
+        { ifVersion: BOGUS_ENTRY_VERSION, ifSize: virtualStat.size, ifSingleLink: true },
+        { ifVersion: virtualStat.version, ifSingleLink: true },
+        { ifVersion: virtualStat.version, ifSize: virtualStat.size + 1n, ifSingleLink: true },
+        { ifVersion: virtualStat.version, ifSize: virtualStat.size },
+      ] as const
+      for (const variant of conflictCases) {
+        const stage = await finishStagedBytes(retryRoot, stagePayload)
+        await expectErrno(
+          retryRoot.replaceFile("etc/localtime", stage, {
+            operation: "op-disk-stage",
+            ...variant,
+            durability: "durable",
+          }),
+          Errno.EINVAL,
+          RECEIPT_CONFLICT_PATTERN,
+        )
+        await stage.abort()
+      }
       await inner.unlink("etc/localtime")
 
       // 3. Durable replaceSymlink with matching virtual ifVersion
@@ -1272,6 +1368,7 @@ describe("Virtual /etc/localtime unified VFS view", () => {
           durability: "durable",
         }),
         Errno.EINVAL,
+        RECEIPT_CONFLICT_PATTERN,
       )
       await expectErrno(
         retryRoot.replaceSymlink("etc/localtime", "/usr/share/zoneinfo/UTC", {
@@ -1280,6 +1377,7 @@ describe("Virtual /etc/localtime unified VFS view", () => {
           durability: "durable",
         }),
         Errno.EINVAL,
+        RECEIPT_CONFLICT_PATTERN,
       )
     } finally {
       await collector.stop()

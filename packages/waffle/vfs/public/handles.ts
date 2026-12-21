@@ -1127,11 +1127,11 @@ export class PublicRootedHandle implements RootedFilesystem {
     sealed: SealedTreeInternals,
     options: TreePublishOptions<D>,
   ): Promise<Publication<D>> {
-    if (sealed.state !== StageState.SEALED) {
+    if (sealed.state !== StageState.SEALED || sealed.releaseRequested) {
       throw new VfsErrnoError(Errno.EINVAL, `SealedTree cannot publish in state ${sealed.state}`)
     }
     await resolvePublicPublishConditions(ctx, { exclusive: true }, false)
-    if (sealed.state !== StageState.SEALED) {
+    if (sealed.state !== StageState.SEALED || sealed.releaseRequested) {
       throw new VfsErrnoError(Errno.EINVAL, `SealedTree cannot publish in state ${sealed.state}`)
     }
     if (ctx.driver instanceof DiskfsDriver) {
