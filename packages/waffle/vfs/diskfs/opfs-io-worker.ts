@@ -969,6 +969,8 @@ export class OpfsIoWorkerEngine {
       // Verify directory name resolves to the newly created extent file (§6.2).
       await this.dirHandle!.getFileHandle(opfsExtentFileName(slot.extent), { create: false })
     } catch (err) {
+      // Chromium can block forever closing a cleared file. Let Worker retirement release it.
+      await this.loseIfMoved()
       this.closeExtent(slot)
       throw err
     }

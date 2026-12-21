@@ -95,6 +95,46 @@ function afterLookup(dir: FakeOpfsDirectory, name: string, change: () => void) {
 const PROVISION = { kind: OpfsIoKind.PROVISION, extent: 3 }
 const EXTENT = opfsExtentFileName(PROVISION.extent)
 
+/** Make the new extent disappear between its first write and the directory check. */
+async function loseWrittenExtent(clearFiles: boolean) {
+  const storage = withBrowserStorage()
+  const dir = "cleared-after-write"
+  const request = await openEngine(dir)
+  const volume = await volumeDir(storage, dir)
+  const closed: string[] = []
+  let written: number | undefined
+  storage.hooks.close = (file) => closed.push(file)
+  storage.hooks.onGetFile = (path, create) => {
+    if (create || !path.endsWith(`/${EXTENT}`)) return
+    written = volume.peekFile(EXTENT)?.length
+    if (clearFiles) storage.opfs.clearFiles()
+    else volume.evict(EXTENT)
+  }
+
+  const { extent } = PROVISION
+  const answer = await request({
+    kind: OpfsIoKind.WRITE_RUNS,
+    runs: [{ extent, startBlock: 0, bytes: new ArrayBuffer(BLOCK_SIZE) }],
+    createExtents: [extent],
+  })
+  expect(written).toBe(BLOCK_SIZE)
+  return { answer, closed, check: await request({ kind: OpfsIoKind.CHECK }) }
+}
+
+test("clearing site files after an extent write loses storage without closing the handle", async () => {
+  const { answer, closed, check } = await loseWrittenExtent(true)
+  expect(answer).toMatchObject(LOST)
+  expect(closed).toEqual([])
+  expect(check).toMatchObject(LOST)
+})
+
+test("losing just the written extent closes its handle and keeps the volume", async () => {
+  const { answer, closed, check } = await loseWrittenExtent(false)
+  expect(answer).toMatchObject({ ok: false, code: OpfsIoErrorCode.EIO })
+  expect(closed).toEqual([EXTENT])
+  expect(check).toMatchObject({ ok: true })
+})
+
 test.each([
   [EXTENT, PROVISION],
   [DISKFS_OPFS_RESERVE, { kind: OpfsIoKind.HOLD_RESERVE, bytes: BLOCK_SIZE }],
