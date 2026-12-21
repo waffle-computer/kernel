@@ -3,6 +3,8 @@ import { preparedContinuations } from "../../../core/wasi/preview1-abi-summary.j
 import { bytes, type RuntimeReservations } from "../../../memory/reservations.js"
 import { runtimeBudgetBytes } from "../../../memory/runtime-budget.js"
 import { hasSleepHooks, defaultIdleTimeoutMs } from "../../sleep-profile.js"
+import { isBuiltinPreview1Source } from "../../worker/source.js"
+import type { WorkerLaunchOptions } from "../contracts.js"
 import type { MainImage } from "./main-launch.js"
 import type { ThreadParkHold } from "./park.js"
 
@@ -17,19 +19,24 @@ export function participates(module: WebAssembly.Module): boolean {
   return enabled
 }
 
-export function canSleepImage(child: MainImage): boolean {
-  const launch = child.continuation
-  if (!child.builtinPreview1 || !launch || !child.continuationPin) return false
+/** Whether the image of a continuation launch has only state that a sleep can keep. */
+export function canSleepLaunch(launch: WorkerLaunchOptions): boolean {
   return (
-    !child.sharedGuest &&
-    !child.graphics &&
+    isBuiltinPreview1Source(launch.worker) &&
     !launch.graphics &&
     !launch.memoryGroup &&
+    !launch.memories?.length &&
     !launch.request.sharedMemory &&
     !launch.request.threaded &&
     !launch.network &&
     participates(launch.request.module)
   )
+}
+
+export function canSleepImage(child: MainImage): boolean {
+  const launch = child.continuation
+  if (!launch || !child.continuationPin || child.sharedGuest || child.graphics) return false
+  return canSleepLaunch(launch)
 }
 
 export function sleepControls(

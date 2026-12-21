@@ -43,7 +43,11 @@ function victimCount(error: unknown): number {
   return Math.max(1, Math.ceil((refusal.requested - refusal.available) / CONTROL_GRANT_BYTES))
 }
 
+/** Stops idle Workers that a refused image may need. Undefined when none can help. */
+export type IdleRoom = (error: unknown) => Promise<void> | undefined
+
 interface GateOptions {
+  readonly idleRoom?: IdleRoom
   readonly clock?: ThreadImageClock
   readonly softAwakeShellTarget?: number
 }
@@ -52,6 +56,7 @@ interface GateOptions {
 export class MainImageAdmissionGate {
   private readonly clock: ThreadImageClock
   private readonly target: number
+  private readonly idleRoom?: IdleRoom
   private readonly pressure: AdmissionPressure
   private readonly pending = new Map<WorkerProcessTransport, PendingLaunch>()
   private readonly firstWait = new Set<() => void>()
@@ -65,6 +70,7 @@ export class MainImageAdmissionGate {
     options: GateOptions = {},
   ) {
     this.clock = options.clock ?? HOST_CLOCK
+    this.idleRoom = options.idleRoom
     this.pressure = new AdmissionPressure(this.clock)
     this.target = options.softAwakeShellTarget ?? awakeTarget(reservations)
     this.unsubscribe = watchReleasedCapacity(reservations, () => this.externalRelease())
@@ -182,6 +188,8 @@ export class MainImageAdmissionGate {
   }
 
   private async makeRoom(error: unknown, deadline: number, signal?: AbortSignal): Promise<void> {
+    const idle = this.idleRoom?.(error)
+    if (idle) return idle
     const wave = this.pressure.evict(victimCount(error), signal)
     if (wave) return wave
     if (

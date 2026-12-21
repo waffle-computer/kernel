@@ -7,7 +7,6 @@ import { TerminalOutputs } from "../browser/process-broker/terminal-outputs.js"
 import type { ImageHost } from "../browser/process-broker/image-records.js"
 import { PipeReturns } from "../browser/process-broker/pipes/returns.js"
 import { CommandScopes } from "../browser/process-broker/command-scopes.js"
-import { RuntimeService, serviceWorkerSource } from "../browser/worker/source.js"
 import {
   CapturedMemoryKind,
   type CapturedImage,
@@ -29,10 +28,10 @@ import type { SleepControlMessage } from "../proc/owner/service-messages.js"
 import { allocateOwnerRequestArea } from "../proc/owner/lane.js"
 import { ExecutableRegistry } from "../proc/registry.js"
 import { ProcessTable, ImagePhase } from "../proc/table.js"
-import { type ProcessContext } from "../proc/types.js"
 import { createWorkerProcessTransport, workerProcessState } from "../proc/worker-client.js"
 import { WorkerPipeBroker } from "../proc/worker-pipes.js"
-import { preview1Launch } from "../programs/preview1.js"
+import { programLauncher } from "../programs/preview1.js"
+import type { Runtime, RuntimeProcessContext } from "../runtime.js"
 import {
   recordEmptyContinuationImage,
   seedEmptyArenaBuffer,
@@ -206,6 +205,7 @@ export function sleepHarness(refuseWake = false) {
       terminated: () => {},
     }),
     launchState: () => ({}),
+    neverConstructed() {},
     signalStop() {},
     failObservation: (_pid, error) => errors.push(error),
     revokeExecAccess() {},
@@ -236,7 +236,10 @@ export function sleepHarness(refuseWake = false) {
     interruptible: true,
     registerRevocation(fn: () => void) {
       revokers.push(fn)
-      return () => {}
+      return () => {
+        const index = revokers.indexOf(fn)
+        if (index >= 0) revokers.splice(index, 1)
+      }
     },
     fail(error: unknown) {
       errors.push(error)
@@ -244,7 +247,7 @@ export function sleepHarness(refuseWake = false) {
     defaultSignal(signal: number) {
       events.push(`signal ${signal}`)
     },
-  } as unknown as ProcessContext
+  } as unknown as RuntimeProcessContext
   const guests: ControlledSpareWorker[] = []
   const workers = new ReadyWorkerPool({ canSpeculateMain: () => false })
   const pipes = new WorkerPipeBroker({})
@@ -283,13 +286,15 @@ export function sleepHarness(refuseWake = false) {
     host as ImageHost,
   )
   const restore = controlledGuests(guests)
-  function launch() {
-    const handle = images.launchWorker(context, {
-      worker: serviceWorkerSource(RuntimeService.Preview1, undefined),
-      [preview1Launch]: true,
-      request: { module: participant, interruptible: true, args: request.argv, env: {} },
-      onMessage: () => events.push("replayed"),
-    })
+  const launchProgram = programLauncher({} as Runtime)
+  const service = {
+    launchWorker: ((launched, options) => {
+      const onMessage = () => events.push("replayed")
+      return images.launchWorker(launched, { ...options, onMessage })
+    }) satisfies ProcessImages["launchWorker"],
+  }
+  async function launch() {
+    const handle = await launchProgram(context, service as never)
     return images.acceptAdapter(pid, generation, handle)!
   }
   async function posted(index: number) {

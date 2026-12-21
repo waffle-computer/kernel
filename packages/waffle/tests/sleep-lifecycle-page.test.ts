@@ -68,7 +68,7 @@ test("a wake that keeps failing after its Worker started backs off and its own t
   const backoff = retries()
   try {
     await withHarness(async (h) => {
-      h.launch()
+      await h.launch()
       const { joinKey, snapshot } = await asleep(h)
       const failures = [0, 1, 2]
       for (const failure of failures) {
@@ -107,7 +107,7 @@ test("a snapshot copy that runs out of memory once is retried without any other 
   const backoff = retries()
   try {
     await withHarness(async (h) => {
-      h.launch()
+      await h.launch()
       const { joinKey, snapshot } = await asleep(h)
       const memory = snapshot.memory!
       if (memory.kind !== CapturedMemoryKind.DENSE) throw new Error("Expected a dense capture")
@@ -157,7 +157,7 @@ for (const stored of [false, true]) {
   const point = stored ? "after" : "before"
   test(`a process killed ${point} its capture is stored never becomes a sleeper`, () =>
     withHarness(async (h) => {
-      const handle = h.launch()
+      const handle = await h.launch()
       const joinKey = await begin(h)
       if (stored) {
         deliver(h, joinKey, capture(SLEEP_ID))
@@ -179,7 +179,7 @@ for (const stored of [false, true]) {
 
 test("death during teardown leaves the filesystem context until the old Worker is gone", () =>
   withHarness(async (h) => {
-    h.launch()
+    await h.launch()
     const { worker, joinKey, snapshot } = await h.sleep(0, SLEEP_ID)
     h.images.sleep.receive({ type: OwnerPageType.SLEEP_TERMINATED, joinKey, outcome: killed })
     expect(h.events).toContain(`signal ${Signal.SIGKILL}`)
@@ -198,7 +198,7 @@ test("death during teardown leaves the filesystem context until the old Worker i
 
 test("death after a wake reported ready ignores the late grant and joins the hidden Worker first", () =>
   withHarness(async (h) => {
-    h.launch()
+    await h.launch()
     const { joinKey } = await h.sleep(0, SLEEP_ID)
     h.detaching.resolve()
     h.guests[0]!.completePhysicalExit()
@@ -227,7 +227,7 @@ test("death during backoff cancels the pending retry", async () => {
   const backoff = retries()
   try {
     await withHarness(async (h) => {
-      h.launch()
+      await h.launch()
       const { joinKey } = await asleep(h)
       const message = request(joinKey, 1)
       h.images.sleep.receive(message)

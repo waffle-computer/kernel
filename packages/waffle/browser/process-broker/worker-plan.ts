@@ -25,6 +25,7 @@ import { retainGraphicsControls } from "./graphics-launch.js"
 import {
   MainImageAdmissionGate,
   type AdmittedLaunchReservation,
+  type IdleRoom,
   type MainImageRequest,
 } from "./sleep/admission.js"
 import { existingReservation, type LaunchTransfer } from "./sleep/admission-reservation.js"
@@ -84,14 +85,22 @@ export class WorkerAdmissions {
     private readonly host: SharedMemoryHost,
     private readonly parks: ThreadParkManager,
     private readonly groupShape: () => GroupMemoryShape,
+    private readonly idleRoom?: IdleRoom,
   ) {}
 
   get gate(): MainImageAdmissionGate {
-    return (this.admissionGate ??= new MainImageAdmissionGate(this.host.reservations))
+    return (this.admissionGate ??= new MainImageAdmissionGate(this.host.reservations, {
+      idleRoom: this.idleRoom,
+    }))
   }
 
   get active(): boolean {
     return this.admissionGate?.active ?? false
+  }
+
+  /** Whether `transport`'s next image already has its memory. */
+  holds(transport: WorkerProcessTransport): boolean {
+    return this.reserved.has(transport) || this.admissionGate?.forLaunch(transport) !== undefined
   }
 
   externalRelease(): void {

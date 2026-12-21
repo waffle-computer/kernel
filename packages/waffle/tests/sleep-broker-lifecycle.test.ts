@@ -22,7 +22,7 @@ function request(joinKey: SleepJoinKey, wakeEpoch: number) {
 test("immediate wake, rejected attempt and retry each wait for physical stop and VFS detach", async () => {
   const h = sleepHarness()
   try {
-    const handle = h.launch()
+    const handle = await h.launch()
     const first = await h.posted(0)
     expect(first.bootstrap.sleepControl?.byteLength).toBe(SLEEP_CONTROL_BYTES)
     expect(first.bootstrap.idleSleepTimeoutMs).toBe(543)
@@ -104,7 +104,7 @@ test("immediate wake, rejected attempt and retry each wait for physical stop and
 test("registration OOM before Worker construction rolls back the attachment before retry", async () => {
   const h = sleepHarness(true)
   try {
-    h.launch()
+    await h.launch()
     const { worker, joinKey, snapshot } = await h.sleep(0, 61)
     const message = request(joinKey, 33)
     h.detaching.resolve()
@@ -132,7 +132,7 @@ test("registration OOM before Worker construction rolls back the attachment befo
 test("handout wakes a dormant image, disclosure never returns its detached transport, disposal joins hidden stop", async () => {
   const h = sleepHarness()
   try {
-    h.launch()
+    await h.launch()
     const { worker, joinKey, snapshot } = await h.sleep(0, 69)
     h.images.sleep.expose()
     h.images.exposeAllThreadParks()
@@ -167,7 +167,7 @@ test("handout wakes a dormant image, disclosure never returns its detached trans
 test("process exposure between capture and commit requests a single wake", async () => {
   const h = sleepHarness()
   try {
-    h.launch()
+    await h.launch()
     const sleepId = 92
     await h.sleep(0, sleepId, () => h.images.sleep.expose())
     expect(h.controls.slice(2)).toEqual([

@@ -298,6 +298,35 @@ test("a non-sleeping launch at capacity cannot strand a second request awaiting 
   gate.dispose()
 })
 
+test("idle Workers go before any sleeper is asked, and one round of them is enough", async () => {
+  const reservations = new SharedMemoryLedger(platform).openRuntime(platform)
+  const idle = reservations.reserveBuffers([
+    { kind: "fixed-buffer", length: bytes(reservations.snapshot().availableBytes!) },
+  ])
+  const stopping = Promise.withResolvers<void>()
+  const errors: unknown[] = []
+  const gate = new MainImageAdmissionGate(reservations, {
+    softAwakeShellTarget: 2,
+    idleRoom(error) {
+      errors.push(error)
+      return stopping.promise
+    },
+  })
+  const image = control()
+  image.advertise(3n)
+  gate.track(image, () => {
+    throw new Error("asked a sleeper")
+  })
+  const admission = gate.admitBeforeAttach(transport(), plan, request)
+  await Promise.resolve()
+  expect(errors).toEqual([expect.any(SharedMemoryAdmissionError)])
+  idle.release()
+  stopping.resolve()
+  ;(await admission).release()
+  expect(errors).toHaveLength(1)
+  gate.dispose()
+})
+
 test("disposal clears pressure tokens and rejects a waiter blocked on a teardown fence", async () => {
   const { gate, admit, pending } = fixture()
   const image = control()

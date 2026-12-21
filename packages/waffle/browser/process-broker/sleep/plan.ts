@@ -1,13 +1,20 @@
 import type { RestorePayload } from "../../../proc/owner/service-messages.js"
 import type { ResolvedExecutable } from "../../../proc/registry.js"
+import { ProcessErrno, ProcessError, type ProcessContext } from "../../../proc/types.js"
 import type { WorkerProcessTransport } from "../../../proc/worker-client.js"
+import { refuseUntil } from "../../../programs/preview1.js"
 import { sharedMemoryModuleDeclaration } from "../../../memory/declarations.js"
 import type { RuntimeChild } from "../image-records.js"
-import { inPlaceAttachShapes, type MainImageLauncher } from "../threads/main-launch.js"
+import {
+  inPlaceAttachShapes,
+  supportsContinuation,
+  type MainImageLauncher,
+} from "../threads/main-launch.js"
 import type { WorkerAdmissions } from "../worker-plan.js"
-import type { BrowserProcessBrokerOptions } from "../contracts.js"
+import type { BrowserProcessBrokerOptions, WorkerLaunchOptions } from "../contracts.js"
 import type { SocketLaneManager } from "../socket-lanes.js"
-import { participates } from "../threads/sleep-control.js"
+import { canSleepLaunch, participates } from "../threads/sleep-control.js"
+import type { MainImageRequest } from "./admission-reservation.js"
 
 export class MainLaunchPlan {
   constructor(
@@ -47,6 +54,40 @@ export class MainLaunchPlan {
     return this.reserve(transport, executable, module, restore, false)
   }
 
+  /**
+   * An ordinary spawn learns its program only after its lane attached, so one that can sleep may
+   * arrive here with no reservation. Refuses that launch, and its room is a held reservation.
+   */
+  beforeLaunch(
+    transport: WorkerProcessTransport,
+    context: ProcessContext,
+    options: WorkerLaunchOptions,
+  ): void {
+    if (!this.options.processesPrivate?.() || this.admissions.holds(transport)) return
+    if (!supportsContinuation(options, false, context) || !canSleepLaunch(options)) return
+    throw refuseUntil(this.holdImage(transport, context), "Waiting for an image reservation")
+  }
+
+  private async holdImage(
+    transport: WorkerProcessTransport,
+    context: ProcessContext,
+  ): Promise<void> {
+    const exited = new AbortController()
+    const unregister = context.registerRevocation(() =>
+      exited.abort(
+        new ProcessError(ProcessErrno.SRCH, "process exited while waiting for its memory"),
+      ),
+    )
+    try {
+      await this.admit(transport, context.request.executable, context.module, {
+        laneAttached: true,
+        signal: exited.signal,
+      })
+    } finally {
+      unregister()
+    }
+  }
+
   reserve(
     transport: WorkerProcessTransport,
     executable: string,
@@ -54,6 +95,15 @@ export class MainLaunchPlan {
     restore: boolean,
     wake: boolean,
     signal?: AbortSignal,
+  ) {
+    return this.admit(transport, executable, module, { restore, wake, signal })
+  }
+
+  private admit(
+    transport: WorkerProcessTransport,
+    executable: string,
+    module: WebAssembly.Module | undefined,
+    purpose: Pick<MainImageRequest, "restore" | "wake" | "laneAttached" | "signal">,
   ) {
     // A last writer can sleep while this plan waits. Count the possible new order word.
     const attachShapes = inPlaceAttachShapes({
@@ -65,13 +115,11 @@ export class MainLaunchPlan {
         : Boolean(this.options.activateSocketRouter),
     })
     return this.admissions.admitBeforeAttach(transport, executable, {
+      ...purpose,
       module,
       attachShapes,
       sleepControl: !module || participates(module),
       companion: module && this.main.planCompanion(module),
-      restore,
-      wake,
-      signal,
     })
   }
 }

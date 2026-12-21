@@ -221,8 +221,11 @@ export class ProcessImages {
     if (!isPrivate()) options.reservations.programBuffers.exposeAll()
     this.#lifetimes = new HeldLifetimes(options.reservations, isPrivate)
     this.threadParks = new ThreadParkManager(options.reservations, isPrivate)
-    this.admissions = new WorkerAdmissions(this.owners.sharedGuests, this.threadParks, () =>
-      options.reservations.sizing.groupShape(options.memoryGroups?.maximumPages),
+    this.admissions = new WorkerAdmissions(
+      this.owners.sharedGuests,
+      this.threadParks,
+      () => options.reservations.sizing.groupShape(options.memoryGroups?.maximumPages),
+      (error) => idleRoom(error, owners.workers),
     )
     this.execs = new ExecReservations(this.admissions, options, owners, host, {
       plan: (pid, resolved, transport) => this.planInPlaceExec(pid, resolved, transport),
@@ -1063,6 +1066,7 @@ export class ProcessImages {
         !transport ? "process has no admitted worker transport" : "process already has a worker",
       )
     }
+    this.plan.beforeLaunch(transport, context, options)
     const evictedInPlaceStop = this.prepareLaunchSlot(transport, options, sharedMemory)
     const state = workerProcessState(transport)
     const filesystem = filesystemIdentity(transport)

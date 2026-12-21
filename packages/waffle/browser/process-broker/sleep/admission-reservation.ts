@@ -25,6 +25,8 @@ export interface MainImageRequest {
   readonly sleepControl: boolean
   readonly restore?: boolean
   readonly wake?: boolean
+  /** The launch attached its filesystem lane before its program was known. */
+  readonly laneAttached?: boolean
   readonly signal?: AbortSignal
 }
 
@@ -88,10 +90,11 @@ export class PendingLaunch implements AdmittedLaunchReservation {
   ) {
     // Plan the full charge once so the ledger picks a feasible eviction set for the whole
     // image. The split below is synchronous and never publishes an intermediate balance.
-    const whole = reservations.reserveBuffers(laneShapes.concat(shapes), { plan })
+    const lane = request.laneAttached ? undefined : laneShapes
+    const whole = reservations.reserveBuffers(lane?.concat(shapes) ?? shapes, { plan })
     try {
       whole.consume(() => {
-        this.lane = reservations.reserveBuffers(laneShapes, { selfRollback: request.wake })
+        if (lane) this.lane = reservations.reserveBuffers(lane, { selfRollback: request.wake })
         if (request.module) this.ticket = reservations.admit(plan, { selfRollback: request.wake })
         this.image = reservations.reserveBuffers(shapes, {
           plan: this.ticket ? undefined : plan,
