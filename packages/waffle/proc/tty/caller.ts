@@ -1,6 +1,5 @@
 import { controlLoad } from "../control.js"
-import { isCollectedProcess, type DirectoryHandle } from "../directory.js"
-import { readOwnerCallerMembership } from "../owner/groups.js"
+import { directoryState, isCollectedProcess, type DirectoryHandle } from "../directory/state.js"
 import { readOutcome } from "../outcome.js"
 import {
   isJobStopped,
@@ -62,17 +61,21 @@ export const HOST_TTY_CALLER: TtyCaller = Object.freeze({
   gid: 0,
 })
 
-/** No image lookup during sleep. The slot and PID still have to name the same live row. */
+const Membership = { PGID: 0, SID: 1 } as const
+
+/** The owner serializes group changes and terminal turns. Resolve only the retained row,
+ * checking its slot and PID even after the original image has been retired. */
 export function sleepingCaller(handle: DirectoryHandle) {
   try {
-    const member = readOwnerCallerMembership(handle)
-    const { signals } = member.row
-    if (readOutcome(signals.outcome) || member.logicalPid !== handle.pid) return
+    const { signals, membership, processIdentity } = directoryState(handle)
+    if (readOutcome(signals.outcome) || processIdentity.pid !== handle.pid) return
+    const pgid = controlLoad(membership, Membership.PGID)
+    if (!pgid) return
     const state = signals.signalState
     return {
-      logicalPid: member.logicalPid,
-      pgid: member.pgid,
-      sid: member.sid,
+      logicalPid: processIdentity.pid,
+      pgid,
+      sid: controlLoad(membership, Membership.SID),
       stopped: isJobStopped(signals),
       defaultStop:
         signalDisposition(state, Signal.SIGTTIN) === SignalDisposition.DEFAULT &&
