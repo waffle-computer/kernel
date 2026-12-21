@@ -21,6 +21,7 @@ function createRemoteViewRootedFilesystem(client: RuntimeViewClient): RootedFile
   return {
     volume: "runtime-view",
     stat: (path, opts) => client.stat(path, opts?.follow ?? true),
+    statMany: () => unsupported("statMany"),
     open: () => unsupported("open"),
     openRevision: () => unsupported("openRevision"),
     readFile: (path, opts) => client.readFile(path, opts?.maxBytes),

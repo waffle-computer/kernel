@@ -193,6 +193,29 @@ function hostWrite(
   })
 }
 
+function injectNextStaleReplace(
+  driver: StaleReplaceTmpfsDriver | DiskfsDriver,
+  staged: boolean,
+): void {
+  if (driver instanceof StaleReplaceTmpfsDriver) {
+    driver.failNextReplaceStale = true
+    return
+  }
+  if (staged) {
+    const orig = driver.replaceContentFromStage.bind(driver)
+    driver.replaceContentFromStage = async () => {
+      driver.replaceContentFromStage = orig
+      throw new VfsErrnoError(Errno.ESTALE, "injected diskfs staged stale replace")
+    }
+    return
+  }
+  const orig = driver.replaceContentComplete.bind(driver)
+  driver.replaceContentComplete = async () => {
+    driver.replaceContentComplete = orig
+    throw new VfsErrnoError(Errno.ESTALE, "injected diskfs direct stale replace")
+  }
+}
+
 const BACKENDS: readonly BackendKind[] = ["tmpfs", "diskfs"]
 
 test.each(BACKENDS)(
@@ -375,6 +398,52 @@ test.each(BACKENDS)(
 )
 
 test.each(BACKENDS)(
+  "queued ordinary write following a cross-mount trailing-slash rename fails EISDIR before EXDEV (%s)",
+  async (kind) => {
+    const { engine, root } = await openBackend(kind)
+    const other = new TmpfsDriver({ rootMode: 0o777 })
+    try {
+      await root.mkdir("out")
+      await root.chmod("out", 0o777)
+      await seedFile(engine, "/out/file", "before")
+      await root.symlink("/out/file", "out/link")
+      const otherMount = await engine.mount({ at: "/other", driver: other, createMountPoint: true })
+      await root.symlink("/other/target/", "out/slashed-cross")
+
+      const holdEntered = Promise.withResolvers<void>()
+      const holdRelease = Promise.withResolvers<void>()
+      const holder = engine.runPathPublish(
+        encodeBytePath("/out/file"),
+        { caller: ROOT_CALLER, followFinalSymlink: false, requireParentWrite: false },
+        async () => {
+          holdEntered.resolve()
+          await holdRelease.promise
+        },
+      )
+      await holdEntered.promise
+
+      // Queue rename replacing /out/link with the cross-mount trailing-slash symlink ahead of write.
+      const swap = observe(root.rename("out/slashed-cross", "out/link"))
+      const write = observe(hostWrite(engine, "/out/link", enc.encode("after")))
+      await drain()
+      expect(swap.done()).toBe(false)
+      expect(write.done()).toBe(false)
+
+      holdRelease.resolve()
+      await holder
+      await swap.work
+
+      await expect(write.work).rejects.toMatchObject({ errno: Errno.EISDIR })
+      expect(await readText(engine, "/out/file")).toBe("before")
+      expect(await other.lookup(ROOT_CALLER, other.rootInode, enc.encode("target"))).toBeUndefined()
+      await engine.unmount(otherMount.id)
+    } finally {
+      await root.close()
+    }
+  },
+)
+
+test.each(BACKENDS)(
   "conditional write enforces followFinalSymlink:false, mapConditionalResolveError, and ESTALE->EAGAIN (%s)",
   async (kind) => {
     const { engine, driver, root } = await openBackend(kind)
@@ -435,15 +504,7 @@ test.each(BACKENDS)(
       ).rejects.toMatchObject({ errno: Errno.EAGAIN })
 
       // ESTALE from driver replace maps to EAGAIN and leaves no leaked stage on diskfs.
-      if (driver instanceof StaleReplaceTmpfsDriver) {
-        driver.failNextReplaceStale = true
-      } else {
-        const origReplace = driver.replaceContentFromStage.bind(driver)
-        driver.replaceContentFromStage = async () => {
-          driver.replaceContentFromStage = origReplace
-          throw new VfsErrnoError(Errno.ESTALE, "injected diskfs stale replace")
-        }
-      }
+      injectNextStaleReplace(driver, false)
       await expect(
         replaceWholeFileIfMatches(
           engine,
@@ -456,7 +517,21 @@ test.each(BACKENDS)(
         ),
       ).rejects.toMatchObject({ errno: Errno.EAGAIN })
       expect(await readText(engine, "/out/target")).toBe("match")
+
       if (driver instanceof DiskfsDriver) {
+        injectNextStaleReplace(driver, true)
+        await expect(
+          replaceWholeFileIfMatches(
+            engine,
+            "/out/target",
+            new Uint8Array(STAGE_SPILL_BYTES).fill(0x55),
+            false,
+            enc.encode("match"),
+            undefined,
+            undefined,
+          ),
+        ).rejects.toMatchObject({ errno: Errno.EAGAIN })
+        expect(await readText(engine, "/out/target")).toBe("match")
         expect(diskInternals(driver).activeStages.size).toBe(0)
       }
     } finally {
@@ -678,3 +753,105 @@ test.each([
     }
   },
 )
+
+test("durable DiskFS host create, overwrite, and conditional replace snapshot SharedArrayBuffer views before hashing", async () => {
+  const disk = new PublicationDisk()
+  const driver = await DiskfsDriver.open(disk, {
+    formatIfEmpty: true,
+    autoGc: false,
+    volumeId: "diskfs:shared-host-snapshot",
+  })
+  const engine = new VfsEngine()
+  await engine.mount({ at: "/", driver })
+  const root = await engine.openRoot("/", {}, ROOT_CALLER)
+
+  const sendSharedView = async (
+    byte: number,
+  ): Promise<{ sender: Uint8Array; received: Uint8Array }> => {
+    const sab = new SharedArrayBuffer(64 * 1024)
+    const sender = new Uint8Array(sab)
+    sender.fill(byte)
+    const channel = new MessageChannel()
+    try {
+      const received = await new Promise<Uint8Array>((resolve) => {
+        channel.port2.onmessage = (event: MessageEvent<Uint8Array>) => resolve(event.data)
+        channel.port1.postMessage(sender)
+      })
+      return { sender, received }
+    } finally {
+      channel.port1.close()
+      channel.port2.close()
+    }
+  }
+
+  const verifyBytesAndDigest = async (name: string, expectedFill: number) => {
+    const path = `/out/${name}`
+    const stored = await readWholeFile(engine, path)
+    expect(stored.byteLength).toBe(64 * 1024)
+    expect(stored.every((b) => b === expectedFill)).toBe(true)
+    const digestBytes = new Uint8Array(await crypto.subtle.digest("SHA-256", stored.slice().buffer))
+    const expectedDigest = Array.from(digestBytes, (b) => b.toString(16).padStart(2, "0")).join("")
+    const outEntry = await driver.lookup(ROOT_CALLER, driver.rootInode, enc.encode("out"))
+    expect(outEntry).toBeDefined()
+    const found = await driver.lookup(ROOT_CALLER, outEntry!.inode.ino, encodeBytePath(name))
+    expect(found).toBeDefined()
+    const rev = await driver.captureRevision(ROOT_CALLER, found!.inode.ino)
+    try {
+      expect(rev.verifiedDigest).toBe(expectedDigest)
+    } finally {
+      driver.releaseRevision(rev)
+    }
+  }
+
+  try {
+    await root.mkdir("out")
+    await root.chmod("out", 0o777)
+
+    // 1. Durable creation via writeWholeFile: mutate sender right after call entry (before publish completes).
+    const createBuf = await sendSharedView(0x01)
+    const createOp = hostWrite(engine, "/out/shared.bin", createBuf.received, { durable: true })
+    createBuf.sender.fill(0x02)
+    await createOp
+    await verifyBytesAndDigest("shared.bin", 0x01)
+
+    // 2. Durable creation via writeWholeFile: mutate sender during publication (after hashing begins).
+    const createMidBuf = await sendSharedView(0x11)
+    const createMidOp = hostWrite(engine, "/out/shared-mid.bin", createMidBuf.received, {
+      durable: true,
+    })
+    await Promise.resolve()
+    createMidBuf.sender.fill(0x12)
+    await createMidOp
+    await verifyBytesAndDigest("shared-mid.bin", 0x11)
+
+    // 3. Durable overwrite via writeWholeFile: mutate sender immediately after call entry.
+    const overwriteBuf = await sendSharedView(0x03)
+    const overwriteOp = hostWrite(engine, "/out/shared.bin", overwriteBuf.received, {
+      durable: true,
+    })
+    overwriteBuf.sender.fill(0x04)
+    await overwriteOp
+    await verifyBytesAndDigest("shared.bin", 0x03)
+
+    // 4. Durable conditional replace via replaceWholeFileIfMatches: mutate both payload and expected.
+    const condPayload = await sendSharedView(0x05)
+    const condExpected = await sendSharedView(0x03)
+    const condOp = replaceWholeFileIfMatches(
+      engine,
+      "/out/shared.bin",
+      condPayload.received,
+      true,
+      condExpected.received,
+      undefined,
+      undefined,
+    )
+    condPayload.sender.fill(0x06)
+    condExpected.sender.fill(0x07)
+    await condOp
+    await verifyBytesAndDigest("shared.bin", 0x05)
+  } finally {
+    disk.resume()
+    await root.close()
+    await driver.release()
+  }
+})

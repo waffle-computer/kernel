@@ -34,10 +34,10 @@ import {
 } from "./keys.js"
 import type { DiskDirEntryOps } from "./read-helpers.js"
 import type { DiskfsRoots } from "./root-record.js"
+import { STAGE_FLUSH_THRESHOLD_BLOCKS } from "../shared/staged-publish.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 
 const BLOCK_SIZE_BIG = BigInt(BLOCK_SIZE)
-const STAGE_FLUSH_THRESHOLD_BLOCKS = 64
 const utf8Encoder = new TextEncoder()
 
 export interface FileStageHandle {
@@ -66,6 +66,12 @@ export interface StageCommitOptions {
   readonly opId?: string
   readonly fingerprint?: Uint8Array
   readonly linkChainTag?: string
+}
+
+export interface CompleteFileCommitOptions extends StageCommitOptions {
+  readonly mode?: number
+  readonly uid?: number
+  readonly gid?: number
 }
 
 export interface DiskfsStageHost extends DiskDirEntryOps {
@@ -134,6 +140,47 @@ function hashLengthPrefixedString(h: Sha256Hasher, value: string): void {
   hashLengthPrefixedBytes(h, utf8Encoder.encode(value))
 }
 
+export function hashBytesSha256(bytes: Uint8Array): Uint8Array {
+  const h = new Sha256Hasher()
+  if (bytes.byteLength > 0) h.update(bytes)
+  return h.digest()
+}
+
+interface FileBindingMeta {
+  readonly mode: number
+  readonly uid: number
+  readonly gid: number
+  readonly size: bigint
+  readonly contentDigest: Uint8Array
+}
+
+function computeFileBindingDigest(
+  meta: FileBindingMeta,
+  parentIno: InodeId,
+  name: Uint8Array,
+  options: StageCommitOptions,
+): Uint8Array {
+  const h = new Sha256Hasher()
+  hashU64(h, parentIno)
+  hashLengthPrefixedBytes(h, name)
+  hashU32(h, meta.mode)
+  hashU32(h, meta.uid)
+  hashU32(h, meta.gid)
+  h.update(new Uint8Array([options.exclusive ? 1 : 0, options.expectEntry ? 1 : 0]))
+  if (options.expectEntry) {
+    hashLengthPrefixedString(h, options.expectEntry.file)
+    hashLengthPrefixedString(h, options.expectEntry.entry)
+    hashLengthPrefixedString(h, options.expectEntry.content)
+    hashLengthPrefixedString(h, options.expectEntry.metadata)
+  }
+  if (options.linkChainTag) {
+    hashLengthPrefixedString(h, options.linkChainTag)
+  }
+  hashU64(h, meta.size)
+  h.update(meta.contentDigest)
+  return h.digest()
+}
+
 /**
  * Compute an unambiguous 32-byte SHA-256 binding digest over length-prefixed canonical fields:
  * destination (parentIno, name), creation metadata (mode, uid, gid), preconditions (exclusive,
@@ -145,25 +192,18 @@ export function computeStageBindingDigest(
   name: Uint8Array,
   options: StageCommitOptions,
 ): Uint8Array {
-  const h = new Sha256Hasher()
-  hashU64(h, parentIno)
-  hashLengthPrefixedBytes(h, name)
-  hashU32(h, stage.mode)
-  hashU32(h, stage.uid)
-  hashU32(h, stage.gid)
-  h.update(new Uint8Array([options.exclusive ? 1 : 0, options.expectEntry ? 1 : 0]))
-  if (options.expectEntry) {
-    hashLengthPrefixedString(h, options.expectEntry.file)
-    hashLengthPrefixedString(h, options.expectEntry.entry)
-    hashLengthPrefixedString(h, options.expectEntry.content)
-    hashLengthPrefixedString(h, options.expectEntry.metadata)
-  }
-  if (options.linkChainTag) {
-    hashLengthPrefixedString(h, options.linkChainTag)
-  }
-  hashU64(h, stage.size)
-  h.update(stage.contentHash.digest())
-  return h.digest()
+  return computeFileBindingDigest(
+    {
+      mode: stage.mode,
+      uid: stage.uid,
+      gid: stage.gid,
+      size: stage.size,
+      contentDigest: stage.contentHash.digest(),
+    },
+    parentIno,
+    name,
+    options,
+  )
 }
 
 export async function createFileStage(
@@ -293,24 +333,44 @@ async function putStagePages(
   host.markDirty()
 }
 
+/** Write full and trailing 4 KiB pages for complete-file bytes directly onto `ino`. */
+export async function writeCompleteFileBlocks(
+  host: DiskfsStageHost,
+  ino: InodeId,
+  bytes: Uint8Array,
+): Promise<bigint> {
+  const pages: BTreeEntry[] = []
+  const total = bytes.byteLength
+  let pageIdx = 0n
+  for (let off = 0; off < total; off += BLOCK_SIZE) {
+    const end = Math.min(off + BLOCK_SIZE, total)
+    const block = new Uint8Array(BLOCK_SIZE)
+    block.set(bytes.subarray(off, end), 0)
+    const ref = await host.allocateDataBlock(block)
+    pages.push({ key: encodeFileBlockKey(ino, pageIdx), value: encodeFileBlock({ ref }) })
+    pageIdx++
+  }
+  if (pages.length > 0) {
+    host.roots.fileBlocks = await host.btree.putSortedBatch(host.roots.fileBlocks, pages)
+  }
+  return BigInt(pages.length * (BLOCK_SIZE / 512))
+}
+
 /**
  * Reconcile against the COMMITTED receipt root before mutating.
  * Validates both caller fingerprint AND canonical destination/precondition/content bindingDigest.
  * Returns the original stored EntryVersion and targetIno even if the file was later changed/unlinked.
  */
-async function checkIdempotentStageReceipt(
+async function checkIdempotentPublishReceipt(
   host: DiskfsStageHost,
-  stage: FileStageHandle,
-  parentIno: InodeId,
-  name: Uint8Array,
+  binding: Uint8Array | undefined,
   options: StageCommitOptions,
 ): Promise<ReceiptRecord | undefined> {
-  if (options.opId === undefined) return undefined
+  if (options.opId === undefined || binding === undefined) return undefined
   const existingRaw = await host.btree.get(host.committedReceiptsRoot, encodeOpIdKey(options.opId))
   if (!existingRaw) return undefined
   const rec = decodeReceipt(existingRaw)
   const callerFp = options.fingerprint ?? new Uint8Array(0)
-  const binding = computeStageBindingDigest(stage, parentIno, name, options)
   if (!bytesEqual(rec.fingerprint, callerFp) || !bytesEqual(rec.bindingDigest, binding)) {
     throw new VfsErrnoError(Errno.EINVAL, "RECEIPT_CONFLICT: opId arguments or content mismatch")
   }
@@ -325,13 +385,112 @@ export async function applyDiskFileStage(
   name: Uint8Array,
   options: StageCommitOptions,
 ) {
-  const saved = await checkIdempotentStageReceipt(host, stage, parentIno, name, options)
+  const contentDigest = stage.contentHash.digest()
+  const binding =
+    options.opId !== undefined
+      ? computeFileBindingDigest(
+          {
+            mode: stage.mode,
+            uid: stage.uid,
+            gid: stage.gid,
+            size: stage.size,
+            contentDigest,
+          },
+          parentIno,
+          name,
+          options,
+        )
+      : undefined
+  const saved = await checkIdempotentPublishReceipt(host, binding, options)
   if (saved) {
     await deleteStageRecord(host, stage)
     return replayStage(host, saved)
   }
   host.markDirty()
-  return applyStageCommitMutations(host, stage, parentIno, name, options)
+  const { parent, existingRaw } = await validateFileCommitDestination(
+    host,
+    parentIno,
+    name,
+    options,
+  )
+  const node = await materializeStageInode(host, stage, contentDigest, Boolean(options.sealed))
+  return finalizeCommittedFileNode(
+    host,
+    parent,
+    parentIno,
+    name,
+    existingRaw,
+    node,
+    options,
+    binding,
+    stage.stageId,
+  )
+}
+
+/** Apply or replay a complete-file publication in one savepoint without stage records. */
+export async function applyDiskCompleteFile(
+  host: DiskfsStageHost,
+  bytes: Uint8Array,
+  parentIno: InodeId,
+  name: Uint8Array,
+  options: CompleteFileCommitOptions,
+) {
+  const size = BigInt(bytes.byteLength)
+  if (size > MAX_FILE_SIZE) throw new VfsErrnoError(Errno.EFBIG, "File offset exceeds maximum size")
+  const mode = (options.mode ?? 0o644) & 0o7777
+  const uid = options.uid ?? 0
+  const gid = options.gid ?? 0
+  const contentDigest = hashBytesSha256(bytes)
+  const binding =
+    options.opId !== undefined
+      ? computeFileBindingDigest({ mode, uid, gid, size, contentDigest }, parentIno, name, options)
+      : undefined
+  const saved = await checkIdempotentPublishReceipt(host, binding, options)
+  if (saved) return replayStage(host, saved)
+  const { parent, existingRaw } = await validateFileCommitDestination(
+    host,
+    parentIno,
+    name,
+    options,
+  )
+  const now = nowNs()
+  const ino = host.allocIno()
+  const node: DiskInode = {
+    ino,
+    generation: host.allocIncarnation(),
+    kind: NodeKinds.FILE,
+    mode,
+    uid,
+    gid,
+    nlink: 1n,
+    size,
+    blocks: 0n,
+    atimeNs: now,
+    mtimeNs: now,
+    ctimeNs: now,
+    contentVersion: host.nextContentVersion(),
+    metadataVersion: host.nextMetadataVersion(),
+    dirRevision: 1n,
+    inodeSealed: Boolean(options.sealed),
+    treeSealed: false,
+    verifiedDigest: new Uint8Array(contentDigest),
+  }
+  if (bytes.byteLength <= INLINE_DATA_MAX_BYTES) {
+    node.inlineData = new Uint8Array(bytes)
+  } else {
+    node.blocks = await writeCompleteFileBlocks(host, ino, bytes)
+  }
+  host.markDirty()
+  return finalizeCommittedFileNode(
+    host,
+    parent,
+    parentIno,
+    name,
+    existingRaw,
+    node,
+    options,
+    binding,
+  )
 }
 
 async function replayStage(host: DiskfsStageHost, saved: ReceiptRecord) {
@@ -352,13 +511,12 @@ async function replayStage(host: DiskfsStageHost, saved: ReceiptRecord) {
   }
 }
 
-async function applyStageCommitMutations(
+async function validateFileCommitDestination(
   host: DiskfsStageHost,
-  stage: FileStageHandle,
   parentIno: InodeId,
   name: Uint8Array,
   options: StageCommitOptions,
-) {
+): Promise<{ readonly parent: DiskInode; readonly existingRaw: Uint8Array | undefined }> {
   validateEntryName(name)
   const parent = await host.requireDirectory(parentIno)
   assertUnsealedDirectory(host.toRecord(parent))
@@ -386,7 +544,15 @@ async function applyStageCommitMutations(
       throw new VfsErrnoError(Errno.EAGAIN, "Target has multiple hardlinks (ifSingleLink)")
     }
   }
+  return { parent, existingRaw }
+}
 
+async function materializeStageInode(
+  host: DiskfsStageHost,
+  stage: FileStageHandle,
+  contentDigest: Uint8Array,
+  sealed: boolean,
+): Promise<DiskInode> {
   const node = await host.requireInode(stage.inode)
   // Do NOT clear stage.tailUsed until after commitFileStage succeeds so rollback keeps tail intact!
   if (stage.tailUsed > 0) {
@@ -410,23 +576,38 @@ async function applyStageCommitMutations(
 
   node.size = stage.size
   node.nlink = 1n
-  if (options.sealed) node.inodeSealed = true
+  if (sealed) node.inodeSealed = true
   const now = nowNs()
   node.mtimeNs = now
   node.ctimeNs = now
   node.contentVersion = host.nextContentVersion(node.contentVersion)
   node.metadataVersion = host.nextMetadataVersion(node.metadataVersion)
-  node.verifiedDigest = stage.contentHash.digest()
+  node.verifiedDigest = contentDigest
+  return node
+}
 
+async function finalizeCommittedFileNode(
+  host: DiskfsStageHost,
+  parent: DiskInode,
+  parentIno: InodeId,
+  name: Uint8Array,
+  existingRaw: Uint8Array | undefined,
+  node: DiskInode,
+  options: StageCommitOptions,
+  binding: Uint8Array | undefined,
+  stageId?: bigint,
+) {
   await host.putInode(node)
   const entrySeq = existingRaw
     ? (await host.replaceEntry(parent, name, decodeDirEntry(existingRaw).targetIno, node)).entrySeq
     : await host.attachEntry(parent, name, node)
-  host.roots.stages = await host.btree.delete(
-    host.roots.stages,
-    encodeU64Key(KeyTag.STAGE, stage.stageId),
-  )
-  host.onStageRemoved()
+  if (stageId !== undefined) {
+    host.roots.stages = await host.btree.delete(
+      host.roots.stages,
+      encodeU64Key(KeyTag.STAGE, stageId),
+    )
+    host.onStageRemoved()
+  }
   const mutSeq = host.nextMutationSeq()
   const record = host.toRecord(node)
   const bareEntry = host.formatEntryVersion(parentIno, entrySeq)
@@ -437,8 +618,7 @@ async function applyStageCommitMutations(
     metadata: record.metadataVersion,
   }
 
-  if (options.opId !== undefined) {
-    const binding = computeStageBindingDigest(stage, parentIno, name, options)
+  if (options.opId !== undefined && binding !== undefined) {
     await recordStageReceipt(
       host,
       options.opId,

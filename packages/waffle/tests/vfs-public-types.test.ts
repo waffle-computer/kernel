@@ -18,17 +18,20 @@ describe("VFS Public API TypeScript declaration acceptance (strict + exactOption
 
       writeFileSync(
         fixturePath,
-        `import type {
-  Durability,
-  DurableReceipt,
-  EntryVersion,
-  FileStage,
-  Publication,
-  RetirementReceipt,
-  RootedFilesystem,
-  SealedTree,
-  WorkspaceRemovalResult,
-  WorkspacesApi,
+        `import {
+  MAX_BATCH_STAT_PATHS,
+  type CompletePublishOptions,
+  type Durability,
+  type DurableReceipt,
+  type EntryVersion,
+  type FileStage,
+  type Publication,
+  type RetirementReceipt,
+  type RootedFilesystem,
+  type SealedTree,
+  type StatManyOutcome,
+  type WorkspaceRemovalResult,
+  type WorkspacesApi,
 } from ${JSON.stringify(TYPES_PATH)};
 
 async function acceptPublicTypes(
@@ -110,9 +113,9 @@ async function acceptPublicTypes(
     ifVersion: ver,
     durability: "visible",
   });
+  // @ts-expect-error replaceContent does not accept exclusive: true
   await root.replaceContent("h.txt", stage, {
     operation: "op-10",
-    // @ts-expect-error replaceContent does not accept exclusive: true
     exclusive: true,
     durability: "visible",
   });
@@ -151,7 +154,74 @@ async function acceptPublicTypes(
   // @ts-expect-error exactOptionalPropertyTypes forbids explicit undefined for optional mode
   await root.stageFile({ mode: undefined });
 
-  // 6. Workspaces API surface
+  // 6. Complete-file Uint8Array overloads and statMany
+  const payload = new Uint8Array([1, 2, 3]);
+  const bytesDurableOpts: CompletePublishOptions<"durable"> = {
+    operation: "op-bytes-1",
+    durability: "durable",
+    mode: 0o600,
+    exclusive: true,
+  };
+  const bytesDurable = await root.replaceFile("bytes-a.txt", payload, bytesDurableOpts);
+  const bytesReceipt: DurableReceipt = bytesDurable.receipt;
+  void bytesReceipt;
+
+  const bytesVisible = await root.replaceFile("bytes-b.txt", payload, {
+    operation: "op-bytes-2",
+    durability: "visible",
+    ifVersion: ver,
+  });
+  // @ts-expect-error visible complete-file Publication must not expose receipt
+  void bytesVisible.receipt;
+
+  // @ts-expect-error FileStage overload forbids mode
+  await root.replaceFile("bad-stage-mode.txt", stage, {
+    operation: "op-bytes-3",
+    durability: "visible",
+    mode: 0o600,
+  });
+
+  // @ts-expect-error exactOptionalPropertyTypes forbids explicit undefined for mode
+  await root.replaceFile("bad-undef-mode.txt", payload, {
+    operation: "op-bytes-4",
+    durability: "visible",
+    mode: undefined,
+  });
+
+  // @ts-expect-error Uint8Array overload forbids combining ifVersion with exclusive
+  await root.replaceFile("bad-cond.txt", payload, {
+    operation: "op-bytes-5",
+    durability: "visible",
+    ifVersion: ver,
+    exclusive: true,
+  });
+
+  const contentBytesPub = await root.replaceContent("bytes-c.txt", payload, {
+    operation: "op-bytes-6",
+    ifVersion: ver,
+    durability: "durable",
+  });
+  const contentBytesReceipt: DurableReceipt = contentBytesPub.receipt;
+  void contentBytesReceipt;
+
+  // @ts-expect-error replaceContent Uint8Array overload does not accept mode
+  await root.replaceContent("bytes-d.txt", payload, {
+    operation: "op-bytes-7",
+    mode: 0o600,
+    durability: "visible",
+  });
+
+  const maxPaths: number = MAX_BATCH_STAT_PATHS;
+  void maxPaths;
+  const stats: readonly StatManyOutcome[] = await root.statMany(["a.txt", "b.txt"], {
+    follow: false,
+  });
+  for (const outcome of stats) {
+    if (outcome.status === "ok") void outcome.stat.size;
+    else if (outcome.status === "error") void outcome.error.message;
+  }
+
+  // 7. Workspaces API surface
   const info = await workspaces.create({ name: "main" });
   const session = await workspaces.open(info.id, { writable: true, onBusy: "error" });
   await session.reconcile("op-1");
@@ -177,6 +247,7 @@ void acceptPublicTypes;
             lib: ["ES2023", "DOM"],
             strict: true,
             exactOptionalPropertyTypes: true,
+            allowImportingTsExtensions: true,
             noEmit: true,
             skipLibCheck: true,
           },

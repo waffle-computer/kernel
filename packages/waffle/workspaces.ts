@@ -24,13 +24,16 @@ export {
   type WorkspaceRemover,
   type WorkspacesBackendDeps,
 } from "./vfs/public/workspaces.js"
+export { MAX_BATCH_STAT_PATHS } from "./vfs/public/types.js"
 export type {
   ArchiveLimits,
+  CompletePublishOptions,
   JsonValue,
   OperationId,
   RemoteTerminal,
   RuntimeView,
   OperationReceipt,
+  StatManyOutcome,
   WorkspaceId,
   WorkspaceInfo,
   WorkspaceListing,

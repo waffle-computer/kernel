@@ -59,6 +59,15 @@ of one mount. `..` stops at the root, and a path that would cross into another m
 Under `symlinks: "reject"`, calls that act on a final link itself still work: `stat` with
 `follow: false`, `readlink`, `rename` and `unlink`.
 
+`statMany(paths, options?)` stats up to `MAX_BATCH_STAT_PATHS` (`256`) paths in one kernel call
+and returns outcomes in input order. Each entry is `{ status: "ok", stat }`, `{ status: "missing" }`
+on `ENOENT`, or `{ status: "error", error }` with the matching `VfsErrnoError` code (such as
+`EINVAL` for embedded NUL bytes, `ENOTDIR`, `ELOOP`, `EACCES`, `EXDEV`, or `ENAMETOOLONG`) across
+both worker proxies and direct `workspaces.open()` sessions. An empty array still checks that the
+root capability is live (`EBADF` on a released remote handle, `ESTALE` on a closed or expired
+root), and a closed or expired root rejects the whole promise. Scoped `RuntimeView` roots refuse
+`statMany` with `ENOTSUP`.
+
 `unlink(path, { recursive: true })` removes a file, a link or a whole directory tree, like
 `rm -rf`, but it never follows a link. A link inside the tree is removed and its target is left
 alone, and a link earlier in `path` fails with `ELOOP`. It returns `false` when nothing is there,
@@ -75,6 +84,20 @@ concurrent `stat`, `open`, `readFile` or `readlink` of the destination sees the 
 one, never `ENOENT`. `replaceSymlink` and file stage commits replace their destination the same
 way. A file descriptor open on the replaced file keeps reading it until it closes, and its storage
 is freed after that.
+
+When the full file bytes are already in memory, `replaceFile(path, bytes, options)` and
+`replaceContent(path, bytes, options)` accept a `Uint8Array` directly in place of a `FileStage`.
+`replaceFile` with a `Uint8Array` also accepts an optional `mode` (`0` to `0o7777`) via
+`CompletePublishOptions` (passing `mode` with a `FileStage` or on `replaceContent` fails with
+`EINVAL`). Both methods snapshot `Uint8Array` payloads, `Uint8Array` paths, and all option fields
+(including all four fields of `ifVersion`) synchronously before any `await`, reject
+`SharedArrayBuffer`-backed views and lone-surrogate `operation` IDs with `EINVAL`, and transfer
+private exact-size `ArrayBuffer` copies to the kernel worker without detaching caller buffers.
+On diskfs, operation receipts and binding digests match `FileStage` byte for byte, so retries can
+interoperate across `FileStage` and `Uint8Array`. Files strictly under 256 KiB publish directly in
+one savepoint with no stage records; files of 256 KiB or more stream through a stage outside the
+mutation queue and clean it up on failure. Rooted complete-file writes fail with `ENOTSUP` on
+unsupported mounts such as `/proc` or `/dev`.
 
 ## Files awaiting content
 

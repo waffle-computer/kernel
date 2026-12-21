@@ -1,7 +1,9 @@
 // A consumer that names every VFS value and type through the package entries alone.
 import {
   Errno,
+  MAX_BATCH_STAT_PATHS,
   VfsErrnoError,
+  type CompletePublishOptions,
   type DirectoryEntry,
   type Durability,
   type EntryCondition,
@@ -11,11 +13,15 @@ import {
   type FilesystemWatchOptions,
   type Publication,
   type RootedFilesystem,
+  type StatManyOutcome,
   type VfsPathStat,
 } from "@waffle-os/runtime"
 import {
   Errno as WorkspaceErrno,
+  MAX_BATCH_STAT_PATHS as WORKSPACE_MAX_BATCH_STAT_PATHS,
   VfsErrnoError as WorkspaceErrnoError,
+  type CompletePublishOptions as WorkspaceCompletePublishOptions,
+  type StatManyOutcome as WorkspaceStatManyOutcome,
 } from "@waffle-os/runtime/workspaces"
 
 /** @compileFixture Branches on errno codes, never on message text. */
@@ -34,6 +40,25 @@ export function publish<D extends Durability>(
   durability: D,
 ): Promise<Publication<D>> {
   return root.replaceFile(path, stage, { ...condition, operation: "op", durability })
+}
+
+/** @compileFixture */
+export function publishBytes<D extends Durability>(
+  root: RootedFilesystem,
+  path: string,
+  bytes: Uint8Array,
+  options: CompletePublishOptions<D> & WorkspaceCompletePublishOptions<D>,
+): Promise<Publication<D>> {
+  return root.replaceFile(path, bytes, options)
+}
+
+/** @compileFixture */
+export async function statBatch(
+  root: RootedFilesystem,
+  paths: readonly string[],
+): Promise<readonly (StatManyOutcome & WorkspaceStatManyOutcome)[]> {
+  if (paths.length > Math.min(MAX_BATCH_STAT_PATHS, WORKSPACE_MAX_BATCH_STAT_PATHS)) return []
+  return root.statMany(paths, { follow: false })
 }
 
 /** @compileFixture */

@@ -16,7 +16,12 @@ import {
 } from "../vfs/diskfs/opfs-messages.js"
 import { Errno, isVfsErrnoError } from "../vfs/errno.js"
 import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
-import type { RootedFilesystem, WorkspacesApi } from "../vfs/public/types.js"
+import {
+  Durability,
+  StatManyStatus,
+  type RootedFilesystem,
+  type WorkspacesApi,
+} from "../vfs/public/types.js"
 import { OwnerLossReason, VfsError, type OwnerLoss, VfsErrorCode } from "../vfs/runtime-bridge.js"
 import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import {
@@ -283,6 +288,130 @@ function spreadBytes(file: number): Uint8Array {
   const bytes = new Uint8Array(SPREAD_FILE_BYTES)
   for (let offset = 0; offset < bytes.byteLength; offset += BLOCK_SIZE) bytes[offset] = file + 1
   return bytes
+}
+
+const OPFS_DIRECT_MAX_BYTES = 256 * 1024 - 1
+const OPFS_STAGED_BYTES = 256 * 1024
+
+function opfsPatternedBytes(length: number, seed: number): Uint8Array {
+  const bytes = new Uint8Array(length)
+  for (let i = 0; i < length; i++) bytes[i] = (seed + i * 17 + (i >>> 8)) & 0xff
+  return bytes
+}
+
+/**
+ * Complete-file Uint8Array publication (`< 256 KiB` direct and `>= 256 KiB` staged), FileStage
+ * receipt interoperability, and `statMany` (including revived per-path `VfsErrnoError`) across
+ * real OPFS persistence and reopen.
+ */
+async function completePublishAndStatMany(open: OpenWorkspace): Promise<void> {
+  const first = await open(0)
+  const root = await first.root("/")
+  const smallBytes = textEncoder.encode("opfs-direct-small")
+  const boundaryDirect = opfsPatternedBytes(OPFS_DIRECT_MAX_BYTES, 11)
+  const boundaryStaged = opfsPatternedBytes(OPFS_STAGED_BYTES, 29)
+  const updatedDirect = textEncoder.encode("opfs-replaced-in-place")
+
+  try {
+    const pSmall = await root.replaceFile("small.txt", smallBytes, {
+      operation: "opfs-small-create",
+      durability: Durability.DURABLE,
+      mode: 0o640,
+    })
+    // Replay via FileStage against committed Uint8Array receipt must match exactly.
+    const replayStage = await root.stageFile({ mode: 0o640 })
+    await replayStage.write(smallBytes)
+    await replayStage.finish()
+    const replayed = await root.replaceFile("small.txt", replayStage, {
+      operation: "opfs-small-create",
+      durability: Durability.DURABLE,
+    })
+    check(
+      replayed.version.file === pSmall.version.file &&
+        replayed.receipt.commit === pSmall.receipt.commit,
+      "FileStage replay of Uint8Array durable receipt diverged on OPFS",
+    )
+
+    const pReplaced = await root.replaceContent("small.txt", updatedDirect, {
+      operation: "opfs-small-replace",
+      ifVersion: pSmall.version,
+      durability: Durability.DURABLE,
+    })
+    check(
+      pReplaced.version.file === pSmall.version.file,
+      "replaceContent Uint8Array did not preserve file identity on OPFS",
+    )
+
+    await root.replaceFile("direct-max.bin", boundaryDirect, {
+      operation: "opfs-direct-max",
+      durability: Durability.VISIBLE,
+    })
+    await root.replaceFile("staged-min.bin", boundaryStaged, {
+      operation: "opfs-staged-min",
+      durability: Durability.DURABLE,
+    })
+
+    const stats = await root.statMany([
+      "small.txt",
+      "direct-max.bin",
+      "staged-min.bin",
+      "absent.txt",
+      "bad\0name",
+    ])
+    check(
+      stats[0]?.status === StatManyStatus.OK &&
+        stats[0].stat.size === BigInt(updatedDirect.byteLength) &&
+        (stats[0].stat.mode & 0o7777) === 0o640,
+      "statMany small.txt mismatch on OPFS",
+    )
+    check(
+      stats[1]?.status === StatManyStatus.OK &&
+        stats[1].stat.size === BigInt(OPFS_DIRECT_MAX_BYTES),
+      "statMany direct-max.bin mismatch on OPFS",
+    )
+    check(
+      stats[2]?.status === StatManyStatus.OK && stats[2].stat.size === BigInt(OPFS_STAGED_BYTES),
+      "statMany staged-min.bin mismatch on OPFS",
+    )
+    check(stats[3]?.status === StatManyStatus.MISSING, "statMany missing entry mismatch on OPFS")
+    check(
+      stats[4]?.status === StatManyStatus.ERROR &&
+        isVfsErrnoError(stats[4].error) &&
+        stats[4].error.errno === Errno.EINVAL,
+      "statMany NUL path did not revive as VfsErrnoError(EINVAL) over OPFS worker proxy",
+    )
+    await root.sync()
+  } finally {
+    await root.close()
+    await first.dispose()
+  }
+
+  const second = await open(0)
+  const reopenedRoot = await second.root("/")
+  try {
+    const readSmall = (await reopenedRoot.readFile("small.txt")).bytes
+    const readDirect = (await reopenedRoot.readFile("direct-max.bin")).bytes
+    const readStaged = (await reopenedRoot.readFile("staged-min.bin")).bytes
+    check(
+      textDecoder.decode(readSmall) === "opfs-replaced-in-place",
+      "OPFS reopen lost replaceContent Uint8Array bytes",
+    )
+    check(
+      readDirect.byteLength === boundaryDirect.byteLength &&
+        readDirect.every((b, i) => b === boundaryDirect[i]),
+      "OPFS reopen lost 256 KiB - 1 direct bytes",
+    )
+    check(
+      readStaged.byteLength === boundaryStaged.byteLength &&
+        readStaged.every((b, i) => b === boundaryStaged[i]),
+      "OPFS reopen lost 256 KiB staged bytes",
+    )
+    const rec = await reopenedRoot.reconcile("opfs-small-replace")
+    check(rec.status === "committed", "OPFS reopen lost durable Uint8Array operation receipt")
+  } finally {
+    await reopenedRoot.close()
+    await second.dispose()
+  }
 }
 
 /**
@@ -901,6 +1030,11 @@ const workspaceCases: readonly WorkspaceCase[] = [
         channel.close()
       }
     },
+  },
+  {
+    label: "complete-file Uint8Array publish and statMany persist across reopen",
+    workspaces: 1,
+    run: completePublishAndStatMany,
   },
   {
     label: "dispose with handles open on several extents frees the workspace for the next owner",

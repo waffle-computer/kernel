@@ -73,6 +73,7 @@ import { applyDiskfsMutation, type DiskfsMutationHost } from "./mutations.js"
 import {
   applyDiskfsPublishSealedTree,
   applyDiskfsReplaceContent,
+  applyDiskfsReplaceContentComplete,
   applyDiskfsReplaceSymlinkWithReceipt,
   applyDiskfsUnpublishSealedTree,
   bootstrapDiskfsVolume,
@@ -112,11 +113,13 @@ import {
 import { cloneRoots, type DiskfsRoots, type RootRecord } from "./root-record.js"
 import {
   appendToFileStageAtomically,
+  applyDiskCompleteFile,
   applyDiskFileStage,
   createFileStage,
   deleteStageRecord,
   encodeOpIdKey,
   reconcileOpReceipt,
+  type CompleteFileCommitOptions,
   type DiskfsStageHost,
   type FileStageHandle,
   type StageCommitOptions,
@@ -873,6 +876,20 @@ export class DiskfsDriver implements FilesystemDriver {
     )
   }
 
+  /** Atomically publish complete bytes into `(parentIno, name)` in one savepoint without staging. */
+  commitCompleteFile(
+    bytes: Uint8Array,
+    parentIno: InodeId,
+    name: Uint8Array,
+    options: CompleteFileCommitOptions & DiskfsPublishOptions = {},
+  ): Promise<PublishedDiskfsOp<DiskfsPublicOpResult>> {
+    return this.runDiskfsPublicOp(options, () =>
+      this.full.grow(() =>
+        applyDiskCompleteFile(this.stageHost(), bytes, parentIno, name, options),
+      ),
+    )
+  }
+
   /** Internal owner-authorized archive metadata/seal restoration (§16.2). */
   async restoreArchiveMetadata(ino: InodeId, meta: ArchiveMetadata): Promise<void> {
     this.assertAdmissible()
@@ -893,6 +910,20 @@ export class DiskfsDriver implements FilesystemDriver {
       options,
       () => applyDiskfsReplaceContent(this.stageHost(), stage, parentIno, name, options),
       stage,
+    )
+  }
+
+  /** Atomically replace an existing file's content from complete bytes in one savepoint without staging. */
+  replaceContentComplete(
+    bytes: Uint8Array,
+    parentIno: InodeId,
+    name: Uint8Array,
+    options: DiskfsReplaceContentOptions & DiskfsPublishOptions,
+  ): Promise<PublishedDiskfsOp<DiskfsPublicOpResult>> {
+    return this.runDiskfsPublicOp(options, () =>
+      this.full.grow(() =>
+        applyDiskfsReplaceContentComplete(this.stageHost(), bytes, parentIno, name, options),
+      ),
     )
   }
 

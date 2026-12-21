@@ -8,6 +8,7 @@ import type {
   LockRequest,
   MountInfo,
   OpenOptions,
+  PathStat,
   PendingIdentity,
   PendingOptions,
   RootedCommonOperations,
@@ -23,6 +24,19 @@ export type WorkspaceId = string
 export type OperationId = string
 export const Durability = { VISIBLE: "visible", DURABLE: "durable" } as const
 export type Durability = (typeof Durability)[keyof typeof Durability]
+
+export const MAX_BATCH_STAT_PATHS = 256
+
+export const StatManyStatus = {
+  OK: "ok",
+  MISSING: "missing",
+  ERROR: "error",
+} as const
+
+export type StatManyOutcome =
+  | { readonly status: "ok"; readonly stat: PathStat }
+  | { readonly status: "missing" }
+  | { readonly status: "error"; readonly error: Error }
 
 export interface DurableReceipt extends CommitReceipt {
   readonly effect: "published"
@@ -170,6 +184,10 @@ export type PublishOptions<D extends Durability> = EntryCondition & {
   readonly durability: D
 }
 
+export type CompletePublishOptions<D extends Durability> = PublishOptions<D> & {
+  readonly mode?: number
+}
+
 export type ReplaceContentOptions<D extends Durability> = {
   readonly operation: OperationId
   readonly ifVersion?: EntryVersion
@@ -206,6 +224,10 @@ export type Publication<D extends Durability = Durability> = {
 }[D]
 
 export interface RootedFilesystem extends RootedCommonOperations {
+  statMany(
+    paths: readonly BytePath[],
+    options?: { readonly follow?: boolean },
+  ): Promise<readonly StatManyOutcome[]>
   open(path: BytePath, options: OpenOptions): Promise<OpenFile>
   openRevision(path: BytePath): Promise<RevisionReader>
   linkFrom(source: RootedFilesystem, existing: BytePath, destination: BytePath): Promise<void>
@@ -222,9 +244,19 @@ export interface RootedFilesystem extends RootedCommonOperations {
     stage: FileStage,
     options: PublishOptions<D>,
   ): Promise<Publication<D>>
+  replaceFile<D extends Durability>(
+    path: BytePath,
+    bytes: Uint8Array,
+    options: CompletePublishOptions<D>,
+  ): Promise<Publication<D>>
   replaceContent<D extends Durability>(
     path: BytePath,
     stage: FileStage,
+    options: ReplaceContentOptions<D>,
+  ): Promise<Publication<D>>
+  replaceContent<D extends Durability>(
+    path: BytePath,
+    bytes: Uint8Array,
     options: ReplaceContentOptions<D>,
   ): Promise<Publication<D>>
   replaceSymlink<D extends Durability>(

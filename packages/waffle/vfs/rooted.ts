@@ -64,6 +64,7 @@ import { OpenAccess } from "../core/open-access.js"
 export interface VfsRootedFilesystem extends RootedCommonOperations {
   readonly mountId: MountId
   readonly rootInode: InodeId
+  assertLive(): Promise<void>
   open(path: BytePath, options: OpenOptions): Promise<VfsOpenFile>
   openRevision(path: BytePath): Promise<VfsRevisionReader>
   readdirPage(
@@ -340,6 +341,7 @@ export function createRootedHandle(
     mountId: mount.id,
     volume: mount.driver.volumeId,
     rootInode,
+    assertLive,
     stat: async (path, options) => {
       await assertLive()
       const target = await resolvePath(path, options?.follow ?? true)
