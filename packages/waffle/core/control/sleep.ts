@@ -86,7 +86,6 @@ export class SleepControl {
   }
 }
 
-export { WasmSleepImport, PREPARE_SLEEP_EXPORT } from "../../memory/wasm-format.js"
 
 export interface SleepHooks {
   readonly control: SleepControl

@@ -1,9 +1,9 @@
+import { WasmSleepImport } from "../memory/wasm-format.js"
 import { expect } from "bun:test"
 import { DispatchFlags } from "../core/control/signal-restart.js"
 import {
   SLEEP_CONTROL_BYTES,
   SleepControl,
-  WasmSleepImport,
   type SleepHooks,
   type SleepWait,
 } from "../core/control/sleep.js"

@@ -1,8 +1,8 @@
+import { WasmSleepImport } from "../../memory/wasm-format.js"
 import { EAGAIN, ENOSYS, SUCCESS } from "../../core/control/errno.js"
 import {
   SLEEP_YIELD_RC,
   SleepWaitKind,
-  WasmSleepImport,
   type SleepEndpoint,
   type SleepHooks,
   type SleepWait,

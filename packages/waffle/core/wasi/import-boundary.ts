@@ -3,10 +3,11 @@ import { workerWrites } from "../../proc/intrinsics/core.js"
 import {
   WASM_FATAL_IMPORT,
   WasmForkImport,
+  WasmSleepImport,
   WasmImportModule,
   WasmWaitImport,
 } from "../../memory/wasm-format.js"
-import { SLEEP_YIELD_RC, WasmSleepImport } from "../control/sleep.js"
+import { SLEEP_YIELD_RC } from "../control/sleep.js"
 import type { GuestExit } from "../control/guest-exit.js"
 import { forgetHandlerError } from "../control/handler-error.js"
 import type { DescriptorTable } from "../descriptors.js"
