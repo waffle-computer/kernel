@@ -15,7 +15,7 @@ import {
   WasmForkImport,
   WasmImportModule,
 } from "../../memory/wasm-format.js"
-import { WorkerMessageType } from "./message-types.js"
+import { CompletionKind, WorkerMessageType } from "./message-types.js"
 import {
   atomicsLoad,
   atomicsStore,
@@ -47,7 +47,6 @@ import { ContinuationFailure } from "./completion.js"
 import { WorkerSleep } from "./sleep.js"
 import {
   ForkError,
-  CompletionKind,
   RestoreMode,
   type ContinuationCompletion,
   type LiveBindings,

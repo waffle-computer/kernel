@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import {
   wakeSnapshot,
   walkOrdinarySnapshot,
@@ -13,6 +13,9 @@ import { OwnerControlType } from "../proc/owner/message-types.js"
 import type { SleepControlMessage } from "../proc/owner/service-messages.js"
 import { ProcessErrno } from "../proc/types.js"
 import { capture, participant } from "./sleep-broker-fixture.js"
+import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
+
+useGlobalWorkerRestore(afterEach)
 
 const joinKey = { pid: 8, generation: 3, sourceImageKey: 17, attemptId: 48 }
 const record = continuationImageOf(participant)!

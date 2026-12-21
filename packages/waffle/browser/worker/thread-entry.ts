@@ -1,4 +1,4 @@
-import { CompletionKind } from "./continuation-types.js"
+import { CompletionKind } from "./message-types.js"
 import type { Wasi } from "../../core/index.js"
 import { awaitThreadEnter } from "../../core/control/park-lane.ts"
 import { WasiThreads } from "../../memory/wasm-format.ts"

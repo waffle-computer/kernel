@@ -34,7 +34,7 @@ function deadline(expire: () => void) {
   return () => clearTimeout(timer)
 }
 
-export function replySleep(image: OwnerImage, id: number, result: number, payload?: Uint8Array) {
+function replySleep(image: OwnerImage, id: number, result: number, payload?: Uint8Array) {
   image.lane.complete(id, result, payload)
   wakeDirectory(image.handle.directory)
   if (image.park) wakeParkWord(image.park)

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { RestoreKind } from "../browser/worker/contracts.js"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
 import { SLEEP_CONTROL_BYTES, SleepWaitKind, type SleepJoinKey } from "../core/control/sleep.js"
@@ -6,6 +6,9 @@ import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
 import { ProcessExitKind, ProcessErrno, Signal } from "../proc/types.js"
 import { eventually } from "./fixtures/relay-lanes.js"
 import { sleepHarness } from "./sleep-broker-fixture.js"
+import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
+
+useGlobalWorkerRestore(afterEach)
 
 function request(joinKey: SleepJoinKey, wakeEpoch: number) {
   return {

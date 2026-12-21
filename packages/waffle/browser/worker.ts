@@ -1,10 +1,6 @@
 import { workerEntrypoints } from "./worker/image-lifetime.js"
 import type { HiddenWake } from "./worker/wake.js"
-import {
-  CompletionKind,
-  type ContinuationCompletion,
-  type LiveBindings,
-} from "./worker/continuation-types.js"
+import type { ContinuationCompletion, LiveBindings } from "./worker/continuation-types.js"
 import type { DiagnosticDeadline } from "../core/control/diagnostic.ts"
 import { terminalDiagnostic } from "../proc/owner/tty/codec.ts"
 import { deliverWorkerFailure } from "./worker/stderr.ts"
@@ -155,7 +151,7 @@ import {
 import type { GuestOperationBinding } from "./operations/protocol.js"
 
 import { awaitWorkerLifetime } from "../core/worker-exit-lock.js"
-import { WorkerMessageType } from "./worker/message-types.js"
+import { CompletionKind, WorkerMessageType } from "./worker/message-types.js"
 import {
   describeWorkerError,
   cleanupReport,

@@ -31,6 +31,12 @@ export const WorkerMessageType = objectFreeze({
   IDLE_FAILED: "idle-failed",
 })
 
+/**
+ * How a command's run ended. It lives here because every Worker reads it, while the rest of the
+ * continuation code loads only for programs that can fork or sleep.
+ */
+export const CompletionKind = { EXIT: "exit", SLEEP: "sleep" } as const
+
 /** The two output streams a guest process writes to the host. */
 export const OutputStream = objectFreeze({
   STDOUT: "stdout",

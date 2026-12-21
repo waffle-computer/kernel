@@ -1,17 +1,13 @@
 import { WasmSleepImport } from "../memory/wasm-format.js"
 import { expect, test } from "bun:test"
 import { CommandContinuation } from "../browser/worker/continuation.js"
-import {
-  CompletionKind,
-  ForkError,
-  type LiveBindings,
-} from "../browser/worker/continuation-types.js"
+import { ForkError, type LiveBindings } from "../browser/worker/continuation-types.js"
 import {
   CapturedMemoryKind,
   type RuntimeWorkerMessage,
   type RuntimeWorkerRequest,
 } from "../browser/worker/contracts.js"
-import { WorkerMessageType } from "../browser/worker/message-types.js"
+import { CompletionKind, WorkerMessageType } from "../browser/worker/message-types.js"
 import { restoreCommand, restoreSleep } from "../browser/worker/restore.js"
 import { HiddenWake } from "../browser/worker/wake.js"
 import { EAGAIN, ENOMEM } from "../core/control/errno.js"
