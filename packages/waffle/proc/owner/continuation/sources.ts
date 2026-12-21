@@ -20,7 +20,7 @@ import {
 import { ResourceKind } from "../resource-kind.js"
 import { isInteger, Reader, Writer } from "../wire-io.js"
 
-const malformed = () => new ProcessError(ProcessErrno.INVAL, "Invalid threaded fork attachments")
+const malformed = () => new ProcessError(ProcessErrno.INVAL, "Invalid fork snapshot attachments")
 
 function claimForkSlot(seen: Set<number>, slot: SourceSlot): void {
   if (slot.fd >= RUNTIME_FD_BASE || !slot.incarnation || setHas(seen, slot.fd)) throw malformed()
@@ -79,24 +79,24 @@ function readForkSources(reader: Reader): OwnerRequestBody {
     if (resource.kind === NodeKinds.SOCKET || resource.kind === ResourceKind.ENDPOINT)
       throw malformed()
   }
-  return { ...body, bindings }
+  return { ...body, bindings, forkSnapshot: true }
 }
 
-export function encodeThreadedReserve(request: OwnerRequestBody): Uint8Array {
+export function encodeSnapshotReserve(request: OwnerRequestBody): Uint8Array {
   const writer = new Writer()
   writer.u8(REQUEST_VERSION)
-  writer.u8(OwnerRequestKind.THREADED_RESERVE)
+  writer.u8(OwnerRequestKind.SNAPSHOT_RESERVE)
   writeForkSources(writer, request)
   writeSpawnPayload(writer, { ...request, bindings: [] })
   return writer.finish()
 }
 
-export function decodeThreadedReserve(bytes: Uint8Array, length?: number): OwnerRequestBody {
+export function decodeSnapshotReserve(bytes: Uint8Array, length?: number): OwnerRequestBody {
   const frameLength = length ?? typedArrayByteLength(bytes)
   if (frameLength > OWNER_BODY_MAX_BYTES)
     throw new ProcessError(ProcessErrno.TOOBIG, "owner request exceeds the lane body limit")
   const reader = new Reader(bytes, frameLength)
-  if (reader.u8() !== REQUEST_VERSION || reader.u8() !== OwnerRequestKind.THREADED_RESERVE)
+  if (reader.u8() !== REQUEST_VERSION || reader.u8() !== OwnerRequestKind.SNAPSHOT_RESERVE)
     throw malformed()
   return readForkSources(reader)
 }

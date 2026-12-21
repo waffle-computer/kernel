@@ -278,6 +278,14 @@ export function exportLegacyBindings(
   }
 }
 
+/** Whether this realm holds a descriptor that only the kernel's own copy of the table can carry. */
+export function holdsSnapshotEndpoint(descriptors: DescriptorTable): boolean {
+  const snapshot = descriptors.snapshotAll()
+  for (let index = 0; index < snapshot.length; index++)
+    if (isSnapshotEndpoint(snapshot[index]!.descriptor.resource)) return true
+  return false
+}
+
 function copiedByFork(source: Descriptor): boolean {
   const resource = source.resource
   if (isSnapshotEndpoint(resource) || isSlotRelayedEndpoint(resource)) return true

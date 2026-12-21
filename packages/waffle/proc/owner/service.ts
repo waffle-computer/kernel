@@ -1161,7 +1161,7 @@ export class ProcessOwnerService {
           replyPayload = reply.replyPayload
           break
         }
-        case OwnerRequestKind.THREADED_RESERVE:
+        case OwnerRequestKind.SNAPSHOT_RESERVE:
         case OwnerRequestKind.CONTINUATION_RESERVE:
         case OwnerRequestKind.CONTINUATION_FINISH: {
           const reserving = frame.kind !== OwnerRequestKind.CONTINUATION_FINISH
@@ -1394,20 +1394,18 @@ export class ProcessOwnerService {
       DecodedOwnerRequest,
       {
         kind:
-          | typeof OwnerRequestKind.THREADED_RESERVE
+          | typeof OwnerRequestKind.SNAPSHOT_RESERVE
           | typeof OwnerRequestKind.CONTINUATION_RESERVE
       }
     >,
     claimed: () => void,
   ) {
-    const threaded = frame.kind === OwnerRequestKind.THREADED_RESERVE
-    if (threaded !== (image.continuation === ContinuationKind.THREADED))
+    const snapshot = frame.kind === OwnerRequestKind.SNAPSHOT_RESERVE
+    // Only the kernel can describe a table that sibling threads may still change.
+    if (!snapshot && image.continuation === ContinuationKind.THREADED)
       throw new ProcessError(ENOSYS, "reserve request does not match the image")
     const mod = await import("./continuation/attempt.ts")
-    const body =
-      frame.kind === OwnerRequestKind.THREADED_RESERVE
-        ? mod.decodeThreadedReserve(frame.bytes, frame.length)
-        : frame.body
+    const body = snapshot ? mod.decodeSnapshotReserve(frame.bytes, frame.length) : frame.body
     const kernel = this.kernel
     if (
       !kernel ||

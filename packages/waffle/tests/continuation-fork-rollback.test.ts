@@ -7,7 +7,7 @@ import { PipeDirection, SlotKind } from "../core/slot-kind.js"
 import { committedReservations, type CommittedResource } from "../proc/owner/attachment.js"
 import { FORK_PART_DECODED, type KernelLaneStep } from "../proc/owner/kernel-lane.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
-import { encodeThreadedReserve } from "../proc/owner/continuation/sources.js"
+import { encodeSnapshotReserve } from "../proc/owner/continuation/sources.js"
 import { SharedPipe } from "../proc/pipe/shared-pipe.js"
 import { PipeController } from "../proc/pipes.js"
 import { Errno } from "../vfs/errno.js"
@@ -178,7 +178,7 @@ async function attempt(fault: Fault, cut: number) {
   source.dup2(fd, LAST)
   const reserve = (numbers: number[]) =>
     lane.publish(
-      encodeThreadedReserve({
+      encodeSnapshotReserve({
         ...continuationBody,
         bindings: numbers.map((fd) => ({
           fd,
@@ -427,7 +427,7 @@ test("an oversized first fork slot retains E2BIG when both pipe releases fail", 
     },
   })
   const { lane } = owner.main
-  const id = lane.publish(encodeThreadedReserve(continuationBody))
+  const id = lane.publish(encodeSnapshotReserve(continuationBody))
   expect(await result(lane, id)).toBe(0)
   const ticket = owner.tickets[0]!
   const { contextKey, pid } = ticket.reservation

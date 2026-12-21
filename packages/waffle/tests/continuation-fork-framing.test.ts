@@ -17,7 +17,7 @@ import {
   finish,
   result,
 } from "./fixtures/continuation-owner.js"
-import { encodeThreadedReserve } from "../proc/owner/continuation/sources.js"
+import { encodeSnapshotReserve } from "../proc/owner/continuation/sources.js"
 import { EAGAIN } from "../core/control/errno.js"
 import { eventually } from "./fixtures/relay-lanes.js"
 import { readAdmission } from "./fixtures/s2a2-harness.js"
@@ -71,7 +71,7 @@ for (const { flags, length } of malformedFork) {
     f.hooks.copy = async () => {
       copies++
     }
-    const id = lane.publish(encodeThreadedReserve(continuationBody))
+    const id = lane.publish(encodeSnapshotReserve(continuationBody))
     expect(await result(lane, id)).toBe(0)
     const ticket = f.tickets[0]!
     const { contextKey, pid } = ticket.reservation

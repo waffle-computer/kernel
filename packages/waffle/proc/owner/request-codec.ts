@@ -100,6 +100,8 @@ export interface OwnerRequestBody {
   readonly launchData: boolean
   /** Exact-table descriptor policy (POSIX spawn). */
   readonly exactDescriptors?: boolean
+  /** The kernel copies the whole table for this fork; `bindings` only place its attachments. */
+  readonly forkSnapshot?: true
   readonly observeStart?: boolean
   /** Optional `POSIX_SPAWN_SETSIGMASK` 64-bit signal mask. */
   readonly signalMask?: bigint
@@ -172,7 +174,7 @@ export const OwnerRequestKind = objectFreeze({
   THREAD_EXIT: ThreadOwnerRequestKind.THREAD_EXIT,
   THREAD_SIGNAL_WAIT: ThreadOwnerRequestKind.THREAD_SIGNAL_WAIT,
   PRLIMIT: LimitOwnerRequestKind.PRLIMIT,
-  THREADED_RESERVE: 46,
+  SNAPSHOT_RESERVE: 46,
   SLEEP_RESERVE: SleepOwnerRequestKind.SLEEP_RESERVE,
   SLEEP_FINISH: SleepOwnerRequestKind.SLEEP_FINISH,
 } as const)
@@ -316,7 +318,7 @@ export type DecodedOwnerRequest =
   | DecodedLimitOwnerRequest
   | DecodedThreadOwnerRequest
   | {
-      readonly kind: typeof OwnerRequestKind.THREADED_RESERVE
+      readonly kind: typeof OwnerRequestKind.SNAPSHOT_RESERVE
       readonly bytes: Uint8Array
       readonly length: number
     }
@@ -1305,7 +1307,7 @@ export function decodeOwnerRequestFrame(bytes: Uint8Array, length?: number): Dec
     case OwnerRequestKind.SPAWN:
     case OwnerRequestKind.CONTINUATION_RESERVE:
       return { kind, body: readSpawnBody(reader) }
-    case OwnerRequestKind.THREADED_RESERVE:
+    case OwnerRequestKind.SNAPSHOT_RESERVE:
       return { kind, bytes, length: frameLength }
     case OwnerRequestKind.CONTINUATION_FINISH: {
       const reserveId = reader.u32()
