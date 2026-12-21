@@ -53,6 +53,7 @@ interface DiskfsSharedCommitOptions {
   readonly expectEntry?: EntryVersion
   readonly ifSize?: bigint
   readonly ifSingleLink?: boolean
+  readonly preconditionsVerified?: boolean
   readonly opId?: string
   readonly linkChainTag?: string
   readonly turn?: PublicationTurn
@@ -135,6 +136,7 @@ interface CompleteFilePublishPlan {
   readonly expectEntry?: EntryVersion
   readonly ifSize?: bigint
   readonly ifSingleLink?: boolean
+  readonly preconditionsVerified?: boolean
   readonly sealed?: boolean
   readonly opId?: string
   readonly linkChainTag?: string
@@ -300,6 +302,7 @@ function diskfsSharedOptions(
     expectEntry: plan.expectEntry,
     ifSize: plan.ifSize,
     ifSingleLink: plan.ifSingleLink,
+    ...(plan.preconditionsVerified ? { preconditionsVerified: true } : {}),
     opId: plan.opId,
     linkChainTag: plan.linkChainTag,
     turn: ctx.turn,
@@ -374,11 +377,13 @@ function commitTmpfsComplete(
   stageMeta: CompleteFileStageMeta | undefined,
   mapCommitError?: (error: unknown) => never,
 ): CompleteFilePublished {
-  const shared = {
-    expectEntry: plan.expectEntry,
-    ifSize: plan.ifSize,
-    ifSingleLink: plan.ifSingleLink,
-  }
+  const shared = plan.preconditionsVerified
+    ? {}
+    : {
+        expectEntry: plan.expectEntry,
+        ifSize: plan.ifSize,
+        ifSingleLink: plan.ifSingleLink,
+      }
   try {
     const published =
       plan.kind === CompleteFilePublishKind.REPLACE_CONTENT

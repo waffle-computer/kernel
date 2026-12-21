@@ -3,6 +3,7 @@ import { joinPathComponents } from "../bytes.js"
 import { DiskfsDriver } from "../diskfs/engine.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { validatePending } from "../shared/pending.js"
+import { isVirtualEtcParentRecord } from "../shared/virtual-localtime.js"
 import { TmpfsDriver } from "../tmpfs.js"
 import {
   ROOT_CALLER,
@@ -29,8 +30,15 @@ export async function createPendingFile(
     async (ctx) => {
       if (ctx.trailingSlash)
         throw new VfsErrnoError(Errno.EINVAL, "Pending file requires a leaf name")
+      if (isVirtualEtcParentRecord(ctx.parent)) {
+        throw new VfsErrnoError(Errno.ENOENT, "Physical /etc directory does not exist")
+      }
       if (!(ctx.driver instanceof TmpfsDriver || ctx.driver instanceof DiskfsDriver)) {
         throw new VfsErrnoError(Errno.ENOTSUP, "Mount does not support pending files")
+      }
+      const existing = await ctx.driver.lookup(ROOT_CALLER, ctx.parent.ino, ctx.leaf)
+      if (!existing && (await ctx.isVirtualLocaltimeSlot())) {
+        throw new VfsErrnoError(Errno.EEXIST, "File exists")
       }
       const result = await ctx.driver.apply(ROOT_CALLER, {
         kind: MutationKind.CREATE,

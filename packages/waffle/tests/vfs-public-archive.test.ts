@@ -186,7 +186,15 @@ describe("VFS Phase 1 Public API & Streaming Workspace Archive v1", () => {
     const { runtime } = kernel
     {
       const mountPaths = runtime.mounts.list().map((m) => dec.decode(m.at))
-      expect(mountPaths).toEqual(["/", "/tmp", "/run", "/proc", "/dev", "/dev/shm"])
+      expect(mountPaths).toEqual([
+        "/",
+        "/tmp",
+        "/run",
+        "/proc",
+        "/dev",
+        "/dev/shm",
+        "/usr/share/zoneinfo",
+      ])
 
       const root = await runtime.filesystem.root("/")
       const tmpRoot = await runtime.filesystem.root("/tmp")

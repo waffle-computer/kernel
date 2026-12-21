@@ -46,6 +46,7 @@ import {
 } from "./types.js"
 import { NodeKinds } from "../core/node-kinds.js"
 import { OpenAccess } from "../core/open-access.js"
+import { isVirtualLocaltimeRecord } from "./shared/virtual-localtime.js"
 
 const DOT_BYTES = new Uint8Array([0x2e])
 
@@ -69,6 +70,25 @@ export async function reopenOpenFile(
   const host = engine.wasiOpsHost()
   const mount = host.getMount(source.mountId)
   if (!mount) throw new VfsErrnoError(Errno.ENOENT, "Mount is no longer active")
+  const virtualInode = source.virtualInode
+  if (virtualInode) {
+    if (options.access === OpenAccess.PATH) {
+      if (options.directory && virtualInode.kind !== NodeKinds.DIRECTORY) {
+        throw new VfsErrnoError(Errno.ENOTDIR, "O_DIRECTORY requires a directory target")
+      }
+    } else {
+      validateOpenTarget({
+        inode: virtualInode,
+        mountFlags: mount.flags,
+        createdNow: false,
+        options,
+        caller,
+      })
+    }
+    admit?.()
+    host.retainMountRef(mount.id)
+    return host.createOfd(mount, virtualInode, options, caller, undefined)
+  }
   const inode = await mount.driver.getattr(caller, source.inode)
   validateOpenTarget({ inode, mountFlags: mount.flags, createdNow: false, options, caller })
   admit?.()
@@ -113,7 +133,7 @@ export async function truncateOpenFile(
   caller: CallerContext = ROOT_CALLER,
 ): Promise<void> {
   const mount = requireMount(engine.wasiOpsHost(), source.mountId)
-  const inode = await mount.driver.getattr(caller, source.inode)
+  const inode = source.virtualInode ?? (await mount.driver.getattr(caller, source.inode))
   if (inode.kind === NodeKinds.DIRECTORY) {
     throw new VfsErrnoError(Errno.EISDIR, "Cannot truncate a directory")
   }
@@ -173,6 +193,7 @@ export async function statAtWithCacheability(
     if (target.kind === "missing") {
       return { kind: StatAtResultKind.ENOENT, parentExists: true, cacheable }
     }
+    if (isVirtualLocaltimeRecord(target.inode)) cacheable = false
     return {
       kind: StatAtResultKind.STAT,
       stat: toPathStat(target.inode, target.entryVersion),
@@ -221,8 +242,9 @@ export async function accessOpenFile(
   amode: number,
   caller: CallerContext,
 ): Promise<AccessAtResult> {
-  const mount = requireMount(engine.wasiOpsHost(), file.mountId)
-  const inode = await mount.driver.getattr(caller, file.inode)
+  const host = engine.wasiOpsHost()
+  const mount = requireMount(host, file.mountId)
+  const inode = file.virtualInode ?? (await mount.driver.getattr(caller, file.inode))
   if (amode !== 0) checkAccess(caller, inode, amode, mount.flags)
   return { isDirectory: inode.kind === NodeKinds.DIRECTORY }
 }
@@ -242,12 +264,15 @@ export async function statfsAt(
   const policy = host.policyFor(options.caller, options.follow, options.cwd, options.rooted)
   const target = await host.resolve(rawPath, { ...policy, allowMissingLeaf: false })
   if (target.kind === "missing") throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
-  return mountStatfs(target.mount, target.inode.ino)
+  const statIno = isVirtualLocaltimeRecord(target.inode) ? target.mount.rootInode : target.inode.ino
+  return mountStatfs(target.mount, statIno)
 }
 
 /** `statfs` of the filesystem an open file's inode is on, as Linux's `fd_statfs`. */
 export function statfsOpenFile(engine: VfsEngine, file: VfsOpenFile): Promise<FilesystemStatus> {
-  return mountStatfs(requireMount(engine.wasiOpsHost(), file.mountId), file.inode)
+  const mount = requireMount(engine.wasiOpsHost(), file.mountId)
+  const statIno = file.virtualInode ? mount.rootInode : file.inode
+  return mountStatfs(mount, statIno)
 }
 
 /** The driver's usage of `inode`'s filesystem, the driver's device as its id and the mount's flags. */
@@ -494,6 +519,10 @@ export async function openPathOnly(
   if (options.directory && target.inode.kind !== NodeKinds.DIRECTORY) {
     throw new VfsErrnoError(Errno.ENOTDIR, "O_DIRECTORY requires a directory target")
   }
+  if (isVirtualLocaltimeRecord(target.inode)) {
+    host.retainMountRef(target.mount.id)
+    return host.createOfd(target.mount, target.inode, options, policy.caller, undefined)
+  }
   host.retainMountRef(target.mount.id)
   let inodeRetained = false
   try {
@@ -538,6 +567,9 @@ export async function readlinkAt(
   }
   const target = await host.resolve(rawPath, policy)
   if (target.kind === "missing") throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
+  if (isVirtualLocaltimeRecord(target.inode)) {
+    return { target: host.readVirtualLocaltime().target, cacheable: false, magicLink: false }
+  }
   const result = await target.mount.driver.readlink(caller, target.inode.ino)
   return {
     target: result.target,
@@ -552,7 +584,11 @@ export async function readlinkOpenFile(
   file: VfsOpenFile,
   caller: CallerContext = ROOT_CALLER,
 ): Promise<LinkTarget> {
-  const mount = requireMount(engine.wasiOpsHost(), file.mountId)
+  const host = engine.wasiOpsHost()
+  if (file.virtualInode) {
+    return { target: host.readVirtualLocaltime().target, cacheable: false, magicLink: false }
+  }
+  const mount = requireMount(host, file.mountId)
   const result = await mount.driver.readlink(caller, file.inode)
   return { target: result.target, cacheable: false, magicLink: result.magicLink }
 }
@@ -564,6 +600,9 @@ export async function fchmodOpenFile(
   mode: number,
   caller: CallerContext = ROOT_CALLER,
 ): Promise<void> {
+  if (file.virtualInode) {
+    throw new VfsErrnoError(Errno.EROFS, "Cannot modify virtual /etc/localtime")
+  }
   const host = engine.wasiOpsHost()
   const mount = requireMount(host, file.mountId)
   assertWritableMount(mount.flags)
@@ -596,6 +635,9 @@ export async function fsetTimesOpenFile(
   times: { readonly atimeNs?: bigint; readonly mtimeNs?: bigint },
   caller: CallerContext = ROOT_CALLER,
 ): Promise<void> {
+  if (file.virtualInode) {
+    throw new VfsErrnoError(Errno.EROFS, "Cannot modify virtual /etc/localtime")
+  }
   const host = engine.wasiOpsHost()
   const mount = requireMount(host, file.mountId)
   assertWritableMount(mount.flags)
@@ -698,7 +740,7 @@ export async function readdirOpenDir(
 ): Promise<DirectoryPage> {
   const host = engine.wasiOpsHost()
   const mount = requireMount(host, file.mountId)
-  const rec = await mount.driver.getattr(caller, file.inode)
+  const rec = file.virtualInode ?? (await mount.driver.getattr(caller, file.inode))
   if (rec.kind !== NodeKinds.DIRECTORY) {
     throw new VfsErrnoError(Errno.ENOTDIR, "Descriptor is not a directory")
   }
@@ -755,11 +797,19 @@ async function resolveRealpathTarget(
   rooted: boolean,
 ): Promise<RealpathTarget> {
   const policy = host.policyFor(caller, true, cwd, rooted)
-  const direct = await host.resolve(rawPath, { ...policy, allowMissingLeaf: false })
+  let finalParent: RealpathTarget | undefined
+  const direct = await host.resolve(rawPath, {
+    ...policy,
+    allowMissingLeaf: false,
+    onFinalParent: (mount, dirIno, leaf) => {
+      finalParent = { mount, dirIno, leaf }
+    },
+  })
   if (direct.kind === "missing") throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
   if (direct.inode.kind === NodeKinds.DIRECTORY) {
     return { mount: direct.mount, dirIno: direct.inode.ino }
   }
+  if (finalParent !== undefined) return finalParent
   return resolveLeafThroughSymlinks(host, rawPath, caller, cwd, rooted)
 }
 

@@ -26,6 +26,7 @@ import {
 } from "../types.js"
 import { type KernelRequestType, type KernelWorkerRequest } from "./protocol.js"
 import { NodeKinds } from "../../core/node-kinds.js"
+import { isVirtualEtcParentRecord } from "../shared/virtual-localtime.js"
 
 const PUBLISH_MOUNT_FLAGS = { readOnly: false, noexec: false, nodev: false } as const
 
@@ -90,9 +91,16 @@ export async function replacesExisting(
   publish: HostPublish,
   caller: CallerContext,
 ): Promise<boolean> {
+  if (isVirtualEtcParentRecord(ctx.parent)) {
+    if (publish.exclusive) throw new VfsErrnoError(Errno.EEXIST, "File exists")
+    throw new VfsErrnoError(Errno.ENOENT, "Physical /etc directory does not exist")
+  }
   checkInodeAccess(caller, ctx.parent, ACCESS_EXEC, PUBLISH_MOUNT_FLAGS)
   const found = await ctx.driver.lookup(ROOT_CALLER, ctx.parent.ino, ctx.leaf)
   if (!found) {
+    if (publish.exclusive && (await ctx.isVirtualLocaltimeSlot())) {
+      throw new VfsErrnoError(Errno.EEXIST, "File exists")
+    }
     checkInodeAccess(caller, ctx.parent, ACCESS_WRITE, PUBLISH_MOUNT_FLAGS)
     return false
   }
@@ -348,6 +356,9 @@ async function matchReplaceCandidate(
   ifIdentity: FileIdentity | undefined,
   ifContentVersion: ContentVersion | undefined,
 ): Promise<EntryVersion> {
+  if (isVirtualEtcParentRecord(ctx.parent)) {
+    throw new VfsErrnoError(Errno.EAGAIN, "Conditional writeFile target does not match")
+  }
   const found = await ctx.driver.lookup(ROOT_CALLER, ctx.parent.ino, ctx.leaf)
   if (!found || found.inode.kind !== NodeKinds.FILE) {
     throw new VfsErrnoError(Errno.EAGAIN, "Conditional writeFile target does not match")

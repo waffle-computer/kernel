@@ -62,6 +62,7 @@ export interface StageCommitOptions {
   readonly expectEntry?: EntryVersion
   readonly ifSize?: bigint
   readonly ifSingleLink?: boolean
+  readonly preconditionsVerified?: boolean
   readonly sealed?: boolean
   readonly opId?: string
   readonly fingerprint?: Uint8Array
@@ -154,6 +155,17 @@ interface FileBindingMeta {
   readonly contentDigest: Uint8Array
 }
 
+const OptionalBoolTag = {
+  OMITTED: 0,
+  FALSE: 1,
+  TRUE: 2,
+} as const
+
+function encodeOptionalBool(value: boolean | undefined): number {
+  if (value === undefined) return OptionalBoolTag.OMITTED
+  return value ? OptionalBoolTag.TRUE : OptionalBoolTag.FALSE
+}
+
 function computeFileBindingDigest(
   meta: FileBindingMeta,
   parentIno: InodeId,
@@ -166,12 +178,22 @@ function computeFileBindingDigest(
   hashU32(h, meta.mode)
   hashU32(h, meta.uid)
   hashU32(h, meta.gid)
-  h.update(new Uint8Array([options.exclusive ? 1 : 0, options.expectEntry ? 1 : 0]))
+  h.update(
+    new Uint8Array([
+      options.exclusive ? 1 : 0,
+      options.expectEntry ? 1 : 0,
+      options.ifSize !== undefined ? 1 : 0,
+      encodeOptionalBool(options.ifSingleLink),
+    ]),
+  )
   if (options.expectEntry) {
     hashLengthPrefixedString(h, options.expectEntry.file)
     hashLengthPrefixedString(h, options.expectEntry.entry)
     hashLengthPrefixedString(h, options.expectEntry.content)
     hashLengthPrefixedString(h, options.expectEntry.metadata)
+  }
+  if (options.ifSize !== undefined) {
+    hashU64(h, options.ifSize)
   }
   if (options.linkChainTag) {
     hashLengthPrefixedString(h, options.linkChainTag)
@@ -184,7 +206,7 @@ function computeFileBindingDigest(
 /**
  * Compute an unambiguous 32-byte SHA-256 binding digest over length-prefixed canonical fields:
  * destination (parentIno, name), creation metadata (mode, uid, gid), preconditions (exclusive,
- * expectEntry), staged byte length, and streaming SHA-256 content digest.
+ * expectEntry, ifSize, ifSingleLink), staged byte length, and streaming SHA-256 content digest.
  */
 export function computeStageBindingDigest(
   stage: FileStageHandle,
@@ -524,16 +546,18 @@ async function validateFileCommitDestination(
     host.roots.dirEntries,
     encodeDirEntryKey(parentIno, name),
   )
-  if (options.exclusive && existingRaw) {
-    throw new VfsErrnoError(Errno.EEXIST, "Destination already exists")
-  }
-  if (options.expectEntry) {
-    await host.assertFullEntryVersion(parentIno, existingRaw, options.expectEntry)
+  if (!options.preconditionsVerified) {
+    if (options.exclusive && existingRaw) {
+      throw new VfsErrnoError(Errno.EEXIST, "Destination already exists")
+    }
+    if (options.expectEntry) {
+      await host.assertFullEntryVersion(parentIno, existingRaw, options.expectEntry)
+    }
   }
   if (existingRaw && decodeDirEntry(existingRaw).kind === NodeKinds.DIRECTORY) {
     throw new VfsErrnoError(Errno.EISDIR, "Cannot replace directory with staged file")
   }
-  if (options.ifSize !== undefined || options.ifSingleLink) {
+  if (!options.preconditionsVerified && (options.ifSize !== undefined || options.ifSingleLink)) {
     const existingNode = existingRaw
       ? await host.requireInode(decodeDirEntry(existingRaw).targetIno)
       : undefined

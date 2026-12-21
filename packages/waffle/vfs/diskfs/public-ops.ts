@@ -299,6 +299,7 @@ export interface DiskfsReplaceContentOptions {
 export interface DiskfsReplaceSymlinkOptions {
   readonly exclusive?: boolean
   readonly expectEntry?: EntryVersion
+  readonly preconditionsVerified?: boolean
   readonly opId?: string
   readonly linkChainTag?: string
 }
@@ -645,6 +646,7 @@ export async function applyDiskfsReplaceSymlinkWithReceipt(
   options: {
     readonly exclusive?: boolean
     readonly expectEntry?: EntryVersion
+    readonly preconditionsVerified?: boolean
     readonly opId?: string
     readonly linkChainTag?: string
   },
@@ -683,11 +685,13 @@ export async function applyDiskfsReplaceSymlinkWithReceipt(
     host.roots.dirEntries,
     encodeDirEntryKey(parentIno, name),
   )
-  if (options.exclusive && existingRaw) {
-    throw new VfsErrnoError(Errno.EEXIST, "Symlink destination already exists")
-  }
-  if (options.expectEntry) {
-    await host.assertFullEntryVersion(parentIno, existingRaw, options.expectEntry)
+  if (!options.preconditionsVerified) {
+    if (options.exclusive && existingRaw) {
+      throw new VfsErrnoError(Errno.EEXIST, "Symlink destination already exists")
+    }
+    if (options.expectEntry) {
+      await host.assertFullEntryVersion(parentIno, existingRaw, options.expectEntry)
+    }
   }
   if (existingRaw && decodeDirEntry(existingRaw).kind === NodeKinds.DIRECTORY) {
     throw new VfsErrnoError(Errno.EISDIR, "Cannot replace directory with symlink")
