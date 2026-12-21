@@ -630,6 +630,7 @@ export class PublicRootedHandle implements RootedFilesystem {
         if (state.state === StageState.CONSUMED || state.state === StageState.ABORTED) return
         state.state = StageState.ABORTED
         state.chunks.length = 0
+        state.totalBytes = 0
         if (state.diskfsDriver && state.diskfsHandle) {
           await state.diskfsDriver.abortFileStage(state.diskfsHandle)
         }
@@ -802,6 +803,8 @@ export class PublicRootedHandle implements RootedFilesystem {
         // Re-check stage state INSIDE the serialized mutation lock so concurrent replaceFile/replaceContent cannot double-consume!
         assertFileStageReady(stageState, false)
         const conditions = await resolvePublicPublishConditions(ctx, options, false)
+        // Recheck synchronously after awaiting destination lookup so a concurrent stage.abort() cannot publish cleared chunks.
+        assertFileStageReady(stageState, false)
         const sealedStage = stageState.state === StageState.SEALED
         if (stageState.diskfsDriver && stageState.diskfsHandle) {
           const committed = await stageState.diskfsDriver.commitFileStage(
@@ -835,11 +838,12 @@ export class PublicRootedHandle implements RootedFilesystem {
         const published = ctx.driver.publishStagedFile(ctx.parent.ino, ctx.leaf, payload, {
           mode: stageState.mode,
           ...(options.exclusive !== undefined ? { exclusive: options.exclusive } : {}),
-          ...conditions,
+          ...tmpfsPublishConditions(conditions),
           ...(sealedStage ? { sealed: true } : {}),
         })
         stageState.state = StageState.CONSUMED
         stageState.chunks.length = 0
+        stageState.totalBytes = 0
         const version = wrapEntryVersion(published.entryVersion, ctx.linkChainTag)
         await ctx.emitMutation(
           WatchChangeKind.CREATE,
@@ -919,6 +923,8 @@ export class PublicRootedHandle implements RootedFilesystem {
         // Re-check stage state INSIDE the serialized mutation lock so concurrent publications cannot double-consume!
         assertFileStageReady(stageState, true)
         const conditions = await resolvePublicPublishConditions(ctx, options, true)
+        // Recheck synchronously after awaiting destination lookup so a concurrent stage.abort() cannot publish cleared chunks.
+        assertFileStageReady(stageState, true)
         if (stageState.diskfsDriver && stageState.diskfsHandle) {
           const updated = await stageState.diskfsDriver.replaceContentFromStage(
             stageState.diskfsHandle,
@@ -950,10 +956,11 @@ export class PublicRootedHandle implements RootedFilesystem {
         }
         const payload = concatChunks(stageState.chunks, stageState.totalBytes)
         const updated = ctx.driver.replaceFileContent(ctx.parent.ino, ctx.leaf, payload, {
-          ...conditions,
+          ...tmpfsPublishConditions(conditions),
         })
         stageState.state = StageState.CONSUMED
         stageState.chunks.length = 0
+        stageState.totalBytes = 0
         const version = wrapEntryVersion(updated.entryVersion, ctx.linkChainTag)
         await ctx.emitMutation(
           WatchChangeKind.MODIFY,
@@ -1004,7 +1011,7 @@ export class PublicRootedHandle implements RootedFilesystem {
         if (ctx.trailingSlash) {
           throw new VfsErrnoError(Errno.ENOTDIR, "Symlink destination cannot have trailing slash")
         }
-        const { expectEntry } = await resolvePublicPublishConditions(ctx, options, false)
+        const conditions = await resolvePublicPublishConditions(ctx, options, false)
         if (ctx.driver instanceof DiskfsDriver) {
           const updated = await ctx.driver.replaceSymlinkWithReceipt(
             ctx.parent.ino,
@@ -1012,7 +1019,10 @@ export class PublicRootedHandle implements RootedFilesystem {
             targetBytes,
             {
               ...(options.exclusive !== undefined ? { exclusive: options.exclusive } : {}),
-              ...(expectEntry !== undefined ? { expectEntry } : {}),
+              ...(conditions.expectEntry !== undefined
+                ? { expectEntry: conditions.expectEntry }
+                : {}),
+              ...(conditions.preconditionsVerified ? { preconditionsVerified: true } : {}),
               ...(ctx.linkChainTag ? { linkChainTag: ctx.linkChainTag } : {}),
               opId: options.operation,
               turn: ctx.turn,
@@ -1028,6 +1038,7 @@ export class PublicRootedHandle implements RootedFilesystem {
             NodeKinds.SYMLINK,
           )
         }
+        const expectEntry = conditions.preconditionsVerified ? undefined : conditions.expectEntry
         const applied = await ctx.driver.apply(ROOT_CALLER, {
           kind: MutationKind.REPLACE_SYMLINK,
           parent: ctx.parent.ino,
@@ -1120,6 +1131,9 @@ export class PublicRootedHandle implements RootedFilesystem {
       throw new VfsErrnoError(Errno.EINVAL, `SealedTree cannot publish in state ${sealed.state}`)
     }
     await resolvePublicPublishConditions(ctx, { exclusive: true }, false)
+    if (sealed.state !== StageState.SEALED) {
+      throw new VfsErrnoError(Errno.EINVAL, `SealedTree cannot publish in state ${sealed.state}`)
+    }
     if (ctx.driver instanceof DiskfsDriver) {
       const pub = await ctx.driver.publishSealedTree(ctx.parent.ino, ctx.leaf, sealed.snapshot, {
         exclusive: true,
@@ -1476,6 +1490,22 @@ function concatChunks(chunks: readonly Uint8Array[], totalBytes: number): Uint8A
   return out
 }
 
+interface ResolvedPublishConditions {
+  readonly expectEntry?: EntryVersion
+  readonly ifSize?: bigint
+  readonly ifSingleLink?: boolean
+  readonly preconditionsVerified?: boolean
+}
+
+function tmpfsPublishConditions(conditions: ResolvedPublishConditions) {
+  if (conditions.preconditionsVerified) return {}
+  return {
+    ...(conditions.expectEntry !== undefined ? { expectEntry: conditions.expectEntry } : {}),
+    ...(conditions.ifSize !== undefined ? { ifSize: conditions.ifSize } : {}),
+    ...(conditions.ifSingleLink !== undefined ? { ifSingleLink: conditions.ifSingleLink } : {}),
+  }
+}
+
 async function resolvePublicPublishConditions(
   ctx: RootedPublishContext,
   options: {
@@ -1485,30 +1515,27 @@ async function resolvePublicPublishConditions(
     readonly ifSingleLink?: boolean
   },
   isReplaceContent: boolean,
-): Promise<{
-  readonly expectEntry?: EntryVersion
-  readonly ifSize?: bigint
-  readonly ifSingleLink?: boolean
-}> {
+): Promise<ResolvedPublishConditions> {
   if (isVirtualEtcParentRecord(ctx.parent)) {
     throw new VfsErrnoError(Errno.ENOENT, "Physical /etc directory does not exist")
   }
   const expectEntry = unwrapExpectEntry(options.ifVersion, ctx.linkChainTag)
+  const forwarded = {
+    ...(expectEntry !== undefined ? { expectEntry } : {}),
+    ...(options.ifSize !== undefined ? { ifSize: options.ifSize } : {}),
+    ...(options.ifSingleLink !== undefined ? { ifSingleLink: options.ifSingleLink } : {}),
+  }
   const existing = await ctx.driver.lookup(ROOT_CALLER, ctx.parent.ino, ctx.leaf)
   if (existing || !(await ctx.isVirtualLocaltimeSlot())) {
-    return {
-      ...(expectEntry !== undefined ? { expectEntry } : {}),
-      ...(options.ifSize !== undefined ? { ifSize: options.ifSize } : {}),
-      ...(options.ifSingleLink !== undefined ? { ifSingleLink: options.ifSingleLink } : {}),
-    }
+    return forwarded
+  }
+  if (options.ifVersion) ctx.assertVirtualLocaltimeVersion(options.ifVersion)
+  if (options.ifSize !== undefined && ctx.virtualLocaltimeSize() !== options.ifSize) {
+    throw new VfsErrnoError(Errno.ESTALE, "Entry size mismatch")
   }
   if (isReplaceContent) {
     throw new VfsErrnoError(Errno.EISDIR, "replaceContent requires a regular file")
   }
   if (options.exclusive) throw new VfsErrnoError(Errno.EEXIST, "File exists")
-  if (options.ifVersion) ctx.assertVirtualLocaltimeVersion(options.ifVersion)
-  if (options.ifSize !== undefined && ctx.virtualLocaltimeSize() !== options.ifSize) {
-    throw new VfsErrnoError(Errno.ESTALE, "Entry size mismatch")
-  }
-  return {}
+  return { ...forwarded, preconditionsVerified: true }
 }

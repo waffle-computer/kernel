@@ -120,7 +120,10 @@ export function runRootedPublishOp<T>(
           virtualLocaltimeReader(host),
         )
       : initial
-    if (options.requireParentWrite !== false && !isVirtualEtcParentRecord(target.parent)) {
+    if (isVirtualEtcParentRecord(target.parent)) {
+      throw new VfsErrnoError(Errno.ENOENT, "Physical /etc directory does not exist")
+    }
+    if (options.requireParentWrite !== false) {
       checkInodeAccess(reg.caller, target.parent, ACCESS_WRITE | ACCESS_EXEC, target.mount.flags)
     }
     return executePublishCallback(host, turn, target, fn)

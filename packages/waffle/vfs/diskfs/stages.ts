@@ -62,6 +62,7 @@ export interface StageCommitOptions {
   readonly expectEntry?: EntryVersion
   readonly ifSize?: bigint
   readonly ifSingleLink?: boolean
+  readonly preconditionsVerified?: boolean
   readonly sealed?: boolean
   readonly opId?: string
   readonly fingerprint?: Uint8Array
@@ -524,16 +525,18 @@ async function validateFileCommitDestination(
     host.roots.dirEntries,
     encodeDirEntryKey(parentIno, name),
   )
-  if (options.exclusive && existingRaw) {
-    throw new VfsErrnoError(Errno.EEXIST, "Destination already exists")
-  }
-  if (options.expectEntry) {
-    await host.assertFullEntryVersion(parentIno, existingRaw, options.expectEntry)
+  if (!options.preconditionsVerified) {
+    if (options.exclusive && existingRaw) {
+      throw new VfsErrnoError(Errno.EEXIST, "Destination already exists")
+    }
+    if (options.expectEntry) {
+      await host.assertFullEntryVersion(parentIno, existingRaw, options.expectEntry)
+    }
   }
   if (existingRaw && decodeDirEntry(existingRaw).kind === NodeKinds.DIRECTORY) {
     throw new VfsErrnoError(Errno.EISDIR, "Cannot replace directory with staged file")
   }
-  if (options.ifSize !== undefined || options.ifSingleLink) {
+  if (!options.preconditionsVerified && (options.ifSize !== undefined || options.ifSingleLink)) {
     const existingNode = existingRaw
       ? await host.requireInode(decodeDirEntry(existingRaw).targetIno)
       : undefined

@@ -620,12 +620,14 @@ export function createOpenFileHandle(
     close: async (options) => {
       if (closed) return
       closed = true
-      if (!options?.skipPosixRelease) {
+      if (!shared.virtualInode && !options?.skipPosixRelease) {
         host.locks.releaseOnFdClose(lockTarget(), resolveLockHolder())
       }
       shared.refs--
       if (shared.refs > 0) return
-      host.locks.releaseAllForOfd(lockTarget(), shared.id)
+      if (!shared.virtualInode) {
+        host.locks.releaseAllForOfd(lockTarget(), shared.id)
+      }
       shared.closingFinal = true
       await finishFinalOfdRelease(host, shared)
     },
