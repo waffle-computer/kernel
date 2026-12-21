@@ -1,13 +1,13 @@
 import type { PreviewConnection } from "../browser/net/helper.js"
 import { ResponseParser, serializeRequest } from "../browser/net/http1.js"
 import { HttpMethod } from "../browser/net/net-constants.js"
-import type { PreviewRouter, PreviewServer } from "../browser/preview.js"
+import type { PreviewRouter, PreviewServer } from "../preview/preview.js"
 import type {
   PreviewHostRelay,
   PreviewHostAuthorization,
   PreviewHostExchange,
   PreviewHostOpen,
-} from "../browser/preview-host.js"
+} from "../preview/preview-host.js"
 
 /** Test-only native host: origin mapping/grants stay private; the browser selects only an app URL. */
 export async function startPreviewReferenceHost(options: {

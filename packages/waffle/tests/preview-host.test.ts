@@ -16,7 +16,7 @@ import type {
   PreviewHostExchange,
   PreviewHostOpen,
   PreviewHostOutput,
-} from "../browser/preview-host"
+} from "../preview/preview-host"
 import { connectRequestAdapter } from "./preview-host-reference"
 
 const encoder = new TextEncoder()
@@ -298,12 +298,12 @@ test("two virtual ports have distinct root origins and cannot reuse each other's
 test("wire HTTP exchanges transfer bytes, wait for pulls, and reject foreign grants", async () => {
   const f = fixture("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nyes")
   const host = await f.router.bindHost({ port: 3137 })
-  const messages: import("../browser/preview-host").PreviewHostOutput[] = []
+  const messages: import("../preview/preview-host").PreviewHostOutput[] = []
   let notify = () => {}
   const data = new Promise<void>((resolve) => {
     notify = resolve
   })
-  const exchange: import("../browser/preview-host").PreviewHostExchange = {
+  const exchange: import("../preview/preview-host").PreviewHostExchange = {
     onmessage: null,
     postMessage(message, transfer) {
       messages.push(structuredClone(message, { transfer }))
@@ -319,7 +319,7 @@ test("wire HTTP exchanges transfer bytes, wait for pulls, and reject foreign gra
       method: "GET",
       headers: [],
       body: null,
-    } satisfies import("../browser/preview-host").PreviewHostOpen
+    } satisfies import("../preview/preview-host").PreviewHostOpen
     let done = false
     const completed = host.dispatch(open, exchange).then(() => {
       done = true
@@ -352,7 +352,7 @@ test("revocation interrupts a wire response waiting for an HTTP body pull", asyn
     notify = resolve
   })
   const messages: string[] = []
-  const exchange: import("../browser/preview-host").PreviewHostExchange = {
+  const exchange: import("../preview/preview-host").PreviewHostExchange = {
     onmessage: null,
     close() {},
     postMessage(message) {
@@ -453,7 +453,7 @@ test("a server reset while the consumer holds body credit ends the exchange with
     notify = resolve
   })
   const messages: unknown[] = []
-  const exchange: import("../browser/preview-host").PreviewHostExchange = {
+  const exchange: import("../preview/preview-host").PreviewHostExchange = {
     onmessage: null,
     close() {},
     postMessage(message) {
@@ -559,8 +559,8 @@ async function wireHTTP(
   host: Awaited<ReturnType<PreviewRouter["bindHost"]>>,
   headers: [string, string][],
 ) {
-  const messages: import("../browser/preview-host").PreviewHostOutput[] = []
-  const exchange: import("../browser/preview-host").PreviewHostExchange = {
+  const messages: import("../preview/preview-host").PreviewHostOutput[] = []
+  const exchange: import("../preview/preview-host").PreviewHostExchange = {
     onmessage: null,
     close() {},
     postMessage(message) {

@@ -3,7 +3,7 @@ import type { RuntimeNetwork } from "../index.js"
 import { NetHost } from "../browser/net/host.js"
 import { AGAIN } from "../browser/net/protocol.js"
 import { createRing } from "../browser/net/ring.js"
-import type { PreviewRouter } from "../browser/preview.js"
+import type { PreviewRouter } from "../preview/preview.js"
 
 interface Peer {
   socket: Socket

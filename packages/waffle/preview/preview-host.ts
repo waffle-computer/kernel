@@ -1,12 +1,12 @@
-import type { ConnectionSink, PreviewConnection, PreviewSink } from "./net/helper.js"
+import type { ConnectionSink, PreviewConnection, PreviewSink } from "../browser/net/helper.js"
 import {
   isBodylessHttpResponse,
   serializeUpgrade,
   validateHeaderPairs,
   type ResponseHead,
-} from "./net/http1.js"
+} from "../browser/net/http1.js"
 import type { PreviewServer } from "./preview.js"
-import { HttpMethod } from "./net/net-constants.js"
+import { HttpMethod } from "../browser/net/net-constants.js"
 import { isPreviewFramingHeader, PreviewFrame } from "./preview-protocol.js"
 import { NodeKinds } from "../core/node-kinds.js"
 

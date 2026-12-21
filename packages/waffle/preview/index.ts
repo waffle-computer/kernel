@@ -3,7 +3,7 @@ export {
   type PreviewOptions,
   type PreviewRequestOptions,
   type PreviewServer,
-} from "../browser/preview.js"
+} from "./preview.js"
 export {
   createPreviewHostRelay,
   type PreviewHostAuthorization,
@@ -15,5 +15,5 @@ export {
   type PreviewHostOutput,
   type PreviewHostRelay,
   type PreviewSocketRequest,
-} from "../browser/preview-host.js"
-export { activated } from "../browser/service-worker-activation.js"
+} from "./preview-host.js"
+export { activated } from "./service-worker-activation.js"

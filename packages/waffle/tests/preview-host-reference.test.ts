@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { PreviewRouter } from "../browser/preview"
+import { PreviewRouter } from "../preview/preview"
 import { nativePreviewFixture, startPreviewReferenceHost } from "./preview-host-reference"
 
 test("reference host routes initial requests, queries, POST bodies and assets through the wire relay", async () => {

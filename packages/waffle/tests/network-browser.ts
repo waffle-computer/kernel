@@ -12,8 +12,8 @@ import { NetHelper, NetNamespace } from "../browser/net/helper.js"
 import { preview1ListenerBrowserCases } from "./preview1-listener-browser.js"
 import { networkFlowCases } from "./network-flow-cases.js"
 import { createRing } from "../browser/net/ring.js"
-import { PreviewRouter } from "../browser/preview.js"
-import { activated } from "../browser/service-worker-activation.js"
+import { PreviewRouter } from "../preview/preview.js"
+import { activated } from "../preview/service-worker-activation.js"
 import type { NetworkCommand, NetworkWorkerMessage } from "./network-browser-worker.js"
 
 const bytes = (value: string) => new TextEncoder().encode(value)
