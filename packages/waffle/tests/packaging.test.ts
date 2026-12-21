@@ -400,3 +400,57 @@ test("generated network source retains Binaryen helper copyright and license att
   expect(source).toContain("Binaryen 132.0.0")
   expect(source).toContain("Apache-2.0; see LICENSES/Apache-2.0.txt")
 })
+
+test("buildNodeModules drains started worker bundle before rejecting on module emission error", async () => {
+  const root = await networkFixture()
+  try {
+    await seedNetwork(root)
+    await mkdir(join(root, "browser"), { recursive: true })
+    await writeFile(join(root, "browser/preview1-worker.ts"), "export const ready = true\n")
+    await writeFile(join(root, "index.ts"), 'export * from "./missing-target"\n')
+    await expect(
+      buildNodeModules(
+        root,
+        () => {},
+        () => {},
+      ),
+    ).rejects.toThrow("missing-target")
+    await rm(join(root, "dist"), { recursive: true, force: true })
+    await Bun.sleep(50)
+    expect(existsSync(join(root, "dist"))).toBe(false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("buildNodeModules drains module batches with no unhandled rejection when worker bundle fails", async () => {
+  const root = await networkFixture()
+  try {
+    await seedNetwork(root)
+    const buildModule = new URL("../build.ts", import.meta.url).href
+    await mkdir(join(root, "browser"), { recursive: true })
+    await mkdir(join(root, "core"), { recursive: true })
+    await writeFile(
+      join(root, "browser/preview1-worker.ts"),
+      'import { nope } from "./nonexistent-worker-dep"\nexport const x = nope\n',
+    )
+    for (let i = 0; i < 40; i++)
+      await writeFile(join(root, `core/m${i}.ts`), `export const n${i} = ${i}\n`)
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--eval",
+        `import { buildNodeModules } from ${JSON.stringify(buildModule)};
+let caught = false;
+try { await buildNodeModules(${JSON.stringify(root)}, () => {}, () => {}); } catch { caught = true; }
+if (!caught) process.exit(2);`,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    )
+    const stderr = await new Response(child.stderr).text()
+    expect(await child.exited).toBe(0)
+    expect(stderr).not.toContain("Unhandled")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

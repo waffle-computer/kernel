@@ -15,9 +15,9 @@ const BRACED_ESCAPE_OVERHEAD = 2
 const EMIT_BATCH_SIZE = 32
 const MIN_REGEX_KEYWORD_LENGTH = 2
 const MAX_REGEX_KEYWORD_LENGTH = 10
-const PREVIEW1_WORKER_REL = "browser/preview1-worker.ts"
-const FRAMEWORK_ENTRY_REL = "testing/page-runner/framework.ts"
-const FRAMEWORK_PAGE_REL = "testing/page-runner/framework-page.ts"
+const PREVIEW1_WORKER_REL = join("browser", "preview1-worker.ts")
+const FRAMEWORK_ENTRY_REL = join("testing", "page-runner", "framework.ts")
+const FRAMEWORK_PAGE_REL = join("testing", "page-runner", "framework-page.ts")
 
 const Char = {
   lineFeed: 10,
@@ -599,6 +599,13 @@ function ensureOutputDirectories(outdir: string, files: readonly string[]): void
   }
 }
 
+function firstRejection(results: readonly PromiseSettledResult<unknown>[]): unknown {
+  for (const result of results) {
+    if (result.status === "rejected") return result.reason
+  }
+  return undefined
+}
+
 async function emitModuleBatch(
   root: string,
   outdir: string,
@@ -607,7 +614,7 @@ async function emitModuleBatch(
   transpiler: Bun.Transpiler,
   rewriteOptions: RewriteNodeImportsOptions,
 ): Promise<void> {
-  await Promise.all(
+  const results = await Promise.allSettled(
     files.map(async (path) => {
       const source = join(root, path)
       const output = join(outdir, path.replace(/\.ts$/, ".js"))
@@ -617,6 +624,27 @@ async function emitModuleBatch(
       await Bun.write(output, code)
     }),
   )
+  const failure = firstRejection(results)
+  if (failure !== undefined) throw failure
+}
+
+async function emitAllModules(
+  root: string,
+  outdir: string,
+  collected: CollectedModules,
+  transpiler: Bun.Transpiler,
+): Promise<void> {
+  const rewriteOptions: RewriteNodeImportsOptions = { existsCache: new Map<string, boolean>() }
+  for (let start = 0; start < collected.files.length; start += EMIT_BATCH_SIZE) {
+    await emitModuleBatch(
+      root,
+      outdir,
+      collected.files.slice(start, start + EMIT_BATCH_SIZE),
+      collected.prefetched,
+      transpiler,
+      rewriteOptions,
+    )
+  }
 }
 
 export async function buildNodeModules(
@@ -631,28 +659,19 @@ export async function buildNodeModules(
   const transpiler = new Bun.Transpiler({ loader: "ts", target: "browser" })
   const collected = await collectNodeModules(root, transpiler)
   ensureOutputDirectories(outdir, collected.files)
-  const bundleTasks: Promise<void>[] = []
+  const tasks: Promise<void>[] = []
   if (collected.hasPreview1) {
-    bundleTasks.push(
+    tasks.push(
       buildPreview1Worker(
         join(root, PREVIEW1_WORKER_REL),
         join(outdir, PREVIEW1_WORKER_REL.replace(/\.ts$/, ".js")),
       ),
     )
   }
-  if (collected.hasFramework) bundleTasks.push(buildFrameworkBootstrap(root, outdir))
-  const rewriteOptions: RewriteNodeImportsOptions = { existsCache: new Map<string, boolean>() }
-  for (let start = 0; start < collected.files.length; start += EMIT_BATCH_SIZE) {
-    await emitModuleBatch(
-      root,
-      outdir,
-      collected.files.slice(start, start + EMIT_BATCH_SIZE),
-      collected.prefetched,
-      transpiler,
-      rewriteOptions,
-    )
-  }
-  await Promise.all(bundleTasks)
+  if (collected.hasFramework) tasks.push(buildFrameworkBootstrap(root, outdir))
+  tasks.push(emitAllModules(root, outdir, collected, transpiler))
+  const failure = firstRejection(await Promise.allSettled(tasks))
+  if (failure !== undefined) throw failure
   if (collected.hasProgramTools) {
     mkdirSync(join(outdir, "tooling/program"), { recursive: true })
     // Derivations bind original TypeScript bytes, not transpiler output.
