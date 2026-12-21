@@ -15,6 +15,8 @@ import {
   AudioRevocationCell,
   AudioSlotState,
   AudioWorkletSlotState,
+  drainStateOf,
+  nextDrainWord,
 } from "./protocol.js"
 import {
   atomicsAdd,
@@ -250,8 +252,13 @@ export class AudioPcmRing {
       const totalBytes = toWrite * bytesPerFrame
       typedArrayCopy(this.pcmBytes, 0, source, firstBytes, totalBytes)
     }
-    if (atomicsLoad(this.header, AudioHeaderWord.DRAIN_STATE) !== AudioDrainState.IDLE) {
-      atomicsStore(this.header, AudioHeaderWord.DRAIN_STATE, AudioDrainState.IDLE)
+    const currentDrain = atomicsLoad(this.header, AudioHeaderWord.DRAIN_STATE)
+    if (drainStateOf(currentDrain) !== AudioDrainState.IDLE) {
+      atomicsStore(
+        this.header,
+        AudioHeaderWord.DRAIN_STATE,
+        nextDrainWord(currentDrain, AudioDrainState.IDLE),
+      )
     }
     atomicsStore(this.header, AudioHeaderWord.GUEST_INDEX, (writeFrame + toWrite) | 0)
     return toWrite
@@ -299,7 +306,12 @@ export class AudioPcmRing {
       atomicsStore(this.header, AudioHeaderWord.GUEST_INDEX, writeFrame)
       return
     }
-    atomicsStore(this.header, AudioHeaderWord.DRAIN_STATE, AudioDrainState.IDLE)
+    const currentDrain = atomicsLoad(this.header, AudioHeaderWord.DRAIN_STATE)
+    atomicsStore(
+      this.header,
+      AudioHeaderWord.DRAIN_STATE,
+      nextDrainWord(currentDrain, AudioDrainState.IDLE),
+    )
     const target = atomicsLoad(this.header, AudioHeaderWord.GUEST_INDEX)
     atomicsStore(this.header, AudioHeaderWord.DROP_TARGET_FRAME, target)
     atomicsAdd(this.header, AudioHeaderWord.DROP_SEQ, AudioAtomicValue.ONE)
@@ -310,8 +322,12 @@ export class AudioPcmRing {
     typedArrayFill(this.pcmBytes, 0)
   }
 
-  /** Reset O(1) header counters during page-side slot reuse (caller holds `guestLock`). */
-  resetHeaderForReuse(nextGeneration: number, contextState: AudioContextStateCode): void {
+  /**
+   * Reset O(1) ring indices, telemetry counters, drain state, and negotiated geometry while keeping
+   * lifecycle words (`GENERATION`, `SLOT_STATE`, `OPEN_STATUS`) intact. Used after a failed attach
+   * detaches so a reopened generation never observes stale worklet samples or counters.
+   */
+  resetRingCounters(): void {
     atomicsStore(this.header, AudioHeaderWord.GUEST_INDEX, AudioAtomicValue.ZERO)
     atomicsStore(this.header, AudioHeaderWord.IO_LOCK, AudioLockState.FREE)
     atomicsStore(this.header, AudioHeaderWord.IN_FLIGHT_GUEST_OPS, AudioAtomicValue.ZERO)
@@ -326,16 +342,21 @@ export class AudioPcmRing {
     atomicsStore(this.header, AudioHeaderWord.FRAMES_PROCESSED_LO, AudioAtomicValue.ZERO)
     atomicsStore(this.header, AudioHeaderWord.FRAMES_PROCESSED_HI_POST, AudioAtomicValue.ZERO)
     atomicsStore(this.header, AudioHeaderWord.XRUNS, AudioAtomicValue.ZERO)
-    atomicsStore(this.header, AudioHeaderWord.GENERATION, nextGeneration)
-    atomicsStore(this.header, AudioHeaderWord.OPEN_STATUS, AudioOpenStatus.PENDING)
-    atomicsStore(this.header, AudioHeaderWord.CONTEXT_STATE, contextState)
-    atomicsStore(this.header, AudioHeaderWord.TERMINAL_ERRNO, NO_TERMINAL)
-    atomicsStore(this.header, AudioHeaderWord.SLOT_REVOKED, AudioRevocationCell.LIVE)
     atomicsStore(this.header, AudioHeaderWord.SAMPLE_RATE, AudioAtomicValue.ZERO)
     atomicsStore(this.header, AudioHeaderWord.CHANNELS, AudioAtomicValue.ZERO)
     atomicsStore(this.header, AudioHeaderWord.CAPACITY_FRAMES, AudioAtomicValue.ZERO)
     atomicsStore(this.header, AudioHeaderWord.QUANTUM_FRAMES, AudioAtomicValue.ZERO)
     atomicsStore(this.header, AudioHeaderWord.PREFILL_FRAMES, AudioAtomicValue.ZERO)
+  }
+
+  /** Reset O(1) header counters during page-side slot reuse (caller holds `guestLock`). */
+  resetHeaderForReuse(nextGeneration: number, contextState: AudioContextStateCode): void {
+    this.resetRingCounters()
+    atomicsStore(this.header, AudioHeaderWord.GENERATION, nextGeneration)
+    atomicsStore(this.header, AudioHeaderWord.OPEN_STATUS, AudioOpenStatus.PENDING)
+    atomicsStore(this.header, AudioHeaderWord.CONTEXT_STATE, contextState)
+    atomicsStore(this.header, AudioHeaderWord.TERMINAL_ERRNO, NO_TERMINAL)
+    atomicsStore(this.header, AudioHeaderWord.SLOT_REVOKED, AudioRevocationCell.LIVE)
     atomicsStore(this.header, AudioHeaderWord.SLOT_STATE, AudioSlotState.FREE)
   }
 }

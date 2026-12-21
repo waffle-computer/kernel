@@ -22,9 +22,11 @@ import {
   AudioStatusFlag,
   AudioStatusOutLayout,
   AudioWaitFlag,
+  drainStateOf,
   packAudioStreamId,
   RUNTIME_AUDIO_MODULE,
 } from "../browser/audio/protocol.js"
+import { AudioPcmRing } from "../browser/audio/ring.js"
 import { createFakeAudioHarness, waitUntil } from "./helpers/audio-harness.js"
 
 interface AudioImportTable {
@@ -138,6 +140,46 @@ function preOpenSlot(
   return header
 }
 
+const AUDIO_WAIT_WORKER_URL = new URL("./fixtures/audio/audio-wait-worker.ts", import.meta.url).href
+
+async function spawnAudioSessionWorker(
+  connection: Parameters<typeof createAudioGuest>[0],
+  port: MessagePort,
+): Promise<{
+  call(step: Record<string, unknown>): Promise<Record<string, unknown>>
+  terminate(): void
+}> {
+  const worker = new Worker(AUDIO_WAIT_WORKER_URL)
+  let pendingResolve: ((value: Record<string, unknown>) => void) | undefined
+  let pendingReject: ((error: Error) => void) | undefined
+  worker.onerror = (event) => {
+    pendingReject?.(new Error(`Audio worker error: ${event.message}`))
+  }
+  worker.onmessage = (event: MessageEvent<{ phase: string; result?: Record<string, unknown> }>) => {
+    const resolve = pendingResolve
+    pendingResolve = undefined
+    pendingReject = undefined
+    resolve?.(event.data.result ?? {})
+  }
+  await new Promise<void>((resolve, reject) => {
+    pendingResolve = () => resolve()
+    pendingReject = reject
+    worker.postMessage({ kind: "session-init", connection: { ...connection, port } }, [port])
+  })
+  return {
+    call(step: Record<string, unknown>): Promise<Record<string, unknown>> {
+      return new Promise((resolve, reject) => {
+        pendingResolve = resolve
+        pendingReject = reject
+        worker.postMessage({ kind: "session-step", step })
+      })
+    },
+    terminate() {
+      worker.terminate()
+    },
+  }
+}
+
 describe("browser/audio prepareAudio and ABSENT_REGISTRY", () => {
   test("returns undefined without imports/grant and binds ABSENT_REGISTRY when imported without grant", async () => {
     const emptyModule = new WebAssembly.Module(EMPTY_WASM)
@@ -229,7 +271,9 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
     expect(api.write(playbackId, 1024, 16)).toBe(16)
     expect(api.wait(playbackId, 0, 0n, AudioWaitFlag.WAIT_DRAINED)).toBe(AUDIO_ERRNO.INVAL)
     expect(api.control(playbackId, AudioControlOp.FLUSH_DRAIN, 0)).toBe(AUDIO_ERRNO.OK)
-    expect(Atomics.load(playbackHeader, AudioHeaderWord.DRAIN_STATE)).toBe(AudioDrainState.DRAINING)
+    expect(drainStateOf(Atomics.load(playbackHeader, AudioHeaderWord.DRAIN_STATE))).toBe(
+      AudioDrainState.DRAINING,
+    )
 
     // Capture slot (slotIndex 1): capacity 512, full ring -> 1-frame read -> valid wait returns immediately; > capacity - quantum returns -EINVAL.
     const captureHeader = preOpenSlot(
@@ -802,93 +846,175 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
     await harness2.owner.dispose()
   })
 
-  test("two real Workers on one grant overlap open/write, cross-thread close, and generation-2 reuse", async () => {
-    const workerUrl = new URL("./fixtures/audio/audio-wait-worker.ts", import.meta.url).href
+  test("two concurrent live Workers on one grant overlap open/write, cross-thread close, and generation-2 reuse", async () => {
     const harness = createFakeAudioHarness()
     const grant = harness.owner.grant({ playback: true, slotBytes: 16 * 1024 })
-
-    const runWorker = <T>(payload: Record<string, unknown>, port: MessagePort): Promise<T> =>
-      new Promise((resolve, reject) => {
-        const worker = new Worker(workerUrl)
-        worker.onerror = (event) => {
-          worker.terminate()
-          reject(new Error(`Audio worker error: ${event.message}`))
-        }
-        worker.onmessage = (event: MessageEvent<T>) => {
-          worker.terminate()
-          resolve(event.data)
-        }
-        worker.postMessage(payload, [port])
-      })
-
-    // Worker A opens playback slot (gen 1) and writes 256 frames through real AudioOwner + MixerEngine.
     const threadA = grant.attachThread()
-    const opened = await runWorker<{ openErr: number; streamId: number; written: number }>(
-      {
-        kind: "open-write",
-        connection: { ...grant.connection, port: threadA.port },
-        channels: 2,
-        frames: 256,
-      },
-      threadA.port,
-    )
-    threadA.revoke()
-    expect(opened.openErr).toBe(AUDIO_ERRNO.OK)
-    expect(opened.streamId).toBe(packAudioStreamId(0, 1))
-    expect(opened.written).toBe(256)
-    expect(harness.engine()!.attachedPlaybackCount).toBe(1)
-
-    // Worker B closes Worker A's stream and detaches immediately -> page detaches & recycles slot to gen 2.
     const threadB = grant.attachThread()
-    const closed = await runWorker<{ closeErr: number }>(
-      {
-        kind: "close-only",
-        connection: { ...grant.connection, port: threadB.port },
-        streamId: opened.streamId,
-      },
-      threadB.port,
-    )
-    threadB.revoke()
-    expect(closed.closeErr).toBe(AUDIO_ERRNO.OK)
-
-    const hdr = new Int32Array(grant.connection.slots[0]!.buffer, 0, AUDIO_HEADER_BYTES / 4)
-    await waitUntil(
-      () =>
-        Atomics.load(hdr, AudioHeaderWord.SLOT_STATE) === AudioSlotState.FREE &&
-        Atomics.load(hdr, AudioHeaderWord.GENERATION) === 2,
-    )
-    expect(harness.engine()!.attachedPlaybackCount).toBe(0)
-
-    // Worker C opens generation 2 on the same slot; stale close(gen1) from Worker D returns -EBADF!
-    const threadC = grant.attachThread()
-    const reopened = await runWorker<{ openErr: number; streamId: number; written: number }>(
-      {
-        kind: "open-write",
-        connection: { ...grant.connection, port: threadC.port },
+    const workerA = await spawnAudioSessionWorker(grant.connection, threadA.port)
+    const workerB = await spawnAudioSessionWorker(grant.connection, threadB.port)
+    try {
+      // Both Worker A and Worker B stay alive concurrently across open, write, close, and reuse!
+      const opened = await workerA.call({
+        op: "open",
+        direction: AudioDirection.PLAYBACK,
         channels: 2,
-        frames: 128,
-      },
-      threadC.port,
-    )
-    threadC.revoke()
-    expect(reopened.openErr).toBe(AUDIO_ERRNO.OK)
-    expect(reopened.streamId).toBe(packAudioStreamId(0, 2))
+      })
+      expect(opened.openErr).toBe(AUDIO_ERRNO.OK)
+      const gen1Id = Number(opened.streamId)
+      expect(gen1Id).toBe(packAudioStreamId(0, 1))
+      expect(harness.engine()!.attachedPlaybackCount).toBe(1)
 
-    const threadD = grant.attachThread()
-    const staleClose = await runWorker<{ closeErr: number }>(
-      {
-        kind: "close-only",
-        connection: { ...grant.connection, port: threadD.port },
-        streamId: opened.streamId,
-      },
-      threadD.port,
-    )
-    threadD.revoke()
-    expect(staleClose.closeErr).toBe(AUDIO_ERRNO.BADF)
-    expect(Atomics.load(hdr, AudioHeaderWord.SLOT_STATE)).toBe(AudioSlotState.OPEN)
+      // Live Worker B writes to Worker A's open stream and closes it while Worker A stays alive.
+      const wroteB = await workerB.call({ op: "write", streamId: gen1Id, frames: 256 })
+      expect(wroteB.written).toBe(256)
+      const closedB = await workerB.call({ op: "close", streamId: gen1Id })
+      expect(closedB.closeErr).toBe(AUDIO_ERRNO.OK)
+
+      const hdr = new Int32Array(grant.connection.slots[0]!.buffer, 0, AUDIO_HEADER_BYTES / 4)
+      await waitUntil(
+        () =>
+          Atomics.load(hdr, AudioHeaderWord.SLOT_STATE) === AudioSlotState.FREE &&
+          Atomics.load(hdr, AudioHeaderWord.GENERATION) === 2,
+      )
+      expect(harness.engine()!.attachedPlaybackCount).toBe(0)
+
+      // Still-live Worker A opens generation 2; still-live Worker B's stale close(gen1) returns -EBADF!
+      const reopened = await workerA.call({
+        op: "open",
+        direction: AudioDirection.PLAYBACK,
+        channels: 2,
+      })
+      expect(reopened.openErr).toBe(AUDIO_ERRNO.OK)
+      expect(reopened.streamId).toBe(packAudioStreamId(0, 2))
+
+      const staleClose = await workerB.call({ op: "close", streamId: gen1Id })
+      expect(staleClose.closeErr).toBe(AUDIO_ERRNO.BADF)
+      expect(Atomics.load(hdr, AudioHeaderWord.SLOT_STATE)).toBe(AudioSlotState.OPEN)
+
+      await workerA.call({ op: "detach" })
+      await workerB.call({ op: "detach" })
+    } finally {
+      workerA.terminate()
+      workerB.terminate()
+      threadA.revoke()
+      threadB.revoke()
+    }
 
     grant.dispose()
     await grant.retired()
+    await harness.owner.dispose()
+  })
+
+  test("failed capture open after worklet attach clears stale mic samples and counters before generation-2 reuse", async () => {
+    const harness = createFakeAudioHarness({ detachTimeoutMs: 40 })
+    const grant = harness.owner.grant({ capture: true, slotBytes: 16 * 1024 })
+    const ring = new AudioPcmRing(grant.connection.slots[0]!.buffer)
+    const thread = grant.attachThread()
+    const worker = await spawnAudioSessionWorker(grant.connection, thread.port)
+
+    try {
+      // Withhold ATTACH_ACK while letting worklet attach and render 128 mono frames at 0.75.
+      harness.setWithholdAttachAck(true)
+      const failedOpenPromise = worker.call({
+        op: "open",
+        direction: AudioDirection.CAPTURE,
+        channels: 1,
+      })
+      await waitUntil(() => harness.engine()?.attachedCaptureCount === 1)
+      harness.renderQuantum([[new Float32Array(128).fill(0.75)]])
+      expect(ring.availableFrames()).toBe(128)
+      expect(ring.framesProcessed()).toBe(128n)
+
+      // Attach times out, DETACH_ACK succeeds -> owner resets detached ring -> guest returns -EIO.
+      const firstOpen = await failedOpenPromise
+      expect(firstOpen.openErr).toBe(AUDIO_ERRNO.IO)
+
+      // Reopen generation 2 -> ring must be completely empty (0 available, 0 processed, zeroed PCM)!
+      harness.setWithholdAttachAck(false)
+      const secondOpen = await worker.call({
+        op: "open",
+        direction: AudioDirection.CAPTURE,
+        channels: 1,
+      })
+      expect(secondOpen.openErr).toBe(AUDIO_ERRNO.OK)
+      const gen2Id = Number(secondOpen.streamId)
+      expect(gen2Id).toBe(packAudioStreamId(0, 2))
+
+      const st = await worker.call({ op: "status", streamId: gen2Id })
+      expect(st.statusErr).toBe(AUDIO_ERRNO.OK)
+      expect(st.availableFrames).toBe(0)
+      expect(st.framesProcessed).toBe(0n)
+      const readRes = await worker.call({ op: "read", streamId: gen2Id, frames: 1 })
+      expect(readRes.read).toBe(AUDIO_ERRNO.AGAIN)
+      expect(ring.pcmBytes.every((byte) => byte === 0)).toBe(true)
+
+      await worker.call({ op: "detach" })
+    } finally {
+      worker.terminate()
+      thread.revoke()
+    }
+
+    grant.dispose()
+    await grant.retired()
+    await harness.owner.dispose()
+  })
+
+  test("real Worker pending capture open returns -EIO when processorerror precedes getUserMedia rejection", async () => {
+    let rejectMedia!: (error: unknown) => void
+    const harness = createFakeAudioHarness({
+      getUserMedia: () =>
+        new Promise((_resolve, reject) => {
+          rejectMedia = reject
+        }),
+    })
+
+    // Warm up shared mixer so triggerProcessorError fires on active AudioWorkletNode.
+    const warmup = harness.owner.grant({ playback: true, slotBytes: 16 * 1024 })
+    const warmHdr = new Int32Array(warmup.connection.slots[0]!.buffer, 0, AUDIO_HEADER_BYTES / 4)
+    Atomics.store(warmHdr, AudioHeaderWord.SLOT_STATE, AudioSlotState.OPENING)
+    warmup.connection.port.postMessage({
+      type: AudioGuestMessageType.OPEN,
+      slotIndex: 0,
+      generation: 1,
+      direction: AudioDirection.PLAYBACK,
+      channels: 2,
+      sampleRate: 48_000,
+      ringFrames: 0,
+      flags: 0,
+    })
+    await waitUntil(
+      () => Atomics.load(warmHdr, AudioHeaderWord.OPEN_STATUS) === AudioOpenStatus.READY,
+    )
+
+    const grant = harness.owner.grant({ capture: true, slotBytes: 16 * 1024 })
+    const hdr = new Int32Array(grant.connection.slots[0]!.buffer, 0, AUDIO_HEADER_BYTES / 4)
+    const thread = grant.attachThread()
+    const worker = await spawnAudioSessionWorker(grant.connection, thread.port)
+
+    try {
+      const openPromise = worker.call({
+        op: "open",
+        direction: AudioDirection.CAPTURE,
+        channels: 1,
+      })
+      await waitUntil(() => harness.stats.getUserMediaCalls === 1)
+
+      // Trigger processorerror (-EIO), then immediately reject getUserMedia (-EACCES).
+      harness.triggerProcessorError()
+      rejectMedia(new DOMException("Denied", "NotAllowedError"))
+
+      const result = await openPromise
+      expect(result.openErr).toBe(AUDIO_ERRNO.IO)
+      expect(Atomics.load(hdr, AudioHeaderWord.OPEN_STATUS)).toBe(AUDIO_ERRNO.IO)
+    } finally {
+      worker.terminate()
+      thread.revoke()
+    }
+
+    grant.dispose()
+    warmup.dispose()
+    await Promise.all([grant.retired(), warmup.retired()])
     await harness.owner.dispose()
   })
 })

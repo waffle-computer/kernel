@@ -102,6 +102,7 @@ export interface FakeAudioHarnessOptions {
   readonly sampleRate?: number
   readonly hangResume?: boolean
   readonly getUserMedia?: (constraints: MediaStreamConstraints) => Promise<AudioMediaStreamLike>
+  readonly onSourceConnected?: () => void
   readonly detachTimeoutMs?: number
   readonly reuseLockTimeoutMs?: number
   readonly resumeTimeoutMs?: number
@@ -169,6 +170,7 @@ export function createFakeAudioHarness(options: FakeAudioHarnessOptions = {}): F
         () => ({
           connect() {
             stats.sourceConnections++
+            options.onSourceConnected?.()
           },
           disconnect() {
             stats.sourceDisconnections++

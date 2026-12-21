@@ -12,7 +12,9 @@ import {
   AudioWorkletMessageType,
   AudioWorkletReplyType,
   AudioWorkletSlotState,
+  drainStateOf,
   isForwardDropTarget,
+  packDrainWord,
   type AudioWorkletCommand,
   type AudioWorkletReply,
 } from "./protocol.js"
@@ -198,14 +200,18 @@ function applyPendingPlaybackDrop(header: Int32Array): void {
   bumpWake(header)
 }
 
-function completeDrain(header: Int32Array): void {
-  Atomics.store(header, AudioHeaderWord.STARTED, AudioAtomicFlag.CLEAR)
-  Atomics.compareExchange(
+function completeDrain(header: Int32Array, expectedDrainWord: number): void {
+  const epoch = expectedDrainWord >>> AudioDrainState.EPOCH_SHIFT
+  const completedWord = packDrainWord(epoch, AudioDrainState.DRAINED)
+  const previous = Atomics.compareExchange(
     header,
     AudioHeaderWord.DRAIN_STATE,
-    AudioDrainState.DRAINING,
-    AudioDrainState.DRAINED,
+    expectedDrainWord,
+    completedWord,
   )
+  if (previous === expectedDrainWord) {
+    Atomics.store(header, AudioHeaderWord.STARTED, AudioAtomicFlag.CLEAR)
+  }
   bumpWake(header)
 }
 
@@ -217,17 +223,18 @@ function processPlaybackDrain(
   available: number,
   mask: number,
   channels: number,
+  drainWord: number,
 ): void {
   const header = slot.header
   if (available === 0) {
-    completeDrain(header)
+    completeDrain(header, drainWord)
     return
   }
   if (available < quantum) {
     mixPlaybackFrames(slot.pcm, readFrame, mask, available, channels, output)
     Atomics.store(header, AudioHeaderWord.WORKLET_INDEX, (readFrame + available) | 0)
     recordFramesProcessed(header, available)
-    completeDrain(header)
+    completeDrain(header, drainWord)
     return
   }
   Atomics.store(header, AudioHeaderWord.STARTED, AudioAtomicFlag.SET)
@@ -235,7 +242,7 @@ function processPlaybackDrain(
   Atomics.store(header, AudioHeaderWord.WORKLET_INDEX, (readFrame + quantum) | 0)
   recordFramesProcessed(header, quantum)
   if (available === quantum) {
-    completeDrain(header)
+    completeDrain(header, drainWord)
     return
   }
   bumpWake(header)
@@ -252,15 +259,15 @@ function processPlaybackSlot(
   const channels = Atomics.load(header, AudioHeaderWord.CHANNELS) >>> 0
   if (capacity === 0 || channels === 0) return
   const mask = capacity - 1
-  // Observe drain request BEFORE sampling GUEST_INDEX so we never pair a freshly requested drain
-  // with a stale pre-write frame count.
-  const drainState = Atomics.load(header, AudioHeaderWord.DRAIN_STATE)
+  // Observe drain request (with epoch) BEFORE sampling GUEST_INDEX so we never pair a freshly
+  // requested drain with a stale pre-write frame count or complete a newer drain epoch via ABA.
+  const drainWord = Atomics.load(header, AudioHeaderWord.DRAIN_STATE)
   const writeFrame = Atomics.load(header, AudioHeaderWord.GUEST_INDEX) >>> 0
   const readFrame = Atomics.load(header, AudioHeaderWord.WORKLET_INDEX) >>> 0
   const rawAvailable = (writeFrame - readFrame) >>> 0
   const available = rawAvailable > capacity ? capacity : rawAvailable
-  if (drainState === AudioDrainState.DRAINING) {
-    processPlaybackDrain(slot, output, quantum, readFrame, available, mask, channels)
+  if (drainStateOf(drainWord) === AudioDrainState.DRAINING) {
+    processPlaybackDrain(slot, output, quantum, readFrame, available, mask, channels, drainWord)
     return
   }
   const started = Atomics.load(header, AudioHeaderWord.STARTED)

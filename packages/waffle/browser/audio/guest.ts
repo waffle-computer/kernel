@@ -45,6 +45,8 @@ import {
   AudioStatusOutLayout,
   AudioWaitFlag,
   AudioWorkletSlotState,
+  drainStateOf,
+  nextDrainWord,
   packAudioStreamId,
   RUNTIME_AUDIO_MODULE,
   unpackAudioStreamId,
@@ -280,7 +282,7 @@ function validateWaitThreshold(slot: GuestAudioSlot, minFrames: number, flags: n
     return AUDIO_ERRNO.INVAL
   }
   const waitDrained = (flags & AudioWaitFlag.WAIT_DRAINED) !== 0
-  const drainState = atomicsLoad(header, AudioHeaderWord.DRAIN_STATE)
+  const drainState = drainStateOf(atomicsLoad(header, AudioHeaderWord.DRAIN_STATE))
   if (waitDrained) {
     if (slot.direction !== AudioDirection.PLAYBACK || minFrames !== 0) return AUDIO_ERRNO.INVAL
     if (drainState !== AudioDrainState.DRAINING && drainState !== AudioDrainState.DRAINED) {
@@ -307,8 +309,8 @@ function validateWaitThreshold(slot: GuestAudioSlot, minFrames: number, flags: n
 function isWaitSatisfied(slot: GuestAudioSlot, minFrames: number, flags: number): boolean {
   if ((flags & AudioWaitFlag.WAIT_DRAINED) !== 0) {
     return (
-      atomicsLoad(slot.header, AudioHeaderWord.DRAIN_STATE) === AudioDrainState.DRAINED &&
-      slot.ring.availableFrames() === 0
+      drainStateOf(atomicsLoad(slot.header, AudioHeaderWord.DRAIN_STATE)) ===
+        AudioDrainState.DRAINED && slot.ring.availableFrames() === 0
     )
   }
   if (slot.direction === AudioDirection.PLAYBACK) {
@@ -419,10 +421,7 @@ function createActiveRegistry(context: ActiveGuestContext): AudioGuestRegistry {
     while (atomicsLoad(slot.header, AudioHeaderWord.OPEN_STATUS) === AudioOpenStatus.PENDING) {
       live()
       if (isRevoked(revocation)) return AUDIO_ERRNO.PIPE
-      if (isMixerFaulted(revocation)) {
-        releaseFailedOpenClaim(slot.ring, generation, live)
-        return AUDIO_ERRNO.IO
-      }
+      if (isMixerFaulted(revocation)) return AUDIO_ERRNO.IO
       if (signals.interruptPending?.()) {
         cancelPendingOpen(slot, generation, live, send)
         return SIGNAL_DISPATCH_NEEDED
@@ -438,7 +437,9 @@ function createActiveRegistry(context: ActiveGuestContext): AudioGuestRegistry {
     live()
     const status = atomicsLoad(slot.header, AudioHeaderWord.OPEN_STATUS)
     if (status < 0) {
-      releaseFailedOpenClaim(slot.ring, generation, live)
+      if (!isMixerFaulted(revocation)) {
+        releaseFailedOpenClaim(slot.ring, generation, live)
+      }
       return status
     }
 
@@ -588,7 +589,10 @@ function createActiveRegistry(context: ActiveGuestContext): AudioGuestRegistry {
     const framesProcessed = slot.ring.framesProcessed()
 
     let statusFlags = AudioStatusFlag.NONE
-    if (atomicsLoad(slot.header, AudioHeaderWord.DRAIN_STATE) === AudioDrainState.DRAINED) {
+    if (
+      drainStateOf(atomicsLoad(slot.header, AudioHeaderWord.DRAIN_STATE)) ===
+      AudioDrainState.DRAINED
+    ) {
       statusFlags |= AudioStatusFlag.DRAINED
     }
     if (atomicsLoad(slot.header, AudioHeaderWord.STARTED) !== AudioAtomicFlag.CLEAR) {
@@ -626,7 +630,12 @@ function createActiveRegistry(context: ActiveGuestContext): AudioGuestRegistry {
       if (!resolved.slot.ring.tryLockIo()) return AUDIO_ERRNO.BUSY
       try {
         if (op === AudioControlOp.FLUSH_DRAIN) {
-          atomicsStore(resolved.slot.header, AudioHeaderWord.DRAIN_STATE, AudioDrainState.DRAINING)
+          const currentDrain = atomicsLoad(resolved.slot.header, AudioHeaderWord.DRAIN_STATE)
+          atomicsStore(
+            resolved.slot.header,
+            AudioHeaderWord.DRAIN_STATE,
+            nextDrainWord(currentDrain, AudioDrainState.DRAINING),
+          )
         } else {
           resolved.slot.ring.requestDrop()
         }

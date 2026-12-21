@@ -138,13 +138,23 @@ export const AudioRevocationCell = Object.freeze({
   REVOKED: 1,
 } as const)
 
-/** Single atomic drain state machine avoiding stale write-index and flag-gap races. */
+/**
+ * Single atomic drain state word: `(epoch << 2) | state`.
+ * Incrementing the 30-bit monotonic epoch on every guest state change prevents a stale worklet
+ * render from completing a newer `FLUSH_DRAIN` request via ABA.
+ */
 export const AudioDrainState = Object.freeze({
   IDLE: 0,
   DRAINING: 1,
   DRAINED: 2,
+  STATE_MASK: 0x3,
+  EPOCH_SHIFT: 2,
+  EPOCH_STEP: 4,
 } as const)
-export type AudioDrainState = (typeof AudioDrainState)[keyof typeof AudioDrainState]
+export type AudioDrainState =
+  | typeof AudioDrainState.IDLE
+  | typeof AudioDrainState.DRAINING
+  | typeof AudioDrainState.DRAINED
 
 /** Named atomic flag values avoiding raw numeric literals in Atomics calls. */
 export const AudioAtomicFlag = Object.freeze({
@@ -570,6 +580,22 @@ export function computePrefillFrames(
       : AUDIO_LIMITS.minPrefillQuanta
   const targetQuanta = max(AUDIO_LIMITS.minPrefillQuanta, latencyQuanta)
   return min(maxPrefill, targetQuanta * quantumFrames)
+}
+
+/** Extract the 2-bit `AudioDrainState` from an atomic `DRAIN_STATE` word. */
+export function drainStateOf(word: number): number {
+  return word & AudioDrainState.STATE_MASK
+}
+
+/** Pack a 30-bit drain epoch and 2-bit state into one atomic `DRAIN_STATE` Int32 word. */
+export function packDrainWord(epoch: number, state: AudioDrainState): number {
+  return (epoch << AudioDrainState.EPOCH_SHIFT) | (state & AudioDrainState.STATE_MASK) | 0
+}
+
+/** Advance the drain epoch in `previousWord` by 1 and set its 2-bit state. */
+export function nextDrainWord(previousWord: number, state: AudioDrainState): number {
+  const nextEpoch = ((previousWord >>> AudioDrainState.EPOCH_SHIFT) + 1) & 0x3fff_ffff
+  return packDrainWord(nextEpoch, state)
 }
 
 /** Monotone wrapping u32 guard ensuring playback `DROP` never rewinds `readFrame`. */

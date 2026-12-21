@@ -14,6 +14,7 @@ import {
   AudioSlotState,
   AudioWorkletMessageType,
   AudioWorkletReplyType,
+  drainStateOf,
   type AudioWorkletReply,
 } from "../../../browser/audio/protocol.js"
 import { AudioPcmRing, initializeAudioSlotBuffer } from "../../../browser/audio/ring.js"
@@ -133,7 +134,9 @@ async function runOfflineDeterministicPlayback(workletUrl: string) {
     wrote,
     maxErr,
     framesProcessed: Number(ring.framesProcessed()),
-    drained: Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE) === AudioDrainState.DRAINED,
+    drained:
+      drainStateOf(Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE)) ===
+      AudioDrainState.DRAINED,
     xruns: Atomics.load(ring.header, AudioHeaderWord.XRUNS),
   }
 }

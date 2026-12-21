@@ -618,4 +618,186 @@ describe("browser/audio shared-memory ledger and BufferCharge refund proofs", ()
     expect(reservations.snapshot().debtBytes).toBe(0)
     await harness.owner.dispose()
   })
+
+  test("disposing capture grant one microtask after source connect prevents late ATTACH and freezes retired proof", async () => {
+    const { ledger, platform } = withheldFinalization(4 * 1024 * 1024)
+    const reservations = ledger.openRuntime(platform)
+    let resolveMedia!: (stream: { getAudioTracks(): readonly { stop(): void }[] }) => void
+    let grant!: AudioGrant
+    let sourceTrackStops = 0
+    const harness = createFakeAudioHarness({
+      reservations,
+      detachTimeoutMs: 30,
+      getUserMedia: () =>
+        new Promise((resolve) => {
+          resolveMedia = resolve
+        }),
+      onSourceConnected: () => {
+        // Yield one microtask after source.connect() — right when acquireSlotCapture returns
+        // to handleOpenMessage — then dispose the grant before ATTACH can be posted.
+        queueMicrotask(() => {
+          grant.dispose()
+        })
+      },
+    })
+    // If an ATTACH had raced past dispose(), withholding DETACH_ACK would expose unproven debt.
+    harness.setIgnoreDetach(true)
+
+    grant = harness.owner.grant({ capture: true, slotBytes: 16 * 1024 })
+    const hdr = new Int32Array(grant.connection.slots[0]!.buffer, 0, AUDIO_HEADER_BYTES / 4)
+    Atomics.store(hdr, AudioHeaderWord.SLOT_STATE, AudioSlotState.OPENING)
+    grant.connection.port.postMessage({
+      type: AudioGuestMessageType.OPEN,
+      slotIndex: 0,
+      generation: 1,
+      direction: AudioDirection.CAPTURE,
+      channels: 1,
+      sampleRate: 48_000,
+      ringFrames: 0,
+      flags: 0,
+    })
+    await waitUntil(() => harness.stats.getUserMediaCalls === 1)
+
+    resolveMedia({
+      getAudioTracks: () => [
+        createFakeTrack(() => {
+          sourceTrackStops++
+        }),
+      ],
+    })
+    await grant.retired()
+    await Bun.sleep(60)
+
+    expect(harness.stats.sourceConnections).toBe(1)
+    expect(harness.stats.attachCommandsSent).toBe(0)
+    expect(sourceTrackStops).toBe(1)
+    expect(grant.serviceProven).toBe(true)
+    grant.settleCharges({ everPosted: true, guestProven: true })
+    expect(reservations.snapshot().reservedBytes).toBe(0)
+    expect(reservations.snapshot().debtBytes).toBe(0)
+    await harness.owner.dispose()
+  })
+
+  test("unanswered getUserMedia prompt does not retain retired capture grants or slot SABs", async () => {
+    const harness = createFakeAudioHarness({
+      getUserMedia: () => new Promise(() => {}),
+    })
+
+    const openAndRevokeOne = async (): Promise<{
+      readonly grantRef: WeakRef<AudioGrant>
+      readonly bufferRef: WeakRef<SharedArrayBuffer>
+    }> => {
+      const grant = harness.owner.grant({ capture: true, slotBytes: 16 * 1024 })
+      const slotBuffer = grant.connection.slots[0]!.buffer
+      const grantRef = new WeakRef(grant)
+      const bufferRef = new WeakRef(slotBuffer)
+      const hdr = new Int32Array(slotBuffer, 0, AUDIO_HEADER_BYTES / 4)
+      Atomics.store(hdr, AudioHeaderWord.SLOT_STATE, AudioSlotState.OPENING)
+      grant.connection.port.postMessage({
+        type: AudioGuestMessageType.OPEN,
+        slotIndex: 0,
+        generation: 1,
+        direction: AudioDirection.CAPTURE,
+        channels: 1,
+        sampleRate: 48_000,
+        ringFrames: 0,
+        flags: 0,
+      })
+      await waitUntil(() => harness.stats.getUserMediaCalls === 1)
+      // Allow MessagePort delivery so every consumer registers its waiter on the shared prompt.
+      await Bun.sleep(5)
+      grant.dispose()
+      await grant.retired()
+      grant.connection.port.close()
+      return { grantRef, bufferRef }
+    }
+
+    const refs: {
+      readonly grantRef: WeakRef<AudioGrant>
+      readonly bufferRef: WeakRef<SharedArrayBuffer>
+    }[] = []
+    for (let i = 0; i < 6; i++) {
+      refs.push(await openAndRevokeOne())
+    }
+    // Scrub JSC's last-entry inline cache with an unrelated playback grant (never touches getUserMedia).
+    const scrub = harness.owner.grant({ playback: true, slotBytes: 16 * 1024 })
+    scrub.dispose()
+    await scrub.retired()
+    scrub.connection.port.close()
+
+    for (let round = 0; round < 8; round++) {
+      await Bun.sleep(10)
+      Bun.gc(true)
+      if (refs.every((entry) => entry.bufferRef.deref() === undefined)) break
+    }
+    expect(harness.stats.getUserMediaCalls).toBe(1)
+    expect(refs.filter((entry) => entry.bufferRef.deref() === undefined).length).toBe(refs.length)
+    expect(refs.filter((entry) => entry.grantRef.deref() === undefined).length).toBe(refs.length)
+    await harness.owner.dispose()
+  })
+
+  test("late getUserMedia rejection or resolution after processorerror never overwrites -EIO OPEN_STATUS", async () => {
+    for (const outcome of ["reject", "resolve"] as const) {
+      let resolveMedia!: (stream: { getAudioTracks(): readonly { stop(): void }[] }) => void
+      let rejectMedia!: (error: unknown) => void
+      let lateTrackStops = 0
+      const harness = createFakeAudioHarness({
+        getUserMedia: () =>
+          new Promise((resolve, reject) => {
+            resolveMedia = resolve
+            rejectMedia = reject
+          }),
+      })
+
+      // Initialize the shared mixer before opening the capture slot.
+      const warmup = harness.owner.grant({ playback: true, slotBytes: 16 * 1024 })
+      expect(await openSlotThroughPort(warmup, 0, AudioDirection.PLAYBACK, 2)).toBe(
+        AudioOpenStatus.READY,
+      )
+
+      const captureGrant = harness.owner.grant({ capture: true, slotBytes: 16 * 1024 })
+      const hdr = new Int32Array(
+        captureGrant.connection.slots[0]!.buffer,
+        0,
+        AUDIO_HEADER_BYTES / 4,
+      )
+      Atomics.store(hdr, AudioHeaderWord.SLOT_STATE, AudioSlotState.OPENING)
+      captureGrant.connection.port.postMessage({
+        type: AudioGuestMessageType.OPEN,
+        slotIndex: 0,
+        generation: 1,
+        direction: AudioDirection.CAPTURE,
+        channels: 1,
+        sampleRate: 48_000,
+        ringFrames: 0,
+        flags: 0,
+      })
+      await waitUntil(() => harness.stats.getUserMediaCalls === 1)
+
+      // Mixer faults first -> OPEN_STATUS becomes -EIO.
+      harness.triggerProcessorError()
+      expect(Atomics.load(hdr, AudioHeaderWord.OPEN_STATUS)).toBe(AUDIO_ERRNO.IO)
+
+      // Late mic prompt rejection/resolution settles afterward -> must NEVER overwrite -EIO!
+      if (outcome === "reject") {
+        rejectMedia(new DOMException("Permission denied", "NotAllowedError"))
+      } else {
+        resolveMedia({
+          getAudioTracks: () => [
+            createFakeTrack(() => {
+              lateTrackStops++
+            }),
+          ],
+        })
+      }
+      await Bun.sleep(20)
+      expect(Atomics.load(hdr, AudioHeaderWord.OPEN_STATUS)).toBe(AUDIO_ERRNO.IO)
+      if (outcome === "resolve") expect(lateTrackStops).toBe(1)
+
+      captureGrant.dispose()
+      warmup.dispose()
+      await Promise.all([captureGrant.retired(), warmup.retired()])
+      await harness.owner.dispose()
+    }
+  })
 })

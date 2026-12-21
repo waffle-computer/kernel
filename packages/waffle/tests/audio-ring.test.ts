@@ -17,9 +17,12 @@ import {
   AudioWorkletSlotState,
   computeMaxCapacityFrames,
   computePrefillFrames,
+  drainStateOf,
   floorPowerOfTwo,
   isForwardDropTarget,
+  nextDrainWord,
   packAudioStreamId,
+  packDrainWord,
   resolveCapacityFrames,
   unpackAudioStreamId,
   type AudioWorkletReply,
@@ -184,7 +187,14 @@ describe("AudioPcmRing and WaffleAudioMixerEngine", () => {
         const bytes = makeInterleavedStereoBytes(clipFrames, 0)
         expect(ring.writePlaybackBytes(bytes, clipFrames)).toBe(clipFrames)
       }
-      Atomics.store(ring.header, AudioHeaderWord.DRAIN_STATE, AudioDrainState.DRAINING)
+      Atomics.store(
+        ring.header,
+        AudioHeaderWord.DRAIN_STATE,
+        nextDrainWord(
+          Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE),
+          AudioDrainState.DRAINING,
+        ),
+      )
 
       const outL = new Float32Array(128)
       const outR = new Float32Array(128)
@@ -197,13 +207,15 @@ describe("AudioPcmRing and WaffleAudioMixerEngine", () => {
         expect(Atomics.load(ring.header, AudioHeaderWord.WAKE)).toBeGreaterThan(wakeBefore)
         for (let i = 0; i < 128; i++) collectedL.push(outL[i]!)
         if (q < expectedQuanta - 1) {
-          expect(Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE)).toBe(
+          expect(drainStateOf(Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE))).toBe(
             AudioDrainState.DRAINING,
           )
         }
       }
 
-      expect(Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE)).toBe(AudioDrainState.DRAINED)
+      expect(drainStateOf(Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE))).toBe(
+        AudioDrainState.DRAINED,
+      )
       expect(Atomics.load(ring.header, AudioHeaderWord.STARTED)).toBe(0)
       expect(Atomics.load(ring.header, AudioHeaderWord.XRUNS)).toBe(0)
       expect(ring.availableFrames()).toBe(0)
@@ -218,7 +230,9 @@ describe("AudioPcmRing and WaffleAudioMixerEngine", () => {
 
       // Writing new frames clears drained latch cleanly back to IDLE.
       expect(ring.writePlaybackBytes(makeInterleavedStereoBytes(4), 4)).toBe(4)
-      expect(Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE)).toBe(AudioDrainState.IDLE)
+      expect(drainStateOf(Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE))).toBe(
+        AudioDrainState.IDLE,
+      )
     }
   })
 
@@ -237,10 +251,19 @@ describe("AudioPcmRing and WaffleAudioMixerEngine", () => {
           ring.writePlaybackBytes(makeInterleavedStereoBytes(clip, Number(expectedTotal)), clip),
         ).toBe(clip)
       }
-      Atomics.store(ring.header, AudioHeaderWord.DRAIN_STATE, AudioDrainState.DRAINING)
+      Atomics.store(
+        ring.header,
+        AudioHeaderWord.DRAIN_STATE,
+        nextDrainWord(
+          Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE),
+          AudioDrainState.DRAINING,
+        ),
+      )
       expect(engine.process([], [[outL, outR]])).toBe(true)
       expectedTotal += BigInt(clip)
-      expect(Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE)).toBe(AudioDrainState.DRAINED)
+      expect(drainStateOf(Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE))).toBe(
+        AudioDrainState.DRAINED,
+      )
       expect(ring.availableFrames()).toBe(0)
       expect(ring.framesProcessed()).toBe(expectedTotal)
     }
@@ -253,7 +276,90 @@ describe("AudioPcmRing and WaffleAudioMixerEngine", () => {
     ring.resetHeaderForReuse(2, AudioContextStateCode.RUNNING)
     expect(Atomics.load(ring.header, AudioHeaderWord.GENERATION)).toBe(2)
     expect(Atomics.load(ring.header, AudioHeaderWord.SLOT_STATE)).toBe(AudioSlotState.FREE)
-    expect(Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE)).toBe(AudioDrainState.IDLE)
+    expect(drainStateOf(Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE))).toBe(
+      AudioDrainState.IDLE,
+    )
+  })
+
+  test("packed drain epoch prevents ABA race when guest writes a second clip and requests FLUSH_DRAIN mid-quantum", () => {
+    // Verify 30-bit epoch wraparound preserves state bits cleanly.
+    const wrapped = nextDrainWord(
+      packDrainWord(0x3fff_ffff, AudioDrainState.DRAINING),
+      AudioDrainState.IDLE,
+    )
+    expect(drainStateOf(wrapped)).toBe(AudioDrainState.IDLE)
+    expect(wrapped >>> AudioDrainState.EPOCH_SHIFT).toBe(0)
+
+    const { buffer, ring } = createConfiguredSlot(AudioDirection.PLAYBACK, 2, 1024, 512)
+    const engine = new WaffleAudioMixerEngine(() => {})
+    attachEngineSlot(engine, 1, 1, AudioDirection.PLAYBACK, buffer)
+
+    // Write 1st 64-frame clip (0.25) and request FLUSH_DRAIN.
+    const clip1 = new Float32Array(64 * 2).fill(0.25)
+    expect(ring.writePlaybackBytes(new Uint8Array(clip1.buffer), 64)).toBe(64)
+    Atomics.store(
+      ring.header,
+      AudioHeaderWord.DRAIN_STATE,
+      nextDrainWord(
+        Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE),
+        AudioDrainState.DRAINING,
+      ),
+    )
+
+    // Interleave mid-quantum: after the worklet samples clip 1's drainWord & writeFrame and begins
+    // mixing sample 0, the guest writes clip 2 (64 frames at 0.5) and calls FLUSH_DRAIN again
+    // (DRAINING -> IDLE -> DRAINING with newer epoch) BEFORE clip 1's completeDrain CAS runs!
+    const rawOutL1 = new Float32Array(128)
+    const outR1 = new Float32Array(128)
+    let interleaved = false
+    const interceptedOutL1 = new Proxy(rawOutL1, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target)
+        return typeof value === "function" ? value.bind(target) : value
+      },
+      set(target, prop, value) {
+        target[prop as unknown as number] = value
+        if (!interleaved && prop === "0") {
+          interleaved = true
+          const clip2 = new Float32Array(64 * 2).fill(0.5)
+          expect(ring.writePlaybackBytes(new Uint8Array(clip2.buffer), 64)).toBe(64)
+          Atomics.store(
+            ring.header,
+            AudioHeaderWord.DRAIN_STATE,
+            nextDrainWord(
+              Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE),
+              AudioDrainState.DRAINING,
+            ),
+          )
+        }
+        return true
+      },
+    })
+
+    expect(engine.process([], [[interceptedOutL1, outR1]])).toBe(true)
+    expect(interleaved).toBe(true)
+    // Clip 1's stale completeDrain CAS failed cleanly: clip 2 is STILL pending DRAINING!
+    expect(drainStateOf(Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE))).toBe(
+      AudioDrainState.DRAINING,
+    )
+    expect(ring.availableFrames()).toBe(64)
+    expect(ring.framesProcessed()).toBe(64n)
+    expect(rawOutL1[0]).toBeCloseTo(0.25, 5)
+    expect(rawOutL1[63]).toBeCloseTo(0.25, 5)
+    expect(rawOutL1[64]).toBe(0)
+
+    // Second quantum renders all 64 frames of clip 2 and completes the newer drain epoch!
+    const outL2 = new Float32Array(128)
+    const outR2 = new Float32Array(128)
+    expect(engine.process([], [[outL2, outR2]])).toBe(true)
+    expect(drainStateOf(Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE))).toBe(
+      AudioDrainState.DRAINED,
+    )
+    expect(ring.availableFrames()).toBe(0)
+    expect(ring.framesProcessed()).toBe(128n)
+    expect(outL2[0]).toBeCloseTo(0.5, 5)
+    expect(outL2[63]).toBeCloseTo(0.5, 5)
+    expect(outL2[64]).toBe(0)
   })
 
   test("prefill latch avoids startup xruns, normal underrun counts xruns without framesProcessed", () => {

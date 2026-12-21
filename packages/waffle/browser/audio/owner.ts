@@ -173,11 +173,12 @@ interface ManagedGrant {
   readonly pagePorts: Set<MessagePort>
   readonly initialPort: MessagePort
   readonly initialGuestPort: MessagePort
-  readonly onRevoke?: () => void
+  onRevoke: (() => void) | undefined
   initialClaimed: boolean
   exposed: boolean
   chargesSettled: boolean
   revoked: boolean
+  retiredSettled: boolean
   serviceProven: boolean
   retirePromise: Promise<void> | undefined
   resolveRetired: (() => void) | undefined
@@ -325,9 +326,17 @@ function bumpSlotWake(header: Int32Array): void {
   atomicsNotify(header, AudioHeaderWord.WAKE)
 }
 
-function settleOpenStatus(header: Int32Array, status: number): void {
-  atomicsStore(header, AudioHeaderWord.OPEN_STATUS, status)
+/** Atomically publish the first terminal open result (`PENDING -> status`); never overwrites an earlier fault. */
+function settleOpenStatus(header: Int32Array, status: number): boolean {
+  const previous = atomicsCompareExchange(
+    header,
+    AudioHeaderWord.OPEN_STATUS,
+    AudioOpenStatus.PENDING,
+    status,
+  )
+  if (previous !== AudioOpenStatus.PENDING) return false
   atomicsNotify(header, AudioHeaderWord.OPEN_STATUS)
+  return true
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
@@ -407,13 +416,20 @@ async function waitForInFlightZero(
   }
 }
 
+interface CaptureWaiter {
+  readonly resolve: (stream: AudioMediaStreamLike | undefined) => void
+  readonly reject: (error: unknown) => void
+}
+
 /**
- * Shared microphone capture coordinator. Coalesces concurrent `getUserMedia()` calls, binds each
- * pending open to `(grantId, slotIndex, generation)`, never blocks teardown on pending prompts,
- * and stops every `MediaStreamTrack` as soon as the last live capture consumer leaves.
+ * Shared microphone capture coordinator. Coalesces concurrent `getUserMedia()` calls onto ONE
+ * prompt continuation backed by removable per-consumer waiters so cancelled or revoked grants
+ * retain zero closures on an unanswered prompt, and stops every `MediaStreamTrack` as soon as
+ * the last live capture consumer leaves.
  */
 class CaptureCoordinator {
   private readonly consumers = new Set<string>()
+  private readonly waiters = new Map<string, CaptureWaiter>()
   private stream: AudioMediaStreamLike | undefined
   private sourceNode: AudioMediaSourceNodeLike | undefined
   private pendingStream: Promise<AudioMediaStreamLike> | undefined
@@ -432,7 +448,7 @@ class CaptureCoordinator {
   ): Promise<boolean> {
     if (this.disposed || !isStillLive()) return false
     this.consumers.add(consumerKey)
-    const stream = await this.ensureStream()
+    const stream = await this.waitForStream(consumerKey)
     if (!stream) {
       this.consumers.delete(consumerKey)
       return false
@@ -457,6 +473,11 @@ class CaptureCoordinator {
   }
 
   release(consumerKey: string): void {
+    const waiter = this.waiters.get(consumerKey)
+    if (waiter) {
+      this.waiters.delete(consumerKey)
+      waiter.resolve(undefined)
+    }
     if (!this.consumers.delete(consumerKey)) return
     this.stopIfUnused()
   }
@@ -464,33 +485,44 @@ class CaptureCoordinator {
   dispose(): void {
     this.disposed = true
     this.consumers.clear()
+    const pendingWaiters = Array.from(this.waiters.values())
+    this.waiters.clear()
+    for (const waiter of pendingWaiters) waiter.resolve(undefined)
     this.stopActiveStream()
   }
 
-  private async ensureStream(): Promise<AudioMediaStreamLike | undefined> {
-    if (this.stream) return this.stream
-    if (!this.pendingStream) {
-      const pending = this.getUserMedia(CAPTURE_CONSTRAINTS)
-      this.pendingStream = pending
-      pending.then(
-        (resolved) => {
-          if (this.pendingStream === pending) this.pendingStream = undefined
-          if (this.disposed || this.consumers.size === 0) {
-            stopMediaStreamTracks(resolved)
-            return
-          }
-          this.stream = resolved
-        },
-        () => {
-          if (this.pendingStream === pending) this.pendingStream = undefined
-        },
-      )
-    }
-    try {
-      return await this.pendingStream
-    } catch {
-      return undefined
-    }
+  private waitForStream(consumerKey: string): Promise<AudioMediaStreamLike | undefined> {
+    if (this.stream) return Promise.resolve(this.stream)
+    this.startPendingStream()
+    return new Promise<AudioMediaStreamLike | undefined>((resolve, reject) => {
+      this.waiters.set(consumerKey, { resolve, reject })
+    })
+  }
+
+  private startPendingStream(): void {
+    if (this.pendingStream) return
+    const pending = this.getUserMedia(CAPTURE_CONSTRAINTS)
+    this.pendingStream = pending
+    pending.then(
+      (resolved) => {
+        if (this.pendingStream === pending) this.pendingStream = undefined
+        const pendingWaiters = Array.from(this.waiters.values())
+        this.waiters.clear()
+        if (this.disposed || this.consumers.size === 0) {
+          stopMediaStreamTracks(resolved)
+          for (const waiter of pendingWaiters) waiter.resolve(undefined)
+          return
+        }
+        this.stream = resolved
+        for (const waiter of pendingWaiters) waiter.resolve(resolved)
+      },
+      (error: unknown) => {
+        if (this.pendingStream === pending) this.pendingStream = undefined
+        const pendingWaiters = Array.from(this.waiters.values())
+        this.waiters.clear()
+        for (const waiter of pendingWaiters) waiter.reject(error)
+      },
+    )
   }
 
   private stopIfUnused(): void {
@@ -538,14 +570,12 @@ function markSlotMixerFaulted(header: Int32Array): void {
     AudioAtomicValue.ZERO,
     AUDIO_ERRNO.IO,
   )
-  atomicsCompareExchange(
-    header,
-    AudioHeaderWord.OPEN_STATUS,
-    AudioOpenStatus.PENDING,
-    AUDIO_ERRNO.IO,
-  )
-  atomicsNotify(header, AudioHeaderWord.OPEN_STATUS)
+  settleOpenStatus(header, AUDIO_ERRNO.IO)
   bumpSlotWake(header)
+}
+
+function markGrantServiceUnproven(grant: ManagedGrant): void {
+  if (!grant.retiredSettled) grant.serviceProven = false
 }
 
 /**
@@ -681,7 +711,7 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
       for (const slot of grant.slots) {
         if (slot.attachedGeneration !== undefined) {
           slot.detachFailed = true
-          grant.serviceProven = false
+          markGrantServiceUnproven(grant)
         }
         markSlotMixerFaulted(slot.header)
       }
@@ -794,7 +824,7 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
         return true
       }
       slot.detachFailed = true
-      grant.serviceProven = false
+      markGrantServiceUnproven(grant)
       atomicsStore(slot.header, AudioHeaderWord.SLOT_STATE, AudioSlotState.RETIRED)
       bumpSlotWake(slot.header)
       return false
@@ -976,7 +1006,31 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
     try {
       if (!isStillLive()) return false
       atomicsStore(slot.header, AudioHeaderWord.SLOT_STATE, AudioSlotState.OPEN)
-      settleOpenStatus(slot.header, AudioOpenStatus.READY)
+      if (settleOpenStatus(slot.header, AudioOpenStatus.READY)) return true
+      // A lock-free fault, revoke, or cancel settled OPEN_STATUS first; revert before unlocking.
+      atomicsStore(slot.header, AudioHeaderWord.SLOT_STATE, AudioSlotState.CLOSING)
+      return false
+    } finally {
+      slot.ring.unlockGuest()
+    }
+  }
+
+  const resetDetachedFailedOpenRing = async (
+    slot: ManagedSlot,
+    generation: number,
+  ): Promise<boolean> => {
+    if (atomicsLoad(slot.header, AudioHeaderWord.GENERATION) !== generation) return false
+    // Worklet is detached and guest is still parked in open(); bulk-zero PCM outside guestLock.
+    slot.ring.clearPcmBytes()
+    const locked = await acquireGuestLockAsync(slot.header, reuseLockTimeoutMs)
+    if (!locked) {
+      atomicsStore(slot.header, AudioHeaderWord.SLOT_STATE, AudioSlotState.RETIRED)
+      bumpSlotWake(slot.header)
+      return false
+    }
+    try {
+      if (atomicsLoad(slot.header, AudioHeaderWord.GENERATION) !== generation) return false
+      slot.ring.resetRingCounters()
       return true
     } finally {
       slot.ring.unlockGuest()
@@ -1035,17 +1089,17 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
       releaseSlotCapture(slot, generation)
       const cancelled = slot.pendingCancelGenerations.has(generation)
       if (slot.attachedGeneration === generation) {
-        await ensureWorkletDetached(grant, slot, generation)
+        const detached = await ensureWorkletDetached(grant, slot, generation)
+        if (detached) await resetDetachedFailedOpenRing(slot, generation)
       }
-      if (atomicsLoad(slot.header, AudioHeaderWord.GENERATION) === generation) {
-        const state = atomicsLoad(slot.header, AudioHeaderWord.SLOT_STATE)
-        if (
-          state === AudioSlotState.OPENING ||
-          state === AudioSlotState.CLOSING ||
-          state === AudioSlotState.RETIRED
-        ) {
-          settleOpenStatus(slot.header, cancelled ? AUDIO_ERRNO.INTR : errno)
-        }
+      if (atomicsLoad(slot.header, AudioHeaderWord.GENERATION) !== generation) return
+      const state = atomicsLoad(slot.header, AudioHeaderWord.SLOT_STATE)
+      if (
+        state === AudioSlotState.OPENING ||
+        state === AudioSlotState.CLOSING ||
+        state === AudioSlotState.RETIRED
+      ) {
+        settleOpenStatus(slot.header, cancelled ? AUDIO_ERRNO.INTR : errno)
       }
       if (cancelled) await detachSlotForClose(grant, slot, generation)
     }
@@ -1074,6 +1128,12 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
         await finishOpenFailure(captureErr)
         return
       }
+    }
+
+    // Recheck liveness synchronously immediately after outer awaits before mutating geometry or posting ATTACH.
+    if (!isStillLive()) {
+      await finishOpenFailure(mixerFaulted ? AUDIO_ERRNO.IO : AUDIO_ERRNO.PIPE)
+      return
     }
 
     writeNegotiatedGeometry(slot, sampleRate, msg.channels, capacityFrames)
@@ -1178,7 +1238,9 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
   const revokeGrant = (grant: ManagedGrant): void => {
     if (grant.revoked) return
     grant.revoked = true
-    grant.onRevoke?.()
+    const onRevoke = grant.onRevoke
+    grant.onRevoke = undefined
+    onRevoke?.()
     activePlaybackQuota -= grant.options.maxPlaybackStreams
     activeCaptureQuota -= grant.options.maxCaptureStreams
     atomicsStore(grant.revocation, AudioRevocationCell.FLAG, AudioRevocationCell.REVOKED)
@@ -1214,6 +1276,7 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
     }
 
     grant.retirePromise = Promise.all(detachPromises).then(() => {
+      grant.retiredSettled = true
       grants.delete(grant.id)
       grant.resolveRetired?.()
     })
@@ -1312,6 +1375,7 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
       exposed: false,
       chargesSettled: false,
       revoked: false,
+      retiredSettled: false,
       serviceProven: true,
       retirePromise: undefined,
       resolveRetired,
