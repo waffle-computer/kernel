@@ -16,7 +16,7 @@ import {
   WORKSPACE_CATALOG_DIR,
   workspaceCatalogSlotName,
 } from "../vfs/diskfs/opfs-layout.js"
-import { MIN_RUNTIME_OPFS_HANDLES } from "../vfs/diskfs/opfs-messages.js"
+import { MIN_RUNTIME_OPFS_HANDLES, OpfsMessage } from "../vfs/diskfs/opfs-messages.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { OwnerLossReason, VfsError } from "../vfs/runtime-error.js"
 import { VfsErrorCode } from "../vfs/shared/error-code.js"
@@ -166,7 +166,7 @@ test("a failed root comparison after an extent write blocks cleanup until identi
   )
   const failed = { ok: false, code: OpfsIoErrorCode.EIO }
   expect(answer).toMatchObject(failed)
-  expect(engine.trim(MIN_RUNTIME_OPFS_HANDLES)).toBe(false)
+  expect(await engine.trim(MIN_RUNTIME_OPFS_HANDLES)).toBe(OpfsMessage.TRIM_DEFERRED)
   expect(await request(CHECK)).toMatchObject(failed)
   expect(
     await request({ kind: OpfsIoKind.READ, extent: PROVISION.extent, block: 0 }),

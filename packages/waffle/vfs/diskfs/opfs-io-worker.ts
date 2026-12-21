@@ -11,6 +11,7 @@ import {
   OpfsMessage,
   type OpfsDiskSignal,
   type OpfsTrim,
+  type OpfsTrimReply,
   type OpfsNotice,
 } from "./opfs-messages.js"
 import { bytesEqual } from "../bytes.js"
@@ -434,20 +435,23 @@ export class OpfsIoWorkerEngine {
   }
 
   /** The ceiling survives OPEN, including a trim delivered before the first OPEN. */
-  trim(newCap: number): boolean | typeof OpfsMessage.FAULTED {
+  async trim(newCap: number): Promise<OpfsTrimReply | typeof OpfsMessage.FAULTED> {
     if (
       !Number.isInteger(newCap) ||
       newCap < MIN_RUNTIME_OPFS_HANDLES ||
       newCap > MAX_RUNTIME_OPFS_HANDLES
     )
       return false
-    if (this.faulted || this.uncertainClose || this.storageLost || this.pendingExtentClose)
-      return false
+    if (this.faulted || this.uncertainClose || this.storageLost) return false
     try {
+      if (this.pendingExtentClose) await this.discardExtent(this.pendingExtentClose)
       while (this.extentHandles.size >= newCap) this.evictOldest()
       this.cap = Math.min(this.cap, newCap)
       return true
     } catch (error) {
+      if (this.storageLost) return false
+      // A failed comparison left the slot charged. No flush or close was attempted.
+      if (this.pendingExtentClose) return OpfsMessage.TRIM_DEFERRED
       this.faulted = true
       this.notify?.({ type: OpfsMessage.FAULTED, message: String(error) })
       // Only a newly failed flush needs the disk's receipt before admission can fail.
@@ -1300,7 +1304,7 @@ export function attachOpfsIoWorkerPort(port: MessagePort, trims?: MessagePort): 
   let closed = false
   // The page serializes trims. Disconnect may interrupt either the FIFO wait or the fault receipt.
   let pendingTrim = false
-  const finishTrim = (ok: boolean) => {
+  const finishTrim = (ok: OpfsTrimReply) => {
     if (!pendingTrim) return
     pendingTrim = false
     trims?.postMessage(ok)
@@ -1315,9 +1319,9 @@ export function attachOpfsIoWorkerPort(port: MessagePort, trims?: MessagePort): 
       if (data.type !== OpfsMessage.TRIM_HANDLES) return
       if (closed) return trims.postMessage(false)
       pendingTrim = true
-      queue = queue.then(() => {
+      queue = queue.then(async () => {
         if (closed) return
-        const result = engine.trim(data.newCap)
+        const result = await engine.trim(data.newCap)
         if (result !== OpfsMessage.FAULTED) finishTrim(result)
       })
     }
