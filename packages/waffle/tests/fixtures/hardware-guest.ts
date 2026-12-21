@@ -1,13 +1,8 @@
-import { ENODEV } from "../../core/control/errno.js"
 import { compileWat } from "./preview1-runtime.js"
 
 export const hardwareImports = `
   (import "runtime_audio" "open" (func $audio (param i32 i32) (result i32)))
   (import "runtime_media" "open" (func $media (param i32 i32) (result i32)))`
-
-export const expectAbsent = `
-  (if (i32.ne (call $audio (i32.const 0) (i32.const 32)) (i32.const ${-ENODEV})) (then unreachable))
-  (if (i32.ne (call $media (i32.const 0) (i32.const 64)) (i32.const ${-ENODEV})) (then unreachable))`
 
 const playback = `
   (i32.store (i32.const 4) (i32.const 2))

@@ -1,8 +1,8 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
-import { EINVAL } from "../core/control/errno.js"
+import { EINVAL, ENODEV } from "../core/control/errno.js"
 import { createRuntime, type AudioGrant, type Runtime } from "../runtime.js"
 import { rejection } from "./fixtures/catalog-mount-harness.js"
-import { expectAbsent, hardwareGuest, hardwareImports } from "./fixtures/hardware-guest.js"
+import { hardwareGuest, hardwareImports } from "./fixtures/hardware-guest.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
 
@@ -37,10 +37,14 @@ async function setup() {
 }
 
 // Zero channels reaches argument validation only with an audio grant and needs no sound device.
-const granted = `
-  (if (i32.ne (call $audio (i32.const 0) (i32.const 32)) (i32.const ${-EINVAL})) (then unreachable))
-  (if (call $media (i32.const 0) (i32.const 64)) (then unreachable))`
+function checkDevices(audio: number, media: number) {
+  return `
+    (if (i32.ne (call $audio (i32.const 0) (i32.const 32)) (i32.const ${audio})) (then unreachable))
+    (if (i32.ne (call $media (i32.const 0) (i32.const 64)) (i32.const ${media})) (then unreachable))`
+}
 
+const granted = checkDevices(-EINVAL, 0)
+const expectAbsent = checkDevices(-ENODEV, -ENODEV)
 const closeMedia = "(if (call $close (i32.load (i32.const 64))) (then unreachable))"
 
 function launcher(replace: boolean) {
@@ -93,6 +97,20 @@ test.each([false, true])(
     expect(runtime.sharedMemory.snapshot().debtBytes).toBe(0)
   },
 )
+
+test("selecting one service leaves the other absent on the same image", async () => {
+  const { runtime, install, grants, sessions, codecs } = await setup()
+  await install("/audio", hardwareGuest(checkDevices(-EINVAL, -ENODEV), ""))
+  await install("/media", hardwareGuest(checkDevices(-ENODEV, 0), closeMedia))
+  const first = await runtime.spawn("/audio", [], { audio: sessions.audio }).result
+  expect(first.exit).toMatchObject({ code: 0 })
+  expect(grants).toHaveLength(1)
+  expect(codecs.workerStarted).toBe(false)
+  const second = await runtime.spawn("/media", [], { media: sessions.media }).result
+  expect(second.exit).toMatchObject({ code: 0 })
+  expect(codecs.workerStarted).toBe(true)
+  expect(grants).toHaveLength(1)
+})
 
 test("a PTY command passes both selections to a child without granting the parent or next command", async () => {
   const { runtime, install, sessions, grants, codecs } = await setup()
