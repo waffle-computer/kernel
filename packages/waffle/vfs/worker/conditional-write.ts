@@ -2,10 +2,11 @@ import { bytesEqual, encodeBytePath } from "../bytes.js"
 import { publishedWritePressure } from "../diskfs/commit/write-pressure.js"
 import { DiskfsDriver } from "../diskfs/engine.js"
 import type { VfsEngine } from "../engine.js"
-import { Errno, isVfsErrnoError, VfsErrnoError, type ErrnoCode } from "../errno.js"
+import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
 import { readFromRevision } from "../ofd.js"
 import { ACCESS_EXEC, ACCESS_WRITE, checkInodeAccess } from "../permissions.js"
 import type { RootedPublishContext } from "../rooted.js"
+import { CompleteFilePublishKind, runCompleteFilePublish } from "../shared/staged-publish.js"
 import { TmpfsDriver } from "../tmpfs.js"
 import {
   WatchChangeKind,
@@ -243,150 +244,66 @@ export async function replaceWholeFileIfMatches(
   if (inspected.readOnly) {
     throw new VfsErrnoError(Errno.EROFS, "Mount is read-only")
   }
-  if (inspected.driver instanceof TmpfsDriver) {
-    return publishConditionalTmpfs(
-      engine,
-      inspected.driver,
-      target,
-      bytes,
-      ifContent,
-      ifIdentity,
-      ifContentVersion,
-    )
+  if (!(inspected.driver instanceof DiskfsDriver) && !(inspected.driver instanceof TmpfsDriver)) {
+    return rejectConditionalUnsupported(engine, target)
   }
-  if (inspected.driver instanceof DiskfsDriver) {
-    return publishConditionalDiskfs(
-      engine,
-      inspected.driver,
-      target,
-      bytes,
-      durable,
-      ifContent,
-      ifIdentity,
-      ifContentVersion,
-    )
-  }
-  return rejectConditionalUnsupported(engine, target)
-}
-
-async function publishConditionalTmpfs(
-  engine: VfsEngine,
-  driver: TmpfsDriver,
-  path: Uint8Array,
-  bytes: Uint8Array,
-  ifContent: Uint8Array,
-  ifIdentity: FileIdentity | undefined,
-  ifContentVersion: ContentVersion | undefined,
-): Promise<ConditionalReplaceResult> {
-  let file!: FileIdentity
-  let contentVersion!: ContentVersion
-  await engine.runPathPublish(
-    path,
-    { ...CONDITIONAL_PUBLISH_OPTIONS, requireParentWrite: false },
-    async (ctx) => {
-      if (ctx.trailingSlash) {
-        throw new VfsErrnoError(Errno.EAGAIN, "Conditional writeFile requires a regular file")
-      }
-      if (ctx.driver !== driver) throw new VfsErrnoError(Errno.EXDEV, "Mount changed")
-      const expectEntry = await matchReplaceCandidate(ctx, ifContent, ifIdentity, ifContentVersion)
-      const published = replaceTmpfsWithExpected(driver, ctx, bytes, expectEntry)
-      file = published.entryVersion.file
-      contentVersion = published.entryVersion.content
-      await emitHostPublish(ctx, true, published.inode.ino, published)
-    },
-  )
-  return { durable: false, file, contentVersion }
-}
-
-type DiskfsStage = Awaited<ReturnType<DiskfsDriver["openFileStage"]>>
-type DiskfsCommitResult =
-  | Awaited<ReturnType<DiskfsDriver["replaceContentFromStage"]>>
-  | Awaited<ReturnType<DiskfsDriver["commitFileStage"]>>
-
-export interface StagedPathPublishOptions {
-  readonly caller: CallerContext
-  readonly followFinalSymlink: boolean
-  readonly directoryErrno?: ErrnoCode
-  readonly mapResolveError?: (error: unknown) => never
-}
-
-/**
- * Shared diskfs staged publish lifecycle for both ordinary host writes and conditional
- * in-place replacements: stages bytes once, walks `path` from `/` under `runPathPublish` on
- * every turn (including re-entry), and aborts the stage on failure.
- */
-export async function runDiskfsStagedPublish<T>(
-  engine: VfsEngine,
-  driver: DiskfsDriver,
-  path: Uint8Array,
-  publishOptions: StagedPathPublishOptions,
-  bytes: Uint8Array,
-  stageMeta: Parameters<DiskfsDriver["openFileStage"]>[0],
-  durable: boolean,
-  commit: (
-    ctx: RootedPublishContext,
-    stage: DiskfsStage,
-  ) => Promise<{
-    readonly replace: boolean
-    readonly committed: DiskfsCommitResult
-    readonly value: T
-  }>,
-): Promise<{ readonly durable: boolean; readonly value: T }> {
-  const stage = await driver.openFileStage(stageMeta)
-  try {
-    if (bytes.byteLength > 0) await driver.appendFileStage(stage, bytes)
-    const value = await engine.runPathPublish(
-      path,
-      { ...publishOptions, requireParentWrite: false },
-      async (ctx) => {
-        if (ctx.driver !== driver) throw new VfsErrnoError(Errno.EXDEV, "Mount changed")
-        const result = await commit(ctx, stage)
-        await emitHostPublish(ctx, result.replace, result.committed.targetIno, result.committed)
-        return result.value
-      },
-    )
-    return { durable, value }
-  } catch (err) {
-    await driver.abortFileStage(stage).catch(() => {})
-    throw err
-  }
-}
-
-async function publishConditionalDiskfs(
-  engine: VfsEngine,
-  driver: DiskfsDriver,
-  path: Uint8Array,
-  bytes: Uint8Array,
-  durable: boolean,
-  ifContent: Uint8Array,
-  ifIdentity: FileIdentity | undefined,
-  ifContentVersion: ContentVersion | undefined,
-): Promise<ConditionalReplaceResult> {
-  const { durable: committedDurable, value } = await runDiskfsStagedPublish(
+  return publishConditionalWholeFile(
     engine,
-    driver,
-    path,
-    CONDITIONAL_PUBLISH_OPTIONS,
+    inspected.driver,
+    target,
     bytes,
-    { mode: 0o644, uid: DEFAULT_GUEST_UID, gid: DEFAULT_GUEST_GID },
     durable,
-    async (ctx, stage) => {
+    ifContent,
+    ifIdentity,
+    ifContentVersion,
+  )
+}
+
+function mapConditionalCommitError(err: unknown): never {
+  if (hasErrno(err, Errno.ESTALE)) {
+    throw new VfsErrnoError(Errno.EAGAIN, "Conditional writeFile target changed")
+  }
+  throw err
+}
+
+function publishConditionalWholeFile(
+  engine: VfsEngine,
+  driver: DiskfsDriver | TmpfsDriver,
+  path: Uint8Array,
+  bytes: Uint8Array,
+  durable: boolean,
+  ifContent: Uint8Array,
+  ifIdentity: FileIdentity | undefined,
+  ifContentVersion: ContentVersion | undefined,
+): Promise<ConditionalReplaceResult> {
+  return runCompleteFilePublish({
+    driver,
+    bytes,
+    durable,
+    stageMeta: { mode: 0o644, uid: DEFAULT_GUEST_UID, gid: DEFAULT_GUEST_GID },
+    enterPublish: (run) =>
+      engine.runPathPublish(
+        path,
+        { ...CONDITIONAL_PUBLISH_OPTIONS, requireParentWrite: false },
+        run,
+      ),
+    prepare: async (ctx) => {
       if (ctx.trailingSlash) {
         throw new VfsErrnoError(Errno.EAGAIN, "Conditional writeFile requires a regular file")
       }
       const expectEntry = await matchReplaceCandidate(ctx, ifContent, ifIdentity, ifContentVersion)
-      const committed = await replaceDiskfsWithExpected(driver, stage, ctx, durable, expectEntry)
+      return { kind: CompleteFilePublishKind.REPLACE_CONTENT, expectEntry }
+    },
+    mapCommitError: mapConditionalCommitError,
+    onPublished: async (ctx, published) => {
+      await emitHostPublish(ctx, true, published.targetIno, published)
       return {
-        replace: true,
-        committed,
-        value: {
-          file: committed.entryVersion.file,
-          contentVersion: committed.entryVersion.content,
-        },
+        durable: published.durable,
+        file: published.entryVersion.file,
+        contentVersion: published.entryVersion.content,
       }
     },
-  )
-  return { durable: committedDurable, file: value.file, contentVersion: value.contentVersion }
+  })
 }
 
 async function rejectConditionalUnsupported(engine: VfsEngine, path: Uint8Array): Promise<never> {
@@ -447,43 +364,5 @@ async function matchReplaceCandidate(
     }
   } finally {
     ctx.driver.releaseRevision(rev)
-  }
-}
-
-function replaceTmpfsWithExpected(
-  driver: TmpfsDriver,
-  ctx: RootedPublishContext,
-  bytes: Uint8Array,
-  expectEntry: EntryVersion,
-) {
-  try {
-    return driver.replaceFileContent(ctx.parent.ino, ctx.leaf, bytes, { expectEntry })
-  } catch (err) {
-    if (hasErrno(err, Errno.ESTALE)) {
-      throw new VfsErrnoError(Errno.EAGAIN, "Conditional writeFile target changed")
-    }
-    throw err
-  }
-}
-
-async function replaceDiskfsWithExpected(
-  driver: DiskfsDriver,
-  stage: Awaited<ReturnType<DiskfsDriver["openFileStage"]>>,
-  ctx: RootedPublishContext,
-  durable: boolean,
-  expectEntry: EntryVersion,
-) {
-  try {
-    return await driver.replaceContentFromStage(stage, ctx.parent.ino, ctx.leaf, {
-      turn: ctx.turn,
-      durable,
-      expectEntry,
-      waitAtPressure: ctx.hasWritePressure(),
-    })
-  } catch (err) {
-    if (hasErrno(err, Errno.ESTALE)) {
-      throw new VfsErrnoError(Errno.EAGAIN, "Conditional writeFile target changed")
-    }
-    throw err
   }
 }

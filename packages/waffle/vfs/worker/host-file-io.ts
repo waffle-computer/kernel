@@ -8,6 +8,7 @@ import { assertProgramMount } from "../engine-host-ops.js"
 import type { VfsEngine } from "../engine.js"
 import type { VfsOpenFile } from "../ofd.js"
 import { Errno, VfsErrnoError, isVfsErrnoError, type ErrnoCode } from "../errno.js"
+import { CompleteFilePublishKind, runCompleteFilePublish } from "../shared/staged-publish.js"
 import { TmpfsDriver } from "../tmpfs.js"
 import {
   DEFAULT_GUEST_GID,
@@ -22,7 +23,6 @@ import {
   newFile,
   removeWholeFileIfContentMatches,
   replacesExisting,
-  runDiskfsStagedPublish,
   type HostPublish,
 } from "./conditional-write.js"
 import type { KernelRequestType, KernelWorkerRequest } from "./protocol.js"
@@ -135,49 +135,16 @@ export async function writeWholeFile(
     await writeInPlace(engine, target, bytes, mode, exclusive)
     return { durable: false }
   }
-  const publish: HostPublish = { path: target, bytes, mode, exclusive }
-  if (driver instanceof TmpfsDriver) {
-    const rev = await publishTmpfs(engine, driver, publish, directoryErrno)
-    return { durable: false, file: rev.file, contentVersion: rev.contentVersion }
+  if (driver instanceof DiskfsDriver && inspected.readOnly) {
+    throw new VfsErrnoError(Errno.EROFS, "Mount is read-only")
   }
-  if (inspected.readOnly) throw new VfsErrnoError(Errno.EROFS, "Mount is read-only")
-  return publishDiskfs(engine, driver, publish, durable, directoryErrno)
+  const publish: HostPublish = { path: target, bytes, mode, exclusive }
+  return publishHostWholeFile(engine, driver, publish, durable, directoryErrno)
 }
 
-async function publishTmpfs(
+function publishHostWholeFile(
   engine: VfsEngine,
-  driver: TmpfsDriver,
-  publish: HostPublish,
-  directoryErrno: ErrnoCode,
-): Promise<{ readonly file: FileIdentity; readonly contentVersion: ContentVersion }> {
-  let file!: FileIdentity
-  let contentVersion!: ContentVersion
-  await engine.runPathPublish(
-    publish.path,
-    {
-      caller: HOST_CREATE_CALLER,
-      followFinalSymlink: !publish.exclusive,
-      requireParentWrite: false,
-      directoryErrno,
-    },
-    async (ctx) => {
-      if (ctx.trailingSlash) throw new VfsErrnoError(Errno.EISDIR, "Not a file path")
-      if (ctx.driver !== driver) throw new VfsErrnoError(Errno.EXDEV, "Mount changed")
-      const replace = await replacesExisting(ctx, publish, HOST_CREATE_CALLER)
-      const published = replace
-        ? driver.replaceFileContent(ctx.parent.ino, ctx.leaf, publish.bytes, {})
-        : driver.publishStagedFile(ctx.parent.ino, ctx.leaf, publish.bytes, newFile(publish))
-      file = published.entryVersion.file
-      contentVersion = published.entryVersion.content
-      await emitHostPublish(ctx, replace, published.inode.ino, published)
-    },
-  )
-  return { file, contentVersion }
-}
-
-async function publishDiskfs(
-  engine: VfsEngine,
-  driver: DiskfsDriver,
+  driver: DiskfsDriver | TmpfsDriver,
   publish: HostPublish,
   durable: boolean,
   directoryErrno: ErrnoCode,
@@ -186,44 +153,45 @@ async function publishDiskfs(
   readonly file: FileIdentity
   readonly contentVersion: ContentVersion
 }> {
-  const { durable: committedDurable, value } = await runDiskfsStagedPublish(
-    engine,
+  const meta = newFile(publish)
+  return runCompleteFilePublish({
     driver,
-    publish.path,
-    {
-      caller: HOST_CREATE_CALLER,
-      followFinalSymlink: !publish.exclusive,
-      directoryErrno,
-    },
-    publish.bytes,
-    newFile(publish),
+    bytes: publish.bytes,
     durable,
-    async (ctx, stage) => {
+    stageMeta: meta,
+    enterPublish: (run) =>
+      engine.runPathPublish(
+        publish.path,
+        {
+          caller: HOST_CREATE_CALLER,
+          followFinalSymlink: !publish.exclusive,
+          requireParentWrite: false,
+          directoryErrno,
+        },
+        run,
+      ),
+    prepare: async (ctx) => {
       if (ctx.trailingSlash) throw new VfsErrnoError(Errno.EISDIR, "Not a file path")
       const replace = await replacesExisting(ctx, publish, HOST_CREATE_CALLER)
-      const committed = replace
-        ? await driver.replaceContentFromStage(stage, ctx.parent.ino, ctx.leaf, {
-            turn: ctx.turn,
-            durable,
-            waitAtPressure: ctx.hasWritePressure(),
-          })
-        : await driver.commitFileStage(stage, ctx.parent.ino, ctx.leaf, {
-            exclusive: true,
-            turn: ctx.turn,
-            durable,
-            waitAtPressure: ctx.hasWritePressure(),
-          })
+      if (replace) return { kind: CompleteFilePublishKind.REPLACE_CONTENT }
       return {
-        replace,
-        committed,
-        value: {
-          file: committed.entryVersion.file,
-          contentVersion: committed.entryVersion.content,
-        },
+        kind: CompleteFilePublishKind.REPLACE_FILE,
+        exclusive: true,
+        mode: meta.mode,
+        uid: meta.uid,
+        gid: meta.gid,
       }
     },
-  )
-  return { durable: committedDurable, file: value.file, contentVersion: value.contentVersion }
+    onPublished: async (ctx, published) => {
+      const replace = published.kind === CompleteFilePublishKind.REPLACE_CONTENT
+      await emitHostPublish(ctx, replace, published.targetIno, published)
+      return {
+        durable: published.durable,
+        file: published.entryVersion.file,
+        contentVersion: published.entryVersion.content,
+      }
+    },
+  })
 }
 
 async function writeInPlace(
