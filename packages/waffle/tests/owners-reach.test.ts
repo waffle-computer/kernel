@@ -506,25 +506,44 @@ type WaitResult<T> =
 interface CapturedStream {
   readonly read: () => string
   readonly done: Promise<void>
+  readonly dispose: () => Promise<void>
 }
 
-async function drainStream(stream: ReadableStream<Uint8Array>, chunks: string[]): Promise<void> {
+async function drainReader(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  chunks: string[],
+): Promise<void> {
   const decoder = new TextDecoder()
   try {
-    for await (const chunk of stream) {
-      chunks.push(decoder.decode(chunk, { stream: true }))
+    while (true) {
+      const next = await reader.read()
+      if (next.done) break
+      chunks.push(decoder.decode(next.value, { stream: true }))
     }
     const tail = decoder.decode()
     if (tail.length > 0) chunks.push(tail)
   } catch {
     // Stream may close abruptly when the subprocess group is retired.
+  } finally {
+    reader.releaseLock()
   }
 }
 
 function captureStream(stream: ReadableStream<Uint8Array>): CapturedStream {
   const chunks: string[] = []
-  const done = drainStream(stream, chunks)
-  return { read: () => chunks.join(""), done }
+  const reader = stream.getReader()
+  let finished = false
+  const done = drainReader(reader, chunks).finally(() => {
+    finished = true
+  })
+  const dispose = async (): Promise<void> => {
+    await Promise.race([done, Bun.sleep(STDERR_FLUSH_CAP_MS)])
+    if (!finished) {
+      await reader.cancel().catch(() => {})
+      await done
+    }
+  }
+  return { read: () => chunks.join(""), done, dispose }
 }
 
 async function waitUntil<T>(
@@ -533,16 +552,25 @@ async function waitUntil<T>(
   timeoutMs: number,
 ): Promise<WaitResult<T>> {
   let exitCode: number | undefined
-  void exited.then((code) => {
-    exitCode = code
-  })
+  let exitError: unknown
+  let hasExitError = false
+  const settledExit = exited.then(
+    (code) => {
+      exitCode = code
+    },
+    (error: unknown) => {
+      exitError = error
+      hasExitError = true
+    },
+  )
   const startedAt = Date.now()
   const deadline = startedAt + timeoutMs
-  while (Date.now() < deadline && exitCode === undefined) {
+  while (Date.now() < deadline && exitCode === undefined && !hasExitError) {
     const hit = probe()
     if (hit !== undefined) return { kind: WaitOutcome.matched, value: hit }
-    await Promise.race([Bun.sleep(POLL_INTERVAL_MS), exited])
+    await Promise.race([Bun.sleep(POLL_INTERVAL_MS), settledExit])
   }
+  if (hasExitError) throw exitError
   if (exitCode !== undefined) return { kind: WaitOutcome.exited, exitCode }
   const finalHit = probe()
   if (finalHit !== undefined) return { kind: WaitOutcome.matched, value: finalHit }
@@ -635,11 +663,14 @@ async function assertInterruptedKnipCleansStage(signal: InterruptSignalName): Pr
     )
     expect(remaining).toEqual([])
   } finally {
-    await retireCommandGroup(child.pid)
-    const liveKnip = knipPid ?? findLiveKnipPid(scratchRoot)
-    if (liveKnip !== undefined) await retireCommandGroup(liveKnip)
-    await Promise.race([stderr.done, Bun.sleep(STDERR_FLUSH_CAP_MS)])
-    rmSync(scratchRoot, { recursive: true, force: true })
+    try {
+      await retireCommandGroup(child.pid)
+      const liveKnip = knipPid ?? findLiveKnipPid(scratchRoot)
+      if (liveKnip !== undefined) await retireCommandGroup(liveKnip)
+    } finally {
+      await stderr.dispose()
+      rmSync(scratchRoot, { recursive: true, force: true })
+    }
   }
 }
 
