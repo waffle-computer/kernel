@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { PreviewRouter } from "../browser/preview"
-import type { PreviewHostExchange, PreviewHostOutput } from "../browser/preview-host"
+import { PreviewRouter } from "../preview/preview"
+import type { PreviewHostExchange, PreviewHostOutput } from "../preview/preview-host"
 
 const origin = "https://review.example.test"
 const encoder = new TextEncoder()

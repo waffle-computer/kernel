@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test"
-import { PreviewRouter, type PreviewServer } from "../browser/preview"
+import { PreviewRouter, type PreviewServer } from "../preview/preview"
 import type { ConnectionSink } from "../browser/net/helper"
 import type {
   PreviewHostExchange,
   PreviewHostOutput,
   PreviewHostRelay,
   PreviewSocketRequest,
-} from "../browser/preview-host"
+} from "../preview/preview-host"
 
 const target = "https://preview.example.test"
 const source = "https://sibling.example.test"
