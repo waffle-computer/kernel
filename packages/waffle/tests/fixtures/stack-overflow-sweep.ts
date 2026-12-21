@@ -31,20 +31,20 @@ const DIGITS = 5
 /** The first calling frame of a child that only counts its frames. */
 const PROBE = 99_999
 /**
- * Children make calls in the last part of the probe's frames: a sixteenth normally, or a twelfth
- * for slow calls (`SLOW_LOCALS`) where WebKit JSC can tier `$down` up late in the probe and push
- * the probe ~20 frames deeper than the untiered sweep children.
+ * Children make calls in the last part of the probe's frames: a sixteenth normally (including
+ * browser slow calls, where WebKit JSC can tier `$down` up late in the probe and push `probe`
+ * ~19 frames deeper than the untiered children), or a thirty-second for Bun slow calls (which run
+ * 12 sweep children).
  */
 const CALLING_SHARE = 16
-const SLOW_CALLING_SHARE = 12
+const BUN_SLOW_CALLING_SHARE = 32
 /** A slow call also gets larger frames, so a child makes fewer of them. */
 const SLOW_LOCALS = 512
 /**
  * A child then goes on without calls. An engine that optimises it halfway down makes its frames
- * smaller, and it would make hundreds of slow calls more. Keep this above `probe / SLOW_CALLING_SHARE`
- * on every engine (~50 on WebKit) so normal children never stop calling before overflow.
+ * smaller, and it would make hundreds of slow calls more.
  */
-const MOST_SLOW_CALLS = 96
+const MOST_SLOW_CALLS = 64
 const IOVEC = 256
 const COUNT = 264
 const BYTE = 268
@@ -256,9 +256,10 @@ const sharing: Partial<Record<SweepCall, Sharing>> = {
 }
 
 /** Runs the child once per offset, and reports each child's wait status as two bytes. */
-function parentWat(call: SweepCall, offsets: SweepOffsets): string {
+function parentWat(call: SweepCall, offsets: SweepOffsets, locals: FrameLocals): string {
   const { fds, before, after } = sharing[call] ?? unshared
-  const callingShare = calls[call].slow ? SLOW_CALLING_SHARE : CALLING_SHARE
+  const callingShare =
+    calls[call].slow && locals === FrameLocals.BUN ? BUN_SLOW_CALLING_SHARE : CALLING_SHARE
   const none = "0".repeat(DIGITS)
   const json = request(CHILD, [CHILD, none.concat(none)], fds)
   const argumentAt = REQUEST + json.indexOf(none)
@@ -331,7 +332,7 @@ export async function sweepSources(
   locals: FrameLocals,
 ): Promise<SweepSources> {
   const [parent, child, leaf] = await Promise.all([
-    compileWat("sweep-parent", parentWat(call, offsets)),
+    compileWat("sweep-parent", parentWat(call, offsets, locals)),
     compileWat("sweep-child", childWat(calls[call], locals)),
     compileWat("sweep-leaf", `(module (memory (export "memory") 1) (func (export "_start")))`),
   ])
