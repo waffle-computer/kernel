@@ -6,6 +6,7 @@ import {
   MAX_WALK_CHUNKS,
   MAX_WALK_FRAMES,
   walkArena,
+  walkSparseArena,
 } from "../interrupt/arena-walk.js"
 import { ContinuationAbi as abi } from "../interrupt/continuation-abi.js"
 import { compileInterruptibleOwned } from "../interrupt/loader-internal.js"
@@ -695,4 +696,67 @@ test("walkArena handles exact chunk fills, mixed eager/lazy frames, and rejects 
   expect(MAX_WALK_CHUNKS).toBeGreaterThan(0)
   expect(MAX_WALK_FRAMES).toBeGreaterThan(0)
   expect(WasmImportKind.Table).toBe(1)
+})
+
+test("walkSparseArena matches walkArena across sparse non-zero pages and rejects malformed snapshots", () => {
+  const map = syntheticMap(8)
+  const pageBytes = 4096
+  const totalBytes = 65536
+  const dense = new ArrayBuffer(totalBytes)
+  const view = new DataView(dense)
+  const arena = 1024
+  const firstChunk = arena + abi.header.bytes
+  const firstCap = 32
+  // Place the grown chunk on page 4 so pages 1..3 remain omitted in the sparse snapshot.
+  const secondChunk = 4 * pageBytes
+  const secondCap = 64
+  const top = secondChunk + 16 + 8 + 8 + 16
+  writeU32s(view, arena, [
+    abi.arena_magic,
+    abi.abi_revision,
+    1,
+    firstChunk,
+    firstCap,
+    top,
+    secondChunk,
+    0,
+  ])
+  writeU32s(view, firstChunk, [0, 0, firstCap, 0, 11, 22, 0, 1])
+  writeU32s(view, secondChunk, [
+    firstChunk,
+    firstChunk + firstCap,
+    secondCap,
+    0,
+    1,
+    0,
+    0,
+    2,
+    0xaa,
+    0xbb,
+    8,
+    abi.record.globals_image_marker,
+  ])
+
+  const denseBytes = new Uint8Array(dense)
+  const sparseData = new ArrayBuffer(2 * pageBytes)
+  const sparseBytes = new Uint8Array(sparseData)
+  sparseBytes.set(denseBytes.subarray(0, pageBytes), 0)
+  sparseBytes.set(denseBytes.subarray(4 * pageBytes, 5 * pageBytes), pageBytes)
+  const snapshot = {
+    totalBytes,
+    pageBytes,
+    indices: new Uint32Array([0, 4]),
+    data: sparseData,
+  }
+
+  expect(walkSparseArena(snapshot, arena, map)).toEqual(walkArena(dense, arena, map))
+  expect(() =>
+    walkSparseArena({ ...snapshot, indices: new Uint32Array([4, 0]) }, arena, map),
+  ).toThrow(ArenaWalkError)
+  expect(() =>
+    walkSparseArena({ ...snapshot, data: new ArrayBuffer(pageBytes) }, arena, map),
+  ).toThrow(ArenaWalkError)
+  expect(() => walkSparseArena({ ...snapshot, totalBytes: totalBytes + 4 }, arena, map)).toThrow(
+    ArenaWalkError,
+  )
 })
