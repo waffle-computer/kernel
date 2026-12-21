@@ -472,25 +472,112 @@ function pidAlive(pid: number): boolean {
   }
 }
 
+/** Generous hang cap for full-package TypeScript/Knip subprocesses under parallel test runs. */
+const SUBPROCESS_HANG_CAP_MS = 120_000
+/** Hang cap for an interrupted `report:unused:production` process to clean up and exit. */
+const KNIP_SIGNAL_EXIT_CAP_MS = SUBPROCESS_HANG_CAP_MS / 4
+/** Hang cap for `report:unused:production` to stage its directory and launch Knip under CI load. */
+const KNIP_STAGE_HANG_CAP_MS = SUBPROCESS_HANG_CAP_MS - KNIP_SIGNAL_EXIT_CAP_MS
+/** Outer timeout for the SIGTERM/SIGINT cleanup test so it never clips the inner hang caps. */
+const KNIP_SIGNAL_TEST_TIMEOUT_MS = SUBPROCESS_HANG_CAP_MS + KNIP_SIGNAL_EXIT_CAP_MS
+/** Poll interval for readiness checks; avoids scanning `/proc` hundreds of times per second. */
+const POLL_INTERVAL_MS = 50
+/** Brief grace window to finish draining buffered stderr after a child exits early. */
+const STDERR_FLUSH_CAP_MS = 1_000
+
+const WaitOutcome = {
+  matched: "matched",
+  exited: "exited",
+  timeout: "timeout",
+} as const
+
+const InterruptSignal = {
+  sigint: "SIGINT",
+  sigterm: "SIGTERM",
+} as const
+
+type InterruptSignalName = (typeof InterruptSignal)[keyof typeof InterruptSignal]
+
+type WaitResult<T> =
+  | { readonly kind: typeof WaitOutcome.matched; readonly value: T }
+  | { readonly kind: typeof WaitOutcome.exited; readonly exitCode: number }
+  | { readonly kind: typeof WaitOutcome.timeout; readonly elapsedMs: number }
+
+interface CapturedStream {
+  readonly read: () => string
+  readonly done: Promise<void>
+  readonly dispose: () => Promise<void>
+}
+
+async function drainReader(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  chunks: string[],
+): Promise<void> {
+  const decoder = new TextDecoder()
+  try {
+    while (true) {
+      const next = await reader.read()
+      if (next.done) break
+      chunks.push(decoder.decode(next.value, { stream: true }))
+    }
+    const tail = decoder.decode()
+    if (tail.length > 0) chunks.push(tail)
+  } catch {
+    // Stream may close abruptly when the subprocess group is retired.
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+function captureStream(stream: ReadableStream<Uint8Array>): CapturedStream {
+  const chunks: string[] = []
+  const reader = stream.getReader()
+  let finished = false
+  const done = drainReader(reader, chunks).finally(() => {
+    finished = true
+  })
+  const dispose = async (): Promise<void> => {
+    await Promise.race([done, Bun.sleep(STDERR_FLUSH_CAP_MS)])
+    if (!finished) {
+      await reader.cancel().catch(() => {})
+      await done
+    }
+  }
+  return { read: () => chunks.join(""), done, dispose }
+}
+
 async function waitUntil<T>(
   probe: () => T | undefined,
   exited: Promise<number>,
   timeoutMs: number,
-): Promise<T | undefined> {
-  let done = false
-  void exited.then(() => {
-    done = true
-  })
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline && !done) {
+): Promise<WaitResult<T>> {
+  let exitCode: number | undefined
+  let exitError: unknown
+  let hasExitError = false
+  const settledExit = exited.then(
+    (code) => {
+      exitCode = code
+    },
+    (error: unknown) => {
+      exitError = error
+      hasExitError = true
+    },
+  )
+  const startedAt = Date.now()
+  const deadline = startedAt + timeoutMs
+  while (Date.now() < deadline && exitCode === undefined && !hasExitError) {
     const hit = probe()
-    if (hit !== undefined) return hit
-    await Bun.sleep(5)
+    if (hit !== undefined) return { kind: WaitOutcome.matched, value: hit }
+    await Promise.race([Bun.sleep(POLL_INTERVAL_MS), settledExit])
   }
-  return undefined
+  if (hasExitError) throw exitError
+  if (exitCode !== undefined) return { kind: WaitOutcome.exited, exitCode }
+  const finalHit = probe()
+  if (finalHit !== undefined) return { kind: WaitOutcome.matched, value: finalHit }
+  return { kind: WaitOutcome.timeout, elapsedMs: Date.now() - startedAt }
 }
 
-function spawnUnownedKnipCli(scratchRoot: string): Bun.Subprocess {
+function spawnUnownedKnipCli(scratchRoot: string) {
   const env: NodeJS.ProcessEnv = { ...process.env, WAFFLE_SCRATCH_ROOT: scratchRoot }
   delete env.WAFFLE_OWNED_COMMAND
   return Bun.spawn([process.execPath, "run", "report:unused:production"], {
@@ -502,27 +589,73 @@ function spawnUnownedKnipCli(scratchRoot: string): Bun.Subprocess {
   })
 }
 
-async function assertInterruptedKnipCleansStage(signal: "SIGINT" | "SIGTERM"): Promise<void> {
+async function formatWaitFailure<T>(
+  phase: string,
+  result: Exclude<WaitResult<T>, { readonly kind: typeof WaitOutcome.matched }>,
+  signalCode: NodeJS.Signals | number | null,
+  stderr: CapturedStream,
+  timeoutMs: number,
+): Promise<string> {
+  if (result.kind === WaitOutcome.exited) {
+    await Promise.race([stderr.done, Bun.sleep(STDERR_FLUSH_CAP_MS)])
+    const detail = stderr.read().trim() || "<empty>"
+    return `${phase}: child exited early (exitCode=${result.exitCode}, signal=${signalCode ?? "none"}): ${detail}`
+  }
+  const detail = stderr.read().trim() || "<empty>"
+  return `${phase}: hit ${timeoutMs}ms hang cap after ${result.elapsedMs}ms (child still running): ${detail}`
+}
+
+async function waitForKnipStage<T>(
+  phase: string,
+  probe: () => T | undefined,
+  child: ReturnType<typeof spawnUnownedKnipCli>,
+  stderr: CapturedStream,
+): Promise<T> {
+  const result = await waitUntil(probe, child.exited, KNIP_STAGE_HANG_CAP_MS)
+  if (result.kind === WaitOutcome.matched) return result.value
+  const message = await formatWaitFailure(
+    phase,
+    result,
+    child.signalCode,
+    stderr,
+    KNIP_STAGE_HANG_CAP_MS,
+  )
+  throw new Error(message)
+}
+
+async function assertInterruptedKnipCleansStage(signal: InterruptSignalName): Promise<void> {
   const scratchRoot = mkdtempSync(
     join(process.env.WAFFLE_SCRATCH_ROOT ?? tmpdir(), "waffle-knip-sig-"),
   )
   const child = spawnUnownedKnipCli(scratchRoot)
+  const stderr = captureStream(child.stderr)
   let knipPid: number | undefined
   try {
-    if (signal === "SIGTERM") {
-      knipPid = await waitUntil(() => findLiveKnipPid(scratchRoot), child.exited, 15_000)
-      expect(knipPid).toBeDefined()
-      expect(pidAlive(knipPid!)).toBe(true)
+    if (signal === InterruptSignal.sigterm) {
+      knipPid = await waitForKnipStage(
+        `${signal} (findLiveKnipPid)`,
+        () => findLiveKnipPid(scratchRoot),
+        child,
+        stderr,
+      )
+      expect(pidAlive(knipPid)).toBe(true)
     } else {
-      const staged = await waitUntil(() => findStagedDir(scratchRoot), child.exited, 10_000)
-      expect(staged).toBeDefined()
+      await waitForKnipStage(
+        `${signal} (findStagedDir)`,
+        () => findStagedDir(scratchRoot),
+        child,
+        stderr,
+      )
     }
     child.kill(signal)
     const settled = await Promise.race([
-      child.exited.then(() => "exited" as const),
-      Bun.sleep(10_000).then(() => "timeout" as const),
+      child.exited.then(() => WaitOutcome.exited),
+      Bun.sleep(KNIP_SIGNAL_EXIT_CAP_MS).then(() => WaitOutcome.timeout),
     ])
-    expect(settled).toBe("exited")
+    expect(
+      settled,
+      `child did not exit within ${KNIP_SIGNAL_EXIT_CAP_MS}ms after ${signal}: ${stderr.read().trim() || "<empty>"}`,
+    ).toBe(WaitOutcome.exited)
     expect(child.signalCode).toBe(signal)
     if (knipPid !== undefined) expect(pidAlive(knipPid)).toBe(false)
     const remaining = readdirSync(scratchRoot).filter((name) =>
@@ -530,15 +663,16 @@ async function assertInterruptedKnipCleansStage(signal: "SIGINT" | "SIGTERM"): P
     )
     expect(remaining).toEqual([])
   } finally {
-    await retireCommandGroup(child.pid)
-    const liveKnip = knipPid ?? findLiveKnipPid(scratchRoot)
-    if (liveKnip !== undefined) await retireCommandGroup(liveKnip)
-    rmSync(scratchRoot, { recursive: true, force: true })
+    try {
+      await retireCommandGroup(child.pid)
+      const liveKnip = knipPid ?? findLiveKnipPid(scratchRoot)
+      if (liveKnip !== undefined) await retireCommandGroup(liveKnip)
+    } finally {
+      await stderr.dispose()
+      rmSync(scratchRoot, { recursive: true, force: true })
+    }
   }
 }
-
-/** Generous hang cap for full-package TypeScript/Knip subprocesses under parallel test runs. */
-const SUBPROCESS_HANG_CAP_MS = 120_000
 
 describe("production reachability discovery reports", () => {
   test.concurrent(
@@ -577,11 +711,11 @@ describe("production reachability discovery reports", () => {
     "knip-production removes its staged directory on SIGTERM and SIGINT",
     async () => {
       await settledAll([
-        () => assertInterruptedKnipCleansStage("SIGTERM"),
-        () => assertInterruptedKnipCleansStage("SIGINT"),
+        () => assertInterruptedKnipCleansStage(InterruptSignal.sigterm),
+        () => assertInterruptedKnipCleansStage(InterruptSignal.sigint),
       ] as const)
     },
-    { timeout: SUBPROCESS_HANG_CAP_MS },
+    { timeout: KNIP_SIGNAL_TEST_TIMEOUT_MS },
   )
 
   test.concurrent(
