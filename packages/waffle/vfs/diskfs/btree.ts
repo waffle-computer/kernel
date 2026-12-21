@@ -345,6 +345,8 @@ interface CachedBTreeNode {
   readonly incarnation: bigint
   readonly crc: number
   readonly node: BTreeNode
+  /** The cache clock when this entry last became the newest. */
+  movedAt: number
 }
 
 interface ScanFrame {
@@ -365,6 +367,8 @@ interface InsertFrame {
 export class CowBTree {
   private readonly cache = new Map<bigint, CachedBTreeNode>()
   private readonly maxCachedPages: number
+  /** Counts the times an entry became the newest, so an entry's age is known without its place. */
+  private cacheClock = 0
 
   private readonly borrowFrom: CowBTree | undefined
   private readonly validateKey: ((key: Uint8Array) => void) | undefined
@@ -1057,8 +1061,7 @@ export class CowBTree {
     const cached = this.cache.get(ref.pbn)
     if (cached) {
       if (cached.incarnation === ref.incarnation && cached.crc === ref.crc >>> 0) {
-        this.cache.delete(ref.pbn)
-        this.cache.set(ref.pbn, cached)
+        this.keepCached(ref.pbn, cached)
         return cached.node
       }
       this.cache.delete(ref.pbn)
@@ -1067,6 +1070,18 @@ export class CowBTree {
     if (!borrowed) return undefined
     this.cacheNode(ref, borrowed)
     return borrowed
+  }
+
+  /**
+   * Make a hit entry the newest, unless it is still among the newest quarter: every walk hits the
+   * same few upper nodes, and moving them each time costs more than the lookup. A hit entry still
+   * outlives newer nodes worth almost three quarters of the limit.
+   */
+  private keepCached(pbn: bigint, cached: CachedBTreeNode): void {
+    if (this.cacheClock - cached.movedAt < this.maxCachedPages >> 2) return
+    this.cache.delete(pbn)
+    cached.movedAt = ++this.cacheClock
+    this.cache.set(pbn, cached)
   }
 
   private async loadNodeFromStorage(ref: PhysicalRef): Promise<BTreeNode> {
@@ -1237,10 +1252,14 @@ export class CowBTree {
     if (this.cache.has(ref.pbn)) {
       this.cache.delete(ref.pbn)
     } else if (this.cache.size >= this.maxCachedPages) {
-      const oldest = this.cache.keys().next().value
-      if (oldest !== undefined) this.cache.delete(oldest)
+      evictOldest(this.cache, this.maxCachedPages)
     }
-    this.cache.set(ref.pbn, { incarnation: ref.incarnation, crc: ref.crc >>> 0, node })
+    this.cache.set(ref.pbn, {
+      incarnation: ref.incarnation,
+      crc: ref.crc >>> 0,
+      node,
+      movedAt: ++this.cacheClock,
+    })
   }
 }
 
