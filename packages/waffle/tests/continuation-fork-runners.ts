@@ -71,7 +71,6 @@ function words(values: readonly number[]) {
 }
 
 // One valid header and first chunk, with an empty globals-image trailer at the top of the chunk.
-const GLOBALS_IMAGE_MARKER = 0xffff_ffff
 const arenaData = `
   (data (i32.const ${ARENA}) "${words([
     abi.arena_magic,
@@ -83,7 +82,7 @@ const arenaData = `
     firstChunk,
     0,
   ])}")
-  (data (i32.const ${firstChunk}) "${words([0, 0, capacity, 0, 0, GLOBALS_IMAGE_MARKER])}")
+  (data (i32.const ${firstChunk}) "${words([0, 0, capacity, 0, 0, record.globals_image_marker])}")
   (data (i32.const 16) "${words([32, 1])}")
   (data (i32.const 32) "X")`
 
@@ -190,10 +189,16 @@ function runnerWat({ first, parent = "", child = "", extra = "" }: Runner) {
   (memory (export "memory") 2)
   ${arenaData}
   (global $mode (mut i32) (i32.const ${modes.NORMAL}))
-  (global $parent (mut i32) (i32.const 0))
+  (global $top (mut i32) (i32.const ${firstChunk + chunk.bytes + record.trailer_bytes}))
+  (global $chunk (mut i32) (i32.const ${firstChunk}))
+  (global $limit (mut i32) (i32.const ${firstChunk + capacity}))
+  (global $started (mut i32) (i32.const 1))
+  (global $arena (mut i32) (i32.const ${ARENA}))
   (global (export "${exports.abi_global}") i32 (i32.const ${abi.abi_revision}))
+  (global $countdown (mut i32) (i32.const 1))
+  (global $parent (mut i32) (i32.const 0))
   (func (export "${exports.state}") (result i32) (global.get $mode))
-  (func (export "${exports.arena}") (result i32) (i32.const ${ARENA}))
+  (func (export "${exports.arena}") (result i32) (global.get $arena))
   (func (export "${exports.rewind}") (param i32)
     (if (i32.ne (local.get 0) (i32.const ${ARENA})) (then unreachable))
     (global.set $mode (i32.const ${modes.REWIND})))
@@ -219,8 +224,8 @@ function appendMinimalRewindMap(
   push(...uleb(totalFuncs), ...uleb(importedFuncs))
   // holeFlags: FATAL at index 0
   push(1, ...uleb(0))
-  // pass globals (mode..arena = 0), abiGlobal = 2, hasCountdown = 1, countdownGlobal = 0
-  push(0, 0, 0, 0, 0, 0, 2, 1, 0)
+  // Match the distinct pass globals in runnerWat, excluding the runner-only $parent.
+  push(0, 1, 2, 3, 4, 5, 6, 1, 7)
   // globalsPayloadBytes = 0, savedGlobals = 0
   push(0, 0)
   // 5 empty numeric global accessor groups (getCount = 0, setCount = 0)
