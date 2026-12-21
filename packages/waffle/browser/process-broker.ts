@@ -19,8 +19,10 @@ import {
   disposeBrokerProcesses,
   finalizeStoppedBrokerProcess,
   findRuntimeProcessLifetime,
+  loadRestoreLauncher,
   processLifetimeKey,
   quiesceUnstartedTransport,
+  reportRestoreCleanupFailure,
   revokeRootProcess,
   runSuspendFences,
 } from "./process-broker/broker-helpers.js"
@@ -61,7 +63,6 @@ import { RootDirectories } from "./process-broker/root-directories.js"
 import { GroupMembership } from "./process-broker/group-membership.js"
 import { idleRoom } from "./process-broker/threads/memory-room.js"
 import {
-  isMainSpareEligible,
   maybeFillColdMainSpare,
   type ColdMainSpareHint,
 } from "./process-broker/threads/main-launch.js"
@@ -248,31 +249,18 @@ export class BrowserProcessBroker {
   private restore(event: RestorePageMessage) {
     // A rollback report can outlive both the page entry and the source image.
     if (event.kind === RestoreStep.CLEANUP_FAILED) {
-      const hook = continuationHooks(this)?.diagnostic
-      const error = new Error(
-        `${event.message} (root ${event.attempt.root}, image ${event.attempt.sourceImage}, generation ${event.attempt.generation}, request ${event.attempt.id}, parent ${event.attempt.parentPid}, child ${event.attempt.pid}, context ${event.attempt.contextKey})\nInitiating failure ${event.primary}\nCleanup ${event.cleanup}`,
-      )
-      if (!hook) return this.report(error)
-      Object.freeze(event.attempt)
-      return reportBrokerError(() => hook(Object.freeze(event)), error)
+      reportRestoreCleanupFailure(event, continuationHooks(this), (error) => this.report(error))
+      return
     }
-    this.restores ??= import("./process-broker/continuation/launch.js").then(
-      ({ RestoreLauncher }) =>
-        new RestoreLauncher({
-          images: this.images,
-          receipts: this.owners.receipts,
-          hooks: () => continuationHooks(this),
-          disposed: () => this.suspended,
-          canTakeMainSpare: (launchOptions) =>
-            isMainSpareEligible(launchOptions, undefined, undefined, this.workers.speculatesMain) &&
-            this.workers.hasMainSpare() &&
-            !this.workers.hasPendingMainSpareStop(),
-          hasReclaimableMainSpare: () => this.workers.hasReclaimableMainSpare(),
-          evictAndSettleMainSpare: () => this.workers.evictAndSettleMainSpare(),
-          send: (event) => this.owners.host.restoreEvent(event),
-          report: (error) => this.report(error),
-        }),
-    )
+    this.restores ??= loadRestoreLauncher({
+      images: this.images,
+      receipts: this.owners.receipts,
+      workers: this.workers,
+      hooks: () => continuationHooks(this),
+      disposed: () => this.suspended,
+      send: (restoreEvent) => this.owners.host.restoreEvent(restoreEvent),
+      report: (error) => this.report(error),
+    })
     void this.restores
       .then((launcher) => launcher.receive(event))
       .catch((error) => this.report(error))

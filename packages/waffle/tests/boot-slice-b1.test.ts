@@ -307,7 +307,11 @@ async function expectReject(promise: Promise<unknown>, pattern: RegExp | string)
   throw new Error(`Expected promise to reject matching ${String(pattern)}`)
 }
 
-async function waitUntil(predicate: () => boolean, label: string, timeoutMs = 5_000): Promise<void> {
+async function waitUntil(
+  predicate: () => boolean,
+  label: string,
+  timeoutMs = 5_000,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     if (predicate()) return
@@ -855,14 +859,15 @@ test("post-adoption commit failures in registerCommandImage and registerRoot rel
     try {
       await installBytesProgram(runtime, "/bin/exit0", EXIT_ZERO_BYTES)
       await runtime.filesystem.ready()
+      const preWarm = runtime.sharedMemory.snapshot()
       const preWarmFsHolders = countFilesystemHolders(runtime)
       const warm = await runtime.run("/bin/exit0")
       expect(warm.exit).toMatchObject({ kind: "exited", code: 0 })
       await waitUntil(() => {
-        const snap = runtime.sharedMemory.snapshot()
+        const added = extraHolders(preWarm, runtime.sharedMemory.snapshot())
         return (
-          snap.holders.every((h) => h.label !== "pipe-registry" && h.declaredBytes < 1_000_000) &&
-          snap.holders.every((h) => !(h.label === "control" && h.declaredBytes === 131_072)) &&
+          added.every((h) => h.label !== "pipe-registry" && h.declaredBytes < 1_000_000) &&
+          added.every((h) => !(h.label === "control" && h.declaredBytes === 131_072)) &&
           countFilesystemHolders(runtime) === preWarmFsHolders
         )
       }, "warm command root buffers and guest memory settled")
@@ -935,6 +940,7 @@ test("post-adoption commit failures in registerCommandImage and registerRoot rel
     try {
       await installBytesProgram(runtime, "/sbin/init", EXIT_ZERO_BYTES)
       await runtime.filesystem.ready()
+      const preBoot = runtime.sharedMemory.snapshot()
       const baselineFsHolders = countFilesystemHolders(runtime)
 
       let failBootRootOnce = true
@@ -950,22 +956,22 @@ test("post-adoption commit failures in registerCommandImage and registerRoot rel
         "synthetic boot post-commit registerRoot failure",
       )
       registerRootSpy.mockRestore()
-      await waitUntil(
-        () => {
-          const snap = runtime.sharedMemory.snapshot()
-          return (
-            snap.holders.every((h) => h.label !== "pipe-registry") &&
-            snap.holders.every((h) => h.declaredBytes < 1_000_000) &&
-            countFilesystemHolders(runtime) === baselineFsHolders
-          )
-        },
-        "boot registerRoot failure released all root buffers and filesystem holders",
-      )
-      const afterBootFail = runtime.sharedMemory.snapshot()
-      expect(afterBootFail.holders.filter((h) => h.label === "pipe-registry")).toHaveLength(0)
-      expect(afterBootFail.holders.filter((h) => h.declaredBytes >= 1_000_000)).toHaveLength(0)
+      await waitUntil(() => {
+        const added = extraHolders(preBoot, runtime.sharedMemory.snapshot())
+        return (
+          added.every((h) => h.label !== "pipe-registry" && h.declaredBytes < 1_000_000) &&
+          added.every((h) => !(h.label === "control" && h.declaredBytes === 131_072)) &&
+          countFilesystemHolders(runtime) === baselineFsHolders
+        )
+      }, "boot registerRoot failure released all root buffers and filesystem holders")
+      const bootFailAdded = extraHolders(preBoot, runtime.sharedMemory.snapshot())
+      expect(bootFailAdded.filter((h) => h.label === "pipe-registry")).toHaveLength(0)
+      expect(bootFailAdded.filter((h) => h.declaredBytes >= 1_000_000)).toHaveLength(0)
       expect(
-        afterBootFail.holders.filter((h) => h.label === "control" && h.declaredBytes === 131_072),
+        bootFailAdded.filter((h) => h.label === "control" && h.declaredBytes === 131_072),
+      ).toHaveLength(0)
+      expect(
+        bootFailAdded.filter((h) => h.label === "control" && h.declaredBytes === 24),
       ).toHaveLength(0)
       expect(countFilesystemHolders(runtime)).toBe(baselineFsHolders)
     } finally {

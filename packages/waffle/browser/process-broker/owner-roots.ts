@@ -703,7 +703,13 @@ export class OwnerRoots {
     const area = this.takeArea(pid)
     let image: { readonly key: number; readonly channel: ProcessOwnerChannel }
     try {
-      image = this.host.registerImage(root.key, transport, root.template, ImageHolder.EMBEDDER, area)
+      image = this.host.registerImage(
+        root.key,
+        transport,
+        root.template,
+        ImageHolder.EMBEDDER,
+        area,
+      )
     } catch (error) {
       if (!this.host.adoptedArea(area)) this.host.releaseArea(area)
       throw error

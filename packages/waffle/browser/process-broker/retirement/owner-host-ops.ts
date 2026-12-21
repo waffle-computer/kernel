@@ -227,3 +227,73 @@ export function settleSignalResultReply(
   }
   pending.reject(new ProcessError(message.errno ?? ProcessErrno.INVAL, "signal delivery failed"))
 }
+
+function rejectPendingControl(
+  map: Map<number, { reject(error: unknown): void }>,
+  id: number,
+  detail: string,
+): void {
+  const pending = map.get(id)
+  map.delete(id)
+  pending?.reject(new ProcessError(ProcessErrno.SRCH, detail))
+}
+
+export function rejectUnsentControl(
+  message: OwnerControlMessage,
+  pending: {
+    readonly execTurns: Map<number, { reject(error: unknown): void }>
+    readonly confirms: Map<number, { reject(error: unknown): void }>
+    readonly bootForceStops: Map<number, { reject(error: unknown): void }>
+    readonly signals: Map<number, { reject(error: unknown): void }>
+    readonly ttyRetains: Map<number, { reject(error: unknown): void }>
+    readonly hostTty: Map<number, { reject(error: unknown): void }>
+    readonly dropSignalfdMask: (id: number) => void
+  },
+): void {
+  if (
+    message.type === OwnerControlType.EXEC_COMMIT ||
+    message.type === OwnerControlType.EXEC_SEAL
+  ) {
+    rejectPendingControl(pending.execTurns, message.id, `${message.type} was not sent`)
+    return
+  }
+  if (message.type === OwnerControlType.CONFIRM_PROCESS) {
+    rejectPendingControl(pending.confirms, message.id, "confirm-process was not sent")
+    return
+  }
+  if (message.type === OwnerControlType.BOOT_FORCE_STOP) {
+    rejectPendingControl(pending.bootForceStops, message.id, "boot-force-stop was not sent")
+    return
+  }
+  if (
+    message.type === OwnerControlType.SIGNAL_PID ||
+    message.type === OwnerControlType.SIGNAL_JOB ||
+    message.type === OwnerControlType.SIGNAL_TARGETS
+  ) {
+    rejectPendingControl(pending.signals, message.id, "signal request was not sent")
+    return
+  }
+  if (message.type === OwnerControlType.TTY_RETAIN_TRANSFER) {
+    rejectPendingControl(pending.ttyRetains, message.id, "tty transfer request was not sent")
+    return
+  }
+  if (
+    message.type === OwnerControlType.HOST_TTY_OPEN ||
+    message.type === OwnerControlType.HOST_TTY_WRITE ||
+    message.type === OwnerControlType.HOST_TTY_READ
+  ) {
+    rejectPendingControl(pending.hostTty, message.id, "host tty request was not sent")
+    return
+  }
+  if (message.type === OwnerControlType.SIGNALFD_SET_MASK) {
+    pending.dropSignalfdMask(message.id)
+    return
+  }
+  if (
+    (message.type === OwnerControlType.EPOLL_WATCH_SIGNAL ||
+      message.type === OwnerControlType.EPOLL_WATCH_TTY) &&
+    message.id !== undefined
+  ) {
+    pending.dropSignalfdMask(message.id)
+  }
+}
