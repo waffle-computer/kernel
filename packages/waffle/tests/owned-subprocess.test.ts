@@ -10,7 +10,12 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { CommandCleanupError, OWNED_CLEANUP_MS, startOwned } from "../scripts/owned-command.ts"
+import {
+  CommandCleanupError,
+  environHasOwnerToken,
+  OWNED_CLEANUP_MS,
+  startOwned,
+} from "../scripts/owned-command.ts"
 import { generate, pinnedOxfmt } from "../tooling/gpu-stream.ts"
 import { SubprocessBudget } from "./owned-subprocess.ts"
 
@@ -399,6 +404,54 @@ test("a finished command leaves no timer behind", async () => {
   const result = await budget.run([process.execPath, "-e", script], { limitMs: 20_000 })
   expect(result.stdout.trim()).toBe("0")
 }, 40_000)
+
+test("environHasOwnerToken matches exact variable tokens and rejects decoy bytes", () => {
+  const token = "4242.7.a1b2c3d4"
+  const matching = Buffer.from(
+    `PATH=/usr/bin\0WAFFLE_OWNED_COMMAND=1.1.00000000:${token}:9.2.ffff\0HOME=/tmp\0`,
+    "latin1",
+  )
+  expect(environHasOwnerToken(matching, "WAFFLE_OWNED_COMMAND", token)).toBe(true)
+
+  const customMarker = Buffer.from(`CUSTOM_MARKER=${token}\0`, "latin1")
+  expect(environHasOwnerToken(customMarker, "CUSTOM_MARKER", token)).toBe(true)
+  expect(environHasOwnerToken(customMarker, "WAFFLE_OWNED_COMMAND", token)).toBe(false)
+
+  const unrelatedVar = Buffer.from(`OTHER=${token}\0WAFFLE_OWNED_COMMAND=other\0`, "latin1")
+  expect(environHasOwnerToken(unrelatedVar, "WAFFLE_OWNED_COMMAND", token)).toBe(false)
+
+  const substringOnly = Buffer.from(`WAFFLE_OWNED_COMMAND=${token}extra\0`, "latin1")
+  expect(environHasOwnerToken(substringOnly, "WAFFLE_OWNED_COMMAND", token)).toBe(false)
+
+  const absent = Buffer.from("PATH=/usr/bin\0WAFFLE_OWNED_COMMAND=99.1.deadbeef\0", "latin1")
+  expect(environHasOwnerToken(absent, "WAFFLE_OWNED_COMMAND", token)).toBe(false)
+})
+
+test.skipIf(!linux)(
+  "a cleanly exiting leader still retires its detached setsid descendant",
+  async () => {
+    const escaped = marker()
+    const ready = mkdtempSync(join(tmpdir(), "owned-clean-setsid-"))
+    const stamp = join(ready, "started")
+    const budget = probeBudget("clean setsid", 10_000)
+    try {
+      const result = await budget.start(
+        [
+          "sh",
+          "-c",
+          `setsid sh -c 'touch "$1"; exec sleep "$2"' _ ${JSON.stringify(stamp)} ${JSON.stringify(escaped)} >/dev/null 2>&1 & while [ ! -f ${JSON.stringify(stamp)} ]; do sleep 0.01; done; exit 0`,
+        ],
+        { limitMs: 10_000 },
+      ).result
+      expect(result.exitCode).toBe(0)
+      expect(result.stopped).toBe(false)
+      expect(running(escaped)).toEqual([])
+    } finally {
+      await budget.removeScratch(ready)
+    }
+  },
+  30_000,
+)
 
 test("a failed output read rejects the result without an unhandled rejection", async () => {
   const script = `

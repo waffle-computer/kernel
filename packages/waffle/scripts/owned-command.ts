@@ -55,17 +55,52 @@ function signalOwned(target: number, signal: NodeJS.Signals | 0): boolean {
   }
 }
 
-function ownerTokens(pid: string, variable: string): string[] {
-  let environ: string
+const ASCII_ZERO = 48
+const ASCII_NINE = 57
+
+function isNumericPid(entry: string): boolean {
+  if (entry.length === 0) return false
+  for (let index = 0; index < entry.length; index++) {
+    const code = entry.charCodeAt(index)
+    if (code < ASCII_ZERO || code > ASCII_NINE) return false
+  }
+  return true
+}
+
+/**
+ * Check whether a raw `/proc/<pid>/environ` buffer carries `token` in `variable`.
+ * Rejects non-matching buffers via a byte scan before decoding Latin-1 strings.
+ */
+export function environHasOwnerToken(
+  environ: Buffer,
+  variable: string,
+  token: string,
+  tokenBytes: Buffer = Buffer.from(token, "latin1"),
+): boolean {
+  if (environ.indexOf(tokenBytes) < 0) return false
+  const prefix = `${variable}=`
+  const entry = environ
+    .toString("latin1")
+    .split("\0")
+    .find((each) => each.startsWith(prefix))
+  if (!entry) return false
+  return entry.slice(prefix.length).split(":").includes(token)
+}
+
+function processHasOwnerToken(
+  pid: string,
+  variable: string,
+  token: string,
+  tokenBytes: Buffer,
+): boolean {
+  let environ: Buffer
   try {
-    environ = readFileSync(`/proc/${pid}/environ`, "latin1")
+    environ = readFileSync(`/proc/${pid}/environ`)
   } catch {
     // Exited, a zombie's empty environment, or another user's process: none carry our tokens.
-    return []
+    return false
   }
-  const prefix = `${variable}=`
-  const entry = environ.split("\0").find((each) => each.startsWith(prefix))
-  return entry ? entry.slice(prefix.length).split(":") : []
+  return environHasOwnerToken(environ, variable, token, tokenBytes)
 }
 
 /**
@@ -78,14 +113,19 @@ function ownerTokens(pid: string, variable: string): string[] {
 function tokenHolders(owned: Owned): number[] {
   const { token, variable, seen } = owned
   if (!token || process.platform !== "linux") return []
+  const tokenBytes = Buffer.from(token, "latin1")
   for (const entry of readdirSync("/proc")) {
-    if (!/^\d+$/.test(entry) || !ownerTokens(entry, variable).includes(token)) continue
-    const started = processStat(Number(entry))?.started
-    if (started) seen.set(Number(entry), started)
+    if (!isNumericPid(entry)) continue
+    if (!processHasOwnerToken(entry, variable, token, tokenBytes)) continue
+    const pid = Number(entry)
+    const started = processStat(pid)?.started
+    if (started) seen.set(pid, started)
   }
-  return Array.from(seen)
-    .filter(([pid, started]) => stillRunning(pid, started))
-    .map(([pid]) => pid)
+  const holders: number[] = []
+  for (const [pid, started] of seen) {
+    if (stillRunning(pid, started)) holders.push(pid)
+  }
+  return holders
 }
 
 /** What signals and retirement reach: the command's own group, or its leader inside an owner's group. */
