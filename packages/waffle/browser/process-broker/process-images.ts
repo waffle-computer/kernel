@@ -31,6 +31,7 @@ import {
 import { requireGroupPlan } from "../../link/issuance.js"
 import {
   commandImageGraphics,
+  hasCommandImageGraphics,
   laneImage,
   rememberOriginalGraphicsGrant,
 } from "./graphics-launch.js"
@@ -690,26 +691,25 @@ export class ProcessImages {
     }
   }
 
+  private preClearSpareForCommandGraphics(
+    context: ProcessContext,
+    options: WorkerLaunchOptions,
+  ): void {
+    if (options.graphics || options[preview1Launch] !== true) return
+    if (!hasCommandImageGraphics(context, this.options.table, this.owners.commands)) return
+    if (!this.owners.workers.hasReclaimableMainSpare()) return
+    const room = this.owners.workers.evictAndSettleMainSpareRoom()
+    if (!room) return
+    const error = new DOMException("Waiting for spare Worker slot", QUOTA_EXCEEDED_ERROR)
+    launchRoom.set(error, room)
+    throw error
+  }
+
   launchWorker<T extends RuntimeWorkerRequest>(
     context: ProcessContext,
     options: WorkerLaunchOptions<T>,
   ): ProcessHandle {
-    const graphicsOwner =
-      options.graphics ??
-      (options[preview1Launch]
-        ? commandImageGraphics(context, this.options.table, this.owners.commands)
-        : undefined)
-    let graphicsReleased = false
-    const graphics: GraphicsGrant | undefined = graphicsOwner && {
-      connection: graphicsOwner.connection,
-      dispose() {
-        if (graphicsReleased) return
-        graphicsReleased = true
-        graphicsOwner.dispose()
-      },
-      retired: () => graphicsOwner.retired(),
-    }
-    if (graphics && graphicsOwner) rememberOriginalGraphicsGrant(graphics, graphicsOwner)
+    let graphics: GraphicsGrant | undefined
     const owner = options.network
     let released = false
     const network = owner && {
@@ -721,6 +721,23 @@ export class ProcessImages {
       },
     }
     try {
+      this.preClearSpareForCommandGraphics(context, options)
+      const graphicsOwner =
+        options.graphics ??
+        (options[preview1Launch]
+          ? commandImageGraphics(context, this.options.table, this.owners.commands)
+          : undefined)
+      let graphicsReleased = false
+      graphics = graphicsOwner && {
+        connection: graphicsOwner.connection,
+        dispose() {
+          if (graphicsReleased) return
+          graphicsReleased = true
+          graphicsOwner.dispose()
+        },
+        retired: () => graphicsOwner.retired(),
+      }
+      if (graphics && graphicsOwner) rememberOriginalGraphicsGrant(graphics, graphicsOwner)
       checkGuestImage(this.options.table, context.pid, context.generation)
       const egress = this.egress.prepare(context.pid, options.networkEgress)
       if (options.memoryGroup)

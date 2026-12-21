@@ -318,6 +318,7 @@ class Command {
   }
 
   private async runInRoot({ broker: owner, identity }: CommandOwner): Promise<ProcessExit | null> {
+    if (this.stopped.aborted) return null
     const transport = createWorkerProcessTransport({
       identity: this.runtime.identities.buffer,
       foreground: false,
@@ -332,6 +333,10 @@ class Command {
     let adopted = false
     let leader: Leader | undefined
     try {
+      const coldMainSpare =
+        this.options.graphics !== undefined
+          ? undefined
+          : { executable: this.executable, cwd: this.options.cwd ?? "/" }
       await owner.adoptCommandRoot(
         root,
         {
@@ -341,6 +346,7 @@ class Command {
           stop: () => this.input?.stop(),
         },
         this.options.programs ?? CommandPrograms.BYTE_BACKED,
+        coldMainSpare,
       )
       adopted = true
       if (this.runtime.disposed) return this.disposed()

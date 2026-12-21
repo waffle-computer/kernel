@@ -78,7 +78,7 @@ function holdAnchorLocks(
   }
 }
 
-function holdLifetimeArm(
+export function holdLifetimeArm(
   locks: FakeLocks,
   clientId: string,
   arm: LifetimeArm,

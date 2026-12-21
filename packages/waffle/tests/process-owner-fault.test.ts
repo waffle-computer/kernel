@@ -134,6 +134,8 @@ interface FixtureOptions {
   readonly attach?: (child: SpawnedFilesystem) => void | Promise<void>
   /** Page receipt runs this when rolling back an attached child. */
   readonly rollback?: (child: SpawnedFilesystem) => void | Promise<void>
+  /** When false, skip the initial `adoptCommandRoot` so the test can assert adoption failure itself. */
+  readonly adopt?: boolean
   /** Override the authority-lane methods on the test filesystem. */
   readonly authorityLane?: Pick<
     ProcessFilesystem,
@@ -232,16 +234,18 @@ async function fixture(options: FixtureOptions = {}) {
     commandTransfer: new SharedArrayBuffer(commandTransferBytes(transport.directory)),
   }
   await broker.ready()
-  await broker.adoptCommandRoot(
-    root,
-    {
-      memory: [],
-      filesystem: createTestVfsIdentity(),
-      ...(options.quiesce ? { quiesce: options.quiesce } : {}),
-      stop: options.stop ?? (() => {}),
-    },
-    "byte-backed",
-  )
+  const adopt = () =>
+    broker.adoptCommandRoot(
+      root,
+      {
+        memory: [],
+        filesystem: createTestVfsIdentity(),
+        ...(options.quiesce ? { quiesce: options.quiesce } : {}),
+        stop: options.stop ?? (() => {}),
+      },
+      "byte-backed",
+    )
+  if (options.adopt !== false) await adopt()
   const descriptors = new DescriptorTable()
   const host = new WorkerProcessClient({
     transport: root,
@@ -259,6 +263,7 @@ async function fixture(options: FixtureOptions = {}) {
     diagnostics,
     launched,
     exited,
+    adopt,
     /** A host spawn from the command root, as `runCommand` sends it. */
     spawn: async () => commandSpawn(broker, root, host, request),
     spawnWithKernelFd() {
@@ -760,12 +765,13 @@ test("losing the VFS kernel while the owner waits on SPAWN_FDS refuses that spaw
 
 test("an owner that fails to start is a fault: the spawn fails and the embedder hears it", async () => {
   const f = await fixture({
+    adopt: false,
     worker: () => {
       throw new Error("no process owner for you")
     },
   })
   try {
-    await expect(f.spawn()).rejects.toMatchObject({ name: "ProcessOwnerFault" })
+    await expect(f.adopt()).rejects.toMatchObject({ name: "ProcessOwnerFault" })
     await until(() => f.diagnostics.length > 0, "the embedder's fault report")
     await expect(f.spawn()).rejects.toThrow()
   } finally {

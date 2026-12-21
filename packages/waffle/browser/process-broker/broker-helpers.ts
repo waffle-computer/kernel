@@ -639,3 +639,57 @@ export async function disposeBrokerProcesses(ctx: BrokerDisposalContext): Promis
   if (errors.length) throw new AggregateError(errors, "Process broker cleanup failed")
   ctx.clearState()
 }
+
+async function cleanupFailedRootAdoption(options: {
+  readonly adopted: boolean
+  readonly boot: boolean
+  readonly suspended: boolean
+  readonly faulted: boolean
+  readonly deleteCommand: () => void
+  readonly dropArea: () => void
+  readonly retire: () => Promise<void>
+}): Promise<void> {
+  if (!options.adopted) {
+    options.deleteCommand()
+    return
+  }
+  if (options.boot) options.dropArea()
+  if (options.suspended || options.faulted) return
+  await options.retire().catch(() => {})
+}
+
+export async function adoptManagedRoot(options: {
+  readonly available: boolean
+  readonly assertCoherent?: () => void
+  readonly ensureStarted: () => void
+  readonly fillColdMainSpare: () => void
+  readonly registerCommand: () => void
+  readonly adopt: () => Promise<void>
+  readonly isAdopted: () => boolean
+  readonly boot: boolean
+  readonly isSuspended: () => boolean
+  readonly isFaulted: () => boolean
+  readonly deleteCommand: () => void
+  readonly dropArea: () => void
+  readonly retire: () => Promise<void>
+}): Promise<void> {
+  if (!options.available) throw new Error("Process broker is unavailable")
+  options.assertCoherent?.()
+  options.ensureStarted()
+  options.fillColdMainSpare()
+  options.registerCommand()
+  try {
+    await options.adopt()
+  } catch (error) {
+    await cleanupFailedRootAdoption({
+      adopted: options.isAdopted(),
+      boot: options.boot,
+      suspended: options.isSuspended(),
+      faulted: options.isFaulted(),
+      deleteCommand: options.deleteCommand,
+      dropArea: options.dropArea,
+      retire: options.retire,
+    })
+    throw error
+  }
+}

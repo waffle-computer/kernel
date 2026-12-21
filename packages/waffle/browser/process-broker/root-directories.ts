@@ -63,6 +63,7 @@ type ReservedRoot = RootProcessOptions &
 
 interface RootHost {
   suspended(): boolean
+  ownerFault?(): { readonly error: unknown } | undefined
   supervisor(): ProcessSupervisor | undefined
   controllerFor(pid: number): ProcessController | undefined
   registerController(pid: number, controller: ProcessController): void
@@ -374,17 +375,22 @@ export class RootDirectories {
     options: RuntimeRootOptions,
     owners: {
       reserveArea(pid: number, fn: () => Promise<void> | void): Promise<void>
+      dropArea(pid: number): void
       registerRoot(transport: WorkerProcessTransport): void
     },
     activation: Promise<ProcessSupervisor> | undefined,
   ): Promise<void> {
     const validated = this.validateAdopt(transport, options.program)
     await owners.reserveArea(validated.state.pid, () => this.adopt(transport, options, validated))
-    owners.registerRoot(transport)
-    if (activation) {
+    try {
+      owners.registerRoot(transport)
+      if (!activation) return
       const supervisor = await activation
       if (this.host.suspended()) throw new Error("Process broker is disposed")
       this.activateRuntime(supervisor, transport)
+    } catch (error) {
+      owners.dropArea(validated.state.pid)
+      throw error
     }
   }
 
@@ -445,6 +451,8 @@ export class RootDirectories {
       )
       await cwdTx.commit()
       if (this.host.suspended()) throw new Error("Process broker is disposed")
+      const faultAfterCommit = this.host.ownerFault?.()
+      if (faultAfterCommit) throw faultAfterCommit.error
       // An embedder's root reads its registry and TTY table through bootstrap helpers.
       if (guestControls) {
         this.options.reservations.expose(bootstrap.pipeRegistry.buffer)
@@ -499,6 +507,8 @@ export class RootDirectories {
     readonly signalPolicy: ReturnType<typeof captureSignalPolicy>
   } {
     if (this.host.suspended()) throw new Error("Process broker is disposed")
+    const fault = this.host.ownerFault?.()
+    if (fault) throw fault.error
     if (transport.generation !== 1) {
       throw new ProcessError(ProcessErrno.INVAL, "root image generation must be one")
     }

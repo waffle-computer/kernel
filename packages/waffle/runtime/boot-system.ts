@@ -24,7 +24,7 @@ import {
   type WorkerProcessTransport,
 } from "../proc/worker-client.js"
 import type { WorkerTtyDescriptorToken } from "../proc/worker-pipes.js"
-import type { GraphicsSession, Runtime, RuntimeDisplay } from "../runtime.js"
+import type { GraphicsSession, Runtime } from "../runtime.js"
 import {
   commandDisposalSignal,
   commandOwners,
@@ -278,17 +278,18 @@ export async function bootRuntimeSystem(
   const config = validateBootOptions(executable, options)
   const channel = commandOwners.get(runtime)
   if (!channel) throw new Error("Runtime has no command owner")
-  let graphicsBinding:
-    | { readonly session: GraphicsSession; readonly display: RuntimeDisplay }
-    | undefined
-  if (config.graphics) {
-    const display = await runtime.display()
-    graphicsBinding = { session: config.graphics, display }
-  }
-  const owner = await channel()
+  const displayReady = config.graphics ? runtime.display() : undefined
+  void displayReady?.catch(() => {})
+  const ownerReady = channel().then(async (resolved) => {
+    if (runtime.disposed) throw new Error("Runtime is disposed")
+    await resolved.broker.ready()
+    if (runtime.disposed) throw new Error("Runtime is disposed")
+    return resolved
+  })
+  const [owner, display] = await Promise.all([ownerReady, displayReady])
   if (runtime.disposed) throw new Error("Runtime is disposed")
-  await owner.broker.ready()
-  if (runtime.disposed) throw new Error("Runtime is disposed")
+  const graphicsBinding =
+    config.graphics && display ? { session: config.graphics, display } : undefined
 
   const transport = createWorkerProcessTransport({
     identity: runtime.identities.buffer,
@@ -318,6 +319,7 @@ export async function bootRuntimeSystem(
         program: { executable: config.executable, argv },
       },
       config.programs,
+      config.graphics ? undefined : { executable: config.executable, cwd: config.cwd },
     )
     adopted = true
 
@@ -489,7 +491,7 @@ export async function bootRuntimeSystem(
     cleanupSubscriptions?.()
     consoleTerminal?.close()
     const faulted = owner.broker.processFault() !== undefined
-    if (!adopted && !runtime.disposed && !faulted) {
+    if (!adopted && !runtime.disposed) {
       runtime.filesystem.revoke(filesystem)
       runtime.filesystem.reap(filesystem)
       owner.broker.commandRootFailed(root.pid, filesystem)

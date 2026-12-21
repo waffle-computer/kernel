@@ -356,6 +356,11 @@ export class OwnerRoots {
     })
   }
 
+  /** Synchronously acquire and start the process-owner Worker before root adoption or spare fill. */
+  ensureStarted(): void {
+    this.host.ensureStarted()
+  }
+
   /** The owner's key for the adopted root `rootPid`, if the owner serves it. */
   rootKey(rootPid: number): number | undefined {
     return this.roots.get(rootPid)?.key

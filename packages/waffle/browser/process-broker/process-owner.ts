@@ -1473,6 +1473,13 @@ export class ProcessOwnerHost {
     this.queued = []
   }
 
+  /** Synchronously acquire and start the process-owner Worker before root adoption or spare fill. */
+  ensureStarted(): void {
+    if (this.faulted) throw this.faulted
+    if (this.disposed) throw new ProcessError(WASI_EIO, "process owner is disposed")
+    this.start()
+  }
+
   private start(): void {
     if (this.worker || this.faulted || this.disposed) return
     let worker: Worker

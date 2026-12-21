@@ -85,6 +85,7 @@ export function startPreparedCommand(
   input: CommandOptions,
   started: number,
   killedAt?: number,
+  runCommandModule?: Promise<typeof import("../browser/run-command.js")>,
 ): RunningCommand {
   const stopped = new AbortController()
   let stopRequested: StopRequest | undefined
@@ -105,7 +106,7 @@ export function startPreparedCommand(
     if (remaining <= 0) stop("deadline")
     else timer = setTimeout(() => stop("deadline"), Math.ceil(remaining))
   }
-  const running = import("../browser/run-command.js").then(({ runCommand }) =>
+  const running = (runCommandModule ?? import("../browser/run-command.js")).then(({ runCommand }) =>
     runCommand(runtime, executable, input, stopped.signal),
   )
   let active: typeof running | undefined = running
