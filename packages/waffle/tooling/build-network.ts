@@ -47,7 +47,15 @@ const MEMORY_EXPORT_BLOCK = [
 ].join("\n")
 const INITIAL_MEMORY_BLOCK_PATTERN =
   / var buffer = new ArrayBuffer\((\d+)\);\n var HEAP8 = new Int8Array\(buffer\);\n var HEAP16 = new Int16Array\(buffer\);\n var HEAP32 = new Int32Array\(buffer\);\n var HEAPU8 = new Uint8Array\(buffer\);\n var HEAPU16 = new Uint16Array\(buffer\);\n var HEAPU32 = new Uint32Array\(buffer\);\n var HEAPF32 = new Float32Array\(buffer\);\n var HEAPF64 = new Float64Array\(buffer\);/g
-const HEAP_DECLARATION_PATTERN = /\b(?:var|let|const)\s+HEAP\w*\b/g
+const MEMORY_SIZE_DECLARATION_PATTERN = /\bfunction\s+__wasm_memory_size\s*\(/g
+const MEMORY_GROW_DECLARATION_PATTERN = /\bfunction\s+__wasm_memory_grow\s*\(/g
+const HEAP_FUNCTION_PATTERN = /\bfunction\s+HEAP\w*\b/g
+const VAR_DECLARATION_PATTERN = /\b(?:var|let|const)\s+/g
+const IDENTIFIER_START_PATTERN = /[A-Za-z_$]/
+const IDENTIFIER_PART_PATTERN = /[A-Za-z0-9_$]/
+const OPEN_DELIMITERS = new Set(["(", "[", "{"])
+const CLOSE_DELIMITERS = new Set([")", "]", "}"])
+const QUOTE_DELIMITERS = new Set(['"', "'", "`"])
 const TYPED_VIEW_PATTERN =
   /\bnew\s+(?:(?:Int|Uint|BigInt|BigUint)(?:8|16|32|64)|Float(?:32|64)|Uint8Clamped)Array\s*\(([^)]*)\)|\bnew\s+DataView\s*\(([^)]*)\)/g
 const MEMORY_GROW_BLOCK = [
@@ -97,6 +105,81 @@ function assertSingleOccurrence(source: string, needle: string, label: string): 
     throw new Error(
       `Expected exactly 1 occurrence of ${label} in translated network, found ${count}`,
     )
+}
+
+function assertSingleMatch(source: string, pattern: RegExp, label: string): void {
+  const count = Array.from(source.matchAll(pattern)).length
+  if (count !== 1)
+    throw new Error(
+      `Expected exactly 1 occurrence of ${label} in translated network, found ${count}`,
+    )
+}
+
+function skipStringLiteral(source: string, index: number, quote: string): number {
+  let cursor = index + 1
+  while (cursor < source.length) {
+    const ch = source[cursor]!
+    if (ch === "\\") {
+      cursor += 2
+      continue
+    }
+    if (ch === quote) return cursor + 1
+    cursor++
+  }
+  return cursor
+}
+
+function readIdentifierEnd(source: string, start: number): number {
+  let end = start + 1
+  while (end < source.length && IDENTIFIER_PART_PATTERN.test(source[end]!)) end++
+  return end
+}
+
+function countDeclaratorHeapNames(source: string, start: number): number {
+  let count = 0
+  let depth = 0
+  let inInitializer = false
+  let cursor = start
+  while (cursor < source.length) {
+    const ch = source[cursor]!
+    if (QUOTE_DELIMITERS.has(ch)) {
+      cursor = skipStringLiteral(source, cursor, ch)
+      continue
+    }
+    if (OPEN_DELIMITERS.has(ch)) {
+      depth++
+      cursor++
+      continue
+    }
+    if (CLOSE_DELIMITERS.has(ch)) {
+      if (--depth < 0) return count
+      cursor++
+      continue
+    }
+    if (depth === 0 && ch === ";") return count
+    if (depth === 0 && (ch === "," || (!inInitializer && ch === "="))) {
+      inInitializer = ch === "="
+      cursor++
+      continue
+    }
+    if (!inInitializer && IDENTIFIER_START_PATTERN.test(ch)) {
+      const end = readIdentifierEnd(source, cursor)
+      if (source.slice(cursor, end).startsWith("HEAP")) count++
+      cursor = end
+      continue
+    }
+    cursor++
+  }
+  return count
+}
+
+function countHeapDeclarations(source: string): number {
+  let count = Array.from(source.matchAll(HEAP_FUNCTION_PATTERN)).length
+  for (const match of source.matchAll(VAR_DECLARATION_PATTERN)) {
+    const start = (match.index ?? 0) + match[0].length
+    count += countDeclaratorHeapNames(source, start)
+  }
+  return count
 }
 
 function replaceOnce(source: string, needle: string, replacement: string, label: string): string {
@@ -192,6 +275,8 @@ export function patchNetworkBuffer(source: string): string {
   assertSingleOccurrence(source, BUFFER_VIEW_FILL, "bulk-memory bufferView fill")
   assertSingleOccurrence(source, BUFFER_VIEW_BINDING, "initial bufferView binding")
   assertSingleOccurrence(source, MEMORY_EXPORT_BLOCK, "live memory buffer getter")
+  assertSingleMatch(source, MEMORY_SIZE_DECLARATION_PATTERN, "__wasm_memory_size declaration")
+  assertSingleMatch(source, MEMORY_GROW_DECLARATION_PATTERN, "__wasm_memory_grow declaration")
   const memoryMatches = Array.from(source.matchAll(INITIAL_MEMORY_BLOCK_PATTERN))
   if (memoryMatches.length !== 1)
     throw new Error(
@@ -206,10 +291,10 @@ export function patchNetworkBuffer(source: string): string {
     initialBytes > NETWORK_ENVELOPE_BYTES
   )
     throw new Error(`Invalid translated network initial byte length: ${initialMatch[1]}`)
-  const heapDeclarations = Array.from(source.matchAll(HEAP_DECLARATION_PATTERN))
-  if (heapDeclarations.length !== EXPECTED_HEAP_DECLARATIONS)
+  const heapDeclarationCount = countHeapDeclarations(source)
+  if (heapDeclarationCount !== EXPECTED_HEAP_DECLARATIONS)
     throw new Error(
-      `Unexpected HEAP* declarations in translated network: expected ${EXPECTED_HEAP_DECLARATIONS}, found ${heapDeclarations.length}`,
+      `Unexpected HEAP* declarations in translated network: expected ${EXPECTED_HEAP_DECLARATIONS}, found ${heapDeclarationCount}`,
     )
   let patched = replaceOnce(
     source,

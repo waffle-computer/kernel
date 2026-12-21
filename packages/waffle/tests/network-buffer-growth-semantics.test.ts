@@ -201,6 +201,20 @@ test("patchNetworkBuffer fails closed on missing, duplicated, or invalid anchors
         ` function __wasm_memory_size() {\n  return buffer.byteLength >> 16;\n }\n \n function __wasm_memory_grow(pagesToAdd) {\n  pagesToAdd = pagesToAdd | 0;\n  var oldPages = __wasm_memory_size() | 0;\n  var newPages = oldPages + pagesToAdd | 0;\n  if ((oldPages < newPages) && (newPages < 65536)) {\n   var newBuffer = new ArrayBuffer(newPages << 16);\n   var newHEAP8 = new Int8Array(newBuffer);\n   newHEAP8.set(HEAP8);\n   HEAP8 = new Int8Array(newBuffer);\n   HEAP16 = new Int16Array(newBuffer);\n   HEAP32 = new Int32Array(newBuffer);\n   HEAPU8 = new Uint8Array(newBuffer);\n   HEAPU16 = new Uint16Array(newBuffer);\n   HEAPU32 = new Uint32Array(newBuffer);\n   HEAPF32 = new Float32Array(newBuffer);\n   HEAPF64 = new Float64Array(newBuffer);\n   buffer = newBuffer;\n   bufferView = HEAPU8;\n  }\n  return oldPages;\n }\n return {\n`,
       ),
     ],
+    [
+      "single duplicated __wasm_memory_grow before export",
+      base.replace(
+        " return {\n",
+        ` function __wasm_memory_grow(pagesToAdd) {\n  return buffer.byteLength >> 16;\n }\n return {\n`,
+      ),
+    ],
+    [
+      "single duplicated __wasm_memory_size before export",
+      base.replace(
+        " return {\n",
+        ` function __wasm_memory_size() {\n  return buffer.byteLength >> 16;\n }\n return {\n`,
+      ),
+    ],
     ["missing bufferView decl", base.replace("  var bufferView;\n", "")],
     [
       "duplicated bufferView decl",
@@ -215,6 +229,13 @@ test("patchNetworkBuffer fails closed on missing, duplicated, or invalid anchors
       base.replace(
         " bufferView = HEAPU8;",
         " var HEAP64 = new BigInt64Array(buffer);\n bufferView = HEAPU8;",
+      ),
+    ],
+    [
+      "comma-separated HEAP* declarator",
+      base.replace(
+        " bufferView = HEAPU8;",
+        " var cached = 0, HEAP_ALIAS = HEAPU8;\n bufferView = HEAPU8;",
       ),
     ],
     ["non-page-multiple initial bytes", makeBinaryenFixture(INITIAL_WASM_BYTES + 1)],
@@ -352,8 +373,16 @@ test("bounded 512 MiB and custom budgets make zero maxByteLength attempts and do
       },
     }));
     const { bytes, createRuntime, declareSharedMemoryPlatform } = await import(${JSON.stringify(ROOT_URL)});
+    const { NetNamespace } = await import(${JSON.stringify(HELPER_URL)});
     const { NetHost } = await import(${JSON.stringify(HOST_URL)});
     const { createRing } = await import(${JSON.stringify(RING_URL)});
+    const originalCreateNamespace = NetNamespace.create;
+    const namespaces = [];
+    NetNamespace.create = async function (...args) {
+      const ns = await originalCreateNamespace.apply(this, args);
+      namespaces.push(ns);
+      return ns;
+    };
     const Native = ArrayBuffer;
     let maxByteLengthAttempts = 0;
     let resizeCalls = 0;
@@ -369,7 +398,88 @@ test("bounded 512 MiB and custom budgets make zero maxByteLength attempts and do
     }
     globalThis.ArrayBuffer = Observed;
     const counts = { fixedBuffer: true, sharedMemory: true, privateMemory: false };
-    const chunk = new Uint8Array(65536).fill(0x3c);
+    const SLAB_FILL_BYTES = 1 << 20;
+    const SLAB_FILL_CONNECTIONS = 5;
+
+    async function waitReady(read) {
+      for (let round = 0; round < 300; round++) {
+        const value = read();
+        if (value !== -2) return value;
+        await Bun.sleep(1);
+      }
+      throw new Error("Timed out waiting for loopback socket operation");
+    }
+
+    function driveQueuedNamespaceTraffic(ns, port, entry, beforeAttempts) {
+      const accepted = [];
+      const bound = ns.listen(port, {
+        owner: {},
+        handle: port,
+        local: { address: "127.0.0.1", family: "IPv4", port },
+        accept(_peer, _local, socket) {
+          accepted.push(socket);
+        },
+      });
+      assert.equal(bound, port);
+      assert.equal(ns.commitListener(ns.address(port)), true);
+      const sink = () => ({ data() {}, end() {} });
+      let afterSlab1;
+      for (let index = 0; index < SLAB_FILL_CONNECTIONS; index++) {
+        const conn = ns.connect(port, sink());
+        assert.notEqual(typeof conn, "number");
+        const payload = new Uint8Array(SLAB_FILL_BYTES).fill(0x20 + index);
+        assert.equal(conn.socket.write(payload), SLAB_FILL_BYTES);
+        if (index === 0) {
+          afterSlab1 = {
+            resizable: entry.memory.buffer.resizable,
+            bytes: entry.memory.buffer.byteLength,
+            maxByteLength: entry.memory.buffer.maxByteLength,
+            attempts: maxByteLengthAttempts - beforeAttempts,
+            buffer: entry.memory.buffer,
+          };
+        }
+      }
+      assert.equal(accepted.length, SLAB_FILL_CONNECTIONS);
+      for (let index = 0; index < SLAB_FILL_CONNECTIONS; index++) {
+        const expectedByte = 0x20 + index;
+        let received = 0;
+        accepted[index].receive({
+          data(chunk) {
+            for (let i = 0; i < chunk.length; i++) {
+              assert.equal(chunk[i], expectedByte);
+            }
+            received += chunk.length;
+          },
+          end() {},
+        });
+        assert.equal(received, SLAB_FILL_BYTES);
+      }
+      return afterSlab1;
+    }
+
+    async function verifyHelperRoundTrip(network, port) {
+      const serverRing = createRing();
+      const clientRing = createRing();
+      const forbid = async () => { throw Error("external fetch"); };
+      const serverHelper = network.createHelper({ ring: serverRing, fetch: forbid });
+      const clientHelper = network.createHelper({ ring: clientRing, fetch: forbid });
+      const serverHost = new NetHost(serverRing, (req) => serverHelper.handle(req), undefined, { shared: true });
+      const clientHost = new NetHost(clientRing, (req) => clientHelper.handle(req), undefined, { shared: true });
+      try {
+        const listener = serverHost.listen("127.0.0.1", port);
+        const client = clientHost.connect("localhost", port);
+        const server = await waitReady(() => serverHost.accept(listener));
+        assert.ok(server > 0);
+        assert.equal(clientHost.write(client, new Uint8Array([4, 5, 6])), 3);
+        const read = await waitReady(() => serverHost.read(server, 3));
+        assert.deepEqual(Array.from(read), [4, 5, 6]);
+      } finally {
+        clientHost.dispose();
+        serverHost.dispose();
+        clientHelper.dispose();
+        serverHelper.dispose();
+      }
+    }
 
     async function runProfile(sharedMemory, port) {
       const runtime = createRuntime({
@@ -384,71 +494,30 @@ test("bounded 512 MiB and custom budgets make zero maxByteLength attempts and do
         const network = await runtime.network();
         const reservedAfterNetwork = runtime.sharedMemory.snapshot().reservedBytes;
         const entry = captured[captured.length - 1];
+        const ns = namespaces[namespaces.length - 1];
         const idleResizable = entry.memory.buffer.resizable;
         const idleBytes = entry.memory.buffer.byteLength;
         const idleAttempts = maxByteLengthAttempts - beforeAttempts;
-        const serverRing = createRing();
-        const clientRing = createRing();
-        const forbid = async () => { throw Error("external fetch"); };
-        const serverHelper = network.createHelper({ ring: serverRing, fetch: forbid });
-        const clientHelper = network.createHelper({ ring: clientRing, fetch: forbid });
-        const serverHost = new NetHost(serverRing, (req) => serverHelper.handle(req), undefined, { shared: true });
-        const clientHost = new NetHost(clientRing, (req) => clientHelper.handle(req), undefined, { shared: true });
-        try {
-          const listener = serverHost.listen("127.0.0.1", port);
-          const firstClient = clientHost.connect("localhost", port);
-          let accepted = -2;
-          for (let round = 0; round < 300 && accepted === -2; round++) {
-            accepted = serverHost.accept(listener);
-            if (accepted === -2) await Bun.sleep(1);
-          }
-          assert.ok(accepted > 0);
-          assert.equal(clientHost.write(firstClient, new Uint8Array([7, 8, 9])), 3);
-          const afterSlab1 = {
-            resizable: entry.memory.buffer.resizable,
-            bytes: entry.memory.buffer.byteLength,
-            maxByteLength: entry.memory.buffer.maxByteLength,
-            attempts: maxByteLengthAttempts - beforeAttempts,
-            buffer: entry.memory.buffer,
-          };
-          let read = -2;
-          for (let round = 0; round < 300 && read === -2; round++) {
-            read = serverHost.read(accepted, 3);
-            if (read === -2) await Bun.sleep(1);
-          }
-          assert.deepEqual(Array.from(read), [7, 8, 9]);
-          const reservedBeforeSlab2 = runtime.sharedMemory.snapshot().reservedBytes;
-          assert.equal(entry.memory.grow(${SLAB_PAGES}), ${METADATA_PAGES + SLAB_PAGES});
-          const slabFillDeltaBytes =
-            runtime.sharedMemory.snapshot().reservedBytes - reservedBeforeSlab2;
-          assert.equal(clientHost.write(firstClient, new Uint8Array([4, 5, 6])), 3);
-          let readAfterSlab2 = -2;
-          for (let round = 0; round < 300 && readAfterSlab2 === -2; round++) {
-            readAfterSlab2 = serverHost.read(accepted, 3);
-            if (readAfterSlab2 === -2) await Bun.sleep(1);
-          }
-          assert.deepEqual(Array.from(readAfterSlab2), [4, 5, 6]);
-          return {
-            idleResizable,
-            idleBytes,
-            idleAttempts,
-            slab1Resizable: afterSlab1.resizable,
-            slab1Attempts: afterSlab1.attempts,
-            slab1MaxByteLength: afterSlab1.maxByteLength,
-            sameBufferOnSlab2: entry.memory.buffer === afterSlab1.buffer,
-            finalResizable: entry.memory.buffer.resizable,
-            finalBytes: entry.memory.buffer.byteLength,
-            attempts: maxByteLengthAttempts - beforeAttempts,
-            resizes: resizeCalls - beforeResizes,
-            networkActivationDeltaBytes: reservedAfterNetwork - reservedBeforeNetwork,
-            trafficDeltaBytes: slabFillDeltaBytes,
-          };
-        } finally {
-          clientHost.dispose();
-          serverHost.dispose();
-          clientHelper.dispose();
-          serverHelper.dispose();
-        }
+        const reservedBeforeFirstWrite = runtime.sharedMemory.snapshot().reservedBytes;
+        const afterSlab1 = driveQueuedNamespaceTraffic(ns, port, entry, beforeAttempts);
+        const trafficDeltaBytes =
+          runtime.sharedMemory.snapshot().reservedBytes - reservedBeforeFirstWrite;
+        await verifyHelperRoundTrip(network, port + 100);
+        return {
+          idleResizable,
+          idleBytes,
+          idleAttempts,
+          slab1Resizable: afterSlab1.resizable,
+          slab1Attempts: afterSlab1.attempts,
+          slab1MaxByteLength: afterSlab1.maxByteLength,
+          sameBufferOnSlab2: entry.memory.buffer === afterSlab1.buffer,
+          finalResizable: entry.memory.buffer.resizable,
+          finalBytes: entry.memory.buffer.byteLength,
+          attempts: maxByteLengthAttempts - beforeAttempts,
+          resizes: resizeCalls - beforeResizes,
+          networkActivationDeltaBytes: reservedAfterNetwork - reservedBeforeNetwork,
+          trafficDeltaBytes,
+        };
       } finally {
         await runtime.dispose();
       }
@@ -469,6 +538,7 @@ test("bounded 512 MiB and custom budgets make zero maxByteLength attempts and do
       );
       console.log(JSON.stringify({ iphone, unbounded, custom }));
     } finally {
+      NetNamespace.create = originalCreateNamespace;
       globalThis.ArrayBuffer = Native;
     }
   `
