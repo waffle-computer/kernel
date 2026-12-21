@@ -1,3 +1,6 @@
+import { sinceBootNs } from "../../core/control/boot-clock.js"
+import { SleepWaitKind, type SleepWait, type SleepEndpoint } from "../../core/control/sleep.js"
+import type { DirectoryHandle } from "../directory.js"
 import {
   EAGAIN,
   EBADF,
@@ -11,6 +14,14 @@ import {
   EPERM,
 } from "../../core/control/errno.ts"
 import {
+  isParked,
+  trackRead,
+  ReadTiming,
+  TtySleeps,
+  WITHDRAWN_READ,
+  type DormantWaiter,
+  type WakeTty,
+  type ParkedWaiter,
   TtyReplies,
   TtyWaiterKind,
   type DrainWaiter,
@@ -43,8 +54,14 @@ import {
 } from "./table.js"
 import { checkSlaveAccess, nextSlaveMode, SLAVE_INITIAL_MODE } from "./slave-access.js"
 import { SignalClaim } from "../signals.js"
-import { callerSignalClaim, HOST_TTY_CALLER, HOST_TTY_IMAGE_KEY, type TtyCaller } from "./caller.js"
-import { type DecodedTtyEndpoint } from "./endpoint.js"
+import {
+  callerSignalClaim,
+  HOST_TTY_CALLER,
+  HOST_TTY_IMAGE_KEY,
+  sleepingCaller,
+  type TtyCaller,
+} from "./caller.js"
+import { type DecodedTtyEndpoint, type TtyWakeRead } from "./endpoint.js"
 
 export interface TtyTransferRecord extends DecodedTtyEndpoint {
   readonly transferId: number
@@ -69,6 +86,7 @@ export interface TtyControllerHost {
   isOrphanedProcessGroup?(sessionId: number, pgid: number): boolean
   isCallerStopped?(caller: TtyCaller): boolean
   isCallerInterrupted?(caller: TtyCaller): boolean
+  nowNs?(): bigint
   /** Optional timer override for deterministic VTIME testing. */
   setTimeout?(callback: () => void, ms: number): ReturnType<typeof setTimeout>
   clearTimeout?(handle: ReturnType<typeof setTimeout>): void
@@ -101,6 +119,8 @@ export type TtyOpResult =
   | { readonly kind: "done"; readonly result: number; readonly payload?: Uint8Array }
   | { readonly kind: "parked" }
 
+const NS_PER_MS = 1_000_000
+const MAX_READ_BYTES = 65_536
 const MAX_TTY_ENDPOINT_ID = 0xffff_ffff
 
 interface TtyPair {
@@ -163,6 +183,8 @@ function interruptsOnHandledContinue(
 export class TtyController {
   readonly capacity: number
   private readonly writer: TtyTableWriter
+  private readonly sleeps = new TtySleeps()
+  private readonly now: () => bigint
   /** Logical pid -> imageKeys that parked/retried on job stop and await SIGCONT routing. */
   private readonly stoppedTtyWaiters = new Map<number, Set<number>>()
   private readonly host: TtyControllerHost
@@ -188,6 +210,7 @@ export class TtyController {
     this.writer = new TtyTableWriter(tableBuffer, host.onSlotNotify)
     this.capacity = this.writer.capacity
     this.host = host
+    this.now = host.nowNs ?? sinceBootNs
     this.initialGeneration = host.initialGeneration ?? 0
     if (host.initialEndpointId !== undefined) this.nextEndpointId = host.initialEndpointId
   }
@@ -221,11 +244,11 @@ export class TtyController {
   private pruneCancelledOnPair(pair: TtyPair, imageKey?: number): void {
     for (let j = pair.waiters.length - 1; j >= 0; j--) {
       const waiter = pair.waiters[j]!
+      if (!isParked(waiter)) continue
       if (imageKey !== undefined && waiter.imageKey !== imageKey) continue
       if (!waiter.settled && waiter.park.isCancelled?.() !== true) continue
-      this.clearWaiterTimer(waiter)
-      waiter.settled = true
-      pair.waiters.splice(j, 1)
+      this.withdrawWaiter(pair, waiter)
+      if (!pair.wakingWaiters) pair.waiters.splice(j, 1)
     }
   }
 
@@ -498,6 +521,7 @@ export class TtyController {
     if (count > 1) {
       holds.set(endpointId, count - 1)
     } else {
+      this.sleeps.release(holder, endpointId)
       holds.delete(endpointId)
       if (holds.size === 0) this.holds.delete(holder)
     }
@@ -527,6 +551,7 @@ export class TtyController {
 
   /** Release every hold of `holder` once its epoch ended. */
   releaseHolds(holder: number): void {
+    this.sleeps.release(holder)
     const holds = this.holds.get(holder)
     if (!holds) return
     this.holds.delete(holder)
@@ -602,7 +627,8 @@ export class TtyController {
       if (!pair) continue
       for (let w = 0; w < pair.waiters.length; w++) {
         const waiter = pair.waiters[w]!
-        if (!waiter.settled && waiter.caller.logicalPid === logicalPid) keys.push(waiter.imageKey)
+        if (isParked(waiter) && !waiter.settled && waiter.caller.logicalPid === logicalPid)
+          keys.push(waiter.imageKey)
       }
     }
     return keys
@@ -638,7 +664,13 @@ export class TtyController {
     let matched = false
     for (let w = 0; w < pair.waiters.length; w++) {
       const waiter = pair.waiters[w]!
-      if (waiter.settled || waiter.caller.logicalPid !== logicalPid) continue
+      if (waiter.settled) continue
+      if (!isParked(waiter)) {
+        if (waiter.kind !== TtyWaiterKind.RESUMING_READ && waiter.handle.pid === logicalPid)
+          matched = true
+        continue
+      }
+      if (waiter.caller.logicalPid !== logicalPid) continue
       matched = true
       if (!interruptsOnHandledContinue(waiter.caller, interruptedImageKeys)) continue
       waiter.interrupted = true
@@ -680,6 +712,85 @@ export class TtyController {
     return undefined
   }
 
+  private sleepPair(holder: number, endpoint: SleepEndpoint): TtyPair | undefined {
+    const entry = this.endpoints.get(endpoint.endpointId)
+    if (entry?.role !== TtyRole.SLAVE || !this.holds.get(holder)?.has(endpoint.endpointId)) return
+    if (entry.pair.generation === endpoint.generation) return entry.pair
+  }
+
+  canSleep(holder: number, wait: SleepWait, handle: DirectoryHandle): boolean {
+    const caller = sleepingCaller(handle)
+    if (!caller || caller.stopped) return false
+    if (wait.kind === SleepWaitKind.POLL) {
+      return (
+        wait.endpoints.length > 0 &&
+        wait.endpoints.every((endpoint) => {
+          const d = this.sleepPair(holder, endpoint)?.discipline
+          return d !== undefined && d.masterOpen && !d.slaveReadiness().readable
+        })
+      )
+    }
+    const pair = this.sleepPair(holder, wait)
+    if (
+      !pair ||
+      !Number.isInteger(wait.maxBytes) ||
+      wait.maxBytes <= 0 ||
+      wait.maxBytes > MAX_READ_BYTES
+    )
+      return false
+    const d = pair.discipline
+    return (
+      (d.isCanonical || !d.vtime) &&
+      !d.parkedSlaveReady(wait.maxBytes, false) &&
+      !this.isBackgroundOnCtty(caller, pair)
+    )
+  }
+
+  /** The capture can race input. Publish all subscriptions before rechecking any of them. */
+  armSleep(
+    sleepId: number,
+    handle: DirectoryHandle,
+    holder: number,
+    wait: SleepWait,
+    onWake: WakeTty,
+  ): void {
+    const endpoints = wait.kind === SleepWaitKind.POLL ? wait.endpoints : [wait]
+    const pairs = new Set<TtyPair>()
+    for (const endpoint of endpoints) {
+      const pair = this.sleepPair(holder, endpoint)
+      if (!pair) return onWake(sleepId)
+      pairs.add(pair)
+    }
+    if (!pairs.size) return onWake(sleepId)
+    for (const pair of pairs) this.pruneCancelledOnPair(pair)
+    this.sleeps.arm(sleepId, handle, holder, wait, Array.from(pairs), onWake)
+    for (const pair of pairs) {
+      this.wakeWaiters(pair)
+      this.publish(pair)
+    }
+  }
+
+  wakeSleep(sleepId: number): void {
+    this.sleeps.wake(sleepId)
+  }
+
+  /** At WAKE_READY the new main image becomes the holder. No endpoint is closed or re-opened. */
+  adoptSleep(sleepId: number, holder: number, newHolder: number): void {
+    const holds = this.holds.get(holder)
+    if (!holds || this.holds.has(newHolder) || !this.sleeps.adopt(sleepId, holder, newHolder))
+      throw fail(EBADF, "stale terminal sleep adoption")
+    this.holds.set(newHolder, holds)
+    this.holds.delete(holder)
+  }
+
+  cancelSleep(sleepId: number): void {
+    this.sleeps.cancel(sleepId)
+  }
+
+  sleepDeadline(sleepId: number): bigint | undefined {
+    return this.sleeps.deadline(sleepId)
+  }
+
   /** Read from a held master or slave endpoint (supports blocking park + VMIN/VTIME timers). */
   read(
     caller: TtyCaller,
@@ -688,11 +799,24 @@ export class TtyController {
     nonBlock: boolean,
     park?: TtyParkContext,
     keepOpenOnSlaveHup = false,
+    wakeRead?: TtyWakeRead,
   ): TtyOpResult {
     const entry = this.requireHeldEndpoint(caller.holder, endpointId)
-    if (maxBytes < 0 || maxBytes > 65_536) throw fail(EINVAL, "invalid TTY read length")
+    if (maxBytes < 0 || maxBytes > MAX_READ_BYTES) throw fail(EINVAL, "invalid TTY read length")
     const stopped = this.checkFirstPassStopped(caller)
     if (stopped) return stopped
+    if (wakeRead?.sleepId !== undefined)
+      return this.resumeRead(caller, entry, maxBytes, wakeRead.sleepId, wakeRead.nonblocking, park)
+    if (wakeRead) {
+      if (
+        entry.role !== TtyRole.SLAVE ||
+        caller.forkChild ||
+        callerSignalClaim(caller) !== SignalClaim.MAIN
+      )
+        throw fail(EBADF, "invalid caller for a withdrawable terminal read")
+      this.pruneCancelledOnPair(entry.pair, caller.imageKey)
+      this.sleeps.release(caller.holder)
+    }
     if (entry.role === TtyRole.SLAVE) this.checkBackgroundRead(caller, entry.pair)
 
     const immediate =
@@ -711,6 +835,68 @@ export class TtyController {
     }
     if (nonBlock || !park) return { kind: "done", result: -EAGAIN }
 
+    return this.parkRead(
+      caller,
+      entry,
+      maxBytes,
+      park,
+      keepOpenOnSlaveHup,
+      new ReadTiming(),
+      wakeRead ? WITHDRAWN_READ : undefined,
+    )
+  }
+
+  private resumeRead(
+    caller: TtyCaller,
+    entry: EndpointLookup,
+    maxBytes: number,
+    sleepId: number,
+    nonblocking: boolean,
+    park?: TtyParkContext,
+  ): TtyOpResult {
+    const { pair } = entry
+    this.pruneCancelledOnPair(pair, caller.imageKey)
+    const read = this.sleeps.retry(caller.holder, sleepId)
+    if (
+      entry.role !== TtyRole.SLAVE ||
+      caller.forkChild ||
+      callerSignalClaim(caller) !== SignalClaim.MAIN
+    )
+      throw fail(EBADF, "invalid caller for resumed terminal read")
+    if (!read || read.pid !== caller.pid || read.pair !== pair || maxBytes !== read.maxBytes)
+      throw fail(EBADF, "stale terminal read")
+    try {
+      this.checkBackgroundRead(caller, pair)
+    } catch (error) {
+      if (error instanceof ProcessError && error.errno === EIO) this.sleeps.release(caller.holder)
+      throw error
+    }
+    const d = pair.discipline
+    const { timing } = read
+    timing.update(d, this.now)
+    const expired = timing.deadlineNs !== undefined && this.now() >= timing.deadlineNs
+    if (!nonblocking && !d.parkedSlaveReady(maxBytes, expired)) {
+      if (!park) return { kind: "done", result: -EAGAIN }
+      this.sleeps.release(caller.holder)
+      return this.parkRead(caller, entry, maxBytes, park, false, timing, sleepId)
+    }
+    this.sleeps.release(caller.holder)
+    const outcome = read.hungUp ?? d.readParkedSlave(maxBytes, expired, nonblocking)
+    if (outcome.kind === "eio") return { kind: "done", result: -EIO }
+    if (outcome.kind !== "data") return { kind: "done", result: -EAGAIN }
+    this.afterIoProgress(pair, outcome.signals)
+    return { kind: "done", result: outcome.bytes.byteLength, payload: outcome.bytes }
+  }
+
+  private parkRead(
+    caller: TtyCaller,
+    entry: EndpointLookup,
+    maxBytes: number,
+    park: TtyParkContext,
+    keepOpenOnSlaveHup: boolean,
+    timing: ReadTiming,
+    wakeId?: number,
+  ): TtyOpResult {
     park.onPark()
     const waiter: ReadWaiter = {
       kind: TtyWaiterKind.READ,
@@ -720,15 +906,14 @@ export class TtyController {
       maxBytes,
       keepOpenOnSlaveHup: keepOpenOnSlaveHup && entry.role === TtyRole.MASTER,
       park,
-      timerStarted: false,
+      timing,
+      wakeId,
       timerExpired: false,
-      lastInputEpoch: entry.pair.discipline.inputEpoch,
-      lastInputResetEpoch: entry.pair.discipline.inputResetEpoch,
-      lastTermiosEpoch: entry.pair.discipline.termiosEpoch,
       interrupted: false,
       settled: false,
     }
     entry.pair.waiters.push(waiter)
+    this.reconcileReadTimer(entry.pair, waiter)
     this.armReadTimerIfNeeded(entry.pair, waiter)
     return { kind: "parked" }
   }
@@ -845,10 +1030,12 @@ export class TtyController {
 
   /** Clean up every timer, wake all parked waiters with EIO, and clear all slots. */
   dispose(): void {
+    this.sleeps.clear()
     for (let i = 0; i < this.slots.length; i++) {
       const pair = this.slots[i]
       if (!pair) continue
       for (const waiter of pair.waiters) {
+        if (!isParked(waiter)) continue
         this.clearWaiterTimer(waiter)
         if (!waiter.settled && waiter.park.tryClaim()) {
           waiter.settled = true
@@ -929,7 +1116,7 @@ export class TtyController {
     }
   }
 
-  private controllingPairFor(caller: TtyCaller): TtyPair | undefined {
+  private controllingPairFor(caller: Pick<TtyCaller, "logicalPid" | "sid">): TtyPair | undefined {
     const slot = this.processCtty.get(caller.logicalPid)
     if (slot === undefined) return undefined
     const pair = this.slots[slot]
@@ -937,7 +1124,10 @@ export class TtyController {
     return pair
   }
 
-  private isBackgroundOnCtty(caller: TtyCaller, pair: TtyPair): boolean {
+  private isBackgroundOnCtty(
+    caller: Pick<TtyCaller, "logicalPid" | "sid" | "pgid">,
+    pair: TtyPair,
+  ): boolean {
     if (this.controllingPairFor(caller) !== pair) return false
     return pair.foregroundPgid > 0 && caller.pgid !== pair.foregroundPgid
   }
@@ -1065,7 +1255,7 @@ export class TtyController {
     return progressed
   }
 
-  private recordStoppedIfCancelled(waiter: TtyWaiter): void {
+  private recordStoppedIfCancelled(waiter: ParkedWaiter): void {
     if (waiter.settled || waiter.imageKey === HOST_TTY_IMAGE_KEY) return
     const current = this.resolveWaiterCaller(waiter)
     if (current && this.host.isCallerStopped?.(current)) {
@@ -1073,19 +1263,64 @@ export class TtyController {
     }
   }
 
-  private stepWaiter(pair: TtyPair, waiter: TtyWaiter): "removed" | "waiting" {
-    if (waiter.settled || waiter.park.isCancelled?.() === true) {
-      this.recordStoppedIfCancelled(waiter)
-      this.clearWaiterTimer(waiter)
-      waiter.settled = true
+  private withdrawWaiter(pair: TtyPair, waiter: ParkedWaiter): "removed" {
+    if (waiter.settled) return "removed"
+    this.clearWaiterTimer(waiter)
+    waiter.settled = true
+    if (waiter.kind === TtyWaiterKind.READ) this.sleeps.withdraw(pair, waiter)
+    return "removed"
+  }
+
+  private stepDormant(pair: TtyPair, waiter: DormantWaiter): "removed" | "waiting" {
+    const { sleepId, handle, onWake } = waiter
+    const caller = sleepingCaller(handle)
+    if (!caller) {
+      this.cancelSleep(sleepId)
       return "removed"
+    }
+    if (waiter.kind === TtyWaiterKind.DORMANT_POLL) {
+      const ready = pair.discipline.slaveReadiness()
+      if (!ready.readable && !ready.hangup) return "waiting"
+    } else {
+      trackRead(waiter.read, this.now)
+      if (this.isBackgroundOnCtty(caller, pair)) {
+        if (this.stopSleepingReader(caller)) return "waiting"
+      } else if (
+        !waiter.read.timing.deadlineNs &&
+        !pair.discipline.parkedSlaveReady(waiter.read.maxBytes, false)
+      )
+        return "waiting"
+    }
+    this.wakeSleep(sleepId)
+    onWake(sleepId, this.sleepDeadline(sleepId))
+    return "removed"
+  }
+
+  private stopSleepingReader(caller: NonNullable<ReturnType<typeof sleepingCaller>>): boolean {
+    if (caller.stopped) return true
+    if (!caller.defaultStop || this.host.isOrphanedProcessGroup?.(caller.sid, caller.pgid))
+      return false
+    this.host.signalGroup(caller.sid, caller.pgid, Signal.SIGTTIN)
+    return true
+  }
+
+  private stepWaiter(pair: TtyPair, waiter: TtyWaiter): "removed" | "waiting" {
+    if (waiter.settled) return "removed"
+    if (waiter.kind === TtyWaiterKind.RESUMING_READ) {
+      trackRead(waiter, this.now)
+      return "waiting"
+    }
+    if (!isParked(waiter)) return this.stepDormant(pair, waiter)
+    if (waiter.park.isCancelled?.() === true) {
+      this.recordStoppedIfCancelled(waiter)
+      return this.withdrawWaiter(pair, waiter)
     }
     if (waiter.kind === TtyWaiterKind.DRAIN) return this.tryAdvanceDrain(pair, waiter)
     if (waiter.kind === TtyWaiterKind.WRITE) return this.tryAdvanceWrite(pair, waiter)
     return this.tryAdvanceRead(pair, waiter)
   }
 
-  private resolveWaiterCaller(waiter: TtyWaiter): TtyCaller | undefined {
+  private resolveWaiterCaller(waiter: ParkedWaiter): TtyCaller | undefined {
     if (waiter.imageKey === HOST_TTY_IMAGE_KEY) return HOST_TTY_CALLER
     if (!this.host.resolveCaller) return waiter.caller
     const current = this.host.resolveCaller(waiter.imageKey)
@@ -1109,7 +1344,7 @@ export class TtyController {
     }
   }
 
-  private dropOrFailWaiter(waiter: TtyWaiter, errno?: number): "removed" {
+  private dropOrFailWaiter(waiter: ParkedWaiter, errno?: number): "removed" {
     this.clearWaiterTimer(waiter)
     waiter.settled = true
     if (errno !== undefined && waiter.park.tryClaim()) {
@@ -1119,12 +1354,14 @@ export class TtyController {
   }
 
   private checkParkedWaiterStopOrInterrupt(
-    waiter: TtyWaiter,
+    pair: TtyPair,
+    waiter: ParkedWaiter,
     current: TtyCaller,
   ): "waiting" | "removed" | undefined {
     if (current.imageKey === HOST_TTY_IMAGE_KEY) return undefined
     if (this.host.isCallerStopped?.(current)) return "waiting"
     if (waiter.interrupted || this.host.isCallerInterrupted?.(current)) {
+      if (waiter.kind === TtyWaiterKind.READ) return this.interruptRead(pair, waiter)
       return this.dropOrFailWaiter(waiter, EINTR)
     }
     return undefined
@@ -1133,7 +1370,7 @@ export class TtyController {
   private tryAdvanceDrain(pair: TtyPair, waiter: DrainWaiter): "removed" | "waiting" {
     const current = this.resolveWaiterCaller(waiter)
     if (!current) return this.dropOrFailWaiter(waiter)
-    const guard = this.checkParkedWaiterStopOrInterrupt(waiter, current)
+    const guard = this.checkParkedWaiterStopOrInterrupt(pair, waiter, current)
     if (guard) return guard
     const accessErr = this.checkWaiterAccess(() => {
       this.checkSessionForMutate(current, pair)
@@ -1154,7 +1391,7 @@ export class TtyController {
   private tryAdvanceWrite(pair: TtyPair, waiter: WriteWaiter): "removed" | "waiting" {
     const current = this.resolveWaiterCaller(waiter)
     if (!current) return this.dropOrFailWaiter(waiter)
-    const guard = this.checkParkedWaiterStopOrInterrupt(waiter, current)
+    const guard = this.checkParkedWaiterStopOrInterrupt(pair, waiter, current)
     if (guard) return guard
     if (waiter.role === TtyRole.SLAVE) {
       const accessErr = this.checkWaiterAccess(() => this.checkBackgroundWrite(current, pair))
@@ -1178,21 +1415,33 @@ export class TtyController {
     return "removed"
   }
 
+  /** Background checks can send SIGTTIN. Claim the lane before delivering it so a
+   * concurrent withdrawal cannot win as well and deliver the signal again on retry. */
+  private interruptRead(pair: TtyPair, waiter: ReadWaiter, background?: TtyCaller): "removed" {
+    if (!waiter.park.tryClaim()) return this.withdrawWaiter(pair, waiter)
+    this.clearWaiterTimer(waiter)
+    waiter.settled = true
+    const errno = background
+      ? this.checkWaiterAccess(() => this.checkBackgroundRead(background, pair))
+      : EINTR
+    if (errno === EINTR || errno === TTY_JOB_CONTROL_RETRY_ERRNO) this.sleeps.withdraw(pair, waiter)
+    waiter.park.complete(-errno)
+    return "removed"
+  }
+
   private tryAdvanceRead(pair: TtyPair, waiter: ReadWaiter): "removed" | "waiting" {
     const current = this.resolveWaiterCaller(waiter)
     if (!current) return this.dropOrFailWaiter(waiter)
-    const guard = this.checkParkedWaiterStopOrInterrupt(waiter, current)
+    const guard = this.checkParkedWaiterStopOrInterrupt(pair, waiter, current)
     if (guard) return guard
-    if (waiter.role === TtyRole.SLAVE) {
-      const accessErr = this.checkWaiterAccess(() => this.checkBackgroundRead(current, pair))
-      if (accessErr !== 0) return this.dropOrFailWaiter(waiter, accessErr)
-    }
+    if (waiter.role === TtyRole.SLAVE && this.isBackgroundOnCtty(current, pair))
+      return this.interruptRead(pair, waiter, current)
     this.reconcileReadTimer(pair, waiter)
     if (!this.isReadWaiterReady(pair, waiter)) {
       this.armReadTimerIfNeeded(pair, waiter)
       return "waiting"
     }
-    if (!waiter.park.tryClaim()) return this.dropOrFailWaiter(waiter)
+    if (!waiter.park.tryClaim()) return this.withdrawWaiter(pair, waiter)
     this.clearWaiterTimer(waiter)
     waiter.settled = true
     const outcome = this.readForWaiter(pair.discipline, waiter)
@@ -1211,23 +1460,16 @@ export class TtyController {
 
   private reconcileReadTimer(pair: TtyPair, waiter: ReadWaiter): void {
     if (waiter.role !== TtyRole.SLAVE) return
-    const d = pair.discipline
-    const modeChanged = waiter.lastTermiosEpoch !== d.termiosEpoch
-    const inputFlushed = waiter.lastInputResetEpoch !== d.inputResetEpoch
-    const emptyInterbyte = !d.isCanonical && d.vmin > 0 && d.fionreadBytes === 0
-    if (!modeChanged && !inputFlushed && !emptyInterbyte && !d.isCanonical && d.vtime > 0) return
+    const before = waiter.timing.deadlineNs
+    waiter.timing.update(pair.discipline, this.now)
+    if (before === waiter.timing.deadlineNs) return
     this.clearWaiterTimer(waiter)
-    waiter.timerStarted = false
     waiter.timerExpired = false
-    waiter.lastTermiosEpoch = d.termiosEpoch
-    waiter.lastInputResetEpoch = d.inputResetEpoch
-    waiter.lastInputEpoch = d.inputEpoch
   }
 
   private readForWaiter(discipline: TtyDiscipline, waiter: ReadWaiter): TtyReadOutcome {
     if (waiter.role === TtyRole.MASTER) return discipline.readMaster(waiter.maxBytes)
-    if (!discipline.masterOpen) return discipline.readHungUpSlave(waiter.maxBytes)
-    return discipline.readSlave(waiter.maxBytes, waiter.timerExpired, false)
+    return discipline.readParkedSlave(waiter.maxBytes, waiter.timerExpired)
   }
 
   private isReadWaiterReady(pair: TtyPair, waiter: ReadWaiter): boolean {
@@ -1236,40 +1478,22 @@ export class TtyController {
       if (waiter.keepOpenOnSlaveHup) return d.pendingOutputBytes > 0 || !d.masterOpen
       return d.pendingOutputBytes > 0 || !d.masterOpen || (d.hadSlave && d.slaveHolds === 0)
     }
-    if (!d.masterOpen) return true
-    if (d.isCanonical) return d.readableCount > 0
-    const vmin = d.vmin
-    const target = Math.min(waiter.maxBytes, vmin)
-    if (waiter.timerExpired) return d.fionreadBytes > 0 || vmin === 0
-    if (vmin === 0) return d.fionreadBytes > 0 || d.vtime === 0
-    return d.fionreadBytes >= target
+    return d.parkedSlaveReady(waiter.maxBytes, waiter.timerExpired)
   }
 
-  /**
-   * Raw-mode VTIME timer management:
-   * - VMIN == 0, VTIME > 0: start timer immediately on park (return 0 if no byte arrives).
-   * - VMIN > 0, VTIME > 0: start/reset inter-byte timer ONLY when new input bytes arrive
-   *   (never restarted by unrelated slave output writes); invalidate on flush/empty/termios change.
-   */
   private armReadTimerIfNeeded(pair: TtyPair, waiter: ReadWaiter): void {
-    const d = pair.discipline
-    if (waiter.role !== TtyRole.SLAVE) return
-    this.reconcileReadTimer(pair, waiter)
-    if (d.isCanonical || d.vtime <= 0) return
-    if (d.vmin === 0 && waiter.timerStarted) return
-    if (d.vmin > 0 && d.fionreadBytes === 0) return
-    if (d.vmin > 0 && waiter.timerStarted && waiter.lastInputEpoch === d.inputEpoch) return
-    waiter.lastInputEpoch = d.inputEpoch
-    this.clearWaiterTimer(waiter)
-    waiter.timerStarted = true
+    const deadline = waiter.timing.deadlineNs
+    if (deadline === undefined || waiter.timer !== undefined || waiter.timerExpired) return
+    const delay = Math.max(0, Math.ceil(Number(deadline - this.now()) / NS_PER_MS))
     const setTimer = this.host.setTimeout ?? ((cb: () => void, ms: number) => setTimeout(cb, ms))
-    waiter.timer = setTimer(() => {
+    const timer = setTimer(() => {
+      if (waiter.settled || waiter.timer !== timer) return
       waiter.timer = undefined
-      if (waiter.settled) return
       waiter.timerExpired = true
       this.wakeWaiters(pair)
       this.publish(pair)
-    }, d.vtime * 100)
+    }, delay)
+    waiter.timer = timer
   }
 
   private clearWaiterTimer(waiter: TtyWaiter): void {
@@ -1286,10 +1510,10 @@ export class TtyController {
   private cancelWaitersForImage(pair: TtyPair, imageKey: number): void {
     for (let i = pair.waiters.length - 1; i >= 0; i--) {
       const waiter = pair.waiters[i]!
-      if (waiter.imageKey !== imageKey) continue
+      if (!isParked(waiter) || waiter.imageKey !== imageKey) continue
       this.clearWaiterTimer(waiter)
       waiter.settled = true
-      pair.waiters.splice(i, 1)
+      if (!pair.wakingWaiters) pair.waiters.splice(i, 1)
     }
   }
 
@@ -1355,6 +1579,7 @@ export class TtyController {
     if (pair.masterHolds > 0 || pair.slaveHolds > 0 || pair.transferHolds > 0) return
     if (this.slots[pair.slot] !== pair) return
     for (const waiter of pair.waiters) {
+      if (!isParked(waiter)) continue
       this.clearWaiterTimer(waiter)
       if (!waiter.settled && waiter.park.tryClaim()) {
         waiter.settled = true

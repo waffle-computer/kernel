@@ -99,10 +99,17 @@ const TtySignalFlag = objectFreeze({ SUPPRESSED: 2, HANDLED: 4 } as const)
 
 /** Only the owner advances the timer. The caller names its original read. */
 export interface TtyWakeRead {
-  readonly sleepId: number
+  /** Absent on the first withdrawable BLOCK. Zero denotes a refused sleep. */
+  readonly sleepId?: number
   readonly nonblocking: boolean
 }
-const TtyReadFlag = objectFreeze({ RESUME_BLOCK: 32, NONBLOCKING_PROBE: 64 } as const)
+const TtyReadFlag = objectFreeze({
+  RESUME_BLOCK: 32,
+  NONBLOCKING_PROBE: 64,
+  WITHDRAWABLE: 128,
+} as const)
+const TTY_READ_FLAGS =
+  TtyReadFlag.RESUME_BLOCK | TtyReadFlag.NONBLOCKING_PROBE | TtyReadFlag.WITHDRAWABLE
 
 function ttyIoFlags(wait: TtyWait, suppressed: boolean, handled: boolean): number {
   const signal = (suppressed ? TtySignalFlag.SUPPRESSED : 0) | (handled ? TtySignalFlag.HANDLED : 0)
@@ -114,23 +121,27 @@ export function decodeTtyIoFlags(
   flags: number,
   read = false,
 ): {
+  readonly withdrawable: boolean
   readonly resume: boolean
   readonly nonblocking: boolean
   readonly wait: TtyWait
   readonly suppressed: boolean
   readonly handled: boolean
 } {
-  const extra = read ? TtyReadFlag.RESUME_BLOCK | TtyReadFlag.NONBLOCKING_PROBE : 0
+  const extra = read ? TTY_READ_FLAGS : 0
   const wait = flags & ~(TtySignalFlag.SUPPRESSED | TtySignalFlag.HANDLED | extra)
   const probe = read && wait === TtyWait.WAKE_PROBE
+  const withdrawable = (flags & TtyReadFlag.WITHDRAWABLE) !== 0
   const block = (flags & TtyReadFlag.RESUME_BLOCK) !== 0
   const nonblocking = (flags & TtyReadFlag.NONBLOCKING_PROBE) !== 0
   if (wait !== TtyWait.BLOCK && wait !== TtyWait.NONBLOCK && wait !== TtyWait.READY && !probe)
     throw badTtyFrame()
-  if ((block && wait !== TtyWait.BLOCK) || (nonblocking && !probe)) throw badTtyFrame()
+  if ((block || withdrawable) && wait !== TtyWait.BLOCK) throw badTtyFrame()
+  if ((block && withdrawable) || (nonblocking && !probe)) throw badTtyFrame()
   return {
     wait,
     resume: probe || block,
+    withdrawable,
     nonblocking,
     suppressed: (flags & TtySignalFlag.SUPPRESSED) !== 0,
     handled: (flags & TtySignalFlag.HANDLED) !== 0,
@@ -218,13 +229,19 @@ export function encodeOwnerTtyRead(
   wakeRead?: TtyWakeRead,
 ): Uint8Array {
   const probe = wait === TtyWait.WAKE_PROBE
-  if (probe && !wakeRead) throw badTtyFrame()
+  if (probe && wakeRead?.sleepId === undefined) throw badTtyFrame()
   if (wakeRead && !probe && (wait !== TtyWait.BLOCK || wakeRead.nonblocking)) throw badTtyFrame()
-  const { bytes, view } = allocTtyFrame(TtyOwnerRequestKind.TTY_READ, wakeRead ? 13 : 9)
+  const { bytes, view } = allocTtyFrame(
+    TtyOwnerRequestKind.TTY_READ,
+    wakeRead?.sleepId === undefined ? 9 : 13,
+  )
   dataViewSetUint32(view, 2, checkedPositiveU32(endpointId), true)
   dataViewSetUint32(view, 6, checkedNonNegativeU32(maxBytes), true)
   bytes[10] = ttyIoFlags(wait, sigttinSuppressed, sigttinHandled)
-  if (wakeRead) {
+  if (!wakeRead) return bytes
+  if (wakeRead.sleepId === undefined) {
+    bytes[10] |= TtyReadFlag.WITHDRAWABLE
+  } else {
     if (!probe) bytes[10] |= TtyReadFlag.RESUME_BLOCK
     if (wakeRead.nonblocking) bytes[10] |= TtyReadFlag.NONBLOCKING_PROBE
     dataViewSetUint32(view, 11, checkedNonNegativeU32(wakeRead.sleepId), true)
@@ -550,7 +567,7 @@ export class TtyEndpoint implements Stream {
   }
 
   readSleep(chunks: readonly Uint8Array[], sleep: SleepDeadline): number {
-    return this.performRead(chunks, TtyWait.BLOCK, undefined, sleep)
+    return this.performRead(chunks, TtyWait.BLOCK, { nonblocking: false }, sleep)
   }
 
   readWakeProbe(chunks: readonly Uint8Array[], sleepId: number, nonblocking: boolean): number {

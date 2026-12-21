@@ -96,8 +96,12 @@ export function decodeTtyRequest(
     case TtyOwnerRequestKind.TTY_READ: {
       const endpointId = reader.u32()
       const maxBytes = reader.u32()
-      const { wait, suppressed, handled, resume, nonblocking } = decodeTtyIoFlags(reader.u8(), true)
-      const wakeRead = resume ? { sleepId: reader.u32(), nonblocking } : undefined
+      const { wait, suppressed, handled, resume, nonblocking, withdrawable } = decodeTtyIoFlags(
+        reader.u8(),
+        true,
+      )
+      const sleepId = resume ? reader.u32() : undefined
+      const wakeRead = resume || withdrawable ? { sleepId, nonblocking } : undefined
       reader.end()
       return {
         kind: TtyOwnerRequestKind.TTY_READ,

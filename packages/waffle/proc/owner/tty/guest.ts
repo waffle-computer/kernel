@@ -174,8 +174,10 @@ export function serveGuestTtyRequest(
         }),
         frame.endpointId,
         frame.maxBytes,
-        frame.wait === TtyWait.NONBLOCK,
+        frame.wait === TtyWait.NONBLOCK || frame.wakeRead?.nonblocking === true,
         frame.wait === TtyWait.BLOCK ? parkContext() : undefined,
+        false,
+        frame.wakeRead,
       )
       if (op.kind === "parked") return { parked: true }
       return { parked: false, result: op.result, replyPayload: op.payload }

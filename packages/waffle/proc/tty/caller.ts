@@ -1,4 +1,15 @@
-import { SignalClaim } from "../signals.js"
+import { controlLoad } from "../control.js"
+import { isCollectedProcess, type DirectoryHandle } from "../directory.js"
+import { readOwnerCallerMembership } from "../owner/groups.js"
+import { readOutcome } from "../outcome.js"
+import {
+  isJobStopped,
+  signalDisposition,
+  SignalClaim,
+  SignalDisposition,
+  SIGNAL_BLOCKED,
+} from "../signals.js"
+import { Signal } from "../types.js"
 
 /** Who is calling the terminal controller, and which process epoch holds its endpoints. */
 export interface TtyCaller {
@@ -50,3 +61,24 @@ export const HOST_TTY_CALLER: TtyCaller = Object.freeze({
   uid: 0,
   gid: 0,
 })
+
+/** No image lookup during sleep. The slot and PID still have to name the same live row. */
+export function sleepingCaller(handle: DirectoryHandle) {
+  try {
+    const member = readOwnerCallerMembership(handle)
+    const { signals } = member.row
+    if (readOutcome(signals.outcome) || member.logicalPid !== handle.pid) return
+    const state = signals.signalState
+    return {
+      logicalPid: member.logicalPid,
+      pgid: member.pgid,
+      sid: member.sid,
+      stopped: isJobStopped(signals),
+      defaultStop:
+        signalDisposition(state, Signal.SIGTTIN) === SignalDisposition.DEFAULT &&
+        (controlLoad(state, Signal.SIGTTIN) & SIGNAL_BLOCKED) === 0,
+    }
+  } catch (error) {
+    if (!isCollectedProcess(error)) throw error
+  }
+}
