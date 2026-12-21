@@ -1,4 +1,3 @@
-import { EINVAL } from "../core/control/errno.js"
 import { loadWafflify } from "../interrupt/wafflify.js"
 import { InterruptProfile } from "../core/interrupt-profile.js"
 import { WasmSleepImport, PREPARE_SLEEP_EXPORT } from "../memory/wasm-format.js"
@@ -120,7 +119,7 @@ export async function prepareSleepLeaf(arena = SLEEP_ARENA) {
             (call $exit (i32.load8_u (i32.const 512)))))
           (if (i32.ne (local.get $rc) (i32.const ${SLEEP_YIELD_RC})) (then unreachable))
           (local.set $rc (call $reserve ${args}))
-          (br_if $retry (i32.eq (local.get $rc) (i32.const ${-EINVAL})))
+          (br_if $retry (i32.lt_s (local.get $rc) (i32.const 0)))
           (if (local.get $rc) (then unreachable))
           (drop (call $suspend ${args}))
           (if (call $resume) (then unreachable))
