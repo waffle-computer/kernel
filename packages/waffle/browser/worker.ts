@@ -1,7 +1,6 @@
 import type { DiagnosticDeadline } from "../core/control/diagnostic.ts"
 import { terminalDiagnostic } from "../proc/owner/tty/codec.ts"
 import { deliverWorkerFailure } from "./worker/stderr.ts"
-import { installBootEpoch } from "../core/control/boot-clock.js"
 import { reopenRoot } from "../core/wasi/constants.js"
 import { memoryPublisher } from "../proc/directory/memory-pages.js"
 import { preview1BootstrapExecutor, preview1Executor } from "./worker/preview1.js"
@@ -16,7 +15,6 @@ import { relayedPipeWait } from "./worker/relayed-pipe-wait.js"
 import { loadRelays } from "./worker/relays.js"
 import { imageSignalClaim, threadSpawnNamespace, withThreadSpawn } from "./worker/thread-entry.js"
 import {
-  endIdleWatch,
   finishThreadImage as reportThreadImageFinished,
   leaveExecWorkerIdle,
   leaveWorkerIdle,
@@ -35,17 +33,14 @@ import {
 } from "../proc/observation.js"
 import { prepareGraphics } from "./display/prepare-graphics.js"
 import type { GraphicsGuest } from "./gpu/guest.js"
-import {
-  createSharedControlAllocator,
-  installSharedControlAllocator,
-  type SharedControlAllocator,
-} from "../memory/control.js"
+import type { SharedControlAllocator } from "../memory/control.js"
 import {
   adoptStdio,
   attachWorkerSockets,
   bindingTargets,
   captureNetworkPort,
   captureOperations,
+  captureWorkerLaunch,
   createRaiseSigpipe,
   createWorkerTtyDevices,
   createWorkerWasi,
@@ -60,6 +55,7 @@ import {
   processPollWait,
   requestProcessObserver,
   socketImporter,
+  type WorkerDevices,
   workerSignalProbe,
 } from "./worker/process-bindings.js"
 import { createWorkerMemorySampler, startStep } from "./worker/memory.js"
@@ -67,6 +63,7 @@ import {
   WorkerForkController,
   createWorkerSignalView,
   hasNonEmptyRecord,
+  workerImportProfile,
 } from "./worker/fork-controller.js"
 import {
   createFatalCheckpoint,
@@ -84,7 +81,7 @@ import {
 } from "../proc/directory/arbiter.js"
 import { isCollectedProcess, wakeDirectory } from "../proc/directory.js"
 import { ImagePermit } from "./worker/start-permit.js"
-import { captureWorkerHost, createSleepCell } from "./worker/host-hooks.js"
+import { type captureWorkerHost, createSleepCell } from "./worker/host-hooks.js"
 import {
   attachGroupMember,
   createJobStopController,
@@ -249,32 +246,26 @@ async function bootstrapWorker<R extends RuntimeWorkerRequest>(
 ): Promise<void> {
   // A Worker the broker already retired is being terminated: it must not report or enter.
   if (!claimBootstrap(req.runtimeProcess)) return
-  endIdleWatch()
-  if (req.bootEpochNs !== undefined) installBootEpoch(req.bootEpochNs)
-  const hooks = captureWorkerHost(host)
-  if (!req.controlGrant) throw new TypeError("Worker bootstrap requires a shared control grant")
-  const allocateShared = createSharedControlAllocator(req.controlGrant, (buffer, meta) =>
-    hooks.postToHost({
-      type: WorkerMessageType.SHARED_CONTROL_ALLOCATION,
-      buffer,
-      ...(meta ? { meta } : {}),
-    }),
+  const { request, devices, hooks, allocateShared, restoreAllocator } = captureWorkerLaunch(
+    req,
+    host,
   )
-  const restoreAllocator = installSharedControlAllocator(allocateShared)
   let unwoundExecGeneration: number | undefined
   try {
     unwoundExecGeneration = await bootstrapAllocated(
-      req,
+      request,
       executor,
       host,
       hooks,
       allocateShared,
       operations,
       loads,
+      devices,
     )
   } finally {
     if (req.copyControl) observeWorkerWrites(undefined)
     restoreAllocator()
+    devices.closeUnbound()
   }
   if (req.threadEntry) await leaveWorkerIdle(req.threadEntry.launch, host, hooks)
   else if (unwoundExecGeneration !== undefined) {
@@ -296,6 +287,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   allocateShared: SharedControlAllocator,
   operations: GuestOperationBinding | undefined,
   loads: WorkerBootstrapLoads,
+  devices: WorkerDevices,
 ): Promise<number | undefined> {
   const restore = req.continuation?.restore
   const workerStarted = () =>
@@ -633,6 +625,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         ? graphics.dispose(settled?.kind === ProcessExitKind.SIGNALED)
         : releaseGraphicsPort(),
     )
+    devices.dispose(settled?.kind === ProcessExitKind.SIGNALED, attempt)
     attempt(releaseNetworkPort)
     attempt(() => closeOptionalPort(req.processOwner?.kick))
     const filesystemReleased = attempt(() => fs.dispose())
@@ -742,6 +735,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         () => wasi?.descriptors.forget(),
         () => disposeKernelSockets(kernelSockets, releaseSocketLanePort),
         () => (graphics ? graphics.detach() : releaseGraphicsPort()),
+        () => devices.detach(),
         () => closeOptionalPort(req.processOwner?.kick),
         () => fs.dispose(),
       ],
@@ -912,7 +906,10 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     }
     return { runtimeState, interrupt }
   }
-  const executorStartupOptions = (context: WorkerSetupContext<R>) => {
+  const executorStartupOptions = (initial: { context: WorkerSetupContext<R> } | undefined) => {
+    // A hidden restore binds its live context only after the owner's grant.
+    if (!initial) return { env: req.env, namespaces: undefined }
+    const { context } = initial
     if (req.threadEntry) {
       // A granted sibling owes a stop acknowledgement even while waiting for its lane.
       // Keep a lost attachment local to this image until guest code can actually run.
@@ -1053,6 +1050,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         signalClaim,
         signalView,
         workerInterrupted,
+        signalDispatcher,
         stdio,
         identity,
         output,
@@ -1061,10 +1059,12 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       }
     }
     const initial = restore ? undefined : setup()
+    const imports = workerImportProfile(req.module)
+    if (devices.needed(imports)) {
+      await devices.prepare(req.module, imports, () => boundMemory, checkActive, initial)
+    }
     await awaitWorkerLifetime(lifetimeReady, startupCancelled)
-    const settings = initial
-      ? executorStartupOptions(initial.context)
-      : { env: req.env, namespaces: undefined }
+    const settings = executorStartupOptions(initial)
     if (!settings) return
     const { env, namespaces } = settings
     groupMember = await attachGroupMember(
@@ -1103,11 +1103,13 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     }: ReturnType<typeof setup>) => {
       startStep(memorySampler, "group-joined")
       forkController = new WorkerForkController({
-        module: req.module,
+        imports,
         hasProcessOwner: req.processOwner !== undefined,
         hasMemoryGroup: req.memoryGroup !== undefined,
         hasLinkPlan: "linkPlan" in req,
         hasGraphics: req.graphics !== undefined,
+        hasAudio: devices.hasAudio,
+        hasMedia: devices.hasMedia,
         hasCustomInstantiate: executor.instantiate !== undefined,
         hasExecutorNamespaces: hasNonEmptyRecord(namespaces),
         isThreadMember: () => isThreadMember,
@@ -1233,6 +1235,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         ),
         groupMember,
         graphics,
+        devices,
         netImports,
         processImports,
         signalDispatcher,

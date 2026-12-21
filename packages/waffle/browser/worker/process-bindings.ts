@@ -27,7 +27,15 @@ import { outcomeWord, reviveOutcome, selectOutcome, type OutcomeWord } from "../
 import { directoryState, isCollectedProcess } from "../../proc/directory.js"
 import { ExecutableFormatError } from "../../proc/start-failure.js"
 import { UNBUDGETED_PIPE_BUFFERS } from "../../proc/pipe/own-buffers.js"
-import type { SharedControlAllocator, SharedControlGrant } from "../../memory/control.js"
+import {
+  createSharedControlAllocator,
+  installSharedControlAllocator,
+  type SharedControlAllocator,
+  type SharedControlGrant,
+} from "../../memory/control.js"
+import { installBootEpoch } from "../../core/control/boot-clock.js"
+import { endIdleWatch } from "./thread-end.js"
+import { captureWorkerHost } from "./host-hooks.js"
 import { isSignalImportName } from "../../proc/abi/signal-handlers.js"
 import type { SignalDispatcher } from "../../proc/abi/signal-dispatcher.js"
 import {
@@ -67,10 +75,12 @@ import type {
   WorkerExecutor,
 } from "../worker.js"
 import type { RuntimeProcessIdentity } from "../process-context.js"
-import type { WorkerForkController } from "./fork-controller.js"
+import type { AudioGuest } from "../audio/guest.js"
+import type { MediaGuest } from "../media/guest.js"
+import type { WorkerForkController, workerImportProfile } from "./fork-controller.js"
 import { parkWorkerSleep, type GroupAttachment } from "./job-stop.js"
 import { initialPreopens } from "./stdio.js"
-import { OutputStream } from "./message-types.js"
+import { OutputStream, WorkerMessageType } from "./message-types.js"
 
 interface ProcessBindingOptions {
   fs: FilesystemClient
@@ -458,6 +468,121 @@ export function captureNetworkPort(
   }
 }
 
+/** Bind the host and take ownership of launch ports before any executor hook can run. */
+export function captureWorkerLaunch<R extends RuntimeWorkerRequest>(
+  req: R,
+  host: RuntimeWorkerHost,
+) {
+  const devices = new WorkerDevices(req)
+  try {
+    endIdleWatch()
+    if (req.bootEpochNs !== undefined) installBootEpoch(req.bootEpochNs)
+    const hooks = captureWorkerHost(host)
+    if (!req.controlGrant) throw new TypeError("Worker bootstrap requires a shared control grant")
+    const allocateShared = createSharedControlAllocator(req.controlGrant, (buffer, meta) =>
+      hooks.postToHost({
+        type: WorkerMessageType.SHARED_CONTROL_ALLOCATION,
+        buffer,
+        ...(meta ? { meta } : {}),
+      }),
+    )
+    // Only callable device imports reach executor hooks.
+    const request =
+      devices.hasAudio || devices.hasMedia ? { ...req, audio: undefined, media: undefined } : req
+    const restoreAllocator = installSharedControlAllocator(allocateShared)
+    return { request, devices, hooks, allocateShared, restoreAllocator }
+  } catch (error) {
+    devices.closeUnbound()
+    throw error
+  }
+}
+
+/**
+ * The launch owns each port until its adapter takes over. A secondary thread only drops its
+ * own ports, even when startup fails with other threads already using the shared devices.
+ */
+export class WorkerDevices {
+  private audio?: AudioGuest
+  private media?: MediaGuest
+  private pendingAudio: RuntimeWorkerRequest["audio"]
+  private pendingMedia: RuntimeWorkerRequest["media"]
+  readonly hasAudio: boolean
+  readonly hasMedia: boolean
+
+  constructor(req: RuntimeWorkerRequest) {
+    this.pendingAudio = req.audio
+    this.pendingMedia = req.media
+    this.hasAudio = req.audio !== undefined
+    this.hasMedia = req.media !== undefined
+  }
+
+  needed(imports: ReturnType<typeof workerImportProfile>): boolean {
+    return this.hasAudio || this.hasMedia || imports.audio || imports.media
+  }
+
+  get imports(): WebAssembly.Imports | undefined {
+    if (!this.audio) return this.media?.imports
+    if (!this.media) return this.audio.imports
+    return { ...this.audio.imports, ...this.media.imports }
+  }
+
+  async prepare(
+    module: WebAssembly.Module,
+    imports: ReturnType<typeof workerImportProfile>,
+    memory: () => WebAssembly.Memory | undefined,
+    live: () => void,
+    initial:
+      | { readonly workerInterrupted?: () => boolean; readonly signalDispatcher: SignalDispatcher }
+      | undefined,
+  ): Promise<void> {
+    const dispatcher = initial?.signalDispatcher
+    const signals = {
+      interruptPending: initial?.workerInterrupted,
+      signalDispatcher: () => dispatcher?.dispatchPendingSignals(),
+    }
+    if (this.hasAudio || imports.audio) {
+      const { prepareAudio } = await import("../audio/prepare-audio.js")
+      this.audio = await prepareAudio({ module, audio: this.pendingAudio, signals }, memory, live)
+      this.pendingAudio = undefined
+    }
+    if (this.hasMedia || imports.media) {
+      const { prepareMedia } = await import("../media/prepare-media.js")
+      this.media = await prepareMedia({ module, media: this.pendingMedia }, memory, live, signals)
+      this.pendingMedia = undefined
+    }
+  }
+
+  closeUnbound(): void {
+    const audio = this.pendingAudio
+    const media = this.pendingMedia
+    this.pendingAudio = this.pendingMedia = undefined
+    try {
+      if (audio) closePort(audio.port)
+    } finally {
+      if (media) closePort(media.port)
+    }
+  }
+
+  dispose(signaled: boolean, attempt: (cleanup: () => void) => boolean): void {
+    attempt(() => this.audio?.dispose())
+    attempt(() => this.media?.dispose(signaled))
+    attempt(() => this.closeUnbound())
+    this.audio = this.media = undefined
+  }
+
+  detach(): void {
+    try {
+      this.audio?.detach()
+    } finally {
+      try {
+        this.media?.detach()
+      } finally {
+        this.closeUnbound()
+      }
+    }
+  }
+}
+
 export async function attachWorkerSockets(
   network: Preview1NetworkConnection | undefined,
   wasi: Wasi,
@@ -638,6 +763,7 @@ export function createWorkerWasi<R extends RuntimeWorkerRequest>(options: {
   readonly namespaces: WebAssembly.Imports | undefined
   readonly groupMember: GroupAttachment
   readonly graphics: { readonly imports: WebAssembly.Imports } | undefined
+  readonly devices: WorkerDevices
   readonly netImports: Record<string, (...args: number[]) => number>
   readonly processImports: Record<string, (...args: number[]) => number | void>
   readonly signalDispatcher?: SignalDispatcher
@@ -697,6 +823,7 @@ export function createWorkerWasi<R extends RuntimeWorkerRequest>(options: {
       ...options.namespaces,
       ...options.groupMember.namespaces,
       ...options.graphics?.imports,
+      ...options.devices.imports,
       runtime_net: options.netImports,
       runtime_proc: options.processImports,
     },
