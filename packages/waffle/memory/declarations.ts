@@ -415,19 +415,56 @@ function commandSignatures(
   return { types, exported, globals, definitions }
 }
 
+function staticImports(data: Uint8Array | undefined, threaded: boolean) {
+  const imports = new Reader(data ?? new Uint8Array([0]))
+  const functions: ThreadFunctionImport[] = []
+  const memories: { module: string; name: string; declaration: MemoryDeclaration }[] = []
+  let globals = 0
+  let tags = 0
+  const count = imports.u32()
+  for (let index = 0; index < count; index++) {
+    const module = text(imports),
+      name = text(imports),
+      kind = imports.byte()
+    if (kind === WasmImportKind.Function) {
+      functions.push({ module, name, type: imports.u32() })
+    } else if (kind === WasmImportKind.Memory) {
+      memories.push({ module, name, declaration: memory(imports, "imported") })
+    } else if (!threaded && kind === WasmImportKind.Global) {
+      const valueType = imports.byte()
+      if (valueType === WasmValType.Ref || valueType === WasmValType.RefNull) imports.u32()
+      const mutable = imports.byte()
+      if (mutable !== 0) return undefined
+      globals++
+    } else if (!threaded && kind === WasmImportKind.Tag) {
+      imports.byte()
+      imports.u32()
+      tags++
+    } else {
+      return undefined
+    }
+  }
+  return { functions, memories, globals, tags }
+}
+
 /** Reflection omits function signatures, global mutability and the start section. */
 export function inspectStaticCommand(data: Uint8Array, threaded: boolean) {
   const sections = threadSections(data)
   if (!sections || sections.has(WasmSection.Start) !== threaded) return
-  const imported = threadImports(sections.get(WasmSection.Import))
+  const imported = staticImports(sections.get(WasmSection.Import), threaded)
   if (!imported || imported.memories.length !== Number(threaded)) return
   const signatures = commandSignatures(sections, imported.functions)
   const { exported, globals, definitions } = signatures
+  const funcSection = sections.get(WasmSection.Function)
+  const definedFunctions = funcSection ? new Reader(funcSection).u32() : 0
   return {
     thread: threaded ? threadedMemory(sections, imported, signatures) : undefined,
     sections,
     definitions,
     functions: imported.functions,
+    totalFunctions: imported.functions.length + definedFunctions,
+    importedGlobals: imported.globals,
+    importedTags: imported.tags,
     matches(name: string, parameters: readonly number[], results: readonly number[]) {
       return definitions.has(name) && matchesSignature(exported.get(name), parameters, results)
     },

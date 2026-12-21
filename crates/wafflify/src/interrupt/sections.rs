@@ -7,12 +7,16 @@ use super::{
     WAIT32_IMPORT, WAIT64_IMPORT,
 };
 use super::{signatures, types};
+use crate::abi;
 use crate::functions::FunctionMap;
 use crate::hints::{self, FunctionHints};
+use crate::rewind_map::{FinalizeParams, MapPolicy, MapProfile, RewindMapDraft, non_hole_runs};
+use alloc::borrow::Cow;
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Range;
-use wasm_encoder::{Encode, Section};
+use wasm_encoder::{CustomSection, Encode, Section};
 use wasmparser::{BinaryReader, FunctionBody, MemoryType, RefType, TypeRef, ValType};
 
 /// Section ids.
@@ -56,6 +60,8 @@ const HEADER_BYTES: usize = 8;
 const FUNC_TYPE: u8 = 0x60;
 const I32: u8 = 0x7f;
 const I64: u8 = 0x7e;
+const FUNCREF: u8 = 0x70;
+const LIMITS_HAS_MAX: u8 = 0x01;
 const MUTABLE: u8 = 1;
 /// External kinds, in imports and exports; exports past the tag kind are refused.
 const KIND_FUNCTION: u8 = 0;
@@ -160,10 +166,23 @@ impl Output {
 
     /// The module, in one allocation of its exact size: on a module of hundreds of megabytes a
     /// growing buffer would briefly hold the output almost three times over.
-    fn finish(self, input: &Input<'_>, hints: &[FunctionHints]) -> Vec<u8> {
+    fn finish(
+        self,
+        input: &Input<'_>,
+        hints: &[FunctionHints],
+        rewind_map: Option<&[u8]>,
+    ) -> Vec<u8> {
         let mut hint_section = Vec::new();
         if !hints.is_empty() {
             hints::section(hints).append_to(&mut hint_section);
+        }
+        let mut map_section = Vec::new();
+        if let Some(data) = rewind_map {
+            CustomSection {
+                name: Cow::Borrowed(abi::REWIND_MAP_SECTION),
+                data: Cow::Borrowed(data),
+            }
+            .append_to(&mut map_section);
         }
         let sections: Vec<(u8, &[u8])> = ORDER
             .iter()
@@ -172,11 +191,10 @@ impl Output {
                 None => input.data(section).map(|data| (section, data)),
             })
             .collect();
-        let length = sections
-            .iter()
-            .fold(HEADER_BYTES + hint_section.len(), |sum, (_, data)| {
-                sum + 1 + leb_len(data.len()) + data.len()
-            });
+        let length = sections.iter().fold(
+            HEADER_BYTES + hint_section.len() + map_section.len(),
+            |sum, (_, data)| sum + 1 + leb_len(data.len()) + data.len(),
+        );
         let mut out = Vec::with_capacity(length);
         out.extend_from_slice(&input.bytes[..HEADER_BYTES]);
         for (section, data) in sections {
@@ -187,6 +205,7 @@ impl Output {
             data.len().encode(&mut out);
             out.extend_from_slice(data);
         }
+        out.extend_from_slice(&map_section);
         debug_assert_eq!(out.len(), length);
         out
     }
@@ -261,6 +280,7 @@ fn type_section(
 struct Imports {
     count: u32,
     functions: u32,
+    tables: u32,
     memories: u32,
     shared_env_memories: u32,
     globals: u32,
@@ -288,7 +308,8 @@ fn imports(input: &Input<'_>, types: &[Signature]) -> Result<Imports, InterruptE
                 summary.shared_env_memories += u32::from(shared_env(module, name, memory));
             }
             TypeRef::Global(_) => summary.globals += 1,
-            TypeRef::Table(_) | TypeRef::Tag(_) => {}
+            TypeRef::Table(_) => summary.tables += 1,
+            TypeRef::Tag(_) => {}
         }
     }
     Ok(summary)
@@ -315,14 +336,59 @@ fn shared_env(module: &str, name: &str, memory: MemoryType) -> bool {
     module == ENV_MODULE && name == MEMORY_IMPORT && limits
 }
 
-/// Each table's reference type.
-fn tables(input: &Input<'_>) -> Result<(), InterruptError> {
+/// Each table's reference type, returning the number of defined tables.
+fn tables(input: &Input<'_>) -> Result<u32, InterruptError> {
     let mut reader = input.reader(id::TABLE);
-    for _ in 0..reader.read_var_u32()? {
+    let count = reader.read_var_u32()?;
+    for _ in 0..count {
         types::reference_type(&reader)?;
         reader.read::<wasmparser::Table<'_>>()?;
     }
-    Ok(())
+    Ok(count)
+}
+
+/// Appends the identity-mapped `__wafflify_funcs` table (`funcref`, `min = max = total_functions`).
+fn append_funcs_table(input: &Input<'_>, total_functions: u32) -> Result<Vec<u8>, InterruptError> {
+    let mut reader = input.reader(id::TABLE);
+    let count = reader.read_var_u32()?;
+    let mut out = recount(&reader, count + 1)?;
+    out.push(FUNCREF);
+    out.push(LIMITS_HAS_MAX);
+    total_functions.encode(&mut out);
+    total_functions.encode(&mut out);
+    Ok(out)
+}
+
+/// Generated table exports appended together after pre-instrumentation verification.
+fn table_exports(draft: &RewindMapDraft, funcs_table_idx: u32) -> Vec<(String, u32)> {
+    let mut exports = Vec::with_capacity(2 + draft.guest_tables.len());
+    exports.push((
+        String::from(abi::COPIES_TABLE_EXPORT),
+        draft.copies_table_idx,
+    ));
+    exports.push((String::from(abi::FUNCS_TABLE_EXPORT), funcs_table_idx));
+    for guest in &draft.guest_tables {
+        exports.push((
+            format!("{}{}", abi::GUEST_TABLE_EXPORT_PREFIX, guest.table_idx),
+            guest.table_idx,
+        ));
+    }
+    exports
+}
+
+/// Encodes one active `funcref` element segment populating `table[run.start..run.end]` with
+/// identity function indices `run.start..run.end`.
+fn encode_identity_element_run(out: &mut Vec<u8>, table: u32, run: Range<u32>) {
+    ELEMENT_TABLE.encode(out);
+    table.encode(out);
+    out.push(op::I32_CONST);
+    (run.start as i32).encode(out);
+    out.push(op::END);
+    out.push(ELEMENT_KIND_FUNCREF);
+    (run.end - run.start).encode(out);
+    for fidx in run {
+        fidx.encode(out);
+    }
 }
 
 /// A `runtime_proc` import must be a function the host provides, with its exact signature.
@@ -428,14 +494,18 @@ fn global_section(
     Ok(out)
 }
 
-fn export_section(input: &Input<'_>, context: &Context) -> Result<Option<Vec<u8>>, InterruptError> {
-    if input.range(id::EXPORT).is_none() {
+fn export_section(
+    input: &Input<'_>,
+    context: &Context,
+    extra_tables: &[(String, u32)],
+) -> Result<Option<Vec<u8>>, InterruptError> {
+    if input.range(id::EXPORT).is_none() && extra_tables.is_empty() {
         return Ok(None);
     }
     let mut reader = input.reader(id::EXPORT);
     let count = reader.read_var_u32()?;
     let mut out = Vec::new();
-    count.encode(&mut out);
+    (count + extra_tables.len() as u32).encode(&mut out);
     for _ in 0..count {
         let start = reader.original_position() as usize;
         reader.skip_string()?;
@@ -452,6 +522,11 @@ fn export_section(input: &Input<'_>, context: &Context) -> Result<Option<Vec<u8>
         };
         index.encode(&mut out);
     }
+    for (name, table_idx) in extra_tables {
+        name.as_str().encode(&mut out);
+        out.push(KIND_TABLE);
+        table_idx.encode(&mut out);
+    }
     Ok(Some(out))
 }
 
@@ -459,17 +534,24 @@ fn element_section(
     input: &Input<'_>,
     context: &Context,
     stats: &mut InterruptStats,
+    funcs_runs: Option<(u32, &[Range<u32>])>,
 ) -> Result<Option<Vec<u8>>, InterruptError> {
-    if input.range(id::ELEMENT).is_none() {
+    let extra = funcs_runs.map_or(0, |(_, runs)| runs.len() as u32);
+    if input.range(id::ELEMENT).is_none() && extra == 0 {
         return Ok(None);
     }
     let mut reader = input.reader(id::ELEMENT);
     let count = reader.read_var_u32()?;
     // Shifted function indices grow only where a shift crosses a LEB128 boundary.
     let mut out = Vec::with_capacity(input.length(id::ELEMENT));
-    count.encode(&mut out);
+    (count + extra).encode(&mut out);
     for _ in 0..count {
         element_segment(input.bytes, &mut reader, &mut out, context, stats)?;
+    }
+    if let Some((table, runs)) = funcs_runs {
+        for run in runs {
+            encode_identity_element_run(&mut out, table, run.clone());
+        }
     }
     Ok(Some(out))
 }
@@ -710,6 +792,7 @@ pub(super) fn rewrite(
     bytes: &[u8],
     options: &InterruptOptions,
     hints: &[FunctionHints],
+    draft: Option<&RewindMapDraft>,
 ) -> Result<(Vec<u8>, InterruptStats, FunctionMap), InterruptError> {
     let supervised = options.profile == Profile::Supervised;
     let added_imports = options.profile.added_imports();
@@ -740,26 +823,58 @@ pub(super) fn rewrite(
         added_types.push(void_type);
     }
     let function_count = function_section(&input, &mut output, &added_types)?;
-    tables(&input)?;
+    let defined_tables = tables(&input)?;
     memories(&input, &imports, supervised)?;
     let defined_globals = input.reader(id::GLOBAL).read_var_u32()?;
     // The added functions follow the defined ones: the wait wrappers, then the start wrapper.
     let first_added = imports.functions + added_imports + function_count;
     let waits = supervised.then_some([first_added, first_added + 1]);
     let start_wrapper = imported_start.map(|_| first_added + 2 * u32::from(supervised));
+    let total_functions = first_added + added_types.len() as u32;
+    let countdown_global = imports.globals + defined_globals;
+    let fatal_fidx = imports.functions;
     let context = Context {
         imported_functions: imports.functions,
         added_imports,
         waits,
-        checkpoint: code::checkpoint(
-            imports.globals + defined_globals,
-            imports.functions,
-            options.interval,
-        ),
+        checkpoint: code::checkpoint(countdown_global, fatal_fidx, options.interval),
     };
     let globals = global_section(&input, &context, options.interval, &mut stats)?;
     output.set(id::GLOBAL, globals);
-    if let Some(exports) = export_section(&input, &context)? {
+
+    let (extra_exports, funcs_runs, encoded_map) = match draft {
+        Some(draft) => {
+            let funcs_table_idx = imports.tables + defined_tables;
+            output.set(id::TABLE, append_funcs_table(&input, total_functions)?);
+            let final_map = draft.finalize(
+                FinalizeParams {
+                    profile: match options.profile {
+                        Profile::Ordinary => MapProfile::Ordinary,
+                        Profile::Supervised => MapProfile::Supervised,
+                    },
+                    policy: MapPolicy::from_interrupt(options.policy),
+                    interval: options.interval,
+                    total_functions,
+                    imported_functions: imports.functions + added_imports,
+                    fatal_fidx: Some(fatal_fidx),
+                    raw_wait_fidxs: supervised.then_some([fatal_fidx + 1, fatal_fidx + 2]),
+                    start_fidx: start.map(|s| context.shifted(s)),
+                    start_wrapper_fidx: start_wrapper,
+                    countdown_global: Some(countdown_global),
+                    wait_wrappers: waits,
+                    funcs_table_idx,
+                },
+                |fidx| context.shifted(fidx),
+            );
+            let runs = non_hole_runs(total_functions, &final_map.func_holes());
+            let exports = table_exports(draft, funcs_table_idx);
+            let encoded = final_map.encode();
+            (exports, Some((funcs_table_idx, runs)), Some(encoded))
+        }
+        None => (Vec::new(), None, None),
+    };
+
+    if let Some(exports) = export_section(&input, &context, &extra_exports)? {
         output.set(id::EXPORT, exports);
     }
     if let Some(start) = start {
@@ -769,7 +884,10 @@ pub(super) fn rewrite(
             .encode(&mut out);
         output.set(id::START, out);
     }
-    if let Some(elements) = element_section(&input, &context, &mut stats)? {
+    let funcs_runs_ref = funcs_runs
+        .as_ref()
+        .map(|(table, runs)| (*table, runs.as_slice()));
+    if let Some(elements) = element_section(&input, &context, &mut stats, funcs_runs_ref)? {
         output.set(id::ELEMENT, elements);
     }
     let code_input = CodeInput {
@@ -789,5 +907,104 @@ pub(super) fn rewrite(
     }
     stats.branch_hints = hints::count(&moved);
     let functions = FunctionMap::shifted(imports.functions, function_count, added_imports);
-    Ok((output.finish(&input, &moved), stats, functions))
+    Ok((
+        output.finish(&input, &moved, encoded_map.as_deref()),
+        stats,
+        functions,
+    ))
+}
+
+/// Finalizes a standalone `wafflify::transform()` module without interrupt instrumentation:
+/// appends `__wafflify_funcs`, its active identity element runs, all generated table exports,
+/// and the `wafflify.rewind_map` custom section (carrying [`MapProfile::Uninstrumented`]),
+/// preserving existing custom sections (such as `name` and `metadata.code.branch_hint`).
+pub(crate) fn finalize_uninstrumented(
+    bytes: &[u8],
+    draft: &RewindMapDraft,
+    hints: &[FunctionHints],
+) -> Result<Vec<u8>, InterruptError> {
+    let input = Input::read(bytes)?;
+    let mut output = Output {
+        rewritten: Default::default(),
+    };
+    let defined_tables = tables(&input)?;
+    // Count imported tables directly (admitted inputs have 0, keep exact).
+    let mut imported_tables = 0u32;
+    {
+        let mut reader = input.reader(id::IMPORT);
+        let count = reader.read_var_u32()?;
+        for _ in 0..count {
+            reader.skip_string()?;
+            reader.skip_string()?;
+            if matches!(reader.read::<TypeRef>()?, TypeRef::Table(_)) {
+                imported_tables += 1;
+            }
+        }
+    }
+    let funcs_table_idx = imported_tables + defined_tables;
+    let total_functions = draft.total_functions;
+    output.set(id::TABLE, append_funcs_table(&input, total_functions)?);
+    let final_map = draft.finalize(
+        FinalizeParams {
+            profile: MapProfile::Uninstrumented,
+            policy: MapPolicy::Countdown,
+            interval: 0,
+            total_functions,
+            imported_functions: draft.imported_functions,
+            fatal_fidx: None,
+            raw_wait_fidxs: None,
+            start_fidx: draft.start_fidx,
+            start_wrapper_fidx: None,
+            countdown_global: None,
+            wait_wrappers: None,
+            funcs_table_idx,
+        },
+        |fidx| fidx,
+    );
+    let runs = non_hole_runs(total_functions, &final_map.func_holes());
+    let extra_exports = table_exports(draft, funcs_table_idx);
+    let identity_context = Context {
+        imported_functions: draft.imported_functions,
+        added_imports: 0,
+        waits: None,
+        checkpoint: Vec::new(),
+    };
+    let mut stats = InterruptStats::default();
+    if let Some(exports) = export_section(&input, &identity_context, &extra_exports)? {
+        output.set(id::EXPORT, exports);
+    }
+    if let Some(elements) = element_section(
+        &input,
+        &identity_context,
+        &mut stats,
+        Some((funcs_table_idx, &runs)),
+    )? {
+        output.set(id::ELEMENT, elements);
+    }
+    let encoded_map = final_map.encode();
+    let mut out = output.finish(&input, hints, Some(&encoded_map));
+    // Re-attach preserved non-hint custom sections (e.g., `name`) from the transform output.
+    append_non_hint_custom_sections(bytes, &mut out)?;
+    Ok(out)
+}
+
+fn append_non_hint_custom_sections(bytes: &[u8], out: &mut Vec<u8>) -> Result<(), InterruptError> {
+    let mut reader = BinaryReader::new(bytes, 0);
+    reader.read_bytes(HEADER_BYTES)?;
+    while !reader.eof() {
+        let section = reader.read_u8()?;
+        let length = reader.read_var_u32()? as usize;
+        let data = reader.read_bytes(length)?;
+        if section != id::CUSTOM {
+            continue;
+        }
+        let name = BinaryReader::new(data, 0).read_string()?;
+        if name == hints::BRANCH_HINT_SECTION || name == abi::REWIND_MAP_SECTION {
+            continue;
+        }
+        out.push(id::CUSTOM);
+        length.encode(out);
+        out.extend_from_slice(data);
+    }
+    Ok(())
 }

@@ -31,6 +31,7 @@ import { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
 import { TERMINAL_ORDER_BYTES, TERMINAL_OUTPUT_BUFFER_BYTES } from "../browser/terminal-output.js"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
 import { RuntimeService, serviceWorkerSource } from "../browser/worker/source.js"
+import { CompanionModuleCache } from "../interrupt/companion-store.js"
 import {
   CONTROL_GRANT_BYTES,
   CONTROL_GRANT_STATE_BYTES,
@@ -643,6 +644,7 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
       pipeReturns,
       rootDirectories,
       sharedGuests,
+      companions: new CompanionModuleCache({ reservations }),
       terminalOutputs,
       admission,
       commands,

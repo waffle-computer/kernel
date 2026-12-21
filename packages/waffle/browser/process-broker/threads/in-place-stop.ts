@@ -247,6 +247,7 @@ async function waitForCleanUnwind(
   const tracker = startUnwindTracker(deps, child, signal)
   const errors: unknown[] = []
   try {
+    child.companionResponder?.close()
     await child.launch.pending?.acquired
     deps.host.revokeExecAccess(
       child.context.pid,
@@ -333,6 +334,8 @@ function retainGenerationCharges(
 
 function retireOutgoingState(deps: InPlaceStopHost, child: RuntimeChild): void {
   child.stopped = true
+  child.companionResponder?.close()
+  child.continuationPin?.release()
   child.controllerNativeStop?.imageReturned()
   child.output?.retire()
   deps.terminalOutputs.service(child.identity.rootPid)

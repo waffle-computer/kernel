@@ -56,6 +56,7 @@ export interface RewindInterruptWitness {
 export interface ContinuationProbe {
   readonly reserveSignal?: number
   readonly failParentRewind?: boolean
+  readonly companionDeadlineMs?: number
   readonly gate?: SharedArrayBuffer
   readonly capture?: boolean
   readonly beforeFinish?: boolean
@@ -105,6 +106,8 @@ export interface RestoreSource {
   }
   readonly control: SharedArrayBuffer
   readonly snapshot: CapturedImage
+  readonly companionModule?: WebAssembly.Module
+  readonly lazyOrdinals?: readonly number[]
 }
 
 export interface RuntimeWorkerRequest {
@@ -113,6 +116,9 @@ export interface RuntimeWorkerRequest {
     readonly executable: string
     readonly restore?: RestoreSource
     readonly probe?: ContinuationProbe
+    readonly lazyOrdinals?: readonly number[]
+    readonly wholeCompanionModule?: WebAssembly.Module
+    readonly companionTransfer?: SharedArrayBuffer
   }
   readonly controlGrant: SharedControlGrant
   /** Broker-owned latest actual memory sample, never a limit or a real-time guarantee. */
@@ -194,6 +200,9 @@ export type RuntimeWorkerMessage =
       message: string
       marked: boolean
     }
+  | { type: typeof WorkerMessageType.COMPANION_PREPARE; requestId: number }
+  | { type: typeof WorkerMessageType.COMPANION_ACK; requestId: number; chunkSeq: number }
+  | { type: typeof WorkerMessageType.COMPANION_CANCEL; requestId: number }
   | WorkerProcessMessage
   | WorkerLifetimeReply
   /** The Worker of an `exec` has the program's memory, or `errno` says why not. */

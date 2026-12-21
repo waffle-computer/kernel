@@ -102,6 +102,7 @@ export function abortThreadImage(
   if (record.posted) return undefined
   if (worker.thread !== record) return record.abortSettling
   worker.state = ThreadWorkerState.STOPPING
+  record.companionResponder?.close()
   let ownerRetire: Promise<void> | undefined
   try {
     main.attachments?.detach(record, DetachWitness.UNPOSTED)
@@ -411,6 +412,7 @@ function threadLeft(
 ): void {
   const { worker } = record
   if (worker.thread !== record) return
+  record.companionResponder?.close()
   worker.thread = undefined
   const { rootPid } = main.identity
   if (proven) host.pipeReturns.imageStopped(rootPid, record)

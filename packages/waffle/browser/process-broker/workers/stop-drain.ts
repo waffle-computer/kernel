@@ -31,6 +31,7 @@ export function requestMappedBytes(request: RuntimeWorkerRequest): number {
     parkLane,
     copyControl,
     execCompletion,
+    continuation,
   } = request
   const buffers = [
     filesystem.sab,
@@ -41,6 +42,7 @@ export function requestMappedBytes(request: RuntimeWorkerRequest): number {
     parkLane,
     copyControl,
     execCompletion,
+    continuation?.companionTransfer,
   ]
   let total = 0
   for (const buffer of buffers) {

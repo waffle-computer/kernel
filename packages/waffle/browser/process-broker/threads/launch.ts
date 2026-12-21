@@ -1,4 +1,9 @@
 import { closeStopAdmission } from "../../../core/control/bootstrap-claim.ts"
+import {
+  continuationImageOf,
+  type CompanionModuleCache,
+} from "../../../interrupt/companion-store.js"
+import { CompanionTransferResponder } from "../continuation/companion-transfer.js"
 import { probeFork } from "../continuation/hooks.js"
 import { ProcessErrno, ProcessError } from "../../../proc/types.js"
 import { MAX_PROCESS_THREADS } from "../../../core/control/thread-limits.js"
@@ -70,6 +75,7 @@ export { stopExecSiblings, stopThreadImages } from "./stop.js"
 /** What the thread component borrows from `ProcessImages` and its broker. */
 export interface ThreadLaunchHost {
   readonly reservations: RuntimeReservations
+  readonly companions: CompanionModuleCache
   readonly threadParks: ThreadParkManager
   readonly socketLanes: SocketLaneManager
   /** The page-owned outbound records: each image runs with its process's. */
@@ -465,7 +471,7 @@ function publishThreadImage(
     | undefined
   const graphics = posted[AttachmentName.GRAPHICS] as GraphicsConnection | undefined
   const sibling = record.sibling!
-  const continuation = main.continuation && { executable: main.context.request.executable }
+  const continuation = buildThreadContinuation(host, main, record, shared)
   const request: RuntimeWorkerRequest = {
     ...shared.launch!.request,
     ...(owner ? { processOwner: owner.channel } : {}),
@@ -549,6 +555,42 @@ function publishThreadImage(
   )
 }
 
+/** Build continuation metadata and warm/cold companion transport for a secondary thread. */
+function buildThreadContinuation(
+  host: ThreadLaunchHost,
+  main: RuntimeChild,
+  record: ThreadImageRecord,
+  shared: SharedGuestImages,
+): RuntimeWorkerRequest["continuation"] {
+  if (!main.continuation) return undefined
+  const executable = main.context.request.executable
+  const module = shared.launch!.request.module
+  const image = continuationImageOf(module)
+  if (!image || image.lazyOrdinals.length === 0) return { executable }
+  const warm = host.companions.getCached(module)
+  if (warm) {
+    return { executable, lazyOrdinals: image.lazyOrdinals, wholeCompanionModule: warm }
+  }
+  const responder = new CompanionTransferResponder(
+    host.reservations,
+    record.threadPark,
+    (signal) => {
+      const hooks = host.images.continuationHooks?.()
+      return host.companions.prepareWhole(module, {
+        hook: hooks?.companionSynthesize,
+        signal,
+        deadlineMs: hooks?.companionDeadlineMs,
+      })
+    },
+  )
+  record.companionResponder = responder
+  return {
+    executable,
+    lazyOrdinals: image.lazyOrdinals,
+    companionTransfer: responder.sab,
+  }
+}
+
 /** The process memory for a Worker's first thread, or for a later one. */
 function workerMemory({ alias, launch }: ThreadWorkerRecord): WebAssembly.Memory {
   return launch === 1 ? alias.transfer().memory : alias.reuse()
@@ -568,6 +610,11 @@ function threadMessage(
     case WorkerMessageType.CAPTURE:
       if (main.continuation && record.ownerImage)
         host.images.captured?.(record.ownerImage, data.snapshot)
+      return
+    case WorkerMessageType.COMPANION_PREPARE:
+    case WorkerMessageType.COMPANION_ACK:
+    case WorkerMessageType.COMPANION_CANCEL:
+      record.companionResponder?.receive(data)
       return
     case WorkerMessageType.THREAD_STARTED:
       record.entered = true

@@ -63,6 +63,7 @@ export async function stopFormerMainImage(
   deps: Pick<MainStopHost, "filesystem" | "host">,
   child: RuntimeChild,
 ): Promise<void> {
+  child.companionResponder?.close()
   await revokeMainAttachments(child)
   await terminateMainImage(deps.host, child)
   if (!(await child.workerImage!.exitProof())) throw new Error("exec main Worker exit is unproven")
@@ -82,6 +83,8 @@ export function stopMainUnproven(
   deps: Pick<MainStopHost, "lifetimes" | "pipeReturns">,
   child: MainImage,
 ): void {
+  child.companionResponder?.close()
+  child.continuationPin?.release()
   deps.lifetimes.workerStopped(child.transport.lifetime, false)
   deps.pipeReturns.imageUnproven(child.identity.rootPid, child.directoryToken)
   deps.pipeReturns.workerExited(child.physicalWorker, false)
@@ -220,6 +223,7 @@ export function runMainPhysicalStop(
   child: RuntimeChild,
   replacing: boolean,
 ): Promise<void> {
+  child.companionResponder?.close()
   deps.pipeReturns.imageStopping(child.identity.rootPid, child.directoryToken)
   deps.host.revokeExecAccess(
     child.context.pid,
@@ -260,6 +264,7 @@ export function runMainPhysicalStop(
     const unmapped = settleMainUnmapping(deps, child, replacing)
     if (unmapped) deps.unproven.retain(child, unmapped)
     if (deps.children.get(child.context.pid) === child) deps.children.delete(child.context.pid)
+    child.continuationPin?.release()
     // Its accepted bytes stay with the root; its unused credit returns to other writers.
     child.output?.retire()
     deps.terminalOutputs.service(child.identity.rootPid)
@@ -326,6 +331,8 @@ export function abortMainChildStartup(
   child: RuntimeChild,
 ): void {
   child.failed = true
+  child.companionResponder?.close()
+  child.continuationPin?.release()
   child.attachments?.detach(MAIN_THREAD, DetachWitness.UNPOSTED)
   child.attachments?.retire()
   if (child.sharedGuest && !child.sharedGuest.memory && !child.sharedGuest.retiring)

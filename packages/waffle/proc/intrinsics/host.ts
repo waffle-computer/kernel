@@ -2,6 +2,7 @@ import {
   atomicsCompareExchange,
   atomicsLoad,
   descriptor,
+  isInstance,
   objectFreeze,
   reflectApply as apply,
   objectGetPrototypeOf,
@@ -499,7 +500,41 @@ export function wasmMemoryByteLengthReader(memory: WebAssembly.Memory): () => nu
 const wasm: typeof WebAssembly & { Exception?: abstract new (...args: never[]) => object } =
   WebAssembly
 export const WasmExceptionConstructor = wasm.Exception
+export const WasmModuleConstructor = WebAssembly.Module
+export const WasmInstanceConstructor = WebAssembly.Instance
 export const wasmModuleImports = WebAssembly.Module.imports
+const wasmModuleExportsMethod = WebAssembly.Module.exports
+export function wasmModuleExports(module: WebAssembly.Module) {
+  return apply(wasmModuleExportsMethod, WasmModuleConstructor, [module])
+}
+function prototypeGetter(target: object | null, name: string): (() => unknown) | undefined {
+  for (let current = target; current; current = objectGetPrototypeOf(current)) {
+    const found = descriptor(current, name)?.get
+    if (found) return found
+  }
+  return undefined
+}
+const wasmInstanceExportsGetter = prototypeGetter(WebAssembly.Instance.prototype, "exports")
+export function wasmInstanceExports(
+  instance: WebAssembly.Instance,
+): WebAssembly.Instance["exports"] {
+  if (wasmInstanceExportsGetter && isInstance(instance, WasmInstanceConstructor)) {
+    return apply(
+      wasmInstanceExportsGetter,
+      instance,
+      noArguments,
+    ) as WebAssembly.Instance["exports"]
+  }
+  return instance.exports
+}
+const wasmTableSetMethod = WebAssembly.Table.prototype.set
+const wasmTableLengthGetter = prototypeGetter(WebAssembly.Table.prototype, "length")!
+export function wasmTableSet(table: WebAssembly.Table, index: number, value: unknown): void {
+  apply(wasmTableSetMethod, table, [index, value])
+}
+export function wasmTableLength(table: WebAssembly.Table): number {
+  return apply(wasmTableLengthGetter, table, noArguments)
+}
 
 export const PromiseConstructor = Promise
 const abortedGetter = descriptor(AbortSignal.prototype, "aborted")!.get!

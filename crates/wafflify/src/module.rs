@@ -92,12 +92,18 @@ pub struct Module<'a> {
     pub table_members: Vec<Vec<u32>>,
     /// Initial size of each table.
     pub table_sizes: Vec<u64>,
+    /// Exact declared limits `(minimum, maximum)` of each table.
+    pub table_limits: Vec<(u32, Option<u32>)>,
     /// The candidates of `call_ref`: see [`REFERENCED_FUNCTIONS`].
     pub referenced: Vec<u32>,
     /// Number of globals, imported and defined.
     pub globals: u32,
+    /// `(ValType, mutable)` for every global in index order (imported then defined).
+    pub global_types: Vec<(ValType, bool)>,
     /// Types of defined mutable numeric globals, which the root wrapper saves.
     pub saved_globals: Vec<ValType>,
+    /// Number of tags, imported and defined.
+    pub tag_count: u32,
     /// Number of types in the type section.
     pub type_count: u32,
     pub code_section: Range<u64>,
@@ -176,10 +182,13 @@ pub fn scan_with_profile(
         calls: Vec::new(),
         table_members: Vec::new(),
         table_sizes: Vec::new(),
+        table_limits: Vec::new(),
         referenced: Vec::new(),
         globals: 0,
+        global_types: Vec::new(),
         global_functions: Vec::new(),
         saved_globals: Vec::new(),
+        tag_count: 0,
         type_count: 0,
         code_section: 0..0,
         admission: Admission::default(),
@@ -190,6 +199,7 @@ pub fn scan_with_profile(
         start_section: None,
         suspend: None,
         root: None,
+        rewind_map_offset: None,
     };
     for payload in Parser::new(0).parse_all(bytes) {
         scanner.payload(payload?)?;
@@ -219,9 +229,12 @@ pub fn scan_with_profile(
         calls: scanner.calls,
         table_members: scanner.table_members,
         table_sizes: scanner.table_sizes,
+        table_limits: scanner.table_limits,
         referenced: scanner.referenced,
         globals: scanner.globals,
+        global_types: scanner.global_types,
         saved_globals: scanner.saved_globals,
+        tag_count: scanner.tag_count,
         type_count: scanner.type_count,
         code_section: scanner.code_section,
         module_bytes: bytes.len(),
@@ -242,11 +255,14 @@ struct Scanner<'a> {
     calls: Vec<Vec<Call>>,
     table_members: Vec<Vec<u32>>,
     table_sizes: Vec<u64>,
+    table_limits: Vec<(u32, Option<u32>)>,
     referenced: Vec<u32>,
     globals: u32,
+    global_types: Vec<(ValType, bool)>,
     /// Per global: the functions its initializer names, or `None` when the host chooses it.
     global_functions: Vec<Option<Vec<u32>>>,
     saved_globals: Vec<ValType>,
+    tag_count: u32,
     type_count: u32,
     code_section: Range<u64>,
     admission: Admission,
@@ -257,6 +273,7 @@ struct Scanner<'a> {
     /// The input's `wafflify.suspend` import: its function index and byte offset.
     suspend: Option<(u32, u64)>,
     root: Option<u32>,
+    rewind_map_offset: Option<u64>,
 }
 
 impl<'a> Scanner<'a> {
@@ -290,6 +307,10 @@ impl<'a> Scanner<'a> {
             }
             Payload::TableSection(reader) => self.table_section(reader),
             Payload::MemorySection(reader) => self.memory_section(reader),
+            Payload::TagSection(reader) => {
+                self.tag_count += reader.count();
+                Ok(())
+            }
             Payload::GlobalSection(reader) => self.global_section(reader),
             Payload::ExportSection(reader) => self.export_section(reader),
             Payload::StartSection { func, range } => {
@@ -316,6 +337,9 @@ impl<'a> Scanner<'a> {
                 Ok(())
             }
             Payload::CustomSection(reader) => {
+                if self.side == Side::Input && reader.name() == abi::REWIND_MAP_SECTION {
+                    self.rewind_map_offset.get_or_insert(reader.range().start);
+                }
                 if let KnownCustom::Name(names) = reader.as_known() {
                     self.name_section(names);
                 }
@@ -438,13 +462,17 @@ impl<'a> Scanner<'a> {
                 }
                 TypeRef::Global(global) => {
                     self.globals += 1;
+                    self.global_types
+                        .push((global.content_type, global.mutable));
                     self.global_functions.push(None);
                     if global.mutable {
                         let detail = format!("{}.{}", import.module, import.name);
                         self.reject(Rule::ImportedMutableGlobal, detail, offset);
                     }
                 }
-                TypeRef::Tag(_) => {}
+                TypeRef::Tag(_) => {
+                    self.tag_count += 1;
+                }
             }
         }
         Ok(())
@@ -514,6 +542,8 @@ impl<'a> Scanner<'a> {
         }
         self.table_members.push(Vec::new());
         self.table_sizes.push(table.initial);
+        self.table_limits
+            .push((table.initial as u32, table.maximum.map(|max| max as u32)));
     }
 
     fn table_section(
@@ -593,6 +623,8 @@ impl<'a> Scanner<'a> {
                 sections.global(&global);
             }
             self.globals += 1;
+            self.global_types
+                .push((global.ty.content_type, global.ty.mutable));
             let functions = self.constant_functions(&global.init_expr)?;
             if let Some(functions) = &functions {
                 self.referenced.extend_from_slice(functions);
@@ -632,7 +664,13 @@ impl<'a> Scanner<'a> {
             }
             match export.kind {
                 ExternalKind::Table => {
-                    self.reject(Rule::ExportedTable, String::from(export.name), offset);
+                    let generated = self.side == Side::Output
+                        && (export.name == abi::COPIES_TABLE_EXPORT
+                            || export.name == abi::FUNCS_TABLE_EXPORT
+                            || export.name.starts_with(abi::GUEST_TABLE_EXPORT_PREFIX));
+                    if !generated {
+                        self.reject(Rule::ExportedTable, String::from(export.name), offset);
+                    }
                 }
                 ExternalKind::Func | ExternalKind::FuncExact => self.referenced.push(export.index),
                 _ => {}
@@ -654,7 +692,10 @@ impl<'a> Scanner<'a> {
                 self.root = Some(export.index);
             }
             // Imports come first, so the suspend import is known here.
-            if self.suspend.is_some() && abi::PASS_EXPORTS.contains(&export.name) {
+            if self.suspend.is_some()
+                && (abi::PASS_EXPORTS.contains(&export.name)
+                    || export.name.starts_with(abi::RESERVED_EXPORT_PREFIX))
+            {
                 let detail = format!("the input already exports `{}`", export.name);
                 self.reject(Rule::IntrinsicAfterPass, detail, offset);
             }
@@ -780,6 +821,13 @@ impl<'a> Scanner<'a> {
         let Some((suspend, offset)) = self.suspend else {
             return;
         };
+        if let Some(map_offset) = self.rewind_map_offset {
+            let detail = format!(
+                "the input already contains a `{}` custom section",
+                abi::REWIND_MAP_SECTION
+            );
+            self.reject(Rule::IntrinsicAfterPass, detail, map_offset);
+        }
         if let Some(start_offset) = self
             .start_section
             .filter(|_| self.profile != Profile::Threaded)

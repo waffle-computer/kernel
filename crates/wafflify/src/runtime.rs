@@ -140,6 +140,9 @@ pub struct PassFunctions {
     /// The shared push and pop helpers, with `record_helpers`.
     pub push: u32,
     pub pop: u32,
+    /// Indexed global accessor functions, before layout helpers.
+    pub accessors_base: u32,
+    pub accessors_count: u32,
     /// The first layout helper: helpers come in pairs, save then restore.
     pub layouts: u32,
     /// The optional thread wrapper, immediately followed by its rewind adapter.
@@ -187,6 +190,7 @@ impl PassFunctions {
         } else {
             0
         };
+        let layouts = functions + ALWAYS + record;
         PassFunctions {
             leaf: functions,
             root: functions + 1,
@@ -197,7 +201,9 @@ impl PassFunctions {
             pop_chunk: functions + 6,
             push: functions + ALWAYS,
             pop: functions + ALWAYS + 1,
-            layouts: functions + ALWAYS + record,
+            accessors_base: layouts,
+            accessors_count: 0,
+            layouts,
             thread: None,
         }
     }
@@ -205,6 +211,14 @@ impl PassFunctions {
     pub fn with_thread(mut self) -> Self {
         self.thread = Some(self.layouts);
         self.layouts += THREAD_NAMES.len() as u32;
+        self.accessors_base = self.layouts;
+        self
+    }
+
+    pub fn with_accessors(mut self, count: u32) -> Self {
+        self.accessors_base = self.layouts;
+        self.accessors_count = count;
+        self.layouts += count;
         self
     }
 
@@ -353,21 +367,27 @@ impl Shared {
         Ok(largest)
     }
 
-    /// The save and restore helpers of a layout, created on first use. A layout with a
-    /// reference is an error: a record can't hold one.
-    pub fn layout_helpers(&mut self, layout: &[ValType]) -> Result<(u32, u32), RuntimeError> {
+    /// The layout ID of a layout, created on first use. A layout with a reference is an error:
+    /// a record can't hold one.
+    pub fn layout_id(&mut self, layout: &[ValType]) -> Result<u32, RuntimeError> {
         payload_bytes(layout)?;
         let key = signature_key(layout, &[])?;
-        let index = match self.layout_index.get(&key) {
-            Some(index) => *index,
+        match self.layout_index.get(&key) {
+            Some(index) => Ok(*index),
             None => {
                 self.check_chunk_class(record_bytes(layout)?);
                 let index = self.layouts.len() as u32;
                 self.layouts.push(Vec::from(layout));
                 self.layout_index.insert(key, index);
-                index
+                Ok(index)
             }
-        };
+        }
+    }
+
+    /// The save and restore helpers of a layout, created on first use. A layout with a
+    /// reference is an error: a record can't hold one.
+    pub fn layout_helpers(&mut self, layout: &[ValType]) -> Result<(u32, u32), RuntimeError> {
+        let index = self.layout_id(layout)?;
         let save = self.functions.layout_helper(index);
         Ok((save, save + 1))
     }
@@ -783,9 +803,9 @@ pub fn leaf(shared: &Shared) -> Function {
 }
 
 /// The wrapper for either WASI root. In REWIND it pops the globals image and restores the globals first.
-/// It marks the instance started and calls the root: in REWIND its rewind copy, given as (index,
-/// type), and otherwise `original`. A root outside the closure has no copy and is never rewound
-/// into. Afterwards:
+/// It marks the instance started and calls the root: in REWIND its rewind copy through
+/// `__wafflify_copies` given as `(ordinal, type_index, copies_table)`, and otherwise `original`.
+/// A root outside the closure has no copy and is never rewound into. Afterwards:
 /// - NORMAL returns the root's results;
 /// - CAPTURE pushes the globals image, writes the arena's top fields and sets CAPTURED;
 /// - FAILED returns zeros, and the runner reports the exhausted arena;
@@ -793,7 +813,7 @@ pub fn leaf(shared: &Shared) -> Function {
 pub fn root(
     shared: &Shared,
     original: u32,
-    copy: Option<(u32, u32)>,
+    copy: Option<(u32, u32, u32)>,
     params: &[ValType],
     results: &[ValType],
     saved_globals: &[(u32, ValType)],
@@ -849,11 +869,15 @@ pub fn root(
     for index in 0..params.len() as u32 {
         code.push(Instruction::LocalGet(index));
     }
-    if let Some((copy, ty)) = copy {
+    if let Some((ordinal, ty, copies_table)) = copy {
         mode_is(&mut code, g, Mode::Rewind, true);
         code.extend([
             Instruction::If(BlockType::FunctionType(ty)),
-            Instruction::Call(copy),
+            Instruction::I32Const(ordinal as i32),
+            Instruction::CallIndirect {
+                type_index: ty,
+                table_index: copies_table,
+            },
             Instruction::Else,
         ]);
     }
@@ -1017,6 +1041,110 @@ pub fn rewind(shared: &Shared) -> Function {
 
 pub fn getter(global: u32) -> Function {
     function(0, vec![Instruction::GlobalGet(global)])
+}
+
+/// Emits a `br_table` dispatch over `globals` selecting `slot_param`, invoking `emit_case` for
+/// each global index; an out-of-range slot traps.
+fn dispatch_globals(
+    slot_param: u32,
+    globals: &[u32],
+    mut emit_case: impl FnMut(&mut Vec<Instruction<'static>>, u32),
+) -> Function {
+    let mut code = Vec::new();
+    let count = globals.len();
+    if count == 1 {
+        code.push(Instruction::LocalGet(slot_param));
+        trap_if(&mut code);
+        emit_case(&mut code, globals[0]);
+        return function(0, code);
+    }
+    // Outer block $trap, then one block per slot so br_table target `i` lands at case `i`.
+    code.push(Instruction::Block(BlockType::Empty));
+    for _ in 0..count {
+        code.push(Instruction::Block(BlockType::Empty));
+    }
+    code.push(Instruction::LocalGet(slot_param));
+    let targets: Vec<u32> = (0..count as u32).collect();
+    code.push(Instruction::BrTable(
+        alloc::borrow::Cow::Owned(targets),
+        count as u32,
+    ));
+    for &global in globals {
+        code.push(Instruction::End);
+        emit_case(&mut code, global);
+        code.push(Instruction::Return);
+    }
+    code.push(Instruction::End);
+    code.push(Instruction::Unreachable);
+    function(0, code)
+}
+
+/// Indexed scalar global getter `(slot: i32) -> T`.
+pub fn global_getter(globals: &[u32]) -> Function {
+    dispatch_globals(0, globals, |code, global| {
+        code.push(Instruction::GlobalGet(global));
+    })
+}
+
+/// Indexed scalar global setter `(val: T, slot: i32)` so callers push `slot` after `val` without
+/// stack shuffling.
+pub fn global_setter(globals: &[u32]) -> Function {
+    dispatch_globals(1, globals, |code, global| {
+        code.push(Instruction::LocalGet(0));
+        code.push(Instruction::GlobalSet(global));
+    })
+}
+
+/// Indexed `v128` global lane getter `(slot: i32) -> i64` for `lane` in `{0, 1}`.
+pub fn global_v128_getter_lane(globals: &[u32], lane: u8) -> Function {
+    dispatch_globals(0, globals, |code, global| {
+        code.push(Instruction::GlobalGet(global));
+        code.push(Instruction::I64x2ExtractLane(lane));
+    })
+}
+
+/// Indexed `v128` global setter `(slot: i32, lo: i64, hi: i64)`.
+pub fn global_v128_setter(globals: &[u32]) -> Function {
+    dispatch_globals(0, globals, |code, global| {
+        code.push(Instruction::V128Const(0));
+        code.push(Instruction::LocalGet(1));
+        code.push(Instruction::I64x2ReplaceLane(0));
+        code.push(Instruction::LocalGet(2));
+        code.push(Instruction::I64x2ReplaceLane(1));
+        code.push(Instruction::GlobalSet(global));
+    })
+}
+
+/// Internal companion helper `(slot: i32) -> v128` recombining `get_v128_lo` and `get_v128_hi`.
+pub fn companion_v128_get(get_lo: u32, get_hi: u32) -> Function {
+    function(
+        0,
+        vec![
+            Instruction::V128Const(0),
+            Instruction::LocalGet(0),
+            Instruction::Call(get_lo),
+            Instruction::I64x2ReplaceLane(0),
+            Instruction::LocalGet(0),
+            Instruction::Call(get_hi),
+            Instruction::I64x2ReplaceLane(1),
+        ],
+    )
+}
+
+/// Internal companion helper `(val: v128, slot: i32)` splitting into `(slot, lo, hi)` for
+/// `set_v128`.
+pub fn companion_v128_set(set_v128: u32) -> Function {
+    function(
+        0,
+        vec![
+            Instruction::LocalGet(1),
+            Instruction::LocalGet(0),
+            Instruction::I64x2ExtractLane(0),
+            Instruction::LocalGet(0),
+            Instruction::I64x2ExtractLane(1),
+            Instruction::Call(set_v128),
+        ],
+    )
 }
 
 /// Pages in each grown chunk of a module whose largest record is `largest_record` bytes: room

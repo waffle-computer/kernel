@@ -1,9 +1,17 @@
 import { expect, test } from "bun:test"
+import {
+  buildCompanionImports,
+  copiesTableOf,
+  emptyInstalledLazySlots,
+  installLazySlots,
+  instantiateBoundCompanion,
+} from "../browser/worker/companion.js"
 import { InterruptProfile } from "../core/interrupt-profile.js"
 import { sha256Hex } from "../interrupt/admitted-store.js"
 import { ContinuationAbi as abi } from "../interrupt/continuation-abi.js"
 import { InterruptModuleCache, compileInterruptibleOwned } from "../interrupt/loader-internal.js"
-import { loadWafflify } from "../interrupt/wafflify.js"
+import { extractRewindMap, lazyOrdinalsOf } from "../interrupt/rewind-map.js"
+import { loadWafflify, loadWafflifyCompanion } from "../interrupt/wafflify.js"
 import { defaultSharedMemoryPlatform } from "../memory/platform.js"
 import { SharedMemoryLedger } from "../memory/reservations.js"
 import {
@@ -26,6 +34,7 @@ import { threadedForkSource } from "./fixtures/wafflify-threaded.js"
 
 const profile = InterruptProfile.Supervised
 const prepare = await loadWafflify()
+const synthesizeCompanion = await loadWafflifyCompanion()
 const input = await threadedForkSource()
 const output = prepare(input, profile)
 const guard = 70000
@@ -46,6 +55,7 @@ interface Image extends WebAssembly.Exports {
 
 function instantiate(
   module: WebAssembly.Module,
+  companion?: { readonly module: WebAssembly.Module; readonly ordinals: readonly number[] },
   copy?: Uint8Array,
   cancel = false,
   resume?: () => number,
@@ -60,6 +70,14 @@ function instantiate(
   function unexpected(): never {
     throw new Error("unexpected wait or spawn")
   }
+  const fatal = () => {
+    gates++
+    return Number(cancel)
+  }
+  const wait64 = () => {
+    waits++
+    return 1
+  }
   const instance = new WebAssembly.Instance(module, {
     env: { memory },
     wasi: { "thread-spawn": unexpected },
@@ -70,21 +88,31 @@ function instantiate(
       },
     },
     runtime_proc: {
-      __waffle_fatal() {
-        gates++
-        return Number(cancel)
-      },
+      __waffle_fatal: fatal,
       fork_resume: resume ?? unexpected,
       __waffle_wait32: unexpected,
-      __waffle_wait64() {
-        waits++
-        return 1
-      },
+      __waffle_wait64: wait64,
     },
   })
   expect(gates).toBe(1)
   expect(words[guard / 4]).toBe(2)
+  if (companion && companion.ordinals.length > 0) {
+    const imports = buildCompanionImports(instance, {
+      memory,
+      fatal,
+      wait32: unexpected,
+      wait64,
+    })
+    const bound = instantiateBoundCompanion(companion.module, imports, companion.ordinals)
+    installLazySlots(copiesTableOf(instance)!, bound, emptyInstalledLazySlots())
+  }
   return { bytes, words, exits, image: instance.exports as Image, waits: () => waits }
+}
+
+function buildCompanion(preparedBytes: Uint8Array) {
+  const ordinals = lazyOrdinalsOf(extractRewindMap(preparedBytes))
+  const { bytes: companionBytes } = synthesizeCompanion(preparedBytes)
+  return { module: new WebAssembly.Module(companionBytes), ordinals }
 }
 
 const roots = [
@@ -103,7 +131,8 @@ test.each(roots)(
       address: guard,
       complete: 2,
     })
-    const parent = instantiate(module)
+    const companion = buildCompanion(bytes)
+    const parent = instantiate(module, companion)
     parent.words.set([threadStack, threadTls, 1, 9], argument / 4)
     if (thread) parent.image.wasi_thread_start(tid, argument)
     else parent.image._start()
@@ -114,7 +143,7 @@ test.each(roots)(
     parent.words.fill(0, argument / 4, argument / 4 + 4)
     parent.bytes[65536] = 99
     parent.bytes[65600] = 88
-    const child = instantiate(module, parent.bytes)
+    const child = instantiate(module, companion, parent.bytes)
     for (const { image, bytes, words } of [parent, child]) {
       if (thread) image.__wafflify_rewind_thread(arena, tid, argument)
       else {
@@ -131,20 +160,23 @@ test.each(roots)(
     }
     expect(parent.waits()).toBe(1)
     expect(child.waits()).toBe(0)
-    expect(() => instantiate(module, child.bytes, true)).toThrow(WebAssembly.RuntimeError)
+    expect(() => instantiate(module, companion, child.bytes, true)).toThrow(
+      WebAssembly.RuntimeError,
+    )
   },
 )
 
 test("capture precedes both child exit and ordinary pthread cleanup", async () => {
   const { bytes, receipt } = prepare(await threadedForkSource(false, true), profile)
   const module = await compileInterruptibleOwned(bytes, profile, { prepared: receipt })
+  const companion = buildCompanion(bytes)
   let resumed = 0
-  const parent = instantiate(module, undefined, false, () => ++resumed)
+  const parent = instantiate(module, companion, undefined, false, () => ++resumed)
   parent.words.set([threadStack, threadTls, 1, 9], argument / 4)
   parent.image.wasi_thread_start(tid, argument)
   expect(resumed).toBe(0)
   expect(parent.words[5]).toBe(0)
-  const child = instantiate(module, parent.bytes, false, () => {
+  const child = instantiate(module, companion, parent.bytes, false, () => {
     resumed++
     return 0
   })

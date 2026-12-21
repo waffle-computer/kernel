@@ -5,7 +5,8 @@ mod common;
 mod oracle;
 
 use common::{SUSPEND, module, operators, program};
-use oracle::{End, assert_bodies_fit, rewind_body_sizes, round_trip};
+use oracle::{End, assert_bodies_fit, round_trip};
+use wafflify::lazy::{SynthesisOptions, TargetOrdinals, synthesize_companion};
 use wafflify::{
     OPTIMIZING_TIER_MAX_BODY_BYTES, OUTLINE_ABOVE, SPLIT_COPIES_ABOVE, TransformError,
     TransformOptions, transform,
@@ -99,7 +100,16 @@ fn reference_locals_in_a_split_function() {
         ..TransformOptions::default()
     };
     let output = transform(&input, &split).expect("transform");
-    assert!(output.stats.split_copies > 0, "every copy is split");
+    let companion = synthesize_companion(
+        &output.bytes,
+        TargetOrdinals::All,
+        &SynthesisOptions {
+            split_copies_above: 0,
+            outline_above: OUTLINE_ABOVE,
+        },
+    )
+    .expect("companion");
+    assert!(companion.split_copies > 0, "every lazy copy is split");
     let (expected, forks) = round_trip(&input);
     assert!(
         matches!(expected.end, End::Returned(_)),
@@ -685,8 +695,10 @@ fn normal_bodies_add_only_a_capture_after_each_site() {
     );
 }
 
-/// Every mode test is hinted not taken, the hints point at those `if`s, and an input's own
-/// hints (whose offsets the pass invalidates) are replaced, with copies whole and split.
+/// Only normal-path mode tests are hinted not taken (`if` in per-site bodies and normal-outlined
+/// regions, `br_if` in compact bodies). Rewind copies, split prologues, resume bodies and
+/// rewind-outlined regions carry zero hints, zero-hint functions are omitted from
+/// `metadata.code.branch_hint`, and an input's own hints are replaced.
 #[test]
 fn mode_tests_are_hinted_not_taken() {
     let input = program(
@@ -695,6 +707,9 @@ fn mode_tests_are_hinted_not_taken() {
                 (call $log (call $fork))
                 (local.set 0 (i32.add (local.get 0) (i32.const 1)))
                 (br_if $again (i32.lt_u (local.get 0) (i32.const 3)))))
+          (func $compact
+            (call $log (call $fork))
+            (call $log (call $fork)))
           (func $hinted (param i32)
             local.get 0
             (@metadata.code.branch_hint "\01") if
@@ -706,16 +721,52 @@ fn mode_tests_are_hinted_not_taken() {
         split_copies_above: 0,
         ..TransformOptions::default()
     };
-    for options in [TransformOptions::default(), split] {
+    let outlined = TransformOptions {
+        split_copies_above: 0,
+        outline_above: 0,
+        ..TransformOptions::default()
+    };
+    for options in [TransformOptions::default(), split, outlined] {
         let output = transform(&input, &options).expect("transform");
         assert!(output.stats.branch_hints > 0);
+        let entries = branch_hint_entries(&output.bytes);
+        assert!(
+            entries.iter().all(|(_, count)| *count > 0),
+            "empty hint entries in {entries:?}"
+        );
         let hinted = hinted_instructions(&output.bytes);
         assert_eq!(hinted.len(), output.stats.branch_hints as usize);
         for (function, offset, taken, instruction) in hinted {
+            assert!(
+                !output.stats.is_rewind_function(function),
+                "rewind function {function} must not carry branch hints"
+            );
             assert!(!taken, "function {function} offset {offset} hinted taken");
-            assert_eq!(instruction, "if", "function {function} offset {offset}");
+            assert!(
+                matches!(instruction, "if" | "br_if"),
+                "function {function} offset {offset} pointed at {instruction}"
+            );
         }
     }
+}
+
+/// Every `(function, hint_count)` record in `metadata.code.branch_hint`.
+fn branch_hint_entries(wasm: &[u8]) -> Vec<(u32, usize)> {
+    use wasmparser::{KnownCustom, Payload};
+    let mut entries = Vec::new();
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        let Payload::CustomSection(reader) = payload.expect("parse") else {
+            continue;
+        };
+        let KnownCustom::BranchHints(section) = reader.as_known() else {
+            continue;
+        };
+        for function in section {
+            let function = function.expect("hinted function");
+            entries.push((function.func, function.hints.count() as usize));
+        }
+    }
+    entries
 }
 
 /// Each branch hint as (function, offset, taken, the hinted instruction's name).
@@ -765,16 +816,445 @@ fn hinted_instructions(wasm: &[u8]) -> Vec<(u32, u32, bool, &'static str)> {
                 if position - start != u64::from(offset) {
                     continue;
                 }
-                name = if matches!(operator, Operator::If { .. }) {
-                    "if"
-                } else {
-                    "other"
+                name = match operator {
+                    Operator::If { .. } => "if",
+                    Operator::BrIf { .. } => "br_if",
+                    _ => "other",
                 };
                 break;
             }
             (function, offset, taken, name)
         })
         .collect()
+}
+
+/// Every `BrTable` in defined function `index` as `(targets, default, outer_trap_depth)`, along
+/// with whether closing the outermost block immediately reaches `Unreachable`.
+fn function_br_tables(wasm: &[u8], index: u32) -> (bool, Vec<(Vec<u32>, u32, u32)>) {
+    use wasmparser::{Payload, TypeRef};
+    let mut imported = 0u32;
+    let mut defined = 0u32;
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        match payload.expect("parse") {
+            Payload::ImportSection(reader) => {
+                imported += reader
+                    .into_imports()
+                    .filter(|i| matches!(i.as_ref().expect("import").ty, TypeRef::Func(_)))
+                    .count() as u32;
+            }
+            Payload::CodeSectionEntry(body) => {
+                if imported + defined == index {
+                    return scan_body_br_tables(&body);
+                }
+                defined += 1;
+            }
+            _ => {}
+        }
+    }
+    panic!("no function {index}");
+}
+
+fn scan_body_br_tables(body: &wasmparser::FunctionBody<'_>) -> (bool, Vec<(Vec<u32>, u32, u32)>) {
+    use wasmparser::Operator;
+    let mut nesting = 0u32;
+    let mut closed_outer = false;
+    let mut has_outer_trap = false;
+    let mut tables = Vec::new();
+    for op in body.get_operators_reader().expect("operators") {
+        let op = op.expect("operator");
+        if closed_outer {
+            has_outer_trap = matches!(op, Operator::Unreachable);
+            closed_outer = false;
+        }
+        match op {
+            Operator::Block { .. }
+            | Operator::Loop { .. }
+            | Operator::If { .. }
+            | Operator::TryTable { .. } => nesting += 1,
+            Operator::End => {
+                if nesting == 1 {
+                    closed_outer = true;
+                }
+                nesting = nesting.saturating_sub(1);
+            }
+            Operator::BrTable { targets } => {
+                let entries = targets
+                    .targets()
+                    .map(|target| target.expect("br_table target"))
+                    .collect();
+                tables.push((entries, targets.default(), nesting.saturating_sub(1)));
+            }
+            _ => {}
+        }
+    }
+    (has_outer_trap, tables)
+}
+
+/// Uniform nonempty gap-free compiler `route()` checks collapse to direct `br`, while multi-target
+/// routes, `entry_restore` (including single-group restores), and guest `br_table` instructions
+/// keep their `br_table` with their exact trap or guest default targets.
+#[test]
+fn uniform_compiler_routes_collapse_while_restore_multi_target_and_guest_tables_stay() {
+    let input = program(
+        r#"(func $single_loop (param $n i32)
+            (loop $l
+              (call $log (call $fork))
+              (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+              (br_if $l (local.get $n))))
+          (func $nested_two (param $n i32)
+            (loop $l
+              (call $log (call $fork))
+              (call $log (call $fork))
+              (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+              (br_if $l (local.get $n))))
+          (func $guest_switch (param $k i32)
+            (block $done
+              (block $default
+                (block $arm0
+                  (br_table $arm0 $default (local.get $k)))
+                (call $log (i32.const 10))
+                (br $done))
+              (call $log (i32.const 20)))
+            (call $log (call $fork)))
+          (func (export "_start")
+            (call $single_loop (i32.const 2))
+            (call $nested_two (i32.const 1))
+            (call $guest_switch (i32.const 0))
+            (call $guest_switch (i32.const 99)))"#,
+    );
+    let output = transform(&input, &TransformOptions::default()).expect("transform");
+    let companion = synthesize_companion(
+        &output.bytes,
+        TargetOrdinals::All,
+        &SynthesisOptions::default(),
+    )
+    .expect("companion");
+    let comp_exports = export_indices(&companion.bytes);
+    // Input functions: 4 imports (suspend, log, log64, logf64), then $fork (4), $fork_small (5),
+    // $single_loop (6), $nested_two (7), $guest_switch (8), _start (9). All 6 defined functions
+    // are in the closure (ordinals 0..6) and exported from the companion as `c<ordinal>`.
+    let (single_trap, single_tables) = function_br_tables(&companion.bytes, comp_exports["c2"]);
+    assert!(single_trap, "$single_loop copy has outer trap block");
+    assert_eq!(
+        single_tables.len(),
+        1,
+        "$single_loop keeps only entry_restore"
+    );
+    assert_eq!(
+        single_tables[0].1, single_tables[0].2,
+        "$single_loop restore defaults to trap"
+    );
+
+    let (nested_trap, nested_tables) = function_br_tables(&companion.bytes, comp_exports["c3"]);
+    assert!(nested_trap, "$nested_two copy has outer trap block");
+    assert_eq!(
+        nested_tables.len(),
+        2,
+        "$nested_two keeps restore + inner route"
+    );
+    for (entries, default, trap_depth) in &nested_tables {
+        assert_eq!(
+            default, trap_depth,
+            "$nested_two compiler table defaults to trap"
+        );
+        assert!(entries.iter().all(|target| target != trap_depth));
+    }
+
+    let (guest_trap, guest_tables) = function_br_tables(&companion.bytes, comp_exports["c4"]);
+    assert!(guest_trap, "$guest_switch copy has outer trap block");
+    assert_eq!(
+        guest_tables.len(),
+        2,
+        "$guest_switch keeps restore + guest table"
+    );
+    // First table is compiler entry_restore (defaults to outer trap); second is guest br_table
+    // (defaults to the guest's own $default block, never the outer trap).
+    assert_eq!(
+        guest_tables[0].1, guest_tables[0].2,
+        "$guest_switch restore defaults to trap"
+    );
+    assert_ne!(
+        guest_tables[1].1, guest_tables[1].2,
+        "$guest_switch guest default stays guest"
+    );
+
+    let (expected, forks) = round_trip(&input);
+    assert_eq!(forks, 6);
+    assert!(expected.logs.contains(&"i32 10".to_string()));
+    assert!(expected.logs.contains(&"i32 20".to_string()));
+}
+
+fn rewind_with_saved_site(
+    wasm: &[u8],
+    companion_wasm: &[u8],
+    replacement_site: u32,
+) -> Result<(), wasmtime::Trap> {
+    use wafflify::abi::{self, Mode, header, record};
+    let engines = oracle::engine();
+    let module = wasmtime::Module::new(&engines.transformed, wasm).expect("compile");
+    let comp_module =
+        wasmtime::Module::new(&engines.transformed, companion_wasm).expect("compile companion");
+    let mut store = wasmtime::Store::new(&engines.transformed, ());
+    store.set_fuel(oracle::TRANSFORMED_FUEL).expect("fuel");
+    let mut linker = wasmtime::Linker::new(&engines.transformed);
+    linker.func_wrap("env", "log", |_: i32| {}).unwrap();
+    linker.func_wrap("env", "log64", |_: i64| {}).unwrap();
+    linker.func_wrap("env", "logf64", |_: f64| {}).unwrap();
+    linker
+        .func_wrap(
+            abi::INTRINSIC_MODULE,
+            abi::SUSPEND_IMPORT,
+            |_: i32, _: i32| 0i32,
+        )
+        .unwrap();
+    linker
+        .func_wrap(abi::HOST_MODULE, abi::FORK_RESERVE_IMPORT, || 0i32)
+        .unwrap();
+    linker
+        .func_wrap(abi::HOST_MODULE, abi::FORK_RESUME_IMPORT, || 0i32)
+        .unwrap();
+    let instance = linker
+        .instantiate(&mut store, &module)
+        .expect("instantiate");
+    let memory = instance
+        .get_memory(&mut store, oracle::MEMORY_EXPORT)
+        .unwrap();
+    let mut comp_linker = wasmtime::Linker::new(&engines.transformed);
+    comp_linker.define(&store, "env", "memory", memory).unwrap();
+    let main_exports: Vec<_> = module
+        .exports()
+        .filter(|e| e.name().starts_with(abi::RESERVED_EXPORT_PREFIX))
+        .map(|e| e.name().to_string())
+        .collect();
+    for name in main_exports {
+        if let Some(ext) = instance.get_export(&mut store, &name) {
+            comp_linker
+                .define(&store, abi::COMPANION_MAIN_MODULE, &name, ext)
+                .unwrap();
+        }
+    }
+    let comp_instance = comp_linker
+        .instantiate(&mut store, &comp_module)
+        .expect("instantiate companion");
+    let copies_table = instance
+        .get_table(&mut store, abi::COPIES_TABLE_EXPORT)
+        .expect("copies table");
+    let comp_export_names: Vec<_> = comp_module
+        .exports()
+        .filter_map(|e| {
+            e.name()
+                .strip_prefix(abi::COMPANION_COPY_EXPORT_PREFIX)
+                .and_then(|s| s.parse::<u64>().ok())
+                .map(|ord| (ord, e.name().to_string()))
+        })
+        .collect();
+    for (ord, name) in comp_export_names {
+        let func = comp_instance.get_func(&mut store, &name).unwrap();
+        copies_table
+            .set(&mut store, ord, wasmtime::Ref::Func(Some(func)))
+            .unwrap();
+    }
+    instance
+        .get_typed_func::<(), ()>(&mut store, abi::ROOT_EXPORT)
+        .unwrap()
+        .call(&mut store, ())
+        .expect("capture run");
+    let state = instance
+        .get_typed_func::<(), i32>(&mut store, abi::STATE_EXPORT)
+        .unwrap()
+        .call(&mut store, ())
+        .unwrap();
+    assert_eq!(state as u32, Mode::Captured.value());
+    let arena = instance
+        .get_typed_func::<(), i32>(&mut store, abi::ARENA_EXPORT)
+        .unwrap()
+        .call(&mut store, ())
+        .unwrap() as usize;
+    let data = memory.data_mut(&mut store);
+    let read_u32 =
+        |buf: &[u8], offset: usize| u32::from_le_bytes(buf[offset..offset + 4].try_into().unwrap());
+    let mut top = read_u32(data, arena + header::TOP as usize) as usize;
+    let mut trailer = top - record::TRAILER_BYTES as usize;
+    if read_u32(data, trailer + record::FUNCTION_ID as usize) == record::GLOBALS_IMAGE_MARKER {
+        let globals_bytes = read_u32(data, trailer + record::SITE_ID as usize) as usize;
+        top = trailer - globals_bytes;
+        trailer = top - record::TRAILER_BYTES as usize;
+    }
+    let site_offset = trailer + record::SITE_ID as usize;
+    data[site_offset..site_offset + 4].copy_from_slice(&replacement_site.to_le_bytes());
+    instance
+        .get_typed_func::<i32, ()>(&mut store, abi::REWIND_EXPORT)
+        .unwrap()
+        .call(&mut store, arena as i32)
+        .expect("rewind setup");
+    instance
+        .get_typed_func::<(), ()>(&mut store, abi::ROOT_EXPORT)
+        .unwrap()
+        .call(&mut store, ())
+        .map_err(|error| {
+            error
+                .downcast_ref::<wasmtime::Trap>()
+                .copied()
+                .expect("wasm trap")
+        })
+}
+
+fn function_operators(wasm: &[u8], index: u32) -> Vec<wasmparser::Operator<'_>> {
+    use wasmparser::{Payload, TypeRef};
+    let mut imported = 0u32;
+    let mut defined = 0u32;
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        let payload = payload.expect("parse");
+        if let Payload::ImportSection(reader) = payload {
+            imported += reader
+                .into_imports()
+                .filter(|i| matches!(i.as_ref().expect("import").ty, TypeRef::Func(_)))
+                .count() as u32;
+            continue;
+        }
+        let Payload::CodeSectionEntry(body) = payload else {
+            continue;
+        };
+        if imported + defined == index {
+            return body
+                .get_operators_reader()
+                .expect("operators")
+                .into_iter()
+                .map(|op| op.expect("operator"))
+                .collect();
+        }
+        defined += 1;
+    }
+    panic!("no function {index}");
+}
+
+/// Maps each site in a chunked restore prologue to the owning outlined restore function it calls,
+/// and returns `(chunk_restore_functions, site_owner_functions)`.
+fn prologue_restore_owners(wasm: &[u8], prologue: u32) -> (Vec<u32>, Vec<u32>) {
+    use wasmparser::Operator;
+    let ops = function_operators(wasm, prologue);
+    let table_pos = ops
+        .iter()
+        .position(|op| matches!(op, Operator::BrTable { .. }))
+        .expect("prologue restore br_table");
+    let Operator::BrTable { targets } = &ops[table_pos] else {
+        unreachable!();
+    };
+    let depths: Vec<u32> = targets.targets().map(|t| t.expect("target")).collect();
+    let chunk_funcs: Vec<u32> = ops[table_pos + 1..]
+        .iter()
+        .filter_map(|op| match *op {
+            Operator::Call { function_index } => Some(function_index),
+            _ => None,
+        })
+        .collect();
+    // Each chunk arm closes after the br_table in order `0..chunk_count`, matching depth 0..k;
+    // the trailing call after `done` is the resume body itself.
+    let chunk_count = depths.iter().copied().max().expect("nonempty depths") as usize + 1;
+    let restore_funcs = chunk_funcs[..chunk_count].to_vec();
+    let site_owners = depths
+        .into_iter()
+        .map(|depth| restore_funcs[depth as usize])
+        .collect();
+    (restore_funcs, site_owners)
+}
+
+fn assert_chunk_restore_holes(wasm: &[u8], restore_funcs: &[u32], site_owners: &[u32]) {
+    for &func in restore_funcs {
+        let (has_trap, tables) = function_br_tables(wasm, func);
+        assert!(
+            has_trap,
+            "restore function {func} must have outer trap block"
+        );
+        assert_eq!(tables.len(), 1, "restore function {func} has one br_table");
+        let (entries, default, trap_depth) = &tables[0];
+        assert_eq!(
+            default, trap_depth,
+            "restore function {func} default must trap"
+        );
+        assert_eq!(entries.len(), site_owners.len());
+        for (site, (&target, &owner)) in entries.iter().zip(site_owners).enumerate() {
+            let is_live = target != *trap_depth;
+            assert_eq!(
+                is_live,
+                owner == func,
+                "restore {func} site {site} live={is_live} owner={owner}"
+            );
+        }
+    }
+}
+
+/// Chunked restore tables in `wide_restore(330)` keep trap defaults and exact per-site sparse
+/// trap holes for every out-of-chunk slot, and corrupting a saved site to an out-of-range index
+/// traps in both whole and split copies.
+#[test]
+fn restore_tables_keep_trap_defaults_sparse_holes_and_trap_on_invalid_saved_sites() {
+    let wide = transform(&wide_restore(330), &TransformOptions::default()).expect("transform");
+    // Input functions: 4 imports, $fork (4), $fork_small (5), $maybe_fork (6), _start (7).
+    // `_start` (ordinal 3) outlines its normal body, so its split prologue stays eager in `main`.
+    let wide_map = wafflify::rewind_map::RewindMap::extract(&wide.bytes).expect("rewind map");
+    let start_prologue = match wide_map.closures[3].kind {
+        wafflify::rewind_map::ClosureKind::Eager { copy_fidx } => copy_fidx,
+        _ => panic!("expected outlined _start to remain eager in main"),
+    };
+    let (prologue_trap, prologue_tables) = function_br_tables(&wide.bytes, start_prologue);
+    assert!(prologue_trap, "split prologue must have outer trap block");
+    assert_eq!(
+        prologue_tables.len(),
+        1,
+        "split prologue has one chunk dispatch table"
+    );
+    assert_eq!(
+        prologue_tables[0].1, prologue_tables[0].2,
+        "split prologue br_table default must trap"
+    );
+    let (restore_funcs, site_owners) = prologue_restore_owners(&wide.bytes, start_prologue);
+    assert!(
+        restore_funcs.len() >= 2,
+        "expected multiple chunked restore functions, got {}",
+        restore_funcs.len()
+    );
+    assert_eq!(site_owners.len(), 330);
+    assert_chunk_restore_holes(&wide.bytes, &restore_funcs, &site_owners);
+
+    let one_site = program(
+        r#"(func (export "_start")
+            (call $log (call $fork)))"#,
+    );
+    let main = transform(&one_site, &TransformOptions::default()).expect("transform");
+    let whole_comp = synthesize_companion(
+        &main.bytes,
+        TargetOrdinals::All,
+        &SynthesisOptions {
+            split_copies_above: u32::MAX,
+            ..SynthesisOptions::default()
+        },
+    )
+    .expect("whole companion");
+    let split_comp = synthesize_companion(
+        &main.bytes,
+        TargetOrdinals::All,
+        &SynthesisOptions {
+            split_copies_above: 0,
+            ..SynthesisOptions::default()
+        },
+    )
+    .expect("split companion");
+
+    for (label, comp_wasm) in [("whole", &whole_comp.bytes), ("split", &split_comp.bytes)] {
+        assert_eq!(
+            rewind_with_saved_site(&main.bytes, comp_wasm, 0),
+            Ok(()),
+            "{label}: valid site 0 should resume"
+        );
+        for invalid in [1u32, u32::MAX] {
+            assert_eq!(
+                rewind_with_saved_site(&main.bytes, comp_wasm, invalid),
+                Err(wasmtime::Trap::UnreachableCodeReached),
+                "{label}: invalid site {invalid} must trap"
+            );
+        }
+    }
 }
 
 /// A function whose copy is over the optimizing tier's cutoff because of its entry restore: each
@@ -808,23 +1288,31 @@ fn wide_restore(sites: u32) -> Vec<u8> {
 #[test]
 fn copies_over_the_threshold_are_split_under_the_cutoff() {
     let input = wide_restore(230);
-    let whole = TransformOptions {
-        split_copies_above: u32::MAX,
-        ..TransformOptions::default()
-    };
-    let whole = transform(&input, &whole).expect("transform");
-    assert_eq!(whole.stats.split_copies, 0);
+    let output = transform(&input, &TransformOptions::default()).expect("transform");
+    let whole = synthesize_companion(
+        &output.bytes,
+        TargetOrdinals::All,
+        &SynthesisOptions {
+            split_copies_above: u32::MAX,
+            outline_above: OUTLINE_ABOVE,
+        },
+    )
+    .expect("whole companion");
+    assert_eq!(whole.split_copies, 0);
     assert!(
-        whole.stats.largest_rewind_body_bytes > OPTIMIZING_TIER_MAX_BODY_BYTES as usize,
+        whole.largest_body_bytes > OPTIMIZING_TIER_MAX_BODY_BYTES as usize,
         "the fixture's whole copy is {} bytes",
-        whole.stats.largest_rewind_body_bytes
+        whole.largest_body_bytes
     );
-    let split = transform(&input, &TransformOptions::default()).expect("transform");
-    assert_eq!(split.stats.split_copies, 1);
-    assert!(split.stats.resume_bytes > 0);
-    assert_bodies_fit(&input, &split);
-    // The conformance tests round-trip every program with every copy split, so this one runs
-    // only the default split.
+    let split = synthesize_companion(
+        &output.bytes,
+        TargetOrdinals::All,
+        &SynthesisOptions::default(),
+    )
+    .expect("split companion");
+    assert_eq!(split.split_copies, 1);
+    assert_eq!(split.cutoff_breaches, 0);
+    assert_bodies_fit(&input, &output);
     let engines = oracle::engine();
     let expected = oracle::reference(&engines, &input);
     assert!(
@@ -832,7 +1320,7 @@ fn copies_over_the_threshold_are_split_under_the_cutoff() {
         "{:?}",
         expected.end
     );
-    let comparison = oracle::compare(&engines, &input, &split.bytes, &expected)
+    let comparison = oracle::compare(&engines, &input, &output.bytes, &expected)
         .unwrap_or_else(|mismatch| panic!("{mismatch:?}"));
     assert_eq!(comparison, oracle::Comparison::Matched { forks: 3 });
 }
@@ -846,30 +1334,33 @@ fn the_threshold_compares_the_emitted_copy() {
             (local.set $x (call $fork))
             (call $log (local.get $x)))"#,
     );
-    let whole = transform(&input, &TransformOptions::default()).expect("transform");
-    assert_eq!(whole.stats.split_copies, 0);
-    let sizes = rewind_body_sizes(&whole);
-    let largest = sizes.iter().map(|(_, bytes)| *bytes).max().expect("copies");
+    let output = transform(&input, &TransformOptions::default()).expect("transform");
+    let whole = synthesize_companion(
+        &output.bytes,
+        TargetOrdinals::All,
+        &SynthesisOptions::default(),
+    )
+    .expect("companion");
+    assert_eq!(whole.split_copies, 0);
+    let largest = whole.largest_body_bytes;
     assert!(largest < SPLIT_COPIES_ABOVE as usize);
-    let at = TransformOptions {
+    let at = SynthesisOptions {
         split_copies_above: largest as u32,
-        ..TransformOptions::default()
+        outline_above: OUTLINE_ABOVE,
     };
     assert_eq!(
-        transform(&input, &at)
-            .expect("transform")
-            .stats
+        synthesize_companion(&output.bytes, TargetOrdinals::All, &at)
+            .expect("at")
             .split_copies,
         0
     );
-    let below = TransformOptions {
+    let below = SynthesisOptions {
         split_copies_above: largest as u32 - 1,
-        ..TransformOptions::default()
+        outline_above: OUTLINE_ABOVE,
     };
     assert_eq!(
-        transform(&input, &below)
-            .expect("transform")
-            .stats
+        synthesize_companion(&output.bytes, TargetOrdinals::All, &below)
+            .expect("below")
             .split_copies,
         1
     );
@@ -891,17 +1382,17 @@ fn a_copy_with_too_many_locals_for_parameters_stays_whole() {
             (local.set 999 (local.get 0))
             (call $log (local.get 999)))"#
     ));
-    let every = TransformOptions {
+    let every = SynthesisOptions {
         split_copies_above: 0,
-        ..TransformOptions::default()
+        outline_above: OUTLINE_ABOVE,
     };
-    let narrow = transform(&input, &every).expect("transform");
-    assert_eq!(narrow.stats.split_copies, 3, "every copy is split");
-    let wide = transform(&wide, &every).expect("transform");
-    assert_eq!(
-        wide.stats.split_copies, 2,
-        "only $fork and $fork_small are split"
-    );
+    let narrow_out = transform(&input, &TransformOptions::default()).expect("transform");
+    let narrow =
+        synthesize_companion(&narrow_out.bytes, TargetOrdinals::All, &every).expect("narrow");
+    assert_eq!(narrow.split_copies, 3, "every copy is split");
+    let wide_out = transform(&wide, &TransformOptions::default()).expect("transform");
+    let wide = synthesize_companion(&wide_out.bytes, TargetOrdinals::All, &every).expect("wide");
+    assert_eq!(wide.split_copies, 2, "only $fork and $fork_small are split");
 }
 
 /// A function with results whose sites sit seven constructs deep, in groups of blocks, with a
@@ -952,16 +1443,29 @@ fn deep_sites(sites: u32) -> Vec<u8> {
 #[test]
 fn resume_bodies_over_the_threshold_are_outlined_under_the_cutoff() {
     let input = deep_sites(2600);
-    let split = TransformOptions {
-        outline_above: u32::MAX,
-        ..TransformOptions::default()
-    };
-    let split = transform(&input, &split).expect("transform");
-    assert_eq!(split.stats.outlined_functions, 0);
+    // Keep normal bodies unoutlined so `$work` stays lazy and exercises companion outlining.
+    let unoutlined_main = transform(
+        &input,
+        &TransformOptions {
+            outline_above: u32::MAX,
+            ..TransformOptions::default()
+        },
+    )
+    .expect("transform");
+    let unoutlined = synthesize_companion(
+        &unoutlined_main.bytes,
+        TargetOrdinals::All,
+        &SynthesisOptions {
+            split_copies_above: SPLIT_COPIES_ABOVE,
+            outline_above: u32::MAX,
+        },
+    )
+    .expect("companion");
+    assert_eq!(unoutlined.outlined_functions, 0);
     assert!(
-        split.stats.largest_rewind_body_bytes > OPTIMIZING_TIER_MAX_BODY_BYTES as usize,
+        unoutlined.largest_body_bytes > OPTIMIZING_TIER_MAX_BODY_BYTES as usize,
         "the fixture's resume body is {} bytes",
-        split.stats.largest_rewind_body_bytes
+        unoutlined.largest_body_bytes
     );
     let engines = oracle::engine();
     let expected = oracle::reference(&engines, &input);
@@ -970,6 +1474,35 @@ fn resume_bodies_over_the_threshold_are_outlined_under_the_cutoff() {
         "{:?}",
         expected.end
     );
+    // First prove lazy companion outlining directly: `$work` stays lazy in `unoutlined_main`,
+    // and companion synthesis outlines its >128 KB resume body under `OUTLINE_ABOVE`.
+    let lazy_outlined = synthesize_companion(
+        &unoutlined_main.bytes,
+        TargetOrdinals::All,
+        &SynthesisOptions {
+            split_copies_above: SPLIT_COPIES_ABOVE,
+            outline_above: OUTLINE_ABOVE,
+        },
+    )
+    .expect("lazy outlined companion");
+    assert!(lazy_outlined.outlined_functions > 0);
+    assert!(lazy_outlined.largest_body_bytes <= OUTLINE_ABOVE as usize);
+    let lazy_cmp = oracle::compare_with_synthesis(
+        &engines,
+        &input,
+        &unoutlined_main.bytes,
+        &expected,
+        oracle::Suspends::Captured,
+        SynthesisOptions {
+            split_copies_above: SPLIT_COPIES_ABOVE,
+            outline_above: OUTLINE_ABOVE,
+        },
+    )
+    .unwrap_or_else(|mismatch| panic!("lazy companion outlining: {mismatch:?}"));
+    assert_eq!(
+        lazy_cmp.comparison,
+        oracle::Comparison::Matched { forks: 5 }
+    );
     // The default threshold, and a lower one that cuts the groups apart too.
     for outline_above in [OUTLINE_ABOVE, 20_000] {
         let options = TransformOptions {
@@ -977,12 +1510,29 @@ fn resume_bodies_over_the_threshold_are_outlined_under_the_cutoff() {
             ..TransformOptions::default()
         };
         let outlined = transform(&input, &options).expect("transform");
-        assert!(outlined.stats.outlined_functions > 0);
+        let synthesis = SynthesisOptions {
+            split_copies_above: SPLIT_COPIES_ABOVE,
+            outline_above,
+        };
+        let companion =
+            synthesize_companion(&outlined.bytes, TargetOrdinals::All, &synthesis).expect("comp");
+        assert!(outlined.stats.outlined_functions > 0 || companion.outlined_functions > 0);
         assert!(outlined.stats.largest_rewind_body_bytes <= outline_above as usize);
+        assert!(companion.largest_body_bytes <= outline_above as usize);
         assert_bodies_fit(&input, &outlined);
-        let comparison = oracle::compare(&engines, &input, &outlined.bytes, &expected)
-            .unwrap_or_else(|mismatch| panic!("{outline_above}: {mismatch:?}"));
-        assert_eq!(comparison, oracle::Comparison::Matched { forks: 5 });
+        let comparison = oracle::compare_with_synthesis(
+            &engines,
+            &input,
+            &outlined.bytes,
+            &expected,
+            oracle::Suspends::Captured,
+            synthesis,
+        )
+        .unwrap_or_else(|mismatch| panic!("{outline_above}: {mismatch:?}"));
+        assert_eq!(
+            comparison.comparison,
+            oracle::Comparison::Matched { forks: 5 }
+        );
     }
 }
 
@@ -1026,10 +1576,19 @@ fn normal_bodies_and_prologues_over_the_threshold_are_outlined() {
         "the fixture's normal body is {} bytes",
         whole.stats.largest_normal_body_bytes
     );
+    let whole_companion = synthesize_companion(
+        &whole.bytes,
+        TargetOrdinals::All,
+        &SynthesisOptions {
+            split_copies_above: SPLIT_COPIES_ABOVE,
+            outline_above: u32::MAX,
+        },
+    )
+    .expect("companion");
     assert!(
-        whole.stats.largest_rewind_body_bytes > OPTIMIZING_TIER_MAX_BODY_BYTES as usize,
+        whole_companion.largest_body_bytes > OPTIMIZING_TIER_MAX_BODY_BYTES as usize,
         "the fixture's prologue is {} bytes",
-        whole.stats.largest_rewind_body_bytes
+        whole_companion.largest_body_bytes
     );
     let outlined = transform(&input, &TransformOptions::default()).expect("transform");
     assert!(outlined.stats.normal_outlined_functions > 0);
@@ -1201,8 +1760,18 @@ fn bodies_left_over_the_cutoff_are_counted() {
     assert_eq!(output.stats.split_copies, 0);
     assert_eq!(output.stats.normal_outlined_functions, 0);
     assert_eq!(
-        output.stats.wide_bodies_over_cutoff, 2,
-        "the normal body and the copy"
+        output.stats.wide_bodies_over_cutoff, 1,
+        "the normal body in main (its lazy copy lives in the companion)"
     );
     assert_eq!(output.stats.cutoff_breaches, 0);
+    let wide_companion = synthesize_companion(
+        &output.bytes,
+        TargetOrdinals::All,
+        &SynthesisOptions::default(),
+    )
+    .expect("wide companion");
+    assert!(
+        wide_companion.largest_body_bytes > OPTIMIZING_TIER_MAX_BODY_BYTES as usize,
+        "wide companion copy stays whole"
+    );
 }

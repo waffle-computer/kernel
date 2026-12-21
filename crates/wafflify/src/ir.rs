@@ -125,12 +125,11 @@ pub fn block_signature(types: &Types, ty: BlockType) -> (Vec<ValType>, Vec<ValTy
     }
 }
 
-/// Parameter and result types of a callee.
-pub fn callee_signature(module: &Module<'_>, callee: Callee) -> (Vec<ValType>, Vec<ValType>) {
-    let types = &module.types;
+/// Parameter and result types of a callee, from a validated module's `Types`.
+pub fn callee_signature_from_types(types: &Types, callee: Callee) -> (Vec<ValType>, Vec<ValType>) {
     let id = match callee {
         Callee::Direct(function) => {
-            if function >= module.function_count() {
+            if function >= types.as_ref().function_count() {
                 return (Vec::new(), Vec::new());
             }
             types.as_ref().core_function_at(function)
@@ -146,6 +145,11 @@ pub fn callee_signature(module: &Module<'_>, callee: Callee) -> (Vec<ValType>, V
         || (Vec::new(), Vec::new()),
         |func| (Vec::from(func.params()), Vec::from(func.results())),
     )
+}
+
+/// Parameter and result types of a callee.
+pub fn callee_signature(module: &Module<'_>, callee: Callee) -> (Vec<ValType>, Vec<ValType>) {
+    callee_signature_from_types(&module.types, callee)
 }
 
 pub fn func_type(types: &Types, id: CoreTypeId) -> Option<&FuncType> {
@@ -698,5 +702,313 @@ pub fn catch_label(catch: Catch) -> u32 {
         | Catch::OneRef { label, .. }
         | Catch::All { label }
         | Catch::AllRef { label } => label,
+    }
+}
+
+/// Builds a [`FunctionIr`] from a stripped clean normal body using authoritative site operator
+/// indices (no closure discovery and no liveness solver). Used by on-demand companion synthesis.
+pub(crate) fn build_from_clean_body<'a>(
+    types: &Types,
+    body: FunctionBody<'a>,
+    validate: wasmparser::FuncToValidate<ValidatorResources>,
+    allocations: FuncValidatorAllocations,
+    function: u32,
+    site_op_indices: &[u32],
+) -> Result<(FunctionIr<'a>, FuncValidatorAllocations), ScanError> {
+    let (params, results) = callee_signature_from_types(types, Callee::Direct(function));
+    let mut validator = validate.into_validator(allocations);
+    let mut admission = Admission::default();
+    let Locals {
+        types: locals,
+        declared,
+    } = define_locals(&mut validator, &body, &params, &mut admission, function)?;
+    if !admission.is_admitted() {
+        return Err(ScanError {
+            message: String::from("stripped normal body has unadmitted local type"),
+            offset: 0,
+        });
+    }
+    let mut builder = CleanBuilder {
+        types,
+        ops: Vec::new(),
+        nodes: vec![Node {
+            kind: Kind::Function,
+            open: None,
+            offset: 0,
+            arms: vec![Arm::default()],
+            parent: None,
+            dead: false,
+            has_site: false,
+            params: Vec::new(),
+            results: results.clone(),
+            outer: Vec::new(),
+            catch_target: false,
+            first_site: 0,
+            sites: 0,
+        }],
+        sites: Vec::new(),
+        frames: vec![0],
+        site_op_indices,
+        next_site: 0,
+    };
+    let mut reader = body.get_operators_reader()?;
+    while !reader.eof() {
+        let (op, offset) = reader.read_with_offset()?;
+        builder.operator(op, offset, &validator)?;
+        validator.op(offset, &builder.ops[builder.ops.len() - 1])?;
+    }
+    reader.finish()?;
+    if builder.next_site != site_op_indices.len() {
+        return Err(ScanError {
+            message: format!(
+                "stripped body matched {} of {} authoritative sites",
+                builder.next_site,
+                site_op_indices.len()
+            ),
+            offset: 0,
+        });
+    }
+    builder.number_sites();
+    let ir = FunctionIr {
+        ops: builder.ops,
+        nodes: builder.nodes,
+        sites: builder.sites,
+        locals,
+        declared,
+        results,
+        site_live: Vec::new(),
+        all_live: false,
+    };
+    Ok((ir, validator.into_allocations()))
+}
+
+struct CleanBuilder<'t, 'a> {
+    types: &'t Types,
+    ops: Vec<Operator<'a>>,
+    nodes: Vec<Node>,
+    sites: Vec<Site>,
+    frames: Vec<u32>,
+    site_op_indices: &'t [u32],
+    next_site: usize,
+}
+
+impl<'a> CleanBuilder<'_, 'a> {
+    fn current_node(&self) -> u32 {
+        self.frames.last().copied().unwrap_or(0)
+    }
+
+    fn push_item(&mut self, item: Item, cut: Cut) {
+        let node = self.current_node() as usize;
+        if let Some(arm) = self.nodes[node].arms.last_mut() {
+            arm.items.push(item);
+            arm.cuts.push(cut);
+        }
+    }
+
+    fn end_arm(&mut self, cut: Cut) {
+        let node = self.current_node() as usize;
+        if let Some(arm) = self.nodes[node].arms.last_mut() {
+            arm.cuts.push(cut);
+        }
+    }
+
+    fn dead(&self, validator: &FuncValidator<ValidatorResources>) -> bool {
+        let frame_dead = validator
+            .get_control_frame(0)
+            .is_none_or(|frame| frame.unreachable);
+        frame_dead || self.nodes[self.current_node() as usize].dead
+    }
+
+    fn cut(&self, validator: &FuncValidator<ValidatorResources>) -> Cut {
+        let Some(frame) = validator.get_control_frame(0) else {
+            return Cut::Unreachable;
+        };
+        if frame.unreachable || self.nodes[self.current_node() as usize].dead {
+            return Cut::Unreachable;
+        }
+        if validator.operand_stack_height() as usize == frame.height {
+            return Cut::Empty;
+        }
+        Cut::Held
+    }
+
+    fn operator(
+        &mut self,
+        op: Operator<'a>,
+        offset: u64,
+        validator: &FuncValidator<ValidatorResources>,
+    ) -> Result<(), ScanError> {
+        let index = self.ops.len() as u32;
+        let dead = self.dead(validator);
+        let cut = self.cut(validator);
+        if self.site_op_indices.get(self.next_site) == Some(&index) {
+            self.next_site += 1;
+            let callee = module::callee(&op).ok_or_else(|| ScanError {
+                message: format!("authoritative site op {index} is not a call"),
+                offset,
+            })?;
+            let tail = matches!(
+                op,
+                Operator::ReturnCall { .. }
+                    | Operator::ReturnCallIndirect { .. }
+                    | Operator::ReturnCallRef { .. }
+            );
+            if dead || tail {
+                return Err(ScanError {
+                    message: format!("authoritative site op {index} is dead or a tail call"),
+                    offset,
+                });
+            }
+            let (params, results) = callee_signature_from_types(self.types, callee);
+            let operands = params.len() + usize::from(matches!(callee, Callee::Indirect { .. }));
+            let beneath = Builder::beneath(validator, operands);
+            let id = self.sites.len() as u32;
+            self.sites.push(Site {
+                callee,
+                params,
+                results,
+                beneath,
+            });
+            self.push_item(Item::Site(id), cut);
+            self.ops.push(op);
+            return Ok(());
+        }
+        match &op {
+            Operator::Block { blockty } => {
+                self.open(
+                    Kind::Block,
+                    index,
+                    *blockty,
+                    0,
+                    offset,
+                    dead,
+                    cut,
+                    validator,
+                );
+            }
+            Operator::Loop { blockty } => {
+                self.open(Kind::Loop, index, *blockty, 0, offset, dead, cut, validator);
+            }
+            Operator::If { blockty } => {
+                self.open(Kind::If, index, *blockty, 1, offset, dead, cut, validator);
+            }
+            Operator::TryTable { try_table } => {
+                self.mark_catch_targets(&try_table.catches);
+                let blockty = try_table.ty;
+                self.open(
+                    Kind::TryTable,
+                    index,
+                    blockty,
+                    0,
+                    offset,
+                    dead,
+                    cut,
+                    validator,
+                );
+            }
+            Operator::Else => {
+                self.end_arm(cut);
+                let node = self.current_node() as usize;
+                self.nodes[node].arms.push(Arm::default());
+            }
+            Operator::End => {
+                self.end_arm(cut);
+                self.close();
+            }
+            _ => {
+                self.push_item(Item::Op(index), cut);
+            }
+        }
+        self.ops.push(op);
+        Ok(())
+    }
+
+    fn mark_catch_targets(&mut self, catches: &[Catch]) {
+        for catch in catches {
+            let label = catch_label(*catch);
+            let Some(pos) = self.frames.len().checked_sub(1 + label as usize) else {
+                continue;
+            };
+            let target = self.frames[pos];
+            self.nodes[target as usize].catch_target = true;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open(
+        &mut self,
+        kind: Kind,
+        index: u32,
+        blockty: BlockType,
+        condition: usize,
+        offset: u64,
+        dead: bool,
+        cut: Cut,
+        validator: &FuncValidator<ValidatorResources>,
+    ) {
+        let (params, results) = block_signature(self.types, blockty);
+        let outer = if dead {
+            Vec::new()
+        } else {
+            Builder::beneath(validator, params.len() + condition)
+        };
+        let id = self.nodes.len() as u32;
+        let parent = self.current_node();
+        let arm = self.nodes[parent as usize].arms.len() as u32 - 1;
+        self.push_item(Item::Node(id), cut);
+        self.nodes.push(Node {
+            kind,
+            open: Some(index),
+            offset,
+            arms: vec![Arm::default()],
+            parent: Some((parent, arm)),
+            dead,
+            has_site: false,
+            params,
+            results,
+            outer,
+            catch_target: false,
+            first_site: 0,
+            sites: 0,
+        });
+        self.frames.push(id);
+    }
+
+    fn close(&mut self) {
+        let Some(node) = self.frames.pop() else {
+            return;
+        };
+        let has_site = self.nodes[node as usize]
+            .arms
+            .iter()
+            .flat_map(|arm| &arm.items)
+            .any(|item| match item {
+                Item::Site(_) => true,
+                Item::Node(child) => self.nodes[*child as usize].has_site,
+                Item::Op(_) => false,
+            });
+        self.nodes[node as usize].has_site = has_site;
+    }
+
+    fn number_sites(&mut self) {
+        let mut first = vec![u32::MAX; self.nodes.len()];
+        let mut count = vec![0u32; self.nodes.len()];
+        for node in (0..self.nodes.len()).rev() {
+            for item in self.nodes[node].arms.iter().flat_map(|arm| &arm.items) {
+                if let Item::Site(site) = item {
+                    first[node] = first[node].min(*site);
+                    count[node] += 1;
+                }
+            }
+            if let Some((parent, _)) = self.nodes[node].parent {
+                let parent = parent as usize;
+                first[parent] = first[parent].min(first[node]);
+                count[parent] += count[node];
+            }
+        }
+        for (node, data) in self.nodes.iter_mut().enumerate() {
+            data.first_site = if count[node] == 0 { 0 } else { first[node] };
+            data.sites = count[node];
+        }
     }
 }

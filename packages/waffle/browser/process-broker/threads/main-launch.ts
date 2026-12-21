@@ -1,4 +1,6 @@
+import { continuationImageOf, pinContinuationImage } from "../../../interrupt/companion-store.js"
 import { moduleMemoryDeclarations, threadModuleDeclaration } from "../../../memory/declarations.js"
+import { CompanionTransferResponder } from "../continuation/companion-transfer.js"
 import { probeFork } from "../continuation/hooks.js"
 import { preparedContinuations } from "../../../core/wasi/preview1-abi-summary.js"
 import type { RestoreRegistration } from "../../../proc/owner/service-messages.js"
@@ -366,7 +368,10 @@ export class MainImageLauncher {
       ...(options.executableName ? { executableName: options.executableName } : {}),
       ...(sharedGuest ? { sharedGuest } : {}),
     }
-    if (supportsContinuation(options, Boolean(sharedGuest), context)) child.continuation = options
+    if (supportsContinuation(options, Boolean(sharedGuest), context)) {
+      child.continuation = options
+      child.continuationPin = pinContinuationImage(options.request.module)
+    }
     this.lifecycle.mapped(child)
     return child
   }
@@ -499,7 +504,9 @@ export class MainImageLauncher {
     const probe = hooks
       ? probeFork(hooks, this.options.reservations, child.workerImage!, threadPark, events)
       : undefined
-    const continuation = qualified ? { executable, restore, probe } : undefined
+    const continuation = qualified
+      ? this.buildContinuationRequest(child, options, executable, threadPark, restore, probe)
+      : undefined
     const request = {
       ...options.request,
       ...(processOwner ? { processOwner } : {}),
@@ -579,6 +586,51 @@ export class MainImageLauncher {
     const allocIds = inheritedAllocationIds(child.transport.resources, fsConnection.initialPipeMaps)
     if (allocIds.size > 0) {
       this.owners.pipeReturns.workerMappedAllocations(child.physicalWorker, allocIds, rootPid)
+    }
+  }
+
+  private buildContinuationRequest(
+    child: MainImage,
+    options: WorkerLaunchOptions,
+    executable: string,
+    threadPark: NonNullable<MainImage["threadPark"]>,
+    restore: RestoreSource | undefined,
+    probe: ReturnType<typeof probeFork> | undefined,
+  ) {
+    // Restored threaded children cannot refork and receive neither warm nor cold companion fields.
+    if (restore?.shared) return { executable, restore, probe }
+    const module = options.request.module
+    const image = continuationImageOf(module)
+    if (!image || image.lazyOrdinals.length === 0) return { executable, restore, probe }
+    const warm = this.owners.companions.getCached(module)
+    if (warm) {
+      return {
+        executable,
+        restore,
+        probe,
+        lazyOrdinals: image.lazyOrdinals,
+        wholeCompanionModule: warm,
+      }
+    }
+    const responder = new CompanionTransferResponder(
+      this.options.reservations,
+      threadPark,
+      (signal) => {
+        const hooks = this.host.continuationHooks?.()
+        return this.owners.companions.prepareWhole(module, {
+          hook: hooks?.companionSynthesize,
+          signal,
+          deadlineMs: hooks?.companionDeadlineMs,
+        })
+      },
+    )
+    child.companionResponder = responder
+    return {
+      executable,
+      restore,
+      probe,
+      lazyOrdinals: image.lazyOrdinals,
+      companionTransfer: responder.sab,
     }
   }
 

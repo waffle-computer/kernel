@@ -15,17 +15,24 @@ export const WAFFLIFY_MAXIMUM_BYTES = WAFFLIFY_MAXIMUM_PAGES * PAGE_BYTES
 const BASE_BYTES = 16 * MIB
 /**
  * Peak tool memory per input byte, with headroom over the peaks measured on real programs scaled
- * to 50, 100 and 150 MB: instrumenting alone peaked at 3.73 times the input, and the fork
- * transform, which a module importing `wafflify.suspend` also needs, at 21.9 times.
+ * to 50, 100 and 150 MB: instrumenting alone peaked at 3.73 times the input, the fork transform
+ * at 21.9 times, and companion synthesis is sized separately from prepared `main.wasm` bytes.
  */
 export const WafflifyPeakPerInputByte = Object.freeze({
   instrument: 4.25,
   fork: 24,
+  companion: 16,
 } as const)
 
 /** The memory one call may use, in bytes, before it is capped to wasm32. */
 export function wafflifyMemoryBytes(inputBytes: number, forks: boolean): number {
   const perByte = forks ? WafflifyPeakPerInputByte.fork : WafflifyPeakPerInputByte.instrument
   const bytes = BASE_BYTES + perByte * inputBytes
+  return Math.ceil(bytes / PAGE_BYTES) * PAGE_BYTES
+}
+
+/** Temporary memory budget for on-demand companion synthesis from prepared `main.wasm` bytes. */
+export function wafflifyCompanionMemoryBytes(inputBytes: number): number {
+  const bytes = BASE_BYTES + WafflifyPeakPerInputByte.companion * inputBytes
   return Math.ceil(bytes / PAGE_BYTES) * PAGE_BYTES
 }

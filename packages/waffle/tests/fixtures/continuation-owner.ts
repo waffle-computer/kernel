@@ -1,5 +1,9 @@
 import type { KernelLaneStep } from "../../proc/owner/kernel-lane.js"
 import { expect } from "bun:test"
+import { InterruptProfile } from "../../core/interrupt-profile.js"
+import { recordContinuationImage } from "../../interrupt/companion-store.js"
+import { ContinuationAbi } from "../../interrupt/continuation-abi.js"
+import { MapPolicy, MapProfile } from "../../interrupt/rewind-map.js"
 import {
   COPY_CONTROL_BYTES,
   PARK_LANE_BYTES,
@@ -303,4 +307,75 @@ export async function continuationOwner(
     lookup,
     procfs,
   }
+}
+
+/** Register minimal empty ABI 2 continuation metadata for synthetic RestoreLauncher unit tests. */
+export function recordEmptyContinuationImage(module: WebAssembly.Module, sha256: string): void {
+  const emptyAccessor = {
+    getFidx: undefined,
+    getHiFidx: undefined,
+    getGlobals: [],
+    setFidx: undefined,
+    setGlobals: [],
+  }
+  recordContinuationImage(module, sha256, InterruptProfile.Ordinary, new Uint8Array(0), {
+    abiRevision: ContinuationAbi.abi_revision,
+    profile: MapProfile.Ordinary,
+    policy: MapPolicy.Countdown,
+    interval: 1,
+    totalFunctions: 0,
+    importedFunctions: 0,
+    fatalFidx: 0,
+    rawWaitFidxs: undefined,
+    startFidx: undefined,
+    startWrapperFidx: undefined,
+    modeGlobal: 0,
+    topGlobal: 1,
+    chunkGlobal: 2,
+    limitGlobal: 3,
+    startedGlobal: 4,
+    arenaGlobal: 5,
+    abiGlobal: 6,
+    countdownGlobal: 7,
+    globalsPayloadBytes: 0,
+    savedGlobals: [],
+    accessors: [emptyAccessor, emptyAccessor, emptyAccessor, emptyAccessor, emptyAccessor],
+    leafFidx: 0,
+    rootWrapperFidx: 0,
+    rewindFidx: 0,
+    growFidx: 0,
+    popChunkFidx: 0,
+    recordHelpers: undefined,
+    threadRoots: undefined,
+    waitWrappers: undefined,
+    copiesTableIdx: 0,
+    funcsTableIdx: 1,
+    guestTables: [],
+    tagCount: 0,
+    layouts: [],
+    closures: [],
+  })
+}
+
+/** Seed a minimal valid ABI 2 arena header + empty globals image trailer into `buffer`. */
+export function seedEmptyArenaBuffer(
+  buffer: ArrayBuffer,
+  generation = 1,
+  capacity = ContinuationAbi.static_arena.bytes - ContinuationAbi.header.bytes,
+): { readonly firstChunk: number; readonly top: number } {
+  const { header, chunk, record } = ContinuationAbi
+  const firstChunk = header.bytes
+  const top = firstChunk + chunk.bytes + record.trailer_bytes
+  const view = new DataView(buffer)
+  view.setUint32(header.magic, ContinuationAbi.arena_magic, true)
+  view.setUint32(header.abi_revision, ContinuationAbi.abi_revision, true)
+  view.setUint32(header.generation, generation, true)
+  view.setUint32(header.first_chunk_base, firstChunk, true)
+  view.setUint32(header.first_chunk_capacity, capacity, true)
+  view.setUint32(header.top, top, true)
+  view.setUint32(header.top_chunk_base, firstChunk, true)
+  view.setUint32(firstChunk + chunk.capacity, capacity, true)
+  view.setUint32(top - record.trailer_bytes, 0, true)
+  view.setUint32(top - 4, record.globals_image_marker, true)
+  return { firstChunk, top }
 }
