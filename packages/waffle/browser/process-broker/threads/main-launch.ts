@@ -8,7 +8,7 @@ import { registerOwnerWithThreadPark, ThreadParkRecipient } from "./park.js"
 import { abandonSharedGuest, transferSharedGuest } from "./shared-memory.js"
 import type { RestoreLaunch } from "../continuation/launch.js"
 import type { BufferShape } from "../../../memory/charges.js"
-import { bytes } from "../../../memory/reservations.js"
+import { bytes, type BufferCharge } from "../../../memory/reservations.js"
 import {
   OWNER_BODY_INITIAL_BYTES,
   OWNER_BODY_MAX_BYTES,
@@ -29,7 +29,11 @@ import {
 } from "../../worker/source.js"
 import { claimBootstrapCapabilities, claimImageCapabilities } from "../bootstrap-claims.js"
 import { processStartRecord, type ProcessStartRecord } from "../../process-start.js"
-import { createNotificationBridge, NOTIFICATION_STATE_BYTES } from "../../notification-relay.js"
+import {
+  createNotificationBridge,
+  NOTIFICATION_STATE_BYTES,
+  type NotificationBridge,
+} from "../../notification-relay.js"
 import type { ImageHost, RuntimeChild } from "../image-records.js"
 import type {
   VfsConnection as FilesystemConnection,
@@ -47,11 +51,13 @@ import type { GuestOperationBinding } from "../../operations/protocol.js"
 import type { WorkerLaunchOptions } from "../contracts.js"
 import {
   createMainWorkerRecord,
-  createNotificationStateHold,
   hasEligibleInPlacePrivateMemory,
+  type ImageControlHold,
   type InPlaceHandoff,
+  type NotificationStateHold,
 } from "../exec/in-place.js"
 import type { PreloadedImage } from "../exec/preloaded-image.js"
+import { inheritedAllocationIds } from "../pipes/returns.js"
 import type { ProcessImages } from "../process-images.js"
 import { requestMappedBytes } from "../workers/stop-drain.js"
 import {
@@ -125,7 +131,7 @@ function recordInPlaceLaunchBytes(
   ) {
     return
   }
-  const record = (child.workerRecord ??= createMainWorkerRecord())
+  const record = (child.workerRecord ??= createMainWorkerRecord(child.physicalWorker))
   record.mappedBytes += requestMappedBytes(request)
 }
 
@@ -222,6 +228,12 @@ export class MainImageLauncher {
       attached(contextKey: number): void
       launched(pid: number): void
       quiesce(child: RuntimeChild): void | Promise<void>
+      trackNotificationHold(
+        charge: BufferCharge | undefined,
+        relayStopped: Promise<boolean>,
+        initiallyExposed: boolean,
+      ): NotificationStateHold
+      trackImageControls(buffers: readonly SharedArrayBuffer[]): ImageControlHold
     },
   ) {}
   prepareRestore(
@@ -272,18 +284,16 @@ export class MainImageLauncher {
       if (main.sharedGuest) abandonSharedGuest(this.owners.sharedGuests, main.sharedGuest)
       unmap(main)
       main.threadPark!.abortUnposted()
+      main.imageControls?.releaseUnposted()
+      main.imageControls = undefined
       main.output?.retire()
       this.owners.terminalOutputs.service(main.identity.rootPid)
-      if (main.outputCharge) {
-        main.outputCharge.undefer()
-        main.outputCharge.release()
-        main.outputCharge = undefined
-      }
-      main.settleOutputOrder?.(true)
-      main.settleOutputOrder = undefined
+      main.settleOutput?.(true)
+      main.settleOutput = undefined
       main.notificationHold?.abortUnposted()
       main.notificationHold = undefined
       void main.notifications?.dispose()
+      this.owners.pipeReturns.workerExited(main.physicalWorker, true)
       throw error
     }
   }
@@ -298,9 +308,12 @@ export class MainImageLauncher {
   ) {
     const filesystem = filesystemIdentity(transport)
     const { ticket, sharedGuest, buffers } = admission
-    const { memory, claim, threadPark } = buffers
-    threadPark.retainControl(this.options.reservations.charge("control", memory.buffer))
-    threadPark.retainControl(this.options.reservations.charge("control", claim.buffer))
+    const { memory, claim, execCompletion, threadPark } = buffers
+    const imageControls = this.lifecycle.trackImageControls([
+      memory.buffer,
+      claim.buffer,
+      execCompletion,
+    ])
     const stopUnwindMs = this.host.continuationHooks?.()?.stopUnwindMs
     const workerImage = new WorkerImage(start, memory, claim, context?.outcome, this.owners.pipes, {
       ...(stopUnwindMs !== undefined ? { stopUnwindMs } : {}),
@@ -337,10 +350,12 @@ export class MainImageLauncher {
         directory: workerProcessDirectoryId(transport),
       },
       directoryToken: {},
+      physicalWorker: {},
       filesystem,
       context,
       workerImage,
       threadPark,
+      imageControls,
       acknowledged: false,
       failed: false,
       stopped: false,
@@ -365,28 +380,32 @@ export class MainImageLauncher {
       const tracked = this.owners.terminalOutputs.openTracked(child.identity.rootPid)
       admission.inPlace?.releaseTerminalBudget()
       child.output = tracked.reader
-      child.settleOutputOrder = tracked.settleOrder
-      const outputCharge = this.options.reservations.charge(
-        "control",
-        tracked.reader.connection.buffer,
-      )
-      if (outputCharge) {
-        if (this.options.processesPrivate?.() === false) outputCharge.expose()
-        outputCharge.defer()
-        child.outputCharge = outputCharge
-      }
+      child.settleOutput = tracked.settle
       const notification = options.notificationWorker ?? this.options.notificationWorker
       if (notification !== undefined || options[preview1Launch]) {
-        const bridge = createNotificationBridge(notification)
-        child.notifications = bridge
-        const stateBuffer = bridge.connection.state.buffer as SharedArrayBuffer
-        const stateCharge = this.options.reservations.charge("control", stateBuffer)
         const exposed =
           this.options.processesPrivate?.() === false ||
           !isBuiltinNotificationSource(
             serviceWorkerSource(RuntimeService.Notification, notification),
           )
-        child.notificationHold = createNotificationStateHold(
+        let stateBuffer: SharedArrayBuffer | undefined
+        let bridge: NotificationBridge
+        try {
+          bridge = createNotificationBridge(notification, (length) => {
+            stateBuffer = this.options.reservations.buffer("control", {
+              kind: "fixed-buffer",
+              length: bytes(length),
+            })
+            return stateBuffer
+          })
+        } catch (error) {
+          if (stateBuffer && !exposed) this.options.reservations.release("control", stateBuffer)
+          throw error
+        }
+        child.notifications = bridge
+        const allocated = bridge.connection.state.buffer as SharedArrayBuffer
+        const stateCharge = this.options.reservations.charge("control", allocated)
+        child.notificationHold = this.lifecycle.trackNotificationHold(
           stateCharge,
           bridge.relayStopped,
           exposed,
@@ -431,6 +450,7 @@ export class MainImageLauncher {
       const claimed = inPlace.claimIdle()
       if (!claimed) return undefined
       child.workerRecord = claimed.workerRecord
+      child.physicalWorker = claimed.workerRecord.physicalKey
       return claimed.prepared
     }
     if (preloaded) return preloaded.handOver()
@@ -457,11 +477,27 @@ export class MainImageLauncher {
     operations?: GuestOperationBinding,
     restore?: RestoreSource,
   ) {
-    const { memory, claim, threadPark } = admission.buffers
+    const { memory, claim, execCompletion, threadPark } = admission.buffers
     const { transport, context, sharedGuest, filesystem } = child
     const processOwner = (posted[AttachmentName.OWNER] as OwnerRegistration | undefined)?.channel
+    const fsConnection = posted[AttachmentName.FS] as FilesystemConnection
+    const rootPid = child.identity.rootPid
+    if (fsConnection.attachGeneration !== undefined) {
+      this.owners.pipeReturns.laneMapped(
+        rootPid,
+        fsConnection.laneId,
+        fsConnection.attachGeneration,
+        child.physicalWorker,
+      )
+    } else {
+      this.owners.pipeReturns.workerRegistered(rootPid, child.physicalWorker)
+    }
+    const allocIds = inheritedAllocationIds(transport.resources, fsConnection.initialPipeMaps)
+    if (allocIds.size > 0) {
+      this.owners.pipeReturns.workerMappedAllocations(child.physicalWorker, allocIds, rootPid)
+    }
     const records = {
-      filesystem: posted[AttachmentName.FS] as FilesystemConnection,
+      filesystem: fsConnection,
       runtimeProcess: transport,
     }
     const capabilities = context
@@ -484,6 +520,7 @@ export class MainImageLauncher {
       hostIdentity: this.owners.hostIdentity,
       bootEpochNs: this.owners.bootEpochNs,
       memoryObservation: memory.buffer,
+      execCompletion,
       controlGrant: admission.ticket.control,
       ...capabilities,
       observation: context?.observation,
@@ -505,6 +542,7 @@ export class MainImageLauncher {
     if (group) Object.assign(request, { memoryGroup: group.request })
     recordInPlaceLaunchBytes(child, options, request)
     child.workerImage!.publish(request, group, operations, events)
+    if (this.options.processesPrivate?.() === false) child.imageControls?.expose()
     if (sharedGuest?.memory) {
       this.options.filesystem.registerSharedGuestMemory?.(
         filesystem.contextKey,

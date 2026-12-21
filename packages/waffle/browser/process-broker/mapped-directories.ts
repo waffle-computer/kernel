@@ -223,8 +223,8 @@ export function kernelEndpointServer(
       return { ...handle, rootPid }
     },
     release: (reservation, installer) => pipes.release(reservation, installer),
-    unmap(pipeId) {
-      kernelPipes.releaseKernelPipe(pipeId)
+    unmap(pipeId, recipients) {
+      kernelPipes.releaseKernelPipe(pipeId, recipients)
       ledger.unmapped(pipeId)
     },
     fault: report,

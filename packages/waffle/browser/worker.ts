@@ -10,15 +10,11 @@ import {
   createWorkerStdioWriters,
   launchWorkerGuest,
   prepareWorkerGuestImports,
+  runWorkerGuest,
 } from "./worker/guest-launch.js"
 import { relayedPipeWait } from "./worker/relayed-pipe-wait.js"
 import { loadRelays } from "./worker/relays.js"
-import {
-  imageSignalClaim,
-  runThreadEntry,
-  threadSpawnNamespace,
-  withThreadSpawn,
-} from "./worker/thread-entry.js"
+import { imageSignalClaim, threadSpawnNamespace, withThreadSpawn } from "./worker/thread-entry.js"
 import {
   endIdleWatch,
   finishThreadImage as reportThreadImageFinished,
@@ -39,7 +35,11 @@ import {
 } from "../proc/observation.js"
 import { prepareGraphics } from "./display/prepare-graphics.js"
 import type { GraphicsGuest } from "./gpu/guest.js"
-import { createSharedControlAllocator, installSharedControlAllocator } from "../memory/control.js"
+import {
+  createSharedControlAllocator,
+  installSharedControlAllocator,
+  type SharedControlAllocator,
+} from "../memory/control.js"
 import {
   adoptStdio,
   attachWorkerSockets,
@@ -253,8 +253,12 @@ async function bootstrapWorker<R extends RuntimeWorkerRequest>(
   if (req.bootEpochNs !== undefined) installBootEpoch(req.bootEpochNs)
   const hooks = captureWorkerHost(host)
   if (!req.controlGrant) throw new TypeError("Worker bootstrap requires a shared control grant")
-  const allocateShared = createSharedControlAllocator(req.controlGrant, (buffer) =>
-    hooks.postToHost({ type: WorkerMessageType.SHARED_CONTROL_ALLOCATION, buffer }),
+  const allocateShared = createSharedControlAllocator(req.controlGrant, (buffer, meta) =>
+    hooks.postToHost({
+      type: WorkerMessageType.SHARED_CONTROL_ALLOCATION,
+      buffer,
+      ...(meta ? { meta } : {}),
+    }),
   )
   const restoreAllocator = installSharedControlAllocator(allocateShared)
   let unwoundExecGeneration: number | undefined
@@ -289,7 +293,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   executor: WorkerExecutor<R> | HostProgramExecutor<R>,
   host: RuntimeWorkerHost,
   { postToHost, addListener, removeListener }: ReturnType<typeof captureWorkerHost>,
-  allocateShared: (length: number) => SharedArrayBuffer,
+  allocateShared: SharedControlAllocator,
   operations: GuestOperationBinding | undefined,
   loads: WorkerBootstrapLoads,
 ): Promise<number | undefined> {
@@ -1289,6 +1293,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
             cancellation,
             allocateShared,
             controlGrant: req.controlGrant,
+            ...(req.execCompletion ? { execCompletion: req.execCompletion } : {}),
             postMessage: (message) => postToHost(message),
             checkActive,
             interrupted: workerInterrupted,
@@ -1487,42 +1492,6 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         }
         // From its grant a thread image's failure is its process's outcome, as any image's is.
         started = req.threadEntry !== undefined
-        /** Run the guest: a thread image enters `wasi_thread_start`, a main image its command. */
-        const runGuest = async (
-          guestWasi: Wasi,
-          instance: WebAssembly.Instance,
-          executionContext: ReturnType<typeof bindGuestInstance>,
-        ): Promise<void> => {
-          if (req.threadEntry) {
-            finish(
-              runThreadEntry({
-                continuation,
-                wasi: guestWasi,
-                instance,
-                entry: req.threadEntry,
-                parkLane: req.parkLane!,
-                reportStarted: () => postToHost({ type: WorkerMessageType.THREAD_STARTED }),
-                checkActive,
-                entering: () => {
-                  startClock()
-                  parkWhileJobStopped()
-                  checkFatal()
-                },
-              }),
-            )
-            return
-          }
-          if (continuation) {
-            const code = continuation.complete(guestWasi.launch(instance, enter))
-            finish({ code: code ?? 0 })
-            return
-          }
-          const launched = launchGuest(executor, executionContext, instance, enter)
-          if (!launched) return
-          const { completion } = launched
-          // Synchronous commands claim their result before guest-scheduled microtasks can run.
-          finish({ code: typeof completion === "number" ? completion : await completion })
-        }
         const instantiating = perfNow()
         const instanceImports = prepareGuestImports(executor, bindingsContext, bindMemory)
         if (instanceImports === undefined) return
@@ -1550,7 +1519,21 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
           imports: instanceImports,
           checkActive,
         })
-        await runGuest(activeWasi, instance, executionContext)
+        await runWorkerGuest({
+          req,
+          continuation,
+          wasi: activeWasi,
+          instance,
+          executionContext,
+          enter,
+          launchGuest: () => launchGuest(executor, executionContext, instance, enter),
+          finish,
+          postToHost,
+          checkActive,
+          checkFatal,
+          startClock,
+          parkWhileJobStopped,
+        })
       }
       await startCommand()
     }

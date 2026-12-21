@@ -1,7 +1,6 @@
 import type { ContextKey } from "../../../vfs/types.js"
 import { initializeBootstrapClaim } from "../../../core/control/bootstrap-claim.js"
 import { reportWithCauses } from "../../../core/control/error-causes.js"
-import { allocateSharedControl } from "../../../memory/control.js"
 import { bytes, type BufferCharge, type RuntimeReservations } from "../../../memory/reservations.js"
 import {
   COPY_CONTROL_BYTES,
@@ -9,6 +8,7 @@ import {
   ParkLaneWord,
   PermitState,
 } from "../../../core/control/park-lane.js"
+import { EXEC_COMPLETION_BYTES } from "../../../proc/exec.js"
 import { wakeWorkerProcess, type WorkerProcessTransport } from "../../../proc/worker-client.js"
 import type { ParkKernelHold, ProcessFilesystem } from "../contracts.js"
 import { START_PROGRESS_INITIAL } from "../../worker/memory.js"
@@ -208,7 +208,7 @@ export class ThreadParkManager {
   private allExposed = false
 
   constructor(
-    private readonly reservations: RuntimeReservations,
+    readonly reservations: RuntimeReservations,
     private readonly processesPrivate: () => boolean,
   ) {}
 
@@ -305,36 +305,95 @@ export function lazyThreadParkReceiptHooks(get: () => ThreadParkManager) {
 export interface ImageControlBuffers {
   readonly memory: BigInt64Array<SharedArrayBuffer>
   readonly claim: Int32Array<SharedArrayBuffer>
+  readonly execCompletion: SharedArrayBuffer
   readonly threadPark: ThreadParkHold
   readonly preAttachedVfs: boolean
 }
 
-/** Allocate the per-image memory sample, bootstrap claim word, and claimed/new thread park word. */
+/** Allocate the per-image memory sample, bootstrap claim word, exec completion buffer, and thread park word. */
 export function allocateImageControlBuffers(
   threadParks: ThreadParkManager,
   laneId: number,
   pid: number,
 ): ImageControlBuffers {
-  const words = allocateImageWords()
-  const { hold: threadPark, preAttachedVfs } = threadParks.claimOrAllocate(laneId, pid)
-  return { ...words, threadPark, preAttachedVfs }
+  const { reservations } = threadParks
+  const words = allocateImageWords(reservations)
+  try {
+    const { hold: threadPark, preAttachedVfs } = threadParks.claimOrAllocate(laneId, pid)
+    return { ...words, threadPark, preAttachedVfs }
+  } catch (error) {
+    releaseImageWords(reservations, words)
+    throw error
+  }
 }
 
-/** The image's memory sample and its bootstrap claim word. */
-function allocateImageWords(): Pick<ImageControlBuffers, "memory" | "claim"> {
-  const memory = new BigInt64Array(allocateSharedControl(BigInt64Array.BYTES_PER_ELEMENT))
+function releaseImageWords(
+  reservations: RuntimeReservations,
+  words: Pick<ImageControlBuffers, "memory" | "claim" | "execCompletion">,
+): void {
+  reservations.release("control", words.memory.buffer)
+  reservations.release("control", words.claim.buffer)
+  reservations.release("control", words.execCompletion)
+}
+
+/** The image's memory sample, bootstrap claim word, and exec completion buffer, charged through RuntimeReservations. */
+function allocateImageWords(
+  reservations: RuntimeReservations,
+): Pick<ImageControlBuffers, "memory" | "claim" | "execCompletion"> {
+  const memoryBuffer = reservations.buffer("control", {
+    kind: "fixed-buffer",
+    length: bytes(BigInt64Array.BYTES_PER_ELEMENT),
+  })
+  const memory = new BigInt64Array(memoryBuffer)
   Atomics.store(memory, 0, START_PROGRESS_INITIAL)
-  const claim = new Int32Array(allocateSharedControl(Int32Array.BYTES_PER_ELEMENT))
+  let claimBuffer: SharedArrayBuffer
+  try {
+    claimBuffer = reservations.buffer("control", {
+      kind: "fixed-buffer",
+      length: bytes(Int32Array.BYTES_PER_ELEMENT),
+    })
+  } catch (error) {
+    reservations.release("control", memoryBuffer)
+    throw error
+  }
+  const claim = new Int32Array(claimBuffer)
   initializeBootstrapClaim(claim)
-  return { memory, claim }
+  let execCompletion: SharedArrayBuffer
+  try {
+    execCompletion = reservations.buffer("control", {
+      kind: "fixed-buffer",
+      length: bytes(EXEC_COMPLETION_BYTES),
+    })
+  } catch (error) {
+    reservations.release("control", memoryBuffer)
+    reservations.release("control", claimBuffer)
+    throw error
+  }
+  return { memory, claim, execCompletion }
 }
 
-/** A secondary thread image's buffers: its own new park, never a lane's staged one. */
+/**
+ * A secondary thread image's buffers: its own new park (never a lane's staged one), retaining
+ * `memory` (8 B), `claim` (4 B), and `execCompletion` (4,108 B) on `threadPark` so all settle
+ * once BOTH guest Worker exit AND `ProcessOwner` `IMAGE_SETTLED` prove unmapping.
+ */
 export function allocateThreadImageBuffers(
   threadParks: ThreadParkManager,
   pid: number,
 ): Omit<ImageControlBuffers, "preAttachedVfs"> {
-  return { ...allocateImageWords(), threadPark: threadParks.allocate(pid) }
+  const { reservations } = threadParks
+  const words = allocateImageWords(reservations)
+  let threadPark: ThreadParkHold
+  try {
+    threadPark = threadParks.allocate(pid)
+  } catch (error) {
+    releaseImageWords(reservations, words)
+    throw error
+  }
+  threadPark.retainControl(reservations.charge("control", words.memory.buffer))
+  threadPark.retainControl(reservations.charge("control", words.claim.buffer))
+  threadPark.retainControl(reservations.charge("control", words.execCompletion))
+  return { ...words, threadPark }
 }
 
 /** Register an image with ProcessOwner while retaining and settling its `ThreadParkHold`. */

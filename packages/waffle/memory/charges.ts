@@ -1,3 +1,4 @@
+import { objectFreeze } from "../proc/intrinsics/core.js"
 import { PAGE_BYTES } from "./wasm-pages.js"
 import type { MemoryDeclaration } from "./declarations.js"
 import type { ReservedBytes, SharedMemoryPlatform, WasmPages } from "./platform.js"
@@ -42,12 +43,22 @@ export type HolderLabel =
   | "guest-memory"
   | "headroom"
   | "guest-control"
+export const HolderScope = objectFreeze({
+  RUNTIME: "runtime",
+  POOLED: "pooled",
+  WORKER: "worker",
+  TICKET: "ticket",
+  SHARED_GUEST: "shared-guest",
+  PROGRAM_BUFFER: "program-buffer",
+} as const)
+export type HolderScope = (typeof HolderScope)[keyof typeof HolderScope]
+
 export interface Holder {
   readonly id: number
   readonly runtime: symbol
   readonly label: HolderLabel
   readonly shape: ReservationShape
-  scope: "runtime" | "pooled" | "worker" | "ticket" | "shared-guest"
+  scope: HolderScope
   readonly declaredBytes: number
   readonly chargedBytes: number
   value?: WeakRef<SharedArrayBuffer>

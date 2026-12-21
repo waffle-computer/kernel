@@ -206,6 +206,8 @@ export interface ProcessService extends TimerService, LimitService {
    */
   withdrawExec?(completion: SharedArrayBuffer): boolean
   abandonExec?(call: number): void
+  /** Clear the per-image completion busy flag once `readExecCompletion` confirmed a reply or rollback. */
+  releaseExecCompletion?(completion: SharedArrayBuffer): void
   /** Consume one safely exited child (or, with flags, a pending stop/continue event); null if pending. */
   wait?(parentPid: number, pid: number): ProcessExit | null
   wait?(parentPid: number, pid: number, flags: number): ProcessWaitResult | null
@@ -481,6 +483,7 @@ export class ProcessABI {
       wait: options.waitFatal ?? options.wait,
       withdraw: (completion) => options.service.withdrawExec?.(completion) ?? false,
       abandon: (call) => options.service.abandonExec?.(call),
+      releaseCompletion: (completion) => options.service.releaseExecCompletion?.(completion),
       newCall: () => ++this.execCalls,
       diagnose: (diagnostic) => (this.signalView.spawnDiagnostic = diagnostic),
     }

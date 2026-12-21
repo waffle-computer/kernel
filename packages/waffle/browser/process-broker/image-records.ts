@@ -1,7 +1,7 @@
 import type { ExecCaller } from "../../proc/table.js"
 import type { GraphicsGrant } from "../display/protocol.js"
 import type { MemberLease } from "../../group/state.js"
-import type { BufferCharge, Headroom, Ticket } from "../../memory/reservations.js"
+import type { Headroom, Ticket } from "../../memory/reservations.js"
 import type { ProcessContext, ProcessHandle } from "../../proc/types.js"
 import type { WorkerProcessMessage, WorkerProcessTransport } from "../../proc/worker-client.js"
 import type {
@@ -29,7 +29,7 @@ import type {
 import type { ThreadParkHold } from "./threads/park.js"
 import type { ThreadWorkerRecord, WorkerCharge } from "./threads/worker-record.js"
 import type { StopDrain, WorkerImage } from "./worker-image.js"
-import type { NotificationStateHold } from "./exec/in-place.js"
+import type { ImageControlHold, NotificationStateHold } from "./exec/in-place.js"
 import type { MemoryDeclaration } from "../../memory/declarations.js"
 import type { SharedGuestAlias, SharedGuestBacking } from "../../memory/shared-guest.js"
 
@@ -44,6 +44,8 @@ export interface ExecUnwindWait {
  * drains for a built-in private-memory main Worker reused across in-place `execve` generations.
  */
 export interface MainWorkerRecord {
+  /** Stable opaque token identifying this physical Worker across in-place `execve` generations. */
+  readonly physicalKey: object
   /** Cumulative tracked launch + shared-control SAB bytes mapped into this Worker. */
   mappedBytes: number
   /** `mappedBytes` before the current (or last) generation launched on this Worker. */
@@ -87,6 +89,8 @@ export interface RuntimeChild {
   identity: Omit<WorkerMemoryObservation, "bytes">
   /** Token for MappedDirectories so a pending exit proof never pins this child's transports. */
   readonly directoryToken: object
+  /** Stable opaque token identifying this child's physical Worker (carried across in-place exec). */
+  physicalWorker: object
   notifications?: NotificationBridge
   filesystem: FilesystemIdentity
   context: ProcessContext
@@ -129,10 +133,10 @@ export interface RuntimeChild {
   readonly launchMemories?: readonly MemoryDeclaration[]
   /** Accumulated mappings, delayed charges, and drains across in-place exec generations. */
   workerRecord?: MainWorkerRecord
-  /** Deferred charge for `output.connection.buffer` (65,568 B). */
-  outputCharge?: BufferCharge
-  /** Settles this image's mapping of its root's 4-byte `terminalOutput.order` word. */
-  settleOutputOrder?: (proven: boolean) => void
+  /** Settles this image's terminal output ring (65,568 B) and root order word (4 B). */
+  settleOutput?: (proven: boolean) => void
+  /** Deferred hold for this main image's guest-only `memory`, `claim`, and `execCompletion`. */
+  imageControls?: ImageControlHold
   /** Two-mapper deferred hold for `notifications.state.buffer` (12 B). */
   notificationHold?: NotificationStateHold
   /** Active in-place exec unwind waiter (acknowledgment and failure latched independently). */
@@ -203,6 +207,7 @@ export interface ThreadImageRecord {
   readonly threadPark: ThreadParkHold
   readonly memory: BigInt64Array<SharedArrayBuffer>
   readonly claim: Int32Array<SharedArrayBuffer>
+  readonly execCompletion: SharedArrayBuffer
   socketLane?: SocketLaneHold
   sibling?: FilesystemConnection
   wakeSignalWait?: () => void

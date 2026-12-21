@@ -24,6 +24,8 @@ import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
 import { PipeDirection, SlotKind } from "../core/slot-kind.js"
 import { PollEvent } from "../core/wasi/poll-event.js"
 import { pipePollState } from "../core/wasi/poll-state.js"
+import type { SharedControlAllocator } from "../memory/control.js"
+import { ProgramBufferKind } from "../memory/control.js"
 import { ProcessError } from "./types.js"
 import {
   clearPipeReservation,
@@ -148,6 +150,7 @@ export class PipeState {
   readonly buffer: SharedArrayBuffer
   readonly use: number
   readonly id: string
+  readonly allocationId: string
   readonly wake: Int32Array
   readonly registry: PipePublicationRegistry
   private readonly bootstrap?: Int32Array
@@ -170,6 +173,7 @@ export class PipeState {
     handle: Pick<
       PipeEndpointHandle,
       | "id"
+      | "allocationId"
       | "buffer"
       | "capacity"
       | "maxWriters"
@@ -179,7 +183,8 @@ export class PipeState {
       | "bootstrapClaim"
       | "use"
     >,
-    private readonly allocateShared: (length: number) => SharedArrayBuffer = allocatePipeBuffer,
+    private readonly allocateShared: SharedControlAllocator = (length) =>
+      allocatePipeBuffer(length),
     checkActive?: () => void,
     sharedDirectoryWake = false,
     interrupted?: () => boolean,
@@ -195,6 +200,7 @@ export class PipeState {
     this.buffer = handle.buffer
     this.use = handle.use
     this.id = handle.id
+    this.allocationId = handle.allocationId ?? handle.id
     this.registry = attachPipePublicationRegistry(handle.registry)
     this.capacity = handle.capacity
     this.readableEdges = new ReadableEdges(handle.capacity)
@@ -1028,6 +1034,7 @@ export class PipeEndpoint implements Stream {
           },
           pipeFlags: {
             buffer: fdflags as SharedArrayBuffer,
+            allocationId: state.allocationId,
             posted: undefined,
             kernelWrites: false,
           },
@@ -1056,6 +1063,7 @@ export class PipeEndpoint implements Stream {
   handle(): PipeEndpointHandle {
     return {
       id: this.state.id,
+      allocationId: this.state.allocationId,
       buffer: this.state.buffer,
       capacity: this.state.capacity,
       maxWriters: this.state.maxWriters,
@@ -1280,12 +1288,21 @@ export class PipeController {
       if (!isSharedArrayBuffer(typedArrayBuffer(wake)) || typedArrayLength(wake) !== 1)
         throw new TypeError("pipe wake must be one shared int32")
       const limits = { capacity, maxWriters, maxReaders }
+      const pipeId = cryptoRandomUUID()
       const parts: PipeParts = options.buffers
         ? options.buffers.acquire(limits)
-        : { buffer: newPipeBuffer(limits, options.allocateShared), use: FIRST_USE }
+        : {
+            buffer: newPipeBuffer(limits, options.allocateShared, {
+              kind: ProgramBufferKind.PIPE_RING,
+              allocationId: pipeId,
+            }),
+            use: FIRST_USE,
+            allocationId: pipeId,
+          }
       this.state = new PipeState(
         {
-          id: cryptoRandomUUID(),
+          id: pipeId,
+          ...(parts.allocationId !== undefined ? { allocationId: parts.allocationId } : {}),
           buffer: parts.buffer,
           use: parts.use,
           ...limits,
@@ -1316,6 +1333,7 @@ export class PipeController {
     const registry = this.state.registry.handle()
     return {
       id: this.state.id,
+      allocationId: this.state.allocationId,
       buffer: this.state.buffer,
       capacity: this.state.capacity,
       maxWriters: this.state.maxWriters,

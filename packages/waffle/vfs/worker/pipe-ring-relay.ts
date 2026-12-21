@@ -1,4 +1,4 @@
-import type { ServedPipe } from "./protocol.js"
+import type { KernelPipeRecipient, ServedPipe } from "./protocol.js"
 import type { PipeRing } from "../../core/filesystem.js"
 import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../../core/rights.js"
 import { PipeDirection } from "../../core/slot-kind.js"
@@ -41,7 +41,7 @@ export interface PipeRingSource {
    */
   release(reservation: PipeReservation, installer: number): Promise<true | undefined>
   /** The kernel no longer maps the pipe. */
-  unmap(pipeId: string): void
+  unmap(pipeId: string, recipients?: readonly KernelPipeRecipient[]): void
 }
 
 interface PipeTargetEnd {
@@ -99,6 +99,8 @@ interface MappedPipe {
   failure?: unknown
   /** Holds and FIFO nodes that may still relay through or release by this mapping. */
   readonly users: Set<bigint>
+  /** Lanes that received a direct `MAP_PIPE` handle via `mappedHandle()` while this mapping lived. */
+  readonly recipients: Map<string, KernelPipeRecipient>
 }
 
 interface WakePump {
@@ -149,9 +151,15 @@ export class PipeRingRelay {
   }
 
   /** Only borrow a mapping this hold already acquired. Never add a new user. */
-  mappedHandle(user: bigint): ServedPipe | undefined {
+  mappedHandle(user: bigint, recipient?: KernelPipeRecipient): ServedPipe | undefined {
     const pipeId = this.users.get(user)
-    return pipeId === undefined ? undefined : this.pipes.get(pipeId)?.handle
+    if (pipeId === undefined) return undefined
+    const mapped = this.pipes.get(pipeId)
+    if (!mapped?.handle) return undefined
+    if (recipient) {
+      mapped.recipients.set(`${recipient.laneId}:${recipient.attachGeneration}`, recipient)
+    }
+    return mapped.handle
   }
 
   /**
@@ -393,7 +401,11 @@ export class PipeRingRelay {
   }
 
   private adopt(pipe: SharedPipe, users: readonly bigint[]) {
-    this.pipes.set(pipe.id, { pipe: Promise.resolve(pipe), users: new Set(users) })
+    this.pipes.set(pipe.id, {
+      pipe: Promise.resolve(pipe),
+      users: new Set(users),
+      recipients: new Map(),
+    })
     for (const user of users) this.users.set(user, pipe.id)
   }
 
@@ -482,8 +494,9 @@ export class PipeRingRelay {
     const mapped = this.pipes.get(pipeId)
     mapped?.users.delete(user)
     if (!mapped || mapped.users.size > 0) return
+    const recipients = Array.from(mapped.recipients.values())
     this.pipes.delete(pipeId)
-    this.source.unmap(pipeId)
+    this.source.unmap(pipeId, recipients)
   }
 
   private async release(retirement: PipeEndRetirement): Promise<void> {
@@ -549,7 +562,7 @@ export class PipeRingRelay {
       return refused()
     }
     const pipe = this.source.map(pipeId, installer).then(adopt).catch(fail)
-    const mapped: MappedPipe = { pipe, users }
+    const mapped: MappedPipe = { pipe, users, recipients: new Map() }
     this.pipes.set(pipeId, mapped)
     return mapped
   }

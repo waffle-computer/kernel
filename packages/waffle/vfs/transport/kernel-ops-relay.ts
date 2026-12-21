@@ -3,7 +3,7 @@ import { FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
 import type { AttachedLaneState, RequestSnapshot } from "./dispatcher-state.js"
 import { offerPipeMap, pipeFlags } from "./kernel-pipe-maps.js"
 import type { FsContext } from "../kernel/process-table.js"
-import type { ServedPipe } from "../worker/protocol.js"
+import type { KernelPipeRecipient, ServedPipe } from "../worker/protocol.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { CanonicalOfd, ProcessFdEntry, ProcessFdTable } from "../kernel/ofd.js"
 import { OfdResourceKind } from "../kernel/ofd-resource-kind.js"
@@ -40,7 +40,7 @@ type RelayTarget =
 
 /** The kernel's endpoint relay, each part loaded on its first use. */
 export interface EndpointRelayServer {
-  mappedHandle(user: bigint): Promise<ServedPipe | undefined>
+  mappedHandle(user: bigint, recipient?: KernelPipeRecipient): Promise<ServedPipe | undefined>
   flags(target: CellTarget): Promise<Int32Array>
   /** One operation on `target`: `arg` is the request's `arg1`. */
   serve(

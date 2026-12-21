@@ -1,4 +1,5 @@
-import type { BufferCharge, RuntimeReservations } from "../../memory/reservations.js"
+import { allocateSharedControl } from "../../memory/control.js"
+import { bytes, type BufferCharge, type RuntimeReservations } from "../../memory/reservations.js"
 import type { ProcessTable } from "../../proc/table.js"
 import {
   TerminalOutputBudget,
@@ -15,10 +16,22 @@ interface OrderChargeTrack {
   unproven: boolean
 }
 
+interface RingChargeTrack {
+  charge: BufferCharge | undefined
+  readerRetired: boolean
+  workerDone: boolean
+  workerProven: boolean
+  exposed: boolean
+  settled: boolean
+}
+
 export interface TrackedTerminalOutput {
   readonly reader: TerminalOutputReader
-  /** Settle this Worker's mapping of the budget's shared order word once its exit is proven. */
-  settleOrder(proven: boolean): void
+  /**
+   * Settle this Worker's mapping of BOTH the per-image output ring (gated on `reader.retire()`
+   * as well as proven physical exit) and the root budget's shared order word.
+   */
+  settle(proven: boolean): void
 }
 
 /** Root destinations own their readers' accepted bytes until those bytes are delivered. */
@@ -27,6 +40,7 @@ export class TerminalOutputs {
   readonly #budgets = new Map<number, TerminalOutputBudget>()
   readonly #holds = new Map<number, number>()
   readonly #orders = new Map<SharedArrayBuffer, OrderChargeTrack>()
+  readonly #rings = new Set<RingChargeTrack>()
   #allExposed = false
 
   constructor(
@@ -66,37 +80,66 @@ export class TerminalOutputs {
     }
   }
 
-  /** Upgrade all live and future budget order-word holds to externally exposed. */
+  /** Upgrade all live and future terminal ring and budget order-word holds to externally exposed. */
   exposeAll(): void {
     this.#allExposed = true
     for (const track of this.#orders.values()) {
       track.exposed = true
       track.charge.expose()
     }
+    for (const track of this.#rings) {
+      track.exposed = true
+      track.charge?.expose()
+    }
   }
 
-  open(rootPid: number): TerminalOutputReader {
-    return this.#ensureBudget(rootPid).open()
-  }
-
-  /** Open a reader and track its Worker as a deferred mapper of the budget's 4-byte order word. */
+  /**
+   * Open a reader and track BOTH its per-image ring (65,568 B) and its root budget's shared
+   * order word (4 B) through one unified settlement callback across main, restore, in-place, and
+   * secondary launches. Ring release waits for BOTH `reader.retire()` (so unread bytes are copied
+   * out first) AND proven physical Worker exit.
+   */
   openTracked(rootPid: number): TrackedTerminalOutput {
+    const budget = this.#ensureBudget(rootPid)
+    const ringTrack: RingChargeTrack = {
+      charge: undefined,
+      readerRetired: false,
+      workerDone: false,
+      workerProven: false,
+      exposed: this.#isExposed(),
+      settled: false,
+    }
     let reader: TerminalOutputReader
     try {
-      reader = this.open(rootPid)
+      reader = budget.open(undefined, () => {
+        ringTrack.readerRetired = true
+        this.#tryFinishRing(ringTrack)
+      })
     } catch (error) {
       this.#pruneIfEmpty(rootPid)
       throw error
     }
     const order = reader.connection.order
-    const track = this.#trackOrder(order)
-    if (track) track.mappers++
+    const orderTrack = this.#trackOrder(order)
+    if (orderTrack) orderTrack.mappers++
+    const ringCharge = this.options.reservations?.charge("control", reader.connection.buffer)
+    if (ringCharge) {
+      ringTrack.charge = ringCharge
+      if (this.#isExposed()) ringTrack.exposed = true
+      if (ringTrack.exposed) ringCharge.expose()
+      ringCharge.defer()
+      this.#rings.add(ringTrack)
+      this.#tryFinishRing(ringTrack)
+    }
     let settled = false
     return {
       reader,
-      settleOrder: (proven: boolean) => {
+      settle: (proven: boolean) => {
         if (settled) return
         settled = true
+        ringTrack.workerDone = true
+        ringTrack.workerProven = proven
+        this.#tryFinishRing(ringTrack)
         this.#settleOrderMapper(order, proven)
       },
     }
@@ -152,9 +195,29 @@ export class TerminalOutputs {
       )
   }
 
+  #isExposed(): boolean {
+    return this.#allExposed || this.options.processesPrivate?.() === false
+  }
+
+  #allocate(length: number): SharedArrayBuffer {
+    const reservations = this.options.reservations
+    if (reservations) {
+      return reservations.buffer("control", {
+        kind: "fixed-buffer",
+        length: bytes(length),
+      })
+    }
+    return allocateSharedControl(length)
+  }
+
   #ensureBudget(rootPid: number): TerminalOutputBudget {
     let budget = this.#budgets.get(rootPid)
-    if (!budget) this.#budgets.set(rootPid, (budget = new TerminalOutputBudget()))
+    if (!budget) {
+      budget = new TerminalOutputBudget(undefined, (length) => this.#allocate(length))
+      this.#budgets.set(rootPid, budget)
+      // Track the 4-byte order word immediately so an ENOMEM on reader allocation releases it cleanly.
+      this.#trackOrder(budget.orderBuffer)
+    }
     return budget
   }
 
@@ -170,7 +233,7 @@ export class TerminalOutputs {
     if (existing) return existing
     const charge = this.options.reservations?.charge("control", order)
     if (!charge) return undefined
-    const exposed = this.#allExposed || this.options.processesPrivate?.() === false
+    const exposed = this.#isExposed()
     if (exposed) charge.expose()
     charge.defer()
     const track: OrderChargeTrack = {
@@ -182,6 +245,21 @@ export class TerminalOutputs {
     }
     this.#orders.set(order, track)
     return track
+  }
+
+  #tryFinishRing(track: RingChargeTrack): void {
+    if (track.settled || !track.charge) return
+    if (track.workerDone && !track.workerProven) {
+      track.settled = true
+      this.#rings.delete(track)
+      track.charge.unproven()
+      return
+    }
+    if (!track.readerRetired || !track.workerDone) return
+    track.settled = true
+    this.#rings.delete(track)
+    track.charge.undefer()
+    if (!track.exposed) track.charge.release()
   }
 
   #budgetRemoved(budget: TerminalOutputBudget): void {

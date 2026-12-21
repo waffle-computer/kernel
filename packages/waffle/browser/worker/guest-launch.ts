@@ -10,6 +10,7 @@ import { reflectApply, typedArrayBuffer, typedArrayLength } from "../../proc/int
 import { ExecutableFormatError } from "../../proc/start-failure.js"
 import type { VfsRuntimeClient as FilesystemClient } from "../../vfs/runtime-bridge.js"
 import type { TerminalOutputWriter } from "../terminal-output.js"
+import type { CommandContinuation } from "./continuation.js"
 import type {
   RuntimeWorkerHost,
   RuntimeWorkerMessage,
@@ -17,9 +18,11 @@ import type {
   WorkerBindingsContext,
   WorkerExecutionContext,
   WorkerExecutor,
+  WorkerResult,
   WorkerSetupContext,
   WorkerTerminalEvent,
 } from "./contracts.js"
+import { runThreadEntry } from "./thread-entry.js"
 import { entryMemory, type GroupAttachment, writeWorkerFile } from "./job-stop.js"
 import { bindImportedMemory, type createWorkerMemorySampler, startStep } from "./memory.js"
 import { OutputStream, WorkerMessageType } from "./message-types.js"
@@ -193,4 +196,65 @@ export function createWorkerStdioWriters(options: {
   const post = (type: OutputStream, data: Uint8Array) =>
     write(type, data) === typedArrayLength(data)
   return { output, post }
+}
+
+/** Runs an instantiated guest: a secondary thread enters `wasi_thread_start`, a main image its command. */
+export async function runWorkerGuest<R extends RuntimeWorkerRequest>(options: {
+  readonly req: R
+  readonly continuation: CommandContinuation | undefined
+  readonly wasi: Wasi
+  readonly instance: WebAssembly.Instance
+  readonly executionContext: WorkerExecutionContext<R>
+  readonly enter: () => void
+  readonly launchGuest: () => { readonly completion: number | Promise<number> } | undefined
+  readonly finish: (result: WorkerResult) => void
+  readonly postToHost: (message: RuntimeWorkerMessage, transfer?: Transferable[]) => void
+  readonly checkActive: () => void
+  readonly checkFatal: () => void
+  readonly startClock: () => void
+  readonly parkWhileJobStopped: () => void
+}): Promise<void> {
+  const {
+    req,
+    continuation,
+    wasi,
+    instance,
+    enter,
+    launchGuest,
+    finish,
+    postToHost,
+    checkActive,
+    checkFatal,
+    startClock,
+    parkWhileJobStopped,
+  } = options
+  if (req.threadEntry) {
+    finish(
+      runThreadEntry({
+        continuation,
+        wasi,
+        instance,
+        entry: req.threadEntry,
+        parkLane: req.parkLane!,
+        reportStarted: () => postToHost({ type: WorkerMessageType.THREAD_STARTED }),
+        checkActive,
+        entering: () => {
+          startClock()
+          parkWhileJobStopped()
+          checkFatal()
+        },
+      }),
+    )
+    return
+  }
+  if (continuation) {
+    const code = continuation.complete(wasi.launch(instance, enter))
+    finish({ code: code ?? 0 })
+    return
+  }
+  const launched = launchGuest()
+  if (!launched) return
+  const { completion } = launched
+  // Synchronous commands claim their result before guest-scheduled microtasks can run.
+  finish({ code: typeof completion === "number" ? completion : await completion })
 }

@@ -5,8 +5,14 @@ import {
   CONTROL_GRANT_BYTES,
   CONTROL_GRANT_STATE_BYTES,
   consumedControlBytes,
+  type ProgramBufferMeta,
   type SharedControlGrant,
 } from "./control.js"
+import {
+  isValidProgramBufferMeta,
+  ProgramBuffers,
+  type ProgramBufferRegistry,
+} from "./program-buffers.js"
 import { objectFreeze } from "../proc/intrinsics/core.js"
 import { AliasAdmission, AliasPhase } from "./shared-guest-phases.js"
 import { SharedMemoryAdmissionError, SharedMemoryRefusalKind } from "./shared-memory-refusal.js"
@@ -15,6 +21,7 @@ import type { MemoryDeclaration } from "./declarations.js"
 import { PAGE_BYTES } from "./wasm-pages.js"
 import {
   chargeBytes,
+  HolderScope,
   shapeBytes,
   type AllocationShape,
   type BufferShape,
@@ -171,21 +178,21 @@ export interface Ticket {
 interface ImageControl {
   retain(): GraphicsControlRetention
   readonly grant: SharedControlGrant
-  receipt(buffer: SharedArrayBuffer): void
+  receipt(buffer: SharedArrayBuffer, meta?: ProgramBufferMeta): void
   stopped(unmapped: boolean): void
   failed(): void
 }
 /** A bounded control quota's accounting, settled once by whoever proves its Workers stopped. */
 interface BoundedQuota {
   readonly grant: SharedControlGrant
-  receipt(buffer: SharedArrayBuffer): void
+  receipt(buffer: SharedArrayBuffer, meta?: ProgramBufferMeta): void
   /** Every Worker that received the state word stopped: return unused quota. */
   settle(): void
   /** A Worker that received the state word may still map it: keep the quota as debt. */
   retainAsDebt(): void
 }
 export interface LaunchedTicket {
-  controlAllocated(buffer: SharedArrayBuffer): void
+  controlAllocated(buffer: SharedArrayBuffer, meta?: ProgramBufferMeta): void
   stopped(unmapped?: boolean): void
   failed(errors: readonly unknown[]): void
 }
@@ -207,6 +214,7 @@ export interface RuntimeReservations {
   readonly sizing: ReservationSizing
   readonly groups: GroupMemorySource
   readonly sharedGuests: SharedGuestSource
+  readonly programBuffers: ProgramBufferRegistry
   buffer(label: RuntimeBufferLabel, shape: BufferShape): SharedArrayBuffer
   /**
    * Reserves counted headroom for buffer shapes without constructing any SAB ahead of demand.
@@ -319,6 +327,8 @@ function refundable(holder: Holder, unprovenGroup: boolean): boolean {
   if (holder.exposed || holder.deferred || holder.unproven) return false
   if (holder.label === "memory-group")
     return holder.state === ChargeState.Idle || holder.state === ChargeState.AwaitingCollection
+  if (holder.scope === HolderScope.PROGRAM_BUFFER)
+    return holder.state === ChargeState.AwaitingCollection && !unprovenGroup
   if (
     holder.label === "filesystem-root" ||
     holder.label === "filesystem-slot-table" ||
@@ -338,12 +348,16 @@ const UNCOLLECTED_SHARE = 1 / 2
  * Whether a holder may stop counting before the engine collects it. That takes proof that no one
  * can read or write the backing again: every Worker that received it stopped, every other mapper
  * said it let go, no embedder got it, and the page dropped its own handles. `retire()` gives that
- * proof for a program's memory after its fence passed.
+ * proof for a program's memory after its fence passed, and `ProgramBuffers.finished()` gives it
+ * for guest-allocated pipe buffers after every physical Worker, owner, and kernel mapping settled.
  */
 function finished(holder: Holder): boolean {
-  if (holder.scope !== "shared-guest" || holder.state !== ChargeState.AwaitingCollection)
+  if (
+    (holder.scope !== HolderScope.SHARED_GUEST && holder.scope !== HolderScope.PROGRAM_BUFFER) ||
+    holder.state !== ChargeState.AwaitingCollection
+  )
     return false
-  return !holder.exposed && !holder.unproven
+  return !holder.exposed && !holder.deferred && !holder.unproven
 }
 
 export class SharedMemoryLedger {
@@ -351,6 +365,7 @@ export class SharedMemoryLedger {
   private readonly holders = new ReservationHolders()
   private readonly sharedGuests: SharedGuestBackings
   private readonly runtimes = new Set<symbol>()
+  private readonly runtimeProgramBuffers = new Map<symbol, ProgramBuffers>()
   private readonly weakReceipts = new Map<number, Holder>()
   private readonly values = new WeakMap<object, Holder>()
   private readonly headrooms = new WeakMap<Headroom, Holder>()
@@ -399,11 +414,18 @@ export class SharedMemoryLedger {
     }
     if (holder.receipts || holder.state === ChargeState.Debt || holder.deferred || holder.unproven)
       return
-    if (holder.scope === "shared-guest" && holder.state !== ChargeState.AwaitingCollection) return
+    if (
+      (holder.scope === HolderScope.SHARED_GUEST || holder.scope === HolderScope.PROGRAM_BUFFER) &&
+      holder.state !== ChargeState.AwaitingCollection
+    )
+      return
     this.holders.delete(holder)
-    if (holder.scope !== "shared-guest") return
-    this.sharedGuests.forget(holder)
-    this.prompt.collected()
+    if (holder.scope === HolderScope.SHARED_GUEST) {
+      this.sharedGuests.forget(holder)
+      this.prompt.collected()
+      return
+    }
+    if (holder.scope === HolderScope.PROGRAM_BUFFER) this.prompt.collected()
   }
 
   openRuntime(platform: SharedMemoryPlatform): RuntimeReservations {
@@ -412,6 +434,11 @@ export class SharedMemoryLedger {
     this.platform = platform
     const runtime = Symbol("waffle.runtime.reservations")
     this.runtimes.add(runtime)
+    const programBuffers = new ProgramBuffers({
+      finishHolder: (holder) => this.finishProgramBufferHolder(holder),
+      markUnproven: (holder) => this.markProgramBufferUnproven(holder),
+    })
+    this.runtimeProgramBuffers.set(runtime, programBuffers)
     const idle = new Map<string, GroupBacking[]>()
     const sizing: ReservationSizing = {
       groupShape: (maximum) =>
@@ -432,6 +459,7 @@ export class SharedMemoryLedger {
         failed: (backing) => this.debt(backing.memory),
       },
       sharedGuests: { create: (input) => this.sharedGuests.create(runtime, input) },
+      programBuffers,
       buffer: (label, shape) =>
         this.construct(runtime, label, shape, () => this.allocations.buffer(shape)),
       reserveBuffers: (shapes) => this.reserveBuffers(runtime, shapes),
@@ -535,7 +563,7 @@ export class SharedMemoryLedger {
     if (!uncounted.length) return
     for (const holder of uncounted) {
       this.releaseOwned(holder)
-      this.sharedGuests.forget(holder)
+      if (holder.scope === HolderScope.SHARED_GUEST) this.sharedGuests.forget(holder)
     }
     const newBytes = before - this.holders.reservedBytes
     this.prompt.uncount(newBytes, this.uncollectedBytes(), this.uncollectedLimit())
@@ -850,7 +878,7 @@ export class SharedMemoryLedger {
     let graphics: GraphicsControlRetention | undefined
     const release = () => this.release(group)
     const launched: LaunchedTicket = {
-      controlAllocated: (buffer) => control.receipt(buffer),
+      controlAllocated: (buffer, meta) => control.receipt(buffer, meta),
       stopped: (unmapped = true) => {
         if (phase !== AliasAdmission.Launched) return
         if (alias && !alias.physicalStop) throw new Error("Shared alias requires physical stop")
@@ -929,6 +957,7 @@ export class SharedMemoryLedger {
   ): ImageControl {
     const joined = alias && this.processQuotas.get(alias.backing)
     if (joined) return joined
+    const programBuffers = this.runtimeProgramBuffers.get(runtime)
     const counted = this.controlCharge(1) !== 0
     const charge = (length: number) => (counted ? length : 0)
     let retention: GraphicsControlRetention | undefined
@@ -940,35 +969,29 @@ export class SharedMemoryLedger {
       retention ??= issueGraphicsRetention()
       return retention
     }
-    if (!enabled || this.effectiveBudget() === null)
-      return {
+    if (!enabled || this.effectiveBudget() === null) {
+      return this.unboundedControlGrant(
+        runtime,
+        enabled,
+        stopUnmaps,
+        charge,
         retain,
-        grant: { kind: "unbounded" as const },
-        stopped() {},
-        failed() {},
-        receipt: (buffer: SharedArrayBuffer) => {
-          if (!enabled) return
+        () => retention !== undefined,
+        () => {
           receiptsStarted = true
-          const existing = this.values.get(buffer)
-          if (existing) {
-            if (retention) existing.state = ChargeState.Debt
-            return
-          }
-          const holder = this.record(
-            runtime,
-            "guest-control",
-            { kind: "fixed-buffer", length: bytes(buffer.byteLength) },
-            buffer.byteLength,
-            charge(buffer.byteLength),
-            "runtime",
-          )
-          if (retention) holder.state = ChargeState.Debt
-          this.bindBacking(holder, buffer)
         },
-      }
-    const quota = this.boundedQuota(runtime, stopUnmaps, () => {
-      receiptsStarted = true
-    })
+        programBuffers,
+      )
+    }
+    const quota = this.boundedQuota(
+      runtime,
+      stopUnmaps,
+      () => {
+        receiptsStarted = true
+      },
+      () => retention !== undefined,
+      programBuffers,
+    )
     const { grant, receipt } = quota
     if (!alias)
       return {
@@ -991,6 +1014,8 @@ export class SharedMemoryLedger {
     runtime: symbol,
     stopUnmaps: boolean,
     receiptStarted: () => void,
+    hasRetention: () => boolean,
+    programBuffers: ProgramBuffers | undefined,
   ): BoundedQuota {
     // The policy at admission decides what the quota and its consumed bytes charge, even when a
     // later runtime declares another policy before it settles.
@@ -1022,6 +1047,7 @@ export class SharedMemoryLedger {
     if (stateHolder) stateHolder.deferred = true
     const grant: SharedControlGrant = { kind: "bounded", state, limit: CONTROL_GRANT_BYTES }
     const seen = new WeakSet<SharedArrayBuffer>()
+    const pendingKeys: string[] = []
     let closed = false
     let received = 0
     const settle = () => {
@@ -1040,26 +1066,43 @@ export class SharedMemoryLedger {
       // group member), a Worker may still map the word.
       if (stopUnmaps) this.releaseProven(state, runtime, "control")
       const consumed = consumedControlBytes(grant)
-      if (!consumed) return
+      const trackedBytes = this.settleBoundedProgramBuffers(
+        runtime,
+        stopUnmaps && !hasRetention(),
+        programBuffers,
+        pendingKeys,
+        charge,
+      )
+      const residual = Math.max(0, consumed - trackedBytes)
+      if (!residual) return
       const spent = this.record(
         runtime,
         "guest-control",
-        { kind: "fixed-buffer", length: bytes(consumed) },
-        consumed,
-        charge(consumed),
+        { kind: "fixed-buffer", length: bytes(residual) },
+        residual,
+        charge(residual),
         "worker",
       )
       spent.state = ChargeState.Debt
     }
     return {
       grant,
-      receipt: (buffer) => {
+      receipt: (buffer, meta) => {
         receiptStarted()
         if (seen.has(buffer)) return
         seen.add(buffer)
         received += buffer.byteLength
         if (received > consumedControlBytes(grant))
           throw new TypeError("Control receipt exceeds charged allocations")
+        if (
+          stopUnmaps &&
+          !hasRetention() &&
+          programBuffers &&
+          isValidProgramBufferMeta(buffer, meta)
+        ) {
+          const key = programBuffers.registerPending(meta, buffer)
+          if (key !== undefined) pendingKeys.push(key)
+        }
       },
       settle: () => {
         if (closed) return
@@ -1069,6 +1112,8 @@ export class SharedMemoryLedger {
       retainAsDebt: () => {
         if (closed) return
         closed = true
+        programBuffers?.discardPending(pendingKeys)
+        pendingKeys.length = 0
         holder.unproven = true
         holder.state = ChargeState.Debt
         if (stateHolder && this.holders.get(stateHolder.id) === stateHolder) {
@@ -1111,10 +1156,11 @@ export class SharedMemoryLedger {
    */
   private disposeRuntime(runtime: symbol): void {
     this.runtimes.delete(runtime)
+    this.runtimeProgramBuffers.delete(runtime)
     this.holders.detach(runtime)
     this.sharedGuests.disposeRuntime(runtime)
     const owned = Array.from(this.holders.values()).filter(
-      (holder) => holder.runtime === runtime && holder.scope !== "shared-guest",
+      (holder) => holder.runtime === runtime && holder.scope !== HolderScope.SHARED_GUEST,
     )
     // A group not retired, or one whose stop failed, may still have a member whose native exit
     // is unproven (WebKit can keep a terminated Worker parked). That Worker may still map
@@ -1130,6 +1176,140 @@ export class SharedMemoryLedger {
       else if (refundable(holder, unprovenGroup)) this.releaseOwned(holder)
       else holder.state = ChargeState.AwaitingCollection
     }
+  }
+  private unboundedControlGrant(
+    runtime: symbol,
+    enabled: boolean,
+    stopUnmaps: boolean,
+    charge: (length: number) => number,
+    retain: () => GraphicsControlRetention,
+    hasRetention: () => boolean,
+    receiptStarted: () => void,
+    programBuffers: ProgramBuffers | undefined,
+  ): ImageControl {
+    const trackedKeys: string[] = []
+    const failTracked = () => {
+      if (!programBuffers) return
+      for (const key of trackedKeys.splice(0)) programBuffers.markKeyUnproven(key)
+    }
+    return {
+      retain,
+      grant: { kind: "unbounded" as const },
+      stopped: (unmapped: boolean) => {
+        if (stopUnmaps && !unmapped) failTracked()
+      },
+      failed: failTracked,
+      receipt: (buffer: SharedArrayBuffer, meta?: ProgramBufferMeta) => {
+        if (!enabled) return
+        receiptStarted()
+        const retained = hasRetention()
+        const existing = this.values.get(buffer)
+        if (existing) {
+          if (retained) existing.state = ChargeState.Debt
+          return
+        }
+        const tracked =
+          stopUnmaps && !retained && programBuffers && isValidProgramBufferMeta(buffer, meta)
+        const holder = this.record(
+          runtime,
+          "guest-control",
+          { kind: "fixed-buffer", length: bytes(buffer.byteLength) },
+          buffer.byteLength,
+          charge(buffer.byteLength),
+          tracked ? HolderScope.PROGRAM_BUFFER : HolderScope.RUNTIME,
+        )
+        if (tracked) {
+          holder.deferred = true
+          const key = programBuffers.registerHolder(meta, holder)
+          if (key !== undefined) {
+            trackedKeys.push(key)
+            this.bindBacking(holder, buffer)
+            return
+          }
+          holder.scope = HolderScope.RUNTIME
+          holder.deferred = false
+        }
+        if (retained) holder.state = ChargeState.Debt
+        this.bindBacking(holder, buffer)
+      },
+    }
+  }
+  private settleBoundedProgramBuffers(
+    runtime: symbol,
+    canSplit: boolean,
+    programBuffers: ProgramBuffers | undefined,
+    pendingKeys: string[],
+    charge: (length: number) => number,
+  ): number {
+    if (!canSplit || !programBuffers) {
+      programBuffers?.discardPending(pendingKeys)
+      pendingKeys.length = 0
+      return 0
+    }
+    const entries = programBuffers.takePending(pendingKeys)
+    pendingKeys.length = 0
+    const refundFinished = !this.runtimes.has(runtime) && !this.hasUnprovenGroup(runtime)
+    let trackedBytes = 0
+    for (const entry of entries) {
+      trackedBytes += entry.bytes
+      const bufHolder = this.record(
+        runtime,
+        "guest-control",
+        { kind: "fixed-buffer", length: bytes(entry.bytes) },
+        entry.bytes,
+        charge(entry.bytes),
+        HolderScope.PROGRAM_BUFFER,
+      )
+      if (entry.exposed || programBuffers.isExposed) bufHolder.exposed = true
+      this.bindBacking(bufHolder, entry.buffer)
+      if (entry.unproven) {
+        bufHolder.unproven = true
+        bufHolder.exposed = true
+        bufHolder.state = ChargeState.Debt
+        continue
+      }
+      if (entry.finished) {
+        bufHolder.state = ChargeState.AwaitingCollection
+        if (!bufHolder.exposed && refundFinished) this.releaseOwned(bufHolder)
+        continue
+      }
+      bufHolder.deferred = true
+      bufHolder.state = ChargeState.Debt
+      programBuffers.bindHolder(entry.key, bufHolder)
+    }
+    return trackedBytes
+  }
+  private hasUnprovenGroup(runtime: symbol): boolean {
+    for (const holder of this.holders.values()) {
+      if (holder.runtime !== runtime || holder.label !== "memory-group") continue
+      if (holder.state === ChargeState.Live || holder.state === ChargeState.Debt || holder.unproven)
+        return true
+    }
+    return false
+  }
+  private finishProgramBufferHolder(holder: Holder): void {
+    if (this.holders.get(holder.id) !== holder || holder.unproven) return
+    holder.deferred = false
+    holder.state = ChargeState.AwaitingCollection
+    if (
+      !holder.exposed &&
+      (this.effectiveBudget() === null ||
+        (!this.runtimes.has(holder.runtime) && !this.hasUnprovenGroup(holder.runtime)))
+    ) {
+      this.releaseOwned(holder)
+      return
+    }
+    if (holder.receipts === 0) {
+      this.holders.delete(holder)
+      this.prompt.collected()
+    }
+  }
+  private markProgramBufferUnproven(holder: Holder): void {
+    if (this.holders.get(holder.id) !== holder) return
+    holder.unproven = true
+    holder.exposed = true
+    holder.deferred = false
+    holder.state = ChargeState.Debt
   }
   /** An exact runtime's later unmapping proof can retire its charge after ledger disposal. */
   private releaseProven(buffer: SharedArrayBuffer, runtime?: symbol, label?: HolderLabel): void {

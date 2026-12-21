@@ -37,11 +37,16 @@ import {
 } from "./graphics-launch.js"
 import type { GraphicsGrant } from "../display/protocol.js"
 import { bytes } from "../../memory/reservations.js"
+import { canExecImage, commitImageReplacement } from "./exec/replacement.js"
 import { ExecReservations } from "./exec/reservations.js"
 import {
+  createImageControlHold,
+  createNotificationStateHold,
   exposeMainWorkerCharges,
   InPlaceHandoffState,
+  type ImageControlHold,
   type InPlaceHandoff,
+  type NotificationStateHold,
 } from "./exec/in-place.js"
 import {
   planInPlaceExec,
@@ -94,13 +99,7 @@ import {
   type ProcessStartState,
 } from "../process-start.js"
 import { type RuntimeHostIdentity } from "../process-context.js"
-import {
-  directoryAdmissionVersion,
-  directoryReaperPid,
-  settlePendingDirectoryDiagnostic,
-  commitDirectoryAdmission,
-  isCollectedProcess,
-} from "../../proc/directory.js"
+import { settlePendingDirectoryDiagnostic, isCollectedProcess } from "../../proc/directory.js"
 import { mayHoldPendingSignal } from "../../proc/signals.js"
 import { NO_THREAD_SIGNAL, parkLaneThreadSignal } from "../../core/control/park-lane.js"
 import { WORKER_PROCESS_MESSAGE } from "../../proc/owner/worker-transport.js"
@@ -125,7 +124,7 @@ import {
   ProcessErrno,
   ProcessError,
 } from "../../proc/types.js"
-import { publishSelected, readOutcome, startStatus } from "../../proc/outcome.js"
+import { readOutcome, startStatus } from "../../proc/outcome.js"
 import { ProcOperation } from "../../proc/owner/proc-operation.js"
 import type { WorkerProcessBroker } from "../../proc/worker-broker.js"
 import {
@@ -170,6 +169,8 @@ export class ProcessImages {
   readonly #imageStops = new Map<number, Promise<void>>()
   readonly #pendingInPlace = new Map<number, InPlaceHandoff>()
   readonly #activeHandoffs = new Set<InPlaceHandoff>()
+  readonly #notificationHolds = new Set<NotificationStateHold>()
+  readonly #imageControls = new Set<ImageControlHold>()
   readonly #threads = new PageThreads(
     () => this.threadLaunchHost(),
     (ticket, error) => {
@@ -239,6 +240,23 @@ export class ProcessImages {
       launched: (pid) => this.#imageStops.delete(pid),
       quiesce: (child) => this.quiesceChild(child),
       settlePorts: (child) => this.settlePorts(child),
+      trackNotificationHold: (charge, relayStopped, initiallyExposed) => {
+        const hold = createNotificationStateHold(
+          charge,
+          relayStopped,
+          initiallyExposed,
+          (settled) => this.#notificationHolds.delete(settled),
+        )
+        if (charge) this.#notificationHolds.add(hold)
+        return hold
+      },
+      trackImageControls: (buffers) => {
+        const hold = createImageControlHold(this.options.reservations, buffers, (settled) => {
+          this.#imageControls.delete(settled)
+        })
+        this.#imageControls.add(hold)
+        return hold
+      },
     })
     this.socketLanes = new SocketLaneManager({
       reservations: options.reservations,
@@ -264,6 +282,7 @@ export class ProcessImages {
     this.#handedOut.add(transport)
     this.#lifetimes.expose(transport.lifetime)
     this.threadParks.exposePid(pid)
+    this.children.get(pid)?.imageControls?.expose()
     const lanes = (transport.data as { filesystem?: { contextKey: ContextKey } } | undefined)
       ?.filesystem
     if (lanes) this.options.filesystem.exposeProcess?.(lanes.contextKey)
@@ -382,9 +401,10 @@ export class ProcessImages {
   exposeAllThreadParks(): void {
     this.threadParks.exposeAll()
     this.owners.terminalOutputs.exposeAll()
+    this.options.reservations.programBuffers.exposeAll()
+    for (const hold of Array.from(this.#notificationHolds)) hold.expose()
+    for (const hold of Array.from(this.#imageControls)) hold.expose()
     for (const child of this.children.values()) {
-      child.outputCharge?.expose()
-      child.notificationHold?.expose()
       exposeMainWorkerCharges(child.workerRecord)
     }
     for (const handoff of Array.from(this.#activeHandoffs)) {
@@ -1102,6 +1122,7 @@ export class ProcessImages {
       {
         sharedGuests: this.owners.sharedGuests,
         terminalOutputs: this.owners.terminalOutputs,
+        pipeReturns: this.owners.pipeReturns,
         disposeNotifications: (target) => this.disposeNotifications(target),
         disposeNetwork: (target) => this.disposeNetwork(target),
       },
@@ -1212,7 +1233,16 @@ export class ProcessImages {
     }
     if (data.type === WorkerMessageType.SHARED_CONTROL_ALLOCATION) {
       recordMainControlBytes(child, data.buffer)
-      if (!options.graphics) child.workerImage?.controlAllocated(data.buffer)
+      if (!options.graphics) {
+        child.workerImage?.controlAllocated(data.buffer, data.meta)
+        if (data.meta) {
+          this.owners.pipeReturns.allocationCreated(
+            data.meta.allocationId,
+            child.physicalWorker,
+            child.identity.rootPid,
+          )
+        }
+      }
       return true
     }
     if (data.type === WorkerMessageType.OBSERVATION_ERROR) {
@@ -1506,31 +1536,20 @@ export class ProcessImages {
       (image.phase === ImagePhase.CURRENT || image.phase === ImagePhase.RETIRING)
     )
   }
+  private execReplacementHost() {
+    return {
+      children: this.children,
+      table: this.options.table,
+      filesystem: this.options.filesystem,
+      rootDirectories: this.owners.rootDirectories,
+      threads: this.#threads,
+      host: this.host,
+      currentChild: (child: RuntimeChild) => this.currentChild(child),
+      stopFormerMain: (child: RuntimeChild) => this.stopFormerMain(child),
+    }
+  }
   canExec(transport: WorkerProcessTransport, caller?: ExecCaller): boolean {
-    const pid = transport.pid
-    const child = this.children.get(pid)
-    if (child?.workerImage?.acquired !== true || child.generation !== caller?.generation)
-      return false
-    if (child.sharedGuest && !this.options.filesystem.endLane) return false
-    const record = this.options.table.get(pid)
-    if (record?.processKind !== "process" || !this.currentChild(child)) return false
-    if (child.stopped || child.stopping || child.failed || child.replacing) return false
-    if (!this.options.filesystem.revokeLane || !this.options.filesystem.retirePredecessor)
-      return false
-    const directories = this.owners.rootDirectories
-    const rootTransport = directories.transportFor(pid)
-    const isBootRoot =
-      rootTransport !== undefined && directoryReaperPid(rootTransport.directory) !== 0
-    if (
-      !isBootRoot &&
-      (rootTransport || directories.reserved(pid) || directories.hasAllocation(pid))
-    )
-      return false
-    const image = record.image
-    if (image.phase !== ImagePhase.CURRENT || child.generation !== transport.generation)
-      return false
-    if (image.request?.worker) return false
-    return workerProcessDirectoryId(child.transport) === workerProcessDirectoryId(transport)
+    return canExecImage(this.execReplacementHost(), transport, caller)
   }
   commitReplacement(
     pid: number,
@@ -1539,59 +1558,19 @@ export class ProcessImages {
     caller: ExecCaller | undefined,
     threadCpuMicros: number,
   ): ReplacementAdmission {
-    const child = this.children.get(pid)
-    if (
-      !child ||
-      child.generation !== generation ||
-      !caller ||
-      !this.canExec(child.transport, caller)
+    return commitImageReplacement(
+      this.execReplacementHost(),
+      pid,
+      generation,
+      resolved,
+      caller,
+      threadCpuMicros,
     )
-      throw new ProcessError(ProcessErrno.NOTSUP, "replacement lost its owned source image")
-    const membership = this.closeReplacementGroup(child, resolved)
-    const state = workerProcessState(child.transport)
-    return {
-      rollback: () => membership?.rollback(),
-      sealed: () => !epochAdmits(state.signals.arbiter, state.imageAdmission, generation),
-      seal: async () => {
-        await this.host.sealExec(pid, generation, caller.key, threadCpuMicros)
-        if (readOutcome(child.context.outcome)) return
-        child.replacing = true
-        const shared = child.sharedGuest
-        if (!shared) return
-        shared.backing.seal()
-        shared.sealed = true
-      },
-      stopSiblings: async () => {
-        this.#threads.cancel(child)
-        if (!child.sharedGuest?.workers.size) return
-        try {
-          await this.#threads.stopSiblings(child, caller.key, () => this.stopFormerMain(child))
-        } finally {
-          // A signal may have selected the outcome in a sibling just before its Worker stopped.
-          // Its output has drained and no completion message can still arrive.
-          if (this.currentChild(child) && publishSelected(child.context.outcome))
-            child.sharedGuest.ended = true
-        }
-      },
-    }
   }
 
   /** A secondary called exec. Stop main without dropping the process or the caller's lane. */
   private stopFormerMain(child: RuntimeChild): Promise<void> {
     return stopFormerMainImage({ filesystem: this.options.filesystem, host: this.host }, child)
-  }
-  private closeReplacementGroup(
-    child: RuntimeChild,
-    resolved: ResolvedExecutable,
-  ): { rollback(): void } | undefined {
-    if (!child.group) return
-    if (resolved.kind !== "module" || resolved.execution?.kind !== ExecutionKind.HOST)
-      throw new ProcessError(ProcessErrno.NOTSUP, "shared caller requires a bound host-only target")
-    const directory = child.transport.directory
-    const version = directoryAdmissionVersion(directory)
-    this.host.checkGroupIntents(child.context.pid, child.identity.directory, directory)
-    commitDirectoryAdmission(directory, version)
-    return child.group.closeAdmission()
   }
   private imageFence(child: RuntimeChild): Promise<void> {
     if (child.fence) return child.fence

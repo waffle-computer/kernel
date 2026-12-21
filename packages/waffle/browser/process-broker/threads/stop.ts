@@ -122,11 +122,12 @@ export function abortThreadImage(
       worker.ticket.abort()
       worker.alias.abortBeforeTransfer()
       settleCharges(worker.charges, true)
+      host.pipeReturns.workerExited(worker, true)
       record.abortSettling = ownerRetire
       return ownerRetire
     }
     host.workers.threads?.leaving(worker)
-    const workerStop = stopAbortedAlias(worker, terminated)
+    const workerStop = stopAbortedAlias(host, worker, terminated)
     workerStop.catch((error) => host.images.report(error))
     const settled = joinAbortSettlement(workerStop, ownerRetire) ?? workerStop
     worker.stopping = settled.finally(() => workerLeft(main, worker))
@@ -144,9 +145,11 @@ function settleCharges(charges: WorkerCharge[], proven: boolean): void {
 }
 
 async function stopAbortedAlias(
-  { alias, charges, image }: ThreadWorkerRecord,
+  host: ThreadLaunchHost,
+  worker: ThreadWorkerRecord,
   terminated: Promise<void> | undefined,
 ): Promise<void> {
+  const { alias, charges, image } = worker
   let proven = false
   try {
     await alias.stop({
@@ -160,6 +163,7 @@ async function stopAbortedAlias(
     })
   } finally {
     settleCharges(charges, proven)
+    host.pipeReturns.workerExited(worker, proven)
   }
 }
 
@@ -273,7 +277,7 @@ export function stopThreadWorker(
   worker.ended.resolve(false)
   // An end that began finishes first: everything of the thread is freed there, once.
   const stop = worker.ending
-    ? () => stopEndedWorker(worker, worker.ending!)
+    ? () => stopEndedWorker(host, worker, worker.ending!)
     : () => stopRunningWorker(host, main, worker, thread!)
   worker.stopping ??= stop().finally(() => workerLeft(main, worker))
   thread?.stopBegan.resolve()
@@ -281,7 +285,11 @@ export function stopThreadWorker(
 }
 
 /** Stop a Worker whose thread ended, or is ending, on its own proof. */
-async function stopEndedWorker(worker: ThreadWorkerRecord, ending: Promise<void>): Promise<void> {
+async function stopEndedWorker(
+  host: ThreadLaunchHost,
+  worker: ThreadWorkerRecord,
+  ending: Promise<void>,
+): Promise<void> {
   const { alias, charges, image } = worker
   let proven = false
   try {
@@ -296,6 +304,7 @@ async function stopEndedWorker(worker: ThreadWorkerRecord, ending: Promise<void>
     })
   } finally {
     settleCharges(charges, proven)
+    host.pipeReturns.workerExited(worker, proven)
   }
 }
 
@@ -331,6 +340,7 @@ async function stopRunningWorker(
     })
   } finally {
     settleCharges(worker.charges, proven)
+    host.pipeReturns.workerExited(worker, proven)
     main.attachments?.detach(record, proven ? DetachWitness.STOPPED : DetachWitness.UNPROVEN)
     threadLeft(host, main, record, proven)
   }

@@ -1,7 +1,7 @@
 import type { PipeController, PipeEndpointHandle } from "../../proc/pipes.js"
 import type { WorkerPipeBroker } from "../../proc/worker-pipes.js"
 import type { NoticeWaitsHost } from "./notice-waits.js"
-import { ServedCells } from "./served-cells.js"
+import { ServedCells, type PipeCellObserver } from "./served-cells.js"
 import { ServedPipes } from "./pipes/served.js"
 
 /**
@@ -19,9 +19,10 @@ export class ServedAttachments {
       "attach" | "sharedHandle" | "rootOf" | "release"
     >,
     host: NoticeWaitsHost,
+    onPipeCell?: PipeCellObserver,
   ) {
     this.pipes = new ServedPipes(broker, host)
-    this.cells = new ServedCells(host)
+    this.cells = new ServedCells(host, onPipeCell)
   }
 
   /** The canonical attach of an image's pipe notice under its root; a map waiting on it is served. */

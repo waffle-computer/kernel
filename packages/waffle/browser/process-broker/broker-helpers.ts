@@ -11,9 +11,21 @@ import type { MemberLease } from "../../group/state.js"
 import { directoryProcesses } from "../../proc/directory.js"
 import { joinStarted, type StartedPart } from "../../proc/supervisor/join-started.js"
 import type { SpawnFinalizer } from "../../proc/supervisor/spawn-finalizer.js"
-import { ProcessErrno, ProcessError } from "../../proc/types.js"
-import { attemptEach } from "../../proc/worker-broker.js"
-import { workerProcessDirectoryId, type WorkerProcessTransport } from "../../proc/worker-client.js"
+import { ProcOperation } from "../../proc/owner/proc-operation.js"
+import type { ExecutableRegistry } from "../../proc/registry.js"
+import type { ExecCaller, ProcessTable } from "../../proc/table.js"
+import { ProcessErrno, ProcessError, type CommandPrograms } from "../../proc/types.js"
+import { attemptEach, throwFailures, type WorkerProcessBroker } from "../../proc/worker-broker.js"
+import type { CommandScopes } from "./command-scopes.js"
+import type { ForkPrecommitCache } from "./fork-precommit.js"
+import type { SenderAdmission } from "./sender-admission.js"
+import { requestSignalIfPresent } from "./signal-dispatch.js"
+import type { SignalTransport } from "../../proc/signals.js"
+import {
+  workerProcessDirectoryId,
+  type WorkerProcessMessage,
+  type WorkerProcessTransport,
+} from "../../proc/worker-client.js"
 import type { VfsIdentity as FilesystemIdentity } from "../../vfs/runtime-bridge.js"
 import type { ProcessController, ProcessFilesystem, RuntimeLaunch } from "./contracts.js"
 import { filesystemIdentity } from "./descriptor-transport.js"
@@ -263,7 +275,7 @@ export function collectDisposalStopTasks(options: {
  * Begins every pending fence on suspension. `report` receives each fence that fails with its
  * failure, so the caller can leave a fence another owner reports to that owner.
  */
-export function runSuspendFences(
+function runSuspendFences(
   pids: Iterable<number>,
   quiesce: (pid: number) => void | Promise<void>,
   fences: Map<number, Promise<void>>,
@@ -595,6 +607,113 @@ export interface BrokerDisposalContext {
   readonly report: (error: unknown) => void
 }
 
+export interface BrokerSuspendContext {
+  readonly stopHelpers: () => void
+  readonly states: () => readonly { readonly pid: number; readonly signals: SignalTransport }[]
+  readonly rootReservations: () => Iterable<SignalTransport>
+  readonly tableRecords: () => Iterable<SignalTransport & { readonly pid: number }>
+  readonly controllerPids: () => Iterable<number>
+  readonly revokeRuntimeProcess: (pid: number) => void
+  readonly revokeTransport: (pid: number) => void
+  readonly revokeControllers: () => void
+  readonly quiesceProcess: (pid: number) => void | Promise<void>
+  readonly fences: Map<number, Promise<void>>
+  readonly reportSuspendedFence: (fence: Promise<void>, error: unknown) => void
+  readonly disposeTransport: () => void
+  readonly disposeSupervisor: () => void
+}
+
+export interface BrokerRuntimeMessageContext {
+  readonly admission: SenderAdmission
+  readonly forkPrecommit: ForkPrecommitCache
+  readonly transport: WorkerProcessBroker
+  readonly registry: ExecutableRegistry
+  readonly table: ProcessTable
+  readonly commands: CommandScopes
+  readonly assertCoherent?: () => void
+  readonly suspended: () => boolean
+  readonly sourceImage: (pid: number) => number | undefined
+  readonly executableName: (pid: number, name: string) => string
+  readonly retireAndWatch: () => void
+}
+
+export async function dispatchBrokerRuntimeMessage(
+  ctx: BrokerRuntimeMessageContext,
+  message: WorkerProcessMessage,
+  senderPid: number,
+  caller?: ExecCaller,
+): Promise<void> {
+  const sender = ctx.admission.authorize(message, senderPid, caller)
+  if (!sender) return
+  if (message.operation === ProcOperation.EXEC_ACCESS) {
+    await ctx.admission.accessMessage(message, senderPid, sender.transport, sender.result)
+    return
+  }
+  if (message.operation === ProcOperation.EXEC_ACCESS_CANCEL) {
+    ctx.admission.cancelAccessMessage(message, senderPid, sender.transport)
+    return
+  }
+  if (message.operation === ProcOperation.FORK_EXEC_RESOLVE) {
+    await ctx.forkPrecommit.dispatchMessage(message, senderPid, sender.transport, sender.result, {
+      sourceImage: ctx.sourceImage(senderPid),
+      registry: ctx.registry,
+      executableName: ctx.executableName,
+      commandPrograms: (rootPid): CommandPrograms | undefined =>
+        ctx.table.get(senderPid)?.commandPrograms ?? ctx.commands.programsFor(rootPid),
+      assertCoherent: ctx.assertCoherent,
+      suspended: ctx.suspended,
+    })
+    return
+  }
+  await ctx.transport.handle(message, senderPid, sender.caller)
+  ctx.retireAndWatch()
+}
+
+export interface BrokerRootRetirementContext {
+  readonly retirable: () => Iterable<{
+    readonly pid: number
+    readonly root?: { readonly job: number }
+  }>
+  readonly retireRoot: (pid: number, rootJob: number | undefined) => void
+  readonly report: (error: unknown) => void
+}
+
+export function retireBrokerRoots(ctx: BrokerRootRetirementContext): void {
+  for (const { pid, root } of ctx.retirable()) {
+    try {
+      ctx.retireRoot(pid, root?.job)
+    } catch (error) {
+      ctx.report(error)
+    }
+  }
+}
+
+export function suspendBrokerProcesses(ctx: BrokerSuspendContext): void {
+  ctx.stopHelpers()
+  const states = ctx.states()
+  const records = Array.from(ctx.tableRecords())
+  // Publish every outcome before running user revocation callbacks.
+  for (const state of states) requestSignalIfPresent(state.signals, 9)
+  for (const root of ctx.rootReservations()) requestSignalIfPresent(root, 9)
+  for (const record of records) requestSignalIfPresent(record, 9)
+  for (const state of states) {
+    ctx.revokeRuntimeProcess(state.pid)
+    ctx.revokeTransport(state.pid)
+  }
+  ctx.revokeControllers()
+  // Retain every fence before transport disposal drops reservations and supervisor disposal
+  // removes table records. Neither logical death nor terminate() proves admission quiescence.
+  const pids = collectPendingFences(
+    records.map((record) => record.pid),
+    ctx.controllerPids(),
+    states.map((state) => state.pid),
+  )
+  runSuspendFences(pids, ctx.quiesceProcess, ctx.fences, ctx.reportSuspendedFence)
+  // Both run whatever the other throws; disposal reports every failure after its full teardown.
+  const steps = [ctx.disposeTransport, ctx.disposeSupervisor]
+  throwFailures(attemptEach(steps), "Process broker suspension failed")
+}
+
 export async function disposeBrokerProcesses(ctx: BrokerDisposalContext): Promise<void> {
   const errors = attemptEach([() => ctx.suspend()])
   if (ctx.activation) {
@@ -672,6 +791,11 @@ export function loadRestoreLauncher(options: {
   readonly workers: ReadyWorkerPool
   readonly hooks: () => ContinuationHooks | undefined
   readonly disposed: () => boolean
+  readonly allocationCreated?: (
+    allocationId: string,
+    physicalWorker: object,
+    rootPid: number,
+  ) => void
   readonly send: Parameters<
     ConstructorParameters<typeof RestoreLauncher>[0]["send"]
   >[0] extends infer E
@@ -697,6 +821,7 @@ export function loadRestoreLauncher(options: {
           !options.workers.hasPendingMainSpareStop(),
         hasReclaimableMainSpare: () => options.workers.hasReclaimableMainSpare(),
         evictAndSettleMainSpare: () => options.workers.evictAndSettleMainSpare(),
+        allocationCreated: options.allocationCreated,
         send: options.send,
         report: options.report,
       }),

@@ -170,8 +170,8 @@ interface Head {
 }
 
 /** A root's order word, which its budget and every image's writer map. */
-function createTerminalOrder(): SharedArrayBuffer {
-  return allocateSharedControl(ORDER_BYTES)
+function createTerminalOrder(allocate?: (length: number) => SharedArrayBuffer): SharedArrayBuffer {
+  return (allocate ?? allocateSharedControl)(ORDER_BYTES)
 }
 
 function notify(state: Int32Array): void {
@@ -179,12 +179,20 @@ function notify(state: Int32Array): void {
   atomicsNotify(state, H.wake)
 }
 
+export interface TerminalOutputOptions {
+  /** Custom fixed-buffer allocator (used by the broker to allocate through RuntimeReservations). */
+  readonly allocate?: ((length: number) => SharedArrayBuffer) | undefined
+  /** Invoked once inside `retire()` after pending bytes are copied out and the SAB handle is dropped. */
+  readonly onRetired?: (() => void) | undefined
+}
+
 /** Page side: allocate one Worker's buffer. The page alone reads it and grants its credit.
  * Positions are 32-bit counters, so the capacity is a power of two that keeps them consistent
  * when they wrap. */
 export function createTerminalOutput(
   capacity = DEFAULT_CAPACITY,
-  order: SharedArrayBuffer = createTerminalOrder(),
+  order?: SharedArrayBuffer,
+  options?: TerminalOutputOptions,
 ): TerminalOutputReader {
   if (
     !Number.isSafeInteger(capacity) ||
@@ -193,9 +201,10 @@ export function createTerminalOutput(
     (capacity & (capacity - 1)) !== 0
   )
     throw new RangeError("terminal output capacity must be a power of two above 4 bytes")
-  const buffer = allocateSharedControl(HEADER_BYTES + capacity)
+  const resolvedOrder = order ?? createTerminalOrder(options?.allocate)
+  const buffer = (options?.allocate ?? allocateSharedControl)(HEADER_BYTES + capacity)
   atomicsStore(words(buffer), H.armed, Flag.Set)
-  return new TerminalOutputReader(buffer, order)
+  return new TerminalOutputReader(buffer, resolvedOrder, options?.onRetired)
 }
 
 export class TerminalOutputReader {
@@ -208,6 +217,7 @@ export class TerminalOutputReader {
   constructor(
     buffer: SharedArrayBuffer,
     private readonly order: SharedArrayBuffer,
+    private readonly onRetired?: () => void,
   ) {
     this.state = words(buffer)
     this.ring = ringOf(buffer)
@@ -323,6 +333,7 @@ export class TerminalOutputReader {
     atomicsStore(this.state, H.closed, Flag.Set)
     this.ring = bytes
     this.granted = pending
+    this.onRetired?.()
   }
 }
 
@@ -349,11 +360,16 @@ export class TerminalOutputReader {
 export class TerminalOutputBudget {
   readonly readers = new SetConstructor<TerminalOutputReader>()
   private servicing = false
-  private readonly order = createTerminalOrder()
-  private readonly orderWord = new Int32ArrayConstructor(this.order, 0, 1)
+  private readonly order: SharedArrayBuffer
+  private readonly orderWord: Int32Array
   /** How far after the word an honest head record's number can be. */
   private readonly window: number
-  constructor(readonly budget = TERMINAL_OUTPUT_BUDGET) {
+  constructor(
+    readonly budget = TERMINAL_OUTPUT_BUDGET,
+    private readonly allocate?: (length: number) => SharedArrayBuffer,
+  ) {
+    this.order = createTerminalOrder(allocate)
+    this.orderWord = new Int32ArrayConstructor(this.order, 0, 1)
     this.window = Math.floor(budget / RECORD_BYTES)
   }
   /** The root's shared order word mapped by every reader of this budget. */
@@ -361,8 +377,11 @@ export class TerminalOutputBudget {
     return this.order
   }
   /** A new image's buffer under this root. */
-  open(capacity?: number): TerminalOutputReader {
-    const reader = createTerminalOutput(capacity, this.order)
+  open(capacity?: number, onRetired?: () => void): TerminalOutputReader {
+    const reader = createTerminalOutput(capacity, this.order, {
+      allocate: this.allocate,
+      onRetired,
+    })
     setAdd(this.readers, reader)
     return reader
   }

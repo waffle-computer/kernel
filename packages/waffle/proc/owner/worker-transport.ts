@@ -26,6 +26,7 @@ import {
   type SpawnAttachment,
 } from "./attachment.js"
 import type { OwnerSpawnRequest } from "./spawn.js"
+import type { SharedControlAllocator } from "../../memory/control.js"
 import type { PipePublicationRegistryHandle } from "../pipes.js"
 import type { SignalClaim, SignalView } from "../signals.js"
 import type { ProcOperation } from "./proc-operation.js"
@@ -370,7 +371,9 @@ export interface WorkerProcessClientBaseOptions {
   /** Active per-image signal view (swaps to local child transport during Phase 1 fork). */
   signalView?: SignalView
   createPipe?(): readonly [Stream, Stream]
-  allocateShared?(length: number): SharedArrayBuffer
+  allocateShared?: SharedControlAllocator
+  /** Page-owned per-image completion buffer reused across ordinary exec and child-mode forkExec. */
+  execCompletion?: SharedArrayBuffer
   /** Per-thread park word woken by ProcessOwner replies, signals, and owner loss. */
   park?: Int32Array
   parkIfStopped?(): void

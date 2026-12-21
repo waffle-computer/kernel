@@ -23,7 +23,15 @@ export function mappedBytesLimit(reservations: RuntimeReservations): number {
 
 /** What one generation's start request maps into its Worker at launch. */
 export function requestMappedBytes(request: RuntimeWorkerRequest): number {
-  const { filesystem, processOwner, terminalOutput, socketLane, parkLane, copyControl } = request
+  const {
+    filesystem,
+    processOwner,
+    terminalOutput,
+    socketLane,
+    parkLane,
+    copyControl,
+    execCompletion,
+  } = request
   const buffers = [
     filesystem.sab,
     processOwner?.lane,
@@ -32,6 +40,7 @@ export function requestMappedBytes(request: RuntimeWorkerRequest): number {
     socketLane?.lane,
     parkLane,
     copyControl,
+    execCompletion,
   ]
   let total = 0
   for (const buffer of buffers) {

@@ -5,7 +5,12 @@ import {
   sharedMemoryModuleDeclaration,
   type MemoryDeclaration,
 } from "../../../memory/declarations.js"
-import type { AttachHeadroom, BufferCharge } from "../../../memory/reservations.js"
+import type {
+  AttachHeadroom,
+  BufferCharge,
+  RuntimeReservations,
+} from "../../../memory/reservations.js"
+import { EXEC_COMPLETION_BYTES } from "../../../proc/exec.js"
 import { sharedArrayBufferMaxByteLength } from "../../../proc/intrinsics/host.js"
 import { OWNER_BODY_MAX_BYTES, OWNER_LANE_BYTES } from "../../../proc/owner/lane.js"
 import type { ResolvedExecutable } from "../../../proc/registry.js"
@@ -46,6 +51,13 @@ export interface NotificationStateHold {
   expose(): void
 }
 
+/** Tracks a main image's guest-only control buffers (`memory`, `claim`, `execCompletion`). */
+export interface ImageControlHold {
+  expose(): void
+  releaseUnposted(): void
+  settle(proven: boolean): void
+}
+
 /** An ended main Worker transferred into an in-place reservation slot between images. */
 interface HeldIdleWorker {
   readonly prepared: PreparedWorker
@@ -74,8 +86,9 @@ export interface InPlaceHandoff {
   close(): Promise<void>
 }
 
-export function createMainWorkerRecord(): MainWorkerRecord {
+export function createMainWorkerRecord(physicalKey: object = {}): MainWorkerRecord {
   return {
+    physicalKey,
     mappedBytes: 0,
     earlierBytes: 0,
     largestGeneration: 0,
@@ -83,6 +96,58 @@ export function createMainWorkerRecord(): MainWorkerRecord {
     expose: [],
     late: [],
   }
+}
+
+/**
+ * Holds deferred `BufferCharge`s for a main image's guest-only control buffers (`memory` 8 B,
+ * `claim` 4 B, `execCompletion` 4,108 B) until the physical main Worker proves exit (or releases
+ * them directly if startup aborts before posting to any Worker).
+ */
+export function createImageControlHold(
+  reservations: RuntimeReservations,
+  buffers: readonly SharedArrayBuffer[],
+  onSettled?: (hold: ImageControlHold) => void,
+): ImageControlHold {
+  const charges: BufferCharge[] = []
+  for (const buffer of buffers) {
+    const charge = reservations.charge("control", buffer)
+    if (!charge) continue
+    charge.defer()
+    charges.push(charge)
+  }
+  let exposed = false
+  let settled = false
+
+  const hold: ImageControlHold = {
+    expose(): void {
+      if (settled) return
+      exposed = true
+      for (const charge of charges) charge.expose()
+    },
+    releaseUnposted(): void {
+      if (settled) return
+      settled = true
+      for (const charge of charges) {
+        charge.undefer()
+        charge.release()
+      }
+      onSettled?.(hold)
+    },
+    settle(proven: boolean): void {
+      if (settled) return
+      settled = true
+      for (const charge of charges) {
+        if (!proven) {
+          charge.unproven()
+          continue
+        }
+        charge.undefer()
+        if (!exposed) charge.release()
+      }
+      onSettled?.(hold)
+    },
+  }
+  return hold
 }
 
 /**
@@ -96,6 +161,7 @@ export function createNotificationStateHold(
   charge: BufferCharge | undefined,
   relayStopped: Promise<boolean>,
   initiallyExposed = false,
+  onSettled?: (hold: NotificationStateHold) => void,
 ): NotificationStateHold {
   if (!charge) {
     return {
@@ -118,28 +184,17 @@ export function createNotificationStateHold(
     if ((guestDone && !guestProven) || (relayDone && !relayProven)) {
       settled = true
       charge.unproven()
+      onSettled?.(hold)
       return
     }
     if (!guestDone || !relayDone) return
     settled = true
     charge.undefer()
     if (!exposed) charge.release()
+    onSettled?.(hold)
   }
 
-  void relayStopped.then(
-    (proven) => {
-      relayDone = true
-      relayProven = proven
-      tryFinish()
-    },
-    () => {
-      relayDone = true
-      relayProven = false
-      tryFinish()
-    },
-  )
-
-  return {
+  const hold: NotificationStateHold = {
     settleGuest(proven: boolean): void {
       if (guestDone) return
       guestDone = true
@@ -157,6 +212,21 @@ export function createNotificationStateHold(
       charge.expose()
     },
   }
+
+  void relayStopped.then(
+    (proven) => {
+      relayDone = true
+      relayProven = proven
+      tryFinish()
+    },
+    () => {
+      relayDone = true
+      relayProven = false
+      tryFinish()
+    },
+  )
+
+  return hold
 }
 
 /** True when a module declared exactly one defined private memory with `initialPages <= 256`. */
@@ -200,7 +270,10 @@ export function expectedInPlaceNextBytes({
   needsSocketLane,
   limit,
 }: ExpectedInPlaceBytesInput): number {
-  let known = sharedArrayBufferMaxByteLength(filesystemIdentity(transport).sab) + PARK_LANE_BYTES
+  let known =
+    sharedArrayBufferMaxByteLength(filesystemIdentity(transport).sab) +
+    PARK_LANE_BYTES +
+    EXEC_COMPLETION_BYTES
   known += TERMINAL_OUTPUT_BUFFER_BYTES
   if (hasOwner) known += OWNER_LANE_BYTES + OWNER_BODY_MAX_BYTES
   if (needsSocketLane) known += NET_LANE_BYTES
@@ -244,6 +317,7 @@ export function createEndedWorkerStop(
   worker: Worker,
   exit: WorkerExitObserver,
   record: MainWorkerRecord,
+  onPhysicalExit?: (proven: boolean) => void,
 ): () => Promise<void> {
   let stopping: Promise<void> | undefined
   return () =>
@@ -269,6 +343,7 @@ export function createEndedWorkerStop(
         throw error
       } finally {
         settleMainWorkerCharges(record, proven)
+        onPhysicalExit?.(proven)
       }
     })())
 }

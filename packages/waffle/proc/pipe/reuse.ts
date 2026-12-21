@@ -50,6 +50,8 @@ export interface PipeCells {
 export interface PipeParts extends PipeBufferUse {
   /** Blank, for the ends its maker takes first. Without them each end allocates its own. */
   readonly cells?: PipeCells
+  /** Stable creator-minted identity of this physical buffer allocation, preserved across reuse. */
+  readonly allocationId?: string
 }
 /** Where a Worker that makes pipes gets their parts. */
 export interface PipeBufferSource {

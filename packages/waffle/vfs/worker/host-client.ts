@@ -50,6 +50,7 @@ import {
   ReplySendError,
   UnsupportedFormatError,
   type AdmittedGuestLane,
+  type KernelPipeRecipient,
   type ServedPipe,
   type SpawnedLaneReply,
   type PopulatedExec,
@@ -708,7 +709,8 @@ export class VfsWorkerHostClient extends HostPathRequests {
       const pipeId = data.pipeId
       const release = this.servicePipes.get(pipeId)
       if (release) return release()
-      if (server) this.inPipeOrder(pipeId, () => isolate(() => server.unmap(pipeId)))
+      if (server)
+        this.inPipeOrder(pipeId, () => isolate(() => server.unmap(pipeId, data.recipients)))
       return
     }
     if (server) isolate(() => server.fault(new Error(data.message), data.pid))
@@ -1622,7 +1624,7 @@ export interface KernelEndpointServer {
    */
   release(reservation: PipeReservation, installer: number): Promise<true | undefined>
   /** The kernel no longer maps pipe `pipeId`. */
-  unmap(pipeId: string): void
+  unmap(pipeId: string, recipients?: readonly KernelPipeRecipient[]): void
   /**
    * The kernel could not release a ring reference it held, for process `pid` unless it was the
    * kernel's own. The reference leaked, unless it ended with that process.

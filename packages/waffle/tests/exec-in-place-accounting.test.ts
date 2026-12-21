@@ -1842,7 +1842,6 @@ test(
 
       const gen1 = outputs.openTracked(1)
       expect(outputs.hasBudget(1)).toBe(true)
-      const buf1 = gen1.reader.connection.buffer
       const orderBefore = gen1.reader.connection.order
       const reservedWithGen1 = ledger.snapshot().reservedBytes
 
@@ -1866,16 +1865,14 @@ test(
       outputs.service(1)
       expect(outputs.hasBudget(1)).toBe(false)
       finalizer.fireAll()
-      // Order word (4 B) MUST stay reserved until BOTH gen-1 and gen-2 mappers settle!
+      // Rings and order word (4 B) MUST stay reserved until BOTH gen-1 and gen-2 mappers settle!
       expect(ledger.snapshot().reservedBytes).toBeGreaterThanOrEqual(TERMINAL_ORDER_BYTES)
 
-      gen1.settleOrder(true)
+      gen1.settle(true)
       expect(ledger.snapshot().reservedBytes).toBeGreaterThanOrEqual(TERMINAL_ORDER_BYTES)
-      gen2.settleOrder(true)
+      gen2.settle(true)
 
-      // Release the two ring buffers explicitly to verify order word itself released to 0.
-      reservations.release("control", buf1)
-      reservations.release("control", buf2)
+      // Both readers were already retired, so settling both Workers releases both rings and order word to 0.
       expect(ledger.snapshot().reservedBytes).toBe(0)
       expect(ledger.snapshot().debtBytes).toBe(0)
     } finally {

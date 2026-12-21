@@ -11,10 +11,14 @@ export type CellKind = (typeof CellKind)[keyof typeof CellKind]
 export interface DescriptionCell {
   readonly kind: CellKind
   readonly buffer: SharedArrayBuffer
+  /** Creator-minted stable pipe allocation id for `PIPE_FLAGS` cells (Part B accounting). */
+  readonly allocationId?: string
 }
 
 export interface PipeFlags {
   readonly buffer: SharedArrayBuffer
+  /** Creator-minted stable pipe allocation id propagated with `PIPE_FLAGS` posts. */
+  readonly allocationId?: string
   /** Consumed once, by the install immediately following a paired pipe notice. */
   posted: string | undefined
   /** The filesystem kernel has the cell, and writes it when the description's flags change. */

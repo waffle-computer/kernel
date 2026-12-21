@@ -5,6 +5,7 @@ import {
   type WorkerLifetimeReply,
 } from "../../core/worker-exit-lock.js"
 import type { MemberLease } from "../../group/state.js"
+import type { ProgramBufferMeta } from "../../memory/control.js"
 import type { LaunchedTicket } from "../../memory/reservations.js"
 import { atomicsWaitAsyncFor } from "../../proc/intrinsics/host.ts"
 import { readOutcome, startStatus, type OutcomeWord } from "../../proc/outcome.js"
@@ -538,8 +539,8 @@ export class WorkerImage {
     return this.#guestEnded
   }
 
-  controlAllocated(buffer: SharedArrayBuffer): void {
-    this.#launched?.controlAllocated(buffer)
+  controlAllocated(buffer: SharedArrayBuffer, meta?: ProgramBufferMeta): void {
+    this.#launched?.controlAllocated(buffer, meta)
   }
 
   /** A positive execution-stop witness, independent of the return from terminate(). */

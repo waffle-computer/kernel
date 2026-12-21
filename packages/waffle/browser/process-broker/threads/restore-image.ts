@@ -130,15 +130,13 @@ async function abortRestoreImage(deps: RestoreImageHost, main: MainImage): Promi
   ])
   if (!worker.posted) {
     deps.detachAttachments(main, DetachWitness.UNPOSTED)
-    if (main.outputCharge) {
-      main.outputCharge.undefer()
-      main.outputCharge.release()
-      main.outputCharge = undefined
-    }
-    main.settleOutputOrder?.(true)
-    main.settleOutputOrder = undefined
+    main.imageControls?.releaseUnposted()
+    main.imageControls = undefined
+    main.settleOutput?.(true)
+    main.settleOutput = undefined
     main.notificationHold?.abortUnposted()
     main.notificationHold = undefined
+    deps.pipeReturns.workerExited(main.physicalWorker, true)
   }
   try {
     await worker.terminate(true, undefined, () => {})

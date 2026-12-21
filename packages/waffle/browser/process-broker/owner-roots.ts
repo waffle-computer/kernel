@@ -97,6 +97,8 @@ export interface OwnerRootsHost {
   releasePipe(reservation: PipeReservation): void
   /** The process owner dropped a pipe the broker retired. */
   ownerDroppedPipe?(id: string): void
+  /** The process owner physically exited (`proven === true`) or lost exit proof (`false`). */
+  ownerPipesStopped?(proven: boolean): void
   /** The page's pipe registry of the served root `rootPid`. */
   pipeRegistry(rootPid: number): PipePublicationRegistry | undefined
   /** The image's `settlePorts` step, by owner image key. */
@@ -306,6 +308,10 @@ export class OwnerRoots {
       ownerStopped: () => {
         this.sweepPending()
         broker.retryGroupSeals()
+        broker.ownerPipesStopped?.(true)
+      },
+      ownerExitUnproven: () => {
+        broker.ownerPipesStopped?.(false)
       },
       launch: (payload) => this.receipts.receive(payload),
       restore: (event) => broker.restore?.(event),
@@ -500,7 +506,11 @@ export class OwnerRoots {
   /** A canonical attach under a root the owner serves reaches that root's directory. */
   pipeRegistered(rootPid: number, pipe: PipeSharedHandle): void {
     const root = this.rootKey(rootPid)
-    if (root !== undefined) this.host.pipeRegistered(root, pipe)
+    if (root !== undefined && this.failure === undefined && this.host.failed === undefined) {
+      this.host.pipeRegistered(root, pipe)
+      return
+    }
+    this.broker.ownerDroppedPipe?.(pipe.id)
   }
 
   pipeRetired(rootPid: number, id: string): void {

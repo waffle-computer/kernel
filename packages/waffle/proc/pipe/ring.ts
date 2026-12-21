@@ -1,3 +1,4 @@
+import type { ProgramBufferMeta, SharedControlAllocator } from "../../memory/control.js"
 import {
   BigInt64ArrayConstructor,
   isInstance,
@@ -219,9 +220,10 @@ function pipeLayout(capacity: number, maxWriters: number, maxReaders: number): P
 /** A new buffer for one pipe with these limits. */
 export function newPipeBuffer(
   { capacity, maxWriters, maxReaders }: PipeLimits,
-  allocate: (length: number) => SharedArrayBuffer = allocatePipeBuffer,
+  allocate: SharedControlAllocator = (length) => allocatePipeBuffer(length),
+  meta?: ProgramBufferMeta,
 ): SharedArrayBuffer {
-  const buffer = allocate(pipeLayout(capacity, maxWriters, maxReaders).bytes)
+  const buffer = allocate(pipeLayout(capacity, maxWriters, maxReaders).bytes, meta)
   stampPipeLayout(buffer)
   return buffer
 }
