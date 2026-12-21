@@ -9,6 +9,7 @@ import {
   AUDIO_SAMPLE_BYTES,
   AudioContextStateCode,
   AudioDirection,
+  AudioDrainState,
   AudioHeaderWord,
   AudioSlotState,
   AudioWorkletMessageType,
@@ -183,8 +184,7 @@ describe("AudioPcmRing and WaffleAudioMixerEngine", () => {
         const bytes = makeInterleavedStereoBytes(clipFrames, 0)
         expect(ring.writePlaybackBytes(bytes, clipFrames)).toBe(clipFrames)
       }
-      Atomics.store(ring.header, AudioHeaderWord.DRAINED, 0)
-      Atomics.store(ring.header, AudioHeaderWord.DRAIN_FLAG, 1)
+      Atomics.store(ring.header, AudioHeaderWord.DRAIN_STATE, AudioDrainState.DRAINING)
 
       const outL = new Float32Array(128)
       const outR = new Float32Array(128)
@@ -197,12 +197,13 @@ describe("AudioPcmRing and WaffleAudioMixerEngine", () => {
         expect(Atomics.load(ring.header, AudioHeaderWord.WAKE)).toBeGreaterThan(wakeBefore)
         for (let i = 0; i < 128; i++) collectedL.push(outL[i]!)
         if (q < expectedQuanta - 1) {
-          expect(Atomics.load(ring.header, AudioHeaderWord.DRAINED)).toBe(0)
+          expect(Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE)).toBe(
+            AudioDrainState.DRAINING,
+          )
         }
       }
 
-      expect(Atomics.load(ring.header, AudioHeaderWord.DRAINED)).toBe(1)
-      expect(Atomics.load(ring.header, AudioHeaderWord.DRAIN_FLAG)).toBe(0)
+      expect(Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE)).toBe(AudioDrainState.DRAINED)
       expect(Atomics.load(ring.header, AudioHeaderWord.STARTED)).toBe(0)
       expect(Atomics.load(ring.header, AudioHeaderWord.XRUNS)).toBe(0)
       expect(ring.availableFrames()).toBe(0)
@@ -215,10 +216,44 @@ describe("AudioPcmRing and WaffleAudioMixerEngine", () => {
         expect(collectedL[i]).toBe(0)
       }
 
-      // Writing new frames clears drained latch cleanly.
+      // Writing new frames clears drained latch cleanly back to IDLE.
       expect(ring.writePlaybackBytes(makeInterleavedStereoBytes(4), 4)).toBe(4)
-      expect(Atomics.load(ring.header, AudioHeaderWord.DRAINED)).toBe(0)
+      expect(Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE)).toBe(AudioDrainState.IDLE)
     }
+  })
+
+  test("drains sequential clips atomically without stale write-index loss or flag gap, and clears PCM outside guestLock", () => {
+    const { buffer, ring } = createConfiguredSlot(AudioDirection.PLAYBACK, 2, 1024, 512)
+    const engine = new WaffleAudioMixerEngine(() => {})
+    attachEngineSlot(engine, 1, 1, AudioDirection.PLAYBACK, buffer)
+    const outL = new Float32Array(128)
+    const outR = new Float32Array(128)
+
+    // Sequential clips below prefill: 64 frames -> DRAINED, then 64 frames -> DRAINED, then 0 -> DRAINED.
+    let expectedTotal = 0n
+    for (const clip of [64, 64, 0]) {
+      if (clip > 0) {
+        expect(
+          ring.writePlaybackBytes(makeInterleavedStereoBytes(clip, Number(expectedTotal)), clip),
+        ).toBe(clip)
+      }
+      Atomics.store(ring.header, AudioHeaderWord.DRAIN_STATE, AudioDrainState.DRAINING)
+      expect(engine.process([], [[outL, outR]])).toBe(true)
+      expectedTotal += BigInt(clip)
+      expect(Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE)).toBe(AudioDrainState.DRAINED)
+      expect(ring.availableFrames()).toBe(0)
+      expect(ring.framesProcessed()).toBe(expectedTotal)
+    }
+
+    // Clear PCM bytes outside guestLock and reset header under reuse.
+    expect(ring.writePlaybackBytes(makeInterleavedStereoBytes(16), 16)).toBe(16)
+    expect(ring.pcmBytes.some((byte) => byte !== 0)).toBe(true)
+    ring.clearPcmBytes()
+    expect(ring.pcmBytes.every((byte) => byte === 0)).toBe(true)
+    ring.resetHeaderForReuse(2, AudioContextStateCode.RUNNING)
+    expect(Atomics.load(ring.header, AudioHeaderWord.GENERATION)).toBe(2)
+    expect(Atomics.load(ring.header, AudioHeaderWord.SLOT_STATE)).toBe(AudioSlotState.FREE)
+    expect(Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE)).toBe(AudioDrainState.IDLE)
   })
 
   test("prefill latch avoids startup xruns, normal underrun counts xruns without framesProcessed", () => {

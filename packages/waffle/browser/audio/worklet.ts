@@ -7,6 +7,7 @@ import {
   AudioAtomicFlag,
   AudioAtomicValue,
   AudioDirection,
+  AudioDrainState,
   AudioHeaderWord,
   AudioWorkletMessageType,
   AudioWorkletReplyType,
@@ -198,9 +199,13 @@ function applyPendingPlaybackDrop(header: Int32Array): void {
 }
 
 function completeDrain(header: Int32Array): void {
-  Atomics.store(header, AudioHeaderWord.DRAIN_FLAG, AudioAtomicFlag.CLEAR)
   Atomics.store(header, AudioHeaderWord.STARTED, AudioAtomicFlag.CLEAR)
-  Atomics.store(header, AudioHeaderWord.DRAINED, AudioAtomicFlag.SET)
+  Atomics.compareExchange(
+    header,
+    AudioHeaderWord.DRAIN_STATE,
+    AudioDrainState.DRAINING,
+    AudioDrainState.DRAINED,
+  )
   bumpWake(header)
 }
 
@@ -247,11 +252,14 @@ function processPlaybackSlot(
   const channels = Atomics.load(header, AudioHeaderWord.CHANNELS) >>> 0
   if (capacity === 0 || channels === 0) return
   const mask = capacity - 1
+  // Observe drain request BEFORE sampling GUEST_INDEX so we never pair a freshly requested drain
+  // with a stale pre-write frame count.
+  const drainState = Atomics.load(header, AudioHeaderWord.DRAIN_STATE)
   const writeFrame = Atomics.load(header, AudioHeaderWord.GUEST_INDEX) >>> 0
   const readFrame = Atomics.load(header, AudioHeaderWord.WORKLET_INDEX) >>> 0
   const rawAvailable = (writeFrame - readFrame) >>> 0
   const available = rawAvailable > capacity ? capacity : rawAvailable
-  if (Atomics.load(header, AudioHeaderWord.DRAIN_FLAG) !== AudioAtomicFlag.CLEAR) {
+  if (drainState === AudioDrainState.DRAINING) {
     processPlaybackDrain(slot, output, quantum, readFrame, available, mask, channels)
     return
   }

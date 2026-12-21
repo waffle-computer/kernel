@@ -10,8 +10,10 @@ import {
 import {
   AudioContextStateName,
   AudioWorkletMessageType,
+  AudioWorkletReplyType,
   type AudioOwner,
   type AudioWorkletCommand,
+  type AudioWorkletReply,
 } from "../../browser/audio/protocol.js"
 import { WaffleAudioMixerEngine } from "../../browser/audio/worklet.js"
 import type { RuntimeReservations } from "../../memory/reservations.js"
@@ -27,10 +29,16 @@ export interface FakeAudioHarness {
     sourceDisconnections: number
     stoppedTracks: number
     contextCloses: number
+    attachCommandsSent: number
+    detachCommandsSent: number
   }
   readonly engine: () => WaffleAudioMixerEngine | undefined
   readonly context: () => FakeAudioContext | undefined
   setIgnoreDetach(ignore: boolean): void
+  setWithholdAttachAck(withhold: boolean): void
+  setHoldWorkletReplies(hold: boolean): void
+  flushNextWorkletReply(): boolean
+  pendingWorkletReplyCount(): number
   triggerProcessorError(): void
   setContextState(state: AudioContextStateName): void
   renderQuantum(inputs?: readonly (readonly Float32Array[])[]): {
@@ -120,12 +128,17 @@ export function createFakeAudioHarness(options: FakeAudioHarnessOptions = {}): F
     sourceDisconnections: 0,
     stoppedTracks: 0,
     contextCloses: 0,
+    attachCommandsSent: 0,
+    detachCommandsSent: 0,
   }
 
   let currentContext: FakeAudioContext | undefined
   let currentNode: AudioWorkletNodeLike | undefined
   let currentEngine: WaffleAudioMixerEngine | undefined
   let ignoreDetach = false
+  let withholdAttachAck = false
+  let holdReplies = false
+  const heldReplies: AudioWorkletReply[] = []
 
   const defaultMedia = async (): Promise<AudioMediaStreamLike> => {
     stats.getUserMediaCalls++
@@ -180,6 +193,8 @@ export function createFakeAudioHarness(options: FakeAudioHarnessOptions = {}): F
         port: {
           onmessage: null,
           postMessage(command: AudioWorkletCommand) {
+            if (command.type === AudioWorkletMessageType.ATTACH) stats.attachCommandsSent++
+            if (command.type === AudioWorkletMessageType.DETACH) stats.detachCommandsSent++
             if (ignoreDetach && command.type === AudioWorkletMessageType.DETACH) return
             queueMicrotask(() => {
               currentEngine?.handleCommand(command)
@@ -189,6 +204,11 @@ export function createFakeAudioHarness(options: FakeAudioHarnessOptions = {}): F
         },
       }
       currentEngine = new WaffleAudioMixerEngine((reply) => {
+        if (withholdAttachAck && reply.type === AudioWorkletReplyType.ATTACH_ACK) return
+        if (holdReplies) {
+          heldReplies.push(reply)
+          return
+        }
         queueMicrotask(() => {
           node.port.onmessage?.({ data: reply })
         })
@@ -208,6 +228,21 @@ export function createFakeAudioHarness(options: FakeAudioHarnessOptions = {}): F
     context: () => currentContext,
     setIgnoreDetach(ignore: boolean) {
       ignoreDetach = ignore
+    },
+    setWithholdAttachAck(withhold: boolean) {
+      withholdAttachAck = withhold
+    },
+    setHoldWorkletReplies(hold: boolean) {
+      holdReplies = hold
+    },
+    flushNextWorkletReply(): boolean {
+      const next = heldReplies.shift()
+      if (!next) return false
+      currentNode?.port.onmessage?.({ data: next })
+      return true
+    },
+    pendingWorkletReplyCount(): number {
+      return heldReplies.length
     },
     triggerProcessorError() {
       currentNode?.onprocessorerror?.(new Event("processorerror"))

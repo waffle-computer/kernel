@@ -15,6 +15,13 @@ import {
   SUCCESS,
 } from "../../core/control/errno.js"
 
+const isInteger = Number.isInteger
+const isFiniteNumber = Number.isFinite
+const floor = Math.floor
+const ceil = Math.ceil
+const max = Math.max
+const min = Math.min
+
 /** Wasm import namespace for the browser audio kernel service. */
 export const RUNTIME_AUDIO_MODULE = "runtime_audio"
 
@@ -126,9 +133,18 @@ export type AudioContextStateName =
 /** Int32 cell layout for the 64-byte grant revocation SAB. */
 export const AudioRevocationCell = Object.freeze({
   FLAG: 0,
+  MIXER_FAULT: 1,
   LIVE: 0,
   REVOKED: 1,
 } as const)
+
+/** Single atomic drain state machine avoiding stale write-index and flag-gap races. */
+export const AudioDrainState = Object.freeze({
+  IDLE: 0,
+  DRAINING: 1,
+  DRAINED: 2,
+} as const)
+export type AudioDrainState = (typeof AudioDrainState)[keyof typeof AudioDrainState]
 
 /** Named atomic flag values avoiding raw numeric literals in Atomics calls. */
 export const AudioAtomicFlag = Object.freeze({
@@ -179,23 +195,21 @@ export const AudioHeaderWord = Object.freeze({
   GUEST_LOCK: 1,
   IO_LOCK: 2,
   IN_FLIGHT_GUEST_OPS: 3,
-  DRAIN_FLAG: 4,
-  DROP_SEQ: 5,
-  DROP_TARGET_FRAME: 6,
+  DROP_SEQ: 4,
+  DROP_TARGET_FRAME: 5,
 
   // Cache line 1 (bytes 64..127): worklet-owned atomics.
   WORKLET_INDEX: 16,
   STARTED: 17,
-  DRAINED: 18,
-  WORKLET_STATE: 19,
-  WORKLET_APPLIED_DROP_SEQ: 20,
-  FRAMES_PROCESSED_HI_PRE: 21,
-  FRAMES_PROCESSED_LO: 22,
-  FRAMES_PROCESSED_HI_POST: 23,
-  XRUNS: 24,
-  OUTPUT_LATENCY_US: 25,
+  WORKLET_STATE: 18,
+  WORKLET_APPLIED_DROP_SEQ: 19,
+  FRAMES_PROCESSED_HI_PRE: 20,
+  FRAMES_PROCESSED_LO: 21,
+  FRAMES_PROCESSED_HI_POST: 22,
+  XRUNS: 23,
+  OUTPUT_LATENCY_US: 24,
 
-  // Cache line 2 (bytes 128..191): lifecycle and wake words.
+  // Cache line 2 (bytes 128..191): lifecycle, drain, and wake words.
   GENERATION: 32,
   SLOT_STATE: 33,
   OPEN_STATUS: 34,
@@ -204,6 +218,7 @@ export const AudioHeaderWord = Object.freeze({
   CONTEXT_STATE: 37,
   TERMINAL_ERRNO: 38,
   SLOT_REVOKED: 39,
+  DRAIN_STATE: 40,
 
   // Cache line 3 (bytes 192..255): negotiated geometry (immutable while OPEN).
   DIRECTION: 48,
@@ -460,10 +475,10 @@ export interface UnpackedAudioStreamId {
 /** Pack `(slotIndex: 0..15, generation: 1..0x7ff_ffff)` into a positive signed 31-bit i32 handle. */
 export function packAudioStreamId(slotIndex: number, generation: number): number {
   if (
-    !Number.isInteger(slotIndex) ||
+    !isInteger(slotIndex) ||
     slotIndex < 0 ||
     slotIndex > AUDIO_LIMITS.maxSlotIndex ||
-    !Number.isInteger(generation) ||
+    !isInteger(generation) ||
     generation < 1 ||
     generation > AUDIO_LIMITS.maxGeneration
   ) {
@@ -474,7 +489,7 @@ export function packAudioStreamId(slotIndex: number, generation: number): number
 
 /** Decode a positive signed 31-bit i32 stream handle back into `(slotIndex, generation)`. */
 export function unpackAudioStreamId(streamId: number): UnpackedAudioStreamId | undefined {
-  if (!Number.isInteger(streamId) || streamId <= 0 || streamId > AUDIO_LIMITS.maxStreamId) {
+  if (!isInteger(streamId) || streamId <= 0 || streamId > AUDIO_LIMITS.maxStreamId) {
     return undefined
   }
   const slotIndex = streamId & AUDIO_LIMITS.slotIndexMask
@@ -485,8 +500,8 @@ export function unpackAudioStreamId(streamId: number): UnpackedAudioStreamId | u
 
 /** Largest power of two `<= value`, or `0` for values `< 1`. */
 export function floorPowerOfTwo(value: number): number {
-  if (!Number.isFinite(value) || value < 1) return 0
-  const floored = Math.floor(value)
+  if (!isFiniteNumber(value) || value < 1) return 0
+  const floored = floor(value)
   let power = 1
   while (power * 2 <= floored && power < 0x4000_0000) power *= 2
   return power
@@ -499,20 +514,20 @@ export function computeMaxCapacityFrames(
   quantumFrames = AUDIO_DEFAULT_QUANTUM_FRAMES,
 ): number {
   if (
-    !Number.isInteger(slotBytes) ||
+    !isInteger(slotBytes) ||
     slotBytes < AUDIO_LIMITS.minSlotBytes ||
     slotBytes > AUDIO_LIMITS.maxSlotBytes ||
-    !Number.isInteger(channels) ||
+    !isInteger(channels) ||
     channels < AUDIO_MIN_CHANNELS ||
     channels > AUDIO_MAX_CHANNELS ||
-    !Number.isInteger(quantumFrames) ||
+    !isInteger(quantumFrames) ||
     quantumFrames < 1 ||
     (quantumFrames & (quantumFrames - 1)) !== 0
   ) {
     return 0
   }
   const frameBytes = channels * AUDIO_SAMPLE_BYTES
-  const maxFrames = floorPowerOfTwo(Math.floor(slotBytes / frameBytes))
+  const maxFrames = floorPowerOfTwo(floor(slotBytes / frameBytes))
   const minFrames = quantumFrames * AUDIO_LIMITS.minCapacityQuanta
   if (maxFrames < minFrames || maxFrames % quantumFrames !== 0) return 0
   return maxFrames
@@ -530,7 +545,7 @@ export function resolveCapacityFrames(
   if (requestedRingFrames === 0) return maxFrames
   const minFrames = quantumFrames * AUDIO_LIMITS.minCapacityQuanta
   if (
-    !Number.isInteger(requestedRingFrames) ||
+    !isInteger(requestedRingFrames) ||
     requestedRingFrames < minFrames ||
     requestedRingFrames > maxFrames ||
     (requestedRingFrames & (requestedRingFrames - 1)) !== 0 ||
@@ -548,13 +563,13 @@ export function computePrefillFrames(
   capacityFrames: number,
   quantumFrames = AUDIO_DEFAULT_QUANTUM_FRAMES,
 ): number {
-  const maxPrefill = Math.max(quantumFrames, capacityFrames - quantumFrames)
+  const maxPrefill = max(quantumFrames, capacityFrames - quantumFrames)
   const latencyQuanta =
-    Number.isFinite(baseLatencySeconds) && baseLatencySeconds > 0 && sampleRate > 0
-      ? Math.ceil((baseLatencySeconds * sampleRate) / quantumFrames)
+    isFiniteNumber(baseLatencySeconds) && baseLatencySeconds > 0 && sampleRate > 0
+      ? ceil((baseLatencySeconds * sampleRate) / quantumFrames)
       : AUDIO_LIMITS.minPrefillQuanta
-  const targetQuanta = Math.max(AUDIO_LIMITS.minPrefillQuanta, latencyQuanta)
-  return Math.min(maxPrefill, targetQuanta * quantumFrames)
+  const targetQuanta = max(AUDIO_LIMITS.minPrefillQuanta, latencyQuanta)
+  return min(maxPrefill, targetQuanta * quantumFrames)
 }
 
 /** Monotone wrapping u32 guard ensuring playback `DROP` never rewinds `readFrame`. */

@@ -379,4 +379,243 @@ describe("browser/audio shared-memory ledger and BufferCharge refund proofs", ()
 
     await harness.owner.dispose()
   })
+
+  test("withheld attach reply keeps attachment outstanding for detach proof, and revoke during attach shares one detach promise", async () => {
+    const { ledger, platform } = withheldFinalization(4 * 1024 * 1024)
+    const reservations = ledger.openRuntime(platform)
+    const harness = createFakeAudioHarness({ reservations, detachTimeoutMs: 40 })
+
+    // (a) Withheld attach reply + withheld detach reply -> detach is still sent, slot retires, unproven debt.
+    harness.setWithholdAttachAck(true)
+    harness.setIgnoreDetach(true)
+    const grantA = harness.owner.grant({ playback: true, slotBytes: 16 * 1024 })
+    const statusA = await openSlotThroughPort(grantA, 0, AudioDirection.PLAYBACK, 2)
+    expect(statusA).toBe(AUDIO_ERRNO.IO)
+    expect(harness.stats.attachCommandsSent).toBe(1)
+    expect(harness.stats.detachCommandsSent).toBe(1)
+    const hdrA = new Int32Array(grantA.connection.slots[0]!.buffer, 0, AUDIO_HEADER_BYTES / 4)
+    expect(Atomics.load(hdrA, AudioHeaderWord.SLOT_STATE)).toBe(AudioSlotState.RETIRED)
+    expect(grantA.serviceProven).toBe(false)
+    grantA.dispose()
+    await grantA.retired()
+    expect(grantA.serviceProven).toBe(false)
+    grantA.settleCharges({ everPosted: true, guestProven: true })
+    const grantBytes = AUDIO_REVOCATION_BYTES + AUDIO_HEADER_BYTES + 16 * 1024
+    expect(reservations.snapshot().debtBytes).toBe(grantBytes)
+
+    // (b) Revoke during in-flight attach, then deliver ATTACH_ACK followed by DETACH_ACK -> 1 detach, 0 new debt.
+    harness.setWithholdAttachAck(false)
+    harness.setIgnoreDetach(false)
+    harness.setHoldWorkletReplies(true)
+    const detachesBefore = harness.stats.detachCommandsSent
+    const grantB = harness.owner.grant({ playback: true, slotBytes: 16 * 1024 })
+    const hdrB = new Int32Array(grantB.connection.slots[0]!.buffer, 0, AUDIO_HEADER_BYTES / 4)
+    Atomics.store(hdrB, AudioHeaderWord.SLOT_STATE, AudioSlotState.OPENING)
+    grantB.connection.port.postMessage({
+      type: AudioGuestMessageType.OPEN,
+      slotIndex: 0,
+      generation: 1,
+      direction: AudioDirection.PLAYBACK,
+      channels: 2,
+      sampleRate: 48_000,
+      ringFrames: 0,
+      flags: 0,
+    })
+    await waitUntil(() => harness.pendingWorkletReplyCount() === 1)
+
+    // Revoke before ATTACH_ACK arrives; queues exactly one DETACH and waits for DETACH_ACK.
+    grantB.dispose()
+    await waitUntil(() => harness.pendingWorkletReplyCount() === 2)
+    expect(harness.stats.detachCommandsSent).toBe(detachesBefore + 1)
+
+    // Deliver ATTACH_ACK first, then DETACH_ACK -> single shared detach promise settles cleanly.
+    expect(harness.flushNextWorkletReply()).toBe(true)
+    await Bun.sleep(5)
+    expect(harness.stats.detachCommandsSent).toBe(detachesBefore + 1)
+    expect(harness.flushNextWorkletReply()).toBe(true)
+    await grantB.retired()
+    expect(grantB.serviceProven).toBe(true)
+    grantB.settleCharges({ everPosted: true, guestProven: true })
+    expect(reservations.snapshot().debtBytes).toBe(grantBytes)
+
+    await harness.owner.dispose()
+  })
+
+  test("CANCEL_OPEN racing READY and CANCEL_OPEN during unanswered getUserMedia both recycle slot cleanly", async () => {
+    // (a) CANCEL_OPEN delivered after page already published READY/OPEN -> closes and recycles to generation 2.
+    const harnessA = createFakeAudioHarness()
+    const grantA = harnessA.owner.grant({ playback: true, slotBytes: 16 * 1024 })
+    const hdrA = new Int32Array(grantA.connection.slots[0]!.buffer, 0, AUDIO_HEADER_BYTES / 4)
+    expect(await openSlotThroughPort(grantA, 0, AudioDirection.PLAYBACK, 2)).toBe(
+      AudioOpenStatus.READY,
+    )
+    expect(Atomics.load(hdrA, AudioHeaderWord.SLOT_STATE)).toBe(AudioSlotState.OPEN)
+
+    grantA.connection.port.postMessage({
+      type: AudioGuestMessageType.CANCEL_OPEN,
+      slotIndex: 0,
+      generation: 1,
+    })
+    await waitUntil(
+      () =>
+        Atomics.load(hdrA, AudioHeaderWord.SLOT_STATE) === AudioSlotState.FREE &&
+        Atomics.load(hdrA, AudioHeaderWord.GENERATION) === 2,
+    )
+    expect(harnessA.engine()!.attachedPlaybackCount).toBe(0)
+    grantA.dispose()
+    await grantA.retired()
+    await harnessA.owner.dispose()
+
+    // (b) CANCEL_OPEN during unanswered getUserMedia releases slot immediately and stops late tracks.
+    let resolveMedia!: (stream: { getAudioTracks(): readonly { stop(): void }[] }) => void
+    let lateStops = 0
+    const harnessB = createFakeAudioHarness({
+      getUserMedia: () =>
+        new Promise((resolve) => {
+          resolveMedia = resolve
+        }),
+    })
+    const grantB = harnessB.owner.grant({ capture: true, slotBytes: 16 * 1024 })
+    const hdrB = new Int32Array(grantB.connection.slots[0]!.buffer, 0, AUDIO_HEADER_BYTES / 4)
+    Atomics.store(hdrB, AudioHeaderWord.SLOT_STATE, AudioSlotState.OPENING)
+    grantB.connection.port.postMessage({
+      type: AudioGuestMessageType.OPEN,
+      slotIndex: 0,
+      generation: 1,
+      direction: AudioDirection.CAPTURE,
+      channels: 1,
+      sampleRate: 48_000,
+      ringFrames: 0,
+      flags: 0,
+    })
+    await waitUntil(() => harnessB.stats.getUserMediaCalls === 1)
+
+    Atomics.store(hdrB, AudioHeaderWord.SLOT_STATE, AudioSlotState.CLOSING)
+    grantB.connection.port.postMessage({
+      type: AudioGuestMessageType.CANCEL_OPEN,
+      slotIndex: 0,
+      generation: 1,
+    })
+    // Slot recycles to FREE gen 2 WITHOUT waiting for getUserMedia to settle!
+    await waitUntil(
+      () =>
+        Atomics.load(hdrB, AudioHeaderWord.SLOT_STATE) === AudioSlotState.FREE &&
+        Atomics.load(hdrB, AudioHeaderWord.GENERATION) === 2,
+    )
+
+    // Late permission settlement stops tracks immediately and does not corrupt generation 2.
+    resolveMedia({
+      getAudioTracks: () => [
+        createFakeTrack(() => {
+          lateStops++
+        }),
+      ],
+    })
+    await waitUntil(() => lateStops === 1)
+    expect(Atomics.load(hdrB, AudioHeaderWord.GENERATION)).toBe(2)
+    expect(Atomics.load(hdrB, AudioHeaderWord.SLOT_STATE)).toBe(AudioSlotState.FREE)
+    grantB.dispose()
+    await grantB.retired()
+    await harnessB.owner.dispose()
+  })
+
+  test("thread exit dropping queued CLOSE still stops last capture track and recycles slot for sibling", async () => {
+    const harness = createFakeAudioHarness()
+    const grant = harness.owner.grant({ capture: true, slotBytes: 16 * 1024 })
+    const thread1 = grant.attachThread()
+    const thread2 = grant.attachThread()
+    const hdr = new Int32Array(grant.connection.slots[0]!.buffer, 0, AUDIO_HEADER_BYTES / 4)
+
+    // Thread 1 opens capture stream.
+    Atomics.store(hdr, AudioHeaderWord.SLOT_STATE, AudioSlotState.OPENING)
+    thread1.port.postMessage({
+      type: AudioGuestMessageType.OPEN,
+      slotIndex: 0,
+      generation: 1,
+      direction: AudioDirection.CAPTURE,
+      channels: 1,
+      sampleRate: 48_000,
+      ringFrames: 0,
+      flags: 0,
+    })
+    await waitUntil(() => Atomics.load(hdr, AudioHeaderWord.SLOT_STATE) === AudioSlotState.OPEN)
+    expect(harness.stats.stoppedTracks).toBe(0)
+
+    // Thread 1 sets CLOSING, queues CLOSE, and immediately detaches + revokes port before delivery.
+    Atomics.store(hdr, AudioHeaderWord.SLOT_STATE, AudioSlotState.CLOSING)
+    thread1.port.postMessage({
+      type: AudioGuestMessageType.CLOSE,
+      slotIndex: 0,
+      generation: 1,
+    })
+    thread1.port.close()
+    thread1.revoke()
+
+    // Reconciliation stops the last mic track and recycles the slot to FREE gen 2 for sibling Thread 2.
+    await waitUntil(
+      () =>
+        harness.stats.stoppedTracks === 1 &&
+        Atomics.load(hdr, AudioHeaderWord.SLOT_STATE) === AudioSlotState.FREE &&
+        Atomics.load(hdr, AudioHeaderWord.GENERATION) === 2,
+    )
+    expect(harness.engine()!.attachedCaptureCount).toBe(0)
+
+    // Sibling Thread 2 can immediately reuse the recycled capture slot!
+    Atomics.store(hdr, AudioHeaderWord.SLOT_STATE, AudioSlotState.OPENING)
+    Atomics.store(hdr, AudioHeaderWord.OPEN_STATUS, AudioOpenStatus.PENDING)
+    thread2.port.postMessage({
+      type: AudioGuestMessageType.OPEN,
+      slotIndex: 0,
+      generation: 2,
+      direction: AudioDirection.CAPTURE,
+      channels: 1,
+      sampleRate: 48_000,
+      ringFrames: 0,
+      flags: 0,
+    })
+    await waitUntil(() => Atomics.load(hdr, AudioHeaderWord.SLOT_STATE) === AudioSlotState.OPEN)
+
+    thread2.revoke()
+    grant.dispose()
+    await grant.retired()
+    await harness.owner.dispose()
+  })
+
+  test("long-lived AudioSession drops retired image grants so exposed buffers can be collected while siblings stay live", async () => {
+    const { ledger, platform, collect } = withheldFinalization(4 * 1024 * 1024)
+    const reservations = ledger.openRuntime(platform)
+    const harness = createFakeAudioHarness({ reservations })
+    const session = harness.owner.createAudioSession({ playback: true, slotBytes: 16 * 1024 })
+    const grantBytes = AUDIO_REVOCATION_BYTES + AUDIO_HEADER_BYTES + 16 * 1024
+
+    const sibling = session.mintGrant(99)
+    expect(reservations.snapshot().reservedBytes).toBe(grantBytes)
+
+    // Repeated image retirements release retired entries from the session while sibling stays live.
+    for (let imageId = 1; imageId <= 3; imageId++) {
+      const transient = session.mintGrant(imageId)
+      transient.exposeCharges()
+      const revBuf = transient.connection.revocation
+      const slotBuf = transient.connection.slots[0]!.buffer
+      transient.dispose()
+      await transient.retired()
+      transient.settleCharges({ everPosted: true, guestProven: true })
+      collect(revBuf)
+      collect(slotBuf)
+      expect(reservations.snapshot().reservedBytes).toBe(grantBytes)
+    }
+
+    // Re-minting a retired imageId returns a brand-new live grant (proving session dropped the old entry).
+    const reminted = session.mintGrant(1)
+    expect(reminted.id).not.toBe(sibling.id)
+    expect(reservations.snapshot().reservedBytes).toBe(grantBytes * 2)
+
+    session.dispose()
+    await Promise.all([sibling.retired(), reminted.retired()])
+    sibling.settleCharges({ everPosted: true, guestProven: true })
+    reminted.settleCharges({ everPosted: true, guestProven: true })
+    expect(reservations.snapshot().reservedBytes).toBe(0)
+    expect(reservations.snapshot().debtBytes).toBe(0)
+    await harness.owner.dispose()
+  })
 })

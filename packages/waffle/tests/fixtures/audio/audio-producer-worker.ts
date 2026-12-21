@@ -30,6 +30,7 @@ type WorkerRequest =
       readonly totalFrames: number
       readonly frequencyHz: number
       readonly drain: boolean
+      readonly allowRevoke?: boolean
     }
   | {
       readonly kind: "capture"
@@ -108,7 +109,8 @@ function writeAllPlaybackFrames(
   sampleRate: number,
   totalFrames: number,
   frequencyHz: number,
-): number {
+  allowRevoke: boolean,
+): { readonly written: number; readonly revoked: boolean } {
   let written = 0
   while (written < totalFrames) {
     const remaining = totalFrames - written
@@ -122,13 +124,15 @@ function writeAllPlaybackFrames(
         WAIT_TIMEOUT_NS,
         AudioWaitFlag.WAIT_FOR_RESUME,
       )
+      if (allowRevoke && waited === AUDIO_ERRNO.PIPE) return { written, revoked: true }
       if (waited !== AUDIO_ERRNO.OK) throw new Error(`playback wait failed: ${waited}`)
       continue
     }
+    if (allowRevoke && res === AUDIO_ERRNO.PIPE) return { written, revoked: true }
     if (res < 0) throw new Error(`playback write failed: ${res}`)
     written += res
   }
-  return written
+  return { written, revoked: false }
 }
 
 function runPlayback(
@@ -136,6 +140,7 @@ function runPlayback(
   totalFrames: number,
   frequencyHz: number,
   drain: boolean,
+  allowRevoke = false,
 ) {
   const memory = new WebAssembly.Memory({ initial: 2 })
   const guest = createAudioGuest(
@@ -149,15 +154,16 @@ function runPlayback(
     const openErr = api.open(DESC_PTR, OUT_PTR)
     if (openErr !== AUDIO_ERRNO.OK) throw new Error(`playback open failed: ${openErr}`)
     const info = readOpenOut(memory)
-    const written = writeAllPlaybackFrames(
+    const writeOutcome = writeAllPlaybackFrames(
       api,
       memory,
       info.streamId,
       info.sampleRate,
       totalFrames,
       frequencyHz,
+      allowRevoke,
     )
-    if (drain) {
+    if (drain && !writeOutcome.revoked) {
       const flushErr = api.control(info.streamId, AudioControlOp.FLUSH_DRAIN, 0)
       if (flushErr !== AUDIO_ERRNO.OK) throw new Error(`FLUSH_DRAIN failed: ${flushErr}`)
       const waitErr = api.wait(
@@ -171,10 +177,13 @@ function runPlayback(
     api.status(info.streamId, STATUS_PTR)
     const st = readStatus(memory)
     const closeErr = api.close(info.streamId)
-    if (closeErr !== AUDIO_ERRNO.OK) throw new Error(`playback close failed: ${closeErr}`)
+    if (closeErr !== AUDIO_ERRNO.OK && !(allowRevoke && closeErr === AUDIO_ERRNO.BADF)) {
+      throw new Error(`playback close failed: ${closeErr}`)
+    }
     return {
       sampleRate: info.sampleRate,
-      written,
+      written: writeOutcome.written,
+      revoked: writeOutcome.revoked,
       framesProcessed: st.framesProcessed,
       xruns: st.xruns,
       drained: (st.flags & AudioStatusFlag.DRAINED) !== 0,
@@ -247,7 +256,13 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
     if (req.kind === "playback") {
       self.postMessage({
         ok: true,
-        result: runPlayback(req.connection, req.totalFrames, req.frequencyHz, req.drain),
+        result: runPlayback(
+          req.connection,
+          req.totalFrames,
+          req.frequencyHz,
+          req.drain,
+          req.allowRevoke ?? false,
+        ),
       })
       return
     }

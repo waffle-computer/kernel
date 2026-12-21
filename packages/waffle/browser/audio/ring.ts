@@ -8,6 +8,7 @@ import {
   AudioAtomicValue,
   AudioContextStateCode,
   AudioDirection,
+  AudioDrainState,
   AudioHeaderWord,
   AudioLockState,
   AudioOpenStatus,
@@ -59,6 +60,7 @@ export function initializeAudioSlotBuffer(
   atomicsStore(header, AudioHeaderWord.SLOT_BYTES, slotBytes)
   atomicsStore(header, AudioHeaderWord.SLOT_INDEX, slotIndex)
   atomicsStore(header, AudioHeaderWord.WORKLET_STATE, AudioWorkletSlotState.DETACHED)
+  atomicsStore(header, AudioHeaderWord.DRAIN_STATE, AudioDrainState.IDLE)
 }
 
 /**
@@ -248,7 +250,9 @@ export class AudioPcmRing {
       const totalBytes = toWrite * bytesPerFrame
       typedArrayCopy(this.pcmBytes, 0, source, firstBytes, totalBytes)
     }
-    atomicsStore(this.header, AudioHeaderWord.DRAINED, AudioAtomicFlag.CLEAR)
+    if (atomicsLoad(this.header, AudioHeaderWord.DRAIN_STATE) !== AudioDrainState.IDLE) {
+      atomicsStore(this.header, AudioHeaderWord.DRAIN_STATE, AudioDrainState.IDLE)
+    }
     atomicsStore(this.header, AudioHeaderWord.GUEST_INDEX, (writeFrame + toWrite) | 0)
     return toWrite
   }
@@ -295,24 +299,27 @@ export class AudioPcmRing {
       atomicsStore(this.header, AudioHeaderWord.GUEST_INDEX, writeFrame)
       return
     }
-    atomicsStore(this.header, AudioHeaderWord.DRAIN_FLAG, AudioAtomicFlag.CLEAR)
-    atomicsStore(this.header, AudioHeaderWord.DRAINED, AudioAtomicFlag.CLEAR)
+    atomicsStore(this.header, AudioHeaderWord.DRAIN_STATE, AudioDrainState.IDLE)
     const target = atomicsLoad(this.header, AudioHeaderWord.GUEST_INDEX)
     atomicsStore(this.header, AudioHeaderWord.DROP_TARGET_FRAME, target)
     atomicsAdd(this.header, AudioHeaderWord.DROP_SEQ, AudioAtomicValue.ONE)
   }
 
-  /** Reset ring counters and zero PCM bytes during page-side slot reuse (caller holds `guestLock`). */
-  resetForReuse(nextGeneration: number, contextState: AudioContextStateCode): void {
+  /** Zero ring PCM bytes while the slot is unavailable and both guest and worklet have finished. */
+  clearPcmBytes(): void {
+    typedArrayFill(this.pcmBytes, 0)
+  }
+
+  /** Reset O(1) header counters during page-side slot reuse (caller holds `guestLock`). */
+  resetHeaderForReuse(nextGeneration: number, contextState: AudioContextStateCode): void {
     atomicsStore(this.header, AudioHeaderWord.GUEST_INDEX, AudioAtomicValue.ZERO)
     atomicsStore(this.header, AudioHeaderWord.IO_LOCK, AudioLockState.FREE)
     atomicsStore(this.header, AudioHeaderWord.IN_FLIGHT_GUEST_OPS, AudioAtomicValue.ZERO)
-    atomicsStore(this.header, AudioHeaderWord.DRAIN_FLAG, AudioAtomicFlag.CLEAR)
+    atomicsStore(this.header, AudioHeaderWord.DRAIN_STATE, AudioDrainState.IDLE)
     atomicsStore(this.header, AudioHeaderWord.DROP_SEQ, AudioAtomicValue.ZERO)
     atomicsStore(this.header, AudioHeaderWord.DROP_TARGET_FRAME, AudioAtomicValue.ZERO)
     atomicsStore(this.header, AudioHeaderWord.WORKLET_INDEX, AudioAtomicValue.ZERO)
     atomicsStore(this.header, AudioHeaderWord.STARTED, AudioAtomicFlag.CLEAR)
-    atomicsStore(this.header, AudioHeaderWord.DRAINED, AudioAtomicFlag.CLEAR)
     atomicsStore(this.header, AudioHeaderWord.WORKLET_STATE, AudioWorkletSlotState.DETACHED)
     atomicsStore(this.header, AudioHeaderWord.WORKLET_APPLIED_DROP_SEQ, AudioAtomicValue.ZERO)
     atomicsStore(this.header, AudioHeaderWord.FRAMES_PROCESSED_HI_PRE, AudioAtomicValue.ZERO)
@@ -329,7 +336,6 @@ export class AudioPcmRing {
     atomicsStore(this.header, AudioHeaderWord.CAPACITY_FRAMES, AudioAtomicValue.ZERO)
     atomicsStore(this.header, AudioHeaderWord.QUANTUM_FRAMES, AudioAtomicValue.ZERO)
     atomicsStore(this.header, AudioHeaderWord.PREFILL_FRAMES, AudioAtomicValue.ZERO)
-    typedArrayFill(this.pcmBytes, 0)
     atomicsStore(this.header, AudioHeaderWord.SLOT_STATE, AudioSlotState.FREE)
   }
 }

@@ -9,6 +9,7 @@ import {
   AudioContextStateCode,
   AudioContextStateName,
   AudioDirection,
+  AudioDrainState,
   AudioHeaderWord,
   AudioSlotState,
   AudioWorkletMessageType,
@@ -93,7 +94,7 @@ async function runOfflineDeterministicPlayback(workletUrl: string) {
     new Uint8Array(inputFloats.buffer, inputFloats.byteOffset, inputFloats.byteLength),
     OFFLINE_PARTIAL_FRAMES,
   )
-  Atomics.store(ring.header, AudioHeaderWord.DRAIN_FLAG, 1)
+  Atomics.store(ring.header, AudioHeaderWord.DRAIN_STATE, AudioDrainState.DRAINING)
 
   const node = new AudioWorkletNode(oac, AUDIO_WORKLET_PROCESSOR_NAME, {
     numberOfInputs: 1,
@@ -132,7 +133,7 @@ async function runOfflineDeterministicPlayback(workletUrl: string) {
     wrote,
     maxErr,
     framesProcessed: Number(ring.framesProcessed()),
-    drained: Atomics.load(ring.header, AudioHeaderWord.DRAINED) === 1,
+    drained: Atomics.load(ring.header, AudioHeaderWord.DRAIN_STATE) === AudioDrainState.DRAINED,
     xruns: Atomics.load(ring.header, AudioHeaderWord.XRUNS),
   }
 }
@@ -233,22 +234,45 @@ async function runRealtimeSuite(workletUrl: string, workerUrl: string) {
     playbackGrant.dispose()
     await playbackGrant.retired()
 
-    // 2. Multi-stream scoped revocation: two grants active, revoke grant1 while grant2 finishes cleanly.
+    // 2. Multi-stream scoped revocation: BOTH grants open and render concurrently, then revoke grant1 while grant2 finishes cleanly.
     const grant1 = owner.grant({ playback: true })
     const grant2 = owner.grant({ playback: true })
+    const ring1 = new AudioPcmRing(grant1.connection.slots[0]!.buffer)
+    const ring2 = new AudioPcmRing(grant2.connection.slots[0]!.buffer)
+    const worker1 = runWorkerTask(
+      workerUrl,
+      {
+        kind: "playback",
+        connection: grant1.connection,
+        totalFrames: 96_000,
+        frequencyHz: 440,
+        drain: false,
+        allowRevoke: true,
+      },
+      [grant1.connection.port],
+    )
     const worker2 = runWorkerTask(
       workerUrl,
       {
         kind: "playback",
         connection: grant2.connection,
-        totalFrames: 12_288,
+        totalFrames: 16_384,
         frequencyHz: 660,
         drain: true,
       },
       [grant2.connection.port],
     )
+    const overlapDeadline = performance.now() + 5000
+    while (ring1.framesProcessed() === 0n || ring2.framesProcessed() === 0n) {
+      if (performance.now() > overlapDeadline) {
+        throw new Error("Timed out waiting for both concurrent playback streams to render")
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    const grant1RenderedBeforeRevoke = Number(ring1.framesProcessed())
     grant1.dispose()
     await grant1.retired()
+    await worker1
     const scopedSibling = await worker2
     grant2.dispose()
     await grant2.retired()
@@ -270,6 +294,7 @@ async function runRealtimeSuite(workletUrl: string, workerUrl: string) {
     return {
       resumedState,
       playback,
+      grant1RenderedBeforeRevoke,
       scopedSibling,
       capture,
       capturedTrackCount: capturedTracks.length,
@@ -341,8 +366,9 @@ export async function runAudioBrowserTest(options: {
     realtime.resumedState !== AudioContextStateName.RUNNING ||
     realtime.playback.drained !== true ||
     realtime.playback.framesProcessed !== 16_384 ||
+    realtime.grant1RenderedBeforeRevoke <= 0 ||
     realtime.scopedSibling.drained !== true ||
-    realtime.scopedSibling.framesProcessed !== 12_288 ||
+    realtime.scopedSibling.framesProcessed !== 16_384 ||
     Number(realtime.capture.captured) < 2048 ||
     !realtime.allTracksEnded
   ) {

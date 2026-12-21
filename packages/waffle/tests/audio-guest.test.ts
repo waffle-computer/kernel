@@ -10,6 +10,7 @@ import {
   AudioContextStateName,
   AudioControlOp,
   AudioDirection,
+  AudioDrainState,
   AudioGuestMessageType,
   AudioHeaderWord,
   AudioLockState,
@@ -222,9 +223,13 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
     expect(api.wait(playbackId, 0, 0n, AudioWaitFlag.WAIT_DRAINED)).toBe(AUDIO_ERRNO.INVAL)
     expect(api.control(playbackId, AudioControlOp.FLUSH_DRAIN, 0)).toBe(AUDIO_ERRNO.OK)
     expect(api.wait(playbackId, 1, 0n, AudioWaitFlag.WAIT_DRAINED)).toBe(AUDIO_ERRNO.INVAL)
-    // Mark drained and verify WAIT_DRAINED succeeds immediately.
-    Atomics.store(playbackHeader, AudioHeaderWord.DRAINED, 1)
+    // Mark drained and verify WAIT_DRAINED succeeds immediately, then writing clears DRAIN_STATE.
+    Atomics.store(playbackHeader, AudioHeaderWord.DRAIN_STATE, AudioDrainState.DRAINED)
     expect(api.wait(playbackId, 0, 0n, AudioWaitFlag.WAIT_DRAINED)).toBe(AUDIO_ERRNO.OK)
+    expect(api.write(playbackId, 1024, 16)).toBe(16)
+    expect(api.wait(playbackId, 0, 0n, AudioWaitFlag.WAIT_DRAINED)).toBe(AUDIO_ERRNO.INVAL)
+    expect(api.control(playbackId, AudioControlOp.FLUSH_DRAIN, 0)).toBe(AUDIO_ERRNO.OK)
+    expect(Atomics.load(playbackHeader, AudioHeaderWord.DRAIN_STATE)).toBe(AudioDrainState.DRAINING)
 
     // Capture slot (slotIndex 1): capacity 512, full ring -> 1-frame read -> valid wait returns immediately; > capacity - quantum returns -EINVAL.
     const captureHeader = preOpenSlot(
@@ -254,6 +259,7 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
     const memory = new WebAssembly.Memory({ initial: 2 })
     let signalPending = false
     let lockStateInsideSignal: { guestLock: number; ioLock: number } | undefined
+    const unwindSentinel = new Error("siglongjmp-unwind")
     let throwSigLongJmp = false
 
     const guest = createAudioGuest(
@@ -269,7 +275,7 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
             ioLock: Atomics.load(hdr, AudioHeaderWord.IO_LOCK),
           }
           signalPending = false
-          if (throwSigLongJmp) throw new Error("siglongjmp-unwind")
+          if (throwSigLongJmp) throw unwindSentinel
         },
       },
     )
@@ -306,10 +312,16 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
       ioLock: AudioLockState.FREE,
     })
 
-    // Signal handler unwinding via siglongjmp leaves all locks free.
+    // Signal handler unwinding via siglongjmp escapes unchanged (never converted to -EINVAL) with all locks free.
     signalPending = true
     throwSigLongJmp = true
-    expect(api.wait(streamId, 128, -1n, AudioWaitFlag.WAIT_FOR_RESUME)).toBe(AUDIO_ERRNO.INVAL)
+    let caughtWaitUnwind: unknown
+    try {
+      api.wait(streamId, 128, -1n, AudioWaitFlag.WAIT_FOR_RESUME)
+    } catch (error) {
+      caughtWaitUnwind = error
+    }
+    expect(caughtWaitUnwind).toBe(unwindSentinel)
     expect(Atomics.load(header, AudioHeaderWord.GUEST_LOCK)).toBe(AudioLockState.FREE)
     expect(Atomics.load(header, AudioHeaderWord.IO_LOCK)).toBe(AudioLockState.FREE)
     throwSigLongJmp = false
@@ -381,10 +393,9 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
       flags: AudioOpenFlag.NONE,
     })
 
-    // Signal fires on first poll slice -> posts CANCEL_OPEN before signalDispatcher -> returns -EINTR.
+    // Signal fires on first poll slice -> atomically moves OPENING -> CLOSING, posts CANCEL_OPEN before signalDispatcher -> returns -EINTR.
     expect(api.open(0, 64)).toBe(AUDIO_ERRNO.INTR)
-    // Slot stays in OPENING until page processes CANCEL_OPEN.
-    expect(Atomics.load(slotHeader, AudioHeaderWord.SLOT_STATE)).toBe(AudioSlotState.OPENING)
+    expect(Atomics.load(slotHeader, AudioHeaderWord.SLOT_STATE)).toBe(AudioSlotState.CLOSING)
     await waitUntil(() => observedEvents.length >= 3)
     expect(observedEvents).toEqual([
       "signalDispatcher",
@@ -392,7 +403,7 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
       `msg:${AudioGuestMessageType.CANCEL_OPEN}`,
     ])
 
-    // Verify exact order when posting via synchronous spy port (no MessagePort async hop):
+    // Verify exact order when posting via synchronous spy port (no MessagePort async hop) and unchanged unwind escape:
     const syncOrder: string[] = []
     const syncBuffer = new SharedArrayBuffer(AUDIO_HEADER_BYTES + 16 * 1024)
     const syncHdr = new Int32Array(syncBuffer, 0, AUDIO_HEADER_BYTES / 4)
@@ -407,6 +418,7 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
     } as unknown as MessagePort
 
     let jumpSignal = true
+    const openUnwindSentinel = new Error("siglongjmp-open")
     const jumpGuest = createAudioGuest(
       {
         port: syncPort,
@@ -427,13 +439,18 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
         signalDispatcher: () => {
           syncOrder.push("dispatcher")
           jumpSignal = false
-          throw new Error("siglongjmp")
+          throw openUnwindSentinel
         },
       },
     )
     const jumpApi = jumpGuest.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
-    // invoke() catches non-ProcessError throws as -EINVAL, and CANCEL_OPEN already ran before dispatcher!
-    expect(jumpApi.open(0, 64)).toBe(AUDIO_ERRNO.INVAL)
+    let caughtOpenUnwind: unknown
+    try {
+      jumpApi.open(0, 64)
+    } catch (error) {
+      caughtOpenUnwind = error
+    }
+    expect(caughtOpenUnwind).toBe(openUnwindSentinel)
     expect(syncOrder).toEqual([
       `post:${AudioGuestMessageType.OPEN}`,
       `post:${AudioGuestMessageType.CANCEL_OPEN}`,
@@ -644,6 +661,7 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
         }
         worker.postMessage(
           {
+            kind: "wait",
             connection,
             streamId,
             minFrames,
@@ -737,9 +755,140 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
       },
     )
     expect(result2).toBe(AUDIO_ERRNO.IO)
+
+    // Subsequent open() after processorerror returns -EIO immediately without hanging!
+    const postFaultGrant = harness2.owner.grant({ playback: true, slotBytes: 16 * 1024 })
+    const postFaultMem = new WebAssembly.Memory({ initial: 1 })
+    const postFaultGuest = createAudioGuest(
+      postFaultGrant.connection,
+      () => postFaultMem,
+      () => {},
+    )
+    const postFaultApi = postFaultGuest.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+    writeOpenDesc(postFaultMem, 0, {
+      direction: AudioDirection.PLAYBACK,
+      channels: 2,
+      sampleRate: 48_000,
+      ringFrames: 0,
+      flags: AudioOpenFlag.NONE,
+    })
+    expect(postFaultApi.open(0, 64)).toBe(AUDIO_ERRNO.IO)
+
+    // Also verify a second open on a free slot of an existing grant after processorerror returns -EIO without hanging!
+    const existingGrantMem = new WebAssembly.Memory({ initial: 1 })
+    const existingThread = grant2.attachThread()
+    const existingGuest = createAudioGuest(
+      { ...grant2.connection, port: existingThread.port },
+      () => existingGrantMem,
+      () => {},
+    )
+    const existingApi = existingGuest.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+    Atomics.store(hdr2, AudioHeaderWord.SLOT_STATE, AudioSlotState.FREE)
+    writeOpenDesc(existingGrantMem, 0, {
+      direction: AudioDirection.PLAYBACK,
+      channels: 2,
+      sampleRate: 48_000,
+      ringFrames: 0,
+      flags: AudioOpenFlag.NONE,
+    })
+    expect(existingApi.open(0, 64)).toBe(AUDIO_ERRNO.IO)
+
+    postFaultGuest.dispose()
+    existingGuest.detach()
+    postFaultGrant.dispose()
     helperGrant.dispose()
     grant2.dispose()
-    await Promise.all([helperGrant.retired(), grant2.retired()])
+    await Promise.all([postFaultGrant.retired(), helperGrant.retired(), grant2.retired()])
     await harness2.owner.dispose()
+  })
+
+  test("two real Workers on one grant overlap open/write, cross-thread close, and generation-2 reuse", async () => {
+    const workerUrl = new URL("./fixtures/audio/audio-wait-worker.ts", import.meta.url).href
+    const harness = createFakeAudioHarness()
+    const grant = harness.owner.grant({ playback: true, slotBytes: 16 * 1024 })
+
+    const runWorker = <T>(payload: Record<string, unknown>, port: MessagePort): Promise<T> =>
+      new Promise((resolve, reject) => {
+        const worker = new Worker(workerUrl)
+        worker.onerror = (event) => {
+          worker.terminate()
+          reject(new Error(`Audio worker error: ${event.message}`))
+        }
+        worker.onmessage = (event: MessageEvent<T>) => {
+          worker.terminate()
+          resolve(event.data)
+        }
+        worker.postMessage(payload, [port])
+      })
+
+    // Worker A opens playback slot (gen 1) and writes 256 frames through real AudioOwner + MixerEngine.
+    const threadA = grant.attachThread()
+    const opened = await runWorker<{ openErr: number; streamId: number; written: number }>(
+      {
+        kind: "open-write",
+        connection: { ...grant.connection, port: threadA.port },
+        channels: 2,
+        frames: 256,
+      },
+      threadA.port,
+    )
+    threadA.revoke()
+    expect(opened.openErr).toBe(AUDIO_ERRNO.OK)
+    expect(opened.streamId).toBe(packAudioStreamId(0, 1))
+    expect(opened.written).toBe(256)
+    expect(harness.engine()!.attachedPlaybackCount).toBe(1)
+
+    // Worker B closes Worker A's stream and detaches immediately -> page detaches & recycles slot to gen 2.
+    const threadB = grant.attachThread()
+    const closed = await runWorker<{ closeErr: number }>(
+      {
+        kind: "close-only",
+        connection: { ...grant.connection, port: threadB.port },
+        streamId: opened.streamId,
+      },
+      threadB.port,
+    )
+    threadB.revoke()
+    expect(closed.closeErr).toBe(AUDIO_ERRNO.OK)
+
+    const hdr = new Int32Array(grant.connection.slots[0]!.buffer, 0, AUDIO_HEADER_BYTES / 4)
+    await waitUntil(
+      () =>
+        Atomics.load(hdr, AudioHeaderWord.SLOT_STATE) === AudioSlotState.FREE &&
+        Atomics.load(hdr, AudioHeaderWord.GENERATION) === 2,
+    )
+    expect(harness.engine()!.attachedPlaybackCount).toBe(0)
+
+    // Worker C opens generation 2 on the same slot; stale close(gen1) from Worker D returns -EBADF!
+    const threadC = grant.attachThread()
+    const reopened = await runWorker<{ openErr: number; streamId: number; written: number }>(
+      {
+        kind: "open-write",
+        connection: { ...grant.connection, port: threadC.port },
+        channels: 2,
+        frames: 128,
+      },
+      threadC.port,
+    )
+    threadC.revoke()
+    expect(reopened.openErr).toBe(AUDIO_ERRNO.OK)
+    expect(reopened.streamId).toBe(packAudioStreamId(0, 2))
+
+    const threadD = grant.attachThread()
+    const staleClose = await runWorker<{ closeErr: number }>(
+      {
+        kind: "close-only",
+        connection: { ...grant.connection, port: threadD.port },
+        streamId: opened.streamId,
+      },
+      threadD.port,
+    )
+    threadD.revoke()
+    expect(staleClose.closeErr).toBe(AUDIO_ERRNO.BADF)
+    expect(Atomics.load(hdr, AudioHeaderWord.SLOT_STATE)).toBe(AudioSlotState.OPEN)
+
+    grant.dispose()
+    await grant.retired()
+    await harness.owner.dispose()
   })
 })

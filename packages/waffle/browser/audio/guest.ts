@@ -32,6 +32,7 @@ import {
   AudioContextStateCode,
   AudioControlOp,
   AudioDirection,
+  AudioDrainState,
   AudioGuestMessageType,
   AudioHeaderWord,
   AudioOpenDescLayout,
@@ -43,6 +44,7 @@ import {
   AudioStatusFlag,
   AudioStatusOutLayout,
   AudioWaitFlag,
+  AudioWorkletSlotState,
   packAudioStreamId,
   RUNTIME_AUDIO_MODULE,
   unpackAudioStreamId,
@@ -55,6 +57,8 @@ const VALID_OPEN_FLAGS_MASK = AudioOpenFlag.EXACT_RATE
 const MAX_UINT32 = 0xffff_ffff
 const NS_PER_MS = 1_000_000
 const ZERO_NS = 0n
+/** Internal sentinel returned by `open`/`wait` so `signalDispatcher` runs outside errno try/catch. */
+const SIGNAL_DISPATCH_NEEDED = 1
 
 /** Optional guest signal hooks mirroring `browser/worker/process-bindings.ts`. */
 export interface AudioGuestSignals {
@@ -102,6 +106,10 @@ function isRevoked(revocation: Int32Array): boolean {
   return atomicsLoad(revocation, AudioRevocationCell.FLAG) !== AudioRevocationCell.LIVE
 }
 
+function isMixerFaulted(revocation: Int32Array): boolean {
+  return atomicsLoad(revocation, AudioRevocationCell.MIXER_FAULT) !== AudioRevocationCell.LIVE
+}
+
 function bumpWake(header: Int32Array): void {
   atomicsAdd(header, AudioHeaderWord.WAKE, AudioAtomicValue.ONE)
   atomicsNotify(header, AudioHeaderWord.WAKE)
@@ -131,6 +139,7 @@ function releaseFailedOpenClaim(
 
 function claimFreeSlot(
   slots: readonly GuestAudioSlot[],
+  revocation: Int32Array,
   direction: AudioDirection,
   live: () => void,
 ):
@@ -143,6 +152,13 @@ function claimFreeSlot(
     hasDirection = true
     slot.ring.lockGuest(live)
     try {
+      if (
+        isMixerFaulted(revocation) ||
+        atomicsLoad(slot.header, AudioHeaderWord.WORKLET_STATE) === AudioWorkletSlotState.FAULTED ||
+        atomicsLoad(slot.header, AudioHeaderWord.TERMINAL_ERRNO) === AUDIO_ERRNO.IO
+      ) {
+        return { ok: false, errno: AUDIO_ERRNO.IO }
+      }
       const state = atomicsLoad(slot.header, AudioHeaderWord.SLOT_STATE)
       if (state !== AudioSlotState.FREE) continue
       const generation = atomicsLoad(slot.header, AudioHeaderWord.GENERATION)
@@ -160,21 +176,75 @@ function claimFreeSlot(
   return { ok: false, errno: hasDirection ? AUDIO_ERRNO.MFILE : AUDIO_ERRNO.ACCES }
 }
 
-function postCancelOpen(
+function postControlMessage(
   send: (message: unknown) => void,
+  type: typeof AudioGuestMessageType.CANCEL_OPEN | typeof AudioGuestMessageType.CLOSE,
   slotIndex: number,
   generation: number,
 ): void {
   try {
     send({
       __proto__: null,
-      type: AudioGuestMessageType.CANCEL_OPEN,
+      type,
       slotIndex,
       generation,
     })
   } catch (error) {
     rethrowStackExhaustion(error)
   }
+}
+
+/**
+ * Atomically claim cancellation of an interrupted `open()` under `guestLock`.
+ * Handles both `OPENING` (not yet published) and `OPEN` (page published READY concurrently)
+ * by transitioning to `CLOSING` and notifying the page through the idempotent close/cancel path.
+ */
+function cancelPendingOpen(
+  slot: GuestAudioSlot,
+  expectedGeneration: number,
+  live: () => void,
+  send: (message: unknown) => void,
+): void {
+  let messageType:
+    | typeof AudioGuestMessageType.CANCEL_OPEN
+    | typeof AudioGuestMessageType.CLOSE
+    | undefined
+  slot.ring.lockGuest(live)
+  try {
+    const gen = atomicsLoad(slot.header, AudioHeaderWord.GENERATION)
+    const state = atomicsLoad(slot.header, AudioHeaderWord.SLOT_STATE)
+    if (gen !== expectedGeneration) return
+    if (state === AudioSlotState.OPENING) {
+      atomicsStore(slot.header, AudioHeaderWord.SLOT_STATE, AudioSlotState.CLOSING)
+      atomicsCompareExchange(
+        slot.header,
+        AudioHeaderWord.OPEN_STATUS,
+        AudioOpenStatus.PENDING,
+        AUDIO_ERRNO.INTR,
+      )
+      atomicsCompareExchange(
+        slot.header,
+        AudioHeaderWord.TERMINAL_ERRNO,
+        AudioAtomicValue.ZERO,
+        AUDIO_ERRNO.PIPE,
+      )
+      bumpWake(slot.header)
+      messageType = AudioGuestMessageType.CANCEL_OPEN
+    } else if (state === AudioSlotState.OPEN) {
+      atomicsStore(slot.header, AudioHeaderWord.SLOT_STATE, AudioSlotState.CLOSING)
+      atomicsCompareExchange(
+        slot.header,
+        AudioHeaderWord.TERMINAL_ERRNO,
+        AudioAtomicValue.ZERO,
+        AUDIO_ERRNO.PIPE,
+      )
+      bumpWake(slot.header)
+      messageType = AudioGuestMessageType.CLOSE
+    }
+  } finally {
+    slot.ring.unlockGuest()
+  }
+  if (messageType) postControlMessage(send, messageType, slot.slotIndex, expectedGeneration)
 }
 
 function checkWaitTerminal(
@@ -210,20 +280,24 @@ function validateWaitThreshold(slot: GuestAudioSlot, minFrames: number, flags: n
     return AUDIO_ERRNO.INVAL
   }
   const waitDrained = (flags & AudioWaitFlag.WAIT_DRAINED) !== 0
+  const drainState = atomicsLoad(header, AudioHeaderWord.DRAIN_STATE)
   if (waitDrained) {
     if (slot.direction !== AudioDirection.PLAYBACK || minFrames !== 0) return AUDIO_ERRNO.INVAL
-    const drainFlag = atomicsLoad(header, AudioHeaderWord.DRAIN_FLAG)
-    const drained = atomicsLoad(header, AudioHeaderWord.DRAINED)
-    if (drainFlag === 0 && drained === 0) return AUDIO_ERRNO.INVAL
+    if (drainState !== AudioDrainState.DRAINING && drainState !== AudioDrainState.DRAINED) {
+      return AUDIO_ERRNO.INVAL
+    }
     return AUDIO_ERRNO.OK
   }
   const maxReachable = capacity - quantum
   if (minFrames < 1 || minFrames > maxReachable) return AUDIO_ERRNO.INVAL
   if (slot.direction === AudioDirection.PLAYBACK) {
     const started = atomicsLoad(header, AudioHeaderWord.STARTED)
-    const drainFlag = atomicsLoad(header, AudioHeaderWord.DRAIN_FLAG)
     const prefill = atomicsLoad(header, AudioHeaderWord.PREFILL_FRAMES) >>> 0
-    if (started === 0 && drainFlag === 0 && minFrames > capacity - prefill) {
+    if (
+      started === AudioAtomicFlag.CLEAR &&
+      drainState !== AudioDrainState.DRAINING &&
+      minFrames > capacity - prefill
+    ) {
       return AUDIO_ERRNO.INVAL
     }
   }
@@ -233,7 +307,7 @@ function validateWaitThreshold(slot: GuestAudioSlot, minFrames: number, flags: n
 function isWaitSatisfied(slot: GuestAudioSlot, minFrames: number, flags: number): boolean {
   if ((flags & AudioWaitFlag.WAIT_DRAINED) !== 0) {
     return (
-      atomicsLoad(slot.header, AudioHeaderWord.DRAINED) !== AudioAtomicFlag.CLEAR &&
+      atomicsLoad(slot.header, AudioHeaderWord.DRAIN_STATE) === AudioDrainState.DRAINED &&
       slot.ring.availableFrames() === 0
     )
   }
@@ -250,15 +324,15 @@ function createAbsentRegistry(memory: () => WebAssembly.Memory): AudioGuestRegis
       guestOutput(memory, outPtr, AudioOpenOutLayout.BYTE_LENGTH)
       return AUDIO_ERRNO.NODEV
     },
-    write(id: number, pcmPtr: number, frames: number): number {
+    write(_id: number, pcmPtr: number, frames: number): number {
       if (!numberIsInteger(frames) || frames < 0) return AUDIO_ERRNO.INVAL
       if (frames > 0) guestSpan(memory, pcmPtr, 0)
-      return id > 0 ? AUDIO_ERRNO.BADF : AUDIO_ERRNO.BADF
+      return AUDIO_ERRNO.BADF
     },
-    read(id: number, pcmPtr: number, frames: number): number {
+    read(_id: number, pcmPtr: number, frames: number): number {
       if (!numberIsInteger(frames) || frames < 0) return AUDIO_ERRNO.INVAL
       if (frames > 0) guestSpan(memory, pcmPtr, 0)
-      return id > 0 ? AUDIO_ERRNO.BADF : AUDIO_ERRNO.BADF
+      return AUDIO_ERRNO.BADF
     },
     wait(): number {
       return AUDIO_ERRNO.BADF
@@ -294,6 +368,7 @@ function createActiveRegistry(context: ActiveGuestContext): AudioGuestRegistry {
     const desc = guestOutput(memory, descPtr, AudioOpenDescLayout.BYTE_LENGTH)
     const out = guestOutput(memory, outPtr, AudioOpenOutLayout.BYTE_LENGTH)
     if (isRevoked(revocation)) return AUDIO_ERRNO.PIPE
+    if (isMixerFaulted(revocation)) return AUDIO_ERRNO.IO
 
     const direction = dataViewGetUint32(desc, AudioOpenDescLayout.DIRECTION, true)
     const channels = dataViewGetUint32(desc, AudioOpenDescLayout.CHANNELS, true)
@@ -310,13 +385,17 @@ function createActiveRegistry(context: ActiveGuestContext): AudioGuestRegistry {
       return AUDIO_ERRNO.INVAL
     }
 
-    const claimed = claimFreeSlot(slots, direction, live)
+    const claimed = claimFreeSlot(slots, revocation, direction, live)
     if (!claimed.ok) return claimed.errno
     const { slot, generation } = claimed
 
     if (isRevoked(revocation)) {
       releaseFailedOpenClaim(slot.ring, generation, live)
       return AUDIO_ERRNO.PIPE
+    }
+    if (isMixerFaulted(revocation)) {
+      releaseFailedOpenClaim(slot.ring, generation, live)
+      return AUDIO_ERRNO.IO
     }
 
     try {
@@ -340,10 +419,13 @@ function createActiveRegistry(context: ActiveGuestContext): AudioGuestRegistry {
     while (atomicsLoad(slot.header, AudioHeaderWord.OPEN_STATUS) === AudioOpenStatus.PENDING) {
       live()
       if (isRevoked(revocation)) return AUDIO_ERRNO.PIPE
+      if (isMixerFaulted(revocation)) {
+        releaseFailedOpenClaim(slot.ring, generation, live)
+        return AUDIO_ERRNO.IO
+      }
       if (signals.interruptPending?.()) {
-        postCancelOpen(send, slot.slotIndex, generation)
-        signals.signalDispatcher?.()
-        return AUDIO_ERRNO.INTR
+        cancelPendingOpen(slot, generation, live, send)
+        return SIGNAL_DISPATCH_NEEDED
       }
       atomicsWait(
         slot.header,
@@ -455,8 +537,7 @@ function createActiveRegistry(context: ActiveGuestContext): AudioGuestRegistry {
     for (;;) {
       live()
       if (signals.interruptPending?.()) {
-        signals.signalDispatcher?.()
-        return AUDIO_ERRNO.INTR
+        return SIGNAL_DISPATCH_NEEDED
       }
       const terminal = checkWaitTerminal(slot, generation, revocation)
       if (terminal !== AUDIO_ERRNO.OK) return terminal
@@ -507,7 +588,7 @@ function createActiveRegistry(context: ActiveGuestContext): AudioGuestRegistry {
     const framesProcessed = slot.ring.framesProcessed()
 
     let statusFlags = AudioStatusFlag.NONE
-    if (atomicsLoad(slot.header, AudioHeaderWord.DRAINED) !== AudioAtomicFlag.CLEAR) {
+    if (atomicsLoad(slot.header, AudioHeaderWord.DRAIN_STATE) === AudioDrainState.DRAINED) {
       statusFlags |= AudioStatusFlag.DRAINED
     }
     if (atomicsLoad(slot.header, AudioHeaderWord.STARTED) !== AudioAtomicFlag.CLEAR) {
@@ -536,15 +617,19 @@ function createActiveRegistry(context: ActiveGuestContext): AudioGuestRegistry {
     const pin = resolved.slot.ring.pin(resolved.generation, live)
     if (!pin.ok) return pin.errno
     try {
-      if (op === AudioControlOp.FLUSH_DRAIN) {
-        if (resolved.slot.direction !== AudioDirection.PLAYBACK) return AUDIO_ERRNO.INVAL
-        atomicsStore(resolved.slot.header, AudioHeaderWord.DRAINED, AudioAtomicFlag.CLEAR)
-        atomicsStore(resolved.slot.header, AudioHeaderWord.DRAIN_FLAG, AudioAtomicFlag.SET)
-        return AUDIO_ERRNO.OK
+      if (
+        op === AudioControlOp.FLUSH_DRAIN &&
+        resolved.slot.direction !== AudioDirection.PLAYBACK
+      ) {
+        return AUDIO_ERRNO.INVAL
       }
       if (!resolved.slot.ring.tryLockIo()) return AUDIO_ERRNO.BUSY
       try {
-        resolved.slot.ring.requestDrop()
+        if (op === AudioControlOp.FLUSH_DRAIN) {
+          atomicsStore(resolved.slot.header, AudioHeaderWord.DRAIN_STATE, AudioDrainState.DRAINING)
+        } else {
+          resolved.slot.ring.requestDrop()
+        }
         return AUDIO_ERRNO.OK
       } finally {
         resolved.slot.ring.unlockIo()
@@ -619,7 +704,7 @@ function createActiveRegistry(context: ActiveGuestContext): AudioGuestRegistry {
           /* Continue closing remaining slots. */
         }
       } else if (state === AudioSlotState.OPENING) {
-        postCancelOpen(send, slot.slotIndex, gen)
+        cancelPendingOpen(slot, gen, live, send)
       }
     }
   }
@@ -639,6 +724,7 @@ function createActiveRegistry(context: ActiveGuestContext): AudioGuestRegistry {
 function createAudioImports(
   registry: AudioGuestRegistry,
   live: () => void,
+  signalDispatcher?: () => void,
 ): WebAssembly.ModuleImports {
   const invoke = (operation: () => number): number => {
     live()
@@ -651,14 +737,24 @@ function createAudioImports(
     }
   }
 
+  const invokeInterruptible = (operation: () => number): number => {
+    const result = invoke(operation)
+    if (result === SIGNAL_DISPATCH_NEEDED) {
+      signalDispatcher?.()
+      return AUDIO_ERRNO.INTR
+    }
+    return result
+  }
+
   const table: WebAssembly.ModuleImports = objectCreate(null)
-  table.open = (descPtr: number, outPtr: number) => invoke(() => registry.open(descPtr, outPtr))
+  table.open = (descPtr: number, outPtr: number) =>
+    invokeInterruptible(() => registry.open(descPtr, outPtr))
   table.write = (id: number, pcmPtr: number, frames: number) =>
     invoke(() => registry.write(id, pcmPtr, frames))
   table.read = (id: number, pcmPtr: number, frames: number) =>
     invoke(() => registry.read(id, pcmPtr, frames))
   table.wait = (id: number, minFrames: number, timeoutNs: bigint, flags: number) =>
-    invoke(() => registry.wait(id, minFrames, timeoutNs, flags))
+    invokeInterruptible(() => registry.wait(id, minFrames, timeoutNs, flags))
   table.status = (id: number, outPtr: number) => invoke(() => registry.status(id, outPtr))
   table.control = (id: number, op: number, arg: number) =>
     invoke(() => registry.control(id, op, arg))
@@ -721,7 +817,7 @@ export function createAudioGuest(
     send,
   })
   const imports: WebAssembly.Imports = objectCreate(null)
-  imports[RUNTIME_AUDIO_MODULE] = createAudioImports(registry, live)
+  imports[RUNTIME_AUDIO_MODULE] = createAudioImports(registry, live, signals.signalDispatcher)
 
   return {
     imports,
