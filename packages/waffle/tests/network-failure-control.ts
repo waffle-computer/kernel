@@ -9,9 +9,12 @@ let entries = 0,
 await mock.module(
   fileURLToPath(new URL("../browser/net/network.buffer.js", import.meta.url)),
   () => ({
-    instantiate(imports: Parameters<typeof original>[0]): BufferExports {
+    instantiate(
+      imports: Parameters<typeof original>[0],
+      options?: Parameters<typeof original>[1],
+    ): BufferExports {
       factories++
-      return new Proxy(original(imports), {
+      return new Proxy(original(imports, options), {
         get(target, property, receiver): unknown {
           const value: unknown = Reflect.get(target, property, receiver)
           if (typeof value !== "function") return value
@@ -33,11 +36,21 @@ const { TCP_RESET, TCP_PIPE, TCP_REFUSED } = await import("../browser/net/tcp-st
 const { ENOBUFS, ECONNREFUSED } = await import("../browser/net/unix-status.js")
 const Native = ArrayBuffer
 let refuse = false,
-  refuseMinimum = 0
+  refuseMinimum = 0,
+  maxByteLengthAttempts = 0,
+  resizeCalls = 0
 class Refusing extends Native {
   constructor(length = 0, options?: { maxByteLength?: number }) {
+    if (options?.maxByteLength !== undefined) maxByteLengthAttempts++
     if (refuse && length > refuseMinimum) throw new RangeError("injected allocation refusal")
     super(length, options)
+  }
+  override resize(newByteLength?: number): void
+  override resize(byteLength: number): ArrayBuffer
+  override resize(newLength?: number): ArrayBuffer {
+    resizeCalls++
+    if (refuse && (newLength ?? 0) > refuseMinimum) throw new RangeError("injected resize refusal")
+    return super.resize(newLength) as unknown as ArrayBuffer
   }
 }
 globalThis.ArrayBuffer = Refusing
@@ -150,6 +163,7 @@ async function namespaceFailure(later: boolean): Promise<void> {
     assert.ok(ns.reservePathListener())
     const triggering = ns.connect(12345, sink())
     if (typeof triggering === "number") throw Error("trigger connect failed")
+    const resizesBefore = resizeCalls
     refuse = true
     assert.equal(triggering.socket.write(new Uint8Array([1])), TCP_RESET)
     refuse = false
@@ -164,7 +178,12 @@ async function namespaceFailure(later: boolean): Promise<void> {
     await until(() => unbound, Boolean)
     const failure = ns.failed()
     assert.ok(failure instanceof NetworkOwnerFailure)
-    assert.match(String(failure.cause), /injected allocation/)
+    if (later) {
+      assert.ok(resizeCalls > resizesBefore, "later-slab failure must exercise ArrayBuffer.resize")
+      assert.match(String(failure.cause), /injected resize/)
+    } else {
+      assert.match(String(failure.cause), /injected allocation/)
+    }
     assert.deepEqual(failure.callbackErrors, [callbackError])
     assert.equal(resets, 1)
     await blocked
@@ -222,6 +241,8 @@ async function namespaceFailure(later: boolean): Promise<void> {
         entries,
         resets,
         callbackErrors: failure.callbackErrors.length,
+        maxByteLengthAttempts,
+        resizeCalls,
       }),
     )
   } finally {

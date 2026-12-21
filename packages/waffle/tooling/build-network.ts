@@ -13,7 +13,228 @@ export const NETWORK_ASSETS = [
   "network.input-hash",
   "network.growth.json",
 ]
+const WASM_PAGE_BYTES = 65_536
+const NETWORK_ENVELOPE_PAGES = 16_384
+const NETWORK_ENVELOPE_BYTES = NETWORK_ENVELOPE_PAGES * WASM_PAGE_BYTES
+const RESIZABLE_PROMOTION_THRESHOLD_BYTES = 4 * 1024 * 1024
+const EXPLICIT_VIEW_ARGUMENTS = 3
+const EXPECTED_HEAP_DECLARATIONS = 8
+const EXPECTED_BUFFER_VIEWS = 9
+const BUFFER_VIEW_TARGETS = new Set(["buffer", "nextBuffer"])
+
+const INSTANTIATE_SIGNATURE = "function instantiate(info) {"
+const PATCHED_INSTANTIATE_SIGNATURE = "function instantiate(info, options) {"
+const ASM_FUNC_SIGNATURE = "function asmFunc(imports) {"
+const PATCHED_ASM_FUNC_SIGNATURE = "function asmFunc(imports, options) {"
+const ASM_FUNC_RETURN = "  return asmFunc(info);\n}"
+const PATCHED_ASM_FUNC_RETURN = "  return asmFunc(info, options);\n}"
+const BUFFER_VIEW_DECLARATION = "  var bufferView;\n"
+const BUFFER_VIEW_COPY = "bufferView.copyWithin("
+const BUFFER_VIEW_FILL = "bufferView.fill("
+const BUFFER_VIEW_BINDING = "\n bufferView = HEAPU8;\n"
+const MEMORY_EXPORT_BLOCK = [
+  '  "memory": Object.create(Object.prototype, {',
+  '   "grow": {',
+  '    "value": __wasm_memory_grow',
+  "   }, ",
+  '   "buffer": {',
+  '    "get": function () {',
+  "     return buffer;",
+  "    }",
+  "    ",
+  "   }",
+  "  }),",
+].join("\n")
+const INITIAL_MEMORY_BLOCK_PATTERN =
+  / var buffer = new ArrayBuffer\((\d+)\);\n var HEAP8 = new Int8Array\(buffer\);\n var HEAP16 = new Int16Array\(buffer\);\n var HEAP32 = new Int32Array\(buffer\);\n var HEAPU8 = new Uint8Array\(buffer\);\n var HEAPU16 = new Uint16Array\(buffer\);\n var HEAPU32 = new Uint32Array\(buffer\);\n var HEAPF32 = new Float32Array\(buffer\);\n var HEAPF64 = new Float64Array\(buffer\);/g
+const HEAP_DECLARATION_PATTERN = /\b(?:var|let|const)\s+HEAP\w*\b/g
+const TYPED_VIEW_PATTERN =
+  /\bnew\s+(?:(?:Int|Uint|BigInt|BigUint)(?:8|16|32|64)|Float(?:32|64)|Uint8Clamped)Array\s*\(([^)]*)\)|\bnew\s+DataView\s*\(([^)]*)\)/g
+const MEMORY_GROW_BLOCK = [
+  " function __wasm_memory_size() {",
+  "  return buffer.byteLength >> 16;",
+  " }",
+  " ",
+  " function __wasm_memory_grow(pagesToAdd) {",
+  "  pagesToAdd = pagesToAdd | 0;",
+  "  var oldPages = __wasm_memory_size() | 0;",
+  "  var newPages = oldPages + pagesToAdd | 0;",
+  "  if ((oldPages < newPages) && (newPages < 65536)) {",
+  "   var newBuffer = new ArrayBuffer(newPages << 16);",
+  "   var newHEAP8 = new Int8Array(newBuffer);",
+  "   newHEAP8.set(HEAP8);",
+  "   HEAP8 = new Int8Array(newBuffer);",
+  "   HEAP16 = new Int16Array(newBuffer);",
+  "   HEAP32 = new Int32Array(newBuffer);",
+  "   HEAPU8 = new Uint8Array(newBuffer);",
+  "   HEAPU16 = new Uint16Array(newBuffer);",
+  "   HEAPU32 = new Uint32Array(newBuffer);",
+  "   HEAPF32 = new Float32Array(newBuffer);",
+  "   HEAPF64 = new Float64Array(newBuffer);",
+  "   buffer = newBuffer;",
+  "   bufferView = HEAPU8;",
+  "  }",
+  "  return oldPages;",
+  " }",
+].join("\n")
+
 const checksum = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex")
+
+function countOccurrences(source: string, needle: string): number {
+  let count = 0
+  let offset = 0
+  for (;;) {
+    const found = source.indexOf(needle, offset)
+    if (found < 0) return count
+    count++
+    offset = found + needle.length
+  }
+}
+
+function assertSingleOccurrence(source: string, needle: string, label: string): void {
+  const count = countOccurrences(source, needle)
+  if (count !== 1)
+    throw new Error(
+      `Expected exactly 1 occurrence of ${label} in translated network, found ${count}`,
+    )
+}
+
+function replaceOnce(source: string, needle: string, replacement: string, label: string): string {
+  assertSingleOccurrence(source, needle, label)
+  return source.replace(needle, () => replacement)
+}
+
+function initialMemoryReplacement(initialBytes: number): string {
+  return [
+    ' var canResize = (options === undefined || options.resizable !== false) && typeof ArrayBuffer.prototype.resize === "function";',
+    ` var buffer = new ArrayBuffer(${initialBytes});`,
+    " var HEAP8, HEAP16, HEAP32, HEAPU8, HEAPU16, HEAPU32, HEAPF32, HEAPF64;",
+    " function __bindViews(nextBuffer, byteLength) {",
+    "  HEAP8 = new Int8Array(nextBuffer, 0, byteLength);",
+    "  HEAP16 = new Int16Array(nextBuffer, 0, byteLength >>> 1);",
+    "  HEAP32 = new Int32Array(nextBuffer, 0, byteLength >>> 2);",
+    "  HEAPU8 = new Uint8Array(nextBuffer, 0, byteLength);",
+    "  HEAPU16 = new Uint16Array(nextBuffer, 0, byteLength >>> 1);",
+    "  HEAPU32 = new Uint32Array(nextBuffer, 0, byteLength >>> 2);",
+    "  HEAPF32 = new Float32Array(nextBuffer, 0, byteLength >>> 2);",
+    "  HEAPF64 = new Float64Array(nextBuffer, 0, byteLength >>> 3);",
+    "  buffer = nextBuffer;",
+    "  bufferView = HEAPU8;",
+    " }",
+    ` __bindViews(buffer, ${initialBytes});`,
+  ].join("\n")
+}
+
+function memoryGrowReplacement(): string {
+  return [
+    " function __wasm_memory_size() {",
+    "  return buffer.byteLength >>> 16;",
+    " }",
+    " ",
+    " function __wasm_memory_grow(pagesToAdd) {",
+    "  pagesToAdd = pagesToAdd >>> 0;",
+    "  var oldPages = buffer.byteLength >>> 16;",
+    "  if (pagesToAdd === 0) return oldPages;",
+    "  var newPages = oldPages + pagesToAdd;",
+    `  if (newPages > ${NETWORK_ENVELOPE_PAGES}) return -1;`,
+    `  var newBytes = newPages * ${WASM_PAGE_BYTES};`,
+    "  if (buffer.resizable && newBytes <= buffer.maxByteLength) {",
+    "   buffer.resize(newBytes);",
+    "   __bindViews(buffer, newBytes);",
+    "   return oldPages;",
+    "  }",
+    "  var nextBuffer;",
+    `  if (canResize && newBytes >= ${RESIZABLE_PROMOTION_THRESHOLD_BYTES}) {`,
+    "   try {",
+    `    nextBuffer = new ArrayBuffer(newBytes, { maxByteLength: ${NETWORK_ENVELOPE_BYTES} });`,
+    "   } catch {",
+    "    canResize = false;",
+    "    nextBuffer = new ArrayBuffer(newBytes);",
+    "   }",
+    "  } else {",
+    "   nextBuffer = new ArrayBuffer(newBytes);",
+    "  }",
+    "  new Uint8Array(nextBuffer, 0, buffer.byteLength).set(HEAPU8);",
+    "  __bindViews(nextBuffer, newBytes);",
+    "  return oldPages;",
+    " }",
+  ].join("\n")
+}
+
+function assertExplicitBufferViews(source: string): void {
+  let bufferViews = 0
+  for (const match of source.matchAll(TYPED_VIEW_PATTERN)) {
+    const rawArgs = match[1] ?? match[2] ?? ""
+    const args = rawArgs
+      .split(",")
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0)
+    const target = args[0]
+    if (target === undefined || !BUFFER_VIEW_TARGETS.has(target)) continue
+    if (args.length !== EXPLICIT_VIEW_ARGUMENTS)
+      throw new Error(`Expected explicit 3-argument view constructor, found: ${match[0]}`)
+    bufferViews++
+  }
+  if (bufferViews !== EXPECTED_BUFFER_VIEWS)
+    throw new Error(
+      `Expected ${EXPECTED_BUFFER_VIEWS} explicit-length buffer views, found ${bufferViews}`,
+    )
+}
+
+/** Fail-closed transform of Binaryen 132 wasm2js output for lazy resizable linear memory. */
+export function patchNetworkBuffer(source: string): string {
+  if (!source.startsWith(INSTANTIATE_SIGNATURE))
+    throw new Error("Unexpected network translator factory signature")
+  if (!source.trimEnd().endsWith(ASM_FUNC_RETURN))
+    throw new Error("Unexpected network translator factory tail")
+  assertSingleOccurrence(source, BUFFER_VIEW_DECLARATION, "bufferView declaration")
+  assertSingleOccurrence(source, BUFFER_VIEW_COPY, "bulk-memory bufferView copy")
+  assertSingleOccurrence(source, BUFFER_VIEW_FILL, "bulk-memory bufferView fill")
+  assertSingleOccurrence(source, BUFFER_VIEW_BINDING, "initial bufferView binding")
+  assertSingleOccurrence(source, MEMORY_EXPORT_BLOCK, "live memory buffer getter")
+  const memoryMatches = Array.from(source.matchAll(INITIAL_MEMORY_BLOCK_PATTERN))
+  if (memoryMatches.length !== 1)
+    throw new Error(
+      `Expected exactly 1 initial memory/HEAP block in translated network, found ${memoryMatches.length}`,
+    )
+  const initialMatch = memoryMatches[0]!
+  const initialBytes = Number(initialMatch[1])
+  if (
+    !Number.isSafeInteger(initialBytes) ||
+    initialBytes <= 0 ||
+    initialBytes % WASM_PAGE_BYTES !== 0 ||
+    initialBytes > NETWORK_ENVELOPE_BYTES
+  )
+    throw new Error(`Invalid translated network initial byte length: ${initialMatch[1]}`)
+  const heapDeclarations = Array.from(source.matchAll(HEAP_DECLARATION_PATTERN))
+  if (heapDeclarations.length !== EXPECTED_HEAP_DECLARATIONS)
+    throw new Error(
+      `Unexpected HEAP* declarations in translated network: expected ${EXPECTED_HEAP_DECLARATIONS}, found ${heapDeclarations.length}`,
+    )
+  let patched = replaceOnce(
+    source,
+    INSTANTIATE_SIGNATURE,
+    PATCHED_INSTANTIATE_SIGNATURE,
+    "instantiate signature",
+  )
+  patched = replaceOnce(patched, ASM_FUNC_SIGNATURE, PATCHED_ASM_FUNC_SIGNATURE, "asmFunc header")
+  patched = replaceOnce(patched, ASM_FUNC_RETURN, PATCHED_ASM_FUNC_RETURN, "asmFunc return")
+  patched = replaceOnce(
+    patched,
+    initialMatch[0],
+    initialMemoryReplacement(initialBytes),
+    "initial memory/HEAP block",
+  )
+  patched = replaceOnce(
+    patched,
+    MEMORY_GROW_BLOCK,
+    memoryGrowReplacement(),
+    "__wasm_memory_size/__wasm_memory_grow block",
+  )
+  assertExplicitBufferViews(patched)
+  new Bun.Transpiler({ loader: "js" }).transformSync(patched)
+  return patched
+}
 
 export async function networkInputHash(root: string): Promise<string> {
   const hash = createHash("sha256")
@@ -141,9 +362,7 @@ async function translateNetwork(wasm: string): Promise<string> {
     )
     if ((await child.exited) !== 0) throw new Error("Pinned network translation failed")
     const source = await readFile(raw, "utf8")
-    if (!source.startsWith("function instantiate(info) {"))
-      throw new Error("Unexpected network translator factory")
-    return source
+    return patchNetworkBuffer(source)
   } finally {
     await rm(temporary, { recursive: true, force: true })
   }

@@ -1,5 +1,5 @@
 import { networkOwner } from "./owner.js"
-import type { BufferExports } from "./network.buffer.js"
+import type { BufferExports, BufferInstantiateOptions } from "./network.buffer.js"
 
 /** Terminal: translated Rust may be mid-update and must never be entered again. */
 export class NetworkOwnerFailure extends Error {
@@ -13,10 +13,15 @@ export class NetworkOwnerFailure extends Error {
 /** Page realm only. Importing this loader does not load or instantiate the factory. */
 export async function loadBufferNetworkModule() {
   const { instantiate } = await import("./network.buffer.js")
-  return Object.freeze({ create: () => create(instantiate) })
+  return Object.freeze({
+    create: (options?: BufferInstantiateOptions) => create(instantiate, options),
+  })
 }
 
-function create(instantiate: typeof import("./network.buffer.js").instantiate) {
+function create(
+  instantiate: typeof import("./network.buffer.js").instantiate,
+  options?: BufferInstantiateOptions,
+) {
   let live: BufferExports | undefined
   let failure: NetworkOwnerFailure | undefined
   /** The only boundary into translated execution, including factory initialization. */
@@ -55,7 +60,7 @@ function create(instantiate: typeof import("./network.buffer.js").instantiate) {
       live = undefined
     }
   }
-  live = enter(() => instantiate({ waffle_tcp_host: { io: () => -10 } }))
+  live = enter(() => instantiate({ waffle_tcp_host: { io: () => -10 } }, options))
   // Force fixed metadata and scratch allocation during activation, before any socket exists.
   invoke("tcp_buffer", [])
   const owner = networkOwner(invoke, () => exports().memory.buffer, validate, release)

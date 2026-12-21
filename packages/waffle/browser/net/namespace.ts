@@ -332,6 +332,8 @@ export class LoopbackSocket {
 export interface NetNamespaceOptions {
   /** The monotonic millisecond clock name hints expire on; defaults to `performance.now`. */
   readonly now?: () => number
+  /** Allow lazy promotion to a resizable ArrayBuffer on slab growth; defaults to true. */
+  readonly resizable?: boolean
 }
 
 /** One module instance per namespace; JS retains only callbacks and owner identity. */
@@ -342,7 +344,9 @@ export class NetNamespace {
   ): Promise<NetNamespace> {
     const compiled = await (compilation ??= loadBufferNetworkModule())
     assertActive()
-    const namespace = new NetNamespace(compiled.create(), new NameHints(options.now))
+    const moduleOptions =
+      options.resizable === undefined ? undefined : { resizable: options.resizable }
+    const namespace = new NetNamespace(compiled.create(moduleOptions), new NameHints(options.now))
     namespace.reserveDns()
     return namespace
   }
