@@ -12,10 +12,9 @@ import {
   isKernelSocket,
   type Descriptor,
 } from "../../core/descriptors.js"
-import { allocateSharedControl } from "../../memory/control.ts"
 import { type ControlCells, controlLoad, isOwnerFaulted } from "../control.js"
 import { directoryState, wakeDirectory } from "../directory.js"
-import { EXEC_COMPLETION_BYTES, readExecCompletion, resetExecCompletion } from "../exec.js"
+import { readExecCompletion } from "../exec.js"
 import {
   SetConstructor,
   arrayAppend,
@@ -295,21 +294,28 @@ export function runForkExit(
   return result
 }
 
+export interface ExecCompletionSlot {
+  acquire(): SharedArrayBuffer
+  release(buffer: SharedArrayBuffer): void
+}
+
 function precommitForkExec(
   ctx: ForkLaneContext,
-  getCompletion: () => SharedArrayBuffer,
+  completionSlot: ExecCompletionSlot,
   requestId: number,
   reservationPid: number,
   executable: string,
   cwd: string,
   argv: string[],
 ): { readonly result: number; readonly diagnostic: string } {
-  const completion = getCompletion()
-  resetExecCompletion(completion)
-  const unregister = ctx.registerRevocation?.(() => {
-    wakeDirectory(ctx.transport.directory)
-  })
+  const completion = completionSlot.acquire()
+  let posted = false
+  let unregister: (() => void) | undefined
   try {
+    unregister = ctx.registerRevocation?.(() => {
+      wakeDirectory(ctx.transport.directory)
+    })
+    posted = true
     ctx.postMessage({
       type: "runtime-proc",
       operation: ProcOperation.FORK_EXEC_RESOLVE,
@@ -324,11 +330,17 @@ function precommitForkExec(
     for (;;) {
       const sequence = atomicsLoad(ctx.wake, 0)
       const done = readExecCompletion(completion)
-      if (done) return done
+      if (done) {
+        completionSlot.release(completion)
+        return done
+      }
       ctx.checkImage(ctx.admission)
       ctx.checkAlive()
       atomicsWait(ctx.wake, 0, sequence)
     }
+  } catch (error) {
+    if (!posted) completionSlot.release(completion)
+    throw error
   } finally {
     unregister?.()
   }
@@ -340,14 +352,14 @@ export function runForkExec(
   signals: ForkExecSignalInit,
   plan: OwnerSpawnPlan,
   description: WorkerSpawnDescription | undefined,
-  getCompletion: () => SharedArrayBuffer,
+  completionSlot: ExecCompletionSlot,
   onDiagnostic?: (text: string) => void,
 ): number {
   const body = encodeOwnerForkExec(reservationPid, signals, plan.request)
   const requestId = ctx.lane.nextId
   const precommit = precommitForkExec(
     ctx,
-    getCompletion,
+    completionSlot,
     requestId,
     reservationPid,
     plan.request.executable,
@@ -391,12 +403,6 @@ function publishForkPlan(
     parkIfStopped,
   )
   return { id, result }
-}
-
-export function allocateForkCompletion(
-  allocateShared?: (length: number) => SharedArrayBuffer,
-): SharedArrayBuffer {
-  return (allocateShared ?? allocateSharedControl)(EXEC_COMPLETION_BYTES)
 }
 
 export function resolveSpawnSources(

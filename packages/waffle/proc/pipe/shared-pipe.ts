@@ -119,6 +119,16 @@ export class SharedPipe {
 
 /** The shared part of an endpoint handle: no process, slot, lifetime or bootstrap claim. */
 export function pipeSharedHandle(handle: PipeEndpointHandle): PipeSharedHandle {
-  const { id, buffer, capacity, maxWriters, maxReaders, wake, use, registry } = handle
-  return { id, buffer, capacity, maxWriters, maxReaders, wake, use, registry }
+  const { id, allocationId, buffer, capacity, maxWriters, maxReaders, wake, use, registry } = handle
+  return {
+    id,
+    ...(allocationId !== undefined ? { allocationId } : {}),
+    buffer,
+    capacity,
+    maxWriters,
+    maxReaders,
+    wake,
+    use,
+    registry,
+  }
 }

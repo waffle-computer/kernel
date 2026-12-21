@@ -16,6 +16,7 @@ import {
   collectDisposalStopTasks,
   collectPendingFences,
   completeBrokerRootExit,
+  dispatchBrokerRuntimeMessage,
   disposeBrokerProcesses,
   finalizeStoppedBrokerProcess,
   findRuntimeProcessLifetime,
@@ -23,8 +24,9 @@ import {
   processLifetimeKey,
   quiesceUnstartedTransport,
   reportRestoreCleanupFailure,
+  retireBrokerRoots,
   revokeRootProcess,
-  runSuspendFences,
+  suspendBrokerProcesses,
 } from "./process-broker/broker-helpers.js"
 import {
   admittedNetworkPath,
@@ -49,7 +51,7 @@ import {
 } from "./process-broker/sender-admission.js"
 import { TerminalOutputs } from "./process-broker/terminal-outputs.js"
 import { CommandLaunch } from "./process-broker/command-launch.js"
-import { requestSignalIfPresent, SignalDispatch } from "./process-broker/signal-dispatch.js"
+import { SignalDispatch } from "./process-broker/signal-dispatch.js"
 import { commandJobCollected } from "./process-broker/retirement/command-leader.js"
 import {
   checkBootRootCleanup,
@@ -90,7 +92,7 @@ import {
 } from "../proc/types.js"
 import { type SignalTransport } from "../proc/signals.js"
 import { claimOutcome } from "../proc/outcome.js"
-import { attemptEach, throwFailures, WorkerProcessBroker } from "../proc/worker-broker.js"
+import { WorkerProcessBroker } from "../proc/worker-broker.js"
 import {
   wakeWorkerProcess,
   workerProcessDirectoryId,
@@ -137,7 +139,6 @@ export type {
   WorkerLaunchOptions,
   WorkerMemoryObservation,
 } from "./process-broker/contracts.js"
-import { ProcOperation } from "../proc/owner/proc-operation.js"
 
 /** Schedules the transport pump while images are live. The broker calls both without a receiver. */
 export interface BrokerPumpClock {
@@ -207,7 +208,7 @@ export class BrowserProcessBroker {
   private supervisor?: ProcessSupervisor
   private readonly pipes: WorkerPipeBroker
   /** Gives the buffers of closed pipes back to the programs that made them. */
-  private readonly pipeReturns = new PipeReturns()
+  private readonly pipeReturns: PipeReturns
   private readonly workers: ReadyWorkerPool
   private readonly rootDirectories: RootDirectories
   private readonly signals: SignalDispatch
@@ -258,6 +259,8 @@ export class BrowserProcessBroker {
       workers: this.workers,
       hooks: () => continuationHooks(this),
       disposed: () => this.suspended,
+      allocationCreated: (allocationId, physicalWorker, rootPid) =>
+        this.pipeReturns.allocationCreated(allocationId, physicalWorker, rootPid),
       send: (restoreEvent) => this.owners.host.restoreEvent(restoreEvent),
       report: (error) => this.report(error),
     })
@@ -307,6 +310,7 @@ export class BrowserProcessBroker {
       () => this.suspended,
       (error) => this.report(error),
     )
+    this.pipeReturns = new PipeReturns(options.reservations.programBuffers)
     this.pipes = new WorkerPipeBroker({
       allocateShared: (length) =>
         options.reservations.buffer("control", { kind: "fixed-buffer", length: bytes(length) }),
@@ -317,10 +321,17 @@ export class BrowserProcessBroker {
       returns: this.pipeReturns,
       onReleaseTtyTransfer: (transferId) => this.owners.releaseTtyTransfer(transferId),
     })
-    this.served = new ServedAttachments(this.pipes, {
-      rootOf: (contextKey) => this.images.rootPidForContextKey(contextKey),
-      noticesArrived: (rootPid) => this.owners.host.joins.noticesArrived(rootPid),
-    })
+    this.served = new ServedAttachments(
+      this.pipes,
+      {
+        rootOf: (contextKey) => this.images.rootPidForContextKey(contextKey),
+        noticesArrived: (rootPid) => this.owners.host.joins.noticesArrived(rootPid),
+      },
+      {
+        posted: (allocationId, cellId) => this.pipeReturns.cellPosted(allocationId, cellId),
+        dropped: (cellId) => this.pipeReturns.cellDropped(cellId),
+      },
+    )
     void this.retirementGate.promise.catch(() => {})
     this.hostIdentity = snapshotHostIdentity(options.hostIdentity)
     this.descriptors = new DescriptorTransport(options, this.pipes, this.terminalOutputs)
@@ -343,6 +354,7 @@ export class BrowserProcessBroker {
         this.pipes.bind(reservation, fdflags, descriptionId),
       releasePipe: (reservation) => this.pipes.release(reservation),
       ownerDroppedPipe: (id) => this.pipeReturns.ownerRetired(id),
+      ownerPipesStopped: (proven) => this.pipeReturns.ownerStopped(proven),
       settlePorts: (key) => this.images.settleOwnerPorts(key),
       launchThread: (payload) => this.images.launchThread(payload),
       threadExiting: (key) => this.images.threadExiting(key),
@@ -701,39 +713,41 @@ export class BrowserProcessBroker {
     return this.rootDirectories.retain(pid)
   }
   private retireRoots(): void {
-    for (const { pid, root } of this.rootDirectories.retirable()) {
-      const controller = this.controllers.get(pid)
-      this.observationOwners.get(pid)?.close()
-      this.transport.releaseRoot(pid)
-      this.options.table.remove(pid)
-      if (root && !this.options.table.job(root.job)?.members.size)
-        this.options.table.removeJob(root.job)
-      this.rootDirectories.forgetCompleted(pid)
-      const command = this.commands.delete(pid)
-      this.rootDirectories.forgetReservation(pid)
-      this.commandLaunch.remove(pid)
-      this.controllers.clearRoot(pid, controller)
-      this.images.rootRetired(pid, command, this.owners.release(pid))
-      this.signals.clearRoot(pid)
-      this.rootDirectories.forgetTransport(pid)
-      this.terminalOutputs.retire(pid)
-      this.served.cells.rootRetired(pid)
-      // Before the registry lookup ends: the holder row keeps the registry it was enrolled in.
-      this.images.kernelPipes.rootRetired(pid)
-      this.pipeReturns.rootRetired(pid)
-      this.rootDirectories.forgetRegistry(pid)
-      this.releaseAcquiredProcess(pid)
-      try {
+    retireBrokerRoots({
+      retirable: () => this.rootDirectories.retirable(),
+      retireRoot: (pid, rootJob) => {
+        const controller = this.controllers.get(pid)
+        this.observationOwners.get(pid)?.close()
+        this.transport.releaseRoot(pid)
+        this.options.table.remove(pid)
+        if (rootJob !== undefined && !this.options.table.job(rootJob)?.members.size) {
+          this.options.table.removeJob(rootJob)
+        }
+        this.rootDirectories.forgetCompleted(pid)
+        const command = this.commands.delete(pid)
+        this.rootDirectories.forgetReservation(pid)
+        this.commandLaunch.remove(pid)
+        this.controllers.clearRoot(pid, controller)
+        this.images.rootRetired(pid, command, this.owners.release(pid))
+        this.signals.clearRoot(pid)
+        this.rootDirectories.forgetTransport(pid)
+        this.terminalOutputs.retire(pid)
+        this.served.cells.rootRetired(pid)
+        // Before the registry lookup ends: the holder row keeps the registry it was enrolled in.
+        this.images.kernelPipes.rootRetired(pid)
+        this.pipeReturns.rootRetired(pid)
+        this.rootDirectories.forgetRegistry(pid)
+        this.releaseAcquiredProcess(pid)
         controller?.retired?.()
-      } catch (error) {
-        this.report(error)
-      }
-    }
+      },
+      report: (error) => this.report(error),
+    })
   }
   async adoptRoot(
     root: RootProcessOptions & { readonly memory: readonly MemoryDeclaration[] },
     controller: ProcessController = {},
   ): Promise<number> {
+    if (this.options.processesPrivate?.() === false) this.images.exposeAllThreadParks()
     const pid = this.rootDirectories.reserveExternal(root, controller)
     // Reservation transfers an external consumer's teardown capabilities to this owner.
     // Activation may fail after creating its table record; keep those capabilities until
@@ -875,6 +889,7 @@ export class BrowserProcessBroker {
     return this.adoptBrokerRoot(transport, options, programs, true, coldMainSpare, async () => {
       await this.transport.activate()
       await this.adoptRuntimeRoot(transport, options)
+      if (this.options.processesPrivate?.() === false) this.images.exposeAllThreadParks()
       this.owners.dropArea(transport.pid)
     })
   }
@@ -1152,42 +1167,29 @@ export class BrowserProcessBroker {
     return this.receiveMessage(message, senderPid)
   }
 
-  private async receiveMessage(
+  private receiveMessage(
     message: WorkerProcessMessage,
     senderPid: number,
     caller?: ExecCaller,
   ): Promise<void> {
-    const sender = this.admission.authorize(message, senderPid, caller)
-    if (!sender) return
-    if (message.operation === ProcOperation.EXEC_ACCESS) {
-      await this.admission.accessMessage(message, senderPid, sender.transport, sender.result)
-      return
-    }
-    if (message.operation === ProcOperation.EXEC_ACCESS_CANCEL) {
-      this.admission.cancelAccessMessage(message, senderPid, sender.transport)
-      return
-    }
-    if (message.operation === ProcOperation.FORK_EXEC_RESOLVE) {
-      await this.forkPrecommit.dispatchMessage(
-        message,
-        senderPid,
-        sender.transport,
-        sender.result,
-        {
-          sourceImage: this.images.ownerImageKey(senderPid) ?? this.owners.imageKey(senderPid),
-          registry: this.options.registry,
-          executableName: (pid, name) => this.images.executableName(pid, name),
-          commandPrograms: (rootPid) =>
-            this.options.table.get(senderPid)?.commandPrograms ??
-            this.commands.programsFor(rootPid),
-          assertCoherent: this.options.assertProgramsCoherent,
-          suspended: () => this.suspended,
-        },
-      )
-      return
-    }
-    await this.transport.handle(message, senderPid, sender.caller)
-    this.retireAndWatch()
+    return dispatchBrokerRuntimeMessage(
+      {
+        admission: this.admission,
+        forkPrecommit: this.forkPrecommit,
+        transport: this.transport,
+        registry: this.options.registry,
+        table: this.options.table,
+        commands: this.commands,
+        assertCoherent: this.options.assertProgramsCoherent,
+        suspended: () => this.suspended,
+        sourceImage: (pid) => this.images.ownerImageKey(pid) ?? this.owners.imageKey(pid),
+        executableName: (pid, name) => this.images.executableName(pid, name),
+        retireAndWatch: () => this.retireAndWatch(),
+      },
+      message,
+      senderPid,
+      caller,
+    )
   }
   private retireAndWatch(): void {
     this.retireRoots()
@@ -1476,47 +1478,39 @@ export class BrowserProcessBroker {
   }
   suspend(): void {
     if (this.suspended) return this.owners.retryStop()
-    // Only an activation begun before suspension can attach these roots.
     const activation = this.activation
     this.suspended = true
-    this.forkPrecommit.dispose()
-    this.accesses.dispose()
     const retiring = this.images.retireContinuationParents()
     if (retiring || this.restores) {
       this.restoreDrain = Promise.resolve(retiring)
         .then(() => this.restores?.then((launcher) => launcher.dispose()))
         .finally(() => this.owners.host.dispose())
     } else this.owners.host.dispose()
-    this.workers.dispose()
-    const { clear } = this.pumpClock
-    if (this.timer !== null) clear(this.timer)
-    this.timer = null
-    // Publish every outcome before running user revocation callbacks.
-    for (const state of this.states()) requestSignalIfPresent(state.signals, 9)
-    for (const root of this.rootDirectories.reservations()) requestSignalIfPresent(root, 9)
-    for (const record of this.options.table.values()) requestSignalIfPresent(record, 9)
-    for (const state of this.states()) {
-      this.revokeRuntimeProcess(state.pid)
-      const transport = this.transport.get(state.pid)
-      if (transport) this.options.filesystem.revoke(filesystemIdentity(transport))
-    }
-    this.controllers.revokeAll()
-    // Retain every fence before transport disposal drops reservations and supervisor disposal
-    // removes table records. Neither logical death nor terminate() proves admission quiescence.
-    const pids = collectPendingFences(
-      Array.from(this.options.table.values(), (record) => record.pid),
-      this.controllers.pids(),
-      this.states().map((state) => state.pid),
-    )
-    runSuspendFences(
-      pids,
-      (pid) => this.quiesceProcess(pid),
-      this.fences,
-      (fence, error) => this.reportSuspendedFence(activation, fence, error),
-    )
-    // Both run whatever the other throws; disposal reports every failure after its full teardown.
-    const steps = [() => this.transport.dispose(), () => this.supervisor?.dispose()]
-    throwFailures(attemptEach(steps), "Process broker suspension failed")
+    suspendBrokerProcesses({
+      stopHelpers: () => {
+        this.forkPrecommit.dispose()
+        this.accesses.dispose()
+        this.workers.dispose()
+        const { clear } = this.pumpClock
+        if (this.timer !== null) clear(this.timer)
+        this.timer = null
+      },
+      states: () => this.states(),
+      rootReservations: () => this.rootDirectories.reservations(),
+      tableRecords: () => this.options.table.values(),
+      controllerPids: () => this.controllers.pids(),
+      revokeRuntimeProcess: (pid) => this.revokeRuntimeProcess(pid),
+      revokeTransport: (pid) => {
+        const transport = this.transport.get(pid)
+        if (transport) this.options.filesystem.revoke(filesystemIdentity(transport))
+      },
+      revokeControllers: () => this.controllers.revokeAll(),
+      quiesceProcess: (pid) => this.quiesceProcess(pid),
+      fences: this.fences,
+      reportSuspendedFence: (fence, error) => this.reportSuspendedFence(activation, fence, error),
+      disposeTransport: () => this.transport.dispose(),
+      disposeSupervisor: () => this.supervisor?.dispose(),
+    })
   }
   async quiesce(): Promise<void> {
     if (this.restoreDrain) await this.restoreDrain

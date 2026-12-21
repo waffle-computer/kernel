@@ -22,12 +22,13 @@ const COMMITTED = {
   aborted: 0,
   retainedControl: [RetainedControl.SHARED_DIRECTORY_OFD],
 } as const
-/** A refused hooks fork staged the description and its two untouched rollback pipes
- * (continuation-fork-hooks.h `refused_fork`), all from the parent's control grant. */
+/** A refused hooks fork staged the shared directory description and two rollback pipes
+ * (continuation-fork-hooks.h `refused_fork`). Part B pipe accounting settles both pipes' rings
+ * and cells on proven exit, leaving only the 32-byte `shareDirectoryOfd` residual debt. */
 const REFUSED = {
   committed: 0,
   aborted: 1,
-  retainedControl: [RetainedControl.SHARED_DIRECTORY_OFD + 2 * RetainedControl.PIPE],
+  retainedControl: [RetainedControl.SHARED_DIRECTORY_OFD],
 } as const
 
 function bounded(budgetBytes: number, privateMemory: boolean) {
@@ -122,18 +123,18 @@ async function capacity(run: ForkRun) {
 
 const refusal = { runtime: bounded(ONE_MAXIMUM, true) }
 
-/** Negative control: the refused fork's two pipes are an extra charge beyond a committed fork's
- * retention, and the teardown check must reject exactly that, with no other failure. */
+/** Negative control: expecting zero retained control must reject the refused fork's 32-byte
+ * `shareDirectoryOfd` residual debt, with no other failure. */
 function extraChargeRejected(): ContinuationCase {
-  const committedRetention = { ...ABORTED, retainedControl: COMMITTED.retainedControl }
-  const inner = stopCase("extra charge", refused, committedRetention, refusal)
+  const zeroRetention = { ...ABORTED, retainedControl: [] as const }
+  const inner = stopCase("extra charge", refused, zeroRetention, refusal)
   const run = async (host: ContinuationHost) => {
     const error = await inner.run(host).then(
       () => undefined,
       (failure: unknown) => failure,
     )
     const message = error instanceof Error && !(error instanceof AggregateError) && error.message
-    const rejection = `${UNEXPLAINED_DEBT}: expected guest-control [${COMMITTED.retainedControl}], saw [${REFUSED.retainedControl}]`
+    const rejection = `${UNEXPLAINED_DEBT}: expected guest-control [], saw [${REFUSED.retainedControl}]`
     check(
       typeof message === "string" && message.startsWith(rejection),
       `Expected only "${rejection}", got ${error === undefined ? "a pass" : describeFailure(error)}`,

@@ -78,7 +78,7 @@ export class WorkerAdmissions {
       const { ticket } = kept
       this.reserved.set(transport, { ticket, buffers, sharedGuest: undefined, preloaded: kept })
       const release = () => {
-        this.reserved.delete(transport)
+        if (this.reserved.delete(transport)) this.releaseReservedBuffers(laneId, buffers, false)
       }
       return { preloaded: kept, release }
     }
@@ -96,7 +96,9 @@ export class WorkerAdmissions {
     return {
       preloaded,
       release: () => {
-        if (!this.reserved.delete(transport) || preloaded) return
+        if (!this.reserved.delete(transport)) return
+        this.releaseReservedBuffers(laneId, admitted.buffers, false)
+        if (preloaded) return
         ticket.abort()
         if (!sharedGuest) return
         abandonSharedGuest(this.host, sharedGuest)
@@ -150,6 +152,7 @@ export class WorkerAdmissions {
   ): void {
     this.host.reservations.release("control", buffers.memory.buffer)
     this.host.reservations.release("control", buffers.claim.buffer)
+    this.host.reservations.release("control", buffers.execCompletion)
     if (buffers.preAttachedVfs) {
       if (restagePark) this.parks.stageForLane(laneId, buffers.threadPark)
       return
@@ -166,7 +169,7 @@ export class WorkerAdmissions {
       return start(ticket)
     } catch (error) {
       // The kernel already wakes this park. A retry must claim the same one.
-      if (buffers.preAttachedVfs) this.parks.stageForLane(laneId, buffers.threadPark)
+      this.releaseReservedBuffers(laneId, buffers, true)
       ticket.abort()
       throw error
     }

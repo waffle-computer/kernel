@@ -1,5 +1,6 @@
 import { describeFailures } from "../../../core/control/error-causes.js"
 import { SharedMemoryAdmissionError } from "../../../memory/shared-memory-refusal.js"
+import { isValidProgramBufferMeta } from "../../../memory/program-buffers.js"
 import { RollbackError } from "../../rollback-error.js"
 import { RestoreStep } from "../../../proc/owner/message-types.js"
 const NO_FAILURE = 0
@@ -49,7 +50,13 @@ export interface RestoreLaunch {
 export interface RestoringWorker {
   readonly main: Pick<
     RuntimeChild,
-    "failed" | "threadPark" | "workerImage" | "attachments" | "ownerImage"
+    | "failed"
+    | "threadPark"
+    | "workerImage"
+    | "attachments"
+    | "ownerImage"
+    | "physicalWorker"
+    | "identity"
   >
   readonly control: SharedArrayBuffer
   construct(isAlive?: () => boolean): void | Promise<void>
@@ -69,6 +76,7 @@ interface LaunchHost {
   canTakeMainSpare?(options: WorkerLaunchOptions): boolean
   hasReclaimableMainSpare?(): boolean
   evictAndSettleMainSpare?(): Promise<boolean>
+  allocationCreated?(allocationId: string, physicalWorker: object, rootPid: number): void
   send(event: RestoreControlMessage): void
   report(error: unknown): void
 }
@@ -318,8 +326,17 @@ class PendingRestore {
       if (data.id === this.key.id) this.fail(data.message, data.errno, data.marked)
       return
     }
-    if (data.type === WorkerMessageType.SHARED_CONTROL_ALLOCATION)
-      return this.worker!.main.workerImage!.controlAllocated(data.buffer)
+    if (data.type === WorkerMessageType.SHARED_CONTROL_ALLOCATION) {
+      this.worker!.main.workerImage!.controlAllocated(data.buffer, data.meta)
+      if (isValidProgramBufferMeta(data.buffer, data.meta)) {
+        this.host.allocationCreated?.(
+          data.meta.allocationId,
+          this.worker!.main.physicalWorker,
+          this.worker!.main.identity.rootPid,
+        )
+      }
+      return
+    }
     this.held.push(data)
   }
 

@@ -1,4 +1,6 @@
 import { OWNER_BODY_MAX_BYTES, OWNER_LANE_BYTES } from "../proc/owner/lane.js"
+import { EXEC_COMPLETION_BYTES } from "../proc/exec.js"
+import { TERMINAL_ORDER_BYTES, TERMINAL_OUTPUT_BUFFER_BYTES } from "../browser/terminal-output.js"
 import { OwnerPageType } from "../proc/owner/message-types.ts"
 import { PARK_LANE_BYTES } from "../core/control/park-lane.js"
 import { connectTestVfsIdentity, createTestVfsIdentity } from "./vfs-test-fs.js"
@@ -558,9 +560,10 @@ test("bounded declarations run the real guest and keep its reservation until phy
     await until(
       () => f.broker.workerMemory().length === 0 && onlyAdoptedRootLane(f.broker, f.root.pid),
     )
-    // The physical stop also returns the process's control grant state, park lane, and its
-    // request area (the lane and the body region charged at its maximum), which went only to its
-    // stopped Workers.
+    // The physical stop also returns the process's control grant state, park lane, request area
+    // (the lane and body region charged at its maximum), terminal output ring and order word,
+    // memory observation word, bootstrap claim, and per-image exec completion buffer, which went
+    // only to its stopped Workers.
     expect(reservations.snapshot().reservedBytes).toBe(
       before -
         8 * 65_536 -
@@ -568,7 +571,12 @@ test("bounded declarations run the real guest and keep its reservation until phy
         CONTROL_GRANT_STATE_BYTES -
         PARK_LANE_BYTES -
         OWNER_LANE_BYTES -
-        OWNER_BODY_MAX_BYTES +
+        OWNER_BODY_MAX_BYTES -
+        TERMINAL_OUTPUT_BUFFER_BYTES -
+        TERMINAL_ORDER_BYTES -
+        EXEC_COMPLETION_BYTES -
+        BigInt64Array.BYTES_PER_ELEMENT -
+        Int32Array.BYTES_PER_ELEMENT +
         reservations.snapshot().debtBytes,
     )
     expect(f.errors).toEqual([])

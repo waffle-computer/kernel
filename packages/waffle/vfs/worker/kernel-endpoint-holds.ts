@@ -131,7 +131,8 @@ export class KernelEndpointHolds implements EndpointHoldHooks {
           installer,
           request,
         })),
-      unmap: (pipeId) => this.emit()?.({ type: PipeRingEventType.RELEASED, pipeId }),
+      unmap: (pipeId, recipients) =>
+        this.emit()?.({ type: PipeRingEventType.RELEASED, pipeId, recipients }),
     }
   }
 

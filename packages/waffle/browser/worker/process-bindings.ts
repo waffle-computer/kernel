@@ -27,7 +27,7 @@ import { outcomeWord, reviveOutcome, selectOutcome, type OutcomeWord } from "../
 import { directoryState, isCollectedProcess } from "../../proc/directory.js"
 import { ExecutableFormatError } from "../../proc/start-failure.js"
 import { UNBUDGETED_PIPE_BUFFERS } from "../../proc/pipe/own-buffers.js"
-import type { SharedControlGrant } from "../../memory/control.js"
+import type { SharedControlAllocator, SharedControlGrant } from "../../memory/control.js"
 import { isSignalImportName } from "../../proc/abi/signal-handlers.js"
 import type { SignalDispatcher } from "../../proc/abi/signal-dispatcher.js"
 import {
@@ -80,9 +80,11 @@ interface ProcessBindingOptions {
   hostOutput: TerminalOutputWriter | undefined
   output(type: OutputStream, data: Uint8Array): number
   cancellation: AbortController
-  allocateShared(length: number): SharedArrayBuffer
+  allocateShared: SharedControlAllocator
   /** What the image's shared control memory is charged to. */
   controlGrant: SharedControlGrant
+  /** Page-owned per-image completion buffer reused across ordinary exec and child-mode forkExec. */
+  execCompletion?: SharedArrayBuffer
   postMessage(message: WorkerProcessMessage): void
   checkActive(): void
   interrupted?(): boolean
@@ -200,6 +202,7 @@ export function processBindingOptions(
     }),
     postMessage,
     allocateShared: options.allocateShared,
+    ...(options.execCompletion ? { execCompletion: options.execCompletion } : {}),
     createPipe: () => {
       checkActive()
       return pipes.createPipe((reader, writer) => attachments?.postPipePair(reader, writer))

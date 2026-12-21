@@ -5,6 +5,7 @@ import { MAX_PROCESS_THREADS } from "../../../core/control/thread-limits.js"
 import { readOutcome, serializeOutcome } from "../../../proc/outcome.js"
 import { sharedArrayBufferMaxByteLength } from "../../../proc/intrinsics/host.js"
 import { GroupPlan, type RuntimeReservations } from "../../../memory/reservations.js"
+import { isValidProgramBufferMeta } from "../../../memory/program-buffers.js"
 import type { ThreadLaunchPayload } from "../../../proc/owner/thread-spawns.ts"
 import type { GuestOperationBinding } from "../../operations/protocol.js"
 import type { WorkerProcessMessage } from "../../../proc/worker-client.js"
@@ -29,7 +30,7 @@ import type { ProcessEgress } from "../network-egress.js"
 import type { LaneProcess, SocketLaneManager } from "../socket-lanes.js"
 import type { GraphicsConnection, GraphicsGrant } from "../../display/protocol.js"
 import type { TerminalOutputReader } from "../../terminal-output.js"
-import type { PipeReturns } from "../pipes/returns.js"
+import { inheritedAllocationIds, type PipeReturns } from "../pipes/returns.js"
 import type { TerminalOutputs } from "../terminal-outputs.js"
 import {
   AttachmentName,
@@ -245,7 +246,7 @@ async function buildThreadImage(
     admitted = fresh.admitted
     acquired = fresh.acquired
   }
-  const { worker, memory, claim, threadPark } = admitted
+  const { worker, memory, claim, execCompletion, threadPark } = admitted
   const record: ThreadImageRecord = {
     tid: payload.tid,
     startArg: payload.startArg,
@@ -255,6 +256,7 @@ async function buildThreadImage(
     threadPark,
     memory,
     claim,
+    execCompletion,
     posted: false,
     entered: false,
     started: Promise.withResolvers<boolean>(),
@@ -305,26 +307,14 @@ async function buildThreadImage(
   }
 }
 
-/** The thread's terminal buffer. Its bytes return once its Worker, which maps it, is gone. */
+/** The thread's terminal buffer. Ring and order word settle once BOTH reader retirement AND Worker exit are proven. */
 function openTerminalOutput(
   host: ThreadLaunchHost,
   main: RuntimeChild,
   { charges }: ThreadWorkerRecord,
 ): TerminalOutputReader {
-  const { reader, settleOrder } = host.terminalOutputs.openTracked(main.identity.rootPid)
-  charges.push(settleOrder)
-  const charge = host.reservations.charge("control", reader.connection.buffer)
-  if (!charge) return reader
-  // The page drops its own reference when the thread ends, long before the Worker does.
-  charge.defer()
-  charges.push((proven) => {
-    if (proven) {
-      charge.undefer()
-      charge.release()
-    } else {
-      charge.unproven()
-    }
-  })
+  const { reader, settle } = host.terminalOutputs.openTracked(main.identity.rootPid)
+  charges.push(settle)
   return reader
 }
 
@@ -483,6 +473,7 @@ function publishThreadImage(
     hostIdentity: host.hostIdentity,
     bootEpochNs: host.bootEpochNs,
     memoryObservation: record.memory.buffer,
+    execCompletion: record.execCompletion,
     controlGrant: record.worker.ticket.control,
     ...claimBootstrapCapabilities(record.claim.buffer, {
       filesystem: sibling,
@@ -539,6 +530,15 @@ function publishThreadImage(
   }
   record.worker.image.publish(request, undefined, operations, events)
   record.posted = true
+  if (sibling.attachGeneration !== undefined) {
+    host.pipeReturns.laneMapped(rootPid, sibling.laneId, sibling.attachGeneration, record.worker)
+  } else {
+    host.pipeReturns.workerRegistered(rootPid, record.worker)
+  }
+  const allocIds = inheritedAllocationIds(main.transport.resources, sibling.initialPipeMaps)
+  if (allocIds.size > 0) {
+    host.pipeReturns.workerMappedAllocations(record.worker, allocIds, rootPid)
+  }
   host.socketLanes.publish(
     record.socketLane,
     false,
@@ -585,7 +585,14 @@ function threadMessage(
       return
     case WorkerMessageType.SHARED_CONTROL_ALLOCATION:
       record.worker.mappedBytes += sharedArrayBufferMaxByteLength(data.buffer)
-      record.worker.image.controlAllocated(data.buffer)
+      record.worker.image.controlAllocated(data.buffer, data.meta)
+      if (isValidProgramBufferMeta(data.buffer, data.meta)) {
+        host.pipeReturns.allocationCreated(
+          data.meta.allocationId,
+          record.worker,
+          main.identity.rootPid,
+        )
+      }
       return
     case WorkerMessageType.TERMINAL_OUTPUT:
       host.terminalOutputs.service(main.identity.rootPid)

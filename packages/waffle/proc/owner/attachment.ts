@@ -294,8 +294,26 @@ export class OwnerAttachmentPort {
         type: AttachmentPortType.PIPE,
         handle: reader.handle(),
         flags: [
-          { cellId: read, cell: { kind: CellKind.PIPE_FLAGS, buffer: readFlags.buffer } },
-          { cellId: write, cell: { kind: CellKind.PIPE_FLAGS, buffer: writeFlags.buffer } },
+          {
+            cellId: read,
+            cell: {
+              kind: CellKind.PIPE_FLAGS,
+              buffer: readFlags.buffer,
+              ...(readFlags.allocationId !== undefined
+                ? { allocationId: readFlags.allocationId }
+                : {}),
+            },
+          },
+          {
+            cellId: write,
+            cell: {
+              kind: CellKind.PIPE_FLAGS,
+              buffer: writeFlags.buffer,
+              ...(writeFlags.allocationId !== undefined
+                ? { allocationId: writeFlags.allocationId }
+                : {}),
+            },
+          },
         ],
       })
       readFlags.posted = read

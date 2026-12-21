@@ -47,7 +47,9 @@ export const ENDPOINT_CELL_BYTES = 4
 
 /** A standalone controller must not wake unrelated pipes in its realm.
  * Controllers in one process directory already share their registry's wake. */
-export function defaultPipeWake(allocate = allocateSharedControl): Int32Array {
+export function defaultPipeWake(
+  allocate: (length: number) => SharedArrayBuffer = (length) => allocateSharedControl(length),
+): Int32Array {
   return new Int32ArrayConstructor(allocate(Int32ArrayConstructor.BYTES_PER_ELEMENT))
 }
 export function waitChanged(word: Int32Array, observed: number): Promise<unknown> {

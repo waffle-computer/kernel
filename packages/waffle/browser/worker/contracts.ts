@@ -1,5 +1,5 @@
 import type { GraphicsConnection } from "../display/protocol.js"
-import type { SharedControlGrant } from "../../memory/control.js"
+import type { ProgramBufferMeta, SharedControlGrant } from "../../memory/control.js"
 import type { NotificationConnection } from "../notification-relay.js"
 import type { NotificationWaitScope } from "../notification-wait.js"
 import type { TerminalOutputConnection } from "../terminal-output.js"
@@ -117,6 +117,8 @@ export interface RuntimeWorkerRequest {
   readonly controlGrant: SharedControlGrant
   /** Broker-owned latest actual memory sample, never a limit or a real-time guarantee. */
   memoryObservation?: SharedArrayBuffer
+  /** Page-owned per-image completion buffer reused across ordinary exec and child-mode forkExec. */
+  execCompletion?: SharedArrayBuffer
   notifications?: NotificationConnection
   network?: Preview1NetworkConnection
   /** Kernel POSIX socket lane (68 KiB SAB + MessagePort); present only when sockets are used. */
@@ -196,7 +198,11 @@ export type RuntimeWorkerMessage =
   | WorkerLifetimeReply
   /** The Worker of an `exec` has the program's memory, or `errno` says why not. */
   | { type: typeof WorkerMessageType.IMAGE_PRELOADED; errno: number }
-  | { type: typeof WorkerMessageType.SHARED_CONTROL_ALLOCATION; buffer: SharedArrayBuffer }
+  | {
+      type: typeof WorkerMessageType.SHARED_CONTROL_ALLOCATION
+      buffer: SharedArrayBuffer
+      meta?: ProgramBufferMeta
+    }
   | { type: typeof WorkerMessageType.PHASE; name: string; duration: number }
   | { type: OutputStream; data: Uint8Array }
   /** The page drained terminalOutput and waits for this before reading it again. */

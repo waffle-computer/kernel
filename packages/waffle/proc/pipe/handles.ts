@@ -1,5 +1,6 @@
 import type { PipeDirection } from "../../core/slot-kind.js"
 import type { BootstrapClaimed } from "../../core/control/bootstrap-claim.ts"
+import type { SharedControlAllocator } from "../../memory/control.js"
 import type { PipePublicationRegistry, PipePublicationRegistryHandle } from "./registry.js"
 import type { PipeBufferSource } from "./reuse.js"
 
@@ -28,7 +29,7 @@ export interface PipeOptions extends BootstrapClaimed {
   /** Where a Worker that uses the buffers of its closed pipes again gets them. */
   buffers?: PipeBufferSource
   /** Realm-local accounting hook. Never placed in cloneable endpoint handles. */
-  allocateShared?: (length: number) => SharedArrayBuffer
+  allocateShared?: SharedControlAllocator
   /**
    * Only this realm maps the pipe, so no page serves it to the kernel: its ends hand the kernel
    * no ring and release their own references on close.
@@ -41,6 +42,8 @@ export interface PipeOptions extends BootstrapClaimed {
 export interface PipeEndpointHandle extends BootstrapClaimed {
   /** SAB wrappers change identity when cloned; this stable id identifies the underlying pipe. */
   id: string
+  /** Creator-minted stable identity of the physical ring + cell allocation, preserved across reuse. */
+  allocationId?: string
   buffer: SharedArrayBuffer
   capacity: number
   maxWriters: number
@@ -74,5 +77,13 @@ export interface PipeReservation {
 /** What every endpoint of one pipe shares: enough to reserve, bind and release its ends. */
 export type PipeSharedHandle = Pick<
   PipeEndpointHandle,
-  "id" | "buffer" | "capacity" | "maxWriters" | "maxReaders" | "wake" | "registry" | "use"
+  | "id"
+  | "allocationId"
+  | "buffer"
+  | "capacity"
+  | "maxWriters"
+  | "maxReaders"
+  | "wake"
+  | "registry"
+  | "use"
 >

@@ -31,15 +31,29 @@ import { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
 import { TERMINAL_ORDER_BYTES } from "../browser/terminal-output.js"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
 import { RuntimeService, serviceWorkerSource } from "../browser/worker/source.js"
-import { installSharedControlAllocator } from "../memory/control.js"
+import {
+  CONTROL_GRANT_BYTES,
+  CONTROL_GRANT_STATE_BYTES,
+  createSharedControlAllocator,
+  installSharedControlAllocator,
+  ProgramBufferKind,
+  type SharedControlGrant,
+} from "../memory/control.js"
+import { HolderScope } from "../memory/charges.js"
+import { ALL_PIPE_BUFFER_KINDS } from "../memory/program-buffers.js"
+import { ChargeState } from "../memory/shared-guest.js"
 import { declareModuleMemory } from "../memory/declarations.js"
 import {
   bytes,
   declareSharedMemoryPlatform,
+  GroupPlan,
   SharedMemoryAdmissionError,
   SharedMemoryLedger,
   type CountedKinds,
 } from "../memory/reservations.js"
+import { PipeDirection } from "../core/slot-kind.js"
+import { EXEC_COMPLETION_BYTES } from "../proc/exec.js"
+import { ENDPOINT_CELL_BYTES } from "../proc/pipe/control.js"
 import { ProcessIdentityAllocator } from "../proc/identity.js"
 import { claimOutcome, readOutcome, type OutcomeWord } from "../proc/outcome.js"
 import {
@@ -57,6 +71,7 @@ import {
   workerProcessState,
   type WorkerProcessTransport,
 } from "../proc/worker-client.js"
+import { ResourceKind } from "../proc/owner/resource-kind.js"
 import { WorkerPipeBroker } from "../proc/worker-pipes.js"
 import { preview1Launch } from "../programs/preview1.js"
 import { FakeLocks } from "./fixtures/fake-locks.js"
@@ -288,6 +303,7 @@ interface DrainEvent {
 }
 
 interface InPlaceBrokerHarnessOptions {
+  readonly unbounded?: boolean
   readonly counts?: CountedKinds
   readonly budgetBytes?: number
   readonly stopUnwindMs?: number
@@ -305,11 +321,13 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
     privateMemory: true,
   }
   const finalizer = new FakeFinalizer()
-  const platform = declareSharedMemoryPlatform({
-    kind: "bounded",
-    budgetBytes: bytes(opts.budgetBytes ?? BUDGET_BYTES),
-    counts,
-  })
+  const platform = opts.unbounded
+    ? declareSharedMemoryPlatform({ kind: "unbounded" })
+    : declareSharedMemoryPlatform({
+        kind: "bounded",
+        budgetBytes: bytes(opts.budgetBytes ?? BUDGET_BYTES),
+        counts,
+      })
   const ledger = new SharedMemoryLedger(platform, undefined, finalizer.factory)
   const reservations = ledger.openRuntime(platform)
   const allocControl = (length: number) =>
@@ -369,8 +387,8 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
 
   const identities = withoutLedgerControl(() => new ProcessIdentityAllocator())
   const table = new ProcessTable(identities)
-  const pipes = withoutLedgerControl(() => new WorkerPipeBroker())
-  const pipeReturns = new PipeReturns()
+  const pipeReturns = new PipeReturns(reservations.programBuffers)
+  const pipes = withoutLedgerControl(() => new WorkerPipeBroker({ returns: pipeReturns }))
   const sharedGuests = new SharedMemoryHost(reservations, () => {}, {
     set: setTimeout,
     clear: clearTimeout,
@@ -645,7 +663,12 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
     return { context, revocations }
   }
 
-  async function launchGen1() {
+  async function launchGen1(
+    launchOpts: {
+      readonly resources?: unknown[]
+      readonly beforeLaunch?: (pid: number, transport: WorkerProcessTransport) => void
+    } = {},
+  ) {
     const pid = identities.pid()
     const job = identities.job()
     withoutLedgerControl(() => table.createJob(0, false, job, undefined, undefined, pid))
@@ -656,6 +679,7 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
         identity: identities.buffer,
       }),
     )
+    if (launchOpts.resources) transport.resources.push(...launchOpts.resources)
     const outcome = workerProcessState(transport).signals.outcome
     const rootRecord = {
       pid,
@@ -682,6 +706,7 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
       pipeRegistry: withoutLedgerControl(() => new PipePublicationRegistry().handle()),
     }
     transports.set(pid, transport)
+    launchOpts.beforeLaunch?.(pid, transport)
     const { context } = makeContext(pid, transport.generation, outcome)
     const handle = images.launchWorker(context, {
       [preview1Launch]: true,
@@ -761,6 +786,11 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
     table,
     workers,
     images,
+    pipeReturns,
+    identities,
+    withoutLedgerControl,
+    freshVfsIdentity,
+    makeContext,
     terminalOutputs,
     transports,
     createdWorkers,
@@ -1702,23 +1732,9 @@ test(
       const h = createInPlaceBrokerHarness({ failSecondPost: () => failPost })
       try {
         const { pid, transport1, worker1 } = await h.launchGen1()
-        const { transport2, reservation } = h.reserveGen2(pid, transport1)
-        const stopping = h.images.stopReplacing(
-          pid,
-          transport1.generation,
-          new AbortController().signal,
-        )
-        await flushMicrotasks()
-        worker1.deliverMessage({
-          type: WorkerMessageType.EXEC_UNWOUND,
-          generation: transport1.generation,
+        await unwindAndFailGen2Post(h, pid, transport1, worker1, () => {
+          failPost = true
         })
-        await stopping
-
-        failPost = true
-        expect(() => h.launchGen2(pid, transport2)).toThrow("injected gen-2 postMessage failure")
-        // Slot is CLAIMED, so reservation.release() does not double-stop; stopFor(pid) stops Worker #1 once.
-        await reservation.release()
         expect(worker1.terminateCalls).toBe(0)
 
         h.transports.delete(pid)
@@ -1842,7 +1858,6 @@ test(
 
       const gen1 = outputs.openTracked(1)
       expect(outputs.hasBudget(1)).toBe(true)
-      const buf1 = gen1.reader.connection.buffer
       const orderBefore = gen1.reader.connection.order
       const reservedWithGen1 = ledger.snapshot().reservedBytes
 
@@ -1866,16 +1881,14 @@ test(
       outputs.service(1)
       expect(outputs.hasBudget(1)).toBe(false)
       finalizer.fireAll()
-      // Order word (4 B) MUST stay reserved until BOTH gen-1 and gen-2 mappers settle!
+      // Rings and order word (4 B) MUST stay reserved until BOTH gen-1 and gen-2 mappers settle!
       expect(ledger.snapshot().reservedBytes).toBeGreaterThanOrEqual(TERMINAL_ORDER_BYTES)
 
-      gen1.settleOrder(true)
+      gen1.settle(true)
       expect(ledger.snapshot().reservedBytes).toBeGreaterThanOrEqual(TERMINAL_ORDER_BYTES)
-      gen2.settleOrder(true)
+      gen2.settle(true)
 
-      // Release the two ring buffers explicitly to verify order word itself released to 0.
-      reservations.release("control", buf1)
-      reservations.release("control", buf2)
+      // Both readers were already retired, so settling both Workers releases both rings and order word to 0.
       expect(ledger.snapshot().reservedBytes).toBe(0)
       expect(ledger.snapshot().debtBytes).toBe(0)
     } finally {
@@ -1969,6 +1982,375 @@ test(
       } finally {
         await short.dispose()
       }
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+const TEST_PIPE_RING_BYTES = 251_720
+const TEST_PIPE_SHARED_BYTES = TEST_PIPE_RING_BYTES + 2 * ENDPOINT_CELL_BYTES
+const TEST_PIPE_ALL_BYTES = TEST_PIPE_RING_BYTES + 4 * ENDPOINT_CELL_BYTES
+
+function emitGuestPipeBuffers(worker: ControlledSpareWorker, allocationId: string) {
+  const launchMsg = worker.posted[0] as { readonly controlGrant: SharedControlGrant }
+  const alloc = createSharedControlAllocator(launchMsg.controlGrant, (buffer, meta) => {
+    worker.deliverMessage({ type: WorkerMessageType.SHARED_CONTROL_ALLOCATION, buffer, meta })
+  })
+  const ring = alloc(TEST_PIPE_RING_BYTES, { kind: ProgramBufferKind.PIPE_RING, allocationId })
+  const readLifetime = alloc(ENDPOINT_CELL_BYTES, {
+    kind: ProgramBufferKind.PIPE_READ_LIFETIME,
+    allocationId,
+  })
+  const writeLifetime = alloc(ENDPOINT_CELL_BYTES, {
+    kind: ProgramBufferKind.PIPE_WRITE_LIFETIME,
+    allocationId,
+  })
+  const readFlags = alloc(ENDPOINT_CELL_BYTES, {
+    kind: ProgramBufferKind.PIPE_READ_FLAGS,
+    allocationId,
+  })
+  const writeFlags = alloc(ENDPOINT_CELL_BYTES, {
+    kind: ProgramBufferKind.PIPE_WRITE_FLAGS,
+    allocationId,
+  })
+  return { ring, readLifetime, writeLifetime, readFlags, writeFlags }
+}
+
+function makePipeToken(
+  allocationId: string,
+  buffers: { readonly ring: SharedArrayBuffer; readonly readFlags: SharedArrayBuffer },
+) {
+  return {
+    kind: ResourceKind.PIPE,
+    endpoint: {
+      id: `pipe-${allocationId}`,
+      allocationId,
+      buffer: buffers.ring,
+      capacity: 65_536,
+      maxWriters: 16,
+      maxReaders: 16,
+      wake: new Int32Array(new SharedArrayBuffer(4)),
+      pid: 1,
+      mode: PipeDirection.READ,
+      slot: 0,
+      incarnation: 1,
+      lifetime: new SharedArrayBuffer(ENDPOINT_CELL_BYTES),
+      fdflags: buffers.readFlags,
+      registry: {
+        buffer: new SharedArrayBuffer(64),
+        processCapacity: 0,
+        cellsPerProcess: 4,
+        wake: new Int32Array(new SharedArrayBuffer(4)),
+      },
+      use: 1,
+    },
+  }
+}
+
+function programBufferHolders(ledger: SharedMemoryLedger) {
+  return ledger.snapshot().holders.filter((holder) => holder.scope === HolderScope.PROGRAM_BUFFER)
+}
+
+function allocateExternalRecipientPipe(
+  h: ReturnType<typeof createInPlaceBrokerHarness>,
+  allocationId: string,
+) {
+  const otherCreator = {}
+  const ticket = h.reservations.admit({
+    pid: 900,
+    executable: "/bin/other",
+    guest: { kind: "declared", memories: [] },
+    group: GroupPlan.NONE,
+    connection: true,
+    controls: true,
+  })
+  const launched = ticket.launched()
+  const alloc = createSharedControlAllocator(ticket.control, (buffer, meta) => {
+    launched.controlAllocated(buffer, meta)
+    if (meta) h.pipeReturns.allocationCreated(meta.allocationId, otherCreator, 1)
+  })
+  const ring = alloc(TEST_PIPE_RING_BYTES, { kind: ProgramBufferKind.PIPE_RING, allocationId })
+  for (const kind of ALL_PIPE_BUFFER_KINDS) {
+    if (kind === ProgramBufferKind.PIPE_RING) continue
+    alloc(ENDPOINT_CELL_BYTES, { kind, allocationId })
+  }
+  const readFlags = new SharedArrayBuffer(ENDPOINT_CELL_BYTES)
+  return { otherCreator, launched, token: makePipeToken(allocationId, { ring, readFlags }) }
+}
+
+async function finishGen2ProvenStop(
+  h: ReturnType<typeof createInPlaceBrokerHarness>,
+  pid: number,
+  worker1: ControlledSpareWorker,
+  unbounded: boolean,
+): Promise<void> {
+  const stop = h.images.stopFor(pid)
+  onLaterMacrotask(() => worker1.completePhysicalExit())
+  await stop
+  while (!worker1.exited) await Bun.sleep(2)
+  h.terminalOutputs.retire(pid)
+  await flushMicrotasks()
+  expect(worker1.terminateCalls).toBe(1)
+  expect(h.pipeReturns.allocationRecordCount).toBe(0)
+  expect(h.ledger.snapshot().debtBytes).toBe(0)
+  // alloc-recipient's 3 holders had an early receipt while Worker #1 lived, so they cleared on exit;
+  // in bounded mode alloc-creator's 5 newly split holders await their own receipt (cleared below).
+  expect(programBufferHolders(h.ledger)).toHaveLength(unbounded ? 0 : 5)
+  h.finalizer.fireAll()
+  expect(programBufferHolders(h.ledger)).toHaveLength(0)
+}
+
+async function finishGen2UnprovenStop(
+  h: ReturnType<typeof createInPlaceBrokerHarness>,
+  pid: number,
+  unbounded: boolean,
+): Promise<void> {
+  await expect(h.images.stopFor(pid)).rejects.toThrow()
+  h.terminalOutputs.retire(pid)
+  await flushMicrotasks()
+  h.finalizer.fireAll()
+  expect(h.pipeReturns.allocationRecordCount).toBe(0)
+  const progHolders = programBufferHolders(h.ledger)
+  const debtProgHolders = progHolders.filter((holder) => holder.state === ChargeState.Debt)
+  const debtProgBytes = debtProgHolders.reduce((sum, holder) => sum + holder.declaredBytes, 0)
+  if (unbounded) {
+    expect(debtProgHolders).toHaveLength(8)
+    expect(debtProgBytes).toBe(TEST_PIPE_ALL_BYTES + TEST_PIPE_SHARED_BYTES)
+    return
+  }
+  expect(debtProgHolders).toHaveLength(3)
+  expect(debtProgBytes).toBe(TEST_PIPE_SHARED_BYTES)
+  const debtHolders = h.ledger
+    .snapshot()
+    .holders.filter((holder) => holder.state === ChargeState.Debt)
+  expect(
+    debtHolders.some(
+      (holder) => holder.label === "guest-control" && holder.declaredBytes === CONTROL_GRANT_BYTES,
+    ),
+  ).toBe(true)
+  expect(
+    debtHolders.some(
+      (holder) => holder.label === "control" && holder.declaredBytes === CONTROL_GRANT_STATE_BYTES,
+    ),
+  ).toBe(true)
+}
+
+async function unwindAndFailGen2Post(
+  h: ReturnType<typeof createInPlaceBrokerHarness>,
+  pid: number,
+  transport1: WorkerProcessTransport,
+  worker1: ControlledSpareWorker,
+  enablePostFailure: () => void,
+): Promise<void> {
+  const { transport2, reservation } = h.reserveGen2(pid, transport1)
+  const stopping = h.images.stopReplacing(pid, transport1.generation, new AbortController().signal)
+  await flushMicrotasks()
+  worker1.deliverMessage({
+    type: WorkerMessageType.EXEC_UNWOUND,
+    generation: transport1.generation,
+  })
+  await stopping
+  enablePostFailure()
+  expect(() => h.launchGen2(pid, transport2)).toThrow("injected gen-2 postMessage failure")
+  // Slot is CLAIMED, so reservation.release() does not double-stop; stopFor(pid) stops Worker #1 once.
+  await reservation.release()
+}
+
+async function runGen2PostFailurePipeCase(unbounded: boolean, provenStop: boolean): Promise<void> {
+  let failPost = false
+  let failTerm = false
+  const h = createInPlaceBrokerHarness({
+    unbounded,
+    failSecondPost: () => failPost,
+    failWorkerTerminate: () => (failTerm ? new Error("terminate refused") : undefined),
+  })
+  try {
+    const recipient = allocateExternalRecipientPipe(h, "alloc-recipient")
+    const { pid, transport1, worker1 } = await h.launchGen1({ resources: [recipient.token] })
+    // External creator exits cleanly; gen-1 Worker #1 is now the sole physical mapper of alloc-recipient.
+    h.pipeReturns.workerExited(recipient.otherCreator, true)
+    recipient.launched.stopped(true)
+
+    emitGuestPipeBuffers(worker1, "alloc-creator")
+    expect(h.pipeReturns.allocationRecordCount).toBe(2)
+
+    await unwindAndFailGen2Post(h, pid, transport1, worker1, () => {
+      failPost = true
+    })
+
+    // Worker #1 is STILL alive -> neither gen-1's own pipe nor its recipient pipe may settle!
+    expect(worker1.terminateCalls).toBe(0)
+    expect(worker1.exited).toBe(false)
+    expect(h.pipeReturns.allocationRecordCount).toBe(2)
+    h.finalizer.fireAll()
+    if (unbounded) expect(programBufferHolders(h.ledger)).toHaveLength(8)
+    else expect(h.ledger.snapshot().debtBytes).toBe(TEST_PIPE_SHARED_BYTES)
+
+    h.transports.delete(pid)
+    h.images.transportChanged(pid)
+    if (provenStop) {
+      await finishGen2ProvenStop(h, pid, worker1, unbounded)
+      return
+    }
+    failTerm = true
+    await finishGen2UnprovenStop(h, pid, unbounded)
+  } finally {
+    failPost = false
+    failTerm = false
+    await h.dispose()
+  }
+}
+
+async function runHandOutPipeCase(unbounded: boolean): Promise<void> {
+  const h = createInPlaceBrokerHarness({ unbounded })
+  try {
+    const { pid, worker1 } = await h.launchGen1()
+    const pipe = emitGuestPipeBuffers(worker1, "alloc-handout")
+    const childPid = h.identities.pid()
+    const childJob = h.identities.job()
+    const childTransport = h.withoutLedgerControl(() =>
+      createWorkerProcessTransport({
+        pid: childPid,
+        job: childJob,
+        identity: h.identities.buffer,
+      }),
+    )
+    childTransport.resources.push(makePipeToken("alloc-handout", pipe))
+    h.transports.set(childPid, childTransport)
+    expect(h.images.handOut(childPid)).toBe(childTransport)
+
+    h.transports.delete(pid)
+    h.images.transportChanged(pid)
+    const stop = h.images.stopFor(pid)
+    onLaterMacrotask(() => worker1.completePhysicalExit())
+    await stop
+    while (!worker1.exited) await Bun.sleep(2)
+    h.terminalOutputs.retire(pid)
+    await flushMicrotasks()
+
+    // 0 GC receipts fired: exposed ring + read/write fdflags MUST stay held even across dispose!
+    expect(programBufferHolders(h.ledger)).toHaveLength(unbounded ? 3 : 5)
+    h.reservations.dispose()
+    const remaining = programBufferHolders(h.ledger)
+    expect(remaining).toHaveLength(3)
+    expect(remaining.some((holder) => holder.declaredBytes === TEST_PIPE_RING_BYTES)).toBe(true)
+    expect(h.ledger.snapshot().debtBytes).toBe(0)
+
+    h.finalizer.fireAll()
+    expect(programBufferHolders(h.ledger)).toHaveLength(0)
+  } finally {
+    await h.dispose()
+  }
+}
+
+async function runPrePublishHandOutControlsCase(): Promise<void> {
+  const h = createInPlaceBrokerHarness()
+  try {
+    // Call handOut(pid) BEFORE launchWorker (this.children.get(pid) is still undefined).
+    const { pid, worker1: worker } = await h.launchGen1({
+      beforeLaunch: (admittedPid, transport) => {
+        expect(h.images.has(admittedPid)).toBe(false)
+        expect(h.images.handOut(admittedPid)).toBe(transport)
+      },
+    })
+
+    h.transports.delete(pid)
+    h.images.transportChanged(pid)
+    const stop = h.images.stopFor(pid)
+    onLaterMacrotask(() => worker.completePhysicalExit())
+    await stop
+    while (!worker.exited) await Bun.sleep(2)
+    h.terminalOutputs.retire(pid)
+    await flushMicrotasks()
+
+    // With GC withheld, imageControls (execCompletion 4,108 B, memory 8 B, claim 4 B) stay held!
+    const controlHolders = h.ledger
+      .snapshot()
+      .holders.filter((holder) => holder.label === "control")
+    expect(controlHolders.some((holder) => holder.declaredBytes === EXEC_COMPLETION_BYTES)).toBe(
+      true,
+    )
+    expect(controlHolders.some((holder) => holder.declaredBytes === 8)).toBe(true)
+    expect(controlHolders.some((holder) => holder.declaredBytes === 4)).toBe(true)
+    expect(h.ledger.snapshot().debtBytes).toBe(0)
+
+    h.finalizer.fireAll()
+    expect(
+      h.ledger
+        .snapshot()
+        .holders.filter(
+          (holder) => holder.label === "control" && holder.declaredBytes === EXEC_COMPLETION_BYTES,
+        ),
+    ).toHaveLength(0)
+  } finally {
+    await h.dispose()
+  }
+}
+
+test(
+  "in-place execve gen-2 postMessage failure keeps gen-1 creator and recipient pipes held until physical exit or unproven Debt",
+  async () => {
+    await runGen2PostFailurePipeCase(true, true)
+    await runGen2PostFailurePipeCase(true, false)
+    await runGen2PostFailurePipeCase(false, true)
+    await runGen2PostFailurePipeCase(false, false)
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+test(
+  "ProcessImages.handOut(pid) exposes transport.resources pipe SABs and pre-publish handOut exposes imageControls with GC withheld",
+  async () => {
+    await runHandOutPipeCase(true)
+    await runHandOutPipeCase(false)
+    await runPrePublishHandOutControlsCase()
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+test(
+  "ProcessImages rejects malformed ProgramBufferMeta on SHARED_CONTROL_ALLOCATION without inserting into PipeReturns",
+  async () => {
+    const h = createInPlaceBrokerHarness({ unbounded: true })
+    try {
+      const { worker1 } = await h.launchGen1()
+      const growable = Reflect.construct(SharedArrayBuffer, [64, { maxByteLength: 128 }])
+      const invalidCases: readonly {
+        readonly buffer: SharedArrayBuffer
+        readonly meta: unknown
+      }[] = [
+        {
+          buffer: new SharedArrayBuffer(64),
+          meta: { kind: ProgramBufferKind.PIPE_RING, allocationId: "" },
+        },
+        {
+          buffer: new SharedArrayBuffer(64),
+          meta: { kind: ProgramBufferKind.PIPE_RING, allocationId: "a".repeat(129) },
+        },
+        {
+          buffer: new SharedArrayBuffer(64),
+          meta: { kind: "not-a-kind", allocationId: "alloc-bad-kind" },
+        },
+        {
+          buffer: new SharedArrayBuffer(16),
+          meta: { kind: ProgramBufferKind.PIPE_READ_FLAGS, allocationId: "alloc-bad-cell-size" },
+        },
+        {
+          buffer: growable,
+          meta: { kind: ProgramBufferKind.PIPE_RING, allocationId: "alloc-growable" },
+        },
+      ]
+      for (const entry of invalidCases) {
+        worker1.deliverMessage({
+          type: WorkerMessageType.SHARED_CONTROL_ALLOCATION,
+          buffer: entry.buffer,
+          meta: entry.meta as never,
+        })
+      }
+      expect(h.pipeReturns.allocationRecordCount).toBe(0)
+      expect(programBufferHolders(h.ledger)).toHaveLength(0)
+    } finally {
+      await h.dispose()
     }
   },
   SUBPROCESS_TEST_MS,

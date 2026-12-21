@@ -84,12 +84,13 @@ export function stopMainUnproven(
 ): void {
   deps.lifetimes.workerStopped(child.transport.lifetime, false)
   deps.pipeReturns.imageUnproven(child.identity.rootPid, child.directoryToken)
-  const outputCharge = child.outputCharge
-  child.outputCharge = undefined
-  outputCharge?.unproven()
-  const settleOrder = child.settleOutputOrder
-  child.settleOutputOrder = undefined
-  settleOrder?.(false)
+  deps.pipeReturns.workerExited(child.physicalWorker, false)
+  const settleOutput = child.settleOutput
+  child.settleOutput = undefined
+  settleOutput?.(false)
+  const imageControls = child.imageControls
+  child.imageControls = undefined
+  imageControls?.settle(false)
   const notificationHold = child.notificationHold
   child.notificationHold = undefined
   notificationHold?.settleGuest(false)
@@ -107,12 +108,13 @@ export function settleMainUnmapping(
 ): Promise<void> | undefined {
   const directory = child.identity.directory
   const token = child.directoryToken
+  const physicalWorker = child.physicalWorker
   const ownerImage = child.ownerImage
   const detached = child.workerImage?.detachExitObserver()
-  const outputCharge = child.outputCharge
-  child.outputCharge = undefined
-  const settleOrder = child.settleOutputOrder
-  child.settleOutputOrder = undefined
+  const settleOutput = child.settleOutput
+  child.settleOutput = undefined
+  const imageControls = child.imageControls
+  child.imageControls = undefined
   const notificationHold = child.notificationHold
   child.notificationHold = undefined
   const workerRecord = child.workerRecord
@@ -131,15 +133,9 @@ export function settleMainUnmapping(
     settleTicket?.(proven)
     deps.directories.stopped(directory, token, proven)
     deps.lifetimes.workerStopped(child.transport.lifetime, proven)
-    if (outputCharge) {
-      if (proven) {
-        outputCharge.undefer()
-        outputCharge.release()
-      } else {
-        outputCharge.unproven()
-      }
-    }
-    settleOrder?.(proven)
+    deps.pipeReturns.workerExited(physicalWorker, proven)
+    settleOutput?.(proven)
+    imageControls?.settle(proven)
     notificationHold?.settleGuest(proven)
     settleMainWorkerCharges(workerRecord, proven)
     if (proven && !replacing) reclaimSettledDirectoryDiagnostic(child.transport)
@@ -321,7 +317,10 @@ export async function retireReplacedMainContext(
  * given here too (it is idempotent after the park attachment's own).
  */
 export function abortMainChildStartup(
-  deps: Pick<MainStopHost, "sharedGuests" | "terminalOutputs" | "disposeNetwork"> & {
+  deps: Pick<
+    MainStopHost,
+    "sharedGuests" | "terminalOutputs" | "pipeReturns" | "disposeNetwork"
+  > & {
     disposeNotifications(child: RuntimeChild): void
   },
   child: RuntimeChild,
@@ -332,20 +331,22 @@ export function abortMainChildStartup(
   if (child.sharedGuest && !child.sharedGuest.memory && !child.sharedGuest.retiring)
     abandonSharedGuest(deps.sharedGuests, child.sharedGuest)
   child.threadPark?.abortUnposted()
+  const imageControls = child.imageControls
+  child.imageControls = undefined
+  imageControls?.releaseUnposted()
   child.output?.retire()
   deps.terminalOutputs.service(child.identity.rootPid)
-  if (child.outputCharge) {
-    const charge = child.outputCharge
-    child.outputCharge = undefined
-    charge.undefer()
-    charge.release()
-  }
-  const settleOrder = child.settleOutputOrder
-  child.settleOutputOrder = undefined
-  settleOrder?.(true)
+  const settleOutput = child.settleOutput
+  child.settleOutput = undefined
+  settleOutput?.(true)
   const notificationHold = child.notificationHold
   child.notificationHold = undefined
   notificationHold?.abortUnposted()
+  // A claimed in-place Worker (`workerRecord !== undefined`) is still alive and owns prior
+  // generation pipe allocations; its real physical exit observer settles `pipeReturns` later.
+  if (child.workerRecord === undefined) {
+    deps.pipeReturns.workerExited(child.physicalWorker, true)
+  }
   deps.disposeNotifications(child)
   deps.disposeNetwork(child)
 }

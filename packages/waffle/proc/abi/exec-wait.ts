@@ -32,6 +32,8 @@ export interface ExecWaitHost {
   /** `ProcessService.withdrawExec` and `abandonExec`. */
   withdraw(completion: SharedArrayBuffer): boolean
   abandon(call: number): void
+  /** Release the page-owned completion slot only after `readExecCompletion` confirmed the reply. */
+  releaseCompletion?(completion: SharedArrayBuffer): void
   /** A number no other call of this thread has. */
   newCall(): number
   diagnose(diagnostic: string): void
@@ -79,6 +81,7 @@ export function waitExec(
     host.checkFatal()
     const result = readExecCompletion(completion)
     if (result && result.result < 0 && !replacementWon(host)) {
+      host.releaseCompletion?.(completion)
       if (withdrawn && result.result === -EINTR) return undefined
       host.diagnose(result.diagnostic)
       host.afterJobControlAction()

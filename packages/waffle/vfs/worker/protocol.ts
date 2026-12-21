@@ -1266,10 +1266,19 @@ interface HostPipeRingReleaseEndNotification {
   readonly request: number
 }
 
+/** Lane incarnation to which the VFS kernel offered a direct `MAP_PIPE` handle. */
+export interface KernelPipeRecipient {
+  readonly pid: number
+  readonly laneId: number
+  readonly attachGeneration: number
+}
+
 /** The kernel no longer maps pipe `pipeId`. */
 interface HostPipeRingReleasedNotification {
   readonly type: typeof PipeRingEventType.RELEASED
   readonly pipeId: string
+  /** All lanes that received a `MAP_PIPE` handle while this mapping lived; empty when none did. */
+  readonly recipients?: readonly KernelPipeRecipient[]
 }
 
 /**

@@ -146,7 +146,7 @@ describe("the Worker of an ended thread", () => {
 
 describe("a thread whose idle Worker's launch finds no memory", () => {
   const refusing = {
-    "for its terminal buffer": () => spyOn(TerminalOutputs.prototype, "open"),
+    "for its terminal buffer": () => spyOn(TerminalOutputs.prototype, "openTracked"),
     "for its attachments": () => spyOn(ThreadAttachmentEpoch.prototype, "attach"),
     "for the last buffer before the owner knows it": () =>
       spyOn(SocketLaneManager.prototype, "prepare"),

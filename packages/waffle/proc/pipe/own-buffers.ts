@@ -1,10 +1,13 @@
 import { ProcessErrno, ProcessError } from "../../core/control/errors.ts"
+import { PipeDirection } from "../../core/slot-kind.js"
+import { ProgramBufferKind, type SharedControlAllocator } from "../../memory/control.js"
 import {
   Int32ArrayConstructor,
   arrayAppend,
   atomicsLoad,
   atomicsStore,
   atomicsWait,
+  cryptoRandomUUID,
   isInstance,
 } from "../intrinsics.ts"
 import { ENDPOINT_CELL_BYTES, allocatePipeBuffer } from "./control.js"
@@ -30,7 +33,7 @@ export const UNBUDGETED_PIPE_BUFFERS = 16
 const clock = performance.now.bind(performance)
 
 export interface OwnPipeBuffersOptions {
-  readonly allocateShared?: ((length: number) => SharedArrayBuffer) | undefined
+  readonly allocateShared?: SharedControlAllocator | undefined
   /** The command root's registry. The page notifies its wake word with a return. */
   readonly registry: PipePublicationRegistry
   /** The most buffers to ask back. */
@@ -40,14 +43,20 @@ export interface OwnPipeBuffersOptions {
   readonly returnWait?: number | undefined
 }
 
-/** A buffer with its cells, and the last pipe this Worker made of them. */
+/** A buffer with its cells, stable physical allocation id, and the last pipe this Worker made of them. */
 interface OwnBuffer {
+  readonly allocationId: string
   readonly buffer: SharedArrayBuffer
   readonly cells: PipeCells
   readonly limits: PipeLimits
   use: number
   /** No ring incarnation is left for another pipe. */
   spent: boolean
+}
+
+interface SpareCells {
+  readonly allocationId: string
+  readonly cells: PipeCells
 }
 
 /**
@@ -58,7 +67,7 @@ interface OwnBuffer {
 export class OwnPipeBuffers implements PipeBufferSource {
   private readonly own: OwnBuffer[] = []
   /** Cells of a pipe whose buffer the quota refused, for the next pipe. */
-  private spareCells: PipeCells | undefined
+  private spareCells: SpareCells | undefined
 
   constructor(private readonly options: OwnPipeBuffersOptions) {}
 
@@ -78,15 +87,36 @@ export class OwnPipeBuffers implements PipeBufferSource {
   }
 
   private allocate(limits: PipeLimits): PipeParts {
-    const allocate = this.options.allocateShared ?? allocatePipeBuffer
-    if (this.own.length >= this.options.limit)
-      return { buffer: newPipeBuffer(limits, allocate), use: FIRST_USE }
-    const cells = (this.spareCells ??= { read: newCells(allocate), write: newCells(allocate) })
-    const buffer = newPipeBuffer(limits, allocate)
+    const allocate: SharedControlAllocator =
+      this.options.allocateShared ?? ((length) => allocatePipeBuffer(length))
+    if (this.own.length >= this.options.limit) {
+      const allocationId = cryptoRandomUUID()
+      const cells: PipeCells = {
+        read: newCells(allocate, allocationId, PipeDirection.READ),
+        write: newCells(allocate, allocationId, PipeDirection.WRITE),
+      }
+      const buffer = newPipeBuffer(limits, allocate, {
+        kind: ProgramBufferKind.PIPE_RING,
+        allocationId,
+      })
+      return { buffer, use: FIRST_USE, cells, allocationId }
+    }
+    const spare = (this.spareCells ??= allocateSpareCells(allocate))
+    const buffer = newPipeBuffer(limits, allocate, {
+      kind: ProgramBufferKind.PIPE_RING,
+      allocationId: spare.allocationId,
+    })
     this.spareCells = undefined
     trackPipeBuffer(buffer)
-    arrayAppend(this.own, { buffer, cells, limits, use: FIRST_USE, spent: false })
-    return { buffer, use: FIRST_USE, cells }
+    arrayAppend(this.own, {
+      allocationId: spare.allocationId,
+      buffer,
+      cells: spare.cells,
+      limits,
+      use: FIRST_USE,
+      spent: false,
+    })
+    return { buffer, use: FIRST_USE, cells: spare.cells, allocationId: spare.allocationId }
   }
 
   /** The parts of a returned pipe with these limits, blank again. */
@@ -101,7 +131,7 @@ export class OwnPipeBuffers implements PipeBufferSource {
       if (own.spent) continue
       clearFlags(own.cells.read)
       clearFlags(own.cells.write)
-      return { buffer: own.buffer, use, cells: own.cells }
+      return { buffer: own.buffer, use, cells: own.cells, allocationId: own.allocationId }
     }
     return undefined
   }
@@ -156,8 +186,34 @@ export class OwnPipeBuffers implements PipeBufferSource {
 /** No `O_NONBLOCK`, `O_APPEND` or any other status flag. */
 const NO_STATUS_FLAGS = 0
 
-function newCells(allocate: (length: number) => SharedArrayBuffer): PipeEndCells {
-  return { lifetime: allocate(ENDPOINT_CELL_BYTES), fdflags: allocate(ENDPOINT_CELL_BYTES) }
+function allocateSpareCells(allocate: SharedControlAllocator): SpareCells {
+  const allocationId = cryptoRandomUUID()
+  return {
+    allocationId,
+    cells: {
+      read: newCells(allocate, allocationId, PipeDirection.READ),
+      write: newCells(allocate, allocationId, PipeDirection.WRITE),
+    },
+  }
+}
+
+function newCells(
+  allocate: SharedControlAllocator,
+  allocationId: string,
+  direction: PipeDirection,
+): PipeEndCells {
+  const lifetimeKind =
+    direction === PipeDirection.READ
+      ? ProgramBufferKind.PIPE_READ_LIFETIME
+      : ProgramBufferKind.PIPE_WRITE_LIFETIME
+  const flagsKind =
+    direction === PipeDirection.READ
+      ? ProgramBufferKind.PIPE_READ_FLAGS
+      : ProgramBufferKind.PIPE_WRITE_FLAGS
+  return {
+    lifetime: allocate(ENDPOINT_CELL_BYTES, { kind: lifetimeKind, allocationId }),
+    fdflags: allocate(ENDPOINT_CELL_BYTES, { kind: flagsKind, allocationId }),
+  }
 }
 
 /** The end that takes the cells writes their lifetime word. */

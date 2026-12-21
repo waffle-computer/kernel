@@ -349,6 +349,7 @@ function relayFor(source: WorkerSource, locksOverride?: LockManager): SharedRela
 function createBridge(
   source: WorkerSource | undefined,
   locksOverride?: LockManager,
+  allocate?: (length: number) => SharedArrayBuffer,
 ): NotificationBridge {
   const worker = serviceWorkerSource(RuntimeService.Notification, source)
   const channel = new MessageChannelConstructor()
@@ -356,7 +357,7 @@ function createBridge(
   let relay: SharedRelay | undefined
   try {
     relay = relayFor(worker, locksOverride)
-    state = new Int32Array(allocateSharedControl(NOTIFICATION_STATE_BYTES))
+    state = new Int32Array((allocate ?? allocateSharedControl)(NOTIFICATION_STATE_BYTES))
   } catch (error) {
     relay?.releaseIfEmpty()
     channel.port1.close()
@@ -397,14 +398,18 @@ function createBridge(
 }
 
 /** Page-owned. No guest closure is needed to fence or stop forwarding to the guest. */
-export function createNotificationBridge(source?: WorkerSource): NotificationBridge {
-  return createBridge(source)
+export function createNotificationBridge(
+  source?: WorkerSource,
+  allocate?: (length: number) => SharedArrayBuffer,
+): NotificationBridge {
+  return createBridge(source, undefined, allocate)
 }
 
 /** Internal test seam: drives `SharedRelay`'s Web Locks exit witness against an injected `LockManager`. */
 export function createNotificationBridgeWithLocks(
   source: WorkerSource | undefined,
   locks: LockManager,
+  allocate?: (length: number) => SharedArrayBuffer,
 ): NotificationBridge {
-  return createBridge(source, locks)
+  return createBridge(source, locks, allocate)
 }

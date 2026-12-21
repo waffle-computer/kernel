@@ -3,7 +3,13 @@ import {
   commandTransferFailed,
   recordCommandTransferFailure,
 } from "./command-transfer.js"
-import { EXEC_COMPLETION_BYTES, cancelExecCompletion, isValidExecAccessInput } from "./exec.js"
+import {
+  EXEC_COMPLETION_BYTES,
+  cancelExecCompletion,
+  execCompletion,
+  isValidExecAccessInput,
+  resetExecCompletion,
+} from "./exec.js"
 import { ExecAccessQueries } from "./client/exec-access.js"
 import {
   exportExactExecBindings,
@@ -83,7 +89,6 @@ import {
   encodeOwnerThreadSpawn,
 } from "./owner/thread-codec.ts"
 import {
-  allocateForkCompletion,
   checkForkLaneImage,
   hasLiveDirectorySibling,
   readOwnerStartStatus,
@@ -285,9 +290,11 @@ export class WorkerProcessClient {
   /** Resolved at construction; a page root may attach its owner channel later. */
   private ownerLane?: OwnerLaneTurns
   private ttyTransportCache?: OwnerTtyClientTransport
-  /** Lazily allocated once per image and reused across child-mode fork-exec retries. */
-  private forkResolveCompletion?: SharedArrayBuffer
+  /** Per-image completion buffer (page-owned when supplied at bootstrap) gated by `execCompletionBusy`. */
+  private reusableExecCompletion?: SharedArrayBuffer
+  private execCompletionBusy = false
   constructor(readonly options: WorkerProcessClientOptions) {
+    this.reusableExecCompletion = execCompletion(options.execCompletion)
     if (options.processOwner) this.ownerLane = ownerLaneTurns(options.processOwner)
     const state = workerProcessState(options.transport)
     this.pid = state.pid
@@ -366,7 +373,7 @@ export class WorkerProcessClient {
       ? prepareExactExec(this.options.descriptors)
       : undefined
     const sources = exactExec ? undefined : this.spawnSources(snapshot)
-    const completion = allocateSharedControl(EXEC_COMPLETION_BYTES)
+    const completion = this.acquireExecCompletion()
     const references = new MapConstructor<OpenDescription, Map<number | undefined, number>>()
     let transfer: WorkerExecTransfer | undefined
     let codec = this.options.codec
@@ -417,12 +424,27 @@ export class WorkerProcessClient {
         completion,
       })
     } catch (error) {
+      if (!published) this.releaseExecCompletion(completion)
       // Descriptions hold no references, so an unpublished request leaves nothing to undo.
       if (published && handoff)
         recordCommandTransferFailure(this.options.transport, staged.generation, error)
       throw error
     }
     return completion
+  }
+  private acquireExecCompletion(): SharedArrayBuffer {
+    if (!this.execCompletionBusy) {
+      const buffer = (this.reusableExecCompletion ??= (
+        this.options.allocateShared ?? allocateSharedControl
+      )(EXEC_COMPLETION_BYTES))
+      this.execCompletionBusy = true
+      resetExecCompletion(buffer)
+      return buffer
+    }
+    return (this.options.allocateShared ?? allocateSharedControl)(EXEC_COMPLETION_BYTES)
+  }
+  releaseExecCompletion(completion: SharedArrayBuffer): void {
+    if (completion === this.reusableExecCompletion) this.execCompletionBusy = false
   }
   withdrawExec(completion: SharedArrayBuffer): boolean {
     if (!cancelExecCompletion(completion)) return false
@@ -1320,7 +1342,10 @@ export class WorkerProcessClient {
       signals,
       plan,
       description,
-      () => (this.forkResolveCompletion ??= allocateForkCompletion(this.options.allocateShared)),
+      {
+        acquire: () => this.acquireExecCompletion(),
+        release: (completion) => this.releaseExecCompletion(completion),
+      },
       options?.onDiagnostic,
     )
   }

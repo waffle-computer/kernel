@@ -80,7 +80,7 @@ export function localPipeRegistry(
   writers: number,
   readers: number,
   wake: Int32Array,
-  allocate = allocateSharedControl,
+  allocate: (length: number) => SharedArrayBuffer = (length) => allocateSharedControl(length),
 ): PipePublicationRegistryHandle {
   const cells = mathMin(MAX_CELLS, 2 * (2 * writers + readers + 1))
   return {

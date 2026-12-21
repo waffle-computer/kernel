@@ -5,6 +5,7 @@ import {
   atomicsCompareExchange,
   atomicsAdd,
   BigIntConstructor,
+  objectFreeze,
 } from "../proc/intrinsics/core.ts"
 import {
   SharedArrayBufferConstructor,
@@ -19,6 +20,24 @@ export const CONTROL_GRANT_BYTES = 64 * 1024 * 1024
 export const CONTROL_GRANT_STATE_BYTES = 8
 const validInteger = Number.isSafeInteger
 
+/** Kinds of guest-allocated pipe buffers whose physical lifetime is proven by `PipeReturns`. */
+export const ProgramBufferKind = objectFreeze({
+  PIPE_RING: "pipe-ring",
+  PIPE_READ_LIFETIME: "pipe-read-lifetime",
+  PIPE_WRITE_LIFETIME: "pipe-write-lifetime",
+  PIPE_READ_FLAGS: "pipe-read-flags",
+  PIPE_WRITE_FLAGS: "pipe-write-flags",
+} as const)
+export type ProgramBufferKind = (typeof ProgramBufferKind)[keyof typeof ProgramBufferKind]
+
+/** Stable identity tagging one guest-allocated physical pipe buffer for Part B ledger tracking. */
+export interface ProgramBufferMeta {
+  readonly kind: ProgramBufferKind
+  readonly allocationId: string
+}
+
+export type SharedControlAllocator = (length: number, meta?: ProgramBufferMeta) => SharedArrayBuffer
+
 function claim(grant: Extract<SharedControlGrant, { kind: "bounded" }>, length: number): void {
   const state = new BigInt64ArrayConstructor(grant.state)
   for (;;) {
@@ -32,20 +51,20 @@ function claim(grant: Extract<SharedControlGrant, { kind: "bounded" }>, length: 
 /** Captured natives keep the grant and new buffers out of guest-mutable constructors. */
 export function createSharedControlAllocator(
   grant: SharedControlGrant,
-  receipt: (buffer: SharedArrayBuffer) => void,
-): (length: number) => SharedArrayBuffer {
+  receipt: (buffer: SharedArrayBuffer, meta?: ProgramBufferMeta) => void,
+): SharedControlAllocator {
   if (
     grant.kind === "bounded" &&
     sharedArrayBufferByteLength(grant.state) !== CONTROL_GRANT_STATE_BYTES
   )
     throw new ProcessError(ProcessErrno.INVAL, "Invalid shared control grant")
-  return (length) => {
+  return (length, meta) => {
     if (!validInteger(length) || length < 0)
       throw new ProcessError(ProcessErrno.INVAL, "Invalid shared control allocation")
     if (grant.kind === "bounded") claim(grant, length)
     const buffer = construct(grant, length)
     // A failure publishing an already allocated buffer is not a reclamation receipt.
-    receipt(buffer)
+    receipt(buffer, meta)
     return buffer
   }
 }

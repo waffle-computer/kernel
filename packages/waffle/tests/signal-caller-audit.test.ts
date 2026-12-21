@@ -88,21 +88,21 @@ const EXPECTED_CALLERS: readonly ExpectedCaller[] = [
     category: "direct-SIGKILL",
   },
   {
-    file: "browser/process-broker.ts",
+    file: "browser/process-broker/broker-helpers.ts",
     callee: "requestSignalIfPresent",
-    enclosure: "suspend",
+    enclosure: "suspendBrokerProcesses",
     category: "direct-SIGKILL",
   },
   {
-    file: "browser/process-broker.ts",
+    file: "browser/process-broker/broker-helpers.ts",
     callee: "requestSignalIfPresent",
-    enclosure: "suspend",
+    enclosure: "suspendBrokerProcesses",
     category: "direct-SIGKILL",
   },
   {
-    file: "browser/process-broker.ts",
+    file: "browser/process-broker/broker-helpers.ts",
     callee: "requestSignalIfPresent",
-    enclosure: "suspend",
+    enclosure: "suspendBrokerProcesses",
     category: "direct-SIGKILL",
   },
   {

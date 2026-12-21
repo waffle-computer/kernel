@@ -37,7 +37,11 @@ async function pipeMap(
   const resource = ofd.resource
   if (resource.kind !== OfdResourceKind.PIPE_END || resource.fifo || held.kernelOwned) return
   if (rootPid === undefined || held.ring.pid !== proc.taskPid) return
-  const handle = await server.mappedHandle(held.holdId)
+  const handle = await server.mappedHandle(held.holdId, {
+    pid: proc.taskPid,
+    laneId: state.view.laneId,
+    attachGeneration,
+  })
   if (!handle || handle.rootPid !== rootPid || handle.id !== held.ring.pipeId) return
   const flags = resource.flags && (await pipeFlags(server, ofd, resource.flags))
   if (state.detached || state.activeContextKey !== proc.contextKey || proc.fds.get(fd) !== entry)

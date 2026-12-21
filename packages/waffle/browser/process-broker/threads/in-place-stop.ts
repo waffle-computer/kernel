@@ -299,10 +299,10 @@ function retainGenerationCharges(
   const rootPid = child.identity.rootPid
   const lifetime = child.transport.lifetime
   const contextKey = child.filesystem.contextKey
-  const outputCharge = child.outputCharge
-  child.outputCharge = undefined
-  const settleOrder = child.settleOutputOrder
-  child.settleOutputOrder = undefined
+  const settleOutput = child.settleOutput
+  child.settleOutput = undefined
+  const imageControls = child.imageControls
+  child.imageControls = undefined
   const notificationHold = child.notificationHold
   child.notificationHold = undefined
 
@@ -316,18 +316,11 @@ function retainGenerationCharges(
     (proven) => deps.lifetimes.workerStopped(lifetime, proven),
     (proven) => deps.lanesStopped(pid, { contextKey }, proven),
   )
-  if (outputCharge) {
-    workerRecord.expose.push(() => outputCharge.expose())
-    workerRecord.charges.push((proven) => {
-      if (proven) {
-        outputCharge.undefer()
-        outputCharge.release()
-      } else {
-        outputCharge.unproven()
-      }
-    })
+  if (settleOutput) workerRecord.charges.push(settleOutput)
+  if (imageControls) {
+    workerRecord.expose.push(() => imageControls.expose())
+    workerRecord.charges.push((proven) => imageControls.settle(proven))
   }
-  if (settleOrder) workerRecord.charges.push(settleOrder)
   if (notificationHold) {
     workerRecord.expose.push(() => notificationHold.expose())
     workerRecord.charges.push((proven) => notificationHold.settleGuest(proven))
@@ -421,7 +414,7 @@ export async function runInPlaceStopReplacing(
       if (!signal.aborted) replacementError = phase.error
       return
     }
-    const workerRecord = child.workerRecord ?? createMainWorkerRecord()
+    const workerRecord = child.workerRecord ?? createMainWorkerRecord(child.physicalWorker)
     child.workerRecord = workerRecord
     workerRecord.largestGeneration = Math.max(
       workerRecord.largestGeneration,
@@ -443,7 +436,9 @@ export async function runInPlaceStopReplacing(
       idleFailed = true
       idleError = error
     })
-    const stopIdle = createEndedWorkerStop(prepared.worker, prepared.exit, workerRecord)
+    const stopIdle = createEndedWorkerStop(prepared.worker, prepared.exit, workerRecord, (proven) =>
+      deps.pipeReturns.workerExited(workerRecord.physicalKey, proven),
+    )
     const canContinue = () =>
       !signal.aborted && !idleFailed && !deps.host.suspended() && !prepared.exit.settled
 

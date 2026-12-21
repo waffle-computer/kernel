@@ -9,6 +9,7 @@ import {
   HEADER_BYTES,
   SECONDARY_CPU_POOL_BYTES,
 } from "../proc/directory/admission.ts"
+import { EXEC_COMPLETION_BYTES } from "../proc/exec.ts"
 import { TTY_TABLE_BYTES } from "../proc/tty/table.ts"
 import { PARK_LANE_BYTES } from "../core/control/park-lane.ts"
 import { MAX_PROCESS_THREADS } from "../core/control/thread-limits.ts"
@@ -290,6 +291,13 @@ function withEventNotifyTable(expected: string[]) {
   events.sort()
   return events
 }
+/** Each launched main Worker receives one page-owned `EXEC_COMPLETION_BYTES` control buffer. */
+function withExecCompletionBuffers(expected: string[]) {
+  const events = expected.slice()
+  give(events, ["group", "guest"], fixed(EXEC_COMPLETION_BYTES))
+  events.sort()
+  return events
+}
 for (const [mode, agent] of [
   ["normal", "desktop"],
   ["fallback", "desktop"],
@@ -353,25 +361,27 @@ for (const [mode, agent] of [
       expect(current.boundary).toBe("PRE-IMPORT PAGE-OWNED JavaScript")
       expect(current.fixtures).toEqual(baseline.fixtures)
       expect(multiset(current)).toEqual(
-        withEventNotifyTable(
-          withTerminalOrderWords(
-            withRootTtyTables(
-              withKernelSlotTables(
-                withOwnerRequestAreas(
-                  withOwnerLaneWatermarks(
-                    withKernelLanes(
-                      withProcessOwner(
-                        withPublisherFilesystemWorker(
-                          withReusableRegistryCells(
-                            withGroupMemberCells(
-                              withBootstrapClaims(
-                                withExecutionObservation(withoutIdleWorkers(multiset(baseline))),
+        withExecCompletionBuffers(
+          withEventNotifyTable(
+            withTerminalOrderWords(
+              withRootTtyTables(
+                withKernelSlotTables(
+                  withOwnerRequestAreas(
+                    withOwnerLaneWatermarks(
+                      withKernelLanes(
+                        withProcessOwner(
+                          withPublisherFilesystemWorker(
+                            withReusableRegistryCells(
+                              withGroupMemberCells(
+                                withBootstrapClaims(
+                                  withExecutionObservation(withoutIdleWorkers(multiset(baseline))),
+                                ),
                               ),
                             ),
                           ),
                         ),
+                        mode === "fallback",
                       ),
-                      mode === "fallback",
                     ),
                   ),
                 ),

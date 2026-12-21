@@ -336,15 +336,27 @@ export interface WorkerPipeBrokerOptions extends Pick<PipeOptions, "allocateShar
   /** Releases an unadopted TTY transfer hold when a token is discarded or a page proxy closes. */
   onReleaseTtyTransfer?(transferId: number): void
 }
-/** What decides when a retired pipe's buffer may serve another pipe. */
+/** Physical lane incarnation that received a direct `MAP_PIPE` handle from the VFS kernel. */
+export interface PipeRecipient {
+  readonly pid: number
+  readonly laneId: number
+  readonly attachGeneration: number
+}
+
+/** What decides when a retired pipe's buffer may serve another pipe (Part A) and when physical
+ * Workers, ProcessOwner, and VFS kernel have unmapped it for ledger accounting (Part B). */
 export interface PipeReturnSink {
+  /** The broker attached pipe `handle` under `root` (`ownerForwarded` if mirrored to ProcessOwner). */
+  pipeAttached?(root: number | undefined, handle: PipeSharedHandle, ownerForwarded: boolean): void
   /** The broker dropped pipe `handle` of root `root`, whose every end has closed. */
   retired(root: number, handle: PipeSharedHandle): void
+  /** The broker disposed while `id` was still attached, dropping its page-side controller. */
+  brokerDisposed?(id: string, handle: PipeSharedHandle): void
   /** Whether pipe `id` retired and its buffer is not returned yet. */
   pending(id: string): boolean
   /** The fs kernel maps pipe `id` until `kernelUnmapped`. */
   kernelMapped(id: string): void
-  kernelUnmapped(id: string): void
+  kernelUnmapped(id: string, recipients?: readonly PipeRecipient[]): void
 }
 /** Attaching a pipe whose buffer may already serve another one: it has closed. */
 const RETIRED_PIPE = { closed: true } as const
@@ -391,7 +403,10 @@ export class WorkerPipeBroker {
       controller,
       ...(root === undefined ? {} : { root }),
     })
-    if (root !== undefined) this.options.forward?.register(root, pipeSharedHandle(handle))
+    const shared = pipeSharedHandle(handle)
+    const ownerForwarded = root !== undefined && this.options.forward !== undefined
+    this.options.returns?.pipeAttached?.(root, shared, ownerForwarded)
+    if (root !== undefined) this.options.forward?.register(root, shared)
     if (controller.closed) this.retire(handle.id, controller)
     else this.watchClosure(handle.id, controller)
     return controller
@@ -436,8 +451,8 @@ export class WorkerPipeBroker {
    * The kernel let go of pipe `id`. A kernel pipe no end was ever admitted to never retires idle,
    * so it is disposed here; one that closed has retired already.
    */
-  releaseKernelPipe(id: string): void {
-    this.options.returns?.kernelUnmapped(id)
+  releaseKernelPipe(id: string, recipients?: readonly PipeRecipient[]): void {
+    this.options.returns?.kernelUnmapped(id, recipients)
     const attached = this.controllers.get(id)
     if (!attached?.kernel) return
     attached.controller.dispose()
@@ -559,7 +574,12 @@ export class WorkerPipeBroker {
       for (const pump of byOffset.values()) pump.stopped = true
     }
     this.closurePumps.clear()
-    for (const { controller } of this.controllers.values()) controller.dispose()
+    for (const [id, attached] of this.controllers) {
+      attached.controller.dispose()
+      if (!attached.kernel) {
+        this.options.returns?.brokerDisposed?.(id, attached.controller.sharedHandle())
+      }
+    }
     this.controllers.clear()
   }
 }

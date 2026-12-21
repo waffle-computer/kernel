@@ -547,12 +547,16 @@ function constructRuntime(
     processHost !== undefined || preview1Worker !== undefined || processOwnerWorker !== undefined
   // Embedder code can reach every process's lanes too: none is refunded before its receipt. An
   // embedder filesystem Worker keeps only the lanes posted to it; the filesystem tracks those.
-  if (processesHandedOut) filesystem.handOutLanes()
+  if (processesHandedOut) {
+    filesystem.handOutLanes()
+    reservations.programBuffers.exposeAll()
+  }
   /** One-way: from here every live and later command root's buffers and lanes stay charged. */
   const handOutProcesses = () => {
     if (processesHandedOut) return
     processesHandedOut = true
     filesystem.handOutLanes()
+    reservations.programBuffers.exposeAll()
     host?.exposeCommandRoots?.()
     host?.disableMainSpare?.()
   }
