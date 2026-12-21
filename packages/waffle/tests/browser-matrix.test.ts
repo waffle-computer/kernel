@@ -38,6 +38,7 @@ const runners = [
   "link",
   "display-shm",
   "display-rebind",
+  "audio",
   "media",
   "guest-watch",
   "running-member-reuse",
