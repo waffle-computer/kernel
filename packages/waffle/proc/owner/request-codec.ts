@@ -1,3 +1,9 @@
+import {
+  decodeSleepOwnerRequestFrame,
+  isSleepOwnerRequestKind,
+  SleepOwnerRequestKind,
+  type DecodedSleepOwnerRequest,
+} from "./sleep-codec.ts"
 import { decodeTtyRequest } from "./tty/codec.js"
 import type { WorkerDescriptorBinding } from "./worker-transport.js"
 import {
@@ -33,7 +39,7 @@ import {
   type WirePipe,
   type WireResource,
 } from "./attachment.ts"
-import { TtyOwnerRequestKind, TtyRoleWord, type TtyWait } from "../tty/endpoint.ts"
+import { TtyOwnerRequestKind, TtyRoleWord, type TtyWait, type TtyWakeRead } from "../tty/endpoint.ts"
 import { TtyRole } from "../tty/table.ts"
 import {
   decodeTimerOwnerRequestFrame,
@@ -162,6 +168,8 @@ export const OwnerRequestKind = objectFreeze({
   THREAD_SIGNAL_WAIT: ThreadOwnerRequestKind.THREAD_SIGNAL_WAIT,
   PRLIMIT: LimitOwnerRequestKind.PRLIMIT,
   THREADED_RESERVE: 46,
+  SLEEP_RESERVE: SleepOwnerRequestKind.SLEEP_RESERVE,
+  SLEEP_FINISH: SleepOwnerRequestKind.SLEEP_FINISH,
 } as const)
 
 /** 24-byte child-mode signal snapshot carried by `FORK_EXEC`. */
@@ -176,6 +184,7 @@ const ForkExitOutcomeKind = objectFreeze({ EXITED: 0, SIGNALED: 1 } as const)
 
 /** Decoded request frame from an image's `OwnerRequestLane`. */
 export type DecodedOwnerRequest =
+  | DecodedSleepOwnerRequest
   | { readonly kind: typeof OwnerRequestKind.SPAWN; readonly body: OwnerRequestBody }
   | {
       readonly kind: typeof OwnerRequestKind.KILL_PID
@@ -218,6 +227,7 @@ export type DecodedOwnerRequest =
       readonly endpointId: number
       readonly maxBytes: number
       readonly wait: TtyWait
+      readonly wakeRead?: TtyWakeRead
       readonly sigttinSuppressed: boolean
       readonly sigttinHandled: boolean
     }
@@ -1421,6 +1431,7 @@ export function decodeOwnerRequestFrame(bytes: Uint8Array, length?: number): Dec
       return { kind: OwnerRequestKind.CLAIM_SIGNALFD, ofdId, maxRecords }
     }
     default:
+      if (isSleepOwnerRequestKind(kind)) return decodeSleepOwnerRequestFrame(bytes, frameLength)
       if (isTimerOwnerRequestKind(kind)) {
         return decodeTimerOwnerRequestFrame(kind, bytes, frameLength)
       }

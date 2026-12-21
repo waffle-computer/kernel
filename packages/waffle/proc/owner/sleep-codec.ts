@@ -10,8 +10,8 @@ import { OWNER_MAX_REQUEST_ID } from "./lane.ts"
 import { Reader, Writer } from "./wire-io.ts"
 
 export const SleepOwnerRequestKind = objectFreeze({
-  SLEEP_RESERVE: 47,
-  SLEEP_FINISH: 48,
+  SLEEP_RESERVE: 48,
+  SLEEP_FINISH: 49,
 } as const)
 export type DecodedSleepOwnerRequest =
   | { readonly kind: typeof SleepOwnerRequestKind.SLEEP_RESERVE; readonly wait: SleepWait }
