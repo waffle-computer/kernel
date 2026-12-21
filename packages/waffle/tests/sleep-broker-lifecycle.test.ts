@@ -24,6 +24,7 @@ test("immediate wake, rejected attempt and retry each wait for physical stop and
     expect(first.bootstrap.sleepControl?.byteLength).toBe(SLEEP_CONTROL_BYTES)
     expect(first.bootstrap.idleSleepTimeoutMs).toBe(543)
     const { worker, joinKey, snapshot } = await h.sleep(0, 71)
+    expect(h.controls.map((message) => message.type)).not.toContain(OwnerControlType.WAKE_REQUEST)
     const wake = request(joinKey, 12)
     h.images.sleep.receive(wake)
     await eventually(() => worker.terminated, true)
@@ -159,3 +160,18 @@ test("handout wakes a dormant image, disclosure never returns its detached trans
     await h.dispose()
   }
 }, 30000)
+
+test("process exposure between capture and commit requests a single wake", async () => {
+  const h = sleepHarness()
+  try {
+    h.launch()
+    const sleepId = 92
+    await h.sleep(0, sleepId, () => h.images.sleep.expose())
+    expect(h.controls.slice(2)).toEqual([
+      { type: OwnerControlType.SLEEP_DISABLE },
+      { type: OwnerControlType.WAKE_REQUEST, sleepId },
+    ])
+  } finally {
+    await h.dispose()
+  }
+})

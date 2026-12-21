@@ -299,7 +299,7 @@ export function sleepHarness(refuseWake = false) {
     expect(claimBootstrap(bootstrap.runtimeProcess)).toBe(true)
     return { worker, bootstrap }
   }
-  async function sleep(index: number, sleepId: number) {
+  async function sleep(index: number, sleepId: number, beforeCommit?: () => void) {
     const { worker } = await posted(index)
     const joinKey: SleepJoinKey = {
       pid,
@@ -316,6 +316,7 @@ export function sleepHarness(refuseWake = false) {
     await eventually(() => controls.length, 2)
     expect(controls[1]?.type).toBe(OwnerControlType.SLEEP_CAPTURE_STORED)
     worker.deliverMessage({ type: WorkerMessageType.SLEEP_EXITED })
+    beforeCommit?.()
     images.sleep.receive({ type: OwnerPageType.SLEEP_COMMITTED, joinKey, sleepId })
     return { worker, joinKey, snapshot }
   }

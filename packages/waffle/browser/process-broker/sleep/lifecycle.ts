@@ -148,6 +148,8 @@ export class PageSleep {
       child.revocation
     )
       return
+    // current() checks the live child map. Removing this image must not itself force a wake.
+    const wakeOnCommit = this.disabled || !this.deps.current(child)
     binding.current = undefined
     this.deps.children.delete(context.pid)
     const record: Sleeper = {
@@ -171,7 +173,7 @@ export class PageSleep {
     this.sleepers.set(context.pid, record)
     this.byId.set(sleepId, record)
     this.watchFence(record)
-    if (this.disabled || !this.deps.current(child)) this.request(context.pid)
+    if (wakeOnCommit) this.request(context.pid)
   }
 
   private async detach(child: RuntimeChild): Promise<DormantFilesystemIdentity> {
