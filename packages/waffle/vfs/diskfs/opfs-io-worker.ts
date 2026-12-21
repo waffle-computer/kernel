@@ -402,6 +402,8 @@ export class OpfsIoWorkerEngine {
   /** The open volume's `meta` is gone or another file now: every volume request fails. */
   private storageLost = false
   private readonly extentHandles = new Map<number, ExtentHandleSlot>()
+  /** Still charged to the handle cap, but neither reusable nor safe to close until verified. */
+  private pendingExtentClose?: ExtentHandleSlot
   private readonly touchedExtents = new Set<number>()
   private incarnation = 0
   private readOnly = false
@@ -439,7 +441,8 @@ export class OpfsIoWorkerEngine {
       newCap > MAX_RUNTIME_OPFS_HANDLES
     )
       return false
-    if (this.faulted || this.uncertainClose) return false
+    if (this.faulted || this.uncertainClose || this.storageLost || this.pendingExtentClose)
+      return false
     try {
       while (this.extentHandles.size >= newCap) this.evictOldest()
       this.cap = Math.min(this.cap, newCap)
@@ -501,10 +504,16 @@ export class OpfsIoWorkerEngine {
   private async storageLostInstead(kind: OpfsIoRequest["kind"], error: unknown): Promise<unknown> {
     if (this.storageLost || ANSWERED_AFTER_LOSS.has(kind)) return error
     if (!this.metaImage) return error
-    // A failed comparison forbids a path read, but the browser can close the lease as we wait.
-    if (error instanceof OpfsRootCheckError) return this.leaseClosed ? this.loseStorage() : error
-    const moved = await this.storageMoved().catch(() => false)
-    return moved ? this.loseStorage() : error
+    // Do not retry a failed identity check. A lease closed during it still proves loss.
+    if (error instanceof OpfsRootCheckError || this.pendingExtentClose)
+      return this.leaseClosed ? this.loseStorage() : error
+    try {
+      await this.verifyVolumeOpen()
+    } catch (failure) {
+      if (failure instanceof OpfsStorageLostError) return failure
+      if (this.leaseClosed) return this.loseStorage()
+    }
+    return error
   }
 
   /** The browser closed the open volume's `meta` handle, and with it ended the volume. */
@@ -537,7 +546,8 @@ export class OpfsIoWorkerEngine {
 
   /** Even reading meta through a stale bucket can delete a new bucket's files in Chromium. */
   private async verifyVolumeOpen(): Promise<void> {
-    if (this.leaseClosed || !(await isCurrentOpfsRoot(this.volumeRoot!))) throw this.loseStorage()
+    if (this.storageLost || this.leaseClosed || !(await isCurrentOpfsRoot(this.volumeRoot!)))
+      throw this.loseStorage()
     await this.verifyStorage()
   }
 
@@ -553,6 +563,8 @@ export class OpfsIoWorkerEngine {
     if (this.storageLost && !ANSWERED_AFTER_LOSS.has(req.kind)) {
       throw new OpfsStorageLostError(`volume ${this.volumePath}`)
     }
+    if (this.pendingExtentClose && req.kind !== OpfsIoKind.CHECK)
+      await this.discardExtent(this.pendingExtentClose)
     if (MUTATING_KINDS.has(req.kind)) this.stampOpenToken()
     switch (req.kind) {
       case OpfsIoKind.OPEN: {
@@ -600,7 +612,8 @@ export class OpfsIoWorkerEngine {
           transfer: [],
         }
       case OpfsIoKind.CHECK:
-        await this.verifyStorage()
+        if (this.pendingExtentClose) await this.verifyVolumeOpen()
+        else await this.verifyStorage()
         return { response: { id: req.id, ok: true }, transfer: [] }
       case OpfsIoKind.DETACH:
         return withOpenToken(req.id, {}, await this.detachVolume(req.stamp), [])
@@ -969,11 +982,20 @@ export class OpfsIoWorkerEngine {
       // Verify directory name resolves to the newly created extent file (§6.2).
       await this.dirHandle!.getFileHandle(opfsExtentFileName(slot.extent), { create: false })
     } catch (err) {
-      // Chromium can block forever closing a cleared file. Let Worker retirement release it.
-      await this.loseIfMoved()
-      this.closeExtent(slot)
+      this.pendingExtentClose = slot
+      await this.discardExtent(slot)
       throw err
     }
+  }
+
+  /**
+   * Chromium can block forever closing a cleared file. A lost volume leaves its handles for
+   * Worker retirement. If identity is uncertain, the next request must verify it before use.
+   */
+  private async discardExtent(slot: ExtentHandleSlot): Promise<void> {
+    await this.verifyVolumeOpen()
+    this.pendingExtentClose = undefined
+    this.closeExtent(slot)
   }
 
   private readMeta(slot: 0 | 1): ArrayBuffer {
