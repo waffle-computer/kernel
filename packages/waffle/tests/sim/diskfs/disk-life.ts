@@ -1,7 +1,7 @@
 import { ActorKilledError, fc, TICKS_PER_MS, type Actor, type World } from "../simulator.ts"
 import { DiskWitness, type CrashReport } from "./checked-steps.ts"
 import { CheckDepth } from "./oracle/checker.ts"
-import { FAULTS_OF_STEP, type DiskStep, type DiskSteps } from "./oracle/disk-steps.ts"
+import { DiskStepKind, FAULTS_OF_STEP, type DiskStep, type DiskSteps } from "./oracle/disk-steps.ts"
 import type { Violation } from "./oracle/properties.ts"
 import type { SurvivingWrites } from "./oracle/step-disk.ts"
 import type { CrashedDisk, DiskSetup } from "./simulated-disk.ts"
@@ -13,13 +13,22 @@ export const DiskCheck = {
   LIVE_VOLUME: "disk.live-volume",
 } as const
 
-export const DISK_WITNESSES: readonly string[] = Object.values(DiskWitness)
+/** Rare states that every suite with a disk reaches. */
+export const DISK_WITNESSES: readonly string[] = [
+  DiskWitness.CHANGED_DURING_COMMIT,
+  DiskWitness.FLUSHED_UNDER_OLD_ROOT,
+]
 
 /** How long a message, a request to the disk or its reply may take. */
 export const DELAYS = [0, 1, 30].map((ms) => ms * TICKS_PER_MS)
 
 /** One in this many requests of a kind that a seed lets fail does. */
 const FAULT_ODDS = 15
+/** The same for a root after the first. There are far fewer of them than of blocks. */
+const ROOT_FAULT_ODDS = 3
+
+/** One in this many commands is followed by a sync. */
+const SYNC_ODDS = 4
 
 const MAX_COMMANDS = 24
 const MAX_NUMBERS = 8
@@ -69,8 +78,11 @@ interface DiskLifeOptions {
   readonly others?: readonly Actor[]
 }
 
-function chooseFault(world: World, { kind }: DiskStep) {
-  if (!world.buggify(`disk ${kind}`, FAULT_ODDS)) return undefined
+function chooseFault(world: World, step: DiskStep) {
+  const { kind } = step
+  const isLaterRoot = step.kind === DiskStepKind.PUBLISH && step.commitSequence > 1n
+  const odds = isLaterRoot ? ROOT_FAULT_ODDS : FAULT_ODDS
+  if (!world.buggify(`disk ${kind}`, odds)) return undefined
   const kinds = FAULTS_OF_STEP[kind]
   return kinds[world.pick(`fault ${kind}`, kinds.length)]
 }
@@ -151,11 +163,25 @@ export class DiskLife<Program extends DiskHolder> {
   }
 }
 
-/** Start `commands` in order, letting them overlap unless one waits for those before it. */
+interface Work {
+  change(numbers: readonly number[]): Promise<unknown>
+  /** Save everything changed so far. */
+  sync(): Promise<unknown>
+}
+
+/**
+ * Start `commands` in order, letting them overlap unless one waits for those before it. Some are
+ * followed by a sync, which overlaps with the commands after it.
+ */
 export async function runCommands(
+  world: World,
   commands: readonly Command[],
-  run: (numbers: readonly number[]) => Promise<unknown>,
+  { change, sync }: Work,
 ): Promise<void> {
+  const run = async (numbers: readonly number[]): Promise<void> => {
+    await change(numbers)
+    if (world.pick("sync after change", SYNC_ODDS) === 1) await sync()
+  }
   let underWay: Promise<unknown>[] = []
   for (const { numbers, waits } of commands) {
     if (waits) {

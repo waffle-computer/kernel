@@ -63,9 +63,10 @@ export class WaiterTable {
   /** A dead actor wakes for nothing, and takes no notify from a live one. */
   drop(actor: ActorHost): void {
     for (const offsets of this.words.values()) {
-      for (const [offset, waiters] of offsets) {
+      for (const waiters of offsets.values()) {
         const kept = waiters.filter((waiter) => waiter.actor !== actor)
-        offsets.set(offset, kept)
+        // In place, because the timeouts of the other waits hold this list.
+        waiters.splice(0, waiters.length, ...kept)
       }
     }
   }

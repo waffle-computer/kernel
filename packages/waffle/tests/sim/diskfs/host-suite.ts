@@ -23,8 +23,6 @@ const VFS = join(import.meta.dir, "..", "..", "..", "vfs")
 const PAGE_SYNC = "page.sync-coverage"
 /** A tab whose disk has no faults opens, saves and closes well within this. */
 const SETTLE_MS = 60_000
-/** One in this many commands is followed by a sync of the whole page. */
-const SYNC_ODDS = 4
 
 interface HostInput {
   readonly lives: readonly Life[]
@@ -63,10 +61,10 @@ async function syncPage(world: World, { page, kernel }: Tab): Promise<void> {
   world.always(PAGE_SYNC, promised >= answered, "a page's sync left a change out", detail)
 }
 
-async function work(world: World, tab: Tab, commands: Life["commands"]): Promise<void> {
-  await runCommands(commands, async (numbers) => {
-    await world.call(tab.page, "change", (program) => program.change(numbers))
-    if (world.pick("sync after change", SYNC_ODDS) === 1) await syncPage(world, tab)
+function work(world: World, tab: Tab, commands: Life["commands"]): Promise<void> {
+  return runCommands(world, commands, {
+    change: (numbers) => world.call(tab.page, "change", (program) => program.change(numbers)),
+    sync: () => syncPage(world, tab),
   })
 }
 

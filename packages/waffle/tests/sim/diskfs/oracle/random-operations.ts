@@ -11,6 +11,7 @@ import {
 } from "../../../../vfs/types.js"
 import { nameOf, type TestVolume } from "./harness.js"
 import type { LogicalTree } from "./logical-tree.js"
+import { readEntries } from "./recorded-volume.js"
 
 /** Answers a number below its argument. */
 export type Choose = (below: number) => number
@@ -21,6 +22,9 @@ const DIRECTORY_NAMES = ["p", "q", "r"]
 const TREE_NAMES = ["t", "u"]
 /** Around the inline limit, a block edge, and a few blocks. */
 const SIZES = [0, 1, 200, 256, 257, 4095, 4096, 4097, 9000, 20_000]
+
+/** Enough to need an extent for data. */
+const LARGE_BYTES = 100_000
 
 /** What a call may refuse in a random sequence: the arguments were chosen without looking. */
 const EXPECTED: ReadonlySet<number> = new Set([
@@ -61,9 +65,9 @@ export class RandomOperations {
   }
 
   /** One operation. False when the volume refused it. */
-  async step(): Promise<boolean> {
-    try {
-      await this.pick([
+  step(): Promise<boolean> {
+    return this.attempt(() =>
+      this.pick([
         [6, () => this.create()],
         [8, () => this.write()],
         [3, () => this.truncate()],
@@ -79,7 +83,51 @@ export class RandomOperations {
         [2, () => this.holdOpen()],
         [1, () => this.target.driver.collectGarbage({ minTailTruncateBlocks: 1 })],
         [5, () => this.target.volume.sync()],
-      ])
+      ]),
+    )
+  }
+
+  /**
+   * Fill the volume, delete everything and collect, so that the disk can take whole extents back.
+   * A collection keeps what either of the last two roots names, so both have to be past the
+   * deletes. False when the volume refused a part of it.
+   */
+  empty(): Promise<boolean> {
+    return this.attempt(async () => {
+      const { driver, volume } = this.target
+      const large = new Uint8Array(LARGE_BYTES).fill(3)
+      // A small volume may have no room for it, but can still be emptied.
+      await this.attempt(() => volume.commitCompleteFile(large, ROOT_INODE, nameOf("a")))
+      for (const inode of this.open.splice(0)) driver.releaseOpen(inode)
+      for (const stage of this.stages.splice(0)) await volume.abortFileStage(stage)
+      for (const [name, expectEntry] of this.trees) {
+        const opId = `tree-${this.opCount++}`
+        await volume.unpublishSealedTree(ROOT_INODE, nameOf(name), { expectEntry, opId })
+      }
+      this.trees.clear()
+      await this.unlinkAll()
+      for (const mode of [0o700, 0o755]) {
+        await this.apply({ kind: MutationKind.CHMOD, inode: ROOT_INODE, mode })
+        await volume.sync()
+      }
+      await driver.collectGarbage()
+    })
+  }
+
+  private async unlinkAll(): Promise<void> {
+    const directories = [ROOT_INODE]
+    for (const parent of directories) {
+      for (const { name, ino, kind } of await readEntries(this.target.driver, parent)) {
+        if (kind === NodeKinds.DIRECTORY) directories.push(ino)
+        // Another operation may have taken the name, and a sealed tree keeps its files.
+        else await this.attempt(() => this.apply({ kind: MutationKind.UNLINK, parent, name }))
+      }
+    }
+  }
+
+  private async attempt(work: () => Promise<unknown>): Promise<boolean> {
+    try {
+      await work()
       return true
     } catch (error) {
       if (isVfsErrnoError(error) && EXPECTED.has(error.errno)) return false

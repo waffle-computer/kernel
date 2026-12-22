@@ -6,7 +6,7 @@ import { runCase, type RunReport, type Subject } from "./run.ts"
 import { parseTrace } from "./trace.ts"
 
 /** Counted in runs, so that the same failure always shrinks to the same case. */
-const MAX_RUNS = 2_000
+export const MAX_SHRINK_RUNS = 2_000
 
 export interface Shrunk {
   readonly input: unknown
@@ -25,7 +25,7 @@ export async function shrinkFailure(
   failure: RunReport,
   /** Called after each smaller case, since a whole search can take minutes. */
   tried: () => void,
-  maxRuns = MAX_RUNS,
+  maxRuns = MAX_SHRINK_RUNS,
 ): Promise<Shrunk> {
   const trace = parseTrace(failure.lines.join("\n"))
   const { input } = trace.subject

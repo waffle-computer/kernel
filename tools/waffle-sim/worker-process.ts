@@ -32,8 +32,10 @@ export async function runInWorker(
   const failures: FailureSummary[] = []
   let usage: Usage | undefined
   let problem: string | undefined
+  let doing = "its start"
   const receive = (message: WorkerMessage): void => {
     stall.refresh()
+    if (message.kind === MessageKind.BEGIN) doing = message.what
     if (message.kind === MessageKind.RUN) runs.push(message.run)
     if (message.kind === MessageKind.FAILURE) failures.push(message.failure)
     if (message.kind === MessageKind.DONE) usage = message.usage
@@ -44,7 +46,7 @@ export async function runInWorker(
     ipc: (message) => receive(message as WorkerMessage),
   })
   const stall = setTimeout(() => {
-    problem = `no run ended for ${stallMs} ms after run ${runs.length}, so the process was stopped`
+    problem = `nothing was heard for ${stallMs} ms during ${doing}, so the process was stopped`
     child.kill("SIGKILL")
   }, stallMs)
   try {
@@ -53,6 +55,7 @@ export async function runInWorker(
     clearTimeout(stall)
     child.kill("SIGKILL")
   }
-  if (!usage) problem ??= `the process ended early with ${child.signalCode ?? child.exitCode}`
+  const exit = child.signalCode ?? child.exitCode
+  if (!usage) problem ??= `the process ended early with ${exit} during ${doing}`
   return { runs, failures, usage, problem }
 }
