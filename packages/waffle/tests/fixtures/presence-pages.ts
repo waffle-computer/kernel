@@ -146,6 +146,8 @@ export class TestPage implements ChannelPeer {
   beforeReattach: Promise<void> | undefined
   /** A storage check waits for this before it reads the volume's identity. */
   beforeCheck: Promise<void> | undefined
+  /** The page hears what a storage check read only once this settles, as a busy page does. */
+  beforeCheckAnswer: Promise<void> | undefined
   /** An aborted start takes until this settles to reject. */
   slowAbort: Promise<void> | undefined
   /**
@@ -288,8 +290,8 @@ export class FakeRuntime implements LeaderRuntime {
   disposed = false
   /** The origin's lock manager when this runtime's Workers started. */
   private readonly locks: FakeLocks
-  /** The site's files when this runtime started, which its I/O Worker holds open. */
-  private readonly files: ClientFiles
+  /** The site's files, as this runtime found them when its I/O Worker opened them. */
+  private files: ClientFiles
   /** Settles once this runtime's Workers are gone, and with them its handles. */
   private readonly stop = Promise.withResolvers<void>()
   private release: (() => void) | undefined
@@ -341,6 +343,8 @@ export class FakeRuntime implements LeaderRuntime {
       })
     }
     if (abort.aborted) throw abort.reason
+    this.assertLockCurrent()
+    this.files = new ClientFiles(this.page.world)
     this.files.hold()
     onStartupStage(RuntimeStartupStage.LockAcquired)
     const failure = this.page.failOpen
@@ -348,6 +352,14 @@ export class FakeRuntime implements LeaderRuntime {
     if (failure) throw failure
     this.opening = false
     onStartupStage(RuntimeStartupStage.Ready)
+  }
+
+  /** A kernel refuses a lock from before a clear that split the locks. */
+  private assertLockCurrent(): void {
+    if (this.locks === this.page.world.locks) return
+    const message = "The site's data was cleared before the workspace could open"
+    this.lose({ reason: OwnerLossReason.StorageLost, message })
+    throw new VfsOwnerLostError(message)
   }
 
   /** A filesystem leaves the page lifecycle as its shutdown begins, and stops its Workers after. */
@@ -372,7 +384,7 @@ export class FakeRuntime implements LeaderRuntime {
   /** Read whether the storage is still this runtime's own; gone, the runtime loses it. */
   private async check(): Promise<void> {
     if (this.page.beforeCheck) await this.page.beforeCheck
-    if (!this.files.open || this.files.current) return
+    if (!this.files.open || this.files.current) return this.page.beforeCheckAnswer
     this.lose({ reason: OwnerLossReason.StorageLost, message: "The volume is gone" })
     throw new VfsOwnerLostError("The volume is gone")
   }

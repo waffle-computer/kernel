@@ -132,8 +132,8 @@ separate election lock. Pages talk on the `BroadcastChannel` `waffle-presence:<i
   the page asks whether the liveness lock is held right now, with a shared `ifAvailable` request: a
   leader that says `here` holds it, so a free lock means the speaker's locks are not this page's, and
   that page is not followed. Leaders go on talking during that request, as when a runtime becomes
-  ready or another page takes over. Only the last `here` the page heard decides whom it follows and
-  whether that leader is ready, in whatever order the requests are answered.
+  ready or another page takes over. Only the last non-ending announcement the page heard decides whom
+  it follows and whether that leader is ready, in whatever order the requests are answered.
 - A follower requests the liveness lock in shared mode. The grant means the leader page closed,
   crashed or was suspended. The follower releases it at once and joins again, and the first
   visible page that finds no leader starts and boots from disk. The old leader's processes are
@@ -210,10 +210,20 @@ has to close its files before a new page writes anything.
   says nothing. A page that ever heard a leader say `intact` and now hears it say `lost` is from before the
   clear as well, whether the message or the grant of that leader's liveness lock comes first. Its
   presence ends without a start. Where old and new pages share their locks, as in Firefox and WebKit, a
-  page opened after the clear can follow the old leader for a moment. It never heard `intact`, so it
-  waits for that leader's locks and starts. An old page that followed a leader which lost its storage
-  before its first check starts too, but after a clear that split the locks its runtime cannot see
-  its own Workers, so that start fails and asks for a reload.
+  page opened after the clear can follow the old leader for a moment. It usually heard no `intact`, so it
+  waits for that leader's locks and starts. An old page that never heard one starts too, on the new
+  storage. After a clear that split the locks, its new Workers compete with new pages for the same
+  workspace lock, and its presence ends with a request to reload once the page's own lock query does
+  not show them.
+- A start launched before the clear may still wait for the workspace lock. If the clear split the locks,
+  it gets the old lock when the old leader goes, while a new page holds the new one. That lock would
+  keep nobody out, although the start would open the new files. So a kernel Worker asks for the site's
+  OPFS root before its first Web Lock, and compares it with the present one once it holds the workspace
+  lock. If the site has another root by then, the kernel opens nothing, lets the lock go and reports
+  `storage-lost`, before its page leads. The next start in that queue does the same. This needs no
+  message, so it holds too when the old leader found the loss before it ever said `intact`, closed
+  without a word, or runs another version. Where the clear kept the locks, the roots compare equal and
+  the start goes on.
 - A parked leader holds no handles, so a new page leads after the quiet second, and the old page's
   return leaves the new files alone. Its reattach would wait for files the new leader keeps open, so
   a page shown while parked sends `probe` with an id, and a leader's `here` names the probe it
@@ -244,6 +254,10 @@ closes.
 Followers can mix an old and a new leader up while the old one is frozen or just back, because the liveness lock
 shows that a leader holds it and not which one: an old follower may view the new leader, and a new
 follower may hear the old leader last. They hold no files, and end with a request to reload.
+
+A page opened right after a clear can ask for a reload it does not need. An old leader that was busy
+during the clear may only then send the `intact` of a check from before it. The new page counts it,
+and takes itself for an old one when that leader says `lost`. A reload helps, and nothing is lost.
 
 A leader that answers and then closes before any page has left the mark looks like a page from
 before a clear. Another page that joins the workspace just then waits 5 seconds for it with
@@ -305,6 +319,12 @@ leader first serves, publishes or hears `ready`, or when a follower first attach
   the same guarantee with silence: a page that cannot prove it never goes quiet.
 - **End a new page with an error that asks to close the site's other tabs.** The user would have to
   reload after closing them. The `old-page` wait gives the same reason and goes on by itself.
+- **End a queued start by what its page hears.** A leader that closes says nothing, a frozen page hears
+  too late, and a leader of another version is not understood. Programs that lock a file others may
+  replace have the same problem, and compare the file they locked with the one at that path now.
+- **Number the checks, so that a new page can tell an old `intact`.** It spares the needless reload
+  above, but changes the messages. While old and new versions are open together, neither would
+  understand the other's `intact` and `lost`, and an old page could go on.
 - **Listen the quiet second on every start.** Only the first start after a clear can meet a page
   from before it.
 - **Look the workspace up in OPFS** to learn whether it is new. After a clear, the new page's lookup
@@ -360,7 +380,7 @@ leader first serves, publishes or hears `ready`, or when a follower first attach
   milliseconds for every open handle. Stopping the I/O Worker instead does not save that time: the
   next owner waits for the same work.
 - `meta` gains a 16-byte record after its superblocks; older volumes gain it on their first change.
-- After the site's data is cleared, every page open then needs a reload to use a workspace again,
+- After the site's data is cleared, a page open then usually needs a reload to use a workspace again,
   and a page opened later waits until they have closed the workspace's files, then 5 seconds more.
 - The first start of a workspace in a browser waits 1 second, as does the first after a clear.
 - With presence, a second tab follows the first instead of failing `WORKSPACE_BUSY`, and boots the

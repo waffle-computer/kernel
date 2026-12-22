@@ -2,10 +2,10 @@ import {
   holdWorkerExitLock,
   reportWorkerLifetime,
   WorkerLifetimeType,
-  type HoldWorkerLifetime,
 } from "../../core/worker-exit-lock.js"
 import {
   KERNEL_EXITED,
+  type HoldKernelLifetime,
   type KernelExitLockMessage,
   type KernelWorkerNotification,
   type KernelWorkerRequest,
@@ -24,10 +24,14 @@ import {
  * alive drop that lock; every message names its lock, so a client that shares this Worker with
  * an earlier one never acts on the earlier lock. A page without Web Locks never sends
  * `holdExitLock`, and nothing waits.
+ *
+ * `noteStorage` runs for a kernel that will mount a disk, before the Worker's first lock request.
+ * Noted later, the storage could be newer than the locks, and hide a clear from the kernel.
  */
 export function admitAfterExitLock(
   page: { postMessage(message: unknown): void },
   serve: (request: KernelWorkerRequest) => void,
+  noteStorage: () => void,
 ): (event: MessageEvent) => void {
   const send = (message: KernelWorkerNotification) => page.postMessage(message)
   let waiting: KernelWorkerRequest[] | undefined
@@ -57,8 +61,9 @@ export function admitAfterExitLock(
   }
 
   return (event: MessageEvent) => {
-    const message = event.data as KernelWorkerRequest | KernelExitLockMessage | HoldWorkerLifetime
+    const message = event.data as KernelWorkerRequest | KernelExitLockMessage | HoldKernelLifetime
     if (message.type === WorkerLifetimeType.HOLD) {
+      if (message.mountsDisk) noteStorage()
       // The reply is plain strings posted to this worker's own scope, which cannot throw.
       void reportWorkerLifetime(message, send)
       return

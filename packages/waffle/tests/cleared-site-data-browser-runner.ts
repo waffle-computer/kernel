@@ -14,6 +14,7 @@ import {
 import { within } from "../testing/storage-runner-request.js"
 import { CLEAR_SITE_DATA_PATH } from "../testing/storage-navigation-diagnostics.js"
 import { DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
+import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { PresenceRole } from "../vfs/ownership/presence.js"
 import { VfsErrorCode } from "../vfs/shared/error-code.js"
 import { withEngineContext } from "./fixtures/engine-context.js"
@@ -219,6 +220,61 @@ async function leaderAndFollower(site: Site): Promise<void> {
   await assertUsable(site, elected, "two tabs")
 }
 
+/**
+ * An old tab waits for the storage of a busy leader when the data is cleared, and then that leader
+ * closes. Where the clear split the locks, the old tab asks for a reload instead of leading on the
+ * new files, which would keep them from every new tab. Otherwise it leads, and a new tab follows.
+ */
+async function queuedBehindOldLeader(site: Site): Promise<void> {
+  const leader = await openLeader(site)
+  await write(leader, "/before.txt", "before")
+  const queued = await openReadyPage(site.context, site.origin)
+  await keepBusy(leader)
+  await joinNamed(queued, WORKSPACE)
+  await waitFor(queued, () => waitsForStorage(queued), Boolean, "the old tab waits for the storage")
+  await site.clear(queued)
+  await closeWithinLimit(leader)
+  const { state } = await waitFor(
+    queued,
+    () => snapshot(queued),
+    (seen) => seen.state.role === PresenceRole.Leader || seen.state.role === PresenceRole.Ended,
+    "the old tab leads or ends",
+  )
+  if (state.role === PresenceRole.Ended) {
+    await assertOutdated(queued, 1, "The queued tab")
+    await assertUsable(site, await openLeader(site), "after a queued tab")
+    await closeWithinLimit(queued)
+    return
+  }
+  await assertAdmitted(site, queued)
+}
+
+/** `queued` leads although the data was cleared while it waited: a new tab must see its locks. */
+async function assertAdmitted(site: Site, queued: Page): Promise<void> {
+  await waitForSettled(queued, PresenceRole.Leader)
+  const next = await openReadyPage(site.context, site.origin)
+  await joinNamed(next, WORKSPACE)
+  await waitForSettled(next, PresenceRole.Follower)
+  await closeWithinLimit(next)
+  await assertUsable(site, queued, "led by a queued tab")
+}
+
+/** `page` answers nobody for longer than the case runs. It closes all the same. */
+function keepBusy(page: Page): Promise<unknown> {
+  return page.evaluate(
+    (ms) => (globalThis as unknown as PageHandle).__waffleWorkspacePresence.busy(ms, ms),
+    CLEAR_CAP_MS,
+  )
+}
+
+/** A kernel Worker of the site waits for the workspace lock. */
+function waitsForStorage(page: Page): Promise<boolean> {
+  return page.evaluate(async (name) => {
+    const { pending = [] } = await navigator.locks.query()
+    return pending.some((lock) => lock.name === name)
+  }, workspaceLockName(WORKSPACE))
+}
+
 /** A second clear, once right after the first and once under the storage made since. */
 async function clearedTwice(site: Site): Promise<void> {
   const page = await openLeader(site)
@@ -236,6 +292,7 @@ const CASES = [
   closedThenReopened,
   openedBesideOldTab,
   leaderAndFollower,
+  queuedBehindOldLeader,
   clearedTwice,
 ]
 

@@ -43,7 +43,8 @@ import { TmpfsBudget, TmpfsDriver } from "../tmpfs.js"
 import { VfsKernelDispatcher } from "../transport/kernel-dispatcher.js"
 import { RelayTargetKind, type EndpointRelayServer } from "../transport/kernel-ops-relay.js"
 import { LaneSupervisor } from "../transport/supervisor.js"
-import type { OwnerLossReason, StorageErrorDetail } from "../runtime-error.js"
+import { OwnerLossReason, type StorageErrorDetail } from "../runtime-error.js"
+import { requireOpfsRoot } from "../diskfs/storage-availability.js"
 import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../diskfs/opfs-messages.js"
 import {
   type ContextKey,
@@ -101,6 +102,7 @@ import {
   reportPageReplyFailure,
   type HandledRequest,
 } from "./page-replies.js"
+import { VfsOwnerLostError } from "../shared/owner-lost.js"
 import { RuntimeStartupStage } from "../shared/startup-stage.js"
 import {
   KernelRequestType,
@@ -324,6 +326,8 @@ export class VfsKernelWorkerHost {
    * volume's storage was lost, which the page also hears as a loss, and not when its I/O Worker was.
    */
   private startupLoss: { readonly error: Error; readonly reason?: OwnerLossReason } | undefined
+  /** The site's OPFS root as this kernel first saw it, no newer than its Web Locks. */
+  private lockRoot: Promise<FileSystemDirectoryHandle> | undefined
   /** Join every admitted host request and every admitted guest lane request. */
   private readonly joinAdmitted: () => Promise<void>
   private readonly parkBudgetMs: number
@@ -1242,12 +1246,25 @@ export class VfsKernelWorkerHost {
       }
       if (this.startupLoss) throw this.startupLoss.error
     } catch (error) {
+      if (error instanceof VfsOwnerLostError)
+        this.startupLoss ??= { error, reason: OwnerLossReason.StorageLost }
       const loss = this.startupLoss
       const failure = await this.retireFailedInit(loss?.error ?? error)
       if (loss?.reason) this.reportStartupLoss(failure.message, loss.reason)
       throw failure
     }
     this.initialized = true
+  }
+
+  /**
+   * The site's OPFS root, asked for once: before this Worker's first Web Lock where the page says
+   * the kernel will mount a disk, else at the first disk mount. Awaited once a workspace lock is held.
+   */
+  firstOpfsRoot(): Promise<FileSystemDirectoryHandle> {
+    if (this.lockRoot) return this.lockRoot
+    this.lockRoot = requireOpfsRoot()
+    this.lockRoot.catch(() => {})
+    return this.lockRoot
   }
 
   /** Let go of what a failed `init` mounted; returns `failure`, naming a cleanup that failed too. */
@@ -1364,6 +1381,7 @@ export class VfsKernelWorkerHost {
       openSignal,
       (id) => this.page.completeCatalogPublication(id, openSignal),
       report && (() => report({ stage: RuntimeStartupStage.LockWaiting })),
+      this.firstOpfsRoot(),
     )
     report?.({ stage: RuntimeStartupStage.LockAcquired })
     let opened: OpenedDisk | undefined
@@ -1692,10 +1710,14 @@ export function installVfsKernelWorker(
   const post = (response: KernelWorkerResponse, transfer?: Transferable[]) => {
     scope.postMessage(response, transfer ?? [])
   }
-  scope.onmessage = admitAfterExitLock(scope, (req) => {
-    void host
-      .handleRequest(req, (handled) => postPageReply(post, req, handled))
-      .catch(reportPageReplyFailure)
-  })
+  scope.onmessage = admitAfterExitLock(
+    scope,
+    (req) => {
+      void host
+        .handleRequest(req, (handled) => postPageReply(post, req, handled))
+        .catch(reportPageReplyFailure)
+    },
+    () => void host.firstOpfsRoot(),
+  )
   return host
 }

@@ -7,7 +7,6 @@ import { objectFreeze } from "../../proc/intrinsics/core.js"
 import {
   bunWorkers,
   WorkerLifetimeType,
-  type HoldWorkerLifetime,
   type WorkerLifetimeReply,
 } from "../../core/worker-exit-lock.js"
 import { LifetimeAnchors, lifetimeLocks } from "../../core/lifetime.js"
@@ -26,15 +25,16 @@ import type {
   RuntimeViewGrants,
 } from "../public/types.js"
 import { isContextKey, type CreatorLane } from "../transport/lane-layout.js"
-import type {
-  ContextKey,
-  BytePath,
-  CallerContext,
-  MountInfo,
-  RootOptions,
-  SyncResult,
-  VolumeId,
-  PendingHandler,
+import {
+  DriverKind,
+  type ContextKey,
+  type BytePath,
+  type CallerContext,
+  type MountInfo,
+  type RootOptions,
+  type SyncResult,
+  type VolumeId,
+  type PendingHandler,
 } from "../types.js"
 import {
   OpfsLeaseEvent,
@@ -68,6 +68,7 @@ import {
   type KernelWorkerNotification,
   type OwnedKernelInit,
   KERNEL_EXITED,
+  type HoldKernelLifetime,
   type KernelExitLockMessage,
   KernelRequestType,
   type KernelWorkerRequest,
@@ -173,6 +174,10 @@ function publicKernelConfig(
 
 /** Delivery state for the owning filesystem, including a possibly delivered wrapper post. */
 export let kernelInitSent: (client: VfsWorkerHostClient | undefined) => boolean
+
+function hasDisk({ mounts }: Pick<KernelWorkerInitConfig, "mounts">): boolean {
+  return mounts.some(({ type }) => type === DriverKind.DISKFS)
+}
 
 /**
  * Page-side async client for `VfsKernelWorker` (never blocks UI thread, owns no FS tree).
@@ -569,8 +574,8 @@ export class VfsWorkerHostClient extends HostPathRequests {
    * Caller-owned clients use a withdrawable loss notification. A browser facade owns the
    * Worker's backing and needs the stronger lifetime proof before it mints its first request.
    */
-  private watchExit(): void {
-    if (this.ownedLocks) return this.watchLifetime(this.ownedLocks)
+  private watchExit(mountsDisk: boolean): void {
+    if (this.ownedLocks) return this.watchLifetime(this.ownedLocks, mountsDisk)
     const locks = lifetimeLocks()
     if (!locks) return
     const name = `waffle-vfs-kernel-exit-${crypto.randomUUID()}`
@@ -591,7 +596,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
     void locks.request(name, { signal: watch.withdraw.signal }, exited).catch(() => {})
   }
 
-  private watchLifetime(locks: LockManager): void {
+  private watchLifetime(locks: LockManager, mountsDisk: boolean): void {
     const anchors = new LifetimeAnchors(locks, "waffle-vfs-kernel")
     const ready = Promise.withResolvers<void>()
     const exited = Promise.withResolvers<void>()
@@ -601,7 +606,8 @@ export class VfsWorkerHostClient extends HostPathRequests {
       this.worker.postMessage({
         type: WorkerLifetimeType.HOLD,
         arm: anchors.arm,
-      } satisfies HoldWorkerLifetime)
+        mountsDisk,
+      } satisfies HoldKernelLifetime)
     } catch (error) {
       anchors.release()
       throw error
@@ -824,7 +830,8 @@ export class VfsWorkerHostClient extends HostPathRequests {
   ): StartedKernelClient {
     const opfs = owner ?? runtimeOpfsIoHost.owner()
     const client = new VfsWorkerHostClient(worker, retainExitWatch, opfs, locks)
-    client.watchExit()
+    // A caller's own config is read only once a throwing getter can reject `ready`.
+    client.watchExit(retainExitWatch && hasDisk(config))
     const transfer: MessagePort[] = []
     const init = async () => {
       // Option getters may throw. Reject ready while the unsent ports still belong to us.
