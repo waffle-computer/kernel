@@ -1,4 +1,4 @@
-import type { DiskFile } from "../src/shared/space.ts"
+import type { DiskFile } from "../src/shared/disk-file.ts"
 
 const SECTOR = 512
 /** A file that can crash: any of the sectors written since the last flush may be lost. */
@@ -38,6 +38,7 @@ export class MemoryFile implements DiskFile {
     other.set(this.data.subarray(0, size))
     this.data = other
   }
+  close(): void {}
   /** What a new page could find. `keep` says which unflushed sectors made it. */
   crashed(keep: (sector: number) => boolean): MemoryFile {
     const after = new MemoryFile()

@@ -1,12 +1,13 @@
 import { FileType, ROOT_INO } from "../store.ts"
 import { SharedDisk, slotOf } from "./disk.ts"
+import type { DiskFile } from "./disk-file.ts"
 import { DIRECT_PAGES, Head, InodeField as I, type Layout, NO_CUT, PAGE, PAGE_WORDS, PageField as P } from "./layout.ts"
 import { checksum } from "./log-file.ts"
 import { Places } from "./places.ts"
 import { everyFresh, type Replay, replay, type SavedName } from "./records.ts"
 import { newMark, readRoots, SegmentLog, writeRoot } from "./segment-log.ts"
 import { SharedStore } from "./shared-store.ts"
-import { type DiskFile, SEGMENT, Space } from "./space.ts"
+import { SEGMENT, Space } from "./space.ts"
 
 /**
  * The disk Worker's part of opening a volume, which is one file: fill `memory` from it, or make it new. Reads the

@@ -1,14 +1,6 @@
 import { Errno } from "../store.ts"
+import type { DiskFile } from "./disk-file.ts"
 import { PAGE } from "./layout.ts"
-
-/** The part of `FileSystemSyncAccessHandle` a volume uses. */
-export interface DiskFile {
-  read(into: Uint8Array, options: { at: number }): number
-  write(from: Uint8Array, options: { at: number }): number
-  flush(): void
-  getSize(): number
-  truncate(size: number): void
-}
 
 export const SEGMENT_BLOCKS = 256
 export const SEGMENT = SEGMENT_BLOCKS * PAGE
