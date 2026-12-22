@@ -79,6 +79,7 @@ class PageOpfsWorker implements PageOpfsIo {
   private readonly control: MessageChannel
   private readonly retireFailedSignal = Promise.withResolvers<void>()
   private readonly target: Worker
+  private readonly storageCalls: SharedArrayBuffer | undefined
   private worker: Worker | undefined
   private portAttached = false
   private lifetimeLost = false
@@ -97,6 +98,7 @@ class PageOpfsWorker implements PageOpfsIo {
     private readonly onStopping?: () => void,
   ) {
     this.target = launch(source)
+    this.storageCalls = source.storageCalls?.()
     this.worker = this.target
     this.trims = new MessageChannelConstructor()
     this.io = new MessageChannelConstructor()
@@ -226,10 +228,10 @@ class PageOpfsWorker implements PageOpfsIo {
 
   private attachPort(worker: Worker): void {
     if (this.portAttached || this.worker !== worker) return
-    worker.postMessage({ type: OpfsMessage.ATTACH, port: this.io.port2, trims: this.trims.port2 }, [
-      this.io.port2,
-      this.trims.port2,
-    ])
+    const { port2: port } = this.io
+    const { port2: trims } = this.trims
+    const { storageCalls } = this
+    worker.postMessage({ type: OpfsMessage.ATTACH, port, trims, storageCalls }, [port, trims])
     this.portAttached = true
   }
 
@@ -367,6 +369,8 @@ export interface OpfsSource {
   readonly opfsIo?: () => Worker
   readonly limit?: number
   readonly locks?: LockManager
+  /** Where each Worker counts its settled storage calls. */
+  readonly storageCalls?: () => SharedArrayBuffer
   /** Reclaims a speculative Worker slot on `QuotaExceededError`; resolves true if a slot freed. */
   readonly reclaimWorkerSlot?: () => Promise<boolean>
 }

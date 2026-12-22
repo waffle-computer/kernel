@@ -220,8 +220,6 @@ export interface OpfsVolumeHost {
   readonly handoffMs: number
   /** Tell the page the kernel took over the lease. */
   accept(leaseId: number): void
-  /** The volume's I/O Worker answered a request or reported progress inside one. */
-  progressed(): void
   /** Whether a mount that closes with `closeDisk` is already retiring. */
   retiring(closeDisk: () => Promise<void>): boolean
   /**
@@ -319,7 +317,6 @@ export async function openOpfsVolume(
       handoffMs: host.handoffMs,
       ...(onHandoffWait ? { onHandoffWait } : {}),
       onStorageLost,
-      onProgress: () => host.progressed(),
       signal,
     })
   } catch (error) {

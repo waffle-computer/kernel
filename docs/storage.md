@@ -134,21 +134,22 @@ retires a runtime's guest lanes, so those guests see `OWNER_LOST`. Watch reads e
 an ended watch included, and a watch opened later ends at once. Once the page's own work is done,
 the kernel also interrupts any guest still waiting on a pipe, terminal or socket, so a filesystem
 used without a runtime ends those waits too. From then on the kernel may go
-`filesystem.shutdownTimeoutMs` (default 10,000 ms) without the page hearing from it while any
-request waits on it. Each answer restarts that time, and so does each report of storage progress, so
-a slow disk can take longer in all. A volume's I/O Worker reports as storage calls finish, such as
-opening, writing, flushing or closing a file, but at most once every 100 ms. The silence the page
-measures can therefore start up to 100 ms before a call does. Waits on guest code, such as an open
-filesystem section, never count. A kernel the page hears nothing from for that long, or one that
-cannot be sent that first request, is stopped, which releases its workspace locks, and `dispose()`
-rejects saying writes it had not synced may be lost. That includes a single storage call that takes
-about as long as the limit: the page cannot tell a slow call from a stuck one. Raise the limit well
-above the longest call of such a disk. It takes a number of milliseconds from 0 to 2,147,483,647, the
+`filesystem.shutdownTimeoutMs` (default 10,000 ms) without answering and without finishing a storage
+call while any request waits on it. Each answer restarts that time. So does each storage call that
+finishes, such as opening, writing, flushing or closing a file, whether it succeeds or fails, so a
+slow disk can take longer in all. The page looks for finished calls ten times per limit, so it can
+stop a stuck kernel up to a tenth of the limit late, but never because of a call shorter than the
+limit. Waits on guest code, such as an open filesystem section, never count. A kernel that stays
+silent for that long, or one that cannot be sent that first request, is stopped, which releases its
+workspace locks, and `dispose()` rejects saying writes it had not synced may be lost. That includes a
+single storage call that takes longer than the limit: the page cannot tell a slow call from a stuck
+one. Raise the limit for such a disk. It takes a number of milliseconds from 0 to 2,147,483,647, the
 longest delay a timer honors; anything else, `null` included, fails `EINVAL`.
 
-Work that disposal does not wait for must not hide a stuck volume behind its own progress. So once
-disposal begins, a background save that fails is not tried again, and the filesystem of every
-runtime view is revoked. Each volume's final sync still saves what is left, or `dispose()` reports it.
+Storage calls that disposal does not wait for must not hide a stuck volume for ever. So once disposal
+begins, the filesystem of every runtime view is revoked, and a volume whose background save failed
+retries it once more. That retry does not wait for other volumes. Each volume's final sync still saves
+what is left, or `dispose()` reports it.
 
 After a volume's final commit, its OPFS handles go with its I/O Worker. The page stops that Worker
 and releases the workspace lock only once the Worker's exit is proven. Firefox can finish freeing

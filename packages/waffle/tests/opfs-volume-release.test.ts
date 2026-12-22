@@ -395,7 +395,6 @@ async function kernelVolume(reply: string, workspace: string) {
     ownerRuntimeId: 1,
     handoffMs: 0,
     accept() {},
-    progressed() {},
     retiring: () => false,
     lost() {},
   }

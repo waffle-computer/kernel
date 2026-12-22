@@ -2,7 +2,6 @@ import { afterEach, expect, test } from "bun:test"
 import { createSharedFilesystemWith, type SharedFilesystem } from "../browser/shared-fs.js"
 import { isDiskfsOpfsExtentName } from "../vfs/diskfs/opfs-layout.js"
 import { connectRuntimeView } from "../vfs/public/view.js"
-import { STORAGE_PROGRESS_EVENT, type KernelWorkerNotification } from "../vfs/worker/protocol.js"
 import { createBrowserWorkspacesApi } from "../workspaces.js"
 import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import { manualClock } from "./fixtures/manual-clock.js"
@@ -13,6 +12,8 @@ const LIMIT_MS = 10_000
 /** Two of these outlast the limit; one does not. */
 const SLOW_CALL_MS = 6_000
 const FILE = "/saved.txt"
+/** The page reads the storage call count this often, so a stop can come this much after the limit. */
+const READ_MS = LIMIT_MS / 10
 
 const teardown: (() => unknown)[] = []
 afterEach(async () => {
@@ -31,7 +32,7 @@ function slowDisk() {
   /** A storage call that takes `ms`, during which the page and the kernel go on running. */
   const call = async (ms: number): Promise<void> => {
     await messagesArrive()
-    time.advance(ms)
+    for (let passed = 0; passed < ms; passed += READ_MS) time.advance(READ_MS)
   }
   return { time, storage, call }
 }
@@ -46,30 +47,23 @@ function openFilesystem(
   { clock }: ReturnType<typeof manualClock>,
   { limitMs = LIMIT_MS, workspaces }: OpenOptions = {},
 ) {
-  const progress: KernelWorkerNotification[] = []
   let stops = 0
-  class ObservedKernel extends kernelWorkerClass({
+  const Kernel = kernelWorkerClass({
     onStop: () => stops++,
     host: { backgroundSyncClock: clock },
-  }) {
-    override deliver(data: unknown): void {
-      const event = data as KernelWorkerNotification
-      if (event.type === STORAGE_PROGRESS_EVENT) progress.push(event)
-      super.deliver(data)
-    }
-  }
+  })
   const filesystem = createSharedFilesystemWith(
     {
       storage: "opfs",
       ...(workspaces ? { mounts: twoVolumes(workspaces) } : { name: "slow" }),
       shutdownTimeoutMs: limitMs,
-      worker: () => new ObservedKernel() as unknown as Worker,
-      opfsIo: () => new TestOpfsWorker(clock.now).asWorker(),
+      worker: () => new Kernel() as unknown as Worker,
+      opfsIo: () => new TestOpfsWorker().asWorker(),
     },
     { shutdownClock: clock },
   )
   teardown.push(() => filesystem.dispose().catch(() => {}))
-  return { filesystem, progress, stops: () => stops }
+  return { filesystem, stops: () => stops }
 }
 
 const twoVolumes = ([first, second]: readonly [string, string]) =>
@@ -87,18 +81,15 @@ function failureOf(filesystem: SharedFilesystem): Promise<unknown> {
 
 test("a disk that needs longer than the limit in all, but not for one call, saves at disposal", async () => {
   const { time, storage, call } = slowDisk()
-  const { filesystem, progress } = openFilesystem(time)
+  const { filesystem } = openFilesystem(time)
   await filesystem.ready()
   storage.hooks.onGetFile = () => call(SLOW_CALL_MS)
   storage.hooks.onOpenSyncAccessHandle = () => call(SLOW_CALL_MS)
   await filesystem.writeFile(FILE, "saved")
-  // Until disposal nothing times the kernel, so progress stays inside it.
-  expect(progress).toEqual([])
 
   const started = time.clock.now()
   await filesystem.dispose()
   expect(time.clock.now() - started).toBeGreaterThan(LIMIT_MS)
-  expect(progress.length).toBeGreaterThan(0)
 
   storage.hooks.onGetFile = undefined
   storage.hooks.onOpenSyncAccessHandle = undefined
@@ -108,7 +99,7 @@ test("a disk that needs longer than the limit in all, but not for one call, save
   await reopened.dispose()
 })
 
-test("a disk that stops after some progress fails disposal once the limit passes", async () => {
+test("a disk that stops after some calls fails disposal once the limit passes", async () => {
   const { time, storage, call } = slowDisk()
   const { filesystem, stops } = openFilesystem(time)
   await filesystem.ready()
@@ -124,12 +115,13 @@ test("a disk that stops after some progress fails disposal once the limit passes
   await stuck.promise
   await messagesArrive()
 
-  time.advance(LIMIT_MS - 1)
+  for (let passed = READ_MS; passed < LIMIT_MS; passed += READ_MS) time.advance(READ_MS)
   await messagesArrive()
   expect(settled).toBe(false)
   expect(stops()).toBe(0)
 
-  time.advance(1)
+  time.advance(READ_MS)
+  time.advance(READ_MS)
   expect(await failure).toMatchObject({
     code: "OWNER_LOST",
     message: expect.stringMatching(/writes it had not synced may be lost/),
@@ -142,7 +134,7 @@ test("one storage call longer than the limit fails disposal, though it would hav
   const { filesystem } = openFilesystem(time)
   await filesystem.ready()
   await filesystem.writeFile(FILE, "unsaved")
-  storage.hooks.onOpenSyncAccessHandle = () => call(LIMIT_MS)
+  storage.hooks.onOpenSyncAccessHandle = () => call(LIMIT_MS + 2 * READ_MS)
   expect(await failureOf(filesystem)).toMatchObject({ code: "OWNER_LOST" })
 })
 
@@ -162,7 +154,7 @@ async function firstVolumeStuck() {
   const second = (await api.create({ name: "second" })).id
   const open = () =>
     openFilesystem(time, { limitMs: PATIENT_LIMIT_MS, workspaces: [first, second] })
-  const { filesystem, progress, stops } = open()
+  const { filesystem, stops } = open()
   await filesystem.ready()
   await filesystem.writeFile(FILE, "first")
   const lookup = Promise.withResolvers<void>()
@@ -191,7 +183,16 @@ async function firstVolumeStuck() {
     lookup.resolve()
     await syncing
   }
-  return { second, storage, filesystem, progress, stops, open, run, answer }
+  return { second, storage, filesystem, stops, open, run, answer }
+}
+
+/** What the second volume holds when the workspaces are opened again. */
+async function savedInSecond(open: () => ReturnType<typeof openFilesystem>): Promise<string> {
+  const { filesystem } = open()
+  await filesystem.ready()
+  const saved = await filesystem.readFile(SECOND_FILE)
+  await filesystem.dispose()
+  return new TextDecoder().decode(saved)
 }
 
 /** Refuse every write to a volume's extents, as a full site does, and count them. */
@@ -220,7 +221,7 @@ test("saves that keep failing on one volume do not keep disposal waiting for a s
 })
 
 test("a runtime view that keeps writing does not keep disposal waiting for a stuck volume", async () => {
-  const { filesystem, progress, stops, run } = await firstVolumeStuck()
+  const { filesystem, stops, run } = await firstVolumeStuck()
   const root = await filesystem.root("/second")
   const view = await connectRuntimeView(
     filesystem.createViewPort({ filesystem: { root, writable: true } }),
@@ -240,8 +241,7 @@ test("a runtime view that keeps writing does not keep disposal waiting for a stu
   expect(settled).toBe(true)
   expect(await failure).toMatchObject({ code: "OWNER_LOST" })
   expect(stops()).toBe(1)
-  // The writes from before disposal were saved, and the view was told it ended.
-  expect(progress.length).toBeGreaterThan(0)
+  // The view was told it ended.
   expect(refusal).toMatchObject({ code: "OWNER_LOST" })
 })
 
@@ -253,11 +253,39 @@ test("a healthy volume still saves in the background while disposal waits on a s
   await run(6 * PATIENT_LIMIT_MS, () => settled)
   expect(await failure).toMatchObject({ code: "OWNER_LOST" })
   await answer()
+  expect(await savedInSecond(open)).toBe("second")
+})
 
-  const reopened = open().filesystem
-  await reopened.ready()
-  expect(new TextDecoder().decode(await reopened.readFile(SECOND_FILE))).toBe("second")
-  await reopened.dispose()
+test("a volume that can save again before disposal does so beside a stuck one", async () => {
+  const { storage, filesystem, open, run, answer } = await firstVolumeStuck()
+  const refused = refuseWrites(storage.hooks)
+  await run(10 * STEP_MS, () => refused() > 0)
+  expect(refused()).toBeGreaterThan(0)
+  await messagesArrive()
+  storage.hooks.write = undefined
+
+  let settled = false
+  const failure = failureOf(filesystem).finally(() => (settled = true))
+  await messagesArrive()
+  await run(6 * PATIENT_LIMIT_MS, () => settled)
+  expect(await failure).toMatchObject({ code: "OWNER_LOST" })
+  await answer()
+  expect(await savedInSecond(open)).toBe("second")
+})
+
+test("a save that fails once during disposal is tried again beside a stuck volume", async () => {
+  const { storage, filesystem, open, run, answer } = await firstVolumeStuck()
+  const refused = refuseWrites(storage.hooks)
+  let settled = false
+  const failure = failureOf(filesystem).finally(() => (settled = true))
+  await messagesArrive()
+  await run(10 * STEP_MS, () => refused() > 0)
+  expect(refused()).toBeGreaterThan(0)
+  storage.hooks.write = undefined
+  await run(6 * PATIENT_LIMIT_MS, () => settled)
+  expect(await failure).toMatchObject({ code: "OWNER_LOST" })
+  await answer()
+  expect(await savedInSecond(open)).toBe("second")
 })
 
 test("a save that failed after disposal began is made by the final sync once there is room", async () => {

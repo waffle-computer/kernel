@@ -1632,3 +1632,62 @@ test("syncBackground rejects with fault and rolls back when volume is both holdi
     await diskB.close()
   }
 })
+
+/** A disk whose saves fail, one at a time, when the test says so. */
+function failingDisk() {
+  const clock = new ControlledSyncClock()
+  const driver: BackgroundSyncDriver = {
+    awaitsRetry: true,
+    hasPendingWrites: true,
+    isHolding: false,
+    isWorkingEpoch: () => false,
+  }
+  const saves: (() => void)[] = []
+  const scheduler = new BackgroundSyncScheduler(
+    {
+      canSync: () => true,
+      isParked: () => false,
+      isOwnedDriver: () => true,
+      ownedDrivers: () => [driver],
+      syncDriver: () =>
+        new Promise((_, reject) => saves.push(() => reject(new Error("still no room")))),
+      syncPressureEpoch: async () => undefined,
+    },
+    clock,
+  )
+  const fail = async (save: number) => {
+    saves[save]!()
+    await settleAsyncWork()
+  }
+  return { clock, driver, saves, scheduler, fail }
+}
+
+test("shutdown makes a waiting retry at once, and no more after it fails", async () => {
+  const { clock, driver, saves, scheduler, fail } = failingDisk()
+  scheduler.noteChange(driver, false)
+  expect(saves).toHaveLength(0)
+  scheduler.beginLastRetries()
+  await clock.advanceBy(0)
+  expect(saves).toHaveLength(1)
+  await fail(0)
+  scheduler.noteChange(driver, false)
+  await clock.advanceBy(10 * MAX_COMMIT_RETRY_MS)
+  expect(saves).toHaveLength(1)
+  expect(clock.pendingCount).toBe(0)
+})
+
+test("a retry running when shutdown begins gets its last one without the long backoff", async () => {
+  const { clock, driver, saves, scheduler, fail } = failingDisk()
+  scheduler.noteChange(driver, false)
+  while (saves.length < 7) {
+    await clock.advanceBy(MAX_COMMIT_RETRY_MS)
+    if (saves.length < 7) await fail(saves.length - 1)
+  }
+  scheduler.beginLastRetries()
+  await fail(6)
+  await clock.advanceBy(2 * FIRST_COMMIT_RETRY_MS)
+  expect(saves).toHaveLength(8)
+  await fail(7)
+  await clock.advanceBy(10 * MAX_COMMIT_RETRY_MS)
+  expect(saves).toHaveLength(8)
+})

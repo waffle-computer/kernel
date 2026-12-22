@@ -241,7 +241,7 @@ export class FilesystemBuffers {
     for (const charge of this.charges) charge.unproven()
   }
 
-  /** Allocate the four per-filesystem shared control backings under this buffer set's charges. */
+  /** Allocate the per-filesystem shared control backings under this buffer set's charges. */
   createCoreBackings(): SharedFilesystemCoreBackings {
     const control = this.allocator("control")
     return {
@@ -249,6 +249,7 @@ export class FilesystemBuffers {
       ownerStates: createOwnerStatesBuffer(this.allocator("owner-states")),
       rootRevocation: control(VFS_CELL_BYTES),
       eventNotify: control(EVENT_NOTIFY_BYTES),
+      storageCalls: control(Int32Array.BYTES_PER_ELEMENT),
     }
   }
 }
@@ -258,6 +259,8 @@ export interface SharedFilesystemCoreBackings {
   readonly ownerStates: SharedArrayBuffer
   readonly rootRevocation: SharedArrayBuffer
   readonly eventNotify: SharedArrayBuffer
+  /** The filesystem's OPFS I/O Workers count their settled storage calls here. */
+  readonly storageCalls: SharedArrayBuffer
 }
 
 /**

@@ -1,4 +1,5 @@
 import { CONTENTION_PROBE_PREFIX } from "./opfs-layout.js"
+import { countedHandle, settled } from "./storage-calls.js"
 import {
   domErrorName,
   requireOpfsRoot,
@@ -27,31 +28,25 @@ export type ContentionName = string | undefined
 /**
  * Learn how this engine reports contention: hold one sync handle on a fresh scratch file and try
  * a second. It runs in place of an open that just failed, on that open's handle permit. Any
- * failure, including removing the scratch file, rejects. `finished` hears of each call.
+ * failure, including removing the scratch file, rejects.
  */
-export async function probeContentionName(finished?: () => void): Promise<ContentionName> {
+export async function probeContentionName(): Promise<ContentionName> {
   const root = await requireOpfsRoot("OPFS storage is unavailable")
-  finished?.()
   const name = `${CONTENTION_PROBE_PREFIX}${crypto.randomUUID()}`
-  const file = await root.getFileHandle(name, { create: true })
-  finished?.()
+  const file = await settled(root.getFileHandle(name, { create: true }))
   try {
     requireSyncAccessHandleCapable(file)
-    const held = await file.createSyncAccessHandle()
-    finished?.()
+    const held = countedHandle(await settled(file.createSyncAccessHandle()))
     try {
-      return await file.createSyncAccessHandle().then(
+      return await settled(file.createSyncAccessHandle()).then(
         (second) => void second.close(),
         (error: unknown) => domErrorName(error),
       )
     } finally {
-      finished?.()
       held.close()
-      finished?.()
     }
   } finally {
-    await root.removeEntry(name)
-    finished?.()
+    await settled(root.removeEntry(name))
   }
 }
 
@@ -72,7 +67,7 @@ export async function classifyOpenFailure(
   if (name === "NotReadableError") return OpenFailure.TRANSIENT
   if (name !== "InvalidStateError") return OpenFailure.FATAL
   if ((await contention()) !== name) return OpenFailure.FAILED
-  const readable = await file.getFile().then(
+  const readable = await settled(file.getFile()).then(
     () => true,
     () => false,
   )

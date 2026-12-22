@@ -10,8 +10,6 @@ export const OpfsMessage = {
   FAULT_OBSERVED: "fault-observed",
   /** I/O Worker to its disk: a sync handle open found its file held and is waiting. */
   HANDOFF_WAIT: "handoff-wait",
-  /** I/O Worker to its disk: a storage call finished inside a request that is still running. */
-  PROGRESS: "storage-progress",
   /** Disk to I/O Worker, outside the request FIFO: stop every handoff wait, now and later. */
   HANDOFF_ABORT: "handoff-abort",
   RETIRE: "retire",
@@ -32,18 +30,11 @@ export interface OpfsTrim {
 export type OpfsNotice =
   | { readonly type: typeof OpfsMessage.FAULTED; readonly message: string }
   | { readonly type: typeof OpfsMessage.HANDOFF_WAIT; readonly detail: StorageErrorDetail }
-  | { readonly type: typeof OpfsMessage.PROGRESS }
 
 /** What a disk sends its I/O Worker besides requests. */
 export type OpfsDiskSignal =
   | { readonly type: typeof OpfsMessage.FAULT_OBSERVED }
   | { readonly type: typeof OpfsMessage.HANDOFF_ABORT }
-
-/**
- * How long an I/O Worker works on one request before a finished storage call is worth a message.
- * Requests on a fast disk end sooner and send none.
- */
-export const OPFS_PROGRESS_MS = 100
 
 export const META_ONLY_OPFS_HANDLES = 1
 export const MIN_RUNTIME_OPFS_HANDLES = 2

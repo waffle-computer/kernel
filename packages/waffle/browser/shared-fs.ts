@@ -379,6 +379,7 @@ export class SharedFilesystem {
     )
     this.shutdownTracker = new ShutdownDeadlineTracker(
       timeoutOption("shutdownTimeoutMs", options.shutdownTimeoutMs, DEFAULT_SHUTDOWN_TIMEOUT_MS),
+      () => Atomics.load(new Int32Array(this.coreBackings.storageCalls), 0),
       strategies?.shutdownClock,
     )
     // Read once, before any Worker exists: a getter that throws then owns nothing to stop.
@@ -423,6 +424,7 @@ export class SharedFilesystem {
     const opfsIo = runtimeOpfsIoHost.owner({
       worker: workerSource,
       opfsIo: options.opfsIo,
+      storageCalls: () => this.coreBackings.storageCalls,
       ...(reclaimWorkerSlot ? { reclaimWorkerSlot } : {}),
     })
     let mounts: ReturnType<typeof kernelMounts>

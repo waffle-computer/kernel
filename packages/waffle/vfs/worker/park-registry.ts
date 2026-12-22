@@ -415,34 +415,55 @@ export class SiblingLaneMap {
 }
 
 export interface ShutdownClock {
+  now(): number
   /** Run `fire` once after `delayMs`; the returned function cancels it. */
   after(delayMs: number, fire: () => void): () => void
 }
 
 const HOST_SHUTDOWN_CLOCK: ShutdownClock = {
+  now: () => performance.now(),
   after(delayMs, fire) {
     const timer = setTimeout(fire, delayMs)
     return () => clearTimeout(timer)
   },
 }
 
-/** Bounds how long the page may hear nothing from the kernel while disposal waits on it. */
+/** How many times the page reads the storage call count before the limit passes. */
+const READS_PER_LIMIT = 10
+
+/**
+ * Bounds how long the kernel may go silent, with no storage call settling, while disposal waits on
+ * it. A settled call is noticed at the next read, so a stuck kernel may last a tenth over the limit.
+ */
 export class ShutdownDeadlineTracker {
   private cancel: (() => void) | undefined
   loss: VfsOwnerLostError | undefined
 
   constructor(
     private readonly timeoutMs: number,
+    /** How many storage calls have settled so far. */
+    private readonly storageCalls: () => number,
     private readonly clock: ShutdownClock = HOST_SHUTDOWN_CLOCK,
   ) {}
 
   arm(canArm: boolean, onTimeout: (loss: VfsOwnerLostError) => void): void {
     if (this.cancel || !canArm) return
-    this.cancel = this.clock.after(this.timeoutMs, () => {
+    this.wait(this.clock.now(), this.storageCalls(), onTimeout)
+  }
+
+  /** Nothing was heard since `since`, when `seen` storage calls had settled. */
+  private wait(since: number, seen: number, onTimeout: (loss: VfsOwnerLostError) => void): void {
+    const left = since + this.timeoutMs - this.clock.now()
+    const next = Math.min(left, this.timeoutMs / READS_PER_LIMIT)
+    this.cancel = this.clock.after(next, () => {
       this.cancel = undefined
+      const calls = this.storageCalls()
+      const now = this.clock.now()
+      if (calls !== seen) return this.wait(now, calls, onTimeout)
+      if (now - since < this.timeoutMs) return this.wait(since, seen, onTimeout)
       this.loss = new VfsOwnerLostError(
-        `VFS kernel answered nothing and reported no storage progress for ${this.timeoutMs} ms ` +
-          "while disposal waited on it, so the page stops it; writes it had not synced may be lost",
+        `VFS kernel answered nothing and no storage call finished for ${this.timeoutMs} ms while ` +
+          "disposal waited on it, so the page stops it; writes it had not synced may be lost",
       )
       onTimeout(this.loss)
     })

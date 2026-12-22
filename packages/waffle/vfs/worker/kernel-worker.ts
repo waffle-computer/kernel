@@ -111,7 +111,6 @@ import {
   OpfsLeaseEvent,
   ProducerMemoryEventType,
   STARTUP_STAGE_EVENT,
-  STORAGE_PROGRESS_EVENT,
   SignalfdEventType,
   SocketEpollEventType,
   kernelRequestGuard,
@@ -640,13 +639,13 @@ export class VfsKernelWorkerHost {
    * is its own bounded work. Guest pipe, terminal and socket waits, which the page's own disposal
    * steps may still need, are interrupted at shutdown (`dispose`).
    *
-   * Storage work nobody disposing waits for ends too, or its progress could restart the page's limit
-   * forever while another volume is stuck: failed background saves are not retried, and runtime
-   * views, whose clients the page cannot stop, are revoked. `dispose` joins the requests they had.
+   * The page takes any settled storage call for progress, so storage work must not go on for ever
+   * beside a stuck volume: each failed background save is retried once more, and runtime views,
+   * whose clients the page cannot stop, are revoked. `dispose` joins the requests they had.
    */
   private async endParkedWaits(): Promise<void> {
     this.parkedWaitsEnded = true
-    this.bgSync.endRetries()
+    this.bgSync.beginLastRetries()
     void this.viewHost.close()
     for (const disk of this.ownedDisks()) disk.abortHandoff?.()
     this.storagePark?.endWaits()
@@ -1463,7 +1462,6 @@ export class VfsKernelWorkerHost {
       ownerRuntimeId: this.config.ownerRuntimeId,
       handoffMs: this.config.handoffTimeoutMs ?? DEFAULT_HANDOFF_TIMEOUT_MS,
       accept: (leaseId) => this.emitEvent?.({ type: OpfsLeaseEvent.ACCEPT, leaseId }),
-      progressed: () => this.storageProgressed(),
       retiring: (closeDisk) =>
         Array.from(this.retiringDisks.keys()).some((item) => item.closeDisk === closeDisk),
       lost: (error, reason) => {
@@ -1476,11 +1474,6 @@ export class VfsKernelWorkerHost {
         this.lifetime.abort(error)
       },
     }
-  }
-
-  /** From the start of disposal, the page times how long it hears nothing from this kernel. */
-  private storageProgressed(): void {
-    if (this.parkedWaitsEnded) this.emitEvent?.({ type: STORAGE_PROGRESS_EVENT })
   }
 
   /** Tell the page its runtime lost authority; it fences calls, lanes and watches. */

@@ -1,5 +1,6 @@
 import { attachOpfsIoWorkerPort, type OpfsIoWorkerEngine } from "../../vfs/diskfs/opfs-io-worker.js"
 import { OpfsMessage } from "../../vfs/diskfs/opfs-messages.js"
+import { countStorageCalls } from "../../vfs/diskfs/storage-calls.js"
 import { SyncHandleOwner, syncHandleOwners } from "./fake-opfs.js"
 
 export class TestOpfsWorker extends EventTarget {
@@ -15,10 +16,6 @@ export class TestOpfsWorker extends EventTarget {
   /** Lock checks each handle still fails after the exit, as Firefox frees them late. */
   releaseLag = 0
 
-  constructor(private readonly now?: () => number) {
-    super()
-  }
-
   override addEventListener(type: string, listener: EventListener): void {
     if (type === "close") this.exits.add(listener)
     else super.addEventListener(type, listener)
@@ -29,11 +26,17 @@ export class TestOpfsWorker extends EventTarget {
     super.removeEventListener(type, listener)
   }
 
-  postMessage(message: { type: string; port: MessagePort; trims: MessagePort }): void {
+  postMessage(message: {
+    type: string
+    port: MessagePort
+    trims: MessagePort
+    storageCalls?: SharedArrayBuffer
+  }): void {
     if (message.type !== OpfsMessage.ATTACH) return
+    if (message.storageCalls) countStorageCalls(new Int32Array(message.storageCalls))
     this.port = message.port
     this.trims = message.trims
-    const engine = attachOpfsIoWorkerPort(message.port, message.trims, this.now)
+    const engine = attachOpfsIoWorkerPort(message.port, message.trims)
     const handle = engine.handle.bind(engine)
     engine.handle = (request) => syncHandleOwners.run(this.handles, () => handle(request))
     this.engine = engine

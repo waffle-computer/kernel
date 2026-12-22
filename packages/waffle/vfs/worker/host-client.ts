@@ -42,11 +42,9 @@ import {
   type ViewPortReply,
   type ViewPortRevoke,
   STARTUP_STAGE_EVENT,
-  STORAGE_PROGRESS_EVENT,
   type HostStartupStageNotification,
   type PageAnswer,
   type OpfsLease,
-  type OpfsLeaseNotification,
   ReplySendError,
   type AdmittedGuestLane,
   type KernelPipeRecipient,
@@ -56,7 +54,6 @@ import {
   type HostWatchNotification,
   isCellEvent,
   isLazyPathEvent,
-  isOpfsLeaseEvent,
   isPipeRingEvent,
   isProducerMemoryEvent,
   isSignalfdEvent,
@@ -235,8 +232,8 @@ export class VfsWorkerHostClient extends HostPathRequests {
   onFatal: ((error: Error, reason?: OwnerLossReason) => void) | undefined
   /**
    * Observes the requests that wait on the kernel's answer: called with their count when one is
-   * sent (`answered` false), and when the kernel answers any request or part, reports storage
-   * progress, or every pending request is rejected (`answered` true).
+   * sent (`answered` false), and when the kernel answers any request or part, or every pending
+   * request is rejected (`answered` true).
    */
   onKernelWait: ((awaiting: number, answered: boolean) => void) | undefined
   /** Finishes an incomplete `(active, draft)` OPFS catalog publication on the page's host. */
@@ -394,7 +391,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
     if (this.pending.size > 0) this.rejectPending(this.fatal ?? error)
   }
 
-  private leaseEvent(data: OpfsLeaseNotification): void {
+  private notify(data: KernelWorkerNotification): void {
     if (data.type === OpfsLeaseEvent.GRANT) {
       void this.answerPage(data.request, () => this.opfs.grant(data.leaseId))
       return
@@ -405,17 +402,13 @@ export class VfsWorkerHostClient extends HostPathRequests {
     }
     if (data.type === OpfsLeaseEvent.ACCEPT) return this.opfs.accept(data.leaseId)
     if (data.type === OpfsLeaseEvent.REJECT) return this.opfs.reject(data.leaseId)
-    void this.answerPage(data.request, () => {
-      if (!this.onCompletePublication) {
-        throw new VfsErrnoError(Errno.EIO, "Catalog publication recovery is unavailable")
-      }
-      return this.onCompletePublication(data.workspace)
-    })
-  }
-
-  private notify(data: KernelWorkerNotification): void {
-    if (isOpfsLeaseEvent(data)) {
-      this.leaseEvent(data)
+    if (data.type === OpfsLeaseEvent.COMPLETE_PUBLICATION) {
+      void this.answerPage(data.request, () => {
+        if (!this.onCompletePublication) {
+          throw new VfsErrnoError(Errno.EIO, "Catalog publication recovery is unavailable")
+        }
+        return this.onCompletePublication(data.workspace)
+      })
       return
     }
     if (data.type === WorkerLifetimeType.REPORT) {
@@ -424,10 +417,6 @@ export class VfsWorkerHostClient extends HostPathRequests {
     }
     if (data.type === STARTUP_STAGE_EVENT) {
       isolate(() => this.onStartupStage?.(data))
-      return
-    }
-    if (data.type === STORAGE_PROGRESS_EVENT) {
-      this.onKernelWait?.(this.awaiting, true)
       return
     }
     if (data.type === "exit-lock") {

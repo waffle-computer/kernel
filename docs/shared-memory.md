@@ -208,7 +208,7 @@ It still sends the live kernel its shutdown request, so the kernel releases its 
 
 ### Shutdown deadlines
 
-Disposal first asks the kernel to end every wait that only another owner, a change or the page could end: workspace lock waits, file lock waits and watch reads. From then on `filesystem.shutdownTimeoutMs` (default 10,000 ms) bounds how long the page may hear nothing from the kernel while any request waits on it: a request already in flight, a lane release, the drain, and the shutdown with its final sync. Each answer restarts it, and so does each report of storage progress, which an OPFS volume sends at most every 100 ms as its storage calls finish. Waits on guest code, such as an open filesystem section, a consumer stop or an `onDispose` hook, do not count.
+Disposal first asks the kernel to end every wait that only another owner, a change or the page could end: workspace lock waits, file lock waits and watch reads. From then on `filesystem.shutdownTimeoutMs` (default 10,000 ms) bounds how long the kernel may go without answering or finishing a storage call while any request waits on it: a request already in flight, a lane release, the drain, and the shutdown with its final sync. Each answer restarts it, and so does each storage call that finishes. OPFS I/O Workers count those in one fixed 4-byte control per filesystem, which the page reads ten times per limit while disposal waits. Waits on guest code, such as an open filesystem section, a consumer stop or an `onDispose` hook, do not count.
 
 ### Unresponsive kernels
 
