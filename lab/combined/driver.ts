@@ -82,7 +82,7 @@ export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
     if (failed < 0) throw new Error(`${cwd}: ${failed}`)
     /** A pipe whose end for the program is `target`. Answers its number; our own end stays open until we exec or end. */
     const pipe = (target: number, ours: 0 | 1): { pipe: number; end: number } => {
-      const pair = kernel.pipe(slot, true)
+      const pair = kernel.pipe(slot, true, true)
       if (typeof pair === "number") throw new Error(`no pipe: ${pair}`)
       const end = kernel.dup(slot, pair[ours], KEPT, false, true)
       const given = kernel.dup(slot, pair[1 - ours]!, KEPT, false, true)
@@ -100,7 +100,7 @@ export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
       const shown = pipe(-1, 0)
       terminalAt = kernel.createTerminal(typed.pipe, shown.pipe, terminal.rows, terminal.columns)
       if (terminalAt < 0) throw new Error("no room for another terminal")
-      const fd = kernel.dup(slot, kernel.openTerminal(slot, terminalAt, FD_CLOEXEC, (Access.Read | Access.Write) << FILE_ACCESS), KEPT, false, true)
+      const fd = kernel.dup(slot, kernel.openTerminal(slot, terminalAt, FD_CLOEXEC, (Access.Read | Access.Write) << FILE_ACCESS, true), KEPT, false, true)
       kernel.close(slot, 0)
       for (const target of [0, 1, 2]) gifts.push([fd, target])
       streams.push({ pipe: shown.pipe, sink: stdout, open: false })
@@ -112,7 +112,7 @@ export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
     for (const [from, target] of gifts) kernel.dup(slot, from, target, true, false)
     if (!terminal && !stdin) calls.openIn(me, ROOT_INO, "/dev/null", true, 0, Access.Read, 0, 0)
     calls.openIn(me, ROOT_INO, "/", true, 0, Access.Read, 0, 0, FD_PREOPEN)
-    const child = kernel.fork(slot)
+    const child = kernel.fork(slot, true)
     if (child < 0) throw new Error("no room for another process")
     const pid = kernel.proc(child, P.Pid)
     kernel.setProc(child, P.Group, pid)

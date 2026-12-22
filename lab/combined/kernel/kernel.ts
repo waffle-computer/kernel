@@ -18,12 +18,14 @@ import {
   FD_PREOPEN,
   FILE_ACCESS,
   FILE_BASE,
+  FIRST_PID,
   FILE_FLAGS,
   FILE_PATH_ONLY,
   FileKind,
   G,
   I,
   isStored,
+  Kept,
   Job,
   MASK_WORDS,
   MAX_BLOCKS,
@@ -32,6 +34,7 @@ import {
   MAX_PIPES,
   MAX_PROCS,
   MAX_SIGNAL,
+  LAST_PID,
   MAX_TERMINALS,
   MAX_WORKERS,
   NONE,
@@ -55,7 +58,6 @@ import {
 import { bufferOf } from "./memory.ts"
 
 const LOW_BITS = 32
-const FIRST_PID = 2
 const ALL_FDS = MAX_FDS
 const NAP_BYTES = 1024
 /** Block tags: 0 is free, then one per process, one per pipe, one per Worker that may still write. */
@@ -104,7 +106,7 @@ export class Condemned extends Error {}
 export interface Handles {
   /** The last descriptor of an open file is gone, and its handle goes in the same change. */
   release(handle: number): void
-  /** The change is made. Free what nothing names or holds any more. The lock stays. */
+  /** The change is made. Free what nothing names or holds any more, up to a step. The lock stays. */
   settle(): void
   /** There is more to free, for `reap` after the lock was given back. */
   readonly mayReap: boolean
@@ -316,8 +318,8 @@ export class Kernel {
   // Memory that belongs to a Worker, not to a process
 
   /**
-   * Only the Worker itself writes these words, so they need no lock. They outlive terminate():
-   * the browser may take seconds to stop a Worker, and its memory is in use until then.
+   * This Worker has `pages` more, or fewer. Only the Worker itself writes the word, so it needs no lock. It outlives
+   * terminate(): the browser may take seconds to stop a Worker, and its memory is in use until then.
    */
   setMemory(memories: number, pages: number, dropped: number): void {
     const row = WORKER_BASE + this.worker * W.WORDS
@@ -441,10 +443,10 @@ export class Kernel {
 
   // Blocks of shared data: pipe buffers, arguments and fork memory
 
-  private allocate(count: number, tag: number): number {
+  private allocate(count: number, tag: number, end = MAX_BLOCKS - Kept.Blocks): number {
     const { words } = this
     let run = 0
-    for (let block = 0; block < MAX_BLOCKS; block++) {
+    for (let block = 0; block < end; block++) {
       run = words[BLOCK_BASE + block] === 0 ? run + 1 : 0
       if (run < count) continue
       const first = block - count + 1
@@ -473,19 +475,33 @@ export class Kernel {
 
   // Processes
 
-  private freeSlot(): number {
+  private freeSlot(end = MAX_PROCS - Kept.Procs): number {
     const { words } = this
-    for (let slot = 0; slot < MAX_PROCS; slot++)
+    for (let slot = 0; slot < end; slot++)
       if (words[PROC_BASE + slot * P.WORDS + P.State] === ProcState.Free) return slot
     return NONE
+  }
+
+  /** As on Linux, the numbers begin again after the last one, and those that a process or a group still has are left out. */
+  private newPid(): number {
+    const { words } = this
+    let pid = words[G.NextPid]! || FIRST_PID
+    while (words[G.PidsAgain] && this.isPidTaken(pid)) pid = pid === LAST_PID ? FIRST_PID : pid + 1
+    if (pid === LAST_PID) this.set(G.PidsAgain, 1)
+    this.set(G.NextPid, pid === LAST_PID ? FIRST_PID : pid + 1)
+    return pid
+  }
+  private isPidTaken(pid: number): boolean {
+    const { words } = this
+    for (let row = PROC_BASE; row < FILE_BASE; row += P.WORDS) if (words[row + P.State] !== ProcState.Free && (words[row + P.Pid] === pid || words[row + P.Group] === pid)) return true
+    return false
   }
 
   /** Fills a free slot. Nobody reads it until its state changes, so only the state is noted for an undo. */
   private claim(slot: number, parent: number, group: number, state: ProcState): number {
     const { words } = this
     const row = PROC_BASE + slot * P.WORDS
-    const pid = words[G.NextPid]! || FIRST_PID
-    this.set(G.NextPid, pid + 1)
+    const pid = this.newPid()
     const wake = words[row + P.Wake]!
     words.fill(0, row + 1, row + P.WORDS)
     words[row + P.Wake] = wake
@@ -498,10 +514,11 @@ export class Kernel {
     return pid
   }
 
-  /** The agent that starts the first program and reads its output. */
+  /** The agent that starts the first program and reads its output, or an errno. */
   createHost(worker: number): number {
     return this.update(() => {
-      const slot = this.freeSlot()
+      const slot = this.freeSlot(MAX_PROCS)
+      if (slot === NONE) return -Errno.AGAIN
       this.claim(slot, NONE, 0, ProcState.Running)
       this.set(PROC_BASE + slot * P.WORDS + P.Worker, worker)
       return slot
@@ -509,10 +526,10 @@ export class Kernel {
   }
 
   /** The child's table row. It runs in the caller's own Worker until `dispatchJob` moves it. */
-  fork(parent: number): number {
+  fork(parent: number, isForPage = false): number {
     return this.update(() => {
       const { words } = this
-      const slot = this.freeSlot()
+      const slot = this.freeSlot(isForPage ? MAX_PROCS : undefined)
       if (slot === NONE || this.isAtLimit) return -Errno.AGAIN
       const from = PROC_BASE + parent * P.WORDS
       this.claim(slot, parent, words[from + P.Group]!, ProcState.Running)
@@ -1075,11 +1092,11 @@ export class Kernel {
   }
 
   /** A free row, or NONE. Looking starts at a hint, which every successful change of these rows moves. */
-  private freeFile(): number {
+  private freeFile(end = MAX_FILES - Kept.Files): number {
     const { words } = this
     const hint = words[G.FileHint]!
-    for (let i = 0; i < MAX_FILES; i++) {
-      const file = (hint + i) % MAX_FILES
+    for (let i = 0; i < end; i++) {
+      const file = (hint + i) % end
       if (words[FILE_BASE + file * F.WORDS + F.Kind] === FileKind.Free) return file
     }
     return NONE
@@ -1095,8 +1112,8 @@ export class Kernel {
     this.set(row + F.Kind, kind)
     words[G.FileHint] = (file + 1) % MAX_FILES
   }
-  private newFile(kind: FileKind, object: number, flags: number): number {
-    const file = this.freeFile()
+  private newFile(kind: FileKind, object: number, flags: number, end?: number): number {
+    const file = this.freeFile(end)
     if (file !== NONE) this.fillFile(file, kind, object, 0, flags)
     return file
   }
@@ -1237,14 +1254,16 @@ export class Kernel {
 
   // Pipes
 
-  pipe(slot: number, cloexec: boolean): readonly [number, number] | number {
+  /** `isForPage` is for one that joins a program and the page. */
+  pipe(slot: number, cloexec: boolean, isForPage = false): readonly [number, number] | number {
     return this.update(() => {
       const { words } = this
-      for (let pipe = 0; pipe < MAX_PIPES; pipe++) {
+      const [end, files, blocks] = isForPage ? [MAX_PIPES, MAX_FILES, MAX_BLOCKS] : [MAX_PIPES - Kept.Pipes]
+      for (let pipe = 0; pipe < end; pipe++) {
         const row = PIPE_BASE + pipe * I.WORDS
         if (words[row + I.State]) continue
-        const block = this.allocate(this.pipeBlocks, PIPE_TAG + pipe)
-        if (block === NONE) return -Errno.MFILE
+        const block = this.allocate(this.pipeBlocks, PIPE_TAG + pipe, blocks)
+        if (block === NONE) return -Errno.NFILE
         words.fill(0, row + 1, row + I.WORDS)
         words[row + I.Block] = block
         words[row + I.Bytes] = this.pipeBlocks * BLOCK_BYTES
@@ -1252,7 +1271,7 @@ export class Kernel {
         words[row + I.Writers] = 1
         this.set(row + I.State, 1)
         const flags = cloexec ? FD_CLOEXEC : 0
-        const ends = [this.newFile(FileKind.PipeRead, pipe, Access.Read << FILE_ACCESS), this.newFile(FileKind.PipeWrite, pipe, Access.Write << FILE_ACCESS)]
+        const ends = [this.newFile(FileKind.PipeRead, pipe, Access.Read << FILE_ACCESS, files), this.newFile(FileKind.PipeWrite, pipe, Access.Write << FILE_ACCESS, files)]
         const read = ends.includes(NONE) ? -Errno.NFILE : this.bind(slot, 0, ends[0]!, flags)
         const write = read < 0 ? read : this.bind(slot, 0, ends[1]!, flags)
         if (write >= 0) return [read, write] as const
@@ -1260,7 +1279,7 @@ export class Kernel {
         this.undoAll()
         return write
       }
-      return -Errno.MFILE
+      return -Errno.NFILE
     })
   }
 
@@ -1380,9 +1399,9 @@ export class Kernel {
   termios(terminal: number): Uint8Array {
     return new Uint8Array(this.shared, (TERMINAL_BASE + terminal * T.WORDS + T.Termios) * Int32Array.BYTES_PER_ELEMENT, TERMIOS_WORDS * Int32Array.BYTES_PER_ELEMENT)
   }
-  openTerminal(slot: number, terminal: number, fdFlags: number, flags: number): number {
+  openTerminal(slot: number, terminal: number, fdFlags: number, flags: number, isForPage = false): number {
     return this.update(() => {
-      const file = this.newFile(FileKind.Terminal, terminal, flags)
+      const file = this.newFile(FileKind.Terminal, terminal, flags, isForPage ? MAX_FILES : undefined)
       if (file === NONE) return -Errno.NFILE
       const fd = this.bind(slot, 0, file, fdFlags)
       if (fd < 0) this.undoAll()

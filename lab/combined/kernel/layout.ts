@@ -14,6 +14,17 @@ export const MAX_FILES = 1024
 export const MAX_PIPES = 64
 export const MAX_BLOCKS = 96
 export const MAX_TERMINALS = 16
+/**
+ * What only the page may take when programs have taken everything else, so that it can still start one that ends them.
+ * FreeBSD keeps its last ten processes for the superuser in the same way.
+ */
+export enum Kept {
+  /** The page takes two for each program that it starts. */
+  Procs = 8,
+  Files = 32,
+  Pipes = 8,
+  Blocks = 8,
+}
 export const NONE = -1
 export const ROOT_UID = 0
 /** The first process number, and the last one, which is Linux's. */
@@ -39,6 +50,8 @@ export enum G {
   ProcessLimit = 56,
   /** What the disk Worker is doing, see `Doing`. */
   DiskDoing = 57,
+  /** 1 once the numbers of processes have begun again, so that the next one may still be taken. */
+  PidsAgain = 62,
   WORDS = 64,
 }
 
