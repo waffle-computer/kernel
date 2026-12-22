@@ -1,12 +1,14 @@
 // The browser side: start a system, check its output, then time commands.
 import { ForkPlacement, Mark, type HostOptions, type Program } from "../guest/worker-host.ts"
-import { NAMES } from "../harness/companions.ts"
+import { forkParts } from "../guest/fork.ts"
+import { giveMemory } from "../guest/given-memory.ts"
+import { FORKING, NAMES } from "../harness/names.ts"
 import { KERNEL_BYTES } from "../kernel/layout.ts"
 import type { Command, Outcome } from "./driver.ts"
 import { EXPECTED, SCRIPT } from "./script.ts"
 import { Idle, type Setup } from "./worker.ts"
 
-const HUNG_MS = 20_000
+const HUNG_MS = 10_000
 const round = (value: number) => Number(value.toFixed(4))
 const at = (sorted: readonly number[], q: number) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))]!
 export const summary = (samples: readonly number[]) => {
@@ -14,19 +16,27 @@ export const summary = (samples: readonly number[]) => {
   return { n: sorted.length, p10: round(at(sorted, 0.1)), p50: round(at(sorted, 0.5)), p95: round(at(sorted, 0.95)) }
 }
 
-let loaded: Promise<Program[]> | undefined
-const compile = async (path: string) => {
-  const response = await fetch(path)
-  return response.ok ? WebAssembly.compile(await response.arrayBuffer()) : undefined
+const loaded = new Map<boolean, Promise<Program[]>>()
+async function load(name: string, given: boolean): Promise<Program> {
+  const bytes = new Uint8Array(await (await fetch(`/programs/${name}.wasm`)).arrayBuffer())
+  const changed = given ? giveMemory(bytes) : undefined
+  const program = { name, module: await WebAssembly.compile(changed?.bytes ?? bytes), memory: changed?.limits }
+  if (!(FORKING as readonly string[]).includes(name)) return program
+  const companion = await WebAssembly.compile(await (await fetch(`/companions/${name}.wasm`)).arrayBuffer())
+  return { ...program, fork: forkParts(bytes, companion) }
 }
-export const programs = () =>
-  (loaded ??= Promise.all(
-    NAMES.map(async (name) => ({ name, module: (await compile(`/programs/${name}.wasm`))!, companion: await compile(`/companions/${name}.wasm`) })),
-  ))
+/** The programs as released, or changed to take their memory from the host. */
+export function programs(given = false): Promise<Program[]> {
+  const known = loaded.get(given) ?? Promise.all(NAMES.map((name) => load(name, given)))
+  loaded.set(given, known)
+  return known
+}
 
 export interface SystemOptions extends Partial<HostOptions> {
   readonly workers?: number
   readonly idle?: Idle
+  /** Programs take their memory from their Worker, which keeps it for the next one. */
+  readonly givenMemory?: boolean
 }
 
 export class System {
@@ -40,7 +50,7 @@ export class System {
     const count = (options.workers ?? 8) + 1
     const idle = options.idle ?? Idle.Block
     const ports = idle === Idle.Message ? mesh(count) : undefined
-    const list = await programs()
+    const list = await programs(options.givenMemory)
     const start = async (worker: number) => {
       const made = new Worker("/worker.js", { type: "module" })
       system.workers.push(made)
@@ -154,14 +164,18 @@ async function time(system: System, count: number, rounds: number) {
   return { empty, clear, clearSteps, cat, catSteps, pipeline }
 }
 
-const VARIANTS: Record<string, SystemOptions> = {
+export const VARIANTS: Record<string, SystemOptions> = {
   "home, instance reused": { fork: ForkPlacement.Home, reuse: true },
   "home, new instance": { fork: ForkPlacement.Home, reuse: false },
   "away": { fork: ForkPlacement.Away },
+  "away, idle async": { fork: ForkPlacement.Away, idle: Idle.Async },
   "stay": { fork: ForkPlacement.Stay },
   "home, idle async": { fork: ForkPlacement.Home, idle: Idle.Async },
   "home, idle message": { fork: ForkPlacement.Home, idle: Idle.Message },
   "home, idle timed": { fork: ForkPlacement.Home, idle: Idle.Timed },
+  "home, given memory": { fork: ForkPlacement.Home, givenMemory: true },
+  "stay, given memory": { fork: ForkPlacement.Stay, givenMemory: true },
+  "away, given memory": { fork: ForkPlacement.Away, givenMemory: true },
   "home, no spin": { fork: ForkPlacement.Home, spins: 0 },
 }
 export const ALONE: SystemOptions = { fork: ForkPlacement.Alone, workers: 1, pipeBlocks: 16 }

@@ -12,9 +12,9 @@ const CASES = [
   { name: "four sorts in the background", script: `for j in 1 2 3 4; do ${HEAVY} & done; wait`, times: 1 },
 ]
 const VARIANTS: Record<string, SystemOptions> = {
-  "pool, home": { fork: ForkPlacement.Home, workers: 16 },
-  "pool, stay": { fork: ForkPlacement.Stay, workers: 16 },
-  "one Worker": ALONE,
+  "pool, home": { fork: ForkPlacement.Home, workers: 20, givenMemory: true },
+  "pool, stay": { fork: ForkPlacement.Stay, workers: 20, givenMemory: true },
+  "one Worker": { ...ALONE, givenMemory: true },
 }
 
 ;(globalThis as any).runBench = async ({ rounds = 11 }: { rounds?: number }) => {

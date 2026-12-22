@@ -1,26 +1,27 @@
-// Arguments and environment as one flat record: two counts, then NUL-terminated strings.
+// Arguments and environment as one flat record: three counts, then NUL-terminated strings.
+import type { StringBlock } from "../../abi/calls.ts"
+
 const encoder = new TextEncoder()
-const HEADER_WORDS = 2
-const NUL = 0
+const HEADER_BYTES = 3 * Int32Array.BYTES_PER_ELEMENT
 
 export function packStrings(args: readonly string[], env: readonly string[]): Uint8Array {
-  const text = encoder.encode(args.concat(env).map((value) => `${value}\0`).join(""))
-  const record = new Uint8Array(HEADER_WORDS * Int32Array.BYTES_PER_ELEMENT + text.length)
-  new Int32Array(record.buffer, 0, HEADER_WORDS).set([args.length, env.length])
-  record.set(text, HEADER_WORDS * Int32Array.BYTES_PER_ELEMENT)
+  const join = (list: readonly string[]) => encoder.encode(list.map((value) => `${value}\0`).join(""))
+  const first = join(args)
+  const second = join(env)
+  const record = new Uint8Array(HEADER_BYTES + first.length + second.length)
+  new Int32Array(record.buffer, 0, 3).set([args.length, env.length, first.length])
+  record.set(first, HEADER_BYTES)
+  record.set(second, HEADER_BYTES + first.length)
   return record
 }
 
-/** Each string keeps its terminator. The record is copied first, so its block can be freed. */
-export function unpackStrings(record: Uint8Array): { args: Uint8Array[]; env: Uint8Array[] } {
+/** The record is copied first, so its block can be freed. */
+export function unpackStrings(record: Uint8Array): { args: StringBlock; env: StringBlock } {
   const own = record.slice()
-  const counts = new Int32Array(own.buffer, 0, HEADER_WORDS)
-  const all: Uint8Array[] = []
-  let at = HEADER_WORDS * Int32Array.BYTES_PER_ELEMENT
-  for (let left = counts[0]! + counts[1]!; left > 0; left--) {
-    const end = own.indexOf(NUL, at) + 1
-    all.push(own.subarray(at, end))
-    at = end
+  const [args, env, length] = new Int32Array(own.buffer, 0, 3) as unknown as readonly [number, number, number]
+  const middle = HEADER_BYTES + length
+  return {
+    args: { bytes: own.subarray(HEADER_BYTES, middle), count: args },
+    env: { bytes: own.subarray(middle), count: env },
   }
-  return { args: all.slice(0, counts[0]), env: all.slice(counts[0]) }
 }

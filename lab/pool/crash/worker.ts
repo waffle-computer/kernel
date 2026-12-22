@@ -1,5 +1,5 @@
 // Changes the shared tables as fast as it can, in random order, until somebody kills it.
-import { Kernel } from "../kernel/kernel.ts"
+import { Kernel, WaitFor } from "../kernel/kernel.ts"
 import { MAX_FDS, P, signaled, WOULD_BLOCK } from "../kernel/layout.ts"
 
 export interface CrashSetup {
@@ -55,7 +55,7 @@ function churn({ shared, worker, progress, seed, linger }: CrashSetup): never {
       const child = children.splice(next(children.length), 1)[0]!
       const pid = kernel.proc(child, P.Pid)
       kernel.end(child, signaled(9))
-      if (kernel.wait(self, pid, true, out) === WOULD_BLOCK) throw new Error("ended child not collected")
+      if (kernel.wait(self, WaitFor.Pid, pid, true, out) === WOULD_BLOCK) throw new Error("ended child not collected")
       if (out[0] !== pid) throw new Error(`collected ${out[0]} instead of ${pid}`)
     }
     if (action === 6 && file >= 0 && kernel.fileWord(file, 0) === 2) kernel.writePipe(slot, file, DATA, 0, next(5000) + 1)

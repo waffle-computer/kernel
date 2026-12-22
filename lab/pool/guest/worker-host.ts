@@ -9,12 +9,19 @@
 //   "alone": like "stay", but nothing ever moves out: one Worker runs every process to its end, one
 //           after the other. Only for comparison. A program that has to sleep hangs.
 //   "away": the child's memory goes to another Worker through shared memory.
+import type { ExecRequest, StringBlock } from "../../abi/calls.ts"
+import { makeImports } from "../../abi/imports.ts"
+import { clearSeat, NO_DEADLINE, type Placement, parkPlacement, type Seat } from "../../abi/placement.ts"
+import { LEAVE } from "../../abi/trap.ts"
+import { Guest } from "../../abi/wire.ts"
 import { type Kernel } from "../kernel/kernel.ts"
-import { Errno, exited, Job, NONE, P, Signal, signaled } from "../kernel/layout.ts"
-import { createImports, LEAVE, type ExecRequest, type Host } from "./abi.ts"
+import { exited, Job, NONE, P, Signal, signaled } from "../kernel/layout.ts"
 import { packStrings, unpackStrings } from "./args.ts"
+import { type Host, PoolCalls } from "./calls.ts"
 import type { Tree } from "./files.ts"
-import { Image } from "./image.ts"
+import { Companion, type ForkParts, Mode } from "./fork.ts"
+import type { MemoryLimits } from "./given-memory.ts"
+import { type GuestExports, Image, WASM_PAGE } from "./image.ts"
 
 export enum ForkPlacement {
   Home = "home",
@@ -25,8 +32,10 @@ export enum ForkPlacement {
 export interface Program {
   readonly name: string
   readonly module: WebAssembly.Module
-  /** The replay code of a program that can fork. */
-  readonly companion?: WebAssembly.Module
+  /** Set when the module takes its memory from the host. */
+  readonly memory?: MemoryLimits
+  /** Only for a program that can fork. */
+  readonly fork?: ForkParts
 }
 /** Points in one command's life, in order. */
 export enum Mark {
@@ -52,30 +61,28 @@ export interface HostOptions {
   readonly marks?: SharedArrayBuffer
 }
 
-const CAPTURED = 3
-const WASM_PAGE = 65536
 /** Checkpoints a fork child may pass in the shell's Worker before the shell moves out. */
 const HOME_CHECKPOINTS = 4
-const ARENA_TOP = 20
-const GLOBALS_MARKER = 0xffff_ffff
-const TRAILER_BYTES = 8
 const CANNOT_START = 126
-const RESERVED = "__wafflify_"
-const MAIN = "__wafflify_main"
+/** A larger memory is dropped after use, because clearing it for the next program would cost too much. */
+const KEPT_MEMORY_BYTES = 32 * 1024 * 1024
 
 export class WorkerHost implements Host {
-  current!: Image
   over = false
-  readonly spins: number
-  readonly trace: Host["trace"]
   /** Captured shells whose fork child runs here at the moment, outermost first. */
   private readonly captured: Image[] = []
-  private readonly imports: Record<string, Record<string, WebAssembly.ImportValue>>
-  private readonly complete = new Set<number>()
+  /** One seat and one memory view for whatever runs here, so one set of imports per program serves them all. */
+  private readonly seat: Seat<Image>
+  private readonly guest = new Guest()
+  private readonly calls: PoolCalls
+  private readonly placement: Placement<Image>
+  private readonly imports = new Map<number, WebAssembly.Imports>()
   private readonly marks: Float64Array | undefined
   private readonly markCount: Int32Array | undefined
   /** A finished fork child's instance, kept for the next fork of the same program. */
   private spare: Image | undefined
+  /** Memories of programs that are over, for the next ones. Only for modules that take a memory. */
+  private readonly memories: WebAssembly.Memory[] = []
   private checkpoints = 0
   private readonly startsHere: boolean
   private readonly movesOut: boolean
@@ -88,14 +95,12 @@ export class WorkerHost implements Host {
     readonly programs: readonly (Program | undefined)[],
     private readonly options: HostOptions,
   ) {
-    this.spins = options.spins
     this.startsHere = options.fork === ForkPlacement.Stay || options.fork === ForkPlacement.Alone
     this.movesOut = options.fork !== ForkPlacement.Alone
     if (options.pipeBlocks) kernel.pipeBlocks = options.pipeBlocks
-    this.trace = options.trace
-      ? (name, args, result) => console.log(`${kernel.worker}/${this.current.slot} ${name}(${args.join(", ")}) = ${String(result)}`)
-      : undefined
-    this.imports = createImports(this)
+    this.calls = options.trace ? traced(new PoolCalls(this), kernel.worker) : new PoolCalls(this)
+    this.placement = parkPlacement(this.calls, (image) => this.park(image))
+    this.seat = { proc: undefined as unknown as Image, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, first: 0 }
     if (!options.marks) return
     this.marks = new Float64Array(options.marks)
     this.markCount = new Int32Array(options.marks, 0, 1)
@@ -110,13 +115,23 @@ export class WorkerHost implements Host {
     marks[at + 1] = performance.timeOrigin + performance.now()
   }
 
-  /** Calls the stub does not know answer "not supported" instead of stopping the start. */
-  private fill(module: number): WebAssembly.Imports {
-    if (this.complete.has(module)) return this.imports
-    this.complete.add(module)
-    for (const { module: from, name, kind } of WebAssembly.Module.imports(this.programs[module]!.module))
-      if (kind === "function") (this.imports[from] ??= {})[name] ??= () => Errno.NOSYS
-    return this.imports
+  private importsOf(module: number): WebAssembly.Imports {
+    const known = this.imports.get(module)
+    if (known) return known
+    const wanted = WebAssembly.Module.imports(this.programs[module]!.module).filter(({ kind }) => kind === "function")
+    const made = makeImports(wanted, this.seat, this.guest, this.calls, this.placement)
+    this.imports.set(module, made)
+    return made
+  }
+
+  private park(image: Image): void {
+    const { kernel, calls } = this
+    const limit = calls.deadline === Infinity ? Infinity : Math.max(0, calls.deadline - performance.now())
+    const seen = kernel.parkedAt
+    calls.deadline = Infinity
+    if (this.movesOut && this.captured.length > 0) this.moveCaptured()
+    kernel.parkedAt = seen
+    kernel.park(image.slot, this.options.spins, limit)
   }
 
   /** Runs jobs until there are none. */
@@ -125,29 +140,59 @@ export class WorkerHost implements Host {
   }
 
   private instantiate(slot: number, module: number): Image {
-    const image = new Image(slot, module)
     this.counts.instances++
-    image.attach(new WebAssembly.Instance(this.programs[module]!.module, this.fill(module)))
-    return image
+    const { module: code, memory: limits } = this.programs[module]!
+    const imports = this.importsOf(module)
+    const all = limits ? { ...imports, env: { ...imports.env, memory: this.takeMemory(limits) } } : imports
+    return new Image(slot, module, new WebAssembly.Instance(code, all).exports as unknown as GuestExports)
+  }
+
+  /** A zeroed memory. It may be larger than the program asks for, as if the program had grown it. */
+  private takeMemory({ initial, maximum }: MemoryLimits): WebAssembly.Memory {
+    const memory = this.memories.pop()
+    if (!memory) return new WebAssembly.Memory({ initial, maximum })
+    new Uint8Array(memory.buffer).fill(0)
+    const missing = initial - memory.buffer.byteLength / WASM_PAGE
+    if (missing > 0) memory.grow(missing)
+    return memory
+  }
+
+  /** The program has left, so nothing runs on its memory again. */
+  private keepMemory(image: Image): void {
+    const { memory } = image.exports
+    if (this.programs[image.module]!.memory && memory.buffer.byteLength <= KEPT_MEMORY_BYTES) this.memories.push(memory)
+  }
+
+  /** Points the shared imports at `image`. */
+  private occupy(image: Image): void {
+    const { seat } = this
+    clearSeat(seat)
+    seat.proc = image
+    seat.dispatch = image.exports.__waffle_signal_dispatch
+    this.guest.bind(image.exports.memory)
+    this.over = false
+    this.checkpoints = 0
   }
 
   /** Links the code that replays a captured stack. Each instance needs it once. */
   private link(image: Image): void {
-    const companion = this.programs[image.module]!.companion
-    if (image.linked || !companion) return
-    const { exports, memory } = image
-    const main = Object.fromEntries(Object.entries(exports).filter(([name]) => name.startsWith(RESERVED)))
-    const { runtime_proc } = this.imports
-    const linked = new WebAssembly.Instance(companion, { env: { memory }, runtime_proc: runtime_proc!, [MAIN]: main as WebAssembly.ModuleImports })
-    const table = exports.__wafflify_copies!
-    for (const [name, copy] of Object.entries(linked.exports))
-      if (/^c\d+$/.test(name)) table.set(Number(name.slice(1)), copy)
+    const { fork } = this.programs[image.module]!
+    if (image.linked || !fork) return
+    const { runtime_proc } = this.importsOf(image.module) as Record<string, WebAssembly.ModuleImports>
+    const reserved = Object.entries(image.exports).filter(([name]) => name.startsWith(Companion.reserved_export_prefix))
+    const copies = new WebAssembly.Instance(fork.companion, {
+      env: { memory: image.exports.memory },
+      runtime_proc: runtime_proc!,
+      [Companion.main_module]: Object.fromEntries(reserved) as WebAssembly.ModuleImports,
+    }).exports
+    const table = image.exports.__wafflify_copies!
+    for (const ordinal of fork.ordinals) table.set(ordinal, copies[`${Companion.copy_export_prefix}${ordinal}`])
     image.linked = true
   }
 
   forkReserve(): number {
     this.mark(Mark.ForkCalled)
-    this.link(this.current)
+    this.link(this.seat.proc)
     return 0
   }
 
@@ -157,9 +202,7 @@ export class WorkerHost implements Host {
     const data = kernel.data(job.block, job.bytes)
     if (job.kind === Job.Resume) {
       const image = this.instantiate(slot, job.module)
-      const pages = (job.from + job.bytes - image.memory.buffer.byteLength) / WASM_PAGE
-      if (pages > 0) image.memory.grow(pages)
-      image.refresh()
+      image.growTo(job.from + job.bytes)
       image.bytes.set(data, job.from)
       this.link(image)
       image.arena = job.arena
@@ -173,7 +216,7 @@ export class WorkerHost implements Host {
     return this.program(slot, job.module, args, env)
   }
 
-  private program(slot: number, module: number, args: Uint8Array[], env: Uint8Array[]): Image {
+  private program(slot: number, module: number, args: StringBlock, env: StringBlock): Image {
     const image = this.instantiate(slot, module)
     image.args = args
     image.env = env
@@ -196,18 +239,17 @@ export class WorkerHost implements Host {
 
   /** Runs `image` until it ends, forks or execs. Answers what this Worker runs next. */
   private step(image: Image): Image | undefined {
-    this.current = image
-    this.over = false
-    this.checkpoints = 0
+    this.occupy(image)
+    // A signal may have come while the process waited for this Worker.
+    if (this.calls.gone(image)) return this.afterEnd(image)
     try {
-      if (image.arena) image.exports.__wafflify_rewind!(image.arena)
-      image.arena = 0
+      if (image.arena) image.rewind(this.programs[image.module]!.fork!)
       image.exports._start()
     } catch (error) {
       if (error !== LEAVE && !this.over) this.crashed(image, error)
       return this.afterEnd(image)
     }
-    if (!this.over && image.exports.__wafflify_state?.() === CAPTURED) return this.fork(image)
+    if (!this.over && image.exports.__wafflify_state?.() === Mode.CAPTURED) return this.fork(image)
     if (!this.over) this.kernel.end(image.slot, exited(0))
     return this.afterEnd(image)
   }
@@ -223,6 +265,7 @@ export class WorkerHost implements Host {
     this.next = undefined
     const shell = this.captured.pop()
     if (shell && this.options.reuse && image.linked) this.spare = image
+    else this.keepMemory(image)
     if (!next) return shell
     this.counts.execs++
     if (shell && this.startsHere) {
@@ -260,15 +303,11 @@ export class WorkerHost implements Host {
     const { env } = request
     const list = Array.isArray(env) ? (env as string[]) : Object.entries(env).map(([name, value]) => `${name}=${value}`)
     this.next = { module, record: packStrings(request.argv, list) }
-    this.kernel.prepareExec(this.current.slot)
+    this.kernel.prepareExec(this.seat.proc.slot)
   }
 
   checkpoint(): void {
     if (this.movesOut && this.captured.length > 0 && ++this.checkpoints > HOME_CHECKPOINTS) this.moveCaptured()
-  }
-
-  beforeSleep(): void {
-    if (this.movesOut && this.captured.length > 0) this.moveCaptured()
   }
 
   // Fork
@@ -291,7 +330,7 @@ export class WorkerHost implements Host {
     }
     const child = this.childInstance(shell, slot)
     shell.refresh()
-    const from = liveFrom(shell, arena)
+    const from = shell.liveFrom(this.programs[shell.module]!.fork!)
     child.bytes.set(shell.bytes.subarray(from), from)
     child.arena = arena
     child.forkResult = 0
@@ -303,19 +342,17 @@ export class WorkerHost implements Host {
   /** The whole live part is overwritten, and rewinding restores the globals, so reuse is safe. */
   private childInstance(shell: Image, slot: number): Image {
     const { spare } = this
-    const size = shell.memory.buffer.byteLength
+    const size = shell.exports.memory.buffer.byteLength
     this.spare = undefined
-    if (spare && spare.module === shell.module && spare.memory.buffer.byteLength <= size) {
-      const image = new Image(slot, shell.module)
-      image.exports = spare.exports
-      image.memory = spare.memory
+    if (spare && spare.module === shell.module && spare.exports.memory.buffer.byteLength <= size) {
+      const image = new Image(slot, shell.module, spare.exports)
       image.linked = spare.linked
-      growTo(image, size)
+      image.growTo(size)
       return image
     }
     const image = this.instantiate(slot, shell.module)
     this.link(image)
-    growTo(image, size)
+    image.growTo(size)
     return image
   }
 
@@ -323,7 +360,7 @@ export class WorkerHost implements Host {
   private sendMemory(image: Image, slot: number, value: number): void {
     const { kernel } = this
     image.refresh()
-    const from = liveFrom(image, image.arena)
+    const from = image.liveFrom(this.programs[image.module]!.fork!)
     const bytes = image.bytes.length - from
     const block = kernel.reserve(slot, bytes)
     if (block === NONE) throw new Error("no shared blocks for a fork")
@@ -340,20 +377,18 @@ export class WorkerHost implements Host {
   }
 }
 
-function growTo(image: Image, size: number): void {
-  const missing = (size - image.memory.buffer.byteLength) / WASM_PAGE
-  if (missing > 0) image.memory.grow(missing)
-  image.refresh()
-}
-
-/**
- * Where live memory starts. The stack grows down from below all data, so nothing under the saved
- * stack pointer counts. The pointer is the first global in the image on top of the arena.
- */
-function liveFrom(image: Image, arena: number): number {
-  const { view } = image
-  const top = view.getUint32(arena + ARENA_TOP, true)
-  if (view.getUint32(top - 4, true) !== GLOBALS_MARKER) throw new Error("no globals on the arena")
-  const payload = view.getUint32(top - TRAILER_BYTES, true)
-  return view.getUint32(top - TRAILER_BYTES - payload, true)
+/** Logs every call and its answer. */
+function traced(calls: PoolCalls, worker: number): PoolCalls {
+  return new Proxy(calls, {
+    get(target, name) {
+      const value = Reflect.get(target, name, target)
+      if (typeof value !== "function" || name === "deliverable" || name === "gone") return value
+      return (image: Image, ...rest: unknown[]) => {
+        const result: unknown = value.call(target, image, ...rest)
+        const shown = rest.map((item) => (typeof item === "object" ? "{}" : String(item))).join(", ")
+        console.log(`${worker}/${image?.slot} ${String(name)}(${shown}) = ${String(result)}`)
+        return result
+      }
+    },
+  })
 }

@@ -1,6 +1,6 @@
 import { packStrings } from "../guest/args.ts"
 import type { Program } from "../guest/worker-host.ts"
-import type { Kernel } from "../kernel/kernel.ts"
+import { type Kernel, WaitFor } from "../kernel/kernel.ts"
 import { FD_PREOPEN, FileKind, Job, NONE, P, PROC_BASE, WOULD_BLOCK } from "../kernel/layout.ts"
 
 export interface Command {
@@ -66,7 +66,7 @@ export class Driver {
       output.push(this.buffer.slice(0, count))
     }
     kernel.close(slot, pipe[0])
-    this.wait(() => kernel.wait(slot, pid, true, this.result))
+    this.wait(() => kernel.wait(slot, WaitFor.Pid, pid, true, this.result))
     return { output, status: this.result[1]! }
   }
 

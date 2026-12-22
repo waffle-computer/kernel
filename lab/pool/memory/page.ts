@@ -6,6 +6,7 @@ interface Request {
   readonly count: number
   readonly stage: "none" | "empty" | "started" | "used"
   readonly idle?: Idle
+  readonly givenMemory?: boolean
   readonly settleMs?: number
 }
 interface Memory {
@@ -16,8 +17,8 @@ interface Memory {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 const measure = () => (globalThis as any).contentMemory() as Promise<Memory>
 
-;(globalThis as any).runBench = async ({ count, stage, idle, settleMs = 1500 }: Request) => {
-  await programs()
+;(globalThis as any).runBench = async ({ count, stage, idle, givenMemory, settleMs = 1500 }: Request) => {
+  await programs(givenMemory)
   await sleep(settleMs)
   const before = await measure()
   if (stage === "empty") {
@@ -32,7 +33,7 @@ const measure = () => (globalThis as any).contentMemory() as Promise<Memory>
     }
   }
   let system: System | undefined
-  if (stage === "started" || stage === "used") system = await System.start({ workers: count, idle })
+  if (stage === "started" || stage === "used") system = await System.start({ workers: count, idle, givenMemory })
   if (stage === "used") {
     // One stage per Worker, all alive together, several times.
     const cats = Array.from({ length: count - 1 }, () => "cat").join(" | ")
@@ -49,5 +50,5 @@ const measure = () => (globalThis as any).contentMemory() as Promise<Memory>
     pssKiB: Math.round((value.pssKiB - before.pssKiB) / Math.max(1, count)),
     privateKiB: Math.round((value.privateKiB - before.privateKiB) / Math.max(1, count)),
   })
-  return { count, stage, idle, before: before.pssKiB, perWorkerAtOnce: per(right), perWorkerSettled: per(after), threads: after.threads - before.threads }
+  return { count, stage, idle, givenMemory, before: before.pssKiB, perWorkerAtOnce: per(right), perWorkerSettled: per(after), threads: after.threads - before.threads }
 }

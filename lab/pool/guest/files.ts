@@ -29,6 +29,16 @@ export class Tree {
     this.nodes.push({ path, kind, data, module })
   }
 
+  /** The numbers of what a directory holds. */
+  children(directory: number): number[] {
+    const { path } = this.nodes[directory]!
+    const prefix = path === "/" ? path : `${path}/`
+    const found: number[] = []
+    for (const [number, node] of this.nodes.entries())
+      if (number !== directory && node.path.startsWith(prefix) && !node.path.includes("/", prefix.length)) found.push(number)
+    return found
+  }
+
   /** The node's number, or -1. `/bin` is `/usr/bin`. */
   find(path: string): number {
     const plain = path.includes("//") || path.includes("/.") ? normalize(path) : path

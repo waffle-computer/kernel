@@ -5,16 +5,18 @@ import { cpus, loadavg } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { chromium, firefox, webkit } from "playwright"
-import { buildCompanion, FORKING, programBytes } from "./companions.ts"
+import { buildCompanion, programBytes } from "./companions.ts"
+import { FORKING } from "./names.ts"
 
 const BROWSERS = "/work/cache/ms-playwright"
 const ENGINES = {
   chromium: {
     type: chromium,
     path: `${BROWSERS}/chromium_headless_shell-1260/chrome-headless-shell-linux64/chrome-headless-shell`,
+    content: /--type=renderer/,
   },
-  firefox: { type: firefox, path: `${BROWSERS}/firefox-1572/firefox/firefox` },
-  webkit: { type: webkit, path: `${BROWSERS}/webkit-2388/pw_run.sh` },
+  firefox: { type: firefox, path: `${BROWSERS}/firefox-1572/firefox/firefox`, content: /-contentproc.*(web|tab)/ },
+  webkit: { type: webkit, path: `${BROWSERS}/webkit-2388/pw_run.sh`, content: /WPEWebProcess|WebKitWebProcess/ },
 } as const
 type Engine = keyof typeof ENGINES
 
@@ -106,10 +108,10 @@ function descendants(): Map<number, string> {
 }
 
 /** PSS and thread count of the process that renders the page. */
-function contentMemory(): { pssKiB: number; privateKiB: number; threads: number; command: string } {
+function contentMemory(engine: Engine): { pssKiB: number; privateKiB: number; threads: number; command: string } {
   let best = { pssKiB: 0, privateKiB: 0, threads: 0, command: "" }
   for (const [pid, command] of descendants()) {
-    if (!/--type=renderer|-contentproc.*(web|tab)|WPEWebProcess|WebKitWebProcess/.test(command)) continue
+    if (!ENGINES[engine].content.test(command)) continue
     try {
       const rollup = readFileSync(`/proc/${pid}/smaps_rollup`, "utf8")
       const field = (name: string) => Number(new RegExp(`^${name}:\\s+(\\d+)`, "m").exec(rollup)?.[1] ?? 0)
@@ -143,7 +145,7 @@ async function runEngine(engine: Engine, params: unknown) {
       console.error(`[${engine}] ${message.text()}`)
     })
     page.on("pageerror", (error) => console.error(`[${engine}] pageerror ${error.stack ?? error}`))
-    await page.exposeFunction("contentMemory", contentMemory)
+    await page.exposeFunction("contentMemory", () => contentMemory(engine))
     await page.goto(server.url.href)
     await page.waitForFunction(() => "runBench" in globalThis)
     const result = await Promise.race([

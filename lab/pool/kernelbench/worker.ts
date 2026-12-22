@@ -1,5 +1,5 @@
-import { Kernel } from "../kernel/kernel.ts"
-import { FileKind, KERNEL_BYTES } from "../kernel/layout.ts"
+import { Kernel, WaitFor } from "../kernel/kernel.ts"
+import { FileKind, G, KERNEL_BYTES, MAX_FDS, MAX_PROCS, P, ProcState } from "../kernel/layout.ts"
 
 const ROW_WORDS = [96, 16, 8, 8]
 const WORDS_CHANGED = 6
@@ -37,7 +37,7 @@ function operations(kernel: Kernel, label: string) {
     }),
     batch(`${label}: fork row, end, wait (3 descriptors)`, 500, () => {
       kernel.end(kernel.fork(slot), 0)
-      kernel.wait(slot, 0, true, out)
+      kernel.wait(slot, WaitFor.Any, 0, true, out)
     }),
   ]
 }
@@ -77,14 +77,25 @@ function safety() {
   ]
 }
 
-/** Runs out of stack at every possible place around and inside kernel calls. */
+const OVERFLOWS = 200
+/** Kernel calls start this many frames before the stack ends. */
+const NEAR_THE_END = 60
+
+/** Runs out of stack at many different places around and inside kernel calls. */
 function overflow(module: WebAssembly.Module) {
   const kernel = new Kernel(new SharedArrayBuffer(KERNEL_BYTES), 1)
   const slot = kernel.createHost(1)
   const nothing = kernel.open(slot, FileKind.Null, 0)
+  const errors = new Set<string>()
+  const wrong: string[] = []
+  let depth = 0
+  let deepest = 0
   let calls = 0
   let kind = 0
-  const call = () => {
+  let heldAfter = 0
+  let undone = 0
+  const collected = new Int32Array(2)
+  const act = () => {
     calls++
     if (kind % 3 === 0) kernel.close(slot, kernel.dup(slot, nothing, 0, false, false))
     if (kind % 3 === 1) {
@@ -92,28 +103,44 @@ function overflow(module: WebAssembly.Module) {
       kernel.close(slot, pipe[0])
       kernel.close(slot, pipe[1])
     }
-    if (kind % 3 === 2) kernel.end(kernel.fork(slot), 0)
+    if (kind % 3 !== 2) return
+    kernel.end(kernel.fork(slot), 0)
+    kernel.wait(slot, WaitFor.Any, 0, true, collected)
+  }
+  const call = () => {
+    depth++
+    if (deepest > 0 && depth > deepest - NEAR_THE_END && depth < deepest + NEAR_THE_END) act()
   }
   const { down } = new WebAssembly.Instance(module, { env: { call } }).exports as { down: (a: bigint, b: bigint, c: bigint, d: bigint) => void }
-  const errors = new Set<string>()
-  const wrong: string[] = []
-  let heldAfter = 0
-  for (; kind < 60; kind++) {
-    // A different starting depth each time moves the point where the stack ends.
-    const deep = (left: number): void => (left > 0 ? deep(left - 1) : down(1n, 2n, 3n, 4n))
+  const lean = (left: number): void => (left > 0 ? lean(left - 1) : down(1n, 2n, 3n, 4n))
+  const run = (lead: number) => {
+    depth = 0
     try {
-      deep(kind)
+      lean(lead)
     } catch (error) {
       errors.add(String(error).slice(0, 60))
     }
-    if (kernel.words[0]) heldAfter++
-    const row = kernel.fork(slot)
-    if (row >= 0) kernel.end(row, 0)
-    wrong.push(...kernel.audit().filter((line) => !line.startsWith("file")))
-    for (let fd = 0; fd < 64; fd++) if (fd !== nothing) kernel.close(slot, fd)
+    return depth
+  }
+  for (; kind < OVERFLOWS; kind++) {
+    // A different start each time moves the place where the stack ends. The first run only counts,
+    // because an engine makes frames smaller when it optimizes.
+    deepest = 0
+    deepest = run(kind % 40)
+    run(kind % 40)
+    if (kernel.words[G.Lock]) heldAfter++
+    const before = kernel.words[G.WordsUndone]!
+    kernel.end(kernel.fork(slot), 0)
+    // A child whose `end` ran out of stack is still there.
+    for (let other = 0; other < MAX_PROCS; other++)
+      if (kernel.proc(other, P.State) === ProcState.Running && kernel.proc(other, P.Parent) === slot) kernel.end(other, 0)
+    while (kernel.wait(slot, WaitFor.Any, 0, false, collected) === 0 && collected[0]! > 0);
+    undone += kernel.words[G.WordsUndone]! - before
+    wrong.push(...kernel.audit())
+    for (let fd = 0; fd < MAX_FDS; fd++) if (fd !== nothing) kernel.close(slot, fd)
     wrong.push(...kernel.audit())
   }
-  return { overflows: 60, calls, errors: Array.from(errors), lockStillHeldAfter: heldAfter, wrong: wrong.slice(0, 5) }
+  return { overflows: OVERFLOWS, depth: deepest, calls, errors: Array.from(errors), lockHeldAfter: heldAfter, undoneAtNextCall: undone, wrong: wrong.slice(0, 5) }
 }
 
 function compile(files: Record<string, ArrayBuffer>) {

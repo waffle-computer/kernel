@@ -2,6 +2,7 @@
 // words. One lock guards all of it. Every change to a live word is first noted in the caller's
 // journal, so a Worker that dies or throws halfway leaves enough behind to undo its update.
 import {
+  Access,
   BLOCK_BASE,
   BLOCK_BYTES,
   DATA_BASE,
@@ -11,7 +12,9 @@ import {
   FD_CLOEXEC,
   FD_FILE,
   FD_PREOPEN,
+  FILE_ACCESS,
   FILE_BASE,
+  FILE_FLAGS,
   FileKind,
   G,
   I,
@@ -25,6 +28,7 @@ import {
   MAX_FILES,
   MAX_PIPES,
   MAX_PROCS,
+  MAX_SIGNAL,
   MAX_WORKERS,
   NONE,
   P,
@@ -45,6 +49,43 @@ const LOCK_SPINS = 200
 const LOW_BITS = 32
 const FIRST_PID = 2
 const ALL_FDS = MAX_FDS
+const NONBLOCK = 4
+const lowest = (mask: number) => 31 - Math.clz32(mask & -mask)
+
+const bitOf = (signal: number) => 1 << signal
+const UNCATCHABLE = bitOf(Signal.KILL) | bitOf(Signal.STOP)
+/** Signals without effect unless handled. Stopping a process is not part of the lab. */
+const DISCARDED = [Signal.CHLD, Signal.CONT, Signal.STOP, Signal.TSTP, Signal.TTIN, Signal.TTOU, Signal.URG, Signal.WINCH]
+  .reduce((mask, signal) => mask | bitOf(signal), 0)
+export enum MaskChange {
+  Block = 0,
+  Unblock = 1,
+  Set = 2,
+}
+export enum Disposition {
+  Default = 0,
+  Ignore = 1,
+  Handle = 2,
+}
+/** Which children `wait` looks at. */
+export enum WaitFor {
+  Any = 0,
+  Pid = 1,
+  Group = 2,
+}
+/** `poll` bits. */
+export enum Ready {
+  In = 1,
+  Out = 4,
+  Err = 8,
+  Hup = 16,
+  Invalid = 32,
+}
+export interface PollRequest {
+  readonly fd: number
+  readonly want: number
+  revents: number
+}
 
 export class Condemned extends Error {}
 export interface JobRequest {
@@ -221,12 +262,38 @@ export class Kernel {
       this.commit()
       return result
     } catch (error) {
+      this.abandon()
+      throw error
+    }
+  }
+
+  /**
+   * Undoes an update that threw. If the throw came after the unlock, somebody else may hold the lock
+   * already, and there is nothing left to undo. This may run out of stack too: then the lock stays
+   * ours, and the next call finishes the job.
+   */
+  private abandon(): void {
+    if ((Atomics.load(this.words, G.Lock) & LOCK_OWNER) === this.owner) {
       this.undo(this.worker)
       this.noted = 0
       this.unlock()
-      this.flush()
-      throw error
     }
+    this.flush()
+  }
+
+  /** One line per process, for a hang. */
+  describe(): string[] {
+    const lines: string[] = [`lock ${Atomics.load(this.words, G.Lock)}`]
+    for (let slot = 0; slot < MAX_PROCS; slot++) {
+      if (this.proc(slot, P.State) === ProcState.Free) continue
+      const fields = ["State", "Pid", "Parent", "Worker", "Kill", "Pending", "Blocked", "Caught", "Job", "Wake", "Suspended", "Critical"] as const
+      lines.push(`${slot}: ${fields.map((name) => `${name} ${this.proc(slot, P[name])}`).join(", ")}`)
+    }
+    for (let worker = 0; worker < MAX_WORKERS; worker++) {
+      const row = WORKER_BASE + worker * W.WORDS
+      if (this.words[row + W.State]) lines.push(`worker ${worker}: state ${this.words[row + W.State]}, wake ${this.words[row + W.Wake]}`)
+    }
+    return lines
   }
 
   // Death of a Worker
@@ -407,6 +474,8 @@ export class Kernel {
       words[row + P.Blocked] = words[from + P.Blocked]!
       words[row + P.Caught] = words[from + P.Caught]!
       words[row + P.Ignored] = words[from + P.Ignored]!
+      words[row + P.Critical] = words[from + P.Critical]!
+      words[row + P.NoChildWait] = words[from + P.NoChildWait]!
       for (let fd = 0; fd < ALL_FDS; fd++) {
         const word = words[from + P.Fds + fd]!
         if (word === 0) continue
@@ -537,10 +606,13 @@ export class Kernel {
           this.savepoint()
         }
       this.set(row + P.Caught, 0)
+      this.set(row + P.Critical, 0)
+      this.set(row + P.Suspended, 0)
     })
   }
 
   end(slot: number, status: number): void {
+    if (slot < 0) throw new RangeError(`no process ${slot}`)
     this.update(() => this.endLocked(slot, status))
   }
 
@@ -570,11 +642,13 @@ export class Kernel {
       this.set(row + P.State, ProcState.Free)
       return
     }
-    this.set(row + P.State, ProcState.Zombie)
-    this.set(row + P.Worker, NONE)
     const parentRow = PROC_BASE + parent * P.WORDS
-    if (words[parentRow + P.Caught]! & (1 << Signal.CHLD))
-      this.set(parentRow + P.Pending, words[parentRow + P.Pending]! | (1 << Signal.CHLD))
+    this.set(parentRow + P.ChildPid, words[row + P.Pid]!)
+    this.set(parentRow + P.ChildStatus, status)
+    this.set(row + P.Worker, NONE)
+    const unwanted = words[parentRow + P.NoChildWait] !== 0 || (words[parentRow + P.Ignored]! & bitOf(Signal.CHLD)) !== 0
+    this.set(row + P.State, unwanted ? ProcState.Free : ProcState.Zombie)
+    this.sendLocked(parent, Signal.CHLD)
     this.wakes.push(parentRow + P.Wake)
   }
 
@@ -585,21 +659,23 @@ export class Kernel {
       if (words[BLOCK_BASE + block] === slot + 1) this.set(BLOCK_BASE + block, 0)
   }
 
-  /** Collects a child: writes [pid, status] into `out`. `pid` 0 means any child. */
-  wait(slot: number, pid: number, hang: boolean, out: Int32Array): number {
+  /** Collects a child: writes [pid, status] into `out`, or zeros when there is none yet. */
+  wait(slot: number, which: WaitFor, id: number, hang: boolean, out: Int32Array, keep = false): number {
     return this.update(() => {
       const { words } = this
+      const group = id || words[PROC_BASE + slot * P.WORDS + P.Group]!
       let children = 0
       for (let other = 0; other < MAX_PROCS; other++) {
         const row = PROC_BASE + other * P.WORDS
         const state = words[row + P.State]!
         if (state === ProcState.Free || words[row + P.Parent] !== slot) continue
-        if (pid && words[row + P.Pid] !== pid) continue
+        if (which === WaitFor.Pid && words[row + P.Pid] !== id) continue
+        if (which === WaitFor.Group && words[row + P.Group] !== group) continue
         children++
         if (state !== ProcState.Zombie) continue
         out[0] = words[row + P.Pid]!
         out[1] = words[row + P.Status]!
-        this.set(row + P.State, ProcState.Free)
+        if (!keep) this.set(row + P.State, ProcState.Free)
         return 0
       }
       if (children === 0) return -Errno.CHILD
@@ -610,22 +686,147 @@ export class Kernel {
     })
   }
 
+  // Signals
+
+  /** A fatal signal only marks the process. Its own Worker ends it at the next check. */
+  private sendLocked(slot: number, signal: number): void {
+    const { words } = this
+    const row = PROC_BASE + slot * P.WORDS
+    if (words[row + P.State] === ProcState.Zombie) return
+    const bit = bitOf(signal)
+    const caught = (words[row + P.Caught]! & bit) !== 0
+    const blocked = (words[row + P.Blocked]! & bit) !== 0 && signal !== Signal.KILL
+    const dropped = ((words[row + P.Ignored]! | (caught ? 0 : DISCARDED)) & bit) !== 0
+    if (dropped && !blocked) return
+    this.wakes.push(row + P.Wake)
+    if (signal === Signal.KILL || (!caught && !blocked && words[row + P.Critical] === 0)) this.set(row + P.Kill, signal)
+    else this.set(row + P.Pending, words[row + P.Pending]! | bit)
+  }
+
+  /** After a change of mask or disposition, a pending signal may now be fatal. */
+  private settle(row: number): void {
+    const { words } = this
+    const free = words[row + P.Pending]! & ~words[row + P.Blocked]! & ~words[row + P.Caught]!
+    if (free === 0 || words[row + P.Critical]! > 0) return
+    this.set(row + P.Pending, words[row + P.Pending]! & ~free)
+    const fatal = free & ~words[row + P.Ignored]! & ~DISCARDED
+    if (fatal !== 0) this.set(row + P.Kill, lowest(fatal))
+  }
+
   kill(pid: number, signal: number): number {
     return this.update(() => {
       const { words } = this
       for (let slot = 0; slot < MAX_PROCS; slot++) {
         const row = PROC_BASE + slot * P.WORDS
-        const state = words[row + P.State]!
-        if (state === ProcState.Free || words[row + P.Pid] !== pid) continue
-        if (signal === 0 || state === ProcState.Zombie) return 0
-        const bit = 1 << signal
-        if (words[row + P.Caught]! & bit) this.set(row + P.Pending, words[row + P.Pending]! | bit)
-        else if (!(words[row + P.Ignored]! & bit)) this.set(row + P.Kill, signal)
-        this.wakes.push(row + P.Wake)
+        if (words[row + P.State] === ProcState.Free || words[row + P.Pid] !== pid) continue
+        if (signal > 0) this.sendLocked(slot, signal)
         return 0
       }
       return -Errno.SRCH
     })
+  }
+
+  killGroup(group: number, signal: number): number {
+    return this.update(() => {
+      const { words } = this
+      let found = false
+      for (let slot = 0; slot < MAX_PROCS; slot++) {
+        const row = PROC_BASE + slot * P.WORDS
+        if (words[row + P.State] === ProcState.Free || words[row + P.Group] !== group) continue
+        found = true
+        if (signal > 0) this.sendLocked(slot, signal)
+      }
+      return found ? 0 : -Errno.SRCH
+    })
+  }
+
+  dispose(slot: number, signal: number, how: Disposition, noChildWait: boolean): number {
+    const bit = bitOf(signal)
+    if (signal < 1 || signal > MAX_SIGNAL || bit & UNCATCHABLE) return -Errno.INVAL
+    const row = PROC_BASE + slot * P.WORDS
+    this.update(() => {
+      const { words } = this
+      this.set(row + P.Caught, how === Disposition.Handle ? words[row + P.Caught]! | bit : words[row + P.Caught]! & ~bit)
+      this.set(row + P.Ignored, how === Disposition.Ignore ? words[row + P.Ignored]! | bit : words[row + P.Ignored]! & ~bit)
+      if (signal === Signal.CHLD) this.set(row + P.NoChildWait, noChildWait ? 1 : 0)
+      this.settle(row)
+    })
+    return 0
+  }
+
+  disposition(slot: number, signal: number): Disposition {
+    if (this.proc(slot, P.Caught) & bitOf(signal)) return Disposition.Handle
+    return this.proc(slot, P.Ignored) & bitOf(signal) ? Disposition.Ignore : Disposition.Default
+  }
+
+  critical(slot: number, change: 1 | -1): void {
+    const row = PROC_BASE + slot * P.WORDS
+    this.update(() => {
+      this.set(row + P.Critical, Math.max(0, this.words[row + P.Critical]! + change))
+      if (change < 0) this.settle(row)
+    })
+  }
+
+  changeMask(slot: number, how: MaskChange, set: number): void {
+    const row = PROC_BASE + slot * P.WORDS
+    this.update(() => {
+      const old = this.words[row + P.Blocked]!
+      const next = how === MaskChange.Set ? set : how === MaskChange.Block ? old | set : old & ~set
+      this.set(row + P.Blocked, next & ~UNCATCHABLE)
+      this.settle(row)
+    })
+  }
+
+  /** Puts `set` in place of the mask until `endSuspend`, and answers WOULD_BLOCK. */
+  suspend(slot: number, set: number | undefined): number {
+    const row = PROC_BASE + slot * P.WORDS
+    return this.update(() => {
+      const { words } = this
+      if (words[row + P.Suspended]) return this.block(slot)
+      this.set(row + P.Suspended, 1)
+      this.set(row + P.SavedMask, words[row + P.Blocked]!)
+      if (set !== undefined) this.set(row + P.Blocked, set & ~UNCATCHABLE)
+      this.settle(row)
+      return this.block(slot)
+    })
+  }
+
+  endSuspend(slot: number): void {
+    const row = PROC_BASE + slot * P.WORDS
+    this.update(() => {
+      if (!this.words[row + P.Suspended]) return
+      this.set(row + P.Suspended, 0)
+      this.set(row + P.Blocked, this.words[row + P.SavedMask]!)
+      this.settle(row)
+    })
+  }
+
+  /** A handler is due. */
+  deliverable(slot: number): boolean {
+    const { words } = this
+    const row = PROC_BASE + slot * P.WORDS
+    const pending = Atomics.load(words, row + P.Pending)
+    return pending !== 0 && (pending & words[row + P.Caught]! & ~words[row + P.Blocked]!) !== 0 && words[row + P.Critical] === 0
+  }
+
+  /** Takes the next signal whose handler is due, or answers 0. */
+  claimSignal(slot: number): number {
+    const row = PROC_BASE + slot * P.WORDS
+    return this.update(() => {
+      const { words } = this
+      const due = words[row + P.Pending]! & words[row + P.Caught]! & ~words[row + P.Blocked]!
+      if (due === 0) return 0
+      const signal = lowest(due)
+      this.set(row + P.Pending, words[row + P.Pending]! & ~bitOf(signal))
+      return signal
+    })
+  }
+
+  // Waiting
+
+  /** For a wait that only time or a signal ends. */
+  blockUntil(slot: number): number {
+    return this.block(slot)
   }
 
   private block(slot: number): number {
@@ -634,11 +835,11 @@ export class Kernel {
   }
 
   /** Sleeps until something changed since the operation that answered WOULD_BLOCK. */
-  park(slot: number, spins: number): void {
+  park(slot: number, spins: number, limitMs = Infinity): void {
     const { words, parkedAt } = this
     const at = PROC_BASE + slot * P.WORDS + P.Wake
     for (let i = 0; i < spins; i++) if (Atomics.load(words, at) !== parkedAt) return
-    Atomics.wait(words, at, parkedAt)
+    Atomics.wait(words, at, parkedAt, limitMs)
   }
 
   private get workerWake(): number {
@@ -655,6 +856,13 @@ export class Kernel {
   async parkWorkerAsync(): Promise<void> {
     const waiting = Atomics.waitAsync(this.words, this.workerWake, this.parkedAt)
     if (waiting.async) await waiting.value
+  }
+
+  /** The row of a process, or NONE. */
+  find(pid: number): number {
+    for (let slot = 0; slot < MAX_PROCS; slot++)
+      if (this.proc(slot, P.State) !== ProcState.Free && this.proc(slot, P.Pid) === pid) return slot
+    return NONE
   }
 
   proc(slot: number, field: P): number {
@@ -717,9 +925,9 @@ export class Kernel {
     this.update(() => this.set(FILE_BASE + file * F.WORDS + field, value))
   }
 
-  open(slot: number, kind: FileKind, object: number, fdFlags = 0): number {
+  open(slot: number, kind: FileKind, object: number, fdFlags = 0, access = Access.Read | Access.Write, flags = 0): number {
     return this.update(() => {
-      const file = this.newFile(kind, object, 0)
+      const file = this.newFile(kind, object, flags | (access << FILE_ACCESS))
       if (file === NONE) return -Errno.MFILE
       return this.bind(slot, 0, file, fdFlags)
     })
@@ -790,8 +998,8 @@ export class Kernel {
         words[row + I.Writers] = 1
         this.set(row + I.State, 1)
         const flags = cloexec ? FD_CLOEXEC : 0
-        const read = this.bind(slot, 0, this.newFile(FileKind.PipeRead, pipe, 0), flags)
-        const write = this.bind(slot, 0, this.newFile(FileKind.PipeWrite, pipe, 0), flags)
+        const read = this.bind(slot, 0, this.newFile(FileKind.PipeRead, pipe, Access.Read << FILE_ACCESS), flags)
+        const write = this.bind(slot, 0, this.newFile(FileKind.PipeWrite, pipe, Access.Write << FILE_ACCESS), flags)
         return [read, write] as const
       }
       return -Errno.MFILE
@@ -829,6 +1037,44 @@ export class Kernel {
     return this.block(slot)
   }
 
+  private nonblocking(file: number): boolean {
+    return (this.fileWord(file, F.Flags) & FILE_FLAGS & NONBLOCK) !== 0
+  }
+
+  /** Sets `revents` of each entry and counts the ready ones, or answers WOULD_BLOCK if there are none. */
+  poll(slot: number, entries: readonly PollRequest[], now: boolean): number {
+    return this.update(() => {
+      let ready = 0
+      for (const entry of entries) {
+        entry.revents = this.readiness(this.file(slot, entry.fd), entry.want)
+        if (entry.revents !== 0) ready++
+      }
+      if (ready > 0 || now) return ready
+      for (const { fd } of entries) this.watch(slot, this.file(slot, fd))
+      return this.block(slot)
+    })
+  }
+
+  private readiness(file: number, want: number): number {
+    if (file < 0) return Ready.Invalid
+    const read = want & Access.Read ? Ready.In : 0
+    const write = want & Access.Write ? Ready.Out : 0
+    const kind = this.fileWord(file, F.Kind)
+    if (kind !== FileKind.PipeRead && kind !== FileKind.PipeWrite) return read | write
+    const { words } = this
+    const row = PIPE_BASE + this.fileWord(file, F.Object) * I.WORDS
+    const held = (words[row + I.Head]! - words[row + I.Tail]!) | 0
+    if (kind === FileKind.PipeRead) return (held > 0 ? read : 0) | (words[row + I.Writers] === 0 ? Ready.Hup : 0)
+    return (words[row + I.Bytes]! - held >= PIPE_BUF ? write : 0) | (words[row + I.Readers] === 0 ? Ready.Err : 0)
+  }
+
+  private watch(slot: number, file: number): void {
+    const kind = this.fileWord(file, F.Kind)
+    const row = PIPE_BASE + this.fileWord(file, F.Object) * I.WORDS
+    if (kind === FileKind.PipeRead) this.waitOn(slot, row + I.ReadWaitLow)
+    if (kind === FileKind.PipeWrite) this.waitOn(slot, row + I.WriteWaitLow)
+  }
+
   /** Copies up to `length` bytes into `target`. Zero is end of file. */
   readPipe(slot: number, file: number, target: Uint8Array, at: number, length: number): number {
     return this.update(() => {
@@ -839,7 +1085,7 @@ export class Kernel {
       const held = (words[row + I.Head]! - tail) | 0
       if (held === 0) {
         if (words[row + I.Writers] === 0) return 0
-        return this.waitOn(slot, row + I.ReadWaitLow)
+        return this.nonblocking(file) ? -Errno.AGAIN : this.waitOn(slot, row + I.ReadWaitLow)
       }
       const count = Math.min(held, length)
       const base = DATA_BASE + words[row + I.Block]! * BLOCK_BYTES
@@ -862,7 +1108,8 @@ export class Kernel {
       const size = words[row + I.Bytes]!
       const head = words[row + I.Head]!
       const room = size - ((head - words[row + I.Tail]!) | 0)
-      if (room === 0 || (length <= PIPE_BUF && room < length)) return this.waitOn(slot, row + I.WriteWaitLow)
+      if (room === 0 || (length <= PIPE_BUF && room < length))
+        return this.nonblocking(file) ? -Errno.AGAIN : this.waitOn(slot, row + I.WriteWaitLow)
       const count = Math.min(room, length)
       const base = DATA_BASE + words[row + I.Block]! * BLOCK_BYTES
       const to = head & (size - 1)
