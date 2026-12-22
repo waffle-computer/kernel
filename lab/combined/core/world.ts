@@ -4,7 +4,7 @@ import type { Seat } from "../../abi/placement.ts"
 import { NO_DEADLINE } from "../../abi/placement.ts"
 import { Guest } from "../../abi/wire.ts"
 import { check } from "../../files/src/shared/check.ts"
-import { DentryField as D, HandleField as H, Head, InodeField, type Layout, PAGE_WORDS, PageField } from "../../files/src/shared/layout.ts"
+import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, PAGE_WORDS, PageField } from "../../files/src/shared/layout.ts"
 import { SharedStore } from "../../files/src/shared/shared-store.ts"
 import { ROOT_INO } from "../../files/src/store.ts"
 import { auditFiles } from "../audit.ts"
@@ -81,7 +81,7 @@ export function newWorker(version: Version, memory: WebAssembly.Memory, at: Layo
   const calls = new CombinedCalls(kernel, files, image, idle)
   const guest = new Guest()
   guest.bind(new WebAssembly.Memory({ initial: GUEST_PAGES }))
-  const seat: Seat<Task> = { proc: tasks[0]!, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, first: 0 }
+  const seat: Seat<Task> = { proc: tasks[0]!, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0 }
   return { seat, guest, calls, at, words: kernel.words, kernel, files, tasks, five: version.start(calls, step)({ seat, guest }) }
 }
 /** `durable`: changes are noted for a disk Worker, though there is none. */
@@ -164,7 +164,7 @@ export function restore(into: Tables, { kernel, store }: Tables): void {
   const { at } = into
   into.store[Head.NAMES]! += restored
   into.store[Head.MOVED]! += restored
-  for (let ino = 0; ino < store[Head.INODE_HIGH]!; ino++) into.store[at.inode + ino * InodeField.WORDS + InodeField.SEQ]! += restored
+  for (let ino = 0; ino < store[Head.INODE_HIGH]!; ino++) into.store[at.inode + ino * I.WORDS + I.SEQ]! += restored
 }
 
 interface Table {
@@ -175,12 +175,24 @@ interface Table {
   readonly words: number
   /** Fields that mean nothing in a row which is free, as `isFree` says. */
   readonly idle?: readonly number[]
+  /** Fields that mean nothing in one that is not. */
+  readonly busy?: readonly number[]
   readonly isFree?: (table: Int32Array, row: number) => boolean
+}
+/** What a new file fills in. The other fields are as they have to be in a free inode already. */
+const IDLE_INODE = [I.UID, I.GID, I.NLINK, I.SIZE, I.SIZE + 1, I.ATIME, I.ATIME + 1, I.MTIME, I.MTIME + 1, I.CTIME, I.CTIME + 1, I.COOKIE, I.AUX]
+const IDLE_NAME = Array.from({ length: D.WORDS }, (_, field) => field).filter((field) => field !== D.PARENT && field !== D.NEXT)
+/** Slots for names that nobody has. Those that hold the rest of a long name have no parent either, so only the list tells. */
+function freeNames({ at, store }: Tables): Set<number> {
+  const free = new Set<number>()
+  for (let d = store[Head.DENTRY_FREE]!; d !== 0; d = store[at.dentry + d * D.WORDS + D.NEXT]!) free.add(at.dentry + d * D.WORDS)
+  for (let d = store[Head.DENTRY_HIGH]!; d < at.dentries; d++) free.add(at.dentry + d * D.WORDS)
+  return free
 }
 /** Of the head: how often something changed on names, and where. It only has to be even while nothing changes. */
 function isVersion(at: Layout, word: number): boolean {
   if (word === Head.NAMES || word === Head.MOVED) return true
-  return word >= at.inode && word < at.dentry && (word - at.inode) % InodeField.WORDS === InodeField.SEQ
+  return word >= at.inode && word < at.dentry && (word - at.inode) % I.WORDS === I.SEQ
 }
 
 /**
@@ -190,28 +202,29 @@ function isVersion(at: Layout, word: number): boolean {
  */
 export function differences(a: Tables, b: Tables, undone = false): string[] {
   const { at } = a
+  const [freeA, freeB] = undone ? [freeNames(a), freeNames(b)] : [new Set<number>(), new Set<number>()]
   const tables: readonly Table[] = [
     { name: "globals", of: "kernel", from: 0, rows: 1, words: G.WORDS, idle: [G.FileHint], isFree: () => true },
     { name: "process", of: "kernel", from: PROC_BASE, rows: MAX_PROCS, words: P.WORDS },
-    { name: "file", of: "kernel", from: FILE_BASE, rows: MAX_FILES, words: F.WORDS, idle: [F.Flags, F.Object, F.Aux], isFree: (table, row) => table[row + F.Kind] === FileKind.Free },
+    { name: "file", of: "kernel", from: FILE_BASE, rows: MAX_FILES, words: F.WORDS, idle: [F.Refs, F.Flags, F.Object, F.Aux], isFree: (table, row) => table[row + F.Kind] === FileKind.Free },
     { name: "rest of the kernel", of: "kernel", from: PIPE_BASE, rows: 1, words: DATA_BASE / WORD_BYTES - PIPE_BASE },
     { name: "store head", of: "store", from: 0, rows: 1, words: Head.WORDS, idle: [Head.CHANGES, Head.DISK_WAKE], isFree: () => true },
     { name: "bucket", of: "store", from: at.buckets, rows: at.bucketMask + 1, words: 1 },
-    { name: "inode", of: "store", from: at.inode, rows: at.inodes, words: InodeField.WORDS },
-    { name: "dentry", of: "store", from: at.dentry, rows: at.dentries, words: D.WORDS },
-    { name: "handle", of: "store", from: at.handle, rows: at.handles, words: H.WORDS, idle: [H.FLAGS, H.OWNER, H.FLOCK, H.DIR_AT, H.POSITION, H.POSITION + 1], isFree: (table, row) => table[row + H.INODE] === 0 },
+    { name: "inode", of: "store", from: at.inode, rows: at.inodes, words: I.WORDS, idle: IDLE_INODE, isFree: (table, row) => table[row + I.MODE] === 0 },
+    { name: "dentry", of: "store", from: at.dentry, rows: at.dentries, words: D.WORDS, idle: IDLE_NAME, isFree: (table, row) => (table === a.store ? freeA : freeB).has(row) },
+    { name: "handle", of: "store", from: at.handle, rows: at.handles, words: H.WORDS, idle: [H.FLAGS, H.OWNER, H.FLOCK, H.DIR_AT, H.POSITION, H.POSITION + 1], busy: [H.NEXT], isFree: (table, row) => table[row + H.INODE] === 0 },
     { name: "page entry", of: "store", from: at.pageTable, rows: at.pages, words: PageField.WORDS },
     { name: "page", of: "store", from: at.page, rows: Math.max(a.store[Head.PAGE_HIGH]!, b.store[Head.PAGE_HIGH]!), words: PAGE_WORDS },
   ]
   const bad: string[] = []
-  for (const { name, of, from, rows, words, idle: free, isFree } of tables) {
+  for (const { name, of, from, rows, words, idle, busy, isFree } of tables) {
     const [one, two] = [a[of], b[of]]
     for (let word = from; word < from + rows * words && bad.length < MOST; word++) {
       if (one[word] === two[word]) continue
       if (of === "store" && isVersion(at, word) && ((one[word]! | two[word]!) & 1) === 0) continue
       const field = (word - from) % words
       const row = word - field
-      if (undone && free?.includes(field) && isFree!(one, row) && isFree!(two, row)) continue
+      if (undone && isFree && isFree(one, row) === isFree(two, row) && (isFree(one, row) ? idle : busy)?.includes(field)) continue
       bad.push(`${name} ${(row - from) / words}, word ${field}: ${one[word]} and ${two[word]}`)
     }
   }

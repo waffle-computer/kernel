@@ -26,6 +26,10 @@ const stops: Readonly<Record<string, Stop>> = {
   "open a program of the image": { call: (h) => h.open("/bin/tool") },
   "open what is there with O_CREAT": { call: (h) => h.open("/open/a", create) },
   "make a file": { call: (h) => h.as(OWNER).open("new", create) },
+  "make the first file of a directory, where another one was": {
+    prepare: (h) => { h.root("mkdir", (calls) => calls.mkdir(h.task, AT_CWD, "/open/empty", 0o777)); h.open("/open/went", create); h.world.five.close(0); h.unlink("/open/went") },
+    call: (h) => h.as(OWNER).open("/open/empty/x", { ...create, flags: Open.CREAT | Open.TRUNC | Open.CLOEXEC }),
+  },
   "make a file with a long name": { call: (h) => h.as(OWNER).open(`${LONG}2`, create) },
   "empty a file": { call: (h) => h.open("/home/u/file", { flags: Open.TRUNC, write: true }) },
   "make a program of the image writable": { call: (h) => h.open("/bin/tool", { write: true }), several: true },
