@@ -180,6 +180,7 @@ export async function statAtWithCacheability(
     readonly caller?: CallerContext
     readonly cwd?: RetainedDirRef
     readonly rooted?: boolean
+    readonly onMissing?: (stop: WalkStop) => void
     /** Receives every link followed on the way. */
     readonly followed?: FollowedLink[]
     readonly expanded?: ExpandedNames
@@ -195,6 +196,7 @@ export async function statAtWithCacheability(
     ...host.policyFor(caller, options.follow ?? true, options.cwd, options.rooted ?? true),
     allowMissingLeaf: true,
     onMountVisit,
+    onMissing: options.onMissing,
     followed: options.followed,
     expanded: options.expanded,
   }

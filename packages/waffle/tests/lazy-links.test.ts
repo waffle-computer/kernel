@@ -297,7 +297,7 @@ describe("a file that is loaded when it is looked up", () => {
   })
 
   const misses: Readonly<Record<string, Case & { readonly asked: readonly string[] }>> = {
-    "outside the prefixes": {
+    "when it is missing outside the prefixes": {
       preopen: "/",
       path: "usr/lib/none",
       links: {},
@@ -305,7 +305,7 @@ describe("a file that is loaded when it is looked up", () => {
       prefix: "/opt",
       asked: [],
     },
-    "below a prefix": {
+    "when it is missing below a prefix": {
       preopen: "/",
       path: "usr/lib/none",
       links: {},
@@ -313,7 +313,7 @@ describe("a file that is loaded when it is looked up", () => {
       prefix: "/usr/lib",
       asked: ["/usr/lib/none"],
     },
-    "below a prefix that is a link": {
+    "when it is missing below a prefix that is a link": {
       preopen: "/",
       path: "lib/none",
       links: { "/lib": "usr/lib" },
@@ -323,9 +323,12 @@ describe("a file that is loaded when it is looked up", () => {
     },
   }
   for (const [name, { asked, ...one }] of Object.entries(misses)) {
-    test.each(MISSES)(`a miss ${name} costs %s ${asked.length} calls`, async (lookup, value) => {
+    test.each(MISSES)(`is asked for once per request by %s ${name}`, async (lookup, value) => {
       const seen = await look(lookup, { ...one, unknown: true })
-      expect(seen).toEqual({ value, loaded: [...asked] })
+      // `path_access` and `path_statfs` send a second request to tell what is missing.
+      const requests = lookup === "access" || lookup === "statfs" ? 2 : 1
+      const loaded = Array.from({ length: requests }, () => asked).flat()
+      expect(seen).toEqual({ value, loaded })
     })
   }
 

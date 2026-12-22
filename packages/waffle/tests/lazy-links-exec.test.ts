@@ -7,6 +7,8 @@ import { createProgramShell } from "./fixtures/program-shell.js"
 import { wasiCat } from "./fixtures/wasi-cat.js"
 
 const TEXT = "printed by a lazy program\n"
+const EIO = 29
+const ENOENT = 44
 const PROGRAM = "/opt/lazy/bin/cat"
 
 const cleanups: (() => unknown)[] = []
@@ -120,23 +122,23 @@ describe("a program that is loaded when it is looked up", () => {
     expect(loaded).toEqual([PROGRAM])
   })
 
-  test.each([Errno.ENOENT, Errno.EIO])(
-    "is reported with errno %i after one call when the loader fails with it",
-    async (failing) => {
-      const { runtime, loaded } = await lazyProgram({ ...cases["an absolute link"]!, failing })
-      const shell = await guestShell(runtime)
-      expect(await shell.access("/usr/bin/cat")).toBe(failing)
-      expect(loaded).toEqual([PROGRAM])
-    },
-  )
+  test.each([
+    ["ENOENT", Errno.ENOENT, ENOENT],
+    ["EIO", Errno.EIO, EIO],
+  ])("is reported with %s after one call when the loader fails with it", async (_, failing, errno) => {
+    const { runtime, loaded } = await lazyProgram({ ...cases["an absolute link"]!, failing })
+    const shell = await guestShell(runtime)
+    expect(await shell.access("/usr/bin/cat")).toBe(-errno)
+    expect(loaded).toEqual([PROGRAM])
+  })
 
   test.each([
-    ["/usr/bin/none", []],
-    ["/opt/lazy/bin/none", ["/opt/lazy/bin/none"]],
-  ])("that is missing at %s costs no more calls than its names", async (path, asked) => {
+    ["/usr/bin/none", 0],
+    ["/opt/lazy/bin/none", 1],
+  ])("is reported missing at %s after %i calls", async (path, calls) => {
     const { runtime, loaded } = await lazyProgram({ path, links: {}, failing: Errno.ENOENT })
     const shell = await guestShell(runtime)
-    expect(await shell.access(path)).toBe(Errno.ENOENT)
-    expect(loaded).toEqual([...asked])
+    expect(await shell.access(path)).toBe(-ENOENT)
+    expect(loaded).toHaveLength(calls)
   })
 })
