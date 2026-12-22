@@ -34,10 +34,13 @@ class EndingFile implements OpenFile {
   onReopen: () => void = () => {}
   /** The call at which it ends still reaches the file. */
   endsLate = false
+  /** What was written through a handle that ended is not on disk, and no flush through the next one brings it there. */
+  forgets = false
   constructor(readonly memory: MemoryFile, private readonly endsAt: (call: number) => boolean = () => false) {}
   private call<T>(work: () => T): T {
     if (!this.isLost && this.endsAt(++this.calls)) {
       if (this.endsLate) work()
+      if (this.forgets) this.memory.forget()
       this.isLost = true
     }
     if (this.isLost) throw new HandleLost("ended")
@@ -137,9 +140,9 @@ function afterCrash(memory: MemoryFile): SharedStore {
 }
 
 const ROUNDS = 12
-const busy = (memory: MemoryFile): Program => function* (system) {
+const busy = (memory: MemoryFile, rounds = ROUNDS): Program => function* (system) {
   const { store, disk } = system
-  for (let i = 0; i < ROUNDS; i++) {
+  for (let i = 0; i < rounds; i++) {
     put(store, `/f${i % 5}`, i + 1)
     if (i % 4 === 3 && i > 3) expect(store.unlink(ROOT_INO, `/f${(i + 1) % 5}`)).toBe(0)
     yield* sync(system)
@@ -150,7 +153,7 @@ const busy = (memory: MemoryFile): Program => function* (system) {
   expect(checkDisk(store, disk)).toEqual([])
 }
 
-test("a handle that ends at any call is opened again, and every answered sync is on disk", async () => {
+test.each([false, true])("a handle that ends at any call is opened again, and every answered sync is on disk. The next one has to write all again: %p", async (forgets) => {
   const whole = new EndingFile(new MemoryFile())
   expect(await run(whole, busy(whole.memory), 1 << 14)).toBe(FINISHED)
   expect(whole.calls).toBeGreaterThan(50)
@@ -161,19 +164,27 @@ test("a handle that ends at any call is opened again, and every answered sync is
     const end = i >> 1
     const file = new EndingFile(new MemoryFile(), (call) => call === end)
     file.endsLate = i % 2 === 1
+    file.forgets = forgets
     expect(await run(file, busy(file.memory), 1 << 14)).toBe(FINISHED)
     expect(file.reopened).toBe(1)
   }
-})
+}, 60_000)
 
 test("a handle that ends twice, soon after another, is no matter either", async () => {
-  const whole = new EndingFile(new MemoryFile())
-  await run(whole, busy(whole.memory), 1 << 13)
-  for (let end = 12; end <= whole.calls; end++) {
-    for (const later of [3, 6, 9, 14]) {
-      const file = new EndingFile(new MemoryFile(), (call) => call === end || call === end + later)
-      file.endsLate = end % 2 === 0
-      expect(await run(file, busy(file.memory), 1 << 13)).toBe(FINISHED)
+  const [rounds, checkpointAt] = [4, 1 << 12]
+  // Somebody had it before, so that the first commit writes a mark.
+  const before = new EndingFile(new MemoryFile())
+  await run(before, busy(before.memory, rounds), checkpointAt)
+  const used = (): MemoryFile => before.memory.crashed(() => true)
+  const mounted = new EndingFile(used())
+  openVolume(new SharedArrayBuffer(layoutOf(SIZES).bytes), layoutOf(SIZES), DISK, mounted)
+  const whole = new EndingFile(used())
+  await run(whole, busy(whole.memory, rounds), checkpointAt)
+  for (let end = mounted.calls + 1; end <= whole.calls; end++) {
+    for (let later = 3; later <= 14; later++) {
+      const file = new EndingFile(used(), (call) => call === end || call === end + later)
+      file.endsLate = (end + later) % 2 === 0
+      expect([end, later, await run(file, busy(file.memory, rounds), checkpointAt)]).toEqual([end, later, FINISHED])
     }
   }
 }, 60_000)
@@ -327,22 +338,22 @@ test("a full disk that is only a restart of the browser's storage is no error fo
     put(system.store, "/a", 1)
     yield* sync(system)
     file.saysFull = true
-    for (let i = 0; i < 12; i++) {
-      put(system.store, `/f${i}`, i + 1, 60)
+    for (let i = 0; i < 40; i++) {
+      put(system.store, `/f${i}`, i + 1, 20)
       yield* sync(system)
     }
     expect(file.reopened).toBe(1)
-    expect(valueOf(afterCrash(file.memory), "/f11", 60)).toBe(12)
+    expect(valueOf(afterCrash(file.memory), "/f39", 20)).toBe(40)
   })
   expect(how).toBe(FINISHED)
 })
 
 /** Others push the first page of a file out of memory, and are what is written again when the file is opened. */
-function* pushOut(system: System, ino: number): Generator<void> {
+function* pushOut(system: System, ino: number, others: string): Generator<void> {
   const { store, w } = system
   const isInMemory = (): boolean => w[layoutOf(SIZES).inode + ino * InodeField.WORDS + InodeField.DIRECT]! > 0
   for (let i = 0; isInMemory() && i < 100; i++) {
-    put(store, `/good${i % 15}`, 2, 20)
+    put(store, `/${others}${i}`, 2, 20)
     yield* sync(system)
   }
   expect(isInMemory()).toBe(false)
@@ -360,7 +371,7 @@ function* bad(system: System): Generator<void, number> {
   yield* sync(system)
   const stat = newStat()
   expect(system.store.stat(ROOT_INO, "/bad", true, stat)).toBe(0)
-  yield* pushOut(system, stat.ino)
+  yield* pushOut(system, stat.ino, "other")
   return stat.ino
 }
 
@@ -387,7 +398,7 @@ test("a place that could be read after all is not given up when the file ends th
       file.unreadableTimes = 1
       yield* ask(system, ino, 0)
       expect(file.reopened).toBe(time)
-      yield* pushOut(system, ino)
+      yield* pushOut(system, ino, `more${time}-`)
     }
   })
   expect(how).toBe(FINISHED)

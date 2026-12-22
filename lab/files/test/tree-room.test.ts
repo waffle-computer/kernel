@@ -87,6 +87,37 @@ test.each([1, 2, 3])("on a volume that is nearly full, trees are finished while 
   }
 }, 60_000)
 
+/** The same with one tree and one commit that frees much at once, for every place where the tree can begin in a segment. */
+test("a tree takes no block that a commit has freed since it began", () => {
+  for (let before = 1; before <= 256; before += 17) {
+    const file = new MemoryFile()
+    const { store, disk } = mounted(file)
+    disk.checkpointAt = Infinity
+    const put = (path: string, pages: number): void => {
+      const h = store.open(ROOT_INO, path, NEW, 0o644)
+      for (let i = 0; i < pages; i++) expect(store.write(h, new Uint8Array(PAGE).fill(3), i * PAGE)).toBe(PAGE)
+      store.close(h)
+    }
+    for (let i = 0; i < 20; i++) expect(store.mkdir(ROOT_INO, `/${i}`, 0o755)).toBe(0)
+    for (let i = 0; i < FILES; i++) put(`/${i % 20}/${i}`, 0)
+    for (let i = 0; i < 4; i++) put(`/large${i}`, 70)
+    put("/before", before)
+    expect(disk.commit()).toBe(0)
+    disk.checkpointAt = 0
+    // Too large for one step.
+    expect(disk.step()).toBe(true)
+    for (let i = 0; i < 4; i++) {
+      expect(store.unlink(ROOT_INO, `/large${i}`)).toBe(0)
+      expect(disk.commit()).toBe(0)
+      disk.step()
+    }
+    expect(disk.checkpoints).toBeGreaterThan(0)
+    disk.checkpointAt = Infinity
+    const after = mounted(file.crashed(() => false))
+    expect([before, checkDisk(after.store, after.disk)]).toEqual([before, []])
+  }
+}, 60_000)
+
 const NAMES = ["/a", "/b"]
 /** One file in a volume that cannot get any larger. */
 function fullVolume(): { file: MemoryFile } & ReturnType<typeof mounted> {
