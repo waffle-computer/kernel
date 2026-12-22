@@ -23,8 +23,7 @@ with its own build and lifecycle machinery. The native server also handles [UDP 
   can change both halves of the protocol and test them together.
 - **Separation.** The server directory is outside the npm package's `files` and outside `prepare`. No
   consumer install path runs Cargo: not the npm install, not the Git dependency's `prepare`, not a
-  bun-wasm or sprockt install. Browser bundles, size gates and the ADR 005 network artifact's cache keys
-  do not change.
+  bun-wasm or sprockt install. Browser bundles and size gates do not change.
 - **Distribution.** Release assets and a container image, never npm. Each release attaches static
   per-architecture musl binary tarballs with SHA-256 files. The image is published and consumed by
   digest. A license inventory for the binary's dependencies ships with both.

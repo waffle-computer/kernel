@@ -270,6 +270,6 @@ For audio, `browser/audio/protocol.ts`, `browser/audio/ring.ts`, `browser/audio/
 
 For media, `browser/media/protocol.ts`, `browser/media/arena.ts`, `browser/media/guest.ts`, and `browser/media/prepare-media.ts` are enforced guest-reachable modules. `browser/media/owner.ts` runs only on the page, and the WebCodecs service (`browser/media/service-worker.ts`, `browser/media/worker-entry.ts`, `browser/media/service-bootstrap.ts`, `browser/media/service.ts`, `browser/media/codecs.ts`, `browser/media/slots.ts`, `browser/media/credit.ts`, and `browser/media/wire.ts`) runs only inside the dedicated media service Worker behind a `ServiceReaderFence`. Guest bundle-graph tests reject paths from guest modules into page owners, the worklet, or the dedicated media Worker.
 
-## Translated private network
+## Private network state
 
-The lazy network factory and its mutable nonshared buffer execute only in the trusted page realm. The loader fixes the sole OS import to Unsupported. Factory exports, buffer and scratch views never enter a guest capability or message. Both owners return copied outputs and refresh views after growth. Guest graph checks exclude the factory, owner, namespace and loader, including dynamic imports. A terminal throw discards the export object and retires JavaScript sockets without reentering Rust. External runtime capabilities retain their existing policy.
+The runtime's network namespace, its sockets and their queues exist only on the trusted page. Guests get byte copies through their ring or socket lane, never a namespace or socket object. Guest graph checks exclude the namespace, its sockets and the helper, including through dynamic imports. External runtime capabilities retain their existing policy.
