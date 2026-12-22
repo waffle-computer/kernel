@@ -7,8 +7,8 @@ const COLLECTION_PAUSE_MS = 250
 const COLLECTIONS = 120
 
 /**
- * An idle page's waits must not keep it in memory after it is gone. WebKit keeps such a page with or
- * without them, for a reason not found yet, so the case does not run there.
+ * An idle page's waits must not keep it in memory after it is gone. The case does not run in WebKit,
+ * which keeps even an empty frame in this check, so it would show nothing about the waits.
  */
 async function pageReleaseCase(page: Page): Promise<{ readonly collections: number }> {
   const errors = await page.evaluate(async () => {
