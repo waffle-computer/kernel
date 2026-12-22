@@ -12,7 +12,7 @@ import {
   type ReadonlyBytes,
 } from "./format.js"
 import { hasKeyPrefix } from "./keys.js"
-import { NodeReadAhead, type QueuedNode } from "./node-read-ahead.js"
+import { NodeReadAhead, type QueuedNode } from "./gc/node-read-ahead.js"
 import { VfsErrorCode } from "../shared/error-code.js"
 
 const NODE_MAGIC = 0x54504257 // "WBPT" little-endian

@@ -4,8 +4,8 @@ import { DiskfsDriver, FaultingMemoryDisk } from "../vfs/diskfs/index.js"
 import type { DiskfsOpenOptions } from "../vfs/diskfs/engine.js"
 import type { ExtentWriteBatchItem } from "../vfs/diskfs/disk.js"
 import type { BlockAddress } from "../vfs/diskfs/format.js"
-import { gcGrowthGoals, ReadEpochs, type GcPacerOptions } from "../vfs/diskfs/gc-pacer.js"
-import type { DiskfsGcSchedule, DiskfsGcScheduleHost } from "../vfs/diskfs/gc-schedule.js"
+import { gcGrowthGoals, ReadEpochs, type GcPacerOptions } from "../vfs/diskfs/gc/gc-pacer.js"
+import type { DiskfsGcSchedule, DiskfsGcScheduleHost } from "../vfs/diskfs/gc/gc-schedule.js"
 import type { DiskRevisions } from "../vfs/diskfs/revision-pins.js"
 
 // Above every `eventually` cap: a stuck checkpoint fails inside its test, so the test's own

@@ -1,4 +1,4 @@
-import type { PhysicalRef } from "./format.js"
+import type { PhysicalRef } from "../format.js"
 
 /**
  * The most nodes one read asks the disk for: 128 KiB. Requests from other work wait behind one

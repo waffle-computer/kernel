@@ -9,9 +9,9 @@ import {
   type BlockAddress,
   type PhysicalRef,
 } from "../vfs/diskfs/format.js"
-import { ALL_TREE_KEYS } from "../vfs/diskfs/gc.js"
+import { ALL_TREE_KEYS } from "../vfs/diskfs/gc/gc.js"
 import { DiskfsDriver, FaultingMemoryDisk } from "../vfs/diskfs/index.js"
-import { MAX_NODES_HELD, MAX_NODES_PER_READ } from "../vfs/diskfs/node-read-ahead.js"
+import { MAX_NODES_HELD, MAX_NODES_PER_READ } from "../vfs/diskfs/gc/node-read-ahead.js"
 import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
 import { OpfsIoWorkerEngine, type OpfsIoRequest } from "../vfs/diskfs/opfs-io-worker.js"
 import { OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
