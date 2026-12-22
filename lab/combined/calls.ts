@@ -5,6 +5,7 @@
 import {
   BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, FileActionKind, GONE, type PollEntry, type SignalInfo, type SpawnRequest, type Stat, type StringBlock,
 } from "../abi/calls.ts"
+import { BYTES_PER_CALL } from "../abi/placement.ts"
 import {
   Access, ChildCode, EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EISDIR, ENOENT, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, ENXIO, EPERM, EPIPE, ESPIPE, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
 } from "../abi/wire.ts"
@@ -19,8 +20,10 @@ import type { Task } from "./task.ts"
 
 /** `AT_FDCWD` in Waffle's libc. */
 const AT_CWD = -2
-/** How much data costs as much of a program's turn as one call. */
-const BYTES_PER_CALL = 16384
+/** Following a path of this many bytes takes as long as a short call. */
+const PATH_PER_CALL = 128
+/** So does asking after this many descriptors. */
+const POLLED_PER_CALL = 8
 const RANDOM_CHUNK = 65536
 const EXEC_BITS = 0o111
 const RLIMIT_NPROC = 6
@@ -91,6 +94,8 @@ export class CombinedCalls implements Calls<Task> {
   private readonly found = newStat()
   /** Calls and data that may still pass before the next look at the clock. */
   private credit = 0
+  /** Count a call that takes long as so many. The host sets it. */
+  charge: (units: number) => void = () => {}
   /** Children of this Worker that have ended but not left yet. */
   leaving = 0
   /** Told about every write to a pipe or terminal here, as soon as it is done. For measuring: see `Launch.atOnce`. */
@@ -126,6 +131,10 @@ export class CombinedCalls implements Calls<Task> {
   deliverable(p: Task): boolean {
     return !host.calling && this.kernel.deliverable(p.slot)
   }
+  /** Moving many bytes costs as much of a program's turn as many calls. */
+  moves(bytes: number): void {
+    this.credit -= 1 + bytes / BYTES_PER_CALL
+  }
   spent(p: Task): boolean {
     if (this.credit > 0 || host.calling) return false
     // A call that is over asks once more before it waits, so the answer has to stay the same until then.
@@ -145,6 +154,7 @@ export class CombinedCalls implements Calls<Task> {
   /** The directory where a path starts. What follows is done for this process. */
   base(p: Task, dirfd: number, path: string): number {
     this.actFor(p.slot)
+    if (path.length > PATH_PER_CALL) this.charge(path.length / PATH_PER_CALL)
     if (path.charCodeAt(0) === 47) return ROOT_INO
     if (dirfd === AT_CWD) return this.cwd(p)
     const word = this.kernel.fdWord(p.slot, dirfd)
@@ -239,7 +249,7 @@ export class CombinedCalls implements Calls<Task> {
     return file >= 0 && (this.kernel.fileWord(file, F.Kind) as FileKind) === FileKind.PipeWrite
   }
   read(p: Task, fd: number, into: Uint8Array): number {
-    this.credit -= 1 + into.length / BYTES_PER_CALL
+    this.moves(into.length)
     const { kernel, files } = this
     const file = this.row(p, fd, Access.READ)
     if (file < 0) return file
@@ -271,7 +281,7 @@ export class CombinedCalls implements Calls<Task> {
     return -EBADF
   }
   write(p: Task, fd: number, from: Uint8Array): number {
-    this.credit -= 1 + from.length / BYTES_PER_CALL
+    this.moves(from.length)
     const { kernel, files } = this
     const file = this.row(p, fd, Access.WRITE)
     if (file < 0) return file
@@ -463,6 +473,7 @@ export class CombinedCalls implements Calls<Task> {
     return -EINVAL
   }
   poll(p: Task, entries: readonly PollEntry[], deadlineMs: number): number {
+    this.credit -= entries.length / POLLED_PER_CALL
     const ready = this.kernel.poll(p.slot, entries, performance.now() >= deadlineMs)
     if (ready === BLOCK) p.deadline = deadlineMs
     return ready

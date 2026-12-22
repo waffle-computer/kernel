@@ -1,4 +1,5 @@
 import type { GuestImport } from "../abi/imports.ts"
+import { wrapped } from "../abi/gate.ts"
 import { type Entrance, NO_DEADLINE, type Placement, type Seat } from "../abi/placement.ts"
 import { Guest } from "../abi/wire.ts"
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
@@ -6,7 +7,7 @@ import type { CombinedCalls } from "./calls.ts"
 import type { Caller, FiveCalls } from "./core/five.ts"
 import { makeGuestImports } from "./imports.ts"
 import { Doing } from "./kernel/layout.ts"
-import { type FirstMemory, RESET, SIZE_CALLS, SizeCall } from "./first-memory.ts"
+import { Ask, type FirstMemory, RESET, SIZE_CALLS, SizeCall } from "./first-memory.ts"
 import type { Task } from "./task.ts"
 
 const abi = ContinuationAbi.exports
@@ -25,6 +26,8 @@ export interface Exports {
   readonly __waffle_clear: (from: number, to: number) => void
   readonly _start: () => void
   readonly __waffle_signal_dispatch?: () => number
+  /** Where the program finds the functions of `Ask`. */
+  readonly __waffle_ask: WebAssembly.Table
   readonly __wafflify_state?: () => number
   readonly __wafflify_arena?: () => number
   readonly __wafflify_rewind?: (arena: number) => void
@@ -48,6 +51,8 @@ export interface Place {
   readonly seat: Seat<Task>
   readonly guest: Guest
   readonly imports: WebAssembly.Imports
+  /** Makes the function that asks whether this program's turn is over, see `long-work.ts`. */
+  readonly pause: () => WebAssembly.ImportValue
 }
 
 /** A compiled program. */
@@ -58,6 +63,8 @@ export class Program {
   first: FirstMemory = { pages: 0, from: 0, bytes: new Uint8Array(0) }
   /** Whether an instance can run it more than once. */
   again = false
+  /** Whether it has instructions that can take long, and so the table for `Place.pause`. A program could have an export of that name itself. */
+  long = false
   failed = false
   loading = false
   /** The stack pointer of an instance that has not run. */
@@ -113,16 +120,18 @@ export interface Compiled {
   readonly module: WebAssembly.Module
   readonly first: FirstMemory
   readonly again: boolean
+  readonly long: boolean
   readonly fork: ForkParts | undefined
 }
 export const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
   WebAssembly.Module.imports(module).map(({ module: space, name }) => ({ module: space, name }))
 
-export function adopt(program: Program, { module, first, again, fork }: Compiled): void {
+export function adopt(program: Program, { module, first, again, long, fork }: Compiled): void {
   program.wanted = wantedBy(module)
   program.asksInherited = program.wanted.some(({ name }) => name === "inherited_fd")
   program.first = first
   program.again = again
+  program.long = long
   program.fork = fork
   program.module = module
 }
@@ -130,7 +139,7 @@ export function adopt(program: Program, { module, first, again, fork }: Compiled
 export function makePlace(program: Program, calls: CombinedCalls, five: (caller: Caller) => FiveCalls, placement: Placement<Task>): Place {
   const seat: Seat<Task> = { proc: undefined as unknown as Task, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0 }
   const guest = new Guest()
-  return { seat, guest, imports: makeGuestImports(program.wanted, seat, guest, calls, five({ seat, guest }), placement) }
+  return { seat, guest, imports: makeGuestImports(program.wanted, seat, guest, calls, five({ seat, guest }), placement), pause: () => placement.pause(seat) }
 }
 
 /** Throws a `RangeError` when the engine has no room for its memory. */

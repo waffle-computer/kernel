@@ -18,6 +18,16 @@ export const CLEAR_BLOCK = 128
 /** With a number after it, a function that answers one global. Only for checks. */
 export const GLOBAL_PREFIX = "__waffle_global_"
 
+/** The table with the functions that ask the kernel. The host puts them there. */
+export const ASK = "__waffle_ask"
+export enum Ask {
+  /** Is the turn over? It gets the bytes that were moved since the last time. */
+  PAUSE = 0,
+  /** Make the memory so many pages larger. 0 is no. */
+  GROW = 1,
+}
+export const ASK_COUNT = 2
+
 /** The memory of an instance that has not run. */
 export interface FirstMemory {
   readonly pages: number
