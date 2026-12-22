@@ -12,6 +12,8 @@ export const Act = {
   SHOW: "show",
   /** The user goes from this tab to a new one, and the browser may suspend the old one. */
   SWITCH: "switch",
+  /** The user closes the tab that leads, and goes back to this one. */
+  RETURN: "return",
   /** The browser suspends the tab, after hiding it. */
   SUSPEND: "suspend",
   /** Into the back/forward cache. `SHOW` brings it back. */
@@ -109,6 +111,8 @@ function actOn(
       return tab.visible ? site.hide(tab) : undefined
     case Act.SHOW:
       return site.show(tab)
+    case Act.RETURN:
+      return goBack(site, tab)
     case Act.SUSPEND:
       return tab.frozen ? undefined : site.suspend(tab)
     case Act.STASH:
@@ -126,6 +130,12 @@ function actOn(
     case Act.CRASH_KERNEL:
       return site.crashKernel(tab)
   }
+}
+
+function goBack(site: TabsSite, tab: Tab): void {
+  const leader = site.live.find((other) => other.leads && other !== tab)
+  if (leader) site.close(leader)
+  site.show(tab)
 }
 
 /** Nothing goes wrong any more. The user is back, and looks at a tab that was not there before. */

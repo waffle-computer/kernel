@@ -6,8 +6,7 @@ import {
   type PresenceMessage,
 } from "../../../vfs/ownership/presence-protocol.ts"
 import type { PresenceState } from "../../../vfs/ownership/presence.ts"
-import type { Browser, Tick, World } from "../simulator.ts"
-import { heardStaleIntact } from "./known-defects.ts"
+import type { Browser, World } from "../simulator.ts"
 import { WORKSPACE } from "./light-protocol.ts"
 import { Told, type Tab } from "./tab.ts"
 
@@ -20,6 +19,8 @@ export const PresenceRule = {
   ONE_WRITER: "tabs.one-writer",
   /** A page nobody sees starts no runtime. */
   STARTS_VISIBLE: "tabs.only-a-visible-page-starts",
+  /** A page that started a runtime before a clear, and can know that, gives up at once. */
+  OLD_GIVES_UP: "tabs.an-old-page-gives-up",
   /** Presence ends with an error only for a reason the user can be told. */
   ENDS_EXPLAINED: "tabs.ends-are-explained",
   /** Files made after a clear last, but for the cases no message can tell apart. */
@@ -44,16 +45,11 @@ export class PresenceRules {
   private wipeExplained = false
   /** Files made after a clear went with those of an old page. */
   private isWiped = false
-  private clearedAt: Tick = Infinity
 
   constructor(
     private readonly world: World,
     private readonly browser: Browser,
   ) {}
-
-  cleared(): void {
-    this.clearedAt = this.world.now
-  }
 
   /** `tab` was suspended or busy. If it has a runtime, a page that opened meanwhile could not know. */
   unheard(tab: Tab): void {
@@ -66,7 +62,6 @@ export class PresenceRules {
   }
 
   posted(tab: Tab, message: PresenceMessage): void {
-    if (message.kind === PresenceMessageKind.Intact) tab.saysIntact(this.world.now)
     if (message.kind !== PresenceMessageKind.Here || message.phase === LeaderPhase.Ending) return
     const { world } = this
     const owner = this.browser.holderOf(WORKSPACE_LOCK, tab.page.name)
@@ -90,6 +85,14 @@ export class PresenceRules {
     if (this.browser.holderOf(LEADER_LOCK, tab.page.name) !== tab.page.name)
       world.sometimes(PresenceWitness.ANSWER_BEFORE_REJECTION)
     if (!isOwner && tab.kernel?.actor.alive) world.sometimes(PresenceWitness.ANSWER_BEFORE_PARKED)
+  }
+
+  /** `tab` has dealt with `message`. */
+  handled(tab: Tab, message: PresenceMessage): void {
+    if (message.kind !== PresenceMessageKind.Lost) return
+    const isTold = tab.outdated && tab.launched && tab.news.provesOld.has(message.leaderId)
+    const cause = "a page from before a clear went on after its leader's storage was gone"
+    this.world.always(PresenceRule.OLD_GIVES_UP, !isTold || tab.isEnded, cause, tab.describe())
   }
 
   starts(tab: Tab, isShown: boolean): void {
@@ -132,7 +135,8 @@ export class PresenceRules {
       tab.refused >= REFUSALS ||
       // Every page that saw those files is as outdated as one from before the clear.
       this.isWiped ||
-      heardStaleIntact(tab, tabs, this.clearedAt)
+      // A leader from before the clear said so for a check from before, and only then lost its files.
+      tabs.some((old) => old.outdated && old !== tab && wasOneOf(old, tab.news.provesOld))
     this.world.always(
       PresenceRule.ENDS_EXPLAINED,
       explained,
@@ -140,4 +144,9 @@ export class PresenceRules {
       tab.describe(),
     )
   }
+}
+
+/** Whether `tab` took part as one of `ids`. */
+function wasOneOf(tab: Tab, ids: ReadonlySet<string>): boolean {
+  return Array.from(ids).some((id) => tab.was(id))
 }

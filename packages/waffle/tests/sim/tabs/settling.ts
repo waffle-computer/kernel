@@ -1,6 +1,6 @@
 import { PresenceRole } from "../../../vfs/ownership/presence.ts"
 import type { World } from "../simulator.ts"
-import { repeatHere } from "./known-defects.ts"
+import { leadsByOldLock } from "./known-defects.ts"
 import { LEADER_LOCK, WORKSPACE_LOCK } from "./presence-rules.ts"
 import { Told, type Tab } from "./tab.ts"
 import type { TabsSite } from "./tabs-site.ts"
@@ -8,14 +8,14 @@ import type { TabsSite } from "./tabs-site.ts"
 export const SettleRule = {
   /** Once nothing goes wrong any more, every visible page leads or follows before long. */
   SETTLES: "tabs.settles",
+  /** Then only one page leads, whichever lock manager it got. */
+  ONE_LEADER: "tabs.one-leader-once-settled",
   /** Leaving ends, and leaves nothing behind. */
   LEAVES_CLEAN: "tabs.leaves-nothing-behind",
 } as const
 
 /** An old page may cost a new one 5 seconds, a busy file 20, and either may come after the other. */
 const SETTLE_MS = 40_000
-/** A page that hears the leader again needs no more than this. */
-const REPEATED_MS = 2_000
 const LOOK_MS = 250
 /** What settled has to stay so for this long. */
 const STAY_MS = 8_000
@@ -34,12 +34,21 @@ function unsettled(site: TabsSite, tab: Tab): string | undefined {
   }
   if (tab.state.role !== PresenceRole.Follower) return `a visible page is still ${tab.state.role}`
   const leader = site.tabOf(tab.state.leaderId)
+  if (leader && isMixedUp(site, leader)) return undefined
   if (!leader?.alive || !leader.leads || leader.id !== tab.state.leaderId)
     return "a page follows one that does not lead"
   if (tab.kind.revision !== leader.kind.revision) return undefined
   if (tab.views && tab.page.program.seen()?.leader !== leader.id)
     return "a follower sees nothing of its leader"
   return undefined
+}
+
+/**
+ * The leader lock shows that some page leads, and not which. A follower that heard a leader from
+ * before a clear last cannot tell that by now another one leads.
+ */
+function isMixedUp(site: TabsSite, leader: Tab): boolean {
+  return leader.outdated && site.live.some((tab) => tab.leads && tab !== leader)
 }
 
 function firstProblem(site: TabsSite): string | undefined {
@@ -63,31 +72,36 @@ function waitChain(site: TabsSite): string {
     .join("; ")
 }
 
-/** Look until every visible page has settled, or `ms` are over. Answers what is still wrong. */
-async function untilSettled(site: TabsSite, ms: number): Promise<string | undefined> {
+/** Look until every visible page has settled, or the time is over. Answers what is still wrong. */
+async function untilSettled(site: TabsSite): Promise<string | undefined> {
   let problem = firstProblem(site)
-  for (let waited = 0; problem && waited < ms; waited += LOOK_MS) {
+  for (let waited = 0; problem && waited < SETTLE_MS; waited += LOOK_MS) {
     await site.pause(LOOK_MS)
     problem = firstProblem(site)
   }
   return problem
 }
 
-/** Every visible page has to lead or follow within the bound. Answers what is still wrong. */
-async function reachSettled(site: TabsSite): Promise<string | undefined> {
-  const problem = await untilSettled(site, SETTLE_MS)
-  if (!problem || !repeatHere(site)) return problem
-  return untilSettled(site, REPEATED_MS)
+function checkOneLeader(world: World, site: TabsSite): void {
+  const leaders = site.live.filter((tab) => tab.leads && !leadsByOldLock(tab))
+  const detail = leaders.map((tab) => tab.describe()).join("; ")
+  world.always(
+    SettleRule.ONE_LEADER,
+    leaders.length <= 1,
+    "two pages lead after all settled",
+    detail,
+  )
 }
 
 /** Check that every visible page leads or follows within a bound, and goes on doing so. */
 export async function settle(world: World, site: TabsSite): Promise<void> {
-  const problem = await reachSettled(site)
+  const problem = await untilSettled(site)
   world.always(SettleRule.SETTLES, !problem, problem ?? "", waitChain(site))
   await site.pause(STAY_MS)
   // A leader that parks only now leaves the others to settle once more.
-  const later = await reachSettled(site)
+  const later = await untilSettled(site)
   world.always(SettleRule.SETTLES, !later, `later, ${later}`, waitChain(site))
+  checkOneLeader(world, site)
 }
 
 /** Every page leaves. Nothing of its presence may stay with the browser. */

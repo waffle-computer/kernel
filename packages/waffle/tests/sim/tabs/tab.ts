@@ -1,6 +1,7 @@
 import type { StorageParkPolicy } from "../../../vfs/ownership/page-lifecycle.ts"
 import { PresenceRole, type PresenceState } from "../../../vfs/ownership/presence.ts"
-import type { Actor, Tick } from "../simulator.ts"
+import type { Actor } from "../simulator.ts"
+import { LeaderNews } from "./leader-news.ts"
 import type * as pageProgram from "./page-program.ts"
 import type { ReachedFiles } from "./workspace-files.ts"
 
@@ -47,14 +48,18 @@ export class Tab {
   private refusedInARow = 0
   private runtime: TabKernel | undefined
   private crashed = false
-  private intactAt: Tick = -Infinity
+  private hasLaunched = false
+  readonly news: LeaderNews
+  private lateOwner = false
   /** The leader whose view the user closed. */
   private unviewed: string | undefined
 
   constructor(
     readonly page: Actor<PageProgram>,
     readonly kind: TabKind,
-  ) {}
+  ) {
+    this.news = new LeaderNews(kind.revision)
+  }
 
   get state(): PresenceState {
     return this.presence
@@ -131,18 +136,31 @@ export class Tab {
     return this.crashed
   }
 
-  /** When the page last told the others that its storage is intact. */
-  get lastIntact(): Tick {
-    return this.intactAt
+  /** The page ever started a runtime. */
+  get launched(): boolean {
+    return this.hasLaunched
   }
 
-  saysIntact(now: Tick): void {
-    this.intactAt = now
+  launches(): void {
+    this.hasLaunched = true
+    this.storage = Told.NOTHING
+  }
+
+  /** The page's runtime got the workspace. */
+  owns(): void {
+    this.storage = Told.OWNS
+    this.lateOwner = this.old
+  }
+
+  /** Its present runtime got the workspace only after the site's data was cleared. */
+  get ownsSinceOutdated(): boolean {
+    return this.lateOwner
   }
 
   joined(id: string): void {
     this.ids.push(id)
     this.leaving = false
+    this.news.rejoins()
   }
 
   /** Whether the page took part in presence as `id`, now or before. */

@@ -11,6 +11,8 @@ export interface HostWatch {
   storage(change: StorageChange, loss: OwnerLoss | undefined): void
   posted(channel: string, message: unknown): void
   heard(channel: string, message: unknown): void
+  /** The page has done what it does at once about a message it heard. */
+  handled(channel: string, message: unknown): void
   closed(channel: string): void
   /** The page remembers in `localStorage` that it led. */
   remembered(): void
@@ -90,6 +92,7 @@ export function observedHost(
       const channel = host.channel(name, (message) => {
         watch.heard(name, message)
         receive(message)
+        watch.handled(name, message)
       })
       return {
         post: (message) => {

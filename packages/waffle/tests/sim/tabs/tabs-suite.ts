@@ -102,6 +102,21 @@ export const tabsSuite: Suite<TabsInput> = {
       replace: "        held.release()",
       caughtBy: SettleRule.SETTLES,
     },
+    {
+      name: "goes-on-although-it-is-old",
+      file: PRESENCE,
+      find: "if (this.intactLeaders.has(leaderId)) this.endOutdated()",
+      replace: "if (this.intactLeaders.has(leaderId)) return",
+      caughtBy: PresenceRule.OLD_GIVES_UP,
+    },
+    {
+      name: "trusts-the-mark-of-another-page",
+      file: PRESENCE,
+      find: "    const intact = await this.host.lifecycle.checkStorage()",
+      replace: `    if (this.host.ledBefore(this.workspace)) return
+    const intact = await this.host.lifecycle.checkStorage()`,
+      caughtBy: SettleRule.ONE_LEADER,
+    },
   ],
   async prepare(mutant) {
     const page = await buildProgram<typeof pageProgram>(PAGE, mutant)

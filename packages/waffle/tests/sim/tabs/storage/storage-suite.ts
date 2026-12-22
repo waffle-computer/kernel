@@ -44,6 +44,7 @@ const steps = fc.oneof(
   { weight: 2, arbitrary: fc.constantFrom(Act.OPEN, Act.CLOSE) },
   { weight: 5, arbitrary: fc.constantFrom(Act.HIDE, Act.SUSPEND, Act.STASH) },
   { weight: 4, arbitrary: fc.constant(Act.SWITCH) },
+  { weight: 4, arbitrary: fc.constant(Act.RETURN) },
   { weight: 7, arbitrary: fc.constant(Act.SHOW) },
   { weight: 2, arbitrary: fc.constantFrom(Act.STALL, Act.FOCUS, Act.LEAVE, Act.JOIN) },
   { weight: 1, arbitrary: fc.constant(Act.CLEAR) },

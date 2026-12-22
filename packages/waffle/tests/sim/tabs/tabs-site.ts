@@ -250,7 +250,6 @@ export class TabsSite {
 
   clearSiteData(): void {
     this.browser.clearSiteData()
-    this.rules.cleared()
     // Firefox and WebKit can clear a site's files and leave its `localStorage`.
     const isMarkCleared =
       this.options.engine === Engine.CHROMIUM || this.world.pick("clear mark", 2) === 0
@@ -316,10 +315,10 @@ export class TabsSite {
       joined: (id) => tab.joined(id),
       changed: (state) => this.changed(tab, state),
       starts: (isShown) => {
-        tab.tell(Told.NOTHING)
+        tab.launches()
         this.rules.starts(tab, isShown)
       },
-      owns: () => tab.tell(Told.OWNS),
+      owns: () => tab.owns(),
       leaderLock: (held) => tab.tellLeaderLock(held),
       storage: (change) => {
         tab.tell(CHANGE_TOLD[change] ?? tab.told)
@@ -330,7 +329,14 @@ export class TabsSite {
         this.world.note({ says: message })
         this.rules.posted(tab, message as PresenceMessage)
       },
-      heard: (channel, message) => this.viewHears(tab, channel, message),
+      heard: (channel, message) => {
+        if (channel !== presenceChannelName(WORKSPACE)) return this.viewHears(tab, channel, message)
+        tab.news.hears(message as PresenceMessage)
+      },
+      handled: (channel, message) => {
+        if (channel === presenceChannelName(WORKSPACE))
+          this.rules.handled(tab, message as PresenceMessage)
+      },
       closed: (channel) => this.viewCloses(tab, channel),
       remembered: () => this.rules.remembered(tab),
       refusesLeaderLock: () => tab.isRefused(),
