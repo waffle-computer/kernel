@@ -4,6 +4,7 @@ import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.
 import type { Layout } from "../files/src/shared/layout.ts"
 import { holdLock, isTaken } from "../files/src/shared/web-locks.ts"
 import { CASES } from "../home/cases.ts"
+import { delayOps } from "../isolation/delay-ops.ts"
 import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
 import type { Admit } from "./admission.ts"
 import { AdmissionOffice } from "./admission-office.ts"
@@ -166,6 +167,7 @@ const ops = {
   },
   resetCost: (name: string, batches: number) => resetCost(host, name, batches),
   memories: async () => host.slots.counts,
+  ...delayOps(() => host),
 }
 export type WorkerOps = typeof ops
 
