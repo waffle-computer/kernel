@@ -21,6 +21,7 @@ import {
   type MountNode,
   type ResolvePolicy,
   type UnifiedResolveResult,
+  type WalkPosition,
   type WalkStop,
 } from "../engine-helpers.js"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
@@ -47,7 +48,7 @@ import {
   isLocaltimeComponent,
   isVirtualEtcParentRecord,
   isVirtualLocaltimeRecord,
-  matchMissingEtcLocaltimeQueue,
+  matchMissingEtcLocaltime,
   virtualEtcParentRecord,
   type VirtualLocaltimeView,
 } from "./virtual-localtime.js"
@@ -115,7 +116,7 @@ async function tryResolveMissingVirtualLocaltime(
   curMount: MountNode,
   curRecord: InodeRecord,
   comp: Uint8Array,
-  queue: Uint8Array[],
+  rest: Uint8Array[],
   policy: ResolvePolicy,
 ): Promise<LookupResult | undefined> {
   if (policy.disableVirtualLocaltime) return undefined
@@ -140,10 +141,10 @@ async function tryResolveMissingVirtualLocaltime(
   ) {
     return undefined
   }
-  const localtimeIdx = matchMissingEtcLocaltimeQueue(queue)
+  const localtimeIdx = matchMissingEtcLocaltime(rest)
   if (localtimeIdx < 0) return undefined
   const result = virtualLocaltimeLookupResult(bridge, curMount, creatingDirs)
-  queue.splice(0, localtimeIdx + 1)
+  rest.length = localtimeIdx
   return result
 }
 
@@ -228,41 +229,54 @@ export async function resolveUnifiedOnceOp(
   const curEntryVersion = startVirtualEtc
     ? "virtual:etc:parent"
     : await computeEntryVersionForDir(curMount, curInode, policy.caller)
-  return walkComponents(
-    host,
-    curMount,
-    curInode,
-    curRecord,
-    curEntryVersion,
-    Array.from(parsed.components),
-    parsed.trailingSlash,
-    policy,
-  )
+  const start: WalkPosition = {
+    mount: curMount,
+    dir: curInode,
+    rest: parsed.components.toReversed(),
+    trailingSlash: parsed.trailingSlash,
+    symlinksFollowed: 0,
+    viaVirtualLocaltime: false,
+  }
+  return walkComponents(host, start, curRecord, curEntryVersion, policy)
+}
+
+/**
+ * Goes on from where a walk ended, with the missing name first. It uses `stop` up, so a walk that
+ * has to start over starts from its path. A `dir` that has gone since is a reason to.
+ */
+export async function continueUnifiedOnceOp(
+  host: EngineWalkHost,
+  stop: WalkStop,
+  policy: ResolvePolicy,
+): Promise<UnifiedResolveResult> {
+  const { mount, dir, name, rest } = stop
+  rest.push(name)
+  const record = await useWalkedInode(mount.driver.getattr(policy.caller, dir))
+  const entryVersion = await computeEntryVersionForDir(mount, dir, policy.caller)
+  return walkComponents(host, stop, record, entryVersion, policy)
 }
 
 async function walkComponents(
   host: EngineWalkHost,
-  startMount: MountNode,
-  startInode: InodeId,
+  start: WalkPosition,
   startRecord: InodeRecord,
   startEntryVersion: string,
-  queue: Uint8Array[],
-  trailingSlash: boolean,
   policy: ResolvePolicy,
 ): Promise<UnifiedResolveResult> {
-  let curMount = startMount
-  let curInode = startInode
+  const { rest } = start
+  let curMount = start.mount
+  let curInode = start.dir
   let curRecord = startRecord
   let curEntryVersion = startEntryVersion
-  let requireFinalDir = trailingSlash
-  let symlinksFollowed = policy.symlinksFollowed ?? 0
-  let viaVirtualLocaltime = false
+  let requireFinalDir = start.trailingSlash
+  let symlinksFollowed = start.symlinksFollowed
+  let viaVirtualLocaltime = start.viaVirtualLocaltime
   let linkChainTag = ""
   let virtualDepth = 0
   let missing: Extract<UnifiedResolveResult, { kind: "missing" }> | undefined
 
-  while (queue.length > 0) {
-    const comp = queue.shift()!
+  while (rest.length > 0) {
+    const comp = rest.pop()!
     if (virtualDepth > 0) {
       virtualDepth = walkVirtualDirectory(comp, virtualDepth)
       continue
@@ -291,12 +305,12 @@ async function walkComponents(
         curMount,
         curRecord,
         comp,
-        queue,
+        rest,
         policy,
       ))
     const served = found
       ? undefined
-      : await serveMissingZoneinfo(host.zoneinfoBridge, curMount, curInode, comp, queue, policy)
+      : await serveMissingZoneinfo(host.zoneinfoBridge, curMount, curInode, comp, rest, policy)
     if (served) {
       curMount = served.mount
       curInode = served.inode.ino
@@ -304,7 +318,7 @@ async function walkComponents(
       curEntryVersion = served.entryVersion
       continue
     }
-    const isFinalStep = queue.length === 0
+    const isFinalStep = rest.length === 0
     if (!found) {
       const outcome = await handleMissingWalkComponent(
         host,
@@ -312,7 +326,7 @@ async function walkComponents(
           mount: curMount,
           dir: curInode,
           name: comp,
-          rest: queue,
+          rest,
           trailingSlash: requireFinalDir,
           symlinksFollowed,
           viaVirtualLocaltime,
@@ -349,7 +363,7 @@ async function walkComponents(
         curInode,
         found.inode,
         isFinalStep,
-        queue,
+        rest,
         policy,
       )
       curMount = stepped.mount
@@ -467,7 +481,7 @@ async function followSymlinkStep(
   curDir: InodeId,
   symlinkInode: InodeRecord,
   isLast: boolean,
-  queue: Uint8Array[],
+  rest: Uint8Array[],
   policy: ResolvePolicy,
 ): Promise<{
   readonly mount: MountNode
@@ -487,7 +501,7 @@ async function followSymlinkStep(
     policy.rootMount,
     policy.rootDir,
     policy.absoluteSymlinks,
-    queue,
+    rest,
   )
   const record = await nextMount.driver.getattr(policy.caller, nextInode)
   const entryVersion = await computeEntryVersionForDir(nextMount, nextInode, policy.caller)

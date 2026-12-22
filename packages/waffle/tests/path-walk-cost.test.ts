@@ -1,11 +1,13 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { encodePathBytes } from "../core/path-bytes.js"
 import { probeAt } from "../vfs/engine-wasi-ops.js"
 import type { VfsEngine } from "../vfs/engine.js"
 import { Errno } from "../vfs/errno.js"
+import { NestedWalks } from "../vfs/shared/nested-walks.js"
 import { ProbeStatus } from "../vfs/transport/lane-layout.js"
+import { MutationKind, ROOT_CALLER } from "../vfs/types.js"
 import { rejection } from "./fixtures/catalog-mount-harness.js"
-import { linkChain, watchedEngine } from "./fixtures/watched-volume.js"
+import { linkChain, watchedEngine, type WatchedVolume } from "./fixtures/watched-volume.js"
 
 const LOOKUP_LIMIT = 50_000
 const LINKS = 10
@@ -106,4 +108,104 @@ test("a walk that goes on after a created directory still follows at most 40 lin
     errno: Errno.EEXIST,
   })
   await root.close()
+})
+
+/** Counts how often nested walks read a name they have left to walk, copies and moves included. */
+function countReadsOfNamesLeft() {
+  const counted = { reads: 0, resumed: 0 }
+  const seen = new WeakSet<readonly Uint8Array[]>()
+  const count = (rest: Uint8Array[]): Uint8Array[] => {
+    if (seen.has(rest)) return rest
+    const watched = new Proxy(rest, {
+      get(names, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) counted.reads += 1
+        return Reflect.get(names, key, receiver)
+      },
+    })
+    seen.add(watched)
+    return watched
+  }
+  const { resolve } = NestedWalks.prototype
+  const spy = spyOn(NestedWalks.prototype, "resolve").mockImplementation(function (
+    this: NestedWalks,
+    path,
+    caller,
+    walk,
+  ) {
+    return resolve.call(this, path, caller, (from, onMissing) => {
+      if (from) counted.resumed += 1
+      return walk(from, (stop) => onMissing({ ...stop, rest: count(stop.rest) }))
+    })
+  })
+  return { counted, restore: () => spy.mockRestore() }
+}
+
+test.each([
+  ["when no new directory is on the way to /etc", "elsewhere/"],
+  ["when each new directory is the next one on the way to /etc", ""],
+])("going on with the search for /etc leaves the names after it alone, %s", async (_when, at) => {
+  const { root } = await watchedEngine()
+  // The first missing name comes before all the dots.
+  await root.symlink(`image/${"localtime/".repeat(DIRECTORIES)}${"./".repeat(1_000)}etc`, "etc")
+  await root.mkdir(`${at}image`, { recursive: true })
+  const { counted, restore } = countReadsOfNamesLeft()
+  try {
+    await root.mkdir(`${at}image/${"localtime/".repeat(DIRECTORIES)}`, { recursive: true })
+  } finally {
+    restore()
+  }
+  expect(counted.resumed).toBeGreaterThanOrEqual(DIRECTORIES - 1)
+  expect(counted.reads).toBeLessThan(4 * DIRECTORIES)
+  await root.close()
+})
+
+describe("a search for /etc that went on and then has to start over", () => {
+  /** Swaps `to` for `from` in the root, below the engine, which holds its mutation lock here. */
+  const replace = (volume: WatchedVolume, from: string, to: string) =>
+    volume.apply(ROOT_CALLER, {
+      kind: MutationKind.RENAME,
+      fromParent: volume.rootInode,
+      fromName: encodePathBytes(from),
+      toParent: volume.rootInode,
+      toName: encodePathBytes(to),
+      noReplace: false,
+      exchange: false,
+    })
+
+  test("walks all of its path again", async () => {
+    const { volume, root } = await watchedEngine()
+    await root.symlink("one/../turn", "etc")
+    await root.mkdir("real")
+    await root.symlink("real", "turn")
+    await root.symlink("real", "other")
+    let turns = 0
+    volume.afterLookup = async (name) => {
+      if (name !== "turn") return
+      turns += 1
+      // The walk now holds a link that is gone, with no names left after it.
+      if (turns === 1) await replace(volume, "other", "turn")
+    }
+    // The first `localtime` asks for /etc while `one` is missing, and the second goes on from there.
+    const made = root.mkdir("first/localtime/../../one/../real/localtime", { recursive: true })
+    expect(await rejection(made)).toMatchObject({ errno: Errno.EEXIST })
+    expect(turns).toBe(2)
+    await root.close()
+  })
+
+  test("does so when the directory it stopped in is gone", async () => {
+    const { volume, root } = await watchedEngine()
+    await root.symlink("hold/one", "etc")
+    for (const name of ["real", "hold", "ready"]) await root.mkdir(name)
+    await root.symlink("../real", "ready/one")
+    let replaced = false
+    volume.afterLookup = async (name) => {
+      if (name !== "real" || replaced) return
+      replaced = true
+      await replace(volume, "ready", "hold")
+    }
+    const made = root.mkdir("first/localtime/../../real/localtime", { recursive: true })
+    expect(await rejection(made)).toMatchObject({ errno: Errno.EEXIST })
+    expect(replaced).toBe(true)
+    await root.close()
+  })
 })

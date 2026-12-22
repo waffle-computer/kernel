@@ -38,9 +38,9 @@ function entersMissingEtc(
   if (stop.viaVirtualLocaltime) return false
   const { rootMount, rootDir } = host.policyFor(caller, true)
   if (stop.mount.id !== rootMount.id || stop.dir !== rootDir) return false
-  const entry = stop.rest.findIndex((next) => !isDot(next))
-  if (entry === -1 || entry !== stop.rest.length - 1) return false
-  return servedSyntheticFile(decodePathBytes(stop.rest[entry]!), hasMachineId) !== undefined
+  // The next name is last in `rest`, so the entry the path ends with is first.
+  if (stop.rest.findLastIndex((next) => !isDot(next)) !== 0) return false
+  return servedSyntheticFile(decodePathBytes(stop.rest[0]!), hasMachineId) !== undefined
 }
 
 async function isPhysicalEtc(

@@ -39,6 +39,7 @@ import {
   type RetainedDirRef,
   type SyncCaller,
   type UnifiedResolveResult,
+  type WalkStop,
   type WasiEngineHost,
   isServedZoneinfoMount,
 } from "./engine-helpers.js"
@@ -129,9 +130,11 @@ import {
   isVirtualLocaltimeRecord,
 } from "./shared/virtual-localtime.js"
 import {
+  continueUnifiedOnceOp,
   isPhysicalEtcDirectory,
   resolveMissingEtcParentForLocaltime,
   resolveUnifiedOnceOp,
+  type EngineWalkHost,
   type VirtualLocaltimeEngineBridge,
 } from "./shared/engine-walk.js"
 import {
@@ -1420,8 +1423,10 @@ export class VfsEngine {
     rawPath: Uint8Array,
     policy: ResolvePolicy,
     parsed?: ParsedBytePath,
+    from?: WalkStop,
   ): Promise<ExistingTarget> {
-    const res = await this.resolveUnified(rawPath, { ...policy, allowMissingLeaf: false }, parsed)
+    const existing = { ...policy, allowMissingLeaf: false }
+    const res = await this.resolveUnified(rawPath, existing, parsed, from)
     if (res.kind === "missing") throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
     return res
   }
@@ -1429,29 +1434,31 @@ export class VfsEngine {
   /**
    * Single canonical pathname walker shared by stat, open, O_CREAT, mutations, and mkdir -p.
    * Crosses stacked mounts cleanly and preserves accurate entry & symlink-chain bindings.
+   * Given `from`, where an earlier walk of `rawPath` ended, it goes on from there and uses it up.
    */
   private resolveUnified(
     rawPath: Uint8Array,
     policy: ResolvePolicy,
     parsed?: ParsedBytePath,
+    from?: WalkStop,
   ): Promise<UnifiedResolveResult> {
     const recheckAncestor = restartWalkOnce()
     const nested = new NestedWalks()
+    let unfinished = from
     let startsOver = false
     return retryVanishedInode(() => {
+      const host: EngineWalkHost = {
+        virtualLocaltimeBridge: this.virtualLocaltimeBridge(nested),
+        zoneinfoBridge: this.zoneinfoBridge(nested, recheckAncestor),
+        emitMutationAndInvalidate: (ev) => this.emitMutationAndInvalidate(ev),
+      }
       // The tree changed since: neither this attempt nor a later step may use the old results.
       if (startsOver) nested.forget()
       startsOver = true
-      return resolveUnifiedOnceOp(
-        {
-          virtualLocaltimeBridge: this.virtualLocaltimeBridge(nested),
-          zoneinfoBridge: this.zoneinfoBridge(nested, recheckAncestor),
-          emitMutationAndInvalidate: (ev) => this.emitMutationAndInvalidate(ev),
-        },
-        rawPath,
-        policy,
-        parsed,
-      )
+      const stop = unfinished
+      unfinished = undefined
+      if (stop) return continueUnifiedOnceOp(host, stop, policy)
+      return resolveUnifiedOnceOp(host, rawPath, policy, parsed)
     })
   }
 
@@ -1506,13 +1513,7 @@ export class VfsEngine {
         disableVirtualLocaltime: true,
         onMissing,
       }
-      if (!stop) return this.resolveExisting(rawPath, policy)
-      const { mount, dir, name, rest, trailingSlash, symlinksFollowed } = stop
-      return this.resolveExisting(
-        rawPath,
-        { ...policy, startMount: mount, startDir: dir, symlinksFollowed },
-        { absolute: false, trailingSlash, components: [name].concat(rest) },
-      )
+      return this.resolveExisting(rawPath, policy, undefined, stop)
     })
   }
 

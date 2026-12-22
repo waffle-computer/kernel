@@ -144,8 +144,6 @@ export interface ResolvePolicy {
   readonly disableVirtualLocaltime?: boolean
   /** Sees only what attached mounts hold, never the served `/usr/share/zoneinfo`. */
   readonly attachedOnly?: boolean
-  /** Links the walk this one continues has followed, counted against the same limit. */
-  readonly symlinksFollowed?: number
   readonly followFinal: boolean
   readonly allowMissingLeaf: boolean
   readonly createMissingDirsMode?: number
@@ -163,19 +161,26 @@ export interface ResolvePolicy {
   readonly onMissing?: (stop: WalkStop) => void
 }
 
-/** Where a walk ended at a missing name: enough to judge the rest of the path, or to go on. */
-export interface WalkStop {
+/** Where a walk stands: a directory and what is left to do from there. */
+export interface WalkPosition {
   readonly mount: MountNode
   readonly dir: InodeId
-  /** The name `dir` does not hold. */
-  readonly name: Uint8Array
-  /** What followed `name`, with every link on the way expanded. */
-  readonly rest: readonly Uint8Array[]
+  /**
+   * The names left to walk with every link so far expanded, the next one last, so that a step
+   * costs the same however many follow. The walk that starts here takes the array over.
+   */
+  readonly rest: Uint8Array[]
   /** The path or its final link ends in `/`. */
   readonly trailingSlash: boolean
   readonly symlinksFollowed: number
   /** One of those links was the virtual `/etc/localtime`. */
   readonly viaVirtualLocaltime: boolean
+}
+
+/** Where a walk ended at a missing name: enough to judge the rest of the path, or to go on. */
+export interface WalkStop extends WalkPosition {
+  /** The name `dir` does not hold, already taken off `rest`. */
+  readonly name: Uint8Array
 }
 
 /** Retained mount + directory inode handle backing process `cwd` across renames and unlinks. */
@@ -756,7 +761,7 @@ export function applySymlinkTarget<M extends WalkableMountNode>(
   rootMount: M,
   rootDir: InodeId,
   absoluteSymlinks: RootSymlinkPolicy | "reject-eperm",
-  queue: Uint8Array[],
+  rest: Uint8Array[],
 ): { readonly nextMount: M; readonly nextInode: InodeId; readonly trailingSlash: boolean } {
   if (absoluteSymlinks === "reject-all") {
     throw new VfsErrnoError(Errno.ELOOP, "Symlinks are refused by root policy")
@@ -775,7 +780,7 @@ export function applySymlinkTarget<M extends WalkableMountNode>(
     nextInode = rootDir
   }
   for (let i = linkParsed.components.length - 1; i >= 0; i--) {
-    queue.unshift(linkParsed.components[i]!)
+    rest.push(linkParsed.components[i]!)
   }
   return { nextMount, nextInode, trailingSlash: linkParsed.trailingSlash }
 }
