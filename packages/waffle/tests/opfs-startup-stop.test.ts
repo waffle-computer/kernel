@@ -5,6 +5,7 @@ import {
   WorkerLifetimeType,
   type HoldWorkerLifetime,
 } from "../core/worker-exit-lock.js"
+import { registerSendOrThrowPost } from "../core/worker-post.js"
 import { Errno } from "../vfs/errno.js"
 import { createPageOpfsIo, OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import { OpfsMessage } from "../vfs/diskfs/opfs-messages.js"
@@ -119,6 +120,7 @@ function deferLifetime(worker: TestOpfsWorker, locks: FakeLocks) {
     if ("arm" in message) return hold.resolve(message)
     post(message)
   }
+  registerSendOrThrowPost(worker.postMessage)
   releases.push(() => locks.exit(IO_CLIENT))
   return async () => {
     const request = await hold.promise

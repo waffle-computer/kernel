@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import type { Actor } from "../actor.ts"
 import type { World } from "../world.ts"
 import { simulate, testProgram } from "./simulate.ts"
 import type * as waitsProgram from "./programs/waits.ts"
@@ -10,7 +11,17 @@ const program = await testProgram<WaitsProgram>("waits")
 async function shareWords(world: World) {
   const buffer = new SharedArrayBuffer(16)
   const waker = world.spawn("waker", program)
-  const waiter = world.spawn("waiter", program)
+  const waiter = await spawnWaiter(world, "waiter", waker, buffer)
+  return { waker, waiter, buffer, whole: new Int32Array(buffer) }
+}
+
+async function spawnWaiter(
+  world: World,
+  id: string,
+  waker: Actor<WaitsProgram>,
+  buffer: SharedArrayBuffer,
+): Promise<Actor<WaitsProgram>> {
+  const waiter = world.spawn(id, program)
   const [near, far] = world.channels.connect(waker, waiter)
   await world.call(waiter, "receive", (exports) =>
     exports.receiveWords(far as unknown as MessagePort),
@@ -21,7 +32,7 @@ async function shareWords(world: World) {
   await new Promise<void>((resolve) => {
     world.schedule("arrive", 1_000, resolve)
   })
-  return { waker, waiter, buffer, whole: new Int32Array(buffer) }
+  return waiter
 }
 
 test("shared memory keeps its identity, and aliased views meet at the same byte", async () => {
@@ -90,6 +101,22 @@ test("a dead actor's wait is gone: a notify wakes nobody", async () => {
   })
 })
 
+test("a wait beside a dead actor's still times out, and then takes no notify", async () => {
+  await simulate(async (world) => {
+    const { waker, waiter, buffer, whole } = await shareWords(world)
+    const other = await spawnWaiter(world, "other", waker, buffer)
+    world.call(waiter, "wait", (exports) => exports.wait(0, 0)).catch(() => undefined)
+    const waiting = world.call(other, "wait", (exports) => exports.wait(0, 0, 250))
+    await world.call(other, "armed", () => undefined)
+    world.kill(waiter)
+    expect((await waiting).result).toBe("timed-out")
+    expect(world.waiters.waiting()).toEqual([])
+    expect(await world.call(waker, "wake", (exports) => exports.storeAndNotify(whole, 2, 1))).toBe(
+      0,
+    )
+  })
+})
+
 test("a blocking wait is refused", async () => {
   let failure: unknown
   await simulate(async (world) => {
@@ -104,12 +131,13 @@ test("a blocking wait is refused", async () => {
 test("a wait counts for its actor until it is over", async () => {
   await simulate(async (world) => {
     const { waker, waiter, whole } = await shareWords(world)
+    const waitersOf = (actor: Actor) => world.resources(actor).waiters
     const waiting = world.call(waiter, "wait", (exports) => exports.wait(0, 0))
     await world.call(waker, "count", () => {
-      expect([waiter, waker].map((each) => world.resources(each).waiters)).toEqual([1, 0])
+      expect([waitersOf(waiter), waitersOf(waker)]).toEqual([1, 0])
     })
     await world.call(waker, "wake", (exports) => exports.storeAndNotify(whole, 2, 1))
     await waiting
-    expect(world.resources(waiter).waiters).toBe(0)
+    expect(waitersOf(waiter)).toBe(0)
   })
 })

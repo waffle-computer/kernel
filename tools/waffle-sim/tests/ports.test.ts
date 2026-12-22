@@ -126,6 +126,22 @@ test("messages already sent outlive their sender, and a dead receiver hears noth
   expect(verdict).toBe(Verdict.PASSED)
 })
 
+test("a post after the actor was cut off reaches nobody, and does not throw", async () => {
+  let wentOn = false
+  const { verdict } = await simulate(async (world) => {
+    const { sender, receiver, port } = await connect(world)
+    const posting = world.call(sender, "post", (exports) => {
+      world.cut(sender)
+      exports.post(port, "unheard")
+      wentOn = true
+    })
+    await posting.catch(() => undefined)
+    expect(await settle(world, receiver)).toEqual([])
+  })
+  expect(verdict).toBe(Verdict.PASSED)
+  expect(wentOn).toBe(true)
+})
+
 test("seeds reach different interleavings of two senders", async () => {
   const orders = new Set<string>()
   for (let seed = 0n; seed < 20n; seed += 1n) {

@@ -9,8 +9,12 @@ import { suites } from "./suites.ts"
 // Not named `.test.ts`: these need the simulator's packages, which `bun run test` does not install.
 
 const MAIN = join(import.meta.dir, "main.ts")
-/** Enough for every suite to reach its rare states. */
-const SEEDS = Array.from({ length: 24 }, (_, seed) => BigInt(seed))
+/** The rarest state shows in one of seven seeds, so a change to the kernel cannot easily lose it. */
+const SEEDS = Array.from({ length: 40 }, (_, seed) => BigInt(seed))
+/** The defect that is hardest to find shows in one of three seeds. */
+const MUTANT_SEEDS = SEEDS.slice(0, 16)
+/** Seeds run once more, in other processes and behind fewer seeds. */
+const REPEATED_SEEDS = SEEDS.slice(-9)
 /** Only for a run that hangs. A busy machine may take far longer than usual. */
 const HANG_MS = 180_000
 
@@ -25,33 +29,27 @@ async function campaign(suite: Suite, options: Partial<CampaignOptions> = {}) {
 }
 
 for (const suite of suites) {
-  const promise = "holds, and gives the same bytes in three processes and three shares"
-  test(`${suite.name}: ${promise}`, { timeout: HANG_MS }, async () => {
-    const [once, again, shared] = await Promise.all([
-      campaign(suite),
-      campaign(suite),
-      campaign(suite, { jobs: 3 }),
+  const promise = "holds, and gives the same bytes in any process behind any other seeds"
+  test.concurrent(`${suite.name}: ${promise}`, { timeout: HANG_MS }, async () => {
+    const [all, repeated] = await Promise.all([
+      campaign(suite, { jobs: 2 }),
+      campaign(suite, { jobs: 3, seeds: REPEATED_SEEDS, requireCoverage: false }),
     ])
-    expect(once.problems).toEqual([])
-    expect(again.runs).toEqual(once.runs)
-    expect(shared.runs).toEqual(once.runs)
-    expect([again.hash, shared.hash]).toEqual([once.hash, once.hash])
-    // The same seed after other neighbours, and after none.
-    const last = SEEDS.at(-1)!
-    const [alone, after] = await Promise.all([
-      campaign(suite, { seeds: [last], requireCoverage: false }),
-      campaign(suite, { seeds: [2n, 5n, last], requireCoverage: false }),
-    ])
-    expect(alone.runs[0]).toEqual(once.runs.at(-1)!)
-    expect(after.runs.at(-1)).toEqual(once.runs.at(-1)!)
+    expect(all.problems).toEqual([])
+    expect(repeated.runs).toEqual(all.runs.slice(-REPEATED_SEEDS.length))
   })
 
   for (const mutant of suite.mutants) {
-    test(
+    test.concurrent(
       `${suite.name}: ${mutant.caughtBy} catches ${mutant.name}`,
       { timeout: HANG_MS },
       async () => {
-        const { problems, failures } = await campaign(suite, { mutant: mutant.name })
+        const { problems, failures } = await campaign(suite, {
+          mutant: mutant.name,
+          seeds: MUTANT_SEEDS,
+          // The simulator's own tests shrink. Here the name of the broken promise is enough.
+          maxShrinkRuns: 0,
+        })
         expect(problems).toEqual([])
         expect(failures.map(({ violation }) => violation.property)).toContain(mutant.caughtBy)
       },

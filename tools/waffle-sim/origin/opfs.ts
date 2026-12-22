@@ -286,7 +286,8 @@ export class FakeOpfsDirectory {
 
   async getFileHandle(name: string, options?: CreateOption) {
     const path = this.childPath(name)
-    this.hooks.onGetFile?.(path, Boolean(options?.create))
+    const lookup = this.hooks.onGetFile?.(path, Boolean(options?.create))
+    if (lookup) await lookup
     this.reach(name, Boolean(options?.create))
     this.requireAttached()
     if (this.root.stalled && options?.create) return new Promise<never>(() => {})
@@ -311,7 +312,8 @@ export class FakeOpfsDirectory {
         return new Blob([this.fileAt(path).bytes.slice()])
       },
       createSyncAccessHandle: async (): Promise<FakeSyncAccessHandle> => {
-        this.hooks.onOpenSyncAccessHandle?.(path)
+        const opening = this.hooks.onOpenSyncAccessHandle?.(path)
+        if (opening) await opening
         this.reach(name, true)
         if (opened.holder) {
           const refused = this.refusal(name, path)

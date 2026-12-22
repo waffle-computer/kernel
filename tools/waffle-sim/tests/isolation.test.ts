@@ -26,6 +26,16 @@ test("each actor has its own module state, and a restart begins again", async ()
   expect(counts).toEqual([1, 2, 1, 1])
 })
 
+test("a Worker runs on when the page that started it is gone", async () => {
+  const { verdict } = await simulate(async (world) => {
+    const page = world.spawn("page", counter)
+    const worker = await world.call(page, "start", () => world.spawn("worker", counter))
+    world.kill(page)
+    expect(await world.call(worker, "increment", (program) => program.increment())).toBe(1)
+  })
+  expect(verdict).toBe(Verdict.PASSED)
+})
+
 test("a program sees a browser: no Bun, no process, and only virtual time", async () => {
   await simulate(async (world) => {
     const page = world.spawn("page", counter)

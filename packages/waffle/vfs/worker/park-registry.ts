@@ -414,28 +414,83 @@ export class SiblingLaneMap {
   }
 }
 
-/** Bounds how long the kernel may go silent while disposal waits on it. */
+export interface ShutdownClock {
+  now(): number
+  /** Run `fire` once after `delayMs`; the returned function cancels it. */
+  after(delayMs: number, fire: () => void): () => void
+}
+
+const HOST_SHUTDOWN_CLOCK: ShutdownClock = {
+  now: () => performance.now(),
+  after(delayMs, fire) {
+    const timer = setTimeout(fire, delayMs)
+    return () => clearTimeout(timer)
+  },
+}
+
+/** How many times the page reads the storage call count before the limit passes. */
+const READS_PER_LIMIT = 10
+
+/**
+ * Bounds how long the page may see no kernel answer and no settled storage call while disposal
+ * waits on the kernel. A settled call is seen at the next read, so it can restart the limit late.
+ *
+ * The page can pause between reading the clock and the count. So the limit starts at a time taken
+ * after a read, and passes at a time taken before one: what settles between them is never missed.
+ * A pause can also make a read run ahead of an answer that arrived in time. So once the limit
+ * passed, answers already in the page's queue get one turn, where `clear` ends the wait, and the
+ * count is read once more after it.
+ */
 export class ShutdownDeadlineTracker {
-  private timer: ReturnType<typeof setTimeout> | undefined
+  private cancel: (() => void) | undefined
   loss: VfsOwnerLostError | undefined
 
-  constructor(private readonly timeoutMs: number) {}
+  constructor(
+    private readonly timeoutMs: number,
+    /** How many storage calls have settled so far. */
+    private readonly storageCalls: () => number,
+    private readonly clock: ShutdownClock = HOST_SHUTDOWN_CLOCK,
+  ) {}
 
   arm(canArm: boolean, onTimeout: (loss: VfsOwnerLostError) => void): void {
-    if (this.timer !== undefined || !canArm) return
-    this.timer = setTimeout(() => {
-      this.timer = undefined
-      this.loss = new VfsOwnerLostError(
-        `VFS kernel answered nothing for ${this.timeoutMs} ms while disposal waited on it, ` +
-          "so the page stops it; writes it had not synced may be lost",
-      )
-      onTimeout(this.loss)
-    }, this.timeoutMs)
+    if (this.cancel || !canArm) return
+    this.restart(this.storageCalls(), onTimeout)
+  }
+
+  /** The page just read that `seen` storage calls had settled. */
+  private restart(seen: number, onTimeout: (loss: VfsOwnerLostError) => void): void {
+    this.wait(this.clock.now(), seen, onTimeout)
+  }
+
+  /** Nothing was heard since `since`, when `seen` storage calls had settled. */
+  private wait(since: number, seen: number, onTimeout: (loss: VfsOwnerLostError) => void): void {
+    const left = since + this.timeoutMs - this.clock.now()
+    // The limit can pass between the read that led here and this one.
+    const next = Math.max(0, Math.min(left, this.timeoutMs / READS_PER_LIMIT))
+    this.cancel = this.clock.after(next, () => {
+      this.cancel = undefined
+      const now = this.clock.now()
+      const calls = this.storageCalls()
+      if (calls !== seen) return this.restart(calls, onTimeout)
+      if (now - since < this.timeoutMs) return this.wait(since, seen, onTimeout)
+      this.cancel = this.clock.after(0, () => this.expire(seen, onTimeout))
+    })
+  }
+
+  private expire(seen: number, onTimeout: (loss: VfsOwnerLostError) => void): void {
+    this.cancel = undefined
+    const calls = this.storageCalls()
+    if (calls !== seen) return this.restart(calls, onTimeout)
+    this.loss = new VfsOwnerLostError(
+      `VFS kernel answered nothing and no storage call finished for ${this.timeoutMs} ms while ` +
+        "disposal waited on it, so the page stops it; writes it had not synced may be lost",
+    )
+    onTimeout(this.loss)
   }
 
   clear(): void {
-    clearTimeout(this.timer)
-    this.timer = undefined
+    this.cancel?.()
+    this.cancel = undefined
   }
 
   unstoppedAfterLoss(stop: unknown): unknown {

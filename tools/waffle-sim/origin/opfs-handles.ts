@@ -23,9 +23,11 @@ export interface FakeOpfsHooks {
   flush?(name: string): void
   close?(name: string): void
   onGetDirectory?(path: string, create: boolean): void
-  onGetFile?(path: string, create: boolean): void
+  /** The lookup waits for a returned promise, as on a slow disk. */
+  onGetFile?(path: string, create: boolean): void | Promise<void>
   onReadFile?(path: string): void
-  onOpenSyncAccessHandle?(path: string): void
+  /** The open waits for a returned promise, as on a slow disk. */
+  onOpenSyncAccessHandle?(path: string): void | Promise<void>
   /** A sync handle opened on `path`; `close` reports each one closed. */
   onSyncHandleOpened?(path: string): void
   /** An open or a removal is refused because a handle still holds the file at `path`. */
