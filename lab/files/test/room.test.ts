@@ -37,8 +37,8 @@ test("a full inode table is still an error when nothing waits for a commit", () 
 })
 
 const PAGES = 64
-/** Pages that changes leave free, so that one on disk can always come in. */
-const KEPT = 4
+/** Pages that a program with many unsaved ones leaves free: four so that one on disk can always come in, and four for others. */
+const LEFT_BY_BUSY = 8
 /** A volume with so few pages that files push each other out. A call that fetches without end fails. */
 function crowded(pages = PAGES): { store: SharedStore; disk: SharedDisk; commits: () => number; loads: () => number; write: (path: string, pages: number, value: number) => number } {
   const at = layoutOf({ inodes: 64, dentries: 64, handles: 16, pages })
@@ -85,8 +85,9 @@ test("a write across two pages on disk ends when unsaved pages take all the room
   const before = commits()
   const unsaved = write("/unsaved", 1, 3)
   const page = new Uint8Array(PAGE).fill(3)
-  for (let i = 1; store.w[Head.PAGES_LEFT]! > KEPT; i++) expect(store.write(unsaved, page, i * PAGE)).toBe(PAGE)
+  for (let i = 1; i < PAGES && store.w[Head.PAGES_LEFT]! > LEFT_BY_BUSY; i++) expect(store.write(unsaved, page, i * PAGE)).toBe(PAGE)
   expect(commits()).toBe(before)
+  expect(store.w[Head.PAGES_LEFT]!).toBe(LEFT_BY_BUSY)
   const fetched = loads()
   expect(store.write(two, new Uint8Array(200).fill(4), PAGE - 100)).toBe(200)
   expect(loads()).toBeGreaterThan(fetched)

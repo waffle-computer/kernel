@@ -145,8 +145,9 @@ test("a page that is needed during a large commit comes before the commit is don
   const { store, disk, file } = volume(new MemoryFile(), { ...SIZES, pages: 2048 })
   put(store, "/cold", 2, 9)
   store.sync()
-  for (let i = 0; disk.evicted < 1100; i++) {
-    put(store, `/filler-${i % 3}`, 400, 1)
+  // More than fits, so that the first file has to leave memory.
+  for (let i = 0; i < 12; i++) {
+    expect(put(store, `/filler-${i % 5}`, 400, 1)).toBe(400 * PAGE)
     store.sync()
   }
   put(store, "/large", 700, 3)
@@ -162,6 +163,7 @@ test("a page that is needed during a large commit comes before the commit is don
     Atomics.store(w, ask + LoadField.STATE, LoadState.ASKED)
     return write.call(file, from, options)
   }
+  const loaded = disk.loaded
   const statesAtFlush: number[] = []
   file.flush = () => {
     statesAtFlush.push(w[ask + LoadField.STATE]!)
@@ -170,6 +172,7 @@ test("a page that is needed during a large commit comes before the commit is don
   expect(store.sync()).toBe(0)
   expect(statesAtFlush[0]).toBe(LoadState.DONE)
   expect(w[ask + LoadField.ERRNO]).toBe(0)
+  expect(disk.loaded).toBe(loaded + 2)
   store.loader = undefined
   expect(holds(store, "/cold", 2, 9)).toBe(true)
   expect(check(store)).toEqual([])
