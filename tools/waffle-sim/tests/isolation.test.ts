@@ -89,6 +89,25 @@ test("a method named import is no import of the host", async () => {
   expect(verdict).toBe(Verdict.PASSED)
 })
 
+test("only an actor of a browser has the browser's globals", async () => {
+  const kinds: string[] = []
+  await simulate(async (world) => {
+    const kindOf = (name: string) => (program: typeof counterProgram) =>
+      typeof program.readGlobal(name)
+    const bare = world.spawn("bare", counter)
+    const page = world.spawn("page", counter, () => ({
+      localStorage: {},
+      navigator: { locks: {} },
+    }))
+    for (const actor of [bare, page]) {
+      kinds.push(await world.call(actor, "localStorage", kindOf("localStorage")))
+      kinds.push(await world.call(actor, "navigator", kindOf("navigator")))
+    }
+    kinds.push(await world.call(page, "document", kindOf("document")))
+  })
+  expect(kinds).toEqual(["undefined", "object", "object", "object", "undefined"])
+})
+
 test("an unlisted global read through globalThis fails when it is read", async () => {
   let failure: unknown
   await simulate(async (world) => {

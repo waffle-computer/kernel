@@ -3,6 +3,7 @@ import {
   GlobalSource,
   isListed,
   UnlistedGlobalError,
+  type BrowserName,
   type GlobalName,
   type SimulatedName,
 } from "./allowlist.ts"
@@ -76,6 +77,21 @@ function functionConstructor(): object {
 
 type Bindings = Record<GlobalName, unknown>
 
+/** What the browser an actor lives in adds to its globals. */
+export interface BrowserGlobals extends Partial<Record<BrowserName, unknown>> {
+  /** Members of `navigator`, such as `locks` and `storage`. */
+  readonly navigator?: object
+}
+
+/** Holds its target for good: when the engine's own lets go is up to its collector. */
+class StrongRef<T extends object> {
+  constructor(private readonly target: T) {}
+
+  deref(): T {
+    return this.target
+  }
+}
+
 /** `globalThis` as a program sees it: the same names, and an error for any other. */
 function globalObject(bindings: Bindings): object {
   const lookUp = (name: PropertyKey): unknown => {
@@ -93,7 +109,11 @@ function globalObject(bindings: Bindings): object {
 }
 
 /** Everything `actor`'s program may name. */
-export function globalsFor(actor: ActorHost, shared: SharedServices): ProgramGlobals {
+export function globalsFor(
+  actor: ActorHost,
+  shared: SharedServices,
+  browser: BrowserGlobals = {},
+): ProgramGlobals {
   const timers = new Timers(actor)
   const simulated: Omit<Record<SimulatedName, unknown>, "globalThis"> = {
     AbortSignal: timers.abortSignal(),
@@ -109,11 +129,12 @@ export function globalsFor(actor: ActorHost, shared: SharedServices): ProgramGlo
     MessageChannel: shared.channels.constructorFor(actor),
     MessageEvent: SimMessageEvent,
     MessagePort: SimMessagePort,
+    WeakRef: StrongRef,
     WebAssembly: webAssembly(),
     clearInterval: timers.clear,
     clearTimeout: timers.clear,
     crypto: cryptoFor(actor),
-    navigator: { hardwareConcurrency: LOGICAL_CORES },
+    navigator: { hardwareConcurrency: LOGICAL_CORES, ...browser.navigator },
     performance: performanceFor(actor),
     setInterval: timers.setRepeating,
     setTimeout: timers.set,
@@ -121,14 +142,20 @@ export function globalsFor(actor: ActorHost, shared: SharedServices): ProgramGlo
   }
   const names = Object.keys(GLOBALS) as GlobalName[]
   const bindings = Object.fromEntries(
-    names.map((name) => [name, sourceOf(name, simulated as Partial<Bindings>)]),
+    names.map((name) => [name, bindingOf(name, { simulated, browser })]),
   ) as Bindings
   bindings.globalThis = globalObject(bindings)
   return bindings
 }
 
-function sourceOf(name: GlobalName, simulated: Partial<Bindings>): unknown {
-  const source = GLOBALS[name]
+interface Suppliers {
+  readonly simulated: Partial<Bindings>
+  readonly browser: Partial<Bindings>
+}
+
+function bindingOf(name: GlobalName, { simulated, browser }: Suppliers): unknown {
+  const source: GlobalSource = GLOBALS[name]
   if (source === GlobalSource.SIMULATED) return simulated[name]
+  if (source === GlobalSource.BROWSER) return browser[name]
   return source === GlobalSource.NATIVE ? Reflect.get(globalThis, name) : undefined
 }

@@ -4,7 +4,7 @@ import { digestOf } from "./canonical.ts"
 import { TransferablePort, type ClonedMessage } from "./clone.ts"
 import type { Decisions, RecordedPick } from "./decisions.ts"
 import { EventQueue, TICKS_PER_MS, type SimEvent, type Tick } from "./events.ts"
-import { globalsFor } from "./globals.ts"
+import { globalsFor, type BrowserGlobals } from "./globals.ts"
 import type { ActorWork } from "./host.ts"
 import { Channels, SimMessagePort } from "./ports.ts"
 import type { Program } from "./program.ts"
@@ -97,10 +97,17 @@ export class World implements ActorWorld {
     return this.events
   }
 
-  /** Start `program` as the next incarnation of `id`. Calls made meanwhile wait for it. */
-  spawn<Exports>(id: string, program: Program<Exports>): Actor<Exports> {
+  /**
+   * Start `program` as the next incarnation of `id`. Calls made meanwhile wait for it. `browser`
+   * supplies the globals of an actor that lives in one.
+   */
+  spawn<Exports>(
+    id: string,
+    program: Program<Exports>,
+    browser?: (actor: Actor<Exports>) => BrowserGlobals,
+  ): Actor<Exports> {
     const actor = this.createActor<Exports>(id)
-    actor.boot(program, globalsFor(actor, this))
+    actor.boot(program, globalsFor(actor, this, browser?.(actor)))
     return actor
   }
 

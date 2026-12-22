@@ -4,12 +4,14 @@ export const GlobalSource = {
   NATIVE: "native",
   /** Supplied by the world, one per actor. */
   SIMULATED: "simulated",
+  /** Supplied by the browser the actor lives in, and `undefined` in a world without one. */
+  BROWSER: "browser",
   /** Read by feature checks, and always `undefined`, as in a browser that lacks it. */
   ABSENT: "absent",
 } as const
 export type GlobalSource = (typeof GlobalSource)[keyof typeof GlobalSource]
 
-const { NATIVE, SIMULATED, ABSENT } = GlobalSource
+const { NATIVE, SIMULATED, BROWSER, ABSENT } = GlobalSource
 
 /**
  * Every global a simulated program may name. A program that names any other fails to build, and one
@@ -33,6 +35,7 @@ export const GLOBALS = {
   EventTarget: NATIVE,
   Infinity: NATIVE,
   Int32Array: NATIVE,
+  Int8Array: NATIVE,
   JSON: NATIVE,
   Map: NATIVE,
   Number: NATIVE,
@@ -40,6 +43,7 @@ export const GLOBALS = {
   Promise: NATIVE,
   Proxy: NATIVE,
   RangeError: NATIVE,
+  ReadableStream: NATIVE,
   Reflect: NATIVE,
   Response: NATIVE,
   Set: NATIVE,
@@ -66,6 +70,7 @@ export const GLOBALS = {
   MessageChannel: SIMULATED,
   MessageEvent: SIMULATED,
   MessagePort: SIMULATED,
+  WeakRef: SIMULATED,
   WebAssembly: SIMULATED,
   clearInterval: SIMULATED,
   clearTimeout: SIMULATED,
@@ -77,18 +82,29 @@ export const GLOBALS = {
   setTimeout: SIMULATED,
   structuredClone: SIMULATED,
 
-  BroadcastChannel: ABSENT,
+  BroadcastChannel: BROWSER,
+  PageTransitionEvent: BROWSER,
+  addEventListener: BROWSER,
+  document: BROWSER,
+  localStorage: BROWSER,
+
   Bun: ABSENT,
+  CSS: ABSENT,
+  // It would answer with this machine's time zone.
+  Intl: ABSENT,
   Worker: ABSENT,
   location: ABSENT,
+  matchMedia: ABSENT,
   process: ABSENT,
   setImmediate: ABSENT,
 } as const satisfies Record<string, GlobalSource>
 
 export type GlobalName = keyof typeof GLOBALS
-export type SimulatedName = {
-  [Name in GlobalName]: (typeof GLOBALS)[Name] extends typeof SIMULATED ? Name : never
+type NameFrom<Source extends GlobalSource> = {
+  [Name in GlobalName]: (typeof GLOBALS)[Name] extends Source ? Name : never
 }[GlobalName]
+export type SimulatedName = NameFrom<typeof SIMULATED>
+export type BrowserName = NameFrom<typeof BROWSER>
 
 export function isListed(name: PropertyKey): name is GlobalName {
   return Object.hasOwn(GLOBALS, name)
