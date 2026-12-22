@@ -165,3 +165,6 @@ pub mod record {
 /// libc's static arena: a zeroed buffer of this size and alignment that libc never touches.
 pub const STATIC_ARENA_BYTES: u32 = 64 * 1024;
 pub const STATIC_ARENA_ALIGN: u32 = 16;
+
+/// The standard name section.
+pub const NAME_SECTION: &str = "name";

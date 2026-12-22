@@ -359,6 +359,34 @@ fn append_funcs_table(input: &Input<'_>, total_functions: u32) -> Result<Vec<u8>
     Ok(out)
 }
 
+/// What a module's final rewind map adds to it.
+pub(crate) struct MapParts {
+    exports: Vec<(String, u32)>,
+    /// The functions `__wafflify_funcs` holds.
+    runs: Vec<Range<u32>>,
+    encoded: Vec<u8>,
+}
+
+/// Finalizes the rewind map once the module's indices are known, with the function that shifts
+/// them. A companion has no map, so the build that only synthesizes companions links none of
+/// the code behind this.
+pub(crate) type FinalizeMap<'d> = dyn Fn(FinalizeParams, &dyn Fn(u32) -> u32) -> MapParts + 'd;
+
+pub(crate) fn finalize_map(
+    draft: &RewindMapDraft,
+    params: FinalizeParams,
+    shift: &dyn Fn(u32) -> u32,
+) -> MapParts {
+    let total_functions = params.total_functions;
+    let exports = table_exports(draft, params.funcs_table_idx);
+    let map = draft.finalize(params, shift);
+    MapParts {
+        exports,
+        runs: non_hole_runs(total_functions, &map.func_holes()),
+        encoded: map.encode(),
+    }
+}
+
 /// Generated table exports appended together after pre-instrumentation verification.
 fn table_exports(draft: &RewindMapDraft, funcs_table_idx: u32) -> Vec<(String, u32)> {
     let mut exports = Vec::with_capacity(2 + draft.guest_tables.len());
@@ -792,7 +820,7 @@ pub(super) fn rewrite(
     bytes: &[u8],
     options: &InterruptOptions,
     hints: &[FunctionHints],
-    draft: Option<&RewindMapDraft>,
+    finalize: Option<&FinalizeMap<'_>>,
 ) -> Result<(Vec<u8>, InterruptStats, FunctionMap), InterruptError> {
     let supervised = options.profile == Profile::Supervised;
     let added_imports = options.profile.added_imports();
@@ -842,11 +870,11 @@ pub(super) fn rewrite(
     let globals = global_section(&input, &context, options.interval, &mut stats)?;
     output.set(id::GLOBAL, globals);
 
-    let (extra_exports, funcs_runs, encoded_map) = match draft {
-        Some(draft) => {
-            let funcs_table_idx = imports.tables + defined_tables;
+    let funcs_table_idx = imports.tables + defined_tables;
+    let map = match finalize {
+        Some(finalize) => {
             output.set(id::TABLE, append_funcs_table(&input, total_functions)?);
-            let final_map = draft.finalize(
+            Some(finalize(
                 FinalizeParams {
                     profile: match options.profile {
                         Profile::Ordinary => MapProfile::Ordinary,
@@ -864,17 +892,15 @@ pub(super) fn rewrite(
                     wait_wrappers: waits,
                     funcs_table_idx,
                 },
-                |fidx| context.shifted(fidx),
-            );
-            let runs = non_hole_runs(total_functions, &final_map.func_holes());
-            let exports = table_exports(draft, funcs_table_idx);
-            let encoded = final_map.encode();
-            (exports, Some((funcs_table_idx, runs)), Some(encoded))
+                &|fidx| context.shifted(fidx),
+            ))
         }
-        None => (Vec::new(), None, None),
+        None => None,
     };
+    let map = map.as_ref();
 
-    if let Some(exports) = export_section(&input, &context, &extra_exports)? {
+    let extra_exports = map.map_or(&[][..], |map| map.exports.as_slice());
+    if let Some(exports) = export_section(&input, &context, extra_exports)? {
         output.set(id::EXPORT, exports);
     }
     if let Some(start) = start {
@@ -884,10 +910,8 @@ pub(super) fn rewrite(
             .encode(&mut out);
         output.set(id::START, out);
     }
-    let funcs_runs_ref = funcs_runs
-        .as_ref()
-        .map(|(table, runs)| (*table, runs.as_slice()));
-    if let Some(elements) = element_section(&input, &context, &mut stats, funcs_runs_ref)? {
+    let funcs_runs = map.map(|map| (funcs_table_idx, map.runs.as_slice()));
+    if let Some(elements) = element_section(&input, &context, &mut stats, funcs_runs)? {
         output.set(id::ELEMENT, elements);
     }
     let code_input = CodeInput {
@@ -908,7 +932,7 @@ pub(super) fn rewrite(
     stats.branch_hints = hints::count(&moved);
     let functions = FunctionMap::shifted(imports.functions, function_count, added_imports);
     Ok((
-        output.finish(&input, &moved, encoded_map.as_deref()),
+        output.finish(&input, &moved, map.map(|map| map.encoded.as_slice())),
         stats,
         functions,
     ))
@@ -944,7 +968,8 @@ pub(crate) fn finalize_uninstrumented(
     let funcs_table_idx = imported_tables + defined_tables;
     let total_functions = draft.total_functions;
     output.set(id::TABLE, append_funcs_table(&input, total_functions)?);
-    let final_map = draft.finalize(
+    let map = finalize_map(
+        draft,
         FinalizeParams {
             profile: MapProfile::Uninstrumented,
             policy: MapPolicy::Countdown,
@@ -959,10 +984,8 @@ pub(crate) fn finalize_uninstrumented(
             wait_wrappers: None,
             funcs_table_idx,
         },
-        |fidx| fidx,
+        &|fidx| fidx,
     );
-    let runs = non_hole_runs(total_functions, &final_map.func_holes());
-    let extra_exports = table_exports(draft, funcs_table_idx);
     let identity_context = Context {
         imported_functions: draft.imported_functions,
         added_imports: 0,
@@ -970,19 +993,18 @@ pub(crate) fn finalize_uninstrumented(
         checkpoint: Vec::new(),
     };
     let mut stats = InterruptStats::default();
-    if let Some(exports) = export_section(&input, &identity_context, &extra_exports)? {
+    if let Some(exports) = export_section(&input, &identity_context, &map.exports)? {
         output.set(id::EXPORT, exports);
     }
     if let Some(elements) = element_section(
         &input,
         &identity_context,
         &mut stats,
-        Some((funcs_table_idx, &runs)),
+        Some((funcs_table_idx, &map.runs)),
     )? {
         output.set(id::ELEMENT, elements);
     }
-    let encoded_map = final_map.encode();
-    let mut out = output.finish(&input, hints, Some(&encoded_map));
+    let mut out = output.finish(&input, hints, Some(&map.encoded));
     // Re-attach preserved non-hint custom sections (e.g., `name`) from the transform output.
     append_non_hint_custom_sections(bytes, &mut out)?;
     Ok(out)

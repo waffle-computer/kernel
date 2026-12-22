@@ -3,6 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync 
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
+import { SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
 
 const relocated = [
   "tests/gpu-browser-qualification.ts",
@@ -29,9 +30,10 @@ function relocate(source: string, target: string, copies: readonly string[]): vo
 }
 
 let scratch = ""
+// Removes thousands of links, which can take seconds on a busy disk.
 afterAll(() => {
   if (scratch) rmSync(scratch, { recursive: true, force: true })
-})
+}, SUBPROCESS_TEST_MS)
 beforeAll(() => {
   scratch = mkdtempSync(join(process.env.GPU_SCRATCH_ROOT ?? tmpdir(), "waffle-gpu-path-"))
 })
