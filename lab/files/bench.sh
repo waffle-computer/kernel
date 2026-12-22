@@ -17,5 +17,14 @@ case $1 in
   calls) bun run.ts --page calls --label "${2:-main}" --arg '{"budget":5000}' ;;
   engine) bun run.ts --page engine --label main ;;
   flushes) bun run.ts --page opfs --label syncs --preload /work/tmp/rf-synccount.so --arg '{"share":"commits","budget":3000}' ;;
+  full-*)
+    # Everything a comparison needs, in one engine and one session: mine, today's engine, then today's main and unkernel.
+    engine=${1#full-}
+    bun run.ts --page calls --engines "$engine" --label full --arg '{"budget":4000}'
+    bun run.ts --page engine --engines "$engine" --label full --arg '{"budget":5000}'
+    cd /work/reports/waffle-speed/harness-scoreboard/board
+    WAFFLE_PROGRAMS_TAG=programs-v0.0.43 PLAYWRIGHT_BROWSERS_PATH=/work/cache/ms-playwright bun run.ts \
+      --checkout /work/worktrees/waffle/redesign-files --out "/work/reports/waffle-kernel/process-redesign/files/raw/board-$engine" \
+      --engines "$engine" --targets waffle-opfs,waffle-memory,unkernel --cases copy200,walk,rg --phases timing --samples 6 ;;
   *) echo "unknown part $1"; exit 2 ;;
 esac
