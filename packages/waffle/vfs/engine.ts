@@ -1443,7 +1443,7 @@ export class VfsEngine {
     from?: WalkStop,
   ): Promise<UnifiedResolveResult> {
     const recheckAncestor = restartWalkOnce()
-    const nested = new NestedWalks()
+    const nested = new NestedWalks(policy.expanded)
     let unfinished = from
     let startsOver = false
     return retryVanishedInode(() => {
@@ -1512,6 +1512,7 @@ export class VfsEngine {
         attachedOnly: true,
         disableVirtualLocaltime: true,
         onMissing,
+        expanded: nested.expanded,
       }
       return this.resolveExisting(rawPath, policy, undefined, stop)
     })

@@ -27,6 +27,8 @@ export interface BrowserOptions {
   readonly storage?: StorageWatch
   /** An `ifAvailable` request of `client` found the lock with `other`, which holds it or waits for it. */
   readonly lockUnavailable?: (lock: string, client: string, other: string) => void
+  /** `client` is done with a lock it held. Hears of it before anybody else can get the lock. */
+  readonly lockLetGo?: (lock: string, client: string) => void
   /** How long after a client is gone the browser frees the file at `path` that it held. */
   readonly unlockDelay?: (client: string, path: string) => Tick
   /** How long a terminated Worker still has its locks and files. It runs none of its code meanwhile. */
@@ -268,6 +270,7 @@ export class Browser implements OriginTasks {
 
   private watchLocks(): void {
     this.origin.locks.onUnavailable = this.options.lockUnavailable
+    this.origin.locks.onLetGo = this.options.lockLetGo
   }
 
   private client(actor: Actor): Client {

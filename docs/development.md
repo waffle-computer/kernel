@@ -67,8 +67,14 @@ same run. The suites live in `packages/waffle/tests/sim/`:
 
 - `diskfs` drives the disk driver with overlapping changes on a slow, failing disk.
 - `diskfs-host` drives the kernel host through the page client, with every message scheduled.
+- `opfs-workspaces` makes, fills, reads and removes workspaces from two tabs of a simulated browser.
+- `opfs-runtime` boots the filesystem of two tabs, with its Workers and a program on a lane, hides and
+  shows the pages, and disposes them.
 
-Both check what a crash would leave before and after every disk request that writes.
+The first two check what a crash would leave before and after every disk request that writes. The
+OPFS suites kill Workers and pages, clear the site's data, fill the storage, and free the files of a
+stopped Worker late, as Firefox can. `opfs/create-crashes.sim.ts` and `opfs/boot-crashes.sim.ts` crash
+the first create and the first boot at every storage step in turn.
 
 ```sh
 bun run sim --seeds 0..99 --jobs 2          # search a range of seeds

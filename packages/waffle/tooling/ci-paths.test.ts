@@ -2219,6 +2219,7 @@ test("the simulator runs in the Core job when it, or code it runs, changes", () 
     "tools/waffle-sim/bun.lock",
     "packages/waffle/tests/sim/main.ts",
     "packages/waffle/tests/sim/diskfs/oracle/checker.ts",
+    "packages/waffle/browser/shared-fs.ts",
     "packages/waffle/vfs/diskfs/engine.ts",
     "packages/waffle/testing/memory-disks.ts",
     "package.json",

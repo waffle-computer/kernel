@@ -71,6 +71,8 @@ export class FakeLocks {
   refuse: (name: string) => boolean = () => false
   /** Hears of each `ifAvailable` request that got no lock, and whom it found holding or waiting for it. */
   onUnavailable: ((name: string, client: string, other: string) => void) | undefined
+  /** Hears of each lock that a live client is done with, before anybody else can get it. */
+  onLetGo: ((name: string, client: string) => void) | undefined
   /** Runs once, at the next `query()`, before its snapshot is taken. */
   beforeSnapshot: (() => Promise<void>) | undefined
   /** `query()` calls so far. */
@@ -364,6 +366,7 @@ export class FakeLocks {
 
   /** The client is done with a lock it held. */
   private letGo(entry: Entry): void {
+    this.onLetGo?.(entry.name, entry.client)
     this.call(entry.client, () => this.release(entry))
   }
 
