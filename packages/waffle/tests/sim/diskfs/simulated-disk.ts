@@ -36,14 +36,15 @@ let attached: AttachedDisk | undefined
 
 /** The history of the mount to come. An image that never held a volume starts a new one. */
 async function historyAfter(
-  { left, maxBlocks }: DiskSetup,
+  { left, maxBlocks, crashes }: DiskSetup,
   owner: RootOwner | undefined,
 ): Promise<DiskHistory> {
   const unformatted = new DiskHistory(new VolumeModel(owner))
   if (!left) return unformatted
   const inspect = { maxBlocks, depth: CheckDepth.INSPECT }
-  const { next } = await checkCrashImage(left.history, left.image, inspect)
-  return next ?? unformatted
+  const check = await checkCrashImage(left.history, left.image, inspect)
+  crashes.checked("the crash", CheckDepth.INSPECT, check)
+  return check.next ?? unformatted
 }
 
 /** The disk of this incarnation, checked on both sides of every request that writes. */

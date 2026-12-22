@@ -17,7 +17,7 @@ import type { CrashedDisk } from "./simulated-disk.ts"
 
 const KERNEL = join(import.meta.dir, "kernel-program.ts")
 const PAGE = join(import.meta.dir, "page-program.ts")
-const HOST = join(import.meta.dir, "..", "..", "..", "vfs", "worker", "kernel-worker.ts")
+const VFS = join(import.meta.dir, "..", "..", "..", "vfs")
 
 /** Whether a page's sync covered every change the volume had answered when the page asked. */
 const PAGE_SYNC = "page.sync-coverage"
@@ -46,7 +46,9 @@ async function openTab(
   await world.call(kernel, "serve", (program) =>
     program.serve(far as unknown as MessagePort, setup),
   )
-  return world.call(page, "open", (program) => program.open(near as unknown as MessagePort))
+  return world.call(page, "open", (program) =>
+    program.open(near as unknown as MessagePort, (receipt) => kernel.program.told(receipt)),
+  )
 }
 
 async function syncPage(world: World, { page, kernel }: Tab): Promise<void> {
@@ -78,10 +80,18 @@ export const hostSuite: Suite<HostInput> = {
   mutants: [
     {
       name: "unwaited-page-sync",
-      file: HOST,
+      file: join(VFS, "worker", "kernel-worker.ts"),
       find: "await this.engine.syncAll(SyncCaller.PAGE)",
       replace: "(void this.engine.syncAll(SyncCaller.PAGE).catch(() => {}), [])",
       caughtBy: PAGE_SYNC,
+    },
+    {
+      name: "unwaited-publication",
+      file: join(VFS, "shared", "publication.ts"),
+      find: `const receipt = await turn.complete()
+    await notify?.(receipt)`,
+      replace: "void turn.complete().then((receipt) => notify?.(receipt)).catch(() => {})",
+      caughtBy: DiskProperty.SYNC_LOST,
     },
   ],
   async prepare(mutant) {

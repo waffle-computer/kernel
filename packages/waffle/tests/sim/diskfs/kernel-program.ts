@@ -5,7 +5,7 @@ import { DEFAULT_GUEST_GID, DEFAULT_GUEST_UID } from "../../../vfs/types.js"
 import { VfsKernelWorkerHost } from "../../../vfs/worker/kernel-worker.js"
 import type { KernelWorkerRequest } from "../../../vfs/worker/protocol.js"
 import { checkLiveVolume } from "./oracle/checker.js"
-import type { DiskHistory } from "./oracle/history.js"
+import type { Acknowledgement, DiskHistory } from "./oracle/history.js"
 import type { Violation } from "./oracle/properties.js"
 import { recordDriver } from "./recorded-driver.js"
 import { attachDisk, type DiskSetup } from "./simulated-disk.js"
@@ -42,6 +42,11 @@ export async function serve(port: MessagePort, setup: DiskSetup): Promise<void> 
       port.postMessage(response, transfer ?? [])
     })
   }
+}
+
+/** The page holds this receipt. From now on it has to be true, whatever the engine still does. */
+export function told(receipt: Acknowledgement): void {
+  history.acknowledge(receipt)
 }
 
 /** The last change the volume answered. */

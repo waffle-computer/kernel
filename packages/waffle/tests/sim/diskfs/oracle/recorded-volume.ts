@@ -1,6 +1,8 @@
 import { NodeKinds } from "../../../../core/node-kinds.js"
 import { bytesToKey, concatBytes } from "../../../../vfs/bytes.js"
+import type { DiskfsPublishOptions } from "../../../../vfs/diskfs/commit/public-commit.js"
 import type { DiskfsDriver, FileStageHandle } from "../../../../vfs/diskfs/engine.js"
+import type { PublicationTurn } from "../../../../vfs/shared/publication.js"
 import type { TmpfsDriver } from "../../../../vfs/tmpfs.js"
 import {
   MutationKind,
@@ -106,7 +108,7 @@ export class RecordedVolume {
       sealed,
       bytes: this.bytesOf(stage),
     }
-    return this.publish(operation, options.durable, () =>
+    return this.publish(operation, options, () =>
       this.driver.commitFileStage(stage, parent, name, options),
     )
   }
@@ -130,7 +132,7 @@ export class RecordedVolume {
       sealed,
       bytes: new Uint8Array(bytes),
     }
-    return this.publish(operation, options.durable, () =>
+    return this.publish(operation, options, () =>
       this.driver.commitCompleteFile(bytes, parent, name, options),
     )
   }
@@ -142,7 +144,7 @@ export class RecordedVolume {
     options: ReplaceOptions,
   ) {
     const operation = replaceContent(this.bytesOf(stage), parent, name, options)
-    return this.publish(operation, options.durable, () =>
+    return this.publish(operation, options, () =>
       this.driver.replaceContentFromStage(stage, parent, name, options),
     )
   }
@@ -154,7 +156,7 @@ export class RecordedVolume {
     options: ReplaceOptions,
   ) {
     const operation = replaceContent(new Uint8Array(bytes), parent, name, options)
-    return this.publish(operation, options.durable, () =>
+    return this.publish(operation, options, () =>
       this.driver.replaceContentComplete(bytes, parent, name, options),
     )
   }
@@ -172,7 +174,7 @@ export class RecordedVolume {
       target: new Uint8Array(target),
       opId: options.opId,
     }
-    return this.publish(operation, options.durable, () =>
+    return this.publish(operation, options, () =>
       this.driver.replaceSymlinkWithReceipt(parent, name, target, options),
     )
   }
@@ -193,7 +195,7 @@ export class RecordedVolume {
       opId: options.opId,
       tree: await readSource(source, source.rootInode, links, new Map()),
     }
-    return this.publish(operation, options.durable, () =>
+    return this.publish(operation, options, () =>
       this.driver.publishSealedTree(parent, name, source, options),
     )
   }
@@ -205,14 +207,14 @@ export class RecordedVolume {
       name,
       opId: options.opId,
     }
-    return this.publish(operation, true, () =>
+    return this.publish(operation, { turn: options.turn }, () =>
       this.driver.unpublishSealedTree(parent, name, options),
     )
   }
 
   private async publish<T extends PublicationResult>(
     operation: DiskOperation,
-    durable: boolean | undefined,
+    { durable, turn }: DiskfsPublishOptions,
     call: () => Promise<T>,
   ): Promise<T> {
     const requested = this.history.request(operation)
@@ -228,8 +230,19 @@ export class RecordedVolume {
     const isTree = operation.kind === OperationKind.PUBLISH_TREE
     const treeInos = isTree ? await this.readInos(ino) : undefined
     this.history.answer(requested, { mutationSeq, ino, unchanged, treeInos })
-    if (durable !== false || result.replayedDurable) this.history.acknowledge(result.receipt)
+    if (durable !== false || result.replayedDurable) this.acknowledge(result.receipt, turn)
     return result
+  }
+
+  /** Inside a namespace turn the volume answers before its root lands, and the turn waits for it. */
+  private acknowledge(receipt: CommitReceipt, turn: PublicationTurn | undefined): void {
+    const land = turn?.complete
+    if (!turn || !land) return this.history.acknowledge(receipt)
+    turn.complete = async () => {
+      const landed = await land()
+      this.history.acknowledge(landed)
+      return landed
+    }
   }
 
   private bytesOf(stage: FileStageHandle): Uint8Array {

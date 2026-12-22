@@ -1,6 +1,8 @@
 import { isVfsErrnoError } from "../../../vfs/errno.js"
-import type { RootedFilesystem } from "../../../vfs/public/types.js"
+import type { Publication, RootedFilesystem } from "../../../vfs/public/types.js"
+import type { SyncResult } from "../../../vfs/types.js"
 import { VfsWorkerHostClient } from "../../../vfs/worker/host-client.js"
+import type { Acknowledgement } from "./oracle/history.js"
 
 const DIRECTORIES = ["", "p/", "p/q/"]
 const NAMES = ["a", "b", "c", "d"]
@@ -8,7 +10,11 @@ const NAMES = ["a", "b", "c", "d"]
 const SIZES = [0, 1, 256, 257, 4096, 4097, 9000, 20_000]
 const TMPFS_BYTES = 1024 * 1024
 
+/** Hears of every receipt the page gets, at the moment the page has it. */
+type Told = (receipt: Acknowledgement) => void
+
 let client: VfsWorkerHostClient
+let told: Told
 let root: RootedFilesystem
 let operations = 0
 
@@ -46,8 +52,8 @@ class Draw {
 /** What a page can ask, each with how often it is asked. */
 const CHANGES: readonly (readonly [number, (draw: Draw) => Promise<unknown>])[] = [
   [5, writeInPlace],
-  [4, (draw) => root.replaceFile(draw.path(), draw.bytes(), draw.publication())],
-  [2, (draw) => root.replaceContent(draw.path(), draw.bytes(), draw.publication())],
+  [4, (draw) => published(root.replaceFile(draw.path(), draw.bytes(), draw.publication()))],
+  [2, (draw) => published(root.replaceContent(draw.path(), draw.bytes(), draw.publication()))],
   [3, publishStage],
   [3, (draw) => root.mkdir(draw.one(["p", "p/q"]), { recursive: draw.below(2) === 0 })],
   [3, (draw) => root.rename(draw.path(), draw.path(), { exchange: draw.below(4) === 1 })],
@@ -60,13 +66,22 @@ const CHANGES: readonly (readonly [number, (draw: Draw) => Promise<unknown>])[] 
 ]
 const TOTAL_WEIGHT = CHANGES.reduce((total, [weight]) => total + weight, 0)
 
+async function published(publication: Promise<Publication>): Promise<void> {
+  const result = await publication
+  if (result.durability === "durable") told(result.receipt)
+}
+
+function saved(results: readonly SyncResult[]): void {
+  for (const result of results) if (result.kind === "durable") told(result)
+}
+
 /** Write part of a file through a handle, and sometimes wait for that file alone. */
 async function writeInPlace(draw: Draw): Promise<void> {
   const file = await root.open(draw.path(), { access: "readwrite", create: true })
   try {
     await file.write(draw.bytes(), { offset: BigInt(draw.one(SIZES)) })
     if (draw.below(4) === 1) await file.truncate(BigInt(draw.one(SIZES)))
-    if (draw.below(4) === 1) await file.sync()
+    if (draw.below(4) === 1) saved([await file.sync()])
   } finally {
     await file.close()
   }
@@ -77,11 +92,12 @@ async function publishStage(draw: Draw): Promise<void> {
   for (let chunks = draw.below(3); chunks >= 0; chunks -= 1) await stage.write(draw.bytes())
   if (draw.below(5) === 1) return stage.abort()
   await stage.finish()
-  await root.replaceFile(draw.path(), stage, draw.publication())
+  await published(root.replaceFile(draw.path(), stage, draw.publication()))
 }
 
 /** Start the kernel at the other end of `port`, as a page that opens its workspace. */
-export async function open(port: MessagePort): Promise<boolean> {
+export async function open(port: MessagePort, onReceipt: Told): Promise<boolean> {
+  told = onReceipt
   try {
     client = await VfsWorkerHostClient.open(
       {
@@ -116,7 +132,7 @@ export async function change(numbers: readonly number[]): Promise<boolean> {
 /** Save everything. False when the disk could not. */
 export async function sync(): Promise<boolean> {
   try {
-    await client.sync()
+    saved(await client.sync())
     return true
   } catch (error) {
     return refused(error)
