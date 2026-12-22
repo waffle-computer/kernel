@@ -16,11 +16,12 @@ if (typeof Bun.Transpiler !== "function") {
 const { buildNodeModules } = await import("./build")
 prepareWafflify(root)
 await buildNodeModules(root)
-for (const asset of [WAFFLIFY_ASSETS.module, WAFFLIFY_ASSETS.checksum])
+for (const asset of [WAFFLIFY_ASSETS.companion, WAFFLIFY_ASSETS.prepare, WAFFLIFY_ASSETS.checksums])
   copyFileSync(join(root, "interrupt", asset), join(root, "dist/interrupt", asset))
 const required = [
   "dist/index.js",
-  `dist/interrupt/${WAFFLIFY_ASSETS.module}`,
+  `dist/interrupt/${WAFFLIFY_ASSETS.companion}`,
+  `dist/interrupt/${WAFFLIFY_ASSETS.prepare}`,
   "tooling/program/program-build-tools.ts",
   join(programToolsDestination, wasiCommandBundle),
   "dist/tooling/program/program-build-tools.js",

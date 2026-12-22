@@ -52,9 +52,18 @@ instrumentation inserts checkpoints so compute loops can respond to signals.
 
 [`wafflify-cli`](../../crates/wafflify-cli/src/main.rs) handles native file
 I/O and JSON reports. [`wafflify-wasm`](../../crates/wafflify-wasm/src/lib.rs)
-runs the same preparation in a private Wasm instance. It owns the input
-and output buffers and returns either a receipt or a diagnostic. Build it
-with `cargo build --manifest-path crates/Cargo.toml -p wafflify-wasm --target wasm32-unknown-unknown`.
+runs in a private Wasm instance that owns the input and output buffers. It
+has two builds:
+
+- `wafflify.wasm` synthesizes the rewind companion of a prepared program. A
+  page loads it the first time such a program forks.
+- `wafflify-prepare.wasm` also prepares programs and returns either a receipt
+  or a diagnostic. Build tools and tests load it. Add `--features prepare` to
+  build it.
+
+`node packages/waffle/scripts/build-wafflify.ts` builds both into
+`packages/waffle/interrupt`. To compile one, use
+`cargo build --manifest-path crates/Cargo.toml -p wafflify-wasm --target wasm32-unknown-unknown`.
 The native CLI stays out of the runtime package. See [ADR 009](../adr/009-rust-for-wasm-tooling.md).
 
 ## Module size and memory

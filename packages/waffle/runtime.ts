@@ -206,6 +206,7 @@ import {
   type PreparedReceipt,
   type ProgramDefinition,
   type WafflifyBinding,
+  type WafflifyPreparer,
 } from "./runtime/program-definition.js"
 export type {
   PreparedReceipt,
@@ -367,12 +368,7 @@ function stopFailures(results: readonly PromiseSettledResult<void>[]): unknown[]
 
 /** The page is the sole owner. Duplicate bundles share only the guard, not a service locator. */
 export function createRuntime(options: RuntimeOptions = {}): Runtime {
-  return constructRuntime(options, false)
-}
-
-/** Internal comparison entry only. Never read a compiler choice from public options. */
-export function createWafflifyTestRuntime(options: RuntimeOptions = {}): Runtime {
-  return constructRuntime(options, true)
+  return constructRuntime(options)
 }
 
 /** Internal test entry only. Replaces broker strategies without marking processes handed out. */
@@ -380,8 +376,9 @@ export function createRuntimeWith(
   options: RuntimeOptions = {},
   brokerStrategies?: BrokerStrategies,
   hardwareLoaders?: HardwareOwnerLoaders,
+  prepare?: WafflifyPreparer["prepare"],
 ): Runtime {
-  return constructRuntime(options, false, brokerStrategies, hardwareLoaders)
+  return constructRuntime(options, prepare, brokerStrategies, hardwareLoaders)
 }
 
 const compilerBindings = new WeakMap<Runtime, WafflifyBinding>()
@@ -393,7 +390,7 @@ export function runtimeCompilerBinding(runtime: Runtime): WafflifyBinding | unde
 
 function constructRuntime(
   options: RuntimeOptions,
-  useWafflify: boolean,
+  prepare?: WafflifyPreparer["prepare"],
   brokerStrategies?: BrokerStrategies,
   hardwareLoaders?: HardwareOwnerLoaders,
 ): Runtime {
@@ -480,9 +477,11 @@ function constructRuntime(
     void filesystem.retire().then(settled, settled)
   }
   const compiler: WafflifyBinding | undefined =
-    useWafflify || bounded
+    prepare || bounded
       ? {
-          ...(useWafflify ? { reservations: { admit: reservations.admit } } : {}),
+          ...(prepare
+            ? { wafflify: { reservations: { admit: reservations.admit }, prepare } }
+            : {}),
           bounded,
         }
       : undefined

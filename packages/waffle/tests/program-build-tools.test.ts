@@ -348,7 +348,7 @@ function checkConsumerTypes(scratch: string) {
 function checkLazyCompiler(scratch: string, installed: string, runtime: string) {
   const compiler = join(
     installed,
-    runtime === "node" ? "dist/interrupt/wafflify.js" : "interrupt/wafflify.ts",
+    runtime === "node" ? "dist/interrupt/wafflify-prepare.js" : "interrupt/wafflify-prepare.ts",
   )
   const held = compiler + ".held"
   renameSync(compiler, held)

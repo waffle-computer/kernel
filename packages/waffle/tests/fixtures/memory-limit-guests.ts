@@ -1,7 +1,7 @@
 import { InterruptProfile, type InterruptRewriteProfile } from "../../core/interrupt-profile.js"
 import { RuntimeSignalMode } from "../../core/control/signal-restart.js"
 import { ContinuationAbi as abi } from "../../interrupt/continuation-abi.js"
-import { loadWafflify, type WafflifyResult } from "../../interrupt/wafflify.js"
+import { loadWafflify, type WafflifyResult } from "../../interrupt/wafflify-prepare.js"
 import { SigchldCode } from "../../proc/directory/admission.js"
 import { WaitIdOptions, WaitIdType } from "../../proc/types.js"
 import { PAGE_BYTES } from "../../memory/wasm-pages.js"

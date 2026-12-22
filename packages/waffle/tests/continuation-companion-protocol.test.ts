@@ -47,7 +47,8 @@ import {
 import { ContinuationAbi as abi } from "../interrupt/continuation-abi.js"
 import { compileInterruptibleOwned, InterruptModuleCache } from "../interrupt/loader-internal.js"
 import { extractRewindMap, lazyOrdinalsOf } from "../interrupt/rewind-map.js"
-import { loadWafflify, loadWafflifyCompanion, WafflifyMemoryError } from "../interrupt/wafflify.js"
+import { loadWafflifyCompanion, WafflifyMemoryError } from "../interrupt/wafflify.js"
+import { loadWafflify, pageWafflify } from "../interrupt/wafflify-prepare.js"
 import { defaultSharedMemoryPlatform } from "../memory/platform.js"
 import { SharedMemoryLedger } from "../memory/reservations.js"
 import { ProcessExitKind } from "../proc/types.js"
@@ -1097,7 +1098,7 @@ test("InterruptModuleCache accounts for retained continuation output bytes on ra
       8,
       store,
       { maxRetainedBytes: limitBetween },
-      { wafflify: { reservations: driver.reservations } },
+      { wafflify: { reservations: driver.reservations, prepare: pageWafflify } },
     )
     const mod1 = await tightCache.compile(raw1, InterruptProfile.Ordinary)
     await store.stored
@@ -1131,7 +1132,7 @@ test("InterruptModuleCache accounts for retained continuation output bytes on ra
       8,
       store,
       { maxRetainedBytes: oneModuleLimit },
-      { wafflify: { reservations: driver.reservations } },
+      { wafflify: { reservations: driver.reservations, prepare: pageWafflify } },
     )
     const kept1 = await evictCache.compile(raw1, InterruptProfile.Ordinary)
     expect(await evictCache.compile(raw1, InterruptProfile.Ordinary)).toBe(kept1)

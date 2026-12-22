@@ -13,7 +13,7 @@ import {
 } from "../interrupt/admitted-store.js"
 import { InterruptModuleCache, admittedModuleDiagnostics } from "../interrupt/loader.js"
 import { WAFFLIFY_REVISION, type PreparedReceipt } from "../interrupt/prepared.js"
-import { loadWafflify } from "../interrupt/wafflify.js"
+import { loadWafflify, pageWafflify } from "../interrupt/wafflify-prepare.js"
 import { moduleMemoryDeclarations } from "../memory/declarations.js"
 import { interruptLoopFixture } from "./fixtures/interrupt-browser-loops.js"
 import { interruptWaitFixture } from "./fixtures/interrupt-wait-wasm.js"
@@ -266,7 +266,7 @@ test("TS and Wafflify writes wait behind eviction and share FIFO capacity", asyn
     4,
     shared,
     {},
-    { wafflify: { reservations: driver.reservations } },
+    { wafflify: { reservations: driver.reservations, prepare: pageWafflify } },
   )
   const eviction = shared.evict(plain)
   try {

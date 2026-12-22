@@ -26,7 +26,7 @@ const boundaries: Readonly<Record<string, string>> = {
   "vfs/runtime-bridge.ts":
     "Standalone native fallback for identities minted without backings; the page runtime passes its ledger.",
   "interrupt/wafflify.ts":
-    "The driver's private memory: pageWafflify charges it through withWafflifyMemory before construction; loadWafflify is the standalone build tool.",
+    "The driver's private memory: pageCompanionSynthesizer and pageWafflify charge it through withWafflifyMemory before construction; loadWafflify is the standalone build tool.",
 }
 const roots = ["memory", "core", "vfs", "proc", "browser", "group", "link", "interrupt", "runtime"]
 const nativeConstruction =

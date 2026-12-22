@@ -3,10 +3,11 @@ import { fileURLToPath } from "node:url"
 import { expect, test, setDefaultTimeout, onTestFinished } from "bun:test"
 import * as api from "../index.js"
 import * as testing from "../testing/interrupt.js"
-import { createWafflifyTestRuntime, type RuntimeOptions } from "../runtime.js"
+import { type RuntimeOptions } from "../runtime.js"
+import { createWafflifyTestRuntime } from "./helpers/wafflify-runtime.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { InterruptProfile } from "../core/interrupt-profile.js"
-import { loadWafflify } from "../interrupt/wafflify.js"
+import { loadWafflify } from "../interrupt/wafflify-prepare.js"
 import { bytes as reservedBytes } from "../memory/platform.js"
 import {
   coldToolBytes,

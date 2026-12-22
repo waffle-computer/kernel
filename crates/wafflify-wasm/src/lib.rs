@@ -2,52 +2,81 @@
 //! No caller-supplied pointer is ever dereferenced. Dropping the instance frees the whole heap.
 //! The host sizes the imported memory for each input; [`exhausted`] says whether a trap was
 //! the heap reaching that size.
+//!
+//! The default build only synthesizes companions and leaves out the standard library, whose panic
+//! formatting has no channel to the host. The `prepare` feature adds [`prepare`] and links it.
 #![cfg(target_arch = "wasm32")]
+#![no_std]
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::{Cell, RefCell};
-use wafflify::interrupt::Profile;
+extern crate alloc;
+
+#[cfg(feature = "prepare")]
+mod prepare;
+
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::alloc::{GlobalAlloc, Layout};
+use core::cell::RefCell;
+use core::sync::atomic::{AtomicBool, Ordering};
+use dlmalloc::GlobalDlmalloc;
+use wafflify::MAX_INPUT_BYTES;
 use wafflify::lazy::{SynthesisOptions, TargetOrdinals, synthesize_companion as synthesize};
-use wafflify::{MAX_INPUT_BYTES, ProcessOptions};
-use wafflify_cli::{check_cutoff, receipt_json};
 
-#[derive(Default)]
+/// The trap the standard library's handler ends in.
+#[cfg(not(feature = "prepare"))]
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
+    core::arch::wasm32::unreachable()
+}
+
 struct Call {
     input: Vec<u8>,
     output: Vec<u8>,
     message: String,
 }
 
-thread_local! {
-    static CALL: RefCell<Call> = RefCell::default();
-    static EXHAUSTED: Cell<bool> = const { Cell::new(false) };
+struct Instance(RefCell<Call>);
+
+// SAFETY: the driver's memory is not shared, so only one thread ever runs in an instance.
+unsafe impl Sync for Instance {}
+
+static CALL: Instance = Instance(RefCell::new(Call {
+    input: Vec::new(),
+    output: Vec::new(),
+    message: String::new(),
+}));
+static EXHAUSTED: AtomicBool = AtomicBool::new(false);
+
+fn with_call<T>(run: impl FnOnce(&mut Call) -> T) -> T {
+    run(&mut CALL.0.borrow_mut())
 }
 
-/// The system allocator, recording a refused allocation before the runtime aborts on it.
+/// The allocator the standard library uses on this target, recording a refused allocation before
+/// the runtime aborts on it.
 struct Recording;
 
 fn record(pointer: *mut u8) -> *mut u8 {
     if pointer.is_null() {
-        EXHAUSTED.set(true);
+        EXHAUSTED.store(true, Ordering::Relaxed);
     }
     pointer
 }
 
 unsafe impl GlobalAlloc for Recording {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record(unsafe { System.alloc(layout) })
+        record(unsafe { GlobalDlmalloc.alloc(layout) })
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record(unsafe { System.alloc_zeroed(layout) })
+        record(unsafe { GlobalDlmalloc.alloc_zeroed(layout) })
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        record(unsafe { System.realloc(pointer, layout, size) })
+        record(unsafe { GlobalDlmalloc.realloc(pointer, layout, size) })
     }
 
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(pointer, layout) }
+        unsafe { GlobalDlmalloc.dealloc(pointer, layout) }
     }
 }
 
@@ -57,54 +86,17 @@ static ALLOCATOR: Recording = Recording;
 /// Whether an allocation failed: the memory the host gave this call is used up.
 #[unsafe(no_mangle)]
 pub extern "C" fn exhausted() -> bool {
-    EXHAUSTED.get()
+    EXHAUSTED.load(Ordering::Relaxed)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn allocate(length: usize) -> *mut u8 {
     if length > MAX_INPUT_BYTES {
-        return std::ptr::null_mut();
+        return core::ptr::null_mut();
     }
-    CALL.with_borrow_mut(|call| {
+    with_call(|call| {
         call.input.resize(length, 0);
         call.input.as_mut_ptr()
-    })
-}
-
-fn prepare(input: &[u8], profile: Profile) -> Result<(Vec<u8>, String), String> {
-    let mut options = ProcessOptions::default();
-    options.interrupt.profile = profile;
-    let result = wafflify::process(input, &options).map_err(|error| error.to_string())?;
-    check_cutoff(
-        result.cutoff_breaches,
-        &format!("largest body {} bytes", result.largest_body_bytes),
-    )?;
-    let receipt = receipt_json(input, &result, profile).to_string();
-    Ok((result.bytes, receipt))
-}
-
-/// The message is the receipt on success or a UTF-8 diagnostic on failure.
-#[unsafe(no_mangle)]
-pub extern "C" fn process(supervised: bool) -> bool {
-    let profile = if supervised {
-        Profile::Supervised
-    } else {
-        Profile::Ordinary
-    };
-    CALL.with_borrow_mut(|call| {
-        let input = std::mem::take(&mut call.input);
-        match prepare(&input, profile) {
-            Ok((bytes, receipt)) => {
-                call.output = bytes;
-                call.message = receipt;
-                true
-            }
-            Err(error) => {
-                call.output.clear();
-                call.message = error;
-                false
-            }
-        }
     })
 }
 
@@ -113,8 +105,8 @@ pub extern "C" fn process(supervised: bool) -> bool {
 /// bytes; on failure `message`/`message_len` holds a UTF-8 diagnostic.
 #[unsafe(no_mangle)]
 pub extern "C" fn synthesize_companion() -> bool {
-    CALL.with_borrow_mut(|call| {
-        let input = std::mem::take(&mut call.input);
+    with_call(|call| {
+        let input = core::mem::take(&mut call.input);
         match synthesize(&input, TargetOrdinals::All, &SynthesisOptions::default()) {
             Ok(companion) => {
                 call.output = companion.bytes;
@@ -132,20 +124,20 @@ pub extern "C" fn synthesize_companion() -> bool {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn output() -> *const u8 {
-    CALL.with_borrow(|call| call.output.as_ptr())
+    with_call(|call| call.output.as_ptr())
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn output_len() -> usize {
-    CALL.with_borrow(|call| call.output.len())
+    with_call(|call| call.output.len())
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn message() -> *const u8 {
-    CALL.with_borrow(|call| call.message.as_ptr())
+    with_call(|call| call.message.as_ptr())
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn message_len() -> usize {
-    CALL.with_borrow(|call| call.message.len())
+    with_call(|call| call.message.len())
 }

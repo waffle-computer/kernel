@@ -12,7 +12,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { InterruptProfile, type InterruptRewriteProfile } from "../core/interrupt-profile.js"
-import { loadWafflify, wafflifyPages } from "../interrupt/wafflify.js"
+import { loadWafflify, wafflifyPages } from "../interrupt/wafflify-prepare.js"
 import { PAGE_BYTES } from "../memory/wasm-pages.js"
 import { scaleWasmModule } from "../tests/fixtures/scaled-wasm.js"
 

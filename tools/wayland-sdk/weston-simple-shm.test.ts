@@ -11,7 +11,7 @@ import { Errno } from "../../packages/waffle/vfs/errno.ts"
 import { createRuntime, type Runtime } from "../../packages/waffle/runtime.ts"
 import { installPrograms, defineProgramPackage } from "../../packages/waffle/programs/index.ts"
 import { VfsReadRectsClient } from "../../packages/waffle/vfs/worker/read-rects-port.ts"
-import { loadWafflify } from "../../packages/waffle/interrupt/wafflify.ts"
+import { loadWafflify } from "../../packages/waffle/interrupt/wafflify-prepare.ts"
 import { rewriteInterrupts } from "../../packages/waffle/interrupt/rewriter.ts"
 import { InterruptProfile } from "../../packages/waffle/core/interrupt-profile.ts"
 import {

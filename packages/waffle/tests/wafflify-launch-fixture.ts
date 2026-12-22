@@ -1,11 +1,7 @@
-import {
-  createRuntime,
-  createWafflifyTestRuntime,
-  type Runtime,
-  type RuntimeOptions,
-} from "../runtime.js"
+import { createRuntime, type Runtime, type RuntimeOptions } from "../runtime.js"
+import { createWafflifyTestRuntime } from "./helpers/wafflify-runtime.js"
 import { bytes, declareSharedMemoryPlatform } from "../memory/platform.js"
-import { wafflifyPages } from "../interrupt/wafflify.js"
+import { wafflifyPages } from "../interrupt/wafflify-prepare.js"
 import { CONTROL_GRANT_BYTES } from "../memory/control.js"
 import { WasmSection } from "../memory/wasm-format.js"
 import { PAGE_BYTES } from "../memory/wasm-pages.js"
