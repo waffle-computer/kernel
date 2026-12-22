@@ -31,8 +31,11 @@ const DASH_CHANGES = 500
 const BASH_CHANGES = 60
 const GIT_CHANGES = 10
 const PROGRAM_CUTS = [0, 7, 31, 200, 5000, 50_000]
-/** Fewer of the recorded programs with a companion means that the tests no longer record them. */
-const MINIMUM_RECORDED = 400
+/**
+ * The crate's tests recorded 521 programs with a companion when this was written. Far fewer means
+ * that they stopped recording them, or that programs which should have a companion are refused.
+ */
+const MINIMUM_RECORDED = 500
 
 async function compareTests(check: CompanionCheck, directory: string): Promise<void> {
   const prepare = await loadWafflify()
