@@ -1,39 +1,27 @@
 import { doubtFile } from "./disk-hold.ts"
 import { loseDisk } from "./disk-state.ts"
 import type { Layout } from "./layout.ts"
+import { type GiveBack, holdLock, whenReleased } from "./web-locks.ts"
 
 const volumeLock = (volume: string): string => `volume:${volume}`
 /** The Web Lock that a disk Worker holds as long as it lives. `life` is a random text that the page has given it. */
 export const lifeLock = (life: string): string => `disk:${life}`
 
-export type GiveBack = () => Promise<void>
-/** Take a Web Lock and keep it until it is given back, or this Worker ends. */
-function hold(name: string): Promise<GiveBack> {
-  return new Promise((held, failed) => {
-    const whole: Promise<void> = navigator.locks.request(name, () => new Promise<void>((end) => held(() => {
-      end()
-      // Only then has the browser been told. A Worker that goes to sleep before that keeps the lock.
-      return whole
-    })))
-    whole.catch(failed)
-  })
-}
-
 /**
  * The disk Worker takes this before anything else and never gives it back. The browser does, however the Worker ends:
  * that is the only sign that always comes.
  */
-export const holdLife = async (life: string): Promise<void> => void (await hold(lifeLock(life)))
+export const holdLife = async (life: string): Promise<void> => void (await holdLock(navigator.locks, lifeLock(life)))
 
 /** Whoever has a volume's file open holds this. It keeps a second owner out. */
-export const holdVolume = (volume: string): Promise<GiveBack> => hold(volumeLock(volume))
+export const holdVolume = (volume: string): Promise<GiveBack> => holdLock(navigator.locks, volumeLock(volume))
 
 /**
  * For the page, or any Worker that never blocks: wait in line behind disk Worker `disk`. Start it once that Worker is
  * ready, and end it with the signal before stopping the Worker on purpose.
  */
 export function watchDisk(life: string, w: Int32Array, at: Layout, disk: number, signal: AbortSignal): void {
-  navigator.locks.request(lifeLock(life), { signal }, () => loseDisk(w, at, disk)).catch((error: unknown) => {
+  whenReleased(navigator.locks, lifeLock(life), signal).then(() => loseDisk(w, at, disk), (error: unknown) => {
     if (!signal.aborted) throw error
   })
 }

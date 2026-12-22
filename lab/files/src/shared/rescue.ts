@@ -66,7 +66,7 @@ export function rescueVolume(memory: SharedArrayBuffer, at: Layout, owner: numbe
   const disk = new SharedDisk(memory, at, owner, {
     space, index, log: new SegmentLog(space, idOf(words), place), root: new Root(fixed, words, false), mapBlocks: [], leftovers: new Int32Array(0), isNew: false, repeat: readOnly,
   })
-  failForGood(new Int32Array(memory))
+  failForGood(new Int32Array(memory, at.base * 4))
   return { disk, missing }
 }
 

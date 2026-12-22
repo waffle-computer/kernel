@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stands in for make: the commands that `make -n` printed, each in a shell of its own as make runs them.
+n=0
+while IFS= read -r step; do
+  sh -c "$step" </dev/null || { echo "make: failed: $step" >&2; exit 2; }
+  n=$((n + 1))
+done <"${1:-steps}"
+echo "$n steps"

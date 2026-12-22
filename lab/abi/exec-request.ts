@@ -19,6 +19,8 @@ enum SpawnField {
   DEFAULT = 24,
   BYTES = 28,
 }
+/** JSON is always longer, so the length says which of the two a request is. Its first byte cannot: that is part of an address. */
+export const isRecord = (size: number): boolean => size <= SpawnField.BYTES
 /** musl's `struct fdop`. */
 enum ActionField {
   NEXT = 0,

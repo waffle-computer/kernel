@@ -1,162 +1,185 @@
 /**
- * All file state in one fixed `SharedArrayBuffer`, addressed as 32-bit words:
+ * All file state in one stretch of fixed shared memory, addressed as 32-bit words from its start:
  * header | undo log | hash buckets | inodes | dentries | handles | page table | 4 KiB pages.
  * Index 0 of every table is unused, so 0 means "none" in every link.
+ *
+ * Enums, because Bun puts their numbers into the code. The fields of an object would be loads at run time.
  */
 export const PAGE = 4096
 export const PAGE_WORDS = PAGE / 4
 
-export const Head = {
-  LOCK: 1, WAITERS: 2,
+export enum Head {
+  /** The holder's number, and `LOCK_WAITERS`. In the joined kernel it guards the kernel's tables too. */
+  LOCK = 1,
   /** Odd while names change. */
-  NAMES: 3,
+  NAMES = 3,
   /**
    * Entries in the undo log. Above zero with the lock's owner gone, a change was cut short and is undone.
    * Below zero, it was finished and readers may have seen it: only its sequence words are still to be closed.
+   * See `undo.ts`.
    */
-  UNDO: 4,
-  INODE_FREE: 5, INODE_HIGH: 6, DENTRY_FREE: 7, DENTRY_HIGH: 8, PAGE_FREE: 9, PAGE_HIGH: 10, PAGES_LEFT: 11,
-  HANDLE_FREE: 12, HANDLE_HIGH: 13,
-  DIRTY_INODES: 14, DIRTY_DENTRIES: 15, DIRTY_PAGES: 16, DIRTY_PAGE_COUNT: 17,
+  UNDO = 4,
+  INODE_FREE = 5, INODE_HIGH = 6, DENTRY_FREE = 7, DENTRY_HIGH = 8, PAGE_FREE = 9, PAGE_HIGH = 10, PAGES_LEFT = 11,
+  HANDLE_FREE = 12, HANDLE_HIGH = 13,
+  DIRTY_INODES = 14, DIRTY_DENTRIES = 15, DIRTY_PAGES = 16, DIRTY_PAGE_COUNT = 17,
   /** An unlinked file whose pages are being freed in steps. */
-  DYING: 18,
+  DYING = 18,
   /** One when changes are tracked for the disk. */
-  DURABLE: 19,
+  DURABLE = 19,
   /** `DISK_IDLE` is a `DiskState`. `SYNC_ERRNO` is how the last commit went. Unless `FAILED` is set, it is tried again. */
-  DISK_IDLE: 20, DISK_WAKE: 21, SYNC_WANT: 22, SYNC_DONE: 23, SYNC_ERRNO: 24,
-  RECOVERIES: 27,
+  DISK_IDLE = 20, DISK_WAKE = 21, SYNC_WANT = 22, SYNC_DONE = 23, SYNC_ERRNO = 24,
+  RECOVERIES = 27,
   /** 1 from the start of a commit until its flush has returned. */
-  COMMITTING: 28, COMMITS: 29,
-  /** Finished changes, so that the disk Worker can tell when programs have gone quiet. */
-  CHANGES: 30,
+  COMMITTING = 28, COMMITS = 29,
+  /** Finished changes that the disk has to hear of, so that the disk Worker can tell when programs have gone quiet. */
+  CHANGES = 30,
   /** Sums over all commits, for the report: microseconds the disk Worker held the lock, wrote and flushed, and bytes. */
-  LOCK_US: 31, WRITE_US: 32, FLUSH_US: 33, LOG_BYTES: 34, PAGES_OUT: 35, PAGES_IN: 36,
+  LOCK_US = 31, WRITE_US = 32, FLUSH_US = 33, LOG_BYTES = 34, PAGES_OUT = 35, PAGES_IN = 36,
   /** Checkpoints, and microseconds of work and bytes of all of them together. They run in steps between commits. */
-  CHECKPOINTS: 37, CHECKPOINT_US: 38, CHECKPOINT_BYTES: 39,
+  CHECKPOINTS = 37, CHECKPOINT_US = 38, CHECKPOINT_BYTES = 39,
   /** Errno for calls that would add something, or 0. There may be room for what is unsaved, but not for more. */
-  FULL: 40,
+  FULL = 40,
   /** `CHANGES` when that was found: without a change since, asking again at once is of no use. */
-  FULL_AT: 41,
+  FULL_AT = 41,
   /** 1 once the disk Worker is known to be gone. */
-  DISK_GONE: 42,
+  DISK_GONE = 42,
   /** The longest the disk Worker has held the lock, in microseconds. */
-  LOCK_MAX_US: 43,
+  LOCK_MAX_US = 43,
   /** 1 once a flush has failed, or the disk Worker is gone: nothing will be saved any more. */
-  FAILED: 44,
+  FAILED = 44,
   /** The longest flush, in microseconds. */
-  FLUSH_MAX_US: 45,
+  FLUSH_MAX_US = 45,
   /** Pages on the dirty list that no file has any more. New contents take these first. */
-  PAGE_AGAIN: 46,
-  /** What a `DiskHold` asks for, and the `FileState` that came of it. */
-  DISK_HOLD: 47, FILE_STATE: 48,
-  /** Counts how often the disk Worker was told to make sure that its file is still the site's. */
-  FILE_DOUBTS: 49,
+  PAGE_AGAIN = 46,
+  /** Where page 0 begins, as `Layout.page`. It is the only offset that depends on how many pages there are. */
+  PAGE_AT = 47,
+  /** How many pages there are. */
+  PAGES = 25,
+  /**
+   * Odd while a name goes away or moves, or who may search a directory changes. As long as it stays the same, a path
+   * that led somewhere still leads there for the same user. New names leave it alone. In a cache line of its own.
+   */
+  MOVED = 48,
   /** One word per Worker number: 1 once that Worker may change nothing more. */
-  RETIRED: 64,
+  RETIRED = 64,
   /** One request per Worker number for pages that are only on disk. A Worker waits for its answer, so one is enough. */
-  LOADS: 320,
-  WORDS: 2368,
-} as const
+  LOADS = 320,
+  /** What a `DiskHold` asks for, and the `FileState` that came of it. */
+  DISK_HOLD = 2368, FILE_STATE = 2369,
+  /** Counts how often the disk Worker was told to make sure that its file is still the site's. */
+  FILE_DOUBTS = 2370,
+  WORDS = 2384,
+}
 
-export const LoadField = { STATE: 0, INODE: 1, FIRST: 2, COUNT: 3, ERRNO: 4, WORDS: 8 } as const
-export const LoadState = { NONE: 0, ASKED: 1, DONE: 2 } as const
+export enum LoadField { STATE = 0, INODE = 1, FIRST = 2, COUNT = 3, ERRNO = 4, WORDS = 8 }
+export enum LoadState { NONE = 0, ASKED = 1, DONE = 2 }
 
-export const DiskHold = { KEEP: 0, LET_GO: 1 } as const
-export const FileState = {
-  OPEN: 0,
+/** What a disk Worker is asked to do with the volume's file. */
+export enum DiskHold { KEEP = 0, LET_GO = 1 }
+export enum FileState {
+  OPEN = 0,
   /** Closed for another tab. Programs live on, and whoever needs the disk waits. */
-  CLOSED: 1,
+  CLOSED = 1,
   /** Somebody else has written to the volume, or it is not there any more. Nothing more will be saved. */
-  CHANGED: 2,
+  CHANGED = 2,
   /** The site's data was cleared. The page has to be loaded again. */
-  CLEARED: 3,
-} as const
-export type FileState = (typeof FileState)[keyof typeof FileState]
+  CLEARED = 3,
+}
 
-export const DiskState = {
+export enum DiskState {
   /** At work, or already told that there is some. */
-  AWAKE: 0,
+  AWAKE = 0,
   /** Nothing to do. The next change wakes it. */
-  IDLE: 1,
+  IDLE = 1,
   /** Changes wait for a quiet moment. Only a sync or too many changed pages wake it earlier. */
-  GATHERING: 2,
-} as const
+  GATHERING = 2,
+}
 
-export const InodeField = {
+export enum InodeField {
   /** Type in the high half, permission bits in the low one. 0 is a free inode. */
-  MODE: 0, UID: 1, GID: 2, NLINK: 3, SIZE: 4, ATIME: 6, MTIME: 8, CTIME: 10,
+  MODE = 0, UID = 1, GID = 2, NLINK = 3, SIZE = 4, ATIME = 6, MTIME = 8, CTIME = 10,
   /** Odd while this inode's fields or contents change. */
-  SEQ: 12, OPENS: 13, FIRST: 14, LAST: 15, COOKIE: 16, PARENT: 17, COUNT: 18,
+  SEQ = 12, OPENS = 13, FIRST = 14, LAST = 15, COOKIE = 16, PARENT = 17, COUNT = 18,
+  /** `PARENT` is only for directories. For anything else the word is a device number, or a system image's program plus one. */
+  AUX = 17,
   /** Next dirty inode, `END`, or 0 when clean. */
-  DIRTY: 19,
+  DIRTY = 19,
   /** Shared holders, or -1 for one exclusive holder. */
-  FLOCK: 20,
+  FLOCK = 20,
   /** The disk has a record of it. */
-  SAVED: 21,
+  SAVED = 21,
   /** Pages, and map pages. A symbolic link has its first slot in `DIRECT` instead, and nothing else. */
-  DIRECT: 22, INDIRECT: 29, DOUBLE: 30,
+  DIRECT = 22, INDIRECT = 29, DOUBLE = 30,
   /** Fewest pages the file had since the last commit: older pages past it must not come back. */
-  CUT: 31, WORDS: 32,
-} as const
+  CUT = 31, WORDS = 32,
+}
 export const DIRECT_PAGES = 7
 /** In place of a map page's number: it is not in memory, and the disk Worker can make it again. */
 export const COLD_MAP = -1
 /** What a map page has as its index: which one of its file it is. */
-export const MapPage = {
+export enum MapPage {
   /** The one that `INDIRECT` names. */
-  FIRST: -1,
+  FIRST = -1,
   /** The one that `DOUBLE` names. It holds the numbers of others. */
-  MAPS: -2,
+  MAPS = -2,
   /** The first of those others. The next one is one less. */
-  OTHERS: -3,
-} as const
+  OTHERS = -3,
+}
 
-export const DentryField = {
-  PARENT: 0, CHILD: 1, HASH: 2,
+export enum DentryField {
+  PARENT = 0, CHILD = 1, HASH = 2,
   /** Name length, and `DentryFlag` above it. */
-  LENGTH: 3, BUCKET_NEXT: 4, NEXT: 5, PREVIOUS: 6, COOKIE: 7, DIRTY: 8,
+  LENGTH = 3, BUCKET_NEXT = 4, NEXT = 5, PREVIOUS = 6, COOKIE = 7, DIRTY = 8,
   /** 28 bytes of name, or the first overflow slot for a longer one. */
-  NAME: 9, WORDS: 16,
-} as const
+  NAME = 9, WORDS = 16,
+}
+export const LONGEST_NAME = 255
 /** The part of `DentryField.LENGTH` that is the length. */
 export const NAME_LENGTH = 0xffff
-export const DentryFlag = { SAVED: 0x10000, GONE: 0x20000 } as const
+export enum DentryFlag { SAVED = 0x10000, GONE = 0x20000 }
 export const INLINE_NAME_WORDS = DentryField.WORDS - DentryField.NAME
 /**
  * A slot that holds more of a long name, or of what a symbolic link says: no parent, its next slot, then 56 bytes. The
  * parent word stays 0 so that a stale directory position can never take one for a live entry.
  */
-export const OverflowField = { NEXT: 1, NAME: 2 } as const
+export enum OverflowField { NEXT = 1, NAME = 2 }
 export const OVERFLOW_WORDS = DentryField.WORDS - OverflowField.NAME
 
-export const HandleField = { INODE: 0, FLAGS: 1, OWNER: 2, FLOCK: 3, DIR_AT: 4, NEXT: 5, WORDS: 8 } as const
+export enum HandleField {
+  INODE = 0, FLAGS = 1, OWNER = 2, FLOCK = 3, DIR_AT = 4, NEXT = 5,
+  /** Where the next read or write is, a double. Only the joined kernel uses it. */
+  POSITION = 6, WORDS = 8,
+}
 
-export const PageField = {
+export enum PageField {
   /** Next free or next dirty page. */
-  NEXT: 0, STATE: 1, INODE: 2, INDEX: 3,
+  NEXT = 0, STATE = 1, INODE = 2, INDEX = 3,
   /**
    * The block of the volume's file that has these bytes, or 0. Such a page can leave memory: its block, negated,
    * then stands in the file's page map.
    */
-  PLACE: 4,
+  PLACE = 4,
   /** Above 0 when it was used again after it came: then it stays once when others leave memory. Only a hint, set without the lock. */
-  USED: 5,
+  USED = 5,
   /** Next page of the list `PAGE_AGAIN`. */
-  AGAIN: 6, WORDS: 8,
-} as const
-export const PageState = {
+  AGAIN = 6, WORDS = 8,
+}
+export enum PageState {
   /** On the dirty list. */
-  DIRTY: 1,
+  DIRTY = 1,
   /** The disk Worker is reading it for a commit: a change takes a new page. */
-  FROZEN: 2,
+  FROZEN = 2,
   /** No longer in use, but still on the dirty list or frozen. */
-  DROPPED: 4,
-} as const
+  DROPPED = 4,
+}
 
+/** The lock word: the holder's number, and this bit when somebody may be asleep on it. */
+export const LOCK_WAITERS = 1 << 30
+export const LOCK_OWNER = LOCK_WAITERS - 1
 export const MAX_WORKERS = Head.LOADS - Head.RETIRED
 export const END = -1
 export const NO_CUT = 0x7fffffff
-/** Pairs of address and old value. An operation changes fewer words than this. */
+/** Pairs of address in the whole memory and old value. An operation changes fewer words than this. */
 export const UNDO_PAIRS = 8192
 /** Pages one operation may take or free, which bounds its undo log. */
 export const STEP_PAGES = 256
@@ -168,6 +191,8 @@ export interface Sizes {
   readonly pages: number
 }
 export interface Layout extends Sizes {
+  /** Where the store begins in the shared memory. All other offsets count from here. */
+  readonly base: number
   readonly undo: number
   readonly buckets: number
   readonly bucketMask: number
@@ -179,7 +204,7 @@ export interface Layout extends Sizes {
   readonly page: number
   readonly bytes: number
 }
-export function layoutOf(sizes: Sizes): Layout {
+export function layoutOf(sizes: Sizes, base = 0): Layout {
   const buckets = 2 ** Math.ceil(Math.log2(sizes.dentries))
   const undo = Head.WORDS
   const hash = undo + UNDO_PAIRS * 2
@@ -189,7 +214,7 @@ export function layoutOf(sizes: Sizes): Layout {
   const pageTable = handle + sizes.handles * HandleField.WORDS
   const end = pageTable + sizes.pages * PageField.WORDS
   const page = Math.ceil(end / PAGE_WORDS) * PAGE_WORDS
-  return { ...sizes, undo, buckets: hash, bucketMask: buckets - 1, inode, dentry, handle, pageTable, page, bytes: (page + sizes.pages * PAGE_WORDS) * 4 }
+  return { ...sizes, base, undo, buckets: hash, bucketMask: buckets - 1, inode, dentry, handle, pageTable, page, bytes: (page + sizes.pages * PAGE_WORDS) * 4 }
 }
 /** Room for the board's tree and one copy, with a 16 MiB page cache. */
 export const LAB_SIZES: Sizes = { inodes: 4096, dentries: 8192, handles: 1024, pages: 4096 }

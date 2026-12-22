@@ -1,4 +1,5 @@
-// The whole kernel is one fixed SharedArrayBuffer. Offsets are in 32-bit words.
+// The kernel's tables, at the start of the shared memory. Offsets are in 32-bit words. The lock and the undo log
+// are the store's, which follows, because one change may be in both.
 export const WORD_BYTES = 4
 export const BLOCK_BYTES = 65536
 export const MAX_PROCS = 128
@@ -8,20 +9,19 @@ export const MAX_WORKERS = 64
 /** The page and the disk Worker take the lock too, as two more owners. */
 export const PAGE_OWNER = MAX_WORKERS
 export const DISK_OWNER = MAX_WORKERS + 1
-export const OWNERS = MAX_WORKERS + 2
 export const MAX_FDS = 64
 export const MAX_FILES = 1024
 export const MAX_PIPES = 64
 export const MAX_BLOCKS = 96
 export const MAX_TERMINALS = 16
-export const JOURNAL_WORDS = 512
 export const NONE = -1
 
-/** Global words. The lock has a cache line of its own. */
+/** Global words. */
 export enum G {
-  Lock = 0,
   NextPid = 16,
   Uses = 17,
+  /** Where to look first for a free row of an open file. It may be wrong. */
+  FileHint = 18,
   Demand = 32,
   /** How many Workers cannot get a Wasm memory at the moment. */
   Starving = 33,
@@ -75,6 +75,9 @@ export enum P {
   /** Soft and hard limit of descriptors. Zero stands for `MAX_FDS`. */
   FileLimit = 28,
   FileLimitHard = 29,
+  /** For whom it opens, looks up and makes files. */
+  Uid = 30,
+  Gid = 31,
   Fds = 32,
   WORDS = 32 + MAX_FDS,
 }
@@ -100,8 +103,6 @@ export enum F {
   Object = 3,
   /** A device number, or the number of a program in the system image plus one. */
   Aux = 4,
-  /** For `Held`: the Worker that is opening or closing it. */
-  Worker = 5,
   WORDS = 8,
 }
 export enum FileKind {
@@ -115,13 +116,8 @@ export enum FileKind {
   Device = 7,
   /** A file whose bytes are in the system image. */
   Image = 8,
-  /**
-   * A Worker is opening or closing a store handle for this row. The handle names the row as its owner, so
-   * whoever ends that Worker finds it, whether it had been made already or not.
-   */
-  Held = 9,
 }
-export const isStored = (kind: FileKind): boolean => kind >= FileKind.Regular && kind < FileKind.Held
+export const isStored = (kind: FileKind): boolean => kind >= FileKind.Regular
 
 /** A pipe. Head and tail only grow. */
 export enum I {
@@ -161,7 +157,8 @@ export enum W {
   ModulesLow = 2,
   ModulesHigh = 3,
   Used = 4,
-  Condemned = 5,
+  /** Which start of this number may touch the tables, or 0 for none. */
+  Birth = 5,
   /** Wasm pages the Worker can still reach, and pages it has let go since it started. */
   Pages = 6,
   Dropped = 7,
@@ -195,8 +192,7 @@ export const FILE_BASE = PROC_BASE + MAX_PROCS * P.WORDS
 export const PIPE_BASE = FILE_BASE + MAX_FILES * F.WORDS
 export const WORKER_BASE = PIPE_BASE + MAX_PIPES * I.WORDS
 export const BLOCK_BASE = WORKER_BASE + MAX_WORKERS * W.WORDS
-export const JOURNAL_BASE = BLOCK_BASE + MAX_BLOCKS
-export const TERMINAL_BASE = JOURNAL_BASE + OWNERS * JOURNAL_WORDS
+export const TERMINAL_BASE = BLOCK_BASE + MAX_BLOCKS
 const TABLE_WORDS = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
 export const DATA_BASE = Math.ceil((TABLE_WORDS * WORD_BYTES) / BLOCK_BYTES) * BLOCK_BYTES
 export const KERNEL_BYTES = DATA_BASE + MAX_BLOCKS * BLOCK_BYTES
@@ -216,10 +212,6 @@ export enum Access {
   Write = 2,
 }
 
-/** Lock word: the owner plus one, and this bit when somebody may be asleep on it. */
-export const LOCK_WAITERS = 1 << 30
-export const LOCK_OWNER = LOCK_WAITERS - 1
-
 export const PIPE_BYTES = BLOCK_BYTES
 export const PIPE_BUF = 4096
 
@@ -237,6 +229,7 @@ export enum Errno {
   INVAL = 28,
   ISDIR = 31,
   MFILE = 33,
+  NFILE = 41,
   NOENT = 44,
   NOMEM = 48,
   NOEXEC = 45,

@@ -1,0 +1,80 @@
+/** Web Locks tell who is alive: the browser gives a lock back when its holder ends, however that happens. */
+
+/** `navigator.locks`, or what a test puts in its place. */
+export interface Locks {
+  request<T>(name: string, options: LockOptions, use: (lock: Lock | null) => T): Promise<Awaited<T>>
+}
+const AGAIN_MS = 50
+/** This page may have no locks at all, and never will. */
+const FORBIDDEN = "SecurityError"
+
+/**
+ * A request that fails proves nothing. WebKit ends every request of a page that it suspends, and the holder of the lock
+ * goes on. So it is made again until there is an answer.
+ */
+async function insist<T>(ask: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  for (;;) {
+    try {
+      return await ask()
+    } catch (error) {
+      if (signal?.aborted || (error as Error).name === FORBIDDEN) throw error
+      await new Promise((resolve) => setTimeout(resolve, AGAIN_MS))
+    }
+  }
+}
+
+/** Resolves when the lock is free for others. */
+export type GiveBack = () => Promise<void>
+/** Resolves when this agent has the lock. It then keeps it until it gives it back, or ends. */
+export function holdLock(locks: Locks, name: string): Promise<GiveBack> {
+  return insist(() => new Promise<GiveBack>((held, failed) => {
+    const keep = (): Promise<void> => new Promise((end) => held(() => {
+      end()
+      // Only then has the browser been told. An agent that goes to sleep before that keeps the lock.
+      return whole.catch(() => undefined)
+    }))
+    const whole = locks.request(name, {}, keep)
+    whole.catch(failed)
+  }))
+}
+/** Resolves when nobody has the lock. Only then is its holder gone. */
+export function whenReleased(locks: Locks, name: string, signal?: AbortSignal): Promise<void> {
+  return insist(() => locks.request(name, { signal }, () => undefined), signal)
+}
+/** Whether somebody else has the lock now. */
+export function isTaken(locks: Locks, name: string): Promise<boolean> {
+  return insist(() => locks.request(name, { ifAvailable: true }, (lock) => lock === null))
+}
+
+/**
+ * A lock that a page always has, except for a moment after the browser took it away. A Worker that finds it free has
+ * other Web Locks than the page, unless the page lost it just then.
+ */
+export class KeptLock {
+  /** How often it was lost. */
+  losses = 0
+  /** Resolves while the page has it. */
+  held: Promise<void>
+  private letGo = (): void => {}
+  constructor(private readonly locks: Locks, readonly name: string) {
+    this.held = this.take()
+  }
+  private take(): Promise<void> {
+    return insist(() => new Promise<void>((held, failed) => {
+      let isHeld = false
+      const keep = (): Promise<void> => {
+        isHeld = true
+        held()
+        return new Promise((resolve) => (this.letGo = resolve))
+      }
+      this.locks.request(this.name, {}, keep).catch((error: unknown) => {
+        if (!isHeld) return failed(error)
+        this.losses++
+        this.held = this.take()
+      })
+    }))
+  }
+  release(): void {
+    this.letGo()
+  }
+}

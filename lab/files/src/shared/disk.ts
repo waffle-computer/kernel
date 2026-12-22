@@ -79,8 +79,8 @@ export class SharedDisk {
   checkpointAt = CHECKPOINT_BYTES
 
   constructor(memory: SharedArrayBuffer, readonly at: Layout, owner: number, private readonly volume: Volume) {
-    this.w = new Int32Array(memory)
-    this.bytes = new Uint8Array(memory)
+    this.w = new Int32Array(memory, at.base * 4)
+    this.bytes = new Uint8Array(memory, at.base * 4)
     this.lock = new SharedLock(this.w, owner)
     this.space = volume.space
     this.index = volume.index

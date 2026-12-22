@@ -46,7 +46,14 @@ export function gate(arity: number, plain: WebAssembly.ImportValue, suspending: 
 }
 
 const I64 = 0x7e
-const VALUE: Readonly<Record<string, number>> = { i: I32, I: I64 }
+const WRAP = 0xa7
+/** The types of a program's import, one letter each. JavaScript gets an `I` as a BigInt, of an `n` only the low half, as a number, and an `x` not at all. */
+const VALUE: Readonly<Record<string, number>> = { i: I32, I: I64, n: I64, x: I64 }
+const passed = (signature: string): string => signature.replaceAll("x", "").replaceAll("n", "i")
+const isNarrowed = (signature: string): boolean => /[nx]/.test(signature)
+const typesOf = (signature: string): number[] => Array.from(signature, (type) => VALUE[type]!)
+/** Push the arguments as the import behind wants them. */
+const argumentsOf = (signature: string): number[] => Array.from(signature).flatMap((type, i) => (type === "x" ? [] : type === "n" ? [LOCAL_GET, i, WRAP] : [LOCAL_GET, i]))
 const GIVE_WAY = 1
 
 /**
@@ -55,16 +62,16 @@ const GIVE_WAY = 1
  * the next loop check, 4096 turns later.
  */
 function meterModule(signature: string): WebAssembly.Module {
-  const params = Array.from(signature, (type) => VALUE[type]!)
-  const args = params.flatMap((_, i) => [LOCAL_GET, i])
+  const params = typesOf(signature)
+  const inner = typesOf(passed(signature))
   const result = params.length
   const code = [1, 1, I32].concat(
-    args, [CALL, PLAIN, 0x21, result],
+    argumentsOf(signature), [CALL, PLAIN, 0x21, result],
     [0x23, 0, 0x41, 1, 0x6b, 0x24, 0, 0x23, 0, 0x41, 0, 0x4c, 0x04, 0x40, CALL, GIVE_WAY, 0x0b, LOCAL_GET, result, 0x0b],
   )
   return new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
-    section(1, [2, 0x60, params.length].concat(params, [1, I32, 0x60, 0, 0])),
-    section(2, [3, 1, 0x67, 1, 0x70, 0, 0, 1, 0x67, 1, 0x73, 0, 1, 1, 0x67, 1, 0x62, 3, I32, 1]),
+    section(1, [3, 0x60, params.length].concat(params, [1, I32, 0x60, 0, 0, 0x60, inner.length], inner, [1, I32])),
+    section(2, [3, 1, 0x67, 1, 0x70, 0, 2, 1, 0x67, 1, 0x73, 0, 1, 1, 0x67, 1, 0x62, 3, I32, 1]),
     section(3, [1, 0]),
     section(7, [1, 1, 0x66, 0, 2]),
     section(10, [1, code.length].concat(code)),
@@ -76,6 +83,27 @@ export function meter(signature: string, plain: WebAssembly.ImportValue, giveWay
   let module = meters.get(signature)
   if (!module) meters.set(signature, (module = meterModule(signature)))
   return new WebAssembly.Instance(module, { g: { p: plain, s: giveWay, b: budget } }).exports.f as WebAssembly.ImportValue
+}
+
+const narrowers = new Map<string, WebAssembly.Module>()
+function narrowModule(signature: string): WebAssembly.Module {
+  const params = typesOf(signature)
+  const inner = typesOf(passed(signature))
+  const code = [0].concat(argumentsOf(signature), [CALL, PLAIN, 0x0b])
+  return new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
+    section(1, [2, 0x60, params.length].concat(params, [1, I32, 0x60, inner.length], inner, [1, I32])),
+    section(2, [1, 1, 0x67, 1, 0x70, 0, 1]),
+    section(3, [1, 0]),
+    section(7, [1, 1, 0x66, 0, 1]),
+    section(10, [1, code.length].concat(code)),
+  )))
+}
+/** The import as it is, or behind a Wasm function when `signature` has 64-bit values that JavaScript need not see as BigInts. */
+export function narrow(signature: string, plain: WebAssembly.ImportValue): WebAssembly.ImportValue {
+  if (!isNarrowed(signature)) return plain
+  let module = narrowers.get(signature)
+  if (!module) narrowers.set(signature, (module = narrowModule(signature)))
+  return new WebAssembly.Instance(module, { g: { p: plain } }).exports.f as WebAssembly.ImportValue
 }
 
 const FUNCREF = 0x70

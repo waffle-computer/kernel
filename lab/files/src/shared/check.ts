@@ -14,7 +14,7 @@ export function check(store: SharedStore): string[] {
 }
 function inspect(store: SharedStore): string[] {
   const { w, at } = store
-  const f = new Float64Array(store.memory)
+  const f = new Float64Array(store.memory, at.base * 4)
   const bad: string[] = []
   const say = (text: string): void => void (bad.length < 20 && bad.push(text))
   if (w[Head.UNDO] !== 0) say(`undo log has ${w[Head.UNDO]} entries`)

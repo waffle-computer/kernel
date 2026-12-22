@@ -1,4 +1,4 @@
-import { ROOT_INO } from "../store.ts"
+import { FileType, ROOT_INO } from "../store.ts"
 import { eachPlace, firstPageOf, type Index, Item } from "./index.ts"
 import { DentryField as D, DIRECT_PAGES, Head, InodeField as I, type Layout, NO_CUT, OVERFLOW_WORDS, OverflowField as O } from "./layout.ts"
 import { markCold } from "./page-cache.ts"
@@ -24,8 +24,8 @@ class Restore {
     private readonly at: Layout,
     owner: number,
   ) {
-    this.w = new Int32Array(memory)
-    this.f = new Float64Array(memory)
+    this.w = new Int32Array(memory, at.base * 4)
+    this.f = new Float64Array(memory, at.base * 4)
     this.store = new SharedStore(memory, at, owner)
   }
 
@@ -59,7 +59,8 @@ class Restore {
     w[r + I.NLINK] = saved[Saved.NLINK]!
     w[r + I.UID] = saved[Saved.UID]!
     w[r + I.GID] = saved[Saved.GID]!
-    w[r + I.PARENT] = saved[Saved.PARENT]!
+    if (saved[Saved.MODE]! >>> TYPE_SHIFT === FileType.DIR) w[r + I.PARENT] = saved[Saved.PARENT]!
+    else w[r + I.AUX] = saved[Saved.DEVICE]!
     w[r + I.CUT] = NO_CUT
     w[r + I.SAVED] = 1
     f[(r + I.SIZE) >> 1] = saved[Saved.SIZE_HIGH]! * 2 ** 32 + (saved[Saved.SIZE]! >>> 0)

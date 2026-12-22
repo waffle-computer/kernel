@@ -4,6 +4,7 @@ import { Guest } from "../abi/wire.ts"
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
 import { extractRewindMap, lazyOrdinalsOf } from "../../packages/waffle/interrupt/rewind-map.ts"
 import type { CombinedCalls } from "./calls.ts"
+import type { Caller, FiveCalls } from "./core/five.ts"
 import { makeGuestImports } from "./imports.ts"
 import { Doing } from "./kernel/layout.ts"
 import { type FirstMemory, prepare, prepareCompanion, RESET, SIZE_CALLS, SizeCall } from "./prepare.ts"
@@ -64,6 +65,8 @@ export class Program {
   stackTop = 0
   /** Processes that wait until it is compiled. */
   readonly waiting: number[] = []
+  /** It asks which descriptors it began with. */
+  asksInherited = false
   /** `id` is its number in the system image, or `NONE` for a file that a user made. */
   constructor(readonly name: string, readonly id: number) {}
 }
@@ -120,6 +123,7 @@ const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
 
 export function adopt(program: Program, { module, first, again, fork }: Compiled): void {
   program.wanted = wantedBy(module)
+  program.asksInherited = program.wanted.some(({ name }) => name === "inherited_fd")
   program.first = first
   program.again = again
   program.fork = fork
@@ -154,10 +158,10 @@ function forkPartsOf(module: WebAssembly.Module, source: Uint8Array<ArrayBuffer>
   } }
 }
 
-export function makePlace(program: Program, calls: CombinedCalls, placement: Placement<Task>): Place {
+export function makePlace(program: Program, calls: CombinedCalls, five: (caller: Caller) => FiveCalls, placement: Placement<Task>): Place {
   const seat: Seat<Task> = { proc: undefined as unknown as Task, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0 }
   const guest = new Guest()
-  return { seat, guest, imports: makeGuestImports(program.wanted, seat, guest, calls, placement) }
+  return { seat, guest, imports: makeGuestImports(program.wanted, seat, guest, calls, five({ seat, guest }), placement) }
 }
 
 /** Throws a `RangeError` when the engine has no room for its memory. */

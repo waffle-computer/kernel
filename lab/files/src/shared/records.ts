@@ -1,3 +1,4 @@
+import { FileType } from "../store.ts"
 import { DentryField as D, INLINE_NAME_WORDS, InodeField as I, type Layout, NAME_LENGTH, OVERFLOW_WORDS, OverflowField as O } from "./layout.ts"
 
 /**
@@ -25,7 +26,9 @@ export const Saved = {
   MODE: 0,
   /** 0 for a file that is open but has no name any more. The next mount drops it. */
   NLINK: 1,
-  SIZE: 2, MTIME: 3, CTIME: 5, ATIME: 7, UID: 9, GID: 10, SIZE_HIGH: 11, DEVICE: 12,
+  SIZE: 2, MTIME: 3, CTIME: 5, ATIME: 7, UID: 9, GID: 10, SIZE_HIGH: 11,
+  /** Of anything but a directory: a device number, or a program of the system image plus one, whose contents are there. */
+  DEVICE: 12,
   /** Of a directory: where it is, the cookie of the next name, and how many names it has. */
   PARENT: 13, COOKIE: 14, COUNT: 15,
   WORDS: 16,
@@ -102,7 +105,10 @@ export function putInode(out: Words, w: Int32Array, f: Float64Array, at: Layout,
   putTime(inode, Saved.ATIME, f[(r + I.ATIME) >> 1]!)
   inode[Saved.UID] = w[r + I.UID]!
   inode[Saved.GID] = w[r + I.GID]!
-  inode[Saved.PARENT] = w[r + I.PARENT]!
+  // The same word in memory.
+  const isDirectory = w[r + I.MODE]! >>> TYPE_SHIFT === FileType.DIR
+  inode[Saved.DEVICE] = isDirectory ? 0 : w[r + I.AUX]!
+  inode[Saved.PARENT] = isDirectory ? w[r + I.PARENT]! : 0
   inode[Saved.COOKIE] = w[r + I.COOKIE]!
   inode[Saved.COUNT] = w[r + I.COUNT]!
   let count: number = Saved.WORDS

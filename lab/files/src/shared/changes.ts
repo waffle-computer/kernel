@@ -27,7 +27,7 @@ export class Changes {
     private readonly at: Layout,
     private readonly locked: Locked,
   ) {
-    this.f = new Float64Array(w.buffer)
+    this.f = new Float64Array(w.buffer, w.byteOffset)
   }
 
   private readonly removed = new Words()
