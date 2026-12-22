@@ -3,14 +3,14 @@ import { type Engine, openLab } from "../combined/browsers.ts"
 import { auditFiles } from "../combined/audit.ts"
 import { boot } from "../combined/check.ts"
 import { sh } from "../combined/driver.ts"
-import { checkedOf, type Mishap } from "./checked.ts"
+import type { Mishap } from "./checked.ts"
 
 export interface Target {
   readonly version: string
   call<T>(op: string, ...args: unknown[]): Promise<T>
   close(): Promise<void>
 }
-/** With the build for tests, unless `LAB_CORE` says otherwise. */
+/** With the build for tests, unless `LAB_CORE` says otherwise. Empty, it is the TypeScript version that `LAB_FIVE` names. */
 export async function openTarget(engine: string): Promise<Target> {
   process.env.LAB_CORE ??= "rust-checked"
   if (engine !== "bun") {
@@ -21,8 +21,8 @@ export async function openTarget(engine: string): Promise<Target> {
   const host = await boot()
   const ops: Record<string, (...args: never[]) => unknown> = {
     sh: (script: string) => sh(host, script),
-    arm: (steps: number, mishap: Mishap) => checkedOf(host.calls.core)?.arm(steps, mishap),
-    disarm: () => checkedOf(host.calls.core)?.disarm(),
+    arm: (steps: number, mishap: Mishap) => host.arm(steps, mishap),
+    disarm: () => host.disarm(),
     audit: () => host.kernel.auditNow().concat(auditFiles(host.kernel, host.files)),
     counts: () => host.kernel.counts(),
   }

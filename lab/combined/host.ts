@@ -8,9 +8,10 @@ import { clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { EACCES, EAGAIN, ELOOP, ENOEXEC, FT_FILE, SignalMode } from "../abi/wire.ts"
 import { FileType, newStat, ROOT_INO } from "../files/src/store.ts"
-import { coreOf } from "../core-rust/checked.ts"
+import { checkedOf, coreOf, type Mishap } from "../core-rust/checked.ts"
 import type { CoreModules } from "../core-rust/core.ts"
 import { CombinedCalls, type Lifecycle } from "./calls.ts"
+import { arm, disarm } from "./core/checked.ts"
 import type { Caller, FiveCalls } from "./core/five.ts"
 import { Repeater } from "./core/repeat.ts"
 import { versionOf } from "./core/version.ts"
@@ -129,6 +130,16 @@ export abstract class Host implements Lifecycle {
     this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls
     this.five = versionOf(options.five).start(this.calls)
     this.repeater = options.repeat ? new Repeater(Uint8Array.from(atob(options.repeat), (char) => char.charCodeAt(0))) : undefined
+  }
+
+  /** Let this Worker meet a mishap at a later step of one of the five calls, in a version for tests. */
+  arm(steps: number, mishap: Mishap): void {
+    if (this.calls.core) checkedOf(this.calls.core)?.arm(steps, mishap)
+    else arm(this.kernel.words, this.kernel.worker, steps, mishap)
+  }
+  disarm(): void {
+    checkedOf(this.calls.core)?.disarm()
+    disarm()
   }
 
   abstract tick(p: Task): number

@@ -11,6 +11,19 @@ export type Mishap = (typeof Mishap)[keyof typeof Mishap]
 /** Where a Worker says that it is stuck, counted in words of the tables. */
 export const stuckAt = (worker: number): number => (AREAS_START + worker * AREA.BYTES + AREA.STUCK) >> 2
 
+/** A step function that lets everything pass until `steps` have gone by. It calls `disarm` before the mishap. */
+export function after(steps: number, mishap: Mishap, words: Int32Array, worker: number, disarm: () => void): () => void {
+  let left = steps
+  return () => {
+    if (left-- > 0) return
+    disarm()
+    if (mishap === Mishap.TRAP) throw raise()
+    const at = stuckAt(worker)
+    Atomics.store(words, at, 1)
+    for (;;) Atomics.wait(words, at, 1)
+  }
+}
+
 /** Runs before every store and every atomic access. It may throw, and nothing in the module can catch that. */
 interface Steps { on: (() => void) | undefined }
 export class CheckedCore extends RustCore {
@@ -30,16 +43,7 @@ export class CheckedCore extends RustCore {
   }
   /** Let this Worker meet a mishap at a later step of a call. */
   arm(steps: number, mishap: Mishap): void {
-    let left = steps
-    this.steps.on = () => {
-      if (left-- > 0) return
-      this.steps.on = undefined
-      if (mishap === Mishap.TRAP) throw raise()
-      const words = new Int32Array(this.tables.buffer)
-      const at = stuckAt(this.number)
-      Atomics.store(words, at, 1)
-      for (;;) Atomics.wait(words, at, 1)
-    }
+    this.steps.on = after(steps, mishap, new Int32Array(this.tables.buffer), this.number, () => this.disarm())
   }
   disarm(): void {
     this.steps.on = undefined

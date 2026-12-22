@@ -18,7 +18,9 @@ const DOT_DOT = 0x2e2e
 const PRIME = 0x9e3779b1
 const PRIME_2 = 0x85ebca77
 const LONGEST = 4096
-const LOOP_MAX = 40
+/** So many links in one path are followed, and so deep one within the other. What has more is rare, or a circle. */
+const LINKS_MAX = 40
+const DEEPEST = 8
 /** Four bytes are read at once, so a path needs this much memory behind it. */
 const SLACK = 8
 const SEARCH_BY_ALL = 0o111
@@ -45,37 +47,52 @@ const LONGEST_KEPT = (Entry.WORDS - Entry.PATH) * 4
 
 const low = (bytes: number): number => (1 << (bytes << 3)) - 1
 
-export class Paths {
+/** What a lookup needs besides the path, and what it leaves. In a typed array, because a number above 30 bits in a variable costs an allocation in V8. */
+export enum Who {
   /** For whom. */
-  uid = 0
-  gid = 0
+  UID = 0,
+  GID = 1,
   /** The last answer is right for as long as `Head.MOVED` is this. */
-  moved = 0
-  private readonly kept = new Int32Array(Entry.WORDS << ENTRY_BITS)
-  /** Paths at the very end of memory, and the targets of links, one piece per depth. */
-  private readonly own = new Uint8Array((LONGEST + SLACK) * (LOOP_MAX + 2))
-  private readonly ownView = new DataView(this.own.buffer)
-  readonly name = new Int32Array(Of.LONGEST_NAME)
-  /** Of the name that `parent` read into `name`. */
-  nameWords = 0
-  nameLength = 0
-  nameHash = 0
-  private readonly fence = new Int32Array(new SharedArrayBuffer(4))
-  private readonly bytes: Uint8Array
-  private links = 0
-  private endsInLink = false
+  MOVED = 2,
+  ENDS_IN_LINK = 3,
+  LINKS = 4,
+  /** Of the last name of a path, whose bytes are in `name`. */
+  NAME_WORDS = 5,
+  NAME_LENGTH = 6,
+  NAME_HASH = 7,
+  WORDS = 8,
+}
 
-  constructor(private readonly w: Int32Array) {
-    this.bytes = new Uint8Array(w.buffer)
-  }
+export interface Paths {
+  readonly who: Int32Array
+  readonly name: Int32Array
+  find(view: DataView, limit: number, dir: number, path: number, length: number, follow: number): number
+  parent(view: DataView, limit: number, dir: number, path: number, length: number): number
+  namedIn(ino: number): number
+  bucketOf(ino: number): number
+  may(ino: number, mode: number, want: number): boolean
+}
+
+/** Once in each Worker. An engine then takes the tables for what they are, constants, and puts their address into the code. */
+export function makePaths(w: Int32Array): Paths {
+  const who = new Int32Array(Who.WORDS)
+  const name = new Int32Array(Of.LONGEST_NAME)
+  const kept = new Int32Array(Entry.WORDS << ENTRY_BITS)
+  /** Paths at the very end of memory, and the targets of links, one piece per depth. */
+  const own = new Uint8Array((LONGEST + SLACK) * (DEEPEST + 1))
+  const ownView = new DataView(own.buffer)
+  const fence = new Int32Array(new SharedArrayBuffer(4))
+  const bytes = new Uint8Array(w.buffer)
+  const pair = new Int32Array(2)
+  const pairFloat = new Float64Array(pair.buffer)
+  return { who, name, find, parent, namedIn, bucketOf, may }
 
   /**
    * The inode of the path at `path` in `view`, -errno, or `NOT_HERE`. The path is inside the memory, which ends at
    * `limit`, and not empty. `follow` is 1 or 0.
    */
-  find(view: DataView, limit: number, dir: number, path: number, length: number, follow: number): number {
-    if (length > LONGEST_KEPT || path + 4 > limit) return this.lookup(view, limit, dir, path, length, follow)
-    const { kept, w } = this
+  function find(view: DataView, limit: number, dir: number, path: number, length: number, follow: number): number {
+    if (length > LONGEST_KEPT || path + 4 > limit) return lookup(view, limit, dir, path, length, follow)
     // The last four bytes, which may overlap with those before. A shorter path fits in one word.
     const last = length < 4 ? path : path + length - 4
     const tail = length < 4 ? view.getInt32(path, true) & low(length) : view.getInt32(last, true)
@@ -90,7 +107,7 @@ export class Paths {
     hash = Math.imul(hash ^ other ^ (other >>> 15), PRIME_2)
     const entry = (hash >>> (32 - ENTRY_BITS)) * Entry.WORDS
     const shape = length | (HOLDS << follow)
-    if (kept[entry + Entry.HASH] === hash && (kept[entry + Entry.SHAPE]! & shape) === shape && kept[entry + Entry.FROM] === dir && kept[entry + Entry.UID] === this.uid && kept[entry + Entry.GID] === this.gid && (kept[entry + Entry.SHAPE]! & (HOLDS - 1)) === length) {
+    if (kept[entry + Entry.HASH] === hash && (kept[entry + Entry.SHAPE]! & shape) === shape && kept[entry + Entry.FROM] === dir && kept[entry + Entry.UID] === who[Who.UID] && kept[entry + Entry.GID] === who[Who.GID] && (kept[entry + Entry.SHAPE]! & (HOLDS - 1)) === length) {
       const ino = kept[entry + Entry.INO]!
       const moved = kept[entry + Entry.MOVED]!
       // Plain loads are enough: whoever has learned of a change also sees its version. A new name can only make an error wrong.
@@ -102,28 +119,27 @@ export class Paths {
           word++
         }
         if (from >= last && kept[word] === tail) {
-          this.moved = moved
+          who[Who.MOVED] = moved
           return ino
         }
       }
     }
-    return this.learn(view, limit, dir, path, length, follow, entry, hash, last, tail)
+    return learn(view, limit, dir, path, length, follow, entry, hash, last, tail)
   }
 
-  private learn(view: DataView, limit: number, dir: number, path: number, length: number, follow: number, entry: number, hash: number, last: number, tail: number): number {
-    const { kept, w } = this
+  function learn(view: DataView, limit: number, dir: number, path: number, length: number, follow: number, entry: number, hash: number, last: number, tail: number): number {
     // Read before the walk: a change after this makes the entry worthless, never wrong.
     const names = Atomics.load(w, At.HEAD + Head.NAMES)
-    const ino = this.lookup(view, limit, dir, path, length, follow)
-    if (((names | this.moved) & 1) !== 0 || ino === NOT_HERE) return ino
+    const ino = lookup(view, limit, dir, path, length, follow)
+    if (((names | who[Who.MOVED]!) & 1) !== 0 || ino === NOT_HERE) return ino
     kept[entry + Entry.HASH] = hash
     kept[entry + Entry.FROM] = dir
-    kept[entry + Entry.UID] = this.uid
-    kept[entry + Entry.GID] = this.gid
+    kept[entry + Entry.UID] = who[Who.UID]!
+    kept[entry + Entry.GID] = who[Who.GID]!
     kept[entry + Entry.INO] = ino
     kept[entry + Entry.NAMES] = names
-    kept[entry + Entry.MOVED] = this.moved
-    kept[entry + Entry.SHAPE] = length | (this.endsInLink ? HOLDS << follow : HOLDS_FOR_BOTH)
+    kept[entry + Entry.MOVED] = who[Who.MOVED]!
+    kept[entry + Entry.SHAPE] = length | (who[Who.ENDS_IN_LINK] !== 0 ? HOLDS << follow : HOLDS_FOR_BOTH)
     let word = entry + Entry.PATH
     for (let from = path; from < last; from += 4) kept[word++] = view.getInt32(from, true)
     kept[word] = tail
@@ -131,29 +147,27 @@ export class Paths {
   }
 
   /** One step per name. */
-  private lookup(view: DataView, limit: number, dir: number, path: number, length: number, follow: number): number {
-    if (path + length + SLACK <= limit) return this.settled(view, dir, path, path + length, follow !== 0)
-    this.own.set(new Uint8Array(view.buffer, path, length))
-    return this.settled(this.ownView, dir, 0, length, follow !== 0)
+  function lookup(view: DataView, limit: number, dir: number, path: number, length: number, follow: number): number {
+    if (path + length + SLACK <= limit) return settled(view, dir, path, path + length, follow !== 0)
+    own.set(new Uint8Array(view.buffer, path, length))
+    return settled(ownView, dir, 0, length, follow !== 0)
   }
-  private settled(view: DataView, dir: number, at: number, end: number, follow: boolean): number {
-    const { w } = this
+  function settled(view: DataView, dir: number, at: number, end: number, follow: boolean): number {
     for (let tries = 0; tries < 64; tries++) {
       const before = Atomics.load(w, At.HEAD + Head.NAMES)
-      this.moved = Atomics.load(w, At.HEAD + Head.MOVED)
+      who[Who.MOVED] = Atomics.load(w, At.HEAD + Head.MOVED)
       if ((before & 1) !== 0) continue
-      this.links = 0
-      this.endsInLink = false
-      const ino = this.walk(view, dir, at, end, follow, 1)
+      who[Who.ENDS_IN_LINK] = 0
+      who[Who.LINKS] = 0
+      const ino = walk(view, dir, at, end, follow, 1)
       // The plain loads above must not move below the next one.
-      Atomics.store(this.fence, 0, 0)
+      Atomics.store(fence, 0, 0)
       if (Atomics.load(w, At.HEAD + Head.NAMES) === before) return ino
     }
     return NOT_HERE
   }
 
-  private walk(view: DataView, dir: number, at: number, end: number, follow: boolean, depth: number): number {
-    const { w, name } = this
+  function walk(view: DataView, dir: number, at: number, end: number, follow: boolean, depth: number): number {
     let word = view.getInt32(at, true)
     let ino = (word & 0xff) === SLASH ? Of.ROOT : dir
     let mode = w[At.INODES + ino * I.WORDS + I.MODE]!
@@ -165,7 +179,7 @@ export class Paths {
         word = view.getInt32(at, true)
       }
       if (mode >>> 16 !== FileType.DIR) return -Errno.NOTDIR
-      if ((mode & SEARCH_BY_ALL) !== SEARCH_BY_ALL && !this.may(ino, mode, 1)) return -Errno.ACCES
+      if ((mode & SEARCH_BY_ALL) !== SEARCH_BY_ALL && !may(ino, mode, 1)) return -Errno.ACCES
 
       // The name, four bytes a step, with its hash.
       const from = at
@@ -199,7 +213,10 @@ export class Paths {
         continue
       }
       if (length > Of.LONGEST_NAME) return -Errno.NAMETOOLONG
-      const child = this.child(ino, hash ^ length, length, count)
+      who[Who.NAME_HASH] = hash ^ length
+      who[Who.NAME_LENGTH] = length
+      who[Who.NAME_WORDS] = count
+      const child = namedIn(ino)
       if (child === 0) return -Errno.NOENT
       const childMode = w[At.INODES + child * I.WORDS + I.MODE]!
       if (childMode >>> 16 !== FileType.LINK) {
@@ -207,9 +224,9 @@ export class Paths {
         mode = childMode
         continue
       }
-      if (at === end && depth === 1) this.endsInLink = true
+      if (at === end && depth === 1) who[Who.ENDS_IN_LINK] = 1
       if (!follow && at === end) return child
-      ino = this.throughLink(ino, child, depth)
+      ino = throughLink(ino, child, depth)
       if (ino < 0) return ino
       mode = w[At.INODES + ino * I.WORDS + I.MODE]!
     }
@@ -219,8 +236,7 @@ export class Paths {
    * The directory of the last name of a path, which goes to `name`, or `NOT_HERE`. Only for a name that a new file can
    * have and that fits into its entry. Whether the caller may add one there is not looked at.
    */
-  parent(view: DataView, limit: number, dir: number, path: number, length: number): number {
-    const { w, name } = this
+  function parent(view: DataView, limit: number, dir: number, path: number, length: number): number {
     const end = path + length
     let from = end
     while (from > path && view.getUint8(from - 1) !== SLASH) from--
@@ -230,8 +246,8 @@ export class Paths {
     let hash = 0
     let word = 0
     let ino = dir
-    if (from === path) this.moved = Atomics.load(w, At.HEAD + Head.MOVED)
-    else ino = from === path + 1 ? this.find(view, limit, dir, path, 1, 1) : this.find(view, limit, dir, path, from - path - 1, 1)
+    if (from === path) who[Who.MOVED] = Atomics.load(w, At.HEAD + Head.MOVED)
+    else ino = from === path + 1 ? find(view, limit, dir, path, 1, 1) : find(view, limit, dir, path, from - path - 1, 1)
     if (ino < 0 || w[At.INODES + ino * I.WORDS + I.MODE]! >>> 16 !== FileType.DIR) return NOT_HERE
     for (let i = 0; i < count; i++) {
       word = view.getInt32(from + i * 4, true)
@@ -241,41 +257,37 @@ export class Paths {
       hash = mixed ^ (mixed >>> 15)
     }
     if (own <= 2 && (word === DOT || word === DOT_DOT)) return NOT_HERE
-    this.nameWords = count
-    this.nameLength = own
-    this.nameHash = hash ^ own
+    who[Who.NAME_WORDS] = count
+    who[Who.NAME_LENGTH] = own
+    who[Who.NAME_HASH] = hash ^ own
     return ino
   }
-  /** What that name is called in directory `ino`, or 0. */
-  namedIn(ino: number): number {
-    return this.child(ino, this.nameHash, this.nameLength, this.nameWords)
-  }
-  /** Where the chain begins that it belongs to. */
-  bucketOf(ino: number, hash = this.nameHash): number {
-    const spread = Math.imul(hash ^ Math.imul(ino, PRIME), PRIME_2)
+  /** Where the chain begins that the name in `name` belongs to, in directory `ino`. */
+  function bucketOf(ino: number): number {
+    const spread = Math.imul(who[Who.NAME_HASH]! ^ Math.imul(ino, PRIME), PRIME_2)
     return At.BUCKETS + ((spread ^ (spread >>> 15)) & Of.BUCKET_MASK)
   }
 
-  /** What `name` is called in directory `ino`, or 0. */
-  private child(ino: number, hash: number, length: number, count: number): number {
-    const { w } = this
-    let d = w[this.bucketOf(ino, hash)]!
+  /** The inode that has the name in `name` in directory `ino`, or 0. */
+  function namedIn(ino: number): number {
+    const hash = who[Who.NAME_HASH]!
+    const length = who[Who.NAME_LENGTH]!
+    const count = who[Who.NAME_WORDS]!
+    let d = w[bucketOf(ino)]!
     // During a change a chain can lead anywhere, also in a circle.
     for (let steps = 0; d > 0 && d < Of.DENTRIES && steps < Of.DENTRIES; steps++) {
       const r = At.DENTRIES + d * D.WORDS
-      if (w[r + D.HASH] === hash && w[r + D.PARENT] === ino && (w[r + D.LENGTH]! & Of.NAME_LENGTH) === length && this.isName(r, count)) return w[r + D.CHILD]!
+      if (w[r + D.HASH] === hash && w[r + D.PARENT] === ino && (w[r + D.LENGTH]! & Of.NAME_LENGTH) === length && isName(r, count)) return w[r + D.CHILD]!
       d = w[r + D.BUCKET_NEXT]!
     }
     return 0
   }
-  private isName(r: number, count: number): boolean {
-    const { w, name } = this
-    if (count > Of.INLINE_NAME_WORDS) return this.isLongName(r, count)
+  function isName(r: number, count: number): boolean {
+    if (count > Of.INLINE_NAME_WORDS) return isLongName(r, count)
     for (let i = 0; i < count; i++) if (w[r + D.NAME + i] !== name[i]) return false
     return true
   }
-  private isLongName(r: number, count: number): boolean {
-    const { w, name } = this
+  function isLongName(r: number, count: number): boolean {
     let slot = w[r + D.NAME]!
     for (let i = 0; i < count; i++) {
       const within = i % Of.OVERFLOW_WORDS
@@ -286,32 +298,29 @@ export class Paths {
   }
 
   /** `want` has bits as in a mode's last digit. */
-  may(ino: number, mode: number, want: number): boolean {
-    const { w, uid } = this
+  function may(ino: number, mode: number, want: number): boolean {
+    const uid = who[Who.UID]!
     if (uid === 0) return true
     const r = At.INODES + ino * I.WORDS
-    const shift = w[r + I.UID] === uid ? 6 : w[r + I.GID] === this.gid ? 3 : 0
+    const shift = w[r + I.UID] === uid ? 6 : w[r + I.GID] === who[Who.GID] ? 3 : 0
     return ((mode >> shift) & want) === want
   }
 
-  private throughLink(dir: number, link: number, depth: number): number {
-    if (++this.links > LOOP_MAX) return -Errno.LOOP
-    const { w, own } = this
+  function throughLink(dir: number, link: number, depth: number): number {
+    if (depth > DEEPEST || ++who[Who.LINKS]! > LINKS_MAX) return NOT_HERE
     const r = At.INODES + link * I.WORDS
     const page = w[r + I.DIRECT]!
-    const size = this.sizeOf(r)
+    const size = sizeOf(r)
     // The target may be on disk only, and an empty one does not exist.
     if (page <= 0 || !(size > 0 && size < Of.PAGE)) return NOT_HERE
     const to = depth * (LONGEST + SLACK)
     const from = (At.HEAD + w[At.HEAD + Head.PAGE_AT]! + page * Of.PAGE_WORDS) * 4
-    for (let i = 0; i < size; i++) own[to + i] = this.bytes[from + i]!
-    return this.walk(this.ownView, dir, to, to + size, true, depth + 1)
+    for (let i = 0; i < size; i++) own[to + i] = bytes[from + i]!
+    return walk(ownView, dir, to, to + size, true, depth + 1)
   }
-  private readonly pair = new Int32Array(2)
-  private readonly pairFloat = new Float64Array(this.pair.buffer)
-  private sizeOf(r: number): number {
-    this.pair[0] = this.w[r + I.SIZE]!
-    this.pair[1] = this.w[r + I.SIZE + 1]!
-    return this.pairFloat[0]!
+  function sizeOf(r: number): number {
+    pair[0] = w[r + I.SIZE]!
+    pair[1] = w[r + I.SIZE + 1]!
+    return pairFloat[0]!
   }
 }

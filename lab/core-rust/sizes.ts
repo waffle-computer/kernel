@@ -12,13 +12,15 @@ const versions = [${names}]
 export const versionOf = (name) => versions.find((version) => version.name === name) ?? versions[0]`
 const GENERAL = 'import { general } from "./five.ts"'
 const VERSIONS = "combined/core/version.ts"
+const NO_STEPS = { "combined/core/checked.ts": "export const arm = () => undefined\nexport const disarm = arm" }
 const CHECKED = "core-rust/checked.ts"
 const NO_RUST = "export const coreOf = () => undefined\nexport const checkedOf = coreOf\nexport const Mishap = {}"
 /** Each entry replaces files of the lab by what a page would load instead. */
 const KINDS: Readonly<Record<string, Stand>> = {
-  "general code only": { [VERSIONS]: only("general", GENERAL), [CHECKED]: NO_RUST },
-  "with the fast TypeScript": { [VERSIONS]: only("general, fast", `${GENERAL}\nimport { fast } from "./fast.ts"`), [CHECKED]: NO_RUST },
+  "general code only": { ...NO_STEPS, [VERSIONS]: only("general", GENERAL), [CHECKED]: NO_RUST },
+  "with the fast TypeScript": { ...NO_STEPS, [VERSIONS]: only("general, fast", `${GENERAL}\nimport { fast } from "./fast.ts"`), [CHECKED]: NO_RUST },
   "with Rust": {
+    ...NO_STEPS,
     [VERSIONS]: only("general", GENERAL),
     [CHECKED]: 'import { RustCore } from "./core.ts"\nexport const coreOf = (modules, worker) => new RustCore(modules, worker)\nexport const checkedOf = () => undefined\nexport const Mishap = {}',
   },
