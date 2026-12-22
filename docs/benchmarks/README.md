@@ -54,14 +54,14 @@ Vite emitted 70 files. Compressing all of `dist/` gives 1,416,866 bytes, but
 the browser requested only 20 files. These are the largest deferred services
 and their individual files in the same build.
 
-| File                        | When needed                                                              | Gzip bytes |
-| --------------------------- | ------------------------------------------------------------------------ | ---------: |
-| `wafflify-*.wasm`           | Prepare an unprepared Wasm binary. Prepared packages skip this download. |    428,312 |
-| `preview1-worker-*.js`      | Run a WASI guest                                                         |    188,348 |
-| `process-owner-worker-*.js` | Start the process service                                                |     97,710 |
-| `service-worker-*.js`       | Start the display service                                                |     49,345 |
-| `network.buffer-*.js`       | Load the translated network stack                                        |     41,988 |
-| `opfs-io-worker-*.js`       | Use OPFS storage                                                         |      7,537 |
+| File                        | When needed                                | Gzip bytes |
+| --------------------------- | ------------------------------------------ | ---------: |
+| `wafflify-*.wasm`           | Fork a prepared program for the first time |    428,312 |
+| `preview1-worker-*.js`      | Run a WASI guest                           |    188,348 |
+| `process-owner-worker-*.js` | Start the process service                  |     97,710 |
+| `service-worker-*.js`       | Start the display service                  |     49,345 |
+| `network.buffer-*.js`       | Load the translated network stack          |     41,988 |
+| `opfs-io-worker-*.js`       | Use OPFS storage                           |      7,537 |
 
 To reproduce the transfer, build the filesystem case at the revision above
 with the documented plugin and Vite 8.3.4 (`vite build --base ./`). Before
@@ -164,11 +164,11 @@ A Wasm `catch_all` around the overflow caught it in none of the four engines, wh
 was to Wasm or to a JavaScript import. It caught an ordinary JavaScript error in all four. Firefox
 also let it catch an overflow that a JavaScript `catch` or `finally` had handled and passed on:
 
-| Engine        | Error                                            |
-| ------------- | ------------------------------------------------ |
-| Bun, WebKit   | `RangeError`: Maximum call stack size exceeded.  |
-| Chromium      | `RangeError`: Maximum call stack size exceeded   |
-| Firefox       | `InternalError`: too much recursion              |
+| Engine      | Error                                           |
+| ----------- | ----------------------------------------------- |
+| Bun, WebKit | `RangeError`: Maximum call stack size exceeded. |
+| Chromium    | `RangeError`: Maximum call stack size exceeded  |
+| Firefox     | `InternalError`: too much recursion             |
 
 ## Large modules
 

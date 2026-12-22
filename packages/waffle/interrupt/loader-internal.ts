@@ -12,7 +12,8 @@ import { admittedModuleDiagnostics, recordAdmittedModuleDiagnostics } from "./di
 import { InterruptProfile, type InterruptRewriteProfile } from "../core/interrupt-profile.js"
 import type { PreparedReceipts } from "../core/wasi/prepared-receipt.js"
 import { rewriteInterruptsOwned } from "./rewriter-internal.js"
-import type { WafflifyPage, pageWafflify } from "./wafflify.js"
+import type { WafflifyPage } from "./wafflify.js"
+import type { pageWafflify } from "./wafflify-prepare.js"
 import { shiftedFunctions } from "./functions.js"
 import { preparedContinuations } from "../core/wasi/preview1-abi-summary.js"
 import { ContinuationAbi } from "./continuation-abi.js"
@@ -45,9 +46,15 @@ export interface InterruptCompileOptions {
   readonly symbolDiagnostics?: boolean
 }
 
+/** The build that prepares programs, passed in by its caller: naming it here would put it in every
+ * page's bundle. */
+export interface WafflifyPreparer extends Pick<WafflifyPage, "reservations" | "url"> {
+  readonly prepare: typeof pageWafflify
+}
+
 export interface InterruptModuleCacheOptions extends InterruptCompileOptions {
   /** Opt into Wafflify. Only the packaged driver can share persistent storage. */
-  readonly wafflify?: WafflifyPage
+  readonly wafflify?: WafflifyPreparer
 }
 
 /** A VFS revision's compile options. */
@@ -145,7 +152,7 @@ export class InterruptModuleCache {
   private retainedBytes = 0
   private readonly limits: CacheLimits
   private readonly symbolDiagnostics: boolean
-  private readonly wafflify?: WafflifyPage
+  private readonly wafflify?: WafflifyPreparer
   private processWasm?: ReturnType<typeof pageWafflify>
   constructor(
     private readonly capacity = DEFAULT_MODULE_CACHE_CAPACITY,
@@ -165,7 +172,12 @@ export class InterruptModuleCache {
         throw new RangeError("interrupt module cache limits must be positive integers")
     this.symbolDiagnostics = Boolean(options.symbolDiagnostics)
     const driver = options.wafflify
-    if (driver) this.wafflify = { reservations: driver.reservations, url: driver.url }
+    if (driver)
+      this.wafflify = {
+        reservations: driver.reservations,
+        url: driver.url,
+        prepare: driver.prepare,
+      }
     // A custom driver can emit different bytes at the same tool revision.
     if (this.wafflify?.url !== undefined) this.store = null
   }
@@ -536,8 +548,7 @@ export class InterruptModuleCache {
       if (reused) return reused
       const admitStart = programTime()
       if (this.wafflify) {
-        const { pageWafflify } = await import("./wafflify.js")
-        this.processWasm ??= pageWafflify(this.wafflify)
+        this.processWasm ??= this.wafflify.prepare(this.wafflify)
         const result = await this.processWasm(bytes, profile)
         programStage("admit", admitStart, {
           bytes: bytes.length,
@@ -978,7 +989,7 @@ export function realmAdmittedStore(create = cacheStorageAdmittedStore): Admitted
 
 /** The runtime owns this binding. Its cache must never retain a previous page's ledger. */
 export interface WafflifyBinding {
-  readonly reservations?: WafflifyPage["reservations"]
+  readonly wafflify?: WafflifyPreparer
   readonly bounded?: boolean
   disposed?: boolean
   cache?: InterruptModuleCache
@@ -995,7 +1006,7 @@ function compiler(binding?: WafflifyBinding): InterruptModuleCache {
     DEFAULT_MODULE_CACHE_CAPACITY,
     realmAdmittedStore(),
     binding.bounded ? { maxRetainedBytes: BOUNDED_MAX_RETAINED_BYTES } : {},
-    binding.reservations ? { wafflify: { reservations: binding.reservations } } : {},
+    { wafflify: binding.wafflify },
   ))
 }
 

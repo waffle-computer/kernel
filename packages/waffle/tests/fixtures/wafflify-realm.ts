@@ -1,6 +1,6 @@
 // Fresh realm: no earlier compilation can have resolved the optional store to null.
 import assert from "node:assert/strict"
-import { createWafflifyTestRuntime } from "../../runtime.js"
+import { createWafflifyTestRuntime } from "../helpers/wafflify-runtime.js"
 import { compileInterruptible, realmAdmittedStore } from "../../interrupt/loader-internal.js"
 import { sha256Hex } from "../../interrupt/admitted-store.js"
 import { defineProgramPackage, installPrograms } from "../../programs/index.js"

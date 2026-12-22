@@ -1,8 +1,9 @@
 import { ADMITTED_CACHE_PREFIX } from "../interrupt/admitted-store.js"
-import { wafflifyPages } from "../interrupt/wafflify.js"
+import { wafflifyPages } from "../interrupt/wafflify-prepare.js"
 import { PAGE_BYTES } from "../memory/wasm-pages.js"
 import { ProcessExitKind } from "../proc/types.js"
-import { createRuntime, createWafflifyTestRuntime } from "../runtime.js"
+import { createRuntime } from "../runtime.js"
+import { createWafflifyTestRuntime } from "./helpers/wafflify-runtime.js"
 import { until } from "./interrupt-browser-control.js"
 import { runtimeHostEntries } from "./runtime-host-entries.js"
 

@@ -1,5 +1,5 @@
 import { parsePreparedReceipt, type PreparedReceipt } from "../interrupt/prepared.js"
-import type { WafflifyResult } from "../interrupt/wafflify.js"
+import type { WafflifyResult } from "../interrupt/wafflify-prepare.js"
 import type { ContinuationHost } from "./continuation-fork-cases.js"
 
 export const CONTINUATION_MANIFEST = "continuation.json"

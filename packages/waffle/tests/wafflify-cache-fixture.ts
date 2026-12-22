@@ -1,3 +1,4 @@
+import { pageWafflify } from "../interrupt/wafflify-prepare.js"
 import type { AdmittedModuleStore } from "../interrupt/admitted-store.js"
 import { InterruptModuleCache } from "../interrupt/loader.js"
 import { defaultSharedMemoryPlatform } from "../memory/platform.js"
@@ -16,6 +17,11 @@ export class WafflifyCacheFixture {
       this.calls++
       return this.reservations.admit(plan)
     }
-    return new InterruptModuleCache(4, this.store, {}, { wafflify: { reservations: { admit } } })
+    return new InterruptModuleCache(
+      4,
+      this.store,
+      {},
+      { wafflify: { reservations: { admit }, prepare: pageWafflify } },
+    )
   }
 }
