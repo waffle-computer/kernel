@@ -20,6 +20,9 @@ in the same runtime: the same addresses, in the same order, or the same error.
 
 ## How a name resolves
 
+A name containing a NUL character fails with `EAI_NONAME` before any step below, so it never
+reaches `/etc/hosts` or DNS. In C a name ends at its first NUL.
+
 The steps are musl 1.2.6's `__lookup_name`, the code behind guest `getaddrinfo`:
 
 - **IP literal.** A name that `inet_aton` or `inet_pton` reads is the answer, so `127.1` gives

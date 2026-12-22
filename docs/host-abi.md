@@ -3145,7 +3145,7 @@ export. Sockets may be rebound within the same process with `fd_reopen` or `dup`
 
 | Import                                                   | Socket behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sock_send(fd, iovs, count, flags, out_written)`         | Flags must be zero, otherwise `NOTSUP`. It waits for open and for credit until every byte is accepted. With `FDFLAG_NONBLOCK` it returns what fits, or `AGAIN`. After write shutdown, writes return `PIPE`. A failed connect returns its mapped errno on the first send and `PIPE` on later sends.                                                                                                                                                                                                       |
+| `sock_send(fd, iovs, count, flags, out_written)`         | Flags must be zero, otherwise `NOTSUP`. It waits for open and for credit until every byte is accepted. With `FDFLAG_NONBLOCK` it returns what fits, or `AGAIN`. If the page has no memory, it returns what was accepted, or `NOBUFS`. After write shutdown, writes return `PIPE`. A failed connect returns its mapped errno on the first send and `PIPE` on later sends.                                                                                                                                 |
 | `sock_recv(fd, iovs, count, flags, out_read, out_flags)` | Flag 2 is `RECV_WAITALL`; it reads until full, EOF or error. Nonblocking calls return available partial bytes, or `AGAIN`. `RECV_PEEK` and unknown flags return `NOTSUP`. EOF returns zero bytes. Success writes zero to `out_flags`.                                                                                                                                                                                                                                                                    |
 | `sock_shutdown(fd, how)`                                 | `1` discards and ends local reads without a wire FIN. `2` sends FIN after queued writes. `3` does both. Other values return `INVAL`. Peer FIN still permits writes.                                                                                                                                                                                                                                                                                                                                      |
 | `fd_read`, `fd_write`                                    | Same descriptor I/O without socket flags.                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
@@ -3220,7 +3220,7 @@ a release qualified against the runtime you pin.
 
 The integer covers the guest imports and public family modules that a family can observe. This
 includes Preview 1, `runtime_fs`, `runtime_proc`, `runtime_shm`, the filesystem, process, and
-memory-group services behind them, the network module, and the public program, search, and adapter entries of
+memory-group services behind them, the loopback network, and the public program, search, and adapter entries of
 `@waffle-os/runtime`. It covers signatures, results, errors, readiness, ordering,
 authority, revocation, and lifetime rules.
 
@@ -4343,13 +4343,11 @@ Datagram sockets (`DGRAM`) move one whole datagram per call:
   from external peers arrive with the peer's address, v4-mapped on a dual-stack IPv6 socket.
 - A receive queue holds `SO_RCVBUF` bytes (default 212,992) and at most 256 records, each charged
   its payload plus a 24-byte header and at least 64 bytes. A datagram that does not fit is
-  dropped whole; the sender is not told.
+  dropped whole; the sender is not told. The same happens when the page has no memory for it.
 - Readiness: readable while a record (even empty) or a pending error is queued, writable while
   the socket's committed external datagrams leave room (below), and the error bit for a pending
   error without clearing `SO_ERROR`.
-- If the namespace's network module fails, every datagram socket, bound or not, gets `ENETDOWN`
-  in `SO_ERROR` once and stays readable; its receives return `ENETDOWN` instead of waiting. `listen` and `accept4`
-  return `EOPNOTSUPP`; `shutdown` of an unconnected socket returns `ENOTCONN`.
+- `listen` and `accept4` return `EOPNOTSUPP`; `shutdown` of an unconnected socket returns `ENOTCONN`.
 - WASI `fd_read`, `fd_write`, `sock_recv` and `sock_send` on a datagram socket move one record per
   call. `sock_recv` accepts `RECV_PEEK` and `RECV_WAITALL` and reports `RECV_DATA_TRUNCATED` (`1`)
   in its `roflags` when the record did not fit.
@@ -4375,6 +4373,10 @@ has never connected reports `EPIPE`, as does a stream after `SHUT_WR`. After a T
 first write reports any pending `ECONNRESET` without a signal. Once that error is consumed,
 even an empty write fails with `EPIPE`. An empty pipe write returns 0 even when the last reader
 has closed.
+
+When the page has no memory for a loopback stream's bytes, a write returns the bytes accepted so
+far, or fails with `ENOBUFS` if none were. A blocking write returns too instead of waiting. The
+connection stays usable, and a failed `sendmsg` queues no rights, so the call can be repeated.
 
 On `EPIPE`, kernel socket writes and non-empty pipe writes raise `SIGPIPE` on the main thread,
 subject to the signal mask and disposition. A pipe write whose last reader left after part of its
@@ -4445,8 +4447,8 @@ If `open` throws or rejects, or `closed` settles, the association is gone: its q
 dropped, and the socket gets a pending error that the next call returns and `SO_ERROR` reports
 (`NetConnectError` codes map as for TCP, anything else and a close the socket did not ask for
 are `ECONNRESET`). The next external send opens a new association with the caller's record. The
-socket owns the association: the last close of its descriptors, the namespace's failure and
-runtime disposal abort an open in flight, close the association, and close one that opens late.
+socket owns the association: the last close of its descriptors and runtime disposal
+abort an open in flight, close the association, and close one that opens late.
 Waffle reports no ICMP errors for external peers.
 
 ### Name resolution
@@ -4532,7 +4534,3 @@ Phase 1 fork supports single-threaded, statically linked images with private lin
   - Child-mode terminal triggers (`fork_exit`, successful `exec`, or a child-local terminating signal via `signal` (including mode `9`, `ABORT`), `signal_mask`, or `default_signal`) return `+1` to signal a pending parent landing. Until `fork_restore()` runs, every other host import traps, except `runtime_proc.signal(0, 4)` (`CHECK_FATAL`, which returns `+1` so libc `EPIPE` write/send wrappers can jump to `fork_restore`) and up to 16 internal `runtime_proc.__waffle_fatal` checkpoints inserted by `rewriteInterrupts` on landing function prologues (each still polls the physical outcome so a physical kill unwinds immediately; the 17th checkpoint traps).
   - Refusals in child mode: `spawn`, `inherited_fd`, `access_*`, `setpgid`, `setsid`, `poll` kinds 3/5/7, `path_open_cooperative`, and `runtime_fs.watch_*` return `-ENOSYS` (`ENOSYS` for WASI/fs calls); `waitid`, `wait_job`, `start_status`, `release_start_status`, `probe_process`, `job_of`, `spawn_error(pid != 0)`, and `poll` kinds 2/4/6 return `-ECHILD`; non-self `kill`, `kill_job`, `kill_group`, `getpgid`, and `getsid` return `-EPERM`; POSIX `runtime_fs.fd_lock` returns `ENOLCK` (OFD locks remain allowed); `wasi_snapshot_preview1.proc_exit` traps.
 - `fork_restore()` restores the snapshotted linear memory (zeroing any grown extent and refreshing host views), drops the snapshot charge, exits the child descriptor layer and signal view, and returns the child PID (`> 0`). Calling `fork_restore()` with no pending landing traps.
-
-## Internal network module
-
-The Rust socket module is not a guest import namespace. Its virtual loopback commands and address rules are unchanged by the outbound connector. Trusted embedders use the separate [Network module ABI](network-module.md). Browser instances do not provide OS socket authority.

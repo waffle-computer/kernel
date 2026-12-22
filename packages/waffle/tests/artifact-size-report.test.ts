@@ -31,7 +31,6 @@ async function commit(workspace: string, size: string, dependencies: Record<stri
     "package.json": JSON.stringify({ name: "fixture", dependencies }),
     "packages/waffle/size.txt": size,
     "packages/waffle/tooling/artifact-sizes.ts": REPORTER,
-    "packages/waffle/tooling/build-network.ts": "",
   }
   for (const [path, content] of Object.entries(files)) {
     await mkdir(dirname(join(workspace, path)), { recursive: true })
