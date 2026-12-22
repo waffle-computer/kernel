@@ -237,13 +237,3 @@ function hand(words: Int32Array, at: number, to: Changes): void {
     default: return to.placed(a, b, words[at + 4]!, words, at + PLACED_HEAD, c)
   }
 }
-
-/** Every run of pages whose contents were written with this group, until `use` returns false. */
-export function everyPlaced(words: Int32Array, use: (block: number, count: number, sums: Int32Array) => boolean): boolean {
-  for (let at = 0; at < words.length; at += lengthOf(words, at)) {
-    if (words[at] !== Record.PLACED) continue
-    const count = words[at + 3]!
-    if (!use(words[at + 4]!, count, words.subarray(at + PLACED_HEAD, at + PLACED_HEAD + count))) return false
-  }
-  return true
-}

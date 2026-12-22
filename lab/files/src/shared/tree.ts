@@ -52,6 +52,11 @@ export class Tree {
     }
   }
 
+  /** An empty one that is never written, so nothing of it is ever read either. */
+  static inMemory(): Tree {
+    return new Tree(() => { throw new Damaged("this tree is only in memory") }, TreeNode.empty(0), 1)
+  }
+
   /** The top node of a tree on disk. */
   static root(read: NodeReader, block: number, sum: number, level: number): TreeNode {
     const root = TreeNode.of(read(block, sum))

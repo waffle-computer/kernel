@@ -1,0 +1,162 @@
+import { expect, test } from "bun:test"
+import { checkDisk } from "../src/shared/check.ts"
+import type { SharedDisk } from "../src/shared/disk.ts"
+import { HandleLost } from "../src/shared/disk-file.ts"
+import { layoutOf, PAGE, type Sizes } from "../src/shared/layout.ts"
+import { readRoot } from "../src/shared/root.ts"
+import { SharedStore } from "../src/shared/shared-store.ts"
+import { SEGMENT } from "../src/shared/space.ts"
+import { openVolume } from "../src/shared/volume.ts"
+import { Errno, newStat, OpenFlag, ROOT_INO } from "../src/store.ts"
+import { MemoryFile, SECTOR } from "./memory-file.ts"
+
+/**
+ * A commit that did not get into the log goes into the next group together with later changes. That group can name a
+ * block and give it up itself. The block is free once the group is saved, although the last group in the log still
+ * names it.
+ */
+const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 1024 }
+/** Pages of `/a` and `/b`. With `/fill`, they take the whole first segment. What `/b` gives up is worth filling again. */
+const [A, B] = [3, 80]
+const FILL = SEGMENT / PAGE - 2 - A - B
+/** Pages of `/c`: more than what is free behind the last contents. */
+const C = SEGMENT / PAGE
+interface Volume { store: SharedStore; disk: SharedDisk; file: MemoryFile }
+function volume(file: MemoryFile): Volume {
+  const at = layoutOf(SIZES)
+  const memory = new SharedArrayBuffer(at.bytes)
+  const disk = openVolume(memory, at, 9, file)
+  const store = new SharedStore(memory, at, 1)
+  store.onSync = () => disk.commit()
+  store.loader = disk.loader
+  return { store, disk, file }
+}
+function put(store: SharedStore, path: string, value: number, pages: number): void {
+  const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ, 0o644)
+  expect(h).toBeGreaterThan(0)
+  expect(store.write(h, new Uint8Array(pages * PAGE).fill(value), 0)).toBe(pages * PAGE)
+  store.close(h)
+}
+const pages = (count: number, value: number): number[] => new Array<number>(count).fill(value)
+/** The value of each page of a file. */
+function pagesOf(store: SharedStore, path: string): number[] {
+  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+  if (h < 0) return [h]
+  const into = new Uint8Array(C * PAGE)
+  const count = store.read(h, into, 0) / PAGE
+  store.close(h)
+  return Array.from({ length: count }, (_, i) => {
+    const page = into.subarray(i * PAGE, (i + 1) * PAGE)
+    return page.every((b) => b === page[0]) ? page[0]! : NaN
+  })
+}
+function inodeOf(store: SharedStore, path: string): number {
+  const stat = newStat()
+  expect(store.stat(ROOT_INO, path, true, stat)).toBe(0)
+  return stat.ino
+}
+const logAt = ({ log }: SharedDisk): number => log.place.segment * SEGMENT + log.place.at
+
+/** How the next change gives up what the refused commit wrote for `/b`, and what `/b` is after that. */
+const AGAIN = "the pages are written again"
+const WAYS: Record<string, { giveUp(store: SharedStore): void; left: number[] }> = {
+  "the file is deleted": { giveUp: (store) => expect(store.unlink(ROOT_INO, "/b")).toBe(0), left: [-Errno.NOENT] },
+  "the file is cut": {
+    giveUp: (store) => {
+      const h = store.open(ROOT_INO, "/b", OpenFlag.WRITE, 0)
+      expect(store.truncate(h, PAGE)).toBe(0)
+      store.close(h)
+    },
+    left: pages(1, 2),
+  },
+  [AGAIN]: { giveUp: (store) => put(store, "/b", 3, B), left: pages(B, 3) },
+}
+/** What kept the commit out of the log, after its contents were written. */
+const Trouble = { ROOT: "the disk refused the root record", CHUNK: "the disk refused the commit", ENDED: "the open file ended" } as const
+type Trouble = (typeof Trouble)[keyof typeof Trouble]
+const PLACES = 2 * PAGE
+
+/** `/a` is saved. The contents of `/b` were written, but not what would have saved them. Then one group saved both that and what gave them up. */
+function gaveUp(trouble: Trouble, giveUp: (store: SharedStore) => void): Volume & { blocks: number[] } {
+  const file = new MemoryFile()
+  const first = volume(file)
+  put(first.store, "/a", 1, A)
+  put(first.store, "/fill", 5, FILL)
+  expect(first.store.sync()).toBe(0)
+  // The second commit of an owner writes the root record again, after its contents.
+  const it = volume(file)
+  const { store, disk } = it
+  expect(store.chmod(ROOT_INO, "/a", 0o600)).toBe(0)
+  expect(store.sync()).toBe(0)
+  put(store, "/b", 2, B)
+  const chunkAt = logAt(disk)
+  file.write = (from, options) => {
+    const isIt = trouble === Trouble.ROOT ? options.at < PLACES : options.at === chunkAt
+    if (isIt && trouble === Trouble.ENDED) throw new HandleLost("ended")
+    if (isIt) throw new DOMException("no more room", "QuotaExceededError")
+    return MemoryFile.prototype.write.call(file, from, options)
+  }
+  disk.save()
+  file.write = MemoryFile.prototype.write
+  const ino = inodeOf(store, "/b")
+  const before = Array.from({ length: B }, (_, i) => disk.index.blockOf(ino, i))
+  expect(holding(file, before, 2)).toEqual(before)
+  const { group } = disk.log
+  if (trouble === Trouble.ENDED) expect(disk.isStillMine(readRoot(file))).toBe(true)
+  giveUp(store)
+  expect(store.sync()).toBe(0)
+  expect(disk.log.group).toBe(group + 1)
+  const blocks = before.filter((block, i) => disk.index.blockOf(ino, i) !== block)
+  expect(blocks.length).toBeGreaterThan(0)
+  return { ...it, blocks }
+}
+/** Which of the blocks hold only this value. */
+const holding = (file: MemoryFile, blocks: number[], value: number): number[] =>
+  blocks.filter((block) => file.data.subarray(block * PAGE, (block + 1) * PAGE).every((b) => b === value))
+
+const CASES = Object.values(Trouble).flatMap((trouble) => Object.entries(WAYS).map(([way, { giveUp, left }]) => ({ trouble, way, giveUp, left })))
+  // On a disk that refuses, a write that needs a page first asks for another try, so it never gets into the same group.
+  .filter(({ trouble, way }) => trouble === Trouble.ENDED || way !== AGAIN)
+
+for (const { trouble, way, giveUp, left } of CASES) {
+  test(`the next owner may use a block that the last group gives up itself: ${trouble}, then ${way}`, () => {
+    const { file, blocks } = gaveUp(trouble, giveUp)
+    const next = volume(file)
+    const chunkAt = logAt(next.disk)
+    const isChunk = (sector: number): boolean => sector * SECTOR >= chunkAt && sector * SECTOR < chunkAt + PAGE
+    put(next.store, "/c", 4, C)
+    const crashes: MemoryFile[] = []
+    file.flush = () => {
+      // Everything arrived but the commit, then only its contents, then nothing.
+      crashes.push(file.crashed((sector) => !isChunk(sector)))
+      crashes.push(file.crashed((sector) => sector * SECTOR >= PLACES && !isChunk(sector)))
+      crashes.push(file.crashed(() => false))
+      MemoryFile.prototype.flush.call(file)
+    }
+    expect(next.store.sync()).toBe(0)
+    expect(crashes.some((after) => holding(after, blocks, 4).length === blocks.length)).toBe(true)
+    for (const after of crashes) {
+      const { store, disk } = volume(after)
+      expect([pagesOf(store, "/a"), pagesOf(store, "/b"), pagesOf(store, "/c")]).toEqual([pages(A, 1), left, [-Errno.NOENT]])
+      expect(checkDisk(store, disk)).toEqual([])
+    }
+  })
+
+  test(`the same owner too, and it writes nothing old there when its file ends: ${trouble}, then ${way}`, () => {
+    const { store, disk, file, blocks } = gaveUp(trouble, giveUp)
+    const chunkAt = logAt(disk)
+    put(store, "/c", 4, C)
+    file.write = (from, options) => {
+      if (options.at === chunkAt) throw new HandleLost("ended")
+      return MemoryFile.prototype.write.call(file, from, options)
+    }
+    disk.save()
+    file.write = MemoryFile.prototype.write
+    expect(holding(file, blocks, 4)).toEqual(blocks)
+    expect(disk.isStillMine(readRoot(file))).toBe(true)
+    expect(store.sync()).toBe(0)
+    const after = volume(file.crashed(() => false))
+    expect([pagesOf(after.store, "/a"), pagesOf(after.store, "/b"), pagesOf(after.store, "/c")]).toEqual([pages(A, 1), left, pages(C, 4)])
+    expect(checkDisk(after.store, after.disk)).toEqual([])
+  })
+}
