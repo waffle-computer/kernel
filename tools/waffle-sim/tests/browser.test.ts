@@ -76,14 +76,40 @@ test("each client asks for locks under its own name, and one that dies gives the
   })
 })
 
-test("a released lock can still look taken to another client", async () => {
+test("a lock goes to whoever asked first, also when the other heard of it", async () => {
+  await inBrowser(async (world, browser) => {
+    const [first, second] = ["first", "second"].map((id) => browser.openPage(id, program))
+    await world.call(first!, "ask", (site) => void site.hold(LOCK))
+    expect(await hold(world, second!, { ifAvailable: true })).toBe(false)
+  })
+})
+
+test("another script can take a client's locks for good", async () => {
+  await inBrowser(async (world, browser) => {
+    const [first, second] = ["first", "second"].map((id) => browser.openPage(id, program))
+    await hold(world, first!)
+    expect(await world.call(second!, "rob", () => browser.stealLocks(first as Actor, LOCK))).toBe(
+      true,
+    )
+    await settled(world)
+    expect(await world.call(first!, "seen", (site) => site.seen)).toContain(
+      `${LOCK} lost: AbortError`,
+    )
+    browser.kill(first as Actor)
+    await settled(world)
+    expect(await hold(world, second!, { ifAvailable: true })).toBe(false)
+  })
+})
+
+test("a lock can look taken while its holder lets it go", async () => {
   let refusals = 0
   let grants = 0
   await inBrowser(async (world, browser) => {
     const [first, second] = ["first", "second"].map((id) => browser.openPage(id, program))
     await hold(world, first!)
-    await world.call(first!, "release", (site) => site.release(LOCK))
+    const released = world.call(first!, "release", (site) => site.release(LOCK))
     const taken = await hold(world, second!, { ifAvailable: true })
+    await released
     if (taken) grants += 1
     else refusals += 1
     await settled(world)

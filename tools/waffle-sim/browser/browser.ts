@@ -55,6 +55,9 @@ interface Client {
   readonly workers: Actor[]
 }
 
+/** A script of the site that no actor runs. */
+const OUTSIDER = "outsider"
+
 /** What WebKit raises for a second sync handle on a file. The other engines say what the model does. */
 function webkitContention(): DOMException {
   return new DOMException("The object is in an invalid state.", "InvalidStateError")
@@ -160,6 +163,20 @@ export class Browser implements OriginTasks {
     this.watchLocks()
   }
 
+  /**
+   * Another script of the site takes every lock of `actor` whose name contains `part`, and never
+   * lets go. Answers whether there was one.
+   */
+  stealLocks(actor: Actor, part: string): boolean {
+    const { locks } = this.client(actor)
+    const names = locks.heldNames().filter((name) => name.includes(part))
+    const own = names.filter((name) => locks.holder(name) === actor.name)
+    const forGood = () => new Promise(() => {})
+    for (const name of own)
+      void locks.as(OUTSIDER, () => locks.request(name, { steal: true }, forGood))
+    return own.length > 0
+  }
+
   /** Whether the browser still counts anything as `actor`'s: a lock, a request or a file. */
   holding(actor: Actor): boolean {
     const { locks, files } = this.client(actor)
@@ -190,6 +207,7 @@ export class Browser implements OriginTasks {
   }
 
   post(client: string, task: () => void, why: OriginTaskKind): void {
+    if (client === OUTSIDER) return void this.world.perform({ kind: why, queue: client, run: task })
     const { actor } = this.named(client)
     const queue = why === OriginTaskKind.Message ? `channels:${client}` : `locks:${client}`
     actor.post({ kind: why, queue, delay: this.world.transit(), run: task })
