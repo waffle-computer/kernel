@@ -69,6 +69,17 @@ function webAssembly(): object {
   })
 }
 
+/** The engine names object URLs at random, and keeps them for the whole process. */
+function urlConstructor(): object {
+  const refused: Partial<Record<PropertyKey, unknown>> = {
+    createObjectURL: notSimulated("URL.createObjectURL"),
+    revokeObjectURL: notSimulated("URL.revokeObjectURL"),
+  }
+  return new Proxy(URL, {
+    get: (target, key) => refused[key] ?? (Reflect.get(target, key) as unknown),
+  })
+}
+
 /** Code from a string would run outside the allowlist. */
 function functionConstructor(): object {
   const refuse = notSimulated("The Function constructor")
@@ -144,6 +155,7 @@ export function globalsFor(
     MessageChannel: shared.channels.constructorFor(actor),
     MessageEvent: SimMessageEvent,
     MessagePort: SimMessagePort,
+    URL: urlConstructor(),
     WeakRef: StrongRef,
     WebAssembly: webAssembly(),
     clearInterval: timers.clear,

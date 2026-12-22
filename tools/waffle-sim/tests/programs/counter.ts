@@ -19,6 +19,19 @@ export function surroundings() {
   }
 }
 
+export function pathOf(url: string): string {
+  const parsed = new URL(url)
+  return parsed instanceof URL ? parsed.pathname : "not a URL"
+}
+
+export function objectUrl(): string {
+  return URL.createObjectURL(new Blob(["text"]))
+}
+
+export function revoke(url: string): void {
+  URL.revokeObjectURL(url)
+}
+
 export function entropy(): readonly unknown[] {
   return [Math.random(), crypto.randomUUID(), crypto.getRandomValues(new Uint8Array(4))]
 }

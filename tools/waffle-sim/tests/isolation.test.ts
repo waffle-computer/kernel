@@ -52,6 +52,24 @@ test("a program sees a browser: no Bun, no process, and only virtual time", asyn
   })
 })
 
+test("a program can parse a URL, but not make one that the engine would name", async () => {
+  const refusal = async (use: (program: typeof counterProgram) => unknown): Promise<string> => {
+    let error: unknown
+    await simulate(async (world) => {
+      const page = world.spawn("page", counter)
+      expect(await world.call(page, "pathOf", ({ pathOf }) => pathOf("https://a.b/c?d"))).toBe("/c")
+      await world.call(page, "use", use).catch((cause: unknown) => (error = cause))
+    })
+    return String(error)
+  }
+  expect(await refusal(({ objectUrl }) => objectUrl())).toBe(
+    "Error: URL.createObjectURL is not simulated",
+  )
+  expect(await refusal(({ revoke }) => revoke("blob:any"))).toBe(
+    "Error: URL.revokeObjectURL is not simulated",
+  )
+})
+
 test("entropy comes from the seed, one stream per incarnation", async () => {
   const draw = async (seed: bigint): Promise<readonly unknown[]> => {
     const drawn: unknown[] = []
