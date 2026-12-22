@@ -1,4 +1,4 @@
-import { ExecutableFormatError } from "../../proc/start-failure.js"
+import { ExecutableFormatError } from "../../proc/start-errno.js"
 import {
   createAbsentAudioGuest,
   createAudioGuest,
