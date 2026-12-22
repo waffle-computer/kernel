@@ -3,7 +3,7 @@ import { type Engine, openLab } from "../combined/browsers.ts"
 import { auditFiles } from "../combined/audit.ts"
 import { boot } from "../combined/check.ts"
 import { sh } from "../combined/driver.ts"
-import type { Mishap } from "./core.ts"
+import { checkedOf, type Mishap } from "./checked.ts"
 
 export interface Target {
   readonly version: string
@@ -21,8 +21,8 @@ export async function openTarget(engine: string): Promise<Target> {
   const host = await boot()
   const ops: Record<string, (...args: never[]) => unknown> = {
     sh: (script: string) => sh(host, script),
-    arm: (steps: number, mishap: Mishap) => host.calls.core?.arm(steps, mishap),
-    disarm: () => host.calls.core?.disarm(),
+    arm: (steps: number, mishap: Mishap) => checkedOf(host.calls.core)?.arm(steps, mishap),
+    disarm: () => checkedOf(host.calls.core)?.disarm(),
     audit: () => host.kernel.auditNow().concat(auditFiles(host.kernel, host.files)),
     counts: () => host.kernel.counts(),
   }

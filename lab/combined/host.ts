@@ -8,7 +8,8 @@ import { clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { EACCES, EAGAIN, ELOOP, ENOEXEC, FT_FILE, SignalMode } from "../abi/wire.ts"
 import { FileType, newStat, ROOT_INO } from "../files/src/store.ts"
-import { type CoreModules, RustCore } from "../core-rust/core.ts"
+import { coreOf } from "../core-rust/checked.ts"
+import type { CoreModules } from "../core-rust/core.ts"
 import { CombinedCalls, type Lifecycle } from "./calls.ts"
 import type { Caller, FiveCalls } from "./core/five.ts"
 import { Repeater } from "./core/repeat.ts"
@@ -124,7 +125,7 @@ export abstract class Host implements Lifecycle {
     kernel.onStarving = () => this.slots.makeRoom()
     engine.doing = (what) => kernel.doing(what)
     const calls = new CombinedCalls(kernel, files, image, this)
-    if (options.core) calls.core = new RustCore(options.core, kernel.worker)
+    if (options.core) calls.core = coreOf(options.core, kernel.worker)
     this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls
     this.five = versionOf(options.five).start(this.calls)
     this.repeater = options.repeat ? new Repeater(Uint8Array.from(atob(options.repeat), (char) => char.charCodeAt(0))) : undefined

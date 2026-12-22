@@ -2,6 +2,7 @@
 import { readFile } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.ts"
+import { checkedOf } from "../core-rust/checked.ts"
 import { buildOf, type Core, type CoreModules } from "../core-rust/core.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { CASES } from "../home/cases.ts"
@@ -72,7 +73,7 @@ if (import.meta.main) {
     bad++
     console.log(lines.join(""), "BAD", JSON.stringify(script), JSON.stringify(got), "expected", JSON.stringify(out), wrong)
   }
-  console.log(`${cases.length - bad} of ${cases.length} right`, JSON.stringify(host.counters), JSON.stringify(host.kernel.counts()), "answered in Rust", host.calls.core?.taken.value)
+  console.log(`${cases.length - bad} of ${cases.length} right`, JSON.stringify(host.counters), JSON.stringify(host.kernel.counts()), "answered in Rust", checkedOf(host.calls.core)?.taken.value)
   if (process.env.LOOP) await time(host, process.env.LOOP)
   process.exit(bad)
 }

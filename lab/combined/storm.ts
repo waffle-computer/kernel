@@ -1,6 +1,6 @@
 /** Kills Workers at random moments while shells run commands and change files, and checks everything afterwards. */
 import { check } from "../files/src/shared/check.ts"
-import { Mishap, stuckAt } from "../core-rust/core.ts"
+import { Mishap, stuckAt } from "../core-rust/checked.ts"
 import type { Burial } from "./burial.ts"
 import type { Result } from "./driver.ts"
 import type { Script } from "./file-cases.ts"

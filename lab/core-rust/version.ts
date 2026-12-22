@@ -5,7 +5,8 @@
 import { narrow } from "../abi/gate.ts"
 import type { CombinedCalls } from "../combined/calls.ts"
 import { type Caller, type FiveCalls, general, SIGNATURES, type Version } from "../combined/core/five.ts"
-import { buildOf, Core, MODULES, RustCore } from "./core.ts"
+import { checkedOf, coreOf } from "./checked.ts"
+import { buildOf, Core, MODULES } from "./core.ts"
 
 type Name = keyof typeof SIGNATURES
 /** The imports that a program would have, by the names of the contract. */
@@ -47,9 +48,12 @@ export function rustVersion(core: Core): RustVersion {
     taken: () => counters.reduce((sum, { value }) => sum + value, 0),
     start(calls: CombinedCalls, step?: () => void) {
       const [kernel, bridge] = modules as [WebAssembly.Module, WebAssembly.Module]
-      const rust = new RustCore({ kernel, bridge, tables: calls.kernel.memory }, calls.kernel.worker)
-      rust.onStep = step
-      counters.push(rust.taken)
+      const rust = coreOf({ kernel, bridge, tables: calls.kernel.memory }, calls.kernel.worker)
+      const checked = checkedOf(rust)
+      if (checked) {
+        checked.steps.on = step
+        counters.push(checked.taken)
+      }
       const slow = general.start(calls, step)
       return (caller: Caller): FiveCalls => {
         const others = slow(caller)

@@ -3,7 +3,7 @@
  * call. Only the process that called may end. Usage: bun crash.ts ENGINE [SECONDS], or bun crash.ts bun [SECONDS]
  */
 import type { Result } from "../combined/driver.ts"
-import { Mishap } from "./core.ts"
+import { Mishap } from "./checked.ts"
 import { openTarget } from "./target.ts"
 
 const [engine = "bun", seconds = "15"] = process.argv.slice(2)
