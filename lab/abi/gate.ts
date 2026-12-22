@@ -130,6 +130,28 @@ export function wide(signature: string, keep: (...args: never[]) => void, call: 
   return new WebAssembly.Instance(module, { g: { k: keep as WebAssembly.ImportValue, p: call } }).exports.f as WebAssembly.ImportValue
 }
 
+const followers = new Map<string, WebAssembly.Module>()
+function followModule(signature: string): WebAssembly.Module {
+  const params = typesOf(signature)
+  const result = params.length
+  const code = [1, 1, I32].concat(
+    params.flatMap((_, i) => [LOCAL_GET, i]), [CALL, PLAIN, LOCAL_TEE, result, 0x41], signed(SLOW), [0x47, 0x04, 0x40, LOCAL_GET, result, 0x0f, 0x0b, CALL, SUSPENDING, 0x0b],
+  )
+  return new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
+    section(1, [2, 0x60, params.length].concat(params, [1, I32, 0x60, 0, 1, I32])),
+    section(2, [2, 1, 0x67, 1, 0x70, 0, 0, 1, 0x67, 1, 0x73, 0, 1]),
+    section(3, [1, 0]),
+    section(7, [1, 1, 0x66, 0, 2]),
+    section(10, [1, code.length].concat(code)),
+  )))
+}
+/** In front of an import in two parts: `first` gets all the arguments, and when it answers `SLOW` the result is that of `second`, which has none and may wait. */
+export function follow(signature: string, first: WebAssembly.ImportValue, second: WebAssembly.ImportValue): WebAssembly.ImportValue {
+  let module = followers.get(signature)
+  if (!module) followers.set(signature, (module = followModule(signature)))
+  return new WebAssembly.Instance(module, { g: { p: first, s: second } }).exports.f as WebAssembly.ImportValue
+}
+
 const FUNCREF = 0x70
 const CALL_INDIRECT = 0x11
 /** What an entrance calls: a program's `_start`, and its signal dispatcher. */

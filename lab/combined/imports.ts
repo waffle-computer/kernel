@@ -4,7 +4,7 @@
  * Five calls come from `core/`, where there is more than one version of them.
  */
 import { BLOCK, GONE } from "../abi/calls.ts"
-import { narrow } from "../abi/gate.ts"
+import { follow, narrow, SLOW } from "../abi/gate.ts"
 import { type GuestImport, makeImports } from "../abi/imports.ts"
 import { type BlockingImport, blockingImport, type Placement, Restart, type Seat } from "../abi/placement.ts"
 import { EFAULT, EINTR, type Guest, Whence, writeByteString, writeU64 } from "../abi/wire.ts"
@@ -12,7 +12,13 @@ import type { CombinedCalls } from "./calls.ts"
 import { type FiveCalls, SIGNATURES } from "./core/five.ts"
 import { MORE, moreImports } from "./more-imports.ts"
 import { PIPE_BUF } from "./kernel/layout.ts"
+import { type AddedImport, FINISH_OPEN, modules } from "./modules.ts"
 import type { Task } from "./task.ts"
+
+function bound(seat: Seat<Task>, call: AddedImport, placement: Placement<Task>): WebAssembly.ImportValue {
+  if (typeof call !== "function") return blockingImport(placement, seat, call)
+  return placement.plain ? placement.plain(seat, call as WebAssembly.ImportValue, "i".repeat(call.length)) : (call as WebAssembly.ImportValue)
+}
 
 const IOVEC_BYTES = 8
 const DIRENT_BYTES = 24
@@ -132,6 +138,20 @@ export function makeGuestImports(
   const never = (): number => EINTR
   /** A call that never waits, with the place where a long run of them gives way. */
   const plain = (signature: string, call: WebAssembly.ImportValue): WebAssembly.ImportValue => (placement.plain ? placement.plain(seat, call, signature) : narrow(signature, call))
+  const added = Object.assign({}, ...modules.imports.map((make) => make(seat, guest, calls))) as Readonly<Record<string, AddedImport>>
+  /** An `open` that may wait does so in a second import, so all others cost a plain call. */
+  function opening(signature: string, open: (...args: number[]) => number): WebAssembly.ImportValue {
+    const second = added[FINISH_OPEN]
+    if (!second) return plain(signature, open)
+    const first = (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number): number => {
+      const errno = open(a, b, c, d, e, f, g, h, i)
+      if (errno !== 0 || calls.halfOpen === 0) return errno
+      seat.progress = calls.halfOpen
+      calls.halfOpen = 0
+      return SLOW
+    }
+    return follow(signature, plain(signature, first), bound(seat, second, placement))
+  }
   const FILE_MODE = 0o600
   const own: Readonly<Record<string, () => WebAssembly.ImportValue>> = {
     "wasi_snapshot_preview1.fd_write": () => placement.blocking(seat, waits(4, write, Restart.SYS, (_fd, _iovs, _count, out) => (seat.progress > 0 ? endWrite(out) : EINTR))),
@@ -140,10 +160,9 @@ export function makeGuestImports(
     "runtime_fs.sync": () => placement.blocking(seat, waits(0, () => calls.sync(seat.proc), Restart.NOINTR, never)),
     "wasi_snapshot_preview1.fd_tell": () => tell as WebAssembly.ImportValue,
     "wasi_snapshot_preview1.fd_readdir": () => plain("iiiIi", readdir as WebAssembly.ImportValue),
-    "runtime_fs.path_open_mode": () => plain(SIGNATURES.open, five.open as WebAssembly.ImportValue),
+    "runtime_fs.path_open_mode": () => opening(SIGNATURES.open, five.open),
     "wasi_snapshot_preview1.path_open": () =>
-      plain("iiiiinxii", ((fd: number, dirflags: number, path: number, length: number, oflags: number, rights: number, fdflags: number, out: number) =>
-        five.open(fd, dirflags, path, length, oflags, rights, fdflags, FILE_MODE, out)) as WebAssembly.ImportValue),
+      opening("iiiiinxii", (fd, dirflags, path, length, oflags, rights, fdflags, out) => five.open(fd!, dirflags!, path!, length!, oflags!, rights!, fdflags!, FILE_MODE, out!)),
     "wasi_snapshot_preview1.fd_close": () => plain(SIGNATURES.close, five.close as WebAssembly.ImportValue),
     "runtime_fs.path_filestat_ext": () => plain(SIGNATURES.stat, five.stat as WebAssembly.ImportValue),
     "runtime_proc.fd_dup": () => plain(SIGNATURES.dup, five.dup as WebAssembly.ImportValue),
@@ -154,8 +173,10 @@ export function makeGuestImports(
   for (const { module, name } of wanted) {
     const key = `${module}.${name}`
     const make = own[key]
-    if (make) imports[module]![name] = make()
-    if (make || !MORE.has(key)) continue
+    const another = added[key]
+    if (another) imports[module]![name] = bound(seat, another, placement)
+    else if (make) imports[module]![name] = make()
+    if (another || make || !MORE.has(key)) continue
     more ??= moreImports(seat, guest, calls)
     const [signature, call] = more[key]!
     imports[module]![name] = placement.plain ? placement.plain(seat, call as WebAssembly.ImportValue, signature) : call as WebAssembly.ImportValue

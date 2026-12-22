@@ -392,7 +392,10 @@ export function makeImports<P>(
     return 0
   }
 
-  const positiveIntr = (): number => EINTR
+  const positiveIntr = (): number => {
+    calls.interrupted?.(seat.proc)
+    return EINTR
+  }
   const negativeIntr = (): number => -EINTR
   const waits = (arity: number, call: SystemCall, restart: Restart, interrupted: SystemCall = negativeIntr): BlockingImport => ({ arity, call, restart, interrupted })
   const pid = (): number => calls.pid(seat.proc)

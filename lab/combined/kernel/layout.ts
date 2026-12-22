@@ -5,6 +5,11 @@ export const BLOCK_BYTES = 65536
 export const MAX_PROCS = 128
 /** Words of a bit mask with one bit per process. */
 export const MASK_WORDS = MAX_PROCS / 32
+/**
+ * A list of who waits for something: one bit per process, and then the first of the lasting watches that `epoll`
+ * keeps there, or 0.
+ */
+export const LIST_WORDS = MASK_WORDS + 1
 export const MAX_WORKERS = 64
 /** The page and the disk Worker take the lock too, as two more owners. */
 export const PAGE_OWNER = MAX_WORKERS
@@ -13,7 +18,7 @@ export const MAX_FDS = 64
 export const MAX_FILES = 1024
 export const MAX_PIPES = 64
 export const MAX_BLOCKS = 96
-export const MAX_TERMINALS = 16
+export const MAX_TERMINALS = 32
 export const NONE = -1
 
 /** Global words. */
@@ -22,6 +27,8 @@ export enum G {
   Uses = 17,
   /** Where to look first for a free row of an open file. It may be wrong. */
   FileHint = 18,
+  /** Who waits for the disk Worker. */
+  DiskWait = 20,
   Demand = 32,
   /** How many Workers cannot get a Wasm memory at the moment. */
   Starving = 33,
@@ -29,14 +36,19 @@ export enum G {
   LocksRecovered = 49,
   UpdatesUndone = 50,
   WordsUndone = 51,
-  /** Processes that wait for the disk Worker, one bit each. */
-  DiskWait = 52,
   /** How many processes may exist outside Worker 0, or 0. Without JSPI each may need a Worker of its own. */
   ProcessLimit = 56,
   /** What the disk Worker is doing, see `Doing`. */
   DiskDoing = 57,
   /** How many processes are stopped. */
   Stopped = 58,
+  /** Things that the page left for whoever has the lock next, one bit per terminal. */
+  Notes = 59,
+  /** Terminals with output that the page has not looked for yet, and the word that wakes it. */
+  Screens = 60,
+  ScreenWake = 61,
+  /** How many locks on files there are. */
+  Locks = 62,
   WORDS = 64,
 }
 
@@ -120,6 +132,10 @@ export enum F {
   Object = 3,
   /** A device number, or the number of a program in the system image plus one. */
   Aux = 4,
+  /** How many lasting watches there are on it. */
+  Watches = 5,
+  /** For the module that looks after this kind of file. */
+  Own = 6,
   WORDS = 8,
 }
 export enum FileKind {
@@ -134,7 +150,9 @@ export enum FileKind {
   /** A file whose bytes are in the system image. */
   Image = 8,
 }
-export const isStored = (kind: FileKind): boolean => kind >= FileKind.Regular
+/** Kinds from here on belong to modules beside the kernel, see `FileType`. */
+export const FIRST_ADDED_KIND = 16
+export const isStored = (kind: FileKind): boolean => kind >= FileKind.Regular && kind < FIRST_ADDED_KIND
 
 /** A pipe. Head and tail only grow. */
 export enum I {
@@ -148,10 +166,10 @@ export enum I {
   Bytes = 6,
   /** The least room that a waiting writer needs, or 0 when none waits. */
   Need = 7,
-  /** Processes that wait, one bit each. */
+  /** Who waits for bytes, and for room. */
   ReadWait = 8,
-  WriteWait = 12,
-  WORDS = 16,
+  WriteWait = ReadWait + LIST_WORDS,
+  WORDS = WriteWait + LIST_WORDS,
 }
 
 /** A terminal: two pipes to whoever draws it, and what `ioctl` reads and writes. */
@@ -164,7 +182,10 @@ export enum T {
   Rows = 4,
   Columns = 5,
   Termios = 8,
-  WORDS = 32,
+  /** From here on, words of the module that follows the terminal's rules. */
+  Rules = 32,
+  /** It has three lists of who waits. */
+  WORDS = 84 + 3 * MASK_WORDS,
 }
 export const TERMIOS_WORDS = 15
 
@@ -212,7 +233,10 @@ export const PIPE_BASE = FILE_BASE + MAX_FILES * F.WORDS
 export const WORKER_BASE = PIPE_BASE + MAX_PIPES * I.WORDS
 export const BLOCK_BASE = WORKER_BASE + MAX_WORKERS * W.WORDS
 export const TERMINAL_BASE = BLOCK_BASE + MAX_BLOCKS
-const TABLE_WORDS = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
+/** Tables of modules beside the kernel. */
+export const MODULE_BASE = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
+export const MODULE_WORDS = 1 << (MAX_PROCS > 128 ? 17 : 15)
+const TABLE_WORDS = MODULE_BASE + MODULE_WORDS
 export const DATA_BASE = Math.ceil((TABLE_WORDS * WORD_BYTES) / BLOCK_BYTES) * BLOCK_BYTES
 export const KERNEL_BYTES = DATA_BASE + MAX_BLOCKS * BLOCK_BYTES
 
@@ -243,14 +267,18 @@ export enum Errno {
   AGAIN = 6,
   BADF = 8,
   CHILD = 12,
+  EXIST = 20,
   FAULT = 21,
   INTR = 27,
   INVAL = 28,
+  IO = 29,
   ISDIR = 31,
+  LOOP = 32,
   MFILE = 33,
   NFILE = 41,
   NOENT = 44,
   NOMEM = 48,
+  NOSPC = 51,
   NOEXEC = 45,
   NOSYS = 52,
   NOTDIR = 54,

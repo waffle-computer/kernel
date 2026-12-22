@@ -13,6 +13,8 @@ import type { Files } from "./files.ts"
 import { codeOf, valueOf } from "./kernel/child-status.ts"
 import { Disposition, type Kernel, MaskChange, WaitEvent, WaitFor } from "./kernel/kernel.ts"
 import { exited, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_PROCS, MAX_SIGNAL, P, Signal as Sig, T } from "./kernel/layout.ts"
+import { ofShared } from "./kernel/clock.ts"
+import { modules } from "./modules.ts"
 import { host } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import type { Task } from "./task.ts"
@@ -28,8 +30,8 @@ const RLIMIT_NOFILE = 7
 const UNLIMITED: readonly [number, number] = [Infinity, Infinity]
 const SPACE_CHILD_STOP = 0x100
 const SPACE_CHILD_WAIT = 0x200
-/** `/dev/tty` was opened, which stands for the terminal of the process. Never an errno. */
-const OWN_TERMINAL = -0x20000
+/** A device was opened that makes its own row, such as `/dev/tty`. Never an errno. */
+const OPENED_BY_KIND = -0x20000
 /** `SignalMode.CRITICAL_ENTER` of a program that is about to call `vfork`. */
 const ENTER_VFORK = SignalMode.CRITICAL_ENTER | 0x400
 
@@ -64,6 +66,8 @@ function kindOf(type: number, aux: number): FileKind {
   if (type === FileType.CHAR) return FileKind.Device
   return aux > 0 ? FileKind.Image : FileKind.Regular
 }
+/** Preview 1 has no number for a FIFO. */
+const shownType = (type: number): number => (type === FileType.FIFO ? FileType.UNKNOWN : type)
 function eventsOf(options: number): number {
   return (options & WaitOption.EXITED ? WaitEvent.Ended : 0) | (options & WaitOption.STOPPED ? WaitEvent.Stopped : 0) | (options & WaitOption.CONTINUED ? WaitEvent.Continued : 0)
 }
@@ -71,6 +75,30 @@ function waitFor(idtype: number): WaitFor {
   if (idtype === WaitId.PID) return WaitFor.Pid
   return idtype === WaitId.PGID ? WaitFor.Group : WaitFor.Any
 }
+
+/** The calls on a kind of file that a module beside the kernel looks after. */
+export interface FileCalls {
+  /** The Preview 1 file type. */
+  readonly type: number
+  read(p: Task, file: number, into: Uint8Array, nonblocking: boolean): number
+  write(p: Task, file: number, from: Uint8Array, nonblocking: boolean): number
+  ioctl?(p: Task, file: number, request: number, arg: number, view: DataView): number
+  /** How many bytes wait to be read, for a kind that does not answer `ioctl` itself. */
+  unread?(file: number): number
+  /** A write of up to PIPE_BUF bytes arrives as one. */
+  readonly isWhole?: boolean
+  /** Device number, mode, group and the like, for `stat`. */
+  describe?(file: number, out: Stat): void
+  /** What its link in `/proc/self/fd` says. */
+  name?(file: number): string
+}
+/** Files of the store that are something else when they are open, such as a FIFO. */
+export interface NodeCalls {
+  /** Part of the change that opens the file. It fills the row that `roomToOpen` found, and answers a descriptor or an errno below zero. */
+  attach(slot: number, ino: number, handle: number, flags: number, fdFlags: number): number
+}
+/** Opens a device that a module looks after. */
+export type OpenDevice = (p: { readonly slot: number }, flags: number, fdFlags: number) => number
 
 /** Starting and ending programs, which is the Worker's business. */
 export interface Lifecycle {
@@ -93,6 +121,15 @@ export class CombinedCalls implements Calls<Task> {
   private credit = 0
   /** Children of this Worker that have ended but not left yet. */
   leaving = 0
+  /** By file kind, from `FIRST_ADDED_KIND` on, and by device number. */
+  readonly added: (FileCalls | undefined)[] = []
+  readonly devices = new Map<number, OpenDevice>()
+  /** By device number: what is so for the device, whatever its name in the file store says. */
+  readonly deviceStats = new Map<number, (out: Stat) => void>()
+  /** By the type of the file in the store. */
+  readonly nodes: (NodeCalls | undefined)[] = []
+  /** The descriptor plus one, when the last `open` is only over after what `FINISH_OPEN` does, and 0 otherwise. */
+  halfOpen = 0
   /** Told about every write to a pipe or terminal here, as soon as it is done. For measuring: see `Launch.atOnce`. */
   onOutput: ((pipe: number) => void) | undefined
 
@@ -104,6 +141,7 @@ export class CombinedCalls implements Calls<Task> {
   ) {
     kernel.handles = files
     files.onWait = (slot) => void kernel.waitForDisk(slot)
+    for (const add of modules.calls) add(this)
   }
 
   // Turns
@@ -135,6 +173,11 @@ export class CombinedCalls implements Calls<Task> {
   }
   tick(p: Task): number {
     return this.lifecycle.tick(p)
+  }
+  /** Set by a module that keeps something about a call that waits. */
+  onInterrupted: ((p: Task) => void) | undefined
+  interrupted(p: Task): void {
+    this.onInterrupted?.(p)
   }
 
   // Files of the store and their rows
@@ -196,17 +239,26 @@ export class CombinedCalls implements Calls<Task> {
       | (fdflags & FdFlag.APPEND ? OpenFlag.APPEND : 0) | (follow ? 0 : OpenFlag.NOFOLLOW)
     const descriptor = fdBits | (oflags & Open.CLOEXEC ? FD_CLOEXEC : 0)
     const bits = (fdflags & FILE_FLAGS) | (access << FILE_ACCESS)
+    let device: OpenDevice | undefined
+    let node: NodeCalls | undefined
     const attach = (ino: number, handle: number): number => {
       const type = files.typeOf(ino)
+      node = oflags & Open.PATH ? undefined : this.nodes[type]
+      if (node) return node.attach(slot, ino, handle, bits, descriptor)
       const aux = type === FileType.DIR ? 0 : files.auxOf(ino)
-      if (type === FileType.CHAR && aux === Device.TTY && !(oflags & Open.PATH)) return OWN_TERMINAL
+      if (type === FileType.CHAR && !(oflags & Open.PATH)) {
+        device = this.devices.get(aux)
+        if (device || aux === Device.TTY) return OPENED_BY_KIND
+      }
       return kernel.attach(slot, kindOf(type, aux), handle, aux, bits | (oflags & Open.PATH ? FILE_PATH_ONLY : 0), descriptor)
     }
     const fd = files.openFor(dir, path, flags, mode & ~kernel.proc(slot, P.Umask), { room: () => kernel.roomToOpen(slot), attach, get row() { return kernel.openingRow } })
-    if (fd === OWN_TERMINAL) {
+    if (fd === OPENED_BY_KIND) {
+      if (device) return device({ slot }, bits, descriptor)
       const terminal = kernel.proc(slot, P.Terminal) - 1
       return terminal < 0 ? -ENXIO : kernel.openTerminal(slot, terminal, descriptor, bits)
     }
+    if (node) this.halfOpen = Math.max(0, fd + 1)
     return fd >= 0 && access & Access.WRITE ? this.ownBytes(slot, fd) : fd
   }
   /** A file of the system image that was opened for writing gets bytes of its own. */
@@ -234,9 +286,12 @@ export class CombinedCalls implements Calls<Task> {
   private isShared(file: number): boolean {
     return this.kernel.fileWord(file, F.Refs) > 1
   }
+  /** Whether a short write in several pieces has to arrive as one. */
   isPipe(p: Task, fd: number): boolean {
     const file = this.kernel.file(p.slot, fd)
-    return file >= 0 && (this.kernel.fileWord(file, F.Kind) as FileKind) === FileKind.PipeWrite
+    if (file < 0) return false
+    const kind: FileKind = this.kernel.fileWord(file, F.Kind)
+    return kind === FileKind.PipeWrite || this.added[kind]?.isWhole === true
   }
   read(p: Task, fd: number, into: Uint8Array): number {
     this.credit -= 1 + into.length / BYTES_PER_CALL
@@ -268,7 +323,7 @@ export class CombinedCalls implements Calls<Task> {
       case FileKind.Device:
         return readDevice(kernel.fileWord(file, F.Aux), into)
     }
-    return -EBADF
+    return this.added[kernel.fileWord(file, F.Kind)]?.read(p, file, into, nonblocking) ?? -EBADF
   }
   write(p: Task, fd: number, from: Uint8Array): number {
     this.credit -= 1 + from.length / BYTES_PER_CALL
@@ -290,14 +345,17 @@ export class CombinedCalls implements Calls<Task> {
       case FileKind.Device:
         return kernel.fileWord(file, F.Aux) === Device.FULL ? -ENOSPC : from.length
     }
-    return -EBADF
+    return this.added[kernel.fileWord(file, F.Kind)]?.write(p, file, from, (kernel.fileWord(file, F.Flags) & FdFlag.NONBLOCK) !== 0) ?? -EBADF
   }
   private writePipe(p: Task, pipe: number, file: number, from: Uint8Array): number {
     const { kernel } = this
     const n = kernel.writePipe(p.slot, pipe, (kernel.fileWord(file, F.Flags) & FdFlag.NONBLOCK) !== 0, from)
     this.onOutput?.(pipe)
-    if (n !== -EPIPE) return n
-    kernel.kill(p.pid, Signal.PIPE)
+    return n === -EPIPE ? this.brokenPipe(p) : n
+  }
+  /** Nobody can read what a program writes. */
+  brokenPipe(p: Task): number {
+    this.kernel.kill(p.pid, Signal.PIPE)
     return this.gone(p) ? GONE : -EPIPE
   }
   seek(p: Task, fd: number, offset: number, whence: number): number {
@@ -311,7 +369,7 @@ export class CombinedCalls implements Calls<Task> {
     if (offset !== 0 || whence !== Whence.CUR) files.setPosition(handle, base + offset)
     return base + offset
   }
-  private seekBase(handle: number, whence: number): number {
+  seekBase(handle: number, whence: number): number {
     if (whence === Whence.SET) return 0
     return whence === Whence.CUR ? this.files.position(handle) : this.files.size(handle)
   }
@@ -320,8 +378,8 @@ export class CombinedCalls implements Calls<Task> {
     const device = found.type === FileType.CHAR
     out.dev = 1
     out.ino = found.ino
-    out.type = found.type
-    out.fifo = false
+    out.fifo = found.type === FileType.FIFO
+    out.type = out.fifo ? FileType.UNKNOWN : found.type
     out.mode = found.mode
     out.nlink = found.nlink
     out.uid = found.uid
@@ -332,6 +390,7 @@ export class CombinedCalls implements Calls<Task> {
     out.atimeMs = found.atime
     out.mtimeMs = found.mtime
     out.ctimeMs = found.ctime
+    if (device) this.deviceStats.get(found.aux)?.(out)
     return 0
   }
   fstat(p: Task, fd: number, out: Stat): number {
@@ -340,19 +399,22 @@ export class CombinedCalls implements Calls<Task> {
     if (file < 0) return -EBADF
     const kind: FileKind = kernel.fileWord(file, F.Kind)
     const object = kernel.fileWord(file, F.Object)
-    if (isStored(kind)) return files.fstat(object, this.found) || this.fill(out)
-    const pipe = kind !== FileKind.Terminal
+    const handle = kernel.handleOf(file)
+    if (handle !== 0) return files.fstat(handle, this.found) || this.fill(out)
+    const added = this.added[kind]
+    const pipe = kind !== FileKind.Terminal && !added
     out.dev = 1
     out.ino = 1 + file
-    out.type = pipe ? FT_UNKNOWN : FT_CHAR
+    out.type = added?.type ?? (pipe ? FT_UNKNOWN : FT_CHAR)
     out.fifo = pipe
     out.mode = 0o600
     out.nlink = 1
     out.uid = out.gid = 0
     out.size = pipe ? kernel.held(object) : 0
     out.blocks = 0
-    out.rdev = pipe ? 0 : TERMINAL_RDEV + object
+    out.rdev = pipe || added ? 0 : TERMINAL_RDEV + object
     out.atimeMs = out.mtimeMs = out.ctimeMs = 0
+    added?.describe?.(file, out)
     return 0
   }
   fdstat(p: Task, fd: number, out: FdStat): number {
@@ -368,8 +430,8 @@ export class CombinedCalls implements Calls<Task> {
     if (file < 0) return -EBADF
     const kind: FileKind = kernel.fileWord(file, F.Kind)
     const flags = kernel.fileWord(file, F.Flags)
-    out.type = kind === FileKind.Terminal ? FT_CHAR : FT_UNKNOWN
-    if (isStored(kind)) out.type = files.typeOf(files.inoOf(kernel.fileWord(file, F.Object)))
+    out.type = this.added[kind]?.type ?? (kind === FileKind.Terminal ? FT_CHAR : FT_UNKNOWN)
+    if (isStored(kind)) out.type = shownType(files.typeOf(files.inoOf(kernel.fileWord(file, F.Object))))
     out.flags = flags & FILE_FLAGS
     out.access = (flags >> FILE_ACCESS) & (Access.READ | Access.WRITE)
     return 0
@@ -397,7 +459,7 @@ export class CombinedCalls implements Calls<Task> {
     const file = this.kernel.file(p.slot, fd)
     if (file < 0) return -EBADF
     if ((this.kernel.fileWord(file, F.Kind) as FileKind) !== FileKind.Directory) return -ENOTDIR
-    return this.files.readdir(this.kernel.fileWord(file, F.Object), cookie, sink)
+    return this.files.readdir(this.kernel.fileWord(file, F.Object), cookie, (name, ino, type, next) => sink(name, ino, shownType(type), next))
   }
   readdir(p: Task, fd: number, cookie: number, out: DirEntry): number {
     let count = 0
@@ -431,7 +493,10 @@ export class CombinedCalls implements Calls<Task> {
     const { kernel } = this
     const file = kernel.file(p.slot, fd)
     if (file < 0) return -EBADF
-    if ((kernel.fileWord(file, F.Kind) as FileKind) !== FileKind.Terminal) return -ENOTTY
+    const kind: FileKind = kernel.fileWord(file, F.Kind)
+    const added = this.added[kind]
+    if (added?.ioctl) return added.ioctl(p, file, request, arg, view)
+    if (kind !== FileKind.Terminal) return -ENOTTY
     const terminal = kernel.fileWord(file, F.Object)
     const termios = kernel.termios(terminal)
     switch (request) {
@@ -462,7 +527,7 @@ export class CombinedCalls implements Calls<Task> {
   }
   poll(p: Task, entries: readonly PollEntry[], deadlineMs: number): number {
     const ready = this.kernel.poll(p.slot, entries, performance.now() >= deadlineMs)
-    if (ready === BLOCK) p.deadline = deadlineMs
+    if (ready === BLOCK) p.deadline = Math.min(deadlineMs, ofShared(this.kernel.soonest))
     return ready
   }
 
@@ -533,7 +598,20 @@ export class CombinedCalls implements Calls<Task> {
     const dir = this.base(p, dirfd, path)
     return dir < 0 ? dir : this.files.symlink(target, dir, path)
   }
+  /** The link of a descriptor in `/proc/self/fd`. A file does not know its name, as it may have several. */
+  private nameOf(p: Task, fd: number): string | number {
+    const { kernel, files } = this
+    const file = kernel.file(p.slot, fd)
+    if (file < 0) return -ENOENT
+    const kind: FileKind = kernel.fileWord(file, F.Kind)
+    if (!isStored(kind)) return this.added[kind]?.name?.(file) ?? (kind === FileKind.Terminal ? "/dev/tty" : `pipe:[${kernel.fileWord(file, F.Object)}]`)
+    const type = files.typeOf(files.inoOf(kernel.fileWord(file, F.Object)))
+    if (type !== FileType.CHAR) return -ENOENT
+    return DEVICE_NAMES[kernel.fileWord(file, F.Aux)] ?? -ENOENT
+  }
   readlink(p: Task, dirfd: number, path: string): string | number {
+    const named = openName(path)
+    if (named !== NO_NAME) return path.startsWith("/dev/std") ? `/proc/self/fd/${named}` : this.nameOf(p, named)
     const dir = this.base(p, dirfd, path)
     return dir < 0 ? dir : this.files.readlink(dir, path)
   }
@@ -756,6 +834,7 @@ export class CombinedCalls implements Calls<Task> {
   }
 }
 
+const DEVICE_NAMES: Readonly<Record<number, string>> = { [Device.NULL]: "/dev/null", [Device.ZERO]: "/dev/zero", [Device.RANDOM]: "/dev/random", [Device.URANDOM]: "/dev/urandom", [Device.TTY]: "/dev/tty" }
 const NO_NAME = -1
 const STDIO: Readonly<Record<string, number>> = { stdin: 0, stdout: 1, stderr: 2 }
 /** The descriptor that a name such as `/dev/fd/3` or `/dev/stdin` stands for, or `NO_NAME`. */

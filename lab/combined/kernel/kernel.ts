@@ -4,6 +4,7 @@
 import { Head, type Layout, UNDO_PAIRS } from "../../files/src/shared/layout.ts"
 import { SharedLock } from "../../files/src/shared/lock.ts"
 import { settle } from "../../files/src/shared/undo.ts"
+import { modules } from "../modules.ts"
 import { CONTINUED, SENT, stoppedBy } from "./child-status.ts"
 import { leaveGroups, release, resume, STOPS, setpgid, setsid, signalGroup, stop } from "./jobs.ts"
 import {
@@ -24,6 +25,7 @@ import {
   FILE_FLAGS,
   FILE_PATH_ONLY,
   FileKind,
+  FIRST_ADDED_KIND,
   G,
   I,
   isStored,
@@ -63,6 +65,8 @@ const NAP_BYTES = 1024
 /** Block tags: 0 is free, then one per process, one per pipe, one per Worker that may still write. */
 const PIPE_TAG = MAX_PROCS + 1
 const QUARANTINE_TAG = PIPE_TAG + MAX_PIPES
+/** For blocks of modules beside the kernel, which check them themselves. */
+export const MODULE_TAG = QUARANTINE_TAG + MAX_WORKERS
 const NONBLOCK = 4
 const lowest = (mask: number) => 31 - Math.clz32(mask & -mask)
 
@@ -117,10 +121,30 @@ export class Condemned extends Error {}
 export interface Handles {
   /** The last descriptor of an open file is gone, and its handle goes in the same change. */
   release(handle: number): void
+  /** The file behind a handle. */
+  inodeOf(handle: number): number
   /** The change is made. Free what nothing names or holds any more. The lock stays. */
   settle(): void
   /** Undo or finish what the holder of the lock left half done, in any table. Returns how many words, or minus those of a finished change. */
   mend(): number
+}
+/** A kind of open file that a module beside the kernel looks after. The lock is held in all of these. */
+export interface FileType {
+  /** `poll` bits that hold now, of those that `want` asks for, and the ones that are always told. */
+  readiness(file: number, want: number, slot: number): number
+  /** Calls `on` with every list that is woken when `readiness` may have changed. */
+  watch(file: number, want: number, on: (list: number) => void): void
+  /** The last descriptor is closed. */
+  closed(file: number): void
+  /** For kinds that have a name in the file store: the handle there. The kernel gives it back when the file is closed. */
+  handleOf?(file: number): number
+}
+/** Locks on files, for a kernel that has them. It hears about closing only while there are any. The lock is held. */
+export interface DescriptorLocks {
+  /** A process has closed one of its descriptors of this file. */
+  descriptorClosed(slot: number, file: number, inode: number): void
+  /** The last descriptor is closed. */
+  closed(file: number, inode: number): void
 }
 export interface JobRequest {
   readonly kind: Job
@@ -142,6 +166,20 @@ export class Kernel {
   onWake: ((slot: number) => void) | undefined
   /** The file store, for a kernel that has one. */
   handles: Handles | undefined
+  locks: DescriptorLocks | undefined
+  /** Kinds of files that modules beside the kernel look after, from `FIRST_ADDED_KIND` on. */
+  readonly types: (FileType | undefined)[] = []
+  /** Something happened that lasting watches on this list are for, and a file with such watches is closed. The lock is held. */
+  onWatched: ((list: number) => void) | undefined
+  onWatchedClosed: ((file: number) => void) | undefined
+  /** An open file has other lists than when the watches were made, such as a socket that has just connected. */
+  onMoved: ((file: number) => void) | undefined
+  /** The earliest moment at which one of the files that were asked for is ready by itself, as `sharedNow` counts. */
+  soonest = Infinity
+  /** Adds the ends of pipes that modules hold, for the check of the tables. */
+  onAudit: ((readers: Int32Array, writers: Int32Array) => void) | undefined
+  /** An update of an ended Worker was taken back. What follows from the tables has to be worked out again. The lock is held. */
+  onRecovered: (() => void) | undefined
   /** The first process of a session ends. The lock is held. */
   onLeaderEnd: ((slot: number) => void) | undefined
   /** Test hook, called after each noted store and at the lock's edges. */
@@ -179,6 +217,7 @@ export class Kernel {
     }
     this.log = at.base + at.undo
     this.count = at.base + Head.UNDO
+    for (const add of modules.kernel) add(this)
   }
 
   // The lock
@@ -227,7 +266,7 @@ export class Kernel {
    * The tables are whole here, so what came before need not be undone. Long updates, like ending a
    * process, use it after each step to keep the log short. The lock stays held.
    */
-  private savepoint(): void {
+  savepoint(): void {
     this.words[this.count] = 0
     this.handles?.settle()
   }
@@ -289,12 +328,12 @@ export class Kernel {
   }
 
   /** Takes back the update that is being made. */
-  private undoAll(): void {
+  undoAll(): void {
     settle(this.words, this.at)
   }
 
   /** Runs one update. A throw inside, such as a guest's exhausted stack, changes nothing. */
-  private update<T>(change: () => T): T {
+  update<T>(change: () => T): T {
     this.lock()
     return this.finish(change)
   }
@@ -392,6 +431,7 @@ export class Kernel {
     const undone = heldLock ? this.mend() : 0
     if (!heldLock) await this.lockAsync()
     this.finishClosed()
+    this.onRecovered?.()
     const row = WORKER_BASE + worker * W.WORDS
     this.set(row + W.State, WorkerState.Dead)
     this.endWorkerProcesses(worker, 0)
@@ -474,7 +514,7 @@ export class Kernel {
 
   // Blocks of shared data: pipe buffers, arguments and fork memory
 
-  private allocate(count: number, tag: number): number {
+  allocate(count: number, tag: number): number {
     const { words } = this
     let run = 0
     for (let block = 0; block < MAX_BLOCKS; block++) {
@@ -487,7 +527,7 @@ export class Kernel {
     return NONE
   }
 
-  private free(first: number, count: number): void {
+  free(first: number, count: number): void {
     for (let i = 0; i < count; i++) this.set(BLOCK_BASE + first + i, 0)
   }
 
@@ -1078,7 +1118,7 @@ export class Kernel {
     return this.block(slot)
   }
 
-  private block(slot: number): number {
+  block(slot: number): number {
     this.parkedAt = Atomics.load(this.words, PROC_BASE + slot * P.WORDS + P.Wake)
     return WOULD_BLOCK
   }
@@ -1147,7 +1187,7 @@ export class Kernel {
 
   // Descriptors
 
-  private addRef(file: number): void {
+  addRef(file: number): void {
     const at = FILE_BASE + file * F.WORDS + F.Refs
     this.set(at, this.words[at]! + 1)
   }
@@ -1173,7 +1213,7 @@ export class Kernel {
     this.set(row + F.Kind, kind)
     words[G.FileHint] = (file + 1) % MAX_FILES
   }
-  private newFile(kind: FileKind, object: number, flags: number): number {
+  newFile(kind: FileKind, object: number, flags: number): number {
     const file = this.freeFile()
     if (file !== NONE) this.fillFile(file, kind, object, 0, flags)
     return file
@@ -1189,7 +1229,7 @@ export class Kernel {
     for (let fd = from; fd < limit; fd++) if (!this.words[base + fd]) return fd
     return NONE
   }
-  private bind(slot: number, from: number, file: number, flags: number): number {
+  bind(slot: number, from: number, file: number, flags: number): number {
     const fd = this.freeFd(slot, from)
     if (fd === NONE) return -Errno.MFILE
     this.set(PROC_BASE + slot * P.WORDS + P.Fds + fd, (file + 1) | flags)
@@ -1297,7 +1337,18 @@ export class Kernel {
     const at = PROC_BASE + slot * P.WORDS + P.Fds + fd
     const file = (this.words[at]! & FD_FILE) - 1
     this.set(at, 0)
+    if (this.words[G.Locks] !== 0) this.locks!.descriptorClosed(slot, file, this.inodeOf(file))
     this.dropFile(file)
+  }
+  /** The handle in the file store, or 0 for what is not there. */
+  handleOf(file: number): number {
+    const kind: FileKind = this.fileWord(file, F.Kind)
+    if (isStored(kind)) return this.fileWord(file, F.Object)
+    return this.types[kind]?.handleOf?.(file) ?? 0
+  }
+  private inodeOf(file: number): number {
+    const handle = this.handleOf(file)
+    return handle === 0 ? 0 : this.handles!.inodeOf(handle)
   }
 
   dropFile(file: number): void {
@@ -1311,9 +1362,13 @@ export class Kernel {
     const { words } = this
     const row = FILE_BASE + file * F.WORDS
     const kind: FileKind = words[row + F.Kind]!
+    if (words[row + F.Watches] !== 0) this.onWatchedClosed!(file)
+    if (words[G.Locks] !== 0) this.locks!.closed(file, this.inodeOf(file))
+    const handle = this.handleOf(file)
+    if (kind >= FIRST_ADDED_KIND) this.types[kind]!.closed(file)
     this.set(row + F.Kind, FileKind.Free)
     words[G.FileHint] = file
-    if (isStored(kind)) this.handles!.release(words[row + F.Object]!)
+    if (handle !== 0) this.handles!.release(handle)
     if (kind === FileKind.PipeRead || kind === FileKind.PipeWrite) this.closeEnd(words[row + F.Object]!, kind)
   }
 
@@ -1331,32 +1386,38 @@ export class Kernel {
 
   pipe(slot: number, cloexec: boolean): readonly [number, number] | number {
     return this.update(() => {
-      const { words } = this
-      for (let pipe = 0; pipe < MAX_PIPES; pipe++) {
-        const row = PIPE_BASE + pipe * I.WORDS
-        if (words[row + I.State]) continue
-        const block = this.allocate(this.pipeBlocks, PIPE_TAG + pipe)
-        if (block === NONE) return -Errno.MFILE
-        words.fill(0, row + 1, row + I.WORDS)
-        words[row + I.Block] = block
-        words[row + I.Bytes] = this.pipeBlocks * BLOCK_BYTES
-        words[row + I.Readers] = 1
-        words[row + I.Writers] = 1
-        this.set(row + I.State, 1)
-        const flags = cloexec ? FD_CLOEXEC : 0
-        const ends = [this.newFile(FileKind.PipeRead, pipe, Access.Read << FILE_ACCESS), this.newFile(FileKind.PipeWrite, pipe, Access.Write << FILE_ACCESS)]
-        const read = ends.includes(NONE) ? -Errno.NFILE : this.bind(slot, 0, ends[0]!, flags)
-        const write = read < 0 ? read : this.bind(slot, 0, ends[1]!, flags)
-        if (write >= 0) return [read, write] as const
-        // Take everything back.
-        this.undoAll()
-        return write
-      }
-      return -Errno.MFILE
+      const pipe = this.newPipe(this.pipeBlocks)
+      if (pipe === NONE) return -Errno.MFILE
+      const flags = cloexec ? FD_CLOEXEC : 0
+      const ends = [this.newFile(FileKind.PipeRead, pipe, Access.Read << FILE_ACCESS), this.newFile(FileKind.PipeWrite, pipe, Access.Write << FILE_ACCESS)]
+      const read = ends.includes(NONE) ? -Errno.NFILE : this.bind(slot, 0, ends[0]!, flags)
+      const write = read < 0 ? read : this.bind(slot, 0, ends[1]!, flags)
+      if (write >= 0) return [read, write] as const
+      // Take everything back.
+      this.undoAll()
+      return write
     })
   }
+  /** A ring with a reader and a writer, which whoever asked for it closes one by one with `closeEnd`. */
+  newPipe(blocks: number): number {
+    const { words } = this
+    for (let pipe = 0; pipe < MAX_PIPES; pipe++) {
+      const row = PIPE_BASE + pipe * I.WORDS
+      if (words[row + I.State]) continue
+      const block = this.allocate(blocks, PIPE_TAG + pipe)
+      if (block === NONE) return NONE
+      words.fill(0, row + 1, row + I.WORDS)
+      words[row + I.Block] = block
+      words[row + I.Bytes] = blocks * BLOCK_BYTES
+      words[row + I.Readers] = 1
+      words[row + I.Writers] = 1
+      this.set(row + I.State, 1)
+      return pipe
+    }
+    return NONE
+  }
 
-  private closeEnd(pipe: number, kind: FileKind): void {
+  closeEnd(pipe: number, kind: FileKind): void {
     const { words } = this
     const row = PIPE_BASE + pipe * I.WORDS
     const at = row + (kind === FileKind.PipeRead ? I.Readers : I.Writers)
@@ -1368,7 +1429,7 @@ export class Kernel {
     this.set(row + I.State, 0)
   }
 
-  private wakeWaiters(at: number): void {
+  wakeWaiters(at: number): void {
     for (let part = 0; part < MASK_WORDS; part++) {
       let mask = this.words[at + part]!
       if (mask === 0) continue
@@ -1379,9 +1440,10 @@ export class Kernel {
         this.wakes.push(PROC_BASE + (part * LOW_BITS + bit) * P.WORDS + P.Wake)
       }
     }
+    if (this.words[at + MASK_WORDS] !== 0) this.onWatched!(at)
   }
 
-  private waitOn(slot: number, at: number): number {
+  waitOn(slot: number, at: number): number {
     const word = at + (slot >>> 5)
     this.set(word, this.words[word]! | (1 << (slot % LOW_BITS)))
     return this.block(slot)
@@ -1391,21 +1453,24 @@ export class Kernel {
   poll(slot: number, entries: readonly PollRequest[], now: boolean): number {
     return this.update(() => {
       let ready = 0
+      this.soonest = Infinity
       for (const entry of entries) {
-        entry.revents = this.readiness(this.file(slot, entry.fd), entry.want)
+        entry.revents = this.readiness(this.file(slot, entry.fd), entry.want, slot)
         if (entry.revents !== 0) ready++
       }
       if (ready > 0 || now) return ready
-      for (const { fd } of entries) this.watch(slot, this.file(slot, fd))
+      const wait = (list: number): void => void this.waitOn(slot, list)
+      for (const { fd, want } of entries) this.watch(this.file(slot, fd), want, wait)
       return this.block(slot)
     })
   }
 
-  private readiness(file: number, want: number): number {
+  readiness(file: number, want: number, slot: number): number {
     if (file < 0) return Ready.Invalid
     const read = want & Access.Read ? Ready.In : 0
     const write = want & Access.Write ? Ready.Out : 0
     const kind: FileKind = this.fileWord(file, F.Kind)
+    if (kind >= FIRST_ADDED_KIND) return this.types[kind]!.readiness(file, want, slot)
     if (kind === FileKind.Terminal) return write | (this.held(this.terminalWord(this.fileWord(file, F.Object), T.Input)) > 0 ? read : 0)
     if (kind !== FileKind.PipeRead && kind !== FileKind.PipeWrite) return read | write
     const { words } = this
@@ -1421,22 +1486,32 @@ export class Kernel {
     return (this.words[row + I.Head]! - this.words[row + I.Tail]!) | 0
   }
 
-  private watch(slot: number, file: number): void {
+  /** Calls `on` with every list that is woken when the file's readiness may have changed. */
+  watch(file: number, want: number, on: (list: number) => void): void {
     if (file < 0) return
     const kind: FileKind = this.fileWord(file, F.Kind)
+    if (kind >= FIRST_ADDED_KIND) return this.types[kind]!.watch(file, want, on)
     const object = this.fileWord(file, F.Object)
-    if (kind === FileKind.Terminal) this.waitOn(slot, PIPE_BASE + this.terminalWord(object, T.Input) * I.WORDS + I.ReadWait)
-    if (kind === FileKind.PipeRead) this.waitOn(slot, PIPE_BASE + object * I.WORDS + I.ReadWait)
-    if (kind === FileKind.PipeWrite) this.waitForRoom(slot, PIPE_BASE + object * I.WORDS, PIPE_BUF)
+    if (kind === FileKind.Terminal) on(PIPE_BASE + this.terminalWord(object, T.Input) * I.WORDS + I.ReadWait)
+    if (kind === FileKind.PipeRead) on(PIPE_BASE + object * I.WORDS + I.ReadWait)
+    if (kind === FileKind.PipeWrite) this.watchRoom(object, on)
   }
   /**
    * Waits until a pipe has room for `bytes`. Linux and FreeBSD wake writers a page at a time, so that a reader of
    * single bytes does not wake a large writer for each. Their small writers wait longer than they must.
    */
   private waitForRoom(slot: number, row: number, bytes: number): number {
+    this.needRoom(row, bytes)
+    return this.waitOn(slot, row + I.WriteWait)
+  }
+  /** Calls `on` with the list of those who wait to write to a pipe, and sees to it that it is woken. */
+  watchRoom(pipe: number, on: (list: number) => void): void {
+    this.needRoom(PIPE_BASE + pipe * I.WORDS, PIPE_BUF)
+    on(PIPE_BASE + pipe * I.WORDS + I.WriteWait)
+  }
+  private needRoom(row: number, bytes: number): void {
     const need = this.words[row + I.Need]!
     if (need === 0 || bytes < need) this.set(row + I.Need, bytes)
-    return this.waitOn(slot, row + I.WriteWait)
   }
 
   // Terminals
@@ -1484,57 +1559,61 @@ export class Kernel {
 
   /** Copies up to `length` bytes into `target`. Zero is end of file. */
   readPipe(slot: number, pipe: number, nonblocking: boolean, target: Uint8Array): number {
-    return this.update(() => {
-      const { words, bytes } = this
-      const { length } = target
-      const row = PIPE_BASE + pipe * I.WORDS
-      const size = words[row + I.Bytes]!
-      const tail = words[row + I.Tail]!
-      const held = (words[row + I.Head]! - tail) | 0
-      if (held === 0) {
-        if (words[row + I.Writers] === 0) return 0
-        return nonblocking ? -Errno.AGAIN : this.waitOn(slot, row + I.ReadWait)
-      }
-      const count = Math.min(held, length)
-      const base = DATA_BASE + words[row + I.Block]! * BLOCK_BYTES
-      const from = tail & (size - 1)
-      const first = Math.min(count, size - from)
-      target.set(bytes.subarray(base + from, base + from + first))
-      if (first < count) target.set(bytes.subarray(base, base + count - first), first)
-      this.set(row + I.Tail, (tail + count) | 0)
-      const need = words[row + I.Need]!
-      // Only when it was too little before. Whoever watches for changes hears of each one once.
-      if (need !== 0 && size - held < need && size - held + count >= need) {
-        this.set(row + I.Need, 0)
-        this.wakeWaiters(row + I.WriteWait)
-      }
-      return count
-    })
+    return this.update(() => this.fromPipe(slot, pipe, nonblocking, target))
+  }
+  /** The same as part of an update. */
+  fromPipe(slot: number, pipe: number, nonblocking: boolean, target: Uint8Array): number {
+    const { words, bytes } = this
+    const { length } = target
+    const row = PIPE_BASE + pipe * I.WORDS
+    const size = words[row + I.Bytes]!
+    const tail = words[row + I.Tail]!
+    const held = (words[row + I.Head]! - tail) | 0
+    if (held === 0) {
+      if (words[row + I.Writers] === 0) return 0
+      return nonblocking ? -Errno.AGAIN : this.waitOn(slot, row + I.ReadWait)
+    }
+    const count = Math.min(held, length)
+    const base = DATA_BASE + words[row + I.Block]! * BLOCK_BYTES
+    const from = tail & (size - 1)
+    const first = Math.min(count, size - from)
+    target.set(bytes.subarray(base + from, base + from + first))
+    if (first < count) target.set(bytes.subarray(base, base + count - first), first)
+    this.set(row + I.Tail, (tail + count) | 0)
+    const need = words[row + I.Need]!
+    // Only when it was too little before. Whoever watches for changes hears of each one once.
+    if (need !== 0 && size - held < need && size - held + count >= need) {
+      this.set(row + I.Need, 0)
+      this.wakeWaiters(row + I.WriteWait)
+    }
+    return count
   }
 
   /** Writes what fits. A write of up to PIPE_BUF bytes goes in whole or not at all. */
   writePipe(slot: number, pipe: number, nonblocking: boolean, source: Uint8Array): number {
-    return this.update(() => {
-      const { words, bytes } = this
-      const { length } = source
-      const row = PIPE_BASE + pipe * I.WORDS
-      if (length === 0) return 0
-      if (words[row + I.Readers] === 0) return -Errno.PIPE
-      const size = words[row + I.Bytes]!
-      const head = words[row + I.Head]!
-      const room = size - ((head - words[row + I.Tail]!) | 0)
-      if (room === 0 || (length <= PIPE_BUF && room < length))
-        return nonblocking ? -Errno.AGAIN : this.waitForRoom(slot, row, Math.min(length, PIPE_BUF))
-      const count = Math.min(room, length)
-      const base = DATA_BASE + words[row + I.Block]! * BLOCK_BYTES
-      const to = head & (size - 1)
-      const first = Math.min(count, size - to)
-      bytes.set(first < length ? source.subarray(0, first) : source, base + to)
-      if (first < count) bytes.set(source.subarray(first, count), base)
-      this.set(row + I.Head, (head + count) | 0)
-      this.wakeWaiters(row + I.ReadWait)
-      return count
-    })
+    return this.update(() => this.intoPipe(slot, pipe, nonblocking, source))
+  }
+  /** The same as part of an update. */
+  intoPipe(slot: number, pipe: number, nonblocking: boolean, source: Uint8Array): number {
+    const { words, bytes } = this
+    const { length } = source
+    const row = PIPE_BASE + pipe * I.WORDS
+    if (length === 0) return 0
+    if (words[row + I.Readers] === 0) return -Errno.PIPE
+    const size = words[row + I.Bytes]!
+    const head = words[row + I.Head]!
+    const room = size - ((head - words[row + I.Tail]!) | 0)
+    if (room === 0 || (length <= PIPE_BUF && room < length))
+      return nonblocking ? -Errno.AGAIN : this.waitForRoom(slot, row, Math.min(length, PIPE_BUF))
+    const count = Math.min(room, length)
+    const base = DATA_BASE + words[row + I.Block]! * BLOCK_BYTES
+    const to = head & (size - 1)
+    const first = Math.min(count, size - to)
+    bytes.set(first < length ? source.subarray(0, first) : source, base + to)
+    if (first < count) bytes.set(source.subarray(first, count), base)
+    this.set(row + I.Head, (head + count) | 0)
+    this.wakeWaiters(row + I.ReadWait)
+    return count
   }
 
   // Checks for the tests
@@ -1587,6 +1666,7 @@ export class Kernel {
       if (kind === FileKind.PipeRead) readers[this.fileWord(file, F.Object)]!++
       if (kind === FileKind.PipeWrite) writers[this.fileWord(file, F.Object)]!++
     }
+    this.onAudit?.(readers, writers)
     const owned = new Int32Array(MAX_BLOCKS)
     for (let pipe = 0; pipe < MAX_PIPES; pipe++) {
       const row = PIPE_BASE + pipe * I.WORDS
@@ -1601,6 +1681,7 @@ export class Kernel {
     }
     for (let block = 0; block < MAX_BLOCKS; block++) {
       const tag = words[BLOCK_BASE + block]!
+      if (tag >= MODULE_TAG) continue
       if (tag >= QUARANTINE_TAG) {
         if (words[WORKER_BASE + (tag - QUARANTINE_TAG) * W.WORDS + W.State] !== WorkerState.Dead) wrong.push(`block ${block} kept for a live Worker`)
         continue

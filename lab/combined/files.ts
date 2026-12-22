@@ -46,6 +46,7 @@ interface Inside {
   add(parent: number, type: number, mode: number): number
   leafFrom: number
   leafTo: number
+  leafIsDots(path: string): boolean
   clearPastEnd(ino: number, size: number, until: number): number
   isDiskFull(): boolean
   plan(pages: number): void
@@ -210,6 +211,9 @@ export class Files extends SharedStore implements Handles {
     this.isReleasing = true
     this.inside.releaseHandle(handle)
   }
+  inodeOf(handle: number): number {
+    return this.inside.handleInode(handle)
+  }
   settle(): void {
     if (!this.isReleasing) return
     this.isReleasing = false
@@ -340,6 +344,25 @@ export class Files extends SharedStore implements Handles {
     if (ino < 0) throw new Error(`${path}: ${inside.abort(ino)}`)
     inside.end()
     this.setAux(ino, rdev)
+  }
+  /** A file that names a row of the kernel's tables, such as a socket. `attach` runs in the same change and answers the row, or what went wrong. */
+  node(dir: number, path: string, type: number, mode: number, attach: (ino: number) => number): number {
+    const { inside } = this
+    return inside.withRoom(0, () => {
+      inside.begin()
+      const parent = inside.parentOf(dir, path)
+      if (parent < 0) return inside.abort(parent)
+      if (inside.leafIsDots(path)) return inside.abort(-Errno.EXIST)
+      inside.pack(path, inside.leafFrom, inside.leafTo)
+      if (inside.find(parent) !== 0) return inside.abort(-Errno.EXIST)
+      // A slash at the end asks for a directory.
+      if (inside.leafTo < path.length) return inside.abort(-Errno.NOENT)
+      const ino = inside.add(parent, type, mode)
+      const row = ino < 0 ? ino : attach(ino)
+      if (row < 0) return inside.abort(row)
+      inside.set(inside.inode(ino) + I.AUX, row)
+      return inside.end()
+    })
   }
   /** A file whose bytes are program `image` of the system image. Only its size and mode are in the store. */
   imageFile(path: string, image: number, size: number): void {
