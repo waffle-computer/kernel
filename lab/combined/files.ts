@@ -4,9 +4,10 @@
  */
 import { BLOCK } from "../abi/calls.ts"
 import { Errno, FileType, OpenFlag, ROOT_INO, type Stat } from "../files/src/store.ts"
-import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LoadField, LoadState, PAGE, STEP_PAGES } from "../files/src/shared/layout.ts"
-import { SharedStore } from "../files/src/shared/shared-store.ts"
+import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
+import { SharedStore, stepPages } from "../files/src/shared/shared-store.ts"
 import { Condemned } from "./kernel/kernel.ts"
+import { MAX_PROCS } from "./kernel/layout.ts"
 
 /** The handle's position, a double in two words that the store leaves unused. */
 const POSITION = 6
@@ -14,8 +15,8 @@ const POSITION = 6
 const AT_POSITION = -2
 /** Load requests of processes follow those of Workers. */
 const FIRST_PROCESS_LOAD = 128
-/** `Head.DURABLE` once the disk Worker is gone. Nothing is saved any more. */
-const LOST = 2
+/** One write asks the disk for room this often. */
+const ROOM_TRIES = 6
 /** One read shows one state of the file. With more than this, its pages might not fit in the cache together. */
 const LONGEST_READ = 1 << 20
 
@@ -44,6 +45,8 @@ interface Inside {
   leafFrom: number
   leafTo: number
   clearPastEnd(ino: number, size: number, until: number): number
+  isDiskFull(): boolean
+  plan(pages: number): void
   copyIn(ino: number, from: Uint8Array, start: number, size: number): number
   copyOut(ino: number, into: Uint8Array, position: number): number
   freeReplaced(): void
@@ -115,31 +118,32 @@ export class Files extends SharedStore {
     Atomics.add(this.w, Head.DISK_WAKE, 1)
     Atomics.notify(this.w, Head.DISK_WAKE)
   }
-  /** Changes that wait for the disk hold all pages. Rare enough to stop the Worker for it. */
+  private readonly roomTries = new Uint8Array(MAX_PROCS)
+  /** Changes that wait for the disk hold all pages. After a commit there is room again, or a reason why not. */
   private askRoom(): number {
-    return this.w[Head.DURABLE] === 1 ? this.waitSync(this.askSync()) : -Errno.NOSPC
+    const { waiter } = this
+    if (!this.isDurable) return -Errno.NOSPC
+    if (waiter < 0) return this.waitSync(this.askSync())
+    if (++this.roomTries[waiter]! > ROOM_TRIES) return this.settledRoom(-Errno.NOSPC)
+    const ticket = this.askSync()
+    this.onWait(waiter)
+    return this.reached(ticket) ? this.syncResult() : BLOCK
+  }
+  /** Another process has this slot now. */
+  greet(slot: number): void {
+    this.roomTries[slot] = 0
+  }
+  /** The write that asked for room is over. */
+  private settledRoom(result: number): number {
+    if (this.waiter >= 0 && result !== BLOCK) this.roomTries[this.waiter] = 0
+    return result
   }
   private get lockedAs(): number {
     return (this.lock as unknown as { owner: number }).owner
   }
   /** The disk Worker is gone, so nothing can be saved any more. */
   get isLost(): boolean {
-    return Atomics.load(this.w, Head.DURABLE) === LOST
-  }
-  /** The disk Worker is gone. What is in memory stays usable, and whoever waits for the disk gets an error. */
-  loseDisk(): void {
-    const { w } = this
-    if (!this.isDurable) return
-    Atomics.store(w, Head.DURABLE, LOST)
-    Atomics.store(w, Head.SYNC_ERRNO, Errno.IO)
-    Atomics.store(w, Head.SYNC_DONE, Atomics.load(w, Head.SYNC_WANT))
-    Atomics.notify(w, Head.SYNC_DONE)
-    for (let at: number = Head.LOADS; at < Head.WORDS; at += LoadField.WORDS) {
-      if (Atomics.load(w, at + LoadField.STATE) !== LoadState.ASKED) continue
-      w[at + LoadField.ERRNO] = -Errno.IO
-      Atomics.store(w, at + LoadField.STATE, LoadState.DONE)
-      Atomics.notify(w, at + LoadField.STATE)
-    }
+    return Atomics.load(this.w, Head.DISK_GONE) !== 0
   }
   get isDurable(): boolean {
     return this.w[Head.DURABLE] === 1
@@ -154,7 +158,7 @@ export class Files extends SharedStore {
     return this.isLost || Atomics.load(this.w, Head.SYNC_DONE) - ticket >= 0
   }
   private syncResult(): number {
-    return !this.isLost && Atomics.load(this.w, Head.SYNC_ERRNO) === 0 ? 0 : -Errno.IO
+    return this.isLost ? -Errno.IO : 0 - Atomics.load(this.w, Head.SYNC_ERRNO)
   }
 
   // ---- Handles ----
@@ -224,8 +228,9 @@ export class Files extends SharedStore {
 
   /** Write at the position, or at the end with `O_APPEND`, and move the position in the same change. */
   writeNext(handle: number, from: Uint8Array): number {
-    const part = from.length > STEP_PAGES * PAGE ? from.subarray(0, STEP_PAGES * PAGE) : from
-    return this.inside.withRoom(this.inside.handleInode(handle), () => this.writeOne(handle, part, AT_POSITION))
+    const most = stepPages(this.at) * PAGE
+    const part = from.length > most ? from.subarray(0, most) : from
+    return this.settledRoom(this.inside.withRoom(this.inside.handleInode(handle), () => this.writeOne(handle, part, AT_POSITION)))
   }
   /** The store's `writeStep`, with a position that is read and moved under the lock. */
   private writeOne(handle: number, from: Uint8Array, position: number): number {
@@ -234,6 +239,8 @@ export class Files extends SharedStore {
     if (ino === 0) return -Errno.BADF
     if (from.length === 0) return 0
     inside.begin()
+    if (inside.isDiskFull()) return inside.abort(-Errno.NOSPC)
+    inside.plan(Math.ceil(from.length / PAGE))
     const r = inside.inode(ino)
     const h = this.at.handle + handle * H.WORDS
     const size = inside.f[(r + I.SIZE) >> 1]!
@@ -293,7 +300,7 @@ export class Files extends SharedStore {
   /** Somebody opened an image file for writing: it gets bytes of its own. */
   materialize(handle: number, bytes: Uint8Array): number {
     if (this.size(handle) > 0) {
-      const errno = this.write(handle, bytes, 0)
+      const errno = this.writeAll(handle, bytes)
       if (errno < 0) return errno
     }
     this.setAux(this.inoOf(handle), 0)
@@ -308,11 +315,18 @@ export class Files extends SharedStore {
     this.makeDirs(path.slice(0, path.lastIndexOf("/")) || "/")
     const handle = this.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.TRUNC, mode)
     if (handle < 0) throw new Error(`${path}: ${handle}`)
-    for (let at = 0; at < bytes.length; at += STEP_PAGES * PAGE) {
-      const n = this.write(handle, bytes.subarray(at, at + STEP_PAGES * PAGE), at)
-      if (n < 0) throw new Error(`${path}: ${n}`)
-    }
+    const errno = this.writeAll(handle, bytes)
     this.close(handle)
+    if (errno < 0) throw new Error(`${path}: ${errno}`)
+  }
+  /** 0, or why not everything could be written. */
+  private writeAll(handle: number, bytes: Uint8Array): number {
+    for (let at = 0; at < bytes.length; ) {
+      const n = this.write(handle, bytes.subarray(at), at)
+      if (n < 0) return n
+      at += n
+    }
+    return 0
   }
 
   /** The absolute name of a directory. */

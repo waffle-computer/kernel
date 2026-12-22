@@ -1,7 +1,8 @@
 /// <reference lib="webworker" />
 import { askLoad } from "../shared/disk-loop.ts"
 import { Layout } from "../shared/layout.ts"
-import { LogFile, LogWriter } from "../shared/log-file.ts"
+import { LogWriter } from "../shared/log-file.ts"
+import type { DiskFile } from "../shared/space.ts"
 import { OwnerStore } from "../shared/owner-store.ts"
 import { ReadMode, SharedStore } from "../shared/shared-store.ts"
 import { newStat, OpenFlag, ROOT_INO, Store } from "../store.ts"
@@ -38,7 +39,7 @@ async function makeStore(order: CallsOrder): Promise<Store> {
   if (!order.durable) return store
   const root = await navigator.storage.getDirectory()
   const file = await root.getFileHandle("tree-log", { create: true })
-  const handle = await (file as unknown as { createSyncAccessHandle(): Promise<LogFile> }).createSyncAccessHandle()
+  const handle = await (file as unknown as { createSyncAccessHandle(): Promise<DiskFile> }).createSyncAccessHandle()
   new TreeLog(store, LogWriter.create(handle, 1))
   return store
 }

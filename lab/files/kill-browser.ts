@@ -4,7 +4,8 @@
  */
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { join } from "node:path"
-import { callLab, type Engine, launch, openLab, serve } from "./lab-browser.ts"
+import type { BrowserContext } from "playwright"
+import { callLab, closeClean, type Engine, launch, openLab, serve } from "./lab-browser.ts"
 
 const [engine, rounds = "6", out = "out"] = Bun.argv.slice(2) as [Engine, string?, string?]
 const profile = await mkdtemp(`${process.env.TMPDIR ?? "/work/tmp"}/rf-`)
@@ -61,6 +62,9 @@ try {
   failed = String((error as Error).stack ?? error).slice(0, 1500)
 } finally {
   ;(await browserProcesses()).forEach(kill)
+  const again = (): Promise<BrowserContext> => launch(engine, profile)
+  const { left } = await closeClean(await again(), server.url.href, again).catch((error: Error) => ({ left: [`unknown: ${error.message}`] }))
+  if (left.length > 0) failed = `${failed ?? ""} left behind: ${left.join(" ")}`
   server.stop(true)
   await rm(profile, { recursive: true, force: true, maxRetries: 3 })
 }

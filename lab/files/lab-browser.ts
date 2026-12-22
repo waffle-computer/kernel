@@ -22,6 +22,8 @@ async function bundle(page: string): Promise<Map<string, Uint8Array>> {
   if (!built.success) throw new AggregateError(built.logs, "bundle")
   return new Map(await Promise.all(built.outputs.map(async (o) => [`/${basename(o.path)}`, new Uint8Array(await o.arrayBuffer())] as const)))
 }
+/** A page that starts nothing. It has the same origin as the lab, and so the same OPFS. */
+const EMPTY = "empty"
 /** `port` keeps the origin, and so its OPFS, the same over two servers. */
 export async function serve(page: string, port = 0): Promise<Bun.Server<undefined>> {
   const scripts = await bundle(page)
@@ -30,6 +32,7 @@ export async function serve(page: string, port = 0): Promise<Bun.Server<undefine
     fetch(request) {
       const path = new URL(request.url).pathname
       if (path === "/") return new Response(`<!doctype html><title>lab</title><script type="module" src="/${page}-page.js"></script>`, { headers: { ...HEADERS, "content-type": "text/html" } })
+      if (path === `/${EMPTY}`) return new Response("<!doctype html><title>empty</title>", { headers: { ...HEADERS, "content-type": "text/html" } })
       const script = scripts.get(path)
       if (script) return new Response(script as Uint8Array<ArrayBuffer>, { headers: { ...HEADERS, "content-type": "text/javascript" } })
       if (/^\/[a-z0-9]+\.wasm$/.test(path)) return new Response(Bun.file(PROGRAMS + path), { headers: { ...HEADERS, "content-type": "application/wasm" } })
@@ -37,11 +40,89 @@ export async function serve(page: string, port = 0): Promise<Bun.Server<undefine
     },
   })
 }
-export async function launch(engine: Engine, profile: string, env: Record<string, string> = {}): Promise<BrowserContext> {
+/** Firefox gives one site a fifth of what all may use. */
+const FIREFOX_SHARE = 5
+/** `quotaMiB` limits what the page may store, where the engine has a way to say so. */
+export async function launch(engine: Engine, profile: string, env: Record<string, string> = {}, quotaMiB?: number): Promise<BrowserContext> {
   const { type, path } = ENGINES[engine]
   // On the Mac the cached engines are the ones this Playwright asks for.
   const at = process.platform === "linux" ? { executablePath: path } : {}
-  return type.launchPersistentContext(profile, { headless: true, ...at, env: { ...process.env, ...env } as Record<string, string>, timeout: 60_000 })
+  // Playwright sets preferences after the start, and by then Firefox has chosen its limit.
+  if (quotaMiB && engine === "firefox") await Bun.write(join(profile, "user.js"), `user_pref("dom.quotaManager.temporaryStorage.fixedLimit", ${quotaMiB * FIREFOX_SHARE * 1024});\n`)
+  // Whoever stops this script stops the browser too, but only after the stored files are gone.
+  const signals = { handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }
+  return type.launchPersistentContext(profile, { headless: true, ...signals, ...at, env: { ...process.env, ...env } as Record<string, string>, timeout: 60_000 })
+}
+
+type Root = FileSystemDirectoryHandle & { keys(): AsyncIterable<string> }
+const storedNames = (tab: Page): Promise<string[]> =>
+  tab.evaluate(async () => {
+    const names: string[] = []
+    for await (const name of ((await navigator.storage.getDirectory()) as Root).keys()) names.push(name)
+    return names
+  })
+const ORIGINS_TRIED = 8
+/**
+ * A server whose origin has nothing stored. On a Mac, WebKit keeps OPFS outside the profile, in a folder named after
+ * the origin, and a port that is free now may have been another program's before. What is there is not ours to touch.
+ */
+export async function serveUnused(page: string, context: BrowserContext): Promise<Bun.Server<undefined>> {
+  const tab = context.pages()[0] ?? (await context.newPage())
+  for (let tried = 0; tried < ORIGINS_TRIED; tried++) {
+    const server = await serve(page)
+    await tab.goto(server.url.href + EMPTY)
+    if ((await storedNames(tab)).length === 0) return server
+    server.stop(true)
+  }
+  throw new Error(`${ORIGINS_TRIED} origins in a row had files of somebody else`)
+}
+
+const LOOK_AGAIN_MS = 250
+/** The names that are gone now. A file that some Worker still holds open cannot go yet. */
+const removeNames = (tab: Page, names: readonly string[]): Promise<string[]> =>
+  tab.evaluate(async (stored) => {
+    const root = await navigator.storage.getDirectory()
+    const gone: string[] = []
+    for (const name of stored) await root.removeEntry(name, { recursive: true }).then(() => gone.push(name), () => undefined)
+    return gone
+  }, names)
+
+export interface Removal { readonly removed: readonly string[]; readonly left: readonly string[] }
+const REMOVAL_MS = 8000
+/** Delete what this run stored at `url`, one name after another. What cannot go is named in `left`. */
+async function removeStored(context: BrowserContext, url: string): Promise<Removal> {
+  const tab = await context.newPage()
+  // Workers of the lab page may still hold files open.
+  for (const other of context.pages()) if (other !== tab) await other.close()
+  await tab.goto(url + EMPTY)
+  const removed = new Set<string>()
+  const end = performance.now() + REMOVAL_MS
+  let left: string[] = []
+  // Until nothing is there twice in a row: a Worker that is still ending may make its file after the first look.
+  for (let clean = 0; clean < 2 && performance.now() < end; await Bun.sleep(LOOK_AGAIN_MS)) {
+    left = await storedNames(tab)
+    clean = left.length === 0 ? clean + 1 : 0
+    for (const name of await removeNames(tab, left)) removed.add(name)
+  }
+  return { removed: Array.from(removed), left }
+}
+const END_LIMIT_MS = 15_000
+const limited = <T>(work: Promise<T>): Promise<T> => Promise.race([work, Bun.sleep(END_LIMIT_MS).then(() => Promise.reject(new Error("took too long")))])
+const end = (context: BrowserContext): Promise<void> => limited(context.close()).catch(() => undefined)
+/** End the browser and leave nothing stored, however the run went. When that fails, a new browser tries once more. */
+export async function closeClean(context: BrowserContext, url: string, again: () => Promise<BrowserContext>): Promise<Removal> {
+  const first = await limited(removeStored(context, url)).catch((): Removal => ({ removed: [], left: ["unknown"] }))
+  await end(context)
+  if (first.left.length === 0) return first
+  const fresh = await again()
+  const second = await limited(removeStored(fresh, url)).catch((error: Error): Removal => ({ removed: [], left: [`unknown: ${error.message}`] }))
+  await end(fresh)
+  return { removed: first.removed.concat(second.removed), left: second.left }
+}
+
+export async function limitChromium(context: BrowserContext, tab: Page, origin: string, quotaMiB: number): Promise<void> {
+  const session = await context.newCDPSession(tab)
+  await session.send("Storage.overrideQuotaForOrigin", { origin, quotaSize: quotaMiB * 2 ** 20 })
 }
 /** The page, ready to run `lab(arg)`. What it logs goes to `log`. */
 export async function openLab(context: BrowserContext, url: string, log: string[]): Promise<Page> {

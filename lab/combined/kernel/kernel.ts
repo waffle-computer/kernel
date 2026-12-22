@@ -722,9 +722,9 @@ export class Kernel {
     // A Worker that was told to stop is `Dead`, and stays it.
     Atomics.compareExchange(this.words, row + W.State, from, idle ? WorkerState.Idle : WorkerState.Busy)
   }
-  /** This Worker is ready for programs. */
+  /** This Worker is ready for programs, unless it was told to stop while it started. */
   begin(): void {
-    Atomics.store(this.words, WORKER_BASE + this.worker * W.WORDS + W.State, WorkerState.Idle)
+    Atomics.compareExchange(this.words, WORKER_BASE + this.worker * W.WORDS + W.State, WorkerState.Off, WorkerState.Idle)
   }
   setLoad(processes: number): void {
     this.words[WORKER_BASE + this.worker * W.WORDS + W.Load] = processes

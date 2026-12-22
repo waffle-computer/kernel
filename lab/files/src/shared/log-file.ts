@@ -1,13 +1,8 @@
-/** The part of `FileSystemSyncAccessHandle` the log uses. */
-export interface LogFile {
-  read(into: Uint8Array, options: { at: number }): number
-  write(from: Uint8Array, options: { at: number }): number
-  flush(): void
-  getSize(): number
-  truncate(size: number): void
-}
+import type { DiskFile } from "./space.ts"
 
 /**
+ * The log of option 2, which was only ever measured, not mounted. Option 3 has `segment-log.ts`.
+ *
  * An append-only file of chunks. A group of chunks is one commit: it counts only when every chunk up to the
  * one marked last is whole. Each chunk carries this log's random mark, so bytes of an older log that used
  * the same file are never taken for a commit.
@@ -61,12 +56,12 @@ export class LogWriter {
   sequence = 1
 
   constructor(
-    readonly file: LogFile,
+    readonly file: DiskFile,
     readonly mark: readonly [number, number],
   ) {}
 
   /** Start an empty log over whatever the file holds. */
-  static create(file: LogFile, generation: number): LogWriter {
+  static create(file: DiskFile, generation: number): LogWriter {
     const mark = crypto.getRandomValues(new Int32Array(2))
     const log = new LogWriter(file, [mark[0]!, mark[1]!])
     const header = new Int32Array(FILE_HEADER / 4)
@@ -129,61 +124,4 @@ export class LogWriter {
     this.file.flush()
     this.flushMs += performance.now() - started
   }
-}
-
-export interface OpenedLog {
-  readonly generation: number
-  readonly writer: LogWriter
-  /** Whole groups found. */
-  readonly groups: number
-  /** Where the first group ends: in a file that a checkpoint began, that is the whole state at that time. */
-  readonly base: number
-}
-
-/** The generation in a file's header, or -1 when it has none. */
-export function generationOf(file: LogFile): number {
-  const header = new Int32Array(FILE_HEADER / 4)
-  if (file.read(new Uint8Array(header.buffer), { at: 0 }) < FILE_HEADER) return -1
-  return header[0] === FILE_MAGIC && header[4] === checksum(header, 0, 4, 0) ? header[3]! : -1
-}
-
-/** Hand every whole group to `apply` as its chunk bodies, and return a writer that goes on after them. */
-export function openLog(file: LogFile, apply: (bodies: readonly LogBody[]) => void): OpenedLog {
-  const header = new Int32Array(FILE_HEADER / 4)
-  file.read(new Uint8Array(header.buffer), { at: 0 })
-  const writer = new LogWriter(file, [header[1]!, header[2]!])
-  const size = file.getSize()
-  const head = new Int32Array(CHUNK_WORDS)
-  let bodies: LogBody[] = []
-  let at = FILE_HEADER
-  let sequence = 1
-  let groups = 0
-  let base = 0
-  while (at + CHUNK_HEADER <= size) {
-    file.read(new Uint8Array(head.buffer), { at })
-    const length = head[4]!
-    const known = head[0] === CHUNK_MAGIC && head[1] === header[1] && head[2] === header[2] && head[3] === sequence
-    if (!known || length < 0 || length > CHUNK_BODY || at + CHUNK_HEADER + length > size) break
-    const words = new Int32Array((CHUNK_HEADER + length) >> 2)
-    file.read(new Uint8Array(words.buffer), { at })
-    const wanted = words[6]!
-    words[6] = 0
-    if (checksum(words, 0, words.length, header[1]!) !== wanted) break
-    bodies.push({ words: words.subarray(CHUNK_WORDS), at: at + CHUNK_HEADER })
-    at += CHUNK_HEADER + length
-    sequence++
-    if ((head[5]! & ChunkFlag.LAST) === 0) continue
-    apply(bodies)
-    bodies = []
-    groups++
-    if (groups === 1) base = at
-    writer.end = at
-    writer.sequence = sequence
-  }
-  return { generation: header[3]!, writer, groups, base }
-}
-export interface LogBody {
-  readonly words: Int32Array
-  /** Byte offset of the first word in the file. */
-  readonly at: number
 }

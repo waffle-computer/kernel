@@ -1,6 +1,9 @@
 import { FileType, ROOT_INO } from "../store.ts"
 import { DentryField as D, DentryFlag, DIRECT_PAGES, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, OverflowField, PAGE, PAGE_WORDS, PageField as P, PageState } from "./layout.ts"
+import type { SharedDisk } from "./disk.ts"
+import { slotOf } from "./disk.ts"
 import type { SharedStore } from "./shared-store.ts"
+import { ROOT_BLOCKS, SEGMENT_BLOCKS } from "./space.ts"
 
 /** Every broken rule in the shared state. Holds the lock, so other Workers may go on running. */
 export function check(store: SharedStore): string[] {
@@ -148,8 +151,40 @@ function inspect(store: SharedStore): string[] {
     if (dropped) waiting++
     if (!pagesSeen.has(page) && !freePages.has(page) && !dropped) say(`page ${page} lost`)
   }
+  let again = 0
+  for (let page = w[Head.PAGE_AGAIN]!; page !== 0 && again <= at.pages; page = w[at.pageTable + page * P.WORDS + P.AGAIN]!, again++) {
+    if (w[at.pageTable + page * P.WORDS + P.STATE] !== (PageState.DIRTY | PageState.DROPPED) || !dirtyPages.has(page)) say(`page ${page} is not one to take again`)
+  }
+  const unused = Array.from(dirtyPages).filter((page) => (w[at.pageTable + page * P.WORDS + P.STATE]! & PageState.DROPPED) !== 0).length
+  if (again !== unused) say(`${again} pages to take again, want ${unused}`)
   const left = at.pages - 1 - pagesSeen.size - waiting
   if (w[Head.PAGES_LEFT] !== left) say(`${w[Head.PAGES_LEFT]} pages left, want ${left}`)
   if (w[Head.DIRTY_PAGE_COUNT] !== dirtyPages.size) say(`${w[Head.DIRTY_PAGE_COUNT]} dirty pages, list has ${dirtyPages.size}`)
+  return bad
+}
+
+/**
+ * Every broken rule between memory, the disk Worker's own tables and the space it calls free. Only between commits.
+ * `others` counts blocks that a test has taken for itself.
+ */
+export function checkDisk(store: SharedStore, disk: SharedDisk, others = 0): string[] {
+  const { w, at } = store
+  const bad: string[] = []
+  const say = (text: string): void => void (bad.length < 20 && bad.push(text))
+  const owners = new Map<number, string>()
+  for (let ino = 1; ino < at.inodes; ino++) {
+    const r = at.inode + ino * I.WORDS
+    disk.places.each(ino, (index, block) => {
+      if (owners.has(block)) say(`block ${block} is page ${index} of ${ino} and ${owners.get(block)}`)
+      owners.set(block, `page ${index} of ${ino}`)
+      if (w[r + I.MODE] === 0) return
+      const slot = slotOf(w, at, r, index)
+      if (slot !== 0 && w[slot]! < 0 && w[slot] !== -block) say(`page ${index} of ${ino} is at ${-w[slot]!}, saved at ${block}`)
+    })
+  }
+  if (disk.space.contents !== owners.size + ROOT_BLOCKS + others) say(`${disk.space.contents} blocks in use, files have ${owners.size}`)
+  const logs = disk.logSegments()
+  for (const block of owners.keys()) if (logs.has(Math.floor(block / SEGMENT_BLOCKS))) say(`block ${block} lies in a log`)
+  if (disk.space.logs !== logs.size) say(`${disk.space.logs} segments with logs, want ${logs.size}`)
   return bad
 }

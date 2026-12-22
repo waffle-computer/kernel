@@ -14,7 +14,9 @@ let bad = 0
 interface Storm { readonly failures: readonly string[] }
 for (const way of wanted.length > 0 ? wanted : ["stages"]) {
   const lab = await openLab(engine)
-  const limit = Bun.sleep(Number(seconds) * 1000 + 40_000).then(() => Promise.reject(new Error("HANG")))
+  const limit = Bun.sleep(Number(seconds) * 1000 + 40_000).then(async () => {
+    throw new Error(`HANG ${await Promise.race([lab.call("whereabouts"), Bun.sleep(1000)]).catch(String)} ${await Promise.race([lab.call("describe"), Bun.sleep(1000)]).catch(String)}`)
+  })
   try {
     await lab.call("boot", WAYS[way])
     for (const mark of [1, 0.3]) {
@@ -22,13 +24,13 @@ for (const way of wanted.length > 0 ? wanted : ["stages"]) {
       bad += result.failures.length
       console.log(engine, lab.version, way, `marked ${mark}`, JSON.stringify(result))
     }
-    // Whoever waits for the disk when its Worker goes must be told, and so must whoever asks later. The shell goes on.
+    // Whoever waits for the disk when its Worker goes must be told, and so must whoever creates a file later. The shell goes on.
     await lab.call("begin", "i=0; while files record r$i 1 >/dev/null; do i=$((i+1)); done; echo refused; files record later 1; echo more | cat")
     await Bun.sleep(300)
     const lost = await Promise.race([lab.call("killDisk").then(() => "told"), Bun.sleep(5000)])
     await Bun.sleep(500)
     const text = await lab.call<string>("printed")
-    const right = lost === "told" && text.includes("refused\nfsync: I/O error\nmore\nstatus 0")
+    const right = lost === "told" && text.includes("refused\nopen: I/O error\nmore\nstatus 0")
     if (!right) bad++
     console.log(engine, way, "disk Worker ended:", right ? "right" : `WRONG ${lost} ${JSON.stringify(text)} ${await lab.call("whereabouts")}`)
   } catch (error) {

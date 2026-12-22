@@ -335,6 +335,7 @@ export abstract class Host implements Lifecycle {
   protected adoptTask(slot: number): Task {
     const task = new Task(slot, this.kernel.proc(slot, P.Pid))
     this.tasks.set(slot, task)
+    this.files.greet(slot)
     this.kernel.setLoad(this.tasks.size)
     return task
   }

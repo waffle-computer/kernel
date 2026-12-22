@@ -197,7 +197,12 @@ export class CombinedCalls implements Calls<Task> {
       return terminal < 0 ? -ENXIO : kernel.openTerminal(p.slot, terminal, fdBitsAll, (fdflags & FILE_FLAGS) | (access << FILE_ACCESS))
     }
     if (type === FileType.FILE && aux > 0 && access & Access.WRITE) {
-      files.materialize(handle, this.image.bytesOf(aux - 1))
+      const errno = files.materialize(handle, this.image.bytesOf(aux - 1))
+      if (errno < 0) {
+        files.close(handle)
+        this.keepRow(row)
+        return errno
+      }
       aux = 0
     }
     const kind = kindOf(type, aux)

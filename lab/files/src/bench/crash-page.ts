@@ -6,8 +6,8 @@ import { OpenFlag, ROOT_INO } from "../store.ts"
 import { FILES } from "./crash-worker.ts"
 
 const AT = layoutOf({ inodes: 256, dentries: 512, handles: 32, pages: 2048 })
-/** Small, so that new log files are started all the time. */
-const CHECKPOINT = 3 << 20
+/** About two commits. So a new log is being made most of the time, and many kills hit one. */
+const CHECKPOINT = 1 << 11
 
 const ANSWER_MS = 20_000
 const started = (worker: Worker, message: unknown, key: string): Promise<number> =>
@@ -17,6 +17,13 @@ const started = (worker: Worker, message: unknown, key: string): Promise<number>
     worker.onmessage = (e: MessageEvent<Record<string, unknown>>) => (e.data.error ? reject(new Error(String(e.data.error))) : key in e.data && resolve(Number(e.data[key])))
     worker.postMessage(message)
   })
+
+/** A Worker that sleeps may not notice that it was stopped, and would keep the volume. */
+function stop(disk: Worker, memory: SharedArrayBuffer): void {
+  disk.terminate()
+  Atomics.add(new Int32Array(memory), Head.DISK_WAKE, 1)
+  Atomics.notify(new Int32Array(memory), Head.DISK_WAKE)
+}
 
 interface Mounted { memory: SharedArrayBuffer; disk: Worker; mountMs: number; openMs: number; count: number }
 async function mount(name: string): Promise<Mounted> {
@@ -79,24 +86,24 @@ async function rounds(name: string, count: number, budgetMs: number, rows: unkno
     await Promise.race([started(writer, { memory: volume.memory, at: AT, from: volume.count + 1, synced: synced.buffer, syncEvery }, "started"), failed])
     await new Promise((r) => setTimeout(r, 30 + Math.random() * 250))
     // Everything at once, in whatever state it is: the log is all that is left.
-    volume.disk.terminate()
+    stop(volume.disk, volume.memory)
     const reached = Atomics.load(synced, 1)
     writer.terminate()
     lastSynced = Math.max(volume.count, Atomics.load(synced, 0))
     const w = new Int32Array(volume.memory)
-    rows.push({ mountMs: volume.mountMs, openMs: volume.openMs, from: volume.count, reached, synced: lastSynced, commits: w[Head.COMMITS] })
+    rows.push({ mountMs: volume.mountMs, openMs: volume.openMs, from: volume.count, reached, synced: lastSynced, commits: w[Head.COMMITS], newLogs: w[Head.CHECKPOINTS] })
     lostMost = Math.max(lostMost, reached - lastSynced)
     Object.assign(progress, { lastSynced, lostMost })
     console.log(`round ${i} at ${Math.round(performance.now())} ms: open ${Math.round(volume.openMs)}, count ${volume.count}`)
   }
   const last = await mount(name)
-  last.disk.terminate()
+  stop(last.disk, last.memory)
   if (last.count < lastSynced) throw new Error(`at the end: ${last.count} is older than synced ${lastSynced}`)
 }
 
 async function verifyAfterKill(name: string): Promise<unknown> {
   const volume = await mount(name)
-  volume.disk.terminate()
+  stop(volume.disk, volume.memory)
   return { count: volume.count, mountMs: volume.mountMs }
 }
 

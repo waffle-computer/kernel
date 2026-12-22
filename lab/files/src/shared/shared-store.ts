@@ -18,6 +18,21 @@ const TRIES_BEFORE_LOCK = 64
 const load = Atomics.load
 const store = Atomics.store
 
+/**
+ * Changes leave this many pages free, so that a page that is only on disk always finds room, even when all others are
+ * unsaved and the disk is full. A change needs at most three of them at once.
+ */
+const keptForLoads = (at: Layout): number => Math.max(4, at.pages >> 6)
+
+/** One write step may take this many pages. It is half of what can be made free at any time. */
+export const stepPages = (at: Layout): number => Math.min(STEP_PAGES, at.pages >> 4)
+/**
+ * A sixteenth of all pages is only for programs that need few. One that has taken more than `modest` since the last
+ * commit, or wants more than that at once, leaves them. Or a program that streams would make all others wait for the disk.
+ */
+const setAside = (at: Layout): number => at.pages >> 4
+const modest = (at: Layout): number => Math.max(4, at.pages >> 6)
+
 export const ReadMode = { SEQUENCE: "sequence", LOCK: "lock" } as const
 export type ReadMode = (typeof ReadMode)[keyof typeof ReadMode]
 
@@ -115,6 +130,7 @@ export class SharedStore implements Store {
     this.undoCount = 0
     this.namesOpen = false
     this.released = 0
+    this.spared = 0
     // Left over when the last change was undone.
     this.replaced.length = 0
   }
@@ -442,15 +458,48 @@ export class SharedStore implements Store {
     this.set(Head.DIRTY_INODES, ino)
   }
 
+  /** Pages this change must leave to others. */
+  private spared = 0
+  /** Pages this Worker has taken since the commit with this number. */
+  private taken = 0
+  private takenSince = 0
+  /** Before a change that needs about `count` pages. */
+  private plan(count: number): void {
+    const commits = this.w[Head.COMMITS]!
+    if (commits !== this.takenSince) this.taken = 0
+    this.takenSince = commits
+    this.spared = this.taken + count > modest(this.at) ? setAside(this.at) : 0
+  }
+  /** A page for contents, or for a map when `index` is -1. */
   private newPage(ino: number, index: number): number {
-    const page = this.take(Head.PAGE_FREE, Head.PAGE_HIGH, this.at.pageTable, P.WORDS, this.at.pages, P.NEXT)
+    const page = (index < 0 ? 0 : this.pageAgain()) || this.freshPage()
     if (page === 0) return 0
-    this.set(Head.PAGES_LEFT, this.w[Head.PAGES_LEFT]! - 1)
     const r = this.at.pageTable + page * P.WORDS
-    this.set(r + P.STATE, 0)
     this.set(r + P.INODE, ino)
     this.set(r + P.INDEX, index)
     this.set(r + P.PLACE, 0)
+    this.w[r + P.USED] = 0
+    return page
+  }
+  private freshPage(): number {
+    if (this.durable && this.w[Head.PAGES_LEFT]! <= keptForLoads(this.at) + this.spared) return 0
+    const page = this.take(Head.PAGE_FREE, Head.PAGE_HIGH, this.at.pageTable, P.WORDS, this.at.pages, P.NEXT)
+    if (page === 0) return 0
+    this.set(Head.PAGES_LEFT, this.w[Head.PAGES_LEFT]! - 1)
+    this.set(this.at.pageTable + page * P.WORDS + P.STATE, 0)
+    this.taken++
+    return page
+  }
+  /**
+   * An unsaved page that was replaced or cut off. It is still on the dirty list and stays there. Without this, a
+   * program that writes the same pages over and over would fill the cache with pages that nobody has any more.
+   */
+  private pageAgain(): number {
+    const page = this.w[Head.PAGE_AGAIN]!
+    if (page === 0) return 0
+    const r = this.at.pageTable + page * P.WORDS
+    this.set(Head.PAGE_AGAIN, this.w[r + P.AGAIN]!)
+    this.set(r + P.STATE, PageState.DIRTY)
     return page
   }
 
@@ -466,14 +515,22 @@ export class SharedStore implements Store {
     this.set(Head.DIRTY_PAGE_COUNT, this.w[Head.DIRTY_PAGE_COUNT]! + 1)
   }
 
+  /** Note that these pages are in use. One that was just loaded for this very read has to be read once more. */
+  private use(first: number, count: number): void {
+    const w = this.w
+    for (let at = this.at.pageTable + first * P.WORDS + P.USED; count > 0; count--, at += P.WORDS) if (w[at]! <= 0) w[at]!++
+  }
+
   private freePage(page: number): void {
     const w = this.w
     const r = this.at.pageTable + page * P.WORDS
     const state = w[r + P.STATE]!
-    if ((state & (PageState.DIRTY | PageState.FROZEN)) !== 0) {
-      this.set(r + P.STATE, state | PageState.DROPPED)
-      return
+    if (state !== 0) this.set(r + P.STATE, state | PageState.DROPPED)
+    if ((state & PageState.DIRTY) !== 0) {
+      this.set(r + P.AGAIN, w[Head.PAGE_AGAIN]!)
+      this.set(Head.PAGE_AGAIN, page)
     }
+    if (state !== 0) return
     this.set(r + P.PLACE, 0)
     this.set(r + P.NEXT, w[Head.PAGE_FREE]!)
     this.set(Head.PAGE_FREE, page)
@@ -556,6 +613,7 @@ export class SharedStore implements Store {
 
   /** A new inode under the packed name. */
   private add(parent: number, type: number, mode: number): number {
+    if (this.isDiskFull()) return -Errno.NOSPC
     const now = Date.now()
     this.openNames()
     const ino = this.newInode(type, mode, now)
@@ -789,6 +847,7 @@ export class SharedStore implements Store {
       else {
         const from = (this.at.page + page * PAGE_WORDS) * 4 + (at % PAGE)
         into.set(this.bytes.subarray(from, from + n), done)
+        if (this.durable) this.use(page, Math.ceil(((at % PAGE) + n) / PAGE))
       }
       done += n
     }
@@ -802,11 +861,12 @@ export class SharedStore implements Store {
   }
 
   write(handle: number, from: Uint8Array, position: number): number {
-    if (from.length <= STEP_PAGES * PAGE) return this.writeWithRoom(handle, from, position)
+    const most = stepPages(this.at) * PAGE
+    if (from.length <= most) return this.writeWithRoom(handle, from, position)
     // As today, a very long write is several changes. A kill can leave a prefix of it.
     let done = 0
     while (done < from.length) {
-      const n = this.writeWithRoom(handle, from.subarray(done, done + STEP_PAGES * PAGE), position < 0 ? -1 : position + done)
+      const n = this.writeWithRoom(handle, from.subarray(done, done + most), position < 0 ? -1 : position + done)
       if (n < 0) return done > 0 ? done : n
       done += n
     }
@@ -837,9 +897,22 @@ export class SharedStore implements Store {
       if (!crowded) return result
       if (++tries > ROOM_TRIES) return -Errno.NOSPC
       fetched = 0
+      if (this.isStillFull()) return 0 - load(this.w, Head.FULL)
       const errno = this.onSync()
       if (errno < 0) return errno
     }
+  }
+
+  /**
+   * There is no room for more than what is unsaved now, so nothing may be added. The call then asks the disk Worker to
+   * look again, like one that finds no free page, and gets its answer. Calls that take something away just go on.
+   */
+  private isDiskFull(): boolean {
+    return load(this.w, Head.FULL) !== 0
+  }
+  /** Nothing has changed since the disk Worker found it full, so it need not look again. It does so by itself now and then. */
+  private isStillFull(): boolean {
+    return this.isDiskFull() && load(this.w, Head.COMMITTING) === 0 && this.w[Head.FULL_AT] === this.w[Head.CHANGES]
   }
 
   /** Bring `count` pages from `cold` on into memory. */
@@ -852,6 +925,8 @@ export class SharedStore implements Store {
     if (ino === 0) return -Errno.BADF
     if (from.length === 0) return 0
     this.begin()
+    if (this.isDiskFull()) return this.abort(-Errno.NOSPC)
+    this.plan(Math.ceil(from.length / PAGE))
     const r = this.inode(ino)
     const flags = this.w[this.at.handle + handle * H.WORDS + H.FLAGS]!
     const size = this.f[(r + I.SIZE) >> 1]!
@@ -884,11 +959,12 @@ export class SharedStore implements Store {
       const offset = index === first ? start % PAGE : 0
       const at = index * PAGE + offset - start
       const n = Math.min(PAGE - offset, from.length - at)
-      if (old < 0 && (offset > 0 || n < PAGE)) {
+      const whole = offset === 0 && (n === PAGE || index * PAGE + n >= size)
+      // What is replaced entirely need not be fetched first.
+      if (old < 0 && !whole) {
         this.cold = index
         return COLD
       }
-      const whole = offset === 0 && (n === PAGE || index * PAGE + n >= size)
       const page = this.pageFor(ino, index, slot, old, first === last, whole)
       if (page === 0) return -Errno.NOSPC
       const to = (this.at.page + page * PAGE_WORDS) * 4 + offset
@@ -932,7 +1008,10 @@ export class SharedStore implements Store {
 
   /** A page to write into: the old one when it may change in place, else a new one with what must be kept. */
   private pageFor(ino: number, index: number, slot: number, old: number, single: boolean, whole: boolean): number {
-    if (old > 0 && single && (this.w[this.at.pageTable + old * P.WORDS + P.STATE]! & PageState.FROZEN) === 0) return old
+    if (old > 0 && single && (this.w[this.at.pageTable + old * P.WORDS + P.STATE]! & PageState.FROZEN) === 0) {
+      this.use(old, 1)
+      return old
+    }
     const page = this.newPage(ino, index)
     if (page === 0) return 0
     if (!whole) {
@@ -941,6 +1020,7 @@ export class SharedStore implements Store {
       else this.w.fill(0, to, to + PAGE_WORDS)
     }
     this.set(slot, page)
+    if (old > 0 && single) this.use(page, 1)
     if (old > 0) this.replaced.push(old)
     return page
   }
@@ -950,7 +1030,8 @@ export class SharedStore implements Store {
    */
   private readonly replaced: number[] = []
   private freeReplaced(): void {
-    for (const page of this.replaced) this.freePage(page)
+    // The last one freed is the first one taken: like this, pages that lay in a row do so again.
+    for (let i = this.replaced.length - 1; i >= 0; i--) this.freePage(this.replaced[i]!)
     this.replaced.length = 0
   }
 
@@ -975,6 +1056,7 @@ export class SharedStore implements Store {
   private truncateStep(ino: number, size: number): number {
     const r = this.inode(ino)
     this.begin()
+    if (size > this.f[(r + I.SIZE) >> 1]! && this.isDiskFull()) return this.abort(-Errno.NOSPC)
     // Freeing many pages takes several steps; each leaves a shorter, whole file.
     while (Math.ceil(this.f[(r + I.SIZE) >> 1]! / PAGE) - Math.ceil(size / PAGE) > STEP_PAGES) {
       this.cut(ino, (Math.ceil(this.f[(r + I.SIZE) >> 1]! / PAGE) - STEP_PAGES) * PAGE)
@@ -1237,6 +1319,7 @@ export class SharedStore implements Store {
     if (parent < 0) return this.abort(parent)
     this.pack(to, this.leafFrom, this.leafTo)
     if (this.find(parent) !== 0) return this.abort(-Errno.EXIST)
+    if (this.isDiskFull()) return this.abort(-Errno.NOSPC)
     this.openNames()
     if (this.attach(parent, ino) === 0) return this.abort(-Errno.NOSPC)
     const now = Date.now()
@@ -1358,7 +1441,7 @@ export class SharedStore implements Store {
     const w = this.w
     for (;;) {
       const done = load(w, Head.SYNC_DONE)
-      if (done - ticket >= 0) return load(w, Head.SYNC_ERRNO) === 0 ? 0 : -Errno.IO
+      if (load(w, Head.DISK_GONE) !== 0 || done - ticket >= 0) return 0 - load(w, Head.SYNC_ERRNO)
       Atomics.wait(w, Head.SYNC_DONE, done)
     }
   }

@@ -1,8 +1,9 @@
 /** The page: makes the shared memories, starts Workers when they are wanted, and ends them. */
+import { diskLock } from "../files/src/shared/disk-watch.ts"
 import { Head, LAB_SIZES, type Layout, layoutOf } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { auditFiles } from "./audit.ts"
-import { type Burial, type Mortal, Undertaker, whenReleased } from "./burial.ts"
+import { type Burial, takeForGood, Undertaker, whenReleased } from "./burial.ts"
 import type { DiskSetup } from "./disk-worker.ts"
 import { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
@@ -29,8 +30,14 @@ export interface SystemOptions {
   /** How a waiting program waits. With JSPI it suspends, unless this says otherwise. */
   readonly wait?: Wait
 }
-interface Remote extends Mortal {
+interface Remote {
+  readonly worker: Worker
+  /** Its number in the kernel. */
+  readonly number: number
+  readonly lockName: string
+  /** Settled when it can take programs, or was ended before that. */
   readonly ready: Promise<void>
+  settle(): void
 }
 interface Waiting {
   readonly number: number
@@ -91,12 +98,11 @@ export class System {
     const tables = new SharedArrayBuffer(KERNEL_BYTES)
     const memory = new SharedArrayBuffer(at.bytes)
     let disk: Worker | undefined
-    const lock = `disk-${Math.random()}`
-    if (options.volume) disk = await startDisk({ tables, memory, at, name: options.volume, lockName: lock, checkpointAt: options.checkpointAt, napMs: options.diskNapMs ?? DISK_NAP_MS })
+    if (options.volume) disk = await startDisk({ tables, memory, at, name: options.volume, checkpointAt: options.checkpointAt, napMs: options.diskNapMs ?? DISK_NAP_MS })
     else SharedStore.format(memory, at, false)
     const system = new System(tables, memory, at, image, options)
     system.disk = disk
-    if (disk) system.diskLost = system.watchDisk(lock)
+    if (options.volume) system.diskLost = system.watchDisk(diskLock(options.volume))
     installImage(system.files, new SystemImage(image))
     await system.start(HOME)
     for (let number = 1; number < (options.warm ?? 1); number++) await system.start(number)
@@ -118,19 +124,15 @@ export class System {
     if (this.remotes.has(number) || this.burying.has(number)) throw new Error(`number ${number} is taken`)
     const worker = new Worker("/worker.js", { type: "module" })
     const lockName = `${this.run}-${number}-${++this.generation}`
-    let ready = (): void => {}
-    let gone = (): void => {}
-    const remote: Remote = { worker, number, ready: new Promise((resolve) => (ready = resolve)), gone: new Promise((resolve) => (gone = resolve)) }
+    let settle = (): void => {}
+    const ready = new Promise<void>((resolve) => (settle = resolve))
+    const remote: Remote = { worker, number, lockName, ready, settle }
     this.remotes.set(number, remote)
     worker.onerror = (event) => {
       if (this.remotes.get(number) === remote) this.fail(new Error(`Worker ${number}: ${event.message}`), number)
     }
     worker.onmessage = ({ data }: MessageEvent<FromWorker>) => {
-      if ("ready" in data) {
-        // It has its lock by now, so ours is granted when it is gone.
-        void whenReleased(lockName).then(gone)
-        ready()
-      }
+      if ("ready" in data) settle()
       else if ("compiled" in data) this.share(data.compiled, number)
       else this.receive(data)
     }
@@ -150,16 +152,21 @@ export class System {
       if (this.wait === Wait.PARK) this.kernel.wakeWorker(remote.number)
     }
   }
-  /** End a Worker and its programs. `mark` it first, or let it stop anywhere. Its number is free again afterwards. */
+  /**
+   * End a Worker and its programs, also one that is still starting. `mark` it first, or let it stop anywhere. Its
+   * number is free again afterwards.
+   */
   async kill(number: number, mark = true): Promise<Burial> {
     const remote = this.remotes.get(number)!
+    const { worker, lockName } = remote
     this.remotes.delete(number)
     this.fail(new Error(`Worker ${number} was ended`), number)
     this.burying.add(number)
+    remote.settle()
     try {
-      if (mark) return await this.undertaker.condemn(remote)
-      remote.worker.terminate()
-      return await this.undertaker.find(remote)
+      if (mark) return await this.undertaker.condemn({ worker, number, gone: takeForGood(lockName) })
+      worker.terminate()
+      return await this.undertaker.find({ number, gone: takeForGood(lockName) })
     } finally {
       this.burying.delete(number)
     }
@@ -175,7 +182,12 @@ export class System {
     let seen = 0
     while (!this.stopped) {
       const now = Atomics.load(words, G.Demand)
-      if (now !== seen && this.remotes.size + this.burying.size < this.limit) await this.start(this.freeNumber())
+      if (now !== seen && this.remotes.size + this.burying.size < this.limit) {
+        const number = this.freeNumber()
+        await this.start(number)
+        // It was ended before it could take anything, so somebody still needs one.
+        if (!this.remotes.has(number)) continue
+      }
       seen = now
       const waiting = Atomics.waitAsync(words, G.Demand, now)
       if (waiting.async) await Promise.race([waiting.value, new Promise((resolve) => setTimeout(resolve, LOOK_MS))])
@@ -232,7 +244,13 @@ export class System {
 async function startDisk(setup: DiskSetup): Promise<Worker> {
   const worker = new Worker("/disk-worker.js", { type: "module" })
   await new Promise<void>((resolve, reject) => {
-    worker.onmessage = ({ data }: MessageEvent<{ error?: string }>) => (data.error ? reject(new Error(data.error)) : resolve())
+    worker.onmessage = ({ data: { error } }: MessageEvent<{ error?: string }>) => {
+      if (error === undefined) return resolve()
+      // Its Web Lock is free only when it is gone, and that is what everybody is told by.
+      worker.terminate()
+      console.error("disk Worker:", error)
+      reject(new Error(error))
+    }
     worker.onerror = (event) => reject(new Error(event.message))
     worker.postMessage(setup)
   })

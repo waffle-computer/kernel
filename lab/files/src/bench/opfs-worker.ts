@@ -52,6 +52,7 @@ async function run(share: string, budget: number): Promise<unknown> {
     postMessage({ partial: result })
   }
   if (share === "files") await fileCosts(dir, done)
+  else if (share === "places") await placeCosts(dir, done, budget)
   else await commitCosts(dir, done, budget)
   await root.removeEntry(dir.name, { recursive: true })
   return result
@@ -142,6 +143,46 @@ async function commitCosts(dir: FileSystemDirectoryHandle, done: (name: string, 
   done("commit one small change, one flush, space already there (ms)", summary(sample(40, budget / 4, () => ms(() => { append(slot); a.flush() }))))
   a.close()
   meta.close()
+}
+/**
+ * Where a small change should go: all of it at the end of the log, or its 4 KiB block to any place of the same file
+ * and only a note to the log. One flush covers both, because they are one file. Beside them, the usual two flushes.
+ */
+async function placeCosts(dir: FileSystemDirectoryHandle, done: (name: string, value: unknown) => void, budget: number): Promise<void> {
+  const one = await open(await dir.getFileHandle("volume", { create: true }))
+  const other = await open(await dir.getFileHandle("other", { create: true }))
+  const BLOCKS = 16_384
+  const mebibyte = payload(1024 * KIB)
+  for (const file of [one, other]) {
+    for (let i = 0; i < 64; i++) file.write(mebibyte, { at: i * mebibyte.length })
+    file.flush()
+  }
+  const LOG = BLOCKS * 4096
+  let end = LOG
+  const note = payload(304)
+  const long = payload(1328)
+  const block = payload(4 * KIB)
+  const both = payload(4 * KIB + 304)
+  const log = (data: Uint8Array): void => {
+    one.write(data, { at: end })
+    end += data.length
+  }
+  const place = (size: number): number => Math.floor(Math.random() * (BLOCKS - size / 4096)) * 4096
+  const cases: Record<string, () => void> = {
+    "4 KiB, all in the log, one flush": () => { log(both); one.flush() },
+    "4 KiB in its place, note in the log, one flush": () => { one.write(block, { at: place(4096) }); log(note); one.flush() },
+    "4 KiB in its place, flush, note in the log, flush": () => { one.write(block, { at: place(4096) }); one.flush(); log(note); one.flush() },
+    "4 KiB in another file, flush, note in the log, flush": () => { other.write(block, { at: place(4096) }); other.flush(); log(note); one.flush() },
+    "1 MiB in its place, note in the log, one flush": () => { one.write(mebibyte, { at: place(mebibyte.length) }); log(long); one.flush() },
+    "1 MiB in its place, flush, note in the log, flush": () => { one.write(mebibyte, { at: place(mebibyte.length) }); one.flush(); log(long); one.flush() },
+  }
+  const times = Object.fromEntries(Object.keys(cases).map((name) => [name, [] as number[]]))
+  const until = performance.now() + budget
+  // Taken in turns, so a busy moment of the disk falls on all of them.
+  for (let i = 0; i < 200 && (i < 5 || performance.now() < until); i++) for (const name of Object.keys(cases)) times[name]!.push(ms(cases[name]!))
+  for (const name of Object.keys(cases)) done(`${name} (ms)`, summary(times[name]!))
+  one.close()
+  other.close()
 }
 addEventListener("message", (e: MessageEvent<{ share: string; budget: number }>) => {
   run(e.data.share, e.data.budget).then((r) => postMessage({ ok: r }), (error: unknown) => postMessage({ error: String((error as Error).stack ?? error) }))
