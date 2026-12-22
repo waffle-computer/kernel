@@ -1,8 +1,9 @@
 /**
  * Several versions of the prototype in one engine, taking turns, so that they meet the same load. Every output is checked.
  * Usage: bun ab.ts ENGINE OUT.jsonl SECONDS NAME=LAB_DIRECTORY... (AB_CASES names some of the cases, AB_BOOT gives boot options)
+ * A version that was built beforehand, for a machine without the packages, has `dist` and `programs` beside its lab.
  */
-import { appendFileSync } from "node:fs"
+import { appendFileSync, existsSync } from "node:fs"
 import { loadavg } from "node:os"
 import type { Engine, Lab } from "./browsers.ts"
 
@@ -55,6 +56,8 @@ async function script({ name, lab }: Side, text: string, printed: string): Promi
 }
 async function open(argument: string): Promise<Side> {
   const [name, directory] = argument.split("=") as [string, string]
+  // Each version's module reads these once, as it loads.
+  if (existsSync(`${directory}/../dist`)) Object.assign(process.env, { LAB_DIST: `${directory}/../dist`, LAB_PROGRAMS: `${directory}/../programs` })
   const { openLab } = (await import(`${directory}/combined/browsers.ts`)) as typeof import("./browsers.ts")
   const lab = await openLab(engine)
   await lab.call("boot", JSON.parse(process.env.AB_BOOT ?? `{"host":{"spread":"none"}}`))
