@@ -11,6 +11,7 @@ import {
 import type { VfsOpenFile } from "../ofd.js"
 import type { VfsEngine } from "../engine.js"
 import {
+  isServedZoneinfoMount,
   stepMountDotDot,
   traverseMountedChildren,
   type MountNode,
@@ -196,10 +197,10 @@ async function resolvePhysicalReserved(
   path: string,
 ): Promise<DirId | undefined> {
   try {
-    const resolved = await host.resolve(
-      encodePathBytes(path),
-      host.policyFor(caller, true, undefined, true),
-    )
+    const resolved = await host.resolve(encodePathBytes(path), {
+      ...host.policyFor(caller, true, undefined, true),
+      attachedOnly: true,
+    })
     if (resolved.kind !== "existing" || resolved.inode.kind !== NodeKinds.DIRECTORY)
       return undefined
     return { mount: resolved.mount, ino: resolved.inode.ino }
@@ -331,10 +332,7 @@ class StagedNamespaceWalker {
       throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
     }
     if (part === ".") return undefined
-    if (part === "..") {
-      await this.stepUp()
-      return undefined
-    }
+    if (part === "..") return this.stepUp(part)
     const virtualResult = await this.tryVirtualEntry(part)
     if (virtualResult === WalkStep.CONSUMED) return undefined
     if (virtualResult !== undefined) return virtualResult
@@ -412,11 +410,12 @@ class StagedNamespaceWalker {
     return WalkStep.CONSUMED
   }
 
-  private async stepUp(): Promise<void> {
+  private async stepUp(part: string): Promise<WalkOutcome | undefined> {
     if (this.current.prefix === "") {
       this.restart(this.root)
-      return
+      return undefined
     }
+    if (this.current.mount && isServedZoneinfoMount(this.current.mount)) return this.handOver(part)
     if (
       this.current.mount &&
       this.current.ino !== undefined &&
@@ -433,7 +432,7 @@ class StagedNamespaceWalker {
       )
       if (sameDir(this.rootId, parent.mount, parent.inode)) {
         this.restart(this.root)
-        return
+        return undefined
       }
       const record = await parent.mount.driver.getattr(this.ctx.caller, parent.inode)
       this.restart({
@@ -443,10 +442,11 @@ class StagedNamespaceWalker {
         ino: parent.inode,
         record,
       })
-      return
+      return undefined
     }
     const parent = this.parents.pop()
     this.current = parent ?? this.root
+    return undefined
   }
 
   private restart(node: WalkNode): void {
@@ -565,15 +565,22 @@ class StagedNamespaceWalker {
       }
       return undefined
     }
-    if (this.isFinal() && this.current.mount && this.current.ino !== undefined) {
-      const leaf = this.hasTrailingSlash() ? `${part}/` : part
-      return {
-        kind: "physical",
-        dir: { mountId: this.current.mount.id, dirIno: this.current.ino },
-        path: leaf,
-      }
-    }
+    const handedOver = this.handOver(part)
+    if (handedOver) return handedOver
     throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
+  }
+
+  /**
+   * Leaves `part` and all that follows it to the engine's walk from the current directory. That
+   * walk owns what a missing name means: ENOENT, a file to create, or served time zone data.
+   */
+  private handOver(part: string): WalkOutcome | undefined {
+    if (!this.current.mount || this.current.ino === undefined) return undefined
+    return {
+      kind: "physical",
+      dir: { mountId: this.current.mount.id, dirIno: this.current.ino },
+      path: [part].concat(this.pending.slice(this.offset)).join("/"),
+    }
   }
 
   private stepVirtualLocaltime(): WalkOutcome | undefined {

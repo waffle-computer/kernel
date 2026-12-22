@@ -363,7 +363,7 @@ test("kernel init rejects empty mount lists and SharedFilesystem owns default su
     await emptyFs.dispose()
   }
 
-  // Default SharedFilesystem startup mounts /, /tmp (01777), /run (0755), /proc, /dev, /dev/shm, /usr/share/zoneinfo.
+  // Default SharedFilesystem startup mounts /, /tmp (01777), /run (0755), /proc, /dev, /dev/shm.
   const fs = new SharedFilesystem({ storage: "memory", worker: fixture })
   try {
     await fs.ready()
@@ -374,7 +374,6 @@ test("kernel init rejects empty mount lists and SharedFilesystem owns default su
       { at: "/proc", type: "procfs" },
       { at: "/dev", type: "devfs" },
       { at: "/dev/shm", type: "tmpfs" },
-      { at: "/usr/share/zoneinfo", type: "zoneinfofs" },
     ])
     expect(((await fs.stat("/tmp"))?.mode ?? 0) & 0o7777).toBe(0o1777)
     expect(((await fs.stat("/run"))?.mode ?? 0) & 0o7777).toBe(0o755)
