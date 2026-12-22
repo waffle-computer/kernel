@@ -295,8 +295,9 @@ export class CombinedCalls implements Calls<Task> {
     if (flags & FILE_PATH_ONLY || !((flags >> FILE_ACCESS) & access)) return -EBADF
     return file
   }
-  private isShared(file: number): boolean {
-    return this.kernel.fileWord(file, F.Refs) > 1
+  /** Whether somebody else may move the position of `file` at the same time: another process or another thread. */
+  private isShared(p: Task, file: number): boolean {
+    return this.kernel.fileWord(file, F.Refs) > 1 || this.kernel.hasThreads(p.slot)
   }
   /** Whether a short write in several pieces has to arrive as one. */
   isPipe(p: Task, fd: number): boolean {
@@ -315,7 +316,7 @@ export class CombinedCalls implements Calls<Task> {
     switch (kernel.fileWord(file, F.Kind) as FileKind) {
       case FileKind.Regular: {
         files.waiter = p.slot
-        const n = files.readNext(object, into, this.isShared(file))
+        const n = files.readNext(object, into, this.isShared(p, file))
         files.waiter = -1
         return n
       }
@@ -326,10 +327,10 @@ export class CombinedCalls implements Calls<Task> {
       case FileKind.Directory:
         return -EISDIR
       case FileKind.Image: {
-        const at = files.position(object)
-        const bytes = this.image.bytesOf(kernel.fileWord(file, F.Aux) - 1).subarray(at, at + into.length)
+        const all = this.image.bytesOf(kernel.fileWord(file, F.Aux) - 1)
+        const at = files.advance(object, all.length, into.length, this.isShared(p, file))
+        const bytes = all.subarray(at, at + into.length)
         into.set(bytes)
-        files.setPosition(object, at + bytes.length)
         return bytes.length
       }
       case FileKind.Device:
@@ -379,15 +380,7 @@ export class CombinedCalls implements Calls<Task> {
     if (!isStored(kind)) return -ESPIPE
     // As on Linux, `/dev/null` and the like stay at 0.
     if (kind === FileKind.Device) return 0
-    const handle = kernel.fileWord(file, F.Object)
-    const base = this.seekBase(handle, whence)
-    if (base + offset < 0) return -EINVAL
-    if (offset !== 0 || whence !== Whence.CUR) files.setPosition(handle, base + offset)
-    return base + offset
-  }
-  seekBase(handle: number, whence: number): number {
-    if (whence === Whence.SET) return 0
-    return whence === Whence.CUR ? this.files.position(handle) : this.files.size(handle)
+    return files.seek(kernel.fileWord(file, F.Object), offset, whence, this.isShared(p, file))
   }
   private fill(out: Stat): number {
     const { found } = this

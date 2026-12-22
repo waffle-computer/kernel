@@ -29,5 +29,6 @@ export const THREAD_CASES: Cases = [
   own("masked-poll", "ready, handled 0\nInterrupted system call, handled 1\nlate, handled 1, still blocked\n"),
   own("cpu", "own small, process large\n"),
   own("stopped", "speaks 1\nstopped 1 by 19, silent 1\ncontinued 1, speaks 1\nsilent 1, ended 0\nended by 15\nended by 9\n"),
+  own("seeks", "0 lost\n"),
   own("limit", "32 threads, then Resource temporarily unavailable\n"),
 ]

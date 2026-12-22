@@ -512,13 +512,39 @@ static int stopped(void) {
   return 0;
 }
 
+#define PLACES 8
+#define FAR (1 << 26)
+static void *reads_on(void *fd) {
+  char byte;
+  atomic_fetch_add(&ready, 1);
+  while (!atomic_load(&stop)) read(*(int *)fd, &byte, 1);
+  return NULL;
+}
+// A seek that has answered is not undone by a thread that was reading at the same position.
+static int seeks(void) {
+  int lost = 0, fd = open("/tmp/seeks", O_CREAT | O_TRUNC | O_RDWR, 0600);
+  if (ftruncate(fd, (off_t)PLACES * FAR)) return perror("ftruncate"), 1;
+  pthread_t reader = begin(reads_on, &fd);
+  await(1);
+  double end = now(CLOCK_MONOTONIC) + 200;
+  for (int i = 0; now(CLOCK_MONOTONIC) < end; i = (i + 1) % PLACES) {
+    lseek(fd, (off_t)i * FAR, SEEK_SET);
+    for (int look = 0; look < 4; look++) lost += lseek(fd, 0, SEEK_CUR) / FAR != i;
+  }
+  atomic_store(&stop, 1);
+  pthread_join(reader, NULL);
+  unlink("/tmp/seeks");
+  printf("%d lost\n", lost);
+  return 0;
+}
+
 static const struct {
   const char *name;
   int (*run)(void);
 } cases[] = {
   {"join", join}, {"mutex", mutex}, {"late", late}, {"leave", leave}, {"leave-first", leave_first}, {"replace", replace},
   {"first-leaves", first_leaves}, {"wait-for-kill", wait_for_kill}, {"process-signal", process_signal}, {"pending-signal", pending_signal},
-  {"thread-signal", thread_signal}, {"signal-in-wait", signal_in_wait}, {"fork-exec", fork_exec}, {"fork-twice", fork_twice}, {"fork-together", fork_together}, {"masked-poll", masked_poll}, {"cpu", cpu}, {"limit", limit}, {"grow", grow}, {"stopped", stopped},
+  {"thread-signal", thread_signal}, {"signal-in-wait", signal_in_wait}, {"fork-exec", fork_exec}, {"fork-twice", fork_twice}, {"fork-together", fork_together}, {"masked-poll", masked_poll}, {"cpu", cpu}, {"limit", limit}, {"grow", grow}, {"stopped", stopped}, {"seeks", seeks},
 };
 int main(int argc, char **argv) {
   const char *name = argc > 1 ? argv[1] : "";

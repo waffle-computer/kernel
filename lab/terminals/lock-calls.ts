@@ -47,7 +47,7 @@ export function lockImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls
   }
   /** The bytes that a request means, or an errno. */
   function range(handle: number, whence: number): readonly [start: number, end: number] | number {
-    const from = calls.seekBase(handle, whence) + Number(more.start)
+    const from = files.seekBase(handle, whence) + Number(more.start)
     const length = Number(more.length)
     const start = length < 0 ? from + length : from
     const end = length === 0 ? NO_END : Math.max(from, from + length) - 1

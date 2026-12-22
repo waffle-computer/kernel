@@ -3,6 +3,7 @@
  * devices, directories to work in, and waits that stop one program instead of a whole Worker.
  */
 import { BLOCK } from "../abi/calls.ts"
+import { Whence } from "../abi/wire.ts"
 import { Errno, FileType, newStat, OpenFlag, ROOT_INO, type Stat } from "../files/src/store.ts"
 import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
 import { cutToFit, SharedStore, stepPages } from "../files/src/shared/shared-store.ts"
@@ -242,8 +243,28 @@ export class Files extends SharedStore implements Handles {
   position(handle: number): number {
     return this.f64[this.positionAt(handle)]!
   }
-  setPosition(handle: number, to: number): void {
-    this.f64[this.positionAt(handle)] = to
+  /** Moves the position, and answers where it is now. `shared` as in `readNext`. */
+  seek(handle: number, offset: number, whence: number, shared: boolean): number {
+    if (offset === 0 && whence === Whence.CUR) return this.position(handle)
+    if (shared) this.inside.enter()
+    const to = this.seekBase(handle, whence) + offset
+    if (to >= 0) this.f64[this.positionAt(handle)] = to
+    if (shared) this.lock.drop()
+    return to < 0 ? -Errno.INVAL : to
+  }
+  seekBase(handle: number, whence: number): number {
+    if (whence === Whence.SET) return 0
+    return whence === Whence.CUR ? this.position(handle) : this.size(handle)
+  }
+  /** For a file whose `size` bytes are elsewhere: from where to read up to `most` of them. It moves the position. */
+  advance(handle: number, size: number, most: number, shared: boolean): number {
+    if (shared) this.inside.enter()
+    const at = this.positionAt(handle)
+    const from = this.f64[at]!
+    const n = Math.min(size - from, most)
+    if (n > 0) this.f64[at] = from + n
+    if (shared) this.lock.drop()
+    return from
   }
   /** `O_APPEND` can be switched on and off. */
   setAppend(handle: number, on: boolean): void {
@@ -252,7 +273,10 @@ export class Files extends SharedStore implements Handles {
     else Atomics.and(this.w, at, ~OpenFlag.APPEND)
   }
 
-  /** Read at the position and move it. `shared`: another process may do so at the same time. */
+  /**
+   * Read at the position and move it. `shared`: another process or thread may do so at the same time. A position that others move
+   * under the lock is moved under the lock by everybody, or a seek could be lost.
+   */
   readNext(handle: number, into: Uint8Array, shared: boolean): number {
     const target = into.length > LONGEST_READ ? into.subarray(0, LONGEST_READ) : into
     if (shared) return this.readShared(handle, target)
