@@ -271,14 +271,16 @@ export class ThreadParkManager {
   }
 }
 
-/** Report a non-fatal broker diagnostic error without interrupting cleanup. */
+/** Report a broker diagnostic error without interrupting cleanup. */
 export function reportBrokerError(
   onError: ((error: unknown) => void) | undefined,
   error: unknown,
 ): void {
   try {
-    if (onError) onError(error)
-    else reportWithCauses("runtime: process controller failed", error)
+    if (!onError) return reportWithCauses("runtime: process controller failed", error)
+    // The type also admits an async function, whose rejection nothing else would handle.
+    const pending: unknown = onError(error)
+    void Promise.resolve(pending).catch(() => {})
   } catch {
     /* Diagnostics must not interrupt consumer fencing or cleanup. */
   }

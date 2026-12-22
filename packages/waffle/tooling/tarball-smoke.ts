@@ -3,7 +3,7 @@ import { existsSync } from "node:fs"
 import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { NETWORK_ASSETS } from "./build-network.js"
+import { networkConsumerGuest } from "./network-consumer-guest.ts"
 import {
   assertGpuSdkBuildInputs,
   assertWasiLibcBuildInputs,
@@ -222,19 +222,7 @@ async function prepareArchive(
     "dist/browser/worker/process-bindings.js",
     "browser/worker/stdio.ts",
     "dist/browser/worker/stdio.js",
-    "browser/net/network.wasm",
-    "dist/browser/net/network.wasm",
-  ].concat(
-    wasiLibcBuildInputs,
-    gpuSdkBuildInputs,
-    waylandSdkBuildInputs,
-    NETWORK_ASSETS.flatMap((asset) => [`browser/net/${asset}`, `dist/browser/net/${asset}`]),
-    [
-      "browser/net/network.buffer.d.ts",
-      "tooling/network-translator/package.json",
-      "tooling/network-translator/bun.lock",
-    ],
-  )
+  ].concat(wasiLibcBuildInputs, gpuSdkBuildInputs, waylandSdkBuildInputs)
   for (const path of required) {
     if (!existsSync(join(packedRoot, path))) throw new Error(`archive is missing ${path}`)
   }
@@ -302,6 +290,7 @@ async function packedConsumerSuite(
   assertGpuSdkBuildInputs(installedRuntime)
   assertWaylandSdkBuildInputs(installedRuntime)
   await pageRunnerConsumer(consumerDirectory, signal)
+  await networkConsumer(consumerDirectory, signal)
   await frameworkConsumer(consumerDirectory, "packed", signal)
   const nodeScript = `
     for (const specifier of ${JSON.stringify(nodeSpecifiers)}) await import(specifier);
@@ -324,13 +313,6 @@ async function packedConsumerSuite(
     const protocol = await import("@waffle-os/runtime/adapter/net");
     for (const name of ["OK", "TCP_PENDING", "AGAIN", "BADF", "ERROR", "UNSUPPORTED", "CONN_BASE", "FETCH_WINDOW", "MAX_RECORD"])
       if (typeof protocol[name] !== "number") throw new Error("missing packed network protocol constant " + name);
-    const { loadBufferNetworkModule } = await import("./node_modules/@waffle-os/runtime/dist/browser/net/buffer-module.js");
-    const buffer = (await loadBufferNetworkModule()).create();
-    try { if (buffer.call("net_pair") < 1) throw Error("packed translated dynamic import failed"); } finally { buffer.dispose(); }
-    const { loadNetworkModule } = await import("@waffle-os/runtime/network");
-    const network = (await loadNetworkModule()).create();
-    try { if (network.call("net_listen", 40, 23456) !== 23456) throw new Error("packed network failed"); }
-    finally { network.dispose(); }
   `
   await runCommand("node", ["--input-type=module", "--eval", nodeScript], {
     cwd: consumerDirectory,
@@ -386,7 +368,6 @@ function consumerCommand(
       ...process.env,
       NODE_PATH: "",
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1",
-      WAFFLE_NETWORK_PREBUILT: "1",
     },
   })
 }
@@ -713,6 +694,38 @@ async function pageRunnerConsumer(directory: string, signal: AbortSignal): Promi
   )
 }
 
+/** An installed app type-checks the published network types and moves DNS and UDP through them. */
+async function networkConsumer(directory: string, signal: AbortSignal): Promise<void> {
+  const fixture = join(import.meta.dir, "fixtures/network-consumer.ts")
+  await cp(fixture, join(directory, "network-consumer.ts"))
+  await writeFile(join(directory, "network-guest.wasm"), await networkConsumerGuest())
+  await writeFile(
+    join(directory, "network-tsconfig.json"),
+    JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        noEmit: true,
+        skipLibCheck: true,
+        target: "ESNext",
+        module: "ESNext",
+        moduleResolution: "bundler",
+        // The published types are the TypeScript sources, which import each other by .ts name.
+        allowImportingTsExtensions: true,
+        types: ["bun"],
+        lib: ["ESNext", "DOM", "DOM.Iterable"],
+      },
+      files: ["network-consumer.ts"],
+    }),
+  )
+  await consumerCommand(
+    directory,
+    "bun",
+    ["node_modules/typescript/bin/tsc", "-p", "network-tsconfig.json"],
+    signal,
+  )
+  await consumerCommand(directory, "node", ["network-consumer.ts"], signal)
+}
+
 async function frameworkConsumer(
   directory: string,
   phase: string,
@@ -857,12 +870,11 @@ async function sourceInstallParity(
   await frameworkConsumer(consumer, "source", signal)
 }
 
-async function networkInstallParity(
+async function offlinePrepareParity(
   scratch: string,
   packedRoot: string,
   signal: AbortSignal,
 ): Promise<void> {
-  const noTools = join(scratch, "empty-tools")
   const prepared = join(scratch, "prepared-offline")
   await cp(packedRoot, prepared, { recursive: true })
   await runCommand(process.execPath, ["prepare.ts"], {
@@ -870,17 +882,14 @@ async function networkInstallParity(
     signal,
     env: {
       ...process.env,
-      WAFFLE_NETWORK_PREBUILT: "1",
-      WAFFLE_TOOL_CACHE: noTools,
       npm_config_registry: "http://127.0.0.1:1",
       HTTP_PROXY: "http://127.0.0.1:1",
       HTTPS_PROXY: "http://127.0.0.1:1",
     },
   })
-  if (existsSync(noTools)) throw Error("prepared archive provisioned compiler tools")
   // Installing from a prepared archive runs prepare again, which must not change what was packed.
   assertSamePackagePayload(packedRoot, prepared, "Preparing the archive again")
-  console.log("network install: prepared archive verified offline without compiler tools")
+  console.log("prepared archive verified offline")
 }
 
 async function main(): Promise<void> {
@@ -914,7 +923,7 @@ async function main(): Promise<void> {
         ],
         [
           (signal) => isolatedPlaywrightConsumer(scratch, prepared!.archive, signal),
-          (signal) => networkInstallParity(scratch, prepared!.packedRoot, signal),
+          (signal) => offlinePrepareParity(scratch, prepared!.packedRoot, signal),
           (signal) => sourceInstallParity(scratch, prepared!.packedRoot, signal),
           (signal) =>
             packedConsumerSuite(

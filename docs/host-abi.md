@@ -271,6 +271,13 @@ a process owner and run without a memory group or graphics grant. The build tran
   the parent resumes with a negative WASI errno: `ENOMEM` when the browser has no memory left for
   the child, otherwise `EAGAIN`.
 
+The first `fork` in a page downloads `wafflify.wasm`. If that fails, `fork_reserve` returns
+`-EIO` (`-29`), as [a spawn does](#process-admission) when a file it needs cannot be fetched, and
+the page gets [the reason](runtime-startup.md#files-that-fail-to-load-later). Linux has no direct
+equivalent, because its `fork` loads nothing. It keeps `EAGAIN` for a limit and `ENOMEM` for
+memory, and other failures keep their own errno, such as `EPERM` from a security module. `EAGAIN`
+would also make a shell such as Bash wait and fork again for a file that may not exist.
+
 A threaded caller enters signal deferral before reserve. The main thread or any granted
 pthread can call. The process owner admits one attempt per image generation. After capture
 it pauses peer writes while the filesystem clones the committed descriptor table and the
@@ -1116,6 +1123,24 @@ if the guest later closes or renumbers the `/` preopen.
   for a directory that has since been removed still climbs to the parent it had, as on Linux;
   names inside the removed directory return `ENOENT` (44).
 - A lookup that follows more than 40 links returns `ELOOP` (32); 40 is allowed.
+- `ENAMETOOLONG` (37) is for one pathname or link target of more than 4,096 bytes, or one name of
+  more than 255. Links may be longer than that together, and may lead deeper than one pathname can.
+- A file that is loaded when it is first looked up (`filesystem.registerLazyPaths`) is looked up by
+  every name its pathname goes by. When `path_open`, `path_filestat_get` or `runtime_fs.path_probe`
+  finds a name missing, it asks the loader for these, in this order, until the lookup finds
+  something. Only then does it report the file missing or create it.
+  1. The pathname the guest passed. With `/lib -> usr/lib` and `/lib/libz.so -> libz.so.1`, say
+     that is `/lib/libz.so`.
+  2. The name the last final link gives, with links to directories left as they are written:
+     `/lib/libz.so.1`.
+  3. The place without any link: `/usr/lib/libz.so.1`.
+  4. The pathname after each link followed, in that order: the link's target in place of the link,
+     then the names that were left. Here that adds `/usr/lib/libz.so`.
+
+  The loader is asked only for names below a registered prefix, and for each once per lookup. If it
+  fails for one, the others are still tried, and the error is reported if none brings the file. A
+  loaded link adds the names it leads to. `.` and `..` are taken out of a name as text. A guest
+  confined to a directory never makes the loader run for a name outside it.
 - `path_readlink` returns the target exactly as written.
 - Calls that do not follow the last component leave a final link alone: `path_filestat_get` and
   `path_open` without the follow flag (`path_open` then returns `ENOTDIR`, 54, with
@@ -3127,7 +3152,7 @@ export. Sockets may be rebound within the same process with `fd_reopen` or `dup`
 
 | Import                                                   | Socket behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sock_send(fd, iovs, count, flags, out_written)`         | Flags must be zero, otherwise `NOTSUP`. It waits for open and for credit until every byte is accepted. With `FDFLAG_NONBLOCK` it returns what fits, or `AGAIN`. After write shutdown, writes return `PIPE`. A failed connect returns its mapped errno on the first send and `PIPE` on later sends.                                                                                                                                                                                                       |
+| `sock_send(fd, iovs, count, flags, out_written)`         | Flags must be zero, otherwise `NOTSUP`. It waits for open and for credit until every byte is accepted. With `FDFLAG_NONBLOCK` it returns what fits, or `AGAIN`. If the page has no memory, it returns what was accepted, or `NOBUFS`. After write shutdown, writes return `PIPE`. A failed connect returns its mapped errno on the first send and `PIPE` on later sends.                                                                                                                                 |
 | `sock_recv(fd, iovs, count, flags, out_read, out_flags)` | Flag 2 is `RECV_WAITALL`; it reads until full, EOF or error. Nonblocking calls return available partial bytes, or `AGAIN`. `RECV_PEEK` and unknown flags return `NOTSUP`. EOF returns zero bytes. Success writes zero to `out_flags`.                                                                                                                                                                                                                                                                    |
 | `sock_shutdown(fd, how)`                                 | `1` discards and ends local reads without a wire FIN. `2` sends FIN after queued writes. `3` does both. Other values return `INVAL`. Peer FIN still permits writes.                                                                                                                                                                                                                                                                                                                                      |
 | `fd_read`, `fd_write`                                    | Same descriptor I/O without socket flags.                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
@@ -3202,7 +3227,7 @@ a release qualified against the runtime you pin.
 
 The integer covers the guest imports and public family modules that a family can observe. This
 includes Preview 1, `runtime_fs`, `runtime_proc`, `runtime_shm`, the filesystem, process, and
-memory-group services behind them, the network module, and the public program, search, and adapter entries of
+memory-group services behind them, the loopback network, and the public program, search, and adapter entries of
 `@waffle-os/runtime`. It covers signatures, results, errors, readiness, ordering,
 authority, revocation, and lifetime rules.
 
@@ -3998,8 +4023,11 @@ Any other batch containing an absolute name returns `EPERM` before lookup. A sym
 One request keeps the filesystem from serving anyone else, so its work has a limit. The pathnames
 and the targets of all links followed on them may hold 131,072 names, which is what 64 pathnames of
 4,096 bytes can hold without links. A name looked up again, after a lazy path was fetched, counts
-again. A list that needs more returns `ELOOP`, errno 32, and says nothing about a match. One
-`path_filestat_get` per pathname, which has no such limit, still gives the answer.
+again, so a list without links can reach the limit too. The limit is checked before each pathname
+but the first: the one that goes over it is still finished, and can match. If another one follows,
+the call returns `ELOOP`, errno 32, and says nothing about a match. Probing the pathnames one at a
+time, in order, still gives the answer. Those are separate requests, so the tree can change between
+them.
 
 A list that is empty, does not end in a NUL, or holds more than 64
 pathnames returns `EINVAL`, errno 28, as does any other `kind`, before any lookup or write. The
@@ -4322,13 +4350,11 @@ Datagram sockets (`DGRAM`) move one whole datagram per call:
   from external peers arrive with the peer's address, v4-mapped on a dual-stack IPv6 socket.
 - A receive queue holds `SO_RCVBUF` bytes (default 212,992) and at most 256 records, each charged
   its payload plus a 24-byte header and at least 64 bytes. A datagram that does not fit is
-  dropped whole; the sender is not told.
+  dropped whole; the sender is not told. The same happens when the page has no memory for it.
 - Readiness: readable while a record (even empty) or a pending error is queued, writable while
   the socket's committed external datagrams leave room (below), and the error bit for a pending
   error without clearing `SO_ERROR`.
-- If the namespace's network module fails, every datagram socket, bound or not, gets `ENETDOWN`
-  in `SO_ERROR` once and stays readable; its receives return `ENETDOWN` instead of waiting. `listen` and `accept4`
-  return `EOPNOTSUPP`; `shutdown` of an unconnected socket returns `ENOTCONN`.
+- `listen` and `accept4` return `EOPNOTSUPP`; `shutdown` of an unconnected socket returns `ENOTCONN`.
 - WASI `fd_read`, `fd_write`, `sock_recv` and `sock_send` on a datagram socket move one record per
   call. `sock_recv` accepts `RECV_PEEK` and `RECV_WAITALL` and reports `RECV_DATA_TRUNCATED` (`1`)
   in its `roflags` when the record did not fit.
@@ -4354,6 +4380,10 @@ has never connected reports `EPIPE`, as does a stream after `SHUT_WR`. After a T
 first write reports any pending `ECONNRESET` without a signal. Once that error is consumed,
 even an empty write fails with `EPIPE`. An empty pipe write returns 0 even when the last reader
 has closed.
+
+When the page has no memory for a loopback stream's bytes, a write returns the bytes accepted so
+far, or fails with `ENOBUFS` if none were. A blocking write returns too instead of waiting. The
+connection stays usable, and a failed `sendmsg` queues no rights, so the call can be repeated.
 
 On `EPIPE`, kernel socket writes and non-empty pipe writes raise `SIGPIPE` on the main thread,
 subject to the signal mask and disposition. A pipe write whose last reader left after part of its
@@ -4424,8 +4454,8 @@ If `open` throws or rejects, or `closed` settles, the association is gone: its q
 dropped, and the socket gets a pending error that the next call returns and `SO_ERROR` reports
 (`NetConnectError` codes map as for TCP, anything else and a close the socket did not ask for
 are `ECONNRESET`). The next external send opens a new association with the caller's record. The
-socket owns the association: the last close of its descriptors, the namespace's failure and
-runtime disposal abort an open in flight, close the association, and close one that opens late.
+socket owns the association: the last close of its descriptors and runtime disposal
+abort an open in flight, close the association, and close one that opens late.
 Waffle reports no ICMP errors for external peers.
 
 ### Name resolution
@@ -4511,7 +4541,3 @@ Phase 1 fork supports single-threaded, statically linked images with private lin
   - Child-mode terminal triggers (`fork_exit`, successful `exec`, or a child-local terminating signal via `signal` (including mode `9`, `ABORT`), `signal_mask`, or `default_signal`) return `+1` to signal a pending parent landing. Until `fork_restore()` runs, every other host import traps, except `runtime_proc.signal(0, 4)` (`CHECK_FATAL`, which returns `+1` so libc `EPIPE` write/send wrappers can jump to `fork_restore`) and up to 16 internal `runtime_proc.__waffle_fatal` checkpoints inserted by `rewriteInterrupts` on landing function prologues (each still polls the physical outcome so a physical kill unwinds immediately; the 17th checkpoint traps).
   - Refusals in child mode: `spawn`, `inherited_fd`, `access_*`, `setpgid`, `setsid`, `poll` kinds 3/5/7, `path_open_cooperative`, and `runtime_fs.watch_*` return `-ENOSYS` (`ENOSYS` for WASI/fs calls); `waitid`, `wait_job`, `start_status`, `release_start_status`, `probe_process`, `job_of`, `spawn_error(pid != 0)`, and `poll` kinds 2/4/6 return `-ECHILD`; non-self `kill`, `kill_job`, `kill_group`, `getpgid`, and `getsid` return `-EPERM`; POSIX `runtime_fs.fd_lock` returns `ENOLCK` (OFD locks remain allowed); `wasi_snapshot_preview1.proc_exit` traps.
 - `fork_restore()` restores the snapshotted linear memory (zeroing any grown extent and refreshing host views), drops the snapshot charge, exits the child descriptor layer and signal view, and returns the child PID (`> 0`). Calling `fork_restore()` with no pending landing traps.
-
-## Internal network module
-
-The Rust socket module is not a guest import namespace. Its virtual loopback commands and address rules are unchanged by the outbound connector. Trusted embedders use the separate [Network module ABI](network-module.md). Browser instances do not provide OS socket authority.

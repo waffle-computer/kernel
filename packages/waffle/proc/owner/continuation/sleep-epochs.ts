@@ -2,8 +2,9 @@ import type { SleepJoinKey, SleepWait, WakeIdentity } from "../../../core/contro
 import { directoryState, type DirectoryHandle } from "../../directory.js"
 import { epochAdmits } from "../../directory/arbiter.js"
 import { isBootAdmissionOpen } from "../../directory/boot-state.js"
-import { readOutcome } from "../../outcome.js"
+import { claimOutcome, readOutcome } from "../../outcome.js"
 import { signalPending } from "../../signals.js"
+import { ProcessExitKind, type ProcessExit } from "../../types.js"
 import { OwnerControlType as Control, OwnerPageType as Page } from "../message-types.js"
 import type {
   MainRegistration,
@@ -14,6 +15,9 @@ import type { OwnerImage, OwnerRoot } from "../spawn.js"
 import { isLogicalProcessStopped, publishRunState, removeLogicalMember } from "../stop.js"
 import { refuseStartPermit } from "../threads.js"
 import { mainImage } from "./main-image.js"
+
+/** How an awake program ends when its filesystem kernel is lost. */
+const KERNEL_LOST_EXIT = { kind: ProcessExitKind.EXITED, code: 1 } as const
 
 export interface WakeHost {
   post(message: SleepPageMessage): boolean
@@ -157,11 +161,7 @@ export class SleepEpochs {
     const { root, handle, joinKey, sleepId, wait } = record
     const row = directoryState(handle)
     const outcome = readOutcome(row.signals.outcome)
-    if (outcome) {
-      this.drop(record)
-      this.host.post({ type: Page.SLEEP_TERMINATED, joinKey, outcome })
-      return
-    }
+    if (outcome) return this.terminate(record, outcome)
     if (isLogicalProcessStopped(root, handle.pid)) {
       if (record.wake) this.reject(record, false)
       return
@@ -209,6 +209,19 @@ export class SleepEpochs {
     root.ttys.releaseHolds(joinKey.sourceImageKey)
     if (!root.threads?.epochLive(handle.pid, joinKey.generation))
       removeLogicalMember(root, handle.pid, handle.pid, joinKey.generation)
+  }
+
+  private terminate(record: Sleeper, outcome: ProcessExit) {
+    this.drop(record)
+    this.host.post({ type: Page.SLEEP_TERMINATED, joinKey: record.joinKey, outcome })
+  }
+
+  /** No wake can attach to a lost kernel, and a sleeper has no lane that would tell it. */
+  kernelLost() {
+    for (const record of this.records.values()) {
+      const { signals } = directoryState(record.handle)
+      this.terminate(record, claimOutcome(signals.outcome, KERNEL_LOST_EXIT))
+    }
   }
 
   retire(key: number) {

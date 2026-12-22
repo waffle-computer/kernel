@@ -79,9 +79,7 @@ test("Wafflify has one cold producer and validates both build and cache hit befo
   expect(entry.uses).toBe("actions/cache@v4")
   const rust = exactlyOne(producer, (step) => step.with?.targets === wasm)
   expect(rust.with?.toolchain).toBe(toolchain.toolchain.channel)
-  expect(rust.if).toBe(
-    "steps.network-artifact.outputs.cache-hit != 'true' || steps.wafflify-artifact.outputs.cache-hit != 'true'",
-  )
+  expect(rust.if).toBe("steps.wafflify-artifact.outputs.cache-hit != 'true'")
   const compile = exactlyOne(producer, (step) => step.run === build)
   expect(compile.if).toBe("steps.wafflify-artifact.outputs.cache-hit != 'true'")
   const check = exactlyOne(producer, (step) => step.run === verify)
@@ -107,7 +105,7 @@ test("each package preparation and parity job takes the verified Wafflify group 
   const consumers = []
   for (const [name, { steps }] of Object.entries(jobs)) {
     const use = steps.findIndex((step) =>
-      /prepare:package|network-source-smoke\.ts|wafflify-wasm\.test\.ts/.test(step.run ?? ""),
+      /prepare:package|wafflify-wasm\.test\.ts/.test(step.run ?? ""),
     )
     const copies = steps.filter((step) => step.uses === install)
     if (name !== "artifacts") {

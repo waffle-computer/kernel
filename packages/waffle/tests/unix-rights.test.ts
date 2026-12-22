@@ -32,8 +32,8 @@ import {
   NET_DOMAIN_UNIX,
   NET_TYPE_STREAM,
   NET_SCM_MAX_FD,
-  encodeWireSockAddr,
 } from "../browser/net/socket-lane-layout.js"
+import { encodeWireSockAddr } from "../browser/net/wire-sock-addr.js"
 import { createNetHarness, type SocketWorkerRig as Rig } from "./fixtures/n1-socket-harness.js"
 
 const socket = { domain: NET_DOMAIN_UNIX, type: NET_TYPE_STREAM, protocol: 0 }
