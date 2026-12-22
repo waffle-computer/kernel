@@ -6,6 +6,7 @@ import type { Layout } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { CASES } from "../home/cases.ts"
 import { auditFiles } from "./audit.ts"
+import { compile } from "./compile.ts"
 import { sh } from "./driver.ts"
 import { EXEC_CASES } from "./exec-cases.ts"
 import { FILE_CASES } from "./file-cases.ts"
@@ -48,7 +49,7 @@ export async function bootWith(rows: readonly ProgramRow[], fileOf: (id: string)
     spread: Spread.NONE,
     trace,
     askTurn: (turn) => void setImmediate(turn),
-    synthesizer: async () => (source) => synthesize(source).bytes,
+    compile: (id, source, checked) => compile(id, source, (from) => synthesize(from).bytes, checked),
     diagnostic: (text) => process.stderr.write(text),
     ...more,
   })

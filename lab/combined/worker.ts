@@ -13,7 +13,8 @@ import { type HostOptions, Wait } from "./host.ts"
 import { Condemned, Kernel } from "./kernel/kernel.ts"
 import { bufferOf } from "./kernel/memory.ts"
 import { DriverHost, ParkHost } from "./park-host.ts"
-import type { Compiled, Synthesize } from "./program.ts"
+import { compile, type Synthesize } from "./compile.ts"
+import type { Compiled } from "./program.ts"
 import { idleShells, prompts } from "./prompt.ts"
 import { resetCost } from "./reset-cost.ts"
 import { SuspendHost } from "./suspend-host.ts"
@@ -58,6 +59,7 @@ async function loadSynthesizer(): Promise<Synthesize> {
   const synthesize = await loadWafflifyCompanion(new URL("/wafflify.wasm", location.origin))
   return (source) => synthesize(source).bytes
 }
+const synthesized = (): Promise<Synthesize> => (synthesizer ??= loadSynthesizer())
 
 /** Programs that other Workers compiled while this one was starting. */
 const early: Compiled[] = []
@@ -75,14 +77,14 @@ async function start({ memory, at, image, number, lockName, birth, pageLock, opt
   files = new Files(bufferOf(memory), at, number + 1)
   const all: HostOptions = {
     ...options,
-    synthesizer: () => (synthesizer ??= loadSynthesizer()),
+    compile: async (id, source, checked) => compile(id, source, await synthesized(), checked),
     share: (compiled) => post({ compiled }),
     diagnostic: (text) => void (diagnostics += text),
   }
   const programs = new SystemImage(image)
   await versionOf(options.five).load?.()
   const Parked = number === HOME ? DriverHost : ParkHost
-  host = (wait === Wait.PARK ? new Parked(kernel, files, programs, all, await all.synthesizer()) : new SuspendHost(kernel, files, programs, all)) as typeof host
+  host = (wait === Wait.PARK ? new Parked(kernel, files, programs, all, await synthesized()) : new SuspendHost(kernel, files, programs, all)) as typeof host
   for (const compiled of known.concat(early.splice(0))) host.learn(compiled)
   return true
 }

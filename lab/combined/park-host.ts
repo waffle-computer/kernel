@@ -9,7 +9,8 @@ import type { Files } from "./files.ts"
 import { Host, type HostOptions } from "./host.ts"
 import type { Kernel } from "./kernel/kernel.ts"
 import { exited, P } from "./kernel/layout.ts"
-import { host, type Image, type Program, type Snapshot, type Synthesize, whole } from "./program.ts"
+import { compileNow, type Synthesize } from "./compile.ts"
+import { host, type Image, type Program, type Snapshot, whole } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import type { Task } from "./task.ts"
 import { WakeListener } from "./wake-listener.ts"
@@ -125,8 +126,16 @@ export class ParkHost extends Host {
     return program.id >= 0 && this.kernel.hasIdleWorker(program.id)
   }
   protected await(_p: Task, program: Program, bytes: () => Uint8Array): number {
-    this.loadNow(program, bytes(), this.synthesize)
+    this.loadNow(program, bytes())
     return 0
+  }
+  private loadNow(program: Program, bytes: Uint8Array): void {
+    try {
+      this.compiled(program, compileNow(program.id, bytes.slice(), this.synthesize, this.options.checked))
+    } catch (error) {
+      this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
+      program.failed = true
+    }
   }
   protected dispatcher({ place: { seat } }: Image, dispatch: () => number): () => number {
     return () => {
