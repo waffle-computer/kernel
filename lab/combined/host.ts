@@ -1,0 +1,556 @@
+/**
+ * What every Worker does with programs: compile and start them, lend an instance to a forked child, and
+ * give it back. How a program waits is the business of `suspend-host.ts` and `park-host.ts`.
+ */
+import { BLOCK, type ExecRequest, GONE, type SpawnRequest, type StringBlock } from "../abi/calls.ts"
+import { clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
+import { LEAVE } from "../abi/trap.ts"
+import { EACCES, EAGAIN, ENOEXEC, FT_FILE } from "../abi/wire.ts"
+import { FileType, newStat, ROOT_INO } from "../files/src/store.ts"
+import { CombinedCalls, type Lifecycle } from "./calls.ts"
+import type { Files } from "./files.ts"
+import { type JobRequest, Kernel } from "./kernel/kernel.ts"
+import { exited, F, FileKind, Job, NONE, P, Signal, signaled } from "./kernel/layout.ts"
+import { MemoryPool } from "./memories.ts"
+import {
+  adopt, type Compiled, compile, compileNow, forget, type Image, instantiate, isCaptured, makeForkable, makePlace, PAGE, type Place, Program, restore, rewind, save, type Snapshot, type Synthesize,
+} from "./program.ts"
+import type { SystemImage } from "./system-image.ts"
+import { Task } from "./task.ts"
+
+const EXEC_BITS = 0o111
+const FAULT_STATUS = 1
+const CANNOT_START = 126
+const SCRIPT_LINE = 256
+const encoder = new TextEncoder()
+
+/** When a program goes to another Worker instead of the one its parent is in. */
+export enum Spread {
+  /** Never. */
+  NONE = "none",
+  /** When something else here wants to go on. */
+  BUSY = "busy",
+  /** And for every stage of a pipeline. */
+  STAGES = "stages",
+}
+export interface HostOptions {
+  readonly sliceMs?: number
+  /** The same while its parent waits to get the shared instance back. */
+  readonly lentSliceMs?: number
+  /** Look at the clock after this many system calls, or this much data. */
+  readonly meteredCalls?: number
+  readonly spread?: Spread
+  /** How many pages a memory may have grown and still be lent again. */
+  readonly sparePages?: number
+  readonly trace?: (line: string) => void
+  readonly diagnostic?: (text: string) => void
+  /** Tell the other Workers about a program that this one compiled. */
+  readonly share?: (compiled: Compiled) => void
+  /** Ask for a call after a turn of the event loop. Bun handles many port messages in one turn, so it needs another way. */
+  readonly askTurn?: (turn: () => void) => void
+  readonly synthesize: Synthesize
+}
+export interface Counters {
+  forks: number
+  splits: number
+  execs: number
+  suspends: number
+  turns: number
+  /** Programs started in, and shells moved to, another Worker. */
+  sent: number
+  moved: number
+  taken: number
+}
+
+export function block(strings: readonly string[]): StringBlock {
+  let text = ""
+  for (const string of strings) text += `${string}\0`
+  return { bytes: encoder.encode(text), count: strings.length }
+}
+export function environment(env: ExecRequest["env"]): readonly string[] {
+  if (Array.isArray(env)) return env as readonly string[]
+  return Object.entries(env as Record<string, string>).map(([name, value]) => `${name}=${value}`)
+}
+
+export abstract class Host implements Lifecycle {
+  readonly counters: Counters = { forks: 0, splits: 0, execs: 0, suspends: 0, turns: 0, sent: 0, moved: 0, taken: 0 }
+  readonly calls: CombinedCalls
+  readonly memories: MemoryPool
+  readonly meteredCalls: number
+  protected readonly tasks = new Map<number, Task>()
+  protected readonly programs = new Map<string, Program>()
+  protected readonly spread: Spread
+  private readonly stat = newStat()
+  protected abstract readonly placement: Placement<Task>
+  protected abstract readonly entrance: Entrance | undefined
+
+  constructor(readonly kernel: Kernel, readonly files: Files, readonly image: SystemImage, protected readonly options: HostOptions) {
+    this.meteredCalls = options.meteredCalls ?? 256
+    this.spread = options.spread ?? Spread.BUSY
+    this.memories = new MemoryPool(options.sparePages)
+    const calls = new CombinedCalls(kernel, files, image, this)
+    this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls
+  }
+
+  abstract tick(p: Task): number
+  /** Run `image` until it ends, forks, execs or waits, and whatever comes after it. */
+  protected abstract enter(image: Image): void
+  /** Whether another program here could go on now. */
+  protected abstract get crowded(): boolean
+
+  // Programs
+
+  /** Another Worker compiled a program. */
+  learn(compiled: Compiled): void {
+    const program = this.programOf(compiled.id, 0)
+    if (!program.module) this.ready(program, compiled)
+  }
+  private programOf(id: number, version: number, name = ""): Program {
+    const key = version ? `${name}:${version}` : String(id)
+    let program = this.programs.get(key)
+    if (!program) this.programs.set(key, (program = new Program(name || key, id)))
+    return program
+  }
+  private ready(program: Program, compiled: Compiled): void {
+    adopt(program, compiled)
+    if (program.id !== NONE) this.kernel.addModule(program.id)
+    this.wakeWaiting(program)
+  }
+  private wakeWaiting(program: Program): void {
+    for (const slot of program.waiting.splice(0)) this.kernel.wakeProcess(slot)
+  }
+  /** The program in the file that `this.stat` describes. */
+  private find(): Program {
+    const { ino, gid, mtime } = this.stat
+    return gid > 0 ? this.programOf(gid - 1, 0) : this.programOf(NONE, mtime, String(ino))
+  }
+  /** A program of the system image, compiled. */
+  protected async programAt(path: string): Promise<Program> {
+    const errno = this.files.stat(ROOT_INO, path, true, this.stat)
+    if (errno < 0 || this.stat.gid === 0) throw new Error(`no program ${path}: ${errno}`)
+    const { name } = this.image.entries[this.stat.gid - 1]!
+    await this.preload(name)
+    return this.find()
+  }
+  /** Compile without waiting for it. The program's `waiting` processes are woken when it is done. */
+  protected load(program: Program, bytes: Uint8Array): void {
+    if (program.loading) return
+    program.loading = true
+    compile(program.id, bytes.slice(), this.options.synthesize).then((compiled) => this.compiled(program, compiled)).catch((error: unknown) => {
+      this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
+      program.failed = true
+      this.wakeWaiting(program)
+    })
+  }
+  private compiled(program: Program, compiled: Compiled): void {
+    if (program.module) return
+    this.ready(program, compiled)
+    if (program.id !== NONE) this.options.share?.(compiled)
+  }
+  protected loadNow(program: Program, bytes: Uint8Array): void {
+    try {
+      this.compiled(program, compileNow(program.id, bytes.slice(), this.options.synthesize))
+    } catch (error) {
+      this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
+      program.failed = true
+    }
+  }
+  /** Compile a program of the system image before anybody asks for it. */
+  preload(name: string): Promise<void> {
+    const id = this.image.entries.findIndex((entry) => entry.name === name)
+    const program = this.programOf(id, 0)
+    if (program.module) return Promise.resolve()
+    this.load(program, this.image.bytesOf(id))
+    return new Promise((resolve) => {
+      const look = (): void => void (program.module || program.failed ? resolve() : setTimeout(look, 1))
+      look()
+    })
+  }
+  /** `BLOCK` while the program is compiled, for a host whose programs can suspend. */
+  protected abstract await(p: Task, program: Program, bytes: () => Uint8Array): number
+
+  private place(program: Program): Place {
+    return program.spare.pop() ?? makePlace(program, this.calls, this.placement)
+  }
+  /** Bind an image to a process and make its signal handlers callable. */
+  protected occupy(image: Image, p: Task): void {
+    const { seat } = image.place
+    seat.proc = p
+    p.image = image
+    if (seat.dispatch) return
+    const dispatch = image.exports.__waffle_signal_dispatch
+    if (dispatch) seat.dispatch = this.dispatcher(image, dispatch)
+  }
+  protected abstract dispatcher(image: Image, dispatch: () => number): () => number | Promise<number>
+
+  /** An instance for `program`, or undefined when the engine has no room for one. */
+  protected instance(program: Program): Image | undefined {
+    try {
+      return instantiate(program, this.place(program), this.memories, this.entrance)
+    } catch (error) {
+      this.options.diagnostic?.(`${String(error)}\n`)
+      return undefined
+    }
+  }
+  protected launch(p: Task): Image | undefined {
+    const program = p.next!
+    p.next = undefined
+    const image = this.instance(program)
+    if (!image) {
+      p.over = signaled(Signal.KILL)
+      this.finish(p)
+      return undefined
+    }
+    this.occupy(image, p)
+    return image
+  }
+
+  // What a program did when it left its instance
+
+  /** The status it ended with, when it did. `error` is what it threw, or undefined when it returned. */
+  protected outcome(image: Image, error: unknown): void {
+    const p = image.place.seat.proc
+    if (p.over !== undefined || p.next || p.moved) return
+    const signal = this.kernel.proc(p.slot, P.Kill)
+    if (signal !== 0) p.over = signaled(signal)
+    else if (error === undefined) p.over = exited(0)
+    else p.over = this.fault(p, error)
+  }
+  private fault(p: Task, error: unknown): number {
+    if (error === LEAVE) return signaled(Signal.KILL)
+    this.options.diagnostic?.(`process ${p.pid}: ${String(error)}\n`)
+    const overflow = error instanceof RangeError || (error as Error)?.name === "InternalError"
+    return overflow ? signaled(Signal.SEGV) : exited(FAULT_STATUS)
+  }
+  /** The process is over and its memory is free. Now its parent may learn it, and start the next one. */
+  protected finish(p: Task): void {
+    this.tasks.delete(p.slot)
+    this.kernel.setLoad(this.tasks.size)
+    this.kernel.end(p.slot, p.over!)
+  }
+  /**
+   * The process left its instance. Tell the tables, and say which process gets the instance back.
+   * Without one the memory is cleared for the next program first.
+   */
+  protected vacate(image: Image): { readonly p: Task; readonly lender: Snapshot | undefined } {
+    const { seat } = image.place
+    const p = seat.proc
+    clearSeat(seat)
+    p.image = undefined
+    const lender = this.nextLender(image)
+    if (!lender) this.recycle(image)
+    if (p.over !== undefined) this.finish(p)
+    else if (p.moved) this.forgetTask(p)
+    return { p, lender }
+  }
+  protected forgetTask(p: Task): void {
+    this.tasks.delete(p.slot)
+    this.kernel.setLoad(this.tasks.size)
+  }
+  protected nextLender(image: Image): Snapshot | undefined {
+    for (;;) {
+      const lender = image.lenders.pop()
+      if (!lender || !this.calls.gone(lender.proc)) return lender
+      this.bury(lender)
+    }
+  }
+  /** It was killed while its child had its instance. */
+  protected bury(lender: Snapshot): void {
+    forget(lender)
+    lender.proc.over ??= signaled(this.kernel.proc(lender.proc.slot, P.Kill) || Signal.KILL)
+    this.finish(lender.proc)
+  }
+  protected recycle(image: Image): void {
+    const { place, program, exports } = image
+    if (program.shape) this.memories.give(exports.memory, program.shape)
+    place.seat.dispatch = undefined
+    program.spare.push(place)
+  }
+
+  // Fork
+
+  forkReserve(p: Task): number {
+    if (this.kernel.isFull) return -EAGAIN
+    makeForkable(p.image!)
+    return 0
+  }
+  /** The program unwound for `fork`. The child goes on in this instance, and the parent waits for it. */
+  protected lend(image: Image): void {
+    this.counters.forks++
+    const parent = image.place.seat.proc
+    const slot = this.kernel.fork(parent.slot)
+    const saved = save(image, parent, false)
+    if (slot < 0) {
+      parent.forkResult = slot
+      rewind(image, saved.arena)
+      forget(saved)
+      return
+    }
+    const child = this.child(parent, slot)
+    parent.forkResult = child.pid
+    parent.image = undefined
+    image.lenders.push(saved)
+    this.occupy(image, child)
+    rewind(image, saved.arena)
+  }
+  private child(parent: Task, slot: number): Task {
+    const child = this.adoptTask(slot)
+    child.argv = parent.argv
+    child.environ = parent.environ
+    for (const [which, limit] of parent.limits) child.limits.set(which, limit)
+    return child
+  }
+  protected adoptTask(slot: number): Task {
+    const task = new Task(slot, this.kernel.proc(slot, P.Pid))
+    this.tasks.set(slot, task)
+    this.kernel.setLoad(this.tasks.size)
+    return task
+  }
+  protected second(program: Program): Image | undefined {
+    const image = this.instance(program)
+    if (image) makeForkable(image)
+    return image
+  }
+  /** Put a saved process back into an instance. Answers the instance to run. */
+  protected resume(image: Image, snapshot: Snapshot): Image | undefined {
+    const grown = image.place.guest.bytes.length / PAGE > snapshot.pages
+    // Memory cannot shrink, so a parent whose child grew it goes on in an instance of the old size.
+    const home = grown ? this.second(image.program) : image
+    if (!home) {
+      snapshot.proc.over = signaled(Signal.KILL)
+      this.bury(snapshot)
+      return undefined
+    }
+    if (grown) {
+      home.lenders = image.lenders
+      image.lenders = []
+      this.recycle(image)
+    }
+    this.occupy(home, snapshot.proc)
+    restore(home, snapshot)
+    forget(snapshot)
+    return home
+  }
+
+  // Exec
+
+  exec(p: Task, request: ExecRequest): number {
+    const { stat, files } = this
+    const errno = files.stat(this.dirOf(p, request.executable), request.executable, true, stat)
+    if (errno < 0) return errno
+    if (stat.type !== FileType.FILE || !(stat.mode & EXEC_BITS)) return -EACCES
+    const image = stat.gid > 0 ? this.image.bytesOf(stat.gid - 1) : undefined
+    const head = image ?? this.contents(p, request.executable, SCRIPT_LINE)
+    if (typeof head === "number") return head
+    if (!isWasm(head)) return this.script(p, head, request)
+    const program = this.find()
+    if (!program.module) {
+      if (program.failed) return -ENOEXEC
+      const whole = image ?? this.contents(p, request.executable, stat.size)
+      if (typeof whole === "number") return whole
+      const waits = this.await(p, program, () => whole)
+      if (waits !== 0) return waits
+    }
+    this.counters.execs++
+    p.argv = block(request.argv)
+    p.environ = block(environment(request.env))
+    this.kernel.prepareExec(p.slot)
+    if (program.id !== NONE && this.goesAway(p) && this.send(p, program)) return GONE
+    p.next = program
+    return GONE
+  }
+  private dirOf(p: Task, path: string): number {
+    if (path.charCodeAt(0) === 47) return ROOT_INO
+    return this.files.inoOf(this.kernel.fileWord(this.kernel.proc(p.slot, P.Cwd) - 1, F.Object))
+  }
+  private contents(p: Task, path: string, length: number): Uint8Array | number {
+    const handle = this.files.open(this.dirOf(p, path), path, 1024, 0)
+    if (handle < 0) return handle
+    const bytes = new Uint8Array(length)
+    const n = this.files.read(handle, bytes, 0)
+    this.files.close(handle)
+    return n < 0 ? n : bytes.subarray(0, n)
+  }
+  private script(p: Task, head: Uint8Array, request: ExecRequest): number {
+    const first = String.fromCharCode(...head.subarray(0, SCRIPT_LINE)).split("\n", 1)[0]!
+    if (!first.startsWith("#!")) return -ENOEXEC
+    const [interpreter, ...rest] = first.slice(2).trim().split(/\s+/)
+    if (!interpreter) return -ENOEXEC
+    const argv = [interpreter].concat(rest.length > 0 ? rest.join(" ") : [], request.executable, request.argv.slice(1))
+    return this.exec(p, { ...request, executable: interpreter, argv })
+  }
+  /** Whether a program that is about to start should do so in another Worker. */
+  private goesAway(p: Task): boolean {
+    if (this.spread === Spread.NONE) return false
+    return this.crowded || (this.spread === Spread.STAGES && this.isStage(p))
+  }
+  /** Its input or output is a pipe that its parent does not have there. */
+  private isStage(p: Task): boolean {
+    const parent = this.kernel.proc(p.slot, P.Parent)
+    return parent >= 0 && (this.pipedApart(p.slot, parent, 0) || this.pipedApart(p.slot, parent, 1))
+  }
+  private pipedApart(slot: number, parent: number, fd: number): boolean {
+    const { kernel } = this
+    const file = kernel.file(slot, fd)
+    if (file < 0 || file === kernel.file(parent, fd)) return false
+    const kind: FileKind = kernel.fileWord(file, F.Kind)
+    return kind === FileKind.PipeRead || kind === FileKind.PipeWrite
+  }
+  /** Let an idle Worker start the program of `p`. False when there is none. */
+  protected send(p: Task, program: Program, queue = false): boolean {
+    const { kernel } = this
+    if (!queue && !kernel.hasIdleWorker(program.id)) {
+      kernel.demandWorker()
+      return false
+    }
+    const record = pack(p.argv, p.environ)
+    const at = kernel.reserve(p.slot, record.length)
+    if (at === NONE) return false
+    kernel.data(at, record.length).set(record)
+    p.moved = kernel.dispatchJob(p.slot, { kind: Job.Exec, module: program.id, block: at, value: 0, bytes: record.length, arena: 0, from: 0 }, queue)
+    if (p.moved) this.counters.sent++
+    else kernel.releaseBlocks(at, record.length)
+    return p.moved
+  }
+  /** Let an idle Worker go on with a captured process. */
+  protected sendCaptured(program: Program, snapshot: Snapshot, queue: boolean): boolean {
+    const { kernel } = this
+    const { proc: p, bytes, ranges, arena } = snapshot
+    if (!queue && !kernel.hasIdleWorker(program.id)) {
+      kernel.demandWorker()
+      return false
+    }
+    const { from, end } = ranges[0]!
+    const length = end - from
+    const at = kernel.reserve(p.slot, length)
+    if (at === NONE) return false
+    kernel.data(at, length).set(bytes.subarray(0, length))
+    const moved = kernel.dispatchJob(p.slot, { kind: Job.Resume, module: program.id, block: at, value: p.forkResult, bytes: length, arena, from }, queue)
+    if (!moved) {
+      kernel.releaseBlocks(at, length)
+      return false
+    }
+    this.counters.moved++
+    this.forgetTask(p)
+    forget(snapshot)
+    return true
+  }
+  /** Take the next process that was sent here. Answers its instance, ready to run. */
+  protected takeJob(): Image | undefined {
+    for (let slot = this.kernel.nextJob(); slot !== NONE; slot = this.kernel.nextJob()) {
+      const image = this.start(slot, this.kernel.takeJob(slot))
+      if (image) return image
+    }
+    return undefined
+  }
+  private start(slot: number, job: JobRequest): Image | undefined {
+    const { kernel } = this
+    this.counters.taken++
+    const task = this.adoptTask(slot)
+    const program = this.programs.get(String(job.module))!
+    const data = kernel.data(job.block, job.bytes)
+    if (job.kind === Job.Exec) {
+      const [argv, environ] = unpack(data)
+      kernel.finishJob(slot)
+      task.argv = argv
+      task.environ = environ
+      task.next = program
+      return this.launch(task)
+    }
+    const image = this.second(program)
+    if (!image) {
+      task.over = exited(CANNOT_START)
+      this.finish(task)
+      return undefined
+    }
+    const end = job.from + job.bytes
+    task.forkResult = job.value
+    this.occupy(image, task)
+    restore(image, { proc: task, bytes: data, ranges: [{ from: job.from, end }], pages: end / PAGE, arena: job.arena })
+    kernel.finishJob(slot)
+    return image
+  }
+
+  /** `posix_spawn`: a child that starts another program, without a fork. */
+  spawn(p: Task, request: SpawnRequest): number {
+    const { kernel, calls } = this
+    // Load the program while there is no child to undo.
+    const waits = this.loaded(p, request)
+    if (waits !== 0) return waits
+    const slot = kernel.fork(p.slot)
+    if (slot < 0) return slot
+    const child = this.child(p, slot)
+    kernel.setProc(slot, P.Critical, 0)
+    let failed = 0
+    for (const action of request.fileActions ?? []) failed ||= Math.min(0, calls.act(child, action))
+    failed ||= this.exec(child, request)
+    if (failed !== GONE) {
+      child.over = exited(CANNOT_START + 1)
+      kernel.forgetChild(slot)
+      this.finish(child)
+      return failed
+    }
+    if (child.moved) this.forgetTask(child)
+    else this.started(child)
+    return child.pid
+  }
+  /** Start the program of a spawned child while its parent's call is still running. */
+  protected abstract started(child: Task): void
+  private loaded(p: Task, request: SpawnRequest): number {
+    const { stat } = this
+    const errno = this.files.stat(this.dirOf(p, request.executable), request.executable, true, stat)
+    if (errno < 0) return errno
+    if (stat.type !== FileType.FILE || stat.gid === 0) return 0
+    const program = this.find()
+    if (program.module || program.failed) return 0
+    const id = stat.gid - 1
+    return this.await(p, program, () => this.image.bytesOf(id))
+  }
+
+  /** Whether an image stands captured in a fork. */
+  protected captured(image: Image): boolean {
+    return image.place.seat.proc.over === undefined && isCaptured(image)
+  }
+
+  /** One line per process and per Worker, for a hang report. */
+  describe(): string {
+    const local = Array.from(this.tasks.values(), (p) => `${p.slot}: image=${p.image ? p.image.program.name : "-"} waits=${p.resume !== undefined} seen=${p.seen} over=${p.over}`)
+    return [`Worker ${this.kernel.worker}`].concat(this.kernel.describe(), local).join("\n")
+  }
+}
+
+/** Argument and environment strings for another Worker: two counts, two lengths, then the bytes. */
+function pack(argv: StringBlock, environ: StringBlock): Uint8Array {
+  const head = new Int32Array([argv.count, argv.bytes.length, environ.count, environ.bytes.length])
+  const record = new Uint8Array(head.byteLength + argv.bytes.length + environ.bytes.length)
+  record.set(new Uint8Array(head.buffer))
+  record.set(argv.bytes, head.byteLength)
+  record.set(environ.bytes, head.byteLength + argv.bytes.length)
+  return record
+}
+function unpack(data: Uint8Array): [StringBlock, StringBlock] {
+  const bytes = data.slice()
+  const [argc, argBytes, envc, envBytes] = new Int32Array(bytes.buffer, 0, 4) as unknown as [number, number, number, number]
+  const from = 4 * Int32Array.BYTES_PER_ELEMENT
+  return [{ count: argc, bytes: bytes.subarray(from, from + argBytes) }, { count: envc, bytes: bytes.subarray(from + argBytes, from + argBytes + envBytes) }]
+}
+function isWasm(bytes: Uint8Array): boolean {
+  return bytes.length >= 8 && bytes[0] === 0 && bytes[1] === 0x61 && bytes[2] === 0x73 && bytes[3] === 0x6d
+}
+
+const QUIET = new Set(["gone", "deliverable", "spent"])
+function traced(calls: CombinedCalls, worker: number, trace: (line: string) => void): CombinedCalls {
+  return new Proxy(calls, {
+    get(target, name) {
+      const value = Reflect.get(target, name, target) as unknown
+      if (typeof value !== "function" || QUIET.has(String(name))) return value
+      return (p: Task, ...rest: unknown[]) => {
+        const result = (value as (...args: unknown[]) => unknown).call(target, p, ...rest)
+        const shown = rest.map((arg) => (arg instanceof Uint8Array ? `${arg.length}b` : typeof arg === "object" ? "{}" : String(arg)))
+        trace(`${worker}/${p?.slot} ${String(name)}(${shown.join(", ")}) = ${typeof result === "object" ? "{}" : String(result)}\n`)
+        return result
+      }
+    },
+  })
+}
+export { FT_FILE }

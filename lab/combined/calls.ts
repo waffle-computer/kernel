@@ -1,0 +1,705 @@
+/**
+ * The system calls of the joined kernel. Process and descriptor rows are in the kernel's tables, names and
+ * bytes in the file store, and every Worker changes both itself.
+ */
+import {
+  BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, GONE, type PollEntry, type SignalInfo, type SpawnRequest, type Stat, type StringBlock,
+} from "../abi/calls.ts"
+import {
+  Access, ChildCode, EACCES, EAGAIN, EBADF, EINTR, EINVAL, EISDIR, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, ENXIO, EPERM, EPIPE, ESPIPE, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
+} from "../abi/wire.ts"
+import { type DirSink, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
+import type { Files } from "./files.ts"
+import { Disposition, type Kernel, MaskChange, WaitFor } from "./kernel/kernel.ts"
+import { exited, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_PROCS, MAX_SIGNAL, P, Signal as Sig, T } from "./kernel/layout.ts"
+import type { SystemImage } from "./system-image.ts"
+import type { Task } from "./task.ts"
+
+/** `AT_FDCWD` in Waffle's libc. */
+const AT_CWD = -2
+/** How much data costs as much of a program's turn as one call. */
+const BYTES_PER_CALL = 16384
+const RANDOM_CHUNK = 65536
+const EXEC_BITS = 0o111
+const KEPT_ROWS = 16
+const RLIMIT_NPROC = 6
+const RLIMIT_NOFILE = 7
+const UNLIMITED: readonly [number, number] = [Infinity, Infinity]
+const SPACE_CHILD_WAIT = 0x200
+
+export enum Device {
+  NULL = 0x103,
+  ZERO = 0x105,
+  FULL = 0x107,
+  RANDOM = 0x108,
+  URANDOM = 0x109,
+  TTY = 0x500,
+}
+const TERMINAL_RDEV = 0x8800
+enum Ioctl {
+  TCGETS = 0x5401,
+  TCSETS = 0x5402,
+  TCSETSW = 0x5403,
+  TCSETSF = 0x5404,
+  TIOCSCTTY = 0x540e,
+  TIOCGPGRP = 0x540f,
+  TIOCSPGRP = 0x5410,
+  TIOCGWINSZ = 0x5413,
+}
+/** libc's `posix_spawn` flags: the Preview 1 ones above bit 12, the access mode above those. */
+enum LibcOpen {
+  OFLAGS_SHIFT = 12,
+  READ = 0x04000000,
+  WRITE = 0x10000000,
+}
+
+/** Starting and ending programs, which is the Worker's business. */
+export interface Lifecycle {
+  exec(p: Task, request: ExecRequest): number
+  spawn(p: Task, request: SpawnRequest): number
+  forkReserve(p: Task): number
+  /** Whether the program has had its turn. */
+  tick(p: Task): number
+  readonly meteredCalls: number
+}
+
+/** The tables have signals 1 to 31, each at the bit of its number. A guest's mask starts at bit 0. */
+const toBits = (set: bigint): number => Number(set & 0x7fffffffn) << 1
+const fromBits = (bits: number): bigint => BigInt(bits >>> 1)
+
+export class CombinedCalls implements Calls<Task> {
+  private readonly out = new Int32Array(2)
+  private readonly found = newStat()
+  /** Rows this Worker holds for the files it opens next. */
+  private readonly rows: number[] = []
+  /** Calls and data that may still pass before the next look at the clock. */
+  private credit = 0
+  /** Children of this Worker that have ended but not left yet. */
+  leaving = 0
+
+  constructor(
+    readonly kernel: Kernel,
+    readonly files: Files,
+    readonly image: SystemImage,
+    private readonly lifecycle: Lifecycle,
+  ) {
+    kernel.onReleased = (row, inherited) => this.release(row, inherited)
+    files.onWait = (slot) => void kernel.waitForDisk(slot)
+  }
+
+  // Turns
+
+  gone(p: Task): boolean {
+    return p.over !== undefined || this.kernel.proc(p.slot, P.Kill) !== 0
+  }
+  deliverable(p: Task): boolean {
+    return this.kernel.deliverable(p.slot)
+  }
+  spent(p: Task): boolean {
+    if (this.credit > 0) return false
+    this.credit = this.lifecycle.meteredCalls || Infinity
+    return this.lifecycle.tick(p) === BLOCK
+  }
+  tick(p: Task): number {
+    return this.lifecycle.tick(p)
+  }
+
+  // Files of the store and their rows
+
+  private takeRow(): number {
+    if (this.rows.length === 0) this.kernel.holdRows(KEPT_ROWS >> 1, this.rows)
+    return this.rows.pop() ?? -1
+  }
+  private keepRow(row: number): void {
+    this.rows.push(row)
+    if (this.rows.length > KEPT_ROWS) this.kernel.freeRows(this.rows.splice(0, KEPT_ROWS >> 1))
+  }
+  private release(row: number, inherited: boolean): void {
+    const handle = inherited ? this.files.handleOf(row) : this.kernel.fileWord(row, F.Object)
+    if (handle > 0) this.files.close(handle)
+    this.keepRow(row)
+  }
+  /** Before this Worker ends in good order. */
+  returnRows(): void {
+    this.kernel.freeRows(this.rows.splice(0))
+  }
+
+  private cwd(p: Task): number {
+    return this.files.inoOf(this.kernel.fileWord(this.kernel.proc(p.slot, P.Cwd) - 1, F.Object))
+  }
+  private base(p: Task, dirfd: number, path: string): number {
+    if (path.charCodeAt(0) === 47) return ROOT_INO
+    if (dirfd === AT_CWD) return this.cwd(p)
+    const word = this.kernel.fdWord(p.slot, dirfd)
+    if (!word) return -EBADF
+    const file = (word & FD_FILE) - 1
+    if (!isStored(this.kernel.fileWord(file, F.Kind))) return -ENOTDIR
+    return this.files.inoOf(this.kernel.fileWord(file, F.Object))
+  }
+  /** Start with a directory to work in. The host does this for the first program. */
+  enter(slot: number, ino: number, path: string): number {
+    const row = this.takeRow()
+    if (row < 0) return -ENOSPC
+    const handle = this.files.openFor(row, ino, path, OpenFlag.DIRECTORY | OpenFlag.READ, 0)
+    if (handle < 0) {
+      this.keepRow(row)
+      return handle
+    }
+    this.kernel.setCwd(slot, row, handle)
+    return 0
+  }
+  chdir(p: Task, path: string): number {
+    return this.enter(p.slot, this.cwd(p), path)
+  }
+  getcwd(p: Task): string | number {
+    return this.files.pathOf(this.cwd(p))
+  }
+
+  open(p: Task, dirfd: number, path: string, follow: boolean, oflags: number, access: number, fdflags: number, mode: number): number {
+    const dir = this.base(p, dirfd, path)
+    if (dir < 0) return dir
+    return this.openIn(p, dir, path, follow, oflags, access, fdflags, mode)
+  }
+  openIn(p: { readonly slot: number }, dir: number, path: string, follow: boolean, oflags: number, access: number, fdflags: number, mode: number, fdBits = 0): number {
+    const { files, kernel } = this
+    const row = this.takeRow()
+    if (row < 0) return -ENOSPC
+    const flags = (oflags & (Open.CREAT | Open.DIRECTORY | Open.EXCL | Open.TRUNC | Open.PATH))
+      | (access & Access.READ ? OpenFlag.READ : 0) | (access & Access.WRITE ? OpenFlag.WRITE : 0)
+      | (fdflags & FdFlag.APPEND ? OpenFlag.APPEND : 0) | (follow ? 0 : OpenFlag.NOFOLLOW)
+    const handle = files.openFor(row, dir, path, flags, mode & ~kernel.proc(p.slot, P.Umask))
+    if (handle < 0) {
+      this.keepRow(row)
+      return handle
+    }
+    const ino = files.inoOf(handle)
+    const type = files.typeOf(ino)
+    let aux = files.auxOf(ino)
+    const fdBitsAll = fdBits | (oflags & Open.CLOEXEC ? FD_CLOEXEC : 0)
+    if (type === FileType.CHAR && aux === Device.TTY && !(oflags & Open.PATH)) {
+      files.close(handle)
+      this.keepRow(row)
+      const terminal = kernel.proc(p.slot, P.Terminal) - 1
+      return terminal < 0 ? -ENXIO : kernel.openTerminal(p.slot, terminal, fdBitsAll, (fdflags & FILE_FLAGS) | (access << FILE_ACCESS))
+    }
+    if (type === FileType.FILE && aux > 0 && access & Access.WRITE) {
+      files.materialize(handle, this.image.bytesOf(aux - 1))
+      aux = 0
+    }
+    const kind = type === FileType.DIR ? FileKind.Directory : type === FileType.CHAR ? FileKind.Device : aux > 0 ? FileKind.Image : FileKind.Regular
+    const bits = (fdflags & FILE_FLAGS) | (access << FILE_ACCESS) | (oflags & Open.PATH ? FILE_PATH_ONLY : 0)
+    const fd = kernel.openFile(p.slot, row, kind, handle, aux, bits, fdBitsAll)
+    if (fd < 0) {
+      files.close(handle)
+      this.keepRow(row)
+    }
+    return fd
+  }
+  close(p: Task, fd: number): number {
+    return this.kernel.close(p.slot, fd)
+  }
+
+  /** The row behind a descriptor that can be used with `access`, or -EBADF. */
+  private row(p: Task, fd: number, access: number): number {
+    const file = this.kernel.file(p.slot, fd)
+    if (file < 0) return -EBADF
+    const flags = this.kernel.fileWord(file, F.Flags)
+    if (flags & FILE_PATH_ONLY || !((flags >> FILE_ACCESS) & access)) return -EBADF
+    return file
+  }
+  private isShared(file: number): boolean {
+    return this.kernel.fileWord(file, F.Refs) > 1
+  }
+  isPipe(p: Task, fd: number): boolean {
+    const file = this.kernel.file(p.slot, fd)
+    return file >= 0 && (this.kernel.fileWord(file, F.Kind) as FileKind) === FileKind.PipeWrite
+  }
+  read(p: Task, fd: number, into: Uint8Array): number {
+    this.credit -= 1 + into.length / BYTES_PER_CALL
+    const { kernel, files } = this
+    const file = this.row(p, fd, Access.READ)
+    if (file < 0) return file
+    const object = kernel.fileWord(file, F.Object)
+    const nonblocking = (kernel.fileWord(file, F.Flags) & FdFlag.NONBLOCK) !== 0
+    switch (kernel.fileWord(file, F.Kind) as FileKind) {
+      case FileKind.Regular: {
+        files.waiter = p.slot
+        const n = files.readNext(object, into, this.isShared(file))
+        files.waiter = -1
+        return n
+      }
+      case FileKind.PipeRead:
+        return kernel.readPipe(p.slot, object, nonblocking, into)
+      case FileKind.Terminal:
+        return kernel.readPipe(p.slot, kernel.terminalWord(object, T.Input), nonblocking, into)
+      case FileKind.Directory:
+        return -EISDIR
+      case FileKind.Image: {
+        const at = files.position(object)
+        const bytes = this.image.bytesOf(kernel.fileWord(file, F.Aux) - 1).subarray(at, at + into.length)
+        into.set(bytes)
+        files.setPosition(object, at + bytes.length)
+        return bytes.length
+      }
+      case FileKind.Device:
+        return readDevice(kernel.fileWord(file, F.Aux), into)
+    }
+    return -EBADF
+  }
+  write(p: Task, fd: number, from: Uint8Array): number {
+    this.credit -= 1 + from.length / BYTES_PER_CALL
+    const { kernel, files } = this
+    const file = this.row(p, fd, Access.WRITE)
+    if (file < 0) return file
+    const object = kernel.fileWord(file, F.Object)
+    switch (kernel.fileWord(file, F.Kind) as FileKind) {
+      case FileKind.Regular: {
+        files.waiter = p.slot
+        const n = files.writeNext(object, from)
+        files.waiter = -1
+        return n
+      }
+      case FileKind.PipeWrite:
+        return this.writePipe(p, object, file, from)
+      case FileKind.Terminal:
+        return this.writePipe(p, kernel.terminalWord(object, T.Output), file, from)
+      case FileKind.Device:
+        return kernel.fileWord(file, F.Aux) === Device.FULL ? -ENOSPC : from.length
+    }
+    return -EBADF
+  }
+  private writePipe(p: Task, pipe: number, file: number, from: Uint8Array): number {
+    const { kernel } = this
+    const n = kernel.writePipe(p.slot, pipe, (kernel.fileWord(file, F.Flags) & FdFlag.NONBLOCK) !== 0, from)
+    if (n !== -EPIPE) return n
+    kernel.kill(p.pid, Signal.PIPE)
+    return this.gone(p) ? GONE : -EPIPE
+  }
+  seek(p: Task, fd: number, offset: number, whence: number): number {
+    const { kernel, files } = this
+    const file = kernel.file(p.slot, fd)
+    if (file < 0) return -EBADF
+    if (!isStored(kernel.fileWord(file, F.Kind))) return -ESPIPE
+    const handle = kernel.fileWord(file, F.Object)
+    const base = whence === Whence.SET ? 0 : whence === Whence.CUR ? files.position(handle) : files.size(handle)
+    if (base + offset < 0) return -EINVAL
+    if (offset !== 0 || whence !== Whence.CUR) files.setPosition(handle, base + offset)
+    return base + offset
+  }
+  private fill(out: Stat): number {
+    const { found } = this
+    const device = found.type === FileType.CHAR
+    out.dev = 1
+    out.ino = found.ino
+    out.type = found.type
+    out.fifo = false
+    out.mode = found.mode
+    out.nlink = found.nlink
+    out.uid = found.uid
+    out.gid = 0
+    out.size = found.size
+    out.blocks = Math.ceil(found.size / 512)
+    out.rdev = device ? found.gid : 0
+    out.atimeMs = found.atime
+    out.mtimeMs = found.mtime
+    out.ctimeMs = found.ctime
+    return 0
+  }
+  fstat(p: Task, fd: number, out: Stat): number {
+    const { kernel, files } = this
+    const file = kernel.file(p.slot, fd)
+    if (file < 0) return -EBADF
+    const kind: FileKind = kernel.fileWord(file, F.Kind)
+    const object = kernel.fileWord(file, F.Object)
+    if (isStored(kind)) return files.fstat(object, this.found) || this.fill(out)
+    const pipe = kind !== FileKind.Terminal
+    out.dev = 1
+    out.ino = 1 + file
+    out.type = pipe ? FT_UNKNOWN : FT_CHAR
+    out.fifo = pipe
+    out.mode = 0o600
+    out.nlink = 1
+    out.uid = out.gid = 0
+    out.size = pipe ? kernel.held(object) : 0
+    out.blocks = 0
+    out.rdev = pipe ? 0 : TERMINAL_RDEV + object
+    out.atimeMs = out.mtimeMs = out.ctimeMs = 0
+    return 0
+  }
+  fdstat(p: Task, fd: number, out: FdStat): number {
+    // libc asks for the rights of the current directory before it opens a relative path.
+    if (fd === AT_CWD) {
+      out.type = FT_DIR
+      out.flags = 0
+      out.access = Access.READ | Access.WRITE
+      return 0
+    }
+    const { kernel, files } = this
+    const file = kernel.file(p.slot, fd)
+    if (file < 0) return -EBADF
+    const kind: FileKind = kernel.fileWord(file, F.Kind)
+    const flags = kernel.fileWord(file, F.Flags)
+    out.type = isStored(kind) ? files.typeOf(files.inoOf(kernel.fileWord(file, F.Object))) : kind === FileKind.Terminal ? FT_CHAR : FT_UNKNOWN
+    out.flags = flags & FILE_FLAGS
+    out.access = (flags >> FILE_ACCESS) & (Access.READ | Access.WRITE)
+    return 0
+  }
+  setFlags(p: Task, fd: number, flags: number): number {
+    const { kernel } = this
+    const file = kernel.file(p.slot, fd)
+    if (file < 0) return -EBADF
+    if (isStored(kernel.fileWord(file, F.Kind))) this.files.setAppend(kernel.fileWord(file, F.Object), (flags & FdFlag.APPEND) !== 0)
+    kernel.setFileWord(file, F.Flags, (kernel.fileWord(file, F.Flags) & ~FILE_FLAGS) | flags)
+    return 0
+  }
+  truncate(p: Task, fd: number, size: number): number {
+    const file = this.row(p, fd, Access.WRITE)
+    if (file < 0 || (this.kernel.fileWord(file, F.Kind) as FileKind) !== FileKind.Regular) return -EINVAL
+    return this.files.truncate(this.kernel.fileWord(file, F.Object), size)
+  }
+  setTimes(p: Task, fd: number, atimeMs: number | undefined, mtimeMs: number | undefined): number {
+    const file = this.kernel.file(p.slot, fd)
+    if (file < 0 || !isStored(this.kernel.fileWord(file, F.Kind))) return -EBADF
+    return this.files.utimes(this.kernel.fileWord(file, F.Object), atimeMs ?? NaN, mtimeMs ?? NaN)
+  }
+  /** Directory entries after `cookie`, until `sink` is full. */
+  list(p: Task, fd: number, cookie: number, sink: DirSink): number {
+    const file = this.kernel.file(p.slot, fd)
+    if (file < 0) return -EBADF
+    if ((this.kernel.fileWord(file, F.Kind) as FileKind) !== FileKind.Directory) return -ENOTDIR
+    return this.files.readdir(this.kernel.fileWord(file, F.Object), cookie, sink)
+  }
+  readdir(p: Task, fd: number, cookie: number, out: DirEntry): number {
+    let count = 0
+    const result = this.list(p, fd, cookie, (name, ino, type, next) => {
+      if (count++ > 0) return false
+      out.name = name
+      out.ino = ino
+      out.type = type
+      out.next = next
+      return true
+    })
+    return result < 0 ? result : Math.min(count, 1)
+  }
+  preopen(p: Task, fd: number): string | undefined {
+    return this.kernel.fdWord(p.slot, fd) & FD_PREOPEN ? "/" : undefined
+  }
+  dup(p: Task, fd: number, target: number, exact: boolean, cloexec: boolean): number {
+    return this.kernel.dup(p.slot, fd, target, exact, cloexec)
+  }
+  cloexec(p: Task, fd: number, mode: number): number {
+    const word = this.kernel.fdWord(p.slot, fd)
+    if (!word) return -EBADF
+    if (mode === 2) return word & FD_CLOEXEC ? 1 : 0
+    return this.kernel.setCloexec(p.slot, fd, mode === 1)
+  }
+  pipe(p: Task, flags: number): number {
+    const pair = this.kernel.pipe(p.slot, (flags & 1) !== 0)
+    return typeof pair === "number" ? pair : pair[0] | (pair[1] << 16)
+  }
+  ioctl(p: Task, fd: number, request: number, arg: number, view: DataView): number {
+    const { kernel } = this
+    const file = kernel.file(p.slot, fd)
+    if (file < 0) return -EBADF
+    if ((kernel.fileWord(file, F.Kind) as FileKind) !== FileKind.Terminal) return -ENOTTY
+    const terminal = kernel.fileWord(file, F.Object)
+    const termios = kernel.termios(terminal)
+    switch (request) {
+      case Ioctl.TCGETS:
+        new Uint8Array(view.buffer, arg, termios.length).set(termios)
+        return 0
+      case Ioctl.TCSETS:
+      case Ioctl.TCSETSW:
+      case Ioctl.TCSETSF:
+        termios.set(new Uint8Array(view.buffer, arg, termios.length))
+        return 0
+      case Ioctl.TIOCSCTTY:
+        kernel.setProc(p.slot, P.Terminal, terminal + 1)
+        return 0
+      case Ioctl.TIOCGPGRP:
+        view.setInt32(arg, kernel.terminalWord(terminal, T.Foreground), true)
+        return 0
+      case Ioctl.TIOCSPGRP:
+        kernel.setTerminalWord(terminal, T.Foreground, view.getInt32(arg, true))
+        return 0
+      case Ioctl.TIOCGWINSZ:
+        view.setUint16(arg, kernel.terminalWord(terminal, T.Rows), true)
+        view.setUint16(arg + 2, kernel.terminalWord(terminal, T.Columns), true)
+        view.setUint32(arg + 4, 0, true)
+        return 0
+    }
+    return -EINVAL
+  }
+  poll(p: Task, entries: readonly PollEntry[], deadlineMs: number): number {
+    const ready = this.kernel.poll(p.slot, entries, performance.now() >= deadlineMs)
+    if (ready === BLOCK) p.deadline = deadlineMs
+    return ready
+  }
+
+  // Saving
+
+  /** `BLOCK` until everything that was changed before this call is on the disk. */
+  sync(p: Task): number {
+    const { files } = this
+    if (!files.isDurable) return 0
+    if (p.ticket === 0) {
+      if (files.isClean()) return 0
+      p.ticket = files.askSync()
+    }
+    const result = files.synced(p.ticket, p.slot)
+    if (result !== BLOCK) p.ticket = 0
+    return result
+  }
+  fsync(p: Task, fd: number): number {
+    const file = this.kernel.file(p.slot, fd)
+    if (file < 0) return -EBADF
+    return isStored(this.kernel.fileWord(file, F.Kind)) ? this.sync(p) : -EINVAL
+  }
+
+  // Paths
+
+  stat(p: Task, dirfd: number, path: string, follow: boolean, out: Stat): number {
+    const dir = this.base(p, dirfd, path)
+    if (dir < 0) return dir
+    return this.files.stat(dir, path, follow, this.found) || this.fill(out)
+  }
+  access(p: Task, dirfd: number, path: string, mode: number, follow: boolean): number {
+    const dir = this.base(p, dirfd, path)
+    if (dir < 0) return dir
+    const errno = this.files.stat(dir, path, follow, this.found)
+    if (errno < 0) return errno
+    return mode & 1 && this.found.type !== FileType.DIR && !(this.found.mode & EXEC_BITS) ? -EACCES : 0
+  }
+  mkdir(p: Task, dirfd: number, path: string, mode: number): number {
+    const dir = this.base(p, dirfd, path)
+    return dir < 0 ? dir : this.files.mkdir(dir, path, mode & ~this.kernel.proc(p.slot, P.Umask))
+  }
+  rmdir(p: Task, dirfd: number, path: string): number {
+    const dir = this.base(p, dirfd, path)
+    return dir < 0 ? dir : this.files.rmdir(dir, path)
+  }
+  unlink(p: Task, dirfd: number, path: string): number {
+    const dir = this.base(p, dirfd, path)
+    return dir < 0 ? dir : this.files.unlink(dir, path)
+  }
+  rename(p: Task, fromFd: number, from: string, toFd: number, to: string): number {
+    const source = this.base(p, fromFd, from)
+    if (source < 0) return source
+    const target = this.base(p, toFd, to)
+    return target < 0 ? target : this.files.rename(source, from, target, to)
+  }
+  link(p: Task, fromFd: number, from: string, _follow: boolean, toFd: number, to: string): number {
+    const source = this.base(p, fromFd, from)
+    if (source < 0) return source
+    const target = this.base(p, toFd, to)
+    return target < 0 ? target : this.files.link(source, from, target, to)
+  }
+  symlink(p: Task, target: string, dirfd: number, path: string): number {
+    const dir = this.base(p, dirfd, path)
+    return dir < 0 ? dir : this.files.symlink(target, dir, path)
+  }
+  readlink(p: Task, dirfd: number, path: string): string | number {
+    const dir = this.base(p, dirfd, path)
+    return dir < 0 ? dir : this.files.readlink(dir, path)
+  }
+  chmod(p: Task, dirfd: number, path: string, _follow: boolean, mode: number): number {
+    const dir = this.base(p, dirfd, path)
+    return dir < 0 ? dir : this.files.chmod(dir, path, mode & 0o7777)
+  }
+  umask(p: Task, mask: number): number {
+    const old = this.kernel.proc(p.slot, P.Umask)
+    if (mask !== old) this.kernel.setProc(p.slot, P.Umask, mask)
+    return old
+  }
+
+  // Processes
+
+  argv(p: Task): StringBlock {
+    return p.argv
+  }
+  environ(p: Task): StringBlock {
+    return p.environ
+  }
+  pid(p: Task): number {
+    return p.pid
+  }
+  ppid(p: Task): number {
+    const parent = this.kernel.proc(p.slot, P.Parent)
+    return parent < 0 ? 1 : this.kernel.proc(parent, P.Pid)
+  }
+  private slotOf(p: Task, pid: number): number {
+    return pid === 0 || pid === p.pid ? p.slot : this.kernel.find(pid)
+  }
+  getpgid(p: Task, pid: number): number {
+    const slot = this.slotOf(p, pid)
+    return slot < 0 ? -71 : this.kernel.proc(slot, P.Group)
+  }
+  setpgid(p: Task, pid: number, pgid: number): number {
+    if (pgid < 0) return -EINVAL
+    const slot = this.slotOf(p, pid)
+    if (slot < 0 || (slot !== p.slot && this.kernel.proc(slot, P.Parent) !== p.slot)) return -71
+    this.kernel.setProc(slot, P.Group, pgid || this.kernel.proc(slot, P.Pid))
+    return 0
+  }
+  kill(p: Task, pid: number, signal: number): number {
+    if (signal < 0 || signal > MAX_SIGNAL) return -EINVAL
+    if (pid === 1) return signal === 0 ? 0 : -EPERM
+    const result = this.kernel.kill(pid || p.pid, signal)
+    return this.gone(p) ? GONE : result
+  }
+  killGroup(p: Task, pgid: number, signal: number): number {
+    if (signal < 0 || signal > MAX_SIGNAL) return -EINVAL
+    const result = this.kernel.killGroup(pgid || this.kernel.proc(p.slot, P.Group), signal)
+    return this.gone(p) ? GONE : result
+  }
+  exit(p: Task, code: number): number {
+    p.over ??= exited(code)
+    return GONE
+  }
+  waitid(p: Task, idtype: number, id: number, options: number, out: ChildEvent): number {
+    if (!(options & (WaitOption.EXITED | WaitOption.STOPPED | WaitOption.CONTINUED))) return -EINVAL
+    const which = idtype === WaitId.PID ? WaitFor.Pid : idtype === WaitId.PGID ? WaitFor.Group : WaitFor.Any
+    const result = this.kernel.wait(p.slot, which, id, !(options & WaitOption.NOHANG), this.out, (options & WaitOption.NOWAIT) !== 0)
+    if (result < 0) return result
+    const status = this.out[1]!
+    out.pid = this.out[0]!
+    out.code = out.pid === 0 ? 0 : codeOf(status)
+    out.status = out.pid === 0 ? 0 : valueOf(status)
+    return 0
+  }
+  sleep(p: Task, deadlineMs: number): number {
+    if (performance.now() >= deadlineMs) return 0
+    p.deadline = deadlineMs
+    return this.kernel.blockUntil(p.slot)
+  }
+  exec(p: Task, request: ExecRequest): number {
+    return this.lifecycle.exec(p, request)
+  }
+  spawn(p: Task, request: SpawnRequest): number {
+    return this.lifecycle.spawn(p, request)
+  }
+  forkReserve(p: Task): number {
+    return this.lifecycle.forkReserve(p)
+  }
+  forkResume(p: Task): number {
+    return p.forkResult
+  }
+  /** One `posix_spawn` file action, in the child. */
+  act(p: Task, action: FileAction): number {
+    switch (action.kind) {
+      case "open":
+        return this.openAt(p, action)
+      case "close":
+        return this.close(p, action.fd)
+      case "dup2":
+        if (action.oldFd === action.newFd) return this.cloexec(p, action.newFd, 0)
+        return this.dup(p, action.oldFd, action.newFd, true, false)
+      case "chdir":
+        return this.chdir(p, action.path)
+    }
+  }
+  private openAt(p: Task, { fd, path, oflags, mode }: FileAction & { kind: "open" }): number {
+    const access = (oflags & LibcOpen.READ ? Access.READ : 0) | (oflags & LibcOpen.WRITE ? Access.WRITE : 0)
+    const opened = this.open(p, AT_CWD, path, true, (oflags >> LibcOpen.OFLAGS_SHIFT) & 0xf, access, oflags & FdFlag.APPEND, mode)
+    if (opened < 0 || opened === fd) return opened
+    const moved = this.dup(p, opened, fd, true, false)
+    this.close(p, opened)
+    return moved
+  }
+  getLimit(p: Task, which: number): readonly [number, number] {
+    const { kernel } = this
+    if (which === RLIMIT_NOFILE) return [kernel.proc(p.slot, P.FileLimit) || MAX_FDS, kernel.proc(p.slot, P.FileLimitHard) || MAX_FDS]
+    if (which === RLIMIT_NPROC) return [MAX_PROCS, MAX_PROCS]
+    return p.limits.get(which) ?? UNLIMITED
+  }
+  setLimit(p: Task, which: number, soft: number, hard: number): number {
+    if (soft > hard) return -EINVAL
+    if (hard > this.getLimit(p, which)[1]) return -EPERM
+    if (which !== RLIMIT_NOFILE) {
+      p.limits.set(which, [soft, hard])
+      return 0
+    }
+    this.kernel.setProc(p.slot, P.FileLimit, soft)
+    this.kernel.setProc(p.slot, P.FileLimitHard, hard)
+    return 0
+  }
+
+  // Signals
+
+  signal(p: Task, signal: number, mode: number): number {
+    const { kernel } = this
+    if (signal < 1 || signal > Signal.MAX) return -EINVAL
+    // The tables have no room for real-time signals, and nothing sends them.
+    const real = signal <= MAX_SIGNAL
+    switch (mode & SignalMode.MASK) {
+      case SignalMode.DEFAULT:
+      case SignalMode.IGNORE:
+      case SignalMode.HANDLE: {
+        const result = real ? kernel.dispose(p.slot, signal, mode & SignalMode.MASK as number, (mode & SPACE_CHILD_WAIT) !== 0) : 0
+        return this.gone(p) ? GONE : result
+      }
+      case SignalMode.RAISE:
+        return real ? this.kill(p, p.pid, signal) : -ENOSYS
+      case SignalMode.QUERY:
+        return real ? kernel.disposition(p.slot, signal) : Disposition.Default
+      case SignalMode.CRITICAL_ENTER:
+        kernel.critical(p.slot, 1)
+        return 0
+      case SignalMode.CRITICAL_EXIT:
+      case SignalMode.CRITICAL_EXIT_DISPATCH:
+        kernel.critical(p.slot, -1)
+        return this.gone(p) ? GONE : 0
+      case SignalMode.ABORT:
+        p.over ??= signal
+        return GONE
+      case SignalMode.CHECK_FATAL:
+        return 0
+    }
+    return -EINVAL
+  }
+  signalMask(p: Task): bigint {
+    return fromBits(this.kernel.proc(p.slot, P.Blocked))
+  }
+  setSignalMask(p: Task, how: number, set: bigint): number {
+    if (how > MaskChange.Set) return -EINVAL
+    this.kernel.changeMask(p.slot, how, toBits(set))
+    return this.gone(p) ? GONE : 0
+  }
+  suspendSignals(p: Task, set: bigint | undefined): number {
+    const result = this.kernel.suspend(p.slot, set === undefined ? undefined : toBits(set))
+    return this.gone(p) ? GONE : result
+  }
+  endSuspend(p: Task): number {
+    this.kernel.endSuspend(p.slot)
+    return this.gone(p) ? GONE : -EINTR
+  }
+  claim(p: Task, out: SignalInfo): number {
+    const signal = this.kernel.claimSignal(p.slot)
+    out.code = out.pid = out.status = 0
+    if (signal !== (Sig.CHLD as number)) return signal
+    const status = this.kernel.proc(p.slot, P.ChildStatus)
+    out.pid = this.kernel.proc(p.slot, P.ChildPid)
+    out.code = codeOf(status)
+    out.status = valueOf(status)
+    return signal
+  }
+}
+
+/** The low 7 bits of a status word are the signal that ended the process. */
+const signalOf = (status: number): number => status & 0x7f
+const codeOf = (status: number): number => (signalOf(status) ? ChildCode.KILLED : ChildCode.EXITED)
+const valueOf = (status: number): number => signalOf(status) || (status >> 8) & 0xff
+
+function readDevice(rdev: number, into: Uint8Array): number {
+  if (rdev === Device.NULL) return 0
+  if (rdev !== Device.RANDOM && rdev !== Device.URANDOM) {
+    into.fill(0)
+    return into.length
+  }
+  for (let at = 0; at < into.length; at += RANDOM_CHUNK) {
+    const chunk = new Uint8Array(Math.min(RANDOM_CHUNK, into.length - at))
+    into.set(crypto.getRandomValues(chunk), at)
+  }
+  return into.length
+}
+export { EAGAIN }

@@ -1,0 +1,137 @@
+/**
+ * The imports of `lab/abi` with the few that the joined kernel answers in another way: a short write to a
+ * pipe in several pieces is one write, directories are listed straight into the guest, and files can be synced.
+ */
+import { BLOCK, GONE } from "../abi/calls.ts"
+import { type GuestImport, makeImports } from "../abi/imports.ts"
+import { type BlockingImport, type Placement, Restart, type Seat } from "../abi/placement.ts"
+import { EFAULT, EINTR, type Guest, writeByteString, writeU64 } from "../abi/wire.ts"
+import type { CombinedCalls } from "./calls.ts"
+import { PIPE_BUF } from "./kernel/layout.ts"
+import type { Task } from "./task.ts"
+
+const IOVEC_BYTES = 8
+const DIRENT_BYTES = 24
+/** Reused for writes in pieces. Nothing in it outlives the call. */
+const joined = new Uint8Array(PIPE_BUF)
+
+export function makeGuestImports(
+  wanted: readonly GuestImport[], seat: Seat<Task>, guest: Guest, calls: CombinedCalls, placement: Placement<Task>,
+): WebAssembly.Imports {
+  const imports = makeImports(wanted, seat, guest, calls, placement) as Record<string, Record<string, WebAssembly.ImportValue>>
+  const code = (result: number): number => (result < 0 && result !== BLOCK && result !== GONE ? -result : result)
+
+  /** The length of a write in several pieces that a pipe must take as one, or 0. */
+  function pieces(iovs: number, count: number): number {
+    if (count < 2 || !guest.holds(iovs, count * IOVEC_BYTES)) return 0
+    const { view } = guest
+    let total = 0
+    let used = 0
+    for (let i = 0; i < count; i++) {
+      const length = view.getUint32(iovs + i * IOVEC_BYTES + 4, true)
+      total += length
+      if (length > 0) used++
+    }
+    return used > 1 && total <= PIPE_BUF ? total : 0
+  }
+  function gather(iovs: number, count: number): boolean {
+    const { view, bytes } = guest
+    let at = 0
+    for (let i = 0; i < count; i++) {
+      const from = view.getUint32(iovs + i * IOVEC_BYTES, true)
+      const length = view.getUint32(iovs + i * IOVEC_BYTES + 4, true)
+      if (!guest.holds(from, length)) return false
+      joined.set(bytes.subarray(from, from + length), at)
+      at += length
+    }
+    return true
+  }
+  function write(fd: number, iovs: number, count: number, out: number): number {
+    iovs >>>= 0
+    const total = seat.progress === 0 ? pieces(iovs, count) : 0
+    if (total === 0 || !calls.isPipe(seat.proc, fd)) return scattered(fd, iovs, count, out)
+    if (!gather(iovs, count)) return EFAULT
+    const n = calls.write(seat.proc, fd, joined.subarray(0, total))
+    if (n < 0) return code(n)
+    guest.view.setUint32(out >>> 0, n, true)
+    return 0
+  }
+  /** As in `lab/abi`: each piece until it is all written, with what was moved kept on the seat. */
+  function scattered(fd: number, iovs: number, count: number, out: number): number {
+    let skip = seat.progress
+    for (let i = 0; i < count; i++) {
+      const at = iovs + i * IOVEC_BYTES
+      if (!guest.holds(at, IOVEC_BYTES)) return EFAULT
+      const from = guest.view.getUint32(at, true)
+      const length = guest.view.getUint32(at + 4, true)
+      if (skip >= length && (length > 0 || count > 1)) {
+        skip -= length
+        continue
+      }
+      if (!guest.holds(from, length)) return EFAULT
+      const errno = writeAll(fd, from + skip, length - skip)
+      skip = 0
+      if (errno === BLOCK || errno === GONE) return errno
+      if (errno !== 0) return seat.progress > 0 ? endWrite(out) : errno
+    }
+    return endWrite(out)
+  }
+  function writeAll(fd: number, from: number, length: number): number {
+    do {
+      const n = calls.write(seat.proc, fd, guest.bytes.subarray(from, from + length))
+      if (n < 0) return code(n)
+      seat.progress += n
+      from += n
+      length -= n
+    } while (length > 0)
+    return 0
+  }
+  function endWrite(out: number): number {
+    guest.view.setUint32(out >>> 0, seat.progress, true)
+    seat.progress = 0
+    return 0
+  }
+
+  const scratch = new Uint8Array(DIRENT_BYTES)
+  const fields = new DataView(scratch.buffer)
+  function readdir(fd: number, buf: number, len: number, cookie: bigint, used: number): number {
+    buf >>>= 0
+    len >>>= 0
+    if (!guest.holds(buf, len)) return EFAULT
+    const { bytes, view } = guest
+    let at = 0
+    const found = calls.list(seat.proc, fd, Number(cookie), (name, ino, type, next) => {
+      writeU64(fields, 0, next)
+      writeU64(fields, 8, ino)
+      fields.setUint32(16, name.length, true)
+      fields.setUint32(20, type, true)
+      // The last entry is cut where the buffer ends, which tells libc to ask again.
+      bytes.set(at + DIRENT_BYTES <= len ? scratch : scratch.subarray(0, len - at), buf + at)
+      at += DIRENT_BYTES
+      if (at < len) writeByteString(name, bytes, buf + at, Math.min(name.length, len - at))
+      at += name.length
+      return at < len
+    })
+    if (found < 0) return -found
+    view.setUint32(used >>> 0, Math.min(at, len), true)
+    return 0
+  }
+
+  const waits = (arity: number, call: BlockingImport["call"], restart: Restart, interrupted: BlockingImport["call"]): BlockingImport => ({ arity, call, restart, interrupted })
+  const never = (): number => EINTR
+  const own: Readonly<Record<string, () => WebAssembly.ImportValue>> = {
+    "wasi_snapshot_preview1.fd_write": () => placement.blocking(seat, waits(4, write, Restart.SYS, (_fd, _iovs, _count, out) => (seat.progress > 0 ? endWrite(out) : EINTR))),
+    "wasi_snapshot_preview1.fd_sync": () => placement.blocking(seat, waits(1, (fd) => code(calls.fsync(seat.proc, fd)), Restart.NOINTR, never)),
+    "wasi_snapshot_preview1.fd_datasync": () => placement.blocking(seat, waits(1, (fd) => code(calls.fsync(seat.proc, fd)), Restart.NOINTR, never)),
+    "runtime_fs.sync": () => placement.blocking(seat, waits(0, () => calls.sync(seat.proc), Restart.NOINTR, never)),
+    "wasi_snapshot_preview1.fd_readdir": () => {
+      const call = readdir as WebAssembly.ImportValue
+      return placement.plain ? placement.plain(seat, call, "iiiIi") : call
+    },
+  }
+  for (const { module, name } of wanted) {
+    const make = own[`${module}.${name}`]
+    if (make) imports[module]![name] = make()
+  }
+  return imports
+}

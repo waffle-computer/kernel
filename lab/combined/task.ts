@@ -1,0 +1,39 @@
+/** What a Worker keeps about a process that lives in it. Everything others may need is in the shared tables. */
+import type { StringBlock } from "../abi/calls.ts"
+import type { Image, Program } from "./program.ts"
+
+export const NO_STRINGS: StringBlock = { bytes: new Uint8Array(0), count: 0 }
+
+export class Task {
+  argv = NO_STRINGS
+  environ = NO_STRINGS
+  /** The image that runs this process, or would if it were not lent to a child. */
+  image: Image | undefined
+  /** Set by a successful `exec`, until the old image has left. */
+  next: Program | undefined
+  /** Its exit status, once it has ended. The tables learn it when its memory is free again. */
+  over: number | undefined
+  /** It goes on in another Worker. */
+  moved = false
+  /** What `fork` returns in this process. */
+  forkResult = 0
+
+  /** How to resume it. */
+  resume: (() => void) | undefined
+  /** Its wake word when it began to wait. */
+  seen = 0
+  timer: ReturnType<typeof setTimeout> | undefined
+  /** When its wait ends by itself, on the `performance.now()` clock. */
+  deadline = Infinity
+  /** It gave way at a loop check, and goes on after a turn of the event loop. */
+  yielding = false
+  /** Signal handlers that are running on stacks of their own. */
+  handlers = 0
+  /** The process of the code around the kernel, which runs no program. */
+  outside = false
+  /** The `sync` it waits for, or 0. */
+  ticket = 0
+  readonly limits = new Map<number, readonly [number, number]>()
+
+  constructor(readonly slot: number, readonly pid: number) {}
+}

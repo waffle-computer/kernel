@@ -1,0 +1,250 @@
+// The whole kernel is one fixed SharedArrayBuffer. Offsets are in 32-bit words.
+export const WORD_BYTES = 4
+export const BLOCK_BYTES = 65536
+export const MAX_PROCS = 128
+/** Words of a bit mask with one bit per process. */
+export const MASK_WORDS = MAX_PROCS / 32
+export const MAX_WORKERS = 64
+/** The page and the disk Worker take the lock too, as two more owners. */
+export const PAGE_OWNER = MAX_WORKERS
+export const DISK_OWNER = MAX_WORKERS + 1
+export const OWNERS = MAX_WORKERS + 2
+export const MAX_FDS = 64
+export const MAX_FILES = 1024
+export const MAX_PIPES = 64
+export const MAX_BLOCKS = 96
+export const MAX_TERMINALS = 4
+export const JOURNAL_WORDS = 512
+export const NONE = -1
+
+/** Global words. The lock has a cache line of its own. */
+export enum G {
+  Lock = 0,
+  NextPid = 16,
+  Uses = 17,
+  Demand = 32,
+  /** How many Workers cannot get a Wasm memory at the moment. */
+  Starving = 33,
+  Deaths = 48,
+  LocksRecovered = 49,
+  UpdatesUndone = 50,
+  WordsUndone = 51,
+  /** Processes that wait for the disk Worker, one bit each. */
+  DiskWait = 52,
+  WORDS = 64,
+}
+
+/** One process. The wake word sits on its own cache line. */
+export enum P {
+  State = 0,
+  Pid = 1,
+  Parent = 2,
+  Group = 3,
+  Worker = 4,
+  Status = 5,
+  Kill = 6,
+  Pending = 7,
+  Blocked = 8,
+  Caught = 9,
+  Ignored = 10,
+  Umask = 11,
+  Job = 12,
+  JobBlock = 13,
+  JobModule = 14,
+  JobValue = 15,
+  Wake = 16,
+  JobBytes = 17,
+  JobArena = 18,
+  JobFrom = 19,
+  /** The mask to put back after `sigsuspend`, and whether one is running. */
+  SavedMask = 20,
+  Suspended = 21,
+  Critical = 22,
+  /** The child that ended last, for the handler's `siginfo`. */
+  ChildPid = 23,
+  ChildStatus = 24,
+  NoChildWait = 25,
+  /** The open directory it works in, as a file number plus one. */
+  Cwd = 26,
+  /** Its terminal, plus one. */
+  Terminal = 27,
+  /** Soft and hard limit of descriptors. Zero stands for `MAX_FDS`. */
+  FileLimit = 28,
+  FileLimitHard = 29,
+  Fds = 32,
+  WORDS = 32 + MAX_FDS,
+}
+export enum ProcState {
+  Free = 0,
+  Ready = 1,
+  Running = 2,
+  Zombie = 3,
+}
+export enum Job {
+  None = 0,
+  /** Start `JobModule` with the arguments in `JobBlock`. */
+  Exec = 1,
+  /** Continue a captured image from the memory in `JobBlock`, with `JobValue` as fork's result. */
+  Resume = 2,
+}
+
+/** An open file description. */
+export enum F {
+  Kind = 0,
+  Refs = 1,
+  Flags = 2,
+  Object = 3,
+  /** A device number, or the number of a program in the system image plus one. */
+  Aux = 4,
+  /** For `Held`: the Worker that is opening or closing it. */
+  Worker = 5,
+  WORDS = 8,
+}
+export enum FileKind {
+  Free = 0,
+  PipeRead = 1,
+  PipeWrite = 2,
+  Terminal = 4,
+  /** From here on, `Object` is a handle of the file store. */
+  Regular = 5,
+  Directory = 6,
+  Device = 7,
+  /** A file whose bytes are in the system image. */
+  Image = 8,
+  /**
+   * A Worker is opening or closing a store handle for this row. The handle names the row as its owner, so
+   * whoever ends that Worker finds it, whether it had been made already or not.
+   */
+  Held = 9,
+}
+export const isStored = (kind: FileKind): boolean => kind >= FileKind.Regular && kind < FileKind.Held
+
+/** A pipe. Head and tail only grow. */
+export enum I {
+  State = 0,
+  Readers = 1,
+  Writers = 2,
+  Head = 3,
+  Tail = 4,
+  Block = 5,
+  /** Capacity, a power of two. */
+  Bytes = 6,
+  /** Processes that wait, one bit each. */
+  ReadWait = 8,
+  WriteWait = 12,
+  WORDS = 16,
+}
+
+/** A terminal: two pipes to whoever draws it, and what `ioctl` reads and writes. */
+export enum T {
+  /** 1 when in use. */
+  State = 0,
+  Input = 1,
+  Output = 2,
+  Foreground = 3,
+  Rows = 4,
+  Columns = 5,
+  Termios = 8,
+  WORDS = 32,
+}
+export const TERMIOS_WORDS = 15
+
+export enum W {
+  State = 0,
+  Wake = 1,
+  ModulesLow = 2,
+  ModulesHigh = 3,
+  Used = 4,
+  Condemned = 5,
+  /** Wasm pages the Worker can still reach, and pages it has let go since it started. */
+  Pages = 6,
+  Dropped = 7,
+  /** How many memories those are. Chromium allows 125 per page. */
+  Memories = 8,
+  /** Processes that live there, for the choice of the least loaded one. */
+  Load = 9,
+  WORDS = 16,
+}
+export enum WorkerState {
+  Off = 0,
+  Idle = 1,
+  Busy = 2,
+  Dead = 3,
+}
+
+export const PROC_BASE = G.WORDS
+export const FILE_BASE = PROC_BASE + MAX_PROCS * P.WORDS
+export const PIPE_BASE = FILE_BASE + MAX_FILES * F.WORDS
+export const WORKER_BASE = PIPE_BASE + MAX_PIPES * I.WORDS
+export const BLOCK_BASE = WORKER_BASE + MAX_WORKERS * W.WORDS
+export const JOURNAL_BASE = BLOCK_BASE + MAX_BLOCKS
+export const TERMINAL_BASE = JOURNAL_BASE + OWNERS * JOURNAL_WORDS
+const TABLE_WORDS = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
+export const DATA_BASE = Math.ceil((TABLE_WORDS * WORD_BYTES) / BLOCK_BYTES) * BLOCK_BYTES
+export const KERNEL_BYTES = DATA_BASE + MAX_BLOCKS * BLOCK_BYTES
+
+/** A descriptor word: the file number plus one, and flags above it. */
+export const FD_FILE = 0xffff
+export const FD_CLOEXEC = 1 << 16
+export const FD_PREOPEN = 1 << 17
+
+/** An open file's flags word: descriptor flags below, the access mode above. */
+export const FILE_ACCESS = 8
+export const FILE_FLAGS = (1 << FILE_ACCESS) - 1
+/** Opened with `O_PATH`: only good for names. */
+export const FILE_PATH_ONLY = 1 << 12
+export enum Access {
+  Read = 1,
+  Write = 2,
+}
+
+/** Lock word: the owner plus one, and this bit when somebody may be asleep on it. */
+export const LOCK_WAITERS = 1 << 30
+export const LOCK_OWNER = LOCK_WAITERS - 1
+
+export const PIPE_BYTES = BLOCK_BYTES
+export const PIPE_BUF = 4096
+
+/** Negative results are errnos. This one says the caller has to park and ask again. */
+export const WOULD_BLOCK = -0x1_0000
+
+/** WASI errno values. */
+export enum Errno {
+  ACCES = 2,
+  AGAIN = 6,
+  BADF = 8,
+  CHILD = 12,
+  FAULT = 21,
+  INTR = 27,
+  INVAL = 28,
+  ISDIR = 31,
+  MFILE = 33,
+  NOENT = 44,
+  NOMEM = 48,
+  NOEXEC = 45,
+  NOSYS = 52,
+  NOTDIR = 54,
+  NOTTY = 59,
+  PIPE = 64,
+  ROFS = 69,
+  SPIPE = 70,
+  SRCH = 71,
+}
+export enum Signal {
+  KILL = 9,
+  SEGV = 11,
+  PIPE = 13,
+  CHLD = 17,
+  CONT = 18,
+  STOP = 19,
+  TSTP = 20,
+  TTIN = 21,
+  TTOU = 22,
+  URG = 23,
+  WINCH = 28,
+}
+/** The tables hold signals 1 to 31, each as the bit of its number. */
+export const MAX_SIGNAL = 31
+/** Exit status word: code in bits 8 to 15, or a signal number in the low 7 bits. */
+export const exited = (code: number) => (code & 255) << 8
+export const signaled = (signal: number) => signal

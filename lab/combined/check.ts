@@ -1,0 +1,78 @@
+/** Run shell commands on the joined kernel under Bun, in one Worker without a disk, and compare their output. */
+import { readFile } from "node:fs/promises"
+import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.ts"
+import { LAB_SIZES, layoutOf } from "../files/src/shared/layout.ts"
+import { SharedStore } from "../files/src/shared/shared-store.ts"
+import { CASES } from "../home/cases.ts"
+import { auditFiles } from "./audit.ts"
+import { sh } from "./driver.ts"
+import { Files } from "./files.ts"
+import { Spread } from "./host.ts"
+import { Kernel } from "./kernel/kernel.ts"
+import { KERNEL_BYTES } from "./kernel/layout.ts"
+import { SuspendHost } from "./suspend-host.ts"
+import { installImage, loadImage, type ProgramRow, SystemImage } from "./system-image.ts"
+
+const DIR = "/work/reports/waffle-speed/harness-scoreboard/.cache/programs/programs-v0.0.43"
+const WAFFLIFY = new URL("file:///work/worktrees/waffle/redesign-home/packages/waffle/dist/interrupt/wafflify.wasm")
+const HANG_MS = 8000
+
+export async function boot(trace?: (line: string) => void): Promise<SuspendHost> {
+  const manifest = JSON.parse(await readFile(`${DIR}/manifest.json`, "utf8")) as { programs: ProgramRow[] }
+  const image = new SystemImage(await loadImage(manifest.programs, async (id) => new Uint8Array(await readFile(`${DIR}/${id}.wasm`))))
+  const at = layoutOf(LAB_SIZES)
+  const memory = new SharedArrayBuffer(at.bytes)
+  SharedStore.format(memory, at, false)
+  const files = new Files(memory, at, 1)
+  installImage(files, image)
+  const synthesize = await loadWafflifyCompanion(WAFFLIFY)
+  const host = new SuspendHost(new Kernel(new SharedArrayBuffer(KERNEL_BYTES), 0), files, image, {
+    spread: Spread.NONE,
+    trace,
+    askTurn: (turn) => void setImmediate(turn),
+    synthesize: (source) => synthesize(source).bytes,
+    diagnostic: (text) => process.stderr.write(text),
+  })
+  host.open()
+  return host
+}
+
+if (import.meta.main) {
+  const lines: string[] = []
+  const host = await boot(process.env.TRACE ? (line) => void lines.push(line) : undefined)
+  const scripts = process.argv.slice(2)
+  const cases = scripts.length > 0 ? scripts.map((script) => [script, undefined, 0] as const) : CASES
+  let bad = 0
+  for (const [script, out, status = 0] of cases) {
+    const hang = setTimeout(() => {
+      console.log(lines.slice(-60).join(""), "HANG", script, host.describe())
+      process.exit(1)
+    }, HANG_MS)
+    lines.length = 0
+    const got = await sh(host, script)
+    clearTimeout(hang)
+    const wrong = auditFiles(host.kernel, host.files).concat(host.kernel.audit())
+    if (out === undefined) console.log(JSON.stringify(got))
+    if (wrong.length === 0 && (out === undefined || (got.out === out && got.status === status))) continue
+    bad++
+    console.log(lines.join(""), "BAD", JSON.stringify(script), JSON.stringify(got), "expected", JSON.stringify(out), wrong)
+  }
+  console.log(`${cases.length - bad} of ${cases.length} right`, JSON.stringify(host.counters), JSON.stringify(host.kernel.counts()))
+  if (process.env.LOOP) await time(host, process.env.LOOP)
+  process.exit(bad)
+}
+
+/** Milliseconds per command in a shell loop, with the empty loop taken off. */
+async function time(host: SuspendHost, command: string): Promise<void> {
+  const count = 200
+  const script = (body: string): string => `i=0; while [ $i -lt ${count} ]; do ${body}; i=$((i+1)); done; echo $i`
+  const times: number[] = []
+  for (let i = 0; i < 20; i++) {
+    const empty = await sh(host, script(":"))
+    const full = await sh(host, script(`${command} >/dev/null`))
+    if (full.out !== `${count}\n`) throw new Error(JSON.stringify(full))
+    times.push((full.ms - empty.ms) / count)
+  }
+  times.sort((a, b) => a - b)
+  console.log(command, "median", times[10]!.toFixed(4), "ms, fastest", times[0]!.toFixed(4))
+}
