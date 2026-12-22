@@ -146,6 +146,8 @@ export interface BrowserGlobals extends Partial<Record<BrowserName, unknown>> {
   readonly navigator?: object
   /** How code that the program imports as it runs arrives. */
   readonly importScript?: ImportScript
+  /** What a Worker hears its owner's messages on. */
+  readonly scope?: SimMessagePort
 }
 
 /** Holds its target for good: when the engine's own lets go is up to its collector. */
@@ -166,15 +168,19 @@ class SilentRegistry {
   }
 }
 
+/** The one global that a Worker sets, to hear its owner. */
+const ON_MESSAGE: GlobalName = "onmessage"
+
 /**
  * `globalThis` as a program sees it: the same names, and an error for any other. Under a symbol a
  * program may keep something of its own there, such as the mark of the one runtime of a page.
  */
-function globalObject(bindings: Bindings): object {
+function globalObject(bindings: Bindings, scope: SimMessagePort | undefined): object {
   const own = Object.create(null) as Record<symbol, unknown>
   const lookUp = (name: PropertyKey): unknown => {
     if (typeof name === "symbol") return own[name]
     if (!isListed(name)) throw new UnlistedGlobalError([String(name)])
+    if (scope && name === ON_MESSAGE) return scope.onmessage
     return bindings[name]
   }
   return new Proxy(own, {
@@ -182,6 +188,7 @@ function globalObject(bindings: Bindings): object {
     has: (_, name) => lookUp(name) !== undefined,
     set: (_, name, value) => {
       if (typeof name === "symbol") return Reflect.set(own, name, value)
+      if (scope && name === ON_MESSAGE) return Reflect.set(scope, name, value)
       throw new UnlistedGlobalError([`assignment to ${String(name)}`])
     },
   })
@@ -227,7 +234,7 @@ export function globalsFor(
   const bindings = Object.fromEntries(
     names.map((name) => [name, bindingOf(name, { simulated, browser })]),
   ) as Bindings
-  bindings.globalThis = globalObject(bindings)
+  bindings.globalThis = globalObject(bindings, browser.scope)
   bindings.self = bindings.globalThis
   return { ...bindings, [IMPORT_SCRIPT]: browser.importScript ?? importAtOnce }
 }

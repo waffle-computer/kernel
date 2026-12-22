@@ -95,9 +95,12 @@ export const GLOBALS = {
 
   BroadcastChannel: BROWSER,
   PageTransitionEvent: BROWSER,
+  Worker: BROWSER,
   addEventListener: BROWSER,
   document: BROWSER,
   localStorage: BROWSER,
+  onmessage: BROWSER,
+  postMessage: BROWSER,
   removeEventListener: BROWSER,
 
   Bun: ABSENT,
@@ -106,7 +109,6 @@ export const GLOBALS = {
   fetch: ABSENT,
   // It would answer with this machine's time zone.
   Intl: ABSENT,
-  Worker: ABSENT,
   location: ABSENT,
   matchMedia: ABSENT,
   process: ABSENT,

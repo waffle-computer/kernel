@@ -24,6 +24,8 @@ export class Actor<Exports = unknown> implements ActorHost {
   readonly name: string
   alive = true
   bornAt: Tick = 0
+  /** Hears of an error the actor did not catch first, and answers whether that settles it. */
+  uncaught: ((error: unknown) => boolean) | undefined
   private stopped = false
   private readonly ending = new AbortController()
   readonly ended = this.ending.signal

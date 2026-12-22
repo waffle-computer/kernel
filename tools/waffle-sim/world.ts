@@ -296,7 +296,7 @@ export class World implements ActorWorld {
   }
 
   failed(actor: Actor, error: unknown): void {
-    if (error instanceof HostEscapeError || !actor.alive) return
+    if (error instanceof HostEscapeError || !actor.alive || actor.uncaught?.(error)) return
     this.properties.always(
       WorldProperty.NO_UNHANDLED_ERROR,
       false,

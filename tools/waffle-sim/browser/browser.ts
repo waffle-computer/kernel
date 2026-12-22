@@ -11,8 +11,9 @@ import type { SimMessagePort } from "../ports.ts"
 import type { Program } from "../program.ts"
 import type { World } from "../world.ts"
 import { broadcastChannelFor, documentGlobals } from "./page.ts"
+import { ENTRY_SCRIPT, Scripts, type HeldScript, type ScriptFate } from "./scripts.ts"
 import { ClientStorage, type StorageWatch } from "./storage.ts"
-import { SimWorker } from "./worker.ts"
+import { SimWorker, workerConstructor, workerScope, type WorkerCode } from "./worker.ts"
 
 /** Whose behavior the browser has, where engines differ. */
 export const Engine = {
@@ -31,6 +32,24 @@ export interface BrowserOptions {
   readonly unlockDelay?: (client: string, path: string) => Tick
   /** How long a terminated Worker still has its locks and files. It runs none of its code meanwhile. */
   readonly stopDelay?: (client: string) => Tick
+  /** What `new Worker()` starts in a page. Without it a page has no such constructor. */
+  readonly workerCode?: (url: string, options: WorkerOptions | undefined) => WorkerCode
+  /** What becomes of a script that `client` asks for. Without it every script is there already. */
+  readonly scriptFate?: (client: string, script: string) => ScriptFate
+  /**
+   * Whether an error that the Worker `client` did not catch was to be expected. Then its owner hears
+   * of it, as in a browser. Any other fails the run.
+   */
+  readonly workerError?: (client: string, error: unknown) => boolean
+  readonly workerWatch?: WorkerWatch
+}
+
+/** Hears what a Worker and its owner say to each other. */
+export interface WorkerWatch {
+  /** The owner sends the Worker `client` a message. */
+  told(client: string, message: unknown): void
+  /** The owner gets a message of the Worker `client`. */
+  said(client: string, message: unknown): void
 }
 
 /** A file that a client opened and that nobody else can open or remove yet. */
@@ -52,6 +71,8 @@ interface Client {
   readonly peer: ChannelPeer
   /** Only a page has one. */
   readonly page: OriginPage | undefined
+  /** Only a Worker has one: the port that stands for its global scope, and its owner's end. */
+  readonly ends: readonly [near: SimMessagePort, scope: SimMessagePort] | undefined
   readonly workers: Actor[]
 }
 
@@ -76,6 +97,9 @@ export class Browser implements OriginTasks {
   private readonly unfreed = new Set<HeldFile>()
   /** Workers whose code runs no more, though their threads are not gone yet. */
   private readonly stopping = new Set<Actor>()
+  /** Workers whose first script is still on its way. */
+  private readonly arriving = new Set<Actor>()
+  private readonly scripts: Scripts | undefined
   private readonly engine: Engine
 
   constructor(
@@ -83,6 +107,7 @@ export class Browser implements OriginTasks {
     private readonly options: BrowserOptions = {},
   ) {
     this.engine = options.engine ?? Engine.CHROMIUM
+    if (options.scriptFate) this.scripts = new Scripts(options.scriptFate)
     const contentionError = this.engine === Engine.WEBKIT ? webkitContention : undefined
     this.origin = new Origin(this, contentionError ? { contentionError } : {})
     this.watchLocks()
@@ -94,24 +119,38 @@ export class Browser implements OriginTasks {
 
   /**
    * What `new Worker()` does in `owner`'s code. `start` runs in the Worker once its program has, with
-   * the port that stands for its global scope.
+   * the port that stands for its global scope. A real entry sets that scope up by itself.
    */
   startWorker<Exports>(
     owner: Actor,
     id: string,
     program: Program<Exports>,
-    start: (exports: Exports, scope: SimMessagePort) => void,
+    start?: (exports: Exports, scope: SimMessagePort) => void,
   ): SimWorker {
     owner.enter("Worker")
     const worker = this.start(id, program, undefined, owner)
+    const [near, scope] = this.client(worker as Actor).ends!
     this.client(owner).workers.push(worker as Actor)
-    const [near, scope] = this.world.channels.connect(owner, worker)
-    worker.post({
-      kind: "worker-start",
-      queue: worker.callQueue,
-      run: () => start(worker.program, scope),
+    if (start) {
+      worker.post({
+        kind: "worker-start",
+        queue: worker.callQueue,
+        run: () => start(worker.program, scope),
+      })
+    }
+    const handle = new SimWorker(owner, near, {
+      told: (message) => this.options.workerWatch?.told(worker.name, message),
+      said: (message) => this.options.workerWatch?.said(worker.name, message),
+      stop: () => this.terminate(worker as Actor),
     })
-    return new SimWorker(owner, near, () => this.terminate(worker as Actor))
+    worker.uncaught = (error) => this.uncaught(worker as Actor, handle, error)
+    this.fetchEntry(worker as Actor, handle)
+    return handle
+  }
+
+  /** Every script that the suite holds on its way. */
+  heldScripts(): readonly HeldScript[] {
+    return this.scripts?.waiting() ?? []
   }
 
   /** End `actor` as a crash or a closed tab does, and every Worker it started soon after. */
@@ -140,7 +179,7 @@ export class Browser implements OriginTasks {
 
   thaw(page: Actor): void {
     for (const actor of this.client(page).workers.concat(page))
-      if (!this.stopping.has(actor)) this.world.thaw(actor)
+      if (!this.stopping.has(actor) && !this.arriving.has(actor)) this.world.thaw(actor)
   }
 
   /** Tell a page of something the user did, such as `(page) => page.setVisibility("hidden")`. */
@@ -241,6 +280,7 @@ export class Browser implements OriginTasks {
         files: new OpfsClient(actor.name),
         peer: peerOf(actor as Actor),
         page,
+        ends: owner && this.world.channels.connect(owner, actor),
         workers: [],
       }
       this.clients.set(actor.name, client)
@@ -249,7 +289,8 @@ export class Browser implements OriginTasks {
   }
 
   private globalsOf(client: Client): BrowserGlobals {
-    const { actor, peer, page } = client
+    const { actor, peer, page, ends } = client
+    const { workerCode } = this.options
     const storage = new ClientStorage({
       actor,
       files: client.files,
@@ -262,6 +303,15 @@ export class Browser implements OriginTasks {
     return {
       navigator: { locks: lockManagerOf(client), storage: storage.manager },
       BroadcastChannel: broadcastChannelFor(actor, peer, this.origin.channels),
+      ...(this.scripts ? { importScript: this.scripts.importerFor(actor) } : {}),
+      ...(workerCode
+        ? {
+            Worker: workerConstructor(workerCode, ({ id, program }) =>
+              this.startWorker(actor, id, program),
+            ),
+          }
+        : {}),
+      ...(ends ? workerScope(ends[1]) : {}),
       ...(page ? { ...documentGlobals(page), localStorage: this.origin.localStorage } : {}),
     }
   }
@@ -285,6 +335,50 @@ export class Browser implements OriginTasks {
     if (!actor.alive) return
     if (this.world.running === actor) this.cut(actor)
     else this.kill(actor)
+  }
+
+  /** Nothing happens in a Worker until its first script is there. */
+  private fetchEntry(worker: Actor, handle: SimWorker): void {
+    if (!this.scripts) return
+    this.arriving.add(worker)
+    this.world.freeze(worker)
+    const settle = (kind: string, run: () => void) =>
+      this.world.perform({
+        kind,
+        queue: `entry:${worker.name}`,
+        detail: worker.name,
+        delay: this.world.transit(),
+        run: () => {
+          if (!this.arriving.delete(worker) || !worker.alive || this.stopping.has(worker)) return
+          run()
+        },
+      })
+    this.scripts.request({
+      actor: worker,
+      script: ENTRY_SCRIPT,
+      arrived: () => settle("entry", () => this.thawWorker(worker)),
+      failed: () =>
+        settle("entry-failed", () => {
+          handle.failed("")
+          this.kill(worker)
+        }),
+    })
+  }
+
+  private thawWorker(worker: Actor): void {
+    if (!this.client(worker).owner.frozen) this.world.thaw(worker)
+  }
+
+  /** An error may show itself between events, so what follows from it has an event of its own. */
+  private uncaught(worker: Actor, handle: SimWorker, error: unknown): boolean {
+    if (this.options.workerError?.(worker.name, error) !== true) return false
+    this.world.perform({
+      kind: "uncaught",
+      queue: `uncaught:${worker.name}`,
+      detail: worker.name,
+      run: () => handle.failed(`Uncaught ${String(error)}`),
+    })
+    return true
   }
 
   /** The Worker's code stops at the end of its task, and its thread some time later. */
@@ -312,6 +406,7 @@ export class Browser implements OriginTasks {
   /** What a dead client leaves behind goes in later events, each on its own. */
   private bury(client: Client): void {
     const { actor, locks, peer, workers } = client
+    this.scripts?.drop(actor)
     this.origin.channels.drop(peer)
     this.relay(actor.name, () => locks.exit(actor.name), OriginTaskKind.LockCall)
     this.freeFiles(client)
