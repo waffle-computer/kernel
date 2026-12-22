@@ -211,7 +211,21 @@ async function time(system: System, count: number, rounds: number) {
   const cat = await per("cat /dev/null", count)
   const catSteps = steps(system.takeMarks())
   const pipeline = await per(PIPELINE, Math.ceil(count / 4))
-  return { empty, clear, clearSteps, cat, catSteps, pipeline }
+  const afterPause = await typed(system, 60, 50)
+  return { empty, clear, clearSteps, cat, catSteps, pipeline, afterPause }
+}
+
+/** One command after a pause, as when somebody types: Workers sleep and the CPU has slowed down. */
+async function typed(system: System, count: number, gapMs: number) {
+  const shellMs: number[] = []
+  system.takeMarks()
+  for (let i = 0; i < count; i++) {
+    await new Promise((resolve) => setTimeout(resolve, gapMs))
+    const { ms, status } = await system.shell("clear; :")
+    if (status !== 0) throw new Error(`clear: status ${status}`)
+    shellMs.push(ms[0]!)
+  }
+  return { gapMs, ...steps(system.takeMarks()), startShellAndClear: summary(shellMs) }
 }
 
 export const VARIANTS: Record<string, SystemOptions> = {
