@@ -48,6 +48,8 @@ class Endpoint {
   owner: ActorHost | undefined
   holder: SimMessagePort | undefined
   closed = false
+  /** The browser closed it, and no longer lets it move. */
+  severed = false
   private enabled = false
   /** Messages with nobody listening yet. */
   private backlog: ClonedMessage[] = []
@@ -86,6 +88,14 @@ class Endpoint {
     this.enabled = false
     this.owner = undefined
     this.holder = undefined
+  }
+
+  /** Close without a word to its holder: what is under way is lost, and nothing is heard again. */
+  sever(): void {
+    this.closed = true
+    this.severed = true
+    for (const { event } of this.scheduled.splice(0)) event.cancelled = true
+    this.backlog = []
   }
 
   private schedule(message: ClonedMessage): void {
@@ -128,7 +138,7 @@ export class SimMessagePort extends TransferablePort {
   }
 
   get attached(): boolean {
-    return this.endpoint !== undefined
+    return this.endpoint !== undefined && !this.endpoint.severed
   }
 
   get name(): string {
@@ -194,11 +204,26 @@ export class SimMessagePort extends TransferablePort {
 export class Channels {
   private count = 0
   private readonly endpoints: Endpoint[] = []
+  /** The ends that code made with `new MessageChannel()`. A Worker's own channel is not one. */
+  private readonly made: Endpoint[] = []
 
   constructor(private readonly describe: DescribeMessage) {}
 
   /** Two connected ports, held by `owner` and `other`. */
   connect(owner: ActorHost, other: ActorHost): readonly [SimMessagePort, SimMessagePort] {
+    const [near, far] = this.pair(owner, other)
+    return [new SimMessagePort(PORT_KEY, near), new SimMessagePort(PORT_KEY, far)]
+  }
+
+  /**
+   * Every channel that code has made so far carries nothing any more, and nobody is told. Ports of
+   * `connect()` go on.
+   */
+  severMade(): void {
+    for (const end of this.made.splice(0)) end.sever()
+  }
+
+  private pair(owner: ActorHost, other: ActorHost): readonly [Endpoint, Endpoint] {
     this.count += 1
     const near = new Endpoint(`port:${this.count}a`, this.describe)
     const far = new Endpoint(`port:${this.count}b`, this.describe)
@@ -207,7 +232,7 @@ export class Channels {
     near.owner = owner
     far.owner = other
     this.endpoints.push(near, far)
-    return [new SimMessagePort(PORT_KEY, near), new SimMessagePort(PORT_KEY, far)]
+    return [near, far]
   }
 
   /** How many ports `owner` holds that still reach another. */
@@ -217,16 +242,20 @@ export class Channels {
 
   /** The `MessageChannel` constructor `actor` sees. */
   constructorFor(actor: ActorHost): new () => { port1: SimMessagePort; port2: SimMessagePort } {
-    const connect = () => this.connect(actor, actor)
+    const make = () => {
+      const ends = this.pair(actor, actor)
+      this.made.push(...ends)
+      return ends
+    }
     return class MessageChannel {
       readonly port1: SimMessagePort
       readonly port2: SimMessagePort
 
       constructor() {
         actor.enter("MessageChannel")
-        const [port1, port2] = connect()
-        this.port1 = port1
-        this.port2 = port2
+        const [near, far] = make()
+        this.port1 = new SimMessagePort(PORT_KEY, near)
+        this.port2 = new SimMessagePort(PORT_KEY, far)
       }
     }
   }

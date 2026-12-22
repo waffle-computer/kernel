@@ -300,6 +300,64 @@ test("a frozen page does nothing, and WebKit takes its locks but not its Worker'
   }
 })
 
+test("WebKit's networking process takes every message channel along, and nobody hears of it", async () => {
+  for (const engine of Object.values(Engine)) {
+    const isLost = engine === Engine.WEBKIT
+    await inBrowser(
+      async (world, browser) => {
+        const page = browser.openPage("page", program)
+        const { worker, actor } = await startWorker(world, browser, page, "worker")
+        const other = worker as unknown as Worker
+        const say = (text: string) => world.call(page, "say", (site) => site.sayOnPort(text))
+        await world.call(page, "connect", (site) => site.connectTo(other))
+        await world.call(actor, "hold", (site) => site.hold(LOCK))
+        await say("before")
+        await settled(world)
+        browser.restartNetworkProcess()
+        await say("after")
+        const refused = await world.call(page, "spare", (site) => site.sendSpare(other))
+        await settled(world)
+        expect(refused).toBe(isLost ? "DataCloneError" : undefined)
+        const heard = page.program.seen.filter((line) => line.startsWith("port: "))
+        const all = ["before", "after"].map((text) => `port: heard ${text}`)
+        expect(heard).toEqual(isLost ? all.slice(0, 1) : all)
+        expect(browser.origin.locks.held(LOCK)).toBe(true)
+
+        await world.call(page, "connect again", (site) => site.connectTo(other))
+        await say("anew")
+        await settled(world)
+        expect(page.program.seen).toContain("port: heard anew")
+      },
+      { engine },
+    )
+  }
+})
+
+test("WebKit's networking process closes open files and ends every handle, but keeps the files", async () => {
+  for (const engine of Object.values(Engine)) {
+    const isLost = engine === Engine.WEBKIT
+    await inBrowser(
+      async (world, browser) => {
+        const page = browser.openPage("page", program)
+        const other = browser.openPage("other", program)
+        const tryFile = () => world.call(page, "try", (site) => site.tryFile(FILE))
+        expect(await openFile(world, page)).toBe("opened")
+        await world.call(page, "write", (site) => site.writeTwice("ab"))
+        expect(await tryFile()).toEqual(["works", "works", "works"])
+        const underWay = tryFile()
+        browser.restartNetworkProcess()
+        await underWay
+        const old = isLost ? "InvalidStateError" : "works"
+        expect((await tryFile())[0]).toBe(old)
+        browser.restartNetworkProcess()
+        expect(await tryFile()).toEqual([old, old, "works"])
+        expect(await openFile(world, other)).toBe(isLost ? "opened" : "NoModificationAllowedError")
+      },
+      { engine },
+    )
+  }
+})
+
 test("a page hears of the user, of other pages and of what they stored", async () => {
   await inBrowser(async (world, browser) => {
     const page = browser.openPage("page", program)

@@ -83,6 +83,10 @@ type DirectoryOptions = { readonly create?: boolean; readonly recursive?: boolea
 type FileHandle = Awaited<ReturnType<FakeOpfsDirectory["getFileHandle"]>>
 type StepOf = Omit<StorageStep, "client">
 
+function invalidState(message: string): DOMException {
+  return new DOMException(message, "InvalidStateError")
+}
+
 function join(directory: string, name: string): string {
   return directory ? `${directory}/${name}` : name
 }
@@ -95,6 +99,12 @@ function join(directory: string, name: string): string {
 export class ClientStorage {
   /** The model's object behind each handle given out, for `isSameEntry`. */
   private readonly inner = new WeakMap<object, object>()
+  /** Handles given out since the process behind the storage last restarted: the others are invalid. */
+  private valid = new WeakSet<object>()
+  /** What this client has open there. */
+  private readonly opened = new Set<FakeSyncAccessHandle>()
+  /** How often that process has restarted. */
+  private restarts = 0
 
   constructor(private readonly host: StorageHost) {}
 
@@ -108,28 +118,48 @@ export class ClientStorage {
       this.call({ call: StorageCall.PERSISTED, path: "" }, () => Promise.resolve(false)),
   }
 
+  /**
+   * The process behind the storage ended and another took its place, as WebKit's can: it closed what
+   * was open, no handle from before works again, and calls under way fail. The files are still there.
+   */
+  restartProcess(): void {
+    this.restarts += 1
+    this.valid = new WeakSet()
+    for (const file of this.opened) file.close()
+    this.opened.clear()
+  }
+
+  /** `handle`, which its client gets now and which stands for `inner`. */
+  private give<T extends object>(handle: T, inner: object): T {
+    this.inner.set(handle, inner)
+    this.valid.add(handle)
+    return handle
+  }
+
   private directory(inner: FakeOpfsDirectory, path: string): object {
     const { DIRECTORY, FILE, REMOVE, LIST } = StorageCall
     const handle = {
       kind: inner.kind,
       name: path.slice(path.lastIndexOf("/") + 1),
-      isSameEntry: (other: object) => this.compare(inner, other, path),
+      isSameEntry: (other: object) => this.compare(handle, other, path),
       getDirectoryHandle: async (name: string, options?: DirectoryOptions) => {
         const step = { call: DIRECTORY, path: join(path, name), creates: options?.create === true }
-        const found = await this.call(step, () => inner.getDirectoryHandle(name, options))
+        const found = await this.via(handle, step, () => inner.getDirectoryHandle(name, options))
         return this.directory(found, step.path)
       },
       getFileHandle: async (name: string, options?: DirectoryOptions) => {
         const step = { call: FILE, path: join(path, name), creates: options?.create === true }
-        const found = await this.call(step, () => inner.getFileHandle(name, options))
+        const found = await this.via(handle, step, () => inner.getFileHandle(name, options))
         return this.file(found, step.path)
       },
       removeEntry: (name: string, options?: DirectoryOptions) =>
-        this.call({ call: REMOVE, path: join(path, name) }, () => inner.removeEntry(name, options)),
-      values: () => this.entries(() => this.call({ call: LIST, path }, () => listing(inner))),
+        this.via(handle, { call: REMOVE, path: join(path, name) }, () =>
+          inner.removeEntry(name, options),
+        ),
+      values: () =>
+        this.entries(() => this.via(handle, { call: LIST, path }, () => listing(inner))),
     }
-    this.inner.set(handle, inner)
-    return handle
+    return this.give(handle, inner)
   }
 
   private file(inner: FileHandle, path: string): object {
@@ -137,49 +167,72 @@ export class ClientStorage {
     const handle = {
       kind: inner.kind,
       name: path.slice(path.lastIndexOf("/") + 1),
-      isSameEntry: (other: object) => this.compare(inner, other, path),
+      isSameEntry: (other: object) => this.compare(handle, other, path),
       getFile: async () => {
-        const snapshot = await this.call({ call: SNAPSHOT, path }, () => inner.getFile())
+        const snapshot = await this.via(handle, { call: SNAPSHOT, path }, () => inner.getFile())
         return {
           size: snapshot.size,
           arrayBuffer: () => this.call({ call: READ_SNAPSHOT, path }, () => snapshot.arrayBuffer()),
         }
       },
       createSyncAccessHandle: async () => {
-        const opened = await this.call({ call: OPEN, path }, () => inner.createSyncAccessHandle())
+        const opened = await this.via(handle, { call: OPEN, path }, () => this.open(inner))
         return this.syncHandle(opened, path)
       },
     }
-    this.inner.set(handle, inner)
-    return handle
+    return this.give(handle, inner)
+  }
+
+  /** From here on a restart closes the file, also if the client has not got its handle yet. */
+  private async open(file: FileHandle): Promise<FakeSyncAccessHandle> {
+    const opened = await file.createSyncAccessHandle()
+    this.opened.add(opened)
+    return opened
   }
 
   private syncHandle(inner: FakeSyncAccessHandle, path: string): FakeSyncAccessHandle {
     const { SIZE, READ, WRITE, TRUNCATE, FLUSH, CLOSE } = StorageCall
+    const now = <T>(step: StepOf, effect: (kept?: number) => T): T =>
+      this.now(step, (kept) => {
+        if (!this.opened.has(inner)) throw invalidState("AccessHandle is closed")
+        return effect(kept)
+      })
     return {
-      getSize: () => this.now({ call: SIZE, path }, () => inner.getSize()),
+      getSize: () => now({ call: SIZE, path }, () => inner.getSize()),
       read: (into, options) => {
         const step = { call: READ, path, at: options?.at ?? 0, length: into.byteLength }
-        return this.now(step, () => inner.read(into, options))
+        return now(step, () => inner.read(into, options))
       },
       write: (bytes, options) => {
         const step = { call: WRITE, path, at: options?.at ?? 0, length: bytes.byteLength }
-        return this.now(step, (kept) => inner.write(bytes.subarray(0, kept), options))
+        return now(step, (kept) => inner.write(bytes.subarray(0, kept), options))
       },
       truncate: (size) =>
-        this.now({ call: TRUNCATE, path, at: size }, (kept) => {
+        now({ call: TRUNCATE, path, at: size }, (kept) => {
           if (kept === undefined) inner.truncate(size)
         }),
-      flush: () => this.now({ call: FLUSH, path }, () => inner.flush()),
-      close: () => this.now({ call: CLOSE, path }, () => inner.close()),
+      flush: () => now({ call: FLUSH, path }, () => inner.flush()),
+      close: () =>
+        this.now({ call: CLOSE, path }, () => {
+          this.opened.delete(inner)
+          inner.close()
+        }),
     }
   }
 
-  private compare(inner: object, other: object, path: string): Promise<boolean> {
-    const model = inner as { isSameEntry(other: unknown): Promise<boolean> }
-    return this.call({ call: StorageCall.COMPARE, path }, () =>
+  private compare(handle: object, other: object, path: string): Promise<boolean> {
+    const model = this.inner.get(handle) as { isSameEntry(other: unknown): Promise<boolean> }
+    return this.via(handle, { call: StorageCall.COMPARE, path }, () =>
       model.isSameEntry(this.inner.get(other) ?? other),
     )
+  }
+
+  /** A call through `handle`, which has to be valid when the call reaches the files. */
+  private via<T>(handle: object, asked: StepOf, effect: () => Promise<T>): Promise<T> {
+    return this.call(asked, async () => {
+      if (!this.valid.has(handle)) throw invalidState("The object is in an invalid state.")
+      return effect()
+    })
   }
 
   private async *entries<T>(list: () => Promise<readonly T[]>): AsyncGenerator<T> {
@@ -214,8 +267,13 @@ export class ClientStorage {
       detail: step,
       delay: actor.transit(),
       run: () => {
+        const { restarts } = this
+        const settle = (value: T) => {
+          if (restarts === this.restarts) resolve(value)
+          else reject(invalidState("The object is in an invalid state."))
+        }
         void this.take(step, effect).then(
-          (value) => this.answer(step, () => resolve(value)),
+          (value) => this.answer(step, () => settle(value)),
           (error: unknown) => this.answer(step, () => reject(error)),
         )
       },

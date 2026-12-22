@@ -90,7 +90,11 @@ export async function sameRoot(): Promise<boolean> {
 
 /** Serve as a Worker: answer every message, so that its owner sees when it is gone. */
 export function serve(scope: MessagePort): void {
-  scope.onmessage = ({ data }: MessageEvent) => scope.postMessage(`heard ${String(data)}`)
+  scope.onmessage = ({ data, ports }: MessageEvent) => {
+    scope.postMessage(`heard ${String(data)}`)
+    for (const port of ports)
+      port.onmessage = (event: MessageEvent) => port.postMessage(`heard ${String(event.data)}`)
+  }
 }
 
 export function talkTo(worker: Worker): void {
@@ -122,4 +126,54 @@ export function remember(text: string): void {
 
 export function recall(): string | null {
   return localStorage.getItem("note")
+}
+
+let made: MessageChannel | undefined
+
+/** Send `worker` one end of a new channel and keep the other. */
+export function connectTo(worker: Worker): void {
+  made = new MessageChannel()
+  made.port1.onmessage = ({ data }: MessageEvent) => seen.push(`port: ${String(data)}`)
+  worker.postMessage("connect", [made.port2])
+}
+
+/** Post to the other end of the last channel made. */
+export function sayOnPort(text: string): void {
+  made!.port1.postMessage(text)
+}
+
+const spare = new MessageChannel()
+
+/** Send `worker` a port of a channel that was never used. Answers why it could not. */
+export function sendSpare(worker: Worker): string | undefined {
+  try {
+    worker.postMessage("spare", [spare.port2])
+    return undefined
+  } catch (error) {
+    return (error as DOMException).name
+  }
+}
+
+let kept: FileSystemFileHandle | undefined
+
+/** What `path` answers: through the file opened last, a handle kept from before, and a new one. */
+export async function tryFile(path: string): Promise<readonly string[]> {
+  const attempt = async (use: () => unknown) => {
+    try {
+      await use()
+      return "works"
+    } catch (error) {
+      return (error as DOMException).name
+    }
+  }
+  const before = kept
+  const answers = [
+    await attempt(() => open?.write(new Uint8Array(1), { at: 0 })),
+    await attempt(() => before?.getFile()),
+    await attempt(async () => {
+      kept = await fileHandle(path, false)
+      await kept.getFile()
+    }),
+  ]
+  return answers
 }

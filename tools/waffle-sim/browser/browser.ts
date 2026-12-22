@@ -51,6 +51,8 @@ interface Client {
   /** The lock manager it got when it started. Clearing the site's data may give later ones another. */
   readonly locks: FakeLocks
   readonly files: OpfsClient
+  /** Its `navigator.storage`, once it has its globals. */
+  storage?: ClientStorage
   readonly peer: ChannelPeer
   /** Only a page has one. */
   readonly page: OriginPage | undefined
@@ -166,6 +168,19 @@ export class Browser implements OriginTasks {
   }
 
   /**
+   * WebKit's networking process ends and another takes its place. Every message channel that pages
+   * and Workers have made is dead, and nobody hears of that. Files that were open are closed, and
+   * storage handles from before are invalid. Locks, broadcast channels, and what a page and its
+   * Worker post to each other directly go on.
+   */
+  restartNetworkProcess(): void {
+    if (this.engine !== Engine.WEBKIT) return
+    this.world.note({ restarted: "network process" })
+    this.world.channels.severMade()
+    for (const { storage } of this.clients.values()) storage?.restartProcess()
+  }
+
+  /**
    * Another script of the site takes every lock of `actor` whose name contains `part`, and never
    * lets go. Answers whether there was one.
    */
@@ -277,6 +292,7 @@ export class Browser implements OriginTasks {
       die: () => this.die(actor),
       orphaned: () => this.freeFiles(client),
     })
+    client.storage = storage
     return {
       navigator: { locks: lockManagerOf(client), storage: storage.manager },
       BroadcastChannel: broadcastChannelFor(actor, peer, this.origin.channels),
