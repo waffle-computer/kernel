@@ -3,7 +3,7 @@ import { BLOCK } from "../abi/calls.ts"
 import { ROOT_INO } from "../files/src/store.ts"
 import type { CombinedCalls } from "./calls.ts"
 import { block, environment } from "./host.ts"
-import { WaitFor } from "./kernel/kernel.ts"
+import { type Kernel, WaitFor } from "./kernel/kernel.ts"
 import { Access, FD_PREOPEN, F, FD_CLOEXEC, FILE_ACCESS, P, T } from "./kernel/layout.ts"
 import { Task } from "./task.ts"
 
@@ -15,6 +15,11 @@ export interface Launch {
   readonly stdin?: Uint8Array
   readonly stdout: Sink
   readonly stderr: Sink
+  /**
+   * Hand output over within the write instead of when the Worker next changes turn, up to a slice later. Whoever takes
+   * times from output needs this, or short work looks shorter than it is.
+   */
+  readonly atOnce?: boolean
   /** A terminal instead of pipes: `stdout` gets all of its output. */
   readonly terminal?: { readonly rows: number; readonly columns: number; readonly onReady: (terminal: Terminal) => void }
 }
@@ -67,7 +72,7 @@ export class Terminal {
 export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
   const { calls } = runner
   const { kernel, files } = calls
-  const { argv, env, cwd = "/", stdin, stdout, stderr, terminal } = launch
+  const { argv, env, cwd = "/", stdin, stdout, stderr, terminal, atOnce } = launch
   const slot = kernel.createHost(kernel.worker)
   if (slot < 0) throw new Error("no room for another process")
   const me = new Task(slot, kernel.proc(slot, P.Pid))
@@ -103,6 +108,7 @@ export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
       if (stdin) input = { bytes: stdin, ...pipe(0, 1) }
       streams.push({ pipe: pipe(1, 0).pipe, sink: stdout, open: true }, { pipe: pipe(2, 0).pipe, sink: stderr, open: true })
     }
+    if (atOnce) calls.onOutput = handOver(kernel, slot, streams)
     for (const [from, target] of gifts) kernel.dup(slot, from, target, true, false)
     if (!terminal && !stdin) calls.openIn(me, ROOT_INO, "/dev/null", true, 0, Access.Read, 0, 0)
     calls.openIn(me, ROOT_INO, "/", true, 0, Access.Read, 0, 0, FD_PREOPEN)
@@ -123,7 +129,15 @@ export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
     if (terminalAt >= 0) kernel.freeTerminal(terminalAt)
     return { code: (status >> 8) & 0xff, signal: status & 0x7f }
   } finally {
+    if (atOnce) calls.onOutput = undefined
     kernel.end(slot, 0)
+  }
+}
+function handOver(kernel: Kernel, slot: number, streams: readonly Stream[]): (pipe: number) => void {
+  const buffer = new Uint8Array(CHUNK)
+  return (pipe) => {
+    const stream = streams.find((each) => each.pipe === pipe)
+    if (stream) drain(stream, () => kernel.readPipe(slot, pipe, false, buffer), buffer)
   }
 }
 

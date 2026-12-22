@@ -92,7 +92,7 @@ async function stream(id: number, args: readonly string[], cwd: string, env: Rea
   const text = new TextDecoder()
   let err = ""
   const exit = await run(host, {
-    argv: [DASH].concat(args), env: { ...ENV, ...env }, cwd,
+    argv: [DASH].concat(args), env: { ...ENV, ...env }, cwd, atOnce: true,
     stdout: (bytes) => post({ id, text: text.decode(bytes, { stream: true }) }),
     stderr: (bytes) => void (err += new TextDecoder().decode(bytes)),
   })
