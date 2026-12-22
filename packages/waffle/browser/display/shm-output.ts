@@ -49,7 +49,7 @@ export interface ShmOutput {
   dispose(): Promise<void>
 }
 
-export const OutputOp = {
+export const OutputOp = Object.freeze({
   open: "open",
   add: "add",
   retire: "retire",
@@ -61,7 +61,7 @@ export const OutputOp = {
   attach: "attach",
   decide: "decide",
   close: "close",
-} as const
+} as const)
 
 export interface Layer {
   readonly id: number
@@ -98,12 +98,12 @@ export interface OutputRequest {
   readonly ticket: number
   readonly command: OutputCommand
 }
-export const OutputResult = {
+export const OutputResult = Object.freeze({
   reserved: "reserved",
   ready: "ready",
   done: "done",
   failed: "failed",
-} as const
+} as const)
 export type OutputResponse =
   | { readonly status: typeof OutputResult.reserved }
   | { readonly status: typeof OutputResult.ready; readonly image: ImageBitmap }

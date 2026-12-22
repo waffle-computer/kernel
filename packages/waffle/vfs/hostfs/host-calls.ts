@@ -28,10 +28,10 @@ const MOUNT_ID_FIELD = /^mnt_id:\s*(\d+)$/m
 const NS_PER_MS = 1_000_000n
 
 /** What a host handle was opened for. */
-export const HandleKind = {
+export const HandleKind = Object.freeze({
   PATH: "path",
   DATA: "data",
-} as const
+} as const)
 type HandleKind = (typeof HandleKind)[keyof typeof HandleKind]
 
 /** A host descriptor the driver holds; `/proc/self/fd/<fd>` names it as a magic link. */
@@ -51,11 +51,11 @@ export interface DataHandle extends HostHandle {
 }
 
 /** How a data handle may use its file, exactly as a guest description asked. */
-export const DataMode = {
+export const DataMode = Object.freeze({
   READ: "read",
   WRITE: "write",
   APPEND: "append",
-} as const
+} as const)
 export type DataMode = (typeof DataMode)[keyof typeof DataMode]
 
 const ACCESS_FLAGS: Readonly<Record<DataMode, number>> = {

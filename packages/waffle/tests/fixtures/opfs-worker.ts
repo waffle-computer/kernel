@@ -4,8 +4,12 @@ import {
   type HandleUnlock,
   OpfsClient,
 } from "../../../../tools/waffle-sim/origin/opfs-handles.ts"
-import { FakeOpfsDirectory } from "../../../../tools/waffle-sim/origin/opfs.ts"
-import { attachOpfsIoWorkerPort, type OpfsIoWorkerEngine } from "../../vfs/diskfs/opfs-io-worker.js"
+import { FakeOpfsDirectory, receivedHandle } from "../../../../tools/waffle-sim/origin/opfs.ts"
+import {
+  attachOpfsIoWorkerPort,
+  type OpfsIoRequest,
+  type OpfsIoWorkerEngine,
+} from "../../vfs/diskfs/opfs-io-worker.js"
 import { OpfsMessage } from "../../vfs/diskfs/opfs-messages.js"
 import { countStorageCalls } from "../../vfs/diskfs/storage-calls.js"
 
@@ -15,6 +19,21 @@ export const runningClient = new AsyncLocalStorage<OpfsClient>()
 /** A fake OPFS root whose sync handles belong to the test Worker that opens them. */
 export function sharedOpfsRoot(hooks: FakeOpfsHooks = {}): FakeOpfsDirectory {
   return new FakeOpfsDirectory({ ...hooks, client: () => runningClient.getStore() })
+}
+
+/** `request` as a browser delivers it: its root is a handle, not the plain data this realm clones. */
+function received(request: OpfsIoRequest): OpfsIoRequest {
+  if (!("lockRoot" in request) || !request.lockRoot) return request
+  const lockRoot = receivedHandle(request.lockRoot) as unknown as FileSystemDirectoryHandle
+  return { ...request, lockRoot }
+}
+
+/** Serve `port` with an I/O Worker engine of this realm. */
+export function attachTestOpfsPort(port: MessagePort, trims?: MessagePort): OpfsIoWorkerEngine {
+  const engine = attachOpfsIoWorkerPort(port, trims)
+  const handle = engine.handle.bind(engine)
+  engine.handle = (request) => handle(received(request))
+  return engine
 }
 
 /** The page's count of the storage calls each test Worker settled. */
@@ -72,7 +91,7 @@ export class TestOpfsWorker extends EventTarget {
     countStorageCalls(countOfRunning as unknown as Int32Array)
     this.port = message.port
     this.trims = message.trims
-    const engine = attachOpfsIoWorkerPort(message.port, message.trims)
+    const engine = attachTestOpfsPort(message.port, message.trims)
     const handle = engine.handle.bind(engine)
     engine.handle = (request) => runningClient.run(this.handles, () => handle(request))
     this.engine = engine

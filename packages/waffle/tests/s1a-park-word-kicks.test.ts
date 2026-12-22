@@ -31,13 +31,13 @@ import {
 } from "../browser/net/endpoints.js"
 import { NetNamespace } from "../browser/net/namespace.js"
 import {
-  encodeWireSockAddr,
   NET_DOMAIN_INET4,
   NET_LANE_HEADER_BYTES,
   NET_PROTO_TCP,
   NET_TYPE_STREAM,
   NET_WORD_CLOSED,
 } from "../browser/net/socket-lane-layout.js"
+import { encodeWireSockAddr } from "../browser/net/wire-sock-addr.js"
 import { ProcessABI } from "../proc/abi.js"
 import { PollKind } from "../proc/abi/poll.js"
 import { controlLoad, controlStore } from "../proc/control.js"
@@ -73,6 +73,7 @@ import { Errno } from "../vfs/errno.js"
 import { TmpfsBudget, TmpfsDriver } from "../vfs/tmpfs.js"
 import { VfsGuestClient } from "../vfs/transport/guest-client.js"
 import { VfsKernelDispatcher } from "../vfs/transport/kernel-dispatcher.js"
+import { retainedEntries } from "./fixtures/retained-entries.js"
 import {
   LANE_TOTAL_BYTES,
   LaneState,
@@ -232,7 +233,6 @@ function makeFakeOwnerFixture(reservations: RuntimeReservations, workerFactory: 
     ownerEpoch: 1,
     sab: new SharedArrayBuffer(LANE_TOTAL_BYTES),
     slotTable: new SharedArrayBuffer(81920),
-    ownerStates: new SharedArrayBuffer(4),
     sections: new SharedArrayBuffer(4),
     revocations: [new SharedArrayBuffer(4)],
     allocator: new SharedArrayBuffer(4),
@@ -449,7 +449,7 @@ describe("S1a: VFS guest & authority lanes (backstops disabled, dropped waitAsyn
     const supervisor = new LaneSupervisor()
     const dispatcher = new VfsKernelDispatcher(engine, supervisor, {
       useWaitAsyncDoorbell: true,
-      doorbellRecheckMs: null, // backstop disabled
+      doorbellRecheck: null, // backstop disabled
       // Drop armed waitAsync doorbell wakes so ONLY coalesced port kicks can wake the kernel.
       doorbellWait: droppedWake,
     })
@@ -954,7 +954,8 @@ describe("S1a: Wasi.poll_oneoff unified wake registration & 10 ms clamp restrict
       write: () => 0,
       readiness: () => ({ readable: ++readinessChecks >= 4, writable: false, hangup: false }),
     }
-    const result = runPollOneoff(stream, 60_000_000n)
+    // Far beyond the four checks, so a busy machine cannot let the clock fire as well.
+    const result = runPollOneoff(stream, 10_000_000_000n)
     expect(result.errno).toBe(0)
     expect(result.nevents).toBe(1)
     expect(result.firstUserdata).toBe(101n)
@@ -1350,6 +1351,23 @@ describe("S1a: I13 ThreadParkHold reservation simulator", () => {
     expect(reservations.snapshot().reservedBytes).toBe(baseline)
   })
 
+  test("a park staged for a lane that never launches is forgotten once it is released", () => {
+    const reservations = makeBoundedReservations(1024)
+    const manager = new ThreadParkManager(reservations, () => true)
+    const refused = manager.allocate(25)
+    const vfs = refused.vfsHold()
+    manager.stageForLane(90, refused)
+    expect(retainedEntries({ manager })).toMatchObject({ "manager.stagedByLane": 1 })
+
+    vfs.release()
+    expect(retainedEntries({ manager })["manager.stagedByLane"]).toBeUndefined()
+
+    const late = manager.allocate(26)
+    late.vfsHold().release()
+    manager.stageForLane(91, late)
+    expect(retainedEntries({ manager })["manager.stagedByLane"]).toBeUndefined()
+  })
+
   test("partial attach rollback and exec overlap isolate incarnations cleanly", () => {
     const reservations = makeBoundedReservations(1024)
     const manager = new ThreadParkManager(reservations, () => true)
@@ -1607,7 +1625,7 @@ describe("S1a: I13 ThreadParkHold reservation simulator", () => {
     const supervisor = new LaneSupervisor()
     const dispatcher = new VfsKernelDispatcher(engine, supervisor, {
       useWaitAsyncDoorbell: false,
-      doorbellRecheckMs: null,
+      doorbellRecheck: null,
     })
     cleanups.push(() => dispatcher.close())
 

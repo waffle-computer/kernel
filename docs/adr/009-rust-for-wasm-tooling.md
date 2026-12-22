@@ -15,8 +15,8 @@ Waffle reads and rewrites guest WebAssembly in three places:
 
 Admission and interrupt instrumentation are TypeScript today.
 `packages/waffle/interrupt/rewriter-internal.ts` carries its own Wasm decoder and encoder.
-`packages/waffle/interrupt/admitted-store.ts` caches rewritten modules in the page's Cache Storage,
-so repeat launches skip the rewrite.
+`packages/waffle/interrupt/admitted-store.ts` caches rewritten modules of 4 MiB or more in the page's
+Cache Storage, so repeat launches skip the rewrite unless the browser answers too slowly.
 
 Every program package this repository builds ([program release](../program-release.md)) pays that
 rewrite on its first launch in each browser, although the program is known when the package is
@@ -48,12 +48,12 @@ them regardless.
     always built, so no feature selection leaves a driver that does nothing.
   - Both use the default release profile. Fat LTO takes another 33 KB off the companion build's gzip
     size, but the first cold fork of dash in Chromium then took about 20 ms longer.
-- **Memory.** Unlike the network module (ADR 005), each Wasm build needs a real
+- **Memory.** Each Wasm build needs a
   `WebAssembly.Memory` large enough for an input binary and its output. That memory is not shared,
   has a fixed declared maximum, and the page ledger records it at that maximum
   ([shared memory](../shared-memory.md)). The benchmark gate measures it on WebKit.
 - **Builds by place.**
-  - The Wasm form follows ADR 005's split. Source preparation builds it with the pinned Rust
+  - Source preparation builds the Wasm form with the pinned Rust
     toolchain. CI builds it once, and prepared archives carry it with its checksum. A consumer
     verifies it before installing and never runs Cargo.
   - The native binary is built only in this repository's program build and CI. No consumer install

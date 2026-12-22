@@ -161,16 +161,16 @@ test(
     let active = false
     let frameChecks = 0
     let loss = false
-    // isRevoked reads ownerStates after it samples the epoch and state. Drop the lane
+    // isRevoked reads revocations after it samples the epoch and state. Drop the lane
     // at this exact boundary on sendNextWriteFrame's remaining-budget check.
     const filesystem = {
       ...conn.client,
-      get ownerStates() {
+      get revocations() {
         if (!loss && frameChecks === 2) {
           loss = true
           wakeVfsLaneLost(conn.client)
         }
-        return conn.client.ownerStates
+        return conn.client.revocations
       },
     }
     const run = () =>

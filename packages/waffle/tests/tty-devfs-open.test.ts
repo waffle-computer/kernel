@@ -144,6 +144,7 @@ function createDirectTtyDevices(
       if (op.kind !== "done") throw new Error("unexpected parked ioctl")
       return { result: op.result, payload: op.payload ?? new Uint8Array(0) }
     },
+    abandonRead: () => controller.abandonRead(caller),
     close: (endpointId: number) => {
       controller.closeHold(caller.imageKey, endpointId)
     },

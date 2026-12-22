@@ -15,17 +15,18 @@ export function preview1(
   /** Host setup between construction and guest entry, as exec's binding installation runs. */
   beforeEntry?: (wasi: Wasi) => void,
 ) {
+  const memory = new WebAssembly.Memory({ initial: 4 })
   const wasi = new Wasi({
     args: [],
     env: {},
     fs,
     preopens,
+    namespaces: { env: { memory } },
     stdout() {},
     stderr() {},
     sleep() {},
   })
   beforeEntry?.(wasi)
-  const memory = new WebAssembly.Memory({ initial: 1 })
   wasi.start({ exports: { memory, _start() {} } })
   const bytes = new Uint8Array(memory.buffer)
   const view = new DataView(memory.buffer)
@@ -37,15 +38,15 @@ export function preview1(
     bytes.set(encoded, at)
     return encoded.length
   }
-  const open = (name: string, follow = true, oflags = 0, fd = root) => {
+  const open = (name: string, follow = true, oflags = 0, fd = root, rights = allRights) => {
     const error = calls.path_open(
       fd,
       Number(follow),
       256,
       put(name, 256),
       oflags,
-      allRights,
-      allRights,
+      rights,
+      rights,
       0,
       4096,
     )
@@ -75,6 +76,11 @@ export function preview1(
     /** The filetype, or a negative errno. */
     stat: (name: string, follow: boolean, fd = root) => {
       const error = calls.path_filestat_get(fd, Number(follow), 256, put(name, 256), 4096)
+      return error ? -error : view.getUint8(4112)
+    },
+    /** The filetype of what `fd` names, or a negative errno. */
+    filetype: (fd: number) => {
+      const error = calls.fd_filestat_get(fd, 4096)
       return error ? -error : view.getUint8(4112)
     },
     readlink: (name: string, fd = root) => {

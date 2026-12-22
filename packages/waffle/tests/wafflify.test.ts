@@ -113,7 +113,7 @@ test("only an unprepared miss fetches the driver, with retry and per-call reserv
     hostname: "127.0.0.1",
     port: 0,
     fetch() {
-      if (++requests === 1) return new Response(null, { status: 503 })
+      if (++requests === 1) return new Response(null, { status: 404 })
       return new Response(Bun.file(asset), { headers: { "Content-Type": "application/wasm" } })
     },
   })

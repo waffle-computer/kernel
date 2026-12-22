@@ -57,7 +57,7 @@ export interface GroupLifetimeAck {
 /** Reply cells: [seq, status, r0..r6]. The owner stores results before publishing seq. */
 export const REPLY_WORDS = 9
 /** Cells of a reply: the sequence number of the last published reply, then status and r0..r6. */
-export const ReplyCell = {
+export const ReplyCell = Object.freeze({
   Seq: 0,
   Status: 1,
   R0: 2,
@@ -67,15 +67,15 @@ export const ReplyCell = {
   R4: 6,
   R5: 7,
   R6: 8,
-} as const
+} as const)
 /** First result cell: the status, followed by r0..r6. */
 export const REPLY_RESULT_FIRST = ReplyCell.Status
 
 /** Value of the closed and startup-revoked cells. */
-export const CellFlag = {
+export const CellFlag = Object.freeze({
   Clear: 0,
   Set: 1,
-} as const
+} as const)
 
 /** Private to one incarnation: pending epoch, unsigned byte address, width, closed, startup revoked. */
 export const WAIT_EPOCH = 9
@@ -100,12 +100,12 @@ export const WATCH_SLOT_WORDS = 4
 /** Header word holding the registration sequence. */
 export const WATCH_SEQUENCE = 0
 /** Word offsets inside one watch slot. */
-export const WatchSlot = {
+export const WatchSlot = Object.freeze({
   State: 0,
   Addr: 1,
   Tag: 2,
   Pending: 3,
-} as const
+} as const)
 /** `WatchSlot.State`: free, or `((member + 1) << WATCH_OWNER_SHIFT) | WATCH_LIVE` once claimed. */
 export const WATCH_FREE = 0
 export const WATCH_LIVE = 1

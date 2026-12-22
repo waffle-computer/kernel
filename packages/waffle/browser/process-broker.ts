@@ -162,7 +162,7 @@ export interface BrokerStrategies {
   readonly mainSpareClock?: SpareClock
   /** Supplies the Web Locks manager for clean built-in main Worker spare tests. */
   readonly mainSpareLocks?: () => LockManager | undefined
-  /** Observes non-fatal broker diagnostics in tests without exposing the process service. */
+  /** Observes broker diagnostics without exposing the process service. */
   readonly onError?: (error: unknown) => void
   /** Wraps accepted launch handles in tests without exposing the process service. */
   readonly onLaunchHandle?: (context: ProcessContext, handle: ProcessHandle) => ProcessHandle
@@ -291,7 +291,10 @@ export class BrowserProcessBroker {
       (error) => this.report(error),
       strategies?.retirementClock ?? hostPumpClock,
     )
-    this.companions = new CompanionModuleCache({ reservations: options.reservations })
+    this.companions = new CompanionModuleCache({
+      reservations: options.reservations,
+      report: (error) => this.report(error),
+    })
     registerCompanionCache(this, this.companions)
     // The host's collection is the method itself, called with the broker as its receiver.
     this.collectRuntimeProcess =
@@ -365,6 +368,8 @@ export class BrowserProcessBroker {
       launchThread: (payload) => this.images.launchThread(payload),
       threadExiting: (key) => this.images.threadExiting(key),
       restore: (event) => this.restore(event),
+      sleep: (message) => this.images.sleep.receive(message),
+      admitBeforeAttach: (...args) => this.images.plan.beforeSpawn(...args),
       forkPrecommit: this.forkPrecommit,
       pipeRegistry: (rootPid) => this.rootDirectories.registryFor(rootPid),
       rollbackSpawn: (pid, staged) => this.images.rollbackSpawn(pid, staged),
@@ -517,6 +522,7 @@ export class BrowserProcessBroker {
       {
         suspended: () => this.suspended,
         continuationHooks: () => continuationHooks(this),
+        sendSleep: (message) => this.owners.host.sleepEvent(message),
         captured: (key, snapshot) => {
           void this.restores?.then((launcher) => launcher.captured(key, snapshot))
         },
@@ -966,6 +972,7 @@ export class BrowserProcessBroker {
   }
   /** Embedder code may now reach every live command root: their buffers keep their charges. */
   exposeCommandRoots(): void {
+    this.images.sleep.expose()
     this.exposeProcessPools()
     for (const root of this.commands.roots()) this.images.exposeCommandRoot(root)
   }
@@ -1244,6 +1251,8 @@ export class BrowserProcessBroker {
    */
   networkPathScope(context: ProcessContext, directory: FileHandle): RuntimeNetworkPathScope {
     if (this.suspended) throw new Error("Process broker is disposed")
+    if (this.images.sleep.request(context.pid))
+      throw new ProcessError(ProcessErrno.AGAIN, "Process is waking")
     return admittedNetworkPath(this.transport, context, directory)
   }
   launchWorker<T extends RuntimeWorkerRequest>(
@@ -1320,6 +1329,8 @@ export class BrowserProcessBroker {
     else report()
   }
   private retirementFence(pid: number): void | Promise<void> {
+    const transport = this.transport.get(pid)
+    if (transport && !this.images.sleep.has(pid)) this.images.releaseBeforeAttach(transport)
     const fence = this.quiesceProcess(pid)
     if (fence) this.retirementFences.add(fence)
     return fence
@@ -1431,9 +1442,10 @@ export class BrowserProcessBroker {
     const activation = this.activation
     this.suspended = true
     this.terminalOutputs.dispose()
+    const sleeping = this.images.sleep.dispose()
     const retiring = this.images.retireContinuationParents()
-    if (retiring || this.restores) {
-      this.restoreDrain = Promise.resolve(retiring)
+    if (retiring || this.restores || sleeping) {
+      this.restoreDrain = Promise.all([retiring, sleeping])
         .then(() => this.restores?.then((launcher) => launcher.dispose()))
         .finally(() => this.owners.host.dispose())
     } else this.owners.host.dispose()
@@ -1454,7 +1466,8 @@ export class BrowserProcessBroker {
       revokeRuntimeProcess: (pid) => this.revokeRuntimeProcess(pid),
       revokeTransport: (pid) => {
         const transport = this.transport.get(pid)
-        if (transport) this.options.filesystem.revoke(filesystemIdentity(transport))
+        if (transport && !this.images.sleep.has(pid))
+          this.options.filesystem.revoke(filesystemIdentity(transport))
       },
       revokeControllers: () => this.controllers.revokeAll(),
       quiesceProcess: (pid) => this.quiesceProcess(pid),

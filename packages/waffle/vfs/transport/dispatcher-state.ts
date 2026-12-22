@@ -1,6 +1,6 @@
 import { LaneDownloads } from "./pending-wait.js"
 import { PARK_LANE_BYTES } from "../../core/control/park-lane.js"
-import type { FsContextTable } from "../kernel/process-table.js"
+import type { FsContext, FsContextTable } from "../kernel/process-table.js"
 import type { StageCompletions } from "../kernel/stage-completions.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { ContextKey, CallerContext, OpenOptions } from "../types.js"
@@ -9,6 +9,10 @@ import type { AuthorityServer } from "./authority-lane.js"
 import { loadGrantRequirements, type GrantRequirement } from "./grant-requirements.js"
 import {
   AUTHORITY_INCARNATION_MAX,
+  WORD_ATTACH_GENERATION,
+  type CreatorLane,
+  maxAttachGeneration,
+  nextAttachGeneration,
   CallHold,
   WORD_CALL_HOLD,
   DoorbellState,
@@ -37,11 +41,13 @@ import {
   WORD_WATCH_KICK_ARMED,
   loadI64,
   loadU64,
+  nativeLaneWordWait,
   type LaneView,
+  type LaneWordWait,
   LaneCancel,
   PIN_DESC_NONE,
 } from "./lane-layout.js"
-import { KickFlag } from "../../proc/intrinsics/host.js"
+import { KickFlag, cancelInterval, scheduleInterval } from "../../proc/intrinsics/host.js"
 import { OpenAccess } from "../../core/open-access.js"
 import type { CanonicalOfd, CanonicalOfdResource, ProcessFdTable } from "../kernel/ofd.js"
 import type { InodeSemaphore } from "../shared/tmpfs-semaphore.js"
@@ -110,7 +116,8 @@ export interface AttachedLaneState {
   activeIncarnation: number
   active: boolean
   detached: boolean
-  waitAsyncArmed: boolean
+  /** The doorbell wait this lane relies on; one it no longer matches was replaced. */
+  doorbellWait: Promise<string> | undefined
   frameWaiter: (() => void) | undefined
   frameExpectedState: number
   cancelController: AbortController | undefined
@@ -118,6 +125,85 @@ export interface AttachedLaneState {
   unsubPin: (() => void) | undefined
   /** The request this lane is executing, joined before its detach is acknowledged. */
   activeTask: Promise<void> | undefined
+}
+
+/** Longest a lane waits before the kernel looks at it again, should its wake be lost. */
+const DOORBELL_RECHECK_MS = 250
+
+/** Calls `recheck` repeatedly until the function it returns is called. */
+export type RecheckTimer = (recheck: () => void) => () => void
+
+const recheckInterval: RecheckTimer = (recheck) => {
+  const interval = scheduleInterval(recheck, DOORBELL_RECHECK_MS)
+  return () => cancelInterval(interval)
+}
+
+export interface DoorbellWaitOptions {
+  /** Repeats the recheck for lost waitAsync wakes; `null` disables it for tests. */
+  readonly doorbellRecheck?: RecheckTimer | null
+  /** Arms a waiter on `WORD_DOORBELL_STATE` while it is IDLE; native `Atomics.waitAsync` by default. */
+  readonly doorbellWait?: LaneWordWait
+}
+
+/**
+ * The kernel's waits on its lanes' doorbells, and the one timer that covers lost wakes. WebKit can
+ * lose the Worker wake for a settled `Atomics.waitAsync`, and then the promise never runs. A
+ * timeout on each wait would recover it too, but costs WebKit two timers for every request.
+ */
+export class DoorbellWaits {
+  private readonly wait: LaneWordWait
+  private readonly timer: RecheckTimer | null
+  private cancel: (() => void) | undefined
+
+  constructor(
+    private readonly lanes: ReadonlyMap<number, AttachedLaneState>,
+    private readonly serve: (state: AttachedLaneState) => void,
+    options: DoorbellWaitOptions,
+  ) {
+    this.wait = options.doorbellWait ?? nativeLaneWordWait(null)
+    this.timer = options.doorbellRecheck === undefined ? recheckInterval : options.doorbellRecheck
+  }
+
+  /**
+   * Arms one waiter on IDLE; returns false if the doorbell already changed. Coalesced port kicks
+   * (`WORD_KICK_ARMED`) usually carry the wakeup when WebKit drops a waitAsync notification; the
+   * recheck replaces the lost wait, and serves the lane if the kick was lost too.
+   */
+  arm(state: AttachedLaneState): boolean {
+    if (state.doorbellWait) return true
+    const res = this.wait(state.view.ctrl, WORD_DOORBELL_STATE, DoorbellState.IDLE)
+    if (!res.async) return false
+    const wait = res.value
+    state.doorbellWait = wait
+    this.cancel ??= this.timer?.(() => this.recheck())
+    void wait.then(() => {
+      // A recheck gave up on this wait and armed another.
+      if (state.doorbellWait !== wait) return
+      state.doorbellWait = undefined
+      if (!state.detached) this.serve(state)
+    })
+    return true
+  }
+
+  /** Ends the recheck once no lane is attached. The next `arm` starts it again. */
+  stop(): void {
+    this.cancel?.()
+    this.cancel = undefined
+  }
+
+  /**
+   * Gives every lane a new wait and serves what it finds. A lost wait looks the same as an idle
+   * one, so none is kept. The notify takes the old waiter off the word if it is still there, or it
+   * would use up the next request's wake.
+   */
+  private recheck(): void {
+    for (const state of this.lanes.values()) {
+      if (!state.doorbellWait) continue
+      state.doorbellWait = undefined
+      Atomics.notify(state.view.ctrl, WORD_DOORBELL_STATE)
+      this.serve(state)
+    }
+  }
 }
 
 /** Shared aggregate scratch byte budget across all lanes in one owner (Spec §10.3: 4 MiB). */
@@ -259,6 +345,54 @@ export function snapshotArgs(view: LaneView, caller: CallerContext): RequestSnap
   }
 }
 
+export interface AttachLaneOptions {
+  readonly rootPid?: number | undefined
+  readonly creator?: CreatorLane | undefined
+  /** Kernel-owned authenticated caller credentials (including supplementary groups). */
+  readonly caller?: CallerContext
+  /** Monotonic attachment generation acknowledged in `WORD_ATTACH_GENERATION` once active. */
+  readonly generation?: number | undefined
+  /** Context shared descriptor slot table to attach and hydrate before acknowledging attach. */
+  readonly slotTable?: SharedArrayBuffer | undefined
+  /** The whole executing image park lane, or just a wake word for a non-guest lane. */
+  readonly park?: SharedArrayBuffer | undefined
+}
+
+/** One generation and park binding for first attach, handoff, and sleep restore. */
+export function guestLane(
+  view: LaneView,
+  port: MessagePort,
+  proc: FsContext,
+  options: AttachLaneOptions,
+  previous?: AttachedLaneState,
+  pending?: AttachedLaneState,
+): AttachedLaneState {
+  const attachGeneration =
+    options.generation !== undefined && (options.generation | 0) !== 0
+      ? options.generation | 0
+      : nextAttachGeneration(
+          maxAttachGeneration(
+            maxAttachGeneration(
+              Atomics.load(view.ctrl, WORD_ATTACH_GENERATION),
+              previous?.attachGeneration ?? 0,
+            ),
+            pending?.attachGeneration ?? 0,
+          ),
+        )
+  const park = options.park ? new Int32Array(options.park) : undefined
+  const state = idleLane(
+    view,
+    port,
+    undefined,
+    proc.contextKey,
+    proc.incarnation,
+    attachGeneration,
+    park,
+  )
+  state.rootPid = options.rootPid
+  return state
+}
+
 export function idleLane(
   view: LaneView,
   port: MessagePort | undefined,
@@ -287,7 +421,7 @@ export function idleLane(
     activeIncarnation: 0,
     active: false,
     detached: false,
-    waitAsyncArmed: false,
+    doorbellWait: undefined,
     frameWaiter: undefined,
     frameExpectedState: LaneState.IDLE,
     cancelController: undefined,

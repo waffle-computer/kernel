@@ -5,10 +5,14 @@ import type { DiskInodeCache } from "./inode-cache.js"
 import type { DiskReadView } from "./read-view.js"
 import type { PendingBlockStore } from "./revision-pins.js"
 
-/** The pending-block writes one operation made, kept so a failed operation can undo them. */
+/**
+ * What one operation changed among the pending blocks. If it fails, exactly those that waited before
+ * it have to wait again: `reachablePendingBlocks` finds a waiting block only below pages that wait too.
+ */
 export interface OpUndoLog {
   readonly newPbns: bigint[]
   readonly newPbnSet: Set<bigint>
+  /** Blocks from before the operation that it rewrote, or that a spill dropped from memory. */
   readonly prevBlocks: Map<bigint, Uint8Array>
 }
 
@@ -16,8 +20,8 @@ function openOpUndo(): OpUndoLog {
   return { newPbns: [], newPbnSet: new Set(), prevBlocks: new Map() }
 }
 
-/** Before the operation writes block `pbn`: remember what `prev` held, or that it was new. */
-export function noteBlockWrite(undo: OpUndoLog, pbn: bigint, prev: Uint8Array | undefined): void {
+/** Before the operation changes or drops block `pbn`: remember what it held, or that it is new. */
+export function noteBlockChange(undo: OpUndoLog, pbn: bigint, prev: Uint8Array | undefined): void {
   if (undo.newPbnSet.has(pbn)) return
   if (prev === undefined) {
     undo.newPbnSet.add(pbn)
@@ -57,7 +61,7 @@ function mergeNestedUndoLog(
   }
 }
 
-/** Undo one failed operation's pending-block writes and drop stale B+tree page cache entries. */
+/** Undo what one failed operation did to the pending blocks, and drop stale B+tree page cache entries. */
 function revertPendingBlockUndo(
   pendingBlocks: PendingBlockStore,
   btree: CowBTree,

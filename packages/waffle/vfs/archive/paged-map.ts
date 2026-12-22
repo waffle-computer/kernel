@@ -8,12 +8,12 @@ const INODE_RECORDS_PER_PAGE = PAGE_BYTES / INODE_RECORD_BYTES // 256
 const META_RECORD_BYTES = 48 // targetIno(8)+mode(4)+uid(4)+gid(4)+flags(4)+atime(8)+mtime(8)+ctime(8)
 const META_RECORDS_PER_PAGE = Math.floor(PAGE_BYTES / META_RECORD_BYTES) // 85
 
-export const PagedEntryKind = {
+export const PagedEntryKind = Object.freeze({
   DIRECTORY: 1,
   FILE: 2,
   SYMLINK: 3,
   FIFO: 4,
-} as const
+} as const)
 
 type PagedEntryKindValue = (typeof PagedEntryKind)[keyof typeof PagedEntryKind]
 

@@ -28,18 +28,23 @@ function isLockUnavailableError(error: unknown): boolean {
   return error instanceof Error && error.message === "Web Locks API is unavailable"
 }
 
-/** The page sends no backing until it has identified this incarnation on the anchors. */
+/**
+ * The page sends no backing until it has identified this incarnation on the anchors. Resolves once
+ * the page has its answer, with whether this Worker could name itself.
+ */
 export function reportWorkerLifetime(
   { arm }: HoldWorkerLifetime,
   send: (reply: WorkerLifetimeReply) => void,
-): Promise<void> {
-  const answer = (client?: string, denied = false) =>
+): Promise<boolean> {
+  const answer = (client?: string, denied = false) => {
     send({
       type: WorkerLifetimeType.REPORT,
       name: arm.exit,
       ...(client ? { client } : {}),
       ...(denied ? { denied: true } : {}),
     })
+    return client !== undefined
+  }
   return holdLifetimeArm(arm, () => false).then(
     (client) => answer(client),
     (error: unknown) => answer(undefined, isLockUnavailableError(error)),
@@ -50,7 +55,7 @@ export function reportWorkerLifetime(
 export function startWorkerLifetime(
   arm: LifetimeArm | undefined,
   send: (reply: WorkerLifetimeReply) => void,
-): Promise<void> | undefined {
+): Promise<boolean> | undefined {
   if (!arm) return undefined
   const ready = reportWorkerLifetime({ type: WorkerLifetimeType.HOLD, arm }, send)
   ready.catch(() => {})
@@ -59,9 +64,9 @@ export function startWorkerLifetime(
 
 /** Wait for a started lifetime handshake unless startup is cancelled first. */
 export function awaitWorkerLifetime(
-  ready: Promise<void> | undefined,
+  ready: Promise<unknown> | undefined,
   cancelled: Promise<void>,
-): Promise<void> | undefined {
+): Promise<unknown> | undefined {
   return ready && Promise.race([ready, cancelled])
 }
 

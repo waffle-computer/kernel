@@ -22,10 +22,10 @@ const ECMA_UTC_CANONICAL = "UTC"
 const EXCLUDED_AMBIENT_ZONE = "Factory"
 const UTC_AMBIENT_TARGETS = new Set(["Etc/UTC", "Etc/GMT"])
 
-export const ZoneEntryKind = {
+export const ZoneEntryKind = Object.freeze({
   DIRECTORY: "directory",
   FILE: "file",
-} as const
+} as const)
 
 export type ZoneEntryKind = (typeof ZoneEntryKind)[keyof typeof ZoneEntryKind]
 

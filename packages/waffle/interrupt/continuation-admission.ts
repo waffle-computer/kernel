@@ -8,6 +8,8 @@ import {
   type WasmLimits,
 } from "../memory/declarations.js"
 import {
+  PREPARE_SLEEP_EXPORT,
+  WasmSleepImport,
   WasmImportKind,
   WasmOp,
   WasiThreads,
@@ -480,6 +482,50 @@ function validateAccessors(
   if (map.accessors.length !== NUMERIC_TYPE_SLOTS.length) fail("unexpected accessor table length")
 }
 
+/** The two counters travel in the ordinary ABI 2 globals image and its i32 accessors. A supervised
+ * image has none, since a program with threads never sleeps. */
+function validateSleepTracking(
+  command: StaticCommand,
+  exports: ReadonlyMap<string, ParsedExport>,
+  map: RewindMap,
+  allowedReserved: Set<string>,
+): void {
+  if (map.profile === MapProfile.Supervised) return
+  const participates = command.functions.some(
+    (entry) => entry.module === abi.imports.host_module && entry.name === WasmSleepImport.RESERVE,
+  )
+  if (!participates) return
+
+  const counters = [map.abiGlobal + 1, map.abiGlobal + 2]
+  const accessors = map.accessors[NumericTypeSlot.I32]
+  for (const [position, index] of counters.entries()) {
+    const tail = position - counters.length
+    const saved = map.savedGlobals.at(tail)
+    if (
+      saved?.index !== index ||
+      saved.valType !== WasmValType.I32 ||
+      accessors.getGlobals.at(tail) !== index ||
+      accessors.setGlobals.at(tail) !== index
+    )
+      fail("inconsistent sleep capture counters")
+  }
+  if (map.countdownGlobal !== map.abiGlobal + counters.length + 1)
+    fail("invalid countdown after sleep capture counters")
+
+  // Only the interrupt pass can append functions after the preflight.
+  const wrappers = (map.waitWrappers?.length ?? 0) + Number(map.startWrapperFidx !== undefined)
+  const i32 = WasmValType.I32
+  requireExportedFunc(
+    command,
+    exports,
+    PREPARE_SLEEP_EXPORT,
+    map.totalFunctions - wrappers - 1,
+    [i32, i32, i32],
+    [i32],
+    allowedReserved,
+  )
+}
+
 function validateReservedExportsAndHoles(
   exports: ReadonlyMap<string, ParsedExport>,
   map: RewindMap,
@@ -549,6 +595,7 @@ export async function validateContinuation(
   validateTables(exports, tables, map, allowedReserved)
   validateTags(command, exports, map, allowedReserved)
   validateAccessors(command, exports, map, allowedReserved)
+  validateSleepTracking(command, exports, map, allowedReserved)
   validateReservedExportsAndHoles(exports, map, allowedReserved)
 
   if (!threaded) {

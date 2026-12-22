@@ -65,6 +65,7 @@ const runners = [
   "handler-errors",
   "stack-overflow",
   "boot-clock",
+  "first-fork-download",
   "device-files",
   "operation-diagnostics",
   "gpu",
@@ -78,7 +79,9 @@ const asyncGpu = "gpu-async"
 const memoryLimit = "memory-limit"
 const bootstrapArrival = "bootstrap-arrival"
 const memoryGroup = "memory-group"
-const isolatedBase = [networkControls, memoryGroup]
+const workerLoading = "worker-loading"
+const wakeStages = "wake-stages"
+const isolatedBase = [networkControls, memoryGroup, workerLoading, wakeStages]
 const notification = "notification"
 const assetRecovery = "asset-load-recovery"
 const notificationFairness = "notification-fairness"

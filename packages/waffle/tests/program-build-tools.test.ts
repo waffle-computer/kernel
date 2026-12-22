@@ -285,7 +285,7 @@ function checkWorkspacePrepare(scratch: string, installed: string): void {
   const prepare = () =>
     execFileSync(process.execPath, [join(workspace, "prepare.ts")], {
       cwd: workspace,
-      env: { ...process.env, CARGO: "/bin/false", WAFFLE_NETWORK_PREBUILT: "1" },
+      env: { ...process.env, CARGO: "/bin/false" },
       stdio: "pipe",
     })
   prepare()
@@ -459,7 +459,7 @@ test(
         assert.deepEqual(readFileSync(join(installed, file)), readFileSync(join(packageRoot, file)))
       execFileSync(process.execPath, [join(installed, "prepare.ts")], {
         cwd: installed,
-        env: { ...process.env, CARGO: "/bin/false", WAFFLE_NETWORK_PREBUILT: "1" },
+        env: { ...process.env, CARGO: "/bin/false" },
         stdio: "pipe",
       })
       writeFileSync(join(scratch, "package.json"), '{"type":"module","private":true}\n')
