@@ -48,8 +48,11 @@ interface Client {
   readonly actor: Actor
   /** The page that started this Worker, or the page itself. */
   readonly owner: Actor
-  /** The lock manager it got when it started. Clearing the site's data may give later ones another. */
-  readonly locks: FakeLocks
+  /**
+   * The lock manager it got when it first used one. In Chromium a client that first uses its locks
+   * after the site's data was cleared gets another than the others have.
+   */
+  locks: FakeLocks | undefined
   readonly files: OpfsClient
   readonly peer: ChannelPeer
   /** Only a page has one. */
@@ -137,7 +140,8 @@ export class Browser implements OriginTasks {
     const client = this.client(page)
     for (const actor of client.workers.concat(page)) this.world.freeze(actor)
     if (this.engine !== Engine.WEBKIT) return
-    this.relay(page.name, () => client.locks.suspend(page.name)(), OriginTaskKind.LockCall)
+    const locks = this.locksOf(client)
+    this.relay(page.name, () => locks.suspend(page.name)(), OriginTaskKind.LockCall)
   }
 
   thaw(page: Actor): void {
@@ -170,7 +174,7 @@ export class Browser implements OriginTasks {
    * lets go. Answers whether there was one.
    */
   stealLocks(actor: Actor, part: string): boolean {
-    const { locks } = this.client(actor)
+    const locks = this.locksOf(this.client(actor))
     const names = locks.heldNames().filter((name) => name.includes(part))
     const own = names.filter((name) => locks.holder(name) === actor.name)
     const forGood = () => new Promise(() => {})
@@ -181,8 +185,8 @@ export class Browser implements OriginTasks {
 
   /** Whether the browser still counts anything as `actor`'s: a lock, a request or a file. */
   holding(actor: Actor): boolean {
-    const { locks, files } = this.client(actor)
-    return locks.entries(actor.name) > 0 || files.holding
+    const client = this.client(actor)
+    return this.locksOf(client).entries(actor.name) > 0 || client.files.holding
   }
 
   /** The page behind the client called `name`: itself, or the one that started the Worker. */
@@ -197,9 +201,10 @@ export class Browser implements OriginTasks {
 
   /** Whether a Worker has outlived its page: until its thread ends it may be given a lock. */
   get hasOrphans(): boolean {
-    return Array.from(this.clients.values()).some(
-      ({ actor, owner, locks }) => !owner.alive && (actor.alive || locks.entries(actor.name) > 0),
-    )
+    return Array.from(this.clients.values()).some((client) => {
+      const { actor, owner } = client
+      return !owner.alive && (actor.alive || this.locksOf(client).entries(actor.name) > 0)
+    })
   }
 
   /**
@@ -207,13 +212,13 @@ export class Browser implements OriginTasks {
    * and a page from before it did not.
    */
   sharesLocks(client: string): boolean {
-    const { owner, locks } = this.named(client)
-    return this.client(owner).locks === locks
+    const worker = this.named(client)
+    return this.locksOf(this.client(worker.owner)) === this.locksOf(worker)
   }
 
   /** Who holds `lock` in the lock manager that `client` got. */
   holderOf(lock: string, client: string): string | undefined {
-    return this.named(client).locks.holder(lock)
+    return this.locksOf(this.named(client)).holder(lock)
   }
 
   /** Every file that is held now. */
@@ -255,7 +260,7 @@ export class Browser implements OriginTasks {
       const client: Client = {
         actor: actor as Actor,
         owner: owner ?? (actor as Actor),
-        locks: this.origin.locks,
+        locks: undefined,
         files: new OpfsClient(actor.name),
         peer: peerOf(actor as Actor),
         page,
@@ -278,9 +283,28 @@ export class Browser implements OriginTasks {
       orphaned: () => this.freeFiles(client),
     })
     return {
-      navigator: { locks: lockManagerOf(client), storage: storage.manager },
+      navigator: { locks: this.lockManagerOf(client), storage: storage.manager },
       BroadcastChannel: broadcastChannelFor(actor, peer, this.origin.channels),
       ...(page ? { ...documentGlobals(page), localStorage: this.origin.localStorage } : {}),
+    }
+  }
+
+  /** The lock manager that `client` has, or would get now. */
+  private locksOf(client: Client): FakeLocks {
+    return client.locks ?? this.origin.locks
+  }
+
+  private lockManagerOf(client: Client): Pick<LockManager, "request" | "query"> {
+    const { actor } = client
+    const use = (what: string) => {
+      actor.enter(what)
+      client.locks ??= this.origin.locks
+      return client.locks.manager(actor.name)
+    }
+    return {
+      query: () => use("navigator.locks.query").query(),
+      request: ((...args: Parameters<LockManager["request"]>) =>
+        use("navigator.locks.request").request(...args)) as LockManager["request"],
     }
   }
 
@@ -330,7 +354,8 @@ export class Browser implements OriginTasks {
 
   /** What a dead client leaves behind goes in later events, each on its own. */
   private bury(client: Client): void {
-    const { actor, locks, peer, workers } = client
+    const { actor, peer, workers } = client
+    const locks = this.locksOf(client)
     this.origin.channels.drop(peer)
     this.relay(actor.name, () => locks.exit(actor.name), OriginTaskKind.LockCall)
     this.freeFiles(client)
@@ -364,19 +389,5 @@ function peerOf(actor: Actor): ChannelPeer {
     get closed() {
       return !actor.alive
     },
-  }
-}
-
-function lockManagerOf({ actor, locks }: Client): Pick<LockManager, "request" | "query"> {
-  const manager = locks.manager(actor.name)
-  return {
-    query: () => {
-      actor.enter("navigator.locks.query")
-      return manager.query()
-    },
-    request: ((...args: Parameters<LockManager["request"]>) => {
-      actor.enter("navigator.locks.request")
-      return manager.request(...args)
-    }) as LockManager["request"],
   }
 }

@@ -349,6 +349,7 @@ test("clearing a site's data leaves old pages their locks, and in Chromium split
     await inBrowser(
       async (world, browser) => {
         const old = browser.openPage("old", program)
+        const idle = browser.openPage("idle", program)
         await hold(world, old)
         await openFile(world, old)
         browser.clearSiteData()
@@ -356,6 +357,8 @@ test("clearing a site's data leaves old pages their locks, and in Chromium split
         const splits = engine === Engine.CHROMIUM
         expect(await hold(world, fresh, { ifAvailable: true })).toBe(splits)
         expect(await holders(world, old)).toEqual(["old#1"])
+        // It was open before the clear, and never used a lock until now.
+        expect(await holders(world, idle)).toEqual([splits ? "fresh#1" : "old#1"])
         // The old page's handle is on a file that no path reaches any more.
         expect(await openFile(world, fresh)).toBe("opened")
       },
