@@ -1082,6 +1082,8 @@ if the guest later closes or renumbers the `/` preopen.
   for a directory that has since been removed still climbs to the parent it had, as on Linux;
   names inside the removed directory return `ENOENT` (44).
 - A lookup that follows more than 40 links returns `ELOOP` (32); 40 is allowed.
+- `ENAMETOOLONG` (37) is for one pathname or link target of more than 4,096 bytes, or one name of
+  more than 255. Links may be longer than that together, and may lead deeper than one pathname can.
 - `path_readlink` returns the target exactly as written.
 - Calls that do not follow the last component leave a final link alone: `path_filestat_get` and
   `path_open` without the follow flag (`path_open` then returns `ENOTDIR`, 54, with

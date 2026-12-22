@@ -1,6 +1,5 @@
 import { withPendingContent } from "./pending-wait.js"
 import type { ContextKey } from "../types.js"
-import { isDot, isDotDot, parseBytePath } from "../bytes.js"
 import {
   refuseSlashedNewName,
   validateRenameTrailingSlash,
@@ -18,14 +17,15 @@ import { ACCESS_EXEC } from "../permissions.js"
 import {
   accessAt,
   accessOpenFile,
-  chmodDirAt,
+  chmodAt,
   fchmodOpenFile,
   fsetTimesOpenFile,
   probeAt,
+  landingAt,
   readlinkAt,
   readlinkOpenFile,
   realpathAt,
-  setTimesDirAt,
+  setTimesAt,
   StatAtResultKind,
   statAtWithCacheability,
   statfsAt,
@@ -186,18 +186,6 @@ function withParentAt<T>(
   return withDirFd(host, contextKey, dirFd, (cwd) =>
     withOpenParentRoot(host, req, path, cwd, rooted, fn),
   )
-}
-
-/**
- * The leaf to mutate, keeping a trailing slash so the mutation's own resolution, under the same
- * serialized lock as the update, demands that it reach a directory through any final link.
- */
-function mutationLeaf(parent: ParentAt): Uint8Array {
-  if (!parent.trailingSlash) return parent.leaf
-  const out = new Uint8Array(parent.leaf.byteLength + 1)
-  out.set(parent.leaf, 0)
-  out[parent.leaf.byteLength] = 0x2f
-  return out
 }
 
 /** The two-path form: source beneath `req.arg0`, destination beneath `req.arg1`. */
@@ -517,19 +505,19 @@ async function handleRealpath(
 ): Promise<void> {
   const dirFd = Number(req.arg0)
   const rooted = (req.flags & ProbeFlagBit.ROOTED) !== 0
-  const canonical = await withDirFd(host, contextKey, dirFd, (cwd) =>
-    realpathAt(host.engine, req.payload, {
-      caller: req.caller,
-      cwd,
-      rooted,
-      allowAbsolute: rooted && (req.flags & ProbeFlagBit.ALLOW_ABSOLUTE) !== 0,
-    }),
-  )
-  if (canonical.byteLength > LANE_PAYLOAD_BYTES) {
-    throw new VfsErrnoError(Errno.ENAMETOOLONG, "Resolved realpath exceeds lane payload")
+  const { caller } = req
+  const resolved = await withDirFd(host, contextKey, dirFd, (cwd) => {
+    if ((req.flags & ProbeFlagBit.LANDING) !== 0) {
+      return landingAt(host.engine, req.payload, { caller, cwd, rooted })
+    }
+    const allowAbsolute = rooted && (req.flags & ProbeFlagBit.ALLOW_ABSOLUTE) !== 0
+    return realpathAt(host.engine, req.payload, { caller, cwd, rooted, allowAbsolute })
+  })
+  if (resolved.byteLength > LANE_PAYLOAD_BYTES) {
+    throw new VfsErrnoError(Errno.ENAMETOOLONG, "Resolved pathname exceeds lane payload")
   }
-  host.getPayloadView().set(canonical, 0)
-  host.finishOk(BigInt(canonical.byteLength), canonical.byteLength)
+  host.getPayloadView().set(resolved, 0)
+  host.finishOk(BigInt(resolved.byteLength), resolved.byteLength)
 }
 
 async function handleFchmod(
@@ -817,12 +805,10 @@ async function handleReadlinkAt(
   const cacheable =
     res.cacheable && epochBefore === epochAfter && epochAfter !== NAMESPACE_EPOCH_DISABLED
   host.getPayloadView().set(res.target, 0)
-  const flags =
-    (cacheable ? ReplyFlagBit.CACHEABLE : 0) | (res.magicLink ? ReplyFlagBit.MAGIC_LINK : 0)
   host.finishOk(
     BigInt(res.target.byteLength),
     res.target.byteLength,
-    flags,
+    cacheable ? ReplyFlagBit.CACHEABLE : 0,
     cacheable ? epochAfter : 0,
   )
 }
@@ -857,31 +843,16 @@ function rootOnly(path: Uint8Array): boolean {
   return path[0] === SLASH && path.every((byte) => byte === SLASH)
 }
 
-function isSelfOrRootPath(rawPath: Uint8Array): boolean {
-  if (rawPath.byteLength === 0) return false
-  const parsed = parseBytePath(rawPath)
-  if (parsed.components.length === 0) return true
-  const last = parsed.components[parsed.components.length - 1]!
-  return isDot(last) || isDotDot(last)
-}
-
 async function handleChmodAt(
   host: Phase2DispatchHost,
   contextKey: ContextKey,
   req: Phase2OpRequest,
 ): Promise<void> {
   const mode = Number(req.arg1) & 0o7777
-  if (isSelfOrRootPath(req.payload)) {
-    const rooted = (req.flags & StatFlagBit.ROOTED) !== 0
-    await withDirFd(host, contextKey, Number(req.arg0), (cwd) =>
-      chmodDirAt(host.engine, req.payload, mode, req.caller, cwd, rooted),
-    )
-    host.finishOk(0n, 0)
-    return
-  }
-  await withParentAt(host, contextKey, req, req.payload, async (parent) => {
-    await parent.parentRoot.chmod(mutationLeaf(parent), mode)
-  })
+  const rooted = (req.flags & StatFlagBit.ROOTED) !== 0
+  await withDirFd(host, contextKey, Number(req.arg0), (cwd) =>
+    chmodAt(host.engine, req.payload, mode, req.caller, cwd, rooted),
+  )
   host.finishOk(0n, 0)
 }
 
@@ -900,18 +871,10 @@ async function handleSetTimesAt(
     ...(hasAtime ? { atimeNs: decodeTime(req.arg1) } : {}),
     ...(hasMtime ? { mtimeNs: decodeTime(req.arg2) } : {}),
   }
-  if (isSelfOrRootPath(req.payload)) {
-    const rooted = (req.flags & StatFlagBit.ROOTED) !== 0
-    await withDirFd(host, contextKey, Number(req.arg0), (cwd) =>
-      setTimesDirAt(host.engine, req.payload, times, req.caller, cwd, rooted),
-    )
-    host.finishOk(0n, 0)
-    return
-  }
-  await withParentAt(host, contextKey, req, req.payload, async (parent) => {
-    // A trailing slash names the directory the final link reaches, as path resolution does.
-    await parent.parentRoot.setTimes(mutationLeaf(parent), times, { follow })
-  })
+  const rooted = (req.flags & StatFlagBit.ROOTED) !== 0
+  await withDirFd(host, contextKey, Number(req.arg0), (cwd) =>
+    setTimesAt(host.engine, req.payload, times, req.caller, cwd, rooted, follow),
+  )
   host.finishOk(0n, 0)
 }
 

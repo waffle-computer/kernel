@@ -37,15 +37,15 @@ export function preview1(
     bytes.set(encoded, at)
     return encoded.length
   }
-  const open = (name: string, follow = true, oflags = 0, fd = root) => {
+  const open = (name: string, follow = true, oflags = 0, fd = root, rights = allRights) => {
     const error = calls.path_open(
       fd,
       Number(follow),
       256,
       put(name, 256),
       oflags,
-      allRights,
-      allRights,
+      rights,
+      rights,
       0,
       4096,
     )

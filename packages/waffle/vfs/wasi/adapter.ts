@@ -66,7 +66,6 @@ import {
   NAMESPACE_EPOCH_DISABLED,
   OpenFlagBit,
   ProbeFlagBit,
-  ReplyFlagBit,
   StatFlagBit,
   VfsOpcode,
 } from "../transport/lane-layout.js"
@@ -93,7 +92,6 @@ import {
   encodeIntentOpenFlags,
   isLaneCloseError,
   resolveTargetLocation,
-  joinRel,
   mapErrno,
   preopenPath,
   querySystemInfo,
@@ -736,11 +734,19 @@ export class VfsWasiFileSystem implements FileSystem {
     // The kernel's one walk decides errors and the 40-link budget for the whole path.
     const followed = this.statAtCached(dirFd, path, true, rooted)
     if (typeof followed === "number") return followed
-    const final = this.followFinalSymlinks(dirFd, path, rooted)
-    if (typeof final === "number") return final
-    const end = this.statAtCached(dirFd, final, false, rooted)
+    if (followed.kind === CachedStatKind.ENOENT && !followed.parentExists) return ENOENT
+    const flags = ProbeFlagBit.LANDING | (rooted ? ProbeFlagBit.ROOTED : 0)
+    const wire = encodePathBytes(path)
+    const reply = this.client.invokeSync(VfsOpcode.REALPATH, flags, BigInt(dirFd), 0n, 0n, wire)
+    // No single pathname reaches a place this deep, so its handles name the link and follow it.
+    if (reply.errno === Errno.ENAMETOOLONG) {
+      return this.resolvedAt(dirFd, path, true, rooted, followed)
+    }
+    if (reply.errno !== 0) return posixToWasiErrno(reply.errno)
+    const landing = decodePathBytes(reply.payload)
+    const end = this.statAtCached(dirFd, landing, false, rooted)
     if (typeof end === "number") return end
-    return this.resolvedAt(dirFd, final, false, rooted, end)
+    return this.resolvedAt(dirFd, landing, false, rooted, end)
   }
 
   private resolvedAt(
@@ -1408,27 +1414,6 @@ export class VfsWasiFileSystem implements FileSystem {
 
   link(from: ResolvedPath, to: ResolvedPath): number {
     return linkAt(this.client, this.handles, from, to)
-  }
-
-  /** The path a final symlink chain names, relative to `dirFd`, or ELOOP after 40 links. */
-  private followFinalSymlinks(dirFd: number, path: string, rooted: boolean): string | number {
-    let current = path
-    for (let depth = 0; depth <= 40; depth++) {
-      const lstat = this.statAtCached(dirFd, current, false, rooted)
-      if (typeof lstat === "number") return lstat
-      if (lstat.kind === CachedStatKind.ENOENT || lstat.stat.kind !== NodeKinds.SYMLINK)
-        return current
-      const reply = readlinkReply(this.client, dirFd, current, rooted)
-      if (reply.errno !== 0) return posixToWasiErrno(reply.errno)
-      // A magic link's text names an open file, not a path: the chase cannot land anywhere.
-      if ((reply.replyFlags & ReplyFlagBit.MAGIC_LINK) !== 0) return ENOENT
-      const target = decodePathBytes(reply.payload)
-      if (target.startsWith("/") && !rooted) return 63
-      const { parent } = splitParentAndLeaf(current)
-      // A rooted absolute target restarts at the root, whatever directory `dirFd` names.
-      current = target.startsWith("/") ? target : joinRel(parent, target)
-    }
-    return 32
   }
 
   removePath(path: ResolvedPath, directory: boolean): number {

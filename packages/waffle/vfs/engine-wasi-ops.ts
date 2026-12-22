@@ -33,6 +33,7 @@ import { ProbeStatus } from "./transport/lane-layout.js"
 import {
   WatchChangeKind,
   MutationKind,
+  PATH_MAX,
   ROOT_CALLER,
   SYMLOOP_MAX,
   type CallerContext,
@@ -48,6 +49,7 @@ import {
 import { NodeKinds } from "../core/node-kinds.js"
 import { OpenAccess } from "../core/open-access.js"
 import { isVirtualLocaltimeRecord } from "./shared/virtual-localtime.js"
+import { WalkTrail } from "./shared/walk-trail.js"
 
 const DOT_BYTES = new Uint8Array([0x2e])
 
@@ -538,11 +540,10 @@ export async function openPathOnly(
   return host.createOfd(target.mount, target.inode, options, policy.caller, undefined)
 }
 
-/** A link's text; a magic link's names an open file, not a path, and is never cached. */
+/** A link's text; a magic link's names an open file and is never cached. */
 export interface LinkTarget {
   readonly target: Uint8Array
   readonly cacheable: boolean
-  readonly magicLink: boolean
 }
 
 /** Read a symlink target relative to an optional directory ref with rooted/confined semantics. */
@@ -569,13 +570,12 @@ export async function readlinkAt(
   const target = await host.resolve(rawPath, policy)
   if (target.kind === "missing") throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
   if (isVirtualLocaltimeRecord(target.inode)) {
-    return { target: host.readVirtualLocaltime().target, cacheable: false, magicLink: false }
+    return { target: host.readVirtualLocaltime().target, cacheable: false }
   }
   const result = await target.mount.driver.readlink(caller, target.inode.ino)
   return {
     target: result.target,
     cacheable: cacheable && !result.magicLink,
-    magicLink: result.magicLink,
   }
 }
 
@@ -587,11 +587,11 @@ export async function readlinkOpenFile(
 ): Promise<LinkTarget> {
   const host = engine.wasiOpsHost()
   if (file.virtualInode) {
-    return { target: host.readVirtualLocaltime().target, cacheable: false, magicLink: false }
+    return { target: host.readVirtualLocaltime().target, cacheable: false }
   }
   const mount = requireMount(host, file.mountId)
   const result = await mount.driver.readlink(caller, file.inode)
-  return { target: result.target, cacheable: false, magicLink: result.magicLink }
+  return { target: result.target, cacheable: false }
 }
 
 /** Change mode bits on an open VFS file descriptor (works even after unlink). */
@@ -664,21 +664,26 @@ export async function fsetTimesOpenFile(
   })
 }
 
-async function mutateDirAt(
+async function mutateMetadataAt(
   engine: VfsEngine,
   rawPath: Uint8Array,
   caller: CallerContext,
   cwd: RetainedDirRef | undefined,
   rooted: boolean,
+  follow: boolean,
   apply: (target: {
     readonly mount: MountNode
     readonly inode: InodeRecord
   }) => Promise<{ readonly mutationSeq: bigint }>,
 ): Promise<void> {
+  if (rawPath.byteLength === 0) throw new VfsErrnoError(Errno.ENOENT, "Empty path")
   const host = engine.wasiOpsHost()
   await host.runMutation(async () => {
-    const target = await host.resolve(rawPath, host.policyFor(caller, true, cwd, rooted))
+    const target = await host.resolve(rawPath, host.policyFor(caller, follow, cwd, rooted))
     if (target.kind !== "existing") throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
+    if (isVirtualLocaltimeRecord(target.inode)) {
+      throw new VfsErrnoError(Errno.EROFS, "Cannot modify virtual /etc/localtime")
+    }
     assertWritableMount(target.mount.flags)
     assertOwnerOrRoot(caller, target.inode)
     authorizeMutation(caller)
@@ -695,8 +700,8 @@ async function mutateDirAt(
   })
 }
 
-/** Update mode on a directory resolved directly (`.` / `./` / `..` / `/`) without parent/leaf split. */
-export function chmodDirAt(
+/** Update the mode of what a followed path names. */
+export function chmodAt(
   engine: VfsEngine,
   rawPath: Uint8Array,
   mode: number,
@@ -704,7 +709,7 @@ export function chmodDirAt(
   cwd?: RetainedDirRef,
   rooted = false,
 ): Promise<void> {
-  return mutateDirAt(engine, rawPath, caller, cwd, rooted, (target) =>
+  return mutateMetadataAt(engine, rawPath, caller, cwd, rooted, true, (target) =>
     target.mount.driver.apply(caller, {
       kind: MutationKind.CHMOD,
       inode: target.inode.ino,
@@ -713,16 +718,17 @@ export function chmodDirAt(
   )
 }
 
-/** Update timestamps on a directory resolved directly (`.` / `./` / `..` / `/`) without parent/leaf split. */
-export function setTimesDirAt(
+/** Update the timestamps of what a path names, its final link followed or not. */
+export function setTimesAt(
   engine: VfsEngine,
   rawPath: Uint8Array,
   times: { readonly atimeNs?: bigint; readonly mtimeNs?: bigint },
   caller: CallerContext = ROOT_CALLER,
   cwd?: RetainedDirRef,
   rooted = false,
+  follow = true,
 ): Promise<void> {
-  return mutateDirAt(engine, rawPath, caller, cwd, rooted, (target) =>
+  return mutateMetadataAt(engine, rawPath, caller, cwd, rooted, follow, (target) =>
     target.mount.driver.apply(caller, {
       kind: MutationKind.SET_TIMES,
       inode: target.inode.ino,
@@ -782,6 +788,32 @@ export async function realpathAt(
   const canonical = await formatCanonicalTarget(target, caller)
   if (rooted || !options.cwd) return canonical
   return stripConfinedPrefix(host, options.cwd, canonical, caller)
+}
+
+/**
+ * A pathname without links for the place `rawPath` leads to, its last name missing or not, as the
+ * same caller can use from the same directory (shared/walk-trail.ts). Links can lead deeper than one
+ * pathname reaches: `ENAMETOOLONG`, though the place is there.
+ */
+export async function landingAt(
+  engine: VfsEngine,
+  rawPath: Uint8Array,
+  context: {
+    readonly caller: CallerContext
+    readonly cwd: RetainedDirRef | undefined
+    readonly rooted: boolean
+  },
+): Promise<Uint8Array> {
+  const host = engine.wasiOpsHost()
+  const trail = new WalkTrail()
+  const target = await host.resolve(rawPath, {
+    ...host.policyFor(context.caller, true, context.cwd, context.rooted),
+    allowMissingLeaf: true,
+    trail,
+  })
+  const landing = trail.spell(target.trailingSlash)
+  if (landing.byteLength <= PATH_MAX) return landing
+  throw new VfsErrnoError(Errno.ENAMETOOLONG, "No single pathname reaches the landing")
 }
 
 interface RealpathTarget {
