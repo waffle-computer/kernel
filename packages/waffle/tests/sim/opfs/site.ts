@@ -53,7 +53,7 @@ const STOPS: Readonly<Record<Pace, readonly Tick[]>> = {
   [Pace.PROMPT]: ms([0]),
   [Pace.LATE]: ms([0, 5, 90, 900, 4000]),
   [Pace.STUCK]: ms([0]),
-  [Pace.WITHHELD]: ms([0, 60_000]),
+  [Pace.WITHHELD]: ms([0, 0, 60_000]),
 }
 
 /** Longer than any file stays held and any Worker goes on. */

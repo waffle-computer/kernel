@@ -1,6 +1,7 @@
 import { workspaceLockName } from "../../../vfs/diskfs/workspace-lock.ts"
 import { WORKSPACE_CATALOG_LOCK_NAME } from "../../../vfs/diskfs/workspace-catalog.ts"
 import {
+  CONTENTION_PROBE_PREFIX,
   DISKFS_OPFS_META,
   DISKFS_OPFS_ROOT,
   WORKSPACE_CATALOG_DIR,
@@ -141,6 +142,8 @@ export class StorageRules {
   }
 
   private checkRetry({ client, call, path }: StorageStep): void {
+    // The probe opens a file of its own twice, to hear how the engine refuses the second time.
+    if (path.startsWith(CONTENTION_PROBE_PREFIX)) return
     const key = `${client} ${call} ${path}`
     const last = this.attempts.get(key)
     const looks = this.looksOf(client)
@@ -164,10 +167,14 @@ export class StorageRules {
     this.world.always(StorageRule.SINGLE_WRITER, owns, `a ${call} without the lock`, detail)
   }
 
-  /** Whether the page of `client`, or another of its Workers, holds `lock`. */
+  /**
+   * Whether the page of `client`, or one of its Workers, holds `lock`. In Chromium those from after
+   * a clear hold their locks apart from those from before.
+   */
   private holdsFor(client: string, lock: string): boolean {
-    const holder = this.browser.holderOf(lock, client)
-    return holder !== undefined && this.browser.pageOf(holder) === this.browser.pageOf(client)
+    const page = this.browser.pageOf(client)
+    const all = [page].concat(this.browser.workersOf(page))
+    return all.some(({ name }) => this.browser.holderOf(lock, name) === name)
   }
 
   private checkHandover({ client }: StorageStep, { directory }: Place): void {
