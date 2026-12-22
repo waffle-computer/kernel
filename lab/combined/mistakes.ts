@@ -2,7 +2,7 @@
  * Mistakes that the scripts did not show, each with what must hold instead. Usage: bun mistakes.ts
  */
 import { readAnyExec } from "../abi/exec-json.ts"
-import { type BlockingImport, jspiPlacement, NO_DEADLINE, parkPlacement, Restart, type Seat } from "../abi/placement.ts"
+import { type BlockingImport, Jspi, jspiPlacement, NO_DEADLINE, parkPlacement, Restart, type Seat } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { Guest, SignalMode, writeByteString } from "../abi/wire.ts"
 import { Head, LOCK_OWNER, LOCK_WAITERS } from "../files/src/shared/layout.ts"
@@ -158,7 +158,7 @@ const { calls, kernel } = host
   }
   const suspended = ended()
   const waiting = jspiPlacement<Task>(calls, async (p) => fall(suspended.sleeps(p))).blocking(suspended.seat, suspended.spec)
-  const why = await WebAssembly.promising(waiting as () => number)().catch((error: unknown) => error)
+  const why = await Jspi.promising(waiting)().catch((error: unknown) => error)
   results["a program that is ended just before it waits leaves"] = why === LEAVE
   const parked = ended()
   const parking = parkPlacement<Task>(calls, (p) => fall(parked.sleeps(p))).blocking(parked.seat, parked.spec) as () => number

@@ -18,6 +18,8 @@ const LOOP_MAX = 40
 /** Permission bits of one of owner, group and others. */
 const May = { READ: 4, WRITE: 2, SEARCH: 1 } as const
 const SEARCH_BITS = 0o111
+/** Bytes of a file. Its page map has no place for more. */
+export const SIZE_MOST = (DIRECT_PAGES + PAGE_WORDS + PAGE_WORDS * PAGE_WORDS) * PAGE
 const TRIES_BEFORE_LOCK = 64
 const load = Atomics.load
 const store = Atomics.store
@@ -1050,14 +1052,16 @@ export class SharedStore implements Store {
     const flags = this.w[this.at.handle + handle * H.WORDS + H.FLAGS]!
     const size = this.f[(r + I.SIZE) >> 1]!
     const start = position < 0 || (flags & OpenFlag.APPEND) !== 0 ? size : position
+    if (start >= SIZE_MOST) return this.abort(-Errno.FBIG)
+    const taken = start + from.length > SIZE_MOST ? from.subarray(0, SIZE_MOST - start) : from
     this.openInode(r)
-    const errno = (start > size ? this.clearPastEnd(ino, size, start) : 0) || this.copyIn(ino, from, start, size)
+    const errno = (start > size ? this.clearPastEnd(ino, size, start) : 0) || this.copyIn(ino, taken, start, size)
     if (errno !== 0) return this.abort(errno)
     this.freeReplaced()
-    if (start + from.length > size) this.setFloat(r + I.SIZE, start + from.length)
+    if (start + taken.length > size) this.setFloat(r + I.SIZE, start + taken.length)
     this.touch(ino, Date.now())
     this.end()
-    return from.length
+    return taken.length
   }
 
   /**
@@ -1169,6 +1173,7 @@ export class SharedStore implements Store {
   truncate(handle: number, size: number): number {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
+    if (size > SIZE_MOST) return -Errno.FBIG
     return this.withRoom(ino, () => this.truncateStep(ino, size))
   }
 

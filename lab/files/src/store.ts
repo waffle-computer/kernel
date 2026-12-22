@@ -3,7 +3,7 @@
  * Names are "binary strings": one char per byte, so any byte sequence is a lossless key.
  */
 export const Errno = {
-  ACCES: 2, AGAIN: 6, BADF: 8, BUSY: 10, EXIST: 20, INVAL: 28, IO: 29, ISDIR: 31, LOOP: 32, NAMETOOLONG: 37, NFILE: 41, NOENT: 44,
+  ACCES: 2, AGAIN: 6, BADF: 8, BUSY: 10, EXIST: 20, FBIG: 22, INVAL: 28, IO: 29, ISDIR: 31, LOOP: 32, NAMETOOLONG: 37, NFILE: 41, NOENT: 44,
   NOSPC: 51, NOSYS: 52, NOTDIR: 54, NOTEMPTY: 55, NOTSUP: 58, PERM: 63,
 } as const
 
