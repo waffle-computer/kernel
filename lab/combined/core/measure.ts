@@ -60,7 +60,9 @@ async function turns(sides: readonly Side[], step: (side: Side, round: number) =
   for (let round = 0; performance.now() < end || round < 2; round++) for (const side of round % 2 ? sides : sides.toReversed()) await step(side, round)
 }
 
+/** `LAB_REPEAT` is the finished module, for a machine that has no `wasm-tools`. */
 async function repeatBytes(): Promise<string> {
+  if (process.env.LAB_REPEAT) return (await Bun.file(process.env.LAB_REPEAT).bytes()).toBase64()
   const made = Bun.spawn(["mise", "x", "wasm-tools@1.264.0", "--", "wasm-tools", "parse", `${import.meta.dir}/repeat.wat`], { stdout: "pipe" })
   const bytes = await new Response(made.stdout).bytes()
   if ((await made.exited) !== 0) throw new Error("wasm-tools failed")
