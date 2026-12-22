@@ -12,7 +12,7 @@ with WASI SDK 35.0 in `packages/waffle/scripts/wasi-libc.json`.
 | `waffle-main-envp.o` | Add at the final command link only for a three-argument `main(argc, argv, envp)` |
 | `waffle-locks.o` | Advisory byte-range locks |
 | `waffle-sockets.o` | TCP, UDP and [Unix sockets](unix-sockets.md) with descriptor passing |
-| `waffle-idle-sleep.o` | Optional idle-sleep hooks. The default link leaves them inactive. |
+| `waffle-idle-sleep.o` | Lets a program give up its Worker and memory while it waits for terminal input. Link it with `idleSleep: true` and the continuation fork profile; the default link leaves it out. |
 | `libwasi-emulated-mman.a` | Mapping operations including bounded [shared files](vfs.md#shared-memory-files) |
 
 Start with [build and link](#build-and-link). See [process calls](#process-calls)
