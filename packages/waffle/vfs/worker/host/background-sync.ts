@@ -94,8 +94,9 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
   private readonly clock: BackgroundSyncClock
   private readonly drivers = new Map<D, DriverSyncState>()
   private disposed = false
-  /** Once shutdown began: the drivers that had their last retry. */
-  private lastRetries: Set<D> | undefined
+  private shuttingDown = false
+  /** The drivers that had their last retry since shutdown began. */
+  private readonly lastRetries = new Set<D>()
   private cancelTimer: (() => void) | undefined
   private armedWakeAt: number | undefined
   private timerGen = 0
@@ -171,7 +172,7 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
    * Disposal calls this again after the page's first request, which gives no disk another retry.
    */
   beginLastRetries(): void {
-    this.lastRetries ??= new Set()
+    this.shuttingDown = true
     const now = this.clock.now()
     for (const state of this.drivers.values()) {
       if (state.retryAt !== undefined) state.retryAt = now
@@ -218,7 +219,7 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
   }
 
   private scheduleRetry(driver: D, state: DriverSyncState, now: number): void {
-    if (!this.lastRetries) {
+    if (!this.shuttingDown) {
       state.retryAt = now + state.retryDelayMs
       return
     }
@@ -369,7 +370,7 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
   }
 
   private startRetrySync(driver: D, state: DriverSyncState): void {
-    this.lastRetries?.add(driver)
+    if (this.shuttingDown) this.lastRetries.add(driver)
     this.runDriverSync(driver, state, AutoSyncKind.RETRY)
   }
 
