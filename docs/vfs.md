@@ -154,7 +154,11 @@ handler returns without filling the file, the guest gets `EIO`. A handler can th
 
 For a directory whose entries you don't yet know, use
 `runtime.filesystem.registerLazyPaths({ prefixes: ["/lib"] }, materialize)`. A guest
-lookup of a missing name under that prefix waits for `materialize(path, signal)`.
+lookup of a missing name under that prefix waits for `materialize(path, signal)`. A lookup
+through links counts too, by any of the names it goes by, such as the one a link leads to. The
+[symbolic link rules](host-abi.md#symbolic-links) list them in the order `materialize` is asked. If
+it has nothing for a name, let it return: the next name is tried, and in the end the guest gets
+`ENOENT`. After an error the next name is tried too, but the guest gets that error if none helps.
 When all its entries exist, call `registration.markMaterialized({ prefixes: ["/lib"] })`
 on the returned registration. Use pending files for names you already know.
 
@@ -167,16 +171,16 @@ tree and reconcile changes with a fresh listing after overflow.
 ```ts
 const watch = runtime.filesystem.watch("/workspace", {
   onBatch(batch) {
-    if (batch.kind === "overflow") console.warn("Refresh the directory");
-    if (batch.kind === "events") console.log(batch.events);
+    if (batch.kind === "overflow") console.warn("Refresh the directory")
+    if (batch.kind === "events") console.log(batch.events)
   },
   onError: console.error,
-});
+})
 try {
-  await showWorkspace();
+  await showWorkspace()
 } finally {
-  watch.close();
-  await watch.closed;
+  watch.close()
+  await watch.closed
 }
 ```
 
@@ -520,6 +524,9 @@ that arrives after it does nothing. An exec moves the holds of the endpoints it 
 successor. Spawn, and an exec from a thread that reached the end through the relay, refuse a
 relayed synthetic file or terminal with `ENOTSUP`. An exact exec carries one the calling thread
 never used: the new image gets its own transfer of a terminal and shares a synthetic file's offset.
+A process that wakes from an idle sleep relays neither: its sleep capture keeps the flags and offset
+cells its last image mapped, by the kernel's description id, and the new image maps them again as it
+adopts the slots. Its spawns, forks and execs carry a terminal or synthetic file as they did before.
 
 If the kernel cannot release a reference it holds, because the page could not map the pipe, refused
 it or the relay failed to load, the page reports it as a runtime error. A pipe the page no longer
@@ -533,14 +540,14 @@ test process, joined by a `MessageChannel`, so Bun and Node unit tests get the s
 filesystems, handles, watches and errno codes as a runtime, with no browser or Worker.
 
 ```ts
-import { Errno } from "@waffle-os/runtime";
-import { createTestFilesystem } from "@waffle-os/runtime/testing/filesystem";
+import { Errno } from "@waffle-os/runtime"
+import { createTestFilesystem } from "@waffle-os/runtime/testing/filesystem"
 
-const fs = await createTestFilesystem({ storage: "disk" });
-const project = await fs.root("/");
-await project.mkdir("src");
-await project.mkdir("src").catch((error) => error.errno === Errno.EEXIST); // true
-await fs.dispose();
+const fs = await createTestFilesystem({ storage: "disk" })
+const project = await fs.root("/")
+await project.mkdir("src")
+await project.mkdir("src").catch((error) => error.errno === Errno.EEXIST) // true
+await fs.dispose()
 ```
 
 `root`, `sync` and `reconcile` match `runtime.filesystem`. `storage: "memory"`, the default, mounts

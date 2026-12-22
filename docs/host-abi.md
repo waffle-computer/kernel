@@ -22,7 +22,7 @@ Waffle exposes browser-side capabilities to WebAssembly guests without requiring
 and `runtime_net` lists with their handler tables. The graphics, audio and media imports below
 are documented separately from those four checked sets.
 
-- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `children_cpu_time`, `kill`, `sigqueue`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `prlimit`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `inherited_fd`, `__waffle_fatal`
+- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `sleep_read`, `sleep_ppoll`, `sleep_reserve`, `sleep_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `children_cpu_time`, `kill`, `sigqueue`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `prlimit`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `inherited_fd`, `__waffle_fatal`
 - `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `fd_statfs`, `path_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `sem_attach`, `sem_detach`, `sem_wait`, `sem_post`, `sem_getvalue`, `path_realpath`, `path_probe`, `sync`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
 - `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
@@ -293,6 +293,33 @@ the two functions alone does not qualify a command. A module registered with `co
 has no receipt. A malformed receipt or an unprocessed `wafflify.suspend` fails earlier at load
 with `ENOEXEC`. A command cannot mix these imports with the [Phase 1 interface](#fork-phase-1).
 
+### Idle terminal waits
+
+The optional libc sleep hooks let a single-threaded command with private memory suspend at
+a blocking terminal wait. The process keeps its PID and file descriptions. A wake resumes
+that process in the same page. The hooks require a prepared continuation with a checked
+`__wafflify_prepare_sleep` export to suspend. Other callers keep ordinary blocking behavior.
+
+The page loads its sleep code with the first program that has the hooks. If that load fails,
+the spawn or exec fails with `EAGAIN`, and the next one loads again. If the Worker that wakes a
+program cannot load its code, the page stops it and wakes the program in another one.
+
+All arguments below are 32-bit integers. Results are signed 32-bit integers.
+
+- `runtime_proc.sleep_read(fd, iovs, iovcnt, nread)` uses the Preview 1 read layout.
+  Success writes the count and returns zero. Errors return a negative WASI errno.
+- `runtime_proc.sleep_ppoll(in, out, nsubscriptions, nevents, sigmask)` follows
+  [masked poll](#masked-poll), including the positive fork landing result.
+- Either wait may return `-2048` to its libc hook with the output count untouched.
+  Only an eligible terminal read or an indefinite poll for terminal input can yield.
+  Neither ordinary Preview 1 imports nor `runtime_proc.ppoll` return this value.
+- `runtime_proc.sleep_reserve(arena, len)` checks capacity and reserves the attempt.
+  On a negative errno, libc retries the wait without suspending. On zero, the hook
+  calls `wafflify.suspend` directly in the same frame.
+- `runtime_proc.sleep_resume()` returns zero on resumption, including an aborted
+  capture replayed in place. The hook retries the original wait. A temporary poll
+  mask stays installed until that retry completes or a handler leaves the wait.
+
 ## Booted PID 1 systems, `sync(2)` and `reboot(2)`
 
 `runtime.boot(executable, options)` boots a single real PID 1 init process as the adopted
@@ -399,10 +426,14 @@ Some limits follow from running in a browser:
   where it stops.
 - When the runtime ends a Worker from outside (including `SIGKILL`), its last stretch is
   preserved in microseconds in its directory CPU slot until the process owner folds it into the
-  process and machine totals. It is never counted twice, and never ends below what `/proc` has
-  shown. In the first moments of a runtime, the owner may still be comparing its clock with the
-  filesystem kernel's. The last stretch can then come out short, or include time the image spent
-  waiting since the owner registered it.
+  process and machine totals. It is never counted twice, and is charged at least as much as
+  `/proc` showed for that same stretch while it was open. A `/proc` read between the stop and the
+  fold can extend the stretch up to that read.
+- In the first moments of a runtime, the owner may still be comparing its clock with the
+  filesystem kernel's. The last stretch of a Worker it ends then can come out short, or include
+  time the image spent waiting since the owner registered it.
+- A `/proc` read that races the stop of a thread can run out of retries. It then leaves out time
+  not folded yet, so it can briefly show less than the read before it.
 - A borrowed fork child runs in its parent's image until `exec`. Until then its time counts for
   the parent, and it reads the parent's clocks.
 
@@ -1085,6 +1116,24 @@ if the guest later closes or renumbers the `/` preopen.
   for a directory that has since been removed still climbs to the parent it had, as on Linux;
   names inside the removed directory return `ENOENT` (44).
 - A lookup that follows more than 40 links returns `ELOOP` (32); 40 is allowed.
+- `ENAMETOOLONG` (37) is for one pathname or link target of more than 4,096 bytes, or one name of
+  more than 255. Links may be longer than that together, and may lead deeper than one pathname can.
+- A file that is loaded when it is first looked up (`filesystem.registerLazyPaths`) is looked up by
+  every name its pathname goes by. When `path_open`, `path_filestat_get` or `runtime_fs.path_probe`
+  finds a name missing, it asks the loader for these, in this order, until the lookup finds
+  something. Only then does it report the file missing or create it.
+  1. The pathname the guest passed. With `/lib -> usr/lib` and `/lib/libz.so -> libz.so.1`, say
+     that is `/lib/libz.so`.
+  2. The name the last final link gives, with links to directories left as they are written:
+     `/lib/libz.so.1`.
+  3. The place without any link: `/usr/lib/libz.so.1`.
+  4. The pathname after each link followed, in that order: the link's target in place of the link,
+     then the names that were left. Here that adds `/usr/lib/libz.so`.
+
+  The loader is asked only for names below a registered prefix, and for each once per lookup. If it
+  fails for one, the others are still tried, and the error is reported if none brings the file. A
+  loaded link adds the names it leads to. `.` and `..` are taken out of a name as text. A guest
+  confined to a directory never makes the loader run for a name outside it.
 - `path_readlink` returns the target exactly as written.
 - Calls that do not follow the last component leave a final link alone: `path_filestat_get` and
   `path_open` without the follow flag (`path_open` then returns `ENOTDIR`, 54, with
@@ -2180,7 +2229,7 @@ These imports do not deliver as they return:
 - `thread_kill` and `thread_exit`, which libc calls while it holds its thread locks.
 - `spawn` and `wait_job`, which deliver during the call: `spawn` before it writes its diagnostic, and
   `wait_job` in every mode but `CLEANUP`.
-- The fork imports, while the guest's stack is being copied or restored.
+- The fork imports, `sleep_reserve` and `sleep_resume`, while the guest's stack is being copied or restored.
 - `runtime_gpu` and `runtime_window`, which are not system calls: a handler that jumped out of one could
   leave a drawing sequence half done.
 - `wasi.thread-spawn`, which libc calls while it holds a lock.
@@ -3967,8 +4016,11 @@ Any other batch containing an absolute name returns `EPERM` before lookup. A sym
 One request keeps the filesystem from serving anyone else, so its work has a limit. The pathnames
 and the targets of all links followed on them may hold 131,072 names, which is what 64 pathnames of
 4,096 bytes can hold without links. A name looked up again, after a lazy path was fetched, counts
-again. A list that needs more returns `ELOOP`, errno 32, and says nothing about a match. One
-`path_filestat_get` per pathname, which has no such limit, still gives the answer.
+again, so a list without links can reach the limit too. The limit is checked before each pathname
+but the first: the one that goes over it is still finished, and can match. If another one follows,
+the call returns `ELOOP`, errno 32, and says nothing about a match. Probing the pathnames one at a
+time, in order, still gives the answer. Those are separate requests, so the tree can change between
+them.
 
 A list that is empty, does not end in a NUL, or holds more than 64
 pathnames returns `EINVAL`, errno 28, as does any other `kind`, before any lookup or write. The

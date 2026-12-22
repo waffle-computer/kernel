@@ -260,6 +260,7 @@ export interface ProcessController {
 export type SupervisorModule = Pick<typeof import("../../proc/supervisor.js"), "ProcessSupervisor">
 export interface BrowserProcessBrokerOptions {
   readonly reservations: RuntimeReservations
+  readonly idleSleepTimeoutMs?: number
   /**
    * True while no embedder code could have reached a process directory through the public
    * process service. A retired command root's directory and transfer buffer return only then.
@@ -370,6 +371,8 @@ export interface WorkerLaunchOptions<T extends RuntimeWorkerRequest = RuntimeWor
   graphics?: GraphicsGrant
   request: Omit<
     T,
+    | "sleepControl"
+    | "idleSleepTimeoutMs"
     | "continuation"
     | "filesystem"
     | "runtimeProcess"

@@ -1,5 +1,6 @@
 import { requireBootstrapClaim, type BootstrapClaimed } from "../../core/control/bootstrap-claim.ts"
 import { TtyDeviceKind, type TtyDeviceIdentity } from "../../core/filesystem.js"
+import type { SleepDeadline } from "../../core/wasi/sleep-deadline.js"
 import { EINTR } from "../../core/control/errno.ts"
 import { ProcessErrno, ProcessError } from "../../core/control/errors.ts"
 import { type ControlCells, controlLoad, isOwnerFaulted } from "../control.js"
@@ -65,6 +66,8 @@ export interface OwnerTtyLaneContext {
   readonly signals: SignalTransport | (() => SignalTransport)
   /** Physical image's SignalTransport carrying the real `jobStop` cell (distinct from child view during Phase 1 fork). */
   readonly physicalSignals?: SignalTransport
+  /** Synchronous park operation, injectable for deterministic lane races. */
+  wait?(word: Int32Array, expected: number, milliseconds: number): void
   /** Checks terminal outcome / revocation / abort ONLY; never parks while lane is active. */
   checkAlive(): void
   /** Parks on job-stop ONLY when the lane is idle (before publish, after cancel, or after reply). */
@@ -131,6 +134,7 @@ function pollTtyLaneLoop(
   id: number,
   interruptible: boolean,
   onCancelled: () => void,
+  sleep?: SleepDeadline,
 ): OwnerTtyRequestReply | "retry" {
   for (;;) {
     const sequence = atomicsLoad(ctx.wake, 0)
@@ -148,7 +152,17 @@ function pollTtyLaneLoop(
     }
     if (cancelOutcome) return cancelOutcome
     ctx.lane.finishing?.check()
-    atomicsWait(ctx.wake, 0, sequence, ctx.lane.finishing?.remaining())
+    const timeout = ctx.lane.finishing?.remaining() ?? Infinity
+    const decision = sleep?.beforePark(timeout) ?? timeout
+    if (typeof decision !== "number" && ctx.lane.cancelParked(id)) {
+      onCancelled()
+      throw decision
+    }
+    // CLAIMED can precede PARKED as well as DONE. Both transitions wake the sampled
+    // word. After a lost withdrawal, wait for that wake even if the deadline expired.
+    const delay = typeof decision === "number" ? decision : timeout
+    if (ctx.wait) ctx.wait(ctx.wake, sequence, delay)
+    else atomicsWait(ctx.wake, 0, sequence, delay)
   }
 }
 
@@ -156,15 +170,25 @@ function awaitOneTtyLaneTurn(
   ctx: OwnerTtyLaneContext,
   id: number,
   interruptible: boolean,
+  sleep?: SleepDeadline,
 ): OwnerTtyRequestReply | "retry" {
   let cancelled = false
   try {
-    return pollTtyLaneLoop(ctx, id, interruptible, () => {
-      cancelled = true
-    })
+    sleep?.arm()
+    return pollTtyLaneLoop(
+      ctx,
+      id,
+      interruptible,
+      () => {
+        cancelled = true
+      },
+      sleep,
+    )
   } catch (error) {
     if (!cancelled && ctx.lane.result(id) === undefined) ctx.lane.cancel(id)
     throw error
+  } finally {
+    sleep?.disarm()
   }
 }
 
@@ -181,6 +205,7 @@ export function runOwnerTtyLaneBlocking(
   ctx: OwnerTtyLaneContext,
   body: Uint8Array,
   interruptible: boolean,
+  sleep?: SleepDeadline,
 ): OwnerTtyRequestReply {
   for (;;) {
     if (interruptible) {
@@ -192,7 +217,7 @@ export function runOwnerTtyLaneBlocking(
     }
     ctx.lane.checkIdle()
     const id = ctx.lane.publish(body)
-    const turn = awaitOneTtyLaneTurn(ctx, id, interruptible)
+    const turn = awaitOneTtyLaneTurn(ctx, id, interruptible, sleep)
     if (turn === "retry") {
       parkAndCheckInterrupt(ctx)
       continue
@@ -245,7 +270,7 @@ function createWorkerTtyClientTransport(
   const table = new TtyTableView(tableBuffer)
   return createOwnerTtyTransport(
     table,
-    (body, interruptible) => runOwnerTtyLaneBlocking(context(), body, interruptible),
+    (body, interruptible, sleep) => runOwnerTtyLaneBlocking(context(), body, interruptible, sleep),
     allocateShared,
     childSignalState,
     isCoveredWake,

@@ -87,6 +87,7 @@ async function close(worker: SocketWorkerRig, fd: number): Promise<void> {
 async function blockedSend(h: NetTestHarness) {
   const worker = await h.spawnWorker({ withSignals: true, imageKey: IMAGE_KEY })
   const other = await h.spawnWorker({ siblingOf: worker.identity })
+  expect(h.router.canSleep(IMAGE_KEY)).toBe(true)
   const [tx, rx] = await socketPair(worker)
   const sender = await workerEndpoint(h, worker, tx)
   const peer = await workerEndpoint(h, worker, rx)
@@ -97,6 +98,7 @@ async function blockedSend(h: NetTestHarness) {
     data: new Uint8Array(SENT),
     flags: 0,
   })
+  expect(h.router.canSleep(IMAGE_KEY)).toBe(false)
   return { worker, other, otherTx, sender, peer, send }
 }
 
@@ -161,7 +163,9 @@ test("a send between two frames keeps a closed socket open until a fork fences i
     // The thread has its reply, and the page has yet to see its next frame.
     expect(peer.queuedBytes).toBe(SOCKET_RECEIVE_WINDOW)
     expect(sender.fdsClosed).toBe(false)
+    expect(h.router.canSleep(IMAGE_KEY)).toBe(false)
     await h.router.fenceForkContext(IMAGE_KEY)
+    expect(h.router.canSleep(IMAGE_KEY)).toBe(false)
     expect(sender.fdsClosed).toBe(true)
     const sent = SENT - NET_LANE_PAYLOAD_BYTES
     expect(await send.done).toMatchObject({ errno: SUCCESS, written: sent })

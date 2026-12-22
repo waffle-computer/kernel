@@ -1,5 +1,5 @@
+import { RestoreKind } from "./contracts.js"
 import { moduleNeedsFilesystemExtension } from "../../core/wasi.js"
-import { startWorkerLifetime, type WorkerLifetimeReply } from "../../core/worker-exit-lock.js"
 import { WasiThreads, WasmImportModule, WasmWaitImport } from "../../memory/wasm-format.js"
 import { ExecutableFormatError } from "../../proc/start-failure.js"
 import type {
@@ -29,7 +29,8 @@ export function loadWorkerLibcProfile(
 
 /**
  * Kick off all lazy Worker bootstrap modules concurrently alongside `processModules` and
- * `relays`, while keeping non-forking and non-libc-profile programs free of those chunks.
+ * `relays`, while keeping programs that never fork, sleep or use the libc profile free of those
+ * chunks.
  */
 export function loadBootstrapModules<R extends RuntimeWorkerRequest>(
   req: R,
@@ -41,18 +42,21 @@ export function loadBootstrapModules<R extends RuntimeWorkerRequest>(
   const supervisedWaits = loadSupervisedWaits(req)
   const continuation = canResumeCommand(req, executor) ? import("./continuation.js") : undefined
   const restore = req.continuation?.restore && continuation ? import("./restore.js") : undefined
+  const sleep = req.sleepControl && continuation ? import("./sleep/worker-sleep.js") : undefined
   const libcProfile = executor.kind !== "host" ? loadWorkerLibcProfile(req.module) : undefined
   continuation?.catch(() => {})
   restore?.catch(() => {})
+  sleep?.catch(() => {})
   background.push(
     processModules?.client,
     processModules?.host,
     supervisedWaits,
     continuation,
     restore,
+    sleep,
     libcProfile,
   )
-  return { processModules, supervisedWaits, continuation, restore, libcProfile }
+  return { processModules, supervisedWaits, continuation, restore, sleep, libcProfile }
 }
 
 /**
@@ -68,58 +72,30 @@ export function isThreadedWorkerRequest(req: RuntimeWorkerRequest): boolean {
   )
 }
 
-/** Lifetime handshake and process modules started by a preload and consumed by bootstrap. */
-let preloadedLifetime: Promise<void> | undefined
+/** Process modules started by a preload and consumed by bootstrap. */
 let preloadedModules:
-  | { readonly shared: boolean; readonly loading: ReturnType<typeof loadProcessModulesFor> }
+  | { readonly ttyRelay: boolean; readonly loading: ReturnType<typeof loadProcessModulesFor> }
   | undefined
 
-function armPreloadedLifetime(
-  lifetime: RuntimeWorkerRequest["lifetime"],
-  send: (reply: WorkerLifetimeReply) => void,
-): void {
-  if (lifetime === undefined || preloadedLifetime !== undefined) return
-  preloadedLifetime = startWorkerLifetime(lifetime, send)
-}
-
 /**
- * Start an unassigned Worker's lifetime handshake and process-module fetches without awaiting them
- * here so a failed speculative fetch reaches the accepted bootstrap's own startup error path.
- * `shared` says whether its image will be a threaded one.
+ * Start an unassigned Worker's process-module fetches without awaiting them here, so a failed
+ * speculative fetch reaches the accepted bootstrap's own startup error path. `shared` says whether
+ * its image will be a threaded one.
  */
 function startPreload(
-  lifetime: RuntimeWorkerRequest["lifetime"],
-  send: (reply: WorkerLifetimeReply) => void,
   shared: boolean,
   loadModules: (
     shared: boolean,
   ) => ReturnType<typeof loadProcessModulesFor> = loadProcessModulesFor,
 ): void {
-  armPreloadedLifetime(lifetime, send)
-  preloadedModules = { shared, loading: loadModules(shared) }
-}
-
-/**
- * Clean built-in main Worker spare: starts only the private lifetime handshake without selecting
- * process modules or committing to a guest mode ahead of assignment.
- */
-export function preloadMain(
-  lifetime: RuntimeWorkerRequest["lifetime"],
-  send?: (reply: WorkerLifetimeReply) => void,
-): void {
-  const post = send ?? captureWorkerHost(globalThis as unknown as RuntimeWorkerHost).postToHost
-  armPreloadedLifetime(lifetime, post)
+  preloadedModules = { ttyRelay: shared, loading: loadModules(shared) }
 }
 
 /** The entry has no process or allocation grant until its bootstrap arrives. */
 export function preloadThread(
-  lifetime: RuntimeWorkerRequest["lifetime"],
-  loadModules: (
-    shared: boolean,
-  ) => ReturnType<typeof loadProcessModulesFor> = loadProcessModulesFor,
+  loadModules?: (shared: boolean) => ReturnType<typeof loadProcessModulesFor>,
 ): void {
-  const { postToHost } = captureWorkerHost(globalThis as unknown as RuntimeWorkerHost)
-  startPreload(lifetime, postToHost, true, loadModules)
+  startPreload(true, loadModules)
 }
 
 /**
@@ -127,7 +103,7 @@ export function preloadThread(
  * follows enters this instance.
  */
 export function preloadImage(
-  { lifetime, module }: ImagePreload,
+  { module }: Pick<ImagePreload, "module">,
   options?: {
     readonly send?: (message: unknown) => void
     readonly loadModules?: (shared: boolean) => ReturnType<typeof loadProcessModulesFor>
@@ -135,18 +111,8 @@ export function preloadImage(
 ): void {
   const post =
     options?.send ?? captureWorkerHost(globalThis as unknown as RuntimeWorkerHost).postToHost
-  startPreload(lifetime, post, false, options?.loadModules)
+  startPreload(false, options?.loadModules)
   post({ type: WorkerMessageType.IMAGE_PRELOADED, errno: holdGuest(module) })
-}
-
-export function takeLifetimeReady(
-  lifetime: RuntimeWorkerRequest["lifetime"],
-  send: (reply: WorkerLifetimeReply) => void,
-): Promise<void> | undefined {
-  const inherited = preloadedLifetime
-  preloadedLifetime = undefined
-  if (inherited !== undefined) return inherited
-  return startWorkerLifetime(lifetime, send)
 }
 
 export function requestedProcessModules(
@@ -157,7 +123,7 @@ export function requestedProcessModules(
   const preloaded = preloadedModules
   preloadedModules = undefined
   if (!req.runtimeProcess) return null
-  if (preloaded && preloaded.shared === isThreadedWorkerRequest(req) && !loadClient)
+  if (preloaded && preloaded.ttyRelay === needsTtyRelay(req) && !loadClient)
     return preloaded.loading
   return loadFallback(req, loadClient)
 }
@@ -167,12 +133,12 @@ export function requestedProcessModules(
  * bind the live image inside fork_resume without yielding or re-entering the command.
  */
 export function loadProcessModulesFor(
-  shared: boolean,
+  ttyRelay: boolean,
   loadClient = () => import("../../proc/worker-client.js"),
 ) {
   const client = loadClient()
   const host = Promise.all([
-    shared ? import("../../proc/tty/relayed.js") : undefined,
+    ttyRelay ? import("../../proc/tty/relayed.js") : undefined,
     import("../../proc/filesystem-codec.js"),
     import("../../proc/worker-pipes.js"),
     import("../../proc/abi.js"),
@@ -183,12 +149,16 @@ export function loadProcessModulesFor(
   return { client, host }
 }
 
+function needsTtyRelay(req: RuntimeWorkerRequest): boolean {
+  return req.continuation?.restore?.kind === RestoreKind.SLEEP || isThreadedWorkerRequest(req)
+}
+
 function loadProcessModules(
   req: RuntimeWorkerRequest,
   loadClient = () => import("../../proc/worker-client.js"),
 ) {
   if (!req.runtimeProcess) return null
-  return loadProcessModulesFor(isThreadedWorkerRequest(req), loadClient)
+  return loadProcessModulesFor(needsTtyRelay(req), loadClient)
 }
 
 /**

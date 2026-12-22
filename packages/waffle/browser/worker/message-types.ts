@@ -2,6 +2,12 @@ import { objectFreeze } from "../../proc/intrinsics/core.ts"
 
 /** The `type` of each message a runtime Worker posts to its page. */
 export const WorkerMessageType = objectFreeze({
+  SLEEP_ELIGIBLE: "sleep-eligible",
+  SLEEP_REFUSED: "sleep-refused",
+  SLEEP_CAPTURE: "sleep-capture",
+  SLEEP_EXITED: "sleep-exited",
+  WAKE_READY: "wake-ready",
+  WAKE_FAILED: "wake-failed",
   PAUSE_FORK: "pause-fork",
   CAPTURE: "fork-capture",
   RESTORE_READY: "restore-ready",
@@ -24,6 +30,12 @@ export const WorkerMessageType = objectFreeze({
   EXEC_UNWOUND: "exec-unwound",
   IDLE_FAILED: "idle-failed",
 })
+
+/**
+ * How a command's run ended. It lives here because every Worker reads it, while the rest of the
+ * continuation code loads only for programs that can fork or sleep.
+ */
+export const CompletionKind = { EXIT: "exit", SLEEP: "sleep" } as const
 
 /** The two output streams a guest process writes to the host. */
 export const OutputStream = objectFreeze({

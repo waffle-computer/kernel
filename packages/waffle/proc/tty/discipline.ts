@@ -390,6 +390,20 @@ export class TtyDiscipline {
     return this.readSlaveRaw(maxBytes, timerExpired, nonBlock)
   }
 
+  /** The predicate and completion of a blocking read, including one detached from its lane. */
+  parkedSlaveReady(maxBytes: number, timerExpired: boolean): boolean {
+    if (!this.masterOpen) return true
+    if (this.isCanonical) return this.readableCount > 0
+    if (timerExpired) return this.readableBytes > 0 || this.vmin === 0
+    if (this.vmin === 0) return this.readableBytes > 0 || this.vtime === 0
+    return this.readableBytes >= Math.min(maxBytes, this.vmin)
+  }
+
+  readParkedSlave(maxBytes: number, timerExpired: boolean, nonBlock = false): TtyReadOutcome {
+    if (!this.masterOpen) return this.readHungUpSlave(maxBytes)
+    return this.readSlave(maxBytes, timerExpired, nonBlock)
+  }
+
   /**
    * A slave read parked when the master closed returns the bytes it was waiting on more of, or
    * EIO with none, as Linux's n_tty_read does once the other side closes.

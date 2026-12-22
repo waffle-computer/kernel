@@ -1,6 +1,6 @@
-import type { ProcessTable } from "../../proc/table.js"
-import { ProcessErrno, ProcessError } from "../../proc/types.js"
-import { ExecutionKind } from "../../proc/registry.js"
+import type { ProcessTable } from "../../../proc/table.js"
+import { ProcessErrno, ProcessError } from "../../../proc/types.js"
+import { ExecutionKind } from "../../../proc/registry.js"
 
 export function checkGuestImage(table: ProcessTable, pid: number, generation?: number): void {
   const image = table.get(pid)?.image

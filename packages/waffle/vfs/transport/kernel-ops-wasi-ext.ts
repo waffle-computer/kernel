@@ -224,6 +224,11 @@ export class WasiExtRegistry {
     this.forgetWatch(sub)
   }
 
+  hasProcessWatches(contextKey: ContextKey): boolean {
+    for (const sub of this.watches.values()) if (sub.contextKey === contextKey) return true
+    return false
+  }
+
   closeProcessWatches(contextKey: ContextKey): void {
     for (const sub of Array.from(this.watches.values())) {
       if (sub.contextKey === contextKey) this.forgetWatch(sub)
