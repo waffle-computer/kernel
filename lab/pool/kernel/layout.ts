@@ -95,6 +95,8 @@ export enum I {
   ReadWaitHigh = 7,
   WriteWaitLow = 8,
   WriteWaitHigh = 9,
+  /** Capacity, a power of two. */
+  Bytes = 10,
   WORDS = 16,
 }
 

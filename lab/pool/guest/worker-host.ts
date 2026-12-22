@@ -6,6 +6,8 @@
 //           has to sleep or runs long first, the captured shell moves to another Worker instead.
 //   "stay": like "home", but the new program starts here too. A short one ends before the shell is
 //           needed, so nothing leaves this Worker. The shell moves out if it sleeps or runs long.
+//   "alone": like "stay", but nothing ever moves out: one Worker runs every process to its end, one
+//           after the other. Only for comparison. A program that has to sleep hangs.
 //   "away": the child's memory goes to another Worker through shared memory.
 import { type Kernel } from "../kernel/kernel.ts"
 import { Errno, exited, Job, NONE, P, Signal, signaled } from "../kernel/layout.ts"
@@ -18,6 +20,7 @@ export enum ForkPlacement {
   Home = "home",
   Away = "away",
   Stay = "stay",
+  Alone = "alone",
 }
 export interface Program {
   readonly name: string
@@ -43,6 +46,8 @@ export interface HostOptions {
   readonly reuse: boolean
   readonly spins: number
   readonly trace: boolean
+  /** Blocks of 64 KiB per pipe. */
+  readonly pipeBlocks?: number
   /** Pairs of (mark, time), with the next free pair counted in the first value. */
   readonly marks?: SharedArrayBuffer
 }
@@ -72,6 +77,8 @@ export class WorkerHost implements Host {
   /** A finished fork child's instance, kept for the next fork of the same program. */
   private spare: Image | undefined
   private checkpoints = 0
+  private readonly startsHere: boolean
+  private readonly movesOut: boolean
   private next: { module: number; record: Uint8Array } | undefined
   readonly counts = { forks: 0, execs: 0, moved: 0, instances: 0, programs: 0 }
 
@@ -82,6 +89,9 @@ export class WorkerHost implements Host {
     private readonly options: HostOptions,
   ) {
     this.spins = options.spins
+    this.startsHere = options.fork === ForkPlacement.Stay || options.fork === ForkPlacement.Alone
+    this.movesOut = options.fork !== ForkPlacement.Alone
+    if (options.pipeBlocks) kernel.pipeBlocks = options.pipeBlocks
     this.trace = options.trace
       ? (name, args, result) => console.log(`${kernel.worker}/${this.current.slot} ${name}(${args.join(", ")}) = ${String(result)}`)
       : undefined
@@ -215,7 +225,7 @@ export class WorkerHost implements Host {
     if (shell && this.options.reuse && image.linked) this.spare = image
     if (!next) return shell
     this.counts.execs++
-    if (shell && this.options.fork === ForkPlacement.Stay) {
+    if (shell && this.startsHere) {
       this.captured.push(shell)
       this.mark(Mark.Sent)
       this.mark(Mark.Taken)
@@ -254,11 +264,11 @@ export class WorkerHost implements Host {
   }
 
   checkpoint(): void {
-    if (this.captured.length > 0 && ++this.checkpoints > HOME_CHECKPOINTS) this.moveCaptured()
+    if (this.movesOut && this.captured.length > 0 && ++this.checkpoints > HOME_CHECKPOINTS) this.moveCaptured()
   }
 
   beforeSleep(): void {
-    if (this.captured.length > 0) this.moveCaptured()
+    if (this.movesOut && this.captured.length > 0) this.moveCaptured()
   }
 
   // Fork

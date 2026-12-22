@@ -68,6 +68,8 @@ export class Kernel {
   chaos: (() => void) | undefined
   /** False leaves the journal out, to measure what it costs. Nothing can be undone then. */
   journaled = true
+  /** Blocks a new pipe gets, a power of two. */
+  pipeBlocks = PIPE_BYTES / BLOCK_BYTES
   private readonly owner: number
   private readonly journal: number
   private noted = 0
@@ -779,10 +781,11 @@ export class Kernel {
       for (let pipe = 0; pipe < MAX_PIPES; pipe++) {
         const row = PIPE_BASE + pipe * I.WORDS
         if (words[row + I.State]) continue
-        const block = this.allocate(1, MAX_PROCS + 1 + pipe)
+        const block = this.allocate(this.pipeBlocks, MAX_PROCS + 1 + pipe)
         if (block === NONE) return -Errno.MFILE
         words.fill(0, row + 1, row + I.WORDS)
         words[row + I.Block] = block
+        words[row + I.Bytes] = this.pipeBlocks * BLOCK_BYTES
         words[row + I.Readers] = 1
         words[row + I.Writers] = 1
         this.set(row + I.State, 1)
@@ -803,7 +806,7 @@ export class Kernel {
     if (words[at]! > 0) return
     this.wakeWaiters(row + (kind === FileKind.PipeRead ? I.WriteWaitLow : I.ReadWaitLow))
     if (words[row + I.Readers]! + words[row + I.Writers]! > 0) return
-    this.free(words[row + I.Block]!, 1)
+    this.free(words[row + I.Block]!, words[row + I.Bytes]! / BLOCK_BYTES)
     this.set(row + I.State, 0)
   }
 
@@ -831,6 +834,7 @@ export class Kernel {
     return this.update(() => {
       const { words, bytes } = this
       const row = PIPE_BASE + this.fileWord(file, F.Object) * I.WORDS
+      const size = words[row + I.Bytes]!
       const tail = words[row + I.Tail]!
       const held = (words[row + I.Head]! - tail) | 0
       if (held === 0) {
@@ -839,12 +843,12 @@ export class Kernel {
       }
       const count = Math.min(held, length)
       const base = DATA_BASE + words[row + I.Block]! * BLOCK_BYTES
-      const from = tail & (PIPE_BYTES - 1)
-      const first = Math.min(count, PIPE_BYTES - from)
+      const from = tail & (size - 1)
+      const first = Math.min(count, size - from)
       target.set(bytes.subarray(base + from, base + from + first), at)
       if (first < count) target.set(bytes.subarray(base, base + count - first), at + first)
       this.set(row + I.Tail, (tail + count) | 0)
-      if (PIPE_BYTES - held + count >= PIPE_BUF) this.wakeWaiters(row + I.WriteWaitLow)
+      if (size - held + count >= PIPE_BUF) this.wakeWaiters(row + I.WriteWaitLow)
       return count
     })
   }
@@ -855,13 +859,14 @@ export class Kernel {
       const { words, bytes } = this
       const row = PIPE_BASE + this.fileWord(file, F.Object) * I.WORDS
       if (words[row + I.Readers] === 0) return -Errno.PIPE
+      const size = words[row + I.Bytes]!
       const head = words[row + I.Head]!
-      const room = PIPE_BYTES - ((head - words[row + I.Tail]!) | 0)
+      const room = size - ((head - words[row + I.Tail]!) | 0)
       if (room === 0 || (length <= PIPE_BUF && room < length)) return this.waitOn(slot, row + I.WriteWaitLow)
       const count = Math.min(room, length)
       const base = DATA_BASE + words[row + I.Block]! * BLOCK_BYTES
-      const to = head & (PIPE_BYTES - 1)
-      const first = Math.min(count, PIPE_BYTES - to)
+      const to = head & (size - 1)
+      const first = Math.min(count, size - to)
       bytes.set(source.subarray(at, at + first), base + to)
       if (first < count) bytes.set(source.subarray(at + first, at + count), base)
       this.set(row + I.Head, (head + count) | 0)
@@ -917,7 +922,8 @@ export class Kernel {
         if (readers[pipe]! + writers[pipe]! > 0) wrong.push(`pipe ${pipe} is free but has open ends`)
         continue
       }
-      owned[words[row + I.Block]!] = MAX_PROCS + 1 + pipe
+      const block = words[row + I.Block]!
+      owned.fill(MAX_PROCS + 1 + pipe, block, block + words[row + I.Bytes]! / BLOCK_BYTES)
       if (words[row + I.Readers] !== readers[pipe] || words[row + I.Writers] !== writers[pipe])
         wrong.push(`pipe ${pipe}: ${words[row + I.Readers]}/${words[row + I.Writers]} noted, ${readers[pipe]}/${writers[pipe]} held`)
     }

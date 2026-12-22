@@ -4,7 +4,7 @@ import { loadWafflifyCompanion } from "../../../packages/waffle/interrupt/waffli
 export const PROGRAMS = "/work/reports/waffle-speed/harness-scoreboard/.cache/programs/programs-v0.0.43/"
 export const FORKING = ["dash", "bash"] as const
 /** The programs a lab page loads. A module number is an index here. */
-export const NAMES = ["dash", "clear", "cat", "echo", "wc", "head", "seq", "sort"] as const
+export const NAMES = ["dash", "clear", "cat", "echo", "wc", "head", "seq", "sort", "sha256sum", "grep"] as const
 
 export async function buildCompanion(name: string): Promise<Uint8Array<ArrayBuffer>> {
   const synthesize = await loadWafflifyCompanion()

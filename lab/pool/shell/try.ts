@@ -1,4 +1,4 @@
-// Quick check of the guest path under Bun: bun lab/pool/shell/try.ts [home|away|stay] [fresh] [N] [--script] [--trace] -- argv...
+// Quick check of the guest path under Bun: bun lab/pool/shell/try.ts [home|away|stay|alone] [fresh] [N] [--script] [--trace] -- argv...
 import { ForkPlacement } from "../guest/worker-host.ts"
 import { buildCompanion, FORKING, NAMES, programBytes } from "../harness/companions.ts"
 import { EXPECTED, SCRIPT } from "./script.ts"
@@ -17,7 +17,8 @@ const programs = await Promise.all(
 )
 const shared = new SharedArrayBuffer(KERNEL_BYTES)
 const options = {
-  fork: flags.includes("away") ? ForkPlacement.Away : flags.includes("stay") ? ForkPlacement.Stay : ForkPlacement.Home,
+  fork: Object.values(ForkPlacement).find((placement) => flags.includes(placement)) ?? ForkPlacement.Home,
+  pipeBlocks: flags.includes("alone") ? 16 : undefined,
   reuse: !flags.includes("fresh"),
   spins: 2000,
   trace: flags.includes("--trace"),
@@ -32,11 +33,12 @@ const start = async (role: "pool" | "driver", worker: number) => {
   await up
   return made
 }
-await Promise.all([1, 2, 3, 4, 5, 6].map((worker) => start("pool", worker)))
+const size = flags.includes("alone") ? 1 : Number(flags.find((flag) => flag.startsWith("--workers="))?.slice(10) ?? 8)
+await Promise.all(Array.from({ length: size }, (_, i) => start("pool", i + 1)))
 const driver = await start("driver", 0)
 const outcome = new Promise<any>((resolve) => (driver.onmessage = (event) => resolve(event.data)))
 driver.postMessage({ argv, times })
-const result = await Promise.race([outcome, Bun.sleep(6000).then(() => "TIMED OUT")])
+const result = await Promise.race([outcome, Bun.sleep(8000).then(() => "TIMED OUT")])
 if (result.ms) result.ms = result.ms.toSorted((a: number, b: number) => a - b)[result.ms.length >> 1]
 if (flags.includes("--script")) console.log(result.output === EXPECTED ? "SCRIPT OK" : "SCRIPT DIFFERS")
 console.log(JSON.stringify(result, null, 1))

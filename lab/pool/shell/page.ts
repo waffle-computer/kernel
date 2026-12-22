@@ -58,6 +58,7 @@ export class System {
           reuse: options.reuse ?? true,
           spins: options.spins ?? 2000,
           trace: false,
+          pipeBlocks: options.pipeBlocks,
           marks: options.marks ? system.marks : undefined,
         },
       }
@@ -68,8 +69,8 @@ export class System {
       })
       return made
     }
-    for (let worker = 1; worker < count; worker++) await start(worker)
-    system.driver = await start(0)
+    const started = await Promise.all(Array.from({ length: count }, (_, worker) => start(worker)))
+    system.driver = started[0]!
     return system
   }
 
@@ -111,8 +112,8 @@ function mesh(count: number): (MessagePort | undefined)[][] {
   return ports
 }
 
-const loop = (count: number, body: string) => `i=0; while [ $i -lt ${count} ]; do ${body}; i=$((i+1)); done`
-const PIPELINE = "echo hello | cat | cat | wc -c"
+export const loop = (count: number, body: string) => `i=0; while [ $i -lt ${count} ]; do ${body}; i=$((i+1)); done`
+export const PIPELINE = "echo hello | cat | cat | wc -c"
 
 /** Each command from the shell's fork call until its wait returns, split into steps. */
 function steps(marks: { kind: Mark; at: number }[]) {
@@ -157,11 +158,13 @@ const VARIANTS: Record<string, SystemOptions> = {
   "home, instance reused": { fork: ForkPlacement.Home, reuse: true },
   "home, new instance": { fork: ForkPlacement.Home, reuse: false },
   "away": { fork: ForkPlacement.Away },
+  "stay": { fork: ForkPlacement.Stay },
   "home, idle async": { fork: ForkPlacement.Home, idle: Idle.Async },
   "home, idle message": { fork: ForkPlacement.Home, idle: Idle.Message },
   "home, idle timed": { fork: ForkPlacement.Home, idle: Idle.Timed },
   "home, no spin": { fork: ForkPlacement.Home, spins: 0 },
 }
+export const ALONE: SystemOptions = { fork: ForkPlacement.Alone, workers: 1, pipeBlocks: 16 }
 
 interface Request {
   readonly mode?: "check" | "time"
