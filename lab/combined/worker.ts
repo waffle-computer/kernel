@@ -2,6 +2,7 @@
 /** A Worker that runs programs. */
 import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.ts"
 import type { Layout } from "../files/src/shared/layout.ts"
+import { holdLock, isTaken } from "../files/src/shared/web-locks.ts"
 import { CASES } from "../home/cases.ts"
 import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
 import { auditFiles } from "./audit.ts"
@@ -24,6 +25,10 @@ export interface WorkerSetup {
   readonly image: ImageData
   readonly number: number
   readonly lockName: string
+  /** Which start of this number it is. The page takes it back when it ends the Worker. */
+  readonly birth: number
+  /** A Web Lock that the page has. */
+  readonly pageLock: string
   readonly options: Partial<HostOptions>
   readonly known: readonly Compiled[]
   readonly wait: Wait
@@ -33,6 +38,8 @@ export type ToWorker = { readonly setup: WorkerSetup } | { readonly compiled: Co
 /** To the page. */
 export type FromWorker =
   | { readonly ready: true }
+  /** It has other Web Locks than the page, so the page could not see that it lives. It does nothing. */
+  | { readonly otherLocks: true }
   | { readonly compiled: Compiled }
   | { readonly id: number; readonly value?: unknown; readonly error?: string; readonly text?: string }
 
@@ -54,12 +61,17 @@ async function loadSynthesizer(): Promise<Synthesize> {
 
 /** Programs that other Workers compiled while this one was starting. */
 const early: Compiled[] = []
-async function start({ memory, at, image, number, lockName, options, known, wait }: WorkerSetup): Promise<void> {
+/** False when this Worker must not touch the tables. */
+async function start({ memory, at, image, number, lockName, birth, pageLock, options, known, wait }: WorkerSetup): Promise<boolean> {
   // Held for as long as this Worker lives, so that whoever ends it can tell when it is gone.
-  await new Promise<void>((held) => {
-    void navigator.locks.request(lockName, () => new Promise(() => held()))
-  })
+  const [seesPage] = await Promise.all([isTaken(navigator.locks, pageLock), holdLock(navigator.locks, lockName)])
+  if (!seesPage) {
+    post({ otherLocks: true })
+    return false
+  }
   kernel = new Kernel(memory, at, number)
+  // It was ended while it started, and its number may belong to another one.
+  if (!kernel.isAllowed(birth)) return false
   files = new Files(bufferOf(memory), at, number + 1)
   const all: HostOptions = {
     ...options,
@@ -72,6 +84,7 @@ async function start({ memory, at, image, number, lockName, options, known, wait
   const Parked = number === HOME ? DriverHost : ParkHost
   host = (wait === Wait.PARK ? new Parked(kernel, files, programs, all, await all.synthesizer()) : new SuspendHost(kernel, files, programs, all)) as typeof host
   for (const compiled of known.concat(early.splice(0))) host.learn(compiled)
+  return true
 }
 
 /** Run `dash` with these arguments, and show what it prints as it comes. */
@@ -154,7 +167,7 @@ async function serve(id: number, op: string, args: readonly unknown[]): Promise<
 }
 onmessage = async ({ data }: MessageEvent<ToWorker>) => {
   if ("setup" in data) {
-    await start(data.setup)
+    if (!(await start(data.setup))) return
     post({ ready: true })
     // A host whose programs park gives the event loop a turn only when it is idle.
     void host.open()
