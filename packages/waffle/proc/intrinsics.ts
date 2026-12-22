@@ -14,6 +14,7 @@ export {
   FIRST_SLEEP_MS,
   LONGEST_SLEEP_MS,
   CLOCK_TICK_MS,
+  followWorkerObservers,
   observeWorkerParks,
   workerWrites,
   observeWorkerWrites,

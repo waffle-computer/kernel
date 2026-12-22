@@ -108,11 +108,22 @@ interface WorkerWrites {
   refuse(): void
 }
 
+/** The observers of another copy of this module, in a file that was built on its own. */
+interface ObserverCopy {
+  observeWorkerWrites(writer: WorkerWrites | undefined): void
+  observeWorkerParks(observer: ParkObserver | undefined): void
+}
+
+/** Told of a change only. A wait never looks here. */
+const followers: ObserverCopy[] = []
+
 export let workerWrites: WorkerWrites | undefined
 
 /** Independent of CPU accounting, which starts only after bootstrap. */
 export function observeWorkerWrites(writer: WorkerWrites | undefined): void {
   workerWrites = writer
+  for (let index = 0; index < followers.length; index++)
+    followers[index]!.observeWorkerWrites(writer)
 }
 
 let parks: ParkObserver | undefined
@@ -121,6 +132,22 @@ const INT64_BITS = 64
 /** A guest realm executes one image. Observers see no wait arguments or private cells. */
 export function observeWorkerParks(observer: ParkObserver | undefined): void {
   parks = observer
+  for (let index = 0; index < followers.length; index++)
+    followers[index]!.observeWorkerParks(observer)
+}
+
+/** Give `copy` the observers of this module, now and after every change, until the result runs. */
+export function followWorkerObservers(copy: ObserverCopy): () => void {
+  const at = followers.length
+  arrayAppend(followers, copy)
+  copy.observeWorkerWrites(workerWrites)
+  copy.observeWorkerParks(parks)
+  return () => {
+    // Every follower belongs to the Worker's one image, so they all leave together.
+    if (followers.length > at) followers.length = at
+    copy.observeWorkerWrites(undefined)
+    copy.observeWorkerParks(undefined)
+  }
 }
 
 /** Whether the word holds another value. Native waits convert `expected` the same way. */
