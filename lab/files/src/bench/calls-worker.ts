@@ -9,6 +9,7 @@ import { buildTree, checkCopy, must, seedTree } from "../tree-input.ts"
 import { TreeLog } from "../tree-log.ts"
 import { TreeStore } from "../tree-store.ts"
 import { runProgram } from "../wasi.ts"
+import { COPY_NAME, record, replayOn } from "./replay.ts"
 import { summary, Summary } from "./stats.ts"
 
 export interface CallsOrder {
@@ -81,6 +82,17 @@ async function run(order: CallsOrder): Promise<unknown> {
   }
   const out: Record<string, unknown> = { first }
   for (const [name, t] of Object.entries(times)) if (t.length > 0) out[name] = summary(t.slice(3))
+  const trace = await record(files)
+  const replays: number[] = []
+  const until = performance.now() + order.budget / 3
+  for (let i = 0; i < 40 && (i < 8 || performance.now() < until); i++) {
+    const t = performance.now()
+    replayOn(store, trace)
+    replays.push(performance.now() - t)
+    program(rm, ["rm", "-r", COPY_NAME])
+    if (order.durable) must(store.sync(), "sync")
+  }
+  out["the calls of cp without cp"] = summary(replays.slice(3))
   out["one call (us)"] = singleCalls(store, order.budget / 2)
   return out
 }

@@ -9,39 +9,11 @@ import type { VfsOpenFile } from "../../../../packages/waffle/vfs/ofd.js"
 import type { VfsRootedFilesystem } from "../../../../packages/waffle/vfs/rooted.js"
 import { TmpfsBudget } from "../../../../packages/waffle/vfs/tmpfs-budget.js"
 import { TmpfsDriver } from "../../../../packages/waffle/vfs/tmpfs.js"
-import { OpenFlag, ROOT_INO } from "../store.ts"
-import { buildTree, seedTree, TreeFile } from "../tree-input.ts"
-import { TreeStore } from "../tree-store.ts"
-import { CallKind, runProgram, TraceRow } from "../wasi.ts"
+import { OpenFlag } from "../store.ts"
+import { buildTree, TreeFile } from "../tree-input.ts"
+import { CallKind } from "../wasi.ts"
+import { COPY_NAME as NAME, record, Row } from "./replay.ts"
 import { summary } from "./stats.ts"
-
-type Row = Omit<TraceRow, "args"> & { args: (string | number)[] }
-const NAME = "x"
-
-/** What the real `cp` asks for, with every path made absolute. */
-async function record(files: readonly TreeFile[]): Promise<Row[]> {
-  const cp = await WebAssembly.compileStreaming(fetch("/cp.wasm"))
-  const store = new TreeStore()
-  seedTree(store, files)
-  const trace: TraceRow[] = []
-  const got = runProgram({ module: cp, args: ["cp", "-r", "tree", NAME], store, cwd: "/work", trace })
-  if (got.code !== 0) throw new Error(got.stderr)
-  const paths = new Map<number, string>([[ROOT_INO, ""]])
-  const visit = (ino: number): void => {
-    for (const [name, entry] of store.nodes.get(ino)!.entries!) {
-      if (!entry.node.entries) continue
-      paths.set(entry.node.ino, `${paths.get(ino)}/${name}`)
-      visit(entry.node.ino)
-    }
-  }
-  visit(ROOT_INO)
-  const pathed = new Set<string>([CallKind.OPEN, CallKind.STAT, CallKind.MKDIR, CallKind.CHMOD, CallKind.READLINK])
-  return trace.map((row) => {
-    if (!pathed.has(row.call)) return row as Row
-    const [dir, path, ...rest] = row.args as [number, string, ...number[]]
-    return { ...row, args: [path.startsWith("/") ? path : `${paths.get(dir)}/${path}`, ...rest] }
-  })
-}
 
 class Replay {
   private readonly open = new Map<number, VfsOpenFile>()
