@@ -5,6 +5,7 @@ import { buildProgram } from "../program.ts"
 import { Verdict } from "../trace.ts"
 import { simulate, testProgram } from "./simulate.ts"
 import type * as counterProgram from "./programs/counter.ts"
+import type * as importMethod from "./programs/import-method.ts"
 
 const counter = await testProgram<typeof counterProgram>("counter")
 
@@ -72,6 +73,20 @@ test("a program that imports from the host fails to build", async () => {
   await expect(testProgram("host-import")).rejects.toThrow(
     "The program imports from the host: node:fs",
   )
+})
+
+test("a program that loads a module as it runs fails to build", async () => {
+  await expect(testProgram("dynamic-import")).rejects.toThrow("import() of the host")
+})
+
+test("a method named import is no import of the host", async () => {
+  const program = await testProgram<typeof importMethod>("import-method")
+  const { verdict } = await simulate(async (world) => {
+    const page = world.spawn("page", program)
+    const read = await world.call(page, "read", ({ Archive }) => new Archive().import("a.tar"))
+    expect(read).toBe("read a.tar")
+  })
+  expect(verdict).toBe(Verdict.PASSED)
 })
 
 test("an unlisted global read through globalThis fails when it is read", async () => {
