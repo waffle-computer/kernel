@@ -100,6 +100,8 @@ interface Waiting {
   readonly onText?: (text: string) => void
 }
 const LOOK_MS = 250
+/** The Worker that answers lanes ends what was killed at once. When it has not after so many looks, it never will. */
+const DEAF_LOOKS = 20
 /** A command that follows soon still finds the Workers that the last one needed. */
 const REST_MS = 10_000
 /** More have not made anything faster: programs then share the caches and the memory of the computer. */
@@ -141,6 +143,8 @@ export class System {
   private nextId = 0
   private generation = 0
   private stopped = false
+  /** A program behind a lane that was killed, how often the page has seen it since, and when last. */
+  private dying = { pid: NONE, looks: 0, at: 0 }
   private readonly ended = new AbortController()
 
   private constructor(
@@ -342,6 +346,7 @@ export class System {
       this.startMissing()
       this.endResting()
       this.pending.look()
+      this.lookAtLanes()
       const waiting = waitOnPage(words, G.Demand, now, LOOK_MS)
       // WebKit loses some wake-ups.
       if (waiting.async) await Promise.race([waiting.value, new Promise((resolve) => setTimeout(resolve, LOOK_MS))])
@@ -365,13 +370,31 @@ export class System {
       // The programs share the Workers that there are.
       this.isFull = true
       this.sayRoom()
-      if (!(error instanceof NeedsReload)) throw error
-      this.options.onNeedsReload?.(error)
+      this.tellReload(error)
     } finally {
       this.starting--
     }
     // It was ended before it could take anything, so somebody still needs one.
     if (!this.remotes.has(number)) this.startMissing()
+  }
+  /** No program can be ended without the Worker that answers lanes. If it does not come back, its programs end with it, and a new one starts. */
+  private lookAtLanes(): void {
+    if (!this.remotes.get(LANES)?.works) return
+    const now = performance.now()
+    const pid = this.kernel.dyingIn(LANES)
+    if (pid === NONE || pid !== this.dying.pid) this.dying = { pid, looks: 0, at: now }
+    if (pid === NONE || now - this.dying.at < LOOK_MS) return
+    this.dying = { pid, looks: this.dying.looks + 1, at: now }
+    if (this.dying.looks >= DEAF_LOOKS) void this.replaceLanes()
+  }
+  private async replaceLanes(): Promise<void> {
+    await this.kill(LANES)
+    if (this.stopped) return
+    await this.start(LANES).catch((error: unknown) => this.tellReload(error))
+  }
+  private tellReload(error: unknown): void {
+    if (!(error instanceof NeedsReload)) throw error
+    this.options.onNeedsReload?.(error)
   }
   private endResting(): void {
     if (this.wait === Wait.PARK) return
