@@ -4,7 +4,7 @@
 import { readAnyExec } from "../abi/exec-json.ts"
 import { type BlockingImport, Jspi, jspiPlacement, NO_DEADLINE, parkPlacement, Restart, type Seat } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { Guest, SignalMode, writeByteString } from "../abi/wire.ts"
+import { Guest, SignalMode, Whence, writeByteString } from "../abi/wire.ts"
 import { Head, LOCK_OWNER, LOCK_WAITERS, PAGE } from "../files/src/shared/layout.ts"
 import { SharedStore, SIZE_MOST } from "../files/src/shared/shared-store.ts"
 import { KeptLock, type Locks } from "../files/src/shared/web-locks.ts"
@@ -177,7 +177,7 @@ const { calls, kernel } = host
   const large = files.open(ROOT_INO, "/tmp/large", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
   const one = new Uint8Array(PAGE).fill(1)
   const wrote = [SIZE_MOST, 6 * 2 ** 30, SIZE_MOST - 4].map((position) => {
-    files.setPosition(large, position)
+    files.seek(large, position, Whence.SET, false)
     return files.writeNext(large, one)
   })
   results["a program cannot write past what a file can hold"] = JSON.stringify(wrote) === JSON.stringify([-Errno.FBIG, -Errno.FBIG, 4])

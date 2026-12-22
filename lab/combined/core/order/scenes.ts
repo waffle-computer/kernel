@@ -4,7 +4,7 @@
  * answer that is put together from two states shows. The number of the change is told as well: whoever sees the same even
  * number before and after an answer knows what the answer has to be.
  */
-import { ENOENT, Open } from "../../../abi/wire.ts"
+import { Access, ENOENT, Open, Whence } from "../../../abi/wire.ts"
 import { AT_CWD, clock, type World } from "../world.ts"
 import { FOLLOW, STAT_BYTES } from "../five.ts"
 
@@ -79,6 +79,29 @@ function seen(hand: Hand, path: string, read: () => number | undefined): number 
   return errno === 0 ? (read() ?? TORN) : -errno
 }
 const [IT, NEXT, AWAY] = ["/open/it", "/open/next", "/open/away"]
+/** So far that nobody reads from one state's place into the next. The file is not longer than the store allows. */
+const FAR = 2 ** 26
+const Shared = { STORED: 0, IMAGE: 1 } as const
+/** A descriptor that two processes have: one seeks and the others read, and no seek may be lost. */
+function seeks(fd: number): Scene {
+  return {
+    prepare({ world: { calls, tasks } }) {
+      const [task] = tasks
+      const made = calls.open(task!, AT_CWD, IT, true, Open.CREAT, Access.READ | Access.WRITE, 0, PRIVATE)
+      must("make it long", calls.truncate(task!, must("open", made), STATES * FAR))
+      must("open the other", calls.open(task!, AT_CWD, "/bin/tool", true, 0, Access.READ, 0, 0))
+      for (const one of Object.values(Shared)) must("share it", calls.dup(task!, one, 0, false, false))
+    },
+    change({ world: { calls, tasks } }, number) {
+      must("seek", calls.seek(tasks[0]!, fd, state(number) * FAR, Whence.SET))
+    },
+    look({ world: { calls, tasks } }) {
+      must("read", calls.read(tasks[0]!, fd, new Uint8Array(1)))
+      return Math.floor(calls.seek(tasks[0]!, fd, 0, Whence.CUR) / FAR)
+    },
+    after: state,
+  }
+}
 export const SCENES: Readonly<Record<string, Scene>> = {
   /** The inode changes, and its name stays. */
   times: {
@@ -122,4 +145,6 @@ export const SCENES: Readonly<Record<string, Scene>> = {
     look: (hand) => seen(hand, IT, () => hand.made()),
     after: (number) => (number % 2 === 0 ? state(number) : -ENOENT),
   },
+  "seeks in a file": seeks(Shared.STORED),
+  "seeks in a file of the image": seeks(Shared.IMAGE),
 }

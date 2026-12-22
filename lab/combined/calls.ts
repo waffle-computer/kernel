@@ -227,10 +227,10 @@ export class CombinedCalls implements Calls<Task>, Beside {
       case FileKind.Directory:
         return -EISDIR
       case FileKind.Image: {
-        const at = files.position(object)
-        const bytes = this.image.bytesOf(kernel.fileWord(file, F.Aux) - 1).subarray(at, at + into.length)
+        const all = this.image.bytesOf(kernel.fileWord(file, F.Aux) - 1)
+        const at = files.advance(object, all.length, into.length, this.isShared(file))
+        const bytes = all.subarray(at, at + into.length)
         into.set(bytes)
-        files.setPosition(object, at + bytes.length)
         return bytes.length
       }
       case FileKind.Device:
@@ -273,15 +273,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const file = kernel.file(p.slot, fd)
     if (file < 0) return -EBADF
     if (!isStored(kernel.fileWord(file, F.Kind))) return -ESPIPE
-    const handle = kernel.fileWord(file, F.Object)
-    const base = this.seekBase(handle, whence)
-    if (base + offset < 0) return -EINVAL
-    if (offset !== 0 || whence !== Whence.CUR) files.setPosition(handle, base + offset)
-    return base + offset
-  }
-  private seekBase(handle: number, whence: number): number {
-    if (whence === Whence.SET) return 0
-    return whence === Whence.CUR ? this.files.position(handle) : this.files.size(handle)
+    return files.seek(kernel.fileWord(file, F.Object), offset, whence, this.isShared(file))
   }
   private fill(out: Stat): number {
     const { found } = this
