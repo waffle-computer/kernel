@@ -58,6 +58,24 @@ function commands(raw: Raw): void {
   const phases = Object.values(Phase).filter((name) => typeof name === "string") as string[]
   table(["Part"].concat(phased.map((r) => r.way)), phases.map((phase) => [phase].concat(phased.map((r) => String(r.phasesUs[phase])))))
 }
+/** The brief's parts of a command, as sums of measured phases. */
+const PARTS: Readonly<Record<string, readonly Phase[]>> = {
+  "shell's own loop": [Phase.SHELL],
+  fork: [Phase.UNWIND, Phase.COPY, Phase.CHILD, Phase.CHILD_WORK, Phase.RESTORE, Phase.PARENT],
+  exec: [Phase.EXEC, Phase.LEAVE, Phase.INSTANCE, Phase.ENTER],
+  run: [Phase.RUN],
+  exit: [Phase.EXIT, Phase.LEFT],
+  "wait, and clearing the returned memory": [Phase.WAIT],
+}
+const BEST = "borrowed instance, lent memory"
+function parts(list: readonly Raw[]): void {
+  const rows = list.flatMap((f) => f.rows.filter((r) => r.way === BEST && r.phasesUs).map((r) => ({ name: `${f.engine}, ${r.command}`, us: r.phasesUs as Record<string, number> })))
+  if (!rows.length) return
+  const sum = (us: Record<string, number>, phases: readonly Phase[]): number => phases.reduce((total, phase) => total + us[Phase[phase]!]!, 0)
+  console.log(`## Where one command's time goes\n\nMicroseconds, ${BEST}.\n`)
+  table(["Part"].concat(rows.map((r) => r.name)), Object.entries(PARTS).map(([name, phases]) => [name].concat(rows.map((r) => sum(r.us, phases).toFixed(0))))
+    .concat([["sum"].concat(rows.map((r) => sum(r.us, Object.values(PARTS).flat()).toFixed(0)))]))
+}
 function imports(list: readonly Raw[]): void {
   if (!list.length) return
   console.log("## One import call\n\nNanoseconds per call, median / p95.\n")
@@ -127,6 +145,7 @@ for (const arg of process.argv.slice(2)) {
   files = read(from)
   console.log(`# ${machine}\n`)
   sources()
+  parts(part("commands"))
   for (const raw of part("commands")) commands(raw)
   imports(part("imports"))
   storm(part("storm"))
