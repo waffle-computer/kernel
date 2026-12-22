@@ -1,4 +1,4 @@
-import { Errno, FileType, ROOT_INO } from "../store.ts"
+import { Errno, FileType, ROOT_INO, SOURCE_WORDS } from "../store.ts"
 import { freePage, freeSlot, type Locked } from "./changes.ts"
 import { HandleLost } from "./disk-file.ts"
 import { eachPlace, type Index, Item } from "./index.ts"
@@ -21,7 +21,7 @@ interface Entry {
   readonly cookie: number
   readonly length: number
   readonly name: Int32Array
-  /** What a symbolic link says. */
+  /** What a symbolic link says, or what the contents of a file are that are not in the volume. */
   text: Int32Array | undefined
 }
 /** Everything that a directory leads to, made ready before the lock is taken. */
@@ -137,7 +137,7 @@ export class NameCache {
     })
     return entries
   }
-  /** An inode, with what a link says and where the first pages are. The places of others are looked up when they are needed. */
+  /** An inode, with its text and where the first pages are. The places of others are looked up when they are needed. */
   private readInode(entry: Entry, m: Int32Array, f: Float64Array, r: number): boolean {
     const texts: Int32Array[] = []
     let isFound = false
@@ -153,8 +153,9 @@ export class NameCache {
       return false
     })
     if (texts.length > 0) entry.text = joined(texts)
-    if (isFound && m[r + I.MODE]! >>> TYPE_SHIFT === FileType.FILE) markCold(m, r, Math.ceil(f[(r + I.SIZE) >> 1]! / PAGE) - 1)
-    return isFound
+    if (!isFound || m[r + I.MODE]! >>> TYPE_SHIFT !== FileType.FILE) return isFound
+    markCold(m, r, Math.ceil(f[(r + I.SIZE) >> 1]! / PAGE) - 1)
+    return (entry.text?.length ?? 0) === (m[r + I.AUX] === 0 ? 0 : SOURCE_WORDS)
   }
 
   /**
@@ -200,7 +201,7 @@ export class NameCache {
       return row
     }
     w[r + I.NAMED] = 1
-    if (entry.text) this.putSlots(r + I.DIRECT, entry.text)
+    if (entry.text) this.putSlots(r + (this.typeAt(r) === FileType.FILE ? I.AUX : I.DIRECT), entry.text)
     if (w[r + I.NLINK]! > 1) this.shared.set(entry.file, row)
     return row
   }
@@ -371,6 +372,7 @@ export class NameCache {
     const type = this.typeAt(r)
     this.shared.delete(fileAt(w, at, row))
     if (type === FileType.FILE) this.everyPage(r, (page, q) => (freePage(w, q, page), true))
+    if (type === FileType.FILE) this.freeSlots(w[r + I.AUX]!, free)
     if (type === FileType.LINK) this.freeSlots(w[r + I.DIRECT]!, free)
     const seq = w[r + I.SEQ]!
     w.fill(0, r, r + I.WORDS)

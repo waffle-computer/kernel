@@ -6,7 +6,7 @@ import { Guest } from "../../abi/wire.ts"
 import { check } from "../../files/src/shared/check.ts"
 import { DentryField as D, HandleField as H, Head, InodeField, type Layout, PAGE_WORDS, PageField } from "../../files/src/shared/layout.ts"
 import { SharedStore } from "../../files/src/shared/shared-store.ts"
-import { ROOT_INO } from "../../files/src/store.ts"
+import { ROOT_INO, SOURCE_WORDS } from "../../files/src/store.ts"
 import { auditFiles } from "../audit.ts"
 import { CombinedCalls, Device, type Lifecycle } from "../calls.ts"
 import { Files } from "../files.ts"
@@ -47,10 +47,11 @@ export function stopClock(): void {
 }
 
 export const idle: Lifecycle = { exec: () => 0, spawn: () => 0, forkReserve: () => 0, tick: () => 0, meteredCalls: 0 }
+const TOOL_SOURCE = new Int32Array(SOURCE_WORDS).fill(1)
 function toolImage(): SystemImage {
   const bytes = new SharedArrayBuffer(TOOL.length)
   new Uint8Array(bytes).set(TOOL)
-  return new SystemImage({ entries: [{ name: "tool", paths: ["/bin/tool"], at: 0, size: TOOL.length }], bytes })
+  return new SystemImage({ entries: [{ name: "tool", paths: ["/bin/tool"], at: 0, size: TOOL.length, source: TOOL_SOURCE }], bytes })
 }
 
 const image = toolImage()
@@ -119,7 +120,7 @@ function furnish(files: Files): void {
   for (const path of ["/bin", "/dev", "/etc", "/home/u/pub/deep/er", "/home/v", "/open/d", "/open/e", "/search", "/list"]) files.makeDirs(path)
   files.device("/dev/null", Device.NULL)
   files.device("/dev/tty", Device.TTY)
-  files.imageFile("/bin/tool", 0, TOOL.length)
+  files.imageFile("/bin/tool", TOOL_SOURCE, TOOL.length)
   const put = (path: string, mode: number, size: number): void => files.put(path, new Uint8Array(size).fill(size), mode)
   put("/etc/passwd", 0o644, 100)
   put("/etc/shadow", 0o600, 10)

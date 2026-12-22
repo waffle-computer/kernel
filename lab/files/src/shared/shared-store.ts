@@ -1,11 +1,17 @@
-import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, Stat, Store, Time } from "../store.ts"
+import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, SOURCE_WORDS, Stat, Store, Time } from "../store.ts"
 import { highOf, lowOf, putNs, TIME_NOW } from "../time.ts"
 import {
   COLD_MAP, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout, LONGEST_NAME,
-  fileAt, FIRST_COOKIE, LAST_COOKIE, LAST_FILE, MapPage, OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, STEP_PAGES,
+  fileAt, FIRST_COOKIE, LAST_COOKIE, LAST_FILE, MapPage, OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, STEP_PAGES, HAS_SOURCE,
 } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
 import { closeSequences, settle, undoAll } from "./undo.ts"
+
+/** What programs and others hear of `AUX`. The number of a slot means nothing outside. */
+function auxOf(type: number, aux: number): number {
+  if (type === FileType.DIR) return 0
+  return type === FileType.FILE && aux !== 0 ? HAS_SOURCE : aux
+}
 
 /** A reader met a half-made change: read again. Never an errno. */
 const TORN = -100_000
@@ -332,7 +338,8 @@ export class SharedStore implements Store {
     out.mode = mode & 0xffff
     out.uid = w[r + I.UID]!
     out.gid = w[r + I.GID]!
-    out.aux = out.type === FileType.DIR ? 0 : w[r + I.AUX]!
+    out.aux = auxOf(out.type, w[r + I.AUX]!)
+    if (out.type === FileType.FILE && out.aux !== 0) this.readSource(ino, out.source)
     out.nlink = w[r + I.NLINK]!
     out.size = this.readFloat(r + I.SIZE)
     const { times } = out
@@ -1015,6 +1022,7 @@ export class SharedStore implements Store {
       this.set(r + I.DIRECT, 0)
       return this.forget(ino)
     }
+    this.dropSource(ino)
     const pages = Math.ceil(this.f[(r + I.SIZE) >> 1]! / PAGE)
     this.cut(ino, Math.max(0, pages - STEP_PAGES) * PAGE)
     if (pages <= STEP_PAGES) this.forget(ino)
@@ -1653,6 +1661,49 @@ export class SharedStore implements Store {
     })
     const result = this.withRoom(0, step)
     return result < 0 ? result : text
+  }
+
+  /**
+   * Say that the contents of a file are not in the store, what they are, and how long. Without a `hash`, that they are
+   * now, and whatever pages the file has count again. An empty file, or one that had a hash before.
+   */
+  setSource(handle: number, hash: Int32Array | undefined, size: number): number {
+    const ino = this.handleInode(handle)
+    if (ino === 0 || this.w[this.inode(ino) + I.MODE]! >>> 16 !== FileType.FILE) return -Errno.BADF
+    return this.withRoom(0, () => this.setSourceStep(ino, hash, size))
+  }
+  private setSourceStep(ino: number, hash: Int32Array | undefined, size: number): number {
+    const r = this.inode(ino)
+    this.begin()
+    if (this.w[r + I.AUX] === 0 && this.f[(r + I.SIZE) >> 1] !== 0) return this.abort(-Errno.INVAL)
+    this.openInode(r)
+    if (hash === undefined) this.dropSource(ino)
+    else if (!this.putSource(ino, hash)) return this.abort(-Errno.NOSPC)
+    this.setFloat(r + I.SIZE, size)
+    this.takeTime()
+    this.touch(ino)
+    return this.end()
+  }
+  /** Inside a change, with the inode open. False when there is no slot for it. */
+  private putSource(ino: number, hash: Int32Array): boolean {
+    const link = this.inode(ino) + I.AUX
+    const slot = this.w[link]!
+    if (slot === 0) return this.putSlots(link, hash, SOURCE_WORDS)
+    const to = this.at.dentry + slot * D.WORDS + O.NAME
+    for (let i = 0; i < SOURCE_WORDS; i++) this.set(to + i, hash[i]!)
+    return true
+  }
+  /** The same. The file must be one, and need not have a source. */
+  private dropSource(ino: number): void {
+    const link = this.inode(ino) + I.AUX
+    if (this.w[link] === 0) return
+    this.releaseSlots(this.w[link]!)
+    this.set(link, 0)
+  }
+  /** For a file that has one. Inside a change, or as part of `stat`. */
+  private readSource(ino: number, into: Int32Array): void {
+    const from = this.at.dentry + this.w[this.inode(ino) + I.AUX]! * D.WORDS + O.NAME
+    for (let i = 0; i < SOURCE_WORDS; i++) into[i] = this.w[from + i]!
   }
 
   utimes(handle: number, atime: bigint | undefined, mtime: bigint | undefined): number {

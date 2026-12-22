@@ -6,7 +6,7 @@ import { SEGMENT, writeAll } from "./space.ts"
 
 /** "WaffleFS" as it stands in the file. */
 const MAGIC = [0x6666_6157, 0x5346_656c] as const
-const VERSION = 2
+const VERSION = 3
 /** The same in every version. */
 const SUM_SEED = 1
 /** What a reader must know beyond this version. None yet. A volume with others is refused, not guessed at. */
@@ -73,7 +73,7 @@ export function readRoot(file: DiskFile): Int32Array | undefined {
     return { words, state: judge(words) }
   })
   const has = (state: Slot): boolean => slots.some((slot) => slot.state === state)
-  if (has(Slot.NEWER)) throw new VolumeError(Trouble.UNKNOWN_VERSION, "this volume was written by a newer version")
+  if (has(Slot.NEWER)) throw new VolumeError(Trouble.UNKNOWN_VERSION, "this volume was written by another version")
   const whole = slots.filter((slot) => slot.state === Slot.WHOLE).map((slot) => slot.words)
   if (whole.length > 0) return whole.reduce((a, b) => (b[R.GENERATION]! > a[R.GENERATION]! ? b : a))
   // The second record is written with the first commit. Without a trace of it, the first one never got as far as being saved.

@@ -9,7 +9,7 @@ import {
   Access, ChildCode, EACCES, EAGAIN, EBADF, EINTR, EINVAL, EISDIR, ENOENT, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, ENXIO, EPERM, EPIPE, ESPIPE, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
 } from "../abi/wire.ts"
 import { type DirSink, Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
-import type { Files } from "./files.ts"
+import { type Files, NO_PROGRAM } from "./files.ts"
 import { Disposition, type Kernel, MaskChange, WaitFor } from "./kernel/kernel.ts"
 import { exited, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_PROCS, MAX_SIGNAL, P, Signal as Sig, T } from "./kernel/layout.ts"
 import { host } from "./program.ts"
@@ -66,7 +66,7 @@ enum LibcOpen {
 function kindOf(type: number, aux: number): FileKind {
   if (type === FileType.DIR) return FileKind.Directory
   if (type === FileType.CHAR) return FileKind.Device
-  return aux > 0 ? FileKind.Image : FileKind.Regular
+  return aux !== 0 ? FileKind.Image : FileKind.Regular
 }
 function waitFor(idtype: number): WaitFor {
   if (idtype === WaitId.PID) return WaitFor.Pid
@@ -201,6 +201,8 @@ export class CombinedCalls implements Calls<Task> {
       const type = files.typeOf(ino)
       const aux = type === FileType.DIR ? 0 : files.auxOf(ino)
       if (type === FileType.CHAR && aux === Device.TTY && !(oflags & Open.PATH)) return OWN_TERMINAL
+      const isEmptied = (oflags & Open.TRUNC) !== 0 && (access & Access.WRITE) !== 0
+      if (type === FileType.FILE && aux === NO_PROGRAM && !(oflags & Open.PATH) && !isEmptied) return -Errno.IO
       return kernel.attach(slot, kindOf(type, aux), handle, aux, bits | (oflags & Open.PATH ? FILE_PATH_ONLY : 0), descriptor)
     }
     const fd = files.openFor(dir, path, flags, mode & ~kernel.proc(slot, P.Umask), { room: () => kernel.roomToOpen(slot), attach, get row() { return kernel.openingRow } })
@@ -215,7 +217,7 @@ export class CombinedCalls implements Calls<Task> {
     const { files, kernel } = this
     const file = kernel.file(slot, fd)
     if ((kernel.fileWord(file, F.Kind) as FileKind) !== FileKind.Image) return fd
-    const errno = files.materialize(kernel.fileWord(file, F.Object), this.image.bytesOf(kernel.fileWord(file, F.Aux) - 1))
+    const errno = files.materialize(kernel.fileWord(file, F.Object), () => this.image.bytesOf(kernel.fileWord(file, F.Aux) - 1))
     if (errno === 0) kernel.becomeRegular(file)
     else kernel.close(slot, fd)
     return errno || fd
