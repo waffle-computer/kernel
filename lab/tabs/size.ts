@@ -1,6 +1,6 @@
 /**
- * How much code several tabs need, here and on main. Every file is minified by itself, with nothing it imports, and each side
- * is then compressed as one piece. So both sides are counted in the same way. Usage: bun size.ts [CHECKOUT_OF_MAIN]
+ * How much code several tabs need, here and on main. Every file is minified and compressed by itself, with nothing it imports.
+ * So both sides are counted in the same way. Usage: bun size.ts [CHECKOUT_OF_MAIN]
  */
 import { readdir } from "node:fs/promises"
 import { gzipSync } from "node:zlib"
@@ -20,8 +20,8 @@ async function minified(path: string): Promise<string> {
 async function count(name: string, paths: readonly string[]): Promise<void> {
   const [sources, texts] = await Promise.all([Promise.all(paths.map((path) => Bun.file(path).text())), Promise.all(paths.map(minified))])
   const lines = sources.reduce((sum, text) => sum + text.split("\n").length - 1, 0)
-  const text = texts.join("\n")
-  console.log(JSON.stringify({ name, files: paths.length, lines, minified: text.length, gzip: gzipSync(text, { level: 9 }).length }))
+  const sum = (of: (text: string) => number): number => texts.reduce((all, text) => all + of(text), 0)
+  console.log(JSON.stringify({ name, files: paths.length, lines, minified: sum((text) => text.length), gzip: sum((text) => gzipSync(text, { level: 9 }).length) }))
 }
 const own = (names: readonly string[]): string[] => names.map((name) => `${HERE}/${name}.ts`)
 const inKernel = (names: readonly string[]): string[] => names.map((name) => `${kernel}/${name}`)
