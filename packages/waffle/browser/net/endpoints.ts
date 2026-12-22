@@ -66,7 +66,7 @@ import {
 import { netErrorErrno, type NetworkEgress } from "./outbound.js"
 import { OutboundSocket, type OutboundSink } from "./outbound-socket.js"
 import { AGAIN, type NetError, type PeerAddr } from "./protocol.js"
-import { runAll } from "./run-all.js"
+import { runAll, undoAfter } from "./run-all.js"
 import { abstractNameError } from "./unix-paths.js"
 import {
   BacklogOutcome,
@@ -1043,8 +1043,25 @@ export class KernelSocketEndpoint {
       this.table.onLastRef(peerEndpointId)
       return
     }
-    this.pendingAccepts.push({ endpointId: peerEndpointId })
-    this.notifyChange(SocketEpollBump.IN)
+    const entry: PendingAcceptEntry = { endpointId: peerEndpointId }
+    this.pendingAccepts.push(entry)
+    try {
+      this.notifyChange(SocketEpollBump.IN)
+    } catch (error) {
+      undoAfter(error, "Queueing a connection failed", this.withdrawAccept(entry))
+    }
+  }
+
+  /** Steps that take back a connection whose arrival failed, unless an accept has claimed it. */
+  private withdrawAccept(entry: PendingAcceptEntry): readonly (() => void)[] {
+    const idx = this.pendingAccepts.indexOf(entry)
+    if (idx < 0 || entry.claimedBy !== undefined) return []
+    this.pendingAccepts.splice(idx, 1)
+    return [
+      () => this.abandonAccept(entry.endpointId),
+      () => this.refreshEpollSlot(),
+      () => this.wakeBacklogWaiters(this.backlogLimit - this.pendingCount()),
+    ]
   }
 
   /**
@@ -1153,9 +1170,8 @@ export class KernelSocketEndpoint {
     if (this.waitingOnListeners.size === 0) return
     const waiters = Array.from(this.waitingOnListeners)
     this.waitingOnListeners.clear()
-    for (const waiter of waiters) {
-      waiter.cancel(notifyOutcome)
-    }
+    const cancels = waiters.map((waiter) => () => waiter.cancel(notifyOutcome))
+    runAll("Ending the waits on listeners failed", cancels)
   }
 
   /** Capture an immutable contiguous peek snapshot without removing bytes or releasing credit. */
@@ -1592,34 +1608,8 @@ export class KernelSocketTable {
     const boundReg = endpoint.getRegistration()
     const sourceLocal = boundReg?.kind === "tcp" ? boundReg.local : undefined
     const loopbackHost = normalizeLoopbackConnectHost(endpoint.domain, addr.address)
-    if (loopbackHost !== undefined) {
-      if (
-        endpoint.domain === NetDomain.INET6 &&
-        sourceLocal?.address === "::1" &&
-        loopbackHost === "127.0.0.1"
-      ) {
-        return { kind: SocketCallResult.Error, errno: EADDRNOTAVAIL }
-      }
-      const connected = this.namespace.connect(
-        addr.port,
-        endpoint.createLoopbackSink(),
-        loopbackHost,
-        sourceLocal,
-        egress,
-      )
-      // A closed port's reset, port zero's included, comes after connect returns. A full backlog
-      // refuses at once, so a retry connects as soon as the listener has room.
-      if (connected === TCP_REFUSED) return endpoint.refuseConnect(ECONNREFUSED)
-      if (typeof connected === "number") {
-        return { kind: SocketCallResult.Error, errno: mapTcpConnectStatus(connected) }
-      }
-      endpoint.setTransport({ kind: "loopback", socket: connected.socket })
-      endpoint.localAddr = peerAddrToKernel(endpoint.domain, connected.local)
-      endpoint.peerAddr = peerAddrToKernel(endpoint.domain, connected.peer)
-      endpoint.state = SocketState.Connected
-      endpoint.notifyChange(SocketEpollBump.IN | SocketEpollBump.OUT)
-      return { kind: SocketState.Connected }
-    }
+    if (loopbackHost !== undefined)
+      return this.connectLoopback(endpoint, addr.port, loopbackHost, sourceLocal, egress)
     if (addr.port === 0) return { kind: SocketCallResult.Error, errno: ECONNREFUSED }
     const outboundConnect = egress?.connect
     if (!outboundConnect) return { kind: SocketCallResult.Error, errno: ENETUNREACH }
@@ -1639,6 +1629,49 @@ export class KernelSocketTable {
     endpoint.refreshEpollSlot()
     outbound.start(outboundConnect)
     return { kind: ConnectOutcome.Pending, attempt }
+  }
+
+  private connectLoopback(
+    endpoint: KernelSocketEndpoint,
+    port: number,
+    host: string,
+    sourceLocal: PeerAddr | undefined,
+    egress: NetworkEgress | undefined,
+  ): ConnectResult {
+    if (
+      endpoint.domain === NetDomain.INET6 &&
+      sourceLocal?.address === "::1" &&
+      host === "127.0.0.1"
+    ) {
+      return { kind: SocketCallResult.Error, errno: EADDRNOTAVAIL }
+    }
+    const connected = this.namespace.connect(
+      port,
+      endpoint.createLoopbackSink(),
+      host,
+      sourceLocal,
+      egress,
+    )
+    if (endpoint.fdsClosed)
+      return this.closedInConnect(typeof connected === "number" ? connected : connected.socket)
+    // A closed port's reset, port zero's included, comes after connect returns. A full backlog
+    // refuses at once, so a retry connects as soon as the listener has room.
+    if (connected === TCP_REFUSED) return endpoint.refuseConnect(ECONNREFUSED)
+    if (typeof connected === "number") {
+      return { kind: SocketCallResult.Error, errno: mapTcpConnectStatus(connected) }
+    }
+    endpoint.setTransport({ kind: "loopback", socket: connected.socket })
+    endpoint.localAddr = peerAddrToKernel(endpoint.domain, connected.local)
+    endpoint.peerAddr = peerAddrToKernel(endpoint.domain, connected.peer)
+    endpoint.state = SocketState.Connected
+    endpoint.notifyChange(SocketEpollBump.IN | SocketEpollBump.OUT)
+    return { kind: SocketState.Connected }
+  }
+
+  /** The listener's code closed the connecting socket, so nobody owns the end it got. */
+  private closedInConnect(connected: LoopbackSocket | number): ConnectResult {
+    if (typeof connected !== "number") connected.close(true)
+    return { kind: SocketCallResult.Error, errno: EBADF }
   }
 
   /** Connect an `AF_UNIX` endpoint to a resolved pathname `SocketKey`. */
@@ -1687,6 +1720,7 @@ export class KernelSocketTable {
     if (endpoint.state === SocketState.Listening)
       return { kind: SocketCallResult.Error, errno: EINVAL }
     const result = tryConnect()
+    if (endpoint.fdsClosed) return this.closedInConnect(result)
     if (typeof result !== "number") {
       endpoint.setTransport({ kind: "loopback", socket: result })
       endpoint.peerAddr = peerAddr

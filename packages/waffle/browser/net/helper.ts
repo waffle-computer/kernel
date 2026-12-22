@@ -258,7 +258,8 @@ export class NetHelper {
         else this.close(req.id)
         return
       case NetRequestType.WRITE:
-        this.connections.get(req.id)?.data(req.data)
+        // As in writeStream: anything but bytes from the guest's Worker is refused.
+        if (req.data instanceof Uint8Array) this.connections.get(req.id)?.data(req.data)
         return
     }
   }
@@ -887,10 +888,17 @@ export class NetHelper {
     if (!binding || !this.paths) return undefined
     this.pathListeners.delete(id)
     this.namespace.unlistenPath(this, id)
-    this.pathBacklog.get(id)?.close()
+    const { cleanup } = this.paths
+    const unbound = cleanup.unbind(binding.scope, binding.lease, binding.unlink)
+    this.endUnixBacklog(id)
+    return unbound
+  }
+
+  /** End the connects waiting for room and the connections waiting for an accept. */
+  private endUnixBacklog(id: number): void {
+    const waiting = this.pathBacklog.get(id)
     this.pathBacklog.delete(id)
-    this.endPending(id)
-    return this.paths.cleanup.unbind(binding.scope, binding.lease, binding.unlink)
+    runAll("Closing a Unix listener failed", [() => waiting?.close(), () => this.endPending(id)])
   }
 
   /** Abstract names never reach the path scope or the filesystem: one synchronous namespace step.
@@ -934,9 +942,7 @@ export class NetHelper {
   private closeAbstract(id: number): boolean {
     if (!this.abstractListeners.delete(id)) return false
     this.namespace.unlistenAbstract(this, id)
-    this.pathBacklog.get(id)?.close()
-    this.pathBacklog.delete(id)
-    this.endPending(id)
+    this.endUnixBacklog(id)
     return true
   }
 
@@ -1264,7 +1270,8 @@ export class NetHelper {
 
   private ack(id: number, bytes: number): void {
     const job = this.fetches.get(id)
-    if (!job) return
+    // The count comes from the guest, so one it cannot have read frees nothing.
+    if (!job || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > job.inFlight) return
     job.inFlight -= bytes
     const wake = job.wake
     job.wake = null
@@ -1329,8 +1336,10 @@ export class NetHelper {
       this.listeners.delete(id)
       this.sharedListeners.delete(id)
       this.namespace.unlisten(this, id)
-      this.endPending(id)
-      this.hooks.stopped?.(local.port)
+      runAll("Closing a listener failed", [
+        () => this.endPending(id),
+        () => this.hooks.stopped?.(local.port),
+      ])
       return
     }
     const conn = this.connections.get(id)
