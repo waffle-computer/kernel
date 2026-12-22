@@ -1051,6 +1051,8 @@ export class DiskfsDriver implements FilesystemDriver {
    */
   relinquish(): void {
     this.relinquished = true
+    // A timer would keep the volume and its cached trees in memory until it fires.
+    this.gcSchedule?.stop()
   }
 
   /**
