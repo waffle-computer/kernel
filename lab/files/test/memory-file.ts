@@ -7,6 +7,8 @@ export class MemoryFile implements DiskFile {
   data = new Uint8Array(0)
   private safe = new Uint8Array(0)
   private readonly pending = new Set<number>()
+  /** Sectors that the system takes for saved, although the disk has what it had before. */
+  private readonly forgotten = new Set<number>()
   flushes = 0
   /** Bytes the browser lets this file have, as a quota does. */
   limit = Infinity
@@ -22,16 +24,22 @@ export class MemoryFile implements DiskFile {
     if (this.isDiskFull) throw new DOMException("no space left on device", "QuotaExceededError")
     if (at + from.length > this.data.length) this.truncate(at + from.length)
     this.data.set(from, at)
-    for (let s = Math.floor(at / SECTOR); s * SECTOR < at + from.length; s++) this.pending.add(s)
+    for (let s = Math.floor(at / SECTOR); s * SECTOR < at + from.length; s++) {
+      this.pending.add(s)
+      this.forgotten.delete(s)
+    }
     return from.length
   }
   flush(): void {
+    const { safe } = this
     this.safe = this.data.slice()
+    for (const s of this.forgotten) this.safe.fill(0, s * SECTOR, (s + 1) * SECTOR).set(safe.subarray(s * SECTOR, (s + 1) * SECTOR), Math.min(s * SECTOR, this.safe.length))
     this.pending.clear()
     this.flushes++
   }
-  /** As if everything written so far were on the disk, although it is not. */
+  /** From now on as if everything written so far were on the disk, although it is not. No later flush makes up for it. */
   forget(): void {
+    for (const s of this.pending) this.forgotten.add(s)
     this.pending.clear()
   }
   getSize(): number {

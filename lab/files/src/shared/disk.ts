@@ -4,7 +4,7 @@ import { Checkpoint } from "./checkpoint.ts"
 import { checksum } from "./checksum.ts"
 import { Damaged } from "./damage.ts"
 import { HandleLost } from "./disk-file.ts"
-import { failForGood } from "./disk-state.ts"
+import { failForGood, isDirty } from "./disk-state.ts"
 import type { Index } from "./index.ts"
 import { Head, type Layout, LOAD_NAMES, LoadField, LoadState, PAGE, PAGE_WORDS } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
@@ -456,12 +456,15 @@ export class SharedDisk {
   private loadFor(at: number, mayCommit: boolean): number {
     const w = this.w
     const [ino, first, count] = [w[at + LoadField.INODE]!, w[at + LoadField.FIRST]!, w[at + LoadField.COUNT]!]
+    const isAgain = [at, ino, first].every((word, i) => word === this.endedAt[i])
     try {
-      return mayCommit ? this.bringWithRoom(ino, first, count) : this.bring(ino, first, count)
+      const errno = mayCommit ? this.bringWithRoom(ino, first, count) : this.bring(ino, first, count)
+      // This place can be read. If the file ends here once more, that is another story.
+      if (isAgain) this.endedAt = []
+      return errno
     } catch (error) {
       if (!(error instanceof HandleLost)) throw error
-      // When the same one ends it twice, the disk cannot read this place, and everybody else has to go on.
-      const isAgain = [at, ino, first].every((word, i) => word === this.endedAt[i])
+      // When the same one ends it twice in a row, the disk cannot read this place, and everybody else has to go on.
       this.endedAt = [at, ino, first]
       if (isAgain) this.answerLoad(at, -Errno.IO)
       throw error
@@ -515,10 +518,13 @@ export class SharedDisk {
   /**
    * On a full disk the log goes on in what is kept for the next tree, and only a new tree gives that back. Without one
    * in time not even a deleted file could be saved. So it is finished before the next commit, however long that takes.
+   * Also before the first one, with our mark in front of it: a tab may never live long enough for a second commit.
    * False when a flush has failed.
    */
   private hurryTree(): boolean {
-    if (this.space.empty >= this.space.reserve || (!this.next && !this.begin())) return true
+    if (this.space.empty >= this.space.reserve) return true
+    if (isDirty(this.w)) this.claim()
+    if (!this.next && !this.begin()) return true
     while (this.next && this.w[Head.FAILED] === 0) this.stepTree(this.next)
     return this.w[Head.FAILED] === 0
   }
@@ -536,7 +542,7 @@ export class SharedDisk {
 
   private begin(): boolean {
     const limit = this.isRefusing ? Math.min(this.checkpointAt, CHECKPOINT_BYTES_WHEN_FULL) : this.checkpointAt
-    // The tree must be as some commit left it, and that one brings our mark.
+    // The tree must be as some commit left it, and nothing goes to the file before our mark.
     if (!this.isOurs || this.unlogged.length > 0 || this.log.length - this.base <= limit) return false
     const unnamed = this.held.flatMap(({ blocks }) => blocks).concat(this.outdated?.blocks ?? [])
     this.next = new Checkpoint(this.space, this.index.tree, this.log, this.mapBlocks, unnamed)

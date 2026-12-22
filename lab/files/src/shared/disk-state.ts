@@ -1,6 +1,11 @@
 import { Errno, ROOT_INO } from "../store.ts"
-import { Head, InodeField as I, type Layout, LoadField, LoadState, LOCK_OWNER } from "./layout.ts"
+import { END, Head, InodeField as I, type Layout, LoadField, LoadState, LOCK_OWNER } from "./layout.ts"
 import { settle } from "./undo.ts"
+
+/** Programs have changed something since the last commit. */
+export function isDirty(w: Int32Array): boolean {
+  return Atomics.load(w, Head.DIRTY_INODES) !== END || Atomics.load(w, Head.DIRTY_DENTRIES) !== END || Atomics.load(w, Head.DIRTY_PAGES) !== END
+}
 
 /** Nothing will be saved any more. As today, that is final: nobody can say what reached the disk. */
 export function failForGood(w: Int32Array): void {

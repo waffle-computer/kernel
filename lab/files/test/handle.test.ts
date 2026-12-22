@@ -8,7 +8,7 @@ import { DiskHold, FileState, Head, InodeField, LoadField, LoadState, layoutOf, 
 import { readRoot } from "../src/shared/root.ts"
 import { SharedStore } from "../src/shared/shared-store.ts"
 import { openVolume } from "../src/shared/volume.ts"
-import { Errno, newStat, OpenFlag, ROOT_INO } from "../src/store.ts"
+import { Errno, newStat, OpenFlag, ROOT_INO, type Stat } from "../src/store.ts"
 import { MemoryFile } from "./memory-file.ts"
 
 const DISK = 9
@@ -25,18 +25,27 @@ class EndingFile implements OpenFile {
   flushes = 0
   /** Flushes that end the handle, and after which the system takes what was not flushed for saved, as Linux does. */
   failsAt: (flush: number) => boolean = () => false
-  /** A place that the disk cannot read. */
+  /** A place that the disk cannot read, and how often that is so. */
   unreadable = -1
+  unreadableTimes = Infinity
+  /** The browser's storage has restarted, and until this thread has been back in its event loop, that looks like a full disk. */
+  saysFull = false
   /** What happens while the file is closed. */
   onReopen: () => void = () => {}
+  /** The call at which it ends still reaches the file. */
+  endsLate = false
   constructor(readonly memory: MemoryFile, private readonly endsAt: (call: number) => boolean = () => false) {}
   private call<T>(work: () => T): T {
-    if (!this.isLost && this.endsAt(++this.calls)) this.isLost = true
+    if (!this.isLost && this.endsAt(++this.calls)) {
+      if (this.endsLate) work()
+      this.isLost = true
+    }
     if (this.isLost) throw new HandleLost("ended")
     return work()
   }
   read(into: Uint8Array, options: { at: number }): number {
-    if (options.at <= this.unreadable && this.unreadable < options.at + into.length) this.isLost = true
+    const isThere = options.at <= this.unreadable && this.unreadable < options.at + into.length
+    if (isThere && this.unreadableTimes-- > 0) this.isLost = true
     return this.call(() => this.memory.read(into, options))
   }
   write(from: Uint8Array, options: { at: number }): number { return this.call(() => this.memory.write(from, options)) }
@@ -48,9 +57,16 @@ class EndingFile implements OpenFile {
     this.call(() => this.memory.flush())
   }
   getSize(): number { return this.call(() => this.memory.getSize()) }
-  truncate(size: number): void { this.call(() => this.memory.truncate(size)) }
+  truncate(size: number): void {
+    if (this.saysFull) throw new DOMException("no more room", "QuotaExceededError")
+    this.call(() => this.memory.truncate(size))
+  }
   close(): void { this.isLost = true }
-  async isCurrent(): Promise<boolean> { return !this.isCleared }
+  async isCurrent(): Promise<boolean> {
+    if (this.saysFull) this.isLost = true
+    this.saysFull = false
+    return !this.isCleared && !this.isLost
+  }
   async reopen(): Promise<boolean> {
     if (this.isCleared) return false
     this.onReopen()
@@ -141,12 +157,26 @@ test("a handle that ends at any call is opened again, and every answered sync is
   // Mounting comes first. A mount whose handle ends just fails, and the page tries again.
   const mounted = new EndingFile(new MemoryFile())
   openVolume(new SharedArrayBuffer(layoutOf(SIZES).bytes), layoutOf(SIZES), DISK, mounted)
-  for (let end = mounted.calls + 1; end <= whole.calls; end++) {
+  for (let i = 2 * (mounted.calls + 1); i <= 2 * whole.calls + 1; i++) {
+    const end = i >> 1
     const file = new EndingFile(new MemoryFile(), (call) => call === end)
+    file.endsLate = i % 2 === 1
     expect(await run(file, busy(file.memory), 1 << 14)).toBe(FINISHED)
     expect(file.reopened).toBe(1)
   }
 })
+
+test("a handle that ends twice, soon after another, is no matter either", async () => {
+  const whole = new EndingFile(new MemoryFile())
+  await run(whole, busy(whole.memory), 1 << 13)
+  for (let end = 12; end <= whole.calls; end++) {
+    for (const later of [3, 6, 9, 14]) {
+      const file = new EndingFile(new MemoryFile(), (call) => call === end || call === end + later)
+      file.endsLate = end % 2 === 0
+      expect(await run(file, busy(file.memory), 1 << 13)).toBe(FINISHED)
+    }
+  }
+}, 60_000)
 
 test("a handle that ends again and again does not stop the volume", async () => {
   for (const every of [23, 29, 31]) {
@@ -291,31 +321,74 @@ test("a device that fails every flush ends the mount, also when it looks like a 
   expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
 })
 
+test("a full disk that is only a restart of the browser's storage is no error for anybody", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    put(system.store, "/a", 1)
+    yield* sync(system)
+    file.saysFull = true
+    for (let i = 0; i < 12; i++) {
+      put(system.store, `/f${i}`, i + 1, 60)
+      yield* sync(system)
+    }
+    expect(file.reopened).toBe(1)
+    expect(valueOf(afterCrash(file.memory), "/f11", 60)).toBe(12)
+  })
+  expect(how).toBe(FINISHED)
+})
+
+/** Others push the first page of a file out of memory, and are what is written again when the file is opened. */
+function* pushOut(system: System, row: number): Generator<void> {
+  const { store, w } = system
+  const isInMemory = (): boolean => w[layoutOf(SIZES).inode + row * InodeField.WORDS + InodeField.DIRECT]! > 0
+  for (let i = 0; isInMemory() && i < 100; i++) {
+    put(store, `/good${i % 15}`, 2, 20)
+    yield* sync(system)
+  }
+  expect(isInMemory()).toBe(false)
+}
+/** Ask for that page, and expect an answer. */
+function* ask({ w }: System, row: number, expected: number): Generator<void> {
+  const load = Head.LOADS + 1 * LoadField.WORDS
+  w.set([row, 0, 1], load + LoadField.INODE)
+  Atomics.store(w, load + LoadField.STATE, LoadState.ASKED)
+  while (w[load + LoadField.STATE] === LoadState.ASKED) yield
+  expect(w[load + LoadField.ERRNO]).toBe(expected)
+}
+function* bad(system: System): Generator<void, Stat> {
+  put(system.store, "/bad", 1)
+  yield* sync(system)
+  const stat = newStat()
+  expect(system.store.stat(ROOT_INO, "/bad", true, stat)).toBe(0)
+  yield* pushOut(system, stat.row)
+  return stat
+}
+
 test("one place that cannot be read is an error for whoever reads it, and for nobody else", async () => {
   const file = new EndingFile(new MemoryFile())
   const how = await run(file, function* (system) {
     const { store, disk, w } = system
-    put(store, "/bad", 1)
-    yield* sync(system)
-    const stat = newStat()
-    expect(store.stat(ROOT_INO, "/bad", true, stat)).toBe(0)
-    const block = disk.index.blockOf(stat.ino, 0)
-    // Others push its page out of memory, and are what is written again when the file is opened.
-    const isInMemory = (): boolean => w[layoutOf(SIZES).inode + stat.row * InodeField.WORDS + InodeField.DIRECT]! > 0
-    for (let i = 0; isInMemory() && i < 100; i++) {
-      put(store, `/good${i % 15}`, 2, 20)
-      yield* sync(system)
-    }
-    expect(isInMemory()).toBe(false)
-    file.unreadable = block * PAGE
-    const load = Head.LOADS + 1 * LoadField.WORDS
-    w.set([stat.row, 0, 1], load + LoadField.INODE)
-    Atomics.store(w, load + LoadField.STATE, LoadState.ASKED)
-    while (w[load + LoadField.STATE] === LoadState.ASKED) yield
-    expect(w[load + LoadField.ERRNO]).toBe(-Errno.IO)
+    const { ino, row } = yield* bad(system)
+    file.unreadable = disk.index.blockOf(ino, 0) * PAGE
+    yield* ask(system, row, -Errno.IO)
     put(store, "/good", 3)
     yield* sync(system)
     expect(fileState(w)).toBe(FileState.OPEN)
+  })
+  expect(how).toBe(FINISHED)
+})
+
+test("a place that could be read after all is not given up when the file ends there once more", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { ino, row } = yield* bad(system)
+    file.unreadable = system.disk.index.blockOf(ino, 0) * PAGE
+    for (const time of [1, 2, 3]) {
+      file.unreadableTimes = 1
+      yield* ask(system, row, 0)
+      expect(file.reopened).toBe(time)
+      yield* pushOut(system, row)
+    }
   })
   expect(how).toBe(FINISHED)
 })
