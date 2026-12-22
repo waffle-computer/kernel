@@ -7,7 +7,6 @@ import {
   type RuntimeReservations,
 } from "../../../memory/reservations.js"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.js"
-import { createOpfsWorkspacesApi } from "../../../vfs/public/browser-workspaces.js"
 import type { VfsIdentity } from "../../../vfs/runtime-bridge.js"
 import { bytesOf, describe, type Content } from "./content.js"
 import { outcomeOf, type Outcome } from "./outcome.js"
@@ -52,11 +51,6 @@ export function boot(
   )
   filesystem.onOwnershipLost = ({ reason, message }) => lost(`${reason}: ${message}`)
   return outcomeOf(() => filesystem.ready())
-}
-
-/** What the docs advise for a filesystem that is corrupt: start over with an empty one. */
-export function erase(name: string, opfsIo: () => Worker): Promise<Outcome<void>> {
-  return outcomeOf(() => createOpfsWorkspacesApi({ opfsSource: { opfsIo } }).eraseCorrupt(name))
 }
 
 /** Save `content` as `file`, and call `saved` once the filesystem promised to keep it. */

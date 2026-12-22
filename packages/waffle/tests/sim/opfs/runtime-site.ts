@@ -122,10 +122,6 @@ export class RuntimeSite {
   private readonly tabs = new Set<Tab>()
   /** Pages that have the filesystem or ask for it. */
   private readonly wanting = new Set<Page>()
-  /** Whether a page had to erase a filesystem that nobody ever opened. */
-  startedOver = false
-  /** Whether a page ever opened the filesystem that is there now. */
-  private formatted = false
 
   constructor(
     private readonly world: World,
@@ -134,7 +130,6 @@ export class RuntimeSite {
   ) {
     this.site = new Site(world, programs.io, options, {
       cleared: () => {
-        this.formatted = false
         for (const file of this.expected.files.values()) file.cleared()
       },
       changed: (page) => this.changed(page),
@@ -180,9 +175,8 @@ export class RuntimeSite {
   /** The user comes back once more, nothing goes wrong, and all of it works. */
   async finish(): Promise<void> {
     await this.site.calmDown()
-    // The first may only find out that it has to start over.
-    const tab = (await this.open("tab0")) ?? (await this.open("tab0"))
-    // Any other boot that failed has ended the run.
+    const tab = await this.open("tab0")
+    // A boot that failed has ended the run.
     if (!tab) throw new Error("The site opens no filesystem")
     await this.read(tab)
     await this.write(tab, 0)
@@ -212,7 +206,6 @@ export class RuntimeSite {
     }
     for (const other of this.tabs) other.contested = true
     if (await this.boot(tab, workers, (reason) => this.onLost(tab, reason))) {
-      this.formatted = true
       this.tabs.add(tab)
       return tab
     }
@@ -221,19 +214,10 @@ export class RuntimeSite {
   }
 
   private async boot({ page }: Tab, workers: FilesystemWorkers, lost: Lost): Promise<boolean> {
-    let torn = false
-    const boot = async (program: typeof runtimePage) =>
-      done(await program.boot(NAME, workers, lost))
-    const booted = await this.site.attempt(page, "boot", boot, (code) => {
-      torn = code === FailureCode.CORRUPT && !this.formatted
-      return torn
-    })
-    if (!torn) return booted === true
-    this.startedOver = true
-    await this.site.attempt(page, "erase", async (program) =>
-      done(await program.erase(NAME, workers.opfsIo)),
+    const booted = await this.site.attempt(page, "boot", async (program) =>
+      done(await program.boot(NAME, workers, lost)),
     )
-    return false
+    return booted === true
   }
 
   private close(tab: Tab): void {
