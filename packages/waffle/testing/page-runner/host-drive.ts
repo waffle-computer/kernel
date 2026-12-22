@@ -1,4 +1,4 @@
-import { untilAborted } from "../../core/until-aborted.js"
+import { untilAborted } from "../../core/control/until-aborted.js"
 import { bindDiagnostics, type Facts, type Purpose } from "./stall-diagnostics.js"
 import type { AssetOwner } from "./asset-owner.js"
 import { bounded, type Driver, type DriverPressControl, type DriverObservation } from "./driver.js"

@@ -1,5 +1,5 @@
 import type { SleepControl } from "../../../core/control/sleep.js"
-import { untilAborted } from "../../../core/until-aborted.js"
+import { untilAborted } from "../../../core/control/until-aborted.js"
 import type { ThreadImageClock } from "../threads/clock.js"
 
 interface Candidate {
