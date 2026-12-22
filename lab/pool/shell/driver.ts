@@ -79,7 +79,7 @@ export class Driver {
       ms.push(performance.now() - start)
     }
     const text = new TextDecoder().decode(new Uint8Array(last!.output.flatMap((part) => Array.from(part))))
-    return { output: text, status: last!.status, ms, audit: this.kernel.audit(), counts: this.kernel.counts() }
+    return { output: text, status: last!.status, ms, audit: this.kernel.auditNow(), counts: this.kernel.counts() }
   }
 }
 

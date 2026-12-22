@@ -1135,6 +1135,14 @@ export class Kernel {
     return wrong
   }
 
+  /** The same for an agent that may sleep. */
+  auditNow(): string[] {
+    this.take()
+    const wrong = this.audit(true)
+    this.unlock()
+    return wrong
+  }
+
   /** Makes a dead Worker's number usable again. */
   async revive(worker: number): Promise<void> {
     await this.lockAsync()

@@ -3,7 +3,8 @@ import { ForkPlacement, Mark, type HostOptions, type Program } from "../guest/wo
 import { forkParts } from "../guest/fork.ts"
 import { giveMemory } from "../guest/given-memory.ts"
 import { FORKING, NAMES } from "../harness/names.ts"
-import { KERNEL_BYTES } from "../kernel/layout.ts"
+import { Kernel } from "../kernel/kernel.ts"
+import { G, KERNEL_BYTES, PAGE_OWNER } from "../kernel/layout.ts"
 import type { Command, Outcome } from "./driver.ts"
 import { growOnDemand } from "./grow.ts"
 import type { Target } from "./killer.ts"
@@ -12,6 +13,7 @@ import { EXPECTED, SCRIPT } from "./script.ts"
 import { Idle, type Setup } from "./worker.ts"
 
 const HUNG_MS = 10_000
+const HANG_LOOK_MS = 5_000
 const round = (value: number) => Number(value.toFixed(4))
 const at = (sorted: readonly number[], q: number) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))]!
 export const summary = (samples: readonly number[]) => {
@@ -54,6 +56,7 @@ export class System {
   readonly targets = new Map<number, Target>()
   /** Starts the pool Worker with the given number. */
   add!: (worker: number) => Promise<Target>
+  private readonly lockNames: string[] = []
   private driver!: Worker
   private stopGrowing: (() => number) | undefined
 
@@ -67,6 +70,7 @@ export class System {
       const made = new Worker("/worker.js", { type: "module" })
       system.workers.add(made)
       const lockName = options.provable ? `worker-${Math.random()}` : undefined
+      if (lockName) system.lockNames.push(lockName)
       const mine = ports?.[worker]
       const setup: Setup = {
         role: worker === 0 ? "driver" : "pool",
@@ -110,7 +114,7 @@ export class System {
 
   run(command: Command): Promise<Outcome> {
     return new Promise((resolve, reject) => {
-      const hung = setTimeout(() => reject(new Error(`hung: ${command.argv.join(" ").slice(0, 80)}`)), HUNG_MS)
+      const hung = setTimeout(() => void this.lookAtHang().then((state) => reject(new Error(`hung: ${command.argv.join(" ").slice(0, 80)}\n${state}`))), HUNG_MS)
       this.driver.onmessage = ({ data }) => {
         clearTimeout(hung)
         if (data.failed) reject(new Error(data.failed))
@@ -118,6 +122,16 @@ export class System {
       }
       this.driver.postMessage(command)
     })
+  }
+
+  /** The tables now, and whether anything starts within some more seconds. */
+  private async lookAtHang(): Promise<string> {
+    const kernel = new Kernel(this.shared, PAGE_OWNER)
+    const started = () => Atomics.load(kernel.words, G.NextPid)
+    const first = started()
+    const lines = kernel.describe()
+    await new Promise((resolve) => setTimeout(resolve, HANG_LOOK_MS))
+    return [`${first} processes, ${HANG_LOOK_MS} ms later ${started()}`].concat(lines).join("\n")
   }
 
   shell(script: string, times = 1): Promise<Outcome> {
@@ -129,6 +143,14 @@ export class System {
     const size = this.stopGrowing?.() ?? this.workers.size - 1
     for (const worker of this.workers) worker.terminate()
     return size
+  }
+
+  /** Stops, and answers how long it took until every Worker was really gone. Only for `provable`. */
+  async stopAndWait(): Promise<number> {
+    const from = performance.now()
+    this.stop()
+    await Promise.all(this.lockNames.map(holderGone))
+    return performance.now() - from
   }
 
   takeMarks(): { kind: Mark; at: number }[] {
@@ -217,7 +239,7 @@ interface Request {
 ;(globalThis as any).runBench = async ({ mode = "check", variants = Object.keys(VARIANTS), count = 50, rounds = 12 }: Request) => {
   const results: Record<string, unknown> = {}
   for (const name of variants) {
-    const system = await System.start({ ...VARIANTS[name], marks: mode === "time" ? (true as never) : undefined })
+    const system = await System.start({ ...VARIANTS[name], provable: true, marks: mode === "time" ? (true as never) : undefined })
     try {
       const first = await system.shell(SCRIPT)
       const second = await system.shell(SCRIPT)
@@ -226,9 +248,9 @@ interface Request {
       results[name] = { script: "same as native", scriptMs: [first.ms[0], second.ms[0]].map((ms) => round(ms!)), ...(mode === "time" ? await time(system, count, rounds) : {}) }
     } catch (error) {
       results[name] = { failed: String((error as Error).message ?? error) }
-    } finally {
-      system.stop()
     }
+    // Terminated Workers may live on for a while, and their memories count.
+    Object.assign(results[name]!, { goneMs: round(await system.stopAndWait()) })
   }
   return results
 }
