@@ -14,11 +14,10 @@ import { isSlotRelayedEndpoint } from "../core/descriptor-adopt.js"
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../core/fd-flags.js"
 import { FIRST_PREOPEN_FD } from "../core/fd-numbering.js"
 import { shareDirectoryOfd } from "../core/open-file.js"
-import { VfsRuntimeClient, type VfsIdentity } from "../vfs/runtime-bridge.js"
+import type { VfsRuntimeClient, VfsIdentity } from "../vfs/runtime-bridge.js"
 import { directoryState } from "./directory.js"
 import {
   arrayAppend,
-  isInstance,
   isSharedArrayBuffer,
   objectHasOwn,
   MapConstructor,
@@ -136,6 +135,16 @@ function passiveKernelSocketStream(handle: number, datagram?: boolean): Stream {
 }
 
 /**
+ * Only a guest's client carries a connection. Naming its class here would ship it to the page.
+ * The captured own-property check never reads a prototype, which guest code may change.
+ */
+function isGuestClient(
+  filesystem: VfsRuntimeClient | VfsIdentity | undefined,
+): filesystem is VfsRuntimeClient {
+  return filesystem !== undefined && objectHasOwn(filesystem, "connection")
+}
+
+/**
  * Cross-process descriptor codec. A guest describes its own kernel fds; the process owner
  * (spawn) or the page (exec) clones them into the child's table before the child imports them.
  * Guest workers pass their `VfsRuntimeClient`; page-side hosts pass the child's `VfsIdentity`
@@ -145,7 +154,7 @@ export function createFilesystemDescriptorCodec(
   filesystem: VfsRuntimeClient | VfsIdentity | undefined,
   options?: FilesystemDescriptorCodecOptions,
 ): WorkerDescriptorCodec {
-  const client = isInstance(filesystem, VfsRuntimeClient) ? filesystem : undefined
+  const client = isGuestClient(filesystem) ? filesystem : undefined
   const identity = client?.connection ?? (filesystem as VfsIdentity | undefined)
   return {
     export(

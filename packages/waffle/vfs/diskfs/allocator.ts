@@ -49,7 +49,6 @@ export interface GcUniverseSnapshot {
 
 export interface AllocateBlockOptions {
   readonly group: ExtentLocalityGroup
-  readonly excludeExtents?: ReadonlySet<number>
   /** The site is full: take any free block, first those the disk holds, rather than make an extent longer. */
   readonly reuseFirst?: boolean
 }
@@ -81,7 +80,6 @@ export interface CommitSerializationOptions {
   readonly btree: CowBTree
   readonly existingExtentsRoot: PhysicalRef
   readonly existingFreeRoot: PhysicalRef
-  readonly excludeExtents: ReadonlySet<number> | undefined
   readonly reuseFirst: boolean
   readonly maxBlocks: bigint
   readonly pendingGcFree: readonly FreeIntervalRecord[] | undefined
@@ -474,7 +472,7 @@ export class DiskfsAllocator {
    */
   allocatePbn(opts: AllocateBlockOptions, limitBlocks: bigint, maxBlocks: bigint): bigint {
     if (this.serializingMetadata) {
-      const scratch = this.popCommitScratch(opts.excludeExtents)
+      const scratch = this.popCommitScratch()
       if (scratch !== undefined) return scratch
       throw new VfsErrnoError(Errno.ENOSPC, "Allocator commit scratch pool exhausted")
     }
@@ -485,8 +483,7 @@ export class DiskfsAllocator {
 
     if (opts.reuseFirst) {
       const free =
-        this.popFreeBlock(opts.group, opts.excludeExtents, false, true) ??
-        this.popFreeBlock(opts.group, opts.excludeExtents, false)
+        this.popFreeBlock(opts.group, false, true) ?? this.popFreeBlock(opts.group, false)
       if (free !== undefined) {
         this.dirtyTrees = true
         return free
@@ -494,7 +491,7 @@ export class DiskfsAllocator {
     }
 
     // 1. Prefer a free interval in an active extent matching the requested locality group.
-    const sameGroup = this.popFreeBlock(opts.group, opts.excludeExtents, true)
+    const sameGroup = this.popFreeBlock(opts.group, true)
     if (sameGroup !== undefined) {
       this.dirtyTrees = true
       return sameGroup
@@ -504,29 +501,29 @@ export class DiskfsAllocator {
     //    length has room below `maxBlocks`, prefer keeping metadata and data in separate extents.
     const separateGroups = maxBlocks >= BLOCKS_PER_EXTENT_BIG * 2n
     if (separateGroups && this.allocatedBlocks < maxBlocks) {
-      const targetExt = this.pickActiveExtentForGroup(opts.group, opts.excludeExtents, true)
+      const targetExt = this.pickActiveExtentForGroup(opts.group, true)
       if (targetExt >= 0) {
         return this.bumpInExtent(targetExt, opts.group)
       }
     }
 
-    // 3. Reuse any non-reclaiming, non-excluded free interval across any group (zero physical growth!).
-    const anyFree = this.popFreeBlock(opts.group, opts.excludeExtents, false)
+    // 3. Reuse any non-reclaiming free interval across any group (zero physical growth!).
+    const anyFree = this.popFreeBlock(opts.group, false)
     if (anyFree !== undefined) {
       this.dirtyTrees = true
       return anyFree
     }
 
     // 4. Fall back to monotonic bump strictly within `maxBlocks`!
-    return this.allocateByBump(opts.group, opts.excludeExtents, maxBlocks, separateGroups)
+    return this.allocateByBump(opts.group, maxBlocks, separateGroups)
   }
 
   /**
    * Prepare and bulk-serialize allocator trees (`extents`, `freeIntervals`, `reservedIntervals`)
    * plus allocate the exact `rootPbn` from an isolated `commitScratchBlocks` slice of `R`:
    * - Computes exact bulk-load page counts deterministically BEFORE entering serialization.
-   * - Tops up `R` (respecting `excludeExtents`, never touching `pendingGcFree`!) BEFORE finalizing
-   *   `extEntries`, so zero bumps occur during serialization and saved extent cursors match 100%.
+   * - Tops up `R` (never touching `pendingGcFree`!) BEFORE finalizing `extEntries`, so zero bumps
+   *   occur during serialization and saved extent cursors match 100%.
    * - Consumes 100% of `commitScratchBlocks` (zero leaked scratch blocks!).
    */
   async prepareAndSerializeCommit(
@@ -541,7 +538,7 @@ export class DiskfsAllocator {
     //    we actually need more blocks (or on a GC commit to maintain a live reserve R > 0); when
     //    replenishing, top up by a batch margin (+12) so subsequent metadata-only commits reuse R
     //    directly (2 blocks/commit: RootRecord + reservedIntervals) without re-dirtying extents/free!
-    let plan = this.computeCommitPlan(rewriteAll, opts.excludeExtents, opts.pendingGcFree)
+    let plan = this.computeCommitPlan(rewriteAll, opts.pendingGcFree)
     //    On a full site a collection keeps no extra ones, which would make the files longer.
     const minReserveAfter = hasGcFree && !opts.reuseFirst ? 4 : 0
     const batchMargin = this.freeBlockCount > 0n ? 12 : minReserveAfter
@@ -554,7 +551,7 @@ export class DiskfsAllocator {
         ...opts,
       })
       if (added > 0) rewriteAll = true
-      plan = this.computeCommitPlan(rewriteAll, opts.excludeExtents, opts.pendingGcFree)
+      plan = this.computeCommitPlan(rewriteAll, opts.pendingGcFree)
       if (plan.exact && plan.usableReserved >= plan.totalNeed + minReserveAfter) break
       if (added === 0) break
     }
@@ -567,7 +564,7 @@ export class DiskfsAllocator {
     }
 
     // 2. Pop EXACTLY `plan.totalNeed` blocks from `reservedBlocks` into `commitScratchBlocks`.
-    this.beginExactSerialization(plan.totalNeed, opts.excludeExtents)
+    this.beginExactSerialization(plan.totalNeed)
     try {
       const extents = rewriteAll
         ? await opts.btree.bulkLoadSorted(plan.extEntries)
@@ -576,7 +573,7 @@ export class DiskfsAllocator {
         ? await opts.btree.bulkLoadSorted(plan.freeEntries)
         : opts.existingFreeRoot
       const reservedIntervals = await opts.btree.bulkLoadSorted(plan.resEntries)
-      const rootPbn = this.popCommitScratch(opts.excludeExtents)
+      const rootPbn = this.popCommitScratch()
       if (rootPbn === undefined) {
         throw new VfsErrnoError(Errno.ENOSPC, "Missing commit scratch block for RootRecord")
       }
@@ -766,7 +763,6 @@ export class DiskfsAllocator {
 
   private computeCommitPlan(
     rewriteAll: boolean,
-    excludeExtents: ReadonlySet<number> | undefined,
     pendingGcFree: readonly FreeIntervalRecord[] | undefined,
   ): {
     readonly exact: boolean
@@ -780,14 +776,14 @@ export class DiskfsAllocator {
     const freeEntries = rewriteAll ? this.buildFreeEntries(pendingGcFree) : []
     const extPages = computeBulkLoadPageCount(extEntries)
     const freePages = computeBulkLoadPageCount(freeEntries)
-    const usableReserved = this.countUsableReserved(excludeExtents)
+    const usableReserved = this.countUsableReserved()
 
     let resPages = 0
     let resEntries: BTreeEntry[] = []
     let exact = false
     for (let iter = 0; iter < 6; iter++) {
       const need = extPages + freePages + resPages + 1
-      const remaining = this.simulateRemainingReserved(need, excludeExtents)
+      const remaining = this.simulateRemainingReserved(need)
       resEntries = buildReservedEntries(remaining)
       const nextResPages = computeBulkLoadPageCount(resEntries)
       if (nextResPages === resPages) {
@@ -826,28 +822,23 @@ export class DiskfsAllocator {
     }))
   }
 
-  private countUsableReserved(excludeExtents: ReadonlySet<number> | undefined): number {
+  private countUsableReserved(): number {
     let count = 0
     for (const pbn of this.reservedBlocks) {
-      if (this.isUsableReserved(pbn, excludeExtents)) count++
+      if (this.isUsableReserved(pbn)) count++
     }
     return count
   }
 
-  private isUsableReserved(pbn: bigint, excludeExtents: ReadonlySet<number> | undefined): boolean {
-    const ext = unpackPbn(pbn).extent
-    if (excludeExtents?.has(ext)) return false
-    return this.extents.get(ext)?.state !== EXTENT_STATE_RECLAIMING
+  private isUsableReserved(pbn: bigint): boolean {
+    return this.extents.get(unpackPbn(pbn).extent)?.state !== EXTENT_STATE_RECLAIMING
   }
 
-  private simulateRemainingReserved(
-    popCount: number,
-    excludeExtents: ReadonlySet<number> | undefined,
-  ): bigint[] {
+  private simulateRemainingReserved(popCount: number): bigint[] {
     const remaining: bigint[] = []
     let taken = 0
     for (const pbn of this.reservedBlocks) {
-      if (taken < popCount && this.isUsableReserved(pbn, excludeExtents)) {
+      if (taken < popCount && this.isUsableReserved(pbn)) {
         taken++
         continue
       }
@@ -856,18 +847,12 @@ export class DiskfsAllocator {
     return remaining
   }
 
-  private beginExactSerialization(
-    scratchCount: number,
-    excludeExtents: ReadonlySet<number> | undefined,
-  ): void {
+  private beginExactSerialization(scratchCount: number): void {
     this.serializingMetadata = true
     this.commitScratchBlocks = []
     const remaining: bigint[] = []
     for (const pbn of this.reservedBlocks) {
-      if (
-        this.commitScratchBlocks.length < scratchCount &&
-        this.isUsableReserved(pbn, excludeExtents)
-      ) {
+      if (this.commitScratchBlocks.length < scratchCount && this.isUsableReserved(pbn)) {
         this.commitScratchBlocks.push(pbn)
       } else {
         remaining.push(pbn)
@@ -892,7 +877,7 @@ export class DiskfsAllocator {
   ): number {
     if (this.serializingMetadata) return 0
     let added = 0
-    while (this.countUsableReserved(block.excludeExtents) < targetUsableCount) {
+    while (this.countUsableReserved() < targetUsableCount) {
       if (this.liveAllocatedBlocks >= maxBlocks) break
       try {
         const pbn = this.allocatePbn(block, maxBlocks, maxBlocks)
@@ -907,10 +892,10 @@ export class DiskfsAllocator {
     return added
   }
 
-  private popCommitScratch(excludeExtents?: ReadonlySet<number>): bigint | undefined {
+  private popCommitScratch(): bigint | undefined {
     for (let i = this.commitScratchBlocks.length - 1; i >= 0; i--) {
       const pbn = this.commitScratchBlocks[i]!
-      if (!this.isUsableReserved(pbn, excludeExtents)) continue
+      if (!this.isUsableReserved(pbn)) continue
       this.commitScratchBlocks.splice(i, 1)
       return pbn
     }
@@ -919,14 +904,12 @@ export class DiskfsAllocator {
 
   private popFreeBlock(
     preferredGroup: ExtentLocalityGroup,
-    excludeExtents: ReadonlySet<number> | undefined,
     requireSameGroup: boolean,
     requireWritten = false,
   ): bigint | undefined {
     for (let i = 0; i < this.freeIntervals.length; i++) {
       const iv = this.freeIntervals[i]!
       const extId = unpackPbn(iv.startPbn).extent
-      if (excludeExtents?.has(extId)) continue
       const extRec = this.extents.get(extId)
       if (extRec?.state === EXTENT_STATE_RECLAIMING) continue
       const extGroup = extRec?.localityGroup ?? EXTENT_GROUP_METADATA
@@ -947,38 +930,31 @@ export class DiskfsAllocator {
 
   private allocateByBump(
     group: ExtentLocalityGroup,
-    excludeExtents: ReadonlySet<number> | undefined,
     maxBlocks: bigint,
     separateGroups: boolean,
   ): bigint {
     if (this.allocatedBlocks >= maxBlocks) {
       throw new VfsErrnoError(Errno.ENOSPC, "Diskfs physical storage capacity reached")
     }
-    const targetExt = this.pickActiveExtentForGroup(group, excludeExtents, separateGroups)
+    const targetExt = this.pickActiveExtentForGroup(group, separateGroups)
     return this.bumpInExtent(targetExt, group)
   }
 
-  private pickActiveExtentForGroup(
-    group: ExtentLocalityGroup,
-    excludeExtents: ReadonlySet<number> | undefined,
-    separateGroups: boolean,
-  ): number {
+  private pickActiveExtentForGroup(group: ExtentLocalityGroup, separateGroups: boolean): number {
     const preferred =
       group === EXTENT_GROUP_DATA && separateGroups ? this.activeDataExtent : this.activeMetaExtent
-    if (preferred >= 0 && this.canBumpExtent(preferred, excludeExtents)) return preferred
+    if (preferred >= 0 && this.canBumpExtent(preferred)) return preferred
     for (const rec of this.listExtents()) {
       if (rec.state !== EXTENT_STATE_ACTIVE) continue
-      if (excludeExtents?.has(rec.extentId)) continue
       if (separateGroups && (rec.localityGroup ?? EXTENT_GROUP_METADATA) !== group) continue
-      if (this.canBumpExtent(rec.extentId, excludeExtents)) return rec.extentId
+      if (this.canBumpExtent(rec.extentId)) return rec.extentId
     }
     let next = this.nextExtentId
-    while (excludeExtents?.has(next) || this.extents.has(next)) next++
+    while (this.extents.has(next)) next++
     return next
   }
 
-  private canBumpExtent(extentId: number, excludeExtents?: ReadonlySet<number>): boolean {
-    if (excludeExtents?.has(extentId)) return false
+  private canBumpExtent(extentId: number): boolean {
     const rec = this.extents.get(extentId)
     if (rec && rec.state !== EXTENT_STATE_ACTIVE) return false
     const cursor = this.extentCursors.get(extentId) ?? 0
