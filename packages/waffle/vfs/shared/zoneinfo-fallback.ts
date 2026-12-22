@@ -56,23 +56,23 @@ export function createServedZoneinfoMount(
 }
 
 /**
- * Matches a missing `component` and the names queued after it against `/usr/share/zoneinfo`.
- * `depth` counts the components that exist; `consumed` is how much of `queue` the match used.
+ * Matches a missing `component` and the names after it, the next one last in `rest`, against
+ * `/usr/share/zoneinfo`. `depth` counts the components that exist; `left` is how much of `rest`
+ * the match did not use.
  */
 function matchZoneinfoPath(
   component: Uint8Array,
-  queue: readonly Uint8Array[],
-): { readonly depth: number; readonly consumed: number } | undefined {
+  rest: readonly Uint8Array[],
+): { readonly depth: number; readonly left: number } | undefined {
   const depth = ZONEINFO_COMPONENTS.findIndex((name) => bytesEqual(component, name))
   if (depth < 0) return undefined
-  let consumed = 0
+  let left = rest.length
   for (const expected of ZONEINFO_COMPONENTS.slice(depth + 1)) {
-    while (consumed < queue.length && isDot(queue[consumed]!)) consumed += 1
-    const next = queue[consumed]
-    if (next === undefined || !bytesEqual(next, expected)) return undefined
-    consumed += 1
+    while (left > 0 && isDot(rest[left - 1]!)) left -= 1
+    if (left === 0 || !bytesEqual(rest[left - 1]!, expected)) return undefined
+    left -= 1
   }
-  return { depth, consumed }
+  return { depth, left }
 }
 
 /** True iff `(mount, ino)` is the directory the first `depth` zoneinfo components name. */
@@ -96,7 +96,7 @@ async function isZoneinfoAncestor(
 
 /**
  * Serves `/usr/share/zoneinfo` when a walk finds no such entry in the volume, dropping the names it
- * matched from `queue`. A physical entry always wins, a walk that creates directories creates real
+ * matched from `rest`. A physical entry always wins, a walk that creates directories creates real
  * ones, and a view confined to one mount sees only that mount.
  */
 export async function serveMissingZoneinfo(
@@ -104,12 +104,12 @@ export async function serveMissingZoneinfo(
   mount: MountNode,
   dir: InodeId,
   component: Uint8Array,
-  queue: Uint8Array[],
+  rest: Uint8Array[],
   policy: ResolvePolicy,
 ): Promise<ExistingTarget | undefined> {
   if (policy.attachedOnly || policy.confineToMount) return undefined
   if (policy.dryRunCreateDirs || policy.createMissingDirsMode !== undefined) return undefined
-  const match = matchZoneinfoPath(component, queue)
+  const match = matchZoneinfoPath(component, rest)
   const root = bridge.rootMount
   if (!match || !root) return undefined
   if (!(await isZoneinfoAncestor(bridge, root, match.depth, mount, dir))) {
@@ -118,7 +118,7 @@ export async function serveMissingZoneinfo(
   }
   const served = bridge.servedZoneinfo()
   if (!served) return undefined
-  queue.splice(0, match.consumed)
+  rest.length = match.left
   policy.onMountVisit?.(served.driver.kind)
   return {
     kind: "existing",

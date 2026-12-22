@@ -4,6 +4,7 @@ import { bindMutationAuthority, releaseMutationAuthority } from "../mutation-aut
 import { StageCompletions } from "../kernel/stage-completions.js"
 import { type AuthorityServer, dispatchAuthorityFrame } from "./authority-lane.js"
 import { KickFlag, atomicsWaitAsync } from "../../proc/intrinsics/host.js"
+import { sinceBootNs } from "../../core/control/boot-clock.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
 import { VfsOwnerLostError } from "../shared/owner-lost.js"
 import { openFusedFirstChunk, streamFusedReplyFrames } from "./fused-read-file.js"
@@ -1059,6 +1060,9 @@ export class VfsKernelDispatcher {
       case VfsOpcode.DROP_DOWNLOAD:
         state.downloads.drop(Number(req.arg0))
         this.finishOk(state, 0n, 0)
+        return
+      case VfsOpcode.BOOT_CLOCK:
+        this.finishOk(state, sinceBootNs(), 0)
         return
       case VfsOpcode.CLOSE:
         return this.handleClose(state, req, signal)
