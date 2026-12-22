@@ -35,6 +35,7 @@ import { processStartRecord, type ProcessStartRecord } from "../../process-start
 import {
   createNotificationBridge,
   NOTIFICATION_STATE_BYTES,
+  startNotificationRelay,
   type NotificationBridge,
 } from "../../notification-relay.js"
 import type { ImageHost, RuntimeChild } from "../image-records.js"
@@ -400,6 +401,11 @@ export class MainImageLauncher {
       return attachments.attach(MAIN_THREAD)
     }
     return admission.attachHeadroom ? admission.attachHeadroom.consume(run) : run()
+  }
+
+  /** Start the relay that `attach` will use. The result stops it again if nothing attached. */
+  startNotifications(options: WorkerLaunchOptions): () => void {
+    return startNotificationRelay(options.notificationWorker ?? this.options.notificationWorker)
   }
 
   private attachNotifications(child: MainImage, options: WorkerLaunchOptions): void {

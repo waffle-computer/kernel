@@ -906,13 +906,18 @@ export class ProcessImages {
       if (readOutcome(context.outcome))
         throw new ProcessError(ProcessErrno.SRCH, "process exited before worker admission")
       const sharedMemory = validateSharedMemoryLaunch(options)
-      return this.launchOwnedWorker(
-        context,
-        { ...options, network, graphics },
-        options[preview1Launch] === true ? this.#operations : undefined,
-        egress,
-        sharedMemory,
-      )
+      const releaseRelay = this.startInPlaceRelay(context.pid, options)
+      try {
+        return this.launchOwnedWorker(
+          context,
+          { ...options, network, graphics },
+          options[preview1Launch] === true ? this.#operations : undefined,
+          egress,
+          sharedMemory,
+        )
+      } finally {
+        releaseRelay?.()
+      }
     } catch (error) {
       if (
         !this.children.has(context.pid) &&
@@ -950,6 +955,16 @@ export class ProcessImages {
       }
       throw error
     }
+  }
+
+  /**
+   * An in-place exec keeps its Worker but may need a new relay while its old one still exits. Get
+   * it before the new image is installed: a refused slot then frees the spare's and tries again.
+   */
+  private startInPlaceRelay(pid: number, options: WorkerLaunchOptions): (() => void) | undefined {
+    const transport = this.owners.transport.get(pid)
+    if (!transport || !this.admissions.inPlaceFor(transport)?.canReuse()) return
+    return this.main.startNotifications(options)
   }
 
   private prepareLaunchSlot<T extends RuntimeWorkerRequest>(

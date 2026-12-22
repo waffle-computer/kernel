@@ -3,7 +3,6 @@ import type { ProcessObservationSource } from "../../proc/observation.js"
 import { readOutcome } from "../../proc/outcome.js"
 import { ExecutionKind } from "../../proc/registry.js"
 import {
-  FIRST_IMAGE_GENERATION,
   type CommandProcessContext,
   type ProcessContext,
   type ProcessHandle,
@@ -127,7 +126,8 @@ export class AdapterLaunches {
         error !== null &&
         this.neverConstructed.get(error) === context.pid
       ) {
-        if (context.generation === FIRST_IMAGE_GENERATION) nativeReturned?.()
+        // A stop still kept for the replaced image reports the return itself.
+        if (!images.pendingStop(context.pid)) nativeReturned?.()
       } else if (controllerReturn && nativeReturned) controllerReturn.follow(nativeReturned)
       else {
         images.forgetStop(context.pid)

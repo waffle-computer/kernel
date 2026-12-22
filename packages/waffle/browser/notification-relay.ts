@@ -397,6 +397,15 @@ function createBridge(
   }
 }
 
+/**
+ * Start the relay Worker if none runs, while the caller can still be refused without harm. The
+ * result stops it again unless a bridge has joined.
+ */
+export function startNotificationRelay(source?: WorkerSource): () => void {
+  const relay = relayFor(serviceWorkerSource(RuntimeService.Notification, source))
+  return () => relay.releaseIfEmpty()
+}
+
 /** Page-owned. No guest closure is needed to fence or stop forwarding to the guest. */
 export function createNotificationBridge(
   source?: WorkerSource,
