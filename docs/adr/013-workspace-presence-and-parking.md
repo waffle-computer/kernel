@@ -166,7 +166,8 @@ separate election lock. Pages talk on the `BroadcastChannel` `waffle-presence:<i
   is not run while the page is hidden. `leave()` settles once every runtime this page started is
   disposed and every lock request it made is released or withdrawn.
 - A page that hears `here` from another revision follows with `wait: "other-version"` and does not
-  start while that leader lives. Revisions are not negotiated.
+  start while that leader lives. Revisions are not negotiated. The phase is not read across revisions,
+  so a page whose runtime ended is followed too, until the page that leads speaks again.
 
 Presence loads only in apps that import `joinWorkspace`.
 

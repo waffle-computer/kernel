@@ -18,11 +18,3 @@ export function leadsAcrossClear(tab: Tab): boolean {
 export function opensAcrossClear(tab: Tab): boolean {
   return tab.startedAcrossClear
 }
-
-/**
- * A page whose runtime ended says so in its `here`, and nobody follows it. A page of another revision
- * cannot read that part and takes it for a leader.
- */
-export function endedInAnotherVersion(leader: Tab, follower: Tab): boolean {
-  return leader.kind.revision !== follower.kind.revision && leader.launched && !leader.leads
-}

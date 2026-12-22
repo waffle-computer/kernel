@@ -1,6 +1,6 @@
 import { PresenceRole } from "../../../vfs/ownership/presence.ts"
 import type { World } from "../simulator.ts"
-import { endedInAnotherVersion, leadsAcrossClear } from "./known-defects.ts"
+import { leadsAcrossClear } from "./known-defects.ts"
 import { LEADER_LOCK, WORKSPACE_LOCK } from "./presence-rules.ts"
 import { Told, type Tab } from "./tab.ts"
 import type { TabsSite } from "./tabs-site.ts"
@@ -51,6 +51,14 @@ function unsettled(site: TabsSite, tab: Tab): string | undefined {
 function isMixedUp(site: TabsSite, follower: Tab, leader: Tab): boolean {
   if (!site.live.some((tab) => tab.leads && tab !== leader)) return false
   return leader.outdated || follower.outdated || endedInAnotherVersion(leader, follower)
+}
+
+/**
+ * A page whose runtime ended says so in its `here`, and nobody follows it. A page of another revision
+ * cannot read that part and takes it for a leader, until the page that leads speaks again.
+ */
+function endedInAnotherVersion(leader: Tab, follower: Tab): boolean {
+  return leader.kind.revision !== follower.kind.revision && leader.launched && !leader.leads
 }
 
 function firstProblem(site: TabsSite): string | undefined {
