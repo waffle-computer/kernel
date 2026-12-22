@@ -1,10 +1,16 @@
 // The runtime's loopback network: listeners, connections, bound datagram ports and their quotas.
 //
 // Trust boundary: guests and their Workers are hostile, so nothing they send is believed unchecked.
-// Page code is trusted, but its callbacks and the fields it passes in may throw, dispose the
-// namespace or call back into it, and no quota may be exceeded when they do. So every method that
-// takes from a quota runs the caller's code first, then counts, then claims, with none of the
-// caller's code between the count and the claim.
+// Page code is trusted, but its callbacks and the objects it passes in may throw, dispose the
+// namespace or call back into it. The engine's own quotas hold when they do: listeners and
+// reserved slots, socket records, Unix pairs, ports, stream credit and datagram queues. So every
+// method that takes from one runs the caller's code first, then counts, then claims, with none of
+// the caller's code between the count and the claim.
+//
+// A backlog belongs to its listener. `pending()` says how many connections it holds, and the engine
+// asks right before each connect. A listener that connects to itself while it is handed a
+// connection, before it has queued that one, can go one over its own limit. Every listener here
+// queues the connection before it runs anyone else's code.
 import {
   TCP_IN_USE,
   TCP_INVALID,

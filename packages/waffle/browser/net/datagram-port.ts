@@ -1,6 +1,6 @@
 // One bound UDP port of the virtual namespace: its receive buffer of whole records.
 import type { IpFamily } from "./net-constants.js"
-import { tryAllocate, type AllocateBytes } from "./loopback-socket.js"
+import { ownBytes, tryAllocate, type AllocateBytes } from "./loopback-socket.js"
 import type { NetworkEgress } from "./outbound.js"
 import type { PeerAddr } from "./protocol.js"
 import { runAll } from "./run-all.js"
@@ -98,16 +98,17 @@ export class DatagramPort {
     from?: DatagramPort,
     egress?: NetworkEgress,
   ): DatagramDelivery | undefined {
+    const own = ownBytes(bytes)
     if (this.closed) return undefined
     const { receiver } = this
     const seen = receiver.sourceFor(family, port)
     const source = seen && ownAddress(seen)
     const { serve } = receiver
-    // That was the receiver's own code, which may have closed this port.
+    // That was the caller's and the receiver's own code, which may have closed this port.
     if (!source || this.closed) return undefined
-    if (!serve) return this.enqueue(source, bytes)
+    if (!serve) return this.enqueue(source, own)
     if (!from) return DatagramDelivery.Dropped
-    serve.call(receiver, source, bytes, from, egress)
+    serve.call(receiver, source, own, from, egress)
     return DatagramDelivery.Queued
   }
 
@@ -123,7 +124,7 @@ export class DatagramPort {
 
   /** Queue one datagram from `source` as the receiver sees it, or drop it whole. */
   queue(source: PeerAddr, bytes: Uint8Array): DatagramDelivery {
-    return this.enqueue(ownAddress(source), bytes)
+    return this.enqueue(ownAddress(source), ownBytes(bytes))
   }
 
   private enqueue(source: PeerAddr, bytes: Uint8Array): DatagramDelivery {

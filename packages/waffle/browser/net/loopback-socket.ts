@@ -43,6 +43,16 @@ export function tryAllocate(
   }
 }
 
+/**
+ * The engine's own view of a caller's bytes, with each field read once. Nothing below an entry point
+ * touches the caller's object, whose fields and methods may be its own code.
+ */
+export function ownBytes({ buffer, byteOffset, byteLength }: Uint8Array): Uint8Array {
+  // A view of a detached buffer has no bytes, and cannot be viewed again.
+  if (byteLength === 0) return new Uint8Array(0)
+  return new Uint8Array(buffer, byteOffset, byteLength)
+}
+
 /** Bytes written before the reader attached its sink. Small writes share one buffer. */
 class PendingBytes {
   private readonly chunks: Uint8Array<ArrayBuffer>[] = []
@@ -139,11 +149,12 @@ export class LoopbackSocket {
   /** The first nonempty send after a clean TCP close succeeds and draws a reset.
    * A half-closed peer still accepts data. Unix streams use write() directly. */
   writeTcp(bytes: Uint8Array): number {
-    if (this.closed || !this.peer.closed || !bytes.length) return this.write(bytes)
+    const own = ownBytes(bytes)
+    if (this.closed || !this.peer.closed || !own.length) return this.writeOwn(own)
     if (this.resetByPeer) return this.ended ? TCP_PIPE : TCP_RESET
     this.resetByPeer = true
     this.closedByPeer(true)
-    return bytes.length
+    return own.length
   }
 
   /**
@@ -152,6 +163,10 @@ export class LoopbackSocket {
    * `TCP_NO_BUFFERS`. Waiting instead would hang: nothing tells a page that memory came free.
    */
   write(bytes: Uint8Array): number {
+    return this.writeOwn(ownBytes(bytes))
+  }
+
+  private writeOwn(bytes: Uint8Array): number {
     let count = 0
     if (this.closed) return TCP_PIPE
     while (count < bytes.length) {
@@ -168,7 +183,8 @@ export class LoopbackSocket {
     if (this.writeEnded || peer.closed) return TCP_PIPE
     const credit = Math.min(bytes.length, STREAM_WINDOW - peer.inFlight)
     if (credit === 0) return AGAIN
-    if (!peer.pending.push(bytes.subarray(0, credit))) return TCP_NO_BUFFERS
+    const accepted = credit === bytes.length ? bytes : bytes.subarray(0, credit)
+    if (!peer.pending.push(accepted)) return TCP_NO_BUFFERS
     peer.inFlight += credit
     return credit
   }

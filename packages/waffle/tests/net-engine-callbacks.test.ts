@@ -2,7 +2,11 @@
 // object, may dispose, throw or call back in, and nothing half-made is left behind.
 import { expect, test } from "bun:test"
 import { EADDRINUSE, ENETDOWN } from "../core/control/errno.js"
-import type { DatagramPort, DatagramReceiver } from "../browser/net/datagram-port.js"
+import {
+  DatagramDelivery,
+  type DatagramPort,
+  type DatagramReceiver,
+} from "../browser/net/datagram-port.js"
 import { KernelSocketTable, NetDomain, NetProtocol, NetType } from "../browser/net/endpoints.js"
 import type { LoopbackSocket, SocketSink } from "../browser/net/loopback-socket.js"
 import {
@@ -13,7 +17,7 @@ import {
   type TcpListener,
 } from "../browser/net/namespace.js"
 import { IpFamily } from "../browser/net/net-constants.js"
-import { ERROR, type PeerAddr } from "../browser/net/protocol.js"
+import { AGAIN, ERROR, type PeerAddr } from "../browser/net/protocol.js"
 import { ECONNREFUSED, ENOBUFS } from "../browser/net/unix-status.js"
 
 const LOCAL = { address: "127.0.0.1", family: IpFamily.V4 } as const
@@ -411,6 +415,118 @@ test("queued datagrams keep the sender each arrived from", async () => {
       [3, 5678, LOCAL.address],
     ])
   } finally {
+    ns.dispose()
+  }
+})
+
+/** What one stream end may have outstanding. */
+const STREAM_WINDOW = 1 << 20
+/** What one datagram queue holds. */
+const DATAGRAMS = 256
+
+/** Bytes that run `code` the first time `byteLength` is read, or the `nth` time `subarray` is called. */
+function meddling(length: number, field: "byteLength" | "subarray", code: () => void, nth = 1) {
+  let uses = 0
+  const use = (key: string) => {
+    if (key === field && ++uses === nth) code()
+  }
+  return new (class extends Uint8Array {
+    override get byteLength() {
+      use("byteLength")
+      return super.byteLength
+    }
+    override subarray(start?: number, end?: number) {
+      use("subarray")
+      return super.subarray(start, end)
+    }
+  })(length)
+}
+
+test.each([
+  ["byteLength", 1],
+  ["subarray", 1],
+  ["subarray", 2],
+] as const)("a write made from %s, use %d, cannot spend credit twice", async (field, nth) => {
+  for (const write of ["write", "writeTcp"] as const) {
+    const ns = await NetNamespace.create()
+    let received = 0
+    const counting: SocketSink = { data: (bytes) => (received += bytes.length), end() {} }
+    const pair = ns.createPair(silent, counting)
+    if (typeof pair === "number") throw new Error(`createPair: ${pair}`)
+    const [end] = pair
+    expect(end[write](new Uint8Array(STREAM_WINDOW - 1))).toBe(STREAM_WINDOW - 1)
+    let nested = 0
+    const inner = () => (nested = end[write](new Uint8Array(1)))
+    const outer = end[write](meddling(1, field, inner, nth))
+    // One of the two gets the last byte of credit.
+    expect(Math.max(nested, 0) + Math.max(outer, 0)).toBe(1)
+    expect(received).toBe(STREAM_WINDOW)
+    expect(end[write](new Uint8Array(1))).toBe(AGAIN)
+    ns.dispose()
+  }
+})
+
+test("a datagram sent as another's bytes are read cannot take the same place in the queue", async () => {
+  const ns = await NetNamespace.create()
+  try {
+    const source = { ...LOCAL, port: 9 }
+    for (const send of ["queue", "deliver"] as const) {
+      const port = bind(ns, 0)
+      const put = (bytes: Uint8Array) =>
+        send === "queue" ? port.queue(source, bytes) : port.deliver(IpFamily.V4, 9, bytes)
+      for (let index = 1; index < DATAGRAMS; index++) put(new Uint8Array(1))
+      let nested: number | undefined
+      const outer = put(meddling(1, "byteLength", () => (nested = put(new Uint8Array(1)))))
+      expect(nested).toBe(DatagramDelivery.Queued)
+      expect(outer).toBe(DatagramDelivery.Dropped)
+      let queued = 0
+      for (; port.head(); queued++) port.take(1, true)
+      expect(queued).toBe(DATAGRAMS)
+    }
+  } finally {
+    ns.dispose()
+  }
+})
+
+test("bytes whose buffer was transferred away are an empty write", async () => {
+  const ns = await NetNamespace.create()
+  try {
+    const pair = ns.createPair(silent, silent)
+    if (typeof pair === "number") throw new Error(`createPair: ${pair}`)
+    const bytes = new Uint8Array(4)
+    structuredClone(bytes, { transfer: [bytes.buffer] })
+    expect(pair[0].write(bytes)).toBe(0)
+    expect(pair[0].writeTcp(bytes)).toBe(0)
+  } finally {
+    ns.dispose()
+  }
+})
+
+test("a guest listener's observer that connects again finds the first connection queued", async () => {
+  const ns = await NetNamespace.create()
+  const table = new KernelSocketTable(ns)
+  try {
+    const tcpListener = table.createSocket(NetDomain.INET4, NetType.STREAM, NetProtocol.DEFAULT)
+    const unixListener = table.createSocket(NetDomain.UNIX, NetType.STREAM, NetProtocol.DEFAULT)
+    if ("error" in tcpListener || "error" in unixListener) throw new Error("socket")
+    const any = { domain: NetDomain.INET4, address: "127.0.0.1", port: 8080 } as const
+    expect(table.bindTcp(tcpListener, any)).toBe(0)
+    expect(table.bindUnixAbstract(unixListener, NAME)).toBe(0)
+    const connects = [
+      [tcpListener, () => ns.connect(8080, silent)],
+      [unixListener, () => ns.connectAbstract(NAME, silent)],
+    ] as const
+    for (const [listener, connect] of connects) {
+      expect(table.listen(listener, 1)).toBe(0)
+      const nested: unknown[] = []
+      const stop = listener.onStateChange(() => nested.push(connect()))
+      expect(typeof connect()).toBe("object")
+      stop()
+      expect(nested).toEqual([BACKLOG_FULL])
+      expect(listener.pendingCount()).toBe(1)
+    }
+  } finally {
+    table.dispose()
     ns.dispose()
   }
 })
