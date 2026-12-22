@@ -1,7 +1,10 @@
 /** Where the prototype finds what it does not build itself. */
 const CACHE = "/work/cache/waffle-redesign"
-/** Programs that were built with commit 543e86e4 of our wasi-libc. Those of the release get `EINVAL` when they start others. */
-const BUILT = `${CACHE}/libc-543e86e4-with-bash`
+/**
+ * Programs that were built with commit 543e86e4 of our wasi-libc. `bash`, `git`, `init` and `python` are still the released
+ * ones, which get `EINVAL` when they start others.
+ */
+const BUILT = `${CACHE}/libc-543e86e4b4c8a5a2be25f1c524b51611776c6343`
 
 /** The test programs of `guest-names.ts`. `guests/build.sh` makes them. */
 export const GUESTS = process.env.LAB_GUESTS ?? `${BUILT}/guests`

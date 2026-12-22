@@ -58,7 +58,7 @@ async function installPython(host: SuspendHost): Promise<void> {
 /** Programs that are too large to be kept otherwise. */
 const LARGE: readonly Script[] = [
   ["bash -c 'declare -A a; for i in {1..200}; do a[$i]=$((i * i)); done; f() { local x=$1; [ $x -gt 0 ] && f $((x - 1)); }; f 100; echo ${#a[@]} ${a[14]}'", "200 196\n"],
-  ["bash -c 'echo $(echo one | cat) ${a[14]-none}; exit 4'; echo $?", "one none\n4\n"],
+  ["bash -c 'echo $(echo one) ${a[14]-none}; exit 4'; echo $?", "one none\n4\n"],
   ["for i in 1 2; do python -c 'import json, re; print(len(json.dumps(list(range(20000)))), re.sub(\"a+\", \"b\", \"caat\"))'; done", "128890 cbt\n128890 cbt\n"],
   ["python -c 'import sys; sys.exit(5)'; echo $?; python -c 'raise SystemError' 2>/dev/null; echo $?", "5\n1\n"],
 ]
