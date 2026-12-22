@@ -7,6 +7,7 @@ import {
 import { FakeOpfsDirectory } from "../../../../tools/waffle-sim/origin/opfs.ts"
 import { attachOpfsIoWorkerPort, type OpfsIoWorkerEngine } from "../../vfs/diskfs/opfs-io-worker.js"
 import { OpfsMessage } from "../../vfs/diskfs/opfs-messages.js"
+import { countStorageCalls } from "../../vfs/diskfs/storage-calls.js"
 
 /** The Worker whose code runs now: every test Worker shares this realm and its root handle. */
 export const runningClient = new AsyncLocalStorage<OpfsClient>()
@@ -14,6 +15,25 @@ export const runningClient = new AsyncLocalStorage<OpfsClient>()
 /** A fake OPFS root whose sync handles belong to the test Worker that opens them. */
 export function sharedOpfsRoot(hooks: FakeOpfsHooks = {}): FakeOpfsDirectory {
   return new FakeOpfsDirectory({ ...hooks, client: () => runningClient.getStore() })
+}
+
+/** The page's count of the storage calls each test Worker settled. */
+const counts = new WeakMap<OpfsClient, Int32Array>()
+
+const runningCount = (): Int32Array | undefined => {
+  const client = runningClient.getStore()
+  return client && counts.get(client)
+}
+
+/** Every test Worker runs in this realm, so a call goes to the count of the Worker that made it. */
+const countOfRunning = {
+  get 0(): number {
+    return runningCount()?.[0] ?? 0
+  },
+  set 0(value: number) {
+    const count = runningCount()
+    if (count) count[0] = value
+  },
 }
 
 export class TestOpfsWorker extends EventTarget {
@@ -41,14 +61,26 @@ export class TestOpfsWorker extends EventTarget {
     super.removeEventListener(type, listener)
   }
 
-  postMessage(message: { type: string; port: MessagePort; trims: MessagePort }): void {
+  postMessage(message: {
+    type: string
+    port: MessagePort
+    trims: MessagePort
+    storageCalls?: SharedArrayBuffer
+  }): void {
     if (message.type !== OpfsMessage.ATTACH) return
+    if (message.storageCalls) counts.set(this.handles, new Int32Array(message.storageCalls))
+    countStorageCalls(countOfRunning as unknown as Int32Array)
     this.port = message.port
     this.trims = message.trims
     const engine = attachOpfsIoWorkerPort(message.port, message.trims)
     const handle = engine.handle.bind(engine)
     engine.handle = (request) => runningClient.run(this.handles, () => handle(request))
     this.engine = engine
+  }
+
+  /** The page's count of this Worker's settled storage calls. */
+  get count(): Int32Array | undefined {
+    return counts.get(this.handles)
   }
 
   /** Whether this Worker still holds a sync handle it never closed. */
