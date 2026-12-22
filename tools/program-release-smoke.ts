@@ -1,5 +1,5 @@
 /**
- * SHA-256-pinned live smoke test running real published `waffle-program-release/4` binaries
+ * SHA-256-pinned live smoke test running real published `waffle-program-release/5` binaries
  * (`git`, `python` + stdlib + sockets, `rg`, `tar`, `jq`) directly on the local `@waffle-os/runtime`.
  */
 import assert from "node:assert/strict"
@@ -17,12 +17,12 @@ import {
 import { readDeterministicTarGzEntries } from "./tar-gz.ts"
 
 export const SMOKE_RELEASE = {
-  schema: "waffle-program-release/4",
-  tag: "programs-v0.0.34",
-  assetBase: "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.34/",
-  catalogUrl: "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.34/catalog.json",
-  catalogSha256: "06e6315570c6109362685526e35afbf1a000c2a4c97d1ac68b0da6484c5d92fb",
-  hostInterface: 8,
+  schema: "waffle-program-release/5",
+  tag: "programs-v0.0.43",
+  assetBase: "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/",
+  catalogUrl: "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/catalog.json",
+  catalogSha256: "98a99acb33904b961f6118b28e7c704ec70e3de346a607b3f0e94e4e16cddbd0",
+  hostInterface: 10,
   catalogMaxBytes: 16 * 1024 * 1024,
 } as const
 
@@ -58,15 +58,16 @@ export interface SmokeCatalogFamily {
   readonly name: string
   readonly programs: readonly SmokeCatalogProgram[]
   readonly artifacts: readonly SmokeCatalogArtifact[]
-  readonly python?: {
-    readonly stdlib: string
+  readonly payloads: readonly {
+    readonly name: string
+    readonly mountPath: string
+    readonly filename: string
     readonly descriptor: {
-      readonly argv0: string
       readonly compressedBytes: number
       readonly compressedSha256: string
       readonly payloadCount: number
     }
-  }
+  }[]
 }
 
 export interface SmokeCatalog {
@@ -202,8 +203,11 @@ async function fetchSmokePayloads(
     }),
   )
   const pythonEntry = programs.find((entry) => entry.family.name === "python")
-  assert.ok(pythonEntry?.family.python, "Catalog python family missing stdlib metadata")
-  const { stdlib, descriptor } = pythonEntry.family.python
+  assert.ok(pythonEntry, "Catalog missing Python")
+  const payload = pythonEntry.family.payloads.find((entry) => entry.name === "stdlib")
+  assert.ok(payload, "Catalog python family missing stdlib metadata")
+  assert.equal(payload.mountPath, "/", "Unexpected python stdlib mount path")
+  const { filename: stdlib, descriptor } = payload
   const stdlibArtifact = pythonEntry.family.artifacts.find((entry) => entry.filename === stdlib)
   assert.ok(stdlibArtifact, `Catalog missing python stdlib artifact ${stdlib}`)
   assert.equal(stdlibArtifact.bytes, descriptor.compressedBytes, "python stdlib byte mismatch")

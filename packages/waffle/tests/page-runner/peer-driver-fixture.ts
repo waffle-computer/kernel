@@ -176,6 +176,7 @@ export class PeerDriverFixture extends FakeDriver {
   readonly release = Promise.withResolvers<void>()
   holdAcknowledgement = false
   holdPeerReadyAcknowledgement = false
+  readonly reloadDispatched = Promise.withResolvers<void>()
   readonly peerReadyReceived = Promise.withResolvers<void>()
   readonly peerReadyRelease = Promise.withResolvers<void>()
   readonly peerAdmissionObserved = Promise.withResolvers<{ phase: string; pending: number }>()
@@ -240,6 +241,7 @@ export class PeerDriverFixture extends FakeDriver {
   }
   override async reloadWindow(): Promise<void> {
     this.actions.push("reload")
+    this.reloadDispatched.resolve()
     if (this.fault === "reload-old") return
     await this.navigate(this.document().url)
     if (this.fault === "reload-handle") this.selected = "root"

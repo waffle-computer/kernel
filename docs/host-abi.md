@@ -3133,7 +3133,7 @@ their `package.json`. The runtime package provides the integer, and every family
 family is released only against a runtime whose integer equals its own. Program release scripts in
 `waffle-computer/build-recipes` (and the shared manifest checker in
 `packages/waffle/tooling/host-interface.ts`) refuse missing, malformed, non-positive, non-safe and
-mismatched values, so every published `waffle-program-release/4` catalog records the
+mismatched values, so every published `waffle-program-release/5` catalog records the
 `runtime.waffleHostInterface` integer of the runtime it was qualified with.
 
 The runtime does not read the integer when it loads a family. A consumer can load any published
@@ -3168,7 +3168,7 @@ times to `FileStat` was such a change, and the Preview 1 time calls now do what 
 always asked for.
 
 Historical npm-packaged families declared `"@waffle-os/runtime": "*"` for package-manager placement
-only, without asserting a compatibility range; published `waffle-program-release/4` catalogs from
+only, without asserting a compatibility range; published `waffle-program-release/5` catalogs from
 `waffle-computer/build-recipes` instead record `runtime.waffleHostInterface` and `wafflify.revision`
 in `catalog.json`, and release qualification enforces exact integer equality against the pinned
 `@waffle-os/runtime` release independently of npm peer ranges.
