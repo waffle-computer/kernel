@@ -14,10 +14,13 @@ import {
   DISKFS_OPFS_META,
   DISKFS_OPFS_ROOT,
   STORAGE_ROOT_MARK,
+  WORKSPACE_CATALOG_DIR,
   opfsExtentFileName,
+  workspaceCatalogSlotName,
 } from "../vfs/diskfs/opfs-layout.js"
 import { OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import { bootstrapDiskfsVolume } from "../vfs/diskfs/public-ops.js"
+import { WORKSPACE_CATALOG_LOCK_NAME } from "../vfs/diskfs/workspace-catalog.js"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
 import { createWorkspacesApi } from "../vfs/public/workspaces.js"
@@ -165,9 +168,27 @@ const ERASED_ACROSS_CLEARS = CLEARS.flatMap(([engine, clear]) =>
 )
 
 /**
+ * Clear the site and put `files` as volume `name` in storage with `suffix`, as a page does that cannot
+ * see this one's locks.
+ */
+function clearAndRemake(
+  storage: Storage,
+  clear: ClearSite,
+  suffix: string,
+  name: string,
+  files: ReadonlyMap<string, Uint8Array>,
+): void {
+  clear(storage.opfs)
+  storage.opfs.addDirectory(`${DISKFS_OPFS_ROOT}${suffix}`)
+  const disks = storage.opfs.peekDirectory(`${DISKFS_OPFS_ROOT}${suffix}`)!
+  if (suffix) disks.setFile(STORAGE_ROOT_MARK, new Uint8Array(0))
+  disks.addDirectory(name)
+  for (const [file, bytes] of files) disks.peekDirectory(name)!.setFile(file, bytes)
+}
+
+/**
  * Erase a damaged volume up to the end of its open. Answers how to let the page go on, and how to
- * clear the site and put a healthy volume of that name in storage with `suffix`, as a page does that
- * cannot see this one's lock.
+ * clear the site and put a healthy volume of that name in storage with `suffix`.
  */
 async function eraseUntilVerdict(name: string, clear: ClearSite, suffix: string) {
   const storage = withBrowserStorage()
@@ -182,33 +203,27 @@ async function eraseUntilVerdict(name: string, clear: ClearSite, suffix: string)
   )
   await worker.stopping.promise
 
-  const disks = () => storage.opfs.peekDirectory(`${DISKFS_OPFS_ROOT}${suffix}`)
-  const clearAndRemake = () => {
-    clear(storage.opfs)
-    storage.opfs.addDirectory(`${DISKFS_OPFS_ROOT}${suffix}`)
-    if (suffix) disks()!.setFile(STORAGE_ROOT_MARK, new Uint8Array(0))
-    disks()!.addDirectory(name)
-    for (const [file, bytes] of healthy) disks()!.peekDirectory(name)!.setFile(file, bytes)
-  }
+  const remake = () => clearAndRemake(storage, clear, suffix, name, healthy)
   const expectRefused = async () => {
     const failure = await erasing
-    const kept = disks()?.peekDirectory(name)
+    const disks = storage.opfs.peekDirectory(`${DISKFS_OPFS_ROOT}${suffix}`)
+    const kept = disks?.peekDirectory(name)
     for (const [file, bytes] of healthy) expect(kept?.peekFile(file)).toEqual(bytes)
     expect(failure).toBeInstanceOf(VfsOwnerLostError)
     expect(storage.opfs.originBroken).toBe(false)
   }
-  return { storage, goOn: () => worker.exit(), clearAndRemake, expectRefused }
+  return { storage, goOn: () => worker.exit(), remake, expectRefused }
 }
 
 test.each(ERASED_ACROSS_CLEARS)(
   "eraseCorrupt keeps a volume that $by made after a clear in $engine, before the first deletion",
   async ({ clear, suffix }) => {
-    const { goOn, clearAndRemake, expectRefused } = await eraseUntilVerdict(
+    const { goOn, remake, expectRefused } = await eraseUntilVerdict(
       "cleared-corrupt-ws",
       clear,
       suffix,
     )
-    clearAndRemake()
+    remake()
     goOn()
     await expectRefused()
   },
@@ -218,17 +233,39 @@ test.each(ERASED_ACROSS_CLEARS)(
   "eraseCorrupt keeps a volume that $by made after a clear in $engine, before it retries",
   async ({ clear, suffix }) => {
     const name = "cleared-corrupt-retry-ws"
-    const { storage, goOn, clearAndRemake, expectRefused } = await eraseUntilVerdict(
-      name,
-      clear,
-      suffix,
-    )
+    const { storage, goOn, remake, expectRefused } = await eraseUntilVerdict(name, clear, suffix)
     // The page's Worker still has `meta` open, so another handle blocks the deletion.
     await holdFile(cleanup, volume(storage, name), "held")
-    const removalsSinceClear = clearAfterFirstRemoval(storage, clearAndRemake)
+    const removalsSinceClear = clearAfterFirstRemoval(storage, remake)
     goOn()
     await expectRefused()
     expect(removalsSinceClear()).toBe(0)
+  },
+)
+
+test.each(CLEARS)(
+  "eraseCorrupt that waits to confirm catalog damage keeps an unfinished volume made after a clear in %s",
+  async (_, clear) => {
+    const storage = withBrowserStorage()
+    const name = "cleared-catalog-ws"
+    await bootAndDispose(name)
+    await volume(storage, name).removeEntry(rootExtentFile(storage, name))
+    const unfinished = await snapshot(storage, name)
+    storage.opfs.addDirectory(WORKSPACE_CATALOG_DIR)
+    const catalog = storage.opfs.peekDirectory(WORKSPACE_CATALOG_DIR)!
+    for (const slot of [0, 1] as const)
+      catalog.setFile(workspaceCatalogSlotName(slot), new Uint8Array([1, 2, 3]))
+    const held = Promise.withResolvers<void>()
+    cleanup.push(() => held.resolve())
+    const holder = storage.locks.request(WORKSPACE_CATALOG_LOCK_NAME, () => held.promise)
+    const erasing = rejection(eraseCorrupt(name))
+    await storage.locks.whenQueued(WORKSPACE_CATALOG_LOCK_NAME)
+    clearAndRemake(storage, clear, "", name, unfinished)
+    held.resolve()
+    await holder
+    const failure = await erasing
+    expect(await snapshot(storage, name)).toEqual(unfinished)
+    expect(failure).toBeInstanceOf(VfsOwnerLostError)
   },
 )
 
