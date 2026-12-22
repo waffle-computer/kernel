@@ -1,3 +1,4 @@
+import { continuationImageOf } from "../../../interrupt/companion-store.js"
 import { RollbackError } from "../../rollback-error.js"
 import { ProcessErrno } from "../../../proc/types.js"
 import type { WakeIdentity } from "../../../core/control/sleep.js"
@@ -191,7 +192,8 @@ export class HiddenWake {
     const { wakeSnapshot } = await import("../continuation/snapshot.js")
     cancel.signal.throwIfAborted()
     const snapshot = wakeSnapshot(source.snapshot)
-    const restore = { kind: RestoreKind.SLEEP, wake, wait, snapshot } as const
+    const activeData = continuationImageOf(source.context.module)?.activeData
+    const restore = { kind: RestoreKind.SLEEP, wake, wait, snapshot, activeData } as const
     if (!source.lazyOrdinals.length) return restore
     const companionModule = await deps.prepareCompanion(source.context.module, cancel.signal)
     return { ...restore, companionModule, lazyOrdinals: source.lazyOrdinals }

@@ -320,11 +320,13 @@ export class ProcessOwnerService {
         this.kernel?.notifyOwnerLost()
         for (const root of this.roots.values()) root.threads?.cancelCopies()
         this.continuations?.kernelLost()
+        this.sleep.kernelLost()
         return
       case OwnerControlType.KERNEL_STOPPED:
         this.kernelStopped = true
         for (const root of this.roots.values()) root.threads?.cancelCopies()
         this.continuations?.kernelLost()
+        this.sleep.kernelLost()
         if (this.kernel) this.releaseKernel(this.kernel)
         return
       case OwnerControlType.ROOT: {
@@ -1037,7 +1039,7 @@ export class ProcessOwnerService {
           return
         case OwnerRequestKind.SLEEP_FINISH:
           emitRefused = false
-          this.sleep.finish(image, id, frame.attemptId, frame.errno)
+          this.sleep.finish(image, id, frame)
           return
         case OwnerRequestKind.SPAWN:
           result = await this.claimedSpawn(image, lane, id, frame.body)

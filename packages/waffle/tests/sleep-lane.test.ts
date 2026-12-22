@@ -79,14 +79,14 @@ test("sleep shares the continuation finish reservation without reusing an owner 
   expect(runSleepReserve(context, read)).toEqual(reply.key)
   expect(() => context.lane.checkIdle()).toThrow()
   const { attemptId } = reply.key
-  expect(() => runSleepFinish(context, attemptId + 1, 0)).toThrow()
+  expect(() => runSleepFinish(context, attemptId + 1, 0, 0)).toThrow()
   reply.finish = -EAGAIN
-  expect(runSleepFinish(context, attemptId, ENOMEM)).toBe(-EAGAIN)
+  expect(runSleepFinish(context, attemptId, ENOMEM, 5)).toBe(-EAGAIN)
   expect(requests).toEqual([
     { kind: OwnerRequestKind.SLEEP_RESERVE, wait: read },
-    { kind: OwnerRequestKind.SLEEP_FINISH, attemptId, errno: ENOMEM },
+    { kind: OwnerRequestKind.SLEEP_FINISH, attemptId, errno: ENOMEM, threadCpuMicros: 5 },
   ])
-  expect(() => runSleepFinish(context, attemptId, 0)).toThrow()
+  expect(() => runSleepFinish(context, attemptId, 0, 0)).toThrow()
   context.lane.checkIdle()
 })
 

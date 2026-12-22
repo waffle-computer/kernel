@@ -55,7 +55,8 @@ const participantBytes = await compileWat(
 )
 export const participant = new WebAssembly.Module(participantBytes)
 declareModuleMemory(participant, participantBytes)
-recordEmptyContinuationImage(participant, "sleep-broker")
+export const activeData = { start: 512, end: 640 }
+recordEmptyContinuationImage(participant, "sleep-broker", activeData)
 preparedContinuations.add(participant)
 
 export function capture(id: number): CapturedImage {

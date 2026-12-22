@@ -98,10 +98,10 @@ export class SharedFsSleepLanes {
       contextKey,
       ownerEpoch,
       caller,
-      expectedIncarnation,
+      expectedIncarnation: expectedIncarnation ?? 0n,
       ...(machineId !== undefined ? { machineId } : {}),
     }
-    if (unmapped) this.dormant.add(dormant)
+    if (unmapped && expectedIncarnation !== undefined) this.dormant.add(dormant)
     return dormant
   }
 
@@ -201,22 +201,31 @@ export class SharedFsSleepLanes {
     this.fs.staged.drop(identity.laneId)
   }
 
+  /**
+   * Without an answer, what an unmapped image held returns once the kernel lets go of its context
+   * or is proven stopped, as for a program that ends awake. A lost kernel answers nothing more, so
+   * the image still leaves, and the result is undefined.
+   */
   private async settle<T>(
     contextKey: number,
     laneId: number,
     unmapped: boolean,
     kernel: Promise<T>,
-  ): Promise<T> {
-    let proven = false
+  ): Promise<T | undefined> {
+    const { charges, parks } = this.fs
+    const release = () => {
+      parks.releaseForLane(laneId)
+      charges.settleSleepDetach(contextKey, laneId, unmapped, this.recycle)
+    }
+    if (!unmapped) this.fs.unproven()
     try {
       const result = await kernel
-      proven = true
+      release()
       return result
-    } finally {
-      if (proven || this.fs.isKernelStopped()) this.fs.parks.releaseForLane(laneId)
-      const safe = unmapped && (proven || this.fs.isKernelStopped())
-      if (!safe) this.fs.unproven()
-      this.fs.charges.settleSleepDetach(contextKey, laneId, safe, this.recycle)
+    } catch (error) {
+      this.fs.releaseChargeOnKernel(charges.get(contextKey), release)
+      if (!unmapped || !this.fs.isOwnershipLost()) throw error
+      return undefined
     }
   }
 }
