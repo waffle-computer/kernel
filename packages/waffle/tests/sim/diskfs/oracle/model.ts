@@ -192,7 +192,13 @@ export class VolumeModel {
     this.learnName(place.parent, bytesToKey(place.name), details.name)
   }
 
-  /** The same for the version of a name in the directory `parent`. */
+  /**
+   * The same for the version of a name in the directory `parent`.
+   *
+   * Known gap: a version that the name had before its last change is taken too. A lookup that gives
+   * such an old version passes, and `sweep/accepted.ts` accepts it. Whoever reuses this has to close
+   * the gap first: remember the versions that a change ended.
+   */
   learnName(parent: bigint, name: string, version: string): void {
     this.byIno.get(parent)?.nameVersions.set(name, version)
   }

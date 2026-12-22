@@ -7,7 +7,8 @@ import {
   runCampaign,
   type CampaignOptions,
 } from "../../../../tools/waffle-sim/campaign.ts"
-import type { Suite } from "./simulator.ts"
+import { ranFrom } from "./diskfs/sweep/sweep.ts"
+import { OverrideDecisions, prepareSubject, runCase, Verdict, type Suite } from "./simulator.ts"
 import { suites } from "./suites.ts"
 
 // Not named `.test.ts`: these need the simulator's packages, which `bun run test` does not install.
@@ -38,6 +39,14 @@ async function campaign(suite: Suite, options: Partial<CampaignOptions> = {}) {
 // The tests below come from the list itself, so they would not miss a suite that left it.
 test("every suite is registered", () => {
   expect(suites.map(({ name }) => name)).toEqual(["diskfs", "diskfs-host"])
+})
+
+test("the sweep sees that a run was stopped at the limit of events", async () => {
+  const subject = await prepareSubject(suites[0]!)
+  const input = { maxBlocks: 0, lives: [], empties: false }
+  const report = await runCase(subject, { seed: 1n, input, decisions: new OverrideDecisions([]) })
+  expect(ranFrom(report).isComplete).toBe(true)
+  expect(ranFrom({ ...report, verdict: Verdict.INCOMPLETE }).isComplete).toBe(false)
 })
 
 test.concurrent("the checks find a sample of wrong answers", { timeout: HANG_MS }, async () => {

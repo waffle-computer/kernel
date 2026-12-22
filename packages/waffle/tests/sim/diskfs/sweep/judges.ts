@@ -1,4 +1,4 @@
-import { SweepVerdict, type Case, type CaseResult } from "./sweep.ts"
+import { SweepVerdict, type Case, type CaseResult } from "./verdicts.ts"
 
 /** The first argument of a process that judges what it is sent. */
 export const JUDGE_ARGUMENT = "judge"
@@ -6,26 +6,33 @@ export const JUDGE_ARGUMENT = "judge"
 /** Far longer than any run of a sweep takes, also on a busy machine. */
 const HANG_MS = 30_000
 
-const ENDLESS: CaseResult = { verdict: SweepVerdict.CAUGHT, by: "a run that never ends" }
+/** From outside nobody can tell a run that loops for ever from one that had no time to start. */
+const STOPPED: CaseResult = {
+  verdict: SweepVerdict.INCOMPLETE,
+  by: "its process gave no verdict in time",
+}
 
 /** Judges wrong answers in a process of its own. A run that loops for ever is ended from outside. */
 class Judge {
   private child: Bun.Subprocess | undefined
   private reply = Promise.withResolvers<CaseResult>()
 
-  constructor(private readonly main: string) {}
+  constructor(
+    private readonly main: string,
+    private readonly hangMs: number,
+  ) {}
 
   async judge(tried: Case): Promise<CaseResult> {
     this.reply = Promise.withResolvers()
     this.child ??= this.start()
     this.child.send(tried)
     const timer = Promise.withResolvers<undefined>()
-    const timeout = setTimeout(timer.resolve, HANG_MS)
+    const timeout = setTimeout(timer.resolve, this.hangMs)
     const result = await Promise.race([this.reply.promise, timer.promise])
     clearTimeout(timeout)
     if (result) return result
     await this.end()
-    return ENDLESS
+    return STOPPED
   }
 
   async end(): Promise<void> {
@@ -54,11 +61,12 @@ export async function judgeAll(
   main: string,
   cases: readonly Case[],
   jobs: number,
+  hangMs = HANG_MS,
 ): Promise<readonly CaseResult[]> {
   const results: CaseResult[] = []
   const rest = cases.entries()
   const work = async (): Promise<void> => {
-    const judge = new Judge(main)
+    const judge = new Judge(main, hangMs)
     try {
       for (const [index, tried] of rest) results[index] = await judge.judge(tried)
     } finally {

@@ -3,6 +3,7 @@ import { Errno, VfsErrnoError } from "../../../vfs/errno.js"
 import { Durability } from "../../../vfs/public/types.js"
 import type { PublicationTurn } from "../../../vfs/shared/publication.js"
 import { TmpfsDriver } from "../../../vfs/tmpfs.js"
+import { MutationKind, ROOT_CALLER, type CommitReceipt } from "../../../vfs/types.js"
 import { checkLiveVolume } from "./oracle/checker.js"
 import { DiskFaultKind, DiskStepKind } from "./oracle/disk-steps.js"
 import { nameOf, TestVolume } from "./oracle/harness.js"
@@ -204,6 +205,77 @@ describe("a driver that breaks its word", () => {
     expect(brokenBy(volume)).toEqual([DiskProperty.SYNC_COVERAGE])
   })
 
+  test("it gives a publication an incomplete or wrong receipt, and corrects it later", async () => {
+    const firsts: ((receipt: { commit?: bigint }) => void)[] = [
+      (receipt) => delete receipt.commit,
+      (receipt) => (receipt.commit = 0n),
+    ]
+    for (const spoil of firsts) {
+      const volume = await TestVolume.format()
+      const { driver, volume: recorded } = volume
+      const turn: PublicationTurn = { mayYield: false }
+      const commit = driver.commitCompleteFile.bind(driver)
+      driver.commitCompleteFile = async (...asked) => {
+        const result = await commit(...asked)
+        const receipt: CommitReceipt = { ...result.receipt }
+        const land = turn.complete!
+        // It writes the right commit into what it gave before, as late as it can.
+        turn.complete = async () => Object.assign(receipt, await land())
+        spoil(receipt as { commit?: bigint })
+        return { ...result, receipt }
+      }
+      await recorded.commitCompleteFile(BYTES, ROOT, nameOf("a"), { turn })
+      await turn.complete!()
+      expect(brokenBy(volume)).toEqual([DiskProperty.SYNC_COVERAGE])
+    }
+  })
+
+  test("it throws at once instead of failing later", async () => {
+    const refuse = () => {
+      throw new VfsErrnoError(Errno.EINVAL, "refused")
+    }
+    const turn: PublicationTurn = { mayYield: false }
+    const calls: Record<string, (volume: TestVolume) => Promise<unknown>> = {
+      sync: ({ driver, volume }) => {
+        driver.sync = refuse
+        return volume.sync()
+      },
+      collection: ({ driver, volume }) => {
+        driver.collectGarbage = refuse
+        return volume.collectGarbage()
+      },
+      "new stage": ({ driver, volume }) => {
+        driver.openFileStage = refuse
+        return volume.openFileStage()
+      },
+      append: async ({ driver, volume }) => {
+        const stage = await volume.openFileStage()
+        driver.appendFileStage = refuse
+        await volume.appendFileStage(stage, BYTES)
+      },
+      abort: async ({ driver, volume }) => {
+        const stage = await volume.openFileStage()
+        driver.abortFileStage = refuse
+        await volume.abortFileStage(stage)
+      },
+      landing: async ({ driver, volume }) => {
+        const commit = driver.commitCompleteFile.bind(driver)
+        driver.commitCompleteFile = async (...asked) => {
+          const result = await commit(...asked)
+          turn.complete = refuse
+          return result
+        }
+        await volume.commitCompleteFile(BYTES, ROOT, nameOf("a"), { turn })
+        await turn.complete!()
+      },
+    }
+    for (const [name, call] of Object.entries(calls)) {
+      const volume = await TestVolume.format()
+      await expect(call(volume)).rejects.toThrow("refused")
+      expect([name, ...brokenBy(volume)]).toEqual([name, DiskProperty.REFUSALS])
+    }
+  })
+
   test("it says that an answer given again was never saved", async () => {
     const volume = await TestVolume.format()
     const { driver, volume: recorded } = volume
@@ -252,6 +324,46 @@ describe("a driver that breaks its word", () => {
     const read = driver.readDirectory.bind(driver)
     driver.readDirectory = async (...asked) => ({ ...(await read(...asked)), entries: [] })
     await recorded.list(ROOT)
+    expect(brokenBy(volume)).toEqual([DiskProperty.REPLIES])
+  })
+
+  /** Every directory with two names lists the first of them twice, and not the second. */
+  function listingOneNameTwice({ driver }: TestVolume): void {
+    const read = driver.readDirectory.bind(driver)
+    driver.readDirectory = async (...asked) => {
+      const page = await read(...asked)
+      const [first] = page.entries
+      return page.entries.length === 2 ? { ...page, entries: [first!, first!] } : page
+    }
+  }
+
+  test("it lists one name of a directory twice, and not the other", async () => {
+    const volume = await TestVolume.format()
+    await volume.create("a")
+    await volume.create("b")
+    listingOneNameTwice(volume)
+    await volume.volume.list(ROOT)
+    expect(brokenBy(volume)).toEqual([DiskProperty.REPLIES])
+  })
+
+  test("it lists one name of a published tree twice, and not the other", async () => {
+    const volume = await TestVolume.format()
+    const source = new TmpfsDriver()
+    for (const name of ["bin", "lib"]) {
+      await source.apply(ROOT_CALLER, {
+        kind: MutationKind.CREATE,
+        parent: source.rootInode,
+        name: nameOf(name),
+        nodeKind: "directory",
+        mode: 0o755,
+        uid: 0,
+        gid: 0,
+        exclusive: true,
+      })
+    }
+    listingOneNameTwice(volume)
+    const options = { exclusive: true, opId: "in" }
+    await volume.volume.publishSealedTree(ROOT, nameOf("t"), source, options)
     expect(brokenBy(volume)).toEqual([DiskProperty.REPLIES])
   })
 

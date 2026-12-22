@@ -65,6 +65,9 @@ export async function checkCrashImage(
   const { state: matching, differences } = bestMatch(candidates, report, phase)
   violations.push(...differences)
   // Whoever reads the image from now on has to find what no request could tell.
+  // Known gap: a file whose publication was never answered has no inode number in `state`, so this
+  // skips it. A lookup may then give it any mode and size, and a right `getattr` is called wrong.
+  // Whoever reuses this has to close the gap first: number the files by their paths in the image.
   const state = matching.clone()
   for (const facts of report.tree?.values() ?? []) state.learn(facts)
   const next = history.recovered(state, report.root)

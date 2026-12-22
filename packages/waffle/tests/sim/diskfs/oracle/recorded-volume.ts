@@ -131,8 +131,8 @@ export class RecordedVolume {
   ): Promise<CommitReceipt> {
     const { history } = this
     const asked = history.now()
-    const syncing = this.driver.sync(throughMutation, writeWatermark)
-    const saving = this.blaming("a sync", syncing, asked.faultsBefore)
+    const sync = () => this.driver.sync(throughMutation, writeWatermark)
+    const saving = this.blaming("a sync", sync, asked.faultsBefore)
     const receipt = await saving.catch((error: unknown) => {
       history.failedToSave(asked)
       throw error
@@ -148,12 +148,12 @@ export class RecordedVolume {
   /** Give back what nothing on the volume needs. */
   async collectGarbage(options?: Parameters<DiskfsDriver["collectGarbage"]>[0]): Promise<void> {
     const { faultCount } = this.history
-    await this.blaming("a collection", this.driver.collectGarbage(options), faultCount)
+    await this.blaming("a collection", () => this.driver.collectGarbage(options), faultCount)
   }
 
   async openFileStage(options: StageOptions = {}): Promise<FileStageHandle> {
     const given = ownCopy(options)
-    const stage = await this.blaming("a new stage", this.driver.openFileStage(options))
+    const stage = await this.blaming("a new stage", () => this.driver.openFileStage(options))
     this.assertUntouched(given, options)
     this.stages.set(stage, { owner: ownerOf(given), chunks: [] })
     return stage
@@ -161,7 +161,7 @@ export class RecordedVolume {
 
   async appendFileStage(stage: FileStageHandle, chunk: Uint8Array): Promise<void> {
     const bytes = new Uint8Array(chunk)
-    await this.blaming("an append", this.driver.appendFileStage(stage, chunk))
+    await this.blaming("an append", () => this.driver.appendFileStage(stage, chunk))
     this.assertUntouched(bytes, chunk)
     this.stages.get(stage)?.chunks.push(bytes)
   }
@@ -169,7 +169,7 @@ export class RecordedVolume {
   async abortFileStage(stage: FileStageHandle): Promise<void> {
     this.stages.delete(stage)
     const { faultCount } = this.history
-    await this.blaming("an abort", this.driver.abortFileStage(stage), faultCount)
+    await this.blaming("an abort", () => this.driver.abortFileStage(stage), faultCount)
   }
 
   commitFileStage(
@@ -308,6 +308,8 @@ export class RecordedVolume {
       if (mayHaveLanded) history.failedToSave(asked)
       throw error
     }
+    // The volume may still write to the receipt until its root lands.
+    const receipt = { ...result.receipt }
     this.assertUntouched(copy, passed())
     const { mutationSeq, targetIno: ino, inode, replayed: unchanged, entryVersion } = result
     const isTree = operation.kind === OperationKind.PUBLISH_TREE
@@ -325,7 +327,7 @@ export class RecordedVolume {
     if (operation.kind !== OperationKind.UNPUBLISH_TREE) this.noteVersion(result)
     if (unchanged) this.checkReplay(result, requested)
     if (durable !== false || result.replayedDurable) {
-      this.acknowledge(result, turn, requested.faultsBefore)
+      this.acknowledge({ ...result, receipt }, turn, requested.faultsBefore)
       return result
     }
     this.awaitCommit(result, !unchanged, requested.faultsBefore)
@@ -379,10 +381,10 @@ export class RecordedVolume {
       return history.checkReceipt(receipt, !replayed)
     }
     turn.complete = async () => {
-      const landed = await this.blaming("a publication", land(), faultsBefore)
+      const landed = await this.blaming("a publication", land, faultsBefore)
       history.acknowledge(landed, mutationSeq)
       history.checkReceipt(landed, true)
-      if (!replayed && !agrees(receipt, landed)) {
+      if (!replayed && !isSameReceipt(receipt, landed)) {
         const detail = `change ${mutationSeq} was answered with another receipt than it landed with`
         history.report(DiskProperty.SYNC_COVERAGE, detail)
       }
@@ -424,14 +426,17 @@ export class RecordedVolume {
     this.history.report(DiskProperty.REPLIES, "the volume wrote to what its caller had passed")
   }
 
-  /** Pass on what `call` gives. An error that blames the disk is only right if the disk failed. */
+  /**
+   * Pass on what `call` gives. An error that blames the disk is only right if the disk failed, also
+   * when `call` throws it at once.
+   */
   private async blaming<T>(
     what: string,
-    call: Promise<T>,
+    call: () => Promise<T>,
     faultsBefore = this.history.faultCountAtSave,
   ): Promise<T> {
     try {
-      return await call
+      return await call()
     } catch (error) {
       this.history.blameDisk(error, what, faultsBefore)
       throw error
@@ -539,6 +544,7 @@ export class RecordedVolume {
       for (const { name, kind, ino: child } of entries) {
         const childPath = joinPath(path, bytesToKey(name))
         const published = wanted.get(bytesToKey(name))
+        wanted.delete(bytesToKey(name))
         const isEntry = published?.kind === kind && typeof child === "bigint"
         if (!isEntry) this.reportListing(childPath, `a ${kind} with inode ${child}`)
         inos.set(childPath, child)
@@ -552,6 +558,16 @@ export class RecordedVolume {
     const detail = `a published tree does not have ${JSON.stringify(path)} as it was: ${what}`
     this.history.report(DiskProperty.REPLIES, detail)
   }
+}
+
+/** Whether both say the same of all that a receipt has to say. One that leaves it out does not. */
+function isSameReceipt(first: CommitReceipt, landed: CommitReceipt): boolean {
+  return (
+    first.kind === landed.kind &&
+    first.volume === landed.volume &&
+    first.commit === landed.commit &&
+    first.throughMutation === landed.throughMutation
+  )
 }
 
 /** The inode's part of the version of a name. */

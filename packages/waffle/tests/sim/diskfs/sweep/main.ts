@@ -2,7 +2,8 @@ import { parseArgs } from "node:util"
 import { ACCEPTED } from "./accepted.ts"
 import { HISTORIES } from "./histories.ts"
 import { JUDGE_ARGUMENT, judgeAll, serveJudge } from "./judges.ts"
-import { acceptedFor, Sweep, SweepVerdict, type Case, type CaseResult } from "./sweep.ts"
+import { Sweep } from "./sweep.ts"
+import { acceptedFor, SweepVerdict, type Case, type CaseResult } from "./verdicts.ts"
 
 const USAGE = `Usage: bun run sim:sweep [options]
 
@@ -91,11 +92,13 @@ function report({ judged, broken }: Judgement): boolean {
   const caught = having(SweepVerdict.CAUGHT)
   const accepted = having(SweepVerdict.ACCEPTED)
   const right = having(SweepVerdict.RIGHT)
-  const bad = having(SweepVerdict.MISSED).concat(having(SweepVerdict.INCOMPLETE))
+  const incomplete = having(SweepVerdict.INCOMPLETE)
+  const bad = having(SweepVerdict.MISSED).concat(incomplete)
   console.log(`${judged.length - right.length} wrong answers, ${caught.length} caught:`)
   console.log(countBy(caught, ({ by }) => by!))
   console.log(`${accepted.length} accepted:`)
   console.log(countBy(accepted, ({ by }) => by!))
+  console.log(`${incomplete.length} without a verdict`)
   console.log(`${right.length} more turned out to be right`)
   const { history, call, once, sample } = values
   const isWhole = history === undefined && call === "" && !once && sample === undefined

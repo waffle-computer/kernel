@@ -63,7 +63,9 @@ export interface SweepSetup {
   /** Without a plan every answer is right, and `heard` learns what could be wrong. */
   readonly plan: WrongCall | undefined
   readonly heard: (call: HeardCall) => void
-  /** The planned call was made. `isWrong` is false when the answer turned out to be right. */
+  /** From here on the run is another one, although nobody knows yet whether the answer is wrong. */
+  readonly given: () => void
+  /** The planned answer is given now. `isWrong` is false when it turned out to be right. */
   readonly answered: (isWrong: boolean) => void
 }
 
@@ -111,8 +113,16 @@ const ABOUT_DOING: ReadonlySet<WrongKind> = new Set([
 ])
 const isAboutAnswer = ({ kind }: WrongAnswer): boolean => !ABOUT_DOING.has(kind)
 
-/** Only the right answer tells whether these are wrong. */
-const KNOWN_LATER: ReadonlySet<WrongKind> = new Set([WrongKind.DONE_TWICE, WrongKind.REPEATED])
+/** These begin with the call as it should be done. Until its end nothing is wrong. */
+const WRONG_LATER: ReadonlySet<WrongKind> = new Set([
+  WrongKind.DONE_BUT_REFUSED,
+  WrongKind.DONE_BUT_UNANSWERED,
+  WrongKind.DONE_TWICE,
+  WrongKind.CHANGED,
+  WrongKind.REPEATED,
+  WrongKind.INPUT_AFTER,
+  WrongKind.OUTPUT,
+])
 
 /** A turn is there for the volume to write to. */
 const TURN_FIELD = "turn"
@@ -187,10 +197,12 @@ export class AnswerSweep {
   }
 
   private answerNowWrongly<T>({ kind, change }: WrongAnswer, call: () => T): T {
-    this.setup.answered(true)
+    const { answered } = this.setup
+    if (!WRONG_LATER.has(kind)) answered(true)
     if (kind === WrongKind.BROKEN) throw brokenDown()
     if (kind === WrongKind.STALE) return undefined as T
     const value = call()
+    answered(true)
     if (kind === WrongKind.DONE_TWICE) call()
     return change ? (withChange(value, change) as T) : value
   }
@@ -250,24 +262,30 @@ export class AnswerSweep {
   private async answerWrongly<T>(wrong: WrongAnswer, swept: SweptCall<T>): Promise<T> {
     const { kind, errno, change } = wrong
     const { name, inputs = [], output, call } = swept
-    const { answered } = this.setup
+    const { given, answered } = this.setup
     const last = this.last.get(name)
-    if (!KNOWN_LATER.has(kind)) answered(true)
+    const done = async (): Promise<Outcome<T>> => {
+      const outcome = await outcomeOf(call)
+      answered(true)
+      return outcome
+    }
+    if (!WRONG_LATER.has(kind)) answered(true)
     switch (kind) {
       case WrongKind.REFUSED:
         throw new VfsErrnoError(errno!, "a wrong refusal")
       case WrongKind.DONE_BUT_REFUSED:
-        await outcomeOf(call)
+        await done()
         throw new VfsErrnoError(errno!, "a wrong refusal")
       case WrongKind.BROKEN:
         throw brokenDown()
       case WrongKind.UNANSWERED:
         return never()
       case WrongKind.DONE_BUT_UNANSWERED:
-        await outcomeOf(call)
+        await done()
         return never()
       case WrongKind.DONE_TWICE: {
         const first = await call()
+        given()
         const second = await outcomeOf(call)
         answered("value" in second && !didNothing(second.value))
         return first
@@ -284,7 +302,7 @@ export class AnswerSweep {
         return (change ? withChange(answer, change) : answer) as T
       }
       case WrongKind.CHANGED:
-        return withChange(await call(), change!) as T
+        return withChange(resultOf(await done()), change!) as T
       case WrongKind.REPEATED: {
         const field = change!.path[0]!
         const held = isRecord(last) ? last[field] : undefined
@@ -296,12 +314,12 @@ export class AnswerSweep {
         changeInPlace(inputs, change!)
         return call()
       case WrongKind.INPUT_AFTER: {
-        const value = await call()
+        const value = resultOf(await done())
         changeInPlace(inputs, change!)
         return value
       }
       case WrongKind.OUTPUT: {
-        const value = await call()
+        const value = resultOf(await done())
         output![0]! ^= 1
         return value
       }

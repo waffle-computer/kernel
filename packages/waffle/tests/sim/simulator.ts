@@ -10,4 +10,5 @@ export {
   type Subject,
 } from "../../../../tools/waffle-sim/run.ts"
 export { fc, type Suite } from "../../../../tools/waffle-sim/suite.ts"
+export { Verdict } from "../../../../tools/waffle-sim/trace.ts"
 export type { World } from "../../../../tools/waffle-sim/world.ts"

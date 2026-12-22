@@ -6,19 +6,12 @@ import type { MountVolume } from "../oracle/recovery.js"
 import { WrongKind, type SweepSetup } from "./answer-sweep.js"
 import { openSwept } from "./sweep-driver.js"
 import { SweptSide, type ListedCall, type SweepInput, type SweepNote } from "./sweep-input.js"
+import type { Ran } from "./verdicts.js"
 
 const NEVER_ANSWERED: ReadonlySet<WrongKind> = new Set([
   WrongKind.UNANSWERED,
   WrongKind.DONE_BUT_UNANSWERED,
 ])
-
-/** What a run told the sweep. */
-export interface Ran {
-  /** The check that failed. */
-  readonly failed: string | undefined
-  readonly detail?: string
-  readonly notes: readonly SweepNote[]
-}
 
 /** A saved volume with something of each kind, and with what a crash leaves to clean up. */
 async function crashedVolume(): Promise<TestVolume> {
@@ -49,6 +42,7 @@ export async function runRecovery({ plan }: SweepInput): Promise<Ran> {
       const listed: ListedCall = { ...call, wrongs: ending, life: 0, side: SweptSide.RECOVERY }
       notes.push({ heard: JSON.stringify(listed) })
     },
+    given: () => notes.push({ given: true }),
     answered: (isWrong) => notes.push({ answered: isWrong }),
   }
   const image = await volume.disk.crashImage()
@@ -59,5 +53,5 @@ export async function runRecovery({ plan }: SweepInput): Promise<Ran> {
     ({ violations: [first] }) => ({ failed: first?.property, detail: first?.detail }),
     (error: unknown) => ({ failed: "an error", detail: String(error) }),
   )
-  return { ...outcome, notes }
+  return { ...outcome, isComplete: true, notes }
 }

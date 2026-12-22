@@ -140,6 +140,8 @@ export const ACCEPTED: readonly Accepted[] = [
     why: "How much fits is not known, once the volume has little room or the disk was full.",
   },
   {
+    // Known gap: a lookup that repeats the version from before the rename is wrong, and no check
+    // finds it. See `learnName` in `oracle/model.ts`.
     call: /^(page chmod$|driver lookup)/,
     wrong: /^(changed: entry |repeated: entryVersion$)/,
     history: /^a page's names$/,

@@ -331,6 +331,11 @@ export class DiskHistory {
   /**
    * Report the problem `find` answers, once every request that overlapped with `requested` is
    * answered too. Until then the answer may be right because of a change that has no number yet.
+   *
+   * Known gap: a change that was only requested after this answer can excuse it. While another
+   * request waits, "nothing changed" for a file that is there, or `ENOENT` for it, passes if the file
+   * is removed before the wait ends. Whoever reuses this has to close the gap first: keep to the
+   * changes that were requested before the answer.
    */
   private check(
     requested: RequestedOperation | undefined,
@@ -466,8 +471,11 @@ export class DiskHistory {
     this.checkSeen(ino, asked, (state) => {
       const known = state.entriesOf(ino)
       if (known?.size !== entries.length) return `${entries.length} names, not ${known?.size}`
+      // A name that is listed twice would hide one that is missing.
+      const rest = new Map(known)
       const wrong = entries.find(({ name, ino: inode, kind }) => {
-        const entry = known.get(bytesToKey(name))
+        const entry = rest.get(bytesToKey(name))
+        rest.delete(bytesToKey(name))
         const isIt = entry?.kind === kind && typeof inode === "bigint"
         return !isIt || (entry.ino ?? inode) !== inode
       })
