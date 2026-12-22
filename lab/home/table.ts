@@ -108,7 +108,7 @@ interface Session {
 function scoreboard(engine: string): void {
   const path = join(dir, `scoreboard-${engine}`, "sessions.jsonl")
   if (!existsSync(path)) return
-  const sessions = readFileSync(path, "utf8").trim().split("\n").map((line) => JSON.parse(line) as Session)
+  const sessions = readFileSync(path, "utf8").trim().split("\n").map((line) => JSON.parse(line) as Session).filter((session) => session.target)
   console.log(`## The scoreboard's cases in ${engine}\n\nMilliseconds, median / p95 (samples). Load ${sessions.map((s) => `${s.target} ${(s.before?.load1 ?? s.load1 ?? Number.NaN).toFixed(0)}`).join(", ")}. Version ${sessions[0]?.version ?? "not recorded"}.\n`)
   const ids = Array.from(new Set(sessions.flatMap((s) => Object.keys(s.report?.cases ?? {}))))
   table(["Case"].concat(sessions.map((s) => s.target)), ids.map((id) => [id].concat(sessions.map((s) => {

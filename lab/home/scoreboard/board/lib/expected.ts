@@ -44,6 +44,7 @@ export function buildExpected(inputs: BoardInputs): Expected {
     [CaseId.LOOP]: "50000",
     [CaseId.SHA]: sha(inputs.data4m),
     [CaseId.CPU4]: `${sha(inputs.data4m)} 32`,
+    [CaseId.LOOP4]: "200000 4",
     [CaseId.SORT]: sha(new TextEncoder().encode(`${sorted.join("\n")}\n`)),
     [CaseId.CREATE]: sha(concat(Array.from({ length: 200 }, () => first))),
     [CaseId.COPY]: treeSha,

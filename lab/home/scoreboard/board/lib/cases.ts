@@ -12,6 +12,7 @@ export const CaseId = {
   LOOP: "loop50k",
   SHA: "sha",
   CPU4: "cpu4",
+  LOOP4: "loop4",
   SORT: "sort",
   CREATE: "create200",
   COPY: "copy200",
@@ -45,6 +46,7 @@ export const CASES: readonly CaseSpec[] = [
   { id: CaseId.LOOP, label: "shell loop 50k", divisor: 1, unit: "total", forks: 1, timeoutMs: 120_000 },
   { id: CaseId.SHA, label: "`sha256sum` 4 MiB", divisor: 1, unit: "total", forks: 2, timeoutMs: 120_000 },
   { id: CaseId.CPU4, label: "four `sha256sum` of 32 MiB side by side", divisor: 1, unit: "total", forks: 5, timeoutMs: 120_000 },
+  { id: CaseId.LOOP4, label: "four shell loops of 200k side by side", divisor: 1, unit: "total", forks: 5, timeoutMs: 120_000 },
   { id: CaseId.SORT, label: "`sort` 20k lines", divisor: 1, unit: "total", forks: 3, timeoutMs: 120_000 },
   { id: CaseId.CREATE, label: "create 200 files", divisor: 1, unit: "total", forks: 5, timeoutMs: 120_000 },
   { id: CaseId.COPY, label: "copy 200 files (`cp -r`)", divisor: 1, unit: "total", forks: 5, timeoutMs: 120_000 },
@@ -136,6 +138,7 @@ pdata) rm -f o; i=0; s; while [ $i -lt 3 ]; do seq 1 5000 | sort -r 2>/dev/null 
 loop50k) i=0; s; while [ $i -lt 50000 ]; do i=$((i+1)); done; e; r $i;;
 sha) s; sha256sum data4m >o; e; read a z <o; r $a;;
 cpu4) F="data4m data4m data4m data4m data4m data4m data4m data4m"; s; for j in 1 2 3 4; do sha256sum $F >p$j & done; wait; e; cat p1 p2 p3 p4 >o; sort -u o >o1; read a z <o1; count -l o; r $a $q;;
+loop4) s; for j in 1 2 3 4; do (i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done; echo $i >p$j) & done; wait; e; cat p1 p2 p3 p4 >o; sort -u o >o1; read a <o1; count -l o; r $a $q;;
 sort) s; sort lines20k >o; e; sha256sum o >o1; read a z <o1; r $a;;
 create200) rm -rf c; P=; while IFS= read -r l; do P="$P$l
 "; done <tree/d00/f0.txt; D="${DIRS}"; s; mkdir c; for d in $D; do mkdir c/$d; for f in 0 1 2 3 4 5 6 7 8 9; do printf '%s' "$P" >c/$d/$f || x=1; done; done; [ $x = 0 ]; e

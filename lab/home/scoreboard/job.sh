@@ -8,6 +8,6 @@ flock 9
 code=0
 for engine in "$@"; do
   bun "$lab/home/scoreboard/board/run.ts" --out "$out" --checkout "$checkout" --engines "$engine" --phases timing --samples "${SAMPLES:-5}" \
-    --targets "${TARGETS:-home,home-second,waffle-memory,waffle-opfs}" --cases clear1,clear20,ext20,pmin,pdata,loop50k,create200,copy200,walk,sha,cpu4 9>&- || code=1
+    --targets "${TARGETS:-home,home-second,waffle-memory,waffle-opfs}" --cases clear1,clear20,ext20,pmin,pdata,loop50k,create200,copy200,walk,sha,cpu4,loop4 9>&- || code=1
 done
 exit $code
