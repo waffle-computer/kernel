@@ -10,9 +10,10 @@ import {
   writeFile,
 } from "node:fs/promises"
 import { existsSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { runBrowserSuite } from "../scripts/browser-command.js"
 import { SHORT_TEMPORARY_DIRECTORY } from "../testing/browser-tmpdir.ts"
+import { sourceClosure } from "./helpers/source-graph.ts"
 
 for (const dispatcher of [false, true])
   test.skipIf(process.platform !== "linux")(
@@ -26,14 +27,12 @@ for (const dispatcher of [false, true])
         expect((await realpath(root)).length).toBe(length)
         await mkdir(join(root, "scripts"))
         await mkdir(join(root, "tests/page-runner"), { recursive: true })
-        for (const file of ["browser-command.ts", "browser-supervisor.ts", "owned-command.ts"])
-          await copyFile(resolve(import.meta.dir, "../scripts", file), join(root, "scripts", file))
-        // The supervisor signals adopted descendants through the shared pidfd handle.
-        await mkdir(join(root, "testing"))
-        await copyFile(
-          resolve(import.meta.dir, "../testing/pidfd.ts"),
-          join(root, "testing/pidfd.ts"),
-        )
+        // The real command and supervisor, with every module they import.
+        const entries = ["scripts/browser-command.ts", "scripts/browser-supervisor.ts"]
+        for (const path of sourceClosure(entries)) {
+          await mkdir(dirname(join(root, path)), { recursive: true })
+          await copyFile(resolve(import.meta.dir, "..", path), join(root, path))
+        }
         await copyFile(
           join(import.meta.dir, "bootstrap-arrival-browser-runner.ts"),
           join(root, "tests/bootstrap-arrival-browser-runner.ts"),

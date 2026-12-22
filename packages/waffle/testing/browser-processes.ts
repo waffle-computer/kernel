@@ -1,22 +1,14 @@
 import { readdirSync, readFileSync } from "node:fs"
-import { readdir, readFile } from "node:fs/promises"
+import { readFile } from "node:fs/promises"
 import { constants } from "node:os"
 import { ESRCH, ProcessHandle } from "./pidfd.js"
 import { NO_SESSION_BUS } from "./browser-session-bus.js"
+import { exitingAmong } from "./process-exit.js"
 
 const TAG = "WAFFLE_BROWSER_PROCESS"
 const SWITCH = "--waffle-browser-process"
 /** How long `describeProcesses` waits for `ps` before abandoning it. */
 const DESCRIBE_MS = 2000
-/**
- * Task flags (include/linux/sched.h) that mark a thread as inside `do_exit`: `PF_POSTCOREDUMP`
- * (Linux 5.16+), set by `synchronize_group_exit()` on entry, before any wait for a core dump, and
- * `PF_EXITING`, set later by `exit_signals()`.
- */
-const TaskFlag = { Exiting: 0x4, PostCoreDump: 0x8 } as const
-const LEAVING = TaskFlag.Exiting | TaskFlag.PostCoreDump
-/** The `/proc/<pid>/status` line set while the process's memory is being dumped. */
-const CORE_DUMPING = /^CoreDumping:\s*1$/m
 
 /** The launch options the tag goes into. */
 type Taggable = { env?: Record<string, string | undefined>; args?: string[] }
@@ -82,8 +74,6 @@ export interface BrowserLeader {
 interface Stat {
   readonly parent: number
   readonly group: number
-  /** The task's `PF_*` flags. */
-  readonly flags: number
   /** Start time in clock ticks since boot: with the PID, it names one process. */
   readonly start: string
 }
@@ -96,38 +86,8 @@ function parseStat(text: string | undefined): Stat | undefined {
   return {
     parent: Number(fields[1]),
     group: Number(fields[2]),
-    flags: Number(fields[6]),
     start: fields[19] ?? "",
   }
-}
-
-/**
- * True when a process is already in exit, from its `status` and the `stat` of each of its threads,
- * where an unreadable one has exited: it is writing a core dump, or every thread left is inside
- * `do_exit`. The thread writing a dump is not in `do_exit` yet, so the dump is read from `status`.
- * A process whose main thread exited while another thread runs is not in exit.
- */
-export function inExit(status: string, threads: readonly (string | undefined)[]): boolean {
-  if (CORE_DUMPING.test(status)) return true
-  return threads.every(
-    (text) => text === undefined || ((parseStat(text)?.flags ?? 0) & LEAVING) !== 0,
-  )
-}
-
-/** Reads whether `pid` is in exit. A process or thread gone before its read has exited. */
-async function exiting(pid: number): Promise<boolean> {
-  const read = (path: string) => readFile(path, "latin1").catch(() => undefined)
-  const status = await read(`/proc/${pid}/status`)
-  const threads = await readdir(`/proc/${pid}/task`).catch(() => undefined)
-  if (status === undefined || threads === undefined) return true
-  const stats = await Promise.all(threads.map((task) => read(`/proc/${pid}/task/${task}/stat`)))
-  return inExit(status, stats)
-}
-
-/** Those of `pids` already in exit (see `inExit`), which end without a signal. */
-export async function exitingAmong(pids: readonly number[]): Promise<number[]> {
-  const leaving = await Promise.all(pids.map(exiting))
-  return pids.filter((_, index) => leaving[index])
 }
 
 function readNow(path: string): string | undefined {

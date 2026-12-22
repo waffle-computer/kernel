@@ -8,8 +8,8 @@ import {
   SUITE_TMPDIR_LAYOUT,
   SUPERVISOR_TMP_PREFIX,
 } from "../testing/browser-tmpdir.ts"
-import { exitingAmong } from "../testing/browser-processes.ts"
 import { ProcessHandle } from "../testing/pidfd.ts"
+import { exitingAmong, EXITING_MS, KILL_CONFIRM_MS } from "../testing/process-exit.ts"
 
 const PR_SET_CHILD_SUBREAPER = 36
 const WNOHANG = 1
@@ -55,16 +55,20 @@ function killAdopted(pid: number): void {
     handle.close()
   }
 }
-/** How long killed children get to stop running. */
-const RETIRE_MS = 5000
-/** How long children already in exit get to finish: only a guard against a hang. */
-const RETIRE_EXITING_MS = 40_000
 async function retireChildren(): Promise<void> {
   const started = Date.now()
+  let extended = false
   const overdue = async (owned: readonly number[]): Promise<boolean> => {
     const waited = Date.now() - started
-    if (waited < RETIRE_MS) return false
-    return waited >= RETIRE_EXITING_MS || (await exitingAmong(owned)).length < owned.length
+    if (waited < KILL_CONFIRM_MS) return false
+    if (waited >= EXITING_MS) return true
+    if ((await exitingAmong(owned)).length < owned.length) return true
+    if (extended) return false
+    extended = true
+    console.error(
+      `Browser descendants ${owned.join(", ")} are already exiting ${KILL_CONFIRM_MS} ms after SIGKILL; waiting until ${EXITING_MS} ms`,
+    )
+    return false
   }
   while (true) {
     while (libc.symbols.waitpid(-1, null, WNOHANG) > 0) {

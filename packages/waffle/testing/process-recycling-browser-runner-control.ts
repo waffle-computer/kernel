@@ -5,6 +5,7 @@ import {
   type GroupExitRound,
   type Signalled,
 } from "./browser-processes.js"
+import { EXITING_MS, KILL_CONFIRM_MS } from "./process-exit.js"
 
 type ResourceCloseEvent =
   | { kind: "started"; resource: { close(): Promise<void> } }
@@ -21,8 +22,6 @@ export type BrowserResourceOwner = {
   stopping?: Promise<void>
 }
 
-/** How long a SIGKILLed browser's processes get to stop running before teardown fails. */
-const KILL_CONFIRM_MS = 5000
 /**
  * How long the processes left in a browser's group after its leader exited get to exit on their
  * own before teardown fails. They cannot be proven to be the browser's, so they are never
@@ -30,14 +29,6 @@ const KILL_CONFIRM_MS = 5000
  * leader by several seconds.
  */
 const ORPHAN_EXIT_MS = 15_000
-/**
- * How long, from the start of the wait, processes already in exit get to finish once the grace or
- * the kill confirmation ends. They run no more of their own code, so this only guards against a
- * hang: a WebKit helper writing a core dump has outlived the grace in CI, and on a loaded host a
- * killed one can need seconds to end its last threads. A caller's `deadline`, such as the
- * lifecycle's cleanup fence, caps it; a process still in exit then fails teardown.
- */
-const EXITING_MS = 40_000
 /** How often the orphaned processes are read while teardown waits for them. */
 const ORPHAN_POLL_MS = 100
 

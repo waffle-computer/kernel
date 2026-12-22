@@ -6,7 +6,6 @@ import { chromium, firefox, webkit, type BrowserContext } from "playwright"
 import { closeWithinLimit } from "./browser-close.ts"
 import {
   describeProcesses,
-  inExit,
   launchTracked,
   LaunchedBrowserProcesses,
   leaderAt,
@@ -29,6 +28,7 @@ import {
 import { navigateTestPage } from "../testing/browser-navigation.ts"
 import { BrowserRunnerLifecycle } from "../testing/browser-runner-lifecycle.ts"
 import { ESRCH, ProcessHandle } from "../testing/pidfd.ts"
+import { exitingAmong, inExit, type ProcReader } from "../testing/process-exit.ts"
 import { ThreadHold } from "./support/thread-hold.ts"
 import { testCap } from "./subprocess-caps.ts"
 
@@ -926,7 +926,7 @@ dlopen("libc.so.6", { pthread_exit: { args: [FFIType.ptr], returns: FFIType.void
     // Threads waiting for a core dump sleep in do_exit with PF_POSTCOREDUMP, before PF_EXITING.
     expect(inExit(live, [task("I", PF_POSTCOREDUMP), task("Z", PF_EXITING)])).toBe(true)
     expect(inExit(live, [task("Z", PF_EXITING), task("I", PF_EXITING)])).toBe(true)
-    // A thread whose stat could not be read has exited.
+    // A thread that is gone has exited.
     expect(inExit(live, [undefined, task("I", PF_EXITING)])).toBe(true)
     expect(inExit(live, [])).toBe(true)
     expect(inExit(live, [task("Z", PF_EXITING), task("S", PF_FORKNOEXEC)])).toBe(false)
@@ -936,6 +936,42 @@ dlopen("libc.so.6", { pthread_exit: { args: [FFIType.ptr], returns: FFIType.void
     // Above the largest pid_max, so no process has it.
     const gone = 2 ** 22 + 1
     expect(await new LaunchedBrowserProcesses().exiting([process.pid, gone])).toEqual([gone])
+  })
+  /** `/proc` as a process in exit shows it, so only a failed read can make it count as running. */
+  const exitingProc: ProcReader = {
+    file: async (path) =>
+      path.endsWith("/status") ? "CoreDumping:\t0\n" : "7 (WPE) Z 1 7 7 0 -1 12 0 0",
+    directory: async () => ["7"],
+  }
+  const failing = (code: string) => async (): Promise<never> => {
+    throw Object.assign(new Error(code), { code })
+  }
+  test("a process whose state cannot be read counts as still running, and a gone one does not", async () => {
+    expect(await exitingAmong([7], { proc: exitingProc })).toEqual([7])
+    const { file, directory } = exitingProc
+    const threadFails = (code: string): ProcReader["file"] => {
+      const fail = failing(code)
+      return (path) => (path.endsWith("/stat") ? fail() : file(path))
+    }
+    const readers = (code: string): ProcReader[] => [
+      { file: failing(code), directory },
+      { file, directory: failing(code) },
+      { file: threadFails(code), directory },
+    ]
+    const found = (code: string) =>
+      Promise.all(readers(code).map((proc) => exitingAmong([7], { proc })))
+    expect(await found("EACCES")).toEqual([[], [], []])
+    expect(await found("EMFILE")).toEqual([[], [], []])
+    expect(await found("ENOENT")).toEqual([[7], [7], [7]])
+    expect(await found("ESRCH")).toEqual([[7], [7], [7]])
+  })
+  test("a read of a process's state that never finishes ends as still running", async () => {
+    // Only process 8's reads hang; process 7 is still reported.
+    const proc: ProcReader = {
+      ...exitingProc,
+      file: (path) => (path.startsWith("/proc/8/") ? never<string>() : exitingProc.file(path)),
+    }
+    expect(await exitingAmong([7, 8], { proc, limitMs: 50 })).toEqual([7])
   })
   test("the grace is a deadline: a pause past it cannot reach a later settled round", async () => {
     // The first round still runs; the poll pause is longer than the grace, so the settled second
