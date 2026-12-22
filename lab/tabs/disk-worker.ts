@@ -134,7 +134,7 @@ function back(): void {
 }
 function fail(error: unknown): void {
   if (error instanceof SiteCleared) return tell(DiskNews.CLEARED)
-  tell(DiskNews.FAILED, { error: String((error as Error).stack ?? error) })
+  tell(DiskNews.FAILED, { error: `${String(error)} ${(error as Error).stack ?? ""}` })
 }
 addEventListener("message", ({ data }: MessageEvent<ToDisk>) => {
   if ("lineUp" in data) {
