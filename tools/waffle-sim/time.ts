@@ -38,7 +38,10 @@ export function dateFor(actor: ActorHost): typeof Date {
 
 export function performanceFor(actor: ActorHost): object {
   return {
-    timeOrigin: EPOCH_MS + actor.bornAt / TICKS_PER_MS,
+    /** Read late: an actor is born when it boots, after its globals are made. */
+    get timeOrigin(): number {
+      return EPOCH_MS + actor.bornAt / TICKS_PER_MS
+    },
     now: () => {
       actor.enter("performance.now")
       return (actor.now - actor.bornAt) / TICKS_PER_MS

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
 import { UnlistedGlobalError } from "../allowlist.ts"
+import { TICKS_PER_MS } from "../events.ts"
 import { buildProgram } from "../program.ts"
 import { Verdict } from "../trace.ts"
 import { simulate, testProgram } from "./simulate.ts"
@@ -49,6 +50,23 @@ test("a program sees a browser: no Bun, no process, and only virtual time", asyn
       now: Date.UTC(2026, 0, 1),
       elapsed: 0,
     })
+  })
+})
+
+test("the clocks of an actor that starts later agree", async () => {
+  await simulate(async (world) => {
+    const first = world.spawn("page", counter)
+    await world.call(first, "clocks", (program) => program.clocks())
+    await new Promise<void>((resolve) => {
+      world.schedule("later", 5_000 * TICKS_PER_MS, resolve)
+    })
+    world.kill(first)
+    const restarted = world.spawn("page", counter)
+    const later = Date.UTC(2026, 0, 1) + 5_000
+    expect(await world.call(restarted, "clocks", (program) => program.clocks())).toEqual([
+      later,
+      later,
+    ])
   })
 })
 
