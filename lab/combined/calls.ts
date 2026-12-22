@@ -362,7 +362,10 @@ export class CombinedCalls implements Calls<Task> {
     const { kernel, files } = this
     const file = kernel.file(p.slot, fd)
     if (file < 0) return -EBADF
-    if (!isStored(kernel.fileWord(file, F.Kind))) return -ESPIPE
+    const kind: FileKind = kernel.fileWord(file, F.Kind)
+    if (!isStored(kind)) return -ESPIPE
+    // As on Linux, `/dev/null` and the like stay at 0.
+    if (kind === FileKind.Device) return 0
     const handle = kernel.fileWord(file, F.Object)
     const base = this.seekBase(handle, whence)
     if (base + offset < 0) return -EINVAL
