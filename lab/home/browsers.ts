@@ -1,16 +1,23 @@
 /** Build the lab, serve it with cross-origin isolation, and open it in one engine. */
 import { mkdtemp, rm } from "node:fs/promises"
-import { loadavg } from "node:os"
+import { homedir, loadavg } from "node:os"
 
 const HERE = import.meta.dir
-const PROGRAMS = "/work/reports/waffle-speed/harness-scoreboard/.cache/programs/programs-v0.0.43"
-const PLAYWRIGHT = "/work/projects/platform/node_modules/.bun/playwright-core@1.63.0/node_modules/playwright-core/index.mjs"
+const PROGRAMS = process.env.LAB_PROGRAMS ?? "/work/reports/waffle-speed/harness-scoreboard/.cache/programs/programs-v0.0.43"
+const PLAYWRIGHT = process.env.LAB_PLAYWRIGHT ?? "/work/projects/platform/node_modules/.bun/playwright-core@1.63.0/node_modules/playwright-core/index.mjs"
 const CACHE = "/work/cache/ms-playwright"
-export const ENGINES = {
+const MAC_CACHE = `${homedir()}/Library/Caches/ms-playwright`
+const LINUX = {
   chromium: `${CACHE}/chromium_headless_shell-1260/chrome-headless-shell-linux64/chrome-headless-shell`,
   firefox: `${CACHE}/firefox-1572/firefox/firefox`,
   webkit: `${CACHE}/webkit-2388/pw_run.sh`,
 } as const
+const MAC = {
+  chromium: `${MAC_CACHE}/chromium_headless_shell-1255/chrome-headless-shell-mac-arm64/chrome-headless-shell`,
+  firefox: `${MAC_CACHE}/firefox-1572/firefox/Nightly.app/Contents/MacOS/firefox`,
+  webkit: `${MAC_CACHE}/webkit-2388/pw_run.sh`,
+} as const
+export const ENGINES = process.platform === "darwin" ? MAC : LINUX
 export type Engine = keyof typeof ENGINES
 const ISOLATED = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" }
 
