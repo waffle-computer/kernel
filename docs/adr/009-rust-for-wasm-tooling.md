@@ -46,8 +46,8 @@ them regardless.
     runtime's module graph never names it, so no page downloads it.
   - The crate's `prepare` feature adds the second set of entry points. The companion entry point is
     always built, so no feature selection leaves a driver that does nothing.
-  - The companion build uses fat LTO and one codegen unit, which removes 41 KB of its gzip size. The
-    prepare build doesn't shrink with them, so it keeps the default release profile.
+  - Both use the default release profile. Fat LTO takes another 33 KB off the companion build's gzip
+    size, but the first cold fork of dash in Chromium then took about 20 ms longer.
 - **Memory.** Unlike the network module (ADR 005), each Wasm build needs a real
   `WebAssembly.Memory` large enough for an input binary and its output. That memory is not shared,
   has a fixed declared maximum, and the page ledger records it at that maximum
