@@ -52,10 +52,12 @@ kernel.createHost = (worker) => {
   kernel.setProc(slot, P.Gid, LIBC_USER)
   return slot
 }
-// Every test starts in `/` and writes there, also where programs run as an ordinary user.
+// Every test starts in `/` and writes there or in `/tmp`, also where programs run as an ordinary user.
 host.files.actFor(0, 0)
-const opened = host.files.chmod(ROOT_INO, "/", 0o777)
-if (opened !== 0) throw new Error(`cannot open / for everybody: ${opened}`)
+for (const [folder, mode] of [["/", 0o777], ["/tmp", 0o1777]] as const) {
+  const opened = host.files.chmod(ROOT_INO, folder, mode)
+  if (opened !== 0) throw new Error(`cannot open ${folder} for everybody: ${opened}`)
+}
 const text = new TextDecoder()
 let out = ""
 let err = ""
