@@ -28,6 +28,8 @@ const MAX_FILES = 4096
 /** How much data costs as much of a program's turn as one call. */
 const BYTES_PER_CALL = 16384
 const MAX_PROCESSES = 4096
+/** WebKit runs no timer in a Worker while port messages keep coming, so this often a turn goes through a timer. */
+const TIMER_TURN_MS = 50
 const EXEC_BITS = 0o111
 const UNCATCHABLE = SIGNAL_BIT[Signal.KILL]! | SIGNAL_BIT[Signal.STOP]!
 const DISCARDED_BY_DEFAULT = new Set<number>([Signal.CHLD, Signal.CONT, Signal.URG, Signal.WINCH, Signal.STOP, 20, 21, Signal.TTOU])
@@ -122,6 +124,7 @@ export class Kernel implements Calls<Proc> {
   /** Programs that go on after a turn of the event loop. */
   private readonly nextTurn: (() => void)[] = []
   private turnStart = performance.now()
+  private timerTurn = performance.now()
   private readonly turns = new MessageChannel()
 
   constructor(private readonly options: Options) {
@@ -149,8 +152,18 @@ export class Kernel implements Calls<Proc> {
   }
   private later(resume: () => void): void {
     if (this.nextTurn.push(resume) > 1) return
-    if (this.options.askTurn) this.options.askTurn(() => this.turn())
-    else this.turns.port2.postMessage(0)
+    if (this.options.askTurn) {
+      this.options.askTurn(() => this.turn())
+      return
+    }
+    if (performance.now() - this.timerTurn < TIMER_TURN_MS) {
+      this.turns.port2.postMessage(0)
+      return
+    }
+    setTimeout(() => {
+      this.timerTurn = performance.now()
+      this.turn()
+    }, 0)
   }
   private wait(p: Proc): Promise<void> {
     this.counters.suspends++

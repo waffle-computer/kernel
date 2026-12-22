@@ -85,8 +85,8 @@ function abuse(list: readonly Raw[]): void {
   table(["Script"].concat(runs.map(name)), first.faults.map((fault: Row, i: number) => [`\`${fault.script.replaceAll("|", "\\|")}\``].concat(runs.map(({ r }) => (r.faults[i].right ? "right" : `wrong: ${r.faults[i].out}`)))))
   console.log("Ctrl-C to the end of the program, milliseconds:\n")
   table(["Program"].concat(runs.map(name)), Object.keys(first.interrupts).map((key) => [key].concat(runs.map(({ r }) => `${r.interrupts[key].status}, ${ms(r.interrupts[key].ms)}`))))
-  console.log("Beside a program that never stops, milliseconds: a neighbour's `clear` median, its longest, and the longest a page message waited.\n")
-  table(["Program"].concat(runs.map(name)), first.neighbours.map((n: Row, i: number) => [n.guest].concat(runs.map(({ r }) => `${ms(median(r.neighbours[i].runsMs))}, ${ms(r.neighbours[i].longestMs)}, ${ms(r.neighbours[i].turnMs)}`))))
+  console.log("Beside a program that never stops, milliseconds: a neighbour's `clear` median, its longest, the longest a page message waited, and the latest a timer fired.\n")
+  table(["Program"].concat(runs.map(name)), first.neighbours.map((n: Row, i: number) => [n.guest].concat(runs.map(({ r }) => `${ms(median(r.neighbours[i].runsMs))}, ${ms(r.neighbours[i].longestMs)}, ${ms(r.neighbours[i].turnMs)}, ${r.neighbours[i].timerLateMs === undefined ? "not measured" : ms(r.neighbours[i].timerLateMs)}`))))
   console.log("Growing a program's memory:\n")
   table(["Engine", "MiB", "Printed", "Status", "ms"], list.flatMap((f) => f.rows.filter((r) => r.mib).map((r) => [f.engine, String(r.mib), String(r.out).trim(), String(r.status), ms(r.ms)])))
 }

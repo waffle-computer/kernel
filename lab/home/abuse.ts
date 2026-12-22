@@ -6,6 +6,7 @@ import { Life, Tty } from "./proc.ts"
 import { sh } from "./shell.ts"
 
 const NEIGHBOUR_RUNS = 100
+const TIMER_MS = 10
 const CTRL_C = new Uint8Array([3])
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -33,6 +34,8 @@ export interface Neighbour {
   readonly longestMs: number
   /** The longest time that a message from the page would have waited. */
   readonly turnMs: number
+  /** The latest that a timer of 10 ms fired. */
+  readonly timerLateMs: number
 }
 
 async function launch(kernel: Kernel, argv: readonly string[], tty: Tty): Promise<number> {
@@ -45,6 +48,12 @@ async function neighbour(kernel: Kernel, guest: string): Promise<Neighbour> {
   const pid = guest === "none" ? undefined : await launch(kernel, ["/usr/bin/guest", guest], tty)
   const runsMs: number[] = []
   let turnMs = 0
+  let timerLateMs = 0
+  for (let i = 0; i < 10; i++) {
+    const asked = performance.now()
+    await sleep(TIMER_MS)
+    timerLateMs = Math.max(timerLateMs, performance.now() - asked - TIMER_MS)
+  }
   for (let i = 0; i < NEIGHBOUR_RUNS; i++) {
     const asked = performance.now()
     await new Promise((resolve) => {
@@ -63,7 +72,7 @@ async function neighbour(kernel: Kernel, guest: string): Promise<Neighbour> {
   if (pid !== undefined) kernel.killFromHost(pid, Signal.KILL)
   await sleep(20)
   if (kernel.processCount !== 0) throw new Error(`not dead: ${kernel.describe()}`)
-  return { guest, runsMs, longestMs: Math.max(...runsMs), turnMs }
+  return { guest, runsMs, longestMs: Math.max(...runsMs), turnMs, timerLateMs }
 }
 
 /** Type Ctrl-C at a terminal whose foreground program loops forever. */
