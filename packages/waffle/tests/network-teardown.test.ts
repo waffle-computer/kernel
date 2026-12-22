@@ -83,6 +83,8 @@ const transports: readonly Transport[] = [
   ],
 ]
 
+const namedTransports = transports.map((transport) => [transport[0], transport] as const)
+
 /** Listen for every transport with `accept` as the page's own code. */
 function listenRaw(namespace: NetNamespace, accept: (server: LoopbackSocket) => void): void {
   const listener = { owner: KEY, handle: 1 }
@@ -390,9 +392,9 @@ test("a closing socket tells every wait on a listener, also after one throws", (
     expect(listener.backlogWaiterCount()).toBe(0)
   }))
 
-test.each(transports)(
+test.each(namedTransports)(
   "%s listener's observer that throws is reported, and its client stays connected",
-  (...transport) =>
+  (_name, transport) =>
     scope(async (own) => {
       const namespace = await NetNamespace.create()
       own(() => namespace.dispose())
@@ -488,9 +490,9 @@ test("a client reads what a listener sent and ended inside its accept", () =>
     }
   }))
 
-test.each(transports)(
+test.each(namedTransports)(
   "%s socket that connects again inside its own connect gets EALREADY",
-  (...transport) =>
+  (_name, transport) =>
     scope(async (own) => {
       const namespace = await NetNamespace.create()
       own(() => namespace.dispose())
