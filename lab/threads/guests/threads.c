@@ -922,13 +922,16 @@ static int waits_handled(void) {
 
 // Calls of several megabytes give way in the middle. If the descriptor means another file from then on, the rest still belongs to the first.
 #define LEAST_MUCH (2 << 20)
-#define MOST_MUCH (16 << 20)
+#define MOST_MUCH (8 << 20)
+// The turn of a program is about this long. A write that begins at the end of one is cut, also where one Worker runs all threads.
+#define MOST_WORK_MS 12
 #define ROUNDS 60
 struct mover {
   const char *name;
   ssize_t (*move)(int fd, size_t size);
   int fd;
   size_t size;
+  int work_ms;
   ssize_t result;
 };
 static char *much;
@@ -937,6 +940,7 @@ static ssize_t much_written(int fd, size_t size) { return write(fd, much, size);
 static ssize_t much_placed(int fd, size_t size) { return pwrite(fd, much, size, 0); }
 static void *moves_much(void *argument) {
   struct mover *mover = argument;
+  for (double until = now(CLOCK_MONOTONIC) + mover->work_ms; now(CLOCK_MONOTONIC) < until;) continue;
   mover->result = mover->move(mover->fd, mover->size);
   atomic_store(&is_over, 1);
   return NULL;
@@ -984,6 +988,7 @@ static int moves_cut(void) {
     int is_cut = 0, wrong = 0;
     movers[i].size = LEAST_MUCH;
     for (int round = 0; round < ROUNDS && !is_cut; round++) {
+      movers[i].work_ms = round % MOST_WORK_MS;
       is_cut = move_once(&movers[i], &wrong);
       if (movers[i].size < MOST_MUCH) movers[i].size *= 2;
     }
