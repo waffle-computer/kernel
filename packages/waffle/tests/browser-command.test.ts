@@ -244,7 +244,13 @@ for (const mode of Object.keys(stopReasons) as ContainedMode[])
 /** Adopted by the supervisor once its suite exits. It ends itself if nothing else does. */
 const adoptedBrowser = `setTimeout(() => {}, ${HANG_CAP_MS})`
 
-type Hold = (pid: number, supervisor: Bun.Subprocess) => Promise<ThreadHold>
+type Step = (supervisor: Bun.Subprocess) => void | Promise<void>
+
+/** What a test does to a supervised run right before and after its browser is held. */
+interface Steps {
+  readonly before?: Step
+  readonly after?: Step
+}
 
 /** What a supervised run started, captured while its files are known to be readable. */
 interface Started {
@@ -275,11 +281,25 @@ async function endRun(supervisor: Bun.Subprocess, started: Started): Promise<voi
   if (left.length) throw Error(`supervised processes remain: ${left.join(", ")}`)
 }
 
+/** A handle for `pid` if it still is a process of the run in `root`, which its `PROBE` names. */
+function openOwned(pid: number, root: string): ProcessHandle | undefined {
+  const handle = ProcessHandle.open(pid)
+  if (!handle) return undefined
+  try {
+    const environment = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0")
+    if (environment.includes(`PROBE=${root}`)) return handle
+  } catch {
+    // It has exited since.
+  }
+  handle.close()
+  return undefined
+}
+
 /**
- * Runs a supervised suite whose detached browser `hold` keeps from finishing its exit, and expects
- * the supervisor to wait for it. Whatever fails, nothing it started is left when it settles.
+ * Runs a supervised suite whose detached browser is kept from finishing its exit, and expects the
+ * supervisor to wait for it. Whatever fails, nothing it started is left when it settles.
  */
-async function retireHeldBrowser(root: string, hold: Hold): Promise<void> {
+async function retireHeldBrowser(root: string, steps: Steps = {}): Promise<void> {
   const suite = join(root, "suite.ts")
   writeFileSync(
     suite,
@@ -307,18 +327,21 @@ process.exit(0)
   )
   const log = { text: "" }
   const started: Started = { processes: [], directories: [] }
+  const logged = collect(child.stderr, log)
+  const settled = logged.catch(() => {})
   try {
-    const logged = collect(child.stderr, log)
     const extended = (): boolean => log.text.includes("are already exiting")
     // The suite writes this file last.
     const browser = await waitForPidFile(join(root, "browser"), CHILD_LIMIT_MS)
     started.directories = readFileSync(join(root, "scratch"), "utf8").split("\n")
     for (const pid of [browser, await waitForPidFile(join(root, "suite"), 0)]) {
-      const handle = ProcessHandle.open(pid)
+      const handle = openOwned(pid, root)
       if (handle) started.processes.push(handle)
     }
-    const held = await hold(browser, child)
+    await steps.before?.(child)
+    const held = await ThreadHold.any(browser)
     started.held = held
+    await steps.after?.(child)
     writeFileSync(join(root, "go"), "")
     while (!extended() && !ended(child)) await Bun.sleep(10)
     // It waits only because the browser is in exit, with one dead thread left to collect.
@@ -329,6 +352,7 @@ process.exit(0)
     expect(log.text).not.toContain("Browser descendants remain")
   } finally {
     await endRun(child, started)
+    await settled
   }
 }
 /** Appends what `stream` prints to `log` as it arrives. */
@@ -350,7 +374,7 @@ linuxTest(
   async () => {
     const root = mkdtempSync(join(tmpdir(), "wc-"))
     try {
-      await retireHeldBrowser(root, (pid) => ThreadHold.any(pid))
+      await retireHeldBrowser(root)
       await expectRetired(root, readPidFile(join(root, "browser")))
     } finally {
       rmSync(root, { recursive: true, force: true })
@@ -360,40 +384,52 @@ linuxTest(
 )
 
 /** Each way the run can fail once its browser is up, and the error that must come through. */
-const heldFailures: Record<string, { hold: (root: string) => Hold; error: string }> = {
+const heldFailures: Record<string, { steps: (root: string) => Steps; error: string }> = {
   "the browser cannot be traced": {
-    hold: () => async () => {
-      throw new Error("tracing denied")
-    },
+    steps: () => ({
+      before() {
+        throw new Error("tracing denied")
+      },
+    }),
     error: "tracing denied",
   },
+  "a step fails while the browser is held": {
+    steps: () => ({
+      after() {
+        throw new Error("step failed")
+      },
+    }),
+    error: "step failed",
+  },
   "the suite cannot be told to stop": {
-    hold: (root) => async (pid) => {
-      const held = await ThreadHold.any(pid)
-      symlinkSync(join(root, "missing", "go"), join(root, "go"))
-      return held
-    },
+    steps: (root) => ({
+      after: () => symlinkSync(join(root, "missing", "go"), join(root, "go")),
+    }),
     error: "ENOENT",
   },
   "the supervisor is killed": {
-    hold: () => async (pid, supervisor) => {
-      const held = await ThreadHold.any(pid)
-      supervisor.kill("SIGKILL")
-      await supervisor.exited
-      return held
-    },
+    steps: () => ({
+      async after(supervisor) {
+        supervisor.kill("SIGKILL")
+        await supervisor.exited
+      },
+    }),
     error: "expect(received).toEqual(expected)",
   },
 }
-for (const [name, { hold, error }] of Object.entries(heldFailures))
+for (const [name, { steps, error }] of Object.entries(heldFailures))
   linuxTest(
     `a supervised suite and its browser are retired when ${name}`,
     async () => {
       const root = mkdtempSync(join(tmpdir(), "wc-"))
       const supervisors: Bun.Subprocess[] = []
-      const failing: Hold = (pid, supervisor) => {
-        supervisors.push(supervisor)
-        return hold(root)(pid, supervisor)
+      const { before, after } = steps(root)
+      const failing: Steps = {
+        before(supervisor) {
+          supervisors.push(supervisor)
+          return before?.(supervisor)
+        },
+        after,
       }
       try {
         // Awaited here because the test's own limit cannot end a wait inside `expect().rejects`.
