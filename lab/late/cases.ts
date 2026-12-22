@@ -96,6 +96,10 @@ const lookSoon = async (shelf: Shelf): Promise<void> => {
   await pause(SLOW_MS / 2)
   shelf.machine.look()
 }
+/**
+ * The shell says "Killed" or "Terminated" only when `wait` itself hears of the end first. With a quick end the command before
+ * it does, on Linux too. So the cases do not look at that word.
+ */
 /** Not where programs park: there the prototype starts only programs of the system image with `posix_spawn`. */
 export const FROM_FILE = "posix_spawn of a program from a file"
 export const CASES: readonly Case[] = [
@@ -116,7 +120,7 @@ export const CASES: readonly Case[] = [
   ["removed on the way", slowly, "cat a & late nap 100 -- rm a; wait $!; echo $?", { out: "1\n", err: "cat: a: No such file or directory\n", asked: ["1"] }],
   ["replaced on the way", slowly, "cat a & echo new >b; late nap 100 -- mv b a; wait $!; cat a", { out: "new\nnew\n", asked: ["1"] }],
   ["written on the way", slowly, "cat a & late nap 100; echo new >a; wait $!; cat a", { out: "new\nnew\n", asked: ["1"] }],
-  ["the program ends", slowly, "cat a & p=$!; late nap 100; kill $p; wait $p; echo $?", { out: "143\n", asked: ["1"], aborted: ["1"], err: "Terminated\n" }, lookSoon],
+  ["the program ends", slowly, "cat a & p=$!; late nap 100; kill $p; wait $p 2>/dev/null; echo $?", { out: "143\n", asked: ["1"], aborted: ["1"] }, lookSoon],
   ["it ends and another one comes", slowly, "cat a & p=$!; late nap 100; kill $p; late nap 200; cat a", { out: HELLO, asked: ["1", "1"], aborted: ["1"] }, lookSoon],
   ["one of two ends", slowly, "cat a & p=$!; cat a & late nap 100; kill $p; wait", { out: HELLO, asked: ["1"], aborted: [] }, lookSoon],
   ["a handler runs, and open goes on", slowly, "late ring a 100 again", { out: "1 hello\n", asked: ["1"] }],
@@ -143,7 +147,7 @@ export const CASES: readonly Case[] = [
   ["the parent ends in posix_spawn", async (s) => {
     s.delayMs = SLOW_MS
     await s.file("/work/in", HELLO)
-  }, "late spawn /usr/bin/cat once in & p=$!; late nap 100; kill $p; wait $p; echo $?", { out: "143\n", err: "Terminated\n", asked: ["1"], aborted: ["1"] }, lookSoon],
+  }, "late spawn /usr/bin/cat once in & p=$!; late nap 100; kill $p; wait $p 2>/dev/null; echo $?", { out: "143\n", asked: ["1"], aborted: ["1"] }, lookSoon],
   ["names that come", (s) => s.names.set("/later/a", HELLO), "cat /later/a; cat /later/a; cat /later/b; [ -e /later/c ] || echo none; cat /later/b/d", {
     out: "hello\nhello\nnone\n", err: "cat: /later/b: No such file or directory\ncat: /later/b/d: No such file or directory\n", asked: ["/later/a", "/later/b", "/later/c", "/later/b"],
   }],

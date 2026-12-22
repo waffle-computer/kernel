@@ -143,7 +143,7 @@ export const VOLUME_CASES: readonly VolumeCase[] = [
     await t.sh("echo x >/proc/self/stat", "", "/usr/bin/dash: 1: cannot create /proc/self/stat: Permission denied\n")
   }],
   ["other processes in /proc", async (t) => {
-    await t.sh("late nap 5000 & p=$!; late nap 50; cat /proc/$p/comm; late target /proc/$p/exe; kill -9 $p; wait $p; [ -e /proc/$p ] || echo gone", "late\n/usr/bin/late\ngone\n", "Killed\n")
+    await t.sh("late nap 5000 & p=$!; late nap 50; cat /proc/$p/comm; late target /proc/$p/exe; kill -9 $p; wait $p 2>/dev/null; [ -e /proc/$p ] || echo gone", "late\n/usr/bin/late\ngone\n")
   }],
   ["a working directory in /proc", async (t) => {
     await t.sh("cd /proc/self; cat comm; cd fd; [ -e 0 ] && echo there; cd ../../..; pwd -P; ls -d proc; cd /proc; cd sys/kernel; cat osrelease; late where ../../self/cwd/..", "dash\nthere\n/\nproc\n6.18.0-waffle\n/proc/sys\n")
