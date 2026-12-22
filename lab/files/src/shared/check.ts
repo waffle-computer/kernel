@@ -151,6 +151,12 @@ function inspect(store: SharedStore): string[] {
     if (dropped) waiting++
     if (!pagesSeen.has(page) && !freePages.has(page) && !dropped) say(`page ${page} lost`)
   }
+  let again = 0
+  for (let page = w[Head.PAGE_AGAIN]!; page !== 0 && again <= at.pages; page = w[at.pageTable + page * P.WORDS + P.AGAIN]!, again++) {
+    if (w[at.pageTable + page * P.WORDS + P.STATE] !== (PageState.DIRTY | PageState.DROPPED) || !dirtyPages.has(page)) say(`page ${page} is not one to take again`)
+  }
+  const unused = Array.from(dirtyPages).filter((page) => (w[at.pageTable + page * P.WORDS + P.STATE]! & PageState.DROPPED) !== 0).length
+  if (again !== unused) say(`${again} pages to take again, want ${unused}`)
   const left = at.pages - 1 - pagesSeen.size - waiting
   if (w[Head.PAGES_LEFT] !== left) say(`${w[Head.PAGES_LEFT]} pages left, want ${left}`)
   if (w[Head.DIRTY_PAGE_COUNT] !== dirtyPages.size) say(`${w[Head.DIRTY_PAGE_COUNT]} dirty pages, list has ${dirtyPages.size}`)

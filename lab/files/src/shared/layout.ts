@@ -45,6 +45,8 @@ export const Head = {
   FAILED: 44,
   /** The longest flush, in microseconds. */
   FLUSH_MAX_US: 45,
+  /** Pages on the dirty list that no file has any more. New contents take these first. */
+  PAGE_AGAIN: 46,
   /** One word per Worker number: 1 once that Worker may change nothing more. */
   RETIRED: 64,
   /** One request per Worker number for pages that are only on disk. A Worker waits for its answer, so one is enough. */
@@ -110,7 +112,9 @@ export const PageField = {
    */
   PLACE: 4,
   /** Above 0 when it was used again after it came: then it stays once when others leave memory. Only a hint, set without the lock. */
-  USED: 5, WORDS: 8,
+  USED: 5,
+  /** Next page of the list `PAGE_AGAIN`. */
+  AGAIN: 6, WORDS: 8,
 } as const
 export const PageState = {
   /** On the dirty list. */

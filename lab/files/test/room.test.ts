@@ -186,3 +186,20 @@ test("small changes go on during a long flush while another program writes thous
   expect(made).toBeGreaterThan(20_000)
   expect(check(busy)).toEqual([])
 })
+
+test("a program that writes the same pages again and again needs no more of them", () => {
+  const { store, write } = crowded(1024)
+  const h = write("/same", 4, 1)
+  store.sync()
+  store.onSync = () => {
+    throw new Error("a commit was needed")
+  }
+  const left = store.w[Head.PAGES_LEFT]!
+  for (let i = 0; i < 2000; i++) expect(store.write(h, new Uint8Array(3 * PAGE).fill(i), 100)).toBe(3 * PAGE)
+  for (let i = 0; i < 2000; i++) store.close(write("/new-each-time", 2, i))
+  expect(left - store.w[Head.PAGES_LEFT]!).toBeLessThan(20)
+  expect(check(store)).toEqual([])
+  const into = new Uint8Array(3 * PAGE)
+  expect(store.read(h, into, 100)).toBe(3 * PAGE)
+  expect(into.every((b) => b === (1999 & 255))).toBe(true)
+})

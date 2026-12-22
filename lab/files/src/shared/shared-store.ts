@@ -470,18 +470,36 @@ export class SharedStore implements Store {
     this.takenSince = commits
     this.spared = this.taken + count > modest(this.at) ? setAside(this.at) : 0
   }
+  /** A page for contents, or for a map when `index` is -1. */
   private newPage(ino: number, index: number): number {
-    if (this.durable && this.w[Head.PAGES_LEFT]! <= keptForLoads(this.at) + this.spared) return 0
-    const page = this.take(Head.PAGE_FREE, Head.PAGE_HIGH, this.at.pageTable, P.WORDS, this.at.pages, P.NEXT)
+    const page = (index < 0 ? 0 : this.pageAgain()) || this.freshPage()
     if (page === 0) return 0
-    this.set(Head.PAGES_LEFT, this.w[Head.PAGES_LEFT]! - 1)
     const r = this.at.pageTable + page * P.WORDS
-    this.set(r + P.STATE, 0)
     this.set(r + P.INODE, ino)
     this.set(r + P.INDEX, index)
     this.set(r + P.PLACE, 0)
     this.w[r + P.USED] = 0
+    return page
+  }
+  private freshPage(): number {
+    if (this.durable && this.w[Head.PAGES_LEFT]! <= keptForLoads(this.at) + this.spared) return 0
+    const page = this.take(Head.PAGE_FREE, Head.PAGE_HIGH, this.at.pageTable, P.WORDS, this.at.pages, P.NEXT)
+    if (page === 0) return 0
+    this.set(Head.PAGES_LEFT, this.w[Head.PAGES_LEFT]! - 1)
+    this.set(this.at.pageTable + page * P.WORDS + P.STATE, 0)
     this.taken++
+    return page
+  }
+  /**
+   * An unsaved page that was replaced or cut off. It is still on the dirty list and stays there. Without this, a
+   * program that writes the same pages over and over would fill the cache with pages that nobody has any more.
+   */
+  private pageAgain(): number {
+    const page = this.w[Head.PAGE_AGAIN]!
+    if (page === 0) return 0
+    const r = this.at.pageTable + page * P.WORDS
+    this.set(Head.PAGE_AGAIN, this.w[r + P.AGAIN]!)
+    this.set(r + P.STATE, PageState.DIRTY)
     return page
   }
 
@@ -507,10 +525,12 @@ export class SharedStore implements Store {
     const w = this.w
     const r = this.at.pageTable + page * P.WORDS
     const state = w[r + P.STATE]!
-    if ((state & (PageState.DIRTY | PageState.FROZEN)) !== 0) {
-      this.set(r + P.STATE, state | PageState.DROPPED)
-      return
+    if (state !== 0) this.set(r + P.STATE, state | PageState.DROPPED)
+    if ((state & PageState.DIRTY) !== 0) {
+      this.set(r + P.AGAIN, w[Head.PAGE_AGAIN]!)
+      this.set(Head.PAGE_AGAIN, page)
     }
+    if (state !== 0) return
     this.set(r + P.PLACE, 0)
     this.set(r + P.NEXT, w[Head.PAGE_FREE]!)
     this.set(Head.PAGE_FREE, page)
@@ -1010,7 +1030,8 @@ export class SharedStore implements Store {
    */
   private readonly replaced: number[] = []
   private freeReplaced(): void {
-    for (const page of this.replaced) this.freePage(page)
+    // The last one freed is the first one taken: like this, pages that lay in a row do so again.
+    for (let i = this.replaced.length - 1; i >= 0; i--) this.freePage(this.replaced[i]!)
     this.replaced.length = 0
   }
 

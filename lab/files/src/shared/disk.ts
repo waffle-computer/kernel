@@ -408,6 +408,7 @@ export class SharedDisk {
     }
     w[Head.DIRTY_PAGES] = END
     w[Head.DIRTY_PAGE_COUNT] = 0
+    w[Head.PAGE_AGAIN] = 0
     // The list is newest first. Turned round, what was written in a row gets blocks in a row.
     return copies.reverse()
   }
