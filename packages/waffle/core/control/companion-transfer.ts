@@ -20,14 +20,17 @@ export const MAX_COMPANION_BYTES = 256 * 1024 * 1024
 /** Default bounded deadline (ms) for pre-reserve companion preparation before returning `-EAGAIN`. */
 export const COMPANION_PREPARE_DEADLINE_MS = 60_000
 
-/** What the Worker's deadline keeps for hearing of a failed download, or for building with the file. */
-const AFTER_DOWNLOAD_MS = 15_000
+/**
+ * Headroom, not a guarantee. The Worker's clock starts before the page hears of its request, so
+ * the Worker still gives up first when the page takes longer than this to get to it.
+ */
+const DOWNLOAD_HEADROOM_MS = 15_000
 
 /**
- * How long the page waits for `wafflify.wasm`, its automatic retry included. It ends before the
- * deadline of the Worker that started the download, which would otherwise leave without a reason.
+ * How long the page waits for `wafflify.wasm`, its automatic retry included. It is shorter than
+ * the deadline of the Worker that started the download, which would leave without a reason.
  */
-export const COMPANION_DOWNLOAD_LIMIT_MS = COMPANION_PREPARE_DEADLINE_MS - AFTER_DOWNLOAD_MS
+export const COMPANION_DOWNLOAD_LIMIT_MS = COMPANION_PREPARE_DEADLINE_MS - DOWNLOAD_HEADROOM_MS
 
 /** Header Int32 word offsets in the 64 KiB `companionTransfer` SharedArrayBuffer. */
 export const CompanionTransferWord = objectFreeze({

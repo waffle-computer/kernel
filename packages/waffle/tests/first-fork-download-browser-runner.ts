@@ -5,6 +5,7 @@ import { RuntimeFileFailure } from "../core/control/runtime-file-error.js"
 import { Signal } from "../proc/types.js"
 import { buildFirstForkGuest } from "./fixtures/first-fork-guest.js"
 import {
+  DRIVER,
   FORKED_CHILD_STATUS,
   STALLED,
   StallEnd,
@@ -16,7 +17,6 @@ import { engines, runIsolatedPages } from "./isolated-page-runner.js"
 import { runtimeHostRoutes } from "./runtime-host-sources.js"
 
 // What the page and the guest see when the first fork's driver does not download, per engine.
-const DRIVER = "/wafflify.wasm"
 const WASM_HEADERS = { "Content-Type": "application/wasm" }
 const CACHEABLE = { "Cache-Control": "public, max-age=3600" }
 const EMPTY_MODULE = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])
@@ -280,7 +280,9 @@ const runForks = (page: Page, forkPlan: ForkPlan) =>
 
 /** Runs one case, and describes what went wrong. */
 async function wrongIn(page: Page, url: string, expected: Case): Promise<string[]> {
-  const { name, batches, stall, codes, failures } = expected
+  const { name, batches, codes, failures } = expected
+  const partway = expected.answers[0] === Answer.STALL
+  const stall = expected.stall && { end: expected.stall, partway }
   start(expected.answers)
   const seen = { ...(await runForks(page, { batches, stall, observe: true })), requests }
   const reported = failures.map((failure) => ({ url: new URL(DRIVER, url).href, ...failure }))

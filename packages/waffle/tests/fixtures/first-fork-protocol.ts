@@ -2,6 +2,8 @@ import type { RuntimeFileFailure } from "../../core/control/runtime-file-error.j
 
 export const FORKED_CHILD_STATUS = 77
 
+export const DRIVER = "/wafflify.wasm"
+
 /** The server answers this once the current case's stalled answer is under way. */
 export const STALLED = "/stalled"
 
@@ -20,8 +22,12 @@ export interface ForkPlan {
   readonly batches: readonly (readonly number[])[]
   /** Listen with `onError`. */
   readonly observe: boolean
-  /** The first download stalls, and ends this way once all of the first batch wait for it. */
-  readonly stall?: StallEnd
+  /** The first download stalls, and ends once all of the first batch wait for it. */
+  readonly stall?: {
+    readonly end: StallEnd
+    /** The server sends headers and half of the file first. */
+    readonly partway: boolean
+  }
 }
 
 /** What one page heard about a file that failed to load. */

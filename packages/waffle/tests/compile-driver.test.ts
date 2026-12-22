@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, jest, mock, spyOn, test } from "bun:test"
 import { RuntimeFileError, RuntimeFileFailure } from "../core/control/runtime-file-error.js"
 import {
   COMPANION_DOWNLOAD_LIMIT_MS,
@@ -31,6 +31,8 @@ const wasm = (body: Uint8Array<ArrayBuffer>) =>
 let server: ReturnType<typeof Bun.serve> | undefined
 let release: (() => void) | undefined
 afterEach(async () => {
+  jest.useRealTimers()
+  mock.restore()
   release?.()
   release = undefined
   await server?.stop(true)
@@ -183,15 +185,16 @@ test("a driver that needs more memory than it gets fails its waiting forks once,
 /** Loads the real driver file, but every instantiation fails with `refusal`. */
 function refusingLoader(refusal: unknown) {
   const seen = { loads: 0, uses: 0 }
+  const refuse = (): never => {
+    throw refusal
+  }
   const load: CompanionDriverLoader = async (url = companionDriver) => {
     seen.loads++
     const file = await compileDriver(url)
     return (_source, maximum = pages(WAFFLIFY_INITIAL_PAGES)) => {
       seen.uses++
       const memory = new WebAssembly.Memory({ initial: WAFFLIFY_INITIAL_PAGES, maximum })
-      instantiateDriver(file, memory, [], () => {
-        throw refusal
-      })
+      instantiateDriver(file, memory, [], refuse)
       throw new Error("The instantiation did not fail")
     }
   }
@@ -307,7 +310,22 @@ function heldLimit() {
   return { limits, start }
 }
 
-/** Serves an answer that stalls, then the driver. `stalled` resolves once the answer is under way. */
+/** Resolves once a `fetch` of this page has the headers of its response. */
+function headersArrive(): Promise<void> {
+  const arrived = Promise.withResolvers<void>()
+  const { fetch: hostFetch } = globalThis
+  const observed = async (...request: Parameters<typeof fetch>) => {
+    const response = await hostFetch(...request)
+    arrived.resolve()
+    return response
+  }
+  spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(observed, { preconnect: hostFetch.preconnect }),
+  )
+  return arrived.promise
+}
+
+/** Serves an answer that stalls, then the driver. `stalled` resolves once all it sends is there. */
 function serveStall(halfway: boolean) {
   const stalled = Promise.withResolvers<void>()
   const never = new Promise<never>(() => {})
@@ -337,10 +355,11 @@ function serveStall(halfway: boolean) {
     return loading
   }
   const { url, requests } = serve(halfway ? partial : silent, () => wasm(driver))
-  return { url, requests, bypasses, loads, load, stalled: stalled.promise }
+  const reached = halfway ? Promise.all([stalled.promise, headersArrive()]) : stalled.promise
+  return { url, requests, bypasses, loads, load, stalled: reached }
 }
 
-test("the download limit ends before the deadline of the Worker that waits", () => {
+test("the download limit is shorter than the deadline of the Worker that waits", () => {
   expect(COMPANION_DOWNLOAD_LIMIT_MS).toBeLessThan(COMPANION_PREPARE_DEADLINE_MS)
 })
 
@@ -354,8 +373,6 @@ for (const { name, halfway, status } of [
     const { synthesizer, reported } = synthesizerFor(url, load, start)
     const forks = [1, 2].map(() => synthesisError(synthesizer))
     await stalled
-    // A whole exchange after the stall, so what the server sent before it has arrived.
-    await fetch(new URL("/other", url))
     expect(reported).toEqual([])
     limits[0]!.expire()
     const errors = await Promise.all(forks)
@@ -396,32 +413,49 @@ test("the automatic retry shares the limit of the first request", async () => {
   expect(requests()).toBe(2)
 })
 
-test("a stalled download is not reported when its last fork leaves", async () => {
-  const leaving: ((cancel: AbortController) => PendingWaitOptions)[] = [
-    (cancel) => ({ signal: cancel.signal }),
-    // This fork runs out of its own time.
-    () => ({ deadlineMs: 50 }),
-  ]
-  for (const options of leaving) {
+for (const { name, leave } of [
+  { name: "is cancelled", leave: (cancel: AbortController) => cancel.abort() },
+  {
+    name: "runs out of its own time",
+    leave: () => jest.advanceTimersByTime(COMPANION_PREPARE_DEADLINE_MS),
+  },
+])
+  test(`a stalled download is not reported when its last fork ${name}`, async () => {
+    jest.useFakeTimers()
     const { url, requests, bypasses, load, stalled } = serveStall(true)
     const { limits, start } = heldLimit()
     const { synthesizer, reported } = synthesizerFor(url, load, start)
     const cancel = new AbortController()
-    const fork = synthesisError(synthesizer, options(cancel))
+    const fork = synthesisError(synthesizer, {
+      signal: cancel.signal,
+      deadlineMs: COMPANION_PREPARE_DEADLINE_MS,
+    })
     await stalled
-    cancel.abort()
+    expect(limits).toMatchObject([{ stopped: false }])
+    leave(cancel)
     expect(await fork).not.toBeInstanceOf(RuntimeFileError)
-    limits[0]!.expire()
 
     // The driver itself refuses the empty module.
     expect(await synthesisError(synthesizer)).toBeInstanceOf(WebAssembly.CompileError)
     expect(reported).toEqual([])
     expect(bypasses).toEqual([false, false])
-    expect(limits.map(({ stopped }) => stopped)).toEqual([true, true])
+    expect(limits).toMatchObject([{ stopped: true }, { stopped: true }])
     expect(requests()).toBe(2)
-    release?.()
-    await server!.stop(true)
-  }
+  })
+
+test("a limit that passes right after the last fork left reports nothing", async () => {
+  const { url, loads, load, stalled } = serveStall(true)
+  const { limits, start } = heldLimit()
+  const { synthesizer, reported } = synthesizerFor(url, load, start)
+  const cancels = [new AbortController(), new AbortController()]
+  const forks = cancels.map(({ signal }) => synthesisError(synthesizer, { signal }))
+  await stalled
+  for (const cancel of cancels) cancel.abort()
+  limits[0]!.expire()
+  for (const error of await Promise.all(forks)) expect(error).not.toBeInstanceOf(RuntimeFileError)
+  await Promise.allSettled(loads)
+  expect(limits).toMatchObject([{ stopped: true }])
+  expect(reported).toEqual([])
 })
 
 test("a stalled download is not reported when the runtime is disposed", async () => {

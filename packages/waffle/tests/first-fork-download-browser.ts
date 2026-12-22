@@ -6,6 +6,7 @@ import { startHostTimer, type StartTimer } from "../interrupt/wafflify.js"
 import type { RunningCommand } from "../proc/start-command.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import {
+  DRIVER,
   STALLED,
   StallEnd,
   type FileFailure,
@@ -17,22 +18,25 @@ import { runtimeHostEntries } from "./runtime-host-entries.js"
 /** Ends the first download of a page, which stalls, as soon as all its forks wait for it. */
 class Stall {
   private readonly joined = Promise.withResolvers<void>()
+  private readonly headers = Promise.withResolvers<void>()
+  private readonly hostFetch = globalThis.fetch
   private waiting = 0
   private limits = 0
 
   constructor(
-    private readonly end: StallEnd,
+    private readonly plan: NonNullable<ForkPlan["stall"]>,
     private readonly forks: number,
   ) {}
 
   readonly startDownloadLimit: StartTimer = (expire, ms) => {
     if (this.limits++ > 0) return startHostTimer(expire, ms)
-    if (this.end === StallEnd.LIMIT) void this.reached().then(expire)
+    if (this.plan.end === StallEnd.LIMIT) void this.reached().then(expire)
     return () => {}
   }
 
   /** The runtime's own driver load is shared, so each program is counted as it joins. */
   async watch(runtime: Runtime): Promise<void> {
+    if (this.plan.partway) globalThis.fetch = this.observedFetch
     await installContinuationHooks(runtime, {
       companionSynthesize: (_record, run) => {
         const prepared = run()
@@ -43,21 +47,36 @@ class Stall {
   }
 
   async stop(commands: readonly RunningCommand[]): Promise<void> {
-    if (this.end !== StallEnd.KILL) return
+    if (this.plan.end !== StallEnd.KILL) return
     await this.reached()
     await Promise.all(commands.map((command) => command.kill()))
   }
 
+  release(): void {
+    globalThis.fetch = this.hostFetch
+  }
+
+  /** The server has sent what it sends, and the page has the headers if there are any. */
   private async reached(): Promise<void> {
     await this.joined.promise
-    await fetch(STALLED)
+    await this.hostFetch.call(globalThis, STALLED)
+    if (this.plan.partway) await this.headers.promise
   }
+
+  private readonly observedFetch: typeof fetch = Object.assign(
+    async (...request: Parameters<typeof fetch>) => {
+      const response = await this.hostFetch.apply(globalThis, request)
+      if (new URL(response.url).pathname === DRIVER) this.headers.resolve()
+      return response
+    },
+    { preconnect: this.hostFetch.preconnect },
+  )
 }
 
 /** @browserEntry Runs programs that each fork. */
 export async function runFirstForks(
   guests: readonly WafflifyResult[],
-  { batches, observe, stall: end }: ForkPlan,
+  { batches, observe, stall: plan }: ForkPlan,
 ): Promise<FirstForkReport> {
   const failures: FileFailure[] = []
   const onError = (error: unknown) => {
@@ -65,7 +84,7 @@ export async function runFirstForks(
     const { url, reason, status, cause } = error
     failures.push({ url, reason, status, hasCause: cause instanceof Error })
   }
-  const stall = end && new Stall(end, batches[0]!.length)
+  const stall = plan && new Stall(plan, batches[0]!.length)
   const runtime = createRuntime({
     filesystem: { storage: "memory" },
     workers: {
@@ -94,6 +113,7 @@ export async function runFirstForks(
     }
     return { codes, failures }
   } finally {
+    stall?.release()
     await runtime.dispose()
   }
 }
