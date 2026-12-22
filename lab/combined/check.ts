@@ -2,6 +2,7 @@
 import { readFile } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.ts"
+import type { Layout } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { CASES } from "../home/cases.ts"
 import { auditFiles } from "./audit.ts"
@@ -23,13 +24,23 @@ import { VFORK_CASES } from "./vfork-cases.ts"
 const HANG_MS = 8000
 
 export async function boot(trace?: (line: string) => void, more: Partial<HostOptions> = {}): Promise<SuspendHost> {
-  const manifest = JSON.parse(await readFile(`${PROGRAMS}/manifest.json`, "utf8")) as { programs: ProgramRow[] }
-  const rows = manifest.programs.concat(GUEST_NAMES.map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] })))
-  const image = new SystemImage(await loadImage(rows, async (id) => new Uint8Array(await readFile(`${GUEST_NAMES.includes(id) ? GUESTS : PROGRAMS}/${id}.wasm`))))
-  const at = storeLayout()
+  const rows = (await releasedPrograms()).concat(GUEST_NAMES.map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] })))
+  return bootWith(rows, (id) => `${GUEST_NAMES.includes(id) ? GUESTS : PROGRAMS}/${id}.wasm`, trace, more)
+}
+export async function releasedPrograms(): Promise<ProgramRow[]> {
+  return (JSON.parse(await readFile(`${PROGRAMS}/manifest.json`, "utf8")) as { programs: ProgramRow[] }).programs
+}
+/** A file system without a disk: it holds what fits into the shared memory. */
+async function openInMemory(whole: WebAssembly.Memory, at: Layout): Promise<void> {
+  SharedStore.format(bufferOf(whole), at, false)
+}
+/** The same with these programs only. `fileOf` names the file of each. */
+export async function bootWith(rows: readonly ProgramRow[], fileOf: (id: string) => string, trace?: (line: string) => void, more: Partial<HostOptions> = {}, openStore = openInMemory): Promise<SuspendHost> {
+  const image = new SystemImage(await loadImage(rows, async (id) => new Uint8Array(await readFile(fileOf(id)))))
+  const at = storeLayout(process.env.LAB_PAGES ? Number(process.env.LAB_PAGES) : undefined)
   const whole = newMemory(at)
   const memory = bufferOf(whole)
-  SharedStore.format(memory, at, false)
+  await openStore(whole, at)
   const files = new Files(memory, at, 1)
   installImage(files, image)
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))

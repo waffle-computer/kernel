@@ -53,6 +53,7 @@ export enum Signal {
   KILL = 9,
   SEGV = 11,
   PIPE = 13,
+  ALRM = 14,
   TERM = 15,
   CHLD = 17,
   CONT = 18,

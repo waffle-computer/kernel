@@ -1,17 +1,19 @@
 /**
  * Mistakes that the scripts did not show, each with what must hold instead. Usage: bun mistakes.ts
- * A program defers its signals while it forks, a writer that waits for one byte of room goes on when there is one, and
- * a Worker that is being ended always gives the lock back.
  */
-import { SignalMode } from "../abi/wire.ts"
+import { readAnyExec } from "../abi/exec-json.ts"
+import { Guest, SignalMode, writeByteString } from "../abi/wire.ts"
 import { Head, LOCK_OWNER, LOCK_WAITERS } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
+import { OpenFlag, ROOT_INO } from "../files/src/store.ts"
 import { boot } from "./check.ts"
 import { sh } from "./driver.ts"
 import { Files } from "./files.ts"
 import { Kernel } from "./kernel/kernel.ts"
 import { F, P, PAGE_OWNER, PIPE_BUF, PIPE_BYTES, WOULD_BLOCK } from "./kernel/layout.ts"
 import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
+import { truncatePath } from "./more-calls.ts"
+import { Task } from "./task.ts"
 
 const results: Record<string, boolean> = {}
 const USR1 = 10
@@ -101,10 +103,38 @@ function endedWithLock(): number {
 }
 results["a Worker that is being ended gives the lock back, whoever begins to wait for it"] = endedWithLock() === 0
 
+/** What `exec` reads when the program's path lies at `path`. The record begins with that address. */
+function execWithPathAt(path: number): string | number {
+  const guest = new Guest()
+  guest.bind(new WebAssembly.Memory({ initial: 1 }))
+  const record = 64
+  writeByteString("/bin/x\0", guest.bytes, path)
+  guest.view.setUint32(record, path, true)
+  const request = readAnyExec(guest, record, 12)
+  return typeof request === "number" ? request : request.executable
+}
+results["a program starts wherever its path lies in memory"] = Array.from({ length: 256 }, (_, i) => execWithPathAt(0x200 + i)).every((path) => path === "/bin/x")
+
 // A signal that comes while libc puts itself together after a fork is handled when it is done, and once.
 const lines: string[] = []
 const host = await boot((line) => void lines.push(line))
 const { calls, kernel } = host
+{
+  const { files } = calls
+  const task = new Task(kernel.createHost(0), 0)
+  const cut = (path: string, size: number): string => {
+    const errno = truncatePath(calls, task, 0, path, size)
+    const handle = files.open(ROOT_INO, path, OpenFlag.READ, 0)
+    const bytes = new Uint8Array(16)
+    const text = new TextDecoder("latin1").decode(bytes.subarray(0, files.read(handle, bytes, 0)))
+    files.close(handle)
+    return errno === 0 ? text : `errno ${errno}`
+  }
+  files.put("/tmp/of-group-3", new TextEncoder().encode("own bytes"))
+  files.chown(ROOT_INO, "/tmp/of-group-3", 0, 3)
+  results["a file that is cut by its name keeps its own bytes"] = cut("/tmp/of-group-3", 3) === "own"
+  results["and a program of the system image keeps the program's"] = cut("/usr/bin/clear", 4) === "\0asm"
+}
 const resume = calls.forkResume.bind(calls)
 let injected = 0
 Object.assign(calls, {

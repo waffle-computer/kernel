@@ -17,6 +17,8 @@ import { WakeListener } from "./wake-listener.ts"
 const TIMER_TURN_MS = 50
 /** One checkpoint is 4,096 loop turns or calls of the program. */
 const BREATH_CHECKPOINTS = 64
+/** `setTimeout` fires at once for more. A longer wait looks at its deadline again after this time. */
+const LONGEST_TIMER_MS = 2 ** 31 - 1
 
 export class SuspendHost extends Host {
   protected readonly placement: Placement<Task>
@@ -127,7 +129,7 @@ export class SuspendHost extends Host {
       p.seen = seen
       if (!p.outside) this.suspended()
       this.waiting.set(p.slot, p)
-      if (p.deadline !== Infinity) p.timer = setTimeout(() => this.wake(p), Math.max(0, p.deadline - performance.now()))
+      if (p.until !== Infinity) p.timer = setTimeout(() => this.wake(p), Math.min(LONGEST_TIMER_MS, Math.max(0, p.until - performance.now())))
       p.deadline = Infinity
       if (this.kernel.proc(p.slot, P.Wake) !== seen) this.wake(p)
       this.look()

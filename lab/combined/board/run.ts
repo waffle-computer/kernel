@@ -24,6 +24,7 @@ const TARGETS: Readonly<Record<string, string>> = {
   "main-memory": "waffle/?fs=memory",
   "main-opfs": "waffle/?fs=opfs",
   "unkernel": "unkernel/?",
+  "v86": "v86/?",
 }
 const PAGE_LIMIT_MS = 240_000
 const HERE = import.meta.dir
@@ -35,8 +36,10 @@ const targets = targetList.split(",")
 const missing = targets.filter((target) => !TARGETS[target])
 if (missing.length > 0) throw new Error(`unknown targets ${missing}`)
 
+/** What the code asks of `process.env`, which a page does not have. */
+const DEFINED = { "process.env.LAB_FIVE": JSON.stringify(process.env.LAB_FIVE ?? "") }
 async function bundle(entry: string): Promise<Blob> {
-  const built = await Bun.build({ entrypoints: [resolve(HERE, entry)], target: "browser", format: "esm", minify: true })
+  const built = await Bun.build({ entrypoints: [resolve(HERE, entry)], define: DEFINED, target: "browser", format: "esm", minify: true })
   if (!built.success) throw new AggregateError(built.logs, `bundle ${entry}`)
   return built.outputs[0]!
 }

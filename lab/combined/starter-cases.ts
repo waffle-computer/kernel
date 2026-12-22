@@ -15,7 +15,7 @@ export const STARTER_CASES: readonly Script[] = [
   [`bash -c 'env -i A=1 /usr/bin/execs show "$1"' x ${BYTE}; echo in | bash -c 'exec cat'; bash -c 'kill -9 $$'; echo $?`, String.raw`3 [/usr/bin/execs] [show] [\xff] | A=1` + "\nin\n137\n"],
   ["cp /usr/bin/clear s; printf '#!/usr/bin/bash\\na=($(seq 3))\\necho \"${a[2]} $1\"\\n' >s; ./s one; rm s", "3 one\n"],
 ]
-/** These need python's modules. Our python has `os.pipe2`, but no `os.pipe`. */
+/** These need python's modules, and a python that was built with the new C library. Ours has `os.pipe2`, but no `os.pipe`. */
 export const PYTHON_CASES: readonly Script[] = [
   [
     `python -c '
