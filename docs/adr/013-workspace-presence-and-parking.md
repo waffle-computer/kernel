@@ -217,12 +217,13 @@ has to close its files before a new page writes anything.
   not show them.
 - A start launched before the clear may still wait for the workspace lock. If the clear split the locks,
   it gets the old lock when the old leader goes, while a new page holds the new one. That lock would
-  keep nobody out, although the start would open the new files. So every kernel Worker finds the
-  site's OPFS root before it requests its first Web Lock, whether it mounts a disk or not, since one can
-  be mounted later. The root is then never newer than the locks, and a clear between the two can only
-  make the Worker refuse a start that was safe. The wait ends after a second at most: a browser may not
-  answer during a clear, and a kernel without a disk must start anyway. Until the root is found, each
-  mount asks again. Once found it is never replaced, and the Worker opens a workspace in no other root:
+  keep nobody out, although the start would open the new files. So every kernel Worker looks for
+  the site's OPFS root before it requests its first Web Lock. One that starts by mounting a disk also
+  waits for the answer. Its root is then never newer than its locks, and a clear between the two can
+  only make it refuse a start that was safe. The wait costs nothing measurable, as the mount needs the
+  root anyway. A kernel without a disk does not wait, since the first lookup can take Firefox a second,
+  but it looks too, because a disk can be mounted later. Until the root is found, each mount asks again.
+  Once found it is never replaced, and the Worker opens a workspace in no other root:
   - Holding the workspace lock, the kernel reads the workspace catalog through the present root and
     compares that root first. If it is another one, the kernel opens nothing, lets the lock go and
     reports `storage-lost`, before its page leads. The next start in that queue does the same.
@@ -236,13 +237,13 @@ has to close its files before a new page writes anything.
 
   This needs no message, so it holds too when the old leader found the loss before it ever said
   `intact`, closed without a word, or runs another version. Two results are weaker or stricter than
-  the rule needs. If the lookup before the first lock failed or took over a second, a clear between that lock
-  and the first answer goes unnoticed. The new files are then opened under the old locks. `meta` still has
-  one writer, so nobody writes beside another owner, but a new page can wait for `meta` until its start
-  fails. And WebKit keeps the locks when the site's data is cleared, but gives the site another root if
-  it had any files. The kernel cannot tell that from a split, so there too such a start ends with
-  a request to reload, although it could have led. Firefox and a Chromium clear of the files alone keep
-  both, and the start goes on.
+  the rule needs. If the lookup before the first lock failed, or the kernel started without a disk, a
+  clear between that lock and the first answer goes unnoticed. The new files are then opened under the
+  old locks. `meta` still has one writer, so nobody writes beside another owner, but a new page can wait
+  for `meta` until its start fails. And WebKit keeps the locks when the site's data is cleared, but gives
+  the site another root if it had any files. The kernel cannot tell that from a split, so there too such
+  a start ends with a request to reload, although it could have led. Firefox and a Chromium clear of the
+  files alone keep both, and the start goes on.
 
 - A parked leader holds no handles, so a new page leads after the quiet second, and the old page's
   return leaves the new files alone. Its reattach finds the other root and ends the page. If the page

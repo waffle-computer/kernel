@@ -1,13 +1,14 @@
 import { afterEach, expect, test } from "bun:test"
 import type { FakeOpfsDirectory } from "../../../tools/waffle-sim/origin/opfs.ts"
 import { SharedFilesystem } from "../browser/shared-fs.js"
-import { WorkerLifetimeType, type HoldWorkerLifetime } from "../core/worker-exit-lock.js"
+import { WorkerLifetimeType } from "../core/worker-exit-lock.js"
 import { DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
 import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import { RuntimeStartupStage } from "../vfs/shared/startup-stage.js"
 import { lockEligibleDisk } from "../vfs/worker/disk-open.js"
+import type { HoldKernelLifetime } from "../vfs/worker/exit-lock.js"
 import { installVfsKernelWorker } from "../vfs/worker/kernel-worker.js"
 import type { KernelExitLockMessage } from "../vfs/worker/protocol.js"
 import { createBrowserWorkspacesApi } from "../workspaces.js"
@@ -137,18 +138,21 @@ test("a lock that outlives a clear of the files alone opens the workspace", asyn
 
 /** How a page has a kernel Worker take its first lock: one it started itself, or an app's. */
 const FIRST_LOCKS = {
-  "lifetime locks": {
-    type: WorkerLifetimeType.HOLD,
-    arm: { exit: "kernel-exit", anchors: [] },
-  } satisfies HoldWorkerLifetime,
-  "exit lock": { type: "holdExitLock", name: "kernel-exit" } satisfies KernelExitLockMessage,
+  "lifetime locks": (mountsDisk: boolean) =>
+    ({
+      type: WorkerLifetimeType.HOLD,
+      arm: { exit: "kernel-exit", anchors: [] },
+      mountsDisk,
+    }) satisfies HoldKernelLifetime,
+  "exit lock": (mountsDisk: boolean) =>
+    ({ type: "holdExitLock", name: "kernel-exit", mountsDisk }) satisfies KernelExitLockMessage,
 }
 
 for (const [what, request] of Object.entries(FIRST_LOCKS))
   test(`a clear between a kernel's ${what} and its first mount is found`, async () => {
     const storage = withBrowserStorage()
     const worker = kernelWorker()
-    worker.postMessage(request)
+    worker.postMessage(request(true))
     storage.opfs.clearBucket()
     const { fs, losses } = openFilesystem(worker, "opfs")
     expect(await rejection(fs.ready())).toBeInstanceOf(VfsOwnerLostError)
@@ -158,12 +162,12 @@ for (const [what, request] of Object.entries(FIRST_LOCKS))
   })
 
 for (const [what, request] of Object.entries(FIRST_LOCKS))
-  test(`a kernel takes no ${what} until the browser named the site's root`, async () => {
+  test(`a kernel that mounts a disk takes no ${what} until the browser named the site's root`, async () => {
     const storage = withBrowserStorage()
     const root = Promise.withResolvers<FakeOpfsDirectory>()
     storage.setGetDirectory(() => root.promise)
     const worker = kernelWorker()
-    worker.postMessage(request)
+    worker.postMessage(request(true))
     await Bun.sleep(0)
     expect(storage.locks.requested).toEqual([])
     // A clear now replaces the locks the kernel has yet to ask for as well.
@@ -175,6 +179,27 @@ for (const [what, request] of Object.entries(FIRST_LOCKS))
     expect(storage.locks.requested).toContain("kernel-exit")
     expect(losses).toEqual([])
   })
+
+for (const [what, request] of Object.entries(FIRST_LOCKS))
+  test(`a kernel without a disk takes its ${what} without waiting for the site's root`, async () => {
+    const storage = withBrowserStorage()
+    storage.setGetDirectory(() => new Promise(ignore))
+    kernelWorker().postMessage(request(false))
+    await Bun.sleep(0)
+    expect(storage.locks.requested).toEqual(["kernel-exit"])
+  })
+
+test("a page that opens a disk has its kernel wait for the site's root", async () => {
+  const storage = withBrowserStorage()
+  const root = Promise.withResolvers<FakeOpfsDirectory>()
+  storage.setGetDirectory(() => root.promise)
+  const { fs } = openFilesystem(kernelWorker(), "opfs")
+  await Bun.sleep(0)
+  expect(storage.locks.requested).toEqual([])
+  root.resolve(storage.opfs.handle())
+  await fs.ready()
+  expect(storage.locks.requested.length).toBeGreaterThan(0)
+})
 
 test("a kernel without a disk starts though the browser never names the site's root", async () => {
   const storage = withBrowserStorage()
@@ -189,7 +214,11 @@ test("a kernel whose page lets go of its exit lock before it is taken never take
   const root = Promise.withResolvers<FakeOpfsDirectory>()
   storage.setGetDirectory(() => root.promise)
   const worker = kernelWorker()
-  worker.postMessage({ type: "holdExitLock", name: "dropped" } satisfies KernelExitLockMessage)
+  worker.postMessage({
+    type: "holdExitLock",
+    name: "dropped",
+    mountsDisk: true,
+  } satisfies KernelExitLockMessage)
   worker.postMessage({ type: "releaseExitLock", name: "dropped" } satisfies KernelExitLockMessage)
   root.resolve(storage.opfs.handle())
   const { fs } = openFilesystem(worker, "memory")

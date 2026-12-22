@@ -44,15 +44,18 @@ function isSameEntry(handle: object, other: unknown): boolean {
   return handlePaths.get(other) === handlePaths.get(handle)
 }
 
-/** Each root handle that was cloned into a message, by the number its clone carries. */
-const cloned: FakeOpfsDirectory[] = []
+/** Each root handle given out, by its `cloneId`. */
+const roots: WeakRef<FakeOpfsDirectory>[] = []
+
+/** The client each view belongs to. No field of it, which a message would then have to clone. */
+const viewClients = new WeakMap<object, OpfsClient>()
 
 /**
- * The handle `clone` was made from, as the browser's structured clone of a handle is. A clone made
- * by this realm's message ports has only the handle's own data, so its receiver asks here.
+ * What a browser makes of the root handle that `clone` was made from. A clone made by this realm's
+ * message ports has only the handle's own data, so its receiver asks here.
  */
 export function receivedHandle(clone: unknown): FakeOpfsDirectory {
-  const handle = cloned[(clone as { readonly cloneId?: number }).cloneId ?? -1]
+  const handle = roots[(clone as FakeOpfsDirectory).cloneId]?.deref()
   if (!handle) throw new Error("Not a clone of a fake directory handle")
   return handle.received()
 }
@@ -90,8 +93,8 @@ export class FakeOpfsDirectory {
   private readonly root: FakeOpfsDirectory
   /** The directory itself, which a view of it inherits. */
   private readonly node: FakeOpfsDirectory = this
-  /** On a view: the client whose handle this is. */
-  private client: OpfsClient | undefined
+  /** On a root handle: what its clone in a message names it by. */
+  cloneId = -1
   /** The root's current bucket; any other directory's, the bucket it was made in. */
   private bucket: number
   /** On the root: a stale handle broke the origin, and every directory create fails. */
@@ -168,15 +171,19 @@ export class FakeOpfsDirectory {
   handle(client?: OpfsClient): FakeOpfsDirectory {
     const handle = this.root.view(client)
     handle.bucket = this.root.bucket
+    handle.cloneId = roots.push(new WeakRef(handle)) - 1
     return handle
+  }
+
+  /** On a view: the client whose handle this is. */
+  private get client(): OpfsClient | undefined {
+    return viewClients.get(this)
   }
 
   /** `client`'s own handle on this directory. It inherits all else, a method a test replaced too. */
   private view(client: OpfsClient | undefined): FakeOpfsDirectory {
     const view = Object.create(this.node) as FakeOpfsDirectory
-    Object.defineProperty(view, "client", { value: client, writable: true })
-    // Only a structured clone reads it, and copies nothing else that matters.
-    Object.defineProperty(view, "cloneId", { enumerable: true, get: () => cloned.push(view) - 1 })
+    if (client) viewClients.set(view, client)
     handlePaths.set(view, this.prefix)
     return view
   }

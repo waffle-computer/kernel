@@ -2,9 +2,6 @@ import type { RootAdmission } from "./opfs-layout.js"
 import { isSameOpfsRoot, requireOpfsRoot } from "./storage-availability.js"
 import { VfsOwnerLostError } from "../shared/owner-lost.js"
 
-/** How long a Worker's first Web Lock waits for the root: a browser may not answer, as mid-clear. */
-const LOOKUP_CAP_MS = 1_000
-
 /**
  * The site's OPFS root from when this Worker first used Web Locks.
  *
@@ -16,19 +13,17 @@ export class LockRoot {
   private lookup: Promise<FileSystemDirectoryHandle> | undefined
 
   /**
-   * Settles once the Worker may request its first lock: with the root found, it is never newer than
-   * the locks. A lookup that fails or takes too long holds no Worker back that may need no storage.
-   * Then a clear between the first lock and the lookup that finds the root goes unnoticed.
+   * Look for the root before the Worker's first lock, and settle once it may request that lock. A
+   * Worker that starts by mounting a disk waits for the answer, so its root is never newer than its
+   * locks. Any other start waits for nothing, since a first lookup can take Firefox a second. Then,
+   * and when the lookup fails, a clear between the first lock and the first answer goes unnoticed.
    */
-  async beforeLocks(): Promise<void> {
-    const cap = Promise.withResolvers<void>()
-    const timer = setTimeout(cap.resolve, LOOKUP_CAP_MS)
+  async beforeLocks(mountsDisk: boolean): Promise<void> {
     const looked = this.noted().then(
       () => {},
       () => {},
     )
-    await Promise.race([looked, cap.promise])
-    clearTimeout(timer)
+    if (mountsDisk) await looked
   }
 
   /**

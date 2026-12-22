@@ -1653,7 +1653,7 @@ export function installVfsKernelWorker(
         .handleRequest(req, (handled) => postPageReply(post, req, handled))
         .catch(reportPageReplyFailure)
     },
-    () => host.lockRoot.beforeLocks(),
+    (mountsDisk) => host.lockRoot.beforeLocks(mountsDisk),
   )
   return host
 }
