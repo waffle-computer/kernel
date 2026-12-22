@@ -35,6 +35,8 @@ import {
   laneImage,
   rememberOriginalGraphicsGrant,
 } from "./graphics-launch.js"
+import { exposeHardware } from "./threads/hardware-attachment.js"
+import { commandImageHardware, hasCommandImageHardware } from "../hardware-launch.js"
 import type { GraphicsGrant } from "../display/protocol.js"
 import { bytes } from "../../memory/reservations.js"
 import { canExecImage, commitImageReplacement } from "./exec/replacement.js"
@@ -227,6 +229,7 @@ export class ProcessImages {
     })
     this.egress = new ProcessEgress(options.table)
     this.main = new MainImageLauncher(options, owners, host, this, {
+      hardware: (context) => commandImageHardware(context, options.table, owners.commands),
       mapped: (child) => {
         this.admissions.claim(child.transport)
         this.#directories.mapped(child.identity.directory, child.directoryToken)
@@ -281,7 +284,9 @@ export class ProcessImages {
     this.#handedOut.add(transport)
     this.#lifetimes.expose(transport.lifetime)
     this.threadParks.exposePid(pid)
-    this.children.get(pid)?.imageControls?.expose()
+    const child = this.children.get(pid)
+    child?.imageControls?.expose()
+    if (child) exposeHardware(child)
     exposeTransportPipes(this.options.reservations, transport.resources)
     const lanes = (transport.data as { filesystem?: { contextKey: ContextKey } } | undefined)
       ?.filesystem
@@ -406,6 +411,7 @@ export class ProcessImages {
     for (const hold of Array.from(this.#imageControls)) hold.expose()
     for (const child of this.children.values()) {
       exposeMainWorkerCharges(child.workerRecord)
+      exposeHardware(child)
     }
     for (const handoff of Array.from(this.#activeHandoffs)) {
       handoff.expose()
@@ -837,13 +843,19 @@ export class ProcessImages {
     }
   }
 
-  private preClearSpareForCommandGraphics(
+  private preClearSpareForCommandGrants(
     context: ProcessContext,
     options: WorkerLaunchOptions,
   ): void {
     if (options.graphics || options[preview1Launch] !== true) return
-    if (!hasCommandImageGraphics(context, this.options.table, this.owners.commands)) return
     if (!this.owners.workers.hasReclaimableMainSpare()) return
+    const { table } = this.options
+    const { commands } = this.owners
+    if (
+      !hasCommandImageGraphics(context, table, commands) &&
+      !hasCommandImageHardware(context, table, commands)
+    )
+      return
     const room = this.owners.workers.evictAndSettleMainSpareRoom()
     if (!room) return
     const error = new DOMException("Waiting for spare Worker slot", QUOTA_EXCEEDED_ERROR)
@@ -867,7 +879,7 @@ export class ProcessImages {
       },
     }
     try {
-      this.preClearSpareForCommandGraphics(context, options)
+      this.preClearSpareForCommandGrants(context, options)
       const graphicsOwner =
         options.graphics ??
         (options[preview1Launch]
