@@ -306,7 +306,7 @@ test("a snapshot, a theft and a suspension are heard of later than they happen",
 
   tasks.run("reader")
   // It says what was so when it was taken.
-  expect((await snapshot).held.map(({ clientId }) => clientId)).toEqual(["robbed"])
+  expect((await snapshot).held?.map(({ clientId }) => clientId)).toEqual(["robbed"])
   tasks.run("robbed")
   expect(await outcome(robbed.done)).toMatchObject({ name: "AbortError" })
   tasks.run("asleep")
