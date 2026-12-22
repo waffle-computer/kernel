@@ -71,6 +71,15 @@ describe("transport strings", () => {
       }
     })
 
+    test(`${label} fills the last bytes of a destination of exactly its size`, () => {
+      const expected = wireBytes(["", "", "", text])
+      for (const dst of buffers(expected.byteLength)) {
+        const last = { ...version(""), metadata: text }
+        expect(encodeEntryVersion(last, dst)).toBe(expected.byteLength)
+        expect(new Uint8Array(dst)).toEqual(expected)
+      }
+    })
+
     test(`${label} overflows with ERANGE at every size it does not fit`, () => {
       const offset = 1
       const needed = offset + LENGTH_BYTES + encoder.encode(text).byteLength
