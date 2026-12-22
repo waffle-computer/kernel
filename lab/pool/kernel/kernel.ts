@@ -461,7 +461,7 @@ export class Kernel {
         this.words[row + P.Fds + i] = word & ~FD_CLOEXEC
         this.addRef((word & FD_FILE) - 1)
       }
-      this.setJob(row, job)
+      this.setJob(slot, job)
       this.dispatch(slot)
       return pid
     })
@@ -493,7 +493,11 @@ export class Kernel {
     })
   }
 
-  private setJob(row: number, job: JobRequest): void {
+  /** The job's blocks go to the process that will run it, whoever reserved them, and end with it. */
+  private setJob(slot: number, job: JobRequest): void {
+    const row = PROC_BASE + slot * P.WORDS
+    const blocks = Math.ceil(job.bytes / BLOCK_BYTES)
+    for (let i = 0; i < blocks; i++) this.set(BLOCK_BASE + job.block + i, slot + 1)
     this.set(row + P.Job, job.kind)
     this.set(row + P.JobModule, job.module)
     this.set(row + P.JobBlock, job.block)
@@ -535,7 +539,7 @@ export class Kernel {
   /** Moves a process of this Worker to another one. */
   dispatchJob(slot: number, job: JobRequest): boolean {
     return this.update(() => {
-      this.setJob(PROC_BASE + slot * P.WORDS, job)
+      this.setJob(slot, job)
       return this.dispatch(slot)
     })
   }
