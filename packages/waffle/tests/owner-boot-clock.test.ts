@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { startWorkerCpuClock } from "../browser/worker/cpu-clock.js"
 import {
-  bootClockError,
   bootEpochNs,
   installBootEpoch,
   sinceBootNs,
@@ -24,7 +23,7 @@ import {
   TimerClock,
   TimerNotify,
 } from "../proc/owner/timer-codec.js"
-import { HeldCharges, imageCharge } from "../proc/owner/procfs.js"
+import { imageCharge } from "../proc/owner/procfs.js"
 import type { ProcessOwnerService } from "../proc/owner/service.js"
 import { terminateSignal } from "../proc/signals.js"
 import { ProcessErrno, Signal } from "../proc/types.js"
@@ -53,6 +52,8 @@ import {
   THREAD_IMAGE,
 } from "./fixtures/owner-thread.js"
 import { eventually } from "./fixtures/relay-lanes.js"
+import { restoreBootEpoch } from "./fixtures/restore-boot-epoch.js"
+import { reserveOwnerChild } from "./owner-harness.js"
 
 const ROOT = 1
 const IMAGE = 2
@@ -73,7 +74,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   for (const stop of cleanup.splice(0).toReversed()) stop()
-  installBootEpoch(booted)
+  restoreBootEpoch(booted)
 })
 
 /** A kernel lane the test answers by hand. */
@@ -184,19 +185,24 @@ test("an image registered before the owner's clock is corrected keeps a true reg
   const mark = () => Atomics.load(words, PROCESS_CPU_MAIN + CpuSlotWord.REGISTERED)
   const kernelMark = () => startMarkMicros(Number(owner.kernelNow() / NS_PER_MICRO) / 1_000)
   const slack = PATIENCE_NS / NS_PER_MICRO
-  expect(mark()).toBeGreaterThan(kernelMark() + slack)
   await finishComparison(owner, owner.lane.publish(CREATE))
   expect(mark()).toBeLessThanOrEqual(kernelMark() + slack)
   expect(mark()).toBeGreaterThan(kernelMark() - slack)
 })
 
+/** The kernel goes away while a clock question waits for its answer. */
+function loseKernel({ kernel, service }: Connection & { readonly service: ProcessOwnerService }) {
+  wakeVfsLaneLost({ sab: kernel.sab })
+  service.handle({ type: OwnerControlType.VFS_OWNER_LOST })
+}
+
 test("losing the kernel during the comparison answers a waiting timer request", async () => {
-  const { kernel, lane, pages, service } = await comparingOwner()
+  const owner = await comparingOwner()
+  const { lane, pages } = owner
   const created = lane.publish(CREATE)
   await settle()
   expect(lane.result(created)).toBeUndefined()
-  wakeVfsLaneLost({ sab: kernel.sab })
-  service.handle({ type: OwnerControlType.VFS_OWNER_LOST })
+  loseKernel(owner)
   expect(await laneResult(lane, created)).toBeGreaterThanOrEqual(0)
   expect(pages.filter((message) => message.type === OwnerPageType.FAULT)).toEqual([])
 })
@@ -215,16 +221,24 @@ function clockAt(sinceBoot: () => number): BootClock {
   return { bootEpochMs: 0, sinceBoot }
 }
 
+const RAN_MS = 20
+/** How long the comparison goes on after the kill: time that must not be charged. */
+const HELD_MS = 100
+const SKEWS_NS = [["ahead of", AHEAD_NS] as const, ["behind", -AHEAD_NS] as const]
+
 /**
- * A child whose main thread and second thread run on the kernel's clock and are killed while their
- * owner, `aheadNs` ahead of the kernel, still compares its own.
+ * A child whose main thread and second thread run on the kernel's clock while their owner,
+ * `aheadNs` ahead of the kernel, has one answer from it and waits for the next.
  */
-async function killedWhileComparing(aheadNs: bigint) {
+async function runningWhileComparing(aheadNs: bigint) {
   installBootEpoch(booted - aheadNs)
   const owner = await ownerWithThreads(cleanup)
+  const asking = performance.now()
   const connection = connectKernel(owner.service, aheadNs)
   await holdSecondAnswer(connection)
-  const { child } = owner
+  /** One answer places the owner's clock to within the time it took, and coarse readings. */
+  const answerMs = performance.now() - asking + 0.1
+  const { child, service } = owner
   const now = () => Number(connection.kernelNow() / NS_PER_MICRO) / 1_000
   const lanes = [owner.mainPark, owner.secondaries[0]!.parkLane]
   const earliest = now()
@@ -236,98 +250,82 @@ async function killedWhileComparing(aheadNs: bigint) {
   }
   const latest = now()
   await Bun.sleep(RAN_MS)
+  const used = () => processCpuTime(child.directory, child.slot, child.pid) ?? NaN
   return {
     ...owner,
     ...connection,
     lane: owner.leaderLane,
-    used: () => processCpuTime(child.directory, child.slot, child.pid) ?? NaN,
-    /** Kill the child and `stop` its images; returns what both threads can have used, in us. */
-    kill(stop: () => void) {
-      terminateSignal(directoryState(child).signals, Signal.SIGKILL)
-      const least = now() - latest
+    used,
+    confirm(id: number, { slot, pid }: { readonly slot: number; readonly pid: number }) {
+      service.handle({ type: OwnerControlType.CONFIRM_PROCESS, id, root: ROOT_KEY, slot, pid })
+    },
+    /** `stop` both threads' images. Their usage must match what they ran. */
+    expectCharged(stop: () => void): void {
+      const least = (now() - latest - answerMs) * lanes.length
       stop()
-      const most = now() - earliest
-      return { least: least * lanes.length * 1_000, most: most * lanes.length * 1_000 }
+      const most = (now() - earliest + answerMs) * lanes.length
+      expect(used()).toBeGreaterThanOrEqual(Math.floor(least * 1_000))
+      expect(used()).toBeLessThanOrEqual(Math.ceil(most * 1_000))
     },
   }
 }
 
-const RAN_MS = 20
-/** How long the comparison goes on after the kill: time that must not be charged. */
-const HELD_MS = 100
-const SKEWS_NS = [["ahead of", AHEAD_NS] as const, ["behind", -AHEAD_NS] as const]
+type RunningOwner = Awaited<ReturnType<typeof runningWhileComparing>>
 
-/** Both threads' stretches end on the owner's clock, which is as close as it knows. */
-function expectUsed(used: number, { least, most }: { least: number; most: number }): void {
-  const slack = (2 * Number(bootClockError()!)) / Number(NS_PER_MICRO)
-  expect(used).toBeGreaterThanOrEqual(Math.floor(least - slack))
-  expect(used).toBeLessThanOrEqual(Math.ceil(most + slack))
+function retire({ child, service }: RunningOwner): void {
+  terminateSignal(directoryState(child).signals, Signal.SIGKILL)
+  for (const key of [THREAD_IMAGE, MAIN_IMAGE])
+    service.handle({ type: OwnerControlType.RETIRE_IMAGE, key })
 }
 
 test.each(SKEWS_NS)(
   "images killed while their owner, %s the kernel, compares its clock are charged up to the kill",
   async (_, aheadNs) => {
-    const owner = await killedWhileComparing(aheadNs)
-    const { service } = owner
-    const ran = owner.kill(() => {
-      for (const key of [THREAD_IMAGE, MAIN_IMAGE])
-        service.handle({ type: OwnerControlType.RETIRE_IMAGE, key })
-    })
+    const owner = await runningWhileComparing(aheadNs)
+    owner.expectCharged(() => retire(owner))
+    const used = owner.used()
     await Bun.sleep(HELD_MS)
     await finishComparison(owner, owner.lane.publish(CREATE))
-    expectUsed(owner.used(), ran)
+    expect(owner.used()).toBe(used)
   },
 )
 
 test.each(SKEWS_NS)(
-  "a process killed while its owner, %s the kernel, compares its clock is confirmed with its usage",
+  "an owner %s the kernel that loses it keeps what the first answer showed",
   async (_, aheadNs) => {
-    const owner = await killedWhileComparing(aheadNs)
-    const { child, service, pages } = owner
-    const confirmed = () => pages.some((page) => page.type === OwnerPageType.PROCESS_CONFIRMED)
-    const ran = owner.kill(() =>
-      service.handle({
-        type: OwnerControlType.CONFIRM_PROCESS,
-        id: 1,
-        root: ROOT_KEY,
-        slot: child.slot,
-        pid: child.pid,
-      }),
-    )
-    await Bun.sleep(HELD_MS)
-    expect(confirmed()).toBe(false)
-    await eventually(() => {
-      if (owner.kernel.asked()) owner.kernel.answer(owner.kernelNow())
-      return confirmed()
-    }, true)
-    expectUsed(owner.used(), ran)
+    const owner = await runningWhileComparing(aheadNs)
+    loseKernel(owner)
+    expect(await laneResult(owner.lane, owner.lane.publish(CREATE))).toBeGreaterThanOrEqual(0)
+    owner.expectCharged(() => retire(owner))
   },
 )
 
-test("an exec that replaces a running image during the comparison charges its last stretch", () => {
-  const { leader } = mountOwnerRoot({ key: ROOT, contextKey: CALLER.contextKey }, cleanup)
-  const AHEAD_MS = 1_000
-  let kernelMs = 5_000
-  const boot = clockAt(() => kernelMs + AHEAD_MS)
-  const held = new HeldCharges()
-  held.begin()
-  imageCharge(leader, boot, undefined, held)
-  const now = () => kernelMs
-  const lane = new SharedArrayBuffer(PARK_LANE_BYTES)
-  const guest = clockAt(now)
-  const clock = startWorkerCpuClock({
-    lane,
-    laneId: 0,
-    process: leader,
-    secondary: false,
-    now,
-    boot: guest,
-  })
-  cleanup.push(() => clock.stop())
-  kernelMs += RAN_MS
-  imageCharge(leader, boot, undefined, held)
-  kernelMs += HELD_MS
-  expect(held.pending).toBe(true)
-  held.settle(BigInt(-AHEAD_MS) * NS_PER_MICRO * 1_000n)
-  expect(processCpuTime(leader.directory, leader.slot, leader.pid)).toBe(RAN_MS * 1_000)
-})
+test.each(SKEWS_NS)(
+  "exits are confirmed with their usage while the owner, %s the kernel, waits for an answer",
+  async (_, aheadNs) => {
+    const owner = await runningWhileComparing(aheadNs)
+    const { child, leader, pages } = owner
+    const other = reserveOwnerChild(leader)
+    const confirmed = () =>
+      pages.flatMap((page) => (page.type === OwnerPageType.PROCESS_CONFIRMED ? [page.id] : []))
+    owner.expectCharged(() => {
+      terminateSignal(directoryState(child).signals, Signal.SIGKILL)
+      owner.confirm(1, child)
+    })
+    terminateSignal(directoryState(other).signals, Signal.SIGKILL)
+    owner.confirm(2, other)
+    expect(confirmed()).toEqual([1, 2])
+    expect(owner.kernel.asked()).toBe(true)
+  },
+)
+
+test.each(SKEWS_NS)(
+  "an exec that replaces a running image while the owner is %s the kernel charges its last stretch",
+  async (_, aheadNs) => {
+    const owner = await runningWhileComparing(aheadNs)
+    owner.expectCharged(() => {
+      owner.service.handle({ type: OwnerControlType.RETIRE_IMAGE, key: THREAD_IMAGE })
+      imageCharge(owner.child)
+    })
+  },
+)

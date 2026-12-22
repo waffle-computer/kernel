@@ -1,5 +1,6 @@
 import { expect, onTestFinished, test } from "bun:test"
 import {
+  alignBootClock,
   bootEpochNs,
   installBootEpoch,
   sinceBootNs,
@@ -19,6 +20,7 @@ import {
 import { compileBootClockGuests } from "./fixtures/boot-clock-guests.js"
 import { collectClockErrors } from "./fixtures/clock-errors.js"
 import type { ScriptedClockErrors, ScriptedClockStart } from "./fixtures/scripted-clock-worker.js"
+import { restoreBootEpoch } from "./fixtures/restore-boot-epoch.js"
 import { SKEW_PARAMETER } from "./fixtures/skewed-origin.js"
 
 const HANG_CAP_MS = 120_000
@@ -147,6 +149,29 @@ const BACK_US = 30
 /** The middle of one round's bounds: half of what the answer took longer than the question. */
 const MIDDLE_NS = 5_000n
 
+/** Report nothing left on the POSIX timer after its deadline, and on the timerfd before its own. */
+function runOutTimers(path: string, stdout: DataView): void {
+  if (path !== BOOT_CLOCK_TIMERS) return
+  const write = (at: number, ns: bigint) => stdout.setBigUint64(at, ns, true)
+  write(TimerLayout.POSIX_REMAINING, 0n)
+  write(TimerLayout.TIMERFD_REMAINING, 0n)
+  const late = stdout.getBigUint64(TimerLayout.POSIX_DEADLINE, true) + 100n * NS_PER_MS
+  write(TimerLayout.POSIX_BEFORE, late)
+  write(TimerLayout.POSIX_AFTER, late)
+  write(TimerLayout.POSIX_EXPIRED, late)
+}
+
+test(
+  "a timer may have nothing left once its deadline has passed, but not before",
+  async () => {
+    const { violations } = await bootCases({ tamper: runOutTimers })
+    expect(violations).toEqual([
+      expect.stringContaining("the filesystem kernel's clock is not ahead of the guest's"),
+    ])
+  },
+  HANG_CAP_MS,
+)
+
 test.each([-90, -5, 5, 90])(
   "a Worker paused %d ms at its start gets both clocks from one quick round",
   async (skewMs) => {
@@ -180,7 +205,11 @@ test("a realm whose wall clock was set back since boot counts on from zero", asy
     await Bun.sleep(2)
     expect(sinceBootNs()).toBeGreaterThan(first)
   } finally {
-    installBootEpoch(booted)
+    restoreBootEpoch(booted)
   }
+  // The rest of the realm's tests get the clock this one found.
+  alignBootClock(() => {
+    throw new Error("the restored clock asked a kernel")
+  })
   expect(() => installBootEpoch(0n)).toThrow(RangeError)
 })
