@@ -141,7 +141,11 @@ URL causes a module MIME error.
 
 `waffle()` also builds each Worker, including your app's own, as one ES module file. Every command and fork child starts a new Worker, as a thread does when its process has no idle one. A split Worker would load its chunks again in stages. The display service that the runtime starts is the exception: it starts once per page and keeps its chunks, so WebGPU replay loads only when a guest opens the GPU. `@waffle-os/runtime/workers/display` builds as one file, so you can also inline it with `?worker&inline`.
 
-Serve the content-hashed Worker files with `Cache-Control: public, max-age=31536000, immutable`. Browsers then reuse them, and a repeated command makes no network requests. Under `no-store` every new Worker downloads its file again, so a command that forks costs two requests.
+The Worker that runs programs leaves its GPU, audio and media code in three more files: `gpu-guest`, `audio-guest` and `media-guest`, each with a content hash. A program that has or imports one of these devices requests that device's file before it starts. Other programs request none of them. If the file is missing or the request fails, the program does not start, and the runtime keeps working. Deploy the three files with the rest of the build.
+
+A Worker that you inline with `@waffle-os/runtime/workers/preview1?worker&inline` keeps the device code inside, because it has no files beside it. So does a Worker of your own that imports `@waffle-os/runtime/workers/preview1`.
+
+Serve the content-hashed Worker files with `Cache-Control: public, max-age=31536000, immutable`. Browsers then reuse them, and a repeated command makes no network requests. Under `no-store` every new Worker downloads its file again, so a command that forks costs two requests. A program that uses a device then costs one more for each device file.
 
 See [Troubleshooting](../troubleshooting.md) for startup errors and worker boot failures.
 

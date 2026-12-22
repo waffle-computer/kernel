@@ -46,6 +46,7 @@ import { VfsGuestClient } from "../vfs/transport/guest-client.js"
 import { encodeBytePath } from "../vfs/bytes.js"
 import { ROOT_CALLER } from "../vfs/types.js"
 import { wasiCat } from "./fixtures/wasi-cat.js"
+import { linkChain, watchedEngine } from "./fixtures/watched-volume.js"
 import { createPreview1Runtime } from "./fixtures/preview1-runtime.js"
 import { compileLazySigintGuest } from "./fixtures/lazy-sigint-guest.js"
 
@@ -1538,4 +1539,35 @@ test("LazyPathsHost ignores stale worker materialize events after markMaterializ
     { request: 102, answer: { ok: true, value: undefined } },
   ])
   reg.dispose()
+})
+
+test("a probe that fetches lazy paths counts every lookup it repeats against one limit", async () => {
+  const { volume, engine, root } = await watchedEngine()
+  volume.limit = 400_000
+  await root.mkdir("d")
+  await linkChain(root, 10, 100, "gone")
+  let fetches = 0
+  const lazyPaths: LazyPathLookup = {
+    epoch: 1,
+    isEmpty: false,
+    match: (path) => ({ registrationId: 1, path }),
+    materialize: async () => {
+      fetches += 1
+    },
+  }
+  const { client } = connectInProcessDispatcher(engine, lazyPaths, () => root.close())
+  const few = await probeRaw(client, ["/hop0", "/hop0"])
+  expect(few.errno).toBe(0)
+  expect(Number(few.res)).toBe(-1)
+  expect(fetches).toBe(2)
+  // Each fetch makes the probe look at all earlier paths again.
+  let refused: unknown
+  const lookups = await volume.lookupsOf(async () => {
+    refused = await probeRaw(
+      client,
+      Array.from({ length: 64 }, () => "/hop0"),
+    )
+  })
+  expect(refused).toMatchObject({ errno: Errno.ELOOP })
+  expect(lookups).toBeLessThan(80_000)
 })

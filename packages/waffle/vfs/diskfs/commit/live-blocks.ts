@@ -1,7 +1,7 @@
 import type { CowBTree } from "../btree.js"
 import { decodeFileBlock } from "../codec.js"
 import type { PhysicalRef } from "../format.js"
-import { ALL_TREE_KEYS, PagedMarkSet, type GcPinnedRevision } from "../gc.js"
+import { ALL_TREE_KEYS, PagedMarkSet, type GcPinnedRevision } from "../gc/gc.js"
 import type { DiskfsRoots } from "../root-record.js"
 
 const DATA_TREE = "fileBlocks" satisfies keyof DiskfsRoots
