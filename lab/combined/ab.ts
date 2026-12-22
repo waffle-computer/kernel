@@ -10,7 +10,9 @@ const [engine, out, seconds, ...named] = process.argv.slice(2) as [Engine, strin
 interface Result { readonly out: string; readonly err: string; readonly ms: number }
 interface Side { readonly name: string; readonly lab: Lab; readonly commit: string; readonly samples: Map<string, number[]> }
 
-const WARM_ROUNDS = 3
+/** Prompts without a rest, before anything counts. */
+const WARMING = 150
+const LOOP_SAMPLES = 3
 const REST_MS = 300
 const HANG_MS = 20_000
 const COPIED = 200
@@ -24,9 +26,13 @@ const LOOPS = [
 ] as const
 const cases: Readonly<Record<string, (side: Side) => Promise<readonly number[]>>> = {
   ...Object.fromEntries(LOOPS.map(([name, body, printed, turns]) => [name, async (side: Side) => {
-    const empty = await script(side, loop(":", turns), `${turns}\n`)
-    const full = await script(side, loop(body, turns), `${printed.repeat(turns)}${turns}\n`)
-    return [(full - empty) / turns]
+    const samples: number[] = []
+    for (let i = 0; i < LOOP_SAMPLES; i++) {
+      const empty = await script(side, loop(":", turns), `${turns}\n`)
+      const full = await script(side, loop(body, turns), `${printed.repeat(turns)}${turns}\n`)
+      samples.push((full - empty) / turns)
+    }
+    return samples
   }])),
   "clear at a prompt": async ({ lab }) => (await lab.call<number[]>("prompts", "clear", 4, REST_MS)).slice(1),
   "four stages at a prompt": async ({ lab }) => (await lab.call<number[]>("prompts", "echo hello | cat | cat | wc -c", 3, REST_MS)).slice(1),
@@ -38,6 +44,8 @@ const cases: Readonly<Record<string, (side: Side) => Promise<readonly number[]>>
 }
 const loop = (body: string, turns: number): string => `i=0; while [ $i -lt ${turns} ]; do ${body}; i=$((i+1)); done; echo $i`
 const quantile = (list: readonly number[], share: number): number => list.toSorted((a, b) => a - b)[Math.min(list.length - 1, Math.floor(list.length * share))]!
+
+const wanted = process.env.AB_CASES?.split(",") ?? Object.keys(cases)
 
 async function script({ name, lab }: Side, text: string, printed: string): Promise<number> {
   const got = await Promise.race([lab.call<Result>("sh", text), Bun.sleep(HANG_MS)])
@@ -53,10 +61,12 @@ async function open(argument: string): Promise<Side> {
   await lab.call("preload", ["dash", "clear", "cat", "wc", "echo", "cp", "rm", "ls"])
   const side = { name, lab, commit: (await Bun.file(`${directory}/../commit.txt`).text()).trim(), samples: new Map<string, number[]>() }
   await script(side, `mkdir /tmp/many; i=0; while [ $i -lt ${COPIED} ]; do echo hello >/tmp/many/$i; i=$((i+1)); done; echo $i`, `${COPIED}\n`)
+  for (const name of wanted) if (!name.endsWith("prompt")) await cases[name]!(side)
+  await lab.call("prompts", "clear", WARMING, -1)
+  await lab.call("prompts", "echo hello | cat | cat | wc -c", WARMING, -1)
   return side
 }
 
-const wanted = process.env.AB_CASES?.split(",") ?? Object.keys(cases)
 const sides: Side[] = []
 let bad = 0
 try {
@@ -68,7 +78,7 @@ try {
     for (const side of round % 2 ? sides : sides.toReversed()) {
       for (const name of wanted) {
         const ms = await cases[name]!(side)
-        if (round >= WARM_ROUNDS) side.samples.set(name, (side.samples.get(name) ?? []).concat(ms))
+        side.samples.set(name, (side.samples.get(name) ?? []).concat(ms))
       }
     }
   }
