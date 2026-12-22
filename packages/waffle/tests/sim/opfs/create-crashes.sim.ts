@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { isFull } from "../effort.ts"
 import { crashAcross, isFirstSuperblock, type Scenario } from "./crash-sweep.ts"
 import { Victim } from "./site.ts"
 import { Task, WorkspaceSite } from "./workspace-site.ts"
@@ -45,7 +46,8 @@ test("a page dies at any step of a create", { timeout: HANG_MS }, async () => {
 test("the site's data is cleared at any step of a create", { timeout: HANG_MS }, async () => {
   const crashes = await crashAcross({ scenario, victim: Victim.DATA, torn: [] })
   const isLeft = crashes.map(({ found }) => found.length > 0)
-  expect(isLeft.includes(true)).toBe(true)
+  // The steps that leave files are few, and a sample can miss them. If none does, the limit is gone.
+  if (isFull) expect(isLeft).toContain(true)
   // Not before there is a row to lose, and not once the workspace is published.
   expect(isLeft.at(0)).toBe(false)
   expect(isLeft.at(-1)).toBe(false)
