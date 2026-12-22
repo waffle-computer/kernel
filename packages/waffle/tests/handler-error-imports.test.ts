@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test"
+import type { WorkerForkController } from "../browser/worker/fork-controller.js"
+import { createStandaloneProcImports } from "../browser/worker/standalone-proc-imports.js"
 import { NO_WAIT_GENERATION, WaitCell, WAIT_REGISTRATION_WORDS } from "../core/control/park-lane.js"
 import { EINTR, EIO, ENOMEM, EPIPE, SUCCESS } from "../core/control/errno.js"
 import { DispatchFlags } from "../core/control/signal-restart.js"
@@ -10,6 +12,7 @@ import { RIGHTS_ALL } from "../core/rights.js"
 import { EVENTTYPE_FD_READ } from "../core/wasi/constants.js"
 import { SubscriptionFdReadwrite, SubscriptionRecord } from "../core/wasi/poll-layout.js"
 import { createSupervisedWaitImports } from "../interrupt/wait.js"
+import { WasmSleepImport } from "../memory/wasm-format.js"
 import { ProcessABI } from "../proc/abi.js"
 import { runMaskedPoll } from "../proc/abi/ppoll.js"
 import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
@@ -113,7 +116,27 @@ function makeTransport(): SignalTransport {
   return transport
 }
 
-/** Spawning is here beside the three waits because it has its own error handling around a handler. */
+/** The sleep-capable read of a Worker whose program cannot sleep. */
+function plainSleepRead(wasi: Wasi, dispatcher: SignalDispatcher) {
+  const forkController = {
+    assertNotLanding() {},
+    buildForkImports: () => ({}),
+  } as unknown as WorkerForkController
+  const { imports } = createStandaloneProcImports({
+    forkController,
+    wasi: () => wasi,
+    inherited: () => [],
+    dispatcher,
+    fatal: () => 0,
+    defaultSignal() {},
+    checkActive() {},
+    checkFatal() {},
+    parkIfStopped() {},
+  })
+  return imports[WasmSleepImport.READ] as (...args: number[]) => number
+}
+
+/** Spawning is here beside the waits because it has its own error handling around a handler. */
 const SPAWN = "spawn"
 type Entry = HandlerWait | typeof SPAWN
 
@@ -187,6 +210,7 @@ function makeRig(entry: Entry): Rig {
     resumed: () => false,
   })
   const fdRead = importedFdRead(wasi)
+  const sleepRead = plainSleepRead(wasi, dispatcher)
   const request = new TextEncoder().encode(
     JSON.stringify({ executable: "/bin/x", argv: ["x"], env: {}, cwd: "/", job: 0, fds: [] }),
   )
@@ -212,6 +236,7 @@ function makeRig(entry: Entry): Rig {
     [HandlerWait.MASKED]: () =>
       runMaskedPoll(wasi.state, backend, Mem.SUBS, Mem.EVENTS, 1, Mem.COUNT, Mem.SET),
     [HandlerWait.IMPORT]: () => fdRead(fd, Mem.IOV, 1, Mem.COUNT),
+    [HandlerWait.UNSLEEPING]: () => sleepRead(fd, Mem.IOV, 1, Mem.COUNT),
     [HandlerWait.MEMORY]: () => waits.__waffle_wait32(Mem.WORD, 0, -1n, 0),
     [SPAWN]: () => abi.imports.spawn!(Mem.REQUEST, request.length),
   }
@@ -324,6 +349,7 @@ for (const entry of entries) {
 for (const [entry, answer] of [
   // A WASI import answers `EIO` for a value that is not an error object.
   [HandlerWait.IMPORT, EIO],
+  [HandlerWait.UNSLEEPING, -ENOMEM],
   [HandlerWait.MASKED, -ENOMEM],
 ] as const) {
   test(`a string a program caught does not hide a later failure inside ${entry}`, () => {

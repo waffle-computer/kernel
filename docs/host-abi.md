@@ -22,7 +22,7 @@ Waffle exposes browser-side capabilities to WebAssembly guests without requiring
 and `runtime_net` lists with their handler tables. The graphics, audio and media imports below
 are documented separately from those four checked sets.
 
-- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `children_cpu_time`, `kill`, `sigqueue`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `prlimit`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `inherited_fd`, `__waffle_fatal`
+- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `sleep_read`, `sleep_ppoll`, `sleep_reserve`, `sleep_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `children_cpu_time`, `kill`, `sigqueue`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `prlimit`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `inherited_fd`, `__waffle_fatal`
 - `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `fd_statfs`, `path_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `sem_attach`, `sem_detach`, `sem_wait`, `sem_post`, `sem_getvalue`, `path_realpath`, `path_probe`, `sync`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
 - `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
@@ -292,6 +292,33 @@ On an ineligible launch both imports return `-ENOSYS` without reserving a child 
 the two functions alone does not qualify a command. A module registered with `cooperative: true`
 has no receipt. A malformed receipt or an unprocessed `wafflify.suspend` fails earlier at load
 with `ENOEXEC`. A command cannot mix these imports with the [Phase 1 interface](#fork-phase-1).
+
+### Idle terminal waits
+
+The optional libc sleep hooks let a single-threaded command with private memory suspend at
+a blocking terminal wait. The process keeps its PID and file descriptions. A wake resumes
+that process in the same page. The hooks require a prepared continuation with a checked
+`__wafflify_prepare_sleep` export to suspend. Other callers keep ordinary blocking behavior.
+
+The page loads its sleep code with the first program that has the hooks. If that load fails,
+the spawn or exec fails with `EAGAIN`, and the next one loads again. If the Worker that wakes a
+program cannot load its code, the page stops it and wakes the program in another one.
+
+All arguments below are 32-bit integers. Results are signed 32-bit integers.
+
+- `runtime_proc.sleep_read(fd, iovs, iovcnt, nread)` uses the Preview 1 read layout.
+  Success writes the count and returns zero. Errors return a negative WASI errno.
+- `runtime_proc.sleep_ppoll(in, out, nsubscriptions, nevents, sigmask)` follows
+  [masked poll](#masked-poll), including the positive fork landing result.
+- Either wait may return `-2048` to its libc hook with the output count untouched.
+  Only an eligible terminal read or an indefinite poll for terminal input can yield.
+  Neither ordinary Preview 1 imports nor `runtime_proc.ppoll` return this value.
+- `runtime_proc.sleep_reserve(arena, len)` checks capacity and reserves the attempt.
+  On a negative errno, libc retries the wait without suspending. On zero, the hook
+  calls `wafflify.suspend` directly in the same frame.
+- `runtime_proc.sleep_resume()` returns zero on resumption, including an aborted
+  capture replayed in place. The hook retries the original wait. A temporary poll
+  mask stays installed until that retry completes or a handler leaves the wait.
 
 ## Booted PID 1 systems, `sync(2)` and `reboot(2)`
 
@@ -2184,7 +2211,7 @@ These imports do not deliver as they return:
 - `thread_kill` and `thread_exit`, which libc calls while it holds its thread locks.
 - `spawn` and `wait_job`, which deliver during the call: `spawn` before it writes its diagnostic, and
   `wait_job` in every mode but `CLEANUP`.
-- The fork imports, while the guest's stack is being copied or restored.
+- The fork imports, `sleep_reserve` and `sleep_resume`, while the guest's stack is being copied or restored.
 - `runtime_gpu` and `runtime_window`, which are not system calls: a handler that jumped out of one could
   leave a drawing sequence half done.
 - `wasi.thread-spawn`, which libc calls while it holds a lock.

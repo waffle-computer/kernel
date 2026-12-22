@@ -62,16 +62,10 @@ test("the packaged driver shares one producer, then a new cache streams without 
   expect(await cache.compile(input)).toBe(a)
   await store.stored
   expect([store.opens, store.puts, driver.calls]).toEqual([1, 1, 1])
-  const streams = spyOn(WebAssembly, "compileStreaming")
-  try {
-    const hit = await driver.cache().compile(input)
-    expect(hit).not.toBe(a)
-    expect(defaultLauncherAbiSummary(hit)).toBeDefined()
-    expect(defaultLauncherAbiSummary(hit)).toEqual(defaultLauncherAbiSummary(a))
-    expect(streams).toHaveBeenCalledTimes(1)
-  } finally {
-    streams.mockRestore()
-  }
+  const hit = await driver.cache().compile(input)
+  expect(hit).not.toBe(a)
+  expect(defaultLauncherAbiSummary(hit)).toBeDefined()
+  expect(defaultLauncherAbiSummary(hit)).toEqual(defaultLauncherAbiSummary(a))
   expect([store.hits, store.puts, driver.calls]).toEqual([1, 1, 1])
 })
 
@@ -100,7 +94,6 @@ test("same source and profile in either backend occupy distinct paths in one buc
   expect(driver.calls).toBe(2)
   await fresh.compile(bytes)
   expect(driver.calls).toBe(3)
-  expect(store.evictions).toBe(0)
   await expect(fresh.compile(interruptWaitFixture())).rejects.toThrow("atomic.wait")
   await fresh.compile(interruptWaitFixture(), supervised)
   expect(driver.calls).toBe(5)
@@ -114,7 +107,7 @@ test("diagnostic reload rejects a damaged symbol map and creates a fresh nonce",
   await bucket.put(key, new Response(body, { headers }))
   const options = { symbolDiagnostics: true }
   const repaired = await driver.cache().compile(tickWasm(), ordinary, options)
-  expect(store.evictions).toBe(1)
+  expect(store.puts).toBe(2)
   await store.stored
   const restored = (await bucket.match(key))!
   expect(await storedReceipt(restored)).toEqual(receipt)
@@ -163,7 +156,7 @@ const damage: Record<string, (receipt: PreparedReceipt) => unknown> = {
   outputLength: (r) => ({ ...r, output: { ...r.output, bytes: r.output.bytes + 1 } }),
 }
 for (const [field, edit] of Object.entries(damage)) {
-  test(`a stored receipt with a valid checksum but wrong ${field} is evicted and repaired`, async () => {
+  test(`a stored receipt with a valid checksum but wrong ${field} is rejected and replaced`, async () => {
     const { bucket, key, headers, body, receipt } = await prime()
     const text = JSON.stringify(edit(receipt))
     headers.set(RECEIPT_HEADER, text)
@@ -172,7 +165,7 @@ for (const [field, edit] of Object.entries(damage)) {
     await driver.cache().compile(tickWasm())
     await store.stored
     expect(await storedReceipt((await bucket.match(key))!)).toEqual(receipt)
-    expect([driver.calls, store.evictions, store.puts]).toEqual([2, 1, 2])
+    expect([driver.calls, store.puts]).toEqual([2, 2])
   })
 }
 
@@ -191,7 +184,7 @@ test("a missing receipt, mismatched length or digest cannot satisfy a Rust hit",
     await driver.cache().compile(tickWasm())
     await store.stored
   }
-  expect([driver.calls, store.evictions]).toEqual([5, 4])
+  expect([driver.calls, store.puts]).toEqual([5, 5])
 })
 
 test("VFS non-reusable revisions reread the source but still reuse only the matching digest", async () => {
@@ -224,7 +217,7 @@ test("matching checksums cannot turn a raw module into a Wafflify store hit", as
   const raw = tickWasm()
   await store.put(source, raw, { ...receipt, output: receipt.source })
   await driver.cache().compile(raw)
-  expect([store.evictions, driver.calls]).toEqual([1, 2])
+  expect([store.puts, driver.calls]).toEqual([3, 2])
 })
 
 test("a rejected receipt write leaves the compiled module usable and a new cache can retry", async () => {
@@ -247,19 +240,8 @@ test("a rejected receipt write leaves the compiled module usable and a new cache
   }
 })
 
-test("TS and Wafflify writes wait behind eviction and share FIFO capacity", async () => {
-  const limits = { ...ADMITTED_STORE_LIMITS, maxEntries: 1 }
-  const shared = new MemoryAdmittedStore(limits)
-  const bucket = await shared.bucket()
-  const hold = Promise.withResolvers<void>()
-  const entered = Promise.withResolvers<void>()
-  const remove = bucket.delete.bind(bucket)
-  const deleting = spyOn(bucket, "delete").mockImplementationOnce(async (request) => {
-    entered.resolve()
-    await hold.promise
-    return remove(request)
-  })
-  const writing = spyOn(bucket, "put")
+test("TS and Wafflify writes share FIFO capacity", async () => {
+  const shared = new MemoryAdmittedStore({ ...ADMITTED_STORE_LIMITS, maxEntries: 1 })
   const plain = ordinarySource(await sha256Hex(tickWasm()))
   const ts = new InterruptModuleCache(4, shared)
   const rust = new InterruptModuleCache(
@@ -268,22 +250,11 @@ test("TS and Wafflify writes wait behind eviction and share FIFO capacity", asyn
     {},
     { wafflify: { reservations: driver.reservations, prepare: pageWafflify } },
   )
-  const eviction = shared.evict(plain)
-  try {
-    await entered.promise
-    await ts.compile(tickWasm())
-    await rust.compile(tickWasm())
-    expect(shared.puts).toBe(2)
-    expect(writing).toHaveBeenCalledTimes(0)
-    hold.resolve()
-    await shared.stored
-    expect(writing).toHaveBeenCalledTimes(2)
-    expect(await shared.open(plain)).toBeUndefined()
-    expect(await shared.open({ ...plain, wafflify: true })).toBeDefined()
-  } finally {
-    hold.resolve()
-    await Promise.all([eviction, shared.stored])
-    writing.mockRestore()
-    deleting.mockRestore()
-  }
+  await ts.compile(tickWasm())
+  await shared.stored
+  expect(await shared.open(plain)).toBeDefined()
+  await rust.compile(tickWasm())
+  await shared.stored
+  expect(await shared.open(plain)).toBeUndefined()
+  expect(await shared.open({ ...plain, wafflify: true })).toBeDefined()
 })

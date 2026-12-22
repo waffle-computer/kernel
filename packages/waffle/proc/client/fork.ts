@@ -1,3 +1,9 @@
+import type { SleepJoinKey, SleepWait } from "../../core/control/sleep.ts"
+import {
+  decodeSleepJoinKey,
+  encodeSleepReserve,
+  writeSleepFinish,
+} from "../owner/continuation/sleep-codec.ts"
 import { EAGAIN, EINTR, EIO, ENOSYS } from "../../core/control/errno.js"
 import {
   RestartClass,
@@ -187,6 +193,35 @@ function checkOwnerWait(ctx: ForkLaneContext): void {
 interface ContinuationContext extends ForkLaneContext {
   readonly park: Int32Array
   readonly parkIfStopped: () => void
+}
+
+/** The owner approves only after the page has registered this exact lane request. */
+export function runSleepReserve(ctx: ContinuationContext, wait: SleepWait): SleepJoinKey | number {
+  const { lane } = ctx
+  ctx.parkIfStopped()
+  checkOwnerWait(ctx)
+  lane.checkForkReserveIdle()
+  const id = lane.publish(encodeSleepReserve(wait))
+  const result = awaitOwnerReply(ctx, id, () => lane.cancel(id), ctx.parkIfStopped)
+  if (result < 0) return result
+  const key = decodeSleepJoinKey(lane.reply(id))
+  if (
+    result !== 0 ||
+    key.attemptId !== id ||
+    key.pid !== ctx.transport.pid ||
+    key.generation !== ctx.transport.generation
+  )
+    throw new ProcessError(EIO, "Invalid sleep reservation reply")
+  lane.reserveFinish(id)
+  return key
+}
+
+export function runSleepFinish(ctx: ContinuationContext, attemptId: number, errno: number): number {
+  const { lane } = ctx
+  const length = writeSleepFinish(lane.scratch, lane.scratchView, attemptId, errno)
+  const id = lane.publishFinish(attemptId, length)
+  // After commit no guest code may run on this image, even to park for a job stop.
+  return awaitOwnerReply(ctx, id, () => lane.cancel(id))
 }
 
 function reserveOnce(

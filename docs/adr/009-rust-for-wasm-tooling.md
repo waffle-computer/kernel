@@ -15,8 +15,8 @@ Waffle reads and rewrites guest WebAssembly in three places:
 
 Admission and interrupt instrumentation are TypeScript today.
 `packages/waffle/interrupt/rewriter-internal.ts` carries its own Wasm decoder and encoder.
-`packages/waffle/interrupt/admitted-store.ts` caches rewritten modules in the page's Cache Storage,
-so repeat launches skip the rewrite.
+`packages/waffle/interrupt/admitted-store.ts` caches rewritten modules of 4 MiB or more in the page's
+Cache Storage, so repeat launches skip the rewrite unless the browser answers too slowly.
 
 Every program package this repository builds ([program release](../program-release.md)) pays that
 rewrite on its first launch in each browser, although the program is known when the package is
