@@ -12,6 +12,8 @@ export interface StormPlan {
   /** Longest rest between two kills. */
   readonly restMs: number
   readonly side: number
+  /** What the shells do instead of the usual commands. */
+  readonly work?: readonly Script[]
 }
 const HOME = 0
 const COPIES = 40
@@ -26,7 +28,7 @@ const WORK: readonly Script[] = [
 ]
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
-export async function storm(system: System, { seconds, mark, restMs, side }: StormPlan) {
+export async function storm(system: System, { seconds, mark, restMs, side, work = WORK }: StormPlan) {
   const failures: string[] = []
   const counts = { scripts: 0, right: 0, hit: 0, kills: 0, marked: 0, held: 0, undone: 0, finished: 0 }
   const overMs: number[] = []
@@ -63,7 +65,7 @@ export async function storm(system: System, { seconds, mark, restMs, side }: Sto
   })()
   const shell = async (first: number): Promise<void> => {
     for (let i = first; performance.now() < end && failures.length === 0; i++) {
-      const [script, out] = WORK[i % WORK.length]!
+      const [script, out] = work[i % work.length]!
       const got = await Promise.race([system.call<Result>("sh", [script]), sleep(HANG_MS)])
       if (!got) return void failures.push(`hang in ${script}`, String(await Promise.race([system.call("describe", []), sleep(1000)])))
       counts.scripts++

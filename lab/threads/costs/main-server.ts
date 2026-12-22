@@ -12,7 +12,7 @@ export async function serveMain(checkout: string, programs: string): Promise<{ r
   const made = new Map<string, Uint8Array>([[PAGE, await buildBrowserBundle(resolve(import.meta.dir, "main-page.ts"), root)]])
   for (const name of WORKERS) {
     const worker = await buildBrowserBundle(join(root, `browser/${name}.ts`), root)
-    for (const path of [`/${name}.js`, `/browser/${name}.ts`]) made.set(path, worker)
+    for (const path of [`/${name}.ts`, `/browser/${name}.ts`]) made.set(path, worker)
   }
   const typeOf = (path: string): string => (path.endsWith(".wasm") ? "application/wasm" : "text/javascript")
   const server = Bun.serve({
