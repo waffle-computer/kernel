@@ -1,4 +1,4 @@
-/** Programs with threads, and the released `git` and `rg`, in one engine. Usage: browser.ts ENGINE [one|busy|park|opfs]... */
+/** Programs with threads, and the released `git` and `rg`, in one engine. Usage: browser.ts ENGINE [one|usual|busy|park|opfs]... */
 import { openLab } from "../combined/browsers.ts"
 import type { Cases } from "../combined/check.ts"
 import { GUEST_NAMES } from "../combined/guest-names.ts"
@@ -15,6 +15,8 @@ const chosen = (cases: Cases): Cases => Array.from({ length: TIMES }, () => case
 const WAYS: Readonly<Record<string, object>> = {
   /** One Worker to begin with, so every thread but the first has to wait for a new one, or takes turns. */
   one: { workers: 1 },
+  /** What a page gets that asks for nothing: others come when they are wanted, and end soon. */
+  usual: { restMs: 200 },
   busy: { workers: 6, warm: 4 },
   opfs: { workers: 6, warm: 4, volume: "threads" },
   /** Each thread needs a Worker here, and one case makes 32. */

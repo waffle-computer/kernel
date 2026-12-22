@@ -700,7 +700,7 @@ export class CombinedCalls implements Calls<Task> {
   /** The thread runs only the end of libc's own code from now on. */
   retire(p: Task): number {
     if (p.slot === p.home || this.gone(p)) return -ProcErrno.SRCH
-    this.kernel.retire(p.slot)
+    this.kernel.hideThread(p.slot)
     return 0
   }
   /** Waits until another thread wakes `address`, unless `same` says that the value there has changed. */

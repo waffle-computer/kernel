@@ -71,8 +71,11 @@ export class ParkHost extends Host {
 
   // Waiting
 
-  protected get crowded(): boolean {
+  protected isCrowded(): boolean {
     return false
+  }
+  protected missed(): void {
+    this.kernel.demandWorker()
   }
   /** It takes a job only when it has nothing else. */
   protected get hasRunning(): boolean {

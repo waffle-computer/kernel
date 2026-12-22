@@ -8,6 +8,8 @@ import type { SlotCounts } from "./slots.ts"
 const [engine = "chromium", seconds = "20", ...wanted] = process.argv.slice(2) as [Engine, string?, ...string[]]
 const WAYS: Readonly<Record<string, object>> = {
   busy: { workers: 5, warm: 5, volume: "kills1", host: { spread: "busy" } },
+  /** The page adds Workers while others are ended. */
+  usual: { workers: 5, restMs: 100, volume: "kills4" },
   stages: { workers: 5, warm: 5, volume: "kills2", host: { spread: "stages" } },
   checked: { workers: 5, warm: 5, volume: "kills2", host: { spread: "stages", checked: true } },
   park: { workers: 24, warm: 8, wait: "park", volume: "kills3", host: { spread: "stages" } },

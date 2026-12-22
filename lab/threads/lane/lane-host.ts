@@ -6,7 +6,7 @@ import { GONE, type StringBlock } from "../../abi/calls.ts"
 import { LEAVE } from "../../abi/trap.ts"
 import { type BlockingImport, type Placement, promisedWaits, type Seat } from "../../abi/placement.ts"
 import type { Files } from "../../combined/files.ts"
-import { Host, type HostOptions, unpack } from "../../combined/host.ts"
+import { Host, type HostOptions, unpack, unpackState } from "../../combined/host.ts"
 import type { Kernel } from "../../combined/kernel/kernel.ts"
 import { Doing, exited, NONE, P, signaled } from "../../combined/kernel/layout.ts"
 import { makePlace, type Program } from "../../combined/program.ts"
@@ -315,10 +315,10 @@ export class LaneHost extends Host {
   private takeGiven(): boolean {
     const { kernel } = this
     let found = false
-    for (let slot = kernel.nextJob(true); slot !== NONE; slot = kernel.nextJob(true)) {
+    for (let slot = kernel.nextJob(false); slot !== NONE; slot = kernel.nextJob(false)) {
       const job = kernel.takeJob(slot)
       const p = this.adoptTask(slot)
-      const [argv, environ] = unpack(kernel.data(job.block, job.bytes))
+      const [argv, environ] = unpack(unpackState(kernel.data(job.block, job.bytes), p))
       kernel.finishJob(slot)
       p.argv = argv
       p.environ = environ
@@ -386,8 +386,11 @@ export class LaneHost extends Host {
   protected alone(): boolean {
     return true
   }
-  protected get crowded(): boolean {
+  protected isCrowded(): boolean {
     return false
+  }
+  protected missed(): void {
+    this.kernel.demandWorker()
   }
   protected get hasRunning(): boolean {
     return false
