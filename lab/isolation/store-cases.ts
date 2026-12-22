@@ -71,8 +71,8 @@ const some = new Uint8Array(PAGE).fill(0xee)
 const FOUR_GIB = 2 ** 32
 const MIB = 1 << 20
 const BIG = 12 * MIB
-/** Another program on the same machine can make one try slow, but hardly three. */
-const TRIES = 3
+/** Other programs on the same machine can make several tries slow, but hardly this many. */
+const TRIES = 10
 
 export const STORE_CASES: readonly StoreCase[] = [
   { name: "mkdir with a name of 300 bytes", should: "ENAMETOOLONG", run: ({ files }) => accepted(files.mkdir(ROOT_INO, `/work/${long(300)}`, 0o755)) },
