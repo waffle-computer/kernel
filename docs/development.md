@@ -71,6 +71,8 @@ same run. The suites live in `packages/waffle/tests/sim/`:
 - `proc-sleep` puts a program to sleep and wakes it while its user types, sends signals, stops it,
   kills it or closes the runtime, and while the code of a wake is slow or fails to load.
 - `proc-tree` runs a command whose processes start, signal and wait for others.
+- `proc-pipes` runs a command whose processes write and read shared pipes, and close them or are
+  killed at any time.
 
 The disk suites check what a crash would leave before and after every disk request that writes. The
 process suites run the whole runtime with its real Workers. Only what a program's Worker does with

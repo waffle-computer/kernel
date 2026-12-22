@@ -35,6 +35,7 @@ test("every suite is registered", () => {
     "diskfs-host",
     "proc-sleep",
     "proc-tree",
+    "proc-pipes",
   ])
 })
 
