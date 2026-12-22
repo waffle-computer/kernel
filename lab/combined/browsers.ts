@@ -35,6 +35,8 @@ export interface OpenOptions {
   readonly guests?: readonly string[]
   /** The folder of the page and the Workers, for a part of the prototype that adds to them. */
   readonly entries?: string
+  /** Other files to serve, by the name that the page asks for. */
+  readonly files?: Readonly<Record<string, string>>
 }
 /** A part of the prototype may bring its own of these. */
 const ENTRIES = { page: "page.ts", worker: "worker.ts", "disk-worker": "disk-worker.ts" }
@@ -61,7 +63,7 @@ async function buildOne(path: string, out: string, name: string): Promise<void> 
   if (!built.success) throw new Error(built.logs.join("\n"))
 }
 
-export async function openLab(engine: Engine, { whole = false, dist: made = process.env.LAB_DIST, programs = PROGRAMS, guests: added = [], entries = HERE }: OpenOptions = {}): Promise<Lab> {
+export async function openLab(engine: Engine, { whole = false, dist: made = process.env.LAB_DIST, programs = PROGRAMS, guests: added = [], entries = HERE, files: others = {} }: OpenOptions = {}): Promise<Lab> {
   await mkdir(SCRATCH, { recursive: true })
   const scratch = await mkdtemp(`${SCRATCH}/wc-`)
   const dist = made ?? `${scratch}/dist`
@@ -77,6 +79,7 @@ export async function openLab(engine: Engine, { whole = false, dist: made = proc
       if (pathname === "/clear") return new Response("", { headers: { ...ISOLATED, "Clear-Site-Data": '"storage"' } })
       const program = /^\/programs\/([\w.-]+)$/.exec(pathname)?.[1]
       const name = pathname.slice(1)
+      if (others[name]) return new Response(Bun.file(others[name]), { headers: ISOLATED })
       if (!program && !files.has(name)) return new Response("", { status: 404 })
       return new Response(Bun.file(program ? `${programs}/${program}` : `${dist}/${name}`), { headers: ISOLATED })
     },

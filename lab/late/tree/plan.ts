@@ -1,12 +1,12 @@
 /**
  * The tree for the tests with 100,000 files: a real `node_modules` (87,000 names, only names and sizes were kept) and as
- * much of it again as is missing. The contents are made up, and files end at 16 KiB.
+ * much of it again as is missing. The contents are made up, and files end at 8 KiB.
  */
 import { readFile } from "node:fs/promises"
 
 const LIST = process.env.LAB_TREE ?? "/work/cache/waffle-redesign/large-tree.json"
 const FILES = 100_000
-const MOST_BYTES = 16_384
+const MOST_BYTES = 8192
 
 interface List {
   /** Each by its parent's number: 0 is the top, and the others count from 1 in the order of the list. */

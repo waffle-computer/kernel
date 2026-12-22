@@ -20,7 +20,7 @@ const DATE = 1_767_225_600
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE
 const OWNER = 1
 /** After so many files what is in memory is saved. */
-const PER_COMMIT = 1000
+const PER_COMMIT = 10_000
 const LARGE = 1 << 20
 
 class VolumeOnDisk implements DiskFile {
