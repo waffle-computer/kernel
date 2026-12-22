@@ -39,12 +39,7 @@ import {
   type StatAtResult,
 } from "../engine-wasi-ops.js"
 import { decodeTwoPaths, encodePathStat } from "./codec.js"
-import {
-  lookUpLoading,
-  resolveLogicalPathForDir,
-  tryMaterializeOrShouldRetry,
-  type LazyPathLookup,
-} from "./kernel-lazy-paths.js"
+import { callLoading, lookUpLoading, type LazyPathLookup } from "./kernel-lazy-paths.js"
 import type { Phase2DispatchHost, Phase2OpRequest } from "./kernel-ops-p2.js"
 import {
   FtruncateFlagBit,
@@ -993,37 +988,30 @@ async function accessDescriptorInode(
   }
 }
 
-/**
- * Runs a path lookup and, when it misses with `ENOENT` on a lazily populated path, materializes the
- * path and runs the lookup once more. Returns `undefined` when the request may no longer finish.
- */
-async function retryOnLazyMiss<T>(
+/** Runs a path lookup that throws `ENOENT`, with lazy paths loaded on the way. */
+function lookUpWithLazyPaths<T>(
   host: Phase2DispatchHost,
   cwd: RetainedDirRef | undefined,
   req: Phase2OpRequest,
   signal: AbortSignal,
-  lookup: () => Promise<T>,
+  lookup: (followed?: FollowedLink[]) => Promise<T>,
 ): Promise<T | undefined> {
-  const lazyPaths = host.lazyPaths
-  const lazyEpochBefore = lazyPaths?.epoch ?? 0
-  try {
-    return await lookup()
-  } catch (error) {
-    if (!lazyPaths || !isVfsErrnoError(error) || error.errno !== Errno.ENOENT) throw error
-    const logicalPath = lazyPaths.isEmpty
-      ? undefined
-      : await resolveLogicalPathForDir(host.engine, req.payload, cwd, req.caller)
-    const retry = await tryMaterializeOrShouldRetry(
+  const { engine, lazyPaths } = host
+  if (!lazyPaths) return lookup()
+  return callLoading(
+    {
+      engine,
       lazyPaths,
-      logicalPath,
-      lazyEpochBefore,
+      caller: req.caller,
+      path: req.payload,
+      cwd,
+      confined: (req.flags & StatFlagBit.ROOTED) === 0,
       signal,
-      Errno.EINTR,
-    )
-    if (!retry) throw error
-  }
-  if (!host.canAdmit()) return undefined
-  return lookup()
+      cancelErrno: Errno.EINTR,
+      canAdmit: () => host.canAdmit(),
+    },
+    lookup,
+  )
 }
 
 async function handleAccessAt(
@@ -1051,8 +1039,8 @@ async function handleAccessAt(
     rooted: (req.flags & StatFlagBit.ROOTED) !== 0,
   }
   const resolved = await withDirFd(host, contextKey, dirFd, (cwd) =>
-    retryOnLazyMiss(host, cwd, req, signal, () =>
-      accessAt(host.engine, req.payload, amode, { ...options, cwd }),
+    lookUpWithLazyPaths(host, cwd, req, signal, (followed) =>
+      accessAt(host.engine, req.payload, amode, { ...options, cwd, followed }),
     ),
   )
   if (!resolved) return
@@ -1073,12 +1061,13 @@ async function handleStatfsAt(
     (req.flags & StatFlagBit.EMPTY_PATH) !== 0
       ? await statfsDescriptor(host, contextKey, req)
       : await withDirFd(host, contextKey, Number(req.arg0), (cwd) =>
-          retryOnLazyMiss(host, cwd, req, signal, () =>
+          lookUpWithLazyPaths(host, cwd, req, signal, (followed) =>
             statfsAt(host.engine, req.payload, {
               follow: (req.flags & StatFlagBit.FOLLOW) !== 0,
               caller: req.caller,
               cwd,
               rooted: (req.flags & StatFlagBit.ROOTED) !== 0,
+              followed,
             }),
           ),
         )
