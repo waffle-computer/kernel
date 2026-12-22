@@ -13,7 +13,7 @@ export const measurement = {
     ["WASI core", core],
     ["Filesystem worker", 209465],
     ["Entry to first spawn", 261879],
-    ["Loopback network", 51520],
+    ["Loopback network", 51731],
     ["Display owner", 9086],
     ["Display service before replay", 12467],
     ["Preview service worker", 1541],
