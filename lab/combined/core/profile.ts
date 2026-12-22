@@ -20,12 +20,19 @@ await lab.call("boot", boot)
 async function text(command: readonly string[]): Promise<string> {
   return new Response(Bun.spawn(command as string[], { stderr: "ignore" }).stdout).text()
 }
-/** The process of this browser that is busiest: the one whose Worker runs the program. */
+/** Which process started which, as `ps` lists them. */
+function isOurs(pid: string, parents: ReadonlyMap<string, string>): boolean {
+  let at: string | undefined = pid
+  while (at && at !== String(process.pid)) at = parents.get(at)
+  return at !== undefined
+}
+/** The process of this browser that is busiest: the one whose Worker runs the program. Other jobs have browsers open too. */
 async function busiest(): Promise<string> {
-  const lines = (await text(["ps", "-eo", "pid,ppid,pcpu,args", "--sort=-pcpu"])).split("\n")
-  const own = lines.find((line) => /chrome-headless-shell.*renderer|firefox.*-contentproc|WPEWebProcess|WebKitWebProcess/.test(line))
+  const lines = (await text(["ps", "-eo", "pid,ppid,pcpu,args", "--sort=-pcpu"])).split("\n").map((line) => line.trim())
+  const parents = new Map(lines.map((line) => line.split(/\s+/, 2) as [string, string]))
+  const own = lines.find((line) => /chrome-headless-shell.*renderer|firefox.*-contentproc|WPEWebProcess|WebKitWebProcess/.test(line) && isOurs(line.split(/\s+/, 1)[0]!, parents))
   if (!own) throw new Error("no process of the engine")
-  return own.trim().split(/\s+/)[0]!
+  return own.split(/\s+/, 1)[0]!
 }
 for (const name of cases.length > 0 ? cases : ["stat", "stat-many", "open-close", "dup-close", "mask-set"]) {
   const running = lab.call<Result>("sh", `core cost 1000000 12 ${name}`)

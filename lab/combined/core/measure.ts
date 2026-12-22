@@ -94,8 +94,10 @@ async function warm(side: Side): Promise<void> {
   await side.lab.call("prompts", "clear", 100, -1)
 }
 
-/** How often each call is made again. The slope between the last two is the answer, that between the first two its check. */
-const POINTS = [1, 17, 129] as const
+/** How often each call is made again. The slope between the first and the last is the answer, that between the first two its check. */
+const POINTS = [1, 129, 1025] as const
+/** The sum of all calls is measured in every round, each kind alone only in one of so many. */
+const KINDS_EVERY = 3
 const parts: Readonly<Record<string, () => Promise<readonly Side[]>>> = {
   /** One call after the other from a C program. */
   async hot() {
@@ -120,16 +122,21 @@ const parts: Readonly<Record<string, () => Promise<readonly Side[]>>> = {
       await side.lab.call("again", Object.fromEntries(AGAIN.map((name) => [name, POINTS[1]])))
       await warm(side)
     }
+    const made = new Map<string, Seen>()
     const kinds: readonly (readonly [string, readonly (keyof Again)[]])[] = [["all", AGAIN], ...AGAIN.map((name) => [name, [name]] as const)]
     await turns(sides, async (side, round) => {
       for (const [what, { commands, run, after }] of Object.entries(cases)) {
         // At a prompt every sample needs a rest, so only the sum of all calls is measured there.
-        for (const [kind, names] of commands === 1 && !after ? kinds.slice(0, 1) : kinds) {
+        const isSumOnly = (commands === 1 && !after) || round % KINDS_EVERY !== KINDS_EVERY - 1
+        for (const [kind, names] of isSumOnly ? kinds.slice(0, 1) : kinds) {
+          // A command that never makes this call says nothing about it.
+          if (kind !== "all" && made.get(`${side.name} ${what}`)?.[names[0]!] === 0) continue
           for (const again of round % 4 < 2 ? POINTS : POINTS.toReversed()) {
             await side.lab.call("again", Object.fromEntries(names.map((name) => [name, again])))
             await side.lab.call("seen")
             const ms = await run(side)
             const seen = await side.lab.call<Seen>("seen")
+            made.set(`${side.name} ${what}`, seen)
             await side.lab.call("again", {})
             await after?.(side)
             note({ side: side.name, case: what, kind, again, ms, commands, seen })
