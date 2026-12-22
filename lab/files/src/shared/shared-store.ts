@@ -772,20 +772,25 @@ export class SharedStore implements Store {
     return done
   }
 
-  /**
-   * A page that waits for the disk is not free yet, and one that was saved can leave memory: with no page
-   * left, ask the disk Worker, which does both. A page that is only on disk is brought in first.
-   */
   private writeWithRoom(handle: number, from: Uint8Array, position: number): number {
+    return this.withPages(this.handleInode(handle), () => this.writeStep(handle, from, position))
+  }
+
+  /**
+   * Try a change again once the pages it needs are there. A page that waits for the disk is not free yet, and
+   * one that was saved can leave memory: with none left, ask the disk Worker, which does both. A page that is
+   * only on disk is brought in first. Every try starts from the beginning, since the file may have changed.
+   */
+  private withPages(ino: number, change: () => number): number {
     let tries = 0
     for (;;) {
-      const n = this.writeStep(handle, from, position)
-      if (n === COLD) {
-        const errno = this.fetch(this.handleInode(handle), 1)
+      const result = change()
+      if (result === COLD) {
+        const errno = this.fetch(ino, 1)
         if (errno < 0) return errno
         continue
       }
-      if (n !== -Errno.NOSPC || !this.durable || ++tries > ROOM_TRIES) return n
+      if (result !== -Errno.NOSPC || !this.durable || ++tries > ROOM_TRIES) return result
       const errno = this.onSync()
       if (errno < 0) return errno
     }
@@ -908,12 +913,7 @@ export class SharedStore implements Store {
   truncate(handle: number, size: number): number {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
-    for (;;) {
-      const errno = this.truncateStep(ino, size)
-      if (errno !== COLD) return errno
-      const failed = this.fetch(ino, 1)
-      if (failed < 0) return failed
-    }
+    return this.withPages(ino, () => this.truncateStep(ino, size))
   }
 
   private truncateStep(ino: number, size: number): number {
@@ -1178,6 +1178,10 @@ export class SharedStore implements Store {
 
   symlink(target: string, dir: number, path: string): number {
     if (target.length > PAGE) return -Errno.INVAL
+    return this.withPages(0, () => this.symlinkStep(target, dir, path))
+  }
+
+  private symlinkStep(target: string, dir: number, path: string): number {
     this.begin()
     const parent = this.parentOf(dir, path)
     if (parent < 0) return this.abort(parent)

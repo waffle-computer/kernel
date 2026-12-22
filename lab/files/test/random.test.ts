@@ -77,6 +77,14 @@ test.each([[1, false], [2, false], [3, true], [4, true], [5, false], [6, true], 
   /** Pictures at each commit. A crash must show the last one, or the one being written. */
   let lastCommit = picture(store)
   let crashes = 0
+  let room = 0
+  // A write that finds no free page commits by itself, with the state from before that write.
+  const commitForRoom = (): number => {
+    lastCommit = picture(store)
+    room++
+    return disk!.commit()
+  }
+  if (disk) store.onSync = commitForRoom
   const crash = (now: string): void => {
     for (const odds of [0, 3, 7, 10]) {
       const after = volume(files!.map((file) => file.crashed(() => r(10) < odds)) as [MemoryFile, MemoryFile], SIZES)
@@ -122,13 +130,13 @@ test.each([[1, false], [2, false], [3, true], [4, true], [5, false], [6, true], 
     if (open.length > 20) { const o = open.shift()!; both("close", (s, k) => s.close(o[k]!)) }
     if (disk && r(40) === 0) {
       const now = picture(store)
-      const flush = disk.log.file.flush
       const files2 = files!.map((file) => file.flush)
       // Crash at every flush of this commit, just before it takes effect.
       files!.forEach((file, k) => (file.flush = () => { if (crashes < 400) crash(now); files2[k]!.call(file) }))
+      store.onSync = () => disk.commit()
       expect(store.sync()).toBe(0)
+      store.onSync = commitForRoom
       files!.forEach((file, k) => (file.flush = files2[k]!))
-      void flush
       lastCommit = now
       if (crashes < 400) crash(now)
     }
@@ -139,5 +147,5 @@ test.each([[1, false], [2, false], [3, true], [4, true], [5, false], [6, true], 
   }
   for (const h of open) both("close", (s, k) => s.close(h[k]!))
   expect(check(stores[1] as SharedStore)).toEqual([])
-  if (disk) console.log(`seed ${seed}: ${disk.commits} commits, ${disk.checkpoints} checkpoints, ${crashes} crashes checked, ${disk.evicted} pages out, ${disk.loaded} in, log ${disk.log.written} bytes`)
+  if (disk) console.log(`seed ${seed}: ${disk.commits} commits, ${disk.checkpoints} checkpoints, ${crashes} crashes checked, ${room} commits for room, ${disk.evicted} pages out, ${disk.loaded} in, log ${disk.log.written} bytes`)
 })
