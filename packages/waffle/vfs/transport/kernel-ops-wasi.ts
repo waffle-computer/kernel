@@ -39,11 +39,7 @@ import {
   type StatAtResult,
 } from "../engine-wasi-ops.js"
 import { decodeTwoPaths, encodePathStat } from "./codec.js"
-import {
-  callLoading,
-  lookUpLoading,
-  type LazyPathLookup,
-} from "./kernel-lazy-paths.js"
+import { callLoading, lookUpLoading, type LazyPathLookup } from "./kernel-lazy-paths.js"
 import type { Phase2DispatchHost, Phase2OpRequest } from "./kernel-ops-p2.js"
 import {
   FtruncateFlagBit,

@@ -125,12 +125,15 @@ describe("a program that is loaded when it is looked up", () => {
   test.each([
     ["ENOENT", Errno.ENOENT, ENOENT],
     ["EIO", Errno.EIO, EIO],
-  ])("is reported with %s after one call when the loader fails with it", async (_, failing, errno) => {
-    const { runtime, loaded } = await lazyProgram({ ...cases["an absolute link"]!, failing })
-    const shell = await guestShell(runtime)
-    expect(await shell.access("/usr/bin/cat")).toBe(-errno)
-    expect(loaded).toEqual([PROGRAM])
-  })
+  ])(
+    "is reported with %s after one call when the loader fails with it",
+    async (_, failing, errno) => {
+      const { runtime, loaded } = await lazyProgram({ ...cases["an absolute link"]!, failing })
+      const shell = await guestShell(runtime)
+      expect(await shell.access("/usr/bin/cat")).toBe(-errno)
+      expect(loaded).toEqual([PROGRAM])
+    },
+  )
 
   test.each([
     ["/usr/bin/none", 0],
