@@ -164,6 +164,11 @@ function postPrivateSnapshot(
   )
 }
 
+/** Microseconds this thread has run, across its sleeps and execs. */
+function threadTime(live: LiveBindings): number {
+  return live.wasi.state.opts.cpuClock?.()?.threadTime() ?? 0
+}
+
 export function capture(
   image: Runner,
   reservation: number | SleepJoinKey,
@@ -203,11 +208,10 @@ export function capture(
     errno = !allocated && isFailedAllocation(error) ? ENOMEM : EAGAIN
   }
   if (!errno) beforeFinish?.()
-  const threadCpuMicros = live.wasi.state.opts.cpuClock?.()?.threadTime() ?? 0
   const result =
     typeof reservation === "number"
       ? live.client.continuationFinish(id, errno)
-      : live.client.sleepFinish(id, errno, threadCpuMicros)
+      : live.client.sleepFinish(id, errno, threadTime(live))
   // Once acknowledged, this Worker no longer owns a live process or its descriptors.
   if (typeof reservation !== "number" && result === 0) return { arena: address, result }
   live.checkActive()
