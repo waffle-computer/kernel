@@ -18,7 +18,7 @@ import {
   type TtyTableWriter,
   WINSIZE_BYTES,
 } from "./table.js"
-import { slaveWriteBlocked, TtyWaiterKind, type TtyWaiter } from "./waiters.js"
+import { setterMustWait, TtyWaiterKind, type TtyWaiter } from "./waiters.js"
 
 function fail(errno: number, message: string): ProcessError {
   return new ProcessError(errno, message)
@@ -281,7 +281,7 @@ function handleTcsets(
   const termios = decodeTermios(payload)
   const flushInput = request === TtyIoctl.TCSETSF
   // Written output never holds a setter back, read or not. Only a write in progress does.
-  if (request !== TtyIoctl.TCSETS && slaveWriteBlocked(pair.waiters)) {
+  if (request !== TtyIoctl.TCSETS && setterMustWait(pair.waiters)) {
     if (!park) return { kind: "done", result: -EAGAIN }
     park.onPark()
     pair.waiters.push({

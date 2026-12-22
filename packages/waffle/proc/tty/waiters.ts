@@ -43,7 +43,7 @@ export interface WriteWaiter {
   settled: boolean
 }
 
-/** A `TCSETSW` or `TCSETSF` behind a slave write that is still blocked. */
+/** A `TCSETSW` or `TCSETSF` that waits its turn (`setterMustWait`). */
 export interface SetterWaiter {
   readonly kind: typeof TtyWaiterKind.SETTER
   readonly imageKey: number
@@ -68,14 +68,17 @@ export function isParked(waiter: TtyWaiter): waiter is ParkedWaiter {
 }
 
 /**
- * Whether a slave write is still blocked, ahead of `setter` when given. Its bytes take the settings
- * it started with, so on Linux a waiting setter queues behind it.
+ * Whether a blocked slave write or another setter is ahead of `setter`, or of a new one. The write's
+ * bytes take the settings it started with. The other setter keeps the order when that write is
+ * cancelled between their turns.
  */
-export function slaveWriteBlocked(waiters: readonly TtyWaiter[], setter?: SetterWaiter): boolean {
+export function setterMustWait(waiters: readonly TtyWaiter[], setter?: SetterWaiter): boolean {
   for (const waiter of waiters) {
     if (waiter === setter) return false
-    if (waiter.kind !== TtyWaiterKind.WRITE || waiter.role !== TtyRole.SLAVE) continue
-    if (!waiter.settled && waiter.park.isCancelled?.() !== true) return true
+    const ahead =
+      waiter.kind === TtyWaiterKind.SETTER ||
+      (waiter.kind === TtyWaiterKind.WRITE && waiter.role === TtyRole.SLAVE)
+    if (ahead && !waiter.settled && waiter.park.isCancelled?.() !== true) return true
   }
   return false
 }

@@ -27,7 +27,7 @@ import {
   TtyWaiterKind,
   type ReadWaiter,
   type SetterWaiter,
-  slaveWriteBlocked,
+  setterMustWait,
   type TtyWaiter,
   type WriteWaiter,
 } from "./waiters.js"
@@ -244,15 +244,17 @@ export class TtyController {
   }
 
   private pruneCancelledOnPair(pair: TtyPair, imageKey?: number): void {
+    let removed = false
     for (let j = pair.waiters.length - 1; j >= 0; j--) {
       const waiter = pair.waiters[j]!
       if (!isParked(waiter)) continue
       if (imageKey !== undefined && waiter.imageKey !== imageKey) continue
       if (!waiter.settled && waiter.park.isCancelled?.() !== true) continue
       this.withdrawWaiter(pair, waiter)
+      removed = true
       if (!pair.wakingWaiters) pair.waiters.splice(j, 1)
     }
-    this.wakeSetters(pair)
+    if (removed) this.wakeSetters(pair)
   }
 
   /** A blocked write that ends without writing lets the setters behind it go. */
@@ -1391,7 +1393,7 @@ export class TtyController {
       this.checkMutateAuthorization(current, { pair, role: waiter.role }),
     )
     if (accessErr !== 0) return this.dropOrFailWaiter(waiter, accessErr)
-    if (slaveWriteBlocked(pair.waiters, waiter)) return "waiting"
+    if (setterMustWait(pair.waiters, waiter)) return "waiting"
     if (!waiter.park.tryClaim()) return this.dropOrFailWaiter(waiter)
     waiter.settled = true
     const signals = this.applyTermiosDirect(pair, waiter.termios, waiter.flushInput)
@@ -1520,14 +1522,16 @@ export class TtyController {
   }
 
   private cancelWaitersForImage(pair: TtyPair, imageKey: number): void {
+    let removed = false
     for (let i = pair.waiters.length - 1; i >= 0; i--) {
       const waiter = pair.waiters[i]!
       if (!isParked(waiter) || waiter.imageKey !== imageKey) continue
       this.clearWaiterTimer(waiter)
       waiter.settled = true
+      removed = true
       if (!pair.wakingWaiters) pair.waiters.splice(i, 1)
     }
-    this.wakeSetters(pair)
+    if (removed) this.wakeSetters(pair)
   }
 
   private addHoldRecord(holder: number, endpointId: number): void {

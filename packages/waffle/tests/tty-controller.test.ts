@@ -1217,7 +1217,7 @@ describe("TtyController — controlling terminals, sessions, background groups, 
   })
 
   const waitingSetters = [
-    { name: "TCSETSW", request: TtyIoctl.TCSETSW, left: 2 },
+    { name: "TCSETSW", request: TtyIoctl.TCSETSW, left: 6 },
     { name: "TCSETSF", request: TtyIoctl.TCSETSF, left: 0 },
   ]
   const ends = [{ end: "master" }, { end: "slave" }] as const
@@ -1241,19 +1241,23 @@ describe("TtyController — controlling terminals, sessions, background groups, 
   test.each(setterCases)(
     "$name on the $end waits for a blocked write, which keeps its settings",
     ({ request, end, left }) => {
-      const { controller, c, m, s, apply, input, newline } = blockedNewline()
+      const { controller, c, m, s, t, apply, input, newline } = blockedNewline()
+      const ioctl = (what: number) =>
+        controller.ioctl(c, s.endpointId, what, 0, new Uint8Array(0)) as { payload: Uint8Array }
       const setter = makeParkHarness()
+      input("old")
       expect(apply(request, end === "master" ? m : s, setter.park)).toEqual({ kind: "parked" })
-      input("in")
+      input("new")
       expect(setter.completed).toBeUndefined()
+      expect(u32(ioctl(TtyIoctl.FIONREAD).payload)).toBe(6)
       controller.read(c, m.endpointId, TTY_OUTPUT_CAP, true)
       expect(newline.completed?.result).toBe(1)
       expect(setter.completed?.result).toBe(0)
+      expect(decodeTermios(ioctl(TtyIoctl.TCGETS).payload).oflag).toBe(t.oflag)
       expect(controller.read(c, m.endpointId, 8, true)).toMatchObject({
         payload: enc.encode("\r\n"),
       })
-      const unread = controller.ioctl(c, s.endpointId, TtyIoctl.FIONREAD, 0, new Uint8Array(0))
-      expect(unread.kind === "done" && u32(unread.payload)).toBe(left)
+      expect(u32(ioctl(TtyIoctl.FIONREAD).payload)).toBe(left)
       controller.dispose()
     },
   )
@@ -1289,6 +1293,49 @@ describe("TtyController — controlling terminals, sessions, background groups, 
     expect(controller.parkedWaiterCount).toBe(0)
     controller.dispose()
   })
+
+  test.each(["during a pass", "before the second setter"])(
+    "setters keep their order when the writer is cancelled %s",
+    (when) => {
+      const { controller, c, s, t, apply, input } = flowPair()
+      const child = makeCaller({ imageKey: 2, pid: 101, logicalPid: 101 })
+      controller.openSlaveBySlot(child, s.slot, s.generation, TtyOpenFlag.NOCTTY)
+      input("\x13")
+      let cancelled = false
+      // During a pass, each setter asks once whether the writer is still there.
+      let asked = Number.POSITIVE_INFINITY
+      const park: TtyParkContext = {
+        ...makeParkHarness().park,
+        isCancelled: () => cancelled || --asked < 0,
+      }
+      expect(controller.write(child, s.endpointId, enc.encode("w"), false, park).kind).toBe(
+        "parked",
+      )
+      const order: string[] = []
+      const set = (name: string) => {
+        const setter = makeParkHarness()
+        const complete = () => order.push(name)
+        expect(apply(TtyIoctl.TCSETSW, s, { ...setter.park, complete })).toEqual({ kind: "parked" })
+      }
+      t.oflag &= ~TermiosOFlag.ONLCR
+      set("off")
+      if (when === "before the second setter") cancelled = true
+      t.oflag |= TermiosOFlag.ONLCR
+      set("on")
+      if (when === "during a pass") {
+        // The writer's own turn and the first setter still see it. The second one does not.
+        asked = 2
+        controller.closeHold(child.holder, s.endpointId)
+        expect(asked).toBeLessThan(0)
+        cancelled = true
+      }
+      controller.pruneCancelledWaiters()
+      expect(order).toEqual(["off", "on"])
+      const now = controller.ioctl(c, s.endpointId, TtyIoctl.TCGETS, 0, new Uint8Array(0))
+      expect(now.kind === "done" && decodeTermios(now.payload!).oflag).toBe(t.oflag)
+      controller.dispose()
+    },
+  )
 
   test("a stopped setter that continues after the master closed still gets its reply", () => {
     let stopped = false
