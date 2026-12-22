@@ -12,6 +12,7 @@ import { HOME, Job, NONE, P, Signal, signaled } from "./kernel/layout.ts"
 import { arenaOf, type Compiled, host, type Image, type Program, rewind, type Snapshot, whole } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import type { Task } from "./task.ts"
+import { Turns } from "./turns.ts"
 import { WakeListener } from "./wake-listener.ts"
 
 /** WebKit runs no timer in a Worker while port messages keep coming, so this often a turn goes through a timer. */
@@ -48,7 +49,7 @@ export class SuspendHost extends Host {
   private tidying = false
   private turnStart = performance.now()
   private timerTurn = performance.now()
-  private readonly turns = new MessageChannel()
+  private readonly turns = new Turns(() => this.turn())
   private readonly listener: WakeListener
   private checkpoints = 0
 
@@ -64,7 +65,6 @@ export class SuspendHost extends Host {
       this.look()
     })
     kernel.onWake = (slot) => this.woken(slot)
-    this.turns.port1.onmessage = () => this.turn()
   }
   /** Take part: other Workers may give this one programs from now on. */
   open(): void {
@@ -75,7 +75,7 @@ export class SuspendHost extends Host {
   }
   stop(): void {
     this.listener.close()
-    this.turns.port1.close()
+    this.turns.close()
   }
 
   // Turns
@@ -95,7 +95,7 @@ export class SuspendHost extends Host {
   }
   private askTurn(): void {
     if (this.options.askTurn) return this.options.askTurn(() => this.turn())
-    if (performance.now() - this.timerTurn < TIMER_TURN_MS) return this.turns.port2.postMessage(0)
+    if (performance.now() - this.timerTurn < TIMER_TURN_MS) return this.turns.ask()
     setTimeout(() => {
       this.timerTurn = performance.now()
       this.turn()

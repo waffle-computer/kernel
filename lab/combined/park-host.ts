@@ -15,6 +15,7 @@ import { companionOf, forkInside, isPacked, type Synthesize } from "./compile.ts
 import { arenaOf, host, type Image, PAGE, pagesOf, type Program, rewind, type Snapshot, whole } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import type { Task } from "./task.ts"
+import { Turns } from "./turns.ts"
 import { WakeListener } from "./wake-listener.ts"
 
 /** Longest sleep without a break. WebKit can hang for good when Workers sleep on and another makes an instance. */
@@ -36,7 +37,8 @@ export class ParkHost extends Host {
   /** When the processes behind the running program move out. */
   private sliceEnd = 0
   private checkpoints = 0
-  private readonly turns = new MessageChannel()
+  private turned = (): void => {}
+  private readonly turns = new Turns(() => this.turned())
 
   constructor(kernel: Kernel, files: Files, image: SystemImage, options: HostOptions, private readonly synthesize: Synthesize) {
     super(kernel, files, image, options)
@@ -64,8 +66,8 @@ export class ParkHost extends Host {
   }
   private turn(): Promise<void> {
     return new Promise((resolve) => {
-      this.turns.port1.onmessage = () => resolve()
-      this.turns.port2.postMessage(0)
+      this.turned = resolve
+      this.turns.ask()
     })
   }
 
