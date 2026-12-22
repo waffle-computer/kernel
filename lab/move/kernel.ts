@@ -5,7 +5,9 @@
 import { auditFiles } from "../combined/audit.ts"
 import { bootWith, releasedPrograms } from "../combined/check.ts"
 import { ENV, run } from "../combined/driver.ts"
+import { P } from "../combined/kernel/layout.ts"
 import { PROGRAMS } from "../combined/places.ts"
+import { ROOT_INO } from "../files/src/store.ts"
 import { fixtures } from "./fixtures.ts"
 import type { HeapDiskSetup } from "./heap-disk-worker.ts"
 import { BUILT } from "./places.ts"
@@ -39,6 +41,21 @@ async function openOnHeap(memory: WebAssembly.Memory, at: HeapDiskSetup["at"]): 
   })
 }
 const host = await bootWith(rows, (id) => `${id === name ? BUILT : PROGRAMS}/${id}.wasm`, undefined, {}, process.env.LAB_HEAP_DISK ? openOnHeap : undefined)
+/** The user that libc says a program runs as. */
+const LIBC_USER = 1000
+// The prototype starts programs as root unless somebody says otherwise.
+const { kernel } = host
+const createHost = kernel.createHost.bind(kernel)
+kernel.createHost = (worker) => {
+  const slot = createHost(worker)
+  kernel.setProc(slot, P.Uid, LIBC_USER)
+  kernel.setProc(slot, P.Gid, LIBC_USER)
+  return slot
+}
+// Every test starts in `/` and writes there, also where programs run as an ordinary user.
+host.files.actFor(0, 0)
+const opened = host.files.chmod(ROOT_INO, "/", 0o777)
+if (opened !== 0) throw new Error(`cannot open / for everybody: ${opened}`)
 const text = new TextDecoder()
 let out = ""
 let err = ""
