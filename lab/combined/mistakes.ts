@@ -5,8 +5,10 @@
  */
 import { SignalMode } from "../abi/wire.ts"
 import { Head, LOCK_OWNER, LOCK_WAITERS } from "../files/src/shared/layout.ts"
+import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { boot } from "./check.ts"
 import { sh } from "./driver.ts"
+import { Files } from "./files.ts"
 import { Kernel } from "./kernel/kernel.ts"
 import { F, P, PAGE_OWNER, PIPE_BUF, PIPE_BYTES, WOULD_BLOCK } from "./kernel/layout.ts"
 import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
@@ -19,6 +21,21 @@ const FULL = new Uint8Array(PIPE_BYTES)
 function bare(): Kernel {
   const at = storeLayout()
   return new Kernel(newMemory(at), at, 0)
+}
+const refused = (work: () => unknown): boolean => {
+  try {
+    work()
+    return false
+  } catch {
+    return true
+  }
+}
+{
+  const at = storeLayout()
+  const memory = newMemory(at)
+  results["nobody can use a store before it knows whether its files are saved"] = refused(() => new Files(bufferOf(memory), at, PAGE_OWNER + 1))
+  SharedStore.format(bufferOf(memory), at, true)
+  results["and everybody can afterwards"] = new Files(bufferOf(memory), at, PAGE_OWNER + 1).isDurable
 }
 const readAll = (n: number): Uint8Array => new Uint8Array(n)
 
