@@ -115,14 +115,15 @@ export class Kernel {
   journaled = true
   /** Longest sleep without a break, or 0 for sleeping until woken. */
   napMs = 0
-  /** Runs after a nap, when nothing happened for a while. */
-  onNap: (() => void) | undefined
+  /** Runs before a sleep while another Worker cannot get a Wasm memory. */
+  onStarving: (() => void) | undefined
   protected afterNap: ArrayBuffer | undefined
   /** Blocks a new pipe gets, a power of two. */
   pipeBlocks = PIPE_BYTES / BLOCK_BYTES
   private readonly owner: number
   private readonly journal: number
   private noted = 0
+  private readonly never = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
   private readonly wakes: number[] = []
 
   constructor(
@@ -327,6 +328,15 @@ export class Kernel {
       held.pages += Atomics.load(this.words, row + W.Pages)
     }
     return held
+  }
+
+  /** Asks all Workers that sleep to give up dead memories, and waits a moment for them. */
+  starve(ms: number): void {
+    const { words } = this
+    Atomics.add(words, G.Starving, 1)
+    this.wakeEveryone()
+    Atomics.wait(this.never, 0, 0, ms)
+    Atomics.sub(words, G.Starving, 1)
   }
 
   // Death of a Worker
@@ -886,14 +896,19 @@ export class Kernel {
    * With `napMs` a long sleep is cut into naps with a small allocation after each, which gives the
    * engine a moment to stop this Worker for a collection that others wait for.
    */
+  /** A small allocation, where JavaScriptCore stops for a collection that waits for this Worker. */
+  breathe(): void {
+    this.afterNap = new ArrayBuffer(NAP_BYTES)
+  }
+
   private sleep(at: number, limitMs: number): void {
     const { words, parkedAt, napMs } = this
+    if (Atomics.load(words, G.Starving) > 0) this.onStarving?.()
     if (napMs === 0) return void Atomics.wait(words, at, parkedAt, limitMs)
     const end = performance.now() + limitMs
     for (let left = limitMs; left > 0; left = end - performance.now()) {
       if (Atomics.wait(words, at, parkedAt, Math.min(napMs, left)) !== "timed-out") return
-      this.afterNap = new ArrayBuffer(NAP_BYTES)
-      this.onNap?.()
+      this.breathe()
     }
   }
 
@@ -909,6 +924,7 @@ export class Kernel {
 
   /** The same wait, but the Worker's event loop stays free. */
   async parkWorkerAsync(): Promise<void> {
+    if (Atomics.load(this.words, G.Starving) > 0) this.onStarving?.()
     const waiting = Atomics.waitAsync(this.words, this.workerWake, this.parkedAt)
     if (waiting.async) await waiting.value
   }

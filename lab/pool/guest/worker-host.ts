@@ -16,7 +16,7 @@ import { clearSeat, NO_DEADLINE, type Placement, parkPlacement, type Seat } from
 import { LEAVE } from "../../abi/trap.ts"
 import { Guest } from "../../abi/wire.ts"
 import { type Kernel } from "../kernel/kernel.ts"
-import { exited, F, FileKind, Job, NONE, P, Signal, signaled } from "../kernel/layout.ts"
+import { Errno, exited, F, FileKind, Job, NONE, P, Signal, signaled } from "../kernel/layout.ts"
 import { packStrings, unpackStrings } from "./args.ts"
 import { type Host, PoolCalls } from "./calls.ts"
 import type { Tree } from "./files.ts"
@@ -59,6 +59,8 @@ export interface HostOptions {
   readonly trace: boolean
   /** Longest sleep of a Worker without a break. Off by default. */
   readonly napMs?: number
+  /** Leaves out the breaks of programs that compute, to show that they matter. */
+  readonly sleepersOnly?: boolean
   /** Wasm pages a Worker may keep for later programs, its kept fork child included. */
   readonly keepPages?: number
   /** While all Workers together hold this many memories, none is kept for later. */
@@ -71,6 +73,8 @@ export interface HostOptions {
 
 /** Checkpoints a fork child may pass in the shell's Worker before the shell moves out. */
 const HOME_CHECKPOINTS = 4
+/** One checkpoint is 4,096 loop turns or calls of the program. */
+const BREATH_CHECKPOINTS = 64
 const CANNOT_START = 126
 /**
  * How far a kept memory may grow. libc takes its heap from the end of the memory, so each program that
@@ -83,16 +87,12 @@ const KEPT_PAGES = 200
 /** Half of the 125 that Chromium allows per page. The rest is for programs that run at the same time. */
 const KEPT_IN_ALL = 60
 /**
- * Chromium counts a dead memory against its 125 until the Worker that had it collects. A Worker that
- * is active does so by itself in time; one that sleeps never does. So a Worker collects after a nap,
- * and at once when it has let go of this many.
+ * How often to ask again for a memory. Chromium counts a dead one against its 125 until the Worker
+ * that had it collects. An active Worker does so when it cannot get another. A sleeping one has to be
+ * woken and asked.
  */
-const DEAD_MEMORIES = 16
-/** More than any engine gives. V8 collects everything it can before it refuses. */
-const IMPOSSIBLE_BYTES = 2 ** 40
-/** How often to ask again for a memory, so that sleeping Workers have had their nap. */
-const ROOM_TRIES = 20
-const ROOM_WAIT_MS = 50
+const ROOM_TRIES = 40
+const ROOM_WAIT_MS = 25
 /** Not a real one, because Chromium allows only 125 of them per page. */
 const NO_MEMORY = { buffer: new ArrayBuffer(0) } as WebAssembly.Memory
 
@@ -117,10 +117,11 @@ export class WorkerHost implements Host {
   /** The memories counted in this Worker's row, and the pages of those it let go. */
   private held = new Set<WebAssembly.Memory>()
   private dropped = 0
-  /** Memories let go since the last collection that this Worker asked for. */
+  /** Memories let go since this Worker last asked for a collection. */
   private dead = 0
-  private readonly never = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
   private checkpoints = 0
+  private turns = 0
+  private readonly breathes: boolean
   private readonly startsHere: boolean
   private readonly movesOut: boolean
   private next: { module: number; record: Uint8Array } | undefined
@@ -132,8 +133,9 @@ export class WorkerHost implements Host {
     readonly programs: readonly (Program | undefined)[],
     private readonly options: HostOptions,
   ) {
-    kernel.onNap = () => this.collect()
+    kernel.onStarving = () => this.collect()
     this.startsHere = options.fork !== ForkPlacement.Home && options.fork !== ForkPlacement.Away
+    this.breathes = !!options.napMs && !options.sleepersOnly
     this.movesOut = options.fork !== ForkPlacement.Alone
     if (options.pipeBlocks) kernel.pipeBlocks = options.pipeBlocks
     this.calls = options.trace ? traced(new PoolCalls(this), kernel.worker) : new PoolCalls(this)
@@ -205,23 +207,28 @@ export class WorkerHost implements Host {
     }
     this.held = held
     this.kernel.setMemory(held.size, pages, this.dropped)
-    if (this.dead >= DEAD_MEMORIES) this.collect()
   }
 
+  /** No engine has a call for this. But V8 collects in the Worker that asks for a Wasm memory in vain. */
   private collect(): void {
     if (this.dead === 0) return
     this.dead = 0
-    collectGarbage()
+    try {
+      new WebAssembly.Memory({ initial: 1, maximum: 1 })
+      this.dead = 1
+    } catch {
+      // Collected, and still no room.
+    }
   }
 
-  /** Other Workers may have dead memories that count. They collect them when they nap. */
+  /** Other Workers may have dead memories that count, so they are asked too. */
   private withRoom<T>(make: () => T): T {
     for (let tries = 0; ; tries++) {
       try {
         return make()
       } catch (error) {
         if (!(error instanceof RangeError) || tries === ROOM_TRIES) throw error
-        Atomics.wait(this.never, 0, 0, ROOM_WAIT_MS)
+        this.kernel.starve(ROOM_WAIT_MS)
       }
     }
   }
@@ -384,16 +391,26 @@ export class WorkerHost implements Host {
       this.captured.push(shell)
       this.mark(Mark.Sent)
       this.mark(Mark.Taken)
-      const { args, env } = unpackStrings(next.record)
-      return this.program(image.slot, next.module, args, env)
+      return this.replace(image.slot, next.module, next.record)
     }
     if (shell) {
       this.send(image.slot, next.module, next.record)
       this.mark(Mark.Sent)
       return shell
     }
-    const { args, env } = unpackStrings(next.record)
-    return this.program(image.slot, next.module, args, env)
+    return this.replace(image.slot, next.module, next.record)
+  }
+
+  /** The second half of `exec`. The old program is gone, so a failure ends the process, as on Linux. */
+  private replace(slot: number, module: number, record: Uint8Array): Image | undefined {
+    const { args, env } = unpackStrings(record)
+    try {
+      return this.program(slot, module, args, env)
+    } catch (error) {
+      console.log(`cannot exec: ${String(error)}`)
+      this.kernel.end(slot, signaled(Signal.KILL))
+      return this.captured.pop()
+    }
   }
 
   /** Its input or output is a pipe that the shell itself does not have there. Such a program will wait. */
@@ -433,6 +450,8 @@ export class WorkerHost implements Host {
   }
 
   checkpoint(): void {
+    // A program that computes never sleeps, so its Worker would never nap.
+    if (this.breathes && ++this.turns % BREATH_CHECKPOINTS === 0) this.kernel.breathe()
     if (this.movesOut && this.captured.length > 0 && ++this.checkpoints > HOME_CHECKPOINTS) this.moveCaptured()
   }
 
@@ -444,17 +463,23 @@ export class WorkerHost implements Host {
     this.mark(Mark.Captured)
     const arena = shell.exports.__wafflify_arena!()
     shell.arena = arena
+    const away = this.options.fork === ForkPlacement.Away
+    const child = away ? undefined : this.childInstance(shell)
+    if (!away && !child) {
+      shell.forkResult = -Errno.NOMEM
+      return shell
+    }
     const slot = kernel.fork(shell.slot)
     if (slot < 0) {
       shell.forkResult = slot
       return shell
     }
     shell.forkResult = kernel.proc(slot, P.Pid)
-    if (this.options.fork === ForkPlacement.Away) {
+    if (!child) {
       this.sendMemory(shell, slot, 0)
       return shell
     }
-    const child = this.childInstance(shell, slot)
+    child.slot = slot
     shell.refresh()
     const from = shell.liveFrom(this.programs[shell.module]!.fork!)
     child.bytes.set(shell.bytes.subarray(from), from)
@@ -469,21 +494,26 @@ export class WorkerHost implements Host {
    * The whole live part is overwritten and rewinding restores the globals. What stays is the unused
    * stack below. It may hold bytes of the last child, which only another shell must not see.
    */
-  private childInstance(shell: Image, slot: number): Image {
+  private childInstance(shell: Image): Image | undefined {
     const { spare } = this
     const size = shell.exports.memory.buffer.byteLength
     this.spare = undefined
     if (spare && spare.module === shell.module && spare.exports.memory.buffer.byteLength <= size) {
-      const image = new Image(slot, shell.module, spare.exports)
+      const image = new Image(NONE, shell.module, spare.exports)
       if (this.spareParent !== this.kernel.proc(shell.slot, P.Pid)) image.bytes.fill(0)
       image.linked = spare.linked
       image.growTo(size)
       return image
     }
-    const image = this.instantiate(slot, shell.module)
-    this.link(image)
-    image.growTo(size)
-    return image
+    try {
+      const image = this.instantiate(NONE, shell.module)
+      this.link(image)
+      image.growTo(size)
+      return image
+    } catch (error) {
+      console.log(`cannot fork: ${String(error)}`)
+      return undefined
+    }
   }
 
   /** Copies an image's live memory into shared blocks and lets `slot` continue from it elsewhere. */
@@ -504,14 +534,6 @@ export class WorkerHost implements Host {
       this.counts.moved++
       this.sendMemory(shell, shell.slot, shell.forkResult)
     }
-  }
-}
-
-function collectGarbage(): void {
-  try {
-    new ArrayBuffer(IMPOSSIBLE_BYTES)
-  } catch {
-    // Always, after the collection.
   }
 }
 

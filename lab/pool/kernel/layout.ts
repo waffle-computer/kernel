@@ -18,6 +18,8 @@ export enum G {
   NextPid = 16,
   Uses = 17,
   Demand = 32,
+  /** How many Workers cannot get a Wasm memory at the moment. */
+  Starving = 33,
   Deaths = 48,
   LocksRecovered = 49,
   UpdatesUndone = 50,
@@ -174,6 +176,7 @@ export enum Errno {
   ISDIR = 31,
   MFILE = 33,
   NOENT = 44,
+  NOMEM = 48,
   NOEXEC = 45,
   NOSYS = 52,
   NOTDIR = 54,

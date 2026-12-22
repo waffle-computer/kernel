@@ -29,7 +29,8 @@ export class Image {
   arena = 0
 
   constructor(
-    readonly slot: number,
+    /** NONE until its process exists. */
+    public slot: number,
     readonly module: number,
     readonly exports: GuestExports,
   ) {
