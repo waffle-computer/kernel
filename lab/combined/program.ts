@@ -146,11 +146,11 @@ export function makePlace(program: Program, calls: CombinedCalls, placement: Pla
 
 export function instantiate(program: Program, place: Place, pool: MemoryPool, entrance: Entrance | undefined): Image {
   const { shape } = program
-  const before = engine.doing(Doing.NewMemory)
+  engine.doing(Doing.NewMemory)
   if (shape) place.imports[MEMORY_MODULE] = { [MEMORY_NAME]: pool.take(shape) }
   engine.doing(Doing.NewInstance)
   const instance = new WebAssembly.Instance(program.module!, place.imports)
-  engine.doing(before)
+  engine.doing(Doing.Other)
   const exports = instance.exports as unknown as Exports
   place.guest.bind(exports.memory)
   if (program.fork) program.stackTop ||= exports.__wafflify_get_i32!(program.fork.stackPointer) >>> 0
@@ -164,13 +164,13 @@ export function makeForkable(image: Image): void {
   const main = image.exports as unknown as Record<string, WebAssembly.ImportValue>
   const own: Record<string, WebAssembly.ImportValue> = {}
   for (const name in main) if (name.startsWith(COMPANION.reserved_export_prefix)) own[name] = main[name]!
-  const before = engine.doing(Doing.NewCompanion)
+  engine.doing(Doing.NewCompanion)
   const copies = new WebAssembly.Instance(companion, {
     env: { memory: image.exports.memory },
     runtime_proc: { __waffle_fatal: (image.place.imports.runtime_proc as Record<string, WebAssembly.ImportValue>).__waffle_fatal! },
     [COMPANION.main_module]: own,
   }).exports
-  engine.doing(before)
+  engine.doing(Doing.Other)
   const table = image.exports.__wafflify_copies!
   for (const ordinal of ordinals) table.set(ordinal, copies[`${COMPANION.copy_export_prefix}${ordinal}`])
   image.forkable = true

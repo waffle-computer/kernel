@@ -5,6 +5,8 @@ const [engine = "chromium", ...wanted] = process.argv.slice(2) as [Engine, ...st
 const WAYS = {
   one: { host: { spread: "none" } },
   busy: { workers: 4, warm: 4, host: { spread: "busy" } },
+  /** As `busy`, but a busy program goes on to the end of its slice. */
+  "busy-whole": { workers: 4, warm: 4, host: { spread: "busy", wakeSliceMs: 4 } },
   park: { workers: 24, warm: 6, wait: "park", host: { spread: "none" } },
 }
 const LIMIT_MS = 45_000

@@ -122,7 +122,8 @@ export class Files extends SharedStore {
   private get lockedAs(): number {
     return (this.lock as unknown as { owner: number }).owner
   }
-  private get isLost(): boolean {
+  /** The disk Worker is gone, so nothing can be saved any more. */
+  get isLost(): boolean {
     return Atomics.load(this.w, Head.DURABLE) === LOST
   }
   /** The disk Worker is gone. What is in memory stays usable, and whoever waits for the disk gets an error. */

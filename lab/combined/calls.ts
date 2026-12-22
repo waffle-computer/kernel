@@ -8,7 +8,7 @@ import {
 import {
   Access, ChildCode, EACCES, EAGAIN, EBADF, EINTR, EINVAL, EISDIR, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, ENXIO, EPERM, EPIPE, ESPIPE, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
 } from "../abi/wire.ts"
-import { type DirSink, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
+import { type DirSink, Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
 import type { Files } from "./files.ts"
 import { Disposition, type Kernel, MaskChange, WaitFor } from "./kernel/kernel.ts"
 import { exited, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_PROCS, MAX_SIGNAL, P, Signal as Sig, T } from "./kernel/layout.ts"
@@ -458,6 +458,7 @@ export class CombinedCalls implements Calls<Task> {
   /** `BLOCK` until everything that was changed before this call is on the disk. */
   sync(p: Task): number {
     const { files } = this
+    if (files.isLost) return -Errno.IO
     if (!files.isDurable) return 0
     if (p.ticket === 0) {
       if (files.isClean()) return 0

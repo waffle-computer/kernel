@@ -23,9 +23,12 @@ export class SuspendHost extends Host {
   protected readonly entrance: Entrance
   private readonly sliceMs: number
   private readonly lentSliceMs: number
+  private readonly wakeSliceMs: number
   /** The program whose slice is running, and when it ends. */
   private current: Task | undefined
   private sliceEnd = 0
+  /** The same once another Worker has woken somebody here. */
+  private wakeEnd = 0
   /** Programs that wait for something in the tables, by slot. */
   private readonly waiting = new Map<number, Task>()
   /** Programs that go on after a turn of the event loop. */
@@ -44,6 +47,7 @@ export class SuspendHost extends Host {
     super(kernel, files, image, options)
     this.sliceMs = options.sliceMs ?? 4
     this.lentSliceMs = options.lentSliceMs ?? 1
+    this.wakeSliceMs = options.wakeSliceMs ?? 0.5
     this.entrance = jspiEntrance()
     this.placement = jspiPlacement<Task>(this.calls, (p) => this.wait(p), true, this.meteredCalls)
     this.listener = new WakeListener(kernel, () => {
@@ -95,9 +99,10 @@ export class SuspendHost extends Host {
     if (this.current !== p) {
       this.current = p
       this.sliceEnd = time + (p.image!.lenders.length > 0 ? this.lentSliceMs : this.sliceMs)
+      this.wakeEnd = Math.min(this.sliceEnd, time + this.wakeSliceMs)
       return 0
     }
-    if (time < this.sliceEnd) return 0
+    if (time < (this.listener.called ? this.wakeEnd : this.sliceEnd)) return 0
     p.yielding = true
     return BLOCK
   }

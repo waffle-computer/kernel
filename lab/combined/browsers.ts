@@ -15,6 +15,8 @@ export interface Lab {
   readonly engine: Engine
   readonly version: string
   call<T>(op: string, ...args: unknown[]): Promise<T>
+  /** Run a function of the script in the page. */
+  run<T>(work: () => T): Promise<T>
   /** A fresh page. */
   reload(): Promise<void>
   close(): Promise<void>
@@ -71,6 +73,7 @@ export async function openLab(engine: Engine, whole = false): Promise<Lab> {
     engine,
     version: context.browser()?.version() ?? (await page.evaluate("navigator.userAgent")),
     call: (op, ...args) => page.evaluate(([name, rest]: [string, unknown[]]) => (globalThis as unknown as { lab(op: string, ...args: unknown[]): unknown }).lab(name, ...rest), [op, args] as [string, unknown[]]) as Promise<never>,
+    run: (work) => page.evaluate(work),
     reload,
     async close() {
       await context.close()

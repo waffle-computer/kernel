@@ -26,6 +26,10 @@ export class WakeListener {
     this.stopped = true
     clearTimeout(this.timer)
   }
+  /** Whether somebody has woken a process here and nobody has looked yet. */
+  get called(): boolean {
+    return this.kernel.workerWake !== this.seen
+  }
   /** Whether the wake word moved since the last time. */
   changed(): boolean {
     const wake = this.kernel.workerWake

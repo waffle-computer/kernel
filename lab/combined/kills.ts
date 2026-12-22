@@ -22,13 +22,13 @@ for (const way of wanted.length > 0 ? wanted : ["stages"]) {
       bad += result.failures.length
       console.log(engine, lab.version, way, `marked ${mark}`, JSON.stringify(result))
     }
-    // Whoever waits for the disk when its Worker goes must be told, and the shell goes on in memory.
-    await lab.call("begin", "i=0; while files record r$i 1 >/dev/null; do i=$((i+1)); done; echo refused; echo after >m; cat m")
+    // Whoever waits for the disk when its Worker goes must be told, and so must whoever asks later. The shell goes on.
+    await lab.call("begin", "i=0; while files record r$i 1 >/dev/null; do i=$((i+1)); done; echo refused; files record later 1; echo more | cat")
     await Bun.sleep(300)
     const lost = await Promise.race([lab.call("killDisk").then(() => "told"), Bun.sleep(5000)])
     await Bun.sleep(500)
     const text = await lab.call<string>("printed")
-    const right = lost === "told" && text.includes("refused\nafter\nstatus 0")
+    const right = lost === "told" && text.includes("refused\nfsync: I/O error\nmore\nstatus 0")
     if (!right) bad++
     console.log(engine, way, "disk Worker ended:", right ? "right" : `WRONG ${lost} ${JSON.stringify(text)} ${await lab.call("whereabouts")}`)
   } catch (error) {

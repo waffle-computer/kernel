@@ -17,7 +17,7 @@ export interface SystemOptions {
   /** The name of an OPFS volume. Without one, files are only in memory. */
   readonly volume?: string
   readonly checkpointAt?: number
-  /** Longest sleep of the disk Worker without a break, 0 for none. */
+  /** Longest sleep of the disk Worker without a break, 0 for no breaks. */
   readonly diskNapMs?: number
   /** How many Workers may run programs, and how many start at once. */
   readonly workers?: number
@@ -39,6 +39,8 @@ interface Waiting {
   readonly onText?: (text: string) => void
 }
 const LOOK_MS = 250
+/** Other sleeping Workers take their breaks as often. */
+const DISK_NAP_MS = 100
 const HOME = 0
 
 async function bytesOf(url: string): Promise<Uint8Array> {
@@ -90,7 +92,7 @@ export class System {
     const memory = new SharedArrayBuffer(at.bytes)
     let disk: Worker | undefined
     const lock = `disk-${Math.random()}`
-    if (options.volume) disk = await startDisk({ tables, memory, at, name: options.volume, lockName: lock, checkpointAt: options.checkpointAt, napMs: options.diskNapMs })
+    if (options.volume) disk = await startDisk({ tables, memory, at, name: options.volume, lockName: lock, checkpointAt: options.checkpointAt, napMs: options.diskNapMs ?? DISK_NAP_MS })
     else SharedStore.format(memory, at, false)
     const system = new System(tables, memory, at, image, options)
     system.disk = disk

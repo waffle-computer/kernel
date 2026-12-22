@@ -47,6 +47,8 @@ export interface HostOptions {
   readonly sliceMs?: number
   /** The same while its parent waits to get the shared instance back. */
   readonly lentSliceMs?: number
+  /** The same once another Worker has woken a program that waits here. */
+  readonly wakeSliceMs?: number
   /** Look at the clock after this many system calls, or this much data. */
   readonly meteredCalls?: number
   readonly spread?: Spread
