@@ -30,7 +30,7 @@ async function campaign(suite: Suite, options: Partial<CampaignOptions> = {}) {
 
 // The tests below come from the list itself, so they would not miss a suite that left it.
 test("every suite is registered", () => {
-  expect(suites.map(({ name }) => name)).toEqual(["diskfs", "diskfs-host"])
+  expect(suites.map(({ name }) => name)).toEqual(["diskfs", "diskfs-host", "proc-sleep"])
 })
 
 for (const suite of suites) {

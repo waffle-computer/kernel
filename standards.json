@@ -278,7 +278,7 @@
           "tests/*.test.ts",
           // Started by path: the workers' programs, and three programs the build has to refuse.
           "tests/suites/{main,bad-exit}.ts",
-          "tests/programs/{dynamic-import,host-import,unlisted-global}.ts"
+          "tests/programs/{dynamic-import,host-import,stand-in,unlisted-global}.ts"
         ],
         "project": ["**/*.ts"]
       },
@@ -288,6 +288,7 @@
           // The simulator's suites, and the programs they build by path.
           "tests/sim/{main,suites.sim}.ts",
           "tests/sim/diskfs/{volume,kernel,page}-program.ts",
+          "tests/sim/proc/{runtime-page,program-worker,no-companion}.ts",
           // vite.ts builds it by path when an app inlines the program Worker.
           "browser/worker/inline-preview1-worker.ts",
           // Browser scenario pages and their runners, Workers and pages bundled or started by path.
