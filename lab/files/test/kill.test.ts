@@ -66,8 +66,8 @@ function look(store: Store): string {
   })
   return seen.join("\n")
 }
-function fresh(): { dead: DoomedStore; next: SharedStore } {
-  const at = layoutOf({ inodes: 64, dentries: 128, handles: 32, pages: 256 })
+function fresh(pages = 256): { dead: DoomedStore; next: SharedStore } {
+  const at = layoutOf({ inodes: 64, dentries: 128, handles: 32, pages })
   const memory = new SharedArrayBuffer(at.bytes)
   SharedStore.format(memory, at, false)
   const next = new SharedStore(memory, at, NEXT)
@@ -126,4 +126,36 @@ test("a Worker that was retired can change nothing more, and what it held is fre
   next.retire(DEAD)
   expect(next.flock(mine, 2)).toBe(0)
   expect(check(next)).toEqual([])
+})
+
+test.each(Object.keys(changes))("a Worker whose %s threw at any step can go on, and so can others", (name) => {
+  for (let at = 0; ; at++) {
+    const { dead, next } = fresh()
+    if (!stopAt(dead, at, changes[name]!)) break
+    dead.stopAt = Infinity
+    // No rollback: the next call of the same Worker has to notice.
+    expect(dead.mkdir(ROOT_INO, "/after", 0o755)).toBe(0)
+    expect(check(next)).toEqual([])
+    expect(next.rmdir(ROOT_INO, "/after")).toBe(0)
+  }
+})
+
+test("a Worker stopped while it frees a large file leaves the whole file or none of it", () => {
+  const large = 600 * 4096
+  let gone = 0
+  let there = 0
+  for (let at = 0; ; at += 61) {
+    const { dead, next } = fresh(1024)
+    const h = next.open(ROOT_INO, "/d/large", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+    next.write(h, new Uint8Array(large).fill(5), 0)
+    next.close(h)
+    if (!stopAt(dead, at, (s) => void s.unlink(ROOT_INO, "/d/large"))) break
+    next.recover(DEAD)
+    expect(check(next)).toEqual([])
+    const s = newStat()
+    if (next.stat(ROOT_INO, "/d/large", true, s) < 0) gone++
+    else there++
+  }
+  expect(there).toBeGreaterThan(0)
+  expect(gone).toBeGreaterThan(10)
 })

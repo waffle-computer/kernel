@@ -33,14 +33,13 @@ export const Head = {
   LOCK_US: 31, WRITE_US: 32, FLUSH_US: 33, LOG_BYTES: 34, PAGES_OUT: 35, PAGES_IN: 36,
   /** One word per Worker number: 1 once that Worker may change nothing more. */
   RETIRED: 64,
-  /** `MAX_LOADS` requests for pages that are only on disk. */
+  /** One request per Worker number for pages that are only on disk. A Worker waits for its answer, so one is enough. */
   LOADS: 320,
-  WORDS: 448,
+  WORDS: 2368,
 } as const
 
 export const LoadField = { STATE: 0, INODE: 1, FIRST: 2, COUNT: 3, ERRNO: 4, WORDS: 8 } as const
-export const LoadState = { FREE: 0, CLAIMED: 1, ASKED: 2, DONE: 3 } as const
-export const MAX_LOADS = (Head.WORDS - Head.LOADS) / LoadField.WORDS
+export const LoadState = { NONE: 0, ASKED: 1, DONE: 2 } as const
 
 export const DiskState = {
   /** At work, or already told that there is some. */

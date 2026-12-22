@@ -255,7 +255,6 @@ class Racer {
   /** Fill the stack, then call the store: a throw in the middle of a change must leave nothing behind. */
   overflow(): Result {
     let threw = 0
-    let undone = 0
     const bytes = new Uint8Array(30_000).fill(7)
     const deep = (n: number, i: number): number => {
       let r = 0
@@ -264,7 +263,7 @@ class Racer {
       } catch {
         r = -1
       }
-      // On the way back up there is a little more stack at each level.
+      // On the way back up there is a little more stack at each level. The store is called again without a rollback, as a program that catches by itself would.
       if (r >= 0) return r
       try {
         const h = this.open(`/deep-${i % 9}`, CREATE)
@@ -274,23 +273,17 @@ class Racer {
         return 1
       } catch (error) {
         threw++
-        this.pending = true
         throw error
       }
     }
+    let rolledBack = 0
     for (let i = 0; i < this.o.rounds; i++) {
-      let at: unknown
-      try {
-        deep(0, i)
-      } catch (error) {
-        at = error
-      }
-      void at
-      if (this.s.lock.held()) undone += this.s.rollback() > 0 ? 1 : 0
+      deep(0, i)
+      if (this.s.lock.held()) rolledBack++
+      this.s.rollback()
     }
-    return { threw, undone }
+    return { threw, repairs: this.s.repairs, rolledBack }
   }
-  pending = false
 }
 
 export function sizeOf(version: number): number {

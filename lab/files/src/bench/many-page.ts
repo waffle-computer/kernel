@@ -25,7 +25,9 @@ interface Setup { jobs: Job[]; readMode: ReadMode; ownerWorker?: boolean }
 async function together(setup: Setup, ms: number): Promise<number[]> {
   const memory = new SharedArrayBuffer(AT.bytes)
   SharedStore.format(memory, AT, false)
-  seedTree(new SharedStore(memory, AT, PAGE_OWNER), buildTree().files)
+  const store = new SharedStore(memory, AT, PAGE_OWNER)
+  store.lock.mayPark = false
+  seedTree(store, buildTree().files)
   const gate = new SharedArrayBuffer(4)
   const bell = new SharedArrayBuffer(Bell.WORDS * 4)
   const lanes = setup.ownerWorker ? setup.jobs.map((_, i) => ({ lane: new SharedArrayBuffer(LANE_BYTES), owner: i + 2 })) : []
@@ -54,7 +56,7 @@ async function together(setup: Setup, ms: number): Promise<number[]> {
     await new Promise((r) => setTimeout(r, ms))
     Atomics.store(w, 0, Gate.STOP)
     const all = await Promise.all(programs.map((p) => p.done))
-    const bad = check(new SharedStore(memory, AT, PAGE_OWNER))
+    const bad = check(store)
     if (bad.length > 0) throw new Error(bad.join("; "))
     return all.map((d) => d.count / d.ms)
   } finally {

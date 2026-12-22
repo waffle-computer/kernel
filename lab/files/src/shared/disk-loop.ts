@@ -45,32 +45,25 @@ function waitForQuiet(w: Int32Array, disk: SharedDisk): void {
   }
 }
 
-/** A program's side of `serveLoads`: note what is needed and stop this Worker until it is there. */
-export function askLoad(w: Int32Array, ino: number, first: number, count: number): number {
-  return ask(w, ino, first, count, (at) => void Atomics.wait(w, at, LoadState.ASKED))
+/** Worker `owner`'s side of `serveLoads`: note what is needed and stop this Worker until it is there. */
+export function askLoad(w: Int32Array, owner: number, ino: number, first: number, count: number): number {
+  return ask(w, owner, ino, first, count, (at) => void Atomics.wait(w, at, LoadState.ASKED))
 }
 /** For the tests' main thread, which engines do not let wait. */
-export function askLoadSpinning(w: Int32Array, ino: number, first: number, count: number): number {
-  return ask(w, ino, first, count, () => {})
+export function askLoadSpinning(w: Int32Array, owner: number, ino: number, first: number, count: number): number {
+  return ask(w, owner, ino, first, count, () => {})
 }
-function ask(w: Int32Array, ino: number, first: number, count: number, wait: (at: number) => void): number {
-  const at = claim(w)
+function ask(w: Int32Array, owner: number, ino: number, first: number, count: number, wait: (state: number) => void): number {
+  const at = Head.LOADS + owner * LoadField.WORDS
+  const state = at + LoadField.STATE
+  // The last Worker with this number may have died waiting. Its answer is written before ours is asked for.
+  while (Atomics.load(w, state) === LoadState.ASKED) wait(state)
   w[at + LoadField.INODE] = ino
   w[at + LoadField.FIRST] = first
   w[at + LoadField.COUNT] = count
-  Atomics.store(w, at + LoadField.STATE, LoadState.ASKED)
+  Atomics.store(w, state, LoadState.ASKED)
   Atomics.add(w, Head.DISK_WAKE, 1)
   Atomics.notify(w, Head.DISK_WAKE)
-  while (Atomics.load(w, at + LoadField.STATE) === LoadState.ASKED) wait(at + LoadField.STATE)
-  const errno = w[at + LoadField.ERRNO]!
-  Atomics.store(w, at + LoadField.STATE, LoadState.FREE)
-  return errno
-}
-function claim(w: Int32Array): number {
-  for (;;) {
-    for (let at = Head.LOADS; at < Head.WORDS; at += LoadField.WORDS) {
-      if (Atomics.compareExchange(w, at + LoadField.STATE, LoadState.FREE, LoadState.CLAIMED) === LoadState.FREE) return at
-    }
-    Atomics.wait(w, Head.LOADS + LoadField.STATE, LoadState.ASKED, 1)
-  }
+  while (Atomics.load(w, state) === LoadState.ASKED) wait(state)
+  return w[at + LoadField.ERRNO]!
 }

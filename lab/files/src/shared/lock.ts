@@ -11,14 +11,20 @@ const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?
 export class SharedLock {
   spins = 0
   parks = 0
+  /** A page may not stop in `Atomics.wait`, so it keeps looking. */
+  mayPark = true
   constructor(
     private readonly words: Int32Array,
     private readonly owner: number,
   ) {}
 
-  take(): void {
-    this.win()
+  /** True when this Worker still had it: an earlier call threw, as with a full stack, and left a change open. */
+  take(): boolean {
+    const before = Atomics.compareExchange(this.words, Head.LOCK, 0, this.owner)
+    if (before === this.owner) return true
+    if (before !== 0) this.win()
     if (this.words[Head.RETIRED + this.owner] !== 0) this.leave()
+    return false
   }
 
   /** This Worker is being stopped. Whoever stops it holds the lock while saying so, so nothing is half done. */
@@ -33,13 +39,13 @@ export class SharedLock {
 
   private win(): void {
     const w = this.words
-    if (Atomics.compareExchange(w, Head.LOCK, 0, this.owner) === 0) return
     for (;;) {
       for (let i = 0; i < SPINS; i++) {
         pause()
         if (Atomics.load(w, Head.LOCK) === 0 && Atomics.compareExchange(w, Head.LOCK, 0, this.owner) === 0) return
       }
       this.spins++
+      if (!this.mayPark) continue
       Atomics.add(w, Head.WAITERS, 1)
       const holder = Atomics.load(w, Head.LOCK)
       if (holder !== 0) {

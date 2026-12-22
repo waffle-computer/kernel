@@ -379,7 +379,7 @@ export class SharedDisk {
     if (slot === 0 || w[slot] !== -place) return 0
     let page = w[Head.PAGE_FREE]!
     if (page !== 0) w[Head.PAGE_FREE] = w[this.at.pageTable + page * P.WORDS + P.NEXT]!
-    else if (w[Head.PAGE_HIGH]! < this.at.pages) page = w[Head.PAGE_HIGH]++
+    else if (w[Head.PAGE_HIGH]! < this.at.pages) page = w[Head.PAGE_HIGH]!++
     else return i === 0 ? -Errno.NOSPC : 0
     w[Head.PAGES_LEFT]!--
     const r = this.at.pageTable + page * P.WORDS

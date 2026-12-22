@@ -90,31 +90,52 @@ export class SharedStore implements Store {
 
   // ---- The operation frame ----
 
+  /** Take the lock. A change that a throw of this Worker left open is undone or finished first. */
+  private enter(): void {
+    if (this.lock.take()) this.repair()
+  }
+  /** How often a call that threw left a change open. */
+  repairs = 0
+  private repair(): number {
+    this.repairs++
+    const undone = settle(this.w, this.at)
+    this.finishDying()
+    return undone
+  }
+
   private begin(): void {
-    this.lock.take()
+    this.enter()
+    this.fresh()
+  }
+  private fresh(): void {
     this.undoCount = 0
     this.namesOpen = false
     this.released = 0
+    // Left over when the last change was undone.
+    this.replaced.length = 0
   }
 
-  /** Close the operation. From here on it cannot be undone. */
-  private end(): number {
+  /** The change is done. From here on it cannot be undone, and readers see it. The lock stays. */
+  private finish(): void {
     // The mark comes before the first reader can see the change: a kill from here on finishes it.
     this.mark(-this.undoCount)
     closeSequences(this.w, this.at, this.undoCount)
     this.mark(0)
+    if (this.durable) this.w[Head.CHANGES] = this.w[Head.CHANGES]! + 1
     if (this.released !== 0) Atomics.notify(this.w, this.released)
-    if (!this.durable) {
-      this.lock.drop()
-      return 0
-    }
-    const w = this.w
-    w[Head.CHANGES] = w[Head.CHANGES]! + 1
-    const full = w[Head.DIRTY_PAGE_COUNT]! > this.at.pages >> 2
+    this.fresh()
+  }
+
+  /** Wake the disk Worker if it must know, then let the next one in. In this order, or a kill between them would leave a change unsaved. */
+  private leave(): number {
+    if (this.durable) this.tellDisk()
     this.lock.drop()
-    const disk = load(w, Head.DISK_IDLE)
-    if (disk === DiskState.IDLE || (disk === DiskState.GATHERING && full)) this.wakeDisk(disk)
     return 0
+  }
+
+  private end(): number {
+    this.finish()
+    return this.leave()
   }
 
   /** End an operation that changed nothing yet, or undo what it changed. */
@@ -125,10 +146,14 @@ export class SharedStore implements Store {
     return errno
   }
 
-  private wakeDisk(from: number): void {
-    if (Atomics.compareExchange(this.w, Head.DISK_IDLE, from, DiskState.AWAKE) !== from) return
-    Atomics.add(this.w, Head.DISK_WAKE, 1)
-    Atomics.notify(this.w, Head.DISK_WAKE)
+  private tellDisk(): void {
+    const w = this.w
+    const disk = load(w, Head.DISK_IDLE)
+    const full = w[Head.DIRTY_PAGE_COUNT]! > this.at.pages >> 2
+    if (disk !== DiskState.IDLE && !(disk === DiskState.GATHERING && full)) return
+    if (Atomics.compareExchange(w, Head.DISK_IDLE, disk, DiskState.AWAKE) !== disk) return
+    Atomics.add(w, Head.DISK_WAKE, 1)
+    Atomics.notify(w, Head.DISK_WAKE)
   }
 
   /** Protected, as `mark` is, so that a test can stop a Worker between any two steps. */
@@ -208,7 +233,7 @@ export class SharedStore implements Store {
   }
 
   private locked(attempt: () => number): number {
-    this.lock.take()
+    this.enter()
     const result = attempt()
     this.lock.drop()
     return result
@@ -479,6 +504,11 @@ export class SharedStore implements Store {
   // ---- Files ----
 
   open(dir: number, path: string, flags: number, mode: number): number {
+    const result = this.openStep(dir, path, flags, mode)
+    if (result !== -Errno.NOSPC || !this.durable) return result
+    return this.withRoom(0, () => this.openStep(dir, path, flags, mode))
+  }
+  private openStep(dir: number, path: string, flags: number, mode: number): number {
     this.begin()
     const ino = (flags & OpenFlag.CREAT) !== 0 ? this.openCreating(dir, path, flags, mode, 0) : this.walk(dir, path, 0, path.length, (flags & OpenFlag.NOFOLLOW) === 0, 0)
     if (ino < 0) return this.abort(ino)
@@ -492,7 +522,7 @@ export class SharedStore implements Store {
       if (errno !== 0) return this.abort(errno)
     }
     const handle = this.take(Head.HANDLE_FREE, Head.HANDLE_HIGH, this.at.handle, H.WORDS, this.at.handles, H.NEXT)
-    if (handle === 0) return this.abort(-Errno.NOSPC)
+    if (handle === 0) return this.abort(-Errno.NFILE)
     const h = this.at.handle + handle * H.WORDS
     this.set(h + H.INODE, ino)
     this.set(h + H.FLAGS, flags)
@@ -672,36 +702,32 @@ export class SharedStore implements Store {
     const r = this.inode(ino)
     if (this.w[r + I.NLINK] !== 0 || this.w[r + I.OPENS] !== 0) return this.end()
     this.set(Head.DYING, ino)
-    this.end()
-    this.lock.take()
+    this.finish()
     this.finishDying()
-    return 0
+    return this.leave()
   }
 
-  /** Free the pages of an unlinked file, a step at a time. Holds the lock on entry and drops it. */
+  /** Free the pages of an unlinked file, a step at a time, so that a kill never leaves more than a step undone. Keeps the lock. */
   private finishDying(): void {
     const w = this.w
-    for (;;) {
-      this.undoCount = 0
-      this.namesOpen = false
-      this.released = 0
-      const ino = w[Head.DYING]!
-      if (ino === 0) return this.lock.drop()
+    this.fresh()
+    for (let ino = w[Head.DYING]!; ino !== 0; ino = w[Head.DYING]!) {
       const r = this.inode(ino)
       const pages = Math.ceil(this.f[(r + I.SIZE) >> 1]! / PAGE)
-      if (pages > STEP_PAGES) {
-        this.cut(ino, (pages - STEP_PAGES) * PAGE)
-      } else {
-        this.cut(ino, 0)
-        this.openInode(r)
-        this.set(r + I.MODE, 0)
-        this.set(Head.DYING, 0)
-        if (this.durable) this.dirtyInode(ino)
-        else this.releaseInode(ino)
-      }
-      this.end()
-      this.lock.take()
+      this.cut(ino, Math.max(0, pages - STEP_PAGES) * PAGE)
+      if (pages <= STEP_PAGES) this.forget(ino)
+      this.finish()
     }
+  }
+
+  /** Nothing names or holds `ino` any more, and it has no pages. */
+  private forget(ino: number): void {
+    const r = this.inode(ino)
+    this.openInode(r)
+    this.set(r + I.MODE, 0)
+    this.set(Head.DYING, 0)
+    if (this.durable) this.dirtyInode(ino)
+    else this.releaseInode(ino)
   }
 
   releaseInode(ino: number): void {
@@ -778,15 +804,15 @@ export class SharedStore implements Store {
   }
 
   private writeWithRoom(handle: number, from: Uint8Array, position: number): number {
-    return this.withPages(this.handleInode(handle), () => this.writeStep(handle, from, position))
+    return this.withRoom(this.handleInode(handle), () => this.writeStep(handle, from, position))
   }
 
   /**
-   * Try a change again once the pages it needs are there. A page that waits for the disk is not free yet, and
-   * one that was saved can leave memory: with none left, ask the disk Worker, which does both. A page that is
+   * Try a change again once what it needs is there. A page, inode or name that waits for the disk is not free yet,
+   * and a page that was saved can leave memory: with none left, ask the disk Worker, which does both. A page that is
    * only on disk is brought in first. Every try starts from the beginning, since the file may have changed.
    */
-  private withPages(ino: number, change: () => number): number {
+  private withRoom(ino: number, change: () => number): number {
     let tries = 0
     for (;;) {
       const result = change()
@@ -818,6 +844,7 @@ export class SharedStore implements Store {
     this.openInode(r)
     const errno = (start > size ? this.clearPastEnd(ino, size, start) : 0) || this.copyIn(ino, from, start, size)
     if (errno !== 0) return this.abort(errno)
+    this.freeReplaced()
     if (start + from.length > size) this.setFloat(r + I.SIZE, start + from.length)
     this.touch(ino, Date.now())
     this.end()
@@ -899,8 +926,17 @@ export class SharedStore implements Store {
       else this.w.fill(0, to, to + PAGE_WORDS)
     }
     this.set(slot, page)
-    if (old > 0) this.freePage(old)
+    if (old > 0) this.replaced.push(old)
     return page
+  }
+  /**
+   * Pages this change has put new ones in place of. They are freed when it needs no more new pages: one that
+   * was taken again at once would be overwritten, and undoing the change would bring it back.
+   */
+  private readonly replaced: number[] = []
+  private freeReplaced(): void {
+    for (const page of this.replaced) this.freePage(page)
+    this.replaced.length = 0
   }
 
   size(handle: number): number {
@@ -918,7 +954,7 @@ export class SharedStore implements Store {
   truncate(handle: number, size: number): number {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
-    return this.withPages(ino, () => this.truncateStep(ino, size))
+    return this.withRoom(ino, () => this.truncateStep(ino, size))
   }
 
   private truncateStep(ino: number, size: number): number {
@@ -951,6 +987,7 @@ export class SharedStore implements Store {
     this.dropMaps(r, keep)
     const errno = size > old ? this.clearPastEnd(ino, old, size) : 0
     if (errno !== 0) return errno
+    this.freeReplaced()
     this.setFloat(r + I.SIZE, size)
     this.touch(ino, Date.now())
     return 0
@@ -1059,6 +1096,11 @@ export class SharedStore implements Store {
   }
 
   mkdir(dir: number, path: string, mode: number): number {
+    const result = this.mkdirStep(dir, path, mode)
+    if (result !== -Errno.NOSPC || !this.durable) return result
+    return this.withRoom(0, () => this.mkdirStep(dir, path, mode))
+  }
+  private mkdirStep(dir: number, path: string, mode: number): number {
     this.begin()
     const parent = this.parentOf(dir, path)
     if (parent < 0) return this.abort(parent)
@@ -1115,6 +1157,11 @@ export class SharedStore implements Store {
   }
 
   rename(fromDir: number, from: string, toDir: number, to: string): number {
+    const result = this.renameStep(fromDir, from, toDir, to)
+    if (result !== -Errno.NOSPC || !this.durable) return result
+    return this.withRoom(0, () => this.renameStep(fromDir, from, toDir, to))
+  }
+  private renameStep(fromDir: number, from: string, toDir: number, to: string): number {
     const w = this.w
     const at = this.at.dentry
     this.begin()
@@ -1161,6 +1208,11 @@ export class SharedStore implements Store {
   }
 
   link(fromDir: number, from: string, toDir: number, to: string): number {
+    const result = this.linkStep(fromDir, from, toDir, to)
+    if (result !== -Errno.NOSPC || !this.durable) return result
+    return this.withRoom(0, () => this.linkStep(fromDir, from, toDir, to))
+  }
+  private linkStep(fromDir: number, from: string, toDir: number, to: string): number {
     this.begin()
     const ino = this.walk(fromDir, from, 0, from.length, false, 0)
     if (ino < 0) return this.abort(ino)
@@ -1183,7 +1235,7 @@ export class SharedStore implements Store {
 
   symlink(target: string, dir: number, path: string): number {
     if (target.length > PAGE) return -Errno.INVAL
-    return this.withPages(0, () => this.symlinkStep(target, dir, path))
+    return this.withRoom(0, () => this.symlinkStep(target, dir, path))
   }
 
   private symlinkStep(target: string, dir: number, path: string): number {
@@ -1299,7 +1351,7 @@ export class SharedStore implements Store {
   /** True when every finished change is on the disk already. */
   isClean(): boolean {
     const w = this.w
-    this.lock.take()
+    this.enter()
     const clean = w[Head.SYNC_ERRNO] === 0 && w[Head.COMMITTING] === 0 && w[Head.DIRTY_INODES] === END && w[Head.DIRTY_DENTRIES] === END && w[Head.DIRTY_PAGES] === END
     this.lock.drop()
     return clean
@@ -1325,9 +1377,9 @@ export class SharedStore implements Store {
    * afterwards. Call `terminate()` any time later. Its number is free again only when the Worker is gone.
    */
   retire(gone: number): void {
-    this.lock.take()
+    this.enter()
     store(this.w, Head.RETIRED + gone, 1)
-    this.finishDying()
+    this.leave()
     this.closeAllOf(gone)
   }
 
@@ -1344,20 +1396,21 @@ export class SharedStore implements Store {
       // Take the dead Worker's lock over instead of opening it: its file may still be half freed.
       store(w, Head.LOCK, this.owner)
       Atomics.add(w, Head.RECOVERIES, 1)
-    } else this.lock.take()
+    } else this.enter()
     this.finishDying()
+    this.leave()
     this.closeAllOf(gone)
     return undone
   }
 
-  /** A call of this Worker threw, as with a full stack: undo what it had begun. */
+  /**
+   * A call of this Worker threw, as with a full stack: undo what it had begun and let the others in. Whoever
+   * catches the throw calls it. A program that catches it by itself is covered by `enter`.
+   */
   rollback(): number {
-    return this.lock.held() ? this.recover0() : 0
-  }
-
-  private recover0(): number {
-    const undone = settle(this.w, this.at)
-    this.finishDying()
+    if (!this.lock.held()) return 0
+    const undone = this.repair()
+    this.leave()
     return undone
   }
 

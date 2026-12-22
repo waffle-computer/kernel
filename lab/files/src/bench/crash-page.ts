@@ -16,19 +16,23 @@ const started = (worker: Worker, message: unknown, key: string): Promise<number>
     worker.postMessage(message)
   })
 
-interface Mounted { memory: SharedArrayBuffer; disk: Worker; mountMs: number; count: number }
+interface Mounted { memory: SharedArrayBuffer; disk: Worker; mountMs: number; openMs: number; count: number }
 async function mount(name: string): Promise<Mounted> {
   const memory = new SharedArrayBuffer(AT.bytes)
   const disk = new Worker("/lab-disk-worker.js", { type: "module" })
+  const asked = performance.now()
   const mountMs = await started(disk, { memory, at: AT, name, checkpointAt: CHECKPOINT }, "ready")
-  return { memory, disk, mountMs, count: verify(memory) }
+  // Mostly the wait until the last disk Worker, which was told to stop, has let go of its files.
+  const openMs = performance.now() - asked - mountMs
+  return { memory, disk, mountMs, openMs, count: verify(memory) }
 }
 
 /** The change number the volume shows. A throw when it is not exactly what one moment looked like. */
 function verify(memory: SharedArrayBuffer): number {
   // The disk Worker answers this page's loads. A page may not stop in Atomics.wait, so it asks and looks.
   const store = new SharedStore(memory, AT, 3)
-  store.loader = { load: (ino, first, count) => askLoadSpinning(store.w, ino, first, count) }
+  store.lock.mayPark = false
+  store.loader = { load: (ino, first, count) => askLoadSpinning(store.w, store.owner, ino, first, count) }
   const bad = check(store)
   if (bad.length > 0) throw new Error(`mounted state is broken: ${bad.join("; ")}`)
   const read = (path: string): Int32Array | undefined => {
@@ -51,13 +55,14 @@ function verify(memory: SharedArrayBuffer): number {
   return count
 }
 
-;(globalThis as unknown as { lab: unknown }).lab = async (arg: { rounds?: number; name?: string; part?: string }) => {
+;(globalThis as unknown as { lab: unknown }).lab = async (arg: { rounds?: number; name?: string; part?: string; budgetMs?: number }) => {
   const name = arg.name ?? "crash"
   if (arg.part === "verify") return verifyAfterKill(name)
   const rows: unknown[] = []
   let lastSynced = 0
   let lostMost = 0
-  for (let i = 0; i < (arg.rounds ?? 25); i++) {
+  const end = performance.now() + (arg.budgetMs ?? 60_000)
+  for (let i = 0; i < (arg.rounds ?? 25) && performance.now() < end; i++) {
     const volume = await mount(name)
     if (volume.count < lastSynced) throw new Error(`round ${i}: count ${volume.count} is older than synced ${lastSynced}`)
     const synced = new Int32Array(new SharedArrayBuffer(8))
@@ -72,7 +77,7 @@ function verify(memory: SharedArrayBuffer): number {
     writer.terminate()
     lastSynced = Math.max(volume.count, Atomics.load(synced, 0))
     const w = new Int32Array(volume.memory)
-    rows.push({ mountMs: volume.mountMs, from: volume.count, reached, synced: lastSynced, commits: w[Head.COMMITS] })
+    rows.push({ mountMs: volume.mountMs, openMs: volume.openMs, from: volume.count, reached, synced: lastSynced, commits: w[Head.COMMITS] })
     lostMost = Math.max(lostMost, reached - lastSynced)
   }
   const last = await mount(name)

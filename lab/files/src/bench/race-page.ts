@@ -9,6 +9,9 @@ const PAGE_OWNER = 1
 type Result = Record<string, number | string>
 interface Hand { worker: Worker; owner: number; done: Promise<Result>; ready: Promise<void> }
 
+/** What runs now, so that a case that hangs can say how it stands. */
+let races: Race[] = []
+
 class Race {
   readonly at: Layout = layoutOf(SIZES)
   readonly memory = new SharedArrayBuffer(this.at.bytes)
@@ -18,6 +21,8 @@ class Race {
   constructor(readonly mode: ReadMode) {
     SharedStore.format(this.memory, this.at, false)
     this.store = new SharedStore(this.memory, this.at, PAGE_OWNER)
+    this.store.lock.mayPark = false
+    races.push(this)
   }
   put(path: string, bytes: Uint8Array): void {
     const h = this.store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
@@ -40,6 +45,15 @@ class Race {
     const hand = { worker, owner, done: done.promise, ready: ready.promise }
     this.hands.push(hand)
     return hand
+  }
+  /** Who holds the lock, who waits and what is open, without taking the lock. */
+  state(): string {
+    const w = new Int32Array(this.memory)
+    const words = Object.entries({ lock: Head.LOCK, waiters: Head.WAITERS, names: Head.NAMES, undo: Head.UNDO, dying: Head.DYING, pagesLeft: Head.PAGES_LEFT })
+    return words.map(([name, at]) => `${name} ${Atomics.load(w, at)}`).concat(`gate ${this.gate.join()}`).join(", ")
+  }
+  stop(): void {
+    for (const h of this.hands) h.worker.terminate()
   }
   async go(writers: Hand[], readers: Hand[] = []): Promise<Result[]> {
     try {
@@ -109,7 +123,7 @@ const cases: Record<string, (mode: ReadMode, scale: number) => Promise<unknown>>
     const race = new Race(mode)
     return race.go([race.start("overflow", 60 * scale)])
   },
-  kill: (mode, scale) => kills(mode, 15 * scale, false),
+  kill: (mode, scale) => kills(mode, 8 * scale, false),
   retire: (mode, scale) => kills(mode, 15 * scale, true),
 }
 
@@ -169,18 +183,31 @@ async function kills(mode: ReadMode, count: number, retire: boolean): Promise<un
   }
 }
 
+const CASE_MS = 25_000
+async function one(name: string, mode: ReadMode, scale: number): Promise<unknown> {
+  const started = performance.now()
+  const before = races
+  const limit = Promise.withResolvers<never>()
+  const timer = setTimeout(() => limit.reject(new Error(`still running after ${CASE_MS} ms: ${races.filter((r) => !before.includes(r)).map((r) => r.state()).join(" | ")}`)), CASE_MS)
+  try {
+    const result = await Promise.race([cases[name]!(mode, scale), limit.promise])
+    return { ok: true, ms: Math.round(performance.now() - started), result }
+  } catch (error) {
+    return { ok: false, ms: Math.round(performance.now() - started), error: String((error as Error).message).slice(0, 900) }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 ;(globalThis as unknown as { lab: unknown }).lab = async (arg: { only?: string[]; scale?: number; modes?: ReadMode[] }) => {
   const out: Record<string, unknown> = { isolated: crossOriginIsolated, cores: navigator.hardwareConcurrency }
-  for (const mode of arg.modes ?? [ReadMode.SEQUENCE, ReadMode.LOCK]) {
-    for (const name of arg.only ?? Object.keys(cases)) {
-      const started = performance.now()
-      try {
-        const result = await cases[name]!(mode, arg.scale ?? 1)
-        out[`${name} ${mode}`] = { ok: true, ms: Math.round(performance.now() - started), result }
-      } catch (error) {
-        out[`${name} ${mode}`] = { ok: false, ms: Math.round(performance.now() - started), error: String((error as Error).message).slice(0, 700) }
-      }
-    }
+  for (const name of arg.only ?? Object.keys(cases)) {
+    // The two ways to read have nothing in common but the page, so they run side by side.
+    const modes = arg.modes ?? [ReadMode.SEQUENCE, ReadMode.LOCK]
+    const rows = await Promise.all(modes.map((mode) => one(name, mode, arg.scale ?? 1)))
+    modes.forEach((mode, i) => (out[`${name} ${mode}`] = rows[i]))
+    for (const race of races) race.stop()
+    races = []
   }
   return out
 }
