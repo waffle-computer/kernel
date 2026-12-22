@@ -1102,6 +1102,12 @@ export class Kernel {
     const pending = Atomics.load(words, row + P.Pending)
     return pending !== 0 && (pending & words[row + P.Caught]! & ~words[row + P.Blocked]!) !== 0 && words[row + P.Critical] === 0 && words[row + P.Stopped] === 0
   }
+  /** Signals are deferred, and one waits that would run a handler, or stop or end the process. */
+  isPutOff(slot: number): boolean {
+    const { words } = this
+    const row = PROC_BASE + slot * P.WORDS
+    return words[row + P.Critical] !== 0 && (Atomics.load(words, row + P.Pending) & ~words[row + P.Blocked]!) !== 0
+  }
 
   /** Takes the next signal whose handler is due, or answers 0. */
   claimSignal(slot: number): number {

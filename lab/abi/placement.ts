@@ -51,6 +51,8 @@ export interface BlockingImport {
   /** The result when a handler ended the wait. */
   readonly interrupted: SystemCall
   readonly restart: Restart
+  /** The result once the handlers that were due after the call have run. `restarts`: they let an interrupted call be made again. */
+  readonly settled?: (result: number, restarts: boolean, a: number, b: number) => number
   /** How many i32 arguments the import has. */
   readonly arity: number
   /** The kernel reaches it too, through exports that it calls itself. Nothing can be suspended there. */
@@ -95,6 +97,10 @@ function repeats(restart: Restart, ran: number): boolean {
   if (ran === 0 || restart === Restart.NOINTR) return true
   return restart === Restart.SYS && (ran & (SA_RESTART | NO_RESTART)) === SA_RESTART
 }
+/** Whether the call ends for a signal that the C library has put off. It tells the library so, which lets the signal in and makes the call again. */
+function isCut<P>(calls: Calls<P>, { proc }: Seat<P>, { restart }: BlockingImport): boolean {
+  return restart !== Restart.NOINTR && calls.cutShort?.(proc, restart === Restart.SYS) === true
+}
 function join(first: number, flags: number): number {
   if (flags & NO_RESTART) return RAN | NO_RESTART
   return first === 0 ? flags : first
@@ -134,6 +140,10 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
     while (result === BLOCK) {
       // The signal that ended it may have come before the call could note that it waits.
       if (calls.gone(seat.proc)) throw LEAVE
+      if (isCut(calls, seat, spec)) {
+        result = spec.interrupted(a, b, c, d)
+        break
+      }
       if (!calls.deliverable(seat.proc)) await wait(seat.proc)
       if (calls.gone(seat.proc)) throw LEAVE
       if (calls.deliverable(seat.proc) && !repeats(spec.restart, await handlers(seat)))
@@ -143,8 +153,8 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
     if (result === GONE) throw LEAVE
     // One that is stopped runs its handlers when it goes on.
     if (calls.spent(seat.proc)) await rest(seat.proc)
-    await handlers(seat)
-    return result
+    const ran = await handlers(seat)
+    return spec.settled ? spec.settled(result, repeats(Restart.SYS, ran), a, b) : result
   }
   return {
     ...(meteredCalls > 0 && {
@@ -211,6 +221,10 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     while (result === BLOCK) {
       // The signal that ended it may have come before the call could note that it waits.
       if (calls.gone(seat.proc)) throw LEAVE
+      if (isCut(calls, seat, spec)) {
+        result = spec.interrupted(a, b, c, d)
+        break
+      }
       if (!calls.deliverable(seat.proc)) park(seat.proc)
       if (calls.gone(seat.proc)) throw LEAVE
       if (calls.deliverable(seat.proc) && !repeats(spec.restart, handlers(seat)))
@@ -219,8 +233,8 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     }
     if (result === GONE) throw LEAVE
     rest(seat.proc)
-    handlers(seat)
-    return result
+    const ran = handlers(seat)
+    return spec.settled ? spec.settled(result, repeats(Restart.SYS, ran), a, b) : result
   }
   return {
     blocking(seat, spec) {

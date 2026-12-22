@@ -791,8 +791,8 @@ export class CombinedCalls implements Calls<Task> {
   }
   /**
    * The modes that are about no signal in particular, as `handleSignalZero` has them. After a dispatching exit the
-   * gate around this call runs the handlers that are due. It answers 0, because no call here is cut short by a signal
-   * that is deferred, so there is nothing to restart.
+   * gate around this call runs the handlers that are due. It answers 1 when a call was cut short meanwhile and may be
+   * made again, unless one of those handlers says no.
    */
   private signalZero(p: Task, mode: number): number {
     const { kernel } = this
@@ -802,15 +802,29 @@ export class CombinedCalls implements Calls<Task> {
         kernel.critical(p.slot, 1)
         return 0
       case SignalMode.CRITICAL_EXIT:
-      case SignalMode.CRITICAL_EXIT_DISPATCH:
         kernel.critical(p.slot, -1)
         return this.gone(p) ? GONE : 0
+      case SignalMode.CRITICAL_EXIT_DISPATCH:
+        return this.endCritical(p)
       case SignalMode.DEFAULT:
         return kernel.claimSignal(p.slot)
       case SignalMode.CHECK_FATAL:
         return this.gone(p) ? GONE : 0
     }
     return -EINVAL
+  }
+  private endCritical(p: Task): number {
+    const { kernel } = this
+    kernel.critical(p.slot, -1)
+    if (this.gone(p)) return GONE
+    if (!p.restarts || kernel.proc(p.slot, P.Critical) > 0) return 0
+    p.restarts = false
+    return 1
+  }
+  cutShort(p: Task, restarts: boolean): boolean {
+    if (!this.kernel.isPutOff(p.slot)) return false
+    p.restarts = restarts
+    return true
   }
   signalMask(p: Task): bigint {
     return fromBits(this.kernel.proc(p.slot, P.Blocked))

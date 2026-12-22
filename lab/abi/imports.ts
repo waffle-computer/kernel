@@ -432,7 +432,10 @@ export function makeImports<P>(
     "runtime_proc.clock_nanosleep": waits(4, sleep, Restart.NOHAND, sleepInterrupted),
     "runtime_proc.kill": waits(2, (target, signal) => calls.kill(seat.proc, target, signal), Restart.NOINTR),
     "runtime_proc.kill_group": waits(2, (target, signal) => calls.killGroup(seat.proc, target, signal), Restart.NOINTR),
-    "runtime_proc.signal": waits(2, (signal, mode) => calls.signal(seat.proc, signal, mode), Restart.NOINTR),
+    "runtime_proc.signal": {
+      ...waits(2, (signal, mode) => calls.signal(seat.proc, signal, mode), Restart.NOINTR),
+      settled: (result, restarts, signal, mode) => (signal === 0 && mode === (SignalMode.CRITICAL_EXIT_DISPATCH as number) && !restarts ? 0 : result),
+    },
     "runtime_proc.signal_mask": waits(3, signalMask, Restart.NOINTR),
     "runtime_proc.sigsuspend": waits(2, (mask, len) =>
       calls.suspendSignals(seat.proc, len ? guest.view.getBigUint64(mask >>> 0, true) : undefined), Restart.NOHAND, () => alive(calls.endSuspend(seat.proc))),
