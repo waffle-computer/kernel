@@ -88,7 +88,7 @@ function tearCatalog(): void {
 }
 
 /** Start `read` while another page holds the catalog lock, until it waits for that lock. */
-async function readBehindWriter<T>(read: () => Promise<T>) {
+async function readBehindWriter(read: () => Promise<unknown>) {
   const done = Promise.withResolvers<void>()
   const writer = storage.locks.request(WORKSPACE_CATALOG_LOCK_NAME, () => done.promise)
   const release = () => {
