@@ -2,7 +2,7 @@
 import { BLOCK, GONE } from "../abi/calls.ts"
 import { type BlockingImport, Restart, type Seat, type SystemCall } from "../abi/placement.ts"
 import {
-  EADDRINUSE, EAFNOSUPPORT, EBADF, ECONNREFUSED, EEXIST, EFAULT, EINTR, EINVAL, ENOPROTOOPT, ENOTCONN, ENOTSOCK, ENOTSUP, EPIPE, EPROTONOSUPPORT, type Guest,
+  EADDRINUSE, EAFNOSUPPORT, EALREADY, EBADF, ECONNREFUSED, EEXIST, EFAULT, EINPROGRESS, EINTR, EINVAL, ENOPROTOOPT, ENOTCONN, ENOTSOCK, ENOTSUP, EPIPE, EPROTONOSUPPORT, type Guest,
 } from "../abi/wire.ts"
 import type { CombinedCalls } from "../combined/calls.ts"
 import { newStat, ROOT_INO } from "../files/src/store.ts"
@@ -76,14 +76,15 @@ const remembered = (level: number, name: number): Option | 0 => {
   if (name === (Name.KEEPALIVE as number)) return Option.KEEPALIVE
   return name === (Name.BROADCAST as number) ? Option.BROADCAST : 0
 }
-/** The wire form of this computer's address. */
-function hostBytes(domain: Domain, port: number, isAny: boolean): Uint8Array {
+/** The wire form of this computer's address, or of `host`. */
+function hostBytes(domain: Domain, port: number, isAny: boolean, host: Uint8Array): Uint8Array {
   const isV4 = domain === Domain.INET4
   const wire = new Uint8Array(isV4 ? INET4_BYTES : INET6_BYTES)
   wire[1] = port >> 8
   wire[2] = port & 0xff
   if (isAny) return wire
-  wire.set(isV4 ? [LOOPBACK4, 0, 0, 1] : [1], isV4 ? 3 : 3 + 15)
+  if (host.length > 0) wire.set(host, 3)
+  else wire.set(isV4 ? [LOOPBACK4, 0, 0, 1] : [1], isV4 ? 3 : 3 + 15)
   return wire
 }
 const isZero = (bytes: Uint8Array): boolean => bytes.every((byte) => byte === 0)
@@ -104,6 +105,7 @@ function parse(bytes: Uint8Array, out: Address): number {
   out.domain = isV4 ? Domain.INET4 : Domain.INET6
   out.port = (bytes[1]! << 8) | bytes[2]!
   const host = bytes.subarray(3, isV4 ? INET4_BYTES : INET6_BYTES - 4)
+  out.host = host.slice()
   out.isAny = isZero(host)
   const isLoopback6 = !isV4 && isZero(host.subarray(0, 15)) && host[15] === 1
   const isMapped = !isV4 && isZero(host.subarray(0, 10)) && host[10] === 0xff && host[11] === 0xff && host[12] === LOOPBACK4
@@ -214,7 +216,7 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
   function writeAddress(at: number, lengthAt: number, domain: Domain, port: number, name: Uint8Array, isAny = false): number {
     if (!at && !lengthAt) return 0
     if (!guest.holds(lengthAt, 4)) return EFAULT
-    const wire = domain === Domain.UNIX ? new Uint8Array(1 + name.length) : hostBytes(domain, port, isAny)
+    const wire = domain === Domain.UNIX ? new Uint8Array(1 + name.length) : hostBytes(domain, port, isAny, name)
     wire[0] = domain
     if (domain === Domain.UNIX) wire.set(name, 1)
     const room = Math.min(guest.view.getUint32(lengthAt, true), wire.length)
@@ -230,9 +232,13 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     const domain: Domain = sockets.get(socket, K.Domain)
     const state: SocketState = sockets.get(socket, K.State)
     const port = sockets.get(socket, ofPeer ? K.PeerPort : K.Port)
-    if (ofPeer && state !== SocketState.CONNECTED && !port) return ENOTCONN
-    const isAny = !ofPeer && (!port || (state !== SocketState.CONNECTED && (sockets.get(socket, K.Options) & Option.ANY) !== 0))
-    return writeAddress(at >>> 0, lengthAt >>> 0, domain, port, ofPeer ? new Uint8Array(0) : sockets.nameOf(socket), isAny)
+    if (ofPeer && (state === SocketState.CONNECTING || (state !== SocketState.CONNECTED && !port))) return ENOTCONN
+    // A Unix socket keeps its own name there, and any other one the address of another computer that it talks to.
+    const kept = sockets.nameOf(socket)
+    const isUnix = domain === Domain.UNIX
+    const isElsewhere = !isUnix && kept.length > 0
+    const isAny = !ofPeer && (!port || isElsewhere || (state !== SocketState.CONNECTED && (sockets.get(socket, K.Options) & Option.ANY) !== 0))
+    return writeAddress(at >>> 0, lengthAt >>> 0, domain, port, ofPeer === isUnix ? new Uint8Array(0) : kept, isAny)
   }
 
   // Making them
@@ -436,7 +442,9 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     const file = fileOf(fd)
     if (file < 0) return -file
     const wrong = readAddress(at >>> 0, length) || lookUp()
-    return wrong || code(sockets.connect(seat.proc.slot, file, address, !waits(file, 0, K.SendLimit)))
+    const errno = wrong || code(sockets.connect(seat.proc.slot, file, address, !waits(file, 0, K.SendLimit)))
+    // Its own time limit ended the wait of the same call.
+    return errno === EALREADY && !isNonblocking(file) ? EINPROGRESS : errno
   }
   function accept(fd: number, at: number, lengthAt: number, flags: number): number {
     const file = fileOf(fd)
@@ -456,7 +464,7 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
       const file = fileOf(fd)
       return file < 0 ? -file : code(sockets.listen(file, backlog))
     },
-    // A connection is there at once, unless too many wait for the listener.
+    // A connection on this computer is there at once, unless too many wait for the listener.
     "runtime_net.connect": waiting(3, connect, () => EINTR),
     "runtime_net.accept4": waiting(4, accept, () => EINTR, "iiiii", keepOut),
     "runtime_net.getsockname": (fd: number, at: number, lengthAt: number) => nameTo(fd, at, lengthAt, false),

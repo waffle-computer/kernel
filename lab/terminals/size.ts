@@ -40,13 +40,24 @@ if (without) {
 }
 say("Worker, terminals + waiting + sockets", less(added, worker))
 const [kernelOnly] = [`import { Kernel } from "../combined/kernel/kernel.ts"\n`]
-for (const [what, from, name] of [["terminals", "tty", "Terminals"], ["epoll", "epoll", "Epolls"], ["events and timers", "events", "Timers"], ["sockets", "sockets", "Sockets"], ["locks", "locks", "Locks"], ["FIFOs", "fifos", "Fifos"]] as const)
+for (const [what, from, name] of [["terminals", "tty", "Terminals"], ["epoll", "epoll", "Epolls"], ["events and timers", "events", "Timers"], ["sockets", "sockets", "Sockets"], ["locks", "locks", "Locks"], ["FIFOs", "fifos", "Fifos"], ["watched files", "watches", "FileWatches"]] as const)
   say(`tables of ${what}, alone`, less(await entryOf([kernelOnly, `import { ${name} } from "./kernel/${from}.ts"`, `console.log(Kernel, ${name})`]), await entryOf([kernelOnly, "console.log(Kernel)"])))
 say("page: tables and a screen", await entryOf([`export { Kernel } from "../combined/kernel/kernel.ts"`, `export { Terminals } from "./kernel/tty.ts"`, `export { Screens } from "./screen.ts"`]))
 say("page: of it the tables", kernel)
+/** What the page already has when it holds connections: the tables with sockets in them. */
+const withSockets = await entryOf([`export { addedTo } from "./install.ts"`, `export { Lookout } from "./lookout.ts"`])
+const above = async (lines: readonly string[], base: Bundle): Promise<Bundle> => less(await entryOf([`export { addedTo } from "./install.ts"`, `export { Lookout } from "./lookout.ts"`].concat(lines)), base)
+const OUTSIDE = `export { Outside } from "./outside.ts"`
+const RELAY = `export { createRelayConnect } from "../../packages/waffle-relay/src/tcp-client.ts"`
+const holds = await above([OUTSIDE], withSockets)
+say("page: watching files, above the tables", await above([`export { PageWatches } from "./page-watch.ts"`], withSockets))
+say("page or Worker: connections to other computers, above the tables", holds)
+const holding = await entryOf([`export { addedTo } from "./install.ts"`, `export { Lookout } from "./lookout.ts"`, OUTSIDE])
+say("page: requests to servers in here, above that, with main's http1.ts", await above([OUTSIDE, `export { answerOf, request, watchServers } from "./servers.ts"`], holding))
+say("page or Worker: main's relay client as it is, above that", await above([OUTSIDE, RELAY], holding))
 
 if (main) {
-  const parts = { terminals: /\/tty\/|terminal/i, sockets: /browser\/net\/(?!network|dns|http)|preview1-socket|socket/i, "waiting: poll, epoll, notifications": /poll|epoll|notification|waiters/i, "idle sleep": /sleep|suspend|idle|resume|parked/i }
+  const parts = { terminals: /\/tty\/|terminal/i, sockets: /browser\/net\/(?!network|dns|http)|preview1-socket|socket/i, "waiting: poll, epoll, notifications": /poll|epoll|notification|waiters/i, "idle sleep": /sleep|suspend|idle|resume|parked/i, "watched files": /watch/i, "network as a whole": /browser\/net\/|preview1-socket|socket/i }
   console.log("\n| main, minified bytes by source file | " + Object.keys(parts).join(" | ") + " | all |\n|---|" + "---:|".repeat(Object.keys(parts).length + 1))
   for (const entry of ["runtime.ts", "browser/process-owner-worker.ts", "browser/worker.ts", "browser/notification-worker.ts", "browser/fs-worker.ts"]) {
     const { inputs, min, gzip } = await bundle(`${main}/packages/waffle/${entry}`)

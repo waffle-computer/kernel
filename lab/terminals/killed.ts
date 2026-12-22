@@ -1,5 +1,5 @@
 /**
- * Ends a Worker at every step of a change to a terminal, an epoll, a socket, a lock, a FIFO or a file that is watched. Afterwards the tables must be whole, what
+ * Ends a Worker at every step of a change to a terminal, an epoll, a socket, the way out of the system, a lock, a FIFO or a file that is watched. Afterwards the tables must be whole, what
  * others see must be all of the change or nothing, and those who live on must go on. Usage: killed.ts [PART OF A NAME...]
  */
 import { addedTo, auditAdded, watchesFor } from "./install.ts"
@@ -436,7 +436,72 @@ const CASES: Record<string, Case> = {
   },
 }
 
+/** Another computer. */
+const FAR = { ...newAddress(), port: PORT, isLocal: false, host: Uint8Array.of(192, 0, 2, 7) }
+/** Whoever is `caller` takes connections to other computers from here on. */
+function holdGateway({ kernel, task }: Caller): { fd: number; number: number } {
+  const { sockets } = addedTo(kernel)
+  const fd = sockets.open(task.slot, Domain.INET4, SocketType.STREAM, true, false)
+  return { fd, number: sockets.openGateway(kernel.file(task.slot, fd)) }
+}
+/** The survivor connects through the victim, and waits for it. The victim makes the connection or refuses it. */
+const heldByVictim = (errno: number): Case => (world) => {
+  const { survivor, victim, lives, dies } = world
+  const { fd, number } = holdGateway(world.ending)
+  survivor.setProc(lives, P.Gateway, number)
+  const { sockets } = addedTo(survivor)
+  const mine = sockets.open(lives, Domain.INET4, SocketType.STREAM, true, false)
+  const file = survivor.file(lives, mine)
+  const first = sockets.connect(lives, file, FAR, true)
+  const waits = survivor.poll(lives, [{ fd: mine, want: READ_AND_WRITE, revents: 0 }], false)
+  const before = world.woken
+  return {
+    act() {
+      const { sockets: theirs } = addedTo(victim)
+      const accepted = theirs.accept(dies, victim.file(dies, fd), false, true, false)
+      const child = victim.file(dies, accepted)
+      if (theirs.settle(child, errno) === 0 && errno === 0) theirs.write(dies, child, false, encoder.encode("hi"))
+      victim.close(dies, accepted)
+    },
+    after() {
+      const isWoken = world.woken > before
+      const second = sockets.connect(lives, file, FAR, true)
+      const into = new Uint8Array(16)
+      const came = second === 0 ? sockets.read(lives, file, false, into, false) : 0
+      // What had come before the reset is still there.
+      const then = came > 0 ? sockets.read(lives, file, false, into, false) : -15
+      const other = survivor.file(lives, sockets.open(lives, Domain.INET4, SocketType.STREAM, true, false))
+      return wanted("the first connect", [first, waits], [-26, WOULD_BLOCK]) ?? wanted("it was woken", isWoken, true) ?? wanted("the second connect", second, ...(errno === 0 ? [0, -15] : [-15, -errno])) ??
+        wanted("what came", came, 0, 2, -15) ?? wanted("the end", then, -15) ?? wanted("another connection", sockets.connect(lives, other, FAR, true), -40)
+    },
+  }
+}
+
 Object.assign(CASES, {
+  "a connection through it to another computer": heldByVictim(0),
+  "one that it refuses": heldByVictim(14),
+  "its own connection to another computer": (world: World) => {
+    const { survivor, victim, lives, dies } = world
+    const { fd, number } = holdGateway(world.living)
+    victim.setProc(dies, P.Gateway, number)
+    const { sockets } = addedTo(survivor)
+    const listener = survivor.file(lives, fd)
+    return {
+      act() {
+        const { sockets: theirs } = addedTo(victim)
+        const own = theirs.open(dies, Domain.INET4, SocketType.STREAM, true, false)
+        theirs.connect(dies, victim.file(dies, own), FAR, true)
+        victim.close(dies, own)
+      },
+      after() {
+        const accepted = sockets.accept(lives, listener, false, true, false)
+        if (accepted < 0) return wanted("accept", accepted, -6)
+        const child = survivor.file(lives, accepted)
+        const end = sockets.read(lives, child, false, new Uint8Array(16), false)
+        return wanted("settling it", sockets.settle(child, 0), -15) ?? wanted("the end", end, 0)
+      },
+    }
+  },
   // Each change is done and told, or neither.
   "files that somebody watches": (world: World) => {
     const { files, calls, task } = world.ending
