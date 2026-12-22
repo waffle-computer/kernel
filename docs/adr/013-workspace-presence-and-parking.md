@@ -215,9 +215,9 @@ has to close its files before a new page writes anything.
   leader's liveness lock comes first. Its presence ends without a start.
 - Where old and new pages share their locks, as in Firefox and WebKit, a page opened after the clear
   can follow the old leader for a moment. It counted no `intact`, so it waits for that leader's locks
-  and starts. An old page that followed a leader which lost its storage before its first check
-  starts too, but after a clear that split the locks its runtime cannot see its own Workers, so that
-  start fails and asks for a reload.
+  and starts. An old page that counted none starts too: the clear came before a check it had heard of
+  ended, or it heard only an `intact` whose `here` was said before it listened. After a clear that
+  split the locks its runtime cannot see its own Workers, so that start fails and asks for a reload.
 - A parked leader holds no handles, so a new page leads after the quiet second, and the old page's
   return leaves the new files alone. Its reattach would wait for files the new leader keeps open, so
   a page shown while parked sends `probe` with an id, and a leader's `here` names the probe it
