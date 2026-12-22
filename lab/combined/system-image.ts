@@ -1,5 +1,5 @@
 /** The released programs: one read-only buffer that every Worker maps. The file store has only their names and sizes. */
-import { ROOT_INO } from "../files/src/store.ts"
+import { newStat, ROOT_INO } from "../files/src/store.ts"
 import { Device } from "./calls.ts"
 import type { Files } from "./files.ts"
 
@@ -56,8 +56,8 @@ export function installImage(files: Files, image: SystemImage): void {
   for (const [index, { paths, size }] of image.entries.entries()) {
     for (const path of paths) {
       files.makeDirs(path.slice(0, path.lastIndexOf("/")))
-      const out = { ino: 0, size: 0, aux: 0 }
-      const known = files.stat(ROOT_INO, path, true, out as never) === 0 && out.size === size && out.aux === index + 1
+      const out = newStat()
+      const known = files.stat(ROOT_INO, path, true, out) === 0 && out.size === size && out.aux === index + 1
       if (!known) files.imageFile(path, index, size)
     }
   }

@@ -1,6 +1,6 @@
 import { askLoadSpinning } from "../shared/disk-loop.ts"
 import { check } from "../shared/check.ts"
-import { Head, layoutOf } from "../shared/layout.ts"
+import { Head, layoutOf, LOAD_NAMES } from "../shared/layout.ts"
 import { SharedStore } from "../shared/shared-store.ts"
 import { OpenFlag, ROOT_INO } from "../store.ts"
 import { FILES } from "./crash-worker.ts"
@@ -41,7 +41,10 @@ function verify(memory: SharedArrayBuffer): number {
   // The disk Worker answers this page's loads. A page may not stop in Atomics.wait, so it asks and looks.
   const store = new SharedStore(memory, AT, 3)
   store.lock.mayPark = false
-  store.loader = { load: (ino, first, count) => askLoadSpinning(store.w, store.owner, ino, first, count) }
+  store.loader = {
+    load: (ino, first, count) => askLoadSpinning(store.w, store.owner, ino, first, count),
+    names: (directory) => askLoadSpinning(store.w, store.owner, directory, LOAD_NAMES, 0),
+  }
   const bad = check(store)
   if (bad.length > 0) throw new Error(`mounted state is broken: ${bad.join("; ")}`)
   const read = (path: string): Int32Array | undefined => {

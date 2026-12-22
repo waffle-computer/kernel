@@ -5,7 +5,7 @@ import { releasedImports } from "./released.ts"
 import { LEAVE } from "./trap.ts"
 import {
   Access, accessOfRights, byteString, EFAULT, EINTR, EINVAL, ENOSYS, ENOTSUP, ERANGE, FdFlag, type Guest, msOfNs, Open,
-  rightsOfAccess, SignalMode, Signal, WaitOption, WANT_END, writeByteString, writeNs, writeU64,
+  pickTime, rightsOfAccess, SetTime, SignalMode, Signal, WaitOption, WANT_END, writeByteString, writeNs, writeTimes, writeU64,
 } from "./wire.ts"
 
 const FOLLOW = 1
@@ -23,13 +23,6 @@ enum StatExt {
   BLOCKS = 4,
   FIFO = 8,
   RDEV = 16,
-}
-/** `fd_filestat_set_times` flags. */
-enum SetTime {
-  ATIME = 1,
-  ATIME_NOW = 2,
-  MTIME = 4,
-  MTIME_NOW = 8,
 }
 enum Clock {
   REALTIME = 0,
@@ -80,9 +73,7 @@ function writeStat(guest: Guest, ptr: number, stat: Stat, extended: boolean): vo
   writeU64(view, ptr + 16, stat.type)
   writeU64(view, ptr + 24, stat.nlink)
   writeU64(view, ptr + 32, stat.size)
-  writeNs(view, ptr + 40, stat.atimeMs)
-  writeNs(view, ptr + 48, stat.mtimeMs)
-  writeNs(view, ptr + 56, stat.ctimeMs)
+  writeTimes(view, ptr + 40, stat.times)
   if (!extended) return
   const fifo = stat.fifo ? StatExt.FIFO : 0
   view.setUint32(ptr + 64, StatExt.MODE | StatExt.OWNER | StatExt.BLOCKS | fifo | (stat.rdev ? StatExt.RDEV : 0), true)
@@ -471,10 +462,7 @@ export function makeImports<P>(
     "wasi_snapshot_preview1.fd_filestat_get": (fd: number, out: number) => fdStat(fd, out, false),
     "wasi_snapshot_preview1.fd_filestat_set_size": (fd: number, size: bigint) => code(calls.truncate(seat.proc, fd, Number(size))),
     "wasi_snapshot_preview1.fd_filestat_set_times": (fd: number, atime: bigint, mtime: bigint, flags: number) => {
-      const now = performance.timeOrigin + performance.now()
-      const pick = (value: bigint, set: number, setNow: number): number | undefined =>
-        flags & setNow ? now : flags & set ? msOfNs(value) : undefined
-      return code(calls.setTimes(seat.proc, fd, pick(atime, SetTime.ATIME, SetTime.ATIME_NOW), pick(mtime, SetTime.MTIME, SetTime.MTIME_NOW)))
+      return code(calls.setTimes(seat.proc, fd, pickTime(flags, SetTime.ATIME, SetTime.ATIME_NOW, atime), pickTime(flags, SetTime.MTIME, SetTime.MTIME_NOW, mtime)))
     },
     "wasi_snapshot_preview1.fd_prestat_get": (fd: number, out: number) => {
       const name = calls.preopen(seat.proc, fd)

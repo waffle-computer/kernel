@@ -64,9 +64,9 @@ function through(calls: CombinedCalls, p: Task, dirfd: number, path: string, fla
   files.close(handle)
   return result
 }
-export function setPathTimes(calls: CombinedCalls, p: Task, dirfd: number, path: string, follow: boolean, atimeMs: number, mtimeMs: number): number {
+export function setPathTimes(calls: CombinedCalls, p: Task, dirfd: number, path: string, follow: boolean, atime: bigint | undefined, mtime: bigint | undefined): number {
   const flags = OpenFlag.PATH | (follow ? 0 : OpenFlag.NOFOLLOW)
-  return through(calls, p, dirfd, path, flags, (handle) => calls.files.utimes(handle, atimeMs, mtimeMs))
+  return through(calls, p, dirfd, path, flags, (handle) => calls.files.utimes(handle, atime, mtime))
 }
 export function truncatePath(calls: CombinedCalls, p: Task, dirfd: number, path: string, size: number): number {
   const { files, image } = calls

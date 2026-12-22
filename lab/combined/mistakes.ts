@@ -4,7 +4,8 @@
 import { readAnyExec } from "../abi/exec-json.ts"
 import { type BlockingImport, Jspi, jspiPlacement, newSeat, parkPlacement, Restart, type Seat } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { Guest, SignalMode, Whence, writeByteString } from "../abi/wire.ts"
+import { Stat } from "../abi/calls.ts"
+import { Access, Guest, SignalMode, Whence, writeByteString } from "../abi/wire.ts"
 import { Head, LOCK_OWNER, LOCK_WAITERS, PAGE } from "../files/src/shared/layout.ts"
 import { SharedStore, SIZE_MOST } from "../files/src/shared/shared-store.ts"
 import { KeptLock, type Locks } from "../files/src/shared/web-locks.ts"
@@ -191,6 +192,38 @@ const { calls, kernel } = host
   const kept = new Uint8Array(pages * PAGE)
   results["and hurts no other file when it tries"] = files.read(other, kept, 0) === kept.length && kept.every((byte) => byte === 5)
   for (const handle of [other, large]) files.close(handle)
+}
+{
+  const { files } = calls
+  const task = new Task(kernel.createHost(0), 0)
+  const [stored, piped] = [new Stat(), new Stat()]
+  calls.fstat(task, calls.open(task, 0, "/tmp/of-group-3", true, 0, Access.READ, 0, 0), stored)
+  calls.fstat(task, (kernel.pipe(task.slot, false) as readonly [number, number])[0], piped)
+  results["a pipe is on another device than a file, which can have the same number"] = piped.dev !== stored.dev
+
+  const handle = files.open(ROOT_INO, "/tmp/large", OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ, 0o644)
+  files.truncate(handle, SIZE_MOST - 3)
+  files.setAppend(handle, true)
+  const written = [files.writeNext(handle, new Uint8Array(5)), files.writeNext(handle, new Uint8Array(5))]
+  results["a write stops where the longest file ends, and the next one says so"] = written[0] === 3 && written[1] === -Errno.FBIG && files.size(handle) === SIZE_MOST
+  files.close(handle)
+  files.unlink(ROOT_INO, "/tmp/large")
+}
+{
+  // `cp -p` and `tar` give a new program the date of the old one.
+  const { files } = calls
+  const dated = (): void => {
+    const handle = files.open(ROOT_INO, "/tmp/program", OpenFlag.WRITE, 0)
+    files.utimes(handle, 1n, 1n)
+    files.close(handle)
+  }
+  await sh(host, "cp /usr/bin/clear /tmp/program")
+  dated()
+  await sh(host, "/tmp/program")
+  await sh(host, "cat /usr/bin/execs >/tmp/program")
+  dated()
+  const { out } = await sh(host, "/tmp/program show new")
+  results["a program that was replaced is not run again, although it has the same date"] = out.startsWith("3 [/tmp/program] [show] [new]")
 }
 {
   // The signal that ends a process comes after its call has decided to wait, and before that notes the wake count.

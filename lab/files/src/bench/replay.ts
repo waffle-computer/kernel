@@ -1,4 +1,5 @@
 import { newStat, ROOT_INO, Store } from "../store.ts"
+import { nsOf } from "../time.ts"
 import { seedTree, TreeFile } from "../tree-input.ts"
 import { TreeStore } from "../tree-store.ts"
 import { CallKind, runProgram, TraceRow } from "../wasi.ts"
@@ -41,6 +42,8 @@ export function replayOn(store: Store, trace: readonly Row[]): void {
   }
 }
 const buffer = new Uint8Array(1 << 20)
+/** A trace has milliseconds, and NaN for a time that was left as it is. */
+const timeFrom = (ms: number): bigint | undefined => (Number.isNaN(ms) ? undefined : nsOf(ms))
 const stat = newStat()
 /** The trace does not say which mode a call asked for. */
 const MODE = 0o755
@@ -61,7 +64,7 @@ function again(store: Store, open: Map<number, number>, { call, args }: Row): nu
     case CallKind.WRITE: return store.write(handle, buffer.subarray(0, n), args[2] as number)
     case CallKind.READDIR: return store.readdir(handle, n, () => true)
     case CallKind.CLOSE: return store.close(handle)
-    case CallKind.UTIMES: return store.utimes(handle, n, args[2] as number)
+    case CallKind.UTIMES: return store.utimes(handle, timeFrom(n), timeFrom(args[2] as number))
     default: throw new Error(`no replay for ${call}`)
   }
 }

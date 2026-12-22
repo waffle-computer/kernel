@@ -3,6 +3,7 @@ import { writeFileSync } from "node:fs"
 import { check, checkDisk } from "../src/shared/check.ts"
 import type { SharedDisk } from "../src/shared/disk.ts"
 import { Head, layoutOf, Sizes } from "../src/shared/layout.ts"
+import { Space } from "../src/shared/space.ts"
 import { openVolume } from "../src/shared/volume.ts"
 import { MemoryFile } from "./memory-file.ts"
 import { SharedStore } from "../src/shared/shared-store.ts"
@@ -12,8 +13,13 @@ import { TreeStore } from "../src/tree-store.ts"
 const SIZES: Sizes = { inodes: 512, dentries: 1024, handles: 64, pages: 4096 }
 /** Far less than the test's files hold, so that pages leave memory and come back all the time. */
 const FEW_PAGES: Sizes = { ...SIZES, pages: 192 }
-/** `FULL` is a volume whose file cannot grow for a while, again and again. */
-const Kind = { MEMORY: "memory", DURABLE: "durable", FULL: "full" } as const
+/** Fewer rows than there are files, so that directories leave memory and come back all the time. */
+const FEW_NAMES: Sizes = { ...FEW_PAGES, inodes: 96, dentries: 256 }
+/** Whoever has a file open keeps everything in the directories above it in memory. */
+const OPEN_MOST = 20
+const OPEN_MOST_WITH_FEW_NAMES = 4
+/** `FULL` is a volume whose file cannot grow for a while, again and again. `NAMES` is one with few rows in memory. */
+const Kind = { MEMORY: "memory", DURABLE: "durable", FULL: "full", NAMES: "names" } as const
 type Kind = (typeof Kind)[keyof typeof Kind]
 interface Volume { store: SharedStore; disk: SharedDisk; file: MemoryFile }
 function inMemory(): SharedStore {
@@ -30,7 +36,7 @@ function volume(file: MemoryFile, sizes: Sizes): Volume {
   disk.checkpointAt = 1 << 13
   const store = new SharedStore(memory, at, 1)
   store.onSync = () => disk.commit()
-  store.loader = { load: (ino, first, count) => disk.load(ino, first, count) }
+  store.loader = disk.loader
   return { store, disk, file }
 }
 function random(seed: number): (below: number) => number {
@@ -82,10 +88,10 @@ function difference(seen: string, wanted: string): string {
   return `there ${JSON.stringify(only(seen, wanted))}, missing ${JSON.stringify(only(wanted, seen))}`
 }
 
-const SEEDS = [[1, Kind.MEMORY], [2, Kind.DURABLE], [3, Kind.DURABLE], [4, Kind.DURABLE], [5, Kind.FULL], [6, Kind.FULL], [7, Kind.FULL], [8, Kind.DURABLE]] as const
+const SEEDS = [[1, Kind.MEMORY], [2, Kind.DURABLE], [3, Kind.DURABLE], [4, Kind.DURABLE], [5, Kind.FULL], [6, Kind.FULL], [7, Kind.FULL], [8, Kind.DURABLE], [9, Kind.NAMES], [10, Kind.NAMES], [11, Kind.NAMES]] as const
 test.each(SEEDS)("the shared store answers as the tree does, seed %p, %p", (seed, kind) => {
   const r = random(seed)
-  const opened = kind === Kind.MEMORY ? undefined : volume(new MemoryFile(), FEW_PAGES)
+  const opened = kind === Kind.MEMORY ? undefined : volume(new MemoryFile(), kind === Kind.NAMES ? FEW_NAMES : FEW_PAGES)
   const store = opened?.store ?? inMemory()
   const tree = new TreeStore()
   /** The picture of the last commit. A crash must show that, or the one being written. */
@@ -102,7 +108,7 @@ test.each(SEEDS)("the shared store answers as the tree does, seed %p, %p", (seed
   }
   const crash = (file: MemoryFile, now: string): void => {
     for (const odds of [0, 3, 7, 10]) {
-      const after = volume(file.crashed(() => r(10) < odds), SIZES)
+      const after = volume(file.crashed(() => r(10) < odds, r(2) === 0), SIZES)
       expect(check(after.store)).toEqual([])
       expect(checkDisk(after.store, after.disk)).toEqual([])
       const seen = picture(after.store)
@@ -134,6 +140,12 @@ test.each(SEEDS)("the shared store answers as the tree does, seed %p, %p", (seed
   }
   /** Let the volume's file grow no more and take nearly all blocks it has free, or end that. */
   const hogged: number[] = []
+  // No file has these, so they must not get into the map on disk either.
+  if (opened) opened.disk.space.picture = () => {
+    const bits = Space.prototype.picture.call(opened.disk.space)
+    for (const block of hogged) bits[block >> 5]! &= ~(1 << (block & 31))
+    return bits
+  }
   const toggleRoom = ({ disk: { space }, file }: Volume): void => {
     if (file.limit !== Infinity) {
       file.limit = Infinity
@@ -161,9 +173,14 @@ test.each(SEEDS)("the shared store answers as the tree does, seed %p, %p", (seed
         ask(`page ${first} (${count}) of file ${ino}`)
         return opened.disk.load(ino, first, count)
       },
+      names: (directory) => {
+        ask(`names of row ${directory}`)
+        return opened.disk.loader.names(directory)
+      },
     }
   }
   const open: number[][] = []
+  const openMost = kind === Kind.NAMES ? OPEN_MOST_WITH_FEW_NAMES : OPEN_MOST
   const path = (): string => {
     const depth = 1 + r(3)
     return `/${Array.from({ length: depth }, () => NAMES[r(NAMES.length)]).join("/")}`
@@ -206,11 +223,11 @@ test.each(SEEDS)("the shared store answers as the tree does, seed %p, %p", (seed
       case 13: if (r(2) === 0) both(`link ${p} ${q}`, (s) => s.link(ROOT_INO, p, ROOT_INO, q)); else both(`symlink ${p}`, (s) => s.symlink(q, ROOT_INO, p)); break
       case 14: if (h) { if (r(2) === 0) both(`truncate ${at}`, (s, k) => s.truncate(h[k]!, at)); else both("flock", (s, k) => s.flock(h[k]!, [LockKind.SHARED, LockKind.EXCLUSIVE, LockKind.UNLOCK][at % 3]!)) } break
     }
-    if (open.length > 20) { const o = open.shift()!; both("close", (s, k) => s.close(o[k]!)) }
+    if (open.length > openMost) { const o = open.shift()!; both("close", (s, k) => s.close(o[k]!)) }
     if (opened && kind === Kind.FULL && r(150) === 0) toggleRoom(opened)
     if (opened && r(40) === 0) {
       const errno = saving(opened, () => opened.disk.commit())
-      if (kind === Kind.DURABLE || opened.file.limit === Infinity) expect(errno).toBe(0)
+      if (kind !== Kind.FULL || opened.file.limit === Infinity) expect(errno).toBe(0)
     }
     // A step of a new log commits only when it is the last one. What a crash may show is the same.
     if (opened && r(10) === 0) saving(opened, () => { const { commits } = opened.disk; opened.disk.step(); return opened.disk.commits === commits ? 1 : 0 })
@@ -226,5 +243,6 @@ test.each(SEEDS)("the shared store answers as the tree does, seed %p, %p", (seed
   expect(saving(opened, () => opened.disk.commit())).toBe(0)
   expect(picture(store)).toBe(picture(tree))
   const { disk, file } = opened
-  console.log(`seed ${seed}, ${kind}: ${disk.commits} commits, ${failedCommits} without one, ${refused} calls refused, ${disk.checkpoints} new logs, ${crashes} crashes checked, ${crashedAtFlush} flushes cut, ${disk.evicted} pages out, ${disk.loaded} in, file ${file.data.length >> 20} MiB`)
+  if (kind === Kind.NAMES) expect(disk.names.evicted).toBeGreaterThan(100)
+  console.log(`seed ${seed}, ${kind}: ${disk.commits} commits, ${failedCommits} without one, ${refused} calls refused, ${disk.checkpoints} new logs, ${crashes} crashes checked, ${crashedAtFlush} flushes cut, ${disk.evicted} pages out, ${disk.loaded} in, ${disk.names.evicted} directories out, ${disk.names.brought} in, file ${file.data.length >> 20} MiB`)
 })

@@ -4,11 +4,14 @@
  * What the store relies on, and nothing more:
  * - `write` may take fewer bytes than asked without an error, and may throw after it has written some. What it wrote can
  *   be read back at once, also through a file that is opened later.
- * - `read` past the end gives fewer bytes.
+ * - `read` past the end gives fewer bytes. It throws when the device fails, and never gives fewer for that.
  * - `truncate` to a larger size fills with zeros. It may throw, and then the size is as before.
  * - After `flush` has returned, everything written or truncated before it survives a crash. After it has thrown, nothing
  *   is known about what was written since the last one that returned.
- * - A crash keeps, loses or tears each 512-byte sector written since that flush, in any order.
+ * - A crash keeps, loses or tears each 512-byte sector written since that flush, in any order. It can lose a `truncate`
+ *   and keep a `write` that came after it. The file then ends where the last write that was kept ends.
+ * - Any call may throw `HandleLost`. Then the file has to be opened again, and everything above still holds, but for one
+ *   thing: a flush covers only what was written through the same open file.
  */
 export interface DiskFile {
   read(into: Uint8Array, options: { at: number }): number
@@ -19,21 +22,171 @@ export interface DiskFile {
   close(): void
 }
 
-const OPEN_LIMIT_MS = 8000
-const LOOK_AGAIN_MS = 5
-interface Openable { createSyncAccessHandle(): Promise<DiskFile> }
+/** The browser has ended this open file, but perhaps not the file itself: WebKit does so when its network process restarts. */
+export class HandleLost extends Error {
+  constructor(cause: unknown) {
+    super(`the open file has ended: ${String(cause)}`)
+  }
+}
+const nameOf = (error: unknown): unknown => (error as { name?: unknown } | undefined)?.name
+const ENDED = "InvalidStateError"
+const NOT_THERE = "NotFoundError"
 
-/** Open the file of volume `name`, or make it. A Worker that was just stopped may hold it a moment longer. */
-export async function openDiskFile(name: string): Promise<DiskFile> {
-  const root = await navigator.storage.getDirectory()
-  const file = await root.getFileHandle(name, { create: true })
-  const end = performance.now() + OPEN_LIMIT_MS
+/** The part of the browser's storage that this needs. */
+export interface Directory {
+  isSameEntry(other: Directory): Promise<boolean>
+  keys(): AsyncIterable<string>
+  getFileHandle(name: string, options?: { create?: boolean }): Promise<unknown>
+}
+export interface SiteStorage { getDirectory(): Promise<Directory> }
+interface Openable { createSyncAccessHandle(): Promise<DiskFile> }
+const siteStorage = (): SiteStorage => navigator.storage as unknown as SiteStorage
+
+const LIMIT_MS = 8000
+const LOOK_AGAIN_MS = 5
+const pause = (): Promise<void> => new Promise((again) => setTimeout(again, LOOK_AGAIN_MS))
+/**
+ * Try until it works, for a while. A Worker that was just stopped may hold the file a moment longer, and the browser's
+ * process for storage may be starting again. Only a file that is not there is an answer.
+ */
+async function insist<T>(work: () => Promise<T>): Promise<T> {
+  const end = performance.now() + LIMIT_MS
   for (;;) {
     try {
-      return await (file as unknown as Openable).createSyncAccessHandle()
+      return await work()
     } catch (error) {
-      if (performance.now() > end) throw error
-      await new Promise((again) => setTimeout(again, LOOK_AGAIN_MS))
+      if (performance.now() > end || nameOf(error) === NOT_THERE) throw error
+      await pause()
     }
   }
+}
+const bytesLeft = (file: DiskFile, at: number): number => Math.max(0, file.getSize() - at)
+const openHandle = (entry: unknown): Promise<DiskFile> => insist(() => (entry as Openable).createSyncAccessHandle())
+
+/** Only a `false` that comes twice counts: WebKit also gives one for a root from before its network process restarted. */
+async function isSameRoot(storage: SiteStorage, root: Directory): Promise<boolean> {
+  return (await root.isSameEntry(await storage.getDirectory())) || (await root.isSameEntry(await storage.getDirectory()))
+}
+
+/** The site's files were deleted while this was waiting or at work. Only a new page can start again. */
+export class SiteCleared extends Error {
+  constructor() {
+    super("the site's data was cleared, so this page has to be loaded again")
+  }
+}
+
+/**
+ * The open file of a volume, with what it takes to tell whether it is still the site's. Its name has a random part, and
+ * nothing ever uses a name from before a clear again: Chromium can block such a path until it is restarted, and with a
+ * wrong step deletes the files of the next tab.
+ */
+export class VolumeFile implements DiskFile {
+  /** Its handle has ended, and `reopen` has to come before the next call. */
+  isLost = false
+  private constructor(
+    private readonly storage: SiteStorage,
+    private root: Directory,
+    private readonly path: string,
+    private handle: DiskFile,
+  ) {}
+
+  /** The root of the site's storage. Look it up before asking for the volume's lock, and hand it to `open` after that. */
+  static root(storage = siteStorage()): Promise<Directory> {
+    return storage.getDirectory()
+  }
+
+  /** Open the volume, or make its file. Only with the volume's lock. */
+  static async open(volume: string, root: Directory, storage = siteStorage()): Promise<VolumeFile> {
+    // Whoever waited for the lock through a clear may hold another lock than a new tab does.
+    if (!(await isSameRoot(storage, root))) throw new SiteCleared()
+    const path = (await findPath(volume, root)) ?? `${volume}.${crypto.randomUUID()}`
+    const entry = await root.getFileHandle(path, { create: true })
+    return new VolumeFile(storage, root, path, await openHandle(entry))
+  }
+
+  private call<T>(work: () => T): T {
+    try {
+      return work()
+    } catch (error) {
+      if (nameOf(error) !== ENDED || this.answers()) throw error
+      this.isLost = true
+      throw new HandleLost(error)
+    }
+  }
+  /** Chromium and WebKit have the same error for a device that fails and for a handle that has ended. Only the first still has a size. */
+  private answers(): boolean {
+    try {
+      this.handle.getSize()
+      return true
+    } catch {
+      return false
+    }
+  }
+  read(into: Uint8Array, options: { at: number }): number {
+    return this.call(() => {
+      const count = this.handle.read(into, options)
+      // Firefox has no error for a device that fails. It returns a number that means nothing, and `into` is as it was.
+      if (count !== into.length && count !== bytesLeft(this.handle, options.at)) throw new Error(`the device cannot read byte ${options.at}`)
+      return count
+    })
+  }
+  write(from: Uint8Array, options: { at: number }): number {
+    return this.call(() => this.handle.write(from, options))
+  }
+  flush(): void {
+    this.call(() => this.handle.flush())
+  }
+  getSize(): number {
+    return this.call(() => this.handle.getSize())
+  }
+  truncate(size: number): void {
+    this.call(() => this.handle.truncate(size))
+  }
+  close(): void {
+    this.handle.close()
+  }
+
+  /**
+   * True when what is written here is still the site's, as of some moment after the call. After a clear in Chromium,
+   * writes and flushes go on without an error, into a file that is deleted. The root has to be compared, not the file
+   * looked up by its name: that would delete the next tab's files. Firefox and WebKit end the handle instead.
+   */
+  async isCurrent(): Promise<boolean> {
+    if (await this.hasSameRoot()) return true
+    // Another root, and the handle has ended with it: that is a restart of the browser's storage, or a clear. `reopen` finds out.
+    try {
+      this.getSize()
+    } catch (error) {
+      if (!(error instanceof HandleLost)) throw error
+    }
+    return false
+  }
+
+  /** A lookup that fails says nothing. */
+  private hasSameRoot(): Promise<boolean> {
+    return insist(() => isSameRoot(this.storage, this.root))
+  }
+
+  /** Open the same file again. False when it is not there any more. Never makes one. */
+  async reopen(): Promise<boolean> {
+    try {
+      await insist(() => this.openSame())
+      return true
+    } catch (error) {
+      if (nameOf(error) === NOT_THERE) return false
+      throw error
+    }
+  }
+  private async openSame(): Promise<void> {
+    const root = await this.storage.getDirectory()
+    this.handle = await openHandle(await root.getFileHandle(this.path))
+    this.root = root
+    this.isLost = false
+  }
+}
+
+async function findPath(volume: string, root: Directory): Promise<string | undefined> {
+  const mine = `${volume}.`
+  for await (const name of root.keys()) if (name.startsWith(mine)) return name
+  return undefined
 }

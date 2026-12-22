@@ -1,5 +1,5 @@
 /** The page: makes the shared memory, starts Workers when they are wanted, and ends them. */
-import { diskLock } from "../files/src/shared/disk-watch.ts"
+import { lifeLock, watchSite } from "../files/src/shared/disk-watch.ts"
 import { Head, type Layout } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { makeBell } from "../threads/lane/layout.ts"
@@ -135,6 +135,7 @@ export class System {
   private nextId = 0
   private generation = 0
   private stopped = false
+  private readonly ended = new AbortController()
 
   private constructor(
     readonly memory: WebAssembly.Memory,
@@ -182,7 +183,10 @@ export class System {
   }
   private async open(): Promise<void> {
     const { volume, warm = 1 } = this.options
-    if (volume) this.diskLost = this.watchDisk(diskLock(volume))
+    if (volume) {
+      this.diskLost = this.watchDisk(lifeLock(this.pageLock.name))
+      void watchSite(this.files.w, this.ended.signal).catch((error: unknown) => console.error("no sign when the site is cleared:", error))
+    }
     installImage(this.files, new SystemImage(this.image))
     await this.start(HOME)
     if (this.runners) await this.start(LANES)
@@ -427,6 +431,7 @@ export class System {
   /** Give everything up. */
   async stop(): Promise<void> {
     this.stopped = true
+    this.ended.abort()
     this.kernel.dismissAll()
     for (const { worker } of this.remotes.values()) worker.terminate()
     this.runners?.stop()
@@ -446,7 +451,7 @@ async function openFiles(memory: WebAssembly.Memory, at: Layout, options: System
     SharedStore.format(bufferOf(memory), at, false)
     return undefined
   }
-  const setup: DiskSetup = { memory, at, name: volume, pageLock: pageLock.name, checkpointAt, napMs: diskNapMs, bell }
+  const setup: DiskSetup = { memory, at, name: volume, life: pageLock.name, pageLock: pageLock.name, checkpointAt, napMs: diskNapMs, bell }
   if (options.startDisk) return options.startDisk(setup)
   let disk: Worker | undefined
   while (!disk) disk = await startDisk(setup, pageLock)

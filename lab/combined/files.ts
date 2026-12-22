@@ -5,7 +5,7 @@
 import { BLOCK } from "../abi/calls.ts"
 import { Whence } from "../abi/wire.ts"
 import { Errno, FileType, newStat, OpenFlag, ROOT_INO, type Stat } from "../files/src/store.ts"
-import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
+import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LOAD_NAMES, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
 import { cutToFit, SharedStore, stepPages } from "../files/src/shared/shared-store.ts"
 import { Condemned, type Handles } from "./kernel/kernel.ts"
 import { MAX_FILES, MAX_PROCS, USER } from "./kernel/layout.ts"
@@ -40,7 +40,8 @@ interface Inside {
   handleInode(handle: number): number
   openInode(record: number): void
   dirtyInode(ino: number): void
-  touch(ino: number, now: number): void
+  takeTime(): void
+  touch(ino: number): void
   parentOf(dir: number, path: string): number
   pack(path: string, from: number, to: number): void
   find(parent: number): number
@@ -54,6 +55,7 @@ interface Inside {
   copyIn(ino: number, from: Uint8Array, start: number, size: number): number
   copyOut(ino: number, into: Uint8Array, position: number): number
   freeReplaced(): void
+  lacks(result: number): boolean
   withRoom(ino: number, change: () => number): number
   fetch(ino: number, count: number): number
   consistent(sequence: number, attempt: () => number): number
@@ -83,7 +85,10 @@ export class Files extends SharedStore implements Handles {
   constructor(memory: SharedArrayBuffer, at: Layout, lockAs: number) {
     super(memory, at, rowless(lockAs - 1) + 1, lockAs)
     this.inside = this as unknown as Inside
-    this.loader = { load: (ino, first, count) => this.askPages(ino, first, count) }
+    this.loader = {
+      load: (ino, first, count) => this.askPages(ino, first, count),
+      names: (directory) => this.askPages(directory, LOAD_NAMES, 0),
+    }
     this.onSync = () => this.askRoom()
     // The store would put a Worker that is being stopped to sleep, where Chromium needs two seconds to end it.
     this.lock.onRetired = () => {
@@ -110,7 +115,7 @@ export class Files extends SharedStore implements Handles {
     const state = at + LoadField.STATE
     if (Atomics.load(w, state) === LoadState.ASKED) {
       if (waiter >= 0) return this.answered(at)
-      while (Atomics.load(w, state) === LoadState.ASKED) Atomics.wait(w, state, LoadState.ASKED)
+      this.awaitAnswer(state)
     }
     if (Atomics.load(w, state) === LoadState.DONE && waiter >= 0) {
       Atomics.store(w, state, LoadState.NONE)
@@ -126,8 +131,13 @@ export class Files extends SharedStore implements Handles {
     if (this.isLost) return -Errno.IO
     this.wakeDisk()
     if (waiter >= 0) return this.answered(at)
-    while (Atomics.load(w, state) === LoadState.ASKED) Atomics.wait(w, state, LoadState.ASKED)
+    this.awaitAnswer(state)
     return w[at + LoadField.ERRNO]!
+  }
+  /** The page's own thread may not sleep. */
+  private awaitAnswer(state: number): void {
+    const { w, lock } = this
+    while (Atomics.load(w, state) === LoadState.ASKED) if (lock.mayPark) Atomics.wait(w, state, LoadState.ASKED)
   }
   /** `BLOCK` while the disk Worker has not answered the process that waits. */
   private answered(at: number): number {
@@ -188,7 +198,7 @@ export class Files extends SharedStore implements Handles {
   openFor(dir: number, path: string, flags: number, mode: number, rows: Opening): number {
     const once = (): number => this.openOnce(dir, path, flags, mode, rows)
     const result = once()
-    return result === -Errno.NOSPC && this.isDurable ? this.inside.withRoom(0, once) : result
+    return this.inside.lacks(result) ? this.inside.withRoom(0, once) : result
   }
   private openOnce(dir: number, path: string, flags: number, mode: number, rows: Opening): number {
     const { inside, w } = this
@@ -337,7 +347,8 @@ export class Files extends SharedStore implements Handles {
     inside.freeReplaced()
     if (start + from.length > size) inside.setFloat(r + I.SIZE, start + from.length)
     if (position === AT_POSITION) inside.setFloat(h + H.POSITION, start + from.length)
-    inside.touch(ino, Date.now())
+    inside.takeTime()
+    inside.touch(ino)
     inside.end()
     return from.length
   }
@@ -363,7 +374,7 @@ export class Files extends SharedStore implements Handles {
   }
   device(path: string, rdev: number): void {
     this.actForSystem()
-    const out = { ino: 0 } as Stat
+    const out = newStat()
     if (this.stat(ROOT_INO, path, false, out) === 0) return
     const { inside } = this
     inside.begin()

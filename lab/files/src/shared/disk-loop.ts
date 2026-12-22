@@ -1,64 +1,171 @@
 import { Errno } from "../store.ts"
 import type { SharedDisk } from "./disk.ts"
-import { loseDisk } from "./disk-state.ts"
-import { DiskState, END, Head, type Layout, LoadField, LoadState } from "./layout.ts"
+import { type DiskFile, HandleLost } from "./disk-file.ts"
+import { setFileState } from "./disk-hold.ts"
+import { isDirty, loseDisk } from "./disk-state.ts"
+import { DiskHold, DiskState, FileState, Head, type Layout, LOAD_NAMES, LoadField, LoadState } from "./layout.ts"
+import { readRoot } from "./root.ts"
+import type { PageLoader } from "./shared-store.ts"
 
 /** Commit once programs have been quiet this long, as today. */
 const QUIET_MS = 40
 /** And at the latest this long after the first change, as today. */
 const LATEST_MS = 5000
+/** Ask the browser this often, while something is saved, whether the file is still the site's. An answer takes about half a millisecond. */
+const ASK_EVERY_MS = 1000
+/** Work that ends the open file this many times in a row is not the browser's restart but a device that fails. */
+const LOSSES_MOST = 3
 /** A page must not hang when the disk Worker is gone. */
 const PAGE_LIMIT_MS = 10_000
 
 /** Sleep until `DISK_WAKE` is not `wake` any more, for `limitMs` at most. */
 export type DiskSleep = (wake: number, limitMs: number) => void
 
-/**
- * The disk Worker's life. It sleeps while nothing changes. An error it did not expect ends the volume, not in silence.
- * It returns only when `isCalled` says so, between two turns. Whoever waits for the disk then goes on waiting.
- */
-export function runDisk(
-  w: Int32Array, at: Layout, owner: number, disk: SharedDisk,
-  sleep: DiskSleep = (wake, limitMs) => void Atomics.wait(w, Head.DISK_WAKE, wake, limitMs),
-  isCalled: () => boolean = () => false,
-): void {
-  const calm = new Calm(w, disk)
+/** What the loop needs of a volume's file beyond its bytes. */
+export interface OpenFile extends DiskFile {
+  readonly isLost: boolean
+  isCurrent(): Promise<boolean>
+  reopen(): Promise<boolean>
+}
+export interface DiskJob {
+  readonly w: Int32Array
+  readonly at: Layout
+  /** The disk Worker's number in the store. */
+  readonly owner: number
+  readonly disk: SharedDisk
+  readonly file: OpenFile
+  readonly sleep?: DiskSleep
+  /** The volume's lock: take it, which can take as long as another tab lives, or give it back. */
+  takeLock(): Promise<void>
+  giveLockBack(): Promise<void>
+}
+
+/** Why a mount is over, although this Worker is well. */
+export class MountOver extends Error {
+  constructor(readonly state: FileState, message: string) {
+    super(message)
+  }
+}
+
+/** The disk Worker's life. It sleeps while nothing changes. An error it did not expect ends the volume, not in silence. */
+export async function runDisk(job: DiskJob): Promise<never> {
+  const { w, at, owner } = job
+  const loop = new DiskLoop(job)
   try {
-    while (!isCalled()) turn(w, disk, calm, sleep)
+    for (;;) await loop.turn()
   } catch (error) {
+    if (error instanceof MountOver) setFileState(w, error.state)
     loseDisk(w, at, owner)
     throw error
   }
 }
 
-/** Do what is due, or sleep. */
-function turn(w: Int32Array, disk: SharedDisk, calm: Calm, sleep: DiskSleep): void {
-  const wake = Atomics.load(w, Head.DISK_WAKE)
-  const unsaved = isDirty(w)
-  // Before looking for work, so that a change after the look wakes us. With changes waiting, only a sync, a page that is
-  // needed or too many changed pages should.
-  Atomics.store(w, Head.DISK_IDLE, unsaved ? DiskState.GATHERING : DiskState.IDLE)
-  disk.serveLoads()
-  const left = timeLeft(w, unsaved, calm)
-  if (left <= 0) {
-    disk.commit()
-    calm.reset()
-    // One step of a new log goes with every commit, or programs that sync without a pause would let the old one grow.
-    disk.step()
-    return
+class DiskLoop {
+  private readonly calm: Calm
+  private readonly sleep: DiskSleep
+  /** When the browser was last asked about the file, and how many doubts there had been. */
+  private askedAt = performance.now()
+  private doubts = 0
+  private losses = 0
+  constructor(private readonly job: DiskJob) {
+    const { w, disk, sleep } = job
+    this.calm = new Calm(w, disk)
+    this.sleep = sleep ?? ((wake, limitMs) => void Atomics.wait(w, Head.DISK_WAKE, wake, limitMs))
   }
-  if (disk.step()) return
-  sleep(wake, left)
+
+  async turn(): Promise<void> {
+    const { w, file } = this.job
+    // Read before anything is looked at, so that whatever comes after the look ends the sleep.
+    const wake = Atomics.load(w, Head.DISK_WAKE)
+    try {
+      if (file.isLost) {
+        await this.openAgain()
+        await this.commit()
+      }
+      if (Atomics.load(w, Head.FILE_DOUBTS) !== this.doubts) await this.ask()
+      if (Atomics.load(w, Head.DISK_HOLD) === DiskHold.LET_GO) await this.letGo()
+      else await this.work(wake)
+    } catch (error) {
+      // The next turn opens the file again. Whoever waits goes on waiting.
+      if (!(error instanceof HandleLost)) throw error
+    }
+    this.losses = file.isLost ? this.losses + 1 : 0
+    if (this.losses > LOSSES_MOST) throw new MountOver(FileState.BROKEN, "the volume's file ends again and again")
+  }
+
+  /** Do what is due, or sleep. */
+  private async work(wake: number): Promise<void> {
+    const { w, disk } = this.job
+    const unsaved = isDirty(w)
+    // Before looking for work, so that a change after the look wakes us. With changes waiting, only a sync, a page that is
+    // needed or too many changed pages should.
+    Atomics.store(w, Head.DISK_IDLE, unsaved ? DiskState.GATHERING : DiskState.IDLE)
+    disk.serveLoads()
+    const left = timeLeft(w, unsaved, this.calm)
+    if (left > 0) {
+      if (!disk.step()) this.sleep(wake, left)
+      return
+    }
+    await this.commit()
+    // One step for the tree on disk goes with every commit, or programs that sync without a pause would let the log grow.
+    disk.step()
+  }
+
+  /** Is the file still the site's? If not, the mount is over, unless only the handle has ended. */
+  private async ask(): Promise<void> {
+    const { w, file } = this.job
+    this.doubts = Atomics.load(w, Head.FILE_DOUBTS)
+    this.askedAt = performance.now()
+    if (!(await file.isCurrent()) && !file.isLost) throw new MountOver(FileState.CLEARED, "the site's data was cleared")
+  }
+
+  /** Save and answer. When it is time to ask about the file, that happens while the disk is at work, and the answer comes after it. */
+  private async commit(): Promise<void> {
+    const { w, disk, file } = this.job
+    const want = Atomics.load(w, Head.SYNC_WANT)
+    const asking = performance.now() - this.askedAt < ASK_EVERY_MS ? undefined : this.ask()
+    // If saving throws, that is the error that counts.
+    asking?.catch(() => undefined)
+    disk.save()
+    await asking
+    // When WebKit's network process has restarted, a Worker that slept meanwhile hears that the quota is used up. It has to
+    // go back to its event loop to hear the truth. So nobody is told of a full disk before that.
+    if (disk.isRefusing && !file.isLost) await this.ask()
+    if (file.isLost) return
+    disk.answer(want)
+    this.calm.reset()
+  }
+
+  /** Save, close the file, and wait until somebody wants it back. Then go on, but only if it is as it was. */
+  private async letGo(): Promise<void> {
+    const { w, file, giveLockBack, takeLock } = this.job
+    await this.commit()
+    if (file.isLost) return
+    file.close()
+    await giveLockBack()
+    setFileState(w, FileState.CLOSED)
+    for (;;) {
+      const wake = Atomics.load(w, Head.DISK_WAKE)
+      if (Atomics.load(w, Head.DISK_HOLD) !== DiskHold.LET_GO) break
+      this.sleep(wake, Infinity)
+    }
+    await takeLock()
+    await this.openAgain()
+  }
+
+  private async openAgain(): Promise<void> {
+    const { w, disk, file } = this.job
+    if (!(await file.reopen())) throw new MountOver(FileState.CLEARED, "the volume is not there any more")
+    if (!disk.isStillMine(readRoot(file))) throw new MountOver(FileState.CHANGED, "somebody else has written to this volume")
+    // Here, because the file may have ended while it was taken back, and then the next turn opens it.
+    setFileState(w, FileState.OPEN)
+  }
 }
 
 /** Milliseconds until a commit is due. */
 function timeLeft(w: Int32Array, unsaved: boolean, calm: Calm): number {
   if (Atomics.load(w, Head.SYNC_WANT) !== Atomics.load(w, Head.SYNC_DONE)) return 0
   return calm.left(unsaved || isDirty(w))
-}
-
-function isDirty(w: Int32Array): boolean {
-  return Atomics.load(w, Head.DIRTY_INODES) !== END || Atomics.load(w, Head.DIRTY_DENTRIES) !== END || Atomics.load(w, Head.DIRTY_PAGES) !== END
 }
 
 /** Tells how long the disk may still be left alone. */
@@ -91,6 +198,12 @@ class Calm {
   }
 }
 
+/** What a store in a Worker of its own needs as its `loader`. */
+export const loaderFor = (w: Int32Array, owner: number): PageLoader => ({
+  load: (ino, first, count) => askLoad(w, owner, ino, first, count),
+  names: (directory) => askLoad(w, owner, directory, LOAD_NAMES, 0),
+})
+
 /** Worker `owner`'s side of `serveLoads`: note what is needed and stop this Worker until it is there. */
 export function askLoad(w: Int32Array, owner: number, ino: number, first: number, count: number): number {
   return ask(w, owner, ino, first, count, (at) => void Atomics.wait(w, at, LoadState.ASKED))
@@ -99,7 +212,7 @@ export function askLoad(w: Int32Array, owner: number, ino: number, first: number
 export function askLoadSpinning(w: Int32Array, owner: number, ino: number, first: number, count: number): number {
   const limit = performance.now() + PAGE_LIMIT_MS
   return ask(w, owner, ino, first, count, () => {
-    if (performance.now() > limit) throw new Error(`the disk Worker did not bring page ${first} of file ${ino}`)
+    if (performance.now() > limit) throw new Error(`the disk Worker did not bring page ${first} of row ${ino}`)
   })
 }
 function ask(w: Int32Array, owner: number, ino: number, first: number, count: number, wait: (state: number) => void): number {

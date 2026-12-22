@@ -21,6 +21,7 @@ import {
 } from "./program.ts"
 import { MemoryPool } from "./memories.ts"
 import { Phase, Phases } from "./phases.ts"
+import { nsOf, putNs, TIME_NOW } from "../files/src/time.ts"
 import { Inode, Kind, now, Tree } from "./tree.ts"
 
 /** `AT_FDCWD` in Waffle's libc. */
@@ -869,12 +870,13 @@ export class Kernel implements Calls<Proc> {
     file.node.truncate(size)
     return 0
   }
-  setTimes(p: Proc, fd: number, atimeMs: number | undefined, mtimeMs: number | undefined): number {
+  setTimes(p: Proc, fd: number, atime: bigint | undefined, mtime: bigint | undefined): number {
     const node = p.files[fd]?.node
     if (!node) return -EBADF
-    node.atimeMs = atimeMs ?? node.atimeMs
-    node.mtimeMs = mtimeMs ?? node.mtimeMs
     node.ctimeMs = now()
+    const msOf = (ns: bigint): number => (ns === TIME_NOW ? node.ctimeMs : Number(ns) / 1e6)
+    if (atime !== undefined) node.atimeMs = msOf(atime)
+    if (mtime !== undefined) node.mtimeMs = msOf(mtime)
     return 0
   }
   readdir(p: Proc, fd: number, cookie: number, out: DirEntry): number {
@@ -1278,8 +1280,6 @@ function fillStat(node: Inode, out: Stat): number {
   out.size = node.size
   out.blocks = Math.ceil(node.size / 512)
   out.rdev = out.type === FT_CHAR ? 0x100 + node.kind : 0
-  out.atimeMs = node.atimeMs
-  out.mtimeMs = node.mtimeMs
-  out.ctimeMs = node.ctimeMs
+  for (const [i, ms] of [node.atimeMs, node.mtimeMs, node.ctimeMs].entries()) putNs(out.times, i * 2, nsOf(ms))
   return 0
 }

@@ -44,6 +44,18 @@ export enum Device {
   TTY = 0x500,
 }
 const TERMINAL_RDEV = 0x8800
+/** What `st_dev` says. Numbers of files and of pipes have nothing to do with each other, and programs compare them. */
+enum FileSystem {
+  FILES = 1,
+  PIPES = 2,
+  TERMINALS = 3,
+  /** Sockets and whatever else has no file. */
+  OTHERS = 4,
+}
+function fileSystemOf(kind: FileKind): FileSystem {
+  if (kind === FileKind.Terminal) return FileSystem.TERMINALS
+  return kind === FileKind.PipeRead || kind === FileKind.PipeWrite ? FileSystem.PIPES : FileSystem.OTHERS
+}
 enum Ioctl {
   TCGETS = 0x5401,
   TCSETS = 0x5402,
@@ -385,7 +397,7 @@ export class CombinedCalls implements Calls<Task> {
   private fill(out: Stat): number {
     const { found } = this
     const device = found.type === FileType.CHAR
-    out.dev = 1
+    out.dev = FileSystem.FILES
     out.ino = found.ino
     out.fifo = found.type === FileType.FIFO
     out.type = out.fifo ? FileType.UNKNOWN : found.type
@@ -396,9 +408,7 @@ export class CombinedCalls implements Calls<Task> {
     out.size = found.size
     out.blocks = Math.ceil(found.size / 512)
     out.rdev = device ? found.aux : 0
-    out.atimeMs = found.atime
-    out.mtimeMs = found.mtime
-    out.ctimeMs = found.ctime
+    for (let i = 0; i < out.times.length; i++) out.times[i] = found.times[i]!
     if (device) this.deviceStats.get(found.aux)?.(out)
     return 0
   }
@@ -412,7 +422,7 @@ export class CombinedCalls implements Calls<Task> {
     if (handle !== 0) return files.fstat(handle, this.found) || this.fill(out)
     const added = this.added[kind]
     const pipe = kind !== FileKind.Terminal && !added
-    out.dev = 1
+    out.dev = fileSystemOf(kind)
     out.ino = 1 + file
     out.type = added?.type ?? (pipe ? FT_UNKNOWN : FT_CHAR)
     out.fifo = pipe
@@ -422,7 +432,7 @@ export class CombinedCalls implements Calls<Task> {
     out.size = pipe ? kernel.held(object) : 0
     out.blocks = 0
     out.rdev = pipe || added ? 0 : TERMINAL_RDEV + object
-    out.atimeMs = out.mtimeMs = out.ctimeMs = 0
+    out.times.fill(0)
     added?.describe?.(file, out)
     return 0
   }
@@ -460,10 +470,10 @@ export class CombinedCalls implements Calls<Task> {
     if (file < 0 || (this.kernel.fileWord(file, F.Kind) as FileKind) !== FileKind.Regular) return -EINVAL
     return this.files.truncate(this.kernel.fileWord(file, F.Object), size)
   }
-  setTimes(p: Task, fd: number, atimeMs: number | undefined, mtimeMs: number | undefined): number {
+  setTimes(p: Task, fd: number, atime: bigint | undefined, mtime: bigint | undefined): number {
     const file = this.kernel.file(p.home, fd)
     if (file < 0 || !isStored(this.kernel.fileWord(file, F.Kind))) return -EBADF
-    return this.files.utimes(this.kernel.fileWord(file, F.Object), atimeMs ?? NaN, mtimeMs ?? NaN)
+    return this.files.utimes(this.kernel.fileWord(file, F.Object), atime, mtime)
   }
   /** Directory entries after `cookie`, until `sink` is full. */
   list(p: Task, fd: number, cookie: number, sink: DirSink): number {
