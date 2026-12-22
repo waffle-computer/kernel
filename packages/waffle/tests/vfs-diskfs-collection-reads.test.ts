@@ -9,6 +9,7 @@ import {
   type BlockAddress,
   type PhysicalRef,
 } from "../vfs/diskfs/format.js"
+import { ALL_TREE_KEYS } from "../vfs/diskfs/gc.js"
 import { DiskfsDriver, FaultingMemoryDisk } from "../vfs/diskfs/index.js"
 import { MAX_NODES_HELD, MAX_NODES_PER_READ } from "../vfs/diskfs/node-read-ahead.js"
 import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
@@ -287,6 +288,7 @@ test("a read finishes and a commit waits while a batch is read, and neither lose
   const disk = new BatchDisk()
   const { driver, root, write } = await mountMany(disk)
   const { ino } = await root.stat(name(3))
+  const { ino: other } = await root.stat(name(5))
   const revision = await driver.captureRevision(ROOT_CALLER, ino)
   await write(3, fill(0xaa))
   await root.sync()
@@ -304,7 +306,9 @@ test("a read finishes and a commit waits while a batch is read, and neither lose
   const commit = write(4, fill(0xbb))
     .then(() => root.sync())
     .then(() => (landed = true))
-  expect((await root.readFile(name(5))).bytes).toEqual(fill(5))
+  const block = new Uint8Array(BLOCK_SIZE)
+  expect(await driver.readRange(ROOT_CALLER, other, 0n, block)).toBe(BLOCK_SIZE)
+  expect(block).toEqual(fill(5))
   expect(landed).toBe(false)
   disk.beforeBatch = undefined
   release.resolve()
@@ -356,15 +360,17 @@ test("a collection over OPFS sends one message for many blocks", async () => {
   requests.length = 0
   const { metadataPagesScanned } = await driver.collectGarbage()
 
-  const batches: number[] = []
   let singles = 0
+  const batches: number[] = []
   for (const request of requests) {
     if (request.kind === OpfsIoKind.READ_BATCH) batches.push(request.addresses.length)
     if (request.kind === OpfsIoKind.READ) singles++
   }
+  // The active tree is in memory. The fallback tree, about half of the total, comes from the disk:
+  // its root record and the root of each tree alone, all below them together.
   const read = batches.reduce((sum, count) => sum + count, singles)
-  // The fallback tree comes from the disk whole. What only the active tree has is in memory.
-  expect(read).toBeGreaterThan(metadataPagesScanned / 2)
-  console.log({ singles, batches, metadataPagesScanned })
+  expect(read).toBeGreaterThan(metadataPagesScanned / 3)
+  expect(singles).toBeLessThanOrEqual(1 + ALL_TREE_KEYS.length)
+  expect(batches.length).toBeLessThan(read / 8)
   expect(Math.max(...batches)).toBeLessThanOrEqual(MAX_NODES_PER_READ)
 })
