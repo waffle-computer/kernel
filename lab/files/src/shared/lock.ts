@@ -92,7 +92,7 @@ export class SharedLock {
     const limit = this.mayPark ? Infinity : performance.now() + PAGE_LIMIT_MS
     while (!this.tryAsWaiter()) {
       if (this.mayPark) this.park()
-      else if (performance.now() > limit) throw new Error(`the lock is still with ${this.holder}`)
+      else if (this.noteWaiter() && performance.now() > limit) throw new Error(`the lock is still with ${this.holder}`)
     }
   }
 
@@ -106,12 +106,20 @@ export class SharedLock {
     return Atomics.compareExchange(w, Head.LOCK, seen, this.owner | LOCK_WAITERS) === seen
   }
 
-  private park(): void {
+  /** Tell the holder that somebody waits, so that it steps aside between two steps. Answers the word, or 0 when it has just changed. */
+  private noteWaiter(): number {
     const w = this.words
     const seen = Atomics.load(w, Head.LOCK)
-    if (seen === 0) return
+    if (seen === 0) return 0
     const marked = seen | LOCK_WAITERS
-    if (marked !== seen && Atomics.compareExchange(w, Head.LOCK, seen, marked) !== seen) return
+    if (marked !== seen && Atomics.compareExchange(w, Head.LOCK, seen, marked) !== seen) return 0
+    return marked
+  }
+
+  private park(): void {
+    const w = this.words
+    const marked = this.noteWaiter()
+    if (marked === 0) return
     this.parks++
     Atomics.wait(w, Head.LOCK, marked, PARK_MS)
     if (w[Head.RETIRED + this.owner] !== 0) this.onRetired()

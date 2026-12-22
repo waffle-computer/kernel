@@ -24,28 +24,44 @@ export enum Kind {
   TAG = 4,
 }
 export enum Op {
+  UNREACHABLE = 0x00,
   BLOCK = 0x02,
   LOOP = 0x03,
   IF = 0x04,
+  ELSE = 0x05,
+  THROW = 0x08,
+  THROW_REF = 0x0a,
   END = 0x0b,
   BR = 0x0c,
   BR_IF = 0x0d,
+  BR_TABLE = 0x0e,
   CALL = 0x10,
   CALL_INDIRECT = 0x11,
+  RETURN_CALL = 0x12,
+  RETURN_CALL_INDIRECT = 0x13,
+  TRY_TABLE = 0x1f,
+  DROP = 0x1a,
+  SELECT = 0x1b,
   LOCAL_GET = 0x20,
   LOCAL_SET = 0x21,
   LOCAL_TEE = 0x22,
   GLOBAL_GET = 0x23,
   GLOBAL_SET = 0x24,
   TABLE_SET = 0x26,
+  I32_LOAD8_U = 0x2d,
   MEMORY_SIZE = 0x3f,
   MEMORY_GROW = 0x40,
   I32_CONST = 0x41,
+  I32_EQZ = 0x45,
   I32_EQ = 0x46,
+  I32_NE = 0x47,
+  I32_LT_U = 0x49,
   I32_GT_U = 0x4b,
   I32_GE_U = 0x4f,
   I32_ADD = 0x6a,
   I32_SUB = 0x6b,
+  I32_OR = 0x72,
+  I32_SHL = 0x74,
   I32_SHR_U = 0x76,
   RETURN = 0x0f,
   NOP = 0x01,
@@ -56,6 +72,7 @@ export enum Op {
 export enum Misc {
   MEMORY_INIT = 8,
   DATA_DROP = 9,
+  MEMORY_COPY = 10,
   MEMORY_FILL = 11,
   TABLE_INIT = 12,
   ELEM_DROP = 13,
@@ -143,6 +160,10 @@ export function name(text: string): number[] {
   return u32(bytes.length).concat(bytes)
 }
 
+/** A function's body: its length, how many locals it has, and its instructions. */
+export const body = (code: readonly number[]): Uint8Array => new Uint8Array(u32(code.length).concat(code))
+export const get = (local: number): number[] => [Op.LOCAL_GET, local]
+
 export interface Part {
   readonly id: Section
   readonly from: number
@@ -178,19 +199,21 @@ function memoryArgument(cursor: Cursor): void {
   cursor.skip()
 }
 
+/** Clauses of a `try_table` from this number on have no tag. */
 const NO_CATCH_TAG = 2
 const F32_BYTES = 4
 const F64_BYTES = 8
 const V128_BYTES = 16
-function tryTable(cursor: Cursor): void {
+/** Tell `see` where each clause goes. */
+export function tryTable(cursor: Cursor, see: (label: number) => void = () => {}): void {
   skipType(cursor)
   for (let left = cursor.u32(); left > 0; left--) {
     if (cursor.byte() < NO_CATCH_TAG) cursor.skip()
-    cursor.skip()
+    see(cursor.u32())
   }
 }
-function branchTable(cursor: Cursor): void {
-  for (let left = cursor.u32(); left >= 0; left--) cursor.skip()
+export function branchTable(cursor: Cursor, see: (label: number) => void = () => {}): void {
+  for (let left = cursor.u32(); left >= 0; left--) see(cursor.u32())
 }
 function simd(cursor: Cursor): void {
   const op = cursor.u32()
@@ -213,20 +236,29 @@ const BARE = new Uint8Array(256)
 for (const op of [0x00, 0x01, 0x05, 0x0a, 0x0f, 0x1a, 0x1b, 0xd1]) BARE[op] = 1
 for (let op = 0x45; op <= 0xc4; op++) BARE[op] = 1
 
+/** No constant right before an instruction. */
+export const NOT_CONSTANT = -1
 /**
  * Walk one expression up to its last `end`, and tell `see` about each instruction that may matter: memory sizes, tables
- * and everything with a prefix. `at` is where the instruction begins, and `sub` the number after a prefix. The cursor is
- * at its end.
+ * and everything with a prefix. `at` is where the instruction begins, and `sub` the number after a prefix. `constant` is
+ * where the `i32.const` begins that comes right before a bulk instruction, and so says how much it does. `each` hears of
+ * all instructions, before they are read. In `see` the cursor is at the end of the instruction.
  */
-export function walk(cursor: Cursor, see: (op: number, at: number, sub: number) => void): void {
+export function walk(cursor: Cursor, see: (op: number, at: number, sub: number, constant: number) => void, each?: (op: number, at: number) => void): void {
   let depth = 0
+  let constant = 0
+  let constantEnd = NOT_CONSTANT
   for (;;) {
     const at = cursor.at
     const op = cursor.byte()
+    if (each) each(op, at)
     if (BARE[op]) continue
     if (IMMEDIATES[op]) {
       for (let left = IMMEDIATES[op]!; left > 0; left--) cursor.skip()
-      if (op === Op.MEMORY_SIZE || op === Op.MEMORY_GROW || op === Op.TABLE_SET) see(op, at, 0)
+      if (op === Op.I32_CONST) {
+        constant = at
+        constantEnd = cursor.at
+      } else if (op === Op.MEMORY_SIZE || op === Op.MEMORY_GROW || op === Op.TABLE_SET) see(op, at, 0, NOT_CONSTANT)
       continue
     }
     if (op === Op.END) {
@@ -266,7 +298,7 @@ export function walk(cursor: Cursor, see: (op: number, at: number, sub: number) 
       case Op.MISC: {
         const sub = cursor.u32()
         for (let left = MISC_IMMEDIATES[sub] ?? 0; left > 0; left--) cursor.skip()
-        see(op, at, sub)
+        see(op, at, sub, constantEnd === at ? constant : NOT_CONSTANT)
         break
       }
       case Op.SIMD:
@@ -276,7 +308,7 @@ export function walk(cursor: Cursor, see: (op: number, at: number, sub: number) 
         const sub = cursor.u32()
         if (sub === Atomic.FENCE) cursor.at++
         else memoryArgument(cursor)
-        if (sub === Atomic.NOTIFY) see(op, at, sub)
+        if (sub === Atomic.NOTIFY) see(op, at, sub, NOT_CONSTANT)
         break
       }
       default:

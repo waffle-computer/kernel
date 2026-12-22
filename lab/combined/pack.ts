@@ -42,11 +42,11 @@ for (const { id } of programs) {
     await Bun.write(`${out}/${id}.wasm`, source)
     continue
   }
-  const { bytes, first: { pages, from, length }, again, shared } = ready
+  const { bytes, first: { pages, from, length }, again, shared, long } = ready
   const fork = forkPartsOf(new WebAssembly.Module(bytes), source)
   const companion = fork && companionOf(source, (whole) => synthesize(whole).bytes)
   const isInside = companion && companion.length <= INSIDE_BYTES
-  const [name, about] = sectionOf({ id, first: { pages, from, length }, again, shared, fork })
+  const [name, about] = sectionOf({ id, first: { pages, from, length }, again, shared, long, fork })
   const packed = withSection(isInside ? withSection(bytes, FORK_SECTION, companion) : bytes, name, new TextEncoder().encode(about))
   await Bun.write(`${out}/${id}.wasm`, packed)
   if (companion && !isInside) await Bun.write(`${out}/${id}.fork.wasm`, companion)

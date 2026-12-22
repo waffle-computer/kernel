@@ -1,8 +1,10 @@
 /// <reference lib="webworker" />
 /** A Worker for one program that runs JavaScript in its realm. It has a lane and nothing else of the kernel. */
+import { wrapped } from "../../abi/gate.ts"
 import type { GuestImport } from "../../abi/imports.ts"
 import { LEAVE } from "../../abi/trap.ts"
 import { Guest } from "../../abi/wire.ts"
+import { Ask } from "../../combined/first-memory.ts"
 import { type Adapter, adapterOf } from "./adapters.ts"
 import { Caller, type CallerOptions } from "./caller.ts"
 import type { RunnerStart } from "./lane-host.ts"
@@ -21,6 +23,7 @@ interface Exports {
   readonly memory: WebAssembly.Memory
   readonly _start: () => void
   readonly __waffle_signal_dispatch?: () => number
+  readonly __waffle_ask: WebAssembly.Table
 }
 
 /**
@@ -43,8 +46,11 @@ async function run(caller: Caller, guest: Guest, { name, module, argv, environ }
     const imports = joined(caller.imports((WebAssembly.Module.imports(module) as readonly GuestImport[]).concat(ALWAYS), argv, environ), adapter?.imports)
     closeRealm()
     const instance = new WebAssembly.Instance(module, imports)
-    const { memory, _start, __waffle_signal_dispatch } = instance.exports as unknown as Exports
+    const { memory, _start, __waffle_signal_dispatch, __waffle_ask } = instance.exports as unknown as Exports
     guest.bind(memory)
+    // Nobody else waits for this Worker.
+    __waffle_ask.set(Ask.PAUSE, wrapped("i", () => 0))
+    __waffle_ask.set(Ask.GROW, wrapped("i", ((missing: number) => larger(memory, missing)) as WebAssembly.ImportValue))
     caller.dispatch = adapter?.dispatch ?? __waffle_signal_dispatch
     adapter?.start?.(instance.exports)
     _start()
@@ -54,6 +60,15 @@ async function run(caller: Caller, guest: Guest, { name, module, argv, environ }
     report(`${name}: ${String(error)}`)
     const overflow = error instanceof RangeError || (error as Error)?.name === "InternalError"
     leave(() => caller.end(overflow ? SIGSEGV : 0, FAULT))
+  }
+}
+/** 0 when there is no room. */
+function larger(memory: WebAssembly.Memory, missing: number): number {
+  try {
+    memory.grow(missing)
+    return 1
+  } catch {
+    return 0
   }
 }
 function joined(lane: WebAssembly.Imports, own: Adapter["imports"] = {}): WebAssembly.Imports {

@@ -53,6 +53,7 @@ const served = new Map<string, Blob>([
   ["/js/combined.js", await bundle("adapter.ts")],
   ["/worker.js", await bundle("../worker.ts")],
   ["/disk-worker.js", await bundle("../disk-worker.ts")],
+  ["/admission-worker.js", await bundle("../admission-worker.ts")],
   ["/wafflify.wasm", Bun.file(`${ROOT}/packages/waffle/interrupt/wafflify.wasm`)],
   ["/inputs/b.sh", new Blob([EXTENDED_SCRIPT])],
 ])

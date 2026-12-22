@@ -22,6 +22,7 @@ export function pread(calls: CombinedCalls, p: Task, fd: number, into: Uint8Arra
   const kind: FileKind = kernel.fileWord(file, F.Kind)
   if (kind === FileKind.Directory) return -EISDIR
   if (kind === FileKind.Device) return calls.read(p, fd, into)
+  calls.moves(into.length)
   if (kind === FileKind.Image) {
     const bytes = image.bytesOf(kernel.fileWord(file, F.Aux) - 1).subarray(position, position + into.length)
     into.set(bytes)
@@ -37,6 +38,7 @@ export function pwrite(calls: CombinedCalls, p: Task, fd: number, from: Uint8Arr
   const file = stored(calls, p, fd, Access.WRITE)
   if (file < 0) return file
   if ((kernel.fileWord(file, F.Kind) as FileKind) === FileKind.Device) return calls.write(p, fd, from)
+  calls.moves(from.length)
   files.waiter = p.slot
   const n = files.writeNext(kernel.fileWord(file, F.Object), from, position)
   files.waiter = -1
@@ -81,6 +83,7 @@ export function truncatePath(calls: CombinedCalls, p: Task, dirfd: number, path:
 /** Also when the file has no name any more. */
 export function chmodOpen(calls: CombinedCalls, p: Task, fd: number, mode: number): number {
   const file = stored(calls, p, fd, 0)
+  calls.actFor(p.home)
   return file < 0 ? file : calls.files.chmodOpen(calls.kernel.fileWord(file, F.Object), mode & 0o7777)
 }
 /** The signals that wait for this thread or for any of its process, in the guest's numbering of bits. */

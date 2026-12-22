@@ -1,12 +1,14 @@
 /** Run shell commands on the joined kernel under Bun, in one Worker without a disk, and compare their output. */
 import { readFile } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
+import { rewriteInterruptsOwned } from "../../packages/waffle/interrupt/rewriter-internal.ts"
 import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.ts"
 import type { Layout } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { CASES } from "../home/cases.ts"
+import type { Admit } from "./admission.ts"
 import { auditFiles } from "./audit.ts"
-import { companionOf, compile, forkInside, isPacked, packedOf } from "./compile.ts"
+import { type Admission, companionOf, compile, forkInside, isPacked, packedOf } from "./compile.ts"
 import { sh } from "./driver.ts"
 import { EXEC_CASES } from "./exec-cases.ts"
 import { FILE_CASES } from "./file-cases.ts"
@@ -23,8 +25,9 @@ import { installImage, loadImage, type ProgramRow, SystemImage } from "./system-
 import { VFORK_CASES } from "./vfork-cases.ts"
 
 const HANG_MS = 8000
+type Options = Partial<HostOptions & Pick<Admission, "away">>
 
-export async function boot(trace?: (line: string) => void, more: Partial<HostOptions> = {}, added: readonly string[] = []): Promise<SuspendHost> {
+export async function boot(trace?: (line: string) => void, more: Options = {}, added: readonly string[] = []): Promise<SuspendHost> {
   const guests = GUEST_NAMES.concat(ADDED_GUESTS, added)
   const rows = (await releasedPrograms()).concat(guests.map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] })))
   return bootWith(rows, (id) => `${guests.includes(id) ? GUESTS : PROGRAMS}/${id}.wasm`, trace, more)
@@ -37,7 +40,7 @@ async function openInMemory(whole: WebAssembly.Memory, at: Layout): Promise<void
   SharedStore.format(bufferOf(whole), at, false)
 }
 /** The same with these programs only. `fileOf` names the file of each. */
-export async function bootWith(rows: readonly ProgramRow[], fileOf: (id: string) => string, trace?: (line: string) => void, more: Partial<HostOptions> = {}, openStore = openInMemory): Promise<SuspendHost> {
+export async function bootWith(rows: readonly ProgramRow[], fileOf: (id: string) => string, trace?: (line: string) => void, { away, ...more }: Options = {}, openStore = openInMemory): Promise<SuspendHost> {
   const image = new SystemImage(await loadImage(rows, async (id) => new Uint8Array(await readFile(fileOf(id)))))
   const at = storeLayout(process.env.LAB_PAGES ? Number(process.env.LAB_PAGES) : undefined)
   const whole = newMemory(at)
@@ -46,11 +49,12 @@ export async function bootWith(rows: readonly ProgramRow[], fileOf: (id: string)
   const files = new Files(memory, at, 1)
   installImage(files, image)
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
+  const admitter = async (): Promise<Admit> => rewriteInterruptsOwned
   const host = new SuspendHost(new Kernel(whole, at, 0), files, image, {
     spread: Spread.NONE,
     trace,
     askTurn: (turn) => void setImmediate(turn),
-    compile,
+    compile: (id, source, checked) => compile(id, source, { admitter, away }, checked),
     companion: async (source, module) => WebAssembly.compile(forkInside(module) ?? (isPacked(source) ? await readFile(`${PROGRAMS}/${packedOf(module).id}.fork.wasm`) : companionOf(source, (from) => synthesize(from).bytes))),
     diagnostic: (text) => process.stderr.write(text),
     ...more,

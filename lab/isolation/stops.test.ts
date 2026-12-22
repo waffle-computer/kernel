@@ -51,7 +51,7 @@ const STOPS: Readonly<Record<string, Stop>> = {
   "a second name": change((c, p) => c.link(p, AT_CWD, "/open/a", false, AT_CWD, "/open/again")),
   "a symbolic link": change((c, p) => c.symlink(p, "/somewhere/else", AT_CWD, "/open/link")),
   "other rights": change((c, p) => c.chmod(p, AT_CWD, "/open/a", true, 0o600)),
-  "other times": change((c, p) => c.setTimes(p, 0, 1000, 2000), (_, __, h) => h.open("/open/a", WRITE)),
+  "other times": change((c, p) => c.setTimes(p, 0, 1000n, 2000n), (_, __, h) => h.open("/open/a", WRITE)),
   "write into a page": change((c, p) => c.write(p, 0, bytes(10)), (_, __, h) => h.open("/home/u/file", WRITE), false, true),
   "write several pages": change((c, p) => c.write(p, 0, bytes(3 * PAGE + 5)), (_, __, h) => h.open("/home/u/file", WRITE)),
   "write behind the end": change((c, p) => c.write(p, 0, bytes(PAGE)), (c, p, h) => { h.open("/open/b", WRITE); c.seek(p, 0, 20 * PAGE, 0) }),
@@ -73,7 +73,7 @@ const STOPS: Readonly<Record<string, Stop>> = {
   "a job for a child": change((c) => c.kernel.dispatchJob(child(c), { kind: Job.Exec, module: 1, block: c.kernel.reserve(child(c), SMALL_JOB), value: 0, bytes: SMALL_JOB, arena: 0, from: 0 }, true), bear, true),
   "take a job": change((c) => c.kernel.nextJob(), (c, p, h) => {
     bear(c, p, h)
-    c.kernel.addModule(1)
+    c.kernel.addModule(1, Job.Exec)
     c.kernel.dispatchJob(child(c), { kind: Job.Exec, module: 1, block: c.kernel.reserve(child(c), SMALL_JOB), value: 0, bytes: SMALL_JOB, arena: 0, from: 0 }, true)
   }),
   "a new program": change((c, p) => c.kernel.prepareExec(p.slot), (c, p, h) => {

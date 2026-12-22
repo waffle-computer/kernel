@@ -7,9 +7,9 @@ import { EAGAIN } from "../abi/wire.ts"
 import { type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../abi/placement.ts"
 import type { Files } from "./files.ts"
 import { Host, type HostOptions, Spread } from "./host.ts"
-import type { Kernel } from "./kernel/kernel.ts"
+import { Condemned, type Kernel } from "./kernel/kernel.ts"
 import { HOME, Job, NONE, P, Signal, signaled } from "./kernel/layout.ts"
-import { arenaOf, type Compiled, host, type Image, type Program, rewind, type Snapshot, whole } from "./program.ts"
+import { arenaOf, type Compiled, host, type Image, type Program, rewind, type Snapshot } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import type { Task } from "./task.ts"
 import { Turns } from "./turns.ts"
@@ -63,6 +63,7 @@ export class SuspendHost extends Host {
     this.wakeSliceMs = options.wakeSliceMs ?? 0.5
     this.entrance = jspiEntrance()
     this.placement = jspiPlacement<Task>(this.calls, (p) => this.wait(p), true, this.meteredCalls)
+    this.calls.charge = this.placement.charge
     this.listener = new WakeListener(kernel, () => {
       this.turnStart = performance.now()
       this.look()
@@ -287,8 +288,8 @@ export class SuspendHost extends Host {
   }
   protected await(p: Task, program: Program, bytes: () => Uint8Array): number {
     const source = bytes()
-    // A promise comes back only after a turn of the event loop, which takes longer than a small program does.
-    if (source.length <= AT_ONCE_BYTES && !program.loading) {
+    // A promise comes back only after a turn of the event loop, which takes longer than a small program does. Those from files wait for the tool that checks them.
+    if (program.id !== NONE && source.length <= AT_ONCE_BYTES && !program.loading) {
       this.loadNow(program, source)
       return 0
     }
@@ -341,6 +342,18 @@ export class SuspendHost extends Host {
   }
   /** Run one instance until it leaves or suspends. Answers what to run next here. */
   private run(image: Image): Image | undefined {
+    return this.only(image, () => this.runOne(image))
+  }
+  /** What goes wrong in the program's own functions, whenever they are called, ends only this program. */
+  private only(image: Image, step: () => Image | undefined): Image | undefined {
+    try {
+      return step()
+    } catch (error) {
+      if (error instanceof Condemned) throw error
+      return this.left(image, error)
+    }
+  }
+  private runOne(image: Image): Image | undefined {
     const p = image.place.seat.proc
     if (p.threaded && !this.mayRun(p)) {
       void this.stand(p).then(() => this.enter(image))
@@ -354,7 +367,7 @@ export class SuspendHost extends Host {
       return this.left(image, undefined)
     }
     done.then(
-      () => this.go(this.left(image, undefined)),
+      () => this.go(this.only(image, () => this.left(image, undefined))),
       (error: unknown) => this.go(this.left(image, error)),
     )
     return undefined
@@ -385,12 +398,17 @@ export class SuspendHost extends Host {
   private goOn(image: Image, lender: Snapshot): Image | undefined {
     const { program, lenders, number } = image
     const isAway = this.kernel.worker !== HOME && number === NONE && lenders.length === 0 && this.kernel.isIdle(HOME, program.id, Job.Resume)
-    if (!isAway) return this.resume(image, lender)
-    const moving = lender.shared ? whole(image, lender) : lender
-    if (!this.sendCaptured(program, moving, false)) return this.resume(image, moving)
+    if (!isAway) return this.back(image, lender)
+    const moving = lender.shared ? this.detached(image, lender) : lender
+    if (!this.sendCaptured(program, moving, false)) return this.back(image, moving)
     this.slots.give(image)
     this.suspended()
     return undefined
+  }
+  private back(image: Image, lender: Snapshot): Image | undefined {
+    const next = this.giveBack(image, lender)
+    if (!next) this.suspended()
+    return next
   }
   /** One of several threads forks. The others stand still while their memory is copied. */
   private async forkApart(image: Image): Promise<void> {
@@ -427,21 +445,20 @@ export class SuspendHost extends Host {
     this.counters.splits++
     // The child keeps computing: the parent does not have to share a Worker with it.
     if (childGoesOn && lenders.length === 0 && this.sendCaptured(image.program, lender, false)) return
-    queueMicrotask(() => {
-      if (this.calls.gone(lender.proc)) {
-        this.bury(lender)
-        for (const each of lenders) this.bury(each)
-        return
-      }
-      const home = this.second(image.program, lender.proc, lender.pages)
-      if (!home) {
-        lender.proc.over = signaled(Signal.KILL)
-        this.bury(lender)
-        return
-      }
-      home.lenders = lenders
-      this.resumed()
-      this.enter(this.resume(home, lender))
-    })
+    queueMicrotask(() => this.moveIn(image.program, lenders.concat(lender)))
+  }
+  /** The last of `lenders` that lives gets an instance, and the others wait behind it. One for which there is no room ends. */
+  private moveIn(program: Program, lenders: Snapshot[]): void {
+    for (let lender = this.nextLender(lenders); lender; lender = this.nextLender(lenders)) {
+      const home = this.second(program, lender.proc, lender.pages)
+      if (home) return this.goHome(home, lenders, lender)
+      lender.proc.over = signaled(Signal.KILL)
+      this.bury(lender)
+    }
+  }
+  private goHome(home: Image, lenders: Snapshot[], first: Snapshot): void {
+    home.lenders = lenders
+    this.resumed()
+    this.go(this.back(home, first))
   }
 }
