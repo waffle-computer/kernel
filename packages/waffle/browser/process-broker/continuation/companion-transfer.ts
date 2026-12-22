@@ -8,7 +8,10 @@ import {
   MAX_COMPANION_BYTES,
 } from "../../../core/control/companion-transfer.js"
 import { RuntimeFileError } from "../../../core/control/runtime-file-error.js"
-import type { PreparedCompanion } from "../../../interrupt/companion-store.js"
+import {
+  CompanionRefusedError,
+  type PreparedCompanion,
+} from "../../../interrupt/companion-store.js"
 import { WafflifyMemoryError } from "../../../interrupt/wafflify.js"
 import { bytes, type RuntimeReservations } from "../../../memory/reservations.js"
 import { SharedMemoryAdmissionError } from "../../../memory/shared-memory-refusal.js"
@@ -52,7 +55,8 @@ function preparationErrno(error: unknown): number {
   )
     return ProcessErrno.NOMEM
   // EAGAIN would say that a limit was reached, and shells answer it by waiting and forking again.
-  if (error instanceof RuntimeFileError) return ProcessErrno.IO
+  if (error instanceof RuntimeFileError || error instanceof CompanionRefusedError)
+    return ProcessErrno.IO
   return ProcessErrno.AGAIN
 }
 

@@ -277,6 +277,8 @@ the page gets [the reason](runtime-startup.md#files-that-fail-to-load-later). Li
 equivalent, because its `fork` loads nothing. It keeps `EAGAIN` for a limit and `ENOMEM` for
 memory, and other failures keep their own errno, such as `EPERM` from a security module. `EAGAIN`
 would also make a shell such as Bash wait and fork again for a file that may not exist.
+`fork_reserve` also returns `-EIO` when the browser refuses the rewind code that `wafflify.wasm`
+built for the program. That is a bug in Wafflify, and every `fork` of the program fails the same way.
 
 A threaded caller enters signal deferral before reserve. The main thread or any granted
 pthread can call. The process owner admits one attempt per image generation. After capture

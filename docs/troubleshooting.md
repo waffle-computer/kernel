@@ -65,6 +65,8 @@ The first `fork` in a page downloads `wafflify.wasm`, and the download failed. T
 2. For HTTP 200, the server sent another file, often the app page. Return an error for unknown addresses, and serve `.wasm` files as `application/wasm`.
 3. With no status, check the connection and run the program again.
 
+A `CompanionRefusedError` is not a download problem. The runtime built rewind code for the program, and the browser refused it. Trying again gives the same error. Report it as a bug, with the message and the program.
+
 `fork` fails with `EAGAIN` or `ENOMEM` for [other reasons](host-abi.md#continuation-fork).
 
 ## A spawn hangs during startup

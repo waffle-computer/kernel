@@ -61,11 +61,36 @@ has two builds:
   or a diagnostic. Build tools and tests load it. Add `--features prepare` to
   build it.
 
-The companion build leaves out `wafflify`'s `every-proposal` feature. Every
-operator still goes through `wasmparser`'s own rules, but
+The companion build leaves out `wafflify`'s `full-checks` feature. Every
+operator of the program it reads still goes through `wasmparser`'s own rules, but
 [`check.rs`](../../crates/wafflify/src/check.rs) links them for the admitted
 proposals only. To admit another proposal, add it to `interrupt::FEATURES` and
 to `if_admitted!`; a unit test compares the two.
+
+Each build checks something different:
+
+| What                         | `wafflify.wasm`, in a page          | `wafflify-prepare.wasm` and the CLI           |
+| ---------------------------- | ----------------------------------- | --------------------------------------------- |
+| The module it reads          | Checked, up to the size limit       | Checked, up to the size limit                 |
+| The module it writes         | Not checked                         | Checked against the proposals Wafflify admits |
+| The companion before it runs | The browser checks it to compile it | The browser checks it to compile it           |
+
+A bug in Wafflify that produces an invalid companion therefore reaches a page as
+a `CompanionRefusedError` that carries the browser's message. A browser also accepts
+proposals that Wafflify refuses, so CI looks for those. It builds companions with the
+`wafflify.wasm` that pages load and compares each one with the preparation build's.
+To run the comparison:
+
+```sh
+mkdir /tmp/inputs
+WAFFLIFY_COMPANION_INPUTS=/tmp/inputs cargo test --manifest-path crates/Cargo.toml -p wafflify
+bun tools/wafflify-companions.ts tests /tmp/inputs
+bun tools/wafflify-companions.ts programs
+```
+
+The first command records every program that the crate's tests build a companion for.
+The second builds each of them whole, cut short and with changed bytes. The third does
+the same for the released dash, Bash and git.
 
 `node packages/waffle/scripts/build-wafflify.ts` builds both into
 `packages/waffle/interrupt`, with one codegen unit for `wafflify.wasm`. To
