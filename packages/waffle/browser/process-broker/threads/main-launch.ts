@@ -35,6 +35,8 @@ import { processStartRecord, type ProcessStartRecord } from "../../process-start
 import {
   createNotificationBridge,
   holdNotificationRelay,
+  leavingNotificationRelay,
+  startNotificationRelay,
   NOTIFICATION_STATE_BYTES,
   type NotificationBridge,
 } from "../../notification-relay.js"
@@ -404,8 +406,18 @@ export class MainImageLauncher {
   }
 
   /** Keeps the relay of the running programs, if there is one, until the result is called. */
-  holdRelay(): (() => void) | undefined {
+  holdRelay(): (() => Promise<void>) | undefined {
     return holdNotificationRelay(this.options.notificationWorker)
+  }
+
+  /** Keeps the relay until the result is called, and starts one if none runs. */
+  startRelay(): () => Promise<void> {
+    return startNotificationRelay(this.options.notificationWorker)
+  }
+
+  /** Settles once a relay that stopped has left its Worker slot. Undefined if none has to. */
+  leavingRelay(): Promise<void> | undefined {
+    return leavingNotificationRelay(this.options.notificationWorker)
   }
 
   private attachNotifications(child: MainImage, options: WorkerLaunchOptions): void {

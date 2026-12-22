@@ -25,6 +25,12 @@ export const NOTIFICATION_STATE_BYTES = 12
 /** Bounded grace window for a newly started relay Worker to report its lifetime anchors. */
 const RELAY_IDENTIFY_MS = 2000
 
+/** How long a relay may take to answer a drop. Its Worker never blocks, so silence means it is lost. */
+export const RELAY_ANSWER_MS = 10_000
+
+/** A second, shorter limit after the first one. See `SharedRelay.limitAnswer`. */
+export const RELAY_RESUME_MS = 2000
+
 export interface NotificationConnection {
   readonly port: MessagePort
   /** Sequence, external lifetime fence, then the id of the guest's active park (0: none). */
@@ -103,6 +109,10 @@ class SharedRelay {
   private posted = false
   private stopping: Promise<void> | undefined
   private exitSettled = false
+  /** The Worker is proven gone. */
+  private gone = false
+  /** A stop that no bridge waits for. The next hold to end gets its result. */
+  private unreportedStop: Promise<void> | undefined
   private watchingClose = false
   private detachClose: (() => void) | undefined
   private watch: RelayExitWatch | undefined
@@ -111,18 +121,12 @@ class SharedRelay {
   readonly stopped: Promise<boolean> = this.exit.promise
 
   constructor(
-    private readonly source: string | (() => Worker),
+    readonly source: string | (() => Worker),
     private readonly registry: Map<string | (() => Worker), SharedRelay>,
     locksOverride?: LockManager,
   ) {
     this.worker = createModuleWorker(source)
-    this.worker.onerror = () => {
-      this.removeFromRegistry()
-      this.resolveIdentified()
-      this.holds.clear()
-      for (const dispose of Array.from(this.members.values())) void dispose().catch(() => {})
-      this.releaseIfUnused()
-    }
+    this.worker.onerror = () => this.lose()
     this.worker.onmessage = ({
       data,
     }: MessageEvent<NotificationRelayNotice | WorkerLifetimeReply>) => {
@@ -141,6 +145,20 @@ class SharedRelay {
     this.installExitWitness(locksOverride)
   }
 
+  /** The Worker failed or is gone. Its bridges close, and the next bridge starts another relay. */
+  private lose(): void {
+    this.removeFromRegistry()
+    this.resolveIdentified()
+    this.holds.clear()
+    for (const dispose of Array.from(this.members.values())) void dispose().catch(() => {})
+    this.releaseIfUnused()
+  }
+
+  private exited(): void {
+    this.settleExit(true)
+    this.lose()
+  }
+
   /** Posts the connection; throws before the relay knows it. */
   add(port: MessagePort, state: Int32Array, dispose: () => Promise<void>): number {
     const id = this.nextId++
@@ -150,13 +168,15 @@ class SharedRelay {
     return id
   }
 
-  /** Resolves once the relay dropped the connection, or once its Worker was terminated. */
+  /** Resolves once the relay dropped the connection, or once its Worker was terminated or lost. */
   remove(id: number): Promise<void> {
     const known = this.members.delete(id)
     if (this.unused) return this.stop()
     if (!known) return Promise.resolve()
     const dropped = Promise.withResolvers<void>()
     this.drops.set(id, dropped)
+    const answered = this.limitAnswer()
+    dropped.promise.then(answered, answered)
     try {
       this.worker.postMessage({ drop: id } satisfies NotificationRelayControl)
     } catch {
@@ -165,12 +185,28 @@ class SharedRelay {
     return dropped.promise
   }
 
-  /** Keeps the relay running, with or without a bridge, until the result is called or it fails. */
-  hold(): () => void {
+  /** Gives the relay up unless the result is called in time. */
+  private limitAnswer(): () => void {
+    let cap = setTimeout(() => {
+      // The second timer lets a page that was suspended handle the answers that came meanwhile.
+      cap = setTimeout(() => this.lose(), RELAY_RESUME_MS)
+    }, RELAY_ANSWER_MS)
+    return () => clearTimeout(cap)
+  }
+
+  /**
+   * Keeps the relay running, with or without a bridge, until the result is called or it is lost.
+   * The result rejects if the browser refused to stop the relay and no bridge was told.
+   */
+  hold(): () => Promise<void> {
     const hold = {}
     this.holds.add(hold)
     return () => {
-      if (this.holds.delete(hold)) this.releaseIfUnused()
+      this.holds.delete(hold)
+      this.releaseIfUnused()
+      const stop = this.unreportedStop ?? Promise.resolve()
+      this.unreportedStop = undefined
+      return stop
     }
   }
 
@@ -180,7 +216,12 @@ class SharedRelay {
 
   /** Stop the relay if bridge setup failed before `add()`, or once the last hold ended. */
   releaseIfUnused(): void {
-    if (this.unused) void this.stop().catch(() => {})
+    if (this.stopping || !this.unused) return
+    // A bridge that still waits for its drop gets the result of the stop.
+    const reported = this.drops.size > 0
+    const stop = this.stop()
+    stop.catch(() => {})
+    if (!reported) this.unreportedStop = stop
   }
 
   private installExitWitness(locksOverride?: LockManager): void {
@@ -207,9 +248,7 @@ class SharedRelay {
     if (!bunWorkers || typeof this.worker.addEventListener !== "function") return
     const onClose = (event: Event): void => {
       if (!event.isTrusted) return
-      this.clearClose()
-      this.removeFromRegistry()
-      this.settleExit(true)
+      this.exited()
     }
     this.detachClose = () => this.worker.removeEventListener?.("close", onClose)
     this.worker.addEventListener("close", onClose)
@@ -227,10 +266,7 @@ class SharedRelay {
     watch.ready = true
     watch.lifetime.identify(client)
     watch.lifetime.awaitExit(
-      () => {
-        this.removeFromRegistry()
-        this.settleExit(true)
-      },
+      () => this.exited(),
       () => this.settleExit(false),
       false,
     )
@@ -264,6 +300,7 @@ class SharedRelay {
   private stop(): Promise<void> {
     this.removeFromRegistry()
     if (this.stopping) return this.stopping
+    if (!this.exitSettled) leaving.add(this)
     const waitIdentify =
       this.posted && this.watch && !this.watch.ready
         ? this.awaitIdentified(RELAY_IDENTIFY_MS)
@@ -284,7 +321,8 @@ class SharedRelay {
       )
       return stopped
     }
-    const stopped = waitIdentify ? waitIdentify.then(terminate) : terminate()
+    const stopNow = () => (waitIdentify ? waitIdentify.then(terminate) : terminate())
+    const stopped = this.gone ? Promise.resolve() : stopNow()
     this.stopping = stopped
     // Termination supersedes outstanding acknowledgments: those drops settle with its result.
     for (const [id, dropped] of Array.from(this.drops)) {
@@ -333,12 +371,16 @@ class SharedRelay {
   private settleExit(proven: boolean): void {
     if (this.exitSettled) return
     this.exitSettled = true
+    this.gone = proven
+    leaving.delete(this)
     this.releaseWatch()
     this.clearClose()
     this.exit.resolve(proven)
   }
 }
 
+/** Relays that stopped and may still hold their Worker slot. */
+const leaving = new Set<SharedRelay>()
 const relays = new Map<string | (() => Worker), SharedRelay>()
 const relaysByLocks = new WeakMap<LockManager, Map<string | (() => Worker), SharedRelay>>()
 
@@ -421,11 +463,30 @@ function createBridge(
 /**
  * Keep the page's relay, if one runs, until the result is called. An exec passes the relay from its
  * old program to its new one this way. Without it the relay stops with the old program and may
- * still hold its Worker slot when the new one asks for another.
+ * still hold its Worker slot when the new one asks for another. The result rejects if it stopped
+ * the relay and the browser refused.
  */
-export function holdNotificationRelay(source?: WorkerSource): (() => void) | undefined {
+export function holdNotificationRelay(source?: WorkerSource): (() => Promise<void>) | undefined {
   const key = relayKey(serviceWorkerSource(RuntimeService.Notification, source))
   return relays.get(key)?.hold()
+}
+
+/** Keep the page's relay until the result is called, and start one if none runs. */
+export function startNotificationRelay(source?: WorkerSource): () => Promise<void> {
+  return relayFor(serviceWorkerSource(RuntimeService.Notification, source)).hold()
+}
+
+/**
+ * Settles once the relays that stopped have left their Worker slots, or cannot prove it. Undefined
+ * while a relay runs, because the next bridge joins that one, and when none is leaving.
+ */
+export function leavingNotificationRelay(source?: WorkerSource): Promise<void> | undefined {
+  const key = relayKey(serviceWorkerSource(RuntimeService.Notification, source))
+  if (relays.has(key)) return
+  const exits = Array.from(leaving)
+    .filter((relay) => relay.source === key)
+    .map((relay) => relay.stopped)
+  if (exits.length) return Promise.all(exits).then(() => {})
 }
 
 /** Page-owned. No guest closure is needed to fence or stop forwarding to the guest. */

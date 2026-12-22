@@ -18,8 +18,11 @@ export interface ExecImages {
     resolved: ResolvedExecutable,
     transport: WorkerProcessTransport,
   ): InPlaceExecCandidate | undefined
-  /** Keeps the running notification relay, if there is one, until the result is called. */
-  holdRelay(): (() => void) | undefined
+  /**
+   * Keeps the running notification relay, if there is one, until the result is called. The result
+   * rejects if the relay had to stop and the browser refused.
+   */
+  holdRelay(): (() => Promise<void>) | undefined
 }
 
 /** What an `exec` holds for its new program while the old one can still carry on. */
@@ -51,18 +54,20 @@ export class ExecReservations {
     if (resolved.kind !== "module" || !resolved.execution?.preview1) return
     const transport = this.owners.transport.execSuccessor(pid)
     if (!transport) throw new ProcessError(ProcessErrno.SRCH, "exec successor is gone")
-    const releaseRelay = this.images?.holdRelay()
+    const relay = this.images?.holdRelay()
+    const releaseRelay = () => relay?.().catch((error) => this.host.report(error))
     try {
       const { preloaded, release } = this.admit(pid, executable, resolved, kept, transport)
       return {
         preloaded,
-        release: () => {
-          releaseRelay?.()
-          return release()
+        release: async () => {
+          const relayReleased = releaseRelay()
+          await release()
+          await relayReleased
         },
       }
     } catch (error) {
-      releaseRelay?.()
+      void releaseRelay()
       throw error
     }
   }

@@ -1,9 +1,11 @@
-import { afterEach, beforeEach, expect, test } from "bun:test"
-import { notificationParker } from "./fixtures/notification-park.js"
+import { afterEach, beforeEach, expect, jest, test } from "bun:test"
+import { forwarded, notificationGuest } from "./fixtures/notification-guest.js"
 import {
   createNotificationBridge,
   holdNotificationRelay,
-  type NotificationBridge,
+  leavingNotificationRelay,
+  RELAY_ANSWER_MS,
+  RELAY_RESUME_MS,
 } from "../browser/notification-relay.js"
 import {
   onAbandonedTest,
@@ -14,12 +16,20 @@ import {
 
 useGlobalWorkerRestore(afterEach)
 const relayUrl = new URL("../browser/notification-worker.ts", import.meta.url).href
+/** Never answers a drop. */
+const stalledUrl = new URL("./fixtures/notification-stalled-worker.ts", import.meta.url).href
 
 let constructed: string[] = []
 let terminated: string[] = []
 let liveWorkers: Worker[] = []
+let refusal: Error | undefined
+
+/** Ends the Worker without the page asking for it, and without an `error` event. */
+const exitAlone = (worker: Worker) =>
+  void Reflect.apply(realGlobalWorker.prototype.terminate, worker, [])
 
 beforeEach(() => {
+  refusal = undefined
   constructed = []
   terminated = []
   liveWorkers = []
@@ -33,6 +43,7 @@ beforeEach(() => {
         liveWorkers.push(this)
       }
       override terminate(): void {
+        if (refusal) throw refusal
         terminated.push(this.url)
         const index = liveWorkers.indexOf(this)
         if (index !== -1) liveWorkers.splice(index, 1)
@@ -41,56 +52,16 @@ beforeEach(() => {
     },
   )
   onAbandonedTest(() => {
-    for (const worker of liveWorkers.splice(0))
-      Reflect.apply(realGlobalWorker.prototype.terminate, worker, [])
+    for (const worker of liveWorkers.splice(0)) exitAlone(worker)
   })
 })
 
-interface Guest {
-  readonly bridge: NotificationBridge
-  readonly word: Int32Array
-  readonly replies: unknown[]
-  park(): void
-}
+// A stopped relay keeps its Worker slot for a moment, which the next test must not see.
+afterEach(async () => {
+  for (const url of [relayUrl, stalledUrl]) await leavingNotificationRelay(url)
+})
 
-/** Arms one bridge on its own word, the way a guest's NotificationWaitScope does. */
-async function guest(): Promise<Guest> {
-  const bridge = createNotificationBridge(relayUrl)
-  const word = new Int32Array(new SharedArrayBuffer(4))
-  const replies: unknown[] = []
-  const port = bridge.connection.port
-  const armed = new Promise<unknown>((resolve) => {
-    port.onmessage = ({ data }) => {
-      replies.push(data)
-      resolve(data)
-    }
-  })
-  const parker = notificationParker(
-    bridge.connection.state,
-    (request) => port.postMessage(request),
-    () => [Atomics.load(word, 0)],
-  )
-  port.postMessage({ type: "arm", words: [{ cells: word, index: 0 }] })
-  expect(await armed).toEqual({ type: "armed" })
-  return {
-    bridge,
-    word,
-    replies,
-    park: () => void parker.park(),
-  }
-}
-
-/** Parks, changes the guest's word and waits up to 1 s for its publication. */
-async function forwarded({ bridge, word, park }: Guest): Promise<boolean> {
-  const state = bridge.connection.state
-  const sequence = Atomics.load(state, 0)
-  park()
-  await new Promise((resolve) => setTimeout(resolve, 5))
-  Atomics.add(word, 0, 1)
-  Atomics.notify(word, 0)
-  const waiting = Atomics.waitAsync(state, 0, sequence, 1000)
-  return (waiting.async ? await waiting.value : waiting.value) !== "timed-out"
-}
+const guest = () => notificationGuest(relayUrl)
 
 const relays = () => constructed.filter((url) => url === relayUrl)
 
@@ -181,7 +152,7 @@ test("a held relay outlives its last bridge, serves the next one, and stops with
   try {
     expect(relays()).toHaveLength(1)
     expect(await forwarded(next)).toBe(true)
-    release()
+    await release()
     expect(terminated).toEqual([])
   } finally {
     await next.bridge.dispose()
@@ -195,34 +166,127 @@ test("holding a relay never starts one, so it takes no Worker slot", async () =>
   const release = holdNotificationRelay(relayUrl)!
   await only.bridge.dispose()
   expect(terminated).toEqual([])
-  release()
-  release()
+  await release()
+  await release()
   expect(terminated).toEqual([relayUrl])
   expect(holdNotificationRelay(relayUrl)).toBeUndefined()
   expect(relays()).toHaveLength(1)
 })
 
 test("a held relay that fails stops and settles the bridges it still owes an answer", async () => {
-  // This relay never acknowledges drops.
-  const stalled = new URL("./fixtures/notification-stalled-worker.ts", import.meta.url).href
-  const bridge = createNotificationBridge(stalled)
-  const release = holdNotificationRelay(stalled)!
+  const bridge = createNotificationBridge(stalledUrl)
+  const release = holdNotificationRelay(stalledUrl)!
   const closed = bridge.dispose()
   expect(await within(closed, 50)).toBe("pending")
   liveWorkers[0]!.onerror!(new ErrorEvent("error"))
   expect(await within(closed, 1000)).toBe("settled")
-  expect(terminated).toEqual([stalled])
+  expect(terminated).toEqual([stalledUrl])
   // The hold's late end must not touch the relay that replaced it.
-  const next = createNotificationBridge(stalled)
-  release()
-  expect(terminated).toEqual([stalled])
+  const next = createNotificationBridge(stalledUrl)
+  await release()
+  expect(terminated).toEqual([stalledUrl])
   await next.dispose()
-  expect(terminated).toEqual([stalled, stalled])
+  expect(terminated).toEqual([stalledUrl, stalledUrl])
+})
+
+for (const [when, dropFirst] of [
+  ["before it answers a drop", true],
+  ["before a drop is posted", false],
+] as const)
+  test(`a relay that exits on its own ${when} settles every user and is replaced`, async () => {
+    const leaver = createNotificationBridge(stalledUrl)
+    const other = createNotificationBridge(stalledUrl)
+    const release = holdNotificationRelay(stalledUrl)!
+    if (dropFirst) void leaver.dispose()
+    exitAlone(liveWorkers[0]!)
+    if (!dropFirst) expect(await leaver.relayStopped).toBe(true)
+    expect(await within(leaver.dispose(), 1000)).toBe("settled")
+    expect(await within(other.closed, 1000)).toBe("settled")
+    expect(Atomics.load(other.connection.state, 1)).toBe(1)
+    // Its slot is free, so nothing is left to stop or to wait for.
+    expect(terminated).toEqual([])
+    expect(leavingNotificationRelay(stalledUrl)).toBeUndefined()
+    await release()
+    const next = createNotificationBridge(stalledUrl)
+    expect(constructed).toEqual([stalledUrl, stalledUrl])
+    await next.dispose()
+  })
+
+test("a relay that never answers a drop is replaced after the limit", async () => {
+  jest.useFakeTimers()
+  try {
+    const leaver = createNotificationBridge(stalledUrl)
+    const other = createNotificationBridge(stalledUrl)
+    const closed = leaver.dispose()
+    // Every timer of a page that was suspended is overdue at once. The relay still gets a moment.
+    jest.advanceTimersByTime(RELAY_ANSWER_MS)
+    jest.advanceTimersByTime(RELAY_RESUME_MS - 1)
+    expect(terminated).toEqual([])
+    jest.advanceTimersByTime(1)
+    expect(terminated).toEqual([stalledUrl])
+    await closed
+    await other.closed
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test("a relay that answers its drops outlives the limit", async () => {
+  const leaver = await guest()
+  const other = await guest()
+  jest.useFakeTimers()
+  try {
+    const closed = leaver.bridge.dispose()
+    await closed
+    jest.advanceTimersByTime(RELAY_ANSWER_MS + RELAY_RESUME_MS)
+    expect(terminated).toEqual([])
+  } finally {
+    jest.useRealTimers()
+  }
+  expect(await forwarded(other)).toBe(true)
+  await other.bridge.dispose()
+})
+
+test("a failed relay is leaving until its Worker exits", async () => {
+  const bridge = createNotificationBridge(stalledUrl)
+  const release = holdNotificationRelay(stalledUrl)!
+  expect(leavingNotificationRelay(stalledUrl)).toBeUndefined()
+  liveWorkers[0]!.onerror!(new ErrorEvent("error"))
+  await leavingNotificationRelay(stalledUrl)!
+  expect(await bridge.relayStopped).toBe(true)
+  expect(leavingNotificationRelay(stalledUrl)).toBeUndefined()
+  await release()
+})
+
+test("a refused stop reaches the bridge that still waits for its drop, and no hold", async () => {
+  const bridge = createNotificationBridge(stalledUrl)
+  const release = holdNotificationRelay(stalledUrl)!
+  const closed = bridge.dispose()
+  refusal = new Error("the browser refused to stop the relay")
+  await release()
+  expect(await closed.catch((error: unknown) => error)).toBe(refusal)
+  exitAlone(liveWorkers[0]!)
+})
+
+test("a refused stop reaches one hold when no bridge waits", async () => {
+  const { bridge } = await guest()
+  const first = holdNotificationRelay(relayUrl)!
+  const second = holdNotificationRelay(relayUrl)!
+  await bridge.dispose()
+  refusal = new Error("the browser refused to stop the relay")
+  await first()
+  expect(await second().catch((error: unknown) => error)).toBe(refusal)
+  // The Worker cannot be waited for, and nobody is told twice.
+  expect(await bridge.relayStopped).toBe(false)
+  expect(leavingNotificationRelay(relayUrl)).toBeUndefined()
+  await first()
+  await second()
+  exitAlone(liveWorkers[0]!)
 })
 
 test("termination of the last connection settles earlier unacknowledged drops with its result", async () => {
   // This relay never acknowledges drops, so the first removal waits on termination.
-  const stalled = new URL("./fixtures/notification-stalled-worker.ts", import.meta.url).href
+  const stalled = stalledUrl
   const gate = Promise.withResolvers<void>()
   const Patched = globalThis.Worker
   const restoreNested = swapGlobalWorker(

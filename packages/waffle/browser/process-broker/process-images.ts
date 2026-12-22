@@ -120,6 +120,7 @@ import {
 } from "../../vfs/runtime-bridge.js"
 
 import {
+  FIRST_IMAGE_GENERATION,
   type ProcessContext,
   type ProcessHandle,
   ProcessErrno,
@@ -892,27 +893,43 @@ export class ProcessImages {
   }
 
   /**
-   * An exec gives up the Worker it was keeping once embedder code can reach the process. Wait for
-   * that Worker's slot before this launch takes a grant or installs its image, because neither can
-   * be tried twice.
+   * An exec gives up the Worker it was keeping once embedder code can reach the process, and it can
+   * lose the relay it was keeping. Wait for the slots they leave before this launch takes a grant
+   * or installs its image, because neither can be tried twice.
    */
-  private waitForExposedHandoff(context: ProcessContext, options: WorkerLaunchOptions): void {
+  private waitForExecSlots(context: ProcessContext, options: WorkerLaunchOptions): void {
+    if (context.generation === FIRST_IMAGE_GENERATION) return
     const transport = this.owners.transport.get(context.pid)
     if (transport?.generation !== context.generation) return
+    const relay = options[preview1Launch] === true ? this.main.leavingRelay() : undefined
     const handoff = this.admissions.inPlaceFor(transport)
-    if (!handoff || handoff.canReuse()) return
+    const exposed = handoff && !handoff.canReuse() ? handoff : undefined
+    if (!relay && !exposed) return
     this.requireRunning(context)
-    const leaving = handoff.evictForExposure()?.catch((stopError: unknown) => {
+    const worker = exposed?.evictForExposure()?.catch((stopError: unknown) => {
       // A launch reports what it failed with only while its process lives.
       if (readOutcome(context.outcome)) this.host.report(stopError)
       throw stopError
     })
-    if (!leaving) return
+    if (!relay && !worker) return
     const spare = this.evictUnusableSpare(transport, options, undefined)
     throw this.refusedUntil(
-      Promise.all([leaving, spare]).then(() => {}),
+      Promise.all([worker, relay, spare]).then(() => {}),
       context,
     )
+  }
+
+  /**
+   * An exec that lost its relay needs a slot for another. Ask while a refusal can still be tried
+   * again, for the same reason. The result ends the launch's hold on the relay.
+   */
+  private startExecRelay(
+    context: ProcessContext,
+    options: WorkerLaunchOptions,
+  ): (() => Promise<void>) | undefined {
+    if (context.generation === FIRST_IMAGE_GENERATION || options[preview1Launch] !== true) return
+    if (this.host.suspended() || readOutcome(context.outcome)) return
+    return this.main.startRelay()
   }
 
   launchWorker<T extends RuntimeWorkerRequest>(
@@ -930,9 +947,11 @@ export class ProcessImages {
         owner.dispose()
       },
     }
+    let releaseRelay: (() => Promise<void>) | undefined
     try {
-      this.waitForExposedHandoff(context, options)
+      this.waitForExecSlots(context, options)
       this.preClearSpareForCommandGrants(context, options)
+      releaseRelay = this.startExecRelay(context, options)
       const graphicsOwner =
         options.graphics ??
         (options[preview1Launch]
@@ -990,6 +1009,9 @@ export class ProcessImages {
         this.host.report(cleanup)
       }
       throw error
+    } finally {
+      // The new program's own bridge keeps the relay from here.
+      releaseRelay?.().catch((error: unknown) => this.host.report(error))
     }
   }
 
