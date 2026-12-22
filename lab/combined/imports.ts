@@ -5,25 +5,36 @@
  */
 import { BLOCK, GONE } from "../abi/calls.ts"
 import { follow, narrow, SLOW } from "../abi/gate.ts"
-import { type GuestImport, makeImports } from "../abi/imports.ts"
+import { type GuestImport, makeImports, MOST_AT_ONCE } from "../abi/imports.ts"
 import { type BlockingImport, blockingImport, type Placement, Restart, type Seat } from "../abi/placement.ts"
-import { EFAULT, EINTR, EINVAL, type Guest, Whence, writeByteString, writeU64 } from "../abi/wire.ts"
+import { EFAULT, EINTR, EINVAL, type Guest, MOST_PIECES, Whence, writeByteString, writeU64 } from "../abi/wire.ts"
 import { threadImports } from "../threads/imports.ts"
+import { movesAtPlace } from "./at-place.ts"
 import type { CombinedCalls } from "./calls.ts"
 import { fiveCalls, SIGNATURES } from "./core/five.ts"
-import { pread, pwrite } from "./more-calls.ts"
 import { MORE, moreImports } from "./more-imports.ts"
 import { PIPE_BUF } from "./kernel/layout.ts"
 import { type AddedImport, FINISH_OPEN, modules } from "./modules.ts"
 import type { Task } from "./task.ts"
 
-function bound(seat: Seat<Task>, call: AddedImport, placement: Placement<Task>): WebAssembly.ImportValue {
-  if (typeof call !== "function") return blockingImport(placement, seat, call)
-  return placement.plain ? placement.plain(seat, call as WebAssembly.ImportValue, "i".repeat(call.length)) : (call as WebAssembly.ImportValue)
+/** What the modules beside the kernel add may hold an open file with `calls.fileOf`. Here the call lets it go. */
+function bound(seat: Seat<Task>, call: AddedImport, calls: CombinedCalls, placement: Placement<Task>): WebAssembly.ImportValue {
+  const over = (work: BlockingImport["call"]): BlockingImport["call"] => (a, b, c, d, e) => calls.letGo(seat.proc, work(a, b, c, d, e))
+  if (typeof call !== "function") {
+    // A socket answers something else for `restart` while a time limit runs, so it is asked every time.
+    const spec: BlockingImport = { ...call, call: over(call.call), interrupted: over(call.interrupted), get restart() { return call.restart } }
+    return blockingImport(placement, seat, spec)
+  }
+  const work = call as (...args: number[]) => unknown
+  const plain = ((a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) =>
+    calls.letGo(seat.proc, work(a, b, c, d, e, f, g, h))) as WebAssembly.ImportValue
+  return placement.plain ? placement.plain(seat, plain, "i".repeat(call.length)) : plain
 }
 
 const IOVEC_BYTES = 8
 const DIRENT_BYTES = 24
+/** Listing so many bytes takes as long as a short call. */
+const LISTED_PER_CALL = 128
 /** Reused for writes in pieces. Nothing in it outlives the call. */
 const joined = new Uint8Array(PIPE_BUF)
 
@@ -61,6 +72,7 @@ export function makeGuestImports(
   }
   function write(fd: number, iovs: number, count: number, out: number): number {
     iovs >>>= 0
+    if (count >>> 0 > MOST_PIECES) return EINVAL
     const total = seat.progress === 0 ? pieces(iovs, count) : 0
     if (total === 0 || !calls.isPipe(seat.proc, fd)) return scattered(fd, iovs, count, out)
     if (!gather(iovs, count)) return EFAULT
@@ -74,61 +86,44 @@ export function makeGuestImports(
     let skip = seat.progress
     for (let i = 0; i < count; i++) {
       const at = iovs + i * IOVEC_BYTES
-      if (!guest.holds(at, IOVEC_BYTES)) return cutShort(EFAULT, out)
+      if (!guest.holds(at, IOVEC_BYTES)) return endWrite(out, EFAULT)
       const from = guest.view.getUint32(at, true)
       const length = guest.view.getUint32(at + 4, true)
       if (skip >= length && (length > 0 || count > 1)) {
         skip -= length
         continue
       }
-      if (!guest.holds(from, length)) return cutShort(EFAULT, out)
+      if (!guest.holds(from, length)) return endWrite(out, EFAULT)
       const errno = writeAll(fd, from + skip, length - skip)
       skip = 0
       if (errno === BLOCK || errno === GONE) return errno
-      if (errno !== 0) return cutShort(errno, out)
+      if (errno !== 0) return endWrite(out, errno)
     }
-    return endWrite(out)
+    return endWrite(out, 0)
   }
   function writeAll(fd: number, from: number, length: number): number {
-    do {
-      const n = calls.write(seat.proc, fd, guest.bytes.subarray(from, from + length))
+    for (let since = 0; ; ) {
+      const n = calls.write(seat.proc, fd, guest.bytes.subarray(from, from + Math.min(length, MOST_AT_ONCE)))
       if (n < 0) return code(n)
       seat.progress += n
+      if (n === length) return 0
       from += n
       length -= n
-    } while (length > 0)
-    return 0
-  }
-  function endWrite(out: number): number {
-    guest.view.setUint32(out >>> 0, seat.progress, true)
-    seat.progress = 0
-    return 0
-  }
-
-  /** Move the pieces of `iovs` one after the other, to or from `position` on. What was moved is kept on the seat while the disk has to help. */
-  function placed(iovs: number, count: number, position: number, out: number, move: (bytes: Uint8Array, at: number) => number): number {
-    if (position < 0) return EINVAL
-    if (!guest.holds(out >>> 0, 4)) return EFAULT
-    let skip = seat.progress
-    for (let i = 0; i < count; i++) {
-      const at = (iovs >>> 0) + i * IOVEC_BYTES
-      if (!guest.holds(at, IOVEC_BYTES)) return cutShort(EFAULT, out)
-      const from = guest.view.getUint32(at, true)
-      const length = guest.view.getUint32(at + 4, true)
-      if (!guest.holds(from, length)) return cutShort(EFAULT, out)
-      for (let done = Math.min(skip, length); done < length; ) {
-        const n = move(guest.bytes.subarray(from + done, from + length), position + seat.progress)
-        if (n === BLOCK) return BLOCK
-        if (n <= 0) return cutShort(-n, out)
-        seat.progress += n
-        done += n
-      }
-      skip = Math.max(0, skip - length)
+      since += n
+      if (since < MOST_AT_ONCE) continue
+      since = 0
+      const turn = calls.tick(seat.proc)
+      if (turn !== 0) return turn
     }
-    return endWrite(out)
   }
-  /** Something is wrong with the next piece. Those before it count. */
-  const cutShort = (errno: number, out: number): number => (seat.progress > 0 || errno === 0 ? endWrite(out) : errno)
+  /** Say how much was written, or `errno` if nothing was. */
+  function endWrite(out: number, errno: number): number {
+    const total = seat.progress
+    seat.progress = 0
+    if (errno !== 0 && total === 0) return errno
+    guest.view.setUint32(out >>> 0, total, true)
+    return 0
+  }
 
   const scratch = new Uint8Array(DIRENT_BYTES)
   const fields = new DataView(scratch.buffer)
@@ -150,6 +145,7 @@ export function makeGuestImports(
       at += name.length
       return at < len
     })
+    placement.charge(at / LISTED_PER_CALL)
     if (found < 0) return -found
     view.setUint32(used >>> 0, Math.min(at, len), true)
     return 0
@@ -178,17 +174,17 @@ export function makeGuestImports(
       calls.halfOpen = 0
       return SLOW
     }
-    return follow(signature, plain(signature, first), bound(seat, second, placement))
+    return follow(signature, plain(signature, first), bound(seat, second, calls, placement))
   }
   const FILE_MODE = 0o600
   const own: Readonly<Record<string, () => WebAssembly.ImportValue>> = {
     ...threadImports(seat, guest, calls, placement),
-    "wasi_snapshot_preview1.fd_write": () => placement.blocking(seat, waits(4, write, Restart.SYS, (_fd, _iovs, _count, out) => (seat.progress > 0 ? endWrite(out) : EINTR))),
-    "wasi_snapshot_preview1.fd_pread": () => placement.blocking(seat, { ...waits(5, (fd, iovs, count, at, out) => placed(iovs, count, at, out, (bytes, from) => pread(calls, seat.proc, fd, bytes, from)), Restart.NOINTR, never), signature: "iiifi" }),
-    "wasi_snapshot_preview1.fd_pwrite": () => placement.blocking(seat, { ...waits(5, (fd, iovs, count, at, out) => placed(iovs, count, at, out, (bytes, to) => pwrite(calls, seat.proc, fd, bytes, to)), Restart.NOINTR, never), signature: "iiifi" }),
+    "wasi_snapshot_preview1.fd_write": () => placement.blocking(seat, waits(4, write, Restart.SYS, (_fd, _iovs, _count, out) => endWrite(out, EINTR))),
     "wasi_snapshot_preview1.fd_sync": () => placement.blocking(seat, waits(1, (fd) => code(calls.fsync(seat.proc, fd)), Restart.NOINTR, never)),
     "wasi_snapshot_preview1.fd_datasync": () => placement.blocking(seat, waits(1, (fd) => code(calls.fsync(seat.proc, fd)), Restart.NOINTR, never)),
     "runtime_fs.sync": () => placement.blocking(seat, waits(0, () => calls.sync(seat.proc), Restart.NOINTR, never)),
+    "wasi_snapshot_preview1.fd_pread": () => placement.blocking(seat, movesAtPlace(seat, guest, calls).read),
+    "wasi_snapshot_preview1.fd_pwrite": () => placement.blocking(seat, movesAtPlace(seat, guest, calls).write),
     "wasi_snapshot_preview1.fd_tell": () => tell as WebAssembly.ImportValue,
     "wasi_snapshot_preview1.fd_readdir": () => plain("iiiIi", readdir as WebAssembly.ImportValue),
     "runtime_fs.path_open_mode": () => opening(SIGNATURES.open, five.open),
@@ -207,7 +203,7 @@ export function makeGuestImports(
     const key = `${module}.${name}`
     const make = own[key]
     const another = added[key]
-    if (another) imports[module]![name] = bound(seat, another, placement)
+    if (another) imports[module]![name] = bound(seat, another, calls, placement)
     else if (make) imports[module]![name] = make()
     if (another || make || !MORE.has(key)) continue
     more ??= moreImports(seat, guest, calls)

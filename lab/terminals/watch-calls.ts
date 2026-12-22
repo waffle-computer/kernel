@@ -46,7 +46,7 @@ export function watchImports(seat: Seat<Task>, guest: Guest, calls: CombinedCall
   const { files, kernel } = calls
   /** The row of an `inotify` descriptor, or -errno. */
   const inotifyOf = (fd: number): number => {
-    const file = kernel.file(seat.proc.home, fd)
+    const file = calls.fileOf(seat.proc, fd)
     if (file < 0) return -EBADF
     return kernel.fileWord(file, F.Kind) === (Kind.INOTIFY as number) ? kernel.fileWord(file, F.Object) : -EINVAL
   }

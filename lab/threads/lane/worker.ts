@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 /** The Worker that answers all lanes. */
+import { admission } from "../../combined/admission-office.ts"
 import { companion } from "../../combined/companion.ts"
 import { compile } from "../../combined/compile.ts"
 import { join, Refusal, type WorkerSetup } from "../../combined/join.ts"
@@ -29,7 +30,8 @@ async function start(setup: WorkerSetup, { spare, spins }: LaneSetup): Promise<v
     ...setup.options,
     spare,
     spins,
-    compile, companion,
+    compile: (id, source, checked) => compile(id, source, admission, checked),
+    companion,
     share: (compiled) => post({ compiled }),
     diagnostic: (text) => console.error(text),
     onWanted: (wanted, init) => post({ wanted, init }, [init.port]),

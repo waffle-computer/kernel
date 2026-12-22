@@ -2,6 +2,7 @@
  * Run the cases with threads, or with the released `git` and `rg`, under Bun in one Worker. Usage: check.ts [threads|git] [SCRIPT]...
  * After a hang the rest runs in a new kernel, so one run shows everything that is wrong.
  */
+import "../terminals/install.ts"
 import { auditFiles } from "../combined/audit.ts"
 import { boot, type Cases } from "../combined/check.ts"
 import { type Result, sh } from "../combined/driver.ts"

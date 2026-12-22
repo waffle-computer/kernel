@@ -30,5 +30,8 @@ export const THREAD_CASES: Cases = [
   own("cpu", "own small, process large\n"),
   own("stopped", "speaks 1\nstopped 1 by 19, silent 1\ncontinued 1, speaks 1\nsilent 1, ended 0\nended by 15\nended by 9\n"),
   own("seeks", "0 lost\n"),
+  own("closes", "0 files with foreign bytes\n"),
+  own("closes-socket", "0 sockets with foreign bytes\n"),
+  own("others", "flock 0, record 0, once more 0, terminal 0, rows 0, timer 1, event 5, epoll 1, socket s, end of the pipe 0\n"),
   own("limit", "32 threads, then Resource temporarily unavailable\n"),
 ]

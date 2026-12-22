@@ -42,7 +42,7 @@ export function fifoImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls
       arity: 0,
       restart: Restart.SYS,
       call() {
-        const result = fifos.meet(seat.proc.slot, kernel.file(seat.proc.home, seat.progress - 1))
+        const result = fifos.meet(seat.proc.slot, calls.fileOf(seat.proc, seat.progress - 1))
         if (result === 0) seat.progress = 0
         return result
       },

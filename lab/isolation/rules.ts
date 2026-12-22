@@ -7,11 +7,11 @@ import type { Files } from "../combined/files.ts"
 import type { Kernel } from "../combined/kernel/kernel.ts"
 import {
   Access, BLOCK_BASE, BLOCK_BYTES, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FILE_PATH_ONLY, FileKind, FIRST_PID, G, I, isStored, Job, LAST_PID, MAX_FDS, MAX_FILES,
-  MAX_SIGNAL, MAX_TERMINALS, MAX_WORKERS, MOST_BLOCKS, NONE, P, PIPE_BASE, PROC_BASE, ProcState, Signal, SMALL_PIPE_BYTES, T, TERMINAL_BASE, W, WORKER_BASE, WorkerState,
+  MAX_SIGNAL, MAX_TERMINALS, MAX_WORKERS, NONE, P, PIPE_BASE, PROC_BASE, ProcState, Signal, SMALL_PIPE_BYTES, T, TERMINAL_BASE, W, WORKER_BASE, WorkerState,
 } from "../combined/kernel/layout.ts"
 import { check } from "../files/src/shared/check.ts"
 import {
-  BUCKET_NAMES, DentryField as D, DIRECT_PAGES, HandleField as H, Head, InodeField as N, LoadField, LoadState, LONGEST_NAME, LONGEST_PATH, NAME_LENGTH, PAGE, PAGE_WORDS, PageField as Q, UNDO_PAIRS,
+  BUCKET_NAMES, DentryField as D, DIRECT_PAGES, HandleField as H, Head, InodeField as N, LoadField, LoadState, LONGEST_NAME, LONGEST_PATH, MapPage, NAME_LENGTH, PAGE, PAGE_WORDS, PageField as Q, UNDO_PAIRS,
 } from "../files/src/shared/layout.ts"
 import { FileType, LockKind, OpenFlag } from "../files/src/store.ts"
 
@@ -33,15 +33,18 @@ function lockRules(kernel: Kernel, { w }: Files, say: Say): void {
   if (Math.abs(w[Head.UNDO]!) > UNDO_PAIRS) say("L4", `the undo log has ${w[Head.UNDO]} entries`)
 }
 
-function processRules({ at: sizes, words }: Kernel, say: Say): void {
+function processRules(kernel: Kernel, say: Say): void {
+  const { at: sizes, words } = kernel
   const row = (slot: number): number => PROC_BASE + slot * P.WORDS
   const state = (slot: number): ProcState => words[row(slot) + P.State]!
   const lives = (slot: number): boolean => within(slot, sizes.processes) && (state(slot) === ProcState.Running || state(slot) === ProcState.Ready)
   const pids = new Map<number, number>()
   for (let slot = 0; slot < sizes.processes; slot++) {
-    if (state(slot) === ProcState.Free) continue
     const at = (field: P): number => words[row(slot) + field]!
     const who = `process row ${slot}`
+    // Who gets the row next clears no more than that.
+    for (let fd = at(P.FdHigh); fd < MAX_FDS; fd++) if (at(P.Fds + fd) !== 0) say("P8", `${who} has descriptor ${fd}, its highest one is ${at(P.FdHigh) - 1}`)
+    if (state(slot) === ProcState.Free) continue
     if (!within(state(slot), ProcState.Zombie + 1)) say("P1", `${who} is in state ${state(slot)}`)
     const pid = at(P.Pid)
     const isGivenOut = pid >= FIRST_PID && (words[G.PidsAgain] ? pid <= LAST_PID : pid < words[G.NextPid]!)
@@ -52,7 +55,7 @@ function processRules({ at: sizes, words }: Kernel, say: Say): void {
     if (state(slot) === ProcState.Running) runningRules(words, who, at(P.Worker), say)
     if (state(slot) === ProcState.Ready && (at(P.Worker) !== NONE || at(P.Job) === Job.None)) say("P5", `${who} waits for a Worker and has Worker ${at(P.Worker)}, job ${at(P.Job)}`)
     if (state(slot) === ProcState.Zombie) zombieRules(words, slot, say)
-    if (at(P.Job) !== Job.None) jobRules(words, slot, say)
+    if (at(P.Job) !== Job.None) jobRules(kernel, slot, say)
     for (let fd = 0; fd < MAX_FDS; fd++) if ((at(P.Fds + fd) & ~FD_BITS) !== 0) say("P8", `${who} descriptor ${fd} is ${at(P.Fds + fd)}`)
     if (((at(P.Blocked) | at(P.Ignored) | at(P.Caught)) & UNCATCHABLE) !== 0) say("P9", `${who} holds off a signal that nobody can`)
     if ((at(P.Caught) & at(P.Ignored)) !== 0) say("P9", `${who} catches and ignores the same signal`)
@@ -76,11 +79,11 @@ function zombieRules(words: Int32Array, slot: number, say: Say): void {
   if (words[row + P.Worker] !== NONE || words[row + P.Job] !== Job.None) say("P6", `process row ${slot} has ended and still has a Worker or a job`)
   if (words.subarray(BLOCK_BASE, TERMINAL_BASE).includes(slot + 1)) say("P6", `process row ${slot} has ended and still has blocks`)
 }
-function jobRules(words: Int32Array, slot: number, say: Say): void {
+function jobRules({ at: sizes, words }: Kernel, slot: number, say: Say): void {
   const row = PROC_BASE + slot * P.WORDS
   const first = words[row + P.JobBlock]!
   const count = Math.ceil(words[row + P.JobBytes]! / BLOCK_BYTES)
-  if (count < 1 || first < 0 || first + count > MOST_BLOCKS) return say("P7", `process row ${slot} has a job in blocks ${first} to ${first + count}`)
+  if (count < 1 || first < 0 || first + count > sizes.blocks) return say("P7", `process row ${slot} has a job in blocks ${first} to ${first + count}`)
   for (let block = first; block < first + count; block++) if (words[BLOCK_BASE + block] !== slot + 1) say("P7", `process row ${slot} has a job in block ${block}, tag ${words[BLOCK_BASE + block]}`)
 }
 
@@ -107,7 +110,9 @@ function pipeRules({ at: sizes, words }: Kernel, say: Say): void {
     const bytes = at(I.Bytes)
     const held = (at(I.Head) - at(I.Tail)) | 0
     if (at(I.Readers) + at(I.Writers) < 1) say("I1", `pipe ${pipe} is in use without an end`)
-    if (at(I.Block) === NONE ? bytes !== SMALL_PIPE_BYTES : bytes !== BLOCK_BYTES || !within(at(I.Block), sizes.blocks)) say("I2", `pipe ${pipe} has ${bytes} bytes from block ${at(I.Block)}`)
+    // It begins in the small ring that belongs to it, and gets a block when it has more to hold.
+    const isRight = at(I.Block) === NONE ? bytes === SMALL_PIPE_BYTES : bytes === BLOCK_BYTES && within(at(I.Block), sizes.blocks)
+    if (!isRight) say("I2", `pipe ${pipe} has ${bytes} bytes from block ${at(I.Block)}`)
     if (held < 0 || held > bytes) say("I3", `pipe ${pipe} holds ${held} of ${bytes} bytes`)
   }
 }
@@ -209,8 +214,8 @@ function inodeRules({ w, at }: Files, say: Say): void {
     if (!FILE_TYPES.has(type)) say("S4", `inode ${ino} is of type ${type}`)
     if (!Number.isSafeInteger(size) || size < 0 || size > (type === FileType.LINK ? LONGEST_PATH : LARGEST_FILE)) say("S5", `inode ${ino} has ${size} bytes`)
     if (w[r + N.FLOCK] !== (locks.get(ino) ?? 0)) say("S6", `inode ${ino} has lock word ${w[r + N.FLOCK]}, its handles make ${locks.get(ino) ?? 0}`)
-    // What a link says is in slots of names. `check` follows them.
-    if (type !== FileType.DIR && type !== FileType.LINK) mapRules(w, at, ino, say)
+    // What a link says stands in slots for names, which `check` counts.
+    if (type === FileType.FILE) mapRules(w, at, ino, say)
   }
 }
 /** Every page that a file names is noted as this file's, at this place. A page only on disk stands there as minus its block. */
@@ -223,14 +228,14 @@ function mapRules(w: Int32Array, at: Files["at"], ino: number, say: Say): void {
     say("S7", `inode ${ino} has page ${page} at ${index}, noted for ${page < at.pages ? `${w[q + Q.INODE]} at ${w[q + Q.INDEX]}` : "nobody"}`)
     return false
   }
-  const map = (page: number, first: number): void => {
-    if (own(page, -1)) for (let i = 0; i < PAGE_WORDS; i++) own(w[at.page + page * PAGE_WORDS + i]!, first + i)
+  const map = (page: number, which: number, first: number): void => {
+    if (own(page, which)) for (let i = 0; i < PAGE_WORDS; i++) own(w[at.page + page * PAGE_WORDS + i]!, first + i)
   }
   for (let i = 0; i < DIRECT_PAGES; i++) own(w[r + N.DIRECT + i]!, i)
-  map(w[r + N.INDIRECT]!, DIRECT_PAGES)
+  map(w[r + N.INDIRECT]!, MapPage.FIRST, DIRECT_PAGES)
   const double = w[r + N.DOUBLE]!
-  if (!own(double, -1)) return
-  for (let i = 0; i < PAGE_WORDS; i++) map(w[at.page + double * PAGE_WORDS + i]!, DIRECT_PAGES + (i + 1) * PAGE_WORDS)
+  if (!own(double, MapPage.MAPS)) return
+  for (let i = 0; i < PAGE_WORDS; i++) map(w[at.page + double * PAGE_WORDS + i]!, MapPage.OTHERS - i, DIRECT_PAGES + (i + 1) * PAGE_WORDS)
 }
 
 function requestRules({ at, w }: Files, say: Say): void {

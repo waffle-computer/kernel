@@ -6,7 +6,7 @@ import { boot } from "../combined/check.ts"
 import { type Result, sh } from "../combined/driver.ts"
 import type { HostOptions } from "../combined/host.ts"
 import type { Kernel } from "../combined/kernel/kernel.ts"
-import { P, ProcState } from "../combined/kernel/layout.ts"
+import { P, ProcState, ROOT_UID } from "../combined/kernel/layout.ts"
 import type { SuspendHost } from "../combined/suspend-host.ts"
 import { brokenRulesLocked } from "./rules.ts"
 
@@ -14,6 +14,8 @@ const FILES = 6
 const FILE_BYTES = 9000
 const QUIET_MS = 15
 const STRANGER = 1000
+/** The neighbour and the shell afterwards are the owner's. */
+export const OWNER = { user: ROOT_UID }
 export const NOT_DONE: unique symbol = Symbol("not done")
 const GO = "/neighbour/go"
 /** The shell keeps 3,000 numbers in a variable. `cat` waits on a pipe that the shell feeds after the gate opens. */
@@ -32,7 +34,7 @@ export class Neighbourhood {
       host.files.makeDirs(path)
       host.files.chown(1, path, STRANGER, STRANGER)
     }
-    const { out } = await sh(host, SCRIPT)
+    const { out } = await sh(host, SCRIPT, OWNER)
     close(host)
     return new Neighbourhood(host, out, patterns)
   }
@@ -41,7 +43,7 @@ export class Neighbourhood {
   async beside(script: string, limitMs = 1500): Promise<{ readonly result: Result | undefined; readonly wrong: string[] }> {
     const { host } = this
     const wrong: string[] = []
-    const neighbour = sh(host, SCRIPT)
+    const neighbour = sh(host, SCRIPT, OWNER)
     await pause(QUIET_MS)
     const asked = this.live()
     const ran = sh(host, script)
@@ -49,7 +51,8 @@ export class Neighbourhood {
     const result = await within(ran, limitMs)
     if (result === NOT_DONE) {
       this.stop()
-      await pause(QUIET_MS)
+      // It ends when it has its next turn, and the other programs here have theirs before.
+      for (let ms = 0; ms < limitMs && this.strangers().length > 0; ms += QUIET_MS) await pause(QUIET_MS)
       if (this.strangers().length > 0) wrong.push("a program that was killed goes on")
     }
     host.files.put(GO, new Uint8Array(1))
@@ -57,7 +60,7 @@ export class Neighbourhood {
     close(host)
     if (told === NOT_DONE) wrong.push("the neighbour does not end")
     else if (told.out !== this.expected) wrong.push(`the neighbour says ${JSON.stringify(told.out.slice(0, 200))}, status ${told.status}, ${told.err.slice(0, 100)}`)
-    const shell = await within(sh(host, "echo a | cat; mkdir -p /root/q && rm -r /root/q && echo fine"), limitMs)
+    const shell = await within(sh(host, "echo a | cat; mkdir -p /root/q && rm -r /root/q && echo fine", OWNER), limitMs)
     if (shell === NOT_DONE || shell.out !== "a\nfine\n") wrong.push(`a new shell says ${shell === NOT_DONE ? "nothing" : JSON.stringify([shell.out, shell.err, shell.status])}`)
     wrong.push(...this.damage())
     return { result: result === NOT_DONE ? undefined : result, wrong }

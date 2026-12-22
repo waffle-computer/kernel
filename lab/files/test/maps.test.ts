@@ -147,9 +147,9 @@ test("a map that is needed in the middle of a commit does not bring back what wa
 test("symbolic links take no page, whatever they say", () => {
   const sizes: Sizes = { ...SIZES, dentries: 4096, pages: 64 }
   const first = volume(new MemoryFile(), sizes)
-  const texts = Array.from({ length: 300 }, (_, i) => `${"../".repeat(i % 9)}node_modules/.store/p${i}/${"x".repeat(i)}`).concat("a", "b".repeat(PAGE))
+  const texts = Array.from({ length: 300 }, (_, i) => `${"../".repeat(i % 9)}node_modules/.store/p${i}/${"x".repeat(i)}`).concat("a", "b".repeat(PAGE - 1))
   for (const [i, text] of texts.entries()) expect(first.store.symlink(text, ROOT_INO, `/l${i}`)).toBe(0)
-  expect(first.store.symlink("c".repeat(PAGE + 1), ROOT_INO, "/long")).toBe(-Errno.INVAL)
+  expect(first.store.symlink("c".repeat(PAGE), ROOT_INO, "/long")).toBe(-Errno.NAMETOOLONG)
   expect(first.store.sync()).toBe(0)
   for (const opened of [first, again(first, sizes)]) {
     for (const [i, text] of texts.entries()) expect(opened.store.readlink(ROOT_INO, `/l${i}`)).toBe(text)
@@ -166,7 +166,7 @@ test("a symbolic link that finds no room for its text leaves nothing behind", ()
   const memory = new SharedArrayBuffer(at.bytes)
   SharedStore.format(memory, at, false)
   const store = new SharedStore(memory, at, 1)
-  expect(store.symlink("d".repeat(PAGE), ROOT_INO, "/large")).toBe(-Errno.NOSPC)
+  expect(store.symlink("d".repeat(PAGE - 1), ROOT_INO, "/large")).toBe(-Errno.NOSPC)
   expect(store.symlink("d".repeat(100), ROOT_INO, "/small")).toBe(0)
   expect(store.readlink(ROOT_INO, "/small")).toBe("d".repeat(100))
   expect(check(store)).toEqual([])

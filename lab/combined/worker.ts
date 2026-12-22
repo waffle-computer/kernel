@@ -1,7 +1,9 @@
 /// <reference lib="webworker" />
 /** A Worker that runs programs. */
 import { CASES } from "../home/cases.ts"
+import { delayOps } from "../isolation/delay-ops.ts"
 import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
+import { admission } from "./admission-office.ts"
 import { auditFiles } from "./audit.ts"
 import { arm, disarm } from "./core/checked.ts"
 import type { Mishap } from "./core/mishap.ts"
@@ -55,7 +57,9 @@ async function start(setup: WorkerSetup): Promise<boolean> {
   ;({ kernel, files } = joined)
   const all: HostOptions = {
     ...options,
-    compile, companion,
+    compile: (id, source, checked) => compile(id, source, admission, checked),
+    companion,
+    ...(wait === Wait.PARK && { admit: await admission.admitter() }),
     share: (compiled) => post({ compiled }),
     shareMemory: (shared) => post({ shared }),
     diagnostic: (text) => {
@@ -145,6 +149,7 @@ export const ops = {
   /** A mishap within the next `steps` stores of the calls in `core/`, with the option `stepped`. */
   arm: async (steps: number, mishap: Mishap) => arm(kernel.words, kernel.worker, steps, mishap),
   disarm: async () => disarm(),
+  ...delayOps(() => host),
 }
 export type WorkerOps = typeof ops
 

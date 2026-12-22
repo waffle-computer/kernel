@@ -212,7 +212,7 @@ function flood({ files }: Bench): string | undefined {
 }
 function oddTimes({ files, open }: Bench): string | undefined {
   const handle = open("/work/t")
-  for (const time of [1n << 63n, -(1n << 63n), 1n << 200n, -1n]) files.utimes(handle, time, time)
+  for (const time of [2n ** 63n - 1n, -(2n ** 62n), 2n ** 80n, -1n]) files.utimes(handle, time, time)
   return undefined
 }
 /** The next directory gets the number of the one that was removed. */

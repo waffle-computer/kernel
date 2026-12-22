@@ -4,7 +4,7 @@
  * its Worker has nothing else to do or at the latest when it is taken.
  */
 import { GLOBAL_PREFIX } from "./first-memory.ts"
-import { type Image, PAGE, type Program } from "./program.ts"
+import { type Image, PAGE, type Program, sizeOf } from "./program.ts"
 
 export interface SlotLimits {
   /** How many instances a Worker keeps, and how many pages they have together. */
@@ -40,8 +40,12 @@ export class Slots {
   private dead = 0
   readonly counts: SlotCounts = { made: 0, reused: 0, dropped: 0, checked: 0, wrong: [] }
   /** With `fresh`, which makes an instance that nobody runs, every kept one is compared with it. */
-  constructor(private readonly most = LIMITS, private readonly fresh?: (program: Program) => Image) {}
+  constructor(private readonly most = LIMITS, private readonly fresh?: (program: Program) => Image, private readonly onDrop: (pages: number) => void = () => {}) {}
 
+  /** What they have, in pages. */
+  get held(): number {
+    return this.pages
+  }
   take(program: Program): Image | undefined {
     const at = this.idle.findLastIndex((image) => image.program === program)
     if (at < 0) return undefined
@@ -56,7 +60,7 @@ export class Slots {
   give(image: Image): void {
     if (this.idle.includes(image) || image.lenders.length > 0) throw new Error(`${image.program.name} is not free`)
     const { program, spoiled } = image
-    if (spoiled || !program.again || sizeOf(image) > program.first.pages + this.most.grown) return this.drop()
+    if (spoiled || !program.again || sizeOf(image) > program.first.pages + this.most.grown) return this.drop(image)
     image.used = true
     this.idle.push(image)
     this.pages += sizeOf(image)
@@ -65,8 +69,9 @@ export class Slots {
   /** Those unused for longest go first. */
   private shrink(slots: number, pages: number): void {
     while (this.idle.length > slots || this.pages > pages) {
-      this.pages -= sizeOf(this.idle.shift()!)
-      this.drop()
+      const oldest = this.idle.shift()!
+      this.pages -= sizeOf(oldest)
+      this.drop(oldest)
     }
   }
   get keptPages(): number {
@@ -91,13 +96,14 @@ export class Slots {
     image.used = false
     if (this.fresh) this.check(image, "put back")
   }
-  private drop(): void {
+  private drop(image: Image): void {
+    this.onDrop(sizeOf(image))
     this.counts.dropped++
     this.dead++
   }
   /** Another Worker cannot get a memory. No engine has a call to collect, but V8 does it when a new one is asked for in vain. */
   makeRoom(): void {
-    for (const _ of this.idle.splice(0)) this.drop()
+    for (const image of this.idle.splice(0)) this.drop(image)
     this.pages = 0
     if (this.dead === 0) return
     this.dead = 0
@@ -128,8 +134,6 @@ function collect(): void {
     // As expected.
   }
 }
-
-const sizeOf = ({ place }: Image): number => place.guest.bytes.length / PAGE
 
 function putBack({ exports, place: { guest }, program: { first }, resetCopies }: Image): void {
   const all = guest.bytes.length

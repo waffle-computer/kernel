@@ -19,7 +19,7 @@ function imageOf(pages: number, stackPointer: number, top: number): Image {
   guest.view.setUint32(ARENA + ContinuationAbi.header.top, top, true)
   const program = new Program("liar", 0)
   program.stackTop = PAGE
-  program.fork = { companion: undefined as never, ordinals: [], stackPointer: 0, started: 0, setMode: 0 }
+  program.fork = { ordinals: [], stackPointer: 0, started: 0, setMode: 0 }
   const exports = { memory, __wafflify_arena: () => ARENA, __wafflify_get_i32: () => stackPointer }
   const seat = { proc: undefined as never, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0 }
   return { program, place: { seat, guest, imports: {}, pause: () => undefined as never } as never, exports: exports as never, memory, size: { value: pages }, number: NONE, start: () => undefined, main: () => undefined, lenders: [], forkable: false, resetCopies: undefined, spoiled: false, used: false }

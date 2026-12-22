@@ -47,6 +47,14 @@ const cases: Readonly<Record<string, (side: Side) => Promise<readonly number[]>>
     }
     return samples
   },
+  "a file of 12 MB": async (side) => {
+    const samples: number[] = []
+    for (let i = 0; i < COPIES; i++) {
+      samples.push(await script(side, "head -c 12000000 /dev/zero >/tmp/large", ""))
+      await script(side, "wc -c </tmp/large; rm /tmp/large", "12000000\n")
+    }
+    return samples
+  },
 }
 const loop = (body: string, turns: number): string => `i=0; while [ $i -lt ${turns} ]; do ${body}; i=$((i+1)); done; echo $i`
 const quantile = (list: readonly number[], share: number): number => list.toSorted((a, b) => a - b)[Math.min(list.length - 1, Math.floor(list.length * share))]!
@@ -65,7 +73,7 @@ async function open(argument: string): Promise<Side> {
   process.env.LAB_FIREFOX = process.env.AB_PLAYWRIGHT === name ? "playwright" : ""
   const lab = await openLab(engine, { dist: `${directory}/dist`, programs: `${directory}/programs` })
   await lab.call("boot", JSON.parse(process.env.AB_BOOT ?? `{"host":{"spread":"none"}}`))
-  await lab.call("preload", ["dash", "clear", "cat", "wc", "echo", "cp", "rm", "ls"])
+  await lab.call("preload", ["dash", "clear", "cat", "wc", "echo", "cp", "rm", "ls", "head"])
   const side = { name, lab, commit: (await Bun.file(`${directory}/commit.txt`).text()).trim(), samples: new Map<string, number[]>() }
   await script(side, `mkdir /tmp/many; i=0; while [ $i -lt ${COPIED} ]; do echo hello >/tmp/many/$i; i=$((i+1)); done; echo $i`, `${COPIED}\n`)
   for (const name of wanted) if (!name.endsWith("prompt")) await cases[name]!(side)

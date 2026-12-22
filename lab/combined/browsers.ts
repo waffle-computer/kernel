@@ -42,7 +42,7 @@ export interface OpenOptions {
 }
 /** A part of the prototype may bring its own of these. */
 const ENTRIES = { page: "page.ts", worker: "worker.ts", "disk-worker": "disk-worker.ts" }
-const SHARED_ENTRIES = { "contract-worker": "core/contract-worker.ts", "lane-worker": "../threads/lane/worker.ts", runner: "../threads/lane/runner.ts" }
+const SHARED_ENTRIES = { "admission-worker": "admission-worker.ts", "contract-worker": "core/contract-worker.ts", "lane-worker": "../threads/lane/worker.ts", runner: "../threads/lane/runner.ts" }
 export async function buildInto(out: string, guests: readonly string[] = GUEST_NAMES.concat(ADDED_GUESTS), entries = HERE): Promise<void> {
   for (const [name, path] of Object.entries(ENTRIES)) await buildOne(`${entries}/${path}`, out, name)
   for (const [name, path] of Object.entries(SHARED_ENTRIES)) await buildOne(`${HERE}/${path}`, out, name)

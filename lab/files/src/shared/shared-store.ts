@@ -3,8 +3,8 @@ import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, Stat, Store, Ti
 import { highOf, lowOf, putNs, TIME_NOW } from "../time.ts"
 import {
   BUCKET_NAMES, COLD_MAP, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout, fileAt,
-  FIRST_COOKIE, LAST_COOKIE, LAST_FILE, LONGEST_PATH, MapPage, MOST_LINK_TEXT, OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P,
-  PageState, PERMISSIONS, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS,
+  FIRST_COOKIE, LAST_COOKIE, LAST_FILE, LONG_COPY, LONGEST_PATH, MapPage, MOST_LINK_TEXT, OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P,
+  PageState, PERMISSIONS, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
 } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
 import { Last, type Lookup, makeLookup, May, NAMELESS, TEXT_LIMIT, Who } from "./lookup.ts"
@@ -46,7 +46,7 @@ const store = Atomics.store
 const keptForLoads = (at: Layout): number => Math.max(4, at.pages >> 6)
 
 /** One write step may take this many pages. It is half of what can be made free at any time. */
-export const stepPages = (at: Layout): number => Math.min(STEP_PAGES, at.pages >> 4)
+export const stepPages = (at: Layout): number => Math.min(WRITE_PAGES, at.pages >> 4)
 /**
  * A sixteenth of all pages is only for programs that need few. One that has taken more than `modest` since the last
  * commit, or wants more than that at once, leaves them. Or a program that streams would make all others wait for the disk.
@@ -1173,7 +1173,15 @@ export class SharedStore implements Store {
   }
 
   private writeWithRoom(handle: number, from: Uint8Array, position: number): number {
-    return this.withRoom(this.handleInode(handle), this.writeStep, handle, from, position)
+    return this.stepAsideAfter(this.withRoom(this.handleInode(handle), this.writeStep, handle, from, position))
+  }
+  /**
+   * After `bytes` were copied under the lock, which is free now. Several who do that all the time would take the lock
+   * from each other, and from somebody who only wants to read a key. Answers `bytes`.
+   */
+  stepAsideAfter(bytes: number): number {
+    if (bytes >= LONG_COPY) this.lock.stepAside()
+    return bytes
   }
 
   /**

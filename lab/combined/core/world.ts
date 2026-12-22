@@ -231,8 +231,8 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
   const [freeA, freeB] = undone ? [freeNames(a), freeNames(b)] : [new Set<number>(), new Set<number>()]
   const tables: readonly Table[] = [
     { name: "globals", of: "kernel", from: 0, rows: 1, words: G.WORDS, idle: [G.FileHint, G.PipeHint], isFree: () => true },
-    // The words of descriptors are 0 in a row that nobody has.
-    { name: "process", of: "kernel", from: PROC_BASE, rows: at.processes, words: P.WORDS, idle: upTo(P.Fds), isFree: (table, row) => table[row + P.State] === ProcState.Free },
+    // Who gets the row next clears its descriptors up to the highest one that was used.
+    { name: "process", of: "kernel", from: PROC_BASE, rows: at.processes, words: P.WORDS, idle: upTo(P.WORDS), isFree: (table, row) => table[row + P.State] === ProcState.Free },
     { name: "file", of: "kernel", from: FILE_BASE, rows: MAX_FILES, words: F.WORDS, idle: [F.Refs, F.Flags, F.Object, F.Aux], isFree: (table, row) => table[row + F.Kind] === FileKind.Free },
     { name: "pipe", of: "kernel", from: PIPE_BASE, rows: at.pipes, words: Pipe.WORDS, idle: upTo(Pipe.WORDS), isFree: (table, row) => table[row + Pipe.State] === 0 },
     { name: "workers and blocks", of: "kernel", from: WORKER_BASE, rows: 1, words: TERMINAL_BASE - WORKER_BASE },

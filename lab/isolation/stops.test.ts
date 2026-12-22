@@ -72,7 +72,7 @@ const STOPS: Readonly<Record<string, Stop>> = {
   "a job for a child": change((c) => c.kernel.dispatchJob(child(c), { kind: Job.Exec, module: 1, block: c.kernel.reserve(child(c), SMALL_JOB), value: 0, bytes: SMALL_JOB, arena: 0, from: 0 }, true), bear, true),
   "take a job": change((c) => c.kernel.nextJob(), (c, p, h) => {
     bear(c, p, h)
-    c.kernel.addModule(1)
+    c.kernel.addModule(1, Job.Exec)
     c.kernel.dispatchJob(child(c), { kind: Job.Exec, module: 1, block: c.kernel.reserve(child(c), SMALL_JOB), value: 0, bytes: SMALL_JOB, arena: 0, from: 0 }, true)
   }),
   "a new program": change((c, p) => c.kernel.prepareExec(p.slot), (c, p, h) => {

@@ -20,6 +20,8 @@ export interface Launch {
    * times from output needs this, or short work looks shorter than it is.
    */
   readonly atOnce?: boolean
+  /** Whom it runs as, in the group with the same number. `USER` when nobody says. */
+  readonly user?: number
   /** A terminal instead of pipes: `stdout` gets all of its output. */
   readonly terminal?: { readonly rows: number; readonly columns: number; readonly onReady: (terminal: Terminal) => void }
 }
@@ -72,13 +74,13 @@ export class Terminal {
 export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
   const { calls } = runner
   const { kernel, files } = calls
-  const { argv, env, cwd = "/", stdin, stdout, stderr, terminal, atOnce } = launch
+  const { argv, env, cwd = "/", stdin, stdout, stderr, terminal, atOnce, user = USER } = launch
   const slot = kernel.createHost(kernel.worker)
   if (slot < 0) throw new Error("no room for another process")
   const me = new Task(slot, kernel.proc(slot, P.Pid))
   me.outside = true
-  kernel.setProc(slot, P.Uid, USER)
-  kernel.setProc(slot, P.Gid, USER)
+  kernel.setProc(slot, P.Uid, user)
+  kernel.setProc(slot, P.Gid, user)
   try {
     const failed = calls.enter(slot, ROOT_INO, cwd)
     if (failed < 0) throw new Error(`${cwd}: ${failed}`)

@@ -233,7 +233,7 @@ export class Files extends SharedStore implements Handles {
       this.lock.drop()
       if (cold < 0) {
         if (this.hears(Change.READ) && n > 0) this.tellRead(handle, ino)
-        return n
+        return this.stepAsideAfter(n)
       }
       const errno = this.fetch(ino, Math.ceil((from + into.length) / PAGE) - cold)
       if (errno < 0) return errno
@@ -249,7 +249,7 @@ export class Files extends SharedStore implements Handles {
   writeNext(handle: number, from: Uint8Array, to = AT_POSITION): number {
     const most = stepPages(this.at) * PAGE
     const part = from.length > most ? from.subarray(0, most) : from
-    return this.settledRoom(this.withRoom(this.handleInode(handle), this.writeOne, handle, part, to))
+    return this.settledRoom(this.stepAsideAfter(this.withRoom(this.handleInode(handle), this.writeOne, handle, part, to)))
   }
   /** The store's `writeStep`, with a position that is read and moved under the lock. */
   private writeOne(handle: number, all: Uint8Array, position: number): number {

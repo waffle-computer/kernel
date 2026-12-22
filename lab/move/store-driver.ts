@@ -39,7 +39,7 @@ interface Inside {
   readonly f: Float64Array
   begin(): void
   end(): number
-  endAndFree(): number
+  endAndDrop(ino: number): number
   abort(errno: number): number
   set(address: number, value: number): void
   setFloat(address: number, value: number): void
@@ -416,8 +416,7 @@ export class TmpfsDriver implements FilesystemDriver {
     const extra = this.extras.get(old)!
     extra.metadata++
     if (this.field(old, I.NLINK) !== 0 || this.field(old, I.OPENS) !== 0) return void this.in.end()
-    this.in.set(Head.DYING, old)
-    this.in.endAndFree()
+    this.in.endAndDrop(old)
     this.extras.delete(old)
   }
   private create(tx: Tx<"create">): AppliedMutation {

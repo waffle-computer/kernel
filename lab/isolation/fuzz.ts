@@ -43,6 +43,10 @@ for (let seed = first; seed < first + count && performance.now() < end; seed++, 
   current = seed
   if (done > 0 && done % PER_KERNEL === 0) n = await Neighbourhood.open()
   console.error(`seed ${seed}`)
+  // The one before may have left a link there that leads nowhere, or a folder that its owner can't write to.
+  n.host.files.actFor(0, 0)
+  n.host.files.chmod(1, "/work", 0o755)
+  n.host.files.unlink(1, "/work/r")
   n.host.files.put("/work/r", randomProgram(seed, imports), 0o755)
   const { result, wrong } = await n.beside("/work/r", RUN_MS)
   const status = result ? String(result.status) : "stopped"

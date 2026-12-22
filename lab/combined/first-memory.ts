@@ -19,8 +19,22 @@ export const RESET = "__waffle_reset"
 /** Clears memory from one address to another. Both are multiples of `CLEAR_BLOCK`. */
 export const CLEAR = "__waffle_clear"
 export const CLEAR_BLOCK = 128
+/** Where a program begins. */
+export const ENTRY = "_start"
+/** Of a program with a start function: calls that, and then `ENTRY`. */
+export const MAIN = "__waffle_main"
 /** With a number after it, a function that answers one global. Only for checks. */
 export const GLOBAL_PREFIX = "__waffle_global_"
+
+/** The table with the functions that ask the kernel. The host puts them there. */
+export const ASK = "__waffle_ask"
+export enum Ask {
+  /** Is the turn over? It gets the bytes that were moved since the last time. */
+  PAUSE = 0,
+  /** Make the memory so many pages larger. 0 is no. */
+  GROW = 1,
+}
+export const ASK_COUNT = 2
 
 /** The memory of an instance that has not run. */
 export interface FirstMemory {

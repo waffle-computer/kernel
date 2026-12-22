@@ -16,6 +16,7 @@ import type { Seat } from "../../abi/placement.ts"
 import type { Guest } from "../../abi/wire.ts"
 import { isUnfinished } from "../../files/src/shared/shared-store.ts"
 import type { CombinedCalls } from "../calls.ts"
+import { NONE } from "../kernel/layout.ts"
 import type { Task } from "../task.ts"
 
 export interface FiveCalls {
@@ -57,8 +58,14 @@ export enum StatHas {
 /** The calls for the process on this seat, with this memory. A few functions for each program, and none for a call. */
 export function fiveCalls(calls: CombinedCalls, seat: Seat<Task>, guest: Guest): FiveCalls {
   const { fast } = calls
+  /** Another thread may close the directory where a path starts, so it is kept until the call is over. */
+  const kept = (dirfd: number): number => (dirfd < 0 || !seat.proc.threaded || calls.fileOf(seat.proc, dirfd) >= 0 ? dirfd : NONE)
+  const over = (length: number, errno: number): number => {
+    calls.followed(length)
+    return calls.letGo(seat.proc, errno)
+  }
   const open = (dirfd: number, dirflags: number, path: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number =>
-    fast.open(seat.proc.home, guest.view, guest.bytes.length, dirfd, dirflags, path >>> 0, length >>> 0, oflags, rights, fdflags, mode, out >>> 0)
+    over(length >>> 0, fast.open(seat.proc.slot, guest.view, guest.bytes.length, kept(dirfd), dirflags, path >>> 0, length >>> 0, oflags, rights, fdflags, mode, out >>> 0))
   // Apart from `open`, so that only one that needs more than one change makes a function.
   const openWithDisk: typeof open = (dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) =>
     0 - calls.withRoom(() => 0 - open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out))
@@ -69,7 +76,8 @@ export function fiveCalls(calls: CombinedCalls, seat: Seat<Task>, guest: Guest):
     },
     dup: (fd, target, flags) => fast.dup(seat.proc.home, fd, target, flags),
     close: (fd) => fast.close(seat.proc.home, fd),
-    stat: (dirfd, flags, path, length, out, size) => fast.stat(seat.proc.home, guest.view, guest.bytes.length, dirfd, flags, path >>> 0, length >>> 0, out >>> 0, size),
+    stat: (dirfd, flags, path, length, out, size) =>
+      over(length >>> 0, fast.stat(seat.proc.slot, guest.view, guest.bytes.length, kept(dirfd), flags, path >>> 0, length >>> 0, out >>> 0, size)),
     mask(how, set, old) {
       const result = fast.mask(seat.proc.slot, guest.view, guest.bytes.length, how, set >>> 0, old >>> 0)
       return result === 0 && set !== 0 && calls.gone(seat.proc) ? GONE : result

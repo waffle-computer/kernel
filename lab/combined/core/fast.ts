@@ -8,10 +8,10 @@
  * Worker has the lock.
  *
  * `home` is the row of a process, which has its descriptors, its directory and its user. `slot` is the one of a thread,
- * which has its signal mask. For a process with one thread they are the same.
+ * which has its signal mask and the open file that its call uses. For a process with one thread they are the same.
  */
 import { SLOW } from "../../abi/gate.ts"
-import { Access, accessOf, byteString, EFAULT, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_UNKNOWN, Open } from "../../abi/wire.ts"
+import { Access, accessOf, byteString, EBADF, EFAULT, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_UNKNOWN, Open } from "../../abi/wire.ts"
 import { HandleField as H, Head, InodeField as I, LOCK_WAITERS, LONGEST_PATH, ON_DISK, PERMISSIONS } from "../../files/src/shared/layout.ts"
 import { NAMELESS, Who } from "../../files/src/shared/lookup.ts"
 import { MORE } from "../../files/src/shared/shared-store.ts"
@@ -82,8 +82,8 @@ export interface Beside {
   halfOpen: number
   /** A file of the system image was opened for writing: `fd`, or -errno. */
   ownBytes(home: number, fd: number): number
-  /** `stat` for a descriptor of any kind. 0, or -errno. */
-  fstatTo(home: number, fd: number, view: DataView, out: number): number
+  /** `stat` for a descriptor of any kind, in a call of the thread `slot`. 0, or -errno. */
+  fstatTo(slot: number, fd: number, view: DataView, out: number): number
   /** `stat` for a path that leads to one of `deviceStats`. */
   statTo(dir: number, path: string, follow: boolean, view: DataView, out: number): number
 }
@@ -138,13 +138,18 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     drop()
   }
 
-  /** The directory where a path starts, or -errno. What follows is done for this process. */
-  function base(home: number, dirfd: number, first: number): number {
-    const row = PROCS + home * P.WORDS
+  /** The row plus one of the open file that a call of the thread `slot` keeps, see `useFile`, or else of the one behind its descriptor. */
+  function openFile(slot: number, row: number, fd: number): number {
+    if (fd < 0 || fd >= MAX_FDS) return 0
+    return w[PROCS + slot * P.WORDS + P.Uses]! || w[row + P.Fds + fd]! & FD_FILE
+  }
+  /** The directory where a path starts, or -errno. What follows is done for the process of the thread `slot`. */
+  function base(slot: number, dirfd: number, first: number): number {
+    const row = PROCS + w[PROCS + slot * P.WORDS + P.Home]! * P.WORDS
     who[Who.UID] = w[row + P.Uid]!
     who[Who.GID] = w[row + P.Gid]!
     if (first === SLASH) return ROOT_INO
-    const file = dirfd === AT_CWD ? w[row + P.Cwd]! : dirfd >= 0 && dirfd < MAX_FDS ? w[row + P.Fds + dirfd]! & FD_FILE : 0
+    const file = dirfd === AT_CWD ? w[row + P.Cwd]! : openFile(slot, row, dirfd)
     if (file === 0) return -Errno.BADF
     const at = FILES + (file - 1) * F.WORDS
     if (!isStored(w[at + F.Kind]!)) return -ENOTDIR
@@ -157,14 +162,14 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     return start === DEV || start === PROC ? openName(byteString(new Uint8Array(view.buffer), at, length)) : NO_NAME
   }
 
-  function open(home: number, view: DataView, limit: number, dirfd: number, dirflags: number, at: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number {
+  function open(slot: number, view: DataView, limit: number, dirfd: number, dirflags: number, at: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number {
     if (at + length > limit || out + 4 > limit) return EFAULT
     if (length === 0) return ENOENT
     if (length > LONGEST_PATH) return ENAMETOOLONG
-    const dir = base(home, dirfd, view.getUint8(at))
+    const dir = base(slot, dirfd, view.getUint8(at))
     if (dir < 0) return -dir
     const access = accessOf(rights) | (oflags & Open.WRITE_INTENT ? Access.WRITE : 0)
-    const fd = openPath(home, view, limit, dir, at, length, dirflags & FOLLOW, oflags, access, fdflags, mode, 0)
+    const fd = openPath(w[PROCS + slot * P.WORDS + P.Home]!, view, limit, dir, at, length, dirflags & FOLLOW, oflags, access, fdflags, mode, 0)
     if (fd < 0) return -fd
     view.setInt32(out, fd, true)
     return 0
@@ -421,16 +426,16 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     return 0
   }
 
-  function stat(home: number, view: DataView, limit: number, dirfd: number, flags: number, at: number, length: number, out: number, size: number): number {
+  function stat(slot: number, view: DataView, limit: number, dirfd: number, flags: number, at: number, length: number, out: number, size: number): number {
     if (size !== STAT_BYTES) return EINVAL
     if (at + length > limit || out + STAT_BYTES > limit) return EFAULT
     if (length === 0) return ENOENT
     if (length > LONGEST_PATH) return ENAMETOOLONG
-    const dir = base(home, dirfd, view.getUint8(at))
+    const dir = base(slot, dirfd, view.getUint8(at))
     if (dir < 0) return -dir
     let ino = known(view, limit, dir, at, length, flags & FOLLOW)
     if (ino === NAMELESS) ino = brought(view, limit, dir, at, length, flags & FOLLOW)
-    if (ino < 0) return ino === -ENOENT && (flags & FOLLOW) !== 0 ? statNamed(home, view, at, length, out) : -ino
+    if (ino < 0) return ino === -ENOENT && (flags & FOLLOW) !== 0 ? statNamed(slot, view, at, length, out) : -ino
     const record = (ino % RECORDS) * Record.WORDS
     if (records[record + Record.RDEV] !== 0 && beside.deviceStats.has(records[record + Record.RDEV]!)) {
       return 0 - beside.statTo(dir, byteString(new Uint8Array(view.buffer), at, length), (flags & FOLLOW) !== 0, view, out)
@@ -463,9 +468,10 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     return 0
   }
   /** A path that leads nowhere may still stand for a descriptor. */
-  function statNamed(home: number, view: DataView, at: number, length: number, out: number): number {
+  function statNamed(slot: number, view: DataView, at: number, length: number, out: number): number {
     const fd = named(view, at, length)
-    return fd === NO_NAME || kernel.file(home, fd) < 0 ? ENOENT : 0 - beside.fstatTo(home, fd, view, out)
+    const errno = fd === NO_NAME ? -ENOENT : beside.fstatTo(slot, fd, view, out)
+    return errno === -EBADF ? ENOENT : -errno
   }
   /** `known` for a path with names that only the disk has. Apart, so that no other `stat` makes a function. */
   function brought(view: DataView, limit: number, dir: number, at: number, length: number, follow: number): number {

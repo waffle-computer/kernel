@@ -10,13 +10,14 @@ import { Head, LOCK_OWNER, LOCK_WAITERS, PAGE } from "../files/src/shared/layout
 import { SharedStore, SIZE_MOST } from "../files/src/shared/shared-store.ts"
 import { KeptLock, type Locks } from "../files/src/shared/web-locks.ts"
 import { Errno, OpenFlag, ROOT_INO } from "../files/src/store.ts"
+import { TIME_NOW } from "../files/src/time.ts"
 import { boot } from "./check.ts"
 import { sh } from "./driver.ts"
 import { Files } from "./files.ts"
 import { Kernel } from "./kernel/kernel.ts"
 import { F, P, PAGE_OWNER, PIPE_BUF, PIPE_BYTES, WOULD_BLOCK } from "./kernel/layout.ts"
 import { kernelLayout, newMemory } from "./kernel/memory.ts"
-import { truncatePath } from "./more-calls.ts"
+import { chmodOpen, truncatePath } from "./more-calls.ts"
 import { Task } from "./task.ts"
 
 const results: Record<string, boolean> = {}
@@ -192,6 +193,27 @@ const { calls, kernel } = host
   const kept = new Uint8Array(pages * PAGE)
   results["and hurts no other file when it tries"] = files.read(other, kept, 0) === kept.length && kept.every((byte) => byte === 5)
   for (const handle of [other, large]) files.close(handle)
+}
+{
+  // The kernel looks up nothing on the way to a file that is open, so it must say itself for whom it changes one.
+  const { files } = calls
+  const task = new Task(kernel.createHost(0), 0)
+  kernel.setProc(task.slot, P.Uid, 7)
+  const change = (path: string): readonly number[] => {
+    const fd = calls.open(task, 0, path, true, 0, Access.READ, 0, 0)
+    files.actFor(0, 0)
+    const mode = chmodOpen(calls, task, fd, 0o777)
+    files.actFor(0, 0)
+    return [mode, calls.setTimes(task, fd, 5n, 5n), calls.setTimes(task, fd, TIME_NOW, TIME_NOW)]
+  }
+  files.actFor(0, 0)
+  files.put("/tmp/of-user-0", new Uint8Array(1))
+  files.put("/tmp/of-user-7", new Uint8Array(1))
+  files.actFor(0, 0)
+  files.chown(ROOT_INO, "/tmp/of-user-0", 0, 0)
+  files.chown(ROOT_INO, "/tmp/of-user-7", 7, 7)
+  results["a user cannot change the rights and times of somebody else's open file"] = JSON.stringify(change("/tmp/of-user-0")) === JSON.stringify([-Errno.PERM, -Errno.PERM, -Errno.ACCES])
+  results["and can change those of an own one"] = JSON.stringify(change("/tmp/of-user-7")) === "[0,0,0]"
 }
 {
   const { files } = calls
