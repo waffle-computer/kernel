@@ -30,9 +30,9 @@ const until = (tab: LabTab, ...states: string[]): Promise<string> => inTime(`unt
 const state = (tab: LabTab): Promise<State> => tab.call<State>("state")
 const said = async (tab: LabTab): Promise<number> => Number((await sh(tab, "files said said")).out)
 const verify = async (tab: LabTab): Promise<number> => Number((await sh(tab, "files verify rec")).out)
-async function open(volume: string, opener?: Page): Promise<LabTab> {
+async function open(volume: string, { opener, ...options }: { opener?: Page; checkpointAt?: number } = {}): Promise<LabTab> {
   const tab = await lab.open(opener)
-  await inTime("open", tab.call("open", volume))
+  await inTime("open", tab.call("open", volume, options))
   return tab
 }
 /** Wait until the program has saved more than `before` records, and say how many. */
@@ -91,7 +91,7 @@ const CASES: Readonly<Record<string, (volume: string) => Promise<void>>> = {
   async "the only tab is closed"(volume) {
     const opener = await lab.tab()
     for (let i = 0; i < 3; i++) {
-      const tab = await open(volume, opener)
+      const tab = await open(volume, { opener })
       await sh(tab, `cd /work; for n in 1 2 3 4 5 6 7 8; do echo ${i} >last$n; done`)
       const gone = tab.page.waitForEvent("close")
       await tab.page.evaluate("void setTimeout(() => window.close())")
@@ -168,6 +168,56 @@ const CASES: Readonly<Record<string, (volume: string) => Promise<void>>> = {
     const right = through.out === own.out && own.out.startsWith("from") && between.state === "returning" && story.length === 1 && kept >= before
     check("the first tab follows, and starts over on what the other wrote", right, { before, kept, between: between.state, story })
     await first.page.close()
+  },
+  /** Both tabs come back once. The second one only looked before, so what it has in memory is older than the first one's file. */
+  async "a tab that only looked comes back later"(volume) {
+    const [first, saw] = [await open(volume), await open(volume)]
+    await record(first)
+    await first.call("hidden", true)
+    await until(saw, "leading")
+    await verify(saw)
+    await saw.call("hidden", true)
+    await until(saw, "away")
+    await first.call("hidden", false)
+    await until(first, "leading")
+    const { out } = await sh(first, "files record saved 3")
+    const one = await state(first)
+    await first.call("hidden", true)
+    await until(first, "away")
+    await saw.call("hidden", false)
+    await until(saw, "leading")
+    const kept = (await sh(saw, "files verify saved")).out
+    const two = await state(saw)
+    check("a tab that only looked ends its programs when it comes back to a changed volume", out === "1\n2\n3\n" && kept === "3\n" && one.story.length === 0 && two.story.length === 1, { out, kept, first: one.story, saw: two.story })
+    await saw.page.close()
+    await first.page.close()
+  },
+  /** New logs, or trees, are written all the time here, so the first tab is often in the middle of one when it is hidden. */
+  async "hidden while it writes a new tree"(volume) {
+    const options = { checkpointAt: 16 << 10 }
+    const [first, saw] = [await open(volume, options), await open(volume, options)]
+    await sh(first, "mkdir /tree; for n in 1 2 3 4 5 6 7 8 9 10 11 12; do echo $n >/tree/$n; done")
+    await first.call("begin", "while :; do cp -r /tree t; rm -r t; done")
+    await record(first)
+    const rows: number[][] = []
+    for (let i = 0; i < 8; i++) {
+      await Bun.sleep(Math.random() * 60)
+      const before = await said(first)
+      await first.call("hidden", true)
+      await until(saw, "leading")
+      const there = await verify(saw)
+      await saw.call("hidden", true)
+      await until(saw, "away")
+      await first.call("hidden", false)
+      await until(first, "leading")
+      rows.push([before, there, await more(first, before), await verify(first)])
+    }
+    const { story } = await state(first)
+    const { checkpoints } = await first.call<{ checkpoints: number }>("numbers")
+    const isRight = rows.every(([before, there, after, kept]) => there! >= before! && after! > before! && kept! >= after!)
+    check("programs live on however often the tab is hidden while a new tree is written", isRight && story.length === 0 && checkpoints > 0, { rows, checkpoints, story })
+    await first.page.close()
+    await saw.page.close()
   },
   /** Hidden again while it still waits for its turn: the tab that somebody looks at goes first. */
   async "hidden again while waiting"(volume) {
