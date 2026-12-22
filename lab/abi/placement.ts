@@ -1,5 +1,5 @@
 import { BLOCK, type Calls, type ExecRequest, GONE } from "./calls.ts"
-import { Between, entrance, Front, Fronts, gate, meter, narrow, SLOW, wide } from "./gate.ts"
+import { entrance, gate, meter, narrow, SLOW, wide } from "./gate.ts"
 import { LEAVE } from "./trap.ts"
 
 /** What to do with a call that a handled signal interrupted, as docs/host-abi.md names them. */
@@ -71,8 +71,6 @@ export interface Placement<P> {
   blocking(seat: Seat<P>, spec: BlockingImport): WebAssembly.ImportValue
   /** Wrap an import that never waits. `signature` has one letter per argument, see `gate.ts`. */
   plain?(seat: Seat<P>, call: WebAssembly.ImportValue, signature: string): WebAssembly.ImportValue
-  /** With it, the other two may answer notes, and this has to see all imports of a program before an engine does. */
-  finish?(seat: Seat<P>, imports: WebAssembly.Imports): void
 }
 
 interface JspiNamespace {
@@ -186,29 +184,25 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
 
 /**
  * Suspend the guest's stack with JSPI. A call that is done at once returns a number and creates no
- * promise. `gated` puts a plain import in front of the suspending one. `together` makes the functions for that in one
- * instance per program, and needs `finish`.
+ * promise. `gated` puts a plain import in front of the suspending one.
  */
-export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>, gated = true, meteredCalls = 0, together = false): Placement<P> {
+export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>, gated = true, meteredCalls = 0): Placement<P> {
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, meteredCalls)
   const { rest, finish, whole } = promisedWaits(calls, wait)
-  const giveWay = (seat: Seat<P>): WebAssembly.ImportValue => new Jspi.Suspending((() => {
-    budget.value = meteredCalls
-    if (calls.tick(seat.proc) === BLOCK) return rest(seat.proc)
-  }) as () => never)
-  const noted = (front: Front): WebAssembly.ImportValue => front as unknown as WebAssembly.ImportValue
-  const metered = (seat: Seat<P>, call: WebAssembly.ImportValue, signature: string): WebAssembly.ImportValue =>
-    together ? noted(new Front(Between.Meter, signature, call)) : meter(signature, call, giveWay(seat), budget)
-  const gatedBy = (signature: string, plain: WebAssembly.ImportValue, suspending: WebAssembly.ImportValue): WebAssembly.ImportValue =>
-    together ? noted(new Front(Between.Gate, signature, plain, suspending)) : gate(signature, plain, suspending)
-  const fronts = new Fronts(budget, { plain: () => 0, suspending: new Jspi.Suspending(() => 0) })
   return {
-    ...(meteredCalls > 0 && { plain: metered }),
-    ...(together && { finish: (seat: Seat<P>, imports: WebAssembly.Imports) => fronts.fill(imports, giveWay(seat)) }),
+    ...(meteredCalls > 0 && {
+      plain(seat: Seat<P>, call: WebAssembly.ImportValue, signature: string) {
+        const giveWay = new Jspi.Suspending((() => {
+          budget.value = meteredCalls
+          if (calls.tick(seat.proc) === BLOCK) return rest(seat.proc)
+        }) as () => never)
+        return meter(signature, call, giveWay, budget)
+      },
+    }),
     blocking(seat, spec) {
       const { call, quick } = spec
       const suspending = (): WebAssembly.ImportValue => new Jspi.Suspending((a, b, c, d, e) => whole(seat, spec, a!, b!, c!, d!, e!))
-      if (gated && quick) return gatedBy(spec.signature ?? "i".repeat(spec.arity), quick, suspending())
+      if (gated && quick) return gate(spec.signature ?? "i".repeat(spec.arity), quick, suspending())
       if (gated || spec.fromHost) {
         const plain = (a: number, b: number, c: number, d: number, e: number): number => {
           const result = call(a, b, c, d, e)
@@ -217,7 +211,7 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
           seat.first = result
           return SLOW
         }
-        return gatedBy(spec.signature ?? "i".repeat(spec.arity), plain, new Jspi.Suspending((a, b, c, d, e) => finish(seat, spec, seat.first, a!, b!, c!, d!, e!)))
+        return gate(spec.signature ?? "i".repeat(spec.arity), plain, new Jspi.Suspending((a, b, c, d, e) => finish(seat, spec, seat.first, a!, b!, c!, d!, e!)))
       }
       return suspending()
     },
