@@ -24,6 +24,8 @@ export class Actor<Exports = unknown> implements ActorHost {
   alive = true
   bornAt: Tick = 0
   private stopped = false
+  private readonly ending = new AbortController()
+  readonly ended = this.ending.signal
   private exports: Exports | undefined
   private graph: Bun.ModuleGraph | undefined
 
@@ -112,5 +114,6 @@ export class Actor<Exports = unknown> implements ActorHost {
   end(): void {
     this.alive = false
     this.graph?.dispose()
+    this.ending.abort()
   }
 }

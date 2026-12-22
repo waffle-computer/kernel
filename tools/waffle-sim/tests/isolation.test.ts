@@ -4,10 +4,12 @@ import { UnlistedGlobalError } from "../allowlist.ts"
 import { buildProgram } from "../program.ts"
 import { Verdict } from "../trace.ts"
 import { simulate, testProgram } from "./simulate.ts"
+import type * as asyncProgram from "./programs/async.ts"
 import type * as counterProgram from "./programs/counter.ts"
 import type * as importMethod from "./programs/import-method.ts"
 
 const counter = await testProgram<typeof counterProgram>("counter")
+const listener = await testProgram<typeof asyncProgram>("async")
 
 test("each actor has its own module state, and a restart begins again", async () => {
   const counts: number[] = []
@@ -34,6 +36,22 @@ test("a Worker runs on when the page that started it is gone", async () => {
     expect(await world.call(worker, "increment", (program) => program.increment())).toBe(1)
   })
   expect(verdict).toBe(Verdict.PASSED)
+})
+
+// The engine may keep a signal from `any` until it is aborted, and with it all that its listeners see.
+test("a signal from `AbortSignal.any` ends with its actor, and no listener hears of it", async () => {
+  const heard: string[] = []
+  const signals: AbortSignal[] = []
+  await simulate(async (world) => {
+    for (const id of ["killed", "finished"]) {
+      const page = world.spawn(id, listener)
+      const hear = () => void heard.push(id)
+      signals.push(await world.call(page, "listen", (program) => program.listenForever(hear)))
+      if (id === "killed") world.kill(page)
+    }
+  })
+  expect(signals.map(({ aborted }) => aborted)).toEqual([true, true])
+  expect(heard).toEqual([])
 })
 
 test("a program sees a browser: no Bun, no process, and only virtual time", async () => {
