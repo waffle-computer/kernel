@@ -23,6 +23,8 @@ export interface Host {
 }
 /** How libc names the current directory as a descriptor. */
 const CWD_FD = -2
+/** Read and write interest in each descriptor. A longer list would let a guest decide how long the lock is held. */
+const MAX_POLL = 2 * MAX_FDS
 const ROOT = "/"
 const NO_CHILD_WAIT = 0x200
 const TYPES: Partial<Record<FileKind, number>> = {
@@ -198,6 +200,7 @@ export class PoolCalls implements Calls<Image> {
     return -Errno.NOTTY
   }
   poll(p: Image, entries: readonly PollEntry[], deadlineMs: number): number {
+    if (entries.length > MAX_POLL) return -Errno.INVAL
     const result = this.kernel.poll(p.slot, entries as readonly PollRequest[], performance.now() >= deadlineMs)
     if (result === WOULD_BLOCK) this.deadline = deadlineMs
     return result
