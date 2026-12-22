@@ -60,6 +60,8 @@ export enum Head {
    * that led somewhere still leads there for the same user. New names leave it alone. In a cache line of its own.
    */
   MOVED = 48,
+  /** Of which kinds of change somebody wants to hear, as bits of `Change`, or 0. Whoever looks up a path has this line in its cache. */
+  WATCHED = 62,
   /** One word per Worker number: 1 once that Worker may change nothing more. */
   RETIRED = 64,
   /** One request per Worker number for pages that are only on disk. A Worker waits for its answer, so one is enough. */

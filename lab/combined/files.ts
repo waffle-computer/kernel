@@ -4,6 +4,7 @@
  */
 import { BLOCK } from "../abi/calls.ts"
 import { Errno, FileType, OpenFlag, ROOT_INO, type Stat } from "../files/src/store.ts"
+import { Change } from "../files/src/shared/changes.ts"
 import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
 import { cutToFit, SharedStore, stepPages } from "../files/src/shared/shared-store.ts"
 import { Condemned, type Handles } from "./kernel/kernel.ts"
@@ -197,10 +198,12 @@ export class Files extends SharedStore implements Handles {
     if (w[Head.HANDLE_FREE] === 0 && w[Head.HANDLE_HIGH] === this.at.handles) return inside.abort(-Errno.NFILE)
     const ino = inside.opened(dir, path, flags, mode)
     if (ino < 0) return inside.abort(ino)
-    const result = rows.attach(ino, inside.newHandle(ino, flags, rows.row + 1))
+    const handle = inside.newHandle(ino, flags, rows.row + 1)
+    const result = rows.attach(ino, handle)
     // Working somewhere else may have closed the directory before.
     this.isReleasing = false
     if (result < 0) return inside.abort(result)
+    this.tellOpened(handle, dir, path)
     inside.endAndFree()
     return result
   }
@@ -273,7 +276,10 @@ export class Files extends SharedStore implements Handles {
       const { cold } = inside
       if (cold < 0) this.f64[at] = from + n
       this.lock.drop()
-      if (cold < 0) return n
+      if (cold < 0) {
+        if (this.hears(Change.READ) && n > 0) this.tellRead(handle, ino)
+        return n
+      }
       const errno = inside.fetch(ino, Math.ceil((from + into.length) / PAGE) - cold)
       if (errno < 0) return errno
     }
@@ -308,6 +314,7 @@ export class Files extends SharedStore implements Handles {
     if (start + from.length > size) inside.setFloat(r + I.SIZE, start + from.length)
     if (position === AT_POSITION) inside.setFloat(h + H.POSITION, start + from.length)
     inside.touch(ino, Date.now())
+    this.tellOpen(Change.WRITTEN, ino, handle)
     inside.end()
     return from.length
   }

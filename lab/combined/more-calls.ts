@@ -52,7 +52,7 @@ function through(calls: CombinedCalls, p: Task, dirfd: number, path: string, fla
   const { files } = calls
   const dir = calls.base(p, dirfd, path)
   if (dir < 0) return dir
-  const handle = files.open(dir, path, flags, 0)
+  const handle = files.open(dir, path, flags | OpenFlag.QUIET, 0)
   if (handle < 0) return handle
   const result = work(handle)
   files.close(handle)

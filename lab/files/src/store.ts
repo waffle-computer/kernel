@@ -12,6 +12,8 @@ export const FileType = { UNKNOWN: 0, FIFO: 1, CHAR: 2, DIR: 3, FILE: 4, LINK: 7
 
 export const OpenFlag = {
   CREAT: 1, DIRECTORY: 2, EXCL: 4, TRUNC: 8, WRITE: 32, PATH: 128, APPEND: 256, NOFOLLOW: 512, READ: 1024,
+  /** Nobody who watches the file is told that it is opened and closed. */
+  QUIET: 2048,
 } as const
 
 export const LockKind = { SHARED: 1, EXCLUSIVE: 2, UNLOCK: 8 } as const
