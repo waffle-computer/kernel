@@ -1,6 +1,9 @@
 // The kernel's tables and the operations on them. Every Worker runs this code on the same shared
-// words. One lock guards all of it. Every change to a live word is first noted in the caller's
-// journal, so a Worker that dies or throws halfway leaves enough behind to undo its update.
+// words. One lock guards all of it, and the file store too. Every change to a live word is first noted in the
+// undo log, so a Worker that dies or throws halfway leaves enough behind to undo its update.
+import { Head, type Layout, UNDO_PAIRS } from "../../files/src/shared/layout.ts"
+import { SharedLock } from "../../files/src/shared/lock.ts"
+import { settle } from "../../files/src/shared/undo.ts"
 import {
   Access,
   BLOCK_BASE,
@@ -22,10 +25,6 @@ import {
   I,
   isStored,
   Job,
-  JOURNAL_BASE,
-  JOURNAL_WORDS,
-  LOCK_OWNER,
-  LOCK_WAITERS,
   MASK_WORDS,
   MAX_BLOCKS,
   MAX_FDS,
@@ -36,7 +35,6 @@ import {
   MAX_TERMINALS,
   MAX_WORKERS,
   NONE,
-  OWNERS,
   P,
   PIPE_BASE,
   PIPE_BUF,
@@ -53,8 +51,8 @@ import {
   WorkerState,
   WOULD_BLOCK,
 } from "./layout.ts"
+import { bufferOf } from "./memory.ts"
 
-const LOCK_SPINS = 200
 const LOW_BITS = 32
 const FIRST_PID = 2
 const ALL_FDS = MAX_FDS
@@ -101,6 +99,15 @@ export interface PollRequest {
 }
 
 export class Condemned extends Error {}
+/** What the file store does inside a change of the kernel. The lock is held. */
+export interface Handles {
+  /** The last descriptor of an open file is gone, and its handle goes in the same change. */
+  release(handle: number): void
+  /** The change is made. Free what nothing names or holds any more. The lock stays. */
+  settle(): void
+  /** Undo or finish what the holder of the lock left half done, in any table. Returns how many words, or minus those of a finished change. */
+  mend(): number
+}
 export interface JobRequest {
   readonly kind: Job
   readonly module: number
@@ -112,21 +119,17 @@ export interface JobRequest {
 }
 
 export class Kernel {
+  readonly shared: SharedArrayBuffer
   readonly words: Int32Array
   readonly bytes: Uint8Array
   /** The caller's wake word as it was when an operation answered WOULD_BLOCK. */
   parkedAt = 0
   /** A process of this Worker may go on. */
   onWake: ((slot: number) => void) | undefined
-  /**
-   * The last descriptor of a file is closed. This Worker now holds the row, and closes the handle in the
-   * store. `inherited` rows come from a Worker that has ended, perhaps before it made a handle.
-   */
-  onReleased: ((file: number, inherited: boolean) => void) | undefined
-  /** Test hook, called after each journaled store and at the lock's edges. */
+  /** The file store, for a kernel that has one. */
+  handles: Handles | undefined
+  /** Test hook, called after each noted store and at the lock's edges. */
   chaos: (() => void) | undefined
-  /** False leaves the journal out, to measure what it costs. Nothing can be undone then. */
-  journaled = true
   /** Longest sleep without a break, or 0 for sleeping until woken. */
   napMs = 0
   /** Runs before a sleep while another Worker cannot get a Wasm memory. */
@@ -134,127 +137,84 @@ export class Kernel {
   protected afterNap: ArrayBuffer | undefined
   /** Blocks a new pipe gets, a power of two. */
   pipeBlocks = PIPE_BYTES / BLOCK_BYTES
-  private readonly owner: number
-  private readonly journal: number
-  private noted = 0
+  readonly mutex: SharedLock
+  private readonly log: number
+  private readonly count: number
   private readonly never = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
   private readonly wakes: number[] = []
-  private readonly released: number[] = []
-  private readonly inherited: number[] = []
+  /** The descriptor and the row for the file that is being opened. */
+  private nextFd = NONE
+  private nextFile = NONE
 
   constructor(
-    readonly shared: SharedArrayBuffer,
+    readonly memory: WebAssembly.Memory,
+    /** Of the store, which has the lock and the undo log. */
+    readonly at: Layout,
     readonly worker: number,
   ) {
-    this.words = new Int32Array(shared, 0, DATA_BASE / Int32Array.BYTES_PER_ELEMENT)
+    const shared = bufferOf(memory)
+    this.shared = shared
+    this.words = new Int32Array(shared)
     this.bytes = new Uint8Array(shared)
-    this.owner = worker + 1
-    this.journal = JOURNAL_BASE + worker * JOURNAL_WORDS
+    this.mutex = new SharedLock(new Int32Array(shared, at.base * Int32Array.BYTES_PER_ELEMENT), worker + 1)
+    this.mutex.onRetired = () => {
+      throw new Condemned("this Worker was told to stop")
+    }
+    this.log = at.base + at.undo
+    this.count = at.base + Head.UNDO
   }
 
   // The lock
 
-  private tryLock(): boolean {
-    return Atomics.compareExchange(this.words, G.Lock, 0, this.owner) === 0
-  }
-
   lock(): void {
     this.take()
-    if (this.condemned) {
-      this.releaseFor(this.worker)
-      throw new Condemned("this Worker was told to stop")
-    }
     this.chaos?.()
   }
 
-  private get condemned(): boolean {
-    return this.worker < MAX_WORKERS && this.words[WORKER_BASE + this.worker * W.WORDS + W.Condemned] !== 0
-  }
-
-  /**
-   * Frees the lock if a condemned Worker holds it. Such a Worker took it after it was marked, so it
-   * changed nothing and never will. It may die in that moment, so its killer calls this too, until
-   * the Worker is gone. Compare-and-swap, because either of them may be late.
-   */
-  releaseFor(worker: number): boolean {
-    const { words } = this
-    for (;;) {
-      const seen = Atomics.load(words, G.Lock)
-      if ((seen & LOCK_OWNER) !== worker + 1) return false
-      // It fails when somebody has just noted in the same word that they wait. The lock is still this Worker's then.
-      if (Atomics.compareExchange(words, G.Lock, seen, 0) === seen) break
-    }
-    Atomics.notify(words, G.Lock)
-    return true
-  }
-
   private take(): void {
-    const { words } = this
-    if ((Atomics.load(words, G.Lock) & LOCK_OWNER) === this.owner) return this.resume()
-    for (let i = 0; i < LOCK_SPINS; i++) if (this.tryLock()) return
-    for (;;) {
-      const seen = Atomics.load(words, G.Lock)
-      if (seen === 0) {
-        if (Atomics.compareExchange(words, G.Lock, 0, this.owner | LOCK_WAITERS) === 0) return
-        continue
-      }
-      const marked = seen | LOCK_WAITERS
-      if (marked !== seen && Atomics.compareExchange(words, G.Lock, seen, marked) !== seen) continue
-      Atomics.wait(words, G.Lock, marked)
-      if (this.condemned) throw new Condemned("this Worker was told to stop")
-    }
-  }
-
-  /** An update of ours threw and even its undo ran out of stack. We still hold the lock. */
-  private resume(): void {
-    this.words[G.WordsUndone]! += this.undo(this.worker)
-    this.noted = 0
+    if (!this.mutex.take()) return
+    // An update of ours threw and even its undo ran out of stack, or this is the page, which took the lock ahead.
+    this.words[G.WordsUndone]! += Math.abs(this.mend())
     this.wakes.length = 0
   }
-
-  /** For the page, which may not sleep. */
-  async lockAsync(): Promise<void> {
-    while (!this.tryLock()) await new Promise((resolve) => setTimeout(resolve))
+  /** Undoes or finishes what the holder of the lock left half done, and says how many words that were. The lock is ours. */
+  private mend(): number {
+    return this.handles ? this.handles.mend() : settle(this.words, this.at)
   }
 
-  private unlock(): void {
-    const seen = Atomics.exchange(this.words, G.Lock, 0)
-    if (seen & LOCK_WAITERS) Atomics.notify(this.words, G.Lock, 1)
+  /** For the page, which may not sleep. The next update takes the lock as it is. */
+  async lockAsync(): Promise<void> {
+    await this.mutex.takeAsync()
   }
 
   /** Changes a word that others may already rely on. */
   private set(at: number, value: number): void {
-    const { words, journal } = this
-    if (!this.journaled) {
-      words[at] = value
-      return
-    }
-    const noted = this.noted
-    const entry = journal + 1 + noted * 2
-    if (entry + 2 > journal + JOURNAL_WORDS) throw new RangeError("kernel update too large")
+    const { words } = this
+    const noted = words[this.count]!
+    if (noted === UNDO_PAIRS) throw new RangeError("kernel update too large")
+    const entry = this.log + noted * 2
     words[entry] = at
     words[entry + 1] = words[at]!
-    this.noted = noted + 1
-    words[journal] = noted + 1
+    words[this.count] = noted + 1
     words[at] = value
     if (this.chaos) this.chaos()
   }
 
   /**
    * The tables are whole here, so what came before need not be undone. Long updates, like ending a
-   * process, use it after each step to keep the journal short. The lock stays held.
+   * process, use it after each step to keep the log short. The lock stays held.
    */
   private savepoint(): void {
-    this.noted = 0
-    this.words[this.journal] = 0
+    this.words[this.count] = 0
+    this.handles?.settle()
   }
 
   /** The update is complete once the count is zero. Wakes follow the unlock. */
   commit(): void {
-    this.noted = 0
-    Atomics.store(this.words, this.journal, 0)
+    Atomics.store(this.words, this.count, 0)
     this.chaos?.()
-    this.unlock()
+    this.handles?.settle()
+    this.mutex.drop()
     this.chaos?.()
     this.flush()
   }
@@ -267,13 +227,6 @@ export class Kernel {
     const { wakes, words } = this
     for (let i = 0; i < wakes.length; i++) this.wakeOne(wakes[i]!)
     wakes.length = 0
-    if (this.released.length + this.inherited.length === 0) return
-    const released = this.released.splice(0)
-    const inherited = this.inherited.splice(0)
-    // An update that was undone may have put a row back into use.
-    const held = (file: number): boolean => words[FILE_BASE + file * F.WORDS + F.Kind] === FileKind.Held && words[FILE_BASE + file * F.WORDS + F.Worker] === this.worker
-    for (const file of released) if (held(file)) this.onReleased?.(file, false)
-    for (const file of inherited) if (held(file)) this.onReleased?.(file, true)
   }
 
   private wakeOne(at: number): void {
@@ -297,21 +250,9 @@ export class Kernel {
     this.wakeOne(PROC_BASE + slot * P.WORDS + P.Wake)
   }
 
+  /** Takes back the update that is being made. */
   private undoAll(): void {
-    this.undo(this.worker)
-    this.noted = 0
-  }
-
-  private undo(worker: number): number {
-    const { words } = this
-    const journal = JOURNAL_BASE + worker * JOURNAL_WORDS
-    const count = words[journal]!
-    for (let left = count; left > 0; left--) {
-      const entry = journal + 1 + (left - 1) * 2
-      words[words[entry]!] = words[entry + 1]!
-      words[journal] = left - 1
-    }
-    return count
+    settle(this.words, this.at)
   }
 
   /** Runs one update. A throw inside, such as a guest's exhausted stack, changes nothing. */
@@ -328,15 +269,14 @@ export class Kernel {
   }
 
   /**
-   * Undoes an update that threw. If the throw came after the unlock, somebody else may hold the lock
+   * Undoes an update that threw, or finishes it if it was over but for what follows it. If the throw came after the unlock, somebody else may hold the lock
    * already, and there is nothing left to undo. This may run out of stack too: then the lock stays
    * ours, and the next call finishes the job.
    */
   private abandon(): void {
-    if ((Atomics.load(this.words, G.Lock) & LOCK_OWNER) === this.owner) {
-      this.undo(this.worker)
-      this.noted = 0
-      this.unlock()
+    if (this.mutex.held()) {
+      this.mend()
+      this.mutex.drop()
     }
     this.flush()
   }
@@ -350,7 +290,7 @@ export class Kernel {
   }
   /** One line per process and Worker, for a hang. */
   describe(): string[] {
-    const lines: string[] = [`lock ${Atomics.load(this.words, G.Lock)}`]
+    const lines: string[] = [`lock ${this.mutex.holder}`]
     for (let slot = 0; slot < MAX_PROCS; slot++) {
       if (this.proc(slot, P.State) === ProcState.Free) continue
       const fields = ["State", "Pid", "Parent", "Worker", "Kill", "Pending", "Blocked", "Caught", "Job", "Wake", "Suspended", "Critical"] as const
@@ -401,34 +341,35 @@ export class Kernel {
 
   /**
    * Called by another agent once `worker` has provably stopped. If it held the lock, its half-done
-   * update is undone and the lock passes to the caller. Then its processes end and everybody
-   * looks again, because the dead Worker may have committed a change and not told anyone.
+   * change, in these tables or in the store, is undone or finished, and the lock passes to the caller.
+   * Then its processes end and everybody looks again, because the dead Worker may have committed a
+   * change and not told anyone.
    */
   async recover(worker: number): Promise<{ heldLock: boolean; undone: number }> {
     const { words } = this
-    const heldLock = (Atomics.load(words, G.Lock) & LOCK_OWNER) === worker + 1
-    let undone = 0
-    if (heldLock) {
-      undone = this.undo(worker)
-      Atomics.store(words, G.Lock, this.owner | LOCK_WAITERS)
-    } else {
-      await this.lockAsync()
-    }
+    const heldLock = this.inheritLock(worker + 1)
+    const undone = heldLock ? this.mend() : 0
+    if (!heldLock) await this.lockAsync()
     const row = WORKER_BASE + worker * W.WORDS
     this.set(row + W.State, WorkerState.Dead)
     this.endWorkerProcesses(worker, 0)
-    this.inherit(worker)
     this.retag(QUARANTINE_TAG + worker, 0)
     this.set(row + W.Memories, 0)
     this.set(row + W.Pages, 0)
     this.set(row + W.Dropped, 0)
     words[G.Deaths]!++
     if (heldLock) words[G.LocksRecovered]!++
-    if (undone) words[G.UpdatesUndone]!++
-    words[G.WordsUndone]! += undone
+    if (undone > 0) words[G.UpdatesUndone]!++
+    words[G.WordsUndone]! += Math.max(0, undone)
     this.commit()
     this.wakeEveryone()
     return { heldLock, undone }
+  }
+  /** Whether the ended `owner` still held the lock, which is ours now. */
+  private inheritLock(owner: number): boolean {
+    if (this.mutex.holder !== owner) return false
+    this.mutex.takeOver()
+    return true
   }
 
   /**
@@ -439,29 +380,16 @@ export class Kernel {
    */
   condemn(worker: number): void {
     this.take()
-    this.condemnLocked(worker)
-  }
-
-  async condemnAsync(worker: number): Promise<void> {
-    await this.lockAsync()
-    this.condemnLocked(worker)
-  }
-
-  private condemnLocked(worker: number): void {
-    this.set(WORKER_BASE + worker * W.WORDS + W.Condemned, 1)
+    this.mutex.retire(worker + 1)
     this.set(WORKER_BASE + worker * W.WORDS + W.State, WorkerState.Dead)
     this.endWorkerProcesses(worker, QUARANTINE_TAG + worker)
-    this.inherit(worker)
     this.commit()
     this.wakeEveryone()
   }
 
-  /** An agent that runs no programs has provably stopped, like the disk Worker. Undo what it left, and wake who waits for it. */
-  async takeOver(owner: number): Promise<void> {
-    if ((Atomics.load(this.words, G.Lock) & LOCK_OWNER) === owner + 1) {
-      this.undo(owner)
-      Atomics.store(this.words, G.Lock, this.owner | LOCK_WAITERS)
-    } else await this.lockAsync()
+  /** The disk Worker has provably stopped, and `loseDisk` has ended what it was doing. Wake who waits for it. */
+  async endDiskWaits(): Promise<void> {
+    await this.lockAsync()
     this.wakeWaiters(G.DiskWait)
     this.commit()
   }
@@ -472,7 +400,7 @@ export class Kernel {
    * because an update that is under way is finished first and nobody uses the tables afterwards.
    */
   dismissAll(): void {
-    for (let worker = 0; worker < MAX_WORKERS; worker++) Atomics.store(this.words, WORKER_BASE + worker * W.WORDS + W.Condemned, 1)
+    for (let worker = 0; worker < MAX_WORKERS; worker++) this.mutex.retire(worker + 1)
     this.wakeEveryone()
   }
 
@@ -488,21 +416,9 @@ export class Kernel {
     }
   }
 
-  /** Files that `worker` was opening or closing pass to the caller. */
-  private inherit(worker: number): void {
-    const { words } = this
-    for (let file = 0; file < MAX_FILES; file++) {
-      const row = FILE_BASE + file * F.WORDS
-      if (words[row + F.Kind] !== FileKind.Held || words[row + F.Worker] !== worker) continue
-      this.set(row + F.Worker, this.worker)
-      this.savepoint()
-      this.inherited.push(file)
-    }
-  }
-
   private wakeEveryone(): void {
     const { words } = this
-    Atomics.notify(words, G.Lock)
+    this.mutex.wakeAll()
     for (let slot = 0; slot < MAX_PROCS; slot++) {
       Atomics.add(words, PROC_BASE + slot * P.WORDS + P.Wake, 1)
       if (words[PROC_BASE + slot * P.WORDS + P.Worker] === this.worker) this.onWake?.(slot)
@@ -551,7 +467,7 @@ export class Kernel {
     return NONE
   }
 
-  /** Fills a free slot. Nobody reads it until its state changes, so only the state is journaled. */
+  /** Fills a free slot. Nobody reads it until its state changes, so only the state is noted for an undo. */
   private claim(slot: number, parent: number, group: number, state: ProcState): number {
     const { words } = this
     const row = PROC_BASE + slot * P.WORDS
@@ -598,6 +514,8 @@ export class Kernel {
       words[row + P.Terminal] = words[from + P.Terminal]!
       words[row + P.FileLimit] = words[from + P.FileLimit]!
       words[row + P.FileLimitHard] = words[from + P.FileLimitHard]!
+      words[row + P.Uid] = words[from + P.Uid]!
+      words[row + P.Gid] = words[from + P.Gid]!
       words[row + P.Cwd] = words[from + P.Cwd]!
       if (words[row + P.Cwd]) this.addRef(words[row + P.Cwd]! - 1)
       for (let fd = 0; fd < ALL_FDS; fd++) {
@@ -724,6 +642,14 @@ export class Kernel {
     const from = idle ? WorkerState.Busy : WorkerState.Idle
     // A Worker that was told to stop is `Dead`, and stays it.
     Atomics.compareExchange(this.words, row + W.State, from, idle ? WorkerState.Idle : WorkerState.Busy)
+  }
+  /** The page: only this start of the Worker may touch the tables from now on. 0 is no start at all. */
+  allow(worker: number, birth: number): void {
+    Atomics.store(this.words, WORKER_BASE + worker * W.WORDS + W.Birth, birth)
+  }
+  /** The Worker asks this once it has its Web Lock. If the page says no later, it sees that lock taken and waits for it. */
+  isAllowed(birth: number): boolean {
+    return Atomics.load(this.words, WORKER_BASE + this.worker * W.WORDS + W.Birth) === birth
   }
   /** This Worker is ready for programs, unless it was told to stop while it started. */
   begin(): void {
@@ -903,13 +829,18 @@ export class Kernel {
     if (dropped && !blocked) return
     this.wakes.push(row + P.Wake)
     if (signal === Signal.KILL || (!caught && !blocked && words[row + P.Critical] === 0)) this.set(row + P.Kill, signal)
-    else this.set(row + P.Pending, words[row + P.Pending]! | bit)
+    else {
+      this.set(row + P.Pending, words[row + P.Pending]! | bit)
+      // A process changes its own mask without the lock, and then looks at what waits. One of us sees the other.
+      Atomics.or(words, row + P.Pending, 0)
+      this.settle(row)
+    }
   }
 
   /** After a change of mask or disposition, a pending signal may now be fatal. */
   private settle(row: number): void {
     const { words } = this
-    const free = words[row + P.Pending]! & ~words[row + P.Blocked]! & ~words[row + P.Caught]!
+    const free = words[row + P.Pending]! & ~Atomics.load(words, row + P.Blocked) & ~words[row + P.Caught]!
     if (free === 0 || words[row + P.Critical]! > 0) return
     this.set(row + P.Pending, words[row + P.Pending]! & ~free)
     const fatal = free & ~words[row + P.Ignored]! & ~DISCARDED
@@ -1117,36 +1048,49 @@ export class Kernel {
     this.set(at, this.words[at]! + 1)
   }
 
-  private newFile(kind: FileKind, object: number, flags: number): number {
+  /** A free row, or NONE. Looking starts at a hint, which every successful change of these rows moves. */
+  private freeFile(): number {
     const { words } = this
-    for (let file = 0; file < MAX_FILES; file++) {
-      const row = FILE_BASE + file * F.WORDS
-      if (words[row + F.Kind] !== FileKind.Free) continue
-      words[row + F.Refs] = 0
-      words[row + F.Flags] = flags
-      words[row + F.Object] = object
-      words[row + F.Aux] = 0
-      words[row + F.Worker] = NONE
-      this.set(row + F.Kind, kind)
-      return file
+    const hint = words[G.FileHint]!
+    for (let i = 0; i < MAX_FILES; i++) {
+      const file = (hint + i) % MAX_FILES
+      if (words[FILE_BASE + file * F.WORDS + F.Kind] === FileKind.Free) return file
     }
     return NONE
+  }
+  /** Fills a free row that nobody refers to yet. Only its kind is noted for an undo. */
+  private fillFile(file: number, kind: FileKind, object: number, aux: number, flags: number): void {
+    const { words } = this
+    const row = FILE_BASE + file * F.WORDS
+    words[row + F.Refs] = 0
+    words[row + F.Flags] = flags
+    words[row + F.Object] = object
+    words[row + F.Aux] = aux
+    this.set(row + F.Kind, kind)
+    words[G.FileHint] = (file + 1) % MAX_FILES
+  }
+  private newFile(kind: FileKind, object: number, flags: number): number {
+    const file = this.freeFile()
+    if (file !== NONE) this.fillFile(file, kind, object, 0, flags)
+    return file
   }
 
   private fdLimit(slot: number): number {
     return Math.min(ALL_FDS, this.words[PROC_BASE + slot * P.WORDS + P.FileLimit]! || ALL_FDS)
   }
 
-  private bind(slot: number, from: number, file: number, flags: number): number {
+  private freeFd(slot: number, from: number): number {
     const base = PROC_BASE + slot * P.WORDS + P.Fds
     const limit = this.fdLimit(slot)
-    for (let fd = from; fd < limit; fd++) {
-      if (this.words[base + fd]) continue
-      this.set(base + fd, (file + 1) | flags)
-      this.addRef(file)
-      return fd
-    }
-    return -Errno.MFILE
+    for (let fd = from; fd < limit; fd++) if (!this.words[base + fd]) return fd
+    return NONE
+  }
+  private bind(slot: number, from: number, file: number, flags: number): number {
+    const fd = this.freeFd(slot, from)
+    if (fd === NONE) return -Errno.MFILE
+    this.set(PROC_BASE + slot * P.WORDS + P.Fds + fd, (file + 1) | flags)
+    this.addRef(file)
+    return fd
   }
 
   /** The description behind a descriptor, or -1. */
@@ -1168,47 +1112,45 @@ export class Kernel {
     this.update(() => this.set(FILE_BASE + file * F.WORDS + field, value))
   }
 
-  /** Rows for files that this Worker will open. It keeps some, so that opening one takes a single update. */
-  holdRows(count: number, into: number[]): void {
+  /** Inside a change of the store that opens a file: 0 when there is a descriptor and a row for it, or -errno. */
+  roomToOpen(slot: number): number {
+    this.nextFd = this.freeFd(slot, 0)
+    if (this.nextFd === NONE) return -Errno.MFILE
+    this.nextFile = this.freeFile()
+    return this.nextFile === NONE ? -Errno.NFILE : 0
+  }
+  /** The row that `roomToOpen` found. */
+  get openingRow(): number {
+    return this.nextFile
+  }
+  /** The same change: the file is open, with one descriptor. */
+  attach(slot: number, kind: FileKind, handle: number, aux: number, flags: number, fdFlags: number): number {
+    const { nextFd, nextFile } = this
+    this.fillFile(nextFile, kind, handle, aux, flags)
+    this.addRef(nextFile)
+    this.set(PROC_BASE + slot * P.WORDS + P.Fds + nextFd, (nextFile + 1) | fdFlags)
+    return nextFd
+  }
+  /** The same for a directory that `slot` works in from now on, which needs no descriptor. */
+  roomToWork(): number {
+    this.nextFile = this.freeFile()
+    return this.nextFile === NONE ? -Errno.NFILE : 0
+  }
+  attachCwd(slot: number, handle: number): number {
+    const { nextFile } = this
+    this.fillFile(nextFile, FileKind.Directory, handle, 0, Access.Read << FILE_ACCESS)
+    this.addRef(nextFile)
+    const at = PROC_BASE + slot * P.WORDS + P.Cwd
+    const old = this.words[at]!
+    this.set(at, nextFile + 1)
+    if (old) this.dropFile(old - 1)
+    return 0
+  }
+  /** An image file that was opened for writing has bytes of its own now. */
+  becomeRegular(file: number): void {
     this.update(() => {
-      for (let i = 0; i < count; i++) {
-        const file = this.newFile(FileKind.Held, NONE, 0)
-        if (file === NONE) return
-        this.set(FILE_BASE + file * F.WORDS + F.Worker, this.worker)
-        into.push(file)
-      }
-    })
-  }
-  freeRows(files: readonly number[]): void {
-    this.update(() => {
-      for (const file of files) this.set(FILE_BASE + file * F.WORDS + F.Kind, FileKind.Free)
-    })
-  }
-
-  /** Turns a held row into an open file with one descriptor. */
-  openFile(slot: number, file: number, kind: FileKind, object: number, aux: number, flags: number, fdFlags: number): number {
-    return this.update(() => {
-      const fd = this.bind(slot, 0, file, fdFlags)
-      if (fd >= 0) this.fillRow(file, kind, object, aux, flags)
-      return fd
-    })
-  }
-  private fillRow(file: number, kind: FileKind, object: number, aux: number, flags: number): void {
-    const row = FILE_BASE + file * F.WORDS
-    this.set(row + F.Object, object)
-    this.set(row + F.Aux, aux)
-    this.set(row + F.Flags, flags)
-    this.set(row + F.Kind, kind)
-  }
-  /** Makes a held row the directory that `slot` works in. */
-  setCwd(slot: number, file: number, object: number): void {
-    this.update(() => {
-      this.fillRow(file, FileKind.Directory, object, 0, Access.Read << FILE_ACCESS)
-      const at = PROC_BASE + slot * P.WORDS + P.Cwd
-      const old = this.words[at]!
-      this.set(at, file + 1)
-      this.addRef(file)
-      if (old) this.dropFile(old - 1)
+      this.set(FILE_BASE + file * F.WORDS + F.Kind, FileKind.Regular)
+      this.set(FILE_BASE + file * F.WORDS + F.Aux, 0)
     })
   }
 
@@ -1261,13 +1203,9 @@ export class Kernel {
     this.set(row + F.Refs, refs)
     if (refs > 0) return
     const kind: FileKind = words[row + F.Kind]!
-    if (isStored(kind)) {
-      this.set(row + F.Worker, this.worker)
-      this.set(row + F.Kind, FileKind.Held)
-      this.released.push(file)
-      return
-    }
     this.set(row + F.Kind, FileKind.Free)
+    words[G.FileHint] = file
+    if (isStored(kind)) this.handles!.release(words[row + F.Object]!)
     if (kind === FileKind.PipeRead || kind === FileKind.PipeWrite) this.closeEnd(words[row + F.Object]!, kind)
   }
 
@@ -1289,7 +1227,7 @@ export class Kernel {
         this.set(row + I.State, 1)
         const flags = cloexec ? FD_CLOEXEC : 0
         const ends = [this.newFile(FileKind.PipeRead, pipe, Access.Read << FILE_ACCESS), this.newFile(FileKind.PipeWrite, pipe, Access.Write << FILE_ACCESS)]
-        const read = ends.includes(NONE) ? -Errno.MFILE : this.bind(slot, 0, ends[0]!, flags)
+        const read = ends.includes(NONE) ? -Errno.NFILE : this.bind(slot, 0, ends[0]!, flags)
         const write = read < 0 ? read : this.bind(slot, 0, ends[1]!, flags)
         if (write >= 0) return [read, write] as const
         // Take everything back.
@@ -1419,7 +1357,10 @@ export class Kernel {
   openTerminal(slot: number, terminal: number, fdFlags: number, flags: number): number {
     return this.update(() => {
       const file = this.newFile(FileKind.Terminal, terminal, flags)
-      return file === NONE ? -Errno.MFILE : this.bind(slot, 0, file, fdFlags)
+      if (file === NONE) return -Errno.NFILE
+      const fd = this.bind(slot, 0, file, fdFlags)
+      if (fd < 0) this.undoAll()
+      return fd
     })
   }
 
@@ -1482,7 +1423,7 @@ export class Kernel {
   async auditLive(): Promise<string[]> {
     await this.lockAsync()
     const wrong = this.audit(true)
-    this.unlock()
+    this.mutex.drop()
     return wrong
   }
 
@@ -1490,7 +1431,7 @@ export class Kernel {
   auditNow(): string[] {
     this.take()
     const wrong = this.audit(true)
-    this.unlock()
+    this.mutex.drop()
     return wrong
   }
 
@@ -1499,9 +1440,9 @@ export class Kernel {
     await this.lockAsync()
     const row = WORKER_BASE + worker * W.WORDS
     this.set(row + W.State, WorkerState.Off)
-    this.set(row + W.Condemned, 0)
     this.set(row + W.ModulesLow, 0)
     this.set(row + W.ModulesHigh, 0)
+    this.mutex.admit(worker + 1)
     this.commit()
   }
 
@@ -1520,7 +1461,7 @@ export class Kernel {
     const writers = new Int32Array(MAX_PIPES)
     for (let file = 0; file < MAX_FILES; file++) {
       const kind = this.fileWord(file, F.Kind)
-      const expected = kind === FileKind.Free || kind === FileKind.Held ? 0 : this.fileWord(file, F.Refs)
+      const expected = kind === FileKind.Free ? 0 : this.fileWord(file, F.Refs)
       if (refs[file] !== expected) wrong.push(`file ${file}: ${expected} refs noted, ${refs[file]} held`)
       if (kind === FileKind.PipeRead) readers[this.fileWord(file, F.Object)]!++
       if (kind === FileKind.PipeWrite) writers[this.fileWord(file, F.Object)]!++
@@ -1549,16 +1490,9 @@ export class Kernel {
       }
       if (tag !== owned[block]) wrong.push(`block ${block}: tag ${tag}, expected ${owned[block]}`)
     }
-    for (let worker = 0; worker < OWNERS; worker++)
-      if (words[JOURNAL_BASE + worker * JOURNAL_WORDS]) wrong.push(`worker ${worker} left a journal`)
-    if (words[G.Lock] && !locked) wrong.push(`lock held: ${words[G.Lock]}`)
+    if (words[this.count]) wrong.push(`${words[this.count]} words left in the undo log`)
+    if (this.mutex.holder && !locked) wrong.push(`lock held: ${this.mutex.holder}`)
     return wrong
-  }
-
-  private heldRows(): number {
-    let held = 0
-    for (let file = 0; file < MAX_FILES; file++) if (this.fileWord(file, F.Kind) === FileKind.Held) held++
-    return held
   }
 
   counts(): { processes: number; files: number; pipes: number; blocks: number } {
@@ -1570,7 +1504,7 @@ export class Kernel {
     }
     return {
       processes: count(PROC_BASE + P.State, P.WORDS, MAX_PROCS),
-      files: count(FILE_BASE + F.Kind, F.WORDS, MAX_FILES) - this.heldRows(),
+      files: count(FILE_BASE + F.Kind, F.WORDS, MAX_FILES),
       pipes: count(PIPE_BASE + I.State, I.WORDS, MAX_PIPES),
       blocks: count(BLOCK_BASE, 1, MAX_BLOCKS),
     }

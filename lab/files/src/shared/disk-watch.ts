@@ -1,5 +1,6 @@
 import { loseDisk } from "./disk-state.ts"
 import type { Layout } from "./layout.ts"
+import { holdLock, whenReleased } from "./web-locks.ts"
 
 /** The Web Lock that the disk Worker of a volume holds as long as it lives. */
 export const diskLock = (volume: string): string => `disk:${volume}`
@@ -9,12 +10,7 @@ export const diskLock = (volume: string): string => `disk:${volume}`
  * that is the only sign that always comes. It also keeps a second owner out.
  */
 export function holdDisk(volume: string): Promise<void> {
-  return new Promise((held, failed) => {
-    navigator.locks.request(diskLock(volume), () => {
-      held()
-      return new Promise(() => {})
-    }).catch(failed)
-  })
+  return holdLock(navigator.locks, diskLock(volume))
 }
 
 /**
@@ -22,7 +18,7 @@ export function holdDisk(volume: string): Promise<void> {
  * ready, and end it with the signal before stopping the Worker on purpose.
  */
 export function watchDisk(volume: string, w: Int32Array, at: Layout, disk: number, signal: AbortSignal): void {
-  navigator.locks.request(diskLock(volume), { signal }, () => loseDisk(w, at, disk)).catch((error: unknown) => {
+  whenReleased(navigator.locks, diskLock(volume), signal).then(() => loseDisk(w, at, disk), (error: unknown) => {
     if (!signal.aborted) throw error
   })
 }
