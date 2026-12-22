@@ -131,6 +131,7 @@ static int starts(int rounds) {
 }
 static int late(void) {
   struct timespec until;
+  double from = now(CLOCK_MONOTONIC);
   clock_gettime(CLOCK_REALTIME, &until);
   until.tv_nsec += 30 * 1000000L;
   until.tv_sec += until.tv_nsec / 1000000000L;
@@ -138,7 +139,6 @@ static int late(void) {
   begin(nothing, NULL);
   pthread_mutex_lock(&lock);
   int error = 0;
-  double from = now(CLOCK_MONOTONIC);
   while (error == 0) error = pthread_cond_timedwait(&changed, &lock, &until);
   printf("%s, %s\n", strerror(error), now(CLOCK_MONOTONIC) - from > 20 ? "after a while" : "too early");
   return 0;

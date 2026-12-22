@@ -19,6 +19,9 @@ import { Turns } from "./turns.ts"
 import { WakeListener } from "./wake-listener.ts"
 
 const BREATH_CHECKPOINTS = 64
+/** An idle Worker sleeps this long at first, and then twice as long each time. */
+const FIRST_NAP_MS = 16
+const LONGEST_NAP_MS = 1000
 const NOT_FOUND = 127
 
 /** A captured process that goes on in `image` when the program in front of it has ended. */
@@ -44,20 +47,26 @@ export class ParkHost extends Host {
     this.placement = parkPlacement<Task>(this.calls, (p) => this.park(p))
   }
 
-  /** Take processes, run them, and sleep in between. The event loop turns only then, to let new modules in. */
+  /**
+   * Take processes, run them, and sleep in between. The event loop turns only then, to let new modules in. Such a message
+   * can come a little after the wake-up that announces it, so there is another turn soon.
+   */
   async open(): Promise<never> {
     const { kernel } = this
     kernel.begin()
+    let napMs = FIRST_NAP_MS
     for (;;) {
       const seen = kernel.workerWake
       const image = this.takeJob()
       if (image) {
+        napMs = FIRST_NAP_MS
         kernel.setIdle(false)
         this.runAll(image)
         kernel.setIdle(true)
         continue
       }
-      kernel.sleep(seen)
+      kernel.sleep(seen, napMs)
+      napMs = kernel.workerWake === seen ? Math.min(napMs * 2, LONGEST_NAP_MS) : FIRST_NAP_MS
       if (kernel.nextJob() < 0) await this.turn()
     }
   }
