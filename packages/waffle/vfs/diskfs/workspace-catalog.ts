@@ -7,7 +7,7 @@ import { VfsOwnerLostError } from "../shared/owner-lost.js"
 import { StorageBackend } from "../types.js"
 import { crc32 } from "./crc32.js"
 import { CorruptDiskError } from "./format.js"
-import { findStorageRoot, workspaceCatalogSlotName } from "./opfs-layout.js"
+import { findStorageRoot, workspaceCatalogSlotName, type RootAdmission } from "./opfs-layout.js"
 import { abortError, raceAbort } from "./opfs-probe.js"
 import {
   classifySyncAccessHandleError,
@@ -404,10 +404,10 @@ async function readSlotFile(
   }
 }
 
-export async function readOpfsCatalogSlots(): Promise<
-  readonly [OpfsCatalogSlotRead, OpfsCatalogSlotRead] | undefined
-> {
-  const root = await findStorageRoot("OPFS workspace catalog is unavailable")
+export async function readOpfsCatalogSlots(
+  admit?: RootAdmission,
+): Promise<readonly [OpfsCatalogSlotRead, OpfsCatalogSlotRead] | undefined> {
+  const root = await findStorageRoot("OPFS workspace catalog is unavailable", admit)
   if (!root) return undefined
   let dir: FileSystemDirectoryHandle
   try {
@@ -603,9 +603,12 @@ export interface CatalogRowEntry {
  * `id`'s catalog row and dual-slot publication state from OPFS, or undefined where absent.
  * Never creates or writes files. Storage capability, corruption, and newer-format errors propagate.
  */
-export async function readCatalogEntry(id: WorkspaceId): Promise<CatalogRowEntry | undefined> {
+export async function readCatalogEntry(
+  id: WorkspaceId,
+  admit?: RootAdmission,
+): Promise<CatalogRowEntry | undefined> {
   try {
-    const snapshot = selectCatalogSlots(await readOpfsCatalogSlots())
+    const snapshot = selectCatalogSlots(await readOpfsCatalogSlots(admit))
     const row = snapshot.rows.get(id)
     if (!row) return undefined
     return { row, incompletePublication: isIncompletePublication(id, snapshot) }

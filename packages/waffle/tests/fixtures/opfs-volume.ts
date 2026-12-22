@@ -4,6 +4,7 @@ import type {
   SharedFilesystemState,
 } from "../../browser/shared-fs-state.js"
 import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT } from "../../vfs/diskfs/opfs-layout.js"
+import type { RuntimeStartupObserver } from "../../vfs/runtime-bridge.js"
 import type { OwnerLoss } from "../../vfs/runtime-error.js"
 import type { FakeBrowserStorage } from "./fake-browser-storage.js"
 import { testOpfsWorker } from "./opfs-worker.js"
@@ -27,15 +28,19 @@ export function openOpfsVolume(
   cleanup: (() => unknown)[],
   name: string,
   workspaceOwnership?: SharedFilesystemOptions["workspaceOwnership"],
+  onStartupStage?: RuntimeStartupObserver,
 ): OpenVolume {
   const kernel = new Kernel()
-  const fs = new SharedFilesystem({
-    worker: () => kernel as unknown as Worker,
-    opfsIo: testOpfsWorker,
-    storage: "opfs",
-    name,
-    ...(workspaceOwnership ? { workspaceOwnership } : {}),
-  })
+  const fs = new SharedFilesystem(
+    {
+      worker: () => kernel as unknown as Worker,
+      opfsIo: testOpfsWorker,
+      storage: "opfs",
+      name,
+      ...(workspaceOwnership ? { workspaceOwnership } : {}),
+    },
+    onStartupStage,
+  )
   const losses: OwnerLoss[] = []
   fs.onOwnershipLost = (loss) => losses.push(loss)
   cleanup.push(() => fs.dispose())
