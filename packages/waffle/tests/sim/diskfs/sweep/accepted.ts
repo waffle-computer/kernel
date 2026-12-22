@@ -70,7 +70,7 @@ export const ACCEPTED: readonly Accepted[] = [
   {
     call: /^driver getattr$/,
     wrong:
-      /^changed: (blocks|[acm]timeNs|dirRevision|contentVersion|metadataVersion|fileIdentity) /,
+      /^(changed|repeated): (blocks|[acm]timeNs|dirRevision|contentVersion|metadataVersion|fileIdentity)( |$)/,
     history: /^a page/,
     why: "The kernel reads a directory on its way to a change, and that change sets these fields again.",
   },
@@ -96,6 +96,18 @@ export const ACCEPTED: readonly Accepted[] = [
     call: / sync$/,
     wrong: /^(not done, with the last answer|the last answer before it was done)$/,
     why: "The last receipt already covered every change, so there was nothing to wait for.",
+  },
+  {
+    call: /^driver (volumeId|apply create)$/,
+    wrong: /^changed: (entryVersion)? another text$/,
+    history: /^a lost root$/,
+    why: "The volume lost all of it before a receipt named the volume or a read showed the name.",
+  },
+  {
+    call: /^driver apply unlink$/,
+    wrong: /^not done, as if there was nothing to do$/,
+    history: /^requests that overlap$/,
+    why: "The file was created at the same time, and the removal may come first.",
   },
   {
     call: /^driver retainOpen$/,
