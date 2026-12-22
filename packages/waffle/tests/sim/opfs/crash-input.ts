@@ -37,17 +37,23 @@ const kept = fc.oneof(
   { weight: 1, arbitrary: fc.nat({ max: MAX_KEPT }) },
 )
 
-/** One of `victims` crashes, at a rare kind of step as often as at any. */
-export function crashInput(victims: readonly Victim[]): fc.Arbitrary<Crash> {
-  const moment = fc
-    .constantFrom(...victims)
-    .chain((victim) => fc.constantFrom(...MOMENTS[victim]).map((counted) => ({ victim, counted })))
-  return moment.chain(({ victim, counted }) =>
-    fc.record({
+/** Makes every victim as likely as another, however many kinds of moments it has. */
+const MOMENT_WEIGHT = 105
+
+function crashesOf(victim: Victim) {
+  const moments = MOMENTS[victim]
+  return moments.map((counted) => ({
+    weight: MOMENT_WEIGHT / moments.length,
+    arbitrary: fc.record({
       victim: fc.constant(victim),
       counted: fc.constant(counted),
       step: fc.integer({ min: 1, max: STEPS[counted] }),
       kept,
     }),
-  )
+  }))
+}
+
+/** One of `victims` crashes, at a rare kind of step as often as at any. */
+export function crashInput(victims: readonly Victim[]): fc.Arbitrary<Crash> {
+  return fc.oneof(...victims.flatMap(crashesOf))
 }

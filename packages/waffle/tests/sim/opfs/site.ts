@@ -45,7 +45,7 @@ const ms = (times: readonly number[]) => times.map((time) => time * TICKS_PER_MS
 
 const UNLOCKS: Readonly<Record<Pace, readonly Tick[]>> = {
   [Pace.PROMPT]: ms([0]),
-  [Pace.LATE]: ms([0, 5, 900, 4000, 4000]),
+  [Pace.LATE]: ms([0, 5, 900, 4000, 8000]),
   [Pace.STUCK]: ms([0, 0, 25_000]),
   [Pace.WITHHELD]: ms([0]),
 }
