@@ -89,7 +89,9 @@ pub fn process(bytes: &[u8], options: &ProcessOptions) -> Result<Processed, Proc
         &transformed.bytes,
         &options.interrupt,
         &transformed.hints,
-        finalize.as_ref().map(|finalize| finalize as &FinalizeMap),
+        finalize
+            .as_ref()
+            .map(|finalize| finalize as &interrupt::FinalizeMap<'_>),
     )
     .map_err(ProcessError::Interrupt)?;
     let over_target = over_target(&transformed, &instrumented.bytes);

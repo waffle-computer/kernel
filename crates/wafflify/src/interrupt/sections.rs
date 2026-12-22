@@ -899,7 +899,7 @@ pub(super) fn rewrite(
     };
     let map = map.as_ref();
 
-    let extra_exports = map.map_or(&[][..], |map| &map.exports);
+    let extra_exports = map.map_or(&[][..], |map| map.exports.as_slice());
     if let Some(exports) = export_section(&input, &context, extra_exports)? {
         output.set(id::EXPORT, exports);
     }

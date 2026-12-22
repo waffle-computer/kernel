@@ -70,7 +70,6 @@ mod every {
 
 #[cfg(any(test, not(feature = "every-proposal")))]
 mod admitted {
-    use super::if_admitted;
     use crate::module::ScanError;
     use alloc::format;
     use alloc::vec::Vec;
