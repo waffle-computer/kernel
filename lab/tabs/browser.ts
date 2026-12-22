@@ -12,6 +12,8 @@ export interface Tabs {
   readonly version: string
   readonly origin: string
   readonly context: BrowserContext
+  /** Where the browser keeps its files. */
+  readonly profile: string
   tab(path?: string): Promise<Page>
   /** Processes of this browser whose executable or command line matches. */
   processes(name: RegExp): Promise<number[]>
@@ -37,6 +39,7 @@ export async function openTabs(engine: Engine, answer: Answer): Promise<Tabs> {
     version: context.browser()?.version() ?? "",
     origin,
     context,
+    profile: `${scratch}/profile`,
     async tab(path = "") {
       const page = await context.newPage()
       page.on("pageerror", (error: Error) => console.error(engine, "page error", error.message))
