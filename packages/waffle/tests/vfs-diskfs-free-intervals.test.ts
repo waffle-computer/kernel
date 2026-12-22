@@ -125,19 +125,17 @@ function extentEntry(extentId: number, localityGroup: ExtentLocalityGroup): BTre
   return { key: encodeU64Key(KeyTag.EXTENT, BigInt(extentId)), value }
 }
 
-/** Loads an allocator from saved trees that hold these runs, each with a valid checksum. */
+/**
+ * Loads an allocator from saved trees that hold these runs in this order, right or wrong. Each page
+ * has a valid checksum.
+ */
 async function load(saved: {
   readonly free?: readonly FreeIntervalRecord[]
   readonly reserved?: readonly FreeIntervalRecord[]
 }): Promise<DiskfsAllocator> {
   const btree = makeMemoryBTree()
-  const save = async (entries: readonly BTreeEntry[]) => {
-    let root = NULL_PHYSICAL_REF
-    for (const { key, value } of entries) root = await btree.put(root, key, value)
-    return root
-  }
   const runsUnder = (tag: number, runs: readonly FreeIntervalRecord[] = []) =>
-    save(
+    btree.bulkLoadSorted(
       runs.map(({ startPbn, blockCount }) => ({
         key: encodeU64Key(tag, startPbn),
         value: encodeFreeIntervalCount(blockCount),
@@ -146,7 +144,7 @@ async function load(saved: {
   const allocator = new DiskfsAllocator()
   await allocator.loadFromTrees(
     btree,
-    await save([
+    await btree.bulkLoadSorted([
       extentEntry(0, EXTENT_GROUP_METADATA),
       extentEntry(MAX_EXTENT_ID, EXTENT_GROUP_DATA),
     ]),
@@ -158,19 +156,47 @@ async function load(saved: {
   return allocator
 }
 
+/** `count` runs of one block with a gap after each. */
+function spacedRuns(first: bigint, count: number): FreeIntervalRecord[] {
+  return Array.from({ length: count }, (_, index) => run(first + BigInt(index * 2), 1n))
+}
+
 describe("loading saved runs", () => {
+  // As many as one batch of a scan by key holds. The last one is block 318.
+  const BATCH = spacedRuns(64n, 128)
   const CORRUPT: Record<string, readonly FreeIntervalRecord[]> = {
     "leaves the address space": [run(8n, 1n), run(LAST_PBN, 2n)],
     "crosses into the next extent": [run(EXTENT_BLOCKS - 1n, 2n)],
     "starts outside the address space": [run(LAST_PBN + 1n, 1n)],
     "holds more blocks than a volume can": [run(8n, (1n << 64n) - 1n)],
     "shares a block with the one before": [run(8n, 3n), run(10n, 1n)],
+    "comes before the one it follows": [run(10n, 1n), run(8n, 1n)],
+    "overlaps the last of a full batch": BATCH.concat(run(317n, 2n)),
+    "repeats the start of the last of a full batch": BATCH.concat(run(318n, 2n)),
   }
 
   test.each(Object.keys(CORRUPT))("a tree with a run that %s is corrupt", async (how) => {
     const runs = CORRUPT[how]!
     await expect(load({ free: runs })).rejects.toBeInstanceOf(CorruptDiskError)
     await expect(load({ reserved: runs })).rejects.toBeInstanceOf(CorruptDiskError)
+  })
+
+  test("a run may follow right after the last of a full batch", async () => {
+    const runs = BATCH.concat(run(319n, 1n))
+    const merged = BATCH.slice(0, -1).concat(run(318n, 2n))
+    expect((await load({ free: runs })).listFreeIntervals()).toEqual(merged)
+    const { reservedBlocks } = (await load({ reserved: runs })).captureSnapshot()
+    expect(reservedBlocks).toEqual(runs.map(({ startPbn }) => startPbn))
+  })
+
+  test("a tree of several levels is read in order, and checked wherever a run is stored", async () => {
+    // Enough for two levels of pages above the leaves.
+    const runs = spacedRuns(0n, 30_000)
+    expect((await load({ free: runs })).listFreeIntervals()).toEqual(runs)
+    for (const place of [1, 128, 129, 200, 15_000, runs.length]) {
+      const repeated = runs.toSpliced(place, 0, runs[place - 1]!)
+      await expect(load({ free: repeated })).rejects.toBeInstanceOf(CorruptDiskError)
+    }
   })
 
   test("a run may end at the last block there is, or where its extent does", async () => {

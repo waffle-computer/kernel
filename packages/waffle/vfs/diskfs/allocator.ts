@@ -1097,18 +1097,21 @@ async function loadRuns(
 ): Promise<FreeIntervalRecord[]> {
   const runs: FreeIntervalRecord[] = []
   let previousEnd = 0n
-  for (const entry of await btree.scanAll(root)) {
-    const startPbn = decodeU64Key(entry.key, tag)
-    const blockCount = decodeFreeIntervalCount(entry.value)
-    if (BigInt(unpackPbn(startPbn).block) + blockCount > BLOCKS_PER_EXTENT_BIG) {
-      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Free interval runs past its extent")
+  // In stored order: a scan by key would pass over an entry that is not in its place.
+  await btree.visitAllNodes(root, (_ref, entries = []) => {
+    for (const entry of entries) {
+      const startPbn = decodeU64Key(entry.key, tag)
+      const blockCount = decodeFreeIntervalCount(entry.value)
+      if (BigInt(unpackPbn(startPbn).block) + blockCount > BLOCKS_PER_EXTENT_BIG) {
+        throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Free interval runs past its extent")
+      }
+      if (startPbn < previousEnd) {
+        throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Free intervals overlap")
+      }
+      previousEnd = startPbn + blockCount
+      runs.push({ startPbn, blockCount })
     }
-    if (startPbn < previousEnd) {
-      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Free intervals overlap")
-    }
-    previousEnd = startPbn + blockCount
-    runs.push({ startPbn, blockCount })
-  }
+  })
   return runs
 }
 
