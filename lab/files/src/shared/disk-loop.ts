@@ -13,14 +13,18 @@ const PAGE_LIMIT_MS = 10_000
 /** Sleep until `DISK_WAKE` is not `wake` any more, for `limitMs` at most. */
 export type DiskSleep = (wake: number, limitMs: number) => void
 
-/** The disk Worker's life. It sleeps while nothing changes. An error it did not expect ends the volume, not in silence. */
+/**
+ * The disk Worker's life. It sleeps while nothing changes. An error it did not expect ends the volume, not in silence.
+ * It returns only when `isCalled` says so, between two turns. Whoever waits for the disk then goes on waiting.
+ */
 export function runDisk(
   w: Int32Array, at: Layout, owner: number, disk: SharedDisk,
   sleep: DiskSleep = (wake, limitMs) => void Atomics.wait(w, Head.DISK_WAKE, wake, limitMs),
-): never {
+  isCalled: () => boolean = () => false,
+): void {
   const calm = new Calm(w, disk)
   try {
-    for (;;) turn(w, disk, calm, sleep)
+    while (!isCalled()) turn(w, disk, calm, sleep)
   } catch (error) {
     loseDisk(w, at, owner)
     throw error

@@ -20,6 +20,8 @@ export interface SystemOptions {
   /** The name of an OPFS volume. Without one, files are only in memory. */
   readonly volume?: string
   readonly checkpointAt?: number
+  /** Gives a disk Worker that has mounted the volume. Without it, one is started that waits for the volume by itself. */
+  readonly startDisk?: (setup: DiskSetup) => Promise<Worker>
   /** Longest sleep of the disk Worker without a break, 0 for no breaks. */
   readonly diskNapMs?: number
   /** How many Workers may run programs, and how many start at once. */
@@ -100,7 +102,7 @@ export class System {
     const tables = new SharedArrayBuffer(KERNEL_BYTES)
     const memory = new SharedArrayBuffer(at.bytes)
     let disk: Worker | undefined
-    if (options.volume) disk = await startDisk({ tables, memory, at, name: options.volume, checkpointAt: options.checkpointAt, napMs: options.diskNapMs ?? DISK_NAP_MS })
+    if (options.volume) disk = await (options.startDisk ?? startDisk)({ tables, memory, at, name: options.volume, checkpointAt: options.checkpointAt, napMs: options.diskNapMs ?? DISK_NAP_MS })
     else SharedStore.format(memory, at, false)
     const system = new System(tables, memory, at, image, options)
     system.disk = disk
