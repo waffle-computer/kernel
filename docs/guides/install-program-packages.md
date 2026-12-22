@@ -26,7 +26,7 @@ to a relative name before lookup, so the absolute path check applies too.
 Export a `ProgramPackage` created with `defineProgramPackage` from `@waffle-os/runtime/programs`. Write each `wasm` URL as `new URL("./name.wasm", import.meta.url)` so bundlers emit and rewrite the asset URL automatically:
 
 ```ts
-import { defineProgramPackage } from "@waffle-os/runtime/programs";
+import { defineProgramPackage } from "@waffle-os/runtime/programs"
 
 export const myTools = defineProgramPackage({
   name: "my-tools",
@@ -34,7 +34,7 @@ export const myTools = defineProgramPackage({
     { path: "/usr/bin/ls", aliases: ["/bin/ls"], wasm: new URL("./ls.wasm", import.meta.url) },
     { path: "/usr/bin/env", aliases: ["/bin/env"], wasm: new URL("./env.wasm", import.meta.url) },
   ],
-});
+})
 ```
 
 `path` is the canonical absolute path. Each entry in `aliases` shares the same single download and compiled module. For `wasm` or `source` bytes, Waffle checks the supplied `prepared` receipt or instruments unprepared bytes at load time.
@@ -46,7 +46,7 @@ const pkg = defineProgramPackage({
   name: "python",
   programs: [{ path: "/usr/bin/python", argv0: python.argv0, source: python.source }],
   dispose: python.dispose,
-});
+})
 ```
 
 ## Install into a runtime
@@ -54,27 +54,29 @@ const pkg = defineProgramPackage({
 The simplest way is passing packages directly to `createRuntime()` or `runtime.programs.onDemand()`:
 
 ```ts
-import { createRuntime } from "@waffle-os/runtime";
-import { ripgrep } from "@waffle-os/ripgrep";
-import { sed } from "@waffle-os/sed";
+import { createRuntime } from "@waffle-os/runtime"
+import { ripgrep } from "@waffle-os/ripgrep"
+import { sed } from "@waffle-os/sed"
 
 const runtime = createRuntime({
   programs: { onDemand: [ripgrep, sed] },
-});
+})
 
-await runtime.programs.ready;
-const env = { PATH: runtime.programs.path.join(":") };
+await runtime.programs.ready
+const env = { PATH: runtime.programs.path.join(":") }
 ```
+
+The program families on npm are older than the current runtime and don't run on it. Until newer ones are published, [define a package](#describe-a-package) from a [program release](../program-release.md), as the [quickstart](../getting-started.md) does.
 
 Install program packages built for the runtime you pin: each family's `waffleHostInterface` must equal the runtime's. The release scripts enforce this when they qualify a family; the runtime does not read the integer when it loads one. See [Compatibility](../host-abi.md#compatibility) and [Preparing program packages](../contributor/program-builds.md).
 
 You can also install packages manually with `installPrograms` from `@waffle-os/runtime/programs`. `options` and `options.launcher` are optional; when omitted, Waffle uses its built-in `preview1` worker (including interactive terminal propagation):
 
 ```ts
-import { installPrograms } from "@waffle-os/runtime/programs";
+import { installPrograms } from "@waffle-os/runtime/programs"
 
-const installation = await installPrograms(runtime, [myTools]);
-console.log(installation.executables);
+const installation = await installPrograms(runtime, [myTools])
+console.log(installation.executables)
 ```
 
 `runtime.programs.path` reflects every directory currently holding registered executables (including runtimes registered via `registerProgram`), in first-registration order.

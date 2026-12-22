@@ -248,7 +248,7 @@ async function checkControls(page: Page, label: string) {
   await install.locator("button").click()
   assert.equal(
     await page.locator("body").getAttribute("data-clipboard"),
-    "bun add @waffle-os/runtime @waffle-os/base",
+    "bun add @waffle-os/runtime",
   )
   await page.locator("#panel-storage button").click()
   assert.equal(

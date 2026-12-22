@@ -1,15 +1,15 @@
 # Getting started
 
-Add Waffle to a Vite app, write a file to its shared filesystem, and run a WASI command from `@waffle-os/base`.
+Add Waffle to a Vite app, write a file to its shared filesystem, and run a WASI command from a published program release.
 
-The browser example ran with `@waffle-os/runtime@0.0.179` and
-`@waffle-os/base@0.0.25`. Later sections describe this checkout. See
-[release status](status.md) before mixing published commands and source builds.
+On 2026-12-22 this example ran in Chromium, Firefox and WebKit with
+`@waffle-os/runtime@0.0.211` and the `programs-v0.0.43` release. Later sections describe this
+checkout. See [release status](status.md) before mixing published commands and source builds.
 
 ## 1. Install
 
 ```sh
-bun add @waffle-os/runtime @waffle-os/base
+bun add @waffle-os/runtime
 ```
 
 ## 2. Add the Vite plugin
@@ -17,31 +17,44 @@ bun add @waffle-os/runtime @waffle-os/base
 Add `waffle()` to `vite.config.ts`. In dev and preview it sends the `COOP`, `COEP`, and `CORP` headers that `SharedArrayBuffer` needs, excludes Waffle packages from `optimizeDeps`, and bundles workers into single files for WebKit.
 
 ```ts
-import { defineConfig } from "vite";
-import { waffle } from "@waffle-os/runtime/vite";
-export default defineConfig({ plugins: [waffle()] });
+import { defineConfig } from "vite"
+import { waffle } from "@waffle-os/runtime/vite"
+export default defineConfig({ plugins: [waffle()] })
 ```
 
 ## 3. Boot a runtime and run a command
 
-Create one runtime per page with `createRuntime()`. Programs in `@waffle-os/base` install as markers and fetch or compile on first run.
+Create one runtime per page with `createRuntime()`. This one takes `grep` from a [program release](program-release.md). The program installs as a marker, and Waffle downloads and compiles it on first run.
 
 ```ts
-import { createRuntime } from "@waffle-os/runtime";
-import { base } from "@waffle-os/base";
+import { createRuntime } from "@waffle-os/runtime"
+import { defineProgramPackage } from "@waffle-os/runtime/programs"
 
-const runtime = createRuntime({ programs: { onDemand: [base] } });
+const release = "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/"
+const catalog = await (await fetch(new URL("catalog.json", release))).json()
+const [grep] = catalog.families.find((family: { name: string }) => family.name === "grep").programs
+const tools = defineProgramPackage({
+  name: "grep",
+  programs: [{ path: grep.path, wasm: new URL(grep.wasm, release), prepared: grep.prepared }],
+})
+
+const runtime = createRuntime({ programs: { onDemand: [tools] } })
 
 try {
-  await runtime.filesystem.writeFile("/hello.txt", "alpha\nhello from waffle\n");
-  const { stdout, exit } = await runtime.run("/usr/bin/grep", ["waffle", "/hello.txt"]);
-  console.log(new TextDecoder().decode(stdout.bytes).trim(), exit);
+  await runtime.filesystem.writeFile("/hello.txt", "alpha\nhello from waffle\n")
+  const { stdout, exit } = await runtime.run("/usr/bin/grep", ["waffle", "/hello.txt"])
+  console.log(new TextDecoder().decode(stdout.bytes).trim(), exit)
 } finally {
-  await runtime.dispose();
+  await runtime.dispose()
 }
 ```
 
 This logs `hello from waffle` and `{ kind: "exited", code: 0, status: 0 }`.
+
+Pass the catalog's `prepared` receipt with each program. Without it, Waffle rejects the released
+file with `ENOEXEC`. In production, also pin the SHA-256 of `catalog.json`, as
+[program releases](program-release.md) describes. Don't add `@waffle-os/base` from npm: its
+latest version, 0.0.25, was built for an older runtime.
 
 In an app, keep the runtime while users work. Dispose it when the page no longer
 needs it. This example ends the session as soon as the command finishes.

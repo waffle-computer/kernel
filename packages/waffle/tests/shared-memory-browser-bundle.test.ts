@@ -52,7 +52,6 @@ async function runViteDocumentedBuild(options: {
   viteConfig: string
   appSource: string
   mode: "filesystem" | "quickstart"
-  baseFixture?: boolean
 }): Promise<void> {
   const waffle = resolve(import.meta.dir, "..")
   const scratch = await mkdtemp(join(tmpdir(), "waffle-default-package-"))
@@ -68,26 +67,8 @@ async function runViteDocumentedBuild(options: {
       writeFile(join(scratch, "vite.config.ts"), options.viteConfig),
       writeFile(join(scratch, "app.ts"), options.appSource),
     ]
-    if (options.baseFixture) {
-      const baseDir = join(modules, "@waffle-os/base")
-      const grepWasm = await wasiGrep()
-      await mkdir(baseDir, { recursive: true })
-      writes.push(
-        writeFile(
-          join(baseDir, "package.json"),
-          '{"name":"@waffle-os/base","type":"module","exports":{".":"./index.js"}}',
-        ),
-        writeFile(join(baseDir, "grep.wasm"), grepWasm),
-        writeFile(
-          join(baseDir, "index.js"),
-          `import { defineProgramPackage } from "@waffle-os/runtime/programs";
-export const base = defineProgramPackage({
-  name: "base",
-  programs: [{ path: "/usr/bin/grep", aliases: ["/bin/grep"], wasm: new URL("./grep.wasm", import.meta.url) }],
-});
-`,
-        ),
-      )
+    if (options.mode === "quickstart") {
+      writes.push(writeFile(join(scratch, "grep.wasm"), await wasiGrep()))
     }
     await Promise.all(writes)
     execFileSync(process.execPath, [join(vite, "bin/vite.js"), "build", "--base", "./"], {
@@ -102,7 +83,12 @@ export const base = defineProgramPackage({
     )
     const output = execFileSync(
       process.execPath,
-      [control, pathToFileURL(join(scratch, "dist", entry)).href, options.mode],
+      [
+        control,
+        pathToFileURL(join(scratch, "dist", entry)).href,
+        options.mode,
+        join(scratch, "grep.wasm"),
+      ],
       { encoding: "utf8", timeout: 20_000 },
     )
     expect(output).toBe("")
@@ -128,6 +114,5 @@ test("the documented Vite quickstart runs its extracted app and WASI command", a
     viteConfig: viteConfigFromDocs(docs),
     appSource: wrapStartup(quickstartAppFromDocs(docs)),
     mode: "quickstart",
-    baseFixture: true,
   })
 }, 60_000)

@@ -23,6 +23,18 @@ Object.assign(globalThis, {
   },
 })
 
+// Stands in for the published program release, so the documented page runs without a network.
+const releasePath = /^https:\/\/packages\.waffleos\.dev\/v1\/program-releases\/[^/]+\/(.+)$/
+const releaseCatalog = {
+  families: [{ name: "grep", programs: [{ path: "/usr/bin/grep", wasm: "grep.wasm" }] }],
+}
+
+async function releaseFile(name: string | undefined): Promise<Response> {
+  if (name === "catalog.json") return Response.json(releaseCatalog)
+  assert.equal(name, "grep.wasm")
+  return new Response(await Bun.file(process.argv[4]!).arrayBuffer())
+}
+
 function requestUrl(input: RequestInfo | URL): string {
   if (typeof input === "string") return input
   if (input instanceof URL) return input.href
@@ -39,6 +51,8 @@ if (mode === "quickstart") {
       const bytes = await Bun.file(fileURLToPath(target)).arrayBuffer()
       return new Response(bytes, { status: 200 })
     }
+    const release = releasePath.exec(target)
+    if (release) return releaseFile(release[1])
     return nativeFetch(input, init)
   }) as typeof fetch
 }
