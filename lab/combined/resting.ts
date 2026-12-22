@@ -10,8 +10,9 @@ const FOUR = `for j in 1 2 3 4; do (${loop(300_000)}; echo $i) & done; wait`
 const FOUR_LINES = "300000\n".repeat(4)
 /** `cat` waits for the second loop, in a Worker of its own, for longer than Workers may rest. */
 const WAITING = `(${loop(100_000)}) & (${loop(6_000_000)}; echo x) | (cat; echo got); wait`
-/** `bash` waits for input for longer than Workers may rest, and a loop keeps the first Worker from starting anything well. */
-const PROMPT = `bash -c '(${loop(6_000_000)}) & read -t 2 x < <(${loop(6_000_000)}); echo $x done; kill $!'`
+/** Loops that are typed at a prompt, which then stays there for longer than Workers may rest. */
+const IN_BACKGROUND = `(${loop(6_000_000)}) &`
+const AT_PROMPT = { compile: [], instance: [], restMs: 2.5 * REST_MS, lines: 2 }
 
 const lab = await openLab(engine)
 let bad = 0
@@ -51,10 +52,13 @@ for (const volume of [undefined, "resting"]) {
   if (ms < 2 * REST_MS) console.log(engine, `the loop took only ${ms.toFixed(0)} ms, so that says little`)
   await until(async () => (await workers()) === 1)
   const before = (await lab.call<number[]>("added")).length
-  const answer = await sh(PROMPT)
+  // The shell leaves after the second line, so the first loop has had that long with a shell at its prompt beside it.
+  const shell = lab.call("firstLine", IN_BACKGROUND, AT_PROMPT)
+  await Bun.sleep(4 * REST_MS)
   const live = await workers()
   const added = (await lab.call<number[]>("added")).length - before
-  expect("a spare Worker is there while a loop runs in the background, and stays", answer === "done\n" && live > 1 && added === live - 1, { answer, live, added })
+  await shell
+  expect("a spare Worker stays while a loop runs in the background of a prompt", live === 2 && added === 1, { live, added })
 }
 
 await lab.reload()
