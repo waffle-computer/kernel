@@ -1352,7 +1352,7 @@ fn rewrite_unwrapped_op<'a>(
             reencode_op(op)
         }
         Operator::TryTable { try_table } => {
-            let ty = Remap::IDENTITY
+            let ty = Remap::identity()
                 .block_type(try_table.ty)
                 .map_err(|_| LazyError::new("unencodable try_table block type"))?;
             let catches = try_table
@@ -1731,7 +1731,7 @@ fn is_call_instruction(ins: &Instruction<'_>) -> bool {
 }
 
 fn reencode_op<'a>(op: &Operator<'a>) -> Result<Instruction<'a>, LazyError> {
-    Remap::IDENTITY
+    Remap::identity()
         .operator(op)
         .ok_or_else(|| LazyError::new("failed to re-encode stripped operator"))
 }

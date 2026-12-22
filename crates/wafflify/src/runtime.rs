@@ -68,7 +68,7 @@ pub enum RuntimeError {
 }
 
 pub fn encode_type(ty: ValType) -> Result<wasm_encoder::ValType, RuntimeError> {
-    Remap::IDENTITY
+    Remap::identity()
         .val_type(ty)
         .map_err(|_| RuntimeError::Unencodable(ty))
 }
@@ -82,7 +82,7 @@ pub fn zero(ty: ValType) -> Result<Instruction<'static>, RuntimeError> {
         ValType::F64 => Instruction::F64Const(0.0f64.into()),
         ValType::V128 => Instruction::V128Const(0),
         ValType::Ref(reference) => {
-            let heap = Remap::IDENTITY
+            let heap = Remap::identity()
                 .heap_type(reference.heap_type())
                 .map_err(|_| RuntimeError::Unencodable(ty))?;
             Instruction::RefNull(heap)

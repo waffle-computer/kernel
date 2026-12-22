@@ -2128,7 +2128,7 @@ impl Emitter<'_, '_> {
             | Operator::CallRef { .. }
             | Operator::ReturnCallRef { .. } => Err(RuntimeError::UnencodableOperator(op)),
             other => {
-                let instruction = Remap::IDENTITY
+                let instruction = Remap::identity()
                     .operator(other)
                     .ok_or(RuntimeError::UnencodableOperator(op))?;
                 self.put(&instruction);
@@ -2499,7 +2499,7 @@ impl Emitter<'_, '_> {
         } else if is_companion {
             self.block_type(&params, &results)?
         } else {
-            Remap::IDENTITY
+            Remap::identity()
                 .block_type(blockty)
                 .unwrap_or(BlockType::Empty)
         };

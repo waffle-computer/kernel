@@ -28,10 +28,12 @@ impl Reencode for Remap {
 
 impl Remap {
     /// Keeps every index.
-    pub const IDENTITY: Remap = Remap {
-        suspend: u32::MAX,
-        leaf: u32::MAX,
-    };
+    pub fn identity() -> Remap {
+        Remap {
+            suspend: u32::MAX,
+            leaf: u32::MAX,
+        }
+    }
 
     pub fn function(&self, function: u32) -> u32 {
         match function.cmp(&self.suspend) {
