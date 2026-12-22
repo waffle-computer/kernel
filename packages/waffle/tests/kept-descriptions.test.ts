@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { createRuntimeTerminalCodec } from "../browser/runtime-terminals.js"
 import { keepDescriptions } from "../browser/worker/kept-descriptions.js"
 import type { KeptDescription } from "../core/descriptor-adopt.js"
+import { descriptorHandle } from "../core/descriptor-binding.js"
 import type { OpenDescription } from "../core/descriptors.js"
 import { FDFLAG_NONBLOCK } from "../core/fd-flags.js"
 import { RIGHT_FD_READ, RIGHT_FD_SEEK, RIGHT_FD_TELL } from "../core/rights.js"
@@ -30,6 +31,7 @@ import { IdentityCounter } from "../vfs/transport/lane-layout.js"
 import { continuationBody } from "./fixtures/continuation-owner.js"
 import { withForkLane } from "./fixtures/continuation-stage.js"
 import { createKernelLane, type KernelLane } from "./fixtures/kernel-lane.js"
+import type { LanePty } from "./fixtures/lane-pty.js"
 import { fdstatLane, openLane, relayLanePreview1 } from "./fixtures/relay-lane-ops.js"
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import { makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.js"
@@ -41,10 +43,6 @@ import { withTtyLanes, type TtyLanes } from "./fixtures/tty-lanes.js"
 /** How a spawn request names the child's descriptors. */
 const Form = { LIST: "list", EXACT: "exact table" } as const
 type Form = (typeof Form)[keyof typeof Form]
-
-/** Which lane spawns. */
-const Lane = { OPENER: "opened its descriptors", WOKEN: "woke with its descriptors" } as const
-type Lane = (typeof Lane)[keyof typeof Lane]
 
 const READ = RIGHT_FD_READ | RIGHT_FD_SEEK | RIGHT_FD_TELL
 const FILE = "input"
@@ -84,12 +82,6 @@ async function withWokenLane(
   }
 }
 
-/** Run `check` on the lane `which` names. */
-function onLane(lanes: TtyLanes, which: Lane, check: (lane: KernelLane) => Promise<void>) {
-  if (which === Lane.OPENER) return check(lanes.a)
-  return withWokenLane(lanes, keepDescriptions(lanes.a.wasi.descriptors), check)
-}
-
 /** What `lane`'s spawn of a child with `fds`, or with its whole table, exports. */
 function exportSpawn(lane: KernelLane, form: Form, fds: readonly number[]): Export {
   const { descriptors } = lane.wasi
@@ -107,7 +99,7 @@ function exportSpawn(lane: KernelLane, form: Form, fds: readonly number[]): Expo
     fds: fds.map((fd) => ({ child: fd, parent: fd })),
   }
   const transport = {
-    ...makeS2a2OwnerEnv().transport,
+    ...makeS2a2OwnerEnv().root,
     generation: 1,
     bindings: [],
     resources: [],
@@ -192,111 +184,155 @@ const withTable = (run: (lanes: TtyLanes) => Promise<void>) =>
     expect(lanes.owner.faults).toEqual([])
   })
 
+/** Both lanes export the same request, down to the shared cells themselves. */
+async function exportsAlike(lanes: TtyLanes, form: Form): Promise<void> {
+  const pty = lanes.openPty()
+  const { descriptors } = lanes.a.wasi
+  const alias = descriptors.dup(pty.master)
+  const hosts = open(lanes.a, `etc/${SyntheticFile.HOSTS}`)
+  const nothing = open(lanes.a, "dev/null", FDFLAG_NONBLOCK)
+  expect(lanes.a.call("fd_fdstat_set_flags", pty.master, FDFLAG_NONBLOCK)).toBe(0)
+  expect(lanes.a.call("fd_fdstat_set_rights", alias, RIGHT_FD_READ, 0n)).toBe(0)
+  const fds = [pty.master, pty.slave, alias, hosts, nothing]
+  await withWokenLane(lanes, keepDescriptions(descriptors), async (woken) => {
+    const before = exportSpawn(lanes.a, form, fds)
+    const after = exportSpawn(woken, form, fds)
+    expect(after.bindings).toEqual(before.bindings)
+    expect(endpoints(after)).toEqual(endpoints(before))
+    expect(tokenOf(after, alias)).toBe(tokenOf(after, pty.master))
+    for (const fd of [pty.master, pty.slave])
+      expect(tokenOf(after, fd).fdflags).toBe(tokenOf(before, fd).fdflags)
+    expect(tokenOf(after, hosts).offset).toBe(tokenOf(before, hosts).offset)
+    await stageAndRelease(lanes, form, after)
+  })
+}
+
+interface Held {
+  readonly pty: LanePty
+  readonly file: number
+}
+const openHeld = (lanes: TtyLanes): Held => ({
+  pty: lanes.openPty(),
+  file: open(lanes.a, FILE, 0, O_CREAT),
+})
+
+/** Close and replace a terminal and a file on `lane` between its export and the kernel's copy. */
+async function replacedAfterExport(
+  lanes: TtyLanes,
+  lane: KernelLane,
+  form: Form,
+  { pty, file }: Held = openHeld(lanes),
+): Promise<void> {
+  const exported = exportSpawn(lane, form, [pty.master, file])
+  const other = lanes.openPty()
+  const another = open(lanes.a, FILE)
+  const { descriptors } = lane.wasi
+  expect(descriptors.renumber(other.master, pty.master)).toBe(true)
+  expect(descriptors.renumber(another, file)).toBe(true)
+  // The request names the terminal that was closed, and the owner refuses its hold.
+  expect(tokenOf(exported, pty.master).endpointId).toBe(pty.masterId)
+  await eventually(() => lanes.terminals.readSlot(pty.slot).slave.hangup, true)
+  expect(await lanes.retainForExec(pty.masterId)).toBeUndefined()
+  expect(await lanes.retainForExec(other.masterId)).toBeNumber()
+  // The kernel's copy refuses the file's slot by its incarnation.
+  await expect(stageAndRelease(lanes, form, exported)).rejects.toMatchObject({
+    errno: ProcessErrno.BADF,
+  })
+}
+
+async function replacedAfterWake(lanes: TtyLanes, form: Form): Promise<void> {
+  const held = openHeld(lanes)
+  const kept = keepDescriptions(lanes.a.wasi.descriptors)
+  await withWokenLane(lanes, kept, (woken) => replacedAfterExport(lanes, woken, form, held))
+}
+
+async function duplicatesShare(lanes: TtyLanes): Promise<void> {
+  const pty = lanes.openPty()
+  const hungUp = () => lanes.terminals.readSlot(pty.slot).slave.hangup
+  const alias = lanes.a.wasi.descriptors.dup(pty.master)
+  const hosts = open(lanes.a, `etc/${SyntheticFile.HOSTS}`)
+  const first = keepDescriptions(lanes.a.wasi.descriptors)
+  await withWokenLane(lanes, first, async (woken) => {
+    const { descriptors } = woken.wasi
+    expect(descriptors.get(alias)!.description).toBe(descriptors.get(pty.master)!.description)
+    expect(woken.call("fd_fdstat_set_flags", alias, FDFLAG_NONBLOCK)).toBe(0)
+    for (const lane of [woken, lanes.a])
+      expect(fdstatLane(lane, pty.master).fdflags).toBe(FDFLAG_NONBLOCK)
+    // Another sleep keeps the same cells.
+    const again = new Map(keepDescriptions(descriptors).map(({ id, cell }) => [id, cell]))
+    expect(again.size).toBe(first.length)
+    for (const { id, cell } of first) expect(again.get(id)).toBe(cell!)
+    closed(woken, [pty.master])
+    await lanes.owner.settled()
+    expect(hungUp()).toBe(false)
+    expect(fdstatLane(woken, alias).errno).toBe(0)
+    closed(woken, [alias, hosts])
+    await eventually(hungUp, true)
+  })
+}
+
+/** The number the process kept a terminal at holds another one by the time it wakes. */
+async function replacedWhileKept(lanes: TtyLanes): Promise<void> {
+  const pty = lanes.openPty()
+  const { descriptors } = lanes.a.wasi
+  const kept = keepDescriptions(descriptors)
+  const other = lanes.openPty()
+  expect(descriptors.renumber(other.master, pty.master)).toBe(true)
+  const refused = expect.objectContaining({ errno: ProcessErrno.NOTSUP })
+  await withWokenLane(lanes, kept, async (woken) => {
+    expect(() => exportSpawn(woken, Form.LIST, [pty.master])).toThrow(refused)
+    expect(() => exportSpawn(woken, Form.EXACT, [])).toThrow(refused)
+    expect(exportSpawn(woken, Form.LIST, [pty.slave]).resources).toHaveLength(1)
+  })
+}
+
+/** A terminal the sleeping image reached only through the kernel stays so, each number by its own. */
+async function relayedStaysRelayed(lanes: TtyLanes): Promise<void> {
+  const pty = lanes.openPty()
+  const read = lanes.a.wasi.descriptors.dup(pty.master)
+  let kept: KeptDescription[] = []
+  await withWokenLane(lanes, [], async (relayed) => {
+    kept = keepDescriptions(relayed.wasi.descriptors)
+  })
+  expect(kept.map(({ cell }) => cell)).toEqual([undefined, undefined])
+  await withWokenLane(lanes, kept, async (woken) => {
+    for (const fd of [pty.master, read]) {
+      const entry = woken.wasi.descriptors.get(fd)!
+      expect(entry.resource).toMatchObject({ kernelHandle: descriptorHandle(entry)! })
+    }
+  })
+}
+
 for (const form of [Form.LIST, Form.EXACT]) {
   test(
     `a woken lane's spawn by ${form} exports what the lane that opened its descriptors does`,
-    () =>
-      withTable(async (lanes) => {
-        const pty = lanes.openPty()
-        const { descriptors } = lanes.a.wasi
-        const alias = descriptors.dup(pty.master)
-        const hosts = open(lanes.a, `etc/${SyntheticFile.HOSTS}`)
-        const nothing = open(lanes.a, "dev/null", FDFLAG_NONBLOCK)
-        expect(lanes.a.call("fd_fdstat_set_flags", pty.master, FDFLAG_NONBLOCK)).toBe(0)
-        expect(lanes.a.call("fd_fdstat_set_rights", alias, RIGHT_FD_READ, 0n)).toBe(0)
-        const fds = [pty.master, pty.slave, alias, hosts, nothing]
-        await withWokenLane(lanes, keepDescriptions(descriptors), async (woken) => {
-          const before = exportSpawn(lanes.a, form, fds)
-          const after = exportSpawn(woken, form, fds)
-          expect(after.bindings).toEqual(before.bindings)
-          expect(endpoints(after)).toEqual(endpoints(before))
-          expect(tokenOf(after, alias)).toBe(tokenOf(after, pty.master))
-          // The very cells, so parent and child still share each description.
-          for (const fd of [pty.master, pty.slave])
-            expect(tokenOf(after, fd).fdflags).toBe(tokenOf(before, fd).fdflags)
-          expect(tokenOf(after, hosts).offset).toBe(tokenOf(before, hosts).offset)
-          await stageAndRelease(lanes, form, after)
-        })
-      }),
+    () => withTable((lanes) => exportsAlike(lanes, form)),
     TEST_CAP_MS,
   )
-
-  for (const which of [Lane.OPENER, Lane.WOKEN]) {
-    describe(`a spawn by ${form} from the lane that ${which}`, () => {
-      test(
-        "never carries what replaced a descriptor after the export",
-        () =>
-          withTable(async (lanes) => {
-            const pty = lanes.openPty()
-            const file = open(lanes.a, FILE, 0, O_CREAT)
-            await onLane(lanes, which, async (lane) => {
-              const exported = exportSpawn(lane, form, [pty.master, file])
-              const other = lanes.openPty()
-              const another = open(lanes.a, FILE, 0, O_CREAT)
-              const { descriptors } = lane.wasi
-              expect(descriptors.renumber(other.master, pty.master)).toBe(true)
-              expect(descriptors.renumber(another, file)).toBe(true)
-              // The request names the terminal that was closed, and the owner refuses its hold.
-              const { endpointId } = tokenOf(exported, pty.master)
-              expect(endpointId).toBe(pty.masterId)
-              await eventually(() => lanes.terminals.readSlot(pty.slot).slave.hangup, true)
-              expect(await lanes.retainForExec(pty.masterId)).toBeUndefined()
-              expect(await lanes.retainForExec(other.masterId)).toBeNumber()
-              // The kernel's copy refuses the file's slot by its incarnation.
-              await expect(stageAndRelease(lanes, form, exported)).rejects.toMatchObject({
-                errno: ProcessErrno.BADF,
-              })
-            })
-          }),
-        TEST_CAP_MS,
-      )
-    })
-  }
+  test(
+    `a spawn by ${form} never carries what replaced a descriptor after the export`,
+    () => withTable((lanes) => replacedAfterExport(lanes, lanes.a, form)),
+    TEST_CAP_MS,
+  )
+  test(
+    `a woken lane's spawn by ${form} never carries what replaced a descriptor after the export`,
+    () => withTable((lanes) => replacedAfterWake(lanes, form)),
+    TEST_CAP_MS,
+  )
 }
 
 test(
   "a woken lane shares each description among its duplicates and gives its hold back once",
-  () =>
-    withTable(async (lanes) => {
-      const pty = lanes.openPty()
-      const alias = lanes.a.wasi.descriptors.dup(pty.master)
-      const hosts = open(lanes.a, `etc/${SyntheticFile.HOSTS}`)
-      await withWokenLane(lanes, keepDescriptions(lanes.a.wasi.descriptors), async (woken) => {
-        const { descriptors } = woken.wasi
-        expect(descriptors.get(alias)!.description).toBe(descriptors.get(pty.master)!.description)
-        expect(woken.call("fd_fdstat_set_flags", alias, FDFLAG_NONBLOCK)).toBe(0)
-        for (const lane of [woken, lanes.a])
-          expect(fdstatLane(lane, pty.master).fdflags).toBe(FDFLAG_NONBLOCK)
-        // Another sleep keeps the same cells.
-        const again = keepDescriptions(descriptors)
-        const first = keepDescriptions(lanes.a.wasi.descriptors)
-        expect(again.map(({ id }) => id)).toEqual(first.map(({ id }) => id))
-        for (const [at, { cell }] of again.entries()) expect(cell).toBe(first[at]!.cell!)
-        closed(woken, [pty.master])
-        await lanes.owner.settled()
-        expect(lanes.terminals.readSlot(pty.slot).slave.hangup).toBe(false)
-        expect(fdstatLane(woken, alias).errno).toBe(0)
-        closed(woken, [alias, hosts])
-        await eventually(() => lanes.terminals.readSlot(pty.slot).slave.hangup, true)
-      })
-    }),
+  () => withTable(duplicatesShare),
   TEST_CAP_MS,
 )
-
 test(
-  "a woken lane keeps no cell for a descriptor it did not hold, and still refuses to spawn with it",
-  () =>
-    withTable(async (lanes) => {
-      const pty = lanes.openPty()
-      const kept = keepDescriptions(lanes.a.wasi.descriptors)
-      const other = lanes.openPty()
-      expect(lanes.a.wasi.descriptors.renumber(other.master, pty.master)).toBe(true)
-      await withWokenLane(lanes, kept, async (woken) => {
-        const refused = expect.objectContaining({ errno: ProcessErrno.NOTSUP })
-        expect(() => exportSpawn(woken, Form.LIST, [pty.master])).toThrow(refused)
-        expect(() => exportSpawn(woken, Form.EXACT, [])).toThrow(refused)
-        expect(exportSpawn(woken, Form.LIST, [pty.slave]).resources).toHaveLength(1)
-      })
-    }),
+  "a woken lane maps no cell for a descriptor that was replaced, and refuses to spawn with it",
+  () => withTable(replacedWhileKept),
+  TEST_CAP_MS,
+)
+test(
+  "a terminal the sleeping image did not map wakes as a view under each descriptor's own grant",
+  () => withTable(relayedStaysRelayed),
   TEST_CAP_MS,
 )

@@ -45,7 +45,6 @@ const At = { READ: 256, IOV: 264, COUNT: 280, OPENED: 284, INFO: 320, FDSTAT: 38
 const LINE = 512
 const REQUEST = 65_536
 const SI_STATUS = 8
-const FDSTAT_BYTES = 24
 const FDSTAT_FLAGS = 2
 /** A refused spawn exits with this plus its error number, so the failure names itself. */
 const SPAWN_FAILED = 100
@@ -264,6 +263,7 @@ async function startAfterRead({ call, request, shared }: Case, sleeps: boolean):
       expect(exit).toMatchObject({ kind: ProcessExitKind.EXITED, code })
       expect(probe.trace).toEqual(sleeps ? SLEPT.concat(WOKE) : [])
       const raw = await runtime.filesystem.readFile("/report")
+      if (!raw) throw new Error("the program wrote no report")
       return { raw, report: decodeReport(raw) }
     } finally {
       probe.restore()

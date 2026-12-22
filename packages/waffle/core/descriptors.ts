@@ -153,6 +153,11 @@ export function isKernelSocket(entry: Descriptor): boolean {
 }
 export { descriptorKernelFd, descriptorSlotIncarnation }
 export { descriptorSlotAccess, descriptorSlotDescId } from "./descriptor-binding.js"
+/** A description the process held when it slept, and the one this table binds for it. */
+interface RestoredDescription {
+  readonly kept: KeptDescription
+  description?: OpenDescription | undefined
+}
 let nextTableId = 1
 /** Successful runtime_proc fd results must also be nonnegative WASM i32 values. */
 export const MAX_DESCRIPTOR = 0x7fffffff
@@ -173,7 +178,7 @@ export class DescriptorTable {
   readonly #materializers = new MapConstructor<number, SlotMaterializer>()
   readonly #deviceMaterializers = new MapConstructor<number, SlotMaterializer>()
   /** Descriptions this process held when it slept, by kernel id, and the one bound here for each. */
-  #kept?: Map<number, { readonly kept: KeptDescription; description?: OpenDescription }>
+  #kept?: Map<number, RestoredDescription>
   readonly #tableId = nextTableId++
   readonly #forkStack: ForkTableSnapshot[] = []
   #control?: DescriptorControl
@@ -713,19 +718,27 @@ export class DescriptorTable {
           : { kind: NodeKinds.FILE, handle, append: slot.append },
       )
     }
+    const id = slot.binding.snapshot?.descId
+    const restored = this.#kept && id !== undefined ? mapGet(this.#kept, id) : undefined
+    return restored
+      ? this.#restoredDescription(slot, restored)
+      : describeResource(this.#endpointStream(slot))
+  }
+  #endpointStream(slot: AdoptedSlot, kept?: KeptDescription): Stream {
     const materialize =
       slot.slotKind === SlotKind.DEVICE
         ? mapGet(this.#deviceMaterializers, deviceKindOf(slot.endpointId))
         : mapGet(this.#materializers, slot.slotKind)
-    const id = slot.binding.snapshot?.descId
-    const restored = this.#kept && id !== undefined ? mapGet(this.#kept, id) : undefined
-    // Duplicates shared one description before the sleep, and do again.
-    if (restored?.description && this.#hasSiblingInTable(restored.description))
-      return restored.description
-    const description = describeResource(
-      materialize?.(slot, restored?.kept) ?? unmappableEndpoint(slot.slotKind),
-    )
-    if (restored) restored.description = description
+    return materialize?.(slot, kept) ?? unmappableEndpoint(slot.slotKind)
+  }
+  /** Duplicates shared one description before the sleep, and do again. */
+  #restoredDescription(slot: AdoptedSlot, restored: RestoredDescription): OpenDescription {
+    const { description: bound, kept } = restored
+    if (bound && this.#hasSiblingInTable(bound)) return bound
+    const stream = this.#endpointStream(slot, kept)
+    const description = describeResource(stream)
+    // A relayed view acts under its own descriptor's grant, so each duplicate needs one.
+    restored.description = stream.kernelHandle === undefined ? description : undefined
     return description
   }
   /**
