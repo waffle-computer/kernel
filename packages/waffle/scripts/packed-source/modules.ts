@@ -3,7 +3,7 @@ import type { PackageProgram } from "./program.ts"
 import { isCalledInPlace } from "./syntax.ts"
 
 /** The module an import loads, whichever module the name is declared in. */
-export interface ImportedModule {
+interface ImportedModule {
   /** Whether loading it, or anything it loads, might do more than define exports. */
   readonly hasEffects: boolean
   /** Whether it has finished loading by the time code in `file`'s module body runs. */
