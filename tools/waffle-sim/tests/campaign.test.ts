@@ -106,3 +106,10 @@ test("a campaign fails when a share does not finish, and names the seed", async 
   expect(report.problems[0]).toContain("during seed 0x0000000000000001, so the process was stopped")
   expect(report.failures).toEqual([])
 })
+
+test("a campaign fails when a process ends badly after its last report", async () => {
+  const main = join(import.meta.dir, "suites", "bad-exit.ts")
+  const report = await campaign({ main, seeds: [1n, 2n], requireCoverage: false })
+  expect(report.runs).toHaveLength(2)
+  expect(report.problems).toEqual(["share 1 of 1: the process ended with 3 after its last report"])
+})
