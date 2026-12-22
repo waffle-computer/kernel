@@ -66,7 +66,8 @@ decides the workload, the order of events, the delays and the faults, so one see
 same run. The suites live in `packages/waffle/tests/sim/`:
 
 - `diskfs` drives the disk driver with overlapping changes on a slow, failing disk.
-- `diskfs-host` drives the kernel host through the page client, with every message scheduled.
+- `diskfs-host` drives the kernel host through the page client, with every message scheduled. Every
+  change, answer and refusal has to fit what the page asked for.
 
 Both check what a crash would leave before and after every disk request that writes.
 
