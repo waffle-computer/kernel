@@ -73,7 +73,6 @@ import {
   LANE_PAYLOAD_BYTES,
   NAMESPACE_EPOCH_DISABLED,
   OpenFlagBit,
-  ProbeFlagBit,
   StatFlagBit,
   VfsOpcode,
 } from "../transport/lane-layout.js"
@@ -117,6 +116,7 @@ import { createVfsDescriptorControl } from "./descriptor-control.js"
 import { resolveCooperativePath } from "./cooperative.js"
 import { bindSocketAt, connectSocketAt, unlinkSocketAt } from "./socket-paths.js"
 import { linkAt, readlinkAt, readlinkReply, removeAt, renameAt, symlinkAt } from "./name-paths.js"
+import { landingAt, realpathAt, type PathStart } from "./real-paths.js"
 import { evictQueued, parentQueued, restoreMap, type ForkFrame } from "./fork-frames.js"
 import { DirectoryReader } from "./directory-reader.js"
 import { LookupCaches } from "./lookup-caches.js"
@@ -744,7 +744,7 @@ export class VfsWasiFileSystem implements FileSystem {
     const followed = this.statAtCached(dirFd, path, true, rooted)
     if (typeof followed === "number") return followed
     if (followed.kind === CachedStatKind.ENOENT && !followed.parentExists) return ENOENT
-    const landing = this.landing(dirFd, path, rooted)
+    const landing = landingAt(this.client, this.lookups, this.startAt(dirFd), path, rooted)
     // No single pathname reaches a place this deep, so its handles name the link and follow it.
     if (landing === ENAMETOOLONG) return this.resolvedAt(dirFd, path, true, rooted, followed)
     if (typeof landing === "number") return landing
@@ -757,24 +757,6 @@ export class VfsWasiFileSystem implements FileSystem {
     const end = this.statAtCached(dirFd, landing, false, rooted)
     if (typeof end === "number") return end
     return this.resolvedAt(dirFd, landing, false, rooted, end)
-  }
-
-  /** Where a followed path lands, without links, or `ENAMETOOLONG` if no one pathname says it. */
-  private landing(dirFd: number, path: string, rooted: boolean): string | number {
-    const epoch = this.lookups.sync()
-    const scope = this.incarnations.get(dirFd)
-    const cacheKey = `${rooted ? 1 : 0}:${path}`
-    const hit = this.lookups.hit(this.lookups.landing, scope, cacheKey, epoch)
-    if (hit !== undefined) return hit
-    const flags = ProbeFlagBit.LANDING | (rooted ? ProbeFlagBit.ROOTED : 0)
-    const wire = encodePathBytes(path)
-    const reply = this.client.invokeSync(VfsOpcode.REALPATH, flags, BigInt(dirFd), 0n, 0n, wire)
-    if (reply.errno !== 0) return posixToWasiErrno(reply.errno)
-    const landing = decodePathBytes(reply.payload)
-    if (this.lookups.cacheable(reply)) {
-      this.lookups.keep(this.lookups.landing, scope, cacheKey, landing, reply.replyEpoch)
-    }
-    return landing
   }
 
   private resolvedAt(
@@ -831,23 +813,8 @@ export class VfsWasiFileSystem implements FileSystem {
     if (!canonical(path)) return 28
     const dirFd = this.requireDirFd(directory)
     if (dirFd === null) return 8
-    const epoch = this.lookups.sync()
-    const scope = this.incarnations.get(dirFd)
-    const cacheKey = `${rooted ? 1 : 0}:${path}`
-    const hit = this.lookups.hit(this.lookups.realpath, scope, cacheKey, epoch)
-    if (hit !== undefined) return hit
-    const reply = this.client.invokeSync(
-      VfsOpcode.REALPATH,
-      (rooted ? ProbeFlagBit.ROOTED : 0) | (allowAbsolute ? ProbeFlagBit.ALLOW_ABSOLUTE : 0),
-      BigInt(dirFd),
-      0n,
-      0n,
-      encodePathBytes(path),
-    )
-    if (reply.errno !== 0) return posixToWasiErrno(reply.errno)
-    const resolved = decodePathBytes(reply.payload)
-    this.lookups.keep(this.lookups.realpath, scope, cacheKey, resolved, epoch)
-    return resolved
+    const start = this.startAt(dirFd)
+    return realpathAt(this.client, this.lookups, start, path, rooted, allowAbsolute)
   }
 
   probe(
@@ -1717,6 +1684,10 @@ export class VfsWasiFileSystem implements FileSystem {
       // Best-effort cleanup on close (EBADF if already closed/replaced, or lane revoked).
       if (!isLaneCloseError(err)) throw err
     }
+  }
+
+  private startAt(dirFd: number): PathStart {
+    return { dirFd, scope: this.incarnations.get(dirFd) }
   }
 
   private statAtCached(
