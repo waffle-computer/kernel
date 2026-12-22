@@ -40,11 +40,18 @@ export async function prepareSubject(suite: Suite, mutantName?: string): Promise
   return { suite, prepared: await suite.prepare(mutant), mutant: mutantName }
 }
 
+/**
+ * What a replay would read back from the trace. As JSON first, since the trace writes an object that
+ * the input holds twice only once.
+ */
+function inputInTrace(input: unknown): unknown {
+  return JSON.parse(canonical(JSON.parse(JSON.stringify(input))))
+}
+
 export async function runCase(subject: Subject, runCase: RunCase): Promise<RunReport> {
   const { suite, prepared, mutant } = subject
   const { seed, decisions, expected } = runCase
-  // The run gets what a replay would read back from the trace.
-  const input = JSON.parse(canonical(runCase.input)) as unknown
+  const input = inputInTrace(runCase.input)
   const trace = new TraceWriter(expected)
   const build = prepared.fingerprint
   trace.begin({ suite: suite.name, seed: formatSeed(seed), mutant, input, build })
