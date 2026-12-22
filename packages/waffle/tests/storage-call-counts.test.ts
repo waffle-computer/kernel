@@ -8,7 +8,7 @@ import {
 } from "../memory/reservations.js"
 import { WorkerLifetimeType } from "../core/worker-exit-lock.js"
 import { OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
-import { StorageCallCounts } from "../browser/storage-call-counts.js"
+import { StorageCallCounts } from "../vfs/shared/storage-call-counts.js"
 import { ShutdownDeadlineTracker } from "../vfs/worker/park-registry.js"
 import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import { manualClock } from "./fixtures/manual-clock.js"

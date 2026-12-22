@@ -1,7 +1,7 @@
-import { allocateSharedControl } from "../memory/allocator.js"
-import type { BufferCharge, RuntimeReservations } from "../memory/reservations.js"
-import { bytes } from "../memory/platform.js"
-import type { StorageCallCount, StorageCallCounter } from "../vfs/diskfs/storage-calls.js"
+import { allocateSharedControl } from "../../memory/allocator.js"
+import type { BufferCharge, RuntimeReservations } from "../../memory/reservations.js"
+import { bytes } from "../../memory/platform.js"
+import type { StorageCallCount, StorageCallCounter } from "../diskfs/storage-calls.js"
 
 /**
  * One filesystem's storage call counts. Each OPFS I/O Worker has a word that only it writes, so no
