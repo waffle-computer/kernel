@@ -13,6 +13,7 @@ import {
 import {
   DISKFS_OPFS_META,
   DISKFS_OPFS_ROOT,
+  STORAGE_ROOT_MARK,
   opfsExtentFileName,
 } from "../vfs/diskfs/opfs-layout.js"
 import { OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
@@ -21,7 +22,14 @@ import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
 import { createWorkspacesApi } from "../vfs/public/workspaces.js"
 import { OPFS_VFS, StorageUnavailableError, VfsError } from "../vfs/runtime-error.js"
+import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
+import {
+  CLEARS,
+  clearAfterFirstRemoval,
+  holdFile,
+  type ClearSite,
+} from "./fixtures/cleared-origin.js"
 import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
 import { TestOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
@@ -145,6 +153,84 @@ test("eraseCorrupt never erases a newer build's volume, even when its root exten
   expect(unsupported).toMatchObject({ code: "UNSUPPORTED_FORMAT" })
   expect(await snapshot(storage, "future-held-ws")).toEqual(before)
 })
+
+/** Which storage a page makes after a clear. An older build has no suffix, so it reuses the path. */
+const REMADE = [
+  { by: "this build", suffix: "-remade" },
+  { by: "an older build", suffix: "" },
+]
+
+const ERASED_ACROSS_CLEARS = CLEARS.flatMap(([engine, clear]) =>
+  REMADE.map((remade) => ({ engine, clear, ...remade })),
+)
+
+/**
+ * Erase a damaged volume up to the end of its open. Answers how to let the page go on, and how to
+ * clear the site and put a healthy volume of that name in storage with `suffix`, as a page does that
+ * cannot see this one's lock.
+ */
+async function eraseUntilVerdict(name: string, clear: ClearSite, suffix: string) {
+  const storage = withBrowserStorage()
+  await bootAndDispose(name)
+  const healthy = await snapshot(storage, name)
+  await volume(storage, name).removeEntry(rootExtentFile(storage, name))
+  const worker = new TestOpfsWorker()
+  worker.delayExit = true
+  cleanup.push(() => worker.exit())
+  const erasing = rejection(
+    createOpfsWorkspacesApi({ opfsSource: { opfsIo: () => worker.asWorker() } }).eraseCorrupt(name),
+  )
+  await worker.stopping.promise
+
+  const disks = () => storage.opfs.peekDirectory(`${DISKFS_OPFS_ROOT}${suffix}`)
+  const clearAndRemake = () => {
+    clear(storage.opfs)
+    storage.opfs.addDirectory(`${DISKFS_OPFS_ROOT}${suffix}`)
+    if (suffix) disks()!.setFile(STORAGE_ROOT_MARK, new Uint8Array(0))
+    disks()!.addDirectory(name)
+    for (const [file, bytes] of healthy) disks()!.peekDirectory(name)!.setFile(file, bytes)
+  }
+  const expectRefused = async () => {
+    const failure = await erasing
+    const kept = disks()?.peekDirectory(name)
+    for (const [file, bytes] of healthy) expect(kept?.peekFile(file)).toEqual(bytes)
+    expect(failure).toBeInstanceOf(VfsOwnerLostError)
+    expect(storage.opfs.originBroken).toBe(false)
+  }
+  return { storage, goOn: () => worker.exit(), clearAndRemake, expectRefused }
+}
+
+test.each(ERASED_ACROSS_CLEARS)(
+  "eraseCorrupt keeps a volume that $by made after a clear in $engine, before the first deletion",
+  async ({ clear, suffix }) => {
+    const { goOn, clearAndRemake, expectRefused } = await eraseUntilVerdict(
+      "cleared-corrupt-ws",
+      clear,
+      suffix,
+    )
+    clearAndRemake()
+    goOn()
+    await expectRefused()
+  },
+)
+
+test.each(ERASED_ACROSS_CLEARS)(
+  "eraseCorrupt keeps a volume that $by made after a clear in $engine, before it retries",
+  async ({ clear, suffix }) => {
+    const name = "cleared-corrupt-retry-ws"
+    const { storage, goOn, clearAndRemake, expectRefused } = await eraseUntilVerdict(
+      name,
+      clear,
+      suffix,
+    )
+    // The page's Worker still has `meta` open, so another handle blocks the deletion.
+    await holdFile(cleanup, volume(storage, name), "held")
+    const removalsSinceClear = clearAfterFirstRemoval(storage, clearAndRemake)
+    goOn()
+    await expectRefused()
+    expect(removalsSinceClear()).toBe(0)
+  },
+)
 
 test("a missing root extent file is CORRUPT_DISK, and eraseCorrupt erases it", async () => {
   const storage = withBrowserStorage()

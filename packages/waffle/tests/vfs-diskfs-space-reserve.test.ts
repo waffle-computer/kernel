@@ -1072,3 +1072,19 @@ test("a site that stays full is asked for room ever less often", async () => {
     jest.useRealTimers()
   }
 })
+
+test("a volume that lost its storage leaves no timer behind", async () => {
+  jest.useFakeTimers()
+  try {
+    const { root, disk, driver } = await openReserving(0, "small")
+    // A large delete asks for a collection, and a reserve that is short asks for room later.
+    disk.reserved = FULL_RESERVE / 2
+    await root.unlink("saved")
+    await root.sync()
+    expect(jest.getTimerCount()).toBeGreaterThan(0)
+    driver.relinquish()
+    expect(jest.getTimerCount()).toBe(0)
+  } finally {
+    jest.useRealTimers()
+  }
+})
