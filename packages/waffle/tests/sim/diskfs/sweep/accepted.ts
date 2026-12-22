@@ -148,7 +148,7 @@ export const ACCEPTED: readonly Accepted[] = [
     why: "A rename does not tell the versions of its two names, so nothing says what the next one is.",
   },
   {
-    call: /^driver replace(ContentComplete|SymlinkWithReceipt)$/,
+    call: /^driver (commitCompleteFile|replaceContentComplete|replaceSymlinkWithReceipt)$/,
     wrong: /^repeated: inode$/,
     why: "An answer that is given again may say what the file is now, which is what it was.",
   },
