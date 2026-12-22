@@ -1,19 +1,22 @@
 /** What a person does at a shell. Every case runs on a terminal of its own, in Bun and in browsers. */
 import type { ExitStatus } from "../combined/driver.ts"
-import { PROMPT, type Talk } from "./talk.ts"
+import { NETWORK_CASES } from "./network-cases.ts"
+import type { Outside } from "./outside.ts"
 import type { WatchBatch, WatchOptions } from "./page-watch.ts"
+import { PROMPT, type Talk } from "./talk.ts"
 
 export interface Place {
-  /** Opens a shell or another program on a new terminal. */
-  open(argv: readonly string[], env?: Readonly<Record<string, string>>): Promise<{ readonly talk: Talk; readonly ended: Promise<ExitStatus>; close(): void }>
+  /** Opens a shell or another program on a new terminal. `gateway` takes its connections to other computers. */
+  open(argv: readonly string[], env?: Readonly<Record<string, string>>, gateway?: number): Promise<{ readonly talk: Talk; readonly ended: Promise<ExitStatus>; close(): void }>
   /** Runs a script without a terminal, and answers what it printed. */
   sh(script: string): Promise<string>
   /** Has the page watch files. */
   watch(path: string, options: WatchOptions): Promise<() => Promise<void>>
+  /** Has the page hold the other ends of connections. */
+  outside(): Promise<Outside>
 }
 export type Case = (place: Place) => Promise<void>
 
-export const ENV = { PS1: PROMPT, TERM: "xterm-256color", PATH: "/usr/bin:/bin", HOME: "/home/user", LC_ALL: "C", TMPDIR: "/tmp" }
 const SHOW_CURSOR = "\x1b[?25h"
 const LEFT = "\x1b[D"
 const RIGHT = "\x1b[C"
@@ -313,6 +316,7 @@ export const CASES: Record<string, Case> = {
   "locks on files, and FIFOs": async (place) => {
     same(await place.sh("file"), "file: right\n")
   },
+  ...NETWORK_CASES,
   "a long paste comes whole": async (place) => {
     const { talk } = await place.open(DASH)
     await talk.see(PROMPT)
@@ -344,8 +348,8 @@ export async function runCases(place: Place, wanted: readonly string[] = [], onV
     if (every ? index % Number(every) !== Number(first) : wanted.length > 0 && !wanted.some((each) => name.includes(each))) continue
     const started = performance.now()
     const opened: Awaited<ReturnType<Place["open"]>>[] = []
-    const open: Place["open"] = async (argv, env) => {
-      opened.push(await place.open(argv, env))
+    const open: Place["open"] = async (...plan) => {
+      opened.push(await place.open(...plan))
       return opened.at(-1)!
     }
     const error = await run({ ...place, open }).then(() => undefined, (reason: unknown) => String(reason))

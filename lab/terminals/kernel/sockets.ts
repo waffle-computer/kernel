@@ -6,7 +6,7 @@ import { type FileType, type Kernel, Ready } from "../../combined/kernel/kernel.
 import { Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, FileKind, I, NONE, P, PIPE_BASE, WANT_END } from "../../combined/kernel/layout.ts"
 import { newFileFor } from "./epoll.ts"
 import { Kind, NONBLOCK } from "./kinds.ts"
-import { MAX_SOCKETS, Socket as K, SOCKET_BASE } from "./rows.ts"
+import { MAX_SOCKETS, Network, NETWORK_BASE, Socket as K, SOCKET_BASE } from "./rows.ts"
 
 export enum SocketState {
   FREE = 0,
@@ -17,6 +17,8 @@ export enum SocketState {
   REFUSED = 4,
   /** `shutdown` in that state: it can never be connected. */
   DEAD = 5,
+  /** It has its pipes, and whoever holds the way to other computers has not said yet whether it is connected. */
+  CONNECTING = 6,
 }
 export enum Domain {
   INET4 = 1,
@@ -37,6 +39,7 @@ export enum NetErrno {
   ADDRINUSE = 3,
   ADDRNOTAVAIL = 4,
   AFNOSUPPORT = 5,
+  ALREADY = 7,
   CONNABORTED = 13,
   CONNREFUSED = 14,
   CONNRESET = 15,
@@ -59,13 +62,15 @@ export interface Address {
   isLocal: boolean
   /** Whether it stands for every address of this computer. */
   isAny: boolean
+  /** Without the port, as it was given: 4 or 16 bytes. */
+  host: Uint8Array
   /** Of a Unix socket. */
   name: Uint8Array
   /** For a name in the file system: the number of its file, and the socket plus one that the file names. */
   inode: number
   named: number
 }
-export const newAddress = (): Address => ({ domain: Domain.INET4, port: 0, isLocal: true, isAny: false, name: new Uint8Array(0), inode: 0, named: 0 })
+export const newAddress = (): Address => ({ domain: Domain.INET4, port: 0, isLocal: true, isAny: false, host: new Uint8Array(0), name: new Uint8Array(0), inode: 0, named: 0 })
 /** What a socket remembers for its program. The first ones change nothing. */
 export enum Option {
   REUSEADDR = 1,
@@ -77,6 +82,10 @@ export enum Option {
   RESET = 32,
   /** It was bound to every address. */
   ANY = 1 << 8,
+  /** Its connection to another computer is made, and no `connect` has said so yet. */
+  FRESH = 1 << 9,
+  /** A listener for connections to other computers. */
+  GATEWAY = 1 << 10,
 }
 const READ_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
 const FIRST_FREE_PORT = 32768
@@ -186,6 +195,7 @@ export class Sockets implements FileType {
     const other = this.get(socket, K.Peer) - 1
     if (other < 0) return
     this.put(other, K.Peer, 0)
+    if (this.get(other, K.State) === SocketState.CONNECTING) return this.fail(other, NetErrno.CONNRESET)
     const [mine, theirs] = [this.get(socket, K.Shut), this.get(other, K.Shut)]
     const isLost = isReset || this.kernel.held(this.get(socket, K.In) - 1) > 0 || (this.get(socket, K.Options) & Option.RESET) !== 0
     if (this.get(socket, K.Domain) === Domain.UNIX) {
@@ -200,12 +210,16 @@ export class Sockets implements FileType {
   }
   private end(socket: number, isReset: boolean): void {
     this.leave(socket, isReset)
+    this.closeEnds(socket)
+    if (this.get(socket, K.State) === SocketState.LISTENING) this.tellListeners(socket)
+    this.put(socket, K.State, SocketState.FREE)
+  }
+  private closeEnds(socket: number): void {
     const pipe = this.get(socket, K.In)
     if (pipe) this.kernel.closeEnd(pipe - 1, FileKind.PipeRead)
     // Nobody else has the other end of a datagram socket's pipe.
     if (pipe && this.get(socket, K.Type) === SocketType.DGRAM) this.kernel.closeEnd(pipe - 1, FileKind.PipeWrite)
     if (this.get(socket, K.Out)) this.kernel.closeEnd(this.get(socket, K.Out) - 1, FileKind.PipeWrite)
-    this.put(socket, K.State, SocketState.FREE)
   }
   countEnds(readers: Int32Array, writers: Int32Array): void {
     for (let socket = 0; socket < MAX_SOCKETS; socket++) {
@@ -226,7 +240,7 @@ export class Sockets implements FileType {
     for (let socket = 0; socket < MAX_SOCKETS; socket++) {
       const row = rowOf(socket)
       if (!words[row] || words[row + K.Type] !== type || isInternet(words[row + K.Domain]!) !== isInternet(address.domain)) continue
-      if (type === SocketType.STREAM && words[row] === SocketState.CONNECTED) continue
+      if (type === SocketType.STREAM && (words[row] === SocketState.CONNECTED || words[row] === SocketState.CONNECTING)) continue
       if (isInternet(address.domain) ? words[row + K.Port] === address.port && address.port !== 0 : this.hasName(row, address.name)) return socket
     }
     return NONE
@@ -295,66 +309,146 @@ export class Sockets implements FileType {
         if (!this.get(socket, K.Port)) this.put(socket, K.Port, this.freePort(SocketType.STREAM))
       } else if (!this.get(socket, K.NameLength)) return -NetErrno.DESTADDRREQ
       this.put(socket, K.Backlog, Math.max(1, Math.min(backlog, MAX_SOCKETS)))
-      this.put(socket, K.State, SocketState.LISTENING)
+      if (state === SocketState.NEW) this.startListening(socket)
       return 0
     })
+  }
+  private startListening(socket: number): number {
+    const number = this.kernel.words[NETWORK_BASE + Network.Number]! + 1
+    this.kernel.set(NETWORK_BASE + Network.Number, number)
+    if (isInternet(this.get(socket, K.Domain))) this.put(socket, K.Inode, number)
+    this.put(socket, K.State, SocketState.LISTENING)
+    this.tellListeners(socket)
+    return number
+  }
+  private tellListeners(socket: number): void {
+    if (this.get(socket, K.Port)) this.kernel.wakes.push(NETWORK_BASE + Network.Listeners)
+  }
+  /** The ports of the servers here, each with the number of its listener. */
+  listeners(): { port: number; number: number }[] {
+    const all = Array.from({ length: MAX_SOCKETS }, (_, socket) => socket)
+    return all.filter((socket) => this.get(socket, K.State) === SocketState.LISTENING && this.get(socket, K.Port) !== 0).map((socket) => ({ port: this.get(socket, K.Port), number: this.get(socket, K.Inode) }))
+  }
+
+  // Other computers. What leaves this one goes through a socket that somebody holds who can reach them.
+
+  /** `file` takes the connections to other computers from here on, of every process that has the number this answers. */
+  openGateway(file: number): number {
+    return this.kernel.update(() => {
+      const socket = this.socketOf(file)
+      // If whoever holds it ends, all its connections are lost.
+      this.put(socket, K.Options, Option.GATEWAY | Option.RESET)
+      this.put(socket, K.Backlog, MAX_SOCKETS)
+      return this.startListening(socket)
+    })
+  }
+  private gatewayOf(slot: number): number {
+    const number = this.kernel.proc(slot, P.Gateway)
+    if (number === 0) return NONE
+    for (let socket = 0; socket < MAX_SOCKETS; socket++)
+      if (this.get(socket, K.Inode) === number && this.get(socket, K.State) === SocketState.LISTENING && this.get(socket, K.Options) & Option.GATEWAY) return socket
+    return NONE
+  }
+  /** The connection that a gateway has accepted as `file` is there, or `errno` says why not. */
+  settle(file: number, errno: number): number {
+    return this.kernel.update(() => {
+      const child = this.socketOf(file)
+      const socket = this.get(child, K.Peer) - 1
+      if (socket < 0) return -NetErrno.CONNRESET
+      if (errno !== 0) {
+        this.put(child, K.Peer, 0)
+        this.put(socket, K.Peer, 0)
+        this.fail(socket, errno)
+        return 0
+      }
+      this.put(socket, K.State, SocketState.CONNECTED)
+      this.put(socket, K.Options, this.get(socket, K.Options) | Option.FRESH)
+      this.wakeAll(socket)
+      return 0
+    })
+  }
+  private fail(socket: number, errno: number): void {
+    this.put(socket, K.State, SocketState.REFUSED)
+    this.put(socket, K.Shut, Shut.BOTH)
+    this.put(socket, K.Error, errno)
+    this.wakeAll(socket)
+  }
+  private wakeAll(socket: number): void {
+    this.kernel.wakeWaiters(rowOf(socket) + K.Wait)
+    // Whoever polls a socket with pipes is here, also to wait for room.
+    const from = this.get(socket, K.In) - 1
+    if (from >= 0) this.kernel.wakeWaiters(PIPE_BASE + from * I.WORDS + I.ReadWait)
   }
 
   // Connections
 
-  /** On one computer a connection is there at once. The other side learns of it when it accepts. */
+  /** On one computer a connection is there at once, and the other side learns of it when it accepts. To another one it takes until `settle`. */
   connect(slot: number, file: number, address: Address, nonblock: boolean): number {
     const { kernel } = this
     return kernel.update(() => {
       const socket = this.socketOf(file)
       const type: SocketType = this.get(socket, K.Type)
       if (isInternet(address.domain) !== isInternet(this.get(socket, K.Domain))) return -NetErrno.AFNOSUPPORT
-      if (!address.isLocal) return -NetErrno.NETUNREACH
+      if (type === SocketType.DGRAM && !address.isLocal) return -NetErrno.NETUNREACH
       if (type === SocketType.DGRAM) {
         this.havePort(socket, type, address.port)
         this.put(socket, K.PeerPort, address.port)
         return 0
       }
       const state: SocketState = this.get(socket, K.State)
-      if (state === SocketState.CONNECTED) return -NetErrno.ISCONN
-      if (state === SocketState.REFUSED) return this.hearOfRefusal(socket)
+      if (state === SocketState.CONNECTING) return nonblock ? -NetErrno.ALREADY : kernel.waitOn(slot, rowOf(socket) + K.Wait)
+      if (state === SocketState.CONNECTED) return this.hearOfConnection(socket)
+      if (state === SocketState.REFUSED) return this.hearOfRefusal(file, socket)
       if (state !== SocketState.NEW) return -Errno.INVAL
-      const listener = this.find(address, type)
+      const isOut = !address.isLocal
+      const listener = isOut ? this.gatewayOf(slot) : this.find(address, type)
+      if (isOut && listener === NONE) return -NetErrno.NETUNREACH
       if (listener === NONE || this.get(listener, K.State) !== SocketState.LISTENING) return this.refuse(socket, nonblock)
       const list = rowOf(listener) + K.Wait
       if (this.get(listener, K.Queued) >= this.get(listener, K.Backlog)) return nonblock ? -Errno.AGAIN : kernel.waitOn(slot, list)
-      const child = this.create(this.get(listener, K.Domain), type)
+      const child = this.create(this.get(isOut ? socket : listener, K.Domain), type)
       if (child === NONE || !this.join(socket, child, slot, NONE)) {
         kernel.undoAll()
         return -Errno.NFILE
       }
       if (isInternet(address.domain)) this.havePort(socket, type, address.port)
       for (const field of [K.Port, K.ReceiveLimit, K.SendLimit]) this.put(child, field, this.get(listener, field))
-      this.put(child, K.Options, this.get(listener, K.Options) & ~Option.ANY)
+      this.put(child, K.Options, this.get(listener, K.Options) & ~(Option.ANY | Option.GATEWAY))
       this.put(child, K.PeerPort, this.get(socket, K.Port))
       this.put(socket, K.PeerPort, address.port)
-      this.setName(child, this.nameOf(listener))
+      this.setName(child, isOut ? address.host : this.nameOf(listener))
       this.enqueue(listener, child)
       kernel.wakeWaiters(list)
       // Lasting watches were on the lists of a socket without pipes.
       if (kernel.fileWord(file, F.Watches)) kernel.onMoved!(file)
-      return 0
+      if (!isOut) return 0
+      this.put(child, K.Port, address.port)
+      this.setName(socket, address.host)
+      this.put(socket, K.State, SocketState.CONNECTING)
+      return nonblock ? -NetErrno.INPROGRESS : kernel.waitOn(slot, rowOf(socket) + K.Wait)
     })
+  }
+  /** The first `connect` that finds the connection made has made it, as on Linux. */
+  private hearOfConnection(socket: number): number {
+    const options = this.get(socket, K.Options)
+    if (!(options & Option.FRESH)) return -NetErrno.ISCONN
+    this.put(socket, K.Options, options & ~Option.FRESH)
+    return 0
   }
   /** As on Linux, where the answer comes only after a `connect` that does not wait has returned. */
   private refuse(socket: number, nonblock: boolean): number {
     if (!nonblock || !isInternet(this.get(socket, K.Domain))) return -NetErrno.CONNREFUSED
-    this.put(socket, K.State, SocketState.REFUSED)
-    this.put(socket, K.Shut, Shut.BOTH)
-    this.put(socket, K.Error, NetErrno.CONNREFUSED)
-    this.kernel.wakeWaiters(rowOf(socket) + K.Wait)
+    this.fail(socket, NetErrno.CONNREFUSED)
     return -NetErrno.INPROGRESS
   }
-  private hearOfRefusal(socket: number): number {
+  private hearOfRefusal(file: number, socket: number): number {
     const error = this.get(socket, K.Error) || NetErrno.CONNABORTED
-    this.put(socket, K.Error, 0)
-    this.put(socket, K.Shut, 0)
+    const [from, to] = [this.get(socket, K.In) - 1, this.get(socket, K.Out) - 1]
+    for (const field of [K.Error, K.Shut, K.In, K.Out, K.PeerPort, K.NameLength]) this.put(socket, field, 0)
     this.put(socket, K.State, SocketState.NEW)
+    if (this.kernel.fileWord(file, F.Watches)) this.kernel.onMoved!(file)
+    if (from >= 0) this.kernel.closeEnd(from, FileKind.PipeRead)
+    if (to >= 0) this.kernel.closeEnd(to, FileKind.PipeWrite)
     return -error
   }
   /** One of its own, if it is about to talk to somebody. */
@@ -435,6 +529,7 @@ export class Sockets implements FileType {
     if (this.get(socket, K.Type) === SocketType.DGRAM) return this.send(slot, file, from, undefined)
     const { kernel } = this
     return kernel.update(() => {
+      if (this.get(socket, K.State) === SocketState.CONNECTING) return wait ? kernel.waitOn(slot, rowOf(socket) + K.Wait) : -Errno.AGAIN
       const isUnix = this.get(socket, K.Domain) === Domain.UNIX
       if (!isUnix && this.get(socket, K.Error)) return -this.take(socket)
       const to = this.get(socket, K.Out) - 1
@@ -553,6 +648,7 @@ export class Sockets implements FileType {
     const from = this.get(socket, K.In) - 1
     if (this.get(socket, K.Type) === SocketType.DGRAM) return error | write | (this.kernel.held(from) > 0 ? read : 0)
     if (state === SocketState.NEW) return error | write | Ready.Hup
+    if (state === SocketState.CONNECTING) return 0
     const shut = this.get(socket, K.Shut)
     const isOver = (shut & Shut.READ) !== 0 || words[PIPE_BASE + from * I.WORDS + I.Writers] === 0
     const isMute = (shut & Shut.WRITE) !== 0

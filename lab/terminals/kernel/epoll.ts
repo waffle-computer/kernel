@@ -259,8 +259,11 @@ export class Epolls implements FileType {
     }
   }
 
-  /** Answers how many events were told to `emit`, or `WOULD_BLOCK`. */
-  wait(slot: number, fd: number, most: number, now: boolean, emit: (index: number, events: number, dataLow: number, dataHigh: number) => void): number {
+  /**
+   * Answers how many events were told to `emit`, or `WOULD_BLOCK`. With `isLasting` the next event wakes `slot` in any
+   * case, for page code, which goes on with other work instead of asking again until there is nothing.
+   */
+  wait(slot: number, fd: number, most: number, now: boolean, emit: (index: number, events: number, dataLow: number, dataHigh: number) => void, isLasting = false): number {
     const { kernel } = this
     return kernel.update(() => {
       const file = kernel.file(slot, fd)
@@ -270,7 +273,9 @@ export class Epolls implements FileType {
       kernel.soonest = Infinity
       this.lookAtQuiet(epoll, slot)
       const count = this.collect(epoll, slot, most, emit)
-      return count > 0 || now ? count : kernel.waitOn(slot, rowOf(epoll) + E.Wait)
+      if (now || (count > 0 && !isLasting)) return count
+      const waits = kernel.waitOn(slot, rowOf(epoll) + E.Wait)
+      return count > 0 ? count : waits
     })
   }
   private collect(epoll: number, slot: number, most: number, emit: (index: number, events: number, dataLow: number, dataHigh: number) => void): number {

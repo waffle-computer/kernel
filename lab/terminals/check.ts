@@ -7,8 +7,9 @@ import { Kernel } from "../combined/kernel/kernel.ts"
 import { bufferOf } from "../combined/kernel/memory.ts"
 import { PAGE_OWNER } from "../combined/kernel/layout.ts"
 import { type Place, runCases } from "./cases.ts"
-import { ENV } from "./cases.ts"
 import { addDevices } from "./devices.ts"
+import { ENV } from "./env.ts"
+import { Outside } from "./outside.ts"
 import { PageWatches } from "./page-watch.ts"
 import { Screens } from "./screen.ts"
 import { openSession } from "./session.ts"
@@ -24,14 +25,15 @@ const screens = new Screens(terminals)
 const files = new Files(bufferOf(page.memory), page.at, PAGE_OWNER + 1)
 const watches = new PageWatches(page, files, watchesFor(page, files))
 const place: Place = {
-  async open(argv, env = ENV) {
+  async open(argv, env = ENV, gateway = 0) {
     const talk = new Talk()
-    const { terminal, ended } = await openSession(host, terminalsOf(host.kernel), { argv, env, rows: 24, columns: 80 })
+    const { terminal, ended } = await openSession(host, terminalsOf(host.kernel), { argv, env, rows: 24, columns: 80, gateway })
     talk.screen = screens.attach(terminal, talk.onOutput)
     return { talk, ended, close: () => talk.screen.close() }
   },
   sh: async (script) => (await sh(host, script)).out,
   watch: (path, options) => watches.watch(path, options),
+  outside: () => Outside.start(page),
 }
 const hang = setTimeout(() => {
   console.log(lines.slice(-80).join(""), "HANG", host.describe())
@@ -44,4 +46,4 @@ if (wrong.length > 0) console.log("tables", wrong)
 if (verdicts.some(({ error }) => error)) console.log(lines.slice(-80).join(""))
 const bad = verdicts.filter(({ error }) => error).length
 console.log(`${verdicts.length - bad} of ${verdicts.length} right`)
-process.exit(bad + wrong.length)
+process.exit(verdicts.length === 0 ? 1 : bad + wrong.length)

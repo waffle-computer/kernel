@@ -93,11 +93,11 @@ export enum Socket {
   PeerPort = 8,
   /** The process that made its other side. */
   PeerPid = 9,
-  /** For a name in the file system: the number of the file, which has the number of the socket. */
+  /** For a name in the file system: the number of the file, which has the number of the socket. Others that listen have a number of their own. */
   Inode = 10,
   /** `Option` bits. */
   Options = 11,
-  /** The bytes of its name after their length. */
+  /** The bytes of its name after their length, or of the address of another computer that it talks to. */
   NameLength = 12,
   /** Connections that nobody has accepted: the first and the last, each a socket plus one, how many, and how many there may be. */
   First = 13,
@@ -116,6 +116,14 @@ export enum Socket {
   WORDS = Name + 27,
 }
 export const MAX_SOCKETS = 1024
+/** What all sockets share. */
+export enum Network {
+  /** The number of the newest listener or gateway. None is used twice. */
+  Number = 0,
+  /** Counts up when a server begins or ends to listen, for the page. */
+  Listeners = 1,
+  WORDS = 2,
+}
 export enum Lock {
   /** Its `LockKind`, or 0. */
   Kind = 0,
@@ -220,4 +228,5 @@ export const FIFO_BASE = LOCK_WAIT_BASE + MAX_PROCS * LockWait.WORDS + LOCK_LIST
 export const INOTIFY_BASE = FIFO_BASE + MAX_FIFOS * Fifo.WORDS
 export const WATCHING_BASE = INOTIFY_BASE + MAX_INOTIFY * Inotify.WORDS
 export const WATCH_LIST_BASE = WATCHING_BASE + Watching.WORDS
-if (WATCH_LIST_BASE + WATCH_LISTS > MODULE_BASE + MODULE_WORDS) throw new RangeError("the tables of modules are too small")
+export const NETWORK_BASE = WATCH_LIST_BASE + WATCH_LISTS
+if (NETWORK_BASE + Network.WORDS > MODULE_BASE + MODULE_WORDS) throw new RangeError("the tables of modules are too small")
