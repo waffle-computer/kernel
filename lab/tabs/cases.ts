@@ -46,7 +46,7 @@ async function more(tab: LabTab, before: number): Promise<number> {
 /** A program that writes and syncs one record after the other, in the background of the tab it began in. */
 const record = async (tab: LabTab): Promise<void> => {
   await tab.call("begin", "files record rec 100000 >said")
-  await more(tab, 0)
+  if ((await more(tab, 0)) === 0) throw new Error(`nothing was saved: ${await tab.call<string>("diagnose")}`)
 }
 function check(what: string, isRight: boolean, more: unknown): void {
   if (!isRight) bad++
@@ -204,6 +204,7 @@ const CASES: Readonly<Record<string, (volume: string) => Promise<void>>> = {
       await Bun.sleep(Math.random() * 60)
       const before = await said(first)
       await first.call("hidden", true)
+      await saw.call("hidden", false)
       await until(saw, "leading")
       const there = await verify(saw)
       await saw.call("hidden", true)

@@ -3,6 +3,7 @@ import { GUEST_NAMES } from "../combined/guest-names.ts"
 import { Tab, type TabOptions, TabState } from "./tab.ts"
 
 let tab: Tab | undefined
+const began: Promise<string>[] = []
 const openedAt = Date.now()
 const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   /** Returns once this tab leads and has started, or sees another one that does. */
@@ -24,9 +25,13 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async sh(script: string) {
     return tab!.sh(script)
   },
-  /** Start a script here and do not wait. */
+  /** Start a script here and do not wait. `diagnose` can say later how it ended. */
   async begin(script: string) {
-    void tab!.sh(script).catch(() => undefined)
+    began.push(tab!.sh(script).then((result) => `${script}: ${JSON.stringify(result)}`, (error: unknown) => `${script}: ${String(error)}`))
+  },
+  async diagnose() {
+    const ended = await Promise.all(began.map((script) => Promise.race([script, Promise.resolve("still running")])))
+    return JSON.stringify({ state: tab!.state, ended, where: tab!.system?.whereabouts().split("\n"), worker: await tab!.system?.call("describe", []) })
   },
   async hidden(isHidden: boolean) {
     tab!.setHidden(isHidden)
