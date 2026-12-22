@@ -2,6 +2,7 @@ import { continuationImageOf } from "../../../interrupt/companion-store.js"
 import { RollbackError } from "../../rollback-error.js"
 import { ProcessErrno } from "../../../proc/types.js"
 import type { WakeIdentity } from "../../../core/control/sleep.js"
+import { untilAborted } from "../../../core/control/until-aborted.js"
 import { OwnerControlType, type OwnerPageType } from "../../../proc/owner/message-types.js"
 import type { SleepControlMessage, SleepPageMessage } from "../../../proc/owner/service-messages.js"
 import { noRoom } from "../threads/memory-room.js"
@@ -217,7 +218,9 @@ export class HiddenWake {
       signal.throwIfAborted()
       const { main, admission, posted } = await this.prepare(dormant, hold)
       signal.throwIfAborted()
-      await constructRestoreImage(this.deps, main, options, () => !signal.aborted)
+      const constructing = constructRestoreImage(this.deps, main, options, () => !signal.aborted)
+      // The Worker whose slot this needs may never leave. Nothing starts once the wake is cancelled.
+      if (constructing) await untilAborted(constructing, signal)
       signal.throwIfAborted()
       this.deps.main.publish(main, options, admission, posted, this.events, undefined, restore)
     } finally {

@@ -147,20 +147,27 @@ export interface ShellOptions extends GuestOptions {
   readonly runtime?: Pick<RuntimeOptions, "workers">
   /** Keep a preloaded Worker standing, which needs the Web Locks that Bun lacks. */
   readonly preload?: boolean
+  /** Counts the page's Workers and decides when each may start and leave. */
+  readonly quota?: RuntimeQuotaHarness
+  readonly onError?: (error: unknown) => void
 }
 
 async function openShell(
   wire: Wire,
   ledger: SharedMemoryLedger,
   options: ShellOptions,
-  preloads?: RuntimeQuotaHarness,
+  quota?: RuntimeQuotaHarness,
 ) {
   const [guest, peer] = await Promise.all([restoreGuest(options), lockPeer()])
+  const { clock, advance } = manualClock()
   const runtime = createRuntimeWith(
     { ...options.runtime, sharedMemory: platform, filesystem: { storage: "memory" } },
-    preloads && {
-      mainSpareClock: manualClock().clock,
-      mainSpareLocks: () => preloads.locks as unknown as LockManager,
+    {
+      ...(options.onError ? { onError: options.onError } : {}),
+      ...(options.preload && {
+        mainSpareClock: clock,
+        mainSpareLocks: () => quota!.locks as unknown as LockManager,
+      }),
     },
   )
   const start = async () => {
@@ -208,6 +215,8 @@ async function openShell(
       command,
       send,
       reply,
+      /** Moves the clock that ends an idle spare. */
+      advance,
       /** Resolves once this sleep's image is physically gone and its lane is back on the page. */
       async asleep(): Promise<void> {
         const target = ++slept
@@ -247,10 +256,10 @@ export function withRestoreShell(
 ): Promise<void> {
   return withIsolatedLedger(platform, async ({ ledger, fireAllReceipts }) => {
     const wire = new Wire()
-    const preloads = options.preload ? new RuntimeQuotaHarness() : undefined
-    const uninstall = preloads?.install()
+    const quota = options.quota ?? (options.preload ? new RuntimeQuotaHarness() : undefined)
+    const uninstall = quota?.install()
     const restore = swapGlobalWorker(watchedWorker(wire))
-    const { runtime, start } = await openShell(wire, ledger, options, preloads)
+    const { runtime, start } = await openShell(wire, ledger, options, quota)
     try {
       await run(await start(), fireAllReceipts)
     } finally {

@@ -1,4 +1,5 @@
 import type { SleepControl } from "../../../core/control/sleep.js"
+import { untilAborted } from "../../../core/control/until-aborted.js"
 import { CONTROL_GRANT_BYTES, CONTROL_GRANT_STATE_BYTES } from "../../../memory/control.js"
 import type { ProcessPlan, RuntimeReservations } from "../../../memory/reservations.js"
 import { runtimeBudgetBytes, watchReleasedCapacity } from "../../../memory/runtime-budget.js"
@@ -187,7 +188,8 @@ export class MainImageAdmissionGate {
 
   private async makeRoom(error: unknown, deadline: number, signal?: AbortSignal): Promise<void> {
     const idle = this.idleRoom?.(error)
-    if (idle) return idle
+    // A stopped Worker may never leave, and the process can end meanwhile.
+    if (idle) return signal ? untilAborted(idle, signal) : idle
     const wave = this.pressure.evict(victimCount(error), signal)
     if (wave) return wave
     if (
