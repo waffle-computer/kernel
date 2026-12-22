@@ -16,6 +16,7 @@ import { Kernel } from "./kernel/kernel.ts"
 import { KERNEL_BYTES } from "./kernel/layout.ts"
 import { GUESTS, PROGRAMS, WAFFLIFY } from "./places.ts"
 import { PROC_CASES } from "./proc-cases.ts"
+import { STARTER_CASES } from "./starter-cases.ts"
 import { SuspendHost } from "./suspend-host.ts"
 import { installImage, loadImage, type ProgramRow, SystemImage } from "./system-image.ts"
 import { VFORK_CASES } from "./vfork-cases.ts"
@@ -48,7 +49,7 @@ if (import.meta.main) {
   const lines: string[] = []
   const host = await boot(process.env.TRACE ? (line) => void lines.push(line) : undefined)
   const scripts = process.argv.slice(2)
-  const cases = scripts.length > 0 ? scripts.map((script) => [script, undefined, 0] as const) : CASES.concat(FILE_CASES, PROC_CASES, EXEC_CASES, VFORK_CASES)
+  const cases = scripts.length > 0 ? scripts.map((script) => [script, undefined, 0] as const) : CASES.concat(FILE_CASES, PROC_CASES, EXEC_CASES, VFORK_CASES, STARTER_CASES)
   let bad = 0
   for (const [script, out, status = 0] of cases) {
     const hang = setTimeout(() => {
