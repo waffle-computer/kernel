@@ -29,6 +29,8 @@ interface Written {
   readonly sums: Int32Array
 }
 
+const NOTHING: Written = { blocks: new Int32Array(0), sums: new Int32Array(0) }
+
 /**
  * The one owner of the disk. A commit takes every change since the last one as final states, so a file that came and
  * went between two commits costs nothing. Contents go to free blocks and stay there; the log only gets names, metadata
@@ -93,6 +95,8 @@ export class SharedDisk {
     if (w[Head.SYNC_ERRNO] !== 0) return this.answer(want)
     const copies = this.freeze()
     if (copies.length > 0 || this.batches.length > 0) this.save(copies)
+    // Only files without a name were closed: nothing on disk mentions them.
+    else if (this.cuts.length > 0) this.release(this.settle([], NOTHING))
     Atomics.store(w, Head.COMMITTING, 0)
     this.makeRoom()
     this.note()
@@ -116,9 +120,13 @@ export class SharedDisk {
     Atomics.store(this.w, Head.FULL, 0)
     this.retryMs = RETRY_MS
     // Only now does nothing on disk name these any more.
-    for (const block of freed) this.space.free(block)
+    this.release(freed)
     this.space.reserve = 2 + Math.ceil(this.log.length / SEGMENT)
     if (this.space.empty > this.space.reserve + Math.max(8, this.space.segments >> 1)) this.space.shrink()
+  }
+
+  private release(blocks: readonly number[]): void {
+    for (const block of blocks) this.space.free(block)
   }
 
   private write(copies: readonly Copy[]): Written {

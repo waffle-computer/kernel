@@ -53,7 +53,7 @@ test("a full disk keeps what it could not save, says so at every sync, and goes 
   // A crash now shows the last state that was saved.
   const crashed = volume(file.crashed(() => true))
   expect(holds(crashed.store, "/old-7", 32, 1)).toBe(true)
-  expect(crashed.store.stat(ROOT_INO, "/new-0", true, newStat())).toBe(-Errno.NOENT)
+  expect(crashed.store.stat(ROOT_INO, `/new-${made - 1}`, true, newStat())).toBe(-Errno.NOENT)
   // Deleting makes room, in the same file, and the next call that adds something finds it.
   for (let i = 10; i < 60; i++) expect(store.unlink(ROOT_INO, `/old-${i}`)).toBe(0)
   expect(put(store, "/after", 8, 3)).toBe(8 * PAGE)
@@ -118,8 +118,9 @@ test("damaged contents are an error, not wrong bytes", () => {
   first.store.sync()
   put(first.store, "/b", 1, 2)
   first.store.sync()
-  first.file.data[first.disk.places.block(2, 1) * PAGE + 100]! ^= 1
-  const { store } = volume(first.file.crashed(() => true))
+  const damaged = first.file.crashed(() => true)
+  damaged.data[first.disk.places.block(2, 1) * PAGE + 100]! ^= 1
+  const { store } = volume(damaged)
   const h = store.open(ROOT_INO, "/a", OpenFlag.READ, 0)
   expect(store.read(h, new Uint8Array(2 * PAGE), 0)).toBe(-Errno.IO)
   expect(holds(store, "/b", 1, 2)).toBe(true)
@@ -129,9 +130,16 @@ test("a mount refuses a volume whose first blocks are damaged", () => {
   const { store, file } = volume()
   put(store, "/a", 1, 1)
   store.sync()
-  file.data[4 * 3]! ^= 1
-  file.data[PAGE + 4 * 3]! ^= 1
-  expect(() => volume(file.crashed(() => true))).toThrow("damaged")
+  const damaged = file.crashed(() => true)
+  damaged.data[4 * 3]! ^= 1
+  damaged.data[PAGE + 4 * 3]! ^= 1
+  let message = ""
+  try {
+    volume(damaged)
+  } catch (error) {
+    message = (error as Error).message
+  }
+  expect(message).toContain("damaged")
 })
 
 test("when the disk Worker is gone, waiting ends with an error and memory can still be read", () => {

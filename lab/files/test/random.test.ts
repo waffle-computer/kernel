@@ -27,7 +27,7 @@ function volume(file: MemoryFile, sizes: Sizes): Volume {
   const at = layoutOf(sizes)
   const memory = new SharedArrayBuffer(at.bytes)
   const disk = openVolume(memory, at, 9, file)
-  disk.checkpointAt = 1 << 16
+  disk.checkpointAt = 1 << 13
   const store = new SharedStore(memory, at, 1)
   store.onSync = () => disk.commit()
   store.loader = { load: (ino, first, count) => disk.load(ino, first, count) }
@@ -114,11 +114,29 @@ test.each(SEEDS)("the shared store answers as the tree does, seed %p, %p", (seed
     }
     const errno = work()
     file.flush = flush
-    expect(checkDisk(store, disk)).toEqual([])
+    expect(checkDisk(store, disk, hogged.length)).toEqual([])
     if (errno === 0) saved = now
     else failedCommits++
     if (crashes < 1200 && r(8) === 0) crash(file, now)
     return errno
+  }
+  /** Let the volume's file grow no more and take nearly all blocks it has free, or end that. */
+  const hogged: number[] = []
+  const toggleRoom = ({ disk: { space }, file }: Volume): void => {
+    if (file.limit !== Infinity) {
+      file.limit = Infinity
+      for (const block of hogged.splice(0)) space.free(block)
+      return
+    }
+    file.limit = file.data.length
+    try {
+      for (;;) {
+        const run = space.take(256)
+        for (let i = 0; i < run.count; i++) hogged.push(run.block + i)
+      }
+    } catch {
+      for (const block of hogged.splice(0, r(60))) space.free(block)
+    }
   }
   if (opened) {
     // A write that finds no free page commits by itself, with the state from before that write.
@@ -177,7 +195,7 @@ test.each(SEEDS)("the shared store answers as the tree does, seed %p, %p", (seed
       case 14: if (h) { if (r(2) === 0) both(`truncate ${at}`, (s, k) => s.truncate(h[k]!, at)); else both("flock", (s, k) => s.flock(h[k]!, [LockKind.SHARED, LockKind.EXCLUSIVE, LockKind.UNLOCK][at % 3]!)) } break
     }
     if (open.length > 20) { const o = open.shift()!; both("close", (s, k) => s.close(o[k]!)) }
-    if (opened && kind === Kind.FULL && r(150) === 0) opened.file.limit = opened.file.limit === Infinity ? opened.file.data.length : Infinity
+    if (opened && kind === Kind.FULL && r(150) === 0) toggleRoom(opened)
     if (opened && r(40) === 0) {
       const errno = saving(opened, () => opened.disk.commit())
       if (kind === Kind.DURABLE || opened.file.limit === Infinity) expect(errno).toBe(0)
@@ -189,7 +207,7 @@ test.each(SEEDS)("the shared store answers as the tree does, seed %p, %p", (seed
       expect(picture(store)).toBe(picture(tree))
     }
   }
-  if (opened) opened.file.limit = Infinity
+  if (opened && opened.file.limit !== Infinity) toggleRoom(opened)
   for (const h of open) both("close", (s, k) => s.close(h[k]!))
   expect(check(store)).toEqual([])
   if (!opened) return

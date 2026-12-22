@@ -157,8 +157,11 @@ function inspect(store: SharedStore): string[] {
   return bad
 }
 
-/** Every broken rule between memory, the disk Worker's own tables and the space it calls free. Only between commits. */
-export function checkDisk(store: SharedStore, disk: SharedDisk): string[] {
+/**
+ * Every broken rule between memory, the disk Worker's own tables and the space it calls free. Only between commits.
+ * `others` counts blocks that a test has taken for itself.
+ */
+export function checkDisk(store: SharedStore, disk: SharedDisk, others = 0): string[] {
   const { w, at } = store
   const bad: string[] = []
   const say = (text: string): void => void (bad.length < 20 && bad.push(text))
@@ -173,7 +176,7 @@ export function checkDisk(store: SharedStore, disk: SharedDisk): string[] {
       if (slot !== 0 && w[slot]! < 0 && w[slot] !== -block) say(`page ${index} of ${ino} is at ${-w[slot]!}, saved at ${block}`)
     })
   }
-  if (disk.space.contents !== owners.size + ROOT_BLOCKS) say(`${disk.space.contents} blocks in use, files have ${owners.size}`)
+  if (disk.space.contents !== owners.size + ROOT_BLOCKS + others) say(`${disk.space.contents} blocks in use, files have ${owners.size}`)
   const logs = disk.logSegments()
   for (const block of owners.keys()) if (logs.has(Math.floor(block / SEGMENT_BLOCKS))) say(`block ${block} lies in a log`)
   if (disk.space.logs !== logs.size) say(`${disk.space.logs} segments with logs, want ${logs.size}`)

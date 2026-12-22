@@ -4,50 +4,110 @@ import type { Layout } from "../shared/layout.ts"
 import { SharedStore } from "../shared/shared-store.ts"
 import { OpenFlag, ROOT_INO } from "../store.ts"
 import { must } from "../tree-input.ts"
+import { summary } from "./stats.ts"
 
-export interface VolumeOrder { memory: SharedArrayBuffer; at: Layout; owner: number; files: number; /** Write every file this often; 0 only reads. */ rounds: number; expected: number }
-const FILE = 1 << 20
+/** The files of a volume: `count` of them, `words` long, `perDirectory` in each directory. */
+export interface Shape { count: number; words: number; perDirectory: number }
+export const Task = { FILL: "fill", PULSE: "pulse", SYNCS: "syncs", VERIFY: "verify" } as const
+export interface VolumeOrder { task: (typeof Task)[keyof typeof Task]; memory: SharedArrayBuffer; at: Layout; owner: number; shape: Shape; /** The round that wrote what is there. */ round: number; stop: SharedArrayBuffer }
 
-/** Each file's bytes follow from its number and the round that wrote it. */
-function fill(bytes: Uint8Array, file: number, round: number): Uint8Array {
-  for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 31 + (i >> 12) + file * 7 + round) & 255
-  return bytes
+const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
+const pathOf = (shape: Shape, file: number): string => `/d${Math.floor(file / shape.perDirectory)}/f${file}`
+/** Each file's words follow from its number and the round that wrote it. */
+function fill(words: Int32Array, file: number, round: number): void {
+  const seed = Math.imul(file + 1, 0x9e3779b1) ^ round
+  for (let i = 0; i < words.length; i++) words[i] = Math.imul(i ^ seed, 0x85ebca77)
 }
 
-function run(order: VolumeOrder): unknown {
-  const store = new SharedStore(order.memory, order.at, order.owner)
-  store.onSync = () => store.waitSync(store.askSync())
-  store.loader = { load: (ino, first, count) => askLoad(store.w, store.owner, ino, first, count) }
-  const bytes = new Uint8Array(FILE)
-  const open = (i: number, flags: number): number => must(store.open(ROOT_INO, `/f${i}`, flags, 0o644), "open")
-  let longestWrite = 0
-  for (let round = 1; round <= order.rounds; round++) {
-    for (let i = 0; i < order.files; i++) {
-      const h = open(i, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ)
-      fill(bytes, i, round)
-      const t = performance.now()
-      if (must(store.write(h, bytes, 0), "write") !== FILE) throw new Error("short write")
-      longestWrite = Math.max(longestWrite, performance.now() - t)
-      store.close(h)
-    }
-    must(store.sync(), "sync")
-  }
-  // Every byte, from the log wherever it left memory.
-  const want = new Uint8Array(FILE)
+function fillVolume(store: SharedStore, { shape, round }: VolumeOrder): unknown {
+  const words = new Int32Array(shape.words)
+  const bytes = new Uint8Array(words.buffer)
+  const waits: number[] = []
   const started = performance.now()
-  for (let i = 0; i < order.files; i++) {
-    const h = open(i, OpenFlag.READ)
-    if (must(store.read(h, bytes, 0), "read") !== FILE) throw new Error(`file ${i} is short`)
-    fill(want, i, order.expected)
-    if (bytes.some((b, k) => b !== want[k])) throw new Error(`file ${i} has wrong bytes`)
+  for (let file = 0; file < shape.count; file++) {
+    if (round === 1 && file % shape.perDirectory === 0) must(store.mkdir(ROOT_INO, `/d${file / shape.perDirectory}`, 0o755), "mkdir")
+    fill(words, file, round)
+    const t = performance.now()
+    const h = must(store.open(ROOT_INO, pathOf(shape, file), NEW, 0o644), "open")
+    if (must(store.write(h, bytes, 0), "write") !== bytes.length) throw new Error("short write")
+    store.close(h)
+    waits.push(performance.now() - t)
+  }
+  const t = performance.now()
+  must(store.sync(), "sync")
+  return { fillMs: performance.now() - started, lastSyncMs: performance.now() - t, writeOneFileMs: summary(waits) }
+}
+
+/** A second program that changes something small five thousand times a second, and notes how long each change took. */
+function pulse(store: SharedStore, { stop }: VolumeOrder): unknown {
+  const ended = new Int32Array(stop)
+  const nap = new Int32Array(new SharedArrayBuffer(4))
+  const h = must(store.open(ROOT_INO, "/pulse", NEW, 0o644), "open")
+  const bytes = new Uint8Array(100)
+  const waits: number[] = []
+  const kinds = [
+    (i: number) => store.write(h, bytes, (i * 100) % 40_000),
+    (i: number) => store.utimes(h, NaN, i),
+    () => store.close(must(store.open(ROOT_INO, "/pulse-new", NEW, 0o644), "open")),
+    () => store.unlink(ROOT_INO, "/pulse-new"),
+  ]
+  for (let i = 0; Atomics.load(ended, 0) === 0; i++) {
+    const t = performance.now()
+    must(kinds[i % kinds.length]!(i), "a small change")
+    waits.push(performance.now() - t)
+    Atomics.wait(nap, 0, 0, 0.2)
+  }
+  store.close(h)
+  const longest = waits.toSorted((a, b) => b - a).slice(0, 8)
+  return { changeMs: summary(waits), longest, overOneMs: waits.filter((ms) => ms > 1).length }
+}
+
+function syncs(store: SharedStore, { shape }: VolumeOrder): unknown {
+  const changes: number[] = []
+  const times: number[] = []
+  // The words that are there already, so that `verify` still finds what `fill` wrote.
+  const same = new Uint8Array(100)
+  for (let i = 0; i < 60; i++) {
+    const file = (i * 7919) % shape.count
+    const t0 = performance.now()
+    const h = must(store.open(ROOT_INO, pathOf(shape, file), OpenFlag.READ | OpenFlag.WRITE, 0), "open")
+    must(store.read(h, same, 200), "read")
+    if (must(store.write(h, same, 200), "write") !== same.length) throw new Error("short write")
+    const t1 = performance.now()
+    must(store.sync(), "sync")
+    times.push(performance.now() - t1)
+    changes.push(t1 - t0)
     store.close(h)
   }
-  return { longestWrite, checkedMs: performance.now() - started }
+  return { changeOneFileMs: summary(changes), syncMs: summary(times) }
 }
 
+function verify(store: SharedStore, { shape, round }: VolumeOrder): unknown {
+  const words = new Int32Array(shape.words)
+  const want = new Int32Array(shape.words)
+  const bytes = new Uint8Array(words.buffer)
+  const started = performance.now()
+  let reading = 0
+  for (let file = 0; file < shape.count; file++) {
+    const t = performance.now()
+    const h = must(store.open(ROOT_INO, pathOf(shape, file), OpenFlag.READ, 0), "open")
+    if (must(store.read(h, bytes, 0), "read") !== bytes.length) throw new Error(`file ${file} is short`)
+    store.close(h)
+    reading += performance.now() - t
+    fill(want, file, round)
+    for (let i = 0; i < want.length; i++) if (words[i] !== want[i]) throw new Error(`file ${file} differs at word ${i}`)
+  }
+  return { verifiedMs: performance.now() - started, readingMs: reading }
+}
+
+const TASKS = { [Task.FILL]: fillVolume, [Task.PULSE]: pulse, [Task.SYNCS]: syncs, [Task.VERIFY]: verify }
 addEventListener("message", (event: MessageEvent<VolumeOrder>) => {
+  const { memory, at, owner, task } = event.data
   try {
-    postMessage({ ok: run(event.data) })
+    const store = new SharedStore(memory, at, owner)
+    store.onSync = () => store.waitSync(store.askSync())
+    store.loader = { load: (ino, first, count) => askLoad(store.w, store.owner, ino, first, count) }
+    postMessage({ ok: TASKS[task](store, event.data) })
   } catch (error) {
     postMessage({ error: String((error as Error).stack ?? error) })
   }

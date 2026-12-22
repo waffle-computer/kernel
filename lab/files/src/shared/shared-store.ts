@@ -811,11 +811,13 @@ export class SharedStore implements Store {
   }
 
   write(handle: number, from: Uint8Array, position: number): number {
-    if (from.length <= STEP_PAGES * PAGE) return this.writeWithRoom(handle, from, position)
+    // A quarter of the pages can be made free at any time, so one change must do with half of that.
+    const most = Math.min(STEP_PAGES, this.at.pages >> 3) * PAGE
+    if (from.length <= most) return this.writeWithRoom(handle, from, position)
     // As today, a very long write is several changes. A kill can leave a prefix of it.
     let done = 0
     while (done < from.length) {
-      const n = this.writeWithRoom(handle, from.subarray(done, done + STEP_PAGES * PAGE), position < 0 ? -1 : position + done)
+      const n = this.writeWithRoom(handle, from.subarray(done, done + most), position < 0 ? -1 : position + done)
       if (n < 0) return done > 0 ? done : n
       done += n
     }

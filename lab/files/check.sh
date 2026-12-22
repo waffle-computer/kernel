@@ -27,6 +27,7 @@ engines=
 [[ $1 == browsers ]] && engines=${2:-chromium firefox webkit}
 for engine in $engines; do
   bun run.ts --page crash --engines "$engine" --timeout-s 110 --out out --label "${LABEL:-x64}" > "out/crash-$engine.txt" 2>&1 & job[crash-$engine]=$!
+  bun run.ts --page lost --engines "$engine" --timeout-s 110 --out out --label "${LABEL:-x64}" > "out/lost-$engine.txt" 2>&1 & job[lost-$engine]=$!
   bun kill-browser.ts "$engine" 6 out > "out/kill-$engine.txt" 2>&1 & job[kill-$engine]=$!
   bun run.ts --page race --engines "$engine" --timeout-s 110 --out out --label "${LABEL:-x64}" > "out/race-$engine.txt" 2>&1 & job[race-$engine]=$!
 done

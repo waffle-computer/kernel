@@ -4,8 +4,8 @@ import { holdDisk } from "../shared/disk-watch.ts"
 import type { Layout } from "../shared/layout.ts"
 import type { DiskFile } from "../shared/space.ts"
 import { openVolume } from "../shared/volume.ts"
+import { DISK_OWNER } from "./owners.ts"
 
-export const DISK_OWNER = 1
 export interface DiskOrder { memory: SharedArrayBuffer; at: Layout; name: string; checkpointAt?: number }
 interface Openable { createSyncAccessHandle(): Promise<DiskFile> }
 /** A Worker that was just stopped may hold the file a moment longer. */
