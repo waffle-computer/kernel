@@ -190,3 +190,15 @@ test("a port counts for its holder until either side closes or dies", async () =
     [0, 0],
   ])
 })
+
+test("an error in the handler of a port that moved is its receiver's", async () => {
+  const { violation } = await simulate(async (world) => {
+    const { sender, receiver, port } = await connect(world)
+    const channel = await world.call(sender, "send", (exports) => exports.sendPort(port))
+    await settle(world, receiver)
+    await world.call(receiver, "break", (exports) => exports.breakMoved())
+    await world.call(sender, "post", (exports) => exports.post(channel, "hello"))
+    await settle(world, receiver)
+  })
+  expect(violation?.cause).toBe("receiver: Error: the handler broke")
+})

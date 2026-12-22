@@ -104,7 +104,7 @@ class Endpoint {
     this.scheduled.shift()
     adoptPorts(message, this.owner!)
     const ports = message.ports as readonly unknown[] as MessagePort[]
-    this.holder?.dispatchEvent(new SimMessageEvent("message", { data: message.value, ports }))
+    this.holder?.receive(new SimMessageEvent("message", { data: message.value, ports }))
   }
 }
 
@@ -124,7 +124,6 @@ export class SimMessagePort extends TransferablePort {
     super()
     if (key !== PORT_KEY) throw new TypeError("Illegal constructor")
     if (endpoint) this.hold(endpoint)
-    this.addEventListener("message", (event) => this.handler?.(event as SimMessageEvent))
   }
 
   get attached(): boolean {
@@ -163,6 +162,15 @@ export class SimMessagePort extends TransferablePort {
 
   start(): void {
     this.endpoint?.enable()
+  }
+
+  /**
+   * Calls the handler itself. As a listener it would run for the actor that made this object, which
+   * for a port that moved is the sender, and its errors would count as the sender's.
+   */
+  receive(event: SimMessageEvent): void {
+    this.handler?.(event)
+    this.dispatchEvent(event)
   }
 
   close(): void {

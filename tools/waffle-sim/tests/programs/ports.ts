@@ -79,3 +79,17 @@ export function sendBuffer(port: MessagePort): number {
 export function messages(): readonly unknown[] {
   return received
 }
+
+/** Send one end of a new channel, and keep the other. */
+export function sendPort(port: MessagePort): MessagePort {
+  const channel = new MessageChannel()
+  port.postMessage("a port", [channel.port2])
+  return channel.port1
+}
+
+/** From now on the port that arrived last fails on every message. */
+export function breakMoved(): void {
+  ports.at(-1)!.onmessage = () => {
+    throw new Error("the handler broke")
+  }
+}
