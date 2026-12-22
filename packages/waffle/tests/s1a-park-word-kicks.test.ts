@@ -232,7 +232,6 @@ function makeFakeOwnerFixture(reservations: RuntimeReservations, workerFactory: 
     ownerEpoch: 1,
     sab: new SharedArrayBuffer(LANE_TOTAL_BYTES),
     slotTable: new SharedArrayBuffer(81920),
-    ownerStates: new SharedArrayBuffer(4),
     sections: new SharedArrayBuffer(4),
     revocations: [new SharedArrayBuffer(4)],
     allocator: new SharedArrayBuffer(4),

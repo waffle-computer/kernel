@@ -7,7 +7,6 @@ import type { CallerContext } from "../../vfs/types.js"
 import {
   allocateVfsIdentity,
   createIdentityAllocator,
-  createOwnerStatesBuffer,
   createProcessVfsIdentity,
   revokeVfsIdentity,
   wakeVfsLaneLost,
@@ -21,7 +20,6 @@ export function createTestIdentity(parent?: VfsIdentity): VfsIdentity {
     allocator: createIdentityAllocator(),
     ownerEpoch: 1,
     rootRevocation: new SharedArrayBuffer(4),
-    ownerStates: createOwnerStatesBuffer(),
   })
 }
 

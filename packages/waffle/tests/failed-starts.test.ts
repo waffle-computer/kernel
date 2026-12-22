@@ -1,0 +1,365 @@
+import { afterEach, expect, test } from "bun:test"
+import { EACCES, ECANCELED, ENOENT, ENOEXEC, ENOMEM, SUCCESS } from "../core/control/errno.js"
+import type { Runtime } from "../index.js"
+import { BrowserProcessBroker } from "../browser/process-broker.js"
+import type { BrowserProcessBrokerOptions } from "../browser/process-broker/contracts.js"
+import { runtimeKernelWorker } from "../browser/shared-fs.js"
+import { bytes as byteCount, declareSharedMemoryPlatform } from "../memory/reservations.js"
+import { Signal, WaitIdOptions, WaitIdType } from "../proc/types.js"
+import { compileWat } from "./fixtures/preview1-runtime.js"
+import { eventually } from "./fixtures/relay-lanes.js"
+import { retainedEntries } from "./fixtures/retained-entries.js"
+import { kernelWorkerClass, type KernelWorkerFake } from "./fixtures/runtime-kernel-worker.js"
+import {
+  answer,
+  awaitWord,
+  bytes,
+  DONE,
+  GO,
+  keep,
+  MAIN_FILESTAT,
+  MAIN_READY,
+  PATHS,
+  pathSize,
+  READY,
+  set,
+  spawnThread,
+  threaded,
+  THREAD_FILESTAT,
+} from "./fixtures/sibling-guests.js"
+import { ThreadedProgram, type ThreadedCommand } from "./fixtures/threaded-program.js"
+import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
+import { InProcessOwnerWorker } from "./owner-page-helpers.js"
+import { ThreadImageWorkers } from "./threads-runtime-images.js"
+import { IdentityCounter } from "../vfs/transport/lane-layout.js"
+
+// A program may fail to start a command as often as it likes: the parent keeps its filesystem,
+// sees every failure's own errno, can still start a command that exists, and nothing of a failed
+// start stays in the page, the process owner or the filesystem kernel.
+
+const HANG_MS = 120_000
+/** Well over the 4,096 startup receipts one parent may hold, and over 4,096 filesystem lanes. */
+const MANY_STARTS = 4_640
+/** Starts in flight together. */
+const BATCH = 16
+/** Lanes until a table of 4,096 owner slots came back to the first one. */
+const FORMER_OWNER_SLOTS = 4_095
+const SUCCESSFUL_STARTS = 2 * BATCH
+
+const REQUEST = 3072
+const PIDS = 4096
+const POLL = 4608
+const WAIT = 4672
+const POLL_CHILD_START = 6
+const CHILD_EXIT = 7
+const PROGRAM = "/bin/child"
+const MISSING = "/bin/missing"
+
+/** Slots the guest answers in. */
+const Answer = {
+  UNEXPECTED: 0,
+  LAST_STATUS: 1,
+  THREAD_PATH: 2,
+  FINAL_START: 3,
+  FINAL_EXIT: 4,
+} as const
+/** The page answers main's pause with its number here. */
+const RESUME = 84
+/** Starts in each round of a test that counts what they leave. */
+const ROUND_STARTS = 4 * BATCH
+const BUDGET_BYTES = 512 * 1024 * 1024
+/** How long the page's and the owner's cleanup gets to come to rest. */
+const SETTLE_MS = 20
+
+interface Start {
+  readonly executable: string
+  /** What `start_status` may answer once the start settled. */
+  readonly statuses: readonly number[]
+  readonly kill?: boolean
+}
+
+const request = (executable: string) =>
+  JSON.stringify({
+    executable,
+    argv: [executable],
+    env: {},
+    cwd: "/",
+    job: -1,
+    exactDescriptors: true,
+    observeStart: true,
+  })
+
+const IMPORTS = `
+  (import "runtime_proc" "kill" (func $kill (param i32 i32) (result i32)))
+  (import "runtime_proc" "start_status" (func $start_status (param i32) (result i32)))
+  (import "runtime_proc" "release_start_status" (func $release_start_status (param i32) (result i32)))
+  (import "runtime_proc" "poll" (func $poll (param i32 i32 i32 i32) (result i32)))`
+
+/** `$starts` makes `$count` starts, collects each as libc does, and counts unexpected answers. */
+function declarations({ executable, statuses, kill }: Start): string {
+  const expected = statuses.map(
+    (status) => `(br_if $as_expected (i32.eq (local.get $status) (i32.const ${status})))`,
+  )
+  const pid = `(i32.load (i32.add (i32.const ${PIDS}) (i32.shl (local.get $at) (i32.const 2))))`
+  return `
+    (func $settled (param $pid i32) (result i32) (local $status i32)
+      (loop $again
+        (local.set $status (call $start_status (local.get $pid)))
+        (if (i32.eq (local.get $status) (i32.const -6)) (then
+          (i32.store (i32.const ${POLL}) (i32.const ${POLL_CHILD_START}))
+          (i32.store (i32.const ${POLL + 4}) (local.get $pid))
+          (i64.store (i32.const ${POLL + 8}) (i64.const 0))
+          (drop (call $poll (i32.const ${POLL}) (i32.const 1) (i32.const -1) (i32.const ${POLL + 16})))
+          (br $again))))
+      (drop (call $release_start_status (local.get $pid)))
+      (drop (call $waitid (i32.const ${WaitIdType.P_PID}) (local.get $pid) (i32.const ${WaitIdOptions.WEXITED}) (i32.const ${WAIT})))
+      (local.get $status))
+    (func $pause (param $number i32) (local $seen i32)
+      (i32.atomic.store (i32.const ${MAIN_READY}) (local.get $number))
+      (block $resumed (loop $again
+        (local.set $seen (i32.atomic.load (i32.const ${RESUME})))
+        (br_if $resumed (i32.eq (local.get $seen) (local.get $number)))
+        (drop (memory.atomic.wait32 (i32.const ${RESUME}) (local.get $seen) (i64.const -1)))
+        (br $again))))
+    (func $check (param $status i32)
+      (i32.store (i32.const ${answer(Answer.LAST_STATUS)}) (local.get $status))
+      (block $as_expected
+        ${expected.join("\n")}
+        (i32.store (i32.const ${answer(Answer.UNEXPECTED)})
+          (i32.add (i32.load (i32.const ${answer(Answer.UNEXPECTED)})) (i32.const 1)))))
+    (func $starts (param $count i32) (local $at i32)
+      (loop $batch
+        (local.set $at (i32.const 0))
+        (loop $start
+          (i32.store (i32.add (i32.const ${PIDS}) (i32.shl (local.get $at) (i32.const 2)))
+            (call $spawn (i32.const ${REQUEST}) (i32.const ${request(executable).length})))
+          ${kill ? `(drop (call $kill ${pid} (i32.const ${Signal.SIGKILL})))` : ""}
+          (local.set $at (i32.add (local.get $at) (i32.const 1)))
+          (br_if $start (i32.lt_u (local.get $at) (i32.const ${BATCH}))))
+        (local.set $at (i32.const 0))
+        (loop $collect
+          (call $check (call $settled ${pid}))
+          (local.set $at (i32.add (local.get $at) (i32.const 1)))
+          (br_if $collect (i32.lt_u (local.get $at) (i32.const ${BATCH}))))
+        (if ${pathSize(PATHS, PROGRAM.length, MAIN_FILESTAT)} (then unreachable))
+        (local.set $count (i32.sub (local.get $count) (i32.const ${BATCH})))
+        (br_if $batch (i32.gt_s (local.get $count) (i32.const 0)))))`
+}
+
+/** Main stops here until the page resumes it. */
+const pause = (number: number) => `(call $pause (i32.const ${number}))`
+const startMany = (count: number) => `(call $starts (i32.const ${count}))`
+
+/** Start the program that exists, and keep how its start and its run ended. */
+const finalStart = `
+  ${bytes(REQUEST, request(PROGRAM))}
+  ${keep(Answer.FINAL_START, `(call $settled (call $spawn (i32.const ${REQUEST}) (i32.const ${request(PROGRAM).length})))`)}
+  ${keep(Answer.FINAL_EXIT, `(i32.load (i32.const ${WAIT + 8}))`)}`
+
+/** Waits beside main's starts, then uses the filesystem itself. */
+const THREAD = `
+  ${set(READY)}
+  ${awaitWord(GO)}
+  ${keep(Answer.THREAD_PATH, pathSize(PATHS, PROGRAM.length, THREAD_FILESTAT))}`
+const START_THREAD = `${spawnThread()} ${awaitWord(READY)}`
+const JOIN_THREAD = `${set(GO)} ${awaitWord(DONE)}`
+
+const exits = (code: number) =>
+  compileWat(
+    "failed-starts-child",
+    `(module
+      (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
+      (memory (export "memory") 1)
+      (func (export "_start") (call $proc_exit (i32.const ${code}))))`,
+  )
+
+const program = new ThreadedProgram()
+let restore: (() => void) | undefined
+afterEach(async () => {
+  await program.dispose()
+  restore?.()
+  restore = undefined
+})
+useGlobalWorkerRestore(afterEach)
+
+function guest(start: Start, main: string): Promise<Uint8Array<ArrayBuffer>> {
+  const setup = [bytes(PATHS, PROGRAM), bytes(REQUEST, request(start.executable))].join("\n")
+  return threaded(`${setup}\n${main}`, THREAD, IMPORTS, declarations(start))
+}
+
+async function launch(
+  start: Start,
+  main: string,
+  options: Parameters<typeof program.start>[1] = {},
+  prepare?: (runtime: Runtime) => Promise<void>,
+) {
+  const workers = new ThreadImageWorkers()
+  restore = workers.install()
+  const child: PackageProgram = { path: PROGRAM, source: () => exits(CHILD_EXIT) }
+  const runtime = await program.install(
+    await guest(start, main),
+    { filesystem: { storage: "memory" }, ...options },
+    [child],
+  )
+  await prepare?.(runtime)
+  return { workers, runtime, command: runtime.spawn("/bin/threaded", []) }
+}
+
+async function answers(workers: ThreadImageWorkers, command: ThreadedCommand) {
+  const { exit } = await program.settled(command)
+  const word = (slot: number) => workers.word(answer(slot))
+  return {
+    exit,
+    unexpected: word(Answer.UNEXPECTED),
+    threadPath: word(Answer.THREAD_PATH),
+    finalStart: word(Answer.FINAL_START),
+    finalExit: word(Answer.FINAL_EXIT),
+  }
+}
+
+/** Run `main` to its end and return its exit and its answers. */
+async function finish(start: Start, main: string) {
+  const { workers, command } = await launch(start, main)
+  return answers(workers, command)
+}
+
+const paused = (workers: ThreadImageWorkers, number: number) =>
+  eventually(() => workers.memories.size === 1 && workers.word(MAIN_READY) === number, true)
+
+/** Files in `/bin` that fail to start, each for its own reason. */
+async function addUnrunnable({ filesystem }: Runtime): Promise<void> {
+  const big = `(module (import "env" "memory" (memory 1 65536 shared)) (func (export "_start")))`
+  await filesystem.writeFile("/bin/plain", await exits(0), { mode: 0o644 })
+  await filesystem.writeFile("/bin/text", new TextEncoder().encode("not a program"), {
+    mode: 0o755,
+  })
+  await filesystem.writeFile("/bin/big", await compileWat("big", big), { mode: 0o755 })
+}
+
+/** The retained entries once two reads in a row agree: cleanup finishes after a start's answer. */
+async function settledEntries(entries: () => Record<string, number>) {
+  let last = entries()
+  for (let turn = 0; turn < 200; turn++) {
+    await Bun.sleep(SETTLE_MS)
+    const next = entries()
+    if (Bun.deepEquals(next, last)) return next
+    last = next
+  }
+  return last
+}
+
+const EXPECTED = {
+  exit: { kind: "exited", code: 0, status: 0 },
+  unexpected: 0,
+  threadPath: SUCCESS,
+  finalStart: SUCCESS,
+  finalExit: CHILD_EXIT,
+}
+const missing: Start = { executable: MISSING, statuses: [ENOENT] }
+
+test(
+  "a command starts after thousands of failed starts",
+  async () => {
+    expect(await finish(missing, `${startMany(MANY_STARTS)} ${finalStart}`)).toEqual(EXPECTED)
+  },
+  HANG_MS,
+)
+
+test(
+  "a command starts after thousands of failed starts beside a thread",
+  async () => {
+    const main = `${START_THREAD} ${startMany(MANY_STARTS)} ${JOIN_THREAD} ${finalStart}`
+    expect(await finish(missing, main)).toEqual(EXPECTED)
+  },
+  HANG_MS,
+)
+
+test(
+  "successful starts leave their parent's filesystem alone however many lanes they take",
+  async () => {
+    const starts: Start = { executable: PROGRAM, statuses: [SUCCESS] }
+    const main = `${pause(1)} ${startMany(SUCCESSFUL_STARTS)} ${finalStart}`
+    const { workers, command, runtime } = await launch(starts, main)
+    await paused(workers, 1)
+    // Stand for the lanes of earlier children: the next starts take the numbers a table of 4,096
+    // owner slots gave this running process.
+    const lanes = new Int32Array(runtime.filesystem.createIdentity().allocator)
+    Atomics.add(lanes, IdentityCounter.NEXT_LANE_ID, FORMER_OWNER_SLOTS - BATCH)
+    workers.signal(RESUME, 1)
+    expect(await answers(workers, command)).toEqual(EXPECTED)
+  },
+  HANG_MS,
+)
+
+/** The page's broker state, the owner service and the filesystem kernel, all in this realm. */
+function inspectable() {
+  const owners: InProcessOwnerWorker[] = []
+  const kernels: KernelWorkerFake[] = []
+  const brokers: BrowserProcessBroker[] = []
+  const Kernel = kernelWorkerClass()
+  const options = {
+    sharedMemory: declareSharedMemoryPlatform({
+      kind: "bounded",
+      budgetBytes: byteCount(BUDGET_BYTES),
+      counts: { fixedBuffer: true, sharedMemory: true, privateMemory: true },
+    }),
+    workers: {
+      fs: runtimeKernelWorker(() => {
+        const kernel = new Kernel()
+        kernels.push(kernel)
+        return kernel as unknown as Worker
+      }),
+      processOwner: () => {
+        const owner = new InProcessOwnerWorker()
+        owners.push(owner)
+        return owner as unknown as Worker
+      },
+    },
+    processHost: (host: BrowserProcessBrokerOptions) => {
+      const broker = new BrowserProcessBroker(host)
+      brokers.push(broker)
+      return broker
+    },
+  }
+  const entries = () =>
+    retainedEntries({ broker: brokers[0]!, owner: owners[0]!.service, kernel: kernels[0]!.kernel })
+  return { options, entries }
+}
+
+const LEAK_PATHS: Readonly<Record<string, Start>> = {
+  "a missing file": missing,
+  "a file without execute permission": { executable: "/bin/plain", statuses: [EACCES] },
+  "a file that is not a program": { executable: "/bin/text", statuses: [ENOEXEC] },
+  "a program too big for memory": { executable: "/bin/big", statuses: [ENOMEM] },
+  "a start cancelled by a signal": {
+    executable: PROGRAM,
+    statuses: [-ECANCELED, SUCCESS],
+    kill: true,
+  },
+  "a successful start": { executable: PROGRAM, statuses: [SUCCESS] },
+}
+
+for (const [name, start] of Object.entries(LEAK_PATHS))
+  test(
+    `${name} leaves nothing behind`,
+    async () => {
+      const { options, entries } = inspectable()
+      const round = startMany(ROUND_STARTS)
+      const main = `${round} ${pause(1)} ${round} ${round} ${pause(2)} ${finalStart}`
+      const { workers, command, runtime } = await launch(start, main, options, addUnrunnable)
+      await paused(workers, 1)
+      const before = await settledEntries(entries)
+      const charged = () => {
+        const { reservedBytes, awaitingReleaseBytes } = runtime.sharedMemory.snapshot()
+        return reservedBytes - awaitingReleaseBytes
+      }
+      const chargedBefore = charged()
+      workers.signal(RESUME, 1)
+      await paused(workers, 2)
+      expect(await settledEntries(entries)).toEqual(before)
+      expect(charged()).toBe(chargedBefore)
+      workers.signal(RESUME, 2)
+      expect(await answers(workers, command)).toEqual(EXPECTED)
+    },
+    HANG_MS,
+  )

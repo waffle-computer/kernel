@@ -21,13 +21,16 @@ import {
   VFS_CELL_BYTES,
   VFS_IDENTITY_COUNTER_BYTES,
   VFS_LANE_BYTES,
-  VFS_OWNER_STATES_BYTES,
   VFS_SLOT_TABLE_BYTES,
   allocateVfsIdentity,
   createIdentityAllocator,
+  createSiblingVfsIdentity,
+  isVfsIdentityRevoked,
+  revokeVfsIdentity,
   VfsBacking,
   type VfsIdentity,
 } from "../vfs/runtime-bridge.js"
+import { IdentityCounter } from "../vfs/transport/lane-layout.js"
 import { FilesystemBuffers } from "../browser/shared-fs-lanes.js"
 import { registerSendOrThrowPost } from "../core/worker-post.js"
 import { kernelInitSent, VfsWorkerHostClient } from "../vfs/worker/host-client.js"
@@ -310,11 +313,10 @@ test("meminfo subscriptions belong to individual filesystems sharing one handle"
   expect(reservations.snapshot().reservedBytes).toBe(0)
 })
 
-test("a page filesystem charges its counter, owner states and identity cells, and releases them", async () => {
+test("a page filesystem charges its counter and identity cells, and releases them", async () => {
   const { reservations, fs, dispose, collect } = await boundedFilesystem()
   const root = fs.rootIdentity
   expect(reservations.ownsBuffer("control", root.allocator)).toBe(true)
-  expect(reservations.ownsBuffer("owner-states", root.ownerStates)).toBe(true)
   expect(reservations.ownsBuffer("control", root.revocations[0]!)).toBe(true)
   for (const cell of ownCells(root))
     expect(reservations.ownsBuffer("filesystem-cell", cell)).toBe(true)
@@ -323,7 +325,6 @@ test("a page filesystem charges its counter, owner states and identity cells, an
   const identity = fs.createIdentity()
   expect(reservations.snapshot().reservedBytes - before).toBe(IDENTITY_BYTES)
   expect(identity.allocator).toBe(root.allocator)
-  expect(identity.ownerStates).toBe(root.ownerStates)
   expect(identity.revocations[0]).toBe(root.revocations[0])
   for (const cell of ownCells(identity))
     expect(reservations.ownsBuffer("filesystem-cell", cell)).toBe(true)
@@ -332,17 +333,14 @@ test("a page filesystem charges its counter, owner states and identity cells, an
   // The root's own cells went only to the runtime's stopped Workers, so disposal returned them.
   const labels = reservations.snapshot().holders.map((holder) => holder.label)
   expect(labels.filter((label) => label === "filesystem-cell")).toHaveLength(2)
-  // Every identity carries the counter, owner states and runtime revocation, and the handed-out
+  // Every identity carries the counter and runtime revocation, and the handed-out
   // identity's cells left the runtime: each waits for its own receipt.
   const held = reservations.snapshot().reservedBytes
-  const targets = [root.allocator, root.ownerStates, root.revocations[0]!]
+  const targets = [root.allocator, root.revocations[0]!]
   for (const target of targets.concat(ownCells(identity))) collect(target)
   expect(held - reservations.snapshot().reservedBytes).toBe(
-    VFS_IDENTITY_COUNTER_BYTES + VFS_OWNER_STATES_BYTES + 3 * VFS_CELL_BYTES,
+    VFS_IDENTITY_COUNTER_BYTES + 3 * VFS_CELL_BYTES,
   )
-  expect(
-    reservations.snapshot().holders.filter((holder) => holder.label === "owner-states"),
-  ).toEqual([])
 })
 
 for (const shortBy of [
@@ -402,7 +400,7 @@ test("a standalone mint rolls back its lane and cells, newest first, when its sl
 
 test("a startup refused before any Worker exists returns the filesystem's buffers without a receipt", () => {
   // Room for the filesystem-wide buffers and the root's cells, not for its lane.
-  const shared = VFS_IDENTITY_COUNTER_BYTES + VFS_OWNER_STATES_BYTES + VFS_CELL_BYTES + WORD_BYTES
+  const shared = VFS_IDENTITY_COUNTER_BYTES + VFS_CELL_BYTES + WORD_BYTES
   const { reservations } = withheldLedger(shared + 2 * VFS_CELL_BYTES + VFS_LANE_BYTES - 1)
   let workers = 0
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -429,7 +427,7 @@ test("a startup refused before any Worker exists returns the filesystem's buffer
 test("an unproven process exit keeps the filesystem-wide buffers it mapped as debt", async () => {
   const { reservations, fs, dispose, collect } = await boundedFilesystem()
   const root = fs.rootIdentity
-  const shared = [root.allocator, root.ownerStates, root.revocations[0]!]
+  const shared = [root.allocator, root.revocations[0]!]
   const identity = fs.createPrivateIdentity()
   fs.releaseLanes(identity, false)
   await dispose()
@@ -441,7 +439,6 @@ test("an unproven process exit keeps the filesystem-wide buffers it mapped as de
   expect(debt).toEqual(
     expect.arrayContaining([
       ["control", VFS_IDENTITY_COUNTER_BYTES],
-      ["owner-states", VFS_OWNER_STATES_BYTES],
       ["control", VFS_CELL_BYTES],
       ["filesystem-cell", VFS_CELL_BYTES],
     ]),
@@ -529,3 +526,21 @@ test("real image registrations retain the epoch table after main retires, throug
   await host.retireImage(thread.key)
   expect(table.charged).toBe(false)
 }, 30000)
+
+test("revoking an identity never revokes another one, however many lanes lie between them", () => {
+  const allocator = createIdentityAllocator()
+  const rootRevocation = new SharedArrayBuffer(VFS_CELL_BYTES)
+  const mint = () => allocateVfsIdentity({ allocator, ownerEpoch: 1, rootRevocation })
+  const parent = mint()
+  const thread = createSiblingVfsIdentity(parent)
+  const lanes = new Int32Array(allocator)
+  // Around every power of two a fixed table of owners could have, up to 65,536.
+  for (let slots = 1024; slots <= 65_536; slots *= 2) {
+    Atomics.store(lanes, IdentityCounter.NEXT_LANE_ID, slots - 4)
+    for (let lane = 0; lane < 8; lane++) revokeVfsIdentity(mint())
+    expect([isVfsIdentityRevoked(parent), isVfsIdentityRevoked(thread)]).toEqual([false, false])
+  }
+  revokeVfsIdentity(parent)
+  expect(isVfsIdentityRevoked(parent)).toBe(true)
+  expect(isVfsIdentityRevoked(thread)).toBe(true)
+})

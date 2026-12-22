@@ -20,7 +20,6 @@ import {
   VfsBacking,
   beginLaneAttach,
   createIdentityAllocator,
-  createOwnerStatesBuffer,
   createProcessVfsIdentity,
   createSpawnedVfsIdentity,
   fsErrno,
@@ -166,9 +165,8 @@ function ledgerBackings(
 }
 
 /**
- * The identity counter, owner-state table and runtime revocation one filesystem shares with
- * every identity, and their ledger charges. Without a ledger they come from the realm's
- * installed allocator, if any.
+ * The identity counter and runtime revocation one filesystem shares with every identity, and
+ * their ledger charges. Without a ledger they come from the realm's installed allocator, if any.
  */
 export class FilesystemBuffers {
   private readonly charges: BufferCharge[] = []
@@ -219,12 +217,12 @@ export class FilesystemBuffers {
     else publication.charge.release()
   }
 
-  allocator(label: "control" | "owner-states"): SharedBufferAllocator {
+  private controlAllocator(): SharedBufferAllocator {
     const reservations = this.reservations
     if (!reservations) return allocateSharedControl
     return (length) => {
-      const sab = reservations.buffer(label, { kind: "fixed-buffer", length: bytes(length) })
-      const charge = reservations.charge(label, sab)
+      const sab = reservations.buffer("control", { kind: "fixed-buffer", length: bytes(length) })
+      const charge = reservations.charge("control", sab)
       if (charge) this.charges.push(charge)
       return sab
     }
@@ -241,12 +239,11 @@ export class FilesystemBuffers {
     for (const charge of this.charges) charge.unproven()
   }
 
-  /** Allocate the four per-filesystem shared control backings under this buffer set's charges. */
+  /** Allocate the three per-filesystem shared control backings under this buffer set's charges. */
   createCoreBackings(): SharedFilesystemCoreBackings {
-    const control = this.allocator("control")
+    const control = this.controlAllocator()
     return {
       allocator: createIdentityAllocator(control),
-      ownerStates: createOwnerStatesBuffer(this.allocator("owner-states")),
       rootRevocation: control(VFS_CELL_BYTES),
       eventNotify: control(EVENT_NOTIFY_BYTES),
     }
@@ -255,7 +252,6 @@ export class FilesystemBuffers {
 
 export interface SharedFilesystemCoreBackings {
   readonly allocator: SharedArrayBuffer
-  readonly ownerStates: SharedArrayBuffer
   readonly rootRevocation: SharedArrayBuffer
   readonly eventNotify: SharedArrayBuffer
 }
