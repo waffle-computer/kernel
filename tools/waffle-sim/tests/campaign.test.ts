@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
+import fc from "fast-check"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -9,6 +10,7 @@ import { shrinkFailure } from "../shrink.ts"
 import type { Suite } from "../suite.ts"
 import { parseTrace } from "../trace.ts"
 import { runInWorker } from "../worker-process.ts"
+import type { World } from "../world.ts"
 import { tally } from "./suites/tally.ts"
 
 const MAIN = join(import.meta.dir, "suites", "main.ts")
@@ -55,6 +57,33 @@ test("every smaller case that is tried is reported, so a long search is no hang"
   const { runs } = await shrinkFailure(subject, 1n, failure, () => (reported += 1))
   expect(runs).toBeGreaterThan(1)
   expect(reported).toBe(runs)
+})
+
+/** Fails only while the schedule is as uneven as a seed makes it, and picks very often. */
+const restless: Suite<null> = {
+  name: "restless",
+  input: fc.constant(null),
+  always: ["restless.even"],
+  sometimes: [],
+  delays: [0],
+  mutants: [],
+  prepare: () =>
+    Promise.resolve({
+      fingerprint: "restless",
+      async run(world: World) {
+        const picks = Array.from({ length: 6_000 }, () => world.pick("restless", 2))
+        const isEven = picks.reduce((sum, pick) => sum + pick, 0) < 2_000
+        world.always("restless.even", isEven, "too many picks were uneven")
+      },
+    }),
+}
+
+test("a search ends with its last try, however many smaller cases are left", async () => {
+  const subject = await prepareSubject(restless as Suite)
+  const failure = await runSeed(subject, 1n)
+  expect(failure.violation?.property).toBe("restless.even")
+  const { runs } = await shrinkFailure(subject, 1n, failure, () => {}, 3)
+  expect(runs).toBeLessThanOrEqual(3)
 })
 
 test("a trace with a changed line does not replay in a fresh process", async () => {

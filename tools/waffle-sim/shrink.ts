@@ -32,8 +32,12 @@ export async function shrinkFailure(
   const overrides = overridesOf(trace.picks)
   let best: Shrunk = { input, report: failure, runs: 0 }
   let runs = 0
+  const spent = Promise.withResolvers<void>()
   const stillFails = async (candidate: unknown, kept: readonly Override[]): Promise<boolean> => {
-    if (runs >= maxRuns) return false
+    if (runs >= maxRuns) {
+      spent.resolve()
+      return new Promise<never>(() => {})
+    }
     runs += 1
     const decisions = new OverrideDecisions(kept)
     const report = await runCase(subject, { seed, input: candidate, decisions })
@@ -47,7 +51,9 @@ export async function shrinkFailure(
     fc.subarray(overrides.slice()),
     async (candidate, kept) => !(await stillFails(candidate, kept)),
   )
-  // Without a run of its own fast-check only takes the example, and shrinks it.
-  await fc.check(property, { examples: [[input, overrides.slice()]], numRuns: 1 })
+  // Without a run of its own fast-check only takes the example, and shrinks it. It has no way to stop
+  // early, and only to list the smaller cases of a long trace takes minutes: leave it waiting.
+  const search = fc.check(property, { examples: [[input, overrides.slice()]], numRuns: 1 })
+  await Promise.race([search, spent.promise])
   return { ...best, runs }
 }
