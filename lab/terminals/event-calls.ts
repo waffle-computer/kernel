@@ -92,7 +92,7 @@ export function eventImports(seat: Seat<Task>, guest: Guest, calls: CombinedCall
     if (seat.deadline === NO_DEADLINE) seat.deadline = timeout < 0n ? Infinity : performance.now() + Number(timeout) / NS_PER_MS
     if (mask) calls.maskDuring(seat.proc, guest.view.getBigUint64(mask, true))
     const { view } = guest
-    const result = epolls.wait(seat.proc.slot, epoll, most, performance.now() >= seat.deadline, (index, bits, low, high) => {
+    const result = epolls.waitOn(seat.proc.slot, calls.fileOf(seat.proc, epoll), most, performance.now() >= seat.deadline, (index, bits, low, high) => {
       const at = wait.events + index * EVENT_BYTES
       view.setUint32(at, bits, true)
       view.setUint32(at + 4, 0, true)

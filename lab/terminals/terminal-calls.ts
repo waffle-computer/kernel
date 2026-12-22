@@ -71,7 +71,6 @@ export function addTerminalCalls(calls: CombinedCalls, terminals: Terminals): vo
     write: (p, file, from, nonblocking) => writeMaster(terminals, p.slot, file, nonblocking, from),
     ioctl,
   }
-  calls.onInterrupted = (p) => void reads.delete(p)
   calls.devices.set(Device.TTY, ({ home }, flags, fdFlags) => {
     const terminal = kernel.proc(home, P.Terminal) - 1
     return terminal < 0 ? -ENXIO : kernel.update(() => terminals.open(home, terminal, flags, fdFlags, false))
@@ -85,6 +84,15 @@ export function addTerminalCalls(calls: CombinedCalls, terminals: Terminals): vo
 
 export function terminalImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls, terminals: Terminals): Record<string, AddedImport> {
   const { kernel } = calls
+  const forget = (): void => void reads.delete(seat.proc)
+  // A read that is made again after a handler has its whole time limit again, as on Linux.
+  seat.notes.push({
+    putAside() {
+      forget()
+      return () => {}
+    },
+    forget,
+  })
   const openFlags = (flags: number): [flags: number, fdFlags: number] => [READ_WRITE | (flags & PtyFlag.NONBLOCK ? NONBLOCK : 0), flags & PtyFlag.CLOEXEC ? FD_CLOEXEC : 0]
   const store = (out: number, fd: number): number => {
     if (fd < 0) return fd

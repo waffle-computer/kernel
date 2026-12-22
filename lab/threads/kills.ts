@@ -22,6 +22,8 @@ const WORK: readonly Script[] = [
   ["threads fork", "0 wrong children\nthe others went on\n"],
   /** Its calls hold a file most of the time, which has to be given back when their Worker is ended. */
   ["threads closes", "0 files with foreign bytes\n"],
+  /** Its calls keep a file that nobody else has while they wait. */
+  ["threads writes-closed; threads waits-handled", "wrote 200001, 200001 came, 0 in the other file\nthe other file, Interrupted system call, handled 2\n"],
   ["threads wait-for-kill > /dev/null & threads signal-in-wait; kill $!; wait $!; echo $?", "handled 3\ngot the lock\n143\n"],
   [`${GIT}; d=g$$; git init -q $d && cd $d && echo a > a && git add a && git commit -qm one && echo b >> a && git status --short; cd ..; rm -r $d`, " M a\n"],
   ["rg -c file /tree/d1/f1", "207\n"],

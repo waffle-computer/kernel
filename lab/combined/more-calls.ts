@@ -5,7 +5,7 @@ import type { CombinedCalls } from "./calls.ts"
 import { F, FILE_ACCESS, FILE_PATH_ONLY, FileKind, isStored, P } from "./kernel/layout.ts"
 import type { Task } from "./task.ts"
 
-/** The row of an open file of the store that can be used with `access`, or a negative errno. Whoever asks says `letGo` when the call is over. */
+/** The row of an open file of the store that can be used with `access`, or a negative errno. */
 function stored(calls: CombinedCalls, p: Task, fd: number, access: number): number {
   const { kernel } = calls
   const file = calls.fileOf(p, fd)
@@ -17,7 +17,7 @@ function stored(calls: CombinedCalls, p: Task, fd: number, access: number): numb
 /** Read at `position` and leave the descriptor where it is. */
 export function pread(calls: CombinedCalls, p: Task, fd: number, into: Uint8Array, position: number): number {
   const file = stored(calls, p, fd, Access.READ)
-  return calls.letGo(p, file < 0 ? file : readAt(calls, p, fd, file, into, position))
+  return file < 0 ? file : readAt(calls, p, fd, file, into, position)
 }
 function readAt(calls: CombinedCalls, p: Task, fd: number, file: number, into: Uint8Array, position: number): number {
   const { kernel, files, image } = calls
@@ -39,7 +39,7 @@ function readAt(calls: CombinedCalls, p: Task, fd: number, file: number, into: U
 }
 export function pwrite(calls: CombinedCalls, p: Task, fd: number, from: Uint8Array, position: number): number {
   const file = stored(calls, p, fd, Access.WRITE)
-  return calls.letGo(p, file < 0 ? file : writeAt(calls, p, fd, file, from, position))
+  return file < 0 ? file : writeAt(calls, p, fd, file, from, position)
 }
 function writeAt(calls: CombinedCalls, p: Task, fd: number, file: number, from: Uint8Array, position: number): number {
   const { kernel, files } = calls
@@ -88,7 +88,7 @@ export function truncatePath(calls: CombinedCalls, p: Task, dirfd: number, path:
 export function chmodOpen(calls: CombinedCalls, p: Task, fd: number, mode: number): number {
   const file = stored(calls, p, fd, 0)
   calls.actFor(p.home)
-  return calls.letGo(p, file < 0 ? file : calls.files.chmodOpen(calls.kernel.fileWord(file, F.Object), mode & 0o7777))
+  return file < 0 ? file : calls.files.chmodOpen(calls.kernel.fileWord(file, F.Object), mode & 0o7777)
 }
 /** The signals that wait for this thread or for any of its process, in the guest's numbering of bits. */
 export function pendingSignals({ kernel }: CombinedCalls, p: Task): number {

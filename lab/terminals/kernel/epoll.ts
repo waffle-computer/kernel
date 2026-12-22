@@ -264,9 +264,12 @@ export class Epolls implements FileType {
    * case, for page code, which goes on with other work instead of asking again until there is nothing.
    */
   wait(slot: number, fd: number, most: number, now: boolean, emit: (index: number, events: number, dataLow: number, dataHigh: number) => void, isLasting = false): number {
+    return this.waitOn(slot, this.kernel.file(this.kernel.homeOf(slot), fd), most, now, emit, isLasting)
+  }
+  /** The same for the open file itself. */
+  waitOn(slot: number, file: number, most: number, now: boolean, emit: (index: number, events: number, dataLow: number, dataHigh: number) => void, isLasting = false): number {
     const { kernel } = this
     return kernel.update(() => {
-      const file = kernel.file(kernel.homeOf(slot), fd)
       if (file < 0) return -Errno.BADF
       if (kernel.fileWord(file, F.Kind) !== (Kind.EPOLL as number)) return -Errno.INVAL
       const epoll = kernel.fileWord(file, F.Object)
