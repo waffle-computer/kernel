@@ -265,7 +265,11 @@ export function moveCpuRegistrations(directory: SharedArrayBuffer, correctionNs:
 function moveRegistration(words: BigInt64Array, base: number, micros: bigint): void {
   if (extractCpuPhase(atomicsLoad(words, base + CpuSlotWord.CTRL)) !== CpuSlotPhase.LIVE) return
   const moved = atomicsLoad(words, base + CpuSlotWord.REGISTERED) + micros
-  atomicsStore(words, base + CpuSlotWord.REGISTERED, moved > 0n ? moved : 1n)
+  atomicsStore(
+    words,
+    base + CpuSlotWord.REGISTERED,
+    moved > NOT_RUNNING_MICROS ? moved : startMarkMicros(0),
+  )
 }
 
 function raiseSecondaryPoolUsed(directory: SharedArrayBuffer, needed: number): void {

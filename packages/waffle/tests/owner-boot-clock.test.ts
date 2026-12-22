@@ -72,11 +72,7 @@ function handServedLane() {
       Atomics.store(words, WORD_FRAME_LEN, 0)
       Atomics.store(words, WORD_RES_LO, Number(BigInt.asIntN(32, ns)))
       Atomics.store(words, WORD_RES_HI, Number(ns >> 32n))
-      Atomics.store(
-        words,
-        WORD_REPLY_INCARNATION,
-        Atomics.load(words, WORD_REQUEST_INCARNATION),
-      )
+      Atomics.store(words, WORD_REPLY_INCARNATION, Atomics.load(words, WORD_REQUEST_INCARNATION))
       Atomics.store(words, WORD_STATE, LaneState.DONE)
       Atomics.add(words, WORD_WAIT_SEQ, 1)
       Atomics.notify(words, WORD_WAIT_SEQ)
