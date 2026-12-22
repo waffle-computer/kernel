@@ -1,0 +1,6 @@
+[
+  {"page": "kill", "out": "mac-kill-webkit", "limit": 200, "args": ["--engine", "webkit", "--timeout", "45"], "cases": [{"variant": "home, given memory", "condemn": 1}, {"variant": "home, given memory", "condemn": 0}, {"variant": "away, given memory", "condemn": 0.5}, {"variant": "home, instance reused", "condemn": 0.5}]},
+  {"page": "shell", "out": "mac-shell-steps", "limit": 300, "args": ["--timeout", "60"], "cases": [{"mode": "time", "variants": ["home, given memory", "stay, given memory"]}, {"mode": "time", "variants": ["away, given memory", "home, instance reused"]}, {"mode": "time", "variants": ["home, idle async", "home, idle message"]}]},
+  {"page": "shell", "out": "mac-shell-auto", "limit": 300, "args": ["--timeout", "60"], "cases": [{"mode": "time", "variants": ["auto, given memory", "auto, given memory, naps"]}, {"mode": "time", "variants": ["stay, given memory, naps", "home, given memory, naps"]}]},
+  {"page": "pipes", "out": "mac-pipes", "limit": 320, "args": ["--timeout", "100"]}
+]
