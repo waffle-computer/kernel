@@ -8,24 +8,25 @@ import { InterruptProfile } from "../packages/waffle/core/interrupt-profile.ts"
 import { compileInterruptibleOwned } from "../packages/waffle/interrupt/loader-internal.ts"
 import { threadModuleDeclaration } from "../packages/waffle/memory/declarations.ts"
 import { loadWafflify } from "../packages/waffle/interrupt/wafflify-prepare.ts"
-import { WasmForkImport, WasmImportModule, WasmOp } from "../packages/waffle/memory/wasm-format.ts"
+import { loadWafflifyCompanion } from "../packages/waffle/interrupt/wafflify.ts"
+import {
+  WasmForkImport,
+  WasmImportModule,
+  WasmOp,
+  WasmSection,
+} from "../packages/waffle/memory/wasm-format.ts"
 import {
   assembleWasmModule,
   I32,
   i32Const,
+  uleb,
   wasmName,
 } from "../packages/waffle/tests/fixtures/n1-wasm-programs.ts"
 import { wasiCat } from "../packages/waffle/tests/fixtures/wasi-cat.ts"
 import { largeCommand } from "../packages/waffle/tests/fixtures/scaled-wasm.ts"
-import {
-  guestModule,
-  wait32,
-  wait64,
-  i32,
-  i64,
-  call,
-} from "../packages/waffle/tests/threads-guest-module.ts"
+import { guestModule, wait32, wait64 } from "../packages/waffle/tests/threads-guest-module.ts"
 import { wafflifyExecutable } from "./program-wafflify.ts"
+import { threadedFork } from "./wafflify-fork-fixture.ts"
 
 const cli = wafflifyExecutable()
 
@@ -51,36 +52,6 @@ const fork = assembleWasmModule({
     WasmOp.Drop,
     WasmOp.End,
   ]),
-})
-
-// No external assembler is needed in the producer job. Both entries reach the
-// intrinsic and the initializer waits on a guard in the shared memory.
-const suspend = i32(1024).concat(i32(32768), call(1), WasmOp.Drop)
-const guard = i32(256)
-const threadedFork = guestModule({
-  imports: [
-    { module: "wasi", name: "thread-spawn", params: [I32] },
-    { module: "wafflify", name: "suspend", params: [I32, I32] },
-  ],
-  mutableI32s: 2,
-  initial: suspend,
-  secondary: [0x20, 1, 0x28, 2, 0, 0x24, 0, 0x20, 1, 0x28, 2, 4, 0x24, 1].concat(suspend),
-  start: [2, 0x40, 2, 0x40, 2, 0x40].concat(
-    guard,
-    i32(0),
-    i32(1),
-    [0xfe, 0x48, 2, 0, 0x0e, 2, 0, 1, 2, 0x0b],
-    guard,
-    i32(2),
-    [0xfe, 0x17, 2, 0],
-    guard,
-    i32(-1),
-    [0xfe, 0, 2, 0, 0x1a, 0x0c, 1, 0x0b],
-    guard,
-    i32(1),
-    i64(-1n),
-    [0xfe, 1, 2, 0, 0x1a, 0x0b],
-  ),
 })
 
 const cases = [
@@ -143,3 +114,24 @@ test.each(cases)(
   },
   300_000,
 )
+
+/** The subsection of a name section that holds the names of functions. */
+const FUNCTION_NAMES = 1
+const NAMED_FUNCTIONS = 128
+/** Together they give over a million names. Kept in a list, those need more than the limit. */
+const NAME_SECTIONS = 8200
+
+test("a program that names the same functions many times gets its companion", async () => {
+  const prepare = await loadWafflify()
+  const synthesize = await loadWafflifyCompanion()
+  const program = Buffer.from(prepare(fork, InterruptProfile.Ordinary).bytes)
+  const unnamed = Array.from({ length: NAMED_FUNCTIONS }, (_, index) => uleb(index).concat(0))
+  const names = uleb(NAMED_FUNCTIONS).concat(...unnamed)
+  const payload = wasmName("name").concat(FUNCTION_NAMES, uleb(names.length), names)
+  const section = Buffer.from(uleb(WasmSection.Custom).concat(uleb(payload.length), payload))
+  const once = synthesize(Buffer.concat([program, section]))
+  const often = synthesize(
+    Buffer.concat([program, Buffer.alloc(NAME_SECTIONS * section.length, section)]),
+  )
+  expect(often.bytes).toEqual(once.bytes)
+})

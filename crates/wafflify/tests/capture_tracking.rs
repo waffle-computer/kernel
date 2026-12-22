@@ -5,10 +5,11 @@ mod common;
 mod oracle;
 
 use common::{SUSPEND, module};
+use oracle::synthesize_companion;
 use wafflify::abi::{self, Mode, chunk, header, record};
 use wafflify::arena;
 use wafflify::interrupt::{self, Policy};
-use wafflify::lazy::{SynthesisOptions, TargetOrdinals, synthesize_companion};
+use wafflify::lazy::{SynthesisOptions, TargetOrdinals};
 use wafflify::rewind_map::{ClosureKind, NumericType, RewindMap};
 use wafflify::{ProcessOptions, TransformOptions, process, transform};
 use wasmtime::{Caller, Engine, Instance, Linker, Module, Ref, Store, TypedFunc};

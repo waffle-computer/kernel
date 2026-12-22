@@ -3,8 +3,8 @@
 //! Recovers each requested lazy closure function's authoritative capture plan directly from
 //! `main.wasm`'s normal body + `wafflify.rewind_map` (never re-running `liveness::solve`), emits
 //! its rewind copy (preserving `SPLIT_COPIES_ABOVE` / `OUTLINE_ABOVE`), runs
-//! `interrupt::instrument_transformed` with `main`'s exact profile/policy/interval, and
-//! validates both uninstrumented and instrumented companion modules.
+//! `interrupt::instrument_companion` with `main`'s exact profile/policy/interval, and
+//! validates the finished companion in builds that check what they write.
 
 mod tracking;
 
@@ -588,23 +588,16 @@ pub fn synthesize_companion(
 
     let uninstrumented = module.finish();
     let mut final_bytes = match interrupt_opts {
-        // Instrumentation starts by checking these same bytes, and admits fewer proposals than
-        // the check below, so it refuses everything that check would.
         Some(opts) => {
-            interrupt::instrument_transformed(&uninstrumented, &opts, &[], None)
+            interrupt::instrument_companion(&uninstrumented, &opts)
                 .map_err(|error| {
                     LazyError::new(format!("companion instrumentation failed: {error}"))
                 })?
                 .bytes
         }
-        None => {
-            check::module(&uninstrumented, WasmFeatures::all()).map_err(|error| {
-                LazyError::new(format!("uninstrumented companion invalid: {error}"))
-            })?;
-            uninstrumented
-        }
+        None => uninstrumented,
     };
-    if !scanned.func_names.0.is_empty() {
+    if scanned.func_names.present {
         let added_imports = match map.profile {
             MapProfile::Uninstrumented => 0,
             MapProfile::Ordinary => 1,
@@ -623,6 +616,8 @@ pub fn synthesize_companion(
             &outlined_sources,
         );
     }
+    check::written(&final_bytes)
+        .map_err(|error| LazyError::new(format!("companion invalid: {error}")))?;
 
     let (largest_body_bytes, cutoff_breaches) = measure_bodies(&final_bytes);
     Ok(SynthesizedCompanion {
@@ -689,20 +684,37 @@ struct ScannedMain<'a> {
     target_bodies: Vec<Option<(FuncToValidate<ValidatorResources>, FunctionBody<'a>)>>,
 }
 
-/// Function names, in index order once [`FunctionNames::sort`] ran.
+/// The names of the copied functions. A program can name a function any number of times, so there
+/// is one slot for each function instead of a list of the names read.
 #[derive(Default)]
-struct FunctionNames<'a>(Vec<(u32, &'a str)>);
+struct FunctionNames<'a> {
+    /// The slot of each copied function, by its index in the program.
+    slots: BTreeMap<u32, u32>,
+    names: Vec<Option<&'a str>>,
+    /// Whether the program names any function, copied or not.
+    present: bool,
+}
 
 impl<'a> FunctionNames<'a> {
-    fn sort(&mut self) {
-        sort_by_key(&mut self.0, |(index, _)| u64::from(*index));
+    fn new(slots: BTreeMap<u32, u32>, count: usize) -> Self {
+        FunctionNames {
+            slots,
+            names: vec![None; count],
+            present: false,
+        }
     }
 
-    /// The last name given to `function`.
+    /// The last name given to a function is the one it keeps.
+    fn insert(&mut self, function: u32, name: &'a str) {
+        self.present = true;
+        if let Some(&slot) = self.slots.get(&function) {
+            self.names[slot as usize] = Some(name);
+        }
+    }
+
     fn get(&self, function: u32) -> Option<&'a str> {
-        let end = self.0.partition_point(|&(index, _)| index <= function);
-        let &(index, name) = self.0[..end].last()?;
-        (index == function).then_some(name)
+        let &slot = self.slots.get(&function)?;
+        self.names[slot as usize]
     }
 }
 
@@ -882,7 +894,7 @@ impl<'a> MainScanAcc<'a> {
                 continue;
             };
             for naming in names.into_iter().flatten() {
-                self.func_names.0.push((naming.index, naming.name));
+                self.func_names.insert(naming.index, naming.name);
             }
         }
     }
@@ -916,7 +928,10 @@ fn scan_main<'a>(
     let mut target_bodies: Vec<Option<(FuncToValidate<ValidatorResources>, FunctionBody<'a>)>> =
         (0..ordinals.len()).map(|_| None).collect();
     let mut validator = Validator::new_with_features(WasmFeatures::all());
-    let mut acc = MainScanAcc::default();
+    let mut acc = MainScanAcc {
+        func_names: FunctionNames::new(fidx_to_pos, ordinals.len()),
+        ..MainScanAcc::default()
+    };
     let mut defined_index = 0u32;
     let mut types: Option<Types> = None;
 
@@ -929,7 +944,7 @@ fn scan_main<'a>(
             ValidPayload::Func(validate, body) => {
                 let fidx = acc.imported_funcs + defined_index;
                 defined_index += 1;
-                if let Some(&pos) = fidx_to_pos.get(&fidx) {
+                if let Some(&pos) = acc.func_names.slots.get(&fidx) {
                     target_bodies[pos as usize] = Some((validate, body));
                 }
             }
@@ -971,8 +986,7 @@ fn scan_main<'a>(
         exports: &acc.exports,
     })?;
     let type_sigs = acc.type_sigs;
-    let mut func_names = acc.func_names;
-    func_names.sort();
+    let func_names = acc.func_names;
 
     Ok(ScannedMain {
         types,

@@ -328,13 +328,13 @@ jobs:
               - "packages/waffle/{adapter,browser,cmake,core,group,interrupt,link,memory,proc,programs,runtime,vfs}/**"
               - "packages/waffle/scripts/{wasi-libc.json,build-wasi-libc.sh,owned-command.ts,build-wafflify.ts,pack-runtime.ts,runtime-archive.ts}"
               - "packages/waffle/scripts/packed-source/**"
-              - "packages/waffle/tests/{continuation-fork-probes,fixtures/preview1-runtime,threads-guest-module}.ts"
+              - "packages/waffle/tests/{continuation-fork-probes,fixtures/n1-wasm-programs,fixtures/preview1-runtime,threads-guest-module}.ts"
               - "packages/waffle/tooling/{ci-paths.test,host-interface,program-tools-package,libc/program-sdk-smoke,fixtures/program-sdk-consumer}.ts"
               - "packages/waffle/tooling/program/**"
               - "tools/ci-*.ts"
               - "tools/fixtures/{stock-locks,stock-process,threaded-fork-roots,threaded-generator}.c"
               - "tools/tsconfig.kernel-tools.json"
-              - "tools/{cargo-about,runtime-source,stage-wafflify-release,tar-gz,wafflify-threaded-fixture,wasi-artifact-fixture,wasi-libc-install,wasi-sjlj-flags-fixture,wasm-format,wasm-function-imports}.ts"
+              - "tools/{cargo-about,runtime-source,stage-wafflify-release,tar-gz,wafflify-companion-check,wafflify-companions,wafflify-fork-fixture,wafflify-threaded-fixture,wasi-artifact-fixture,wasi-libc-install,wasi-sjlj-flags-fixture,wasm-format,wasm-function-imports}.ts"
               - "tools/program-{build-tools,derivation,derivation-fixture,derivation.test,fork-*,inline-fixture,name-section.test,optimize,optimize.test,preparation,release-smoke,release-smoke.test,symbols,symbols-fixture,wafflify,wafflify.test,wasi-*}.ts"
               - "tools/waffle-process.cfg"
               - "tools/wasi-cxx-sysroot-outputs.txt"
@@ -637,7 +637,7 @@ jobs:
               - "packages/waffle/memory/wafflify-limits.ts"
               - "packages/waffle/memory/wafflify.ts"
               - "packages/waffle/tests/wafflify.test.ts"
-              - "tools/wafflify-wasm.test.ts"
+              - "tools/wafflify-{wasm.test,companion-check,companions,companions.test,fork-fixture}.ts"
               - "tools/program-wafflify.ts"
               - "packages/waffle/tests/fixtures/n1-wasm-programs.ts"
               - "packages/waffle/tests/fixtures/wasi-cat.ts"
@@ -1185,6 +1185,8 @@ jobs:
         run: bun packages/waffle/tooling/libc/program-sdk-smoke.ts --with-c-build
       - name: Run SHA-256-pinned live program release smoke
         run: bun run smoke:programs
+      - name: Check companions of the released shells and git built by the shared page module
+        run: bun tools/wafflify-companions.ts programs
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
@@ -1904,15 +1906,21 @@ jobs:
       # cargo test builds the native CLI used below. Shared CI artifacts built the Wasm module.
       - name: Format, lint and test wafflify natively and for wasm32-unknown-unknown
         working-directory: crates
+        env:
+          WAFFLIFY_COMPANION_INPUTS: ${{ runner.temp }}/wafflify-companion-inputs
         run: |
+          mkdir "$WAFFLIFY_COMPANION_INPUTS"
           cargo fmt --all -- --check
           cargo clippy --locked -p wafflify -p wafflify-cli --all-targets -- -D warnings
           cargo test --locked -p wafflify -p wafflify-cli
           cargo test --locked -p wafflify --no-default-features --lib --test lazy
           cargo clippy --locked -p wafflify-wasm --target wasm32-unknown-unknown -- -D warnings
           cargo clippy --locked -p wafflify-wasm --features prepare --target wasm32-unknown-unknown -- -D warnings
-      - name: Compare the shared Wafflify module with the tested native CLI
-        run: WAFFLIFY_EXECUTABLE="$PWD/crates/target/debug/wafflify" bun test tools/wafflify-wasm.test.ts
+      - name: Compare the shared Wafflify module with the tested native CLI and test the companion check
+        run: WAFFLIFY_EXECUTABLE="$PWD/crates/target/debug/wafflify" bun test tools/wafflify-wasm.test.ts tools/wafflify-companions.test.ts
+      # A page's module leaves the check of a companion to the browser.
+      - name: Check companions of the tests' programs built by the shared page module
+        run: WAFFLIFY_EXECUTABLE="$PWD/crates/target/debug/wafflify" bun tools/wafflify-companions.ts tests "$RUNNER_TEMP/wafflify-companion-inputs"
       - name: Verify the static Wafflify release archive
         run: |
           out=$(mktemp -d "$RUNNER_TEMP/wafflify-assets-XXXXXX")

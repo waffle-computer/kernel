@@ -1,14 +1,17 @@
 //! Validation of modules and single operators.
 //!
 //! Builds that prepare programs let `wasmparser` check every proposal it knows, and name the
-//! proposal in its error. The build that only synthesizes companions reads programs this crate
-//! already admitted. It checks each operator with the same `wasmparser` rules, but links only the
-//! rules of the proposals in [`FEATURES`](crate::interrupt::FEATURES) and refuses the others.
+//! proposal in its error. They also check each module this crate writes.
+//!
+//! The build that only synthesizes companions reads programs this crate already admitted. It
+//! checks each operator with the same `wasmparser` rules, but links only the rules of the
+//! proposals in [`FEATURES`](crate::interrupt::FEATURES) and refuses the others. It leaves the
+//! check of the companion to the browser that compiles it.
 
-#[cfg(not(feature = "every-proposal"))]
-pub use admitted::{module, operator, operators};
-#[cfg(feature = "every-proposal")]
-pub use every::{module, operator, operators};
+#[cfg(not(feature = "full-checks"))]
+pub use admitted::{module, operator, operators, written};
+#[cfg(feature = "full-checks")]
+pub use every::{module, operator, operators, written};
 
 /// Picks the first tokens for the operators of a proposal in
 /// [`FEATURES`](crate::interrupt::FEATURES), and the second for any other. Used on the groups of
@@ -47,12 +50,11 @@ macro_rules! if_admitted {
 }
 pub(crate) use if_admitted;
 
-#[cfg(any(test, feature = "every-proposal"))]
+#[cfg(any(test, feature = "full-checks"))]
 mod every {
+    use crate::interrupt::FEATURES;
     use crate::module::ScanError;
-    use wasmparser::{
-        FuncValidator, Operator, OperatorsReader, Validator, ValidatorResources, WasmFeatures,
-    };
+    use wasmparser::{FuncValidator, Operator, OperatorsReader, Validator, ValidatorResources};
 
     /// Validates the next operator of a body.
     pub fn operator(
@@ -75,22 +77,27 @@ mod every {
         Ok(reader.finish()?)
     }
 
-    /// Validates a whole module.
-    pub fn module(bytes: &[u8], features: WasmFeatures) -> Result<(), ScanError> {
-        Validator::new_with_features(features).validate_all(bytes)?;
+    /// Validates a whole module against the admitted proposals.
+    pub fn module(bytes: &[u8]) -> Result<(), ScanError> {
+        Validator::new_with_features(FEATURES).validate_all(bytes)?;
         Ok(())
+    }
+
+    /// Validates a module this crate wrote.
+    pub fn written(bytes: &[u8]) -> Result<(), ScanError> {
+        module(bytes)
     }
 }
 
-#[cfg(any(test, not(feature = "every-proposal")))]
+#[cfg(any(test, not(feature = "full-checks")))]
 mod admitted {
+    use crate::interrupt::FEATURES;
     use crate::module::ScanError;
     use alloc::format;
     use alloc::vec::Vec;
     use wasmparser::{
         BinaryReaderError, FuncValidator, FuncValidatorAllocations, Operator, OperatorsReader,
         Parser, ValidPayload, Validator, ValidatorResources, VisitOperator, VisitSimdOperator,
-        WasmFeatures,
     };
 
     /// Validates the next operator of a body.
@@ -204,23 +211,30 @@ mod admitted {
         Ok(reader.finish()?)
     }
 
-    /// Validates a whole module, in the order `wasmparser` does: its structure, then its bodies.
-    pub fn module(bytes: &[u8], features: WasmFeatures) -> Result<(), ScanError> {
-        module_with(bytes, features, operators)
+    /// Accepts a module this crate wrote. The browser checks a companion when it compiles it, and
+    /// CI compares this build's companions with those of a build that checks them.
+    #[cfg(not(feature = "full-checks"))]
+    pub fn written(_: &[u8]) -> Result<(), ScanError> {
+        Ok(())
+    }
+
+    /// Validates a whole module against the admitted proposals, in the order `wasmparser` does:
+    /// its structure, then its bodies.
+    pub fn module(bytes: &[u8]) -> Result<(), ScanError> {
+        module_with(bytes, operators)
     }
 
     /// Validates a whole module, and the operators of each body with `rest`.
     pub(super) fn module_with(
         bytes: &[u8],
-        features: WasmFeatures,
         rest: impl Fn(
             &mut FuncValidator<ValidatorResources>,
             &mut OperatorsReader<'_>,
         ) -> Result<(), ScanError>,
     ) -> Result<(), ScanError> {
         let mut parser = Parser::new(0);
-        parser.set_features(features);
-        let mut validator = Validator::new_with_features(features);
+        parser.set_features(FEATURES);
+        let mut validator = Validator::new_with_features(FEATURES);
         let mut bodies = Vec::new();
         for payload in parser.parse_all(bytes) {
             if let ValidPayload::Func(function, body) = validator.payload(&payload?)? {
@@ -232,7 +246,7 @@ mod admitted {
             let mut validator = function.into_validator(allocations);
             let mut reader = body.get_binary_reader();
             validator.read_locals(&mut reader)?;
-            reader.set_features(features);
+            reader.set_features(FEATURES);
             rest(&mut validator, &mut OperatorsReader::new(reader))?;
             allocations = validator.into_allocations();
         }
@@ -287,10 +301,10 @@ mod tests {
                     let at = random.next() % bytes.len();
                     bytes[at] = random.next() as u8;
                 }
-                let want = every::module(&bytes, FEATURES).map_err(|error| error.offset);
-                let got = admitted::module(&bytes, FEATURES).map_err(|error| error.offset);
+                let want = every::module(&bytes).map_err(|error| error.offset);
+                let got = admitted::module(&bytes).map_err(|error| error.offset);
                 assert_eq!(got, want);
-                let single = admitted::module_with(&bytes, FEATURES, one_by_one);
+                let single = admitted::module_with(&bytes, one_by_one);
                 assert_eq!(single.map_err(|error| error.offset), want);
                 outcomes[usize::from(want.is_ok())] += 1;
             }

@@ -27,6 +27,7 @@ use crate::MAX_INPUT_BYTES;
 use crate::check;
 use crate::functions::FunctionMap;
 use crate::hints::FunctionHints;
+use crate::module::ScanError;
 use alloc::string::String;
 use alloc::vec::Vec;
 use wasmparser::{BinaryReaderError, WasmFeatures};
@@ -205,10 +206,10 @@ pub fn instrument(
             bytes.len()
         )));
     }
-    instrument_transformed(bytes, options, hints, None)
+    checked(rewrite(bytes, options, hints, None, check::module)?)
 }
 
-/// [`instrument`] on the fork transform's output, which is not held to the input limit: the
+/// [`instrument`] on a module this crate wrote, which is not held to the input limit: the
 /// transform can grow a module that was within it to several times its size. With
 /// `finalize`, also emits `__wafflify_funcs`, its active identity elements, all generated table
 /// exports, and the finalized `wafflify.rewind_map` custom section.
@@ -218,20 +219,43 @@ pub(crate) fn instrument_transformed(
     hints: &[FunctionHints],
     finalize: Option<&FinalizeMap<'_>>,
 ) -> Result<Instrumented, InterruptError> {
+    checked(rewrite(bytes, options, hints, finalize, check::written)?)
+}
+
+/// [`instrument`] on a companion, whose function names come last. The caller checks it once those
+/// are in.
+pub(crate) fn instrument_companion(
+    bytes: &[u8],
+    options: &InterruptOptions,
+) -> Result<Instrumented, InterruptError> {
+    rewrite(bytes, options, &[], None, check::written)
+}
+
+fn checked(instrumented: Instrumented) -> Result<Instrumented, InterruptError> {
+    check::written(&instrumented.bytes).map_err(|reason| {
+        InterruptError::new(alloc::format!(
+            "rewritten module failed validation: {reason}"
+        ))
+    })?;
+    Ok(instrumented)
+}
+
+fn rewrite(
+    bytes: &[u8],
+    options: &InterruptOptions,
+    hints: &[FunctionHints],
+    finalize: Option<&FinalizeMap<'_>>,
+    check_input: fn(&[u8]) -> Result<(), ScanError>,
+) -> Result<Instrumented, InterruptError> {
     if options.interval == 0 || options.interval > MAX_INTERVAL {
         return Err(InterruptError::new("interval must be a positive i32"));
     }
-    check::module(bytes, FEATURES).map_err(|reason| {
+    check_input(bytes).map_err(|reason| {
         InterruptError::new(alloc::format!(
             "original module is not valid WebAssembly: {reason}"
         ))
     })?;
     let (output, mut stats, functions) = sections::rewrite(bytes, options, hints, finalize)?;
-    check::module(&output, FEATURES).map_err(|reason| {
-        InterruptError::new(alloc::format!(
-            "rewritten module failed validation: {reason}"
-        ))
-    })?;
     stats.input_bytes = bytes.len();
     stats.output_bytes = output.len();
     Ok(Instrumented {

@@ -5,11 +5,11 @@ mod common;
 mod oracle;
 
 use common::{PASS_ROOT, SUSPEND, module, program};
-use oracle::{Comparison, End, round_trip};
+use oracle::{Comparison, End, round_trip, synthesize_companion};
 use wafflify::abi::{self, chunk, header, record};
 use wafflify::arena;
 use wafflify::interrupt::{InterruptOptions, Policy, Profile};
-use wafflify::lazy::{SynthesisOptions, TargetOrdinals, synthesize_companion};
+use wafflify::lazy::{SynthesisOptions, TargetOrdinals};
 use wafflify::rewind_map::{ClosureKind, MapProfile, RewindMap};
 use wafflify::{ProcessOptions, TransformOptions, process, transform};
 use wasmparser::{Parser, Payload, TypeRef};
@@ -684,6 +684,58 @@ fn rejects_mismatched_rewind_map_module_bindings() {
     );
 }
 
+/// A name in a later section replaces an earlier one. A second name in the same list is out of
+/// order, so it is not read.
+#[test]
+fn copies_carry_the_name_from_the_last_section() {
+    use wasm_encoder::{NameMap, NameSection, Section};
+    use wasmparser::{KnownCustom, Name};
+    let mut named = process(
+        &program(
+            r#"(func $f (result i32) (call $fork))
+              (func (export "_start") (call $log (call $f)))"#,
+        ),
+        &ProcessOptions::default(),
+    )
+    .expect("process")
+    .bytes;
+    let map = RewindMap::extract(&named).expect("rewind map");
+    let copied = map
+        .closures
+        .iter()
+        .find(|entry| entry.kind == ClosureKind::Lazy)
+        .expect("a copied function")
+        .final_func_idx;
+    for names in [["first", "second"], ["third", "fourth"]] {
+        let mut functions = NameMap::new();
+        for name in names {
+            functions.append(copied, name);
+        }
+        let mut section = NameSection::new();
+        section.functions(&functions);
+        section.append_to(&mut named);
+    }
+
+    let companion = synthesize_companion(&named, TargetOrdinals::All, &SynthesisOptions::default())
+        .expect("companion");
+    let mut found = Vec::new();
+    for payload in Parser::new(0).parse_all(&companion.bytes) {
+        let Payload::CustomSection(section) = payload.expect("parse") else {
+            continue;
+        };
+        let KnownCustom::Name(subsections) = section.as_known() else {
+            continue;
+        };
+        for subsection in subsections {
+            if let Name::Function(names) = subsection.expect("subsection") {
+                found.extend(names.into_iter().map(|naming| naming.expect("name").name));
+            }
+        }
+    }
+    let wanted = format!("third{}", wafflify::runtime::REWIND_COPY_SUFFIX);
+    assert_eq!(found, [wanted]);
+}
+
 /// `ref.as_non_null` is valid under the features the input is read with, but belongs to a proposal
 /// Wafflify does not admit. Every build has to refuse a companion that copies it, and says so where
 /// it notices.
@@ -728,7 +780,7 @@ fn refuses_a_companion_with_an_operator_of_an_unadmitted_proposal() {
         .expect("valid with every proposal");
     let error = synthesize(&changed).err().expect("a refused companion");
     // The page's build stops earlier: it has no encoding for the operator.
-    let refusal = if cfg!(feature = "every-proposal") {
+    let refusal = if cfg!(feature = "full-checks") {
         "companion instrumentation failed: Cannot instrument WebAssembly: \
          original module is not valid WebAssembly: "
     } else {
