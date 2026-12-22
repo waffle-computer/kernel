@@ -489,6 +489,39 @@ static int closes(void) {
   return 0;
 }
 
+static int calls_each;
+// The microseconds of one call that reads 4 KiB, and of one that only asks for the position.
+static void *times_reads(void *argument) {
+  double *times = argument;
+  char bytes[4096];
+  int fd = open("/tmp/reads", O_RDONLY);
+  double from = now(CLOCK_MONOTONIC);
+  for (int i = 0; i < calls_each; i++) pread(fd, bytes, sizeof bytes, 0);
+  times[0] = (now(CLOCK_MONOTONIC) - from) * 1e3 / calls_each;
+  from = now(CLOCK_MONOTONIC);
+  for (int i = 0; i < calls_each; i++) lseek(fd, 0, SEEK_CUR);
+  times[1] = (now(CLOCK_MONOTONIC) - from) * 1e3 / calls_each;
+  close(fd);
+  return NULL;
+}
+// What a call costs in a process with one thread, beside one that only waits, and in four at once.
+static int time_reads(int count) {
+  char bytes[4096] = {0};
+  int fd = open("/tmp/reads", O_CREAT | O_TRUNC | O_WRONLY, 0600);
+  write(fd, bytes, sizeof bytes);
+  close(fd);
+  calls_each = count;
+  double alone[2], beside[2], four[4][2];
+  times_reads(alone);
+  begin(waits, NULL);
+  times_reads(beside);
+  pthread_t threads[4];
+  for (int i = 0; i < 4; i++) threads[i] = begin(times_reads, four[i]);
+  for (int i = 0; i < 4; i++) pthread_join(threads[i], NULL);
+  for (int i = 0; i < 2; i++) printf("%.2f %.2f %.2f\n", alone[i], beside[i], (four[0][i] + four[1][i] + four[2][i] + four[3][i]) / 4);
+  exit(0);
+}
+
 static const struct {
   const char *name;
   int (*run)(void);
@@ -503,6 +536,7 @@ int main(int argc, char **argv) {
   if (!strcmp(name, "turns")) return turns(number, 0);
   if (!strcmp(name, "time-turns")) return turns(number, 1);
   if (!strcmp(name, "time-starts")) return starts(number);
+  if (!strcmp(name, "time-reads")) return time_reads(number);
   if (!strcmp(name, "fork")) return fork_from(0);
   if (!strcmp(name, "fork-first")) return fork_from(1);
   for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) if (!strcmp(name, cases[i].name)) return cases[i].run();

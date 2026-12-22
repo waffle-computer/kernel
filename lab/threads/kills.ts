@@ -20,6 +20,8 @@ const WORK: readonly Script[] = [
   ["threads mutex | cat", "counted 80000\n"],
   ["threads first-leaves; threads turns 200", "the last thread, joined with 0\n200 rounds\n"],
   ["threads fork", "0 wrong children\nthe others went on\n"],
+  /** Its calls hold a file most of the time, which has to be given back when their Worker is ended. */
+  ["threads closes", "0 files with foreign bytes\n"],
   ["threads wait-for-kill > /dev/null & threads signal-in-wait; kill $!; wait $!; echo $?", "handled 3\ngot the lock\n143\n"],
   [`${GIT}; d=g$$; git init -q $d && cd $d && echo a > a && git add a && git commit -qm one && echo b >> a && git status --short; cd ..; rm -r $d`, " M a\n"],
   ["rg -c file /tree/d1/f1", "207\n"],
