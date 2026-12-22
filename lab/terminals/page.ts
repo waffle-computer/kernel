@@ -1,5 +1,5 @@
 /** The page of the prototype, with terminals. */
-import { terminalsOf } from "./install.ts"
+import { terminalsOf, watchesFor } from "./install.ts"
 import { current, ops, type System } from "../combined/page.ts"
 import type { ExitStatus } from "../combined/driver.ts"
 import { W, WORKER_BASE } from "../combined/kernel/layout.ts"
@@ -7,15 +7,18 @@ import { ENV, type Place, runCases, type Verdict } from "./cases.ts"
 import { addDevices } from "./devices.ts"
 import { Screens } from "./screen.ts"
 import type { SessionPlan } from "./session.ts"
+import { PageWatches, WatchBatchKind } from "./page-watch.ts"
 import { commands, frames, type KeyPlan, keys } from "./measures.ts"
 import { PROMPT, Talk } from "./talk.ts"
 
 const screensOf = new WeakMap<System, Screens>()
+let pageWatches: PageWatches | undefined
 export function screens(): Screens {
   const system = current()
   let known = screensOf.get(system)
   if (known) return known
   system.files.lock.onDropped = system.kernel.mutex.onDropped
+  pageWatches = new PageWatches(system.kernel, system.files, watchesFor(system.kernel, system.files))
   addDevices(system.files)
   known = new Screens(terminalsOf(system.kernel))
   screensOf.set(system, known)
@@ -31,8 +34,10 @@ export const place: Place = {
     return { talk, ended: current().call<ExitStatus>("endOf", [pid]), close: () => talk.screen.close() }
   },
   sh: async (script) => (await current().call<{ out: string }>("sh", [script])).out,
+  watch: (path, options) => (screens(), pageWatches!).watch(path, options),
 }
 const idle: Talk[] = []
+const heard = { events: 0, overflows: 0 }
 Object.assign(ops, {
   /** Opens shells and leaves them at their prompts. Answers how many there are, and how many Wasm memories and Workers. */
   async shells(argv: readonly string[], count: number): Promise<{ shells: number; memories: number; workers: number }> {
@@ -62,5 +67,10 @@ Object.assign(ops, {
   frames,
   commands: (argv: readonly string[], line: string, count: number) => commands(place, argv, line, count),
   script: (script: string) => place.sh(script),
+  /** The page hears of all changes below `path` from here on. */
+  async watch(path: string): Promise<void> {
+    await place.watch(path, { recursive: true, onBatch: ({ kind, events }) => void (kind === WatchBatchKind.events ? (heard.events += events.length) : heard.overflows++) })
+  },
+  heard: () => heard,
   audits: async (): Promise<string[]> => (await current().audit()).concat(await current().call<string[]>("terminalAudit", [])),
 })

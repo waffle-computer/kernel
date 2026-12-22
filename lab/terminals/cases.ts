@@ -1,12 +1,15 @@
 /** What a person does at a shell. Every case runs on a terminal of its own, in Bun and in browsers. */
 import type { ExitStatus } from "../combined/driver.ts"
 import { PROMPT, type Talk } from "./talk.ts"
+import type { WatchBatch, WatchOptions } from "./page-watch.ts"
 
 export interface Place {
   /** Opens a shell or another program on a new terminal. */
   open(argv: readonly string[], env?: Readonly<Record<string, string>>): Promise<{ readonly talk: Talk; readonly ended: Promise<ExitStatus>; close(): void }>
   /** Runs a script without a terminal, and answers what it printed. */
   sh(script: string): Promise<string>
+  /** Has the page watch files. */
+  watch(path: string, options: WatchOptions): Promise<() => Promise<void>>
 }
 export type Case = (place: Place) => Promise<void>
 
@@ -287,8 +290,25 @@ export const CASES: Record<string, Case> = {
     has(await talk.see(PROMPT), "^C")
     has(await talk.command("echo $?"), "130\r\n")
   },
+  "watching files": async (place) => {
+    same(await place.sh("/usr/bin/watch"), "watch: right\n")
+  },
   "many connections, pipes and descriptors": async (place) => {
     same(await place.sh("/usr/bin/many"), "many: right\n")
+  },
+  "the page watches files": async (place) => {
+    await place.sh("mkdir -p /tmp/seen/old; echo x >/tmp/seen/file")
+    const heard: Record<string, WatchBatch[]> = { all: [], top: [], file: [] }
+    const listen = (name: string, path: string, recursive: boolean): Promise<() => Promise<void>> => place.watch(path, { recursive, onBatch: (batch) => void heard[name]!.push(batch) })
+    const ends = [await listen("all", "/tmp/seen", true), await listen("top", "/tmp/seen", false), await listen("file", "/tmp/seen/file", false)]
+    await place.sh("cd /tmp/seen; mkdir a; echo x >a/b; watch move a c; echo y >>file; rm -r c; cd /; rm -r /tmp/seen")
+    const text = (name: string): string => heard[name]!.map(({ kind, events }) => (kind === "events" ? events.map(({ type, name: of }) => `${type} ${of}`).join(",") : kind)).join(",")
+    for (let tries = 0; tries < 200 && !(text("all").endsWith("closed") && text("file").endsWith("closed")); tries++) await sleep(10)
+    same(text("all"), "rename a,rename a/b,change a/b,rename a,rename c,change file,rename c/b,rename c,rename old,rename file,rename null,closed")
+    same(text("top"), "rename a,rename a,rename c,change file,rename c,rename old,rename file,rename null,closed")
+    // Its times are not told, but that one of its names has gone is.
+    same(text("file"), "change null,change null,rename null,closed")
+    for (const end of ends) await end()
   },
   "locks on files, and FIFOs": async (place) => {
     same(await place.sh("file"), "file: right\n")

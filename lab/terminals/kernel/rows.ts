@@ -150,6 +150,60 @@ export enum Fifo {
   WORDS = WantWriter + LIST_WORDS,
 }
 export const MAX_FIFOS = 32
+/**
+ * Somebody who hears of changes to files: a descriptor of `inotify`, or the page. What it has not read is in blocks that
+ * exist only as long as there is something in them.
+ */
+export enum Inotify {
+  /** An `InotifyState`. */
+  State = 0,
+  /** The block with the oldest record plus one, or 0, and where the record begins there. */
+  First = 1,
+  ReadAt = 2,
+  /** The block with the newest one plus one, and where the next one goes. */
+  Last = 3,
+  WriteAt = 4,
+  Blocks = 5,
+  /** Where the newest record begins, or 0. It is in the last block. */
+  Newest = 6,
+  /** Something found no room. From then on nothing is noted, until the reader has read all and was told. */
+  Lost = 7,
+  /** The number of its newest watch. None is used twice. */
+  Number = 8,
+  /** The first of its watches. */
+  Watches = 9,
+  /** Counts up when there is something for the page. */
+  PageWake = 10,
+  Wait = 11,
+  WORDS = Wait + LIST_WORDS,
+}
+export const MAX_INOTIFY = 64
+/** One watch on one file. These rows are in blocks too, and are named by their number plus one. */
+export enum FileWatch {
+  /** Its `Inotify` plus one, or 0 when the row is free. */
+  Owner = 0,
+  Number = 1,
+  Inode = 2,
+  Mask = 3,
+  /** The next one whose file is in the same list. */
+  NextHere = 4,
+  /** The next one of the same owner, or the next free row. */
+  Next = 5,
+  WORDS = 8,
+}
+/** What all watches on files share. */
+export enum Watching {
+  Free = 0,
+  /** Rows from here on were never used. */
+  High = 1,
+  Count = 2,
+  /** Blocks with rows, each plus one. */
+  Blocks = 3,
+  WORDS = Blocks + 8,
+}
+export const MAX_WATCH_BLOCKS = Watching.WORDS - Watching.Blocks
+/** Lists of watches, by the number of the file. */
+export const WATCH_LISTS = 256
 
 export const EVENT_BASE = MODULE_BASE
 /** Doubles stand at even words. */
@@ -163,4 +217,7 @@ export const LOCK_BASE = SOCKET_BASE + MAX_SOCKETS * Socket.WORDS
 /** Behind these are the lists. */
 export const LOCK_WAIT_BASE = LOCK_BASE + MAX_LOCKS * Lock.WORDS
 export const FIFO_BASE = LOCK_WAIT_BASE + MAX_PROCS * LockWait.WORDS + LOCK_LISTS * LIST_WORDS
-if (FIFO_BASE + MAX_FIFOS * Fifo.WORDS > MODULE_BASE + MODULE_WORDS) throw new RangeError("the tables of modules are too small")
+export const INOTIFY_BASE = FIFO_BASE + MAX_FIFOS * Fifo.WORDS
+export const WATCHING_BASE = INOTIFY_BASE + MAX_INOTIFY * Inotify.WORDS
+export const WATCH_LIST_BASE = WATCHING_BASE + Watching.WORDS
+if (WATCH_LIST_BASE + WATCH_LISTS > MODULE_BASE + MODULE_WORDS) throw new RangeError("the tables of modules are too small")
