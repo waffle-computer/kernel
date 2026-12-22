@@ -36,6 +36,7 @@ test("every suite is registered", () => {
     "proc-sleep",
     "proc-tree",
     "proc-pipes",
+    "proc-terminals",
   ])
 })
 

@@ -73,10 +73,12 @@ same run. The suites live in `packages/waffle/tests/sim/`:
 - `proc-tree` runs a command whose processes start, signal and wait for others.
 - `proc-pipes` runs a command whose processes write and read shared pipes, and close them or are
   killed at any time.
+- `proc-terminals` drives the owner of a raw pseudo-terminal while its processes read, write, stop,
+  take a call back or end, also right before the owner answers them.
 
 The disk suites check what a crash would leave before and after every disk request that writes. The
-process suites run the whole runtime with its real Workers. Only what a program's Worker does with
-Wasm is a model in `tests/sim/proc/`, because a real program blocks its thread to wait. So these
+other process suites run the whole runtime with its real Workers. Only what a program's Worker does
+with Wasm is a model in `tests/sim/proc/`, because a real program blocks its thread to wait. So these
 suites prove nothing about blocking waits, the memory that a wake restores or `browser/worker.ts`.
 
 ```sh
