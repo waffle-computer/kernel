@@ -47,7 +47,7 @@ macro_rules! if_admitted {
 }
 pub(crate) use if_admitted;
 
-#[cfg(feature = "every-proposal")]
+#[cfg(any(test, feature = "every-proposal"))]
 mod every {
     use crate::module::ScanError;
     use wasmparser::{

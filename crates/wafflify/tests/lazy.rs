@@ -685,8 +685,8 @@ fn rejects_mismatched_rewind_map_module_bindings() {
 }
 
 /// `ref.as_non_null` is valid under the features the input is read with, but belongs to a proposal
-/// Wafflify does not admit. The check that instrumentation starts with has to refuse a companion
-/// that copies it.
+/// Wafflify does not admit. Every build has to refuse a companion that copies it, and says so where
+/// it notices.
 #[test]
 fn refuses_a_companion_with_an_operator_of_an_unadmitted_proposal() {
     const REF_NULL_FUNC: u8 = 0x70;
@@ -727,7 +727,12 @@ fn refuses_a_companion_with_an_operator_of_an_unadmitted_proposal() {
         .validate_all(&changed)
         .expect("valid with every proposal");
     let error = synthesize(&changed).err().expect("a refused companion");
-    let refusal = "companion instrumentation failed: Cannot instrument WebAssembly: \
-                   original module is not valid WebAssembly: ";
+    // The page's build stops earlier: it has no encoding for the operator.
+    let refusal = if cfg!(feature = "every-proposal") {
+        "companion instrumentation failed: Cannot instrument WebAssembly: \
+         original module is not valid WebAssembly: "
+    } else {
+        "companion synthesis failed: failed to re-encode stripped operator"
+    };
     assert!(error.message.starts_with(refusal), "{}", error.message);
 }
