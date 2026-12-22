@@ -21,8 +21,9 @@ static long by_write(int fd, char *bytes) { return write(fd, bytes, LENGTH); }
 static long by_pwrite(int fd, char *bytes) { return pwrite(fd, bytes, LENGTH, lseek(fd, 0, SEEK_CUR)); }
 static long by_read(int fd, char *bytes) { return read(fd, bytes, LENGTH); }
 static long by_pread(int fd, char *bytes) { return pread(fd, bytes, LENGTH, lseek(fd, 0, SEEK_CUR)); }
-// The last way, because it cuts off what lies behind.
-static long by_truncate(int fd, char *bytes) { return ftruncate(fd, lseek(fd, 0, SEEK_CUR)); }
+// Longer than it was: what the last page has behind the end has to become empty.
+static off_t longer;
+static long by_truncate(int fd, char *bytes) { return ftruncate(fd, longer); }
 
 struct way {
   const char *name;
@@ -64,6 +65,7 @@ int main(int argc, char **argv) {
     caller->fd = open(argv[1], O_RDWR);
     caller->own = dup(caller->fd);
     if (caller->fd < 0 || other < 0) return perror(argv[1]), 1;
+    longer = lseek(caller->fd, 0, SEEK_END) + 3 * PAGE;
     lseek(caller->fd, place_of(i), SEEK_SET);
     strcpy(caller->bytes, ways[i].changes ? TEXT : "???");
   }
@@ -79,7 +81,7 @@ int main(int argc, char **argv) {
   for (int i = 0; i < WAYS; i++) {
     struct caller *caller = &callers[i];
     char there[LENGTH + 1] = "";
-    if (ways[i].call != by_truncate) pread(caller->own, there, LENGTH, place_of(i));
+    pread(caller->own, there, LENGTH, place_of(i));
     int is_right = caller->result == (ways[i].call == by_truncate ? 0 : LENGTH);
     is_right &= ways[i].changes ? !strcmp(there, TEXT) : ways[i].call == by_truncate || !strcmp(there, caller->bytes);
     is_right &= lseek(caller->own, 0, SEEK_CUR) == place_of(i) + (ways[i].moves ? LENGTH : 0);
@@ -88,7 +90,7 @@ int main(int argc, char **argv) {
     printf("%s: %ld (%s), \"%s\" in the file, at %lld instead of %lld\n", ways[i].name, caller->result, strerror(caller->error), there,
       (long long)lseek(caller->own, 0, SEEK_CUR), (long long)place_of(i));
   }
-  if (lseek(callers[0].own, 0, SEEK_END) != place_of(WAYS - 1)) wrong++, puts("the file was not cut");
+  if (lseek(callers[0].own, 0, SEEK_END) != longer) wrong++, puts("the file has not become longer");
   // The other file has nothing new, and its position is where it was.
   if (lseek(other, 0, SEEK_CUR) != MIDDLE) wrong++, puts("the other file's position moved");
   if (lseek(other, 0, SEEK_END) != size) wrong++, puts("the other file has another size");
