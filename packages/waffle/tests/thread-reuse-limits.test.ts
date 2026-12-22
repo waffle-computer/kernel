@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test"
 import type { RuntimeChild, SharedGuestImages } from "../browser/process-broker/image-records.js"
+import { askIdleRoom } from "../browser/process-broker/threads/memory-room.js"
 import { keepWorker, takeWorker } from "../browser/process-broker/threads/reuse.js"
 import type { ThreadImageClock } from "../browser/process-broker/threads/clock.js"
 import { ThreadWorkerPool } from "../browser/process-broker/threads/worker-pool.js"
@@ -7,6 +8,7 @@ import {
   ThreadWorkerState,
   type ThreadWorkerRecord,
 } from "../browser/process-broker/threads/worker-record.js"
+import type { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
 import {
   IDLE_THREAD_WORKER_MS,
   onlineCpuCount,
@@ -26,6 +28,7 @@ const ledger = (budgetBytes: number | null) =>
   ({ snapshot: () => ({ budgetBytes }) }) as unknown as RuntimeReservations
 const UNBOUNDED = ledger(null)
 const BOUNDED = ledger(300 * MIB)
+const PAGE_FULL = new RangeError("page full")
 
 function processImage() {
   const shared = { sealed: false, largestThread: 0 } as unknown as SharedGuestImages
@@ -214,6 +217,28 @@ describe("a program refused for memory", () => {
     expect(await settled(room)).toBe(false)
     advance(1)
     expect(await settled(room)).toBe(true)
+  })
+})
+
+describe("a wake refused for room", () => {
+  test("asks each idle Worker to stop once, and leaves nothing waiting", () => {
+    const { keep, keepIn, pending, pool, stopped } = idleSetup()
+    const workers = { threads: pool } as unknown as ReadyWorkerPool
+    const stuck = keep()
+    for (let wake = 0; wake < 10; wake++) askIdleRoom(PAGE_FULL, workers)
+    expect(stopped).toEqual([stuck])
+    expect(pending()).toBe(0)
+    const later = keepIn(processImage())
+    askIdleRoom(PAGE_FULL, workers)
+    expect(stopped).toEqual([stuck, later])
+    expect(pending()).toBe(0)
+  })
+
+  test("asks for nothing after an error that no idle Worker can help", () => {
+    const { keep, pool, stopped } = idleSetup()
+    keep()
+    askIdleRoom(new Error("bad module"), { threads: pool } as unknown as ReadyWorkerPool)
+    expect(stopped).toEqual([])
   })
 })
 

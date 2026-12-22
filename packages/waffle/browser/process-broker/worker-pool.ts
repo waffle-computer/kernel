@@ -165,6 +165,12 @@ export class ReadyWorkerPool {
     return this.threads?.evictAll()
   }
 
+  /** Stops the next idle Worker in the order of `reclaimWorkerSlot`, and does not wait for it. */
+  stopOneIdle(): void {
+    if (this.mainSpare.discard() || this.threads?.discard()) return
+    this.threads?.evict()
+  }
+
   /**
    * Inert single-use Worker creation for external roots and synchronous callers.
    * Never hands out a pre-armed spare. On quota exhaustion, evicts spares in priority order

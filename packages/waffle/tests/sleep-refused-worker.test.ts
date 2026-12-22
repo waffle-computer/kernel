@@ -30,13 +30,14 @@ test("a program whose Worker refuses to stop as it falls asleep fails its comman
   const restore = trackWorkers(started)
   const errors: unknown[] = []
   let failure: unknown
+  let reported: unknown[] = []
   try {
     const page = withRestoreShell(
       async ({ command }) => {
         quota.terminateFailure = ({ name }) => (name === PREVIEW1 ? refusal : undefined)
         const failed = command.result.catch((error: unknown) => error)
         failure = await bounded(failed, HANG_MS, "the command's failure")
-        expect(new Set(errors)).toEqual(new Set([refusal]))
+        reported = errors.slice()
       },
       { quota, onError: (error) => errors.push(error) },
     )
@@ -45,6 +46,7 @@ test("a program whose Worker refuses to stop as it falls asleep fails its comman
       message: "process physical retirement failed",
       cause: refusal,
     })
+    expect(new Set(reported)).toEqual(new Set([refusal]))
     expect(disposal).toBeInstanceOf(AggregateError)
     const reasons = (disposal as AggregateError).errors.flat(Infinity)
     expect(Bun.inspect(reasons)).toContain(refusal.message)

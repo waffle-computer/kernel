@@ -139,12 +139,17 @@ export class ThreadWorkerPool {
     return oldest !== undefined
   }
 
+  /** Stop every idle Worker, and do not wait for them. */
+  stopIdle(): void {
+    for (const { stop } of this.#idle.slice()) stop()
+  }
+
   /**
    * Stop every idle Worker. Settles once they and the ones already leaving are gone, or after
    * `THREAD_IMAGE_STOP_WAIT_MS`, since a stop can hang. Undefined without any.
    */
   evictAll(): Promise<void> | undefined {
-    for (const { stop } of this.#idle.slice()) stop()
+    this.stopIdle()
     if (!this.#leaving.size) return undefined
     const { promise, resolve } = Promise.withResolvers<void>()
     const cancel = this.waitClock.after(THREAD_IMAGE_STOP_WAIT_MS, resolve)
