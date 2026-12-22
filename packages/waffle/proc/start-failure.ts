@@ -8,6 +8,7 @@ import {
 import { leavesImport } from "../core/control/handler-error.js"
 import { ExecutionUnwind } from "../core/unwind.js"
 import { FilesystemError } from "../core/filesystem.js"
+import { isProcessError } from "../core/control/errors.js"
 import { ProcessExitKind, ProcessError, type ProcessExit } from "./types.ts"
 
 import { failures, type StartFailure } from "./start-errno.ts"
@@ -41,9 +42,7 @@ export function startFailure(
     // A diagnostic accessor must not replace the original startup failure.
   }
   const wasi =
-    errorInstance(error, ProcessError) || errorInstance(error, FilesystemError)
-      ? error.errno
-      : undefined
+    isProcessError(error) || errorInstance(error, FilesystemError) ? error.errno : undefined
   let failure = failureByWasi(wasi)
   if (outOfMemory(error) || wasi === ENOMEM) failure = "ENOMEM"
   else if (wasi === EAGAIN || wasi === EMFILE || wasi === ENFILE || wasi === ENOSPC)

@@ -73,6 +73,7 @@ const runners = [
   "tests/handler-errors-browser-runner.ts",
   "tests/boot-clock-browser-runner.ts",
   "tests/first-fork-download-browser-runner.ts",
+  "tests/device-files-browser-runner.ts",
   operationDiagnosticsRunner,
   gpuRunner,
 ]
