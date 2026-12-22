@@ -13,8 +13,8 @@
  */
 import { GONE } from "../../abi/calls.ts"
 import type { Seat } from "../../abi/placement.ts"
-import { ENOSPC, type Guest } from "../../abi/wire.ts"
-import { NAMELESS } from "../../files/src/shared/lookup.ts"
+import type { Guest } from "../../abi/wire.ts"
+import { isUnfinished } from "../../files/src/shared/shared-store.ts"
 import type { CombinedCalls } from "../calls.ts"
 import type { Task } from "../task.ts"
 
@@ -36,7 +36,6 @@ export interface FiveCalls {
 export const SIGNATURES = { open: "iiiiinxiii", dup: "iii", close: "i", stat: "iiiiii", mask: "iii" } as const satisfies Record<Exclude<keyof FiveCalls, "quickMask">, string>
 
 export const FOLLOW = 1
-export const LONGEST_PATH = 4095
 export const STAT_BYTES = 96
 export const MASK_BYTES = 8
 /** `signal_mask` was called by libc itself, which does not want handlers to run in it. */
@@ -60,13 +59,13 @@ export function fiveCalls(calls: CombinedCalls, seat: Seat<Task>, guest: Guest):
   const { fast } = calls
   const open = (dirfd: number, dirflags: number, path: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number =>
     fast.open(seat.proc.home, guest.view, guest.bytes.length, dirfd, dirflags, path >>> 0, length >>> 0, oflags, rights, fdflags, mode, out >>> 0)
-  // Apart from `open`, so that only one that needs the disk makes a function.
+  // Apart from `open`, so that only one that needs more than one change makes a function.
   const openWithDisk: typeof open = (dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) =>
     0 - calls.withRoom(() => 0 - open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out))
   return {
     open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) {
       const errno = open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out)
-      return errno === ENOSPC || errno === -NAMELESS ? openWithDisk(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) : errno
+      return isUnfinished(-errno) ? openWithDisk(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) : errno
     },
     dup: (fd, target, flags) => fast.dup(seat.proc.home, fd, target, flags),
     close: (fd) => fast.close(seat.proc.home, fd),

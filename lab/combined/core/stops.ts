@@ -16,13 +16,15 @@ const create = { flags: Open.CREAT, write: true } as const
 const THEN = 1_700_000_000_000
 const NOW = THEN + 1_000_000_001
 
-interface Stop {
+export interface Stop {
   prepare?(h: Hand): void
   call(h: Hand): unknown
   /** It is several changes, each whole in itself. Then the tables only have to be right. */
   readonly several?: boolean
   /** It changes nothing in the tables. */
   readonly quiet?: boolean
+  /** Within one page a write changes the bytes in place, so of a write that was cut short some bytes may be there. */
+  readonly inPlace?: boolean
 }
 /** As right after a commit: nothing is on the lists of what the disk lacks. Only where nothing was removed before. */
 function allWritten({ words, at }: World): void {
@@ -38,6 +40,9 @@ function allWritten({ words, at }: World): void {
   empty(Head.DIRTY_INODES, at.inode, I.WORDS, I.DIRTY)
   empty(Head.DIRTY_DENTRIES, at.dentry, D.WORDS, D.DIRTY)
 }
+const isPage = (text: string): boolean => /^page \d/.test(text)
+/** First the change, then the file that nobody has any more is freed, in steps. */
+const AND_FREED = true
 const stops: Readonly<Record<string, Stop>> = {
   "open a file": { call: (h) => h.as(OWNER).open("/home/u/file") },
   "open a file for writing, through links": { call: (h) => h.as(OWNER).open("/homel/pub/../file", { write: true, flags: Open.CLOEXEC }) },
@@ -88,10 +93,11 @@ const stops: Readonly<Record<string, Stop>> = {
   "dup onto the last of an unlinked file": {
     prepare: (h) => { h.open("/etc"); h.open("/open/a"); h.unlink("/open/a") },
     call: (h) => h.world.five.dup(0, 1, DupFlag.EXACT),
+    several: AND_FREED,
   },
   "close one of two": { prepare: (h) => { h.open("/etc"); h.world.five.dup(0, 1, 0) }, call: (h) => h.world.five.close(0) },
   "close the last": { prepare: (h) => void h.open("/open/a"), call: (h) => h.world.five.close(0) },
-  "close the last of an unlinked file": { prepare: (h) => { h.open("/home/u/file"); h.unlink("/home/u/file") }, call: (h) => h.world.five.close(0) },
+  "close the last of an unlinked file": { prepare: (h) => { h.open("/home/u/file"); h.unlink("/home/u/file") }, call: (h) => h.world.five.close(0), several: AND_FREED },
   "close the end of a pipe": { prepare: (h) => void h.world.calls.pipe(h.task, 0), call: (h) => h.world.five.close(1) },
   "stat": { call: (h) => h.as(GROUP).stat("/homel/file"), quiet: true },
   "stat in vain": { call: (h) => h.as(STRANGER).stat("/homel/file"), quiet: true },
@@ -128,8 +134,8 @@ function view({ five, guest, seat, tasks }: World): string {
 
 interface Tried { readonly steps: number; readonly old: number; readonly done: number; readonly bad: readonly string[] }
 
-function tryAll(name: string, durable: boolean): Tried {
-  const { prepare, call, several = false, quiet = false } = stops[name]!
+/** `look` answers what else is wrong with the tables. */
+export function tryAll(name: string, { prepare, call, several = false, quiet = false, inPlace = false }: Stop, durable: boolean, look: (world: World) => readonly string[] = () => []): Tried {
   clock.now = THEN
   const hand = new Hand(durable)
   const { kernel: { memory }, at, tasks } = hand.world
@@ -181,12 +187,14 @@ function tryAll(name: string, durable: boolean): Tried {
       lock.drop()
     }
     const say = (text: string): void => void bad.push(`${name}${durable ? " (on disk)" : ""}, stopped at step ${steps}: ${text}`)
-    for (const text of broken(judge)) say(text)
-    const isOld = differences(live, before, true).length === 0
-    const isDone = differences(live, after, true).length === 0
+    for (const text of broken(judge).concat(look(judge))) say(text)
+    const notOld = differences(live, before, true).filter((text) => !inPlace || !isPage(text))
+    const notDone = differences(live, after, true)
+    const isOld = notOld.length === 0
+    const isDone = notDone.length === 0
     if (isOld) count.old++
     if (isDone) count.done++
-    if (!isOld && !isDone && !several) for (const text of differences(live, before, true).concat("or", differences(live, after, true))) say(text)
+    if (!isOld && !isDone && !several) for (const text of notOld.concat("or", notDone)) say(text)
     if (view(witness) !== view(judge)) say("another Worker remembers something that is not so")
   }
   if (durable && after.store[Head.CHANGES] === before.store[Head.CHANGES] && [Head.DIRTY_INODES, Head.DIRTY_DENTRIES, Head.DIRTY_PAGES].some((list) => after.store[list] !== before.store[list])) bad.push(`${name}: the disk does not hear of it`)
@@ -201,7 +209,7 @@ export function stopEverywhere(names: readonly string[]): StopResult {
   const bad: string[] = []
   let steps = 0
   for (const name of names) for (const durable of [false, true]) {
-    const tried = tryAll(name, durable)
+    const tried = tryAll(name, stops[name]!, durable)
     steps += tried.steps
     each[durable ? `${name} (on disk)` : name] = `${tried.steps} steps, ${tried.old} old, ${tried.done} done`
     bad.push(...tried.bad)

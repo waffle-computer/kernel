@@ -10,7 +10,8 @@ import { Errno as StoreErrno, FileType } from "../../files/src/store.ts"
 import { Device } from "../devices.ts"
 import { Disposition, MaskChange } from "../kernel/kernel.ts"
 import { Errno, MAX_FDS, MAX_SIGNAL, Signal } from "../kernel/layout.ts"
-import { DupFlag, FOLLOW, LONGEST_PATH, NO_DISPATCH, STAT_BYTES } from "./five.ts"
+import { LONGEST_PATH } from "../../files/src/shared/layout.ts"
+import { DupFlag, FOLLOW, NO_DISPATCH, STAT_BYTES } from "./five.ts"
 import { GONE } from "../../abi/calls.ts"
 
 const { BUSY, EXIST, LOOP, NOTEMPTY } = StoreErrno

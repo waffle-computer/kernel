@@ -1,6 +1,8 @@
 import { Head, LOCK_OWNER, LOCK_WAITERS } from "./layout.ts"
 
 const SPINS = 200
+/** Longer than it takes to wake up, which is up to 50 microseconds. */
+const ASIDE_SPINS = 2000
 /** A sleeper looks again this often, in case the holder was ended before it could wake anyone. */
 const PARK_MS = 50
 /** A page that has looked this long gives up: only a Worker that died in a change holds the lock that long. */
@@ -130,8 +132,18 @@ export class SharedLock {
   }
 
   drop(): void {
-    if ((Atomics.exchange(this.words, Head.LOCK, 0) & LOCK_WAITERS) !== 0) Atomics.notify(this.words, Head.LOCK, 1)
+    this.hadWaiters = (Atomics.exchange(this.words, Head.LOCK, 0) & LOCK_WAITERS) !== 0
+    if (this.hadWaiters) Atomics.notify(this.words, Head.LOCK, 1)
     this.onDropped?.()
+  }
+  private hadWaiters = false
+  /**
+   * After `drop`, for work that takes the lock again and again: wait until somebody else has it, if anybody slept.
+   * Waking up takes much longer than taking a lock, so without this the one who works would win every time.
+   */
+  stepAside(): void {
+    if (!this.hadWaiters) return
+    for (let i = 0; i < ASIDE_SPINS && Atomics.load(this.words, Head.LOCK) === 0; i++) pause()
   }
   wakeAll(): void {
     Atomics.notify(this.words, Head.LOCK)

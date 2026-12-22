@@ -24,11 +24,26 @@ export const MAX_TERMINALS = 32
 export const MAX_MEMORIES = 32
 /** Threads of one process beside its first. */
 export const MAX_THREADS = 32
+/**
+ * What only the page may take when programs have taken everything else, so that it can still start one that ends them.
+ * FreeBSD keeps its last ten processes for the superuser in the same way.
+ */
+export enum Kept {
+  /** The page takes two for each program that it starts. */
+  Procs = 8,
+  Files = 32,
+  Pipes = 8,
+  Blocks = 8,
+}
 export const NONE = -1
+export const ROOT_UID = 0
 /** The user and the group that Waffle's libc gives every program. */
 export const USER = 1000
 /** The Worker that the page starts first and programs through. It stays as long as the page. */
 export const HOME = 0
+/** The first process number, and the last one, which is Linux's. */
+export const FIRST_PID = 2
+export const LAST_PID = 0x3fffff
 
 /** Global words. */
 export enum G {
@@ -66,6 +81,8 @@ export enum G {
   ScreenWake = 63,
   /** How many locks on files there are. */
   Locks = 64,
+  /** 1 once the numbers of processes have begun again, so that the next one may still be taken. */
+  PidsAgain = 65,
   WORDS = 72,
 }
 
@@ -156,6 +173,8 @@ export enum P {
   Executed = 57,
   /** From this descriptor on, all are free and their words are 0, also in a row that nobody has. */
   FdHigh = 58,
+  /** It is no program but the page's own agent, which may take the last rows, see `Kept`. */
+  IsPage = 59,
   /** Last, so that a process that has few open files needs no more than the start of its row. */
   Fds = 64,
   WORDS = Fds + MAX_FDS,
@@ -345,7 +364,7 @@ export const RING_BASE = Math.ceil((TABLE_WORDS * WORD_BYTES) / BLOCK_BYTES) * B
 export const DATA_BASE = RING_BASE + MAX_PIPES * SMALL_PIPE_BYTES
 export const KERNEL_BYTES = DATA_BASE + MAX_BLOCKS * BLOCK_BYTES
 /** Pipes and unread events leave so many blocks to those who can't do with less, as the arguments of a program. */
-export const KEPT_BLOCKS = 16
+export const KEPT_BLOCKS = 16 + Kept.Blocks
 
 /** A descriptor word: the file number plus one, and flags above it. */
 export const FD_FILE = 0xffff

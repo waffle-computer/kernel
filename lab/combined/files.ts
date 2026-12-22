@@ -7,8 +7,7 @@ import { Whence } from "../abi/wire.ts"
 import { Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
 import { Change } from "../files/src/shared/witness.ts"
 import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LOAD_NAMES, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
-import { NAMELESS, Who } from "../files/src/shared/lookup.ts"
-import { cutToFit, SharedStore, stepPages } from "../files/src/shared/shared-store.ts"
+import { cutToFit, isUnfinished, SharedStore, SIZE_MOST, stepPages } from "../files/src/shared/shared-store.ts"
 import { Condemned, type Handles } from "./kernel/kernel.ts"
 import { MAX_FILES, MAX_PROCS, USER } from "./kernel/layout.ts"
 
@@ -149,13 +148,13 @@ export class Files extends SharedStore implements Handles {
     if (!this.isReleasing) return
     this.isReleasing = false
     this.finish()
-    this.finishDying()
+    if (this.mayReap) this.reapStep()
     this.tellIfChanged()
   }
-  /** A change that did both, as when a process goes to work in another directory. */
-  override endAndFree(): number {
+  /** Of a change that released something too, as when a process goes to work in another directory, nothing is left for `settle`. */
+  override end(): number {
     this.isReleasing = false
-    return super.endAndFree()
+    return super.end()
   }
   /** What the holder of the lock left half done is undone or finished, and a file that was being freed is freed. */
   mend(): number {
@@ -176,12 +175,14 @@ export class Files extends SharedStore implements Handles {
   }
   /** Moves the position, and answers where it is now. `shared` as in `readNext`. */
   seek(handle: number, offset: number, whence: number, shared: boolean): number {
+    if (whence < Whence.SET || whence > Whence.END) return -Errno.INVAL
     if (offset === 0 && whence === Whence.CUR) return this.position(handle)
     if (shared) this.enter()
     const to = this.seekBase(handle, whence) + offset
-    if (to >= 0) this.f[this.positionAt(handle)] = to
+    const isPlace = to >= 0 && to <= SIZE_MOST
+    if (isPlace) this.f[this.positionAt(handle)] = to
     if (shared) this.lock.drop()
-    return to < 0 ? -Errno.INVAL : to
+    return isPlace ? to : -Errno.INVAL
   }
   /** Where an offset from `whence` counts from. */
   seekBase(handle: number, whence: number): number {
@@ -313,7 +314,7 @@ export class Files extends SharedStore implements Handles {
   }
   /** Whether such a change found that names have to come first. */
   wantsNames(result: number): boolean {
-    return result === NAMELESS || (result === -Errno.NOSPC && this.isDurable)
+    return isUnfinished(result)
   }
   /** A file that names a row of the kernel's tables, such as a socket. `attach` runs in the same change and answers the row, or what went wrong. */
   node(dir: number, path: string, type: number, mode: number, attach: (ino: number) => number): number {

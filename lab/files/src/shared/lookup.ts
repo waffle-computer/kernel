@@ -4,7 +4,7 @@
  * It takes no lock, and it can run inside a change as long as that has not begun with the names.
  */
 import { Errno, FileType, OpenFlag, ROOT_INO } from "../store.ts"
-import { DentryField as D, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, LONGEST_NAME, NAME_LENGTH, ON_DISK, OVERFLOW_WORDS, OverflowField as O, PAGE } from "./layout.ts"
+import { DentryField as D, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, LONGEST_NAME, LONGEST_PATH, MOST_LINK_TEXT, NAME_LENGTH, ON_DISK, OVERFLOW_WORDS, OverflowField as O, PAGE } from "./layout.ts"
 import { hashOf, Mix } from "./name-hash.ts"
 
 /** Instead of an answer: only the disk knows the names of the directory in `Who.ABSENT`. Never an errno. */
@@ -83,7 +83,9 @@ export enum Who {
   SLASH_BEHIND = 9,
   /** The directory that made the answer `NAMELESS`. */
   ABSENT = 10,
-  WORDS = 11,
+  /** How much text the links on the way had. */
+  LINKED = 11,
+  WORDS = 12,
 }
 
 /** Where a path is: `length` bytes from `path` on in `view`, whose memory ends at `limit`. It is not empty. */
@@ -137,7 +139,7 @@ export function makeLookup(w: Int32Array, layout: Layout, lock: () => void, unlo
 
   function put(path: string): number {
     const { length } = path
-    if (length > LONGEST) return -Errno.NAMETOOLONG
+    if (length > LONGEST_PATH) return -Errno.NAMETOOLONG
     for (let i = 0; i < length; i++) text.setUint8(i, path.charCodeAt(i))
     return length || -Errno.NOENT
   }
@@ -225,6 +227,7 @@ export function makeLookup(w: Int32Array, layout: Layout, lock: () => void, unlo
     who[Who.MOVED] = Atomics.load(w, HEAD + Head.MOVED)
     who[Who.ENDS_IN_LINK] = 0
     who[Who.LINKS] = 0
+    who[Who.LINKED] = 0
     return walk(view, dir, at, end, follow, 1)
   }
 
@@ -401,7 +404,10 @@ export function makeLookup(w: Int32Array, layout: Layout, lock: () => void, unlo
     if (++who[Who.LINKS]! > LINKS_MAX) return -Errno.LOOP
     const target = (targets[depth] ??= new DataView(new ArrayBuffer(TEXT_LIMIT)))
     const size = readLink(link, target)
-    return size === 0 ? -Errno.NOENT : walk(target, dir, 0, size, true, depth + 1)
+    if (size === 0) return -Errno.NOENT
+    who[Who.LINKED]! += size
+    if (who[Who.LINKED]! > MOST_LINK_TEXT) return -Errno.LOOP
+    return walk(target, dir, 0, size, true, depth + 1)
   }
   function readLink(link: number, to: DataView): number {
     const r = INODES + link * I.WORDS

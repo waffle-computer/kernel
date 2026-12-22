@@ -22,6 +22,7 @@ import {
   FD_PREOPEN,
   FILE_ACCESS,
   FILE_BASE,
+  FIRST_PID,
   FILE_FLAGS,
   FILE_PATH_ONLY,
   FileKind,
@@ -30,6 +31,7 @@ import {
   G,
   I,
   isStored,
+  Kept,
   Job,
   KEPT_BLOCKS,
   LEAVING,
@@ -43,6 +45,7 @@ import {
   MAX_PIPES,
   MAX_PROCS,
   MAX_SIGNAL,
+  LAST_PID,
   MAX_TERMINALS,
   MAX_THREADS,
   MAX_WORKERS,
@@ -56,6 +59,7 @@ import {
   ProcState,
   QUEUE_BASE,
   RING_BASE,
+  ROOT_UID,
   Signal,
   signalIn,
   signaled,
@@ -72,7 +76,6 @@ import {
 import { ring } from "../../threads/lane/layout.ts"
 
 const LOW_BITS = 32
-const FIRST_PID = 2
 const NAP_BYTES = 1024
 /** Block tags: 0 is free, then one per process, one per pipe, one per Worker that may still write. */
 const PIPE_TAG = MAX_PROCS + 1
@@ -156,8 +159,14 @@ export interface Handles {
   release(handle: number): void
   /** The file behind a handle. */
   inodeOf(handle: number): number
-  /** The change is made. Free what nothing names or holds any more. The lock stays. */
+  /** The change is made. Free what nothing names or holds any more, up to a step. The lock stays. */
   settle(): void
+  /** There is more to free, for `reap` after the lock was given back. */
+  readonly mayReap: boolean
+  /** Free it in steps that take the lock one by one. */
+  reap(): void
+  /** One such step for a page, which has the lock already. It gives it back. */
+  reapLocked(): void
   /** Undo or finish what the holder of the lock left half done, in any table. Returns how many words, or minus those of a finished change. */
   mend(): number
 }
@@ -317,6 +326,8 @@ export class Kernel {
     this.mutex.drop()
     this.chaos?.()
     this.flush()
+    // A page may not wait for the lock. It does this in `recover`.
+    if (this.handles?.mayReap && this.mutex.mayPark) this.handles.reap()
   }
 
   /**
@@ -441,8 +452,8 @@ export class Kernel {
   // Memory that belongs to a Worker, not to a process
 
   /**
-   * Only the Worker itself writes these words, so they need no lock. They outlive terminate():
-   * the browser may take seconds to stop a Worker, and its memory is in use until then.
+   * This Worker has `pages` more, or fewer. Only the Worker itself writes the word, so it needs no lock. It outlives
+   * terminate(): the browser may take seconds to stop a Worker, and its memory is in use until then.
    */
   setMemory(memories: number, pages: number, dropped: number): void {
     const row = WORKER_BASE + this.worker * W.WORDS
@@ -503,6 +514,10 @@ export class Kernel {
     words[G.WordsUndone]! += Math.max(0, undone)
     this.commit()
     this.wakeEveryone()
+    while (this.handles?.mayReap) {
+      await this.lockAsync()
+      this.handles.reapLocked()
+    }
     return { heldLock, undone }
   }
   /** Whether the ended `owner` still held the lock, which is ours now. */
@@ -574,17 +589,18 @@ export class Kernel {
 
   // Blocks of shared data: pipe buffers, arguments and fork memory
 
-  allocate(count: number, tag: number): number {
-    const first = this.freeRun(count)
-    const found = first === NONE && this.takeBack() ? this.freeRun(count) : first
+  allocate(count: number, tag: number, isForPage = false): number {
+    const end = isForPage ? MAX_BLOCKS : MAX_BLOCKS - Kept.Blocks
+    const first = this.freeRun(count, end)
+    const found = first === NONE && this.takeBack() ? this.freeRun(count, end) : first
     if (found === NONE) return NONE
     for (let i = 0; i < count; i++) this.set(BLOCK_BASE + found + i, tag)
     this.set(G.Blocks, this.words[G.Blocks]! + count)
     return found
   }
-  private freeRun(count: number): number {
+  private freeRun(count: number, end: number): number {
     let run = 0
-    for (let block = 0; block < MAX_BLOCKS; block++) {
+    for (let block = 0; block < end; block++) {
       run = this.words[BLOCK_BASE + block] === 0 ? run + 1 : 0
       if (run === count) return block - count + 1
     }
@@ -635,19 +651,42 @@ export class Kernel {
 
   // Processes
 
-  private freeSlot(): number {
+  /** Whether this is the page's own agent. It may take the last rows of each table, see `Kept`. */
+  private isPage(slot: number): boolean {
+    return slot !== NONE && this.words[rowOf(slot) + P.IsPage] !== 0
+  }
+  private freeSlot(isForPage = false): number {
     const { words } = this
-    for (let slot = 0; slot < MAX_PROCS; slot++)
+    const end = isForPage ? MAX_PROCS : MAX_PROCS - Kept.Procs
+    for (let slot = 0; slot < end; slot++)
       if (words[PROC_BASE + slot * P.WORDS + P.State] === ProcState.Free) return slot
     return NONE
+  }
+
+  /** As on Linux, the numbers begin again after the last one, and those that a process, a group or a session still has are left out. */
+  private newPid(): number {
+    const { words } = this
+    let pid = words[G.NextPid]! || FIRST_PID
+    while (words[G.PidsAgain] && this.isPidTaken(pid)) pid = pid === LAST_PID ? FIRST_PID : pid + 1
+    if (pid === LAST_PID) this.set(G.PidsAgain, 1)
+    this.set(G.NextPid, pid === LAST_PID ? FIRST_PID : pid + 1)
+    return pid
+  }
+  private isPidTaken(pid: number): boolean {
+    const { words } = this
+    for (let slot = 0; slot < MAX_PROCS; slot++) {
+      const row = rowOf(slot)
+      if (words[row + P.State] === ProcState.Free) continue
+      if (words[row + P.Pid] === pid || words[row + P.Group] === pid || words[row + P.Session] === pid) return true
+    }
+    return false
   }
 
   /** Fills a free slot. Nobody reads it until its state changes, so only the state is noted for an undo. */
   private claim(slot: number, parent: number, group: number, state: ProcState): number {
     const { words } = this
     const row = PROC_BASE + slot * P.WORDS
-    const pid = words[G.NextPid]! || FIRST_PID
-    this.set(G.NextPid, pid + 1)
+    const pid = this.newPid()
     const wake = words[row + P.Wake]!
     words.fill(0, row + 1, row + P.Fds + words[row + P.FdHigh]!)
     words[row + P.Wake] = wake
@@ -663,14 +702,16 @@ export class Kernel {
     return pid
   }
 
-  /** The agent that starts the first program and reads its output. */
+  /** The agent that starts the first program and reads its output, or an errno. */
   createHost(worker: number): number {
     return this.change(this, this.createHostLocked, worker)
   }
   private createHostLocked(worker: number): number {
-    const slot = this.freeSlot()
+    const slot = this.freeSlot(true)
+    if (slot === NONE) return -Errno.AGAIN
     this.claim(slot, NONE, 0, ProcState.Running)
     this.set(PROC_BASE + slot * P.WORDS + P.Worker, worker)
+    this.words[rowOf(slot) + P.IsPage] = 1
     return slot
   }
 
@@ -680,7 +721,7 @@ export class Kernel {
   }
   private forkLocked(caller: number): number {
     const { words } = this
-    const slot = this.freeSlot()
+    const slot = this.freeSlot(this.isPage(words[rowOf(caller) + P.Home]!))
     if (slot === NONE || this.isAtLimit) return -Errno.AGAIN
     const own = rowOf(caller)
     const parent = words[own + P.Home]!
@@ -1267,26 +1308,36 @@ export class Kernel {
     this.actLocked(words[row + P.Home]!, free & ~words[home + P.Ignored]! & ~DISCARDED)
   }
 
-  /** `sender` is a process number, or 0. */
-  kill(pid: number, signal: number, sender = 0): number {
-    return this.change(this, this.sendToPid, pid, signal, sender)
+  /** Whether process `from` may send `signal` to the one in `row`. As on Linux: root may, others to what is theirs, and SIGCONT goes to the whole session. */
+  maySignal(from: number, row: number, signal: number): boolean {
+    if (from === NONE) return true
+    const { words } = this
+    const uid = words[rowOf(from) + P.Uid]!
+    if (uid === ROOT_UID || uid === words[row + P.Uid]!) return true
+    return signal === Signal.CONT && words[rowOf(from) + P.Session] === words[row + P.Session]
   }
-  private sendToPid(pid: number, signal: number, sender: number): number {
+
+  /** `from` is the process that asks. Without one it is the system. */
+  kill(pid: number, signal: number, from = NONE): number {
+    return this.change(this, this.sendToPid, pid, signal, from)
+  }
+  private sendToPid(pid: number, signal: number, from: number): number {
     const slot = this.find(pid)
     if (slot === NONE) return -Errno.SRCH
+    if (!this.maySignal(from, rowOf(slot), signal)) return -Errno.PERM
     if (signal === Signal.CHLD) {
-      this.set(rowOf(slot) + P.ChildPid, sender)
+      this.set(rowOf(slot) + P.ChildPid, from === NONE ? 0 : this.proc(from, P.Pid))
       this.set(rowOf(slot) + P.ChildStatus, SENT)
     }
     if (signal > 0) this.sendLocked(slot, signal)
     return 0
   }
 
-  killGroup(group: number, signal: number): number {
-    return this.change(this, this.killGroupLocked, group, signal)
+  killGroup(group: number, signal: number, from = NONE): number {
+    return this.change(this, this.killGroupLocked, group, signal, from)
   }
-  private killGroupLocked(group: number, signal: number): number {
-    return (signalGroup(this, group, signal) ? 0 : -Errno.SRCH)
+  private killGroupLocked(group: number, signal: number, from: number): number {
+    return signalGroup(this, group, signal, from)
   }
   setsid(slot: number): number {
     return this.change(this, this.setsidLocked, slot)
@@ -1982,11 +2033,12 @@ export class Kernel {
   }
 
   /** A free row, or NONE. Looking starts at a hint, which every successful change of these rows moves. */
-  freeFile(): number {
+  freeFile(slot: number): number {
     const { words } = this
+    const end = this.isPage(slot) ? MAX_FILES : MAX_FILES - Kept.Files
     const hint = words[G.FileHint]!
-    for (let i = 0; i < MAX_FILES; i++) {
-      const file = (hint + i) % MAX_FILES
+    for (let i = 0; i < end; i++) {
+      const file = (hint + i) % end
       if (words[FILE_BASE + file * F.WORDS + F.Kind] === FileKind.Free) return file
     }
     return NONE
@@ -2002,8 +2054,9 @@ export class Kernel {
     this.set(row + F.Kind, kind)
     words[G.FileHint] = (file + 1) % MAX_FILES
   }
-  newFile(kind: FileKind, object: number, flags: number): number {
-    const file = this.freeFile()
+  /** `slot` is the process that gets it. */
+  newFile(kind: FileKind, object: number, flags: number, slot = NONE): number {
+    const file = this.freeFile(slot)
     if (file !== NONE) this.fillFile(file, kind, object, 0, flags)
     return file
   }
@@ -2173,10 +2226,10 @@ export class Kernel {
     return this.change(this, this.pipeLocked, slot, cloexec)
   }
   private pipeLocked(slot: number, cloexec: boolean): readonly [number, number] | number {
-    const pipe = this.newPipe()
-    if (pipe === NONE) return -Errno.MFILE
+    const pipe = this.newPipe(slot)
+    if (pipe === NONE) return -Errno.NFILE
     const flags = cloexec ? FD_CLOEXEC : 0
-    const ends = [this.newFile(FileKind.PipeRead, pipe, Access.Read << FILE_ACCESS), this.newFile(FileKind.PipeWrite, pipe, Access.Write << FILE_ACCESS)]
+    const ends = [this.newFile(FileKind.PipeRead, pipe, Access.Read << FILE_ACCESS, slot), this.newFile(FileKind.PipeWrite, pipe, Access.Write << FILE_ACCESS, slot)]
     const read = ends.includes(NONE) ? -Errno.NFILE : this.bind(slot, 0, ends[0]!, flags)
     const write = read < 0 ? read : this.bind(slot, 0, ends[1]!, flags)
     if (write >= 0) return [read, write] as const
@@ -2184,12 +2237,13 @@ export class Kernel {
     this.undoAll()
     return write
   }
-  /** A ring with a reader and a writer, which whoever asked for it closes one by one with `closeEnd`. */
-  newPipe(): number {
+  /** A ring with a reader and a writer, which whoever asked for it closes one by one with `closeEnd`. `slot` as for `newFile`. */
+  newPipe(slot = NONE): number {
     const { words } = this
     const hint = words[G.PipeHint]!
-    for (let i = 0; i < MAX_PIPES; i++) {
-      const pipe = (hint + i) % MAX_PIPES
+    const end = this.isPage(slot) ? MAX_PIPES : MAX_PIPES - Kept.Pipes
+    for (let i = 0; i < end; i++) {
+      const pipe = (hint + i) % end
       const row = PIPE_BASE + pipe * I.WORDS
       if (words[row + I.State]) continue
       words.fill(0, row + 1, row + I.WORDS)
@@ -2382,7 +2436,7 @@ export class Kernel {
     return this.change(this, this.openTerminalLocked, slot, terminal, fdFlags, flags)
   }
   private openTerminalLocked(slot: number, terminal: number, fdFlags: number, flags: number): number {
-    const file = this.newFile(FileKind.Terminal, terminal, flags)
+    const file = this.newFile(FileKind.Terminal, terminal, flags, slot)
     if (file === NONE) return -Errno.NFILE
     const fd = this.bind(slot, 0, file, fdFlags)
     if (fd < 0) this.undoAll()

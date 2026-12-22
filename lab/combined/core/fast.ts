@@ -12,15 +12,16 @@
  */
 import { SLOW } from "../../abi/gate.ts"
 import { Access, accessOf, byteString, EFAULT, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_UNKNOWN, Open } from "../../abi/wire.ts"
-import { HandleField as H, Head, InodeField as I, LOCK_WAITERS, ON_DISK, PERMISSIONS } from "../../files/src/shared/layout.ts"
+import { HandleField as H, Head, InodeField as I, LOCK_WAITERS, LONGEST_PATH, ON_DISK, PERMISSIONS } from "../../files/src/shared/layout.ts"
 import { NAMELESS, Who } from "../../files/src/shared/lookup.ts"
+import { MORE } from "../../files/src/shared/shared-store.ts"
 import { Change, OF_OPEN_FILES } from "../../files/src/shared/witness.ts"
 import { FileType, OpenFlag, ROOT_INO } from "../../files/src/store.ts"
 import { type Kernel, MaskChange } from "../kernel/kernel.ts"
-import { Errno, F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, G, isStored, MAX_FDS, MAX_FILES, P, PROC_BASE, Signal } from "../kernel/layout.ts"
+import { Errno, F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, G, isStored, Kept, MAX_FDS, MAX_FILES, P, PROC_BASE, Signal } from "../kernel/layout.ts"
 import { Device, FileSystem, NO_NAME, openName } from "../devices.ts"
 import type { Files } from "../files.ts"
-import { DupFlag, FOLLOW, LONGEST_PATH, MASK_BYTES, NO_DISPATCH, STAT_BYTES, StatHas } from "./five.ts"
+import { DupFlag, FOLLOW, MASK_BYTES, NO_DISPATCH, STAT_BYTES, StatHas } from "./five.ts"
 
 const AT_CWD = -2
 const SLASH = 47
@@ -169,7 +170,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     return 0
   }
   /**
-   * The new descriptor, -errno or `NAMELESS`. `base` was asked for `dir`. The row, the handle and the descriptor come to be
+   * The new descriptor, -errno, `NAMELESS` or `MORE`. `base` was asked for `dir`. The row, the handle and the descriptor come to be
    * in one change, together with a new file.
    */
   function openPath(home: number, view: DataView, limit: number, dir: number, at: number, length: number, follow: number, oflags: number, access: number, fdflags: number, mode: number, fdBits: number): number {
@@ -193,7 +194,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     if (ino < 0 && ((flags & OpenFlag.CREAT) === 0 || ino === NAMELESS) && hasRoom(row)) return ino
     files.begin()
     const fd = freeFd(row)
-    const file = freeFile()
+    const file = freeFile(row)
     const handle = w[HEAD + Head.HANDLE_FREE] || w[HEAD + Head.HANDLE_HIGH]!
     if (fd < 0) return files.abort(-Errno.MFILE)
     if (file < 0 || handle === HANDLES_END) return files.abort(-Errno.NFILE)
@@ -204,6 +205,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
       if (refused !== 0) return files.abort(refused)
     } else {
       ino = files.opened(view, limit, dir, at, length, flags, mode & ~w[row + P.Umask]!)
+      if (ino === MORE) return files.pauseStep()
       if (ino < 0) return files.abort(ino)
       isNew = files.created
     }
@@ -300,14 +302,16 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     return -1
   }
   /** Looking starts at a hint, which every change of these rows moves. */
-  function freeFile(): number {
+  /** The last rows are for the page. */
+  function freeFile(row: number): number {
+    const end = w[row + P.IsPage] === 0 ? MAX_FILES - Kept.Files : MAX_FILES
     const hint = w[G.FileHint]!
-    for (let file = hint; file < MAX_FILES; file++) if (w[FILES + file * F.WORDS + F.Kind] === FileKind.Free) return file
-    for (let file = 0; file < hint; file++) if (w[FILES + file * F.WORDS + F.Kind] === FileKind.Free) return file
+    for (let file = hint; file < end; file++) if (w[FILES + file * F.WORDS + F.Kind] === FileKind.Free) return file
+    for (let file = 0; file < hint && file < end; file++) if (w[FILES + file * F.WORDS + F.Kind] === FileKind.Free) return file
     return -1
   }
   function hasRoom(row: number): boolean {
-    return freeFd(row) >= 0 && freeFile() >= 0 && (w[HEAD + Head.HANDLE_FREE] !== 0 || w[HEAD + Head.HANDLE_HIGH] !== HANDLES_END)
+    return freeFd(row) >= 0 && freeFile(row) >= 0 && (w[HEAD + Head.HANDLE_FREE] !== 0 || w[HEAD + Head.HANDLE_HIGH] !== HANDLES_END)
   }
 
   /** The kernel's way: it knows every error, waits for the lock, and ends what loses its last descriptor. */

@@ -11,7 +11,9 @@ import { CombinedCalls, type Lifecycle } from "../calls.ts"
 import { Device } from "../devices.ts"
 import { Files } from "../files.ts"
 import { Kernel } from "../kernel/kernel.ts"
-import { RING_BASE, F, FILE_BASE, FileKind, G, MAX_FILES, MAX_PROCS, P, PIPE_BASE, PROC_BASE, WORD_BYTES } from "../kernel/layout.ts"
+import {
+  F, FILE_BASE, FileKind, G, I as Pipe, MAX_FILES, MAX_PIPES, MAX_PROCS, MAX_TERMINALS, P, PIPE_BASE, PROC_BASE, ProcState, RING_BASE, T, TERMINAL_BASE, WORD_BYTES, WORKER_BASE,
+} from "../kernel/layout.ts"
 import { newMemory, storeLayout } from "../kernel/memory.ts"
 import { SystemImage } from "../system-image.ts"
 import { Task } from "../task.ts"
@@ -116,6 +118,8 @@ export function newTask(calls: CombinedCalls, { uid, gid }: User): Task {
   // The steps before may have moved or removed it.
   if (calls.enter(slot, ROOT_INO, "/open") !== 0 && calls.enter(slot, ROOT_INO, "/") !== 0) throw new Error("no directory to work in")
   kernel.setProc(slot, P.Uid, uid)
+  // It stands for a program, which gets no more than one.
+  kernel.setProc(slot, P.IsPage, 0)
   kernel.setProc(slot, P.Gid, gid)
   return new Task(slot, kernel.proc(slot, P.Pid))
 }
@@ -162,6 +166,8 @@ export function furnish(files: Furnished): void {
 // ---- Comparing ----
 
 const MOST = 12
+const AFTER_TERMINALS = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
+const upTo = (count: number): number[] => Array.from({ length: count }, (_, i) => i)
 /** All tables, without the data blocks of the kernel. */
 export interface Tables { readonly at: Layout; readonly kernel: Int32Array; readonly store: Int32Array }
 export function tablesOf({ words, at }: World): Tables {
@@ -223,15 +229,19 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
   const [freeA, freeB] = undone ? [freeNames(a), freeNames(b)] : [new Set<number>(), new Set<number>()]
   const tables: readonly Table[] = [
     { name: "globals", of: "kernel", from: 0, rows: 1, words: G.WORDS, idle: [G.FileHint, G.PipeHint], isFree: () => true },
-    { name: "process", of: "kernel", from: PROC_BASE, rows: MAX_PROCS, words: P.WORDS },
+    // The words of descriptors are 0 in a row that nobody has.
+    { name: "process", of: "kernel", from: PROC_BASE, rows: MAX_PROCS, words: P.WORDS, idle: upTo(P.Fds), isFree: (table, row) => table[row + P.State] === ProcState.Free },
     { name: "file", of: "kernel", from: FILE_BASE, rows: MAX_FILES, words: F.WORDS, idle: [F.Refs, F.Flags, F.Object, F.Aux], isFree: (table, row) => table[row + F.Kind] === FileKind.Free },
-    { name: "rest of the kernel", of: "kernel", from: PIPE_BASE, rows: 1, words: RING_BASE / WORD_BYTES - PIPE_BASE },
+    { name: "pipe", of: "kernel", from: PIPE_BASE, rows: MAX_PIPES, words: Pipe.WORDS, idle: upTo(Pipe.WORDS), isFree: (table, row) => table[row + Pipe.State] === 0 },
+    { name: "workers and blocks", of: "kernel", from: WORKER_BASE, rows: 1, words: TERMINAL_BASE - WORKER_BASE },
+    { name: "terminal", of: "kernel", from: TERMINAL_BASE, rows: MAX_TERMINALS, words: T.WORDS, idle: upTo(T.WORDS), isFree: (table, row) => table[row + T.State] === 0 },
+    { name: "rest of the kernel", of: "kernel", from: AFTER_TERMINALS, rows: 1, words: RING_BASE / WORD_BYTES - AFTER_TERMINALS },
     { name: "store head", of: "store", from: 0, rows: 1, words: Head.WORDS, idle: [Head.CHANGES, Head.DISK_WAKE, Head.LATEST, Head.LATEST + 1], isFree: () => true },
     { name: "bucket", of: "store", from: at.buckets, rows: at.bucketMask + 1, words: 1 },
     { name: "inode", of: "store", from: at.inode, rows: at.inodes, words: I.WORDS, idle: IDLE_INODE, isFree: (table, row) => table[row + I.MODE] === 0 },
     { name: "dentry", of: "store", from: at.dentry, rows: at.dentries, words: D.WORDS, idle: IDLE_NAME, isFree: (table, row) => (table === a.store ? freeA : freeB).has(row) },
     { name: "handle", of: "store", from: at.handle, rows: at.handles, words: H.WORDS, idle: [H.FLAGS, H.OWNER, H.FLOCK, H.DIR_AT, H.POSITION, H.POSITION + 1], busy: [H.NEXT], isFree: (table, row) => table[row + H.INODE] === 0 },
-    { name: "page entry", of: "store", from: at.pageTable, rows: at.pages, words: PageField.WORDS },
+    { name: "page entry", of: "store", from: at.pageTable, rows: at.pages, words: PageField.WORDS, idle: [PageField.USED], isFree: () => true },
     { name: "page", of: "store", from: at.page, rows: Math.max(a.store[Head.PAGE_HIGH]!, b.store[Head.PAGE_HIGH]!), words: PAGE_WORDS },
   ]
   const bad: string[] = []
