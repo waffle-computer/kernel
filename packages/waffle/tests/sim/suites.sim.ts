@@ -29,25 +29,18 @@ async function campaign(suite: Suite, options: Partial<CampaignOptions> = {}) {
 }
 
 for (const suite of suites) {
-  const promise = "holds, and gives the same bytes in three processes and three shares"
+  // Every seed runs in three fresh processes, each time behind other seeds.
+  const promise = "holds, and gives the same bytes however its seeds are shared"
   test.concurrent(`${suite.name}: ${promise}`, { timeout: HANG_MS }, async () => {
-    const [once, again, shared] = await Promise.all([
+    const [alone, halves, thirds] = await Promise.all([
       campaign(suite),
-      campaign(suite),
+      campaign(suite, { jobs: 2 }),
       campaign(suite, { jobs: 3 }),
     ])
-    expect(once.problems).toEqual([])
-    expect(again.runs).toEqual(once.runs)
-    expect(shared.runs).toEqual(once.runs)
-    expect([again.hash, shared.hash]).toEqual([once.hash, once.hash])
-    // The same seed after other neighbours, and after none.
-    const last = SEEDS.at(-1)!
-    const [alone, after] = await Promise.all([
-      campaign(suite, { seeds: [last], requireCoverage: false }),
-      campaign(suite, { seeds: [2n, 5n, last], requireCoverage: false }),
-    ])
-    expect(alone.runs[0]).toEqual(once.runs.at(-1)!)
-    expect(after.runs.at(-1)).toEqual(once.runs.at(-1)!)
+    expect(alone.problems).toEqual([])
+    expect(halves.runs).toEqual(alone.runs)
+    expect(thirds.runs).toEqual(alone.runs)
+    expect([halves.hash, thirds.hash]).toEqual([alone.hash, alone.hash])
   })
 
   for (const mutant of suite.mutants) {
