@@ -223,14 +223,50 @@ test("a grant whose signal aborts or whose client exits before its callback is g
   const reason = new Error("too late")
   abort.abort(reason)
   expect(await outcome(aborted.done)).toBe(reason)
-  // It was granted, so it did not leave a queue.
+  // It was granted, so it did not leave a queue, and its lock stays reserved until its task runs.
   expect(locks.abandoned).toEqual([])
+  expect(locks.holder(NAME)).toBe("aborted")
+  expect(locks.queued(NAME)).toEqual(["exiting", "last"])
+  tasks.run("aborted")
   expect(locks.holder(NAME)).toBe("exiting")
   locks.exit("exiting")
   expect(locks.holder(NAME)).toBe("last")
   while (tasks.waiting.length > 0) tasks.run(tasks.clients[0]!)
   expect([aborted, exiting, last].map(({ grants }) => grants)).toEqual([[], [], ["last"]])
 })
+
+test("an `ifAvailable` request that aborts before its answer never runs its callback", async () => {
+  const tasks = new HeldTasks()
+  const locks = new FakeLocks(tasks)
+  holdAs(locks, "holder")
+  const abort = new AbortController()
+  let calls = 0
+  const probe = locks
+    .manager("probe")
+    .request(NAME, { ifAvailable: true, signal: abort.signal }, () => calls++)
+  const reason = new Error("too late")
+  abort.abort(reason)
+  tasks.run("probe")
+  expect(await outcome(probe)).toBe(reason)
+  expect(calls).toBe(0)
+  expect(locks.holder(NAME)).toBe("holder")
+})
+
+test.each(["exit", "suspend"] as const)(
+  "%s of a waiting exclusive client lets the shared request behind it through",
+  async (leave) => {
+    const locks = new FakeLocks()
+    holdAs(locks, "reader", { mode: "shared" })
+    holdAs(locks, "writer")
+    const late = holdAs(locks, "late", { mode: "shared" })
+    await Promise.resolve()
+    expect(late.grants).toEqual([])
+    locks[leave]("writer")
+    await Promise.resolve()
+    expect(late.grants).toEqual(["late"])
+    expect(locks.queued(NAME)).toEqual([])
+  },
+)
 
 test("an abort after the callback ran changes nothing", async () => {
   const locks = new FakeLocks()

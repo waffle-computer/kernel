@@ -9,6 +9,16 @@ import { OriginTaskKind, realmTasks, type OriginTasks } from "./tasks.ts"
  * the null of `ifAvailable`, runs its callback in a later task of the client. A granted lock is
  * held from the grant on, while its callback still waits for that task.
  */
+const Answer = {
+  /** Its callback has not run. */
+  Waiting: "waiting",
+  /** Its signal aborted first: the callback never runs. */
+  Cancelled: "cancelled",
+  /** Its callback started, so the signal no longer matters. */
+  Given: "given",
+} as const
+type Answer = (typeof Answer)[keyof typeof Answer]
+
 interface Entry {
   readonly name: string
   readonly mode: LockMode
@@ -16,8 +26,7 @@ interface Entry {
   readonly callback: (lock: Lock | null) => unknown
   readonly resolve: (value: unknown) => void
   readonly reject: (reason: unknown) => void
-  /** The callback started: the request's signal no longer matters. */
-  answered: boolean
+  answer: Answer
 }
 
 /** What `query()` says of a hold or a queued request. */
@@ -89,7 +98,15 @@ export class FakeLocks {
     const mode = opts.mode ?? "exclusive"
     this.requested.push(name)
     return new Promise((resolve, reject) => {
-      const entry: Entry = { name, mode, client, callback: run, resolve, reject, answered: false }
+      const entry: Entry = {
+        name,
+        mode,
+        client,
+        callback: run,
+        resolve,
+        reject,
+        answer: Answer.Waiting,
+      }
       if (this.exited.has(client)) return
       if (this.refuse(name)) return reject(new DOMException("refused", "InvalidStateError"))
       if (opts.signal?.aborted) return reject(opts.signal.reason)
@@ -97,7 +114,7 @@ export class FakeLocks {
       const { signal } = opts
       signal?.addEventListener("abort", () => this.withdraw(entry, signal.reason), { once: true })
       if (!this.queue(name).length && this.grantable(entry)) return this.grant(entry)
-      if (opts.ifAvailable) return this.answer(entry, () => this.settle(entry, null))
+      if (opts.ifAvailable) return this.post(entry, () => this.settle(entry, null))
       this.queue(name).push(entry)
       notify(this.queueWatchers, name)
     })
@@ -126,6 +143,7 @@ export class FakeLocks {
     this.exited.add(client)
     this.dropQueued(client)
     for (const entry of this.holds(client)) this.release(entry)
+    this.advance()
   }
 
   /**
@@ -137,6 +155,7 @@ export class FakeLocks {
     const gone = abortError("Promise was rejected because the browsing context is going away")
     const dropped = this.dropQueued(client).concat(this.holds(client))
     for (const entry of dropped) this.release(entry)
+    this.advance()
     return () => {
       for (const entry of dropped) entry.reject(gone)
     }
@@ -235,40 +254,39 @@ export class FakeLocks {
     this.grant(entry)
   }
 
-  /** The request's signal aborted: it ends with `reason`, unless its callback already ran. */
+  /**
+   * The request's signal aborted: it ends with `reason`, unless its callback already ran. A lock
+   * it was granted stays held until the task that would have run the callback lets it go.
+   */
   private withdraw(entry: Entry, reason: unknown): void {
-    if (entry.answered) return
+    if (entry.answer !== Answer.Waiting || this.exited.has(entry.client)) return
+    entry.answer = Answer.Cancelled
+    entry.reject(reason)
     const queue = this.queue(entry.name)
     const index = queue.indexOf(entry)
-    if (index < 0) return this.giveBack(entry, reason)
+    if (index < 0) return
     queue.splice(index, 1)
     this.abandoned.push(entry.name)
-    entry.reject(reason)
     this.next(entry.name)
-  }
-
-  /** Let go of a lock granted to a request whose callback will not run any more. */
-  private giveBack(entry: Entry, reason: unknown): void {
-    if (!this.holders(entry.name).includes(entry)) return
-    entry.reject(reason)
-    this.release(entry)
   }
 
   private grant(entry: Entry): void {
     this.granted.set(entry.name, this.holders(entry.name).concat(entry))
-    this.answer(entry, () => {
+    this.post(entry, () => {
       if (!this.holders(entry.name).includes(entry)) return
+      if (entry.answer === Answer.Cancelled) return this.release(entry)
       this.settle(entry, { name: entry.name, mode: entry.mode } as Lock)
     })
   }
 
-  private answer(entry: Entry, run: () => void): void {
+  private post(entry: Entry, run: () => void): void {
     this.tasks.post(entry.client, run, OriginTaskKind.Grant)
   }
 
   /** Runs the callback and releases the lock once its result settles. */
   private settle(entry: Entry, lock: Lock | null): void {
-    entry.answered = true
+    if (entry.answer === Answer.Cancelled) return
+    entry.answer = Answer.Given
     let result: unknown
     try {
       result = this.as(entry.client, () => entry.callback(lock))
@@ -296,6 +314,11 @@ export class FakeLocks {
     if (left.length) this.granted.set(entry.name, left)
     else this.granted.delete(entry.name)
     this.next(entry.name)
+  }
+
+  /** A dropped request may have been all that kept those behind it waiting. */
+  private advance(): void {
+    for (const name of this.queues.keys()) this.next(name)
   }
 
   /** Grant from the head of the queue for as long as each request there is grantable. */
