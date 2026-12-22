@@ -85,12 +85,21 @@ export async function isCurrentOpfsRoot(root: FileSystemDirectoryHandle): Promis
   return comparedRoots(root, requireOpfsRoot())
 }
 
-/** Whether two roots are one, neither cleared nor replaced between them. Fails as above. */
-export function isSameOpfsRoot(
+/**
+ * Whether `noted`, which may come from another Worker's message, and this Worker's `root` are one,
+ * neither cleared nor replaced between them. After a clear, WebKit 27.2 calls such a clone invalid,
+ * where Chromium compares it. Other failures throw as above.
+ */
+export async function isSameOpfsRoot(
+  noted: FileSystemDirectoryHandle,
   root: FileSystemDirectoryHandle,
-  other: FileSystemDirectoryHandle,
 ): Promise<boolean> {
-  return comparedRoots(root, Promise.resolve(other))
+  try {
+    return await comparedRoots(noted, Promise.resolve(root))
+  } catch (error) {
+    if (domErrorName((error as OpfsRootCheckError).cause) === "InvalidStateError") return false
+    throw error
+  }
 }
 
 async function comparedRoots(

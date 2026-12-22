@@ -54,7 +54,12 @@ const cloned: FakeOpfsDirectory[] = []
 export function receivedHandle(clone: unknown): FakeOpfsDirectory {
   const handle = cloned[(clone as { readonly cloneId?: number }).cloneId ?? -1]
   if (!handle) throw new Error("Not a clone of a fake directory handle")
-  return handle
+  return handle.received()
+}
+
+/** What WebKit raises for the first call through a clone of a handle from before a clear. */
+function invalidHandleError(): DOMException {
+  return new DOMException("Handle is invalid", "InvalidStateError")
 }
 
 /** What WebKit raises for every call through a handle from before site data was cleared. */
@@ -95,6 +100,8 @@ export class FakeOpfsDirectory {
   private reopened = false
   /** On the root: the last clear severed every handle from before it. */
   private severs = false
+  /** Whether this handle came in a message. */
+  private isClone = false
   /** On the root: a clear has started and cannot end. */
   private stalled = false
 
@@ -206,7 +213,16 @@ export class FakeOpfsDirectory {
     return file
   }
 
+  /** This handle as another realm has it from a message. */
+  received(): FakeOpfsDirectory {
+    const clone = Object.create(this) as FakeOpfsDirectory
+    clone.isClone = true
+    handlePaths.set(clone, this.prefix)
+    return clone
+  }
+
   async isSameEntry(other: unknown): Promise<boolean> {
+    if (this.isClone && this.severed(this.bucket)) throw invalidHandleError()
     return (
       other instanceof FakeOpfsDirectory && this.bucket === other.bucket && isSameEntry(this, other)
     )

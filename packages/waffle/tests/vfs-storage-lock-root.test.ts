@@ -113,12 +113,12 @@ test("a lock from before a clear that split the site opens no file", async () =>
   await lockReleased(storage, LOCK)
 })
 
-test("a clear between the check under the lock and the volume's open opens no file", async () => {
+test.each([
+  ["Chromium", ({ opfs }: FakeBrowserStorage) => opfs.clearBucket()],
+  ["WebKit", ({ opfs }: FakeBrowserStorage) => opfs.clearAndSever()],
+])("a clear in %s between the check under the lock and `OPEN` opens no file", async (_, clear) => {
   // The page hears of the lock before it hands the kernel an I/O Worker, so `OPEN` comes later.
-  const { storage, losses, failure } = await openedAcross(
-    RuntimeStartupStage.LockAcquired,
-    ({ opfs }) => opfs.clearBucket(),
-  )
+  const { storage, losses, failure } = await openedAcross(RuntimeStartupStage.LockAcquired, clear)
   expect(failure).toBeInstanceOf(VfsOwnerLostError)
   expect(reasons(losses)).toEqual([OwnerLossReason.StorageLost])
   expectUntouched(storage)
