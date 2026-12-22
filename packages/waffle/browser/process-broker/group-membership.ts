@@ -1,4 +1,4 @@
-import { checkGuestImage } from "./guest-admission.js"
+import { checkGuestImage } from "./workers/guest-admission.js"
 import type {
   MemberLease,
   MemoryGroupHandle,

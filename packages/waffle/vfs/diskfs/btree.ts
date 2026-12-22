@@ -122,6 +122,20 @@ export interface NodeRewrite {
   updateLeaf?(entries: readonly BTreeEntry[]): Promise<BTreeEntry[] | undefined>
 }
 
+/** How `visitAllNodes` walks a tree. */
+export type TreeWalkOptions = {
+  /** Nodes to pass over, with everything below them. The walk adds the ones it visits. */
+  readonly visitedNodes?: Set<bigint>
+} & (
+  | {
+      readonly bypassCache?: false
+      /** Skip a node, and everything below it, unless this answers true. */
+      readonly enter?: (ref: PhysicalRef) => boolean
+    }
+  // A direct walk reads siblings ahead, before `enter` could refuse them.
+  | { readonly bypassCache: boolean; readonly enter?: undefined }
+)
+
 export interface BTreeStorage {
   readNode(ref: PhysicalRef): Promise<Uint8Array>
   /** The nodes' pages from the disk itself, past every cache, in the order of `refs`. */
@@ -1168,12 +1182,7 @@ export class CowBTree {
   async visitAllNodes(
     root: PhysicalRef,
     onNode: (ref: PhysicalRef, leafEntries?: readonly CachedBTreeEntry[]) => Promise<void> | void,
-    options?: {
-      readonly bypassCache?: boolean
-      readonly visitedNodes?: Set<bigint>
-      /** Skip a node, and everything below it, unless this answers true. */
-      readonly enter?: (ref: PhysicalRef) => boolean
-    },
+    options?: TreeWalkOptions,
   ): Promise<number> {
     if (root.pbn === NULL_PBN) return 0
     const enter = options?.enter

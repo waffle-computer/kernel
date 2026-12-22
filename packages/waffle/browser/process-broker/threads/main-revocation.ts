@@ -1,6 +1,7 @@
 import { controlLoad } from "../../../proc/control.js"
 import { readOutcome } from "../../../proc/outcome.js"
 import { wakeWorkerProcess } from "../../../proc/owner/worker-transport.js"
+import type { ProcessContext, ProcessHandle } from "../../../proc/types.js"
 import { workerProcessState } from "../../../proc/worker-client.js"
 import { MAIN_THREAD_ID } from "../../../proc/directory/arbiter.js"
 import type { ImageHost, RuntimeChild, SharedGuestImages } from "../image-records.js"
@@ -93,7 +94,7 @@ export function revokeMainAttachments(image: MainRevocationState): Promise<void>
  * Start the revocation, or join the one already started. A provider's synchronous refusal is
  * rethrown to every caller, whichever started it, so the registered revocation fails.
  */
-export function revokeMainAttachmentsNow(image: MainRevocationState): void {
+function revokeMainAttachmentsNow(image: MainRevocationState): void {
   const attachments = image.attachments
   if (!image.revocation && attachments) image.revocation = startRevocation(image, attachments)
   if (image.revocationRefusal) throw image.revocationRefusal.error
@@ -116,4 +117,24 @@ function startRevocation(
   // A failed step fails the fence and the stop that join it.
   revocation.catch(() => {})
   return revocation
+}
+
+/** Keep exactly one set of supervisor revokers across all physical images of a generation. */
+export function bindMainImage(
+  context: ProcessContext,
+  binding: NonNullable<RuntimeChild["binding"]>,
+  disposeNetwork: (image: RuntimeChild) => void,
+  stopWorker: (image: RuntimeChild) => Promise<void>,
+  stopSleeper: (pid: number) => Promise<void> | undefined,
+): ProcessHandle {
+  context.registerRevocation(() => {
+    if (binding.current) disposeNetwork(binding.current)
+  })
+  context.registerRevocation(() => binding.current?.output?.close())
+  context.registerRevocation(() => {
+    if (binding.current) revokeMainAttachmentsNow(binding.current)
+  })
+  return {
+    terminate: () => (binding.current ? stopWorker(binding.current) : stopSleeper(context.pid)),
+  }
 }

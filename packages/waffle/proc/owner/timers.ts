@@ -82,6 +82,8 @@ export interface TimerClockHooks {
 
 export interface TimerDeliveryCallbacks {
   readonly onFatal?: (root: OwnerRoot, fatalPids: readonly number[], signal: number) => void
+  /** A timer's `SIGCONT` ended a job stop. An ignored `SIGCONT` publishes no signal. */
+  readonly onResume?: (root: OwnerRoot) => void
 }
 
 const defaultClockHooks: TimerClockHooks = {
@@ -602,6 +604,10 @@ export class OwnerTimerStore {
       : Number(advanced.extraTicks)
   }
 
+  private resume(root: OwnerRoot, logicalPid: number, liveRows: readonly DirectoryProcess[]): void {
+    if (resumeLogicalStop(root, logicalPid, liveRows)) this.callbacks.onResume?.(root)
+  }
+
   private firePosixTimer(
     logicalPid: number,
     proc: ProcessTimerState,
@@ -633,12 +639,12 @@ export class OwnerTimerStore {
     const { expiry } = entry
     if (this.pending.holdsExpiry(logicalPid, entry.signo, expiry)) {
       expiry.overrun = saturateAdd(expiry.overrun, 1 + missed)
-      if (entry.signo === Signal.SIGCONT) resumeLogicalStop(root, logicalPid, liveRows)
+      if (entry.signo === Signal.SIGCONT) this.resume(root, logicalPid, liveRows)
       return
     }
     const target = liveRows[0]!
     if (target.processKind === "thread" && isCatchableSignal(entry.signo)) {
-      if (entry.signo === Signal.SIGCONT) resumeLogicalStop(root, logicalPid, liveRows)
+      if (entry.signo === Signal.SIGCONT) this.resume(root, logicalPid, liveRows)
       return
     }
     // The store holds the expiry before SIGCONT clears jobStop, so a resumed guest finds it.
@@ -650,7 +656,7 @@ export class OwnerTimerStore {
     }
     if (action === SignalAction.IGNORE) {
       // SIGCONT always resumes a stopped process at generation even when SIG_IGN or SIG_DFL.
-      if (entry.signo === Signal.SIGCONT) resumeLogicalStop(root, logicalPid, liveRows)
+      if (entry.signo === Signal.SIGCONT) this.resume(root, logicalPid, liveRows)
       return
     }
     if (action === SignalAction.DEFAULT) {
@@ -675,7 +681,7 @@ export class OwnerTimerStore {
       return
     }
     if (entry.signo === Signal.SIGCONT) {
-      resumeLogicalStop(root, logicalPid, liveRows)
+      this.resume(root, logicalPid, liveRows)
     }
     if (action === SignalAction.HANDLED) {
       notifyHandledRow(root, target, entry.signo)

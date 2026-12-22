@@ -43,6 +43,7 @@ import type { NetworkEgress } from "../net/outbound.js"
 import { RollbackError } from "../rollback-error.js"
 import type { ProcessFilesystem, StagedSuccessor } from "./contracts.js"
 import type { ThreadParkHold } from "./threads/park.js"
+import type { AdmittedLaunchReservation } from "./sleep/admission.js"
 import { ResourceKind } from "../../proc/owner/resource-kind.js"
 import { requestedImage } from "../../vfs/kernel/image-record.js"
 
@@ -117,6 +118,13 @@ export interface SpawnReceiptsHost {
   evictPreparedReservation?(sourceImage: number, reservationPid: number): void
   /** Undo a refused child's attach: its lane returns once no admitted transport serves it. */
   rollback(pid: number, staged: StagedSuccessor): Promise<void>
+  /** Resolve pressure before allocating any park or filesystem backing. */
+  admitBeforeAttach?(
+    transport: WorkerProcessTransport,
+    payload: RestorePayload,
+    restore: boolean,
+    prepared?: ResolvedExecutable,
+  ): Promise<AdmittedLaunchReservation | undefined> | undefined
   /** Allocate a per-Worker 4-byte park hold before pre-attaching a spawned VFS lane. */
   allocateThreadPark?(pid: number): ThreadParkHold
   /** Bind a staged park hold to the pre-attached VFS lane id. */
@@ -147,6 +155,7 @@ interface SpawnReceived {
   readonly pid: number
   readonly payload: OwnerSpawnLaunchPayload
   preparedExecutable?: ResolvedExecutable
+  admission?: AdmittedLaunchReservation
   /** The source image's outbound record, captured when the page received the spawn. */
   readonly egress: NetworkEgress | undefined
   transport?: WorkerProcessTransport
@@ -300,7 +309,9 @@ export class SpawnReceipts {
     const committed = raw.resources as CommittedResource[]
     const egress = this.host.sourceEgress?.(payload.sourceImage)
     let staged: StagedSuccessor | undefined
+    const restore: Pick<SpawnReceived, "admission"> = {}
     const rollback = async () => {
+      restore.admission?.release()
       this.host.releaseLifetime?.(lifetime)
       if (staged) await this.host.rollback(pid, staged)
     }
@@ -314,7 +325,7 @@ export class SpawnReceipts {
         transport.bindings,
         cells ? (ref: StagedCellRef) => cells.get(`${ref.installer}:${ref.id}`) : undefined,
       )
-      staged = await this.attach(payload, transport)
+      staged = await this.attach(payload, transport, restore)
       transport.data = {
         ...attachment?.data,
         ...(transport.data as object),
@@ -683,7 +694,7 @@ export class SpawnReceipts {
     // A refused attach whose own undo failed: the refusal is the child's start failure, and
     // the undo failure stays this receipt's cleanup failure.
     let failedUndo: { readonly error: unknown } | undefined
-    const attached = this.attach(payload, transport).then(
+    const attached = this.attach(payload, transport, entry).then(
       (filesystem) => {
         staged = filesystem
         transport.data = {
@@ -729,7 +740,11 @@ export class SpawnReceipts {
       cancelled = true
       return (undo ??= Promise.allSettled([
         attached.then(
-          () => (registered ? undefined : this.host.rollback(transport.pid, staged!)),
+          () => {
+            if (registered) return
+            entry.admission?.release()
+            return this.host.rollback(transport.pid, staged!)
+          },
           () => {
             if (failedUndo) throw failedUndo.error
           },
@@ -912,53 +927,74 @@ export class SpawnReceipts {
   private async attach(
     payload: RestorePayload,
     transport: WorkerProcessTransport,
+    owner: SpawnReceived | Pick<SpawnReceived, "admission">,
   ): Promise<StagedSuccessor> {
-    const template = this.host.template(payload.root)
     const filesystem = this.host.filesystem
     const closed = new ProcessError(ProcessErrno.SRCH, "process admission is closed")
-    if (!this.host.open() || !template || !filesystem.attachSpawned) {
-      try {
-        await filesystem.exitSpawned?.(payload.contextKey, payload.retiresChildContextKey)
-      } catch (cleanup) {
-        throw new RollbackError(closed, cleanup)
-      }
-      throw closed
-    }
-    const park = this.host.allocateThreadPark?.(payload.transport.pid)
+    let park: ThreadParkHold | undefined
+    let attaching = false
     let staged: StagedSuccessor
     try {
-      staged = await filesystem.attachSpawned(
-        template,
-        {
-          contextKey: payload.contextKey,
-          cloned: payload.cloned,
-          parentContextKey: payload.parentContextKey,
-          task: { taskPid: payload.transport.pid },
-          rootPid: this.host.rootPid?.(payload.root),
-          // Only a record the attach creates takes it; an adopted one was staged with its own.
-          ...(payload.cloned
-            ? {}
-            : { image: requestedImage(payload.request.executable, payload.request.argv) }),
-          parentCaller: payload.parentCaller,
-          ...(payload.retiresChildContextKey !== undefined
-            ? { retiresChildContextKey: payload.retiresChildContextKey }
-            : {}),
-          ...(payload.cwdStaged ? {} : { cwd: transport.cwd }),
-        },
-        park?.vfsHold(),
+      if (!this.host.open()) throw closed
+      const spawn = "kind" in owner ? owner : undefined
+      const pending = this.host.admitBeforeAttach?.(
+        transport,
+        payload,
+        !spawn,
+        spawn?.preparedExecutable,
       )
+      if (pending) owner.admission = await pending
+      const template = this.host.template(payload.root)
+      if (!this.host.open() || spawn?.abandoned || !template || !filesystem.attachSpawned)
+        throw closed
+      const create = () => {
+        park = this.host.allocateThreadPark?.(payload.transport.pid)
+        attaching = true
+        return filesystem.attachSpawned!(
+          template,
+          {
+            contextKey: payload.contextKey,
+            cloned: payload.cloned,
+            parentContextKey: payload.parentContextKey,
+            task: { taskPid: payload.transport.pid },
+            rootPid: this.host.rootPid?.(payload.root),
+            // Only a record the attach creates takes it; an adopted one was staged with its own.
+            ...(payload.cloned
+              ? {}
+              : { image: requestedImage(payload.request.executable, payload.request.argv) }),
+            parentCaller: payload.parentCaller,
+            ...(payload.retiresChildContextKey !== undefined
+              ? { retiresChildContextKey: payload.retiresChildContextKey }
+              : {}),
+            ...(payload.cwdStaged ? {} : { cwd: transport.cwd }),
+          },
+          park?.vfsHold(),
+        )
+      }
+      staged = await (owner.admission ? owner.admission.attach(create) : create())
     } catch (error) {
+      owner.admission?.release()
       park?.settleGuest(true)
+      if (!attaching) await this.exitUnattached(payload, error)
       throw error
     }
     if (park) this.host.stageThreadPark?.(staged.identity.laneId, park)
     if (this.host.open()) return staged
+    owner.admission?.release()
     this.host.forgetStagedThreadPark?.(staged.identity.laneId)
     park?.settleGuest(true)
     await staged.rollback().catch((cleanup: unknown) => {
       throw new RollbackError(closed, cleanup)
     })
     throw closed
+  }
+
+  private async exitUnattached(payload: RestorePayload, refusal: unknown): Promise<void> {
+    try {
+      await this.host.filesystem.exitSpawned?.(payload.contextKey, payload.retiresChildContextKey)
+    } catch (cleanup) {
+      throw new RollbackError(refusal, cleanup)
+    }
   }
 
   private dropPreset(entry: PresetReceived): Promise<void> {
@@ -1003,6 +1039,7 @@ export class SpawnReceipts {
   }
 
   private untrack(entry: Received): void {
+    if (entry.kind === "spawn") entry.admission?.release()
     if (this.received.get(entry.pid) === entry) this.received.delete(entry.pid)
   }
 

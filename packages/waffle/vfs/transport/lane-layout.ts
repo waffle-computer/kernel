@@ -521,6 +521,8 @@ export const AuthorityOpcode = {
   COLLECT_FORK: 0x108,
   /** `VfsOpcode.BOOT_CLOCK` for the process owner. */
   READ_BOOT_CLOCK: 0x109,
+  /** Check whether context arg0 can drop its sole lane and rebind every descriptor. */
+  CHECK_SLEEP_ELIGIBLE: 0x10a,
 } as const
 // Frozen in place for the same reason as VfsOpcode.
 objectFreeze(AuthorityOpcode)

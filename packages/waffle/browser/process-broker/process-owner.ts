@@ -502,6 +502,17 @@ export class ProcessOwnerHost {
     this.postQuietly({ type: OwnerControlType.TTY_SESSION_LEADER_EXIT, root, sessionId })
   }
 
+  sleepEvent(message: import("../../proc/owner/service-messages.js").SleepControlMessage): void {
+    if (this.faulted || this.disposed) return
+    try {
+      this.post(message)
+    } catch (error) {
+      this.enterFault(
+        new ProcessOwnerFault(`process owner sleep failed: ${describeFailures([error])}`),
+      )
+    }
+  }
+
   restoreEvent(event: import("../../proc/owner/service-messages.js").RestoreControlMessage) {
     const message = { type: OwnerControlType.RESTORE, event } as const
     if (event.kind !== RestoreStep.RELEASED) return this.postQuietly(message)
@@ -1556,6 +1567,15 @@ export class ProcessOwnerHost {
         if (this.faulted || this.disposed) return
         if (message.payload.kind === "spawn") this.retainInheritedBacking(message.payload)
         this.options.launch(message.payload)
+        return
+      case OwnerPageType.SLEEP_BEGIN:
+      case OwnerPageType.SLEEP_ABORTED:
+      case OwnerPageType.SLEEP_COMMITTED:
+      case OwnerPageType.SLEEP_TERMINATED:
+      case OwnerPageType.WAKE_REQUEST:
+      case OwnerPageType.WAKE_COMMITTED:
+      case OwnerPageType.WAKE_REJECTED:
+        if (!this.faulted && !this.disposed) this.options.sleep?.(message)
         return
       case OwnerPageType.RESTORE:
         if (this.faulted || this.disposed) return
