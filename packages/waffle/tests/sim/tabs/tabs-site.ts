@@ -7,6 +7,7 @@ import { PresenceRole, type PresenceState } from "../../../vfs/ownership/presenc
 import {
   ActorKilledError,
   Browser,
+  type BrowserOptions,
   Engine,
   TICKS_PER_MS,
   type Actor,
@@ -23,6 +24,14 @@ import { WorkspaceFiles, type ReachedFiles } from "./workspace-files.ts"
 export interface TabPrograms {
   readonly page: Program<PageProgram>
   readonly kernel: Program<typeof kernelProgram>
+}
+
+export interface SiteOptions {
+  readonly engine: Engine
+  /** A page led the workspace before. */
+  readonly led: boolean
+  /** What else the browser does, or tells the suite. */
+  readonly browser?: Omit<BrowserOptions, "engine" | "stopDelay">
 }
 
 /** How many milliseconds each of a kernel's steps may take. */
@@ -67,16 +76,16 @@ export class TabsSite {
   constructor(
     protected readonly world: World,
     private readonly programs: TabPrograms,
-    private readonly engine: Engine,
-    ledBeforeNow: boolean,
+    private readonly options: SiteOptions,
   ) {
     this.browser = new Browser(world, {
-      engine,
+      ...options.browser,
+      engine: options.engine,
       stopDelay: (client) => this.kernelStops(client),
     })
     this.rules = new PresenceRules(world, this.browser)
     this.files = new WorkspaceFiles(this.browser, () => this.rules.checkFiles(this.tabs))
-    if (ledBeforeNow) this.browser.origin.localStorage.setItem(LED_MARK, "")
+    if (options.led) this.browser.origin.localStorage.setItem(LED_MARK, "")
   }
 
   get live(): readonly Tab[] {
@@ -219,7 +228,7 @@ export class TabsSite {
    * do, and in Chromium a leader without its lock cannot warn pages opened after a clear.
    */
   refuseLeaderLock(tab: Tab, times: number): void {
-    if (this.engine === Engine.WEBKIT) tab.refuse(times)
+    if (this.options.engine === Engine.WEBKIT) tab.refuse(times)
   }
 
   focus(tab: Tab): void {
@@ -242,7 +251,8 @@ export class TabsSite {
     this.browser.clearSiteData()
     this.rules.cleared()
     // Firefox and WebKit can clear a site's files and leave its `localStorage`.
-    const isMarkCleared = this.engine === Engine.CHROMIUM || this.world.pick("clear mark", 2) === 0
+    const isMarkCleared =
+      this.options.engine === Engine.CHROMIUM || this.world.pick("clear mark", 2) === 0
     if (isMarkCleared) this.browser.origin.localStorage.clear()
     for (const tab of this.live) {
       tab.outdate()
@@ -310,7 +320,10 @@ export class TabsSite {
       },
       owns: () => tab.tell(Told.OWNS),
       leaderLock: (held) => tab.tellLeaderLock(held),
-      storage: (change) => tab.tell(CHANGE_TOLD[change] ?? tab.told),
+      storage: (change) => {
+        tab.tell(CHANGE_TOLD[change] ?? tab.told)
+        this.storageChanged(tab, change)
+      },
       posted: (channel, message) => {
         if (channel !== presenceChannelName(WORKSPACE)) return this.viewSends(tab, channel, message)
         this.world.note({ says: message })
@@ -322,6 +335,9 @@ export class TabsSite {
       refusesLeaderLock: () => tab.isRefused(),
     }
   }
+
+  /** The runtime of `tab` parked, resumed or ended its storage. */
+  protected storageChanged(_tab: Tab, _change: StorageChange): void {}
 
   /** `tab` sends `message` to the page at the other end of a view. */
   protected viewSends(_tab: Tab, _channel: string, _message: unknown): void {}

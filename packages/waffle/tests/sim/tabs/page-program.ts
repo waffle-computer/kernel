@@ -3,6 +3,7 @@ import {
   PagePresence,
   PresenceRole,
   type LeaderLease,
+  type LeaderRuntime,
   type PresenceStartup,
   type PresenceState,
 } from "../../../vfs/ownership/presence.js"
@@ -12,6 +13,7 @@ import { RuntimeStartupStage } from "../../../vfs/shared/startup-stage.js"
 import { WORKSPACE, type KernelThread } from "./light-protocol.js"
 import { LightRuntime } from "./light-runtime.js"
 import type { DeskWatch } from "./mirrors/desk-protocol.js"
+import type { PageStorage } from "./storage/page-storage.js"
 import { observedHost, type HostWatch } from "./observed-host.js"
 
 /** What the simulation hears of a page, each at the moment the page itself does. */
@@ -31,6 +33,8 @@ export interface PageSetup {
   readonly park: StorageParkPolicy
   readonly startKernel: () => KernelThread
   readonly watch: PageWatch
+  /** For a page whose runtime has the real filesystem. */
+  readonly storage?: PageStorage
   /** For a page that shares terminals. */
   readonly desk?: DeskWatch
 }
@@ -41,9 +45,11 @@ export interface PageApp {
   grants(): ViewGrants
   /** The page follows, and this is what it sees. Undefined once it does not. */
   follow(view: RuntimeView | undefined): void
+  /** Start the page's runtime, if not with a light kernel. */
+  start?(startup: PresenceStartup): Promise<LeaderRuntime>
 }
 
-const PLAIN_APP: PageApp = { grants: () => ({}), follow: () => {} }
+export const PLAIN_APP: PageApp = { grants: () => ({}), follow: () => {} }
 
 let presence: PagePresence | undefined
 let lastId = 0
@@ -94,7 +100,8 @@ export function join(setup: PageSetup, app: PageApp = PLAIN_APP): void {
   const id = `${name}.${lastId + 1}`
   watch.joined(id)
   const host = observedHost(WORKSPACE, setup.revision, newId, watch)
-  const joined = new PagePresence(WORKSPACE, { start: (startup) => start(setup, startup) }, host)
+  const run = app.start ?? ((startup: PresenceStartup) => start(setup, startup))
+  const joined = new PagePresence(WORKSPACE, { start: run }, host)
   presence = joined
   joined.onChange = (state) => {
     if (state.role === PresenceRole.Leader) serve(id, joined.lease, app)

@@ -99,8 +99,8 @@ export class PresenceRules {
 
   /** Look at who has the files, after each step that may change it. */
   checkFiles(tabs: readonly Tab[]): void {
-    const open = tabs.filter((tab) => tab.kernel?.files.isOpen)
-    const current = open.filter(({ kernel }) => kernel!.files.own)
+    const open = tabs.filter((tab) => tab.kernel?.files?.isOpen)
+    const current = open.filter(({ kernel }) => kernel!.files!.own)
     const detail = current.map((tab) => tab.describe()).join("; ")
     this.world.always(
       PresenceRule.ONE_WRITER,
@@ -108,7 +108,7 @@ export class PresenceRules {
       "two kernels have the workspace's files open",
       detail,
     )
-    const wiped = open.filter(({ kernel }) => kernel!.files.isWiped)
+    const wiped = open.filter(({ kernel }) => kernel!.files!.isWiped)
     if (wiped.length > 0) this.isWiped = true
     this.world.always(
       PresenceRule.NEW_FILES_LAST,

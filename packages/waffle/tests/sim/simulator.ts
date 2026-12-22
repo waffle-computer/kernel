@@ -1,6 +1,10 @@
 /** The parts of the simulator that this repository's suites use. */
 export { ActorKilledError, type Actor } from "../../../../tools/waffle-sim/actor.ts"
-export { Browser, Engine } from "../../../../tools/waffle-sim/browser/browser.ts"
+export {
+  Browser,
+  Engine,
+  type BrowserOptions,
+} from "../../../../tools/waffle-sim/browser/browser.ts"
 export {
   StepFate,
   StorageCall,

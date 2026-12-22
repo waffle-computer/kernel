@@ -12,7 +12,10 @@ import { MirrorsSite, type TerminalKind } from "./mirrors-site.ts"
 
 const PAGE = join(import.meta.dir, "mirror-page-program.ts")
 const KERNEL = join(import.meta.dir, "..", "light-kernel-program.ts")
-const REGISTRY = join(import.meta.dir, "../../../../vfs/ownership/view-registry.ts")
+const OWNERSHIP = join(import.meta.dir, "../../../../vfs/ownership")
+const REGISTRY = join(OWNERSHIP, "view-registry.ts")
+const MIRROR = join(OWNERSHIP, "terminal-mirror.ts")
+const SHARE = join(OWNERSHIP, "terminal-share.ts")
 
 /** Once nothing goes wrong any more, every view shows all output, and all input arrives. */
 const CATCHES_UP = "mirrors.catches-up"
@@ -272,6 +275,48 @@ export const mirrorsSuite: Suite<MirrorsInput> = {
     if (!mirror) return`,
       caughtBy: MirrorRule.INPUT,
     },
+    {
+      name: "keeps-what-was-not-granted",
+      file: REGISTRY,
+      find: "if (wanted.get(id) !== mirror.writable) this.remove(id)",
+      replace: "if (!wanted.has(id)) this.remove(id)",
+      caughtBy: MirrorRule.GRANTS,
+    },
+    {
+      name: "resets-twice-for-a-stall",
+      file: MIRROR,
+      find: "    this.behind = false\n    this.reset()",
+      replace: "    this.behind = false\n    this.reset()\n    this.reset()",
+      caughtBy: MirrorRule.ONE_RESET,
+    },
+    {
+      name: "loses-the-start-of-a-chunk",
+      file: MIRROR,
+      find: "term: this.id, bytes: chunk }",
+      replace: "term: this.id, bytes: chunk.subarray(1) }",
+      caughtBy: MirrorRule.SAME_OUTPUT,
+    },
+    {
+      name: "stays-behind-for-good",
+      file: MIRROR,
+      find: "if (!this.behind || this.outstanding > 0) return",
+      replace: "return",
+      caughtBy: CATCHES_UP,
+    },
+    {
+      name: "sends-twice-the-window",
+      file: MIRROR,
+      find: "if (this.outstanding + chunk.length > this.share.window) {",
+      replace: "if (this.outstanding + chunk.length > this.share.window * 2) {",
+      caughtBy: MirrorRule.WINDOW,
+    },
+    {
+      name: "size-of-a-view-that-left",
+      file: SHARE,
+      find: "    this.policy.leave(mirror)\n",
+      replace: "",
+      caughtBy: MirrorRule.SIZE,
+    },
   ],
   async prepare(mutant) {
     const page = await buildProgram<typeof mirrorProgram>(PAGE, mutant)
@@ -279,7 +324,7 @@ export const mirrorsSuite: Suite<MirrorsInput> = {
     return {
       fingerprint: `${page.fingerprint}+${kernel.fingerprint}`,
       async run(world, input) {
-        const site = new MirrorsSite(world, { page, kernel }, input.engine, false)
+        const site = new MirrorsSite(world, { page, kernel }, { engine: input.engine, led: false })
         const kinds = input.parks.map((park, index): TabKind => ({
           name: NAMES[index]!,
           park,

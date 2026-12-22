@@ -25,7 +25,8 @@ export interface TabKind {
 
 export interface TabKernel {
   readonly actor: Actor
-  readonly files: ReachedFiles
+  /** Its files, if they are stand-ins too. */
+  readonly files?: ReachedFiles
 }
 
 /** One tab as the simulation knows it, beside what its page believes. */
@@ -69,6 +70,10 @@ export class Tab {
 
   get leads(): boolean {
     return this.presence.role === PresenceRole.Leader
+  }
+
+  get isParked(): boolean {
+    return this.presence.role === PresenceRole.Parked
   }
 
   get isEnded(): boolean {
@@ -237,7 +242,7 @@ export class Tab {
       this.stalled && "stalled",
       this.outdated && "from before a clear",
       this.kernel && `kernel ${this.kernel.actor.alive ? "runs" : "gone"}`,
-      this.kernel?.files.isOpen && "has the files open",
+      this.kernel?.files?.isOpen && "has the files open",
     ]
     return `${this.page.name} (${facts.filter(Boolean).join(", ")})`
   }
