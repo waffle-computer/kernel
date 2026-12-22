@@ -1,9 +1,12 @@
 /**
  * One spelling for each value, so equal states give equal bytes. Object keys are sorted, and a
  * missing field reads like an undefined one. Maps and sets keep their order, which a program can observe. Bytes appear as
- * a length and a digest. Errors leave out their stack, which names files on this machine.
+ * a length and a digest. Errors and texts leave out stack frames, which name files on this machine.
  */
 const DIGEST_CHARS = 16
+
+/** A line of a stack, as the engine writes it. */
+const STACK_FRAME = /^[ \t]+at .+$\n?/gm
 
 const Tag = {
   BIGINT: "$bigint",
@@ -53,7 +56,8 @@ class Describer {
   describe(value: unknown): unknown {
     if (typeof value === "number") return describeNumber(value)
     if (typeof value === "bigint") return { [Tag.BIGINT]: String(value) }
-    if (typeof value === "string" || typeof value === "boolean" || value === null) return value
+    if (typeof value === "string") return value.replace(STACK_FRAME, "")
+    if (typeof value === "boolean" || value === null) return value
     if (typeof value === "object") return this.describeObject(value)
     return { [Tag.OTHER]: typeof value }
   }
