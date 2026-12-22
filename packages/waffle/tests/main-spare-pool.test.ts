@@ -23,7 +23,7 @@ import { ThreadWorkerPool } from "../browser/process-broker/threads/worker-pool.
 import type { SharedGuestImages } from "../browser/process-broker/image-records.js"
 import { createRuntime } from "../runtime.js"
 import { splitGraph } from "../tooling/runtime-size.js"
-import { FakeLocks } from "./fixtures/fake-locks.js"
+import { FakeLocks } from "../../../tools/waffle-sim/origin/locks.ts"
 import {
   ControlledSpareWorker,
   flushMicrotasks,

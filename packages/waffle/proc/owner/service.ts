@@ -10,7 +10,7 @@ import {
   type HoldWorkerLifetime,
   type WorkerLifetimeReply,
 } from "../../core/worker-exit-lock.js"
-import { bindRootContext, chargeProcessUsage, HeldCharges, imageCharge } from "./procfs.js"
+import { bindRootContext, chargeProcessUsage, imageCharge } from "./procfs.js"
 import { controlLoad } from "../control.js"
 import {
   directoryReaperPid,
@@ -201,7 +201,6 @@ export class ProcessOwnerService {
   private kernel?: LaneKernel
   /** The owner's clock is final once this settles. Timer requests wait for it. */
   private clockComparison?: Promise<void>
-  private readonly heldCharges = new HeldCharges()
   private doorbell?: OwnerDoorbell
   /** One backstop tick for the owner's doorbell and kernel reply waits (`null` disables it for tests). */
   private readonly tick: WakeTick | null
@@ -371,7 +370,6 @@ export class ProcessOwnerService {
           imageParks: new Map(),
           spawnStartReceipts: createSpawnStartReceiptStore(),
           pendingSignals,
-          heldCharges: this.heldCharges,
           timers: createOwnerTimerStore(() => this.roots.get(message.key), pendingSignals, {
             onFatal: (ownerRoot, fatalPids, signal) =>
               this.handleOwnerFatal(ownerRoot, fatalPids, signal),
@@ -573,11 +571,6 @@ export class ProcessOwnerService {
     }
     const retire: unknown = message.retire
     chargeProcessUsage(root, message.pid, this.images.values())
-    // Confirmation publishes the usage a waiter reads. An owner that faults meanwhile drops it.
-    if (this.heldCharges.pending) {
-      void this.clockComparison?.then(() => this.handle(message))
-      return
-    }
     const confirmed = serveChildConfirmed(root, message.slot, message.pid, retire === true)
     this.postPageMessage({
       type: OwnerPageType.PROCESS_CONFIRMED,
@@ -740,7 +733,7 @@ export class ProcessOwnerService {
     // A launched CPU image (it has a park lane; page-held command and embedder channels do not)
     // has its permit decided in this turn, after the member joined any job stop in progress.
     if (message.parkLane) {
-      if (row) lane.chargeUsage = imageCharge(image.handle, undefined, undefined, this.heldCharges)
+      if (row) lane.chargeUsage = imageCharge(image.handle)
       root.threads?.registerMain({
         key: message.key,
         handle: image.handle,
@@ -1566,24 +1559,16 @@ export class ProcessOwnerService {
 
   /** Settles once the comparison is over, also when the kernel is lost: its processes end with it. */
   private async alignClock(kernel: LaneKernel): Promise<void> {
-    this.heldCharges.begin()
     try {
-      const correction = await this.clockCorrection(kernel)
-      // The first images register before the comparison can finish.
-      if (correction !== 0n)
-        for (const { directory } of this.roots.values()) moveCpuRegistrations(directory, correction)
-      this.heldCharges.settle(correction)
+      await alignBootClockAsync(
+        () => kernel.bootClock(),
+        // The first images register before the comparison can finish.
+        (byNs) => {
+          for (const { directory } of this.roots.values()) moveCpuRegistrations(directory, byNs)
+        },
+      )
     } catch (error) {
-      this.faultOwner(error)
-    }
-  }
-
-  private async clockCorrection(kernel: LaneKernel): Promise<bigint> {
-    try {
-      return await alignBootClockAsync(() => kernel.bootClock())
-    } catch (error) {
-      if (error instanceof KernelLaneLost) return 0n
-      throw error
+      if (!(error instanceof KernelLaneLost)) this.faultOwner(error)
     }
   }
 

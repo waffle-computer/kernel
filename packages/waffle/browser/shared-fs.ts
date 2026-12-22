@@ -27,6 +27,7 @@ import {
   isCleanAttachRefusal,
   SharedFsParkRegistry,
   ShutdownDeadlineTracker,
+  type ShutdownClock,
   SiblingLaneMap,
 } from "../vfs/worker/park-registry.js"
 import { ECANCELED } from "../core/control/errno.js"
@@ -93,6 +94,7 @@ import {
 import type { ImageRecord } from "../vfs/kernel/image-record.js"
 import { runtimeOpfsIoHost, type OpfsOwner } from "../vfs/diskfs/opfs-io-host.js"
 import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../vfs/diskfs/opfs-messages.js"
+import { StorageCallCounts } from "../vfs/shared/storage-call-counts.js"
 import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
 import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import type { PageLifecycle, StorageParkParticipant } from "../vfs/ownership/page-lifecycle.js"
@@ -194,6 +196,7 @@ const unprovenKernelStops = new Set<SharedFilesystem>()
 /** Test-only strategies for one `SharedFilesystem` construction; resolved once and cleared. */
 export interface SharedFilesystemStrategies {
   readonly poolClock?: SlabPoolClock
+  readonly shutdownClock?: ShutdownClock
 }
 
 const filesystemStrategies = new WeakMap<SharedFilesystemOptions, SharedFilesystemStrategies>()
@@ -377,12 +380,19 @@ export class SharedFilesystem {
       ownership?.handoffTimeoutMs,
       DEFAULT_HANDOFF_TIMEOUT_MS,
     )
-    this.shutdownTracker = new ShutdownDeadlineTracker(
-      timeoutOption("shutdownTimeoutMs", options.shutdownTimeoutMs, DEFAULT_SHUTDOWN_TIMEOUT_MS),
-    )
     // Read once, before any Worker exists: a getter that throws then owns nothing to stop.
     const ownershipSignal = ownership?.signal
     const workerSource = options.worker
+    const opfsSource = options.opfsIo
+    const storageCalls = new StorageCallCounts(
+      reservations,
+      isEmbedderKernel(opfsSource ?? workerSource),
+    )
+    this.shutdownTracker = new ShutdownDeadlineTracker(
+      timeoutOption("shutdownTimeoutMs", options.shutdownTimeoutMs, DEFAULT_SHUTDOWN_TIMEOUT_MS),
+      () => storageCalls.total(),
+      strategies?.shutdownClock,
+    )
     this.reservations = reservations
     this.allocateLane = reservations
       ? () =>
@@ -421,7 +431,8 @@ export class SharedFilesystem {
     // and return what was charged: nothing received it.
     const opfsIo = runtimeOpfsIoHost.owner({
       worker: workerSource,
-      opfsIo: options.opfsIo,
+      opfsIo: opfsSource,
+      storageCalls,
       ...(reclaimWorkerSlot ? { reclaimWorkerSlot } : {}),
     })
     let mounts: ReturnType<typeof kernelMounts>

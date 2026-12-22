@@ -5,6 +5,7 @@ import {
   refuseSlashedNewName,
   validateRenameTrailingSlash,
   type ResolvePolicy,
+  type ExpandedNames,
   type RetainedDirRef,
   type WasiEngineHost,
 } from "../engine-helpers.js"
@@ -21,6 +22,7 @@ import {
   chmodDirAt,
   fchmodOpenFile,
   fsetTimesOpenFile,
+  MAX_PROBE_PATHS,
   probeAt,
   readlinkAt,
   readlinkOpenFile,
@@ -56,8 +58,6 @@ import {
 import { NodeKinds } from "../../core/node-kinds.js"
 import { OpenAccess } from "../../core/open-access.js"
 import { OfdResourceKind } from "../kernel/ofd.js"
-
-const MAX_PROBE_PATHS = 64
 
 /** Dispatch Phase 5 WASI directory-relative and fast-path opcodes. */
 export async function dispatchWasiOp(
@@ -293,6 +293,7 @@ interface ProbeQueryOptions {
   readonly wanted: "file" | "directory"
   readonly hasMachineId: boolean
   readonly allowAbsolute: boolean
+  readonly expanded: ExpandedNames
 }
 
 function probeHit(wanted: "file" | "directory", status: number): boolean {
@@ -332,6 +333,7 @@ async function probeSingleCandidate(
     rooted: opts.rooted,
     hasMachineId: opts.hasMachineId,
     allowAbsolute: opts.allowAbsolute,
+    expanded: opts.expanded,
   })
   return { status: res.statuses[0] ?? ProbeStatus.ERROR, cacheable: res.cacheable }
 }
@@ -460,6 +462,7 @@ async function handleProbe(
     dirFd: Number(req.arg0),
     rooted,
     wanted: (req.flags & ProbeFlagBit.DIRECTORY) !== 0 ? "directory" : "file",
+    expanded: { count: 0 },
     hasMachineId: (req.flags & ProbeFlagBit.HAS_MACHINE_ID) !== 0,
     allowAbsolute: rooted && (req.flags & ProbeFlagBit.ALLOW_ABSOLUTE) !== 0,
   }
@@ -479,6 +482,7 @@ async function handleProbe(
         rooted: opts.rooted,
         hasMachineId: opts.hasMachineId,
         allowAbsolute: opts.allowAbsolute,
+        expanded: opts.expanded,
       })
     const first = await runFast()
     if (lazyPaths && lazyPaths.epoch !== lazyEpochBefore && probeHasEnoent(first.statuses)) {

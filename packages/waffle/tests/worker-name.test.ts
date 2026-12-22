@@ -6,7 +6,7 @@ import {
   WorkerLifetimeType,
   type WorkerLifetimeReply,
 } from "../core/worker-exit-lock.js"
-import { FakeLocks } from "./fixtures/fake-locks.js"
+import { FakeLocks } from "../../../tools/waffle-sim/origin/locks.ts"
 
 // The entry of a program Worker names it with its own copy of the lifetime handshake, because it
 // may import no shared code. Both copies have to answer alike and leave the same requests behind.

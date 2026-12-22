@@ -426,7 +426,10 @@ Some limits follow from running in a browser:
   where it stops.
 - When the runtime ends a Worker from outside (including `SIGKILL`), its last stretch is
   preserved in microseconds in its directory CPU slot until the process owner folds it into the
-  process and machine totals, and is never lost or counted twice.
+  process and machine totals. It is never counted twice, and never ends below what `/proc` has
+  shown. In the first moments of a runtime, the owner may still be comparing its clock with the
+  filesystem kernel's. The last stretch can then come out short, or include time the image spent
+  waiting since the owner registered it.
 - A borrowed fork child runs in its parent's image until `exec`. Until then its time counts for
   the parent, and it reads the parent's clocks.
 
@@ -3987,6 +3990,12 @@ match and is not an error: a missing component, `ENOTDIR`, `ELOOP`, a denied anc
 empty pathname and an escape from a confined capability all fail to match.
 A kernel-routed batch may mix absolute names from the root with relative names from the same retained cwd.
 Any other batch containing an absolute name returns `EPERM` before lookup. A symbolic link to the wanted kind matches; a dangling link does not.
+
+One request keeps the filesystem from serving anyone else, so its work has a limit. The pathnames
+and the targets of all links followed on them may hold 131,072 names, which is what 64 pathnames of
+4,096 bytes can hold without links. A name looked up again, after a lazy path was fetched, counts
+again. A list that needs more returns `ELOOP`, errno 32, and says nothing about a match. One
+`path_filestat_get` per pathname, which has no such limit, still gives the answer.
 
 A list that is empty, does not end in a NUL, or holds more than 64
 pathnames returns `EINVAL`, errno 28, as does any other `kind`, before any lookup or write. The

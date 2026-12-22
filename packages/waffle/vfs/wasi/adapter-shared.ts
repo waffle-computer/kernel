@@ -211,7 +211,10 @@ export function probeViaClient(
     }
     throw err
   }
-  if (reply.errno === Errno.EINTR) throw new FilesystemError(posixToWasiErrno(reply.errno))
+  // ELOOP is the whole probe refused, not one path that ends in a loop: "no match" would be wrong.
+  if (reply.errno === Errno.EINTR || reply.errno === Errno.ELOOP) {
+    throw new FilesystemError(posixToWasiErrno(reply.errno))
+  }
   if (reply.errno !== 0) return -1
   if (lookups.cacheable(reply)) {
     lookups.storeProbes(scope, paths, reply.payload, reply.replyEpoch, rooted)

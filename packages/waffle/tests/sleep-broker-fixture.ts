@@ -36,7 +36,7 @@ import {
   recordEmptyContinuationImage,
   seedEmptyArenaBuffer,
 } from "./fixtures/continuation-owner.js"
-import { FakeLocks } from "./fixtures/fake-locks.js"
+import { FakeLocks } from "../../../tools/waffle-sim/origin/locks.ts"
 import { ControlledSpareWorker } from "./fixtures/main-spare-harness.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { eventually } from "./fixtures/relay-lanes.js"

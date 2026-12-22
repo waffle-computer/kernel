@@ -217,6 +217,7 @@ export async function resolveUnifiedOnceOp(
   prepared?: ParsedBytePath,
 ): Promise<UnifiedResolveResult> {
   const parsed = prepared ?? parseBytePath(rawPath)
+  if (policy.expanded) policy.expanded.count += parsed.components.length
   const curMount = parsed.absolute ? policy.rootMount : policy.startMount
   policy.onMountVisit?.(curMount.driver.kind)
   const curInode = parsed.absolute ? policy.rootDir : policy.startDir
@@ -494,6 +495,7 @@ async function followSymlinkStep(
     ? host.virtualLocaltimeBridge.view.readlink()
     : await useWalkedInode(curMount.driver.readlink(policy.caller, symlinkInode.ino))
   if (link.magicLink) rejectMagicSymlink(policy)
+  const namesBefore = rest.length
   const { nextMount, nextInode, trailingSlash } = applySymlinkTarget(
     link.target,
     curMount,
@@ -503,6 +505,7 @@ async function followSymlinkStep(
     policy.absoluteSymlinks,
     rest,
   )
+  if (policy.expanded) policy.expanded.count += rest.length - namesBefore
   const record = await nextMount.driver.getattr(policy.caller, nextInode)
   const entryVersion = await computeEntryVersionForDir(nextMount, nextInode, policy.caller)
   return {

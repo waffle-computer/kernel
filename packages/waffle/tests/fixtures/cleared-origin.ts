@@ -1,6 +1,6 @@
 import { DISKFS_OPFS_ROOT } from "../../vfs/diskfs/opfs-layout.js"
 import type { FakeBrowserStorage } from "./fake-browser-storage.js"
-import type { FakeOpfsDirectory } from "./fake-opfs.js"
+import type { FakeOpfsDirectory } from "../../../../tools/waffle-sim/origin/opfs.ts"
 
 /** The directory at `path` under the fake OPFS root, made if missing, through current handles. */
 export async function fakeDirectory(

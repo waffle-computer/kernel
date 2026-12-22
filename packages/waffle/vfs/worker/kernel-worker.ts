@@ -641,9 +641,15 @@ export class VfsKernelWorkerHost {
    * requests held there and later ones end. From then on every page request this kernel holds
    * is its own bounded work. Guest pipe, terminal and socket waits, which the page's own disposal
    * steps may still need, are interrupted at shutdown (`dispose`).
+   *
+   * The page takes any settled storage call for progress, so storage work must not go on for ever
+   * beside a stuck volume: each failed background save is retried once more, and runtime views,
+   * whose clients the page cannot stop, are revoked. `dispose` joins the requests they had.
    */
   private async endParkedWaits(): Promise<void> {
     this.parkedWaitsEnded = true
+    this.bgSync.beginLastRetries()
+    void this.viewHost.close()
     for (const disk of this.ownedDisks()) disk.abortHandoff?.()
     this.storagePark?.endWaits()
     this.transfers.endPipeWaits()

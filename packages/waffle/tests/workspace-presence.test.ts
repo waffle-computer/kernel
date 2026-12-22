@@ -120,7 +120,7 @@ test("only the storage holder announces: starting pages that wait on storage sta
   )
   await Bun.sleep(60)
   const announced = () =>
-    origin.channels.posted.filter(({ message }) => message.kind === PresenceMessageKind.Here)
+    origin.posted.filter(({ message }) => message.kind === PresenceMessageKind.Here)
   expect(announced()).toEqual([])
   blocked.resolve()
   await holder

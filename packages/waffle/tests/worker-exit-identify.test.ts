@@ -3,8 +3,8 @@ import { RECHECK_MS, useLifetimeRecheckClock } from "../core/lifetime.js"
 import { WorkerLifetimeType } from "../core/worker-exit-lock.js"
 import { outcomeWord } from "../proc/outcome.js"
 import { WorkerExitObserver, WorkerImage } from "../browser/process-broker/worker-image.js"
-import { FakeLocks } from "./fixtures/fake-locks.js"
 import { manualClock } from "./fixtures/manual-clock.js"
+import { FakeLocks } from "../../../tools/waffle-sim/origin/locks.ts"
 
 // Before it ends a Worker it just posted, `WorkerImage.terminate` waits, within a bound, for the
 // Worker to report its lifetime: a Worker ended before it reports can never prove its exit.
