@@ -31,6 +31,7 @@ const CORRUPT = { code: VfsErrorCode.CorruptDisk }
 
 /** The writes to `meta` of a first format, in order: each is flushed before the next one. */
 const FormatWrite = { MARKER: 0, SUPERBLOCK: 1, TOKEN: 2 } as const
+const FORMAT_WRITES = 3
 
 /** Bytes a browser or a crash keeps of a superblock: around its header, its CRC and its ends. */
 const KEPT_OF_SLOT = [0, 1, 8, 95, 96, 100, 512, 2048, 4091, 4092, 4093, 4095, 4096]
@@ -104,7 +105,8 @@ function capture(volume: FakeOpfsDirectory): Image {
 }
 
 async function restore(storage: ReturnType<typeof withBrowserStorage>, image: Image) {
-  storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)?.evict(NAME)
+  const root = storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)
+  if (root?.peekDirectory(NAME)) root.evict(NAME)
   const volume = await volumeDir(storage, NAME)
   for (const [name, bytes] of image) volume.setFile(name, bytes.slice())
   return volume
@@ -139,7 +141,7 @@ describe("a first start that stops while it formats", () => {
 
   test("writes its marker, the superblock and the token, each on its own", async () => {
     const { writes } = await firstFormat()
-    expect(writes.slice(0, 3).map(({ at, bytes }) => [at, bytes.byteLength])).toEqual([
+    expect(writes.slice(0, FORMAT_WRITES).map(({ at, bytes }) => [at, bytes.byteLength])).toEqual([
       [2 * BLOCK_SIZE, OPEN_INTENT_BYTES],
       [0, BLOCK_SIZE],
       [2 * BLOCK_SIZE, OPEN_INTENT_BYTES],
@@ -228,9 +230,12 @@ async function refuses(storage: ReturnType<typeof withBrowserStorage>, image: Im
 
 describe("a volume that finished its format is never formatted again", () => {
   test.each(DAMAGE)("not if its only superblock is %s", async (_label, damage) => {
-    const { storage } = await firstFormat()
-    const image = capture(await volumeDir(storage, NAME))
-    expect(decodeSuperblockSlot(slotOf(image.get(DISKFS_OPFS_META)!, 1))).toBeUndefined()
+    const { storage, writes, extent } = await firstFormat()
+    // The page that formatted it ended before its next commit.
+    const image = new Map([
+      [DISKFS_OPFS_META, metaAfter(writes, FORMAT_WRITES, 0)],
+      [EXTENT, extent],
+    ])
     await refuses(storage, damaged(image, [0], damage))
     await refuses(storage, damaged(image, [0, 1], damage))
   })
