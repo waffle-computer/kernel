@@ -94,6 +94,7 @@ export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
       const typed = pipe(-1, 1)
       const shown = pipe(-1, 0)
       terminalAt = kernel.createTerminal(typed.pipe, shown.pipe, terminal.rows, terminal.columns)
+      if (terminalAt < 0) throw new Error("no room for another terminal")
       const fd = kernel.dup(slot, kernel.openTerminal(slot, terminalAt, FD_CLOEXEC, (Access.Read | Access.Write) << FILE_ACCESS), KEPT, false, true)
       kernel.close(slot, 0)
       for (const target of [0, 1, 2]) gifts.push([fd, target])

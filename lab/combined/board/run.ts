@@ -17,6 +17,7 @@ const TARGETS: Readonly<Record<string, string>> = {
   "combined-memory": "combined/?fs=memory",
   "combined-opfs": "combined/?fs=opfs",
   "combined-memory-busy4": "combined/?fs=memory&workers=4&spread=busy",
+  "combined-memory-busy8": "combined/?fs=memory&workers=8&spread=busy",
   "combined-memory-stages4": "combined/?fs=memory&workers=4&spread=stages",
   "combined-opfs-busy4": "combined/?fs=opfs&workers=4&spread=busy",
   "home": "home/?",

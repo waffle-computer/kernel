@@ -38,7 +38,9 @@ export enum Wait {
 export enum Spread {
   /** Never. */
   NONE = "none",
-  /** When something else here wants to go on. */
+  /** When something else here has used up its turn and wants to go on. */
+  CROWDED = "crowded",
+  /** Also when it is part of a background job. */
   BUSY = "busy",
   /** And for every stage of a pipeline. */
   STAGES = "stages",
@@ -413,7 +415,7 @@ export abstract class Host implements Lifecycle {
   /** Whether a program that is about to start should do so in another Worker. */
   private goesAway(p: Task): boolean {
     if (this.spread === Spread.NONE) return false
-    return this.crowded || (this.spread === Spread.STAGES && this.isStage(p))
+    return this.crowded || (this.spread !== Spread.CROWDED && this.kernel.isBackground(p.slot)) || (this.spread === Spread.STAGES && this.isStage(p))
   }
   /** Its input or output is a pipe that its parent does not have there. */
   private isStage(p: Task): boolean {

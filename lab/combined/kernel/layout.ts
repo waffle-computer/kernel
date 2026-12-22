@@ -13,7 +13,7 @@ export const MAX_FDS = 64
 export const MAX_FILES = 1024
 export const MAX_PIPES = 64
 export const MAX_BLOCKS = 96
-export const MAX_TERMINALS = 4
+export const MAX_TERMINALS = 16
 export const JOURNAL_WORDS = 512
 export const NONE = -1
 
@@ -247,6 +247,7 @@ export enum Errno {
   SRCH = 71,
 }
 export enum Signal {
+  INT = 2,
   KILL = 9,
   SEGV = 11,
   PIPE = 13,

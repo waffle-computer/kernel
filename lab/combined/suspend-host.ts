@@ -142,7 +142,11 @@ export class SuspendHost extends Host {
     this.listener.lookSoon()
   }
   private resumed(): void {
-    if (++this.active === 1) this.kernel.setIdle(false)
+    if (++this.active > 1) return
+    this.kernel.setIdle(false)
+    // Nothing ran here, so nobody was kept waiting and this turn has only begun.
+    this.turnStart = performance.now()
+    this.timerTurn = this.turnStart
   }
   private wake(p: Task): void {
     const { resume } = p

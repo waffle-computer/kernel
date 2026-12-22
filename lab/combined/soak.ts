@@ -17,6 +17,7 @@ const COPIES = {
   script: "rm -rf t; cp -r tree t; cat t/d*/f*.txt >o; sha256sum <o >o1; find t -type f | wc -l; cat t/d1/f3.txt | head -n 1",
   right: "200\n13\n",
 }
+interface Disk { readonly commits: number; readonly flushUs: number; readonly pagesIn: number }
 interface Way { readonly options: object; readonly job: { before?: string; script: string; right: string } }
 const WAYS: Readonly<Record<string, Way>> = {
   one: { options: { host: { spread: "none" } }, job: MIXED },
@@ -28,6 +29,8 @@ const WAYS: Readonly<Record<string, Way>> = {
   "copies-nap": { options: { volume: "soak", diskNapMs: 100, host: { spread: "none" } }, job: COPIES },
 }
 const HANG_MS = 15_000
+/** A round that takes longer is reported with what the disk did meanwhile. */
+const SLOW_MS = 500
 const LINES = 40
 const sorted = (text: string): string => text.split("\n").toSorted().join()
 let bad = 0
@@ -39,17 +42,23 @@ for (const way of wanted.length > 0 ? wanted : ["busy", "stages"]) {
   const end = performance.now() + Number(seconds) * 1000
   const ms: number[] = []
   let failed = ""
+  const slow: string[] = []
+  const disk = async (): Promise<Disk> => lab.call<Disk>("disk")
+  let before = await disk()
   while (performance.now() < end && !failed) {
     const run = lab.call<{ out: string; ms: number; err: string }>("sh", job.script)
     const got = await Promise.race([run, Bun.sleep(HANG_MS)])
     if (!got) failed = `HANG after ${ms.length} rounds: ${String(await Promise.race([lab.call("whereabouts"), Bun.sleep(1000)]).catch(String)).split("\n").slice(0, LINES).join("\n  ")}`
     else if (sorted(got.out) !== sorted(job.right)) failed = `WRONG ${JSON.stringify(got).slice(0, 500)}`
     else ms.push(got.ms)
+    const after = await disk()
+    if (got && got.ms > SLOW_MS) slow.push(`${got.ms.toFixed(0)} ms with ${after.commits - before.commits} commits, flushes ${((after.flushUs - before.flushUs) / 1000).toFixed(0)} ms, ${after.pagesIn - before.pagesIn} pages in`)
+    before = after
   }
   if (failed) bad++
   ms.sort((a, b) => a - b)
   const at = (share: number): string | undefined => ms[Math.min(ms.length - 1, Math.floor(ms.length * share))]?.toFixed(0)
-  console.log(engine, lab.version, way, `${ms.length} rounds, median ${at(0.5)} ms, p95 ${at(0.95)}, worst ${at(1)} ms`, failed || "ok")
+  console.log(engine, lab.version, way, `${ms.length} rounds, median ${at(0.5)} ms, p95 ${at(0.95)}, worst ${at(1)} ms`, failed || "ok", slow.length > 0 ? `${slow.length} slow: ${slow.slice(0, 6).join("; ")}` : "")
   await Promise.race([lab.close(), Bun.sleep(5000)])
 }
 process.exit(bad)

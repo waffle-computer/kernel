@@ -773,6 +773,15 @@ export class Kernel {
     })
   }
 
+  /**
+   * Whether a process belongs to a background job. With job control the job has a process group that is not its
+   * terminal's foreground group. Without it, POSIX has the shell ignore SIGINT for the job, and `exec` keeps that.
+   */
+  isBackground(slot: number): boolean {
+    const terminal = this.proc(slot, P.Terminal) - 1
+    if (terminal >= 0 && this.terminalWord(terminal, T.Foreground) !== this.proc(slot, P.Group)) return true
+    return (this.proc(slot, P.Ignored) & bitOf(Signal.INT)) !== 0
+  }
   /** Whether no more process can start. */
   get isFull(): boolean {
     return this.freeSlot() === NONE || this.isAtLimit
