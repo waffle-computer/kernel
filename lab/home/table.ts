@@ -113,6 +113,17 @@ function live(list: readonly Raw[]): void {
   console.log("## How many programs can be alive in one page\n")
   table(["Engine", "Alive", "Asked for", "A pipeline beside them", "After they ended", "Processes left"], list.flatMap((f) => f.rows.filter((r) => r.asked).map((r) => [f.engine, String(r.alive), String(r.asked), r.beside.slice(0, 80), r.after, String(r.left)])))
 }
+function depth(list: readonly Raw[]): void {
+  if (!list.length) return
+  console.log("## How many calls deep a program can go\n\nPages in which the program finished, on its first run / after 20 runs.\n")
+  const STACKS = { jspi: "JSPI stack", own: "Worker's own stack" }
+  const depths = Array.from(new Set(list.flatMap((f) => f.rows.map((r) => r.depth as number))))
+  const columns = list.flatMap((f) => Object.entries(STACKS).map(([stack, label]) => ({ f, stack, label: `${f.engine}, ${label}` })))
+  table(["Calls"].concat(columns.map((c) => c.label)), depths.map((calls) => [String(calls)].concat(columns.map(({ f, stack }) => {
+    const row = f.rows.find((r) => r.stack === stack && r.depth === calls)
+    return row ? `${row.cold}, ${row.warm} of ${row.pages}` : ""
+  }))))
+}
 interface Session {
   readonly target: string
   readonly version?: string
@@ -151,5 +162,6 @@ for (const arg of process.argv.slice(2)) {
   storm(part("storm"))
   abuse(part("abuse"))
   live(part("live"))
+  depth(part("depth"))
   for (const engine of ENGINES) scoreboard(engine)
 }
