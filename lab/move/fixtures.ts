@@ -12,6 +12,8 @@ export enum Group {
   /** Open POSIX Test Suite: exit status 0. */
   Posix = "posix",
   PosixThreads = "posix-threads",
+  /** Our own, for the tests beside this file. */
+  Own = "own",
 }
 export interface Fixture {
   readonly name: string
@@ -101,6 +103,7 @@ export function fixtures(): Fixture[] {
     named(FORKED, { flags: FORKING.concat("-lwasi-emulated-signal"), objects: plain.objects.concat(FORK) }),
     named(THREADED, { group: Group.LinuxThreads, threads: true }),
     named(["libc-mmap-shared"], { group: Group.LinuxThreads, threads: true, flags: ["-lwasi-emulated-mman"] }),
+    { ...plain, name: "long-wait", group: Group.Own, source: `${import.meta.dir}/guests/long-wait.c` },
     libc,
     posix,
   )

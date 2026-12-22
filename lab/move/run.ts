@@ -5,7 +5,7 @@
  */
 import { existsSync, readFileSync } from "node:fs"
 import { availableParallelism } from "node:os"
-import { type Fixture, fixtures, WAFFLE } from "./fixtures.ts"
+import { type Fixture, fixtures, Group, WAFFLE } from "./fixtures.ts"
 import type { Outcome } from "./kernel.ts"
 import { BUILT } from "./places.ts"
 
@@ -95,7 +95,7 @@ function firstDifference(want: string, { out, err, code, signal, wrong }: Outcom
 }
 
 const json = args[0] === "--json" ? args.splice(0, 2)[1] : undefined
-const chosen = fixtures().filter(({ name, group }) => args.length === 0 || args.includes(name) || args.includes(group))
+const chosen = fixtures().filter(({ name, group }) => (args.length === 0 && group !== Group.Own) || args.includes(name) || args.includes(group))
 const rows: Row[] = []
 const queue = chosen.values()
 await Promise.all(Array.from({ length: Math.min(8, availableParallelism()) }, async () => {
