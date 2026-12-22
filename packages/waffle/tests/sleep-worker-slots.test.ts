@@ -6,7 +6,7 @@ import { notificationGuest, type NotificationGuest } from "./fixtures/notificati
 import { eventually } from "./fixtures/relay-lanes.js"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
 import { Ask } from "./sleep-restore-guest.js"
-import { withRestoreShell, type RestoreShell } from "./sleep-restore-shell.js"
+import { withRestoreShell, type RestoreShell, type ShellOptions } from "./sleep-restore-shell.js"
 
 // A sleeping program has no Worker and no notification relay. These tests take away the slot or the
 // relay that it needs next, and kill it while it waits.
@@ -31,12 +31,13 @@ const HOLD_RELAYS = {
   },
 }
 
+interface SlotOptions extends Pick<ShellOptions, "preload" | "runtime"> {
+  readonly prepare?: (slots: RuntimeQuotaHarness) => unknown
+}
+
 async function withSlots(
   run: (shell: RestoreShell, slots: RuntimeQuotaHarness, errors: unknown[]) => Promise<void>,
-  {
-    preload,
-    prepare,
-  }: { preload?: boolean; prepare?: (slots: RuntimeQuotaHarness) => unknown } = {},
+  { prepare, ...options }: SlotOptions = {},
 ): Promise<void> {
   const slots = new RuntimeQuotaHarness()
   const errors: unknown[] = []
@@ -50,7 +51,7 @@ async function withSlots(
     },
     {
       quota: slots,
-      preload,
+      ...options,
       prepare: async () => void (await prepare?.(slots)),
       onError: (error) => errors.push(error),
     },
@@ -110,27 +111,61 @@ test(
 
 test(
   "a wake that is refused a Worker again and again keeps no memory of its tries",
+  async () => {
+    // Another user keeps the relay running, and the relay keeps what a program shared with it.
+    let other: NotificationGuest | undefined
+    const prepare = async () => void (other = await notificationGuest())
+    try {
+      await withSlots(
+        async (shell, slots) => {
+          const reserved = () => shell.ledger.snapshot().reservedBytes
+          await shell.asleep()
+          const asleep = reserved()
+          slots.slotCap = slots.liveCountedSlots
+          shell.send(Ask.FILE)
+          await eventually(
+            () => shell.wire.count(OwnerPageType.WAKE_REJECTED) >= REFUSED_TRIES,
+            true,
+          )
+          await eventually(reserved, asleep)
+          slots.slotCap = Number.POSITIVE_INFINITY
+          expect(await shell.reply(Ask.FILE)).toBe(1)
+        },
+        { prepare },
+      )
+    } finally {
+      await other?.bridge.dispose()
+    }
+  },
+  TEST_MS,
+)
+
+test(
+  "a page that closes while a wake makes its relay sends the wake's Worker nothing",
   () => {
-    let other: NotificationGuest
+    let making: (() => void) | undefined
+    const notification = () => {
+      making?.()
+      return new Worker(new URL("../browser/notification-worker.ts", import.meta.url), {
+        name: NOTIFY,
+      })
+    }
     return withSlots(
       async (shell, slots) => {
-        const reserved = () => shell.ledger.snapshot().reservedBytes
         await shell.asleep()
-        const asleep = reserved()
-        slots.slotCap = slots.liveCountedSlots
+        const made = slots.tracked.length
+        const closing = Promise.withResolvers<void>()
+        making = () => {
+          making = undefined
+          closing.resolve(shell.runtime.dispose())
+        }
         shell.send(Ask.FILE)
-        await eventually(() => shell.wire.count(OwnerPageType.WAKE_REJECTED) >= REFUSED_TRIES, true)
-        await eventually(reserved, asleep)
-        slots.slotCap = Number.POSITIVE_INFINITY
-        expect(await shell.reply(Ask.FILE)).toBe(1)
-        await other.bridge.dispose()
+        await closing.promise
+        const woken = slots.tracked.slice(made).filter(({ name }) => name === PREVIEW1)
+        expect(woken).toHaveLength(1)
+        expect(woken[0]).toMatchObject({ posted: [], terminated: true })
       },
-      {
-        prepare: async () => {
-          // Another user keeps the relay running, and the relay keeps what a program shared with it.
-          other = await notificationGuest()
-        },
-      },
+      { runtime: { workers: { notification } } },
     )
   },
   TEST_MS,

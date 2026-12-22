@@ -290,6 +290,8 @@ export class HiddenWake {
     try {
       posted = launcher.attach(main, options, admission)
       if (!main.ownerImage) throw new Error("Wake registration refused")
+      // The embedder's notification factory runs in `attach`, and it can end the program or the page.
+      this.cancel.signal.throwIfAborted()
     } catch (error) {
       workers.stopUnassigned(worker)
       throw error
