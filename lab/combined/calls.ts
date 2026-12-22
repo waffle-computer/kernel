@@ -22,7 +22,6 @@ const AT_CWD = -2
 const BYTES_PER_CALL = 16384
 const RANDOM_CHUNK = 65536
 const EXEC_BITS = 0o111
-const SIGALRM = 14
 const RLIMIT_NPROC = 6
 const RLIMIT_NOFILE = 7
 const UNLIMITED: readonly [number, number] = [Infinity, Infinity]
@@ -111,7 +110,7 @@ export class CombinedCalls implements Calls<Task> {
     const now = performance.now()
     if (now < p.alarm) return
     p.alarm = p.alarmEvery > 0 ? now + p.alarmEvery : Infinity
-    this.kernel.kill(p.pid, SIGALRM)
+    this.kernel.kill(p.pid, Signal.ALRM)
   }
   inherited(p: Task): readonly number[] {
     return p.inherited

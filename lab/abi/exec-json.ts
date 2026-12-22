@@ -3,9 +3,9 @@
  * It can go once every program is linked with a libc that hands over the record of `exec-request.ts`.
  */
 import { type ExecRequest, type FileAction, FileActionKind, type SpawnRequest, type StringBlock } from "./calls.ts"
+import { isRecord, readExec, readSpawn } from "./exec-request.ts"
 import { byteString, EFAULT, EINVAL, ENOENT, type Guest, writeByteString } from "./wire.ts"
 
-const OPEN_BRACE = 0x7b
 /** Above every descriptor a program can have when it starts another: file actions go through these numbers. */
 const SPARE_FD = 40
 const LAST_FD = 64
@@ -33,9 +33,6 @@ interface Wire {
   readonly signalDefault?: string
 }
 
-export function isJson(guest: Guest, at: number, size: number): boolean {
-  return size > 0 && guest.holds(at, size) && guest.bytes[at] === OPEN_BRACE
-}
 /** Strings come out with one character per byte, like all names in the kernel: the text is read that way. */
 function parse(guest: Guest, at: number, size: number): Wire | number {
   if (!guest.holds(at, size)) return -EFAULT
@@ -60,13 +57,12 @@ const execOf = ({ executable, argv, env }: Wire): ExecRequest => ({
   environ: blockOf(Object.entries(env).map(([name, value]) => `${name}=${value}`)),
 })
 
-export function readExecJson(guest: Guest, at: number, size: number): ExecRequest | number {
+function readExecJson(guest: Guest, at: number, size: number): ExecRequest | number {
   const wire = parse(guest, at, size)
   if (typeof wire === "number") return wire
   return wire.executable === "" ? -ENOENT : execOf(wire)
 }
-/** `isPreopen` says which descriptors every program starts with, whatever its parent names. */
-export function readSpawnJson(guest: Guest, at: number, size: number, isPreopen: (fd: number) => boolean): SpawnRequest | number {
+function readSpawnJson(guest: Guest, at: number, size: number, isPreopen: (fd: number) => boolean): SpawnRequest | number {
   const wire = parse(guest, at, size)
   if (typeof wire === "number") return wire
   if (wire.executable === "") return -ENOENT
@@ -106,4 +102,12 @@ function actionOf(action: WireAction): FileAction {
     case "closefrom":
       return { kind: FileActionKind.CLOSEFROM, fd: action.lowFd }
   }
+}
+
+export function readAnyExec(guest: Guest, at: number, size: number): ExecRequest | number {
+  return isRecord(size) ? readExec(guest, at, size) : readExecJson(guest, at, size)
+}
+/** `isPreopen` says which descriptors every program starts with, whatever its parent names. */
+export function readAnySpawn(guest: Guest, at: number, size: number, isPreopen: (fd: number) => boolean): SpawnRequest | number {
+  return isRecord(size) ? readSpawn(guest, at, size) : readSpawnJson(guest, at, size, isPreopen)
 }

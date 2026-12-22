@@ -49,8 +49,11 @@ export function moreImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls
   const code = (result: number): number => (result < 0 ? -result : 0)
   const path = (ptr: number, len: number): string => byteString(guest.bytes, ptr >>> 0, len >>> 0)
 
-  /** Move the pieces of `iovs` one after the other. */
-  function pieces(iovs: number, count: number, out: number, move: (bytes: Uint8Array, moved: number) => number): number {
+  /** Move the pieces of `iovs` one after the other, to or from `position` on. */
+  function pieces(iovs: number, count: number, position: bigint, out: number, move: (bytes: Uint8Array, at: number) => number): number {
+    if (position < 0n) return EINVAL
+    if (!guest.holds(out >>> 0, 4)) return EFAULT
+    const start = Number(position)
     let moved = 0
     for (let i = 0; i < count; i++) {
       const at = (iovs >>> 0) + i * IOVEC_BYTES
@@ -58,7 +61,7 @@ export function moreImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls
       const ptr = guest.view.getUint32(at, true)
       const length = guest.view.getUint32(at + 4, true)
       if (!guest.holds(ptr, length)) return EFAULT
-      const n = move(guest.bytes.subarray(ptr, ptr + length), moved)
+      const n = move(guest.bytes.subarray(ptr, ptr + length), start + moved)
       if (n < 0 && moved === 0) return -n
       if (n < 0) break
       moved += n
@@ -68,6 +71,7 @@ export function moreImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls
     return 0
   }
   function setTimes(dirfd: number, flags: number, ptr: number, len: number, atime: bigint, mtime: bigint, which: number): number {
+    if (!guest.holds(ptr >>> 0, len >>> 0)) return EFAULT
     const now = performance.timeOrigin + performance.now()
     const pick = (value: bigint, set: number, setNow: number): number => {
       if (which & setNow) return now
@@ -116,9 +120,9 @@ export function moreImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls
 
   return {
     "wasi_snapshot_preview1.fd_pread": ["iiiIi", (fd: number, iovs: number, count: number, at: bigint, out: number) =>
-      pieces(iovs, count, out, (bytes, moved) => pread(calls, seat.proc, fd, bytes, Number(at) + moved))],
+      pieces(iovs, count, at, out, (bytes, from) => pread(calls, seat.proc, fd, bytes, from))],
     "wasi_snapshot_preview1.fd_pwrite": ["iiiIi", (fd: number, iovs: number, count: number, at: bigint, out: number) =>
-      pieces(iovs, count, out, (bytes, moved) => pwrite(calls, seat.proc, fd, bytes, Number(at) + moved))],
+      pieces(iovs, count, at, out, (bytes, to) => pwrite(calls, seat.proc, fd, bytes, to))],
     "wasi_snapshot_preview1.fd_renumber": ["ii", (from: number, to: number) => code(renumber(calls, seat.proc, from, to))],
     "wasi_snapshot_preview1.fd_advise": ["iIIi", (fd: number, _from: bigint, _length: bigint, advice: number) => {
       if (calls.kernel.file(seat.proc.slot, fd) < 0) return EBADF
@@ -132,8 +136,10 @@ export function moreImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls
     }],
     "runtime_fs.fchdir": ["i", (fd: number) => code(fchdir(calls, seat.proc, fd))],
     "runtime_fs.fd_filestat_set_mode": ["ii", (fd: number, mode: number) => code(chmodOpen(calls, seat.proc, fd, mode))],
-    "runtime_fs.path_truncate": ["iiiI", (dirfd: number, ptr: number, len: number, size: bigint) =>
-      size < 0n ? EINVAL : code(truncatePath(calls, seat.proc, dirfd, path(ptr, len), Number(size)))],
+    "runtime_fs.path_truncate": ["iiiI", (dirfd: number, ptr: number, len: number, size: bigint) => {
+      if (!guest.holds(ptr >>> 0, len >>> 0)) return EFAULT
+      return size < 0n ? EINVAL : code(truncatePath(calls, seat.proc, dirfd, path(ptr, len), Number(size)))
+    }],
     "runtime_fs.uname_release": ["ii", (out: number, capacity: number) => {
       if (!guest.holds(out >>> 0, capacity >>> 0)) return EFAULT
       if (capacity >>> 0 <= RELEASE.length) return ERANGE

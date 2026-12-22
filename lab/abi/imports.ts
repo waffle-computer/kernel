@@ -1,6 +1,5 @@
-import { BLOCK, type Calls, ChildEvent, DirEntry, type ExecRequest, FdStat, GONE, type PollEntry, SignalInfo, type SpawnRequest, Stat, type StringBlock } from "./calls.ts"
-import { isJson, readExecJson, readSpawnJson } from "./exec-json.ts"
-import { readExec, readSpawn } from "./exec-request.ts"
+import { BLOCK, type Calls, ChildEvent, DirEntry, type ExecRequest, FdStat, GONE, type PollEntry, SignalInfo, Stat, type StringBlock } from "./calls.ts"
+import { readAnyExec, readAnySpawn } from "./exec-json.ts"
 import { type BlockingImport, NO_DEADLINE, type Placement, Restart, type Seat, type SystemCall } from "./placement.ts"
 import { releasedImports } from "./released.ts"
 import { LEAVE } from "./trap.ts"
@@ -338,8 +337,6 @@ export function makeImports<P>(
     }
   }
   const isPreopen = (fd: number): boolean => calls.preopen(seat.proc, fd) !== undefined
-  const anySpawn = (from: Guest, ptr: number, len: number): SpawnRequest | number =>
-    isJson(from, ptr, len) ? readSpawnJson(from, ptr, len, isPreopen) : readSpawn(from, ptr, len)
   function signalMask(how: number, set: number, old: number): number {
     const { proc } = seat
     if (old) guest.view.setBigUint64(old >>> 0, calls.signalMask(proc), true)
@@ -394,8 +391,8 @@ export function makeImports<P>(
     "wasi_snapshot_preview1.sched_yield": waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
     "runtime_proc.__waffle_fatal": { ...waits(0, () => calls.tick(seat.proc), Restart.NOINTR), fromHost: true },
     "runtime_proc.waitid": waits(4, waitid, Restart.SYS),
-    "runtime_proc.exec": waits(2, starting((from, ptr, len) => (isJson(from, ptr, len) ? readExecJson : readExec)(from, ptr, len), (proc, request) => calls.exec(proc, request)), Restart.NOINTR),
-    "runtime_proc.spawn": waits(2, starting(anySpawn, (proc, request) => calls.spawn(proc, request)), Restart.NOINTR),
+    "runtime_proc.exec": waits(2, starting(readAnyExec, (proc, request) => calls.exec(proc, request)), Restart.NOINTR),
+    "runtime_proc.spawn": waits(2, starting((from, ptr, len) => readAnySpawn(from, ptr, len, isPreopen), (proc, request) => calls.spawn(proc, request)), Restart.NOINTR),
     "runtime_proc.clock_nanosleep": waits(4, sleep, Restart.NOHAND, sleepInterrupted),
     "runtime_proc.kill": waits(2, (target, signal) => calls.kill(seat.proc, target, signal), Restart.NOINTR),
     "runtime_proc.kill_group": waits(2, (target, signal) => calls.killGroup(seat.proc, target, signal), Restart.NOINTR),

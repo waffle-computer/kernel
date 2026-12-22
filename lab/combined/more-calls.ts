@@ -1,11 +1,9 @@
 /** Calls that few programs make: bytes at a place, times and sizes by name, and the alarm clock. */
 import { Access, EBADF, EINVAL, EISDIR, ESPIPE } from "../abi/wire.ts"
-import { FileType, newStat, OpenFlag, type Stat } from "../files/src/store.ts"
+import { FileType, OpenFlag } from "../files/src/store.ts"
 import type { CombinedCalls } from "./calls.ts"
 import { F, FILE_ACCESS, FILE_PATH_ONLY, FileKind, isStored, P } from "./kernel/layout.ts"
 import type { Task } from "./task.ts"
-
-const found = newStat()
 
 /** The row of an open file of the store that can be used with `access`, or a negative errno. */
 function stored(calls: CombinedCalls, p: Task, fd: number, access: number): number {
@@ -50,15 +48,13 @@ export function fchdir(calls: CombinedCalls, p: Task, fd: number): number {
   return dir < 0 ? dir : calls.enter(p.slot, dir, ".")
 }
 /** Do `work` with a handle of the file that a name means. */
-function through(calls: CombinedCalls, p: Task, dirfd: number, path: string, flags: number, work: (handle: number, stat: Stat) => number): number {
+function through(calls: CombinedCalls, p: Task, dirfd: number, path: string, flags: number, work: (handle: number) => number): number {
   const { files } = calls
   const dir = calls.base(p, dirfd, path)
   if (dir < 0) return dir
-  const errno = files.stat(dir, path, (flags & OpenFlag.NOFOLLOW) === 0, found)
-  if (errno < 0) return errno
   const handle = files.open(dir, path, flags, 0)
   if (handle < 0) return handle
-  const result = work(handle, found)
+  const result = work(handle)
   files.close(handle)
   return result
 }
@@ -67,10 +63,13 @@ export function setPathTimes(calls: CombinedCalls, p: Task, dirfd: number, path:
   return through(calls, p, dirfd, path, flags, (handle) => calls.files.utimes(handle, atimeMs, mtimeMs))
 }
 export function truncatePath(calls: CombinedCalls, p: Task, dirfd: number, path: string, size: number): number {
-  return through(calls, p, dirfd, path, OpenFlag.WRITE, (handle, { type, gid }) => {
-    if (type !== FileType.FILE) return -EINVAL
-    const errno = gid > 0 ? calls.files.materialize(handle, calls.image.bytesOf(gid - 1)) : 0
-    return errno < 0 ? errno : calls.files.truncate(handle, size)
+  const { files, image } = calls
+  return through(calls, p, dirfd, path, OpenFlag.WRITE, (handle) => {
+    const ino = files.inoOf(handle)
+    if (files.typeOf(ino) !== FileType.FILE) return -EINVAL
+    const program = files.auxOf(ino)
+    const errno = program > 0 ? files.materialize(handle, image.bytesOf(program - 1)) : 0
+    return errno < 0 ? errno : files.truncate(handle, size)
   })
 }
 /** By the name that the file has now, so it cannot reach one that was deleted. */
