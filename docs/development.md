@@ -303,4 +303,4 @@ bun scripts/publish-runtime.ts --verify-dir "$OUTPUT"
 The output contains `runtime/runtime-<version>.tgz`, `relay/relay-<version>.tgz`, and
 `runtime-release.json`. The receipt records the archive digests and the digest of each packed
 `package.json`, including its `gitHead` stamp. The runtime archive includes prepared Node
-modules, source and browser worker entries, network assets, and licenses.
+modules, source and browser worker entries, and licenses.

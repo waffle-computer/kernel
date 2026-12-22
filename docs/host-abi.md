@@ -4392,8 +4392,8 @@ If `open` throws or rejects, or `closed` settles, the association is gone: its q
 dropped, and the socket gets a pending error that the next call returns and `SO_ERROR` reports
 (`NetConnectError` codes map as for TCP, anything else and a close the socket did not ask for
 are `ECONNRESET`). The next external send opens a new association with the caller's record. The
-socket owns the association: the last close of its descriptors, the namespace's failure and
-runtime disposal abort an open in flight, close the association, and close one that opens late.
+socket owns the association: the last close of its descriptors and runtime disposal
+abort an open in flight, close the association, and close one that opens late.
 Waffle reports no ICMP errors for external peers.
 
 ### Name resolution

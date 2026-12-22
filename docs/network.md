@@ -182,10 +182,8 @@ exit hook. Host disposal also stops its ring watcher.
 Low-level standalone users first await `NetNamespace.create()`, exported by
 `@waffle-os/runtime/adapter/net`, then pass that initialized namespace as the required
 fourth argument to `new NetHelper(ring, fetch, hooks, namespace)`. They dispose their
-helpers before disposing the namespace. Compilation is shared and starts only at
-this explicit async boundary; each namespace owns a separate module instance.
-Importing the helper or runtime network owner never waits for compilation. Runtime
-consumers must use `await runtime.network()` instead of creating a second namespace
+helpers before disposing the namespace. Each namespace is separate, with its own
+ports, listeners and connections. Runtime consumers must use `await runtime.network()` instead of creating a second namespace
 or a module-global runtime registry. Bun launcher attachment and its physical
 worker-exit hooks are separate consumer work.
 

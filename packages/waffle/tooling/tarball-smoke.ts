@@ -865,7 +865,6 @@ async function offlinePrepareParity(
   packedRoot: string,
   signal: AbortSignal,
 ): Promise<void> {
-  const noTools = join(scratch, "empty-tools")
   const prepared = join(scratch, "prepared-offline")
   await cp(packedRoot, prepared, { recursive: true })
   await runCommand(process.execPath, ["prepare.ts"], {
@@ -873,14 +872,12 @@ async function offlinePrepareParity(
     signal,
     env: {
       ...process.env,
-      WAFFLE_TOOL_CACHE: noTools,
       npm_config_registry: "http://127.0.0.1:1",
       HTTP_PROXY: "http://127.0.0.1:1",
       HTTPS_PROXY: "http://127.0.0.1:1",
     },
   })
-  if (existsSync(noTools)) throw Error("prepared archive provisioned compiler tools")
-  console.log("prepared archive verified offline without compiler tools")
+  console.log("prepared archive verified offline")
 }
 
 async function main(): Promise<void> {
