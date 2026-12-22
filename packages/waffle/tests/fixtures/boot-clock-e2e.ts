@@ -1,6 +1,5 @@
 // Boot-clock outcomes shared by the Bun test, the browser matrix and the Node host run. The caller
 // installs `compileBootClockGuests()` in its runtime; these cases only run and check them.
-import { CommandPrograms } from "../../proc/types.js"
 import type { Runtime, WorkerSource } from "../../runtime.js"
 
 export const BOOT_CLOCK_PROBE = "/bin/boot-clock-probe"
@@ -212,9 +211,12 @@ async function guestOutput(
   runtime: Runtime,
   path: string,
   violations: string[],
-  programs: CommandPrograms = CommandPrograms.BYTE_BACKED,
+  programs?: "guest",
 ): Promise<Uint8Array | undefined> {
-  const result = await runtime.run(path, [], { deadlineMs: RUN_DEADLINE_MS, programs })
+  const result = await runtime.run(path, [], {
+    deadlineMs: RUN_DEADLINE_MS,
+    ...(programs ? { programs } : {}),
+  })
   const code = exitCode(result)
   check(violations, code === 0, `${path} exited ${code}`)
   return code === 0 ? result.stdout.bytes : undefined
@@ -341,8 +343,8 @@ async function startSection(
   violations: string[],
 ): Promise<Record<string, string>> {
   const forms = [
-    { form: "source", path: BOOT_CLOCK_START, programs: CommandPrograms.BYTE_BACKED },
-    { form: "compiled", path: BOOT_CLOCK_START_COMPILED, programs: CommandPrograms.GUEST },
+    { form: "source", path: BOOT_CLOCK_START, programs: undefined },
+    { form: "compiled", path: BOOT_CLOCK_START_COMPILED, programs: "guest" },
   ] as const
   const readings: Record<string, string> = {}
   for (const { form, path, programs } of forms) {
