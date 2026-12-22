@@ -178,9 +178,12 @@ export class Kernel {
    */
   releaseFor(worker: number): boolean {
     const { words } = this
-    const seen = Atomics.load(words, G.Lock)
-    if ((seen & LOCK_OWNER) !== worker + 1) return false
-    if (Atomics.compareExchange(words, G.Lock, seen, 0) !== seen) return false
+    for (;;) {
+      const seen = Atomics.load(words, G.Lock)
+      if ((seen & LOCK_OWNER) !== worker + 1) return false
+      // It fails when somebody has just noted in the same word that they wait. The lock is still this Worker's then.
+      if (Atomics.compareExchange(words, G.Lock, seen, 0) === seen) break
+    }
     Atomics.notify(words, G.Lock)
     return true
   }
