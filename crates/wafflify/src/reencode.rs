@@ -110,19 +110,34 @@ impl Remap {
 #[cfg(test)]
 mod tests {
     use super::Remap;
+    use crate::check::if_admitted;
     use crate::generated;
     use alloc::vec::Vec;
-    use wasm_encoder::Encode;
     use wasm_encoder::reencode::Reencode;
-    use wasmparser::{Parser, Payload};
+    use wasm_encoder::{Encode, Instruction};
+    use wasmparser::{Operator, Parser, Payload};
 
+    fn admitted(operator: &Operator<'_>) -> bool {
+        macro_rules! proposals {
+            ($(@$proposal:ident $op:ident $({ $($arg:ident: $argty:ty),* })? => $visit:ident ($($ann:tt)*))*) => {
+                match operator {
+                    $(Operator::$op { .. } => if_admitted!($proposal, { true }, { false }),)*
+                    _ => false,
+                }
+            };
+        }
+        wasmparser::for_each_operator!(proposals)
+    }
+
+    /// Builds that check every proposal leave the operators of the others to the library. The
+    /// page's build has no encoding for them.
     #[test]
     fn encodes_what_the_library_encodes() {
         let mut remap = Remap {
             suspend: 2,
             leaf: 900,
         };
-        let mut operators = 0;
+        let mut operators = [0usize; 2];
         for module in &generated::modules(400).0 {
             for payload in Parser::new(0).parse_all(module) {
                 let Payload::CodeSectionEntry(body) = payload.expect("valid module") else {
@@ -130,16 +145,24 @@ mod tests {
                 };
                 for operator in body.get_operators_reader().expect("operators") {
                     let operator = operator.expect("operator");
-                    let (mut got, mut want) = (Vec::new(), Vec::new());
-                    let ours = remap.operator(&operator).expect("an encoding");
-                    ours.encode(&mut got);
-                    let library = remap.instruction(operator).expect("an encoding");
-                    library.encode(&mut want);
-                    assert_eq!(got, want, "{library:?}");
-                    operators += 1;
+                    let admitted = admitted(&operator);
+                    operators[usize::from(admitted)] += 1;
+                    let encoded = |instruction: Instruction<'_>| {
+                        let mut bytes = Vec::new();
+                        instruction.encode(&mut bytes);
+                        bytes
+                    };
+                    let ours = remap.operator(&operator).map(encoded);
+                    let expects_encoding = admitted || cfg!(feature = "full-checks");
+                    assert_eq!(ours.is_some(), expects_encoding, "{operator:?}");
+                    let library = remap.instruction(operator.clone()).expect("an encoding");
+                    if let Some(ours) = ours {
+                        assert_eq!(ours, encoded(library), "{operator:?}");
+                    }
                 }
             }
         }
-        assert!(operators > 10_000, "{operators}");
+        assert!(operators[0] > 1_000, "{operators:?}");
+        assert!(operators[1] > 10_000, "{operators:?}");
     }
 }

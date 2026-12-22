@@ -108,11 +108,14 @@ pub struct Region {
     pub ends_unreachable: bool,
 }
 
-impl Region {
-    fn place(&self) -> (u32, u32, u32) {
-        (self.node, self.arm, self.start)
-    }
+/// Where a region starts, as one number that sorts by node, then arm, then item. A construct has
+/// at most two arms, and the input limit keeps an arm far below 2^31 items.
+fn place(node: u32, arm: u32, start: u32) -> u64 {
+    debug_assert!(arm < 2 && start < 1 << 31);
+    u64::from(node) << 32 | u64::from(arm) << 31 | u64::from(start)
+}
 
+impl Region {
     /// The region function's results: the function's results when it can return, every value
     /// of the frame, then the exit code when it has exits.
     pub fn results(&self, values: &[ValType], returns: &[ValType]) -> Vec<ValType> {
@@ -132,40 +135,36 @@ impl Region {
 #[derive(Default)]
 pub struct Outline {
     pub regions: Vec<Region>,
-    /// The regions in order of their [`Region::place`]. Of those that start at one item the
-    /// outermost comes first: each holds the next one's stub.
-    order: Vec<u32>,
+    /// Each region's [`place`] and the complement of its index, sorted. A group comes after the
+    /// regions it holds, so of those that start at one item the outermost sorts first: each holds
+    /// the next one's stub.
+    order: Vec<(u64, u32)>,
 }
 
 impl Outline {
+    fn new(regions: Vec<Region>) -> Outline {
+        let mut order: Vec<(u64, u32)> = (0u32..)
+            .zip(&regions)
+            .map(|(index, region)| (place(region.node, region.arm, region.start), !index))
+            .collect();
+        order.sort_unstable();
+        Outline { regions, order }
+    }
+
     /// The region that starts at this item and is called from `inside` (the body when `None`):
     /// the outermost one, or the one after `inside` when `inside` starts here too.
     pub fn at(&self, node: u32, arm: u32, item: usize, inside: Option<u32>) -> Option<u32> {
-        let place = (node, arm, item as u32);
-        let first = self.before(place);
-        let chain = &self.order[first..];
-        let same = chain
+        let place = place(node, arm, item as u32);
+        let first = self.order.partition_point(|&(held, _)| held < place);
+        let mut chain = self.order[first..]
             .iter()
-            .take_while(|&&held| self.regions[held as usize].place() == place)
-            .count();
-        let chain = &chain[..same];
-        let next = inside
-            .and_then(|region| chain.iter().position(|&held| held == region))
+            .take_while(|&&(held, _)| held == place)
+            .map(|&(_, index)| !index);
+        let next = chain
+            .clone()
+            .position(|held| Some(held) == inside)
             .map_or(0, |position| position + 1);
-        chain.get(next).copied()
-    }
-
-    /// Adds a region. A group is added after the regions it holds, so it goes first.
-    fn push(&mut self, region: Region) {
-        let first = self.before(region.place());
-        self.order.insert(first, self.regions.len() as u32);
-        self.regions.push(region);
-    }
-
-    /// How many regions start before `place`.
-    fn before(&self, place: (u32, u32, u32)) -> usize {
-        self.order
-            .partition_point(|&region| self.regions[region as usize].place() < place)
+        chain.nth(next)
     }
 }
 
@@ -317,12 +316,12 @@ pub fn select(
         shielded,
         budget,
         force,
-        outline: Outline::default(),
+        regions: Vec::new(),
     };
     if frame.values <= MAX_FUNCTION_VALUES {
         selector.fit_arm(0, 0, budget, 0);
     }
-    selector.outline
+    Outline::new(selector.regions)
 }
 
 struct Selector<'s, 'a> {
@@ -337,7 +336,8 @@ struct Selector<'s, 'a> {
     budget: usize,
     /// An explicit zero asks for every legal cut, even if the stub grows the caller.
     force: bool,
-    outline: Outline,
+    /// The regions cut so far, a group after the regions it holds.
+    regions: Vec<Region>,
 }
 
 impl Selector<'_, '_> {
@@ -498,7 +498,7 @@ impl Selector<'_, '_> {
             packed.push(stub);
             index += taken;
             formed += 1;
-            self.outline.push(region);
+            self.regions.push(region);
         }
         packed.extend_from_slice(&units[index..]);
         (packed, formed)

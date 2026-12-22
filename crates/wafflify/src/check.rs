@@ -50,7 +50,7 @@ macro_rules! if_admitted {
 }
 pub(crate) use if_admitted;
 
-#[cfg(feature = "full-checks")]
+#[cfg(any(test, feature = "full-checks"))]
 mod every {
     use crate::interrupt::FEATURES;
     use crate::module::ScanError;

@@ -1899,6 +1899,7 @@ jobs:
           cargo fmt --all -- --check
           cargo clippy --locked -p wafflify -p wafflify-cli --all-targets -- -D warnings
           cargo test --locked -p wafflify -p wafflify-cli
+          cargo test --locked -p wafflify --no-default-features --lib --test lazy
           cargo clippy --locked -p wafflify-wasm --target wasm32-unknown-unknown -- -D warnings
           cargo clippy --locked -p wafflify-wasm --features prepare --target wasm32-unknown-unknown -- -D warnings
       - name: Compare the shared Wafflify module with the tested native CLI and test the companion check
