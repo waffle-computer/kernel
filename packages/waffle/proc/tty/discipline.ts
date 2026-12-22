@@ -198,7 +198,7 @@ export class TtyDiscipline {
     return opost && onlcr ? 2 : 1
   }
 
-  /** Applies termios. The caller flushes input first for TCSAFLUSH. */
+  /** Applies termios at once. The caller waits for a blocked write and flushes input first. */
   setTermiosNow(next: Termios): readonly number[] {
     const wasCanon = this.isCanonical
     const prevVmin = this.vmin

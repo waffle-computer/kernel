@@ -1,7 +1,7 @@
-import { EINVAL, EIO, ENOTTY, EPERM } from "../../core/control/errno.ts"
+import { EAGAIN, EINVAL, EIO, ENOTTY, EPERM } from "../../core/control/errno.ts"
 import { ProcessError, Signal } from "../types.js"
 import type { TtyCaller } from "./caller.js"
-import type { TtyControllerHost, TtyOpResult } from "./controller.js"
+import type { TtyControllerHost, TtyOpResult, TtyParkContext } from "./controller.js"
 import type { TtyDiscipline } from "./discipline.js"
 import { encodeTtyDescriptorReply, type DecodedTtyEndpoint } from "./endpoint.js"
 import {
@@ -18,7 +18,7 @@ import {
   type TtyTableWriter,
   WINSIZE_BYTES,
 } from "./table.js"
-import type { TtyWaiter } from "./waiters.js"
+import { slaveWriteBlocked, TtyWaiterKind, type TtyWaiter } from "./waiters.js"
 
 function fail(errno: number, message: string): ProcessError {
   return new ProcessError(errno, message)
@@ -81,6 +81,7 @@ export function dispatchTtyIoctl(
   request: number,
   argInt: number,
   payload: Uint8Array,
+  park?: TtyParkContext,
 ): TtyOpResult {
   const entry = access.requireHeldEndpoint(caller.holder, endpointId)
   const req = request >>> 0
@@ -89,7 +90,7 @@ export function dispatchTtyIoctl(
     throw fail(req === TtyIoctl.TIOCSPGRP ? ENOTTY : EIO, "TTY slave is hung up")
   const stopped = access.checkFirstPassStopped(caller)
   if (stopped) return stopped
-  const termiosResult = tryIoctlTermios(access, caller, entry, req, argInt, payload)
+  const termiosResult = tryIoctlTermios(access, caller, entry, req, argInt, payload, park)
   if (termiosResult) return termiosResult
   const sessionResult = tryIoctlSession(access, caller, entry, req, argInt)
   if (sessionResult) return sessionResult
@@ -103,6 +104,7 @@ function tryIoctlTermios(
   req: number,
   argInt: number,
   payload: Uint8Array,
+  park?: TtyParkContext,
 ): TtyOpResult | undefined {
   const pair = entry.pair
   switch (req) {
@@ -111,12 +113,10 @@ function tryIoctlTermios(
       encodeTermios(pair.discipline.getTermios(), out)
       return { kind: "done", result: 0, payload: out }
     }
-    // On a PTY, Linux applies TCSETSW at once too, also with unread or stopped output.
     case TtyIoctl.TCSETS:
     case TtyIoctl.TCSETSW:
-      return handleTcsets(access, caller, entry, payload, false)
     case TtyIoctl.TCSETSF:
-      return handleTcsets(access, caller, entry, payload, true)
+      return handleTcsets(access, caller, entry, req, payload, park)
     case TtyIoctl.TCFLSH:
       return handleTcflsh(access, caller, entry, argInt)
     case TtyIoctl.TCSBRK:
@@ -271,13 +271,33 @@ function handleTcsets(
   access: TtyIoctlAccess,
   caller: TtyCaller,
   entry: IoctlEntry,
+  request: number,
   payload: Uint8Array,
-  flushInput: boolean,
+  park?: TtyParkContext,
 ): TtyOpResult {
   const pair = entry.pair
   access.checkMutateAuthorization(caller, entry)
   if (payload.byteLength < TERMIOS_BYTES) throw fail(EINVAL, "truncated termios payload")
-  const signals = access.applyTermiosDirect(pair, decodeTermios(payload), flushInput)
+  const termios = decodeTermios(payload)
+  const flushInput = request === TtyIoctl.TCSETSF
+  // Written output never holds a setter back, read or not. Only a write in progress does.
+  if (request !== TtyIoctl.TCSETS && slaveWriteBlocked(pair.waiters)) {
+    if (!park) return { kind: "done", result: -EAGAIN }
+    park.onPark()
+    pair.waiters.push({
+      kind: TtyWaiterKind.SETTER,
+      imageKey: caller.imageKey,
+      caller,
+      role: entry.role,
+      termios,
+      flushInput,
+      park,
+      interrupted: false,
+      settled: false,
+    })
+    return { kind: "parked" }
+  }
+  const signals = access.applyTermiosDirect(pair, termios, flushInput)
   access.afterIoProgress(pair, signals)
   return { kind: "done", result: 0 }
 }

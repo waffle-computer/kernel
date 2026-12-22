@@ -26,6 +26,8 @@ import {
   TtyReplies,
   TtyWaiterKind,
   type ReadWaiter,
+  type SetterWaiter,
+  slaveWriteBlocked,
   type TtyWaiter,
   type WriteWaiter,
 } from "./waiters.js"
@@ -250,6 +252,15 @@ export class TtyController {
       this.withdrawWaiter(pair, waiter)
       if (!pair.wakingWaiters) pair.waiters.splice(j, 1)
     }
+    this.wakeSetters(pair)
+  }
+
+  /** A blocked write that ends without writing lets the setters behind it go. */
+  private wakeSetters(pair: TtyPair): void {
+    if (pair.wakingWaiters || pair.closingMaster) return
+    if (!pair.waiters.some((waiter) => waiter.kind === TtyWaiterKind.SETTER)) return
+    this.wakeWaiters(pair)
+    this.publish(pair)
   }
 
   /** Allocate a new PTY master/slave slot and grant one master hold to `caller.holder`. */
@@ -1027,8 +1038,9 @@ export class TtyController {
     request: number,
     argInt: number,
     payload: Uint8Array,
+    park?: TtyParkContext,
   ): TtyOpResult {
-    return dispatchTtyIoctl(this.ioctlAccess(), caller, endpointId, request, argInt, payload)
+    return dispatchTtyIoctl(this.ioctlAccess(), caller, endpointId, request, argInt, payload, park)
   }
 
   /** Clean up every timer, wake all parked waiters with EIO, and clear all slots. */
@@ -1318,6 +1330,7 @@ export class TtyController {
       this.recordStoppedIfCancelled(waiter)
       return this.withdrawWaiter(pair, waiter)
     }
+    if (waiter.kind === TtyWaiterKind.SETTER) return this.tryAdvanceSetter(pair, waiter)
     if (waiter.kind === TtyWaiterKind.WRITE) return this.tryAdvanceWrite(pair, waiter)
     return this.tryAdvanceRead(pair, waiter)
   }
@@ -1367,6 +1380,24 @@ export class TtyController {
       return this.dropOrFailWaiter(waiter, EINTR)
     }
     return undefined
+  }
+
+  private tryAdvanceSetter(pair: TtyPair, waiter: SetterWaiter): "removed" | "waiting" {
+    const current = this.resolveWaiterCaller(waiter)
+    if (!current) return this.dropOrFailWaiter(waiter)
+    const guard = this.checkParkedWaiterStopOrInterrupt(pair, waiter, current)
+    if (guard) return guard
+    const accessErr = this.checkWaiterAccess(() =>
+      this.checkMutateAuthorization(current, { pair, role: waiter.role }),
+    )
+    if (accessErr !== 0) return this.dropOrFailWaiter(waiter, accessErr)
+    if (slaveWriteBlocked(pair.waiters, waiter)) return "waiting"
+    if (!waiter.park.tryClaim()) return this.dropOrFailWaiter(waiter)
+    waiter.settled = true
+    const signals = this.applyTermiosDirect(pair, waiter.termios, waiter.flushInput)
+    this.deliverDisciplineSignals(pair, signals)
+    pair.replies.add(waiter.park, 0)
+    return "removed"
   }
 
   private tryAdvanceWrite(pair: TtyPair, waiter: WriteWaiter): "removed" | "waiting" {
@@ -1496,6 +1527,7 @@ export class TtyController {
       waiter.settled = true
       if (!pair.wakingWaiters) pair.waiters.splice(i, 1)
     }
+    this.wakeSetters(pair)
   }
 
   private addHoldRecord(holder: number, endpointId: number): void {

@@ -217,6 +217,7 @@ export function serveGuestTtyRequest(
         frame.request,
         frame.argInt,
         frame.payload,
+        parkContext(),
       )
       if (op.kind === "parked") return { parked: true }
       trackChildPeerIoctl(image, frame.request, op.result, op.payload)

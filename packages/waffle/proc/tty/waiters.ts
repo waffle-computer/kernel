@@ -4,12 +4,13 @@ import type { DirectoryHandle } from "../directory.js"
 import type { TtyCaller } from "./caller.js"
 import type { TtyDiscipline, TtyReadOutcome } from "./discipline.js"
 import type { TtyParkContext } from "./controller.js"
-import type { TtyRole } from "./table.js"
+import { TtyRole, type Termios } from "./table.js"
 
 /** Live requests own a parked lane. Logical waits are tied to the retained epoch. */
 export const TtyWaiterKind = objectFreeze({
   READ: "read",
   WRITE: "write",
+  SETTER: "setter",
   DORMANT_READ: "dormant-read",
   DORMANT_POLL: "dormant-poll",
   RESUMING_READ: "resuming-read",
@@ -42,11 +43,41 @@ export interface WriteWaiter {
   settled: boolean
 }
 
-export type ParkedWaiter = ReadWaiter | WriteWaiter
+/** A `TCSETSW` or `TCSETSF` behind a slave write that is still blocked. */
+export interface SetterWaiter {
+  readonly kind: typeof TtyWaiterKind.SETTER
+  readonly imageKey: number
+  readonly caller: TtyCaller
+  readonly role: TtyRole
+  readonly termios: Termios
+  readonly flushInput: boolean
+  readonly park: TtyParkContext
+  interrupted: boolean
+  settled: boolean
+}
+
+export type ParkedWaiter = ReadWaiter | WriteWaiter | SetterWaiter
 export type TtyWaiter = ParkedWaiter | DormantWaiter | ResumingRead
 
 export function isParked(waiter: TtyWaiter): waiter is ParkedWaiter {
-  return waiter.kind === TtyWaiterKind.READ || waiter.kind === TtyWaiterKind.WRITE
+  return (
+    waiter.kind === TtyWaiterKind.READ ||
+    waiter.kind === TtyWaiterKind.WRITE ||
+    waiter.kind === TtyWaiterKind.SETTER
+  )
+}
+
+/**
+ * Whether a slave write is still blocked, ahead of `setter` when given. Its bytes take the settings
+ * it started with, so on Linux a waiting setter queues behind it.
+ */
+export function slaveWriteBlocked(waiters: readonly TtyWaiter[], setter?: SetterWaiter): boolean {
+  for (const waiter of waiters) {
+    if (waiter === setter) return false
+    if (waiter.kind !== TtyWaiterKind.WRITE || waiter.role !== TtyRole.SLAVE) continue
+    if (!waiter.settled && waiter.park.isCancelled?.() !== true) return true
+  }
+  return false
 }
 
 const VTIME_UNIT_NS = 100_000_000n
