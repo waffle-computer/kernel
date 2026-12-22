@@ -1,0 +1,12 @@
+# A tool for tests, for this machine and not for Wasm. A workspace of its own, so that its two libraries are not the kernel's.
+[package]
+name = "waffle-lab-pauses"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+wasm-encoder = { version = "0.264.0", features = ["wasmparser"] }
+wasmparser = "0.264.0"

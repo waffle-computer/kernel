@@ -1,5 +1,6 @@
 /** Kills Workers at random moments while shells run commands and change files, and checks everything afterwards. */
 import { check } from "../files/src/shared/check.ts"
+import { Mishap, stuckAt } from "../core-rust/core.ts"
 import type { Burial } from "./burial.ts"
 import type { Result } from "./driver.ts"
 import type { Script } from "./file-cases.ts"
@@ -12,6 +13,21 @@ export interface StormPlan {
   /** Longest rest between two kills. */
   readonly restMs: number
   readonly side: number
+  /** Wait until the Worker stands still inside a call of the Rust module, at most this many steps from now, and end it there. */
+  readonly inside?: number
+}
+const ARRIVE_MS = 400
+/** Whether Worker `number` came to a stop inside a call. An idle one does not. */
+async function isStuck(system: System, number: number, steps: number): Promise<boolean> {
+  const { words } = system.kernel
+  const at = stuckAt(number)
+  Atomics.store(words, at, 0)
+  void system.call("arm", [Math.floor(Math.random() * steps), Mishap.STUCK], undefined, number).catch(() => undefined)
+  for (const end = performance.now() + ARRIVE_MS; performance.now() < end; ) {
+    if (Atomics.load(words, at) !== 0) return true
+    await sleep(1)
+  }
+  return false
 }
 const HOME = 0
 const COPIES = 40
@@ -26,9 +42,9 @@ const WORK: readonly Script[] = [
 ]
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
-export async function storm(system: System, { seconds, mark, restMs, side }: StormPlan) {
+export async function storm(system: System, { seconds, mark, restMs, side, inside = 0 }: StormPlan) {
   const failures: string[] = []
-  const counts = { scripts: 0, right: 0, hit: 0, kills: 0, marked: 0, held: 0, undone: 0, finished: 0 }
+  const counts = { inside: 0, scripts: 0, right: 0, hit: 0, kills: 0, marked: 0, held: 0, undone: 0, finished: 0 }
   const overMs: number[] = []
   const goneMs: number[] = []
   const end = performance.now() + seconds * 1000
@@ -47,7 +63,10 @@ export async function storm(system: System, { seconds, mark, restMs, side }: Sto
     const numbers = Array.from(system.remotes.keys()).filter((number) => number !== HOME)
     const number = numbers[Math.floor(Math.random() * numbers.length)]
     if (number === undefined) return
-    const marked = Math.random() < mark
+    const stuck = inside > 0 && (await isStuck(system, number, inside))
+    counts.inside += Number(stuck)
+    // Whoever marks a Worker needs the lock, which this one may hold for ever.
+    const marked = inside === 0 && Math.random() < mark
     counts.kills++
     counts.marked += Number(marked)
     note(await system.kill(number, marked))

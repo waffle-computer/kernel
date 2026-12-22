@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 /** A Worker that runs programs. */
 import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.ts"
+import type { Mishap } from "../core-rust/core.ts"
 import type { Layout } from "../files/src/shared/layout.ts"
 import { CASES } from "../home/cases.ts"
 import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
@@ -126,6 +127,9 @@ const ops = {
   put: async (path: string, bytes: Uint8Array) => files.put(path, bytes),
   counters: async () => ({ ...host.counters }),
   counts: async () => kernel.counts(),
+  taken: async () => host.calls.core?.taken.value,
+  arm: async (steps: number, mishap: Mishap) => host.calls.core?.arm(steps, mishap),
+  disarm: async () => host.calls.core?.disarm(),
   audit: async () => kernel.auditNow().concat(auditFiles(kernel, files)),
   describe: async () => `${now}\n${host.describe()}${diagnostics}`,
   diagnostics: async () => diagnostics,

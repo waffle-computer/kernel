@@ -1,13 +1,14 @@
 import type { GuestImport } from "../abi/imports.ts"
 import { type Entrance, NO_DEADLINE, type Placement, type Seat } from "../abi/placement.ts"
 import { Guest } from "../abi/wire.ts"
+import type { Beside } from "../core-rust/core.ts"
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
 import { extractRewindMap, lazyOrdinalsOf } from "../../packages/waffle/interrupt/rewind-map.ts"
 import type { CombinedCalls } from "./calls.ts"
 import type { Caller, FiveCalls } from "./core/five.ts"
 import { makeGuestImports } from "./imports.ts"
 import { Doing } from "./kernel/layout.ts"
-import { type FirstMemory, prepare, prepareCompanion, RESET, SIZE_CALLS, SizeCall } from "./prepare.ts"
+import { type FirstMemory, MEMORY, prepare, prepareCompanion, RESET, SIZE_CALLS, SizeCall } from "./prepare.ts"
 import type { Task } from "./task.ts"
 
 const abi = ContinuationAbi.exports
@@ -49,6 +50,8 @@ export interface Place {
   readonly seat: Seat<Task>
   readonly guest: Guest
   readonly imports: WebAssembly.Imports
+  /** The kernel's Wasm calls for this instance. */
+  readonly beside: Beside | undefined
 }
 
 /** A compiled program. */
@@ -56,7 +59,7 @@ export class Program {
   module: WebAssembly.Module | undefined
   wanted: readonly GuestImport[] = []
   fork: ForkParts | undefined
-  first: FirstMemory = { pages: 0, from: 0, bytes: new Uint8Array(0) }
+  first: FirstMemory = { pages: 0, limit: 0, from: 0, bytes: new Uint8Array(0) }
   /** Whether an instance can run it more than once. */
   again = false
   failed = false
@@ -117,7 +120,7 @@ export interface Compiled {
   readonly fork: ForkParts | undefined
 }
 const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
-  WebAssembly.Module.imports(module).map(({ module: space, name }) => ({ module: space, name }))
+  WebAssembly.Module.imports(module).filter(({ kind }) => kind === "function").map(({ module: space, name }) => ({ module: space, name }))
 
 export function adopt(program: Program, { module, first, again, fork }: Compiled): void {
   program.wanted = wantedBy(module)
@@ -155,19 +158,24 @@ function forkPartsOf(module: WebAssembly.Module, source: Uint8Array<ArrayBuffer>
   } }
 }
 
+/** Throws a `RangeError` when the engine has no room for its memory. */
 export function makePlace(program: Program, calls: CombinedCalls, five: (caller: Caller) => FiveCalls, placement: Placement<Task>): Place {
   const seat: Seat<Task> = { proc: undefined as unknown as Task, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0 }
   const guest = new Guest()
-  return { seat, guest, imports: makeGuestImports(program.wanted, seat, guest, calls, five({ seat, guest }), placement) }
+  const { pages, limit } = program.first
+  const memory = new WebAssembly.Memory(limit > 0 ? { initial: pages, maximum: limit } : { initial: pages })
+  guest.bind(memory)
+  const imports = makeGuestImports(program.wanted, seat, guest, calls, five({ seat, guest }), placement)
+  const beside = calls.core?.beside(memory, imports, placement.turns?.(seat))
+  imports[MEMORY.MODULE] = { [MEMORY.NAME]: memory }
+  return { seat, guest, imports, beside }
 }
 
-/** Throws a `RangeError` when the engine has no room for its memory. */
 export function instantiate(program: Program, place: Place, entrance: Entrance | undefined): Image {
   engine.doing(Doing.NewInstance)
   const instance = new WebAssembly.Instance(program.module!, place.imports)
   engine.doing(Doing.Other)
   const exports = instance.exports as unknown as Exports
-  place.guest.bind(exports.memory)
   if (program.fork) program.stackTop ||= exports.__wafflify_get_i32!(program.fork.stackPointer) >>> 0
   return { program, place, exports, start: entrance ? entrance.start(exports._start) : exports._start, lenders: [], forkable: false, resetCopies: undefined, spoiled: false, used: false }
 }

@@ -8,6 +8,7 @@ import { clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { EACCES, EAGAIN, ELOOP, ENOEXEC, FT_FILE, SignalMode } from "../abi/wire.ts"
 import { FileType, newStat, ROOT_INO } from "../files/src/store.ts"
+import { type CoreModules, RustCore } from "../core-rust/core.ts"
 import { CombinedCalls, type Lifecycle } from "./calls.ts"
 import type { Caller, FiveCalls } from "./core/five.ts"
 import { versionOf } from "./core/version.ts"
@@ -65,6 +66,8 @@ export interface HostOptions {
   readonly checked?: boolean
   /** Which version of the calls in `core/`. */
   readonly five?: string
+  /** The five calls as a Wasm module. Without it all calls are TypeScript. */
+  readonly core?: CoreModules
   readonly trace?: (line: string) => void
   readonly diagnostic?: (text: string) => void
   /** Tell the other Workers about a program that this one compiled. */
@@ -117,6 +120,7 @@ export abstract class Host implements Lifecycle {
     kernel.onStarving = () => this.slots.makeRoom()
     engine.doing = (what) => kernel.doing(what)
     const calls = new CombinedCalls(kernel, files, image, this)
+    if (options.core) calls.core = new RustCore(options.core, kernel.worker)
     this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls
     this.five = versionOf(options.five).start(this.calls)
   }
@@ -225,8 +229,9 @@ export abstract class Host implements Lifecycle {
   }
   /** Bind an image to a process and make its signal handlers callable. */
   protected occupy(image: Image, p: Task): void {
-    const { seat } = image.place
+    const { seat, beside } = image.place
     seat.proc = p
+    beside?.enter(p.slot)
     p.image = image
     if (seat.dispatch) return
     const dispatch = image.exports.__waffle_signal_dispatch
