@@ -271,6 +271,13 @@ a process owner and run without a memory group or graphics grant. The build tran
   the parent resumes with a negative WASI errno: `ENOMEM` when the browser has no memory left for
   the child, otherwise `EAGAIN`.
 
+The first `fork` in a page downloads `wafflify.wasm`. If that fails, `fork_reserve` returns
+`-EIO` (`-29`), as [a spawn does](#process-admission) when a file it needs cannot be fetched, and
+the page gets [the reason](runtime-startup.md#files-that-fail-to-load-later). Linux has no direct
+equivalent, because its `fork` loads nothing. It keeps `EAGAIN` for a limit and `ENOMEM` for
+memory, and other failures keep their own errno, such as `EPERM` from a security module. `EAGAIN`
+would also make a shell such as Bash wait and fork again for a file that may not exist.
+
 A threaded caller enters signal deferral before reserve. The main thread or any granted
 pthread can call. The process owner admits one attempt per image generation. After capture
 it pauses peer writes while the filesystem clones the committed descriptor table and the
@@ -800,6 +807,10 @@ terminal subsystem (`proc/tty/`):
   integer pointer),
   `TIOCSCTTY`, `TIOCNOTTY`, `TCFLSH`, `TCSBRK`, `TCXONC` (direct integer argument), and
   `TIOCGPTPEER` (direct `flags` integer; installs and returns the new slave fd `>= 0`).
+  As on Linux, a PTY has no device to drain to: a `TCSBRK` drain returns at once, and written output
+  stays queued, also while it is unread or stopped. `TCSETSW` and `TCSETSF` wait only for a slave
+  write that is still blocked. Its bytes keep the settings they were written with, and `TCSETSF`
+  drops the input once that write is done. `TCSETS` never waits.
   `FIONREAD` also works on a pipe or FIFO. As on Linux, both ends give the pipe's unread bytes,
   also while the pipe is full or its other end is closed. Any other request on a descriptor that is
   not a terminal returns `-ENOTTY`.
@@ -839,11 +850,10 @@ START wins if both settings use the same byte. Quoting a key with `VLNEXT` makes
 
 During a stop, the master can still read earlier output. A nonempty slave write blocks or returns
 `EAGAIN`, and slave poll clears `POLLOUT`. Input continues. Echo waits in the same 64 KiB ring.
-Master reads, `FIONREAD`, poll and output drains count only visible bytes. A drain can finish
-while echo is held. `TCOFLUSH` discards visible output and keeps held echo for restart.
-`TCIOFLUSH` also clears input. Closing the last slave preserves the stop across reopen.
-Closing the last master discards held echo and wakes blocked writers with the usual hangup
-behavior.
+Master reads, `FIONREAD` and poll count only visible bytes. `TCOFLUSH` discards visible output
+and keeps held echo for restart. `TCIOFLUSH` also clears input. Closing the last slave preserves
+the stop across reopen. Closing the last master discards held echo and wakes blocked writers with
+the usual hangup behavior.
 
 Clearing `IXON` or receiving START releases held echo before later writes. With `IXANY` set,
 ordinary unquoted input also resumes output, including an ignored CR. Waffle still checks
@@ -1119,9 +1129,10 @@ if the guest later closes or renumbers the `/` preopen.
 - `ENAMETOOLONG` (37) is for one pathname or link target of more than 4,096 bytes, or one name of
   more than 255. Links may be longer than that together, and may lead deeper than one pathname can.
 - A file that is loaded when it is first looked up (`filesystem.registerLazyPaths`) is looked up by
-  every name its pathname goes by. When `path_open`, `path_filestat_get` or `runtime_fs.path_probe`
-  finds a name missing, it asks the loader for these, in this order, until the lookup finds
-  something. Only then does it report the file missing or create it.
+  every name its pathname goes by. When `path_open` (with `O_PATH` too), `path_filestat_get`,
+  `runtime_fs.path_probe`, `runtime_fs.path_access`, `runtime_fs.path_statfs`, `exec`, `exec_access`
+  or a spawn finds a name missing, it asks the loader for these, in this order, until the lookup
+  finds something. Only then does it report the file missing or create it.
   1. The pathname the guest passed. With `/lib -> usr/lib` and `/lib/libz.so -> libz.so.1`, say
      that is `/lib/libz.so`.
   2. The name the last final link gives, with links to directories left as they are written:
@@ -1131,9 +1142,11 @@ if the guest later closes or renumbers the `/` preopen.
      then the names that were left. Here that adds `/usr/lib/libz.so`.
 
   The loader is asked only for names below a registered prefix, and for each once per lookup. If it
-  fails for one, the others are still tried, and the error is reported if none brings the file. A
-  loaded link adds the names it leads to. `.` and `..` are taken out of a name as text. A guest
-  confined to a directory never makes the loader run for a name outside it.
+  fails for one, the lookup ends there with that error. `ENOENT` is not a failure: the loader has
+  nothing for that name, and the next one is tried. A loaded link adds the names it leads to. `.`
+  and `..` are taken out of a name as text. A guest confined to a directory never makes the loader
+  run for a name outside it.
+
 - `path_readlink` returns the target exactly as written.
 - Calls that do not follow the last component leave a final link alone: `path_filestat_get` and
   `path_open` without the follow flag (`path_open` then returns `ENOTDIR`, 54, with

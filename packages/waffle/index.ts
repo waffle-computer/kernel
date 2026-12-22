@@ -82,7 +82,7 @@ export type {
   WatchEvent as FilesystemWatchEvent,
 } from "./core/filesystem.js"
 export { probeRuntimeSupport, type RuntimeSupport, type RuntimeSupportOptions } from "./support.js"
-export { RuntimeNetworkLookupError } from "./runtime.js"
+export { RuntimeFileError, RuntimeFileFailure, RuntimeNetworkLookupError } from "./runtime.js"
 export {
   DurableWriteError,
   FileSizeLimitError,

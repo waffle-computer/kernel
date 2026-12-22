@@ -1,12 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { SharedFilesystem } from "../browser/shared-fs.js"
-import { encodePathBytes } from "../core/path-bytes.js"
-import { VfsRuntimeClient } from "../vfs/runtime-bridge.js"
-import { encodeTwoPaths } from "../vfs/transport/codec.js"
-import { StatFlagBit, VfsOpcode } from "../vfs/transport/lane-layout.js"
 import type { LazyLookup, LazyLookupRequest } from "./fixtures/lazy-links-worker.js"
+import { Errno, VfsErrnoError, type ErrnoCode } from "../vfs/errno.js"
+import { pageLinks } from "./fixtures/page-links.js"
 
 const FILE = 4
+const EIO = 29
 const ENOENT = 44
 const TEXT = "loaded"
 const LOOKUPS: readonly (readonly [LazyLookup, unknown])[] = [
@@ -14,7 +13,22 @@ const LOOKUPS: readonly (readonly [LazyLookup, unknown])[] = [
   ["open", TEXT],
   ["create", TEXT],
   ["probe", true],
+  ["access", 0],
+  ["statfs", 0],
+  ["pathOnly", FILE],
 ]
+
+/** What each lookup reports when the loader fails with `EIO`, and when nothing is there. */
+const failures = (errno: number): readonly (readonly [LazyLookup, unknown])[] => [
+  ["stat", -errno],
+  ["open", -errno],
+  ["probe", false],
+  ["access", errno],
+  ["statfs", errno],
+  ["pathOnly", -errno],
+]
+const FAILURES = failures(EIO).concat([["create", -EIO]])
+const MISSES = failures(ENOENT)
 
 const cleanups: (() => unknown)[] = []
 afterEach(async () => {
@@ -31,8 +45,8 @@ interface Case {
   readonly prefix?: string | readonly string[]
   /** The loader finds nothing, or only the file with this name. */
   readonly unknown?: boolean | string
-  /** The loader fails for this name. */
-  readonly failing?: string
+  /** The loader fails with these errors for these names, or with one for every name. */
+  readonly failing?: Readonly<Record<string, ErrnoCode>> | ErrnoCode
 }
 
 /** What a guest gets from `lookup`, and the names the loader was asked for on the way. */
@@ -42,30 +56,20 @@ async function look(lookup: LazyLookup, { preopen, path, links, lazyLinks = {}, 
     worker: new URL("../browser/fs-worker.ts", import.meta.url),
   })
   cleanups.push(() => page.dispose())
-  const linker = new VfsRuntimeClient(page.fork())
+  const linker = pageLinks(page.fork())
   cleanups.push(() => linker.dispose())
-  const link = async (target: string, name: string) => {
-    const paths = encodeTwoPaths(encodePathBytes(target), encodePathBytes(name))
-    const { errno } = await linker.client.invokeAsync(
-      VfsOpcode.SYMLINK_AT,
-      StatFlagBit.ROOTED,
-      -1n,
-      0n,
-      0n,
-      paths,
-    )
-    expect(errno).toBe(0)
-  }
   for (const directory of rest.directories) await page.mkdirp(directory)
-  for (const [name, target] of Object.entries(links)) await link(target, name)
+  for (const [name, target] of Object.entries(links)) await linker.link(target, name)
   const loaded: string[] = []
   page.registerLazyPaths({ prefixes: [rest.prefix ?? "/work/lazy"].flat() }, async (name) => {
     loaded.push(name)
-    if (rest.failing === name) throw new Error("no such file")
+    const { failing } = rest
+    const errno = typeof failing === "object" ? failing[name] : failing
+    if (errno) throw new VfsErrnoError(errno, "The loader failed")
     if (rest.unknown && rest.unknown !== name) return
     await page.mkdirp(name.slice(0, name.lastIndexOf("/")))
     const target = lazyLinks[name]
-    if (target) await link(target, name)
+    if (target) await linker.link(target, name)
     else await page.writeFile(name, TEXT)
   })
   const connection = page.fork()
@@ -255,20 +259,78 @@ describe("a file that is loaded when it is looked up", () => {
     )
   }
 
+  const twoNames: Case = {
+    preopen: "/",
+    path: "work/dir/file",
+    links: { "/work/dir": "else" },
+    directories: ["/work/else"],
+    prefix: ["/work/dir", "/work/else"],
+  }
+
   test.each(LOOKUPS)(
-    "is loaded by %s after a load of another name failed",
+    "is loaded by %s after the loader said ENOENT for another name",
     async (lookup, value) => {
-      const seen = await look(lookup, {
-        preopen: "/",
-        path: "work/dir/file",
-        links: { "/work/dir": "else" },
-        directories: ["/work/else"],
-        prefix: ["/work/dir", "/work/else"],
-        failing: "/work/dir/file",
-      })
+      const failing = { "/work/dir/file": Errno.ENOENT }
+      const seen = await look(lookup, { ...twoNames, failing })
       expect(seen).toEqual({ value, loaded: ["/work/dir/file", "/work/else/file"] })
     },
   )
+
+  test.each(FAILURES)("%s reports the first load that fails, and stops", async (lookup, value) => {
+    const seen = await look(lookup, { ...twoNames, failing: Errno.EIO })
+    expect(seen).toEqual({ value, loaded: ["/work/dir/file"] })
+  })
+
+  test.each(FAILURES)("%s reports a failure that follows an ENOENT", async (lookup, value) => {
+    const failing = { "/work/dir/file": Errno.ENOENT, "/work/else/file": Errno.EIO }
+    const seen = await look(lookup, { ...twoNames, failing })
+    expect(seen).toEqual({ value, loaded: ["/work/dir/file", "/work/else/file"] })
+  })
+
+  test.each(FAILURES)("%s asks a loader that fails once for 40 links", async (lookup, value) => {
+    const links = Object.fromEntries(
+      Array.from({ length: 40 }, (_, at) => [`/work/l${at}`, `l${at + 1}`]),
+    )
+    const chain = { preopen: "/", path: "work/l0", links, directories: WORK, prefix: "/" }
+    const seen = await look(lookup, { ...chain, failing: Errno.EIO })
+    expect(seen).toEqual({ value, loaded: ["/work/l0"] })
+  })
+
+  const misses: Readonly<Record<string, Case & { readonly asked: readonly string[] }>> = {
+    "when it is missing outside the prefixes": {
+      preopen: "/",
+      path: "usr/lib/none",
+      links: {},
+      directories: ["/usr/lib"],
+      prefix: "/opt",
+      asked: [],
+    },
+    "when it is missing below a prefix": {
+      preopen: "/",
+      path: "usr/lib/none",
+      links: {},
+      directories: ["/usr/lib"],
+      prefix: "/usr/lib",
+      asked: ["/usr/lib/none"],
+    },
+    "when it is missing below a prefix that is a link": {
+      preopen: "/",
+      path: "lib/none",
+      links: { "/lib": "usr/lib" },
+      directories: ["/usr/lib"],
+      prefix: "/lib",
+      asked: ["/lib/none"],
+    },
+  }
+  for (const [name, { asked, ...one }] of Object.entries(misses)) {
+    test.each(MISSES)(`is asked for once per request by %s ${name}`, async (lookup, value) => {
+      const seen = await look(lookup, { ...one, unknown: true })
+      // `path_access` and `path_statfs` send a second request to tell what is missing.
+      const requests = lookup === "access" || lookup === "statfs" ? 2 : 1
+      const loaded = Array.from({ length: requests }, () => asked).flat()
+      expect(seen).toEqual({ value, loaded })
+    })
+  }
 
   test.each(["stat", "open", "probe"] as const)(
     "is not looked for by %s outside the guest's directory",

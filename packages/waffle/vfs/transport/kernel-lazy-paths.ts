@@ -5,8 +5,6 @@ import { Errno, isVfsErrnoError, type ErrnoCode } from "../errno.js"
 import { SYMLOOP_MAX, type CallerContext, type PendingFile } from "../types.js"
 import { namesAlongLinks } from "../shared/lazy-names.js"
 
-const SLASH = 0x2f
-
 /** Directory prefixes materialized lazily on ENOENT. */
 export interface LazyPathSpec {
   readonly prefixes: readonly string[]
@@ -75,50 +73,6 @@ export function matchesAnyLazyPrefix(prefixes: Iterable<string>, path: string): 
   return false
 }
 
-/**
- * Resolve a guest lookup `(rawPath, dirRef)` to its logical canonical absolute path for lazy
- * matching. Returns `undefined` for empty paths or unreachable/unlinked directories.
- */
-export async function resolveLogicalPathForDir(
-  engine: VfsEngine,
-  rawPath: Uint8Array,
-  dirRef: RetainedDirRef | undefined,
-  caller: CallerContext,
-): Promise<string | undefined> {
-  if (rawPath.byteLength === 0) return undefined
-  if (rawPath[0] === SLASH) return normalizeLazyPath(decodePathBytes(rawPath))
-  const rel = decodePathBytes(rawPath)
-  if (!dirRef) return normalizeLazyPath(rel)
-  try {
-    const base = decodePathBytes(await engine.reconstructRetainedDirPath(dirRef, caller))
-    return normalizeLazyPath(`${base}/${rel}`)
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * Handle an `ENOENT` miss outside `runSerializedMutation`: if `logicalPath` matches a registered
- * prefix, await per-waiter materialization and signal retry; otherwise signal retry once
- * if a concurrent `markMaterialized`/`dispose` bumped the registry epoch mid-lookup.
- */
-export async function tryMaterializeOrShouldRetry(
-  lazyPaths: LazyPathLookup,
-  logicalPath: string | undefined,
-  epochBefore: number,
-  signal: AbortSignal | undefined,
-  cancelErrno: ErrnoCode,
-): Promise<boolean> {
-  if (logicalPath !== undefined) {
-    const matched = lazyPaths.match(logicalPath)
-    if (matched !== undefined) {
-      await lazyPaths.materialize(matched, signal, cancelErrno)
-      return true
-    }
-  }
-  return lazyPaths.epoch !== epochBefore
-}
-
 /** What one run of a followed lookup found, and the links it followed on its way. */
 interface LazyAttempt<T> {
   readonly result: T
@@ -139,6 +93,8 @@ interface LazyLookup<T> {
   readonly cancelErrno: ErrnoCode
   /** False once the request may no longer finish. */
   readonly canAdmit: () => boolean
+  /** Lets go of what must not be held while the loader runs. */
+  readonly beforeLoad?: () => void
   readonly attempt: () => Promise<LazyAttempt<T>>
 }
 
@@ -147,7 +103,7 @@ interface LazyOutcome<T> {
   readonly retried: boolean
   /** A loader may still provide the missing name, so the miss must not be cached. */
   readonly loadable: boolean
-  /** The first load that failed, if the path is still missing. */
+  /** The load that failed, which ended the lookup. */
   readonly failure: { readonly error: unknown } | undefined
 }
 
@@ -195,32 +151,33 @@ async function directoryName(
   }
 }
 
-function isCancellation(error: unknown): boolean {
-  if (!isVfsErrnoError(error)) return false
-  const { errno } = error
-  return errno === Errno.EINTR || errno === Errno.ECANCELED || errno === Errno.ESRCH
+function hasErrno(error: unknown, ...errnos: readonly ErrnoCode[]): boolean {
+  return isVfsErrnoError(error) && errnos.includes(error.errno)
 }
 
 /**
  * Runs a followed lookup, and again after each load that a missing name on its way calls for. The
  * loader is asked for each name the path goes by, in the order of `namesAlongLinks` and each once,
- * until the lookup finds something. A load can put a link in place, which adds names. A failed load
- * does not keep it from the other names. `undefined` when the request may no longer finish.
+ * until the lookup finds something or a load fails. A load can put a link in place, which adds
+ * names. `ENOENT` from the loader is no failure: it has nothing for that name. `undefined` when the
+ * request may no longer finish.
  */
 export async function lookUpLoading<T>(lookup: LazyLookup<T>): Promise<LazyOutcome<T> | undefined> {
   const { lazyPaths, signal, cancelErrno, canAdmit } = lookup
   const asked = new Set<string>()
-  let failure: LazyOutcome<T>["failure"]
   let retried = false
   let settled = false
-  const load = async (matched: LazyPathMatch) => {
+  const load = async (matched: LazyPathMatch): Promise<LazyOutcome<T>["failure"]> => {
     asked.add(matched.path)
+    lookup.beforeLoad?.()
     try {
       await lazyPaths.materialize(matched, signal, cancelErrno)
     } catch (error) {
-      if (signal?.aborted || !canAdmit() || isCancellation(error)) throw error
-      failure ??= { error }
+      const cancelled = hasErrno(error, Errno.EINTR, Errno.ECANCELED, Errno.ESRCH)
+      if (signal?.aborted || !canAdmit() || cancelled) throw error
+      if (!hasErrno(error, Errno.ENOENT)) return { error }
     }
+    return undefined
   }
   for (;;) {
     const epochBefore = lazyPaths.epoch
@@ -229,10 +186,12 @@ export async function lookUpLoading<T>(lookup: LazyLookup<T>): Promise<LazyOutco
     const { matches, nameless } = await matchMissing(lookup, followed)
     const next = matches.find(({ path }) => !asked.has(path))
     if (next && asked.size < MAX_NAMES_ASKED) {
-      await load(next)
+      const failure = await load(next)
+      if (failure) return { result, retried: true, loadable: true, failure }
       settled = false
     } else if (settled || lazyPaths.epoch === epochBefore) {
-      return { result, retried, loadable: nameless || matches.length > 0, failure }
+      const loadable = nameless || matches.length > 0
+      return { result, retried, loadable, failure: undefined }
     } else {
       // Something else may have been loaded meanwhile, which one more look settles.
       settled = true
@@ -240,4 +199,29 @@ export async function lookUpLoading<T>(lookup: LazyLookup<T>): Promise<LazyOutco
     if (!canAdmit()) return undefined
     retried = true
   }
+}
+
+/** {@link lookUpLoading} for a call that throws `ENOENT` for a missing name. */
+export async function callLoading<T>(
+  lookup: Omit<LazyLookup<T>, "attempt">,
+  call: (followed: FollowedLink[]) => Promise<T>,
+): Promise<T | undefined> {
+  const outcome = await lookUpLoading<() => T>({
+    ...lookup,
+    async attempt() {
+      const followed: FollowedLink[] = []
+      try {
+        const value = await call(followed)
+        return { result: () => value, missing: false, followed }
+      } catch (error) {
+        if (!hasErrno(error, Errno.ENOENT)) throw error
+        const fail = () => {
+          throw error
+        }
+        return { result: fail, missing: true, followed }
+      }
+    },
+  })
+  if (outcome?.failure) throw outcome.failure.error
+  return outcome?.result()
 }

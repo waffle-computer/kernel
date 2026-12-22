@@ -558,7 +558,7 @@ test("positive projections keep bound public methods, stable identity, and dispo
     .value as typeof filesystem.createIdentity
   const identity = createIdentity.call(null)
   const sibling = filesystem.createIdentity()
-  expect(identity.ownerStates).toBe(sibling.ownerStates)
+  expect(identity.allocator).toBe(sibling.allocator)
   expect(identity.owner).not.toBe(sibling.owner)
   const service = await runtime.processes()
   const ready = Object.getOwnPropertyDescriptor(service, "ready")!.value as typeof service.ready
@@ -1523,7 +1523,7 @@ test("facade initial browser graph keeps process services and interrupt compilat
   const processInputs = inputs.filter(
     (path) =>
       /(?:^|\/)proc\//.test(path) &&
-      !/(?:^|\/)proc\/(?:bindings|errors|command|command-options|intrinsics\/(?:core|host|channels))\.ts$/.test(
+      !/(?:^|\/)proc\/(?:bindings|errors|command|command-options|intrinsics\/(?:core|host|channels|page-waits))\.ts$/.test(
         path,
       ) &&
       !/(?:^|\/)(identity|stub|outcome|signals|control|types|intrinsics)\.ts$/.test(path),

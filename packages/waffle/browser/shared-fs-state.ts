@@ -4,13 +4,13 @@ import type { StorageKind } from "../vfs/worker/shared-fs-helpers.js"
 import type { WorkerSource } from "./worker/source.js"
 
 /** @public Lifecycle status reported by the shared filesystem state observer. */
-export const SharedFilesystemStatus = {
+export const SharedFilesystemStatus = Object.freeze({
   Opening: "opening",
   Waiting: "waiting",
   Ready: "ready",
   Failed: "failed",
   Disposed: "disposed",
-} as const
+} as const)
 export type SharedFilesystemStatus =
   (typeof SharedFilesystemStatus)[keyof typeof SharedFilesystemStatus]
 

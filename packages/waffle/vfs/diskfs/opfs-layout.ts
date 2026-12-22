@@ -150,10 +150,25 @@ export class StorageRoot {
   }
 }
 
+/** Rejects an OPFS root its caller must not use. Every handle on storage comes from one it passed. */
+export type RootAdmission = (opfs: FileSystemDirectoryHandle) => Promise<void>
+
+async function admittedRoot(
+  context: string,
+  admit: RootAdmission | undefined,
+): Promise<FileSystemDirectoryHandle> {
+  const opfs = await requireOpfsRoot(context)
+  await admit?.(opfs)
+  return opfs
+}
+
 /** The site's storage root, or undefined while it has none. Creates nothing. */
-export function findStorageRoot(context: string): Promise<StorageRoot | undefined> {
+export function findStorageRoot(
+  context: string,
+  admit?: RootAdmission,
+): Promise<StorageRoot | undefined> {
   return pastRaces(async () => {
-    const opfs = await requireOpfsRoot(context)
+    const opfs = await admittedRoot(context, admit)
     return { value: await electedRoot(opfs) }
   })
 }
@@ -174,12 +189,12 @@ export function findStorageRoot(context: string): Promise<StorageRoot | undefine
  * or removal. Even a lookup or listing overtaken by a clear can delete files saved since then.
  * No handle check is atomic with the following call.
  */
-export function ensureStorageRoot(context: string): Promise<StorageRoot> {
+export function ensureStorageRoot(context: string, admit?: RootAdmission): Promise<StorageRoot> {
   return pastRaces(async () => {
-    const opfs = await requireOpfsRoot(context)
+    const opfs = await admittedRoot(context, admit)
     const elected = await electedRoot(opfs)
     // A clear during the search looks like a root without a mark, so a new one starts afresh.
-    return { value: elected ?? (await proposeRoot(await requireOpfsRoot(context))) }
+    return { value: elected ?? (await proposeRoot(await admittedRoot(context, admit))) }
   })
 }
 

@@ -1,8 +1,10 @@
 import { afterEach, expect, test } from "bun:test"
 import { createSharedFilesystemWith, type SharedFilesystem } from "../browser/shared-fs.js"
-import { isDiskfsOpfsExtentName } from "../vfs/diskfs/opfs-layout.js"
-import type { OpfsIoResponse } from "../vfs/diskfs/opfs-io-worker.js"
+import { isDiskfsOpfsExtentName, OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
+import type { OpfsIoRequest, OpfsIoResponse } from "../vfs/diskfs/opfs-io-worker.js"
+import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { connectRuntimeView } from "../vfs/public/view.js"
+import { VfsRuntimeClient } from "../vfs/runtime-bridge.js"
 import { createBrowserWorkspacesApi } from "../workspaces.js"
 import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import { manualClock } from "./fixtures/manual-clock.js"
@@ -43,7 +45,10 @@ interface OpenOptions {
   /** Workspaces mounted at `/` and `/second`, instead of one named volume. */
   readonly workspaces?: readonly [string, string]
   /** Runs before an I/O Worker sends each answer; a returned promise holds that answer. */
-  readonly onAnswer?: (answer: OpfsIoResponse) => Promise<void> | undefined
+  readonly onAnswer?: (
+    answer: OpfsIoResponse,
+    kind: OpfsIoRequest["kind"],
+  ) => Promise<void> | undefined
 }
 
 /** A test I/O Worker whose answers `onAnswer` can hold. */
@@ -56,7 +61,7 @@ function answeringWorker(onAnswer: NonNullable<OpenOptions["onAnswer"]>): Worker
     const handle = engine.handle
     engine.handle = async (request) => {
       const answer = await handle(request)
-      await onAnswer(answer.response)
+      await onAnswer(answer.response, request.kind)
       return answer
     }
   }
@@ -350,6 +355,174 @@ test("a retry already running when disposal begins gets its last one within a sh
   expect(await failure).toMatchObject({ code: "OWNER_LOST" })
   await answer()
   expect(await savedInSecond(open)).toBe("second")
+})
+
+/** Two volumes opened at `/` and `/second`, and a way to hold every lookup on one of them. */
+async function twoWorkspaces(options: Pick<OpenOptions, "onAnswer" | "limitMs"> = {}) {
+  const { time, storage } = slowDisk()
+  const api = createBrowserWorkspacesApi()
+  const first = (await api.create({ name: "first" })).id
+  const second = (await api.create({ name: "second" })).id
+  const workspaces = [first, second] as const
+  const open = () => openFilesystem(time, { ...options, workspaces })
+  const { filesystem, stops } = open()
+  await filesystem.ready()
+  const lookup = Promise.withResolvers<void>()
+  const reached = Promise.withResolvers<void>()
+  teardown.push(() => lookup.resolve())
+  const hold = (workspace: string) => {
+    storage.hooks.onGetFile = (path) => {
+      if (!path.includes(workspace)) return
+      reached.resolve()
+      return lookup.promise
+    }
+  }
+  /** Whether `workspace` frees its lock without the clock moving. */
+  const closes = async (workspace: string) => {
+    const held = () => storage.locks.held(workspaceLockName(workspace))
+    for (let turn = 0; held() && turn < 50; turn++) await messagesArrive()
+    return !held()
+  }
+  /** Step the clock until disposal fails for its stuck volume. */
+  const failsForStuck = async (disposal: Promise<unknown>, stepMs = READ_MS) => {
+    const { limitMs = LIMIT_MS } = options
+    let settled = false
+    void disposal.finally(() => (settled = true))
+    await messagesArrive()
+    for (let passed = 0; !settled && passed < 3 * limitMs; passed += stepMs) {
+      time.advance(stepMs)
+      await messagesArrive()
+    }
+    expect(settled).toBe(true)
+    expect(await disposal).toMatchObject({ code: "OWNER_LOST" })
+    expect(stops()).toBe(1)
+  }
+  /** What `file` holds once the disk answers again and both workspaces are reopened. */
+  const reopenedText = async (file: string) => {
+    storage.hooks.onGetFile = undefined
+    lookup.resolve()
+    const reopened = open().filesystem
+    await reopened.ready()
+    const text = new TextDecoder().decode(await reopened.readFile(file))
+    await reopened.dispose()
+    return text
+  }
+  return { time, first, second, filesystem, hold, reached, closes, failsForStuck, reopenedText }
+}
+
+const SecondVolume = { MOUNTED: "mounted", DETACHED: "detached and still held open" } as const
+
+test.each([
+  { second: SecondVolume.MOUNTED, stuck: "first", saved: SECOND_FILE },
+  { second: SecondVolume.MOUNTED, stuck: "second", saved: FILE },
+  { second: SecondVolume.DETACHED, stuck: "first", saved: SECOND_FILE },
+  { second: SecondVolume.DETACHED, stuck: "second", saved: FILE },
+] as const)(
+  "$saved, just written, is saved at disposal while the $stuck volume is stuck, the second $second",
+  async ({ second, stuck, saved }) => {
+    const volumes = await twoWorkspaces()
+    const { filesystem, reached } = volumes
+    const detached = second === SecondVolume.DETACHED
+    // Never closed: it is what keeps the volume open after its unmount.
+    if (detached) await filesystem.root("/second")
+    await filesystem.writeFile(FILE, "saved")
+    await filesystem.writeFile(SECOND_FILE, "saved")
+    const mount = filesystem.mounts
+      .list()
+      .find(({ volume }) => volume === `diskfs:${volumes.second}`)!
+    if (detached) await filesystem.mounts.unmount(mount.id, { detach: true })
+    volumes.hold(volumes[stuck])
+
+    const disposal = failureOf(filesystem)
+    await reached.promise
+    // The clock has not moved, so no background save ran: the healthy volume's own release saved
+    // the file and closed the volume while the other was stuck.
+    const healthy = stuck === "first" ? volumes.second : volumes.first
+    expect(await volumes.closes(healthy)).toBe(true)
+    await volumes.failsForStuck(disposal)
+    expect(await volumes.reopenedText(saved)).toBe("saved")
+  },
+)
+
+test("a stage open on a stuck volume does not keep disposal from saving another volume", async () => {
+  const { time, second, filesystem, hold, reached, failsForStuck, reopenedText } =
+    await twoWorkspaces()
+  const root = await filesystem.root("/second")
+  await root.stageFile()
+  await filesystem.writeFile(SECOND_FILE, "unsaved")
+  hold(second)
+  // A background save is stuck, and disposal's abort of the stage waits behind it.
+  time.advance(READ_MS)
+  await reached.promise
+  await filesystem.writeFile(FILE, "saved")
+
+  await failsForStuck(failureOf(filesystem))
+  expect(await reopenedText(FILE)).toBe("saved")
+})
+
+test.each(["guest", "page"] as const)(
+  "a directory operation of the %s on a stuck volume does not keep another volume from saving again",
+  async (actor) => {
+    let published: PromiseWithResolvers<void> | undefined
+    const reply = Promise.withResolvers<void>()
+    teardown.push(() => reply.resolve())
+    const { time, second, filesystem, hold, reached, failsForStuck, reopenedText } =
+      await twoWorkspaces({
+        onAnswer: (_answer, kind) => {
+          if (!published || kind !== OpfsIoKind.PUBLISH_ROOT) return
+          published.resolve()
+          return reply.promise
+        },
+      })
+    const guest = new VfsRuntimeClient(filesystem.fork())
+    teardown.push(() => guest.dispose())
+    const root = await filesystem.root("/second")
+    await root.chmod(".", 0o777)
+    await filesystem.writeFile(FILE, "old")
+    await filesystem.writeFile(SECOND_FILE, "unsaved")
+    hold(second)
+    published = Promise.withResolvers()
+    time.advance(READ_MS)
+    await Promise.all([reached.promise, published.promise])
+
+    // The root's first save is on disk but not answered yet when the second write comes.
+    await filesystem.writeFile(FILE, "new")
+    let made = false
+    const making =
+      actor === "guest" ? guest.client.mkdir("/second/dir") : filesystem.mkdirp("/second/dir")
+    void Promise.resolve(making).then(
+      () => (made = true),
+      () => {},
+    )
+    await messagesArrive()
+    expect(made).toBe(false)
+    published = undefined
+    reply.resolve()
+    await messagesArrive()
+
+    await failsForStuck(failureOf(filesystem))
+    expect(await reopenedText(FILE)).toBe("new")
+  },
+)
+
+test("a limit shorter than the usual delay before a save still saves a healthy volume", async () => {
+  const { first, filesystem, hold, reached, failsForStuck, reopenedText } = await twoWorkspaces({
+    limitMs: 25,
+  })
+  await filesystem.writeFile(SECOND_FILE, "old")
+  // Not the first volume: it would open its files now, and make no lookup to hold later.
+  const root = await filesystem.root("/second")
+  await root.sync()
+  await root.close()
+  await filesystem.writeFile(FILE, "unsaved")
+  hold(first)
+  // The page joins this sync before it asks the kernel to dispose, so no release starts.
+  void filesystem.sync().catch(() => {})
+  await reached.promise
+  await filesystem.writeFile(SECOND_FILE, "new")
+
+  await failsForStuck(failureOf(filesystem), 1)
+  expect(await reopenedText(SECOND_FILE)).toBe("new")
 })
 
 test("a save that failed after disposal began is made by the final sync once there is room", async () => {

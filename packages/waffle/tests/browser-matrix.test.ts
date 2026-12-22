@@ -65,6 +65,7 @@ const runners = [
   "handler-errors",
   "stack-overflow",
   "boot-clock",
+  "first-fork-download",
   "device-files",
   "operation-diagnostics",
   "gpu",

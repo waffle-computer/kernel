@@ -382,7 +382,7 @@ export class PagePresence implements WorkspacePresence {
   private readonly closing = new Set<Leadership>()
   /** Every leader whose storage was intact while this page was open: its `lost` outdates this page. */
   private readonly intactLeaders = new Set<string>()
-  /** The last `here` heard from a page that leads: whom to follow, and whether it is ready. */
+  /** The last non-ending `here` heard: whom to follow, and whether that leader is ready. */
   private latestHere: HereMessage | undefined
   /** What this page asked since it was shown while parked. */
   private question: Question | undefined
@@ -530,17 +530,16 @@ export class PagePresence implements WorkspacePresence {
    * start decides. If none did, that page may still hold the old files, and this page waits for it
    * to go.
    *
-   * Leaders go on talking while the lock is looked up, so lookups overlap, and an earlier one may
-   * have made this page a follower by now. Only the last `here` counts, in whatever order they end.
+   * Leaders go on talking while the lock is looked up, so lookups overlap. Only the last non-ending
+   * announcement counts, in whatever order they end. It cannot find this page a follower already:
+   * no earlier announcement may do that, and a follower hears later ones without a lookup.
    */
   private async joiningHeard(message: HereMessage): Promise<void> {
     if (await this.leaderHidden()) {
       if (this.seeking && !this.host.ledBefore(this.workspace)) this.heardOldPage()
       return
     }
-    if (message !== this.latestHere) return
-    if (this.seeking) this.yieldTo(message)
-    else if (this.current.role === PresenceRole.Follower) this.follow(message)
+    if (this.seeking && message === this.latestHere) this.yieldTo(message)
   }
 
   private yieldTo(message: HereMessage): void {
@@ -887,6 +886,7 @@ export class PagePresence implements WorkspacePresence {
       await this.retire(leadership, error)
     }
     if (attempt.abandoned) this.join()
+    else if (this.host.lifecycle.outdated) this.endOutdated()
     else void this.end(startError(error, leadership?.loss))
   }
 

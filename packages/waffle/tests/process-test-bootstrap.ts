@@ -5,7 +5,6 @@ import type { WorkerProcessClient } from "../proc/worker-client.js"
 import {
   allocateVfsIdentity,
   createIdentityAllocator,
-  createOwnerStatesBuffer,
   type VfsConnection,
   type VfsIdentity,
 } from "../vfs/runtime-bridge.js"
@@ -15,7 +14,6 @@ export function createFilesystemIdentity(): VfsIdentity {
     allocator: createIdentityAllocator(),
     ownerEpoch: 1,
     rootRevocation: new SharedArrayBuffer(4),
-    ownerStates: createOwnerStatesBuffer(),
   })
 }
 

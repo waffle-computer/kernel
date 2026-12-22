@@ -100,11 +100,19 @@ When the full file bytes are already in memory, `replaceFile(path, bytes, option
 (including all four fields of `ifVersion`) synchronously before any `await`, reject
 `SharedArrayBuffer`-backed views and lone-surrogate `operation` IDs with `EINVAL`, and transfer
 private exact-size `ArrayBuffer` copies to the kernel worker without detaching caller buffers.
-On diskfs, operation receipts and binding digests match `FileStage` byte for byte, so retries can
-interoperate across `FileStage` and `Uint8Array`. Files strictly under 256 KiB publish directly in
-one savepoint with no stage records; files of 256 KiB or more stream through a stage outside the
-mutation queue and clean it up on failure. Rooted complete-file writes fail with `ENOTSUP` on
-unsupported mounts such as `/proc` or `/dev`.
+
+On diskfs, asking again with the same `operation` and arguments returns the first answer, whether or
+not that change is saved yet. Asking again as `durable` resolves once it is saved. Reusing an
+`operation` for another method, destination or content fails with `EINVAL`. For `replaceFile`, so
+does another `mode`, another condition or a stage that is sealed when the first one was not, or the
+other way around. `replaceContent` does not compare its conditions (`ifVersion`, `ifSize` and
+`ifSingleLink`) with those of the first request. An `ifSize` above 2^64 - 1 is always `EINVAL`.
+
+Operation receipts and binding digests match `FileStage` byte for byte, so retries can interoperate
+across `FileStage` and `Uint8Array`. Files strictly under 256 KiB publish directly in one savepoint
+with no stage records; files of 256 KiB or more stream through a stage outside the mutation queue
+and clean it up on failure. Rooted complete-file writes fail with `ENOTSUP` on unsupported mounts
+such as `/proc` or `/dev`.
 
 ## Files awaiting content
 
@@ -157,8 +165,9 @@ For a directory whose entries you don't yet know, use
 lookup of a missing name under that prefix waits for `materialize(path, signal)`. A lookup
 through links counts too, by any of the names it goes by, such as the one a link leads to. The
 [symbolic link rules](host-abi.md#symbolic-links) list them in the order `materialize` is asked. If
-it has nothing for a name, let it return: the next name is tried, and in the end the guest gets
-`ENOENT`. After an error the next name is tried too, but the guest gets that error if none helps.
+it has nothing for a name, let it return, or throw a `VfsErrnoError` with `ENOENT`: the next name is
+tried, and in the end the guest gets `ENOENT`. Any other error ends the lookup and is what the guest
+gets, so a download that fails is not tried again by another name.
 When all its entries exist, call `registration.markMaterialized({ prefixes: ["/lib"] })`
 on the returned registration. Use pending files for names you already know.
 

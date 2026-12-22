@@ -24,7 +24,7 @@ const { cleanup, releases, withBrowserStorage } = catalogMountHarness(afterEach)
 function setup(root = sharedOpfsRoot()) {
   const { locks } = withBrowserStorage()
   Object.defineProperty(navigator, "storage", {
-    value: { getDirectory: async () => root },
+    value: { getDirectory: async () => root.handle() },
     configurable: true,
   })
   return locks

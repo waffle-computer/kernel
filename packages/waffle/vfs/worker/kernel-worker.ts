@@ -10,7 +10,7 @@ import { abortError, raceAbort } from "../diskfs/opfs-probe.js"
 import { diskVolumeId, WorkspaceBusy } from "../diskfs/workspace-lock.js"
 import { SyncCaller } from "../engine-helpers.js"
 import { VfsEngine } from "../engine.js"
-import { throwFailures, workspaceFailure } from "../shared/failures.js"
+import { throwFailures } from "../shared/failures.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
 import type { LastRefDrop } from "../kernel/ofd.js"
 import { OfdResourceKind } from "../kernel/ofd-resource-kind.js"
@@ -44,7 +44,8 @@ import { VfsSleepLanes } from "./host/sleep-lanes.js"
 import { VfsKernelDispatcher } from "../transport/kernel-dispatcher.js"
 import { RelayTargetKind, type EndpointRelayServer } from "../transport/kernel-ops-relay.js"
 import { LaneSupervisor } from "../transport/supervisor.js"
-import type { OwnerLossReason, StorageErrorDetail } from "../runtime-error.js"
+import { OwnerLossReason, type StorageErrorDetail } from "../runtime-error.js"
+import { LockRoot } from "../diskfs/lock-root.js"
 import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../diskfs/opfs-messages.js"
 import {
   type ContextKey,
@@ -102,6 +103,7 @@ import {
   reportPageReplyFailure,
   type HandledRequest,
 } from "./page-replies.js"
+import { VfsOwnerLostError } from "../shared/owner-lost.js"
 import { RuntimeStartupStage } from "../shared/startup-stage.js"
 import {
   KernelRequestType,
@@ -114,8 +116,6 @@ import {
   STARTUP_STAGE_EVENT,
   SignalfdEventType,
   SocketEpollEventType,
-  kernelRequestGuard,
-  type KernelRequestOf,
   type KernelWorkerInitConfig,
   type KernelWorkerInitResult,
   type KernelEventSink,
@@ -130,27 +130,21 @@ import { createKernelSharedMappingHost, KernelSharedOps } from "./kernel-shared-
 import { RemoteObjectTable } from "./remote-objects.js"
 import type { PipeRingRelay } from "./pipe-ring-relay.js"
 import type { SocketEpollWatchResult } from "./socket-epoll-bridge.js"
-import {
-  SocketTransfers,
-  isSocketTransferRequest,
-  type SocketTransferRequest,
-} from "./socket-transfers.js"
+import { SocketTransfers, isSocketTransferRequest } from "./socket-transfers.js"
 import { SocketDropSequence } from "./socket-drop-sequence.js"
+import { SocketReservationTracker, isSocketReservationRequest } from "./socket-reservations.js"
+import { SocketScopeRegistry, isSocketScopeRequest } from "./socket-scopes.js"
 import {
-  SocketReservationTracker,
-  isSocketReservationRequest,
-  type SocketReservationRequest,
-} from "./socket-reservations.js"
-import {
-  SocketScopeRegistry,
-  isSocketScopeRequest,
-  type SocketScopeRequest,
-} from "./socket-scopes.js"
+  UNJOINED_REQUESTS,
+  flushesHostWatchesBeforeReply,
+  isSpecRequest,
+  type HostRequest,
+  type SpecRequest,
+} from "./host/request-kinds.js"
 import { BackgroundSyncScheduler, type BackgroundSyncClock } from "./host/background-sync.js"
 import {
   checkDisks,
-  closeDisks,
-  closeUnmountedDisk,
+  ClosingDisks,
   releaseRejectedWith,
   type MountedDiskHandle,
 } from "./mounted-disks.js"
@@ -164,67 +158,10 @@ interface WorkerMessageScope {
 /** How long one attempt of a storage park may hold requests at closed gates. */
 const DEFAULT_PARK_BUDGET_MS = 1_500
 
-/** Remote root method name that acts as a synchronous watch flush barrier. */
-const ROOT_SYNC_METHOD = "sync"
-
-const WATCH_FLUSH_BARRIER_REQUESTS: ReadonlySet<KernelWorkerRequest["type"]> = new Set([
-  KernelRequestType.SYNC,
-  KernelRequestType.DRAIN,
-  KernelRequestType.PARK_STORAGE,
-])
-
-function flushesHostWatchesBeforeReply(req: KernelWorkerRequest): boolean {
-  if (WATCH_FLUSH_BARRIER_REQUESTS.has(req.type)) return true
-  return req.type === KernelRequestType.OBJECT_CALL && req.method === ROOT_SYNC_METHOD
-}
-
 /** Reports a startup stage the kernel reached while mounting a workspace during `init`. */
 type StartupStageReport = (event: StartupStageEvent) => void
 type StartupStageEvent = DistributiveOmit<HostStartupStageNotification, "type">
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
-
-/** Requests a drain never joins: barriers, parked pipe I/O and the end of parked waits. */
-const UNJOINED_REQUESTS: ReadonlySet<KernelWorkerRequest["type"]> = new Set([
-  KernelRequestType.TRANSFER_PIPE,
-  KernelRequestType.DRAIN,
-  KernelRequestType.DISPOSE,
-  KernelRequestType.END_PARKED_WAITS,
-  KernelRequestType.CANCEL_EXECUTABLE_REQUEST,
-])
-
-/** The requests `dispatchSpecRequest` answers. */
-const SPEC_REQUESTS = [
-  KernelRequestType.ROOT_OPEN,
-  KernelRequestType.OBJECT_CALL,
-  KernelRequestType.OBJECT_RELEASE,
-  KernelRequestType.RECONCILE,
-  KernelRequestType.MOUNT_ADD,
-  KernelRequestType.MOUNT_BIND,
-  KernelRequestType.MOUNT_REMOVE,
-  KernelRequestType.VIEW_PORT,
-] as const
-type SpecRequest = KernelRequestOf<(typeof SPEC_REQUESTS)[number]>
-const isSpecRequest = kernelRequestGuard(SPEC_REQUESTS)
-
-/** Requests `dispatchRequest` answers itself before it routes to an owner. */
-type PreflightRequest = KernelRequestOf<
-  | typeof KernelRequestType.INIT
-  | typeof KernelRequestType.DISPOSE
-  | typeof KernelRequestType.END_PARKED_WAITS
-  | typeof KernelRequestType.ANSWER_PAGE_REQUEST
-  | typeof KernelRequestType.MOUNT_LIST
-  | typeof KernelRequestType.DRAIN
->
-
-/** Lanes, processes, files, executables, watches and socket paths: the host's own requests. */
-type HostRequest = Exclude<
-  KernelWorkerRequest,
-  | PreflightRequest
-  | SpecRequest
-  | SocketReservationRequest
-  | SocketScopeRequest
-  | SocketTransferRequest
->
 
 function bytePathText(path: BytePath): string {
   return typeof path === "string" ? path : decodePathBytes(path)
@@ -283,13 +220,7 @@ export class VfsKernelWorkerHost {
   private readonly socketDrops = new SocketDropSequence()
   private tmpfsBudget = new TmpfsBudget(DEFAULT_TMPFS_BUDGET_BYTES)
   private readonly mountedDisks: MountedDiskHandle[] = []
-  /** Unmounted volumes a detached reference still holds, each with the retirement closing it. */
-  private readonly retiringDisks = new Map<MountedDiskHandle, Promise<void>>()
-  /**
-   * What failed as each unmounted volume closed. An unmount that tells its caller takes the
-   * volume's whole record; `dispose` reports those left.
-   */
-  private readonly closeFailures = new Map<MountedDiskHandle, readonly unknown[]>()
+  private readonly closingDisks = new ClosingDisks(({ driver }) => this.bgSync.forgetDriver(driver))
   private readonly lockDisk: typeof lockEligibleDisk
   private readonly openDisk: KernelWorkerHostOptions["openDisk"]
   /**
@@ -326,6 +257,8 @@ export class VfsKernelWorkerHost {
    * volume's storage was lost, which the page also hears as a loss, and not when its I/O Worker was.
    */
   private startupLoss: { readonly error: Error; readonly reason?: OwnerLossReason } | undefined
+  /** Noted before the Worker's first Web Lock. A mount asks again if that lookup failed. */
+  readonly lockRoot = new LockRoot()
   /** Join every admitted host request and every admitted guest lane request. */
   private readonly joinAdmitted: () => Promise<void>
   private readonly parkBudgetMs: number
@@ -592,7 +525,7 @@ export class VfsKernelWorkerHost {
     this.viewHost = new RuntimeViewHost(this.engine, this.supervisor)
     this.bgSync = new BackgroundSyncScheduler<DiskfsDriver>(
       {
-        canSync: () => !this.disposed && this.initialized && this.ownedDisks().length > 0,
+        canSync: () => this.initialized && this.ownedDisks().length > 0,
         isParked: () => this.storagePark?.parked === true,
         isOwnedDriver: (driver) => this.ownedDisks().some((disk) => disk.driver === driver),
         ownedDrivers: () => this.ownedDisks().map((disk) => disk.driver),
@@ -648,7 +581,7 @@ export class VfsKernelWorkerHost {
    */
   private async endParkedWaits(): Promise<void> {
     this.parkedWaitsEnded = true
-    this.bgSync.beginLastRetries()
+    this.bgSync.beginShutdown()
     void this.viewHost.close()
     for (const disk of this.ownedDisks()) disk.abortHandoff?.()
     this.storagePark?.endWaits()
@@ -664,7 +597,7 @@ export class VfsKernelWorkerHost {
 
   /** Every disk this kernel still owns: mounted, or retiring after an unmount. */
   private ownedDisks(): MountedDiskHandle[] {
-    return this.mountedDisks.concat(Array.from(this.retiringDisks.keys()))
+    return this.mountedDisks.concat(this.closingDisks.retiring())
   }
 
   private async joinAdmittedWork(): Promise<void> {
@@ -1111,11 +1044,11 @@ export class VfsKernelWorkerHost {
       // The mount can disappear before the driver's close reports its error.
       this.retireUnmountedDisk(mounted)
       // `EBUSY`, `ENOENT` and the like say nothing of the volume: its record stays for `dispose`.
-      if (await releaseRejectedWith(mounted.driver, error)) await this.reportClose(mounted)
+      if (await releaseRejectedWith(mounted.driver, error)) await this.closingDisks.report(mounted)
       throw error
     }
     this.retireUnmountedDisk(mounted)
-    if (!detach) await this.reportClose(mounted)
+    if (!detach) await this.closingDisks.report(mounted)
   }
 
   /** Start closing a volume that just lost its last mount. */
@@ -1123,41 +1056,7 @@ export class VfsKernelWorkerHost {
     const index = this.mountedDisks.indexOf(mounted)
     if (index === -1 || this.isMounted(mounted.driver)) return
     this.mountedDisks.splice(index, 1)
-    this.startClosing(mounted)
-  }
-
-  /** The volume closes once its last reference releases the driver; what fails is recorded. */
-  private startClosing(mounted: MountedDiskHandle): void {
-    this.retiringDisks.set(mounted, this.closeUnmounted(mounted))
-  }
-
-  /**
-   * Close every volume, mounted or held by a detached reference; what fails is recorded. Each
-   * release is the volume's final commit. A parked one committed at its park and writes no more.
-   */
-  private async closeOwnedDisks(): Promise<void> {
-    for (const mounted of this.mountedDisks.splice(0).toReversed()) this.startClosing(mounted)
-    await closeDisks(this.retiringDisks)
-  }
-
-  /** Never rejects. A disposal finds the failures recorded or the volume still retiring. */
-  private async closeUnmounted(mounted: MountedDiskHandle): Promise<void> {
-    const failures = await closeUnmountedDisk(mounted)
-    if (failures.length > 0) this.closeFailures.set(mounted, failures)
-    this.retiringDisks.delete(mounted)
-    this.bgSync.forgetDriver(mounted.driver)
-  }
-
-  /**
-   * Wait for an unmounted volume to close, and reject with what failed, taking its record. Returns
-   * at once while a reference still holds the volume: nobody may ever drop it.
-   */
-  private async reportClose(mounted: MountedDiskHandle): Promise<void> {
-    if (!mounted.driver.isReleased) return
-    await this.retiringDisks.get(mounted)
-    const failures = this.closeFailures.get(mounted) ?? []
-    this.closeFailures.delete(mounted)
-    throwFailures(failures, "Volume close failed")
+    this.closingDisks.start(mounted)
   }
 
   private isMounted(driver: DiskfsDriver): boolean {
@@ -1252,6 +1151,8 @@ export class VfsKernelWorkerHost {
       }
       if (this.startupLoss) throw this.startupLoss.error
     } catch (error) {
+      if (error instanceof VfsOwnerLostError)
+        this.startupLoss ??= { error, reason: OwnerLossReason.StorageLost }
       const loss = this.startupLoss
       const failure = await this.retireFailedInit(loss?.error ?? error)
       if (loss?.reason) this.reportStartupLoss(failure.message, loss.reason)
@@ -1263,9 +1164,9 @@ export class VfsKernelWorkerHost {
   /** Let go of what a failed `init` mounted; returns `failure`, naming a cleanup that failed too. */
   private async retireFailedInit(failure: unknown): Promise<Error> {
     if (this.startupLoss) {
-      await this.closeOwnedDisks()
+      await this.closingDisks.closeAll(this.mountedDisks.splice(0))
       // `failure` says why: no volume has taken a write yet that a later disposal could report.
-      this.closeFailures.clear()
+      this.closingDisks.forgetFailures()
     }
     try {
       await this.retireHostMounts()
@@ -1374,6 +1275,7 @@ export class VfsKernelWorkerHost {
       openSignal,
       (id) => this.page.completeCatalogPublication(id, openSignal),
       report && (() => report({ stage: RuntimeStartupStage.LockWaiting })),
+      this.lockRoot,
     )
     report?.({ stage: RuntimeStartupStage.LockAcquired })
     let opened: OpenedDisk | undefined
@@ -1463,6 +1365,7 @@ export class VfsKernelWorkerHost {
       spec,
       openSignal,
       unlockDisk,
+      lockRoot: this.lockRoot,
       onHandoffWait,
     })
   }
@@ -1474,7 +1377,7 @@ export class VfsKernelWorkerHost {
       handoffMs: this.config.handoffTimeoutMs ?? DEFAULT_HANDOFF_TIMEOUT_MS,
       accept: (leaseId) => this.emitEvent?.({ type: OpfsLeaseEvent.ACCEPT, leaseId }),
       retiring: (closeDisk) =>
-        Array.from(this.retiringDisks.keys()).some((item) => item.closeDisk === closeDisk),
+        this.closingDisks.retiring().some((item) => item.closeDisk === closeDisk),
       lost: (error, reason) => {
         if (this.initialized) {
           this.reportOwnerLost(error.message, reason)
@@ -1654,8 +1557,7 @@ export class VfsKernelWorkerHost {
     this.disposed = true
     // The page answers until it disposes the kernel; from here on nothing waits for an answer.
     this.page.stop()
-    this.unsubAutoSync()
-    this.bgSync.dispose()
+    this.engine.stopAwaitingReleases()
     const failures: unknown[] = []
     const attempt = async (step: () => Promise<unknown>) => {
       try {
@@ -1682,12 +1584,15 @@ export class VfsKernelWorkerHost {
     await attempt(() => this.dispatcher.close())
     this.ttyTables.clear()
     this.procfs.clear()
+    // A step above may wait for one disk, such as a request or a stage's abort behind its commit.
+    // Until here the background saves went on, so the other volumes did not wait with it.
+    this.unsubAutoSync()
+    this.bgSync.dispose()
+    const disksClosed = this.closingDisks.closeAll(this.mountedDisks.splice(0))
     await attempt(() => this.retireHostMounts())
     await attempt(() => this.engine.retireZoneinfoMounts())
-    await this.closeOwnedDisks()
-    for (const [{ workspace }, causes] of this.closeFailures)
-      failures.push(workspaceFailure(workspace, causes))
-    throwFailures(failures, "VFS kernel disposal failed")
+    await disksClosed
+    throwFailures(failures.concat(this.closingDisks.failures()), "VFS kernel disposal failed")
   }
 }
 
@@ -1702,10 +1607,14 @@ export function installVfsKernelWorker(
   const post = (response: KernelWorkerResponse, transfer?: Transferable[]) => {
     scope.postMessage(response, transfer ?? [])
   }
-  scope.onmessage = admitAfterExitLock(scope, (req) => {
-    void host
-      .handleRequest(req, (handled) => postPageReply(post, req, handled))
-      .catch(reportPageReplyFailure)
-  })
+  scope.onmessage = admitAfterExitLock(
+    scope,
+    (req) => {
+      void host
+        .handleRequest(req, (handled) => postPageReply(post, req, handled))
+        .catch(reportPageReplyFailure)
+    },
+    (mountsDisk) => host.lockRoot.beforeLocks(mountsDisk),
+  )
   return host
 }

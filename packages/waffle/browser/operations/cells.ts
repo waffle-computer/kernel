@@ -6,7 +6,7 @@ import {
 } from "../../proc/intrinsics/core.js"
 import type { GuestOperationBinding, OperationBinding } from "./protocol.js"
 
-export const Field = {
+export const Field = Object.freeze({
   sequence: 0,
   active: 1,
   started: 2,
@@ -15,7 +15,7 @@ export const Field = {
   completed: 5,
   cancelled: 6,
   failed: 7,
-} as const
+} as const)
 
 export const OPERATION_SLOTS = 16
 const ROW_WORDS = Object.keys(Field).length
@@ -24,12 +24,12 @@ export const OPERATION_BYTES = OPERATION_SLOTS * ROW_BYTES
 export const MAX_VALUE = 0xffffffff
 const MASK = 0xffffffffn
 
-export const Result = {
+export const Result = Object.freeze({
   completed: 1,
   signalPending: 2,
   processStop: 3,
   pollError: 4,
-} as const
+} as const)
 export type ResultCode = (typeof Result)[keyof typeof Result]
 
 const perfNow = performance.now.bind(performance)

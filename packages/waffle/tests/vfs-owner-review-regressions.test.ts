@@ -1890,14 +1890,14 @@ const { SharedFilesystem } = await import(sharedFsModule);
 const { kernelWorkerClass, useKernelWorkerLocation } = await import(fixtureModule);
 useKernelWorkerLocation();
 const fixtures = "file://" + fixtureModule;
-const { attachOpfsIoWorkerPort } = await import(new URL("../../vfs/diskfs/opfs-io-worker.ts", fixtures).href);
+const { attachTestOpfsPort } = await import(new URL("./opfs-worker.ts", fixtures).href);
 const { FakeOpfsDirectory } = await import(new URL("../../../../tools/waffle-sim/origin/opfs.ts", fixtures).href);
 const { FakeLocks } = await import(new URL("../../../../tools/waffle-sim/origin/locks.ts", fixtures).href);
 const opfsRoot = new FakeOpfsDirectory();
 const locks = new FakeLocks();
 Object.defineProperty(globalThis, "navigator", {
   configurable: true,
-  value: { ...globalThis.navigator, locks, storage: { getDirectory: async () => opfsRoot } },
+  value: { ...globalThis.navigator, locks, storage: { getDirectory: async () => opfsRoot.handle() } },
 });
 const spawned = [];
 /** Page-created OPFS I/O Workers; one built with \`serve\` answers its port in this realm. */
@@ -1908,7 +1908,7 @@ globalThis.Worker = class {
   constructor() { spawned.push(this); }
   addEventListener(type, listener) { this.listeners.set(type, (this.listeners.get(type) ?? []).concat(listener)); }
   removeEventListener() {}
-  postMessage(message) { if (globalThis.Worker.serve && message?.port) attachOpfsIoWorkerPort(message.port, message.trims); }
+  postMessage(message) { if (globalThis.Worker.serve && message?.port) attachTestOpfsPort(message.port, message.trims); }
   terminate() { this.terminated = true; for (const listener of this.listeners.get("close") ?? []) listener({isTrusted:true}); }
   fail() { for (const listener of this.listeners.get("error") ?? []) listener(new Event("error")); }
 };
@@ -2417,7 +2417,7 @@ test("disposal rejects when a disk fails to close, and closes the others", async
     diskMount(second.id, "/b"),
   ])
   await fs.writeFile("/kept.txt", "kept")
-  // Disposal closes the last-mounted disk first.
+  // Disposal closes both disks at once; only the second fails.
   const disk = mounted[1]!
   mounted[1] = {
     ...disk,

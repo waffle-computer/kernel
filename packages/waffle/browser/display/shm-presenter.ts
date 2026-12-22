@@ -36,11 +36,11 @@ void main() {
 }
 `
 
-const GL_UNIFORM = {
+const GL_UNIFORM = Object.freeze({
   texture: "u_tex",
   height: "u_height",
   forceOpaque: "u_forceOpaque",
-} as const
+} as const)
 
 export interface PixelMemoryAccount {
   readonly used: number
