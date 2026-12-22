@@ -43,6 +43,7 @@ export function requestMappedBytes(request: RuntimeWorkerRequest): number {
     copyControl,
     execCompletion,
     continuation?.companionTransfer,
+    request.sleepControl,
   ]
   let total = 0
   for (const buffer of buffers) {

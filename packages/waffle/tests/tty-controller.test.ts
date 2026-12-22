@@ -263,6 +263,9 @@ function createDirectAbi(
       if (op.kind === "parked") return { result: -EAGAIN, payload: new Uint8Array(0) }
       return { result: op.result, payload: op.payload ?? new Uint8Array(0) }
     },
+    abandonRead(): void {
+      controller.abandonRead(caller)
+    },
     close(endpointId: number): void {
       controller.closeHold(caller.imageKey, endpointId)
     },

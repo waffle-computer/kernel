@@ -34,7 +34,8 @@ interface SharedOfdCells {
   readonly buffer: SharedArrayBuffer
   readonly cells: Int32Array<SharedArrayBuffer>
   readonly idPair: BigUint64Array<SharedArrayBuffer>
-  readonly identity: FilesystemIdentity
+  /** An inherited directory can outlive its original filesystem lane. */
+  readonly owner: number
 }
 
 export const DIRECTORY_OFD_BYTES = 32
@@ -81,12 +82,12 @@ function unpackOfdPair(packed: bigint): { readonly owner: number; readonly seq: 
 function initOfdCells(
   buffer: SharedArrayBuffer,
   resource: LockableResource,
-  identity: FilesystemIdentity,
+  owner: number,
 ): { cells: Int32Array<SharedArrayBuffer>; idPair: BigUint64Array<SharedArrayBuffer> } {
   const cells = new Int32ArrayConstructor(buffer)
   const idPair = new BigUint64ArrayConstructor(buffer, 16, 1)
   const local = getLocalOfd(resource)
-  const originOwner = local ? local.originOwner || identity.owner : identity.owner
+  const originOwner = local ? local.originOwner || owner : owner
   const originSeq = local ? local.originSeq : nextLocalOfdSeq++
   atomicsStore(idPair, OFD_ID_PAIR_INDEX, packOfdPair(originOwner, originSeq))
   atomicsStore(cells, OfdCell.IN_FLIGHT, OFD_IN_FLIGHT_NONE)
@@ -97,7 +98,7 @@ function initOfdCells(
 function sharedOfdId(shared: SharedOfdCells, sessionOwner: number): string {
   const existing = unpackOfdPair(atomicsLoad(shared.idPair, OFD_ID_PAIR_INDEX))
   if (existing) return formatOfdId(existing.owner, existing.seq)
-  const owner = sessionOwner || shared.identity.owner
+  const owner = sessionOwner || shared.owner
   const seq = nextLocalOfdSeq++
   const packed = packOfdPair(owner, seq)
   const prev = atomicsCompareExchange(shared.idPair, OFD_ID_PAIR_INDEX, OFD_ID_PAIR_UNSET, packed)
@@ -175,14 +176,15 @@ export function shareDirectoryOfd(
 ): SharedArrayBuffer {
   const existing = getSharedOfd(resource)
   if (existing) return existing.buffer
+  const owner = identity.owner
   const shared = buffer ?? allocateSharedControl(DIRECTORY_OFD_BYTES)
   const { cells, idPair } = buffer
     ? {
         cells: new Int32ArrayConstructor(shared),
         idPair: new BigUint64ArrayConstructor(shared, 16, 1),
       }
-    : initOfdCells(shared, resource, identity)
-  reflectApply(weakMapSet, sharedOfds, [resource, { buffer: shared, cells, idPair, identity }])
+    : initOfdCells(shared, resource, owner)
+  reflectApply(weakMapSet, sharedOfds, [resource, { buffer: shared, cells, idPair, owner }])
   return shared
 }
 
