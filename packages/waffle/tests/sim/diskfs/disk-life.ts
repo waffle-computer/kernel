@@ -24,8 +24,8 @@ export const DELAYS = [0, 1, 30].map((ms) => ms * TICKS_PER_MS)
 
 /** One in this many requests of a kind that a seed lets fail does. */
 const FAULT_ODDS = 15
-/** A volume publishes far fewer roots than it writes blocks. */
-const PUBLISH_FAULT_ODDS = 4
+/** The same for a root after the first. There are far fewer of them than of blocks. */
+const ROOT_FAULT_ODDS = 3
 
 const MAX_COMMANDS = 24
 const MAX_NUMBERS = 8
@@ -75,8 +75,10 @@ interface DiskLifeOptions {
   readonly others?: readonly Actor[]
 }
 
-function chooseFault(world: World, { kind }: DiskStep) {
-  const odds = kind === DiskStepKind.PUBLISH ? PUBLISH_FAULT_ODDS : FAULT_ODDS
+function chooseFault(world: World, step: DiskStep) {
+  const { kind } = step
+  const isLaterRoot = step.kind === DiskStepKind.PUBLISH && step.commitSequence > 1n
+  const odds = isLaterRoot ? ROOT_FAULT_ODDS : FAULT_ODDS
   if (!world.buggify(`disk ${kind}`, odds)) return undefined
   const kinds = FAULTS_OF_STEP[kind]
   return kinds[world.pick(`fault ${kind}`, kinds.length)]

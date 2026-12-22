@@ -12,7 +12,7 @@ const READS: ReadonlySet<DiskStep["kind"]> = new Set([DiskStepKind.READ, DiskSte
 
 /** Rare states of the disk that a campaign has to see. */
 export const DiskWitness = {
-  /** A program changed the volume while the root before the change was on its way to the disk. */
+  /** A program changed the volume before it heard that the root before the change had landed. */
   CHANGED_DURING_COMMIT: "disk.changed-during-commit",
   /** Every block was flushed, but a crash still finds the old root. */
   FLUSHED_UNDER_OLD_ROOT: "disk.flushed-under-old-root",
@@ -58,8 +58,10 @@ export class CheckedSteps implements DiskSteps {
 
   async reply(step: DiskStep): Promise<void> {
     if (!READS.has(step.kind)) await this.crash(`after ${step.kind}`)
-    if (step.kind === DiskStepKind.PUBLISH) await this.witness(step.commitSequence)
+    if (step.kind !== DiskStepKind.PUBLISH) return this.steps.reply(step)
+    await this.witnessOldRoot(step.commitSequence)
     await this.steps.reply(step)
+    this.witnessChange(step.commitSequence)
   }
 
   /** One image without the unflushed writes, and one that kept some of them. */
@@ -83,14 +85,16 @@ export class CheckedSteps implements DiskSteps {
     this.report.checked(at, depth, check)
   }
 
-  private async witness(commitSequence: bigint): Promise<void> {
-    const { disk, history } = this
-    if (!disk || !history) return
-    const root = history.publishedRoot(commitSequence)
-    if (root && history.highestAnswered > root.mutationSeq) {
+  private witnessChange(commitSequence: bigint): void {
+    const root = this.history?.publishedRoot(commitSequence)
+    if (root && this.history!.highestAnswered > root.mutationSeq) {
       this.report.reached(DiskWitness.CHANGED_DURING_COMMIT)
     }
-    if (disk.unflushedCount > 0) return
+  }
+
+  private async witnessOldRoot(commitSequence: bigint): Promise<void> {
+    const { disk, history } = this
+    if (!disk || !history || disk.unflushedCount > 0) return
     const inspect = { maxBlocks: this.maxBlocks, depth: CheckDepth.INSPECT }
     const { next } = await checkCrashImage(history, await disk.crashImage(), inspect)
     if (next && next.durabilityClaim().commit < commitSequence) {

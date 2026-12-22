@@ -4,7 +4,8 @@ import type { SyncResult } from "../../../vfs/types.js"
 import { VfsWorkerHostClient } from "../../../vfs/worker/host-client.js"
 import type { Acknowledgement } from "./oracle/history.js"
 
-const DIRECTORIES = ["", "p/", "p/q/"]
+/** The top twice, since the others do not exist until a command makes them. */
+const DIRECTORIES = ["", "", "p/", "p/q/"]
 const NAMES = ["a", "b", "c", "d"]
 /** Around the inline limit, a block edge, and a few blocks. */
 const SIZES = [0, 1, 256, 257, 4096, 4097, 9000, 20_000]
@@ -42,9 +43,10 @@ class Draw {
     return new Uint8Array(this.one(SIZES)).fill(1 + this.below(250))
   }
 
+  /** Drawn before anything else, so that a command with few numbers can be durable too. */
   publication() {
     operations += 1
-    const durability = this.one(["visible", "durable"] as const)
+    const durability = this.one(["durable", "visible"] as const)
     return { operation: `op-${operations}`, durability }
   }
 }
@@ -52,8 +54,8 @@ class Draw {
 /** What a page can ask, each with how often it is asked. */
 const CHANGES: readonly (readonly [number, (draw: Draw) => Promise<unknown>])[] = [
   [5, writeInPlace],
-  [4, (draw) => published(root.replaceFile(draw.path(), draw.bytes(), draw.publication()))],
-  [2, (draw) => published(root.replaceContent(draw.path(), draw.bytes(), draw.publication()))],
+  [6, replaceFile],
+  [3, replaceContent],
   [3, publishStage],
   [3, (draw) => root.mkdir(draw.one(["p", "p/q"]), { recursive: draw.below(2) === 0 })],
   [3, (draw) => root.rename(draw.path(), draw.path(), { exchange: draw.below(4) === 1 })],
@@ -75,6 +77,16 @@ function saved(results: readonly SyncResult[]): void {
   for (const result of results) if (result.kind === "durable") told(result)
 }
 
+async function replaceFile(draw: Draw): Promise<void> {
+  const publication = draw.publication()
+  await published(root.replaceFile(draw.path(), draw.bytes(), publication))
+}
+
+async function replaceContent(draw: Draw): Promise<void> {
+  const publication = draw.publication()
+  await published(root.replaceContent(draw.path(), draw.bytes(), publication))
+}
+
 /** Write part of a file through a handle, and sometimes wait for that file alone. */
 async function writeInPlace(draw: Draw): Promise<void> {
   const file = await root.open(draw.path(), { access: "readwrite", create: true })
@@ -88,11 +100,12 @@ async function writeInPlace(draw: Draw): Promise<void> {
 }
 
 async function publishStage(draw: Draw): Promise<void> {
+  const publication = draw.publication()
   const stage = await root.stageFile()
   for (let chunks = draw.below(3); chunks >= 0; chunks -= 1) await stage.write(draw.bytes())
   if (draw.below(5) === 1) return stage.abort()
   await stage.finish()
-  await published(root.replaceFile(draw.path(), stage, draw.publication()))
+  await published(root.replaceFile(draw.path(), stage, publication))
 }
 
 /** Start the kernel at the other end of `port`, as a page that opens its workspace. */
