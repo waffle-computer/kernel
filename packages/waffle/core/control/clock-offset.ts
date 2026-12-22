@@ -11,11 +11,13 @@ const COARSENING_NS = 20_000n
  * coarsening of both readings this keeps a Worker within 100 us of the kernel, so two within 200 us.
  */
 const CLOSE_NS = 60_000n
-/**
- * A clock that is off takes every round, for the best bounds. So does one that only got slow
- * rounds, on a loaded machine.
- */
+/** A clock that can agree but only got slow rounds, on a loaded machine, stops here. */
 const MAX_ROUNDS = 16
+/**
+ * A clock that is off may take this many: half of what is left of its bound can be its error. Two
+ * busy cores shared with four other threads needed up to 28.
+ */
+const MAX_CORRECTING_ROUNDS = 128
 
 export class ClockOffset {
   /** The offset is at least this, once a round has been taken. */
@@ -27,8 +29,8 @@ export class ClockOffset {
   /** True while another round is worth taking. */
   get open(): boolean {
     if (this.#rounds === 0) return true
-    if (this.#rounds === MAX_ROUNDS) return false
-    return this.correction !== 0n || this.#high - this.#low > CLOSE_NS
+    if (this.#high - this.#low <= CLOSE_NS) return false
+    return this.#rounds < (this.correction === 0n ? MAX_ROUNDS : MAX_CORRECTING_ROUNDS)
   }
 
   add(before: bigint, reference: bigint, after: bigint): void {

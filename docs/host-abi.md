@@ -355,10 +355,11 @@ connects to the kernel. Every later read is local to the Worker.
 A reading is never negative and never decreases within a Worker. A guest started four seconds
 after boot reads at least four seconds, as `/proc/uptime` does. The check leaves each Worker within
 100 microseconds of the kernel, so a reading taken after another process's pipe write is below the
-writer's by 200 microseconds at most. On a machine too busy to answer any of 16 requests quickly,
-the bound is the quickest answer's round trip instead. wasi-libc maps `CLOCK_BOOTTIME` to MONOTONIC. An absolute MONOTONIC deadline
-in `poll_oneoff`, `clock_nanosleep`, `timer_settime` or `timerfd_settime` names the same instant
-in every process. Without a runtime, a realm counts from its own time origin.
+writer's by 200 microseconds at most. On a machine too busy to answer any request quickly, the bound
+is the quickest answer's round trip instead. wasi-libc maps `CLOCK_BOOTTIME` to MONOTONIC. An
+absolute MONOTONIC deadline in `poll_oneoff`, `clock_nanosleep`, `timer_settime` or
+`timerfd_settime` names the same instant in every process. Without a runtime, a realm counts from
+its own time origin.
 
 REALTIME moves with that correction, so two processes agree on it too. When a new Worker finds its
 origin 100 ms or more away from the kernel's, the wall clock was set since boot, or kept running
