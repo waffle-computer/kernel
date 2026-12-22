@@ -21,21 +21,26 @@ export interface Lab {
   crash(): Promise<number>
 }
 
-/** A job that waits in a queue runs a build made beforehand, whose directory `LAB_DIST` names. */
-const FROZEN = process.env.LAB_DIST
+export interface OpenOptions {
+  /** The whole Chromium, which turns a bad memory access into a trap. */
+  readonly whole?: boolean
+  /** A build made beforehand, also of another version, and the programs for it. */
+  readonly dist?: string | undefined
+  readonly programs?: string
+}
 export async function buildInto(out: string): Promise<void> {
-  const built = await Bun.build({ entrypoints: ["page.ts", "worker.ts", "disk-worker.ts"].map((name) => `${HERE}/${name}`), outdir: out, target: "browser", format: "esm" })
+  const built = await Bun.build({ entrypoints: ["page.ts", "worker.ts", "disk-worker.ts", "core/contract-worker.ts"].map((name) => `${HERE}/${name}`), outdir: out, naming: "[name].[ext]", define: { "process.env.LAB_FIVE": JSON.stringify(process.env.LAB_FIVE ?? "") }, target: "browser", format: "esm" })
   if (!built.success) throw new Error(built.logs.join("\n"))
   await Bun.write(`${out}/wafflify.wasm`, Bun.file(WAFFLIFY))
   for (const name of GUEST_NAMES) await Bun.write(`${out}/${name}.wasm`, Bun.file(`${GUESTS}/${name}.wasm`))
 }
 
-export async function openLab(engine: Engine, whole = false): Promise<Lab> {
+export async function openLab(engine: Engine, { whole = false, dist: made = process.env.LAB_DIST, programs = PROGRAMS }: OpenOptions = {}): Promise<Lab> {
   await mkdir(SCRATCH, { recursive: true })
   const scratch = await mkdtemp(`${SCRATCH}/wc-`)
-  const dist = FROZEN ?? `${scratch}/dist`
-  if (!FROZEN) await buildInto(dist)
-  const files = new Set(["page.js", "worker.js", "disk-worker.js", "wafflify.wasm"].concat(GUEST_NAMES.map((name) => `${name}.wasm`)))
+  const dist = made ?? `${scratch}/dist`
+  if (!made) await buildInto(dist)
+  const files = new Set(["page.js", "worker.js", "disk-worker.js", "contract-worker.js", "wafflify.wasm"].concat(GUEST_NAMES.map((name) => `${name}.wasm`)))
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -45,7 +50,7 @@ export async function openLab(engine: Engine, whole = false): Promise<Lab> {
       const program = /^\/programs\/([\w.-]+)$/.exec(pathname)?.[1]
       const name = pathname.slice(1)
       if (!program && !files.has(name)) return new Response("", { status: 404 })
-      return new Response(Bun.file(program ? `${PROGRAMS}/${program}` : `${dist}/${name}`), { headers: ISOLATED })
+      return new Response(Bun.file(program ? `${programs}/${program}` : `${dist}/${name}`), { headers: ISOLATED })
     },
   })
   const profile = `${scratch}/profile`

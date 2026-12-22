@@ -70,8 +70,8 @@ export class SharedDisk {
     public log: SegmentLog,
     private generation: number,
   ) {
-    this.w = new Int32Array(memory)
-    this.bytes = new Uint8Array(memory)
+    this.w = new Int32Array(memory, at.base * 4)
+    this.bytes = new Uint8Array(memory, at.base * 4)
     this.lock = new SharedLock(this.w, owner)
   }
 
@@ -402,7 +402,7 @@ export class SharedDisk {
       if ((w[r + P.STATE]! & PageState.DROPPED) !== 0) this.freePage(page, r)
       else if (isLink) {
         w[r + P.STATE] = 0
-        putText(this.named, w, this.at.page + page * PAGE_WORDS, ino, new Float64Array(w.buffer, (inode + I.SIZE) * 4, 1)[0]!)
+        putText(this.named, w, this.at.page + page * PAGE_WORDS, ino, new Float64Array(w.buffer, w.byteOffset + (inode + I.SIZE) * 4, 1)[0]!)
       } else {
         w[r + P.STATE] = PageState.FROZEN
         copies.push({ page, ino, index: w[r + P.INDEX]!, named: w[inode + I.NLINK] !== 0 })

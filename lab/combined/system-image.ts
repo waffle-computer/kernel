@@ -55,8 +55,8 @@ export function installImage(files: Files, image: SystemImage): void {
   for (const [index, { paths, size }] of image.entries.entries()) {
     for (const path of paths) {
       files.makeDirs(path.slice(0, path.lastIndexOf("/")))
-      const out = { ino: 0, size: 0, gid: 0 }
-      const known = files.stat(ROOT_INO, path, true, out as never) === 0 && out.size === size && out.gid === index + 1
+      const out = { ino: 0, size: 0, aux: 0 }
+      const known = files.stat(ROOT_INO, path, true, out as never) === 0 && out.size === size && out.aux === index + 1
       if (!known) files.imageFile(path, index, size)
     }
   }

@@ -15,7 +15,7 @@ interface Abused {
   readonly interrupts: Readonly<Record<string, { exit: { code: number; signal: number }; out: string; ms: number }>>
 }
 interface Neighbour { readonly guest: string; readonly runsMs: readonly number[]; readonly timerLateMs: number }
-const lab = await openLab(engine, true)
+const lab = await openLab(engine, { whole: true })
 let bad = 0
 const at = (sorted: readonly number[], share: number): string => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * share))]!.toFixed(2)
 
