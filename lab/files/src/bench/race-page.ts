@@ -1,7 +1,9 @@
 import { check } from "../shared/check.ts"
 import { Head, Layout, layoutOf, Sizes } from "../shared/layout.ts"
+import { LockTaken } from "../shared/lock.ts"
 import { ReadMode, SharedStore } from "../shared/shared-store.ts"
 import { OpenFlag, ROOT_INO } from "../store.ts"
+import { patiently } from "./patiently.ts"
 import { countRecords, RaceOrder, sizeOf } from "./race-worker.ts"
 
 const SIZES: Sizes = { inodes: 2048, dentries: 4096, handles: 256, pages: 8192 }
@@ -63,7 +65,7 @@ class Race {
       const wrote = await Promise.race([Promise.all(writers.map((h) => h.done)), ...readers.map((h) => h.done.then(() => new Promise<never>(() => {})))])
       Atomics.store(this.gate, 1, 1)
       const read = await Promise.all(readers.map((h) => h.done))
-      const bad = check(this.store)
+      const bad = await patiently(this.store, () => check(this.store))
       if (bad.length > 0) throw new Error(`broken state: ${bad.join("; ")}`)
       return wrote.concat(read)
     } finally {
@@ -154,18 +156,18 @@ async function kills(mode: ReadMode, count: number, retire: boolean): Promise<un
       await new Promise((r) => setTimeout(r, 5 + Math.random() * 20))
       const started = performance.now()
       if (retire) {
-        race.store.retire(victim.owner)
+        await patiently(race.store, () => race.store.retire(victim.owner))
         waits.push(performance.now() - started)
         victim.worker.terminate()
       } else {
         victim.worker.terminate()
         await navigator.locks.request(`${id}-${victim.owner}`, () => {})
         waits.push(performance.now() - started)
-        const undone = race.store.recover(victim.owner)
+        const undone = await recover(race.store, victim.owner)
         if (undone > 0) midway++
         words += undone
       }
-      const bad = check(race.store)
+      const bad = await patiently(race.store, () => check(race.store))
       if (bad.length > 0) throw new Error(`after kill ${i}: ${bad.join("; ")}`)
       doomed.push(begin())
     }
@@ -174,12 +176,25 @@ async function kills(mode: ReadMode, count: number, retire: boolean): Promise<un
     Atomics.store(race.gate, 1, 1)
     const rows = await Promise.all([...stay, ...doomed].map((h) => h.done))
     doomed = []
-    const bad = check(race.store)
+    const bad = await patiently(race.store, () => check(race.store))
     if (bad.length > 0) throw new Error(`at the end: ${bad.join("; ")}`)
     waits.sort((a, b) => a - b)
     return { kills: count, midway, words, recoveries: w[Head.RECOVERIES], waitMs: { p50: waits[waits.length >> 1], max: waits.at(-1) }, rows }
   } finally {
     for (const h of race.hands) h.worker.terminate()
+  }
+}
+
+/** An ended Worker may have the lock, and then only this gives it back. */
+async function recover(store: SharedStore, gone: number): Promise<number> {
+  if (store.lock.holder !== gone) return patiently(store, () => store.recover(gone))
+  try {
+    return store.recover(gone)
+  } catch (error) {
+    if (!(error instanceof LockTaken)) throw error
+    // Its change is undone. What it had open is closed now.
+    await patiently(store, () => store.recover(gone))
+    return 0
   }
 }
 
