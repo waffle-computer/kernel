@@ -4,6 +4,7 @@ import { EIO } from "../core/control/errno.js"
 import { RuntimeFileFailure } from "../core/control/runtime-file-error.js"
 import { buildFirstForkGuest } from "./fixtures/first-fork-guest.js"
 import { FORKED_CHILD_STATUS, type FileFailure } from "./fixtures/first-fork-protocol.js"
+import { greedyDriver } from "./fixtures/greedy-driver.js"
 import { engines, runIsolatedPages } from "./isolated-page-runner.js"
 import { runtimeHostRoutes } from "./runtime-host-sources.js"
 
@@ -26,6 +27,8 @@ const Answer = {
   APP_PAGE: "app-page",
   /** WebAssembly, but not the driver. */
   OTHER_MODULE: "other-module",
+  /** A driver that needs more memory than the runtime gives it. */
+  GREEDY_DRIVER: "greedy-driver",
 } as const
 type Answer = (typeof Answer)[keyof typeof Answer]
 
@@ -43,6 +46,7 @@ const { UNREACHABLE, REFUSED, INVALID } = RuntimeFileFailure
 const missing = { reason: REFUSED, status: 404, hasCause: false }
 const wrongPage = { reason: INVALID, status: 200, hasCause: true }
 const wrongModule = { reason: INVALID, status: 200, hasCause: false }
+const wrongDriver = { reason: INVALID, status: 200, hasCause: true }
 const dropped = { reason: UNREACHABLE, status: undefined, hasCause: true }
 
 const cases: readonly Case[] = [
@@ -127,6 +131,13 @@ const cachedCases: readonly Case[] = [
     codes: [EIO, FORKED],
     failures: [wrongModule],
   },
+  {
+    name: "a fork after a driver that needs more memory works",
+    answers: [Answer.GREEDY_DRIVER, Answer.FILE],
+    batches: [[0], [0]],
+    codes: [EIO, FORKED],
+    failures: [wrongDriver],
+  },
 ]
 
 const guests = await Promise.all([0, 1].map(buildFirstForkGuest))
@@ -164,6 +175,8 @@ function driverResponse(headers: Record<string, string>): Response {
       return new Response(cutBody(), wasm)
     case Answer.OTHER_MODULE:
       return new Response(EMPTY_MODULE, wasm)
+    case Answer.GREEDY_DRIVER:
+      return new Response(greedyDriver(driver), wasm)
     case Answer.APP_PAGE:
       return new Response("<!doctype html>", {
         headers: { ...cacheable, "Content-Type": "text/html" },

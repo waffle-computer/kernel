@@ -1,10 +1,16 @@
 import { afterEach, expect, test } from "bun:test"
 import { RuntimeFileError, RuntimeFileFailure } from "../core/control/runtime-file-error.js"
 import { reportBrokerError } from "../browser/process-broker/threads/park.js"
+import { InterruptProfile } from "../core/interrupt-profile.js"
 import { loadWafflify } from "../interrupt/wafflify-prepare.js"
-import { loadWafflifyCompanion, pageCompanionSynthesizer } from "../interrupt/wafflify.js"
+import {
+  loadWafflifyCompanion,
+  pageCompanionSynthesizer,
+  type CompanionDriverLoader,
+} from "../interrupt/wafflify.js"
 import { defaultSharedMemoryPlatform } from "../memory/platform.js"
 import { SharedMemoryLedger } from "../memory/reservations.js"
+import { greedyDriver } from "./fixtures/greedy-driver.js"
 
 const EMPTY_MODULE = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])
 const companionDriver = new URL("../interrupt/wafflify.wasm", import.meta.url)
@@ -33,12 +39,12 @@ function serve(...answers: (() => Response | Promise<Response>)[]) {
   return { url: new URL("/driver.wasm", running.url), requests: () => requests }
 }
 
-function synthesizerFor(url: URL) {
+function synthesizerFor(url: URL, loadCompanion?: CompanionDriverLoader) {
   const platform = defaultSharedMemoryPlatform
   const reservations = new SharedMemoryLedger(platform).openRuntime(platform)
   const reported: RuntimeFileError[] = []
   const report = (error: RuntimeFileError) => reported.push(error)
-  const synthesizer = pageCompanionSynthesizer({ reservations, url, report })
+  const synthesizer = pageCompanionSynthesizer({ reservations, url, report, loadCompanion })
   release = () => {
     synthesizer.dispose()
     reservations.dispose()
@@ -112,9 +118,57 @@ test("a module that is not the driver is invalid, and the next fork downloads ag
 })
 
 test("a driver build without a function its caller needs is invalid", async () => {
-  const error: unknown = await loadWafflify(companionDriver).catch((error: unknown) => error)
+  const prepare = await loadWafflify(companionDriver)
+  let error: unknown
+  try {
+    prepare(EMPTY_MODULE, InterruptProfile.Ordinary)
+  } catch (thrown) {
+    error = thrown
+  }
   expect(error).toBeInstanceOf(RuntimeFileError)
   expect(error).toMatchObject({ reason: RuntimeFileFailure.INVALID, status: undefined })
+})
+
+test("a driver that needs more memory than it gets fails its waiting forks once, and the next fork downloads again", async () => {
+  const held = Promise.withResolvers<Response>()
+  const { url, requests } = serve(
+    () => held.promise,
+    () => wasm(driver),
+  )
+  const { synthesizer, reported } = synthesizerFor(url)
+  const forks = Promise.allSettled([1, 2].map(() => synthesizer.synthesize(EMPTY_MODULE)))
+  held.resolve(wasm(greedyDriver(driver)))
+  for (const fork of await forks)
+    expect(fork).toMatchObject({
+      status: "rejected",
+      reason: { name: "RuntimeFileError", reason: RuntimeFileFailure.INVALID, status: 200 },
+    })
+  expect(requests()).toBe(1)
+  expect(reported).toHaveLength(1)
+  expect(reported[0]!.cause).toBeInstanceOf(WebAssembly.LinkError)
+
+  // The driver itself refuses the empty module.
+  await expect(synthesizer.synthesize(EMPTY_MODULE)).rejects.toBeInstanceOf(
+    WebAssembly.CompileError,
+  )
+  expect(requests()).toBe(2)
+  expect(reported).toHaveLength(1)
+})
+
+test("running out of memory keeps the driver and is not a file error", async () => {
+  const refusal = new RangeError("Out of memory")
+  let loads = 0
+  let uses = 0
+  const { synthesizer, reported } = synthesizerFor(companionDriver, async () => {
+    loads++
+    return () => {
+      uses++
+      throw refusal
+    }
+  })
+  for (let fork = 0; fork < 2; fork++)
+    await expect(synthesizer.synthesize(EMPTY_MODULE)).rejects.toBe(refusal)
+  expect({ loads, uses, reported }).toEqual({ loads: 1, uses: 2, reported: [] })
 })
 
 test("an error handler that rejects is contained", async () => {

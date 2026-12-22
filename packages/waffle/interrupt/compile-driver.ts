@@ -10,22 +10,42 @@ export interface DriverRequest {
   readonly bypassCache?: boolean
 }
 
-/**
- * Load and compile a Wafflify driver that has all the `required` functions. A request that may
- * pass the second time is sent twice.
- */
+/** A compiled file. Only its first use shows whether it is the driver. */
+export interface DriverFile {
+  readonly module: WebAssembly.Module
+  readonly url: URL
+  readonly status?: number
+}
+
+/** Load and compile a Wafflify driver. A request that may pass the second time is sent twice. */
 export async function compileDriver(
   url: URL,
-  required: readonly string[],
   { signal, bypassCache = false }: DriverRequest = {},
-): Promise<WebAssembly.Module> {
-  if (url.protocol === "file:") return compileFile(url, required, signal)
+): Promise<DriverFile> {
+  if (url.protocol === "file:") return compileFile(url, signal)
   try {
-    return await download(url, required, bypassCache ? "reload" : "default", signal)
+    return await download(url, bypassCache ? "reload" : "default", signal)
   } catch (error) {
     if (!mayPass(error)) throw error
-    return download(url, required, "reload", signal)
+    return download(url, "reload", signal)
   }
+}
+
+/** An instance of the file on `memory`, once it has all the `required` functions. */
+export function instantiateDriver(
+  { module, url, status }: DriverFile,
+  memory: WebAssembly.Memory,
+  required: readonly string[],
+): WebAssembly.Exports {
+  let exports: WebAssembly.Exports
+  try {
+    exports = new WebAssembly.Instance(module, { env: { memory } }).exports
+  } catch (cause) {
+    if (outOfMemory(cause)) throw cause
+    throw new RuntimeFileError(url, RuntimeFileFailure.INVALID, { status, cause })
+  }
+  if (required.every((name) => typeof exports[name] === "function")) return exports
+  throw new RuntimeFileError(url, RuntimeFileFailure.INVALID, { status })
 }
 
 function mayPass(error: unknown): boolean {
@@ -36,10 +56,9 @@ function mayPass(error: unknown): boolean {
 
 async function download(
   url: URL,
-  required: readonly string[],
   cache: RequestCache,
   signal: AbortSignal | undefined,
-): Promise<WebAssembly.Module> {
+): Promise<DriverFile> {
   let response: Response
   try {
     response = await fetch(url, { cache, signal })
@@ -49,21 +68,9 @@ async function download(
   }
   const { status } = response
   if (!response.ok) throw new RuntimeFileError(url, RuntimeFileFailure.REFUSED, { status })
-  const module = await compileResponse(url, response, signal)
-  if (!isDriver(module, required))
-    throw new RuntimeFileError(url, RuntimeFileFailure.INVALID, { status })
-  return module
-}
-
-async function compileResponse(
-  url: URL,
-  response: Response,
-  signal: AbortSignal | undefined,
-): Promise<WebAssembly.Module> {
-  const { status } = response
   const type = response.headers.get("Content-Type")
   try {
-    return await WebAssembly.compileStreaming(response)
+    return { module: await WebAssembly.compileStreaming(response), url, status }
   } catch (cause) {
     if (signal?.aborted || outOfMemory(cause)) throw cause
     // Browsers reject another content type and a body cut short alike, with a TypeError.
@@ -73,22 +80,7 @@ async function compileResponse(
   }
 }
 
-/** Whether `runDriver` can run the module: it supplies one memory and calls these functions. */
-function isDriver(module: WebAssembly.Module, required: readonly string[]): boolean {
-  const [memory, ...others] = WebAssembly.Module.imports(module)
-  if (others.length > 0 || memory?.kind !== "memory") return false
-  if (memory.module !== "env" || memory.name !== "memory") return false
-  const exported = WebAssembly.Module.exports(module)
-  return required.every((name) =>
-    exported.some((entry) => entry.name === name && entry.kind === "function"),
-  )
-}
-
-async function compileFile(
-  url: URL,
-  required: readonly string[],
-  signal: AbortSignal | undefined,
-): Promise<WebAssembly.Module> {
+async function compileFile(url: URL, signal: AbortSignal | undefined): Promise<DriverFile> {
   const adapter = "node:fs/promises"
   const files: {
     readFile(url: URL, options?: { signal?: AbortSignal }): Promise<Uint8Array<ArrayBuffer>>
@@ -97,7 +89,5 @@ async function compileFile(
     if (signal?.aborted) throw cause
     throw new RuntimeFileError(url, RuntimeFileFailure.UNREACHABLE, { cause })
   })
-  const module = await WebAssembly.compile(bytes)
-  if (!isDriver(module, required)) throw new RuntimeFileError(url, RuntimeFileFailure.INVALID)
-  return module
+  return { module: await WebAssembly.compile(bytes), url }
 }
