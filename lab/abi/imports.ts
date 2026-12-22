@@ -166,7 +166,7 @@ export function makeImports<P>(
     let skip = seat.progress
     for (let i = 0; i < count; i++) {
       const at = (iovs >>> 0) + i * IOVEC_BYTES
-      if (!guest.holds(at, IOVEC_BYTES)) return EFAULT
+      if (!guest.holds(at, IOVEC_BYTES)) return seat.progress > 0 ? endWrite(out) : EFAULT
       let ptr = guest.view.getUint32(at, true)
       let len = guest.view.getUint32(at + 4, true)
       if (skip >= len) {
@@ -176,7 +176,7 @@ export function makeImports<P>(
       ptr += skip
       len -= skip
       skip = 0
-      if (!guest.holds(ptr, len)) return EFAULT
+      if (!guest.holds(ptr, len)) return seat.progress > 0 ? endWrite(out) : EFAULT
       do {
         const n = calls.write(seat.proc, fd, guest.bytes.subarray(ptr, ptr + len))
         if (n === BLOCK || n === GONE) return n
