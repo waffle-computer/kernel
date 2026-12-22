@@ -188,6 +188,7 @@ test("runtimeSize measures independent mediaWorkerGzip and audioWorkletGzip with
 })
 
 const SUPERVISOR = "proc/supervisor.ts"
+const GUEST_CLIENT = "vfs/transport/guest-client.ts"
 
 test("runtime preload and broker activation each import the supervisor directly", async () => {
   const root = resolve(import.meta.dir, "..")
@@ -221,7 +222,7 @@ test("runtime preload and broker activation each import the supervisor directly"
   }
 })
 
-test("the supervisor stays lazy until process activation, including threaded launch", async () => {
+test("process activation loads the supervisor but no guest filesystem client, including threaded launch", async () => {
   const graph = await splitGraph(["runtime.ts"])
   const modules = (seeds: readonly string[]) =>
     Array.from(graph.flowChunks(seeds)).flatMap(graph.inputs)
@@ -229,8 +230,10 @@ test("the supervisor stays lazy until process activation, including threaded lau
   expect(modules([])).not.toContain(SUPERVISOR)
   expect(modules(broker)).not.toContain(SUPERVISOR)
   const activation = broker.concat("proc/registry.ts", "proc/table.ts", SUPERVISOR)
-  expect(modules(activation)).toContain(SUPERVISOR)
-  expect(modules(activation.concat("browser/process-broker/threads/launch.ts"))).toContain(
-    SUPERVISOR,
-  )
+  const threaded = activation.concat("browser/process-broker/threads/launch.ts")
+  for (const flow of [activation, threaded]) {
+    expect(modules(flow)).toContain(SUPERVISOR)
+    // The page loads this client later, and only for a host command's standard streams.
+    expect(modules(flow)).not.toContain(GUEST_CLIENT)
+  }
 })

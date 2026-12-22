@@ -64,7 +64,7 @@ const filesystemWorkerOnly = [
 for (const entry of ["index.ts", "runtime.ts", "browser/worker.ts"]) {
   test(`${entry} loads no filesystem-worker module eagerly`, async () => {
     const inputs = await eagerInputs(entry)
-    // Only a guest Worker runs the filesystem client; the page holds plain identities.
+    // Only a guest Worker needs the filesystem client at startup; the page holds plain identities.
     expect(inputs.has("vfs/transport/guest-client.ts")).toBe(entry === "browser/worker.ts")
     for (const path of filesystemWorkerOnly) expect(inputs.has(path), path).toBe(false)
   })
