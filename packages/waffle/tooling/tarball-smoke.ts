@@ -699,6 +699,8 @@ async function networkConsumer(directory: string, signal: AbortSignal): Promise<
         target: "ESNext",
         module: "ESNext",
         moduleResolution: "bundler",
+        // The published types are the TypeScript sources, which import each other by .ts name.
+        allowImportingTsExtensions: true,
         types: ["bun"],
         lib: ["ESNext", "DOM", "DOM.Iterable"],
       },
