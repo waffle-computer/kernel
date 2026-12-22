@@ -140,6 +140,7 @@ import {
 } from "./shared/zoneinfo-fallback.js"
 import { ZONEINFOFS_MOUNT_FLAGS } from "./shared/zoneinfofs.js"
 import { VfsWatchManager } from "./watch.js"
+import { NestedWalks } from "./shared/nested-walks.js"
 import {
   restartWalkOnce,
   retainWalkedInode,
@@ -1435,18 +1436,26 @@ export class VfsEngine {
     parsed?: ParsedBytePath,
   ): Promise<UnifiedResolveResult> {
     const recheckAncestor = restartWalkOnce()
-    return retryVanishedInode(() =>
-      resolveUnifiedOnceOp(
+    const nested = policy.nestedWalks ?? new NestedWalks<ExistingTarget>()
+    let startsOver = false
+    return retryVanishedInode(() => {
+      // The tree changed since: neither this attempt nor a later step may use the old results.
+      if (startsOver) nested.forget()
+      startsOver = true
+      return resolveUnifiedOnceOp(
         {
-          virtualLocaltimeBridge: this.virtualLocaltimeBridge(),
-          zoneinfoBridge: this.zoneinfoBridge(recheckAncestor),
-          emitMutationAndInvalidate: (ev) => this.emitMutationAndInvalidate(ev),
+          virtualLocaltimeBridge: this.virtualLocaltimeBridge(nested),
+          zoneinfoBridge: this.zoneinfoBridge(nested, recheckAncestor),
+          emitMutationAndInvalidate: (ev) => {
+            nested.forget()
+            return this.emitMutationAndInvalidate(ev)
+          },
         },
         rawPath,
         policy,
         parsed,
-      ),
-    )
+      )
+    })
   }
 
   private resolveParentAndLeaf(rawPath: Uint8Array, policy: ResolvePolicy, followSource = false) {
@@ -1466,20 +1475,25 @@ export class VfsEngine {
     )
   }
 
-  private virtualLocaltimeBridge(): VirtualLocaltimeEngineBridge {
+  private virtualLocaltimeBridge(
+    nested = new NestedWalks<ExistingTarget>(),
+  ): VirtualLocaltimeEngineBridge {
     return {
       rootMount: this.rootMount,
       view: this.virtualLocaltime,
       resolveExisting: (rawPath, policy) => this.resolveExisting(rawPath, policy),
-      resolvePhysical: (rawPath) => this.resolvePhysical(rawPath),
+      resolvePhysical: (rawPath) => this.resolvePhysical(nested, rawPath),
     }
   }
 
-  private zoneinfoBridge(recheckAncestor: () => void): ZoneinfoFallbackBridge {
+  private zoneinfoBridge(
+    nested: NestedWalks<ExistingTarget>,
+    recheckAncestor: () => void,
+  ): ZoneinfoFallbackBridge {
     return {
       rootMount: this.rootMount,
       servedZoneinfo: () => this.servedZoneinfo(),
-      resolvePhysical: (rawPath, caller) => this.resolvePhysical(rawPath, caller),
+      resolvePhysical: (rawPath, caller) => this.resolvePhysical(nested, rawPath, caller),
       recheckAncestor,
     }
   }
@@ -1488,12 +1502,18 @@ export class VfsEngine {
    * The walk a virtual lookup starts from inside another walk. Each walk counts its own symlinks,
    * so a nested one that could start the other lookup would never end: both are always off here.
    */
-  private resolvePhysical(rawPath: Uint8Array, caller = ROOT_CALLER): Promise<ExistingTarget> {
-    return this.resolveExisting(rawPath, {
-      ...this.unconfinedPolicy(this.requireRootMount(), caller, true),
-      attachedOnly: true,
-      disableVirtualLocaltime: true,
-    })
+  private resolvePhysical(
+    nested: NestedWalks<ExistingTarget>,
+    rawPath: Uint8Array,
+    caller = ROOT_CALLER,
+  ): Promise<ExistingTarget> {
+    return nested.resolve(rawPath, caller, (path, walker) =>
+      this.resolveExisting(path, {
+        ...this.unconfinedPolicy(this.requireRootMount(), walker, true),
+        attachedOnly: true,
+        disableVirtualLocaltime: true,
+      }),
+    )
   }
 
   /** Created by the first walk that needs it and released with every other zoneinfofs mount. */

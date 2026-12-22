@@ -1,4 +1,5 @@
 import { authorizeMutation } from "./mutation-authority.js"
+import type { NestedWalks } from "./shared/nested-walks.js"
 import {
   bytesToKey,
   concatBytes,
@@ -144,6 +145,8 @@ export interface ResolvePolicy {
   readonly disableVirtualLocaltime?: boolean
   /** Sees only what attached mounts hold, never the served `/usr/share/zoneinfo`. */
   readonly attachedOnly?: boolean
+  /** Shared by the steps of a lookup that walks one path in several calls. */
+  readonly nestedWalks?: NestedWalks<ExistingTarget>
   readonly followFinal: boolean
   readonly allowMissingLeaf: boolean
   readonly createMissingDirsMode?: number

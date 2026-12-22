@@ -7,6 +7,7 @@ import type {
   WasiEngineHost,
 } from "./engine-helpers.js"
 import { Errno, isVfsErrnoError } from "./errno.js"
+import { NestedWalks } from "./shared/nested-walks.js"
 import { SYMLOOP_MAX, type CallerContext } from "./types.js"
 import { NodeKinds } from "../core/node-kinds.js"
 import { servedSyntheticFile, SyntheticDirectory } from "../core/synthetic-files.js"
@@ -15,6 +16,7 @@ interface LookupScope {
   readonly caller: CallerContext
   readonly cwd?: RetainedDirRef
   readonly rooted: boolean
+  readonly nestedWalks?: NestedWalks<ExistingTarget>
 }
 
 /**
@@ -73,13 +75,17 @@ async function lookup(
     return await host.resolve(encodePathBytes(path), {
       ...host.policyFor(scope.caller, follow, scope.cwd, scope.rooted),
       allowMissingLeaf: true,
+      nestedWalks: scope.nestedWalks,
     })
   } catch {
     return undefined
   }
 }
 
-/** No physical `/etc`: expand links component by component until the root's missing `etc`. */
+/**
+ * No physical `/etc`: expand links component by component until the root's missing `etc`. Every
+ * component walks the directory before it again, so the walks share what they learn on the way.
+ */
 async function walkWithoutEtc(
   host: WasiEngineHost,
   path: string,
@@ -89,7 +95,8 @@ async function walkWithoutEtc(
   if (path.endsWith("/")) return false
   const root = await lookup(host, "/", { caller: start.caller, rooted: true }, false)
   if (root?.kind !== "existing") return false
-  let scope = start
+  const nestedWalks = new NestedWalks<ExistingTarget>()
+  let scope: LookupScope = { ...start, nestedWalks }
   let directory = "."
   let pending = path.split("/")
   let offset = 0
@@ -119,7 +126,7 @@ async function walkWithoutEtc(
     if (!target) return false
     if (target.startsWith("/")) {
       if (!scope.rooted) return false
-      scope = { caller: scope.caller, rooted: true }
+      scope = { caller: scope.caller, rooted: true, nestedWalks }
       directory = ""
     }
     pending = target.split("/").concat(pending.slice(offset))
