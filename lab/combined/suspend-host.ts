@@ -254,12 +254,7 @@ export class SuspendHost extends Host {
     const next = p.next && this.launch(p)
     if (next) this.enter(next)
     else this.suspended()
-    return lender && this.revive(image, lender)
-  }
-  private revive(image: Image, lender: Snapshot): Image | undefined {
-    const home = this.resume(image, lender)
-    if (!home) this.suspended()
-    return home
+    return lender && this.resume(image, lender)
   }
   protected started(child: Task): void {
     const image = this.launch(child)
@@ -283,7 +278,7 @@ export class SuspendHost extends Host {
         for (const each of lenders) this.bury(each)
         return
       }
-      const home = this.second(image.program)
+      const home = this.second(image.program, lender.pages)
       if (!home) {
         lender.proc.over = signaled(Signal.KILL)
         this.bury(lender)
@@ -291,7 +286,7 @@ export class SuspendHost extends Host {
       }
       home.lenders = lenders
       this.resumed()
-      this.go(this.revive(home, lender))
+      this.enter(this.resume(home, lender))
     })
   }
 }

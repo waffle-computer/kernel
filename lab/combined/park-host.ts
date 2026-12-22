@@ -171,11 +171,8 @@ export class ParkHost extends Host {
     return next ?? this.goOn()
   }
   private goOn(): Image | undefined {
-    for (let last = this.behind.pop(); last; last = this.behind.pop()) {
-      const home = this.resume(last.image, last.lender)
-      if (home) return home
-    }
-    return undefined
+    const last = this.behind.pop()
+    return last && this.resume(last.image, last.lender)
   }
   /** Its parent is in the middle of a call, so the child needs another Worker. */
   protected started(child: Task): void {

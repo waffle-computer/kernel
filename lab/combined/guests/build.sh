@@ -8,3 +8,4 @@ build() { bun lab/combined/guests/build.ts "$1" "$cache/sysroot" "$PWD/packages/
 build lab/home/guests/guest.c guest.wasm
 build lab/combined/guests/files.c files.wasm
 build lab/combined/guests/proc.c proc.wasm
+build lab/combined/guests/memory.c memory.wasm
