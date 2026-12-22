@@ -15,7 +15,7 @@ const HANG_MS = 20_000
 const STANDS_STILL_MS = AWAY_MS / 2
 const PATH = "/work/deep/er/still"
 
-const lab = await openLab(engine, { entries: `${import.meta.dir}/away` })
+const lab = await openLab(engine, { entries: `${import.meta.dir}/away`, guests: ["held"] })
 const wrong: string[] = []
 const limited = async <T>(what: string, work: Promise<T>): Promise<T> =>
   Promise.race([work, Bun.sleep(HANG_MS).then(() => Promise.reject(new Error(`${what}: the page does not answer`)))])
