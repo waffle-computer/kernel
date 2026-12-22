@@ -14,7 +14,7 @@ export interface ActorWorld {
   enter(actor: Actor, api: string): void
   post(target: Actor, work: ActorWork): SimEvent
   transit(): Tick
-  /** The actor threw, or left a rejection unhandled. */
+  /** The actor threw, logged an error, or left a rejection unhandled. */
   failed(actor: Actor, error: unknown): void
 }
 
@@ -75,16 +75,20 @@ export class Actor<Exports = unknown> implements ActorHost {
     return `calls:${this.name}`
   }
 
+  failed(error: unknown): void {
+    this.world.failed(this, error)
+  }
+
   /**
    * Run `task` as this actor. A throw is the actor's own uncaught error. Its module graph is made
    * here, between events: one made inside the code of another actor goes when that actor does.
    */
   runTask(task: () => void): void {
-    this.graph ??= new Bun.ModuleGraph({ onError: (error) => this.world.failed(this, error) })
+    this.graph ??= new Bun.ModuleGraph({ onError: (error) => this.failed(error) })
     try {
       this.graph.run(task)
     } catch (error) {
-      this.world.failed(this, error)
+      this.failed(error)
     }
   }
 

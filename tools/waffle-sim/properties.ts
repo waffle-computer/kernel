@@ -2,7 +2,7 @@
 export const WorldProperty = {
   /** Nothing ran outside the scheduler's events. */
   NO_HOST_ESCAPE: "world.no-host-escape",
-  /** No actor threw, or left a rejection unhandled when its event ended. */
+  /** No actor threw, logged an error, or left a rejection unhandled when its event ended. */
   NO_UNHANDLED_ERROR: "world.no-unhandled-error",
   /** Whatever the scenario waits for can still happen. */
   PROGRESS: "world.progress",

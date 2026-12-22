@@ -59,6 +59,16 @@ function cryptoFor(actor: ActorHost): object {
   }
 }
 
+/** A program that logs an error has nobody left to tell, so the run fails as with an uncaught one. */
+function consoleFor(actor: ActorHost): object {
+  return {
+    error(...logged: readonly unknown[]): void {
+      actor.enter("console.error")
+      actor.failed(new Error(logged.map(String).join(" ")))
+    },
+  }
+}
+
 /** Compiling off the thread would finish at a time the host picks. */
 function webAssembly(): object {
   return withOverrides(WebAssembly, {
@@ -160,6 +170,7 @@ export function globalsFor(
     WebAssembly: webAssembly(),
     clearInterval: timers.clear,
     clearTimeout: timers.clear,
+    console: consoleFor(actor),
     crypto: cryptoFor(actor),
     navigator: { hardwareConcurrency: LOGICAL_CORES, ...browser.navigator },
     performance: performanceFor(actor),

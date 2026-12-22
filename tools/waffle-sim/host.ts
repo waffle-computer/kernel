@@ -26,6 +26,8 @@ export interface ActorHost {
   /** Throw unless the scheduler is running this actor. Every simulated global calls it first. */
   enter(api: string): void
   post(work: ActorWork): SimEvent
+  /** The program ran into `error` and nobody in it will do anything about that. */
+  failed(error: unknown): void
   /** A drawn delay for something that crosses to another actor or a device. */
   transit(): Tick
 }

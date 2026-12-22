@@ -41,6 +41,10 @@ export function entropy(): readonly unknown[] {
   return [Math.random(), crypto.randomUUID(), crypto.getRandomValues(new Uint8Array(4))]
 }
 
+export function logError(): void {
+  console.error("Not sent:", new TypeError("no name"))
+}
+
 export function readGlobal(name: string): unknown {
   return (globalThis as unknown as Record<string, unknown>)[name]
 }

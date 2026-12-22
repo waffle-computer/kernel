@@ -3,6 +3,7 @@ import { join } from "node:path"
 import { UnlistedGlobalError } from "../allowlist.ts"
 import { TICKS_PER_MS } from "../events.ts"
 import { buildProgram } from "../program.ts"
+import { WorldProperty } from "../properties.ts"
 import { Verdict } from "../trace.ts"
 import { simulate, testProgram } from "./simulate.ts"
 import type * as counterProgram from "./programs/counter.ts"
@@ -163,6 +164,17 @@ test("an unlisted global read through globalThis fails when it is read", async (
       .catch((error: unknown) => (failure = error))
   })
   expect(failure).toEqual(new UnlistedGlobalError(["fetch"]))
+})
+
+test("an error that a program only logs fails the run", async () => {
+  const { violation } = await simulate(async (world) => {
+    const page = world.spawn("page", counter)
+    await world.call(page, "logError", (program) => program.logError())
+  })
+  expect(violation).toMatchObject({
+    property: WorldProperty.NO_UNHANDLED_ERROR,
+    cause: "page: Error: Not sent: TypeError: no name",
+  })
 })
 
 test("what a program keeps on globalThis under a symbol is its own", async () => {

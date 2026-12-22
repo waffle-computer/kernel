@@ -75,6 +75,7 @@ export const GLOBALS = {
   WebAssembly: SIMULATED,
   clearInterval: SIMULATED,
   clearTimeout: SIMULATED,
+  console: SIMULATED,
   crypto: SIMULATED,
   globalThis: SIMULATED,
   navigator: SIMULATED,
