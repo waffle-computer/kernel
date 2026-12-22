@@ -1,0 +1,152 @@
+/**
+ * The system call core. A kernel implements `Calls`, and `imports.ts` turns it into guest imports.
+ *
+ * Every call takes the calling process and plain values, and returns at once:
+ * - a result of zero or more;
+ * - a negative errno;
+ * - `BLOCK`: it cannot finish now. The kernel has noted on `proc` what it waits for. The caller waits
+ *   however its placement does, then makes the same call again with the same arguments;
+ * - `GONE`: the calling program is over (it exited, was killed, or replaced itself). The import
+ *   leaves the guest.
+ */
+export const BLOCK = -0x10000
+export const GONE = -0x10001
+
+/** Filled in by `stat` and `fstat`. One record is reused for every call. */
+export class Stat {
+  dev = 0
+  ino = 0
+  type = 0
+  fifo = false
+  mode = 0
+  nlink = 0
+  uid = 0
+  gid = 0
+  size = 0
+  blocks = 0
+  rdev = 0
+  atimeMs = 0
+  mtimeMs = 0
+  ctimeMs = 0
+}
+/** Filled in by `readdir`. */
+export class DirEntry {
+  name = ""
+  ino = 0
+  type = 0
+  /** The cookie that continues after this entry. */
+  next = 0
+}
+/** Filled in by `waitid`. `pid` is 0 when WNOHANG found nothing. */
+export class ChildEvent {
+  pid = 0
+  code = 0
+  status = 0
+}
+/** Filled in by `fdstat`. */
+export class FdStat {
+  type = 0
+  flags = 0
+  access = 0
+}
+/** Filled in by `claim`. */
+export class SignalInfo {
+  code = 0
+  pid = 0
+  status = 0
+}
+export interface PollEntry {
+  readonly fd: number
+  /** `Access.READ`, `Access.WRITE`, or 0 to watch for errors only. */
+  readonly want: number
+  /** Linux `poll` bits, set by the call. Zero means not ready. */
+  revents: number
+  bytes: number
+  errno: number
+}
+export interface ExecRequest {
+  readonly executable: string
+  readonly argv: readonly string[]
+  readonly env: readonly string[] | Readonly<Record<string, string>>
+  readonly cwd: string
+  readonly exactDescriptors?: boolean
+}
+/** Argument or environment strings: each one NUL-terminated, back to back. */
+export interface StringBlock {
+  readonly bytes: Uint8Array
+  readonly count: number
+}
+
+export interface Calls<P> {
+  /** The process is over. Its program must not run another instruction. */
+  gone(p: P): boolean
+  /** A handled signal can be delivered now. */
+  deliverable(p: P): boolean
+  /** The loop checkpoint. `BLOCK` asks the program to give way. */
+  tick(p: P): number
+
+  argv(p: P): StringBlock
+  environ(p: P): StringBlock
+  exit(p: P, code: number): number
+
+  read(p: P, fd: number, into: Uint8Array): number
+  /** May write a part. A caller that must write everything calls again with the rest. */
+  write(p: P, fd: number, from: Uint8Array): number
+  close(p: P, fd: number): number
+  seek(p: P, fd: number, offset: number, whence: number): number
+  fstat(p: P, fd: number, out: Stat): number
+  fdstat(p: P, fd: number, out: FdStat): number
+  setFlags(p: P, fd: number, flags: number): number
+  truncate(p: P, fd: number, size: number): number
+  /** `undefined` leaves a time alone. */
+  setTimes(p: P, fd: number, atimeMs: number | undefined, mtimeMs: number | undefined): number
+  /** 1 when `out` holds an entry, 0 at the end. */
+  readdir(p: P, fd: number, cookie: number, out: DirEntry): number
+  /** The name of a preopened directory, or undefined. */
+  preopen(p: P, fd: number): string | undefined
+  dup(p: P, fd: number, target: number, exact: boolean, cloexec: boolean): number
+  cloexec(p: P, fd: number, mode: number): number
+  /** The reading end in the low 16 bits, the writing end above. */
+  pipe(p: P, flags: number): number
+  ioctl(p: P, fd: number, request: number, arg: number, view: DataView): number
+  poll(p: P, entries: readonly PollEntry[], deadlineMs: number): number
+
+  open(p: P, dirfd: number, path: string, follow: boolean, oflags: number, access: number, fdflags: number, mode: number): number
+  stat(p: P, dirfd: number, path: string, follow: boolean, out: Stat): number
+  access(p: P, dirfd: number, path: string, mode: number, follow: boolean): number
+  mkdir(p: P, dirfd: number, path: string, mode: number): number
+  rmdir(p: P, dirfd: number, path: string): number
+  unlink(p: P, dirfd: number, path: string): number
+  rename(p: P, fromFd: number, from: string, toFd: number, to: string): number
+  link(p: P, fromFd: number, from: string, follow: boolean, toFd: number, to: string): number
+  symlink(p: P, target: string, dirfd: number, path: string): number
+  readlink(p: P, dirfd: number, path: string): string | number
+  chmod(p: P, dirfd: number, path: string, follow: boolean, mode: number): number
+  chdir(p: P, path: string): number
+  getcwd(p: P): string | number
+  umask(p: P, mask: number): number
+
+  pid(p: P): number
+  ppid(p: P): number
+  getpgid(p: P, pid: number): number
+  setpgid(p: P, pid: number, pgid: number): number
+  kill(p: P, pid: number, signal: number): number
+  killGroup(p: P, pgid: number, signal: number): number
+  waitid(p: P, idtype: number, id: number, options: number, out: ChildEvent): number
+  /** Absolute time on the `performance.now()` clock. */
+  sleep(p: P, deadlineMs: number): number
+  exec(p: P, request: ExecRequest): number
+  /** 0 when the program may unwind for `fork`, which the kernel then finds as it returns. */
+  forkReserve(p: P): number
+  forkResume(p: P): number
+  /** `which` is a Linux resource. Returns the pair as numbers, `Infinity` for no limit. */
+  getLimit(p: P, which: number): readonly [number, number]
+  setLimit(p: P, which: number, soft: number, hard: number): number
+
+  signal(p: P, signal: number, mode: number): number
+  signalMask(p: P): bigint
+  setSignalMask(p: P, how: number, set: bigint): number
+  /** Replace the mask until a handler has run, and wait for one. */
+  suspendSignals(p: P, set: bigint | undefined): number
+  claim(p: P, out: SignalInfo): number
+}
