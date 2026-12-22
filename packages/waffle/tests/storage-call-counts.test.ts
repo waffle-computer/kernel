@@ -6,7 +6,9 @@ import {
   SharedMemoryLedger,
   type RuntimeReservations,
 } from "../memory/reservations.js"
-import { StorageCallCounts } from "../vfs/diskfs/storage-calls.js"
+import { WorkerLifetimeType } from "../core/worker-exit-lock.js"
+import { OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
+import { StorageCallCounts } from "../browser/storage-call-counts.js"
 import { ShutdownDeadlineTracker } from "../vfs/worker/park-registry.js"
 import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import { manualClock } from "./fixtures/manual-clock.js"
@@ -42,7 +44,111 @@ test("a Worker paused inside its increment cannot undo another's across a look",
   advance(800)
   expect(stopped).toBe(false)
   for (let waited = 0; waited < LIMIT_MS; waited += 1_000) advance(1_000)
+  // The turn that answers already queued in the page get.
+  advance(0)
   expect(stopped).toBe(true)
+})
+
+/** A tracker over a count whose next read can be interrupted, as by a page that pauses there. */
+function interruptedTracker() {
+  const { clock, advance } = manualClock()
+  const page: { calls: number; duringRead?: () => void; stopped: boolean } = {
+    calls: 0,
+    stopped: false,
+  }
+  /** Run what the next read is interrupted by, once. */
+  const interrupt = () => {
+    const run = page.duringRead
+    page.duringRead = undefined
+    run?.()
+  }
+  return { clock, advance, page, interrupt }
+}
+
+/** Advance in steps of the page's reads until `at`. */
+function advanceTo({ clock, advance }: ReturnType<typeof interruptedTracker>, at: number): void {
+  while (clock.now() < at) advance(Math.min(LIMIT_MS / 100, at - clock.now()))
+}
+
+test("a call that settles after the page read the count is not missed at the limit", () => {
+  const run = interruptedTracker()
+  const { clock, advance, page, interrupt } = run
+  const read = () => {
+    const seen = page.calls
+    interrupt()
+    return seen
+  }
+  const tracker = new ShutdownDeadlineTracker(LIMIT_MS, read, clock)
+  tracker.arm(true, () => (page.stopped = true))
+  advanceTo(run, 8_900)
+  // The page reads 0 at 9,000, a call settles at 9,100, and the page goes on at 10,050.
+  page.duringRead = () => {
+    advance(100)
+    page.calls++
+    advance(950)
+  }
+  advanceTo(run, 19_000)
+  expect(page.duringRead).toBeUndefined()
+  expect(page.stopped).toBe(false)
+  advanceTo(run, 9_100 + LIMIT_MS + 2 * LIMIT_MS)
+  expect(page.stopped).toBe(true)
+})
+
+test.each([
+  ["the first read", 0],
+  ["a later read", 3_000],
+])("the limit starts after %s, however long the page paused in it", (_read, at) => {
+  const run = interruptedTracker()
+  const { clock, advance, page, interrupt } = run
+  const read = () => {
+    interrupt()
+    return page.calls
+  }
+  const pause = () => {
+    advance(600)
+    page.calls++
+  }
+  if (at === 0) page.duringRead = pause
+  const tracker = new ShutdownDeadlineTracker(LIMIT_MS, read, clock)
+  tracker.arm(true, () => (page.stopped = true))
+  if (at > 0) {
+    advanceTo(run, at - 100)
+    page.duringRead = pause
+    advanceTo(run, at)
+  }
+  expect(page.duringRead).toBeUndefined()
+  const settled = clock.now()
+  advanceTo(run, settled + LIMIT_MS - 100)
+  expect(page.stopped).toBe(false)
+  advanceTo(run, settled + LIMIT_MS + LIMIT_MS / 10)
+  expect(page.stopped).toBe(true)
+})
+
+test("an answer queued while the page paused past the limit still counts", () => {
+  const run = interruptedTracker()
+  const { clock, advance, page } = run
+  const tracker = new ShutdownDeadlineTracker(LIMIT_MS, () => page.calls, clock)
+  tracker.arm(true, () => (page.stopped = true))
+  advanceTo(run, 8_900)
+  // The look due at 9,000 runs at 10,050, ahead of the answer that arrived at 9,500.
+  advance(1_150)
+  tracker.clear()
+  advance(LIMIT_MS)
+  expect(page.stopped).toBe(false)
+})
+
+test("a call that settles in the turn after the limit passed still counts", () => {
+  const run = interruptedTracker()
+  const { clock, advance, page } = run
+  const tracker = new ShutdownDeadlineTracker(LIMIT_MS, () => page.calls, clock)
+  tracker.arm(true, () => (page.stopped = true))
+  advanceTo(run, 8_900)
+  advance(1_150)
+  page.calls++
+  advanceTo(run, 10_050 + LIMIT_MS - 100)
+  expect(page.stopped).toBe(false)
+  advanceTo(run, 10_050 + LIMIT_MS + LIMIT_MS / 10)
+  expect(page.stopped).toBe(true)
 })
 
 test("a Worker's exit leaves the total as it was", () => {
@@ -51,8 +157,8 @@ test("a Worker's exit leaves the total as it was", () => {
   const second = counts.add()
   new Int32Array(first.buffer)[0] = 3
   new Int32Array(second.buffer)[0] = 4
-  first.exited()
-  first.exited()
+  first.release()
+  first.release()
   expect(counts.total()).toBe(7)
 })
 
@@ -98,6 +204,56 @@ test("a failed kernel start keeps an attached I/O Worker's count charged until i
   worker.exit()
   expect(charged(reservations, worker)).toBe(false)
   expect(reservations.snapshot().reservedBytes).toBe(0)
+})
+
+test.each([
+  ["the runtime's own", false],
+  ["an embedder's", true],
+])(
+  "%s post that sends the count and then throws keeps it charged until the exit",
+  (_who, embedder) => {
+    teardown.push(installFakeBrowserStorage().restore)
+    const worker = new TestOpfsWorker()
+    worker.delayExit = true
+    const send = worker.postMessage.bind(worker)
+    const thrown = new Error("threw after sending")
+    worker.postMessage = (message) => {
+      send(message)
+      throw thrown
+    }
+    const reservations = boundedReservations()
+    const source = () => worker.asWorker()
+    const opfsIo = embedder ? source : runtimeKernelWorker(source)
+    expect(
+      () => new SharedFilesystem({ storage: "opfs", opfsIo }, undefined, reservations),
+    ).toThrow(thrown)
+    expect(worker.terminated).toBe(true)
+    expect(charged(reservations, worker)).toBe(true)
+    worker.exit()
+    // An embedder can keep the buffer, so only its collection returns the charge.
+    expect(charged(reservations, worker)).toBe(embedder)
+  },
+)
+
+test("a count that was never sent returns even while its Worker refuses to stop", async () => {
+  const storage = installFakeBrowserStorage()
+  teardown.push(storage.restore)
+  const reservations = boundedReservations()
+  const worker = new FailedStartWorker()
+  worker.failures = 1
+  const owner = new OpfsIoHost().owner({
+    opfsIo: () => worker.asWorker(),
+    locks: navigator.locks,
+    storageCalls: new StorageCallCounts(reservations, false),
+  })
+  await expect(owner.open()).rejects.toBe(worker.startup)
+  expect(worker.posts).toEqual([WorkerLifetimeType.HOLD])
+  expect(worker.terminated).toBe(false)
+  expect(reservations.snapshot().reservedBytes).toBe(0)
+  // The Worker itself is still there to stop.
+  await owner.stop(false)
+  expect(worker.terminated).toBe(true)
+  expect(worker.attempts).toBe(2)
 })
 
 test("an embedder's I/O Worker may keep its count, so the exit alone returns nothing", () => {

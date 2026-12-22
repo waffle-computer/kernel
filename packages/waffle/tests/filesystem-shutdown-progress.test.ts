@@ -142,6 +142,8 @@ test("a disk that stops after some calls fails disposal once the limit passes", 
 
   time.advance(READ_MS)
   time.advance(READ_MS)
+  // The turn that answers already queued in the page get.
+  time.advance(0)
   expect(await failure).toMatchObject({
     code: "OWNER_LOST",
     message: expect.stringMatching(/writes it had not synced may be lost/),

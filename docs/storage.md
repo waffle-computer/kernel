@@ -133,17 +133,17 @@ interrupted the same way, but the guest sees `EINTR` only while its lane can sti
 retires a runtime's guest lanes, so those guests see `OWNER_LOST`. Watch reads end, a later read of
 an ended watch included, and a watch opened later ends at once. Once the page's own work is done,
 the kernel also interrupts any guest still waiting on a pipe, terminal or socket, so a filesystem
-used without a runtime ends those waits too. From then on the kernel may go
-`filesystem.shutdownTimeoutMs` (default 10,000 ms) without answering and without finishing a storage
-call while any request waits on it. Each answer restarts that time. So does each storage call that
-finishes, such as opening, writing, flushing or closing a file, whether it succeeds or fails, so a
-slow disk can take longer in all. The page looks for finished calls ten times per limit, so it can
-stop a stuck kernel up to a tenth of the limit late, but never because of a call shorter than the
-limit. Waits on guest code, such as an open filesystem section, never count. A kernel that stays
-silent for that long, or one that cannot be sent that first request, is stopped, which releases its
-workspace locks, and `dispose()` rejects saying writes it had not synced may be lost. That includes a
-single storage call that takes longer than the limit: the page cannot tell a slow call from a stuck
-one. Raise the limit for such a disk. It takes a number of milliseconds from 0 to 2,147,483,647, the
+used without a runtime ends those waits too. From then on `filesystem.shutdownTimeoutMs`
+(default 10,000 ms) limits how long the page may see no answer and no finished storage call while any
+request waits on the kernel. Each answer restarts that time. So does each finished storage call the
+page sees, such as opening, writing, flushing or closing a file, whether it succeeded or failed, so a
+slow disk can take longer in all. The page looks for finished calls ten times per limit, so the time
+can restart up to a tenth of the limit after a call finished, and a stuck kernel can be stopped that
+much late. Waits on guest code, such as an open filesystem section, never count. A kernel the page
+hears nothing from for that long, or one that cannot be sent that first request, is stopped, which
+releases its workspace locks, and `dispose()` rejects saying writes it had not synced may be lost. A
+single storage call that takes longer than the limit can cause that too: the page cannot tell a slow
+call from a stuck one. Raise the limit for such a disk. It takes a number of milliseconds from 0 to 2,147,483,647, the
 longest delay a timer honors; anything else, `null` included, fails `EINVAL`.
 
 Storage calls that disposal does not wait for must not hide a stuck volume for ever. So once disposal
