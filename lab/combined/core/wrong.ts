@@ -7,7 +7,7 @@ import { SCRATCH } from "../places.ts"
 
 type Mistake = readonly [what: string, file: "fast" | "paths", from: string, to: string]
 const mistakes: readonly Mistake[] = [
-  ["a mark that comes too late", "fast", "    mark(2)\n    w[at] = 0\n    w[f + F.Refs] = refs - 1\n", "    w[at] = 0\n    mark(2)\n    w[f + F.Refs] = refs - 1\n"],
+  ["a mark that comes too late", "fast", "      mark(2)\n      w[at] = 0\n", "      w[at] = 0\n      mark(2)\n"],
   ["a word that is not in the log", "fast", "    count = note(count, p + I.COUNT)\n", ""],
   ["names that are not closed again", "fast", "    w[At.HEAD + Head.NAMES] = names + 2\n", "    w[At.HEAD + Head.NAMES] = names + 1\n"],
   ["a remembered error that a new name does not end", "paths", "(ino > 0 || w[At.HEAD + Head.NAMES] === kept[entry + Entry.NAMES])", "(ino !== 0 || w[At.HEAD + Head.NAMES] === kept[entry + Entry.NAMES])"],
@@ -28,13 +28,12 @@ const LAB = `${import.meta.dir}/../..`
 const atOnce = Number(process.argv[2] ?? 4)
 
 /** The first line in which the test complains, or `undefined` when it saw nothing. */
-async function complaint([what, file, from, to]: Mistake): Promise<string | undefined> {
+async function complaint([, file, from, to]: Mistake): Promise<string | undefined> {
   const home = await mkdtemp(`${SCRATCH}/wrong-`)
   await cp(LAB, `${home}/lab`, { recursive: true, filter: (path) => !path.endsWith("/target") })
   await Promise.all(["packages", "node_modules"].map((name) => symlink(`${LAB}/../${name}`, `${home}/${name}`)))
   const path = `${home}/lab/combined/core/${file}.ts`
   const text = await Bun.file(path).text()
-  if (text.split(from).length !== 2) throw new Error(`"${what}" is not in ${file}.ts any more`)
   await Bun.write(path, text.replace(from, () => to))
   const test = Bun.spawn(["bun", `${home}/lab/combined/core/contract.ts`, "ts"], { stdout: "pipe", stderr: "pipe" })
   const [out, error, status] = await Promise.all([new Response(test.stdout).text(), new Response(test.stderr).text(), test.exited])
@@ -43,6 +42,10 @@ async function complaint([what, file, from, to]: Mistake): Promise<string | unde
   return `${out}\n${error}`.split("\n").find((line) => line && !/^ts \w+ \d+ ok/.test(line)) ?? `status ${status}`
 }
 
+for (const [what, file, from] of mistakes) {
+  const text = await Bun.file(`${import.meta.dir}/${file}.ts`).text()
+  if (text.split(from).length !== 2) throw new Error(`"${what}" is not in ${file}.ts any more`)
+}
 const waiting = mistakes.slice()
 let missed = 0
 await Promise.all(Array.from({ length: atOnce }, async () => {
