@@ -207,7 +207,7 @@ export class AnswerSweep {
     wrongs.push(...refused)
     const isDone = "value" in outcome && !didNothing(outcome.value)
     if (nothingToDo && (isRefusal || isDone)) wrongs.push(...NOTHING_TO_DO)
-    if (this.last.has(name)) wrongs.push(...this.staleAnswers(name, outcome))
+    if (this.last.has(name)) wrongs.push(...this.staleAnswers(name, outcome, isRead))
     if (isRefusal) return isRead ? wrongs.filter(isAboutAnswer) : wrongs
     const { value } = outcome
     const all = wrongs.concat(
@@ -221,13 +221,17 @@ export class AnswerSweep {
     return isRead ? all.filter(isAboutAnswer) : all
   }
 
-  private staleAnswers<T>(name: string, outcome: Outcome<T>): readonly WrongAnswer[] {
+  private staleAnswers<T>(
+    name: string,
+    outcome: Outcome<T>,
+    isRead = false,
+  ): readonly WrongAnswer[] {
     const last = this.last.get(name)
     const isNumbered = numberField(last) !== undefined
     const asNext: readonly WrongAnswer[] = isNumbered ? [{ kind: WrongKind.STALE_AS_NEXT }] : []
     if ("error" in outcome) return asNext.concat({ kind: WrongKind.STALE })
-    // An answer without a value says only that the call is done.
-    if (isEqual(last, outcome.value) && last !== undefined) return asNext
+    // Without a value the answer says only that the call is done, unless it says what was read.
+    if (isEqual(last, outcome.value) && (isRead || last !== undefined)) return asNext
     return asNext.concat({ kind: WrongKind.STALE }, { kind: WrongKind.EARLY })
   }
 

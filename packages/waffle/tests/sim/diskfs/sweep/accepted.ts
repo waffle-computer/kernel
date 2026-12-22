@@ -45,17 +45,7 @@ export const ACCEPTED: readonly Accepted[] = [
     why: "Requests about one stage or file are served in order, so the next one waits for this one.",
   },
   {
-    call: /^driver lookup of tmp$/,
-    wrong: /./,
-    why: "A mount adds /tmp if it can. Without it the kernel starts all the same.",
-  },
-  {
-    call: /^driver lookup of /,
-    wrong: /^(changed|repeated|not done|wrote to its input)/,
-    why: "Before it publishes, the kernel only asks whether the name is taken.",
-  },
-  {
-    call: /^driver (captureRevision|readPages|lookup of .*)$/,
+    call: /^driver (captureRevision|readPages)$/,
     wrong: /^(refused|done, but refused): (ENOENT|ENOTSUP|ESTALE)$|^(not done|the last answer)/,
     why: "The kernel then asks again, or reads the file in ranges.",
   },
@@ -71,11 +61,46 @@ export const ACCEPTED: readonly Accepted[] = [
     why: "The inode is gone with its last name, so nothing can show these fields again.",
   },
   {
-    call: /^(driver|recovery) apply /,
+    call: /^(driver|recovery) (apply|commit|replace|publish)/,
     wrong:
-      /^changed: inode\.(blocks|ctimeNs|mtimeNs|dirRevision|contentVersion|metadataVersion|fileIdentity) /,
-    history: /^(a recovery|changes that share a commit)$/,
-    why: "The inode changes again before anything is saved or read. The histories that save after every change find the same.",
+      /^changed: (inode|exchangedInode)\.(blocks|[acm]timeNs|dirRevision|contentVersion|metadataVersion|fileIdentity) /,
+    history: /^(?!names$|files$|publications$|stages$)/,
+    why: "The inode changes again, or is lost, before anything is saved or read. The runs that save after every change find the same.",
+  },
+  {
+    call: / sync$/,
+    wrong: /^(not done, with the last answer|the last answer before it was done)$/,
+    why: "The last receipt already covered every change, so there was nothing to wait for.",
+  },
+  {
+    call: /^driver retainOpen$/,
+    wrong: /^not done/,
+    history: /^a page/,
+    why: "The file kept its name until it was closed, so nothing needed the handle.",
+  },
+  {
+    call: /^page append$/,
+    wrong: /^not done/,
+    history: /^a page's stages$/,
+    why: "One of the stages is thrown away, so nothing shows what was written to it.",
+  },
+  {
+    call: /^driver told of a rollback$/,
+    wrong: /^not done/,
+    history: /^a page/,
+    why: "Nobody waited for the root that was lost, and the later answers fit both states.",
+  },
+  {
+    call: /^(driver (?!get|look|read)|page (?!read))/,
+    wrong: /: EIO$/,
+    history: /(fails once|lost root)$/,
+    why: "The disk failed before the change was saved, so an I/O error has its reason.",
+  },
+  {
+    call: /./,
+    wrong: /: ENOSPC$/,
+    history: /^(a small volume|a disk that is full once)$/,
+    why: "How much fits is not known, once the volume has little room or the disk was full.",
   },
   {
     call: /^page chmod$/,

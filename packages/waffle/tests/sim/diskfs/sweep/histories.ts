@@ -218,6 +218,14 @@ export const HISTORIES: readonly History[] = [
       volume.chmod(0, 0o711),
       volume.chmod(1, 0o711),
       volume.setTimes(0, 9),
+      volume.sync,
+    ]),
+  ),
+  savingEach(
+    "a file without a name",
+    inTurn([
+      volume.create(0),
+      volume.write(0, SMALL, 1),
       volume.holdOpen(0),
       volume.holdAnother(0),
       volume.unlink(0),
@@ -365,6 +373,7 @@ export const HISTORIES: readonly History[] = [
       volume.unlink(4),
       volume.sync,
       volume.create(2),
+      volume.sync,
     ]),
     failing("write", 12, 2),
   ),
