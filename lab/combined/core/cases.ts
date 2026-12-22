@@ -216,6 +216,9 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.as(ROOT)
     h.equal("a link to nothing", h.stat("/nowhere"), -ENOENT)
     h.equal("a slash behind a link to a file", h.stat("/l1/"), -ENOTDIR)
+    const around = (links: number): string => `${"/homel/../..".repeat(links - 1)}/homel`
+    h.equal("forty links side by side", h.look(around(40)).ino, h.look("/home/u").ino)
+    h.equal("one more", h.stat(around(41)), -LOOP)
   },
   "loops of links"(h) {
     for (const path of ["/loop1", "/loop2", "/loop1/x", "/open/self"]) {

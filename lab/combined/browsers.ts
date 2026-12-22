@@ -36,7 +36,7 @@ export async function buildInto(out: string): Promise<void> {
   for (const name of GUEST_NAMES) await Bun.write(`${out}/${name}.wasm`, Bun.file(`${GUESTS}/${name}.wasm`))
 }
 
-export async function openLab(engine: Engine, whole = false): Promise<Lab> {
+export async function openLab(engine: Engine, whole = false, args: readonly string[] = []): Promise<Lab> {
   await mkdir(SCRATCH, { recursive: true })
   const scratch = await mkdtemp(`${SCRATCH}/wc-`)
   const dist = FROZEN ?? `${scratch}/dist`
@@ -56,7 +56,7 @@ export async function openLab(engine: Engine, whole = false): Promise<Lab> {
   })
   const profile = `${scratch}/profile`
   const playwright = await import(PLAYWRIGHT)
-  const options: LaunchOptions = whole && engine === "chromium" ? WHOLE_CHROMIUM : {}
+  const options: LaunchOptions = whole && engine === "chromium" ? WHOLE_CHROMIUM : { args: args.slice() }
   // OPFS needs a profile on disk in WebKit.
   const launch = (): Promise<BrowserContext> => playwright[engine].launchPersistentContext(profile, { headless: true, executablePath: ENGINES[engine], ...(engine === "firefox" && { firefoxUserPrefs: FIREFOX_PREFS }), ...options })
   const open = async (): Promise<Page> => {

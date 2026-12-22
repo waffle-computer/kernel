@@ -82,3 +82,4 @@ function inside(list: readonly Sample[]): void {
   print("Microseconds of one command that go to these calls (range); the same from fewer repeats", ["", "calls in one command", ...sides], rows)
   print("Times the cost of Rust", ["", ...sides.filter((side) => side !== "rust")], ratios)
 }
+export {}

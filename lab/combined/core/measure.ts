@@ -23,7 +23,9 @@ const SIDES: Readonly<Record<string, { readonly directory: string; readonly core
   /** The tables in a `SharedArrayBuffer` that is no Wasm memory. */
   "ts-plain": { directory: now, five: "ts", plain: true },
 }
-const FEW = ["ts", "rust", "ts2"]
+/** `LAB_SIDES` names others, also versions that are only being tried. */
+const own = process.env.LAB_SIDES?.split(",")
+const FEW = own ?? ["ts", "rust", "ts2"]
 const COPIED = 200
 const HANG_MS = 30_000
 const REST_MS = 150
@@ -62,7 +64,7 @@ async function repeatBytes(): Promise<string> {
   return bytes.toBase64()
 }
 async function open(name: string, repeat?: string): Promise<Side> {
-  const { directory, core, five, plain } = SIDES[name]!
+  const { directory, core, five, plain }: (typeof SIDES)[string] = SIDES[name] ?? { directory: now, five: name }
   // The module of each directory reads these once, as it loads.
   Object.assign(process.env, { LAB_DIST: `${directory}/dist`, LAB_PROGRAMS: `${directory}/programs` })
   const { openLab } = (await import(`${directory}/lab/combined/browsers.ts`)) as typeof import("../browsers.ts")
@@ -94,7 +96,7 @@ const POINTS = [1, 17, 129] as const
 const parts: Readonly<Record<string, () => Promise<readonly Side[]>>> = {
   /** One call after the other from a C program. */
   async hot() {
-    const sides = await openAll(Object.keys(SIDES))
+    const sides = await openAll(own ?? Object.keys(SIDES))
     for (const side of sides) await furnish(side)
     await turns(sides, async (side) => {
       const { out: text, status } = await side.lab.call<Result>("sh", "core cost 5000 4")
@@ -109,7 +111,7 @@ const parts: Readonly<Record<string, () => Promise<readonly Side[]>>> = {
   /** What the calls cost in the middle of a command. */
   async inside() {
     const repeat = await repeatBytes()
-    const sides = await openAll(["prototype"].concat(FEW), repeat)
+    const sides = await openAll(own ?? ["prototype"].concat(FEW), repeat)
     for (const side of sides) {
       await furnish(side)
       await side.lab.call("again", Object.fromEntries(AGAIN.map((name) => [name, POINTS[1]])))
@@ -136,7 +138,7 @@ const parts: Readonly<Record<string, () => Promise<readonly Side[]>>> = {
   },
   /** Commands as people run them, with nothing between a program and the kernel. */
   async whole() {
-    const sides = await openAll(Object.keys(SIDES).filter((name) => name !== "ts-plain"))
+    const sides = await openAll(own ?? Object.keys(SIDES).filter((name) => name !== "ts-plain"))
     for (const side of sides) {
       await furnish(side)
       await warm(side)
@@ -153,7 +155,7 @@ const parts: Readonly<Record<string, () => Promise<readonly Side[]>>> = {
   },
   /** A fresh page each time: until it can run something, its first command, and the first calls of a program in a new Worker. */
   async cold() {
-    const sides = await openAll(["prototype"].concat(FEW))
+    const sides = await openAll(own ?? ["prototype"].concat(FEW))
     await turns(sides, async (side) => {
       await side.lab.reload()
       const started = performance.now()
