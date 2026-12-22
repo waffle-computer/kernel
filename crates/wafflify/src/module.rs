@@ -38,6 +38,12 @@ pub struct ScanError {
     pub offset: u64,
 }
 
+impl core::fmt::Display for ScanError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{} (at offset {:#x})", self.message, self.offset)
+    }
+}
+
 impl From<wasmparser::BinaryReaderError> for ScanError {
     fn from(error: wasmparser::BinaryReaderError) -> Self {
         ScanError {

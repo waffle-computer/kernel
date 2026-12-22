@@ -24,6 +24,7 @@ pub mod admit;
 mod analysis;
 pub mod arena;
 mod capture;
+mod check;
 pub mod closure;
 mod emit;
 pub mod functions;

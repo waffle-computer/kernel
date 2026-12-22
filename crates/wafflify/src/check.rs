@@ -5,109 +5,148 @@
 //! already admitted. It checks each operator with the same `wasmparser` rules, but links only the
 //! rules of the proposals in [`FEATURES`](crate::interrupt::FEATURES) and refuses the others.
 
-use crate::module::ScanError;
-use wasmparser::{FuncValidator, Operator, ValidatorResources, WasmFeatures};
-
-/// Validates the next operator of a body.
-#[cfg(feature = "every-proposal")]
-pub fn operator(
-    validator: &mut FuncValidator<ValidatorResources>,
-    offset: u64,
-    op: &Operator<'_>,
-) -> Result<(), ScanError> {
-    Ok(validator.op(offset, op)?)
-}
-
-/// Validates a whole module.
-#[cfg(feature = "every-proposal")]
-pub fn module(bytes: &[u8], features: WasmFeatures) -> Result<(), ScanError> {
-    wasmparser::Validator::new_with_features(features).validate_all(bytes)?;
-    Ok(())
-}
-
-/// Validates the next operator of a body.
 #[cfg(not(feature = "every-proposal"))]
-pub fn operator(
-    validator: &mut FuncValidator<ValidatorResources>,
-    offset: u64,
-    op: &Operator<'_>,
-) -> Result<(), ScanError> {
-    use wasmparser::VisitOperator;
+pub use admitted::{module, operator};
+#[cfg(feature = "every-proposal")]
+pub use every::{module, operator};
 
-    let mut visitor = validator.simd_visitor(offset);
-    macro_rules! check {
-        ($(@$proposal:ident $op:ident $({ $($arg:ident: $argty:ty),* })? => $visit:ident ($($ann:tt)*))*) => {
-            match op {
-                $(Operator::$op $({ $($arg),* })? => check!(@$proposal $visit $($($arg)*)?),)*
-                _ => refused("operator", offset),
-            }
-        };
-        (@mvp $($rest:tt)*) => { check!(admitted $($rest)*) };
-        (@sign_extension $($rest:tt)*) => { check!(admitted $($rest)*) };
-        (@saturating_float_to_int $($rest:tt)*) => { check!(admitted $($rest)*) };
-        (@bulk_memory $($rest:tt)*) => { check!(admitted $($rest)*) };
-        (@reference_types $($rest:tt)*) => { check!(admitted $($rest)*) };
-        (@simd $($rest:tt)*) => { check!(admitted $($rest)*) };
-        (@threads $($rest:tt)*) => { check!(admitted $($rest)*) };
-        (@tail_call $($rest:tt)*) => { check!(admitted $($rest)*) };
-        (@exceptions $($rest:tt)*) => { check!(admitted $($rest)*) };
-        (admitted $visit:ident $($arg:ident)*) => {
-            Ok(visitor.$visit($($arg.clone()),*)?)
-        };
-        (@$proposal:ident $visit:ident $($arg:ident)*) => {{
-            $(let _ = $arg;)*
-            refused(stringify!($proposal), offset)
-        }};
+/// Picks the first expression for the operators of a proposal in
+/// [`FEATURES`](crate::interrupt::FEATURES), and the second for any other. Used on the groups of
+/// `wasmparser::for_each_operator!`.
+macro_rules! if_admitted {
+    (mvp, $admitted:expr, $other:expr) => {
+        $admitted
+    };
+    (sign_extension, $admitted:expr, $other:expr) => {
+        $admitted
+    };
+    (saturating_float_to_int, $admitted:expr, $other:expr) => {
+        $admitted
+    };
+    (bulk_memory, $admitted:expr, $other:expr) => {
+        $admitted
+    };
+    (reference_types, $admitted:expr, $other:expr) => {
+        $admitted
+    };
+    (simd, $admitted:expr, $other:expr) => {
+        $admitted
+    };
+    (threads, $admitted:expr, $other:expr) => {
+        $admitted
+    };
+    (tail_call, $admitted:expr, $other:expr) => {
+        $admitted
+    };
+    (exceptions, $admitted:expr, $other:expr) => {
+        $admitted
+    };
+    ($proposal:ident, $admitted:expr, $other:expr) => {
+        $other
+    };
+}
+pub(crate) use if_admitted;
+
+#[cfg(feature = "every-proposal")]
+mod every {
+    use crate::module::ScanError;
+    use wasmparser::{FuncValidator, Operator, Validator, ValidatorResources, WasmFeatures};
+
+    /// Validates the next operator of a body.
+    pub fn operator(
+        validator: &mut FuncValidator<ValidatorResources>,
+        offset: u64,
+        op: &Operator<'_>,
+    ) -> Result<(), ScanError> {
+        Ok(validator.op(offset, op)?)
     }
-    wasmparser::for_each_operator!(check)
+
+    /// Validates a whole module.
+    pub fn module(bytes: &[u8], features: WasmFeatures) -> Result<(), ScanError> {
+        Validator::new_with_features(features).validate_all(bytes)?;
+        Ok(())
+    }
 }
 
-#[cfg(not(feature = "every-proposal"))]
-#[cold]
-fn refused(proposal: &str, offset: u64) -> Result<(), ScanError> {
-    Err(ScanError {
-        message: alloc::format!("{proposal} support is not enabled"),
-        offset,
-    })
-}
-
-/// Validates a whole module, in the order `wasmparser` does: its structure, then its bodies.
-#[cfg(not(feature = "every-proposal"))]
-pub fn module(bytes: &[u8], features: WasmFeatures) -> Result<(), ScanError> {
+#[cfg(any(test, not(feature = "every-proposal")))]
+mod admitted {
+    use super::if_admitted;
+    use crate::module::ScanError;
+    use alloc::format;
     use alloc::vec::Vec;
-    use wasmparser::{FuncValidatorAllocations, Parser, ValidPayload, Validator};
+    use wasmparser::{
+        FuncValidator, FuncValidatorAllocations, FunctionBody, Operator, OperatorsReader, Parser,
+        ValidPayload, Validator, ValidatorResources, VisitOperator, VisitSimdOperator,
+        WasmFeatures,
+    };
 
-    let mut parser = Parser::new(0);
-    parser.set_features(features);
-    let mut validator = Validator::new_with_features(features);
-    let mut bodies = Vec::new();
-    for payload in parser.parse_all(bytes) {
-        if let ValidPayload::Func(function, body) = validator.payload(&payload?)? {
-            bodies.push((function, body));
+    /// Validates the next operator of a body.
+    #[allow(
+        unused_variables,
+        reason = "a refused operator's immediates are not read"
+    )]
+    pub fn operator(
+        validator: &mut FuncValidator<ValidatorResources>,
+        offset: u64,
+        op: &Operator<'_>,
+    ) -> Result<(), ScanError> {
+        let mut visitor = validator.simd_visitor(offset);
+        macro_rules! check {
+            ($(@$proposal:ident $op:ident $({ $($arg:ident: $argty:ty),* })? => $visit:ident ($($ann:tt)*))*) => {
+                match op {
+                    $(Operator::$op $({ $($arg),* })? => if_admitted!(
+                        $proposal,
+                        Ok(visitor.$visit($($($arg.clone()),*)?)?),
+                        refused(stringify!($proposal), offset)
+                    ),)*
+                    _ => refused("operator", offset),
+                }
+            };
         }
+        wasmparser::for_each_operator!(check)
     }
-    let mut allocations = FuncValidatorAllocations::default();
-    for (function, body) in bodies {
-        let mut validator = function.into_validator(allocations);
-        body_operators(&mut validator, &body, features)?;
-        allocations = validator.into_allocations();
-    }
-    Ok(())
-}
 
-#[cfg(not(feature = "every-proposal"))]
-fn body_operators(
-    validator: &mut FuncValidator<ValidatorResources>,
-    body: &wasmparser::FunctionBody<'_>,
-    features: WasmFeatures,
-) -> Result<(), ScanError> {
-    let mut reader = body.get_binary_reader();
-    validator.read_locals(&mut reader)?;
-    reader.set_features(features);
-    let mut operators = wasmparser::OperatorsReader::new(reader);
-    while !operators.eof() {
-        let (op, offset) = operators.read_with_offset()?;
-        operator(validator, offset, &op)?;
+    #[cold]
+    fn refused(proposal: &str, offset: u64) -> Result<(), ScanError> {
+        Err(ScanError {
+            message: format!("{proposal} support is not enabled"),
+            offset,
+        })
     }
-    Ok(operators.finish()?)
+
+    /// Validates a whole module, in the order `wasmparser` does: its structure, then its bodies.
+    pub fn module(bytes: &[u8], features: WasmFeatures) -> Result<(), ScanError> {
+        let mut parser = Parser::new(0);
+        parser.set_features(features);
+        let mut validator = Validator::new_with_features(features);
+        let mut bodies = Vec::new();
+        for payload in parser.parse_all(bytes) {
+            if let ValidPayload::Func(function, body) = validator.payload(&payload?)? {
+                bodies.push((function, body));
+            }
+        }
+        let mut allocations = FuncValidatorAllocations::default();
+        for (function, body) in bodies {
+            let mut validator = function.into_validator(allocations);
+            operators(&mut validator, &body, features)?;
+            allocations = validator.into_allocations();
+        }
+        Ok(())
+    }
+
+    fn operators(
+        validator: &mut FuncValidator<ValidatorResources>,
+        body: &FunctionBody<'_>,
+        features: WasmFeatures,
+    ) -> Result<(), ScanError> {
+        let mut reader = body.get_binary_reader();
+        validator.read_locals(&mut reader)?;
+        reader.set_features(features);
+        let mut operators = OperatorsReader::new(reader);
+        while !operators.eof() {
+            let (op, offset) = operators.read_with_offset()?;
+            operator(validator, offset, &op)?;
+        }
+        Ok(operators.finish()?)
+    }
 }

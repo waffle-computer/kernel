@@ -13,9 +13,9 @@ crate-type = ["cdylib"]
 [features]
 # Every build synthesizes rewind companions, which is all a page asks for. This adds `process`,
 # which prepares programs for build tools and tests.
-prepare = ["dep:wafflify-cli"]
+prepare = ["dep:wafflify-cli", "wafflify/every-proposal"]
 
 [dependencies]
 dlmalloc = { version = "0.2", default-features = false, features = ["global"] }
-wafflify = { path = "../wafflify" }
+wafflify = { path = "../wafflify", default-features = false }
 wafflify-cli = { path = "../wafflify-cli", optional = true }

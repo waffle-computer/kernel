@@ -9,6 +9,7 @@
 mod tracking;
 
 use crate::abi;
+use crate::check;
 use crate::emit::{
     self, CompanionEnv, Outlined, Patched, Prologue, Rewind, Thresholds, layout_key, type_rank,
     types_of,
@@ -585,8 +586,7 @@ pub fn synthesize_companion(
     module.section(&code_section);
 
     let uninstrumented = module.finish();
-    Validator::new_with_features(WasmFeatures::all())
-        .validate_all(&uninstrumented)
+    check::module(&uninstrumented, WasmFeatures::all())
         .map_err(|error| LazyError::new(format!("uninstrumented companion invalid: {error}")))?;
 
     let mut final_bytes = match interrupt_opts {

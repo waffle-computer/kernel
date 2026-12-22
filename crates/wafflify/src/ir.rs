@@ -10,6 +10,7 @@
 //! opened there is never routed into, so neither is instrumented.
 
 use crate::admit::{self, Admission, OperatorClass, Rule};
+use crate::check;
 use crate::closure::Closure;
 use crate::liveness::{self, CfgBuilder, SolveBudget};
 use crate::module::{self, Callee, Module, PendingBody, ScanError};
@@ -211,7 +212,7 @@ pub fn validate(
     let mut reader = pending.body.get_operators_reader()?;
     while !reader.eof() {
         let (op, offset) = reader.read_with_offset()?;
-        validator.op(offset, &op)?;
+        check::operator(&mut validator, offset, &op)?;
     }
     reader.finish()?;
     Ok(validator.into_allocations())
@@ -293,7 +294,7 @@ pub fn build<'a>(
             );
         }
         builder.operator(op, offset, &validator, types);
-        validator.op(offset, &builder.ops[builder.ops.len() - 1])?;
+        check::operator(&mut validator, offset, &builder.ops[builder.ops.len() - 1])?;
     }
     reader.finish()?;
     let ir = builder.finish(locals, declared, results, admission, budget);
@@ -755,7 +756,7 @@ pub(crate) fn build_from_clean_body<'a>(
     while !reader.eof() {
         let (op, offset) = reader.read_with_offset()?;
         builder.operator(op, offset, &validator)?;
-        validator.op(offset, &builder.ops[builder.ops.len() - 1])?;
+        check::operator(&mut validator, offset, &builder.ops[builder.ops.len() - 1])?;
     }
     reader.finish()?;
     if builder.next_site != site_op_indices.len() {

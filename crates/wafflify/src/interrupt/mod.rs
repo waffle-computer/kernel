@@ -24,12 +24,13 @@ pub(crate) use growth::Growth;
 pub(crate) use sections::finalize_uninstrumented;
 
 use crate::MAX_INPUT_BYTES;
+use crate::check;
 use crate::functions::FunctionMap;
 use crate::hints::FunctionHints;
 use crate::rewind_map::RewindMapDraft;
 use alloc::string::String;
 use alloc::vec::Vec;
-use wasmparser::{BinaryReaderError, Validator, WasmFeatures};
+use wasmparser::{BinaryReaderError, WasmFeatures};
 
 /// The TypeScript rewriter revision this pass is equivalent to. A behavior change on either side
 /// is a new revision on both.
@@ -221,13 +222,13 @@ pub(crate) fn instrument_transformed(
     if options.interval == 0 || options.interval > MAX_INTERVAL {
         return Err(InterruptError::new("interval must be a positive i32"));
     }
-    validate(bytes).map_err(|reason| {
+    check::module(bytes, FEATURES).map_err(|reason| {
         InterruptError::new(alloc::format!(
             "original module is not valid WebAssembly: {reason}"
         ))
     })?;
     let (output, mut stats, functions) = sections::rewrite(bytes, options, hints, rewind_map)?;
-    validate(&output).map_err(|reason| {
+    check::module(&output, FEATURES).map_err(|reason| {
         InterruptError::new(alloc::format!(
             "rewritten module failed validation: {reason}"
         ))
@@ -239,10 +240,4 @@ pub(crate) fn instrument_transformed(
         stats,
         functions,
     })
-}
-
-fn validate(bytes: &[u8]) -> Result<(), BinaryReaderError> {
-    Validator::new_with_features(FEATURES)
-        .validate_all(bytes)
-        .map(|_| ())
 }
