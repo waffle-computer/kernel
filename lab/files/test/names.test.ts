@@ -122,6 +122,25 @@ test("a file with names in two directories is one file, whichever of them is in 
   expect(disk.names.evicted).toBeGreaterThan(5)
 })
 
+test("a file with two names in one directory stays as long as somebody has it open", () => {
+  const { store, disk } = mounted(new MemoryFile(), FEW)
+  for (const dir of ["/a", "/c"]) expect(store.mkdir(ROOT_INO, dir, 0o755)).toBe(0)
+  put(store, "/a/x", 1)
+  expect(store.link(ROOT_INO, "/a/x", ROOT_INO, "/a/y")).toBe(0)
+  const open = store.open(ROOT_INO, "/a/x", OpenFlag.WRITE, 0)
+  expect(open).toBeGreaterThan(0)
+  // With the table full of others, whatever nobody needs leaves.
+  for (let i = 0; i < 240; i++) put(store, `/c/${i}`, 3)
+  expect(store.sync()).toBe(0)
+  for (let i = 0; i < 240; i++) expect(store.unlink(ROOT_INO, `/c/${i}`)).toBe(0)
+  expect(store.sync()).toBe(0)
+  expect(store.write(open, new Uint8Array(100).fill(2), 0)).toBe(100)
+  store.close(open)
+  expect(look(store, "/a/y")).toBe(2)
+  expect(store.sync()).toBe(0)
+  isSound(store, disk)
+})
+
 test("a file that somebody knows by its row keeps it, and loses it when nobody does", () => {
   const { store, disk } = mounted(new MemoryFile(), FEW)
   for (const d of ["a", "b", "c"]) expect(store.mkdir(ROOT_INO, `/${d}`, 0o755)).toBe(0)

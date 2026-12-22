@@ -329,8 +329,9 @@ export class NameCache {
     const r = this.inode(child)
     if (w[e + D.DIRTY] !== 0 || child === keep) return false
     if (this.typeAt(r) === FileType.DIR) return this.isIdle(child) && (w[r + I.COUNT] === 0 || w[r + I.ABSENT] !== 0)
-    // The row stays, and must be found again when this name comes back.
-    if (w[r + I.NAMED]! > 1) return this.shared.has(fileAt(w, this.at, child))
+    // With a name in another directory the row stays, and must be found again when this name comes back. All its names can
+    // be in this one, too, so nobody may have it in use either way.
+    if (w[r + I.NAMED]! > 1 && !this.shared.has(fileAt(w, this.at, child))) return false
     return this.isIdle(child) && this.isSaved(r)
   }
   private isIdle(row: number): boolean {
