@@ -52,6 +52,18 @@ async function main(): Promise<Side[]> {
   } }]
 }
 
+const LIMIT_MS = 20_000
+/** A side that hangs loses this call and is not asked again. */
+const stuck = new Set<string>()
+async function limited(name: string, run: Run, args: string[]): Promise<number[]> {
+  if (stuck.has(name)) return []
+  const late = Bun.sleep(LIMIT_MS)
+  const list = await Promise.race([run(args), late])
+  if (list) return list
+  stuck.add(name)
+  throw new Error(`hangs in ${args}`)
+}
+
 const wanted = only ? only.split(",") : Object.keys(CALLS)
 const times = new Map<string, number[]>()
 let failed = 0
@@ -65,7 +77,7 @@ for (let round = 0; round < Number(rounds); round++) {
     for (const { name, run } of order) {
       const load = loadavg()[0]
       // The first run is not counted: it compiles.
-      const list = await run([call, String(count), "2", FILE]).then(() => run([call, String(count), String(batches), FILE])).catch((error: unknown) => {
+      const list = await limited(name, run, [call, String(count), "2", FILE]).then(() => limited(name, run, [call, String(count), String(batches), FILE])).catch((error: unknown) => {
         failed++
         console.log(engine, name, call, String(error).slice(0, 1500))
         return []
@@ -74,7 +86,8 @@ for (let round = 0; round < Number(rounds); round++) {
       appendFileSync(out, `${JSON.stringify({ at: new Date().toISOString(), engine, round, call, side: name, count, load, ms: list })}\n`)
     }
   }
-  for (const side of sides) await side.close()
+  for (const side of sides) await Promise.race([side.close(), Bun.sleep(5000)])
+  stuck.clear()
 }
 const at = (list: readonly number[], share: number): number => list.toSorted((a, b) => a - b)[Math.min(list.length - 1, Math.floor(list.length * share))] ?? NaN
 const names = Array.from(new Set(Array.from(times.keys(), (key) => key.split(" ")[1]!)))

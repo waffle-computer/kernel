@@ -138,6 +138,8 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
   ): Promise<number> {
     let result = first
     while (result === BLOCK) {
+      // The signal that ended it may have come before the call could note that it waits.
+      if (calls.gone(seat.proc)) throw LEAVE
       if (!calls.deliverable(seat.proc)) await wait(seat.proc)
       if (calls.gone(seat.proc)) throw LEAVE
       if (calls.deliverable(seat.proc) && !repeats(spec.restart, await handlers(seat)))
@@ -216,6 +218,8 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
   function finish(seat: Seat<P>, spec: BlockingImport, first: number, a: number, b: number, c: number, d: number): number {
     let result = first
     while (result === BLOCK) {
+      // As above.
+      if (calls.gone(seat.proc)) throw LEAVE
       if (!calls.deliverable(seat.proc)) park(seat.proc)
       if (calls.gone(seat.proc)) throw LEAVE
       if (calls.deliverable(seat.proc) && !repeats(spec.restart, handlers(seat)))
