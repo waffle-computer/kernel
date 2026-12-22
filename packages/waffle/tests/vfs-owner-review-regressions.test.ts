@@ -1891,7 +1891,7 @@ const { kernelWorkerClass, useKernelWorkerLocation } = await import(fixtureModul
 useKernelWorkerLocation();
 const fixtures = "file://" + fixtureModule;
 const { attachOpfsIoWorkerPort } = await import(new URL("../../vfs/diskfs/opfs-io-worker.ts", fixtures).href);
-const { FakeOpfsDirectory } = await import(new URL("./fake-opfs.ts", fixtures).href);
+const { FakeOpfsDirectory } = await import(new URL("../../../../tools/waffle-sim/origin/opfs.ts", fixtures).href);
 const { FakeLocks } = await import(new URL("../../../../tools/waffle-sim/origin/locks.ts", fixtures).href);
 const opfsRoot = new FakeOpfsDirectory();
 const locks = new FakeLocks();

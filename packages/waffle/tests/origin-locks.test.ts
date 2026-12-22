@@ -246,7 +246,7 @@ test("an abort after the callback ran changes nothing", async () => {
 test("whenQueued waits for a request that has to wait, and settles at once when one does", async () => {
   const locks = new FakeLocks()
   const queued = locks.whenQueued(NAME)
-  const holder = holdAs(locks, "holder")
+  holdAs(locks, "holder")
   await Promise.resolve()
   expect(Bun.peek.status(queued)).toBe("pending")
   holdAs(locks, "waiter")

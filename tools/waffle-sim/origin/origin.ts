@@ -1,6 +1,8 @@
 import { ChannelHub } from "./channels.ts"
 import { OriginLocalStorage } from "./local-storage.ts"
 import { FakeLocks } from "./locks.ts"
+import type { FakeOpfsHooks } from "./opfs-handles.ts"
+import { FakeOpfsDirectory } from "./opfs.ts"
 import { realmTasks, type OriginTasks } from "./tasks.ts"
 
 /**
@@ -14,21 +16,28 @@ export class Origin {
   locks: FakeLocks
   readonly channels: ChannelHub
   readonly localStorage = new OriginLocalStorage()
+  /** The site's files. Give each client a root handle of its own with `opfs.handle(client)`. */
+  readonly opfs: FakeOpfsDirectory
   /** Goes up each time the site's files are cleared. */
   filesVersion = 0
   /** The files clients hold open now. */
   readonly openFiles = new Set<ClientFiles>()
 
-  constructor(private readonly tasks: OriginTasks = realmTasks) {
+  constructor(
+    private readonly tasks: OriginTasks = realmTasks,
+    hooks: FakeOpfsHooks = {},
+  ) {
     this.locks = new FakeLocks(tasks)
     this.channels = new ChannelHub(tasks)
+    this.opfs = new FakeOpfsDirectory(hooks)
   }
 
   /** Clear the site's data under the open pages. */
   clearSiteData(): void {
     this.locks = new FakeLocks(this.tasks)
     this.localStorage.clear()
-    this.clearKeepingLocks()
+    this.opfs.clearBucket()
+    this.filesVersion++
   }
 
   /**
@@ -36,11 +45,15 @@ export class Origin {
    * and new pages still share their locks, and closing an old handle deletes nothing.
    */
   clearKeepingLocks(): void {
+    this.opfs.clearFiles()
     this.filesVersion++
   }
 }
 
-/** The site's files as one client, such as a runtime's Workers, found them when it started. */
+/**
+ * The site's files as one client found them when it started, for a stand-in such as a fake runtime
+ * that opens none in `opfs` itself.
+ */
 export class ClientFiles {
   /** The browser deleted these files under the client. */
   deleted = false
