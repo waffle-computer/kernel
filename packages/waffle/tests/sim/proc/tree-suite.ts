@@ -40,18 +40,17 @@ function planOf(depth: number): fc.Arbitrary<Plan> {
   return fc.record({ steps, reaps: fc.boolean(), code })
 }
 
-/** The first process always has something to do. */
-const plan: fc.Arbitrary<Plan> = fc
-  .tuple(planOf(DEPTH), spawnOf(planOf(DEPTH - 1)))
-  .map(([rest, first]) => ({ ...rest, steps: [first].concat(rest.steps) }))
-
 interface Scenario extends Interference {
+  /** What the first process does before the rest of its plan, so that it always has a child. */
+  readonly first: Step
   readonly plan: Plan
 }
 
-const input: fc.Arbitrary<Scenario> = fc
-  .tuple(plan, interference)
-  .map(([tree, rest]) => ({ plan: tree, ...rest }))
+const input: fc.Arbitrary<Scenario> = fc.record({
+  first: spawnOf(planOf(DEPTH - 1)),
+  plan: planOf(DEPTH),
+  ...interference,
+})
 
 /** A whole runtime whose one command starts processes that start, signal and wait for others. */
 export const treeSuite: Suite<Scenario> = {
@@ -103,9 +102,10 @@ export const treeSuite: Suite<Scenario> = {
     return {
       fingerprint: programs.fingerprint,
       run: (world, scenario) => {
-        const model = new TreeModel(scenario.plan, (witness) => world.sometimes(witness))
+        const plan = { ...scenario.plan, steps: [scenario.first].concat(scenario.plan.steps) }
+        const model = new TreeModel(plan, (witness) => world.sometimes(witness))
         const site = new CommandSite(world, programs, model, TreeCheck, TreeWitness)
-        return site.run({ [NAME]: ROOT, [PLAN]: JSON.stringify(scenario.plan) }, scenario)
+        return site.run({ [NAME]: ROOT, [PLAN]: JSON.stringify(plan) }, scenario)
       },
     }
   },

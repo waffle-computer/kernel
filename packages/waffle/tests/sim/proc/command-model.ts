@@ -1,16 +1,5 @@
 import type { ProcessExit } from "../../../proc/types.js"
 
-/** What the processes of a command told broke a promise. */
-export class BrokenPromise extends Error {
-  override readonly name = "BrokenPromise"
-  constructor(
-    readonly check: string,
-    message: string,
-  ) {
-    super(message)
-  }
-}
-
 /**
  * Knows from the plan alone what the processes of a command may do. It compares that with what they
  * told their terminal, and throws a `BrokenPromise` when the two do not fit.

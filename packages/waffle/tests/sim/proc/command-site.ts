@@ -1,7 +1,8 @@
 import { ProcessExitKind, Signal, type ProcessExit } from "../../../proc/types.js"
 import { Browser, fc, type World } from "../simulator.ts"
 import { Clock, type PageActor } from "./clock.ts"
-import { BrokenPromise, type CommandModel } from "./command-model.ts"
+import type { CommandModel } from "./command-model.ts"
+import { checkPromises } from "./promises.ts"
 import { RuntimeEnd } from "./runtime-end.ts"
 import type { RuntimePrograms } from "./runtime-programs.ts"
 
@@ -17,7 +18,7 @@ export interface Interference {
 }
 
 /** Most commands are left alone. */
-export const interference: fc.Arbitrary<Interference> = fc.record({
+export const interference = {
   signal: fc.option(
     fc.record({
       ms: fc.constantFrom(0, 10, 50, 200),
@@ -26,7 +27,7 @@ export const interference: fc.Arbitrary<Interference> = fc.record({
     { nil: undefined, freq: 2 },
   ),
   disposeAfterMs: fc.option(fc.constantFrom(0, 5, 20, 60, 200), { nil: undefined, freq: 3 }),
-})
+}
 
 export interface CommandChecks {
   /** The command ends as told, and after the last of its processes. */
@@ -115,11 +116,8 @@ export class CommandSite {
     this.linesRead = lines.length
   }
 
-  /** Report a promise that `read` finds broken, and that all the others hold. */
-  private check(read: () => void, detail: string): void {
-    const broken = brokenPromiseOf(read)
-    for (const check of Object.values(this.checks))
-      this.world.always(check, broken?.check !== check, broken?.message ?? "", detail)
+  private check(read: () => void, heard: string): void {
+    checkPromises(this.world, Object.values(this.checks), read, heard)
   }
 
   private async dispose(ended: Promise<unknown>): Promise<void> {
@@ -131,15 +129,5 @@ export class CommandSite {
     await this.readTerminal()
     await end.checkReports()
     await end.checkNothingLeft()
-  }
-}
-
-function brokenPromiseOf(read: () => void): BrokenPromise | undefined {
-  try {
-    read()
-    return undefined
-  } catch (error) {
-    if (error instanceof BrokenPromise) return error
-    throw error
   }
 }

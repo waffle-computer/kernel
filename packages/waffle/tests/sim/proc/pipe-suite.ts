@@ -40,9 +40,10 @@ interface Scenario extends Interference {
   readonly rounds: readonly PipeRound[]
 }
 
-const input: fc.Arbitrary<Scenario> = fc
-  .tuple(fc.array(round, { minLength: 1, maxLength: 3, size: "max" }), interference)
-  .map(([rounds, rest]) => ({ rounds, ...rest }))
+const input: fc.Arbitrary<Scenario> = fc.record({
+  rounds: fc.array(round, { minLength: 1, maxLength: 3, size: "max" }),
+  ...interference,
+})
 
 /** A whole runtime whose one command makes pipes, and starts processes that write and read them. */
 export const pipeSuite: Suite<Scenario> = {

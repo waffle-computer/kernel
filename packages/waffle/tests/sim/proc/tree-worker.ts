@@ -70,7 +70,8 @@ class PlannedProcess {
     const env = { [NAME]: child, [PLAN]: JSON.stringify(plan) }
     const pid = await this.calls.spawn(env, [], leads ? { pgroup: 0 } : {})
     this.children = this.children.concat({ name: child, pid, leads })
-    await this.tell({ told: Told.SPAWNED, child, pid })
+    const { client } = this.calls
+    await this.tell({ told: Told.SPAWNED, child, pid, group: client.getpgid(client.pid, pid) })
   }
 
   private async kill({ child: index, signal, group: wantsGroup }: Kill): Promise<void> {

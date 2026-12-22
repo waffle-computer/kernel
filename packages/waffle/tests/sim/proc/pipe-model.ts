@@ -1,7 +1,8 @@
 import { ProcessExitKind, type ProcessExit } from "../../../proc/types.js"
-import { BrokenPromise, type CommandModel } from "./command-model.ts"
+import type { CommandModel } from "./command-model.ts"
 import { PipeCheck, PipeWitness } from "./pipe-checks.ts"
 import { peerName, Role, Told, type Line, type PipeRound } from "./pipe-plan.ts"
+import { BrokenPromise } from "./promises.ts"
 
 type LineOf<T extends Line["told"]> = Extract<Line, { readonly told: T }>
 type WriterLine = LineOf<typeof Told.WROTE | typeof Told.BROKEN>
@@ -102,16 +103,18 @@ export class PipeModel implements CommandModel {
   }
 
   end(exit: ProcessExit | null | Error): void {
-    if (exit instanceof Error) throw new BrokenPromise(PipeCheck.END, `it failed: ${exit}`)
+    if (exit instanceof Error)
+      throw new BrokenPromise(PipeCheck.END, "the command failed", String(exit))
     const isOver = this.rounds.every((round) => round.isOver)
     const isTrue =
       exit?.kind === ProcessExitKind.EXITED ? isOver && exit.code === 0 : this.isSignalled
-    if (!isTrue) throw new BrokenPromise(PipeCheck.END, "the command ended otherwise")
+    if (!isTrue)
+      throw new BrokenPromise(PipeCheck.END, "the command ended otherwise", JSON.stringify(exit))
   }
 
   private peer(name: string): Peer<unknown> {
     const peer = this.rounds.flatMap(({ peers }) => peers).find((other) => other.name === name)
-    if (!peer) throw new BrokenPromise(PipeCheck.END, `nobody started ${name}`)
+    if (!peer) throw new BrokenPromise(PipeCheck.END, "nobody started the process", name)
     return peer
   }
 
@@ -123,7 +126,7 @@ export class PipeModel implements CommandModel {
     const round = this.roundOf(line.who)
     const writer = this.peer(line.who) as Writer
     if (line.told === Told.BROKEN && !round.canBreak() && !this.isSignalled)
-      throw new BrokenPromise(PipeCheck.BROKEN, `${line.who} has readers left`)
+      throw new BrokenPromise(PipeCheck.BROKEN, "a writer has readers left", line.who)
     if (line.told === Told.BROKEN) this.witnessBreak(round)
     writer.last = line
   }
@@ -137,9 +140,9 @@ export class PipeModel implements CommandModel {
   private readerLeaves(line: ReaderLine): void {
     const round = this.roundOf(line.who)
     if (line.told === Told.END_OF_FILE && !round.canEnd() && !this.isSignalled)
-      throw new BrokenPromise(PipeCheck.END_OF_FILE, `${line.who} has writers left`)
+      throw new BrokenPromise(PipeCheck.END_OF_FILE, "a reader has writers left", line.who)
     if (round.readers.length === 1 && !line.inOrder)
-      throw new BrokenPromise(PipeCheck.DATA, `${line.who} read bytes out of order`)
+      throw new BrokenPromise(PipeCheck.DATA, "bytes came out of order", line.who)
     this.peer(line.who).last = line
   }
 
@@ -148,7 +151,7 @@ export class PipeModel implements CommandModel {
     round.isOver = true
     const silent = round.peers.find((peer) => !isGone(peer))
     if (silent && !this.isSignalled)
-      throw new BrokenPromise(PipeCheck.END, `${silent.name} ended without a word`)
+      throw new BrokenPromise(PipeCheck.END, "a process ended without a word", silent.name)
     for (const [index, writer] of round.writers.entries()) this.compare(round, index, writer)
     this.witnessDelivery(round)
   }
@@ -157,12 +160,18 @@ export class PipeModel implements CommandModel {
     const { last, planned, name } = writer
     const delivered = round.delivered(index)
     if (delivered > (last?.bytes ?? planned))
-      throw new BrokenPromise(PipeCheck.DATA, `${name} never wrote all of ${delivered} bytes`)
+      throw new BrokenPromise(PipeCheck.DATA, "readers got more than was written", name)
     const isDrained = round.readers.some((reader) => reader.last?.told === Told.END_OF_FILE)
     // What a killed reader took is not known.
     const isKnown = round.readers.every((reader) => reader.last !== undefined)
+    // A signal for the whole command can end a reader at any time.
+    if (this.isSignalled) return
     if (last && isDrained && isKnown && delivered < last.bytes)
-      throw new BrokenPromise(PipeCheck.DATA, `${last.bytes - delivered} bytes of ${name} are lost`)
+      throw new BrokenPromise(
+        PipeCheck.DATA,
+        "bytes are lost",
+        `${name}: ${last.bytes - delivered}`,
+      )
   }
 
   private witnessDelivery({ readers, writers }: Round): void {

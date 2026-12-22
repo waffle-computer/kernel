@@ -60,7 +60,13 @@ export type Line = { readonly who: string } & (
       readonly parent: number
       readonly group: number
     }
-  | { readonly told: typeof Told.SPAWNED; readonly child: string; readonly pid: number }
+  | {
+      readonly told: typeof Told.SPAWNED
+      readonly child: string
+      readonly pid: number
+      /** The child's group, as its parent sees it. */
+      readonly group: number
+    }
   | {
       readonly told: typeof Told.WAITED
       readonly pid: number
