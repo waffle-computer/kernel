@@ -66,7 +66,7 @@ test("entropy comes from the seed, one stream per incarnation", async () => {
 
 test("a program that names an unlisted global fails to build", async () => {
   const unlisted = testProgram("unlisted-global")
-  await expect(unlisted).rejects.toThrow(new UnlistedGlobalError(["FinalizationRegistry", "fetch"]))
+  await expect(unlisted).rejects.toThrow(new UnlistedGlobalError(["EventSource", "fetch"]))
 })
 
 test("a program that imports from the host fails to build", async () => {
