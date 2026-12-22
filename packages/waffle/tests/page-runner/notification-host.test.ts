@@ -10,6 +10,7 @@ import { FakeDriver } from "./fake-driver.js"
 import { nativeMain } from "../../testing/page-runner/native.js"
 import { runPageSuite } from "../../testing/page-runner/suite-host.js"
 import { RUNNER_TMPDIR_LAYOUT, scratchTemplate } from "../../testing/browser-tmpdir.js"
+import { hangCaps } from "./suite-limits.js"
 
 function originalResult() {
   const terminationOrder = [
@@ -90,7 +91,7 @@ async function control(actual: unknown) {
       assets: {},
       resultPath: join(root, "result.json"),
       scratchRoot: root,
-      budgets: { hello: 500, heartbeat: 500, case: 600, group: 800, run: 6000 },
+      budgets: hangCaps,
     })
     expect(await Bun.file(join(root, "result.json")).json()).toEqual(result)
     expect(driver.stopCalls).toBe(1)

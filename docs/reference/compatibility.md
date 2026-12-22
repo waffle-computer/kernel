@@ -44,7 +44,7 @@ separately for prepared programs.
 
 The program release pipeline in
 [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) distributes
-versioned `waffle-program-release/4` catalogs and payloads under
+versioned `waffle-program-release/5` catalogs and payloads under
 `https://packages.waffleos.dev/v1/program-releases/<tag>/`. Pin the catalog SHA-256 and match
 `runtime.waffleHostInterface` and `wafflify.revision` against your `@waffle-os/runtime` version.
 See [program distribution](../adr/010-package-distribution.md) and
