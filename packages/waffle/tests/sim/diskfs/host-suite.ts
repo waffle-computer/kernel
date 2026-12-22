@@ -161,6 +161,17 @@ export const hostSuite: Suite<HostInput> = {
       replace: "void turn.complete().then((receipt) => notify?.(receipt)).catch(() => {})",
       caughtBy: DiskProperty.SYNC_LOST,
     },
+    {
+      // One refused save, and the kernel never tries again by itself.
+      name: "background-save-gives-up",
+      file: join(VFS, "worker", "host", "background-sync.ts"),
+      find: `if (state.firstDirtyAt === undefined) this.scheduleRetry(driver, state, this.clock.now())
+    }
+    this.dispatch`,
+      replace: `}
+    this.dispatch`,
+      caughtBy: BACKGROUND_SAVE,
+    },
   ],
   async prepare(mutant) {
     const kernel = await buildProgram<typeof kernelProgram>(KERNEL, mutant)

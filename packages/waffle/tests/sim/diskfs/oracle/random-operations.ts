@@ -111,13 +111,20 @@ export class RandomOperations {
         await volume.sync()
       }
       await driver.collectGarbage()
-      await this.reads.readAllPinned()
+      if (keepsPins) await this.reuseFreedRoom()
     })
   }
 
   /** Fill the volume with a few files of `byteLength`. False when it had no room for one. */
   fill(byteLength: number): Promise<boolean> {
     return this.attempt(() => this.publications.fill(byteLength))
+  }
+
+  /** New files take the room of the deleted ones, but never that of what is still being read. */
+  private async reuseFreedRoom(): Promise<void> {
+    await this.attempt(() => this.addLargeFile())
+    await this.target.volume.sync()
+    await this.reads.readAllPinned()
   }
 
   private async addLargeFile(): Promise<void> {

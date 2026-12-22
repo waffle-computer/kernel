@@ -11,7 +11,7 @@ import { suites } from "./suites.ts"
 const MAIN = join(import.meta.dir, "main.ts")
 /** The rarest state shows in one of seven seeds, so a change to the kernel cannot easily lose it. */
 const SEEDS = Array.from({ length: 40 }, (_, seed) => BigInt(seed))
-/** The defect that is hardest to find shows in one of three seeds. */
+/** The defect that is hardest to find shows in one of five seeds. */
 const MUTANT_SEEDS = SEEDS.slice(0, 16)
 /** Seeds run once more, in other processes and behind fewer seeds. */
 const REPEATED_SEEDS = SEEDS.slice(-9)

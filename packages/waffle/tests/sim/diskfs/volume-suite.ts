@@ -19,7 +19,7 @@ import type * as volumeProgram from "./volume-program.ts"
 type Volume = Actor<typeof volumeProgram>
 
 const PROGRAM = join(import.meta.dir, "volume-program.ts")
-const COMMIT = join(import.meta.dir, "..", "..", "..", "vfs", "diskfs", "commit", "commit-root.ts")
+const DISKFS = join(import.meta.dir, "..", "..", "..", "vfs", "diskfs")
 
 /** A volume on a disk without faults is saved and closed well within this. */
 const SETTLE_MS = 60_000
@@ -59,10 +59,30 @@ export const volumeSuite: Suite<VolumeInput> = {
   mutants: [
     {
       name: "early-sync",
-      file: COMMIT,
+      file: join(DISKFS, "commit", "commit-root.ts"),
       find: "return { kind: SyncStepKind.JOIN, epoch: (await host.startCommit()).epoch }",
       replace: "return { kind: SyncStepKind.DONE, receipt: (await host.startCommit()).receipt }",
       caughtBy: DiskProperty.SYNC_LOST,
+    },
+    {
+      // A refused commit takes every change since the last one back, though all were answered.
+      name: "refused-commit-drops-changes",
+      file: join(DISKFS, "engine.ts"),
+      find: `return barrier
+    } catch (error) {
+      this.rollbackIfFaulted()`,
+      replace: `return barrier
+    } catch (error) {
+      this.rollbackToCommitted()`,
+      caughtBy: DiskProperty.LIVE_READS,
+    },
+    {
+      // Nothing can be deleted once the site is full.
+      name: "reserve-never-lent",
+      file: join(DISKFS, "commit", "commit-room.ts"),
+      find: "      if (!loan) throw error\n",
+      replace: "      throw error\n",
+      caughtBy: DiskProperty.ALLOCATION,
     },
   ],
   async prepare(mutant) {
