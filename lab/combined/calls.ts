@@ -40,6 +40,12 @@ export enum Device {
   TTY = 0x500,
 }
 const TERMINAL_RDEV = 0x8800
+/** What `st_dev` says. Numbers of files and of pipes have nothing to do with each other, and programs compare them. */
+enum FileSystem {
+  FILES = 1,
+  PIPES = 2,
+  TERMINALS = 3,
+}
 enum Ioctl {
   TCGETS = 0x5401,
   TCSETS = 0x5402,
@@ -313,7 +319,7 @@ export class CombinedCalls implements Calls<Task> {
   private fill(out: Stat): number {
     const { found } = this
     const device = found.type === FileType.CHAR
-    out.dev = 1
+    out.dev = FileSystem.FILES
     out.ino = found.ino
     out.type = found.type
     out.fifo = false
@@ -335,7 +341,7 @@ export class CombinedCalls implements Calls<Task> {
     const object = kernel.fileWord(file, F.Object)
     if (isStored(kind)) return files.fstat(object, this.found) || this.fill(out)
     const pipe = kind !== FileKind.Terminal
-    out.dev = 1
+    out.dev = pipe ? FileSystem.PIPES : FileSystem.TERMINALS
     out.ino = 1 + file
     out.type = pipe ? FT_UNKNOWN : FT_CHAR
     out.fifo = pipe

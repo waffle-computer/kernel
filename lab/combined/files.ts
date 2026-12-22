@@ -5,7 +5,7 @@
 import { BLOCK } from "../abi/calls.ts"
 import { Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
 import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LOAD_NAMES, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
-import { SharedStore, stepPages } from "../files/src/shared/shared-store.ts"
+import { SharedStore, SIZE_MOST, stepPages } from "../files/src/shared/shared-store.ts"
 import { Condemned, type Handles } from "./kernel/kernel.ts"
 import { MAX_FILES, MAX_PROCS } from "./kernel/layout.ts"
 
@@ -305,16 +305,18 @@ export class Files extends SharedStore implements Handles {
     const size = inside.f[(r + I.SIZE) >> 1]!
     const place = position === AT_POSITION ? inside.f[(h + H.POSITION) >> 1]! : position
     const start = (this.w[h + H.FLAGS]! & OpenFlag.APPEND) !== 0 ? size : place
+    if (start >= SIZE_MOST) return inside.abort(-Errno.FBIG)
+    const taken = start + from.length > SIZE_MOST ? from.subarray(0, SIZE_MOST - start) : from
     inside.openInode(r)
-    const errno = (start > size ? inside.clearPastEnd(ino, size, start) : 0) || inside.copyIn(ino, from, start, size)
+    const errno = (start > size ? inside.clearPastEnd(ino, size, start) : 0) || inside.copyIn(ino, taken, start, size)
     if (errno !== 0) return inside.abort(errno)
     inside.freeReplaced()
-    if (start + from.length > size) inside.setFloat(r + I.SIZE, start + from.length)
-    if (position === AT_POSITION) inside.setFloat(h + H.POSITION, start + from.length)
+    if (start + taken.length > size) inside.setFloat(r + I.SIZE, start + taken.length)
+    if (position === AT_POSITION) inside.setFloat(h + H.POSITION, start + taken.length)
     inside.takeTime()
     inside.touch(ino)
     inside.end()
-    return from.length
+    return taken.length
   }
 
   // ---- Names and nodes ----

@@ -4,10 +4,11 @@
 import { readAnyExec } from "../abi/exec-json.ts"
 import { type BlockingImport, Jspi, jspiPlacement, NO_DEADLINE, parkPlacement, Restart, type Seat } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { Guest, SignalMode, writeByteString } from "../abi/wire.ts"
+import { Stat } from "../abi/calls.ts"
+import { Access, Guest, SignalMode, writeByteString } from "../abi/wire.ts"
 import { Head, LOCK_OWNER, LOCK_WAITERS } from "../files/src/shared/layout.ts"
-import { SharedStore } from "../files/src/shared/shared-store.ts"
-import { OpenFlag, ROOT_INO } from "../files/src/store.ts"
+import { SharedStore, SIZE_MOST } from "../files/src/shared/shared-store.ts"
+import { Errno as StoreErrno, OpenFlag, ROOT_INO } from "../files/src/store.ts"
 import { boot } from "./check.ts"
 import { sh } from "./driver.ts"
 import { Files } from "./files.ts"
@@ -136,6 +137,22 @@ const { calls, kernel } = host
   files.chown(ROOT_INO, "/tmp/of-group-3", 0, 3)
   results["a file that is cut by its name keeps its own bytes"] = cut("/tmp/of-group-3", 3) === "own"
   results["and a program of the system image keeps the program's"] = cut("/usr/bin/clear", 4) === "\0asm"
+}
+{
+  const { files } = calls
+  const task = new Task(kernel.createHost(0), 0)
+  const [stored, piped] = [new Stat(), new Stat()]
+  calls.fstat(task, calls.open(task, 0, "/tmp/of-group-3", true, 0, Access.READ, 0, 0), stored)
+  calls.fstat(task, (kernel.pipe(task.slot, false) as readonly [number, number])[0], piped)
+  results["a pipe is on another device than a file, which can have the same number"] = piped.dev !== stored.dev
+
+  const handle = files.open(ROOT_INO, "/tmp/large", OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ, 0o644)
+  files.truncate(handle, SIZE_MOST - 3)
+  files.setAppend(handle, true)
+  const written = [files.writeNext(handle, new Uint8Array(5)), files.writeNext(handle, new Uint8Array(5))]
+  results["a write stops where the longest file ends, and the next one says so"] = written[0] === 3 && written[1] === -StoreErrno.FBIG && files.size(handle) === SIZE_MOST
+  files.close(handle)
+  files.unlink(ROOT_INO, "/tmp/large")
 }
 {
   // `cp -p` and `tar` give a new program the date of the old one.
