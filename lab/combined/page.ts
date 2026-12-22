@@ -24,6 +24,11 @@ export interface SystemOptions {
   /** The name of an OPFS volume. Without one, files are only in memory. */
   readonly volume?: string
   readonly checkpointAt?: number
+  /**
+   * Gives a disk Worker that has mounted the volume, and that touched the tables only after it saw `setup.pageLock` taken.
+   * Without it, one is started that waits for the volume by itself.
+   */
+  readonly startDisk?: (setup: DiskSetup) => Promise<Worker>
   /** Longest sleep of the disk Worker without a break, 0 for no breaks. */
   readonly diskNapMs?: number
   /** How many Workers may run programs, and how many start at once. */
@@ -307,8 +312,10 @@ async function openFiles(memory: WebAssembly.Memory, at: Layout, options: System
     SharedStore.format(bufferOf(memory), at, false)
     return undefined
   }
+  const setup: DiskSetup = { memory, at, name: volume, pageLock: pageLock.name, checkpointAt, napMs: diskNapMs }
+  if (options.startDisk) return options.startDisk(setup)
   let disk: Worker | undefined
-  while (!disk) disk = await startDisk({ memory, at, name: volume, pageLock: pageLock.name, checkpointAt, napMs: diskNapMs }, pageLock)
+  while (!disk) disk = await startDisk(setup, pageLock)
   return disk
 }
 /** Undefined when it has to be tried again, because this page had just lost its lock. */
