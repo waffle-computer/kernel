@@ -9,7 +9,7 @@ import {
 } from "./disk-steps.js"
 import { TestVolume } from "./harness.js"
 import { DiskHistory } from "./history.js"
-import type { Violation } from "./properties.js"
+import { DISK_PROMISES, type Violation } from "./properties.js"
 import { RandomOperations } from "./random-operations.js"
 import { StepDisk, type SurvivingWrites } from "./step-disk.js"
 
@@ -20,11 +20,13 @@ const LIFE_SEEDS = 1_000_000
 
 const READS: ReadonlySet<DiskStep["kind"]> = new Set([DiskStepKind.READ, DiskStepKind.READ_META])
 
-export interface CrashFinding extends Violation {
+interface CrashFinding extends Violation {
   readonly seed: number
   /** Which disk step of the run the crash was at. */
   readonly step: number
   readonly at: string
+  /** What should have held. */
+  readonly promise: string
 }
 
 export interface CrashRun {
@@ -105,7 +107,8 @@ class CrashEverywhere implements DiskSteps {
   report(at: string, violations: CrashCheck["violations"]): void {
     const { seed } = this.options
     for (const violation of violations) {
-      this.findings.push({ ...violation, seed, step: this.steps, at })
+      const promise = DISK_PROMISES[violation.property].holds
+      this.findings.push({ ...violation, seed, step: this.steps, at, promise })
     }
   }
 }
