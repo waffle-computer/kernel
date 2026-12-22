@@ -25,7 +25,7 @@ export async function startIdlePage(): Promise<readonly string[]> {
 }
 
 const PAGES = 3
-/** One object of each page that is gone. It lives as long as anything keeps that page. */
+/** The `Object` constructor of each page that is gone. A page holds its own for as long as it lives. */
 const gone: WeakRef<object>[] = []
 
 /** Runs `startIdlePage` in the frame's own realm. */
@@ -54,7 +54,7 @@ export async function leaveIdlePages(): Promise<readonly string[]> {
     await loaded
     errors.push(...(await startIn(frame)))
     const realm = frame.contentWindow as Window & typeof globalThis
-    gone.push(new WeakRef(new realm.Object()))
+    gone.push(new WeakRef(realm.Object))
     frame.remove()
   }
   return errors
