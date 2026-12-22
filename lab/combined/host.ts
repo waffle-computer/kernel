@@ -207,6 +207,10 @@ export abstract class Host implements Lifecycle {
     if (!image) this.references.set(program, (image = this.make(program)))
     return image
   }
+  /** An instance that no slot knows. For measurements. */
+  untracked(program: Program): Image {
+    return this.make(program)
+  }
   private make(program: Program): Image {
     return instantiate(program, makePlace(program, this.calls, this.placement), this.entrance)
   }
