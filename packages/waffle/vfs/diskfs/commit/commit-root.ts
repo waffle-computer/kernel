@@ -113,7 +113,6 @@ export async function writeDiskfsCommitEpoch(
     btree: input.btree,
     existingExtentsRoot: input.roots.extents,
     existingFreeRoot: input.roots.freeIntervals,
-    excludeExtents: input.blocks.excludedExtents,
     reuseFirst: input.reuseFirst,
     maxBlocks: input.maxBlocks,
     pendingGcFree: input.pendingGcFree,

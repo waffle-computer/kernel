@@ -212,11 +212,7 @@ export class CommitRoom {
     }
   }
 
-  /**
-   * A collection only frees space, so its commits may use all there is. Compaction commits here too
-   * and adds blocks before it frees any, but nothing calls it. It has to ask for room once something
-   * does.
-   */
+  /** A collection only frees space, so its commits may use all there is. */
   async commitCollection(attempt: CommitAttempt): Promise<CommitBarrier> {
     try {
       return await attempt(false)
