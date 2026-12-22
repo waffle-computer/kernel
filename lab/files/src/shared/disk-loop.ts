@@ -91,15 +91,20 @@ class DiskLoop {
         await this.openAgain()
         await this.commit()
       }
-      await this.settleDoubt()
-      if (Atomics.load(w, Head.DISK_HOLD) === DiskHold.LET_GO) await this.letGo()
-      else await this.work(wake)
+      if (!file.isLost) await this.settleDoubt()
+      // Else the next turn opens it again. Until then nothing can be read, and that is no place's fault.
+      if (!file.isLost) await this.workOrLetGo(wake)
     } catch (error) {
       // The next turn opens the file again. Whoever waits goes on waiting.
       if (!(error instanceof HandleLost)) throw error
     }
     this.losses = file.isLost ? this.losses + 1 : 0
     if (this.losses > LOSSES_MOST) throw new MountOver(FileState.BROKEN, "the volume's file ends again and again")
+  }
+
+  private async workOrLetGo(wake: number): Promise<void> {
+    if (Atomics.load(this.job.w, Head.DISK_HOLD) === DiskHold.LET_GO) await this.letGo()
+    else await this.work(wake)
   }
 
   /** Do what is due, or sleep. */

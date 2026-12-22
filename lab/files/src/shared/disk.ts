@@ -388,7 +388,7 @@ export class SharedDisk {
   /** The same for a store in this Worker, as the tests have it. */
   readonly loader: PageLoader = {
     load: (ino, first, count) => this.load(ino, first, count),
-    names: (directory) => this.bringWithRoom(directory, LOAD_NAMES, 0),
+    names: (directory) => this.withRoom(LOAD_NAMES, () => this.bring(directory, LOAD_NAMES, 0)),
   }
   private bring(ino: number, first: number, count: number): number {
     const errno = first === LOAD_NAMES ? this.names.bring(ino) : this.load(ino, first, count)
@@ -398,11 +398,11 @@ export class SharedDisk {
   }
 
   /** What is not saved yet cannot leave memory. When all is like that, save it first: a read must not fail for lack of room. */
-  private bringWithRoom(ino: number, first: number, count: number): number {
-    const errno = this.bring(ino, first, count)
+  private withRoom(first: number, bring: () => number): number {
+    const errno = bring()
     if (errno !== -Errno.NOSPC) return errno
     this.save()
-    const again = this.bring(ino, first, count)
+    const again = bring()
     return again === -Errno.NOSPC && first === LOAD_NAMES ? -Errno.NOMEM : again
   }
 
@@ -432,11 +432,17 @@ export class SharedDisk {
   /** The request at which the file ended last. */
   private endedAt: readonly number[] = []
   private loadFor(at: number, mayCommit: boolean): number {
+    const bring = (): number => this.bringFor(at)
+    return mayCommit ? this.withRoom(this.w[at + LoadField.FIRST]!, bring) : bring()
+  }
+  private bringFor(at: number): number {
     const w = this.w
     const [ino, first, count] = [w[at + LoadField.INODE]!, w[at + LoadField.FIRST]!, w[at + LoadField.COUNT]!]
     const isAgain = [at, ino, first].every((word, i) => word === this.endedAt[i])
+    // Throws when the file has ended before, as by the commit that was to make room. That says nothing about this place.
+    this.space.file.getSize()
     try {
-      const errno = mayCommit ? this.bringWithRoom(ino, first, count) : this.bring(ino, first, count)
+      const errno = this.bring(ino, first, count)
       // This place can be read. If the file ends here once more, that is another story.
       if (isAgain) this.endedAt = []
       return errno

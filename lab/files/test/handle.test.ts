@@ -426,6 +426,58 @@ test("a place that could be read after all is not given up when the file ends th
   expect(how).toBe(FINISHED)
 })
 
+test("a file that ends again and again while it is saved is no error for whoever waits for a page of it", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store, w } = system
+    const { row } = yield* bad(system)
+    const load = Head.LOADS + 1 * LoadField.WORDS
+    let failures = 0
+    file.failsAt = () => {
+      if (failures === 0) w.set([row, 0, 1], load + LoadField.INODE)
+      if (failures === 0) Atomics.store(w, load + LoadField.STATE, LoadState.ASKED)
+      return failures++ < 3
+    }
+    put(store, "/late", 5)
+    yield* sync(system)
+    while (w[load + LoadField.STATE] === LoadState.ASKED) yield
+    expect(w[load + LoadField.ERRNO]).toBe(0)
+    expect(file.reopened).toBe(3)
+  })
+  expect(how).toBe(FINISHED)
+})
+
+test("a file that ends in the commit that makes room for a page says nothing about that page", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store, disk, w } = system
+    const { ino, row } = yield* bad(system)
+    const page = new Uint8Array(PAGE).fill(6)
+    for (let i = 0, isRoom = true; isRoom; i++) {
+      const h = store.open(ROOT_INO, `/unsaved${i}`, NEW, 0o644)
+      isRoom = store.write(h, page, 0) === PAGE
+      store.close(h)
+    }
+    // Somebody else has the few that a program must leave.
+    w[Head.PAGE_FREE] = 0
+    w[Head.PAGE_HIGH] = SIZES.pages
+    w[Head.PAGES_LEFT] = 0
+    // The commit's first write, before the page can come in the middle of it.
+    file.write = (from, options) => {
+      file.write = EndingFile.prototype.write
+      file.isLost = true
+      return file.write(from, options)
+    }
+    // And then this place ends it once by itself.
+    file.onReopen = () => {
+      if (file.reopened === 0) [file.unreadable, file.unreadableTimes] = [disk.index.blockOf(ino, 0) * PAGE, 1]
+    }
+    yield* ask(system, row, 0)
+    expect(file.reopened).toBe(2)
+  })
+  expect(how).toBe(FINISHED)
+})
+
 test("the last save before the file is given up does not wait for the browser, which may wait for the page", async () => {
   const file = new EndingFile(new MemoryFile())
   file.isCurrent = () => new Promise(() => {})
