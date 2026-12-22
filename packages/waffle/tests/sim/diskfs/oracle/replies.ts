@@ -1,8 +1,12 @@
 import { bytesEqual } from "../../../../vfs/bytes.js"
+import { Errno } from "../../../../vfs/errno.js"
 import { MutationKind, type PreparedMutation } from "../../../../vfs/types.js"
+import { compareFacts, type NodeFacts } from "./logical-tree.js"
 import { ImpossibleOperation, type VolumeModel } from "./model.js"
 import {
   OperationKind,
+  nameOfOperation,
+  type AnswerDetails,
   type DiskOperation,
   type OperationReply,
   type PublicOperation,
@@ -27,6 +31,28 @@ export function malformedReply(
   return undefined
 }
 
+/** What is wrong with the answer to a change that met the state `before`. */
+export function wrongChange(
+  operation: DiskOperation,
+  reply: OperationReply,
+  before: VolumeModel,
+): string | undefined {
+  const after = before.clone()
+  try {
+    after.apply(operation, reply.mutationSeq, reply)
+  } catch (error) {
+    if (error instanceof ImpossibleOperation) return error.message
+    throw error
+  }
+  const { details } = reply
+  if (!details) return undefined
+  const expected =
+    operation.kind === OperationKind.MUTATION
+      ? detailsOfMutation(operation.tx, details, { ino: reply.ino, before, after })
+      : detailsOfPublication(operation, reply, after)
+  return wrongDetails(nameOfOperation(operation), expected, details)
+}
+
 /** Why `operation` must have changed something, or undefined when `state` could stay as it was. */
 export function lostChange(
   operation: DiskOperation,
@@ -37,8 +63,17 @@ export function lostChange(
   const { tx } = operation
   const subject = subjectOfNoOp(tx, state)
   if (!subject) return `a ${tx.kind} was answered as if it changed nothing`
-  if (subject.ino === undefined || subject.ino === reply.ino) return undefined
-  return `a ${tx.kind} that changed nothing named inode ${reply.ino}, not ${subject.ino}`
+  const { ino } = subject
+  if (ino !== undefined && ino !== reply.ino) {
+    return `a ${tx.kind} that changed nothing named inode ${reply.ino}, not ${ino}`
+  }
+  if (!reply.details) return undefined
+  if (tx.kind === MutationKind.UNLINK) {
+    return wrongDetails(tx.kind, { removed: false }, reply.details)
+  }
+  // Nothing is known of an inode whose own creation was never answered.
+  if (ino === undefined) return undefined
+  return wrongDetails(tx.kind, { inode: state.facts(ino) }, reply.details)
 }
 
 /** The inode a change that does nothing is about. Undefined for a change that does something. */
@@ -46,6 +81,9 @@ function subjectOfNoOp(
   tx: PreparedMutation,
   state: VolumeModel,
 ): { readonly ino?: bigint } | undefined {
+  const errno = state.errnoOf({ kind: OperationKind.MUTATION, tx })
+  // A sealed directory or file refuses before it looks whether there is anything to do.
+  if (errno === Errno.EPERM) return undefined
   switch (tx.kind) {
     case MutationKind.CREATE:
       return tx.exclusive ? undefined : state.lookUp(tx.parent, tx.name)
@@ -64,7 +102,7 @@ function subjectOfNoOp(
       return tx.exchange && !isSameName ? undefined : from
     }
     case MutationKind.WRITE:
-      return tx.bytes.byteLength === 0 ? { ino: tx.inode } : undefined
+      return tx.bytes.byteLength === 0 && errno === undefined ? { ino: tx.inode } : undefined
     // These leave new versions or times behind even when they set what was there.
     case MutationKind.SYMLINK:
     case MutationKind.REPLACE_SYMLINK:
@@ -90,14 +128,20 @@ function lostPublication(
     return `a ${kind} got the answer of another request with the ID ${opId}`
   }
   const { mutationSeq, targetIno = reply.ino } = receipt
-  if (mutationSeq === reply.mutationSeq && targetIno === reply.ino) return undefined
-  const answer = `change ${reply.mutationSeq} of inode ${reply.ino}`
-  return `${opId} was answered again as ${answer}, not ${mutationSeq} of ${targetIno}`
+  if (mutationSeq !== reply.mutationSeq || targetIno !== reply.ino) {
+    const answer = `change ${reply.mutationSeq} of inode ${reply.ino}`
+    return `${opId} was answered again as ${answer}, not ${mutationSeq} of ${targetIno}`
+  }
+  const inode = reply.details?.inode
+  // The file may have changed since, and is then left out of the answer.
+  if (!inode || targetIno === undefined) return undefined
+  return wrongDetails(kind, { inode: state.facts(targetIno) }, { inode })
 }
 
 /** Whether both ask for the same thing, so that one receipt can stand for both. */
 export function isSameRequest(a: PublicOperation, b: PublicOperation): boolean {
   if (a.parent !== b.parent || !bytesEqual(a.name, b.name)) return false
+  if (Boolean(a.exclusive) !== Boolean(b.exclusive)) return false
   if (a.kind === OperationKind.INSTALL_FILE && b.kind === a.kind) {
     const isSameFile = a.mode === b.mode && a.uid === b.uid && a.gid === b.gid
     return isSameFile && bytesEqual(a.bytes, b.bytes)
@@ -112,37 +156,119 @@ export function isSameRequest(a: PublicOperation, b: PublicOperation): boolean {
   return a.kind === b.kind
 }
 
-/** Why a volume in `state` may refuse `operation`. Undefined when nothing stands in its way. */
-export function reasonToRefuse(operation: DiskOperation, state: VolumeModel): string | undefined {
-  // These stand in the way of a change even when it would do nothing.
-  for (const ino of inodesOf(operation)) {
-    const inode = state.named(ino)
-    if (!inode) return `inode ${ino} is gone`
-    if (inode.sealed) return `inode ${ino} is sealed`
-  }
-  if (operation.kind === OperationKind.MUTATION && subjectOfNoOp(operation.tx, state)) {
-    return undefined
-  }
-  if (operation.kind === OperationKind.REPLACE_CONTENT) {
-    if (state.lookUp(operation.parent, operation.name)?.sealed) return "the file is sealed"
-  }
-  // The model still has a file that lost its last name, for whoever holds it open.
-  if (operation.kind === OperationKind.MUTATION && operation.tx.kind === MutationKind.LINK) {
-    if (!state.named(operation.tx.targetIno)) return "the file to link is gone"
-  }
-  try {
-    state.clone().apply(operation, 0n)
-    return undefined
-  } catch (error) {
-    if (error instanceof ImpossibleOperation) return error.message
-    throw error
+/**
+ * Whether a volume in `state` may refuse `operation` with `errno`. `saved` is the last change
+ * that was on the disk when it was asked.
+ */
+export function mayRefuse(
+  operation: DiskOperation,
+  errno: number,
+  state: VolumeModel,
+  saved: bigint,
+): boolean {
+  if (errno === Errno.EINVAL && isConflict(operation, state, saved)) return true
+  // The model still has a file that lost its last name, since a program may hold it open.
+  if (errno === Errno.ENOENT && inodesOf(operation).some((ino) => !state.named(ino))) return true
+  if (operation.kind === OperationKind.MUTATION && subjectOfNoOp(operation.tx, state)) return false
+  return state.errnoOf(operation) === errno
+}
+
+/** Whether the ID of `operation` already stands for something that is not answered again. */
+function isConflict(operation: DiskOperation, state: VolumeModel, saved: bigint): boolean {
+  if (operation.kind === OperationKind.MUTATION || operation.opId === undefined) return false
+  const receipt = state.receiptOf(operation.opId)
+  if (!receipt) return false
+  if (!isSameRequest(receipt.request, operation)) return true
+  switch (operation.kind) {
+    // The answer to a new file is only given again from the disk.
+    case OperationKind.INSTALL_FILE:
+      return receipt.mutationSeq > saved
+    case OperationKind.REPLACE_CONTENT:
+    case OperationKind.INSTALL_SYMLINK:
+      return false
+    case OperationKind.PUBLISH_TREE:
+    case OperationKind.UNPUBLISH_TREE:
+      return true
   }
 }
 
-/** The inodes that have to exist and must not be sealed. */
+/** The inodes that have to exist. */
 function inodesOf(operation: DiskOperation): readonly bigint[] {
   if (operation.kind !== OperationKind.MUTATION) return [operation.parent]
   const { tx } = operation
   if (tx.kind === MutationKind.RENAME) return [tx.fromParent, tx.toParent]
+  if (tx.kind === MutationKind.LINK) return [tx.parent, tx.targetIno]
   return "parent" in tx ? [tx.parent] : [tx.inode]
+}
+
+/** One change of an inode, and the volume on both sides of it. */
+interface Change {
+  readonly ino: bigint | undefined
+  readonly before: VolumeModel
+  readonly after: VolumeModel
+}
+
+function detailsOfMutation(
+  tx: PreparedMutation,
+  given: AnswerDetails,
+  { ino, before, after }: Change,
+): AnswerDetails {
+  const inode = ino === undefined ? undefined : after.facts(ino)
+  // Nothing is known of an inode whose own creation was never answered.
+  const displaced = (parent: bigint, name: Uint8Array): NodeFacts | undefined => {
+    const view = before.lookUp(parent, name)
+    if (view && view.ino === undefined) return given.replaced ?? given.exchanged
+    return view && after.facts(view.ino!)
+  }
+  switch (tx.kind) {
+    case MutationKind.UNLINK:
+    case MutationKind.RMDIR:
+      return { inode, removed: true }
+    case MutationKind.REPLACE_SYMLINK:
+      return { inode, replaced: displaced(tx.parent, tx.name) }
+    case MutationKind.RENAME: {
+      const other = displaced(tx.toParent, tx.toName)
+      return tx.exchange ? { inode, exchanged: other } : { inode, replaced: other }
+    }
+    case MutationKind.WRITE: {
+      const start = tx.append ? BigInt(before.facts(tx.inode)?.size ?? 0) : tx.offset
+      return { inode, newOffset: start + BigInt(tx.bytes.byteLength) }
+    }
+    case MutationKind.CREATE:
+    case MutationKind.SYMLINK:
+    case MutationKind.LINK:
+    case MutationKind.TRUNCATE:
+    case MutationKind.CHMOD:
+    case MutationKind.SET_TIMES:
+      return { inode }
+  }
+}
+
+function detailsOfPublication(
+  { kind }: PublicOperation,
+  { ino }: OperationReply,
+  after: VolumeModel,
+): AnswerDetails {
+  if (kind === OperationKind.UNPUBLISH_TREE || ino === undefined) return {}
+  return { inode: after.facts(ino) }
+}
+
+function wrongDetails(
+  name: string,
+  expected: AnswerDetails,
+  given: AnswerDetails,
+): string | undefined {
+  for (const field of ["inode", "replaced", "exchanged"] as const) {
+    const [want, have] = [expected[field], given[field]]
+    if (!want !== !have) {
+      return `a ${name} answered ${have ? "an" : "no"} ${field} without cause`
+    }
+    const problem = want && have && compareFacts(want, have)
+    if (problem) return `the ${field} that a ${name} answered is wrong: ${problem}`
+  }
+  for (const field of ["removed", "newOffset"] as const) {
+    if (expected[field] === given[field]) continue
+    return `a ${name} answered ${field} ${given[field]}, not ${expected[field]}`
+  }
+  return undefined
 }

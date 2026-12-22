@@ -11,7 +11,6 @@ import {
 } from "../../../../vfs/types.js"
 import { nameOf, type TestVolume } from "./harness.js"
 import type { LogicalTree } from "./logical-tree.js"
-import { readEntries } from "./recorded-volume.js"
 
 /** Answers a number below its argument. */
 export type Choose = (below: number) => number
@@ -81,7 +80,7 @@ export class RandomOperations {
         [1, () => this.replaceSymlink()],
         [1, () => this.useTree()],
         [2, () => this.holdOpen()],
-        [1, () => this.target.driver.collectGarbage({ minTailTruncateBlocks: 1 })],
+        [1, () => this.target.volume.collectGarbage({ minTailTruncateBlocks: 1 })],
         [5, () => this.target.volume.sync()],
       ]),
     )
@@ -110,14 +109,14 @@ export class RandomOperations {
         await this.apply({ kind: MutationKind.CHMOD, inode: ROOT_INODE, mode })
         await volume.sync()
       }
-      await driver.collectGarbage()
+      await volume.collectGarbage()
     })
   }
 
   private async unlinkAll(): Promise<void> {
     const directories = [ROOT_INODE]
     for (const parent of directories) {
-      for (const { name, ino, kind } of await readEntries(this.target.driver, parent)) {
+      for (const { name, ino, kind } of await this.target.volume.list(parent)) {
         if (kind === NodeKinds.DIRECTORY) directories.push(ino)
         // Another operation may have taken the name, and a sealed tree keeps its files.
         else await this.attempt(() => this.apply({ kind: MutationKind.UNLINK, parent, name }))
@@ -125,15 +124,13 @@ export class RandomOperations {
     }
   }
 
+  /** Every request goes through the recorded volume, which judges what it is refused with. */
   private async attempt(work: () => Promise<unknown>): Promise<boolean> {
-    const { history } = this.target.volume
-    const faultsBefore = history.faultCountAtSave
     try {
       await work()
       return true
     } catch (error) {
       if (!isVfsErrnoError(error) || !EXPECTED.has(error.errno)) throw error
-      history.blameDisk(error, "a request", faultsBefore)
       return false
     }
   }
@@ -355,7 +352,8 @@ export class RandomOperations {
 
   private async exists(inode: InodeId): Promise<boolean> {
     try {
-      await this.target.driver.getattr(ROOT_CALLER, inode)
+      const { driver, volume } = this.target
+      await volume.reading(inode, () => driver.getattr(ROOT_CALLER, inode))
       return true
     } catch (error) {
       if (isVfsErrnoError(error) && error.errno === Errno.ENOENT) return false

@@ -1,4 +1,5 @@
-import type { Acknowledgement } from "./oracle/history.js"
+import type { OperationReceipt } from "../../../vfs/public/types.js"
+import type { CommitReceipt } from "../../../vfs/types.js"
 
 /** Everything the page program asks of the kernel. */
 export const PageRequestKind = {
@@ -84,8 +85,10 @@ export type PageValue = boolean | number | Uint8Array
 /** What the kernel told the page. */
 export interface PageAnswer {
   readonly value?: PageValue
+  /** The change that a publication says it made. */
+  readonly mutation?: bigint
   /** The proof that came with it, if the kernel says the change is safe on the disk. */
-  readonly receipt?: Acknowledgement
+  readonly receipt?: CommitReceipt | OperationReceipt
 }
 
 /** Hears what becomes of one request, at the moment the page knows. */

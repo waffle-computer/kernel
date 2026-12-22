@@ -1,4 +1,5 @@
 import type { NodeKind, PreparedMutation } from "../../../../vfs/types.js"
+import type { NodeFacts } from "./logical-tree.js"
 
 /** Everything a volume can be asked that changes what a program sees. */
 export const OperationKind = {
@@ -37,6 +38,8 @@ interface NamedOperation {
   readonly opId?: string
   /** It only applies to a certain version of what has the name. */
   readonly isConditional: boolean
+  /** The name has to be free. */
+  readonly exclusive?: boolean
 }
 
 /** The request as plain data. The model needs nothing from the volume to know its result. */
@@ -80,6 +83,16 @@ export function nameOfOperation(operation: DiskOperation): string {
   return operation.kind === OperationKind.MUTATION ? operation.tx.kind : operation.kind
 }
 
+/** What an answer says besides the number of the change. */
+export interface AnswerDetails {
+  readonly inode?: NodeFacts
+  /** What lost its name to the inode. */
+  readonly replaced?: NodeFacts
+  readonly exchanged?: NodeFacts
+  readonly removed?: boolean
+  readonly newOffset?: bigint
+}
+
 /** What the volume answered. */
 export interface OperationReply {
   readonly mutationSeq: bigint
@@ -91,4 +104,6 @@ export interface OperationReply {
   readonly bytesWritten?: number
   /** The inodes below a published directory, by path from it, such as "/lib/index.js". */
   readonly treeInos?: ReadonlyMap<string, bigint>
+  /** Everything else, so that a field the volume left out is missed. */
+  readonly details?: AnswerDetails
 }

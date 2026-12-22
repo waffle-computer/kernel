@@ -1,5 +1,6 @@
 import { NodeKinds } from "../../../../core/node-kinds.js"
 import { bytesToKey } from "../../../../vfs/bytes.js"
+import { Errno } from "../../../../vfs/errno.js"
 import { MutationKind, type NodeKind, type PreparedMutation } from "../../../../vfs/types.js"
 import { joinPath, type LogicalTree, type NodeFacts } from "./logical-tree.js"
 import {
@@ -16,7 +17,15 @@ const MODE_BITS = 0o7777
 const SYMLINK_MODE = 0o777
 
 /** An answered operation that cannot have happened on this state. */
-export class ImpossibleOperation extends Error {}
+export class ImpossibleOperation extends Error {
+  /** `errno` is what a volume in this state refuses it with. */
+  constructor(
+    message: string,
+    readonly errno?: number,
+  ) {
+    super(message)
+  }
+}
 
 interface ModelNode {
   readonly kind: NodeKind
@@ -52,6 +61,11 @@ interface ModelReceipt {
 
 /** What a caller may know of an inode. The same object stands for the same inode. */
 export type InodeView = Readonly<Pick<ModelNode, "ino" | "kind" | "sealed">>
+
+interface Name {
+  readonly parent: bigint
+  readonly name: Uint8Array
+}
 
 type Mutation<K extends PreparedMutation["kind"]> = Extract<PreparedMutation, { kind: K }>
 
@@ -105,14 +119,7 @@ export class VolumeModel {
 
   /** Forget files without a name. No program holds one open across a crash. */
   dropUnlinked(): void {
-    const named = new Set<ModelNode>()
-    const stack = [this.root]
-    while (stack.length > 0) {
-      const node = stack.pop()!
-      if (named.has(node)) continue
-      named.add(node)
-      stack.push(...node.entries.values())
-    }
+    const named = this.countLinks()
     for (const [ino, node] of this.byIno) if (!named.has(node)) this.byIno.delete(ino)
     this.unnumbered = this.unnumbered.filter((node) => named.has(node))
   }
@@ -129,7 +136,8 @@ export class VolumeModel {
     if (treeInos) this.numberBelow(target, "", treeInos)
     if (operation.kind === OperationKind.MUTATION || operation.opId === undefined) return
     if (this.receipts.has(operation.opId)) {
-      throw new ImpossibleOperation(`operation ${operation.opId} already has a receipt`)
+      const message = `operation ${operation.opId} already has a receipt`
+      throw new ImpossibleOperation(message, Errno.EINVAL)
     }
     this.receipts.set(operation.opId, {
       mutationSeq,
@@ -152,6 +160,26 @@ export class VolumeModel {
   named(ino: bigint): InodeView | undefined {
     const node = this.byIno.get(ino)
     return node && this.countLinks().has(node) ? node : undefined
+  }
+
+  /** What a program can see of the inode. Without a name left it has no links. */
+  facts(ino: bigint): NodeFacts | undefined {
+    const node = this.byIno.get(ino)
+    return node && describe(node, this.countLinks().get(node) ?? 0)
+  }
+
+  /**
+   * What a volume in this state has to refuse `operation` with, apart from its receipts. Undefined
+   * when nothing stands in its way.
+   */
+  errnoOf(operation: DiskOperation): number | undefined {
+    try {
+      this.clone().change(operation)
+      return undefined
+    } catch (error) {
+      if (error instanceof ImpossibleOperation) return error.errno
+      throw error
+    }
   }
 
   /** The operation `opId` stands for, with what it was answered. */
@@ -214,23 +242,20 @@ export class VolumeModel {
       case OperationKind.INSTALL_FILE: {
         const node = newNode(NodeKinds.FILE, operation, SparseBytes.of(operation.bytes))
         node.sealed = operation.sealed
-        this.install(operation.parent, operation.name, node)
+        this.install(operation, node)
         return node
       }
       case OperationKind.REPLACE_CONTENT:
         return this.replaceContent(operation)
       case OperationKind.INSTALL_SYMLINK: {
         const node = newSymlink(operation.target, 0, 0)
-        this.install(operation.parent, operation.name, node)
+        this.install(operation, node)
         return node
       }
-      case OperationKind.PUBLISH_TREE: {
-        const node = this.build(operation.tree, new Map())
-        this.attach(operation.parent, operation.name, node)
-        return node
-      }
+      case OperationKind.PUBLISH_TREE:
+        return this.attach(operation, () => this.build(operation.tree, new Map()))
       case OperationKind.UNPUBLISH_TREE:
-        return this.detach(operation.parent, operation.name, NodeKinds.DIRECTORY)
+        return this.unpublish(operation)
     }
   }
 
@@ -238,28 +263,27 @@ export class VolumeModel {
     switch (tx.kind) {
       case MutationKind.CREATE:
         return this.create(tx)
-      case MutationKind.SYMLINK: {
-        const node = newSymlink(tx.target, tx.uid, tx.gid)
-        this.attach(tx.parent, tx.name, node)
-        return node
-      }
+      case MutationKind.SYMLINK:
+        return this.attach(tx, () => newSymlink(tx.target, tx.uid, tx.gid))
       case MutationKind.REPLACE_SYMLINK: {
         const node = newSymlink(tx.target, tx.uid, tx.gid)
-        this.install(tx.parent, tx.name, node)
+        this.install(tx, node)
         return node
       }
-      case MutationKind.LINK: {
-        const node = this.node(tx.targetIno)
-        if (node.kind === NodeKinds.DIRECTORY) throw new ImpossibleOperation("linked a directory")
-        this.attach(tx.parent, tx.name, node)
-        return node
-      }
+      case MutationKind.LINK:
+        return this.attach(tx, () => {
+          const node = this.node(tx.targetIno)
+          if (isDirectory(node)) refuse(Errno.EPERM, "linked a directory")
+          return node
+        })
       case MutationKind.UNLINK:
-        return this.detach(tx.parent, tx.name)
+        return this.unlink(tx)
       case MutationKind.RMDIR: {
         const node = this.entry(tx.parent, tx.name)
-        if (node.entries.size > 0) throw new ImpossibleOperation("removed a directory with entries")
-        return this.detach(tx.parent, tx.name, NodeKinds.DIRECTORY)
+        if (!isDirectory(node)) refuse(Errno.ENOTDIR, `removed a ${node.kind} as a directory`)
+        if (node.entries.size > 0) refuse(Errno.ENOTEMPTY, "removed a directory with entries")
+        this.setEntry(tx.parent, tx.name, undefined)
+        return node
       }
       case MutationKind.RENAME:
         return this.rename(tx)
@@ -272,9 +296,10 @@ export class VolumeModel {
       }
       case MutationKind.TRUNCATE: {
         const node = this.node(tx.inode)
-        if (node.kind !== NodeKinds.FILE) throw new ImpossibleOperation("resized a non-file")
+        if (node.kind !== NodeKinds.FILE) refuse(Errno.EINVAL, "resized a non-file")
+        assertUnsealed(node)
         if (node.pending !== undefined && tx.size !== 0n) {
-          throw new ImpossibleOperation("resized a file that still waits for its bytes")
+          refuse(Errno.EIO, "resized a file that still waits for its bytes")
         }
         delete node.pending
         node.content = node.content.resize(Number(tx.size))
@@ -283,11 +308,13 @@ export class VolumeModel {
       }
       case MutationKind.CHMOD: {
         const node = this.node(tx.inode)
+        assertUnsealed(node)
         node.mode = tx.mode & MODE_BITS
         return node
       }
       case MutationKind.SET_TIMES: {
         const node = this.node(tx.inode)
+        assertUnsealed(node)
         if (tx.atimeNs !== undefined) node.atimeNs = tx.atimeNs
         if (tx.mtimeNs !== undefined) node.mtimeNs = tx.mtimeNs
         return node
@@ -301,17 +328,19 @@ export class VolumeModel {
       node.pending = tx.pending.sha256
       node.content = SparseBytes.EMPTY.resize(Number(tx.pending.size))
     }
-    this.attach(tx.parent, tx.name, node)
-    return node
+    return this.attach(tx, () => node)
   }
 
   private replaceContent(
     operation: Extract<DiskOperation, { kind: typeof OperationKind.REPLACE_CONTENT }>,
   ): ModelNode {
-    const node = this.entry(operation.parent, operation.name)
-    if (node.kind !== NodeKinds.FILE) throw new ImpossibleOperation("replaced bytes of a non-file")
+    // The bytes of a file are its own, so its directory may be sealed.
+    const node = this.directory(operation.parent).entries.get(bytesToKey(operation.name))
+    if (!node) refuse(Errno.ENOENT, "replaced the bytes of nothing")
+    if (node.kind !== NodeKinds.FILE) refuse(Errno.EISDIR, "replaced bytes of a non-file")
+    assertUnsealed(node)
     if (operation.fill && node.pending === undefined) {
-      throw new ImpossibleOperation("filled a file that was not pending")
+      refuse(Errno.ESTALE, "filled a file that was not pending")
     }
     node.content = SparseBytes.of(operation.bytes)
     delete node.pending
@@ -320,24 +349,24 @@ export class VolumeModel {
   }
 
   private rename(tx: Mutation<typeof MutationKind.RENAME>): ModelNode {
+    this.directory(tx.fromParent)
+    this.changeable(tx.toParent)
     const from = this.entry(tx.fromParent, tx.fromName)
-    this.assertOutside(from, tx.toParent)
     const replaced = this.directory(tx.toParent).entries.get(bytesToKey(tx.toName))
-    if (replaced && tx.noReplace) throw new ImpossibleOperation("replaced a name that had to stay")
-    if (tx.exchange) {
-      const to = this.entry(tx.toParent, tx.toName)
-      this.assertOutside(to, tx.fromParent)
-      this.setEntry(tx.fromParent, tx.fromName, to)
-      this.setEntry(tx.toParent, tx.toName, from)
-      return from
-    }
-    if (replaced && replaced.entries.size > 0) {
-      throw new ImpossibleOperation("renamed over a directory with entries")
-    }
-    if (replaced && isDirectory(replaced) !== isDirectory(from)) {
-      throw new ImpossibleOperation(`renamed a ${from.kind} over a ${replaced.kind}`)
-    }
+    if (replaced && tx.noReplace) refuse(Errno.EEXIST, "replaced a name that had to stay")
+    if (tx.exchange) return this.exchange(tx, from)
+    this.assertOutside(from, tx.toParent)
+    if (replaced) assertReplaceable(replaced, from)
     this.setEntry(tx.fromParent, tx.fromName, undefined)
+    this.setEntry(tx.toParent, tx.toName, from)
+    return from
+  }
+
+  private exchange(tx: Mutation<typeof MutationKind.RENAME>, from: ModelNode): ModelNode {
+    const to = this.entry(tx.toParent, tx.toName)
+    this.assertOutside(from, tx.toParent)
+    this.assertOutside(to, tx.fromParent)
+    this.setEntry(tx.fromParent, tx.fromName, to)
     this.setEntry(tx.toParent, tx.toName, from)
     return from
   }
@@ -346,7 +375,7 @@ export class VolumeModel {
   private assertOutside(moved: ModelNode, parent: bigint): void {
     const below = [moved]
     for (const node of below) {
-      if (node.ino === parent) throw new ImpossibleOperation("moved a directory into itself")
+      if (node.ino === parent) refuse(Errno.EINVAL, "moved a directory into itself")
       below.push(...node.entries.values())
     }
   }
@@ -366,27 +395,42 @@ export class VolumeModel {
     return node
   }
 
-  private attach(parent: bigint, name: Uint8Array, node: ModelNode): void {
-    if (this.directory(parent).entries.has(bytesToKey(name))) {
-      throw new ImpossibleOperation(`${bytesToKey(name)} already existed`)
-    }
+  /** Give the node that `make` answers a name that has to be free. */
+  private attach({ parent, name }: Name, make: () => ModelNode): ModelNode {
+    this.assertFree({ parent, name })
+    const node = make()
     this.setEntry(parent, name, node)
+    return node
   }
 
   /** Attach `node`, replacing whatever file or link has the name. */
-  private install(parent: bigint, name: Uint8Array, node: ModelNode): void {
-    if (this.directory(parent).entries.get(bytesToKey(name))?.kind === NodeKinds.DIRECTORY) {
-      throw new ImpossibleOperation(`replaced the directory ${bytesToKey(name)}`)
+  private install(place: Name & { readonly exclusive?: boolean }, node: ModelNode): void {
+    const { parent, name } = place
+    if (place.exclusive) this.assertFree(place)
+    if (this.changeable(parent).entries.get(bytesToKey(name))?.kind === NodeKinds.DIRECTORY) {
+      refuse(Errno.EISDIR, `replaced the directory ${bytesToKey(name)}`)
     }
     this.setEntry(parent, name, node)
   }
 
-  private detach(parent: bigint, name: Uint8Array, kind?: NodeKind): ModelNode {
+  private assertFree({ parent, name }: Name): void {
+    if (!this.changeable(parent).entries.has(bytesToKey(name))) return
+    refuse(Errno.EEXIST, `${bytesToKey(name)} already existed`)
+  }
+
+  private unlink({ parent, name }: Name): ModelNode {
     const node = this.entry(parent, name)
-    const isDirectory = node.kind === NodeKinds.DIRECTORY
-    if (isDirectory !== (kind === NodeKinds.DIRECTORY)) {
-      throw new ImpossibleOperation(`removed a ${node.kind} as if it were something else`)
-    }
+    if (isDirectory(node)) refuse(Errno.EISDIR, "unlinked a directory")
+    this.setEntry(parent, name, undefined)
+    return node
+  }
+
+  private unpublish({ parent, name }: Name): ModelNode {
+    const node = this.changeable(parent).entries.get(bytesToKey(name))
+    // Whoever asks names the version it wants gone.
+    if (!node) refuse(Errno.ESTALE, "unpublished nothing")
+    if (!isDirectory(node)) refuse(Errno.ENOTDIR, `unpublished a ${node.kind}`)
+    if (!node.sealed) refuse(Errno.EPERM, "unpublished a directory that was not published")
     this.setEntry(parent, name, undefined)
     return node
   }
@@ -400,24 +444,30 @@ export class VolumeModel {
   }
 
   private entry(parent: bigint, name: Uint8Array): ModelNode {
-    const node = this.directory(parent).entries.get(bytesToKey(name))
-    if (!node) throw new ImpossibleOperation(`${bytesToKey(name)} did not exist`)
+    const node = this.changeable(parent).entries.get(bytesToKey(name))
+    if (!node) refuse(Errno.ENOENT, `${bytesToKey(name)} did not exist`)
     return node
   }
 
   private file(ino: bigint): ModelNode {
     const node = this.node(ino)
-    if (node.kind === NodeKinds.DIRECTORY || node.pending !== undefined) {
-      throw new ImpossibleOperation(`wrote to inode ${ino}, which has no bytes`)
-    }
+    if (isDirectory(node)) refuse(Errno.EISDIR, "wrote to a directory")
+    assertUnsealed(node)
+    if (node.pending !== undefined) refuse(Errno.EIO, "wrote to a file that waits for its bytes")
     return node
   }
 
   private directory(ino: bigint): ModelNode {
     const node = this.node(ino)
-    if (node.kind !== NodeKinds.DIRECTORY) {
-      throw new ImpossibleOperation(`inode ${ino} is not a directory`)
-    }
+    if (!isDirectory(node)) refuse(Errno.ENOTDIR, `inode ${ino} is not a directory`)
+    return node
+  }
+
+  /** The directory, if names in it may come and go. */
+  private changeable(ino: bigint): ModelNode {
+    const node = this.directory(ino)
+    if (!this.countLinks().has(node)) refuse(Errno.ENOENT, `inode ${ino} was removed`)
+    assertUnsealed(node)
     return node
   }
 
@@ -428,7 +478,7 @@ export class VolumeModel {
   private node(ino: bigint): ModelNode {
     const node = this.byIno.get(ino)
     if (node) return node
-    if (this.unnumbered.length !== 1) throw new ImpossibleOperation(`inode ${ino} is unknown`)
+    if (this.unnumbered.length !== 1) refuse(Errno.ENOENT, `inode ${ino} is unknown`)
     const created = this.unnumbered[0]!
     this.number(created, ino)
     return created
@@ -456,8 +506,27 @@ export class VolumeModel {
   }
 }
 
+function refuse(errno: number, message: string): never {
+  throw new ImpossibleOperation(message, errno)
+}
+
 function isDirectory({ kind }: ModelNode): boolean {
   return kind === NodeKinds.DIRECTORY
+}
+
+function assertUnsealed({ ino, sealed }: ModelNode): void {
+  if (sealed) refuse(Errno.EPERM, `inode ${ino} is sealed`)
+}
+
+/** Whether a rename may take the name of `replaced` away for `moved`. */
+function assertReplaceable(replaced: ModelNode, moved: ModelNode): void {
+  if (isDirectory(moved) && !isDirectory(replaced)) {
+    refuse(Errno.ENOTDIR, `renamed a directory over a ${replaced.kind}`)
+  }
+  if (!isDirectory(moved) && isDirectory(replaced)) {
+    refuse(Errno.EISDIR, `renamed a ${moved.kind} over a directory`)
+  }
+  if (replaced.entries.size > 0) refuse(Errno.ENOTEMPTY, "renamed over a directory with entries")
 }
 
 /** Only installing a file lets its caller add one. */

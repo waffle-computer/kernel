@@ -1,8 +1,14 @@
 import { NodeKinds } from "../../../../core/node-kinds.js"
 import { bytesToKey } from "../../../../vfs/bytes.js"
 import type { DiskfsDriver } from "../../../../vfs/diskfs/engine.js"
-import { BLOCK_SIZE, ROOT_CALLER, type InodeRecord } from "../../../../vfs/types.js"
-import { joinPath, type LogicalTree, type NodeFacts } from "./logical-tree.js"
+import {
+  BLOCK_SIZE,
+  ROOT_CALLER,
+  type InodeId,
+  type InodeRecord,
+  type NodeKind,
+} from "../../../../vfs/types.js"
+import { factsOf, joinPath, type LogicalTree, type NodeFacts } from "./logical-tree.js"
 import { readEntries } from "./recorded-volume.js"
 import { SparseBytes } from "./sparse-bytes.js"
 
@@ -20,17 +26,36 @@ export async function readVolume(
 ): Promise<LogicalTree> {
   const tree = new Map<string, NodeFacts>()
   const known = new Map<bigint, NodeFacts>()
-  const queue = [{ path: "", ino: driver.rootInode }]
-  for (const { path, ino } of queue) {
+  const queue: Found[] = [{ path: "", ino: driver.rootInode, kind: NodeKinds.DIRECTORY }]
+  for (const { path, ino, kind } of queue) {
     const facts = known.get(ino) ?? (await readNode(driver, ino, expected?.get(path)?.content))
     known.set(ino, facts)
-    tree.set(path, facts)
-    if (facts.kind !== NodeKinds.DIRECTORY) continue
-    for (const entry of await readEntries(driver, ino)) {
-      queue.push({ path: joinPath(path, bytesToKey(entry.name)), ino: entry.ino })
-    }
+    // The directory and the inode both say what it is, and both have to be right.
+    tree.set(path, facts.kind === kind ? facts : { ...facts, kind })
+    if (facts.kind === NodeKinds.DIRECTORY) queue.push(...(await readNames(driver, path, ino)))
   }
   return tree
+}
+
+interface Found {
+  readonly path: string
+  readonly ino: InodeId
+  readonly kind: NodeKind
+}
+
+/** A name that is listed again gets a path no name can have, so that the first cannot hide it. */
+async function readNames(
+  driver: DiskfsDriver,
+  directory: string,
+  inode: InodeId,
+): Promise<readonly Found[]> {
+  const paths = new Set<string>()
+  return (await readEntries(driver, inode)).map(({ name, ino, kind }) => {
+    const path = joinPath(directory, bytesToKey(name))
+    const again = paths.has(path) ? joinPath(path, "") : path
+    paths.add(path)
+    return { path: again, ino, kind }
+  })
 }
 
 async function readNode(
@@ -39,21 +64,10 @@ async function readNode(
   expected: SparseBytes | undefined,
 ): Promise<NodeFacts> {
   const record = await driver.getattr(ROOT_CALLER, ino)
-  const { kind, mode, uid, gid, atimeNs, mtimeNs, pendingDigest: pending } = record
-  return {
-    kind,
-    ino,
-    mode,
-    uid,
-    gid,
-    atimeNs,
-    mtimeNs,
-    pending,
-    nlink: Number(record.nlink),
-    size: Number(record.size),
-    sealed: record.inodeSealed || record.treeSealed,
-    content: pending === undefined ? await readContent(driver, record, expected) : undefined,
-  }
+  const facts = factsOf(record)
+  // A file that waits for its bytes has none to read.
+  if (facts.pending !== undefined) return facts
+  return { ...facts, content: await readContent(driver, record, expected) }
 }
 
 async function readContent(
@@ -70,7 +84,9 @@ async function readContent(
   for (const offset of offsetsToRead(end, expected)) {
     const bytes = new Uint8Array(Math.min(READ_BYTES, end - offset))
     const count = await driver.readRange(ROOT_CALLER, ino, BigInt(offset), bytes)
-    content = content.write(offset, bytes.subarray(0, count))
+    // The file is as long as its reader is told, whatever its record says.
+    if (count !== bytes.byteLength) return content.resize(offset + count)
+    content = content.write(offset, bytes)
   }
   return content
 }

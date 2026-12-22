@@ -1,4 +1,4 @@
-import type { NodeKind } from "../../../../vfs/types.js"
+import type { InodeRecord, NodeKind } from "../../../../vfs/types.js"
 import { CheckPhase, DiskProperty, type Violation } from "./properties.js"
 import type { SparseBytes } from "./sparse-bytes.js"
 
@@ -20,6 +20,21 @@ export interface NodeFacts {
   /** Times the model knows because a program set them. Always present on a real volume. */
   readonly atimeNs?: bigint
   readonly mtimeNs?: bigint
+}
+
+/** What an inode record says that the model knows too. */
+export function factsOf(record: InodeRecord): NodeFacts {
+  const { ino, kind, mode, uid, gid, atimeNs, mtimeNs, pendingDigest: pending } = record
+  const sealed = record.inodeSealed || record.treeSealed
+  const [nlink, size] = [Number(record.nlink), Number(record.size)]
+  return { kind, ino, mode, uid, gid, atimeNs, mtimeNs, pending, nlink, size, sealed }
+}
+
+/** How the facts of one inode differ from what they must be. Undefined when they agree. */
+export function compareFacts(expected: NodeFacts, actual: NodeFacts): string | undefined {
+  const problems: string[] = []
+  compareNode("it", expected, actual, (_, detail) => problems.push(detail))
+  return problems.length > 0 ? problems.join(", ") : undefined
 }
 
 /** Every reachable name, keyed by its path with one character per byte. The root is "". */
@@ -71,6 +86,13 @@ function compareNode(path: string, want: NodeFacts, have: NodeFacts, report: Rep
     report(DiskProperty.METADATA, `${show(path)}: ${field} is ${have[field]}, not ${want[field]}`)
   }
   if (!want.content || !have.content || want.size !== have.size) return
+  if (have.content.size !== want.size) {
+    report(
+      DiskProperty.BYTES,
+      `${show(path)}: ${have.content.size} of ${want.size} bytes are there`,
+    )
+    return
+  }
   const page = want.content.firstDifference(have.content)
   if (page !== undefined) report(DiskProperty.BYTES, `${show(path)}: page ${page} differs`)
 }

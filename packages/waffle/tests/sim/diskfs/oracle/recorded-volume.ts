@@ -6,7 +6,6 @@ import { isVfsErrnoError } from "../../../../vfs/errno.js"
 import { BusyPublication, type PublicationTurn } from "../../../../vfs/shared/publication.js"
 import type { TmpfsDriver } from "../../../../vfs/tmpfs.js"
 import {
-  MutationKind,
   ROOT_CALLER,
   type AppliedMutation,
   type CommitReceipt,
@@ -17,8 +16,15 @@ import {
   type PreparedMutation,
 } from "../../../../vfs/types.js"
 import type { DiskHistory } from "./history.js"
-import { joinPath } from "./logical-tree.js"
-import { OperationKind, type DiskOperation, type SealedNode } from "./operations.js"
+import { factsOf, joinPath } from "./logical-tree.js"
+import {
+  OperationKind,
+  type AnswerDetails,
+  type DiskOperation,
+  type SealedNode,
+} from "./operations.js"
+import { agrees, ownCopy } from "./plain-data.js"
+import { DiskProperty } from "./properties.js"
 
 const PAGE_ENTRIES = 128
 
@@ -37,6 +43,7 @@ type PublishConditions = Pick<
 interface PublicationResult {
   readonly mutationSeq: bigint
   readonly targetIno: InodeId
+  readonly inode?: InodeRecord
   readonly replayed?: boolean
   readonly replayedDurable?: boolean
   readonly receipt: CommitReceipt
@@ -60,19 +67,22 @@ export class RecordedVolume {
     readonly history: DiskHistory,
     maxBlocks?: bigint,
   ) {
-    history.opened(driver.currentCommitSequence, maxBlocks !== undefined)
+    history.opened(driver.currentCommitSequence, maxBlocks !== undefined, driver.volumeId)
+    driver.onRollback(() => history.wentBack())
   }
 
   async apply(tx: PreparedMutation): Promise<AppliedMutation> {
-    const operation: DiskOperation = { kind: OperationKind.MUTATION, tx: ownBytes(tx) }
+    const operation: DiskOperation = { kind: OperationKind.MUTATION, tx: ownCopy(tx) }
     const requested = this.history.request(operation)
     try {
       const applied = await this.driver.apply(ROOT_CALLER, tx)
+      this.assertUntouched(operation.tx, tx)
       this.history.answer(requested, {
         mutationSeq: applied.mutationSeq,
         ino: applied.inode?.ino,
         unchanged: applied.noMutation,
         bytesWritten: applied.bytesWritten,
+        details: this.detailsOf(applied),
       })
       return applied
     } catch (error) {
@@ -89,11 +99,26 @@ export class RecordedVolume {
     throughMutation = 0n,
     writeWatermark?: Promise<CommitReceipt>,
   ): Promise<CommitReceipt> {
-    const mustCover = writeWatermark ? throughMutation : this.history.highestAnswered
+    const { history } = this
+    const asked = history.now()
     const syncing = this.driver.sync(throughMutation, writeWatermark)
-    const receipt = await this.blaming("a sync", syncing, this.history.faultCount)
-    this.history.acknowledge(receipt, mustCover)
+    const saving = this.blaming("a sync", syncing, asked.faultsBefore)
+    const receipt = await saving.catch((error: unknown) => {
+      history.failedToSave(asked)
+      throw error
+    })
+    if (asked.wasBack) {
+      history.report(DiskProperty.SYNC_COVERAGE, "a volume that had broken answered a sync")
+    }
+    history.checkReceipt(receipt, true)
+    history.acknowledge(receipt, writeWatermark ? throughMutation : asked.after)
     return receipt
+  }
+
+  /** Give back what nothing on the volume needs. */
+  async collectGarbage(options?: Parameters<DiskfsDriver["collectGarbage"]>[0]): Promise<void> {
+    const { faultCount } = this.history
+    await this.blaming("a collection", this.driver.collectGarbage(options), faultCount)
   }
 
   async openFileStage(options: StageOptions = {}): Promise<FileStageHandle> {
@@ -105,12 +130,14 @@ export class RecordedVolume {
   async appendFileStage(stage: FileStageHandle, chunk: Uint8Array): Promise<void> {
     const bytes = new Uint8Array(chunk)
     await this.blaming("an append", this.driver.appendFileStage(stage, chunk))
+    this.assertUntouched(bytes, chunk)
     this.stages.get(stage)?.chunks.push(bytes)
   }
 
   async abortFileStage(stage: FileStageHandle): Promise<void> {
     this.stages.delete(stage)
-    await this.blaming("an abort", this.driver.abortFileStage(stage))
+    const { faultCount } = this.history
+    await this.blaming("an abort", this.driver.abortFileStage(stage), faultCount)
   }
 
   commitFileStage(
@@ -132,7 +159,7 @@ export class RecordedVolume {
     name: Uint8Array,
     options: InstallOptions = {},
   ) {
-    const operation = installFile(new Uint8Array(bytes), parent, name, options)
+    const operation = installFile(bytes, parent, name, options)
     return this.publish(operation, options, () =>
       this.driver.commitCompleteFile(bytes, parent, name, options),
     )
@@ -156,7 +183,7 @@ export class RecordedVolume {
     name: Uint8Array,
     options: ReplaceOptions,
   ) {
-    const operation = replaceContent(new Uint8Array(bytes), parent, name, options)
+    const operation = replaceContent(bytes, parent, name, options)
     return this.publish(operation, options, () =>
       this.driver.replaceContentComplete(bytes, parent, name, options),
     )
@@ -172,9 +199,10 @@ export class RecordedVolume {
       kind: OperationKind.INSTALL_SYMLINK,
       parent,
       name,
-      target: new Uint8Array(target),
+      target,
       opId: options.opId,
       isConditional: isConditional(options),
+      exclusive: options.exclusive,
     }
     return this.publish(operation, options, () =>
       this.driver.replaceSymlinkWithReceipt(parent, name, target, options),
@@ -203,7 +231,7 @@ export class RecordedVolume {
     )
   }
 
-  unpublishSealedTree(parent: InodeId, name: Uint8Array, options: UnpublishTreeOptions) {
+  async unpublishSealedTree(parent: InodeId, name: Uint8Array, options: UnpublishTreeOptions) {
     const operation: DiskOperation = {
       kind: OperationKind.UNPUBLISH_TREE,
       parent,
@@ -211,31 +239,43 @@ export class RecordedVolume {
       opId: options.opId,
       isConditional: true,
     }
-    return this.publish(operation, { turn: options.turn }, () =>
+    const { expectEntry } = ownCopy(options)
+    const result = await this.publish(operation, { turn: options.turn }, () =>
       this.driver.unpublishSealedTree(parent, name, options),
     )
+    if (!agrees(expectEntry, result.removed)) {
+      this.history.report(DiskProperty.REPLIES, "another version of the tree was unpublished")
+    }
+    return result
   }
 
   private async publish<T extends PublicationResult>(
-    operation: DiskOperation,
-    { durable, turn }: DiskfsPublishOptions,
+    given: DiskOperation,
+    { turn, ...options }: DiskfsPublishOptions,
     call: () => Promise<T>,
   ): Promise<T> {
-    const requested = this.history.request(operation)
+    const { history } = this
+    const { durable } = options
+    const asked = history.now()
+    const { operation, ...passed } = ownCopy({ operation: given, options })
+    const requested = history.request(operation, durable !== false)
     let result: T
     try {
       result = await call()
     } catch (error) {
       // The root of a durable publication may have landed although the disk failed after it.
       const mayHaveLanded = durable !== false && this.driver.isFaulted
-      if (error instanceof BusyPublication) this.history.withdraw(requested)
-      else this.history.refuse(requested, error, mayHaveLanded)
+      if (error instanceof BusyPublication) history.withdraw(requested)
+      else history.refuse(requested, error, mayHaveLanded)
+      if (mayHaveLanded) history.failedToSave(asked)
       throw error
     }
-    const { mutationSeq, targetIno: ino, replayed: unchanged } = result
+    this.assertUntouched({ operation, ...passed }, { operation: given, options })
+    const { mutationSeq, targetIno: ino, inode, replayed: unchanged } = result
     const isTree = operation.kind === OperationKind.PUBLISH_TREE
     const treeInos = isTree ? await this.readInos(ino) : undefined
-    this.history.answer(requested, { mutationSeq, ino, unchanged, treeInos })
+    const details = this.detailsOf({ inode })
+    history.answer(requested, { mutationSeq, ino, unchanged, treeInos, details })
     if (durable !== false || result.replayedDurable) {
       this.acknowledge(result, turn, requested.faultsBefore)
     }
@@ -244,17 +284,48 @@ export class RecordedVolume {
 
   /** Inside a namespace turn the volume answers before its root lands, and the turn waits for it. */
   private acknowledge(
-    { receipt, mutationSeq }: PublicationResult,
+    { receipt, mutationSeq, replayed }: PublicationResult,
     turn: PublicationTurn | undefined,
     faultsBefore: number,
   ): void {
+    const { history } = this
     const land = turn?.complete
-    if (!turn || !land) return this.history.acknowledge(receipt, mutationSeq)
+    if (!turn || !land) {
+      history.checkReceipt(receipt, !replayed)
+      return history.acknowledge(receipt, mutationSeq)
+    }
     turn.complete = async () => {
       const landed = await this.blaming("a publication", land(), faultsBefore)
-      this.history.acknowledge(landed, mutationSeq)
+      history.checkReceipt(landed, true)
+      history.acknowledge(landed, mutationSeq)
       return landed
     }
+  }
+
+  private detailsOf({
+    inode,
+    replacedInode,
+    exchangedInode,
+    removed,
+    newOffset,
+  }: Omit<AppliedMutation, "mutationSeq">): AnswerDetails {
+    for (const record of [inode, replacedInode, exchangedInode]) {
+      if (!record || record.dev === this.driver.devId) continue
+      this.history.report(DiskProperty.REPLIES, `inode ${record.ino} is on device ${record.dev}`)
+    }
+    return {
+      inode: inode && factsOf(inode),
+      replaced: replacedInode && factsOf(replacedInode),
+      exchanged: exchangedInode && factsOf(exchangedInode),
+      removed,
+      newOffset,
+    }
+  }
+
+  /** The caller still owns what it passed, and may ask with it again. */
+  private assertUntouched(asked: unknown, given: unknown): void {
+    if (agrees(asked, given)) return
+    this.history.report(DiskProperty.REPLIES, "the volume wrote to what its caller had passed")
   }
 
   /** Pass on what `call` gives. An error that blames the disk is only right if the disk failed. */
@@ -267,6 +338,22 @@ export class RecordedVolume {
       return await call
     } catch (error) {
       this.history.blameDisk(error, what, faultsBefore)
+      throw error
+    }
+  }
+
+  /** Every entry of a directory. */
+  list(ino: InodeId): Promise<readonly DirectoryEntry[]> {
+    return this.reading(ino, () => readEntries(this.driver, ino))
+  }
+
+  /** Pass on what `read` gives of inode `ino`. An error has to have a cause. */
+  async reading<T>(ino: InodeId, read: () => Promise<T>): Promise<T> {
+    const asked = this.history.now()
+    try {
+      return await read()
+    } catch (error) {
+      this.history.blameRead(error, ino, asked)
       throw error
     }
   }
@@ -284,9 +371,7 @@ export class RecordedVolume {
     const inos = new Map<string, bigint>()
     const queue = [{ path: "", ino: top }]
     for (const { path, ino } of queue) {
-      const listing = readEntries(this.driver, ino)
-      const reading = this.blaming("a read", listing, this.history.faultCount)
-      const entries = await reading.catch(unlessRefused)
+      const entries = await this.list(ino).catch(unlessRefused)
       for (const entry of entries) {
         const childPath = joinPath(path, bytesToKey(entry.name))
         inos.set(childPath, entry.ino)
@@ -328,6 +413,7 @@ function installFile(
     sealed,
     bytes,
     isConditional: isConditional(options),
+    exclusive: options.exclusive,
     ...ownerOf(options),
   }
 }
@@ -347,15 +433,6 @@ function replaceContent(
     opId: options.opId,
     isConditional: isConditional(options),
   }
-}
-
-/** The caller may reuse its buffer once the volume has answered. */
-function ownBytes(tx: PreparedMutation): PreparedMutation {
-  if (tx.kind === MutationKind.WRITE) return { ...tx, bytes: new Uint8Array(tx.bytes) }
-  if (tx.kind === MutationKind.SYMLINK || tx.kind === MutationKind.REPLACE_SYMLINK) {
-    return { ...tx, target: new Uint8Array(tx.target) }
-  }
-  return tx
 }
 
 /** The directory reads that every filesystem driver has. */

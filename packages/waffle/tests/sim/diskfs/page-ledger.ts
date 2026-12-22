@@ -1,8 +1,9 @@
-import { bytesEqual } from "../../../vfs/bytes.js"
 import { Errno } from "../../../vfs/errno.js"
-import type { DiskHistory } from "./oracle/history.js"
+import type { DurableReceipt } from "../../../vfs/public/types.js"
+import type { DiskHistory, Moment } from "./oracle/history.js"
 import type { VolumeModel } from "./oracle/model.js"
 import { nameOfOperation, type DiskOperation, type OperationReply } from "./oracle/operations.js"
+import { agrees, ownCopy } from "./oracle/plain-data.js"
 import { SparseBytes } from "./oracle/sparse-bytes.js"
 import {
   PageRequestKind,
@@ -40,9 +41,14 @@ interface PageChange {
   readonly name: string
   /** Undefined for a request that may have needed more changes than this one. */
   readonly outcomes: ReadonlyMap<Asked, Outcome>
+  /** The volume made it earlier, and only answered it again. */
+  readonly isRepeated: boolean
   /** Nobody has to answer for it: one of several steps, or its request failed later. */
   isSettled: boolean
 }
+
+/** What the receipt of a file that was saved says of it. */
+const PUBLISHED: DurableReceipt["effect"] = "published"
 
 /** What the volume never refuses only because its last save failed. */
 const TRIES_ITSELF: ReadonlySet<PageRequest["kind"]> = new Set([
@@ -50,14 +56,8 @@ const TRIES_ITSELF: ReadonlySet<PageRequest["kind"]> = new Set([
   PageRequestKind.READ_FILE,
 ])
 
-interface Asked {
+interface Asked extends Moment {
   readonly request: PageRequest
-  /** The last change the volume had answered when the page asked. */
-  readonly after: bigint
-  /** Only a later fault of the disk is a reason to refuse it. */
-  readonly faultsBefore: number
-  /** The disk had already lost a root. */
-  readonly wasBroken: boolean
 }
 
 /** A request that was answered, and that only one of `changes` can explain. */
@@ -76,6 +76,8 @@ export class PageLedger {
   private readonly underWay = new Set<Asked>()
   /** Every file that an answered open may have been given. */
   private readonly opened = new Map<OpenRequest, readonly bigint[]>()
+  /** Own copies of what the page asked. A write names its file by the request that opened it. */
+  private readonly copies = new Map<unknown, unknown>()
   /** Since the last moment without a request under way. */
   private changes: PageChange[] = []
   private owners: Owner[] = []
@@ -89,10 +91,10 @@ export class PageLedger {
 
   /** The page is about to send `request`. */
   ask(request: PageRequest): AskedRequest {
-    const { highestAnswered: after, faultCount, faultCountAtSave } = this.history
-    const faultsBefore = TRIES_ITSELF.has(request.kind) ? faultCount : faultCountAtSave
-    const wasBroken = this.history.hasLostRoot
-    const asked: Asked = { request: ownBytes(request), after, faultsBefore, wasBroken }
+    const now = this.history.now()
+    const { faultCountAtSave } = this.history
+    const faultsBefore = TRIES_ITSELF.has(request.kind) ? now.faultsBefore : faultCountAtSave
+    const asked: Asked = { ...now, faultsBefore, request: ownCopy(request, this.copies) }
     this.underWay.add(asked)
     return {
       done: (answer) => this.done(asked, answer),
@@ -114,7 +116,8 @@ export class PageLedger {
       if (outcome) outcomes.set(asked, outcome)
     }
     const name = `change ${mutationSeq}, a ${nameOfOperation(operation)}`
-    this.changes.push({ mutationSeq, ino, name, outcomes, isSettled: false })
+    const isRepeated = unchanged === true
+    this.changes.push({ mutationSeq, ino, name, outcomes, isRepeated, isSettled: false })
     const cause = "the volume was changed in a way no page asked for"
     this.check(PageProperty.CHANGES, outcomes.size > 0, cause, name)
   }
@@ -125,7 +128,8 @@ export class PageLedger {
     const changes = mine.filter((change) => {
       const { isStep, value } = change.outcomes.get(asked)!
       if (isStep) change.isSettled = true
-      return !isStep && isValue(value, answer.value)
+      if (isStep || !isValue(value, answer.value)) return false
+      return !isPublication(request) || answer.mutation === change.mutationSeq
     })
     // Only an open looks the same to the page whether it changed the volume or not.
     const needsState = changes.length === 0 || request.kind === PageRequestKind.OPEN
@@ -146,10 +150,7 @@ export class PageLedger {
   }
 
   private refused(asked: Asked, errno: number, message: string): void {
-    const isDisk = this.history.mayFailWith(errno, asked.faultsBefore)
-    // The volume went back while the page's path was followed, so a name on it may be gone.
-    const hasVanished = errno === Errno.ENOENT && this.history.hasLostRoot && !asked.wasBroken
-    const isFault = isDisk || hasVanished
+    const isFault = this.isFault(asked, errno)
     // Its change may have been made before the disk failed.
     if (isFault) for (const change of this.changesOf(asked)) change.isSettled = true
     const holds = isFault || this.isExplained(asked, (outcome) => outcome.errno === errno)
@@ -158,21 +159,49 @@ export class PageLedger {
     this.leave(asked)
   }
 
+  /** Whether the disk is reason enough to refuse the request with `errno`. */
+  private isFault({ request, faultsBefore, wasBack }: Asked, errno: number): boolean {
+    const { history } = this
+    if (request.kind === PageRequestKind.READ_FILE && history.mayFailRead(errno, faultsBefore)) {
+      return true
+    }
+    if (request.kind !== PageRequestKind.READ_FILE && history.mayFailWith(errno, faultsBefore)) {
+      return true
+    }
+    // The volume went back while the page's path was followed, so a name on it may be gone.
+    const hasPath = "path" in request || "from" in request
+    return hasPath && errno === Errno.ENOENT && history.hasLostRoot && !wasBack
+  }
+
   /** A page that waits for its data has to get a receipt, and one that covers the data. */
   private checkReceipt(
-    { request, after }: Asked,
+    { request, after, wasBack }: Asked,
     { receipt }: PageAnswer,
     changes: readonly PageChange[],
   ): void {
-    if (receipt) this.history.acknowledge(receipt)
     const isSync = request.kind === PageRequestKind.SYNC
-    const isDurable = "isDurable" in request && request.isDurable
-    if (!isSync && !isDurable) return
+    if (receipt) {
+      this.history.checkReceipt(receipt, isSync || changes.some(({ isRepeated }) => !isRepeated))
+      this.history.acknowledge(receipt)
+    }
+    const isWanted = isSync || (isPublication(request) && request.isDurable)
+    if (!isWanted) {
+      const cause = `a ${request.kind} that nobody waited for got a receipt`
+      return this.check(PageProperty.SYNC_COVERAGE, receipt === undefined, cause)
+    }
     const covers = isSync ? after : (changes[0]?.mutationSeq ?? 0n)
     const holds = receipt !== undefined && receipt.throughMutation >= covers
     const detail = `change ${covers} has to be safe, but the receipt says ${receipt?.throughMutation}`
     const cause = `a ${request.kind} left a change out`
     this.check(PageProperty.SYNC_COVERAGE, holds, cause, detail)
+    if (isSync) {
+      this.check(PageProperty.SYNC_COVERAGE, !wasBack, "a volume that had broken answered a sync")
+      return
+    }
+    if (!receipt) return
+    const wanted = { operation: request.operation, effect: PUBLISHED }
+    const isMine = agrees(wanted, receipt)
+    this.check(PageProperty.SYNC_COVERAGE, isMine, "a receipt is about something else")
   }
 
   private remember(asked: Asked, request: OpenRequest, mine: readonly PageChange[]): void {
@@ -193,8 +222,8 @@ export class PageLedger {
   }
 
   /** What the volume held at any moment since the page asked. */
-  private *statesOf({ after }: Asked): Iterable<VolumeState> {
-    for (const model of this.history.statesSince(after)) yield stateOf(model)
+  private *statesOf({ after, wasBack }: Asked): Iterable<VolumeState> {
+    for (const model of this.history.statesSince(after, wasBack)) yield stateOf(model)
   }
 
   private outcomeOf({ request }: Asked, state: VolumeState): Outcome {
@@ -227,18 +256,10 @@ function stateOf(model: VolumeModel): VolumeState {
   return { model, tree: model.tree() }
 }
 
-/** Sending a buffer may take it away from the page. */
-function ownBytes(request: PageRequest): PageRequest {
-  return "bytes" in request ? { ...request, bytes: new Uint8Array(request.bytes) } : request
-}
+type PublishRequest = Extract<PageRequest, { readonly isDurable: boolean }>
 
-/** Whether `done` has every field of `wanted`, whatever else it says. */
-function agrees(wanted: unknown, done: unknown): boolean {
-  if (wanted instanceof Uint8Array) return done instanceof Uint8Array && bytesEqual(wanted, done)
-  if (typeof wanted !== "object" || wanted === null) return wanted === done
-  if (typeof done !== "object" || done === null) return false
-  const fields = done as Readonly<Record<string, unknown>>
-  return Object.entries(wanted).every(([field, value]) => agrees(value, fields[field]))
+function isPublication(request: PageRequest): request is PublishRequest {
+  return "isDurable" in request
 }
 
 function isValue(expected: Outcome["value"], given: PageValue | undefined): boolean {

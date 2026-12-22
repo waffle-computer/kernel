@@ -93,6 +93,7 @@ async function isTornFormat({ image, history }: CrashedDisk): Promise<boolean> {
 export async function crashDisk(survives: SurvivingWrites): Promise<CrashedDisk | undefined> {
   if (!attached) return undefined
   const { disk, history } = attached
+  history.ended()
   const crashed = { image: await disk.crashImage(survives), history }
   return (await isTornFormat(crashed)) ? undefined : crashed
 }

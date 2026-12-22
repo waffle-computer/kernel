@@ -6,7 +6,8 @@ import { RecordedVolume } from "./oracle/recorded-volume.js"
 function shippedMethods(driver: DiskfsDriver): DiskfsDriver {
   return new Proxy(driver, {
     get(target, key) {
-      const value: unknown = Reflect.get(DiskfsDriver.prototype, key, target)
+      const owner = key in DiskfsDriver.prototype ? DiskfsDriver.prototype : target
+      const value: unknown = Reflect.get(owner, key, target)
       return typeof value === "function" ? value.bind(target) : value
     },
   })

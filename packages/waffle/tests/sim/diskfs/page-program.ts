@@ -103,13 +103,18 @@ function publish(
   return asking(
     request,
     () => call({ operation, durability }),
-    (result) => (result.durability === "durable" ? { receipt: result.receipt } : {}),
+    ({ mutation, ...rest }) => ({
+      mutation,
+      receipt: "receipt" in rest ? rest.receipt : undefined,
+    }),
   )
 }
 
 function save(call: () => Promise<readonly SyncResult[]>): Promise<unknown> {
   return asking({ kind: PageRequestKind.SYNC }, call, (results) => {
-    return { receipt: results.find((result) => result.kind === "durable") }
+    const [receipt, ...others] = results.filter((result) => result.kind === "durable")
+    // The page has one volume that lasts, so one receipt has to stand for all of it.
+    return { receipt: others.length === 0 ? receipt : undefined }
   })
 }
 

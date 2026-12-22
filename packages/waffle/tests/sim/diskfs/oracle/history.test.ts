@@ -74,6 +74,7 @@ describe("history.replies: a change that is answered as if there was nothing to 
     ["an exclusive creation", create("a", true), { ...unchanged, ino: FILE }],
     ["another file than the one there", create("a"), { ...unchanged, ino: 3n }],
     ["an unlink", unlink("a"), unchanged],
+    ["an unlink, with an older change", unlink("a"), { mutationSeq: 0n, unchanged: true }],
     ["a rename", rename("a", "b"), { ...unchanged, ino: FILE }],
     ["a publication without a receipt", install(BYTES), { ...unchanged, ino: 3n }],
   ]
@@ -164,8 +165,40 @@ describe("history.refusals", () => {
   test("a full disk needs a limit", () => {
     expect(refuse(withFile(), write(BYTES), Errno.ENOSPC)).toEqual([DiskProperty.REFUSALS])
     const history = withFile()
-    history.opened(1n, true)
+    history.opened(0n, true)
     expect(refuse(history, write(BYTES), Errno.ENOSPC)).toEqual([])
+  })
+
+  test("the first change of a small volume fits", () => {
+    const history = new DiskHistory()
+    history.opened(0n, true)
+    expect(refuse(history, create("a"), Errno.ENOSPC)).toEqual([DiskProperty.REFUSALS])
+  })
+
+  test("only the disk stands in the way of a mount or a sync", () => {
+    const history = withFile()
+    history.diskEvents.onFault!(DiskFaultKind.REFUSED)
+    history.blameDisk(new VfsErrnoError(Errno.EIO, "refused"), "a sync", 0)
+    expect(brokenBy(history)).toEqual([])
+    history.blameDisk(new VfsErrnoError(Errno.EINVAL, "refused"), "a sync", 0)
+    history.blameDisk(new VfsErrnoError(Errno.ENOSPC, "refused"), "a sync", 0)
+    expect(brokenBy(history)).toEqual([DiskProperty.REFUSALS, DiskProperty.REFUSALS])
+  })
+
+  test("a request under way is a reason only when its change is one", () => {
+    const history = withFile()
+    const [saving, creating] = [install(BYTES), create("c")].map((each) => history.request(each))
+    history.refuse(creating!, new VfsErrnoError(Errno.ENOENT, "refused"))
+    history.answer(saving!, { mutationSeq: 2n, ino: 3n })
+    expect(brokenBy(history)).toEqual([DiskProperty.REFUSALS])
+  })
+
+  test("a request that was overtaken by the change of another", () => {
+    const history = withFile()
+    const [removing, renaming] = [unlink("a"), rename("a", "b")].map((op) => history.request(op))
+    history.refuse(renaming!, new VfsErrnoError(Errno.ENOENT, "refused"))
+    history.answer(removing!, { mutationSeq: 2n, ino: FILE })
+    expect(brokenBy(history)).toEqual([])
   })
 
   test("any other error needs a reason in the volume", () => {

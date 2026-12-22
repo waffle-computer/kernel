@@ -1,18 +1,34 @@
 import { describe, expect, test } from "bun:test"
 import { NodeKinds } from "../../../core/node-kinds.js"
 import { Errno } from "../../../vfs/errno.js"
+import type { DurableReceipt } from "../../../vfs/public/types.js"
 import { MutationKind } from "../../../vfs/types.js"
 import { DiskFaultKind } from "./oracle/disk-steps.js"
 import { nameOf } from "./oracle/harness.js"
 import { DiskHistory } from "./oracle/history.js"
 import { OperationKind, type DiskOperation } from "./oracle/operations.js"
+import { DiskProperty } from "./oracle/properties.js"
 import { PageLedger, PageProperty } from "./page-ledger.js"
-import { PageRequestKind, type PageRequest } from "./page-requests.js"
+import { PageRequestKind, type PageAnswer, type PageRequest } from "./page-requests.js"
 
 const ROOT = 1n
 const FILE = 2n
 const BYTES = new Uint8Array(300).fill(1)
 const OWNER = { uid: 0, gid: 0 }
+const VERSION = {} as DurableReceipt["version"]
+
+/** What the kernel says of a save, or of a sync when no path is given. */
+const receipt = (commit: bigint, throughMutation: bigint, path?: string): PageAnswer["receipt"] => {
+  const given = { kind: "durable", volume: "volume", commit, throughMutation } as const
+  if (path === undefined) return given
+  const effect: DurableReceipt["effect"] = "published"
+  return {
+    ...given,
+    effect,
+    operation: `save ${path}` as DurableReceipt["operation"],
+    version: VERSION,
+  }
+}
 
 const save = (path: string, isDurable = false): PageRequest => ({
   kind: PageRequestKind.REPLACE_FILE,
@@ -85,6 +101,11 @@ class TestLedger {
     return mutationSeq
   }
 
+  /** A root with every change so far reaches the disk. */
+  land(commitSequence: bigint): void {
+    this.history.diskEvents.onLanded!({ commitSequence, mutationSeq: this.changes })
+  }
+
   ask(request: PageRequest) {
     return this.ledger.ask(request)
   }
@@ -93,8 +114,7 @@ class TestLedger {
   static withFile(): TestLedger {
     const ledger = new TestLedger()
     const asked = ledger.ask(save("a"))
-    ledger.change(install("a"), FILE)
-    asked.done({})
+    asked.done({ mutation: ledger.change(install("a"), FILE) })
     return ledger
   }
 }
@@ -199,8 +219,7 @@ describe("page.answers", () => {
       isDurable: false,
     } as const
     const first = ledger.ask(replacing)
-    ledger.change(replace("a", "again"), FILE)
-    first.done({})
+    first.done({ mutation: ledger.change(replace("a", "again"), FILE) })
     const removal = ledger.ask({ kind: PageRequestKind.UNLINK, path: "a" })
     ledger.change(unlink("a"), FILE)
     removal.done({ value: true })
@@ -237,21 +256,48 @@ describe("page.answers", () => {
     const making = { kind: PageRequestKind.MKDIR, path: "p/q", recursive: true } as const
     const asked = ledger.ask(making)
     ledger.change(directory("p"))
+    const sync = ledger.ask({ kind: PageRequestKind.SYNC })
     ledger.history.diskEvents.onRootFailed!()
+    ledger.history.wentBack()
     asked.refused(Errno.ENOENT, "missing")
     expect(ledger.broken).toEqual([])
     ledger.ask(making).refused(Errno.ENOENT, "missing")
     expect(ledger.broken).toEqual([PageProperty.ANSWERS])
+    // It follows no path.
+    sync.refused(Errno.ENOENT, "missing")
+    expect(ledger.broken).toEqual([PageProperty.ANSWERS, PageProperty.ANSWERS])
   })
 
   test("what was not saved is gone only when the disk lost a root", () => {
     const ledger = TestLedger.withFile()
     ledger.ask(read).refused(Errno.ENOENT, "missing")
     expect(ledger.broken).toEqual([PageProperty.ANSWERS])
+    const before = ledger.ask(read)
     ledger.history.diskEvents.onRootFailed!()
+    ledger.history.wentBack()
     ledger.ask(read).refused(Errno.ENOENT, "missing")
-    ledger.ask(read).done({ value: BYTES })
+    before.done({ value: BYTES })
     expect(ledger.broken).toEqual([PageProperty.ANSWERS])
+    ledger.ask(read).done({ value: BYTES })
+    expect(ledger.broken).toEqual([PageProperty.ANSWERS, PageProperty.ANSWERS])
+  })
+
+  test("a full disk is not the reason when the disk failed in another way", () => {
+    const ledger = TestLedger.withFile()
+    const asked = [Errno.EIO, Errno.ENOSPC, Errno.EROFS].map(
+      (errno) => [ledger.ask({ kind: PageRequestKind.SYNC }), errno] as const,
+    )
+    ledger.history.diskEvents.onFault!(DiskFaultKind.REFUSED)
+    for (const [sync, errno] of asked) sync.refused(errno, "failed")
+    expect(ledger.broken).toEqual([PageProperty.ANSWERS, PageProperty.ANSWERS])
+  })
+
+  test("a publication names the change it made", () => {
+    const ledger = new TestLedger()
+    const asked = ledger.ask(save("a"))
+    const mutation = ledger.change(install("a"))
+    asked.done({ mutation: mutation + 1n })
+    expect(ledger.broken).toContain(PageProperty.ANSWERS)
   })
 })
 
@@ -260,10 +306,21 @@ describe("page.sync-coverage", () => {
 
   test("a sync covers what was answered before it", () => {
     const ledger = TestLedger.withFile()
-    ledger.ask(sync).done({ receipt: { commit: 1n, throughMutation: 1n } })
+    ledger.land(1n)
+    ledger.ask(sync).done({ receipt: receipt(1n, 1n) })
     expect(ledger.broken).toEqual([])
-    ledger.ask(sync).done({ receipt: { commit: 1n, throughMutation: 0n } })
+    ledger.ask(sync).done({ receipt: receipt(0n, 0n) })
     expect(ledger.broken).toEqual([PageProperty.SYNC_COVERAGE])
+    expect(ledger.history.violations).toEqual([])
+  })
+
+  test("a receipt whose commit does not reach as far as it says", () => {
+    const ledger = TestLedger.withFile()
+    ledger.land(1n)
+    ledger.ask(sync).done({ receipt: receipt(0n, 1n) })
+    ledger.ask(sync).done({ receipt: receipt(2n, 1n) })
+    const broken = ledger.history.violations.map(({ property }) => property)
+    expect(broken).toEqual([DiskProperty.SYNC_COVERAGE, DiskProperty.SYNC_COVERAGE])
   })
 
   test("a sync without a receipt", () => {
@@ -274,13 +331,21 @@ describe("page.sync-coverage", () => {
 
   test("a durable save covers its own change, and is never merely visible", () => {
     const ledger = new TestLedger()
-    const saves = ["a", "b", "c"].map((path) => ledger.ask(save(path, true)))
-    const changes = ["a", "b", "c"].map((name) => ledger.change(install(name)))
-    saves[0]!.done({ receipt: { commit: 1n, throughMutation: changes[0]! } })
+    const [first, second, third, last] = ["a", "b", "c", "d"].map((path) => {
+      const asked = ledger.ask(save(path, true))
+      const mutation = ledger.change(install(path))
+      ledger.land(mutation)
+      return { asked, mutation }
+    })
+    first!.asked.done({ mutation: 1n, receipt: receipt(1n, 1n, "a") })
     expect(ledger.broken).toEqual([])
-    saves[1]!.done({ receipt: { commit: 1n, throughMutation: changes[0]! } })
+    second!.asked.done({ mutation: 2n, receipt: receipt(1n, 1n, "b") })
     expect(ledger.broken).toEqual([PageProperty.SYNC_COVERAGE])
-    saves[2]!.done({})
-    expect(ledger.broken).toEqual([PageProperty.SYNC_COVERAGE, PageProperty.SYNC_COVERAGE])
+    third!.asked.done({ mutation: 3n })
+    expect(ledger.broken).toHaveLength(2)
+    last!.asked.done({ mutation: 4n, receipt: receipt(4n, 4n, "a") })
+    expect(ledger.broken).toHaveLength(3)
+    expect(new Set(ledger.broken)).toEqual(new Set([PageProperty.SYNC_COVERAGE]))
+    expect(ledger.history.violations).toEqual([])
   })
 })
