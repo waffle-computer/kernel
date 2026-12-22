@@ -2,8 +2,8 @@ import { Errno } from "../store.ts"
 import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import { setFileState } from "./disk-hold.ts"
-import { loseDisk } from "./disk-state.ts"
-import { DiskHold, DiskState, END, FileState, Head, type Layout, LoadField, LoadState } from "./layout.ts"
+import { isDirty, loseDisk } from "./disk-state.ts"
+import { DiskHold, DiskState, FileState, Head, type Layout, LoadField, LoadState } from "./layout.ts"
 import { readRoot } from "./root.ts"
 
 /** Commit once programs have been quiet this long, as today. */
@@ -165,10 +165,6 @@ class DiskLoop {
 function timeLeft(w: Int32Array, unsaved: boolean, calm: Calm): number {
   if (Atomics.load(w, Head.SYNC_WANT) !== Atomics.load(w, Head.SYNC_DONE)) return 0
   return calm.left(unsaved || isDirty(w))
-}
-
-function isDirty(w: Int32Array): boolean {
-  return Atomics.load(w, Head.DIRTY_INODES) !== END || Atomics.load(w, Head.DIRTY_DENTRIES) !== END || Atomics.load(w, Head.DIRTY_PAGES) !== END
 }
 
 /** Tells how long the disk may still be left alone. */

@@ -25,8 +25,9 @@ class EndingFile implements OpenFile {
   flushes = 0
   /** Flushes that end the handle, and after which the system takes what was not flushed for saved, as Linux does. */
   failsAt: (flush: number) => boolean = () => false
-  /** A place that the disk cannot read. */
+  /** A place that the disk cannot read, and how often that is so. */
   unreadable = -1
+  unreadableTimes = Infinity
   /** The browser's storage has restarted, and until this thread has been back in its event loop, that looks like a full disk. */
   saysFull = false
   /** What happens while the file is closed. */
@@ -43,7 +44,8 @@ class EndingFile implements OpenFile {
     return work()
   }
   read(into: Uint8Array, options: { at: number }): number {
-    if (options.at <= this.unreadable && this.unreadable < options.at + into.length) this.isLost = true
+    const isThere = options.at <= this.unreadable && this.unreadable < options.at + into.length
+    if (isThere && this.unreadableTimes-- > 0) this.isLost = true
     return this.call(() => this.memory.read(into, options))
   }
   write(from: Uint8Array, options: { at: number }): number { return this.call(() => this.memory.write(from, options)) }
@@ -335,31 +337,58 @@ test("a full disk that is only a restart of the browser's storage is no error fo
   expect(how).toBe(FINISHED)
 })
 
+/** Others push the first page of a file out of memory, and are what is written again when the file is opened. */
+function* pushOut(system: System, ino: number): Generator<void> {
+  const { store, w } = system
+  const isInMemory = (): boolean => w[layoutOf(SIZES).inode + ino * InodeField.WORDS + InodeField.DIRECT]! > 0
+  for (let i = 0; isInMemory() && i < 100; i++) {
+    put(store, `/good${i % 15}`, 2, 20)
+    yield* sync(system)
+  }
+  expect(isInMemory()).toBe(false)
+}
+/** Ask for that page, and expect an answer. */
+function* ask({ w }: System, ino: number, expected: number): Generator<void> {
+  const load = Head.LOADS + 1 * LoadField.WORDS
+  w.set([ino, 0, 1], load + LoadField.INODE)
+  Atomics.store(w, load + LoadField.STATE, LoadState.ASKED)
+  while (w[load + LoadField.STATE] === LoadState.ASKED) yield
+  expect(w[load + LoadField.ERRNO]).toBe(expected)
+}
+function* bad(system: System): Generator<void, number> {
+  put(system.store, "/bad", 1)
+  yield* sync(system)
+  const stat = newStat()
+  expect(system.store.stat(ROOT_INO, "/bad", true, stat)).toBe(0)
+  yield* pushOut(system, stat.ino)
+  return stat.ino
+}
+
 test("one place that cannot be read is an error for whoever reads it, and for nobody else", async () => {
   const file = new EndingFile(new MemoryFile())
   const how = await run(file, function* (system) {
     const { store, disk, w } = system
-    put(store, "/bad", 1)
-    yield* sync(system)
-    const stat = newStat()
-    expect(store.stat(ROOT_INO, "/bad", true, stat)).toBe(0)
-    const block = disk.index.blockOf(stat.ino, 0)
-    // Others push its page out of memory, and are what is written again when the file is opened.
-    const isInMemory = (): boolean => w[layoutOf(SIZES).inode + stat.ino * InodeField.WORDS + InodeField.DIRECT]! > 0
-    for (let i = 0; isInMemory() && i < 100; i++) {
-      put(store, `/good${i % 15}`, 2, 20)
-      yield* sync(system)
-    }
-    expect(isInMemory()).toBe(false)
-    file.unreadable = block * PAGE
-    const load = Head.LOADS + 1 * LoadField.WORDS
-    w.set([stat.ino, 0, 1], load + LoadField.INODE)
-    Atomics.store(w, load + LoadField.STATE, LoadState.ASKED)
-    while (w[load + LoadField.STATE] === LoadState.ASKED) yield
-    expect(w[load + LoadField.ERRNO]).toBe(-Errno.IO)
+    const ino = yield* bad(system)
+    file.unreadable = disk.index.blockOf(ino, 0) * PAGE
+    yield* ask(system, ino, -Errno.IO)
     put(store, "/good", 3)
     yield* sync(system)
     expect(fileState(w)).toBe(FileState.OPEN)
+  })
+  expect(how).toBe(FINISHED)
+})
+
+test("a place that could be read after all is not given up when the file ends there once more", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const ino = yield* bad(system)
+    file.unreadable = system.disk.index.blockOf(ino, 0) * PAGE
+    for (const time of [1, 2, 3]) {
+      file.unreadableTimes = 1
+      yield* ask(system, ino, 0)
+      expect(file.reopened).toBe(time)
+      yield* pushOut(system, ino)
+    }
   })
   expect(how).toBe(FINISHED)
 })
