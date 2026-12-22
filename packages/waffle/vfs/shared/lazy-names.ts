@@ -8,13 +8,12 @@ function namesOf(path: string): string[] {
 /**
  * Every name `path` goes by on a walk that followed `links`, in the order the loader is asked:
  *
- * 1. As the last final link spells it, with links to directories left as they are written:
- *    `/lib/libz.so -> libz.so.1` is `/lib/libz.so.1`, also when `/lib` is a link. Without a final
- *    link that is `path` itself.
- * 2. The place itself, with every link taken out: `/usr/lib/libz.so.1`.
- * 3. After each link followed, the last one first: the link's target in place of the link, and the
- *    names that were still left.
- * 4. `path` as it was asked for.
+ * 1. `path` as it was asked for.
+ * 2. As the last final link spells it, with links to directories left as they are written:
+ *    `/lib/libz.so -> libz.so.1` is `/lib/libz.so.1`, also when `/lib` is a link.
+ * 3. The place itself, with every link taken out: `/usr/lib/libz.so.1`.
+ * 4. After each link followed, in that order: the link's target in place of the link, and the names
+ *    that were still left.
  *
  * Each name is relative where `path` and the links are, and may hold `.` and `..`.
  */
@@ -30,8 +29,8 @@ export function namesAlongLinks(path: string, links: readonly FollowedLink[]): s
     while (inside.at(-1)?.left === rest.length) written = inside.pop()!.written
   }
   const ending = (left: string[]) => left.toReversed().join("/")
-  let first = path
-  const spelled = [path]
+  let final = path
+  const spelled: string[] = []
   for (const { target, left } of links) {
     while (rest.length > left + 1) {
       const name = rest.pop()!
@@ -46,8 +45,8 @@ export function namesAlongLinks(path: string, links: readonly FollowedLink[]): s
     rest = rest.concat(namesOf(text).toReversed())
     const name = written + ending(rest)
     spelled.push(name)
-    if (left === 0) first = name
+    if (left === 0) final = name
     leaveTargets()
   }
-  return Array.from(new Set([first, plain + ending(rest)].concat(spelled.toReversed())))
+  return Array.from(new Set([path, final, plain + ending(rest)].concat(spelled)))
 }

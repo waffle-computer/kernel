@@ -197,13 +197,6 @@ describe("a file that is loaded when it is looked up", () => {
       directories: ["/usr/lib", "/app"],
       prefix: "/lib",
     },
-    "a link beside it": {
-      preopen: "/",
-      path: "lib/l.so",
-      links: { ...libraries, "/usr/lib/l.so": "x.so" },
-      directories: ["/usr/lib"],
-      prefix: "/lib",
-    },
   }
   for (const [name, one] of Object.entries(byLibraryName)) {
     test.each(LOOKUPS)(
@@ -213,6 +206,21 @@ describe("a file that is loaded when it is looked up", () => {
       },
     )
   }
+
+  test.each(LOOKUPS)(
+    "is loaded below a linked prefix by %s through a link beside it",
+    async (lookup, value) => {
+      const seen = await look(lookup, {
+        preopen: "/",
+        path: "lib/l.so",
+        links: { ...libraries, "/usr/lib/l.so": "x.so" },
+        directories: ["/usr/lib"],
+        prefix: "/lib",
+        unknown: "/lib/x.so",
+      })
+      expect(seen).toEqual({ value, loaded: ["/lib/l.so", "/lib/x.so"] })
+    },
+  )
 
   test.each(LOOKUPS)(
     "is loaded below a linked prefix by %s without a / preopen",

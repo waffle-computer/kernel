@@ -1095,13 +1095,13 @@ if the guest later closes or renumbers the `/` preopen.
   every name its pathname goes by. When `path_open`, `path_filestat_get` or `runtime_fs.path_probe`
   finds a name missing, it asks the loader for these, in this order, until the lookup finds
   something. Only then does it report the file missing or create it.
-  1. The name the last final link gives, with links to directories left as they are written. With
-     `/lib -> usr/lib` and `/lib/libz.so -> libz.so.1`, that is `/lib/libz.so.1`. Without a final
-     link it is the pathname itself.
-  2. The place without any link: `/usr/lib/libz.so.1`.
-  3. The pathname after each link followed, the last link first: its target in place of the link,
-     then the names that were left. Here that is `/usr/lib/libz.so`.
-  4. The pathname the guest passed: `/lib/libz.so`.
+  1. The pathname the guest passed. With `/lib -> usr/lib` and `/lib/libz.so -> libz.so.1`, say
+     that is `/lib/libz.so`.
+  2. The name the last final link gives, with links to directories left as they are written:
+     `/lib/libz.so.1`.
+  3. The place without any link: `/usr/lib/libz.so.1`.
+  4. The pathname after each link followed, in that order: the link's target in place of the link,
+     then the names that were left. Here that adds `/usr/lib/libz.so`.
 
   The loader is asked only for names below a registered prefix, and for each once per lookup. If it
   fails for one, the others are still tried, and the error is reported if none brings the file. A

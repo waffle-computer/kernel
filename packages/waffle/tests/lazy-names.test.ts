@@ -24,33 +24,33 @@ const NAMES = ["a", "b", "c"]
 const link = (target: string, left: number) => ({ target: encodePathBytes(target), left })
 
 describe("namesAlongLinks", () => {
-  test("starts with the name the final links spell, then the place, and ends with the path", () => {
+  test("starts with the path, then the name its final links spell, then the place", () => {
     // /lib -> usr/lib, /app/l -> /lib/x.so
     expect(namesAlongLinks("app/l", [link("/lib/x.so", 0), link("usr/lib", 1)])).toEqual([
+      "app/l",
       "/lib/x.so",
       "/usr/lib/x.so",
-      "app/l",
     ])
   })
 
   test("keeps links to directories as they are written before a final link", () => {
     // /lib -> usr/lib, /usr/lib/l.so -> x.so
     expect(namesAlongLinks("/lib/l.so", [link("usr/lib", 1), link("x.so", 0)])).toEqual([
+      "/lib/l.so",
       "/lib/x.so",
       "/usr/lib/x.so",
       "/usr/lib/l.so",
-      "/lib/l.so",
     ])
   })
 
   test("leaves a directory link whose target goes through another link", () => {
     // a -> b, b -> c, c/l -> x
     expect(namesAlongLinks("a/l", [link("b", 1), link("c", 1), link("x", 0)])).toEqual([
+      "a/l",
       "a/x",
       "c/x",
-      "c/l",
       "b/l",
-      "a/l",
+      "c/l",
     ])
   })
 
@@ -197,9 +197,12 @@ describe("a missing path on random trees of links", () => {
           ...context,
           missed: [],
         })
-        // A last `/` has the kernel follow a link itself, so the chase cannot see that link.
-        if (last === undefined || last.endsWith("/") || !inside(full(last))) continue
-        expect({ ...context, first: byStat[0] }).toEqual({ ...context, first: full(last) })
+        // Such a guest asks for these two, in this order. A last `/` has the kernel follow a link
+        // itself, which hides that link from the chase.
+        if (last === undefined || last.endsWith("/")) continue
+        const asGuest = Array.from(new Set([full(asked), full(last)].filter(inside)))
+        const first = byStat.slice(0, asGuest.length)
+        expect({ ...context, first }).toEqual({ ...context, first: asGuest })
       }
       expect(checked).toBeGreaterThan(LAYOUTS / 4)
     })
