@@ -4,7 +4,7 @@ import { Head } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { makeBell } from "../threads/lane/layout.ts"
 import { LANES, Runners } from "../threads/lane/runners.ts"
-import type { FromLaneWorker } from "../threads/lane/worker.ts"
+import type { FromLaneWorker, ToLaneWorker } from "../threads/lane/worker.ts"
 import { type KnownMemory, makeMemory, MOST_PAGES } from "../threads/shared-images.ts"
 import { auditFiles } from "./audit.ts"
 import { KeptLock, type Locks, whenReleased } from "../files/src/shared/web-locks.ts"
@@ -255,7 +255,7 @@ export class System {
     }
     worker.onmessage = ({ data }: MessageEvent<FromLaneWorker>) => {
       if ("ready" in data) settle(true)
-      else if ("wanted" in data) this.runners!.start(data.wanted, data.init)
+      else if ("wanted" in data) this.runners!.start(data.wanted, data.init, (lost) => this.tellLost(remote, lost))
       else if ("spent" in data) this.runners!.end(data.spent)
       else if ("otherLocks" in data) settle(false)
       else if ("compiled" in data) this.share(data.compiled, number)
@@ -300,6 +300,11 @@ export class System {
       // An idle Worker whose programs park sleeps, and reads its messages when it is woken.
       if (this.wait === Wait.PARK || remote.number === LANES) this.kernel.wakeWorker(remote.number)
     }
+  }
+  /** The browser gives no Worker for a program behind a lane. */
+  private tellLost({ worker, number }: Remote, lost: number): void {
+    worker.postMessage({ lost } satisfies ToLaneWorker)
+    this.kernel.wakeWorker(number)
   }
   private shareMemory(shared: KnownMemory, from: number): void {
     this.memories.push(shared)

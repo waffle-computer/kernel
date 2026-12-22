@@ -6,7 +6,7 @@ import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
 import { EAGAIN } from "../abi/wire.ts"
 import { type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../abi/placement.ts"
 import type { Files } from "./files.ts"
-import { Host, type HostOptions, resumeJob, Spread } from "./host.ts"
+import { Host, type HostOptions, type ProgramFile, resumeJob, Spread } from "./host.ts"
 import { Condemned, type Kernel } from "./kernel/kernel.ts"
 import { HOME, Job, NONE, P, Signal, signaled } from "./kernel/layout.ts"
 import { arenaOf, type Compiled, host, type Image, makeForkable, type Program, rewind, type Snapshot } from "./program.ts"
@@ -331,6 +331,25 @@ export class SuspendHost extends Host {
     }
     this.load(program, source)
     return this.waitFor(p, program)
+  }
+  protected compileFor(p: Task, program: Program, file: ProgramFile): undefined {
+    this.resumed()
+    void this.startLater(p, program, file)
+  }
+  private async startLater(p: Task, program: Program, file: ProgramFile): Promise<void> {
+    let missing = this.bring(p, file)
+    while (missing === BLOCK && !this.calls.gone(p)) {
+      await this.pause(p)
+      missing = this.bring(p, file)
+    }
+    while (missing === 0 && !program.module && !program.failure && !this.calls.gone(p)) {
+      this.load(program, file.bytes)
+      this.waitFor(p, program)
+      await this.pause(p)
+    }
+    const image = this.startCompiled(p, program)
+    if (image) this.enter(image)
+    else this.suspended()
   }
   protected awaitCompanion(p: Task, program: Program): number {
     this.loadCompanion(program)

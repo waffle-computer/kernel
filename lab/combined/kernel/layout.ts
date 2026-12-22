@@ -190,6 +190,8 @@ export enum P {
   IsPage = 59,
   /** Who takes its connections to other computers: the number of a gateway, or 0. Its children get the same. */
   Gateway = 60,
+  /** The one Worker that may start the program it goes on with, plus one, or 0 for any that can. */
+  AfterIn = 61,
   /** The second open file of a call that uses two, as `rename` does with its directories. */
   UsesToo = 62,
   /** Last, so that a process that has few open files needs no more than the start of its row. */
@@ -220,7 +222,7 @@ export enum ProcState {
 }
 export enum Job {
   None = 0,
-  /** Start `JobModule` with the arguments in `JobBlock`. */
+  /** Start `JobModule` with the arguments in `JobBlock`. Without a module, the program is in the open file `JobValue`. */
   Exec = 1,
   /** Continue a captured image from the memory in `JobBlock`, with `JobValue` as fork's result. */
   Resume = 2,

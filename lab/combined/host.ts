@@ -6,7 +6,7 @@ import { BLOCK, type ExecRequest, GONE, type SpawnRequest, type StringBlock } fr
 import { candidates, interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
 import { clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { EACCES, EAGAIN, ELOOP, ENOEXEC, ENOMEM, FT_FILE, SignalMode } from "../abi/wire.ts"
+import { Access, EACCES, EAGAIN, ELOOP, ENOEXEC, ENOMEM, FT_FILE, Open, SignalMode } from "../abi/wire.ts"
 import { FileType, newStat, OpenFlag, ROOT_INO, Time } from "../files/src/store.ts"
 import { nsAt } from "../files/src/time.ts"
 import { grow, type KnownMemory, MOST_PAGES, SharedImages } from "../threads/shared-images.ts"
@@ -45,6 +45,7 @@ const TIME_UNITS = 100
 const MOST_OTHERS = 32
 const encoder = new TextEncoder()
 type JobKind = Pick<JobRequest, "kind" | "value" | "arena" | "from">
+const START: JobKind = { kind: Job.Exec, value: 0, arena: 0, from: 0 }
 
 /** How a program waits. */
 export enum Wait {
@@ -140,6 +141,14 @@ export function block(strings: readonly string[]): StringBlock {
 }
 export function environment(env: Readonly<Record<string, string>>): readonly string[] {
   return Object.entries(env).map(([name, value]) => `${name}=${value}`)
+}
+
+/** A program that is read from a file which its process has open. */
+export interface ProgramFile {
+  readonly fd: number
+  readonly bytes: Uint8Array
+  /** So much is there. */
+  at: number
 }
 
 export abstract class Host implements Lifecycle {
@@ -515,16 +524,6 @@ export abstract class Host implements Lifecycle {
     this.occupy(image, p)
     return image
   }
-  /** Let the process start another program once all of its threads have left this one. */
-  private replace(p: Task, program: Program): number {
-    const { kernel } = this
-    if (program.id === NONE || this.hasLane(program)) return -EAGAIN
-    // Until `replace` has them, they belong to the thread that writes them, and end with its Worker.
-    const request = this.request(p, p.slot, program, { kind: Job.Exec, value: 0, arena: 0, from: 0 }, pack(p.argv, p.environ))
-    if (!request) return -EAGAIN
-    kernel.replace(p.slot, request)
-    return GONE
-  }
   /** Its program runs no more in the memory that `p` has. The process that lent it gets it back. */
   private returnMemory(image: Image, p: Task): void {
     if (image.number === NONE) return
@@ -839,18 +838,16 @@ export abstract class Host implements Lifecycle {
       if (waits !== 0) return waits
       if (program.failure) return -this.failureOf(program)
     }
+    if (this.kernel.hasThreads(p.slot) || this.mustLeave(p, program)) return this.startApart(p, program, request, name)
     this.counters.execs++
     p.argv = request.argv
     p.environ = request.environ
-    if (this.kernel.hasThreads(p.slot)) return this.replace(p, program)
     this.kernel.prepareExec(p.slot)
     this.kernel.commands.runs(p.slot, this.absolute(p, request.executable), request.argv.bytes, name)
     p.entry = undefined
     p.threaded = false
     if (p.image) this.returnMemory(p.image, p)
-    const away = this.hasLane(program) || !program.module || (program.id !== NONE && this.goesAway(p))
-    if (away && this.send(p, program, !program.module)) return GONE
-    p.next = program
+    if (program.id === NONE || !this.goesAway(p) || !this.send(p, program)) p.next = program
     return GONE
   }
   /** Its links are not followed. Whoever asks for the name does that. */
@@ -869,6 +866,53 @@ export abstract class Host implements Lifecycle {
     if (stat.type !== FileType.FILE || stat.aux === 0 || this.inImage() !== NONE) return 0
     calls.mayWait(p)
     return files.waited(calls.bringContents(stat.row))
+  }
+  /** Whether `program` cannot start in this Worker. */
+  protected mustLeave(_p: Task, program: Program): boolean {
+    return this.hasLane(program) || !program.module
+  }
+  /** Let another Worker start `program`, because this one can't, or because the other threads of `p` have to leave theirs first. */
+  private startApart(p: Task, program: Program, { executable, argv, environ }: ExecRequest, name: string): number {
+    const { calls, files, kernel } = this
+    // Whatever can fail comes before the old program is gone. Another Worker reads a program from its file.
+    calls.mayWait(p)
+    const held = files.waited(program.id === NONE ? calls.openIn(p, this.dirOf(p, executable), executable, true, Open.CLOEXEC, Access.READ, 0, 0) : NONE)
+    if (held < NONE) return held
+    // Until the process has them, they belong to the thread that writes them, and end with its Worker.
+    const job = this.request(p, p.slot, program, { ...START, value: held }, pack(argv, environ))
+    if (!job) {
+      if (held !== NONE) kernel.close(p.home, held)
+      return -ENOMEM
+    }
+    this.counters.execs++
+    kernel.commands.runs(p.home, this.absolute(p, executable), argv.bytes, name)
+    if (kernel.hasThreads(p.slot)) {
+      kernel.replace(p.slot, job, this.onlyIn(program))
+      return GONE
+    }
+    kernel.prepareExec(p.slot, held)
+    if (p.image) this.returnMemory(p.image, p)
+    this.giveAway(p, program, job)
+    return GONE
+  }
+  /** The one Worker that can start `program`, or `NONE` for any that has its module. */
+  private onlyIn(program: Program): number {
+    return this.hasLane(program) ? this.kernel.bell!.worker : NONE
+  }
+  private giveAway(p: Task, program: Program, job: JobRequest): void {
+    const { kernel } = this
+    const only = this.onlyIn(program)
+    if (only === NONE) kernel.dispatchJob(p.slot, job, true)
+    else kernel.giveJob(p.slot, only, job)
+    if (kernel.queued > 0) this.missed()
+    p.moved = true
+    this.counters.sent++
+  }
+  /** Another Worker starts the program of the system image that `p` begins with. False when there is no room for its arguments. */
+  protected startElsewhere(p: Task, program: Program): boolean {
+    const job = this.request(p, p.slot, program, START, pack(p.argv, p.environ))
+    if (job) this.giveAway(p, program, job)
+    return p.moved
   }
   /** Whether a program runs in a Worker without the tables and asks over a lane, because it runs JavaScript there. */
   private hasLane({ id }: Program): boolean {
@@ -940,11 +984,9 @@ export abstract class Host implements Lifecycle {
     const kind: FileKind = kernel.fileWord(file, F.Kind)
     return kind === FileKind.PipeRead || kind === FileKind.PipeWrite
   }
-  /** Let another Worker start the program of `p`. False when it stays here, which it may not if it `must` go. */
-  protected send(p: Task, program: Program, must = false): boolean {
-    const job = { kind: Job.Exec, value: 0, arena: 0, from: 0 }
-    const payload = pack(p.argv, p.environ)
-    p.moved = this.hasLane(program) ? this.giveToLane(p, program, job, payload) : this.handOver(p, program, must || this.mayQueue(p, program, Job.Exec), job, payload)
+  /** Let another Worker start the program of `p`. False when it stays here. */
+  private send(p: Task, program: Program): boolean {
+    p.moved = this.handOver(p, program, this.mayQueue(p, program, Job.Exec), START, pack(p.argv, p.environ))
     if (p.moved) this.counters.sent++
     return p.moved
   }
@@ -967,8 +1009,6 @@ export abstract class Host implements Lifecycle {
   }
   private handOver(p: Task, program: Program, queue: boolean, job: JobKind, payload: Uint8Array): boolean {
     const { kernel } = this
-    // Only this Worker has a program from a file.
-    if (program.id === NONE) return false
     if (!queue && !kernel.hasIdleWorker(program.id, job.kind)) {
       this.missed()
       return false
@@ -979,11 +1019,6 @@ export abstract class Host implements Lifecycle {
     if (!moved) kernel.releaseBlocks(request.block, request.bytes)
     if (!moved || kernel.queued > 0) this.missed()
     return moved
-  }
-  private giveToLane(p: Task, program: Program, job: JobKind, payload: Uint8Array): boolean {
-    const request = this.request(p, p.slot, program, job, payload)
-    if (request) this.kernel.giveJob(p.slot, this.kernel.bell!.worker, request)
-    return request !== undefined
   }
   /** Puts what another Worker needs to go on with `p` into the data area, where it belongs to `owner`. */
   private request(p: Task, owner: number, { id: module }: Program, job: JobKind, payload: Uint8Array): JobRequest | undefined {
@@ -1018,7 +1053,7 @@ export abstract class Host implements Lifecycle {
     counters.takenMs += waited
     counters.takenMostMs = Math.max(counters.takenMostMs, waited)
     const task = this.adoptTask(slot)
-    const program = this.programs.get(job.module)!
+    const program = job.module === NONE ? this.programBehind(slot, job.value) : this.programs.get(job.module)!
     if (job.kind === Job.Thread) return this.startThread(task, program, job)
     const data = unpackState(kernel.data(job.block, job.bytes), task)
     if (job.kind === Job.Exec) {
@@ -1029,7 +1064,7 @@ export abstract class Host implements Lifecycle {
       task.next = program
       // It may have been one of several threads before.
       task.entry = undefined
-      return this.launch(task)
+      return job.module === NONE ? this.startFile(task, program, job.value) : this.launch(task)
     }
     const end = job.from + data.length
     const memory = kernel.memoryOf(slot)
@@ -1046,6 +1081,40 @@ export abstract class Host implements Lifecycle {
     rewind(image, job.arena, task.entry, this.entrance)
     kernel.finishJob(slot)
     return image
+  }
+
+  /** The program in the open file `fd`. */
+  private programBehind(slot: number, fd: number): Program {
+    this.files.fstat(this.kernel.fileWord(this.kernel.file(slot, fd), F.Object), this.stat)
+    return this.find()
+  }
+  private startFile(p: Task, program: Program, fd: number): Image | undefined {
+    if (!program.module) return this.compileFor(p, program, { fd, bytes: new Uint8Array(this.stat.size), at: 0 })
+    this.kernel.close(p.slot, fd)
+    return this.launch(p)
+  }
+  /** Start `p` when its program is there and compiled. Answers its instance if that is at once. */
+  protected abstract compileFor(p: Task, program: Program, file: ProgramFile): Image | undefined
+  /** 0 when all of the file is there, or why it can't be. `BLOCK` while the disk brings more. */
+  protected bring({ slot }: Task, file: ProgramFile): number {
+    const { files, kernel } = this
+    const handle = kernel.fileWord(kernel.file(slot, file.fd), F.Object)
+    for (let n = 1; n > 0 && file.at < file.bytes.length; file.at += n) {
+      files.waiter = slot
+      n = files.waited(files.readAt(handle, file.bytes.subarray(file.at), file.at))
+      if (n < 0) return n
+    }
+    kernel.close(slot, file.fd)
+    return 0
+  }
+  /** Its program is compiled, or could not be, or somebody has ended `p` meanwhile. */
+  protected startCompiled(p: Task, program: Program): Image | undefined {
+    if (!program.module) this.failureOf(program)
+    if (!this.calls.gone(p)) return this.launch(p)
+    p.next = undefined
+    this.conclude(p, LEAVE)
+    this.finish(p)
+    return undefined
   }
 
   /**

@@ -969,8 +969,11 @@ export class Kernel {
     this.change(this, this.giveJobLocked, slot, worker, job)
   }
   private giveJobLocked(slot: number, worker: number, job: JobRequest): void {
-    const row = PROC_BASE + slot * P.WORDS
     this.setJob(slot, job)
+    this.placeIn(slot, worker)
+  }
+  private placeIn(slot: number, worker: number): void {
+    const row = rowOf(slot)
     this.set(row + P.Worker, worker)
     this.set(row + P.State, ProcState.Running)
     this.wakes.push(row + P.Wake)
@@ -1076,8 +1079,9 @@ export class Kernel {
   }
 
   private knows(module: number, kind: Job, worker = this.worker): boolean {
-    // A program from a file belongs to one Worker.
-    if (module === NONE || module >= 2 * LOW_BITS) return false
+    // Any Worker can read a program from its file.
+    if (module === NONE) return kind === Job.Exec
+    if (module >= 2 * LOW_BITS) return false
     const mask = modulesFor(kind, module)
     return (this.words[WORKER_BASE + worker * W.WORDS + mask]! & (1 << (module % LOW_BITS))) !== 0
   }
@@ -1119,19 +1123,19 @@ export class Kernel {
     this.set(row + P.Job, Job.None)
   }
 
-  /** Drops close-on-exec descriptors and caught signals, as a successful exec does. */
-  prepareExec(slot: number): void {
-    this.change(this, this.beginExecLocked, slot)
+  /** Drops close-on-exec descriptors, but not `kept`, and caught signals, as a successful exec does. */
+  prepareExec(slot: number, kept = NONE): void {
+    this.change(this, this.beginExecLocked, slot, kept)
   }
-  private beginExecLocked(slot: number): void {
-    this.prepareExecLocked(slot)
+  private beginExecLocked(slot: number, kept: number): void {
+    this.prepareExecLocked(slot, kept)
     this.settle(rowOf(slot))
   }
-  private prepareExecLocked(slot: number): void {
+  private prepareExecLocked(slot: number, kept: number): void {
     const row = PROC_BASE + slot * P.WORDS
     const high = this.words[row + P.FdHigh]!
     for (let fd = 0; fd < high; fd++)
-      if (this.words[row + P.Fds + fd]! & FD_CLOEXEC) {
+      if (fd !== kept && this.words[row + P.Fds + fd]! & FD_CLOEXEC) {
         this.closeLocked(slot, fd)
         this.savepoint()
       }
@@ -1721,7 +1725,8 @@ export class Kernel {
     const after: Job = words[row + P.After]!
     if (after === Job.None) return this.endLocked(home, status)
     this.savepoint()
-    this.prepareExecLocked(home)
+    // A program from a file is in one that the process has open.
+    this.prepareExecLocked(home, words[row + P.JobModule] === NONE ? words[row + P.JobValue]! : NONE)
     this.freeMemoryOf(home)
     for (const field of [P.After, P.Exit, P.FirstLeft, P.Kill, P.Pending]) this.set(row + field, 0)
     this.set(row + P.Pending, words[row + P.Shared]!)
@@ -1730,14 +1735,16 @@ export class Kernel {
     // What waited for a handler of the program before has none now.
     this.settle(row)
     this.set(row + P.Job, after)
+    const only = words[row + P.AfterIn]! - 1
+    if (only !== NONE) return this.placeIn(home, only)
     this.place(home)
     if (words[row + P.State] === ProcState.Ready) this.unplaced = true
   }
-  /** The process of `caller` goes on with another program as soon as all of its threads have left this one. */
-  replace(caller: number, job: JobRequest): void {
-    this.change(this, this.replaceLocked, caller, job)
+  /** The process of `caller` goes on with another program as soon as all of its threads have left this one, in `worker` or in any that can start it. */
+  replace(caller: number, job: JobRequest, worker = NONE): void {
+    this.change(this, this.replaceLocked, caller, job, worker)
   }
-  private replaceLocked(caller: number, job: JobRequest): void {
+  private replaceLocked(caller: number, job: JobRequest, worker: number): void {
     const { words } = this
     const own = rowOf(caller)
     const home = words[own + P.Home]!
@@ -1747,6 +1754,7 @@ export class Kernel {
     this.setJob(home, job)
     this.set(row + P.Job, Job.None)
     this.set(row + P.After, job.kind)
+    this.set(row + P.AfterIn, worker + 1)
     this.set(row + P.Blocked, words[own + P.Blocked]!)
     this.dismiss(home, 0, LEAVING)
   }
