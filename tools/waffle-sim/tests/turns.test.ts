@@ -83,6 +83,7 @@ test("virtual time jumps to the next timer, and a timer never fires early", asyn
   const hour = 3_600_000
   expect((await inPage((page) => page.sleep(hour))).result).toBe(hour)
   expect((await inPage((page) => page.intervals(250, 3))).result).toEqual([250, 500, 750])
+  expect((await inPage((page) => page.intervals(0, 3))).result).toEqual([0.1, 0.2, 0.3])
 })
 
 test("AbortSignal.timeout follows virtual time, also through AbortSignal.any", async () => {
