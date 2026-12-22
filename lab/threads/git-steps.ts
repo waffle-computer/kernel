@@ -1,4 +1,4 @@
-/** Where the time of the scoreboard's `git` row goes: each command on its own. Usage: git-steps.ts ENGINE [memory|opfs] [ROUNDS] [BOOT-JSON] */
+/** Where the time of the scoreboard's `git` row goes: each command on its own, and what the last and a very slow one did. Usage: git-steps.ts ENGINE [memory|opfs] [ROUNDS] [BOOT-JSON] */
 import { loadavg } from "node:os"
 import { openLab } from "../combined/browsers.ts"
 import type { Engine } from "../home/browsers.ts"
@@ -25,7 +25,7 @@ await lab.call("boot", { workers: 4, warm: 4, host: { spread: "busy" }, ...(stor
 const line = `${"some text that a file could have ".repeat(12)}\n`
 for (let i = 0; i < 200; i++) await lab.call("put", `/work/tree/d${i % 10}/file${i}.txt`, Array.from(new TextEncoder().encode(`${i} WAFFLE_NEEDLE_${i}\n${line.repeat(1 + (i % 9))}`)))
 const times = new Map<string, number[]>()
-const work = new Map<string, string>()
+const work = new Map<string, string[]>()
 type Numbers = Record<string, number>
 for (let round = 0; round < Number(rounds); round++) {
   for (const [name, script] of STEPS) {
@@ -35,11 +35,18 @@ for (let round = 0; round < Number(rounds); round++) {
     times.set(name, (times.get(name) ?? []).concat(ms))
     const [after, diskAfter] = [await lab.call<Numbers>("counters"), await lab.call<Numbers>("disk")]
     const changes = (a: Numbers, b: Numbers): string => Object.keys(b).flatMap((key) => (b[key] === a[key] ? [] : [`${key} ${b[key]! - a[key]!}`])).join(" ")
-    work.set(name, `${changes(counters, after)} | ${changes(disk, diskAfter)}`)
+    work.set(name, (work.get(name) ?? []).concat(`${changes(counters, after)} | ${changes(disk, diskAfter)}`))
   }
 }
 const at = (list: readonly number[], share: number): string => (list.toSorted((a, b) => a - b)[Math.min(list.length - 1, Math.floor(list.length * share))] ?? NaN).toFixed(1)
 console.log(engine, lab.version, storage, boot, `load ${loadavg()[0]!.toFixed(1)}; ms: first, median, p95 of ${Number(rounds) - 1}`)
-for (const [name, list] of times) console.log(name.padEnd(12), list[0]!.toFixed(1), at(list.slice(1), 0.5), at(list.slice(1), 0.95), "|", work.get(name))
+const OUTLIER = 5
+for (const [name, list] of times) {
+  const done = work.get(name)!
+  console.log(name.padEnd(12), list[0]!.toFixed(1), at(list.slice(1), 0.5), at(list.slice(1), 0.95), "|", done.at(-1))
+  const slowest = Math.max(...list.slice(1))
+  if (slowest > OUTLIER * Number(at(list.slice(1), 0.5))) console.log(`  the slowest, ${slowest.toFixed(1)}: ${done[list.lastIndexOf(slowest)]}`)
+}
+console.log("shared memories, MiB:", JSON.stringify(await lab.call("sharedMemories")))
 console.log(JSON.stringify(await lab.call("pageAudit")))
 await lab.close()

@@ -64,14 +64,6 @@ interface Watched {
   readonly kind: Watch
   readonly id: number
 }
-interface OldSpawn {
-  readonly executable: string
-  readonly argv: readonly string[]
-  readonly env: Readonly<Record<string, string>>
-  readonly cwd: string
-  readonly fds: readonly { readonly child: number; readonly parent: number }[]
-}
-
 export class OldCalls {
   private readonly children = new Set<number>()
   /** Pipe ends that this program made, which it reads and writes without waiting. */
@@ -196,17 +188,9 @@ export class OldCalls {
     const { lane } = this
     if (!this.hearsChildren) lane.call(`${PROC}.signal`, SIGCHLD, SignalMode.HANDLE)
     this.hearsChildren = true
-    let old: OldSpawn
-    try {
-      old = JSON.parse(this.text(ptr, length)) as OldSpawn
-    } catch {
-      return -EINVAL
-    }
-    const request = { executable: old.executable, argv: old.argv, env: old.env, fileActions: actionsOf(old) }
     lane.begin()
-    const bytes = this.encoder.encode(JSON.stringify(request))
-    const at = this.put(bytes)
-    const pid = lane.call(`${PROC}.spawn`, at, bytes.length)
+    const at = this.put(this.guest.bytes.subarray(ptr, ptr + length))
+    const pid = lane.call(`${PROC}.spawn`, at, length)
     if (pid > 0) this.children.add(pid)
     return pid
   }
@@ -389,17 +373,3 @@ export class OldCalls {
 const ENOBUFS = 42
 const PATH_BYTES = 4096
 const isFd = ({ kind }: Watched): boolean => kind === Watch.FdRead || kind === Watch.FdWrite
-
-/** Far above the numbers that a child gets. */
-const PARKED = 100
-/** The child has the descriptors of the list and no others. Each is moved out of the way first, because the numbers overlap. */
-function actionsOf({ cwd, fds }: OldSpawn): readonly object[] {
-  const last = Math.max(-1, ...fds.map(({ child }) => child))
-  const holes = Array.from({ length: last + 1 }, (_, fd) => fd).filter((fd) => !fds.some(({ child }) => child === fd))
-  return [{ kind: "chdir", path: cwd } as object].concat(
-    fds.map(({ parent }, i) => ({ kind: "dup2", oldFd: parent, newFd: PARKED + i })),
-    fds.map(({ child }, i) => ({ kind: "dup2", oldFd: PARKED + i, newFd: child })),
-    holes.map((fd) => ({ kind: "close", fd })),
-    { kind: "closefrom", lowFd: Math.max(last + 1, FIRST_OWN_FD) },
-  )
-}

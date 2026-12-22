@@ -321,6 +321,13 @@ export class System {
   async audit(): Promise<string[]> {
     return (await this.kernel.auditLive()).concat(auditFiles(this.kernel, this.files))
   }
+  /** How large each shared memory of programs is, in MiB. They never get smaller. */
+  sharedMemories(): number[] {
+    return this.memories.map(({ memory }) => {
+      memory.grow(0)
+      return memory.buffer.byteLength / 2 ** 20
+    })
+  }
   whereabouts(): string {
     const { w } = this.files
     const heads = ["LOCK", "DISK_WAKE", "DISK_IDLE", "SYNC_WANT", "SYNC_DONE", "COMMITS"] as const
@@ -424,6 +431,9 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   /** Where every Worker is, for one that does not answer. */
   async whereabouts() {
     return system!.whereabouts()
+  },
+  async sharedMemories() {
+    return system!.sharedMemories()
   },
   async pageAudit() {
     return system!.audit()

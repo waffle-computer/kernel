@@ -23,6 +23,8 @@ export const THREAD_CASES: Cases = [
   own("signal-in-wait", "handled 3\ngot the lock\n"),
   own("fork", "0 wrong children\nthe others went on\n"),
   own("fork-first", "0 wrong children\nthe others went on\n"),
+  own("fork-twice", "status 42, value 0\n"),
+  own("fork-together", "0 wrong children\n"),
   own("fork-exec", "from a child\nstatus 0\n"),
   own("cpu", "own small, process large\n"),
   own("limit", "32 threads, then Resource temporarily unavailable\n"),

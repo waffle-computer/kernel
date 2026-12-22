@@ -5,11 +5,12 @@
  */
 import { GONE, type StringBlock } from "../abi/calls.ts"
 import { parkPlacement, type Placement } from "../abi/placement.ts"
+import { EAGAIN } from "../abi/wire.ts"
 import type { Files } from "./files.ts"
 import { Host, type HostOptions } from "./host.ts"
 import type { Kernel } from "./kernel/kernel.ts"
-import { exited, P } from "./kernel/layout.ts"
-import { host, type Image, type Program, type Snapshot, type Synthesize, whole } from "./program.ts"
+import { exited, P, Signal, signaled } from "./kernel/layout.ts"
+import { arenaOf, forget, host, type Image, type Program, rewind, save, type Snapshot, type Synthesize, whole } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import type { Task } from "./task.ts"
 import { WakeListener } from "./wake-listener.ts"
@@ -88,10 +89,21 @@ export class ParkHost extends Host {
     if (host.calling) return 0
     if (this.calls.gone(p)) return GONE
     if (++this.checkpoints % BREATH_CHECKPOINTS === 0) this.kernel.breathe()
+    if (p.threaded && this.kernel.mustHold(p.home)) this.waitToRun(p)
     if (this.hasOthers(p.image!) && performance.now() >= this.sliceEnd) this.moveOut(p.image!)
     return 0
   }
   private park(p: Task): void {
+    if (!p.threaded) return this.pause(p)
+    this.standStill(p)
+    this.pause(p)
+    this.waitToRun(p)
+  }
+  /** One of several threads goes on only when no other one copies their memory. */
+  private waitToRun(p: Task): void {
+    while (!this.mayRun(p)) this.pause(p)
+  }
+  private pause(p: Task): void {
     const { kernel } = this
     const seen = kernel.parkedAt
     this.counters.suspends++
@@ -158,6 +170,8 @@ export class ParkHost extends Host {
     }
   }
   private runOne(image: Image): unknown {
+    const p = image.place.seat.proc
+    if (p.threaded) this.waitToRun(p)
     try {
       image.start()
       return undefined
@@ -167,7 +181,8 @@ export class ParkHost extends Host {
   }
   private left(image: Image, error: unknown): Image | undefined {
     if (error === undefined && this.captured(image)) {
-      this.lend(image)
+      if (this.kernel.hasThreads(image.place.seat.proc.slot)) this.forkApart(image)
+      else this.lend(image)
       return image
     }
     this.outcome(image, error)
@@ -175,6 +190,29 @@ export class ParkHost extends Host {
     if (lender) this.behind.push({ image, lender })
     const next = p.next && this.launch(p)
     return next ?? this.goOn()
+  }
+  /** One of several threads forks. The others stand still while their memory is copied, and the child begins in another Worker. */
+  private forkApart(image: Image): void {
+    const p = image.place.seat.proc
+    const arena = arenaOf(image)
+    const holding = this.holdOthers(p)
+    while (!holding.next().done) this.pause(p)
+    p.forkResult = this.calls.gone(p) ? -EAGAIN : this.sendCopy(image, p)
+    this.kernel.releaseThreads(p.slot)
+    rewind(image, arena, p.entry, this.entrance)
+  }
+  private sendCopy(image: Image, parent: Task): number {
+    this.counters.forks++
+    const slot = this.kernel.fork(parent.slot)
+    if (slot < 0) return slot
+    const child = this.child(parent, slot)
+    const saved = save(image, child, false)
+    if (this.sendCaptured(image.program, saved, true)) return child.pid
+    forget(saved)
+    child.over = signaled(Signal.KILL)
+    this.kernel.forgetChild(slot)
+    this.finish(child)
+    return -EAGAIN
   }
   private goOn(): Image | undefined {
     const last = this.behind.pop()

@@ -288,15 +288,15 @@ export const copyMemory = (from: Image, image: Image, pages: number): void => im
  * the stack is saved: what was captured, which the child uses up, and the frames in linear memory, which
  * its calls overwrite.
  */
-export const save = (image: Image, proc: Task, stackOnly: boolean): Snapshot => direct(() => copyOut(image, proc, stackOnly))
+export const save = (image: Image, proc: Task, stackOnly: boolean): Snapshot => direct(() => copyOut(image, proc, stackOnly && proc.entry === undefined))
 function copyOut(image: Image, proc: Task, stackOnly: boolean): Snapshot {
   const { exports, place, program } = image
   const memory = place.guest.bytes
   const pages = pagesOf(image)
   const arena = exports.__wafflify_arena!() >>> 0
   const sp = exports.__wafflify_get_i32!(program.fork!.stackPointer) >>> 0
-  // Memory under the stack pointer is dead.
-  const from = Math.max(0, sp - RED_ZONE)
+  // Memory under the stack pointer of a first thread is dead. The stack of another one lies among everything else.
+  const from = proc.entry === undefined ? Math.max(0, sp - RED_ZONE) : 0
   const ranges = stackOnly
     ? [{ from, end: program.stackTop }, { from: arena, end: place.guest.view.getUint32(arena + ContinuationAbi.header.top, true) }]
     : [{ from, end: pages * PAGE }]

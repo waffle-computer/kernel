@@ -22,6 +22,7 @@ interface Offered {
   js_write(fd: number, from: number, bytes: number): number
   js_close(fd: number): number
   js_spawn(path: number, out: number): number
+  js_kill(pid: number, signal: number): number
   js_wait(pid: number): number
 }
 const O_RDONLY = 0x04000000
@@ -53,6 +54,7 @@ function scriptAdapter(guest: Guest): Adapter {
       const bytes = encoder.encode(line)
       return c.js_write(1, put(bytes), bytes.length)
     },
+    kill: (pid: number, signal: number): number => c.js_kill(pid, signal),
     /** Runs a shell command, and answers its status and what it printed. */
     run(command: string): { status: number; out: string } {
       const out = c.js_room(4)

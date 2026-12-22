@@ -46,6 +46,7 @@ export interface LaneOptions extends HostOptions {
 type Answer = number | Promise<number>
 type LaneImport = (...args: readonly (number | bigint)[]) => Answer
 interface Served {
+  readonly name: string
   readonly call: LaneImport
   readonly parts: readonly Part[]
 }
@@ -85,6 +86,8 @@ export class LaneHost extends Host {
   private readonly turns = new MessageChannel()
   private turnAt = 0
   private seenWake: number
+  /** This Worker itself gave one of its processes a signal or a program. Only others change its wake word. */
+  private isOwnWake = false
   private readonly spins: number
 
   constructor(kernel: Kernel, files: Files, image: SystemImage, private readonly own: LaneOptions) {
@@ -98,7 +101,10 @@ export class LaneHost extends Host {
       blocking: (seat: Seat<Task>, spec: BlockingImport) =>
         adapted(spec.signature ?? "", ((a: number, b: number, c: number, d: number) => whole(seat, spec, a, b, c, d)) as LaneImport) as WebAssembly.ImportValue,
     }
-    kernel.onWake = (slot) => this.woken(slot)
+    kernel.onWake = (slot) => {
+      if (this.waiting.has(slot)) this.woken(slot)
+      else this.isOwnWake = true
+    }
   }
   /** The page has started another Worker for a program. */
   add(setup: RunnerSetup): void {
@@ -126,7 +132,8 @@ export class LaneHost extends Host {
       found = true
       this.answer(runner)
     }
-    if (this.kernel.workerWake !== this.seenWake) {
+    if (this.isOwnWake || this.kernel.workerWake !== this.seenWake) {
+      this.isOwnWake = false
       this.seenWake = this.kernel.workerWake
       found = this.look() || found
     }
@@ -199,12 +206,18 @@ export class LaneHost extends Host {
     const served = runner.served[index]
     if (!served) return this.leave(runner, new Error(`call ${index}`))
     try {
-      const result = served.call(...argumentsOf(served.parts, words, wide))
+      const args = argumentsOf(served.parts, words, wide)
+      const result = served.call(...args)
+      if (this.options.traceLanes) this.trace(runner, served.name, args, result)
       if (typeof result === "number") return this.reply(runner, Reply.Done, result)
       result.then((value) => this.reply(runner, Reply.Done, value)).catch((error: unknown) => this.leave(runner, error))
     } catch (error) {
       this.leave(runner, error)
     }
+  }
+  private trace({ setup, task }: Runner, name: string, args: readonly (number | bigint)[], result: Answer): void {
+    const texts = args.flatMap((at) => (typeof at === "number" && at >= 8 && at < 4096 ? [new TextDecoder().decode(new Uint8Array(setup.lane.window).slice(at, at + 24)).replace(/[^ -~]+/g, ".")] : []))
+    console.log(`${task?.pid} ${name}(${args.join(", ")}) = ${typeof result === "number" ? result : "waits"} ${texts.join(" ")}`)
   }
   private reply(runner: Runner, reply: Reply, result: number): void {
     const { words } = runner
@@ -334,7 +347,7 @@ export class LaneHost extends Host {
     runner.task = p
     runner.served = wanted.map(({ module, name }) => {
       const parts = SHAPES.get(`${module}.${name}`)
-      return parts && { parts, call: (imports[module] as Record<string, unknown>)[name] as LaneImport }
+      return parts && { name, parts, call: (imports[module] as Record<string, unknown>)[name] as LaneImport }
     })
     this.attend(runner)
     const start: RunnerStart = { name: program.name, module: program.module!, argv: p.argv, environ: p.environ }

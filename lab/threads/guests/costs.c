@@ -1,4 +1,4 @@
-// Times system calls from the inside. Usage: costs CALL COUNT BATCHES [FILE]. Prints the milliseconds of one call, a line per batch.
+// Times system calls from the inside. Usage: costs CALL COUNT BATCHES [FILE], costs wild, or costs quit, which is the child of the last call. Prints the milliseconds of one call, a line per batch.
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -12,7 +12,7 @@
 #include <unistd.h>
 
 extern char **environ;
-static char buffer[1 << 20];
+static char *buffer;
 static const char *file = "/usr/bin/cat";
 static int ends[2], back[2];
 
@@ -50,14 +50,10 @@ static void round_trip(void) {
   need(write(ends[1], &byte, 1) == 1 && read(back[0], &byte, 1) == 1, "round trip");
 }
 static void one_child(void) {
-  char *arguments[] = {"clear", NULL};
+  char *arguments[] = {"costs", "quit", NULL};
   int status;
   pid_t pid;
-  posix_spawn_file_actions_t actions;
-  posix_spawn_file_actions_init(&actions);
-  posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
-  int error = posix_spawnp(&pid, "clear", &actions, NULL, arguments, environ);
-  posix_spawn_file_actions_destroy(&actions);
+  int error = posix_spawnp(&pid, "costs", NULL, NULL, arguments, environ);
   if (error) errno = error;
   need(!error && waitpid(pid, &status, 0) == pid && status == 0, "child");
 }
@@ -89,7 +85,12 @@ static const struct { const char *name; void (*call)(void); } CALLS[] = {
   {"pid", one_pid}, {"stat", one_stat}, {"open", one_open}, {"read4k", read_small}, {"read64k", read_large}, {"read1m", read_huge},
   {"pipe", one_pipe}, {"round", round_trip}, {"child", one_child},
 };
+// Reads the last byte of a 4 GiB address space, which no program has.
+static int wild(void) { return *(volatile char *)0xffffffff; }
+
 int main(int count, char **arguments) {
+  if (count == 2 && strcmp(arguments[1], "wild") == 0) return wild();
+  if (count == 2 && strcmp(arguments[1], "quit") == 0) return 0;
   if (count < 4) return 2;
   if (strcmp(arguments[1], "echo") == 0) return echo();
   int times = atoi(arguments[2]), batches = atoi(arguments[3]);
@@ -98,7 +99,7 @@ int main(int count, char **arguments) {
     if (strcmp(CALLS[i].name, arguments[1])) continue;
     void (*call)(void) = CALLS[i].call;
     need(pipe(ends) == 0 && pipe(back) == 0, "pipe");
-    if (strncmp(arguments[1], "read", 4) == 0) need((input = open(file, O_RDONLY)) >= 0, file);
+    if (strncmp(arguments[1], "read", 4) == 0) need((input = open(file, O_RDONLY)) >= 0 && (buffer = malloc(1 << 20)), file);
     pid_t child = call == round_trip ? start_echo(arguments[0]) : 0;
     for (int batch = 0; batch < batches; batch++) {
       double from = now();

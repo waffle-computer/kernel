@@ -1,18 +1,15 @@
 /** Main's runtime with the program that times system calls, for `run.ts`. */
-import { createRuntime, type Runtime } from "@waffle-os/runtime"
+import { createRuntime, type PreparedReceipt, type Runtime } from "@waffle-os/runtime"
 
 const ENV = { PATH: "/usr/bin:/bin", HOME: "/tmp", TMPDIR: "/tmp", LC_ALL: "C" }
-const PROGRAMS = ["costs", "clear"]
 const DEADLINE_MS = 120_000
 const decoder = new TextDecoder()
 
 async function boot(big: number): Promise<Runtime> {
-  const rt = createRuntime({ filesystem: { storage: "memory" } })
+  const [program, receipt] = await Promise.all(["wasm", "json"].map((kind) => fetch(`/main-programs/costs.${kind}`)))
+  const rt = createRuntime({ filesystem: { storage: "memory" }, preparedReceipts: [(await receipt!.json()) as PreparedReceipt] })
   for (const dir of ["/usr/bin", "/work", "/tmp"]) await rt.filesystem.mkdirp(dir)
-  for (const name of PROGRAMS) {
-    const response = await fetch(`/main-programs/${name}.wasm`)
-    await rt.filesystem.writeFile(`/usr/bin/${name}`, new Uint8Array(await response.arrayBuffer()), { mode: 0o755 })
-  }
+  await rt.filesystem.writeFile("/usr/bin/costs", new Uint8Array(await program!.arrayBuffer()), { mode: 0o755 })
   await rt.filesystem.writeFile("/work/big", new Uint8Array(big).fill(1), { mode: 0o644 })
   return rt
 }

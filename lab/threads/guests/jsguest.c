@@ -2,6 +2,7 @@
 // script gets at files, pipes and children through the functions that are exported here.
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,6 +50,7 @@ OFFER(js_spawn) int js_spawn(char *command, int *out) {
   *out = ends[0];
   return pid;
 }
+OFFER(js_kill) int js_kill(int pid, int signal) { return kill(pid, signal); }
 OFFER(js_wait) int js_wait(int pid) {
   int status = 0;
   if (waitpid(pid, &status, 0) != pid) return -1;

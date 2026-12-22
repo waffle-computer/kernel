@@ -1289,7 +1289,8 @@ export class Kernel {
   /** Wakes up to `count` threads that wait for `address`, the one that waits longest first. Answers how many. */
   wakeAt(caller: number, address: number, count: number): number {
     const home = this.proc(caller, P.Home)
-    if (this.proc(home, P.Waiters) === 0) return 0
+    // In the one order that all Workers agree on, or a processor could read this before others see what the caller wrote.
+    if (Atomics.load(this.words, rowOf(home) + P.Waiters) === 0) return 0
     return this.update(() => {
       let woken = 0
       for (let slot = this.nextWaiter(home, address | 0); slot !== NONE && woken < count; slot = this.nextWaiter(home, address | 0)) {
@@ -1354,9 +1355,11 @@ export class Kernel {
     const holder = this.proc(home, P.Still) - 1
     if (holder !== NONE) this.wakeProcess(holder)
   }
+  /** Lets the other threads go on, when it was `caller` who held them. */
   releaseThreads(caller: number): void {
     this.update(() => {
       const home = this.words[rowOf(caller) + P.Home]!
+      if (this.words[rowOf(home) + P.Still] !== caller + 1) return
       this.set(rowOf(home) + P.Still, 0)
       this.wakeThreads(home)
     })

@@ -176,7 +176,7 @@ export class Caller implements LaneCalls {
     for (const [i, value] of args.entries()) this.put(i, value)
     return this.ask(this.places.get(name)!)
   }
-  /** Asks, and copies back what the kernel wrote. */
+  /** Asks, and copies back what the kernel wrote. Only after `begin`, or it would copy the results of an earlier call again. */
   private pull(index: number): number {
     const result = this.ask(index)
     this.finish()
@@ -187,7 +187,7 @@ export class Caller implements LaneCalls {
 
   private shaped(index: number, parts: readonly Part[], fail: (errno: number) => number): Import {
     const arity = parts.length
-    if (arity === 0) return () => this.pull(index)
+    if (arity === 0) return () => this.ask(index)
     return ((...args: Args) => {
       this.begin()
       for (let i = 0, from = 0; i < arity; i++) {

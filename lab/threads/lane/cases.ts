@@ -39,6 +39,13 @@ export const LANE_CASES: Cases = [
   [`for i in 1 2 3 4; do ${js(`os.write(os.run("echo same").out)`)} & done; wait`, "same\nsame\nsame\nsame\n"],
   [`${js(`os.write(os.run("jsguest -e \\"os.write(String(6*7))\\"").out + "\\n")`)}`, "42\n"],
 ]
+const timed = (call: string): [string, string] => [`head -c 1048576 /dev/zero > /work/big; costs-lane ${call} 3 2 /work/big | wc -l`, "2\n"]
+/** One for each call that `lab/threads/costs` times, and signals between programs that the same Worker answers. */
+export const CALL_CASES: Cases = ["pid", "stat", "open", "read4k", "read64k", "read1m", "pipe", "round", "child"].map(timed).concat([
+  // As on main, a trap ends a program with status 1.
+  [`costs wild; echo $?; costs-lane wild; echo $?`, "1\n1\n"],
+  [`rm -f /work/up; ${js(`os.write("up\\n"); for (;;);`)} > /work/up & while ! [ -s /work/up ]; do :; done; jsguest -e "os.kill($!, 9)"; wait $!; echo $?`, "137\n"],
+])
 /** Each with another seed. What it answers does not matter, only what is left of the kernel. */
 export const attacks = (count: number): readonly string[] =>
   Array.from({ length: count }, (_, i) => `echo f > /work/f; echo ${i * 7919 + 1} > /work/seed; jsguest /work/attack.js > /dev/null 2>&1; :`)

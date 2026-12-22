@@ -34,6 +34,8 @@ const ROOM_TRIES = 8
 const ROOM_WAIT_MS = 25
 /** The tables count a program's time in units of 0.01 ms. */
 const TIME_UNITS = 100
+/** In front of the memory of a captured process that is sent: the number and the argument of the thread that forked it. */
+const ENTRY_BYTES = 8
 const encoder = new TextEncoder()
 
 /** How a program waits. */
@@ -73,6 +75,8 @@ export interface HostOptions {
   readonly diagnostic?: (text: string) => void
   /** Programs that run JavaScript in their Worker, see `lab/threads/lane`. */
   readonly lanes?: readonly string[]
+  /** Print every call that comes over a lane. */
+  readonly traceLanes?: boolean
   /** Tell the other Workers about a program that this one compiled. */
   readonly share?: (compiled: Compiled) => void
   /** Tell them about a shared memory that this one made, and how many pages such a memory may have. */
@@ -328,6 +332,36 @@ export abstract class Host implements Lifecycle {
     this.kernel.setActive(p.slot, true)
     return this.kernel.spawnThread(p.slot, image.program.id, argument)
   }
+  /** Says that a thread waits, so that another one may copy their memory. */
+  protected standStill(p: Task): void {
+    const { kernel } = this
+    const seen = kernel.parkedAt
+    kernel.setActive(p.slot, false)
+    if (kernel.mustHold(p.home)) kernel.tellHolder(p.home)
+    kernel.parkedAt = seen
+  }
+  /**
+   * Says that the thread runs, and then looks whether it may. Who holds the threads does it the other way around, so
+   * one of the two always sees the other.
+   */
+  protected mayRun(p: Task): boolean {
+    const { kernel } = this
+    kernel.setActive(p.slot, true)
+    kernel.blockUntil(p.slot)
+    if (!kernel.mustHold(p.home) || this.calls.gone(p)) return true
+    this.standStill(p)
+    return false
+  }
+  /** Makes all other threads of `p` stand still. Yields whenever `p` has to wait for a wake. It ends early when `p` is gone. */
+  protected *holdOthers(p: Task): Generator<undefined, void> {
+    const { kernel } = this
+    // Another one holds them, this one too.
+    while (!kernel.holdThreads(p.slot)) {
+      while (!this.mayRun(p)) yield
+      if (this.calls.gone(p)) return
+    }
+    while (!kernel.areHeld(p.slot) && !this.calls.gone(p)) yield
+  }
   cpuTime(p: Task, all: boolean): number {
     this.stopClock(p)
     this.startClock(p)
@@ -500,7 +534,7 @@ export abstract class Host implements Lifecycle {
     parent.forkResult = child.pid
     return copy
   }
-  private child(parent: Task, slot: number): Task {
+  protected child(parent: Task, slot: number): Task {
     const child = this.adoptTask(slot)
     child.argv = parent.argv
     child.environ = parent.environ
@@ -629,20 +663,21 @@ export abstract class Host implements Lifecycle {
   protected sendCaptured(program: Program, snapshot: Snapshot, queue: boolean): boolean {
     const { kernel } = this
     const { proc: p, bytes, ranges, arena } = snapshot
-    // Where a thread began is not in a job.
-    if (p.entry) return false
     if (!queue && !kernel.hasIdleWorker(program.id)) {
       kernel.demandWorker()
       return false
     }
     const { from, end } = ranges[0]!
     const length = end - from
-    const at = kernel.reserve(p.slot, length)
+    const all = ENTRY_BYTES + length
+    const at = kernel.reserve(p.slot, all)
     if (at === NONE) return false
-    kernel.data(at, length).set(bytes.subarray(0, length))
-    const moved = kernel.dispatchJob(p.slot, { kind: Job.Resume, module: program.id, block: at, value: p.forkResult, bytes: length, arena, from }, queue)
+    const data = kernel.data(at, all)
+    entryWords(data).set(p.entry ? [p.entry.number, p.entry.argument] : [0, 0])
+    data.set(bytes.subarray(0, length), ENTRY_BYTES)
+    const moved = kernel.dispatchJob(p.slot, { kind: Job.Resume, module: program.id, block: at, value: p.forkResult, bytes: all, arena, from }, queue)
     if (!moved) {
-      kernel.releaseBlocks(at, length)
+      kernel.releaseBlocks(at, all)
       return false
     }
     this.counters.moved++
@@ -678,8 +713,10 @@ export abstract class Host implements Lifecycle {
       task.next = program
       return this.launch(task)
     }
-    const end = job.from + job.bytes
+    const end = job.from + job.bytes - ENTRY_BYTES
     const pages = end / PAGE
+    const [number = 0, argument = 0] = entryWords(data)
+    if (number > 0) task.entry = { number, argument }
     const image = this.second(program, task, pages)
     if (!image) {
       task.over = exited(CANNOT_START)
@@ -688,8 +725,8 @@ export abstract class Host implements Lifecycle {
     }
     task.forkResult = job.value
     this.occupy(image, task)
-    restore(image, { proc: task, bytes: data, ranges: [{ from: job.from, end }], pages, arena: job.arena, shared: false })
-    rewind(image, job.arena, undefined, this.entrance)
+    restore(image, { proc: task, bytes: data.subarray(ENTRY_BYTES), ranges: [{ from: job.from, end }], pages, arena: job.arena, shared: false })
+    rewind(image, job.arena, task.entry, this.entrance)
     kernel.finishJob(slot)
     return image
   }
@@ -764,6 +801,7 @@ export abstract class Host implements Lifecycle {
 }
 
 /** Argument and environment strings for another Worker: two counts, two lengths, then the bytes. */
+const entryWords = (data: Uint8Array): Int32Array => new Int32Array(data.buffer, data.byteOffset, ENTRY_BYTES / Int32Array.BYTES_PER_ELEMENT)
 function pack(argv: StringBlock, environ: StringBlock): Uint8Array {
   const head = new Int32Array([argv.count, argv.bytes.length, environ.count, environ.bytes.length])
   const record = new Uint8Array(head.byteLength + argv.bytes.length + environ.bytes.length)

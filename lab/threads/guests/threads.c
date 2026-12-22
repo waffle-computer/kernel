@@ -322,6 +322,51 @@ static int fork_from(int first) {
   puts("the others went on");
   return 0;
 }
+// The child of a second thread forks as well, and must not see what its own child changes.
+static int value;
+static void *forks_twice(void *argument) {
+  pid_t child = fork();
+  int status = 0;
+  if (child == 0) {
+    value = 41;
+    pid_t second = fork();
+    if (second == 0) {
+      value = 7;
+      _exit(0);
+    }
+    if (second < 0 || waitpid(second, &status, 0) != second || status != 0) _exit(1);
+    _exit(value + 1);
+  }
+  waitpid(child, &status, 0);
+  printf("status %d, value %d\n", WEXITSTATUS(status), value);
+  return NULL;
+}
+static int fork_twice(void) {
+  pthread_join(begin(forks_twice, NULL), NULL);
+  return 0;
+}
+static void *forks_often(void *argument) {
+  long errors = 0;
+  for (int round = 0; round < 10; round++) {
+    pid_t child = fork();
+    if (child == 0) _exit(42);
+    int status = 0;
+    if (child < 0 || waitpid(child, &status, 0) != child || WEXITSTATUS(status) != 42) errors++;
+  }
+  return (void *)errors;
+}
+static int fork_together(void) {
+  pthread_t threads[3];
+  long errors = 0;
+  for (int i = 0; i < 3; i++) threads[i] = begin(forks_often, NULL);
+  for (int i = 0; i < 3; i++) {
+    void *result;
+    pthread_join(threads[i], &result);
+    errors += (long)result;
+  }
+  printf("%ld wrong children\n", errors);
+  return 0;
+}
 static void *starts_program(void *argument) {
   pid_t child = fork();
   if (child == 0) {
@@ -379,7 +424,7 @@ static const struct {
 } cases[] = {
   {"join", join}, {"mutex", mutex}, {"late", late}, {"leave", leave}, {"leave-first", leave_first}, {"replace", replace},
   {"first-leaves", first_leaves}, {"wait-for-kill", wait_for_kill}, {"process-signal", process_signal}, {"pending-signal", pending_signal},
-  {"thread-signal", thread_signal}, {"signal-in-wait", signal_in_wait}, {"fork-exec", fork_exec}, {"cpu", cpu}, {"limit", limit}, {"grow", grow},
+  {"thread-signal", thread_signal}, {"signal-in-wait", signal_in_wait}, {"fork-exec", fork_exec}, {"fork-twice", fork_twice}, {"fork-together", fork_together}, {"cpu", cpu}, {"limit", limit}, {"grow", grow},
 };
 int main(int argc, char **argv) {
   const char *name = argc > 1 ? argv[1] : "";

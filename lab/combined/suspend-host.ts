@@ -129,28 +129,9 @@ export class SuspendHost extends Host {
   }
   /** The same for one of several threads. It goes on only when no other one copies their memory. */
   private async stand(p: Task): Promise<void> {
-    const { kernel } = this
-    const seen = kernel.parkedAt
-    kernel.setActive(p.slot, false)
-    if (kernel.mustHold(p.home)) kernel.tellHolder(p.home)
-    kernel.parkedAt = seen
+    this.standStill(p)
     await this.pause(p)
     while (!this.mayRun(p)) await this.pause(p)
-  }
-  /**
-   * Says that the thread runs, and then looks whether it may. Who holds the threads does it the other way around, so
-   * one of the two always sees the other.
-   */
-  private mayRun(p: Task): boolean {
-    const { kernel } = this
-    kernel.setActive(p.slot, true)
-    kernel.blockUntil(p.slot)
-    const seen = kernel.parkedAt
-    if (!kernel.mustHold(p.home) || this.calls.gone(p)) return true
-    kernel.setActive(p.slot, false)
-    kernel.tellHolder(p.home)
-    kernel.parkedAt = seen
-    return false
   }
   private pause(p: Task): Promise<void> {
     this.counters.suspends++
@@ -319,16 +300,13 @@ export class SuspendHost extends Host {
   }
   /** One of several threads forks. The others stand still while their memory is copied. */
   private async forkApart(image: Image): Promise<void> {
-    const { kernel } = this
     const p = image.place.seat.proc
     const arena = arenaOf(image)
+    const holding = this.holdOthers(p)
+    while (!holding.next().done) await this.pause(p)
     p.forkResult = -EAGAIN
-    let child: Image | undefined
-    if (kernel.holdThreads(p.slot)) {
-      while (!kernel.areHeld(p.slot) && !this.calls.gone(p)) await this.pause(p)
-      if (!this.calls.gone(p)) child = this.copyApart(image, p)
-      kernel.releaseThreads(p.slot)
-    }
+    const child = this.calls.gone(p) ? undefined : this.copyApart(image, p)
+    this.kernel.releaseThreads(p.slot)
     rewind(image, arena, p.entry, this.entrance)
     if (child) {
       this.resumed()

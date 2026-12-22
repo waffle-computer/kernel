@@ -1,7 +1,7 @@
 /**
  * What a system call costs a program that shares a Worker, one behind a lane, and one on main. All take turns.
  * Usage: run.ts ENGINE OUT.jsonl [ROUNDS] [CALL,...]. MAIN_CHECKOUT and MAIN_PROGRAMS name main's checkout and the
- * directory with its `costs.wasm` and `clear.wasm`; without them main is left out.
+ * directory with its `costs.wasm` and `costs.json`; without them main is left out.
  */
 import { appendFileSync } from "node:fs"
 import { loadavg } from "node:os"

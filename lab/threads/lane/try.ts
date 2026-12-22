@@ -6,7 +6,7 @@ const [engine, lanes, ...commands] = process.argv.slice(2) as [Engine, string, .
 const HANG_MS = Number(process.env.HANG_MS ?? 20_000)
 const guests = (process.env.GUESTS ?? "costs,costs-lane,jsguest").split(",")
 const lab = await openLab(engine, { guests })
-await lab.call("boot", { guests, workers: 3, warm: 2, runners: 2, host: { lanes: lanes.split(",") } })
+await lab.call("boot", { guests, workers: 3, warm: 2, runners: 2, host: { lanes: lanes.split(","), traceLanes: Boolean(process.env.TRACE) } })
 await lab.call("put", "/work/big", Array.from({ length: 1 << 20 }, () => 1))
 for (const command of commands) {
   const hang = Bun.sleep(HANG_MS).then(async () => `HANG ${await Promise.race([lab.call("whereabouts"), Bun.sleep(1000)])}`)
