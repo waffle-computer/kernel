@@ -42,13 +42,15 @@ export function replayOn(store: Store, trace: readonly Row[]): void {
 }
 const buffer = new Uint8Array(1 << 20)
 const stat = newStat()
+/** The trace does not say which mode a call asked for. */
+const MODE = 0o755
 function again(store: Store, open: Map<number, number>, { call, args }: Row): number {
   const path = args[0] as string
   const n = args[1] as number
   switch (call) {
     case CallKind.STAT: return store.stat(ROOT_INO, path, n !== 0, stat)
-    case CallKind.MKDIR: return store.mkdir(ROOT_INO, path, n)
-    case CallKind.CHMOD: return store.chmod(ROOT_INO, path, n)
+    case CallKind.MKDIR: return store.mkdir(ROOT_INO, path, MODE)
+    case CallKind.CHMOD: return store.chmod(ROOT_INO, path, MODE)
     case CallKind.READLINK: { const text = store.readlink(ROOT_INO, path); return typeof text === "number" ? text : 0 }
     case CallKind.OPEN: return store.open(ROOT_INO, path, n, args[2] as number)
   }
