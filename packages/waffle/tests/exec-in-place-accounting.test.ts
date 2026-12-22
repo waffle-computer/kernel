@@ -2696,8 +2696,8 @@ test(
   SUBPROCESS_TEST_MS,
 )
 
-/** What a collected process's outcome cell holds: a value of its next owner, so a read throws. */
-const RECYCLED_OUTCOME = new BigInt64Array([1n << 40n])
+/** What a collected process's outcome cell holds: its next owner still runs, so a read throws. */
+const RECYCLED_OUTCOME = new BigInt64Array([8n])
 
 for (const killed of [false, true]) {
   test(
@@ -2720,6 +2720,7 @@ for (const killed of [false, true]) {
           h.kill(context)
           await expect(launching).rejects.toMatchObject({ errno: ProcessErrno.SRCH })
           // The process is collected before the browser refuses, so its cell says nothing now.
+          expect(() => readOutcome(RECYCLED_OUTCOME)).toThrow("outcome incarnation changed")
           ;(context as { outcome: OutcomeWord }).outcome = RECYCLED_OUTCOME
         }
         stop.reject(refusal)

@@ -952,13 +952,14 @@ export class ProcessImages {
   private untilEnded({ settled, release }: LaunchRoom, context: ProcessContext): LaunchRoom {
     const ended = Promise.withResolvers<void>()
     const forget = context.registerRevocation(ended.resolve)
-    const room = settled.catch((failure: unknown) => {
+    // `settled` may stay pending for good, so it must not hold the process of a wait that ended.
+    const room = Promise.race([settled, ended.promise]).catch((failure: unknown) => {
       if (typeof failure === "object" && failure !== null) {
         this.host.neverConstructed(failure, context.pid)
       }
       throw failure
     })
-    return { settled: Promise.race([room, ended.promise]).finally(forget), release }
+    return { settled: room.finally(forget), release }
   }
 
   /**
