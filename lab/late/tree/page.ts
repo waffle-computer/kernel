@@ -13,7 +13,7 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     try {
       return await new Promise((resolve, reject) => {
         worker.onerror = ({ message }) => reject(new Error(message))
-        worker.onmessage = ({ data }: MessageEvent<{ copied?: number; failed?: string }>) => (data.failed ? reject(new Error(data.failed)) : resolve(data.copied))
+        worker.onmessage = ({ data }: MessageEvent<{ copied?: number; failed?: string }>) => (data.copied ? resolve(data.copied) : reject(new Error(data.failed ?? `not copied: ${JSON.stringify(data)}`)))
         worker.postMessage({ copy: url, name })
       })
     } finally {
