@@ -895,7 +895,7 @@ test.each(rawConnects)(
           sent[from]!.push(byte)
           expect(write(ends[from]!, new Uint8Array([byte]))).toBe(1)
         }
-        ends.forEach((end, at) =>
+        for (const [at, end] of ends.entries()) {
           end.receive({
             ...silent,
             data: (bytes) => {
@@ -908,8 +908,8 @@ test.each(rawConnects)(
               for (const byte of asked) send(at, 2 * byte + 1)
               running[at] = false
             },
-          }),
-        )
+          })
+        }
         send(serverStarts ? 1 : 0, 1)
         expect(heard).toEqual(sent.toReversed())
         expect(heard.flat().toSorted((x, y) => x - y)).toEqual(all)
