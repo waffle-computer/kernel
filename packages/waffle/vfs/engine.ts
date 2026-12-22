@@ -40,6 +40,7 @@ import {
   type SyncCaller,
   type UnifiedResolveResult,
   type WasiEngineHost,
+  isServedZoneinfoMount,
 } from "./engine-helpers.js"
 export type { RetainedDirRef, WasiEngineHost } from "./engine-helpers.js"
 import {
@@ -75,6 +76,7 @@ import {
   type FileIdentityRevision,
   type FileRevisionMatchFilter,
   type MatchedFileContent,
+  type StatPathOptions,
 } from "./engine-host-ops.js"
 export type {
   AcquireExecutableOptions,
@@ -132,9 +134,19 @@ import {
   resolveUnifiedOnceOp,
   type VirtualLocaltimeEngineBridge,
 } from "./shared/engine-walk.js"
+import {
+  createServedZoneinfoMount,
+  type ZoneinfoFallbackBridge,
+} from "./shared/zoneinfo-fallback.js"
 import { ZONEINFOFS_MOUNT_FLAGS } from "./shared/zoneinfofs.js"
 import { VfsWatchManager } from "./watch.js"
-import { retainWalkedInode, retryVanishedInode, useWalkedInode } from "./walk-retry.js"
+import { NestedWalks } from "./shared/nested-walks.js"
+import {
+  restartWalkOnce,
+  retainWalkedInode,
+  retryVanishedInode,
+  useWalkedInode,
+} from "./walk-retry.js"
 import { NodeKinds } from "../core/node-kinds.js"
 import { OpenAccess } from "../core/open-access.js"
 import { openPathOnly, openTarget } from "./engine-wasi-ops.js"
@@ -193,6 +205,8 @@ export class VfsEngine {
   private readonly inodeWrites = new InodeWriteSerializer()
   private rootMount: MountNode | undefined
   private memfdMount: MountNode | undefined
+  private zoneinfoMount: MountNode | undefined
+  private createZoneinfo: (() => FilesystemDriver) | undefined
   private nextMountSeq = 1
   private nextFsSeq = 1
   private nextOfdId = 1n
@@ -227,6 +241,15 @@ export class VfsEngine {
   /** Configure this engine's per-instance timezone during kernel startup. */
   setTimezone(timezone: string): void {
     this.virtualLocaltime = new VirtualLocaltimeView(timezone)
+    this.notifyNamespaceChange()
+  }
+
+  /**
+   * Serve time zone data at `/usr/share/zoneinfo` when the root volume has none there. Without
+   * this, as in a stored workspace opened on its own, a path finds only what the volumes hold.
+   */
+  serveZoneinfo(createDriver: () => FilesystemDriver): void {
+    this.createZoneinfo = createDriver
     this.notifyNamespaceChange()
   }
 
@@ -317,6 +340,7 @@ export class VfsEngine {
           ...this.unconfinedPolicy(root, ROOT_CALLER, true),
           allowMissingLeaf: false,
           dryRunCreateDirs: createMountPoint,
+          attachedOnly: true,
           checkDirectoryComponents: createMountPoint,
         },
         parsed,
@@ -337,6 +361,7 @@ export class VfsEngine {
       rawPath,
       {
         ...this.unconfinedPolicy(root, caller, true),
+        attachedOnly: true,
         ...(createMountPoint ? { createMissingDirsMode: 0o755 } : {}),
       },
       parsed,
@@ -384,6 +409,7 @@ export class VfsEngine {
       const root = this.requireRootMount()
       const target = await this.resolveExisting(rawPath, {
         ...this.unconfinedPolicy(root, caller, true),
+        attachedOnly: true,
         ...(options.createMountPoint ? { createMissingDirsMode: 0o755 } : {}),
       })
       if (target.inode.kind !== NodeKinds.DIRECTORY) {
@@ -430,7 +456,9 @@ export class VfsEngine {
   private detachMount(id: MountId, options?: UnmountOptions): Promise<MountNode | undefined> {
     return this.runSerializedMutation(async () => {
       const node = this.mounts.get(id)
-      if (!node) throw new VfsErrnoError(Errno.ENOENT, "Unknown mount id")
+      if (!node || isServedZoneinfoMount(node)) {
+        throw new VfsErrnoError(Errno.ENOENT, "Unknown mount id")
+      }
       const commit = fenceUnmount(node, options)
       if (commit) await commit
       if (node.refCount > 0 && !options?.detach) {
@@ -474,8 +502,10 @@ export class VfsEngine {
     )
   }
 
+  /** The mount table. The served zoneinfo directory is attached nowhere, so it is not in it. */
   listMounts(): readonly MountInfo[] {
-    return Array.from(this.mounts.values(), (node) => this.toMountInfo(node))
+    const attached = Array.from(this.mounts.values()).filter((node) => !isServedZoneinfoMount(node))
+    return attached.map((node) => this.toMountInfo(node))
   }
 
   /** Internal lookup of the backing driver for an active, detached, or anonymous memfd mount ID. */
@@ -613,10 +643,7 @@ export class VfsEngine {
   }
 
   /** Resolve and stat across mounts (ordinary guest VFS traversal, crosses mounts). */
-  statPath(
-    path: BytePath,
-    options: { readonly follow?: boolean; readonly caller?: CallerContext } = {},
-  ): Promise<PathStat> {
+  statPath(path: BytePath, options: StatPathOptions = {}): Promise<PathStat> {
     return statPathOp(this.hostOpsBridge(), path, options)
   }
 
@@ -1408,17 +1435,27 @@ export class VfsEngine {
     policy: ResolvePolicy,
     parsed?: ParsedBytePath,
   ): Promise<UnifiedResolveResult> {
-    return retryVanishedInode(() =>
-      resolveUnifiedOnceOp(
+    const recheckAncestor = restartWalkOnce()
+    const nested = policy.nestedWalks ?? new NestedWalks<ExistingTarget>()
+    let startsOver = false
+    return retryVanishedInode(() => {
+      // The tree changed since: neither this attempt nor a later step may use the old results.
+      if (startsOver) nested.forget()
+      startsOver = true
+      return resolveUnifiedOnceOp(
         {
-          virtualLocaltimeBridge: this.virtualLocaltimeBridge(),
-          emitMutationAndInvalidate: (ev) => this.emitMutationAndInvalidate(ev),
+          virtualLocaltimeBridge: this.virtualLocaltimeBridge(nested),
+          zoneinfoBridge: this.zoneinfoBridge(nested, recheckAncestor),
+          emitMutationAndInvalidate: (ev) => {
+            nested.forget()
+            return this.emitMutationAndInvalidate(ev)
+          },
         },
         rawPath,
         policy,
         parsed,
-      ),
-    )
+      )
+    })
   }
 
   private resolveParentAndLeaf(rawPath: Uint8Array, policy: ResolvePolicy, followSource = false) {
@@ -1438,14 +1475,56 @@ export class VfsEngine {
     )
   }
 
-  private virtualLocaltimeBridge(): VirtualLocaltimeEngineBridge {
+  private virtualLocaltimeBridge(
+    nested = new NestedWalks<ExistingTarget>(),
+  ): VirtualLocaltimeEngineBridge {
     return {
       rootMount: this.rootMount,
       view: this.virtualLocaltime,
       resolveExisting: (rawPath, policy) => this.resolveExisting(rawPath, policy),
-      unconfinedRootPolicy: (root, followFinal) =>
-        this.unconfinedPolicy(root, ROOT_CALLER, followFinal),
+      resolvePhysical: (rawPath) => this.resolvePhysical(nested, rawPath),
     }
+  }
+
+  private zoneinfoBridge(
+    nested: NestedWalks<ExistingTarget>,
+    recheckAncestor: () => void,
+  ): ZoneinfoFallbackBridge {
+    return {
+      rootMount: this.rootMount,
+      servedZoneinfo: () => this.servedZoneinfo(),
+      resolvePhysical: (rawPath, caller) => this.resolvePhysical(nested, rawPath, caller),
+      recheckAncestor,
+    }
+  }
+
+  /**
+   * The walk a virtual lookup starts from inside another walk. Each walk counts its own symlinks,
+   * so a nested one that could start the other lookup would never end: both are always off here.
+   */
+  private resolvePhysical(
+    nested: NestedWalks<ExistingTarget>,
+    rawPath: Uint8Array,
+    caller = ROOT_CALLER,
+  ): Promise<ExistingTarget> {
+    return nested.resolve(rawPath, caller, (path, walker) =>
+      this.resolveExisting(path, {
+        ...this.unconfinedPolicy(this.requireRootMount(), walker, true),
+        attachedOnly: true,
+        disableVirtualLocaltime: true,
+      }),
+    )
+  }
+
+  /** Created by the first walk that needs it and released with every other zoneinfofs mount. */
+  private servedZoneinfo(): MountNode | undefined {
+    if (this.zoneinfoMount || !this.createZoneinfo) return this.zoneinfoMount
+    const node = createServedZoneinfoMount(this.nextMountSeq++, this.createZoneinfo(), (driver) =>
+      this.retainDriverAttachment(driver),
+    )
+    this.zoneinfoMount = node
+    this.mounts.set(node.id, node)
+    return node
   }
 
   private async isVirtualLocaltimeSlot(

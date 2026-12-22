@@ -11,7 +11,8 @@ import { sha256Hex } from "../interrupt/admitted-store.js"
 import { ContinuationAbi as abi } from "../interrupt/continuation-abi.js"
 import { InterruptModuleCache, compileInterruptibleOwned } from "../interrupt/loader-internal.js"
 import { extractRewindMap, lazyOrdinalsOf } from "../interrupt/rewind-map.js"
-import { loadWafflify, loadWafflifyCompanion } from "../interrupt/wafflify.js"
+import { loadWafflifyCompanion } from "../interrupt/wafflify.js"
+import { loadWafflify, pageWafflify } from "../interrupt/wafflify-prepare.js"
 import { defaultSharedMemoryPlatform } from "../memory/platform.js"
 import { SharedMemoryLedger } from "../memory/reservations.js"
 import {
@@ -193,7 +194,12 @@ test("a receipt made by a raw cache miss cannot authorize threaded fork", async 
   const ledger = new SharedMemoryLedger(defaultSharedMemoryPlatform)
   const reservations = ledger.openRuntime(defaultSharedMemoryPlatform)
   try {
-    const cache = new InterruptModuleCache(1, null, {}, { wafflify: { reservations } })
+    const cache = new InterruptModuleCache(
+      1,
+      null,
+      {},
+      { wafflify: { reservations, prepare: pageWafflify } },
+    )
     await expect(cache.compile(input, profile)).rejects.toThrow(ExecutableFormatError)
   } finally {
     reservations.dispose()

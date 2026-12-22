@@ -17,7 +17,9 @@ Changing compiler policy requires a new producer build, not relabeling an accept
 1. Preserve the named compiler output and any producer proof.
 2. Optimize a private snapshot with the pinned Binaryen 133 `wasm-opt` binary, explicit supported
    features, and `-Oz`. Keep scanner and syscall-wrapper bodies available for verification. Preserve
-   imports, exports, memory limits and dynamic metadata.
+   imports, exports, memory limits and dynamic metadata. A function of more than 10,000 IR nodes,
+   about 25 KB, stays out of its only caller, so that merged bodies do not outgrow Safari's
+   optimizing tier once Wafflify adds its checks.
 3. Run the patched-libc or direct-Rust filesystem verifier against the actual optimized code and
    function indices. Import names alone are not proof.
 4. Strip names from the verified candidate. When the build requests preparation, run Wafflify on the
@@ -91,9 +93,9 @@ that names an executable target. A command that names `$<TARGET_FILE:tool>` must
 
 ## Prepare a program for distribution
 
-The published `@waffle-os/runtime/tooling` entry exposes the Wasm build of Wafflify alongside the
-staging and verification helpers. Load Wafflify once in a Bun or Node build script. Staging still
-needs the pinned Linux optimizer described above.
+The published `@waffle-os/runtime/tooling` entry exposes the Wasm build of Wafflify that prepares
+programs, alongside the staging and verification helpers. Load Wafflify once in a Bun or Node build
+script. Staging still needs the pinned Linux optimizer described above.
 
 ```ts
 import { loadWafflifyPreparation, stageProgram } from "@waffle-os/runtime/tooling"

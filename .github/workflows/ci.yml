@@ -378,7 +378,7 @@ jobs:
               - "tools/fixtures/{stock-locks,stock-process,threaded-fork-roots,threaded-generator}.c"
               - "tools/tsconfig.kernel-tools.json"
               - "tools/{cargo-about,runtime-source,stage-wafflify-release,tar-gz,wafflify-threaded-fixture,wasi-artifact-fixture,wasi-libc-install,wasi-sjlj-flags-fixture,wasm-format,wasm-function-imports}.ts"
-              - "tools/program-{build-tools,derivation,derivation-fixture,derivation.test,fork-*,name-section.test,optimize,optimize.test,preparation,release-smoke,release-smoke.test,symbols,symbols-fixture,wafflify,wafflify.test,wasi-*}.ts"
+              - "tools/program-{build-tools,derivation,derivation-fixture,derivation.test,fork-*,inline-fixture,name-section.test,optimize,optimize.test,preparation,release-smoke,release-smoke.test,symbols,symbols-fixture,wafflify,wafflify.test,wasi-*}.ts"
               - "tools/waffle-process.cfg"
               - "tools/wasi-cxx-sysroot-outputs.txt"
             site:
@@ -774,6 +774,7 @@ jobs:
         with:
           path: |
             packages/waffle/interrupt/wafflify.wasm
+            packages/waffle/interrupt/wafflify-prepare.wasm
             packages/waffle/interrupt/wafflify.sha256
             packages/waffle/interrupt/wafflify.input-hash
           key: ${{ steps.wafflify-key.outputs.key }}
@@ -824,6 +825,7 @@ jobs:
           name: waffle-wafflify-wasm
           path: |
             packages/waffle/interrupt/wafflify.wasm
+            packages/waffle/interrupt/wafflify-prepare.wasm
             packages/waffle/interrupt/wafflify.sha256
             packages/waffle/interrupt/wafflify.input-hash
           if-no-files-found: error
@@ -2093,6 +2095,7 @@ jobs:
           cargo clippy --locked -p wafflify -p wafflify-cli --all-targets -- -D warnings
           cargo test --locked -p wafflify -p wafflify-cli
           cargo clippy --locked -p wafflify -p wafflify-wasm --target wasm32-unknown-unknown -- -D warnings
+          cargo clippy --locked -p wafflify-wasm --features prepare --target wasm32-unknown-unknown -- -D warnings
       - name: Compare the shared Wafflify module with the tested native CLI
         run: WAFFLIFY_EXECUTABLE="$PWD/crates/target/debug/wafflify" bun test tools/wafflify-wasm.test.ts
       - name: Verify the static Wafflify release archive

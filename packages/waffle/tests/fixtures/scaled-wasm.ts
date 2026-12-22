@@ -296,7 +296,7 @@ export const LARGE_MODULE_BYTES = 110_000_000
 /** A runnable command of at least `targetBytes`, scaled from the packaged tool's own code. */
 export function largeCommand(targetBytes = LARGE_MODULE_BYTES): Uint8Array<ArrayBuffer> {
   const library = new Uint8Array(
-    readFileSync(new URL("../../interrupt/wafflify.wasm", import.meta.url)),
+    readFileSync(new URL("../../interrupt/wafflify-prepare.wasm", import.meta.url)),
   )
   return scaleWasmModule(wasmCommand(library), targetBytes)
 }

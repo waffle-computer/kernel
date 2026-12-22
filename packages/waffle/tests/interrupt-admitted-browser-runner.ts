@@ -147,7 +147,7 @@ async function harness<T>(page: Page, call: keyof AdmittedHarness, argument?: un
   ) as Promise<T>
 }
 
-const toolPath = "/" + WAFFLIFY_ASSETS.module
+const toolPath = "/" + WAFFLIFY_ASSETS.prepare
 
 async function compareReloads(
   page: Page,
@@ -282,7 +282,7 @@ try {
       }
       if (path === toolPath)
         return new Response(
-          Bun.file(resolve(import.meta.dir, "../interrupt", WAFFLIFY_ASSETS.module)),
+          Bun.file(resolve(import.meta.dir, "../interrupt", WAFFLIFY_ASSETS.prepare)),
           {
             headers: {
               ...headers,

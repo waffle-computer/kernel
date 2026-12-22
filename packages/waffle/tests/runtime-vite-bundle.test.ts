@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { parseSync } from "oxc-parser"
 import { build, type Plugin } from "vite"
 import metadata from "../package.json" with { type: "json" }
+import { WAFFLIFY_ASSETS } from "../tooling/program-tools-package.js"
 import { waffle } from "../vite.js"
 
 // Vite copies a file named by a bare `new URL("<path>", import.meta.url)` into the build verbatim,
@@ -40,6 +41,7 @@ const PUBLIC_AUDIO_WORKLET_ENTRY = metadata.exports["./workers/audio-worklet"].b
 const GPU_REPLAY_MODULE = /\/browser\/gpu\/service\.[jt]s$/
 const DISPLAY_SERVICE_MODULE = /\/browser\/display\/service-worker\.[jt]s$/
 const MEDIA_SERVICE_MODULE = /\/browser\/media\/service-worker\.[jt]s$/
+const WAFFLIFY_PREPARE_MODULE = /\/interrupt\/wafflify-prepare\.[jt]s$/
 const AUDIO_WORKLET_MODULE = /\/browser\/audio\/worklet\.[jt]s$/
 
 const EXPECTED_SHARED_SPLIT_WORKERS: readonly string[] = [
@@ -183,6 +185,42 @@ for (const [kind, entry] of [
       expect(chunks.filter(({ imports }) => imports.includes(fileName))).toEqual([])
       expect(chunks.some(({ dynamicImports }) => dynamicImports.includes(fileName))).toBe(true)
       expect(reenterable(graphs)).toEqual([])
+    },
+    BUILD_TIMEOUT_MS,
+  )
+
+  test(
+    `a Vite app on the ${kind} runtime ships only the companion build of Wafflify`,
+    async () => {
+      const packageRoot = resolve(import.meta.dir, "..")
+      const root = await mkdtemp(join(tmpdir(), "waffle-vite-wafflify-"))
+      try {
+        const app = join(root, "app.js")
+        const runtime = JSON.stringify(join(packageRoot, entry))
+        await writeFile(app, `import { createRuntime } from ${runtime}\ncreateRuntime()\n`)
+        const graphs: EmittedWorkerGraph[] = []
+        const result = await build({
+          configFile: false,
+          logLevel: "silent",
+          root,
+          plugins: [waffle({ isolationHeaders: false })],
+          worker: { format: "es", plugins: () => [captureEmittedWorkerGraphs(graphs)] },
+          build: { write: false, target: "esnext", rolldownOptions: { input: app } },
+        })
+        const results = Array.isArray(result) ? result : [result]
+        const outputs = results.flatMap((output) => ("output" in output ? output.output : []))
+        const drivers = outputs.filter((output) => /wafflify.*\.wasm$/.test(output.fileName))
+        expect(drivers).toHaveLength(1)
+        const [driver] = drivers
+        if (driver?.type !== "asset") throw new Error("Expected the driver as an asset")
+        const companion = join(packageRoot, "interrupt", WAFFLIFY_ASSETS.companion)
+        expect(Buffer.from(driver.source).equals(await readFile(companion))).toBe(true)
+        const page = outputs.flatMap((output) => (output.type === "chunk" ? output.moduleIds : []))
+        expect(page.filter((module) => WAFFLIFY_PREPARE_MODULE.test(module))).toEqual([])
+        expect(graphs.filter((graph) => graphHasModule(graph, WAFFLIFY_PREPARE_MODULE))).toEqual([])
+      } finally {
+        await rm(root, { recursive: true, force: true })
+      }
     },
     BUILD_TIMEOUT_MS,
   )

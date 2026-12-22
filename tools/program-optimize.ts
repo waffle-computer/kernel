@@ -35,6 +35,16 @@ export const programOptimizationEnvironment = {
   TZ: "UTC",
 } as const
 
+/**
+ * The most IR nodes a function may have for `wasm-opt` to inline it into its only caller. Binaryen
+ * sets no limit, so it can build bodies just under the 100,000 bytes that Safari's optimizing tier
+ * accepts. Wafflify's interrupt checks then push them over, and it refuses the program.
+ *
+ * Binaryen estimates 2.5 bytes per node, so 10,000 nodes are a quarter of that size. The limit
+ * bounds the inlined function, not the caller it grows, so Wafflify still checks every body.
+ */
+const ONE_CALLER_INLINE_MAX_NODES = 10_000
+
 export const programOptimizationFlags = [
   "--mvp-features",
   "--enable-sign-ext",
@@ -49,6 +59,7 @@ export const programOptimizationFlags = [
   "--no-inline=__wasi_fd_*",
   "--no-inline=__wasilibc_populate_preopens",
   "--strip-dwarf",
+  `--one-caller-inline-max-function-size=${ONE_CALLER_INLINE_MAX_NODES}`,
   "-Oz",
   "-g",
 ] as const

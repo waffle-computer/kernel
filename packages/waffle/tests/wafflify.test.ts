@@ -9,11 +9,11 @@ import {
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { join, relative, resolve } from "node:path"
 import { InterruptProfile } from "../core/interrupt-profile.js"
 import { InterruptModuleCache, admittedModuleDiagnostics } from "../interrupt/loader-internal.js"
 import { rewriteInterrupts } from "../interrupt/rewriter.js"
-import { loadWafflify, wafflifyPages } from "../interrupt/wafflify.js"
+import { loadWafflify, wafflifyPages, pageWafflify } from "../interrupt/wafflify-prepare.js"
 import { WAFFLIFY_INITIAL_PAGES, WAFFLIFY_MAXIMUM_PAGES } from "../memory/wafflify-limits.js"
 import { parseModuleMemory } from "../memory/declarations.js"
 import { defaultSharedMemoryPlatform, pages } from "../memory/platform.js"
@@ -27,15 +27,34 @@ import { CHILD_LIMIT_MS, SUBPROCESS_TEST_MS, testCap } from "./subprocess-caps.j
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
 const root = resolve(import.meta.dir, "..")
-const asset = join(root, "interrupt", WAFFLIFY_ASSETS.module)
+const modules = [WAFFLIFY_ASSETS.companion, WAFFLIFY_ASSETS.prepare]
+const asset = join(root, "interrupt", WAFFLIFY_ASSETS.prepare)
 const ordinary = InterruptProfile.Ordinary
 
-test("the staged driver imports only its private memory, bounded by wasm32", async () => {
+const driverExports = [
+  "allocate",
+  "exhausted",
+  "message",
+  "message_len",
+  "output",
+  "output_len",
+  "synthesize_companion",
+]
+
+test.each([
+  { module: WAFFLIFY_ASSETS.companion, added: [] },
+  { module: WAFFLIFY_ASSETS.prepare, added: ["process"] },
+])("$module imports only its private memory, bounded by wasm32", async ({ module, added }) => {
   buildWafflify(root, true)
-  const bytes = await Bun.file(asset).bytes()
-  expect(WebAssembly.Module.imports(await WebAssembly.compile(bytes))).toEqual([
+  const bytes = await Bun.file(join(root, "interrupt", module)).bytes()
+  const compiled = await WebAssembly.compile(bytes)
+  expect(WebAssembly.Module.imports(compiled)).toEqual([
     { module: "env", name: "memory", kind: "memory" },
   ])
+  const functions = WebAssembly.Module.exports(compiled)
+    .filter(({ kind }) => kind === "function")
+    .map(({ name }) => name)
+  expect(functions.toSorted()).toEqual(driverExports.concat(added).toSorted())
   expect(parseModuleMemory(bytes)).toEqual([
     {
       kind: "private",
@@ -46,15 +65,40 @@ test("the staged driver imports only its private memory, bounded by wasm32", asy
   ])
 })
 
-test("a standalone package verifies its asset without a Rust workspace", () => {
+const pageEntries = [
+  "index.ts",
+  "browser/fs-worker.ts",
+  "browser/preview1-worker.ts",
+  "browser/process-owner-worker.ts",
+]
+
+test("the page and its Workers reach the companion build and never the prepare build", async () => {
+  const build = await Bun.build({
+    entrypoints: pageEntries.map((entry) => join(root, entry)),
+    target: "browser",
+    splitting: true,
+    metafile: true,
+  })
+  if (!build.success || !build.metafile) throw new Error("Could not build the page entries")
+  const inputs = Object.keys(build.metafile.inputs).map((path) => relative(root, resolve(path)))
+  expect(inputs).toContain("interrupt/wafflify.ts")
+  expect(inputs).not.toContain("interrupt/wafflify-prepare.ts")
+})
+
+test("a standalone package verifies its assets without a Rust workspace", () => {
   const scratch = mkdtempSync(join(tmpdir(), "wafflify-prebuilt-"))
   try {
     mkdirSync(join(scratch, "interrupt"))
-    for (const file of [WAFFLIFY_ASSETS.module, WAFFLIFY_ASSETS.checksum])
+    for (const file of [...modules, WAFFLIFY_ASSETS.checksums])
       copyFileSync(join(root, "interrupt", file), join(scratch, "interrupt", file))
     prepareWafflify(scratch)
-    writeFileSync(join(scratch, "interrupt", WAFFLIFY_ASSETS.module), "corrupt")
-    expect(() => prepareWafflify(scratch)).toThrow(/checksum/)
+    for (const module of modules) {
+      const copy = join(scratch, "interrupt", module)
+      writeFileSync(copy, "corrupt")
+      expect(() => prepareWafflify(scratch), module).toThrow(/checksum/)
+      copyFileSync(join(root, "interrupt", module), copy)
+    }
+    prepareWafflify(scratch)
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
@@ -82,6 +126,7 @@ test("only an unprepared miss fetches the driver, with retry and per-call reserv
       {
         symbolDiagnostics: true,
         wafflify: {
+          prepare: pageWafflify,
           url: server.url,
           reservations: {
             admit(plan) {
@@ -206,9 +251,11 @@ test(
         expectRefusal(checkout, /ENOENT/)
         copyFileSync(join(root, "interrupt", file), join(destination, file))
       }
-      writeFileSync(join(destination, WAFFLIFY_ASSETS.module), "wrong module")
-      expectRefusal(checkout, /checksum/)
-      copyFileSync(asset, join(destination, WAFFLIFY_ASSETS.module))
+      for (const module of modules) {
+        writeFileSync(join(destination, module), "wrong module")
+        expectRefusal(checkout, /checksum/)
+        copyFileSync(join(root, "interrupt", module), join(destination, module))
+      }
       expectChangedInput(checkout, pageSource, key.stdout.toString())
       expectChangedInput(checkout, "crates/wafflify-wasm/src/lib.rs", key.stdout.toString())
     } finally {

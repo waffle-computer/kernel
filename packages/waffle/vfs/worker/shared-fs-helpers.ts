@@ -73,7 +73,6 @@ const DEFAULT_SUPPORT_MOUNTS: readonly KernelWorkerMountConfig[] = [
   { at: "/proc", type: DriverKind.PROCFS, createMountPoint: true },
   { at: "/dev", type: DriverKind.DEVFS, createMountPoint: true },
   { at: "/dev/shm", type: DriverKind.TMPFS, rootMode: 0o1777, createMountPoint: false },
-  { at: "/usr/share/zoneinfo", type: DriverKind.ZONEINFOFS, createMountPoint: true },
 ]
 
 function kernelMount(spec: MountSpec): KernelWorkerMountConfig {

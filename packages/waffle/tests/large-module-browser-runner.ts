@@ -34,7 +34,7 @@ for (const name of names) if (!Object.hasOwn(engines, name)) throw Error(`Unknow
 const RUN_LIMIT_MS = ROUND_LIMIT_MS * rounds * names.length
 const report = process.env.LARGE_MODULE_REPORT
 const program = largeCommand(PROGRAM_BYTES)
-const toolPath = "/" + WAFFLIFY_ASSETS.module
+const toolPath = "/" + WAFFLIFY_ASSETS.prepare
 const owned = new BrowserRunnerResources()
 let cleaned: ReturnType<typeof cleanupInterruptResources> | undefined
 const results: Record<string, unknown> = { programBytes: program.byteLength }
@@ -145,7 +145,7 @@ try {
       const path = new URL(request.url).pathname
       if (path === toolPath)
         return new Response(
-          Bun.file(resolve(import.meta.dir, "../interrupt", WAFFLIFY_ASSETS.module)),
+          Bun.file(resolve(import.meta.dir, "../interrupt", WAFFLIFY_ASSETS.prepare)),
           { headers: wasm },
         )
       if (path === LARGE_PROGRAM_PATH) return new Response(program, { headers: wasm })

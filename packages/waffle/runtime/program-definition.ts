@@ -4,9 +4,9 @@ import {
   type PreparedReceipt,
   type PreparedReceipts,
 } from "../core/wasi/prepared-receipt.js"
-import { type WafflifyBinding } from "../interrupt/loader-internal.js"
+import type { WafflifyBinding, WafflifyPreparer } from "../interrupt/loader-internal.js"
 
-export type { WafflifyBinding }
+export type { WafflifyBinding, WafflifyPreparer }
 
 /** Detach any runtime-owned compile cache and block later reattachment after disposal. */
 export function releaseCompilerBinding(binding: WafflifyBinding | undefined): void {

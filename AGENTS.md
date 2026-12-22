@@ -45,7 +45,9 @@ primitives programs need.
   - the WebAssembly tool in `crates/wafflify` (ADR 009) for admission, interrupt instrumentation
     and the fork transform. Its native binary runs only in this repository's program build and CI and
     never enters browser bundles, the npm package or a consumer's install. Its wasm32-unknown-unknown
-    build loads lazily, only for programs that were not prepared;
+    form has two builds: a page loads the companion build lazily, the first time a prepared program
+    forks, and only build tools and tests load the build that prepares programs. The runtime rewrites
+    unprepared programs in TypeScript;
   - the Linux host tool in `tools/rust-sdk/cargo-waffle/` (ADR 012) for Cargo dispatch and
     per-link Clang verification, excluded from runtime builds and package installation;
   - in every case, native OS code never enters browser bundles. Keep Bun APIs, JSON errors, public

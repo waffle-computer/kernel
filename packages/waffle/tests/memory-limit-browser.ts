@@ -1,7 +1,7 @@
 import { CommandLeaderExit } from "../proc/types.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { createRuntime, type Runtime } from "../runtime.js"
-import type { WafflifyResult } from "../interrupt/wafflify.js"
+import type { WafflifyResult } from "../interrupt/wafflify-prepare.js"
 import {
   DONE,
   FORK_AT_PROGRAM_LIMIT,
