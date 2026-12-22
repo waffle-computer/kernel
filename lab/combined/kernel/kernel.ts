@@ -1427,6 +1427,7 @@ export class Kernel {
       const { words, bytes } = this
       const { length } = source
       const row = PIPE_BASE + pipe * I.WORDS
+      if (length === 0) return 0
       if (words[row + I.Readers] === 0) return -Errno.PIPE
       const size = words[row + I.Bytes]!
       const head = words[row + I.Head]!
