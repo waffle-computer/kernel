@@ -41,6 +41,30 @@ export enum Of {
   FILE_PATH_ONLY = 0x1000,
 }
 
+/** The same as `At`, worked out when a Worker starts. */
+export interface Places {
+  readonly PROCS: number
+  readonly FILES: number
+  readonly HEAD: number
+  readonly LOG: number
+  readonly BUCKETS: number
+  readonly INODES: number
+  readonly DENTRIES: number
+  readonly HANDLES: number
+  readonly BUCKET_MASK: number
+  readonly INODES_END: number
+  readonly DENTRIES_END: number
+  readonly HANDLES_END: number
+}
+export function placesOf(): Places {
+  const at = storeLayout()
+  return {
+    PROCS: PROC_BASE, FILES: FILE_BASE, HEAD: STORE_BASE, LOG: STORE_BASE + at.undo, BUCKETS: STORE_BASE + at.buckets,
+    INODES: STORE_BASE + at.inode, DENTRIES: STORE_BASE + at.dentry, HANDLES: STORE_BASE + at.handle, BUCKET_MASK: at.bucketMask,
+    INODES_END: at.inodes, DENTRIES_END: at.dentries, HANDLES_END: at.handles,
+  }
+}
+
 export function sameAsLayout(): void {
   const at = storeLayout()
   const pairs: readonly (readonly [number, number])[] = [

@@ -13,7 +13,7 @@ import { FileType, OpenFlag } from "../../files/src/store.ts"
 import { type CombinedCalls, Device } from "../calls.ts"
 import { MaskChange } from "../kernel/kernel.ts"
 import { Errno, F, FileKind, G, P, Signal } from "../kernel/layout.ts"
-import { At, Of, sameAsLayout } from "./at.ts"
+import { Of, placesOf, sameAsLayout } from "./at.ts"
 import { type Caller, DupFlag, FOLLOW, type FiveCalls, general, LONGEST_PATH, MASK_BYTES, NO_DISPATCH, STAT_BYTES, StatHas, type Version } from "./five.ts"
 import { makePaths, NOT_HERE, Who } from "./paths.ts"
 
@@ -53,6 +53,7 @@ const RECORDS = 512
 
 /** Once in each Worker, see `makePaths`. For tests, `step` runs around every store to the tables. */
 function makeCore({ kernel }: CombinedCalls, step?: () => void) {
+  const { PROCS, FILES, HEAD, LOG, INODES, DENTRIES, HANDLES, INODES_END, DENTRIES_END, HANDLES_END } = placesOf()
   const words = kernel.words
   const w = step ? stepped(words, step) : words
   const f = step ? stepped(new Float64Array(words.buffer), step) : new Float64Array(words.buffer)
@@ -67,7 +68,7 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
 
   /** From here on the first `count` entries of the log are undone if this Worker ends. */
   function mark(count: number): void {
-    w[At.HEAD + Head.UNDO] = count
+    w[HEAD + Head.UNDO] = count
   }
   /** A store that others see after all before it and before all after it, on ARM too. */
   function fence(address: number, value: number): void {
@@ -79,20 +80,20 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
 
   /** The lock, if nobody has it. */
   function take(): boolean {
-    if (Atomics.compareExchange(words, At.HEAD + Head.LOCK, 0, owner) !== 0) return false
-    if (w[At.HEAD + Head.RETIRED + owner] === 0) return true
+    if (Atomics.compareExchange(words, HEAD + Head.LOCK, 0, owner) !== 0) return false
+    if (w[HEAD + Head.RETIRED + owner] === 0) return true
     drop()
     return false
   }
   function drop(): void {
-    if ((Atomics.exchange(words, At.HEAD + Head.LOCK, 0) & Of.LOCK_WAITERS) !== 0) Atomics.notify(words, At.HEAD + Head.LOCK, 1)
+    if ((Atomics.exchange(words, HEAD + Head.LOCK, 0) & Of.LOCK_WAITERS) !== 0) Atomics.notify(words, HEAD + Head.LOCK, 1)
   }
   /**
    * The change is done. The load looks useless, but without one between `mark` and here a compiler may leave out what
    * `mark` stored, because it is overwritten and this thread never reads it.
    */
   function end(): void {
-    if (w[At.HEAD + Head.UNDO] !== 0) w[At.HEAD + Head.UNDO] = 0
+    if (w[HEAD + Head.UNDO] !== 0) w[HEAD + Head.UNDO] = 0
     drop()
   }
 
@@ -103,9 +104,9 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
     if (first === SLASH) return Of.ROOT
     const file = dirfd === AT_CWD ? w[row + P.Cwd]! : dirfd >= 0 && dirfd < Of.FDS ? w[row + P.Fds + dirfd]! & Of.FD_FILE : 0
     if (file === 0) return -Errno.BADF
-    const at = At.FILES + (file - 1) * F.WORDS
+    const at = FILES + (file - 1) * F.WORDS
     if (w[at + F.Kind]! < FileKind.Regular) return -ENOTDIR
-    return w[At.HANDLES + w[at + F.Object]! * H.WORDS + H.INODE]!
+    return w[HANDLES + w[at + F.Object]! * H.WORDS + H.INODE]!
   }
 
   /** Whether a path that leads nowhere may stand for a descriptor, which the general code knows. */
@@ -117,7 +118,7 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
 
   function open(slot: number, view: DataView, limit: number, dirfd: number, dirflags: number, at: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number {
     if (at + length > limit || out + 4 > limit || length === 0 || length > LONGEST_PATH) return NOT_HERE
-    const row = At.PROCS + slot * P.WORDS
+    const row = PROCS + slot * P.WORDS
     const dir = base(row, dirfd, view.getUint8(at))
     if (dir < 0) return -dir
     const access = accessOf(rights) | (oflags & Open.WRITE_INTENT ? Access.WRITE : 0)
@@ -143,14 +144,14 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
   function openKnown(row: number, ino: number, access: number, flags: number, fileFlags: number, fdBits: number): number {
     const fd = freeFd(row)
     if (fd < 0 || (flags & OpenFlag.EXCL) !== 0 || !take()) return NOT_HERE
-    const r = At.INODES + ino * I.WORDS
+    const r = INODES + ino * I.WORDS
     const mode = w[r + I.MODE]!
     const aux = mode >>> 16 === FileType.DIR ? 0 : w[r + I.AUX]!
     const kind = kindToOpen(ino, mode, aux, access, flags)
     const file = freeFile()
-    const handle = w[At.HEAD + Head.HANDLE_FREE] || w[At.HEAD + Head.HANDLE_HIGH]!
+    const handle = w[HEAD + Head.HANDLE_FREE] || w[HEAD + Head.HANDLE_HIGH]!
     // The path was looked up without the lock.
-    if (kind === FileKind.Free || w[At.HEAD + Head.MOVED] !== who[Who.MOVED] || file < 0 || handle === Of.HANDLES) {
+    if (kind === FileKind.Free || w[HEAD + Head.MOVED] !== who[Who.MOVED] || file < 0 || handle === HANDLES_END) {
       drop()
       return NOT_HERE
     }
@@ -162,23 +163,23 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
   }
   /** Note what a new description changes, from entry `n` of the log on. The other words of a free row mean nothing. */
   function noteOpening(n: number, fdAt: number, file: number, handle: number, opensAt: number): void {
-    const log = At.LOG + n * 2
-    w[log] = At.HEAD + (w[At.HEAD + Head.HANDLE_FREE] !== 0 ? Head.HANDLE_FREE : Head.HANDLE_HIGH)
+    const log = LOG + n * 2
+    w[log] = HEAD + (w[HEAD + Head.HANDLE_FREE] !== 0 ? Head.HANDLE_FREE : Head.HANDLE_HIGH)
     w[log + 1] = handle
-    w[log + 2] = At.HANDLES + handle * H.WORDS + H.INODE
+    w[log + 2] = HANDLES + handle * H.WORDS + H.INODE
     w[log + 3] = 0
     w[log + 4] = opensAt
     w[log + 5] = w[opensAt]!
-    w[log + 6] = At.FILES + file * F.WORDS + F.Kind
+    w[log + 6] = FILES + file * F.WORDS + F.Kind
     w[log + 7] = FileKind.Free
     w[log + 8] = fdAt
     w[log + 9] = 0
   }
   function fillOpening(fdAt: number, fdBits: number, file: number, kind: FileKind, fileFlags: number, aux: number, handle: number, flags: number, ino: number, opensAt: number): void {
-    const f = At.FILES + file * F.WORDS
-    const h = At.HANDLES + handle * H.WORDS
-    if (w[At.HEAD + Head.HANDLE_FREE] !== 0) w[At.HEAD + Head.HANDLE_FREE] = w[h + H.NEXT]!
-    else w[At.HEAD + Head.HANDLE_HIGH] = handle + 1
+    const f = FILES + file * F.WORDS
+    const h = HANDLES + handle * H.WORDS
+    if (w[HEAD + Head.HANDLE_FREE] !== 0) w[HEAD + Head.HANDLE_FREE] = w[h + H.NEXT]!
+    else w[HEAD + Head.HANDLE_HIGH] = handle + 1
     w[h + H.FLAGS] = flags
     w[h + H.OWNER] = file + 1
     w[h + H.FLOCK] = 0
@@ -201,30 +202,30 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
     // Reading the clock takes longer than many of the lines below, so not under the lock.
     const now = Date.now()
     if (fd < 0 || !take()) return NOT_HERE
-    const p = At.INODES + parent * I.WORDS
+    const p = INODES + parent * I.WORDS
     const file = freeFile()
-    const handle = w[At.HEAD + Head.HANDLE_FREE] || w[At.HEAD + Head.HANDLE_HIGH]!
-    const inodeList = At.HEAD + (w[At.HEAD + Head.INODE_FREE] !== 0 ? Head.INODE_FREE : Head.INODE_HIGH)
+    const handle = w[HEAD + Head.HANDLE_FREE] || w[HEAD + Head.HANDLE_HIGH]!
+    const inodeList = HEAD + (w[HEAD + Head.INODE_FREE] !== 0 ? Head.INODE_FREE : Head.INODE_HIGH)
     const ino = w[inodeList]!
-    const nameList = At.HEAD + (w[At.HEAD + Head.DENTRY_FREE] !== 0 ? Head.DENTRY_FREE : Head.DENTRY_HIGH)
+    const nameList = HEAD + (w[HEAD + Head.DENTRY_FREE] !== 0 ? Head.DENTRY_FREE : Head.DENTRY_HIGH)
     const d = w[nameList]!
-    const isPlace = w[At.HEAD + Head.MOVED] === who[Who.MOVED] && w[p + I.NLINK] !== 0 && may(parent, w[p + I.MODE]!, May.WRITE | May.SEARCH)
-    const isRoom = file >= 0 && handle !== Of.HANDLES && ino !== Of.INODES && d !== Of.DENTRIES && w[At.HEAD + Head.FULL] === 0
+    const isPlace = w[HEAD + Head.MOVED] === who[Who.MOVED] && w[p + I.NLINK] !== 0 && may(parent, w[p + I.MODE]!, May.WRITE | May.SEARCH)
+    const isRoom = file >= 0 && handle !== HANDLES_END && ino !== INODES_END && d !== DENTRIES_END && w[HEAD + Head.FULL] === 0
     if (!isPlace || !isRoom || namedIn(parent) !== 0) {
       drop()
       return NOT_HERE
     }
 
-    const isDurable = w[At.HEAD + Head.DURABLE] !== 0
-    const r = At.INODES + ino * I.WORDS
-    const n = At.DENTRIES + d * D.WORDS
+    const isDurable = w[HEAD + Head.DURABLE] !== 0
+    const r = INODES + ino * I.WORDS
+    const n = DENTRIES + d * D.WORDS
     const bucket = bucketOf(parent)
     const last = w[p + I.LAST]!
-    const link = last === 0 ? p + I.FIRST : At.DENTRIES + last * D.WORDS + D.NEXT
-    const names = w[At.HEAD + Head.NAMES]!
+    const link = last === 0 ? p + I.FIRST : DENTRIES + last * D.WORDS + D.NEXT
+    const names = w[HEAD + Head.NAMES]!
     const seq = w[r + I.SEQ]!
     const parentSeq = w[p + I.SEQ]!
-    let count = note(OPENING, At.HEAD + Head.NAMES)
+    let count = note(OPENING, HEAD + Head.NAMES)
     count = note(count, r + I.SEQ)
     count = note(count, p + I.SEQ)
     count = note(count, inodeList)
@@ -244,17 +245,17 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
     count = note(count, p + I.CTIME + 1)
     if (isDurable) {
       count = note(count, p + I.DIRTY)
-      count = note(count, At.HEAD + Head.DIRTY_INODES)
-      count = note(count, At.HEAD + Head.DIRTY_DENTRIES)
+      count = note(count, HEAD + Head.DIRTY_INODES)
+      count = note(count, HEAD + Head.DIRTY_DENTRIES)
     }
     noteOpening(0, row + P.Fds + fd, file, handle, r + I.OPENS)
     mark(count)
     // Readers wait from here on.
     w[r + I.SEQ] = seq + 1
     w[p + I.SEQ] = parentSeq + 1
-    fence(At.HEAD + Head.NAMES, names + 1)
+    fence(HEAD + Head.NAMES, names + 1)
 
-    w[inodeList] = inodeList === At.HEAD + Head.INODE_FREE ? w[r + I.DIRTY]! : ino + 1
+    w[inodeList] = inodeList === HEAD + Head.INODE_FREE ? w[r + I.DIRTY]! : ino + 1
     w[r + I.MODE] = (FileType.FILE << 16) | permissions
     w[r + I.UID] = who[Who.UID]!
     w[r + I.GID] = who[Who.GID]!
@@ -267,7 +268,7 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
     w[r + I.COOKIE] = FIRST_COOKIE
     w[r + I.AUX] = 0
 
-    w[nameList] = nameList === At.HEAD + Head.DENTRY_FREE ? w[n + D.NEXT]! : d + 1
+    w[nameList] = nameList === HEAD + Head.DENTRY_FREE ? w[n + D.NEXT]! : d + 1
     for (let i = 0; i < Of.INLINE_NAME_WORDS && i < who[Who.NAME_WORDS]!; i++) w[n + D.NAME + i] = name[i]!
     w[n + D.PARENT] = parent
     w[n + D.CHILD] = ino
@@ -289,41 +290,41 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
     fillOpening(row + P.Fds + fd, fdBits, file, FileKind.Regular, fileFlags, 0, handle, flags, ino, r + I.OPENS)
 
     // From here on it is finished rather than undone.
-    fence(At.HEAD + Head.UNDO, -count)
+    fence(HEAD + Head.UNDO, -count)
     w[r + I.SEQ] = seq + 2
     w[p + I.SEQ] = parentSeq + 2
-    w[At.HEAD + Head.NAMES] = names + 2
-    w[At.HEAD + Head.UNDO] = 0
+    w[HEAD + Head.NAMES] = names + 2
+    w[HEAD + Head.UNDO] = 0
     if (isDurable) tellDisk()
     drop()
     return fd
   }
   /** Entry `n` of the log: what is in `address` now. */
   function note(n: number, address: number): number {
-    w[At.LOG + n * 2] = address
-    w[At.LOG + n * 2 + 1] = w[address]!
+    w[LOG + n * 2] = address
+    w[LOG + n * 2 + 1] = w[address]!
     return n + 1
   }
   /** The order is that of the general code. */
   function listForDisk(r: number, ino: number, n: number, d: number, p: number, parent: number): void {
-    w[r + I.DIRTY] = w[At.HEAD + Head.DIRTY_INODES]!
-    w[At.HEAD + Head.DIRTY_INODES] = ino
-    w[n + D.DIRTY] = w[At.HEAD + Head.DIRTY_DENTRIES]!
-    w[At.HEAD + Head.DIRTY_DENTRIES] = d
+    w[r + I.DIRTY] = w[HEAD + Head.DIRTY_INODES]!
+    w[HEAD + Head.DIRTY_INODES] = ino
+    w[n + D.DIRTY] = w[HEAD + Head.DIRTY_DENTRIES]!
+    w[HEAD + Head.DIRTY_DENTRIES] = d
     if (w[p + I.DIRTY] === 0) {
-      w[p + I.DIRTY] = w[At.HEAD + Head.DIRTY_INODES]!
-      w[At.HEAD + Head.DIRTY_INODES] = parent
+      w[p + I.DIRTY] = w[HEAD + Head.DIRTY_INODES]!
+      w[HEAD + Head.DIRTY_INODES] = parent
     }
     // Before the change is done: one too many does no harm.
-    w[At.HEAD + Head.CHANGES] = w[At.HEAD + Head.CHANGES]! + 1
+    w[HEAD + Head.CHANGES] = w[HEAD + Head.CHANGES]! + 1
   }
   function tellDisk(): void {
-    const disk = Atomics.load(words, At.HEAD + Head.DISK_IDLE)
-    const isFull = w[At.HEAD + Head.DIRTY_PAGE_COUNT]! > w[At.HEAD + Head.PAGES]! >> 2
+    const disk = Atomics.load(words, HEAD + Head.DISK_IDLE)
+    const isFull = w[HEAD + Head.DIRTY_PAGE_COUNT]! > w[HEAD + Head.PAGES]! >> 2
     if (disk !== DiskState.IDLE && !(disk === DiskState.GATHERING && isFull)) return
-    if (Atomics.compareExchange(words, At.HEAD + Head.DISK_IDLE, disk, DiskState.AWAKE) !== disk) return
-    Atomics.add(words, At.HEAD + Head.DISK_WAKE, 1)
-    Atomics.notify(words, At.HEAD + Head.DISK_WAKE)
+    if (Atomics.compareExchange(words, HEAD + Head.DISK_IDLE, disk, DiskState.AWAKE) !== disk) return
+    Atomics.add(words, HEAD + Head.DISK_WAKE, 1)
+    Atomics.notify(words, HEAD + Head.DISK_WAKE)
   }
   function freeFd(row: number): number {
     const limit = Math.min(Of.FDS, w[row + P.FileLimit]! || Of.FDS)
@@ -332,12 +333,12 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
   }
   /** The free row that the general code would take, or -1 when that one is before the hint. */
   function freeFile(): number {
-    for (let file = w[G.FileHint]!; file < Of.FILES; file++) if (w[At.FILES + file * F.WORDS + F.Kind] === FileKind.Free) return file
+    for (let file = w[G.FileHint]!; file < Of.FILES; file++) if (w[FILES + file * F.WORDS + F.Kind] === FileKind.Free) return file
     return -1
   }
   /** A full table is told before a wrong path. */
   function hasRoom(row: number): boolean {
-    return freeFd(row) >= 0 && freeFile() >= 0 && (w[At.HEAD + Head.HANDLE_FREE] !== 0 || w[At.HEAD + Head.HANDLE_HIGH] !== Of.HANDLES)
+    return freeFd(row) >= 0 && freeFile() >= 0 && (w[HEAD + Head.HANDLE_FREE] !== 0 || w[HEAD + Head.HANDLE_HIGH] !== HANDLES_END)
   }
   /** What a descriptor for this inode is, or `Free` when the general code has to look. */
   function kindToOpen(ino: number, mode: number, aux: number, access: number, flags: number): FileKind {
@@ -345,7 +346,7 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
     const isPathOnly = (flags & OpenFlag.PATH) !== 0
     const isWriting = (access & Access.WRITE) !== 0
     if (!isPathOnly && !may(ino, mode, (access & Access.READ ? May.READ : 0) | (isWriting ? May.WRITE : 0))) return FileKind.Free
-    if ((flags & OpenFlag.TRUNC) !== 0 && (!isWriting || f[(At.INODES + ino * I.WORDS + I.SIZE) >> 1] !== 0)) return FileKind.Free
+    if ((flags & OpenFlag.TRUNC) !== 0 && (!isWriting || f[(INODES + ino * I.WORDS + I.SIZE) >> 1] !== 0)) return FileKind.Free
     if (type === FileType.DIR) return isWriting || (flags & OpenFlag.CREAT) !== 0 ? FileKind.Free : FileKind.Directory
     if ((flags & OpenFlag.DIRECTORY) !== 0) return FileKind.Free
     if (type === FileType.CHAR) return aux === Device.TTY && !isPathOnly ? FileKind.Free : FileKind.Device
@@ -355,7 +356,7 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
   }
 
   function dup(slot: number, fd: number, target: number, flags: number): number {
-    const fds = At.PROCS + slot * P.WORDS + P.Fds
+    const fds = PROCS + slot * P.WORDS + P.Fds
     const file = fd >= 0 && fd < Of.FDS ? w[fds + fd]! & Of.FD_FILE : 0
     const limit = Math.min(Of.FDS, w[fds - P.Fds + P.FileLimit]! || Of.FDS)
     if (file === 0 || target < 0 || target >= limit) return NOT_HERE
@@ -365,16 +366,16 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
     const old = w[fds + target]!
     if (!take()) return NOT_HERE
     const word = file | (flags & DupFlag.CLOEXEC ? Of.FD_CLOEXEC : 0)
-    const refs = At.FILES + (file - 1) * F.WORDS + F.Refs
-    const oldRefs = At.FILES + ((old & Of.FD_FILE) - 1) * F.WORDS + F.Refs
+    const refs = FILES + (file - 1) * F.WORDS + F.Refs
+    const oldRefs = FILES + ((old & Of.FD_FILE) - 1) * F.WORDS + F.Refs
     if (old !== 0 && w[oldRefs] === 1) {
       drop()
       return NOT_HERE
     }
-    w[At.LOG] = fds + target
-    w[At.LOG + 1] = old
-    w[At.LOG + 2] = refs
-    w[At.LOG + 3] = w[refs]!
+    w[LOG] = fds + target
+    w[LOG + 1] = old
+    w[LOG + 2] = refs
+    w[LOG + 3] = w[refs]!
     if (old === 0) {
       mark(2)
       w[refs] = w[refs]! + 1
@@ -382,8 +383,8 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
       end()
       return target
     }
-    w[At.LOG + 4] = oldRefs
-    w[At.LOG + 5] = w[oldRefs]!
+    w[LOG + 4] = oldRefs
+    w[LOG + 5] = w[oldRefs]!
     mark(3)
     // Both may be the same file.
     w[refs] = w[refs]! + 1
@@ -394,17 +395,17 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
   }
 
   function close(slot: number, fd: number): number {
-    const at = At.PROCS + slot * P.WORDS + P.Fds + fd
+    const at = PROCS + slot * P.WORDS + P.Fds + fd
     const word = fd >= 0 && fd < Of.FDS ? w[at]! : 0
     if (word === 0) return Errno.BADF
     if (!take()) return NOT_HERE
     const file = (word & Of.FD_FILE) - 1
-    const f = At.FILES + file * F.WORDS
+    const f = FILES + file * F.WORDS
     const refs = w[f + F.Refs]!
-    w[At.LOG] = at
-    w[At.LOG + 1] = word
-    w[At.LOG + 2] = f + F.Refs
-    w[At.LOG + 3] = refs
+    w[LOG] = at
+    w[LOG + 1] = word
+    w[LOG + 2] = f + F.Refs
+    w[LOG + 3] = refs
     if (refs > 1) {
       mark(2)
       w[at] = 0
@@ -414,29 +415,29 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
     }
     const kind = w[f + F.Kind]!
     const handle = w[f + F.Object]!
-    const h = At.HANDLES + handle * H.WORDS
-    const r = At.INODES + w[h + H.INODE]! * I.WORDS
+    const h = HANDLES + handle * H.WORDS
+    const r = INODES + w[h + H.INODE]! * I.WORDS
     const opens = w[r + I.OPENS]!
     if (kind < FileKind.Regular || w[h + H.FLOCK] !== 0 || (opens === 1 && w[r + I.NLINK] === 0)) {
       drop()
       return NOT_HERE
     }
-    const free = w[At.HEAD + Head.HANDLE_FREE]!
-    w[At.LOG + 4] = f + F.Kind
-    w[At.LOG + 5] = kind
-    w[At.LOG + 6] = h + H.INODE
-    w[At.LOG + 7] = w[h + H.INODE]!
-    w[At.LOG + 8] = At.HEAD + Head.HANDLE_FREE
-    w[At.LOG + 9] = free
-    w[At.LOG + 10] = r + I.OPENS
-    w[At.LOG + 11] = opens
+    const free = w[HEAD + Head.HANDLE_FREE]!
+    w[LOG + 4] = f + F.Kind
+    w[LOG + 5] = kind
+    w[LOG + 6] = h + H.INODE
+    w[LOG + 7] = w[h + H.INODE]!
+    w[LOG + 8] = HEAD + Head.HANDLE_FREE
+    w[LOG + 9] = free
+    w[LOG + 10] = r + I.OPENS
+    w[LOG + 11] = opens
     mark(6)
     w[at] = 0
     w[f + F.Refs] = 0
     w[f + F.Kind] = FileKind.Free
     w[h + H.INODE] = 0
     w[h + H.NEXT] = free
-    w[At.HEAD + Head.HANDLE_FREE] = handle
+    w[HEAD + Head.HANDLE_FREE] = handle
     w[r + I.OPENS] = opens - 1
     w[G.FileHint] = file
     end()
@@ -447,13 +448,13 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
     if (size !== STAT_BYTES || at + length > limit || out + STAT_BYTES > limit) return NOT_HERE
     if (length === 0) return ENOENT
     if (length > LONGEST_PATH) return ENAMETOOLONG
-    const dir = base(At.PROCS + slot * P.WORDS, dirfd, view.getUint8(at))
+    const dir = base(PROCS + slot * P.WORDS, dirfd, view.getUint8(at))
     if (dir < 0) return -dir
     const ino = find(view, limit, dir, at, length, flags & FOLLOW)
     if (ino < 0) return ino === NOT_HERE || (ino === -Errno.NOENT && mayBeNamed(view, at, length)) ? NOT_HERE : -ino
     const record = (ino % RECORDS) * Record.WORDS
     // An inode that was freed and used again has another version too.
-    const isKnown = records[record + Record.INO] === ino && records[record + Record.SEQ] === w[At.INODES + ino * I.WORDS + I.SEQ]
+    const isKnown = records[record + Record.INO] === ino && records[record + Record.SEQ] === w[INODES + ino * I.WORDS + I.SEQ]
     if (!isKnown && !read(ino, record)) return NOT_HERE
     // Without a loop this takes a third of the time in Firefox and WebKit, and the same in Chromium.
     view.setInt32(out, records[record]!, true)
@@ -484,7 +485,7 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
   }
   /** Fill a record from the tables. False when the inode or its name changed meanwhile. */
   function read(ino: number, record: number): boolean {
-    const r = At.INODES + ino * I.WORDS
+    const r = INODES + ino * I.WORDS
     const before = Atomics.load(words, r + I.SEQ)
     const mode = w[r + I.MODE]!
     const type = mode >>> 16
@@ -516,7 +517,7 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
     records[record + 23] = 0
     // The plain loads above must not move below the next one.
     Atomics.store(nothing, 0, 0)
-    if ((before & 1) !== 0 || mode === 0 || Atomics.load(words, r + I.SEQ) !== before || w[At.HEAD + Head.MOVED] !== who[Who.MOVED]) return false
+    if ((before & 1) !== 0 || mode === 0 || Atomics.load(words, r + I.SEQ) !== before || w[HEAD + Head.MOVED] !== who[Who.MOVED]) return false
     records[record + Record.INO] = ino
     records[record + Record.SEQ] = before
     return true
@@ -526,7 +527,7 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
    * looks at the mask after that, and this does it the other way round, so that one of them sees the other.
    */
   function quickMask(slot: number, view: DataView, limit: number, how: number, set: number, old: number): number {
-    const row = At.PROCS + slot * P.WORDS
+    const row = PROCS + slot * P.WORDS
     if (--masks <= 0 || w[row + P.Kill] !== 0) {
       masks = MASKS_A_TURN
       return SLOW

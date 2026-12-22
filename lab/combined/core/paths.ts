@@ -4,7 +4,7 @@
  */
 import { DentryField as D, Head, InodeField as I, OverflowField as O } from "../../files/src/shared/layout.ts"
 import { Errno, FileType } from "../../files/src/store.ts"
-import { At, Of } from "./at.ts"
+import { Of, placesOf } from "./at.ts"
 
 /** Left to the general code. Never an inode or an errno. */
 export const NOT_HERE = -0x30000
@@ -75,6 +75,7 @@ export interface Paths {
 
 /** Once in each Worker. An engine then takes the tables for what they are, constants, and puts their address into the code. */
 export function makePaths(w: Int32Array): Paths {
+  const { HEAD, BUCKETS, INODES, DENTRIES, BUCKET_MASK, DENTRIES_END } = placesOf()
   const who = new Int32Array(Who.WORDS)
   const name = new Int32Array(Of.LONGEST_NAME)
   const kept = new Int32Array(Entry.WORDS << ENTRY_BITS)
@@ -111,7 +112,7 @@ export function makePaths(w: Int32Array): Paths {
       const ino = kept[entry + Entry.INO]!
       const moved = kept[entry + Entry.MOVED]!
       // Plain loads are enough: whoever has learned of a change also sees its version. A new name can only make an error wrong.
-      if (w[At.HEAD + Head.MOVED] === moved && (ino > 0 || w[At.HEAD + Head.NAMES] === kept[entry + Entry.NAMES])) {
+      if (w[HEAD + Head.MOVED] === moved && (ino > 0 || w[HEAD + Head.NAMES] === kept[entry + Entry.NAMES])) {
         let word = entry + Entry.PATH
         let from = path
         while (from < last && view.getInt32(from, true) === kept[word]) {
@@ -129,7 +130,7 @@ export function makePaths(w: Int32Array): Paths {
 
   function learn(view: DataView, limit: number, dir: number, path: number, length: number, follow: number, entry: number, hash: number, last: number, tail: number): number {
     // Read before the walk: a change after this makes the entry worthless, never wrong.
-    const names = Atomics.load(w, At.HEAD + Head.NAMES)
+    const names = Atomics.load(w, HEAD + Head.NAMES)
     const ino = lookup(view, limit, dir, path, length, follow)
     if (((names | who[Who.MOVED]!) & 1) !== 0 || ino === NOT_HERE) return ino
     kept[entry + Entry.HASH] = hash
@@ -154,15 +155,15 @@ export function makePaths(w: Int32Array): Paths {
   }
   function settled(view: DataView, dir: number, at: number, end: number, follow: boolean): number {
     for (let tries = 0; tries < 64; tries++) {
-      const before = Atomics.load(w, At.HEAD + Head.NAMES)
-      who[Who.MOVED] = Atomics.load(w, At.HEAD + Head.MOVED)
+      const before = Atomics.load(w, HEAD + Head.NAMES)
+      who[Who.MOVED] = Atomics.load(w, HEAD + Head.MOVED)
       if ((before & 1) !== 0) continue
       who[Who.ENDS_IN_LINK] = 0
       who[Who.LINKS] = 0
       const ino = walk(view, dir, at, end, follow, 1)
       // The plain loads above must not move below the next one.
       Atomics.store(fence, 0, 0)
-      if (Atomics.load(w, At.HEAD + Head.NAMES) === before) return ino
+      if (Atomics.load(w, HEAD + Head.NAMES) === before) return ino
     }
     return NOT_HERE
   }
@@ -170,7 +171,7 @@ export function makePaths(w: Int32Array): Paths {
   function walk(view: DataView, dir: number, at: number, end: number, follow: boolean, depth: number): number {
     let word = view.getInt32(at, true)
     let ino = (word & 0xff) === SLASH ? Of.ROOT : dir
-    let mode = w[At.INODES + ino * I.WORDS + I.MODE]!
+    let mode = w[INODES + ino * I.WORDS + I.MODE]!
     for (;;) {
       if (at >= end) return ino
       word = view.getInt32(at, true)
@@ -208,8 +209,8 @@ export function makePaths(w: Int32Array): Paths {
       const length = at - from
       if (length <= 2 && (word === DOT || word === DOT_DOT)) {
         if (word === DOT) continue
-        ino = w[At.INODES + ino * I.WORDS + I.PARENT]!
-        mode = w[At.INODES + ino * I.WORDS + I.MODE]!
+        ino = w[INODES + ino * I.WORDS + I.PARENT]!
+        mode = w[INODES + ino * I.WORDS + I.MODE]!
         continue
       }
       if (length > Of.LONGEST_NAME) return -Errno.NAMETOOLONG
@@ -218,7 +219,7 @@ export function makePaths(w: Int32Array): Paths {
       who[Who.NAME_WORDS] = count
       const child = namedIn(ino)
       if (child === 0) return -Errno.NOENT
-      const childMode = w[At.INODES + child * I.WORDS + I.MODE]!
+      const childMode = w[INODES + child * I.WORDS + I.MODE]!
       if (childMode >>> 16 !== FileType.LINK) {
         ino = child
         mode = childMode
@@ -228,7 +229,7 @@ export function makePaths(w: Int32Array): Paths {
       if (!follow && at === end) return child
       ino = throughLink(ino, child, depth)
       if (ino < 0) return ino
-      mode = w[At.INODES + ino * I.WORDS + I.MODE]!
+      mode = w[INODES + ino * I.WORDS + I.MODE]!
     }
   }
 
@@ -246,9 +247,9 @@ export function makePaths(w: Int32Array): Paths {
     let hash = 0
     let word = 0
     let ino = dir
-    if (from === path) who[Who.MOVED] = Atomics.load(w, At.HEAD + Head.MOVED)
+    if (from === path) who[Who.MOVED] = Atomics.load(w, HEAD + Head.MOVED)
     else ino = from === path + 1 ? find(view, limit, dir, path, 1, 1) : find(view, limit, dir, path, from - path - 1, 1)
-    if (ino < 0 || w[At.INODES + ino * I.WORDS + I.MODE]! >>> 16 !== FileType.DIR) return NOT_HERE
+    if (ino < 0 || w[INODES + ino * I.WORDS + I.MODE]! >>> 16 !== FileType.DIR) return NOT_HERE
     for (let i = 0; i < count; i++) {
       word = view.getInt32(from + i * 4, true)
       if (i === count - 1 && (own & 3) !== 0) word &= low(own & 3)
@@ -265,7 +266,7 @@ export function makePaths(w: Int32Array): Paths {
   /** Where the chain begins that the name in `name` belongs to, in directory `ino`. */
   function bucketOf(ino: number): number {
     const spread = Math.imul(who[Who.NAME_HASH]! ^ Math.imul(ino, PRIME), PRIME_2)
-    return At.BUCKETS + ((spread ^ (spread >>> 15)) & Of.BUCKET_MASK)
+    return BUCKETS + ((spread ^ (spread >>> 15)) & BUCKET_MASK)
   }
 
   /** The inode that has the name in `name` in directory `ino`, or 0. */
@@ -275,8 +276,8 @@ export function makePaths(w: Int32Array): Paths {
     const count = who[Who.NAME_WORDS]!
     let d = w[bucketOf(ino)]!
     // During a change a chain can lead anywhere, also in a circle.
-    for (let steps = 0; d > 0 && d < Of.DENTRIES && steps < Of.DENTRIES; steps++) {
-      const r = At.DENTRIES + d * D.WORDS
+    for (let steps = 0; d > 0 && d < DENTRIES_END && steps < DENTRIES_END; steps++) {
+      const r = DENTRIES + d * D.WORDS
       if (w[r + D.HASH] === hash && w[r + D.PARENT] === ino && (w[r + D.LENGTH]! & Of.NAME_LENGTH) === length && isName(r, count)) return w[r + D.CHILD]!
       d = w[r + D.BUCKET_NEXT]!
     }
@@ -291,8 +292,8 @@ export function makePaths(w: Int32Array): Paths {
     let slot = w[r + D.NAME]!
     for (let i = 0; i < count; i++) {
       const within = i % Of.OVERFLOW_WORDS
-      if (i > 0 && within === 0) slot = w[At.DENTRIES + slot * D.WORDS + O.NEXT]!
-      if (w[At.DENTRIES + slot * D.WORDS + O.NAME + within] !== name[i]) return false
+      if (i > 0 && within === 0) slot = w[DENTRIES + slot * D.WORDS + O.NEXT]!
+      if (w[DENTRIES + slot * D.WORDS + O.NAME + within] !== name[i]) return false
     }
     return true
   }
@@ -301,20 +302,20 @@ export function makePaths(w: Int32Array): Paths {
   function may(ino: number, mode: number, want: number): boolean {
     const uid = who[Who.UID]!
     if (uid === 0) return true
-    const r = At.INODES + ino * I.WORDS
+    const r = INODES + ino * I.WORDS
     const shift = w[r + I.UID] === uid ? 6 : w[r + I.GID] === who[Who.GID] ? 3 : 0
     return ((mode >> shift) & want) === want
   }
 
   function throughLink(dir: number, link: number, depth: number): number {
     if (depth > DEEPEST || ++who[Who.LINKS]! > LINKS_MAX) return NOT_HERE
-    const r = At.INODES + link * I.WORDS
+    const r = INODES + link * I.WORDS
     const page = w[r + I.DIRECT]!
     const size = sizeOf(r)
     // The target may be on disk only, and an empty one does not exist.
     if (page <= 0 || !(size > 0 && size < Of.PAGE)) return NOT_HERE
     const to = depth * (LONGEST + SLACK)
-    const from = (At.HEAD + w[At.HEAD + Head.PAGE_AT]! + page * Of.PAGE_WORDS) * 4
+    const from = (HEAD + w[HEAD + Head.PAGE_AT]! + page * Of.PAGE_WORDS) * 4
     for (let i = 0; i < size; i++) own[to + i] = bytes[from + i]!
     return walk(ownView, dir, to, to + size, true, depth + 1)
   }
