@@ -25,8 +25,20 @@ export async function buildTabs(out: string): Promise<void> {
   if (!built.success) throw new Error(built.logs.join("\n"))
 }
 
-/** `files` with its receipt, which main asks for: `bun lab/combined/guests/build.ts lab/combined/guests/files.c SYSROOT PREPARE.wasm` there. */
-const MAIN_GUEST = `${process.env.TABS_PACK ?? "/work/tmp/redesign-tabs-pack"}/guests-main/files.wasm`
+/**
+ * Programs for main, and `programs.json` with their paths and receipts: the released ones, and `files` as `guests/build.ts`
+ * makes it. Main runs a prepared program only with the receipt for exactly these bytes.
+ */
+const MAIN_GUESTS = `${process.env.TABS_PACK ?? "/work/tmp/redesign-tabs-pack"}/guests-main`
+interface MainProgram { readonly id: string; readonly prepared: { readonly output: { readonly sha256: string } } }
+async function mainPrograms(): Promise<unknown[]> {
+  const rows = (await Bun.file(`${MAIN_GUESTS}/programs.json`).json()) as MainProgram[]
+  for (const { id, prepared } of rows) {
+    const bytes = await Bun.file(`${MAIN_GUESTS}/${id}.wasm`).bytes()
+    if (new Bun.CryptoHasher("sha256").update(bytes).digest("hex") !== prepared.output.sha256) throw new Error(`${id} is not the program of its receipt`)
+  }
+  return rows.map((row) => ({ ...row, url: `/programs/${row.id}.wasm` }))
+}
 /** Today's runtime from a checkout, with the same test programs. */
 const MAIN_WORKERS = ["fs-worker", "opfs-io-worker", "preview1-worker", "notification-worker", "process-owner-worker"]
 async function buildMain(out: string, checkout: string): Promise<void> {
@@ -37,13 +49,8 @@ async function buildMain(out: string, checkout: string): Promise<void> {
     for (const path of [`${name}.js`, `${name}.ts`, `browser/${name}.ts`]) await Bun.write(`${out}/${path}`, body)
   }
   await cp(`${root}/interrupt/wafflify.wasm`, `${out}/wafflify.wasm`)
-  const { programs } = (await Bun.file(`${PROGRAMS}/manifest.json`).json()) as { programs: { id: string; path: string; aliases: string[]; prepared?: unknown }[] }
-  const released = programs.filter(({ id }) => MAIN_PROGRAMS.includes(id)).map((row) => ({ ...row, url: `/programs/${row.id}.wasm` }))
-  const prepared: unknown = await Bun.file(`${MAIN_GUEST}.json`).json()
-  const files = { id: "files", path: "/usr/bin/files", aliases: [], url: "/files.wasm", prepared }
-  await Bun.write(`${out}/programs.json`, JSON.stringify([...released, files]))
+  await Bun.write(`${out}/programs.json`, JSON.stringify(await mainPrograms()))
 }
-const MAIN_PROGRAMS = ["dash", "cp", "rm", "mkdir", "cat", "echo"]
 
 /** With `main`, a checkout of the kernel, its runtime runs instead of the prototype. */
 export async function openTabsLab(engine: Engine, main?: string): Promise<TabsLab> {
@@ -53,9 +60,8 @@ export async function openTabsLab(engine: Engine, main?: string): Promise<TabsLa
   const guests = new Set(GUEST_NAMES.map((name) => `${name}.wasm`))
   const place = (path: string): string | undefined => {
     const program = /^\/programs\/([\w.-]+)$/.exec(path)?.[1]
-    if (program) return `${PROGRAMS}/${program}`
+    if (program) return `${main ? MAIN_GUESTS : PROGRAMS}/${program}`
     const name = path.slice(1)
-    if (main && name === "files.wasm") return MAIN_GUEST
     if (guests.has(name)) return `${GUESTS}/${name}`
     if (main) return `${dist}/${name.replace(/^main\//, "")}`
     if (name === "wafflify.wasm") return WAFFLIFY

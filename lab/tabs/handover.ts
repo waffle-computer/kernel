@@ -94,7 +94,8 @@ async function round(way: string, leader: LabTab, follower: LabTab): Promise<str
 
 try {
   let leader = await openTab()
-  await sh(leader, "mkdir -p /tree /work; i=0; while [ $i -lt 20 ]; do echo $i >/tree/$i; i=$((i+1)); done; sync")
+  const { out } = await sh(leader, "mkdir -p /tree /work; i=0; while [ $i -lt 20 ]; do echo $i >/tree/$i; i=$((i+1)); done; files record /tree/r 3")
+  if (out !== "1\n2\n3\n") throw new Error(`the test programs don't run here: ${JSON.stringify(out)}`)
   let follower = await openTab()
   for (const way of only.length > 0 ? only : Object.keys(WAYS).filter((name) => !MAIN || PLAIN.includes(name))) {
     for (let i = 0; i < Number(rounds); i++) {
