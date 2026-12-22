@@ -31,13 +31,13 @@ import {
 } from "../browser/net/endpoints.js"
 import { NetNamespace } from "../browser/net/namespace.js"
 import {
-  encodeWireSockAddr,
   NET_DOMAIN_INET4,
   NET_LANE_HEADER_BYTES,
   NET_PROTO_TCP,
   NET_TYPE_STREAM,
   NET_WORD_CLOSED,
 } from "../browser/net/socket-lane-layout.js"
+import { encodeWireSockAddr } from "../browser/net/wire-sock-addr.js"
 import { ProcessABI } from "../proc/abi.js"
 import { PollKind } from "../proc/abi/poll.js"
 import { controlLoad, controlStore } from "../proc/control.js"

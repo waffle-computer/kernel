@@ -1,14 +1,14 @@
 import { KernelSocketTable } from "../../browser/net/endpoints.js"
-import { NetNamespace } from "../../browser/net/namespace.js"
+import { NetNamespace, type NetNamespaceOptions } from "../../browser/net/namespace.js"
 import type { NetConnect } from "../../browser/net/outbound.js"
 import {
-  encodeWireSockAddr,
   NET_DOMAIN_INET4,
   NET_LANE_BYTES,
   NET_PROTO_TCP,
   NET_TYPE_STREAM,
   NET_WORD_PARK,
 } from "../../browser/net/socket-lane-layout.js"
+import { encodeWireSockAddr } from "../../browser/net/wire-sock-addr.js"
 import {
   KernelSocketRouter,
   type AttachedSocketLaneHandle,
@@ -160,10 +160,11 @@ export async function launchSocketWorkerClient(
 export async function createNetHarness(opts?: {
   readonly filesystemWorker?: SharedFilesystemOptions["worker"]
   readonly wrapBridge?: (base: SocketKernelBridge) => SocketKernelBridge
+  readonly network?: NetNamespaceOptions
 }): Promise<NetTestHarness> {
   const fs = new SharedFilesystem({ storage: "memory", worker: opts?.filesystemWorker })
   await fs.ready()
-  const ns = await NetNamespace.create()
+  const ns = await NetNamespace.create(undefined, opts?.network)
   const sockets = new KernelSocketTable(ns)
   const baseBridge = fs.socketKernelBridge()
   const bridge = opts?.wrapBridge ? opts.wrapBridge(baseBridge) : baseBridge
