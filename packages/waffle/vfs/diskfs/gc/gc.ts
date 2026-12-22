@@ -223,8 +223,9 @@ async function traceSingleRootSet(
 
 /**
  * The unfrozen blocks of `pending` that `roots` reach. An operation rewrites every page above the
- * one it changes, and frozen pages are never rewritten in place, so only an unfrozen pending page
- * names an unfrozen pending block, and the walk skips frozen and on-disk subtrees.
+ * one it changes, frozen pages are never rewritten in place, a spill drops all unfrozen blocks at
+ * once and a failed operation puts back all it dropped. So only an unfrozen pending page names an
+ * unfrozen pending block, and the walk skips frozen and on-disk subtrees.
  */
 async function reachablePendingBlocks(
   btree: CowBTree,

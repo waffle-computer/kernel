@@ -10,7 +10,7 @@ import {
 import { crc32 } from "../crc32.js"
 import type { ExtentDisk, ExtentWriteBatchItem } from "../disk.js"
 import type { PhysicalRef } from "../format.js"
-import { noteBlockWrite, type OpUndoLog } from "../op-undo.js"
+import { noteBlockChange, type OpUndoLog } from "../op-undo.js"
 import { compareWriteItems } from "../public-ops.js"
 import { sortedPendingWriteItems, writeDiskItems } from "../read-helpers.js"
 import type { PendingBlockStore } from "../revision-pins.js"
@@ -166,7 +166,7 @@ export class EpochBlocks {
   private setPending(pbn: bigint, bytes: Uint8Array): void {
     this.host.dropCached(pbn)
     const pending = this.host.pending.mutable()
-    if (this.undo) noteBlockWrite(this.undo, pbn, pending.get(pbn))
+    if (this.undo) noteBlockChange(this.undo, pbn, pending.get(pbn))
     pending.set(pbn, bytes)
   }
 
@@ -206,12 +206,18 @@ export class EpochBlocks {
     return { pbn, incarnation: this.host.nextIncarnation(), crc }
   }
 
-  /** Stage spill: writes this epoch's blocks early. Frozen blocks belong to the in-flight barrier. */
+  /**
+   * Stage spill: writes this epoch's blocks early and drops them from memory. Frozen blocks belong to
+   * the in-flight barrier. No commit holds these blocks yet, so the operation can still take them back.
+   */
   async spill(): Promise<void> {
     const pbns = this.host.pending.unfrozenPbns()
     if (pbns.length === 0) return
     await this.write(pbns)
-    this.host.pending.evict(pbns, (pbn, bytes) => this.host.cacheWritten(pbn, bytes))
+    this.host.pending.evict(pbns, (pbn, bytes) => {
+      if (this.undo) noteBlockChange(this.undo, pbn, bytes)
+      this.host.cacheWritten(pbn, bytes)
+    })
   }
 
   /** Write `pbns`, or everything in memory, in disk order. */

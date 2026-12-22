@@ -233,6 +233,8 @@ export async function accessAt(
     readonly caller?: CallerContext
     readonly cwd?: RetainedDirRef
     readonly rooted?: boolean
+    /** Receives every link followed on the way. */
+    readonly followed?: FollowedLink[]
   } = {},
 ): Promise<AccessAtResult> {
   if (!Number.isInteger(amode) || (amode & ~7) !== 0) {
@@ -241,7 +243,8 @@ export async function accessAt(
   const host = engine.wasiOpsHost()
   const caller = options.caller ?? ROOT_CALLER
   const policy = host.policyFor(caller, options.follow ?? true, options.cwd, options.rooted ?? true)
-  const target = await host.resolve(rawPath, { ...policy, allowMissingLeaf: false })
+  const { followed } = options
+  const target = await host.resolve(rawPath, { ...policy, allowMissingLeaf: false, followed })
   if (target.kind === "missing") throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
   if (amode !== 0) checkAccess(caller, target.inode, amode, target.mount.flags)
   return { isDirectory: target.inode.kind === NodeKinds.DIRECTORY }
@@ -270,11 +273,14 @@ export async function statfsAt(
     readonly caller: CallerContext
     readonly cwd: RetainedDirRef | undefined
     readonly rooted: boolean
+    /** Receives every link followed on the way. */
+    readonly followed?: FollowedLink[]
   },
 ): Promise<FilesystemStatus> {
   const host = engine.wasiOpsHost()
   const policy = host.policyFor(options.caller, options.follow, options.cwd, options.rooted)
-  const target = await host.resolve(rawPath, { ...policy, allowMissingLeaf: false })
+  const { followed } = options
+  const target = await host.resolve(rawPath, { ...policy, allowMissingLeaf: false, followed })
   if (target.kind === "missing") throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
   const statIno = isVirtualLocaltimeRecord(target.inode) ? target.mount.rootInode : target.inode.ino
   return mountStatfs(target.mount, statIno)
@@ -440,12 +446,14 @@ export async function openAtDir(
     readonly caller?: CallerContext
     readonly cwd?: RetainedDirRef
     readonly rooted?: boolean
+    /** Receives every link followed on the way. */
+    readonly followed?: FollowedLink[]
   } = {},
 ): Promise<VfsOpenFile> {
   const host = engine.wasiOpsHost()
   const caller = context.caller ?? ROOT_CALLER
   const policy = host.policyFor(caller, !options.noFollow, context.cwd, context.rooted ?? true)
-  return host.openUnder(rawPath, options, policy)
+  return host.openUnder(rawPath, options, { ...policy, followed: context.followed })
 }
 
 /** What an ordinary open reached, and the truncation an `O_TRUNC` open still owes. */
