@@ -941,7 +941,9 @@ test("createRuntime() pay-for-use: non-socket Wasm launch and helper-only runtim
   const lanesBeforeSecondRun = countControlOfSize(NET_LANE_BYTES)
   const res2 = await runtime.run("/usr/bin/cat", ["/dev/stdin"], { stdin: enc.encode("no-net-2") })
   expect(res2.exit).toEqual({ kind: "exited", code: 0, status: 0 })
-  expect(countControlOfSize(NET_LANE_BYTES)).toBe(lanesBeforeSecondRun)
+  // Every runtime of the page shares one ledger, so lanes that earlier tests left may be collected
+  // meanwhile. The run itself must add none.
+  expect(countControlOfSize(NET_LANE_BYTES)).toBeLessThanOrEqual(lanesBeforeSecondRun)
 
   // Wait for cat's transient 4 KiB worker control buffers to settle so the pre-router count is 0.
   const deadline = performance.now() + 5_000
