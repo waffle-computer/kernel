@@ -68,11 +68,11 @@ async function crashAt<T>(sweep: Sweep<T>, point: Point): Promise<readonly Crash
   return all
 }
 
-/** Steps are of one kind if the same client does the same to a file that has the same part. */
-function kindOf({ client, call, path, at, creates }: StorageStep): string {
+/** Steps are of one kind if clients with the same role do the same to files with the same role. */
+function kindOf({ client, path, ...rest }: StorageStep): string {
   const role = client.replace(/#.*/, "")
   const anyId = path.replaceAll(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, "*")
-  return JSON.stringify([role, call, anyId, creates, at === 0])
+  return JSON.stringify([role, anyId, rest])
 }
 
 /** The first step of each kind and the last step of all, shared out among the engines. */
