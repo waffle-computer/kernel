@@ -25,6 +25,7 @@ interface Offered {
   js_spawn(path: number, out: number): number
   js_kill(pid: number, signal: number): number
   js_wait(pid: number): number
+  js_now(): number
 }
 const O_RDONLY = 0x04000000
 
@@ -57,6 +58,8 @@ function scriptAdapter(guest: Guest, lane: LaneCalls): Adapter {
       return c.js_write(1, put(bytes), bytes.length)
     },
     kill: (pid: number, signal: number): number => c.js_kill(pid, signal),
+    /** Milliseconds, as the program knows them. */
+    now: (): number => c.js_now(),
     /** Starts a shell command whose output comes from `fd`. */
     start(command: string): { pid: number; fd: number } {
       const out = c.js_room(4)

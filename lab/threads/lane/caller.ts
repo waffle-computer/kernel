@@ -5,6 +5,7 @@ import { LEAVE } from "../../abi/trap.ts"
 import { E2BIG, EFAULT, ENOSYS, type Guest, writeNs } from "../../abi/wire.ts"
 import { moveRequest } from "./exec-move.ts"
 import { L, type LaneBuffers, Reply, ring, Special, Turn, WINDOW_START } from "./layout.ts"
+import { fillRandom, now, wallTime } from "./realm.ts"
 import { Kind, type Part, SHAPES } from "./shapes.ts"
 
 /** What code that a program brings along can do with the lane: put something into the window, and call. */
@@ -220,7 +221,7 @@ export class Caller implements LaneCalls {
       "wasi_snapshot_preview1.environ_get": () => (pointers: number, at: number) => strings(guest, environ, pointers >>> 0, at >>> 0),
       // Its Worker runs nothing else, so the time since it began is near enough to its CPU time.
       "wasi_snapshot_preview1.clock_time_get": () => (clock: number, _precision: bigint, out: number) => {
-        writeNs(guest.view, out >>> 0, clock < CPU_CLOCKS ? performance.timeOrigin + performance.now() : performance.now())
+        writeNs(guest.view, out >>> 0, clock < CPU_CLOCKS ? wallTime() : now())
         return 0
       },
       "wasi_snapshot_preview1.random_get": () => (ptr: number, length: number) => random(guest, ptr >>> 0, length >>> 0),
@@ -375,6 +376,6 @@ function strings(guest: Guest, { count, bytes }: StringBlock, pointers: number, 
 }
 function random(guest: Guest, ptr: number, length: number): number {
   if (!guest.holds(ptr, length)) return EFAULT
-  for (let at = 0; at < length; at += RANDOM_CHUNK) guest.bytes.set(crypto.getRandomValues(new Uint8Array(Math.min(RANDOM_CHUNK, length - at))), ptr + at)
+  for (let at = 0; at < length; at += RANDOM_CHUNK) guest.bytes.set(fillRandom(new Uint8Array(Math.min(RANDOM_CHUNK, length - at))), ptr + at)
   return 0
 }
