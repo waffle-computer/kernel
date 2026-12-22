@@ -1,8 +1,8 @@
 /**
  * Timings in one engine. Usage: bun measure.ts ENGINE PART OUT.json
- * PART is commands, imports, storm, abuse or live.
+ * PART is commands, imports, storm, abuse or live. LAB_WHOLE=1 runs the whole Chromium instead of its headless shell.
  */
-import { commit, type Engine, type Lab, load, median, openLab, percentile } from "./browsers.ts"
+import { commit, type Engine, type Lab, load, median, openLab, percentile, WHOLE_CHROMIUM } from "./browsers.ts"
 import type { ImportCost } from "./imports-cost.ts"
 import type { LoopTime, Storm } from "./shell.ts"
 
@@ -88,7 +88,7 @@ async function live(lab: Lab): Promise<void> {
 }
 const PARTS: Readonly<Record<string, (lab: Lab) => Promise<void>>> = { commands, imports, storm, abuse, live }
 
-const lab = await openLab(engine)
+const lab = await openLab(engine, process.env.LAB_WHOLE ? WHOLE_CHROMIUM : {})
 const LIMIT_MS = 150_000
 const limit = setTimeout(async () => {
   console.log(engine, part, "HANG", await Promise.race([lab.call("describe"), Bun.sleep(1000)]))

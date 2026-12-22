@@ -2,7 +2,7 @@
  * Which out-of-bounds accesses does Chromium turn into a trap, and which take the page down? A blank page and a tiny module,
  * with nothing of this prototype. Usage: bun trap-page.ts
  */
-import { ENGINES, OLDER_CHROMIUM, PLAYWRIGHT } from "./browsers.ts"
+import { ENGINES, OLDER_CHROMIUM, PLAYWRIGHT, WHOLE_CHROMIUM } from "./browsers.ts"
 
 const I32 = 0x7f
 const STEP = 16
@@ -27,14 +27,13 @@ const CASES: readonly (readonly [Kind, number, number])[] = (["load", "store"] a
   [kind, BEYOND, LAST_CALL], [kind, HIGH, LAST_CALL], [kind, 10 * STEP - STEP, 10], [kind, 0, LAST_CALL],
 ] as const)
 const flag = (text: string): readonly string[] => [`--js-flags=${text}`]
-const CACHE = "/work/cache/ms-playwright"
 const BUILDS: readonly (readonly [string, string, readonly string[]])[] = [
   ["headless shell", ENGINES.chromium, []],
   ["headless shell, checks in code", ENGINES.chromium, flag("--wasm-enforce-bounds-checks")],
   ["headless shell, trap handler off", ENGINES.chromium, ["--disable-features=WebAssemblyTrapHandler"]],
   ["headless shell, V8's own signal handler", ENGINES.chromium, ["--disable-in-process-stack-traces"]],
   ["headless shell, older", OLDER_CHROMIUM, []],
-  ["whole browser, older", `${CACHE}/chromium-1255/chrome-linux64/chrome`, ["--headless=new"]],
+  ["whole browser, older", WHOLE_CHROMIUM.executablePath!, WHOLE_CHROMIUM.args!],
 ]
 const playwright = await import(PLAYWRIGHT)
 for (const [name, executablePath, args] of BUILDS) {

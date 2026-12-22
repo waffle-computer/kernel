@@ -14,6 +14,8 @@ const LINUX = {
 } as const
 /** The version that the Mac has. */
 export const OLDER_CHROMIUM = `${CACHE}/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell`
+/** Unlike the headless shell for Linux, the whole browser turns a bad memory access into a trap. See `trap-page.ts`. */
+export const WHOLE_CHROMIUM: LaunchOptions = { executablePath: `${CACHE}/chromium-1255/chrome-linux64/chrome`, args: ["--headless=new"] }
 const MAC = {
   chromium: `${MAC_CACHE}/chromium_headless_shell-1255/chrome-headless-shell-mac-arm64/chrome-headless-shell`,
   firefox: `${MAC_CACHE}/firefox-1572/firefox/Nightly.app/Contents/MacOS/firefox`,
