@@ -6,7 +6,7 @@ scratch=$(mktemp -d /work/tmp/rf-XXXXXX)
 export TMPDIR=$scratch
 trap 'rm -rf "$scratch"' EXIT
 case $1 in
-  opfs-files) bun run.ts --page opfs --label files --arg '{"share":"files"}' ;;
+  opfs-files) echo "measured by the limits lane" ;;
   opfs-commits) bun run.ts --page opfs --label commits --arg '{"share":"commits"}' ;;
   opfs-ram-disk)
     ram=$(mktemp -d /dev/shm/rf-XXXXXX)

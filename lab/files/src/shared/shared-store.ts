@@ -12,7 +12,6 @@ const COLD = -100_001
 /** How often a write that finds no free page asks the disk for some. */
 const ROOM_TRIES = 6
 const LOOP_MAX = 40
-const MAX_STEPS = 1_000_000
 const TRIES_BEFORE_LOCK = 64
 const load = Atomics.load
 const store = Atomics.store
@@ -140,8 +139,10 @@ export class SharedStore implements Store {
     w[log] = address
     w[log + 1] = w[address]!
     this.undoCount = n + 1
-    store(w, Head.UNDO, n + 1)
-    store(w, address, value)
+    // Plain stores: other Workers look at the log only once this one has stopped, and at the rest only after
+    // the version word, which `openInode` and `openNames` order before what follows.
+    w[Head.UNDO] = n + 1
+    w[address] = value
   }
 
   protected mark(count: number): void {
@@ -157,17 +158,21 @@ export class SharedStore implements Store {
   private openNames(): void {
     if (this.namesOpen) return
     this.namesOpen = true
-    this.set(Head.NAMES, this.w[Head.NAMES]! + 1)
-    load(this.w, Head.NAMES)
+    this.openSequence(Head.NAMES, this.w[Head.NAMES]!)
   }
 
   /** Make readers of this inode wait. `record` is its first word. */
   private openInode(record: number): void {
     const seq = this.w[record + I.SEQ]!
     if ((seq & 1) !== 0) return
-    this.set(record + I.SEQ, seq + 1)
-    // A load after the store keeps the plain byte copies that follow from moving above it on ARM.
-    load(this.w, record + I.SEQ)
+    this.openSequence(record + I.SEQ, seq)
+  }
+
+  /** On ARM a plain store may move above an atomic one, but not above the atomic load behind it. */
+  private openSequence(address: number, seq: number): void {
+    this.set(address, seq + 1)
+    store(this.w, address, seq + 1)
+    load(this.w, address)
   }
 
   // ---- Reading without the lock ----
@@ -210,22 +215,22 @@ export class SharedStore implements Store {
   }
 
   private readFloat(address: number): number {
-    this.pair[0] = load(this.w, address)
-    this.pair[1] = load(this.w, address + 1)
+    this.pair[0] = this.w[address]!
+    this.pair[1] = this.w[address + 1]!
     return this.pairFloat[0]!
   }
 
   private fill(ino: number, out: Stat): number {
     const w = this.w
     const r = this.inode(ino)
-    const mode = load(w, r + I.MODE)
+    const mode = w[r + I.MODE]!
     if (mode === 0) return TORN
     out.ino = ino
     out.type = mode >>> 16
     out.mode = mode & 0xffff
-    out.uid = load(w, r + I.UID)
-    out.gid = load(w, r + I.GID)
-    out.nlink = load(w, r + I.NLINK)
+    out.uid = w[r + I.UID]!
+    out.gid = w[r + I.GID]!
+    out.nlink = w[r + I.NLINK]!
     out.size = this.readFloat(r + I.SIZE)
     out.atime = this.readFloat(r + I.ATIME)
     out.mtime = this.readFloat(r + I.MTIME)
@@ -257,11 +262,11 @@ export class SharedStore implements Store {
     const w = this.w
     const wanted = this.nameLength
     let steps = 0
-    for (let d = load(w, this.bucketOf(parent)); d !== 0; ) {
+    for (let d = w[this.bucketOf(parent)]!; d > 0; ) {
       const r = this.at.dentry + d * D.WORDS
-      if (load(w, r + D.HASH) === this.nameHash && load(w, r + D.PARENT) === parent && (load(w, r + D.LENGTH) & 0xffff) === wanted && this.sameName(r)) return d
-      d = load(w, r + D.BUCKET_NEXT)
-      if (++steps > MAX_STEPS) return TORN
+      if (w[r + D.HASH]! === this.nameHash && w[r + D.PARENT]! === parent && (w[r + D.LENGTH]! & 0xffff) === wanted && this.sameName(r)) return d
+      d = w[r + D.BUCKET_NEXT]!
+      if (++steps > this.at.dentries) return TORN
     }
     return 0
   }
@@ -270,14 +275,14 @@ export class SharedStore implements Store {
     const w = this.w
     const count = (this.nameLength + 3) >> 2
     if (count <= INLINE_NAME_WORDS) {
-      for (let i = 0; i < count; i++) if (load(w, r + D.NAME + i) !== this.name[i]) return false
+      for (let i = 0; i < count; i++) if (w[r + D.NAME + i]! !== this.name[i]) return false
       return true
     }
-    let slot = load(w, r + D.NAME)
+    let slot = w[r + D.NAME]!
     for (let i = 0; i < count; i++) {
       const within = i % OVERFLOW_WORDS
-      if (i > 0 && within === 0) slot = load(w, this.at.dentry + slot * D.WORDS + O.NEXT)
-      if (load(w, this.at.dentry + slot * D.WORDS + O.NAME + within) !== this.name[i]) return false
+      if (i > 0 && within === 0) slot = w[this.at.dentry + slot * D.WORDS + O.NEXT]!
+      if (w[this.at.dentry + slot * D.WORDS + O.NAME + within]! !== this.name[i]) return false
     }
     return true
   }
@@ -285,14 +290,14 @@ export class SharedStore implements Store {
   nameOf(d: number): string {
     const w = this.w
     const r = this.at.dentry + d * D.WORDS
-    const length = load(w, r + D.LENGTH) & 0xffff
+    const length = w[r + D.LENGTH]! & 0xffff
     const inline = length <= INLINE_NAME_WORDS * 4
-    let slot = load(w, r + D.NAME)
+    let slot = w[r + D.NAME]!
     let text = ""
     for (let i = 0; i < length; i += 4) {
       const within = (i >> 2) % OVERFLOW_WORDS
-      if (!inline && i > 0 && within === 0) slot = load(w, this.at.dentry + slot * D.WORDS + O.NEXT)
-      const word = load(w, inline ? r + D.NAME + (i >> 2) : this.at.dentry + slot * D.WORDS + O.NAME + within)
+      if (!inline && i > 0 && within === 0) slot = w[this.at.dentry + slot * D.WORDS + O.NEXT]!
+      const word = w[inline ? r + D.NAME + (i >> 2) : this.at.dentry + slot * D.WORDS + O.NAME + within]!
       const left = length - i
       text += left >= 4
         ? String.fromCharCode(word & 255, (word >>> 8) & 255, (word >>> 16) & 255, word >>> 24)
@@ -311,21 +316,21 @@ export class SharedStore implements Store {
     while (at < end) {
       if (path.charCodeAt(at) === 47) {
         at++
-        if (at === end && load(w, this.inode(ino) + I.MODE) >>> 16 !== FileType.DIR) return -Errno.NOTDIR
+        if (at === end && w[this.inode(ino) + I.MODE]! >>> 16 !== FileType.DIR) return -Errno.NOTDIR
         continue
       }
       let next = at + 1
       while (next < end && path.charCodeAt(next) !== 47) next++
-      if (load(w, this.inode(ino) + I.MODE) >>> 16 !== FileType.DIR) return -Errno.NOTDIR
+      if (w[this.inode(ino) + I.MODE]! >>> 16 !== FileType.DIR) return -Errno.NOTDIR
       const dots = path.charCodeAt(at) === 46 ? next - at : 0
-      if (dots === 2 && path.charCodeAt(at + 1) === 46) ino = load(w, this.inode(ino) + I.PARENT)
+      if (dots === 2 && path.charCodeAt(at + 1) === 46) ino = w[this.inode(ino) + I.PARENT]!
       else if (dots !== 1) {
         this.pack(path, at, next)
         const d = this.find(ino)
         if (d === TORN) return TORN
         if (d === 0) return -Errno.NOENT
-        const child = load(w, this.at.dentry + d * D.WORDS + D.CHILD)
-        if (load(w, this.inode(child) + I.MODE) >>> 16 === FileType.LINK && (follow || next < end)) {
+        const child = w[this.at.dentry + d * D.WORDS + D.CHILD]!
+        if (w[this.inode(child) + I.MODE]! >>> 16 === FileType.LINK && (follow || next < end)) {
           // All links on the way count, not only nested ones: links that name each other branch without end.
           if (++this.links > LOOP_MAX) return -Errno.LOOP
           const target = this.linkText(child)
@@ -341,7 +346,7 @@ export class SharedStore implements Store {
   private linkText(ino: number): string {
     const r = this.inode(ino)
     const size = this.readFloat(r + I.SIZE)
-    const page = load(this.w, r + I.DIRECT)
+    const page = this.w[r + I.DIRECT]!
     let text = ""
     if (page <= 0 || size > PAGE) return text
     const at = (this.at.page + page * PAGE_WORDS) * 4
@@ -460,7 +465,7 @@ export class SharedStore implements Store {
   }
 
   private within(ino: number, pointer: number, index: number, make: boolean): number {
-    let page = load(this.w, pointer)
+    let page = this.w[pointer]!
     if (page === 0) {
       if (!make) return 0
       page = this.newPage(ino, -1)
@@ -707,14 +712,14 @@ export class SharedStore implements Store {
 
   private handleInode(handle: number): number {
     if (handle <= 0 || handle >= this.at.handles) return 0
-    return load(this.w, this.at.handle + handle * H.WORDS)
+    return this.w[this.at.handle + handle * H.WORDS]!
   }
 
   read(handle: number, into: Uint8Array, position: number): number {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
     const r = this.inode(ino)
-    if (load(this.w, r + I.MODE) >>> 16 === FileType.DIR) return -Errno.ISDIR
+    if (this.w[r + I.MODE]! >>> 16 === FileType.DIR) return -Errno.ISDIR
     for (;;) {
       this.cold = -1
       const n = this.consistent(r + I.SEQ, () => this.copyOut(ino, into, position))
@@ -735,7 +740,7 @@ export class SharedStore implements Store {
       const at = position + done
       const index = Math.floor(at / PAGE)
       const slot = this.slotOf(ino, index, false)
-      const page = slot === 0 ? 0 : load(this.w, slot)
+      const page = slot === 0 ? 0 : this.w[slot]!
       if (page < 0) {
         this.cold = index
         return 0
@@ -757,7 +762,7 @@ export class SharedStore implements Store {
   private follows(ino: number, index: number, page: number, offset: number): boolean {
     const step = offset / PAGE
     const slot = this.slotOf(ino, index + step, false)
-    return slot !== 0 && load(this.w, slot) === page + step
+    return slot !== 0 && this.w[slot]! === page + step
   }
 
   write(handle: number, from: Uint8Array, position: number): number {
@@ -988,9 +993,9 @@ export class SharedStore implements Store {
     const seq = this.inode(ino) + I.SEQ
     if (this.readMode === ReadMode.LOCK) return this.fill(ino, out)
     const before = load(this.w, seq)
-    // Every read in `fill` is atomic, so the check after it needs no fence.
-    if ((before & 1) !== 0 || this.fill(ino, out) === TORN || load(this.w, seq) !== before) return TORN
-    return 0
+    if ((before & 1) !== 0 || this.fill(ino, out) === TORN) return TORN
+    store(this.fence, 0, 0)
+    return load(this.w, seq) === before ? 0 : TORN
   }
 
   fstat(handle: number, out: Stat): number {
@@ -1008,9 +1013,9 @@ export class SharedStore implements Store {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
     const r = this.inode(ino)
-    if (load(w, r + I.MODE) >>> 16 !== FileType.DIR) return -Errno.NOTDIR
+    if (w[r + I.MODE]! >>> 16 !== FileType.DIR) return -Errno.NOTDIR
     if (cookie < 1 && !sink(".", ino, FileType.DIR, 1)) return 0
-    if (cookie < 2 && !sink("..", load(w, r + I.PARENT), FileType.DIR, 2)) return 0
+    if (cookie < 2 && !sink("..", w[r + I.PARENT]!, FileType.DIR, 2)) return 0
     // Copy a batch in one consistent read, then hand it out: the sink may write guest memory.
     let after = Math.max(cookie, 2)
     const hint = this.at.handle + handle * H.WORDS + H.DIR_AT
@@ -1018,12 +1023,12 @@ export class SharedStore implements Store {
       const batch: { name: string; ino: number; type: number; cookie: number; d: number }[] = []
       this.consistent(r + I.SEQ, () => {
         batch.length = 0
-        let d = this.entryAfter(r, ino, after, load(w, hint))
+        let d = this.entryAfter(r, ino, after, w[hint]!)
         while (d > 0 && batch.length < 64) {
           const e = this.at.dentry + d * D.WORDS
-          const child = load(w, e + D.CHILD)
-          batch.push({ name: this.nameOf(d), ino: child, type: load(w, this.inode(child) + I.MODE) >>> 16, cookie: load(w, e + D.COOKIE), d })
-          d = load(w, e + D.NEXT)
+          const child = w[e + D.CHILD]!
+          batch.push({ name: this.nameOf(d), ino: child, type: w[this.inode(child) + I.MODE]! >>> 16, cookie: w[e + D.COOKIE]!, d })
+          d = w[e + D.NEXT]!
         }
         return d === TORN ? TORN : 0
       })
@@ -1039,16 +1044,16 @@ export class SharedStore implements Store {
   /** First entry past `cookie`: from the hint when it still is in this directory, else from the start. */
   private entryAfter(r: number, ino: number, cookie: number, hint: number): number {
     const w = this.w
-    let d = load(w, r + I.FIRST)
+    let d = w[r + I.FIRST]!
     if (hint > 0) {
       const h = this.at.dentry + hint * D.WORDS
-      const live = load(w, h + D.PARENT) === ino && (load(w, h + D.LENGTH) & DentryFlag.GONE) === 0
-      if (live && load(w, h + D.COOKIE) <= cookie) d = hint
+      const live = w[h + D.PARENT]! === ino && (w[h + D.LENGTH]! & DentryFlag.GONE) === 0
+      if (live && w[h + D.COOKIE]! <= cookie) d = hint
     }
     let steps = 0
-    while (d > 0 && load(w, this.at.dentry + d * D.WORDS + D.COOKIE) <= cookie) {
-      d = load(w, this.at.dentry + d * D.WORDS + D.NEXT)
-      if (++steps > MAX_STEPS) return TORN
+    while (d > 0 && w[this.at.dentry + d * D.WORDS + D.COOKIE]! <= cookie) {
+      d = w[this.at.dentry + d * D.WORDS + D.NEXT]!
+      if (++steps > this.at.dentries) return TORN
     }
     return d
   }
@@ -1205,7 +1210,7 @@ export class SharedStore implements Store {
     const result = this.consistent(Head.NAMES, () => {
       const ino = this.walk(dir, path, 0, path.length, false, 0)
       if (ino < 0) return ino
-      if (load(this.w, this.inode(ino) + I.MODE) >>> 16 !== FileType.LINK) return -Errno.INVAL
+      if (this.w[this.inode(ino) + I.MODE]! >>> 16 !== FileType.LINK) return -Errno.INVAL
       text = this.linkText(ino)
       return 0
     })
@@ -1360,7 +1365,7 @@ export class SharedStore implements Store {
     const w = this.w
     for (let handle = 1; handle < load(w, Head.HANDLE_HIGH); handle++) {
       const h = this.at.handle + handle * H.WORDS
-      if (load(w, h + H.INODE) !== 0 && load(w, h + H.OWNER) === gone) this.close(handle)
+      if (w[h + H.INODE]! !== 0 && w[h + H.OWNER]! === gone) this.close(handle)
     }
   }
 }
