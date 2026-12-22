@@ -1,4 +1,4 @@
-/** Build a test guest against Waffle's libc and add the loop checks. Usage: bun build.ts SOURCE.c SYSROOT PREPARE.wasm OUT.wasm [OBJECT OF THE C LIBRARY...]. With `-` as the third it adds none. */
+/** Build a test guest against Waffle's libc and add the loop checks. Main runs it only with the receipt, OUT.wasm.json. Usage: bun build.ts SOURCE.c SYSROOT PREPARE.wasm OUT.wasm [OBJECT OF THE C LIBRARY...]. With `-` as the third it adds none. */
 import { InterruptProfile } from "../../../packages/waffle/core/interrupt-profile.ts"
 import { loadWafflify } from "../../../packages/waffle/interrupt/wafflify-prepare.ts"
 
@@ -13,7 +13,6 @@ if (done.exitCode !== 0) throw new Error(done.stderr.toString())
 const made = new Uint8Array(await Bun.file(raw).arrayBuffer())
 const { bytes, receipt } = tool === "-" ? { bytes: made } : await (await loadWafflify(new URL(`file://${tool}`)))(made, InterruptProfile.Ordinary)
 await Bun.write(out, bytes)
-// With this, main runs it as it is.
 if (receipt) await Bun.write(`${out}.json`, JSON.stringify(receipt))
 await Bun.file(raw).delete()
 console.log(out, bytes.length)

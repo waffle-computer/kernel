@@ -30,6 +30,7 @@ export interface SystemOptions {
   readonly checkpointAt?: number
   /**
    * Gives a disk Worker that has mounted the volume, and that touched the tables only after it saw `setup.pageLock` taken.
+   * Whoever gives it watches the site too, and ends the Worker.
    * Without it, one is started that waits for the volume by itself.
    */
   readonly startDisk?: (setup: DiskSetup) => Promise<Worker>
@@ -185,7 +186,7 @@ export class System {
     const { volume, warm = 1 } = this.options
     if (volume) {
       this.diskLost = this.watchDisk(lifeLock(this.pageLock.name))
-      void watchSite(this.files.w, this.ended.signal).catch((error: unknown) => console.error("no sign when the site is cleared:", error))
+      if (!this.options.startDisk) void watchSite(this.files.w, this.ended.signal).catch((error: unknown) => console.error("no sign when the site is cleared:", error))
     }
     installImage(this.files, new SystemImage(this.image))
     await this.start(HOME)
@@ -435,7 +436,7 @@ export class System {
     this.kernel.dismissAll()
     for (const { worker } of this.remotes.values()) worker.terminate()
     this.runners?.stop()
-    this.disk?.terminate()
+    if (!this.options.startDisk) this.disk?.terminate()
     this.pageLock.release()
   }
   diskNumbers(): Record<string, number> {

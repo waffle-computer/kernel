@@ -14,7 +14,7 @@ export const lifeLock = (life: string): string => `disk:${life}`
 export const holdLife = async (life: string): Promise<void> => void (await holdLock(navigator.locks, lifeLock(life)))
 
 /** Whoever has a volume's file open holds this. It keeps a second owner out. */
-export const holdVolume = (volume: string): Promise<GiveBack> => holdLock(navigator.locks, volumeLock(volume))
+export const holdVolume = (volume: string, signal?: AbortSignal): Promise<GiveBack> => holdLock(navigator.locks, volumeLock(volume), signal)
 
 /**
  * For the page, or any Worker that never blocks: wait in line behind disk Worker `disk`. Start it once that Worker is

@@ -25,17 +25,17 @@ async function insist<T>(ask: () => Promise<T>, signal?: AbortSignal): Promise<T
 
 /** Resolves when the lock is free for others. */
 export type GiveBack = () => Promise<void>
-/** Resolves when this agent has the lock. It then keeps it until it gives it back, or ends. */
-export function holdLock(locks: Locks, name: string): Promise<GiveBack> {
+/** Resolves when this agent has the lock. It then keeps it until it gives it back, or ends. `signal` ends the wait, with an `AbortError`. */
+export function holdLock(locks: Locks, name: string, signal?: AbortSignal): Promise<GiveBack> {
   return insist(() => new Promise<GiveBack>((held, failed) => {
     const keep = (): Promise<void> => new Promise((end) => held(() => {
       end()
       // Only then has the browser been told. An agent that goes to sleep before that keeps the lock.
       return whole.catch(() => undefined)
     }))
-    const whole = locks.request(name, {}, keep)
+    const whole = locks.request(name, { signal }, keep)
     whole.catch(failed)
-  }))
+  }), signal)
 }
 /** Resolves when nobody has the lock. Only then is its holder gone. */
 export function whenReleased(locks: Locks, name: string, signal?: AbortSignal): Promise<void> {
