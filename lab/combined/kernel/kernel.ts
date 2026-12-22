@@ -299,6 +299,8 @@ export class Kernel {
     if (at < PROC_BASE || at >= FILE_BASE) return void Atomics.notify(words, at)
     const slot = Math.floor((at - PROC_BASE) / P.WORDS)
     const worker = Atomics.load(words, PROC_BASE + slot * P.WORDS + P.Worker)
+    // The page has no row among the Workers. It waits for the word itself.
+    if (worker >= MAX_WORKERS) return void Atomics.notify(words, at)
     if (worker === this.worker) return this.onWake?.(slot)
     if (worker === NONE) return
     Atomics.or(words, WORKER_BASE + worker * W.WORDS + W.Woken + (slot >>> 5), 1 << (slot % LOW_BITS))
@@ -601,6 +603,7 @@ export class Kernel {
   createHost(worker: number): number {
     return this.update(() => {
       const slot = this.freeSlot()
+      if (slot === NONE) return NONE
       this.claim(slot, NONE, 0, ProcState.Running)
       this.set(PROC_BASE + slot * P.WORDS + P.Worker, worker)
       return slot
@@ -630,6 +633,7 @@ export class Kernel {
       words[row + P.FileLimitHard] = words[from + P.FileLimitHard]!
       words[row + P.Uid] = words[from + P.Uid]!
       words[row + P.Gid] = words[from + P.Gid]!
+      words[row + P.Gateway] = words[from + P.Gateway]!
       words[row + P.Cwd] = words[from + P.Cwd]!
       if (words[row + P.Cwd]) this.addRef(words[row + P.Cwd]! - 1)
       const high = words[from + P.FdHigh]!

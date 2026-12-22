@@ -109,6 +109,8 @@ export enum P {
   Executed = 37,
   /** From this descriptor on, all are free and their words are 0, also in a row that nobody has. */
   FdHigh = 38,
+  /** Who takes its connections to other computers: the number of a gateway, or 0. Its children get the same. */
+  Gateway = 39,
   /** Last, so that a process that has few open files needs no more than the start of its row. */
   Fds = 48,
   WORDS = Fds + MAX_FDS,
