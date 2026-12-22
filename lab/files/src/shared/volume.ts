@@ -14,7 +14,7 @@ import { type DiskFile, SEGMENT, Space } from "./space.ts"
  */
 export function openVolume(memory: SharedArrayBuffer, at: Layout, owner: number, file: DiskFile): SharedDisk {
   SharedStore.format(memory, at, false)
-  const w = new Int32Array(memory)
+  const w = new Int32Array(memory, at.base * 4)
   const space = new Space(file)
   const places = new Places(at.inodes)
   const [root] = readRoots(file)
@@ -74,7 +74,7 @@ function restore({ w, at, places, names, texts }: Replay, space: Space, memory: 
 function restoreText(w: Int32Array, at: Layout, memory: SharedArrayBuffer, r: number, ino: number, text: Uint8Array): void {
   const page = freshPage(w, at, ino, 0)
   w[r + I.DIRECT] = page
-  new Uint8Array(memory).set(text, (at.page + page * PAGE_WORDS) * 4)
+  new Uint8Array(memory, at.base * 4).set(text, (at.page + page * PAGE_WORDS) * 4)
 }
 
 function restoreNames(names: Replay["names"], store: SharedStore, w: Int32Array, at: Layout): void {

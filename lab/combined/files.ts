@@ -6,11 +6,9 @@ import { BLOCK } from "../abi/calls.ts"
 import { Errno, FileType, OpenFlag, ROOT_INO, type Stat } from "../files/src/store.ts"
 import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
 import { SharedStore, stepPages } from "../files/src/shared/shared-store.ts"
-import { Condemned } from "./kernel/kernel.ts"
-import { MAX_PROCS } from "./kernel/layout.ts"
+import { Condemned, type Handles } from "./kernel/kernel.ts"
+import { MAX_FILES, MAX_PROCS } from "./kernel/layout.ts"
 
-/** The handle's position, a double in two words that the store leaves unused. */
-const POSITION = 6
 /** Write at the handle's position, and move it. */
 const AT_POSITION = -2
 /** Load requests of processes follow those of Workers. */
@@ -22,15 +20,19 @@ const LONGEST_READ = 1 << 20
 
 /** Members of the store that are private to it. The joined kernel works below its interface in these places. */
 interface Inside {
-  owner: number
   cold: number
-  undoCount: number
   begin(): void
   enter(): void
   end(): number
   abort(errno: number): number
   repair(): number
-  leave(): number
+  finish(): void
+  finishDying(): void
+  endAndFree(): number
+  tellIfChanged(): void
+  opened(dir: number, path: string, flags: number, mode: number): number
+  newHandle(ino: number, flags: number, owner: number): number
+  releaseHandle(handle: number): void
   set(address: number, value: number): void
   setFloat(address: number, value: number): void
   inode(ino: number): number
@@ -56,7 +58,20 @@ interface Inside {
   readonly f: Float64Array
 }
 
-export class Files extends SharedStore {
+/** The owner of a handle is a row plus one. Those that a Worker has for itself name rows that do not exist. */
+const rowless = (worker: number): number => MAX_FILES + worker
+
+/** The rows of a file that is being opened. Both run inside the change. */
+export interface Opening {
+  /** 0 when there is room in the kernel's tables, or -errno. */
+  room(): number
+  /** The row that `room` found. */
+  readonly row: number
+  /** Fill them. What it returns is the result, and below zero undoes everything. */
+  attach(ino: number, handle: number): number
+}
+
+export class Files extends SharedStore implements Handles {
   /** The process whose call may wait for the disk. Without one, the whole Worker waits. */
   waiter = -1
   /** Notes that this process waits for the disk Worker. */
@@ -64,17 +79,23 @@ export class Files extends SharedStore {
   private readonly inside: Inside
 
   constructor(memory: SharedArrayBuffer, at: Layout, lockAs: number) {
-    super(memory, at, 0, lockAs)
+    super(memory, at, rowless(lockAs - 1) + 1, lockAs)
     this.inside = this as unknown as Inside
     this.loader = { load: (ino, first, count) => this.askPages(ino, first, count) }
     this.onSync = () => this.askRoom()
     // The store would put a Worker that is being stopped to sleep, where Chromium needs two seconds to end it.
-    const lock = this.lock as unknown as { leave(): never; words: Int32Array; owner: number }
-    lock.leave = () => {
-      Atomics.compareExchange(lock.words, Head.LOCK, lock.owner, 0)
-      Atomics.notify(lock.words, Head.LOCK, 1)
+    this.lock.onRetired = () => {
       throw new Condemned("this Worker was told to stop")
     }
+  }
+
+  /** For whom the next path is looked up. */
+  actFor(uid: number, gid: number): void {
+    this.uid = uid
+    this.gid = gid
+  }
+  private actForSystem(): void {
+    this.actFor(0, 0)
   }
 
   // ---- Waiting for the disk ----
@@ -82,7 +103,7 @@ export class Files extends SharedStore {
   private askPages(ino: number, first: number, count: number): number {
     const { w, waiter } = this
     if (this.isLost) return -Errno.IO
-    const at = Head.LOADS + (waiter < 0 ? this.lockedAs : FIRST_PROCESS_LOAD + waiter) * LoadField.WORDS
+    const at = Head.LOADS + (waiter < 0 ? this.lock.owner : FIRST_PROCESS_LOAD + waiter) * LoadField.WORDS
     const state = at + LoadField.STATE
     if (Atomics.load(w, state) === LoadState.ASKED) {
       if (waiter >= 0) return this.answered(at)
@@ -138,9 +159,6 @@ export class Files extends SharedStore {
     if (this.waiter >= 0 && result !== BLOCK) this.roomTries[this.waiter] = 0
     return result
   }
-  private get lockedAs(): number {
-    return (this.lock as unknown as { owner: number }).owner
-  }
   /** The disk Worker is gone, so nothing can be saved any more. */
   get isLost(): boolean {
     return Atomics.load(this.w, Head.DISK_GONE) !== 0
@@ -163,27 +181,58 @@ export class Files extends SharedStore {
 
   // ---- Handles ----
 
-  /** Open for table row `row`. The handle names it, so that it can be found if this Worker ends before the row does. */
-  openFor(row: number, dir: number, path: string, flags: number, mode: number): number {
-    this.inside.owner = row + 1
-    const handle = this.open(dir, path, flags, mode)
-    if (handle > 0) this.f64[this.positionAt(handle)] = 0
-    return handle
+  /** Open a path for a process. Its row in the kernel's tables comes to be in the same change as the handle. */
+  openFor(dir: number, path: string, flags: number, mode: number, rows: Opening): number {
+    const once = (): number => this.openOnce(dir, path, flags, mode, rows)
+    const result = once()
+    return result === -Errno.NOSPC && this.isDurable ? this.inside.withRoom(0, once) : result
   }
-  /** The handle that a row of an ended Worker had, or 0. */
-  handleOf(row: number): number {
-    const { w, at } = this
-    for (let handle = 1; handle < Atomics.load(w, Head.HANDLE_HIGH); handle++) {
-      const h = at.handle + handle * H.WORDS
-      if (w[h + H.INODE] !== 0 && w[h + H.OWNER] === row + 1) return handle
-    }
-    return 0
+  private openOnce(dir: number, path: string, flags: number, mode: number, rows: Opening): number {
+    const { inside, w } = this
+    inside.begin()
+    // First what does not depend on the path: a full table must not leave a new file behind.
+    const room = rows.room()
+    if (room < 0) return inside.abort(room)
+    if (w[Head.HANDLE_FREE] === 0 && w[Head.HANDLE_HIGH] === this.at.handles) return inside.abort(-Errno.NFILE)
+    const ino = inside.opened(dir, path, flags, mode)
+    if (ino < 0) return inside.abort(ino)
+    const result = rows.attach(ino, inside.newHandle(ino, flags, rows.row + 1))
+    // Working somewhere else may have closed the directory before.
+    this.isReleasing = false
+    if (result < 0) return inside.abort(result)
+    inside.endAndFree()
+    return result
+  }
+
+  // Inside changes of the kernel, see `Handles`.
+  private isReleasing = false
+  release(handle: number): void {
+    this.isReleasing = true
+    this.inside.releaseHandle(handle)
+  }
+  settle(): void {
+    if (!this.isReleasing) return
+    this.isReleasing = false
+    this.inside.finish()
+    this.inside.finishDying()
+    this.inside.tellIfChanged()
+  }
+  /** What the holder of the lock left half done is undone or finished, and a file that was being freed is freed. */
+  mend(): number {
+    this.isReleasing = false
+    const undone = this.inside.repair()
+    this.inside.tellIfChanged()
+    return undone
+  }
+  /** Handles without a row that this Worker had, as for a script that it was about to start. */
+  orphansOf(worker: number): number[] {
+    return this.handles().flatMap(({ handle, row }) => (row === rowless(worker) ? [handle] : []))
   }
   private get f64(): Float64Array {
     return this.inside.f
   }
   private positionAt(handle: number): number {
-    return (this.at.handle + handle * H.WORDS + POSITION) >> 1
+    return (this.at.handle + handle * H.WORDS + H.POSITION) >> 1
   }
   position(handle: number): number {
     return this.f64[this.positionAt(handle)]!
@@ -244,14 +293,14 @@ export class Files extends SharedStore {
     const r = inside.inode(ino)
     const h = this.at.handle + handle * H.WORDS
     const size = inside.f[(r + I.SIZE) >> 1]!
-    const place = position === AT_POSITION ? inside.f[(h + POSITION) >> 1]! : position
+    const place = position === AT_POSITION ? inside.f[(h + H.POSITION) >> 1]! : position
     const start = (this.w[h + H.FLAGS]! & OpenFlag.APPEND) !== 0 ? size : place
     inside.openInode(r)
     const errno = (start > size ? inside.clearPastEnd(ino, size, start) : 0) || inside.copyIn(ino, from, start, size)
     if (errno !== 0) return inside.abort(errno)
     inside.freeReplaced()
     if (start + from.length > size) inside.setFloat(r + I.SIZE, start + from.length)
-    if (position === AT_POSITION) inside.setFloat(h + POSITION, start + from.length)
+    if (position === AT_POSITION) inside.setFloat(h + H.POSITION, start + from.length)
     inside.touch(ino, Date.now())
     inside.end()
     return from.length
@@ -259,23 +308,25 @@ export class Files extends SharedStore {
 
   // ---- Names and nodes ----
 
-  /** A file's group is always 0 here. The word holds a device number, or a program of the system image. */
+  /** A device number, or a program of the system image plus one. */
   private setAux(ino: number, aux: number): void {
     const { inside } = this
     inside.begin()
     const r = inside.inode(ino)
     inside.openInode(r)
-    inside.set(r + I.GID, aux)
+    inside.set(r + I.AUX, aux)
     inside.dirtyInode(ino)
     inside.end()
   }
+  /** Not for a directory. */
   auxOf(ino: number): number {
-    return this.w[this.inside.inode(ino) + I.GID]!
+    return this.w[this.inside.inode(ino) + I.AUX]!
   }
   typeOf(ino: number): number {
     return this.w[this.inside.inode(ino) + I.MODE]! >>> 16
   }
   device(path: string, rdev: number): void {
+    this.actForSystem()
     const out = { ino: 0 } as Stat
     if (this.stat(ROOT_INO, path, false, out) === 0) return
     const { inside } = this
@@ -290,6 +341,7 @@ export class Files extends SharedStore {
   }
   /** A file whose bytes are program `image` of the system image. Only its size and mode are in the store. */
   imageFile(path: string, image: number, size: number): void {
+    this.actForSystem()
     this.unlink(ROOT_INO, path)
     const handle = this.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o755)
     if (handle < 0) throw new Error(`${path}: ${handle}`)
@@ -307,6 +359,7 @@ export class Files extends SharedStore {
     return 0
   }
   makeDirs(path: string): void {
+    this.actForSystem()
     for (let end = path.indexOf("/", 1); end >= 0; end = path.indexOf("/", end + 1)) this.mkdir(ROOT_INO, path.slice(0, end), 0o755)
     this.mkdir(ROOT_INO, path, 0o755)
   }
@@ -355,46 +408,6 @@ export class Files extends SharedStore {
     return 0
   }
 
-  // ---- After a Worker ended ----
-
-  /** For the page, which may not wait. The lock is then ours, and the next operation takes it as it is. */
-  async lockAsync(limitMs: number): Promise<boolean> {
-    const end = performance.now() + limitMs
-    for (;;) {
-      if (Atomics.compareExchange(this.w, Head.LOCK, 0, this.lockedAs) === 0) return true
-      if (performance.now() > end) return false
-      await new Promise((resolve) => setTimeout(resolve))
-    }
-  }
-  /** The Worker with this number may change nothing more. The lock is held. */
-  retireLocked(number: number): void {
-    Atomics.store(this.w, Head.RETIRED + number, 1)
-  }
-  unlock(): void {
-    this.inside.leave()
-  }
-  /** A retired Worker can still win the lock, and be gone before it gives it back. It changes nothing in between. */
-  releaseFor(number: number): boolean {
-    if (Atomics.compareExchange(this.w, Head.LOCK, number, 0) !== number) return false
-    Atomics.notify(this.w, Head.LOCK, 1)
-    return true
-  }
-  /** That Worker has provably stopped. Undo or finish what it left half done. */
-  settleAfter(number: number): boolean {
-    const held = Atomics.load(this.w, Head.LOCK) === number
-    if (held) {
-      // The lock passes to us together with the change, which `repair` undoes or finishes.
-      Atomics.store(this.w, Head.LOCK, this.lockedAs)
-      Atomics.add(this.w, Head.RECOVERIES, 1)
-      this.inside.repair()
-      this.inside.leave()
-    }
-    return held
-  }
-  /** Its number can be used again. */
-  admit(number: number): void {
-    Atomics.store(this.w, Head.RETIRED + number, 0)
-  }
   /** Open handles, for the checks. */
   handles(): { handle: number; row: number; ino: number }[] {
     const { w, at } = this

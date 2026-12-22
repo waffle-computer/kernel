@@ -49,7 +49,7 @@ class Race {
   /** Who holds the lock, who waits and what is open, without taking the lock. */
   state(): string {
     const w = new Int32Array(this.memory)
-    const words = Object.entries({ lock: Head.LOCK, waiters: Head.WAITERS, names: Head.NAMES, undo: Head.UNDO, dying: Head.DYING, pagesLeft: Head.PAGES_LEFT })
+    const words = Object.entries({ lock: Head.LOCK, names: Head.NAMES, undo: Head.UNDO, dying: Head.DYING, pagesLeft: Head.PAGES_LEFT })
     return words.map(([name, at]) => `${name} ${Atomics.load(w, at)}`).concat(`gate ${this.gate.join()}`).join(", ")
   }
   stop(): void {

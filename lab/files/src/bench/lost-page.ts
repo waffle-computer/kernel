@@ -1,5 +1,5 @@
 import { watchDisk } from "../shared/disk-watch.ts"
-import { Head, layoutOf } from "../shared/layout.ts"
+import { Head, layoutOf, LOCK_OWNER } from "../shared/layout.ts"
 import type { LostOrder } from "./lost-worker.ts"
 import { DISK_OWNER } from "./owners.ts"
 import { summary } from "./stats.ts"
@@ -33,7 +33,7 @@ async function round(turn: number): Promise<object> {
     const ended = programs.map((program) => hear<Ended>(program, "ended"))
     await Promise.all(programs.map((program, i) => hear(program, "started", { memory, at: AT, owner: PROGRAMS[i]! } satisfies LostOrder)))
     await new Promise((r) => setTimeout(r, 20 + Math.random() * 200))
-    const lockedBy = Atomics.load(w, Head.LOCK)
+    const lockedBy = Atomics.load(w, Head.LOCK) & LOCK_OWNER
     const gone = performance.timeOrigin + performance.now()
     disk.terminate()
     const answers = await Promise.all(ended)

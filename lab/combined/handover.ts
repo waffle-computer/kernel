@@ -1,6 +1,7 @@
 /** Processes that are given to a Worker at the moment it takes another one from the queue. Usage: bun handover.ts */
 import { Kernel } from "./kernel/kernel.ts"
-import { Job, KERNEL_BYTES, NONE, P, ProcState } from "./kernel/layout.ts"
+import { Job, NONE, P, ProcState } from "./kernel/layout.ts"
+import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
 
 const BUSY = 1
 const IDLE = 2
@@ -8,8 +9,9 @@ const MODULE = 0
 const results: Record<string, boolean> = {}
 
 function setup() {
-  const tables = new SharedArrayBuffer(KERNEL_BYTES)
-  const [busy, idle] = [BUSY, IDLE].map((worker) => new Kernel(tables, worker)) as [Kernel, Kernel]
+  const at = storeLayout()
+  const memory = newMemory(at)
+  const [busy, idle] = [BUSY, IDLE].map((worker) => new Kernel(memory, at, worker)) as [Kernel, Kernel]
   for (const kernel of [busy, idle]) kernel.addModule(MODULE)
   const shell = busy.createHost(BUSY)
   const send = (): number => {
