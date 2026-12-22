@@ -1,3 +1,4 @@
+import { DescriptorTable } from "../core/descriptors.js"
 import { WasmSleepImport } from "../memory/wasm-format.js"
 import { expect, test } from "bun:test"
 import { CommandContinuation } from "../browser/worker/continuation.js"
@@ -90,7 +91,7 @@ function fixture(module: WebAssembly.Module, options: Options = {}) {
     dispatcher,
     wasi: {
       state: { rootedSnapshot: true, opts: { fs: {} } },
-      descriptors: { superviseKernelWaits() {} },
+      descriptors: new DescriptorTable(),
       [resumeCommand]() {
         events.push("activate")
       },

@@ -513,6 +513,9 @@ that arrives after it does nothing. An exec moves the holds of the endpoints it 
 successor. Spawn, and an exec from a thread that reached the end through the relay, refuse a
 relayed synthetic file or terminal with `ENOTSUP`. An exact exec carries one the calling thread
 never used: the new image gets its own transfer of a terminal and shares a synthetic file's offset.
+A process that wakes from an idle sleep relays neither: its sleep capture keeps the flags and offset
+cells its last image mapped, by the kernel's description id, and the new image maps them again as it
+adopts the slots. Its spawns, forks and execs carry a terminal or synthetic file as they did before.
 
 If the kernel cannot release a reference it holds, because the page could not map the pipe, refused
 it or the relay failed to load, the page reports it as a runtime error. A pipe the page no longer

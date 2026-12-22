@@ -1,7 +1,4 @@
-import { descriptorSlotDescId } from "../../core/descriptor-binding.js"
 import type { KeptDescription } from "../../core/descriptor-adopt.js"
-import { NodeKinds } from "../../core/node-kinds.js"
-import { allocateSharedControl } from "../../memory/allocator.js"
 import { EAGAIN, ENOMEM, ENOSYS, SUCCESS } from "../../core/control/errno.js"
 import { forgetHandlerError, leavesImport } from "../../core/control/handler-error.js"
 import {
@@ -17,19 +14,16 @@ import { WasmSleepImport } from "../../memory/wasm-format.js"
 import { commandExecTransfer } from "../../proc/command-transfer.js"
 import { controlLoad } from "../../proc/control.js"
 import {
-  arrayAppend,
   isFailedAllocation,
   isInstance,
   isSharedArrayBuffer,
-  SetConstructor,
-  setAdd,
-  setHas,
   sharedArrayBufferGrowable,
   wasmMemoryBuffer,
 } from "../../proc/intrinsics.js"
 import { ProcessError } from "../../proc/types.js"
 import { ForkError, type LiveBindings, type Runner } from "./continuation-types.js"
 import type { RuntimeWorkerHost, RuntimeWorkerRequest, SleepRestoreSource } from "./contracts.js"
+import { keepDescriptions } from "./kept-descriptions.js"
 import { privateSleepImage } from "./wake.js"
 import { WorkerMessageType } from "./message-types.js"
 
@@ -219,23 +213,9 @@ export class WorkerSleep implements SleepHooks {
     return SUCCESS
   }
 
-  /** The cells and flags of the terminals and devices this image holds, for the one that wakes. */
+  /** What the image that wakes adopts of this one's descriptors. */
   describe(): KeptDescription[] {
-    const kept: KeptDescription[] = []
-    const seen = new SetConstructor<number>()
-    const entries = this.live!.wasi.descriptors.snapshotAll()
-    for (let index = 0; index < entries.length; index++) {
-      const { descriptor } = entries[index]!
-      const { resource } = descriptor
-      if (resource.kind !== NodeKinds.TERMINAL && resource.kind !== NodeKinds.DEVICE) continue
-      const id = descriptorSlotDescId(descriptor)
-      if (id === undefined || setHas(seen, id)) continue
-      setAdd(seen, id)
-      const endpoint = resource.kernelEndpoint
-      const cell = endpoint?.ttyFlags ?? endpoint?.shareCursor?.(allocateSharedControl)
-      arrayAppend(kept, { id, ...(cell ? { cell } : {}), fdflags: resource.fdflags ?? 0 })
-    }
-    return kept
+    return keepDescriptions(this.live!.wasi.descriptors)
   }
 
   abort(): void {

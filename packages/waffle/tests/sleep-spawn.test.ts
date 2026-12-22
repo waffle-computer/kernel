@@ -88,8 +88,20 @@ const openAt = (path: number, length: number, fd: number, code: number) => `
   ${check(`(call $close (i32.load (i32.const ${At.OPENED})))`, 0, code)}
   ${check(`(call $fd_read (i32.const ${fd}) (i32.const ${At.IOV}) (i32.const 1) (i32.const ${At.COUNT}))`, 0, code)}`
 
-/** Holds several descriptors of its terminal, reads a line, then spawns `request` and reaps it. */
-async function spawningReader(request: object) {
+/** How the parent starts the program that reports its descriptors. */
+const Call = { SPAWN: "spawn", EXEC: "exec" } as const
+type Call = (typeof Call)[keyof typeof Call]
+
+/** Reaps the child whose pid is in `$rc`, then exits with the flags of its own standard input. */
+const reap = `
+  ${check(`(call $waitid (i32.const ${WaitIdType.P_PID}) (local.get $rc) (i32.const ${WaitIdOptions.WEXITED}) (i32.const ${At.INFO}))`, 0, 31)}
+  ${check(`(i32.load (i32.const ${At.INFO + SI_STATUS}))`, 0, 32)}
+  ;; The child changed a flag of the description it shares with this descriptor.
+  ${check(`(call $fdstat (i32.const 0) (i32.const ${At.FDSTAT}))`, 0, 33)}
+  (call $exit (i32.load16_u (i32.const ${At.FDSTAT + FDSTAT_FLAGS})))`
+
+/** Holds several descriptors of its terminal, reads a line, then runs `request` by `call`. */
+async function startingReader(call: Call, request: object) {
   const text = JSON.stringify(request)
   const arena = `(i32.const ${SLEEP_ARENA}) (i32.const ${abi.static_arena.bytes})`
   const bytes = await compileWat(
@@ -99,7 +111,7 @@ async function spawningReader(request: object) {
       (import "runtime_proc" "${WasmSleepImport.READ}" (func $read (param i32 i32 i32 i32) (result i32)))
       (import "runtime_proc" "${WasmSleepImport.RESERVE}" (func $sleep (param i32 i32) (result i32)))
       (import "runtime_proc" "${WasmSleepImport.RESUME}" (func $woke (result i32)))
-      (import "runtime_proc" "spawn" (func $spawn (param i32 i32) (result i32)))
+      (import "runtime_proc" "${call}" (func $start (param i32 i32) (result i32)))
       (import "runtime_proc" "waitid" (func $waitid (param i32 i32 i32 i32) (result i32)))
       (import "runtime_proc" "fd_dup" (func $fd_dup (param i32 i32 i32) (result i32)))
       (import "runtime_proc" "fd_cloexec" (func $cloexec (param i32 i32) (result i32)))
@@ -136,14 +148,10 @@ async function spawningReader(request: object) {
           (drop (call $suspend ${arena}))
           ${check("(call $woke)", 0, 13)}
           (br $again)))
-        (local.set $rc (call $spawn (i32.const ${REQUEST}) (i32.const ${text.length})))
+        (local.set $rc (call $start (i32.const ${REQUEST}) (i32.const ${text.length})))
         (if (i32.lt_s (local.get $rc) (i32.const 0))
           (then (call $exit (i32.sub (i32.const ${SPAWN_FAILED}) (local.get $rc)))))
-        ${check(`(call $waitid (i32.const ${WaitIdType.P_PID}) (local.get $rc) (i32.const ${WaitIdOptions.WEXITED}) (i32.const ${At.INFO}))`, 0, 31)}
-        ${check(`(i32.load (i32.const ${At.INFO + SI_STATUS}))`, 0, 32)}
-        ;; The child changed a flag of the description it shares with this descriptor.
-        ${check(`(call $fdstat (i32.const 0) (i32.const ${At.FDSTAT}))`, 0, 33)}
-        (call $exit (i32.load16_u (i32.const ${At.FDSTAT + FDSTAT_FLAGS})))))`,
+        ${reap}))`,
   )
   const prepare = await loadWafflify()
   return prepare(bytes, InterruptProfile.Ordinary)
@@ -223,8 +231,8 @@ interface Outcome {
 }
 
 /** Run the parent, asleep before its line or not, and return what its child was given. */
-async function spawnAfterRead(request: object, shared: number, sleeps: boolean): Promise<Outcome> {
-  const [prepared, child] = await Promise.all([spawningReader(request), describer(shared)])
+async function startAfterRead({ call, request, shared }: Case, sleeps: boolean): Promise<Outcome> {
+  const [prepared, child] = await Promise.all([startingReader(call, request), describer(shared)])
   return withIsolatedLedger(sleepPlatform, async () => {
     const probe = new SleepObserver()
     const runtime = createRuntime({
@@ -251,8 +259,9 @@ async function spawnAfterRead(request: object, shared: number, sleeps: boolean):
         expect(terminal.write(input)).toBe(input.length)
       }
       const { exit } = await bounded(command.result, 30_000, "spawn")
-      // The parent exits with the flags of its own standard input.
-      expect(exit).toMatchObject({ kind: ProcessExitKind.EXITED, code: FDFLAG_NONBLOCK })
+      // A parent exits with the flags of its own standard input, and the program itself with 0.
+      const code = call === Call.SPAWN ? FDFLAG_NONBLOCK : 0
+      expect(exit).toMatchObject({ kind: ProcessExitKind.EXITED, code })
       expect(probe.trace).toEqual(sleeps ? SLEPT.concat(WOKE) : [])
       const raw = await runtime.filesystem.readFile("/report")
       return { raw, report: decodeReport(raw) }
@@ -263,7 +272,8 @@ async function spawnAfterRead(request: object, shared: number, sleeps: boolean):
   })
 }
 
-const request = { executable: CHILD, argv: [CHILD], env: {}, cwd: "/", job: -1 }
+const image = { executable: CHILD, argv: [CHILD], env: {}, cwd: "/" }
+const request = { ...image, job: -1 }
 const exact = (fileActions?: object[]) => ({
   ...request,
   exactDescriptors: true,
@@ -271,7 +281,7 @@ const exact = (fileActions?: object[]) => ({
 })
 const O_RDONLY = 0x04000000
 
-/** What each descriptor of the child must be. Any number left out must be closed. */
+/** What each descriptor of the child, or of the program the process became, must be. Any number left out must be closed. */
 const Expect = {
   TERMINAL: "terminal",
   READ_ONLY: "read-only",
@@ -281,6 +291,7 @@ const Expect = {
 type Expect = (typeof Expect)[keyof typeof Expect]
 
 interface Case {
+  readonly call: Call
   readonly request: object
   /** A descriptor of the terminal, whose flags the child changes. */
   readonly shared: number
@@ -297,6 +308,7 @@ const stdio = { 0: Expect.TERMINAL, 1: Expect.TERMINAL, 2: Expect.TERMINAL }
 
 const cases: Record<string, Case> = {
   "a list of terminals": {
+    call: Call.SPAWN,
     request: {
       ...request,
       fds: [
@@ -310,6 +322,7 @@ const cases: Record<string, Case> = {
     child: { 0: Expect.TERMINAL, 1: Expect.TERMINAL, 6: Expect.READ_ONLY },
   },
   "a list of terminals and files": {
+    call: Call.SPAWN,
     request: {
       ...request,
       fds: [
@@ -322,8 +335,14 @@ const cases: Record<string, Case> = {
     shared: 5,
     child: { 0: Expect.TERMINAL, 5: Expect.TERMINAL, 7: Expect.FILE, 8: Expect.HOSTS },
   },
-  "its exact table": { request: exact(), shared: 0, child: { ...stdio, ...inherited } },
+  "its exact table": {
+    call: Call.SPAWN,
+    request: exact(),
+    shared: 0,
+    child: { ...stdio, ...inherited },
+  },
   "its table after ordered file actions": {
+    call: Call.SPAWN,
     request: exact([
       { kind: StageActionKind.DUP2, oldFd: Held.READ_ONLY, newFd: 5 },
       // A marked descriptor reaches the child through a duplicate.
@@ -343,6 +362,30 @@ const cases: Record<string, Case> = {
       7: Expect.READ_ONLY,
       8: Expect.FILE,
     },
+  },
+}
+
+const execs: Record<string, Case> = {
+  "a list": {
+    call: Call.EXEC,
+    request: {
+      ...image,
+      fds: [
+        { child: ROOT, parent: ROOT },
+        { child: 0, parent: 0 },
+        { child: 1, parent: Held.DUP },
+        { child: 7, parent: Held.FILE },
+        { child: 8, parent: Held.HOSTS },
+      ],
+    },
+    shared: 1,
+    child: { 0: Expect.TERMINAL, 1: Expect.TERMINAL, 7: Expect.FILE, 8: Expect.HOSTS },
+  },
+  "its exact table": {
+    call: Call.EXEC,
+    request: { ...image, fds: [], exactDescriptors: true },
+    shared: 0,
+    child: { ...stdio, ...inherited },
   },
 }
 
@@ -367,13 +410,18 @@ function expectChild(report: readonly Reported[], { child }: Case): void {
   }
 }
 
-for (const [name, given] of Object.entries(cases)) {
+const titled = (given: Record<string, Case>, title: (name: string) => string) =>
+  Object.entries(given).map(([name, one]) => [title(name), one] as const)
+
+for (const [title, given] of titled(cases, (name) => `gives a child ${name}`).concat(
+  titled(execs, (name) => `runs another program with ${name}`),
+)) {
   test(
-    `a process woken by input gives a child ${name} as one that never slept does`,
+    `a process woken by input ${title} as one that never slept does`,
     async () => {
-      const awake = await spawnAfterRead(given.request, given.shared, false)
+      const awake = await startAfterRead(given, false)
       expectChild(awake.report, given)
-      const woken = await spawnAfterRead(given.request, given.shared, true)
+      const woken = await startAfterRead(given, true)
       expect(woken.report).toEqual(awake.report)
       expect(woken.raw).toEqual(awake.raw)
       for (const [fd, kind] of Object.entries(given.child)) {

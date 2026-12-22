@@ -22,6 +22,7 @@ type RelayedTerminalTransport = Pick<
  * through this lane's own owner request area (`tty`), as a view that holds nothing itself. The
  * owner checks the process holds the endpoint before it describes it. The owner keeps the hold per
  * process, so the lane that closes the last slot gives it back, whichever lane installed it.
+ * One the process kept through a sleep is a view too, but maps its own flags again.
  */
 export function installRelayedTerminals(
   table: DescriptorTable,
