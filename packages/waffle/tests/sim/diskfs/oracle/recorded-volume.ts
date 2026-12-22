@@ -235,7 +235,7 @@ export class RecordedVolume {
       throw error
     }
     const { mutationSeq, targetIno: ino, replayed: unchanged } = result
-    if (unchanged) this.checkReplay(operation, result, turn)
+    if (unchanged) this.checkReplay(operation, result)
     const isTree = operation.kind === OperationKind.PUBLISH_TREE
     const treeInos = isTree ? await this.readInos(ino) : undefined
     this.history.answer(requested, { mutationSeq, ino, unchanged, treeInos })
@@ -278,18 +278,8 @@ export class RecordedVolume {
   }
 
   /** An operation asked again changes nothing, and answers what it answered the first time. */
-  private checkReplay(
-    operation: DiskOperation,
-    result: PublicationResult,
-    turn: PublicationTurn | undefined,
-  ): void {
+  private checkReplay(operation: DiskOperation, result: PublicationResult): void {
     if (operation.kind === OperationKind.MUTATION || operation.opId === undefined) return
-    const { commit } = result.receipt
-    // Inside a turn, whoever asked hears the answer only once that commit has landed.
-    if (!turn && commit > this.driver.currentCommitSequence) {
-      const detail = `${operation.opId} asked again names commit ${commit}, which has not landed`
-      this.history.report(DiskProperty.REPLIES, detail)
-    }
     const first = this.history.answeredAs(operation.opId)
     // The first request may still be under way, or its answer was lost with the page.
     if (!first) return

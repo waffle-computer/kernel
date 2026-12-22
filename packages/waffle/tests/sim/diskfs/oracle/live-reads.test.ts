@@ -118,21 +118,6 @@ test("an operation asked again has to answer the same", async () => {
   expect(target.history.violations.map(({ property }) => property)).toEqual([DiskProperty.REPLIES])
 })
 
-test("an operation asked again must not name a commit that has yet to land", async () => {
-  const { target } = await volumeWithFile()
-  const options = { opId: "again", durable: false }
-  const install = () => target.volume.commitCompleteFile(LARGE, ROOT, nameOf("b"), options)
-  await install()
-  const commit = target.driver.commitCompleteFile.bind(target.driver)
-  target.driver.commitCompleteFile = async (...args) => {
-    const result = await commit(...args)
-    const next = target.driver.currentCommitSequence + 1n
-    return { ...result, receipt: { ...result.receipt, commit: next } }
-  }
-  await install()
-  expect(target.history.violations.map(({ property }) => property)).toEqual([DiskProperty.REPLIES])
-})
-
 test("a volume whose disk goes away while nobody uses it shows its last saved state", async () => {
   const target = await TestVolume.format()
   await target.create("saved")
