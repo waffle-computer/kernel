@@ -396,7 +396,12 @@ for (const [name, { hold, error }] of Object.entries(heldFailures))
         return hold(root)(pid, supervisor)
       }
       try {
-        await expect(retireHeldBrowser(root, failing)).rejects.toThrow(error)
+        // Awaited here because the test's own limit cannot end a wait inside `expect().rejects`.
+        const failure = await retireHeldBrowser(root, failing).then(
+          () => undefined,
+          (reason: unknown) => reason,
+        )
+        expect(String(failure)).toContain(error)
         expect(supervisors.map(ended)).toEqual([true])
         const pids = ["suite", "browser"].map((file) => readPidFile(join(root, file)))
         expect(pids).toEqual([expect.any(Number), expect.any(Number)])
