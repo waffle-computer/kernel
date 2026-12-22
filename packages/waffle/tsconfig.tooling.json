@@ -14,5 +14,7 @@
     "examples/**/*.ts",
     "tests/**/*.ts",
     "tests/**/*.js"
-  ]
+  ],
+  // Checked with the simulator, whose packages they need (tools/waffle-sim/tsconfig.json).
+  "exclude": ["tests/sim"]
 }

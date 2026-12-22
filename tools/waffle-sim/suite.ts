@@ -5,7 +5,7 @@ import { RandomStream, type Seed } from "./random.ts"
 import type { World } from "./world.ts"
 
 /** A defect the suite must find, and the check that has to name it. */
-export interface SuiteMutant extends Mutant {
+interface SuiteMutant extends Mutant {
   readonly caughtBy: string
 }
 

@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test"
 import type { World } from "../world.ts"
 import { simulate, testProgram } from "./simulate.ts"
+import type * as waitsProgram from "./programs/waits.ts"
 
-type WaitsProgram = typeof import("./programs/waits.ts")
+type WaitsProgram = typeof waitsProgram
 const program = await testProgram<WaitsProgram>("waits")
 
 /** A waiter whose view starts at byte 8 of memory the waker sees from byte 0. */

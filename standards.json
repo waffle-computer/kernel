@@ -224,7 +224,7 @@
     "astro": true
   },
   "dupes": {
-    "path": ["packages/waffle"],
+    "path": ["packages/waffle", "tools/waffle-sim"],
     "pattern": "**/*.{ts,js,astro,sh,c}",
     "minTokens": 100,
     "minLines": 10,
@@ -273,6 +273,15 @@
     // mount namespace test runs the system's `unshare` and skips where it cannot.
     "ignoreBinaries": ["mount", "standards", "umount", "unshare"],
     "workspaces": {
+      "tools/waffle-sim": {
+        "entry": [
+          "tests/*.test.ts",
+          // Started by path: the workers' program, and two programs the build has to refuse.
+          "tests/suites/main.ts",
+          "tests/programs/{host-import,unlisted-global}.ts"
+        ],
+        "project": ["**/*.ts"]
+      },
       "packages/waffle": {
         "entry": [
           "**/*.test.ts",

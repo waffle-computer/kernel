@@ -41,7 +41,7 @@ interface PendingCall {
 }
 
 /** Something used the simulation while no event of the caller was running. */
-export class HostEscapeError extends Error {
+class HostEscapeError extends Error {
   override readonly name = "HostEscapeError"
 }
 

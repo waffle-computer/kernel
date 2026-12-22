@@ -7,9 +7,10 @@ import {
   type RecordedPick,
 } from "../decisions.ts"
 import type { World } from "../world.ts"
+import type * as asyncProgram from "./programs/async.ts"
 import { failureOf, simulate, testProgram } from "./simulate.ts"
 
-const program = await testProgram<typeof import("./programs/async.ts")>("async")
+const program = await testProgram<typeof asyncProgram>("async")
 const DELAYS = [0, 20, 300]
 
 /** Three pages whose calls and replies race. */

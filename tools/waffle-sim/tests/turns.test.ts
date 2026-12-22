@@ -3,9 +3,10 @@ import { WorldProperty } from "../properties.ts"
 import { Verdict } from "../trace.ts"
 import type { World } from "../world.ts"
 import { simulate, testProgram } from "./simulate.ts"
+import type * as asyncProgram from "./programs/async.ts"
 
-const program = await testProgram<typeof import("./programs/async.ts")>("async")
-type AsyncProgram = typeof import("./programs/async.ts")
+const program = await testProgram<typeof asyncProgram>("async")
+type AsyncProgram = typeof asyncProgram
 
 /** Run one call in a page of its own. */
 function inPage<Result>(task: (program: AsyncProgram) => Result) {

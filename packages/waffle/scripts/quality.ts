@@ -80,9 +80,27 @@ export const defaultSteps: readonly QualityStep[] = [
     // Its own report would overwrite the one the gate above writes.
     isolateReportDir: true,
   },
+  {
+    gate: "oxlint-sim",
+    command: ["bun", "run", "--cwd", "../..", "lint:sim"],
+    standardsNative: false,
+    isolateReportDir: true,
+  },
   { gate: "check:owners", command: ["bun", "run", "check:owners"], standardsNative: false },
   { gate: "structure", command: ["bun", "run", "lint:structure"], standardsNative: true },
+  {
+    gate: "structure-sim",
+    command: ["bun", "run", "--cwd", "../..", "lint:structure:sim"],
+    standardsNative: false,
+    isolateReportDir: true,
+  },
   { gate: "oxfmt", command: ["bun", "run", "format:check"], standardsNative: true },
+  {
+    gate: "oxfmt-sim",
+    command: ["bun", "run", "--cwd", "../..", "format:check:sim"],
+    standardsNative: false,
+    isolateReportDir: true,
+  },
   { gate: "check", command: ["bun", "run", "check"], standardsNative: false },
   { gate: "check:nodenext", command: ["bun", "run", "check:nodenext"], standardsNative: false },
   {
@@ -91,7 +109,18 @@ export const defaultSteps: readonly QualityStep[] = [
     standardsNative: false,
   },
   { gate: "check:tooling", command: ["bun", "run", "check:tooling"], standardsNative: false },
+  {
+    gate: "check:sim",
+    command: ["bun", "run", "--cwd", "../..", "check:sim"],
+    standardsNative: false,
+  },
   { gate: "knip", command: ["bun", "run", "unused"], standardsNative: true },
+  {
+    gate: "knip-sim",
+    command: ["bun", "run", "--cwd", "../..", "unused:sim"],
+    standardsNative: false,
+    isolateReportDir: true,
+  },
   { gate: "dupes", command: ["bun", "run", "duplicates"], standardsNative: true },
   {
     gate: "quality-probes",

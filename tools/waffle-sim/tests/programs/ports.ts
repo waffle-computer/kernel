@@ -32,7 +32,7 @@ export function sendTwoPorts(port: MessagePort): void {
   second.port1.postMessage("second, after the move")
 }
 
-export type FailedSend = { readonly error: string; readonly bytesLeft: number }
+type FailedSend = { readonly error: string; readonly bytesLeft: number }
 
 /** A send that must fail, beside a buffer and a port that must stay usable. */
 export function failSend(

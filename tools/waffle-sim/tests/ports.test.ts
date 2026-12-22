@@ -5,8 +5,9 @@ import type { SimMessagePort } from "../ports.ts"
 import { Verdict } from "../trace.ts"
 import type { World } from "../world.ts"
 import { simulate, testProgram } from "./simulate.ts"
+import type * as portsProgram from "./programs/ports.ts"
 
-type PortsProgram = typeof import("./programs/ports.ts")
+type PortsProgram = typeof portsProgram
 const program = await testProgram<PortsProgram>("ports")
 const DELAYS = [0, 30, 400]
 

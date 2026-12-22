@@ -4,8 +4,9 @@ import { UnlistedGlobalError } from "../allowlist.ts"
 import { buildProgram } from "../program.ts"
 import { Verdict } from "../trace.ts"
 import { simulate, testProgram } from "./simulate.ts"
+import type * as counterProgram from "./programs/counter.ts"
 
-const counter = await testProgram<typeof import("./programs/counter.ts")>("counter")
+const counter = await testProgram<typeof counterProgram>("counter")
 
 test("each actor has its own module state, and a restart begins again", async () => {
   const counts: number[] = []

@@ -2,6 +2,7 @@ import { join } from "node:path"
 import fc from "fast-check"
 import { buildProgram } from "../../program.ts"
 import type { Suite } from "../../suite.ts"
+import type * as tallyProgram from "../programs/tally.ts"
 
 const PROGRAM = join(import.meta.dir, "..", "programs", "tally.ts")
 const SUM = "tally.sum"
@@ -36,7 +37,7 @@ export const tally: Suite<TallyInput> = {
     },
   ],
   async prepare(mutant) {
-    const program = await buildProgram<typeof import("../programs/tally.ts")>(PROGRAM, mutant)
+    const program = await buildProgram<typeof tallyProgram>(PROGRAM, mutant)
     return {
       fingerprint: program.fingerprint,
       async run(world, { amounts }) {
