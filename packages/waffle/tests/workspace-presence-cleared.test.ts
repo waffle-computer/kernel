@@ -397,6 +397,50 @@ for (const { clears, led } of KEEPING_LOCKS)
     await followsIntact(later, next)
   })
 
+const CLEARS = {
+  "that split the locks": (origin: PresenceWorld) => origin.clearSiteData(),
+  "that kept the locks": (origin: PresenceWorld) => origin.clearKeepingLocks(),
+}
+
+for (const [how, clear] of Object.entries(CLEARS))
+  test(`a page opened after a clear ${how} is not outdated by a check from before it`, async () => {
+    const origin = world()
+    const old = origin.open("old")
+    await leads(old)
+    await delivered()
+    const busy = Promise.withResolvers<void>()
+    old.beforeCheckAnswer = busy.promise
+    // Shown again, the leader checks its storage. The site is cleared before it reads the answer.
+    old.page.emit(PageSignal.Visible)
+    clear(origin)
+    const next = origin.open("next")
+    const confirmed = old.said(PresenceMessageKind.Intact)
+    busy.resolve()
+    await outdated(old)
+    expect(old.said(PresenceMessageKind.Intact)).toBe(confirmed + 1)
+    await leads(next)
+    expect(next.lifecycle.outdated).toBe(false)
+    expect(starts(next)).toBe(1)
+    expect(origin.wiped()).toEqual([])
+  })
+
+test("a page that opened before its leader, which never heard it ask, ends after a clear", async () => {
+  const origin = world()
+  const follower = origin.open("follower", { visible: false })
+  await delivered()
+  const asked = follower.probes
+  const old = origin.open("old")
+  await leads(old)
+  await followsIntact(follower, old)
+  // The leader's first `intact` did not name it, so it spoke up.
+  expect(follower.probes).toBeGreaterThan(asked)
+  origin.clearKeepingLocks()
+  old.page.emit(PageSignal.Focused)
+  await outdated(old)
+  await outdated(follower)
+  expect(starts(follower)).toBe(0)
+})
+
 test("old followers end with their leader and start nothing, their views with them", async () => {
   const origin = world()
   const old = origin.open("old")
@@ -636,10 +680,11 @@ test("a parked page shown while another page's runtime ends is not outdated", as
   failing.reject(new Error("the I/O Worker did not stop"))
   await leader.presence.leave()
   const answers = leader.said(PresenceMessageKind.Here)
+  const asked = parked.probes
   parked.page.emit(PageSignal.Visible)
   await until(() => leader.said(PresenceMessageKind.Here) > answers, "leader answers")
   await hearsAll(origin, parked)
-  expect(parked.probes).toBe(2)
+  expect(parked.probes).toBe(asked + 1)
   expect(parked.lifecycle.outdated).toBe(false)
   leader.close()
   reattach.resolve()

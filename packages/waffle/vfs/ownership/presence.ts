@@ -31,6 +31,7 @@ import {
   PresenceMessageKind,
   presenceChannelName,
   type HereMessage,
+  type IntactMessage,
   type PresenceMessage,
 } from "./presence-protocol.js"
 import type { GrantFollower, PageChannel, ViewHost } from "./presence-views.js"
@@ -350,7 +351,7 @@ interface Question {
  * clear, and otherwise waits until that page has been silent for `suspendedLeaderMs`. A page says `here`
  * while its runtime holds storage, and goes on saying it, as `ending`, until the Workers of a
  * runtime that ended are proven stopped. A leader asked by a probe checks its storage, and one
- * whose storage is gone says `lost`: every page that heard it say `intact` is from before the clear.
+ * whose storage is gone says `lost`: every page it named in an `intact` is from before the clear.
  *
  * A starting page leads from the moment its runtime holds the workspace lock. Parking lets the
  * liveness lock go after storage, and a reattach in place takes it back before announcing. A
@@ -380,6 +381,8 @@ export class PagePresence implements WorkspacePresence {
   private readonly retirements = new Set<Promise<void>>()
   /** Leaderships whose runtime may still hold the workspace's files: this page says `ending`. */
   private readonly closing = new Set<Leadership>()
+  /** Every page that asked who leads since this one is open. */
+  private readonly asking = new Set<string>()
   /** Every leader whose storage was intact while this page was open: its `lost` outdates this page. */
   private readonly intactLeaders = new Set<string>()
   /** What this page asked since it was shown while parked. */
@@ -441,6 +444,7 @@ export class PagePresence implements WorkspacePresence {
         void this.answersRead(this.lastProbe)
         return
       }
+      if (message.from !== undefined) this.asking.add(message.from)
       this.answer(message.probeId)
       return
     }
@@ -449,7 +453,7 @@ export class PagePresence implements WorkspacePresence {
       return
     }
     if (message.leaderId === this.id) return
-    if (message.kind === PresenceMessageKind.Intact) this.intactLeaders.add(message.leaderId)
+    if (message.kind === PresenceMessageKind.Intact) this.intact(message)
     else if (message.kind === PresenceMessageKind.Lost) this.lost(message.leaderId)
     else this.heard(message)
   }
@@ -469,6 +473,17 @@ export class PagePresence implements WorkspacePresence {
   private leads(): boolean {
     const leadership = this.leadership
     return leadership !== undefined && holdsStorage(leadership) && leadership.liveness.holds
+  }
+
+  /**
+   * A leader read that its storage is still its own. That was while this page was open only if the
+   * leader had heard this page before it looked: messages wait, so this one may have been said, or
+   * its answer read, before a clear that this page was opened after. A leader that opened later than
+   * this page may never have heard it, so this page asks, and the leader looks again.
+   */
+  private intact({ leaderId, pages }: IntactMessage): void {
+    if (pages.includes(this.id)) this.intactLeaders.add(leaderId)
+    else if (this.current.role !== PresenceRole.Ended) this.sayProbe()
   }
 
   /**
@@ -574,7 +589,7 @@ export class PagePresence implements WorkspacePresence {
     const probeId = this.host.newId()
     const channel = this.host.channel(presenceChannelName(this.workspace), ignore)
     this.lastProbe = { probeId, channel }
-    channel.post({ kind: PresenceMessageKind.Probe, rev: this.host.revision, probeId })
+    channel.post(this.probeMessage(probeId))
   }
 
   /**
@@ -706,7 +721,11 @@ export class PagePresence implements WorkspacePresence {
   }
 
   private sayProbe(probeId?: string): void {
-    this.channel.post({ kind: PresenceMessageKind.Probe, rev: this.host.revision, probeId })
+    this.channel.post(this.probeMessage(probeId))
+  }
+
+  private probeMessage(probeId?: string): PresenceMessage {
+    return { kind: PresenceMessageKind.Probe, rev: this.host.revision, from: this.id, probeId }
   }
 
   private join(): void {
@@ -955,14 +974,16 @@ export class PagePresence implements WorkspacePresence {
     this.update({ role: PresenceRole.Leader, leaderId: this.id })
   }
 
-  /** Say `intact` once this page read that its storage is still its own. */
+  /** Say `intact` once this page read that its storage is still its own, to those it heard before. */
   private async confirm(leadership: Leadership): Promise<void> {
+    const pages = Array.from(this.asking)
     const intact = await this.host.lifecycle.checkStorage()
     if (!intact || this.leadership !== leadership || !this.leads()) return
     this.channel.post({
       kind: PresenceMessageKind.Intact,
       rev: this.host.revision,
       leaderId: this.id,
+      pages,
     })
   }
 

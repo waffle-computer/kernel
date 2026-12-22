@@ -5,7 +5,7 @@
  */
 
 /** This build's presence protocol revision. It also covers the view messages a leader serves. */
-export const PRESENCE_REVISION = 3
+export const PRESENCE_REVISION = 4
 
 export const PresenceMessageKind = Object.freeze({
   /** Asks whether a page leads the workspace. */
@@ -17,11 +17,15 @@ export const PresenceMessageKind = Object.freeze({
    * liveness lock, so the leader it names may serve it.
    */
   Ready: "ready",
-  /** The leader has just read that its storage is still its own, after a `here`. */
+  /**
+   * The leader has read that its storage is still its own, and names the pages it had heard before
+   * it looked. Only those are sure to have been open by then: others may have opened since, even
+   * after a clear.
+   */
   Intact: "intact",
   /**
-   * A leader's storage is gone, so the site's data was cleared under it. Every page that heard
-   * this leader say `intact` is from before that clear.
+   * A leader's storage is gone, so the site's data was cleared under it. Every page that this
+   * leader named in an `intact` is from before that clear.
    */
   Lost: "lost",
 } as const)
@@ -44,6 +48,8 @@ export type LeaderPhase = (typeof LeaderPhase)[keyof typeof LeaderPhase]
 interface ProbeMessage {
   readonly kind: typeof PresenceMessageKind.Probe
   readonly rev: number
+  /** The page that asks. Absent when it runs another revision. */
+  readonly from?: string | undefined
   /** Set by a page that has to tell an answer to this probe from any other `here`. */
   readonly probeId?: string | undefined
 }
@@ -65,10 +71,12 @@ interface ReadyMessage {
   readonly viewerId: string
 }
 
-interface IntactMessage {
+export interface IntactMessage {
   readonly kind: typeof PresenceMessageKind.Intact
   readonly rev: number
   readonly leaderId: string
+  /** The pages whose `probe` the leader heard before it began to read its storage. */
+  readonly pages: readonly string[]
 }
 
 interface LostMessage {
@@ -105,9 +113,13 @@ export function decodePresenceMessage(
   revision: number,
 ): PresenceMessage | undefined {
   if (typeof data !== "object" || data === null) return undefined
-  const { kind, rev, leaderId, phase, viewerId, probeId, answers } = data as Record<string, unknown>
+  const { kind, rev, from, leaderId, phase, viewerId, probeId, answers, pages } = data as Record<
+    string,
+    unknown
+  >
   if (typeof rev !== "number" || !Number.isInteger(rev)) return undefined
-  if (kind === PresenceMessageKind.Probe) return { kind, rev, probeId: optionalId(probeId) }
+  if (kind === PresenceMessageKind.Probe)
+    return { kind, rev, from: optionalId(from), probeId: optionalId(probeId) }
   if (typeof leaderId !== "string" || leaderId === "") return undefined
   if (rev !== revision)
     return kind === PresenceMessageKind.Here ? { kind, rev, leaderId } : undefined
@@ -119,6 +131,8 @@ export function decodePresenceMessage(
       if (typeof viewerId !== "string" || viewerId === "") return undefined
       return { kind, rev, leaderId, viewerId }
     case PresenceMessageKind.Intact:
+      if (!isIdList(pages)) return undefined
+      return { kind, rev, leaderId, pages }
     case PresenceMessageKind.Lost:
       return { kind, rev, leaderId }
     default:
@@ -127,3 +141,6 @@ export function decodePresenceMessage(
 }
 
 const optionalId = (id: unknown): string | undefined => (typeof id === "string" ? id : undefined)
+
+const isIdList = (ids: unknown): ids is readonly string[] =>
+  Array.isArray(ids) && ids.every((id) => typeof id === "string")

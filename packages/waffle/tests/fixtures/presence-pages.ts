@@ -137,6 +137,8 @@ export class TestPage implements ChannelPeer {
   beforeReattach: Promise<void> | undefined
   /** A storage check waits for this before it reads the volume's identity. */
   beforeCheck: Promise<void> | undefined
+  /** The page hears what a storage check read only once this settles, as a busy page does. */
+  beforeCheckAnswer: Promise<void> | undefined
   /** An aborted start takes until this settles to reject. */
   slowAbort: Promise<void> | undefined
   /**
@@ -363,7 +365,7 @@ export class FakeRuntime implements LeaderRuntime {
   /** Read whether the storage is still this runtime's own; gone, the runtime loses it. */
   private async check(): Promise<void> {
     if (this.page.beforeCheck) await this.page.beforeCheck
-    if (!this.files.open || this.files.current) return
+    if (!this.files.open || this.files.current) return this.page.beforeCheckAnswer
     this.lose({ reason: OwnerLossReason.StorageLost, message: "The volume is gone" })
     throw new VfsOwnerLostError("The volume is gone")
   }
