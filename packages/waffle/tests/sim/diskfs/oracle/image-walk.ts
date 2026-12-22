@@ -9,7 +9,7 @@ import {
   type PhysicalRef,
   type SuperblockEnvelope,
 } from "../../../../vfs/diskfs/format.js"
-import { ALL_TREE_KEYS } from "../../../../vfs/diskfs/gc.js"
+import { ALL_TREE_KEYS } from "../../../../vfs/diskfs/gc/gc.js"
 import { validateDiskfsKey } from "../../../../vfs/diskfs/keys.js"
 import {
   decodeRootRecord,
