@@ -2040,7 +2040,7 @@ test("wafflify checks both targets and compares the shared module with the nativ
     "cargo fmt --all -- --check",
     "cargo clippy --locked -p wafflify -p wafflify-cli --all-targets -- -D warnings",
     "cargo test --locked -p wafflify -p wafflify-cli",
-    "cargo clippy --locked -p wafflify -p wafflify-wasm --target wasm32-unknown-unknown -- -D warnings",
+    "cargo clippy --locked -p wafflify-wasm --target wasm32-unknown-unknown -- -D warnings",
   ])
     expect(commands).toContain(command)
   expect(commands).not.toMatch(/cargo (?:rustc|build)\b/)
