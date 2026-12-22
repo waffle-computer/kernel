@@ -203,10 +203,11 @@ export function capture(
     errno = !allocated && isFailedAllocation(error) ? ENOMEM : EAGAIN
   }
   if (!errno) beforeFinish?.()
+  const threadCpuMicros = live.wasi.state.opts.cpuClock?.()?.threadTime() ?? 0
   const result =
     typeof reservation === "number"
       ? live.client.continuationFinish(id, errno)
-      : live.client.sleepFinish(id, errno, live.threadTime())
+      : live.client.sleepFinish(id, errno, threadCpuMicros)
   // Once acknowledged, this Worker no longer owns a live process or its descriptors.
   if (typeof reservation !== "number" && result === 0) return { arena: address, result }
   live.checkActive()

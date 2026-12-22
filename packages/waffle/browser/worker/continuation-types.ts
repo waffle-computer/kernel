@@ -30,8 +30,6 @@ export interface LiveBindings {
   checkActive(): void
   canSleep?(): boolean
   startWakeClock?(): void
-  /** Microseconds this thread has run, across its sleeps and execs. */
-  threadTime(): number
 }
 
 export const RestoreMode = { FORK: "fork", SLEEP: "sleep" } as const

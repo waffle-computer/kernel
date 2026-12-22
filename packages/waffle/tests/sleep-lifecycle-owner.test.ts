@@ -48,6 +48,7 @@ const endings: Record<string, (f: Owner) => void> = {
     for (const expire of f.deadlines) expire()
   },
   "process exposure": (f) => f.send({ type: Control.SLEEP_DISABLE }),
+  "the loss of the filesystem kernel": (f) => f.send({ type: Control.VFS_OWNER_LOST }),
   "image retirement": (f) => f.send({ type: Control.RETIRE_IMAGE, key: f.first.key }),
 }
 
@@ -142,6 +143,23 @@ test("death while a hidden image restores refuses its permit and never adopts it
   await f.retire(hidden.key)
   f.stopped(hidden.key)
   expect(f.messages(Page.SLEEP_TERMINATED)).toHaveLength(1)
+})
+
+test("losing the filesystem kernel ends a sleeper and refuses the image that was waking it", async () => {
+  const f = await sleepOwner(cleanup)
+  await f.sleep()
+  f.write()
+  const { wake } = f.last(Page.WAKE_REQUEST)
+  const hidden = f.register(wake)
+  f.send({ type: Control.VFS_OWNER_LOST })
+  expect(hidden.permit()).toBe(PermitState.REVOKED)
+  f.send({ type: Control.WAKE_READY, wake })
+  f.write()
+  expect(f.messages(Page.WAKE_COMMITTED)).toHaveLength(0)
+  expect(f.messages(Page.WAKE_REQUEST)).toHaveLength(1)
+  expect(f.messages(Page.SLEEP_TERMINATED)).toHaveLength(1)
+  const exited = { kind: ProcessExitKind.EXITED, code: 1, status: 1 }
+  expect(f.last(Page.SLEEP_TERMINATED).outcome).toEqual(exited)
 })
 
 test("a sleeper stops at once, and wait reports the stop and the continue exactly once", async () => {

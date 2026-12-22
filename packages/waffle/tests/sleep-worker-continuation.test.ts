@@ -25,6 +25,8 @@ import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
 import { seedEmptyArenaBuffer } from "./fixtures/continuation-owner.js"
 import { restoreSource, sleepModule, wait, wake } from "./sleep-worker-fixture.js"
 
+const THREAD_CPU_MICROS = 1250.5
+
 const key = { sourceImageKey: 9, attemptId: 12, pid: 5, generation: 2 }
 const token = 17
 
@@ -90,7 +92,10 @@ function fixture(module: WebAssembly.Module, options: Options = {}) {
   const live = {
     dispatcher,
     wasi: {
-      state: { rootedSnapshot: true, opts: { fs: {} } },
+      state: {
+        rootedSnapshot: true,
+        opts: { fs: {}, cpuClock: () => ({ threadTime: () => THREAD_CPU_MICROS }) },
+      },
       descriptors: new DescriptorTable(),
       [resumeCommand]() {
         events.push("activate")
@@ -104,8 +109,9 @@ function fixture(module: WebAssembly.Module, options: Options = {}) {
         events.push("reserve")
         return options.refuse ? -EAGAIN : key
       },
-      sleepFinish(id: number, errno: number) {
+      sleepFinish(id: number, errno: number, threadCpuMicros: number) {
         expect(id).toBe(key.attemptId)
+        if (!errno) expect(threadCpuMicros).toBe(THREAD_CPU_MICROS)
         events.push("finish")
         replies.push(errno)
         return options.abort || errno ? -EAGAIN : 0

@@ -320,11 +320,13 @@ export class ProcessOwnerService {
         this.kernel?.notifyOwnerLost()
         for (const root of this.roots.values()) root.threads?.cancelCopies()
         this.continuations?.kernelLost()
+        this.sleep.kernelLost()
         return
       case OwnerControlType.KERNEL_STOPPED:
         this.kernelStopped = true
         for (const root of this.roots.values()) root.threads?.cancelCopies()
         this.continuations?.kernelLost()
+        this.sleep.kernelLost()
         if (this.kernel) this.releaseKernel(this.kernel)
         return
       case OwnerControlType.ROOT: {

@@ -121,11 +121,7 @@ export class OwnerSleep {
   }
 
   receive(message: SleepControlMessage) {
-    if (message.type === Control.SLEEP_DISABLE) {
-      this.disabled = true
-      for (const attempt of this.pending.values()) this.abort(attempt)
-      return
-    }
+    if (message.type === Control.SLEEP_DISABLE) return this.disable()
     if (!("joinKey" in message)) return this.epochs.receive(message)
     const { joinKey } = message
     const attempt = this.pending.get(joinKey.sourceImageKey)
@@ -140,6 +136,17 @@ export class OwnerSleep {
     if (attempt.stage !== Stage.CAPTURE) return
     attempt.stored = true
     this.commit(attempt)
+  }
+
+  private disable() {
+    this.disabled = true
+    for (const attempt of this.pending.values()) this.abort(attempt)
+  }
+
+  /** A program still awake sees the loss on its own lane. */
+  kernelLost() {
+    this.disable()
+    this.epochs.kernelLost()
   }
 
   private commit(attempt: Attempt) {

@@ -98,10 +98,10 @@ export class SharedFsSleepLanes {
       contextKey,
       ownerEpoch,
       caller,
-      expectedIncarnation,
+      expectedIncarnation: expectedIncarnation ?? 0n,
       ...(machineId !== undefined ? { machineId } : {}),
     }
-    if (unmapped) this.dormant.add(dormant)
+    if (unmapped && expectedIncarnation !== undefined) this.dormant.add(dormant)
     return dormant
   }
 
@@ -201,22 +201,40 @@ export class SharedFsSleepLanes {
     this.fs.staged.drop(identity.laneId)
   }
 
+  /**
+   * A lost kernel answers nothing more. Its exit proof then returns what an unmapped image held,
+   * as for a program that ends awake, and the result is undefined.
+   */
   private async settle<T>(
     contextKey: number,
     laneId: number,
     unmapped: boolean,
     kernel: Promise<T>,
-  ): Promise<T> {
-    let proven = false
+  ): Promise<T | undefined> {
     try {
       const result = await kernel
-      proven = true
+      this.release(contextKey, laneId, unmapped)
       return result
-    } finally {
-      if (proven || this.fs.isKernelStopped()) this.fs.parks.releaseForLane(laneId)
-      const safe = unmapped && (proven || this.fs.isKernelStopped())
-      if (!safe) this.fs.unproven()
-      this.fs.charges.settleSleepDetach(contextKey, laneId, safe, this.recycle)
+    } catch (error) {
+      if (this.fs.isKernelStopped()) this.release(contextKey, laneId, unmapped)
+      else if (unmapped && this.fs.isOwnershipLost())
+        this.fs.releaseChargeOnKernel(this.fs.charges.get(contextKey), () =>
+          this.release(contextKey, laneId, true),
+        )
+      else this.abandon(contextKey, laneId)
+      if (!unmapped || !this.fs.isOwnershipLost()) throw error
+      return undefined
     }
+  }
+
+  private release(contextKey: number, laneId: number, unmapped: boolean): void {
+    this.fs.parks.releaseForLane(laneId)
+    if (!unmapped) return this.abandon(contextKey, laneId)
+    this.fs.charges.settleSleepDetach(contextKey, laneId, true, this.recycle)
+  }
+
+  private abandon(contextKey: number, laneId: number): void {
+    this.fs.unproven()
+    this.fs.charges.settleSleepDetach(contextKey, laneId, false)
   }
 }
