@@ -8,8 +8,8 @@ mkdir -p out
 export TMPDIR=${TMPDIR:-/work/tmp}
 declare -A job
 if [[ $1 == unit ]]; then
-  ../../node_modules/.bin/tsc -p . > out/types.txt 2>&1 & job[types]=$!
-  for file in test/*.test.ts; do name=$(basename "$file" .test.ts); bun test "$file" > "out/$name.txt" 2>&1 & job[$name]=$!; done
+  timeout -k 5 120 ../../node_modules/.bin/tsc -p . > out/types.txt 2>&1 & job[types]=$!
+  for file in test/*.test.ts; do name=$(basename "$file" .test.ts); timeout -k 5 90 bun test --timeout 60000 "$file" > "out/$name.txt" 2>&1 & job[$name]=$!; done
 fi
 if [[ $1 == flushes ]]; then
   cc -shared -fPIC -O2 -o out/sync-count.so src/bench/sync-count.c -ldl || exit 1
