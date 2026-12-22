@@ -1,0 +1,550 @@
+import { BLOCK, type Calls, ChildEvent, DirEntry, type ExecRequest, FdStat, GONE, type PollEntry, SignalInfo, Stat, type StringBlock } from "./calls.ts"
+import { type BlockingImport, NO_DEADLINE, type Placement, Restart, type Seat, type SystemCall } from "./placement.ts"
+import { LEAVE } from "./trap.ts"
+import {
+  Access, accessOfRights, byteString, EFAULT, EINTR, EINVAL, ENOSYS, ENOTSUP, FdFlag, type Guest, msOfNs, Open,
+  rightsOfAccess, SignalMode, Signal, WaitOption, writeByteString, writeNs, writeU64,
+} from "./wire.ts"
+
+const FOLLOW = 1
+const IOVEC_BYTES = 8
+const FILESTAT_BYTES = 64
+const FILESTAT_EXT_BYTES = 96
+const DIRENT_BYTES = 24
+const WAIT_BYTES = 20
+const SIGINFO_BYTES = 24
+const KERNEL_CWD = 1
+const NO_DISPATCH = 0x100
+enum StatExt {
+  MODE = 1,
+  OWNER = 2,
+  BLOCKS = 4,
+  FIFO = 8,
+  RDEV = 16,
+}
+/** `fd_filestat_set_times` flags. */
+enum SetTime {
+  ATIME = 1,
+  ATIME_NOW = 2,
+  MTIME = 4,
+  MTIME_NOW = 8,
+}
+enum Clock {
+  REALTIME = 0,
+  MONOTONIC = 1,
+}
+const TIMER_ABSTIME = 1
+/** `poll_oneoff` tags, record sizes and the poll-state marks of docs/host-abi.md. */
+enum Sub {
+  CLOCK = 0,
+  FD_READ = 1,
+  FD_WRITE = 2,
+  FD_STATE = 3,
+  BYTES = 48,
+  EVENT_BYTES = 32,
+}
+const REVENTS_MARK = 0x8000
+const REVENTS_SHIFT = 8
+const HANGUP = 1
+export enum PollBit {
+  IN = 0x1,
+  OUT = 0x4,
+  ERR = 0x8,
+  HUP = 0x10,
+  NVAL = 0x20,
+}
+const RANDOM_CHUNK = 65536
+const utf8 = new TextDecoder("utf-8", { fatal: true })
+
+export interface GuestImport {
+  readonly module: string
+  readonly name: string
+}
+export type { StringBlock }
+
+function writeStat(guest: Guest, ptr: number, stat: Stat, extended: boolean): void {
+  const view = guest.view
+  writeU64(view, ptr, stat.dev)
+  writeU64(view, ptr + 8, stat.ino)
+  writeU64(view, ptr + 16, stat.type)
+  writeU64(view, ptr + 24, stat.nlink)
+  writeU64(view, ptr + 32, stat.size)
+  writeNs(view, ptr + 40, stat.atimeMs)
+  writeNs(view, ptr + 48, stat.mtimeMs)
+  writeNs(view, ptr + 56, stat.ctimeMs)
+  if (!extended) return
+  const fifo = stat.fifo ? StatExt.FIFO : 0
+  view.setUint32(ptr + 64, StatExt.MODE | StatExt.OWNER | StatExt.BLOCKS | fifo | (stat.rdev ? StatExt.RDEV : 0), true)
+  view.setUint32(ptr + 68, stat.mode, true)
+  view.setUint32(ptr + 72, stat.uid, true)
+  view.setUint32(ptr + 76, stat.gid, true)
+  writeU64(view, ptr + 80, stat.blocks)
+  writeU64(view, ptr + 88, stat.rdev)
+}
+
+function writeStrings(guest: Guest, block: StringBlock, pointers: number, at: number): number {
+  const { bytes, count } = block
+  if (!guest.holds(at, bytes.length) || !guest.holds(pointers, count * 4)) return EFAULT
+  guest.bytes.set(bytes, at)
+  const view = guest.view
+  let start = 0
+  for (let i = 0; i < count; i++) {
+    view.setUint32(pointers + i * 4, at + start, true)
+    start = bytes.indexOf(0, start) + 1
+  }
+  return 0
+}
+
+/** Both `path_open` and `path_open_mode` carry more arguments than a waiting call may have. */
+type AnyImport = (...args: never[]) => unknown
+
+/**
+ * The imports a program asks for, bound to `seat` and `guest`. Nothing here keeps state of its own,
+ * so one import object serves every instance that uses the seat, one after the other.
+ */
+export function makeImports<P>(
+  wanted: readonly GuestImport[], seat: Seat<P>, guest: Guest, calls: Calls<P>, placement: Placement<P>,
+): WebAssembly.Imports {
+  const stat = new Stat()
+  const entry = new DirEntry()
+  const child = new ChildEvent()
+  const fdstat = new FdStat()
+  const info = new SignalInfo()
+  /** A Preview 1 result: zero or a positive errno. */
+  const code = (result: number): number => (result < 0 ? -result : 0)
+  const path = (ptr: number, len: number): string => byteString(guest.bytes, ptr >>> 0, len >>> 0)
+  const store = (ptr: number, result: number): number => {
+    if (result < 0) return -result
+    guest.view.setUint32(ptr >>> 0, result, true)
+    return 0
+  }
+  /** Leave the guest if the call ended the process. */
+  const alive = (result: number): number => {
+    if (result === GONE) throw LEAVE
+    return result
+  }
+
+  function read(fd: number, iovs: number, count: number, out: number): number {
+    let total = 0
+    for (let i = 0; i < count; i++) {
+      const at = (iovs >>> 0) + i * IOVEC_BYTES
+      if (!guest.holds(at, IOVEC_BYTES)) return EFAULT
+      const ptr = guest.view.getUint32(at, true)
+      const len = guest.view.getUint32(at + 4, true)
+      if (len === 0) continue
+      if (!guest.holds(ptr, len)) return EFAULT
+      const n = calls.read(seat.proc, fd, guest.bytes.subarray(ptr, ptr + len))
+      if (n < 0) {
+        if (total > 0) break
+        return n === BLOCK || n === GONE ? n : -n
+      }
+      total += n
+      if (n < len) break
+    }
+    return store(out, total)
+  }
+  /** A blocking write moves everything, so what it has moved stays on the seat while it waits. */
+  function write(fd: number, iovs: number, count: number, out: number): number {
+    let skip = seat.progress
+    for (let i = 0; i < count; i++) {
+      const at = (iovs >>> 0) + i * IOVEC_BYTES
+      if (!guest.holds(at, IOVEC_BYTES)) return EFAULT
+      let ptr = guest.view.getUint32(at, true)
+      let len = guest.view.getUint32(at + 4, true)
+      if (skip >= len) {
+        skip -= len
+        if (len > 0 || count > 1) continue
+      }
+      ptr += skip
+      len -= skip
+      skip = 0
+      if (!guest.holds(ptr, len)) return EFAULT
+      do {
+        const n = calls.write(seat.proc, fd, guest.bytes.subarray(ptr, ptr + len))
+        if (n === BLOCK || n === GONE) return n
+        if (n < 0) return seat.progress > 0 ? endWrite(out) : -n
+        seat.progress += n
+        ptr += n
+        len -= n
+      } while (len > 0)
+    }
+    return endWrite(out)
+  }
+  function endWrite(out: number): number {
+    const total = seat.progress
+    seat.progress = 0
+    return store(out, total)
+  }
+
+  function open(
+    dirfd: number, dirflags: number, ptr: number, len: number, oflags: number, rights: bigint, fdflags: number, mode: number, out: number,
+  ): number {
+    const access = accessOfRights(rights) | (oflags & Open.WRITE_INTENT ? Access.WRITE : 0)
+    const name = path(ptr, len)
+    return store(out, alive(calls.open(seat.proc, dirfd, name, (dirflags & FOLLOW) !== 0, oflags, access, fdflags, mode)))
+  }
+  function pathStat(dirfd: number, flags: number, ptr: number, len: number, out: number, extended: boolean): number {
+    if (!guest.holds(out >>> 0, extended ? FILESTAT_EXT_BYTES : FILESTAT_BYTES)) return EFAULT
+    const result = calls.stat(seat.proc, dirfd, path(ptr, len), (flags & FOLLOW) !== 0, stat)
+    if (result < 0) return -result
+    writeStat(guest, out >>> 0, stat, extended)
+    return 0
+  }
+  function fdStat(fd: number, out: number, extended: boolean): number {
+    if (!guest.holds(out >>> 0, extended ? FILESTAT_EXT_BYTES : FILESTAT_BYTES)) return EFAULT
+    const result = calls.fstat(seat.proc, fd, stat)
+    if (result < 0) return -result
+    writeStat(guest, out >>> 0, stat, extended)
+    return 0
+  }
+  function readdir(fd: number, buf: number, len: number, cookie: bigint, used: number): number {
+    buf >>>= 0
+    len >>>= 0
+    if (!guest.holds(buf, len)) return EFAULT
+    const { bytes, view } = guest
+    const header = new Uint8Array(DIRENT_BYTES)
+    const fields = new DataView(header.buffer)
+    let at = 0
+    let next = Number(cookie)
+    while (at < len) {
+      const found = calls.readdir(seat.proc, fd, next, entry)
+      if (found < 0) return -found
+      if (found === 0) break
+      next = entry.next
+      const target = at + DIRENT_BYTES + entry.name.length <= len ? view : fields
+      const base = target === view ? buf + at : 0
+      writeU64(target, base, entry.next)
+      writeU64(target, base + 8, entry.ino)
+      target.setUint32(base + 16, entry.name.length, true)
+      target.setUint32(base + 20, entry.type, true)
+      if (target === view) {
+        writeByteString(entry.name, bytes, base + DIRENT_BYTES)
+        at += DIRENT_BYTES + entry.name.length
+        continue
+      }
+      // The last entry is cut where the buffer ends, which tells libc to ask again.
+      bytes.set(header.subarray(0, Math.min(DIRENT_BYTES, len - at)), buf + at)
+      if (at + DIRENT_BYTES < len) writeByteString(entry.name, bytes, buf + at + DIRENT_BYTES, len - at - DIRENT_BYTES)
+      at = len
+    }
+    guest.view.setUint32(used >>> 0, at, true)
+    return 0
+  }
+
+  function sleepDeadline(clock: number, flags: number, ptr: number): number {
+    const view = guest.view
+    const ms = Number(view.getBigInt64(ptr >>> 0, true)) * 1000 + view.getInt32((ptr >>> 0) + 8, true) / 1e6
+    if (!(flags & TIMER_ABSTIME)) return performance.now() + ms
+    return clock === Clock.REALTIME ? ms - performance.timeOrigin : ms - performance.timeOrigin
+  }
+  function sleep(clock: number, flags: number, request: number): number {
+    if (clock !== Clock.REALTIME && clock !== Clock.MONOTONIC) return -EINVAL
+    if (seat.deadline === NO_DEADLINE) seat.deadline = sleepDeadline(clock, flags, request)
+    const result = calls.sleep(seat.proc, seat.deadline)
+    if (result !== BLOCK) seat.deadline = NO_DEADLINE
+    return result
+  }
+  function sleepInterrupted(_clock: number, flags: number, _request: number, remaining: number): number {
+    const left = Math.max(0, seat.deadline - performance.now())
+    seat.deadline = NO_DEADLINE
+    if (remaining && !(flags & TIMER_ABSTIME)) {
+      const view = guest.view
+      writeU64(view, remaining >>> 0, Math.floor(left / 1000))
+      view.setUint32((remaining >>> 0) + 8, Math.floor((left % 1000) * 1e6), true)
+    }
+    return -EINTR
+  }
+
+  function pollEntries(ptr: number, count: number): { entries: PollEntry[]; timeout: number } {
+    const view = guest.view
+    const entries: PollEntry[] = []
+    let timeout = Infinity
+    for (let i = 0; i < count; i++) {
+      const at = ptr + i * Sub.BYTES
+      const tag = view.getUint8(at + 8)
+      if (tag !== Sub.CLOCK) {
+        const want = tag === Sub.FD_READ ? Access.READ : tag === Sub.FD_WRITE ? Access.WRITE : 0
+        entries.push({ fd: view.getUint32(at + 16, true), want, revents: 0, bytes: 0, errno: 0 })
+        continue
+      }
+      const ms = msOfNs(view.getBigUint64(at + 24, true))
+      const absolute = (view.getUint16(at + 40, true) & 1) !== 0
+      timeout = Math.min(timeout, absolute ? ms - performance.timeOrigin : performance.now() + ms)
+    }
+    return { entries, timeout }
+  }
+  function poll(inPtr: number, outPtr: number, count: number, eventsPtr: number): number {
+    inPtr >>>= 0
+    outPtr >>>= 0
+    if (count === 0) return EINVAL
+    if (!guest.holds(inPtr, count * Sub.BYTES) || !guest.holds(outPtr, count * Sub.EVENT_BYTES)) return EFAULT
+    const { entries, timeout } = pollEntries(inPtr, count)
+    if (seat.deadline === NO_DEADLINE) seat.deadline = timeout
+    const ready = calls.poll(seat.proc, entries, seat.deadline)
+    if (ready === BLOCK) return BLOCK
+    seat.deadline = NO_DEADLINE
+    const view = guest.view
+    let events = 0
+    let nextEntry = 0
+    for (let i = 0; i < count; i++) {
+      const at = inPtr + i * Sub.BYTES
+      const tag = view.getUint8(at + 8)
+      const watched = tag === Sub.CLOCK ? undefined : entries[nextEntry++]!
+      if (watched ? watched.revents === 0 : ready > 0) continue
+      const to = outPtr + events++ * Sub.EVENT_BYTES
+      view.setBigUint64(to, view.getBigUint64(at, true), true)
+      view.setUint16(to + 8, watched?.errno ?? 0, true)
+      view.setUint8(to + 10, tag)
+      writeU64(view, to + 16, watched?.bytes ?? 0)
+      const marks = watched ? REVENTS_MARK | (watched.revents << REVENTS_SHIFT) | (watched.revents & PollBit.HUP ? HANGUP : 0) : 0
+      view.setUint16(to + 24, marks, true)
+    }
+    view.setUint32(eventsPtr >>> 0, events, true)
+    return 0
+  }
+
+  function waitid(idtype: number, id: number, options: number, out: number): number {
+    out >>>= 0
+    const extended = (options & WaitOption.WUSAGE) !== 0
+    if (!guest.holds(out, extended ? 32 : WAIT_BYTES)) return -EFAULT
+    const result = calls.waitid(seat.proc, idtype, id, options, child)
+    if (result < 0) return result
+    const view = guest.view
+    view.setInt32(out, child.pid, true)
+    view.setInt32(out + 4, child.code, true)
+    view.setInt32(out + 8, child.status, true)
+    view.setInt32(out + 12, 0, true)
+    view.setInt32(out + 16, child.pid ? Signal.CHLD : 0, true)
+    if (extended) writeU64(view, out + 24, 0)
+    return 0
+  }
+  function exec(ptr: number, len: number): number {
+    ptr >>>= 0
+    len >>>= 0
+    if (!guest.holds(ptr, len)) return -EFAULT
+    let request: ExecRequest
+    try {
+      request = JSON.parse(utf8.decode(guest.bytes.subarray(ptr, ptr + len))) as ExecRequest
+    } catch {
+      return -EINVAL
+    }
+    return calls.exec(seat.proc, request)
+  }
+  function signalMask(how: number, set: number, old: number): number {
+    const { proc } = seat
+    if (old) guest.view.setBigUint64(old >>> 0, calls.signalMask(proc), true)
+    if (!set) return 0
+    return calls.setSignalMask(proc, how & ~NO_DISPATCH, guest.view.getBigUint64(set >>> 0, true))
+  }
+  function claim(out: number): number {
+    if (!guest.holds(out >>> 0, SIGINFO_BYTES)) return -EFAULT
+    const signal = calls.claim(seat.proc, info)
+    if (signal <= 0) return signal
+    const view = guest.view
+    guest.bytes.fill(0, out >>> 0, (out >>> 0) + SIGINFO_BYTES)
+    view.setInt32(out >>> 0, info.code, true)
+    view.setInt32((out >>> 0) + 4, info.pid, true)
+    view.setInt32((out >>> 0) + 8, info.status, true)
+    return signal
+  }
+  function prlimit(pid: number, resource: number, next: number, old: number): number {
+    if (pid !== 0 && pid !== calls.pid(seat.proc)) return -ENOTSUP
+    if (resource < 0 || resource > 15) return -EINVAL
+    const view = guest.view
+    const infinite = 0xffffffffffffffffn
+    const wire = (value: number): bigint => (value === Infinity ? infinite : BigInt(value))
+    const value = (raw: bigint): number => (raw === infinite ? Infinity : Number(raw))
+    const current = calls.getLimit(seat.proc, resource)
+    if (next) {
+      const soft = value(view.getBigUint64(next >>> 0, true))
+      const hard = value(view.getBigUint64((next >>> 0) + 8, true))
+      const result = calls.setLimit(seat.proc, resource, soft, hard)
+      if (result < 0) return result
+    }
+    if (old) {
+      view.setBigUint64(old >>> 0, wire(current[0]), true)
+      view.setBigUint64((old >>> 0) + 8, wire(current[1]), true)
+    }
+    return 0
+  }
+
+  const positiveIntr = (): number => EINTR
+  const negativeIntr = (): number => -EINTR
+  const waits = (arity: number, call: SystemCall, restart: Restart, interrupted: SystemCall = negativeIntr): BlockingImport => ({ arity, call, restart, interrupted })
+  const pid = (): number => calls.pid(seat.proc)
+
+  const blocking: Record<string, BlockingImport> = {
+    "wasi_snapshot_preview1.fd_read": waits(4, read, Restart.SYS, positiveIntr),
+    "wasi_snapshot_preview1.fd_write": waits(4, write, Restart.SYS, (_fd, _iovs, _count, out) =>
+      seat.progress > 0 ? endWrite(out) : EINTR),
+    "wasi_snapshot_preview1.poll_oneoff": waits(4, poll, Restart.NOHAND, () => {
+      seat.deadline = NO_DEADLINE
+      return EINTR
+    }),
+    "wasi_snapshot_preview1.sched_yield": waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
+    "runtime_proc.__waffle_fatal": waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
+    "runtime_proc.waitid": waits(4, waitid, Restart.SYS),
+    "runtime_proc.exec": waits(2, exec, Restart.NOINTR),
+    "runtime_proc.clock_nanosleep": waits(4, sleep, Restart.NOHAND, sleepInterrupted),
+    "runtime_proc.kill": waits(2, (target, signal) => calls.kill(seat.proc, target, signal), Restart.NOINTR),
+    "runtime_proc.kill_group": waits(2, (target, signal) => calls.killGroup(seat.proc, target, signal), Restart.NOINTR),
+    "runtime_proc.signal": waits(2, (signal, mode) => calls.signal(seat.proc, signal, mode), Restart.NOINTR),
+    "runtime_proc.signal_mask": waits(3, signalMask, Restart.NOINTR),
+    "runtime_proc.sigsuspend": waits(2, (mask, len) =>
+      calls.suspendSignals(seat.proc, len ? guest.view.getBigUint64(mask >>> 0, true) : undefined), Restart.NOHAND, () => alive(calls.endSuspend(seat.proc))),
+  }
+
+  const plain: Record<string, AnyImport> = {
+    "wasi_snapshot_preview1.args_sizes_get": (count: number, size: number) => sizes(calls.argv(seat.proc), count, size),
+    "wasi_snapshot_preview1.args_get": (pointers: number, at: number) => writeStrings(guest, calls.argv(seat.proc), pointers >>> 0, at >>> 0),
+    "wasi_snapshot_preview1.environ_sizes_get": (count: number, size: number) => sizes(calls.environ(seat.proc), count, size),
+    "wasi_snapshot_preview1.environ_get": (pointers: number, at: number) => writeStrings(guest, calls.environ(seat.proc), pointers >>> 0, at >>> 0),
+    "wasi_snapshot_preview1.clock_time_get": (_clock: number, _precision: bigint, out: number) => {
+      writeNs(guest.view, out >>> 0, performance.timeOrigin + performance.now())
+      return 0
+    },
+    "wasi_snapshot_preview1.random_get": (ptr: number, len: number) => {
+      if (!guest.holds(ptr >>> 0, len >>> 0)) return EFAULT
+      for (let at = 0; at < len >>> 0; at += RANDOM_CHUNK) {
+        const chunk = new Uint8Array(Math.min(RANDOM_CHUNK, (len >>> 0) - at))
+        guest.bytes.set(crypto.getRandomValues(chunk), (ptr >>> 0) + at)
+      }
+      return 0
+    },
+    "wasi_snapshot_preview1.proc_exit": (status: number) => {
+      calls.exit(seat.proc, status)
+      throw LEAVE
+    },
+    "wasi_snapshot_preview1.fd_close": (fd: number) => code(calls.close(seat.proc, fd)),
+    "wasi_snapshot_preview1.fd_fdstat_get": (fd: number, out: number) => {
+      out >>>= 0
+      const result = calls.fdstat(seat.proc, fd, fdstat)
+      if (result < 0) return -result
+      const view = guest.view
+      const rights = rightsOfAccess(fdstat.access)
+      writeU64(view, out, fdstat.type | (fdstat.flags << 16))
+      writeU64(view, out + 8, rights)
+      writeU64(view, out + 16, rightsOfAccess(Access.READ | Access.WRITE))
+      return 0
+    },
+    "wasi_snapshot_preview1.fd_fdstat_set_flags": (fd: number, flags: number) =>
+      code(calls.setFlags(seat.proc, fd, flags & (FdFlag.APPEND | FdFlag.NONBLOCK))),
+    "wasi_snapshot_preview1.fd_filestat_get": (fd: number, out: number) => fdStat(fd, out, false),
+    "wasi_snapshot_preview1.fd_filestat_set_size": (fd: number, size: bigint) => code(calls.truncate(seat.proc, fd, Number(size))),
+    "wasi_snapshot_preview1.fd_filestat_set_times": (fd: number, atime: bigint, mtime: bigint, flags: number) => {
+      const now = performance.timeOrigin + performance.now()
+      const pick = (value: bigint, set: number, setNow: number): number | undefined =>
+        flags & setNow ? now : flags & set ? msOfNs(value) : undefined
+      return code(calls.setTimes(seat.proc, fd, pick(atime, SetTime.ATIME, SetTime.ATIME_NOW), pick(mtime, SetTime.MTIME, SetTime.MTIME_NOW)))
+    },
+    "wasi_snapshot_preview1.fd_prestat_get": (fd: number, out: number) => {
+      const name = calls.preopen(seat.proc, fd)
+      if (name === undefined) return 8
+      writeU64(guest.view, out >>> 0, name.length * 0x100000000)
+      return 0
+    },
+    "wasi_snapshot_preview1.fd_prestat_dir_name": (fd: number, ptr: number, len: number) => {
+      const name = calls.preopen(seat.proc, fd)
+      if (name === undefined) return 8
+      writeByteString(name, guest.bytes, ptr >>> 0, Math.min(len >>> 0, name.length))
+      return 0
+    },
+    "wasi_snapshot_preview1.fd_readdir": readdir,
+    "wasi_snapshot_preview1.fd_seek": (fd: number, offset: bigint, whence: number, out: number) => {
+      const result = calls.seek(seat.proc, fd, Number(offset), whence)
+      if (result < 0) return -result
+      writeU64(guest.view, out >>> 0, result)
+      return 0
+    },
+    "wasi_snapshot_preview1.path_create_directory": (fd: number, ptr: number, len: number) =>
+      code(calls.mkdir(seat.proc, fd, path(ptr, len), 0o700)),
+    "wasi_snapshot_preview1.path_filestat_get": (fd: number, flags: number, ptr: number, len: number, out: number) =>
+      pathStat(fd, flags, ptr, len, out, false),
+    "wasi_snapshot_preview1.path_link": (from: number, flags: number, fromPtr: number, fromLen: number, to: number, toPtr: number, toLen: number) =>
+      code(calls.link(seat.proc, from, path(fromPtr, fromLen), (flags & FOLLOW) !== 0, to, path(toPtr, toLen))),
+    "wasi_snapshot_preview1.path_open": (
+      fd: number, dirflags: number, ptr: number, len: number, oflags: number, rights: bigint, _inheriting: bigint, fdflags: number, out: number,
+    ) => open(fd, dirflags, ptr, len, oflags, rights, fdflags, 0o600, out),
+    "wasi_snapshot_preview1.path_readlink": (fd: number, ptr: number, len: number, buf: number, size: number, used: number) => {
+      const target = calls.readlink(seat.proc, fd, path(ptr, len))
+      if (typeof target === "number") return -target
+      const n = Math.min(size >>> 0, target.length)
+      writeByteString(target, guest.bytes, buf >>> 0, n)
+      return store(used, n)
+    },
+    "wasi_snapshot_preview1.path_remove_directory": (fd: number, ptr: number, len: number) => code(calls.rmdir(seat.proc, fd, path(ptr, len))),
+    "wasi_snapshot_preview1.path_rename": (from: number, fromPtr: number, fromLen: number, to: number, toPtr: number, toLen: number) =>
+      code(calls.rename(seat.proc, from, path(fromPtr, fromLen), to, path(toPtr, toLen))),
+    "wasi_snapshot_preview1.path_symlink": (targetPtr: number, targetLen: number, fd: number, ptr: number, len: number) =>
+      code(calls.symlink(seat.proc, path(targetPtr, targetLen), fd, path(ptr, len))),
+    "wasi_snapshot_preview1.path_unlink_file": (fd: number, ptr: number, len: number) => code(calls.unlink(seat.proc, fd, path(ptr, len))),
+
+    "runtime_fs.cwd_route": () => KERNEL_CWD,
+    "runtime_fs.chdir": (ptr: number, len: number) => code(calls.chdir(seat.proc, path(ptr, len))),
+    "runtime_fs.getcwd": (buf: number, capacity: number, used: number) => {
+      const cwd = calls.getcwd(seat.proc)
+      if (typeof cwd === "number") return -cwd
+      if (capacity >>> 0 < cwd.length + 1) return 68
+      writeByteString(cwd, guest.bytes, buf >>> 0)
+      guest.bytes[(buf >>> 0) + cwd.length] = 0
+      return store(used, cwd.length + 1)
+    },
+    "runtime_fs.umask": (mask: number, out: number) => store(out, calls.umask(seat.proc, mask & 0o777)),
+    "runtime_fs.nprocessors": (out: number) => store(out, Math.min(16, navigator.hardwareConcurrency || 1)),
+    "runtime_fs.fd_filestat_ext": (fd: number, out: number, len: number) => (len === FILESTAT_EXT_BYTES ? fdStat(fd, out, true) : EINVAL),
+    "runtime_fs.path_filestat_ext": (fd: number, flags: number, ptr: number, len: number, out: number, size: number) =>
+      size === FILESTAT_EXT_BYTES ? pathStat(fd, flags, ptr, len, out, true) : EINVAL,
+    "runtime_fs.path_access": (fd: number, ptr: number, len: number, mode: number, flags: number) =>
+      code(calls.access(seat.proc, fd, path(ptr, len), mode, (flags & FOLLOW) !== 0)),
+    "runtime_fs.path_create_directory_mode": (fd: number, ptr: number, len: number, mode: number) =>
+      code(calls.mkdir(seat.proc, fd, path(ptr, len), mode)),
+    "runtime_fs.path_filestat_set_mode": (fd: number, ptr: number, len: number, flags: number, mode: number) =>
+      code(calls.chmod(seat.proc, fd, path(ptr, len), (flags & FOLLOW) !== 0, mode)),
+    "runtime_fs.path_open_mode": (
+      fd: number, dirflags: number, ptr: number, len: number, oflags: number, rights: bigint, _inheriting: bigint, fdflags: number, mode: number, out: number,
+    ) => open(fd, dirflags, ptr, len, oflags, rights, fdflags, mode, out),
+    "runtime_fs.fd_get_seals": () => EINVAL,
+    "runtime_fs.fd_add_seals": () => EINVAL,
+
+    "runtime_proc.process_id": pid,
+    "runtime_proc.getpid": pid,
+    "runtime_proc.parent_process_id": () => calls.ppid(seat.proc),
+    "runtime_proc.getpgid": (target: number) => calls.getpgid(seat.proc, target),
+    "runtime_proc.setpgid": (target: number, group: number) => calls.setpgid(seat.proc, target, group),
+    "runtime_proc.probe_process": (target: number) => calls.kill(seat.proc, target, 0),
+    "runtime_proc.fork_reserve": () => calls.forkReserve(seat.proc),
+    "runtime_proc.fork_resume": () => calls.forkResume(seat.proc),
+    "runtime_proc.claim_signal": claim,
+    "runtime_proc.fd_cloexec": (fd: number, mode: number) => calls.cloexec(seat.proc, fd, mode),
+    "runtime_proc.fd_dup": (fd: number, target: number, flags: number) => calls.dup(seat.proc, fd, target, (flags & 2) !== 0, (flags & 1) !== 0),
+    "runtime_proc.pipe2": (out: number, flags: number) => {
+      const pair = calls.pipe(seat.proc, flags)
+      if (pair < 0) return pair
+      guest.view.setUint32(out >>> 0, pair & 0xffff, true)
+      guest.view.setUint32((out >>> 0) + 4, pair >>> 16, true)
+      return 0
+    },
+    "runtime_proc.prlimit": prlimit,
+    "runtime_proc.tty_ioctl": (fd: number, request: number, arg: number) => calls.ioctl(seat.proc, fd, request >>> 0, arg >>> 0, guest.view),
+  }
+
+  function sizes(block: StringBlock, count: number, size: number): number {
+    guest.view.setUint32(count >>> 0, block.count, true)
+    guest.view.setUint32(size >>> 0, block.bytes.length, true)
+    return 0
+  }
+
+  const imports: Record<string, Record<string, WebAssembly.ImportValue>> = {}
+  for (const { module, name } of wanted) {
+    const key = `${module}.${name}`
+    const space = (imports[module] ??= {})
+    const spec = blocking[key]
+    if (spec) space[name] = placement.blocking(seat, spec)
+    else if (plain[key]) space[name] = plain[key] as WebAssembly.ImportValue
+    else if (module === "runtime_proc") space[name] = () => -ENOSYS
+    else space[name] = () => ENOSYS
+  }
+  return imports
+}
+
+export { SignalMode }

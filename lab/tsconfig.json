@@ -1,0 +1,5 @@
+{
+  "extends": "../packages/waffle/tsconfig.json",
+  "compilerOptions": { "lib": ["ES2024", "ESNext", "DOM", "DOM.Iterable"], "types": ["bun"], "typeRoots": ["../node_modules/@types", "../packages/waffle/node_modules/@types"] },
+  "include": ["abi", "home"]
+}
