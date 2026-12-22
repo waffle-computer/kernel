@@ -16,7 +16,8 @@ export interface LabTab {
   call<T>(op: string, ...args: unknown[]): Promise<T>
 }
 export interface TabsLab extends Tabs {
-  open(): Promise<LabTab>
+  /** With `opener`, a page of the lab, that page opens the tab, which may then close itself. */
+  open(opener?: Page): Promise<LabTab>
 }
 
 export async function buildTabs(out: string): Promise<void> {
@@ -70,8 +71,8 @@ export async function openTabsLab(engine: Engine, main?: string): Promise<TabsLa
   })
   return {
     ...tabs,
-    async open() {
-      const page = await tabs.tab()
+    async open(opener) {
+      const [page] = opener ? await Promise.all([tabs.context.waitForEvent("page"), opener.evaluate("void window.open('/')")]) : [await tabs.tab()]
       await page.waitForFunction("globalThis.tabs && globalThis.crossOriginIsolated")
       return {
         page,

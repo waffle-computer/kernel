@@ -45,7 +45,7 @@ const MOST_PAUSE_MS = 500
 const CHECK_MS = 5000
 /** A page that is left waits this long at most for its last commit, which usually takes one flush. */
 const LAST_COMMIT_MS = 200
-const newOrders = (): Int32Array => new Int32Array(new SharedArrayBuffer(OrderWord.WORDS * 4))
+const newOrders = (): Int32Array<SharedArrayBuffer> => new Int32Array(new SharedArrayBuffer(OrderWord.WORDS * 4))
 
 export class Tab {
   readonly id = crypto.randomUUID()

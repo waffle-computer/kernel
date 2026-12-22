@@ -2,6 +2,7 @@
  * What happens to running programs when their tab is hidden, when the site's data is cleared, and when WebKit's network
  * process is started again. Usage: bun cases.ts ENGINE [CASE...]
  */
+import type { Page } from "playwright"
 import { type Engine, NETWORK_PROCESS } from "./browser.ts"
 import { type LabTab, openTabsLab } from "./lab.ts"
 
@@ -29,8 +30,8 @@ const until = (tab: LabTab, ...states: string[]): Promise<string> => inTime(`unt
 const state = (tab: LabTab): Promise<State> => tab.call<State>("state")
 const said = async (tab: LabTab): Promise<number> => Number((await sh(tab, "files said said")).out)
 const verify = async (tab: LabTab): Promise<number> => Number((await sh(tab, "files verify rec")).out)
-async function open(volume: string): Promise<LabTab> {
-  const tab = await lab.open()
+async function open(volume: string, opener?: Page): Promise<LabTab> {
+  const tab = await lab.open(opener)
   await inTime("open", tab.call("open", volume))
   return tab
 }
@@ -86,13 +87,14 @@ const CASES: Readonly<Record<string, (volume: string) => Promise<void>>> = {
       await tab.page.close()
     }
   },
-  /** The same when the tab is closed as a person closes it. */
+  /** The same when the tab closes. Playwright's own close tells the page nothing, so the tab closes itself. */
   async "the only tab is closed"(volume) {
+    const opener = await lab.tab()
     for (let i = 0; i < 3; i++) {
-      const tab = await open(volume)
+      const tab = await open(volume, opener)
       await sh(tab, `cd /work; for n in 1 2 3 4 5 6 7 8; do echo ${i} >last$n; done`)
       const gone = tab.page.waitForEvent("close")
-      await tab.page.close({ runBeforeUnload: true })
+      await tab.page.evaluate("void setTimeout(() => window.close())")
       await inTime("closed", gone)
       const next = await open(volume)
       const { out } = await sh(next, "cat last1 last8")
