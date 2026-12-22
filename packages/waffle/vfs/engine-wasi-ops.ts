@@ -803,16 +803,20 @@ export async function landingAt(
     readonly cwd: RetainedDirRef | undefined
     readonly rooted: boolean
   },
-): Promise<Uint8Array> {
+): Promise<{ readonly landing: Uint8Array; readonly cacheable: boolean }> {
   const host = engine.wasiOpsHost()
   const trail = new WalkTrail()
+  let cacheable = true
   const target = await host.resolve(rawPath, {
     ...host.policyFor(context.caller, true, context.cwd, context.rooted),
     allowMissingLeaf: true,
+    onMountVisit: (kind) => {
+      if (kind !== DriverKind.TMPFS && kind !== DriverKind.DISKFS) cacheable = false
+    },
     trail,
   })
   const landing = trail.spell(target.trailingSlash)
-  if (landing.byteLength <= PATH_MAX) return landing
+  if (landing.byteLength <= PATH_MAX) return { landing, cacheable }
   throw new VfsErrnoError(Errno.ENAMETOOLONG, "No single pathname reaches the landing")
 }
 

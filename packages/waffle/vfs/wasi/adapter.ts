@@ -55,7 +55,15 @@ import {
 import { validateMachineId } from "../../core/synthetic-files.js"
 import { decodePathBytes, encodePathBytes } from "../../core/path-bytes.js"
 import { Errno, VfsErrnoError } from "../errno.js"
-import { EACCES, EBADF, EINVAL, ENOENT, EPERM, EROFS } from "../../core/control/errno.js"
+import {
+  EACCES,
+  EBADF,
+  EINVAL,
+  ENAMETOOLONG,
+  ENOENT,
+  EPERM,
+  EROFS,
+} from "../../core/control/errno.js"
 import { decodePathStat } from "../transport/codec.js"
 import type { VfsGuestClient } from "../transport/guest-client.js"
 import type { GuestOpenOptions } from "../transport/guest-client-encoding.js"
@@ -736,15 +744,10 @@ export class VfsWasiFileSystem implements FileSystem {
     const followed = this.statAtCached(dirFd, path, true, rooted)
     if (typeof followed === "number") return followed
     if (followed.kind === CachedStatKind.ENOENT && !followed.parentExists) return ENOENT
-    const flags = ProbeFlagBit.LANDING | (rooted ? ProbeFlagBit.ROOTED : 0)
-    const wire = encodePathBytes(path)
-    const reply = this.client.invokeSync(VfsOpcode.REALPATH, flags, BigInt(dirFd), 0n, 0n, wire)
+    const landing = this.landing(dirFd, path, rooted)
     // No single pathname reaches a place this deep, so its handles name the link and follow it.
-    if (reply.errno === Errno.ENAMETOOLONG) {
-      return this.resolvedAt(dirFd, path, true, rooted, followed)
-    }
-    if (reply.errno !== 0) return posixToWasiErrno(reply.errno)
-    const landing = decodePathBytes(reply.payload)
+    if (landing === ENAMETOOLONG) return this.resolvedAt(dirFd, path, true, rooted, followed)
+    if (typeof landing === "number") return landing
     // A device's entry version names it, and one reached through links names those too.
     const isDevice =
       followed.kind === CachedStatKind.STAT && followed.stat.kind === NodeKinds.DEVICE
@@ -754,6 +757,24 @@ export class VfsWasiFileSystem implements FileSystem {
     const end = this.statAtCached(dirFd, landing, false, rooted)
     if (typeof end === "number") return end
     return this.resolvedAt(dirFd, landing, false, rooted, end)
+  }
+
+  /** Where a followed path lands, without links, or `ENAMETOOLONG` if no one pathname says it. */
+  private landing(dirFd: number, path: string, rooted: boolean): string | number {
+    const epoch = this.lookups.sync()
+    const scope = this.incarnations.get(dirFd)
+    const cacheKey = `${rooted ? 1 : 0}:${path}`
+    const hit = this.lookups.hit(this.lookups.landing, scope, cacheKey, epoch)
+    if (hit !== undefined) return hit
+    const flags = ProbeFlagBit.LANDING | (rooted ? ProbeFlagBit.ROOTED : 0)
+    const wire = encodePathBytes(path)
+    const reply = this.client.invokeSync(VfsOpcode.REALPATH, flags, BigInt(dirFd), 0n, 0n, wire)
+    if (reply.errno !== 0) return posixToWasiErrno(reply.errno)
+    const landing = decodePathBytes(reply.payload)
+    if (this.lookups.cacheable(reply)) {
+      this.lookups.keep(this.lookups.landing, scope, cacheKey, landing, reply.replyEpoch)
+    }
+    return landing
   }
 
   private resolvedAt(

@@ -218,10 +218,9 @@ test("a landing is spelled with the names the walk went through and no links", a
     await root.symlink(target, name)
   }
   const cwd = await engine.retainDirectory(encodePathBytes("/a/b"))
-  const landing = async (path: string) =>
-    decodePathBytes(
-      await landingAt(engine, encodePathBytes(path), { caller: ROOT_CALLER, cwd, rooted: true }),
-    )
+  const ask = (path: string) =>
+    landingAt(engine, encodePathBytes(path), { caller: ROOT_CALLER, cwd, rooted: true })
+  const landing = async (path: string) => decodePathBytes((await ask(path)).landing)
   expect(await landing("/near/c/../new")).toBe("/a/b/new")
   expect(await landing("/far")).toBe("/a/b/")
   expect(await landing("c/..")).toBe(".")
@@ -231,11 +230,28 @@ test("a landing is spelled with the names the walk went through and no links", a
   expect(await landing("climb")).toBe("../../up/down")
   // With no `/usr/share` in the volume the names of the served directory count as walked too.
   expect(await landing("/zones/Tokyo")).toBe("/usr/share/zoneinfo/Asia/Tokyo")
+  // The namespace epoch covers changes to stored files only.
+  expect((await ask("/zones/Tokyo")).cacheable).toBe(false)
+  expect((await ask("/near")).cacheable).toBe(true)
   await root.mkdir("usr/share", { recursive: true })
   expect(await landing("../../usr/share/zoneinfo/../../../zones")).toBe("/usr/share/zoneinfo/Asia")
   expect(await landing("../../usr/share/zoneinfo/../none")).toBe("../../usr/share/none")
   await engine.releaseRetainedDirectory(cwd)
   await root.close()
+})
+
+test("where a link lands is asked again only after the tree changed", () => {
+  const { fs, guest, link } = setup()
+  fs.writeFile("/file", "text")
+  fs.writeFile("/other", "other text")
+  link("/link", "file")
+  expect(guest.stat("link", true)).toBe(FILE)
+  requests = 0
+  expect(guest.stat("link", true)).toBe(FILE)
+  expect(requests).toBe(0)
+  expect(guest.unlink("link")).toBe(0)
+  link("/link", "other")
+  expect(guest.contents("link")).toBe("other text")
 })
 
 test("a link to a terminal still names that terminal", () => {

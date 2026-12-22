@@ -71,7 +71,8 @@ export async function dispatchWasiOp(
       await handleProbe(host, contextKey, req, signal)
       return true
     case VfsOpcode.REALPATH:
-      await handleRealpath(host, contextKey, req)
+      if ((req.flags & ProbeFlagBit.LANDING) !== 0) await handleLanding(host, contextKey, req)
+      else await handleRealpath(host, contextKey, req)
       return true
     case VfsOpcode.FCHMOD:
       await handleFchmod(host, contextKey, req)
@@ -505,19 +506,43 @@ async function handleRealpath(
 ): Promise<void> {
   const dirFd = Number(req.arg0)
   const rooted = (req.flags & ProbeFlagBit.ROOTED) !== 0
-  const { caller } = req
-  const resolved = await withDirFd(host, contextKey, dirFd, (cwd) => {
-    if ((req.flags & ProbeFlagBit.LANDING) !== 0) {
-      return landingAt(host.engine, req.payload, { caller, cwd, rooted })
-    }
-    const allowAbsolute = rooted && (req.flags & ProbeFlagBit.ALLOW_ABSOLUTE) !== 0
-    return realpathAt(host.engine, req.payload, { caller, cwd, rooted, allowAbsolute })
-  })
-  if (resolved.byteLength > LANE_PAYLOAD_BYTES) {
-    throw new VfsErrnoError(Errno.ENAMETOOLONG, "Resolved pathname exceeds lane payload")
+  const canonical = await withDirFd(host, contextKey, dirFd, (cwd) =>
+    realpathAt(host.engine, req.payload, {
+      caller: req.caller,
+      cwd,
+      rooted,
+      allowAbsolute: rooted && (req.flags & ProbeFlagBit.ALLOW_ABSOLUTE) !== 0,
+    }),
+  )
+  if (canonical.byteLength > LANE_PAYLOAD_BYTES) {
+    throw new VfsErrnoError(Errno.ENAMETOOLONG, "Resolved realpath exceeds lane payload")
   }
-  host.getPayloadView().set(resolved, 0)
-  host.finishOk(BigInt(resolved.byteLength), resolved.byteLength)
+  host.getPayloadView().set(canonical, 0)
+  host.finishOk(BigInt(canonical.byteLength), canonical.byteLength)
+}
+
+/** `REALPATH` with `LANDING`: valid, like a stat reply, until the namespace epoch moves. */
+async function handleLanding(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  req: Phase2OpRequest,
+): Promise<void> {
+  const rooted = (req.flags & ProbeFlagBit.ROOTED) !== 0
+  const epochBefore = host.currentNamespaceEpoch()
+  const res = await withDirFd(host, contextKey, Number(req.arg0), (cwd) =>
+    landingAt(host.engine, req.payload, { caller: req.caller, cwd, rooted }),
+  )
+  const epochAfter = host.currentNamespaceEpoch()
+  const cacheable =
+    res.cacheable && epochBefore === epochAfter && epochAfter !== NAMESPACE_EPOCH_DISABLED
+  const { byteLength } = res.landing
+  host.getPayloadView().set(res.landing, 0)
+  host.finishOk(
+    BigInt(byteLength),
+    byteLength,
+    cacheable ? ReplyFlagBit.CACHEABLE : 0,
+    cacheable ? epochAfter : 0,
+  )
 }
 
 async function handleFchmod(
