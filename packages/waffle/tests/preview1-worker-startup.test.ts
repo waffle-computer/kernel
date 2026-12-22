@@ -51,7 +51,7 @@ async function observeFailure(stage: Stage): Promise<unknown> {
     await writeFile(join(directory, "package.json"), '{"type":"module"}')
     await writeFile(join(directory, "entry.js"), dispatch + entry)
     if (stage !== "missing") await writeBootstrap(directory, stage)
-    const request = stage === "observed-bootstrap" ? [] : {}
+    const request = stage === "observed-bootstrap" ? [{}] : {}
     const message = stage === "preload" ? { type: THREAD_PRELOAD } : request
     const result = await execute(
       "node",

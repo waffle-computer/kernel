@@ -271,6 +271,7 @@ export const enforcedModules = [
   "browser/worker/held-guest.ts",
   "browser/worker/image-lifetime.ts",
   "browser/worker/kept-descriptions.ts",
+  "browser/worker/lifetime.ts",
   "browser/worker/sleep.ts",
   "browser/sleep-profile.ts",
   "browser/worker/wake.ts",

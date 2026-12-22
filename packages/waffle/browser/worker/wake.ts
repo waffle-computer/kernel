@@ -59,6 +59,8 @@ export class HiddenWake {
       if (!isSnapshotEndpoint(entry.resource)) refuseUnmappableEndpoint(entry.resource)
       if (entry.preopen === undefined) arrayAppend(inherited, fd)
     }
+    wasi.descriptors.finishRestoringDescriptions()
+    this.source.snapshot.descriptions = undefined
     return inherited
   }
 

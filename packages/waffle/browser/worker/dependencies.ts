@@ -1,6 +1,5 @@
 import { RestoreKind } from "./contracts.js"
 import { moduleNeedsFilesystemExtension } from "../../core/wasi.js"
-import { startWorkerLifetime, type WorkerLifetimeReply } from "../../core/worker-exit-lock.js"
 import { WasiThreads, WasmImportModule, WasmWaitImport } from "../../memory/wasm-format.js"
 import { ExecutableFormatError } from "../../proc/start-failure.js"
 import type {
@@ -73,58 +72,30 @@ export function isThreadedWorkerRequest(req: RuntimeWorkerRequest): boolean {
   )
 }
 
-/** Lifetime handshake and process modules started by a preload and consumed by bootstrap. */
-let preloadedLifetime: Promise<void> | undefined
+/** Process modules started by a preload and consumed by bootstrap. */
 let preloadedModules:
   | { readonly ttyRelay: boolean; readonly loading: ReturnType<typeof loadProcessModulesFor> }
   | undefined
 
-function armPreloadedLifetime(
-  lifetime: RuntimeWorkerRequest["lifetime"],
-  send: (reply: WorkerLifetimeReply) => void,
-): void {
-  if (lifetime === undefined || preloadedLifetime !== undefined) return
-  preloadedLifetime = startWorkerLifetime(lifetime, send)
-}
-
 /**
- * Start an unassigned Worker's lifetime handshake and process-module fetches without awaiting them
- * here so a failed speculative fetch reaches the accepted bootstrap's own startup error path.
- * `shared` says whether its image will be a threaded one.
+ * Start an unassigned Worker's process-module fetches without awaiting them here, so a failed
+ * speculative fetch reaches the accepted bootstrap's own startup error path. `shared` says whether
+ * its image will be a threaded one.
  */
 function startPreload(
-  lifetime: RuntimeWorkerRequest["lifetime"],
-  send: (reply: WorkerLifetimeReply) => void,
   shared: boolean,
   loadModules: (
     shared: boolean,
   ) => ReturnType<typeof loadProcessModulesFor> = loadProcessModulesFor,
 ): void {
-  armPreloadedLifetime(lifetime, send)
   preloadedModules = { ttyRelay: shared, loading: loadModules(shared) }
-}
-
-/**
- * Clean built-in main Worker spare: starts only the private lifetime handshake without selecting
- * process modules or committing to a guest mode ahead of assignment.
- */
-export function preloadMain(
-  lifetime: RuntimeWorkerRequest["lifetime"],
-  send?: (reply: WorkerLifetimeReply) => void,
-): void {
-  const post = send ?? captureWorkerHost(globalThis as unknown as RuntimeWorkerHost).postToHost
-  armPreloadedLifetime(lifetime, post)
 }
 
 /** The entry has no process or allocation grant until its bootstrap arrives. */
 export function preloadThread(
-  lifetime: RuntimeWorkerRequest["lifetime"],
-  loadModules: (
-    shared: boolean,
-  ) => ReturnType<typeof loadProcessModulesFor> = loadProcessModulesFor,
+  loadModules?: (shared: boolean) => ReturnType<typeof loadProcessModulesFor>,
 ): void {
-  const { postToHost } = captureWorkerHost(globalThis as unknown as RuntimeWorkerHost)
-  startPreload(lifetime, postToHost, true, loadModules)
+  startPreload(true, loadModules)
 }
 
 /**
@@ -132,7 +103,7 @@ export function preloadThread(
  * follows enters this instance.
  */
 export function preloadImage(
-  { lifetime, module }: ImagePreload,
+  { module }: Pick<ImagePreload, "module">,
   options?: {
     readonly send?: (message: unknown) => void
     readonly loadModules?: (shared: boolean) => ReturnType<typeof loadProcessModulesFor>
@@ -140,18 +111,8 @@ export function preloadImage(
 ): void {
   const post =
     options?.send ?? captureWorkerHost(globalThis as unknown as RuntimeWorkerHost).postToHost
-  startPreload(lifetime, post, false, options?.loadModules)
+  startPreload(false, options?.loadModules)
   post({ type: WorkerMessageType.IMAGE_PRELOADED, errno: holdGuest(module) })
-}
-
-export function takeLifetimeReady(
-  lifetime: RuntimeWorkerRequest["lifetime"],
-  send: (reply: WorkerLifetimeReply) => void,
-): Promise<void> | undefined {
-  const inherited = preloadedLifetime
-  preloadedLifetime = undefined
-  if (inherited !== undefined) return inherited
-  return startWorkerLifetime(lifetime, send)
 }
 
 export function requestedProcessModules(

@@ -13,13 +13,9 @@ import {
   type WorkerSource,
 } from "../browser/worker/source.js"
 import { IMAGE_PRELOAD, MAIN_PRELOAD } from "../browser/worker/preload.js"
-import {
-  preloadImage,
-  preloadMain,
-  requestedProcessModules,
-  takeLifetimeReady,
-} from "../browser/worker/dependencies.js"
+import { preloadImage, requestedProcessModules } from "../browser/worker/dependencies.js"
 import { clearHeldGuest } from "../browser/worker/held-guest.js"
+import { armLifetime, takeLifetimeReady } from "../browser/worker/lifetime.js"
 import type { RuntimeWorkerRequest } from "../browser/worker/contracts.js"
 import { PreloadedImage } from "../browser/process-broker/exec/preloaded-image.js"
 import {
@@ -100,7 +96,7 @@ test("isBuiltinPreview1Source requires strict identity against the built-in Prev
   )
 })
 
-test("preloadMain arms lifetime only without selecting process modules, and preloadImage preserves it", async () => {
+test("arming the lifetime selects no process modules, and the first arm lasts until an image takes it", async () => {
   const locks = new FakeLocks()
   const exit = new WorkerExitObserver()
   const secondExit = new WorkerExitObserver()
@@ -108,7 +104,6 @@ test("preloadMain arms lifetime only without selecting process modules, and prel
   const secondArm = secondExit.armLifetime(locks as unknown as LockManager)
   const reports: WorkerLifetimeReply[] = []
   const imageMessages: unknown[] = []
-  const secondImageMessages: unknown[] = []
   const loadedModes: boolean[] = []
   let fallbackCalls = 0
   const fallbackSentinel = { client: Promise.resolve(), host: Promise.resolve() } as never
@@ -118,9 +113,9 @@ test("preloadMain arms lifetime only without selecting process modules, and prel
     runtimeProcess: {},
   } as unknown as RuntimeWorkerRequest
   try {
-    preloadMain(firstArm, (reply) => reports.push(reply))
-    // preloadMain must NEVER populate preloadedModules ahead of mode selection:
-    // requesting modules for a runtime process must invoke the fallback loader directly.
+    const armed = armLifetime(firstArm, (reply) => reports.push(reply))
+    // A clean spare selects no modules ahead of its assignment: requesting modules for a runtime
+    // process must invoke the fallback loader directly.
     const afterMain = requestedProcessModules(runtimeReq, undefined, () => {
       fallbackCalls++
       return fallbackSentinel
@@ -128,9 +123,9 @@ test("preloadMain arms lifetime only without selecting process modules, and prel
     expect(fallbackCalls).toBe(1)
     expect(afterMain).toBe(fallbackSentinel)
 
-    // preloadImage omitting lifetime selects shared=false modules and keeps the armed lifetime.
+    // preloadImage selects shared=false modules and keeps the armed lifetime.
     preloadImage(
-      { type: IMAGE_PRELOAD, module: MINIMAL_MODULE },
+      { module: MINIMAL_MODULE },
       {
         send: (message) => imageMessages.push(message),
         loadModules: (shared) => {
@@ -148,23 +143,12 @@ test("preloadMain arms lifetime only without selecting process modules, and prel
     expect(fallbackCalls).toBe(1)
     expect(afterImage).toBe(preloadedSentinel)
 
-    // Even a subsequent preloadImage supplying a second arm cannot overwrite preloadedLifetime.
-    preloadImage(
-      { type: IMAGE_PRELOAD, lifetime: secondArm, module: MINIMAL_MODULE },
-      {
-        send: (message) => secondImageMessages.push(message),
-        loadModules: () => preloadedSentinel,
-      },
-    )
-    expect(secondImageMessages).toEqual([{ type: WorkerMessageType.IMAGE_PRELOADED, errno: 0 }])
-    // Drain preloadedModules so module state stays clean for subsequent tests.
-    expect(requestedProcessModules(runtimeReq, undefined, () => fallbackSentinel)).toBe(
-      preloadedSentinel,
-    )
-
+    // Neither a later message's arm nor the image's own replaces the first one.
+    expect(armLifetime(secondArm, (reply) => reports.push(reply))).toBe(armed)
     // takeLifetimeReady inherits firstArm's original handshake without arming secondArm.
     const inherited = takeLifetimeReady(secondArm, (reply) => reports.push(reply))
     expect(inherited).toBeDefined()
+    expect(inherited).toBe(armed)
     await inherited
     expect(reports).toHaveLength(1)
     expect(reports[0]).toMatchObject({

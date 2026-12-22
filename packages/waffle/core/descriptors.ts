@@ -288,6 +288,10 @@ export class DescriptorTable {
       mapSet(this.#kept, kept.id, { kept })
     }
   }
+  /** Every slot the sleeping image held is adopted, so a later one is new to this process. */
+  finishRestoringDescriptions(): void {
+    this.#kept = undefined
+  }
   /**
    * Enter Phase 1 fork child mode after the fs kernel has rewritten the borrowed slot table in
    * place: save the parent table untouched and clone a child table bound to the child slots via

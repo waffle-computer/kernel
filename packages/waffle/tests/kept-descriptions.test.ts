@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { createRuntimeTerminalCodec } from "../browser/runtime-terminals.js"
 import { keepDescriptions } from "../browser/worker/kept-descriptions.js"
+import { HiddenWake } from "../browser/worker/wake.js"
 import type { KeptDescription } from "../core/descriptor-adopt.js"
 import { descriptorHandle } from "../core/descriptor-binding.js"
 import type { OpenDescription } from "../core/descriptors.js"
@@ -36,6 +37,7 @@ import { fdstatLane, openLane, relayLanePreview1 } from "./fixtures/relay-lane-o
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import { makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.js"
 import { withTtyLanes, type TtyLanes } from "./fixtures/tty-lanes.js"
+import { restoreSource } from "./sleep-worker-fixture.js"
 
 // A process that slept has a new lane, which adopts the slots its last image held. Here that lane
 // joins the process while the lane that opened them still runs, so both can export the same table.
@@ -303,6 +305,25 @@ async function relayedStaysRelayed(lanes: TtyLanes): Promise<void> {
   })
 }
 
+/** Awake, the process keeps only what its descriptors hold. A later one is new to it. */
+async function forgottenOnceAwake(lanes: TtyLanes): Promise<void> {
+  const pty = lanes.openPty()
+  const source = restoreSource()
+  source.snapshot.descriptions = keepDescriptions(lanes.a.wasi.descriptors)
+  const attempt = new HiddenWake(source)
+  await withWokenLane(lanes, [], async ({ fs, wasi }) => {
+    attempt.restoreDescriptions(wasi)
+    const inherited = attempt.rebind(fs, wasi)
+    expect(new Set(inherited)).toEqual(new Set([pty.master, pty.slave]))
+    expect(source.snapshot.descriptions).toBeUndefined()
+    for (const fd of inherited)
+      expect(wasi.descriptors.get(fd)!.resource).toMatchObject({ kernelHandle: undefined })
+    const later = lanes.a.wasi.descriptors.dup(pty.master)
+    const entry = wasi.descriptors.get(later)!
+    expect(entry.resource).toMatchObject({ kernelHandle: descriptorHandle(entry)! })
+  })
+}
+
 for (const form of [Form.LIST, Form.EXACT]) {
   test(
     `a woken lane's spawn by ${form} exports what the lane that opened its descriptors does`,
@@ -334,5 +355,10 @@ test(
 test(
   "a terminal the sleeping image did not map wakes as a view under each descriptor's own grant",
   () => withTable(relayedStaysRelayed),
+  TEST_CAP_MS,
+)
+test(
+  "a woken process forgets what it kept once each of its descriptors is open again",
+  () => withTable(forgottenOnceAwake),
   TEST_CAP_MS,
 )

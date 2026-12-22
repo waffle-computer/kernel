@@ -138,8 +138,8 @@ import {
   isThreadedWorkerRequest,
   loadBootstrapModules,
   installSupervisedWaits,
-  takeLifetimeReady,
 } from "./worker/dependencies.js"
+import { takeLifetimeReady } from "./worker/lifetime.js"
 
 import {
   atomicsStore,
@@ -210,7 +210,7 @@ function closeOptionalPort(port: MessagePort | undefined): void {
   if (port) closePort(port)
 }
 
-export { preloadImage, preloadMain, preloadThread } from "./worker/dependencies.js"
+export { preloadImage, preloadThread } from "./worker/dependencies.js"
 
 export const { bootstrap, bootstrapPreview1, bootstrapObservedPreview1 } =
   workerEntrypoints(bootstrapAllocated)

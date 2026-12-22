@@ -1,9 +1,11 @@
 import { SUCCESS } from "../../core/control/errno.js"
+import { forgetHandlerError } from "../../core/control/handler-error.js"
 import { WasmSleepImport } from "../../memory/wasm-format.js"
 import type { Wasi } from "../../core/index.js"
 import { BigIntConstructor } from "../../proc/intrinsics.ts"
 import { createSignalHandlers, type SignalHandlerBackend } from "../../proc/abi/signal-handlers.js"
 import type { SignalDispatcher } from "../../proc/abi/signal-dispatcher.js"
+import { hostErrorErrno } from "../../proc/abi/host-error.js"
 import { runMaskedPoll } from "../../proc/abi/ppoll.js"
 import type { WorkerForkController } from "./fork-controller.js"
 
@@ -49,6 +51,17 @@ export function createFatalCheckpoint(
     signalDispatcher.dispatchPendingSignals()
     parkWhileJobStopped()
     return checkFatalCheckpoint()
+  }
+}
+
+/** The plain read behind `sleep_read`: a host error becomes its errno, as in `ProcessABI`. */
+function plainRead(wasi: Wasi, fd: number, iovs: number, count: number, out: number): number {
+  forgetHandlerError()
+  try {
+    const errno = wasi.fdRead(fd, iovs, count, out)
+    return errno === SUCCESS ? SUCCESS : -errno
+  } catch (error) {
+    return -hostErrorErrno(error)
   }
 }
 
@@ -129,9 +142,9 @@ export function createStandaloneProcImports(
     [WasmSleepImport.READ]: (fd, iovs, count, out) => {
       forkController.assertNotLanding()
       checkActive()
-      const errno = options.wasi()!.fdRead(fd! >>> 0, iovs! >>> 0, count! >>> 0, out! >>> 0)
+      const result = plainRead(options.wasi()!, fd! >>> 0, iovs! >>> 0, count! >>> 0, out! >>> 0)
       checkActive()
-      return errno === SUCCESS ? SUCCESS : -errno
+      return result
     },
     [WasmSleepImport.PPOLL]: (subs, events, count, out, mask) =>
       imports.ppoll!(subs!, events!, count!, out!, mask!),

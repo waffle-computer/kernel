@@ -1,10 +1,12 @@
 import { afterEach, expect, test } from "bun:test"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
+import { EFAULT } from "../core/control/errno.js"
 import {
   bytes,
   declareSharedMemoryPlatform,
   type SharedMemoryLedger,
 } from "../memory/reservations.js"
+import { PAGE_BYTES } from "../memory/wasm-pages.js"
 import { ProcessExitKind } from "../proc/types.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { createRuntime, type Runtime } from "../runtime.js"
@@ -13,7 +15,7 @@ import { withIsolatedLedger } from "./fixtures/fake-finalizer.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { eventually } from "./fixtures/relay-lanes.js"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "./helpers/test-worker.js"
-import { prepareSleepLeaf } from "./sleep-worker-fixture.js"
+import { prepareSleepLeaf, SLEEP_ARENA } from "./sleep-worker-fixture.js"
 
 useGlobalWorkerRestore(afterEach)
 
@@ -23,6 +25,7 @@ const SHELL = "/bin/shell"
 const ORDINARY = "/bin/ordinary"
 const EXEC = "/bin/exec"
 const PLAIN = "/bin/plain"
+const FAULTING = "/bin/faulting"
 /** Live program images that 512 MiB holds, one 64 MiB control grant each. */
 const ROOM = 7
 const LINE = "Q\n"
@@ -77,6 +80,45 @@ const plainWat = `(module
     (if (call $read (i32.const 0) (i32.const 256) (i32.const 1) (i32.const 280)) (then unreachable))
     (call $exit (i32.load8_u (i32.const 512)))))`
 
+/** The last bytes of the two pages a guest starts with: no record fits here. */
+const OUTSIDE = `(i32.const ${2 * PAGE_BYTES - 3})`
+const exitUnless = (call: string, errno: number, exit: number) =>
+  `(if (i32.ne ${call} (i32.const ${errno})) (then (call $exit (i32.const ${exit}))))`
+
+/** Gives each wait an address outside its memory, and exits with the error `sleep_read` returned. */
+const faulting = {
+  imports: `
+    (import "runtime_proc" "sleep_ppoll" (func $poll (param i32 i32 i32 i32 i32) (result i32)))
+    (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
+    (import "wasi_snapshot_preview1" "path_open"
+      (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))`,
+  start: `
+    (i32.store8 (i32.const 48) (i32.const ${"f".charCodeAt(0)}))
+    ${exitUnless(
+      `(call $open (i32.const 3) (i32.const 0) (i32.const 48) (i32.const 1) (i32.const 1)
+        (i64.const 0x66) (i64.const 0) (i32.const 0) (i32.const 40))`,
+      0,
+      101,
+    )}
+    ${exitUnless(
+      `(call $fd_read (i32.load (i32.const 40)) ${OUTSIDE} (i32.const 1) (i32.const 32))`,
+      EFAULT,
+      102,
+    )}
+    ${exitUnless(
+      `(call $poll (i32.const 768) ${OUTSIDE} (i32.const 1) (i32.const 32) (i32.const 0))`,
+      -EFAULT,
+      103,
+    )}
+    ${exitUnless(
+      `(call $poll (i32.const 768) (i32.const 832) (i32.const 1) (i32.const 32) ${OUTSIDE})`,
+      -EFAULT,
+      104,
+    )}
+    (call $exit (i32.sub (i32.const 0)
+      (call $read (i32.load (i32.const 40)) ${OUTSIDE} (i32.const 1) (i32.const 32))))`,
+}
+
 /** Counts the program images that told the page they can sleep. */
 function watchPrograms() {
   let count = 0
@@ -118,6 +160,7 @@ interface Stage {
 
 async function stage(run: (stage: Stage) => Promise<void>) {
   const shell = await prepareSleepLeaf()
+  const reader = await prepareSleepLeaf(SLEEP_ARENA, faulting)
   const guests = [
     { path: ORDINARY, bytes: await compileWat("ordinary.wat", ordinaryWat) },
     { path: EXEC, bytes: await compileWat("exec.wat", execWat) },
@@ -129,6 +172,7 @@ async function stage(run: (stage: Stage) => Promise<void>) {
     try {
       const programs = [
         { path: SHELL, source: async () => shell.bytes, prepared: shell.receipt },
+        { path: FAULTING, source: async () => reader.bytes, prepared: reader.receipt },
         ...guests.map(({ path, bytes }) => ({ path, source: async () => bytes })),
       ]
       await installPrograms(runtime, [defineProgramPackage({ name: "cold", programs })])
@@ -195,6 +239,20 @@ test(
     }),
   TEST_MS,
 )
+
+for (const exposed of [false, true]) {
+  const sleeping = exposed ? "off, since the page took the process service," : "on"
+  test(
+    `with sleep ${sleeping} a read outside memory fails as fd_read does`,
+    () =>
+      stage(async ({ runtime }) => {
+        if (exposed) await runtime.processes()
+        const exit = await bounded(open(runtime, FAULTING).result, HANG_MS, "its exit")
+        expect(exit).toMatchObject({ kind: ProcessExitKind.EXITED, code: EFAULT })
+      }),
+    TEST_MS,
+  )
+}
 
 test(
   "with only ordinary programs live a refused launch fails, sleep-capable or not",

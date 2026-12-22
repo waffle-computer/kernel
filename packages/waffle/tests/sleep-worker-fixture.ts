@@ -96,8 +96,8 @@ export async function sleepModule(
 
 export const SLEEP_ARENA = 1024
 
-/** `imports` adds declarations that the program never calls. */
-export async function prepareSleepLeaf(arena = SLEEP_ARENA, imports = "") {
+/** Reads one line from its terminal and exits with its first byte, once `start` has run. */
+export async function prepareSleepLeaf(arena = SLEEP_ARENA, { imports = "", start = "" } = {}) {
   const args = `(i32.const ${arena}) (i32.const ${abi.static_arena.bytes})`
   // Reading an immutable reference global keeps the rewind copy in the main module, without a companion service.
   const bytes = await compileWat(
@@ -114,6 +114,7 @@ export async function prepareSleepLeaf(arena = SLEEP_ARENA, imports = "") {
       (data (i32.const 256) "\\00\\02\\00\\00\\07\\00\\00\\00")
       (func (export "_start") (local $rc i32)
         (drop (global.get $ref))
+        ${start}
         (loop $retry
           (local.set $rc (call $read (i32.const 0) (i32.const 256) (i32.const 1) (i32.const 280)))
           (if (i32.eqz (local.get $rc)) (then

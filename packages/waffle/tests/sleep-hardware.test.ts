@@ -33,7 +33,7 @@ function recordStarts() {
 }
 
 async function readLine(selected: boolean) {
-  const prepared = await prepareSleepLeaf(SLEEP_ARENA, hardwareImports)
+  const prepared = await prepareSleepLeaf(SLEEP_ARENA, { imports: hardwareImports })
   await withIsolatedLedger(sleepPlatform, async () => {
     const starts = recordStarts()
     const observer = new SleepObserver()
