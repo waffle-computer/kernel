@@ -172,7 +172,8 @@ function driverResponse(headers: Record<string, string>): Response {
       return new Response(null, { status: 503, headers: cacheable })
     case Answer.MISSING:
       return new Response(null, { status: 404, headers: cacheable })
-    default:
+    case Answer.DROP:
+    case undefined:
       return new Response(null, { status: 410, headers })
   }
 }
@@ -218,7 +219,7 @@ async function wrongInConsole(page: Page): Promise<string[]> {
   return [`the console names the file: ${JSON.stringify({ codes, errors })}`]
 }
 
-/** The first request may use a copy the browser already has. */
+/** The first request may use a copy the browser already has. WebKit does not keep this one. */
 async function wrongWithCopy(page: Page): Promise<string[]> {
   start([Answer.FILE])
   await page.evaluate(async (path) => void (await (await fetch(path)).arrayBuffer()), DRIVER)
@@ -238,12 +239,12 @@ await runIsolatedPages({
     return guest && new Response(guest.bytes, { headers })
   },
   names: process.argv.length > 2 ? process.argv.slice(2) : Object.keys(engines),
-  async evaluate(page, { url, inFreshBrowser }) {
+  async evaluate(page, { engine, url, inFreshBrowser }) {
     const wrong: string[] = []
     // Routing turns the browser's HTTP cache off, so the cases that need it get their own browser.
     for (const expected of cachedCases)
       wrong.push(...(await inFreshBrowser((fresh) => wrongIn(fresh, url, expected))))
-    wrong.push(...(await inFreshBrowser(wrongWithCopy)))
+    if (engine !== "webkit") wrong.push(...(await inFreshBrowser(wrongWithCopy)))
     await page.route(`**${DRIVER}`, (route) => {
       if (answers[0] !== Answer.DROP) return route.continue()
       answers.shift()
@@ -253,6 +254,6 @@ await runIsolatedPages({
     for (const expected of cases) wrong.push(...(await wrongIn(page, url, expected)))
     wrong.push(...(await wrongInConsole(page)))
     if (wrong.length) throw new Error(wrong.join("\n"))
-    return { cases: cachedCases.length + cases.length + 2 }
+    return { cachedCases: cachedCases.length, cases: cases.length }
   },
 })

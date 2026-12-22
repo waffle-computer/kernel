@@ -241,7 +241,7 @@ export class BrowserProcessBroker {
   private timer: ReturnType<typeof setTimeout> | null = null
   private readonly pumpClock: BrokerPumpClock
   private readonly collectRuntimeProcess: CollectRuntimeProcess
-  private readonly onErrorStrategy: ((error: unknown) => void) | undefined
+  private readonly onErrorStrategy: BrokerStrategies["onError"]
   private readonly onLaunchHandle:
     | ((context: ProcessContext, handle: ProcessHandle) => ProcessHandle)
     | undefined

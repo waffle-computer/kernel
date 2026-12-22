@@ -12,18 +12,18 @@ The runtime loads some of its files only when a program needs them. `boot()` and
 
 `createRuntime({ onError(error) {} })` receives the errors of the process service that no call returns. If `wafflify.wasm` does not load, the error is a `RuntimeFileError`:
 
-| Field    | Value                                                                      |
-| -------- | -------------------------------------------------------------------------- |
-| `url`    | The file's full URL                                                        |
-| `reason` | Why it failed, one of the `RuntimeFileFailure` values below                |
-| `status` | The HTTP status, or `undefined` when no response arrived                   |
-| `cause`  | The original error, if there was one. A refused request has none           |
+| Field    | Value                                                            |
+| -------- | ---------------------------------------------------------------- |
+| `url`    | The file's full URL                                              |
+| `reason` | Why it failed, one of the `RuntimeFileFailure` values below      |
+| `status` | The HTTP status, or `undefined` when no response arrived         |
+| `cause`  | The original error, if there was one. A refused request has none |
 
-| `RuntimeFileFailure`          | Meaning                                                                                                              | Offer                                                |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| `UNREACHABLE` (`unreachable`) | The connection failed before the whole file arrived. On Node, the file could not be read                             | Retry                                                |
-| `REFUSED` (`refused`)         | The server answered with an error `status`                                                                           | Reload for 404 or 410. Retry later for a 5xx         |
-| `INVALID` (`invalid`)         | The server sent something else, such as another version of the file or the app page for an unknown address            | Reload. If it happens again, the host lacks the file |
+| `RuntimeFileFailure`          | Meaning                                                                                                    | Offer                                                |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| `UNREACHABLE` (`unreachable`) | The connection failed before the whole file arrived. On Node, the file could not be read                   | Retry                                                |
+| `REFUSED` (`refused`)         | The server answered with an error `status`                                                                 | Reload for 404 or 410. Retry later for a 5xx         |
+| `INVALID` (`invalid`)         | The server sent something else, such as another version of the file or the app page for an unknown address | Reload. If it happens again, the host lacks the file |
 
 ```ts
 import { createRuntime, RuntimeFileError, RuntimeFileFailure } from "@waffle-os/runtime"

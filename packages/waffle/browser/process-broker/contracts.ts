@@ -287,7 +287,7 @@ export interface BrowserProcessBrokerOptions {
     context: CommandProcessContext,
     capabilities: CommandCapabilities,
   ): ProcessHandle | Promise<ProcessHandle>
-  onError?(error: unknown): void
+  onError?(error: unknown): void | PromiseLike<void>
   /** Opt-in metadata only; observers must not reenter process control. Exceptions are ignored. */
   onProcessAdmission?: ProcessAdmissionObserver
   observeOperations?: boolean

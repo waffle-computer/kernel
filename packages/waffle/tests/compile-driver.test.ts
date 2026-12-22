@@ -1,13 +1,14 @@
 import { afterEach, expect, test } from "bun:test"
 import { RuntimeFileError, RuntimeFileFailure } from "../core/control/runtime-file-error.js"
 import { reportBrokerError } from "../browser/process-broker/threads/park.js"
+import { loadWafflify } from "../interrupt/wafflify-prepare.js"
 import { loadWafflifyCompanion, pageCompanionSynthesizer } from "../interrupt/wafflify.js"
 import { defaultSharedMemoryPlatform } from "../memory/platform.js"
 import { SharedMemoryLedger } from "../memory/reservations.js"
 
 const EMPTY_MODULE = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])
-const driver = await Bun.file(new URL("../interrupt/wafflify.wasm", import.meta.url)).bytes()
-const prepareDriver = new URL("../interrupt/wafflify-prepare.wasm", import.meta.url)
+const companionDriver = new URL("../interrupt/wafflify.wasm", import.meta.url)
+const driver = await Bun.file(companionDriver).bytes()
 const wasm = (body: Uint8Array<ArrayBuffer>) =>
   new Response(body, { headers: { "Content-Type": "application/wasm" } })
 
@@ -88,10 +89,10 @@ test("bytes that are not a module are requested once", async () => {
   expect(requests()).toBe(1)
 })
 
-test("a module that is not the companion driver is invalid, and the next fork downloads again", async () => {
+test("a module that is not the driver is invalid, and the next fork downloads again", async () => {
   const { url, requests } = serve(
     () => wasm(EMPTY_MODULE),
-    async () => wasm(await Bun.file(prepareDriver).bytes()),
+    () => wasm(EMPTY_MODULE),
     () => wasm(driver),
   )
   const { synthesizer, reported } = synthesizerFor(url)
@@ -108,11 +109,12 @@ test("a module that is not the companion driver is invalid, and the next fork do
     )
   expect(reported).toHaveLength(2)
   expect(requests()).toBe(3)
-  const local = await failure(prepareDriver)
-  expect({ reason: local.reason, status: local.status }).toEqual({
-    reason: RuntimeFileFailure.INVALID,
-    status: undefined,
-  })
+})
+
+test("a driver build without a function its caller needs is invalid", async () => {
+  const error: unknown = await loadWafflify(companionDriver).catch((error: unknown) => error)
+  expect(error).toBeInstanceOf(RuntimeFileError)
+  expect(error).toMatchObject({ reason: RuntimeFileFailure.INVALID, status: undefined })
 })
 
 test("an error handler that rejects is contained", async () => {
