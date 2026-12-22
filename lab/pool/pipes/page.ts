@@ -9,7 +9,8 @@ const CASES = [
   { name: "589 KB through two cats", script: "seq 1 100000 | cat | cat | wc -c", times: 2 },
   { name: "sort and hash", script: HEAVY, times: 1 },
   { name: "four stages that all compute", script: "seq 1 100000 | grep 1 | sort -r | sha256sum", times: 1 },
-  { name: "four sorts in the background", script: `for j in 1 2 3 4; do ${HEAVY} & done; wait`, times: 1 },
+  // sha256sum writes its line in five pieces, which parallel jobs would mix. echo writes once.
+  { name: "four sorts in the background", script: `for j in 1 2 3 4; do echo $(${HEAVY}) & done; wait`, times: 1 },
 ]
 const VARIANTS: Record<string, SystemOptions> = {
   "pool, home": { fork: ForkPlacement.Home, workers: 20, givenMemory: true },
