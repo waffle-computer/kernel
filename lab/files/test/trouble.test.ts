@@ -64,15 +64,18 @@ test("after a flush that failed nothing more is said to be saved, and the next o
   }
 })
 
-/** A volume with 500 files and one large file, whose tree is on disk and not in memory. */
-function withTree(): { file: MemoryFile; nodes: TreeNode[] } {
+/** A volume with 500 files and one large file, whose tree is on disk and not in memory. `pieces` pages of that one lie far apart. */
+function withTree(pieces = 4): { file: MemoryFile; nodes: TreeNode[] } {
   const file = new MemoryFile()
   const { store, disk } = volume(file)
   for (let i = 0; i < 500; i++) {
     expect(put(store, `/file-${i}`, i & 0xff)).toBe(PAGE)
     if (i % 50 === 49) expect(store.sync()).toBe(0)
   }
-  for (let i = 0; i < 4; i++) expect(put(store, "/large", i, DIRECT_PAGES + i * PAGE_WORDS)).toBe(PAGE)
+  for (let i = 0; i < pieces; i++) {
+    expect(put(store, "/large", i, DIRECT_PAGES + i * PAGE_WORDS)).toBe(PAGE)
+    if (i % 25 === 24) expect(store.sync()).toBe(0)
+  }
   expect(store.sync()).toBe(0)
   disk.checkpointAt = 0
   while (disk.checkpoints === 0) disk.step()
@@ -167,16 +170,16 @@ test("a log that is damaged in the middle can be read up to there", () => {
   expect([1, 2, 3, 4, 5].map((i) => look(reader, `/f${i}`))).toEqual([1, 2, 3, -Errno.NOENT, -Errno.NOENT])
 })
 
-test("a node of the tree that is damaged while programs run hurts only what needs it, until a commit does", () => {
-  const { file, nodes } = withTree()
-  const { store, disk } = volume(file)
+test("a damaged node of the tree that a mount did not need hurts only what needs it, until a commit does", () => {
+  const { file, nodes } = withTree(200)
   const stat = newStat()
-  expect(store.stat(ROOT_INO, "/large", true, stat)).toBe(0)
-  for (let i = 0; i < 2; i++) disk.index.tree.trim(0)
-  // The one with the places of the large file, which is the last with a number.
-  const leaf = nodes.filter((node) => node.level === 0).findLast((node) => node.fileAt(0) <= stat.ino)!
+  expect(volume(file).store.stat(ROOT_INO, "/large", true, stat)).toBe(0)
+  // One that has only places of the large file, the last ones.
+  const leaf = nodes.filter((node) => node.level === 0).findLast((node) => node.fileAt(0) === stat.ino)!
   file.data[leaf.block * PAGE + 2000]! ^= 1
-  expect(look(store, "/large", DIRECT_PAGES + PAGE_WORDS)).toBe(-Errno.IO)
+  const { store } = volume(file)
+  expect(look(store, "/large", DIRECT_PAGES)).toBe(0)
+  expect(look(store, "/large", DIRECT_PAGES + 199 * PAGE_WORDS)).toBe(-Errno.IO)
   expect(look(store, "/file-3")).toBe(3)
   // This does not need it, so it is still saved.
   put(store, "/file-3", 77)
