@@ -3,8 +3,10 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { runCampaign, type CampaignOptions } from "../campaign.ts"
-import type { Suite } from "../suite.ts"
+import { prepareSubject, runSeed } from "../run.ts"
 import { JobKind } from "../shard.ts"
+import { shrinkFailure } from "../shrink.ts"
+import type { Suite } from "../suite.ts"
 import { parseTrace } from "../trace.ts"
 import { runInWorker } from "../worker-process.ts"
 import { tally } from "./suites/tally.ts"
@@ -44,6 +46,15 @@ test("a planted defect is found by name and shrunk to its smallest case", async 
   const smallest = parseTrace(await Bun.file(failure!.minimized).text())
   expect(smallest.subject.input).toEqual({ amounts: [1, 0] })
   expect(smallest.picks.filter(([, , choice]) => choice > 0)).toEqual([])
+})
+
+test("every smaller case that is tried is reported, so a long search is no hang", async () => {
+  const subject = await prepareSubject(tally as Suite, SPLIT_ADD)
+  const failure = await runSeed(subject, 1n)
+  let reported = 0
+  const { runs } = await shrinkFailure(subject, 1n, failure, () => (reported += 1))
+  expect(runs).toBeGreaterThan(1)
+  expect(reported).toBe(runs)
 })
 
 test("a trace with a changed line does not replay in a fresh process", async () => {

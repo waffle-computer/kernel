@@ -23,6 +23,8 @@ export async function shrinkFailure(
   subject: Subject,
   seed: Seed,
   failure: RunReport,
+  /** Called after each smaller case, since a whole search can take minutes. */
+  tried: () => void,
   maxRuns = MAX_RUNS,
 ): Promise<Shrunk> {
   const trace = parseTrace(failure.lines.join("\n"))
@@ -35,6 +37,7 @@ export async function shrinkFailure(
     runs += 1
     const decisions = new OverrideDecisions(kept)
     const report = await runCase(subject, { seed, input: candidate, decisions })
+    tried()
     if (!sameFailure(report.violation, failure.violation)) return false
     best = { input: candidate, report, runs }
     return true

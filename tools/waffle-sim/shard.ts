@@ -26,6 +26,8 @@ export type Job =
 
 export const MessageKind = {
   RUN: "run",
+  /** One smaller case of a failure was tried. It only shows that the process is alive. */
+  TRIED: "tried",
   FAILURE: "failure",
   DONE: "done",
   ERROR: "error",
@@ -58,6 +60,7 @@ export interface Usage {
 
 export type WorkerMessage =
   | { readonly kind: typeof MessageKind.RUN; readonly run: RunSummary }
+  | { readonly kind: typeof MessageKind.TRIED }
   | { readonly kind: typeof MessageKind.FAILURE; readonly failure: FailureSummary }
   | { readonly kind: typeof MessageKind.DONE; readonly usage: Usage }
   | { readonly kind: typeof MessageKind.ERROR; readonly detail: string }
@@ -80,8 +83,10 @@ async function keepFailure(
   seed: Seed,
   report: RunReport,
   out: string,
+  send: Send,
 ): Promise<FailureSummary> {
-  const smallest = (await shrinkFailure(subject, seed, report)).report
+  const tried = () => send({ kind: MessageKind.TRIED })
+  const smallest = (await shrinkFailure(subject, seed, report, tried)).report
   const name = [subject.suite.name, subject.mutant, formatSeed(seed)].filter(Boolean).join("-")
   const trace = join(out, `${name}.jsonl`)
   const minimized = join(out, `${name}.min.jsonl`)
@@ -114,7 +119,7 @@ async function runSeeds(
     const failureKind = JSON.stringify([property, cause])
     if (known.has(failureKind)) continue
     known.add(failureKind)
-    const failure = await keepFailure(subject, seed, report, job.out)
+    const failure = await keepFailure(subject, seed, report, job.out, send)
     send({ kind: MessageKind.FAILURE, failure })
   }
 }
