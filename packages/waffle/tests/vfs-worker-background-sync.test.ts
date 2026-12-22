@@ -1,4 +1,4 @@
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
+import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import type { SharedFilesystemState } from "../browser/shared-fs-state.js"
 import type { ExtentDisk, ExtentWriteBatchItem } from "../vfs/diskfs/disk.js"
@@ -9,7 +9,16 @@ import { SyncCaller } from "../vfs/engine-helpers.js"
 import { VfsEngine } from "../vfs/engine.js"
 import { Errno } from "../vfs/errno.js"
 import { PageLifecycle, PageSignal } from "../vfs/ownership/page-lifecycle.js"
-import { BLOCK_SIZE, DriverKind, StorageBackend, type SyncResult } from "../vfs/types.js"
+import { TmpfsDriver } from "../vfs/tmpfs.js"
+import {
+  BLOCK_SIZE,
+  DriverKind,
+  StorageBackend,
+  type CommitReceipt,
+  type SyncResult,
+  type WatchBatch,
+} from "../vfs/types.js"
+import { VfsWatchManager } from "../vfs/watch.js"
 import {
   BG_SYNC_DEBOUNCE_MS,
   BG_SYNC_MAX_WAIT_MS,
@@ -1631,6 +1640,118 @@ test("syncBackground rejects with fault and rolls back when volume is both holdi
     await driverB.release().catch(() => undefined)
     await diskB.close()
   }
+})
+
+/** A volume with a watch on it, and a way to hold the queue its watch events wait in. */
+async function watchedVolume(watches = new VfsWatchManager()) {
+  const engine = new VfsEngine({ watches })
+  const driver = await DiskfsDriver.open(new FaultingMemoryDisk(), { formatIfEmpty: true })
+  await engine.mount({ at: "/", driver })
+  const other = await engine.mount({
+    at: "/other",
+    driver: new TmpfsDriver(),
+    createMountPoint: true,
+  })
+  const root = await engine.openRoot("/")
+  await writeRootFile(root, "a.txt", enc.encode("first"))
+  await root.sync()
+  const file = await root.open("a.txt", { access: "readwrite" })
+  const batches: WatchBatch[] = []
+  const events = root.watch()[Symbol.asyncIterator]()
+  const reading = (async () => {
+    for (;;) {
+      const { done, value } = await events.next()
+      if (done) return
+      batches.push(value)
+    }
+  })()
+  const gate = Promise.withResolvers<void>()
+  let unmounting: Promise<void> | undefined
+  /** Hold the queue, as a directory operation stuck on another volume does. A write waits in it. */
+  const holdQueue = () => {
+    unmounting = engine.unmount(other.id, { beforeDriverRelease: () => gate.promise })
+  }
+  parkCleanup.push(async () => {
+    gate.resolve()
+    await unmounting
+    await events.return?.()
+    await reading
+    await file.close()
+    await root.close()
+    await driver.release()
+  })
+  return { engine, driver, root, file, batches, holdQueue, resume: gate.resolve }
+}
+
+const BACKGROUND_SAVES = {
+  "a background save": (engine: VfsEngine, driver: DiskfsDriver) =>
+    engine.syncDriver(driver, SyncCaller.KERNEL),
+  "a pressure save": (engine: VfsEngine, driver: DiskfsDriver, epoch: Promise<CommitReceipt>) =>
+    engine.syncDriverEpoch(driver, epoch),
+} as const
+
+test.each(Object.entries(BACKGROUND_SAVES))(
+  "%s does not wait for its watch event, which still comes in order",
+  async (_name, save) => {
+    const { engine, driver, root, file, batches, holdQueue, resume } = await watchedVolume()
+    let epoch!: Promise<CommitReceipt>
+    const stop = engine.onDriverChange((_driver, _room, pressure) => {
+      if (pressure) epoch = pressure.epoch
+    })
+    await file.write(enc.encode("second"), { offset: 0n })
+    stop()
+    holdQueue()
+    const receipt = await save(engine, driver, epoch)
+    expect(receipt?.kind).toBe("durable")
+    const later = root.mkdir("later")
+    await settleAsyncWork()
+    // The save is done, and its event waits behind the held operation.
+    expect(batches.map(({ kind }) => kind)).toEqual(["changes"])
+
+    resume()
+    await later
+    await settleAsyncWork()
+    expect(batches.map(({ kind }) => kind)).toEqual(["changes", "durable", "changes"])
+    expect(batches[1]).toMatchObject({ receipt })
+  },
+)
+
+test("a sync somebody asked for resolves only once its watch event was sent", async () => {
+  const { engine, driver, file, batches, holdQueue, resume } = await watchedVolume()
+  await file.write(enc.encode("second"), { offset: 0n })
+  holdQueue()
+  let synced = false
+  const sync = engine.syncDriver(driver, SyncCaller.PAGE).then(() => (synced = true))
+  await settleAsyncWork()
+  expect(driver.hasPendingWrites).toBe(false)
+  expect(synced).toBe(false)
+  resume()
+  await sync
+  await settleAsyncWork()
+  expect(batches.at(-1)?.kind).toBe("durable")
+})
+
+test("a watch event that fails is logged for a background save and rejects a sync asked for", async () => {
+  const failure = new Error("watch failed")
+  class FailingWatches extends VfsWatchManager {
+    failing = false
+    override emitDurableForDriver(...args: Parameters<VfsWatchManager["emitDurableForDriver"]>) {
+      if (this.failing) throw failure
+      super.emitDurableForDriver(...args)
+    }
+  }
+  const watches = new FailingWatches()
+  const { engine, driver, file } = await watchedVolume(watches)
+  const errors = spyOn(console, "error").mockImplementation(() => {})
+  parkCleanup.push(async () => errors.mockRestore())
+  watches.failing = true
+  await file.write(enc.encode("second"), { offset: 0n })
+  expect((await engine.syncDriver(driver, SyncCaller.KERNEL))?.kind).toBe("durable")
+  await settleAsyncWork()
+  expect(errors.mock.calls).toEqual([["Durable watch event failed", failure]])
+  await file.write(enc.encode("third"), { offset: 0n })
+  await expect(engine.syncDriver(driver, SyncCaller.PAGE)).rejects.toBe(failure)
+  expect(errors).toHaveBeenCalledTimes(1)
 })
 
 /** A disk whose saves fail, one at a time, when the test says so. */
