@@ -5,7 +5,12 @@ import { attachWakeLane, detachSleepContext } from "../browser/shared-fs-sleep.j
 import { FilesystemBuffers } from "../browser/shared-fs-lanes.js"
 import { bytes, declareSharedMemoryPlatform, SharedMemoryLedger } from "../memory/reservations.js"
 import { ChargeState } from "../memory/shared-guest.js"
-import { VFS_CELL_BYTES, VFS_LANE_BYTES, VFS_SLOT_TABLE_BYTES } from "../vfs/runtime-bridge.js"
+import {
+  VFS_CELL_BYTES,
+  VFS_LANE_BYTES,
+  VFS_SLOT_TABLE_BYTES,
+  type VfsIdentity,
+} from "../vfs/runtime-bridge.js"
 import { eventNotifyCapacity } from "../vfs/transport/lane-layout.js"
 import { KernelRequestType } from "../vfs/worker/protocol.js"
 import { VfsWorkerHostClient } from "../vfs/worker/host-client.js"
@@ -252,20 +257,66 @@ test("a provisional guest stop after kernel disposal releases the detached image
   expect(ledger.snapshot().debtBytes).toBe(after.debtBytes)
 })
 
-test("a refused detach rejects, and its memory returns once the kernel has stopped", async () => {
-  const { fs, initial, ledger } = await fixture()
-  const { debtBytes } = ledger.snapshot()
-  const lane = ledger.charge("filesystem-root", initial.sab)!
-  const refusal = spyOn(VfsWorkerHostClient.prototype, "detachSleepContext")
+async function refuseOnce(
+  request: "detachSleepContext" | "rollbackWakeLane",
+  run: () => Promise<unknown>,
+): Promise<void> {
+  const refusal = spyOn(VfsWorkerHostClient.prototype, request)
   refusal.mockRejectedValueOnce(new Error("injected refusal"))
   try {
-    await expect(detachSleepContext(initial, true)).rejects.toThrow("injected refusal")
+    await expect(run()).rejects.toThrow("injected refusal")
   } finally {
     refusal.mockRestore()
   }
-  expect(lane.charged).toBe(true)
-  expect(ledger.snapshot().debtBytes).toBe(debtBytes)
-  await fs.dispose()
-  expect(lane.charged).toBe(false)
-  expect(ledger.snapshot().debtBytes).toBe(debtBytes)
-})
+}
+
+/** Refuses the page's request to take a lane back, and returns the identity that held it. */
+const refusals = {
+  detach: async (initial: VfsIdentity) => {
+    await refuseOnce("detachSleepContext", () => detachSleepContext(initial, true))
+    return initial
+  },
+  rollback: async (initial: VfsIdentity) => {
+    const wake = await attachWakeLane(await detachSleepContext(initial, true), 1)
+    await refuseOnce("rollbackWakeLane", () => wake.rollback(true))
+    return wake.identity
+  },
+}
+
+for (const [name, refuse] of Object.entries(refusals)) {
+  test(`a refused ${name} returns its memory once the kernel has stopped`, async () => {
+    const { fs, initial, ledger } = await fixture()
+    const { debtBytes } = ledger.snapshot()
+    const lane = ledger.charge("filesystem-root", (await refuse(initial)).sab)!
+    expect(lane.charged).toBe(true)
+    expect(ledger.snapshot().debtBytes).toBe(debtBytes)
+    await fs.dispose()
+    expect(lane.charged).toBe(false)
+    expect(ledger.snapshot().debtBytes).toBe(debtBytes)
+  })
+
+  test(`a refused ${name} returns its memory when its program exits`, async () => {
+    const { fs, initial, ledger } = await fixture()
+    const refused = await refuse(initial)
+    const dropOwner = fs[retainOwnerSlots](refused.contextKey)
+    const lane = ledger.charge("filesystem-root", refused.sab)!
+    const table = ledger.charge("filesystem-slot-table", refused.slotTable)!
+    expect(lane.pooled).toBe(false)
+    await fs.exitSpawned(refused.contextKey)
+    await fs.drain()
+    expect(lane.pooled).toBe(true)
+    expect(table.pooled).toBe(false)
+    dropOwner(true)
+    expect(table.pooled).toBe(true)
+  })
+
+  test(`a refused ${name} keeps a custom kernel's mapping out of the spares`, async () => {
+    const { fs, initial, ledger } = await fixture(true)
+    const refused = await refuse(initial)
+    const lane = ledger.charge("filesystem-root", refused.sab)!
+    await fs.exitSpawned(refused.contextKey)
+    await fs.drain()
+    expect(lane.charged).toBe(true)
+    expect(lane.pooled).toBe(false)
+  })
+}
