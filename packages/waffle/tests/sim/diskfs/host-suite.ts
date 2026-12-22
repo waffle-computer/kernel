@@ -105,6 +105,8 @@ async function end(
   let changing: Promise<unknown> | undefined
   if (ending === Ending.BUSY) {
     disk.heal()
+    // Steady changes do not hurry a save that failed before them.
+    await rest(world, SAVED_WITHIN_MS)
     changing = world.call(page, "change steadily", (program) => program.changeSteadily(BUSY_MS))
     // A crash may end them before anyone waits for them.
     changing.catch(() => undefined)

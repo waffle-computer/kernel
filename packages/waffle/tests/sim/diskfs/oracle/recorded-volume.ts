@@ -264,10 +264,14 @@ export class RecordedVolume {
     }
   }
 
-  /** A request that is refused, with nothing else going on, takes no space. */
+  /**
+   * A request that is refused, with nothing else going on, takes no space. While a failed save waits
+   * for its next attempt, each request may first give the unsaved blocks other places, so the count
+   * says nothing then.
+   */
   private async ask<T>(call: () => Promise<T>): Promise<T> {
     const { driver } = this
-    const isAlone = this.running === 0
+    const isAlone = this.running === 0 && !driver.awaitsRetry
     const number = ++this.started
     const used = blocksInUse(driver)
     const commit = driver.currentCommitSequence
