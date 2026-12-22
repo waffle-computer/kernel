@@ -79,7 +79,7 @@ test(
       shell.send(Ask.FILE)
       await eventually(() => slots.quotaErrors.length, 1)
       expect(slots.quotaErrors).toEqual([PREVIEW1])
-      shell.command.kill()
+      void shell.command.kill()
       expect((await shell.command.result).exit).toMatchObject({
         kind: ProcessExitKind.SIGNALED,
         code: Signal.SIGKILL,
