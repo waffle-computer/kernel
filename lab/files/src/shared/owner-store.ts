@@ -1,5 +1,5 @@
 import { DirSink, Errno, Stat, Store } from "../store.ts"
-import { Head, Layout, PAGE } from "./layout.ts"
+import { Head, Layout, MAX_WORKERS, PAGE } from "./layout.ts"
 import { SharedStore } from "./shared-store.ts"
 
 /** A program's lane: control words, then a ring of messages it posts and the owner applies in order. */
@@ -16,6 +16,9 @@ const HEAD_WORDS = 9
 const PIECE = 1 << 16
 const CLIENT_SPINS = 2000
 
+/** The owner Worker takes the lock with a program's number, so the program's own reads need another one. */
+const READERS_FROM = MAX_WORKERS / 2
+
 /**
  * Option 2, a program's side. It reads the shared state itself. Changes go to the one Worker that owns the
  * state: those whose answer matters (`open`, `rename`) wait for it, those that cannot fail are only posted.
@@ -31,7 +34,7 @@ export class OwnerStore implements Store {
   posts = 0
 
   constructor(memory: SharedArrayBuffer, private readonly at: Layout, owner: number, lane: SharedArrayBuffer, bell: SharedArrayBuffer) {
-    this.state = new SharedStore(memory, at, owner)
+    this.state = new SharedStore(memory, at, owner, READERS_FROM + owner)
     this.control = new Int32Array(lane, 0, Lane.WORDS)
     this.words = new Int32Array(lane, Lane.WORDS * 4)
     this.bytes = new Uint8Array(lane, Lane.WORDS * 4)

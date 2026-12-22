@@ -59,12 +59,14 @@ export class SharedStore implements Store {
   constructor(
     readonly memory: SharedArrayBuffer,
     readonly at: Layout,
+    /** Whose handles these are, and by default the number that stands in the lock. */
     readonly owner: number,
+    lockAs = owner,
   ) {
     this.w = new Int32Array(memory)
     this.f = new Float64Array(memory)
     this.bytes = new Uint8Array(memory)
-    this.lock = new SharedLock(this.w, owner)
+    this.lock = new SharedLock(this.w, lockAs)
     this.durable = this.w[Head.DURABLE] === 1
   }
 
