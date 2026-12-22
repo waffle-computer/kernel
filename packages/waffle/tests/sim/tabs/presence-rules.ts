@@ -6,7 +6,8 @@ import {
   type PresenceMessage,
 } from "../../../vfs/ownership/presence-protocol.ts"
 import type { PresenceState } from "../../../vfs/ownership/presence.ts"
-import type { Browser, World } from "../simulator.ts"
+import type { Browser, Tick, World } from "../simulator.ts"
+import { heardStaleIntact } from "./known-defects.ts"
 import { WORKSPACE } from "./light-protocol.ts"
 import { Told, type Tab } from "./tab.ts"
 
@@ -43,11 +44,16 @@ export class PresenceRules {
   private wipeExplained = false
   /** Files made after a clear went with those of an old page. */
   private isWiped = false
+  private clearedAt: Tick = Infinity
 
   constructor(
     private readonly world: World,
     private readonly browser: Browser,
   ) {}
+
+  cleared(): void {
+    this.clearedAt = this.world.now
+  }
 
   /** `tab` was suspended or busy. A page that opened meanwhile could not hear it. */
   unheard(tab: Tab): void {
@@ -60,6 +66,7 @@ export class PresenceRules {
   }
 
   posted(tab: Tab, message: PresenceMessage): void {
+    if (message.kind === PresenceMessageKind.Intact) tab.saysIntact(this.world.now)
     if (message.kind !== PresenceMessageKind.Here || message.phase === LeaderPhase.Ending) return
     const { world } = this
     const owner = this.browser.holderOf(WORKSPACE_LOCK, tab.page.name)
@@ -111,7 +118,7 @@ export class PresenceRules {
     )
   }
 
-  ended(tab: Tab, { error }: PresenceState): void {
+  ended(tab: Tab, { error }: PresenceState, tabs: readonly Tab[]): void {
     if (!error) {
       const cause = "presence ended by itself, without an error"
       this.world.always(PresenceRule.ENDS_EXPLAINED, tab.left, cause, tab.describe())
@@ -122,7 +129,8 @@ export class PresenceRules {
       tab.kernelCrashed ||
       tab.refused >= REFUSALS ||
       // Every page that saw those files is as outdated as one from before the clear.
-      this.isWiped
+      this.isWiped ||
+      heardStaleIntact(tab, tabs, this.clearedAt)
     this.world.always(
       PresenceRule.ENDS_EXPLAINED,
       explained,

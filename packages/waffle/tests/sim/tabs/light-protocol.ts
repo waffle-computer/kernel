@@ -41,6 +41,8 @@ export const KernelStep = {
   MOUNT: "mount",
   COMMIT: "commit",
   DETACH: "detach",
+  /** Storage is gone, and the page has not been told. */
+  REPORT: "report",
   REOPEN: "reopen",
 } as const
 export type KernelStep = (typeof KernelStep)[keyof typeof KernelStep]

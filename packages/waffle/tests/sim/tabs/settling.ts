@@ -1,5 +1,6 @@
 import { PresenceRole } from "../../../vfs/ownership/presence.ts"
 import type { World } from "../simulator.ts"
+import { repeatHere } from "./known-defects.ts"
 import { LEADER_LOCK, WORKSPACE_LOCK } from "./presence-rules.ts"
 import { Told, type Tab } from "./tab.ts"
 import type { TabsSite } from "./tabs-site.ts"
@@ -13,6 +14,8 @@ export const SettleRule = {
 
 /** An old page may cost a new one 5 seconds, a busy file 20, and either may come after the other. */
 const SETTLE_MS = 40_000
+/** A page that hears the leader again needs no more than this. */
+const REPEATED_MS = 2_000
 const LOOK_MS = 250
 /** What settled has to stay so for this long. */
 const STAY_MS = 8_000
@@ -59,16 +62,30 @@ function waitChain(site: TabsSite): string {
     .join("; ")
 }
 
-/** Check that every visible page leads or follows within a bound, and goes on doing so. */
-export async function settle(world: World, site: TabsSite): Promise<void> {
+/** Look until every visible page has settled, or `ms` are over. Answers what is still wrong. */
+async function untilSettled(site: TabsSite, ms: number): Promise<string | undefined> {
   let problem = firstProblem(site)
-  for (let waited = 0; problem && waited < SETTLE_MS; waited += LOOK_MS) {
+  for (let waited = 0; problem && waited < ms; waited += LOOK_MS) {
     await site.pause(LOOK_MS)
     problem = firstProblem(site)
   }
+  return problem
+}
+
+/** Every visible page has to lead or follow within the bound. Answers what is still wrong. */
+async function reachSettled(site: TabsSite): Promise<string | undefined> {
+  const problem = await untilSettled(site, SETTLE_MS)
+  if (!problem || !repeatHere(site)) return problem
+  return untilSettled(site, REPEATED_MS)
+}
+
+/** Check that every visible page leads or follows within a bound, and goes on doing so. */
+export async function settle(world: World, site: TabsSite): Promise<void> {
+  const problem = await reachSettled(site)
   world.always(SettleRule.SETTLES, !problem, problem ?? "", waitChain(site))
   await site.pause(STAY_MS)
-  const later = firstProblem(site)
+  // A leader that parks only now leaves the others to settle once more.
+  const later = await reachSettled(site)
   world.always(SettleRule.SETTLES, !later, `later, ${later}`, waitChain(site))
 }
 

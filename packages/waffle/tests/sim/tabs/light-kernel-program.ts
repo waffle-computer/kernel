@@ -125,6 +125,7 @@ class LightKernel {
     this.parkedWith = this.files.stamp()
     await pause(this.files.pace(KernelStep.DETACH))
     this.letGo()
+    await pause(this.files.pace(KernelStep.REPORT))
     return true
   }
 

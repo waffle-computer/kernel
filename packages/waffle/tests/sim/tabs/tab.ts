@@ -1,6 +1,6 @@
 import type { StorageParkPolicy } from "../../../vfs/ownership/page-lifecycle.ts"
 import { PresenceRole, type PresenceState } from "../../../vfs/ownership/presence.ts"
-import type { Actor } from "../simulator.ts"
+import type { Actor, Tick } from "../simulator.ts"
 import type * as pageProgram from "./page-program.ts"
 import type { ReachedFiles } from "./workspace-files.ts"
 
@@ -43,6 +43,7 @@ export class Tab {
   private refusedInARow = 0
   private runtime: TabKernel | undefined
   private crashed = false
+  private intactAt: Tick = -Infinity
 
   constructor(
     readonly page: Actor<typeof pageProgram>,
@@ -118,6 +119,15 @@ export class Tab {
 
   get kernelCrashed(): boolean {
     return this.crashed
+  }
+
+  /** When the page last told the others that its storage is intact. */
+  get lastIntact(): Tick {
+    return this.intactAt
+  }
+
+  saysIntact(now: Tick): void {
+    this.intactAt = now
   }
 
   joined(id: string): void {

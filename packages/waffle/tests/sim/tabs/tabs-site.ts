@@ -32,6 +32,7 @@ const PACES: Readonly<Record<KernelStep, readonly number[]>> = {
   [KernelStep.MOUNT]: [0, 5, 400],
   [KernelStep.COMMIT]: [0, 5, 400],
   [KernelStep.DETACH]: [0, 5, 60],
+  [KernelStep.REPORT]: [0, 5, 60],
   [KernelStep.REOPEN]: [0, 5, 60],
 }
 /** How long a stopped Worker goes on, and how long the browser takes to free its files after. */
@@ -210,6 +211,14 @@ export class TabsSite {
     if (tab.alive) this.world.thaw(tab.page as Actor)
   }
 
+  /**
+   * WebKit turns down some of the page's next requests for the leader lock. The other engines never
+   * do, and in Chromium a leader without its lock cannot warn pages opened after a clear.
+   */
+  refuseLeaderLock(tab: Tab, times: number): void {
+    if (this.engine === Engine.WEBKIT) tab.refuse(times)
+  }
+
   focus(tab: Tab): void {
     this.browser.tellPage(tab.page as Actor, (page) => page.focus())
   }
@@ -228,6 +237,7 @@ export class TabsSite {
 
   clearSiteData(): void {
     this.browser.clearSiteData()
+    this.rules.cleared()
     // Firefox and WebKit can clear a site's files and leave its `localStorage`.
     const isMarkCleared = this.engine === Engine.CHROMIUM || this.world.pick("clear mark", 2) === 0
     if (isMarkCleared) this.browser.origin.localStorage.clear()
@@ -311,7 +321,7 @@ export class TabsSite {
   private changed(tab: Tab, state: PresenceState): void {
     tab.changed(state)
     this.world.note({ tab: tab.page.name, role: state.role, wait: state.wait })
-    if (state.role === PresenceRole.Ended) this.rules.ended(tab, state)
+    if (state.role === PresenceRole.Ended) this.rules.ended(tab, state, this.tabs)
   }
 
   private one(stream: string, values: readonly number[]): number {
