@@ -349,18 +349,21 @@ test(
   HANG_MS,
 )
 
+const boundedMemory = (budgetBytes = AMPLE_BUDGET_BYTES) =>
+  declareSharedMemoryPlatform({
+    kind: "bounded",
+    budgetBytes: byteCount(budgetBytes),
+    counts: { fixedBuffer: true, sharedMemory: true, privateMemory: true },
+  })
+
 /** The page's broker state, the owner service and the filesystem kernel, all in this realm. */
-function inspectable(budgetBytes = AMPLE_BUDGET_BYTES) {
+function inspectable(budgetBytes?: number) {
   const owners: InProcessOwnerWorker[] = []
   const kernels: KernelWorkerFake[] = []
   const brokers: BrowserProcessBroker[] = []
   const Kernel = kernelWorkerClass()
   const options = {
-    sharedMemory: declareSharedMemoryPlatform({
-      kind: "bounded",
-      budgetBytes: byteCount(budgetBytes),
-      counts: { fixedBuffer: true, sharedMemory: true, privateMemory: true },
-    }),
+    sharedMemory: boundedMemory(budgetBytes),
     workers: {
       fs: runtimeKernelWorker(() => {
         const kernel = new Kernel()
@@ -388,7 +391,7 @@ function inspectable(budgetBytes = AMPLE_BUDGET_BYTES) {
   return { options, entries }
 }
 
-const LEAK_PATHS: Readonly<Record<string, Start>> = {
+const FAILING_PATHS: Readonly<Record<string, Start>> = {
   "a missing file": missing,
   "a file without execute permission": { executable: "/bin/plain", statuses: [EACCES] },
   "a file that is not a program": { executable: "/bin/damaged", statuses: [ENOEXEC] },
@@ -402,7 +405,31 @@ const LEAK_PATHS: Readonly<Record<string, Start>> = {
     statuses: [-ECANCELED, SUCCESS],
     kill: true,
   },
+}
+const LEAK_PATHS: Readonly<Record<string, Start>> = {
+  ...FAILING_PATHS,
   "a successful start": { executable: PROGRAM, statuses: [SUCCESS] },
+}
+
+/** What `count` counts gains, after a first round, over two more rounds of starts. */
+async function gainedByStarts(
+  start: Start,
+  options: Parameters<typeof program.start>[1],
+  count: (runtime: Runtime) => Record<string, number>,
+): Promise<Record<string, number>> {
+  const round = startMany(ROUND_STARTS)
+  const main = `${round} ${pause(1)} ${round} ${round} ${pause(2)} ${finalStart}`
+  const { workers, command, runtime } = await launch(start, main, options, addUnrunnable)
+  await paused(workers, 1)
+  const before = await settledEntries(() => count(runtime))
+  workers.signal(RESUME, 1)
+  await paused(workers, 2)
+  expect(workers.word(answer(Answer.LAST_STATUS))).toBeOneOf(Array.from(start.statuses))
+  expect(workers.word(answer(Answer.UNEXPECTED))).toBe(0)
+  const gained = growth(before, await settledEntries(() => count(runtime)))
+  workers.signal(RESUME, 2)
+  expect(await answers(workers, command)).toEqual(EXPECTED)
+  return gained
 }
 
 for (const [name, start] of Object.entries(LEAK_PATHS))
@@ -410,24 +437,27 @@ for (const [name, start] of Object.entries(LEAK_PATHS))
     `${name} leaves nothing behind`,
     async () => {
       const { options, entries } = inspectable(start.budgetBytes)
-      const round = startMany(ROUND_STARTS)
-      const main = `${round} ${pause(1)} ${round} ${round} ${pause(2)} ${finalStart}`
-      const { workers, command, runtime } = await launch(start, main, options, addUnrunnable)
-      await paused(workers, 1)
-      const before = await settledEntries(entries)
-      const charged = () => {
-        const { reservedBytes, awaitingReleaseBytes } = runtime.sharedMemory.snapshot()
-        return reservedBytes - awaitingReleaseBytes
-      }
-      const chargedBefore = charged()
-      workers.signal(RESUME, 1)
-      await paused(workers, 2)
-      expect(workers.word(answer(Answer.LAST_STATUS))).toBeOneOf(Array.from(start.statuses))
-      expect(workers.word(answer(Answer.UNEXPECTED))).toBe(0)
-      expect(growth(before, await settledEntries(entries))).toEqual({})
-      expect(charged()).toBe(chargedBefore)
-      workers.signal(RESUME, 2)
-      expect(await answers(workers, command)).toEqual(EXPECTED)
+      expect(await gainedByStarts(start, options, entries)).toEqual({})
+    },
+    HANG_MS,
+  )
+
+/** How many buffers and memories the page's ledger still holds, by what they are for. */
+function heldCharges(runtime: Runtime): Record<string, number> {
+  const held: Record<string, number> = {}
+  for (const { label } of runtime.sharedMemory.snapshot().holders)
+    held[label] = (held[label] ?? 0) + 1
+  return held
+}
+
+// A program that did start keeps one 12-byte notification state charged until the page's shared
+// relay Worker stops, so this holds for failed starts only.
+for (const [name, start] of Object.entries(FAILING_PATHS))
+  test(
+    `${name} gives back its shared memory`,
+    async () => {
+      const options = { sharedMemory: boundedMemory(start.budgetBytes) }
+      expect(await gainedByStarts(start, options, heldCharges)).toEqual({})
     },
     HANG_MS,
   )
