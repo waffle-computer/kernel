@@ -2,7 +2,12 @@ import { afterEach, expect, test } from "bun:test"
 import type { FakeOpfsDirectory } from "../../../tools/waffle-sim/origin/opfs.ts"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import { WorkerLifetimeType } from "../core/worker-exit-lock.js"
-import { DISKFS_OPFS_ROOT, WORKSPACE_CATALOG_DIR } from "../vfs/diskfs/opfs-layout.js"
+import {
+  DISKFS_OPFS_ROOT,
+  WORKSPACE_CATALOG_DIR,
+  workspaceCatalogSlotName,
+} from "../vfs/diskfs/opfs-layout.js"
+import { WORKSPACE_CATALOG_LOCK_NAME } from "../vfs/diskfs/workspace-catalog.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
 import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
@@ -248,6 +253,23 @@ for (const [what, request] of Object.entries(FIRST_LOCKS))
     expectUntouched(storage)
     expect(storage.locks.held(LOCK)).toBe(false)
   })
+
+test("a start from before a clear never calls a new page's unfinished catalog damaged", async () => {
+  const storage = withBrowserStorage()
+  const worker = kernelWorker()
+  worker.postMessage(FIRST_LOCKS["exit lock"](true))
+  storage.opfs.clearBucket()
+  // A page opened since is writing its first catalog, under a lock the old kernel cannot see.
+  storage.opfs.addDirectory(WORKSPACE_CATALOG_DIR)
+  const catalog = storage.opfs.peekDirectory(WORKSPACE_CATALOG_DIR)!
+  const torn = new Uint8Array([1, 2, 3])
+  for (const slot of [0, 1] as const) catalog.setFile(workspaceCatalogSlotName(slot), torn)
+  const { fs, losses } = openFilesystem(worker, "opfs")
+  expect(await rejection(fs.ready())).toBeInstanceOf(VfsOwnerLostError)
+  expect(reasons(losses)).toEqual([OwnerLossReason.StorageLost])
+  expect(storage.locks.requested).not.toContain(WORKSPACE_CATALOG_LOCK_NAME)
+  expect(storage.openedSyncHandles).toEqual([])
+})
 
 for (const [what, request] of Object.entries(FIRST_LOCKS))
   test(`a kernel that mounts a disk takes no ${what} until the browser named the site's root`, async () => {

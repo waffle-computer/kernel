@@ -208,6 +208,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
     NEED_BROWSER_WASI_SDK: "false",
     PROGRAM_SDK: "false",
     SITE_SELECTED: "false",
+    SIMULATOR: "false",
   }
   const allTrueFlags = Object.fromEntries(Object.keys(allFalseFlags).map((key) => [key, "true"]))
   const runGate = (overrides: Record<string, string>, baseFlags = allTrueFlags) =>
@@ -469,6 +470,7 @@ function runCentralSelect(env: Record<string, string>): Record<string, string> {
         P_GIT_WASI: "false",
         P_PYTHON_BROWSER: "false",
         P_SITE: "false",
+        P_SIMULATOR: "false",
         ...env,
       },
     })
@@ -602,6 +604,7 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
       "need_browser_wasi_sdk",
       "program_sdk",
       "site",
+      "simulator",
     ])
       expect(all[key], `${JSON.stringify(fallbackEnv)}: ${key}`).toBe("true")
   }
@@ -1775,6 +1778,10 @@ test("tool and script test suites have disjoint, complete CI homes", () => {
   const coreToolTests = extractTestFiles(String(rootScripts["test:tools"]))
   expect(coreToolTests).toContain("tools/node-scripts.test.ts")
 
+  const simulatorStep = coreSteps.find((step) => step.run === "bun run test:sim")
+  expect(simulatorStep?.if).toBe("needs.artifacts.outputs.simulator == 'true'")
+  const simulatorTests = extractTestFiles(String(rootScripts["test:sim"]))
+
   const sdkStep = programSmokeSteps.find((step) => step.run === "bun run test:program-sdk")
   expect(sdkStep).toBeDefined()
   const programSdkTests = extractTestFiles(String(rootScripts["test:program-sdk"]))
@@ -1792,6 +1799,7 @@ test("tool and script test suites have disjoint, complete CI homes", () => {
   const buckets: readonly [string, readonly string[]][] = [
     ["core:test:ci", coreCiImports],
     ["core:test:tools", coreToolTests],
+    ["core:test:sim", simulatorTests],
     ["program-smoke", programSdkTests],
     ["wafflify", wafflifyTests],
     ["rust-sdk:test:rust-sdk", RUST_SDK_SUITES],
@@ -1806,9 +1814,9 @@ test("tool and script test suites have disjoint, complete CI homes", () => {
       owners.set(file, bucket)
     }
   }
-  const trackedTests = ["tools", "scripts"].flatMap((dir) =>
-    Array.from(new Glob(`${dir}/**/*.test.ts`).scanSync({ cwd: repositoryRoot })),
-  )
+  const trackedTests = ["tools", "scripts"]
+    .flatMap((dir) => Array.from(new Glob(`${dir}/**/*.test.ts`).scanSync({ cwd: repositoryRoot })))
+    .filter((file) => !file.includes("/node_modules/"))
   expect(Array.from(owners.keys()).toSorted()).toEqual(trackedTests.toSorted())
 })
 
@@ -2176,6 +2184,26 @@ test("browser suite steps keep their scratch under the runner's temp directory",
   expect(reads("bun run \\\n  test:browser")).toEqual(["STORAGE_SCRATCH_ROOT"])
   expect(reads("bun test:browser")).toEqual(["STORAGE_SCRATCH_ROOT"])
   expect(reads("bun install --frozen-lockfile && bun test tests/vfs.test.ts")).toEqual([])
+})
+
+test("the simulator runs in the Core job when it, or code it runs, changes", () => {
+  for (const path of [
+    "tools/waffle-sim/world.ts",
+    "tools/waffle-sim/bun.lock",
+    "packages/waffle/tests/sim/main.ts",
+    "packages/waffle/tests/sim/diskfs/oracle/checker.ts",
+    "packages/waffle/vfs/diskfs/engine.ts",
+    "packages/waffle/testing/memory-disks.ts",
+    "package.json",
+    ".github/workflows/ci.yml",
+  ])
+    expect(selected("simulator", path), path).toBe(true)
+  for (const path of ["README.md", "docs/storage.md", "site/package.json", "tools/tar-gz.ts"])
+    expect(selected("simulator", path), path).toBe(false)
+  expect(runCentralSelect({}).simulator).toBe("false")
+  expect(runCentralSelect({ P_SIMULATOR: "true" }).simulator).toBe("true")
+  expect(runCentralSelect({ P_SIMULATOR: "" }).simulator).toBe("true")
+  expect(record(sharedArtifacts.outputs).simulator).toBe("${{ steps.select.outputs.simulator }}")
 })
 
 test("every path filter is read by the CI selection", () => {

@@ -86,7 +86,7 @@ export function launchFixture(load = loadPageCode) {
     try {
       launch()
     } catch (error) {
-      return launchRoom.get(error as object)!
+      return launchRoom.get(error as object)!.settled
     }
     throw new Error("Expected the launch to need a reservation")
   }

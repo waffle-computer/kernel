@@ -1,5 +1,5 @@
 import type { ExtentDisk } from "../diskfs/disk.js"
-import { admitOnly, type LockRoot } from "../diskfs/lock-root.js"
+import type { LockRoot } from "../diskfs/lock-root.js"
 import type { RootAdmission } from "../diskfs/opfs-layout.js"
 import { pageOpfsControl, type OpfsExtentDisk } from "../diskfs/opfs-disk.js"
 import { abortError, raceAbort } from "../diskfs/opfs-probe.js"
@@ -59,9 +59,10 @@ interface CheckedDiskTarget extends DiskTarget {
 async function diskTarget(
   workspace: string,
   spec: KernelWorkerMountConfig,
-  admit?: RootAdmission,
+  admit: RootAdmission | undefined,
+  cancelled: AbortSignal,
 ): Promise<CheckedDiskTarget> {
-  const entry = await readCatalogEntry(workspace, admit)
+  const entry = await readCatalogEntry(workspace, admit, cancelled)
   const row = entry?.row
   if (row?.state === CatalogRowState.DELETING || row?.state === CatalogRowState.DELETED) {
     throw new VfsErrnoError(Errno.ENOENT, `Workspace ${workspace} was removed`)
@@ -97,8 +98,12 @@ async function diskTarget(
  * recheck or failed publication recovery releases the lock. `onLockWait` runs once if the mount
  * has to wait for another owner to release the lock.
  *
- * The reads under the lock also refuse one from before a clear of the site's data, by the root in
- * `lockRoot`. Without it, as for a volume that takes its lock again, only the volume's `OPEN` does.
+ * The kernel's own catalog reads also refuse a mount from before a clear of the site's data, by the
+ * root in `lockRoot`. Under the lock that keeps the mount off the new files. Before, it keeps it from
+ * taking a catalog that a new page is just making for a damaged one: the two may not share the
+ * catalog lock. Without `lockRoot`, as for a volume that takes its lock again, only the volume's
+ * `OPEN` refuses. The page's read for `completePublication` has no root to compare. A clear right then
+ * fails the mount with `ENOENT` or `EIO`, which does not say that the page needs a reload.
  */
 export async function lockEligibleDisk(
   workspace: string,
@@ -109,13 +114,12 @@ export async function lockEligibleDisk(
   onLockWait?: () => void,
   lockRoot?: LockRoot,
 ): Promise<{ readonly target: DiskTarget; readonly unlockDisk: (() => void) | undefined }> {
-  await raceAbort(diskTarget(workspace, spec), cancelled, "Diskfs open cancelled")
-  const noted = lockRoot && (await raceAbort(lockRoot.noted(), cancelled, "Diskfs open cancelled"))
-  const admit = noted && admitOnly(noted)
+  const admit = lockRoot?.admit
+  await raceAbort(diskTarget(workspace, spec, admit, cancelled), cancelled, "Diskfs open cancelled")
   const unlockDisk = await lockWorkspaceDisk(workspace, config, cancelled, onLockWait)
   try {
     let target = await raceAbort(
-      diskTarget(workspace, spec, admit),
+      diskTarget(workspace, spec, admit, cancelled),
       cancelled,
       "Diskfs open cancelled",
     )
@@ -129,7 +133,7 @@ export async function lockEligibleDisk(
       }
       await raceAbort(completePublication(workspace), cancelled, "Diskfs open cancelled")
       target = await raceAbort(
-        diskTarget(workspace, spec, admit),
+        diskTarget(workspace, spec, admit, cancelled),
         cancelled,
         "Diskfs open cancelled",
       )

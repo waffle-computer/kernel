@@ -41,7 +41,11 @@ export class RuntimeQuotaHarness {
   slotCap = Number.POSITIVE_INFINITY
   holdTerminatedSpares = false
   holdAllTerminated = false
+  /** Withholds the exit of the terminated Workers it accepts. */
+  holdTerminated: (entry: TrackedRealWorker) => boolean = () => false
   terminateFailure: ((entry: TrackedRealWorker) => Error | undefined) | undefined
+  /** Runs before a Worker gets a message, which is lost if the Worker exits here. */
+  onPost: ((entry: TrackedRealWorker, message: unknown) => void) | undefined
   private nextClient = 1
 
   countedWorkers(name?: string): TrackedRealWorker[] {
@@ -56,6 +60,17 @@ export class RuntimeQuotaHarness {
     for (const entry of this.tracked) {
       if (entry.terminated && !entry.exited) entry.completePhysicalExit()
     }
+  }
+
+  /** Ends every interference, so that the page can close. */
+  releaseAll(): void {
+    this.onPost = undefined
+    this.terminateFailure = undefined
+    this.slotCap = Number.POSITIVE_INFINITY
+    this.holdAllTerminated = false
+    this.holdTerminatedSpares = false
+    this.holdTerminated = () => false
+    this.releaseAllHeldExits()
   }
 
   allocateClientId(name: string): string {
@@ -147,6 +162,7 @@ function installQuotaWorker(harness: RuntimeQuotaHarness): () => void {
           return
         }
         entry.posted.push(message)
+        harness.onPost?.(entry, message)
         if (isMainPreloadMessage(message)) {
           this.#mainSpare = true
           if (message.lifetime && !this.#arm) {
@@ -171,7 +187,9 @@ function installQuotaWorker(harness: RuntimeQuotaHarness): () => void {
         if (refusal) throw refusal
         entry.terminated = true
         const shouldHold =
-          harness.holdAllTerminated || (harness.holdTerminatedSpares && this.#mainSpare)
+          harness.holdAllTerminated ||
+          harness.holdTerminated(entry) ||
+          (harness.holdTerminatedSpares && this.#mainSpare)
         if (shouldHold) return
         this.#finishExit()
       }

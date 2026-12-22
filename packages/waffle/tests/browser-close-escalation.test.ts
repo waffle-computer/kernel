@@ -6,7 +6,6 @@ import { chromium, firefox, webkit, type BrowserContext } from "playwright"
 import { closeWithinLimit } from "./browser-close.ts"
 import {
   describeProcesses,
-  inExit,
   launchTracked,
   LaunchedBrowserProcesses,
   leaderAt,
@@ -21,19 +20,28 @@ import {
 } from "../testing/browser-processes.ts"
 import {
   closeBrowserResources,
-  fencedOrphanWait,
+  fencedExitWait,
   stopBrowserResource,
   type BrowserResourceOwner,
-  type OrphanWait,
+  type ExitWait,
 } from "../testing/process-recycling-browser-runner-control.ts"
 import { navigateTestPage } from "../testing/browser-navigation.ts"
 import { BrowserRunnerLifecycle } from "../testing/browser-runner-lifecycle.ts"
 import { ESRCH, ProcessHandle } from "../testing/pidfd.ts"
-import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
+import { exitingAmong, inExit, type ProcReader } from "../testing/process-exit.ts"
+import { ThreadHold } from "./support/thread-hold.ts"
+import { testCap } from "./subprocess-caps.ts"
 
 const linuxTest = process.platform === "linux" ? test : test.skip
 /** How long a fixture waits for its processes to start or stop. */
 const FIXTURE_MS = 10_000
+/**
+ * How long a SIGKILLed process gets to be gone. The kernel ends its threads in its own time, which
+ * takes seconds on a loaded host, so this only catches a hang.
+ */
+const KILLED_MS = 45_000
+/** The cap for a test that waits for a killed browser to be gone. */
+const KILLED_BROWSER_TEST_MS = testCap(2, KILLED_MS)
 
 function stat(pid: number): { state: string; parent: number } | undefined {
   try {
@@ -60,10 +68,11 @@ function threadStats(pid: number): (string | undefined)[] {
 async function eventually(
   condition: () => boolean | Promise<boolean>,
   what: string,
+  capMs = FIXTURE_MS,
 ): Promise<void> {
-  const deadline = performance.now() + FIXTURE_MS
+  const deadline = performance.now() + capMs
   while (!(await condition())) {
-    if (performance.now() >= deadline) throw new Error(`${what} within ${FIXTURE_MS} ms`)
+    if (performance.now() >= deadline) throw new Error(`${what} within ${capMs} ms`)
     await Bun.sleep(10)
   }
 }
@@ -77,11 +86,11 @@ async function waitForFile(path: string): Promise<string> {
   return text
 }
 
-/** Settles `operation` within the fixture bound; a rejection is expected after a kill. */
+/** Settles `operation` once its browser is gone; a rejection is expected after a kill. */
 async function settledWithin(operation: Promise<unknown>, what: string): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${what} did not settle`)), FIXTURE_MS)
+    timer = setTimeout(() => reject(new Error(`${what} did not settle`)), KILLED_MS)
   })
   try {
     await Promise.race([operation.catch(() => {}), late])
@@ -116,11 +125,15 @@ async function guarded(
 /** Waits for the signalled processes to exit, then releases their handles. */
 async function confirmGone(signalled: Signalled, what: string): Promise<void> {
   try {
-    await eventually(async () => (await signalled.remaining()).length === 0, what)
+    await eventually(async () => (await signalled.remaining()).length === 0, what, KILLED_MS)
   } finally {
     signalled.release()
   }
 }
+
+/** Waits for the held thread to die, then lets its process finish exiting. */
+const threadCollected = (hold: ThreadHold): Promise<void> =>
+  eventually(() => hold.release(), "the held thread did not die")
 
 const idle = "setInterval(() => {}, 1000)"
 
@@ -215,7 +228,12 @@ ${then}`
       () => this.#holdChildren(),
       () => this.#killHelpers(),
       () => this.leader.kill("SIGKILL"),
-      () => eventually(() => this.exited && !this.helperRunning(), "fake browser did not stop"),
+      () =>
+        eventually(
+          () => this.exited && !this.helperRunning(),
+          "fake browser did not stop",
+          KILLED_MS,
+        ),
       () => this.#release(),
     ]
   }
@@ -350,7 +368,7 @@ describe("browser close escalation", () => {
         expect(output).toContain("SIGKILL stopped ")
       }, fake.cleanups())
     },
-    SUBPROCESS_TEST_MS,
+    KILLED_BROWSER_TEST_MS,
   )
 
   linuxTest(
@@ -367,7 +385,44 @@ describe("browser close escalation", () => {
         expect(printed()).toContain("its processes had already exited, so none was signalled")
       }, fake.cleanups())
     },
-    SUBPROCESS_TEST_MS,
+    KILLED_BROWSER_TEST_MS,
+  )
+
+  linuxTest(
+    "a killed browser whose last thread has yet to be released is waited for, not failed",
+    async () => {
+      const fake = new FakeBrowser(root, new LaunchedBrowserProcesses())
+      let hold: ThreadHold | undefined
+      // An unreleased hold pins its process, so the PID is still ours to kill.
+      const endHold = async (): Promise<void> => {
+        const held = hold
+        if (!held || held.release()) return
+        process.kill(held.pid, "SIGKILL")
+        await threadCollected(held)
+      }
+      await guarded(async () => {
+        const helper = await fake.ready()
+        const held = await ThreadHold.any(helper)
+        hold = held
+        const owner = hungOwner(fake.tree)
+        const stopping = stopBrowserResource(new Set([owner]), owner, 50, {
+          killMs: 100,
+          exitingMs: 60_000,
+        })
+        const extended = (): boolean =>
+          printed().includes("are already exiting 100 ms after SIGKILL")
+        await Promise.race([stopping, eventually(extended, "the wait was not extended")])
+        // The process runs nothing more, but one dead thread keeps it from having exited.
+        expect(stat(helper)?.state).toBe("Z")
+        expect([owner.stopped, fake.helperRunning()]).toEqual([false, true])
+        await threadCollected(held)
+        await stopping
+        expect([owner.stopped, fake.helperRunning()]).toEqual([true, false])
+        expect(await fake.tree.members()).toEqual([])
+        expect(printed()).toContain("SIGKILL stopped ")
+      }, [endHold, ...fake.cleanups()])
+    },
+    KILLED_BROWSER_TEST_MS,
   )
 
   linuxTest(
@@ -389,7 +444,7 @@ describe("browser close escalation", () => {
         expect(printed()).toContain("SIGKILL stopped nothing; they exited during the listing")
       }, fake.cleanups())
     },
-    SUBPROCESS_TEST_MS,
+    KILLED_BROWSER_TEST_MS,
   )
 
   linuxTest(
@@ -439,7 +494,7 @@ describe("browser close escalation", () => {
         expect(printed()).toContain("its group emptied without a signal")
       }, cleanups.concat(fake.cleanups()))
     },
-    SUBPROCESS_TEST_MS,
+    KILLED_BROWSER_TEST_MS,
   )
 
   linuxTest(
@@ -463,7 +518,7 @@ describe("browser close escalation", () => {
         expect(alive(helper)).toBe(true)
       }, fake.cleanups())
     },
-    SUBPROCESS_TEST_MS,
+    KILLED_BROWSER_TEST_MS,
   )
 
   linuxTest(
@@ -500,7 +555,7 @@ dlopen("libc.so.6", { pthread_exit: { args: [FFIType.ptr], returns: FFIType.void
         fake.cleanups().concat(() => leader?.close()),
       )
     },
-    SUBPROCESS_TEST_MS,
+    KILLED_BROWSER_TEST_MS,
   )
 
   linuxTest(
@@ -532,7 +587,7 @@ dlopen("libc.so.6", { pthread_exit: { args: [FFIType.ptr], returns: FFIType.void
         expect([alive(fake.leader.pid), alive(helper)]).toEqual([true, true])
       }, fake.cleanups())
     },
-    SUBPROCESS_TEST_MS,
+    KILLED_BROWSER_TEST_MS,
   )
 
   linuxTest(
@@ -548,7 +603,7 @@ dlopen("libc.so.6", { pthread_exit: { args: [FFIType.ptr], returns: FFIType.void
       expect(helper.pid).toBeGreaterThan(0)
       expect(alive(helper.pid)).toBe(false)
     },
-    SUBPROCESS_TEST_MS,
+    KILLED_BROWSER_TEST_MS,
   )
 
   test("an inventory that never finishes fails teardown without a signal", async () => {
@@ -599,7 +654,7 @@ dlopen("libc.so.6", { pthread_exit: { args: [FFIType.ptr], returns: FFIType.void
         expect(printed()).toContain("process listing did not finish within")
       }, fake.cleanups())
     },
-    SUBPROCESS_TEST_MS,
+    KILLED_BROWSER_TEST_MS,
   )
 
   linuxTest("a ps that never exits is killed and abandoned at its deadline", async () => {
@@ -679,6 +734,23 @@ dlopen("libc.so.6", { pthread_exit: { args: [FFIType.ptr], returns: FFIType.void
     expect(owner.stopped).toBe(false)
   }, 15_000)
 
+  test("a killed process that never finishes exiting fails teardown at the exit cap", async () => {
+    const owner = hungOwner({
+      recorded: true,
+      members: async () => [4242],
+      kill: async () => released([4242], [4242]),
+      describe: async (pids) => `listed ${pids.join(", ")}`,
+      exitWatch: noExitWatch,
+      exiting: async (pids) => Array.from(pids),
+    })
+    const wait = { killMs: 50, exitingMs: 300 }
+    const failure = await stopBrowserResource(new Set([owner]), owner, 50, wait).catch(caught)
+    expect((failure as Error).message).toBe(
+      "Process browser processes did not finish exiting after SIGKILL: 4242\nlisted 4242",
+    )
+    expect(owner.stopped).toBe(false)
+  })
+
   /**
    * A process table whose leader is gone, leaving orphan 4242 in its group. Each exit-watch poll
    * returns the next of `rounds`, repeating the last; `inExit` lists the processes already in exit.
@@ -750,7 +822,7 @@ dlopen("libc.so.6", { pthread_exit: { args: [FFIType.ptr], returns: FFIType.void
       return next()
     }
   }
-  const orphanFailure = (tree: BrowserProcessTree, wait: OrphanWait) => {
+  const orphanFailure = (tree: BrowserProcessTree, wait: ExitWait) => {
     const owner = hungOwner(tree)
     const failure = stopBrowserResource(new Set([owner]), owner, 50, wait).then(
       () => new Error("teardown did not fail"),
@@ -821,7 +893,7 @@ dlopen("libc.so.6", { pthread_exit: { args: [FFIType.ptr], returns: FFIType.void
     // A cleanup that starts while an earlier stop is already waiting sets its fence later.
     const { tree } = orphanTree([running], { inExit: [4242] })
     let fence = Infinity
-    const wait = fencedOrphanWait(() => fence, { graceMs: 100, exitingMs: 60_000 })
+    const wait = fencedExitWait(() => fence, { graceMs: 100, exitingMs: 60_000 })
     const { owner, failure } = orphanFailure(tree, wait)
     await Bun.sleep(150)
     fence = performance.now() + 2000
@@ -854,7 +926,7 @@ dlopen("libc.so.6", { pthread_exit: { args: [FFIType.ptr], returns: FFIType.void
     // Threads waiting for a core dump sleep in do_exit with PF_POSTCOREDUMP, before PF_EXITING.
     expect(inExit(live, [task("I", PF_POSTCOREDUMP), task("Z", PF_EXITING)])).toBe(true)
     expect(inExit(live, [task("Z", PF_EXITING), task("I", PF_EXITING)])).toBe(true)
-    // A thread whose stat could not be read has exited.
+    // A thread that is gone has exited.
     expect(inExit(live, [undefined, task("I", PF_EXITING)])).toBe(true)
     expect(inExit(live, [])).toBe(true)
     expect(inExit(live, [task("Z", PF_EXITING), task("S", PF_FORKNOEXEC)])).toBe(false)
@@ -864,6 +936,42 @@ dlopen("libc.so.6", { pthread_exit: { args: [FFIType.ptr], returns: FFIType.void
     // Above the largest pid_max, so no process has it.
     const gone = 2 ** 22 + 1
     expect(await new LaunchedBrowserProcesses().exiting([process.pid, gone])).toEqual([gone])
+  })
+  /** `/proc` as a process in exit shows it, so only a failed read can make it count as running. */
+  const exitingProc: ProcReader = {
+    file: async (path) =>
+      path.endsWith("/status") ? "CoreDumping:\t0\n" : "7 (WPE) Z 1 7 7 0 -1 12 0 0",
+    directory: async () => ["7"],
+  }
+  const failing = (code: string) => async (): Promise<never> => {
+    throw Object.assign(new Error(code), { code })
+  }
+  test("a process whose state cannot be read counts as still running, and a gone one does not", async () => {
+    expect(await exitingAmong([7], { proc: exitingProc })).toEqual([7])
+    const { file, directory } = exitingProc
+    const threadFails = (code: string): ProcReader["file"] => {
+      const fail = failing(code)
+      return (path) => (path.endsWith("/stat") ? fail() : file(path))
+    }
+    const readers = (code: string): ProcReader[] => [
+      { file: failing(code), directory },
+      { file, directory: failing(code) },
+      { file: threadFails(code), directory },
+    ]
+    const found = (code: string) =>
+      Promise.all(readers(code).map((proc) => exitingAmong([7], { proc })))
+    expect(await found("EACCES")).toEqual([[], [], []])
+    expect(await found("EMFILE")).toEqual([[], [], []])
+    expect(await found("ENOENT")).toEqual([[7], [7], [7]])
+    expect(await found("ESRCH")).toEqual([[7], [7], [7]])
+  })
+  test("a read of a process's state that never finishes ends as still running", async () => {
+    // Only process 8's reads hang; process 7 is still reported.
+    const proc: ProcReader = {
+      ...exitingProc,
+      file: (path) => (path.startsWith("/proc/8/") ? never<string>() : exitingProc.file(path)),
+    }
+    expect(await exitingAmong([7, 8], { proc, limitMs: 50 })).toEqual([7])
   })
   test("the grace is a deadline: a pause past it cannot reach a later settled round", async () => {
     // The first round still runs; the poll pause is longer than the grace, so the settled second
@@ -958,7 +1066,7 @@ for (const [name, engine] of [
         () => rmSync(root, { recursive: true, force: true }),
       ])
     },
-    SUBPROCESS_TEST_MS,
+    KILLED_BROWSER_TEST_MS,
   )
 
 for (const [name, engine] of [
@@ -1006,7 +1114,7 @@ for (const [name, engine] of [
         () => rmSync(root, { recursive: true, force: true }),
       ])
     },
-    SUBPROCESS_TEST_MS,
+    KILLED_BROWSER_TEST_MS,
   )
 
 /** Direct children of this process: Playwright starts each browser as one. */
@@ -1065,7 +1173,7 @@ webkitTest(
       },
       (lifecycle) => lifecycle.close(),
     ),
-  SUBPROCESS_TEST_MS,
+  KILLED_BROWSER_TEST_MS,
 )
 
 webkitTest(
@@ -1082,7 +1190,7 @@ webkitTest(
         await lifecycle.closeBrowser(browser)
       },
     ),
-  SUBPROCESS_TEST_MS,
+  KILLED_BROWSER_TEST_MS,
 )
 
 describe("closeWithinLimit", () => {
