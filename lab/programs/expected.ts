@@ -18,7 +18,7 @@ await Promise.all(CASES.map(async ({ script }) => {
     for (const name of ["work", "tmp"]) await mkdir(`${scratch}/${name}`)
     const system = ["--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64", "--symlink", "usr/bin", "/bin", "--symlink", "usr/bin", "/sbin", "--ro-bind", "/etc", "/etc"]
     const run = Bun.spawn(["bwrap", ...system, "--dev", "/dev", "--proc", "/proc", "--bind", `${scratch}/work`, "/work", "--bind", `${scratch}/tmp`, "/tmp", "--dir", "/home/user", "--chdir", "/work", "--unshare-pid", "--die-with-parent", "bash", "-c", script], { env: ENV, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
-    const [out, err, status] = await Promise.all([run.stdout.text(), run.stderr.text(), run.exited])
+    const [out, err, status] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited])
     if (err) console.log(JSON.stringify(script).slice(0, 100), err.slice(0, 300))
     answers[script] = { out, status }
   } finally {
