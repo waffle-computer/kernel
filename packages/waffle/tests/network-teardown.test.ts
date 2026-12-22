@@ -879,6 +879,7 @@ test.each(rawConnects)(
     scope(async (own) => {
       const namespace = await NetNamespace.create()
       own(() => namespace.dispose())
+      const all = Array.from({ length: 31 }, (_, at) => at + 1)
       let server: LoopbackSocket
       listenRaw(namespace, (end) => {
         server = end
@@ -911,9 +912,7 @@ test.each(rawConnects)(
         )
         send(serverStarts ? 1 : 0, 1)
         expect(heard).toEqual(sent.toReversed())
-        expect(heard.flat().toSorted((x, y) => x - y)).toEqual(
-          Array.from({ length: 31 }, (_, at) => at + 1),
-        )
+        expect(heard.flat().toSorted((x, y) => x - y)).toEqual(all)
         client.close()
       }
     }),

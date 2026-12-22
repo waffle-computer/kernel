@@ -162,21 +162,25 @@ export class LoopbackSocket {
     this.delivering = true
     const failures: unknown[] = []
     try {
-      while (this.sink) {
-        const { sink } = this
-        const news = this.next()
-        if (!news) break
-        try {
-          if (typeof news === "function") news(sink)
-          else sink.data(news)
-        } catch (error) {
-          failures.push(error)
-        }
-      }
+      this.deliver(failures)
     } finally {
       this.delivering = false
     }
     throwAll("Delivering to a loopback socket's reader failed", failures)
+  }
+
+  private deliver(failures: unknown[]): void {
+    while (this.sink) {
+      const { sink } = this
+      const news = this.next()
+      if (!news) return
+      try {
+        if (typeof news === "function") news(sink)
+        else sink.data(news)
+      } catch (error) {
+        failures.push(error)
+      }
+    }
   }
 
   /** Take what the reader hears next: bytes in order, then their end, then the peer's close. */
