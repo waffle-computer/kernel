@@ -52,7 +52,8 @@ in-memory filesystem and runs no guest programs.
 
 Vite emitted 70 files. Compressing all of `dist/` gives 1,416,866 bytes, but
 the browser requested only 20 files. These are the largest deferred services
-and their individual files in the same build.
+and their individual files in the same build. Its `wafflify-*.wasm` still carried the code that
+prepares programs, which pages no longer download.
 
 | File                        | When needed                                | Gzip bytes |
 | --------------------------- | ------------------------------------------ | ---------: |
