@@ -1413,7 +1413,8 @@ export class Kernel {
       if (first < count) target.set(bytes.subarray(base, base + count - first), first)
       this.set(row + I.Tail, (tail + count) | 0)
       const need = words[row + I.Need]!
-      if (need !== 0 && size - held + count >= need) {
+      // Only when it was too little before. Whoever watches for changes hears of each one once.
+      if (need !== 0 && size - held < need && size - held + count >= need) {
         this.set(row + I.Need, 0)
         this.wakeWaiters(row + I.WriteWait)
       }
