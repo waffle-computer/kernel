@@ -1684,7 +1684,6 @@ test("a root's lane, registry and grant handed to its embedder keep their charge
     "filesystem-cell",
     "filesystem-root",
     "filesystem-slot-table",
-    "owner-states",
     "pipe-registry",
   ])
 })
