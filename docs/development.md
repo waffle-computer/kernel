@@ -84,6 +84,16 @@ the smallest case that fails in the same way. `--trace` stops at the first line 
 top line names the build, so a trace only replays on the code that made it. Its seed and input still
 show the case after the code changes.
 
+The checks are tested too. The sweep in `packages/waffle/tests/sim/diskfs/sweep/` repeats a few fixed
+runs, and each time changes one answer of the driver or the kernel: another error, a success instead
+of a refusal, one wrong field, stale data, no answer, or a caller's buffer that is written to. A check
+has to fail, or `accepted.ts` has to say why none does.
+
+```sh
+bun run sim:sweep --jobs 8                       # every wrong answer in every fixed run
+bun run sim:sweep --history names --call "apply rename" --verbose
+```
+
 A campaign also fails when a declared check never ran or a declared rare state was never reached.
 When a program needs another browser global, add it to `allowlist.ts` together with its simulated
 version. Never let a program reach the host.

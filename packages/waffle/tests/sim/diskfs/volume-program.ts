@@ -5,6 +5,7 @@ import type { Violation } from "./oracle/properties.js"
 import { RandomOperations } from "./oracle/random-operations.js"
 import { RecordedVolume } from "./oracle/recorded-volume.js"
 import { attachDisk, type DiskSetup } from "./simulated-disk.js"
+import { openSwept } from "./sweep/sweep-driver.js"
 
 export { checkDisk, crashDisk } from "./simulated-disk.js"
 
@@ -24,9 +25,10 @@ function draw(below: number): number {
 /** Open the volume with the shipped driver. False when the disk refused it. */
 export async function mount(setup: DiskSetup): Promise<boolean> {
   const { disk, history } = await attachDisk(setup)
-  const { maxBlocks } = setup
+  const { maxBlocks, sweep } = setup
+  const open = () => DiskfsDriver.open(disk, { formatIfEmpty: true, maxBlocks })
   try {
-    const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, maxBlocks })
+    const driver = await (sweep ? openSwept(sweep, open) : open())
     volume = new RecordedVolume(driver, history, maxBlocks)
     const existing = history.expectedAt(history.highestAnswered).candidates[0]?.tree()
     operations = new RandomOperations({ driver, volume }, draw, existing)

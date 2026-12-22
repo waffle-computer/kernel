@@ -19,6 +19,9 @@ const SEEDS = Array.from({ length: 40 }, (_, seed) => BigInt(seed))
 const MUTANT_SEEDS = SEEDS.slice(0, 24)
 /** Seeds run once more, in other processes and behind fewer seeds. */
 const REPEATED_SEEDS = SEEDS.slice(-9)
+const SWEEP = join(import.meta.dir, "diskfs", "sweep", "main.ts")
+/** `bun run sim:sweep` tries all of them. */
+const WRONG_ANSWERS = 60
 /** Only for a run that hangs. A busy machine may take far longer than usual. */
 const HANG_MS = 180_000
 
@@ -35,6 +38,16 @@ async function campaign(suite: Suite, options: Partial<CampaignOptions> = {}) {
 // The tests below come from the list itself, so they would not miss a suite that left it.
 test("every suite is registered", () => {
   expect(suites.map(({ name }) => name)).toEqual(["diskfs", "diskfs-host"])
+})
+
+test.concurrent("the checks find a sample of wrong answers", { timeout: HANG_MS }, async () => {
+  const sweep = Bun.spawn(
+    [process.execPath, SWEEP, "--sample", String(WRONG_ANSWERS), "--jobs", "2"],
+    { stdout: "pipe", stderr: "inherit" },
+  )
+  const report = await new Response(sweep.stdout).text()
+  expect(report).not.toMatch(/MISSED|INCOMPLETE/)
+  expect(await sweep.exited).toBe(0)
 })
 
 for (const suite of suites) {

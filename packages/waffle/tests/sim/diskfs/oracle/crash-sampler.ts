@@ -12,6 +12,8 @@ export interface CrashSamplerOptions {
   checked(at: string, depth: CheckDepth, check: CrashCheck): void
   /** Runs the check of a promise, which anybody may have been given. Undefined to run it there. */
   readonly later?: (check: () => Promise<void>) => Promise<void>
+  /** Whether the same images were checked before, so that there is nothing to find in them. */
+  readonly isRepeating?: () => boolean
 }
 
 const AT_ONCE = (check: () => Promise<void>): Promise<void> => check()
@@ -58,6 +60,7 @@ export class CrashSampler {
     depth: CheckDepth,
     run = AT_ONCE,
   ): Promise<void> {
+    if (this.options.isRepeating?.()) return this.underWay
     const history = this.history.snapshot()
     const image = this.disk.crashImage(survives)
     const { maxBlocks } = this.options

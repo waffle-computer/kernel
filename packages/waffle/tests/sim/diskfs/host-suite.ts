@@ -15,6 +15,8 @@ import { DiskProperty } from "./oracle/properties.ts"
 import { PageProperty } from "./page-ledger.ts"
 import type * as pageProgram from "./page-program.ts"
 import type { CrashedDisk } from "./simulated-disk.ts"
+import type { SweepSetup } from "./sweep/answer-sweep.ts"
+import { RunSweep, SweptSide, type SweepInput } from "./sweep/sweep-input.ts"
 
 const KERNEL = join(import.meta.dir, "kernel-program.ts")
 const PAGE = join(import.meta.dir, "page-program.ts")
@@ -23,18 +25,21 @@ const VFS = join(import.meta.dir, "..", "..", "..", "vfs")
 /** A tab whose disk has no faults opens, saves and closes well within this. */
 const SETTLE_MS = 60_000
 
-interface HostInput {
+export interface HostInput {
   readonly lives: readonly Life[]
+  readonly sweep?: SweepInput
 }
 
 interface Tab {
   readonly page: Actor<typeof pageProgram>
   readonly kernel: Actor<typeof kernelProgram>
+  readonly pageSweep: SweepSetup | undefined
+  readonly driverSweep: SweepSetup | undefined
 }
 
 async function openTab(
   world: World,
-  { page, kernel }: Tab,
+  { page, kernel, pageSweep }: Tab,
   disk: DiskLife<typeof kernelProgram>,
   left: CrashedDisk | undefined,
 ): Promise<boolean> {
@@ -44,7 +49,11 @@ async function openTab(
     program.serve(far as unknown as MessagePort, setup, (...check) => world.always(...check)),
   )
   return world.call(page, "open", (program) =>
-    program.open(near as unknown as MessagePort, (request) => kernel.program.ask(request)),
+    program.open(
+      near as unknown as MessagePort,
+      (request) => kernel.program.ask(request),
+      pageSweep,
+    ),
   )
 }
 
@@ -96,23 +105,30 @@ export const hostSuite: Suite<HostInput> = {
   async prepare(mutant) {
     const kernel = await buildProgram<typeof kernelProgram>(KERNEL, mutant)
     const page = await buildProgram<typeof pageProgram>(PAGE)
-    const spawnTab = (world: World): Tab => ({
+    const spawnTab = (world: World, sweep: RunSweep, life: number): Tab => ({
       kernel: world.spawn("kernel", kernel),
       page: world.spawn("page", page),
+      driverSweep: sweep.setup(life, SweptSide.DRIVER),
+      pageSweep: sweep.setup(life, SweptSide.PAGE),
     })
     return {
       fingerprint: `${kernel.fingerprint}+${page.fingerprint}`,
       async run(world, input) {
+        const run = new RunSweep(world, input.sweep)
+        const { isRepeating } = run
         let left: CrashedDisk | undefined
-        for (const { commands, crashAt } of input.lives) {
-          const tab = spawnTab(world)
-          const disk = new DiskLife(world, tab.kernel, { crashAt, others: [tab.page as Actor] })
+        for (const [index, { commands, crashAt }] of input.lives.entries()) {
+          const tab = spawnTab(world, run, index)
+          const { kernel: holder, driverSweep: sweep } = tab
+          const others = [tab.page as Actor]
+          const disk = new DiskLife(world, holder, { crashAt, others, sweep, isRepeating })
           const opened = openTab(world, tab, disk, left)
           const lived = opened.then((isOpen) => (isOpen ? work(world, tab, commands) : undefined))
           left = await disk.liveUntilCrash(lived)
         }
-        const tab = spawnTab(world)
-        const disk = new DiskLife(world, tab.kernel, { crashAt: undefined })
+        const tab = spawnTab(world, run, input.lives.length)
+        const { kernel: holder, driverSweep: sweep } = tab
+        const disk = new DiskLife(world, holder, { crashAt: undefined, sweep, isRepeating })
         await world.within("the reopened tab", SETTLE_MS, finish(world, tab, disk, left))
       },
     }

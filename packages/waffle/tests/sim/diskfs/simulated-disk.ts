@@ -7,6 +7,7 @@ import type { DiskSteps } from "./oracle/disk-steps.js"
 import { DiskHistory } from "./oracle/history.js"
 import { VolumeModel } from "./oracle/model.js"
 import { StepDisk, type SurvivingWrites } from "./oracle/step-disk.js"
+import type { SweepSetup } from "./sweep/answer-sweep.js"
 
 /** What a crash leaves for the next mount: the bytes, and what had been promised about them. */
 export interface CrashedDisk {
@@ -21,6 +22,8 @@ export interface DiskSetup {
   readonly maxBlocks: bigint | undefined
   /** Undefined for a new disk. */
   readonly left: CrashedDisk | undefined
+  /** Only when a wrong answer of the driver has to be found. */
+  readonly sweep?: SweepSetup | undefined
 }
 
 /** Whom the driver gives the root directory when it formats the disk. */

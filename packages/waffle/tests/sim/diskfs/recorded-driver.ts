@@ -1,6 +1,20 @@
 import { DiskfsDriver } from "../../../vfs/diskfs/engine.js"
 import type { DiskHistory } from "./oracle/history.js"
 import { RecordedVolume } from "./oracle/recorded-volume.js"
+import { AnswerSweep, type SweepSetup } from "./sweep/answer-sweep.js"
+import { sweepDriver } from "./sweep/sweep-driver.js"
+
+/** What the kernel asks the volume without changing it. Only the pages see what it makes of it. */
+const KERNEL_READS = [
+  "lookup",
+  "getattr",
+  "readlink",
+  "readRange",
+  "readDirectory",
+  "readPages",
+  "captureRevision",
+  "releaseRevision",
+] as const satisfies readonly (keyof DiskfsDriver)[]
 
 /** `driver` as its class defines it, whatever replaces its methods later. */
 function shippedMethods(driver: DiskfsDriver): DiskfsDriver {
@@ -17,9 +31,11 @@ function shippedMethods(driver: DiskfsDriver): DiskfsDriver {
  * Write every change and sync of `driver` into `history`, whoever asks for it. The kernel host
  * finds its volume by identity, so the driver itself has to carry the recording.
  */
-export function recordDriver(driver: DiskfsDriver, history: DiskHistory): void {
+export function recordDriver(driver: DiskfsDriver, history: DiskHistory, sweep?: SweepSetup): void {
   const shipped = shippedMethods(driver)
-  const volume = new RecordedVolume(shipped, history)
+  const answering = sweep ? sweepDriver(shipped, new AnswerSweep(sweep)) : shipped
+  const volume = new RecordedVolume(answering, history)
+  if (sweep) for (const read of KERNEL_READS) Object.assign(driver, { [read]: answering[read] })
   driver.apply = (_caller, tx) => volume.apply(tx)
   driver.sync = (...args) => volume.sync(...args)
   driver.retainOpen = (inode) => volume.retainOpen(inode)

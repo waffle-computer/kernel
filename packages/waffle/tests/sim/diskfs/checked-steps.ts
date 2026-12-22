@@ -51,6 +51,7 @@ export class CheckedSteps implements DiskSteps {
       survives: report.survives,
       checked: (...found) => report.checked(...found),
       later: report.later,
+      isRepeating: report.isRepeating,
     })
     this.watched = { disk, history, sampler }
   }
@@ -89,6 +90,7 @@ export class CheckedSteps implements DiskSteps {
   /** The same image was just checked, so what it holds is all that matters here. */
   private async witnessOldRoot(commitSequence: bigint): Promise<void> {
     if (!this.watched || this.watched.disk.unflushedCount > 0) return
+    if (this.report.isRepeating?.()) return
     const history = this.watched.history.snapshot()
     const inspect = { maxBlocks: this.maxBlocks, depth: CheckDepth.INSPECT }
     const { next } = await checkCrashImage(history, await this.watched.disk.crashImage(), inspect)

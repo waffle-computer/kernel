@@ -10,6 +10,7 @@ import {
   type PageAnswer,
   type PageRequest,
 } from "./page-requests.js"
+import { AnswerSweep, type SweepSetup } from "./sweep/answer-sweep.js"
 
 /** The top twice, since the others do not exist until a command makes them. */
 const DIRECTORIES = ["", "", "p/", "p/q/"]
@@ -22,6 +23,7 @@ let client: VfsWorkerHostClient
 let ask: AskPage
 let root: RootedFilesystem
 let operations = 0
+let sweep: AnswerSweep | undefined
 
 /** Draws from one command's numbers. Past their end every draw is 0. */
 class Draw {
@@ -71,6 +73,20 @@ const CHANGES: readonly (readonly [number, (draw: Draw) => Promise<unknown>])[] 
 ]
 const TOTAL_WEIGHT = CHANGES.reduce((total, [weight]) => total + weight, 0)
 
+/** Requests that are answered with something to make more requests with. */
+const HANDLES: ReadonlySet<PageRequestKind> = new Set([
+  PageRequestKind.MOUNT,
+  PageRequestKind.OPEN,
+  PageRequestKind.HANDLE,
+])
+
+/** Requests that promise different things have different names. */
+function nameOf(request: PageRequest): string {
+  if (request.kind === PageRequestKind.HANDLE) return request.what
+  const isVisible = "isDurable" in request && !request.isDurable
+  return isVisible ? `${request.kind} visibly` : request.kind
+}
+
 /** Every call goes through here, so that no request and no answer is missed. */
 async function asking<T>(
   request: PageRequest,
@@ -78,9 +94,17 @@ async function asking<T>(
   answerOf: (result: T) => PageAnswer = () => ({}),
 ): Promise<T> {
   const asked = ask(request)
+  const swept = {
+    name: nameOf(request),
+    // Only bytes are the page's own to change. The rest is text and numbers.
+    inputs: "bytes" in request ? [request.bytes] : [],
+    isHandle: HANDLES.has(request.kind),
+    isRead: request.kind === PageRequestKind.READ_FILE,
+    call,
+  }
   let result: T
   try {
-    result = await call()
+    result = await (sweep ? sweep.call(swept) : call())
   } catch (error) {
     if (isVfsErrnoError(error)) asked.refused(error.errno, error.message)
     throw error
@@ -219,20 +243,29 @@ function symlink(target: string, path: string): Promise<void> {
 }
 
 function chmod(path: string, mode: number): Promise<unknown> {
-  return asking({ kind: PageRequestKind.CHMOD, path, mode }, () => root.chmod(path, mode))
+  return asking(
+    { kind: PageRequestKind.CHMOD, path, mode },
+    () => root.chmod(path, mode),
+    (version) => ({ version }),
+  )
 }
 
 function readFile(path: string): Promise<unknown> {
   return asking(
     { kind: PageRequestKind.READ_FILE, path },
     () => root.readFile(path),
-    ({ bytes }) => ({ value: bytes }),
+    ({ bytes, version }) => ({ value: bytes, version }),
   )
 }
 
 /** Start the kernel at the other end of `port`, as a page that opens its workspace. */
-export async function open(port: MessagePort, askPage: AskPage): Promise<boolean> {
+export async function open(
+  port: MessagePort,
+  askPage: AskPage,
+  sweepSetup?: SweepSetup,
+): Promise<boolean> {
   ask = askPage
+  sweep = sweepSetup && new AnswerSweep(sweepSetup)
   try {
     client = await asking({ kind: PageRequestKind.MOUNT }, () =>
       VfsWorkerHostClient.open(

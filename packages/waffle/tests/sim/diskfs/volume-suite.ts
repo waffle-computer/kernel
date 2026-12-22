@@ -13,6 +13,7 @@ import {
 import { DiskWitness } from "./checked-steps.ts"
 import { DiskProperty } from "./oracle/properties.ts"
 import type { CrashedDisk } from "./simulated-disk.ts"
+import { RunSweep, SweptSide, type SweepInput } from "./sweep/sweep-input.ts"
 import type * as volumeProgram from "./volume-program.ts"
 
 type Volume = Actor<typeof volumeProgram>
@@ -23,12 +24,13 @@ const DISKFS = join(import.meta.dir, "..", "..", "..", "vfs", "diskfs")
 /** A volume on a disk without faults is saved and closed well within this. */
 const SETTLE_MS = 60_000
 
-interface VolumeInput {
+export interface VolumeInput {
   /** 0 is the shipped limit. The others leave little room beside the volume's own records. */
   readonly maxBlocks: number
   readonly lives: readonly Life[]
   /** Whether the last mount deletes everything before it closes. */
   readonly empties: boolean
+  readonly sweep?: SweepInput
 }
 
 /** The shipped disk driver under overlapping changes, a slow and failing disk, and crashes. */
@@ -80,14 +82,19 @@ export const volumeSuite: Suite<VolumeInput> = {
       fingerprint: program.fingerprint,
       async run(world, input) {
         const maxBlocks = input.maxBlocks === 0 ? undefined : BigInt(input.maxBlocks)
+        const run = new RunSweep(world, input.sweep)
+        const { isRepeating } = run
         let left: CrashedDisk | undefined
-        for (const { commands, crashAt } of input.lives) {
+        for (const [index, { commands, crashAt }] of input.lives.entries()) {
           const volume = world.spawn("kernel", program)
-          const disk = new DiskLife(world, volume, { maxBlocks, crashAt })
+          const sweep = run.setup(index, SweptSide.DRIVER)
+          const disk = new DiskLife(world, volume, { maxBlocks, crashAt, sweep, isRepeating })
           left = await disk.liveUntilCrash(live(world, volume, disk, left, commands))
         }
         const volume = world.spawn("kernel", program)
-        const disk = new DiskLife(world, volume, { maxBlocks, crashAt: undefined })
+        const sweep = run.setup(input.lives.length, SweptSide.DRIVER)
+        const last = { maxBlocks, crashAt: undefined, sweep, isRepeating }
+        const disk = new DiskLife(world, volume, last)
         await world.within(
           "the recovered volume",
           SETTLE_MS,

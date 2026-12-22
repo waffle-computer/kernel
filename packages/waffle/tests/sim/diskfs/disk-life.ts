@@ -5,6 +5,7 @@ import { DiskStepKind, FAULTS_OF_STEP, type DiskStep, type DiskSteps } from "./o
 import type { Violation } from "./oracle/properties.ts"
 import type { SurvivingWrites } from "./oracle/step-disk.ts"
 import type { CrashedDisk, DiskSetup } from "./simulated-disk.ts"
+import type { SweepSetup } from "./sweep/answer-sweep.ts"
 
 /** Checks a campaign has to have made. Each covers many promises, and a failure names the one. */
 export const DiskCheck = {
@@ -76,6 +77,9 @@ interface DiskLifeOptions {
   readonly crashAt: number | undefined
   /** Whoever else dies in the same crash, such as the page of a tab. */
   readonly others?: readonly Actor[]
+  readonly sweep?: SweepSetup | undefined
+  /** Whether an earlier run already checked everything that this one has done until now. */
+  readonly isRepeating?: () => boolean
 }
 
 function chooseFault(world: World, step: DiskStep) {
@@ -102,8 +106,8 @@ export class DiskLife<Program extends DiskHolder> {
   }
 
   setup(left: CrashedDisk | undefined): DiskSetup {
-    const { maxBlocks } = this.options
-    return { steps: this.steps(), crashes: this.crashReport(), maxBlocks, left }
+    const { maxBlocks, sweep } = this.options
+    return { steps: this.steps(), crashes: this.crashReport(), maxBlocks, left, sweep }
   }
 
   /** Run `work`, then crash. A crash in the middle of it ends the work without an answer. */
@@ -148,9 +152,10 @@ export class DiskLife<Program extends DiskHolder> {
   }
 
   private crashReport(): CrashReport {
-    const { world, holder, survives } = this
+    const { world, holder, survives, options } = this
     return {
       survives,
+      isRepeating: options.isRepeating,
       // The page may hear of a promise first, but only the holder can mount a copy of its disk.
       later: (check) =>
         new Promise((resolve) => {
