@@ -1,6 +1,8 @@
 /** The page: makes the shared memory, starts Workers when they are wanted, and ends them. */
+import { fileState, letGo } from "../files/src/shared/disk-hold.ts"
+import { isDirty } from "../files/src/shared/disk-state.ts"
 import { lifeLock, watchSite } from "../files/src/shared/disk-watch.ts"
-import { Head } from "../files/src/shared/layout.ts"
+import { FileState, Head } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { makeBell } from "../threads/lane/layout.ts"
 import { LANES, Runners } from "../threads/lane/runners.ts"
@@ -102,12 +104,16 @@ interface Waiting {
 const LOOK_MS = 250
 /** The Worker that answers lanes ends what was killed at once. When it has not after so many looks, it never will. */
 const DEAF_LOOKS = 20
+/** Giving a system up waits this long at most until its files are saved, which usually takes one flush. */
+const LAST_SAVE_MS = 5000
+const SAVE_LOOK_MS = 2
 /** A command that follows soon still finds the Workers that the last one needed. */
 const REST_MS = 10_000
 /** More have not made anything faster: programs then share the caches and the memory of the computer. */
 const MOST_WORKERS = 8
 export const mostWorkers = (): number => Math.min(MOST_WORKERS, navigator.hardwareConcurrency || 1)
 const FIRST_PAGES = 33
+const GIVEN_UP = "this system was given up"
 /** No start of a Worker, see `W.Birth`. */
 const NO_BIRTH = 0
 
@@ -143,6 +149,7 @@ export class System {
   private nextId = 0
   private generation = 0
   private stopped = false
+  private stopping: Promise<boolean> | undefined
   /** A program behind a lane that was killed, how often the page has seen it since, and when last. */
   private dying = { pid: NONE, looks: 0, at: 0 }
   private readonly ended = new AbortController()
@@ -442,6 +449,7 @@ export class System {
     }
   }
   call<T>(op: string, args: readonly unknown[], onText?: (text: string) => void, number = HOME): Promise<T> {
+    if (this.stopped) return Promise.reject(new Error(GIVEN_UP))
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       this.waiting.set(id, { number, resolve, reject, onText })
@@ -465,16 +473,42 @@ export class System {
     const heads = ["LOCK", "DISK_WAKE", "DISK_IDLE", "SYNC_WANT", "SYNC_DONE", "COMMITS"] as const
     return this.kernel.describe().concat(heads.map((name) => `${name} ${w[Head[name]]}`), this.runners?.describe() ?? []).join("\n")
   }
-  /** Give everything up. */
-  async stop(): Promise<void> {
-    this.stopped = true
+  /**
+   * Give everything up. No Worker that was told to stop can change anything, so nobody waits until the browser has ended them.
+   * Only the volume has to be saved and closed, and that has a limit. Answers whether it was.
+   */
+  stop(): Promise<boolean> {
+    return (this.stopping ??= this.giveUp())
+  }
+  private async giveUp(): Promise<boolean> {
+    const { kernel, undertaker, remotes } = this
+    this.stopped = undertaker.isOver = true
     this.pending.stop()
     this.ended.abort()
-    this.kernel.dismissAll()
-    for (const { worker } of this.remotes.values()) worker.terminate()
+    // Whoever has the lock finishes its change first. If it never does, what is in memory is not fit to be saved.
+    const isWhole = await kernel.mutex.takeAsync(LAST_SAVE_MS)
+    kernel.dismissAll()
+    if (isWhole) kernel.mutex.drop()
+    for (const { worker, number } of remotes.values()) {
+      worker.terminate()
+      this.fail(new Error(GIVEN_UP), number)
+    }
     this.runners?.stop()
+    const isSaved = isWhole && (await this.closeVolume())
     if (!this.options.startDisk) this.disk?.terminate()
     this.pageLock.release()
+    return isSaved
+  }
+  /** The disk Worker saves, closes the file and gives its lock back, or whoever owns it had it do so before. */
+  private async closeVolume(): Promise<boolean> {
+    const { w } = this.files
+    if (!this.options.volume) return true
+    let isGone = false
+    void this.diskLost?.then(() => (isGone = true))
+    const end = performance.now() + LAST_SAVE_MS
+    if (!this.options.startDisk) letGo(w)
+    while (!this.options.startDisk && !isGone && fileState(w) !== FileState.CLOSED && performance.now() < end) await new Promise((resolve) => setTimeout(resolve, SAVE_LOOK_MS))
+    return fileState(w) === FileState.CLOSED && !isDirty(w) && w[Head.FAILED] === 0
   }
   diskNumbers(): Record<string, number> {
     const w = this.files.w

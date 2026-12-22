@@ -25,6 +25,8 @@ const LOCK_LIMIT_MS = 10_000
 const POLL_MS = 1
 
 export class Undertaker {
+  /** The whole system was given up, so nobody uses these numbers again. */
+  isOver = false
   constructor(private readonly kernel: Kernel, private readonly files: Files) {
     kernel.handles = files
   }
@@ -45,6 +47,7 @@ export class Undertaker {
     let gone = false
     void target.gone.then(() => (gone = true))
     while (!gone) {
+      if (this.isOver) return { held: false, undone: 0, overMs, goneMs: Infinity }
       kernel.mutex.releaseFor(number + 1)
       await Promise.race([target.gone, new Promise((resolve) => setTimeout(resolve, POLL_MS))])
     }
