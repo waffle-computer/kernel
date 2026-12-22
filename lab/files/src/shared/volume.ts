@@ -2,18 +2,19 @@ import { ROOT_INO } from "../store.ts"
 import { checksum } from "./checksum.ts"
 import { Damaged } from "./damage.ts"
 import { SharedDisk, type Volume } from "./disk.ts"
-import { type DiskFile, HandleLost } from "./disk-file.ts"
+import type { DiskFile } from "./disk-file.ts"
 import { contentsLeft, Index, Item, type Run } from "./index.ts"
 import { Head, type Layout, NO_CUT, PAGE, PAGE_WORDS } from "./layout.ts"
 import { NameCache } from "./names.ts"
-import { NODE_WORDS, TreeNode } from "./node.ts"
+import { TreeNode } from "./node.ts"
+import { nodeReader } from "./node-reader.ts"
 import { putInode, Record, TIME_WORDS, Words } from "./records.ts"
 import { firstRoot, R, readRoot, Root } from "./root.ts"
 import { type LogId, type LogPlace, SegmentLog } from "./segment-log.ts"
 import { SharedStore } from "./shared-store.ts"
 import { SEGMENT_BLOCKS, Space, writeAll } from "./space.ts"
 import { readMap } from "./space-map.ts"
-import { type NodeReader, Tree } from "./tree.ts"
+import { Tree } from "./tree.ts"
 
 /**
  * The disk Worker's part of opening a volume, which is one file: get `memory` ready for it, or make it new. Reads the log
@@ -50,7 +51,7 @@ function create(file: DiskFile): Found {
   space.freeSegment(segment)
   const words = firstRoot(segment * SEGMENT_BLOCKS)
   const log = new SegmentLog(space, idOf(words), { segment, at: 0, group: 0, sum: 0 })
-  const tree = new Tree(readNode(file), TreeNode.empty(0), 1)
+  const tree = new Tree(nodeReader(file), TreeNode.empty(0), 1)
   const root = new Root(file, words, true)
   return { space, log, index: new Index(tree), root, mapBlocks: [], isNew: true, repeat: (unlogged) => repeat(file, root, log, unlogged) }
 }
@@ -58,7 +59,7 @@ function create(file: DiskFile): Found {
 function mount(file: DiskFile, words: Int32Array): Found {
   const space = new Space(file)
   const mapBlocks = readMap(file, space, { block: words[R.MAP]!, sum: words[R.MAP_SUM]! })
-  const read = readNode(file)
+  const read = nodeReader(file)
   const top = words[R.TREE] === 0 ? TreeNode.empty(0) : Tree.root(read, words[R.TREE]!, words[R.TREE_SUM]!, words[R.TREE_LEVEL]!)
   const index = new Index(new Tree(read, top, Math.max(1, words[R.TREE_NODES]!)))
   if (words[R.TREE] !== 0) startIndex(index, words)
@@ -93,15 +94,4 @@ function contentsAt(file: DiskFile, { block, sums }: Run): Uint8Array | undefine
   const words = new Int32Array(bytes.buffer)
   if (file.read(bytes, { at: block * PAGE }) !== bytes.length) return undefined
   return sums.every((sum, i) => checksum(words, i * PAGE_WORDS, (i + 1) * PAGE_WORDS, block + i) === sum) ? bytes : undefined
-}
-
-const readNode = (file: DiskFile): NodeReader => (block, sum) => {
-  const words = new Int32Array(NODE_WORDS)
-  try {
-    file.read(new Uint8Array(words.buffer), { at: block * PAGE })
-  } catch (error) {
-    throw error instanceof HandleLost ? error : new Damaged(`names and metadata in block ${block} cannot be read: ${String(error)}`)
-  }
-  if (checksum(words, 0, NODE_WORDS, block) !== sum) throw new Damaged(`names and metadata in block ${block}`)
-  return words
 }

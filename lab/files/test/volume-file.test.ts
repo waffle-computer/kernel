@@ -11,10 +11,18 @@ class FakeStorage implements SiteStorage {
   site = 0
   /** Lookups that fail before one works again. */
   failing = 0
+  /** Handles that are open. While Firefox clears the site's data it answers nothing until there is none. */
+  opened = 0
+  isClearing = false
   /** Comparisons that say `false` although nothing was cleared. */
   wrong = 0
 
   async getDirectory(): Promise<Directory> {
+    if (this.isClearing && this.opened > 0) throw new DOMException("Abort error when calling GetDirectory", "AbortError")
+    if (this.isClearing) {
+      this.isClearing = false
+      this.files.clear()
+    }
     if (this.failing > 0) {
       this.failing--
       throw new DOMException("the process is gone", "UnknownError")
@@ -24,6 +32,7 @@ class FakeStorage implements SiteStorage {
   handle(name: string): DiskFile {
     const { run } = this
     const file = this.files.get(name)!
+    this.opened++
     const alive = (): MemoryFile => {
       if (this.run !== run) throw new DOMException("the handle has ended", "InvalidStateError")
       return file
@@ -34,13 +43,17 @@ class FakeStorage implements SiteStorage {
       flush: () => alive().flush(),
       getSize: () => alive().getSize(),
       truncate: (size) => alive().truncate(size),
-      close: () => {},
+      close: () => void this.opened--,
     }
   }
 }
 class FakeDirectory implements Directory {
-  constructor(private readonly storage: FakeStorage, readonly site: number) {}
+  private readonly run: number
+  constructor(private readonly storage: FakeStorage, readonly site: number) {
+    this.run = storage.run
+  }
   async isSameEntry(other: Directory): Promise<boolean> {
+    if (this.run !== this.storage.run) throw new DOMException("the root has ended", "InvalidStateError")
     if (this.storage.wrong > 0) {
       this.storage.wrong--
       return false
@@ -120,9 +133,10 @@ test("a restart that only the comparison shows is found by asking the handle", a
   const storage = new FakeStorage()
   const file = await open(storage)
   storage.run++
-  storage.site++
   expect(await file.isCurrent()).toBe(false)
   expect(file.isLost).toBe(true)
+  expect(await file.reopen()).toBe(true)
+  expect(await file.isCurrent()).toBe(true)
 })
 
 test("a file that is gone after the handle has ended is not made again", async () => {
@@ -140,8 +154,10 @@ test("one wrong comparison and lookups that fail for a while are no clear", asyn
   const storage = new FakeStorage()
   const file = await open(storage)
   storage.wrong = 1
-  storage.failing = 3
   expect(await file.isCurrent()).toBe(true)
+  storage.failing = 3
+  expect(await file.isCurrent()).toBe(false)
+  expect(file.isLost).toBe(true)
   storage.failing = 3
   storage.run++
   expect(await file.reopen()).toBe(true)
@@ -152,5 +168,26 @@ test("whoever waited for the volume through a clear does not open it", async () 
   const root = await VolumeFile.root(storage)
   storage.site++
   await expect(VolumeFile.open("main", root, storage)).rejects.toThrow(SiteCleared)
+  expect(storage.calls).toEqual([])
+})
+
+test("a clear that waits for the file to be closed gets it closed, and then the volume is gone", async () => {
+  const storage = new FakeStorage()
+  const file = await open(storage)
+  storage.isClearing = true
+  expect(await file.isCurrent()).toBe(false)
+  expect(storage.opened).toBe(0)
+  expect(file.isLost).toBe(true)
+  expect(await file.reopen()).toBe(false)
+})
+
+test("a lookup that fails around a clear does not make it look for the file by its name", async () => {
+  const storage = new FakeStorage()
+  const file = await open(storage)
+  storage.site++
+  storage.failing = 3
+  storage.calls.length = 0
+  expect(await file.isCurrent()).toBe(false)
+  expect(file.isLost).toBe(false)
   expect(storage.calls).toEqual([])
 })

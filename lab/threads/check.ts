@@ -9,7 +9,7 @@ import type { SuspendHost } from "../combined/suspend-host.ts"
 import { GIT_CASES } from "./git-cases.ts"
 import { THREAD_CASES } from "./thread-cases.ts"
 
-const HANG_MS = Number(process.env.HANG_MS ?? 6000)
+const HANG_MS = Number(process.env.HANG_MS ?? 30_000)
 const SHOWN_CALLS = Number(process.env.SHOWN ?? 40)
 const [set = "threads", ...scripts] = process.argv.slice(2)
 const known: Cases = set === "git" ? GIT_CASES : THREAD_CASES

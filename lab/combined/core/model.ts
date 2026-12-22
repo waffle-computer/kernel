@@ -206,10 +206,10 @@ export class Model {
   open(p: Process, dirfd: number, path: string, dirflags: number, oflags: number, rights: number, fdflags: number, mode: number): number {
     if (path === "") return -ENOENT
     if (path.length > LONGEST_PATH) return -ENAMETOOLONG
-    const access = accessOf(rights) | (oflags & Open.WRITE_INTENT ? Access.WRITE : 0)
     const cloexec = (oflags & Open.CLOEXEC) !== 0
     const isPathOnly = (oflags & Open.PATH) !== 0
-    if (isPathOnly) oflags &= ~(Open.CREAT | Open.EXCL | Open.TRUNC)
+    const access = isPathOnly ? 0 : accessOf(rights) | (oflags & Open.WRITE_INTENT ? Access.WRITE : 0)
+    if (isPathOnly) oflags &= Open.PATH | Open.DIRECTORY
     const follow = (dirflags & FOLLOW) !== 0
     const from = this.base(p, dirfd, path)
     if (failed(from)) return from
@@ -225,7 +225,7 @@ export class Model {
       node.isImage = false
       if (node.size > 0) this.rewritten(node)
     }
-    p.fds[fd] = { cloexec, file: { node, access, isPathOnly, appends: (fdflags & FdFlag.APPEND) !== 0, position: 0 } }
+    p.fds[fd] = { cloexec, file: { node, access, isPathOnly, appends: !isPathOnly && (fdflags & FdFlag.APPEND) !== 0, position: 0 } }
     return fd
   }
   private reopen(p: Process, fd: number, access: number, cloexec: boolean): number {

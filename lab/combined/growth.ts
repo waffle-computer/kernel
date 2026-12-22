@@ -1,31 +1,39 @@
 /**
- * A program that grows its memory while idle shells live beside it, with JSPI and the placement rule.
- * Usage: bun growth.ts ENGINE [SHELLS,...] [MIB,...]. Every number of shells gets a browser of its own.
+ * How much memory a page has while it runs short commands for a long time. One line per round goes to OUT.
+ * Usage: bun growth.ts ENGINE OUT.jsonl COMMANDS NAME=DIRECTORY... where `freeze.ts` has built each directory.
  */
+import { appendFile } from "node:fs/promises"
 import { type Engine, openLab } from "./browsers.ts"
 
-const [engine = "webkit", shells = "0,3,8,12", sizes = "64,1024"] = process.argv.slice(2) as [Engine, string?, string?]
-const LIMIT_MS = 30_000
-const BOOT = { workers: 5, wait: "suspend", host: { spread: "busy" } }
-interface Grown { readonly out: string; readonly status: number; readonly ms: number }
+const [engine, out, wanted, ...named] = process.argv.slice(2) as [Engine, string, string, ...string[]]
+const EACH = 200
+const PER_TURN = 10
+const HANG_MS = 60_000
+/** Ten programs each time around, as people type them. */
+const SCRIPT = `i=0; while [ $i -lt ${EACH} ]; do clear >/dev/null; cat /dev/null; echo $i | wc -c >/dev/null; seq 1 10 | sort -r >/dev/null; mkdir d; : >d/f; ls d >/dev/null; rm -rf d; sh -c :; head -n 1 /etc/passwd >/dev/null; x=$(echo $i); i=$((i+1)); done; echo $x`
 
-for (const count of shells.split(",").map(Number)) {
-  const lab = await openLab(engine)
+async function grow(name: string, directory: string): Promise<readonly number[]> {
+  const lab = await openLab(engine, { dist: `${directory}/dist`, programs: `${directory}/programs` })
+  const found: number[] = []
   try {
-    await lab.call("boot", BOOT)
-    await lab.call("idleShells", count)
-    for (const mib of sizes.split(",").map(Number)) {
-      const { made } = await lab.call<{ made: number }>("memories")
-      const work = lab.call<Grown>("grow", mib)
-      work.catch(() => {})
-      const got = await Promise.race([work, Bun.sleep(LIMIT_MS)])
-      const said = got ? `${got.ms.toFixed(0)} ms, status ${got.status}, ${got.out.trim()}` : `not finished after ${LIMIT_MS / 1000} s`
-      console.log(`${engine} ${lab.version} ${count} idle shells, ${made} memories made before, ${await lab.call("workers")} Workers, grow to ${mib} MiB: ${said}`)
-      if (!got) break
+    await lab.call("boot", {})
+    await lab.call("sh", "echo root:x:0:0 >/etc/passwd")
+    for (let commands = 0; commands < Number(wanted); commands += EACH * PER_TURN) {
+      const got = await Promise.race([lab.call<{ out: string; ms: number }>("sh", `cd /tmp; ${SCRIPT}`), Bun.sleep(HANG_MS)])
+      if (got?.out !== `${EACH - 1}\n`) throw new Error(`${name}: ${JSON.stringify(got)}`)
+      const mib = await lab.memory()
+      found.push(mib)
+      await appendFile(out, `${JSON.stringify({ engine, version: lab.version, name, commands: commands + EACH * PER_TURN, ms: got.ms, mib })}\n`)
     }
-  } catch (error) {
-    console.log(`${engine} ${count} idle shells FAILED ${String(error).slice(0, 600)}`)
+  } finally {
+    await lab.close()
   }
-  await Promise.race([lab.close(), Bun.sleep(5000)])
+  return found
+}
+for (const argument of named) {
+  const [name, directory] = argument.split("=") as [string, string]
+  const found = await grow(name, directory)
+  const at = (share: number): string => found[Math.min(found.length - 1, Math.floor(found.length * share))]!.toFixed(0)
+  console.log(engine, name, `MiB after ${EACH * PER_TURN} commands ${at(0)}, a quarter ${at(0.25)}, half ${at(0.5)}, end ${at(1)}, most ${Math.max(...found).toFixed(0)}`)
 }
 process.exit(0)

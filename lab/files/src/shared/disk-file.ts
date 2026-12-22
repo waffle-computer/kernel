@@ -152,7 +152,11 @@ export class VolumeFile implements DiskFile {
    * looked up by its name: that would delete the next tab's files. Firefox and WebKit end the handle instead.
    */
   async isCurrent(): Promise<boolean> {
-    if (await this.hasSameRoot()) return true
+    try {
+      if (await isSameRoot(this.storage, this.root)) return true
+    } catch {
+      return this.askClosed()
+    }
     // Another root, and the handle has ended with it: that is a restart of the browser's storage, or a clear. `reopen` finds out.
     try {
       this.getSize()
@@ -162,9 +166,22 @@ export class VolumeFile implements DiskFile {
     return false
   }
 
-  /** A lookup that fails says nothing. */
-  private hasSameRoot(): Promise<boolean> {
-    return insist(() => isSameRoot(this.storage, this.root))
+  /**
+   * The browser refuses to answer. Firefox does so while it clears the site's data and waits for this file to be closed. So
+   * close it, and ask until there is an answer. If the root is the same, `reopen` finds out whether the file is still there,
+   * and also if the old root has ended for good, as in WebKit when its network process has restarted.
+   */
+  private async askClosed(): Promise<boolean> {
+    this.handle.close()
+    this.isLost = await insist(async () => {
+      try {
+        return await isSameRoot(this.storage, this.root)
+      } catch (error) {
+        if (nameOf(error) === ENDED) return true
+        throw error
+      }
+    })
+    return false
   }
 
   /** Open the same file again. False when it is not there any more. Never makes one. */

@@ -1,8 +1,8 @@
 #!/bin/bash
 # Run a command on a build server in a fresh copy of this checkout. Usage: box.sh LABEL COMMAND
-# What the lab needs beside the checkout is in $pack, on both servers. Results go to out/ there, and come back to $OUT.
+# What the lab needs beside the checkout is in $pack, on every server. Results go to out/ there, and come back to $OUT.
 export PATH=$HOME/.local/share/mise/shims:$PATH
-pack=/work/tmp/redesign-tabs-pack label=$1 command=$2 back=${OUT:-/work/tmp/redesign-tabs-out}
+pack=/work/cache/waffle-redesign/tabs-pack label=$1 command=$2 back=${OUT:-/work/tmp/redesign-tabs-out}
 cd "$(dirname "$0")/../.." && mkdir -p "$back"
 got=tabs-out-$label
 ~/.agents/skills/machine-fleet/scripts/build-box.sh --on box --class browser --net loopback --get "$got" "tabs-$label" -- env \

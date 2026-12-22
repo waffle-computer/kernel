@@ -29,6 +29,8 @@ const PROC = 0x6f72702f
 const SHORTEST_NAMED = "/dev/fd/3".length
 /** Bits of the call that a handle remembers. They are the same ones there. */
 const HANDLE_FLAGS = Open.CREAT | Open.DIRECTORY | Open.EXCL | Open.TRUNC | Open.PATH
+/** What `O_PATH` leaves of the other flags. */
+const PATH_FLAGS = Open.PATH | Open.DIRECTORY | Open.CLOEXEC
 /** Entries of the log for a new description. */
 const OPENING = 5
 const FILE_BLOCK = 512
@@ -171,8 +173,11 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
    */
   function openPath(home: number, view: DataView, limit: number, dir: number, at: number, length: number, follow: number, oflags: number, access: number, fdflags: number, mode: number, fdBits: number): number {
     const row = PROCS + home * P.WORDS
-    // It opens only the name, and neither makes nor empties a file, as on Linux.
-    if ((oflags & Open.PATH) !== 0) oflags &= ~(Open.CREAT | Open.EXCL | Open.TRUNC)
+    // It opens a name: it makes, empties and reads nothing, whatever else is asked, as on Linux.
+    if ((oflags & Open.PATH) !== 0) {
+      oflags &= PATH_FLAGS
+      access = fdflags = 0
+    }
     const flags = (oflags & HANDLE_FLAGS) | (access & Access.READ ? OpenFlag.READ : 0) | (access & Access.WRITE ? OpenFlag.WRITE : 0)
       | (fdflags & FdFlag.APPEND ? OpenFlag.APPEND : 0) | (follow !== 0 ? 0 : OpenFlag.NOFOLLOW)
     const fileFlags = (fdflags & FILE_FLAGS) | (access << FILE_ACCESS) | (oflags & Open.PATH ? FILE_PATH_ONLY : 0)

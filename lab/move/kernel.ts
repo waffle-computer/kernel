@@ -6,6 +6,7 @@ import { auditFiles } from "../combined/audit.ts"
 import { bootWith, releasedPrograms } from "../combined/check.ts"
 import { ENV, run } from "../combined/driver.ts"
 import { PROGRAMS } from "../combined/places.ts"
+import { ROOT_INO } from "../files/src/store.ts"
 import { fixtures } from "./fixtures.ts"
 import type { HeapDiskSetup } from "./heap-disk-worker.ts"
 import { BUILT } from "./places.ts"
@@ -39,6 +40,12 @@ async function openOnHeap(memory: WebAssembly.Memory, at: HeapDiskSetup["at"]): 
   })
 }
 const host = await bootWith(rows, (id) => `${id === name ? BUILT : PROGRAMS}/${id}.wasm`, undefined, {}, process.env.LAB_HEAP_DISK ? openOnHeap : undefined)
+// Every test starts in `/` and writes there or in `/tmp`, also where programs run as an ordinary user.
+host.files.actFor(0, 0)
+for (const [folder, mode] of [["/", 0o777], ["/tmp", 0o1777]] as const) {
+  const opened = host.files.chmod(ROOT_INO, folder, mode)
+  if (opened !== 0) throw new Error(`cannot open ${folder} for everybody: ${opened}`)
+}
 const text = new TextDecoder()
 let out = ""
 let err = ""

@@ -1,6 +1,6 @@
 /**
  * The lane in one engine: every known command with its programs behind lanes, small programs that run JavaScript, and
- * some that attack. Usage: check.ts ENGINE [cases|scripts|calls|attacks]...
+ * some that attack, and the released Bun. Usage: check.ts ENGINE [cases|scripts|calls|attacks|bun]...
  */
 import { openLab } from "../../combined/browsers.ts"
 import { EXEC_CASES } from "../../combined/exec-cases.ts"
@@ -10,13 +10,17 @@ import { PROC_CASES } from "../../combined/proc-cases.ts"
 import { VFORK_CASES } from "../../combined/vfork-cases.ts"
 import { CASES } from "../../home/cases.ts"
 import type { Engine } from "../../home/browsers.ts"
+import { BUN_CASES } from "./bun/cases.ts"
 import { ATTACK_SCRIPT, attacks, CALL_CASES, LANE_CASES } from "./cases.ts"
 
 const [engine = "chromium", ...parts] = process.argv.slice(2) as [Engine, ...string[]]
 const HANG_MS = Number(process.env.HANG_MS ?? 60_000)
+/** Only the scripts with this text, and how often. */
+const ONLY = process.env.ONLY ?? ""
+const TIMES = Number(process.env.TIMES ?? 1)
 /** Programs that never fork, so all of them can run behind a lane. */
 const PLAIN = ["cat", "clear", "cp", "echo", "env", "find", "grep", "head", "ls", "mkdir", "rm", "seq", "sha256sum", "sort", "wc", "which", "rg"]
-const OWN = ["jsguest", "costs", "costs-lane"]
+const OWN = ["jsguest", "costs", "costs-lane", "bun"]
 /** Cases between two lines of output, which show how far it came when the page is lost. */
 const AT_ONCE = 10
 interface Checked { total: number; bad: unknown[]; diagnostics: string }
@@ -33,11 +37,16 @@ const PARTS: Readonly<Record<string, () => Promise<string[]>>> = {
   },
   async scripts() {
     await boot(["jsguest"])
-    return right(await lab.call<Checked>("check", LANE_CASES))
+    const chosen = LANE_CASES.filter(([script]) => script.includes(ONLY))
+    return right(await lab.call<Checked>("check", Array.from({ length: TIMES }, () => chosen).flat()))
   },
   async calls() {
     await boot(["jsguest", "costs-lane"])
     return right(await lab.call<Checked>("check", CALL_CASES))
+  },
+  async bun() {
+    await boot(["bun"])
+    return right(await lab.call<Checked>("check", BUN_CASES))
   },
   async attacks() {
     await boot(["jsguest"])

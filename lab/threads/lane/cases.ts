@@ -37,6 +37,11 @@ export const LANE_CASES: Cases = [
   // It waits for its child when the signal comes. The child is not told.
   [`${js(`os.run("echo $$ > /work/pid; while :; do :; done")`)} & while ! [ -s /work/pid ]; do :; done; kill $!; wait $!; echo $?; kill -9 $(cat /work/pid)`, "143\n"],
   [`for i in 1 2 3 4; do ${js(`os.write(os.run("echo same").out)`)} & done; wait`, "same\nsame\nsame\nsame\n"],
+  // Each ends only when it has seen all three.
+  [
+    `cd /work; rm -f here*; for i in 1 2 3; do ${js(`os.write("here\\n"); while (os.run("cat /work/here? | wc -c").out.trim() !== "15");`)} > here$i & done; wait; cat here?`,
+    "here\nhere\nhere\n",
+  ],
   // While it waits for a child, its timers go on.
   [
     js(`let ticks = 0; setInterval(() => ticks++, 1); const { pid, fd } = os.start("i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; echo late"); return (async () => {
@@ -44,6 +49,8 @@ export const LANE_CASES: Cases = [
       os.write(os.finish(pid, fd).out + (ticks > 3 ? "ticked\\n" : "stood still\\n")) })()`),
     "late\nticked\n",
   ],
+  // Bun gives scripts clocks of its own, which ask the program for the time.
+  [js(`performance.now = () => os.now(); console.error = () => os.now(); os.write(performance.now() > 0 ? "a time\\n" : "none\\n")`), "a time\n"],
   // What the kernel relies on in this origin is not there for scripts.
   [js(`os.write([typeof navigator.locks, typeof navigator.storage, typeof indexedDB, typeof caches, typeof Worker, typeof BroadcastChannel].join() + "\\n")`), "undefined,undefined,undefined,undefined,undefined,undefined\n"],
   [`${js(`os.write(os.run("jsguest -e \\"os.write(String(6*7))\\"").out + "\\n")`)}`, "42\n"],
