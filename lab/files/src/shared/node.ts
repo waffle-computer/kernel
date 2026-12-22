@@ -22,8 +22,10 @@ export class TreeNode {
   /** Where it is on disk, or 0 when that has not been written yet. */
   block = 0
   sum = 0
-  /** It was replaced by a copy before it had been written. */
+  /** The tree has a changed copy instead. */
   isReplaced = false
+  /** It has a home, but no flush has returned since it was written there. Only memory surely has it. */
+  isOnItsWay = false
   /** For choosing which nodes leave memory. */
   wasUsed = true
   /** Where the last item went in, to notice items that come in order. */

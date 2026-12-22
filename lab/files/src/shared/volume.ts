@@ -2,7 +2,7 @@ import { ROOT_INO } from "../store.ts"
 import { checksum } from "./checksum.ts"
 import { Damaged } from "./damage.ts"
 import { SharedDisk, type Volume } from "./disk.ts"
-import type { DiskFile } from "./disk-file.ts"
+import { type DiskFile, HandleLost } from "./disk-file.ts"
 import { Index, Item } from "./index.ts"
 import { Head, type Layout, NO_CUT, PAGE, PAGE_WORDS } from "./layout.ts"
 import { NODE_WORDS, TreeNode } from "./node.ts"
@@ -49,7 +49,7 @@ function create(file: DiskFile): Found {
   const log = new SegmentLog(space, idOf(words), { segment, at: 0, group: 0, sum: 0 })
   const tree = new Tree(readNode(file), TreeNode.empty(0), 1)
   const root = new Root(file, words, true)
-  return { space, log, index: new Index(tree), root, mapBlocks: [], isNew: true, repeat: () => repeat(file, root, log) }
+  return { space, log, index: new Index(tree), root, mapBlocks: [], isNew: true, repeat: (unlogged) => repeat(file, root, log, unlogged) }
 }
 
 function mount(file: DiskFile, words: Int32Array): Found {
@@ -65,14 +65,13 @@ function mount(file: DiskFile, words: Int32Array): Found {
   const log = new SegmentLog(space, idOf(words), place, found)
   space.fit()
   const root = new Root(file, words, false)
-  return { space, log, index, root, mapBlocks, isNew: false, repeat: () => repeat(file, root, log) }
+  return { space, log, index, root, mapBlocks, isNew: false, repeat: (unlogged) => repeat(file, root, log, unlogged) }
 }
 
-function repeat(file: DiskFile, root: Root, log: SegmentLog): void {
+function repeat(file: DiskFile, root: Root, log: SegmentLog, unlogged: readonly Int32Array[]): void {
   root.repeat()
   log.clearNext()
-  const last = log.repeat()
-  if (last) everyPlaced(last, (block, count, sums) => writeAgain(file, block, count, sums))
+  for (const words of unlogged.concat(log.repeat() ?? [])) everyPlaced(words, (block, count, sums) => writeAgain(file, block, count, sums))
 }
 
 function writeAgain(file: DiskFile, block: number, count: number, sums: Int32Array): boolean {
@@ -92,7 +91,11 @@ function contentsAt(file: DiskFile, block: number, count: number, sums: Int32Arr
 
 const readNode = (file: DiskFile): NodeReader => (block, sum) => {
   const words = new Int32Array(NODE_WORDS)
-  file.read(new Uint8Array(words.buffer), { at: block * PAGE })
+  try {
+    file.read(new Uint8Array(words.buffer), { at: block * PAGE })
+  } catch (error) {
+    throw error instanceof HandleLost ? error : new Damaged(`names and metadata in block ${block} cannot be read: ${String(error)}`)
+  }
   if (checksum(words, 0, NODE_WORDS, block) !== sum) throw new Damaged(`names and metadata in block ${block}`)
   return words
 }

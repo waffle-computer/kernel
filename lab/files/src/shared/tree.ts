@@ -131,13 +131,15 @@ export class Tree {
     if (node.epoch === this.epoch) return node
     const copy = node.copy()
     copy.epoch = this.epoch
-    this.dirty++
-    if (node.block !== 0) this.dead.push(node.block)
-    else {
-      node.isReplaced = true
-      this.dirty--
-    }
+    if (node.block === 0) node.isReplaced = true
+    else this.replace(node)
     return copy
+  }
+  /** A node with a home gets a copy without one. */
+  private replace(node: TreeNode): void {
+    node.isReplaced = true
+    this.dead.push(node.block)
+    this.dirty++
   }
   private ownKid(node: TreeNode, i: number): TreeNode {
     const kid = this.own(this.kid(node, i))
@@ -292,8 +294,20 @@ export class Tree {
   settled(node: TreeNode, block: number, sum: number): void {
     node.block = block
     node.sum = sum
+    node.isOnItsWay = true
     if (node.isReplaced) this.dead.push(block)
     else this.dirty--
+  }
+  /** These nodes will not be led to where they were written, and count as if they had never been. */
+  unsettle(nodes: readonly TreeNode[]): void {
+    const blocks = new Set(nodes.map((node) => node.block))
+    this.dead = this.dead.filter((block) => !blocks.has(block))
+    for (const node of nodes) {
+      node.block = 0
+      node.sum = 0
+      node.isOnItsWay = false
+      if (!node.isReplaced) this.dirty++
+    }
   }
 
   /** Blocks that were in the last snapshot and are not in the one to be taken now. */
@@ -314,7 +328,7 @@ export class Tree {
       if (!kid) continue
       this.trimIn(kid)
       const isLeafward = !kid.kids || kid.kids.every((grandkid) => grandkid === undefined)
-      if (kid.block !== 0 && !kid.wasUsed && isLeafward) this.unload(node, i, kid)
+      if (kid.block !== 0 && !kid.isOnItsWay && !kid.wasUsed && isLeafward) this.unload(node, i, kid)
       else kid.wasUsed = false
     }
   }

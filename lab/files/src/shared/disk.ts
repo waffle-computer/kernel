@@ -46,8 +46,11 @@ export interface Volume {
   /** Records that go with the first commit: what a crash left behind. */
   readonly leftovers: Int32Array
   readonly isNew: boolean
-  /** Write the root record and the last commit again, as they are in the file, and wipe the place of the next one. */
-  repeat(): void
+  /**
+   * Write the root record and the last commit again, as they are in the file, and wipe the place of the next one. Then
+   * write the contents again that these records name, which are not in the log yet.
+   */
+  repeat(unlogged: readonly Int32Array[]): void
 }
 
 /**
@@ -120,6 +123,9 @@ export class SharedDisk {
     return this.w[Head.FULL] !== 0 && this.w[Head.FAILED] === 0
   }
 
+  /** How many flushes have returned. */
+  flushes = 0
+
   /** Save, and answer every sync that asked before the start. */
   commit(): number {
     const want = Atomics.load(this.w, Head.SYNC_WANT)
@@ -166,7 +172,7 @@ export class SharedDisk {
   }
 
   private saveAll(): void {
-    if (!this.prove()) return
+    if (!this.prove() || !this.hurryTree()) return
     this.tried = blocksPlacedIn(this.unlogged)
     const { records, copies } = this.changes.take()
     this.unlogged = this.unlogged.concat(records)
@@ -203,11 +209,9 @@ export class SharedDisk {
     this.index.tree.trim(NODES_KEPT)
   }
 
-  /** The owner's mark goes first: nobody who had this volume before may go on once there is a commit of ours. */
   private append(): void {
     const started = performance.now()
     const { length } = this.log
-    this.claim()
     this.root.write(this.savedGroup)
     this.log.append(this.unlogged)
     this.unlogged = []
@@ -216,11 +220,16 @@ export class SharedDisk {
     this.written += this.log.length - length
     this.writeMs += performance.now() - started
   }
+  /**
+   * Until the file has our mark, nothing is written but what `prove` writes. Whoever had this volume before takes an
+   * unchanged mark for a file that nobody has changed, also in the blocks that are free.
+   */
   private claim(): void {
-    if (!this.isOurs) this.root.claim()
+    if (this.isOurs) return
+    this.root.claim(this.savedGroup)
     this.isOurs = true
   }
-  /** False until the root record carries our mark. */
+  /** The root record carries the mark of this opening of the file. */
   private isOurs: boolean
   /** The last group that a flush has returned for. */
   private savedGroup = 0
@@ -256,10 +265,11 @@ export class SharedDisk {
     const list = new PlacedRun(placed)
     let done = 0
     try {
-      // First, because a program may need a map of its file made from the tree meanwhile. What was cut off must be gone there.
+      // Because a program may need a map of its file made from the tree meanwhile. What was cut off must be gone there.
       if (this.leftovers.length > 0) this.unlogged.unshift(this.leftovers)
       this.leftovers = this.leftovers.subarray(0, 0)
       this.apply()
+      this.claim()
       while (done < copies.length) {
         const run = this.space.take(copies.length - done)
         for (let i = 0; i < run.count; i++) blocks[done + i] = run.block + i
@@ -304,6 +314,7 @@ export class SharedDisk {
       this.flushMs += took
       this.w[Head.FLUSH_MAX_US] = Math.max(this.w[Head.FLUSH_MAX_US]!, took * 1000)
     }
+    this.flushes++
     this.savedGroup = this.log.group
     this.root.flushed()
     if (this.next?.mapPlace) this.nameTree(this.next)
@@ -317,12 +328,19 @@ export class SharedDisk {
   }
 
   private isProven = false
-  /** The file is open again. False when somebody else has written to it, or when it is not the same volume. */
+  /**
+   * The file is open again. False when somebody else has written to it, or when it is not the same volume.
+   *
+   * Nobody can say which writes through the old handle a flush through the new one covers. So whatever no flush has
+   * covered yet is written again, by `prove`, or dropped, like a tree. And our mark counts for one opening only. Another
+   * tab may have opened the file meanwhile and gone away without a change. With the same mark after our next commit, it
+   * would come back and take the file for what it knows.
+   */
   isStillMine(root: Int32Array | undefined): boolean {
-    // Nobody can say which writes through the old handle a flush through the new one covers.
     this.isProven = false
-    // The handle of a new volume can end before anything was written.
-    return root === undefined ? this.root.isBlank : this.root.isSame(root)
+    this.isOurs = false
+    this.dropTree()
+    return this.root.isStill(root)
   }
 
   /**
@@ -334,7 +352,7 @@ export class SharedDisk {
     if (this.isProven) return true
     this.space.coverFile()
     if (this.root.isBlank) this.root.write(0)
-    else this.volume.repeat()
+    else this.volume.repeat(this.unlogged)
     this.isProven = this.flush()
     return this.isProven
   }
@@ -394,27 +412,50 @@ export class SharedDisk {
 
   /** Answer the programs that wait for pages. In the middle of a commit, those for whom there is no room have to wait. */
   serveLoads(mayCommit = true): boolean {
-    const w = this.w
-    let served = false
-    for (let at = Head.LOADS; at < Head.WORDS; at += LoadField.WORDS) {
-      if (Atomics.load(w, at + LoadField.STATE) !== LoadState.ASKED) continue
-      const [ino, first, count] = [w[at + LoadField.INODE]!, w[at + LoadField.FIRST]!, w[at + LoadField.COUNT]!]
-      const errno = mayCommit ? this.loadWithRoom(ino, first, count) : this.load(ino, first, count)
-      if (errno === -Errno.NOSPC && !mayCommit) continue
-      w[at + LoadField.ERRNO] = errno
-      Atomics.store(w, at + LoadField.STATE, LoadState.DONE)
-      Atomics.notify(w, at + LoadField.STATE)
-      served = true
+    const { answered } = this
+    try {
+      for (let at = Head.LOADS; at < Head.WORDS; at += LoadField.WORDS) {
+        if (Atomics.load(this.w, at + LoadField.STATE) !== LoadState.ASKED) continue
+        const errno = this.loadFor(at, mayCommit)
+        if (errno !== -Errno.NOSPC || mayCommit) this.answerLoad(at, errno)
+      }
+    } finally {
+      if (this.answered > answered) this.onAnswered()
     }
-    if (served) this.onAnswered()
-    return served
+    return this.answered > answered
+  }
+  private answered = 0
+  private answerLoad(at: number, errno: number): void {
+    const w = this.w
+    this.answered++
+    w[at + LoadField.ERRNO] = errno
+    Atomics.store(w, at + LoadField.STATE, LoadState.DONE)
+    Atomics.notify(w, at + LoadField.STATE)
+  }
+
+  /** The request at which the file ended last. */
+  private endedAt: readonly number[] = []
+  private loadFor(at: number, mayCommit: boolean): number {
+    const w = this.w
+    const [ino, first, count] = [w[at + LoadField.INODE]!, w[at + LoadField.FIRST]!, w[at + LoadField.COUNT]!]
+    try {
+      return mayCommit ? this.loadWithRoom(ino, first, count) : this.load(ino, first, count)
+    } catch (error) {
+      if (!(error instanceof HandleLost)) throw error
+      // When the same one ends it twice, the disk cannot read this place, and everybody else has to go on.
+      const isAgain = [at, ino, first].every((word, i) => word === this.endedAt[i])
+      this.endedAt = [at, ino, first]
+      if (isAgain) this.answerLoad(at, -Errno.IO)
+      throw error
+    }
   }
 
   // ---- The tree on disk ----
 
   private next: Checkpoint | undefined
-  /** Length of the log when the last one began, and before which time none is tried again. */
+  /** Length of the log when the last one began, and when the last one before that did. Before `pausedUntil` none begins. */
   private base = 0
+  private baseBefore = 0
   private pausedUntil = 0
   private mapBlocks: readonly number[]
   /** Blocks and a place in the log that only an older root record needs. */
@@ -432,34 +473,66 @@ export class SharedDisk {
   /** False when there is nothing to do for the tree on disk. */
   private advance(): boolean {
     if (!this.next && !this.begin()) return false
+    try {
+      this.stepTree(this.next!)
+    } catch (error) {
+      if (!(error instanceof HandleLost)) throw error
+      this.isProven = false
+    }
+    return true
+  }
+  private stepTree(tree: Checkpoint): void {
     const started = performance.now()
     try {
       // Written, and no commit came that would have flushed it.
-      if (this.next!.mapPlace) this.flush()
-      else this.next!.step()
+      if (tree.mapPlace) this.flush()
+      else tree.step()
     } catch (error) {
-      if (error instanceof HandleLost) this.isProven = false
-      else if (error instanceof NotWritten) this.pausedUntil = performance.now() + RETRY_MS
-      else throw error
+      if (!(error instanceof NotWritten)) throw error
+      this.giveUpTree()
     }
     this.w[Head.CHECKPOINT_US]! += Math.round((performance.now() - started) * 1000)
-    return true
+  }
+
+  /**
+   * On a full disk the log goes on in what is kept for the next tree, and only a new tree gives that back. Without one
+   * in time not even a deleted file could be saved. So it is finished before the next commit, however long that takes.
+   * False when a flush has failed.
+   */
+  private hurryTree(): boolean {
+    if (this.space.empty >= this.space.reserve || (!this.next && !this.begin())) return true
+    while (this.next && this.w[Head.FAILED] === 0) this.stepTree(this.next)
+    return this.w[Head.FAILED] === 0
+  }
+
+  /** The next one may take blocks that were freed during this one. */
+  private giveUpTree(): void {
+    this.dropTree()
+    this.pausedUntil = performance.now() + RETRY_MS
+  }
+  private dropTree(): void {
+    this.next?.drop()
+    this.next = undefined
+    this.base = this.baseBefore
   }
 
   private begin(): boolean {
     const limit = this.isRefusing ? Math.min(this.checkpointAt, CHECKPOINT_BYTES_WHEN_FULL) : this.checkpointAt
-    // The tree must be as some commit left it.
-    if (this.unlogged.length > 0 || this.log.length - this.base <= limit) return false
-    this.claim()
+    // The tree must be as some commit left it, and that one brings our mark.
+    if (!this.isOurs || this.unlogged.length > 0 || this.log.length - this.base <= limit) return false
     const unnamed = this.held.flatMap(({ blocks }) => blocks).concat(this.outdated?.blocks ?? [])
     this.next = new Checkpoint(this.space, this.index.tree, this.log, this.mapBlocks, unnamed)
+    this.baseBefore = this.base
     this.base = this.log.length
     return true
   }
 
   /** The new tree is on disk. From now on the root record leads to it, and a mount reads the log from where it began. */
-  private nameTree({ place, root, nodes, mapPlace, mapBlocks, dead, nodesWritten }: Checkpoint): void {
+  private nameTree(tree: Checkpoint): void {
+    const { place, root, nodes, mapPlace, mapBlocks, dead, written } = tree
+    tree.landed()
     this.next = undefined
+    this.baseBefore = this.base
     this.mapBlocks = mapBlocks
     this.outdated = { blocks: (this.outdated?.blocks ?? []).concat(dead), place }
     this.root.change((words) => {
@@ -468,7 +541,7 @@ export class SharedDisk {
     }, () => this.forgetOutdated())
     this.checkpoints++
     this.w[Head.CHECKPOINTS] = this.checkpoints
-    this.w[Head.CHECKPOINT_BYTES]! += (nodesWritten + mapBlocks.length) * PAGE
+    this.w[Head.CHECKPOINT_BYTES]! += (written.length + mapBlocks.length) * PAGE
   }
 
   /** Both places have the newest record. That can be the end of two changes at once. */

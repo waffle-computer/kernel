@@ -13,7 +13,8 @@ const NODES_AT_ONCE = 64
  * Writes the tree as it is now, a few nodes at a time, while commits go on. They change copies and stand in the log
  * after `place`. Nothing on disk leads to what is written here before the root record says so.
  *
- * When the disk takes no more, the next step tries the same again.
+ * It gets only blocks that were free at `place` and that no commit has touched since. A mount reads the map of this tree
+ * first and the log from `place` on after that. If the log freed or used one of these blocks, that would count.
  */
 export class Checkpoint {
   readonly place: LogPlace
@@ -22,14 +23,12 @@ export class Checkpoint {
   /** Blocks of nodes, then of the old map, that nothing needs once the root record names this tree in both places. */
   readonly dead: number[]
   readonly mapBlocks: number[] = []
-  nodesWritten = 0
+  readonly written: TreeNode[] = []
   private readonly map: NextMap
   private readonly unwritten: Generator<TreeNode>
   private areNodesWritten = false
   private readonly staging = new Uint8Array(NODES_AT_ONCE * PAGE)
   private readonly words = new Int32Array(this.staging.buffer)
-  /** Nodes in `staging` that already know their block, which the disk has not taken yet. */
-  private unsent = { block: 0, count: 0 }
   /** Set once all is written. It still has to be flushed. */
   mapPlace: MapPlace | undefined
 
@@ -37,33 +36,41 @@ export class Checkpoint {
     private readonly space: Space,
     private readonly tree: Tree,
     log: SegmentLog,
-    oldMap: readonly number[],
+    private readonly oldMap: readonly number[],
     /** Blocks that are still in use, but that nothing after this names: they are about to be free. */
     unnamed: readonly number[],
   ) {
     this.place = log.place
     this.dead = tree.takeDead().concat(oldMap)
     this.map = new NextMap(space, this.dead.concat(unnamed))
+    space.beginTree()
     this.root = tree.snapshot().root
     this.nodes = tree.nodes
     this.unwritten = tree.unwritten(this.root)
   }
 
-  /** One short piece of work, unless all is done. Throws `NotWritten`. */
+  /** One short piece of work, unless all is done. Throws `NotWritten`, and then the tree has to be dropped. */
   step(): void {
-    this.send()
     if (!this.areNodesWritten) this.writeNodes()
     else if (!this.mapPlace) this.writeMap()
   }
 
-  private send(): void {
-    const { block, count } = this.unsent
-    if (count > 0) this.space.write(this.staging.subarray(0, count * PAGE), block)
-    this.unsent = { block: 0, count: 0 }
+  /** A flush has returned after everything was written. */
+  landed(): void {
+    for (const node of this.written) node.isOnItsWay = false
+  }
+
+  /** Go back to before this tree began. Nothing on disk leads to it. */
+  drop(): void {
+    const { space, tree } = this
+    space.endTree()
+    for (const block of this.written.map((node) => node.block).concat(this.mapBlocks)) space.release(block)
+    tree.unsettle(this.written)
+    tree.dead = this.dead.slice(0, this.dead.length - this.oldMap.length).concat(tree.dead)
   }
 
   private writeNodes(): void {
-    const { block, count } = this.space.take(Math.min(NODES_AT_ONCE, Math.max(1, this.tree.dirty)), 0)
+    const { block, count } = this.space.takeForTree(Math.min(NODES_AT_ONCE, Math.max(1, this.tree.dirty)))
     let i = 0
     for (; i < count; i++) {
       const next = this.unwritten.next()
@@ -72,8 +79,7 @@ export class Checkpoint {
     }
     this.areNodesWritten = i < count
     for (let rest = i; rest < count; rest++) this.space.release(block + rest)
-    this.unsent = { block, count: i }
-    this.send()
+    if (i > 0) this.space.write(this.staging.subarray(0, i * PAGE), block)
   }
 
   /** Children come first, and a parent takes their places when it is its turn. */
@@ -81,16 +87,17 @@ export class Checkpoint {
     this.words.set(node.words, i * PAGE_WORDS)
     this.tree.settled(node, block, checksum(node.words, 0, PAGE_WORDS, block))
     this.map.add(block)
-    this.nodesWritten++
+    this.written.push(node)
   }
 
   private writeMap(): void {
     // Its own blocks may lie beyond what it covers so far.
     while (this.mapBlocks.length < mapBlocksFor(this.map.segments)) {
-      const { block } = this.space.take(1, 0)
+      const { block } = this.space.takeForTree(1)
       this.mapBlocks.push(block)
       this.map.add(block)
     }
     this.mapPlace = writeMap(this.space.file, this.map.bits, this.mapBlocks)
+    this.space.endTree()
   }
 }

@@ -88,6 +88,8 @@ export enum FileState {
   CHANGED = 2,
   /** The site's data was cleared. The page has to be loaded again. */
   CLEARED = 3,
+  /** The device fails. Nothing more will be saved, or read. */
+  BROKEN = 4,
 }
 
 export enum DiskState {
