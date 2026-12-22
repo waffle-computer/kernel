@@ -237,7 +237,7 @@ export class System {
   }
   diskNumbers(): Record<string, number> {
     const w = this.files.w
-    return { commits: w[Head.COMMITS]!, logBytes: w[Head.LOG_BYTES]!, flushUs: w[Head.FLUSH_US]!, pagesOut: w[Head.PAGES_OUT]!, pagesIn: w[Head.PAGES_IN]!, checkpoints: w[Head.CHECKPOINTS]! }
+    return { commits: w[Head.COMMITS]!, logBytes: w[Head.LOG_BYTES]!, writeUs: w[Head.WRITE_US]!, flushUs: w[Head.FLUSH_US]!, pagesOut: w[Head.PAGES_OUT]!, pagesIn: w[Head.PAGES_IN]!, checkpoints: w[Head.CHECKPOINTS]! }
   }
 }
 
