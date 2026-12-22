@@ -27,7 +27,7 @@ export function wrapped(node: ts.Expression): ts.Expression {
   return current
 }
 
-export function isAssignment(node: ts.Node): node is ts.BinaryExpression {
+function isAssignment(node: ts.Node): node is ts.BinaryExpression {
   return (
     ts.isBinaryExpression(node) &&
     node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&

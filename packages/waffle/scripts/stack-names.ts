@@ -86,7 +86,7 @@ export function restoreNames(trace: string, table: NameTable, maps: SourceMaps):
 }
 
 /** Reads every source map below the given directories. */
-export function readMaps(directories: readonly string[]): SourceMaps {
+function readMaps(directories: readonly string[]): SourceMaps {
   const maps = new Map<string, SourceMap>()
   for (const directory of directories.filter((path) => existsSync(path))) {
     for (const path of readdirSync(directory, { recursive: true, encoding: "utf8" })) {
