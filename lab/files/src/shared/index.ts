@@ -1,4 +1,4 @@
-import { FileType, ROOT_INO } from "../store.ts"
+import { FileType, ROOT_INO, SOURCE_WORDS } from "../store.ts"
 import { NO_CUT } from "./layout.ts"
 import { VALUE_WORDS } from "./node.ts"
 import { type Changes, eachRecord, Saved, SavedName, TIME_WORDS, TYPE_SHIFT } from "./records.ts"
@@ -8,7 +8,7 @@ import { Tree } from "./tree.ts"
 export const Item = {
   /** 0. Words of `Saved`. */
   INODE: 0,
-  /** Which piece. What a symbolic link says. */
+  /** Which piece. What a symbolic link says, or what the contents of a file are that are not in the volume. */
   TEXT: 1,
   /**
    * Which 64 pages. A block and a checksum for each, a block of 0 for a page that has none. When all of them lie one
@@ -71,6 +71,8 @@ export class Index implements Changes {
     this.put(file, Item.INODE, 0, words, at, count)
     if (count <= Saved.NLINK || words[at + Saved.NLINK] === 0) this.tree.put(NO_FILE, Item.ORPHAN, file, 0)
     if (cut !== NO_CUT) this.cut(file, cut)
+    // Its contents have arrived, or never were anywhere else.
+    if (count <= Saved.AUX && words[at + Saved.MODE]! >>> TYPE_SHIFT === FileType.FILE) this.tree.remove(file, Item.TEXT, 0)
     this.nextFile = Math.max(this.nextFile, file + 1)
     this.changedAt(words[at + Saved.CTIME]!, words[at + Saved.CTIME + 1]!)
   }
@@ -231,8 +233,10 @@ export class Index implements Changes {
     const inodes = new Map<number, Int32Array>()
     const names = new Map<number, number>()
     const wanted = new Map<number, string>()
+    const texts = new Map<number, number>()
     this.tree.scan(NO_FILE, 0, 0, (file, kind, arg, words, at, length) => {
       if (file === NO_FILE) return true
+      if (kind === Item.TEXT) texts.set(file, (texts.get(file) ?? 0) + length)
       if (kind === Item.INODE) inodes.set(file, words.slice(at, at + length))
       else if (!inodes.has(file)) bad.push(`item ${kind} ${arg} of ${file}, which has no inode`)
       if (kind !== Item.NAME) return true
@@ -244,7 +248,10 @@ export class Index implements Changes {
     const orphans = new Set(this.orphans())
     for (const [file, inode] of inodes) {
       if (((inode[Saved.NLINK] ?? 0) === 0) !== orphans.has(file)) bad.push(`file ${file} is ${orphans.has(file) ? "" : "not "}listed as one without a name`)
-      const count = inode[Saved.MODE]! >>> TYPE_SHIFT === FileType.DIR ? inode[Saved.COUNT] : 0
+      const type = inode[Saved.MODE]! >>> TYPE_SHIFT
+      const source = (inode[Saved.AUX] ?? 0) === 0 ? 0 : SOURCE_WORDS
+      if (type === FileType.FILE && (texts.get(file) ?? 0) !== source) bad.push(`file ${file} has ${texts.get(file) ?? 0} words of text, wants ${source}`)
+      const count = type === FileType.DIR ? inode[Saved.COUNT] : 0
       if ((count ?? 0) !== (names.get(file) ?? 0)) bad.push(`directory ${file} counts ${count}, has ${names.get(file)}`)
       if (file >= this.nextFile) bad.push(`file ${file}, the next one is ${this.nextFile}`)
     }

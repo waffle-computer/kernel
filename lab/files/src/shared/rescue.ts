@@ -98,19 +98,24 @@ function copyNode(file: DiskFile, to: Tree, [block, sum]: readonly [number, numb
  * A file can still have its inode while the places of its contents were in a hole: its items lie on both sides of the
  * edge, or the log has the inode because of a later change. What the log does not bring either would read as zeros, so
  * reading it becomes an error. That is also so for pages that were never written, because nobody can tell them apart. A
- * link without its text goes away. Files from number `firstNew` on are newer than the tree, and never had anything there.
+ * link without its text goes away, and so does a file whose contents are elsewhere when nothing says what they are.
+ * Files from number `firstNew` on are newer than the tree, and never had anything there.
  */
 function markLost(tree: Tree, holes: readonly Hole[], firstNew: number): void {
   const isLost = (key: Key): boolean => holes.some(({ from, to }) => !isBelow(key, from) && isBelow(key, to))
-  for (const { file, type, pages } of filesBelow(tree, firstNew)) {
-    if (type === FileType.LINK && isLost([file, Item.TEXT, 0]) && !tree.find(file, Item.TEXT, 0)) tree.remove(file, Item.INODE, 0)
-    if (type !== FileType.FILE) continue
+  for (const { file, type, pages, hasText } of filesBelow(tree, firstNew)) {
+    if (hasText && !tree.find(file, Item.TEXT, 0)) {
+      tree.remove(file, Item.INODE, 0)
+      continue
+    }
+    // Where its contents have not arrived, nobody looks at its pages.
+    if (type !== FileType.FILE || hasText) continue
     for (let stretch = 0; firstPageOf(stretch) < pages; stretch++) {
       if (isLost([file, Item.BLOCKS, stretch])) markPlaces(tree, file, stretch, Math.min(firstPageOf(1), pages - firstPageOf(stretch)))
     }
   }
 }
-interface Known { readonly file: number; readonly type: number; readonly pages: number }
+interface Known { readonly file: number; readonly type: number; readonly pages: number; readonly hasText: boolean }
 function filesBelow(tree: Tree, firstNew: number): Known[] {
   const files: Known[] = []
   tree.scan(ROOT_INO, Item.INODE, 0, (file, kind, _arg, words, at, length) => {
@@ -118,7 +123,8 @@ function filesBelow(tree: Tree, firstNew: number): Known[] {
     const inode = new Int32Array(Saved.WORDS)
     inode.set(words.subarray(at, at + length))
     const size = inode[Saved.SIZE_HIGH]! * 2 ** 32 + (inode[Saved.SIZE]! >>> 0)
-    files.push({ file, type: inode[Saved.MODE]! >>> TYPE_SHIFT, pages: Math.ceil(size / PAGE) })
+    const type = inode[Saved.MODE]! >>> TYPE_SHIFT
+    files.push({ file, type, pages: Math.ceil(size / PAGE), hasText: type === FileType.LINK || (type === FileType.FILE && inode[Saved.AUX] !== 0) })
     return true
   })
   return files

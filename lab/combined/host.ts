@@ -7,12 +7,12 @@ import { candidates, interpreterArguments, interpreterOf } from "../abi/exec-req
 import { clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { EACCES, EAGAIN, ELOOP, ENOEXEC, FT_FILE, SignalMode } from "../abi/wire.ts"
-import { FileType, newStat, ROOT_INO, Time } from "../files/src/store.ts"
+import { Errno, FileType, newStat, ROOT_INO, Time } from "../files/src/store.ts"
 import { nsAt } from "../files/src/time.ts"
 import { CombinedCalls, type Lifecycle } from "./calls.ts"
 import type { Caller, FiveCalls } from "./core/five.ts"
 import { versionOf } from "./core/version.ts"
-import type { Files } from "./files.ts"
+import { type Files, NO_PROGRAM } from "./files.ts"
 import { type JobRequest, Kernel, MaskChange } from "./kernel/kernel.ts"
 import { exited, F, FD_PREOPEN, FileKind, Job, MAX_FDS, MAX_SIGNAL, NONE, P, Signal, signaled, wasSignaled } from "./kernel/layout.ts"
 import {
@@ -117,6 +117,7 @@ export abstract class Host implements Lifecycle {
     this.slots = new Slots(options.kept, options.checked ? (program) => this.untouched(program) : undefined)
     kernel.onStarving = () => this.slots.makeRoom()
     engine.doing = (what) => kernel.doing(what)
+    files.image = image
     const calls = new CombinedCalls(kernel, files, image, this)
     this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls
     this.five = versionOf(options.five).start(this.calls)
@@ -153,15 +154,17 @@ export abstract class Host implements Lifecycle {
    * with the same date: `cp -p` and `tar` set that.
    */
   private find(): Program {
-    const { ino, aux, times } = this.stat
-    return aux > 0 ? this.programOf(aux - 1) : this.programOf(NONE, `${ino}:${nsAt(times, Time.CONTENTS)}`)
+    const { ino, times } = this.stat
+    const program = this.files.programIn(this.stat)
+    return program > 0 ? this.programOf(program - 1) : this.programOf(NONE, `${ino}:${nsAt(times, Time.CONTENTS)}`)
   }
   /** A program of the system image, compiled. */
   protected async programAt(path: string): Promise<Program> {
     this.files.actFor(0, 0)
     const errno = this.files.stat(ROOT_INO, path, true, this.stat)
-    if (errno < 0 || this.stat.aux === 0) throw new Error(`no program ${path}: ${errno}`)
-    const { name } = this.image.entries[this.stat.aux - 1]!
+    const program = errno < 0 ? 0 : this.files.programIn(this.stat)
+    if (program <= 0) throw new Error(`no program ${path}: ${errno}`)
+    const { name } = this.image.entries[program - 1]!
     await this.preload(name)
     return this.find()
   }
@@ -401,7 +404,9 @@ export abstract class Host implements Lifecycle {
     const errno = files.stat(this.dirOf(p, request.executable), request.executable, true, stat)
     if (errno < 0) return errno
     if (stat.type !== FileType.FILE || !(stat.mode & EXEC_BITS)) return -EACCES
-    const image = stat.aux > 0 ? this.image.bytesOf(stat.aux - 1) : undefined
+    const number = files.programIn(stat)
+    if (number === NO_PROGRAM) return -Errno.IO
+    const image = number > 0 ? this.image.bytesOf(number - 1) : undefined
     const head = image ?? this.contents(p, request.executable, SCRIPT_LINE)
     if (typeof head === "number") return head
     if (!isWasm(head)) return this.script(p, head, request, scripts)
@@ -583,8 +588,10 @@ export abstract class Host implements Lifecycle {
   private loaded(p: Task, path: string, scripts = 0): number {
     const { stat } = this
     if (this.files.stat(this.dirOf(p, path), path, true, stat) < 0 || stat.type !== FileType.FILE) return 0
-    const { aux, size } = stat
-    const head = aux > 0 ? this.image.bytesOf(aux - 1) : this.contents(p, path, SCRIPT_LINE)
+    const { size } = stat
+    const number = this.files.programIn(stat)
+    if (number === NO_PROGRAM) return 0
+    const head = number > 0 ? this.image.bytesOf(number - 1) : this.contents(p, path, SCRIPT_LINE)
     if (typeof head === "number") return 0
     if (!isWasm(head)) {
       const names = scripts === MAX_SCRIPTS ? undefined : interpreterOf(head.subarray(0, SCRIPT_LINE))
@@ -592,7 +599,7 @@ export abstract class Host implements Lifecycle {
     }
     const program = this.find()
     if (program.module || program.failed) return 0
-    const whole = aux > 0 ? head : this.contents(p, path, size)
+    const whole = number > 0 ? head : this.contents(p, path, size)
     return typeof whole === "number" ? 0 : this.await(p, program, () => whole)
   }
 

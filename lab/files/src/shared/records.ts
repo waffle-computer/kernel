@@ -1,5 +1,5 @@
-import { FileType } from "../store.ts"
-import { DentryField as D, fileAt, INLINE_NAME_WORDS, InodeField as I, type Layout, NAME_LENGTH, NO_CUT, ON_DISK, OVERFLOW_WORDS, OverflowField as O } from "./layout.ts"
+import { FileType, SOURCE_WORDS } from "../store.ts"
+import { DentryField as D, fileAt, HAS_SOURCE, INLINE_NAME_WORDS, InodeField as I, type Layout, NAME_LENGTH, NO_CUT, ON_DISK, OVERFLOW_WORDS, OverflowField as O } from "./layout.ts"
 
 /**
  * What the log says. Every record is a final state, not a step. Words follow the kind. The names of files are numbers,
@@ -14,7 +14,7 @@ export const Record = {
   INODE: 3,
   /** directory, cookie, count, then `count` words: `SavedName` and the name. */
   ENTRY: 4,
-  /** file, count, then what a symbolic link says. */
+  /** file, count, then what a symbolic link says, or the hash of a file's contents that are not in the volume. */
   TEXT: 5,
   /** file, first page, count, first block, then a checksum per page. The contents were written with this group. */
   PLACED: 6,
@@ -31,8 +31,8 @@ export const Saved = {
   PARENT: 11, COOKIE: 12, COUNT: 13,
   /** Of anything else: when the contents changed last, or 0 when that is `MTIME`. */
   CONTENTS: 11, SIZE_HIGH: 13,
-  /** And a device number, or a program of the system image plus one, whose contents are there. */
-  DEVICE: 14,
+  /** And of a device its number, or of a file `HAS_SOURCE` or 0. With 0 it has no text any more. */
+  AUX: 14,
   WORDS: 15,
 } as const
 /** A name on disk: the file, its type above the length in bytes, then the bytes. */
@@ -106,14 +106,16 @@ function putDirectory(w: Int32Array, at: Layout, r: number): void {
 }
 function putFile(w: Int32Array, r: number, size: number): void {
   inode[Saved.SIZE_HIGH] = Math.floor(size / HIGH)
-  inode[Saved.DEVICE] = w[r + I.AUX]!
+  const aux = w[r + I.AUX]!
+  inode[Saved.AUX] = aux !== 0 && w[r + I.MODE]! >>> TYPE_SHIFT === FileType.FILE ? HAS_SOURCE : aux
   const isSame = w[r + I.CONTENTS] === w[r + I.MTIME] && w[r + I.CONTENTS + 1] === w[r + I.MTIME + 1]
   if (!isSame) for (let i = 0; i < TIME_WORDS; i++) inode[Saved.CONTENTS + i] = w[r + I.CONTENTS + i]!
 }
 
 /**
  * The way back: a row at `r` of `m`, which `f` shows as doubles, for a file whose inode the tree has. What depends on
- * other rows is still missing: where a directory is, and how many names of a file are in memory.
+ * other rows is still missing: where a directory is, and how many names of a file are in memory. `AUX` of a file is as on
+ * disk, until its text has a slot.
  */
 export function takeInode(words: Int32Array, from: number, length: number, m: Int32Array, f: Float64Array, r: number, file: number): void {
   inode.fill(0)
@@ -133,7 +135,7 @@ export function takeInode(words: Int32Array, from: number, length: number, m: In
     m[r + I.ABSENT] = inode[Saved.COUNT]! > 0 ? 1 : 0
     return
   }
-  m[r + I.AUX] = inode[Saved.DEVICE]!
+  m[r + I.AUX] = inode[Saved.AUX]!
   const source = isContentsLeftOut() ? Saved.MTIME : Saved.CONTENTS
   for (let i = 0; i < TIME_WORDS; i++) m[r + I.CONTENTS + i] = inode[source + i]!
 }
@@ -163,6 +165,12 @@ export function putText(out: Words, w: Int32Array, f: Float64Array, at: Layout, 
   const to = out.room(TEXT_HEAD + count)
   out.words.set([Record.TEXT, fileAt(w, at, ino), count], to)
   copySlots(w, at, w[r + I.DIRECT]!, out.words, to + TEXT_HEAD, count)
+}
+/** What the contents of a file are that are not in the volume. */
+export function putSource(out: Words, w: Int32Array, at: Layout, ino: number): void {
+  const to = out.room(TEXT_HEAD + SOURCE_WORDS)
+  out.words.set([Record.TEXT, fileAt(w, at, ino), SOURCE_WORDS], to)
+  copySlots(w, at, w[at.inode + ino * I.WORDS + I.AUX]!, out.words, to + TEXT_HEAD, SOURCE_WORDS)
 }
 function copySlots(w: Int32Array, at: Layout, first: number, out: Int32Array, to: number, count: number): void {
   let slot = first

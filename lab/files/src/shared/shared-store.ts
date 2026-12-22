@@ -1,11 +1,17 @@
-import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, Stat, Store, Time } from "../store.ts"
+import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, SOURCE_WORDS, Stat, Store, Time } from "../store.ts"
 import { highOf, lowOf, putNs, TIME_NOW } from "../time.ts"
 import {
   COLD_MAP, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout, LONGEST_NAME,
-  fileAt, FIRST_COOKIE, LAST_COOKIE, LAST_FILE, MapPage, OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, STEP_PAGES,
+  fileAt, FIRST_COOKIE, LAST_COOKIE, LAST_FILE, MapPage, OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, STEP_PAGES, HAS_SOURCE,
 } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
 import { closeSequences, settle, undoAll } from "./undo.ts"
+
+/** What programs and others hear of `AUX`. The number of a slot means nothing outside. */
+function auxOf(type: number, aux: number): number {
+  if (type === FileType.DIR) return 0
+  return type === FileType.FILE && aux !== 0 ? HAS_SOURCE : aux
+}
 
 /** A reader met a half-made change: read again. Never an errno. */
 const TORN = -100_000
@@ -332,7 +338,8 @@ export class SharedStore implements Store {
     out.mode = mode & 0xffff
     out.uid = w[r + I.UID]!
     out.gid = w[r + I.GID]!
-    out.aux = out.type === FileType.DIR ? 0 : w[r + I.AUX]!
+    out.aux = auxOf(out.type, w[r + I.AUX]!)
+    if (out.type === FileType.FILE && out.aux !== 0) this.readSource(ino, out.source)
     out.nlink = w[r + I.NLINK]!
     out.size = this.readFloat(r + I.SIZE)
     const { times } = out
@@ -735,7 +742,7 @@ export class SharedStore implements Store {
     if (type === FileType.DIR && (flags & (OpenFlag.WRITE | OpenFlag.TRUNC)) !== 0) return -Errno.ISDIR
     // Whoever makes a file has it open as asked, whatever its mode says. `O_PATH` opens only the name.
     if (!this.created && (flags & OpenFlag.PATH) === 0 && !this.may(ino, wanted(flags))) return -Errno.ACCES
-    if ((flags & OpenFlag.TRUNC) !== 0 && this.f[(r + I.SIZE) >> 1]! > 0) {
+    if ((flags & OpenFlag.TRUNC) !== 0 && (this.f[(r + I.SIZE) >> 1]! > 0 || this.hasSource(r))) {
       const errno = this.cut(ino, 0)
       if (errno !== 0) return errno
     }
@@ -1327,7 +1334,7 @@ export class SharedStore implements Store {
     return this.end()
   }
 
-  /** Set the size of a file, and free at most `STEP_PAGES` pages past it. */
+  /** Set the size of a file, and free at most `STEP_PAGES` pages past it. An empty one has all its contents here. */
   private cut(ino: number, size: number): number {
     const r = this.inode(ino)
     const old = this.f[(r + I.SIZE) >> 1]!
@@ -1349,6 +1356,7 @@ export class SharedStore implements Store {
     const errno = size > old ? this.clearPastEnd(ino, old, size) : 0
     if (errno !== 0) return errno
     this.freeReplaced()
+    if (size === 0 && this.hasSource(r)) this.dropSource(ino)
     this.setFloat(r + I.SIZE, size)
     this.takeTime()
     this.touch(ino)
@@ -1653,6 +1661,52 @@ export class SharedStore implements Store {
     })
     const result = this.withRoom(0, step)
     return result < 0 ? result : text
+  }
+
+  /**
+   * Say that the contents of a file are not in the store, what they are, and how long. Without a `hash`, that they are
+   * now, and whatever pages the file has count again. An empty file, or one that had a hash before.
+   */
+  setSource(handle: number, hash: Int32Array | undefined, size: number): number {
+    const ino = this.handleInode(handle)
+    if (ino === 0 || this.w[this.inode(ino) + I.MODE]! >>> 16 !== FileType.FILE) return -Errno.BADF
+    return this.withRoom(0, () => this.setSourceStep(ino, hash, size))
+  }
+  private setSourceStep(ino: number, hash: Int32Array | undefined, size: number): number {
+    const r = this.inode(ino)
+    this.begin()
+    if (this.w[r + I.AUX] === 0 && this.f[(r + I.SIZE) >> 1] !== 0) return this.abort(-Errno.INVAL)
+    this.openInode(r)
+    if (hash === undefined && this.hasSource(r)) this.dropSource(ino)
+    if (hash && !this.putSource(ino, hash)) return this.abort(-Errno.NOSPC)
+    this.setFloat(r + I.SIZE, size)
+    this.takeTime()
+    this.touch(ino)
+    return this.end()
+  }
+  /** Inside a change, with the inode open. False when there is no slot for it. */
+  private putSource(ino: number, hash: Int32Array): boolean {
+    const link = this.inode(ino) + I.AUX
+    const slot = this.w[link]!
+    if (slot === 0) return this.putSlots(link, hash, SOURCE_WORDS)
+    const to = this.at.dentry + slot * D.WORDS + O.NAME
+    for (let i = 0; i < SOURCE_WORDS; i++) this.set(to + i, hash[i]!)
+    return true
+  }
+  /** The same, for a file that has one. */
+  private dropSource(ino: number): void {
+    const link = this.inode(ino) + I.AUX
+    this.releaseSlots(this.w[link]!)
+    this.set(link, 0)
+  }
+  /** `AUX` of a device is its number. */
+  private hasSource(r: number): boolean {
+    return this.w[r + I.AUX] !== 0 && this.w[r + I.MODE]! >>> 16 === FileType.FILE
+  }
+  /** For a file that has one. Inside a change, or as part of `stat`. */
+  private readSource(ino: number, into: Int32Array): void {
+    const from = this.at.dentry + this.w[this.inode(ino) + I.AUX]! * D.WORDS + O.NAME
+    for (let i = 0; i < SOURCE_WORDS; i++) into[i] = this.w[from + i]!
   }
 
   utimes(handle: number, atime: bigint | undefined, mtime: bigint | undefined): number {

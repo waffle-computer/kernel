@@ -3,11 +3,12 @@
  * devices, directories to work in, and waits that stop one program instead of a whole Worker.
  */
 import { BLOCK } from "../abi/calls.ts"
-import { Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
+import { Errno, FileType, newStat, OpenFlag, ROOT_INO, SOURCE_WORDS, type Stat } from "../files/src/store.ts"
 import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LOAD_NAMES, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
 import { SharedStore, SIZE_MOST, stepPages } from "../files/src/shared/shared-store.ts"
 import { Condemned, type Handles } from "./kernel/kernel.ts"
 import { MAX_FILES, MAX_PROCS } from "./kernel/layout.ts"
+import type { SystemImage } from "./system-image.ts"
 
 /** Write at the handle's position, and move it. */
 const AT_POSITION = -2
@@ -57,8 +58,12 @@ interface Inside {
   withRoom(ino: number, change: () => number): number
   fetch(ino: number, count: number): number
   consistent(sequence: number, attempt: () => number): number
+  readSource(ino: number, into: Int32Array): void
   readonly f: Float64Array
 }
+
+/** In place of a program of the system image: this page does not know contents with that hash. */
+export const NO_PROGRAM = -1
 
 /** The owner of a handle is a row plus one. Those that a Worker has for itself name rows that do not exist. */
 const rowless = (worker: number): number => MAX_FILES + worker
@@ -321,7 +326,7 @@ export class Files extends SharedStore implements Handles {
 
   // ---- Names and nodes ----
 
-  /** A device number, or a program of the system image plus one. */
+  /** The number of a device. */
   private setAux(ino: number, aux: number): void {
     const { inside } = this
     inside.begin()
@@ -331,9 +336,24 @@ export class Files extends SharedStore implements Handles {
     inside.dirtyInode(ino)
     inside.end()
   }
-  /** Not for a directory. */
+  /** The programs of this page. */
+  image: Pick<SystemImage, "find"> | undefined
+  private readonly source = new Int32Array(SOURCE_WORDS)
+  /** Inside a change. Of a device its number, of a file as `programIn`. */
   auxOf(ino: number): number {
-    return this.w[this.inside.inode(ino) + I.AUX]!
+    const r = this.inside.inode(ino)
+    const aux = this.w[r + I.AUX]!
+    if (aux === 0 || this.typeOf(ino) !== FileType.FILE) return aux
+    this.inside.readSource(ino, this.source)
+    return this.programWith(this.source, this.inside.f[(r + I.SIZE) >> 1]!)
+  }
+  /** Which program of the system image a file is, plus one. 0 when it has its own contents, `NO_PROGRAM` when this page does not know them. */
+  programIn({ type, aux, source, size }: Stat): number {
+    return type === FileType.FILE && aux !== 0 ? this.programWith(source, size) : 0
+  }
+  private programWith(source: Int32Array, size: number): number {
+    const index = this.image?.find(source, size) ?? -1
+    return index < 0 ? NO_PROGRAM : index + 1
   }
   typeOf(ino: number): number {
     return this.w[this.inside.inode(ino) + I.MODE]! >>> 16
@@ -352,24 +372,20 @@ export class Files extends SharedStore implements Handles {
     inside.end()
     this.setAux(ino, rdev)
   }
-  /** A file whose bytes are program `image` of the system image. Only its size and mode are in the store. */
-  imageFile(path: string, image: number, size: number): void {
+  /** A file whose bytes are not in the store, only what they are, their size and its mode. */
+  imageFile(path: string, source: Int32Array, size: number): void {
     this.actForSystem()
     this.unlink(ROOT_INO, path)
     const handle = this.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o755)
     if (handle < 0) throw new Error(`${path}: ${handle}`)
-    this.truncate(handle, size)
-    this.setAux(this.inoOf(handle), image + 1)
+    const errno = this.setSource(handle, source, size)
     this.close(handle)
+    if (errno < 0) throw new Error(`${path}: ${errno}`)
   }
   /** Somebody opened an image file for writing: it gets bytes of its own. */
-  materialize(handle: number, bytes: Uint8Array): number {
-    if (this.size(handle) > 0) {
-      const errno = this.writeAll(handle, bytes)
-      if (errno < 0) return errno
-    }
-    this.setAux(this.inoOf(handle), 0)
-    return 0
+  materialize(handle: number, bytes: () => Uint8Array): number {
+    const errno = this.size(handle) > 0 ? this.writeAll(handle, bytes()) : 0
+    return errno < 0 ? errno : this.setSource(handle, undefined, this.size(handle))
   }
   makeDirs(path: string): void {
     this.actForSystem()

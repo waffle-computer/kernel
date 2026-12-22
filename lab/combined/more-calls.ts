@@ -1,7 +1,8 @@
 /** Calls that few programs make: bytes at a place, times and sizes by name, and the alarm clock. */
 import { Access, EBADF, EINVAL, EISDIR, ESPIPE } from "../abi/wire.ts"
-import { FileType, OpenFlag } from "../files/src/store.ts"
+import { Errno, FileType, newStat, OpenFlag } from "../files/src/store.ts"
 import type { CombinedCalls } from "./calls.ts"
+import { NO_PROGRAM } from "./files.ts"
 import { F, FILE_ACCESS, FILE_PATH_ONLY, FileKind, isStored, P } from "./kernel/layout.ts"
 import type { Task } from "./task.ts"
 
@@ -65,10 +66,14 @@ export function setPathTimes(calls: CombinedCalls, p: Task, dirfd: number, path:
 export function truncatePath(calls: CombinedCalls, p: Task, dirfd: number, path: string, size: number): number {
   const { files, image } = calls
   return through(calls, p, dirfd, path, OpenFlag.WRITE, (handle) => {
-    const ino = files.inoOf(handle)
-    if (files.typeOf(ino) !== FileType.FILE) return -EINVAL
-    const program = files.auxOf(ino)
-    const errno = program > 0 ? files.materialize(handle, image.bytesOf(program - 1)) : 0
+    const found = newStat()
+    files.fstat(handle, found)
+    if (found.type !== FileType.FILE) return -EINVAL
+    const program = files.programIn(found)
+    // Nobody needs the bytes of a file that will be empty.
+    if (program !== 0 && size === 0) return files.setSource(handle, undefined, 0)
+    if (program === NO_PROGRAM) return -Errno.IO
+    const errno = program > 0 ? files.materialize(handle, () => image.bytesOf(program - 1)) : 0
     return errno < 0 ? errno : files.truncate(handle, size)
   })
 }

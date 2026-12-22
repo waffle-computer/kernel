@@ -116,7 +116,10 @@ export enum InodeField {
   FIRST = 14, LAST = 15, COOKIE = 16, PARENT = 17, COUNT = 18,
   /** Of anything but a directory: when its contents changed last, two words. Programs can set `MTIME`, but not this. */
   CONTENTS = 14,
-  /** Of anything but a directory: a device number, or a system image's program plus one. */
+  /**
+   * Of a device: its number. Of a file: 0, or the slot with the hash of its contents, which are not in the volume. As long
+   * as it has that, pages that it has already do not count.
+   */
   AUX = 17,
   /** Of anything but a directory: how many of its names are in memory. */
   NAMED = 18,
@@ -144,6 +147,8 @@ export const LAST_FILE = 0x7ffffffe
 /** A directory gives each of its names a cookie, and none twice. */
 export const LAST_COOKIE = 0x7ffffffe
 export const FIRST_COOKIE = 3
+/** In `Stat.aux` and on disk: the contents of this file are not in the volume, and there is a hash of them. */
+export const HAS_SOURCE = 1
 /** The number of the file that has this row. */
 export const fileAt = (w: Int32Array, at: Layout, row: number): number => w[at.inode + row * InodeField.WORDS + InodeField.FILE]! & ~ON_DISK
 export const DIRECT_PAGES = 7
