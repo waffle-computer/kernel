@@ -67,6 +67,7 @@ export async function collectAssets(waffleCheckout: string | undefined, commit: 
   add("/js/home.js", await bundlePage(join(page, "adapters/home.ts")))
   add("/home-worker.js", await bundlePage(resolve(import.meta.dir, "../../../worker.ts")))
   add("/wafflify.wasm", new Uint8Array(await readFile(resolve(import.meta.dir, "../../../../../packages/waffle/dist/interrupt/wafflify.wasm"))))
+  add("/guest.wasm", new Uint8Array(await readFile(process.env.GUEST ?? "/work/tmp/wh/guests/guest.wasm")))
   const cached = await ensureWaffleProgramsCache()
   add("/programs/manifest.json", text.encode(JSON.stringify({ programs: cached.programs.map(({ id, path, aliases }) => ({ id, path, aliases })) })))
   for (const p of cached.programs) add(`/programs/${p.id}.wasm`, new Uint8Array(await readFile(p.localPath)))
