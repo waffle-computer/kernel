@@ -1,4 +1,6 @@
 import type { GraphicsConnection } from "../display/protocol.js"
+import type { AudioConnection } from "../audio/protocol.js"
+import type { MediaConnection } from "../media/protocol.js"
 import type { ProgramBufferMeta, SharedControlGrant } from "../../memory/control.js"
 import type { NotificationConnection } from "../notification-relay.js"
 import type { NotificationWaitScope } from "../notification-wait.js"
@@ -136,6 +138,8 @@ export interface RuntimeWorkerRequest {
   /** Private to this threaded epoch. Only the image that selects exit writes its tid. */
   readonly exitClaimant?: Int32Array<SharedArrayBuffer>
   graphics?: GraphicsConnection
+  audio?: AudioConnection
+  media?: MediaConnection
   /** Supplied by the owning page or broker, never read from guest env. */
   hostIdentity?: RuntimeHostIdentity | null
   /**

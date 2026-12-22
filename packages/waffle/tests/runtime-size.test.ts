@@ -186,3 +186,54 @@ test("runtimeSize measures independent mediaWorkerGzip and audioWorkletGzip with
   ).flatMap((chunk) => runtimeGraph.inputs(chunk))
   expect(firstSpawnInputs.filter((path) => /^browser\/(?:audio|media)\//.test(path))).toEqual([])
 })
+
+const SUPERVISOR = "proc/supervisor.ts"
+const GUEST_CLIENT = "vfs/transport/guest-client.ts"
+
+test("runtime preload and broker activation each import the supervisor directly", async () => {
+  const root = resolve(import.meta.dir, "..")
+  const { metafile } = await Bun.build({
+    entrypoints: [resolve(root, "runtime.ts")],
+    target: "browser",
+    format: "esm",
+    splitting: true,
+    minify: true,
+    metafile: true,
+  })
+  if (!metafile) throw new Error("missing runtime build metadata")
+  const source = (path: string) => relative(root, resolve(path))
+  const inputs = new Map(
+    Object.entries(metafile.inputs).map(([path, info]) => [source(path), info]),
+  )
+  for (const importer of ["runtime.ts", "browser/process-broker/broker-helpers.ts"]) {
+    const edges = inputs.get(importer)?.imports ?? []
+    const targets = edges
+      .filter((edge) => edge.kind === "dynamic-import" && edge.entryPoint)
+      .map((edge) => source(edge.entryPoint!))
+    expect(targets, importer).toContain(SUPERVISOR)
+  }
+  for (const path of [
+    "proc/index.ts",
+    "proc/abi.ts",
+    "proc/tty/controller.ts",
+    "proc/tty/discipline.ts",
+  ]) {
+    expect(inputs.has(path), path).toBe(false)
+  }
+})
+
+test("process activation loads the supervisor but no guest filesystem client, including threaded launch", async () => {
+  const graph = await splitGraph(["runtime.ts"])
+  const modules = (seeds: readonly string[]) =>
+    Array.from(graph.flowChunks(seeds)).flatMap(graph.inputs)
+  const broker = ["browser/process-broker.ts"]
+  expect(modules([])).not.toContain(SUPERVISOR)
+  expect(modules(broker)).not.toContain(SUPERVISOR)
+  const activation = broker.concat("proc/registry.ts", "proc/table.ts", SUPERVISOR)
+  const threaded = activation.concat("browser/process-broker/threads/launch.ts")
+  for (const flow of [activation, threaded]) {
+    expect(modules(flow)).toContain(SUPERVISOR)
+    // The page loads this client later, and only for a host command's standard streams.
+    expect(modules(flow)).not.toContain(GUEST_CLIENT)
+  }
+})

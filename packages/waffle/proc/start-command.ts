@@ -22,6 +22,8 @@ export interface CommandOptions {
   readonly programs?: CommandPrograms
   /** The command and its descendants may open a private WebGPU connection while this session lives. */
   readonly graphics?: import("../runtime.js").GraphicsSession
+  readonly audio?: import("../runtime.js").AudioSession
+  readonly media?: import("../runtime.js").MediaSession
   /**
    * `"join"`, the default, lets descendants that outlive the first process finish. `"stop"`
    * stops them as `kill()` would once the first process has its outcome, which the result keeps.

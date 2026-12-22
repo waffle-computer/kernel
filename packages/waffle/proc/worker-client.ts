@@ -194,6 +194,7 @@ import {
   checkedProcessCwd,
   checkedProcessKind,
   checkedSpawnAttributes,
+  rejectGuestSessionSelectors,
   type WaitIdResult,
   type LogicalProcessIdentity,
   type ProcessExit,
@@ -356,6 +357,7 @@ export class WorkerProcessClient {
     this.admitTransfer()
     if (workerProcessState(this.options.transport).processKind === "thread")
       throw new ProcessError(ProcessErrno.NOTSUP, "thread members cannot exec")
+    rejectGuestSessionSelectors(request)
     if ("processKind" in request)
       throw new ProcessError(ProcessErrno.INVAL, "exec cannot select a process kind")
     if (pid !== this.pid) throw new ProcessError(ProcessErrno.SRCH, "invalid process")
@@ -653,6 +655,8 @@ export class WorkerProcessClient {
           ? {}
           : { hostTerminalMaster: request.hostTerminalMaster }),
         ...(request.hostGraphics === undefined ? {} : { hostGraphics: request.hostGraphics }),
+        ...(request.hostAudio === undefined ? {} : { hostAudio: request.hostAudio }),
+        ...(request.hostMedia === undefined ? {} : { hostMedia: request.hostMedia }),
         ...(request.hostPrograms === undefined ? {} : { hostPrograms: request.hostPrograms }),
       },
       ...(split.attachment ? { attachment: split.attachment } : {}),
@@ -1332,6 +1336,7 @@ export class WorkerProcessClient {
     request: ExecRequest,
     options?: { readonly onDiagnostic?: (text: string) => void },
   ): number {
+    rejectGuestSessionSelectors(request)
     const ctx = this.forkLaneContext(false)
     ctx.lane.checkIdle(false)
     const description = this.options.describeSpawn?.("process")

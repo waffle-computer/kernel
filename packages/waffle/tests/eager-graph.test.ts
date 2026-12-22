@@ -64,10 +64,31 @@ const filesystemWorkerOnly = [
 for (const entry of ["index.ts", "runtime.ts", "browser/worker.ts"]) {
   test(`${entry} loads no filesystem-worker module eagerly`, async () => {
     const inputs = await eagerInputs(entry)
-    expect(inputs.has("vfs/transport/guest-client.ts")).toBe(true)
+    // Only a guest Worker needs the filesystem client at startup; the page holds plain identities.
+    expect(inputs.has("vfs/transport/guest-client.ts")).toBe(entry === "browser/worker.ts")
     for (const path of filesystemWorkerOnly) expect(inputs.has(path), path).toBe(false)
   })
 }
+
+test("activating processes loads no guest process or terminal code into the page", async () => {
+  const built = await Bun.build({
+    entrypoints: [resolve(root, "runtime.ts")],
+    target: "browser",
+    splitting: true,
+    metafile: true,
+  })
+  if (!built.success || !built.metafile) throw new Error("Could not build the page")
+  const shipped = new Set(
+    Object.values(built.metafile.outputs).flatMap((output) =>
+      Object.entries(output.inputs)
+        .filter(([, input]) => input.bytesInOutput > 0)
+        .map(([path]) => relative(root, resolve(path))),
+    ),
+  )
+  expect(shipped.has("proc/supervisor.ts")).toBe(true)
+  for (const path of ["proc/abi.ts", "proc/tty/controller.ts", "vfs/wasi/adapter.ts"])
+    expect(shipped.has(path), path).toBe(false)
+})
 
 // The kernel modules a process Worker may load, each with why. A value import of anything else
 // under `vfs/kernel/` loads the kernel's tables into every process: move the value into a leaf

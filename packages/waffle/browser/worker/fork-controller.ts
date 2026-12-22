@@ -1,4 +1,9 @@
-import { WASM_FATAL_IMPORT, WasmForkImport, WasmImportModule } from "../../memory/wasm-format.js"
+import {
+  WASM_FATAL_IMPORT,
+  WasmForkImport,
+  WasmImportModule,
+  WasmJsKind,
+} from "../../memory/wasm-format.js"
 import type { Wasi } from "../../core/index.js"
 import { ExecutionUnwind } from "../../core/unwind.js"
 import { parkLaneThreadSignal } from "../../core/control/park-lane.js"
@@ -55,21 +60,27 @@ function isAllowedForkModule(name: string): boolean {
     name === WasmImportModule.RuntimeProc ||
     name === WasmImportModule.RuntimeFs ||
     name === WasmImportModule.RuntimeNet ||
-    // A graphics session refuses the profile by itself (`hasGraphics`). Without one these
-    // imports hold no state for the borrowed child to share.
+    // Without a grant, these imports hold no device state for the borrowed child to share.
+    name === WasmImportModule.RuntimeAudio ||
+    name === WasmImportModule.RuntimeMedia ||
     name === WasmImportModule.RuntimeGpu ||
     name === "runtime_tty"
   )
 }
 
-function hasOnlyStaticForkImports(module: WebAssembly.Module): boolean {
+/** Inspect the image once for lazy device imports and the borrowed-child profile. */
+export function workerImportProfile(module: WebAssembly.Module) {
   const entries = wasmModuleImports(module)
+  let audio = false
+  let media = false
+  let staticFork = true
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]!
-    if (entry.kind !== "function") return false
-    if (!isAllowedForkModule(entry.module)) return false
+    audio ||= entry.module === WasmImportModule.RuntimeAudio
+    media ||= entry.module === WasmImportModule.RuntimeMedia
+    staticFork &&= entry.kind === WasmJsKind.Function && isAllowedForkModule(entry.module)
   }
-  return true
+  return { audio, media, staticFork }
 }
 
 /**
@@ -96,11 +107,13 @@ export function hasNonEmptyRecord(record: Record<string, unknown> | undefined): 
 }
 
 export interface ForkControllerOptions {
-  readonly module: WebAssembly.Module
+  readonly imports: ReturnType<typeof workerImportProfile>
   readonly hasProcessOwner: boolean
   readonly hasMemoryGroup: boolean
   readonly hasLinkPlan: boolean
   readonly hasGraphics: boolean
+  readonly hasAudio: boolean
+  readonly hasMedia: boolean
   readonly hasCustomInstantiate: boolean
   readonly hasExecutorNamespaces: boolean
   readonly isThreadMember: () => boolean
@@ -147,9 +160,11 @@ export class WorkerForkController {
       !options.hasMemoryGroup &&
       !options.hasLinkPlan &&
       !options.hasGraphics &&
+      !options.hasAudio &&
+      !options.hasMedia &&
       !options.hasCustomInstantiate &&
       !options.hasExecutorNamespaces &&
-      hasOnlyStaticForkImports(options.module)
+      options.imports.staticFork
   }
 
   get inChildMode(): boolean {

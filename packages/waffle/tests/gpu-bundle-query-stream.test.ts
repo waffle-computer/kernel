@@ -1,3 +1,4 @@
+import { gpuSchema } from "./fixtures/gpu/schema.ts"
 import { expect, test } from "bun:test"
 import { decodeCall, WireReader } from "../browser/gpu/codec.ts"
 import { encodeGpuCommand } from "../tooling/gpu-stream-layout.ts"
@@ -6,7 +7,7 @@ import selection from "../browser/gpu/stream.json"
 import expected from "./fixtures/gpu/bundle-query-expected.json"
 import { blob, encoded, h } from "./fixtures/gpu/bundle-query-fixture.ts"
 import { gpuStream } from "../browser/gpu/generated/tables.ts"
-import { list, record, type WireTables } from "../tooling/gpu-stream-model.ts"
+import { list, record, type ReplayTables } from "../tooling/gpu-stream-model.ts"
 
 test("the complete pinned render-bundle inventory has a typed recording context", async () => {
   const yaml: unknown = Bun.YAML.parse(
@@ -84,10 +85,10 @@ test("the compute-parent calls, descriptor layouts, and numeric enums stay uncha
   function digest(value: unknown) {
     return sha256(JSON.stringify(value))
   }
-  expect(digest(gpuStream.calls.filter((call) => call.opcode <= 45))).toBe(
+  expect(digest(gpuSchema.calls.filter((call) => call.opcode <= 45))).toBe(
     expected.prior45.callsSha256,
   )
-  const tables: WireTables = gpuStream
+  const tables: ReplayTables = gpuStream
   for (const [name, hash] of Object.entries(expected.prior45.structs))
     expect(digest(tables.structs[name])).toBe(hash)
   for (const [name, hash] of Object.entries(expected.prior45.enums))

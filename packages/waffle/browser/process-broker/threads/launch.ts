@@ -64,6 +64,7 @@ import { noRoom } from "./memory-room.js"
 import { takeWorker, threadBytes } from "./reuse.js"
 import { ThreadWorkerState, type ThreadWorkerRecord } from "./worker-record.js"
 import { abortThreadImage, stopThreadWorker, threadReturned, workerFailed } from "./stop.js"
+import { hasHardware } from "./hardware-attachment.js"
 import { ThreadWorkerPool } from "./worker-pool.js"
 export { stopExecSiblings, stopThreadImages } from "./stop.js"
 
@@ -237,9 +238,13 @@ async function buildThreadImage(
     throw new ProcessError(ProcessErrno.INVAL, "missing or conflicting thread namespace")
   shared.rooted = payload.rooted
   const source = shared.launch.worker
-  const pool = shared.launch[preview1Launch]
-    ? (host.workers.threads ??= new ThreadWorkerPool((error) => host.images.report(error), images))
-    : undefined
+  const pool =
+    shared.launch[preview1Launch] && !hasHardware(main)
+      ? (host.workers.threads ??= new ThreadWorkerPool(
+          (error) => host.images.report(error),
+          images,
+        ))
+      : undefined
   shared.threadAttachment ??= (name, thread) => threadAttachment(host, main, name, thread)
   // Nothing is awaited before this, so no two launches take the same idle Worker.
   const reused = pool && reuseWorker(host, main, pool, payload)
@@ -476,6 +481,8 @@ function publishThreadImage(
     ...shared.launch!.request,
     ...(owner ? { processOwner: owner.channel } : {}),
     ...(graphics ? { graphics } : {}),
+    audio: posted.audio,
+    media: posted.media,
     hostIdentity: host.hostIdentity,
     bootEpochNs: host.bootEpochNs,
     memoryObservation: record.memory.buffer,
