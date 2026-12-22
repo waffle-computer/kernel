@@ -1,5 +1,6 @@
 /**
  * The works in a browser, on both kernels in turn. Usage: bun works-run.ts ENGINE SYSTEM,... OUT.jsonl COUNT ID,...|works|probes|rows [WAY]
+ * `BUILD` names the build of the programs in the records, when several take turns.
  * Every work gets a page of its own, so none finds what another left.
  */
 import { appendFile } from "node:fs/promises"
@@ -38,7 +39,7 @@ async function one(site: Site, system: string, { id, shell, before = "", script,
   const state = await site.call("state").catch(String)
   const wrong = runs.find((run) => run.out !== answers[id])
   const ms = runs.map((run) => Number(run.ms.toFixed(1)))
-  await appendFile(out, `${JSON.stringify({ engine, version: site.version, system, way, id, ms, right: runs.length > 0 && !wrong, ...(wrong && { got: wrong.out.slice(0, 500), status: wrong.status, err: wrong.err.slice(-1500) }), failed, bootMs, state, load: [loadBefore, load()] })}\n`)
+  await appendFile(out, `${JSON.stringify({ engine, version: site.version, system, build: process.env.BUILD, way, id, ms, right: runs.length > 0 && !wrong, ...(wrong && { got: wrong.out.slice(0, 500), status: wrong.status, err: wrong.err.slice(-1500) }), failed, bootMs, state, load: [loadBefore, load()] })}\n`)
   console.log(engine, system, id, ms.join(" "), wrong ? `WRONG ${JSON.stringify(wrong.out).slice(0, 200)} ${wrong.err.slice(-400)}` : "", failed ?? "")
 }
 const sites: [string, Site][] = []

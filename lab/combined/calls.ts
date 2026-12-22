@@ -88,6 +88,8 @@ export class CombinedCalls implements Calls<Task> {
   private credit = 0
   /** Children of this Worker that have ended but not left yet. */
   leaving = 0
+  /** Told about every write to a pipe or terminal here, as soon as it is done. For measuring: see `Launch.atOnce`. */
+  onOutput: ((pipe: number) => void) | undefined
 
   constructor(
     readonly kernel: Kernel,
@@ -288,6 +290,7 @@ export class CombinedCalls implements Calls<Task> {
   private writePipe(p: Task, pipe: number, file: number, from: Uint8Array): number {
     const { kernel } = this
     const n = kernel.writePipe(p.slot, pipe, (kernel.fileWord(file, F.Flags) & FdFlag.NONBLOCK) !== 0, from)
+    this.onOutput?.(pipe)
     if (n !== -EPIPE) return n
     kernel.kill(p.pid, Signal.PIPE)
     return this.gone(p) ? GONE : -EPIPE
