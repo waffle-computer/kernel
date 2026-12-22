@@ -2,7 +2,6 @@ import { BLOCK, type Calls, ChildEvent, DirEntry, type ExecRequest, FdStat, GONE
 import { readAnyExec, readAnySpawn } from "./exec-json.ts"
 import { type BlockingImport, NO_DEADLINE, type Placement, Restart, type Seat, type SystemCall } from "./placement.ts"
 import { releasedImports } from "./released.ts"
-import { NOW, type Time, timeOfNs, writeTime } from "./time.ts"
 import { LEAVE } from "./trap.ts"
 import {
   Access, accessOfRights, byteString, EFAULT, EINTR, EINVAL, ENOSYS, ENOTSUP, ERANGE, FdFlag, type Guest, msOfNs, Open,
@@ -32,13 +31,6 @@ enum SetTime {
   MTIME = 4,
   MTIME_NOW = 8,
 }
-function asked(ns: bigint, isGiven: boolean, isNow: boolean): Time | undefined {
-  if (isNow) return NOW
-  return isGiven ? timeOfNs(ns) : undefined
-}
-/** What a program asks for with these flags. */
-export const askedAtime = (ns: bigint, flags: number): Time | undefined => asked(ns, (flags & SetTime.ATIME) !== 0, (flags & SetTime.ATIME_NOW) !== 0)
-export const askedMtime = (ns: bigint, flags: number): Time | undefined => asked(ns, (flags & SetTime.MTIME) !== 0, (flags & SetTime.MTIME_NOW) !== 0)
 enum Clock {
   REALTIME = 0,
   MONOTONIC = 1,
@@ -77,9 +69,9 @@ export function writeStat(view: DataView, ptr: number, stat: Stat, extended: boo
   writeU64(view, ptr + 16, stat.type)
   writeU64(view, ptr + 24, stat.nlink)
   writeU64(view, ptr + 32, stat.size)
-  writeTime(view, ptr + 40, stat.atime.seconds, stat.atime.nanos)
-  writeTime(view, ptr + 48, stat.mtime.seconds, stat.mtime.nanos)
-  writeTime(view, ptr + 56, stat.ctime.seconds, stat.ctime.nanos)
+  writeNs(view, ptr + 40, stat.atimeMs)
+  writeNs(view, ptr + 48, stat.mtimeMs)
+  writeNs(view, ptr + 56, stat.ctimeMs)
   if (!extended) return 0
   const fifo = stat.fifo ? StatExt.FIFO : 0
   view.setUint32(ptr + 64, StatExt.MODE | StatExt.OWNER | StatExt.BLOCKS | fifo | (stat.rdev ? StatExt.RDEV : 0), true)
@@ -447,8 +439,12 @@ export function makeImports<P>(
       code(calls.setFlags(seat.proc, fd, flags & (FdFlag.APPEND | FdFlag.NONBLOCK))),
     "wasi_snapshot_preview1.fd_filestat_get": (fd: number, out: number) => fdStat(fd, out, false),
     "wasi_snapshot_preview1.fd_filestat_set_size": (fd: number, size: bigint) => code(calls.truncate(seat.proc, fd, Number(size))),
-    "wasi_snapshot_preview1.fd_filestat_set_times": (fd: number, atime: bigint, mtime: bigint, flags: number) =>
-      code(calls.setTimes(seat.proc, fd, askedAtime(atime, flags), askedMtime(mtime, flags))),
+    "wasi_snapshot_preview1.fd_filestat_set_times": (fd: number, atime: bigint, mtime: bigint, flags: number) => {
+      const now = performance.timeOrigin + performance.now()
+      const pick = (value: bigint, set: number, setNow: number): number | undefined =>
+        flags & setNow ? now : flags & set ? msOfNs(value) : undefined
+      return code(calls.setTimes(seat.proc, fd, pick(atime, SetTime.ATIME, SetTime.ATIME_NOW), pick(mtime, SetTime.MTIME, SetTime.MTIME_NOW)))
+    },
     "wasi_snapshot_preview1.fd_prestat_get": (fd: number, out: number) => {
       const name = calls.preopen(seat.proc, fd)
       if (name === undefined) return 8

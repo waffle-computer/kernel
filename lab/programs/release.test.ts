@@ -23,7 +23,6 @@ same("a job with only the descriptors that its parent names", "dash", "echo x | 
 same("a job gets its input from somewhere else", "dash", "seq 1 3 | xargs -n 2 sh -c 'cat; echo $0 $1'", "1 2\n3\n")
 same("a descriptor by its name", "bash", "cat <(echo a) <(echo b); echo c | cat /dev/stdin; exec 5<<<d; cat </dev/fd/5; cat /dev/fd/9 2>/dev/null || echo none", "a\nb\nc\nd\nnone\n")
 same("times by name, also of a link itself", "dash", "touch a; cp -s a l; touch -d @1000 a; touch -h -d @2000 l; date -r a +%s", "1000\n")
-same("another program in the same file, with the same time", "dash", "cp /usr/bin/echo p; touch -d @1000 p; ./p a; cat /usr/bin/seq >p; touch -d @1000 p; ./p 2", "a\n1\n2\n")
 test("output is handed over at once when somebody takes times from it", async () => {
   const host = await boot()
   const written = (): boolean => host.files.stat(ROOT_INO, "/work/f", true, newStat()) === 0

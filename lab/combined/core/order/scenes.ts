@@ -4,7 +4,6 @@
  * answer that is put together from two states shows. The number of the change is told as well: whoever sees the same even
  * number before and after an answer knows what the answer has to be.
  */
-import { newTime, setMs } from "../../../abi/time.ts"
 import { Access, ENOENT, Open, Whence } from "../../../abi/wire.ts"
 import { AT_CWD, clock, type World } from "../world.ts"
 import { FOLLOW, STAT_BYTES } from "../five.ts"
@@ -109,9 +108,7 @@ export const SCENES: Readonly<Record<string, Scene>> = {
     prepare: (hand) => make(hand, IT, 0),
     change({ world: { calls, tasks } }, number) {
       clock.now = EPOCH + state(number)
-      const now = newTime()
-      setMs(now, clock.now)
-      must("set the times", calls.setTimes(tasks[0]!, 0, now, now))
+      must("set the times", calls.setTimes(tasks[0]!, 0, clock.now, clock.now))
     },
     look: (hand) => seen(hand, IT, () => hand.timed()),
     after: state,

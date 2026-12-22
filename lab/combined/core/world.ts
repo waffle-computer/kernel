@@ -196,7 +196,7 @@ interface Table {
   readonly isFree?: (table: Int32Array, row: number) => boolean
 }
 /** What a new file fills in. The other fields are as they have to be in a free inode already. */
-const IDLE_INODE = [I.UID, I.GID, I.NLINK, I.SIZE, I.SIZE + 1, I.ATIME, I.ATIME + 1, I.MTIME, I.MTIME + 1, I.CTIME, I.CTIME + 1, I.BORN, I.BORN + 1, I.VERSION, I.VERSION + 1, I.COOKIE, I.AUX]
+const IDLE_INODE = [I.UID, I.GID, I.NLINK, I.SIZE, I.SIZE + 1, I.ATIME, I.ATIME + 1, I.MTIME, I.MTIME + 1, I.CTIME, I.CTIME + 1, I.COOKIE, I.AUX]
 const IDLE_NAME = Array.from({ length: D.WORDS }, (_, field) => field).filter((field) => field !== D.PARENT && field !== D.NEXT)
 /** Slots for names that nobody has. Those that hold the rest of a long name have no parent either, so only the list tells. */
 function freeNames({ at, store }: Tables): Set<number> {
@@ -224,7 +224,7 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
     { name: "process", of: "kernel", from: PROC_BASE, rows: MAX_PROCS, words: P.WORDS },
     { name: "file", of: "kernel", from: FILE_BASE, rows: MAX_FILES, words: F.WORDS, idle: [F.Refs, F.Flags, F.Object, F.Aux], isFree: (table, row) => table[row + F.Kind] === FileKind.Free },
     { name: "rest of the kernel", of: "kernel", from: PIPE_BASE, rows: 1, words: DATA_BASE / WORD_BYTES - PIPE_BASE },
-    { name: "store head", of: "store", from: 0, rows: 1, words: Head.WORDS, idle: [Head.CHANGES, Head.DISK_WAKE, Head.NUMBER, Head.NUMBER + 1], isFree: () => true },
+    { name: "store head", of: "store", from: 0, rows: 1, words: Head.WORDS, idle: [Head.CHANGES, Head.DISK_WAKE], isFree: () => true },
     { name: "bucket", of: "store", from: at.buckets, rows: at.bucketMask + 1, words: 1 },
     { name: "inode", of: "store", from: at.inode, rows: at.inodes, words: I.WORDS, idle: IDLE_INODE, isFree: (table, row) => table[row + I.MODE] === 0 },
     { name: "dentry", of: "store", from: at.dentry, rows: at.dentries, words: D.WORDS, idle: IDLE_NAME, isFree: (table, row) => (table === a.store ? freeA : freeB).has(row) },

@@ -8,7 +8,6 @@ import {
 } from "../abi/calls.ts"
 import { candidates, interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
 import { PollBit } from "../abi/imports.ts"
-import { msOf, NOW, setMs, type Time } from "../abi/time.ts"
 import { clearSeat, type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../abi/placement.ts"
 import {
   Access, ChildCode, EACCES, EAGAIN, EBADF, ECHILD, EEXIST, EINTR, EINVAL, EISDIR, ELOOP, ENOENT, ENOEXEC, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, EPERM, EPIPE,
@@ -869,12 +868,12 @@ export class Kernel implements Calls<Proc> {
     file.node.truncate(size)
     return 0
   }
-  setTimes(p: Proc, fd: number, atime: Time | undefined, mtime: Time | undefined): number {
+  setTimes(p: Proc, fd: number, atimeMs: number | undefined, mtimeMs: number | undefined): number {
     const node = p.files[fd]?.node
     if (!node) return -EBADF
+    node.atimeMs = atimeMs ?? node.atimeMs
+    node.mtimeMs = mtimeMs ?? node.mtimeMs
     node.ctimeMs = now()
-    if (atime) node.atimeMs = atime === NOW ? node.ctimeMs : msOf(atime)
-    if (mtime) node.mtimeMs = mtime === NOW ? node.ctimeMs : msOf(mtime)
     return 0
   }
   readdir(p: Proc, fd: number, cookie: number, out: DirEntry): number {
@@ -1278,8 +1277,8 @@ function fillStat(node: Inode, out: Stat): number {
   out.size = node.size
   out.blocks = Math.ceil(node.size / 512)
   out.rdev = out.type === FT_CHAR ? 0x100 + node.kind : 0
-  setMs(out.atime, node.atimeMs)
-  setMs(out.mtime, node.mtimeMs)
-  setMs(out.ctime, node.ctimeMs)
+  out.atimeMs = node.atimeMs
+  out.mtimeMs = node.mtimeMs
+  out.ctimeMs = node.ctimeMs
   return 0
 }

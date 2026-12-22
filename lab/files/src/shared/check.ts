@@ -118,7 +118,6 @@ function inspect(store: SharedStore): string[] {
     if (freePages.has(page)) say(`page ${page} of ${ino} is free`)
     if ((w[at.pageTable + page * P.WORDS + P.STATE]! & PageState.DROPPED) !== 0) say(`page ${page} of ${ino} is dropped`)
   }
-  const births = new Map<number, number>()
   for (let ino = 1; ino < w[Head.INODE_HIGH]!; ino++) {
     const r = at.inode + ino * I.WORDS
     if ((w[r + I.SEQ]! & 1) !== 0) say(`inode ${ino} is open`)
@@ -127,10 +126,6 @@ function inspect(store: SharedStore): string[] {
       continue
     }
     if (freeInodes.has(ino)) say(`inode ${ino} used and free`)
-    const [born, version] = [f[(r + I.BORN) >> 1]!, f[(r + I.VERSION) >> 1]!]
-    if (births.has(born)) say(`inode ${ino} has the birth ${born} of ${births.get(born)}`)
-    births.set(born, ino)
-    if (born < 1 || version < born || version > f[Head.NUMBER >> 1]!) say(`inode ${ino} is born ${born}, has version ${version}, and the last number is ${f[Head.NUMBER >> 1]}`)
     if ((opens.get(ino) ?? 0) !== w[r + I.OPENS]) say(`inode ${ino} has ${opens.get(ino) ?? 0} handles, counts ${w[r + I.OPENS]}`)
     const isDirectory = w[r + I.MODE]! >>> 16 === FileType.DIR
     const named = links.get(ino) ?? 0

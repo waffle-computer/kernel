@@ -1,5 +1,3 @@
-import { newTime, type Time } from "../../abi/time.ts"
-
 /**
  * The file calls every option answers. Synchronous, never blocks, and errors are negative errnos.
  * Names are "binary strings": one char per byte, so any byte sequence is a lossless key.
@@ -28,15 +26,13 @@ export interface Stat {
   aux: number
   nlink: number
   size: number
-  atime: Time
-  mtime: Time
-  ctime: Time
-  /** Which file it is, whatever its name and `ino`, and which contents it has. 0 from a store that does not count them. */
-  born: number
-  version: number
+  /** Milliseconds since the epoch, with a fraction. */
+  atime: number
+  mtime: number
+  ctime: number
 }
 
-export const newStat = (): Stat => ({ ino: 0, type: 0, mode: 0, uid: 0, gid: 0, aux: 0, nlink: 0, size: 0, atime: newTime(), mtime: newTime(), ctime: newTime(), born: 0, version: 0 })
+export const newStat = (): Stat => ({ ino: 0, type: 0, mode: 0, uid: 0, gid: 0, aux: 0, nlink: 0, size: 0, atime: 0, mtime: 0, ctime: 0 })
 
 /** Receives directory entries. Returns false when it is full: that entry is offered again. */
 export type DirSink = (name: string, ino: number, type: number, cookie: number) => boolean
@@ -63,8 +59,8 @@ export interface Store {
   link(fromDir: number, from: string, toDir: number, to: string): number
   symlink(target: string, dir: number, path: string): number
   readlink(dir: number, path: string): string | number
-  /** `undefined` leaves a time alone, and `NOW` is the time of the change. */
-  utimes(handle: number, atime: Time | undefined, mtime: Time | undefined): number
+  /** NaN keeps the current value. */
+  utimes(handle: number, atime: number, mtime: number): number
   chmod(dir: number, path: string, mode: number): number
   flock(handle: number, kind: number): number
   /** Everything that returned before this call is on disk when it answers 0. */

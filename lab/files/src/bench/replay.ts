@@ -1,4 +1,3 @@
-import { newTime, setMs, type Time } from "../../../abi/time.ts"
 import { newStat, ROOT_INO, Store } from "../store.ts"
 import { seedTree, TreeFile } from "../tree-input.ts"
 import { TreeStore } from "../tree-store.ts"
@@ -43,13 +42,6 @@ export function replayOn(store: Store, trace: readonly Row[]): void {
 }
 const buffer = new Uint8Array(1 << 20)
 const stat = newStat()
-/** A trace has milliseconds, or NaN for a time that stays. */
-function timeOf(ms: number): Time | undefined {
-  if (Number.isNaN(ms)) return undefined
-  const time = newTime()
-  setMs(time, ms)
-  return time
-}
 /** The trace does not say which mode a call asked for. */
 const MODE = 0o755
 function again(store: Store, open: Map<number, number>, { call, args }: Row): number {
@@ -69,7 +61,7 @@ function again(store: Store, open: Map<number, number>, { call, args }: Row): nu
     case CallKind.WRITE: return store.write(handle, buffer.subarray(0, n), args[2] as number)
     case CallKind.READDIR: return store.readdir(handle, n, () => true)
     case CallKind.CLOSE: return store.close(handle)
-    case CallKind.UTIMES: return store.utimes(handle, timeOf(n), timeOf(args[2] as number))
+    case CallKind.UTIMES: return store.utimes(handle, n, args[2] as number)
     default: throw new Error(`no replay for ${call}`)
   }
 }

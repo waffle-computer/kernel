@@ -1,4 +1,3 @@
-import { msOf, NOW, setMs, type Time } from "../../abi/time.ts"
 import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, Stat, Store } from "./store.ts"
 
 /** Told of each change, after it is made. A log turns these into records. */
@@ -354,13 +353,12 @@ export class TreeStore implements Store {
     return node.type === FileType.LINK ? node.target : -Errno.INVAL
   }
 
-  utimes(handle: number, atime: Time | undefined, mtime: Time | undefined): number {
+  utimes(handle: number, atime: number, mtime: number): number {
     const node = this.handles[handle]?.node
     if (!node) return -Errno.BADF
-    if (!atime && !mtime) return 0
+    if (atime === atime) node.atime = atime
+    if (mtime === mtime) node.mtime = mtime
     node.ctime = this.now()
-    if (atime) node.atime = atime.nanos === NOW.nanos ? node.ctime : msOf(atime)
-    if (mtime) node.mtime = mtime.nanos === NOW.nanos ? node.ctime : msOf(mtime)
     this.changes?.node(node)
     return 0
   }
@@ -457,9 +455,9 @@ function fill(node: Node, out: Stat): number {
   out.gid = node.gid
   out.nlink = node.nlink
   out.size = node.size
-  setMs(out.atime, node.atime)
-  setMs(out.mtime, node.mtime)
-  setMs(out.ctime, node.ctime)
+  out.atime = node.atime
+  out.mtime = node.mtime
+  out.ctime = node.ctime
   return 0
 }
 

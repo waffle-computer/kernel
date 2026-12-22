@@ -1,4 +1,3 @@
-import { FileType } from "../store.ts"
 import { DentryField as D, INLINE_NAME_WORDS, InodeField as I, type Layout, NAME_LENGTH, NO_CUT, OVERFLOW_WORDS, OverflowField as O } from "./layout.ts"
 import type { Places } from "./places.ts"
 
@@ -11,7 +10,7 @@ export const Record = {
   DROP: 1,
   /** parent, cookie. The name is gone. */
   UNENTRY: 2,
-  /** ino, cut, then the words that `KEPT` names: pages from `cut` on are gone. The cookie is 0 for anything but a directory. */
+  /** ino, then `INODE_KEPT` words, cookie, parent, cut: pages from `cut` on are gone. */
   INODE: 3,
   /** parent, cookie, child, length, then the name. */
   ENTRY: 4,
@@ -22,13 +21,9 @@ export const Record = {
   /** The same, but the contents were written with this group. */
   FRESH: 7,
 } as const
-/** Words of an inode as the log keeps them, before the cookie. */
-const KEPT = [
-  I.MODE, I.UID, I.GID, I.NLINK, I.SIZE, I.SIZE + 1, I.ATIME, I.ATIME + 1, I.MTIME, I.MTIME + 1, I.CTIME, I.CTIME + 1,
-  I.BORN, I.BORN + 1, I.VERSION, I.VERSION + 1, I.PARENT,
-] as const
-const INODE_HEAD = 3
-const INODE_WORDS = INODE_HEAD + KEPT.length + 1
+/** Words of an inode as the log keeps them: mode to ctime. */
+export const INODE_KEPT = I.CTIME + 2
+const INODE_WORDS = 2 + INODE_KEPT + 3
 const PLACED_WORDS = 5
 
 /** Words that grow. */
@@ -64,9 +59,10 @@ export function putInode(out: Words, w: Int32Array, at: Layout, ino: number, cut
   const m = out.words
   m[to] = Record.INODE
   m[to + 1] = ino
-  m[to + 2] = cut
-  for (let i = 0; i < KEPT.length; i++) m[to + INODE_HEAD + i] = w[r + KEPT[i]!]!
-  m[to + INODE_WORDS - 1] = w[r + I.MODE]! >>> 16 === FileType.DIR ? w[r + I.COOKIE]! : 0
+  for (let i = 0; i < INODE_KEPT; i++) m[to + 2 + i] = w[r + i]!
+  m[to + 2 + INODE_KEPT] = w[r + I.COOKIE]!
+  m[to + 3 + INODE_KEPT] = w[r + I.PARENT]!
+  m[to + 4 + INODE_KEPT] = cut
 }
 
 export function putEntry(out: Words, w: Int32Array, at: Layout, d: number): void {
@@ -183,10 +179,11 @@ function apply(to: Replay, words: Int32Array, bytes: Uint8Array, at: number): vo
 function applyInode(to: Replay, words: Int32Array, at: number, ino: number): void {
   if (ino >= to.at.inodes) throw new Error("the volume has more files than the table")
   const r = to.at.inode + ino * I.WORDS
-  for (let i = 0; i < KEPT.length; i++) to.w[r + KEPT[i]!] = words[at + INODE_HEAD + i]!
-  to.w[r + I.COOKIE] = words[at + INODE_WORDS - 1]!
-  const cut = words[at + 2]!
-  if (cut !== NO_CUT) to.places.cut(ino, cut, () => {})
+  const end = at + 2 + INODE_KEPT
+  to.w.set(words.subarray(at + 2, end), r)
+  to.w[r + I.COOKIE] = words[end]!
+  to.w[r + I.PARENT] = words[end + 1]!
+  if (words[end + 2] !== NO_CUT) to.places.cut(ino, words[end + 2]!, () => {})
 }
 
 /** Every page whose contents were written with this group. False as soon as `isGood` says so of one. */

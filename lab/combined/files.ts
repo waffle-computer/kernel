@@ -4,7 +4,7 @@
  */
 import { BLOCK } from "../abi/calls.ts"
 import { Whence } from "../abi/wire.ts"
-import { Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
+import { Errno, FileType, OpenFlag, ROOT_INO, type Stat } from "../files/src/store.ts"
 import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
 import { cutToFit, SharedStore, stepPages } from "../files/src/shared/shared-store.ts"
 import { Condemned, type Handles } from "./kernel/kernel.ts"
@@ -247,7 +247,7 @@ export class Files extends SharedStore implements Handles {
     this.freeReplaced()
     if (start + from.length > size) this.setFloat(r + I.SIZE, start + from.length)
     if (position === AT_POSITION) this.setFloat(h + H.POSITION, start + from.length)
-    this.touch(ino)
+    this.touch(ino, Date.now())
     this.end()
     return from.length
   }
@@ -272,7 +272,8 @@ export class Files extends SharedStore implements Handles {
   }
   device(path: string, rdev: number): void {
     this.actForSystem()
-    if (this.stat(ROOT_INO, path, false, newStat()) === 0) return
+    const out = { ino: 0 } as Stat
+    if (this.stat(ROOT_INO, path, false, out) === 0) return
     this.begin()
     const parent = this.placeFor(ROOT_INO, path)
     if (parent < 0) return void this.abort(parent)

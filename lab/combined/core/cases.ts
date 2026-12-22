@@ -1,9 +1,8 @@
 /** One case for each thing the five calls must get right, with the answer written down. */
-import { EACCES, EBADF, EFAULT, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, EPERM, FdFlag, FT_CHAR, FT_DIR, Open, Signal } from "../../abi/wire.ts"
+import { EACCES, EBADF, EFAULT, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_CHAR, FT_DIR, Open, Signal } from "../../abi/wire.ts"
 import { Head } from "../../files/src/shared/layout.ts"
 import { Errno as StoreErrno, FileType, ROOT_INO } from "../../files/src/store.ts"
 import { GONE } from "../../abi/calls.ts"
-import { NOW, type Time, timeOfNs } from "../../abi/time.ts"
 import type { CombinedCalls } from "../calls.ts"
 import { Device } from "../devices.ts"
 import { Disposition } from "../kernel/kernel.ts"
@@ -22,10 +21,6 @@ const OLD_AT = 264
 const NOTHING = -1
 /** What `old` holds before each call. */
 const UNTOUCHED = 0x5555_5555_5555_5555n
-const MS = 1_000_000n
-const SECOND = 1000n * MS
-/** In 1901. The store has no room for anything before. */
-const FIRST_TIME = -(2n ** 31n) * SECOND
 const bit = (signal: number): bigint => 1n << BigInt(signal - 1)
 
 interface How {
@@ -89,14 +84,6 @@ export class Hand {
     const long = (at: number): number => Number(view.getBigUint64(OUT_AT + at, true))
     const word = (at: number): number => view.getUint32(OUT_AT + at, true)
     return { ino: long(8), type: long(16), nlink: long(24), size: long(32), has: word(64), mode: word(68), uid: word(72), gid: word(76), rdev: long(88) }
-  }
-  /** When it was read, written and changed, in nanoseconds. */
-  times(path: string): bigint[] {
-    this.look(path)
-    return [40, 48, 56].map((at) => this.world.guest.view.getBigInt64(OUT_AT + at, true))
-  }
-  setTimes(fd: number, atime: Time | undefined, mtime: Time | undefined): number {
-    return this.world.calls.setTimes(this.task, fd, atime, mtime)
   }
   /** Sets the mask, and returns the old one, or a negative result. */
   mask(how: number, set: bigint): bigint | number {
@@ -609,32 +596,6 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     files.meanwhile = () => h.root("make", (calls) => { calls.files.put("/open/born", new Uint8Array(3), 0o666); return 0 })
     h.equal("made by somebody else first", h.open("/open/born", { flags: Open.CREAT, write: true }), 0)
     h.equal("the same file", h.look("/open/born").size, 3)
-  },
-  "times to the nanosecond, before 1970 and after 2106"(h) {
-    const now = BigInt(Date.now()) * MS
-    const fd = h.open("/etc/passwd")
-    const written = [1_700_000_000_123_456_789n, -1n, 2n ** 31n * SECOND, 2n ** 32n * SECOND + 1n, FIRST_TIME, 0n]
-    for (const [i, atime] of written.entries()) {
-      const mtime = written.at(i - 1)!
-      h.equal(`set ${atime}`, h.setTimes(fd, timeOfNs(atime), timeOfNs(mtime)), 0)
-      h.equal(`${atime}`, h.times("/etc/passwd").join(), [atime, mtime, now].join())
-    }
-    h.equal("before the first one", h.setTimes(fd, timeOfNs(FIRST_TIME - 1n), undefined), 0)
-    h.equal("the first one", h.times("/etc/passwd").join(), [FIRST_TIME, FIRST_TIME, now].join())
-    h.equal("now", h.setTimes(fd, NOW, NOW), 0)
-    h.equal("is the time of the change", h.times("/etc/passwd").join(), [now, now, now].join())
-  },
-  "who may set which times"(h) {
-    const some = timeOfNs(5n)
-    for (const [user, path, any, now] of [
-      [OWNER, "/home/u/ro", 0, 0], [STRANGER, "/open/a", -EPERM, 0], [STRANGER, "/etc/passwd", -EPERM, -EACCES], [ROOT, "/home/u/ro", 0, 0],
-    ] as const) {
-      const fd = h.as(user).open(path)
-      h.equal(`${path} to any time`, h.setTimes(fd, some, some), any)
-      h.equal(`one time of ${path} to now`, h.setTimes(fd, NOW, undefined), any)
-      h.equal(`${path} to now`, h.setTimes(fd, NOW, NOW), now)
-      h.equal(`no time of ${path}`, h.setTimes(fd, undefined, undefined), 0)
-    }
   },
   "a directory that was removed"(h) {
     h.root("mkdir", (calls) => calls.mkdir(h.task, AT_CWD, "/open/d/gone", 0o777))
