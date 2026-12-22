@@ -17,8 +17,6 @@ export interface LineUp {
   readonly volume: string
   /** The volume's file, which has a random name. */
   readonly file: string
-  /** The file may be missing, because nobody has ever finished making it. */
-  readonly mayMake: boolean
   readonly orders: SharedArrayBuffer
 }
 export const DiskNews = {
@@ -33,6 +31,8 @@ export const DiskNews = {
   /** Another tab has written. This tab has the file now, but its programs must end. */
   SUPERSEDED: "superseded",
   ENDED: "ended",
+  /** The site's data was cleared while this tab waited. */
+  CLEARED: "cleared",
   /** Nobody has the volume any more, for the reason given. */
   FAILED: "failed",
 } as const

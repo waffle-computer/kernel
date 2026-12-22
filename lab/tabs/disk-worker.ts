@@ -14,6 +14,7 @@ import { Head } from "../files/src/shared/layout.ts"
 import { openVolume } from "../files/src/shared/volume.ts"
 import { DiskNews, type FromDisk, type LineUp, Order } from "./orders.ts"
 import { type Handle, OwnedFile } from "./owned-file.ts"
+import { Records, type VolumeRecord } from "./record.ts"
 
 const STORE_OWNER = DISK_OWNER + 1
 /** After this long the page is told what it waits for. */
@@ -31,6 +32,8 @@ interface Mounted {
 }
 
 let line: LineUp
+/** The volume's record as it was when this Worker got the lock. */
+let record: VolumeRecord
 let letGo = (): void => {}
 let handle: Handle
 let file: OwnedFile
@@ -70,10 +73,28 @@ async function openFile(create: boolean): Promise<Handle> {
   }
 }
 
+/** The connection may be from before a clear or a restart, which ends it. A new one tells how things are now. */
+async function readRecord(records: Records): Promise<VolumeRecord | undefined> {
+  try {
+    return await records.find(line.volume)
+  } catch {
+    const again = await Records.open(() => undefined)
+    return again.find(line.volume)
+  }
+}
 async function lineUp(): Promise<void> {
+  // Opened while there is time: it takes far longer than the look below.
+  const records = await Records.open(() => undefined)
   await takeLock(line.volume)
   const lockAt = Date.now()
-  handle = await openFile(line.mayMake)
+  const found = await readRecord(records)
+  records.close()
+  if (found?.file !== line.file) {
+    letGo()
+    return tell(DiskNews.CLEARED)
+  }
+  record = found
+  handle = await openFile(!found.made)
   file = new OwnedFile(handle)
   tell(DiskNews.MINE, { lockAt, openAt: Date.now() })
 }
@@ -86,8 +107,19 @@ async function mount(setup: DiskSetup): Promise<void> {
   if (setup.checkpointAt) disk.checkpointAt = setup.checkpointAt
   disk.onAnswered = () => kernel.wakeDiskWaiters()
   mounted = { setup, disk, kernel }
+  await markMade()
   tell(DiskNews.MOUNTED)
   await work(mounted)
+}
+
+/** From now on a missing or broken file is damage, and not a volume that was never finished. */
+async function markMade(): Promise<void> {
+  if (record.made) return
+  file.flush()
+  const records = await Records.open(() => undefined)
+  await records.markMade(line.volume, record)
+  records.close()
+  record = { ...record, made: true }
 }
 
 /** Save and answer until the page wants something else. */

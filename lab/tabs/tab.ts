@@ -51,6 +51,7 @@ export class Tab {
   private disk: Worker | undefined
   private orders = new Int32Array(new SharedArrayBuffer(4))
   private isHidden = false
+  private isCleared = false
   /** The storage process was started again while this tab could not open its file anew yet. */
   private isShaken = false
   /** Disk Workers that failed one after the other. */
@@ -59,7 +60,7 @@ export class Tab {
   private readonly changed = new Set<() => void>()
   private mounts = 0
 
-  private constructor(readonly volume: string, private records: Records, private record: VolumeRecord, private readonly options: TabOptions) {
+  private constructor(readonly volume: string, private records: Records, private readonly record: VolumeRecord, private readonly options: TabOptions) {
     this.view = new View(volume, this.id)
   }
   static async open(volume: string, options: TabOptions): Promise<Tab> {
@@ -91,7 +92,7 @@ export class Tab {
     this.disk = new Worker("/disk-worker.js", { type: "module" })
     this.disk.onmessage = ({ data }: MessageEvent<FromDisk>) => this.hear(data)
     this.disk.onerror = (event) => console.error("disk Worker:", event.message)
-    this.tell({ lineUp: { volume: this.volume, file: this.record.file, mayMake: !this.record.made, orders: this.orders.buffer } })
+    this.tell({ lineUp: { volume: this.volume, file: this.record.file, orders: this.orders.buffer } })
   }
   private tell(message: ToDisk): void {
     this.disk!.postMessage(message)
@@ -120,6 +121,7 @@ export class Tab {
     else if (news.news === DiskNews.SUPERSEDED) void this.startOver(news)
     else if (news.news === DiskNews.BACK) this.resume()
     else if (news.news === DiskNews.AWAY) this.isAway()
+    else if (news.news === DiskNews.CLEARED) void this.cleared()
     else if (news.news === DiskNews.FAILED) void this.startAgain(`the disk Worker failed: ${news.error}`)
   }
 
@@ -136,12 +138,10 @@ export class Tab {
       if (this.disk !== disk) return await system.stop()
       this.system = system
       void system.diskLost!.then(() => this.lostDisk(system))
-      await this.records.markMade(this.volume, this.record)
     } catch (error) {
       if (this.disk === disk) await this.startAgain(`the start failed: ${String(error)}`)
       return
     }
-    this.record = { ...this.record, made: true }
     this.failures = 0
     this.resume()
   }
@@ -177,7 +177,7 @@ export class Tab {
     this.disk?.terminate()
     this.disk = undefined
     await this.endSystem()
-    if (this.state === TabState.CLEARED || this.state === TabState.CLOSED) return
+    if (this.isCleared || this.state === TabState.CLOSED) return
     if (++this.failures > MOST_FAILURES) return this.become(TabState.CLOSED)
     this.getInLine()
   }
@@ -235,6 +235,8 @@ export class Tab {
   }
   /** Let go of the old file before a new tab writes. Nothing is saved: the file does not belong to the site any more. */
   private async cleared(): Promise<void> {
+    if (this.isCleared) return
+    this.isCleared = true
     this.order(Order.CLEARED)
     this.disk?.terminate()
     this.disk = undefined

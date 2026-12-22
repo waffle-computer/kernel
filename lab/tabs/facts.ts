@@ -128,6 +128,19 @@ const all: Record<string, () => Promise<void>> = {
       await old.close()
     }
   },
+  /** Chromium's developer tools can also delete the files alone. */
+  async filesOnly() {
+    if (engine !== "chromium") return
+    const old = await tabs.tab()
+    await js(old, `watch("files-only")`)
+    await js(old, `hold("files-only")`)
+    const cdp = await tabs.context.newCDPSession(old)
+    await cdp.send("Storage.clearDataForOrigin", { origin: tabs.origin.slice(0, -1), storageTypes: "file_systems" })
+    await Bun.sleep(300)
+    const compared = await js(old, `(async () => { const from = performance.now(); const said = await rootSame(); return { said, ms: performance.now() - from } })()`)
+    say("only the files cleared", { events: await js(old, "events"), database: await js(old, `look("files-only")`), rootSame: compared, write: await js(old, `run("write")`) })
+    await old.close()
+  },
   /** WebKit only: its network process goes away under an open tab. */
   async network() {
     if (engine !== "webkit") return
