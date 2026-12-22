@@ -84,6 +84,11 @@ const trustedModules: Readonly<Record<string, string>> = {
   "proc/owner/kernel-lane.ts": "Process-owner Worker only: its authority lane on the VFS kernel.",
   "proc/owner/backing.ts":
     "Page and dedicated process-owner Worker only; guests import only its types.",
+  "proc/owner/tty/root.ts": "Owner-side terminal signal routing and readiness notifications.",
+  "proc/owner/continuation/sleep.ts":
+    "Process owner only. Joins authenticated capture receipts and owner lane replies.",
+  "proc/owner/continuation/sleep-epochs.ts":
+    "Process owner only. Retains dormant identities and authorizes hidden main registrations.",
   "proc/owner/continuation/main-image.ts":
     "Owner-side image registration, never loaded by the guest.",
   "proc/owner/service.ts": "Process-owner Worker only: its turns never run guest code.",
@@ -267,6 +272,12 @@ export const enforcedModules = [
   "browser/worker/job-stop.ts",
   "browser/worker/copy-fence.ts",
   "browser/worker/held-guest.ts",
+  "browser/worker/image-lifetime.ts",
+  "browser/worker/sleep/kept-descriptions.ts",
+  "browser/worker/lifetime.ts",
+  "browser/worker/sleep/worker-sleep.ts",
+  "browser/worker/sleep/profile.ts",
+  "browser/worker/sleep/wake.ts",
   "browser/display/prepare-graphics.ts",
   "browser/worker/cpu-clock.ts",
   "browser/worker/realm-state.ts",
@@ -300,6 +311,9 @@ export const enforcedModules = [
   "proc/abi/host-error.ts",
   "proc/abi/poll.ts",
   "proc/abi/ppoll.ts",
+  "proc/abi/sleep.ts",
+  "core/control/sleep.ts",
+  "core/wasi/sleep-deadline.ts",
   "proc/abi/prlimit.ts",
   "proc/abi/process-control.ts",
   "proc/abi/signal-dispatcher.ts",
@@ -365,6 +379,7 @@ export const enforcedModules = [
   "proc/owner/request-codec.ts",
   "proc/owner/continuation/sources.ts",
   "proc/owner/timer-codec.ts",
+  "proc/owner/continuation/sleep-codec.ts",
   "proc/owner/limits/codec.ts",
   "proc/owner/thread-codec.ts",
   "proc/owner/thread-signals/pending.ts",

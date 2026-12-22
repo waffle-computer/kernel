@@ -1,3 +1,4 @@
+import type { SleepDeadline } from "../../core/wasi/sleep-deadline.js"
 import type { HoldWhile, Readiness, Stream } from "../../core/descriptors.js"
 import {
   DeviceNumber,
@@ -33,6 +34,9 @@ import {
   rethrowStackExhaustion,
 } from "../intrinsics.ts"
 import {
+  decodeTermios,
+  TermiosCC,
+  TermiosLFlag,
   type TtyAtOnce,
   type TtyTableView,
   TTY_GROUP_ID,
@@ -60,6 +64,8 @@ export const TtyWait = objectFreeze({
   NONBLOCK: 1,
   /** A blocking call that ends at once or moves nothing. A write moves all its bytes or none. */
   READY: 8,
+  /** An uncancellable, nonparking decision on a withdrawn blocking read. */
+  WAKE_PROBE: 16,
 } as const)
 export type TtyWait = (typeof TtyWait)[keyof typeof TtyWait]
 
@@ -86,10 +92,26 @@ export const TtyOwnerRequestKind = objectFreeze({
   /** Change a slave's mode (`chmod`/`fchmod` of `/dev/pts/N`). */
   TTY_SET_MODE: 40,
   TTY_DIAGNOSTIC: 47,
+  /** The caller's interrupted read will not ask again. */
+  TTY_ABANDON_READ: 50,
 } as const)
 
 /** The flag bits after a read's or write's `TtyWait`: the job-control signal of its direction. */
 const TtySignalFlag = objectFreeze({ SUPPRESSED: 2, HANDLED: 4 } as const)
+
+/** Only the owner advances the timer. The caller names its original read. */
+export interface TtyWakeRead {
+  /** Absent on the first withdrawable BLOCK. Zero denotes a refused sleep. */
+  readonly sleepId?: number
+  readonly nonblocking: boolean
+}
+const TtyReadFlag = objectFreeze({
+  RESUME_BLOCK: 32,
+  NONBLOCKING_PROBE: 64,
+  WITHDRAWABLE: 128,
+} as const)
+const TTY_READ_FLAGS =
+  TtyReadFlag.RESUME_BLOCK | TtyReadFlag.NONBLOCKING_PROBE | TtyReadFlag.WITHDRAWABLE
 
 function ttyIoFlags(wait: TtyWait, suppressed: boolean, handled: boolean): number {
   const signal = (suppressed ? TtySignalFlag.SUPPRESSED : 0) | (handled ? TtySignalFlag.HANDLED : 0)
@@ -97,16 +119,32 @@ function ttyIoFlags(wait: TtyWait, suppressed: boolean, handled: boolean): numbe
 }
 
 /** The flag byte of a read or write request. */
-export function decodeTtyIoFlags(flags: number): {
+export function decodeTtyIoFlags(
+  flags: number,
+  read = false,
+): {
+  readonly withdrawable: boolean
+  readonly resume: boolean
+  readonly nonblocking: boolean
   readonly wait: TtyWait
   readonly suppressed: boolean
   readonly handled: boolean
 } {
-  const wait = flags & ~(TtySignalFlag.SUPPRESSED | TtySignalFlag.HANDLED)
-  if (wait !== TtyWait.BLOCK && wait !== TtyWait.NONBLOCK && wait !== TtyWait.READY)
+  const extra = read ? TTY_READ_FLAGS : 0
+  const wait = flags & ~(TtySignalFlag.SUPPRESSED | TtySignalFlag.HANDLED | extra)
+  const probe = read && wait === TtyWait.WAKE_PROBE
+  const withdrawable = (flags & TtyReadFlag.WITHDRAWABLE) !== 0
+  const block = (flags & TtyReadFlag.RESUME_BLOCK) !== 0
+  const nonblocking = (flags & TtyReadFlag.NONBLOCKING_PROBE) !== 0
+  if (wait !== TtyWait.BLOCK && wait !== TtyWait.NONBLOCK && wait !== TtyWait.READY && !probe)
     throw badTtyFrame()
+  if ((block || withdrawable) && wait !== TtyWait.BLOCK) throw badTtyFrame()
+  if ((block && withdrawable) || (nonblocking && !probe)) throw badTtyFrame()
   return {
     wait,
+    resume: probe || block,
+    withdrawable,
+    nonblocking,
     suppressed: (flags & TtySignalFlag.SUPPRESSED) !== 0,
     handled: (flags & TtySignalFlag.HANDLED) !== 0,
   }
@@ -190,11 +228,26 @@ export function encodeOwnerTtyRead(
   wait: TtyWait,
   sigttinSuppressed = false,
   sigttinHandled = false,
+  wakeRead?: TtyWakeRead,
 ): Uint8Array {
-  const { bytes, view } = allocTtyFrame(TtyOwnerRequestKind.TTY_READ, 9)
+  const probe = wait === TtyWait.WAKE_PROBE
+  if (probe && wakeRead?.sleepId === undefined) throw badTtyFrame()
+  if (wakeRead && !probe && (wait !== TtyWait.BLOCK || wakeRead.nonblocking)) throw badTtyFrame()
+  const { bytes, view } = allocTtyFrame(
+    TtyOwnerRequestKind.TTY_READ,
+    wakeRead?.sleepId === undefined ? 9 : 13,
+  )
   dataViewSetUint32(view, 2, checkedPositiveU32(endpointId), true)
   dataViewSetUint32(view, 6, checkedNonNegativeU32(maxBytes), true)
   bytes[10] = ttyIoFlags(wait, sigttinSuppressed, sigttinHandled)
+  if (!wakeRead) return bytes
+  if (wakeRead.sleepId === undefined) {
+    bytes[10] |= TtyReadFlag.WITHDRAWABLE
+  } else {
+    if (!probe) bytes[10] |= TtyReadFlag.RESUME_BLOCK
+    if (wakeRead.nonblocking) bytes[10] |= TtyReadFlag.NONBLOCKING_PROBE
+    dataViewSetUint32(view, 11, checkedNonNegativeU32(wakeRead.sleepId), true)
+  }
   return bytes
 }
 
@@ -250,6 +303,11 @@ function encodeOwnerTtyDescribe(endpointId: number): Uint8Array {
   return bytes
 }
 
+/** Encode the end of a read that got no bytes. A process has one such read at most. */
+export function encodeOwnerTtyAbandonRead(): Uint8Array {
+  return allocTtyFrame(TtyOwnerRequestKind.TTY_ABANDON_READ, 0).bytes
+}
+
 /** A terminal endpoint's kernel slot, without a hold. */
 function terminalSlot(endpointId: number, role: TtyRole, viaCtty: boolean): KernelEndpoint {
   return {
@@ -263,7 +321,15 @@ function terminalSlot(endpointId: number, role: TtyRole, viaCtty: boolean): Kern
 /** Transport operations backing a guest `TtyEndpoint` proxy (either owner lane or direct local). */
 export interface TtyEndpointTransport {
   readonly table: TtyTableView
-  read(endpointId: number, maxBytes: number, wait: TtyWait): OwnerTtyRequestReply
+  read(
+    endpointId: number,
+    maxBytes: number,
+    wait: TtyWait,
+    wakeRead?: TtyWakeRead,
+    sleep?: SleepDeadline,
+  ): OwnerTtyRequestReply
+  /** Give up the place that the caller's interrupted read keeps at its terminal. */
+  abandonRead(): void
   write(endpointId: number, bytes: Uint8Array, wait: TtyWait): number
   ioctl(
     endpointId: number,
@@ -329,6 +395,11 @@ function flattenChunks(chunks: readonly Uint8Array[], maxBytes: number): Uint8Ar
   return out
 }
 
+export function ttyReadMaxBytes(chunks: readonly Uint8Array[]): number {
+  const want = totalChunkBytes(chunks)
+  return want > TTY_FRAME_MAX_BYTES ? TTY_FRAME_MAX_BYTES : want
+}
+
 function scatterIntoChunks(src: Uint8Array, chunks: readonly Uint8Array[]): number {
   const total = typedArrayByteLength(src)
   let offset = 0
@@ -351,12 +422,11 @@ export class TtyEndpoint implements Stream {
   readonly kind = "terminal" as const
   readonly endsWithSlot = true
   readonly notification: Int32Array
-  readonly fdflagsBuffer: SharedArrayBuffer
   kernelHandle?: FileHandle
   withHandle?: (handle: FileHandle) => Stream
   /** The endpoint's kernel slot; a relayed view's carries no hold to hand over (`relayedView`). */
   private slotEndpoint: KernelEndpoint
-  private readonly fdflagsCell: Int32Array
+  private readonly fdflagsCell?: Int32Array
   private closed = false
   /**
    * This realm's close releases no hold: the kernel keeps the endpoint's hold for the process
@@ -373,14 +443,21 @@ export class TtyEndpoint implements Stream {
     fdflagsBuffer?: SharedArrayBuffer,
     initialFdflags = 0,
     readonly viaCtty = false,
+    relay?: { readonly handle?: FileHandle },
   ) {
     this.notification = transport.table.notificationCell(slot, role)
-    this.fdflagsBuffer = fdflagsBuffer ?? allocateTtyFdflags(initialFdflags)
-    this.fdflagsCell = checkedFdflagsBuffer(this.fdflagsBuffer)
+    this.slotEndpoint = terminalSlot(endpointId, role, viaCtty)
+    if (relay) this.holdsNothing = true
+    if (relay && !fdflagsBuffer) {
+      this.kernelHandle = relay.handle
+      return
+    }
+    const cell = fdflagsBuffer ?? allocateTtyFdflags(initialFdflags)
+    this.fdflagsCell = checkedFdflagsBuffer(cell)
     this.slotEndpoint = {
-      ...terminalSlot(endpointId, role, viaCtty),
-      ttyFlags: this.fdflagsBuffer,
-      hold: () => this.handHold(),
+      ...this.slotEndpoint,
+      ttyFlags: cell,
+      ...(relay ? {} : { hold: () => this.handHold() }),
     }
   }
 
@@ -388,11 +465,18 @@ export class TtyEndpoint implements Stream {
     return this.slotEndpoint
   }
 
+  get fdflagsBuffer(): SharedArrayBuffer {
+    const flags = this.slotEndpoint.ttyFlags
+    if (!flags) throw new TypeError("relayed terminal flags belong to the kernel")
+    return flags
+  }
+
   get fdflags(): number {
-    return atomicsLoad(this.fdflagsCell, 0)
+    return this.fdflagsCell ? atomicsLoad(this.fdflagsCell, 0) : 0
   }
 
   set fdflags(value: number) {
+    if (!this.fdflagsCell) throw new TypeError("set relayed terminal flags through F_SETFL")
     atomicsStore(this.fdflagsCell, 0, value | 0)
   }
 
@@ -475,6 +559,37 @@ export class TtyEndpoint implements Stream {
     const wait = this.waitMode()
     if (held && wait === TtyWait.BLOCK) return held(() => this.performRead(chunks, wait))
     return this.performRead(chunks, wait)
+  }
+
+  canSleepPoll(): boolean {
+    if (this.closed || this.role !== TtyRole.SLAVE) return false
+    const slot = this.transport.table.readSlot(this.slot)
+    return slot.live && slot.generation === this.generation && !slot.slave.hangup
+  }
+
+  canSleepRead(): boolean {
+    if (!this.canSleepPoll() || this.waitMode() !== TtyWait.BLOCK) return false
+    const reply = this.ioctl(TtyIoctl.TCGETS)
+    if (reply.result !== 0) return false
+    const settings = decodeTermios(reply.payload)
+    return (settings.lflag & TermiosLFlag.ICANON) !== 0 || settings.cc[TermiosCC.VTIME] === 0
+  }
+
+  readSleep(chunks: readonly Uint8Array[], sleep: SleepDeadline): number {
+    return this.performRead(chunks, TtyWait.BLOCK, { nonblocking: false }, sleep)
+  }
+
+  readWakeProbe(chunks: readonly Uint8Array[], sleepId: number, nonblocking: boolean): number {
+    return this.performRead(chunks, TtyWait.WAKE_PROBE, { sleepId, nonblocking })
+  }
+
+  readWakeBlock(chunks: readonly Uint8Array[], sleepId: number, sleep?: SleepDeadline): number {
+    return this.performRead(chunks, TtyWait.BLOCK, { sleepId, nonblocking: false }, sleep)
+  }
+
+  /** The call that asked for a wake read ends without its bytes, and no retry follows. */
+  abandonRead(): void {
+    this.transport.abandonRead()
   }
 
   /** The table's answer can be late, which only costs the wait its hold. */
@@ -584,13 +699,17 @@ export class TtyEndpoint implements Stream {
     }
   }
 
-  private performRead(chunks: readonly Uint8Array[], wait: TtyWait): number {
+  private performRead(
+    chunks: readonly Uint8Array[],
+    wait: TtyWait,
+    wakeRead?: TtyWakeRead,
+    sleep?: SleepDeadline,
+  ): number {
     if (this.closed) return -EBADF
-    const want = totalChunkBytes(chunks)
-    const maxBytes = want > 65_536 ? 65_536 : want
+    const maxBytes = ttyReadMaxBytes(chunks)
     let reply: OwnerTtyRequestReply
     try {
-      reply = this.transport.read(this.endpointId, maxBytes, wait)
+      reply = this.transport.read(this.endpointId, maxBytes, wait, wakeRead, sleep)
     } catch (error) {
       if (isInstance(error, ProcessError)) return -error.errno
       throw error
@@ -676,7 +795,11 @@ export interface OwnerTtyRequestReply {
   readonly payload: Uint8Array
 }
 
-export type OwnerTtyRunner = (body: Uint8Array, interruptible: boolean) => OwnerTtyRequestReply
+export type OwnerTtyRunner = (
+  body: Uint8Array,
+  interruptible: boolean,
+  sleep?: SleepDeadline,
+) => OwnerTtyRequestReply
 
 function openWrappedEndpoint(
   transport: TtyEndpointTransport,
@@ -705,6 +828,12 @@ export interface ChildTtySignalSnapshot {
 
 /** The guest-side owner transport: endpoint operations, opens, and adoption's describe. */
 export interface OwnerTtyTransport extends TtyEndpointTransport {
+  /** A view the process's hold serves, over its flags cell when this realm maps it. */
+  wrapRelayedEndpoint(
+    info: DecodedTtyEndpoint,
+    handle?: FileHandle,
+    fdflagsBuffer?: SharedArrayBuffer,
+  ): TtyEndpoint
   openpt(flags: number): TtyEndpoint
   openPeer(masterEndpointId: number, flags: number): TtyEndpoint
   openSlave(slot: number, generation: number, flags: number): TtyEndpoint
@@ -727,12 +856,33 @@ export function createOwnerTtyTransport(
     if (reply.result < 0) throw new ProcessError(-reply.result, "TTY operation failed")
     return reply
   }
+  /** Best effort during exit or fault: image retirement releases all holds and waits. */
+  const release = (body: Uint8Array) => {
+    try {
+      run(body, false)
+    } catch (error) {
+      rethrowStackExhaustion(error)
+    }
+  }
   const transport: OwnerTtyTransport = {
     table,
     ...(isCoveredWake ? { isCoveredWake } : {}),
     allocateFdflags(flags) {
       const initial = (flags & TtyOpenFlag.NONBLOCK) !== 0 ? FDFLAG_NONBLOCK : 0
       return allocateTtyFdflags(initial, allocateShared)
+    },
+    wrapRelayedEndpoint(info, handle, fdflagsBuffer) {
+      return new TtyEndpoint(
+        info.slot,
+        info.generation,
+        info.endpointId,
+        info.role,
+        transport,
+        fdflagsBuffer,
+        0,
+        info.viaCtty,
+        { handle },
+      )
     },
     wrapEndpoint(info, flags, fdflagsBuffer) {
       const initial = (flags & TtyOpenFlag.NONBLOCK) !== 0 ? FDFLAG_NONBLOCK : 0
@@ -779,7 +929,7 @@ export function createOwnerTtyTransport(
     setMode(slot, generation, mode) {
       checked(run(encodeOwnerTtySetMode(slot, generation, mode), false))
     },
-    read(endpointId, maxBytes, wait) {
+    read(endpointId, maxBytes, wait, wakeRead, sleep) {
       const sig = childSignalState?.()
       return run(
         encodeOwnerTtyRead(
@@ -788,8 +938,10 @@ export function createOwnerTtyTransport(
           wait,
           sig?.sigttinSuppressed === true,
           sig?.sigttinHandled === true,
+          wakeRead,
         ),
-        wait !== TtyWait.NONBLOCK,
+        wait !== TtyWait.NONBLOCK && wait !== TtyWait.WAKE_PROBE,
+        sleep,
       )
     },
     write(endpointId, bytes, wait) {
@@ -819,13 +971,11 @@ export function createOwnerTtyTransport(
         true,
       )
     },
+    abandonRead() {
+      release(encodeOwnerTtyAbandonRead())
+    },
     close(endpointId) {
-      try {
-        run(encodeOwnerTtyClose(endpointId), false)
-      } catch (error) {
-        rethrowStackExhaustion(error)
-        /* Close during exit/fault is best-effort; image retirement releases all holds. */
-      }
+      release(encodeOwnerTtyClose(endpointId))
     },
   }
   return transport

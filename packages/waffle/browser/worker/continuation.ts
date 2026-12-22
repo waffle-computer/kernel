@@ -7,13 +7,15 @@ import { resumeCommand } from "../../core/wasi.js"
 import { ContinuationAbi as abi } from "../../interrupt/continuation-abi.js"
 import {
   CWD_ROUTE_IMPORT,
+  PREPARE_SLEEP_EXPORT,
+  WasmSleepImport,
   WASM_MEMORY_NAME,
   WasmWaitImport,
   WASM_FATAL_IMPORT,
   WasmForkImport,
   WasmImportModule,
 } from "../../memory/wasm-format.js"
-import { WorkerMessageType } from "./message-types.js"
+import { CompletionKind, WorkerMessageType } from "./message-types.js"
 import {
   atomicsLoad,
   atomicsStore,
@@ -42,14 +44,27 @@ import {
   type InstalledLazySlots,
 } from "./companion.js"
 import { ContinuationFailure } from "./completion.js"
-import { ForkError, type LiveBindings, type Runner } from "./continuation-types.js"
-import { ForkPausePoint, type RuntimeWorkerRequest, type RuntimeWorkerHost } from "./contracts.js"
+import type { WorkerSleep } from "./sleep/worker-sleep.js"
+import {
+  ForkError,
+  RestoreMode,
+  type ContinuationCompletion,
+  type LiveBindings,
+  type Runner,
+} from "./continuation-types.js"
+import {
+  ForkPausePoint,
+  type RuntimeWorkerRequest,
+  type RuntimeWorkerHost,
+  type SleepRestoreSource,
+} from "./contracts.js"
 
 function runner(instance: WebAssembly.Instance, shared?: WebAssembly.Memory): Runner {
   const exports = wasmInstanceExports(instance)
   return {
     memory: shared ?? (exports.memory as WebAssembly.Memory),
     rewindThread: exports[abi.exports.rewind_thread] as Runner["rewindThread"],
+    prepareSleep: exports[PREPARE_SLEEP_EXPORT] as Runner["prepareSleep"],
     state: exports[abi.exports.state] as () => number,
     arena: exports[abi.exports.arena] as () => number,
     rewind: exports[abi.exports.rewind] as (address: number) => void,
@@ -69,6 +84,10 @@ interface RewindObservation {
   paused: boolean
   resumed: boolean
   fatalResult: number
+}
+
+function isSleepWait(name: string): boolean {
+  return name === WasmSleepImport.READ || name === WasmSleepImport.PPOLL
 }
 
 type Imported = (...args: number[]) => unknown
@@ -93,7 +112,9 @@ export class CommandContinuation {
   private result?: number
   private depth = 0
   private fatal?: ContinuationFailure
-  private hidden?: (resume: boolean) => number
+  private hidden?: { mode: RestoreMode; gate(resume: boolean): number }
+  private staged?: LiveBindings
+  readonly sleep?: WorkerSleep
   private poison?: (error: ContinuationFailure) => void
   private rewindObserver?: RewindObservation
   private readonly exit = new GuestExit()
@@ -101,7 +122,20 @@ export class CommandContinuation {
   constructor(
     readonly request: RuntimeWorkerRequest,
     readonly post: RuntimeWorkerHost["postMessage"],
-  ) {}
+    /** Loaded only for an image that the page lets sleep. */
+    Sleep?: typeof WorkerSleep,
+  ) {
+    this.sleep = Sleep?.create(this)
+  }
+
+  outerWait(): boolean {
+    return this.depth === 1 && !this.reserved
+  }
+
+  prepareCompanion(): number {
+    const lazy = this.request.continuation?.lazyOrdinals
+    return lazy?.length ? this.ensureParentCompanion(lazy, Boolean(this.request.threaded)) : 0
+  }
 
   pause(point: ForkPausePoint, id: number, check: () => void): void {
     const probe = this.request.continuation?.probe
@@ -120,7 +154,7 @@ export class CommandContinuation {
   }
 
   get reserved(): boolean {
-    return this.id !== undefined
+    return this.id !== undefined || this.sleep?.joinKey !== undefined
   }
 
   imports(rooted: boolean | undefined, startup?: WebAssembly.Imports): WebAssembly.Imports {
@@ -143,7 +177,7 @@ export class CommandContinuation {
         if (typeof rooted !== "boolean") throw new ContinuationFailure(ForkError.Protocol)
         const route = rooted ? CwdRoute.KERNEL : CwdRoute.PREOPENS
         namespace[name] = this.exit.boundary(() => {
-          if (this.hidden || this.reserved) this.fail(ForkError.Closed)
+          if (this.hidden || this.reserved || this.sleep?.waiting) this.fail(ForkError.Closed)
           return route
         })
         continue
@@ -175,9 +209,9 @@ export class CommandContinuation {
   }
 
   bind(instance: WebAssembly.Instance, live: LiveBindings): void {
-    this.mainInstance = instance
-    this.copiesTable = copiesTableOf(instance)
-    this.image = runner(instance, this.request.sharedMemory)
+    if (this.hidden?.mode === RestoreMode.SLEEP) this.fail(ForkError.Closed)
+    if (!this.hidden) this.restore(instance)
+    this.sleep?.bind(this.image, live)
     this.startup = undefined
     if (this.hidden) live.wasi[resumeCommand]()
     this.live = live
@@ -185,8 +219,29 @@ export class CommandContinuation {
     this.poison = undefined
   }
 
-  restrict(gate: (resume: boolean) => number, poison: (error: ContinuationFailure) => void): void {
-    this.hidden = gate
+  stageLiveBindings(live: LiveBindings, source: SleepRestoreSource): void {
+    if (this.hidden?.mode !== RestoreMode.SLEEP || this.staged || !this.sleep)
+      return this.fail(ForkError.Protocol)
+    this.sleep.bind(this.image, live, source)
+    this.staged = live
+  }
+
+  activateStaged(): void {
+    const live = this.staged!
+    this.live = live
+    this.staged = undefined
+    this.hidden = undefined
+    this.poison = undefined
+    live.wasi[resumeCommand]()
+    live.dispatcher.enterCritical()
+  }
+
+  restrict(
+    mode: RestoreMode,
+    gate: (resume: boolean) => number,
+    poison: (error: ContinuationFailure) => void,
+  ): void {
+    this.hidden = { mode, gate }
     this.poison = poison
   }
 
@@ -238,13 +293,16 @@ export class CommandContinuation {
   private invoke(module: string, name: string, proc: boolean, args: number[]): unknown {
     if (this.fatal) throw this.fatal
     const checkpoint = proc && name === WASM_FATAL_IMPORT
-    const resume = proc && name === WasmForkImport.Resume
     if (this.hidden) {
-      if (checkpoint) return this.hidden(false)
-      if (resume && this.image && this.image.state() === abi.modes.NORMAL) return this.hidden(true)
+      const { gate, mode } = this.hidden
+      if (checkpoint) return gate(false)
+      const leaf = mode === RestoreMode.SLEEP ? WasmSleepImport.RESUME : WasmForkImport.Resume
+      if (proc && name === leaf && this.image && this.image.state() === abi.modes.NORMAL)
+        return gate(true)
       return this.fail(ForkError.Closed)
     }
-    if (resume) return this.resume()
+    if (!checkpoint && this.sleep?.waiting) return this.invokePendingSleep(module, name, proc, args)
+    if (proc && name === WasmForkImport.Resume) return this.resume()
     if (this.id !== undefined && !checkpoint) this.guardCriticalEnter(proc, name, args)
     if (proc && name === WasmForkImport.Reserve) return this.reserve()
     if (!this.live) {
@@ -252,7 +310,31 @@ export class CommandContinuation {
       if (!this.startup || (!checkpoint && !wait)) return this.fail(ForkError.Closed)
       return (this.startup[module]![name] as Imported)(...args)
     }
-    const fn = this.live.imports[module]![name] as Imported
+    if (proc && this.sleep && !this.depth && isSleepWait(name))
+      return this.invokeWait(this.sleep, module, name, args)
+    return this.invokeLive(module, name, args)
+  }
+
+  private invokePendingSleep(module: string, name: string, proc: boolean, args: number[]): unknown {
+    if (!proc || this.depth) return this.fail(ForkError.Closed)
+    const sleep = this.sleep!
+    if (name === WasmSleepImport.RESERVE) return sleep.reserve(args[0]!, args[1]!)
+    if (name === WasmSleepImport.RESUME) return sleep.resume()
+    if (isSleepWait(name)) return this.invokeWait(sleep, module, name, args)
+    return this.fail(ForkError.Closed)
+  }
+
+  private invokeWait(sleep: WorkerSleep, module: string, name: string, args: number[]): unknown {
+    sleep.enterWait(name)
+    try {
+      return this.invokeLive(module, name, args)
+    } finally {
+      sleep.leaveWait()
+    }
+  }
+
+  private invokeLive(module: string, name: string, args: number[]): unknown {
+    const fn = this.live!.imports[module]![name] as Imported
     this.depth++
     try {
       return fn(...args)
@@ -292,11 +374,8 @@ export class CommandContinuation {
     const invalid = threaded ? !dispatcher.forkDeferred : dispatcher.isInCriticalSection
     if (this.depth || dispatcher.dispatching || invalid) return -ENOSYS
     const { args, env, continuation, runtimeProcess } = this.request
-    const lazyOrdinals = continuation?.lazyOrdinals
-    if (lazyOrdinals && lazyOrdinals.length > 0) {
-      const preparedErrno = this.ensureParentCompanion(lazyOrdinals, threaded)
-      if (preparedErrno !== 0) return -preparedErrno
-    }
+    const preparedErrno = this.prepareCompanion()
+    if (preparedErrno !== 0) return -preparedErrno
     const request = {
       executable: continuation!.executable,
       argv: args,
@@ -409,8 +488,9 @@ export class CommandContinuation {
     if (this.fatal) return this.fatal
     if (isInstance(guestOutcome(error), GuestFault)) return error
     if (isInstance(error, ContinuationFailure)) return error
-    if (this.result !== undefined || this.hidden) return new ContinuationFailure(ForkError.Lost)
-    if (this.id !== undefined) return new ContinuationFailure(ForkError.Capture)
+    if (this.result !== undefined || this.hidden || this.sleep?.replaying)
+      return new ContinuationFailure(ForkError.Lost)
+    if (this.reserved) return new ContinuationFailure(ForkError.Capture)
     return error
   }
 
@@ -483,29 +563,48 @@ export class CommandContinuation {
         : this.image.start
       const run = () => this.runGuest(resumed)
       const probe = this.request.continuation?.probe
-      if (this.live && probe) {
+      if (this.live && this.id !== undefined && probe) {
         this.pause(ForkPausePoint.REWINDING, this.id!, this.live.checkActive)
         if (probe.failParentRewind) this.fail(ForkError.Lost)
         if (probe.rewindCheckpoint) return this.replayObserved(run)
       }
       run()
     } finally {
-      if (this.result !== undefined || this.id === undefined) this.clearLazySlots()
+      if (this.result !== undefined || this.sleep?.replaying || !this.reserved)
+        this.clearLazySlots()
       this.live?.wasi.descriptors.superviseKernelWaits(undefined)
       this.live?.wasi.state.opts.fs.supervisePathWaits?.(undefined)
     }
   }
 
-  complete(exit: number | null): number | null {
+  complete(exit: number | null): ContinuationCompletion {
     for (;;) {
       if (this.fatal) throw this.fatal
-      if (this.result !== undefined) this.fail(ForkError.Lost)
-      if (exit !== null) return exit
+      if (this.result !== undefined || this.sleep?.replaying) this.fail(ForkError.Lost)
+      if (exit !== null) return { kind: CompletionKind.EXIT, code: exit }
       const mode = this.image.state()
-      if (mode === abi.modes.NORMAL && this.id === undefined) return null
-      if (this.id === undefined || !this.deferred) this.fail(ForkError.Protocol)
+      if (mode === abi.modes.NORMAL && !this.reserved && !this.sleep?.waiting)
+        return { kind: CompletionKind.EXIT, code: null }
       if (mode === abi.modes.FAILED) this.fail(ForkError.Exhausted)
       if (mode !== abi.modes.CAPTURED) this.fail(ForkError.Protocol)
+      const { sleep } = this
+      if (sleep?.joinKey) {
+        const describe = () => sleep.describe()
+        const receipt = capture(
+          this.image,
+          sleep.joinKey,
+          this.live!,
+          this.post,
+          false,
+          undefined,
+          describe,
+        )
+        if (receipt.result === 0) return { kind: CompletionKind.SLEEP }
+        sleep.abort()
+        this.replay(receipt.arena)
+        continue
+      }
+      if (this.id === undefined || !this.deferred) this.fail(ForkError.Protocol)
       const id = this.id
       const live = this.live!
       const probe = this.request.continuation?.probe
