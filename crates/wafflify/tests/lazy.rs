@@ -727,11 +727,7 @@ fn refuses_a_companion_with_an_operator_of_an_unadmitted_proposal() {
         .validate_all(&changed)
         .expect("valid with every proposal");
     let error = synthesize(&changed).err().expect("a refused companion");
-    assert!(
-        error
-            .message
-            .contains("companion instrumentation failed: original module is not valid"),
-        "{}",
-        error.message
-    );
+    let refusal = "companion instrumentation failed: Cannot instrument WebAssembly: \
+                   original module is not valid WebAssembly: ";
+    assert!(error.message.starts_with(refusal), "{}", error.message);
 }
