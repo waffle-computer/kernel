@@ -2,7 +2,7 @@
 // throws or disposes in the middle of a connect, an accept or a close.
 import { expect, test } from "bun:test"
 import { runInNewContext } from "node:vm"
-import { EADDRINUSE, EALREADY, EBADF, EINVAL, EPIPE } from "../core/control/errno.js"
+import { EADDRINUSE, EALREADY, EBADF, ECONNRESET, EINVAL, EPIPE } from "../core/control/errno.js"
 import { socketPollState } from "../core/wasi/poll-state.js"
 import { DatagramDelivery } from "../browser/net/datagram-port.js"
 import {
@@ -24,6 +24,7 @@ import {
 } from "../browser/net/net-constants.js"
 import { FETCH, FETCH_WINDOW, Kind, MAX_RECORD, OK } from "../browser/net/protocol.js"
 import { CAPACITY, createRing, RingReader, RingWriter } from "../browser/net/ring.js"
+import { KEPT_FAILURES } from "../browser/net/run-all.js"
 import { readSocketEpollSlot } from "../vfs/kernel/socket-epoll-slab.js"
 import { PathCleanup, type HelperPaths, type SocketScope } from "../browser/net/unix-paths.js"
 
@@ -811,22 +812,110 @@ test("a reply to early bytes draws its reset after the bytes behind them and the
     expect(late).toEqual({ kind: SocketCallResult.Error, errno: EPIPE })
   }))
 
-test("a write to a socket that reset is refused only once its reader has heard of the reset", () =>
+const lateWrites = [
+  ["closed", (server: LoopbackSocket) => server.close(), [1, TCP_PIPE], ["end", "reset"]],
+  ["reset", (server: LoopbackSocket) => server.close(true), [TCP_RESET, TCP_RESET], ["reset"]],
+  [
+    "half-closed and then reset",
+    (server: LoopbackSocket) => {
+      server.shutdown()
+      server.close(true)
+    },
+    [TCP_PIPE, TCP_PIPE],
+    ["end", "reset"],
+  ],
+] as const
+
+test.each(lateWrites)(
+  "writes to a peer that %s fail as on Linux before the reader hears of it, and lose it no bytes",
+  (_name, leave, statuses, ending) =>
+    scope(async (own) => {
+      const namespace = await NetNamespace.create()
+      own(() => namespace.dispose())
+      listenRaw(namespace, (server) => {
+        writeThree(server)
+        leave(server)
+      })
+      const connected = namespace.connect(PORT, undefined)
+      if (typeof connected === "number") throw new Error(`connect: ${connected}`)
+      const { socket: client } = connected
+      const writes: number[] = []
+      const reader = recorder((event) => {
+        if (event !== "1") return
+        while (writes.length < statuses.length)
+          writes.push(client.writeTcp(new Uint8Array(1 << 16)))
+      })
+      client.receive(reader.sink)
+      // One write that draws a reset takes all of its bytes.
+      expect(writes).toEqual(statuses.map((status) => (status > 0 ? 1 << 16 : status)))
+      expect(reader.events).toEqual(["1", "2", "65536 bytes"].concat(ending))
+    }),
+)
+
+test.each([
+  ["closed", false, [{ kind: SocketCallResult.Sent, count: 1 }, EPIPE]],
+  ["reset", true, [ECONNRESET, EPIPE]],
+] as const)(
+  "a socket whose observer sends to a peer that %s reports one error, and keeps the bytes",
+  (_name, reset, results) =>
+    scope(async (own) => {
+      const namespace = await NetNamespace.create()
+      own(() => namespace.dispose())
+      const table = new KernelSocketTable(namespace)
+      own(() => table.dispose())
+      listenRaw(namespace, (server) => {
+        server.write(new Uint8Array([1]))
+        server.write(new Uint8Array([2]))
+        server.close(reset)
+      })
+      const client = socket(table, NetDomain.INET4)
+      const seen: unknown[] = []
+      const send = () => {
+        const sent = client.writeBytes(new Uint8Array([9]))
+        seen.push(sent.kind === SocketCallResult.Error ? sent.errno : sent)
+      }
+      let answered = false
+      client.onStateChange(() => {
+        if (answered || client.queuedBytes === 0) return
+        // A send that fails notifies this observer again.
+        answered = true
+        send()
+        send()
+      })
+      expect(table.connectTcp(client, TCP_ADDRESS)).toEqual({ kind: SocketState.Connected })
+      expect(seen).toEqual(results.slice())
+      expect(client.takeSoError()).toBe(0)
+      expect(Array.from(client.consumeBytes(8))).toEqual([1, 2])
+      expect(client.peerEnded).toBe(!reset)
+    }),
+)
+
+test("readers that answer each other and throw keep only the first errors", () =>
   scope(async (own) => {
     const namespace = await NetNamespace.create()
     own(() => namespace.dispose())
-    listenRaw(namespace, (server) => {
-      writeThree(server)
-      server.close(true)
+    const ends: LoopbackSocket[] = []
+    let calls = 0
+    const answer = (at: number): SocketSink => ({
+      ...silent,
+      data: (bytes) => {
+        ends[at]!.consumed(bytes.length)
+        if (++calls < 1000) ends[at]!.write(bytes)
+        throw new Error(String(calls))
+      },
     })
-    const connected = namespace.connect(PORT, undefined)
-    if (typeof connected === "number") throw new Error(`connect: ${connected}`)
-    const { socket: client } = connected
-    const writes: number[] = []
-    const reader = recorder(() => writes.push(client.writeTcp(new Uint8Array([9]))))
-    client.receive(reader.sink)
-    expect(reader.events).toEqual(["1", "2", "65536 bytes", "reset"])
-    expect(writes).toEqual([1, 1, 1, TCP_RESET])
+    ends.push(...(namespace.createPair(answer(0), answer(1)) as readonly LoopbackSocket[]))
+    let thrown: unknown
+    try {
+      ends[0]!.write(new Uint8Array([1]))
+    } catch (error) {
+      thrown = error
+    }
+    expect(calls).toBe(1000)
+    expect(thrown).toBeInstanceOf(AggregateError)
+    const { errors, message } = thrown as AggregateError
+    expect(errors).toHaveLength(KEPT_FAILURES)
+    expect(message).toContain(`and ${500 - KEPT_FAILURES} more errors`)
   }))
 
 test.each(rawConnects)(

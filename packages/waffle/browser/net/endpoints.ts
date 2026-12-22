@@ -907,7 +907,8 @@ export class KernelSocketEndpoint {
    */
   private resetByPeer(): void {
     const tcp = this.domain !== NetDomain.UNIX
-    if (tcp && this.peerEnded && this.shutWr) return
+    // A send that failed on this reset has already reported it.
+    if (this.peerReset || (tcp && this.peerEnded && this.shutWr)) return
     this.peerReset = true
     this.setSoError(tcp && this.peerEnded ? EPIPE : ECONNRESET)
   }
@@ -1196,22 +1197,21 @@ export class KernelSocketEndpoint {
       return { kind: SocketCallResult.Error, errno: ENOTCONN }
     // A pending error went first, through takeSendError; a socket whose sends are shut fails EPIPE.
     if (this.sendsShut()) return { kind: SocketCallResult.Error, errno: EPIPE }
-    const written =
-      this.transport.kind === "loopback" && this.domain !== NetDomain.UNIX
-        ? this.transport.socket.writeTcp(bytes)
-        : this.transport.socket.write(bytes)
+    const transport = this.transport
+    const tcp = transport.kind === "loopback" && this.domain !== NetDomain.UNIX
+    const written = tcp ? transport.socket.writeTcp(bytes) : transport.socket.write(bytes)
     if (written === AGAIN) {
       this.refreshEpollSlot()
       return { kind: SocketCallResult.Again }
     }
     if (written === TCP_NO_BUFFERS) return { kind: SocketCallResult.Error, errno: ENOBUFS }
-    if (written === TCP_PIPE) return { kind: SocketCallResult.Error, errno: EPIPE }
-    if (written === TCP_RESET) {
+    const errno = written === TCP_PIPE ? EPIPE : ECONNRESET
+    // This send takes the reset's error, even if the reader has yet to hear of the reset.
+    if (written === TCP_RESET || (tcp && written === TCP_PIPE)) {
       this.peerReset = true
       this.notifyChange(SocketEpollBump.ALL)
-      return { kind: SocketCallResult.Error, errno: ECONNRESET }
     }
-    if (written < 0) return { kind: SocketCallResult.Error, errno: ECONNRESET }
+    if (written < 0) return { kind: SocketCallResult.Error, errno }
     this.refreshEpollSlot()
     return { kind: SocketCallResult.Sent, count: written }
   }
@@ -1274,7 +1274,7 @@ export class KernelSocketEndpoint {
   }
 
   private closeTransport(): void {
-    const { transport } = this
+    const transport = this.transport
     this.transport = undefined
     if (transport?.kind === "loopback") transport.socket.close(this.closeResets())
     else transport?.socket.close()
