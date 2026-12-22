@@ -14,6 +14,7 @@ import { SLOW } from "../../abi/gate.ts"
 import { Access, accessOf, byteString, EFAULT, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_UNKNOWN, Open } from "../../abi/wire.ts"
 import { HandleField as H, Head, InodeField as I, LOCK_WAITERS, ON_DISK, PERMISSIONS } from "../../files/src/shared/layout.ts"
 import { NAMELESS, Who } from "../../files/src/shared/lookup.ts"
+import { Change, OF_OPEN_FILES } from "../../files/src/shared/witness.ts"
 import { FileType, OpenFlag, ROOT_INO } from "../../files/src/store.ts"
 import { type Kernel, MaskChange } from "../kernel/kernel.ts"
 import { Errno, F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, G, isStored, MAX_FDS, MAX_FILES, P, PROC_BASE, Signal } from "../kernel/layout.ts"
@@ -32,7 +33,7 @@ const HANDLE_FLAGS = Open.CREAT | Open.DIRECTORY | Open.EXCL | Open.TRUNC | Open
 /** What `O_PATH` leaves of the other flags. */
 const PATH_FLAGS = Open.PATH | Open.DIRECTORY | Open.CLOEXEC
 /** Entries of the log for a new description. */
-const OPENING = 5
+const OPENING = 6
 const FILE_BLOCK = 512
 const TWO_32 = 0x1_0000_0000
 /** Signals 9 and 19 cannot be blocked. The tables have each signal at the bit of its number. */
@@ -196,6 +197,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     const handle = w[HEAD + Head.HANDLE_FREE] || w[HEAD + Head.HANDLE_HIGH]!
     if (fd < 0) return files.abort(-Errno.MFILE)
     if (file < 0 || handle === HANDLES_END) return files.abort(-Errno.NFILE)
+    let isNew = false
     // The path was looked up without the lock.
     if (ino > 0 && w[HEAD + Head.MOVED] === who[Who.MOVED] && !changesFile(ino, flags)) {
       const refused = paths.refusal(ino, flags)
@@ -203,6 +205,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     } else {
       ino = files.opened(view, limit, dir, at, length, flags, mode & ~w[row + P.Umask]!)
       if (ino < 0) return files.abort(ino)
+      isNew = files.created
     }
     const r = INODES + ino * I.WORDS
     const type = w[r + I.MODE]! >>> 16
@@ -213,14 +216,23 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
         return openDevice(home, aux, fileFlags, fdBits)
       }
       const node = beside.nodes[type]
-      if (node !== undefined) return openNode(node, home, fd, file, ino, flags, fileFlags, fdBits)
+      if (node !== undefined) {
+        const own = files.newHandle(ino, flags, file + 1)
+        const errno = node.attach(home, fd, file, ino, own, fileFlags, fdBits)
+        if (errno !== 0) return files.abort(errno)
+        files.tellOpened(own, isNew, view, limit, dir, at, length)
+        files.end()
+        beside.halfOpen = fd + 1
+        return fd
+      }
     }
     const kind = kindOf(type, aux)
     const noted = w[HEAD + Head.UNDO]!
-    noteOpening(noted, row + P.Fds + fd, file, handle, r + I.OPENS)
+    noteOpening(noted, row, fd, file, handle, r + I.OPENS)
     mark(noted + OPENING)
-    fillOpening(row + P.Fds + fd, fdBits, file, kind, fileFlags, aux, handle, flags, ino, r + I.OPENS)
-    if (noted === 0) end()
+    fillOpening(row, fd, fdBits, file, kind, fileFlags, aux, handle, flags, ino, r + I.OPENS)
+    files.tellOpened(handle, isNew, view, limit, dir, at, length)
+    if (noted === 0 && !files.hears(OF_OPEN_FILES)) end()
     else files.end()
     return kind === FileKind.Image && (access & Access.WRITE) !== 0 && (oflags & Open.PATH) === 0 ? beside.ownBytes(home, fd) : fd
   }
@@ -230,14 +242,6 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     // `/dev/tty` stands for the terminal of the process.
     const terminal = w[PROCS + home * P.WORDS + P.Terminal]! - 1
     return terminal < 0 ? -ENXIO : kernel.openTerminal(home, terminal, fdBits, fileFlags)
-  }
-  /** The rest of the change that opens a file for a module. */
-  function openNode(node: NodeCalls, home: number, fd: number, file: number, ino: number, flags: number, fileFlags: number, fdBits: number): number {
-    const errno = node.attach(home, fd, file, ino, files.newHandle(ino, flags, file + 1), fileFlags, fdBits)
-    if (errno !== 0) return files.abort(errno)
-    files.end()
-    beside.halfOpen = fd + 1
-    return fd
   }
   /** Whether opening this file as asked may do something to files too, or fail in a way of its own. */
   function changesFile(ino: number, flags: number): boolean {
@@ -253,7 +257,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     return dup(home, fd, 0, fdBits !== 0 ? DupFlag.CLOEXEC : 0)
   }
   /** Note what a new description changes, from entry `n` of the log on. The other words of a free row mean nothing. */
-  function noteOpening(n: number, fdAt: number, file: number, handle: number, opensAt: number): void {
+  function noteOpening(n: number, row: number, fd: number, file: number, handle: number, opensAt: number): void {
     const log = LOG + n * 2
     w[log] = HEAD + (w[HEAD + Head.HANDLE_FREE] !== 0 ? Head.HANDLE_FREE : Head.HANDLE_HIGH)
     w[log + 1] = handle
@@ -263,10 +267,12 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     w[log + 5] = w[opensAt]!
     w[log + 6] = FILES + file * F.WORDS + F.Kind
     w[log + 7] = FileKind.Free
-    w[log + 8] = fdAt
+    w[log + 8] = row + P.Fds + fd
     w[log + 9] = 0
+    w[log + 10] = row + P.FdHigh
+    w[log + 11] = w[row + P.FdHigh]!
   }
-  function fillOpening(fdAt: number, fdBits: number, file: number, kind: FileKind, fileFlags: number, aux: number, handle: number, flags: number, ino: number, opensAt: number): void {
+  function fillOpening(row: number, fd: number, fdBits: number, file: number, kind: FileKind, fileFlags: number, aux: number, handle: number, flags: number, ino: number, opensAt: number): void {
     const f = FILES + file * F.WORDS
     const h = HANDLES + handle * H.WORDS
     if (w[HEAD + Head.HANDLE_FREE] !== 0) w[HEAD + Head.HANDLE_FREE] = w[h + H.NEXT]!
@@ -284,7 +290,8 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     w[f + F.Object] = handle
     w[f + F.Aux] = aux
     w[f + F.Kind] = kind
-    w[fdAt] = (file + 1) | fdBits
+    w[row + P.Fds + fd] = (file + 1) | fdBits
+    if (fd >= w[row + P.FdHigh]!) w[row + P.FdHigh] = fd + 1
     w[G.FileHint] = (file + 1) % MAX_FILES
   }
   function freeFd(row: number): number {
@@ -308,9 +315,10 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     return kernel.dup(home, fd, target, (flags & DupFlag.EXACT) !== 0, (flags & DupFlag.CLOEXEC) !== 0)
   }
   function dup(home: number, fd: number, target: number, flags: number): number {
-    const fds = PROCS + home * P.WORDS + P.Fds
+    const row = PROCS + home * P.WORDS
+    const fds = row + P.Fds
     const file = fd >= 0 && fd < MAX_FDS ? w[fds + fd]! & FD_FILE : 0
-    const limit = Math.min(MAX_FDS, w[fds - P.Fds + P.FileLimit]! || MAX_FDS)
+    const limit = Math.min(MAX_FDS, w[row + P.FileLimit]! || MAX_FDS)
     if (file === 0 || target < 0 || target >= limit) return dupThere(home, fd, target, flags)
     const exact = (flags & DupFlag.EXACT) !== 0
     let to = target
@@ -332,9 +340,13 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     w[LOG + 2] = refs
     w[LOG + 3] = w[refs]!
     if (old === 0) {
-      mark(2)
+      const high = w[row + P.FdHigh]!
+      w[LOG + 4] = row + P.FdHigh
+      w[LOG + 5] = high
+      mark(3)
       w[refs] = w[refs]! + 1
       w[fds + to] = word
+      if (to >= high) w[row + P.FdHigh] = to + 1
       end()
       return to
     }
@@ -377,7 +389,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
       return 0
     }
     const kind = w[f + F.Kind]!
-    if (!isStored(kind) || w[f + F.Watches] !== 0) return closeThere(home, fd)
+    if (!isStored(kind) || w[f + F.Watches] !== 0 || files.hears(Change.CLOSED_WRITER | Change.CLOSED_READER)) return closeThere(home, fd)
     const handle = w[f + F.Object]!
     const h = HANDLES + handle * H.WORDS
     const r = INODES + w[h + H.INODE]! * I.WORDS

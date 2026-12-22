@@ -11,7 +11,7 @@ import { CombinedCalls, type Lifecycle } from "../calls.ts"
 import { Device } from "../devices.ts"
 import { Files } from "../files.ts"
 import { Kernel } from "../kernel/kernel.ts"
-import { DATA_BASE, F, FILE_BASE, FileKind, G, MAX_FILES, MAX_PROCS, P, PIPE_BASE, PROC_BASE, WORD_BYTES } from "../kernel/layout.ts"
+import { RING_BASE, F, FILE_BASE, FileKind, G, MAX_FILES, MAX_PROCS, P, PIPE_BASE, PROC_BASE, WORD_BYTES } from "../kernel/layout.ts"
 import { newMemory, storeLayout } from "../kernel/memory.ts"
 import { SystemImage } from "../system-image.ts"
 import { Task } from "../task.ts"
@@ -165,7 +165,7 @@ const MOST = 12
 /** All tables, without the data blocks of the kernel. */
 export interface Tables { readonly at: Layout; readonly kernel: Int32Array; readonly store: Int32Array }
 export function tablesOf({ words, at }: World): Tables {
-  return { at, kernel: words.subarray(0, DATA_BASE / WORD_BYTES), store: words.subarray(at.base, at.base + at.page + at.pages * PAGE_WORDS) }
+  return { at, kernel: words.subarray(0, RING_BASE / WORD_BYTES), store: words.subarray(at.base, at.base + at.page + at.pages * PAGE_WORDS) }
 }
 export function copyOf({ at, kernel, store }: Tables): Tables {
   return { at, kernel: kernel.slice(), store: store.slice() }
@@ -222,10 +222,10 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
   const { at } = a
   const [freeA, freeB] = undone ? [freeNames(a), freeNames(b)] : [new Set<number>(), new Set<number>()]
   const tables: readonly Table[] = [
-    { name: "globals", of: "kernel", from: 0, rows: 1, words: G.WORDS, idle: [G.FileHint], isFree: () => true },
+    { name: "globals", of: "kernel", from: 0, rows: 1, words: G.WORDS, idle: [G.FileHint, G.PipeHint], isFree: () => true },
     { name: "process", of: "kernel", from: PROC_BASE, rows: MAX_PROCS, words: P.WORDS },
     { name: "file", of: "kernel", from: FILE_BASE, rows: MAX_FILES, words: F.WORDS, idle: [F.Refs, F.Flags, F.Object, F.Aux], isFree: (table, row) => table[row + F.Kind] === FileKind.Free },
-    { name: "rest of the kernel", of: "kernel", from: PIPE_BASE, rows: 1, words: DATA_BASE / WORD_BYTES - PIPE_BASE },
+    { name: "rest of the kernel", of: "kernel", from: PIPE_BASE, rows: 1, words: RING_BASE / WORD_BYTES - PIPE_BASE },
     { name: "store head", of: "store", from: 0, rows: 1, words: Head.WORDS, idle: [Head.CHANGES, Head.DISK_WAKE, Head.LATEST, Head.LATEST + 1], isFree: () => true },
     { name: "bucket", of: "store", from: at.buckets, rows: at.bucketMask + 1, words: 1 },
     { name: "inode", of: "store", from: at.inode, rows: at.inodes, words: I.WORDS, idle: IDLE_INODE, isFree: (table, row) => table[row + I.MODE] === 0 },

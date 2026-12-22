@@ -70,6 +70,12 @@ const place: Place = {
     const { stdout, stderr } = await runtime.run(DASH, ["-c", script], { env: ENV, cwd: "/work", deadlineMs: 120_000 })
     return decoder.decode(stdout.bytes) + decoder.decode(stderr.bytes)
   },
+  async watch(path, { recursive = false, onBatch }) {
+    const watch = runtime.filesystem.watch(path, { recursive, onBatch })
+    // It does not say from when on it hears.
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    return async () => watch.close()
+  },
 }
 const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async boot() {
@@ -91,6 +97,10 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   frames,
   commands: (argv: readonly string[], line: string, count: number) => commands(place, argv, line, count),
   script: (script: string) => place.sh(script),
+  /** The page hears of all changes below `path` from here on. */
+  async watch(path: string) {
+    await place.watch(path, { recursive: true, onBatch: () => {} })
+  },
   async stop() {
     await runtime.dispose()
   },

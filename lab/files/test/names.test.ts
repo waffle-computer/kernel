@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { check, checkDisk } from "../src/shared/check.ts"
 import type { SharedDisk } from "../src/shared/disk.ts"
-import { Head, layoutOf, type Sizes } from "../src/shared/layout.ts"
+import { fileAt, Head, layoutOf, type Sizes, stayBit, stayWord } from "../src/shared/layout.ts"
 import { SharedStore } from "../src/shared/shared-store.ts"
 import { openVolume } from "../src/shared/volume.ts"
 import { Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../src/store.ts"
@@ -120,6 +120,34 @@ test("a file with names in two directories is one file, whichever of them is in 
   others("c")
   isSound(store, disk)
   expect(disk.names.evicted).toBeGreaterThan(5)
+})
+
+test("a file that somebody knows by its row keeps it, and loses it when nobody does", () => {
+  const { store, disk } = mounted(new MemoryFile(), FEW)
+  for (const d of ["a", "b", "c"]) expect(store.mkdir(ROOT_INO, `/${d}`, 0o755)).toBe(0)
+  for (const name of ["a/known", "b/other"]) put(store, `/${name}`, 1)
+  const stat = newStat()
+  const rowOf = (path: string): { row: number; file: number } => {
+    expect(store.stat(ROOT_INO, path, true, stat)).toBe(0)
+    return { row: stat.row, file: stat.ino }
+  }
+  const others = (): void => {
+    for (let i = 0; i < 240; i++) put(store, `/c/${i}`, 0)
+    expect(store.sync()).toBe(0)
+    for (let i = 0; i < 240; i++) expect(store.unlink(ROOT_INO, `/c/${i}`)).toBe(0)
+    expect(store.sync()).toBe(0)
+  }
+  const [known, other] = [rowOf("/a/known"), rowOf("/b/other")]
+  const isThere = ({ row, file }: typeof known): boolean => fileAt(store.w, store.at, row) === file
+  store.w[stayWord(store.at, known.row)]! |= stayBit(known.row)
+  for (let turn = 0; turn < 3; turn++) others()
+  expect([isThere(known), isThere(other)]).toEqual([true, false])
+  isSound(store, disk)
+  store.w[stayWord(store.at, known.row)]! &= ~stayBit(known.row)
+  for (let turn = 0; turn < 3; turn++) others()
+  expect(isThere(known)).toBe(false)
+  expect(look(store, "/a/known")).toBe(1)
+  isSound(store, disk)
 })
 
 test("a directory with more names than the table is an error for whoever needs it, and for nobody else", () => {

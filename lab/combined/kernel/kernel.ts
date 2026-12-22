@@ -31,6 +31,7 @@ import {
   I,
   isStored,
   Job,
+  KEPT_BLOCKS,
   LEAVING,
   M,
   MAIN_THREAD,
@@ -51,13 +52,14 @@ import {
   P,
   PIPE_BASE,
   PIPE_BUF,
-  PIPE_BYTES,
   PROC_BASE,
   ProcState,
   QUEUE_BASE,
+  RING_BASE,
   Signal,
   signalIn,
   signaled,
+  SMALL_PIPE_BYTES,
   T,
   TERMINAL_BASE,
   TERMIOS_WORDS,
@@ -71,7 +73,6 @@ import { ring } from "../../threads/lane/layout.ts"
 
 const LOW_BITS = 32
 const FIRST_PID = 2
-const ALL_FDS = MAX_FDS
 const NAP_BYTES = 1024
 /** Block tags: 0 is free, then one per process, one per pipe, one per Worker that may still write. */
 const PIPE_TAG = MAX_PROCS + 1
@@ -229,7 +230,6 @@ export class Kernel {
   onStarving: (() => void) | undefined
   protected afterNap: ArrayBuffer | undefined
   /** Blocks a new pipe gets, a power of two. */
-  pipeBlocks = PIPE_BYTES / BLOCK_BYTES
   readonly mutex: SharedLock
   private readonly log: number
   private readonly count: number
@@ -575,20 +575,43 @@ export class Kernel {
   // Blocks of shared data: pipe buffers, arguments and fork memory
 
   allocate(count: number, tag: number): number {
-    const { words } = this
+    const first = this.freeRun(count)
+    const found = first === NONE && this.takeBack() ? this.freeRun(count) : first
+    if (found === NONE) return NONE
+    for (let i = 0; i < count; i++) this.set(BLOCK_BASE + found + i, tag)
+    this.set(G.Blocks, this.words[G.Blocks]! + count)
+    return found
+  }
+  private freeRun(count: number): number {
     let run = 0
     for (let block = 0; block < MAX_BLOCKS; block++) {
-      run = words[BLOCK_BASE + block] === 0 ? run + 1 : 0
-      if (run < count) continue
-      const first = block - count + 1
-      for (let i = 0; i < count; i++) this.set(BLOCK_BASE + first + i, tag)
-      return first
+      run = this.words[BLOCK_BASE + block] === 0 ? run + 1 : 0
+      if (run === count) return block - count + 1
     }
     return NONE
   }
 
   free(first: number, count: number): void {
     for (let i = 0; i < count; i++) this.set(BLOCK_BASE + first + i, 0)
+    this.set(G.Blocks, this.words[G.Blocks]! - count)
+  }
+  /** Whether somebody who can do without may have a block. */
+  hasSpareBlock(): boolean {
+    return this.words[G.Blocks]! < MAX_BLOCKS - KEPT_BLOCKS || this.takeBack()
+  }
+  /** Frees the blocks of pipes with nothing in them. Nothing is lost when this is undone. */
+  private takeBack(): boolean {
+    const { words } = this
+    let found = false
+    for (let pipe = 0; pipe < MAX_PIPES; pipe++) {
+      const row = PIPE_BASE + pipe * I.WORDS
+      if (words[row + I.State] === 0 || words[row + I.Block] === NONE || this.held(pipe) > 0) continue
+      this.free(words[row + I.Block]!, 1)
+      this.set(row + I.Block, NONE)
+      this.set(row + I.Bytes, SMALL_PIPE_BYTES)
+      found = true
+    }
+    return found
   }
 
   /** Reserves blocks for a job of `slot`. They return with the job, or with the process. */
@@ -626,7 +649,7 @@ export class Kernel {
     const pid = words[G.NextPid]! || FIRST_PID
     this.set(G.NextPid, pid + 1)
     const wake = words[row + P.Wake]!
-    words.fill(0, row + 1, row + P.WORDS)
+    words.fill(0, row + 1, row + P.Fds + words[row + P.FdHigh]!)
     words[row + P.Wake] = wake
     words[row + P.Pid] = pid
     words[row + P.Parent] = parent
@@ -682,7 +705,9 @@ export class Kernel {
     words[row + P.Gid] = words[from + P.Gid]!
     words[row + P.Cwd] = words[from + P.Cwd]!
     if (words[row + P.Cwd]) this.addRef(words[row + P.Cwd]! - 1)
-    for (let fd = 0; fd < ALL_FDS; fd++) {
+    const high = words[from + P.FdHigh]!
+    words[row + P.FdHigh] = high
+    for (let fd = 0; fd < high; fd++) {
       const word = words[from + P.Fds + fd]!
       if (word === 0) continue
       words[row + P.Fds + fd] = word
@@ -1009,7 +1034,8 @@ export class Kernel {
   }
   private prepareExecLocked(slot: number): void {
     const row = PROC_BASE + slot * P.WORDS
-    for (let fd = 0; fd < ALL_FDS; fd++)
+    const high = this.words[row + P.FdHigh]!
+    for (let fd = 0; fd < high; fd++)
       if (this.words[row + P.Fds + fd]! & FD_CLOEXEC) {
         this.closeLocked(slot, fd)
         this.savepoint()
@@ -1064,7 +1090,8 @@ export class Kernel {
     const { words } = this
     const row = PROC_BASE + slot * P.WORDS
     this.unqueue(row)
-    for (let fd = 0; fd < ALL_FDS; fd++) {
+    const high = words[row + P.FdHigh]!
+    for (let fd = 0; fd < high; fd++) {
       if (!words[row + P.Fds + fd]) continue
       this.closeLocked(slot, fd)
       this.savepoint()
@@ -1107,7 +1134,13 @@ export class Kernel {
 
   private retag(from: number, to: number): void {
     const { words } = this
-    for (let block = 0; block < MAX_BLOCKS; block++) if (words[BLOCK_BASE + block] === from) this.set(BLOCK_BASE + block, to)
+    let count = 0
+    for (let block = 0; block < MAX_BLOCKS; block++) {
+      if (words[BLOCK_BASE + block] !== from) continue
+      this.set(BLOCK_BASE + block, to)
+      count++
+    }
+    if (to === 0 && count > 0) this.set(G.Blocks, words[G.Blocks]! - count)
   }
 
   /** Collects a child: writes [pid, status] into `out`, or zeros when there is none yet. */
@@ -1976,7 +2009,7 @@ export class Kernel {
   }
 
   private fdLimit(slot: number): number {
-    return Math.min(ALL_FDS, this.words[PROC_BASE + slot * P.WORDS + P.FileLimit]! || ALL_FDS)
+    return Math.min(MAX_FDS, this.words[PROC_BASE + slot * P.WORDS + P.FileLimit]! || MAX_FDS)
   }
 
   private freeFd(slot: number, from: number): number {
@@ -1988,19 +2021,28 @@ export class Kernel {
   bind(slot: number, from: number, file: number, flags: number): number {
     const fd = this.freeFd(slot, from)
     if (fd === NONE) return -Errno.MFILE
-    this.set(PROC_BASE + slot * P.WORDS + P.Fds + fd, (file + 1) | flags)
+    this.setFd(slot, fd, (file + 1) | flags)
     this.addRef(file)
     return fd
   }
+  private setFd(slot: number, fd: number, word: number): void {
+    const row = PROC_BASE + slot * P.WORDS
+    if (fd >= this.words[row + P.FdHigh]!) this.set(row + P.FdHigh, fd + 1)
+    this.set(row + P.Fds + fd, word)
+  }
 
+  /** All descriptors of a process are below this one. */
+  fdHigh(slot: number): number {
+    return this.words[PROC_BASE + slot * P.WORDS + P.FdHigh]!
+  }
   /** The description behind a descriptor, or -1. */
   file(slot: number, fd: number): number {
-    if (fd < 0 || fd >= ALL_FDS) return NONE
+    if (fd < 0 || fd >= MAX_FDS) return NONE
     return (this.words[PROC_BASE + slot * P.WORDS + P.Fds + fd]! & FD_FILE) - 1
   }
 
   fdWord(slot: number, fd: number): number {
-    if (fd < 0 || fd >= ALL_FDS) return 0
+    if (fd < 0 || fd >= MAX_FDS) return 0
     return this.words[PROC_BASE + slot * P.WORDS + P.Fds + fd]!
   }
 
@@ -2019,7 +2061,7 @@ export class Kernel {
   openAs(slot: number, fd: number, file: number, kind: FileKind, object: number, aux: number, flags: number, fdFlags: number): void {
     this.fillFile(file, kind, object, aux, flags)
     this.addRef(file)
-    this.set(PROC_BASE + slot * P.WORDS + P.Fds + fd, (file + 1) | fdFlags)
+    this.setFd(slot, fd, (file + 1) | fdFlags)
   }
   /** Inside a change of the store that has opened a directory: `slot` works there from now on. `file` is a free row. */
   workIn(slot: number, file: number, handle: number): void {
@@ -2050,9 +2092,8 @@ export class Kernel {
     if (!exact) return this.bind(slot, target, file, flags)
     if (target === fd) return -Errno.INVAL
     this.addRef(file)
-    const at = PROC_BASE + slot * P.WORDS + P.Fds + target
-    if (this.words[at]) this.closeLocked(slot, target)
-    this.set(at, (file + 1) | flags)
+    if (this.fdWord(slot, target) !== 0) this.closeLocked(slot, target)
+    this.setFd(slot, target, (file + 1) | flags)
     return target
   }
 
@@ -2132,7 +2173,7 @@ export class Kernel {
     return this.change(this, this.pipeLocked, slot, cloexec)
   }
   private pipeLocked(slot: number, cloexec: boolean): readonly [number, number] | number {
-    const pipe = this.newPipe(this.pipeBlocks)
+    const pipe = this.newPipe()
     if (pipe === NONE) return -Errno.MFILE
     const flags = cloexec ? FD_CLOEXEC : 0
     const ends = [this.newFile(FileKind.PipeRead, pipe, Access.Read << FILE_ACCESS), this.newFile(FileKind.PipeWrite, pipe, Access.Write << FILE_ACCESS)]
@@ -2144,22 +2185,57 @@ export class Kernel {
     return write
   }
   /** A ring with a reader and a writer, which whoever asked for it closes one by one with `closeEnd`. */
-  newPipe(blocks: number): number {
+  newPipe(): number {
     const { words } = this
-    for (let pipe = 0; pipe < MAX_PIPES; pipe++) {
+    const hint = words[G.PipeHint]!
+    for (let i = 0; i < MAX_PIPES; i++) {
+      const pipe = (hint + i) % MAX_PIPES
       const row = PIPE_BASE + pipe * I.WORDS
       if (words[row + I.State]) continue
-      const block = this.allocate(blocks, PIPE_TAG + pipe)
-      if (block === NONE) return NONE
       words.fill(0, row + 1, row + I.WORDS)
-      words[row + I.Block] = block
-      words[row + I.Bytes] = blocks * BLOCK_BYTES
+      words[row + I.Block] = NONE
+      words[row + I.Bytes] = SMALL_PIPE_BYTES
       words[row + I.Readers] = 1
       words[row + I.Writers] = 1
       this.set(row + I.State, 1)
+      words[G.PipeHint] = (pipe + 1) % MAX_PIPES
       return pipe
     }
     return NONE
+  }
+  /** Where the bytes of a pipe begin. */
+  ringOf(pipe: number): number {
+    const block = this.words[PIPE_BASE + pipe * I.WORDS + I.Block]!
+    return block === NONE ? RING_BASE + pipe * SMALL_PIPE_BYTES : DATA_BASE + block * BLOCK_BYTES
+  }
+  /** Gives a pipe a block in place of its small ring, if it has none and there is one. */
+  grow(pipe: number): boolean {
+    const { words, bytes } = this
+    const row = PIPE_BASE + pipe * I.WORDS
+    if (words[row + I.Block] !== NONE || !this.hasSpareBlock()) return false
+    const block = this.allocate(1, PIPE_TAG + pipe)
+    if (block === NONE) return false
+    const [from, to] = [RING_BASE + pipe * SMALL_PIPE_BYTES, DATA_BASE + block * BLOCK_BYTES]
+    // Its bytes keep their places in the stream, which may go around the end of the small ring.
+    const head = words[row + I.Head]!
+    for (let at = words[row + I.Tail]!; at !== head; ) {
+      const inSmall = at & (SMALL_PIPE_BYTES - 1)
+      const count = Math.min((head - at) | 0, SMALL_PIPE_BYTES - inSmall)
+      bytes.copyWithin(to + (at & (BLOCK_BYTES - 1)), from + inSmall, from + inSmall + count)
+      at = (at + count) | 0
+    }
+    this.set(row + I.Block, block)
+    this.set(row + I.Bytes, BLOCK_BYTES)
+    // Whoever waited for room has it now.
+    if (words[row + I.Need] !== 0) this.wakeWaiters(row + I.WriteWait)
+    this.set(row + I.Need, 0)
+    return true
+  }
+  /** Whether a pipe takes a small write as a whole. */
+  hasRoom(pipe: number): boolean {
+    const row = PIPE_BASE + pipe * I.WORDS
+    if (this.words[row + I.Bytes]! - this.held(pipe) >= PIPE_BUF) return true
+    return this.words[row + I.Block] === NONE && this.hasSpareBlock()
   }
 
   closeEnd(pipe: number, kind: FileKind): void {
@@ -2170,8 +2246,9 @@ export class Kernel {
     if (words[at]! > 0) return
     this.wakeWaiters(row + (kind === FileKind.PipeRead ? I.WriteWait : I.ReadWait))
     if (words[row + I.Readers]! + words[row + I.Writers]! > 0) return
-    this.free(words[row + I.Block]!, words[row + I.Bytes]! / BLOCK_BYTES)
+    if (words[row + I.Block] !== NONE) this.free(words[row + I.Block]!, 1)
     this.set(row + I.State, 0)
+    words[G.PipeHint] = pipe
   }
 
   wakeWaiters(at: number): void {
@@ -2227,7 +2304,7 @@ export class Kernel {
     const pipe = this.fileWord(file, F.Object)
     const row = PIPE_BASE + pipe * I.WORDS
     if (kind === FileKind.PipeRead) return (this.held(pipe) > 0 ? read : 0) | (words[row + I.Writers] === 0 ? Ready.Hup : 0)
-    return (words[row + I.Bytes]! - this.held(pipe) >= PIPE_BUF ? write : 0) | (words[row + I.Readers] === 0 ? Ready.Err : 0)
+    return (this.hasRoom(pipe) ? write : 0) | (words[row + I.Readers] === 0 ? Ready.Err : 0)
   }
 
   /** Bytes in a pipe. */
@@ -2332,7 +2409,7 @@ export class Kernel {
       return nonblocking ? -Errno.AGAIN : this.waitOn(slot, row + I.ReadWait)
     }
     const count = Math.min(held, length)
-    const base = DATA_BASE + words[row + I.Block]! * BLOCK_BYTES
+    const base = this.ringOf(pipe)
     const from = tail & (size - 1)
     const first = Math.min(count, size - from)
     target.set(bytes.subarray(base + from, base + from + first))
@@ -2361,13 +2438,15 @@ export class Kernel {
     const row = PIPE_BASE + pipe * I.WORDS
     if (length === 0) return 0
     if (words[row + I.Readers] === 0) return -Errno.PIPE
-    const size = words[row + I.Bytes]!
     const head = words[row + I.Head]!
-    const room = size - ((head - words[row + I.Tail]!) | 0)
+    const held = (head - words[row + I.Tail]!) | 0
+    if (length > words[row + I.Bytes]! - held) this.grow(pipe)
+    const size = words[row + I.Bytes]!
+    const room = size - held
     if (room === 0 || (length <= PIPE_BUF && room < length))
       return nonblocking ? -Errno.AGAIN : this.waitForRoom(slot, row, Math.min(length, PIPE_BUF))
     const count = Math.min(room, length)
-    const base = DATA_BASE + words[row + I.Block]! * BLOCK_BYTES
+    const base = this.ringOf(pipe)
     const to = head & (size - 1)
     const first = Math.min(count, size - to)
     bytes.set(first < length ? source.subarray(0, first) : source, base + to)
@@ -2416,7 +2495,10 @@ export class Kernel {
     const live = (slot: number) => words[PROC_BASE + slot * P.WORDS + P.State] !== ProcState.Free
     for (let slot = 0; slot < MAX_PROCS; slot++) {
       if (!live(slot)) continue
-      for (let fd = 0; fd < ALL_FDS; fd++) if (this.file(slot, fd) >= 0) refs[this.file(slot, fd)]!++
+      for (let fd = 0; fd < MAX_FDS; fd++) {
+        if (this.file(slot, fd) >= 0) refs[this.file(slot, fd)]!++
+        if (fd >= words[PROC_BASE + slot * P.WORDS + P.FdHigh]! && this.fdWord(slot, fd) !== 0) wrong.push(`process ${slot} has descriptor ${fd} above all`)
+      }
       if (words[PROC_BASE + slot * P.WORDS + P.Cwd]) refs[words[PROC_BASE + slot * P.WORDS + P.Cwd]! - 1]!++
     }
     this.auditThreads(wrong)
@@ -2439,10 +2521,12 @@ export class Kernel {
         continue
       }
       const block = words[row + I.Block]!
-      owned.fill(PIPE_TAG + pipe, block, block + words[row + I.Bytes]! / BLOCK_BYTES)
+      if (block !== NONE) owned[block] = PIPE_TAG + pipe
+      if (words[row + I.Bytes] !== (block === NONE ? SMALL_PIPE_BYTES : BLOCK_BYTES)) wrong.push(`pipe ${pipe} has ${words[row + I.Bytes]} bytes`)
       if (words[row + I.Readers] !== readers[pipe] || words[row + I.Writers] !== writers[pipe])
         wrong.push(`pipe ${pipe}: ${words[row + I.Readers]}/${words[row + I.Writers]} noted, ${readers[pipe]}/${writers[pipe]} held`)
     }
+    if (this.counts().blocks !== words[G.Blocks]) wrong.push(`${words[G.Blocks]} blocks noted, ${this.counts().blocks} taken`)
     for (let block = 0; block < MAX_BLOCKS; block++) {
       const tag = words[BLOCK_BASE + block]!
       if (tag >= MODULE_TAG) continue

@@ -75,6 +75,7 @@ const stops: Readonly<Record<string, Stop>> = {
   "give a file another name": { call: (h) => h.world.calls.link(h.task, AT_CWD, "/home/u/file", false, AT_CWD, `/open/${LONG}2`) },
   "remove a file": { call: (h) => h.world.calls.unlink(h.task, AT_CWD, "/home/u/file"), several: true },
   "rename a directory": { call: (h) => h.world.calls.rename(h.task, AT_CWD, "/open/d", AT_CWD, "/home/u/d") },
+  "rename a directory when the disk has everything": { prepare: (h) => allWritten(h.world), call: (h) => h.world.calls.rename(h.task, AT_CWD, "/open/d", AT_CWD, "/home/u/d") },
   "rename a file onto another": { call: (h) => h.world.calls.rename(h.task, AT_CWD, "/open/a", AT_CWD, "/open/b"), several: true },
   "shut a directory": { call: (h) => h.world.calls.chmod(h.task, AT_CWD, "/home/u", true, 0o700) },
   "set the times of a file": { prepare: (h) => void h.open("/open/a", { write: true }), call: (h) => h.world.calls.setTimes(h.task, 0, 5n, undefined) },

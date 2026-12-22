@@ -710,7 +710,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
         this.close(p, action.fd)
         return 0
       case FileActionKind.CLOSEFROM:
-        for (let fd = action.fd; fd < MAX_FDS; fd++) this.close(p, fd)
+        for (let fd = action.fd; fd < this.kernel.fdHigh(p.home); fd++) this.close(p, fd)
         return 0
       case FileActionKind.DUP2:
         if (action.source === action.fd) return this.cloexec(p, action.fd, 0)

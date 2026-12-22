@@ -5,8 +5,9 @@
 import { BLOCK } from "../abi/calls.ts"
 import { Whence } from "../abi/wire.ts"
 import { Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
+import { Change } from "../files/src/shared/witness.ts"
 import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LOAD_NAMES, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
-import { Who } from "../files/src/shared/lookup.ts"
+import { NAMELESS, Who } from "../files/src/shared/lookup.ts"
 import { cutToFit, SharedStore, stepPages } from "../files/src/shared/shared-store.ts"
 import { Condemned, type Handles } from "./kernel/kernel.ts"
 import { MAX_FILES, MAX_PROCS, USER } from "./kernel/layout.ts"
@@ -228,7 +229,10 @@ export class Files extends SharedStore implements Handles {
       const { cold } = this
       if (cold < 0) this.f[at] = from + n
       this.lock.drop()
-      if (cold < 0) return n
+      if (cold < 0) {
+        if (this.hears(Change.READ) && n > 0) this.tellRead(handle, ino)
+        return n
+      }
       const errno = this.fetch(ino, Math.ceil((from + into.length) / PAGE) - cold)
       if (errno < 0) return errno
     }
@@ -268,6 +272,7 @@ export class Files extends SharedStore implements Handles {
     if (position === AT_POSITION) this.setFloat(h + H.POSITION, start + from.length)
     this.takeTime()
     this.touch(ino)
+    this.tellOpen(Change.WRITTEN, ino, handle)
     this.end()
     return from.length
   }
@@ -301,6 +306,14 @@ export class Files extends SharedStore implements Handles {
     if (ino < 0) throw new Error(`${path}: ${this.abort(ino)}`)
     this.end()
     this.setAux(ino, rdev)
+  }
+  /** A change of other tables that looks up a path. It is made again when names of the way had to come from the disk. */
+  withNames(change: () => number): number {
+    return this.withRoom(0, change, undefined)
+  }
+  /** Whether such a change found that names have to come first. */
+  wantsNames(result: number): boolean {
+    return result === NAMELESS || (result === -Errno.NOSPC && this.isDurable)
   }
   /** A file that names a row of the kernel's tables, such as a socket. `attach` runs in the same change and answers the row, or what went wrong. */
   node(dir: number, path: string, type: number, mode: number, attach: (ino: number) => number): number {

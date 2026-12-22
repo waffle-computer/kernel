@@ -1,5 +1,5 @@
 import { FileType, ROOT_INO } from "../store.ts"
-import { DentryField as D, DentryFlag, DIRECT_PAGES, END, fileAt, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, OVERFLOW_WORDS, OverflowField, PAGE, PAGE_WORDS, PageField as P, PageState } from "./layout.ts"
+import { DentryField as D, DentryFlag, DIRECT_PAGES, END, fileAt, isStaying, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, OVERFLOW_WORDS, OverflowField, PAGE, PAGE_WORDS, PageField as P, PageState } from "./layout.ts"
 import type { SharedDisk } from "./disk.ts"
 import { slotOf } from "./page-cache.ts"
 import type { SharedStore } from "./shared-store.ts"
@@ -153,7 +153,7 @@ function inspect(store: SharedStore): string[] {
     if (isPartly ? w[r + I.NLINK]! < wanted : w[r + I.NLINK] !== wanted) say(`inode ${ino} nlink ${w[r + I.NLINK]}, want ${wanted}`)
     // Its names are in directories that are only on disk. The next commit sees it, and then it goes.
     const isLoose = isPartly && !isDirectory && w[r + I.NLINK]! > 0 && w[r + I.DIRTY] !== 0
-    if (!isLoose && !reached.has(ino) && w[r + I.OPENS] === 0 && w[Head.DYING] !== ino) say(`inode ${ino} has no name and no handle`)
+    if (!isLoose && !isStaying(w, at, ino) && !reached.has(ino) && w[r + I.OPENS] === 0 && w[Head.DYING] !== ino) say(`inode ${ino} has no name and no handle`)
     if (isDirectory || w[r + I.MODE]! >>> 16 === FileType.LINK) continue
     const pages = Math.ceil(f[(r + I.SIZE) >> 1]! / PAGE)
     for (let i = 0; i < DIRECT_PAGES; i++) {

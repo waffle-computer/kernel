@@ -30,8 +30,8 @@ const unnoted: readonly Mistake[] = NOTING.flatMap((name) => {
 })
 const mistakes: readonly Mistake[] = unnoted.concat([
   ["the last word of an open", "fast", "mark(noted + OPENING)", "mark(noted + OPENING - 1)", ENDS],
-  ["the last word of a dup", "fast", "      mark(2)\n      w[refs]", "      mark(1)\n      w[refs]", ENDS],
-  ["the last word of a dup onto another", "fast", "mark(3)", "mark(2)", ENDS],
+  ["the last word of a dup", "fast", "      mark(3)\n      w[refs]", "      mark(2)\n      w[refs]", ENDS],
+  ["the last word of a dup onto another", "fast", "    mark(3)\n    // Both", "    mark(2)\n    // Both", ENDS],
   ["the last word of a close", "fast", "      mark(2)\n      w[at]", "      mark(1)\n      w[at]", ENDS],
   ["the last word of the last close", "fast", "mark(6)", "mark(5)", ENDS],
   ["a mark that comes too late", "fast", "      mark(2)\n      w[at] = 0\n", "      w[at] = 0\n      mark(2)\n", ENDS],
@@ -57,6 +57,8 @@ const mistakes: readonly Mistake[] = unnoted.concat([
   ["a file's number that another file had", "shared-store", "this.set(Head.NEXT_FILE, file + 1)", "this.set(Head.NEXT_FILE, file)"],
   ["two changes at the same time", "shared-store", "isLater ? low : lastLow + 1", "isLater ? low : lastLow"],
   ["a name that is not counted", "shared-store", "    this.countName(ino, 1)\n    this.dirtyDentry(d)", "    this.dirtyDentry(d)"],
+  ["the highest descriptor after an open", "fast", "    if (fd >= w[row + P.FdHigh]!) w[row + P.FdHigh] = fd + 1\n", ""],
+  ["the highest descriptor after a dup", "fast", "      if (to >= high) w[row + P.FdHigh] = to + 1\n", ""],
   ["the umask left out", "fast", "mode & ~w[row + P.Umask]!", "mode"],
   ["O_TRUNC left out", "shared-store", "if ((flags & OpenFlag.TRUNC) !== 0 && this.f", "if (flags < 0 && this.f"],
   ["O_EXCL left out", "shared-store", "if ((flags & OpenFlag.EXCL) !== 0) return -Errno.EXIST\n", ""],

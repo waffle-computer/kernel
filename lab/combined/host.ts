@@ -15,7 +15,7 @@ import { compileNow, forkInside } from "./compile.ts"
 import { stepped } from "./core/checked.ts"
 import type { Files } from "./files.ts"
 import { type JobRequest, Kernel, MaskChange } from "./kernel/kernel.ts"
-import { exited, F, FD_PREOPEN, FileKind, Job, LEAVING, MAX_FDS, MAX_SIGNAL, NONE, P, Signal, signaled, THREAD_OVER, wasSignaled } from "./kernel/layout.ts"
+import { exited, F, FD_PREOPEN, FileKind, Job, LEAVING, MAX_SIGNAL, NONE, P, Signal, signaled, THREAD_OVER, wasSignaled } from "./kernel/layout.ts"
 import {
   adopt, arenaOf, type Compiled, copyMemory, engine, fillMemory, forget, type Image, instantiate, isCaptured, makeForkable, makePlace, makeRoom, PAGE, pagesOf, Program, restore, rewind, save,
   type SharedMemory, type Snapshot,
@@ -334,7 +334,7 @@ export abstract class Host implements Lifecycle {
     return image
   }
   private openIn(slot: number): number[] {
-    const words = Array.from({ length: MAX_FDS }, (_, fd) => this.kernel.fdWord(slot, fd))
+    const words = Array.from({ length: this.kernel.fdHigh(slot) }, (_, fd) => this.kernel.fdWord(slot, fd))
     return words.flatMap((word, fd) => (word && !(word & FD_PREOPEN) ? [fd] : []))
   }
 

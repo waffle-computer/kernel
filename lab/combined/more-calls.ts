@@ -58,7 +58,7 @@ function through(calls: CombinedCalls, p: Task, dirfd: number, path: string, fla
   const { files } = calls
   const dir = calls.base(p, dirfd, path)
   if (dir < 0) return dir
-  const handle = files.open(dir, path, flags, 0)
+  const handle = files.open(dir, path, flags | OpenFlag.QUIET, 0)
   if (handle < 0) return handle
   const result = work(handle)
   files.close(handle)
@@ -78,13 +78,10 @@ export function truncatePath(calls: CombinedCalls, p: Task, dirfd: number, path:
     return errno < 0 ? errno : files.truncate(handle, size)
   })
 }
-/** By the name that the file has now, so it cannot reach one that was deleted. */
+/** Also when the file has no name any more. */
 export function chmodOpen(calls: CombinedCalls, p: Task, fd: number, mode: number): number {
-  const { kernel, files } = calls
   const file = stored(calls, p, fd, 0)
-  if (file < 0) return file
-  const path = files.pathOf(files.inoOf(kernel.fileWord(file, F.Object)))
-  return typeof path === "number" ? path : calls.chmod(p, 0, path, true, mode)
+  return file < 0 ? file : calls.files.chmodOpen(calls.kernel.fileWord(file, F.Object), mode & 0o7777)
 }
 /** The signals that wait for this thread or for any of its process, in the guest's numbering of bits. */
 export function pendingSignals({ kernel }: CombinedCalls, p: Task): number {

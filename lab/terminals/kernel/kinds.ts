@@ -10,6 +10,8 @@ export enum Kind {
   SIGNAL = 21,
   EPOLL = 22,
   FIFO = 23,
+  /** Hears of changes to files. */
+  INOTIFY = 24,
 }
 /** `fdflags` of an open file. */
 export const NONBLOCK = 4
