@@ -6,6 +6,7 @@ import {
 import { InterruptProfile, type InterruptRewriteProfile } from "../core/interrupt-profile.js"
 import { WAFFLIFY_REVISION, parsePreparedReceipt, type PreparedReceipt } from "./prepared.js"
 import { WAFFLIFY_MAXIMUM_INPUT_BYTES } from "../memory/wafflify-limits.js"
+import { DEADLINE_LATE, hostTimer, withDeadline, type StartTimer } from "./deadline.js"
 
 export { INTERRUPT_INTERVAL, INTERRUPT_POLICY }
 export const ADMITTED_CACHE_PREFIX = "waffle-admitted:"
@@ -18,6 +19,17 @@ export const ADMITTED_STORE_LIMITS = Object.freeze({
   maxEntryBytes: WAFFLIFY_MAXIMUM_INPUT_BYTES,
   maxTotalBytes: 2 * WAFFLIFY_MAXIMUM_INPUT_BYTES,
 })
+const MIB = 1024 * 1024
+/** Below this size some browser prepares a program again as fast as it finds the stored one. A lookup
+ * on a healthy disk takes about 1 ms in Chromium and 60 in Firefox. */
+const MINIMUM_SOURCE_BYTES = 4 * MIB
+/** About what preparing one MiB costs on a desktop: 12 to 14 ms in Chromium, 15 to 19 in WebKit and
+ * 24 to 29 in Firefox. */
+const WAIT_MS_PER_MIB = 20
+/** Bytes that writes may hold together. One write alone may be larger. */
+const MAX_WRITING_BYTES = 64 * MIB
+/** How long a write keeps its bytes while the browser has not opened the cache. */
+const WRITE_OPEN_LIMIT_MS = 10_000
 type StoreLimits = { readonly [Key in keyof typeof ADMITTED_STORE_LIMITS]: number }
 
 export function interruptTransformId(
@@ -44,13 +56,15 @@ export interface AdmittedEntry {
  * No guest or process authority belongs in this store.
  */
 export interface AdmittedModuleStore {
+  /** How long a start may wait for a program of this size. At 0 the program is never stored. */
+  waitMs(sourceBytes: number): number
   open(source: AdmittedSource): Promise<AdmittedEntry | undefined>
+  /** Replaces the program's entry, damaged or not. */
   put(
     source: AdmittedSource,
     admitted: Uint8Array<ArrayBuffer>,
     receipt?: PreparedReceipt,
   ): Promise<void>
-  evict(source: AdmittedSource): Promise<void>
 }
 
 export function programTime(): number | undefined {
@@ -91,6 +105,12 @@ export async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string>
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("")
 }
 
+/** No longer than preparing the program again would take. */
+export function storeWaitMs(sourceBytes: number): number {
+  if (sourceBytes < MINIMUM_SOURCE_BYTES) return 0
+  return Math.ceil((sourceBytes / MIB) * WAIT_MS_PER_MIB)
+}
+
 export function admittedKey(
   origin: string,
   source: AdmittedSource,
@@ -126,93 +146,111 @@ function admittedEntry(response: Response, limits: StoreLimits): AdmittedEntry |
   return { response, admittedSha256: digest }
 }
 
-/** Serializes this realm's mutations, not loads or cross-tab writes. Other tabs can trim
- * concurrently; a missing entry is always a normal admission miss.
+async function entryResponse(
+  admitted: Uint8Array<ArrayBuffer>,
+  receipt: PreparedReceipt | undefined,
+): Promise<Response> {
+  const headers: Record<string, string> = {
+    "content-type": "application/wasm",
+    "content-length": String(admitted.byteLength),
+    [ADMITTED_DIGEST_HEADER]: receipt?.output.sha256 ?? (await sha256Hex(admitted)),
+  }
+  if (receipt) {
+    const text = JSON.stringify(receipt)
+    headers[RECEIPT_HEADER] = text
+    headers[RECEIPT_DIGEST_HEADER] = await sha256Hex(new TextEncoder().encode(text))
+  }
+  return new Response(admitted, { headers })
+}
+
+/** Nothing here orders one operation behind another. A put replaces a whole entry at once, and other
+ * tabs can trim at any time, so a missing entry is always a normal miss.
  */
 export class CacheStorageAdmittedStore implements AdmittedModuleStore {
-  private maintenance: Promise<void> = Promise.resolve()
-  private initialized: Promise<void> | undefined
-  private name(profile: InterruptRewriteProfile): string {
-    return ADMITTED_CACHE_PREFIX + interruptTransformId(this.limits, profile)
-  }
+  private readonly writing = new Set<string>()
+  private writingBytes = 0
+  private swept = false
 
   constructor(
     private readonly storage: CacheStorage,
     private readonly origin: string,
     private readonly limits: StoreLimits = ADMITTED_STORE_LIMITS,
+    readonly waitMs: AdmittedModuleStore["waitMs"] = storeWaitMs,
+    private readonly startTimer: StartTimer = hostTimer,
   ) {}
 
-  private initialize(): Promise<void> {
-    return (this.initialized ??= this.removeObsolete())
-  }
-
-  private async removeObsolete(): Promise<void> {
-    const names = await this.storage.keys()
-    for (const name of names) {
-      if (
-        name.startsWith(ADMITTED_CACHE_PREFIX) &&
-        name !== this.name(InterruptProfile.Ordinary) &&
-        name !== this.name(InterruptProfile.Supervised)
-      )
-        await this.storage.delete(name)
-    }
+  private name(profile: InterruptRewriteProfile): string {
+    return ADMITTED_CACHE_PREFIX + interruptTransformId(this.limits, profile)
   }
 
   async open(source: AdmittedSource): Promise<AdmittedEntry | undefined> {
     const start = programTime()
     try {
-      await this.initialize()
-      const cache = await this.storage.open(this.name(source.profile))
-      const response = await cache.match(admittedKey(this.origin, source, this.limits))
-      if (!response) return undefined
-      const entry = admittedEntry(response, this.limits)
-      if (!entry) await this.evict(source)
-      return entry
+      const cacheName = this.name(source.profile)
+      const key = admittedKey(this.origin, source, this.limits)
+      const response = await this.storage.match(key, { cacheName })
+      return response && admittedEntry(response, this.limits)
     } catch (error) {
-      this.initialized = undefined
       storeError("open", start, error)
       return undefined
+    } finally {
+      void this.sweep()
     }
   }
 
-  put(
-    source: AdmittedSource,
-    admitted: Uint8Array<ArrayBuffer>,
-    receipt?: PreparedReceipt,
-  ): Promise<void> {
-    if (admitted.byteLength > this.limits.maxEntryBytes) return Promise.resolve()
-    const pending = this.maintenance.then(() => this.write(source, admitted, receipt))
-    this.maintenance = pending
-    return pending
-  }
-
-  private async write(
-    source: AdmittedSource,
-    admitted: Uint8Array<ArrayBuffer>,
-    receipt?: PreparedReceipt,
-  ): Promise<void> {
+  /** Deletes the caches of other versions, once per page and after its first lookup. */
+  private async sweep(): Promise<void> {
+    if (this.swept) return
+    this.swept = true
     const start = programTime()
+    const current = [this.name(InterruptProfile.Ordinary), this.name(InterruptProfile.Supervised)]
     try {
-      await this.initialize()
-      const headers: Record<string, string> = {
-        "content-type": "application/wasm",
-        "content-length": String(admitted.byteLength),
-        [ADMITTED_DIGEST_HEADER]: receipt?.output.sha256 ?? (await sha256Hex(admitted)),
-      }
-      if (receipt) {
-        const text = JSON.stringify(receipt)
-        headers[RECEIPT_HEADER] = text
-        headers[RECEIPT_DIGEST_HEADER] = await sha256Hex(new TextEncoder().encode(text))
-      }
-      const cache = await this.storage.open(this.name(source.profile))
-      const key = admittedKey(this.origin, source, this.limits)
-      await cache.put(key, new Response(admitted, { headers }))
-      await this.trim(cache)
-      programStage("store-put", start, { bytes: admitted.byteLength })
+      const names = await this.storage.keys()
+      const obsolete = names.filter(
+        (name) => name.startsWith(ADMITTED_CACHE_PREFIX) && !current.includes(name),
+      )
+      await Promise.all(obsolete.map((name) => this.storage.delete(name)))
     } catch (error) {
-      this.initialized = undefined
-      storeError("put", start, error, admitted.byteLength)
+      storeError("sweep", start, error)
     }
+  }
+
+  async put(
+    source: AdmittedSource,
+    admitted: Uint8Array<ArrayBuffer>,
+    receipt?: PreparedReceipt,
+  ): Promise<void> {
+    const bytes = admitted.byteLength
+    const key = admittedKey(this.origin, source, this.limits)
+    if (!this.mayWrite(key, bytes)) return
+    const start = programTime()
+    this.writing.add(key)
+    this.writingBytes += bytes
+    const opening = this.openForWrite(source.profile)
+    try {
+      const cache = await withDeadline(opening, WRITE_OPEN_LIMIT_MS, this.startTimer)
+      if (cache === DEADLINE_LATE) throw new Error("Cache Storage did not open in time")
+      await cache.put(key, await entryResponse(admitted, receipt))
+      await this.trim(cache)
+      programStage("store-put", start, { bytes })
+    } catch (error) {
+      storeError("put", start, error, bytes)
+    } finally {
+      this.writingBytes -= bytes
+      // A program whose cache never opened gets no second write behind the first.
+      const settled = () => this.writing.delete(key)
+      void opening.then(settled, settled)
+    }
+  }
+
+  private async openForWrite(profile: InterruptRewriteProfile): Promise<Cache> {
+    return this.storage.open(this.name(profile))
+  }
+
+  /** A refused program is stored on a later visit. */
+  private mayWrite(key: string, bytes: number): boolean {
+    if (bytes > this.limits.maxEntryBytes || this.writing.has(key)) return false
+    return this.writingBytes === 0 || this.writingBytes + bytes <= MAX_WRITING_BYTES
   }
 
   private async trim(cache: Cache): Promise<void> {
@@ -236,28 +274,12 @@ export class CacheStorageAdmittedStore implements AdmittedModuleStore {
       remaining--
     }
   }
-
-  evict(source: AdmittedSource): Promise<void> {
-    const pending = this.maintenance.then(() => this.remove(source))
-    this.maintenance = pending
-    return pending
-  }
-
-  private async remove(source: AdmittedSource): Promise<void> {
-    const start = programTime()
-    try {
-      const cache = await this.storage.open(this.name(source.profile))
-      await cache.delete(admittedKey(this.origin, source, this.limits))
-    } catch (error) {
-      storeError("evict", start, error)
-    }
-  }
 }
 
 export function cacheStorageAdmittedStore(): AdmittedModuleStore | null {
   const start = programTime()
   try {
-    if (!globalThis.caches || typeof WebAssembly.compileStreaming !== "function") return null
+    if (!globalThis.caches) return null
     if (typeof location === "undefined" || !/^https?:\/\//.test(location.origin)) return null
     return new CacheStorageAdmittedStore(globalThis.caches, location.origin)
   } catch (error) {

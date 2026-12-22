@@ -32,10 +32,12 @@ const at = (address: number) => `(i32.const ${address})`
 const signal = (number: number, mode: number) =>
   `(call $signal (i32.const ${number}) (i32.const ${mode}))`
 const raise = signal(Signal.SIGUSR1, RuntimeSignalMode.RAISE)
+const pipeRead = `(i32.load ${at(Mem.PIPE)}) ${at(Mem.IOV)} (i32.const 1) ${at(Mem.COUNT)}`
 
 const waits: Readonly<Record<HandlerWait, string>> = {
   [HandlerWait.MASKED]: `(call $ppoll ${at(Mem.SUBS)} ${at(Mem.EVENTS)} (i32.const 1) ${at(Mem.COUNT)} ${at(Mem.EMPTY_SET)})`,
-  [HandlerWait.IMPORT]: `(call $fd_read (i32.load ${at(Mem.PIPE)}) ${at(Mem.IOV)} (i32.const 1) ${at(Mem.COUNT)})`,
+  [HandlerWait.IMPORT]: `(call $fd_read ${pipeRead})`,
+  [HandlerWait.UNSLEEPING]: `(call $sleep_read ${pipeRead})`,
   [HandlerWait.MEMORY]: `(memory.atomic.wait32 ${at(Mem.WORD)} (i32.const 0) (i64.const -1))`,
 }
 
@@ -59,6 +61,7 @@ function guest(wait: HandlerWait, ending: HandlerEnding): string {
   return `(module
     (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
     (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
+    (import "runtime_proc" "sleep_read" (func $sleep_read (param i32 i32 i32 i32) (result i32)))
     (import "runtime_proc" "ppoll" (func $ppoll (param i32 i32 i32 i32 i32) (result i32)))
     (import "runtime_proc" "pipe" (func $pipe (param i32) (result i32)))
     (import "runtime_proc" "signal" (func $signal (param i32 i32) (result i32)))

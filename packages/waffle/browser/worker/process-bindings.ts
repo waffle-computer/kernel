@@ -78,7 +78,7 @@ import type {
 } from "../worker.js"
 import type { RuntimeProcessIdentity } from "../process-context.js"
 import type { AudioGuest } from "../audio/guest.js"
-import type { RestoreSource, RuntimeWorkerMessage } from "./contracts.js"
+import { RestoreKind, type RestoreSource, type RuntimeWorkerMessage } from "./contracts.js"
 import { shareRealmState, type RealmState } from "./realm-state.js"
 import type { MediaGuest } from "../media/guest.js"
 import type { WorkerForkController, workerImportProfile } from "./fork-controller.js"
@@ -514,13 +514,13 @@ export function captureWorkerLaunch<R extends RuntimeWorkerRequest>(
 /**
  * Reports a fork child that fails before its restore begins, such as on code it could not load.
  * The page then undoes the child and the parent's fork returns at once, not at the restore
- * deadline. A restore that has begun reports its own failure.
+ * deadline. A restore that has begun reports its own failure, and so does a wake.
  */
 export function restoreRefusal(
   source: RestoreSource | undefined,
   postToHost: (message: RuntimeWorkerMessage) => void,
 ) {
-  let begun = false
+  let begun = source?.kind === RestoreKind.SLEEP
   return {
     begin(): void {
       begun = true

@@ -40,6 +40,7 @@ import type {
 } from "../public/types.js"
 import type { VfsRootedFilesystem } from "../rooted.js"
 import { TmpfsBudget, TmpfsDriver } from "../tmpfs.js"
+import { VfsSleepLanes } from "./host/sleep-lanes.js"
 import { VfsKernelDispatcher } from "../transport/kernel-dispatcher.js"
 import { RelayTargetKind, type EndpointRelayServer } from "../transport/kernel-ops-relay.js"
 import { LaneSupervisor } from "../transport/supervisor.js"
@@ -313,6 +314,7 @@ export class VfsKernelWorkerHost {
   private readonly viewHost: RuntimeViewHost
   /** Admitted host requests; `drain` and `dispose` join them before they answer. */
   private readonly hostOps = new Set<Promise<void>>()
+  private readonly sleepLanes: VfsSleepLanes
   private readonly spawns: SpawnHost
   private config: KernelWorkerInitConfig = { mounts: [] }
   private nextViewId = 1
@@ -577,6 +579,7 @@ export class VfsKernelWorkerHost {
       bootClock,
       this.dispatcher.activity,
     )
+    this.sleepLanes = new VfsSleepLanes(this.dispatcher, this.supervisor)
     this.spawns = new SpawnHost({
       supervisor: this.supervisor,
       dispatcher: this.dispatcher,
@@ -768,6 +771,13 @@ export class VfsKernelWorkerHost {
         return this.admitLane(req.id, req.contextKey, req.caller)
       case KernelRequestType.SERVE_KERNEL_ENDPOINTS:
         this.endpointHolds.serve()
+        return ok(req.id)
+      case KernelRequestType.DETACH_SLEEP_CONTEXT:
+        return ok(req.id, await this.sleepLanes.detach(req.contextKey, req.laneId))
+      case KernelRequestType.ATTACH_WAKE_LANE:
+        return ok(req.id, await this.sleepLanes.attach(req), () => this.sleepLanes.rollback(req))
+      case KernelRequestType.ROLLBACK_WAKE_LANE:
+        await this.sleepLanes.rollback(req)
         return ok(req.id)
       case KernelRequestType.ATTACH_LANE: {
         let registered = false

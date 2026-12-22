@@ -78,6 +78,8 @@ import {
   type CellEvent,
   PipeRingEventType,
   type RemoteValue,
+  type WakeLaneKey,
+  type WakeLaneRequest,
 } from "./protocol.js"
 import { WatchBatchKind } from "../../core/watch-batch-kind.js"
 import { postSendsOrThrows } from "../../core/worker-post.js"
@@ -1059,6 +1061,18 @@ export class VfsWorkerHostClient extends HostPathRequests {
       contextKey,
       laneId,
     }) as Promise<PopulatedExec>
+  }
+
+  detachSleepContext(contextKey: ContextKey, laneId: number): Promise<bigint> {
+    return this.callKernel({ type: KernelRequestType.DETACH_SLEEP_CONTEXT, contextKey, laneId })
+  }
+
+  attachWakeLane(req: WakeLaneRequest): Promise<{ readonly eventNotifySlot: number }> {
+    return this.callKernel({ ...req, type: KernelRequestType.ATTACH_WAKE_LANE }, [req.doorbellPort])
+  }
+
+  rollbackWakeLane(key: WakeLaneKey): Promise<void> {
+    return this.callKernel({ ...key, type: KernelRequestType.ROLLBACK_WAKE_LANE })
   }
 
   attachSpawnedLane(
