@@ -45,6 +45,9 @@ export class SuspendHost extends Host {
   private needSince = Infinity
   /** Programs that are running or could run. */
   private active = 0
+  /** When the last one of them began to wait, and whether a timer looks at that. */
+  private idleSince = 0
+  private resting = false
   /** It will look whether there is time to put instances back. */
   private tidying = false
   private turnStart = performance.now()
@@ -198,6 +201,8 @@ export class SuspendHost extends Host {
     if (this.active > 0) return
     this.kernel.setIdle(true)
     this.listener.lookSoon()
+    this.idleSince = performance.now()
+    this.restLater(this.slots.restMs)
     if (this.tidying) return
     this.tidying = true
     setTimeout(() => {
@@ -207,6 +212,18 @@ export class SuspendHost extends Host {
   }
   protected askJobs(): void {
     if (this.active === 0 && this.kernel.queued > 0) this.later(() => this.look())
+  }
+  /** One timer for all pauses: a script makes thousands of them, and nearly all are short. */
+  private restLater(ms: number): void {
+    if (this.resting) return
+    this.resting = true
+    setTimeout(() => {
+      this.resting = false
+      if (this.active > 0) return
+      const left = this.idleSince + this.slots.restMs - performance.now()
+      if (left > 0) this.restLater(left)
+      else this.slots.rest()
+    }, ms)
   }
   private resumed(): void {
     this.kernel.setActive(++this.active)

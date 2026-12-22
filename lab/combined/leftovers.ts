@@ -1,6 +1,6 @@
 /**
  * Whether anything of a program is left for the next one. Every instance is compared with one that never ran, all of its
- * memory and each global, when it is given back and again when it is taken. Usage: bun leftovers.ts [cases|large|itself]
+ * memory and each global, when it is given back and again when it is taken. Usage: bun leftovers.ts [cases|large|itself|rest]
  */
 import { CASES } from "../home/cases.ts"
 import { boot } from "./check.ts"
@@ -88,7 +88,26 @@ async function itself(): Promise<void> {
   expect("a changed byte is found", slots.counts.wrong.length === 1 && slots.counts.wrong[0]!.includes("at address 4240"), slots.counts)
 }
 
-const parts: Readonly<Record<string, () => Promise<void>>> = { cases: usual, large, itself }
+/** After a pause only what was used last is kept, and programs still run as before. A shorter pause changes nothing. */
+async function rest(): Promise<void> {
+  const REST_MS = 150
+  const host = await boot(undefined, { checked: true, diagnostic: () => {}, kept: { slots: 12, pages: 480, grown: 32, restMs: REST_MS, rested: 40 } })
+  const { slots } = host
+  const script = "ls / >/dev/null; seq 1 9 | sort -r | grep 7; clear >/dev/null"
+  const first = await run(host, script)
+  const full = slots.keptPages
+  await Bun.sleep(REST_MS / 3)
+  expect(`${full} pages are kept in a short pause`, full > 40 && slots.keptPages === full, slots.keptPages)
+  await Bun.sleep(REST_MS * 2)
+  expect(`${slots.keptPages} pages are kept after a long one`, slots.keptPages > 0 && slots.keptPages <= 40, slots.keptPages)
+  const { reused } = slots.counts
+  await run(host, "clear >/dev/null")
+  expect("the program used last still has its instance", slots.counts.reused > reused, slots.counts)
+  const again = await run(host, script)
+  expect("the same script does the same again", again.out === first.out && again.out === "7\n" && slots.counts.wrong.length === 0, { first, again, counts: slots.counts })
+}
+
+const parts: Readonly<Record<string, () => Promise<void>>> = { cases: usual, large, itself, rest }
 const chosen = process.argv[2]
 for (const [name, part] of Object.entries(parts)) if (!chosen || chosen === name) await part()
 process.exit(bad)
