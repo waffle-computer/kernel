@@ -21,5 +21,10 @@ export function newMemory(at: Layout): WebAssembly.Memory {
   const pages = Math.ceil((STORE_START + at.bytes) / WASM_PAGE)
   return new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
 }
+/** The same tables without a Wasm memory around them, to compare. Only TypeScript can use it. */
+export function plainMemory(at: Layout): WebAssembly.Memory {
+  const bytes = Math.ceil((STORE_START + at.bytes) / WASM_PAGE) * WASM_PAGE
+  return { buffer: new SharedArrayBuffer(bytes) } as unknown as WebAssembly.Memory
+}
 /** The type that `lib.dom` gives a memory's buffer does not say that it is shared. */
 export const bufferOf = (memory: WebAssembly.Memory): SharedArrayBuffer => memory.buffer as unknown as SharedArrayBuffer

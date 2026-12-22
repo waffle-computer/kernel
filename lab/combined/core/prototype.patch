@@ -1,0 +1,85 @@
+diff -ruN a/lab/combined/browsers.ts b/lab/combined/browsers.ts
+--- a/lab/combined/browsers.ts	2026-12-22 18:32:14.000000000 +0200
++++ b/lab/combined/browsers.ts	2026-12-22 18:59:22.029646844 +0200
+@@ -52,7 +52,7 @@
+   const playwright = await import(PLAYWRIGHT)
+   const options: LaunchOptions = whole && engine === "chromium" ? WHOLE_CHROMIUM : {}
+   // OPFS needs a profile on disk in WebKit.
+-  const launch = (): Promise<BrowserContext> => playwright[engine].launchPersistentContext(profile, { headless: true, executablePath: ENGINES[engine], ...options })
++  const launch = (): Promise<BrowserContext> => playwright[engine].launchPersistentContext(profile, { headless: true, executablePath: ENGINES[engine], ...(engine === "firefox" && { firefoxUserPrefs: { "javascript.options.asyncstack": false } }), ...options })
+   const open = async (): Promise<Page> => {
+     const opened = await context.newPage()
+     opened.on("pageerror", (error: Error) => console.error(engine, "page error", error.message))
+diff -ruN a/lab/combined/guest-names.ts b/lab/combined/guest-names.ts
+--- a/lab/combined/guest-names.ts	2026-12-22 18:32:14.000000000 +0200
++++ b/lab/combined/guest-names.ts	2026-12-22 18:59:22.029576967 +0200
+@@ -1,2 +1,2 @@
+ /** Test programs that are added to the released ones. */
+-export const GUEST_NAMES: readonly string[] = ["guest", "files", "proc", "memory", "execs", "vforks"]
++export const GUEST_NAMES: readonly string[] = ["guest", "files", "proc", "memory", "execs", "vforks", "core"]
+diff -ruN a/lab/combined/host.ts b/lab/combined/host.ts
+--- a/lab/combined/host.ts	2026-12-22 18:32:14.000000000 +0200
++++ b/lab/combined/host.ts	2026-12-22 18:59:22.028777356 +0200
+@@ -9,6 +9,7 @@
+ import { EACCES, EAGAIN, ELOOP, ENOEXEC, FT_FILE, SignalMode } from "../abi/wire.ts"
+ import { FileType, newStat, ROOT_INO } from "../files/src/store.ts"
+ import { CombinedCalls, type Lifecycle } from "./calls.ts"
++import { Repeater } from "./core/repeat.ts"
+ import type { Files } from "./files.ts"
+ import { type JobRequest, Kernel, MaskChange } from "./kernel/kernel.ts"
+ import { exited, F, FileKind, Job, MAX_SIGNAL, NONE, P, Signal, signaled, wasSignaled } from "./kernel/layout.ts"
+@@ -61,6 +62,7 @@
+   readonly kept?: SlotLimits
+   /** Compare every kept instance with one that never ran. For tests. */
+   readonly checked?: boolean
++  readonly repeat?: string
+   readonly trace?: (line: string) => void
+   readonly diagnostic?: (text: string) => void
+   /** Tell the other Workers about a program that this one compiled. */
+@@ -98,6 +100,7 @@
+   readonly calls: CombinedCalls
+   readonly slots: Slots
+   readonly meteredCalls: number
++  readonly repeater: Repeater | undefined
+   protected readonly tasks = new Map<number, Task>()
+   protected readonly programs = new Map<string, Program>()
+   protected readonly spread: Spread
+@@ -113,6 +116,7 @@
+     engine.doing = (what) => kernel.doing(what)
+     const calls = new CombinedCalls(kernel, files, image, this)
+     this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls
++    this.repeater = options.repeat ? new Repeater(Uint8Array.from(atob(options.repeat), (char) => char.charCodeAt(0))) : undefined
+   }
+ 
+   abstract tick(p: Task): number
+@@ -214,7 +218,9 @@
+     return this.make(program)
+   }
+   private make(program: Program): Image {
+-    return instantiate(program, makePlace(program, this.calls, this.placement), this.entrance)
++    const place = makePlace(program, this.calls, this.placement)
++    this.repeater?.between(place.imports, place.guest)
++    return instantiate(program, place, this.entrance)
+   }
+   /** Bind an image to a process and make its signal handlers callable. */
+   protected occupy(image: Image, p: Task): void {
+diff -ruN a/lab/combined/worker.ts b/lab/combined/worker.ts
+--- a/lab/combined/worker.ts	2026-12-22 18:32:14.000000000 +0200
++++ b/lab/combined/worker.ts	2026-12-22 18:59:22.029447924 +0200
+@@ -5,6 +5,7 @@
+ import { CASES } from "../home/cases.ts"
+ import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
+ import { auditFiles } from "./audit.ts"
++import type { Again } from "./core/repeat.ts"
+ import { DASH, ENV, type ExitStatus, type Result, run, sh } from "./driver.ts"
+ import { Files } from "./files.ts"
+ import { type HostOptions, Wait } from "./host.ts"
+@@ -122,6 +123,8 @@
+   neighbour: (guest: string, runs: number) => neighbour(host, guest, runs),
+   grow: (mib: number) => grow(host, mib),
+   put: async (path: string, bytes: Uint8Array) => files.put(path, bytes),
++  again: async (again: Again) => host.repeater!.set(again),
++  seen: async () => host.repeater!.take(),
+   counters: async () => ({ ...host.counters }),
+   counts: async () => kernel.counts(),
+   audit: async () => kernel.auditNow().concat(auditFiles(kernel, files)),

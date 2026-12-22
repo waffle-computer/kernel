@@ -47,6 +47,22 @@ static void change_mask(void) {
   wrong += sigprocmask(turn++ & 1 ? SIG_UNBLOCK : SIG_BLOCK, &set, NULL) != 0;
 }
 static void stat_path(void) { wrong += stat(path, &found) != 0; }
+/* Two hundred names in turn, as a copy looks at them. */
+static char many[200][24];
+static void make_many(void) {
+  mkdir("/work/many", 0755);
+  for (int i = 0; i < 200; i++) {
+    snprintf(many[i], sizeof many[i], "/work/many/%d", i);
+    int fd = open(many[i], O_WRONLY | O_CREAT, 0644);
+    wrong += fd < 0 || close(fd) != 0;
+  }
+}
+static int which_name;
+static void stat_many(void) { wrong += stat(many[which_name = (which_name + 1) % 200], &found) != 0; }
+static void open_many(void) {
+  int fd = open(many[which_name = (which_name + 1) % 200], O_RDONLY | O_CLOEXEC);
+  wrong += fd < 0 || close(fd) != 0;
+}
 static void stat_missing(void) { wrong += stat("/usr/local/bin/clear", &found) == 0; }
 static void open_close(void) {
   int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -63,14 +79,15 @@ static void make_remove(void) {
   wrong += unlink("/work/made") != 0;
 }
 static const struct { const char *name; void (*call)(void); } calls[] = {
-    {"mask", read_mask}, {"mask-set", change_mask}, {"stat", stat_path}, {"stat-missing", stat_missing},
-    {"open-close", open_close}, {"dup-close", dup_close}, {"dup2", dup_onto}, {"make-remove", make_remove},
+    {"mask", read_mask}, {"mask-set", change_mask}, {"stat", stat_path}, {"stat-many", stat_many}, {"stat-missing", stat_missing},
+    {"open-close", open_close}, {"open-many", open_many}, {"dup-close", dup_close}, {"dup2", dup_onto}, {"make-remove", make_remove},
 };
 static int cost(long count, int rounds, const char *only) {
   path = "/usr/share/terminfo/x/xterm-256color";
   if (stat(path, &found) != 0) path = "/usr/bin/clear";
   from = open("/dev/null", O_RDONLY);
   to = dup(from);
+  make_many();
   for (size_t which = 0; which < sizeof calls / sizeof *calls; which++) {
     if (only && strcmp(only, calls[which].name)) continue;
     printf("%s", calls[which].name);
@@ -82,6 +99,23 @@ static int cost(long count, int rounds, const char *only) {
     puts("");
   }
   printf("%d wrong\n", wrong);
+  return wrong != 0;
+}
+
+/* The first calls of a new Worker, before an engine has compiled anything: paths in turn, as a copy has them, and an open file. */
+static int first(long count) {
+  static char paths[100][32];
+  mkdir("/work/first", 0755);
+  for (int i = 0; i < 100; i++) snprintf(paths[i], sizeof paths[i], "/work/first/%d", i);
+  double some = 0, started = now_ns();
+  for (long i = 0; i < count; i += 3) {
+    if (i == 300) some = now_ns() - started;
+    const char *name = paths[i / 3 % 100];
+    int fd = open(name, O_WRONLY | O_CREAT, 0644);
+    wrong += fd < 0 || close(fd) != 0;
+    wrong += stat(name, &found) != 0;
+  }
+  printf("%.4f %.4f\n", some / 1e6, (now_ns() - started) / 1e6);
   return wrong != 0;
 }
 
@@ -138,6 +172,7 @@ int main(int argc, char **argv) {
   volatile char none = 0;
   if (!strcmp(what, "mask")) return mask(count);
   if (!strcmp(what, "cost")) return cost(count, argc > 3 ? atoi(argv[3]) : 5, argc > 4 ? argv[4] : NULL);
+  if (!strcmp(what, "first")) return first(count);
   if (!strcmp(what, "change-names")) return change_names(count);
   if (!strcmp(what, "watch-names")) return watch_names(count);
   if (!strcmp(what, "deep")) return skewed(count, &none);

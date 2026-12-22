@@ -6,6 +6,7 @@ import type { Layout } from "../files/src/shared/layout.ts"
 import { CASES } from "../home/cases.ts"
 import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
 import { auditFiles } from "./audit.ts"
+import type { Again } from "./core/repeat.ts"
 import { versionOf } from "./core/version.ts"
 import { DASH, ENV, type ExitStatus, type Result, run, sh } from "./driver.ts"
 import { Files } from "./files.ts"
@@ -127,6 +128,8 @@ const ops = {
   put: async (path: string, bytes: Uint8Array) => files.put(path, bytes),
   counters: async () => ({ ...host.counters }),
   counts: async () => kernel.counts(),
+  again: async (again: Again) => host.repeater!.set(again),
+  seen: async () => host.repeater!.take(),
   taken: async () => host.calls.core?.taken.value,
   arm: async (steps: number, mishap: Mishap) => host.calls.core?.arm(steps, mishap),
   disarm: async () => host.calls.core?.disarm(),

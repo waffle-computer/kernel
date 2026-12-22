@@ -11,7 +11,7 @@ import { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
 import { Kernel } from "./kernel/kernel.ts"
 import { DISK_OWNER, G, PAGE_OWNER } from "./kernel/layout.ts"
-import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
+import { bufferOf, newMemory, plainMemory, storeLayout } from "./kernel/memory.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import type { Compiled } from "./program.ts"
 import type { SlotCounts } from "./slots.ts"
@@ -34,6 +34,8 @@ export interface SystemOptions {
   readonly guests?: readonly string[]
   /** Who answers the five calls. TypeScript, unless this says otherwise. */
   readonly core?: Core
+  /** For a measurement: the tables are in no Wasm memory. */
+  readonly plain?: boolean
   /** How a waiting program waits. With JSPI it suspends, unless this says otherwise. */
   readonly wait?: Wait
 }
@@ -108,7 +110,7 @@ export class System {
     const guests = (options.guests ?? []).map((id): ProgramRow => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
     const image = await loadImage(programs.concat(guests), (id) => bytesOf(options.guests?.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`))
     const at = storeLayout(options.pages)
-    const memory = newMemory(at)
+    const memory = options.plain ? plainMemory(at) : newMemory(at)
     const core = options.core ? { ...(await loadCore(options.core)), tables: memory } : undefined
     let disk: Worker | undefined
     if (options.volume) disk = await startDisk({ memory, at, name: options.volume, checkpointAt: options.checkpointAt, napMs: options.diskNapMs ?? DISK_NAP_MS })
