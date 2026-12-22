@@ -1,0 +1,134 @@
+import {
+  GLOBALS,
+  GlobalSource,
+  isListed,
+  UnlistedGlobalError,
+  type GlobalName,
+  type SimulatedName,
+} from "./allowlist.ts"
+import type { ActorHost } from "./host.ts"
+import { SimMessageEvent, SimMessagePort, structuredCloneFor, type Channels } from "./ports.ts"
+import type { ProgramGlobals } from "./program.ts"
+import type { RandomStream } from "./random.ts"
+import { dateFor, performanceFor, Timers } from "./time.ts"
+import type { WaiterTable } from "./waits.ts"
+
+const MAX_RANDOM_BYTES = 65_536
+const LOGICAL_CORES = 4
+
+/** What the actors of one world share. */
+export interface SharedServices {
+  readonly channels: Channels
+  readonly waiters: WaiterTable
+}
+
+/** `target` with some members replaced, and the rest inherited. */
+function withOverrides(target: object, overrides: object): object {
+  return Object.assign(Object.create(target) as object, overrides)
+}
+
+function notSimulated(api: string): () => never {
+  return () => {
+    throw new Error(`${api} is not simulated`)
+  }
+}
+
+function randomUuid(entropy: RandomStream): string {
+  const bytes = new Uint8Array(16)
+  entropy.fill(bytes)
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80
+  return bytes.toHex().replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-")
+}
+
+function cryptoFor(actor: ActorHost): object {
+  return {
+    getRandomValues<T extends ArrayBufferView>(view: T): T {
+      actor.enter("crypto.getRandomValues")
+      if (view.byteLength > MAX_RANDOM_BYTES) {
+        throw new DOMException("Too many random bytes", "QuotaExceededError")
+      }
+      actor.entropy.fill(new Uint8Array(view.buffer, view.byteOffset, view.byteLength))
+      return view
+    },
+    randomUUID(): string {
+      actor.enter("crypto.randomUUID")
+      return randomUuid(actor.entropy)
+    },
+  }
+}
+
+/** Compiling off the thread would finish at a time the host picks. */
+function webAssembly(): object {
+  return withOverrides(WebAssembly, {
+    compile: notSimulated("WebAssembly.compile"),
+    compileStreaming: notSimulated("WebAssembly.compileStreaming"),
+    instantiate: notSimulated("WebAssembly.instantiate"),
+    instantiateStreaming: notSimulated("WebAssembly.instantiateStreaming"),
+  })
+}
+
+/** Code from a string would run outside the allowlist. */
+function functionConstructor(): object {
+  const refuse = notSimulated("The Function constructor")
+  return new Proxy(Function, { apply: refuse, construct: refuse })
+}
+
+type Bindings = Record<GlobalName, unknown>
+
+/** `globalThis` as a program sees it: the same names, and an error for any other. */
+function globalObject(bindings: Bindings): object {
+  const lookUp = (name: PropertyKey): unknown => {
+    if (typeof name === "symbol") return undefined
+    if (!isListed(name)) throw new UnlistedGlobalError([String(name)])
+    return bindings[name]
+  }
+  return new Proxy(Object.create(null) as object, {
+    get: (_, name) => lookUp(name),
+    has: (_, name) => lookUp(name) !== undefined,
+    set: (_, name) => {
+      throw new UnlistedGlobalError([`assignment to ${String(name)}`])
+    },
+  })
+}
+
+/** Everything `actor`'s program may name. */
+export function globalsFor(actor: ActorHost, shared: SharedServices): ProgramGlobals {
+  const timers = new Timers(actor)
+  const simulated: Omit<Record<SimulatedName, unknown>, "globalThis"> = {
+    AbortSignal: timers.abortSignal(),
+    Atomics: shared.waiters.atomicsFor(actor),
+    Date: dateFor(actor),
+    Function: functionConstructor(),
+    Math: withOverrides(Math, {
+      random: () => {
+        actor.enter("Math.random")
+        return actor.entropy.fraction()
+      },
+    }),
+    MessageChannel: shared.channels.constructorFor(actor),
+    MessageEvent: SimMessageEvent,
+    MessagePort: SimMessagePort,
+    WebAssembly: webAssembly(),
+    clearInterval: timers.clear,
+    clearTimeout: timers.clear,
+    crypto: cryptoFor(actor),
+    navigator: { hardwareConcurrency: LOGICAL_CORES },
+    performance: performanceFor(actor),
+    setInterval: timers.setRepeating,
+    setTimeout: timers.set,
+    structuredClone: structuredCloneFor(actor),
+  }
+  const names = Object.keys(GLOBALS) as GlobalName[]
+  const bindings = Object.fromEntries(
+    names.map((name) => [name, sourceOf(name, simulated as Partial<Bindings>)]),
+  ) as Bindings
+  bindings.globalThis = globalObject(bindings)
+  return bindings
+}
+
+function sourceOf(name: GlobalName, simulated: Partial<Bindings>): unknown {
+  const source = GLOBALS[name]
+  if (source === GlobalSource.SIMULATED) return simulated[name]
+  return source === GlobalSource.NATIVE ? Reflect.get(globalThis, name) : undefined
+}

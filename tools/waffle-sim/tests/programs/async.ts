@@ -1,0 +1,69 @@
+/** Rejections, deep microtask chains and timers. */
+let kept: Promise<unknown> | undefined
+
+export function rejectAndCatch(): void {
+  const failing = Promise.reject(new Error("caught at once"))
+  failing.catch(() => undefined)
+}
+
+export function rejectAndKeep(): void {
+  kept = Promise.reject(new Error("caught too late"))
+}
+
+export function catchKept(): void {
+  kept?.catch(() => undefined)
+}
+
+/** Resolves after `depth` microtasks, each queued by the one before. */
+export async function deepChain(depth: number): Promise<number> {
+  let reached = 0
+  for (; reached < depth; reached += 1) await undefined
+  return reached
+}
+
+export function throwInTimer(): Promise<void> {
+  return new Promise(() => {
+    setTimeout(() => {
+      throw new Error("thrown by a timer")
+    }, 5)
+  })
+}
+
+export function sleep(ms: number): Promise<number> {
+  return new Promise((resolve) => {
+    setTimeout(() => resolve(performance.now()), ms)
+  })
+}
+
+export function neverSettles(): Promise<void> {
+  return new Promise(() => undefined)
+}
+
+/** The virtual times a repeating timer fired at, then stopped. */
+export function intervals(ms: number, count: number): Promise<readonly number[]> {
+  const fired: number[] = []
+  return new Promise((resolve) => {
+    const timer = setInterval(() => {
+      fired.push(performance.now())
+      if (fired.length < count) return
+      clearInterval(timer)
+      resolve(fired)
+    }, ms)
+  })
+}
+
+export async function abortAfter(ms: number) {
+  const signal = AbortSignal.any([AbortSignal.timeout(ms), new AbortController().signal])
+  const before = signal.aborted
+  await new Promise((resolve) => {
+    signal.addEventListener("abort", resolve)
+  })
+  return { before, at: performance.now(), reason: (signal.reason as DOMException).name }
+}
+
+/** Runs what the host hands in, such as one of its own timers, then uses the simulation. */
+export function resumeFrom(hostTask: (resume: () => void) => void): void {
+  hostTask(() => {
+    setTimeout(() => undefined, 1)
+  })
+}

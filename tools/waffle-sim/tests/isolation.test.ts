@@ -1,0 +1,101 @@
+import { expect, test } from "bun:test"
+import { join } from "node:path"
+import { UnlistedGlobalError } from "../allowlist.ts"
+import { buildProgram } from "../program.ts"
+import { Verdict } from "../trace.ts"
+import { simulate, testProgram } from "./simulate.ts"
+
+const counter = await testProgram<typeof import("./programs/counter.ts")>("counter")
+
+test("each actor has its own module state, and a restart begins again", async () => {
+  const counts: number[] = []
+  const { verdict } = await simulate(async (world) => {
+    const first = world.spawn("page", counter)
+    const second = world.spawn("worker", counter)
+    counts.push(await world.call(first, "increment", (program) => program.increment()))
+    counts.push(await world.call(first, "increment", (program) => program.increment()))
+    counts.push(await world.call(second, "increment", (program) => program.increment()))
+    world.kill(first)
+    const restarted = world.spawn("page", counter)
+    expect(restarted.name).toBe("page#2")
+    counts.push(await world.call(restarted, "increment", (program) => program.increment()))
+  })
+  expect(verdict).toBe(Verdict.PASSED)
+  expect(counts).toEqual([1, 2, 1, 1])
+})
+
+test("a program sees a browser: no Bun, no process, and only virtual time", async () => {
+  await simulate(async (world) => {
+    const page = world.spawn("page", counter)
+    const seen = await world.call(page, "surroundings", (program) => program.surroundings())
+    expect(seen).toEqual({
+      bun: "undefined",
+      globalBun: "undefined",
+      process: "undefined",
+      globalProcess: "undefined",
+      sameTimer: true,
+      now: Date.UTC(2026, 0, 1),
+      elapsed: 0,
+    })
+  })
+})
+
+test("entropy comes from the seed, one stream per incarnation", async () => {
+  const draw = async (seed: bigint): Promise<readonly unknown[]> => {
+    const drawn: unknown[] = []
+    const scenario = simulate(
+      async (world) => {
+        for (const id of ["page", "worker"]) {
+          const actor = world.spawn(id, counter)
+          drawn.push(await world.call(actor, "entropy", (program) => program.entropy()))
+        }
+      },
+      { seed },
+    )
+    expect((await scenario).verdict).toBe(Verdict.PASSED)
+    return drawn
+  }
+  const [page, worker] = await draw(7n)
+  expect(page).not.toEqual(worker)
+  expect(await draw(7n)).toEqual([page, worker])
+  // The two seeds share their low 32 bits.
+  expect(await draw(7n + (1n << 32n))).not.toEqual([page, worker])
+})
+
+test("a program that names an unlisted global fails to build", async () => {
+  const unlisted = testProgram("unlisted-global")
+  await expect(unlisted).rejects.toThrow(new UnlistedGlobalError(["FinalizationRegistry", "fetch"]))
+})
+
+test("a program that imports from the host fails to build", async () => {
+  await expect(testProgram("host-import")).rejects.toThrow(
+    "The program imports from the host: node:fs",
+  )
+})
+
+test("an unlisted global read through globalThis fails when it is read", async () => {
+  let failure: unknown
+  await simulate(async (world) => {
+    const page = world.spawn("page", counter)
+    await world
+      .call(page, "readGlobal", (program) => program.readGlobal("fetch"))
+      .catch((error: unknown) => (failure = error))
+  })
+  expect(failure).toEqual(new UnlistedGlobalError(["fetch"]))
+})
+
+test("a mutant whose source text is gone or repeated fails the build", async () => {
+  const file = join(import.meta.dir, "programs", "counter.ts")
+  const build = (find: string) =>
+    buildProgram(file, { name: "stale", file, find, replace: "count += 2" })
+  await expect(build("count += 3")).rejects.toThrow("Mutant stale: its source text occurs 0 times")
+  await expect(build("count")).rejects.toThrow(/Mutant stale: its source text occurs \d+ times/)
+})
+
+test("a mutant of a file the program never loads fails the build", async () => {
+  const entry = join(import.meta.dir, "programs", "counter.ts")
+  const file = join(import.meta.dir, "programs", "ports.ts")
+  const find = "return received"
+  const mutant = { name: "elsewhere", file, find, replace: "return []" }
+  await expect(buildProgram(entry, mutant)).rejects.toThrow("never loads its file")
+})

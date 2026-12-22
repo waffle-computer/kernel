@@ -1,0 +1,141 @@
+import { isBuiltin } from "node:module"
+import type { BunPlugin } from "bun"
+import { parse } from "acorn"
+import { analyze } from "eslint-scope"
+import { isListed, UnlistedGlobalError } from "./allowlist.ts"
+import { sha256 } from "./canonical.ts"
+
+/** One deliberate defect: exact text of one source file, replaced in memory as the program builds. */
+export interface Mutant {
+  readonly name: string
+  /** Absolute path of the source file. */
+  readonly file: string
+  readonly find: string
+  readonly replace: string
+}
+
+/** The globals a program is started with, by name. */
+export type ProgramGlobals = Readonly<Record<string, unknown>>
+
+/** One actor's code. Each `boot` evaluates every module again, with its own module state. */
+export interface Program<Exports = unknown> {
+  boot(globals: ProgramGlobals): Exports
+  /** The globals this program names, all of them on the allowlist. */
+  readonly globals: readonly string[]
+  /** Identifies the code, whatever machine or directory it was built in. */
+  readonly fingerprint: string
+}
+
+/** Stands in for `import.meta.url`, which would otherwise carry this machine's paths. */
+const PROGRAM_URL = "https://program.invalid/main.js"
+
+function occurrences(text: string, part: string): number {
+  return text.split(part).length - 1
+}
+
+function applyMutant(mutant: Mutant, text: string): string {
+  const found = occurrences(text, mutant.find)
+  if (found !== 1) {
+    throw new Error(`Mutant ${mutant.name}: its source text occurs ${found} times, expected once`)
+  }
+  return text.replace(mutant.find, () => mutant.replace)
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+function mutantPlugin(mutant: Mutant, onApplied: () => void): BunPlugin {
+  return {
+    name: `mutant ${mutant.name}`,
+    setup(build) {
+      const filter = new RegExp(`^${escapeRegExp(mutant.file)}$`)
+      build.onLoad({ filter }, async ({ path }) => {
+        const contents = applyMutant(mutant, await Bun.file(path).text())
+        onApplied()
+        return { contents, loader: "ts" }
+      })
+    },
+  }
+}
+
+/** For a browser, the bundler would put an empty module in place of a host one and say nothing. */
+function hostImportPlugin(found: Set<string>): BunPlugin {
+  return {
+    name: "host imports",
+    setup(build) {
+      build.onResolve({ filter: /^[^./]/ }, ({ path }) => {
+        if (isBuiltin(path)) found.add(path)
+        return undefined
+      })
+    },
+  }
+}
+
+async function bundle(entry: string, mutant: Mutant | undefined): Promise<string> {
+  let applied = false
+  const hostImports = new Set<string>()
+  const plugins = [hostImportPlugin(hostImports)]
+  if (mutant) plugins.push(mutantPlugin(mutant, () => (applied = true)))
+  // Read before the build: a plugin's own error loses its message on the way out.
+  if (mutant) applyMutant(mutant, await Bun.file(mutant.file).text())
+  const result = await Bun.build({
+    entrypoints: [entry],
+    target: "browser",
+    // One function body per program: evaluation waits for `boot`, and lazy imports are inlined.
+    format: "cjs",
+    define: { "import.meta.url": JSON.stringify(PROGRAM_URL) },
+    plugins,
+  })
+  if (hostImports.size > 0) {
+    throw new Error(`The program imports from the host: ${Array.from(hostImports).join(", ")}`)
+  }
+  const [output, ...others] = result.outputs
+  if (!output || others.length > 0) throw new Error(`${entry} did not build to one file`)
+  if (mutant && !applied) throw new Error(`Mutant ${mutant.name}: ${entry} never loads its file`)
+  return output.text()
+}
+
+function programText(body: string): string {
+  return `const module = { exports: {} }; let exports = module.exports\n${body}\nreturn module.exports`
+}
+
+/** Refuse host imports, then list the names the program leaves free. */
+function freeNames(body: string): readonly string[] {
+  const text = `function program() {\n${programText(body)}\n}`
+  const tree = parse(text, { ecmaVersion: "latest", sourceType: "module", ranges: true })
+  // Two packages describe the same syntax tree with separate types.
+  const scopes = analyze(tree as unknown as Parameters<typeof analyze>[0], {
+    ecmaVersion: 2024,
+    sourceType: "module",
+  })
+  const names = new Set(scopes.globalScope?.through.map(({ identifier }) => identifier.name))
+  return Array.from(names).toSorted()
+}
+
+function assertClosed(body: string, names: readonly string[]): void {
+  if (/\bimport\s*\(/.test(body)) throw new Error("The program keeps an import() of the host")
+  const unlisted = names.filter((name) => !isListed(name))
+  if (unlisted.length > 0) throw new UnlistedGlobalError(unlisted)
+}
+
+/** Bundle `entry` and everything it imports into a program that can run in a world. */
+export async function buildProgram<Exports>(
+  entry: string,
+  mutant?: Mutant,
+): Promise<Program<Exports>> {
+  const body = await bundle(entry, mutant)
+  const globals = freeNames(body)
+  assertClosed(body, globals)
+  const bound = globals.filter((name) => name !== "undefined")
+  // Already plain JavaScript: the marker keeps Bun from transpiling it again.
+  const text = `// @bun\nexport function boot({ ${bound.join(", ")} }) {\n${programText(body)}\n}\n`
+  const url = URL.createObjectURL(new Blob([text], { type: "text/javascript" }))
+  try {
+    const { boot } = (await import(url)) as Pick<Program<Exports>, "boot">
+    // The bundler heads each module with a comment naming its path from here.
+    return { boot, globals, fingerprint: sha256(body.replace(/^\/\/ .*$/gm, "")) }
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
