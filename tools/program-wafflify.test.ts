@@ -37,6 +37,7 @@ import {
   wasiSysrootCommand,
 } from "./program-build-tools.ts"
 import { programBytesIdentity, validateProgramDerivation } from "./program-derivation.ts"
+import { singleCallerFixture } from "./program-inline-fixture.ts"
 import { exportedFunctions, namedWasiFixture } from "./program-symbols-fixture.ts"
 import { preparedReference, type WafflifyProcessOperation } from "./program-preparation.ts"
 import {
@@ -51,6 +52,9 @@ import {
 
 // Build the native CLI before any test runs; see `wafflifyExecutable`.
 wafflifyExecutable()
+
+/** `OPTIMIZING_TIER_MAX_BODY_BYTES` in `crates/wafflify/src/transform.rs`. */
+const OPTIMIZING_TIER_BYTES = 100_000
 
 function scratch<T>(run: (directory: string) => T): T {
   const parent = resolve(import.meta.dirname, "../.build")
@@ -151,6 +155,15 @@ test(
     }
   },
 )
+
+// Without the limit in `programOptimizationFlags`, `wasm-opt` merges the guest into one body of
+// 96,714 bytes, the interrupt pass grows it past the cutoff and staging throws.
+test("staging keeps large functions out of their only caller", () => {
+  scratch((directory) => {
+    const { bytes } = staged(directory, singleCallerFixture())
+    assert.ok(bytes.length > OPTIMIZING_TIER_BYTES, "one merged body would cross the cutoff")
+  })
+})
 
 test("staging prepares the stripped program and publishes its receipt module", () => {
   scratch((directory) => {
