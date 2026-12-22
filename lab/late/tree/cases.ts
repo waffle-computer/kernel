@@ -79,6 +79,8 @@ export const STEPS: readonly Step[] = [
   },
   { name: "rm -r", script: `cd ${TOP}; rm -r copy app/node_modules/.bun/new; ls`, judge: exactly("app\ntool\n") },
   { name: "find again", script: `cd ${TOP}; find app tool`, judge: (result, plan) => noise(result).concat(sameLines(linesOf(result.out), pathsIn(plan))) },
+  { name: "cp -r of a quarter", script: `cd ${TOP}; cp -r tool tool-copy`, judge: exactly("") },
+  { name: "git diff of a quarter, reads both", script: `cd ${TOP}; git diff --no-index --quiet tool tool-copy; echo $?`, judge: exactly("0\n") },
 ]
 
 /** One step, while a second program works on files of its own, if there is one. */

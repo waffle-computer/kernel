@@ -12,7 +12,8 @@ import { LATE_GUESTS } from "./places.ts"
 import { runVolumeCase, VOLUME_CASES } from "./volume-cases.ts"
 import { Volumes } from "./volumes.ts"
 
-const HANG_MS = 8000
+/** A disk may be slow, and that is no hang. */
+const HANG_MS = process.env.LAB_DISK ? 60_000 : 8000
 
 function machineOf(host: SuspendHost, pending: Pending): Machine {
   const { files, kernel, image } = host
