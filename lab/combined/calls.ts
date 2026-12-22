@@ -827,6 +827,13 @@ export class CombinedCalls implements Calls<Task> {
   maskDuring(p: Task, set: bigint): void {
     this.kernel.suspend(p.slot, toBits(set))
   }
+  putMaskAside({ slot }: Task): (() => void) | undefined {
+    const { kernel } = this
+    if (!kernel.proc(slot, P.Suspended)) return undefined
+    const saved = kernel.proc(slot, P.SavedMask)
+    kernel.setSuspended(slot, 0, saved)
+    return () => kernel.setSuspended(slot, 1, saved)
+  }
   endSuspend(p: Task): number {
     this.kernel.endSuspend(p.slot)
     return this.gone(p) ? GONE : -EINTR

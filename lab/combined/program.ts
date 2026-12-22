@@ -1,5 +1,5 @@
 import type { GuestImport } from "../abi/imports.ts"
-import { type Entrance, NO_DEADLINE, type Placement, type Seat } from "../abi/placement.ts"
+import { type Entrance, newSeat, type Placement, type Seat } from "../abi/placement.ts"
 import { Guest } from "../abi/wire.ts"
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
 import type { CombinedCalls } from "./calls.ts"
@@ -128,7 +128,7 @@ export function adopt(program: Program, { module, first, again, fork }: Compiled
 }
 
 export function makePlace(program: Program, calls: CombinedCalls, five: (caller: Caller) => FiveCalls, placement: Placement<Task>): Place {
-  const seat: Seat<Task> = { proc: undefined as unknown as Task, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0 }
+  const seat = newSeat(undefined as unknown as Task)
   const guest = new Guest()
   return { seat, guest, imports: makeGuestImports(program.wanted, seat, guest, calls, five({ seat, guest }), placement) }
 }

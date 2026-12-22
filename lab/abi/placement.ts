@@ -28,8 +28,11 @@ export interface Seat<P> {
   request: ExecRequest | undefined
   /** What the plain half of a gated call answered, for the half that waits. */
   first: number
+  /** What else calls keep while they wait. Each puts its own aside before handlers run, and answers what brings it back. */
+  readonly asides: (() => () => void)[]
 }
 export const NO_DEADLINE = -1
+export const newSeat = <P>(proc: P): Seat<P> => ({ proc, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0, asides: [] })
 
 /** Forget a call that was cut off. Do this whenever a program has left the seat. */
 export function clearSeat<P>(seat: Seat<P>): void {
@@ -110,6 +113,7 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
   /** A handler makes calls of its own on this seat, so the waiting call's progress is put aside. */
   async function handlers(seat: Seat<P>): Promise<number> {
     const { progress, deadline, request } = seat
+    const restores = seat.asides.map((aside) => aside())
     let first = 0
     while (seat.dispatch && calls.deliverable(seat.proc)) {
       clearSeat(seat)
@@ -120,6 +124,7 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
     seat.progress = progress
     seat.deadline = deadline
     seat.request = request
+    for (const restore of restores) restore()
     return first
   }
   async function finish(
@@ -187,6 +192,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
   }
   function handlers(seat: Seat<P>): number {
     const { progress, deadline, request } = seat
+    const restores = seat.asides.map((aside) => aside())
     let first = 0
     while (seat.dispatch && calls.deliverable(seat.proc)) {
       clearSeat(seat)
@@ -197,6 +203,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     seat.progress = progress
     seat.deadline = deadline
     seat.request = request
+    for (const restore of restores) restore()
     return first
   }
   function finish(seat: Seat<P>, spec: BlockingImport, first: number, a: number, b: number, c: number, d: number): number {

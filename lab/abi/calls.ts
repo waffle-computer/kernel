@@ -164,6 +164,8 @@ export interface Calls<P> {
   setsid?(p: P): number
   /** Another signal mask for as long as a call waits. `endSuspend` puts the old one back. */
   maskDuring?(p: P, set: bigint): void
+  /** Before a handler runs, which may wait with a mask of its own. Call the answer after it. */
+  putMaskAside?(p: P): (() => void) | undefined
   getsid?(p: P, pid: number): number
   kill(p: P, pid: number, signal: number): number
   killGroup(p: P, pgid: number, signal: number): number

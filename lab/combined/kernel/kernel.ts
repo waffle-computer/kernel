@@ -1076,6 +1076,15 @@ export class Kernel {
     })
   }
 
+  /** For a handler that runs meanwhile and may call `suspend` too. */
+  setSuspended(slot: number, isSuspended: number, saved: number): void {
+    const row = PROC_BASE + slot * P.WORDS
+    this.update(() => {
+      this.set(row + P.Suspended, isSuspended)
+      this.set(row + P.SavedMask, saved)
+    })
+  }
+
   endSuspend(slot: number): void {
     const row = PROC_BASE + slot * P.WORDS
     this.update(() => {

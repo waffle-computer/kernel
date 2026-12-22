@@ -36,6 +36,7 @@ enum Clock {
   MONOTONIC = 1,
 }
 const TIMER_ABSTIME = 1
+const nothing = (): void => undefined
 /** `poll_oneoff` tags, record sizes and the poll-state marks of docs/host-abi.md. */
 enum Sub {
   CLOCK = 0,
@@ -323,6 +324,7 @@ export function makeImports<P>(
   let polled = 0
   /** Where the mask of a `ppoll` is, or 0. */
   let pollMask = 0
+  seat.asides.push(() => calls.putMaskAside?.(seat.proc) ?? nothing)
   /** `poll` with another signal mask while it waits. Its errors are negative. */
   function maskedPoll(inPtr: number, outPtr: number, count: number, eventsPtr: number): number {
     if (pollMask && !guest.holds(pollMask, 8)) return -EFAULT
