@@ -266,7 +266,7 @@ async function bootstrapWorker<R extends RuntimeWorkerRequest>(
   } finally {
     if (req.copyControl) observeWorkerWrites(undefined)
     restoreAllocator()
-    devices.closeUnbound()
+    devices.end()
   }
   if (req.threadEntry) await leaveWorkerIdle(req.threadEntry.launch, host, hooks)
   else if (unwoundExecGeneration !== undefined) {
@@ -982,7 +982,12 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   let continuation: import("./worker/continuation.js").CommandContinuation | undefined
   try {
     if (!restore) initializeObservation()
-    graphics = await prepareGraphics(req, () => boundMemory, checkActive)
+    graphics = await prepareGraphics(
+      req,
+      () => boundMemory,
+      checkActive,
+      (copy) => devices.share(copy),
+    )
     const modules = loadBootstrapModules(req, executor, loads, background)
     const runtime = modules.processModules ? await modules.processModules.client : null
     const setup = () => {

@@ -77,6 +77,7 @@ import type {
 } from "../worker.js"
 import type { RuntimeProcessIdentity } from "../process-context.js"
 import type { AudioGuest } from "../audio/guest.js"
+import { shareRealmState, type RealmState } from "./realm-state.js"
 import type { MediaGuest } from "../media/guest.js"
 import type { WorkerForkController, workerImportProfile } from "./fork-controller.js"
 import { parkWorkerSleep, type GroupAttachment } from "./job-stop.js"
@@ -517,6 +518,7 @@ export class WorkerDevices {
   private media?: MediaGuest
   private pendingAudio: RuntimeWorkerRequest["audio"]
   private pendingMedia: RuntimeWorkerRequest["media"]
+  private readonly shared: (() => void)[] = []
   readonly hasAudio: boolean
   readonly hasMedia: boolean
 
@@ -551,15 +553,29 @@ export class WorkerDevices {
       signalDispatcher: () => dispatcher?.dispatchPendingSignals(),
     }
     if (this.hasAudio || imports.audio) {
-      const { prepareAudio } = await import("../audio/prepare-audio.js")
+      const { prepareAudio, realmState } = await import("../audio/audio-guest.js")
+      this.share(realmState)
       this.audio = prepareAudio(this.pendingAudio, memory, live, signals)
       this.pendingAudio = undefined
     }
     if (this.hasMedia || imports.media) {
-      const { prepareMedia } = await import("../media/prepare-media.js")
+      const { prepareMedia, realmState } = await import("../media/media-guest.js")
+      this.share(realmState)
       this.media = prepareMedia(this.pendingMedia, memory, live, signals)
       this.pendingMedia = undefined
     }
+  }
+
+  /** Give a loaded device file the state of this Worker for as long as the image lasts. */
+  share(copy: RealmState): void {
+    arrayAppend(this.shared, shareRealmState(copy))
+  }
+
+  /** The image has ended. This Worker can go on to run another one. */
+  end(): void {
+    for (let index = 0; index < this.shared.length; index++) this.shared[index]!()
+    this.shared.length = 0
+    this.closeUnbound()
   }
 
   closeUnbound(): void {
