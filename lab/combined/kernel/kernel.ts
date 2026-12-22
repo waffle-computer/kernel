@@ -41,6 +41,7 @@ import {
   PIPE_BYTES,
   PROC_BASE,
   ProcState,
+  ROOT_UID,
   Signal,
   signaled,
   T,
@@ -859,12 +860,21 @@ export class Kernel {
     if (fatal !== 0) this.set(row + P.Kill, lowest(fatal))
   }
 
-  kill(pid: number, signal: number): number {
+  /** Whether process `from` may send signals to the one in `row`: as on Linux, root may, and others to what is theirs. */
+  private maySignal(from: number, row: number): boolean {
+    if (from === NONE) return true
+    const uid = this.words[PROC_BASE + from * P.WORDS + P.Uid]!
+    return uid === ROOT_UID || uid === this.words[row + P.Uid]!
+  }
+
+  /** `from` is the process that asks. Without one it is the system. */
+  kill(pid: number, signal: number, from = NONE): number {
     return this.update(() => {
       const { words } = this
       for (let slot = 0; slot < MAX_PROCS; slot++) {
         const row = PROC_BASE + slot * P.WORDS
         if (words[row + P.State] === ProcState.Free || words[row + P.Pid] !== pid) continue
+        if (!this.maySignal(from, row)) return -Errno.PERM
         if (signal > 0) this.sendLocked(slot, signal)
         return 0
       }
@@ -872,17 +882,21 @@ export class Kernel {
     })
   }
 
-  killGroup(group: number, signal: number): number {
+  killGroup(group: number, signal: number, from = NONE): number {
     return this.update(() => {
       const { words } = this
       let found = false
+      let sent = false
       for (let slot = 0; slot < MAX_PROCS; slot++) {
         const row = PROC_BASE + slot * P.WORDS
         if (words[row + P.State] === ProcState.Free || words[row + P.Group] !== group) continue
         found = true
+        if (!this.maySignal(from, row)) continue
+        sent = true
         if (signal > 0) this.sendLocked(slot, signal)
       }
-      return found ? 0 : -Errno.SRCH
+      if (sent) return 0
+      return found ? -Errno.PERM : -Errno.SRCH
     })
   }
 

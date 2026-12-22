@@ -6,7 +6,7 @@ import {
   BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, FileActionKind, GONE, type PollEntry, type SignalInfo, type SpawnRequest, type Stat, type StringBlock,
 } from "../abi/calls.ts"
 import {
-  Access, ChildCode, EACCES, EAGAIN, EBADF, EINTR, EINVAL, EISDIR, ENOENT, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, ENXIO, EPERM, EPIPE, ESPIPE, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
+  Access, ChildCode, EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EISDIR, ENOENT, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, ENXIO, EPERM, EPIPE, ESPIPE, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
 } from "../abi/wire.ts"
 import { type DirSink, Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
 import type { Files } from "./files.ts"
@@ -576,12 +576,12 @@ export class CombinedCalls implements Calls<Task> {
   kill(p: Task, pid: number, signal: number): number {
     if (signal < 0 || signal > MAX_SIGNAL) return -EINVAL
     if (pid === 1) return signal === 0 ? 0 : -EPERM
-    const result = this.kernel.kill(pid || p.pid, signal)
+    const result = this.kernel.kill(pid || p.pid, signal, p.slot)
     return this.gone(p) ? GONE : result
   }
   killGroup(p: Task, pgid: number, signal: number): number {
     if (signal < 0 || signal > MAX_SIGNAL) return -EINVAL
-    const result = this.kernel.killGroup(pgid || this.kernel.proc(p.slot, P.Group), signal)
+    const result = this.kernel.killGroup(pgid || this.kernel.proc(p.slot, P.Group), signal, p.slot)
     return this.gone(p) ? GONE : result
   }
   exit(p: Task, code: number): number {

@@ -15,6 +15,10 @@ export const MAX_PIPES = 64
 export const MAX_BLOCKS = 96
 export const MAX_TERMINALS = 16
 export const NONE = -1
+export const ROOT_UID = 0
+/** The first process number, and the last one, which is Linux's. */
+export const FIRST_PID = 2
+export const LAST_PID = 0x3fffff
 
 /** Global words. */
 export enum G {
@@ -236,6 +240,7 @@ export enum Errno {
   NOSYS = 52,
   NOTDIR = 54,
   NOTTY = 59,
+  PERM = 63,
   PIPE = 64,
   ROFS = 69,
   SPIPE = 70,
