@@ -15,6 +15,7 @@ use crate::emit::{
 };
 use crate::interrupt::{self, Growth, InterruptOptions};
 use crate::ir;
+use crate::order::sort_by_key;
 use crate::rewind_map::{
     ClosureEntry, ClosureKind, MapPolicy, MapProfile, ModuleBindings, NumericType, RewindMap,
 };
@@ -731,7 +732,7 @@ fn append_companion_names(
     if entries.is_empty() {
         return;
     }
-    entries.sort_by_key(|(index, _)| *index);
+    sort_by_key(&mut entries, |(index, _)| u64::from(*index));
     let mut names = NameMap::new();
     for (index, name) in &entries {
         names.append(*index, name);

@@ -25,6 +25,7 @@ use crate::interrupt::{Growth, InterruptOptions};
 use crate::ir;
 use crate::liveness::SolveBudget;
 use crate::module::{self, Module, ScanError};
+use crate::order::sort_by_key;
 use crate::rewind_map::{
     ClosureEntry, ClosureKind, GuestTable, LayoutEntry, NumericType, RewindMapDraft, TypeAccessors,
 };
@@ -894,7 +895,7 @@ fn emit_code(
         (&mut copy_hints, &mut sized),
         &mut stats,
     );
-    copy_hints.sort_by_key(|(index, _)| *index);
+    sort_by_key(&mut copy_hints, |(index, _)| u64::from(*index));
     for (index, function_hints) in copy_hints {
         push_hints(&mut hints, index, function_hints);
     }
@@ -2036,7 +2037,7 @@ impl Writer<'_, '_> {
                 format!("{}{layout}", runtime::RESTORE_HELPER_PREFIX),
             ));
         }
-        functions.sort_by_key(|(index, _)| *index);
+        sort_by_key(&mut functions, |(index, _)| u64::from(*index));
         let mut map = NameMap::new();
         for (index, name) in &functions {
             map.append(*index, name);
@@ -2049,7 +2050,7 @@ impl Writer<'_, '_> {
             .filter(|(index, _)| *index != suspend)
             .map(|(index, names)| (self.remap.function(*index), names))
             .collect();
-        locals.sort_by_key(|(index, _)| *index);
+        sort_by_key(&mut locals, |(index, _)| u64::from(*index));
         let mut indirect = IndirectNameMap::new();
         for (index, names) in locals {
             let mut map = NameMap::new();
@@ -2068,7 +2069,7 @@ impl Writer<'_, '_> {
             globals.push((pair.need, "__wafflify_capture_need"));
             globals.push((pair.frames, "__wafflify_capture_frames"));
         }
-        globals.sort_by_key(|(index, _)| *index);
+        sort_by_key(&mut globals, |(index, _)| u64::from(*index));
         let mut map = NameMap::new();
         for (index, name) in globals {
             map.append(index, name);

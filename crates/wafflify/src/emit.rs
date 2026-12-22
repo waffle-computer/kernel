@@ -80,6 +80,7 @@ use crate::hints::NOT_TAKEN;
 use crate::interrupt::Growth;
 use crate::ir::{FunctionIr, Item, Kind, Node, Site};
 use crate::module::Callee;
+use crate::order::sort_by_key;
 use crate::outline::{self, Exit, Frame, Measure, Outline};
 use crate::runtime::{self, RuntimeError, Shared, encode_type, zero};
 use alloc::borrow::Cow;
@@ -132,6 +133,11 @@ impl Reencode for Remap {
     ) -> Result<u32, wasm_encoder::reencode::Error<Self::Error>> {
         Ok(Remap::function(self, function))
     }
+}
+
+/// Canonical order of a saved local: its type's rank, then its index.
+fn saved_key((local, ty): &(u32, ValType)) -> u64 {
+    (u64::from(type_rank(*ty)) << 32) | u64::from(*local)
 }
 
 /// Rank of a saved value type, so layouts sort into a canonical order and functions share
@@ -257,7 +263,7 @@ impl Plan {
     /// union is over [`COMPACT_LAYOUT_MAX_VALUES`].
     fn share(&mut self) -> bool {
         let mut union: Vec<(u32, ValType)> = self.site_saved.iter().flatten().copied().collect();
-        union.sort_by_key(|(local, ty)| (type_rank(*ty), *local));
+        sort_by_key(&mut union, saved_key);
         union.dedup();
         if union.len() > COMPACT_LAYOUT_MAX_VALUES {
             return false;
@@ -711,7 +717,7 @@ fn plan(ir: &FunctionIr<'_>, capture: Option<Pair>) -> Plan {
                     (*local, ty)
                 })
                 .collect();
-            saved.sort_by_key(|(local, ty)| (type_rank(*ty), *local));
+            sort_by_key(&mut saved, saved_key);
             saved.dedup();
             saved
         })

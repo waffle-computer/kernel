@@ -33,6 +33,7 @@ mod ir;
 pub mod lazy;
 pub mod liveness;
 mod module;
+mod order;
 mod outline;
 mod process;
 pub mod rewind_map;
