@@ -326,6 +326,32 @@ test("scoped IPv6 literals keep a numeric scope and refuse any other, without DN
   })
 })
 
+test("a name holding a NUL is refused before /etc/hosts and DNS", async () => {
+  await withNetwork(async (network, runtime) => {
+    await runtime.filesystem.mkdirp("/etc")
+    await runtime.filesystem.writeFile("/etc/hosts", "192.0.2.75 nul.test\n")
+    const lab = labEgress("nul")
+    const names = [
+      "::1\0tail",
+      "127.0.0.1\0",
+      "fe80::1%1\0",
+      "nul.test\0",
+      "\0nul.test",
+      "who.test\0x",
+    ]
+    for (const name of names) {
+      for (const hints of [0, LookupHint.NumericHost])
+        expect((await failure(network.lookup(name, { hints, egress: lab }))).code).toBe(
+          "EAI_NONAME",
+        )
+    }
+    expect(world.calls).toEqual([])
+    expect(await network.lookup("nul.test", { egress: lab })).toEqual([
+      { address: "192.0.2.75", family: 4 },
+    ])
+  })
+})
+
 test("answers follow musl's destination order, the kernel's routes deciding usability", async () => {
   await withNetwork(async (network, runtime) => {
     await runtime.filesystem.mkdirp("/etc")

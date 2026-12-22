@@ -1,6 +1,6 @@
 // Datagram halves of the SEND/SENDTO and RECV/RECVFROM lane ops: one whole datagram per call,
 // with the peer address in the lane header's reserved address region.
-import { EAGAIN, EINVAL, EMSGSIZE, ENETDOWN } from "../../core/control/errno.js"
+import { EAGAIN, EINVAL, EMSGSIZE } from "../../core/control/errno.js"
 import type { KernelSocketEndpoint } from "./endpoints.js"
 import type { DatagramSocket } from "./datagram.js"
 import { EndpointWake } from "./net-constants.js"
@@ -15,9 +15,8 @@ import {
   NET_RECV_STOP,
   NET_SEND_FLAG_NONBLOCK,
   NET_WORD_ADDR_LEN,
-  decodeWireSockAddr,
-  encodeWireSockAddr,
 } from "./socket-lane-layout.js"
+import { decodeWireSockAddr, encodeWireSockAddr } from "./wire-sock-addr.js"
 import { doneReply, restartReply, type ReplySpec } from "./socket-router-helpers.js"
 
 /** A lane reply that may also carry a wire socket address in the reserved address region. */
@@ -122,8 +121,7 @@ export interface DatagramWait {
 /**
  * Receive one whole datagram. Reply words: copied bytes, `NET_RECV_STOP`, the datagram's full
  * length and `NET_MSG_TRUNC` when it did not fit; the source address rides in the address region.
- * A pending error comes before queued records, as on Linux. A retired namespace fails the
- * receive with `ENETDOWN` instead of parking it.
+ * A pending error comes before queued records, as on Linux.
  */
 export async function receiveDatagram(
   ep: KernelSocketEndpoint,
@@ -144,7 +142,6 @@ export async function receiveDatagram(
       return { ...reply, payload: record.bytes, address: encodeWireSockAddr(record.source) }
     }
     if (ep.shutRd) return doneReply(0, 0, NET_RECV_STOP)
-    if (datagram.down) return doneReply(ENETDOWN)
     if (control.nonBlock) return doneReply(EAGAIN)
     const woke = await control.wait()
     if (woke !== EndpointWake.Changed) return woke

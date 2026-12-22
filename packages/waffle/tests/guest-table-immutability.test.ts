@@ -3,7 +3,7 @@ import { DeviceEndpoint } from "../core/descriptors.js"
 import { NodeKinds } from "../core/node-kinds.js"
 import { TtyDeviceKind } from "../core/filesystem.js"
 import { OpenAccess } from "../core/open-access.js"
-import { OwnerState, RevocationState } from "../core/shared-fs-cells.js"
+import { RevocationState } from "../core/shared-fs-cells.js"
 import { SyntheticKind, SyntheticName } from "../core/synthetic-names.js"
 import { PipeDirection } from "../core/slot-kind.js"
 import { GroupPlan } from "../memory/reservations.js"
@@ -79,7 +79,6 @@ const TABLES: Readonly<Record<string, object>> = {
   CachedStatKind,
   RemoteMethod,
   KernelRequestType,
-  OwnerState,
   RevocationState,
   IdentityCounter,
   LaneCancel,

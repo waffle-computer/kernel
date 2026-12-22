@@ -4,16 +4,10 @@ import {
   atomicsAdd,
   atomicsLoad,
   atomicsNotify,
-  typedArrayLength,
 } from "../proc/intrinsics/core.ts"
 import type { VfsIdentity } from "../vfs/runtime-bridge.js"
 import { claimBootstrap } from "./control/bootstrap-claim.ts"
-import {
-  OwnerState,
-  RevocationState,
-  REVOCATION_WORD,
-  SECTION_COUNT_WORD,
-} from "./shared-fs-cells.ts"
+import { RevocationState, REVOCATION_WORD, SECTION_COUNT_WORD } from "./shared-fs-cells.ts"
 
 // Must match vfs/transport/lane-layout.ts. Core imports only vfs types, never vfs runtime code.
 const LANE_WORD_STATE = 0
@@ -28,12 +22,6 @@ export function isRevoked(connection: VfsIdentity): boolean {
   ) {
     return true
   }
-  const states = new Int32ArrayConstructor(connection.ownerStates)
-  if (
-    connection.owner < typedArrayLength(states) &&
-    atomicsLoad(states, connection.owner) === OwnerState.REVOKED
-  )
-    return true
   for (let i = 0; i < connection.revocations.length; i++) {
     const revocation = new Int32ArrayConstructor(connection.revocations[i]!)
     if (atomicsLoad(revocation, REVOCATION_WORD) !== RevocationState.LIVE) return true

@@ -17,10 +17,10 @@ export const STAGE_FLUSH_THRESHOLD_BLOCKS = 64
 /** Strict upper bound (bytes) for direct DiskFS complete-file writes that skip staging records. */
 export const COMPLETE_FILE_DIRECT_MAX_BYTES = STAGE_FLUSH_THRESHOLD_BLOCKS * BLOCK_SIZE
 
-export const CompleteFilePublishKind = {
+export const CompleteFilePublishKind = Object.freeze({
   REPLACE_FILE: "replace-file",
   REPLACE_CONTENT: "replace-content",
-} as const
+} as const)
 
 type CompleteFilePublishKindValue =
   (typeof CompleteFilePublishKind)[keyof typeof CompleteFilePublishKind]

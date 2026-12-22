@@ -7,7 +7,7 @@ import { wakeVfsLaneLost } from "../vfs/runtime-bridge.js"
 import { collectGarbage } from "./collect-garbage.js"
 import { VfsEngine } from "../vfs/engine.js"
 import type { AuthorityRequest } from "../vfs/transport/authority-lane.js"
-import { DOORBELL_RECHECK_MS, VfsKernelDispatcher } from "../vfs/transport/kernel-dispatcher.js"
+import { VfsKernelDispatcher } from "../vfs/transport/kernel-dispatcher.js"
 import {
   AuthorityOpcode,
   DoorbellState,
@@ -100,7 +100,7 @@ function publishExit(ctrl: Int32Array, pid: number, incarnation: number): void {
 
 /** The dispatcher's default doorbell wait, able to publish once inside an arm. */
 function injectableDoorbell() {
-  const native = nativeLaneWordWait(DOORBELL_RECHECK_MS)
+  const native = nativeLaneWordWait(null)
   let next: ((ctrl: Int32Array) => void) | undefined
   const doorbellWait: LaneWordWait = (ctrl, index, value) => {
     const publish = next

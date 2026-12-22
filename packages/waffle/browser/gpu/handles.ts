@@ -9,12 +9,12 @@ import {
 
 export type ObjectKind = keyof typeof gpuObjectKinds
 /** Lifecycle state of one handle-table slot. */
-export const SlotKind = {
+export const SlotKind = Object.freeze({
   native: "native",
   exception: "exception",
   reserved: "reserved",
   released: "released",
-} as const
+} as const)
 export type ObjectValue =
   | { readonly kind: typeof SlotKind.native; readonly value: object }
   | { readonly kind: typeof SlotKind.exception; readonly message: string }

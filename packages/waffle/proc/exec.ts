@@ -36,10 +36,10 @@ const EXEC_COMPLETION_DIAGNOSTIC_AT = 12
 const EXEC_COMPLETION_CLEAR = 0
 export const EXEC_COMPLETION_BYTES = EXEC_COMPLETION_DIAGNOSTIC_AT + START_DIAGNOSTIC_BYTES
 export const EXEC_ACCESS_COMPLETION_BYTES = 8
-export const EXEC_ACCESS_CELL = { STATE: 0, RESULT: 1 } as const
+export const EXEC_ACCESS_CELL = Object.freeze({ STATE: 0, RESULT: 1 } as const)
 /** `EXEC_ACCESS_CELL.RESULT` of a request not yet answered. */
 export const EXEC_ACCESS_NO_RESULT = 0
-export const ExecAccessState = { PENDING: 0, DONE: 1, CANCELLED: 2 } as const
+export const ExecAccessState = Object.freeze({ PENDING: 0, DONE: 1, CANCELLED: 2 } as const)
 
 export function isValidExecAccessInput(path: string, cwd: string): boolean {
   if (!path || stringIncludes(path, "\0")) return false
