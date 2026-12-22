@@ -168,8 +168,9 @@ test("an actor cut off in its own event does nothing more, and its caller hears 
   let heard: unknown
   const { verdict } = await simulate(async (world) => {
     const page = world.spawn("page", program)
+    const cut = () => world.cut(page)
     await world
-      .call(page, "outlive", (exports) => exports.outlive(() => world.cut(page), effects))
+      .call(page, "outlive", (exports) => exports.outlive(cut, effects))
       .catch((error: unknown) => (heard = error))
     // Long enough for the timer, had it been set.
     await world.call(world.spawn("other", program), "sleep", (exports) => exports.sleep(5))
