@@ -134,10 +134,10 @@ async function fillFromStage(
 const ROOTED_REGISTRY = new WeakMap<RootedFilesystem, PublicRootedInternals>()
 const FILE_STAGE_REGISTRY = new WeakMap<FileStage, FileStageInternals>()
 
-const PublishSourceKind = {
+const PublishSourceKind = Object.freeze({
   BYTES: "bytes",
   STAGE: "stage",
-} as const
+} as const)
 
 export function getOwnedRootedInternals(
   handle: RootedFilesystem,

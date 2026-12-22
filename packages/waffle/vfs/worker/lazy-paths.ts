@@ -20,11 +20,11 @@ interface ActiveMaterialization {
   readonly abort: (reason: AbortReason) => void
 }
 
-const AbortReasonKind = {
+const AbortReasonKind = Object.freeze({
   CANCEL: "cancel",
   DISPOSED_REGISTRATION: "disposed-registration",
   MATERIALIZED: "materialized",
-} as const
+} as const)
 
 type AbortReason =
   | {

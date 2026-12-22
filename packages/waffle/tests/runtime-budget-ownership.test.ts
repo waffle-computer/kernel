@@ -682,7 +682,6 @@ test("an adopted root's control buffers stay charged while its embedder still ho
       identities:runtime.identities.buffer,
       allocator:identity.allocator,
       revocation:identity.revocations[0],
-      ownerStates:identity.ownerStates,
       lane:identity.sab,
     };
     const charged=()=>Object.entries(held).filter(([,buffer])=>{

@@ -2,7 +2,7 @@
 
 ## Processes and I/O
 
-- [Browser runtime](browser-runtime.md) covers pipe recovery, exec admission and network buffer growth.
+- [Browser runtime](browser-runtime.md) covers pipe recovery and exec admission.
 - [Continuation cancellation](continuation-subtree-cancellation.md) covers descendant processes.
 - [Endpoint slots](endpoint-slot-followups.md) tracks descriptor transfer and relay costs.
 - [FIFO inheritance](fifo-ends-across-processes.md) tracks Bash and mkfifo checks.

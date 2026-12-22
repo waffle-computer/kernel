@@ -3,6 +3,7 @@ import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import { OpfsExtentDisk, pageOpfsControl } from "../vfs/diskfs/opfs-disk.js"
 import { createPageOpfsIo, OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import { OPEN_INTENT_BYTES } from "../vfs/diskfs/format.js"
+import { LockRoot } from "../vfs/diskfs/lock-root.js"
 import { OpfsIoErrorCode } from "../vfs/diskfs/opfs-io-errors.js"
 import { OpfsIoWorkerEngine, type OpfsIoRequest } from "../vfs/diskfs/opfs-io-worker.js"
 import {
@@ -411,6 +412,7 @@ async function kernelVolume(reply: string, workspace: string) {
     spec,
     openSignal: new AbortController().signal,
     unlockDisk,
+    lockRoot: new LockRoot(),
     onHandoffWait: undefined,
   })
   return { opened, unlockDisk }

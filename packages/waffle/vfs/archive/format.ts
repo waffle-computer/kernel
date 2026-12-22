@@ -16,7 +16,7 @@ const DEFAULT_ARCHIVE_LIMITS: ArchiveLimits = Object.freeze({
   maxStoredBytes: 1n << 40n,
 })
 
-export const ArchiveFrameKind = {
+export const ArchiveFrameKind = Object.freeze({
   MANIFEST: 1,
   DIRECTORY: 2,
   FILE: 3,
@@ -27,7 +27,7 @@ export const ArchiveFrameKind = {
   HOLE: 8,
   FILE_END: 9,
   END: 10,
-} as const
+} as const)
 
 export type ArchiveFrameKindValue = (typeof ArchiveFrameKind)[keyof typeof ArchiveFrameKind]
 

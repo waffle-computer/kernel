@@ -9,7 +9,7 @@ export interface InstallRing extends PipeRing {
  * One ring in an `INSTALL_ENDPOINT` or `INSTALL_PIPE` request payload: process, ring slot, ring
  * incarnation, `RingFlag` bits and the UTF-8 lengths of the pipe and status ids, then both ids.
  */
-const RingLayout = {
+const RingLayout = Object.freeze({
   PID: 0,
   SLOT: 4,
   INCARNATION: 8,
@@ -18,12 +18,12 @@ const RingLayout = {
   STATUS_LENGTH: 20,
   DESC_LENGTH: 24,
   BYTES: 28,
-} as const
+} as const)
 
-const RingFlag = {
+const RingFlag = Object.freeze({
   /** `PipeRing.directoryWake`. */
   DIRECTORY_WAKE: 1,
-} as const
+} as const)
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()

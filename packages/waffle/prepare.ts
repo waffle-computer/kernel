@@ -25,8 +25,6 @@ const required = [
   "tooling/program/program-build-tools.ts",
   join(programToolsDestination, wasiCommandBundle),
   "dist/tooling/program/program-build-tools.js",
-  "dist/browser/net/network.wasm",
-  "dist/browser/net/network.buffer.js",
   "dist/core/index.js",
   "dist/core/memory-views.js",
   "dist/vfs/index.js",

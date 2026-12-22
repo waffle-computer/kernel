@@ -84,14 +84,14 @@ export const TtyDeviceKind = objectFreeze({
 })
 
 /** Linux's character device majors (Documentation/admin-guide/devices.txt). */
-const DeviceMajor = {
+const DeviceMajor = Object.freeze({
   /** Memory devices: null, zero, full, random, urandom. */
   MEM: 1,
   /** Alternate TTY devices: tty, console, ptmx. */
   TTY_ALT: 5,
   /** Unix98 PTY slaves, `/dev/pts/N`. */
   PTS: 136,
-} as const
+} as const)
 
 /** A device number in musl's `dev_t` layout, which libc's `major()` and `minor()` decode. */
 function makedev(major: number, minor: number): bigint {

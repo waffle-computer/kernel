@@ -22,13 +22,13 @@ const DOORBELL_RECHECK_MS = 250
 /** Yield a host task after this many consecutive immediate rescans so control messages run. */
 const IMMEDIATE_RESCAN_BUDGET = 16
 
-const WaitOutcome = {
+const WaitOutcome = Object.freeze({
   wake: "wake",
   tick: "tick",
   immediate: "immediate",
   park: "park",
   stop: "stop",
-} as const
+} as const)
 type WaitOutcome = (typeof WaitOutcome)[keyof typeof WaitOutcome]
 
 export interface DoorbellStats {
