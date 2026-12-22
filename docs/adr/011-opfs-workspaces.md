@@ -29,8 +29,12 @@ in two OPFS slots. A writer updates and flushes the inactive slot under a
 catalog lock. Readers take no lock. They check the checksums and select the
 newest valid sequence. A writer can make healthy slots look damaged to a reader
 it overlaps, so a reader that finds damage reads again under the lock before it
-reports it. A valid newer format stops an older reader from overwriting it.
-Imports stay in draft until the new volume has synced.
+reports it. WebKit can take the lock back from a suspended page. That page stops
+before its next write, but one it had already sent still lands. It replaces a
+whole slot, so it can overlap that second read, or undo a change that another
+page made meanwhile and was told is saved. A valid newer format stops an older
+reader from overwriting it. Imports stay in draft until the new volume has
+synced.
 
 ### Storage root
 

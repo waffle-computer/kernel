@@ -92,10 +92,11 @@ slots before modifying the catalog: a newer schema fails with `UNSUPPORTED_FORMA
 changes. For an active or deleting workspace, empty or malformed `meta` bytes fail closed with
 `CORRUPT_DISK` without modifying the catalog or deleting storage; only abandoned `draft` cleanup
 permits missing, zero, or torn `meta`. A workspace whose OPFS directory does not exist at all has
-nothing to protect, so `remove` only records its removal. A `meta` handle that a closed page's
-worker still holds fails `remove` with `STORAGE_HANDOFF_TIMEOUT` after the 20-second handoff budget,
-again before anything changes. Once authorized across both catalog slots, `remove` closes
-`meta`, deletes the volume's OPFS directory recursively, and records the
+nothing to protect, so `remove` only records its removal. If that is interrupted and a directory of
+that name appears, the next attempt deletes it only after the same check of its `meta`. A `meta`
+handle that a closed page's worker still holds fails `remove` with `STORAGE_HANDOFF_TIMEOUT` after
+the 20-second handoff budget, again before anything changes. Once authorized across both catalog
+slots, `remove` closes `meta`, deletes the volume's OPFS directory recursively, and records the
 terminal `deleted` tombstone in both slots.
 
 ## A first start that stops
@@ -609,9 +610,10 @@ whether another owner holds the workspace's lock right now, such as a runtime in
 page's own runtime. Sessions and exports the same workspaces API object holds do not count. Waffle
 reads this with `navigator.locks.query()`, and in Chromium a query evicts every page of the origin
 that holds a Web Lock from the back/forward cache. That is why a plain `list()` or `inspect()` never
-touches Web Locks, and an empty catalog or a missing id never queries even when asked. A denied
-query fails with `EACCES`, any other failure with `EIO`. The answer is a snapshot for display: the
-owner may let go a moment later, and `open()` with its `EBUSY` decides who owns the workspace.
+queries them, and an empty catalog or a missing id never queries even when asked. A plain read takes
+the catalog's own lock only when the catalog looks damaged, to read it once more. A denied query
+fails with `EACCES`, any other failure with `EIO`. The answer is a snapshot for display: the owner
+may let go a moment later, and `open()` with its `EBUSY` decides who owns the workspace.
 
 ## App metadata
 

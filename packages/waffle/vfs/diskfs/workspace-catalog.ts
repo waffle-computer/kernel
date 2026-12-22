@@ -471,7 +471,8 @@ export async function withOriginCatalogLock<T>(
 /**
  * Read the catalog without its lock. Another page can write between the reads of this one and make
  * a healthy catalog look damaged, most easily while it makes the first one. So damage counts only
- * once a second read, which holds the lock and which no writer can overlap, finds it too.
+ * once a second read, which holds the lock, finds it too. Only a write that was already sent when
+ * its page lost the lock can still overlap that read.
  */
 async function readCatalogSnapshot(
   storage: Pick<OpfsCatalogStorage, "readSlots" | "withCatalogLock">,
@@ -485,7 +486,10 @@ async function readCatalogSnapshot(
   return storage.withCatalogLock(read)
 }
 
-/** `writer` for as long as the lock is held: without it, a write could undo another page's. */
+/**
+ * `writer` for as long as the page knows that it holds the lock. A write it sent before it learned of
+ * the loss still lands. It replaces a whole slot, so it can undo a change another page was told is saved.
+ */
 function whileHeld(writer: OpfsCatalogWriter, assertHeld: AssertLockHeld): OpfsCatalogWriter {
   return {
     flushSlot: (slot, expectedBytes) => writer.flushSlot(slot, expectedBytes),

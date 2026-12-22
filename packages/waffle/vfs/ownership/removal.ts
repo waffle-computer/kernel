@@ -64,12 +64,15 @@ export interface RemovalResult {
  * 2. If not yet durably authorized (`active`, `draft`, or `{ deleting, authorized: false }`):
  *    acquire exclusive `meta` SAH, verify v1 format (refusing `UNSUPPORTED_FORMAT` untouched),
  *    then while STILL holding `meta` SAH write `{ deleting, authorized: false }` (if needed)
- *    and `{ deleting, authorized: true }`, then stop the worker holding `meta` SAH. A volume without
- *    a directory has nothing to protect or remove, so its row takes the same steps without `meta`.
+ *    and `{ deleting, authorized: true }`, then stop the worker holding `meta` SAH.
  * 3. With that worker's exit proven and `workspace` Web Lock still held, remove the OPFS volume directory
  *    idempotently (`NotFoundError` = ok).
  * 4. Write `{ deleted }` to both catalog slots so both durably agree `deleted` and retain the ID
  *    anchor permanently.
+ *
+ * A volume without a directory is never authorized, so a removal that stops before step 4 checks
+ * `meta` again when it resumes. A row already `deleted` needs only its second slot: its files are gone,
+ * and nobody checked a directory that has that name since.
  *
  * `signal` ends every wait up to the first `deleting` write, so an aborted removal changed nothing.
  * A removal that has written it ignores the signal and finishes.
@@ -81,37 +84,43 @@ async function removeWorkspaceLocked(
 ): Promise<RemovalResult> {
   const entry = await ops.readDurableEntry(id, signal)
   if (!entry) throw new VfsErrnoError(Errno.ENOENT, `Workspace ${id} not found`)
-  if (entry.row.state === CatalogRowState.DELETED && entry.bothSlotsDeleted) {
-    return { volumeId: id, state: CatalogRowState.DELETED, resumedFromDeleting: false }
+  const { row, bothSlotsDeleted } = entry
+  if (row.state === CatalogRowState.DELETED) {
+    if (!bothSlotsDeleted) await ops.writeDeleted(id)
+    return { volumeId: id, state: CatalogRowState.DELETED, resumedFromDeleting: !bothSlotsDeleted }
   }
-  const { row } = entry
-  const resumedFromDeleting =
-    row.state === CatalogRowState.DELETING || row.state === CatalogRowState.DELETED
-  const alreadyAuthorized =
+
+  const resumedFromDeleting = row.state === CatalogRowState.DELETING
+  const authorized =
     (row.state === CatalogRowState.DELETING && row.authorized) ||
-    row.state === CatalogRowState.DELETED
+    (await authorizeRemoval(id, row, ops, signal))
+  if (authorized) await ops.removeVolumeDirectory(id)
 
-  let hasDirectory = true
-  if (!alreadyAuthorized) {
-    const releaseMeta = await ops.authorizePhysicalMeta(id, {
-      allowUnformatted: row.state === CatalogRowState.DRAFT,
-      ...(signal ? { signal } : {}),
-    })
-    hasDirectory = releaseMeta !== undefined
-    try {
-      if (row.state !== CatalogRowState.DELETING) await ops.writeDeleting(id, false, signal)
-      await ops.writeDeleting(id, true)
-    } finally {
-      await releaseMeta?.()
-    }
-  }
-
-  if (hasDirectory) await ops.removeVolumeDirectory(id)
-
-  if (row.state !== CatalogRowState.DELETED) await ops.writeDeleted(id)
+  await ops.writeDeleted(id)
   await ops.writeDeleted(id)
 
   return { volumeId: id, state: CatalogRowState.DELETED, resumedFromDeleting }
+}
+
+/** Step 2. Answers false for a volume without a directory: its files must not be deleted by name. */
+async function authorizeRemoval(
+  id: WorkspaceId,
+  row: CatalogRow,
+  ops: WorkspaceRemovalOps,
+  signal: AbortSignal | undefined,
+): Promise<boolean> {
+  const releaseMeta = await ops.authorizePhysicalMeta(id, {
+    allowUnformatted: row.state === CatalogRowState.DRAFT,
+    ...(signal ? { signal } : {}),
+  })
+  try {
+    if (row.state !== CatalogRowState.DELETING) await ops.writeDeleting(id, false, signal)
+    if (!releaseMeta) return false
+    await ops.writeDeleting(id, true)
+    return true
+  } finally {
+    await releaseMeta?.()
+  }
 }
 
 /**

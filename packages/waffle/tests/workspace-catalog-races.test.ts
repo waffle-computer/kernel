@@ -87,6 +87,27 @@ function tearCatalog(): void {
   dir.setFile(workspaceCatalogSlotName(1), TORN)
 }
 
+/** Start `read` while another page holds the catalog lock, until it waits for that lock. */
+async function readBehindWriter<T>(read: () => Promise<T>) {
+  const done = Promise.withResolvers<void>()
+  const writer = storage.locks.request(WORKSPACE_CATALOG_LOCK_NAME, () => done.promise)
+  const release = () => {
+    done.resolve()
+    return writer
+  }
+  const reading = read()
+  void reading.catch(() => {})
+  try {
+    // A read that answers without the lock ends the wait too, and fails the check below.
+    await Promise.race([storage.locks.whenQueued(WORKSPACE_CATALOG_LOCK_NAME), reading])
+    expect(storage.locks.queued(WORKSPACE_CATALOG_LOCK_NAME)).toHaveLength(1)
+  } catch (error) {
+    await release()
+    throw error
+  }
+  return { reading, release }
+}
+
 for (const { name, read } of readers) {
   test(`${name} beside the first create of another page finds its workspace`, async () => {
     storage.opfs.addDirectory(WORKSPACE_CATALOG_DIR)
@@ -100,17 +121,8 @@ for (const { name, read } of readers) {
 
   test(`${name} reports damage once it holds the catalog lock`, async () => {
     tearCatalog()
-    const release = Promise.withResolvers<void>()
-    const writer = storage.locks.request(WORKSPACE_CATALOG_LOCK_NAME, () => release.promise)
-    let settled = false
-    const reading = read().finally(() => {
-      settled = true
-    })
-    void reading.catch(() => {})
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(settled).toBe(false)
-    release.resolve()
-    await writer
+    const { reading, release } = await readBehindWriter(read)
+    await release()
     await expect(reading).rejects.toBeInstanceOf(CorruptDiskError)
   })
 
@@ -126,16 +138,11 @@ for (const { name, read } of readers) {
 test("a start whose site was cleared while it confirmed damage loses its storage", async () => {
   tearCatalog()
   const admit = admitOnly(await navigator.storage.getDirectory())
-  const release = Promise.withResolvers<void>()
-  const writer = storage.locks.request(WORKSPACE_CATALOG_LOCK_NAME, () => release.promise)
-  const reading = readCatalogEntry(PUBLISHED.id, admit)
-  void reading.catch(() => {})
-  while (lockRequests() < 2) await Bun.sleep(0)
+  const { reading, release } = await readBehindWriter(() => readCatalogEntry(PUBLISHED.id, admit))
   storage.opfs.clearBucket()
   // A page opened since is making its first catalog, under a lock this start cannot see.
   tearCatalog()
-  release.resolve()
-  await writer
+  await release()
   await expect(reading).rejects.toBeInstanceOf(VfsOwnerLostError)
 })
 
@@ -193,6 +200,47 @@ test("remove() finishes for a published workspace without a directory, and delet
   expect((await readCatalogRow(id))?.state).toBe(CatalogRowState.DELETED)
   expect(disks.peekDirectory(id)?.peekFile(DISKFS_OPFS_META)).toEqual(TORN)
 })
+
+const REMOVAL_STOPS = [
+  { last: "the deleting row", writes: 1, state: CatalogRowState.DELETING },
+  { last: "the first deleted row", writes: 2, state: CatalogRowState.DELETED },
+  { last: "the second deleted row", writes: 3, state: CatalogRowState.DELETED },
+] as const
+
+for (const { last, writes, state } of REMOVAL_STOPS) {
+  test(`a removal without a directory that stopped after ${last} never deletes a later one`, async () => {
+    const { id } = await createOpfsWorkspacesApi().create({ name: "lost" })
+    const disks = storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)!
+    await disks.removeEntry(id, { recursive: true })
+    const base = createBrowserCatalogStorage()
+    let written = 0
+    const stopping = (writer: OpfsCatalogWriter): OpfsCatalogWriter => ({
+      flushSlot: (slot, expectedBytes) => writer.flushSlot(slot, expectedBytes),
+      async writeSlot(slot, bytes) {
+        await writer.writeSlot(slot, bytes)
+        if (++written === writes) throw new Error("The page stopped")
+      },
+    })
+    const stopped = createOpfsWorkspacesApi({
+      catalogStorage: {
+        ...base,
+        withWriter: (run, signal) => base.withWriter((writer) => run(stopping(writer)), signal),
+      },
+    })
+    await expect(stopped.remove(id)).rejects.toThrow("The page stopped")
+    expect((await readCatalogRow(id))?.state).toBe(state)
+    disks.addDirectory(id)
+    disks.peekDirectory(id)!.setFile(DISKFS_OPFS_META, TORN)
+
+    const resumed = createOpfsWorkspacesApi().remove(id)
+    // Only a removal that recorded nothing as deleted looks at the directory, and refuses it.
+    if (state === CatalogRowState.DELETING)
+      await expect(resumed).rejects.toBeInstanceOf(CorruptDiskError)
+    else await resumed
+    expect((await readCatalogRow(id))?.state).toBe(state)
+    expect(disks.peekDirectory(id)?.peekFile(DISKFS_OPFS_META)).toEqual(TORN)
+  })
+}
 
 test("remove() keeps a published workspace that has files but no meta", async () => {
   const api = createOpfsWorkspacesApi()

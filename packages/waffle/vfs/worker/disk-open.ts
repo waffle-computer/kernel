@@ -97,10 +97,12 @@ async function diskTarget(
  * recheck or failed publication recovery releases the lock. `onLockWait` runs once if the mount
  * has to wait for another owner to release the lock.
  *
- * Every catalog read also refuses a mount from before a clear of the site's data, by the root in
- * `lockRoot`. Under the lock that keeps it off the new files. Before, it keeps the mount from taking
- * a catalog that a new page is just making for a damaged one: the two may not share the catalog lock.
- * Without `lockRoot`, as for a volume that takes its lock again, only the volume's `OPEN` refuses.
+ * The kernel's own catalog reads also refuse a mount from before a clear of the site's data, by the
+ * root in `lockRoot`. Under the lock that keeps the mount off the new files. Before, it keeps it from
+ * taking a catalog that a new page is just making for a damaged one: the two may not share the
+ * catalog lock. Without `lockRoot`, as for a volume that takes its lock again, only the volume's
+ * `OPEN` refuses. The page's read for `completePublication` has no root to compare. A clear right then
+ * fails the mount with `ENOENT` or `EIO`, which does not say that the page needs a reload.
  */
 export async function lockEligibleDisk(
   workspace: string,

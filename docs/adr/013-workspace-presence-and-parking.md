@@ -230,6 +230,9 @@ has to close its files before a new page writes anything.
   - Holding the workspace lock, the kernel reads the catalog again through the present root and
     compares that root first. If it is another one, the kernel opens nothing, lets the lock go and
     reports `storage-lost`, before its page leads. The next start in that queue does the same.
+  - One catalog read has no root to compare. For a workspace from the catalog, the page makes sure that
+    the workspace is fully published while the kernel holds the lock. A clear right then ends the start
+    with `ENOENT` or `EIO`, not with a request to reload. Nothing is opened, and a reload helps.
   - `OPEN` carries the noted root to the I/O Worker, which compares it with the root it is about to use.
     Every handle the volume ever holds is found through that one root, so a clear can fall before or
     after the comparison, but not between the root that was compared and the root that is used. A clear
