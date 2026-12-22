@@ -404,6 +404,22 @@ test("a place that could be read after all is not given up when the file ends th
   expect(how).toBe(FINISHED)
 })
 
+test("the last save before the file is given up does not wait for the browser, which may wait for the page", async () => {
+  const file = new EndingFile(new MemoryFile())
+  file.isCurrent = () => new Promise(() => {})
+  const how = run(file, function* ({ store, w }) {
+    put(store, "/a", 1)
+    // Now it is time to ask about the file again.
+    Bun.sleepSync(1001)
+    const want = store.askSync()
+    letGo(w)
+    while (fileState(w) !== FileState.CLOSED) yield
+    expect(w[Head.SYNC_DONE]).toBe(want)
+    expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+  })
+  expect(await Promise.race([how, Bun.sleep(2000).then(() => "it waits")])).toBe(FINISHED)
+})
+
 test("a volume that was let go is taken back, with what programs did meanwhile", async () => {
   const file = new EndingFile(new MemoryFile())
   const how = await run(file, function* (system) {

@@ -118,11 +118,15 @@ class DiskLoop {
     if (!(await file.isCurrent()) && !file.isLost) throw new MountOver(FileState.CLEARED, "the site's data was cleared")
   }
 
-  /** Save and answer. When it is time to ask about the file, that happens while the disk is at work, and the answer comes after it. */
-  private async commit(): Promise<void> {
+  /**
+   * Save and answer. When it is time to ask about the file, that happens while the disk is at work, and the answer comes after it.
+   * Not when the file is given up: a page that is left waits for this answer, and WebKit answers a Worker only while its page
+   * is not busy.
+   */
+  private async commit(isLast = false): Promise<void> {
     const { w, disk, file } = this.job
     const want = Atomics.load(w, Head.SYNC_WANT)
-    const asking = performance.now() - this.askedAt < ASK_EVERY_MS ? undefined : this.ask()
+    const asking = isLast || performance.now() - this.askedAt < ASK_EVERY_MS ? undefined : this.ask()
     // If saving throws, that is the error that counts.
     asking?.catch(() => undefined)
     disk.save()
@@ -138,7 +142,7 @@ class DiskLoop {
   /** Save, close the file, and wait until somebody wants it back. Then go on, but only if it is as it was. */
   private async letGo(): Promise<void> {
     const { w, file, giveLockBack, takeLock } = this.job
-    await this.commit()
+    await this.commit(true)
     if (file.isLost) return
     file.close()
     await giveLockBack()
