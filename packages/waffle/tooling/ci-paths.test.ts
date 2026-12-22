@@ -1300,7 +1300,7 @@ const packers = [
   "packages/waffle/scripts/packed-source/constants.ts",
 ]
 
-test("one job packs the runtime and every other job checks that archive", () => {
+test("one job packs the published runtime and the jobs that check it share that archive", () => {
   const packs = Object.entries(jobs).flatMap(([name, job]) => {
     const steps = record(job).steps
     if (!Array.isArray(steps)) return []
@@ -1339,7 +1339,7 @@ test("one job packs the runtime and every other job checks that archive", () => 
   }
 })
 
-test("every check that installs the package takes the shared archive", () => {
+test("checks of the published package take the shared archive, and two others pack the source", () => {
   const source = (path: string) =>
     readFileSync(join(repositoryRoot, "packages/waffle", path), "utf8")
   for (const path of [
@@ -1350,6 +1350,12 @@ test("every check that installs the package takes the shared archive", () => {
   ])
     expect(source(path), path).toContain("await runtimeArchive(")
   expect(source("tooling/test-wasi-libc.ts")).toContain('"tests/node-host/conformance.ts"')
+  // These test the build tools and the relay, not the rewrite, so they pack Git source.
+  for (const path of [
+    "tests/program-build-tools.test.ts",
+    "../waffle-relay/scripts/install-check.ts",
+  ])
+    expect(source(path), path).toContain('"pm", "pack", "--ignore-scripts"')
 })
 
 test("a change to the packer runs every job that installs the package", () => {

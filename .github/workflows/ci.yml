@@ -891,8 +891,11 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-bun-pm-v2-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'site/bun.lock') }}
       - name: Install the packing dependencies
         run: bun install --frozen-lockfile --ignore-scripts
-      # Every check of the installed package uses this one archive. When packing fails, those jobs
-      # still run their other checks, then fail where they download it.
+      # The checks of the published package share this one archive. When packing fails, those jobs
+      # still run their other checks, then fail where they download it. Two Core checks pack the
+      # repository's source themselves on purpose, because they do not test the rewrite:
+      # program-build-tools.test.ts checks the build tools, and the relay's install-check.ts checks
+      # that the relay installs next to a runtime.
       - name: Pack the runtime archive
         id: pack
         continue-on-error: true

@@ -291,12 +291,14 @@ it so an app's bundler can drop more:
   declared, `const Op = Object.freeze({ ... })`, and holds only plain names with constant values. It
   may spread another such table. Any other table stays as it is in Git. `as const` freezes nothing.
   A read that would run before its table exists now gives the value instead of throwing.
-- **Unused tables.** An `Object.freeze` call is marked removable when running it can have no effect
-  and cannot throw.
+- **Unused tables.** An `Object.freeze` call that is the whole initializer of a module-level `const`
+  is marked removable when running it can have no effect and cannot throw.
 
-A constant keeps being read when its import loads a module listed in `sideEffects`, because
-compilers drop an import that nothing reads. Packing prints what it left and why. To make a table
-eligible, freeze it.
+A constant keeps being read when its import might do more than define exports, because compilers drop
+an import that nothing reads. That is so when the import loads a module that is listed in
+`sideEffects`, that uses `import()` or `await` outside a function, or that is not in the package. It
+also keeps being read in syntax the rewrite does not know. Packing prints what it left and why. To
+make a table eligible, freeze it.
 
 The rewrite never adds or removes a line or changes a name, so a stack trace from the packaged
 TypeScript shows the names and lines of the repository at that release's tag. Only columns move.
@@ -304,6 +306,7 @@ TypeScript shows the names and lines of the repository at that release's tag. On
 Packing fails when:
 
 - the rewritten source does not type-check;
+- `sideEffects` has a pattern, such as `./core/*.ts`, that could cover a shipped file. List each file;
 - a shipped module does more with the global `Object` than read or call `Object.name`, writes a
   member called `freeze`, or spells `Object` or `freeze` in a string. A frozen table is constant
   only while `Object.freeze` is the built-in one.

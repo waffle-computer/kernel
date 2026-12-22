@@ -76,6 +76,30 @@ interface Manifest {
   readonly sideEffects: readonly string[]
 }
 
+const PATTERN = /[*?[\]{}!()]/
+
+/**
+ * The files `sideEffects` lists. Only a plain `./path` is understood. Bundlers match anything else
+ * as a pattern, so one that could cover a shipped file fails the pack.
+ */
+function effectfulPaths({ sideEffects }: Manifest, shipped: readonly string[]): string[] {
+  return sideEffects.map((entry) => {
+    const path = entry.replace(/^\.\//, "")
+    const start = path.search(PATTERN)
+    if (entry !== path && start < 0) return path
+    const fixed = entry === path ? "" : path.slice(0, start)
+    if (shipped.some((file) => file.startsWith(fixed)))
+      throw new Error(`sideEffects has the pattern ${entry}. List each file as ./path instead`)
+    return path
+  })
+}
+
+/** Every line ending the parser knows, so U+2028 and U+2029 count too. */
+const LINE_ENDING = /\r\n|[\n\r\u2028\u2029]/g
+
+/** The line endings in some source, in order. */
+export const lineEndings = (code: string): string[] => code.match(LINE_ENDING) ?? []
+
 export function openPackage(root: string, options: ts.CompilerOptions): PackageProgram {
   const paths = listFiles(root).toSorted()
   const sources = paths.filter(isSource)
@@ -94,7 +118,7 @@ export function openPackage(root: string, options: ts.CompilerOptions): PackageP
     files: sources.map(file),
     rewritten: sources.filter(isRewritten).map(file),
     scripts: paths.filter(isScript).map((path) => parseScript(root, path)),
-    effectful: new Set(manifest.sideEffects.map((path) => path.replace(/^\.\//, ""))),
+    effectful: new Set(effectfulPaths(manifest, paths)),
     path: (source) => relative(root, source.fileName).replaceAll("\\", "/"),
   }
 }
@@ -109,7 +133,7 @@ export function applyEdits(code: string, edits: readonly TextEdit[], label: stri
     from = edit.end
   }
   next += code.slice(from)
-  if (next.split("\n").length !== code.split("\n").length)
+  if (lineEndings(next).length !== lineEndings(code).length)
     throw new Error(`${label}: an edit changed the number of lines`)
   return next
 }

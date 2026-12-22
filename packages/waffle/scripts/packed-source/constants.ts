@@ -1,7 +1,7 @@
 import ts from "typescript-api"
 import type { ModuleGraph } from "./modules.ts"
 import type { Names } from "./names.ts"
-import type { PackageProgram, TextEdit } from "./program.ts"
+import { lineEndings, type PackageProgram, type TextEdit } from "./program.ts"
 import { isModuleConst, isWritten, unwrap, wrapped } from "./syntax.ts"
 import { type Table, TableDoubt } from "./tables.ts"
 
@@ -12,7 +12,8 @@ export const UseDoubt = {
   effectful: "loading the table's module has an effect",
   type: "the member's type is not the value's own type",
   statement: "it starts a statement, where a parenthesis would join the line above",
-  position: "the syntax needs a name there",
+  position: "it is not in one of the places where a value always means the same as the read",
+  file: "a bundler would take the string for a file to load",
   sign: "a negative number cannot follow `-` or be the left operand of `**`",
 } as const
 export type UseDoubt = (typeof UseDoubt)[keyof typeof UseDoubt]
@@ -174,12 +175,18 @@ export function createConstants(
   return { evaluate, member, doubt }
 }
 
+/** JSON leaves U+2028 and U+2029 as they are, and the parser counts both as line endings. */
+const quoted = (value: string | number | boolean): string =>
+  JSON.stringify(value).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029")
+
 /** TypeScript that has the value and exactly the type the member had. */
 function literalText(checker: ts.TypeChecker, access: ts.Expression, value: Constant) {
-  const text = typeof value === "bigint" ? `${value}n` : JSON.stringify(value)
+  const text = typeof value === "bigint" ? `${value}n` : quoted(value)
   if (typeof value === "number" && (!Number.isFinite(value) || Object.is(value, -0)))
     return undefined
   const type = checker.getTypeAtLocation(access)
+  // An enum member's type is not the type of its value.
+  if (type.flags & ts.TypeFlags.EnumLike) return undefined
   const isOwnType =
     checker.typeToString(type) === text || (type.isLiteral() && type.value === value)
   if (isOwnType) return `(${text} as const)`
@@ -197,10 +204,48 @@ function startsStatement(node: ts.Node): boolean {
   return true
 }
 
-const needsName = (node: ts.Node): boolean =>
-  ts.isEnumMember(node.parent) ||
-  ts.isExpressionWithTypeArguments(node.parent) ||
-  ts.isExportAssignment(node.parent)
+/** Syntax that only uses the value of an expression directly inside it. */
+const VALUE_PARENTS: ReadonlySet<ts.SyntaxKind> = new Set([
+  ts.SyntaxKind.ArrayLiteralExpression,
+  ts.SyntaxKind.ArrowFunction,
+  ts.SyntaxKind.BinaryExpression,
+  ts.SyntaxKind.BindingElement,
+  ts.SyntaxKind.CaseClause,
+  ts.SyntaxKind.Parameter,
+  ts.SyntaxKind.PrefixUnaryExpression,
+  ts.SyntaxKind.PropertyAssignment,
+  ts.SyntaxKind.PropertyDeclaration,
+  ts.SyntaxKind.ReturnStatement,
+  ts.SyntaxKind.TemplateSpan,
+  ts.SyntaxKind.VariableDeclaration,
+])
+
+/** Whether a value can stand here with the same meaning. Any syntax not listed says no. */
+function takesValue(node: ts.Expression): boolean {
+  const value = wrapped(node)
+  const { parent } = value
+  // A class member needs a name in its brackets for its type to have the member.
+  if (ts.isComputedPropertyName(parent)) return ts.isPropertyAssignment(parent.parent)
+  if (ts.isCallExpression(parent) || ts.isNewExpression(parent)) return parent.expression !== value
+  if (ts.isConditionalExpression(parent)) return parent.condition !== value
+  if (ts.isElementAccessExpression(parent)) return parent.argumentExpression === value
+  return VALUE_PARENTS.has(parent.kind)
+}
+
+/** An enum member with a literal initializer has another type than one that is worked out. */
+const isInEnum = (node: ts.Node): boolean => ts.findAncestor(node, ts.isEnumMember) !== undefined
+
+/**
+ * Whether a string might name a file for a bundler, as in `import(T.a)` or
+ * `new URL(T.a, import.meta.url)`. Bundlers follow a literal there and leave a read alone.
+ */
+function mayNameFile(node: ts.Node): boolean {
+  for (let current = node.parent; !ts.isStatement(current); current = current.parent) {
+    const isCall = ts.isCallExpression(current) || ts.isNewExpression(current)
+    if (isCall && /\b(import|require)\b/.test(current.getText())) return true
+  }
+  return false
+}
 
 const isNegative = (value: Constant): boolean =>
   (typeof value === "number" || typeof value === "bigint") && value < 0
@@ -240,9 +285,9 @@ export function constantEdits(
     const value = constants.evaluate(node)
     if (value === undefined) return UseDoubt.member
     // Compilers drop an import nothing reads, and the effects of every module it loads go too.
-    const module = graph.importedBy(unwrap(node.expression))
-    if (module && graph.hasEffects(module)) return UseDoubt.effectful
-    if (needsName(node)) return UseDoubt.position
+    if (graph.importedFrom(unwrap(node.expression))?.hasEffects) return UseDoubt.effectful
+    if (!takesValue(node) || isInEnum(node)) return UseDoubt.position
+    if (typeof value === "string" && mayNameFile(node)) return UseDoubt.file
     if (isNegative(value) && refusesSign(node)) return UseDoubt.sign
     if (startsStatement(node)) return UseDoubt.statement
     return literalText(checker, node, value) ?? UseDoubt.type
@@ -256,7 +301,7 @@ export function constantEdits(
       left.push({ file: path(file), name, reason: text as UseDoubt })
       return
     }
-    const lines = "\n".repeat(file.text.slice(start, node.end).split("\n").length - 1)
+    const lines = lineEndings(file.text.slice(start, node.end)).join("")
     replaced.add(node)
     edits.push({ start, end: node.end, text: `${text.slice(0, -1)}${lines})` })
   }

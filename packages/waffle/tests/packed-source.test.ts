@@ -203,10 +203,49 @@ export const read = () => [T.n ** 2, (T.n) ** 2, T.p ** 2, 2 ** T.n, -T.n, 1 - T
 `,
   })
   const text = read("core/power.ts")
-  expect(leftReasons(report)).toEqual([UseDoubt.sign, UseDoubt.sign, UseDoubt.sign])
+  expect(leftReasons(report)).toEqual([
+    UseDoubt.sign,
+    UseDoubt.sign,
+    UseDoubt.sign,
+    UseDoubt.position,
+  ])
   const { outputText } = ts.transpileModule(text, { compilerOptions: options })
   const values = new Function(`${outputText.replace("export const read =", "return")}`)()()
   expect(values).toEqual([16, 16, 9, 0.0625, 4, 5, "3"])
+})
+
+test("a constant is written in only where a value means the same as the read", () => {
+  const { read, report } = rewrite({
+    "core/places.ts": `const T = Object.freeze({ key: "key", n: 1 } as const)
+export enum E { A = T.n | 2 }
+export class Named { [T.key]() { return T.n } }
+export interface Shape { [T.key]: number }
+export const chosen = T.n ? { [T.key]: T.n } : { get [T.key]() { return 2 } }
+export const size = T.key.length
+export default T.n
+`,
+  })
+  expect(read("core/places.ts")).toContain("[T.key]() { return (1 as const) }")
+  expect(read("core/places.ts")).toContain(
+    'T.n ? { [("key" as const)]: (1 as const) } : { get [T.key]',
+  )
+  expect(report.constants.written).toBe(3)
+  expect(new Set(leftReasons(report))).toEqual(new Set([UseDoubt.position]))
+  expect(report.constants.left).toHaveLength(7)
+})
+
+test("a string a bundler could take for a file stays a read", () => {
+  const { read, report } = rewrite({
+    "core/files.ts": `const File = Object.freeze({ mod: "./other.js", kind: "module" } as const)
+export const load = () => import(File.mod)
+export const parts = () => import(\`./\${File.mod}\`)
+export const url = () => new URL(File.mod, import.meta.url)
+export const kind = () => String(File.kind)
+`,
+    "core/other.ts": "export {}\n",
+  })
+  expect(read("core/files.ts")).toContain('String(("module" as const))')
+  expect(leftReasons(report)).toEqual([UseDoubt.file, UseDoubt.file, UseDoubt.file])
 })
 
 test("a value a type claims but the source does not prove stays a read", () => {
@@ -258,6 +297,88 @@ export const result = [Op.RETIRE, log.length]
   ])
   expect(leftReasons(rewrite(files, ["./core/mid.ts"]).report)).toEqual([UseDoubt.effectful])
   expect(rewrite(files).read("core/main.ts")).toContain("[(7 as const), log.length]")
+})
+
+const LOG = "export const log: string[] = []\n"
+const INSTALL = 'import { log } from "./log.js"\nlog.push("loaded")\n'
+const READ_AND_COUNT = `import { log } from "./log.js"
+export const result = [T.A, log.length]
+`
+
+test("a sideEffects pattern that could cover a shipped file stops the rewrite", () => {
+  const files = {
+    "core/log.ts": LOG,
+    "core/op.ts": "export const T = Object.freeze({ A: 7 })\n",
+    "core/install/mid.ts": `import { log } from "../log.js"
+log.push("loaded")
+export { T as default } from "../op.js"
+`,
+    "core/main.ts": `import T from "./install/mid.js"\n${READ_AND_COUNT}`,
+  }
+  for (const pattern of ["./core/install/**", "./core/{op,log}.ts", "**/mid.ts", "mid.ts"])
+    expect(() => rewrite(files, [pattern])).toThrow(`sideEffects has the pattern ${pattern}`)
+  expect(() => rewrite(files, ["./tests/**"])).not.toThrow()
+})
+
+test("a constant from a sideEffects path below a directory keeps its import", async () => {
+  const files = {
+    "core/log.ts": LOG,
+    "core/op.ts": "export const T = Object.freeze({ A: 7 })\n",
+    "core/install/mid.ts": `import { log } from "../log.js"
+log.push("loaded")
+export { T as default } from "../op.js"
+`,
+    "core/main.ts": `import T from "./install/mid.js"\n${READ_AND_COUNT}`,
+  }
+  const { before, after } = await results(files, ["./core/install/mid.ts"])
+  expect([before, after]).toEqual([
+    [7, 1],
+    [7, 1],
+  ])
+})
+
+test.each([
+  ["awaits an import", 'await import("./install.js")'],
+  ["imports in a class", 'class Load { static done = import("./install.js") }\nawait Load.done'],
+  ["imports in a function it calls", '\nawait (async () => { await import("./install.js") })()'],
+])("a module that %s while it loads keeps its own import", async (_name, load) => {
+  const files = {
+    "core/log.ts": LOG,
+    "core/install.ts": INSTALL,
+    "core/op.ts": `${load}\nexport const T = Object.freeze({ A: 1 })\n`,
+    "core/below.ts": 'export { T } from "./op.js"\n',
+  }
+  for (const from of ["op", "below"]) {
+    const main = `import { T } from "./${from}.js"\n${READ_AND_COUNT}`
+    const { before, after } = await results({ ...files, "core/main.ts": main }, [
+      "./core/install.ts",
+    ])
+    expect([before, after]).toEqual([
+      [1, 1],
+      [1, 1],
+    ])
+  }
+})
+
+test("a module that loads one from outside the package keeps its own import", () => {
+  const files = {
+    "core/outside.ts": '// @ts-expect-error It is not installed.\nimport "elsewhere"\nexport {}\n',
+    "core/op.ts": `import "./outside.js"\n${table}`,
+    "core/use.ts": 'import { Op } from "./op.js"\nexport const read = () => Op.RETIRE\n',
+  }
+  expect(leftReasons(rewrite(files).report)).toEqual([UseDoubt.effectful])
+})
+
+test("an enum member keeps its type", () => {
+  const { read, report } = rewrite({
+    "core/typed.ts": `export enum E { A = "a", B = "b" }
+export enum One { A = 1 }
+const Table = Object.freeze({ a: "a" as E.A, one: 1 as One })
+export const typed = [Table.a, Table.one] as const
+`,
+  })
+  expect(read("core/typed.ts")).toContain("[Table.a, Table.one] as const")
+  expect(leftReasons(report)).toEqual([UseDoubt.type, UseDoubt.type])
 })
 
 test.each([
@@ -344,6 +465,34 @@ export const result = trace()
   )
 })
 
+test("line separators in a value never add a line", async () => {
+  const files = {
+    "core/main.ts": `const S = Object.freeze({ sep: "\\u2028\\u2029" })
+export const s = S\u2028.sep
+function fail() { throw new Error("here") }
+const trace = () => { try { fail() } catch (error) { return (error as Error).stack } }
+export const result = [s, /main\\.ts:(\\d+)/.exec(String(trace()))![1]]
+`,
+  }
+  const { before, after, read } = await results(files)
+  expect(after).toEqual(before)
+  expect(read("core/main.ts")).toContain('("\\u2028\\u2029" as const\u2028)')
+})
+
+test.each([
+  ["a method of the frozen object", "Object.freeze({ run() { calls++ } }).run()"],
+  ["a function in the frozen array", "Object.freeze([() => calls++])[0]!()"],
+  ["a getter that a pattern reads", null],
+])("a call that runs %s is not marked", async (_name, call) => {
+  const unused = call
+    ? `const unused = ${call}`
+    : "const { unused } = Object.freeze({ get unused() { return calls++ } })"
+  const source = `let calls = 0\n${unused}\nexport const result = calls\n`
+  const { before, after, read } = await results({ "core/main.ts": source })
+  expect([before, after]).toEqual([1, 1])
+  expect(read("core/main.ts")).toBe(source)
+})
+
 test("marks a frozen initializer only when it cannot throw or be noticed", () => {
   const { read, report } = rewrite({
     "core/tables.ts": `import { later } from "./cycle.js"
@@ -359,10 +508,8 @@ export const after = Date.now()
     "core/cycle.ts": 'import { Plain } from "./tables.js"\nexport const later = () => Plain\n',
   })
   const text = read("core/tables.ts")
-  expect(text).toContain(
-    "Plain = /* @__PURE__ */ objectFreeze({ A: 1, B: /* @__PURE__ */ objectFreeze([1, 2])",
-  )
-  expect(text.match(/@__PURE__/g)).toHaveLength(2)
+  expect(text).toContain("Plain = /* @__PURE__ */ objectFreeze({ A: 1, B: objectFreeze([1, 2])")
+  expect(text.match(/@__PURE__/g)).toHaveLength(1)
   expect(report.initializers.left).toEqual({
     [InitializerDoubt.expression]: 1,
     [InitializerDoubt.argument]: 1,

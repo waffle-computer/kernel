@@ -27,6 +27,13 @@ export function wrapped(node: ts.Expression): ts.Expression {
   return current
 }
 
+/** Whether an expression is what a call calls, so a function written there runs at once. */
+export function isCalledInPlace(node: ts.Node): boolean {
+  if (!ts.isFunctionExpression(node) && !ts.isArrowFunction(node)) return false
+  const callee = wrapped(node)
+  return ts.isCallExpression(callee.parent) && callee.parent.expression === callee
+}
+
 function isAssignment(node: ts.Node): node is ts.BinaryExpression {
   return (
     ts.isBinaryExpression(node) &&
