@@ -34,7 +34,7 @@ const FAULT_ODDS = 15
 const ROOT_FAULT_ODDS = 3
 
 /** One in this many requests of a kind loses the disk for good, where a seed lets that happen. */
-const LOSS_ODDS = 100
+const LOSS_ODDS = 1_000
 
 /** One in this many requests finds the storage full for a while, where a seed lets that happen. */
 const FULL_ODDS = 200

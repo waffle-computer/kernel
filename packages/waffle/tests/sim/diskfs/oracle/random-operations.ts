@@ -8,6 +8,7 @@ import {
   type InodeId,
   type PreparedMutation,
 } from "../../../../vfs/types.js"
+import { readEntries } from "./driver-tree.js"
 import { nameOf, type TestVolume } from "./harness.js"
 import { reasonOf } from "./image-walk.js"
 import { LiveReads } from "./live-reads.js"
@@ -16,7 +17,6 @@ import { DiskProperty } from "./properties.js"
 import { RandomDraws, ROOT_INODE, SIZES, type Choose } from "./random-draws.js"
 import { RandomPublications } from "./random-publications.js"
 import { RandomTrees } from "./random-trees.js"
-import { readEntries } from "./recorded-volume.js"
 import { mixed, pickWeighted, type Weighted } from "./weighted.js"
 
 /** How many earlier writes to remember. */
@@ -92,15 +92,14 @@ export class RandomOperations {
   /**
    * Fill the volume, delete everything and collect, so that the disk can take whole extents back.
    * A collection keeps what either of the last two roots names, so both have to be past the
-   * deletes. With `keepsPins`, somebody goes on reading files as they were before. False when the
-   * volume refused a part of it.
+   * deletes. With `keepsPins`, somebody goes on reading files as they were before, and the deletes
+   * begin at once, also while a commit is on its way. False when the volume refused a part of it.
    */
   empty(keepsPins: boolean): Promise<boolean> {
     return this.attempt(async () => {
       const { driver, volume } = this.target
-      const large = new Uint8Array(LARGE_BYTES).fill(3)
       // A small volume may have no room for it, but can still be emptied.
-      await this.attempt(() => volume.commitCompleteFile(large, ROOT_INODE, nameOf("a")))
+      if (!keepsPins) await this.attempt(() => this.addLargeFile())
       for (const inode of this.open.splice(0)) driver.releaseOpen(inode)
       await this.reads.readAllPinned()
       if (!keepsPins) this.reads.unpinAll()
@@ -112,12 +111,18 @@ export class RandomOperations {
         await volume.sync()
       }
       await driver.collectGarbage()
+      await this.reads.readAllPinned()
     })
   }
 
   /** Fill the volume with a few files of `byteLength`. False when it had no room for one. */
   fill(byteLength: number): Promise<boolean> {
     return this.attempt(() => this.publications.fill(byteLength))
+  }
+
+  private async addLargeFile(): Promise<void> {
+    const large = new Uint8Array(LARGE_BYTES).fill(3)
+    await this.target.volume.commitCompleteFile(large, ROOT_INODE, nameOf("a"))
   }
 
   /** Whoever else made a file wants it to be used like the others. */

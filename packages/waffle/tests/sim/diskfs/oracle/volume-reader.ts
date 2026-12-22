@@ -3,7 +3,7 @@ import { bytesToKey } from "../../../../vfs/bytes.js"
 import type { DiskfsDriver } from "../../../../vfs/diskfs/engine.js"
 import { BLOCK_SIZE, ROOT_CALLER, type InodeRecord } from "../../../../vfs/types.js"
 import { joinPath, type LogicalTree, type NodeFacts } from "./logical-tree.js"
-import { readEntries } from "./recorded-volume.js"
+import { readEntries } from "./driver-tree.js"
 import { SparseBytes } from "./sparse-bytes.js"
 
 /** Files up to this size are read whole. */

@@ -65,10 +65,13 @@ and Worker gets its own module state and only the browser globals on `allowlist.
 decides the workload, the order of events, the delays and the faults, so one seed always gives the
 same run. The suites live in `packages/waffle/tests/sim/`:
 
-- `diskfs` drives the disk driver with overlapping changes on a slow, failing disk.
-- `diskfs-host` drives the kernel host through the page client, with every message scheduled.
+- `diskfs` drives the disk driver with overlapping changes on a slow, failing disk. The volume and
+  the storage below it fill up, and pinned files outlive what is deleted.
+- `diskfs-host` drives the kernel host through the page client, with every message scheduled. It
+  also leaves changes to the kernel to save, and unmounts a volume that is still in use.
 
-Both check what a crash would leave before and after every disk request that writes.
+Both check what a crash would leave before and after every disk request that writes. While the volume
+runs, they compare every read and listing with what it has answered so far.
 
 ```sh
 bun run sim --seeds 0..99 --jobs 2          # search a range of seeds

@@ -77,6 +77,11 @@ export class StepDisk extends FaultingMemoryDisk {
     this.extentLengths = async (extents) => site.lengthsOf(extents)
   }
 
+  /** The disk goes away while nobody asks it for anything, as when a person clears the site's data. */
+  lose(): void {
+    this.loss ??= injected("loss of the disk")
+  }
+
   /** Whether the disk is gone, as the shipped one tells the volume. */
   get faulted(): boolean {
     return this.loss !== undefined
@@ -193,7 +198,7 @@ export class StepDisk extends FaultingMemoryDisk {
     if (this.loss) throw this.loss
     if (fault !== undefined) this.injected++
     if (fault === DiskFaultKind.LOST) {
-      this.loss = injected("loss of the disk")
+      this.lose()
       throw this.loss
     }
     if (fault !== undefined && !FAULTS_OF_STEP[step.kind].includes(fault)) {

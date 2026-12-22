@@ -8,10 +8,11 @@ import {
   type DirectoryEntry,
   type InodeId,
 } from "../../../../vfs/types.js"
+import { readEntries } from "./driver-tree.js"
 import { reasonOf } from "./image-walk.js"
 import type { VolumeModel } from "./model.js"
 import { DiskProperty } from "./properties.js"
-import { readEntries, type RecordedVolume } from "./recorded-volume.js"
+import type { RecordedVolume } from "./recorded-volume.js"
 import { SparseBytes } from "./sparse-bytes.js"
 
 /** Enough for every file but the few that hold a hole or a whole stage. */

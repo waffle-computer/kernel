@@ -138,6 +138,11 @@ export async function look(): Promise<readonly Violation[]> {
   return violations.concat(await checkQuietVolume(volume, attached.disk))
 }
 
+/** The disk goes away for good. */
+export function loseDisk(): void {
+  attached.disk.lose()
+}
+
 /** Save everything. False when the disk could not. */
 export async function sync(): Promise<boolean> {
   try {

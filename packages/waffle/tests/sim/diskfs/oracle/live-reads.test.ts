@@ -118,6 +118,33 @@ test("an operation asked again has to answer the same", async () => {
   expect(target.history.violations.map(({ property }) => property)).toEqual([DiskProperty.REPLIES])
 })
 
+test("an operation asked again must not name a commit that has yet to land", async () => {
+  const { target } = await volumeWithFile()
+  const options = { opId: "again", durable: false }
+  const install = () => target.volume.commitCompleteFile(LARGE, ROOT, nameOf("b"), options)
+  await install()
+  const commit = target.driver.commitCompleteFile.bind(target.driver)
+  target.driver.commitCompleteFile = async (...args) => {
+    const result = await commit(...args)
+    const next = target.driver.currentCommitSequence + 1n
+    return { ...result, receipt: { ...result.receipt, commit: next } }
+  }
+  await install()
+  expect(target.history.violations.map(({ property }) => property)).toEqual([DiskProperty.REPLIES])
+})
+
+test("a volume whose disk goes away while nobody uses it shows its last saved state", async () => {
+  const target = await TestVolume.format()
+  await target.create("saved")
+  await target.volume.sync()
+  await target.create("unsaved")
+  target.disk.lose()
+  expect(await checkQuietVolume(target.volume, target.disk)).toEqual([])
+  target.driver.currentMutationSeq = () => 2n
+  const [found] = await checkQuietVolume(target.volume, target.disk)
+  expect(found?.property).toBe(DiskProperty.LIVE_READS)
+})
+
 test("a site gives out no more blocks than its quota, and takes back what it is given", () => {
   const site = new SiteRoom(10)
   site.reach(0, 6)

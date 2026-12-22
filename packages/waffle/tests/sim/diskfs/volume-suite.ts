@@ -113,7 +113,7 @@ async function live(
 }
 
 /** How a life goes on until its crash, once its commands are done. */
-const Ending = { CRASH: 0, RECOVER: 1, CLOSE: 2 } as const
+const Ending = { CRASH: 0, RECOVER: 1, CLOSE: 2, LOSE_DISK: 3 } as const
 const ENDINGS = Object.keys(Ending).length
 
 async function end(
@@ -124,6 +124,11 @@ async function end(
   const ending = world.pick("ending", ENDINGS)
   if (ending === Ending.CLOSE) {
     await world.call(volume, "release", (program) => program.release())
+    return
+  }
+  if (ending === Ending.LOSE_DISK) {
+    await world.call(volume, "lose disk", (program) => program.loseDisk())
+    reportViolations(world, await world.call(volume, "look", (program) => program.look()))
     return
   }
   if (ending !== Ending.RECOVER) return
@@ -148,15 +153,22 @@ async function finish(
   world.always(DiskProperty.MOUNT, mounted, "a disk without faults refused the mount")
   reportViolations(world, await world.call(volume, "look", (program) => program.look()))
   world.always(DiskCheck.LIVE_VOLUME, true, "")
-  if (empties) await emptyVolume(world, volume, fills && maxBlocks >= DELETES_FROM)
+  if (empties) await emptyVolume(world, volume, maxBlocks, fills)
+  reportViolations(world, await world.call(volume, "look", (program) => program.look()))
   const saved = await world.call(volume, "sync", (program) => program.sync())
   world.always(DiskProperty.ALLOCATION, saved, "a disk without faults refused a sync")
   const closed = await world.call(volume, "release", (program) => program.release())
   world.always(DiskProperty.ALLOCATION, closed, "a disk without faults refused to close")
 }
 
-/** Deleting always works, however full the volume or its site is. */
-async function emptyVolume(world: World, volume: Volume, isLimited: boolean): Promise<void> {
+/** Deleting always works, however full the volume or its site is, once nobody reads what is deleted. */
+async function emptyVolume(
+  world: World,
+  volume: Volume,
+  maxBlocks: number,
+  fills: boolean,
+): Promise<void> {
+  const isLimited = fills && maxBlocks >= DELETES_FROM
   await world.call(volume, "fill", (program) => program.fill(isLimited))
   const save = () => world.call(volume, "sync", (program) => program.sync())
   // The deletes find changes that nobody saved, that are on their way, or none.
@@ -164,12 +176,15 @@ async function emptyVolume(world: World, volume: Volume, isLimited: boolean): Pr
   // The volume takes its reserve a while after a commit.
   await rest(world, RESERVE_MS)
   const isSiteFull = await world.call(volume, "fill site", (program) => program.fillSite())
-  const isRead = world.pick("read meanwhile", 2) === 1
   const saving = world.pick("save meanwhile", 2) === 1 ? save() : undefined
-  const emptied = await world.call(volume, "empty", (program) => program.empty(isRead))
+  if (world.pick("read meanwhile", 2) === 1) {
+    // What is deleted now takes room until its reader is gone, so this may be refused.
+    await world.call(volume, "empty beside a reader", (program) => program.empty(true))
+  }
+  const emptied = await world.call(volume, "empty", (program) => program.empty(false))
   await saving
-  // On a full site, nothing is promised while somebody reads what is deleted.
-  if (isSiteFull ? isRead : !isLimited) return
+  const isTooSmall = maxBlocks > 0 && maxBlocks < DELETES_FROM
+  if (isTooSmall || (!isLimited && !isSiteFull)) return
   const reason = await world.call(volume, "refusal", async (program) => program.lastRefusal())
   const full = isSiteFull ? "site" : "volume"
   world.always(DiskProperty.ALLOCATION, emptied, `a full ${full} refused to delete`, reason)

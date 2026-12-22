@@ -9,19 +9,15 @@ import {
   ROOT_CALLER,
   type AppliedMutation,
   type CommitReceipt,
-  type DirectoryEntry,
-  type DirectoryPage,
   type InodeId,
-  type InodeRecord,
   type PreparedMutation,
 } from "../../../../vfs/types.js"
+import { readEntries, readSource } from "./driver-tree.js"
 import type { DiskHistory } from "./history.js"
 import { reasonOf } from "./image-walk.js"
 import { joinPath } from "./logical-tree.js"
-import { OperationKind, type DiskOperation, type SealedNode } from "./operations.js"
+import { OperationKind, type DiskOperation } from "./operations.js"
 import { DiskProperty } from "./properties.js"
-
-const PAGE_ENTRIES = 128
 
 type InstallOptions = NonNullable<Parameters<DiskfsDriver["commitCompleteFile"]>[3]>
 type ReplaceOptions = Parameters<DiskfsDriver["replaceContentComplete"]>[3]
@@ -239,7 +235,7 @@ export class RecordedVolume {
       throw error
     }
     const { mutationSeq, targetIno: ino, replayed: unchanged } = result
-    if (unchanged) this.checkReplay(operation, result)
+    if (unchanged) this.checkReplay(operation, result, turn)
     const isTree = operation.kind === OperationKind.PUBLISH_TREE
     const treeInos = isTree ? await this.readInos(ino) : undefined
     this.history.answer(requested, { mutationSeq, ino, unchanged, treeInos })
@@ -282,8 +278,18 @@ export class RecordedVolume {
   }
 
   /** An operation asked again changes nothing, and answers what it answered the first time. */
-  private checkReplay(operation: DiskOperation, result: PublicationResult): void {
+  private checkReplay(
+    operation: DiskOperation,
+    result: PublicationResult,
+    turn: PublicationTurn | undefined,
+  ): void {
     if (operation.kind === OperationKind.MUTATION || operation.opId === undefined) return
+    const { commit } = result.receipt
+    // Inside a turn, whoever asked hears the answer only once that commit has landed.
+    if (!turn && commit > this.driver.currentCommitSequence) {
+      const detail = `${operation.opId} asked again names commit ${commit}, which has not landed`
+      this.history.report(DiskProperty.REPLIES, detail)
+    }
     const first = this.history.answeredAs(operation.opId)
     // The first request may still be under way, or its answer was lost with the page.
     if (!first) return
@@ -346,64 +352,4 @@ function ownBytes(tx: PreparedMutation): PreparedMutation {
     return { ...tx, target: new Uint8Array(tx.target) }
   }
   return tx
-}
-
-/** The directory reads that every filesystem driver has. */
-interface DirectoryReader {
-  readDirectory(
-    context: typeof ROOT_CALLER,
-    inode: InodeId,
-    cursor: Parameters<DiskfsDriver["readDirectory"]>[2],
-    limit: number,
-  ): Promise<DirectoryPage>
-}
-
-export async function readEntries(
-  driver: DirectoryReader,
-  inode: InodeId,
-): Promise<readonly DirectoryEntry[]> {
-  const entries: DirectoryEntry[] = []
-  let cursor: Parameters<DiskfsDriver["readDirectory"]>[2] = {}
-  for (;;) {
-    const page = await driver.readDirectory(ROOT_CALLER, inode, cursor, PAGE_ENTRIES)
-    entries.push(...page.entries)
-    if (page.done || !page.nextCursor) return entries
-    cursor = page.nextCursor
-  }
-}
-
-async function readSource(
-  source: TmpfsDriver,
-  ino: InodeId,
-  links: ReadonlyMap<InodeId, InodeId>,
-  known: Map<InodeId, SealedNode>,
-): Promise<SealedNode> {
-  const seen = known.get(ino)
-  if (seen) return seen
-  const record = await source.getattr(ROOT_CALLER, ino)
-  const { kind, mode, uid, gid } = record
-  const base = { kind, mode, uid, gid, linkTo: links.get(ino) }
-  const node = { ...base, bytes: await readSourceBytes(source, record) }
-  if (kind !== NodeKinds.DIRECTORY) {
-    known.set(ino, node)
-    return node
-  }
-  const entries: { readonly name: Uint8Array; readonly node: SealedNode }[] = []
-  for (const entry of await readEntries(source, ino)) {
-    entries.push({ name: entry.name, node: await readSource(source, entry.ino, links, known) })
-  }
-  return { ...base, entries }
-}
-
-async function readSourceBytes(
-  source: TmpfsDriver,
-  record: InodeRecord,
-): Promise<Uint8Array | undefined> {
-  if (record.kind === NodeKinds.SYMLINK) {
-    return (await source.readlink(ROOT_CALLER, record.ino)).target
-  }
-  if (record.kind !== NodeKinds.FILE) return undefined
-  const bytes = new Uint8Array(Number(record.size))
-  await source.readRange(ROOT_CALLER, record.ino, 0n, bytes)
-  return bytes
 }
