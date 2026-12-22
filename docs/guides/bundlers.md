@@ -89,7 +89,7 @@ import "@waffle-os/runtime/workers/preview1";
 import "@waffle-os/runtime/workers/notification";
 ```
 
-Pass their served URLs to `createRuntime()`:
+Pass their served URLs to `createRuntime()`. The program packages on npm [don't run on the current runtime](../status.md). Until newer ones are published, define a package from a program release, as the [quickstart](../getting-started.md) does. Programs from a release load from its URL, so the copy step below is only for packages that bring their own `.wasm` files:
 
 ```ts
 // app.ts

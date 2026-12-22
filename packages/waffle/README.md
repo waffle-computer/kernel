@@ -5,7 +5,7 @@ Waffle is a POSIX and WASI kernel for WebAssembly programs in the browser and No
 ## Install
 
 ```sh
-bun add @waffle-os/runtime @waffle-os/base
+bun add @waffle-os/runtime
 ```
 
 ## Quick start (Vite)
@@ -19,12 +19,22 @@ import { waffle } from "@waffle-os/runtime/vite";
 export default defineConfig({ plugins: [waffle()] });
 ```
 
-Create one runtime and run a WASI command in `app.ts`:
+Create one runtime and run `grep` from a published [program release](https://github.com/waffle-computer/kernel/blob/main/docs/program-release.md) in `app.ts`:
 
 ```ts
 import { createRuntime } from "@waffle-os/runtime";
-import { base } from "@waffle-os/base";
-const runtime = createRuntime({ programs: { onDemand: [base] } });
+import { defineProgramPackage } from "@waffle-os/runtime/programs";
+
+const release = "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/";
+const catalog = await (await fetch(new URL("catalog.json", release))).json();
+const [grep] = catalog.families.find((family: { name: string }) => family.name === "grep").programs;
+const tools = defineProgramPackage({
+  name: "grep",
+  programs: [{ path: grep.path, wasm: new URL(grep.wasm, release), prepared: grep.prepared }],
+});
+
+const runtime = createRuntime({ programs: { onDemand: [tools] } });
+
 try {
   await runtime.filesystem.writeFile("/hello.txt", "alpha\nhello from waffle\n");
   const { stdout, exit } = await runtime.run("/usr/bin/grep", ["waffle", "/hello.txt"]);
@@ -33,6 +43,8 @@ try {
   await runtime.dispose();
 }
 ```
+
+Keep the `prepared` receipt: without it, Waffle rejects the released file with `ENOEXEC`.
 
 ## Entry points
 

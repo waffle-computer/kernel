@@ -66,10 +66,10 @@ See [docs/benchmarks/README.md](docs/benchmarks/README.md) for the full componen
 
 ## Quick start
 
-Install `@waffle-os/runtime` and `@waffle-os/base`:
+Install `@waffle-os/runtime`:
 
 ```sh
-bun add @waffle-os/runtime @waffle-os/base
+bun add @waffle-os/runtime
 ```
 
 Enable the Vite plugin in `vite.config.ts`. In dev and preview it sends the `COOP`, `COEP`, and `CORP` headers that `SharedArrayBuffer` needs (including on `304 Not Modified`), excludes Waffle packages from `optimizeDeps`, and bundles workers into single files for WebKit.
@@ -82,14 +82,22 @@ import { waffle } from "@waffle-os/runtime/vite";
 export default defineConfig({ plugins: [waffle()] });
 ```
 
-Create one runtime per page, write a file, and run an installed WASI command:
+Create one runtime per page, write a file, and run `grep` from a published [program release](docs/program-release.md):
 
 ```ts
 // app.ts
 import { createRuntime } from "@waffle-os/runtime";
-import { base } from "@waffle-os/base";
+import { defineProgramPackage } from "@waffle-os/runtime/programs";
 
-const runtime = createRuntime({ programs: { onDemand: [base] } });
+const release = "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/";
+const catalog = await (await fetch(new URL("catalog.json", release))).json();
+const [grep] = catalog.families.find((family: { name: string }) => family.name === "grep").programs;
+const tools = defineProgramPackage({
+  name: "grep",
+  programs: [{ path: grep.path, wasm: new URL(grep.wasm, release), prepared: grep.prepared }],
+});
+
+const runtime = createRuntime({ programs: { onDemand: [tools] } });
 
 try {
   await runtime.filesystem.writeFile("/hello.txt", "alpha\nhello from waffle\n");
@@ -100,7 +108,7 @@ try {
 }
 ```
 
-Every program in `base` installs as a lightweight marker and fetches or compiles on first run.
+The program installs as a lightweight marker, and Waffle downloads and compiles it on first run. Keep the `prepared` receipt: without it, Waffle rejects the released file with `ENOEXEC`.
 
 - **Bundlers that do not rewrite internal worker URLs (`Bun.build`, `esbuild`) and production headers:** Pass explicit worker URLs or factories for `fs`, `processOwner`, `preview1`, `notification`, and optional `display`, and serve cross-origin isolation headers. For OPFS, an `fs` URL reuses that URL with `#opfs-io`, while an `fs` factory requires a separate `opfsIo: () => Worker` factory. See [Bundlers and production headers](docs/guides/bundlers.md).
 - **Persistent storage:** Pass `filesystem: { storage: "opfs", name: "my-workspace" }` to persist files in OPFS across reloads. See [Persist the filesystem](docs/guides/persist-the-filesystem.md).

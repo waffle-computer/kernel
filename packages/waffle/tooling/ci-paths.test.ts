@@ -1490,7 +1490,6 @@ test("the site filter lists exactly the repository files the site reads or links
   expect(inputs).toContain("docs/host-abi.md")
   expect(inputs).toContain("docs/reference/compatibility.md")
   expect(inputs).toContain("packages/waffle-relay/package.json")
-  expect(inputs).toContain("packages/waffle/programs/index.ts")
   expect(inputs).toContain("packages/waffle/scripts/owned-command.ts")
   const patterns = filters.site
   if (!Array.isArray(patterns)) throw new Error("expected site path patterns")
@@ -1516,7 +1515,6 @@ test("site inputs select the Chromium smoke check against the build core already
   for (const path of [
     "docs/host-abi.md",
     "docs/getting-started.md",
-    "packages/waffle/programs/index.ts",
     "site/src/pages/404.astro",
     "site/src/home.ts",
     "docs/sdk/wayland.md",
