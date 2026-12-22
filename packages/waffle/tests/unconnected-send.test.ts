@@ -8,8 +8,8 @@ import {
   NET_PROTO_TCP,
   NET_SOCK_NONBLOCK,
   NET_TYPE_STREAM,
-  encodeWireSockAddr,
 } from "../browser/net/socket-lane-layout.js"
+import { encodeWireSockAddr } from "../browser/net/wire-sock-addr.js"
 import { ECONNREFUSED, EINPROGRESS, ENOTCONN, EPIPE, SUCCESS } from "../core/control/errno.js"
 import { EVENTTYPE_FD_WRITE } from "../core/wasi/constants.js"
 import {

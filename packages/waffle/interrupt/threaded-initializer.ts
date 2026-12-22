@@ -32,7 +32,7 @@ type Command = NonNullable<ReturnType<typeof inspectStaticCommand>>
 function invalid(reason: string): never {
   throw new ExecutableFormatError(`threaded continuation: ${reason}`)
 }
-const Guard = { Empty: 0, Copying: 1, Complete: 2 } as const
+const Guard = Object.freeze({ Empty: 0, Copying: 1, Complete: 2 } as const)
 const WordBytes = 4
 const WakeAll = 0xffff_ffff
 const WaitWrappers = 2

@@ -155,6 +155,11 @@ Publish immutable chunks, workers and Wasm before the HTML that references
 them. Retain the full set while an old page could still request its first
 lazy import. A cached page may never have fetched the process service.
 
+`wafflify.wasm` is one of these files. The first `fork` downloads it, so its
+absence shows only once a program forks. Listen with
+[`onError`](../runtime-startup.md#files-that-fail-to-load-later) to tell an
+outdated page from a dropped connection.
+
 The [load recovery example](../examples/asset-load-recovery.ts) exports
 `createLoadRecovery` and `observeWorkerEntry`. Copy it into the app.
 

@@ -156,6 +156,11 @@ export class SharedMappingManager {
     private readonly host?: SharedMappingHost,
   ) {}
 
+  /** Includes producers with an attach or copy-out still pending. */
+  hasProducer(contextKey: ContextKey): boolean {
+    return this.producers.has(contextKey)
+  }
+
   /** Directly bind a producer memory in unit tests without a page round-trip. */
   bindProducerMemoryForTest(
     contextKey: ContextKey,

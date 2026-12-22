@@ -1,3 +1,6 @@
+import { participates } from "./sleep-control.js"
+import { SLEEP_CONTROL_BYTES } from "../../../core/control/sleep.js"
+import { bytes } from "../../../memory/reservations.js"
 import { WasmImportModule } from "../../../memory/wasm-format.js"
 import type { RuntimeReservations } from "../../../memory/reservations.js"
 import { sharedArrayBufferMaxByteLength } from "../../../proc/intrinsics/host.js"
@@ -138,6 +141,8 @@ export function planInPlaceExec(
   const needsSocketLane = host.socketLanes.willNeedLane(resolved.module, transport, filesystem)
   const companion =
     hasOwner && resolved.interruptible ? host.main.planCompanion(resolved.module) : undefined
+  const sleepBytes =
+    hasOwner && resolved.interruptible && participates(resolved.module) ? SLEEP_CONTROL_BYTES : 0
   const limit = mappedBytesLimit(host.reservations)
   const expectedNext = expectedInPlaceNextBytes({
     workerRecord: child.workerRecord,
@@ -145,6 +150,7 @@ export function planInPlaceExec(
     hasOwner,
     needsSocketLane,
     companionTransferBytes: companion?.transferBytes ?? 0,
+    sleepBytes,
     limit,
   })
   if (!fitsInPlaceMappedBytes(child.workerRecord, expectedNext, limit)) return undefined
@@ -155,6 +161,7 @@ export function planInPlaceExec(
     needsNotifications: true,
     needsSocketLane,
   })
+  if (sleepBytes) attachShapes.push({ kind: "fixed-buffer", length: bytes(sleepBytes) })
   return {
     attachShapes,
     companion,
@@ -519,7 +526,10 @@ export async function runInPlaceStopReplacing(
 }
 
 /** Tracks additional shared-control bytes mapped into a built-in main Worker across generations. */
-export function recordMainControlBytes(child: RuntimeChild, buffer: SharedArrayBuffer): void {
+export function recordMainControlBytes(
+  child: Pick<RuntimeChild, "workerRecord">,
+  buffer: SharedArrayBuffer,
+): void {
   if (!child.workerRecord) return
   child.workerRecord.mappedBytes += sharedArrayBufferMaxByteLength(buffer)
 }

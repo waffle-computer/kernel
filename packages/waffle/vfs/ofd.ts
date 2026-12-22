@@ -53,11 +53,11 @@ interface LockHolderOverride {
 }
 
 /** Both accepted and completed frames were delivered. Only accepted asks for another frame. */
-export const FrameDelivery = {
+export const FrameDelivery = Object.freeze({
   ACCEPTED: "accepted",
   COMPLETED: "completed",
   REJECTED: "rejected",
-} as const
+} as const)
 export type FrameDelivery = (typeof FrameDelivery)[keyof typeof FrameDelivery]
 type DeliverChunk = (chunk: Uint8Array, isFinal: boolean) => Promise<FrameDelivery>
 

@@ -8,7 +8,7 @@ import { MAX_PROCESS_THREADS } from "./thread-limits.js"
 import { RUNTIME_FD_BASE } from "../fd-numbering.js"
 
 /** Linux's resource numbers, as musl's `<sys/resource.h>` defines them. */
-export const Resource = {
+export const Resource = Object.freeze({
   CPU: 0,
   FSIZE: 1,
   DATA: 2,
@@ -25,7 +25,7 @@ export const Resource = {
   NICE: 13,
   RTPRIO: 14,
   RTTIME: 15,
-} as const
+} as const)
 export type Resource = (typeof Resource)[keyof typeof Resource]
 
 /** `RLIM_NLIMITS`: a resource at or above it is `EINVAL`. */
@@ -79,14 +79,14 @@ export function defaultLimit(resource: Resource): ResourceLimit {
 }
 
 /** Why a limit change is refused; each owner reports it in its own errno numbering. */
-export const LimitRefusal = {
+export const LimitRefusal = Object.freeze({
   /** The change is allowed. */
   NONE: 0,
   /** `EINVAL`: the soft limit is above the hard limit. */
   INVALID: 1,
   /** `EPERM`: the hard limit would rise, which needs `CAP_SYS_RESOURCE`. */
   NOT_PERMITTED: 2,
-} as const
+} as const)
 export type LimitRefusal = (typeof LimitRefusal)[keyof typeof LimitRefusal]
 
 /**

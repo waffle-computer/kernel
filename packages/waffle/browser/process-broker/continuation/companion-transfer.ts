@@ -7,6 +7,7 @@ import {
   CompanionTransferWord,
   MAX_COMPANION_BYTES,
 } from "../../../core/control/companion-transfer.js"
+import { RuntimeFileError } from "../../../core/control/runtime-file-error.js"
 import type { PreparedCompanion } from "../../../interrupt/companion-store.js"
 import { WafflifyMemoryError } from "../../../interrupt/wafflify.js"
 import { bytes, type RuntimeReservations } from "../../../memory/reservations.js"
@@ -40,6 +41,19 @@ export function isCompanionTransferMessage(
     data.type === WorkerMessageType.COMPANION_ACK ||
     data.type === WorkerMessageType.COMPANION_CANCEL
   )
+}
+
+/** What the guest's `fork` fails with. See docs/host-abi.md#continuation-fork. */
+function preparationErrno(error: unknown): number {
+  if (
+    error instanceof WafflifyMemoryError ||
+    error instanceof SharedMemoryAdmissionError ||
+    outOfMemory(error)
+  )
+    return ProcessErrno.NOMEM
+  // EAGAIN would say that a limit was reached, and shells answer it by waiting and forking again.
+  if (error instanceof RuntimeFileError) return ProcessErrno.IO
+  return ProcessErrno.AGAIN
 }
 
 /**
@@ -134,13 +148,7 @@ export class CompanionTransferResponder {
     } catch (error) {
       if (this.activeAbort === controller) this.activeAbort = undefined
       if (!this.isActive(requestId)) return
-      const errno =
-        error instanceof WafflifyMemoryError ||
-        error instanceof SharedMemoryAdmissionError ||
-        outOfMemory(error)
-          ? ProcessErrno.NOMEM
-          : ProcessErrno.AGAIN
-      this.publishError(requestId, errno)
+      this.publishError(requestId, preparationErrno(error))
     }
   }
 

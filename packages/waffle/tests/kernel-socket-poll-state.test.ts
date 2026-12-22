@@ -151,7 +151,7 @@ test("a Unix stream is writable only while its send buffer has room, shut or not
 test("a reset shuts both directions with ECONNRESET pending until SO_ERROR is read", async () => {
   await withTable((table) => {
     const { client } = connectedPair(table)
-    client.createLoopbackSink().reset?.()
+    client.createLoopbackSink().peerClosed?.(true)
     expect(state(client)).toBe(POLLIN | POLLOUT | POLLERR | POLLHUP | POLLRDHUP)
     expect(client.takeSoError()).toBe(ECONNRESET)
     expect(state(client)).toBe(POLLIN | POLLOUT | POLLHUP | POLLRDHUP)

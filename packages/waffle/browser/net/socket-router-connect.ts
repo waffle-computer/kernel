@@ -21,9 +21,8 @@ import {
   NET_SOCK_CLOEXEC,
   NET_SOCK_FLAGS_MASK,
   NET_SOCK_NONBLOCK,
-  decodeWireSockAddr,
-  encodeWireSockAddr,
 } from "./socket-lane-layout.js"
+import { decodeWireSockAddr, encodeWireSockAddr } from "./wire-sock-addr.js"
 import { connectDatagram } from "./socket-router-datagram.js"
 import {
   accessToSocketRights,

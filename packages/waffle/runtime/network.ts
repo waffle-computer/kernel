@@ -1,7 +1,6 @@
 import type { RuntimeNetwork } from "../browser/net/runtime.js"
 import type { SharedFilesystem } from "../browser/shared-fs.js"
 import { bytes, type RuntimeReservations } from "../memory/reservations.js"
-import { runtimeBudgetBytes } from "../memory/runtime-budget.js"
 import { SyntheticDirectory, SyntheticFile, syntheticFileText } from "../core/synthetic-files.js"
 import { Errno, isVfsErrnoError } from "../vfs/errno.js"
 
@@ -68,7 +67,6 @@ export function createNetworkSlot({
         if (isDisposed()) throw canceled
       }
       const socketBridge = filesystem.socketKernelBridge()
-      const resizable = runtimeBudgetBytes(reservations) === null
       const pending = import("../browser/net/runtime.js")
         .then(({ createRuntimeNetwork }) =>
           isDisposed()
@@ -85,7 +83,6 @@ export function createNetworkSlot({
                     }),
                   releaseControl: (buffer) => reservations.release("control", buffer),
                   readHosts: (signal) => rootHosts(filesystem, signal),
-                  resizable,
                 },
               ),
         )

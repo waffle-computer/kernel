@@ -37,12 +37,12 @@ const post = MessagePort.prototype.postMessage
 const close = MessagePort.prototype.close
 
 /** Lifecycle of a notification scope: arming and armed are the two steps of attaching its bridge. */
-const NotificationStatus = {
+const NotificationStatus = Object.freeze({
   open: "open",
   arming: "arming",
   armed: "armed",
   closed: "closed",
-} as const
+} as const)
 type NotificationStatus = (typeof NotificationStatus)[keyof typeof NotificationStatus]
 
 interface NotificationSample {

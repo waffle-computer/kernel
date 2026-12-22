@@ -27,12 +27,12 @@ import {
 import { hostWaitMs } from "../core/control/wait-timeout.ts"
 
 /** `memory.atomic.wait` results the rewritten wait wrappers return, and the trap sentinel. */
-const WaitResult = {
+const WaitResult = Object.freeze({
   OK: 0,
   NOT_EQUAL: 1,
   TIMED_OUT: 2,
   TRAP: -1,
-} as const
+} as const)
 const TRAP = WaitResult.TRAP
 interface CapturedWaitRegistration extends WaitRegistration {
   readonly buffer: SharedArrayBuffer

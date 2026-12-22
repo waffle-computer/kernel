@@ -29,7 +29,7 @@ const BUSY_MIN_GROWTH_BLOCKS = 8n * MIB_BLOCKS
 const BUSY_FLOOR_BLOCKS = 64n
 const DEFAULT_IDLE_MS = 1_000
 
-export const GcMode = { BUSY: "busy", QUIET: "quiet" } as const
+export const GcMode = Object.freeze({ BUSY: "busy", QUIET: "quiet" } as const)
 export type GcMode = (typeof GcMode)[keyof typeof GcMode]
 
 export interface GcPacerHost {

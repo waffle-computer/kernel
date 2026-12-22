@@ -2,7 +2,7 @@
 //! TypeScript loader keeps as `RUNTIME_PROC_SIGNATURES` (`packages/waffle/core/preview1-abi.ts`).
 //! The interrupt differential test compares the two.
 
-use crate::abi::{FORK_RESERVE_IMPORT, FORK_RESUME_IMPORT};
+use crate::abi::{FORK_RESERVE_IMPORT, FORK_RESUME_IMPORT, SLEEP_RESERVE_IMPORT};
 use wasmparser::ValType::{self, I32, I64};
 
 /// One import's name and signature.
@@ -37,6 +37,10 @@ pub const RUNTIME_PROC_SIGNATURES: &[Signature] = &[
     import("fork_restore", &[]),
     import(FORK_RESERVE_IMPORT, &[]),
     import(FORK_RESUME_IMPORT, &[]),
+    import("sleep_read", &[I32; 4]),
+    import("sleep_ppoll", &[I32; 5]),
+    import(SLEEP_RESERVE_IMPORT, &[I32; 2]),
+    import("sleep_resume", &[]),
     import("spawn_error", &[I32, I32, I32]),
     import("job_of", &[I32]),
     import("pipe", &[I32]),

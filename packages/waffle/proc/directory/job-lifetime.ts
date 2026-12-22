@@ -64,7 +64,11 @@ function readTaggedProcessOutcome(
   return { found: false }
 }
 
-const MissingOwner = { IGNORE: "ignore", RETRY: "retry", CORRUPT: "corrupt" } as const
+const MissingOwner = Object.freeze({
+  IGNORE: "ignore",
+  RETRY: "retry",
+  CORRUPT: "corrupt",
+} as const)
 type MissingOwner = (typeof MissingOwner)[keyof typeof MissingOwner]
 
 function missingOwnerDecision(

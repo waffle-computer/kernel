@@ -125,7 +125,7 @@ const MAX_BINDING_FENCE_RETRIES = 8
 const WASM_MAGIC = [0x00, 0x61, 0x73, 0x6d] as const
 
 /** The WASI errno values a filesystem error carries to the registry. */
-const VFS_ERRNO = { EACCES, ELOOP, ENOENT, ENOTDIR, ESTALE } as const
+const VFS_ERRNO = Object.freeze({ EACCES, ELOOP, ENOENT, ENOTDIR, ESTALE } as const)
 
 /** Whether `error` says an executable's revision changed while it was read. */
 function isStaleRevision(error: unknown): boolean {
@@ -183,7 +183,7 @@ export interface CommandExecutable {
 type RegisteredModule = Readonly<Executable> & { readonly interruptible: boolean }
 export type RegisteredExecutable = RegisteredModule | CommandExecutable
 
-const AdmittedKind = { REGISTERED: "registered", UNBOUND: "unbound" } as const
+const AdmittedKind = Object.freeze({ REGISTERED: "registered", UNBOUND: "unbound" } as const)
 
 type AdmittedTarget =
   | {

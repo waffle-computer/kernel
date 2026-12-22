@@ -173,7 +173,7 @@ export const NO_CONTEXT = 0
 export const PROCESS_MEMORY_PAGES = PROCESS_ID + 15
 /** One plus the controlling PTY slot. The zero value on publication means no terminal. */
 export const PROCESS_CTTY = PROCESS_MEMORY_PAGES + 1
-/** CPU time of this process, of its waited children, and of the thread that last called exec. */
+/** CPU time of this process, of its waited children, and what a thread left at an exec or sleep. */
 export const PROCESS_CPU = PROCESS_CTTY + 1
 export const PROCESS_CHILD_CPU = PROCESS_CPU + 1
 export const PROCESS_EXEC_THREAD_CPU = PROCESS_CHILD_CPU + 1

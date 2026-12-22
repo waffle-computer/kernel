@@ -5,8 +5,23 @@ import type { AdoptedSlot } from "./filesystem.js"
 import { SlotKind } from "./slot-kind.js"
 import type { Stream } from "./descriptors.js"
 
-/** Builds the stream for an adopted slot of one kind, or `undefined` when it cannot here. */
-export type SlotMaterializer = (slot: AdoptedSlot) => Stream | undefined
+/**
+ * What a process keeps of an open terminal or device while it sleeps, so that its next image maps
+ * the same shared state instead of reaching it through the kernel.
+ */
+export interface KeptDescription {
+  /** The kernel's id of the open description, which its table holds throughout. */
+  readonly id: number
+  /** A terminal's shared flags, or a synthetic file's shared offset. */
+  readonly cell?: SharedArrayBuffer
+  readonly fdflags: number
+}
+
+/**
+ * Builds the stream for an adopted slot of one kind, or `undefined` when it cannot here. `kept` is
+ * what this process mapped of the same description before it slept.
+ */
+export type SlotMaterializer = (slot: AdoptedSlot, kept?: KeptDescription) => Stream | undefined
 
 const UNMAPPABLE_STREAM_KIND = {
   [SlotKind.PIPE]: "pipe",

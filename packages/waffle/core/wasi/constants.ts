@@ -239,12 +239,12 @@ export const getRandomValues = crypto.getRandomValues.bind(crypto)
  *   follow flag clear do.
  * - `FOLLOW` always follows.
  */
-export const FinalLookup = {
+export const FinalLookup = Object.freeze({
   STRICT: "strict",
   CREATE: "create",
   NOFOLLOW: "nofollow",
   FOLLOW: "follow",
-} as const
+} as const)
 export type FinalLookup = (typeof FinalLookup)[keyof typeof FinalLookup]
 export function followsFinal(final: FinalLookup, path: string): boolean {
   return final === FinalLookup.FOLLOW || (final === FinalLookup.NOFOLLOW && path.endsWith("/"))

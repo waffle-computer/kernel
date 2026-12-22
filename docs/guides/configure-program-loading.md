@@ -72,8 +72,15 @@ There are no automatic retries, including for HTTP errors, network errors and ab
 wrapped in a `TypeError` cause. After a failed attempt settles, an explicit preload or
 execution can try again while the installation remains live. An aborted installation
 cannot restart a fetch. Oversized or failed downloads never reach compilation or the
-admitted-byte cache. Invalid Wasm still fails normal admission, and the existing admitted
-cache verification and repair policy is unchanged.
+admitted-byte cache. Invalid Wasm still fails normal admission.
+
+A program without a prepared receipt is prepared in the page. Waffle keeps the prepared bytes of
+programs of 4 MiB or more in the browser's Cache Storage, so a later visit can skip that work. The
+cache is only a shortcut. A start waits for it for about 20 ms per MiB of program, which is what
+preparing costs, and then prepares the program itself. Stored bytes are checked against their digest
+before they are compiled, and a damaged entry is replaced by the next write. Writing happens after
+the start. Smaller programs never use the cache: it would save them 20 ms or so at best, and in
+Firefox finding the entry takes longer than preparing the program again.
 
 ## Inspect and remove programs
 

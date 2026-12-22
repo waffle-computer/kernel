@@ -1,5 +1,5 @@
 import type { ContextKey } from "../../vfs/types.js"
-import { ENOSYS } from "../../core/control/errno.js"
+import { EIO, ENOSYS } from "../../core/control/errno.js"
 import { commitMemoryImage } from "../directory/memory-pages.js"
 import { commandTransferFailed } from "../command-transfer.js"
 import {
@@ -1268,6 +1268,55 @@ export interface EpollSignalEvent {
   readonly root: number
   readonly pid: number
   readonly signal: number
+}
+
+interface PendingAck {
+  readonly root: number
+  resolve(result: number): void
+}
+
+/**
+ * Fatal guest signals whose sender waits until the page has revoked the killed processes' host
+ * access. Each resolves to 0 or a negated errno, once.
+ */
+export class SignalAcks {
+  readonly #pending = new Map<number, PendingAck>()
+  #next = 1
+
+  /** Post a notice that carries a fresh id, then wait for its answer. A failed post waits for none. */
+  request(root: number, post: (id: number) => void): Promise<number> {
+    const id = this.#next++
+    const { promise, resolve } = Promise.withResolvers<number>()
+    this.#pending.set(id, { root, resolve })
+    try {
+      post(id)
+    } catch (error) {
+      this.#pending.delete(id)
+      throw error
+    }
+    return promise
+  }
+
+  acknowledge(id: number, ok: boolean, errno: number = EIO): void {
+    const pending = this.#pending.get(id)
+    if (!pending) return
+    this.#pending.delete(id)
+    pending.resolve(ok ? 0 : -errno)
+  }
+
+  /** The page released `root`: no answer will name its processes. */
+  releaseRoot(root: number): void {
+    for (const [id, pending] of Array.from(this.#pending)) {
+      if (pending.root !== root) continue
+      this.#pending.delete(id)
+      pending.resolve(-ProcessErrno.SRCH)
+    }
+  }
+
+  releaseAll(): void {
+    for (const pending of Array.from(this.#pending.values())) pending.resolve(-EIO)
+    this.#pending.clear()
+  }
 }
 
 /**

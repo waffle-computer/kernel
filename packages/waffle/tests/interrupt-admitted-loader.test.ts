@@ -5,15 +5,12 @@ import {
   programStage,
   cacheStorageAdmittedStore,
   CacheStorageAdmittedStore,
-  ADMITTED_CACHE_PREFIX,
-  ADMITTED_DIGEST_HEADER,
-  admittedKey,
-  interruptTransformId,
   type AdmittedModuleStore,
 } from "../interrupt/admitted-store.js"
 import { rewriteInterrupts } from "../interrupt/rewriter.js"
 import {
   MemoryAdmittedStore,
+  TEST_STORE_WAIT_MS,
   ordinarySource,
   emptyWasm,
   tickWasm,
@@ -22,6 +19,7 @@ import { interruptLoopFixture } from "./fixtures/interrupt-browser-loops.js"
 import { MemoryCacheStorage } from "./interrupt-cache-storage-fixture.js"
 import { hostileErrorField } from "./fixtures/hostile-error.js"
 
+const waitMs = () => TEST_STORE_WAIT_MS
 const spies: { mockRestore(): void }[] = []
 afterEach(() => {
   for (const spy of spies) spy.mockRestore()
@@ -38,14 +36,6 @@ function isInstrumented(module: WebAssembly.Module): boolean {
   )
 }
 
-test("the real engine compiles application/wasm Responses", async () => {
-  expect(
-    await WebAssembly.compileStreaming(
-      new Response(emptyWasm(), { headers: { "content-type": "application/wasm" } }),
-    ),
-  ).toBeInstanceOf(WebAssembly.Module)
-})
-
 test("misses write admitted empty and loop modules without awaiting persistence", async () => {
   for (const source of [emptyWasm(), interruptLoopFixture()]) {
     const store = new MemoryAdmittedStore()
@@ -57,23 +47,21 @@ test("misses write admitted empty and loop modules without awaiting persistence"
     expect(isInstrumented(await WebAssembly.compile(await entry.response.arrayBuffer()))).toBe(true)
   }
   const held: AdmittedModuleStore = {
+    waitMs,
     open: async () => undefined,
-    evict: async () => {},
     put: () => new Promise(() => {}),
   }
   expect(isInstrumented(await new InterruptModuleCache(16, held).compile(emptyWasm()))).toBe(true)
 })
 
-test("a new realm cache streams admitted bytes and skips both validations", async () => {
+test("a new realm cache compiles admitted bytes and skips both validations", async () => {
   const store = new MemoryAdmittedStore()
   await new InterruptModuleCache(16, store).compile(emptyWasm())
   await store.stored
   const validate = validations()
-  const streaming = spyOn(WebAssembly, "compileStreaming")
-  spies.push(streaming)
   expect(isInstrumented(await new InterruptModuleCache(16, store).compile(emptyWasm()))).toBe(true)
   expect(validate).toHaveBeenCalledTimes(0)
-  expect(streaming).toHaveBeenCalledTimes(1)
+  expect(store.hits).toBe(1)
   expect(store.puts).toBe(1)
 })
 
@@ -136,11 +124,13 @@ async function rejectedEntry(bytes: Uint8Array<ArrayBuffer>, digest: string) {
   const validate = validations()
   expect(isInstrumented(await new InterruptModuleCache(16, store).compile(emptyWasm()))).toBe(true)
   expect(validate).toHaveBeenCalledTimes(2)
-  expect(store.evictions).toBe(1)
   await store.stored
+  expect(store.puts).toBe(1)
+  const replaced = (await store.open(ordinarySource(await sha256Hex(emptyWasm()))))!
+  expect(replaced.admittedSha256).toBe(await sha256Hex(rewriteInterrupts(emptyWasm())))
 }
 
-test("a mismatched body digest is evicted and admitted normally", async () => {
+test("a mismatched body digest is admitted normally and replaced", async () => {
   const admitted = rewriteInterrupts(emptyWasm())
   await rejectedEntry(admitted, "0".repeat(64))
 })
@@ -172,26 +162,26 @@ test("throwing storage methods never hide admission and report storage failure",
     throw new DOMException("unavailable", "SecurityError")
   }
   const stores: AdmittedModuleStore[] = [
-    { open: fail, put: fail, evict: fail },
+    { waitMs, open: fail, put: fail },
     {
+      waitMs,
       open: async () => undefined,
       put: async () => {
         fail()
       },
-      evict: fail,
     },
     {
+      waitMs,
       open: async () => ({
         response: new Response(emptyWasm(), { headers: { "content-type": "application/wasm" } }),
         admittedSha256: await sha256Hex(emptyWasm()),
       }),
       put: fail,
-      evict: fail,
     },
     {
+      waitMs,
       open: async () => ({ response: Response.error(), admittedSha256: "0".repeat(64) }),
       put: fail,
-      evict: fail,
     },
   ]
   for (const store of stores)
@@ -239,8 +229,6 @@ test("failed diagnostic clocks preserve valid compilation, invalid source and st
   )
   await store.put(ordinarySource("valid"), rewriteInterrupts(emptyWasm()))
   expect(await store.open(ordinarySource("valid"))).toBeDefined()
-  await store.evict(ordinarySource("valid"))
-  expect(await store.open(ordinarySource("valid"))).toBeUndefined()
   expect(() => cacheStorageAdmittedStore()).not.toThrow()
 })
 
@@ -254,13 +242,11 @@ test("storage error metadata is never observed by diagnostics", async () => {
     },
   })
   const store: AdmittedModuleStore = {
+    waitMs,
     async open() {
       throw failure
     },
     async put() {
-      throw failure
-    },
-    async evict() {
       throw failure
     },
   }
@@ -285,52 +271,4 @@ test("failed clocks cannot replace an original native compiler rejection", async
     rejection = error
   }
   expect(rejection).toBe(failure)
-})
-
-test("a delayed eviction precedes its repair without blocking valid module publication", async () => {
-  const origin = "https://example.test"
-  const storage = new MemoryCacheStorage()
-  const store = new CacheStorageAdmittedStore(storage, origin)
-  const source = emptyWasm()
-  const hash = await sha256Hex(source)
-  const admitted = rewriteInterrupts(source)
-  const cache = await storage.open(ADMITTED_CACHE_PREFIX + interruptTransformId())
-  await cache.put(
-    admittedKey(origin, ordinarySource(hash)),
-    new Response(admitted, {
-      headers: {
-        "content-type": "application/wasm",
-        "content-length": String(admitted.length),
-        [ADMITTED_DIGEST_HEADER]: "0".repeat(64),
-      },
-    }),
-  )
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
-  const remove = cache.delete.bind(cache)
-  const deleting = spyOn(cache, "delete").mockImplementation(async (key) => {
-    entered.resolve()
-    await release.promise
-    return remove(key)
-  })
-  const writes: Promise<void>[] = []
-  const put = store.put.bind(store)
-  const writing = spyOn(store, "put").mockImplementation((...args) => {
-    const pending = put(...args)
-    writes.push(pending)
-    return pending
-  })
-  spies.push(deleting, writing)
-  try {
-    expect(isInstrumented(await new InterruptModuleCache(16, store).compile(source))).toBe(true)
-    await entered.promise
-    expect(writes).toHaveLength(1)
-    release.resolve()
-    await Promise.all(writes)
-    const repaired = await store.open(ordinarySource(hash))
-    expect(repaired?.admittedSha256).toBe(await sha256Hex(admitted))
-  } finally {
-    release.resolve()
-    await Promise.all(writes)
-  }
 })
