@@ -91,9 +91,10 @@ itself, unless its `signal` aborted meanwhile.
 slots before modifying the catalog: a newer schema fails with `UNSUPPORTED_FORMAT` before anything
 changes. For an active or deleting workspace, empty or malformed `meta` bytes fail closed with
 `CORRUPT_DISK` without modifying the catalog or deleting storage; only abandoned `draft` cleanup
-permits missing, zero, or torn `meta`. A `meta` handle that a closed page's worker still holds
-fails `remove` with `STORAGE_HANDOFF_TIMEOUT` after the 20-second handoff budget, again before anything
-changes. Once authorized across both catalog slots, `remove` closes
+permits missing, zero, or torn `meta`. A workspace whose OPFS directory does not exist at all has
+nothing to protect, so `remove` only records its removal. A `meta` handle that a closed page's
+worker still holds fails `remove` with `STORAGE_HANDOFF_TIMEOUT` after the 20-second handoff budget,
+again before anything changes. Once authorized across both catalog slots, `remove` closes
 `meta`, deletes the volume's OPFS directory recursively, and records the
 terminal `deleted` tombstone in both slots.
 

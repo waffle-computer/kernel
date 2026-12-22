@@ -34,12 +34,13 @@ export interface WorkspaceRemovalOps {
    * A `meta` handle a closed page's worker still holds fails `STORAGE_HANDOFF_TIMEOUT` after the
    * handoff window. When `allowUnformatted` is true (strictly for unissued `draft` cleanup), missing,
    * zero, torn or v1 `meta`, and extent files left without `meta`, are permitted, while a held
-   * `meta` handle and newer `UNSUPPORTED_FORMAT` still refuse.
+   * `meta` handle and newer `UNSUPPORTED_FORMAT` still refuse. Answers undefined when the volume
+   * has no directory: there is nothing to hold, and the caller must delete nothing by its name.
    */
   authorizePhysicalMeta(
     id: WorkspaceId,
     options: { readonly allowUnformatted: boolean; readonly signal?: AbortSignal },
-  ): Promise<() => Promise<void>>
+  ): Promise<(() => Promise<void>) | undefined>
   /** Write `{ state: "deleting", authorized }` (with metadata `{}`) to the inactive catalog slot. */
   writeDeleting(id: WorkspaceId, authorized: boolean, signal?: AbortSignal): Promise<void>
   /** Write `{ state: "deleted" }` (with metadata `{}`) to the inactive catalog slot. */
@@ -63,7 +64,8 @@ export interface RemovalResult {
  * 2. If not yet durably authorized (`active`, `draft`, or `{ deleting, authorized: false }`):
  *    acquire exclusive `meta` SAH, verify v1 format (refusing `UNSUPPORTED_FORMAT` untouched),
  *    then while STILL holding `meta` SAH write `{ deleting, authorized: false }` (if needed)
- *    and `{ deleting, authorized: true }`, then stop the worker holding `meta` SAH.
+ *    and `{ deleting, authorized: true }`, then stop the worker holding `meta` SAH. A volume without
+ *    a directory has nothing to protect or remove, so its row takes the same steps without `meta`.
  * 3. With that worker's exit proven and `workspace` Web Lock still held, remove the OPFS volume directory
  *    idempotently (`NotFoundError` = ok).
  * 4. Write `{ deleted }` to both catalog slots so both durably agree `deleted` and retain the ID
@@ -89,20 +91,22 @@ async function removeWorkspaceLocked(
     (row.state === CatalogRowState.DELETING && row.authorized) ||
     row.state === CatalogRowState.DELETED
 
+  let hasDirectory = true
   if (!alreadyAuthorized) {
     const releaseMeta = await ops.authorizePhysicalMeta(id, {
       allowUnformatted: row.state === CatalogRowState.DRAFT,
       ...(signal ? { signal } : {}),
     })
+    hasDirectory = releaseMeta !== undefined
     try {
       if (row.state !== CatalogRowState.DELETING) await ops.writeDeleting(id, false, signal)
       await ops.writeDeleting(id, true)
     } finally {
-      await releaseMeta()
+      await releaseMeta?.()
     }
   }
 
-  await ops.removeVolumeDirectory(id)
+  if (hasDirectory) await ops.removeVolumeDirectory(id)
 
   if (row.state !== CatalogRowState.DELETED) await ops.writeDeleted(id)
   await ops.writeDeleted(id)
@@ -157,8 +161,8 @@ export async function cleanupDraftLocked(id: WorkspaceId, ops: WorkspaceRemovalO
     return
   }
   const releaseMeta = await ops.authorizePhysicalMeta(id, { allowUnformatted: true })
-  await releaseMeta()
-  await ops.removeVolumeDirectory(id)
+  await releaseMeta?.()
+  if (releaseMeta) await ops.removeVolumeDirectory(id)
   await ops.deleteDraftRow(id)
 }
 

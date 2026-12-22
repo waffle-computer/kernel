@@ -11,6 +11,7 @@ import {
 import { abortError, raceAbort } from "../diskfs/opfs-probe.js"
 import { findStorageRoot } from "../diskfs/opfs-layout.js"
 import { domErrorName, storageErrorDetail } from "../diskfs/storage-availability.js"
+import { settled } from "../diskfs/storage-calls.js"
 import {
   acquireWorkspaceLock,
   assertNotStranded,
@@ -256,7 +257,8 @@ function checkRemovalSuperblockFormat(
  * Acquire exclusive physical `meta` SyncAccessHandle (`create: false`) under the caller's held
  * `workspace` Web Lock, verify v1 format via `selectSuperblock` (refusing `UNSUPPORTED_FORMAT`
  * without modifying anything, and failing closed on zero/torn `meta` unless `allowUnformatted`
- * is set for an unissued `draft`), and keep `meta` held until the returned callback runs.
+ * is set for an unissued `draft`), and keep `meta` held until the returned callback runs. A volume
+ * whose directory does not exist answers undefined.
  */
 export async function authorizeWorkspaceMeta(
   id: WorkspaceId,
@@ -266,7 +268,7 @@ export async function authorizeWorkspaceMeta(
     readonly host?: OpfsIoHost
     readonly source?: OpfsSource
   },
-): Promise<() => Promise<void>> {
+): Promise<(() => Promise<void>) | undefined> {
   let raw: RawOpfsLease
   try {
     raw = await openRawOpfsDisk(id, {
@@ -278,6 +280,7 @@ export async function authorizeWorkspaceMeta(
       source: options.source ?? {},
     })
   } catch (error) {
+    if (isMissing(error) && !(await hasVolumeDirectory(id))) return undefined
     if (options.allowUnformatted && (isMissing(error) || isCorrupt(error))) {
       return async () => {}
     }
@@ -346,6 +349,17 @@ async function currentDisks(): Promise<{
   const root = await findStorageRoot("OPFS workspace storage is unavailable")
   if (!root) throw new DOMException("The site has no Waffle storage", "NotFoundError")
   return { path: root.disks, dir: await root.openDisks(false) }
+}
+
+async function hasVolumeDirectory(id: WorkspaceId): Promise<boolean> {
+  try {
+    const { dir } = await currentDisks()
+    await settled(dir.getDirectoryHandle(id))
+    return true
+  } catch (error) {
+    if (domErrorName(error) === "NotFoundError") return false
+    throw error
+  }
 }
 
 /**
