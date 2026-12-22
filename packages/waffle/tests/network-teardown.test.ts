@@ -114,6 +114,11 @@ function expectByte(from: KernelSocketEndpoint, to: KernelSocketEndpoint): void 
   expect(Array.from(to.consumeBytes(8))).toEqual([7])
 }
 
+/** Every error in `thrown`, which is one of them or holds several. */
+function thrownErrors(thrown: unknown): unknown[] {
+  return thrown instanceof AggregateError ? thrown.errors.flatMap(thrownErrors) : [thrown]
+}
+
 /** How many more connected pairs `namespace` has room for: TCP's, and Unix sockets' own cap. */
 function room(namespace: NetNamespace) {
   const opened: LoopbackSocket[] = []
@@ -468,6 +473,68 @@ test.each(lastWords)("a socket can connect again after a listener's accept %s", 
       expect(Array.from(client.consumeBytes(8))).toEqual([2])
     }
   }),
+)
+
+const openings = [
+  ["nothing arrived early", { early: false, waits: false }],
+  ["a byte arrived early", { early: true, waits: false }],
+  ["the socket waits on a listener", { early: false, waits: true }],
+] as const
+
+test.each(openings)(
+  "a connect whose own observer throws stays connected when %s",
+  (_name, opening) =>
+    scope(async (own) => {
+      const namespace = await NetNamespace.create()
+      own(() => namespace.dispose())
+      const reported: unknown[] = []
+      const table = new KernelSocketTable(namespace, (error) => reported.push(error))
+      own(() => table.dispose())
+      const received: number[] = []
+      let server: LoopbackSocket | undefined
+      listenRaw(namespace, (end) => {
+        server = end
+        end.receive({ ...silent, data: (bytes) => received.push(...bytes) })
+        if (opening.early) end.write(new Uint8Array([1]))
+      })
+      const other = "\0other"
+      const waitedOn = socket(table, NetDomain.UNIX)
+      expect(table.bindUnixAbstract(waitedOn, other)).toBe(0)
+      expect(table.listen(waitedOn, 1)).toBe(0)
+      for (const [, domain, , connect] of transports) {
+        const client = socket(table, domain)
+        const outcomes: BacklogOutcome[] = []
+        const wake = (outcome: BacklogOutcome) => outcomes.push(outcome)
+        if (opening.waits) client.parkOnBacklogListener(namespace.getAbstractListener(other)!, wake)
+        const error = new Error("observer")
+        let told = 0
+        const stops = [
+          client.onStateChange(() => {
+            throw error
+          }),
+          client.onStateChange(() => told++),
+        ]
+        let thrown: unknown
+        try {
+          connect(table, client)
+        } catch (caught) {
+          thrown = caught
+        }
+        for (const stop of stops) stop()
+        // The caller of connect gets the error, and the later observer was still told.
+        expect(thrownErrors(thrown)).toEqual(opening.early ? [error, error] : [error])
+        expect(told).toBe(opening.early ? 2 : 1)
+        expect(reported).toEqual([])
+        expect(outcomes).toEqual(opening.waits ? [BacklogOutcome.Space] : [])
+
+        expect(client.state).toBe(SocketState.Connected)
+        expect(client.takeSoError()).toBe(0)
+        expect(client.writeBytes(new Uint8Array([3]))).toMatchObject({ count: 1 })
+        expect(received.splice(0)).toEqual([3])
+        expect(server!.write(new Uint8Array([2]))).toBe(1)
+        expect(Array.from(client.consumeBytes(8))).toEqual(opening.early ? [1, 2] : [2])
+      }
+    }),
 )
 
 test("a client reads what a listener sent and ended inside its accept", () =>
