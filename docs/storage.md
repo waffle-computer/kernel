@@ -100,8 +100,9 @@ terminal `deleted` tombstone in both slots.
 ## A first start that stops
 
 The first start of a named root formats its volume. A crash, or storage that is full, can stop that
-halfway. With full storage that start fails with `ENOSPC`. The next start formats the volume again, so
-the site works as soon as there is room. Nothing is lost, since the volume never held anything.
+halfway. With full storage that start fails with `ENOSPC`, or with `EIO` if there is no room for its
+first record either. The next start formats the volume again, so the site works as soon as there is
+room. Nothing is lost, since the volume never held anything.
 
 A volume whose format finished is never formatted again, whatever happens to its superblocks. `meta`
 tells the two apart. A format first writes a marker there, and replaces it once the superblock is on
