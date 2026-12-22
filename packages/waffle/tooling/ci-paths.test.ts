@@ -1271,6 +1271,41 @@ test("both browser shards run the thread runner on one Rust sysroot bundle, cach
   }
 })
 
+/** Where Core and the Chromium job put the one archive the artifacts job packs. */
+const runtimeArchive =
+  "${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}"
+const isArchiveDownload = (step: Record<string, unknown>) =>
+  step.uses === "actions/download-artifact@v4" &&
+  record(step.with).path === "${{ runner.temp }}/runtime-archive"
+
+test("one job packs the runtime and every other job downloads that archive", () => {
+  const packs = Object.entries(jobs).flatMap(([name, job]) => {
+    const steps = record(job).steps
+    if (!Array.isArray(steps)) return []
+    return steps
+      .filter((step) => /bun run pack$/m.test(stringField(record(step).run)))
+      .map(() => name)
+  })
+  expect(packs).toEqual(["artifacts"])
+  const pack = artifactSteps.findIndex((step) => step.id === "pack")
+  const run = stringField(artifactSteps[pack]?.run)
+  // An unmatched glob fails the step, so a missing archive never reaches the upload.
+  expect(run).toContain("shopt -s failglob")
+  expect(run).toContain('archives=("$PWD"/packages/waffle/.build/pack/*.tgz)')
+  const upload = record(artifactSteps[pack + 1])
+  expect(record(upload.with).path).toBe("${{ steps.pack.outputs.path }}")
+  expect(record(sharedArtifacts.outputs).runtime_archive).toBe("${{ steps.pack.outputs.archive }}")
+  // A rerun of one job has a new attempt number and the old archive.
+  expect(String(record(upload.with).name)).not.toContain("run_attempt")
+  for (const steps of [coreSteps, browserParallelSteps]) {
+    const downloads = steps.filter(isArchiveDownload)
+    expect(downloads).toHaveLength(1)
+    expect(record(downloads[0]?.with).name).toBe(record(upload.with).name)
+    // A failed pack only passes the artifacts job because these downloads then fail.
+    expect(downloads[0]?.["continue-on-error"]).toBeUndefined()
+  }
+})
+
 test("the installed package runs the storage, socket, GPU and audio browser suites", () => {
   const installed = browserParallelSteps.find((step) =>
     stringField(step.run).includes("packages/waffle/scripts/test-installed.ts"),
@@ -1287,6 +1322,8 @@ test("the installed package runs the storage, socket, GPU and audio browser suit
     "vite-audio-media",
   ])
   for (const filter of filters) expect(runners).toContain(`/${filter}`)
+  expect(run).toContain('test-installed.ts --archive "$RUNTIME_ARCHIVE"')
+  expect(record(installed?.env).RUNTIME_ARCHIVE).toBe(runtimeArchive)
   expect(record(installed?.env).GPU_FIXTURE_DIR).toBe("${{ runner.temp }}/gpu-fixture")
   expect(installed?.if).toBe("needs.artifacts.outputs.browser == 'true'")
   expect(installed?.["continue-on-error"]).toBeUndefined()
@@ -2985,22 +3022,11 @@ test("the Core job runs the Node host conformance cases against its packed archi
     "boot-clock",
     "worker-release",
   ])
-  // One archive path, produced by the pack step outside dist/ (later packs rebuild dist/), and
-  // read by both the upload and the conformance run. An unmatched glob fails the pack step.
-  const pack = coreSteps.findIndex((step) => step.id === "pack")
-  const packRun = stringField(coreSteps[pack]?.run)
-  expect(pack).toBeGreaterThanOrEqual(0)
-  expect(packRun).toContain("shopt -s failglob")
-  expect(packRun).toContain('archives=("$PWD"/packages/waffle/.build/pack/*.tgz)')
   const packageScripts = record(
     record(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))).scripts,
   )
   expect(String(packageScripts.pack)).toContain("--destination .build/pack")
-  const archive = "${{ steps.pack.outputs.archive }}"
-  const upload = coreSteps.findIndex(
-    (step) => isRecord(step.with) && String(step.with.name).startsWith("waffle-runtime-tarball-"),
-  )
-  expect(record(coreSteps[upload]?.with).path).toBe(archive)
+  const download = coreSteps.findIndex(isArchiveDownload)
   const node = coreSteps.findIndex((step) => step.uses === "./.github/actions/setup-tools")
   const packCheck = coreSteps.findIndex((step) => step.run === packCheckCommand)
   const authority = coreSteps.findIndex((step) =>
@@ -3016,13 +3042,13 @@ test("the Core job runs the Node host conformance cases against its packed archi
   expect(node).toBeGreaterThanOrEqual(0)
   expect(record(coreSteps[node]?.with)["node-version"]).toBe("${{ env.NODE_VERSION }}")
   expect(record(workflow.env).NODE_VERSION).toBe("26.14.0")
-  expect(upload).toBeGreaterThan(pack)
-  expect(packCheck).toBeGreaterThan(pack)
-  expect(authority).toBeGreaterThan(pack)
+  expect(download).toBeGreaterThanOrEqual(0)
+  expect(packCheck).toBeGreaterThan(download)
+  expect(authority).toBeGreaterThan(download)
   expect(conformance).toBeGreaterThan(packCheck)
-  // Core packs once: every check of the installed package reads that archive.
+  // Every check of the installed package reads the one downloaded archive.
   for (const step of [packCheck, authority, conformance])
-    expect(record(coreSteps[step]?.env).RUNTIME_ARCHIVE).toBe(archive)
+    expect(record(coreSteps[step]?.env).RUNTIME_ARCHIVE).toBe(runtimeArchive)
   expect(coreSteps[conformance]?.if).toBe("needs.artifacts.outputs.node_host == 'true'")
   for (const path of [
     "packages/waffle/adapter/node-workers.ts",

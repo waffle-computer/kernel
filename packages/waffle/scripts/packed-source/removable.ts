@@ -25,8 +25,8 @@ export function removableEdits(
   constants: Constants,
   graph: ModuleGraph,
   file: ts.SourceFile,
-  /** Where this file's constant reads were replaced, so evaluating them reads no table. */
-  replaced: ReadonlySet<number>,
+  /** This file's constant reads that are now values, so evaluating them reads no table. */
+  replaced: ReadonlySet<ts.Node>,
 ): { edits: TextEdit[]; left: InitializerDoubt[] } {
   const edits: TextEdit[] = []
   const left: InitializerDoubt[] = []
@@ -47,12 +47,14 @@ export function removableEdits(
     return isModuleConst(declaration) && declaration.end <= node.getStart(file)
   }
 
+  /** Any other key could throw, because its name may not be initialized yet. */
+  const isLiteralKey = (key: ts.Expression): boolean =>
+    ts.isStringLiteralLike(key) || ts.isNumericLiteral(key) || replaced.has(unwrap(key))
+
   function propertyDoubt(property: ts.ObjectLiteralElementLike): InitializerDoubt | undefined {
     if (ts.isSpreadAssignment(property)) return InitializerDoubt.expression
-    if (ts.isComputedPropertyName(property.name)) {
-      if (constants.evaluate(property.name.expression) === undefined)
-        return InitializerDoubt.expression
-    }
+    if (ts.isComputedPropertyName(property.name) && !isLiteralKey(property.name.expression))
+      return InitializerDoubt.expression
     if (ts.isPropertyAssignment(property)) return doubt(property.initializer)
     if (ts.isShorthandPropertyAssignment(property))
       return isReady(property.name) ? undefined : InitializerDoubt.loading
@@ -88,7 +90,7 @@ export function removableEdits(
     const node = unwrap(expression)
     if (node.kind === ts.SyntaxKind.NullKeyword || ts.isBigIntLiteral(node)) return undefined
     if (ts.isPropertyAccessExpression(node))
-      return replaced.has(node.getStart(file)) ? undefined : InitializerDoubt.expression
+      return replaced.has(node) ? undefined : InitializerDoubt.expression
     if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) return undefined
     if (ts.isIdentifier(node)) return isReady(node) ? undefined : InitializerDoubt.loading
     if (ts.isObjectLiteralExpression(node)) return firstDoubt(node.properties, propertyDoubt)

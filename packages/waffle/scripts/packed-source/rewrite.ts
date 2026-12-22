@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type ts from "typescript-api"
+import { type CheckedOperands, keptNames } from "./classes.ts"
 import { constantEdits, createConstants, type LeftUse } from "./constants.ts"
 import { createModuleGraph } from "./modules.ts"
 import { privateNames, refuseShortNames } from "./private-names.ts"
@@ -30,13 +31,18 @@ export function count(reasons: readonly string[]): Record<string, number> {
 }
 
 /** Rewrites one package's TypeScript in place. The same source always gives the same bytes. */
-export function rewritePackage(root: string, options: ts.CompilerOptions): RewriteReport {
+export function rewritePackage(
+  root: string,
+  options: ts.CompilerOptions,
+  checked: CheckedOperands,
+): RewriteReport {
   const source = openPackage(root, options)
   for (const file of source.files) refuseShortNames(file, source.path(file))
   const references = createReferences(source)
   const graph = createModuleGraph(source)
   const tables = findTables(source, references)
   const constants = createConstants(references, tables)
+  const kept = keptNames(source, references, checked)
 
   let files = 0
   let written = 0
@@ -48,9 +54,8 @@ export function rewritePackage(root: string, options: ts.CompilerOptions): Rewri
   const outputs = source.rewritten.map((file) => {
     const path = source.path(file)
     const values = constantEdits(source, constants, graph, file)
-    const starts = new Set(values.edits.map((edit) => edit.start))
-    const marks = removableEdits(source, references, constants, graph, file, starts)
-    const names = privateNames(file)
+    const marks = removableEdits(source, references, constants, graph, file, values.replaced)
+    const names = privateNames(file, kept)
     written += values.edits.length
     marked += marks.edits.length
     leftConstants.push(...values.left)
@@ -66,10 +71,10 @@ export function rewritePackage(root: string, options: ts.CompilerOptions): Rewri
     writeFileSync(join(root, path), after)
   }
 
-  const changeable = Array.from(tables.values()).filter((table) => table.doubt)
+  const changeable = Array.from(tables.values()).filter((table) => constants.doubt(table))
   const leftWith = (doubt: TableDoubt) =>
     changeable
-      .filter((table) => table.doubt === doubt)
+      .filter((table) => constants.doubt(table) === doubt)
       .map((table) => `${source.path(table.declaration.getSourceFile())}: ${table.name}`)
   const leftTables = Object.values(TableDoubt)
     .map((doubt) => [doubt, leftWith(doubt)] as const)

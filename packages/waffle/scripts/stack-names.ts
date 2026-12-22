@@ -7,7 +7,7 @@
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { SourceMap } from "node:module"
-import { basename, dirname, join } from "node:path"
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 
@@ -21,8 +21,8 @@ const SHORT_NAME = /(?<![\w$])\$[a-zA-Z]+(?![\w$])/g
 
 /** Original names by package file and short name. */
 export type NameTable = Readonly<Record<string, Readonly<Record<string, string>>>>
-/** Source maps by the name of the file they describe. */
-export type SourceMaps = ReadonlyMap<string, SourceMap>
+/** Source maps, each with the path of the file it describes. */
+export type SourceMaps = readonly { readonly path: string; readonly map: SourceMap }[]
 
 interface Line {
   readonly text: string
@@ -33,10 +33,15 @@ interface Line {
   readonly names?: Readonly<Record<string, string>>
 }
 
+const pathSegments = (path: string): readonly string[] =>
+  path
+    .replace(/[?#].*$/, "")
+    .replaceAll("\\", "/")
+    .split("/")
+
 /** Finds the package file a path ends in, whether it names the source or its Node build. */
 function namesFor(path: string, table: NameTable): Readonly<Record<string, string>> | undefined {
-  const clean = path.replace(/[?#].*$/, "").replaceAll("\\", "/")
-  const segments = clean.replace(/\.js$/, ".ts").split("/")
+  const segments = pathSegments(path.replace(/\.js(?=$|[?#])/, ".ts"))
   for (let from = 0; from < segments.length; from++) {
     const names = table[segments.slice(from).join("/")]
     if (names) return names
@@ -44,8 +49,26 @@ function namesFor(path: string, table: NameTable): Readonly<Record<string, strin
   return undefined
 }
 
-function originalLocation(path: string, line: number, column: number, maps: SourceMaps) {
-  const map = maps.get(basename(path.replace(/[?#].*$/, "")))
+/** How many path segments two paths share, counted from the end. */
+function sharedSegments(left: readonly string[], right: readonly string[]): number {
+  const length = Math.min(left.length, right.length)
+  for (let shared = 0; shared < length; shared++)
+    if (left.at(-1 - shared) !== right.at(-1 - shared)) return shared
+  return length
+}
+
+/** The maps whose path ends most like the frame's. */
+function mapsFor(path: string, maps: SourceMaps): readonly SourceMap[] {
+  const frame = pathSegments(path)
+  const fits = maps.map(({ path, map }) => ({
+    map,
+    shared: sharedSegments(frame, pathSegments(path)),
+  }))
+  const most = Math.max(0, ...fits.map(({ shared }) => shared))
+  return fits.filter(({ shared }) => shared > 0 && shared === most).map(({ map }) => map)
+}
+
+function originalLocation(map: SourceMap | undefined, line: number, column: number) {
   const entry = map?.findEntry(line - 1, column - 1)
   if (!entry || !("originalSource" in entry)) return undefined
   const { originalSource, originalLine, originalColumn } = entry
@@ -60,7 +83,10 @@ function readLine(text: string, table: NameTable, maps: SourceMaps): Line {
   if (!found) return { text, start: text.length, end: text.length }
   const [match, location = "", path = "", line, column] = found
   const end = found.index + match.length
-  const original = originalLocation(path, Number(line), Number(column), maps)
+  const fitting = mapsFor(path, maps)
+  // Any one of several maps could be wrong, so the frame stays as it is.
+  if (fitting.length > 1) return { text, location, start: end - location.length, end }
+  const original = originalLocation(fitting[0], Number(line), Number(column))
   return {
     text,
     location: original?.text ?? location,
@@ -87,12 +113,13 @@ export function restoreNames(trace: string, table: NameTable, maps: SourceMaps):
 
 /** Reads every source map below the given directories. */
 function readMaps(directories: readonly string[]): SourceMaps {
-  const maps = new Map<string, SourceMap>()
+  const maps: { path: string; map: SourceMap }[] = []
   for (const directory of directories.filter((path) => existsSync(path))) {
     for (const path of readdirSync(directory, { recursive: true, encoding: "utf8" })) {
       if (!path.endsWith(MAP_SUFFIX)) continue
       const payload = JSON.parse(readFileSync(join(directory, path), "utf8"))
-      maps.set(basename(path, MAP_SUFFIX), new SourceMap(payload))
+      const described = join(directory, path.slice(0, -MAP_SUFFIX.length))
+      maps.push({ path: described, map: new SourceMap(payload) })
     }
   }
   return maps

@@ -1,9 +1,10 @@
 import ts from "typescript-api"
+import { ClassDoubt, type KeptNames } from "./classes.ts"
 import type { TextEdit } from "./program.ts"
-import { unwrap } from "./syntax.ts"
 
 /**
- * Shortens TypeScript `private` member names, one file at a time and from syntax alone.
+ * Shortens TypeScript `private` member names, one file at a time, for the classes `keptNames`
+ * does not keep.
  *
  * TypeScript only lets a class body name its own private members, so one file holds every use. A
  * member is renamed when each use is `this.name` with `this` bound to its class. Any other mention
@@ -15,7 +16,7 @@ import { unwrap } from "./syntax.ts"
 export const NameDoubt = {
   extends: "its class extends another",
   use: "a use is not a plain `this.name`",
-  reflected: "its class hands out or copies `this` by key",
+  ...ClassDoubt,
 } as const
 export type NameDoubt = (typeof NameDoubt)[keyof typeof NameDoubt]
 
@@ -63,20 +64,6 @@ function collectMembers(node: ts.ClassLikeDeclaration): Map<string, Member> {
   return found
 }
 
-/** Globals whose functions read or write an object's properties by key. */
-const REFLECTORS: ReadonlySet<string> = new Set(["JSON", "Object", "Reflect"])
-
-/** `this` handed to a function that reads or writes properties by key. */
-function reflectsThis(node: ts.Node): boolean {
-  if (node.kind !== ts.SyntaxKind.ThisKeyword) return false
-  const { parent } = node
-  if (ts.isSpreadAssignment(parent)) return true
-  if (!ts.isCallExpression(parent)) return false
-  const callee = unwrap(parent.expression)
-  const owner = ts.isPropertyAccessExpression(callee) ? callee.expression.getText() : ""
-  return REFLECTORS.has(owner)
-}
-
 const rebindsThis = (node: ts.Node): boolean =>
   ts.isFunctionDeclaration(node) ||
   ts.isFunctionExpression(node) ||
@@ -94,7 +81,6 @@ function visitUses(node: ts.Node, own: boolean, members: ReadonlyMap<string, Mem
     const key = node.propertyName ?? node.name
     if (ts.isIdentifier(key)) refuse(key.text)
   }
-  if (reflectsThis(node)) for (const name of members.keys()) reflect(members.get(name)!)
   if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.name)) {
     const member = members.get(node.name.text)
     const direct = own && node.expression.kind === ts.SyntaxKind.ThisKeyword
@@ -103,10 +89,6 @@ function visitUses(node: ts.Node, own: boolean, members: ReadonlyMap<string, Mem
   }
   const keeps = own && !rebindsThis(node)
   ts.forEachChild(node, (child) => visitUses(child, keeps, members))
-}
-
-function reflect(member: Member): void {
-  member.doubt ??= NameDoubt.reflected
 }
 
 function recordUse(member: Member, name: ts.Identifier): void {
@@ -140,13 +122,16 @@ function renameParameter(member: Member, constructor: ts.ConstructorDeclaration)
 const isFunction = (node: ts.Node): node is ts.FunctionExpression | ts.FunctionDeclaration =>
   ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node)
 
-function classMembers(node: ts.ClassLikeDeclaration): Member[] {
+function classMembers(node: ts.ClassLikeDeclaration, kept: KeptNames): Member[] {
   const members = collectMembers(node)
   if (members.size === 0) return []
   const extending = node.heritageClauses?.some(
     ({ token }) => token === ts.SyntaxKind.ExtendsKeyword,
   )
-  for (const member of members.values()) if (extending) member.doubt = NameDoubt.extends
+  const doubt = extending ? NameDoubt.extends : kept.classes.get(node)
+  const asked = kept.members.get(node)
+  for (const member of members.values())
+    member.doubt = doubt ?? (asked?.has(member.name) ? NameDoubt.observed : undefined)
   // Each element's own function, if it has one, binds `this` to the class.
   for (const element of node.members)
     ts.forEachChild(element, (child) => visitUses(child, true, members))
@@ -162,10 +147,10 @@ export interface PrivateNames {
   readonly left: readonly NameDoubt[]
 }
 
-export function privateNames(file: ts.SourceFile): PrivateNames {
+export function privateNames(file: ts.SourceFile, kept: KeptNames): PrivateNames {
   const members: Member[] = []
   const visit = (node: ts.Node): void => {
-    if (ts.isClassLike(node)) members.push(...classMembers(node))
+    if (ts.isClassLike(node)) members.push(...classMembers(node, kept))
     ts.forEachChild(node, visit)
   }
   visit(file)

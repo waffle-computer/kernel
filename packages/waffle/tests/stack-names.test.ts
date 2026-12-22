@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test"
+import { SourceMap } from "node:module"
 import { restoreNames, type NameTable, type SourceMaps } from "../scripts/stack-names.ts"
 
 const table: NameTable = {
   "vfs/kernel.ts": { $a: "waiters", $b: "wake" },
   "browser/worker.ts": { $a: "scope" },
 }
-const noMaps: SourceMaps = new Map()
+const noMaps: SourceMaps = []
 const installed = "node_modules/@waffle-os/runtime"
 
 test("names a frame's members from the file the frame is in", () => {
@@ -34,4 +35,40 @@ test("reads Firefox and Safari frames", () => {
 test("leaves names it cannot place", () => {
   const trace = `$c@/app/${installed}/vfs/kernel.ts:1:1\n$a@/app/other.js:1:1\nno frame $a`
   expect(restoreNames(trace, table, noMaps)).toBe(trace)
+})
+
+/** A map from every position of one file to the same position of another. */
+const mapTo = (source: string) =>
+  new SourceMap({
+    file: "",
+    version: 3,
+    sources: [source],
+    sourcesContent: [],
+    names: [],
+    mappings: "AAAA",
+    sourceRoot: "",
+  })
+
+test("finds the map of the file a frame names, not of another with the same name", () => {
+  const maps: SourceMaps = [
+    { path: "/build/app/index.js", map: mapTo("vfs/kernel.ts") },
+    { path: "/build/worker/index.js", map: mapTo("browser/worker.ts") },
+  ]
+  const restored = restoreNames(
+    "at Client.$a (https://host/app/index.js?v=1:1:1)\nat Worker.$a (/worker/index.js:1:1)",
+    table,
+    maps,
+  )
+  expect(restored).toBe(
+    "at Client.waiters (vfs/kernel.ts:1:1)\nat Worker.scope (browser/worker.ts:1:1)",
+  )
+})
+
+test("leaves a frame alone when more than one map fits it", () => {
+  const maps: SourceMaps = [
+    { path: "/build/app/index.js", map: mapTo("vfs/kernel.ts") },
+    { path: "/build/worker/index.js", map: mapTo("browser/worker.ts") },
+  ]
+  const trace = "at Client.$a (https://host/assets/index.js:1:1)"
+  expect(restoreNames(trace, { ...table, "index.ts": { $a: "wrong" } }, maps)).toBe(trace)
 })

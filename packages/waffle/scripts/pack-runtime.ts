@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import ts from "typescript-api"
+import { CHECKED_OPERANDS } from "./packed-source/checked-operands.ts"
 import { count, rewritePackage, type RewriteReport } from "./packed-source/rewrite.ts"
 import { NAME_TABLE } from "./stack-names.ts"
 
@@ -60,7 +61,7 @@ export function rewriteStage(stage: string): RewriteReport {
     "The stage must be able to resolve the package's types",
   )
   rmSync(join(stage, "dist"), { recursive: true, force: true })
-  const report = rewritePackage(stage, compilerOptions())
+  const report = rewritePackage(stage, compilerOptions(), CHECKED_OPERANDS)
   writeFileSync(join(stage, NAME_TABLE), `${JSON.stringify(report.nameTable)}\n`)
   checkTypes(stage)
   run(process.execPath, ["prepare.ts"], stage, { ...process.env, ...PREBUILT })

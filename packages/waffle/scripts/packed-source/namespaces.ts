@@ -1,12 +1,12 @@
 import ts from "typescript-api"
 import type { PackageProgram } from "./program.ts"
-import type { References } from "./references.ts"
+import { isMemberAccess, type References } from "./references.ts"
 import { isConstList, wrapped } from "./syntax.ts"
 
 export interface NamespaceUses {
-  /** Modules whose namespace object goes somewhere the analysis does not follow. */
+  /** Modules whose namespace object is used in any way but `namespace.name`. */
   readonly opaque: ReadonlySet<ts.SourceFile>
-  /** Exports a binding pattern gives another name, whose uses are not followed either. */
+  /** Exports a binding pattern gives another name, whose uses are not followed. */
   readonly rebound: ReadonlySet<ts.Declaration>
 }
 
@@ -23,21 +23,11 @@ export function namespaceUses(
     return declaration && ts.isSourceFile(declaration) ? declaration : undefined
   }
 
-  /** Whether every use of a name bound to a namespace reads one of its exports. */
-  function readsExports(name: ts.Identifier): boolean {
-    const bound = checker.getSymbolAtLocation(name)
-    let reads = true
-    const visit = (node: ts.Node): void => {
-      if (ts.isIdentifier(node) && node.text === name.text && node !== name)
-        reads &&= references.symbol(node) !== bound || isExportRead(node)
-      ts.forEachChild(node, visit)
-    }
-    visit(name.getSourceFile())
-    return reads
-  }
+  const readsMembers = (bound: ts.Symbol | undefined): boolean =>
+    bound !== undefined && references.uses(bound).every(isMemberAccess)
 
   function readsPattern(name: ts.BindingName): boolean {
-    if (ts.isIdentifier(name)) return readsExports(name)
+    if (ts.isIdentifier(name)) return readsMembers(references.symbol(name))
     if (!ts.isObjectBindingPattern(name)) return false
     return name.elements.every((element) => rebind(name, element))
   }
@@ -48,16 +38,17 @@ export function namespaceUses(
     const property = checker.getTypeAtLocation(pattern).getProperty(key.text)
     if (!property) return false
     const alias = property.flags & ts.SymbolFlags.Alias
-    const { valueDeclaration } = alias ? checker.getAliasedSymbol(property) : property
-    if (valueDeclaration) rebound.add(valueDeclaration)
+    const target = alias ? checker.getAliasedSymbol(property) : property
+    // A binding pattern takes a namespace out of its module, and its uses are not followed.
+    if (target.flags & ts.SymbolFlags.ValueModule) return false
+    if (target.valueDeclaration) rebound.add(target.valueDeclaration)
     return true
   }
 
   /** Whether an expression holding the namespace itself only reads its exports. */
   function readsNamespace(namespace: ts.Expression): boolean {
-    const node = wrapped(namespace)
-    const { parent } = node
-    if (isExportRead(node) || ts.isExpressionStatement(parent)) return true
+    const { parent } = wrapped(namespace)
+    if (isMemberAccess(namespace) || ts.isExpressionStatement(parent)) return true
     if (!ts.isVariableDeclaration(parent) || !isConstList(parent.parent)) return false
     return readsPattern(parent.name)
   }
@@ -79,18 +70,12 @@ export function namespaceUses(
       const module = moduleOf(node.arguments[0])
       if (module && !readsPromise(node)) opaque.add(module)
     }
-    if (ts.isImportDeclaration(node)) {
-      const bindings = node.importClause?.namedBindings
-      const module = moduleOf(node.moduleSpecifier)
-      if (module && bindings && ts.isNamespaceImport(bindings) && !readsExports(bindings.name))
-        opaque.add(module)
-    }
     ts.forEachChild(node, visit)
   }
-  for (const file of files) visit(file)
+  for (const file of files) {
+    visit(file)
+    const module = checker.getSymbolAtLocation(file)
+    if (module && !readsMembers(module)) opaque.add(file)
+  }
   return { opaque, rebound }
-}
-
-function isExportRead(node: ts.Expression): boolean {
-  return ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node
 }

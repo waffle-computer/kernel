@@ -158,6 +158,7 @@ jobs:
       need_browser_wasi_sdk: ${{ steps.select.outputs.need_browser_wasi_sdk }}
       program_sdk: ${{ steps.select.outputs.program_sdk }}
       site: ${{ steps.select.outputs.site }}
+      runtime_archive: ${{ steps.pack.outputs.archive }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -785,9 +786,7 @@ jobs:
           path: ${{ runner.temp }}/relay-stage/x86_64-unknown-linux-musl
           key: relay-binary-x86_64-musl-v1-${{ hashFiles('packages/waffle-relay/server/src/**', 'packages/waffle-relay/server/vendor/**', 'packages/waffle-relay/server/Cargo.*', 'packages/waffle-relay/server/rust-toolchain.toml', 'packages/waffle-relay/server/.cargo/**', 'packages/waffle-relay/server/about.toml', 'packages/waffle-relay/server/licenses.hbs', 'packages/waffle-relay/LICENSE', 'packages/waffle-relay/scripts/build-server.ts', 'packages/waffle-relay/scripts/stage-server.ts', 'tools/ci-release-download.ts') }}
       - uses: ./.github/actions/release-downloads
-        if: steps.network-artifact.outputs.cache-hit != 'true' || (steps.select.outputs.relay == 'true' && steps.binary-cache.outputs.cache-hit != 'true')
       - uses: ./.github/actions/setup-tools
-        if: steps.network-artifact.outputs.cache-hit != 'true' || (steps.select.outputs.relay == 'true' && steps.binary-cache.outputs.cache-hit != 'true')
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - name: Cache pinned network translator
@@ -873,6 +872,40 @@ jobs:
           name: waffle-relay-x86_64-linux-musl
           path: ${{ runner.temp }}/relay-stage/x86_64-unknown-linux-musl
           if-no-files-found: error
+          retention-days: 7
+      - name: Restore Bun package downloads
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-bun-pm-v2-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'site/bun.lock') }}
+      - name: Install the packing dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      # Core and the Chromium job test this one archive. When packing fails they still run their
+      # other checks, then fail where they download it.
+      - name: Pack the runtime archive
+        id: pack
+        continue-on-error: true
+        env:
+          WAFFLE_NETWORK_PREBUILT: "1"
+          WAFFLE_WAFFLIFY_PREBUILT: "1"
+        run: |
+          bun run pack
+          shopt -s failglob
+          archives=("$PWD"/packages/waffle/.build/pack/*.tgz)
+          if [ "${#archives[@]}" -ne 1 ]; then
+            echo "::error::expected one runtime archive, found: ${archives[*]}"
+            exit 1
+          fi
+          echo "path=${archives[0]}" >> "$GITHUB_OUTPUT"
+          echo "archive=$(basename "${archives[0]}")" >> "$GITHUB_OUTPUT"
+      # A rerun of one failed job keeps using the archive the first attempt made.
+      - uses: actions/upload-artifact@v4
+        if: steps.pack.outcome == 'success'
+        with:
+          name: waffle-runtime-tarball-${{ github.run_id }}
+          path: ${{ steps.pack.outputs.path }}
+          if-no-files-found: error
+          overwrite: true
           retention-days: 7
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
@@ -1139,34 +1172,20 @@ jobs:
           bun run check:tools
           bun run --cwd packages/waffle tsc -p ../../scripts/tsconfig.json
           bun run test:tools
-      # The archive lives outside dist/: every later pack runs prepare, which rebuilds dist/.
-      - name: Pack the runtime archive
-        id: pack
-        run: |
-          rm -rf packages/waffle/.build/pack
-          bun run pack
-          shopt -s failglob
-          archives=("$PWD"/packages/waffle/.build/pack/*.tgz)
-          if [ "${#archives[@]}" -ne 1 ]; then
-            echo "::error::expected one runtime archive, found: ${archives[*]}"
-            exit 1
-          fi
-          echo "archive=${archives[0]}" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - name: Download the packed runtime archive
+        uses: actions/download-artifact@v4
         with:
-          name: waffle-runtime-tarball-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ steps.pack.outputs.archive }}
-          if-no-files-found: error
-          retention-days: 7
+          name: waffle-runtime-tarball-${{ github.run_id }}
+          path: ${{ runner.temp }}/runtime-archive
       - name: Smoke test the packed archive
         env:
           TMPDIR: ${{ runner.temp }}
-          RUNTIME_ARCHIVE: ${{ steps.pack.outputs.archive }}
+          RUNTIME_ARCHIVE: ${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}
         run: bun run pack:check "$RUNTIME_ARCHIVE"
       - name: Check guest authority on the installed package
         env:
           TMPDIR: ${{ runner.temp }}
-          RUNTIME_ARCHIVE: ${{ steps.pack.outputs.archive }}
+          RUNTIME_ARCHIVE: ${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}
         run: |
           bun packages/waffle/scripts/test-installed.ts --archive "$RUNTIME_ARCHIVE" \
             bun test --timeout 30000 tests/root-authority.test.ts tests/view-authority.test.ts \
@@ -1176,7 +1195,7 @@ jobs:
         if: needs.artifacts.outputs.node_host == 'true'
         env:
           TMPDIR: ${{ runner.temp }}
-          RUNTIME_ARCHIVE: ${{ steps.pack.outputs.archive }}
+          RUNTIME_ARCHIVE: ${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}
         run: |
           test -f "$RUNTIME_ARCHIVE" || { echo "::error::runtime archive missing: '$RUNTIME_ARCHIVE'"; exit 1; }
           bun run --cwd packages/waffle test:node-host --archive "$RUNTIME_ARCHIVE"
@@ -1507,18 +1526,25 @@ jobs:
           THREAD_FIXTURE_DIR: ${{ runner.temp }}/rust-sysroot-fixtures
           STORAGE_SCRATCH_ROOT: ${{ runner.temp }}
           PROCESS_SCRATCH_ROOT: ${{ runner.temp }}
+      - name: Download the packed runtime archive
+        if: needs.artifacts.outputs.browser == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: waffle-runtime-tarball-${{ github.run_id }}
+          path: ${{ runner.temp }}/runtime-archive
       # The matrix above runs the repository's source. Packing rewrites it, so the suites that
       # reach the filesystem, sockets, GPU and audio run again on the package apps install.
       - name: Check the installed package in Chromium
         if: needs.artifacts.outputs.browser == 'true'
         env:
           TMPDIR: ${{ runner.temp }}
+          RUNTIME_ARCHIVE: ${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}
           GPU_FIXTURE_DIR: ${{ runner.temp }}/gpu-fixture
           STORAGE_SCRATCH_ROOT: ${{ runner.temp }}
           PROCESS_SCRATCH_ROOT: ${{ runner.temp }}
           STORAGE_TEST_FILTER: reopen
         run: |
-          bun packages/waffle/scripts/test-installed.ts \
+          bun packages/waffle/scripts/test-installed.ts --archive "$RUNTIME_ARCHIVE" \
             bun scripts/test-browser.ts --engine chromium \
             --filter storage-browser --filter network-browser --filter gpu-browser \
             --filter audio-browser --filter vite-audio-media
