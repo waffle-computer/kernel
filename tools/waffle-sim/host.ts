@@ -21,6 +21,8 @@ export interface ActorHost {
   readonly alive: boolean
   readonly entropy: RandomStream
   readonly now: Tick
+  /** Aborted once nothing of this actor runs any more. */
+  readonly ended: AbortSignal
   /** Virtual time when this incarnation started. */
   readonly bornAt: Tick
   /** Throw unless the scheduler is running this actor. Every simulated global calls it first. */

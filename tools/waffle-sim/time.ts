@@ -51,7 +51,7 @@ export function performanceFor(actor: ActorHost): object {
 
 type TimerCallback = (...args: unknown[]) => void
 
-/** One actor's `setTimeout`, `setInterval` and `AbortSignal.timeout`. */
+/** One actor's `setTimeout`, `setInterval` and `AbortSignal`. */
 export class Timers {
   private readonly armed = new Map<number, SimEvent>()
   private lastId = 0
@@ -71,7 +71,11 @@ export class Timers {
     this.armed.delete(id!)
   }
 
-  /** `AbortSignal` with a virtual `timeout`. Everything else is the engine's. */
+  /**
+   * `AbortSignal` with a virtual `timeout`, and an `any` whose signals end with the actor. The engine
+   * can keep a signal from `any` until it is aborted, with all that its listeners reach. Those of
+   * killed actors kept whole worlds in memory.
+   */
   abortSignal(): typeof AbortSignal {
     const timeout = (ms: number): AbortSignal => {
       this.actor.enter("AbortSignal.timeout")
@@ -81,8 +85,21 @@ export class Timers {
       })
       return controller.signal
     }
+    const { ended } = this.actor
+    const any = (signals: Iterable<AbortSignal>): AbortSignal => {
+      const signal = AbortSignal.any(Array.from(signals).concat(ended))
+      // The first listener, so that no code of the actor hears of its end.
+      signal.addEventListener("abort", (event) => {
+        if (ended.aborted) event.stopImmediatePropagation()
+      })
+      return signal
+    }
+    const simulated = new Map<string | symbol, unknown>([
+      ["timeout", timeout],
+      ["any", any],
+    ])
     return new Proxy(AbortSignal, {
-      get: (target, key) => (key === "timeout" ? timeout : (Reflect.get(target, key) as unknown)),
+      get: (target, key) => simulated.get(key) ?? (Reflect.get(target, key) as unknown),
     })
   }
 
