@@ -1,0 +1,29 @@
+#!/bin/bash
+# Freeze the lab, send it to the Mac and run jobs there, one after the other under its queue.
+# mac.sh push            copies the lab
+# mac.sh SECONDS NAME PAGE [run.ts options]   runs one job and fetches raw/mac-NAME.json
+set -euo pipefail
+export PATH=$HOME/.local/share/mise/shims:$PATH
+here=$(cd "$(dirname "$0")" && pwd)
+far=/Users/shaul/bench.noindex/redesign-pool
+raw=/work/reports/waffle-kernel/process-redesign/pool/raw
+if [[ $1 == push ]]; then
+  stage=$(mktemp -d /work/tmp/rpool/push-XXXXXX)
+  trap 'rm -rf "$stage"' EXIT
+  bun "$here/freeze.ts" "$stage/lab"
+  cp -rL /work/projects/platform/node_modules/.bun/playwright-core@1.63.0/node_modules/playwright-core "$stage/playwright-core"
+  tar -cf "$stage/push.tar" -C "$stage" lab playwright-core
+  mesh ssh mac -- zsh -lc "mkdir -p $far"
+  mesh cp "$stage/push.tar" "mac:$far/push.tar" >/dev/null
+  mesh ssh mac -- zsh -lc "cd $far && rm -rf lab playwright-core && tar xf push.tar && rm push.tar && cat lab/commit.txt"
+  exit
+fi
+expected=$1 name=$2 page=$3
+shift 3
+args=$(printf '%q ' "$@")
+code=0
+mesh ssh mac -- zsh -lc "mkdir -p $far/t $far/raw && ~/.bun/bin/bun ~/.agents/skills/machine-fleet/scripts/mac-queue.ts run --lane redesign-pool --thread redesign-pool \
+  --task 'Warm Worker prototype: $name' --expected-seconds $expected --wait-seconds 7000 --timeout-seconds $((expected * 3)) -- \
+  /usr/bin/env TMPDIR=$far/t LAB_FROZEN=$far/lab LAB_PLAYWRIGHT=$far/playwright-core/index.mjs /Users/shaul/.bun/bin/bun $far/lab/run.js $page --out $far/raw/mac-$name.json $args" || code=$?
+mesh cp "mac:$far/raw/mac-$name.json" "$raw/mac-$name.json" >/dev/null
+exit $code

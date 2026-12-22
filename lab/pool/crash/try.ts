@@ -8,6 +8,7 @@ const result = await crash({
   linger: linger === "yes",
   condemn: Number(condemn),
   useLocks: false,
+  seconds: 40,
   start() {
     const worker = new Worker(new URL("./worker.ts", import.meta.url).href)
     closed.set(worker, new Promise((resolve) => worker.addEventListener("close", () => resolve())))

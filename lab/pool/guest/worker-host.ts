@@ -64,8 +64,12 @@ export interface HostOptions {
 /** Checkpoints a fork child may pass in the shell's Worker before the shell moves out. */
 const HOME_CHECKPOINTS = 4
 const CANNOT_START = 126
-/** A larger memory is dropped after use, because clearing it for the next program would cost too much. */
-const KEPT_MEMORY_BYTES = 32 * 1024 * 1024
+/**
+ * How far a kept memory may grow. libc takes its heap from the end of the memory, so each program that
+ * uses `malloc` adds at least a page, and memory never shrinks. Then the Worker takes a new one.
+ */
+const KEPT_GROWTH_PAGES = 48
+const KEPT_MEMORIES = 4
 
 export class WorkerHost implements Host {
   over = false
@@ -149,18 +153,24 @@ export class WorkerHost implements Host {
 
   /** A zeroed memory. It may be larger than the program asks for, as if the program had grown it. */
   private takeMemory({ initial, maximum }: MemoryLimits): WebAssembly.Memory {
-    const memory = this.memories.pop()
-    if (!memory) return new WebAssembly.Memory({ initial, maximum })
+    const best = this.memories.findIndex(({ buffer }) => {
+      const extra = buffer.byteLength / WASM_PAGE - initial
+      return extra >= 0 && extra <= KEPT_GROWTH_PAGES
+    })
+    if (best < 0) return new WebAssembly.Memory({ initial, maximum })
+    const memory = this.memories.splice(best, 1)[0]!
     new Uint8Array(memory.buffer).fill(0)
-    const missing = initial - memory.buffer.byteLength / WASM_PAGE
-    if (missing > 0) memory.grow(missing)
     return memory
   }
 
   /** The program has left, so nothing runs on its memory again. */
   private keepMemory(image: Image): void {
-    const { memory } = image.exports
-    if (this.programs[image.module]!.memory && memory.buffer.byteLength <= KEPT_MEMORY_BYTES) this.memories.push(memory)
+    const { memory } = this.programs[image.module]!
+    if (!memory) return
+    const pages = image.exports.memory.buffer.byteLength / WASM_PAGE
+    if (pages - memory.initial > KEPT_GROWTH_PAGES) return
+    this.memories.unshift(image.exports.memory)
+    if (this.memories.length > KEPT_MEMORIES) this.memories.pop()
   }
 
   /** Points the shared imports at `image`. */

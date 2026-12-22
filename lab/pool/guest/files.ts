@@ -21,6 +21,7 @@ export class Tree {
     this.add("/dev/null", FileKind.Null, EMPTY, -1)
     this.add("/dev/tty", FileKind.Terminal, EMPTY, -1)
     for (const [module, name] of programs.entries()) this.add(`/usr/bin/${name}`, FileKind.Regular, EMPTY, module)
+    if (programs.includes("dash")) this.add("/usr/bin/sh", FileKind.Regular, EMPTY, programs.indexOf("dash"))
     for (const [path, data] of Object.entries(files)) this.add(path, FileKind.Regular, data, -1)
   }
 

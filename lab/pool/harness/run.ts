@@ -1,22 +1,30 @@
 // Runs one lab page in one or more engines and stores its JSON.
 // bun lab/pool/harness/run.ts <page dir> --out FILE [--engine chromium,firefox,webkit] [--param JSON] [--timeout s]
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
-import { cpus, loadavg } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { cpus, homedir, loadavg } from "node:os"
+import { basename, dirname, join, resolve } from "node:path"
 import { parseArgs } from "node:util"
-import { chromium, firefox, webkit } from "playwright"
-import { buildCompanion, programBytes } from "./companions.ts"
-import { FORKING } from "./names.ts"
+import type { BrowserType } from "playwright"
 
-const BROWSERS = "/work/cache/ms-playwright"
+const MAC = process.platform === "darwin"
+/** A directory from freeze.ts. Then nothing is built here, and the repository is not needed. */
+const FROZEN = process.env.LAB_FROZEN
+const { chromium, firefox, webkit } = (await import(process.env.LAB_PLAYWRIGHT ?? "playwright")) as Record<string, BrowserType>
+const BROWSERS = MAC ? join(homedir(), "Library/Caches/ms-playwright") : "/work/cache/ms-playwright"
 const ENGINES = {
   chromium: {
     type: chromium,
-    path: `${BROWSERS}/chromium_headless_shell-1260/chrome-headless-shell-linux64/chrome-headless-shell`,
+    path: MAC
+      ? `${BROWSERS}/chromium_headless_shell-1255/chrome-headless-shell-mac-arm64/chrome-headless-shell`
+      : `${BROWSERS}/chromium_headless_shell-1260/chrome-headless-shell-linux64/chrome-headless-shell`,
     content: /--type=renderer/,
   },
-  firefox: { type: firefox, path: `${BROWSERS}/firefox-1572/firefox/firefox`, content: /-contentproc.*(web|tab)/ },
-  webkit: { type: webkit, path: `${BROWSERS}/webkit-2388/pw_run.sh`, content: /WPEWebProcess|WebKitWebProcess/ },
+  firefox: {
+    type: firefox,
+    path: MAC ? `${BROWSERS}/firefox-1572/firefox/Nightly.app/Contents/MacOS/firefox` : `${BROWSERS}/firefox-1572/firefox/firefox`,
+    content: MAC ? /plugin-container.*(web|tab)/ : /-contentproc.*(web|tab)/,
+  },
+  webkit: { type: webkit, path: `${BROWSERS}/webkit-2388/pw_run.sh`, content: /WPEWebProcess|WebKitWebProcess|WebKit.WebContent/ },
 } as const
 type Engine = keyof typeof ENGINES
 
@@ -33,7 +41,6 @@ const { values, positionals } = parseArgs({
   },
 })
 const dir = resolve(positionals[0]!)
-const root = resolve(import.meta.dir, "..")
 const isolation = {
   "Cross-Origin-Opener-Policy": "same-origin",
   "Cross-Origin-Embedder-Policy": "require-corp",
@@ -41,44 +48,42 @@ const isolation = {
   "Cache-Control": "no-store",
 }
 
-async function bundle(entry: string): Promise<string> {
-  const built = await Bun.build({ entrypoints: [entry], target: "browser", format: "esm" })
-  if (!built.success) throw new AggregateError(built.logs, `bundle ${entry}`)
-  return built.outputs[0]!.text()
+const files = new Map<string, Uint8Array | string>()
+if (FROZEN) {
+  const page = basename(dir)
+  for (const name of ["page.js", "worker.js"]) files.set(`/${name}`, readFileSync(join(FROZEN, "pages", page, name)))
+  for (const kind of ["wat", "companions", "programs"])
+    for (const name of readdirSync(join(FROZEN, kind))) files.set(`/${kind}/${name}`, readFileSync(join(FROZEN, kind, name)))
+} else {
+  const { buildPage, buildShared } = await import("./build.ts")
+  for (const [path, body] of [...(await buildPage(dir)), ...(await buildShared())]) files.set(path, body)
 }
-
-const scripts: Record<string, string> = {}
-for (const file of readdirSync(dir))
-  if (/^(page|worker)\.ts$/.test(file))
-    scripts[`/${file.replace(".ts", ".js")}`] = await bundle(join(dir, file))
-
-const wat: Record<string, Uint8Array> = {}
-for (const file of readdirSync(join(root, "wat"))) {
-  const built = Bun.spawnSync(["mise", "x", "wasm-tools@1.264.0", "--", "wasm-tools", "parse", join(root, "wat", file)])
-  if (built.exitCode) throw new Error(built.stderr.toString())
-  wat[`/wat/${file.replace(".wat", ".wasm")}`] = built.stdout
-}
-
-const companions: Record<string, Uint8Array<ArrayBuffer>> = {}
-for (const name of FORKING) companions[`/companions/${name}.wasm`] = await buildCompanion(name)
 
 const server = Bun.serve({
   port: 0,
   hostname: "127.0.0.1",
-  async fetch(request) {
+  fetch(request) {
     const { pathname } = new URL(request.url)
-    const reply = (body: BodyInit, type: string) =>
-      new Response(body, { headers: { ...isolation, "content-type": type } })
-    if (pathname === "/")
-      return reply('<!doctype html><script type="module" src="/page.js"></script>', "text/html")
-    if (scripts[pathname]) return reply(scripts[pathname], "text/javascript")
-    if (wat[pathname]) return reply(wat[pathname] as BodyInit, "application/wasm")
-    if (pathname.startsWith("/programs/"))
-      return reply(await programBytes(pathname.slice(10, -5)), "application/wasm")
-    if (companions[pathname]) return reply(companions[pathname], "application/wasm")
-    return new Response("no", { status: 404 })
+    const reply = (body: BodyInit, type: string) => new Response(body, { headers: { ...isolation, "content-type": type } })
+    if (pathname === "/") return reply('<!doctype html><script type="module" src="/page.js"></script>', "text/html")
+    const body = files.get(pathname)
+    if (body === undefined) return new Response("no", { status: 404 })
+    return reply(body as BodyInit, pathname.endsWith(".js") ? "text/javascript" : "application/wasm")
   },
 })
+
+/** The content process on macOS, which reports resident memory only. */
+function macContentMemory(engine: Engine) {
+  const list = Bun.spawnSync(["ps", "-axww", "-o", "pid=,rss=,command="]).stdout.toString()
+  let best = { pssKiB: 0, privateKiB: 0, threads: 0, command: "" }
+  for (const line of list.split("\n")) {
+    const [, pid, rss, command] = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line) ?? []
+    if (!command || !ENGINES[engine].content.test(command) || Number(rss) <= best.pssKiB) continue
+    const threads = Bun.spawnSync(["ps", "-M", pid!]).stdout.toString().split("\n").length - 2
+    best = { pssKiB: Number(rss), privateKiB: Number(rss), threads, command: command.slice(-80) }
+  }
+  return best
+}
 
 /** Every process below this one, so a browser's own children are found without its pid. */
 function descendants(): Map<number, string> {
@@ -109,6 +114,7 @@ function descendants(): Map<number, string> {
 
 /** PSS and thread count of the process that renders the page. */
 function contentMemory(engine: Engine): { pssKiB: number; privateKiB: number; threads: number; command: string } {
+  if (MAC) return macContentMemory(engine)
   let best = { pssKiB: 0, privateKiB: 0, threads: 0, command: "" }
   for (const [pid, command] of descendants()) {
     if (!ENGINES[engine].content.test(command)) continue
@@ -134,7 +140,7 @@ const machine = () => ({
 async function runEngine(engine: Engine, params: unknown) {
   const { type, path } = ENGINES[engine]
   const scratch = mkdtempSync(join(process.env.TMPDIR ?? "/work/tmp", "pl-"))
-  const browser = await type.launch({ executablePath: path, env: { ...process.env, TMPDIR: scratch } })
+  const browser = await type!.launch({ executablePath: path, env: { ...process.env, TMPDIR: scratch } })
   const loadBefore = machine().load
   const started = Date.now()
   try {
@@ -182,7 +188,8 @@ server.stop(true)
 const record = {
   page: positionals[0],
   date: new Date().toISOString(),
-  machine: machine(),
+  machine: { ...machine(), platform: process.platform },
+  commit: FROZEN ? readFileSync(join(FROZEN, "commit.txt"), "utf8").trim() : Bun.spawnSync(["git", "-C", import.meta.dir, "rev-parse", "HEAD"]).stdout.toString().trim(),
   cases,
   runs,
 }

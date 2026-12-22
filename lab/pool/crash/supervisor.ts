@@ -13,6 +13,8 @@ export interface CrashPlan {
   /** Resolves once the Worker is really gone. */
   readonly gone: (worker: Worker, lockName: string) => Promise<void>
   readonly useLocks: boolean
+  /** Stop after this long, however many kills that was. */
+  readonly seconds: number
 }
 const RETRY_MS = 5
 
@@ -45,7 +47,8 @@ export async function crash(plan: CrashPlan) {
   let stuckForMs = 0
   let releasedFor = 0
   const exitMs: number[] = []
-  for (let kill = 0; kill < plan.kills && failures.length === 0; kill++) {
+  const end = performance.now() + plan.seconds * 1000
+  for (let kill = 0; kill < plan.kills && failures.length === 0 && performance.now() < end; kill++) {
     await new Promise((resolve) => setTimeout(resolve, Math.random() * 6))
     const number = 1 + Math.floor(Math.random() * plan.workers)
     const { worker, lockName } = live.get(number)!
@@ -96,7 +99,7 @@ export async function crash(plan: CrashPlan) {
     leftAnUpdateHalfDone: halfDone,
     wordsUndone: undone,
     operations,
-    exitProofMs: { p50: exitMs[exitMs.length >> 1], p95: exitMs[Math.floor(exitMs.length * 0.95)] },
+    exitProofMs: { p50: exitMs[exitMs.length >> 1], p95: exitMs[Math.floor(exitMs.length * 0.95)], worst: exitMs.at(-1) },
     longestWaitForOthersMs: stuckForMs,
     lockReleasedForCondemned: releasedFor,
     failures: failures.slice(0, 10),
