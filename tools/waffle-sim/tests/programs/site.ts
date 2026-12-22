@@ -4,7 +4,11 @@ type Held = { readonly release: () => void; readonly done: Promise<unknown> }
 const held = new Map<string, Held>()
 /** What happened here, in order. */
 export const seen: string[] = []
-let open: FileSystemSyncAccessHandle | undefined
+/** These programs are checked with a page's types, which lack a Worker's file handles. */
+interface SyncFile {
+  write(bytes: Uint8Array, options: { readonly at: number }): number
+}
+let open: SyncFile | undefined
 
 /** Resolves once `name` is held, or was refused. */
 export function hold(name: string, options: LockOptions = {}): Promise<boolean> {
@@ -31,7 +35,11 @@ export async function holders(name: string): Promise<readonly string[]> {
   return all.filter((lock) => lock.name === name).map(({ clientId }) => clientId!)
 }
 
-async function fileHandle(path: string, create: boolean): Promise<FileSystemFileHandle> {
+interface WorkerFile {
+  createSyncAccessHandle(): Promise<SyncFile>
+}
+
+async function fileHandle(path: string, create: boolean) {
   const [directory, name] = path.split("/") as [string, string]
   const root = await navigator.storage.getDirectory()
   const parent = await root.getDirectoryHandle(directory, { create })
@@ -41,7 +49,7 @@ async function fileHandle(path: string, create: boolean): Promise<FileSystemFile
 export async function openFile(path: string): Promise<string> {
   try {
     const file = await fileHandle(path, true)
-    open = await file.createSyncAccessHandle()
+    open = await (file as unknown as WorkerFile).createSyncAccessHandle()
     return "opened"
   } catch (error) {
     return (error as DOMException).name

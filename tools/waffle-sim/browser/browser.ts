@@ -171,6 +171,11 @@ export class Browser implements OriginTasks {
     return this.named(name).owner
   }
 
+  /** Every Worker that `page` ever started. */
+  workersOf(page: Actor): readonly Actor[] {
+    return this.client(page).workers
+  }
+
   /** Who holds `lock` in the lock manager that `client` got. */
   holderOf(lock: string, client: string): string | undefined {
     return this.named(client).locks.holder(lock)
@@ -195,7 +200,9 @@ export class Browser implements OriginTasks {
     if (why === OriginTaskKind.LockReply) return this.post(client, task, why)
     this.world.perform({
       kind: why,
-      queue: `${why}:${client}`,
+      // The browser has one queue for what all clients ask of its locks, so a request made before
+      // another client hears of it also comes first.
+      queue: why,
       detail: client,
       delay: this.world.transit(),
       run: task,

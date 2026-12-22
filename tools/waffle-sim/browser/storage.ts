@@ -42,6 +42,11 @@ export const StepFate = {
   /** It fails with `error`, and nothing changes. */
   FAIL: "fail",
   /**
+   * Only for a write or a truncation. A write leaves `kept` bytes in the file and answers so, and
+   * a truncation changes nothing and does not say it, as in Firefox when there is no more room.
+   */
+  SHORT: "short",
+  /**
    * The client dies while it waits. The step happens first, unless it is a write of which only
    * `kept` bytes reach the file.
    */
@@ -49,6 +54,7 @@ export const StepFate = {
 } as const
 export type StepFate =
   | { readonly kind: typeof StepFate.FAIL; readonly error: DOMException }
+  | { readonly kind: typeof StepFate.SHORT; readonly kept: number }
   | { readonly kind: typeof StepFate.DIE; readonly kept?: number }
 
 /** A suite's view of the site's files. */
@@ -160,7 +166,10 @@ export class ClientStorage {
         const step = { call: WRITE, path, at: options?.at ?? 0, length: bytes.byteLength }
         return this.now(step, (kept) => inner.write(bytes.subarray(0, kept), options))
       },
-      truncate: (size) => this.now({ call: TRUNCATE, path, at: size }, () => inner.truncate(size)),
+      truncate: (size) =>
+        this.now({ call: TRUNCATE, path, at: size }, (kept) => {
+          if (kept === undefined) inner.truncate(size)
+        }),
       flush: () => this.now({ call: FLUSH, path }, () => inner.flush()),
       close: () => this.now({ call: CLOSE, path }, () => inner.close()),
     }
@@ -186,7 +195,7 @@ export class ClientStorage {
     const fate = watch.fate?.(step)
     if (fate?.kind === StepFate.FAIL) throw fate.error
     const result = effect(fate?.kept)
-    if (!fate) return result
+    if (fate?.kind !== StepFate.DIE) return result
     this.host.die()
     // Throws: the client's code must not go on.
     actor.enter(`FileSystemSyncAccessHandle.${asked.call}`)

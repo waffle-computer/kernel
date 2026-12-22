@@ -112,17 +112,26 @@ test("a file stays held after its client is gone, until the browser frees it", a
 })
 
 test("a file whose open outlives its client is freed as well", async () => {
-  await inBrowser(async (world, browser) => {
-    const first = browser.openPage("first", program)
-    const opening = openFile(world, first).catch((error: Error) => error.name)
-    // Somewhere between the first step to the file and its open.
-    await pause(world, world.pick("kill", 20) * 100)
-    browser.kill(first as Actor)
-    expect(await opening).toBe("ActorKilledError")
+  let orphans = 0
+  await inBrowser(async (world) => {
+    let first: SiteActor | undefined
+    const browser: Browser = new Browser(world, {
+      storage: {
+        // The open is on its way to the browser.
+        asked: ({ client, call }) => {
+          if (call !== StorageCall.OPEN || client !== first?.name) return
+          world.schedule("crash", world.transit(), () => browser.kill(first as Actor))
+        },
+      },
+    })
+    first = browser.openPage("first", program)
+    const outcome = await openFile(world, first).catch((error: Error) => error.name)
+    if (outcome === "ActorKilledError") orphans += 1
     await settled(world)
     const second = browser.openPage("second", program)
     expect(await openFile(world, second)).toBe("opened")
   })
+  expect(orphans).toBeGreaterThan(0)
 })
 
 test("WebKit names a held file its own way", async () => {
@@ -226,6 +235,20 @@ test("a page takes its Workers with it", async () => {
     expect(actor.alive).toBe(false)
     expect(browser.origin.locks.held(LOCK)).toBe(false)
   })
+})
+
+test("a Worker's code can still run for a moment after its page is gone", async () => {
+  let ran = 0
+  await inBrowser(async (world, browser) => {
+    const page = browser.openPage("page", program)
+    const { actor } = await startWorker(world, browser, page, "worker")
+    browser.kill(page as Actor)
+    const late = world.call(actor, "late", () => ran++)
+    late.catch(() => {})
+    await settled(world)
+    expect(actor.alive).toBe(false)
+  })
+  expect(ran).toBeGreaterThan(0)
 })
 
 test("a frozen page does nothing, and WebKit takes its locks but not its Worker's", async () => {
