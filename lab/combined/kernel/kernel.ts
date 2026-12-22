@@ -109,6 +109,8 @@ export enum Ready {
   Err = 8,
   Hup = 16,
   Invalid = 32,
+  /** The other side sends no more. Only those who ask with `WANT_END` are told. */
+  End = 0x2000,
 }
 export interface PollRequest {
   readonly fd: number

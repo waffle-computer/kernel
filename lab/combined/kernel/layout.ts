@@ -255,6 +255,9 @@ export enum Access {
   Write = 2,
 }
 
+/** Somebody who waits wants to know, beside the two of `Access`, that the other side sends no more. */
+export const WANT_END = 4
+
 export const PIPE_BYTES = BLOCK_BYTES
 export const PIPE_BUF = 4096
 

@@ -59,7 +59,7 @@ export class SignalInfo {
 }
 export interface PollEntry {
   readonly fd: number
-  /** `Access.READ`, `Access.WRITE`, or 0 to watch for errors only. */
+  /** `Access.READ`, `Access.WRITE`, `WANT_END`, or 0 to watch for errors only. */
   readonly want: number
   /** Linux `poll` bits, set by the call. Zero means not ready. */
   revents: number

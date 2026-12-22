@@ -26,6 +26,8 @@ export enum Access {
   READ = 1,
   WRITE = 2,
 }
+/** What a `PollEntry` may want beside the two of `Access`: that the other side sends no more. */
+export const WANT_END = 4
 export enum Whence {
   SET = 0,
   CUR = 1,

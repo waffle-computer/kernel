@@ -5,7 +5,7 @@ import { releasedImports } from "./released.ts"
 import { LEAVE } from "./trap.ts"
 import {
   Access, accessOfRights, byteString, EFAULT, EINTR, EINVAL, ENOSYS, ENOTSUP, ERANGE, FdFlag, type Guest, msOfNs, Open,
-  rightsOfAccess, SignalMode, Signal, WaitOption, writeByteString, writeNs, writeU64,
+  rightsOfAccess, SignalMode, Signal, WaitOption, WANT_END, writeByteString, writeNs, writeU64,
 } from "./wire.ts"
 
 const FOLLOW = 1
@@ -42,11 +42,13 @@ enum Sub {
   FD_READ = 1,
   FD_WRITE = 2,
   FD_STATE = 3,
+  FD_RDHUP = 4,
   BYTES = 48,
   EVENT_BYTES = 32,
 }
 const REVENTS_MARK = 0x8000
 const REVENTS_SHIFT = 8
+const RDHUP_MARK = 0x4000
 const HANGUP = 1
 export enum PollBit {
   IN = 0x1,
@@ -54,7 +56,14 @@ export enum PollBit {
   ERR = 0x8,
   HUP = 0x10,
   NVAL = 0x20,
+  RDHUP = 0x2000,
 }
+/** The bits that a mark has at their place in `poll`, moved up. */
+const MOVED = PollBit.IN | PollBit.OUT | PollBit.ERR | PollBit.HUP | PollBit.NVAL
+/** What a subscription waits for, by its tag. `FD_STATE` waits for errors only. */
+const WANTED: readonly number[] = [0, Access.READ, Access.WRITE, 0, WANT_END]
+const marksOf = (revents: number): number =>
+  REVENTS_MARK | ((revents & MOVED) << REVENTS_SHIFT) | (revents & PollBit.HUP ? HANGUP : 0) | (revents & PollBit.RDHUP ? RDHUP_MARK : 0)
 const RANDOM_CHUNK = 65536
 
 export interface GuestImport {
@@ -271,8 +280,7 @@ export function makeImports<P>(
       const at = ptr + i * Sub.BYTES
       const tag = view.getUint8(at + 8)
       if (tag !== Sub.CLOCK) {
-        const want = tag === Sub.FD_READ ? Access.READ : tag === Sub.FD_WRITE ? Access.WRITE : 0
-        entries.push({ fd: view.getUint32(at + 16, true), want, revents: 0, bytes: 0, errno: 0 })
+        entries.push({ fd: view.getUint32(at + 16, true), want: WANTED[tag] ?? 0, revents: 0, bytes: 0, errno: 0 })
         continue
       }
       const ms = msOfNs(view.getBigUint64(at + 24, true))
@@ -305,8 +313,7 @@ export function makeImports<P>(
       view.setUint16(to + 8, watched?.errno ?? 0, true)
       view.setUint8(to + 10, tag)
       writeU64(view, to + 16, watched?.bytes ?? 0)
-      const marks = watched ? REVENTS_MARK | (watched.revents << REVENTS_SHIFT) | (watched.revents & PollBit.HUP ? HANGUP : 0) : 0
-      view.setUint16(to + 24, marks, true)
+      view.setUint16(to + 24, watched ? marksOf(watched.revents) : 0, true)
     }
     view.setUint32(eventsPtr >>> 0, events, true)
     return 0
