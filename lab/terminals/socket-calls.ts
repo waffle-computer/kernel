@@ -5,6 +5,7 @@ import {
   EADDRINUSE, EAFNOSUPPORT, EALREADY, EBADF, ECONNREFUSED, EEXIST, EFAULT, EINPROGRESS, EINTR, EINVAL, ENOPROTOOPT, ENOTCONN, ENOTSOCK, ENOTSUP, EPIPE, EPROTONOSUPPORT, type Guest,
 } from "../abi/wire.ts"
 import type { CombinedCalls } from "../combined/calls.ts"
+import { fileAt } from "../files/src/shared/layout.ts"
 import { newStat, ROOT_INO } from "../files/src/store.ts"
 import { F, P } from "../combined/kernel/layout.ts"
 import type { AddedImport } from "../combined/modules.ts"
@@ -269,7 +270,8 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     const socket = sockets.socketOf(file)
     const mode = 0o777 & ~kernel.proc(seat.proc.home, P.Umask)
     const errno = files.node(cwd(), pathOf(), SOCKET_NODE, mode, (ino) => {
-      address.inode = ino
+      // The number of the file, as `lookUp` finds it. Its row may have been another file's before.
+      address.inode = fileAt(files.w, files.at, ino)
       return sockets.bindWithin(socket, address) || socket + 1
     })
     return errno === -EEXIST ? EADDRINUSE : code(errno)
