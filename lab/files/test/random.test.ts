@@ -5,7 +5,7 @@ import { layoutOf, Sizes } from "../src/shared/layout.ts"
 import { openVolume } from "../src/shared/volume.ts"
 import { MemoryFile } from "./memory-file.ts"
 import { SharedStore } from "../src/shared/shared-store.ts"
-import { LockKind, newStat, OpenFlag, ROOT_INO, Store } from "../src/store.ts"
+import { Errno, LockKind, newStat, OpenFlag, ROOT_INO, Store } from "../src/store.ts"
 import { TreeStore } from "../src/tree-store.ts"
 
 const SIZES: Sizes = { inodes: 512, dentries: 1024, handles: 64, pages: 4096 }
@@ -84,7 +84,18 @@ test.each([[1, false], [2, false], [3, true], [4, true], [5, false], [6, true], 
     room++
     return disk!.commit()
   }
-  if (disk) store.onSync = commitForRoom
+  if (disk) {
+    store.onSync = commitForRoom
+    // As the disk Worker does it: a page can only come in once unsaved ones have been saved.
+    store.loader = {
+      load: (ino, first, count) => {
+        const errno = disk.load(ino, first, count)
+        if (errno !== -Errno.NOSPC) return errno
+        commitForRoom()
+        return disk.load(ino, first, count)
+      },
+    }
+  }
   const crash = (now: string): void => {
     for (const odds of [0, 3, 7, 10]) {
       const after = volume(files!.map((file) => file.crashed(() => r(10) < odds)) as [MemoryFile, MemoryFile], SIZES)

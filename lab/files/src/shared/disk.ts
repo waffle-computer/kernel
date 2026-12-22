@@ -393,13 +393,21 @@ export class SharedDisk {
     return 0
   }
 
+  /** A page that is not saved yet cannot leave memory. When all are like that, save them first: a read must not fail for lack of room. */
+  private loadWithRoom(ino: number, first: number, count: number): number {
+    const errno = this.load(ino, first, count)
+    if (errno !== -Errno.NOSPC) return errno
+    this.commit()
+    return this.load(ino, first, count)
+  }
+
   /** Answer the programs that wait for pages. */
   serveLoads(): boolean {
     const w = this.w
     let served = false
     for (let at = Head.LOADS; at < Head.WORDS; at += LoadField.WORDS) {
       if (Atomics.load(w, at + LoadField.STATE) !== LoadState.ASKED) continue
-      w[at + LoadField.ERRNO] = this.load(w[at + LoadField.INODE]!, w[at + LoadField.FIRST]!, w[at + LoadField.COUNT]!)
+      w[at + LoadField.ERRNO] = this.loadWithRoom(w[at + LoadField.INODE]!, w[at + LoadField.FIRST]!, w[at + LoadField.COUNT]!)
       Atomics.store(w, at + LoadField.STATE, LoadState.DONE)
       Atomics.notify(w, at + LoadField.STATE)
       served = true
