@@ -1,5 +1,5 @@
 import { FileType, ROOT_INO } from "../store.ts"
-import { DentryField as D, DentryFlag, DIRECT_PAGES, END, Head, INLINE_NAME_WORDS, InodeField as I, Layout, NO_CUT, OVERFLOW_WORDS, PAGE, PAGE_WORDS, PageField as P, PageState } from "./layout.ts"
+import { DentryField as D, DentryFlag, DIRECT_PAGES, END, Head, INLINE_NAME_WORDS, InodeField as I, Layout, NO_CUT, OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState } from "./layout.ts"
 import { generationOf, LogBody, LogFile, LogWriter, openLog } from "./log-file.ts"
 import { SharedLock } from "./lock.ts"
 
@@ -183,8 +183,8 @@ export class SharedDisk {
     }
     let slot = w[r + D.NAME]!
     for (let i = 0; i < count; i++) {
-      if (i > 0 && i % OVERFLOW_WORDS === 0) slot = w[this.at.dentry + slot * D.WORDS]!
-      m[at + 5 + i] = w[this.at.dentry + slot * D.WORDS + 1 + (i % OVERFLOW_WORDS)]!
+      if (i > 0 && i % OVERFLOW_WORDS === 0) slot = w[this.at.dentry + slot * D.WORDS + O.NEXT]!
+      m[at + 5 + i] = w[this.at.dentry + slot * D.WORDS + O.NAME + (i % OVERFLOW_WORDS)]!
     }
   }
 
@@ -192,7 +192,7 @@ export class SharedDisk {
     const w = this.w
     const long = (w[r + D.LENGTH]! & 0xffff) > INLINE_NAME_WORDS * 4
     for (let slot = long ? w[r + D.NAME]! : 0; slot !== 0; ) {
-      const next = w[this.at.dentry + slot * D.WORDS]!
+      const next = w[this.at.dentry + slot * D.WORDS + O.NEXT]!
       this.freeSlot(slot)
       slot = next
     }

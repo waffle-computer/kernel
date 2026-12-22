@@ -60,7 +60,8 @@ for (const engine of values.engines.split(",") as (keyof typeof ENGINES)[]) {
   try {
     const { type, path } = ENGINES[engine]
     const env = { ...process.env, ...(values.preload ? { LD_PRELOAD: values.preload, SYNC_LOG: `${profile}/sync.log` } : {}) } as Record<string, string>
-    context = await type.launchPersistentContext(profile, { headless: true, executablePath: path, env, timeout: 60_000 })
+    // On the Mac the cached engines are the ones this Playwright asks for.
+    context = await type.launchPersistentContext(profile, { headless: true, ...(process.platform === "linux" ? { executablePath: path } : {}), env, timeout: 60_000 })
     const tab = context.pages()[0] ?? (await context.newPage())
     const log: string[] = []
     tab.on("console", (m) => { if (log.length < 50) log.push(m.text().slice(0, 500)) })

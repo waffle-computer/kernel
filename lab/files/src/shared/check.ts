@@ -1,5 +1,5 @@
 import { FileType, ROOT_INO } from "../store.ts"
-import { DentryField as D, DentryFlag, DIRECT_PAGES, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, PAGE, PAGE_WORDS, PageField as P, PageState } from "./layout.ts"
+import { DentryField as D, DentryFlag, DIRECT_PAGES, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, OverflowField, PAGE, PAGE_WORDS, PageField as P, PageState } from "./layout.ts"
 import type { SharedStore } from "./shared-store.ts"
 
 /** Every broken rule in the shared state. Holds the lock, so other Workers may go on running. */
@@ -73,7 +73,7 @@ function inspect(store: SharedStore): string[] {
       previous = d
       slots.add(d)
       const length = w[e + D.LENGTH]! & 0xffff
-      if (length > INLINE_NAME_WORDS * 4) for (let s = w[e + D.NAME]!; s !== 0; s = w[at.dentry + s * D.WORDS]!) slots.add(s)
+      if (length > INLINE_NAME_WORDS * 4) for (let s = w[e + D.NAME]!; s !== 0; s = w[at.dentry + s * D.WORDS + OverflowField.NEXT]!) slots.add(s)
       const child = w[e + D.CHILD]!
       links.set(child, (links.get(child) ?? 0) + 1)
       const mode = w[at.inode + child * I.WORDS + I.MODE]!
@@ -97,7 +97,7 @@ function inspect(store: SharedStore): string[] {
     if (gone) {
       const length = w[at.dentry + d * D.WORDS + D.LENGTH]! & 0xffff
       slots.add(d)
-      if (length > INLINE_NAME_WORDS * 4) for (let s = w[at.dentry + d * D.WORDS + D.NAME]!; s !== 0; s = w[at.dentry + s * D.WORDS]!) slots.add(s)
+      if (length > INLINE_NAME_WORDS * 4) for (let s = w[at.dentry + d * D.WORDS + D.NAME]!; s !== 0; s = w[at.dentry + s * D.WORDS + OverflowField.NEXT]!) slots.add(s)
     }
   }
   for (let d = 1; d < w[Head.DENTRY_HIGH]!; d++) if (slots.has(d) === freeDentries.has(d)) say(`dentry slot ${d} ${freeDentries.has(d) ? "used and free" : "lost"}`)

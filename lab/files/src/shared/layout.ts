@@ -10,7 +10,10 @@ export const Head = {
   LOCK: 1, WAITERS: 2,
   /** Odd while names change. */
   NAMES: 3,
-  /** Entries in the undo log. Above zero with the lock's owner gone, an operation was cut short. */
+  /**
+   * Entries in the undo log. Above zero with the lock's owner gone, a change was cut short and is undone.
+   * Below zero, it was finished and readers may have seen it: only its sequence words are still to be closed.
+   */
   UNDO: 4,
   INODE_FREE: 5, INODE_HIGH: 6, DENTRY_FREE: 7, DENTRY_HIGH: 8, PAGE_FREE: 9, PAGE_HIGH: 10, PAGES_LEFT: 11,
   HANDLE_FREE: 12, HANDLE_HIGH: 13,
@@ -67,8 +70,12 @@ export const DentryField = {
 } as const
 export const DentryFlag = { SAVED: 0x10000, GONE: 0x20000 } as const
 export const INLINE_NAME_WORDS = DentryField.WORDS - DentryField.NAME
-/** An overflow slot: its next slot, then 60 bytes. */
-export const OVERFLOW_WORDS = DentryField.WORDS - 1
+/**
+ * A slot that holds more of a long name: no parent, its next slot, then 56 bytes. The parent word stays 0 so
+ * that a stale directory position can never take one for a live entry.
+ */
+export const OverflowField = { NEXT: 1, NAME: 2 } as const
+export const OVERFLOW_WORDS = DentryField.WORDS - OverflowField.NAME
 
 export const HandleField = { INODE: 0, FLAGS: 1, OWNER: 2, FLOCK: 3, DIR_AT: 4, NEXT: 5, WORDS: 8 } as const
 

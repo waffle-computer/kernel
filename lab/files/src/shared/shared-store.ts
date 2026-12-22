@@ -1,7 +1,7 @@
 import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, Stat, Store } from "../store.ts"
 import {
   DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout,
-  OVERFLOW_WORDS, PAGE, PAGE_WORDS, PageField as P, PageState, STEP_PAGES,
+  OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, STEP_PAGES,
 } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
 
@@ -91,12 +91,16 @@ export class SharedStore implements Store {
     this.lock.take()
     this.undoCount = 0
     this.namesOpen = false
+    this.released = 0
   }
 
   /** Close the operation. From here on it cannot be undone. */
   private end(): number {
-    this.closeSequences()
-    store(this.w, Head.UNDO, 0)
+    // The mark comes before the first reader can see the change: a kill from here on finishes it.
+    this.mark(-this.undoCount)
+    closeSequences(this.w, this.at, this.undoCount)
+    this.mark(0)
+    if (this.released !== 0) Atomics.notify(this.w, this.released)
     if (!this.durable) {
       this.lock.drop()
       return 0
@@ -118,27 +122,14 @@ export class SharedStore implements Store {
     return errno
   }
 
-  private closeSequences(): void {
-    const w = this.w
-    const log = this.at.undo
-    // Sequence words that this operation opened are in the undo log, once each.
-    for (let i = 0; i < this.undoCount; i++) {
-      const address = w[log + i * 2]!
-      if (this.isSequence(address)) store(w, address, w[address]! + 1)
-    }
-  }
-
-  private isSequence(address: number): boolean {
-    return isSequenceWord(this.at, address)
-  }
-
   private wakeDisk(from: number): void {
     if (Atomics.compareExchange(this.w, Head.DISK_IDLE, from, DiskState.AWAKE) !== from) return
     Atomics.add(this.w, Head.DISK_WAKE, 1)
     Atomics.notify(this.w, Head.DISK_WAKE)
   }
 
-  private set(address: number, value: number): void {
+  /** Protected, as `mark` is, so that a test can stop a Worker between any two steps. */
+  protected set(address: number, value: number): void {
     const w = this.w
     const n = this.undoCount
     const log = this.at.undo + n * 2
@@ -147,6 +138,10 @@ export class SharedStore implements Store {
     this.undoCount = n + 1
     store(w, Head.UNDO, n + 1)
     store(w, address, value)
+  }
+
+  protected mark(count: number): void {
+    store(this.w, Head.UNDO, count)
   }
 
   private setFloat(address: number, value: number): void {
@@ -184,13 +179,23 @@ export class SharedStore implements Store {
     for (let i = 0; i < TRIES_BEFORE_LOCK; i++) {
       const before = load(w, sequence)
       if ((before & 1) === 0) {
-        const result = attempt()
+        const result = this.attempt(attempt, sequence, before)
         store(this.fence, 0, 0)
         if (load(w, sequence) === before && result !== TORN) return result
       }
       this.retries++
     }
     return this.locked(attempt)
+  }
+
+  /** Links read during a change can lead outside the tables, which throws. Only then is that not an error. */
+  private attempt(attempt: () => number, sequence: number, before: number): number {
+    try {
+      return attempt()
+    } catch (error) {
+      if (load(this.w, sequence) === before) throw error
+      return TORN
+    }
   }
 
   private locked(attempt: () => number): number {
@@ -267,8 +272,8 @@ export class SharedStore implements Store {
     let slot = load(w, r + D.NAME)
     for (let i = 0; i < count; i++) {
       const within = i % OVERFLOW_WORDS
-      if (i > 0 && within === 0) slot = load(w, this.at.dentry + slot * D.WORDS)
-      if (load(w, this.at.dentry + slot * D.WORDS + 1 + within) !== this.name[i]) return false
+      if (i > 0 && within === 0) slot = load(w, this.at.dentry + slot * D.WORDS + O.NEXT)
+      if (load(w, this.at.dentry + slot * D.WORDS + O.NAME + within) !== this.name[i]) return false
     }
     return true
   }
@@ -282,8 +287,8 @@ export class SharedStore implements Store {
     let text = ""
     for (let i = 0; i < length; i += 4) {
       const within = (i >> 2) % OVERFLOW_WORDS
-      if (!inline && i > 0 && within === 0) slot = load(w, this.at.dentry + slot * D.WORDS)
-      const word = load(w, inline ? r + D.NAME + (i >> 2) : this.at.dentry + slot * D.WORDS + 1 + within)
+      if (!inline && i > 0 && within === 0) slot = load(w, this.at.dentry + slot * D.WORDS + O.NEXT)
+      const word = load(w, inline ? r + D.NAME + (i >> 2) : this.at.dentry + slot * D.WORDS + O.NAME + within)
       const left = length - i
       text += left >= 4
         ? String.fromCharCode(word & 255, (word >>> 8) & 255, (word >>> 16) & 255, word >>> 24)
@@ -568,9 +573,10 @@ export class SharedStore implements Store {
       const slot = this.take(Head.DENTRY_FREE, Head.DENTRY_HIGH, this.at.dentry, D.WORDS, this.at.dentries, D.NEXT)
       if (slot === 0) return false
       this.set(link, slot)
-      link = this.at.dentry + slot * D.WORDS
+      const at = this.at.dentry + slot * D.WORDS
+      link = at + O.NEXT
       this.set(link, 0)
-      for (let j = 0; j < OVERFLOW_WORDS && i + j < count; j++) this.set(link + 1 + j, this.name[i + j]!)
+      for (let j = 0; j < OVERFLOW_WORDS && i + j < count; j++) this.set(at + O.NAME + j, this.name[i + j]!)
     }
     return true
   }
@@ -616,7 +622,7 @@ export class SharedStore implements Store {
     const length = w[r + D.LENGTH]! & 0xffff
     if (length > INLINE_NAME_WORDS * 4) {
       for (let slot = w[r + D.NAME]!; slot !== 0; ) {
-        const next = w[this.at.dentry + slot * D.WORDS]!
+        const next = w[this.at.dentry + slot * D.WORDS + O.NEXT]!
         this.releaseSlot(slot)
         slot = next
       }
@@ -667,6 +673,7 @@ export class SharedStore implements Store {
     for (;;) {
       this.undoCount = 0
       this.namesOpen = false
+      this.released = 0
       const ino = w[Head.DYING]!
       if (ino === 0) return this.lock.drop()
       const r = this.inode(ino)
@@ -780,6 +787,7 @@ export class SharedStore implements Store {
     const size = this.f[(r + I.SIZE) >> 1]!
     const start = position < 0 || (flags & OpenFlag.APPEND) !== 0 ? size : position
     this.openInode(r)
+    if (start > size) this.clearPastEnd(ino, size, start)
     const errno = this.copyIn(ino, from, start, size)
     if (errno !== 0) return this.abort(errno)
     if (start + from.length > size) this.setFloat(r + I.SIZE, start + from.length)
@@ -824,12 +832,25 @@ export class SharedStore implements Store {
         runLength = n
       }
       runPage = page
-      // Bytes past the end of the file must read as zero when it grows later.
-      if (whole && n < PAGE) this.bytes.fill(0, to + n, to + PAGE)
       this.dirtyPage(page)
     }
     if (runLength > 0) this.bytes.set(runFrom === 0 && runLength === from.length ? from : from.subarray(runFrom, runFrom + runLength), runAt)
     return 0
+  }
+
+  /**
+   * Bytes past the end of a file mean nothing: a write that was cut short may have left some there. So a
+   * file that grows past `size` without writing right behind it clears the rest of its last page first.
+   */
+  private clearPastEnd(ino: number, size: number, until: number): void {
+    const within = size % PAGE
+    if (within === 0) return
+    const slot = this.slotOf(ino, Math.floor(size / PAGE), false)
+    const page = slot === 0 ? 0 : this.w[slot]!
+    // A page that is only on disk was saved without anything past its end.
+    if (page <= 0) return
+    const at = (this.at.page + page * PAGE_WORDS) * 4
+    this.bytes.fill(0, at + within, at + Math.min(PAGE, within + until - size))
   }
 
   /** A page to write into: the old one when it may change in place, else a new one with what must be kept. */
@@ -902,17 +923,7 @@ export class SharedStore implements Store {
       if (page > 0) this.freePage(page)
     }
     this.dropMaps(r, keep)
-    if (size < old && size % PAGE !== 0) {
-      const slot = this.slotOf(ino, keep - 1, false)
-      const page = slot === 0 ? 0 : this.w[slot]!
-      const kept = page > 0 ? this.pageFor(ino, keep - 1, slot, page, true, false) : page
-      if (kept < 0) return -Errno.IO
-      if (kept > 0) {
-        const at = (this.at.page + kept * PAGE_WORDS) * 4
-        this.bytes.fill(0, at + (size % PAGE), at + PAGE)
-        this.dirtyPage(kept)
-      }
-    }
+    if (size > old) this.clearPastEnd(ino, old, size)
     this.setFloat(r + I.SIZE, size)
     this.touch(ino, Date.now())
     return 0
@@ -1216,13 +1227,14 @@ export class SharedStore implements Store {
       this.set(word, kind === LockKind.SHARED ? holders + 1 : -1)
       this.set(h + H.FLOCK, kind)
     }
-    this.end()
-    if (had !== 0) Atomics.notify(this.w, word)
-    return 0
+    return this.end()
   }
 
+  /** The `flock` word that the current change released, for `end` to wake its waiters. */
+  private released = 0
   private unlockFile(h: number, ino: number): void {
     const word = this.inode(ino) + I.FLOCK
+    this.released = word
     this.set(word, this.w[h + H.FLOCK] === LockKind.EXCLUSIVE ? 0 : this.w[word]! - 1)
     this.set(h + H.FLOCK, 0)
   }
@@ -1290,15 +1302,14 @@ export class SharedStore implements Store {
 
   /**
    * Worker `gone` stopped by itself, perhaps inside a change, and is proven stopped. Undo what it left half
-   * done, then close what it had open. Returns how many words were put back.
+   * done, then close what it had open. Returns how many words were put back, or minus the number of a change
+   * that was already finished.
    */
   recover(gone: number): number {
     const w = this.w
     let undone = 0
     if (load(w, Head.LOCK) === gone) {
-      undone = load(w, Head.UNDO)
-      undoAll(w, this.at, undone)
-      store(w, Head.UNDO, 0)
+      undone = settle(w, this.at)
       // Take the dead Worker's lock over instead of opening it: its file may still be half freed.
       store(w, Head.LOCK, this.owner)
       Atomics.add(w, Head.RECOVERIES, 1)
@@ -1314,9 +1325,7 @@ export class SharedStore implements Store {
   }
 
   private recover0(): number {
-    const undone = load(this.w, Head.UNDO)
-    undoAll(this.w, this.at, undone)
-    store(this.w, Head.UNDO, 0)
+    const undone = settle(this.w, this.at)
     this.finishDying()
     return undone
   }
@@ -1328,6 +1337,23 @@ export class SharedStore implements Store {
       if (load(w, h + H.INODE) !== 0 && load(w, h + H.OWNER) === gone) this.close(handle)
     }
   }
+}
+
+/** Let readers in again. Each sequence word that a change opened is in its undo log once. */
+function closeSequences(w: Int32Array, at: Layout, count: number): void {
+  for (let i = 0; i < count; i++) {
+    const address = w[at.undo + i * 2]!
+    if (isSequenceWord(at, address) && (w[address]! & 1) !== 0) store(w, address, w[address]! + 1)
+  }
+}
+
+/** Whoever held the lock stopped in the middle: undo its change, or finish it when it was already done. */
+function settle(w: Int32Array, at: Layout): number {
+  const count = load(w, Head.UNDO)
+  if (count < 0) closeSequences(w, at, -count)
+  else undoAll(w, at, count)
+  store(w, Head.UNDO, 0)
+  return count
 }
 
 export function isSequenceWord(at: Layout, address: number): boolean {
