@@ -100,7 +100,7 @@ export interface CapturedImage {
   readonly topChunk: number
   memory?: CapturedMemory
   /** A sleeping image's terminals and devices, for the image that wakes. */
-  readonly descriptions?: readonly KeptDescription[]
+  descriptions?: readonly KeptDescription[]
 }
 
 export const RestoreKind = { SLEEP: "sleep" } as const
