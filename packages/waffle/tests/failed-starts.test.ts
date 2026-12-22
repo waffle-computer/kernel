@@ -1,13 +1,19 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { EACCES, ECANCELED, ENOENT, ENOEXEC, ENOMEM, SUCCESS } from "../core/control/errno.js"
 import type { Runtime } from "../index.js"
 import { BrowserProcessBroker } from "../browser/process-broker.js"
 import type { BrowserProcessBrokerOptions } from "../browser/process-broker/contracts.js"
 import { runtimeKernelWorker } from "../browser/shared-fs.js"
 import { bytes as byteCount, declareSharedMemoryPlatform } from "../memory/reservations.js"
-import { Signal, WaitIdOptions, WaitIdType } from "../proc/types.js"
+import {
+  ProcessExitKind,
+  Signal,
+  WaitIdOptions,
+  WaitIdType,
+  type ProcessExit,
+} from "../proc/types.js"
+import type { PackageProgram } from "../programs/index.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
-import { eventually } from "./fixtures/relay-lanes.js"
 import { retainedEntries } from "./fixtures/retained-entries.js"
 import { kernelWorkerClass, type KernelWorkerFake } from "./fixtures/runtime-kernel-worker.js"
 import {
@@ -53,15 +59,18 @@ const WAIT = 4672
 const POLL_CHILD_START = 6
 const CHILD_EXIT = 7
 const PROGRAM = "/bin/child"
+/** The same file from the preopened root. */
+const PROGRAM_FILE = "bin/child"
 const MISSING = "/bin/missing"
 
 /** Slots the guest answers in. */
 const Answer = {
   UNEXPECTED: 0,
   LAST_STATUS: 1,
-  THREAD_PATH: 2,
-  FINAL_START: 3,
-  FINAL_EXIT: 4,
+  MAIN_PATH: 2,
+  THREAD_PATH: 3,
+  FINAL_START: 4,
+  FINAL_EXIT: 5,
 } as const
 /** The page answers main's pause with its number here. */
 const RESUME = 84
@@ -127,7 +136,7 @@ function declarations({ executable, statuses, kill }: Start): string {
         ${expected.join("\n")}
         (i32.store (i32.const ${answer(Answer.UNEXPECTED)})
           (i32.add (i32.load (i32.const ${answer(Answer.UNEXPECTED)})) (i32.const 1)))))
-    (func $starts (param $count i32) (local $at i32)
+    (func $starts (param $count i32) (local $at i32) (local $errno i32)
       (loop $batch
         (local.set $at (i32.const 0))
         (loop $start
@@ -141,7 +150,8 @@ function declarations({ executable, statuses, kill }: Start): string {
           (call $check (call $settled ${pid}))
           (local.set $at (i32.add (local.get $at) (i32.const 1)))
           (br_if $collect (i32.lt_u (local.get $at) (i32.const ${BATCH}))))
-        (if ${pathSize(PATHS, PROGRAM.length, MAIN_FILESTAT)} (then unreachable))
+        (local.set $errno ${pathSize(PATHS, PROGRAM_FILE.length, MAIN_FILESTAT)})
+        (if (local.get $errno) (then ${keep(Answer.MAIN_PATH, "(local.get $errno)")}))
         (local.set $count (i32.sub (local.get $count) (i32.const ${BATCH})))
         (br_if $batch (i32.gt_s (local.get $count) (i32.const 0)))))`
 }
@@ -160,7 +170,7 @@ const finalStart = `
 const THREAD = `
   ${set(READY)}
   ${awaitWord(GO)}
-  ${keep(Answer.THREAD_PATH, pathSize(PATHS, PROGRAM.length, THREAD_FILESTAT))}`
+  ${keep(Answer.THREAD_PATH, pathSize(PATHS, PROGRAM_FILE.length, THREAD_FILESTAT))}`
 const START_THREAD = `${spawnThread()} ${awaitWord(READY)}`
 const JOIN_THREAD = `${set(GO)} ${awaitWord(DONE)}`
 
@@ -173,6 +183,15 @@ const exits = (code: number) =>
       (func (export "_start") (call $proc_exit (i32.const ${code}))))`,
   )
 
+// The page reports each failed start on the console, and these tests make thousands.
+let reports: ReturnType<typeof spyOn> | undefined
+beforeEach(() => {
+  reports = spyOn(console, "error").mockImplementation(() => {})
+})
+afterEach(() => {
+  reports?.mockRestore()
+})
+
 const program = new ThreadedProgram()
 let restore: (() => void) | undefined
 afterEach(async () => {
@@ -183,7 +202,7 @@ afterEach(async () => {
 useGlobalWorkerRestore(afterEach)
 
 function guest(start: Start, main: string): Promise<Uint8Array<ArrayBuffer>> {
-  const setup = [bytes(PATHS, PROGRAM), bytes(REQUEST, request(start.executable))].join("\n")
+  const setup = [bytes(PATHS, PROGRAM_FILE), bytes(REQUEST, request(start.executable))].join("\n")
   return threaded(`${setup}\n${main}`, THREAD, IMPORTS, declarations(start))
 }
 
@@ -211,6 +230,7 @@ async function answers(workers: ThreadImageWorkers, command: ThreadedCommand) {
   return {
     exit,
     unexpected: word(Answer.UNEXPECTED),
+    mainPath: word(Answer.MAIN_PATH),
     threadPath: word(Answer.THREAD_PATH),
     finalStart: word(Answer.FINAL_START),
     finalExit: word(Answer.FINAL_EXIT),
@@ -223,8 +243,14 @@ async function finish(start: Start, main: string) {
   return answers(workers, command)
 }
 
-const paused = (workers: ThreadImageWorkers, number: number) =>
-  eventually(() => workers.memories.size === 1 && workers.word(MAIN_READY) === number, true)
+/** Wait for main's pause `number`. */
+async function paused(workers: ThreadImageWorkers, number: number): Promise<void> {
+  const deadline = performance.now() + HANG_MS / 2
+  while (workers.memories.size !== 1 || workers.word(MAIN_READY) !== number) {
+    if (performance.now() > deadline) throw new Error(`main never came to pause ${number}`)
+    await Bun.sleep(1)
+  }
+}
 
 /** Files in `/bin` that fail to start, each for its own reason. */
 async function addUnrunnable({ filesystem }: Runtime): Promise<void> {
@@ -248,9 +274,11 @@ async function settledEntries(entries: () => Record<string, number>) {
   return last
 }
 
+const EXITED: ProcessExit = { kind: ProcessExitKind.EXITED, code: 0, status: 0 }
 const EXPECTED = {
-  exit: { kind: "exited", code: 0, status: 0 },
+  exit: EXITED,
   unexpected: 0,
+  mainPath: SUCCESS,
   threadPath: SUCCESS,
   finalStart: SUCCESS,
   finalExit: CHILD_EXIT,
