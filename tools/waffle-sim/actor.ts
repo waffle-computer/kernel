@@ -14,6 +14,7 @@ export interface ActorWorld {
   enter(actor: Actor, api: string): void
   post(target: Actor, work: ActorWork): SimEvent
   transit(): Tick
+  note(fact: unknown): void
   /** The actor threw, or left a rejection unhandled. */
   failed(actor: Actor, error: unknown): void
 }
@@ -100,6 +101,10 @@ export class Actor<Exports = unknown> implements ActorHost {
 
   transit(): Tick {
     return this.world.transit()
+  }
+
+  note(fact: unknown): void {
+    this.world.note(fact)
   }
 
   /**

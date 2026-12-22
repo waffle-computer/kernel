@@ -28,6 +28,8 @@ export interface ActorHost {
   /** Throw unless the scheduler is running this actor. Every simulated global calls it first. */
   enter(api: string): void
   post(work: ActorWork): SimEvent
+  /** Put a fact in the trace. */
+  note(fact: unknown): void
   /** A drawn delay for something that crosses to another actor or a device. */
   transit(): Tick
 }

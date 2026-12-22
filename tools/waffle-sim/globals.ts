@@ -42,8 +42,40 @@ function randomUuid(entropy: RandomStream): string {
   return bytes.toHex().replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-")
 }
 
+/** Work that the engine does beside the program's thread, and that would end when the host picks. */
+function inBackground<T>(actor: ActorHost, kind: string, work: () => T): Promise<T> {
+  actor.enter(kind)
+  const { promise, resolve, reject } = Promise.withResolvers<T>()
+  actor.post({
+    kind,
+    queue: `${kind}:${actor.name}`,
+    delay: actor.transit(),
+    run: () => {
+      try {
+        resolve(work())
+      } catch (error) {
+        reject(error)
+      }
+    },
+  })
+  return promise
+}
+
+const SHA_256 = "SHA-256"
+
+function sha256Of(algorithm: string, data: Uint8Array): ArrayBuffer {
+  if (algorithm !== SHA_256) throw new Error(`The digest ${algorithm} is not simulated`)
+  return Uint8Array.from(new Bun.CryptoHasher("sha256").update(data).digest()).buffer
+}
+
 function cryptoFor(actor: ActorHost): object {
   return {
+    subtle: {
+      digest: (algorithm: string, data: Uint8Array) => {
+        const copy = data.slice()
+        return inBackground(actor, "crypto.subtle.digest", () => sha256Of(algorithm, copy))
+      },
+    },
     getRandomValues<T extends ArrayBufferView>(view: T): T {
       actor.enter("crypto.getRandomValues")
       if (view.byteLength > MAX_RANDOM_BYTES) {
@@ -59,10 +91,29 @@ function cryptoFor(actor: ActorHost): object {
   }
 }
 
-/** Compiling off the thread would finish at a time the host picks. */
-function webAssembly(): object {
+/** The engine's own stamps the host's time. */
+class SimEvent extends Event {
+  override get timeStamp(): number {
+    return 0
+  }
+}
+
+/** What a program says goes into the trace. */
+function consoleFor(actor: ActorHost): object {
+  const say =
+    (level: string) =>
+    (...words: unknown[]): void =>
+      actor.note({ console: level, says: words.map(String).join(" ") })
+  const levels = ["debug", "error", "info", "log", "warn"]
+  return Object.fromEntries(levels.map((level) => [level, say(level)]))
+}
+
+function webAssembly(actor: ActorHost): object {
   return withOverrides(WebAssembly, {
-    compile: notSimulated("WebAssembly.compile"),
+    compile: (source: BufferSource) => {
+      const copy = structuredClone(source)
+      return inBackground(actor, "WebAssembly.compile", () => new WebAssembly.Module(copy))
+    },
     compileStreaming: notSimulated("WebAssembly.compileStreaming"),
     instantiate: notSimulated("WebAssembly.instantiate"),
     instantiateStreaming: notSimulated("WebAssembly.instantiateStreaming"),
@@ -140,10 +191,11 @@ export function globalsFor(
   browser: BrowserGlobals = {},
 ): ProgramGlobals {
   const timers = new Timers(actor)
-  const simulated: Omit<Record<SimulatedName, unknown>, "globalThis"> = {
+  const simulated: Omit<Record<SimulatedName, unknown>, "globalThis" | "self"> = {
     AbortSignal: timers.abortSignal(),
     Atomics: shared.waiters.atomicsFor(actor),
     Date: dateFor(actor),
+    Event: SimEvent,
     FinalizationRegistry: SilentRegistry,
     Function: functionConstructor(),
     Math: withOverrides(Math, {
@@ -157,9 +209,10 @@ export function globalsFor(
     MessagePort: SimMessagePort,
     URL: urlConstructor(),
     WeakRef: StrongRef,
-    WebAssembly: webAssembly(),
+    WebAssembly: webAssembly(actor),
     clearInterval: timers.clear,
     clearTimeout: timers.clear,
+    console: consoleFor(actor),
     crypto: cryptoFor(actor),
     navigator: { hardwareConcurrency: LOGICAL_CORES, ...browser.navigator },
     performance: performanceFor(actor),
@@ -172,6 +225,7 @@ export function globalsFor(
     names.map((name) => [name, bindingOf(name, { simulated, browser })]),
   ) as Bindings
   bindings.globalThis = globalObject(bindings)
+  bindings.self = bindings.globalThis
   return bindings
 }
 

@@ -130,7 +130,7 @@ test("entropy comes from the seed, one stream per incarnation", async () => {
 
 test("a program that names an unlisted global fails to build", async () => {
   const unlisted = testProgram("unlisted-global")
-  await expect(unlisted).rejects.toThrow(new UnlistedGlobalError(["EventSource", "fetch"]))
+  await expect(unlisted).rejects.toThrow(new UnlistedGlobalError(["EventSource", "Notification"]))
 })
 
 test("a program that imports from the host fails to build", async () => {
@@ -177,10 +177,10 @@ test("an unlisted global read through globalThis fails when it is read", async (
   await simulate(async (world) => {
     const page = world.spawn("page", counter)
     await world
-      .call(page, "readGlobal", (program) => program.readGlobal("fetch"))
+      .call(page, "readGlobal", (program) => program.readGlobal("Notification"))
       .catch((error: unknown) => (failure = error))
   })
-  expect(failure).toEqual(new UnlistedGlobalError(["fetch"]))
+  expect(failure).toEqual(new UnlistedGlobalError(["Notification"]))
 })
 
 test("what a program keeps on globalThis under a symbol is its own", async () => {

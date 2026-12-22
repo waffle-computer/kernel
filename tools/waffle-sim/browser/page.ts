@@ -34,6 +34,7 @@ export function documentGlobals(page: OriginPage) {
     document,
     PageTransitionEvent: SimPageTransitionEvent,
     addEventListener: window.addEventListener.bind(window),
+    removeEventListener: window.removeEventListener.bind(window),
   }
 }
 
