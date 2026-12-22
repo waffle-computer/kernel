@@ -15,12 +15,15 @@ import { Errno, VfsErrnoError } from "../../vfs/errno.js"
 import { VfsWorkerHostClient } from "../../vfs/worker/host-client.js"
 import { createBrowserWorkspacesApi } from "../../workspaces.js"
 import { installFakeBrowserStorage } from "./fake-browser-storage.js"
-import { FakeOpfsDirectory } from "./fake-opfs.js"
+import { OpfsClient } from "../../../../tools/waffle-sim/origin/opfs-handles.ts"
+import { FakeOpfsDirectory } from "../../../../tools/waffle-sim/origin/opfs.ts"
 import { kernelWorkerClass, useKernelWorkerLocation } from "./runtime-kernel-worker.js"
 
 const { locks } = installFakeBrowserStorage()
 useKernelWorkerLocation()
-const opfsRoot = new FakeOpfsDirectory()
+/** Every I/O Worker below opens its files through this one client's root handle. */
+const ioFiles = new OpfsClient("opfs-io")
+const opfsRoot = new FakeOpfsDirectory().handle(ioFiles)
 /** While set, `getDirectory()` records its caller's entry and hangs once `openVolume` starts. */
 let directoryHang: { readonly lock: string; callsWhileLocked: number; entered: boolean } | undefined
 Object.defineProperty(globalThis, "navigator", {
@@ -76,7 +79,7 @@ class PageWorker {
   }
   terminate(): void {
     this.terminateCalls++
-    opfsRoot.releaseAllLocks()
+    for (const unlock of ioFiles.stop()) unlock.free()
     this.onTerminate?.()
     for (const listener of Array.from(this.listeners.get("close") ?? []))
       listener({ isTrusted: true } as Event)
