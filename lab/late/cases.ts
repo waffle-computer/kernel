@@ -86,6 +86,8 @@ const lookSoon = async (shelf: Shelf): Promise<void> => {
   await pause(SLOW_MS / 2)
   shelf.machine.look()
 }
+/** Not where programs park: there the prototype starts only programs of the system image with `posix_spawn`. */
+export const FROM_FILE = "posix_spawn of a program from a file"
 export const CASES: readonly Case[] = [
   ["open brings it", file, "cat a; cat a", { out: "hello\nhello\n", asked: ["1"] }],
   ["names, sizes and modes are there before", (s) => s.file("/work/a", HELLO, 0o640), "late stat a -- path a -- access a; [ -s a ] && echo yes", { out: "6 100640 1\nyes\n", asked: [] }],
@@ -115,7 +117,8 @@ export const CASES: readonly Case[] = [
     await s.file("/work/b", await s.machine.program("dash"), 0o755)
   }, "./a one", { out: "script one\n", asked: ["1", "2"] }],
   ["a program that cannot be brought", (s) => s.file("/work/a", HELLO, 0o755, Errno.IO), "./a; echo $?", { out: "126\n", err: "/usr/bin/dash: 1: ./a: I/O error\n", asked: ["1"] }],
-  ["a program and a file for posix_spawn", async (s) => {
+  ["a file for a child of posix_spawn", (s) => s.file("/work/in", HELLO), "late spawn /usr/bin/cat once in; ls", { out: "hello\nended 0\nin\nonce\n", asked: ["1"] }],
+  [FROM_FILE, async (s) => {
     await s.file("/work/a", await s.machine.program("cat"), 0o755)
     await s.file("/work/in", HELLO)
   }, "late spawn ./a once in; ls", { out: "hello\nended 0\na\nin\nonce\n", asked: ["1", "2"] }],

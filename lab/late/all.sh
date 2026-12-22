@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # all.sh ENGINE [SECONDS]: the checks of late files in one engine, each way at the same time.
 cd "$(dirname "$0")/../.."
+source lab/late/env.sh
 engine=${1:?an engine}
 out=$(mktemp -d "${TMPDIR:-/work/tmp}/redesign-late-XXXXXX")
 trap 'rm -rf "$out"' EXIT

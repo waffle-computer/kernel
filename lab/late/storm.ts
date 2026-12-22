@@ -1,5 +1,6 @@
 /** Programs in many Workers read files that come late, while files are replaced, downloads fail and Workers are ended. */
 import type { Result } from "../combined/driver.ts"
+import { Wait } from "../combined/host.ts"
 import { HOME } from "../combined/kernel/layout.ts"
 import type { System } from "../combined/page.ts"
 import { check } from "../files/src/shared/check.ts"
@@ -34,7 +35,8 @@ export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
   const before = system.kernel.counts()
   const pathOf = (at: number): string => `/work/s/${at}`
   const place = async (at: number): Promise<void> => {
-    const fresh = `/work/s/new${at}`
+    // A name of its own: the command that moves the last one may have been ended.
+    const fresh = `/work/s/new${shelf.nextId}`
     // The shelf numbers its files, and the text goes by the number.
     const id = await shelf.file(fresh, textOf(shelf.nextId))
     if (pick(10) < FAILING) shelf.bytes.set(id, Errno.IO)
@@ -67,8 +69,10 @@ export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
     while (goesOn()) {
       const path = pathOf(pick(PATHS))
       const numbers = Array.from(system.remotes).filter(([, { works }]) => works).map(([number]) => number)
+      // Where programs park, only the first Worker takes calls, and starts them in the others.
+      const number = system.wait === Wait.PARK ? HOME : numbers[pick(numbers.length)]!
       try {
-        const got = await shell(numbers[pick(numbers.length)]!, `cat ${path}`)
+        const got = await shell(number, `cat ${path}`)
         judge(path, got!)
       } catch (error) {
         if (String(error).includes("hang")) failures.push(String(error), system.whereabouts())

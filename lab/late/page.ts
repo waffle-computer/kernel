@@ -2,8 +2,9 @@
 import { check } from "../files/src/shared/check.ts"
 import type { Result } from "../combined/driver.ts"
 import { GUEST_NAMES } from "../combined/guest-names.ts"
+import { Wait } from "../combined/host.ts"
 import { System, type SystemOptions } from "../combined/page.ts"
-import { CASES, type Machine, runCase, Shelf } from "./cases.ts"
+import { CASES, FROM_FILE, type Machine, runCase, Shelf } from "./cases.ts"
 import { lateStorm } from "./storm.ts"
 
 const LIMIT_MS = 15_000
@@ -44,7 +45,7 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   /** The names of the cases that went wrong, and how. */
   async cases(word = "") {
-    const chosen = CASES.filter(([name]) => name.includes(word))
+    const chosen = CASES.filter(([name]) => name.includes(word) && (system!.wait === Wait.SUSPEND || name !== FROM_FILE))
     const bad: (readonly [string, readonly string[]])[] = []
     for (const each of chosen) {
       const limit = new Promise<undefined>((resolve) => setTimeout(resolve, LIMIT_MS))
