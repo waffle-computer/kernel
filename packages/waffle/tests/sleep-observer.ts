@@ -89,6 +89,11 @@ export class SleepObserver {
     return this.reach(this.hints, WorkerMessageType.SLEEP_REFUSED, count, exit)
   }
 
+  /** Wait for a program parked in a read that could sleep. */
+  eligible(count: number, exit: Promise<unknown>): Promise<void> {
+    return this.reach(this.hints, WorkerMessageType.SLEEP_ELIGIBLE, count, exit)
+  }
+
   refusals(): number {
     return this.hints.filter((type) => type === WorkerMessageType.SLEEP_REFUSED).length
   }
