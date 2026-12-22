@@ -481,13 +481,15 @@ function validateAccessors(
   if (map.accessors.length !== NUMERIC_TYPE_SLOTS.length) fail("unexpected accessor table length")
 }
 
-/** The two counters travel in the ordinary ABI 2 globals image and its i32 accessors. */
+/** The two counters travel in the ordinary ABI 2 globals image and its i32 accessors. A supervised
+ * image has none, since a program with threads never sleeps. */
 function validateSleepTracking(
   command: StaticCommand,
   exports: ReadonlyMap<string, ParsedExport>,
   map: RewindMap,
   allowedReserved: Set<string>,
 ): void {
+  if (map.profile === MapProfile.Supervised) return
   const participates = command.functions.some(
     (entry) => entry.module === abi.imports.host_module && entry.name === WasmSleepImport.RESERVE,
   )

@@ -520,3 +520,26 @@ fn lazy_replay_rejects_a_counter_increment_that_disagrees_with_the_saved_layout(
         "{error}"
     );
 }
+
+/// Threads never sleep, so a supervised image that links the hooks keeps the layout of one that
+/// does not: the countdown directly after the ABI revision, and no preflight.
+#[test]
+fn a_supervised_image_that_links_the_sleep_hooks_is_not_tracked() {
+    let suspend = r#"(import "wafflify" "suspend""#;
+    let source = include_str!("fixtures/threaded.wat");
+    let linked = source.replacen(suspend, &format!("{RESERVE} {suspend}"), 1);
+    assert_ne!(linked, source);
+    let mut options = ProcessOptions::default();
+    options.interrupt.profile = interrupt::Profile::Supervised;
+    let output = process(&module(&linked), &options).unwrap();
+    let map = RewindMap::extract(&output.bytes).unwrap();
+    assert_eq!(map.capture_globals(), None);
+    assert_eq!(map.countdown_global, Some(map.abi_global + 1));
+    // The companion's binding check refuses a preflight that the map does not describe.
+    synthesize_companion(
+        &output.bytes,
+        TargetOrdinals::All,
+        &SynthesisOptions::default(),
+    )
+    .unwrap();
+}

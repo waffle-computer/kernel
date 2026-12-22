@@ -817,9 +817,13 @@ impl<'a> Scanner<'a> {
     }
 
     /// Decide once, before the record limit check, so analysis, emission
-    /// and replay all use the same globals image.
+    /// and replay all use the same globals image. A program with threads never
+    /// sleeps, so its image tracks nothing even when it links the hooks.
     fn capture_globals(&self) -> Option<Pair> {
         self.suspend?;
+        if self.profile != Profile::Ordinary {
+            return None;
+        }
         self.imports
             .iter()
             .any(|import| {

@@ -934,7 +934,8 @@ fn scan_main<'a>(
     if acc.tag_type_indices.len() as u32 != map.tag_count {
         return Err(LazyError::new("main tag count disagrees with rewind_map"));
     }
-    if acc.sleep_reserve != map.capture_globals().is_some() {
+    let tracked = acc.sleep_reserve && map.profile != MapProfile::Supervised;
+    if tracked != map.capture_globals().is_some() {
         return Err(LazyError::new("sleep reserve and capture globals disagree"));
     }
     let func_sigs = resolve_sig_list(acc.func_type_indices, &acc.type_sigs, "function")?;
