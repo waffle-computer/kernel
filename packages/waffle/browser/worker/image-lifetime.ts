@@ -33,7 +33,10 @@ type ImageBootstrap = <R extends RuntimeWorkerRequest>(
   wake: HiddenWake | undefined,
 ) => Promise<number | undefined>
 
-/** Without this code the Worker fails as a whole, which the page answers with another wake. */
+/**
+ * Without this code the Worker fails as a whole, which the page answers with another wake. The
+ * entry has started its lifetime handshake by then, so the page can prove that this one ended.
+ */
 async function hiddenWake(source: SleepRestoreSource): Promise<HiddenWake> {
   const { HiddenWake } = await import("./sleep.js")
   return new HiddenWake(source)

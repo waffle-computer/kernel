@@ -236,7 +236,8 @@ that process in the same page. The hooks require a prepared continuation with a 
 `__wafflify_prepare_sleep` export to suspend. Other callers keep ordinary blocking behavior.
 
 The page loads its sleep code with the first program that has the hooks. If that load fails,
-the spawn or exec fails with `EAGAIN`, and the next one loads again.
+the spawn or exec fails with `EAGAIN`, and the next one loads again. If the Worker that wakes a
+program cannot load its code, the page stops it and wakes the program in another one.
 
 All arguments below are 32-bit integers. Results are signed 32-bit integers.
 

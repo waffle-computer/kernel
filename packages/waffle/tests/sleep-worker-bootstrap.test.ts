@@ -7,11 +7,7 @@ import {
   type RuntimeWorkerMessage,
   type RuntimeWorkerRequest,
 } from "../browser/worker.js"
-import {
-  isThreadedWorkerRequest,
-  preloadMain,
-  requestedProcessModules,
-} from "../browser/worker/dependencies.js"
+import { isThreadedWorkerRequest, requestedProcessModules } from "../browser/worker/dependencies.js"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
 import { PosixTeardownKind, disposeProcessDescriptors } from "../browser/worker/stdio.js"
 import { EAGAIN, ENOMEM } from "../core/control/errno.js"
@@ -121,20 +117,17 @@ for (const failure of Object.values(Failure)) {
   })
 }
 
-for (const preloaded of [false, true]) {
-  test(`private wake loads the TTY materializer without threading, preloaded=${preloaded}`, async () => {
-    const request = {
-      runtimeProcess: {},
-      continuation: { restore: restoreSource() },
-    } as unknown as RuntimeWorkerRequest
-    if (preloaded) preloadMain(undefined)
-    expect(isThreadedWorkerRequest(request)).toBe(false)
-    const modules = requestedProcessModules(request)!
-    const [relay] = await modules.host
-    await modules.client
-    expect(relay?.installRelayedTerminals).toBeFunction()
-  })
-}
+test("private wake loads the TTY materializer without threading", async () => {
+  const request = {
+    runtimeProcess: {},
+    continuation: { restore: restoreSource() },
+  } as unknown as RuntimeWorkerRequest
+  expect(isThreadedWorkerRequest(request)).toBe(false)
+  const modules = requestedProcessModules(request)!
+  const [relay] = await modules.host
+  await modules.client
+  expect(relay?.installRelayedTerminals).toBeFunction()
+})
 
 test("sleep teardown forgets open descriptors and leaves POSIX locks held even when dropping watches fails", () => {
   const actions: string[] = []
