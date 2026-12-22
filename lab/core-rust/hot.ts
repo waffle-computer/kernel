@@ -1,6 +1,7 @@
 /**
- * What one call costs from a loop in Wasm, in an engine without a browser: to compare builds of one side quickly, not to
- * compare the sides. Usage: bun build --target=node --outfile=hot.mjs hot.ts, then node hot.mjs OUT_DIR [VERSION]
+ * What one call costs from a loop in Wasm, in an engine without a browser: to compare builds of one side quickly. It shows
+ * the size of a difference between the sides, but `MEASURE.md` decides that one, in browsers. TypeScript's `sigprocmask` is
+ * the quick one that programs try first. Usage: bun build --target=node --outfile=hot.mjs hot.ts, then node hot.mjs OUT_DIR [VERSION]
  */
 import { readFileSync } from "node:fs"
 import { narrow } from "../abi/gate.ts"
@@ -20,7 +21,7 @@ const { five, guest, kernel, tasks } = world
 const imports: Record<string, Record<string, WebAssembly.ImportValue>> = {
   program: { memory: guest.memory },
   runtime_fs: { path_open_mode: narrow(SIGNATURES.open, five.open as never), path_filestat_ext: five.stat as never },
-  runtime_proc: { fd_dup: five.dup as never, signal_mask: five.mask as never },
+  runtime_proc: { fd_dup: five.dup as never, signal_mask: (five.quickMask ?? five.mask) as never },
   wasi_snapshot_preview1: { fd_close: five.close as never },
 }
 if (name === "rust") new RustCore({ kernel: load("kernel.wasm"), bridge: load("bridge.wasm"), tables: kernel.memory }, kernel.worker).beside(guest.memory, imports).enter(tasks[0]!.slot)
