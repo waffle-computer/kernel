@@ -290,24 +290,12 @@ function checkWaitTerminal(
   expectedGeneration: number,
   revocation: Int32Array,
 ): number {
-  const header = slot.header
-  const generation = atomicsLoad(header, AudioHeaderWord.GENERATION)
+  const generation = atomicsLoad(slot.header, AudioHeaderWord.GENERATION)
   if (generation !== expectedGeneration) return AUDIO_ERRNO.PIPE
-  const recorded = atomicsLoad(header, AudioHeaderWord.TERMINAL_ERRNO)
-  if (recorded < 0) return recorded
-  const state = atomicsLoad(header, AudioHeaderWord.SLOT_STATE)
-  const ctxState = atomicsLoad(header, AudioHeaderWord.CONTEXT_STATE)
-  const slotRevoked = atomicsLoad(header, AudioHeaderWord.SLOT_REVOKED)
-  if (
-    isRevoked(revocation) ||
-    slotRevoked !== 0 ||
-    state === AudioSlotState.CLOSING ||
-    state === AudioSlotState.RETIRED ||
-    ctxState === AudioContextStateCode.CLOSED
-  ) {
-    return AUDIO_ERRNO.PIPE
-  }
-  return AUDIO_ERRNO.OK
+  const revoked = isRevoked(revocation)
+  const errno = slot.ring.terminalErrno()
+  if (errno !== AUDIO_ERRNO.OK) return errno
+  return revoked ? AUDIO_ERRNO.PIPE : AUDIO_ERRNO.OK
 }
 
 function validateWaitThreshold(slot: GuestAudioSlot, minFrames: number, flags: number): number {
@@ -579,10 +567,11 @@ function createActiveRegistry(context: ActiveGuestContext): AudioGuestRegistry {
       if (signals.interruptPending?.()) {
         return SIGNAL_DISPATCH_NEEDED
       }
+      // Before every check, so a change that lands after its check ends the sleep below at once.
+      const seenWake = atomicsLoad(slot.header, AudioHeaderWord.WAKE)
       const terminal = checkWaitTerminal(slot, generation, revocation)
       if (terminal !== AUDIO_ERRNO.OK) return terminal
 
-      const seenWake = atomicsLoad(slot.header, AudioHeaderWord.WAKE)
       if (isWaitSatisfied(slot, minFrames, flags)) return AUDIO_ERRNO.OK
 
       const ctxState = atomicsLoad(slot.header, AudioHeaderWord.CONTEXT_STATE)

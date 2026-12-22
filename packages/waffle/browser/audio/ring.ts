@@ -210,11 +210,15 @@ export class AudioPcmRing {
     return this.terminalErrnoLocked(state)
   }
 
+  /**
+   * The recorded errno is read last. The page records a mixer fault's errno before it closes the
+   * context, so a guest that sees the closed context also sees why.
+   */
   private terminalErrnoLocked(state: number): number {
-    const recorded = atomicsLoad(this.header, AudioHeaderWord.TERMINAL_ERRNO)
-    if (recorded < 0) return recorded
     const revoked = atomicsLoad(this.header, AudioHeaderWord.SLOT_REVOKED)
     const contextState = atomicsLoad(this.header, AudioHeaderWord.CONTEXT_STATE)
+    const recorded = atomicsLoad(this.header, AudioHeaderWord.TERMINAL_ERRNO)
+    if (recorded < 0) return recorded
     if (
       state === AudioSlotState.CLOSING ||
       state === AudioSlotState.RETIRED ||
