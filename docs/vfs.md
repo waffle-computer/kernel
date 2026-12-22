@@ -271,11 +271,17 @@ page when the kernel worker stranded the workspace, finds it open elsewhere, so 
 `eraseCorrupt` there fail with `EBUSY`. The volume's share of the runtime OPFS handle budget stays
 reserved until the stranding realm ends.
 
+The Worker that writes the workspace catalog can be stranded the same way. The page then keeps the
+catalog's lock, unless the browser has already taken it back, and does not try again. Until it is
+reloaded, every later catalog write in it, such as `workspaces.create` or `remove`, fails with `EIO`,
+and those in other tabs wait for the lock.
+
 A stopping worker keeps its volume's share of that budget until its exit is proven. A volume or
 catalog write that needs handles meanwhile, for example one of two `workspaces.create` calls made at
 once, waits up to 20 seconds for handles to come free: from that worker, from a catalog write that
-ends, or from any other volume. It fails with `EMFILE` at once when no handle is on its way back, for
-example because the exit cannot be proven. Stopping its own runtime ends the wait, and so does
+ends, or from any other volume. It fails with `EMFILE` at once when no handle is on its way back. When
+an exit that cannot be proven keeps handles reserved, often all of them, the message says so and asks
+for a reload of the page: only that frees them. Stopping its own runtime ends the wait, and so does
 aborting the `workspaces.open`, `import`, `export` or `remove` call that needs the handles.
 
 Such an abort ends only waits, such as those for OPFS handles, for another volume to give handles

@@ -11,9 +11,18 @@ import {
 import { Errno } from "../vfs/errno.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
 import { OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
+import {
+  CatalogRowState,
+  OpfsWorkspaceCatalog,
+  WORKSPACE_CATALOG_LOCK_NAME,
+} from "../vfs/diskfs/workspace-catalog.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { openWorkspaceDisk } from "../vfs/public/browser-workspace-disk.js"
-import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
+import {
+  createBrowserCatalogStorage,
+  createOpfsWorkspacesApi,
+} from "../vfs/public/browser-workspaces.js"
+import type { WorkspaceInfo } from "../vfs/public/types.js"
 import { WorkerLifetimeType, type HoldWorkerLifetime } from "../core/worker-exit-lock.js"
 import { volumeDir } from "./fixtures/cleared-origin.js"
 import { opfsExtentFileName } from "../vfs/diskfs/opfs-layout.js"
@@ -111,6 +120,23 @@ function stealableLocks() {
   return { locks, steal: () => stolen.reject(new DOMException("stolen", "AbortError")) }
 }
 
+/** A Worker that names itself on its lifetime anchors, and runs on after the page stops it. */
+function lingeringWorker(): TestOpfsWorker {
+  const worker = new TestOpfsWorker()
+  worker.delayExit = true
+  const post = worker.postMessage.bind(worker)
+  worker.postMessage = (message: Parameters<typeof post>[0] | HoldWorkerLifetime) => {
+    if (!("arm" in message)) return post(message)
+    const data = { type: WorkerLifetimeType.REPORT, name: message.arm.exit, client: "io" }
+    queueMicrotask(() => worker.dispatchEvent(new MessageEvent("message", { data })))
+  }
+  return worker
+}
+
+/** The refusal names the handles only a reload frees, and says so. */
+const unprovenHandles = (count: number) =>
+  expect.stringMatching(new RegExp(`${count} of them .*exit is unproven.*Reload the page`))
+
 test("two handles admit one volume and no catalog write", async () => {
   const host = new OpfsIoHost(2)
   const owner = borrower(host)
@@ -132,7 +158,10 @@ test("three permits trim to meta plus one extent before lending the catalog hand
     return observed(rejection(owner.open()))
   })
   // The catalog handle is not enough for another volume, and nothing else is on its way back.
-  expect(await opening.result).toMatchObject({ errno: Errno.EMFILE })
+  expect(await opening.result).toMatchObject({
+    errno: Errno.EMFILE,
+    message: "Aggregate OPFS handle limit exceeded",
+  })
   expect(host.reservedHandles).toBe(2)
 })
 
@@ -422,32 +451,68 @@ test("a Worker that does not exit in the handoff budget fails the request, and k
 test("a request fails once the exit can no longer be proven, without spending its budget", async () => {
   const { locks, steal } = stealableLocks()
   const host = new OpfsIoHost(4)
-  const worker = new TestOpfsWorker()
-  const post = worker.postMessage.bind(worker)
-  const opfsIo = () => {
-    worker.postMessage = (message: Parameters<typeof post>[0] | HoldWorkerLifetime) => {
-      if (!("arm" in message)) return post(message)
-      const data = { type: WorkerLifetimeType.REPORT, name: message.arm.exit, client: "io" }
-      queueMicrotask(() => worker.dispatchEvent(new MessageEvent("message", { data })))
-    }
-    return worker.asWorker()
-  }
-  const owner = host.owner({ opfsIo, locks })
+  const worker = lingeringWorker()
+  const owner = host.owner({ opfsIo: () => worker.asWorker(), locks })
   await owner.open()
-  worker.delayExit = true
   const started = performance.now()
   const retired = rejection(owner.stop(false) as Promise<void>)
   const opening = observed(rejection(borrower(host).open()))
   await settle()
   expect(opening.settled()).toBe(false)
   steal()
-  expect(await opening.result).toMatchObject({ errno: Errno.EMFILE })
+  const refusal = { errno: Errno.EMFILE, message: unprovenHandles(4) }
+  expect(await opening.result).toMatchObject(refusal)
   expect(String(await retired)).toContain("exit is unproven")
   expect(host.reservedHandles).toBe(4)
   // Those handles never come back, so nobody waits for them again.
-  expect(await rejection(borrower(host).open())).toMatchObject({ errno: Errno.EMFILE })
+  expect(await rejection(borrower(host).open())).toMatchObject(refusal)
   // Retrying without a pause would starve the test's own deadline until the budget ran out.
   expect(performance.now() - started).toBeLessThan(host.handoffMs)
+})
+
+test("a catalog Worker whose exit cannot be proven gets no retry, and keeps its lock and handle", async () => {
+  const storage = withBrowserStorage()
+  const { locks, steal } = stealableLocks()
+  const host = new OpfsIoHost(4)
+  const worker = lingeringWorker()
+  const source = { opfsIo: () => worker.asWorker(), locks }
+  const catalog = new OpfsWorkspaceCatalog(createBrowserCatalogStorage(host, source))
+  const info: WorkspaceInfo = {
+    id: "stranded",
+    name: "stranded",
+    backend: "opfs",
+    format: "waffle-diskfs-v1",
+    retention: "best-effort",
+    metadata: {},
+    metadataVersion: 1,
+  }
+  const insert = () =>
+    rejection(
+      catalog.transact(() => ({
+        kind: "set",
+        id: info.id,
+        row: { state: CatalogRowState.DRAFT, info },
+        result: undefined,
+      })),
+    )
+  const unproven = { errno: Errno.EIO, message: expect.stringContaining("exit is unproven") }
+
+  const inserting = insert()
+  await worker.stopping.promise
+  jest.useFakeTimers()
+  steal()
+  expect(await inserting).toMatchObject(unproven)
+  expect(jest.getTimerCount()).toBe(0)
+  jest.useRealTimers()
+
+  // The Worker may still be writing, so nobody else gets the lock or the handle.
+  expect(await insert()).toMatchObject(unproven)
+  expect(storage.locks.held(WORKSPACE_CATALOG_LOCK_NAME)).toBe(true)
+  expect(host.reservedHandles).toBe(1)
+  expect(await rejection(borrower(host).open(4))).toMatchObject({
+    errno: Errno.EMFILE,
+    message: unprovenHandles(1),
+  })
 })
 
 test("workspaces created together wait for each other's stopping Workers", async () => {

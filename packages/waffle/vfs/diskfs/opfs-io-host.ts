@@ -64,6 +64,8 @@ export interface PageOpfsIo {
   readonly stopping: boolean
   /** A requested stop still waits for its proof of exit, which can still come. */
   readonly exiting: boolean
+  /** It was stopped, and no proof of its exit can come any more: its handles stay reserved. */
+  readonly unproven: boolean
   readonly storageUnavailable: boolean
 }
 
@@ -120,6 +122,10 @@ class PageOpfsWorker implements PageOpfsIo {
 
   get exiting(): boolean {
     return this.exitWait !== undefined && this.exitOutcome === ExitOutcome.PENDING
+  }
+
+  get unproven(): boolean {
+    return this.worker === undefined && this.exitOutcome === ExitOutcome.UNPROVABLE
   }
 
   get storageUnavailable(): boolean {
@@ -465,10 +471,6 @@ class HandlesReturning extends Error {
   }
 }
 
-function handlesExhausted(): VfsErrnoError {
-  return new VfsErrnoError(Errno.EMFILE, "Aggregate OPFS handle limit exceeded")
-}
-
 /** The `changes` a request that can wait saw. Any other failure is the request's own. */
 function changesSeen(error: unknown): number {
   if (error instanceof HandlesReturning) return error.changes
@@ -569,7 +571,7 @@ export class OpfsIoHost {
         (error: unknown) => ({ seen: changesSeen(error) }),
       )
       if ("value" in attempt) return attempt.value
-      if (!(await this.changeAfter(attempt.seen, deadline))) throw handlesExhausted()
+      if (!(await this.changeAfter(attempt.seen, deadline))) throw this.limitExceeded()
     }
   }
 
@@ -657,8 +659,10 @@ export class OpfsIoHost {
     this.completeCatalogRetirement(pending.io)
   }
 
+  /** A Worker whose exit can no longer be proven gets no retry: its lock and permit stay held. */
   private scheduleCatalogRetirementRetry(pending: RetiringCatalogWorker): void {
     if (this.retiringCatalog !== pending || pending.timer !== undefined) return
+    if (pending.io.unproven) return
     const timer = setTimeout(() => {
       pending.timer = undefined
       if (this.retiringCatalog !== pending) return
@@ -807,7 +811,22 @@ export class OpfsIoHost {
   private exhausted(owner?: OpfsOwner): Error {
     const returning =
       this.volumesOf(owner).some(({ io }) => io.exiting) || (!owner && this.catalogReturning)
-    return returning ? new HandlesReturning(this.changes) : handlesExhausted()
+    return returning ? new HandlesReturning(this.changes) : this.limitExceeded(owner)
+  }
+
+  /** Names the handles that only the end of the page frees, which no caller could find open. */
+  private limitExceeded(owner?: OpfsOwner): VfsErrnoError {
+    const unproven = this.unprovenHandles(owner)
+    const reason = unproven
+      ? `: ${unproven} of them stay reserved for an I/O Worker whose exit is unproven. Reload the page to free them`
+      : ""
+    return new VfsErrnoError(Errno.EMFILE, `Aggregate OPFS handle limit exceeded${reason}`)
+  }
+
+  private unprovenHandles(owner?: OpfsOwner): number {
+    let count = !owner && this.retiringCatalog?.io.unproven ? this.catalog : 0
+    for (const { io, cap } of this.volumesOf(owner)) if (io.unproven) count += cap
+    return count
   }
 
   /** A catalog write has the permit and will return it: no failed stop of its Worker keeps it. */
