@@ -42,7 +42,7 @@ const ENV = { PATH: "/usr/bin:/bin", HOME: "/home/user", TERM: "xterm-256color",
 const DIR = "/work"
 const LIMIT_MS = 20_000
 const STAND_INS = ["ar", "cc", "chmod", "expr", "make", "ranlib", "uname"]
-const DATA = ["long.sh", "readline.tar", "starts.py", "tree.tar"]
+const DATA = ["board.tar", "long.sh", "readline.tar", "starts.py", "tree.tar"]
 const EXECUTABLE = 0o755
 const CLEAN = `cd /; rm -rf ${DIR} /tmp; mkdir ${DIR} /tmp`
 

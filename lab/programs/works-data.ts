@@ -1,6 +1,7 @@
 /** What the works of `works.ts` read. Usage: bun works-data.ts READLINE_CHECKOUT OUT_DIRECTORY. The page gets it as `/data`. */
 import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import { SCRATCH } from "../combined/places.ts"
+import { buildInputs, PYTHON_SCRIPT } from "../home/scoreboard/board/lib/cases.ts"
 
 const [readline, out] = process.argv.slice(2) as [string, string]
 const PACK = ["--sort=name", "--mtime=@1700000000", "--owner=0", "--group=0", "--format=ustar"]
@@ -34,6 +35,13 @@ try {
     }
   }
   await Bun.$`tar ${PACK} -cf ${out}/tree.tar -C ${tree} tree`
+  const { data4m, lines20k, tree: board } = buildInputs()
+  const inputs = `${scratch}/inputs`
+  for (const { rel, bytes } of board) await Bun.write(`${inputs}/tree/${rel}`, bytes)
+  await Bun.write(`${inputs}/data4m`, data4m)
+  await Bun.write(`${inputs}/lines20k`, lines20k)
+  await Bun.write(`${inputs}/bench.py`, PYTHON_SCRIPT)
+  await Bun.$`tar ${PACK} -cf ${out}/board.tar -C ${inputs} .`
 } finally {
   await rm(scratch, { recursive: true, force: true })
 }

@@ -18,6 +18,21 @@ const UNPACK = `rm -rf readline; mkdir readline; cd readline; tar xf ${DATA}/rea
 const TREE = `rm -rf tree copy; tar xf ${DATA}/tree.tar`
 const configure = (shell: string): string => `cd readline; ${shell} ./configure CC=cc --disable-shared --build=x86_64-pc-linux-gnu >log 2>&1; echo $?; grep -c yes log; cksum <config.h`
 
+/** Rows of the scoreboard, on its files. */
+const BOARD = `[ -f lines20k ] || tar xf ${DATA}/board.tar`
+export const ROWS: readonly Work[] = [
+  dash("row-clear", `${times(20, "clear >/dev/null")}; echo $i`),
+  dash("row-pipeline", `${times(3, "seq 1 5000 | sort -r | head -n 100 | wc -l")}`),
+  dash("row-loop", `${times(50_000, ":")}; echo $i`),
+  dash("row-sha", "sha256sum data4m", BOARD),
+  dash("row-sort", "sort lines20k >o; cksum <o", BOARD),
+  dash("row-grep", "grep -Eor WAFFLE_NEEDLE_ tree >o; wc -l <o", BOARD),
+  dash("row-find", `${times(5, "find tree -type f >o")}; wc -l <o`, BOARD),
+  dash("row-copy", "cp -r tree t; find t -type f | wc -l", `rm -rf t; ${BOARD}`),
+  python("row-python", "python3 -S bench.py", BOARD),
+]
+export const ALL = (): readonly Work[] => WORKS.concat(PROBES, ROWS)
+
 /** What people do. */
 export const WORKS: readonly Work[] = [
   dash("configure-dash", configure("dash"), UNPACK),

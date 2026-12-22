@@ -49,5 +49,14 @@
  "python-start": "10\n",
  "python-imports": "30\n",
  "python-files": "7890 1000\n",
- "python-text": "100000 5000 777800 100000\n"
+ "python-text": "100000 5000 777800 100000\n",
+ "row-clear": "20\n",
+ "row-pipeline": "100\n100\n100\n",
+ "row-loop": "50000\n",
+ "row-sha": "187e381bc8aee7c472657771cd3090d0dea78466630630a499f167c97c3a73fa  data4m\n",
+ "row-sort": "370351497 1120000\n",
+ "row-grep": "481\n",
+ "row-find": "200\n",
+ "row-copy": "200\n",
+ "row-python": "PY_OK 9592 37 25066 1002156583\n"
 }

@@ -32,6 +32,7 @@ export async function build(out: string, mainRoot = process.env.MAIN_ROOT ?? `${
 
 export interface Site {
   readonly version: string
+  readonly page: Page
   call<T>(op: string, ...args: unknown[]): Promise<T>
   reload(): Promise<void>
   close(): Promise<void>
@@ -71,6 +72,7 @@ export async function openSite(engine: Engine, system: System, dist = process.en
   }
   await reload()
   return {
+    page,
     version: context.browser()?.version() ?? (await page.evaluate("navigator.userAgent")),
     call: (op, ...args) => page.evaluate(([name, rest]: [string, unknown[]]) => (globalThis as unknown as { machine(op: string, ...args: unknown[]): unknown }).machine(name, ...rest), [op, args] as [string, unknown[]]) as Promise<never>,
     reload,

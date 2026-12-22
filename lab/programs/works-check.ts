@@ -5,7 +5,7 @@ import { ENV, sh } from "../combined/driver.ts"
 import { PYTHON_MODULES } from "../combined/places.ts"
 import { PYTHON_PATH, pythonModules } from "./python.ts"
 import { DATA_FROM } from "./site.ts"
-import { PROBES, type Work, WORKS } from "./works.ts"
+import { ALL, type Work } from "./works.ts"
 
 const LIMIT_MS = 60_000
 const STAND_INS = `${import.meta.dir}/stand-ins`
@@ -23,7 +23,7 @@ async function attempt({ id, before, script, shell, python }: Work): Promise<str
   if (!got) return `HANG ${host.describe()}`
   return `${got.ms.toFixed(0)} ms ${got.out === answers[id] ? "right" : `WRONG ${JSON.stringify(got.out).slice(0, 300)} ${got.status} ${got.err.slice(-500)}`} ${JSON.stringify(host.counters)}`
 }
-for (const work of WORKS.concat(PROBES)) {
+for (const work of ALL()) {
   if (wanted && !wanted.includes(work.id)) continue
   console.log(work.id, await attempt(work).catch((error: Error) => `FAILED ${String(error.stack).slice(0, 600)}`))
 }

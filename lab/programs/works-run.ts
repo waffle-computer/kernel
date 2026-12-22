@@ -1,5 +1,5 @@
 /**
- * The works in a browser, on both kernels in turn. Usage: bun works-run.ts ENGINE SYSTEM,... OUT.jsonl COUNT ID,...|works|probes [WAY]
+ * The works in a browser, on both kernels in turn. Usage: bun works-run.ts ENGINE SYSTEM,... OUT.jsonl COUNT ID,...|works|probes|rows [WAY]
  * Every work gets a page of its own, so none finds what another left.
  */
 import { appendFile } from "node:fs/promises"
@@ -7,18 +7,18 @@ import { loadavg } from "node:os"
 import type { Engine } from "../home/browsers.ts"
 import { type BootOptions, type Ran, Storage } from "./machine.ts"
 import { openSite, type Site, type System } from "./site.ts"
-import { PROBES, type Work, WORKS } from "./works.ts"
+import { ALL, PROBES, ROWS, type Work, WORKS } from "./works.ts"
 
 const WAYS: Readonly<Record<string, BootOptions>> = {
   memory: { storage: Storage.MEMORY },
   opfs: { storage: Storage.OPFS },
   "busy-opfs": { storage: Storage.OPFS, workers: 4, spread: "busy" },
 }
-const GROUPS: Readonly<Record<string, readonly Work[]>> = { works: WORKS, probes: PROBES }
+const GROUPS: Readonly<Record<string, readonly Work[]>> = { works: WORKS, probes: PROBES, rows: ROWS }
 const LIMIT_MS = Number(process.env.WORK_LIMIT_MS ?? 60_000)
 const [engine, systems, out, count, ids, way = "opfs"] = process.argv.slice(2) as [Engine, string, string, string, string, string?]
 const answers = (await Bun.file(`${import.meta.dir}/works-expected.json`).json()) as Record<string, string>
-const all = WORKS.concat(PROBES)
+const all = ALL()
 const chosen = GROUPS[ids] ?? ids.split(",").map((id) => all.find((work) => work.id === id)!)
 
 const load = (): number => loadavg()[0]!
