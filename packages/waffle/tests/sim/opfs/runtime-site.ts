@@ -113,7 +113,7 @@ interface Tab {
   /** Whether the page heard that its filesystem is gone. */
   lost: boolean
   hidden: boolean
-  /** Another page wanted the filesystem while this one was last hidden. */
+  /** Another page, or a Worker that outlived one, could take the filesystem while this one was hidden. */
   contested: boolean
   /** Another page changed the filesystem that this one had. */
   superseded: boolean
@@ -249,7 +249,8 @@ export class RuntimeSite {
   }
 
   private onLost(tab: Tab, reason: string): void {
-    this.world.note({ lost: tab.page.name, reason })
+    const holder = this.site.browser.holderOf(workspaceLockName(NAME), tab.page.name)
+    this.world.note({ lost: tab.page.name, reason, holder: holder ?? "nobody" })
     if (reason.startsWith("superseded")) this.world.sometimes(RuntimeWitness.SUPERSEDED)
     const contested = tab.hidden && tab.contested
     // A page that ends its filesystem stops waiting for a Worker that never seems to end.
@@ -366,7 +367,8 @@ export class RuntimeSite {
     const { browser } = this.site
     if (!tab.page.alive) return
     tab.hidden = true
-    tab.contested = this.wanting.size > 1
+    // A Worker that waits for the lock is given it even after its page closed, until its thread ends.
+    tab.contested = this.wanting.size > 1 || browser.hasOrphans
     browser.tellPage(tab.page as Actor, (page) => page.setVisibility("hidden"))
     await this.site.pause(time)
     if (time >= HIDDEN_MS) this.checkLetGo(tab)

@@ -195,6 +195,13 @@ export class Browser implements OriginTasks {
     return this.client(page).workers
   }
 
+  /** Whether a Worker has outlived its page: until its thread ends it may be given a lock. */
+  get hasOrphans(): boolean {
+    return Array.from(this.clients.values()).some(
+      ({ actor, owner, locks }) => !owner.alive && (actor.alive || locks.entries(actor.name) > 0),
+    )
+  }
+
   /** Who holds `lock` in the lock manager that `client` got. */
   holderOf(lock: string, client: string): string | undefined {
     return this.named(client).locks.holder(lock)
