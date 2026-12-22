@@ -24,7 +24,7 @@ import { SharedSlotTableWriter, type PinWordRegistry } from "../kernel/slot-tabl
 import { DiagnosticBusy, FrameDelivery, type VfsOpenFile } from "../ofd.js"
 import { type ContextKey, ROOT_CALLER, type CallerContext } from "../types.js"
 import {
-  DoorbellRecheck,
+  DoorbellWaits,
   ScratchByteBudget,
   callersEqual,
   cloneCaller,
@@ -38,7 +38,7 @@ import {
   registerLaneCancellation,
   snapshotArgs,
   type AttachedLaneState,
-  type RecheckTimer,
+  type DoorbellWaitOptions,
   type RequestSnapshot,
 } from "./dispatcher-state.js"
 import { ExecutionActivity } from "./execution-activity.js"
@@ -107,9 +107,7 @@ import {
   storeI64,
   wakeLaneWaiters,
   wakeWatchWaiters,
-  nativeLaneWordWait,
   type LaneView,
-  type LaneWordWait,
 } from "./lane-layout.js"
 import type { LaneSupervisor } from "./supervisor.js"
 import { OfdResourceKind } from "../kernel/ofd.js"
@@ -118,17 +116,13 @@ import { ReleaseHandover, releasesSettled } from "./release-handover.js"
 import { SharedMappingManager, type SharedMappingHost } from "../shared/mappings.js"
 import type { LazyPathLookup } from "./kernel-lazy-paths.js"
 
-export interface KernelDispatcherOptions {
+export interface KernelDispatcherOptions extends DoorbellWaitOptions {
   readonly maxFusedReadBytes?: number
   readonly maxFramedWriteBytes?: number
   readonly processTable?: FsContextTable
   readonly pinRegistry?: PinWordRegistry
   /** Use Atomics.waitAsync on WORD_DOORBELL_STATE for low-latency Worker wakeups (with MessagePort fallback). */
   readonly useWaitAsyncDoorbell?: boolean
-  /** Repeats the recheck for lost waitAsync wakes; `null` disables it for tests. */
-  readonly doorbellRecheck?: RecheckTimer | null
-  /** Arms a waiter on `WORD_DOORBELL_STATE` while it is IDLE; native `Atomics.waitAsync` by default. */
-  readonly doorbellWait?: LaneWordWait
   /** Called when a watch fires on a lane with `WORD_WATCH_KICK_ARMED` set (mixed-poll wake bridge). */
   readonly onWatchWake?: (laneId: number) => void
   /** The endpoint relay `ENDPOINT_IO` uses, loaded on first use; without it the opcode is refused. */
@@ -189,8 +183,7 @@ export class VfsKernelDispatcher {
   private readonly wasiExt: WasiExtRegistry
   private readonly pinRegistry: PinWordRegistry | undefined
   private readonly useWaitAsyncDoorbell: boolean
-  private readonly doorbellWait: LaneWordWait
-  private readonly doorbellRecheck: DoorbellRecheck
+  private readonly doorbells: DoorbellWaits
   private readonly onWatchWake: ((laneId: number) => void) | undefined
   private readonly relayEndpoints: (() => Promise<EndpointRelayServer>) | undefined
   private readonly eventWaits: VfsEventNotifyManager
@@ -217,11 +210,7 @@ export class VfsKernelDispatcher {
     )
     if (options.eventNotify) this.setEventNotify(options.eventNotify)
     this.lazyPaths = options.lazyPaths
-    this.doorbellWait = options.doorbellWait ?? nativeLaneWordWait(null)
-    this.doorbellRecheck = new DoorbellRecheck(
-      () => this.recheckDoorbells(),
-      options.doorbellRecheck,
-    )
+    this.doorbells = new DoorbellWaits(this.attached, (state) => this.onDoorbell(state), options)
     this.wasiExt = new WasiExtRegistry((ctrl) => this.handleWatchNotify(ctrl))
     this.sharedMappings = new SharedMappingManager(engine, options.sharedMappingHost)
     this.processTable =
@@ -460,7 +449,7 @@ export class VfsKernelDispatcher {
       if (Atomics.load(ctrl, WORD_STATE) === LaneState.REQUEST_READY) {
         Atomics.store(ctrl, WORD_KICK_ARMED, KickFlag.DISARMED)
         needsDrain = true
-      } else if (this.waitsAsync(state) && !this.armWaitAsyncDoorbell(state)) {
+      } else if (this.waitsAsync(state) && !this.doorbells.arm(state)) {
         // A retired waiter or concurrent ring left the doorbell non-IDLE; drain it once.
         Atomics.store(ctrl, WORD_KICK_ARMED, KickFlag.DISARMED)
         needsDrain = true
@@ -582,16 +571,15 @@ export class VfsKernelDispatcher {
     const ctrl = state.view.ctrl
     if (state.port) Atomics.store(ctrl, WORD_KICK_ARMED, KickFlag.ARMED)
     const published = Atomics.load(ctrl, WORD_STATE) === LaneState.REQUEST_READY
-    if (published || (this.waitsAsync(state) && !this.armWaitAsyncDoorbell(state))) {
+    if (published || (this.waitsAsync(state) && !this.doorbells.arm(state))) {
       Atomics.store(ctrl, WORD_KICK_ARMED, KickFlag.DISARMED)
       queueMicrotask(() => this.onDoorbell(state))
     }
   }
 
   private waitsAsync(state: AttachedLaneState): boolean {
-    return (
-      atomicsWaitAsync !== undefined && (state.authority !== undefined || this.useWaitAsyncDoorbell)
-    )
+    if (atomicsWaitAsync === undefined || !this.canAdmit(state)) return false
+    return state.authority !== undefined || this.useWaitAsyncDoorbell
   }
 
   get eventNotify(): SharedArrayBuffer {
@@ -795,7 +783,7 @@ export class VfsKernelDispatcher {
     if (!state.active) state.descriptors.release()
     state.stages?.close()
     if (this.attached.get(state.view.laneId) === state) this.attached.delete(state.view.laneId)
-    if (this.attached.size === 0) this.doorbellRecheck.stop()
+    if (this.attached.size === 0) this.doorbells.stop()
     if (this.pendingAttach.get(state.view.laneId) === state) {
       this.pendingAttach.delete(state.view.laneId)
     }
@@ -889,46 +877,11 @@ export class VfsKernelDispatcher {
           continue
         }
       }
-      if (this.waitsAsync(state) && !this.armWaitAsyncDoorbell(state)) {
+      if (this.waitsAsync(state) && !this.doorbells.arm(state)) {
         Atomics.store(ctrl, WORD_KICK_ARMED, KickFlag.DISARMED)
         continue
       }
       return
-    }
-  }
-
-  /**
-   * Arms one waiter on IDLE; returns false if the doorbell already changed. Coalesced port kicks
-   * (`WORD_KICK_ARMED`) usually carry the wakeup when WebKit drops a waitAsync notification; the
-   * recheck replaces the lost wait, and serves the lane if the kick was lost too.
-   */
-  private armWaitAsyncDoorbell(state: AttachedLaneState): boolean {
-    if (state.doorbellWait || !this.canAdmit(state)) return true
-    const res = this.doorbellWait(state.view.ctrl, WORD_DOORBELL_STATE, DoorbellState.IDLE)
-    if (!res.async) return false
-    const wait = res.value
-    state.doorbellWait = wait
-    this.doorbellRecheck.start()
-    void wait.then(() => {
-      // A recheck gave up on this wait and armed another.
-      if (state.doorbellWait !== wait) return
-      state.doorbellWait = undefined
-      if (!state.detached) this.onDoorbell(state)
-    })
-    return true
-  }
-
-  /**
-   * Gives every lane a new wait and serves what it finds. A lost wait looks the same as an idle
-   * one, so none is kept. The notify takes the old waiter off the word if it is still there, or it
-   * would use up the next request's wake.
-   */
-  private recheckDoorbells(): void {
-    for (const state of this.attached.values()) {
-      if (!state.doorbellWait) continue
-      state.doorbellWait = undefined
-      Atomics.notify(state.view.ctrl, WORD_DOORBELL_STATE)
-      this.onDoorbell(state)
     }
   }
 

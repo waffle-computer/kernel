@@ -41,7 +41,9 @@ import {
   WORD_WATCH_KICK_ARMED,
   loadI64,
   loadU64,
+  nativeLaneWordWait,
   type LaneView,
+  type LaneWordWait,
   LaneCancel,
   PIN_DESC_NONE,
 } from "./lane-layout.js"
@@ -136,28 +138,71 @@ const recheckInterval: RecheckTimer = (recheck) => {
   return () => cancelInterval(interval)
 }
 
+export interface DoorbellWaitOptions {
+  /** Repeats the recheck for lost waitAsync wakes; `null` disables it for tests. */
+  readonly doorbellRecheck?: RecheckTimer | null
+  /** Arms a waiter on `WORD_DOORBELL_STATE` while it is IDLE; native `Atomics.waitAsync` by default. */
+  readonly doorbellWait?: LaneWordWait
+}
+
 /**
- * The kernel's one timer for lost doorbell wakes. WebKit can lose the Worker wake for a settled
- * `Atomics.waitAsync`, and then the promise never runs. A timeout on each wait would recover it
- * too, but costs WebKit two timers for every request. This timer covers all lanes and runs only
- * between `start` and `stop`.
+ * The kernel's waits on its lanes' doorbells, and the one timer that covers lost wakes. WebKit can
+ * lose the Worker wake for a settled `Atomics.waitAsync`, and then the promise never runs. A
+ * timeout on each wait would recover it too, but costs WebKit two timers for every request.
  */
-export class DoorbellRecheck {
+export class DoorbellWaits {
+  private readonly wait: LaneWordWait
+  private readonly timer: RecheckTimer | null
   private cancel: (() => void) | undefined
 
   constructor(
-    private readonly recheck: () => void,
-    /** `null` disables the recheck for tests. */
-    private readonly timer: RecheckTimer | null = recheckInterval,
-  ) {}
-
-  start(): void {
-    this.cancel ??= this.timer?.(this.recheck)
+    private readonly lanes: ReadonlyMap<number, AttachedLaneState>,
+    private readonly serve: (state: AttachedLaneState) => void,
+    options: DoorbellWaitOptions,
+  ) {
+    this.wait = options.doorbellWait ?? nativeLaneWordWait(null)
+    this.timer = options.doorbellRecheck === undefined ? recheckInterval : options.doorbellRecheck
   }
 
+  /**
+   * Arms one waiter on IDLE; returns false if the doorbell already changed. Coalesced port kicks
+   * (`WORD_KICK_ARMED`) usually carry the wakeup when WebKit drops a waitAsync notification; the
+   * recheck replaces the lost wait, and serves the lane if the kick was lost too.
+   */
+  arm(state: AttachedLaneState): boolean {
+    if (state.doorbellWait) return true
+    const res = this.wait(state.view.ctrl, WORD_DOORBELL_STATE, DoorbellState.IDLE)
+    if (!res.async) return false
+    const wait = res.value
+    state.doorbellWait = wait
+    this.cancel ??= this.timer?.(() => this.recheck())
+    void wait.then(() => {
+      // A recheck gave up on this wait and armed another.
+      if (state.doorbellWait !== wait) return
+      state.doorbellWait = undefined
+      if (!state.detached) this.serve(state)
+    })
+    return true
+  }
+
+  /** Ends the recheck once no lane is attached. The next `arm` starts it again. */
   stop(): void {
     this.cancel?.()
     this.cancel = undefined
+  }
+
+  /**
+   * Gives every lane a new wait and serves what it finds. A lost wait looks the same as an idle
+   * one, so none is kept. The notify takes the old waiter off the word if it is still there, or it
+   * would use up the next request's wake.
+   */
+  private recheck(): void {
+    for (const state of this.lanes.values()) {
+      if (!state.doorbellWait) continue
+      state.doorbellWait = undefined
+      Atomics.notify(state.view.ctrl, WORD_DOORBELL_STATE)
+      this.serve(state)
+    }
   }
 }
 
