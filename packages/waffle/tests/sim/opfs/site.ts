@@ -45,8 +45,8 @@ const ms = (times: readonly number[]) => times.map((time) => time * TICKS_PER_MS
 
 const UNLOCKS: Readonly<Record<Pace, readonly Tick[]>> = {
   [Pace.PROMPT]: ms([0]),
-  [Pace.LATE]: ms([0, 5, 900, 4000, 15_000]),
-  [Pace.STUCK]: ms([0, 25_000]),
+  [Pace.LATE]: ms([0, 5, 900, 4000, 4000]),
+  [Pace.STUCK]: ms([0, 0, 25_000]),
   [Pace.WITHHELD]: ms([0]),
 }
 const STOPS: Readonly<Record<Pace, readonly Tick[]>> = {
@@ -263,9 +263,9 @@ export class Site implements StorageWatch {
   /** Nothing goes wrong any more, and nothing from before may make an operation fail. */
   async calmDown(): Promise<void> {
     this.closeAll()
-    const isSlow = this.pace === Pace.STUCK || this.withholdsExits
-    if (isSlow || this.outdated.size > 0) await this.quiet()
-    if (isSlow) this.pace = Pace.LATE
+    const { outlastsWaits } = this
+    if (outlastsWaits || this.outdated.size > 0) await this.quiet()
+    if (outlastsWaits) this.pace = Pace.LATE
     // All a user can do about it, and what the error asks for.
     this.browser.origin.opfs.restart()
     this.calm = true
@@ -284,6 +284,11 @@ export class Site implements StorageWatch {
 
   isOutdated(page: Actor): boolean {
     return this.outdated.has(page)
+  }
+
+  /** Whether what a Worker held may stay held for longer than anyone waits. */
+  get outlastsWaits(): boolean {
+    return this.pace === Pace.STUCK || this.withholdsExits
   }
 
   /** Whether a Worker that was told to stop may go on for longer than anyone waits. */
@@ -482,8 +487,7 @@ export class Site implements StorageWatch {
     if (this.browser.origin.opfs.originBroken) return true
     if (code === FailureCode.BUSY) return now.lockedOut > before.lockedOut
     if (this.withholdsExits && message.includes(UNPROVEN)) return true
-    const isSlow = this.pace === Pace.STUCK || this.withholdsExits
-    return isSlow && (code === FailureCode.HANDOFF || code === FailureCode.IO)
+    return this.outlastsWaits && (code === FailureCode.HANDOFF || code === FailureCode.IO)
   }
 
   private choose(stream: string, delays: Readonly<Record<Pace, readonly Tick[]>>): Tick {

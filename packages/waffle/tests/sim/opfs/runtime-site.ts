@@ -93,6 +93,8 @@ const HIDDEN_MS = 30_000
 const RETURN_MS = 80_000
 /** A disposal's own limit and its waits for the proof that its Workers are gone, and some more. */
 const DISPOSE_MS = 40_000
+/** Said by a loss for a file that another Worker did not let go of in time. */
+const STILL_HELD = "still held by another handle after the handoff budget"
 /** A pool of idle lanes gives its memory back by then. */
 const IDLE_MS = 120_000
 
@@ -252,7 +254,10 @@ export class RuntimeSite {
     const contested = tab.hidden && tab.contested
     // A page that ends its filesystem stops waiting for a Worker that never seems to end.
     const gaveUp = tab.ending && this.site.withholdsExits
-    const explained = contested || gaveUp || this.site.isDisturbed(tab.page as Actor)
+    // A page that comes back waits for the files of the last one, but not for ever.
+    const isKeptOut = reason.includes(STILL_HELD) && this.site.outlastsWaits
+    const isDisturbed = this.site.isDisturbed(tab.page as Actor)
+    const explained = contested || gaveUp || isKeptOut || isDisturbed
     this.world.always(RuntimeCheck.LOSS, explained, "a page lost its filesystem", reason)
     tab.lost = true
   }

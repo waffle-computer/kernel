@@ -126,7 +126,7 @@ export const workspacesSuite: Suite<Input> = {
       name: "unlock-before-exit",
       file: SESSION_DISK,
       find: "await activeRaw.close().catch(fail)",
-      replace: "void activeRaw.close().catch(fail)",
+      replace: "releaseLock?.()\n      await activeRaw.close().catch(fail)",
       caughtBy: StorageRule.WORKER_GONE_FIRST,
     },
     {
