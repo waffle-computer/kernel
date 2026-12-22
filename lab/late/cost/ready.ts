@@ -11,7 +11,7 @@ const CHANGES: Readonly<Record<string, readonly Change[]>> = {
     [`  readonly trace?: (line: string) => void\n`, `  readonly repeat?: string\n`],
     [`  readonly meteredCalls: number\n`, `  readonly repeater: Repeater | undefined\n`],
     [`    this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls\n`, `    this.repeater = options.repeat ? new Repeater(Uint8Array.fromBase64(options.repeat)) : undefined\n`],
-    [`  private make(program: Program): Image {\n`, `    const place = makePlace(program, this.calls, this.five, this.placement)\n    this.repeater?.between(place.imports, place.guest)\n    if (this.repeater) return instantiate(program, place, this.entrance)\n`],
+    [`  private make(program: Program): Image {\n`, `    const place = makePlace(program, this.calls, this.placement)\n    this.repeater?.between(place.imports, place.guest)\n    if (this.repeater) return instantiate(program, place, this.entrance)\n`],
   ],
   "combined/worker.ts": [
     [`import { auditFiles } from "./audit.ts"\n`, `import type { Again } from "./repeat.ts"\n`],

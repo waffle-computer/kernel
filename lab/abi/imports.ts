@@ -73,15 +73,14 @@ export interface GuestImport {
 }
 export type { StringBlock }
 
-function writeStat(guest: Guest, ptr: number, stat: Stat, extended: boolean): void {
-  const view = guest.view
+export function writeStat(view: DataView, ptr: number, stat: Stat, extended: boolean): 0 {
   writeU64(view, ptr, stat.dev)
   writeU64(view, ptr + 8, stat.ino)
   writeU64(view, ptr + 16, stat.type)
   writeU64(view, ptr + 24, stat.nlink)
   writeU64(view, ptr + 32, stat.size)
   writeTimes(view, ptr + 40, stat.times)
-  if (!extended) return
+  if (!extended) return 0
   const fifo = stat.fifo ? StatExt.FIFO : 0
   view.setUint32(ptr + 64, StatExt.MODE | StatExt.OWNER | StatExt.BLOCKS | fifo | (stat.rdev ? StatExt.RDEV : 0), true)
   view.setUint32(ptr + 68, stat.mode, true)
@@ -89,6 +88,7 @@ function writeStat(guest: Guest, ptr: number, stat: Stat, extended: boolean): vo
   view.setUint32(ptr + 76, stat.gid, true)
   writeU64(view, ptr + 80, stat.blocks)
   writeU64(view, ptr + 88, stat.rdev)
+  return 0
 }
 
 function writeStrings(guest: Guest, block: StringBlock, pointers: number, at: number): number {
@@ -261,14 +261,14 @@ export function makeImports<P>(
     if (!guest.holds(out >>> 0, extended ? FILESTAT_EXT_BYTES : FILESTAT_BYTES)) return EFAULT
     const result = calls.stat(seat.proc, dirfd, path(ptr, len), (flags & FOLLOW) !== 0, stat)
     if (result < 0) return resultOf(result)
-    writeStat(guest, out >>> 0, stat, extended)
+    writeStat(guest.view, out >>> 0, stat, extended)
     return 0
   }
   function fdStat(fd: number, out: number, extended: boolean): number {
     if (!guest.holds(out >>> 0, extended ? FILESTAT_EXT_BYTES : FILESTAT_BYTES)) return EFAULT
     const result = calls.fstat(seat.proc, fd, stat)
     if (result < 0) return -result
-    writeStat(guest, out >>> 0, stat, extended)
+    writeStat(guest.view, out >>> 0, stat, extended)
     return 0
   }
   function readdir(fd: number, buf: number, len: number, cookie: bigint, used: number): number {

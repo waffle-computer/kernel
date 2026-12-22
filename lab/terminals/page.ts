@@ -105,7 +105,7 @@ Object.assign(ops, {
     await opened
     return (await untilOver(await program)).replace("open\r\n", "").replace("outside: right\r\n", "")
   },
-  sharedBytes: async () => current().memory.buffer.byteLength,
+  sharedBytes: async () => current().memory.byteLength,
   isOpen: async () => void (await opened),
   /** The same, and then the Worker ends that holds the connection. */
   async lose(held: Held, words: readonly string[]): Promise<string> {

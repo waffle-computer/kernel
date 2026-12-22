@@ -16,7 +16,7 @@ import { sh } from "./driver.ts"
 import { Files } from "./files.ts"
 import { Kernel } from "./kernel/kernel.ts"
 import { F, P, PAGE_OWNER, PIPE_BUF, PIPE_BYTES, WOULD_BLOCK } from "./kernel/layout.ts"
-import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
+import { kernelLayout, newMemory } from "./kernel/memory.ts"
 import { chmodOpen, truncatePath } from "./more-calls.ts"
 import { Task } from "./task.ts"
 
@@ -26,7 +26,7 @@ const TERM = 15
 const FULL = new Uint8Array(PIPE_BYTES)
 /** A kernel without a file store. */
 function bare(): Kernel {
-  const at = storeLayout()
+  const at = kernelLayout()
   return new Kernel(newMemory(at), at, 0)
 }
 const refused = (work: () => unknown): boolean => {
@@ -38,11 +38,11 @@ const refused = (work: () => unknown): boolean => {
   }
 }
 {
-  const at = storeLayout()
+  const at = kernelLayout()
   const memory = newMemory(at)
-  results["nobody can use a store before it knows whether its files are saved"] = refused(() => new Files(bufferOf(memory), at, PAGE_OWNER + 1))
-  SharedStore.format(bufferOf(memory), at, true)
-  results["and everybody can afterwards"] = new Files(bufferOf(memory), at, PAGE_OWNER + 1).isDurable
+  results["nobody can use a store before it knows whether its files are saved"] = refused(() => new Files(memory, at, PAGE_OWNER + 1))
+  SharedStore.format(memory, at, true)
+  results["and everybody can afterwards"] = new Files(memory, at, PAGE_OWNER + 1).isDurable
 }
 const readAll = (n: number): Uint8Array => new Uint8Array(n)
 
@@ -82,7 +82,7 @@ results["a large writer goes on after PIPE_BUF"] = writers(2 * PIPE_BUF, 2 * PIP
 
 /** A Worker that was marked wins the lock once more, and somebody notes that they wait just as it gives the lock back. */
 function endedWithLock(): number {
-  const layout = storeLayout()
+  const layout = kernelLayout()
   const memory = newMemory(layout)
   const ended = 3
   new Kernel(memory, layout, PAGE_OWNER).condemn(ended)
@@ -104,7 +104,7 @@ function endedWithLock(): number {
     Object.assign(Atomics, { load })
   }
   if (!noted) throw new Error("nobody noted anything")
-  return Atomics.load(new Int32Array(bufferOf(memory), layout.base * Int32Array.BYTES_PER_ELEMENT), Head.LOCK)
+  return Atomics.load(new Int32Array(memory, layout.base * Int32Array.BYTES_PER_ELEMENT), Head.LOCK)
 }
 results["a Worker that is being ended gives the lock back, whoever begins to wait for it"] = endedWithLock() === 0
 

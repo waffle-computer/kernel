@@ -19,12 +19,6 @@ enum Flag {
 const AT_CWD = -2
 const MAY_READ = 4
 
-/** Members of the store that are private to it. */
-interface Inside {
-  walk(dir: number, path: string, from: number, end: number, follow: boolean, depth: number): number
-  may(ino: number, want: number): boolean
-}
-
 /** Whoever changes files through `files` tells those who watch, from here on. */
 export function watchesOn(kernel: Kernel, files: Files): FileWatches {
   const watches = new FileWatches(kernel, files)
@@ -33,11 +27,10 @@ export function watchesOn(kernel: Kernel, files: Files): FileWatches {
 }
 /** Watch what `path` leads to, for the user that `files` acts for. The lock is held. The number of the watch, or -errno. */
 export function watchPath(files: Files, watches: FileWatches, inotify: number, dir: number, path: string, mask: number): number {
-  const inside = files as unknown as Inside
-  const ino = inside.walk(dir, path, 0, path.length, (mask & Bit.DONT_FOLLOW) === 0, 0)
+  const ino = files.find(dir, path, (mask & Bit.DONT_FOLLOW) === 0)
   if (ino < 0) return ino
   if (mask & Bit.ONLYDIR && files.w[files.at.inode + ino * I.WORDS + I.MODE]! >>> 16 !== FileType.DIR) return -Errno.NOTDIR
-  return inside.may(ino, MAY_READ) ? watches.add(inotify, ino, mask) : -Errno.ACCES
+  return files.may(ino, MAY_READ) ? watches.add(inotify, ino, mask) : -Errno.ACCES
 }
 
 export function addWatchCalls(calls: CombinedCalls, watches: FileWatches): void {

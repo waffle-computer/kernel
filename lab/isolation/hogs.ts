@@ -4,7 +4,7 @@
  */
 import { boot } from "../combined/check.ts"
 import { sh } from "../combined/driver.ts"
-import { F, FileKind, I, MAX_FILES, MAX_PIPES, MAX_PROCS, P, PIPE_BASE, ProcState } from "../combined/kernel/layout.ts"
+import { F, FileKind, I, MAX_FILES, P, PIPE_BASE, ProcState } from "../combined/kernel/layout.ts"
 import type { SuspendHost } from "../combined/suspend-host.ts"
 import { I32, Op, VOID } from "../combined/wasm-code.ts"
 import { Head } from "../files/src/shared/layout.ts"
@@ -87,9 +87,9 @@ async function probe(host: SuspendHost, [script, right]: readonly [string, strin
 function inUse({ kernel, files }: SuspendHost): Record<string, number> {
   const count = (length: number, is: (row: number) => boolean): number => Array.from({ length }, (_, row) => row).filter(is).length
   return {
-    processes: count(MAX_PROCS, (slot) => kernel.proc(slot, P.State) !== ProcState.Free),
+    processes: count(kernel.at.processes, (slot) => kernel.proc(slot, P.State) !== ProcState.Free),
     files: count(MAX_FILES, (row) => kernel.fileWord(row, F.Kind) !== FileKind.Free),
-    pipes: count(MAX_PIPES, (row) => kernel.words[PIPE_BASE + row * I.WORDS + I.State] !== 0),
+    pipes: count(kernel.at.pipes, (row) => kernel.words[PIPE_BASE + row * I.WORDS + I.State] !== 0),
     freePages: kernel.words[files.at.base + Head.PAGES_LEFT]!,
   }
 }

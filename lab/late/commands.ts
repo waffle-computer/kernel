@@ -5,7 +5,7 @@
  * Only the Worker that a process lives in writes its row, and the one that makes the process. A reader takes no lock:
  * the sequence word is odd while the row changes.
  */
-import { COMMAND_BASE, COMMAND_WORDS, MAX_PROCS, NONE } from "../combined/kernel/layout.ts"
+import { COMMAND_BASE, COMMAND_WORDS, NONE } from "../combined/kernel/layout.ts"
 
 enum C {
   Seq = 0,
@@ -35,7 +35,7 @@ const now = (): number => performance.timeOrigin + performance.now()
 export class Commands {
   private readonly bytes: Uint8Array
   private readonly f64: Float64Array
-  constructor(private readonly words: Int32Array) {
+  constructor(private readonly words: Int32Array, private readonly processes: number) {
     this.bytes = new Uint8Array(words.buffer, words.byteOffset, words.byteLength)
     this.f64 = new Float64Array(words.buffer, words.byteOffset, words.length >> 1)
   }
@@ -79,7 +79,7 @@ export class Commands {
     for (let i = 0; i <= NAME_BYTES; i++) this.bytes[at + i] = i < NAME_BYTES && i < name.length ? name.charCodeAt(i) : 0
   }
   of(slot: number): Command {
-    if (slot < 0 || slot >= MAX_PROCS) throw new RangeError(`no process ${slot}`)
+    if (slot < 0 || slot >= this.processes) throw new RangeError(`no process ${slot}`)
     const { words } = this
     const row = COMMAND_BASE + slot * COMMAND_WORDS
     for (let tries = 0; ; tries++) {

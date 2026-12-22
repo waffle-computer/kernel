@@ -7,7 +7,7 @@ import { type Change, Change as C, type Witness } from "../../files/src/shared/w
 import { DentryField as D, DentryFlag, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as N, type Layout, NAME_LENGTH, OVERFLOW_WORDS, OverflowField as O, isStaying, stayBit, stayWord } from "../../files/src/shared/layout.ts"
 import { FileType as StoreType, ROOT_INO } from "../../files/src/store.ts"
 import { type FileType, type Kernel, MODULE_TAG, Ready } from "../../combined/kernel/kernel.ts"
-import { Access, BLOCK_BYTES, DATA_BASE, Errno, F, FD_CLOEXEC, FILE_ACCESS, MAX_TERMINALS, NONE } from "../../combined/kernel/layout.ts"
+import { Access, BLOCK_BYTES, Errno, F, FD_CLOEXEC, FILE_ACCESS, MAX_TERMINALS, NONE } from "../../combined/kernel/layout.ts"
 import { newFileFor } from "./epoll.ts"
 import { claim } from "./events.ts"
 import { Kind, NONBLOCK } from "./kinds.ts"
@@ -71,7 +71,6 @@ const NAMES_KEPT = 1024
 
 const rowOf = (inotify: number): number => INOTIFY_BASE + inotify * V.WORDS
 const listOf = (ino: number): number => WATCH_LIST_BASE + (ino & (WATCH_LISTS - 1))
-const wordOf = (block: number): number => (DATA_BASE + block * BLOCK_BYTES) >> 2
 
 /** What this needs of the file store. */
 export interface WatchedStore {
@@ -93,6 +92,9 @@ export class FileWatches implements FileType, Witness {
 
   // Those who watch
 
+  private wordOf(block: number): number {
+    return this.kernel.blockAt(block) >> 2
+  }
   create(slot: number, nonblock: boolean, cloexec: boolean): number {
     const { kernel } = this
     return kernel.update(() => {
@@ -118,7 +120,7 @@ export class FileWatches implements FileType, Witness {
     const hadWatches = words[row + V.Watches] !== 0
     this.dropAll(row)
     for (let block = words[row + V.First]!; block !== 0; ) {
-      const next = block === words[row + V.Last] ? 0 : words[wordOf(block - 1) + BlockHead.NEXT]!
+      const next = block === words[row + V.Last] ? 0 : words[this.wordOf(block - 1) + BlockHead.NEXT]!
       kernel.free(block - 1, 1)
       block = next
     }
@@ -187,7 +189,7 @@ export class FileWatches implements FileType, Witness {
   }
   private watchAt(watch: number): number {
     const block = Math.floor((watch - 1) / ROWS_PER_BLOCK)
-    return wordOf(this.kernel.words[WATCHING_BASE + G.Blocks + block]! - 1) + ((watch - 1) % ROWS_PER_BLOCK) * W.WORDS
+    return this.wordOf(this.kernel.words[WATCHING_BASE + G.Blocks + block]! - 1) + ((watch - 1) % ROWS_PER_BLOCK) * W.WORDS
   }
   /** The first watch on `ino` from `watch` on, in its list. */
   private follow(watch: number, ino: number): number {
@@ -435,7 +437,7 @@ export class FileWatches implements FileType, Witness {
     if (!this.makeRoom(row, EVENT_BYTES + nameBytes)) return this.lose(row)
     // Nobody reads this before `WriteAt` says so.
     const from = words[row + V.WriteAt]!
-    const to = wordOf(words[row + V.Last]! - 1) + (from >> 2)
+    const to = this.wordOf(words[row + V.Last]! - 1) + (from >> 2)
     words[to + Event.Number] = words[at + W.Number]!
     words[to + Event.Mask] = what
     words[to + Event.Pair] = pair
@@ -454,7 +456,7 @@ export class FileWatches implements FileType, Witness {
     const { bytes, words } = this.kernel
     const newest = words[row + V.Newest]!
     if (newest === 0 || what & Bit.IGNORED) return false
-    const at = wordOf(words[row + V.Last]! - 1) + (newest >> 2)
+    const at = this.wordOf(words[row + V.Last]! - 1) + (newest >> 2)
     if (words[at + Event.Number] !== number || words[at + Event.Mask] !== what || words[at + Event.NameBytes] !== nameBytes) return false
     const name = (at + Event.WORDS) * 4
     for (let i = 0; i < length; i++) if (bytes[name + i] !== this.path[this.pathFrom + i]) return false
@@ -473,8 +475,8 @@ export class FileWatches implements FileType, Witness {
       kernel.set(row + V.ReadAt, BlockHead.BYTES)
     } else {
       // Nobody looks at these two while it is the last one.
-      words[wordOf(last - 1) + BlockHead.NEXT] = block + 1
-      words[wordOf(last - 1) + BlockHead.END] = words[row + V.WriteAt]!
+      words[this.wordOf(last - 1) + BlockHead.NEXT] = block + 1
+      words[this.wordOf(last - 1) + BlockHead.END] = words[row + V.WriteAt]!
     }
     kernel.set(row + V.Last, block + 1)
     kernel.set(row + V.WriteAt, BlockHead.BYTES)
@@ -516,9 +518,9 @@ export class FileWatches implements FileType, Witness {
       const block = words[row + V.First]! - 1
       const isLast = block + 1 === words[row + V.Last]
       const from = words[row + V.ReadAt]!
-      const end = isLast ? words[row + V.WriteAt]! : words[wordOf(block) + BlockHead.END]!
+      const end = isLast ? words[row + V.WriteAt]! : words[this.wordOf(block) + BlockHead.END]!
       const to = this.fitting(block, from, end, into.length - done)
-      into.set(kernel.bytes.subarray(DATA_BASE + block * BLOCK_BYTES + from, DATA_BASE + block * BLOCK_BYTES + to), done)
+      into.set(kernel.bytes.subarray(kernel.blockAt(block) + from, kernel.blockAt(block) + to), done)
       done += to - from
       if (to < end) {
         if (to > from) kernel.set(row + V.ReadAt, to)
@@ -538,14 +540,14 @@ export class FileWatches implements FileType, Witness {
     if (end - from <= room) return end
     let to = from
     for (;;) {
-      const next = to + EVENT_BYTES + this.kernel.words[wordOf(block) + (to >> 2) + Event.NameBytes]!
+      const next = to + EVENT_BYTES + this.kernel.words[this.wordOf(block) + (to >> 2) + Event.NameBytes]!
       if (next - from > room) return to
       to = next
     }
   }
   private leaveBlock(row: number, block: number, isLast: boolean): void {
     const { kernel } = this
-    const next = isLast ? 0 : kernel.words[wordOf(block) + BlockHead.NEXT]!
+    const next = isLast ? 0 : kernel.words[this.wordOf(block) + BlockHead.NEXT]!
     kernel.free(block, 1)
     kernel.set(row + V.First, next)
     kernel.set(row + V.ReadAt, BlockHead.BYTES)
@@ -562,8 +564,8 @@ export class FileWatches implements FileType, Witness {
     let from = words[row + V.ReadAt]!
     for (let block = words[row + V.First]!; block !== 0; from = BlockHead.BYTES) {
       const isLast = block === words[row + V.Last]
-      sum += (isLast ? words[row + V.WriteAt]! : words[wordOf(block - 1) + BlockHead.END]!) - from
-      block = isLast ? 0 : words[wordOf(block - 1) + BlockHead.NEXT]!
+      sum += (isLast ? words[row + V.WriteAt]! : words[this.wordOf(block - 1) + BlockHead.END]!) - from
+      block = isLast ? 0 : words[this.wordOf(block - 1) + BlockHead.NEXT]!
     }
     return sum
   }

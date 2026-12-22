@@ -82,6 +82,10 @@ export class SuspendHost extends Host {
     this.turns.close()
   }
 
+  override describe(): string {
+    return `${super.describe()}\n${this.active} active, ${this.computing.size} compute, ${this.nextTurn.length} wait for a turn, ${this.waiting.size} for the tables`
+  }
+
   // Turns
 
   private turn(): void {
@@ -93,9 +97,13 @@ export class SuspendHost extends Host {
     const due = this.nextTurn.splice(0)
     for (const resume of due) resume()
   }
+  /**
+   * This may run on a program's stack, which can be full at any call. So ask first: a turn with nothing to do does no
+   * harm, and an entry for which no turn comes would keep everybody waiting.
+   */
   private later(resume: () => void): void {
-    if (this.nextTurn.push(resume) > 1) return
-    this.askTurn()
+    if (this.nextTurn.length === 0) this.askTurn()
+    this.nextTurn.push(resume)
   }
   private askTurn(): void {
     if (this.options.askTurn) return this.options.askTurn(() => this.turn())

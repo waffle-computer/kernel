@@ -6,7 +6,7 @@ import { FILE_CASES } from "../combined/file-cases.ts"
 import { PROC_CASES } from "../combined/proc-cases.ts"
 import type { SuspendHost } from "../combined/suspend-host.ts"
 import {
-  Access, BLOCK_BASE, DATA_BASE, Errno, F, FILE_ACCESS, FILE_BASE, FileKind, FIRST_PID, G, I, Job, Kept, LAST_PID, MAX_FILES, MAX_PROCS, NONE, P, PAGE_OWNER, PIPE_BASE, PROC_BASE, ProcState, T, TERMINAL_BASE, W,
+  Access, BLOCK_BASE, Errno, F, FILE_ACCESS, FILE_BASE, FileKind, FIRST_PID, G, I, Job, Kept, LAST_PID, MAX_FILES, NONE, P, PAGE_OWNER, PIPE_BASE, PROC_BASE, ProcState, T, TERMINAL_BASE, W,
   WORD_BYTES, WORKER_BASE, WorkerState,
 } from "../combined/kernel/layout.ts"
 import { Task } from "../combined/task.ts"
@@ -24,7 +24,7 @@ let clean: Uint8Array
 /** Rows of the things that the faults are planted in. */
 const at = { parent: 0, child: 0, ended: 0, queued: 0, pipe: 0, pipeFile: 0, terminal: 0, file: 0, handle: 0, ino: 0, name: 0, cwdFile: 0 }
 
-const everything = (): Uint8Array => new Uint8Array(host.kernel.shared)
+const everything = (): Uint8Array => new Uint8Array(host.kernel.memory)
 const proc = (slot: number, field: P): number => PROC_BASE + slot * P.WORDS + field
 const file = (row: number, field: F): number => FILE_BASE + row * F.WORDS + field
 const pipe = (row: number, field: I): number => PIPE_BASE + row * I.WORDS + field
@@ -154,13 +154,13 @@ const RIGHT_STEPS: readonly Edit[] = [
   ["", "the page ends a process whose Worker ended", PAGE_OWNER, nothing, (w) => [w[worker(WORKER, W.State)], w[proc(at.child, P.State)]] = [WorkerState.Dead, ProcState.Zombie]],
   ["", "anyone sends a signal", OTHER, nothing, (w) => (w[proc(at.child, P.Kill)] = 9)],
 ]
-const tables = (): Int32Array => new Int32Array(clean.buffer.slice(0, DATA_BASE) as ArrayBuffer)
+const tables = (): Int32Array => new Int32Array(clean.buffer.slice(0, host.kernel.at.ringBytes) as ArrayBuffer)
 for (const [rule, what, actor, change, then] of WRONG_STEPS.concat(RIGHT_STEPS)) {
   test(rule ? `${rule} finds: ${what}` : `allowed: ${what}`, () => {
     const [before, after] = [tables(), tables()]
     change(before)
     then(after)
-    const found = wrongSteps(before, after, actor).map(ruleOf)
+    const found = wrongSteps(host.kernel.at, before, after, actor).map(ruleOf)
     if (rule === "") expect(found).toEqual([])
     else expect(found).toContain(rule)
   })
@@ -170,7 +170,7 @@ for (const [rule, what, actor, change, then] of WRONG_STEPS.concat(RIGHT_STEPS))
 test("real programs make only allowed steps and break no rule", async () => {
   everything().set(clean)
   const { kernel, files } = await boot().then((fresh) => (host = fresh))
-  const words = DATA_BASE / WORD_BYTES
+  const words = kernel.at.ringBytes / WORD_BYTES
   let before = kernel.words.slice(0, words)
   let commits = 0
   const wrong: string[] = []
@@ -178,7 +178,7 @@ test("real programs make only allowed steps and break no rule", async () => {
   kernel.commit = () => {
     const after = kernel.words.slice(0, words)
     commits++
-    if (wrong.length < 20) wrong.push(...wrongSteps(before, after, kernel.worker), ...(commits % 16 === 0 ? newRules(kernel, files, false).filter((line) => !line.startsWith("L")) : []))
+    if (wrong.length < 20) wrong.push(...wrongSteps(host.kernel.at, before, after, kernel.worker), ...(commits % 16 === 0 ? newRules(kernel, files, false).filter((line) => !line.startsWith("L")) : []))
     before = after
     commit()
   }
@@ -199,7 +199,7 @@ test("process numbers begin again after the last one, and none is given twice", 
   const pids = slots.map((slot) => kernel.proc(slot, P.Pid))
   expect(pids.slice(0, 2)).toEqual([LAST_PID - 1, LAST_PID])
   expect(pids.every((pid) => pid >= FIRST_PID && pid <= LAST_PID)).toBe(true)
-  const all = Array.from({ length: MAX_PROCS }, (_, slot) => slot).filter((slot) => kernel.proc(slot, P.State) !== ProcState.Free).map((slot) => kernel.proc(slot, P.Pid))
+  const all = Array.from({ length: kernel.at.processes }, (_, slot) => slot).filter((slot) => kernel.proc(slot, P.State) !== ProcState.Free).map((slot) => kernel.proc(slot, P.Pid))
   expect(new Set(all).size).toBe(all.length)
   for (const slot of slots.concat(first)) kernel.end(slot, 0)
 })
@@ -231,7 +231,7 @@ test("programs that open all pipes leave the page some, with room for their byte
   for (const slot of slots) until(() => open(slot))
   expect(open(kernel.fork(page))).toBe(-Errno.NFILE)
   expect(until(() => open(page)).length).toBe(Kept.Pipes)
-  for (let slot = 0; slot < MAX_PROCS; slot++) if (kernel.proc(slot, P.State) !== ProcState.Free) kernel.end(slot, 0)
+  for (let slot = 0; slot < kernel.at.processes; slot++) if (kernel.proc(slot, P.State) !== ProcState.Free) kernel.end(slot, 0)
   expect(kernel.counts().pipes).toBe(0)
 })
 /** What `take` gives until it answers an error. */

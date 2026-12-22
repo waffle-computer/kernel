@@ -3,19 +3,23 @@
  * bytes in the file store, and every Worker changes both itself.
  */
 import {
-  BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, FileActionKind, GONE, type PollEntry, type SignalInfo, type SpawnRequest, type Stat, type StringBlock,
+  BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, FileActionKind, GONE, type PollEntry, type SignalInfo, type SpawnRequest, Stat, type StringBlock,
 } from "../abi/calls.ts"
+import { writeStat } from "../abi/imports.ts"
 import { BYTES_PER_CALL } from "../abi/placement.ts"
 import {
-  Access, EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EISDIR, ENOENT, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, ENXIO, EPERM, EPIPE, ESPIPE, ESRCH, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
+  Access, EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EISDIR, ENFILE, ENOENT, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, EPERM, EPIPE, ESPIPE, ESRCH, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
 } from "../abi/wire.ts"
 import { type DirSink, Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
-import { COMPUTED, FIRST_VOLUME } from "../files/src/shared/layout.ts"
+import { COMPUTED, LONGEST_PATH } from "../files/src/shared/layout.ts"
+import { TEXT_LIMIT, Who } from "../files/src/shared/lookup.ts"
 import { OPEN_FILE, Proc } from "../late/proc.ts"
+import { type Beside, type Fast, makeFast, type NodeCalls, NOT_THERE, type OpenDevice } from "./core/fast.ts"
+import { Device, FileSystem, readDevice } from "./devices.ts"
 import type { Files } from "./files.ts"
 import { codeOf, valueOf } from "./kernel/child-status.ts"
 import { Disposition, type Kernel, MaskChange, WaitEvent, WaitFor } from "./kernel/kernel.ts"
-import { Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_PROCS, MAX_SIGNAL, NONE, P, Signal as Sig, T } from "./kernel/layout.ts"
+import { Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_SIGNAL, NONE, P, Signal as Sig, T } from "./kernel/layout.ts"
 import { ofShared } from "./kernel/clock.ts"
 import { modules } from "./modules.ts"
 import { fchdir } from "./more-calls.ts"
@@ -25,14 +29,12 @@ import type { Task } from "./task.ts"
 
 /** `AT_FDCWD` in Waffle's libc. */
 const AT_CWD = -2
+const SLASH = 47
 /** Following a path of this many bytes takes as long as a short call. */
 const PATH_PER_CALL = 128
 /** So does asking after this many descriptors. */
 const POLLED_PER_CALL = 8
-const RANDOM_CHUNK = 65536
 const EXEC_BITS = 0o111
-/** What `O_PATH` leaves of the other flags. */
-const PATH_FLAGS = Open.PATH | Open.DIRECTORY | Open.CLOEXEC
 const RLIMIT_NPROC = 6
 const RLIMIT_NOFILE = 7
 /** Linux's limits have the numbers from 0 to 15. */
@@ -40,30 +42,10 @@ const LAST_LIMIT = 15
 const UNLIMITED: readonly [number, number] = [Infinity, Infinity]
 const SPACE_CHILD_STOP = 0x100
 const SPACE_CHILD_WAIT = 0x200
-/** A device was opened that makes its own row, such as `/dev/tty`. Never an errno. */
-const OPENED_BY_KIND = -0x20000
-/** The file's contents have to come first, from the page or from the system image. Never an errno. */
-const NOT_THERE = -0x20001
 /** `SignalMode.CRITICAL_ENTER` of a program that is about to call `vfork`. */
 const ENTER_VFORK = SignalMode.CRITICAL_ENTER | 0x400
 
-export enum Device {
-  NULL = 0x103,
-  ZERO = 0x105,
-  FULL = 0x107,
-  RANDOM = 0x108,
-  URANDOM = 0x109,
-  TTY = 0x500,
-}
 const TERMINAL_RDEV = 0x8800
-/** What `st_dev` says. Numbers of files and of pipes have nothing to do with each other, and programs compare them. */
-enum FileSystem {
-  FILES = 1,
-  PIPES = 2,
-  TERMINALS = 3,
-  /** Sockets and whatever else has no file. */
-  OTHERS = 4,
-}
 function fileSystemOf(kind: FileKind): FileSystem {
   if (kind === FileKind.Terminal) return FileSystem.TERMINALS
   return kind === FileKind.PipeRead || kind === FileKind.PipeWrite ? FileSystem.PIPES : FileSystem.OTHERS
@@ -88,12 +70,6 @@ enum LibcOpen {
   WRITE = 0x10000000,
 }
 
-function kindOf(ino: number, type: number, aux: number): FileKind {
-  if (type === FileType.DIR) return FileKind.Directory
-  if (ino >= COMPUTED) return FileKind.Computed
-  if (type === FileType.CHAR) return FileKind.Device
-  return aux > 0 ? FileKind.Image : FileKind.Regular
-}
 /** Preview 1 has no number for a FIFO. */
 const shownType = (type: number): number => (type === FileType.FIFO ? FileType.UNKNOWN : type)
 function eventsOf(options: number): number {
@@ -120,14 +96,6 @@ export interface FileCalls {
   /** What its link in `/proc/self/fd` says. */
   name?(file: number): string
 }
-/** Files of the store that are something else when they are open, such as a FIFO. */
-export interface NodeCalls {
-  /** Part of the change that opens the file. It fills the row that `roomToOpen` found, and answers a descriptor or an errno below zero. */
-  attach(slot: number, ino: number, handle: number, flags: number, fdFlags: number): number
-}
-/** Opens a device that a module looks after. */
-export type OpenDevice = (p: { readonly home: number }, flags: number, fdFlags: number) => number
-
 /** Starting and ending programs, which is the Worker's business. */
 export interface Lifecycle {
   exec(p: Task, request: ExecRequest): number
@@ -153,9 +121,10 @@ const fromBits = (bits: number): bigint => BigInt(bits >>> 1) | (bits & 1 ? CANC
 const toTables = (signal: number): number => (signal === LIBC_CANCEL ? Sig.CANCEL : signal)
 const fromTables = (signal: number): number => (signal === (Sig.CANCEL as number) ? LIBC_CANCEL : signal)
 
-export class CombinedCalls implements Calls<Task> {
+export class CombinedCalls implements Calls<Task>, Beside {
   private readonly out = new Int32Array(2)
   private readonly found = newStat()
+  private readonly stated = new Stat()
   /** Calls and data that may still pass before the next look at the clock. */
   private credit = 0
   /** `/proc`, as this Worker sees it. */
@@ -176,12 +145,16 @@ export class CombinedCalls implements Calls<Task> {
   /** Told about every write to a pipe or terminal here, as soon as it is done. For measuring: see `Launch.atOnce`. */
   onOutput: ((pipe: number) => void) | undefined
 
+  readonly fast: Fast
   constructor(
     readonly kernel: Kernel,
     readonly files: Files,
     readonly image: SystemImage,
     private readonly lifecycle: Lifecycle,
+    /** See `makeFast`. */
+    step?: () => void,
   ) {
+    this.fast = makeFast(kernel, files, this, step)
     kernel.handles = files
     this.proc = new Proc(kernel, files)
     this.proc.nameOfOpen = (file) => this.added[kernel.fileWord(file, F.Kind)]?.name?.(file)
@@ -244,34 +217,44 @@ export class CombinedCalls implements Calls<Task> {
   mayWait(p: Task): void {
     this.files.waiter = (this.caller ?? p).slot
   }
-  /** The directory where a path starts. What follows is done for this process, and may have to wait. */
+  /** A long path counts as several calls. So does what the links say that this call followed, or the one before it. */
+  followed(length: number): void {
+    const { who } = this.files.paths
+    const bytes = Math.min(length, LONGEST_PATH) + who[Who.LINKED]!
+    who[Who.LINKED] = 0
+    if (bytes > PATH_PER_CALL) this.charge(bytes / PATH_PER_CALL)
+  }
+  /** The directory where a path starts, or -errno. What follows is done for this process, and may have to wait. */
   base(p: Task, dirfd: number, path: string): number {
     this.mayWait(p)
-    return this.startOf(p, dirfd, path)
-  }
-  private startOf(p: Task, dirfd: number, path: string): number {
-    this.actFor(p.home)
-    if (path.length > PATH_PER_CALL) this.charge(path.length / PATH_PER_CALL)
-    if (path.charCodeAt(0) === 47) return ROOT_INO
-    if (dirfd === AT_CWD) return this.cwd(p)
-    const file = this.fileOf(p, dirfd)
-    if (file < 0) return -EBADF
-    if (!isStored(this.kernel.fileWord(file, F.Kind))) return this.letGo(p, -ENOTDIR)
-    return this.letGo(p, this.files.inoOf(this.kernel.fileWord(file, F.Object)))
+    this.followed(path.length)
+    const first = path.charCodeAt(0)
+    if (first !== SLASH && dirfd !== AT_CWD && this.fileOf(p, dirfd) < 0) return -EBADF
+    return this.letGo(p, this.fast.base(p.slot, dirfd, first))
   }
   actFor(slot: number): void {
     this.files.actFor(this.kernel.proc(slot, P.Uid), this.kernel.proc(slot, P.Gid), slot)
   }
   /** Start with a directory to work in. The host does this for the first program. */
   enter(slot: number, ino: number, path: string): number {
-    const { files, kernel } = this
     this.actFor(slot)
+    return this.withRoom(() => this.enterOnce(slot, ino, path))
+  }
+  private enterOnce(slot: number, ino: number, path: string): number {
+    const { files, kernel } = this
+    files.begin()
+    const file = kernel.freeFile(slot)
+    if (file < 0) return files.abort(-ENFILE)
+    const flags = OpenFlag.DIRECTORY | OpenFlag.PATH
+    const found = files.find(ino, path, true)
+    const refused = found < 0 ? found : files.refusal(found, flags)
+    if (refused < 0) return files.abort(refused)
     // Working in a directory takes the right to search it, not to list it.
-    return files.openFor(ino, path, OpenFlag.DIRECTORY | OpenFlag.PATH, 0, {
-      room: () => kernel.roomToWork(slot),
-      attach: (found, handle) => (files.maySearch(found) ? kernel.attachCwd(slot, handle) : -EACCES),
-      get row() { return kernel.openingRow },
-    })
+    if (!files.maySearch(found)) return files.abort(-EACCES)
+    const handle = files.newHandle(found, flags, file + 1)
+    if (handle === 0) return files.abort(-ENFILE)
+    kernel.workIn(slot, file, handle)
+    return files.end()
   }
   chdir(p: Task, path: string): number {
     this.mayWait(p)
@@ -283,58 +266,42 @@ export class CombinedCalls implements Calls<Task> {
 
   open(p: Task, dirfd: number, path: string, follow: boolean, oflags: number, access: number, fdflags: number, mode: number): number {
     const dir = this.base(p, dirfd, path)
-    // `O_PATH` opens a name: it makes, empties and reads nothing, whatever else is asked, as on Linux.
-    const isPath = (oflags & Open.PATH) !== 0
-    return this.files.waited(dir < 0 ? dir : this.openIn(p, dir, path, follow, isPath ? oflags & PATH_FLAGS : oflags, isPath ? 0 : access, isPath ? 0 : fdflags, mode))
+    return this.files.waited(dir < 0 ? dir : this.openIn(p, dir, path, follow, oflags, access, fdflags, mode))
   }
   /** `/proc/self/fd/N` of a pipe or terminal is that open file itself, while a stored file is opened anew. */
-  private reopen(slot: number, access: number, cloexec: boolean): number {
+  reopen(slot: number, access: number, cloexec: boolean): number {
     const { kernel, proc: { opened } } = this
     // Linux lets a process open the pipe of another one too. That would need a row that both have.
     if (opened.slot !== slot) return -EACCES
     const allowed = kernel.fileWord(opened.file, F.Flags) >> FILE_ACCESS
     return (allowed & access) === access ? kernel.dup(slot, opened.fd, 0, false, cloexec) : -EACCES
   }
-  /** The descriptor, the row and the handle come to be in one change, together with a new file. */
   openIn({ home }: { readonly home: number }, dir: number, path: string, follow: boolean, oflags: number, access: number, fdflags: number, mode: number, fdBits = 0): number {
-    const { files, kernel } = this
-    const flags = (oflags & (Open.CREAT | Open.DIRECTORY | Open.EXCL | Open.TRUNC | Open.PATH))
-      | (access & Access.READ ? OpenFlag.READ : 0) | (access & Access.WRITE ? OpenFlag.WRITE : 0)
-      | (fdflags & FdFlag.APPEND ? OpenFlag.APPEND : 0) | (follow ? 0 : OpenFlag.NOFOLLOW)
-    const descriptor = fdBits | (oflags & Open.CLOEXEC ? FD_CLOEXEC : 0)
-    const bits = (fdflags & FILE_FLAGS) | (access << FILE_ACCESS)
-    let wanted = 0
-    let device: OpenDevice | undefined
-    let node: NodeCalls | undefined
-    const attach = (ino: number, handle: number): number => {
-      const type = files.typeOf(ino)
-      node = oflags & Open.PATH ? undefined : this.nodes[type]
-      if (node) return node.attach(home, ino, handle, bits, descriptor)
-      const aux = type === FileType.DIR ? 0 : files.auxOf(ino)
-      // A file of the system image gets bytes of its own when somebody wants to write.
-      if (!(oflags & Open.PATH) && (aux < 0 || (aux > 0 && type === FileType.FILE && access & Access.WRITE))) {
-        wanted = ino
-        return NOT_THERE
-      }
-      if (type === FileType.CHAR && !(oflags & Open.PATH)) {
-        device = this.devices.get(aux)
-        if (device || aux === Device.TTY) return OPENED_BY_KIND
-      }
-      const kind = kindOf(ino, type, aux)
-      const program = kind === FileKind.Image ? this.image.programOf(aux) + 1 : aux
-      if (kind === FileKind.Image && program === 0 && !(oflags & Open.PATH)) return -Errno.IO
-      return kernel.attach(home, kind, handle, program, bits | (oflags & Open.PATH ? FILE_PATH_ONLY : 0), descriptor)
+    return this.untilThere(() => this.openOnce(home, dir, path, follow, oflags, access, fdflags, mode, fdBits))
+  }
+  private openOnce(home: number, dir: number, path: string, follow: boolean, oflags: number, access: number, fdflags: number, mode: number, fdBits: number): number {
+    const { paths } = this.files
+    const length = paths.put(path)
+    return length < 0 ? length : this.fast.openPath(home, paths.text, TEXT_LIMIT, dir, 0, length, follow ? 1 : 0, oflags, access, fdflags, mode, fdBits)
+  }
+  /** `open` is what the process calls, and it found that something has to come first. */
+  openWaiting(p: Task, open: () => number): number {
+    this.mayWait(p)
+    return this.files.waited(this.untilThere(open))
+  }
+  /** What `openPath` could not do because the contents of this file have to come first. */
+  wanted = 0
+  private untilThere(open: () => number): number {
+    for (;;) {
+      const result = this.withRoom(open)
+      if (result !== NOT_THERE) return result
+      const errno = this.bringContents(this.wanted)
+      if (errno < 0) return errno
     }
-    const fd = files.openFor(dir, path, flags, mode & ~kernel.proc(home, P.Umask), { room: () => kernel.roomToOpen(home), attach, get row() { return kernel.openingRow } })
-    if (fd === NOT_THERE) return this.bringContents(wanted) || this.openIn({ home }, dir, path, follow, oflags, access, fdflags, mode, fdBits)
-    if (fd === OPEN_FILE) return this.reopen(home, access, (oflags & Open.CLOEXEC) !== 0)
-    if (fd === OPENED_BY_KIND) {
-      if (device) return device({ home }, bits, descriptor)
-      const terminal = kernel.proc(home, P.Terminal) - 1
-      return terminal < 0 ? -ENXIO : kernel.openTerminal(home, terminal, descriptor, bits)
-    }
-    if (node) this.halfOpen = Math.max(0, fd + 1)
-    return fd
+  }
+  /** Tries `change` again when it found no room, after others were saved to make some, or needed names that only the disk had. */
+  withRoom(change: () => number): number {
+    return this.files.withRoom(0, change, undefined)
   }
   /** 0 when a file with a mark has its contents. `BLOCK` while they come from the page, or while the disk makes room for them. */
   bringContents(ino: number): number {
@@ -475,7 +442,7 @@ export class CombinedCalls implements Calls<Task> {
   private fill(out: Stat): number {
     const { found } = this
     const device = found.type === FileType.CHAR
-    out.dev = found.volume === FIRST_VOLUME ? FileSystem.FILES : FileSystem.OTHERS + found.volume
+    out.dev = FileSystem.FILES + found.volume
     out.ino = found.ino
     out.fifo = found.type === FileType.FIFO
     out.type = out.fifo ? FileType.UNKNOWN : found.type
@@ -681,6 +648,10 @@ export class CombinedCalls implements Calls<Task> {
     if (errno === 0) return this.fill(out)
     return result === OPEN_FILE ? this.statRow(this.proc.opened.file, out) : errno
   }
+  /** For what the tables alone do not know, see `Fast.stat`. */
+  statTo(p: Task, dirfd: number, path: string, follow: boolean, view: DataView, out: number): number {
+    return this.stat(p, dirfd, path, follow, this.stated) || writeStat(view, out, this.stated, true)
+  }
   access(p: Task, dirfd: number, path: string, mode: number, follow: boolean): number {
     const dir = this.base(p, dirfd, path)
     const result = dir < 0 ? dir : this.files.stat(dir, path, follow, this.found)
@@ -854,7 +825,7 @@ export class CombinedCalls implements Calls<Task> {
   getLimit(p: Task, which: number): readonly [number, number] {
     const { kernel } = this
     if (which === RLIMIT_NOFILE) return [kernel.proc(p.home, P.FileLimit) || MAX_FDS, kernel.proc(p.home, P.FileLimitHard) || MAX_FDS]
-    if (which === RLIMIT_NPROC) return [MAX_PROCS, MAX_PROCS]
+    if (which === RLIMIT_NPROC) return [this.kernel.at.processes, this.kernel.at.processes]
     return p.limits.get(which) ?? UNLIMITED
   }
   setLimit(p: Task, which: number, soft: number, hard: number): number {
@@ -1016,16 +987,4 @@ export class CombinedCalls implements Calls<Task> {
   }
 }
 
-function readDevice(rdev: number, into: Uint8Array): number {
-  if (rdev === Device.NULL) return 0
-  if (rdev !== Device.RANDOM && rdev !== Device.URANDOM) {
-    into.fill(0)
-    return into.length
-  }
-  for (let at = 0; at < into.length; at += RANDOM_CHUNK) {
-    const chunk = new Uint8Array(Math.min(RANDOM_CHUNK, into.length - at))
-    into.set(crypto.getRandomValues(chunk), at)
-  }
-  return into.length
-}
 export { EAGAIN }

@@ -31,13 +31,11 @@ interface Inside {
   openMoved(): void
   openInode(record: number): void
   inode(ino: number): number
-  walk(dir: number, path: string, from: number, end: number, follow: boolean, depth: number): number
   takeTime(): void
   newInode(type: number, mode: number, volume: number): number
   detach(dentry: number): void
   unlinked(parent: number, ino: number): void
   endAndDrop(ino: number): number
-  withRoom(ino: number, change: () => number): number
 }
 
 export class Volumes {
@@ -49,7 +47,7 @@ export class Volumes {
   /** Mount a new, empty volume on a directory. Its number, or -errno. */
   mount(path: string, options: MountOptions = {}): number {
     this.sweep()
-    return this.inside.withRoom(0, () => this.mountStep(path, options))
+    return this.store.withRoom(0, () => this.mountStep(path, options), undefined)
   }
   private mountStep(path: string, { pages, mode = DIRECTORY_MODE, computed = false }: MountOptions): number {
     const { inside, store } = this
@@ -67,8 +65,7 @@ export class Volumes {
     const name = this.nameOf(above, covered)
     inside.takeTime()
     // Whoever has the directory has what hides it.
-    store.uid = w[inside.inode(covered) + I.UID]!
-    store.gid = w[inside.inode(covered) + I.GID]!
+    store.actFor(w[inside.inode(covered) + I.UID]!, w[inside.inode(covered) + I.GID]!)
     const root = inside.newInode(FileType.DIR, mode | (computed ? ModeFlag.NAMES_COMPUTED : 0), volume)
     if (root === 0) return inside.abort(-Errno.NOSPC)
     inside.set(inside.inode(root) + I.PARENT, above)
@@ -87,7 +84,7 @@ export class Volumes {
   /** Take a volume away, with all that is in it. `EBUSY` while anybody uses it. */
   unmount(path: string): number {
     this.sweep()
-    const errno = this.inside.withRoom(0, () => this.unmountStep(path))
+    const errno = this.store.withRoom(0, () => this.unmountStep(path), undefined)
     this.sweep()
     return errno
   }
@@ -113,7 +110,7 @@ export class Volumes {
 
   private directory(path: string): number {
     const { inside, store } = this
-    const ino = inside.walk(ROOT_INO, path, 0, path.length, true, 0)
+    const ino = store.find(ROOT_INO, path, true)
     if (ino < 0) return ino
     if (ino >= COMPUTED) return NOT_POSSIBLE
     return store.w[inside.inode(ino) + I.MODE]! >>> 16 === FileType.DIR ? ino : -Errno.NOTDIR

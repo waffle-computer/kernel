@@ -4,7 +4,6 @@ import { forTable, wrapped } from "../abi/gate.ts"
 import { Guest, type SharedSize } from "../abi/wire.ts"
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
 import type { CombinedCalls } from "./calls.ts"
-import type { Caller, FiveCalls } from "./core/five.ts"
 import { makeGuestImports } from "./imports.ts"
 import { Doing, NONE } from "./kernel/layout.ts"
 import { Ask, type FirstMemory, RESET, SIZE_CALLS, SizeCall } from "./first-memory.ts"
@@ -174,12 +173,12 @@ export function adopt(program: Program, { module, first, again, shared, long, fo
   program.module = module
 }
 
-export function makePlace(program: Pick<Program, "wanted">, calls: CombinedCalls, five: (caller: Caller) => FiveCalls, placement: Placement<Task>): Place {
+export function makePlace(program: Pick<Program, "wanted">, calls: CombinedCalls, placement: Placement<Task>): Place {
   const seat = newSeat(undefined as unknown as Task)
   const guest = new Guest()
   // The start function wakes the threads that wait for it. When the kernel calls it there are none, and no process yet.
   const wake = (address: number, count: number, offset: number): number => (host.calling ? 0 : calls.wakeAt(seat.proc, (address >>> 0) + (offset >>> 0), count >>> 0))
-  return { seat, guest, wake, imports: makeGuestImports(program.wanted, seat, guest, calls, five({ seat, guest }), placement), pause: () => placement.pause(seat) }
+  return { seat, guest, wake, imports: makeGuestImports(program.wanted, seat, guest, calls, placement), pause: () => placement.pause(seat) }
 }
 
 /** Throws a `RangeError` when the engine has no room for its memory. */

@@ -66,23 +66,22 @@ export enum Head {
   WATCHED = 62,
   /** One word per Worker number: 1 once that Worker may change nothing more. */
   RETIRED = 64,
-  /** One request per Worker number for pages that are only on disk. A Worker waits for its answer, so one is enough. */
-  LOADS = 320, LOADS_END = 2368,
-  /** Directories whose names have come from disk, and have left memory. */
-  NAMES_IN = 2371, NAMES_OUT = 2372,
   /** What a `DiskHold` asks for, and the `FileState` that came of it. */
-  DISK_HOLD = 2368, FILE_STATE = 2369,
+  DISK_HOLD = 320, FILE_STATE = 321,
   /** Counts how often the disk Worker was told to make sure that its file is still the site's. */
-  FILE_DOUBTS = 2370,
+  FILE_DOUBTS = 322,
+  /** Directories whose names have come from disk, and have left memory. */
+  NAMES_IN = 323, NAMES_OUT = 324,
   /** The time of the last change, two words. The next one is later, even when the clock was put back. Under the lock. */
-  LATEST = 2374,
+  LATEST = 326,
   /** The number of the last question that a process asked the page, see `AskField`. */
-  QUESTIONS = 2376,
+  QUESTIONS = 328,
   /** As `NEXT_FILE`, for the files of all volumes in memory. */
-  NEXT_MEMORY_FILE = 2377,
+  NEXT_MEMORY_FILE = 329,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
-  MOUNTS = 2384,
-  WORDS = 2512,
+  MOUNTS = 336,
+  /** Last, because `Sizes.loads` says how many there are: one request for pages or names that are only on disk for each who can wait for them. */
+  LOADS = 464,
 }
 
 export enum LoadField { STATE = 0, INODE = 1, FIRST = 2, COUNT = 3, ERRNO = 4, WORDS = 8 }
@@ -145,18 +144,18 @@ export enum DiskState {
 }
 
 export enum InodeField {
-  /** Type in the high half, permission bits in the low one. 0 is a free inode. */
+  /** Type in the high half, `PERMISSIONS` in the low one. The four bits between are the kernel's. 0 is a free inode. */
   MODE = 0, UID = 1, GID = 2, NLINK = 3, SIZE = 4,
   /** Two words each, as in `time.ts`. No two changes of a volume have the same `CTIME`. */
   ATIME = 6, MTIME = 8, CTIME = 10,
   /** Odd while this inode's fields or contents change. */
   SEQ = 12, OPENS = 13,
-  /** The number of the volume that it is in. It is never saved. */
-  VOLUME = 16,
   /** Of a directory: its first and its last name, the directory it is in, and how many names it has. */
   FIRST = 14, LAST = 15, PARENT = 17, COUNT = 18,
   /** Of anything but a directory: when its contents changed last, two words. Programs can set `MTIME`, but not this. */
   CONTENTS = 14,
+  /** The number of the volume that it is in. A new file has its directory's. It is never saved. */
+  VOLUME = 16,
   /**
    * Of anything but a directory: a device number, or a system image's program plus one. Below 0 on a file its contents
    * are still to come, and the page knows from where. Its size is right already.
@@ -181,7 +180,7 @@ export enum InodeField {
   ABSENT = 22,
   /** Of a directory that was removed: the number of the one it was in. Its row keeps that until another file has it. */
   ABOVE = 23,
-  /** Of a directory: the cookie of the next name. */
+  /** Of a directory: the cookie of its next name. */
   COOKIE = 24,
   /** Fewest pages the file had since the last commit: older pages past it must not come back. */
   CUT = 31, WORDS = 32,
@@ -191,6 +190,7 @@ export const ON_DISK = 1 << 31
 export const LAST_FILE = 0x7ffffffe
 /** A directory gives each of its names a cookie, and none twice. */
 export const LAST_COOKIE = 0x7ffffffe
+/** The first two places in a directory are `.` and `..`. */
 export const FIRST_COOKIE = 3
 /** The number of the file that has this row. */
 export const fileAt = (w: Int32Array, at: Layout, row: number): number => w[at.inode + row * InodeField.WORDS + InodeField.FILE]! & ~ON_DISK
@@ -271,7 +271,7 @@ export enum PageState {
 /** The lock word: the holder's number, and this bit when somebody may be asleep on it. */
 export const LOCK_WAITERS = 1 << 30
 export const LOCK_OWNER = LOCK_WAITERS - 1
-export const MAX_WORKERS = Head.LOADS - Head.RETIRED
+export const MAX_WORKERS = Head.DISK_HOLD - Head.RETIRED
 export const END = -1
 export const NO_CUT = 0x7fffffff
 /** Pairs of address in the whole memory and old value. An operation changes fewer words than this. */
@@ -295,10 +295,13 @@ export interface Sizes {
   readonly dentries: number
   readonly handles: number
   readonly pages: number
+  /** How many can ask the disk for something at the same time. One for each Worker number is enough where a Worker waits for its answer. */
+  readonly loads?: number
 }
 export interface Layout extends Sizes {
   /** Where the store begins in the shared memory. All other offsets count from here. */
   readonly base: number
+  /** The log, right behind the last of `Head.LOADS`. */
   readonly undo: number
   readonly buckets: number
   readonly bucketMask: number
@@ -322,7 +325,7 @@ export const stayBit = (row: number): number => 1 << (row & (BITS - 1))
 export const isStaying = (w: Int32Array, at: Layout, row: number): boolean => (w[stayWord(at, row)]! & stayBit(row)) !== 0
 export function layoutOf(sizes: Sizes, base = 0): Layout {
   const buckets = 2 ** Math.ceil(Math.log2(sizes.dentries))
-  const undo = Head.WORDS
+  const undo = Head.LOADS + (sizes.loads ?? MAX_WORKERS) * LoadField.WORDS
   const hash = undo + UNDO_PAIRS * 2
   const inode = hash + buckets
   const dentry = inode + sizes.inodes * InodeField.WORDS

@@ -1,17 +1,17 @@
-/** The contract test in one engine. Usage: bun contract-browser.ts ENGINE [VERSION] */
+/** The contract test in one engine. Usage: bun contract-browser.ts ENGINE */
 import { type Engine, openLab } from "../browsers.ts"
 import { PARTS, type PartResult, show } from "./parts.ts"
 
-const [engine = "chromium", version = "general"] = process.argv.slice(2) as [Engine, string?]
+const [engine = "chromium"] = process.argv.slice(2) as [Engine]
 const AT_ONCE = 4
 const lab = await openLab(engine)
 const left = PARTS.slice()
 let bad = 0
 async function work(): Promise<void> {
   for (let part = left.shift(); part; part = left.shift()) {
-    const result = await lab.call<PartResult>("contract", version, part).catch((error: unknown) => ({ text: "", bad: [String(error)] }))
+    const result = await lab.call<PartResult>("contract", part).catch((error: unknown) => ({ text: "", bad: [String(error)] }))
     bad += result.bad.length
-    show(`${engine} ${lab.version} ${version}`, part, result)
+    show(`${engine} ${lab.version}`, part, result)
   }
 }
 await Promise.all(Array.from({ length: AT_ONCE }, work))

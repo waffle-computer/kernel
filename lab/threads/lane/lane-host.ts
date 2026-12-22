@@ -393,7 +393,7 @@ export class LaneHost extends Host {
   }
   private assign(runner: Runner, p: Task, program: Program): void {
     const wanted = program.wanted.concat(ALWAYS)
-    const { seat, guest, imports } = makePlace({ wanted }, this.calls, this.five, this.placement)
+    const { seat, guest, imports } = makePlace({ wanted }, this.calls, this.placement)
     p.next = undefined
     guest.bind({ buffer: runner.lane.window } as unknown as WebAssembly.Memory)
     seat.proc = p

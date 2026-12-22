@@ -1,7 +1,7 @@
 /** The released programs: one read-only buffer that every Worker maps. The file store has only their names and sizes. */
 import { Errno, newStat, ROOT_INO } from "../files/src/store.ts"
 import { type MountOptions, Volumes } from "../late/volumes.ts"
-import { Device } from "./calls.ts"
+import { Device } from "./devices.ts"
 import { NONE } from "./kernel/layout.ts"
 import type { Files } from "./files.ts"
 
@@ -90,7 +90,7 @@ export async function loadImage(rows: readonly ProgramRow[], bytesOf: (id: strin
 const DEVICES = { null: Device.NULL, zero: Device.ZERO, full: Device.FULL, random: Device.RANDOM, urandom: Device.URANDOM, tty: Device.TTY }
 
 /** What the names of the usual descriptors lead to. A link takes a page. */
-const DEVICE_LINKS = { fd: "/proc/self/fd", stdin: "/proc/self/fd/0", stdout: "/proc/self/fd/1", stderr: "/proc/self/fd/2" }
+export const DEVICE_LINKS = { fd: "/proc/self/fd", stdin: "/proc/self/fd/0", stdout: "/proc/self/fd/1", stderr: "/proc/self/fd/2" }
 const DEVICE_PAGES = 64
 
 /** One step of the installation, which may be done twice. */

@@ -13,8 +13,7 @@ import { grow, type KnownMemory, MOST_PAGES, SharedImages } from "../threads/sha
 import { CombinedCalls, type Lifecycle } from "./calls.ts"
 import type { Admit } from "./admission.ts"
 import { compileNow, forkInside } from "./compile.ts"
-import type { Caller, FiveCalls } from "./core/five.ts"
-import { versionOf } from "./core/version.ts"
+import { stepped } from "./core/checked.ts"
 import type { Files } from "./files.ts"
 import { Condemned, type JobRequest, Kernel, MaskChange } from "./kernel/kernel.ts"
 import { exited, F, FD_PREOPEN, FileKind, Job, LEAVING, MAX_SIGNAL, NONE, P, Signal, signaled, THREAD_OVER, wasSignaled } from "./kernel/layout.ts"
@@ -78,8 +77,8 @@ export interface HostOptions {
   readonly memory?: MemoryLimits
   /** Compare every kept instance with one that never ran. For tests. */
   readonly checked?: boolean
-  /** Which version of the calls in `core/`. */
-  readonly five?: string
+  /** Let a test stop this Worker at any store of the calls in `core/`. */
+  readonly stepped?: boolean
   /** Tell the page what a process waits for. */
   readonly want?: (question: Question) => void
   readonly trace?: (line: string) => void
@@ -133,7 +132,6 @@ export function environment(env: Readonly<Record<string, string>>): readonly str
 export abstract class Host implements Lifecycle {
   readonly counters: Counters = { forks: 0, splits: 0, execs: 0, suspends: 0, turns: 0, sent: 0, moved: 0, taken: 0, takenMs: 0, takenMostMs: 0, starved: 0, threads: 0 }
   readonly calls: CombinedCalls
-  protected readonly five: (caller: Caller) => FiveCalls
   readonly slots: Slots
   readonly shared: SharedImages
   private readonly budget: MemoryBudget
@@ -157,9 +155,8 @@ export abstract class Host implements Lifecycle {
     kernel.onStarving = () => this.slots.makeRoom()
     files.questions.tell = options.want
     engine.doing = (what) => kernel.doing(what)
-    const calls = new CombinedCalls(kernel, files, image, this)
+    const calls = new CombinedCalls(kernel, files, image, this, options.stepped ? stepped : undefined)
     this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls
-    this.five = versionOf(options.five).start(this.calls)
     this.calls.proc.pagesOf = (slot) => (this.tasks.get(slot)?.image?.exports.memory.buffer.byteLength ?? 0) / PAGE
   }
 
@@ -310,7 +307,7 @@ export abstract class Host implements Lifecycle {
     return this.make(program)
   }
   private make(program: Program): Image {
-    return instantiate(program, makePlace(program, this.calls, this.five, this.placement), this.entrance, (image, missing) => this.budget.grow(image, missing))
+    return instantiate(program, makePlace(program, this.calls, this.placement), this.entrance, (image, missing) => this.budget.grow(image, missing))
   }
   /** Bind an image to a process and make its signal handlers callable. */
   protected occupy(image: Image, p: Task): void {
@@ -367,7 +364,7 @@ export abstract class Host implements Lifecycle {
     const kept = this.shared.take(program, memory.number)
     if (kept) return kept
     this.shared.counts.made++
-    return instantiate(program, makePlace(program, this.calls, this.five, this.placement), this.entrance, memory)
+    return instantiate(program, makePlace(program, this.calls, this.placement), this.entrance, memory)
   }
   protected launch(p: Task): Image | undefined {
     const program = p.next!

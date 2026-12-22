@@ -7,7 +7,6 @@ import { diskSleep } from "../combined/disk-sleep.ts"
 import type { DiskSetup } from "../combined/disk-worker.ts"
 import { Kernel } from "../combined/kernel/kernel.ts"
 import { DISK_OWNER } from "../combined/kernel/layout.ts"
-import { bufferOf } from "../combined/kernel/memory.ts"
 import { SiteCleared, VolumeFile } from "../files/src/shared/disk-file.ts"
 import { MountOver, runDisk } from "../files/src/shared/disk-loop.ts"
 import { holdLife, holdVolume } from "../files/src/shared/disk-watch.ts"
@@ -95,10 +94,9 @@ async function mount(setup: DiskSetup): Promise<void> {
   if (!(await isTaken(navigator.locks, setup.pageLock))) throw new Error("this Worker and its page do not have the same locks")
   await holdLife(setup.life)
   const kernel = new Kernel(setup.memory, setup.at, DISK_OWNER, setup.bell)
-  const shared = bufferOf(setup.memory)
-  const w = new Int32Array(shared, setup.at.base * Int32Array.BYTES_PER_ELEMENT)
+  const w = new Int32Array(setup.memory, setup.at.base * Int32Array.BYTES_PER_ELEMENT)
   const started = performance.now()
-  const disk = openVolume(shared, setup.at, STORE_OWNER, file)
+  const disk = openVolume(setup.memory, setup.at, STORE_OWNER, file)
   if (setup.checkpointAt) disk.checkpointAt = setup.checkpointAt
   disk.onAnswered = () => kernel.wakeDiskWaiters()
   disk.lock.onDropped = kernel.mutex.onDropped

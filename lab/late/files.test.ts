@@ -2,7 +2,8 @@
 import { expect, test } from "bun:test"
 import { Files } from "../combined/files.ts"
 import { check } from "../files/src/shared/check.ts"
-import { Head, layoutOf, PAGE } from "../files/src/shared/layout.ts"
+import { kernelLayout, newMemory } from "../combined/kernel/memory.ts"
+import { Head, PAGE } from "../files/src/shared/layout.ts"
 import { SharedStore, stepPages } from "../files/src/shared/shared-store.ts"
 import { newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
 
@@ -15,7 +16,7 @@ class DoomedFiles extends Files {
     super.set(address, value)
   }
 }
-const at = layoutOf({ inodes: 64, dentries: 128, handles: 32, pages: 2048 })
+const at = kernelLayout({ pages: 2048 })
 /** Several steps, so that a part of it is there when the Worker dies between two of them. */
 const LENGTH = Math.floor(2.5 * stepPages(at)) * PAGE + 100
 const BYTES = Uint8Array.from({ length: LENGTH }, (_, i) => (i * 31 + (i >> 12)) & 255)
@@ -24,7 +25,7 @@ const DEAD = 2
 const NEXT = 3
 
 function fresh(): { dead: DoomedFiles; next: Files; ino: number } {
-  const memory = new SharedArrayBuffer(at.bytes)
+  const memory = newMemory(at)
   SharedStore.format(memory, at, false)
   const next = new Files(memory, at, NEXT)
   expect(next.pend("/late", ID, LENGTH)).toBe(0)

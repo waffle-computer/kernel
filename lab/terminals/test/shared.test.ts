@@ -4,16 +4,16 @@ import { Worker } from "node:worker_threads"
 import { SharedStore } from "../../files/src/shared/shared-store.ts"
 import { Errno, newStat, OpenFlag, ROOT_INO } from "../../files/src/store.ts"
 import { Disposition, Kernel } from "../../combined/kernel/kernel.ts"
-import { F, G, KEPT_BLOCKS, MAX_BLOCKS, MAX_PROCS, NONE, P, PAGE_OWNER, PROC_BASE, Signal, WOULD_BLOCK } from "../../combined/kernel/layout.ts"
-import { bufferOf, newMemory, storeLayout } from "../../combined/kernel/memory.ts"
+import { F, G, KEPT_BLOCKS, NONE, P, PAGE_OWNER, PROC_BASE, Signal, WOULD_BLOCK } from "../../combined/kernel/layout.ts"
+import { kernelLayout, newMemory } from "../../combined/kernel/memory.ts"
 
-const at = storeLayout(64)
+const at = kernelLayout({ pages: 64 })
 const EPIPE = 64
 const USR1 = 10
 const TERM = 15
 function world(): { page: Kernel; one: Kernel; other: Kernel } {
   const memory = newMemory(at)
-  SharedStore.format(bufferOf(memory), at, false)
+  SharedStore.format(memory, at, false)
   return { page: new Kernel(memory, at, PAGE_OWNER), one: new Kernel(memory, at, 0), other: new Kernel(memory, at, 1) }
 }
 const pipeOf = (kernel: Kernel, slot: number, fd: number): number => kernel.fileWord(kernel.file(slot, fd), F.Object)
@@ -74,8 +74,8 @@ test("a write of nothing finds no broken pipe", () => {
 
 test("the mode of an open file can change, also when it has no name any more", () => {
   const memory = newMemory(at)
-  SharedStore.format(bufferOf(memory), at, false)
-  const store = new SharedStore(bufferOf(memory), at, 1)
+  SharedStore.format(memory, at, false)
+  const store = new SharedStore(memory, at, 1)
   const handle = store.open(ROOT_INO, "file", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
   expect(store.chmodOpen(handle, 0o600)).toBe(0)
   const stat = newStat()
@@ -115,7 +115,7 @@ test("a child connects to other computers in the way of its parent", () => {
 
 test("without a free row there is no other process, and nothing changes", () => {
   const { one } = world()
-  for (let i = 0; i < MAX_PROCS; i++) expect(one.createHost(0)).toBeGreaterThanOrEqual(0)
+  for (let i = 0; i < at.processes; i++) expect(one.createHost(0)).toBeGreaterThanOrEqual(0)
   const next = one.words[G.NextPid]
   expect(one.createHost(0)).toBe(-Errno.AGAIN)
   expect(one.words[G.NextPid]).toBe(next)
@@ -135,8 +135,8 @@ function fillAll(kernel: Kernel, slot: number): { from: number; to: number }[] {
 test("pipes leave blocks to those who cannot do with less", () => {
   const { one } = world()
   const slot = one.createHost(0)
-  expect(fillAll(one, slot)).toHaveLength(MAX_BLOCKS - KEPT_BLOCKS)
-  expect(one.words[G.Blocks]).toBe(MAX_BLOCKS - KEPT_BLOCKS)
+  expect(fillAll(one, slot)).toHaveLength(at.blocks - KEPT_BLOCKS)
+  expect(one.words[G.Blocks]).toBe(at.blocks - KEPT_BLOCKS)
   expect(one.reserve(slot, 1)).toBeGreaterThanOrEqual(0)
   expect(one.audit()).toEqual([])
 })
@@ -149,7 +149,7 @@ test("a pipe gets the block of one that is empty again", () => {
   expect(one.writePipe(slot, pipeOf(one, slot, to), true, LARGE)).toBeLessThan(LARGE.length)
   one.readPipe(slot, pipes[0]!.from, true, new Uint8Array(LARGE.length))
   expect(one.writePipe(slot, pipeOf(one, slot, to), true, new Uint8Array(4096).fill(7))).toBeGreaterThan(0)
-  expect(one.words[G.Blocks]).toBe(MAX_BLOCKS - KEPT_BLOCKS)
+  expect(one.words[G.Blocks]).toBe(at.blocks - KEPT_BLOCKS)
   expect(one.audit()).toEqual([])
 })
 

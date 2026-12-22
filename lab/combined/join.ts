@@ -1,17 +1,16 @@
 /** How a Worker that has the tables begins: it proves that it lives, and learns whether it may touch them. */
-import type { Layout } from "../files/src/shared/layout.ts"
+import type { KernelLayout } from "./kernel/memory.ts"
 import { holdLock, isTaken } from "../files/src/shared/web-locks.ts"
 import type { KnownMemory } from "../threads/shared-images.ts"
 import { Files } from "./files.ts"
 import type { HostOptions, Wait } from "./host.ts"
 import { type BellOf, Kernel } from "./kernel/kernel.ts"
-import { bufferOf } from "./kernel/memory.ts"
 import type { Compiled } from "./program.ts"
 import type { ImageData } from "./system-image.ts"
 
 export interface WorkerSetup {
-  readonly memory: WebAssembly.Memory
-  readonly at: Layout
+  readonly memory: SharedArrayBuffer
+  readonly at: KernelLayout
   readonly image: ImageData
   readonly number: number
   readonly lockName: string
@@ -41,5 +40,5 @@ export async function join({ memory, at, number, lockName, birth, pageLock, bell
   if (!seesPage) return Refusal.OtherLocks
   const kernel = new Kernel(memory, at, number, bell)
   if (!kernel.isAllowed(birth)) return Refusal.Ended
-  return { kernel, files: new Files(bufferOf(memory), at, number + 1) }
+  return { kernel, files: new Files(memory, at, number + 1) }
 }

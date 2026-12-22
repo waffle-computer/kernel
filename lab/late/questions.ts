@@ -4,9 +4,8 @@
  */
 import { AskField, Head, LoadField } from "../files/src/shared/layout.ts"
 import { BLOCK } from "../abi/calls.ts"
+import { FIRST_PROCESS_LOAD } from "../combined/kernel/memory.ts"
 
-/** The rows of `Head.LOADS` for processes follow those for Workers. */
-export const FIRST_PROCESS_ROW = 128
 const NO_NAME = 0
 
 export interface Question {
@@ -18,7 +17,7 @@ export interface Question {
   readonly what: number
   readonly name?: string
 }
-const rowOf = (slot: number): number => Head.LOADS + (FIRST_PROCESS_ROW + slot) * LoadField.WORDS
+const rowOf = (slot: number): number => Head.LOADS + (FIRST_PROCESS_LOAD + slot) * LoadField.WORDS
 
 export class Questions {
   /** Tells the page. Without one, nobody brings anything. */

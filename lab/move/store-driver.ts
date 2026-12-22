@@ -5,6 +5,7 @@
  */
 import { layoutOf } from "../files/src/shared/layout.ts"
 import { DentryField as D, DentryFlag, Head, InodeField as I, Layout, PAGE, Sizes } from "../files/src/shared/layout.ts"
+import { TEXT_LIMIT } from "../files/src/shared/lookup.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { Errno as StoreErrno, FileType, OpenFlag } from "../files/src/store.ts"
 import { NodeKinds } from "../../packages/waffle/core/node-kinds.js"
@@ -48,15 +49,12 @@ interface Inside {
   openNames(): void
   openMoved(): void
   touch(ino: number, now: number): void
-  pack(path: string, from: number, to: number): void
-  find(parent: number): number
   add(parent: number, type: number, mode: number): number
   attach(parent: number, ino: number): number
   detach(d: number): void
   unlinked(parent: number, ino: number, now: number): void
   newInode(type: number, mode: number, now: number): number
   newHandle(ino: number, flags: number, owner: number): number
-  linkText(ino: number): string
   slotOf(ino: number, index: number, make: boolean): number
 }
 /** What today's kernel keeps beside a file. The store has no versions, no identity that outlives a number, and no seals. */
@@ -228,8 +226,9 @@ export class TmpfsDriver implements FilesystemDriver {
 
   private findIn(parent: number, name: Uint8Array): number {
     if (name.length === 0 || name.length > NAME_MAX) return 0
-    this.in.pack(text(name), 0, name.length)
-    const d = this.in.find(parent)
+    const { paths } = this.store
+    paths.parent(paths.text, TEXT_LIMIT, parent, 0, paths.put(text(name)))
+    const d = paths.entry(parent)
     return d <= 0 ? 0 : d
   }
   private childOf(d: number): number {
@@ -253,7 +252,9 @@ export class TmpfsDriver implements FilesystemDriver {
   async readlink(_context: CallerContext, inode: bigint) {
     const ino = this.live(inode)
     if (this.typeOf(ino) !== FileType.LINK) fail(Errno.EINVAL, "Not a symlink")
-    return { target: bytesOf(this.in.linkText(ino)), magicLink: false }
+    const { text, readLink } = this.store.paths
+    const length = readLink(ino)
+    return { target: new Uint8Array(text.buffer, text.byteOffset, length).slice(), magicLink: false }
   }
   async readRange(_context: CallerContext, inode: bigint, offset: bigint, into: Uint8Array): Promise<number> {
     const ino = this.live(inode)

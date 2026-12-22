@@ -7,7 +7,7 @@
  */
 import type { Files } from "../combined/files.ts"
 import type { Kernel } from "../combined/kernel/kernel.ts"
-import { Access, F, FILE_ACCESS, FileKind, isStored, MAX_FDS, MAX_PROCS, NONE, P, ProcState } from "../combined/kernel/layout.ts"
+import { Access, F, FILE_ACCESS, FileKind, isStored, MAX_FDS, NONE, P, ProcState } from "../combined/kernel/layout.ts"
 import type { ComputedFiles } from "../files/src/shared/computed.ts"
 import { COMPUTED, InodeField as I, ModeFlag, MountField as M } from "../files/src/shared/layout.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
@@ -105,7 +105,7 @@ export class Proc implements ComputedFiles {
   }
   /** What programs could ever share: the tables, the contents of files and the pipes. */
   get memoryBytes(): number {
-    return this.kernel.shared.byteLength
+    return this.kernel.bytes.byteLength
   }
 
   // Who and what
@@ -217,7 +217,7 @@ export class Proc implements ComputedFiles {
     const pid = this.pidOf(parent)
     const within = this.entryOf(parent)
     yield [Cookie.DOT, ".", parent]
-    yield [Cookie.DOTS, "..", parent < COMPUTED ? this.files.above(parent) : this.parentOf(parent)]
+    yield [Cookie.DOTS, "..", parent < COMPUTED ? this.files.paths.above(parent) : this.parentOf(parent)]
     for (const [entry, { in: above, name }] of SHAPES) if (above === within && name !== "" && this.present(nodeOf(pid, entry)) === 0) yield [Cookie.FIXED + entry, name, nodeOf(pid, entry)]
     for (const number of this.numbers(pid, within)) yield [Cookie.NUMBERED + number, String(number), this.numbered(pid, within, number)]
   }
@@ -238,7 +238,7 @@ export class Proc implements ComputedFiles {
   /** Every process and thread. */
   private rows(): number[] {
     const { kernel } = this
-    return Array.from({ length: MAX_PROCS }, (_, row) => row).filter((row) => (kernel.proc(row, P.State) as ProcState) !== ProcState.Free)
+    return Array.from({ length: kernel.at.processes }, (_, row) => row).filter((row) => (kernel.proc(row, P.State) as ProcState) !== ProcState.Free)
   }
   /** Every process. */
   slots(): number[] {
@@ -309,8 +309,8 @@ export class Proc implements ComputedFiles {
   }
   private exeOf(slot: number): string | number {
     const { path } = this.kernel.commands.of(slot)
-    // The path may have gone through links.
-    const ino = this.files.leadsTo(path)
+    // The path may have gone through links. Whoever asked has looked up its own path by now.
+    const ino = this.files.find(ROOT_INO, path, true)
     if (ino >= 0) return this.nameOf(ino)
     return ino < LOWEST_ERRNO ? ino : `${path} (deleted)`
   }
@@ -330,11 +330,12 @@ export class Proc implements ComputedFiles {
   }
   mayOpen(node: number, flags: number): number {
     const type = this.typeOf(node)
-    if ((flags & OpenFlag.PATH) !== 0) return 0
-    if (type === FileType.LINK) return -Errno.LOOP
+    const isPathOnly = (flags & OpenFlag.PATH) !== 0
+    if (type === FileType.LINK && !isPathOnly) return -Errno.LOOP
+    if (type !== FileType.DIR && (flags & OpenFlag.DIRECTORY) !== 0) return -Errno.NOTDIR
+    if (isPathOnly) return 0
     const isWritten = (flags & (OpenFlag.WRITE | OpenFlag.TRUNC)) !== 0
     if (type === FileType.DIR) return isWritten ? -Errno.ISDIR : this.allowed(node, May.READ)
-    if ((flags & OpenFlag.DIRECTORY) !== 0) return -Errno.NOTDIR
     // Not even root can change what is computed.
     if (isWritten && (this.modeOf(node, NONE) & 0o200) === 0) return -Errno.ACCES
     return this.allowed(node, isWritten ? May.WRITE : May.READ)

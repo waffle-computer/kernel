@@ -6,11 +6,13 @@ import { type Engine, openLab } from "./browsers.ts"
 import type { SlotCounts } from "./slots.ts"
 
 const [engine = "chromium", seconds = "20", ...wanted] = process.argv.slice(2) as [Engine, string?, ...string[]]
+/** Stores of the calls in `core/` within which a Worker stops before it is ended. */
+const INSIDE = Number(process.env.LAB_INSIDE ?? 0)
 const WAYS: Readonly<Record<string, object>> = {
   busy: { workers: 5, warm: 5, volume: "kills1", host: { spread: "busy" } },
   /** The page adds Workers while others are ended. */
   usual: { workers: 5, restMs: 100, volume: "kills4" },
-  stages: { workers: 5, warm: 5, volume: "kills2", host: { spread: "stages" } },
+  stages: { workers: 5, warm: 5, volume: "kills2", host: { spread: "stages", stepped: INSIDE > 0 } },
   checked: { workers: 5, warm: 5, volume: "kills2", host: { spread: "stages", checked: true } },
   park: { workers: 24, warm: 8, wait: "park", volume: "kills3", host: { spread: "stages" } },
 }
@@ -27,7 +29,7 @@ for (const way of wanted.length > 0 ? wanted : ["stages"]) {
   try {
     await lab.call("boot", WAYS[way])
     for (const mark of [1, 0.3]) {
-      const result = await Promise.race([lab.call<Storm>("storm", { seconds: Number(seconds) / 2, mark, restMs: 40, side: 2 }), limit])
+      const result = await Promise.race([lab.call<Storm>("storm", { seconds: Number(seconds) / 2, mark, restMs: 40, side: 2, inside: INSIDE }), limit])
       bad += result.failures.length
       console.log(engine, lab.version, way, `marked ${mark}`, JSON.stringify(result))
     }

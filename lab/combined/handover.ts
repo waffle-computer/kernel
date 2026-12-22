@@ -2,7 +2,7 @@
 import { packState, unpackState } from "./host.ts"
 import { Kernel } from "./kernel/kernel.ts"
 import { Job, NONE, P, ProcState } from "./kernel/layout.ts"
-import { newMemory, storeLayout } from "./kernel/memory.ts"
+import { kernelLayout, newMemory } from "./kernel/memory.ts"
 import { Task } from "./task.ts"
 
 const BUSY = 1
@@ -11,7 +11,7 @@ const MODULE = 0
 const results: Record<string, boolean> = {}
 
 function setup() {
-  const at = storeLayout()
+  const at = kernelLayout()
   const memory = newMemory(at)
   const [busy, idle] = [BUSY, IDLE].map((worker) => new Kernel(memory, at, worker)) as [Kernel, Kernel]
   for (const kernel of [busy, idle]) kernel.addModule(MODULE, Job.Exec)

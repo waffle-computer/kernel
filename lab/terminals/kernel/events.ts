@@ -118,7 +118,7 @@ export class Timers implements FileType {
   private readonly doubles: Float64Array
   constructor(readonly kernel: Kernel) {
     kernel.types[Kind.TIMER] = this
-    this.doubles = new Float64Array(kernel.shared)
+    this.doubles = new Float64Array(kernel.memory)
   }
   private row(file: number): number {
     return TIMER_BASE + this.kernel.fileWord(file, F.Object) * M.WORDS

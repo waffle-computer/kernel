@@ -23,6 +23,8 @@ export interface Stat {
   ino: number
   /** Where the store has it now. Calls take this for a directory to start at, as long as it is open or known to stay. */
   row: number
+  /** The number of its volume, 0 for the disk. */
+  volume: number
   type: number
   mode: number
   uid: number
@@ -31,8 +33,6 @@ export interface Stat {
   aux: number
   nlink: number
   size: number
-  /** The number of the volume that it is in. */
-  volume: number
   /** Two words for each `Time`, as in `time.ts`. */
   readonly times: Int32Array
 }
@@ -47,7 +47,7 @@ export enum Time {
   WORDS = 8,
 }
 
-export const newStat = (): Stat => ({ ino: 0, row: 0, type: 0, mode: 0, uid: 0, gid: 0, aux: 0, nlink: 0, size: 0, volume: 0, times: new Int32Array(Time.WORDS) })
+export const newStat = (): Stat => ({ ino: 0, row: 0, volume: 0, type: 0, mode: 0, uid: 0, gid: 0, aux: 0, nlink: 0, size: 0, times: new Int32Array(Time.WORDS) })
 
 /** Receives directory entries. Returns false when it is full: that entry is offered again. */
 export type DirSink = (name: string, ino: number, type: number, cookie: number) => boolean

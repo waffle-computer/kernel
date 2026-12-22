@@ -1,7 +1,7 @@
 /**
  * The imports of `lab/abi` with the few that the joined kernel answers in another way: a short write to a
  * pipe in several pieces is one write, directories are listed straight into the guest, and files can be synced.
- * Five calls come from `core/`, where there is more than one version of them.
+ * Five calls come from `core/`.
  */
 import { BLOCK, GONE } from "../abi/calls.ts"
 import { follow, narrow, SLOW } from "../abi/gate.ts"
@@ -11,7 +11,7 @@ import { EFAULT, EINTR, EINVAL, type Guest, MOST_PIECES, Whence, writeByteString
 import { threadImports } from "../threads/imports.ts"
 import { movesAtPlace } from "./at-place.ts"
 import type { CombinedCalls } from "./calls.ts"
-import { type FiveCalls, SIGNATURES } from "./core/five.ts"
+import { fiveCalls, SIGNATURES } from "./core/five.ts"
 import { MORE, moreImports } from "./more-imports.ts"
 import { PIPE_BUF } from "./kernel/layout.ts"
 import { type AddedImport, FINISH_OPEN, modules } from "./modules.ts"
@@ -40,8 +40,9 @@ const LISTED_PER_CALL = 128
 const joined = new Uint8Array(PIPE_BUF)
 
 export function makeGuestImports(
-  wanted: readonly GuestImport[], seat: Seat<Task>, guest: Guest, calls: CombinedCalls, five: FiveCalls, placement: Placement<Task>,
+  wanted: readonly GuestImport[], seat: Seat<Task>, guest: Guest, calls: CombinedCalls, placement: Placement<Task>,
 ): WebAssembly.Imports {
+  const five = fiveCalls(calls, seat, guest)
   const imports = makeImports(wanted, seat, guest, calls, placement) as Record<string, Record<string, WebAssembly.ImportValue>>
   const code = (result: number): number => (result < 0 && result !== BLOCK && result !== GONE ? -result : result)
 
@@ -204,7 +205,7 @@ export function makeGuestImports(
     "runtime_proc.dup": () => ((fd: number) => five.dup(fd, 0, 0)) as WebAssembly.ImportValue,
     // The first fork of a program waits until the module for its children is made.
     "runtime_proc.fork_reserve": () => placement.blocking(seat, waits(0, () => calls.forkReserve(seat.proc), Restart.NOINTR, never)),
-    "runtime_proc.signal_mask": () => placement.blocking(seat, { ...waits(3, five.mask, Restart.NOINTR, never), ...(five.quickMask && { quick: five.quickMask }) }),
+    "runtime_proc.signal_mask": () => placement.blocking(seat, { ...waits(3, five.mask, Restart.NOINTR, never), quick: five.quickMask }),
   }
   let more: ReturnType<typeof moreImports> | undefined
   for (const { module, name } of wanted) {
