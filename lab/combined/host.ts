@@ -13,7 +13,7 @@ import { type JobRequest, Kernel } from "./kernel/kernel.ts"
 import { exited, F, FileKind, Job, NONE, P, Signal, signaled } from "./kernel/layout.ts"
 import { MemoryPool } from "./memories.ts"
 import {
-  adopt, type Compiled, compile, compileNow, forget, type Image, instantiate, isCaptured, makeForkable, makePlace, PAGE, type Place, Program, restore, rewind, save, type Snapshot, type Synthesize,
+  adopt, type Compiled, compile, compileNow, engine, forget, type Image, instantiate, isCaptured, makeForkable, makePlace, PAGE, type Place, Program, restore, rewind, save, type Snapshot, type Synthesize,
 } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import { Task } from "./task.ts"
@@ -102,6 +102,7 @@ export abstract class Host implements Lifecycle {
     this.spread = options.spread ?? Spread.BUSY
     this.memories = new MemoryPool(options.sparePages)
     kernel.onStarving = () => this.memories.makeRoom()
+    engine.doing = (what) => kernel.doing(what)
     const calls = new CombinedCalls(kernel, files, image, this)
     this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls
   }
@@ -473,6 +474,7 @@ export abstract class Host implements Lifecycle {
   }
   private start(slot: number, job: JobRequest): Image | undefined {
     const { kernel } = this
+    if (job.kind === Job.None) throw new Error(`process ${slot} has no job, so another Worker acts under number ${kernel.worker}`)
     this.counters.taken++
     const task = this.adoptTask(slot)
     const program = this.programs.get(String(job.module))!

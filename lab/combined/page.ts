@@ -17,6 +17,8 @@ export interface SystemOptions {
   /** The name of an OPFS volume. Without one, files are only in memory. */
   readonly volume?: string
   readonly checkpointAt?: number
+  /** Longest sleep of the disk Worker without a break, 0 for none. */
+  readonly diskNapMs?: number
   /** How many Workers may run programs, and how many start at once. */
   readonly workers?: number
   readonly warm?: number
@@ -54,6 +56,8 @@ export class System {
   diskLost: Promise<void> | undefined
   readonly undertaker: Undertaker
   readonly wait: Wait
+  /** Numbers of ended Workers that cannot be used again yet. */
+  private readonly burying = new Set<number>()
   private readonly compiled: Compiled[] = []
   private readonly waiting = new Map<number, Waiting>()
   private nextId = 0
@@ -86,7 +90,7 @@ export class System {
     const memory = new SharedArrayBuffer(at.bytes)
     let disk: Worker | undefined
     const lock = `disk-${Math.random()}`
-    if (options.volume) disk = await startDisk({ tables, memory, at, name: options.volume, lockName: lock, checkpointAt: options.checkpointAt })
+    if (options.volume) disk = await startDisk({ tables, memory, at, name: options.volume, lockName: lock, checkpointAt: options.checkpointAt, napMs: options.diskNapMs })
     else SharedStore.format(memory, at, false)
     const system = new System(tables, memory, at, image, options)
     system.disk = disk
@@ -109,6 +113,7 @@ export class System {
   }
 
   async start(number: number): Promise<void> {
+    if (this.remotes.has(number) || this.burying.has(number)) throw new Error(`number ${number} is taken`)
     const worker = new Worker("/worker.js", { type: "module" })
     const lockName = `${this.run}-${number}-${++this.generation}`
     let ready = (): void => {}
@@ -148,9 +153,19 @@ export class System {
     const remote = this.remotes.get(number)!
     this.remotes.delete(number)
     this.fail(new Error(`Worker ${number} was ended`), number)
-    if (mark) return this.undertaker.condemn(remote)
-    remote.worker.terminate()
-    return this.undertaker.find(remote)
+    this.burying.add(number)
+    try {
+      if (mark) return await this.undertaker.condemn(remote)
+      remote.worker.terminate()
+      return await this.undertaker.find(remote)
+    } finally {
+      this.burying.delete(number)
+    }
+  }
+  private freeNumber(): number {
+    let number = 1
+    while (this.remotes.has(number) || this.burying.has(number)) number++
+    return number
   }
   /** Start another Worker whenever one was missing. */
   private async watch(): Promise<void> {
@@ -158,11 +173,7 @@ export class System {
     let seen = 0
     while (!this.stopped) {
       const now = Atomics.load(words, G.Demand)
-      if (now !== seen && this.remotes.size < this.limit) {
-        let number = 1
-        while (this.remotes.has(number)) number++
-        await this.start(number)
-      }
+      if (now !== seen && this.remotes.size + this.burying.size < this.limit) await this.start(this.freeNumber())
       seen = now
       const waiting = Atomics.waitAsync(words, G.Demand, now)
       if (waiting.async) await Promise.race([waiting.value, new Promise((resolve) => setTimeout(resolve, LOOK_MS))])
@@ -197,6 +208,11 @@ export class System {
   /** What is wrong with the tables, looked at while nobody changes them. */
   async audit(): Promise<string[]> {
     return (await this.kernel.auditLive()).concat(auditFiles(this.kernel, this.files))
+  }
+  whereabouts(): string {
+    const { w } = this.files
+    const heads = ["LOCK", "WAITERS", "DISK_WAKE", "DISK_IDLE", "SYNC_WANT", "SYNC_DONE", "COMMITS"] as const
+    return this.kernel.describe().concat(heads.map((name) => `${name} ${w[Head[name]]}`)).join("\n")
   }
   /** Give everything up. */
   async stop(): Promise<void> {
@@ -242,6 +258,10 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   async start(number: number) {
     return system!.start(number)
+  },
+  /** Where every Worker is, for one that does not answer. */
+  async whereabouts() {
+    return system!.whereabouts()
   },
   async pageAudit() {
     return system!.audit()

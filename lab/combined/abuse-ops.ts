@@ -1,7 +1,7 @@
 /** Programs that fault, overflow, grow and never stop, and what their neighbours notice. After `lab/home/abuse.ts`. */
 import { FAULTS } from "../home/abuse.ts"
 import { ENV, type ExitStatus, run, type Runner, sh, type Terminal } from "./driver.ts"
-import { P, Signal } from "./kernel/layout.ts"
+import { MAX_PROCS, P, ProcState, Signal } from "./kernel/layout.ts"
 
 const TIMER_MS = 10
 const CTRL_C = new Uint8Array([3])
@@ -52,11 +52,13 @@ export async function abuse(runner: Runner) {
 export async function neighbour(runner: Runner, guest: string, runs: number) {
   const { kernel } = runner.calls
   let slot = -1
+  const lives = (at: number): boolean => kernel.proc(at, P.State) === ProcState.Running
   const known = new Set<number>()
-  for (let at = 0; at < 128; at++) if (kernel.proc(at, P.Pid) > 0) known.add(kernel.proc(at, P.Pid))
+  for (let at = 0; at < MAX_PROCS; at++) if (lives(at)) known.add(kernel.proc(at, P.Pid))
   const loud = guest === "none" ? undefined : run(runner, { argv: ["/usr/bin/guest", guest], env: ENV, cwd: "/work", stdout: () => {}, stderr: () => {} })
   await sleep(50)
-  for (let at = 0; at < 128 && loud; at++) if (!known.has(kernel.proc(at, P.Pid)) && kernel.proc(at, P.Parent) >= 0) slot = at
+  for (let at = 0; at < MAX_PROCS && loud; at++) if (lives(at) && !known.has(kernel.proc(at, P.Pid)) && kernel.proc(at, P.Parent) >= 0) slot = at
+  if (loud && slot < 0) throw new Error(`${guest} did not start`)
   let timerLateMs = 0
   for (let i = 0; i < 10; i++) {
     const asked = performance.now()

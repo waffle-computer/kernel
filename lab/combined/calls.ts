@@ -12,6 +12,7 @@ import { type DirSink, FileType, newStat, OpenFlag, ROOT_INO } from "../files/sr
 import type { Files } from "./files.ts"
 import { Disposition, type Kernel, MaskChange, WaitFor } from "./kernel/kernel.ts"
 import { exited, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_PROCS, MAX_SIGNAL, P, Signal as Sig, T } from "./kernel/layout.ts"
+import { host } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import type { Task } from "./task.ts"
 
@@ -102,11 +103,12 @@ export class CombinedCalls implements Calls<Task> {
   gone(p: Task): boolean {
     return p.over !== undefined || this.kernel.proc(p.slot, P.Kill) !== 0
   }
+  /** Never while the kernel calls a program's helpers: no handler may run there, and nothing can suspend. */
   deliverable(p: Task): boolean {
-    return this.kernel.deliverable(p.slot)
+    return !host.calling && this.kernel.deliverable(p.slot)
   }
   spent(p: Task): boolean {
-    if (this.credit > 0) return false
+    if (this.credit > 0 || host.calling) return false
     this.credit = this.lifecycle.meteredCalls || Infinity
     return this.lifecycle.tick(p) === BLOCK
   }

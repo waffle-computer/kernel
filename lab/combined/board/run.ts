@@ -23,7 +23,7 @@ const TARGETS: Readonly<Record<string, string>> = {
   "main-memory": "waffle/?fs=memory",
   "main-opfs": "waffle/?fs=opfs",
 }
-const PAGE_LIMIT_MS = 150_000
+const PAGE_LIMIT_MS = 240_000
 const HERE = import.meta.dir
 const ROOT = resolve(HERE, "../../..")
 const [engine, out, targetList, caseList, samples = "5", rounds = "2"] = process.argv.slice(2) as [PlaywrightEngine, string, string, string, string?, string?]

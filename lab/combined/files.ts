@@ -82,7 +82,7 @@ export class Files extends SharedStore {
     const at = Head.LOADS + (waiter < 0 ? this.lockedAs : FIRST_PROCESS_LOAD + waiter) * LoadField.WORDS
     const state = at + LoadField.STATE
     if (Atomics.load(w, state) === LoadState.ASKED) {
-      if (waiter >= 0) return this.wait()
+      if (waiter >= 0) return this.answered(at)
       while (Atomics.load(w, state) === LoadState.ASKED) Atomics.wait(w, state, LoadState.ASKED)
     }
     if (Atomics.load(w, state) === LoadState.DONE && waiter >= 0) {
@@ -98,13 +98,18 @@ export class Files extends SharedStore {
     // Either `loseDisk` sees the question, or this sees that nobody will answer it.
     if (this.isLost) return -Errno.IO
     this.wakeDisk()
-    if (waiter >= 0) return this.wait()
+    if (waiter >= 0) return this.answered(at)
     while (Atomics.load(w, state) === LoadState.ASKED) Atomics.wait(w, state, LoadState.ASKED)
     return w[at + LoadField.ERRNO]!
   }
-  private wait(): number {
+  /** `BLOCK` while the disk Worker has not answered the process that waits. */
+  private answered(at: number): number {
+    const { w } = this
     this.onWait(this.waiter)
-    return BLOCK
+    // It may have answered before it could see who waits, and then it wakes nobody.
+    if (Atomics.load(w, at + LoadField.STATE) === LoadState.ASKED) return BLOCK
+    Atomics.store(w, at + LoadField.STATE, LoadState.NONE)
+    return w[at + LoadField.ERRNO]!
   }
   private wakeDisk(): void {
     Atomics.add(this.w, Head.DISK_WAKE, 1)

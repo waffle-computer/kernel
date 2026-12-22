@@ -6,6 +6,7 @@ import {
   BLOCK_BASE,
   BLOCK_BYTES,
   DATA_BASE,
+  Doing,
   Errno,
   exited,
   F,
@@ -17,25 +18,22 @@ import {
   FILE_FLAGS,
   FILE_PATH_ONLY,
   FileKind,
-  isStored,
-  MASK_WORDS,
-  MAX_TERMINALS,
-  T,
-  TERMINAL_BASE,
-  TERMIOS_WORDS,
   G,
   I,
+  isStored,
   Job,
   JOURNAL_BASE,
   JOURNAL_WORDS,
   LOCK_OWNER,
   LOCK_WAITERS,
+  MASK_WORDS,
   MAX_BLOCKS,
   MAX_FDS,
   MAX_FILES,
   MAX_PIPES,
   MAX_PROCS,
   MAX_SIGNAL,
+  MAX_TERMINALS,
   MAX_WORKERS,
   NONE,
   OWNERS,
@@ -47,6 +45,9 @@ import {
   ProcState,
   Signal,
   signaled,
+  T,
+  TERMINAL_BASE,
+  TERMIOS_WORDS,
   W,
   WORKER_BASE,
   WorkerState,
@@ -337,7 +338,14 @@ export class Kernel {
     this.flush()
   }
 
-  /** One line per process, for a hang. */
+  /** Says what this Worker does now, and answers what it did before. */
+  doing(what: Doing): Doing {
+    const at = this.worker < MAX_WORKERS ? WORKER_BASE + this.worker * W.WORDS + W.Doing : G.DiskDoing
+    const before = this.words[at] as Doing
+    this.words[at] = what
+    return before
+  }
+  /** One line per process and Worker, for a hang. */
   describe(): string[] {
     const lines: string[] = [`lock ${Atomics.load(this.words, G.Lock)}`]
     for (let slot = 0; slot < MAX_PROCS; slot++) {
@@ -347,8 +355,9 @@ export class Kernel {
     }
     for (let worker = 0; worker < MAX_WORKERS; worker++) {
       const row = WORKER_BASE + worker * W.WORDS
-      if (this.words[row + W.State]) lines.push(`worker ${worker}: state ${this.words[row + W.State]}, wake ${this.words[row + W.Wake]}`)
+      if (this.words[row + W.State]) lines.push(`worker ${worker}: state ${this.words[row + W.State]}, wake ${this.words[row + W.Wake]}, doing ${Doing[this.words[row + W.Doing]!]}`)
     }
+    lines.push(`disk Worker: doing ${Doing[this.words[G.DiskDoing]!]}`)
     return lines
   }
 
@@ -1036,12 +1045,17 @@ export class Kernel {
   sleep(seen: number, limitMs: number): void {
     const { words, workerWakeAt, napMs } = this
     this.helpStarving()
-    if (napMs === 0) return void Atomics.wait(words, workerWakeAt, seen, limitMs)
+    const before = this.doing(Doing.Sleep)
+    if (napMs === 0) {
+      Atomics.wait(words, workerWakeAt, seen, limitMs)
+      return void this.doing(before)
+    }
     const end = performance.now() + limitMs
     for (let left = limitMs; left > 0; left = end - performance.now()) {
-      if (Atomics.wait(words, workerWakeAt, seen, Math.min(napMs, left)) !== "timed-out") return
+      if (Atomics.wait(words, workerWakeAt, seen, Math.min(napMs, left)) !== "timed-out") break
       this.breathe()
     }
+    this.doing(before)
   }
 
   /** `slot` waits until the disk Worker has answered somebody. */

@@ -51,7 +51,7 @@ export async function openLab(engine: Engine, whole = false): Promise<Lab> {
   })
   const profile = `${scratch}/profile`
   const playwright = await import(PLAYWRIGHT)
-  const options: LaunchOptions = whole ? WHOLE_CHROMIUM : {}
+  const options: LaunchOptions = whole && engine === "chromium" ? WHOLE_CHROMIUM : {}
   // OPFS needs a profile on disk in WebKit.
   const launch = (): Promise<BrowserContext> => playwright[engine].launchPersistentContext(profile, { headless: true, executablePath: ENGINES[engine], ...options })
   const open = async (): Promise<Page> => {
@@ -70,7 +70,7 @@ export async function openLab(engine: Engine, whole = false): Promise<Lab> {
   return {
     engine,
     version: context.browser()?.version() ?? (await page.evaluate("navigator.userAgent")),
-    call: (op, ...args) => page.evaluate(([name, rest]: [string, unknown[]]) => (globalThis as unknown as { lab(op: string, ...args: unknown[]): unknown }).lab(name, ...rest), [op, args]) as Promise<never>,
+    call: (op, ...args) => page.evaluate(([name, rest]: [string, unknown[]]) => (globalThis as unknown as { lab(op: string, ...args: unknown[]): unknown }).lab(name, ...rest), [op, args] as [string, unknown[]]) as Promise<never>,
     reload,
     async close() {
       await context.close()

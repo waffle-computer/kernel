@@ -52,7 +52,8 @@ export async function storm(system: System, { seconds, mark, restMs, side }: Sto
     counts.marked += Number(marked)
     note(await system.kill(number, marked))
     for (const wrong of await system.kernel.auditLive()) failures.push(`after kill ${counts.kills}: ${wrong}`)
-    await system.start(number)
+    // The page may have started one for somebody who needed it.
+    if (!system.remotes.has(number)) await system.start(number)
   }
   const killing = (async () => {
     while (performance.now() < end && failures.length === 0) {

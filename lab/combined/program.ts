@@ -6,6 +6,7 @@ import { extractRewindMap, lazyOrdinalsOf } from "../../packages/waffle/interrup
 import { importMemory, MEMORY_MODULE, MEMORY_NAME, type MemoryPool, type MemoryShape } from "./memories.ts"
 import type { CombinedCalls } from "./calls.ts"
 import { makeGuestImports } from "./imports.ts"
+import { Doing } from "./kernel/layout.ts"
 import type { Task } from "./task.ts"
 
 const abi = ContinuationAbi.exports
@@ -87,6 +88,9 @@ export interface Image {
   forkable: boolean
 }
 
+/** Notes which engine call this Worker is in, because WebKit does not always come back from them. */
+export const engine: { doing: (what: Doing) => Doing } = { doing: () => Doing.Other }
+
 export type Synthesize = (source: Uint8Array) => Uint8Array
 
 /** A compiled program as one Worker sends it to the others. */
@@ -142,8 +146,11 @@ export function makePlace(program: Program, calls: CombinedCalls, placement: Pla
 
 export function instantiate(program: Program, place: Place, pool: MemoryPool, entrance: Entrance | undefined): Image {
   const { shape } = program
+  const before = engine.doing(Doing.NewMemory)
   if (shape) place.imports[MEMORY_MODULE] = { [MEMORY_NAME]: pool.take(shape) }
+  engine.doing(Doing.NewInstance)
   const instance = new WebAssembly.Instance(program.module!, place.imports)
+  engine.doing(before)
   const exports = instance.exports as unknown as Exports
   place.guest.bind(exports.memory)
   if (program.fork) program.stackTop ||= exports.__wafflify_get_i32!(program.fork.stackPointer) >>> 0
@@ -157,11 +164,13 @@ export function makeForkable(image: Image): void {
   const main = image.exports as unknown as Record<string, WebAssembly.ImportValue>
   const own: Record<string, WebAssembly.ImportValue> = {}
   for (const name in main) if (name.startsWith(COMPANION.reserved_export_prefix)) own[name] = main[name]!
+  const before = engine.doing(Doing.NewCompanion)
   const copies = new WebAssembly.Instance(companion, {
     env: { memory: image.exports.memory },
     runtime_proc: { __waffle_fatal: (image.place.imports.runtime_proc as Record<string, WebAssembly.ImportValue>).__waffle_fatal! },
     [COMPANION.main_module]: own,
   }).exports
+  engine.doing(before)
   const table = image.exports.__wafflify_copies!
   for (const ordinal of ordinals) table.set(ordinal, copies[`${COMPANION.copy_export_prefix}${ordinal}`])
   image.forkable = true

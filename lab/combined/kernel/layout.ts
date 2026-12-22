@@ -33,6 +33,8 @@ export enum G {
   DiskWait = 52,
   /** How many processes may exist outside Worker 0, or 0. Without JSPI each may need a Worker of its own. */
   ProcessLimit = 56,
+  /** What the disk Worker is doing, see `Doing`. */
+  DiskDoing = 57,
   WORDS = 64,
 }
 
@@ -165,7 +167,19 @@ export enum W {
   Memories = 8,
   /** Processes that live there, for the choice of the least loaded one. */
   Load = 9,
+  /** What it is doing, see `Doing`. */
+  Doing = 10,
   WORDS = 16,
+}
+/** Where a Worker is, for a report about one that never comes back. Only the engine calls that can take long. */
+export enum Doing {
+  Other = 0,
+  Sleep = 1,
+  NewMemory = 2,
+  NewInstance = 3,
+  NewCompanion = 4,
+  Load = 5,
+  Commit = 6,
 }
 export enum WorkerState {
   Off = 0,

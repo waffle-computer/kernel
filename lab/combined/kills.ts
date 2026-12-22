@@ -30,7 +30,7 @@ for (const way of wanted.length > 0 ? wanted : ["stages"]) {
     const text = await lab.call<string>("printed")
     const right = lost === "told" && text.includes("refused\nafter\nstatus 0")
     if (!right) bad++
-    console.log(engine, way, "disk Worker ended:", right ? "right" : "WRONG", JSON.stringify(text))
+    console.log(engine, way, "disk Worker ended:", right ? "right" : `WRONG ${lost} ${JSON.stringify(text)} ${await lab.call("whereabouts")}`)
   } catch (error) {
     bad++
     console.log(engine, way, "FAILED", String(error).slice(0, 2000))
