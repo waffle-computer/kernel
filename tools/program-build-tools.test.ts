@@ -25,6 +25,7 @@ import {
   wasiBuildEnvironment,
   wasiCargoEnvironment,
   wasiSysrootCommand,
+  ForkProfileMode,
   type WasiBuildRecipe,
 } from "./program-build-tools.ts"
 import { THREAD_DEFAULT_MEMORY_PAGES } from "./shared-memory-limits.ts"
@@ -235,6 +236,26 @@ test("opting into sockets appends waffle-sockets.o to cLinkFlags and rustflags",
       [withSockets.processObject, withSockets.socketsObject].concat(expectedCLinkFlags),
     )
     assert.ok(withSockets.rustflags.includes(`link-arg=${withSockets.socketsObject}`))
+  })
+})
+
+test("idle sleep links its object beside the continuation fork, and only there", () => {
+  fixture((_root, recipe) => {
+    const forkProfile = ForkProfileMode.Continuation
+    const config = wasiBuildConfiguration(recipe, { forkProfile, idleSleep: true })
+    const { processObject, forkObject, idleSleepObject } = config
+    const link = [processObject, forkObject, idleSleepObject].concat(expectedCLinkFlags)
+    assert.deepEqual(config.cLinkFlags, link)
+    assert.ok(config.rustflags.includes(`link-arg=${idleSleepObject}`))
+    const awake = wasiBuildConfiguration(recipe, { forkProfile })
+    assert.ok(!awake.cLinkFlags.includes(idleSleepObject))
+    const refused = /needs the continuation fork profile/
+    for (const fork of [undefined, true] as const) {
+      const options = { forkProfile: fork, idleSleep: true }
+      assert.throws(() => wasiBuildConfiguration(recipe, options), refused)
+    }
+    const threads = { ...recipe, target: WASI_THREADS_TARGET }
+    assert.throws(() => wasiBuildConfiguration(threads, { forkProfile, idleSleep: true }), refused)
   })
 })
 
