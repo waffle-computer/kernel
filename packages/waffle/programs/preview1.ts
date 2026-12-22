@@ -6,7 +6,7 @@ export const preview1Launch = Symbol("Preview 1 package launch")
 
 /** What a refused launch waits for. */
 export interface LaunchRoom {
-  /** Settles when a retry may fit. */
+  /** Settles when a retry may fit, or when the process ended and the retry will be refused. */
   readonly settled: Promise<void>
   /** Lets spare Workers start again. Call it once the launch has retried or given up. */
   release(): void

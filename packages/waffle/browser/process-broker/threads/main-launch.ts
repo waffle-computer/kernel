@@ -461,9 +461,8 @@ export class MainImageLauncher {
     acquired: PreparedWorker | Worker | undefined,
     inPlace: InPlaceHandoff | undefined,
   ): PreparedWorker | Worker | undefined {
-    if (inPlace) {
-      const claimed = inPlace.claimIdle()
-      if (!claimed) return undefined
+    const claimed = inPlace?.claimIdle()
+    if (claimed) {
       child.workerRecord = claimed.workerRecord
       child.physicalWorker = claimed.workerRecord.physicalKey
       return claimed.prepared
