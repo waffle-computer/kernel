@@ -20,9 +20,8 @@ type WorkerName = (typeof WorkerName)[keyof typeof WorkerName]
 interface WorkerSource {
   readonly id: string
   readonly entry: string
-  /** The files that only this Worker loads of all that a mutant may change. */
+  /** What runs in this Worker, of all that a mutant may change. Anything else runs in the page. */
   readonly files: readonly string[]
-  readonly standIns?: readonly StandIn[]
 }
 
 const WORKERS: Readonly<Record<WorkerName, WorkerSource>> = {
@@ -35,9 +34,15 @@ const WORKERS: Readonly<Record<WorkerName, WorkerSource>> = {
   [WorkerName.PROGRAM]: {
     id: "program",
     entry: "browser/preview1-worker.ts",
-    files: ["browser/preview1-worker.ts", "browser/worker/"],
-    // The real one runs Wasm and blocks in its waits.
-    standIns: [{ file: inPackage("browser/worker.ts"), by: here("program-worker.ts") }],
+    files: [
+      "browser/preview1-worker.ts",
+      "browser/worker/",
+      "proc/abi/",
+      "proc/client/",
+      "proc/pipe/",
+      "proc/pipes.ts",
+      "proc/worker-client.ts",
+    ],
   },
   [WorkerName.NOTIFIER]: {
     id: "notifier",
@@ -82,25 +87,34 @@ async function sleeperModule(): Promise<Uint8Array<ArrayBuffer>> {
   }
 }
 
-function homeOf(mutant: Mutant | undefined): string | undefined {
-  if (!mutant) return undefined
+function homesOf(mutant: Mutant | undefined): readonly string[] {
+  if (!mutant) return []
   const file = relative(PACKAGE, mutant.file)
   const isHome = ({ files }: WorkerSource) => files.some((part) => file.startsWith(part))
-  return Object.entries(WORKERS).find(([, source]) => isHome(source))?.[0] ?? PAGE
+  const homes = Object.entries(WORKERS).filter(([, source]) => isHome(source))
+  return homes.length > 0 ? homes.map(([name]) => name) : [PAGE]
 }
 
-/** The code of a whole runtime, with `mutant` in the one program it is meant for. */
-export async function buildRuntime(mutant?: Mutant): Promise<RuntimePrograms> {
-  const home = homeOf(mutant)
+/**
+ * The code of a whole runtime, with `mutant` in the programs it is meant for. The file `body` stands
+ * in for `browser/worker.ts`, which runs Wasm and blocks in its waits.
+ */
+export async function buildRuntime(body: string, mutant?: Mutant): Promise<RuntimePrograms> {
+  const standIns = [{ file: inPackage("browser/worker.ts"), by: here(body) }]
+  const homes = homesOf(mutant)
   const page = buildProgram<typeof runtimePage>(
     here("runtime-page.ts"),
-    home === PAGE ? mutant : undefined,
+    homes.includes(PAGE) ? mutant : undefined,
     [{ file: inPackage("interrupt/wafflify.ts"), by: here("no-companion.ts") }],
   )
   const workers = Object.entries(WORKERS).map(async ([name, source]) => {
-    const { id, entry, standIns } = source
-    const own = home === name ? mutant : undefined
-    const program = await buildProgram(inPackage(entry), own, standIns)
+    const { id, entry } = source
+    const own = homes.includes(name) ? mutant : undefined
+    const program = await buildProgram(
+      inPackage(entry),
+      own,
+      name === WorkerName.PROGRAM ? standIns : [],
+    )
     return [name, { id, program }] as const
   })
   const built = await Promise.all(workers)

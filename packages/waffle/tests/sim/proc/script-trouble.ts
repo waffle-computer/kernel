@@ -19,14 +19,24 @@ export interface Trouble {
   readonly after: number
 }
 
+const { ENTRY, CODE, SLEEP, RESTORE } = WakeScript
+const { HOLD, FAIL } = ScriptFate
+
 export const troubles: fc.Arbitrary<readonly Trouble[]> = fc.array(
   fc.record({
-    script: fc.constantFrom(...Object.values(WakeScript)),
-    fate: fc.constantFrom(ScriptFate.HOLD, ScriptFate.HOLD, ScriptFate.FAIL),
+    script: fc.constantFrom(ENTRY, CODE, SLEEP, RESTORE),
+    fate: fc.constantFrom(HOLD, HOLD, FAIL),
     after: fc.nat({ max: 1 }),
   }),
   { maxLength: 2, size: "max" },
 )
+
+/** It meets the first wake, and most often keeps the Worker from its very first script. */
+export const wakeTrouble: fc.Arbitrary<Trouble> = fc.record({
+  script: fc.constantFrom(ENTRY, ENTRY, ENTRY, CODE, SLEEP, RESTORE),
+  fate: fc.constantFrom(HOLD, HOLD, FAIL),
+  after: fc.constant(0),
+})
 
 /** Decides what becomes of the scripts of every Worker but the first, which starts the program. */
 export class ScriptTrouble {

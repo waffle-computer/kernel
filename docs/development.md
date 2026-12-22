@@ -68,8 +68,13 @@ same run. The suites live in `packages/waffle/tests/sim/`:
 - `diskfs` drives the disk driver with overlapping changes on a slow, failing disk.
 - `diskfs-host` drives the kernel host through the page client, with every message scheduled. Every
   change, answer and refusal has to fit what the page asked for.
+- `proc-sleep` puts a program to sleep and wakes it while its user types, sends signals, stops it,
+  kills it or closes the runtime, and while the code of a wake is slow or fails to load.
 
-Both check what a crash would leave before and after every disk request that writes.
+The disk suites check what a crash would leave before and after every disk request that writes. The
+process suites run the whole runtime with its real Workers. Only what a program's Worker does with
+Wasm is a model in `tests/sim/proc/`, because a real program blocks its thread to wait. So these
+suites prove nothing about blocking waits, the memory that a wake restores or `browser/worker.ts`.
 
 ```sh
 bun run sim --seeds 0..99 --jobs 2          # search a range of seeds

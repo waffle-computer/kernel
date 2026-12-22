@@ -5,9 +5,6 @@ export const SleepCheck = {
   LINES: "sleep.keeps-its-input-and-memory",
   /** It handles a signal once for each time it was sent, or fewer when they pile up. */
   SIGNALS: "sleep.handles-its-signals",
-  DISPOSAL: "sleep.disposal-succeeds",
-  /** No Worker, port, timer, wait or shared memory outlives the runtime. */
-  CLEAN: "sleep.leaves-nothing-behind",
 } as const
 
 export const SleepWitness = {

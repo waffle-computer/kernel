@@ -18,7 +18,8 @@ import {
   encodeSleepReserve,
   writeSleepFinish,
 } from "../../../proc/owner/continuation/sleep-codec.js"
-import { OwnerRequestLane } from "../../../proc/owner/lane.js"
+import { ownerLaneTurns } from "../../../proc/owner/client-lane.js"
+import type { OwnerRequestLane } from "../../../proc/owner/lane.js"
 import {
   wakeWorkerProcess,
   workerProcessState,
@@ -60,6 +61,12 @@ interface IdleWait {
   readonly idleMs: number
 }
 
+interface WaitOptions {
+  readonly word?: Int32Array
+  /** How long the wait may still take. */
+  readonly left?: () => number
+}
+
 const RETRY = "retry"
 /** The simulated program uses none that it could measure. */
 const NO_CPU_TIME = 0
@@ -73,9 +80,9 @@ type Post = RuntimeWorkerHost["postMessage"]
  */
 export class ProgramImage {
   readonly row
-  private readonly park: Int32Array
+  readonly park: Int32Array
+  readonly fs: VfsRuntimeClient
   private readonly lane: OwnerRequestLane
-  private readonly fs: VfsRuntimeClient
   private readonly stop
   private eligiblePosted = false
 
@@ -86,7 +93,7 @@ export class ProgramImage {
     const { runtimeProcess, processOwner, parkLane } = request
     if (!runtimeProcess || !processOwner || !parkLane) throw new Error("The program has no process")
     this.park = new Int32Array(parkLane, 0, ParkLaneWord.WAIT)
-    this.lane = new OwnerRequestLane(processOwner, processOwner.doorbell, processOwner.kick)
+    this.lane = ownerLaneTurns(processOwner).lane
     this.row = workerProcessState(runtimeProcess)
     this.fs = new VfsRuntimeClient(request.filesystem, this.park)
     this.stop = createJobStopController(
@@ -142,6 +149,10 @@ export class ProgramImage {
       await this.whileStopped()
       if (signalPending(this.row.signals)) throw new Interrupted("A signal ended the wait")
     }
+  }
+
+  get isStopped(): boolean {
+    return this.stop.isStopped()
   }
 
   /** Park for as long as the job is stopped, and tell the owner so. */
@@ -260,19 +271,22 @@ export class ProgramImage {
     if (idle) this.advertise(idle.control, since)
     const left = () => (idle ? since + idle.idleMs - performance.now() : Infinity)
     try {
-      return await this.until(() => {
-        const result = this.lane.result(id)
-        if (result !== undefined) return { result, payload: this.lane.reply(id) }
-        this.checkAlive()
-        if (interruptible && this.stop.isStopped())
-          return this.lane.cancelParked(id) ? RETRY : undefined
-        if (interruptible && signalPending(this.row.signals) && this.lane.cancel(id))
-          throw new Interrupted("A signal ended the wait")
-        const token = idle?.control.requested() ?? 0
-        const tired = idle !== undefined && (token !== 0 || left() <= 0)
-        if (tired && this.lane.cancelParked(id)) throw new Withdrawn(token)
-        return undefined
-      }, left)
+      return await this.until(
+        () => {
+          const result = this.lane.result(id)
+          if (result !== undefined) return { result, payload: this.lane.reply(id) }
+          this.checkAlive()
+          if (interruptible && this.stop.isStopped())
+            return this.lane.cancelParked(id) ? RETRY : undefined
+          if (interruptible && signalPending(this.row.signals) && this.lane.cancel(id))
+            throw new Interrupted("A signal ended the wait")
+          const token = idle?.control.requested() ?? 0
+          const tired = idle !== undefined && (token !== 0 || left() <= 0)
+          if (tired && this.lane.cancelParked(id)) throw new Withdrawn(token)
+          return undefined
+        },
+        { left },
+      )
     } finally {
       idle?.control.disarm()
     }
@@ -285,16 +299,19 @@ export class ProgramImage {
     this.post({ type: WorkerMessageType.SLEEP_ELIGIBLE })
   }
 
-  /** Ask `ready` whenever the image's park word moves, until it answers. */
-  private async until<T>(ready: () => T | undefined, left = () => Infinity): Promise<T> {
+  /** Ask `ready` whenever `word` moves, until it answers. That is the image's park word. */
+  async until<T>(
+    ready: () => T | undefined,
+    { word = this.park, left = () => Infinity }: WaitOptions = {},
+  ): Promise<T> {
     for (;;) {
-      const sequence = Atomics.load(this.park, ParkLaneWord.PARK)
+      const sequence = Atomics.load(word, 0)
       const answer = ready()
       if (answer !== undefined) return answer
       const remaining = left()
       // A wait that could not be withdrawn has an answer on its way.
       const timeout = remaining > 0 && remaining < Infinity ? remaining : undefined
-      await Atomics.waitAsync(this.park, ParkLaneWord.PARK, sequence, timeout).value
+      await Atomics.waitAsync(word, 0, sequence, timeout).value
     }
   }
 }

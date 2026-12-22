@@ -13,5 +13,6 @@ export {
   type Program,
   type StandIn,
 } from "../../../../tools/waffle-sim/program.ts"
+export { WorldProperty } from "../../../../tools/waffle-sim/properties.ts"
 export { fc, type Suite } from "../../../../tools/waffle-sim/suite.ts"
 export type { World } from "../../../../tools/waffle-sim/world.ts"
