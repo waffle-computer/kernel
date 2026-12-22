@@ -27,15 +27,21 @@ const CASES: readonly (readonly [Kind, number, number])[] = (["load", "store"] a
   [kind, BEYOND, LAST_CALL], [kind, HIGH, LAST_CALL], [kind, 10 * STEP - STEP, 10], [kind, 0, LAST_CALL],
 ] as const)
 const flag = (text: string): readonly string[] => [`--js-flags=${text}`]
+const CACHE = "/work/cache/ms-playwright"
 const BUILDS: readonly (readonly [string, string, readonly string[]])[] = [
-  ["as shipped", ENGINES.chromium, []],
-  ["checks in code", ENGINES.chromium, flag("--wasm-enforce-bounds-checks")],
-  ["trap handler off", ENGINES.chromium, ["--disable-features=WebAssemblyTrapHandler"]],
-  ["one compiler", ENGINES.chromium, flag("--no-liftoff")],
-  ["older", OLDER_CHROMIUM, []],
+  ["headless shell", ENGINES.chromium, []],
+  ["headless shell, checks in code", ENGINES.chromium, flag("--wasm-enforce-bounds-checks")],
+  ["headless shell, trap handler off", ENGINES.chromium, ["--disable-features=WebAssemblyTrapHandler"]],
+  ["headless shell, V8's own signal handler", ENGINES.chromium, ["--disable-in-process-stack-traces"]],
+  ["headless shell, older", OLDER_CHROMIUM, []],
+  ["whole browser, older", `${CACHE}/chromium-1255/chrome-linux64/chrome`, ["--headless=new"]],
 ]
 const playwright = await import(PLAYWRIGHT)
 for (const [name, executablePath, args] of BUILDS) {
+  if (!(await Bun.file(executablePath).exists())) {
+    console.log(name, "| not installed")
+    continue
+  }
   const browser = await playwright.chromium.launch({ executablePath, args: Array.from(args) })
   for (const [kind, at, calls] of CASES) {
     const page = await browser.newPage()
