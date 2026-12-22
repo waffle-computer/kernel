@@ -4,7 +4,7 @@ import type { Tab } from "./tab.ts"
 import type { TabsSite } from "./tabs-site.ts"
 
 /**
- * Two defects of presence that this suite found. Each function here allows for exactly one of them.
+ * Defects that these suites found. Each function here allows for exactly one of them.
  * Delete it with its use once the defect is fixed.
  */
 

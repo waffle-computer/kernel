@@ -1,9 +1,10 @@
-import { PresenceRole } from "../../../../vfs/ownership/presence.ts"
 import { StorageChange } from "../../../../vfs/ownership/page-lifecycle.ts"
+import { VfsErrorCode } from "../../../../vfs/shared/error-code.ts"
 import { StorageRules } from "../../opfs/storage-rules.ts"
 import type * as ioProgram from "../../opfs/io-program.ts"
 import type * as kernelProgram from "../../opfs/kernel-worker-program.ts"
 import {
+  Engine,
   StorageCall,
   TICKS_PER_MS,
   type Actor,
@@ -15,6 +16,7 @@ import {
 import type { PageSetup } from "../page-program.ts"
 import type { Tab } from "../tab.ts"
 import { TabsSite, type SiteOptions, type TabPrograms } from "../tabs-site.ts"
+import { WORKSPACE_LOCK } from "../presence-rules.ts"
 import { Journal } from "./journal.ts"
 import type * as storageProgram from "./storage-page-program.ts"
 
@@ -34,6 +36,8 @@ export const SharedStorageWitness = {
   SUPERSEDED: "tabs-storage.superseded-while-hidden",
   /** A page saved while it was parked, and the entry was kept once it came back. */
   HELD_SAVE: "tabs-storage.save-waited-for-the-page",
+  /** A page lost track of its kernel, and another could use the workspace once its tab was closed. */
+  RECOVERED: "tabs-storage.usable-once-a-lost-page-is-closed",
 } as const
 
 export interface StoragePrograms {
@@ -47,6 +51,12 @@ type StoragePage = typeof storageProgram
 /** How long after a Worker is gone the browser frees each file it held. */
 const UNLOCK_MS = [0, 5, 900]
 const SAVE_MS = 30_000
+/** What a page says that cannot tell any more whether a Worker of it is gone. */
+const UNPROVEN = "exit is unproven"
+/** How long the user looks at a tab that lost its workspace before closing it. */
+const GIVE_UP_MS = 3_000
+/** How often the user looks. No more tabs than this are ever open. */
+const GIVE_UPS = 6
 
 /** What the site's files go through. The site hears of it, but only once it is there. */
 class FileWatch implements StorageWatch {
@@ -69,6 +79,13 @@ export class StorageSite extends TabsSite {
   private readonly superseded = new Set<Tab>()
   /** The kernel each page had when it let go of its files. */
   private readonly parked = new Map<Tab, Actor | undefined>()
+  /** How often each page has let go of its files. */
+  private readonly parks = new Map<Tab, number>()
+
+  /** The Workers that ran in each page when WebKit suspended it. */
+  private readonly cutOff = new Map<Tab, readonly Actor[]>()
+  /** The user closed a tab that kept the workspace and could not use it. */
+  private recovers = false
 
   constructor(
     world: World,
@@ -100,6 +117,56 @@ export class StorageSite extends TabsSite {
     const writer = this.browser.pageOf(step.client)
     for (const tab of this.live)
       if ((tab.page as Actor) !== writer && tab.kernel) this.superseded.add(tab)
+  }
+
+  protected override froze(tab: Tab): void {
+    if (this.options.engine !== Engine.WEBKIT) return
+    this.cutOff.set(tab, this.workersOf(tab))
+  }
+
+  private workersOf(tab: Tab): readonly Actor[] {
+    return this.browser.workersOf(tab.page as Actor).filter((worker) => worker.alive)
+  }
+
+  /**
+   * WebKit takes every lock from a page that it suspends, and so the ones that prove that its Workers
+   * run. The page can never tell again whether those are gone. It gives its filesystem up and lets
+   * them be, and one may keep the workspace until the user closes the tab.
+   */
+  private lostTrackOf(tab: Tab): readonly Actor[] {
+    return this.cutOff.get(tab)?.filter((worker) => worker.alive) ?? []
+  }
+
+  /** Every Worker the page still has is one it lost track of. */
+  override mayKeepWorkers(tab: Tab): boolean {
+    return this.lostTrackOf(tab).length === this.workersOf(tab).length
+  }
+
+  protected override endsWith(tab: Tab, error: Error | undefined): boolean {
+    if (!error) return false
+    if (this.lostTrackOf(tab).length > 0 && error.message.includes(UNPROVEN)) return true
+    // A clear between two steps of one open: in Chromium nobody can use the site's files after it.
+    const isBroken = this.browser.origin.opfs.originBroken
+    return isBroken && (error as { code?: unknown }).code === VfsErrorCode.StorageRestartRequired
+  }
+
+  /**
+   * Now and then the user closes each tab that keeps the workspace and cannot use it. The next one
+   * like that may have waited for the workspace all along, and gets it only then.
+   */
+  override calmDown(): void {
+    super.calmDown()
+    for (let look = 1; look <= GIVE_UPS; look += 1)
+      this.world.schedule("give up", look * GIVE_UP_MS * TICKS_PER_MS, () => this.closeStranded())
+  }
+
+  private closeStranded(): void {
+    for (const tab of this.live) {
+      const keeper = this.browser.holderOf(WORKSPACE_LOCK, tab.page.name)
+      if (tab.leads || !this.lostTrackOf(tab).some(({ name }) => name === keeper)) continue
+      this.recovers = true
+      this.close(tab)
+    }
   }
 
   override clearSiteData(): void {
@@ -137,7 +204,10 @@ export class StorageSite extends TabsSite {
   }
 
   protected override storageChanged(tab: Tab, change: StorageChange): void {
-    if (change === StorageChange.Parked) this.parked.set(tab, tab.kernel?.actor)
+    if (change === StorageChange.Parked) {
+      this.parked.set(tab, tab.kernel?.actor)
+      this.parks.set(tab, (this.parks.get(tab) ?? 0) + 1)
+    }
     if (change === StorageChange.Ended && this.superseded.has(tab) && this.parked.has(tab))
       this.world.sometimes(SharedStorageWitness.SUPERSEDED)
     if (change !== StorageChange.Resumed) return
@@ -176,7 +246,8 @@ export class StorageSite extends TabsSite {
   /** The page of `tab` saves the next entry. Whether the filesystem promised to keep it. */
   async save(tab: Tab): Promise<boolean> {
     const entry = this.journal.next()
-    const wasParked = tab.state.role === PresenceRole.Parked
+    const wasParked = this.parked.has(tab)
+    const before = this.parks.get(tab)
     let isPromised = false
     await this.tryIn(tab, "save", (program) =>
       program.save(entry, () => {
@@ -184,7 +255,8 @@ export class StorageSite extends TabsSite {
         if (!tab.outdated) this.journal.promised(entry)
       }),
     )
-    if (isPromised && wasParked) this.world.sometimes(SharedStorageWitness.HELD_SAVE)
+    const waited = wasParked || this.parks.get(tab) !== before
+    if (isPromised && waited) this.world.sometimes(SharedStorageWitness.HELD_SAVE)
     return isPromised
   }
 
@@ -208,5 +280,6 @@ export class StorageSite extends TabsSite {
     const isDone = await this.world.within("use the workspace", SAVE_MS, work())
     const cause = "the page that leads cannot use its workspace"
     this.world.always(SharedStorageRule.WORKS, isDone, cause, leader.describe())
+    if (isDone && this.recovers) this.world.sometimes(SharedStorageWitness.RECOVERED)
   }
 }

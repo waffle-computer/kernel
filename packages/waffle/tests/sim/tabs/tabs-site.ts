@@ -76,7 +76,7 @@ export class TabsSite {
   constructor(
     protected readonly world: World,
     private readonly programs: TabPrograms,
-    private readonly options: SiteOptions,
+    protected readonly options: SiteOptions,
   ) {
     this.browser = new Browser(world, {
       ...options.browser,
@@ -195,6 +195,7 @@ export class TabsSite {
       tab.suspend()
       this.rules.unheard(tab)
       this.browser.freeze(tab.page as Actor)
+      this.froze(tab)
     })
   }
 
@@ -336,6 +337,19 @@ export class TabsSite {
     }
   }
 
+  /** The browser suspended the page of `tab`, and its Workers. */
+  protected froze(_tab: Tab): void {}
+
+  /** Whether the presence of `tab` may end with `error` here. */
+  protected endsWith(_tab: Tab, _error: Error | undefined): boolean {
+    return false
+  }
+
+  /** Whether the page of `tab` may leave Workers behind when it left. */
+  mayKeepWorkers(_tab: Tab): boolean {
+    return false
+  }
+
   /** The runtime of `tab` parked, resumed or ended its storage. */
   protected storageChanged(_tab: Tab, _change: StorageChange): void {}
 
@@ -350,7 +364,8 @@ export class TabsSite {
   private changed(tab: Tab, state: PresenceState): void {
     tab.changed(state)
     this.world.note({ tab: tab.page.name, role: state.role, wait: state.wait })
-    if (state.role === PresenceRole.Ended) this.rules.ended(tab, state, this.tabs)
+    if (state.role !== PresenceRole.Ended) return
+    this.rules.ended(tab, state, this.tabs, this.endsWith(tab, state.error))
   }
 
   protected one(stream: string, values: readonly number[]): number {

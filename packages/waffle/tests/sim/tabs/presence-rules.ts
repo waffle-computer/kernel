@@ -55,9 +55,9 @@ export class PresenceRules {
     this.clearedAt = this.world.now
   }
 
-  /** `tab` was suspended or busy. A page that opened meanwhile could not hear it. */
+  /** `tab` was suspended or busy. If it has a runtime, a page that opened meanwhile could not know. */
   unheard(tab: Tab): void {
-    if (tab.outdated) this.wipeExplained = true
+    if (tab.outdated && tab.kernel?.actor.alive) this.wipeExplained = true
   }
 
   /** `tab` says in `localStorage` that it led. After a clear that is the new pages' mark. */
@@ -118,13 +118,15 @@ export class PresenceRules {
     )
   }
 
-  ended(tab: Tab, { error }: PresenceState, tabs: readonly Tab[]): void {
+  /** `isExpected` if the suite itself knows why the presence of `tab` ends. */
+  ended(tab: Tab, { error }: PresenceState, tabs: readonly Tab[], isExpected: boolean): void {
     if (!error) {
       const cause = "presence ended by itself, without an error"
       this.world.always(PresenceRule.ENDS_EXPLAINED, tab.left, cause, tab.describe())
       return
     }
     const explained =
+      isExpected ||
       tab.outdated ||
       tab.kernelCrashed ||
       tab.refused >= REFUSALS ||

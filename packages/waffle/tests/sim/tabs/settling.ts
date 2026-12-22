@@ -106,10 +106,11 @@ export async function leaveAll(world: World, site: TabsSite): Promise<void> {
 function checkGone(world: World, site: TabsSite, tab: Tab): void {
   const page = tab.page as Parameters<typeof site.browser.holding>[0]
   const { ports, timers } = world.resources(page)
+  const keepsWorkers = site.mayKeepWorkers(tab)
   const kept = [
     site.browser.holding(page) && "a lock",
-    site.browser.workersOf(page).some((worker) => worker.alive) && "a Worker",
-    ports > 0 && "a port",
+    !keepsWorkers && site.browser.workersOf(page).some((worker) => worker.alive) && "a Worker",
+    !keepsWorkers && ports > 0 && "a port",
     timers > 0 && "a timer",
   ].filter(Boolean)
   const cause = `a page that left still has ${kept.join(", ")}`
