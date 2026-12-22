@@ -21,6 +21,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs"
 import { join, relative, resolve } from "node:path"
 import ts from "typescript-api"
+import { unwrap } from "../../scripts/packed-source/syntax.ts"
 import { packageRoots, reachableFiles, type ParsedContentCache } from "./graph.ts"
 import { globPattern, packageRoot, productionFiles, type OperationSet } from "./map.ts"
 import { runtimeImportHandlers } from "./runtime-imports.ts"
@@ -56,18 +57,6 @@ function locationOf(file: ts.SourceFile, node: ts.Node): string {
 function walkTs(node: ts.Node, visit: (node: ts.Node) => void): void {
   visit(node)
   ts.forEachChild(node, (child) => walkTs(child, visit))
-}
-
-function unwrapExpr(expr: ts.Expression): ts.Expression {
-  let current = expr
-  while (
-    ts.isParenthesizedExpression(current) ||
-    ts.isAsExpression(current) ||
-    ts.isSatisfiesExpression(current) ||
-    ts.isNonNullExpression(current)
-  )
-    current = current.expression
-  return current
 }
 
 function matchingPaths(globs: readonly string[], paths: readonly string[]): string[] {
@@ -169,7 +158,7 @@ function resolveMemberDecls(
 
 function declaredOpcodes(decl: ts.VariableDeclaration): string[] {
   if (!decl.initializer) return []
-  const init = unwrapExpr(decl.initializer)
+  const init = unwrap(decl.initializer)
   if (!ts.isObjectLiteralExpression(init)) return []
   const names: string[] = []
   for (const prop of init.properties)
@@ -200,7 +189,7 @@ function collectDispatcherCases(
 ): void {
   walkTs(body, (inner) => {
     if (!ts.isCaseClause(inner)) return
-    const name = isOpcodeAccess(unwrapExpr(inner.expression), setName, opcodeSymbol, checker)
+    const name = isOpcodeAccess(unwrap(inner.expression), setName, opcodeSymbol, checker)
     if (name) sites.push({ name, at: locationOf(file, inner) })
   })
 }
@@ -241,7 +230,7 @@ function opcodeArgsFromExpr(
   checker: ts.TypeChecker,
   seen: Set<ts.Symbol>,
 ): string[] {
-  const node = unwrapExpr(expr)
+  const node = unwrap(expr)
   const direct = isOpcodeAccess(node, setName, opcodeSymbol, checker)
   if (direct) return [direct]
   if (ts.isConditionalExpression(node))
@@ -318,7 +307,7 @@ function forwardedOpcodeParam(
     if (slot === undefined) return
     const arg = node.arguments[slot]
     if (!arg) return
-    const inner = unwrapExpr(arg)
+    const inner = unwrap(arg)
     if (ts.isIdentifier(inner)) matched = params.get(inner.text)
   })
   return matched
@@ -604,7 +593,7 @@ function tableMember(node: ts.Expression): { table: ts.Identifier; key: string }
  * resolves to nothing.
  */
 function stringLiteralText(expr: ts.Expression, checker: ts.TypeChecker): string | undefined {
-  const node = unwrapExpr(expr)
+  const node = unwrap(expr)
   if (ts.isStringLiteralLike(node)) return node.text
   const member = tableMember(node)
   const init = member && topLevelConstInitializer(member.table, checker)
@@ -614,15 +603,15 @@ function stringLiteralText(expr: ts.Expression, checker: ts.TypeChecker): string
       ts.isPropertyAssignment(candidate) && propertyKey(candidate.name) === member?.key,
   )
   if (!property || !ts.isPropertyAssignment(property)) return undefined
-  const value = unwrapExpr(property.initializer)
+  const value = unwrap(property.initializer)
   return ts.isStringLiteralLike(value) ? value.text : undefined
 }
 
 function isVoidReturnExpr(expr: ts.Expression | undefined): boolean {
   if (!expr) return true
-  const node = unwrapExpr(expr)
+  const node = unwrap(expr)
   if (ts.isIdentifier(node) && node.text === "undefined") return true
-  return ts.isVoidExpression(node) && !ts.isCallExpression(unwrapExpr(node.expression))
+  return ts.isVoidExpression(node) && !ts.isCallExpression(unwrap(node.expression))
 }
 
 function isExitOnlyStatement(stmt: ts.Statement): boolean {
@@ -670,9 +659,9 @@ function isParamTypeAccess(
   paramSymbol: ts.Symbol,
   checker: ts.TypeChecker,
 ): boolean {
-  const node = unwrapExpr(expr)
+  const node = unwrap(expr)
   if (!ts.isPropertyAccessExpression(node) || node.name.text !== "type") return false
-  const target = unwrapExpr(node.expression)
+  const target = unwrap(node.expression)
   return ts.isIdentifier(target) && checker.getSymbolAtLocation(target) === paramSymbol
 }
 
@@ -833,7 +822,7 @@ function guestImports(row: OperationSet): Site[] {
 }
 
 function unwrapFreeze(expr: ts.Expression): ts.Expression {
-  const node = unwrapExpr(expr)
+  const node = unwrap(expr)
   if (
     ts.isCallExpression(node) &&
     ts.isPropertyAccessExpression(node.expression) &&
@@ -842,7 +831,7 @@ function unwrapFreeze(expr: ts.Expression): ts.Expression {
     node.expression.name.text === "freeze" &&
     node.arguments[0]
   )
-    return unwrapExpr(node.arguments[0])
+    return unwrap(node.arguments[0])
   return node
 }
 

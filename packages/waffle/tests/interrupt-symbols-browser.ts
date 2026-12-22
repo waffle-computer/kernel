@@ -14,6 +14,7 @@ import {
   supervisedTrapGuestModule,
   trapGuestModule,
 } from "./fixtures/interrupt-symbols-wasm.js"
+import { TEST_STORE_WAIT_MS } from "./interrupt-admitted-fixture.js"
 import type { SymbolsWorkerRequest, WorkerTrapResult } from "./fixtures/interrupt-symbols-worker.js"
 
 interface SidecarManifestEntry {
@@ -135,7 +136,7 @@ export async function runInterruptSymbolsBrowser(
         firstPutDone.resolve()
       }
     },
-    evict: (source) => backing.evict(source),
+    waitMs: () => TEST_STORE_WAIT_MS,
   }
 
   try {

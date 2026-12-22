@@ -13,7 +13,15 @@ import {
   EPERM,
   ESRCH,
 } from "./errno.ts"
-import { objectFreeze } from "../../proc/intrinsics/core.ts"
+import {
+  ErrorConstructor,
+  isInstance,
+  objectFreeze,
+  rethrowStackExhaustion,
+} from "../../proc/intrinsics/core.ts"
+
+/** Marks a `ProcessError` of any copy of this module that a Worker has loaded. */
+const PROCESS_ERROR = Symbol.for("waffle.process-error")
 
 export class ProcessError extends Error {
   override readonly name: string = "ProcessError"
@@ -21,6 +29,21 @@ export class ProcessError extends Error {
   constructor(errno: number, message: string, options?: ErrorOptions) {
     super(message, options)
     this.errno = errno
+  }
+  get [PROCESS_ERROR](): true {
+    return true
+  }
+}
+/**
+ * Whether `error` is a `ProcessError`, also one of another copy of the class. `waffle()` gives each
+ * device file its own copy, and errors cross between it and the program Worker's main file.
+ */
+export function isProcessError(error: unknown): error is ProcessError {
+  try {
+    return isInstance(error, ErrorConstructor) && PROCESS_ERROR in error
+  } catch (failure) {
+    rethrowStackExhaustion(failure)
+    return false
   }
 }
 /**

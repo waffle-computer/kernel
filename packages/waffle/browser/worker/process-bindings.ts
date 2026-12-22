@@ -2,7 +2,8 @@ import { Wasi, type Stream } from "../../core/index.js"
 import { isThreadedWorkerRequest, type LibcProfileModule } from "./dependencies.js"
 import type { TtyDevices } from "../../core/wasi/constants.js"
 import type { CpuClock } from "../../core/control/cpu-clock.js"
-import { SUCCESS } from "../../core/control/errno.ts"
+import { EAGAIN, SUCCESS } from "../../core/control/errno.ts"
+import { describeFailures } from "../../core/control/error-causes.js"
 import type { ProcessABI } from "../../proc/abi.js"
 import type { VfsRuntimeClient as FilesystemClient } from "../../vfs/runtime-bridge.js"
 import { VfsOwnerLostError } from "../../vfs/shared/owner-lost.js"
@@ -77,6 +78,8 @@ import type {
 } from "../worker.js"
 import type { RuntimeProcessIdentity } from "../process-context.js"
 import type { AudioGuest } from "../audio/guest.js"
+import type { RestoreSource, RuntimeWorkerMessage } from "./contracts.js"
+import { shareRealmState, type RealmState } from "./realm-state.js"
 import type { MediaGuest } from "../media/guest.js"
 import type { WorkerForkController, workerImportProfile } from "./fork-controller.js"
 import { parkWorkerSleep, type GroupAttachment } from "./job-stop.js"
@@ -509,6 +512,38 @@ export function captureWorkerLaunch<R extends RuntimeWorkerRequest>(
 }
 
 /**
+ * Reports a fork child that fails before its restore begins, such as on code it could not load.
+ * The page then undoes the child and the parent's fork returns at once, not at the restore
+ * deadline. A restore that has begun reports its own failure.
+ */
+export function restoreRefusal(
+  source: RestoreSource | undefined,
+  postToHost: (message: RuntimeWorkerMessage) => void,
+) {
+  let begun = false
+  return {
+    begin(): void {
+      begun = true
+    },
+    refuse(error: unknown): void {
+      if (!source || begun) return
+      postToHost({
+        type: WorkerMessageType.RESTORE_FAILED,
+        id: source.snapshot.id,
+        errno: EAGAIN,
+        message: describeFailures([error]),
+        marked: false,
+      })
+    },
+  }
+}
+
+const deviceFiles = {
+  audio: () => import("../audio/audio-guest.js"),
+  media: () => import("../media/media-guest.js"),
+}
+
+/**
  * The launch owns each port until its adapter takes over. A secondary thread only drops its
  * own ports, even when startup fails with other threads already using the shared devices.
  */
@@ -517,10 +552,14 @@ export class WorkerDevices {
   private media?: MediaGuest
   private pendingAudio: RuntimeWorkerRequest["audio"]
   private pendingMedia: RuntimeWorkerRequest["media"]
+  private readonly shared: (() => void)[] = []
   readonly hasAudio: boolean
   readonly hasMedia: boolean
 
-  constructor(req: RuntimeWorkerRequest) {
+  constructor(
+    req: Pick<RuntimeWorkerRequest, "audio" | "media">,
+    private readonly files: typeof deviceFiles = deviceFiles,
+  ) {
     this.pendingAudio = req.audio
     this.pendingMedia = req.media
     this.hasAudio = req.audio !== undefined
@@ -551,15 +590,29 @@ export class WorkerDevices {
       signalDispatcher: () => dispatcher?.dispatchPendingSignals(),
     }
     if (this.hasAudio || imports.audio) {
-      const { prepareAudio } = await import("../audio/prepare-audio.js")
+      const { prepareAudio, realmState } = await this.files.audio()
+      this.share(realmState)
       this.audio = prepareAudio(this.pendingAudio, memory, live, signals)
       this.pendingAudio = undefined
     }
     if (this.hasMedia || imports.media) {
-      const { prepareMedia } = await import("../media/prepare-media.js")
+      const { prepareMedia, realmState } = await this.files.media()
+      this.share(realmState)
       this.media = prepareMedia(this.pendingMedia, memory, live, signals)
       this.pendingMedia = undefined
     }
+  }
+
+  /** Give a loaded device file the state of this Worker for as long as the image lasts. */
+  share(copy: RealmState): void {
+    arrayAppend(this.shared, shareRealmState(copy))
+  }
+
+  /** The image has ended. This Worker can go on to run another one. */
+  end(): void {
+    for (let index = 0; index < this.shared.length; index++) this.shared[index]!()
+    this.shared.length = 0
+    this.closeUnbound()
   }
 
   closeUnbound(): void {
