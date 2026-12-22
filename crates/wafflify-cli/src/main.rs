@@ -17,6 +17,8 @@
 //!   and allows a body that was already over it before instrumentation. `--receipt <out.json>`
 //!   also writes the prepared program's receipt (S4 §8.4); it takes the production interval,
 //!   policy, levers, split and outline thresholds and compact-capture limit only.
+//! - `wafflify validate <in.wasm>... --json` checks finished modules against the proposals
+//!   Wafflify admits, and fails on the first that is not valid. It runs none of the passes.
 //! - `wafflify abi --json` prints the fork continuation ABI constants.
 
 // `stats_json` is one `json!` literal with more fields than the default limit expands.
@@ -31,6 +33,7 @@ use wafflify::{
     TransformStats,
 };
 use wafflify_cli::{check_cutoff, receipt_json};
+use wasmparser::Validator;
 
 const USAGE: &str = "usage:
   wafflify report <in.wasm> --json [--leaf <module.name | function>]
@@ -41,6 +44,7 @@ const USAGE: &str = "usage:
     [--profile ordinary|supervised-thread] [--interval <n>] [--policy countdown|entry]
     [--no-record-helpers] [--split-copies-above <bytes>] [--outline-above <bytes>]
     [--compact-captures-up-to <bytes>] [--allow-over-cutoff]
+  wafflify validate <in.wasm>... --json
   wafflify abi --json";
 
 struct ReportArgs {
@@ -68,6 +72,7 @@ enum Command {
     Report(ReportArgs),
     Transform(TransformArgs),
     Process(ProcessArgs),
+    Validate(Vec<String>),
     Abi,
 }
 
@@ -195,6 +200,18 @@ fn parse_module(
     })
 }
 
+fn parse_validate(rest: &[String]) -> Result<Command, String> {
+    let (flags, inputs): (Vec<_>, Vec<_>) =
+        rest.iter().cloned().partition(|arg| arg.starts_with("--"));
+    if flags != ["--json"] {
+        return Err("validate takes input modules and --json".into());
+    }
+    if inputs.is_empty() {
+        return Err("validate needs an input module".into());
+    }
+    Ok(Command::Validate(inputs))
+}
+
 fn parse(args: &[String]) -> Result<Command, String> {
     let (command, rest) = args.split_first().ok_or("missing command")?;
     if command == "transform" {
@@ -202,6 +219,9 @@ fn parse(args: &[String]) -> Result<Command, String> {
     }
     if command == "process" {
         return parse_process(rest);
+    }
+    if command == "validate" {
+        return parse_validate(rest);
     }
     let mut json = false;
     let mut input = None;
@@ -245,6 +265,7 @@ fn main() -> ExitCode {
         Command::Report(args) => report(&args),
         Command::Transform(args) => transform(&args),
         Command::Process(args) => process(&args),
+        Command::Validate(inputs) => validate(&inputs),
     };
     match output {
         Ok(value) => {
@@ -268,6 +289,16 @@ fn read_input(path: &str) -> Result<Vec<u8>, String> {
         ));
     }
     std::fs::read(path).map_err(|error| format!("{path}: {error}"))
+}
+
+/// Shares nothing with the passes but the list of proposals, so a fault in them can't hide here.
+fn validate(inputs: &[String]) -> Result<Value, String> {
+    for input in inputs {
+        Validator::new_with_features(interrupt::FEATURES)
+            .validate_all(&read_input(input)?)
+            .map_err(|error| format!("{input}: {error}"))?;
+    }
+    Ok(json!({ "valid": inputs.len() }))
 }
 
 fn report(args: &ReportArgs) -> Result<Value, String> {

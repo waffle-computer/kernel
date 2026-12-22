@@ -57,8 +57,9 @@ them regardless.
       message. The program's `fork` fails with `EIO`, and nothing of the companion is kept.
     - Browsers accept proposals that Wafflify does not admit, so a browser that compiles a companion
       does not show that it uses only admitted ones. The preparation build still checks what it writes
-      against exactly those. CI builds thousands of companions with the page's own `wafflify.wasm`
-      and requires the bytes that the preparation build returns for the same programs.
+      against exactly those, as its last step. CI builds thousands of companions with the page's own
+      `wafflify.wasm`. The native tool validates each one on its own, and the preparation build has to
+      return the same bytes for the same program.
   - The preparation build uses the default release profile. The companion build uses one codegen unit,
     which makes it smaller and was no slower in Chromium, Firefox or WebKit. Settings that take
     another 18 KB or more off it, such as fat LTO or optimizing for size, made the first fork of git

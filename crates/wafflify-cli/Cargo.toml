@@ -18,8 +18,8 @@ test = true
 [dependencies]
 wafflify = { path = "../wafflify" }
 serde_json = { workspace = true }
+wasmparser = { workspace = true }
 sha2 = { workspace = true }
 
 [dev-dependencies]
-wasmparser = { workspace = true }
 wat = { workspace = true }

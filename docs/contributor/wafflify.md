@@ -78,8 +78,14 @@ Each build checks something different:
 A bug in Wafflify that produces an invalid companion therefore reaches a page as
 a `CompanionRefusedError` that carries the browser's message. A browser also accepts
 proposals that Wafflify refuses, so CI looks for those. It builds companions with the
-`wafflify.wasm` that pages load and compares each one with the preparation build's.
-To run the comparison:
+`wafflify.wasm` that pages load and checks each one in two ways:
+
+- `wafflify validate` runs `wasmparser` on the finished companion with only the proposals
+  Wafflify admits. It shares no code with the passes, so it also finds a fault that both
+  builds have.
+- The preparation build has to return the same bytes, and to refuse the same programs.
+
+To run the check:
 
 ```sh
 mkdir /tmp/inputs
@@ -89,8 +95,9 @@ bun tools/wafflify-companions.ts programs
 ```
 
 The first command records every program that the crate's tests build a companion for.
-The second builds each of them whole, cut short and with changed bytes. The third does
-the same for the released dash, Bash and git.
+The second builds each of them whole, cut short and with changed bytes, and fails when
+too few of the whole ones get a companion. The third does the same for the released
+dash, Bash and git.
 
 `node packages/waffle/scripts/build-wafflify.ts` builds both into
 `packages/waffle/interrupt`, with one codegen unit for `wafflify.wasm`. To

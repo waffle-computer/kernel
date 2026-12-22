@@ -1715,11 +1715,12 @@ test("program-smoke runs for SDK, runtime and live smoke inputs", () => {
   const liveSmoke = programSmokeSteps.find((step) => step.run === "bun run smoke:programs")
   expect(liveSmoke).toBeDefined()
   const companions = "bun tools/wafflify-companions.ts programs"
-  expect(programSmokeSteps.some((step) => step.run === companions)).toBe(true)
+  const companionStep = programSmokeSteps.findIndex((step) => step.run === companions)
   const sdkTests = programSmokeSteps.find((step) => step.run === "bun run test:program-sdk")
   expect(sdkTests).toBeDefined()
   const cli = programSmokeSteps.findIndex((step) => step.uses === "./.github/actions/wafflify-cli")
   expect(cli).toBeGreaterThan(0)
+  expect(companionStep).toBeGreaterThan(cli)
   expect(programSmokeSteps.indexOf(record(check))).toBeGreaterThan(cli)
   expect(programSmokeSteps.indexOf(record(sdkTests))).toBeGreaterThan(cli)
 
@@ -1783,7 +1784,10 @@ test("tool and script test suites have disjoint, complete CI homes", () => {
   expect(sdkStep).toBeDefined()
   const programSdkTests = extractTestFiles(String(rootScripts["test:program-sdk"]))
   const wafflifyTests = extractStepTestFiles(wafflifySteps)
-  expect(wafflifyTests).toEqual(["tools/wafflify-wasm.test.ts"])
+  expect(wafflifyTests).toEqual([
+    "tools/wafflify-wasm.test.ts",
+    "tools/wafflify-companions.test.ts",
+  ])
 
   const rustSdkRuns = rustSdkSteps.map((step) => stringField(step.run)).join("\n")
   expect(rustSdkRuns).toContain("bun run test:rust-sdk")
@@ -1848,7 +1852,9 @@ test("wafflify checks both targets and compares the shared module with the nativ
     "packages/waffle/prepare.ts",
     "packages/waffle/tests/wafflify.test.ts",
     "tools/wafflify-wasm.test.ts",
+    "tools/wafflify-companion-check.ts",
     "tools/wafflify-companions.ts",
+    "tools/wafflify-companions.test.ts",
     "tools/wafflify-fork-fixture.ts",
     "tools/program-wafflify.ts",
     "crates/Cargo.toml",
@@ -1905,13 +1911,13 @@ test("wafflify checks both targets and compares the shared module with the nativ
   ])
     expect(commands).toContain(command)
   expect(commands).not.toMatch(/cargo (?:rustc|build)\b/)
-  const parityCommand =
-    'WAFFLIFY_EXECUTABLE="$PWD/crates/target/debug/wafflify" bun test tools/wafflify-wasm.test.ts'
+  const tool = 'WAFFLIFY_EXECUTABLE="$PWD/crates/target/debug/wafflify"'
+  const parityCommand = `${tool} bun test tools/wafflify-wasm.test.ts tools/wafflify-companions.test.ts`
   expect(commands.indexOf(parityCommand)).toBeGreaterThan(commands.indexOf("cargo test"))
   // The crate's tests record the programs, and the page's module builds their companions again.
   const inputs = "wafflify-companion-inputs"
   expect(record(cargoStep?.env).WAFFLIFY_COMPANION_INPUTS).toBe(`\${{ runner.temp }}/${inputs}`)
-  const companions = `bun tools/wafflify-companions.ts tests "$RUNNER_TEMP/${inputs}"`
+  const companions = `${tool} bun tools/wafflify-companions.ts tests "$RUNNER_TEMP/${inputs}"`
   expect(commands.indexOf(companions)).toBeGreaterThan(commands.indexOf("cargo test"))
   // The runtime consumers do not build Wafflify Wasm.
   for (const [label, steps] of [
