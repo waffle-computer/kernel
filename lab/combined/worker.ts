@@ -6,7 +6,7 @@ import { CASES } from "../home/cases.ts"
 import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
 import { auditFiles } from "./audit.ts"
 import { versionOf } from "./core/version.ts"
-import { DASH, ENV, type ExitStatus, type Result, run, sh } from "./driver.ts"
+import { DASH, ENV, type ExitStatus, type Launch, type Result, run, sh } from "./driver.ts"
 import { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
 import { Condemned, Kernel } from "./kernel/kernel.ts"
@@ -75,11 +75,11 @@ async function start({ memory, at, image, number, lockName, options, known, wait
 }
 
 /** Run `dash` with these arguments, and show what it prints as it comes. */
-async function stream(id: number, args: readonly string[], cwd: string): Promise<{ status: number; err: string }> {
+async function stream(id: number, args: readonly string[], cwd: string, env: Readonly<Record<string, string>> = {}): Promise<{ status: number; err: string }> {
   const text = new TextDecoder()
   let err = ""
   const exit = await run(host, {
-    argv: [DASH].concat(args), env: ENV, cwd,
+    argv: [DASH].concat(args), env: { ...ENV, ...env }, cwd,
     stdout: (bytes) => post({ id, text: text.decode(bytes, { stream: true }) }),
     stderr: (bytes) => void (err += new TextDecoder().decode(bytes)),
   })
@@ -92,7 +92,8 @@ export interface LoopTime {
   readonly batches: readonly number[]
 }
 const ops = {
-  sh: (script: string) => sh(host, script),
+  /** `more` can be another shell, directory or environment. */
+  sh: (script: string, more?: Partial<Launch>) => sh(host, script, more),
   preload: (names: readonly string[]) => Promise.all(names.map((name) => host.preload(name))),
   /** Run scripts and compare what they print. Without any, the usual ones. */
   async check(scripts: typeof CASES = CASES) {
@@ -145,7 +146,7 @@ export type WorkerOps = typeof ops
 
 async function serve(id: number, op: string, args: readonly unknown[]): Promise<void> {
   try {
-    const value = op === "stream" ? await stream(id, args[0] as string[], args[1] as string) : await (ops[op as keyof WorkerOps] as (...args: unknown[]) => Promise<unknown>)(...args)
+    const value = op === "stream" ? await stream(id, ...(args as [string[], string, Record<string, string>?])) : await (ops[op as keyof WorkerOps] as (...args: unknown[]) => Promise<unknown>)(...args)
     post({ id, value })
   } catch (error) {
     post({ id, error: `${String(error)}\n${(error as Error).stack ?? ""}\n${diagnostics}` })
