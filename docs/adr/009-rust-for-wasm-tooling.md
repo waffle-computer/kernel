@@ -46,6 +46,8 @@ them regardless.
     runtime's module graph never names it, so no page downloads it.
   - The crate's `prepare` feature adds the second set of entry points. The companion entry point is
     always built, so no feature selection leaves a driver that does nothing.
+  - The companion build uses fat LTO and one codegen unit, which removes 41 KB of its gzip size. The
+    prepare build doesn't shrink with them, so it keeps the default release profile.
 - **Memory.** Unlike the network module (ADR 005), each Wasm build needs a real
   `WebAssembly.Memory` large enough for an input binary and its output. That memory is not shared,
   has a fixed declared maximum, and the page ledger records it at that maximum
@@ -58,8 +60,8 @@ them regardless.
     builds or runs it.
   - Shared CI artifacts builds both Wasm drivers once on an exact cache miss. One input hash and one
     checksum file cover the pair. Each package preparation job verifies the same four files before
-    installation. The path-filtered Rust
-    job checks both targets and compares the prepare build with the native CLI built by its tests.
+    installation. The path-filtered Rust job checks both targets and compares the prepare build with
+    the native CLI built by its tests.
     Release restores and verifies the exact cache entry before packaging.
 - **TypeScript stays at the edges.** The loader for the Wasm build, the prepared-hash check, the
   host imports and the process runner stay TypeScript.

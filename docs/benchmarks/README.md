@@ -164,11 +164,11 @@ A Wasm `catch_all` around the overflow caught it in none of the four engines, wh
 was to Wasm or to a JavaScript import. It caught an ordinary JavaScript error in all four. Firefox
 also let it catch an overflow that a JavaScript `catch` or `finally` had handled and passed on:
 
-| Engine      | Error                                           |
-| ----------- | ----------------------------------------------- |
-| Bun, WebKit | `RangeError`: Maximum call stack size exceeded. |
-| Chromium    | `RangeError`: Maximum call stack size exceeded  |
-| Firefox     | `InternalError`: too much recursion             |
+| Engine        | Error                                            |
+| ------------- | ------------------------------------------------ |
+| Bun, WebKit   | `RangeError`: Maximum call stack size exceeded.  |
+| Chromium      | `RangeError`: Maximum call stack size exceeded   |
+| Firefox       | `InternalError`: too much recursion              |
 
 ## Large modules
 
