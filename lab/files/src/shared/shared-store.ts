@@ -11,6 +11,8 @@ const TORN = -100_000
 const COLD = -100_001
 /** How often a write that finds no free page asks the disk for some. */
 const ROOM_TRIES = 6
+/** A change needs at most three cold pages. When they do not come together, unsaved pages leave them no room. */
+const COLD_TRIES = 8
 const LOOP_MAX = 40
 const TRIES_BEFORE_LOCK = 64
 const load = Atomics.load
@@ -748,18 +750,24 @@ export class SharedStore implements Store {
     if (ino === 0) return -Errno.BADF
     const r = this.inode(ino)
     if (this.w[r + I.MODE]! >>> 16 === FileType.DIR) return -Errno.ISDIR
+    // The whole range is read again after each fetch, so that it shows one state of the file. That needs all its pages
+    // in memory at once. When they push each other out, the read goes on from where it was, page by page.
+    let kept = 0
+    let furthest = -1
     for (;;) {
-      this.cold = -1
-      const n = this.consistent(r + I.SEQ, () => this.copyOut(ino, into, position))
-      if (this.cold < 0) return n
+      const n = this.consistent(r + I.SEQ, () => this.copyOut(ino, kept === 0 ? into : into.subarray(kept), position + kept))
+      if (this.cold < 0) return kept + n
+      if (this.cold <= furthest) kept += n
+      furthest = Math.max(furthest, this.cold)
       const errno = this.fetch(ino, Math.ceil((position + into.length) / PAGE) - this.cold)
       if (errno < 0) return errno
     }
   }
-  /** First page a read found on disk only, or -1. */
+  /** First page a read or a change found on disk only, or -1. */
   private cold = -1
 
   private copyOut(ino: number, into: Uint8Array, position: number): number {
+    this.cold = -1
     const size = this.readFloat(this.inode(ino) + I.SIZE)
     const length = Math.min(into.length, size - position)
     if (length <= 0) return 0
@@ -771,7 +779,7 @@ export class SharedStore implements Store {
       const page = slot === 0 ? 0 : this.w[slot]!
       if (page < 0) {
         this.cold = index
-        return 0
+        return done
       }
       // One copy for as many pages as lie next to each other.
       let span = PAGE - (at % PAGE)
@@ -816,14 +824,19 @@ export class SharedStore implements Store {
    */
   private withRoom(ino: number, change: () => number): number {
     let tries = 0
+    let fetched = 0
     for (;;) {
       const result = change()
-      if (result === COLD) {
+      if (result === COLD && fetched < COLD_TRIES) {
+        fetched++
         const errno = this.fetch(ino, 1)
         if (errno < 0) return errno
         continue
       }
-      if (result !== -Errno.NOSPC || !this.durable || ++tries > ROOM_TRIES) return result
+      const crowded = result === COLD || (result === -Errno.NOSPC && this.durable)
+      if (!crowded) return result
+      if (++tries > ROOM_TRIES) return -Errno.NOSPC
+      fetched = 0
       const errno = this.onSync()
       if (errno < 0) return errno
     }
