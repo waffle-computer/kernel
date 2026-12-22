@@ -1,6 +1,7 @@
 /**
  * Keep the instances of programs that have ended, so that the next run needs no new one. One slot belongs to one running
- * program at a time, and only the same program gets it again. Before that it is put back to how a new instance is.
+ * program at a time, and only the same program gets it again. Before that it is put back to how a new instance is, when
+ * its Worker has nothing else to do or at the latest when it is taken.
  */
 import { GLOBAL_PREFIX } from "./prepare.ts"
 import { type Image, PAGE, type Program } from "./program.ts"
@@ -40,6 +41,7 @@ export class Slots {
     if (at < 0) return undefined
     const [image] = this.idle.splice(at, 1) as [Image]
     this.pages -= sizeOf(image)
+    if (image.used) this.putBack(image)
     if (this.fresh) this.check(image, "taken")
     this.counts.reused++
     return image
@@ -47,14 +49,24 @@ export class Slots {
   /** The program in `image` is gone. */
   give(image: Image): void {
     if (this.idle.includes(image) || image.lenders.length > 0) throw new Error(`${image.program.name} is not free`)
-    if (sizeOf(image) > image.program.first.pages + this.most.grown || !putBack(image)) return this.drop()
-    if (this.fresh) this.check(image, "given")
+    const { program, spoiled } = image
+    if (spoiled || !program.again || sizeOf(image) > program.first.pages + this.most.grown) return this.drop()
+    image.used = true
     this.idle.push(image)
     this.pages += sizeOf(image)
     while (this.idle.length > this.most.slots || this.pages > this.most.pages) {
       this.pages -= sizeOf(this.idle.shift()!)
       this.drop()
     }
+  }
+  /** The Worker has nothing else to do. */
+  tidy(): void {
+    for (const image of this.idle) if (image.used) this.putBack(image)
+  }
+  private putBack(image: Image): void {
+    putBack(image)
+    image.used = false
+    if (this.fresh) this.check(image, "put back")
   }
   private drop(): void {
     this.counts.dropped++
@@ -82,10 +94,8 @@ export class Slots {
 
 const sizeOf = ({ place }: Image): number => place.guest.bytes.length / PAGE
 
-/** False for an instance that has to go. */
-function putBack({ exports, place: { guest }, program: { first, again }, resetCopies, spoiled }: Image): boolean {
+function putBack({ exports, place: { guest }, program: { first }, resetCopies }: Image): void {
   const all = guest.bytes.length
-  if (spoiled || !again) return false
   const used = exports.__waffle_reset() * PAGE
   resetCopies?.()
   exports.__waffle_clear(0, first.from)
@@ -93,7 +103,6 @@ function putBack({ exports, place: { guest }, program: { first, again }, resetCo
   exports.__waffle_clear(first.from + first.bytes.length, used)
   // A program that keeps to its size left nothing here.
   if (all > used) exports.__waffle_clear(used, all)
-  return true
 }
 
 /** The first byte or global that is not as in an instance that never ran. */

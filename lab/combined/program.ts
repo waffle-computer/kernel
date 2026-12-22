@@ -96,6 +96,8 @@ export interface Image {
   resetCopies: (() => void) | undefined
   /** Its program was cut off or broke down, so nobody else gets it. */
   spoiled: boolean
+  /** Its program has ended, and what it left is still there. */
+  used: boolean
 }
 
 /** Notes which engine call this Worker is in, because WebKit does not always come back from them. */
@@ -164,7 +166,7 @@ export function instantiate(program: Program, place: Place, entrance: Entrance |
   const exports = instance.exports as unknown as Exports
   place.guest.bind(exports.memory)
   if (program.fork) program.stackTop ||= exports.__wafflify_get_i32!(program.fork.stackPointer) >>> 0
-  return { program, place, exports, start: entrance ? entrance.start(exports._start) : exports._start, lenders: [], forkable: false, resetCopies: undefined, spoiled: false }
+  return { program, place, exports, start: entrance ? entrance.start(exports._start) : exports._start, lenders: [], forkable: false, resetCopies: undefined, spoiled: false, used: false }
 }
 
 /** Fork copies of a program's functions live in a second module, made only when it first forks. */

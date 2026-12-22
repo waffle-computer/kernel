@@ -37,6 +37,8 @@ export class SuspendHost extends Host {
   private yielded = 0
   /** Programs that are running or could run. */
   private active = 0
+  /** It will look whether there is time to put instances back. */
+  private tidying = false
   private turnStart = performance.now()
   private timerTurn = performance.now()
   private readonly turns = new MessageChannel()
@@ -143,6 +145,12 @@ export class SuspendHost extends Host {
     if (--this.active > 0) return
     this.kernel.setIdle(true)
     this.listener.lookSoon()
+    if (this.tidying) return
+    this.tidying = true
+    setTimeout(() => {
+      this.tidying = false
+      if (this.active === 0) this.slots.tidy()
+    }, 0)
   }
   private resumed(): void {
     if (++this.active > 1) return

@@ -279,7 +279,7 @@ export abstract class Host implements Lifecycle {
     const overflow = error instanceof RangeError || (error as Error)?.name === "InternalError"
     return overflow ? signaled(Signal.SEGV) : exited(FAULT_STATUS)
   }
-  /** The process is over and its memory is free. Now its parent may learn it, and start the next one. */
+  /** The process is over and its instance is free. Now its parent may learn it, and start the next one. */
   protected finish(p: Task): void {
     this.tasks.delete(p.slot)
     this.kernel.setLoad(this.tasks.size)

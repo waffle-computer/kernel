@@ -79,6 +79,7 @@ async function itself(): Promise<void> {
   const program = await host.programFor("clear")
   const image = slots.take(program)!
   slots.give(image)
+  slots.tidy()
   image.place.guest.bytes[4242] = 1
   slots.take(program)
   expect("a changed byte is found", slots.counts.wrong.length === 1 && slots.counts.wrong[0]!.includes("at address 4240"), slots.counts)
