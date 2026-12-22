@@ -447,13 +447,55 @@ static int grow(void) {
   return 0;
 }
 
+#define BLOCK 64
+#define AT_WORK_MS 500
+static atomic_int open_now;
+static void *writes_on(void *argument) {
+  atomic_fetch_add(&ready, 1);
+  while (!atomic_load(&stop)) write(atomic_load(&open_now), "X", 1);
+  return NULL;
+}
+// Writes files, and counts those with a byte in them that it did not write.
+static int counts_foreign(void) {
+  int foreign = 0;
+  double end = now(CLOCK_MONOTONIC) + AT_WORK_MS;
+  while (now(CLOCK_MONOTONIC) < end) {
+    char bytes[BLOCK], back[BLOCK + 1];
+    int fd = open("/tmp/closes-other", O_CREAT | O_TRUNC | O_RDWR, 0600);
+    memset(bytes, 'v', BLOCK);
+    write(fd, bytes, BLOCK);
+    foreign += pread(fd, back, sizeof back, 0) != BLOCK || memcmp(bytes, back, BLOCK);
+    close(fd);
+  }
+  return foreign > 255 ? 255 : foreign;
+}
+// A thread closes a file while another one writes to it. Nothing of that may reach a file of another process.
+static int closes(void) {
+  int status;
+  pid_t child = fork();
+  if (child == 0) _exit(counts_foreign());
+  atomic_store(&open_now, -1);
+  pthread_t writer = begin(writes_on, NULL);
+  await(1);
+  while (waitpid(child, &status, WNOHANG) == 0) {
+    int fd = open("/tmp/closes-own", O_CREAT | O_RDWR, 0600);
+    atomic_store(&open_now, fd);
+    for (volatile int i = 0; i < 200; i++) {}
+    close(fd);
+  }
+  atomic_store(&stop, 1);
+  pthread_join(writer, NULL);
+  printf("%d files with foreign bytes\n", WEXITSTATUS(status));
+  return 0;
+}
+
 static const struct {
   const char *name;
   int (*run)(void);
 } cases[] = {
   {"join", join}, {"mutex", mutex}, {"late", late}, {"leave", leave}, {"leave-first", leave_first}, {"replace", replace},
   {"first-leaves", first_leaves}, {"wait-for-kill", wait_for_kill}, {"process-signal", process_signal}, {"pending-signal", pending_signal},
-  {"thread-signal", thread_signal}, {"signal-in-wait", signal_in_wait}, {"fork-exec", fork_exec}, {"fork-twice", fork_twice}, {"fork-together", fork_together}, {"masked-poll", masked_poll}, {"cpu", cpu}, {"limit", limit}, {"grow", grow},
+  {"thread-signal", thread_signal}, {"signal-in-wait", signal_in_wait}, {"fork-exec", fork_exec}, {"fork-twice", fork_twice}, {"fork-together", fork_together}, {"masked-poll", masked_poll}, {"cpu", cpu}, {"limit", limit}, {"grow", grow}, {"closes", closes},
 };
 int main(int argc, char **argv) {
   const char *name = argc > 1 ? argv[1] : "";

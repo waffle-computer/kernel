@@ -50,6 +50,8 @@ export class Task {
   ticket = 0
   /** Its process has or had more than one thread. */
   threaded = false
+  /** The open file that its call uses, or -1. The tables know it too, as `P.Uses`. */
+  uses = -1
   /** What a second or later thread began with. A child that it forks has it too. */
   entry: ThreadEntry | undefined
   /** How long it has run, in milliseconds, and since when it runs now. */
