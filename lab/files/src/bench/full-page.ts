@@ -4,8 +4,7 @@ import { type FullOrder, FullTask } from "./full-worker.ts"
 
 /**
  * What the program sees when the browser really has no room. `arg.isDiskFull` tells which kind: false when the quota
- * ends, which the file's growth shows, true when the disk below is full, which only a write shows. The runner then
- * makes room on the disk when `makeRoom` is called.
+ * ends, true when the disk below is full. The runner makes room there when `makeRoom` is called.
  */
 const AT = layoutOf({ inodes: 4096, dentries: 8192, handles: 32, pages: 2048 })
 const NAME = "full"
@@ -49,16 +48,17 @@ async function open(refusals: Set<string>): Promise<Session> {
   const estimate = await navigator.storage.estimate()
   const filled = await first.run<{ made: number; errno: number; syncs: number[]; mkdir: number; wrong: number[] }>({ task: FullTask.FILL })
   const { made } = filled
-  if (isDiskFull) await makeRoom()
-  // Without help from outside, a program can only delete.
-  const removed = isDiskFull ? 0 : made >> 1
+  // Chromium and Firefox refuse to let the file grow, so all that was accepted is saved. WebKit finds out when it writes.
+  const wroteTooLate = isDiskFull && filled.syncs[0] !== 0
+  // What could not be saved needs room from outside. Otherwise a program can delete. Chromium and Firefox would not see
+  // room from outside at once either: they set the quota from what was free earlier.
+  if (wroteTooLate) await makeRoom()
+  const removed = wroteTooLate ? 0 : made >> 1
   const after = await first.run<{ unlinks: number; put: number; sync: number; wrong: number[] }>({ task: FullTask.AFTER, made, removed })
   first.stop()
   const second = await open(refusals)
   const again = await second.run<{ wrong: number[] }>({ task: FullTask.VERIFY, made, removed })
   second.stop()
-  // Chromium and Firefox refuse to let the file grow, so all that was accepted is saved. WebKit finds out when it writes.
-  const wroteTooLate = isDiskFull && filled.syncs[0] !== 0
   const checks = {
     refusedAWrite: made > 0 && filled.errno === -Errno.NOSPC && filled.mkdir === -Errno.NOSPC,
     syncSaidTheTruth: filled.syncs.every((errno) => errno === (wroteTooLate ? -Errno.NOSPC : 0)),
