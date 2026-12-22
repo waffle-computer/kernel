@@ -1,10 +1,15 @@
 import { afterEach, expect, test } from "bun:test"
 import { SharedFilesystem } from "../browser/shared-fs.js"
-import { attachWakeLane, detachSleepContext } from "../browser/shared-fs-sleep.js"
-import { IdentityCounter } from "../core/shared-fs-cells.js"
+import {
+  attachWakeLane,
+  detachSleepContext,
+  type DormantFilesystemIdentity,
+} from "../browser/shared-fs-sleep.js"
+import { ESRCH } from "../core/control/errno.js"
 import { Errno } from "../vfs/errno.js"
 import { isVfsIdentityRevoked, type VfsIdentity } from "../vfs/runtime-bridge.js"
 import { VfsGuestClient } from "../vfs/transport/guest-client.js"
+import { IdentityCounter } from "../vfs/transport/lane-layout.js"
 
 /** Two lanes this far apart once shared one entry in a table of ended programs. */
 const FORMER_OWNER_SLOTS = 4_095
@@ -37,6 +42,14 @@ function meetNext(identity: VfsIdentity): void {
 
 function ownRevocation(identity: VfsIdentity): SharedArrayBuffer {
   return identity.revocations.at(-1)!
+}
+
+/** How a wake was refused. Bun's `rejects` never sees the reply of a real kernel Worker. */
+function refusal(dormant: DormantFilesystemIdentity, wakeEpoch: number): Promise<unknown> {
+  return attachWakeLane(dormant, wakeEpoch).then(
+    () => undefined,
+    (error: unknown) => error,
+  )
 }
 
 test("sleep ends only the program's old lane, and a woken program has a lane and revocation of its own", async () => {
@@ -88,7 +101,7 @@ test("a program that ended while asleep cannot wake", async () => {
   const dormant = await detachSleepContext(program, true)
   await fs.exitSpawned(program.contextKey)
   for (const wakeEpoch of [1, 2]) {
-    await expect(attachWakeLane(dormant, wakeEpoch)).rejects.toMatchObject({ errno: Errno.ESRCH })
+    expect(await refusal(dormant, wakeEpoch)).toMatchObject({ errno: ESRCH })
   }
   expect(isVfsIdentityRevoked(program)).toBe(true)
   expect(fs.hasPrimaryLanes).toBe(false)
@@ -100,9 +113,7 @@ test("a program whose filesystem was revoked while it slept cannot wake", async 
   const dormant = await detachSleepContext(program, true)
   await fs.dispose()
   for (const wakeEpoch of [1, 2]) {
-    await expect(attachWakeLane(dormant, wakeEpoch)).rejects.toMatchObject({
-      errno: Errno.ECANCELED,
-    })
+    expect(await refusal(dormant, wakeEpoch)).toMatchObject({ errno: Errno.ECANCELED })
   }
   expect(fs.hasPrimaryLanes).toBe(false)
 })
