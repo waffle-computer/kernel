@@ -1,4 +1,5 @@
 import { BLOCK, type Calls, ChildEvent, DirEntry, type ExecRequest, FdStat, GONE, type PollEntry, SignalInfo, Stat, type StringBlock } from "./calls.ts"
+import { isOld, readOld } from "../threads/old-exec.ts"
 import { readExec, readSpawn } from "./exec-request.ts"
 import { type BlockingImport, NO_DEADLINE, type Placement, Restart, type Seat, type SystemCall } from "./placement.ts"
 import { LEAVE } from "./trap.ts"
@@ -328,7 +329,8 @@ export function makeImports<P>(
   /** Read the request when the call is first made. Later calls find it on the seat. */
   function starting<R extends ExecRequest>(read: (guest: Guest, ptr: number, len: number) => R | number, call: (proc: P, request: R) => number): SystemCall {
     return (ptr, len) => {
-      const request = (seat.request as R | undefined) ?? read(guest, ptr >>> 0, len >>> 0)
+      const from = isOld(len >>> 0) ? (readOld as unknown as typeof read) : read
+      const request = (seat.request as R | undefined) ?? from(guest, ptr >>> 0, len >>> 0)
       if (typeof request === "number") return request
       const result = call(seat.proc, request)
       seat.request = result === BLOCK ? request : undefined

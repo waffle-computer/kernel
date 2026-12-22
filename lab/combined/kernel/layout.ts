@@ -14,6 +14,10 @@ export const MAX_FILES = 1024
 export const MAX_PIPES = 64
 export const MAX_BLOCKS = 96
 export const MAX_TERMINALS = 16
+/** Shared Wasm memories for programs with threads. An engine may never give one back, so they are used again. */
+export const MAX_MEMORIES = 32
+/** Threads of one process beside its first. */
+export const MAX_THREADS = 32
 export const JOURNAL_WORDS = 512
 export const NONE = -1
 
@@ -75,8 +79,54 @@ export enum P {
   /** Soft and hard limit of descriptors. Zero stands for `MAX_FDS`. */
   FileLimit = 28,
   FileLimitHard = 29,
-  Fds = 32,
-  WORDS = 32 + MAX_FDS,
+  /**
+   * The row of its process, which is the row itself for a process's first thread. A thread has a row of its own for
+   * what it waits for, its signal mask and the signals sent to it alone. All else is in the row of its process.
+   */
+  Home = 30,
+  /** Its number inside its process, `MAIN_THREAD` or higher. */
+  Thread = 31,
+  /** The next thread of the process, as a row number plus one. The list begins in the row of the process. */
+  NextThread = 32,
+  /** For a process: how many threads it has beside the first, and the highest number it gave one. */
+  Threads = 33,
+  LastThread = 34,
+  /** Signals for the whole process, which wait for a thread that takes them. Used once it has a second thread. */
+  Shared = 35,
+  /** How the process ends when its threads have left, plus one, and whether the first one has left. */
+  Exit = 36,
+  FirstLeft = 37,
+  /** The `Job` that the process goes on with instead of ending: another program. */
+  After = 38,
+  /** Its shared memory, as a row number plus one. */
+  Memory = 39,
+  /** What a thread waits for in that memory: a `Futex`, the address, and when it came. */
+  Futex = 40,
+  FutexAt = 41,
+  FutexTurn = 42,
+  /** For a process: how many of its threads wait that way, and how often one began to. */
+  Waiters = 43,
+  Turns = 44,
+  /** For a process: its threads may not go on, because one is copying its memory. */
+  Still = 45,
+  /** The thread runs code of its program. Kept only for a process with several. */
+  Active = 46,
+  /** How long its program has run, in units of 0.01 ms, and for a process the same of its threads that have left. */
+  Cpu = 47,
+  CpuPast = 48,
+  Fds = 52,
+  WORDS = 52 + MAX_FDS,
+}
+/** The number of a process's first thread. */
+export const MAIN_THREAD = 1
+/** In `P.Kill`, above all signals: the thread has to go, because its process ends or runs another program. */
+export const LEAVING = 0x100
+/** The status of a thread that ended by itself. Its process goes on. */
+export const THREAD_OVER = -1
+export enum Futex {
+  None = 0,
+  Waiting = 1,
+  Woken = 2,
 }
 export enum ProcState {
   Free = 0,
@@ -90,6 +140,8 @@ export enum Job {
   Exec = 1,
   /** Continue a captured image from the memory in `JobBlock`, with `JobValue` as fork's result. */
   Resume = 2,
+  /** Start a thread with the argument `JobValue`, in the memory `JobFrom`. */
+  Thread = 3,
 }
 
 /** An open file description. */
@@ -173,6 +225,24 @@ export enum W {
   Doing = 10,
   WORDS = 16,
 }
+/** A shared memory. */
+export enum M {
+  State = 0,
+  /** How much of it the program has, in pages. The memory itself may be larger. */
+  Pages = 1,
+  Maximum = 2,
+  /** The Workers that have it, one bit each. */
+  Known = 3,
+  /** Workers that were told to stop and may still write into it, one bit each. */
+  Lost = 5,
+  WORDS = 8,
+}
+export enum MemoryState {
+  None = 0,
+  Free = 1,
+  Used = 2,
+}
+
 /** Where a Worker is, for a report about one that never comes back. Only the engine calls that can take long. */
 export enum Doing {
   Other = 0,
@@ -197,7 +267,8 @@ export const WORKER_BASE = PIPE_BASE + MAX_PIPES * I.WORDS
 export const BLOCK_BASE = WORKER_BASE + MAX_WORKERS * W.WORDS
 export const JOURNAL_BASE = BLOCK_BASE + MAX_BLOCKS
 export const TERMINAL_BASE = JOURNAL_BASE + OWNERS * JOURNAL_WORDS
-const TABLE_WORDS = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
+export const MEMORY_BASE = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
+const TABLE_WORDS = MEMORY_BASE + MAX_MEMORIES * M.WORDS
 export const DATA_BASE = Math.ceil((TABLE_WORDS * WORD_BYTES) / BLOCK_BYTES) * BLOCK_BYTES
 export const KERNEL_BYTES = DATA_BASE + MAX_BLOCKS * BLOCK_BYTES
 

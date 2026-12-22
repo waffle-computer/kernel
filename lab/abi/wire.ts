@@ -94,26 +94,49 @@ export enum ChildCode {
 }
 
 /** Guest linear memory. Growing detaches the buffer, which shows as a zero-length view. */
+/** Where the size of a shared memory is written, in pages. It changes after the memory itself has grown. */
+export interface SharedSize {
+  readonly words: Int32Array
+  readonly at: number
+}
+const PAGE = 65536
+
 export class Guest {
   memory!: WebAssembly.Memory
   private u8 = new Uint8Array(0)
   private dv = new DataView(new ArrayBuffer(0))
+  private i32 = new Int32Array(0)
+  private size: SharedSize | undefined
+  private seen = 0
 
-  bind(memory: WebAssembly.Memory): void {
+  /** Growing detaches the buffer of a private memory. The one of a shared memory stays as it is, so `size` tells. */
+  bind(memory: WebAssembly.Memory, size?: SharedSize): void {
     this.memory = memory
+    this.size = size
     this.refresh()
   }
   private refresh(): void {
+    if (this.size) this.seen = Atomics.load(this.size.words, this.size.at)
+    // An engine may not have told this Worker yet that another one has made the memory larger.
+    if (this.memory.buffer.byteLength < this.seen * PAGE) this.memory.grow(0)
     this.u8 = new Uint8Array(this.memory.buffer)
     this.dv = new DataView(this.memory.buffer)
+    this.i32 = new Int32Array(this.memory.buffer)
+  }
+  private get stale(): boolean {
+    return this.u8.length === 0 || (this.size !== undefined && this.size.words[this.size.at] !== this.seen)
   }
   get bytes(): Uint8Array<ArrayBufferLike> {
-    if (this.u8.length === 0) this.refresh()
+    if (this.stale) this.refresh()
     return this.u8
   }
   get view(): DataView {
-    if (this.u8.length === 0) this.refresh()
+    if (this.stale) this.refresh()
     return this.dv
+  }
+  get words(): Int32Array<ArrayBufferLike> {
+    if (this.stale) this.refresh()
+    return this.i32
   }
   /** Whether `length` bytes at `ptr` are inside the memory. Both are unsigned already. */
   holds(ptr: number, length: number): boolean {

@@ -6,6 +6,7 @@ import { BLOCK, GONE } from "../abi/calls.ts"
 import { type GuestImport, makeImports } from "../abi/imports.ts"
 import { type BlockingImport, type Placement, Restart, type Seat } from "../abi/placement.ts"
 import { EFAULT, EINTR, type Guest, Whence, writeByteString, writeU64 } from "../abi/wire.ts"
+import { threadImports } from "../threads/imports.ts"
 import type { CombinedCalls } from "./calls.ts"
 import { PIPE_BUF } from "./kernel/layout.ts"
 import type { Task } from "./task.ts"
@@ -127,6 +128,7 @@ export function makeGuestImports(
   const waits = (arity: number, call: BlockingImport["call"], restart: Restart, interrupted: BlockingImport["call"]): BlockingImport => ({ arity, call, restart, interrupted })
   const never = (): number => EINTR
   const own: Readonly<Record<string, () => WebAssembly.ImportValue>> = {
+    ...threadImports(seat, guest, calls, placement),
     "wasi_snapshot_preview1.fd_write": () => placement.blocking(seat, waits(4, write, Restart.SYS, (_fd, _iovs, _count, out) => (seat.progress > 0 ? endWrite(out) : EINTR))),
     "wasi_snapshot_preview1.fd_sync": () => placement.blocking(seat, waits(1, (fd) => code(calls.fsync(seat.proc, fd)), Restart.NOINTR, never)),
     "wasi_snapshot_preview1.fd_datasync": () => placement.blocking(seat, waits(1, (fd) => code(calls.fsync(seat.proc, fd)), Restart.NOINTR, never)),

@@ -24,29 +24,36 @@ function signed(value: number): number[] {
 }
 const section = (id: number, body: readonly number[]): number[] => [id, body.length].concat(body)
 
-function gateModule(arity: number): WebAssembly.Module {
-  const params = Array.from({ length: arity }, () => I32)
-  const args = params.flatMap((_, i) => [LOCAL_GET, i])
+const I64 = 0x7e
+const F64 = 0x7c
+const F64_CONVERT_I64_S = 0xb9
+/** One letter per argument: an i32, an i64 as a `bigint`, or an i64 that JavaScript gets as a plain number. */
+const VALUE: Readonly<Record<string, number>> = { i: I32, I: I64, N: I64 }
+
+function gateModule(signature: string): WebAssembly.Module {
+  const arity = signature.length
+  const params = Array.from(signature, (type) => VALUE[type]!)
+  const passed = Array.from(signature, (type) => (type === "N" ? F64 : VALUE[type]!))
+  const args = Array.from(signature).flatMap((type, i) => (type === "N" ? [LOCAL_GET, i, F64_CONVERT_I64_S] : [LOCAL_GET, i]))
   const code = [1, 1, I32].concat(
     args, [CALL, PLAIN, LOCAL_TEE, arity, 0x41], signed(SLOW), [0x47, 0x04, 0x40, LOCAL_GET, arity, 0x0f, 0x0b], args, [CALL, SUSPENDING, 0x0b],
   )
   return new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
-    section(1, [1, 0x60, arity].concat(params, [1, I32])),
-    section(2, [2, 1, 0x67, 1, 0x70, 0, 0, 1, 0x67, 1, 0x73, 0, 0]),
+    section(1, [2, 0x60, arity].concat(params, [1, I32, 0x60, arity], passed, [1, I32])),
+    section(2, [2, 1, 0x67, 1, 0x70, 0, 1, 1, 0x67, 1, 0x73, 0, 1]),
     section(3, [1, 0]),
     section(7, [1, 1, 0x66, 0, 2]),
     section(10, [1, code.length].concat(code)),
   )))
 }
-const modules: (WebAssembly.Module | undefined)[] = []
+const modules = new Map<string, WebAssembly.Module>()
 
-export function gate(arity: number, plain: WebAssembly.ImportValue, suspending: WebAssembly.ImportValue): WebAssembly.ImportValue {
-  const module = (modules[arity] ??= gateModule(arity))
+export function gate(signature: string, plain: WebAssembly.ImportValue, suspending: WebAssembly.ImportValue): WebAssembly.ImportValue {
+  let module = modules.get(signature)
+  if (!module) modules.set(signature, (module = gateModule(signature)))
   return new WebAssembly.Instance(module, { g: { p: plain, s: suspending } }).exports.f as WebAssembly.ImportValue
 }
 
-const I64 = 0x7e
-const VALUE: Readonly<Record<string, number>> = { i: I32, I: I64 }
 const GIVE_WAY = 1
 
 /**
@@ -80,25 +87,39 @@ export function meter(signature: string, plain: WebAssembly.ImportValue, giveWay
 
 const FUNCREF = 0x70
 const CALL_INDIRECT = 0x11
-/** What an entrance calls: a program's `_start`, and its signal dispatcher. */
+/** What an entrance calls: a program's `_start`, its signal dispatcher, and a thread that begins or goes on after a fork. */
 export interface EntranceExports {
   readonly slot: WebAssembly.Table
   start(): void
   dispatch(): number
+  thread(number: number, argument: number): void
+  again(arena: number, number: number, argument: number): void
 }
 /**
- * Two Wasm functions that call whatever is in a table's only slot. They are made `promising` once, because
+ * Wasm functions that call whatever is in a table's only slot. They are made `promising` once, because
  * Firefox takes about 0.2 ms to do that and would otherwise do it for every program.
  */
 export function entrance(): EntranceExports {
-  const through = (type: number): number[] => [7, 0, 0x41, 0, CALL_INDIRECT, type, 0, 0x0b]
+  const through = (type: number, args: readonly number[] = []): number[] => [7 + args.length, 0].concat(args, [0x41, 0, CALL_INDIRECT, type, 0, 0x0b])
   const module = new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
-    section(1, [2, 0x60, 0, 0, 0x60, 0, 1, I32]),
-    section(3, [2, 0, 1]),
+    section(1, [4, 0x60, 0, 0, 0x60, 0, 1, I32, 0x60, 2, I32, I32, 0, 0x60, 3, I32, I32, I32, 0]),
+    section(3, [4, 0, 1, 2, 3]),
     section(4, [1, FUNCREF, 0, 1]),
-    section(7, [3, 1, 0x74, 1, 0, 1, 0x73, 0, 0, 1, 0x64, 0, 1]),
-    section(10, [2].concat(through(0), through(1))),
+    section(7, [5, 1, 0x74, 1, 0, 1, 0x73, 0, 0, 1, 0x64, 0, 1, 1, 0x68, 0, 2, 1, 0x61, 0, 3]),
+    section(10, [4].concat(through(0), through(1), through(2, [LOCAL_GET, 0, LOCAL_GET, 1]), through(3, [LOCAL_GET, 0, LOCAL_GET, 1, LOCAL_GET, 2]))),
   )))
-  const { t, s, d } = new WebAssembly.Instance(module).exports as unknown as { t: WebAssembly.Table; s(): void; d(): number }
-  return { slot: t, start: s, dispatch: d }
+  const { t, s, d, h, a } = new WebAssembly.Instance(module).exports as unknown as { t: WebAssembly.Table; s: EntranceExports["start"]; d: EntranceExports["dispatch"]; h: EntranceExports["thread"]; a: EntranceExports["again"] }
+  return { slot: t, start: s, dispatch: d, thread: h, again: a }
+}
+
+/** A module that only passes functions on, so that they can be put into a table: with no, one and three i32 arguments. */
+const PASS = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
+  section(1, [3, 0x60, 0, 1, I32, 0x60, 1, I32, 1, I32, 0x60, 3, I32, I32, I32, 1, I32]),
+  section(2, [3, 1, 0x67, 1, 0x61, 0, 0, 1, 0x67, 1, 0x62, 0, 1, 1, 0x67, 1, 0x63, 0, 2]),
+  section(7, [3, 1, 0x61, 0, 0, 1, 0x62, 0, 1, 1, 0x63, 0, 2]),
+))
+let pass: WebAssembly.Module | undefined
+export function forTable(none: () => number, one: (a: number) => number, three: (a: number, b: number, c: number) => number): readonly WebAssembly.ExportValue[] {
+  const { a, b, c } = new WebAssembly.Instance((pass ??= new WebAssembly.Module(PASS)), { g: { a: none, b: one, c: three } }).exports
+  return [a!, b!, c!]
 }

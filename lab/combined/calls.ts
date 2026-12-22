@@ -71,6 +71,8 @@ export interface Lifecycle {
   exec(p: Task, request: ExecRequest): number
   spawn(p: Task, request: SpawnRequest): number
   forkReserve(p: Task): number
+  spawnThread(p: Task, argument: number): number
+  cpuTime(p: Task, all: boolean): number
   /** Whether the program has had its turn. */
   tick(p: Task): number
   readonly meteredCalls: number
@@ -141,12 +143,12 @@ export class CombinedCalls implements Calls<Task> {
   }
 
   private cwd(p: Task): number {
-    return this.files.inoOf(this.kernel.fileWord(this.kernel.proc(p.slot, P.Cwd) - 1, F.Object))
+    return this.files.inoOf(this.kernel.fileWord(this.kernel.proc(p.home, P.Cwd) - 1, F.Object))
   }
   private base(p: Task, dirfd: number, path: string): number {
     if (path.charCodeAt(0) === 47) return ROOT_INO
     if (dirfd === AT_CWD) return this.cwd(p)
-    const word = this.kernel.fdWord(p.slot, dirfd)
+    const word = this.kernel.fdWord(p.home, dirfd)
     if (!word) return -EBADF
     const file = (word & FD_FILE) - 1
     if (!isStored(this.kernel.fileWord(file, F.Kind))) return -ENOTDIR
@@ -165,7 +167,7 @@ export class CombinedCalls implements Calls<Task> {
     return 0
   }
   chdir(p: Task, path: string): number {
-    return this.enter(p.slot, this.cwd(p), path)
+    return this.enter(p.home, this.cwd(p), path)
   }
   getcwd(p: Task): string | number {
     return this.files.pathOf(this.cwd(p))
@@ -176,14 +178,14 @@ export class CombinedCalls implements Calls<Task> {
     if (dir < 0) return dir
     return this.openIn(p, dir, path, follow, oflags, access, fdflags, mode)
   }
-  openIn(p: { readonly slot: number }, dir: number, path: string, follow: boolean, oflags: number, access: number, fdflags: number, mode: number, fdBits = 0): number {
+  openIn(p: { readonly home: number }, dir: number, path: string, follow: boolean, oflags: number, access: number, fdflags: number, mode: number, fdBits = 0): number {
     const { files, kernel } = this
     const row = this.takeRow()
     if (row < 0) return -ENOSPC
     const flags = (oflags & (Open.CREAT | Open.DIRECTORY | Open.EXCL | Open.TRUNC | Open.PATH))
       | (access & Access.READ ? OpenFlag.READ : 0) | (access & Access.WRITE ? OpenFlag.WRITE : 0)
       | (fdflags & FdFlag.APPEND ? OpenFlag.APPEND : 0) | (follow ? 0 : OpenFlag.NOFOLLOW)
-    const handle = files.openFor(row, dir, path, flags, mode & ~kernel.proc(p.slot, P.Umask))
+    const handle = files.openFor(row, dir, path, flags, mode & ~kernel.proc(p.home, P.Umask))
     if (handle < 0) {
       this.keepRow(row)
       return handle
@@ -195,8 +197,8 @@ export class CombinedCalls implements Calls<Task> {
     if (type === FileType.CHAR && aux === Device.TTY && !(oflags & Open.PATH)) {
       files.close(handle)
       this.keepRow(row)
-      const terminal = kernel.proc(p.slot, P.Terminal) - 1
-      return terminal < 0 ? -ENXIO : kernel.openTerminal(p.slot, terminal, fdBitsAll, (fdflags & FILE_FLAGS) | (access << FILE_ACCESS))
+      const terminal = kernel.proc(p.home, P.Terminal) - 1
+      return terminal < 0 ? -ENXIO : kernel.openTerminal(p.home, terminal, fdBitsAll, (fdflags & FILE_FLAGS) | (access << FILE_ACCESS))
     }
     if (type === FileType.FILE && aux > 0 && access & Access.WRITE) {
       const errno = files.materialize(handle, this.image.bytesOf(aux - 1))
@@ -209,7 +211,7 @@ export class CombinedCalls implements Calls<Task> {
     }
     const kind = kindOf(type, aux)
     const bits = (fdflags & FILE_FLAGS) | (access << FILE_ACCESS) | (oflags & Open.PATH ? FILE_PATH_ONLY : 0)
-    const fd = kernel.openFile(p.slot, row, kind, handle, aux, bits, fdBitsAll)
+    const fd = kernel.openFile(p.home, row, kind, handle, aux, bits, fdBitsAll)
     if (fd < 0) {
       files.close(handle)
       this.keepRow(row)
@@ -217,12 +219,12 @@ export class CombinedCalls implements Calls<Task> {
     return fd
   }
   close(p: Task, fd: number): number {
-    return this.kernel.close(p.slot, fd)
+    return this.kernel.close(p.home, fd)
   }
 
   /** The row behind a descriptor that can be used with `access`, or -EBADF. */
   private row(p: Task, fd: number, access: number): number {
-    const file = this.kernel.file(p.slot, fd)
+    const file = this.kernel.file(p.home, fd)
     if (file < 0) return -EBADF
     const flags = this.kernel.fileWord(file, F.Flags)
     if (flags & FILE_PATH_ONLY || !((flags >> FILE_ACCESS) & access)) return -EBADF
@@ -232,7 +234,7 @@ export class CombinedCalls implements Calls<Task> {
     return this.kernel.fileWord(file, F.Refs) > 1
   }
   isPipe(p: Task, fd: number): boolean {
-    const file = this.kernel.file(p.slot, fd)
+    const file = this.kernel.file(p.home, fd)
     return file >= 0 && (this.kernel.fileWord(file, F.Kind) as FileKind) === FileKind.PipeWrite
   }
   read(p: Task, fd: number, into: Uint8Array): number {
@@ -293,12 +295,32 @@ export class CombinedCalls implements Calls<Task> {
     const { kernel } = this
     const n = kernel.writePipe(p.slot, pipe, (kernel.fileWord(file, F.Flags) & FdFlag.NONBLOCK) !== 0, from)
     if (n !== -EPIPE) return n
-    kernel.kill(p.pid, Signal.PIPE)
+    // As on Linux, it is for the thread that wrote.
+    kernel.tell(p.slot, kernel.proc(p.slot, P.Thread), Signal.PIPE)
     return this.gone(p) ? GONE : -EPIPE
+  }
+  /** Read at a place of its own, without moving the position. */
+  readAt(p: Task, fd: number, into: Uint8Array, at: number): number {
+    this.credit -= 1 + into.length / BYTES_PER_CALL
+    const { kernel, files } = this
+    const file = this.row(p, fd, Access.READ)
+    if (file < 0) return file
+    const kind: FileKind = kernel.fileWord(file, F.Kind)
+    if (kind === FileKind.Image) {
+      const bytes = this.image.bytesOf(kernel.fileWord(file, F.Aux) - 1).subarray(at, at + into.length)
+      into.set(bytes)
+      return bytes.length
+    }
+    if (kind === FileKind.Directory) return -EISDIR
+    if (kind !== FileKind.Regular) return -ESPIPE
+    files.waiter = p.slot
+    const n = files.read(kernel.fileWord(file, F.Object), into, at)
+    files.waiter = -1
+    return n
   }
   seek(p: Task, fd: number, offset: number, whence: number): number {
     const { kernel, files } = this
-    const file = kernel.file(p.slot, fd)
+    const file = kernel.file(p.home, fd)
     if (file < 0) return -EBADF
     if (!isStored(kernel.fileWord(file, F.Kind))) return -ESPIPE
     const handle = kernel.fileWord(file, F.Object)
@@ -332,7 +354,7 @@ export class CombinedCalls implements Calls<Task> {
   }
   fstat(p: Task, fd: number, out: Stat): number {
     const { kernel, files } = this
-    const file = kernel.file(p.slot, fd)
+    const file = kernel.file(p.home, fd)
     if (file < 0) return -EBADF
     const kind: FileKind = kernel.fileWord(file, F.Kind)
     const object = kernel.fileWord(file, F.Object)
@@ -360,7 +382,7 @@ export class CombinedCalls implements Calls<Task> {
       return 0
     }
     const { kernel, files } = this
-    const file = kernel.file(p.slot, fd)
+    const file = kernel.file(p.home, fd)
     if (file < 0) return -EBADF
     const kind: FileKind = kernel.fileWord(file, F.Kind)
     const flags = kernel.fileWord(file, F.Flags)
@@ -372,7 +394,7 @@ export class CombinedCalls implements Calls<Task> {
   }
   setFlags(p: Task, fd: number, flags: number): number {
     const { kernel } = this
-    const file = kernel.file(p.slot, fd)
+    const file = kernel.file(p.home, fd)
     if (file < 0) return -EBADF
     if (isStored(kernel.fileWord(file, F.Kind))) this.files.setAppend(kernel.fileWord(file, F.Object), (flags & FdFlag.APPEND) !== 0)
     kernel.setFileWord(file, F.Flags, (kernel.fileWord(file, F.Flags) & ~FILE_FLAGS) | flags)
@@ -384,13 +406,22 @@ export class CombinedCalls implements Calls<Task> {
     return this.files.truncate(this.kernel.fileWord(file, F.Object), size)
   }
   setTimes(p: Task, fd: number, atimeMs: number | undefined, mtimeMs: number | undefined): number {
-    const file = this.kernel.file(p.slot, fd)
+    const file = this.kernel.file(p.home, fd)
     if (file < 0 || !isStored(this.kernel.fileWord(file, F.Kind))) return -EBADF
     return this.files.utimes(this.kernel.fileWord(file, F.Object), atimeMs ?? NaN, mtimeMs ?? NaN)
   }
+  setTimesAt(p: Task, dirfd: number, path: string, follow: boolean, atimeMs: number | undefined, mtimeMs: number | undefined): number {
+    const dir = this.base(p, dirfd, path)
+    if (dir < 0) return dir
+    const handle = this.files.open(dir, path, OpenFlag.PATH | (follow ? 0 : OpenFlag.NOFOLLOW), 0)
+    if (handle < 0) return handle
+    const errno = this.files.utimes(handle, atimeMs ?? NaN, mtimeMs ?? NaN)
+    this.files.close(handle)
+    return errno
+  }
   /** Directory entries after `cookie`, until `sink` is full. */
   list(p: Task, fd: number, cookie: number, sink: DirSink): number {
-    const file = this.kernel.file(p.slot, fd)
+    const file = this.kernel.file(p.home, fd)
     if (file < 0) return -EBADF
     if ((this.kernel.fileWord(file, F.Kind) as FileKind) !== FileKind.Directory) return -ENOTDIR
     return this.files.readdir(this.kernel.fileWord(file, F.Object), cookie, sink)
@@ -408,24 +439,24 @@ export class CombinedCalls implements Calls<Task> {
     return result < 0 ? result : Math.min(count, 1)
   }
   preopen(p: Task, fd: number): string | undefined {
-    return this.kernel.fdWord(p.slot, fd) & FD_PREOPEN ? "/" : undefined
+    return this.kernel.fdWord(p.home, fd) & FD_PREOPEN ? "/" : undefined
   }
   dup(p: Task, fd: number, target: number, exact: boolean, cloexec: boolean): number {
-    return this.kernel.dup(p.slot, fd, target, exact, cloexec)
+    return this.kernel.dup(p.home, fd, target, exact, cloexec)
   }
   cloexec(p: Task, fd: number, mode: number): number {
-    const word = this.kernel.fdWord(p.slot, fd)
+    const word = this.kernel.fdWord(p.home, fd)
     if (!word) return -EBADF
     if (mode === 2) return word & FD_CLOEXEC ? 1 : 0
-    return this.kernel.setCloexec(p.slot, fd, mode === 1)
+    return this.kernel.setCloexec(p.home, fd, mode === 1)
   }
   pipe(p: Task, flags: number): number {
-    const pair = this.kernel.pipe(p.slot, (flags & 1) !== 0)
+    const pair = this.kernel.pipe(p.home, (flags & 1) !== 0)
     return typeof pair === "number" ? pair : pair[0] | (pair[1] << 16)
   }
   ioctl(p: Task, fd: number, request: number, arg: number, view: DataView): number {
     const { kernel } = this
-    const file = kernel.file(p.slot, fd)
+    const file = kernel.file(p.home, fd)
     if (file < 0) return -EBADF
     if ((kernel.fileWord(file, F.Kind) as FileKind) !== FileKind.Terminal) return -ENOTTY
     const terminal = kernel.fileWord(file, F.Object)
@@ -440,7 +471,7 @@ export class CombinedCalls implements Calls<Task> {
         termios.set(new Uint8Array(view.buffer, arg, termios.length))
         return 0
       case Ioctl.TIOCSCTTY:
-        kernel.setProc(p.slot, P.Terminal, terminal + 1)
+        kernel.setProc(p.home, P.Terminal, terminal + 1)
         return 0
       case Ioctl.TIOCGPGRP:
         view.setInt32(arg, kernel.terminalWord(terminal, T.Foreground), true)
@@ -478,7 +509,7 @@ export class CombinedCalls implements Calls<Task> {
     return result
   }
   fsync(p: Task, fd: number): number {
-    const file = this.kernel.file(p.slot, fd)
+    const file = this.kernel.file(p.home, fd)
     if (file < 0) return -EBADF
     return isStored(this.kernel.fileWord(file, F.Kind)) ? this.sync(p) : -EINVAL
   }
@@ -499,7 +530,7 @@ export class CombinedCalls implements Calls<Task> {
   }
   mkdir(p: Task, dirfd: number, path: string, mode: number): number {
     const dir = this.base(p, dirfd, path)
-    return dir < 0 ? dir : this.files.mkdir(dir, path, mode & ~this.kernel.proc(p.slot, P.Umask))
+    return dir < 0 ? dir : this.files.mkdir(dir, path, mode & ~this.kernel.proc(p.home, P.Umask))
   }
   rmdir(p: Task, dirfd: number, path: string): number {
     const dir = this.base(p, dirfd, path)
@@ -534,8 +565,8 @@ export class CombinedCalls implements Calls<Task> {
     return dir < 0 ? dir : this.files.chmod(dir, path, mode & 0o7777)
   }
   umask(p: Task, mask: number): number {
-    const old = this.kernel.proc(p.slot, P.Umask)
-    if (mask !== old) this.kernel.setProc(p.slot, P.Umask, mask)
+    const old = this.kernel.proc(p.home, P.Umask)
+    if (mask !== old) this.kernel.setProc(p.home, P.Umask, mask)
     return old
   }
 
@@ -551,11 +582,11 @@ export class CombinedCalls implements Calls<Task> {
     return p.pid
   }
   ppid(p: Task): number {
-    const parent = this.kernel.proc(p.slot, P.Parent)
+    const parent = this.kernel.proc(p.home, P.Parent)
     return parent < 0 ? 1 : this.kernel.proc(parent, P.Pid)
   }
   private slotOf(p: Task, pid: number): number {
-    return pid === 0 || pid === p.pid ? p.slot : this.kernel.find(pid)
+    return pid === 0 || pid === p.pid ? p.home : this.kernel.find(pid)
   }
   getpgid(p: Task, pid: number): number {
     const slot = this.slotOf(p, pid)
@@ -564,9 +595,16 @@ export class CombinedCalls implements Calls<Task> {
   setpgid(p: Task, pid: number, pgid: number): number {
     if (pgid < 0) return -EINVAL
     const slot = this.slotOf(p, pid)
-    if (slot < 0 || (slot !== p.slot && this.kernel.proc(slot, P.Parent) !== p.slot)) return -71
+    if (slot < 0 || (slot !== p.home && this.kernel.proc(slot, P.Parent) !== p.home)) return -71
     this.kernel.setProc(slot, P.Group, pgid || this.kernel.proc(slot, P.Pid))
     return 0
+  }
+  /** The tables know no sessions, so this only makes a group and lets go of the terminal. */
+  setsid(p: Task): number {
+    if (this.kernel.proc(p.home, P.Group) === p.pid) return -EPERM
+    this.kernel.setProc(p.home, P.Group, p.pid)
+    this.kernel.setProc(p.home, P.Terminal, 0)
+    return p.pid
   }
   kill(p: Task, pid: number, signal: number): number {
     if (signal < 0 || signal > MAX_SIGNAL) return -EINVAL
@@ -576,7 +614,7 @@ export class CombinedCalls implements Calls<Task> {
   }
   killGroup(p: Task, pgid: number, signal: number): number {
     if (signal < 0 || signal > MAX_SIGNAL) return -EINVAL
-    const result = this.kernel.killGroup(pgid || this.kernel.proc(p.slot, P.Group), signal)
+    const result = this.kernel.killGroup(pgid || this.kernel.proc(p.home, P.Group), signal)
     return this.gone(p) ? GONE : result
   }
   exit(p: Task, code: number): number {
@@ -628,7 +666,7 @@ export class CombinedCalls implements Calls<Task> {
         return this.chdir(p, action.path)
       case FileActionKind.FCHDIR: {
         const dir = this.base(p, action.fd, ".")
-        return dir < 0 ? dir : this.enter(p.slot, dir, ".")
+        return dir < 0 ? dir : this.enter(p.home, dir, ".")
       }
     }
   }
@@ -642,7 +680,7 @@ export class CombinedCalls implements Calls<Task> {
   }
   getLimit(p: Task, which: number): readonly [number, number] {
     const { kernel } = this
-    if (which === RLIMIT_NOFILE) return [kernel.proc(p.slot, P.FileLimit) || MAX_FDS, kernel.proc(p.slot, P.FileLimitHard) || MAX_FDS]
+    if (which === RLIMIT_NOFILE) return [kernel.proc(p.home, P.FileLimit) || MAX_FDS, kernel.proc(p.home, P.FileLimitHard) || MAX_FDS]
     if (which === RLIMIT_NPROC) return [MAX_PROCS, MAX_PROCS]
     return p.limits.get(which) ?? UNLIMITED
   }
@@ -653,9 +691,48 @@ export class CombinedCalls implements Calls<Task> {
       p.limits.set(which, [soft, hard])
       return 0
     }
-    this.kernel.setProc(p.slot, P.FileLimit, soft)
-    this.kernel.setProc(p.slot, P.FileLimitHard, hard)
+    this.kernel.setProc(p.home, P.FileLimit, soft)
+    this.kernel.setProc(p.home, P.FileLimitHard, hard)
     return 0
+  }
+
+  // Threads
+
+  /** Another thread, which begins with `argument`. Answers its number. */
+  spawnThread(p: Task, argument: number): number {
+    return this.lifecycle.spawnThread(p, argument)
+  }
+  /** The number by which other processes would know a thread of this one. */
+  threadId(p: Task, thread = 0): number {
+    const slot = thread === 0 ? p.slot : this.kernel.threadOf(p.slot, thread)
+    return slot < 0 ? -Errno.SRCH : this.kernel.proc(slot, P.Pid)
+  }
+  tell(p: Task, thread: number, signal: number): number {
+    if (signal < 0 || signal > MAX_SIGNAL || thread < 1) return -EINVAL
+    const result = this.kernel.tell(p.slot, thread, signal)
+    return this.gone(p) ? GONE : result
+  }
+  /** The thread runs only the end of libc's own code from now on. */
+  retire(p: Task): number {
+    if (p.slot === p.home || this.gone(p)) return -Errno.SRCH
+    this.kernel.retire(p.slot)
+    return 0
+  }
+  /** Waits until another thread wakes `address`, unless `same` says that the value there has changed. */
+  waitAt(p: Task, address: number, same: () => boolean, deadlineMs: number): number {
+    const result = this.kernel.waitAt(p.slot, address, same, performance.now() >= deadlineMs)
+    if (result === BLOCK) p.deadline = deadlineMs
+    return result
+  }
+  endWaitAt(p: Task): void {
+    this.kernel.endWaitAt(p.slot)
+  }
+  wakeAt(p: Task, address: number, count: number): number {
+    return this.kernel.wakeAt(p.slot, address, count)
+  }
+  /** Milliseconds that this thread has computed, or with `all` its whole process. */
+  cpuTime(p: Task, all: boolean): number {
+    return this.lifecycle.cpuTime(p, all)
   }
 
   // Signals
@@ -670,13 +747,13 @@ export class CombinedCalls implements Calls<Task> {
       case SignalMode.DEFAULT:
       case SignalMode.IGNORE:
       case SignalMode.HANDLE: {
-        const result = real ? kernel.dispose(p.slot, signal, mode & SignalMode.MASK as number, (mode & SPACE_CHILD_WAIT) !== 0) : 0
+        const result = real ? kernel.dispose(p.home, signal, mode & SignalMode.MASK as number, (mode & SPACE_CHILD_WAIT) !== 0) : 0
         return this.gone(p) ? GONE : result
       }
       case SignalMode.RAISE:
-        return real ? this.kill(p, p.pid, signal) : -ENOSYS
+        return real ? this.tell(p, kernel.proc(p.slot, P.Thread), signal) : -ENOSYS
       case SignalMode.QUERY:
-        return real ? kernel.disposition(p.slot, signal) : Disposition.Default
+        return real ? kernel.disposition(p.home, signal) : Disposition.Default
       case SignalMode.ABORT:
         p.over ??= signal
         return GONE
@@ -726,8 +803,8 @@ export class CombinedCalls implements Calls<Task> {
     const signal = this.kernel.claimSignal(p.slot)
     out.code = out.pid = out.status = 0
     if (signal !== (Sig.CHLD as number)) return signal
-    const status = this.kernel.proc(p.slot, P.ChildStatus)
-    out.pid = this.kernel.proc(p.slot, P.ChildPid)
+    const status = this.kernel.proc(p.home, P.ChildStatus)
+    out.pid = this.kernel.proc(p.home, P.ChildPid)
     out.code = codeOf(status)
     out.status = valueOf(status)
     return signal

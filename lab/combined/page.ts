@@ -2,13 +2,14 @@
 import { diskLock } from "../files/src/shared/disk-watch.ts"
 import { Head, LAB_SIZES, type Layout, layoutOf } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
+import { type KnownMemory, makeMemory, MOST_PAGES } from "../threads/shared-images.ts"
 import { auditFiles } from "./audit.ts"
 import { type Burial, takeForGood, Undertaker, whenReleased } from "./burial.ts"
 import type { DiskSetup } from "./disk-worker.ts"
 import { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
 import { Kernel } from "./kernel/kernel.ts"
-import { DISK_OWNER, G, KERNEL_BYTES, PAGE_OWNER } from "./kernel/layout.ts"
+import { DISK_OWNER, G, KERNEL_BYTES, NONE, PAGE_OWNER } from "./kernel/layout.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import type { Compiled } from "./program.ts"
 import type { SlotCounts } from "./slots.ts"
@@ -27,6 +28,8 @@ export interface SystemOptions {
   readonly warm?: number
   readonly pages?: number
   readonly host?: Partial<HostOptions>
+  /** Shared memories for programs with threads that are made before one asks. */
+  readonly memories?: number
   /** Test programs to add to the released ones. */
   readonly guests?: readonly string[]
   /** How a waiting program waits. With JSPI it suspends, unless this says otherwise. */
@@ -51,6 +54,7 @@ const LOOK_MS = 250
 /** Other sleeping Workers take their breaks as often. */
 const DISK_NAP_MS = 100
 const HOME = 0
+const FIRST_PAGES = 33
 
 async function bytesOf(url: string): Promise<Uint8Array> {
   const response = await fetch(url)
@@ -70,6 +74,7 @@ export class System {
   /** Numbers of ended Workers that cannot be used again yet. */
   private readonly burying = new Set<number>()
   private readonly compiled: Compiled[] = []
+  private readonly memories: KnownMemory[] = []
   private readonly waiting = new Map<number, Waiting>()
   private nextId = 0
   private generation = 0
@@ -90,6 +95,8 @@ export class System {
     this.wait = options.wait ?? ("Suspending" in WebAssembly ? Wait.SUSPEND : Wait.PARK)
     // Programs that park need a Worker each, and one Worker only starts them.
     if (this.wait === Wait.PARK) this.kernel.words[G.ProcessLimit] = this.limit - 1
+    const most = options.host?.mostPages ?? MOST_PAGES
+    for (let count = options.memories ?? 1; count > 0; count--) this.memories.push({ number: this.kernel.addMemory(NONE, most), memory: makeMemory(FIRST_PAGES, most) })
   }
 
   static async boot(options: SystemOptions): Promise<System> {
@@ -136,9 +143,10 @@ export class System {
     worker.onmessage = ({ data }: MessageEvent<FromWorker>) => {
       if ("ready" in data) settle()
       else if ("compiled" in data) this.share(data.compiled, number)
+      else if ("shared" in data) this.shareMemory(data.shared, number)
       else this.receive(data)
     }
-    this.send(remote, { setup: { tables: this.tables, memory: this.memory, at: this.at, image: this.image, number, lockName, options: this.options.host ?? {}, known: this.compiled, wait: this.wait } })
+    this.send(remote, { setup: { tables: this.tables, memory: this.memory, at: this.at, image: this.image, number, lockName, options: this.options.host ?? {}, known: this.compiled, memories: this.memories, wait: this.wait } })
     await remote.ready
   }
   private send({ worker }: Remote, message: ToWorker): void {
@@ -153,6 +161,10 @@ export class System {
       // An idle Worker whose programs park sleeps, and reads its messages when it is woken.
       if (this.wait === Wait.PARK) this.kernel.wakeWorker(remote.number)
     }
+  }
+  private shareMemory(shared: KnownMemory, from: number): void {
+    this.memories.push(shared)
+    for (const remote of this.remotes.values()) if (remote.number !== from) this.send(remote, { shared })
   }
   /**
    * End a Worker and its programs, also one that is still starting. `mark` it first, or let it stop anywhere. Its

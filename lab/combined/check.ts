@@ -44,17 +44,15 @@ export async function boot(trace?: (line: string) => void, more: Partial<HostOpt
   return host
 }
 
-if (import.meta.main) {
-  const lines: string[] = []
-  const host = await boot(process.env.TRACE ? (line) => void lines.push(line) : undefined)
-  const scripts = process.argv.slice(2)
-  const cases = scripts.length > 0 ? scripts.map((script) => [script, undefined, 0] as const) : CASES.concat(FILE_CASES, PROC_CASES, EXEC_CASES, VFORK_CASES)
+export type Cases = readonly (readonly [script: string, out: string | undefined, status?: number])[]
+/** Run them one after the other in one kernel. Answers how many were wrong. */
+export async function runCases(host: SuspendHost, cases: Cases, lines: string[] = [], hangMs = HANG_MS): Promise<number> {
   let bad = 0
   for (const [script, out, status = 0] of cases) {
     const hang = setTimeout(() => {
       console.log(lines.slice(-60).join(""), "HANG", script, host.describe())
       process.exit(1)
-    }, HANG_MS)
+    }, hangMs)
     lines.length = 0
     const got = await sh(host, script)
     clearTimeout(hang)
@@ -62,9 +60,18 @@ if (import.meta.main) {
     if (out === undefined) console.log(JSON.stringify(got))
     if (wrong.length === 0 && (out === undefined || (got.out === out && got.status === status))) continue
     bad++
-    console.log(lines.join(""), "BAD", JSON.stringify(script), JSON.stringify(got), "expected", JSON.stringify(out), wrong)
+    console.log(lines.slice(-120).join(""), "BAD", JSON.stringify(script), JSON.stringify(got), "expected", JSON.stringify(out), wrong)
   }
   console.log(`${cases.length - bad} of ${cases.length} right`, JSON.stringify(host.counters), JSON.stringify(host.kernel.counts()))
+  return bad
+}
+
+if (import.meta.main) {
+  const lines: string[] = []
+  const host = await boot(process.env.TRACE ? (line) => void lines.push(line) : undefined)
+  const scripts = process.argv.slice(2)
+  const cases = scripts.length > 0 ? scripts.map((script) => [script, undefined, 0] as const) : CASES.concat(FILE_CASES, PROC_CASES, EXEC_CASES, VFORK_CASES)
+  const bad = await runCases(host, cases, lines)
   if (process.env.LOOP) await time(host, process.env.LOOP)
   process.exit(bad)
 }

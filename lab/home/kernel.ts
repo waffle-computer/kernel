@@ -84,6 +84,7 @@ export interface Options {
 const plainEntrance: Entrance = {
   start: (run) => async () => (run as () => number)(),
   dispatch: (run) => async () => (run as () => number)(),
+  thread: (run, ...args) => async () => (run as (...args: readonly number[]) => number)(...args),
 }
 export interface Launch {
   readonly argv: readonly string[]

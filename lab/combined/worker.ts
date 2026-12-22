@@ -6,6 +6,7 @@ import { CASES } from "../home/cases.ts"
 import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
 import { auditFiles } from "./audit.ts"
 import { DASH, ENV, type ExitStatus, type Result, run, sh } from "./driver.ts"
+import type { KnownMemory } from "../threads/shared-images.ts"
 import { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
 import { Condemned, Kernel } from "./kernel/kernel.ts"
@@ -25,14 +26,16 @@ export interface WorkerSetup {
   readonly lockName: string
   readonly options: Partial<HostOptions>
   readonly known: readonly Compiled[]
+  readonly memories: readonly KnownMemory[]
   readonly wait: Wait
 }
 /** From the page. */
-export type ToWorker = { readonly setup: WorkerSetup } | { readonly compiled: Compiled } | { readonly id: number; readonly op: string; readonly args: readonly unknown[] }
+export type ToWorker = { readonly setup: WorkerSetup } | { readonly compiled: Compiled } | { readonly shared: KnownMemory } | { readonly id: number; readonly op: string; readonly args: readonly unknown[] }
 /** To the page. */
 export type FromWorker =
   | { readonly ready: true }
   | { readonly compiled: Compiled }
+  | { readonly shared: KnownMemory }
   | { readonly id: number; readonly value?: unknown; readonly error?: string; readonly text?: string }
 
 /** The Worker that the page starts programs through. Without JSPI it runs none itself. */
@@ -53,7 +56,8 @@ async function loadSynthesizer(): Promise<Synthesize> {
 
 /** Programs that other Workers compiled while this one was starting. */
 const early: Compiled[] = []
-async function start({ tables, memory, at, image, number, lockName, options, known, wait }: WorkerSetup): Promise<void> {
+const earlyMemories: KnownMemory[] = []
+async function start({ tables, memory, at, image, number, lockName, options, known, memories, wait }: WorkerSetup): Promise<void> {
   // Held for as long as this Worker lives, so that whoever ends it can tell when it is gone.
   await new Promise<void>((held) => {
     void navigator.locks.request(lockName, () => new Promise(() => held()))
@@ -64,12 +68,14 @@ async function start({ tables, memory, at, image, number, lockName, options, kno
     ...options,
     synthesizer: () => (synthesizer ??= loadSynthesizer()),
     share: (compiled) => post({ compiled }),
+    shareMemory: (shared) => post({ shared }),
     diagnostic: (text) => void (diagnostics += text),
   }
   const programs = new SystemImage(image)
   const Parked = number === HOME ? DriverHost : ParkHost
   host = (wait === Wait.PARK ? new Parked(kernel, files, programs, all, await all.synthesizer()) : new SuspendHost(kernel, files, programs, all)) as typeof host
   for (const compiled of known.concat(early.splice(0))) host.learn(compiled)
+  for (const shared of memories.concat(earlyMemories.splice(0))) host.learnMemory(shared)
 }
 
 /** Run `dash` with these arguments, and show what it prints as it comes. */
@@ -155,8 +161,11 @@ onmessage = async ({ data }: MessageEvent<ToWorker>) => {
     post({ ready: true })
     // A host whose programs park gives the event loop a turn only when it is idle.
     void host.open()
-  } else if (!("compiled" in data)) await serve(data.id, data.op, data.args)
-  else if (host) host.learn(data.compiled)
+    return
+  }
+  if ("id" in data) return serve(data.id, data.op, data.args)
+  if ("shared" in data) return void (host ? host.learnMemory(data.shared) : earlyMemories.push(data.shared))
+  if (host) host.learn(data.compiled)
   else early.push(data.compiled)
 }
 /** The page marked this Worker, so it touches nothing any more. Its end follows. */

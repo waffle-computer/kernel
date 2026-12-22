@@ -78,6 +78,12 @@ export class ParkHost extends Host {
   private hasOthers({ lenders }: Image): boolean {
     return this.behind.length + lenders.length > 0
   }
+  /** It looks for them by itself. */
+  protected askJobs(): void {}
+  protected alone(image: Image): boolean {
+    if (image.lenders.length > 0) this.moveOut(image)
+    return image.lenders.length === 0
+  }
   tick(p: Task): number {
     if (host.calling) return 0
     if (this.calls.gone(p)) return GONE

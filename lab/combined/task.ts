@@ -1,8 +1,14 @@
 /** What a Worker keeps about a process that lives in it. Everything others may need is in the shared tables. */
 import type { StringBlock } from "../abi/calls.ts"
+import { MAIN_THREAD } from "./kernel/layout.ts"
 import type { Image, Program } from "./program.ts"
 
 export const NO_STRINGS: StringBlock = { bytes: new Uint8Array(0), count: 0 }
+
+export interface ThreadEntry {
+  readonly number: number
+  readonly argument: number
+}
 
 export class Task {
   argv = NO_STRINGS
@@ -35,7 +41,18 @@ export class Task {
   outside = false
   /** The `sync` it waits for, or 0. */
   ticket = 0
+  /** Its process has or had more than one thread. */
+  threaded = false
+  /** What a second or later thread began with. A child that it forks has it too. */
+  entry: ThreadEntry | undefined
+  /** How long it has run, in milliseconds, and since when it runs now. */
+  ran = 0
+  since = 0
   readonly limits = new Map<number, readonly [number, number]>()
 
-  constructor(readonly slot: number, readonly pid: number) {}
+  /**
+   * `slot` is the row of this thread and `home` the one of its process. They are the same for a process's first thread,
+   * which has the number `thread` = 1.
+   */
+  constructor(readonly slot: number, readonly pid: number, readonly home = slot, readonly thread = MAIN_THREAD) {}
 }

@@ -48,6 +48,8 @@ export interface BlockingImport {
   readonly restart: Restart
   /** How many i32 arguments the import has. */
   readonly arity: number
+  /** Its arguments when they are not all i32, see `gate`. */
+  readonly signature?: string
   /** The kernel reaches it too, through exports that it calls itself. Nothing can be suspended there. */
   readonly fromHost?: boolean
 }
@@ -68,15 +70,26 @@ export const Jspi = WebAssembly as unknown as JspiNamespace
 export interface Entrance {
   start(run: unknown): () => Promise<number>
   dispatch(run: unknown): () => Promise<number>
+  /** `args` are the thread's number and its argument, and in front of them where its stack is saved if it goes on after a fork. */
+  thread(run: unknown, ...args: readonly number[]): () => Promise<number>
 }
 export function jspiEntrance(once = true): Entrance {
-  if (!once) return { start: (run) => Jspi.promising(run), dispatch: (run) => Jspi.promising(run) }
-  const { slot, start, dispatch } = entrance()
+  if (!once) return { start: (run) => Jspi.promising(run), dispatch: (run) => Jspi.promising(run), thread: (run, ...args) => () => Jspi.promising(run)(...args) }
+  const { slot, start, dispatch, thread, again } = entrance()
   const through = (enter: () => Promise<number>) => (run: unknown) => () => {
     slot.set(0, run)
     return enter()
   }
-  return { start: through(Jspi.promising(start)), dispatch: through(Jspi.promising(dispatch)) }
+  const begin = Jspi.promising(thread)
+  const goOn = Jspi.promising(again)
+  return {
+    start: through(Jspi.promising(start)),
+    dispatch: through(Jspi.promising(dispatch)),
+    thread: (run, ...args) => () => {
+      slot.set(0, run)
+      return args.length === 2 ? begin(...args) : goOn(...args)
+    },
+  }
 }
 
 /** Whether the interrupted call is repeated, from the first handler's flags. Zero: none ran. */
@@ -150,7 +163,7 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
           seat.first = result
           return SLOW
         }
-        return gate(spec.arity, plain, new Jspi.Suspending((a, b, c, d) => finish(seat, spec, seat.first, a!, b!, c!, d!)))
+        return gate(spec.signature ?? "i".repeat(spec.arity), plain, new Jspi.Suspending((a, b, c, d) => finish(seat, spec, seat.first, a!, b!, c!, d!)))
       }
       return new Jspi.Suspending((a, b, c, d) => {
         const result = call(a!, b!, c!, d!)
