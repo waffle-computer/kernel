@@ -25,9 +25,16 @@ const LATER_CONTENTS: ReadonlyMap<string, Uint8Array> = new Map(
   }),
 )
 
+interface Place {
+  readonly parent: bigint
+  readonly name: Uint8Array
+}
+
 /** Random publications: whole files, stages, links, and the bytes of files that wait for them. */
 export class RandomPublications {
   private readonly stages: FileStageHandle[] = []
+  /** Where the last file was made whose bytes come later. */
+  private pendingAt: Place | undefined
 
   constructor(
     private readonly volume: RecordedVolume,
@@ -131,15 +138,23 @@ export class RandomPublications {
     else await volume.commitFileStage(stage, ROOT_INODE, name, options)
   }
 
-  /** Create a file whose size and digest are known before its bytes, or bring such a file its bytes. */
+  /**
+   * Create a file whose size and digest are known before its bytes, bring such a file its bytes, or
+   * empty it.
+   */
   async usePending(): Promise<void> {
     const { volume, draws } = this
-    const parent = draws.parent()
-    const name = draws.name()
+    const { parent, name } = this.pendingAt ?? { parent: draws.parent(), name: draws.name() }
+    this.pendingAt = undefined
     const durable = draws.durable()
     const found = await volume.driver.lookup(ROOT_CALLER, parent, name)
     if (found?.inode.pendingDigest === undefined) return this.createPending(parent, name)
     const { ino, fileIdentity, contentVersion, pendingDigest } = found.inode
+    // Whoever gives up waiting empties the file, which is then like any other.
+    if (draws.choose(3) === 1) {
+      await volume.apply({ kind: MutationKind.TRUNCATE, inode: ino, size: 0n })
+      return
+    }
     const fill = { ino, version: { file: fileIdentity, content: contentVersion } }
     const bytes = LATER_CONTENTS.get(pendingDigest)
     if (!bytes) {
@@ -164,7 +179,9 @@ export class RandomPublications {
       exclusive: true,
       pending: { mode, size: BigInt(bytes.byteLength), sha256 },
     })
-    if (inode) this.draws.files.push(inode.ino)
+    if (!inode) return
+    this.draws.files.push(inode.ino)
+    this.pendingAt = { parent, name }
   }
 
   private chunk(): Uint8Array {
