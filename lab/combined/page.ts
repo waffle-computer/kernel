@@ -109,6 +109,8 @@ export class System {
   readonly undertaker: Undertaker
   readonly wait: Wait
   readonly locks: Locks
+  /** How long each Worker took to start that the queue asked for. */
+  readonly added: number[] = []
   /** Workers that the queue asked for and that are starting. */
   private starting = 0
   /** No Worker can be started any more. */
@@ -302,9 +304,11 @@ export class System {
   }
   private async startOne(): Promise<void> {
     const number = this.freeNumber()
+    const asked = performance.now()
     this.starting++
     try {
       await this.start(number)
+      this.added.push(performance.now() - asked)
     } catch (error) {
       // The programs share the Workers that there are.
       this.isFull = true

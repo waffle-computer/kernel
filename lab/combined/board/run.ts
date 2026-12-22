@@ -15,8 +15,13 @@ import { EXTENDED_SCRIPT, extraResults } from "./cases.ts"
 
 /** The page and its query for each system. */
 const TARGETS: Readonly<Record<string, string>> = {
-  "combined-memory": "combined/?fs=memory",
-  "combined-opfs": "combined/?fs=opfs",
+  /** The one setting for everything. */
+  "usual-memory": "combined/?fs=memory",
+  "usual-opfs": "combined/?fs=opfs",
+  /** Fixed numbers of Workers, to see what the one setting loses. */
+  "combined-memory": "combined/?fs=memory&workers=1&spread=none",
+  "combined-opfs": "combined/?fs=opfs&workers=1&spread=none",
+  "combined-memory-busy2": "combined/?fs=memory&workers=2&spread=busy",
   "combined-memory-busy4": "combined/?fs=memory&workers=4&spread=busy",
   "combined-memory-busy8": "combined/?fs=memory&workers=8&spread=busy",
   "combined-memory-stages4": "combined/?fs=memory&workers=4&spread=stages",
