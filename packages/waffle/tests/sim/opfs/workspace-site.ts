@@ -173,7 +173,7 @@ export class WorkspaceSite {
     const id = await this.site.attempt(page, "create", (program) => program.create(name))
     if (id === undefined) return undefined
     const workspace = this.expected.created(name, id)
-    if (this.site.isOutdated(page as Actor)) workspace.presence = Presence.UNKNOWN
+    if (this.site.isOutdated(page as Actor)) workspace.doubt()
     return workspace
   }
 
@@ -236,7 +236,7 @@ export class WorkspaceSite {
   }
 
   private async remove(page: Page, workspace: ExpectedWorkspace): Promise<void> {
-    if (workspace.presence === Presence.THERE) workspace.presence = Presence.UNKNOWN
+    workspace.doubt()
     const removed = await this.about(workspace, page, Task.REMOVE, async (program) => {
       return done(await program.remove(workspace.id))
     })

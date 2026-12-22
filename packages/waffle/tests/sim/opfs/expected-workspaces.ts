@@ -46,7 +46,9 @@ export interface PendingChange {
 /** Whether a workspace has to be there. */
 export const Presence = {
   THERE: "there",
-  /** A create or a removal ended without an answer, or the site's data was cleared. */
+  /** A listing shows it, and its create has not answered yet. */
+  LISTED: "listed",
+  /** Its removal has not answered, or the site's data was cleared. */
   UNKNOWN: "unknown",
   GONE: "gone",
 } as const
@@ -61,6 +63,11 @@ export class ExpectedWorkspace {
     presence: Presence,
   ) {
     this.presence = presence
+  }
+
+  /** It may be gone from now on: somebody removes it, or the site's data was cleared. */
+  doubt(): void {
+    if (this.presence !== Presence.GONE) this.presence = Presence.UNKNOWN
   }
 
   /** `content` is undefined for a file that is to go. */
@@ -98,9 +105,13 @@ export class ExpectedWorkspaces {
     this.unanswered.add(name)
   }
 
+  /** Its create answered. Another page may have listed, filled or removed it before that. */
   created(name: string, id: string): ExpectedWorkspace {
     this.unanswered.delete(name)
-    return this.add(id, Presence.THERE)
+    const listed = this.byId.get(id)
+    if (!listed) return this.add(id, Presence.THERE)
+    if (listed.presence === Presence.LISTED) listed.presence = Presence.THERE
+    return listed
   }
 
   /** A listing shows `id`. False when nothing explains that. */
@@ -108,15 +119,13 @@ export class ExpectedWorkspaces {
     const known = this.byId.get(id)
     if (known) return known.presence !== Presence.GONE
     if (!this.unanswered.delete(name)) return false
-    this.add(id, Presence.UNKNOWN)
+    this.add(id, Presence.LISTED)
     return true
   }
 
   /** The site's data was cleared: nothing has to be there any more. */
   cleared(): void {
-    for (const workspace of this.byId.values()) {
-      if (workspace.presence === Presence.THERE) workspace.presence = Presence.UNKNOWN
-    }
+    for (const workspace of this.byId.values()) workspace.doubt()
   }
 
   private add(id: string, presence: Presence): ExpectedWorkspace {
