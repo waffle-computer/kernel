@@ -8,11 +8,12 @@ import { type Engine, openLab } from "./browsers.ts"
 const [engine = "chromium"] = process.argv.slice(2) as [Engine]
 const LIMIT_MS = 15_000
 const RELOAD = "needs a reload"
+const NO_ANSWER = "NO ANSWER"
 const lab = await openLab(engine)
 let bad = 0
 
 async function said(work: Promise<unknown>): Promise<string> {
-  const late = Bun.sleep(LIMIT_MS).then(() => "NO ANSWER")
+  const late = Bun.sleep(LIMIT_MS).then(() => NO_ANSWER)
   return Promise.race([work.then((value) => JSON.stringify(value) ?? "done", (error: unknown) => String(error).split("\n")[0]!), late])
 }
 function expect(what: string, isRight: boolean, got: unknown): void {
@@ -54,5 +55,7 @@ expect("a new system on this page starts or asks for a reload", isStarted ? Numb
 await lab.reload()
 const reloaded = await said(lab.call("boot", { workers: 2, volume: "gone" }))
 expect("it starts after a reload", Number(reloaded) > 0 && (await echo("reloaded")), reloaded)
+const cleared = await said(lab.run(async () => (await fetch("/clear")).text()))
+expect("a clear ends while the volume is open and its disk Worker sleeps", cleared !== NO_ANSWER, cleared)
 await Promise.race([lab.close(), Bun.sleep(5000)])
 process.exit(bad)
