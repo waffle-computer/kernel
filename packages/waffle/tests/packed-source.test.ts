@@ -340,7 +340,6 @@ export { T as default } from "../op.js"
 test.each([
   ["awaits an import", 'await import("./install.js")'],
   ["imports in a class", 'class Load { static done = import("./install.js") }\nawait Load.done'],
-  ["imports in a function it calls", '\nawait (async () => { await import("./install.js") })()'],
 ])("a module that %s while it loads keeps its own import", async (_name, load) => {
   const files = {
     "core/log.ts": LOG,
@@ -358,6 +357,60 @@ test.each([
       [1, 1],
     ])
   }
+})
+
+test.each([
+  ["an awaited import", 'await import("./install.js")'],
+  [
+    "a function called where it is written",
+    'void (async () => { await import("./install.js") })()',
+  ],
+  ["a function called by name", 'const load = () => import("./install.js")\nvoid load()'],
+  ["a callback", 'void ["./install.js"].map((name) => import(name))'],
+  ["a function that nothing calls yet", 'export const load = () => import("./install.js")'],
+])("a module with import() in %s keeps its own import", (_name, load) => {
+  const { report } = rewrite({
+    "core/install.ts": "export {}\n",
+    "core/op.ts": `${load}\n${table}`,
+    "core/below.ts": 'export { Op } from "./op.js"\n',
+    "core/use.ts": 'import { Op } from "./below.js"\nexport const read = () => Op.RETIRE\n',
+  })
+  expect(leftReasons(report)).toEqual([UseDoubt.effectful])
+})
+
+test.each([
+  ["calls it", 'require("./install.ts")'],
+  ["takes it from import.meta", 'import.meta.require("./install.ts")'],
+  ["takes it from globalThis", 'globalThis.require("./install.ts")'],
+  ["gives it another name", "const load = require\nvoid load"],
+  ["passes it on", "void { require }"],
+])("a module that uses require() stops the rewrite when it %s", (_name, load) => {
+  const source = `// @ts-nocheck\n${load}\nexport const T = Object.freeze({ a: 1 })\n`
+  const files = {
+    "core/log.ts": LOG,
+    "core/install.ts": INSTALL,
+    "core/op.ts": source,
+    "core/main.ts": `import { T } from "./op.js"
+import { log } from "./log.js"
+export const result = [T.a, log.length]
+`,
+  }
+  expect(() => rewrite(files, ["./core/install.ts"])).toThrow("core/op.ts:2 uses require()")
+  expect(() => rewrite({ "scripts/load.cjs": `${load}\n` })).toThrow("scripts/load.cjs:1 uses")
+})
+
+test("a member called require is not the loader", () => {
+  const files = {
+    "core/table.ts": `interface Records { require(id: number): number }
+class Table { require(id: number) { return id } }
+const records: Records = { require: (id) => id }
+export class Owner {
+  constructor(private readonly table: Table) {}
+  read(pid: number) { return this.table.require(pid) + records.require(pid) }
+}
+`,
+  }
+  expect(() => rewrite(files)).not.toThrow()
 })
 
 test("a module that loads one from outside the package keeps its own import", () => {

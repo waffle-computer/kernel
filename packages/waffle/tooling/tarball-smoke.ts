@@ -1,6 +1,6 @@
 import { bootstrapLookupScript } from "./bootstrap-lookup-script.ts"
 import { existsSync } from "node:fs"
-import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { NETWORK_ASSETS } from "./build-network.js"
@@ -16,6 +16,7 @@ import { verifyWafflify, WAFFLIFY_ASSETS } from "./program-tools-package.ts"
 import { assertSamePackagePayload } from "../../../scripts/npm-release-archive.ts"
 import { assertPackedStackTrace } from "../scripts/packed-source/stack-trace.ts"
 import { CommandCleanupError, confirmsRetirement, startOwned } from "../scripts/owned-command.ts"
+import { runtimeArchive } from "../scripts/runtime-archive.ts"
 
 const packageRoot = resolve(import.meta.dir, "..")
 
@@ -175,18 +176,6 @@ export async function runTarballPhases(
   return { removed: safeToRemove }
 }
 
-async function packRuntime(archiveDirectory: string, signal: AbortSignal): Promise<string> {
-  await mkdir(archiveDirectory)
-  await runCommand("bun", ["scripts/pack-runtime.ts", "--destination", archiveDirectory], {
-    cwd: packageRoot,
-    signal,
-  })
-  const archives = (await readdir(archiveDirectory)).filter((entry) => entry.endsWith(".tgz"))
-  if (archives.length !== 1)
-    throw new Error(`expected one package archive, found ${archives.length}`)
-  return join(archiveDirectory, archives[0]!)
-}
-
 async function prepareArchive(
   archiveDirectory: string,
   extractDirectory: string,
@@ -195,7 +184,7 @@ async function prepareArchive(
   signal: AbortSignal,
 ): Promise<{ archive: string; packedRoot: string; nodeSpecifiers: string[] }> {
   await Promise.all([mkdir(extractDirectory), mkdir(consumerDirectory)])
-  const archive = retained ? resolve(retained) : await packRuntime(archiveDirectory, signal)
+  const archive = retained ? resolve(retained) : await runtimeArchive(archiveDirectory, signal)
   await runCommand("tar", ["-xzf", archive, "-C", extractDirectory], { signal })
   const packedRoot = join(extractDirectory, "package")
   // Test files, the tests/ directory and generator-only GPU inputs are never loaded by a consumer.

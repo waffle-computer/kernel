@@ -1,5 +1,5 @@
 import ts from "typescript-api"
-import { isInType, isWritten, unwrap, wrapped } from "./syntax.ts"
+import { isInType, isWritten, refuse, unwrap, wrapped } from "./syntax.ts"
 
 const GLOBAL = "Object"
 const FREEZE = "freeze"
@@ -33,14 +33,7 @@ function couldChangeFreeze(node: ts.Node): boolean {
  * scope.
  */
 export function refuseObjectChanges(file: ts.SourceFile, path: string): void {
-  const visit = (node: ts.Node): void => {
-    if (couldChangeFreeze(node)) {
-      const { line } = file.getLineAndCharacterOfPosition(node.getStart(file))
-      throw new Error(`${path}:${line + 1} could change Object.freeze, which packing relies on`)
-    }
-    ts.forEachChild(node, visit)
-  }
-  visit(file)
+  refuse(file, path, couldChangeFreeze, "could change Object.freeze, which packing relies on")
 }
 
 /** Whether an expression names `Object.freeze`. No shipped module can give `Object` a new meaning. */

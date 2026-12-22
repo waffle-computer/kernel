@@ -1,6 +1,6 @@
 import ts from "typescript-api"
 import type { PackageProgram } from "./program.ts"
-import { isCalledInPlace } from "./syntax.ts"
+import { findNode, refuse, unwrap } from "./syntax.ts"
 
 /** The module an import loads, whichever module the name is declared in. */
 interface ImportedModule {
@@ -20,12 +20,28 @@ const UNKNOWN: ImportedModule = { hasEffects: true, loadsBefore: () => false }
 /** Modules built into Node and Bun. Loading one has no effect a program can see. */
 const BUILT_IN = /^(node:|bun$|bun:)/
 
-/** Whether a module uses `import()` or `await` outside a function body, so while it loads. */
-function waitsWhileLoading(node: ts.Node): boolean {
-  if (node.kind === ts.SyntaxKind.ImportKeyword && ts.isCallExpression(node.parent)) return true
-  if (ts.isAwaitExpression(node) || node.kind === ts.SyntaxKind.AwaitKeyword) return true
-  const later = ts.isFunctionLike(node) && !isCalledInPlace(node) && "body" in node && node.body
-  return ts.forEachChild(node, (child) => child !== later && waitsWhileLoading(child)) ?? false
+/** Whether this is an `import()`. One in a function counts too, because loading may call it. */
+const isDynamicImport = (node: ts.Node): boolean =>
+  ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword
+
+const REQUIRE = "require"
+const REQUIRE_OWNERS: ReadonlySet<string> = new Set(["globalThis", "import.meta", "module"])
+
+/** Whether this names the loader `require`, and not a member of something else with that name. */
+function isRequire(node: ts.Node): boolean {
+  if (!ts.isIdentifier(node) || node.text !== REQUIRE) return false
+  const { parent } = node
+  if (ts.isPropertyAccessExpression(parent) && parent.name === node)
+    return REQUIRE_OWNERS.has(unwrap(parent.expression).getText())
+  if (ts.isShorthandPropertyAssignment(parent)) return true
+  const isMember =
+    ts.isClassElement(parent) || ts.isTypeElement(parent) || ts.isObjectLiteralElement(parent)
+  return !(isMember && parent.name === node)
+}
+
+/** Packing follows imports to see what loads with a module, and `require` would load more. */
+export function refuseRequire(file: ts.SourceFile, path: string): void {
+  refuse(file, path, isRequire, "uses require(), which packing does not follow. Use import")
 }
 
 /** The module a statement names, if the statement loads one when the program runs. */
@@ -49,8 +65,8 @@ export function createModuleGraph(source: PackageProgram): ModuleGraph {
 
   /** The shipped modules a module loads itself, or nothing if it might load any other. */
   function directImports(file: ts.SourceFile): ts.SourceFile[] | undefined {
-    if (file.statements.some(ts.isImportEqualsDeclaration) || waitsWhileLoading(file))
-      return undefined
+    if (file.statements.some(ts.isImportEqualsDeclaration)) return undefined
+    if (findNode(file, isDynamicImport)) return undefined
     const targets: ts.SourceFile[] = []
     for (const statement of file.statements) {
       const specifier = loadedName(statement)

@@ -27,11 +27,22 @@ export function wrapped(node: ts.Expression): ts.Expression {
   return current
 }
 
-/** Whether an expression is what a call calls, so a function written there runs at once. */
-export function isCalledInPlace(node: ts.Node): boolean {
-  if (!ts.isFunctionExpression(node) && !ts.isArrowFunction(node)) return false
-  const callee = wrapped(node)
-  return ts.isCallExpression(callee.parent) && callee.parent.expression === callee
+/** The first node in the source, outermost first, that passes a test. */
+export function findNode(node: ts.Node, test: (node: ts.Node) => boolean): ts.Node | undefined {
+  return test(node) ? node : ts.forEachChild(node, (child) => findNode(child, test))
+}
+
+/** Stops the pack, naming the file and line, if any node passes the test. */
+export function refuse(
+  file: ts.SourceFile,
+  path: string,
+  test: (node: ts.Node) => boolean,
+  problem: string,
+): void {
+  const found = findNode(file, test)
+  if (!found) return
+  const { line } = file.getLineAndCharacterOfPosition(found.getStart(file))
+  throw new Error(`${path}:${line + 1} ${problem}`)
 }
 
 function isAssignment(node: ts.Node): node is ts.BinaryExpression {

@@ -3,7 +3,7 @@ import { join } from "node:path"
 import type ts from "typescript-api"
 import { constantEdits, createConstants, type LeftUse } from "./constants.ts"
 import { refuseObjectChanges } from "./global-object.ts"
-import { createModuleGraph } from "./modules.ts"
+import { createModuleGraph, refuseRequire } from "./modules.ts"
 import { createNames } from "./names.ts"
 import { applyEdits, openPackage } from "./program.ts"
 import { removableEdits } from "./removable.ts"
@@ -32,8 +32,10 @@ export function count(reasons: readonly string[]): Record<string, number> {
 /** Rewrites one package's TypeScript in place. The same source always gives the same bytes. */
 export function rewritePackage(root: string, options: ts.CompilerOptions): RewriteReport {
   const source = openPackage(root, options)
-  for (const file of source.files.concat(source.scripts))
+  for (const file of source.files.concat(source.scripts)) {
     refuseObjectChanges(file, source.path(file))
+    refuseRequire(file, source.path(file))
+  }
   const names = createNames(source)
   const graph = createModuleGraph(source)
   const tables = findTables(source, names)

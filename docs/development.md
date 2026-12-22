@@ -296,9 +296,9 @@ it so an app's bundler can drop more:
 
 A constant keeps being read when its import might do more than define exports, because compilers drop
 an import that nothing reads. That is so when the import loads a module that is listed in
-`sideEffects`, that uses `import()` or `await` outside a function, or that is not in the package. It
-also keeps being read in syntax the rewrite does not know. Packing prints what it left and why. To
-make a table eligible, freeze it.
+`sideEffects`, that has an `import()` anywhere, or that is not in the package. It also keeps being
+read in syntax the rewrite does not know. Packing prints what it left and why. To make a table
+eligible, freeze it.
 
 The rewrite never adds or removes a line or changes a name, so a stack trace from the packaged
 TypeScript shows the names and lines of the repository at that release's tag. Only columns move.
@@ -307,6 +307,7 @@ Packing fails when:
 
 - the rewritten source does not type-check;
 - `sideEffects` has a pattern, such as `./core/*.ts`, that could cover a shipped file. List each file;
+- a shipped module uses `require()`, which packing does not follow. A method of that name is fine;
 - a shipped module does more with the global `Object` than read or call `Object.name`, writes a
   member called `freeze`, or spells `Object` or `freeze` in a string. A frozen table is constant
   only while `Object.freeze` is the built-in one.

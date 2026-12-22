@@ -1347,6 +1347,7 @@ test("checks of the published package take the shared archive, and two others pa
     "tests/asset-load-recovery-browser-runner.ts",
     "tests/node-host/conformance.ts",
     "tooling/libc/program-sdk-smoke.ts",
+    "tooling/tarball-smoke.ts",
   ])
     expect(source(path), path).toContain("await runtimeArchive(")
   expect(source("tooling/test-wasi-libc.ts")).toContain('"tests/node-host/conformance.ts"')

@@ -242,7 +242,7 @@ const isInEnum = (node: ts.Node): boolean => ts.findAncestor(node, ts.isEnumMemb
 function mayNameFile(node: ts.Node): boolean {
   for (let current = node.parent; !ts.isStatement(current); current = current.parent) {
     const isCall = ts.isCallExpression(current) || ts.isNewExpression(current)
-    if (isCall && /\b(import|require)\b/.test(current.getText())) return true
+    if (isCall && /\bimport\b/.test(current.getText())) return true
   }
   return false
 }

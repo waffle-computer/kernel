@@ -20,3 +20,11 @@ test("checks use the archive they are given and never pack another in its place"
   process.env.RUNTIME_ARCHIVE = join(scratch, "missing.tgz")
   expect(runtimeArchive(join(scratch, "unused"))).rejects.toThrow("names no file")
 })
+
+test("the package smoke test uses the archive the variable names", () => {
+  const smoke = join(import.meta.dir, "../tooling/tarball-smoke.ts")
+  const env = { ...process.env, RUNTIME_ARCHIVE: join(scratch, "missing.tgz") }
+  const { exitCode, stderr } = Bun.spawnSync([process.execPath, smoke], { env, stderr: "pipe" })
+  expect(exitCode).not.toBe(0)
+  expect(stderr.toString()).toContain("RUNTIME_ARCHIVE names no file")
+})
