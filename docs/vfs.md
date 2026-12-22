@@ -100,10 +100,13 @@ When the full file bytes are already in memory, `replaceFile(path, bytes, option
 (including all four fields of `ifVersion`) synchronously before any `await`, reject
 `SharedArrayBuffer`-backed views and lone-surrogate `operation` IDs with `EINVAL`, and transfer
 private exact-size `ArrayBuffer` copies to the kernel worker without detaching caller buffers.
-On diskfs, operation receipts and binding digests match `FileStage` byte for byte, so retries can
-interoperate across `FileStage` and `Uint8Array`. Files strictly under 256 KiB publish directly in
-one savepoint with no stage records; files of 256 KiB or more stream through a stage outside the
-mutation queue and clean it up on failure. Rooted complete-file writes fail with `ENOTSUP` on
+On diskfs, asking again with the same `operation` and arguments returns the first answer, whether or
+not that change is saved yet. Asking again as `durable` resolves once it is saved. Reusing an
+`operation` for anything else fails with `EINVAL`. Operation receipts and binding digests match
+`FileStage` byte for byte, so retries can interoperate across `FileStage` and `Uint8Array`. Files
+strictly under 256 KiB publish directly in one savepoint with no stage records; files of 256 KiB or
+more stream through a stage outside the mutation queue and clean it up on failure. Rooted
+complete-file writes fail with `ENOTSUP` on
 unsupported mounts such as `/proc` or `/dev`.
 
 ## Files awaiting content
