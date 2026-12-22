@@ -3,7 +3,7 @@
  * pipes, so its bytes go through no code of its own.
  */
 import { type FileType, type Kernel, Ready } from "../../combined/kernel/kernel.ts"
-import { Access, BLOCK_BYTES, DATA_BASE, Errno, F, FD_CLOEXEC, FILE_ACCESS, FileKind, I, NONE, P, PIPE_BASE, WANT_END } from "../../combined/kernel/layout.ts"
+import { Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, FileKind, I, NONE, P, PIPE_BASE, WANT_END } from "../../combined/kernel/layout.ts"
 import { newFileFor } from "./epoll.ts"
 import { Kind, NONBLOCK } from "./kinds.ts"
 import { MAX_SOCKETS, Socket as K, SOCKET_BASE } from "./rows.ts"
@@ -81,9 +81,7 @@ export enum Option {
 const READ_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
 const FIRST_FREE_PORT = 32768
 const LAST_PORT = 65535
-const STREAM_BLOCKS = 1
-/** The largest datagram and its head have to fit. */
-const DGRAM_BLOCKS = 2
+/** With its head it fits in one block. */
 const LONGEST_DATAGRAM = 65507
 /** Before each datagram: its length, the domain and the port that it came from. */
 const RECORD_BYTES = 12
@@ -128,7 +126,7 @@ export class Sockets implements FileType {
       words[row + K.Type] = type
       this.kernel.set(row, SocketState.NEW)
       if (type === SocketType.STREAM) return socket
-      const pipe = this.kernel.newPipe(DGRAM_BLOCKS)
+      const pipe = this.kernel.newPipe()
       if (pipe === NONE) return NONE
       this.put(socket, K.In, pipe + 1)
       return socket
@@ -160,7 +158,7 @@ export class Sockets implements FileType {
   /** Two pipes between two sockets. */
   private join(one: number, other: number, oneSlot: number, otherSlot: number): boolean {
     const { kernel } = this
-    const [there, back] = [kernel.newPipe(STREAM_BLOCKS), kernel.newPipe(STREAM_BLOCKS)]
+    const [there, back] = [kernel.newPipe(), kernel.newPipe()]
     if (there === NONE || back === NONE) return false
     this.put(one, K.Peer, other + 1)
     this.put(other, K.Peer, one + 1)
@@ -482,7 +480,10 @@ export class Sockets implements FileType {
     const pipe = this.get(target, K.In) - 1
     const row = PIPE_BASE + pipe * I.WORDS
     const bytes = RECORD_BYTES + ((from.length + EVEN) & ~EVEN)
-    if (words[row + I.Bytes]! - kernel.held(pipe) < bytes) return
+    const held = kernel.held(pipe)
+    if (words[row + I.Bytes]! - held < bytes) kernel.grow(pipe)
+    // One that finds no room is lost, as on every network.
+    if (words[row + I.Bytes]! - held < bytes) return
     const head = words[row + I.Head]!
     record[0] = from.length
     record[1] = this.get(source, K.Domain)
@@ -532,8 +533,7 @@ export class Sockets implements FileType {
     if (first < into.length) into.set(this.kernel.bytes.subarray(base, base + into.length - first), first)
   }
   private ring(pipe: number): { base: number; size: number } {
-    const row = PIPE_BASE + pipe * I.WORDS
-    return { base: DATA_BASE + this.kernel.words[row + I.Block]! * BLOCK_BYTES, size: this.kernel.words[row + I.Bytes]! }
+    return { base: this.kernel.ringOf(pipe), size: this.kernel.words[PIPE_BASE + pipe * I.WORDS + I.Bytes]! }
   }
 
   // Waiting
@@ -565,8 +565,7 @@ export class Sockets implements FileType {
     if (isMute && !isUnix) return true
     const peer = this.get(socket, K.Peer) - 1
     if (peer < 0) return true
-    const to = this.get(peer, K.In) - 1
-    return this.kernel.words[PIPE_BASE + to * I.WORDS + I.Bytes]! - this.kernel.held(to) >= LOW_WATER
+    return this.kernel.hasRoom(this.get(peer, K.In) - 1)
   }
   watch(file: number, want: number, on: (list: number) => void): void {
     const socket = this.socketOf(file)
@@ -577,7 +576,5 @@ export class Sockets implements FileType {
     if (want & Access.Write && to >= 0) this.kernel.watchRoom(to, on)
   }
 }
-/** So much room makes a stream writable. */
-const LOW_WATER = 4096
 const record = new Int32Array(RECORD_BYTES / 4)
 const unasked: Received = { length: 0, domain: Domain.INET4, port: 0 }

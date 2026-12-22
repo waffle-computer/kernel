@@ -5,6 +5,7 @@
 import { BLOCK } from "../abi/calls.ts"
 import { Whence } from "../abi/wire.ts"
 import { Errno, FileType, newStat, OpenFlag, ROOT_INO, type Stat } from "../files/src/store.ts"
+import { Change } from "../files/src/shared/witness.ts"
 import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LOAD_NAMES, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
 import { cutToFit, SharedStore, stepPages } from "../files/src/shared/shared-store.ts"
 import { Condemned, type Handles } from "./kernel/kernel.ts"
@@ -209,10 +210,12 @@ export class Files extends SharedStore implements Handles {
     if (w[Head.HANDLE_FREE] === 0 && w[Head.HANDLE_HIGH] === this.at.handles) return inside.abort(-Errno.NFILE)
     const ino = inside.opened(dir, path, flags, mode)
     if (ino < 0) return inside.abort(ino)
-    const result = rows.attach(ino, inside.newHandle(ino, flags, rows.row + 1))
+    const handle = inside.newHandle(ino, flags, rows.row + 1)
+    const result = rows.attach(ino, handle)
     // Working somewhere else may have closed the directory before.
     this.isReleasing = false
     if (result < 0) return inside.abort(result)
+    this.tellOpened(handle, dir, path)
     inside.endAndFree()
     return result
   }
@@ -308,7 +311,10 @@ export class Files extends SharedStore implements Handles {
       const { cold } = inside
       if (cold < 0) this.f64[at] = from + n
       this.lock.drop()
-      if (cold < 0) return n
+      if (cold < 0) {
+        if (this.hears(Change.READ) && n > 0) this.tellRead(handle, ino)
+        return n
+      }
       const errno = inside.fetch(ino, Math.ceil((from + into.length) / PAGE) - cold)
       if (errno < 0) return errno
     }
@@ -349,6 +355,7 @@ export class Files extends SharedStore implements Handles {
     if (position === AT_POSITION) inside.setFloat(h + H.POSITION, start + from.length)
     inside.takeTime()
     inside.touch(ino)
+    this.tellOpen(Change.WRITTEN, ino, handle)
     inside.end()
     return from.length
   }
@@ -385,6 +392,14 @@ export class Files extends SharedStore implements Handles {
     if (ino < 0) throw new Error(`${path}: ${inside.abort(ino)}`)
     inside.end()
     this.setAux(ino, rdev)
+  }
+  /** A change of other tables that looks up a path. It is made again when names of the way had to come from the disk. */
+  withNames(change: () => number): number {
+    return this.inside.withRoom(0, change)
+  }
+  /** Whether such a change found that names have to come first. */
+  wantsNames(result: number): boolean {
+    return this.inside.lacks(result)
   }
   /** A file that names a row of the kernel's tables, such as a socket. `attach` runs in the same change and answers the row, or what went wrong. */
   node(dir: number, path: string, type: number, mode: number, attach: (ino: number) => number): number {

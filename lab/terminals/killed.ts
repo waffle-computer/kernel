@@ -1,8 +1,8 @@
 /**
- * Ends a Worker at every step of a change to a terminal, an epoll, a socket, a lock or a FIFO. Afterwards the tables must be whole, what
+ * Ends a Worker at every step of a change to a terminal, an epoll, a socket, a lock, a FIFO or a file that is watched. Afterwards the tables must be whole, what
  * others see must be all of the change or nothing, and those who live on must go on. Usage: killed.ts [PART OF A NAME...]
  */
-import { addedTo, auditAdded } from "./install.ts"
+import { addedTo, auditAdded, watchesFor } from "./install.ts"
 import { FdFlag, Open } from "../abi/wire.ts"
 import { auditFiles } from "../combined/audit.ts"
 import { CombinedCalls } from "../combined/calls.ts"
@@ -13,12 +13,16 @@ import { Access, F, FILE_ACCESS, G, P, PAGE_OWNER, PROC_BASE, T, WOULD_BLOCK } f
 import { bufferOf, newMemory, storeLayout } from "../combined/kernel/memory.ts"
 import { SystemImage } from "../combined/system-image.ts"
 import { Task } from "../combined/task.ts"
+import { Change } from "../files/src/shared/witness.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
-import { FileType, ROOT_INO } from "../files/src/store.ts"
+import { FileType, OpenFlag, ROOT_INO } from "../files/src/store.ts"
 import { Ctl, EpollBit } from "./kernel/epoll.ts"
 import { LockKind, LockMode, type LockRequest } from "./kernel/locks.ts"
+import { Watching, WATCHING_BASE } from "./kernel/rows.ts"
 import { Domain, newAddress, SocketType } from "./kernel/sockets.ts"
 import { Master, newRead } from "./kernel/tty.ts"
+import { ALL_CHANGES, Bit, Event, EVENT_BYTES, InotifyState } from "./kernel/watches.ts"
+import { watchPath } from "./watch-calls.ts"
 
 const READ_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
 const READ_AND_WRITE = Access.Read | Access.Write
@@ -80,7 +84,9 @@ class World {
     this.victim = this.ending.kernel
     this.survivor = this.living.kernel
     this.page = new Kernel(memory, at, PAGE_OWNER)
-    this.page.handles = new Files(bufferOf(memory), at, PAGE_OWNER + 1)
+    const files = new Files(bufferOf(memory), at, PAGE_OWNER + 1)
+    this.page.handles = files
+    watchesFor(this.page, files)
     this.words = this.page.words
     this.dies = this.ending.task.slot
     this.lives = this.living.task.slot
@@ -136,6 +142,71 @@ class World {
   audit(): string[] {
     return this.page.audit().concat(auditAdded(this.page), auditFiles(this.page, this.living.files))
   }
+}
+
+interface Heard {
+  readonly watch: number
+  readonly mask: number
+  readonly name: string
+}
+/** Hears of changes to files, for the survivor. */
+class Listener {
+  private readonly inotify: number
+  constructor(private readonly caller: Caller) {
+    this.inotify = caller.kernel.update(() => this.watches.open(InotifyState.PAGE))
+  }
+  private get watches() {
+    return addedTo(this.caller.kernel).watches!
+  }
+  watch(path: string, mask: number): number {
+    const { files, kernel } = this.caller
+    return kernel.update(() => watchPath(files, this.watches, this.inotify, ROOT_INO, path, mask))
+  }
+  hear(): Heard[] {
+    const heard: Heard[] = []
+    const into = new Uint8Array(65536)
+    const words = new Int32Array(into.buffer)
+    for (let count: number; (count = this.caller.kernel.update(() => this.watches.takeFor(this.inotify, into))) > 0; )
+      for (let at = 0; at < count; at += EVENT_BYTES + words[at / 4 + Event.NameBytes]!) {
+        const name = into.subarray(at + EVENT_BYTES, at + EVENT_BYTES + words[at / 4 + Event.NameBytes]!)
+        heard.push({ watch: words[at / 4]!, mask: words[at / 4 + Event.Mask]!, name: decoder.decode(name).replace(/\0+$/, "") })
+      }
+    return heard
+  }
+}
+/** The files below the root that are there after `heard`, when there were none before. */
+function told(heard: readonly Heard[]): string[] {
+  let names: string[] = []
+  /** What a directory took along, below it. */
+  let moving: string[] = []
+  for (const { mask, name } of heard) {
+    if (mask & (Change.CREATED | Change.MOVED_TO)) names.push(name)
+    if (mask & Change.MOVED_TO) names.push(...moving.map((path) => name + path))
+    if (!(mask & (Change.DELETED | Change.MOVED_FROM))) continue
+    moving = names.filter((path) => path.startsWith(`${name}/`)).map((path) => path.slice(name.length))
+    names = names.filter((path) => path !== name && !path.startsWith(`${name}/`))
+  }
+  return names.toSorted()
+}
+function filesBelow(files: Files, dir = ROOT_INO, above = ""): string[] {
+  const names: string[] = []
+  const directories: (readonly [number, string])[] = []
+  const handle = files.open(dir, ".", OpenFlag.DIRECTORY | OpenFlag.READ, 0)
+  files.readdir(handle, 0, (name, ino, type) => {
+    if (name === "." || name === "..") return true
+    names.push(above + name)
+    if (type === FileType.DIR) directories.push([ino, `${above}${name}/`])
+    return true
+  })
+  files.close(handle)
+  return names.concat(directories.flatMap(([ino, path]) => filesBelow(files, ino, path))).toSorted()
+}
+/** As many unread events as fit, or a few less. */
+function fill({ files }: Caller, less: number): void {
+  const names = ["a", "b"].map((letter) => letter.repeat(255))
+  files.mkdir(ROOT_INO, names[0]!, 0o755)
+  // Two of these take 544 bytes, and there is room for eight blocks.
+  for (let turn = 0; turn < Math.floor(65528 / 272) * 4 - less; turn++) files.rename(ROOT_INO, names[turn % 2]!, ROOT_INO, names[(turn + 1) % 2]!)
 }
 
 /** Prepares a world, and answers what the victim does and what must hold when it is gone. */
@@ -364,6 +435,87 @@ const CASES: Record<string, Case> = {
     }
   },
 }
+
+Object.assign(CASES, {
+  // Each change is done and told, or neither.
+  "files that somebody watches": (world: World) => {
+    const { files, calls, task } = world.ending
+    const listener = new Listener(world.living)
+    listener.watch("/", ALL_CHANGES | Bit.RECURSIVE)
+    return {
+      act() {
+        files.mkdir(ROOT_INO, "in", 0o755)
+        const fd = world.open(world.ending, "in/a", Access.Write)
+        calls.write(task, fd, encoder.encode("text"))
+        files.chmod(ROOT_INO, "in/a", 0o600)
+        files.link(ROOT_INO, "in/a", ROOT_INO, "in/b")
+        files.rename(ROOT_INO, "in", ROOT_INO, "out")
+        calls.close(task, fd)
+        files.rename(ROOT_INO, "out/b", ROOT_INO, "c")
+        files.unlink(ROOT_INO, "out/a")
+        files.rmdir(ROOT_INO, "out")
+      },
+      after: () => wanted("what was told", told(listener.hear()), filesBelow(world.living.files)),
+    }
+  },
+  "a watched file that goes": (world: World) => {
+    const { living, ending } = world
+    const file = living.files.open(ROOT_INO, "a", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+    living.files.close(file)
+    const listeners = [new Listener(living), new Listener(living)]
+    for (const each of listeners) each.watch("/a", ALL_CHANGES)
+    return {
+      act: () => void ending.files.unlink(ROOT_INO, "a"),
+      after() {
+        const [mine, same] = listeners.map((each) => each.hear().map(({ mask }) => mask))
+        const isThere = filesBelow(living.files).length > 0
+        const whole = [Change.ATTRIBUTES, Change.GONE, Bit.IGNORED]
+        return wanted("both hear", same, mine) ?? wanted("what they hear", mine, isThere ? [] : whole, isThere ? [] : [Change.ATTRIBUTES])
+      },
+    }
+  },
+  "the last events that find room": (world: World) => {
+    const { living, ending } = world
+    const listener = new Listener(living)
+    listener.watch("/", ALL_CHANGES)
+    fill(living, 1)
+    return {
+      act: () => {
+        for (const name of ["x", "y", "z"]) ending.files.mkdir(ROOT_INO, name, 0o755)
+      },
+      after() {
+        const heard = listener.hear()
+        const isLost = heard.at(-1)!.mask === (Bit.OVERFLOW as number)
+        const names = ["x", "y", "z"].filter((name) => heard.some((each) => each.name === name))
+        const made = filesBelow(living.files).filter((name) => name.length === 1)
+        living.files.mkdir(ROOT_INO, "later", 0o755)
+        const later = listener.hear().flatMap(({ mask, name }) => (mask & Change.CREATED ? [name] : []))
+        return wanted("lost without a word", isLost || names.length === made.length, true) ?? wanted("what is heard afterwards", later, ["later"])
+      },
+    }
+  },
+  "somebody who watches many files": (world: World) => {
+    const { living, ending, victim, dies } = world
+    const watches = addedTo(victim).watches!
+    const fd = watches.create(dies, true, false)
+    const inotify = victim.fileWord(victim.file(dies, fd), F.Object)
+    const watch = (path: string): number => victim.update(() => watchPath(ending.files, watches, inotify, ROOT_INO, path, ALL_CHANGES))
+    for (let i = 0; i < 20; i++) {
+      living.files.mkdir(ROOT_INO, `d${i}`, 0o755)
+      watch(`/d${i}`)
+      living.files.mkdir(ROOT_INO, `d${i}/in`, 0o755)
+    }
+    return {
+      act() {
+        victim.update(() => watches.remove(inotify, 3))
+        watch("/d2")
+        watches.read(dies, victim.file(dies, fd), true, new Uint8Array(4096))
+        victim.close(dies, fd)
+      },
+      after: () => wanted("watches that are left", world.words[WATCHING_BASE + Watching.Count], 0),
+    }
+  },
+} satisfies Record<string, Case>)
 
 let bad = 0
 for (const [name, prepare] of Object.entries(CASES)) {

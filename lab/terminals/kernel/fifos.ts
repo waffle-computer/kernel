@@ -39,7 +39,7 @@ export class Fifos implements FileType {
   private create(inode: number): number {
     const { kernel } = this
     const fifo = this.find(0)
-    const pipe = fifo === NONE ? NONE : kernel.newPipe(kernel.pipeBlocks)
+    const pipe = fifo === NONE ? NONE : kernel.newPipe()
     if (pipe === NONE) return NONE
     kernel.set(pipeRow(pipe) + I.Readers, 0)
     kernel.set(pipeRow(pipe) + I.Writers, 0)
@@ -109,7 +109,7 @@ export class Fifos implements FileType {
     const access = this.accessOf(file)
     let ready = 0
     if (access & want & Access.Read && kernel.held(pipe) > 0) ready |= Ready.In
-    if (access & want & Access.Write && words[row + I.Bytes]! - kernel.held(pipe) >= PIPE_BUF) ready |= Ready.Out
+    if (access & want & Access.Write && kernel.hasRoom(pipe)) ready |= Ready.Out
     // As on Linux, nobody has hung up before there was a writer.
     if (access & Access.Read && words[row + I.Writers] === 0 && this.hasMet(file)) ready |= Ready.Hup
     if (access & Access.Write && words[row + I.Readers] === 0) ready |= Ready.Err

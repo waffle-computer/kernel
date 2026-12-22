@@ -3,7 +3,7 @@ import { freePage, freeSlot, type Locked } from "./changes.ts"
 import { HandleLost } from "./disk-file.ts"
 import { eachPlace, type Index, Item } from "./index.ts"
 import {
-  DentryField as D, DentryFlag, DIRECT_PAGES, fileAt, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, NAME_LENGTH, OVERFLOW_WORDS, OverflowField as O,
+  DentryField as D, DentryFlag, DIRECT_PAGES, fileAt, isStaying, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, NAME_LENGTH, OVERFLOW_WORDS, OverflowField as O,
   PAGE, PAGE_WORDS, PageField as P,
 } from "./layout.ts"
 import { bucketOf, hashOf } from "./name-hash.ts"
@@ -328,13 +328,15 @@ export class NameCache {
     const child = w[e + D.CHILD]!
     const r = this.inode(child)
     if (w[e + D.DIRTY] !== 0 || child === keep) return false
-    if (this.typeAt(r) === FileType.DIR) return this.isIdle(r) && (w[r + I.COUNT] === 0 || w[r + I.ABSENT] !== 0)
+    if (this.typeAt(r) === FileType.DIR) return this.isIdle(child) && (w[r + I.COUNT] === 0 || w[r + I.ABSENT] !== 0)
     // The row stays, and must be found again when this name comes back.
     if (w[r + I.NAMED]! > 1) return this.shared.has(fileAt(w, this.at, child))
-    return this.isIdle(r) && this.isSaved(r)
+    return this.isIdle(child) && this.isSaved(r)
   }
-  private isIdle(r: number): boolean {
-    return this.w[r + I.DIRTY] === 0 && this.w[r + I.OPENS] === 0
+  private isIdle(row: number): boolean {
+    const { w } = this
+    const r = this.inode(row)
+    return w[r + I.DIRTY] === 0 && w[r + I.OPENS] === 0 && !isStaying(w, this.at, row)
   }
   /** All its pages are on disk. Maps have no place there, but can be made again. */
   private isSaved(r: number): boolean {
@@ -400,7 +402,7 @@ export class NameCache {
     const isLoose = this.typeAt(r) !== FileType.DIR && w[r + I.MODE] !== 0 && w[r + I.NLINK] !== 0 && w[r + I.NAMED] === 0
     // Whoever has it open makes it unsaved when they close it, and the commit after that brings it back here.
     if (!isLoose || w[r + I.OPENS] !== 0) return true
-    if (w[r + I.DIRTY] !== 0 || !this.isTreeCurrent() || !this.isSaved(r)) return false
+    if (w[r + I.DIRTY] !== 0 || isStaying(w, this.at, row) || !this.isTreeCurrent() || !this.isSaved(r)) return false
     this.freeRow(row, { rows: 0, slots: 0 })
     return true
   }

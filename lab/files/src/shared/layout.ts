@@ -1,6 +1,6 @@
 /**
  * All file state in one stretch of fixed shared memory, addressed as 32-bit words from its start:
- * header | undo log | hash buckets | inodes | dentries | handles | page table | 4 KiB pages.
+ * header | undo log | hash buckets | inodes | dentries | handles | rows that stay | page table | 4 KiB pages.
  * Index 0 of every table is unused, so 0 means "none" in every link.
  *
  * Enums, because Bun puts their numbers into the code. The fields of an object would be loads at run time.
@@ -62,6 +62,8 @@ export enum Head {
    * that led somewhere still leads there for the same user. New names leave it alone. In a cache line of its own.
    */
   MOVED = 48,
+  /** Of which kinds of change somebody wants to hear, as bits of `Change`, or 0. Whoever looks up a path has this line in its cache. */
+  WATCHED = 62,
   /** One word per Worker number: 1 once that Worker may change nothing more. */
   RETIRED = 64,
   /** One request per Worker number for pages that are only on disk. A Worker waits for its answer, so one is enough. */
@@ -232,11 +234,21 @@ export interface Layout extends Sizes {
   readonly inode: number
   readonly dentry: number
   readonly handle: number
+  /**
+   * One bit for each inode's row. Such a row must not leave memory, though nobody has the file open: somebody outside of
+   * the store knows the file by its row, as those who watch it do.
+   */
+  readonly stays: number
   readonly pageTable: number
   /** Word index of page 0. Page 0 is never handed out. */
   readonly page: number
   readonly bytes: number
 }
+const BITS = 32
+/** The word with the bit of `row` in the table `stays`, and that bit. */
+export const stayWord = (at: Layout, row: number): number => at.stays + (row >>> 5)
+export const stayBit = (row: number): number => 1 << (row & (BITS - 1))
+export const isStaying = (w: Int32Array, at: Layout, row: number): boolean => (w[stayWord(at, row)]! & stayBit(row)) !== 0
 export function layoutOf(sizes: Sizes, base = 0): Layout {
   const buckets = 2 ** Math.ceil(Math.log2(sizes.dentries))
   const undo = Head.WORDS
@@ -244,10 +256,11 @@ export function layoutOf(sizes: Sizes, base = 0): Layout {
   const inode = hash + buckets
   const dentry = inode + sizes.inodes * InodeField.WORDS
   const handle = dentry + sizes.dentries * DentryField.WORDS
-  const pageTable = handle + sizes.handles * HandleField.WORDS
+  const stays = handle + sizes.handles * HandleField.WORDS
+  const pageTable = stays + Math.ceil(sizes.inodes / (BITS * PageField.WORDS)) * PageField.WORDS
   const end = pageTable + sizes.pages * PageField.WORDS
   const page = Math.ceil(end / PAGE_WORDS) * PAGE_WORDS
-  return { ...sizes, base, undo, buckets: hash, bucketMask: buckets - 1, inode, dentry, handle, pageTable, page, bytes: (page + sizes.pages * PAGE_WORDS) * 4 }
+  return { ...sizes, base, undo, buckets: hash, bucketMask: buckets - 1, inode, dentry, handle, stays, pageTable, page, bytes: (page + sizes.pages * PAGE_WORDS) * 4 }
 }
 /** Room for the board's tree and one copy, with a 16 MiB page cache. */
-export const LAB_SIZES: Sizes = { inodes: 4096, dentries: 8192, handles: 1024, pages: 4096 }
+export const LAB_SIZES: Sizes = { inodes: 4096, dentries: 8192, handles: 4096, pages: 4096 }

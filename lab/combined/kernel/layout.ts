@@ -14,9 +14,10 @@ export const MAX_WORKERS = 64
 /** The page and the disk Worker take the lock too, as two more owners. */
 export const PAGE_OWNER = MAX_WORKERS
 export const DISK_OWNER = MAX_WORKERS + 1
-export const MAX_FDS = 64
-export const MAX_FILES = 1024
-export const MAX_PIPES = 64
+/** As many as Linux allows a process at first. */
+export const MAX_FDS = 1024
+export const MAX_FILES = 4096
+export const MAX_PIPES = 1024
 export const MAX_BLOCKS = 96
 export const MAX_TERMINALS = 32
 /** Shared Wasm memories for programs with threads. An engine may never give one back, so they are used again. */
@@ -37,6 +38,10 @@ export enum G {
   FileHint = 18,
   /** Who waits for the disk Worker. */
   DiskWait = 20,
+  /** How many blocks are taken. */
+  Blocks = 25,
+  /** Where to look first for a free pipe. It may be wrong. */
+  PipeHint = 26,
   Demand = 32,
   /** How many Workers cannot get a Wasm memory at the moment. */
   Starving = 33,
@@ -139,18 +144,21 @@ export enum P {
   /** How long its program has run, in units of 0.01 ms, and for a process the same of its threads that have left. */
   Cpu = 49,
   CpuPast = 50,
-  Fds = 52,
-  Session = 52 + MAX_FDS,
+  Session = 52,
   /** The signal that stopped it, or 0. */
-  Stopped = 53 + MAX_FDS,
+  Stopped = 53,
   /** What `waitid` has not told its parent yet, and the signal that did it. */
-  News = 54 + MAX_FDS,
-  NewsSignal = 55 + MAX_FDS,
+  News = 54,
+  NewsSignal = 55,
   /** It does not want SIGCHLD when a child stops. */
-  NoChildStop = 56 + MAX_FDS,
+  NoChildStop = 56,
   /** It has called `exec`, so its parent can't move it to another group any more. */
-  Executed = 57 + MAX_FDS,
-  WORDS = 60 + MAX_FDS,
+  Executed = 57,
+  /** From this descriptor on, all are free and their words are 0, also in a row that nobody has. */
+  FdHigh = 58,
+  /** Last, so that a process that has few open files needs no more than the start of its row. */
+  Fds = 64,
+  WORDS = Fds + MAX_FDS,
 }
 /** The number of a process's first thread. */
 export const MAIN_THREAD = 1
@@ -214,13 +222,17 @@ export enum FileKind {
 export const FIRST_ADDED_KIND = 16
 export const isStored = (kind: FileKind): boolean => kind >= FileKind.Regular && kind < FIRST_ADDED_KIND
 
-/** A pipe. Head and tail only grow. */
+/**
+ * A pipe. Head and tail only grow. Every pipe has a small ring of its own, which is there without asking. A pipe that
+ * has to hold more gets a block, as long as there are some, and one that is empty gives it back when others need it.
+ */
 export enum I {
   State = 0,
   Readers = 1,
   Writers = 2,
   Head = 3,
   Tail = 4,
+  /** The block with its bytes, or `NONE` while they are in its small ring. */
   Block = 5,
   /** Capacity, a power of two. */
   Bytes = 6,
@@ -323,10 +335,15 @@ export const MEMORY_BASE = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
 export const QUEUE_BASE = MEMORY_BASE + MAX_MEMORIES * M.WORDS
 /** Tables of modules beside the kernel. */
 export const MODULE_BASE = QUEUE_BASE + MAX_PROCS
-export const MODULE_WORDS = 1 << (MAX_PROCS > 128 ? 17 : 15)
+export const MODULE_WORDS = 1 << 17
 const TABLE_WORDS = MODULE_BASE + MODULE_WORDS
-export const DATA_BASE = Math.ceil((TABLE_WORDS * WORD_BYTES) / BLOCK_BYTES) * BLOCK_BYTES
+/** The small rings of all pipes, in bytes. The system gives memory to those that were ever used. */
+export const SMALL_PIPE_BYTES = 4096
+export const RING_BASE = Math.ceil((TABLE_WORDS * WORD_BYTES) / BLOCK_BYTES) * BLOCK_BYTES
+export const DATA_BASE = RING_BASE + MAX_PIPES * SMALL_PIPE_BYTES
 export const KERNEL_BYTES = DATA_BASE + MAX_BLOCKS * BLOCK_BYTES
+/** Pipes and unread events leave so many blocks to those who can't do with less, as the arguments of a program. */
+export const KEPT_BLOCKS = 16
 
 /** A descriptor word: the file number plus one, and flags above it. */
 export const FD_FILE = 0xffff
