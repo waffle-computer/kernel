@@ -59,10 +59,13 @@ export function fiveCalls(calls: CombinedCalls, seat: Seat<Task>, guest: Guest):
   const { fast } = calls
   const open = (dirfd: number, dirflags: number, path: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number =>
     fast.open(seat.proc.slot, guest.view, guest.bytes.length, dirfd, dirflags, path >>> 0, length >>> 0, oflags, rights, fdflags, mode, out >>> 0)
+  // Apart from `open`, so that only an open without room makes a function.
+  const openWithRoom: typeof open = (dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) =>
+    0 - calls.withRoom(() => 0 - open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out))
   return {
     open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) {
       const errno = open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out)
-      return errno === ENOSPC ? 0 - calls.withRoom(-errno, () => 0 - open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out)) : errno
+      return errno === ENOSPC ? openWithRoom(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) : errno
     },
     dup: (fd, target, flags) => fast.dup(seat.proc.slot, fd, target, flags),
     close: (fd) => fast.close(seat.proc.slot, fd),

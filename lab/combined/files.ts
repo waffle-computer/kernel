@@ -224,7 +224,7 @@ export class Files extends SharedStore implements Handles {
   writeNext(handle: number, from: Uint8Array): number {
     const most = stepPages(this.at) * PAGE
     const part = from.length > most ? from.subarray(0, most) : from
-    return this.settledRoom(this.withRoom(this.handleInode(handle), () => this.writeOne(handle, part, AT_POSITION)))
+    return this.settledRoom(this.withRoom(this.handleInode(handle), this.writeOne, handle, part, AT_POSITION))
   }
   /** The store's `writeStep`, with a position that is read and moved under the lock. */
   private writeOne(handle: number, all: Uint8Array, position: number): number {
@@ -331,19 +331,19 @@ export class Files extends SharedStore implements Handles {
 
   /** The absolute name of a directory. */
   pathOf(ino: number): string | number {
-    let path = ""
-    const result = this.consistent(Head.NAMES, () => {
-      path = ""
-      for (let at = ino; at !== ROOT_INO; ) {
-        const parent = this.w[this.inode(at) + I.PARENT]!
-        const d = this.entryOf(parent, at)
-        if (d === 0) return -Errno.NOENT
-        path = `/${this.nameOf(d)}${path}`
-        at = parent
-      }
-      return 0
-    })
-    return result < 0 ? result : path || "/"
+    const result = this.consistent(Head.NAMES, this.pathText, ino)
+    return result < 0 ? result : this.said || "/"
+  }
+  private pathText(ino: number): number {
+    this.said = ""
+    for (let at = ino; at !== ROOT_INO; ) {
+      const parent = this.w[this.inode(at) + I.PARENT]!
+      const d = this.entryOf(parent, at)
+      if (d === 0) return -Errno.NOENT
+      this.said = `/${this.nameOf(d)}${this.said}`
+      at = parent
+    }
+    return 0
   }
   private entryOf(parent: number, child: number): number {
     const { w, at } = this

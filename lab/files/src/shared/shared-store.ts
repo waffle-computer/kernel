@@ -49,6 +49,10 @@ const OPENED_MOST = 16
 export const ReadMode = { SEQUENCE: "sequence", LOCK: "lock" } as const
 export type ReadMode = (typeof ReadMode)[keyof typeof ReadMode]
 
+/** Names of a directory that one look takes. */
+const LISTED_AT_ONCE = 64
+interface Listed { readonly name: string; readonly ino: number; readonly type: number; readonly cookie: number; readonly d: number }
+
 /** What a cold page needs: someone who can read the disk. */
 export interface PageLoader {
   /** Bring pages of an inode into memory. 0, or -errno. */
@@ -276,35 +280,38 @@ export class SharedStore implements Store {
     return this.at.inode + ino * I.WORDS
   }
 
-  /** Run `attempt` until nothing changed under it. */
-  protected consistent(sequence: number, attempt: () => number): number {
+  /**
+   * Runs `attempt` until nothing changed under it. What it works on comes as `a`, `b` and `c`, because a function of its own
+   * for each call would be garbage after it.
+   */
+  protected consistent<A, B, C>(sequence: number, attempt: (a: A, b: B, c: C) => number, a: A, b?: B, c?: C): number {
     const w = this.w
-    if (this.readMode === ReadMode.LOCK) return this.locked(attempt)
+    if (this.readMode === ReadMode.LOCK) return this.locked(attempt, a, b as B, c as C)
     for (let i = 0; i < TRIES_BEFORE_LOCK; i++) {
       const before = load(w, sequence)
       if ((before & 1) === 0) {
-        const result = this.attempt(attempt, sequence, before)
+        const result = this.attempt(sequence, before, attempt, a, b as B, c as C)
         store(this.fence, 0, 0)
         if (load(w, sequence) === before && result !== TORN) return result
       }
       this.retries++
     }
-    return this.locked(attempt)
+    return this.locked(attempt, a, b as B, c as C)
   }
 
   /** Links read during a change can lead outside the tables, which throws. Only then is that not an error. */
-  private attempt(attempt: () => number, sequence: number, before: number): number {
+  private attempt<A, B, C>(sequence: number, before: number, attempt: (a: A, b: B, c: C) => number, a: A, b: B, c: C): number {
     try {
-      return attempt()
+      return attempt.call(this, a, b, c)
     } catch (error) {
       if (load(this.w, sequence) === before) throw error
       return TORN
     }
   }
 
-  private locked(attempt: () => number): number {
+  private locked<A, B, C>(attempt: (a: A, b: B, c: C) => number, a: A, b: B, c: C): number {
     this.enter()
-    const result = attempt()
+    const result = attempt.call(this, a, b, c)
     this.lock.drop()
     return result
   }
@@ -567,9 +574,7 @@ export class SharedStore implements Store {
   // ---- Files ----
 
   open(dir: number, path: string, flags: number, mode: number): number {
-    const result = this.openStep(dir, path, flags, mode)
-    if (result !== -Errno.NOSPC || !this.durable) return result
-    return this.withRoom(0, () => this.openStep(dir, path, flags, mode))
+    return this.withRoom(0, this.openStep, dir, path, flags, mode)
   }
   private openStep(dir: number, path: string, flags: number, mode: number): number {
     this.begin()
@@ -864,7 +869,7 @@ export class SharedStore implements Store {
     let kept = 0
     let furthest = -1
     for (;;) {
-      const n = this.consistent(r + I.SEQ, () => this.copyOut(ino, kept === 0 ? into : into.subarray(kept), position + kept))
+      const n = this.consistent(r + I.SEQ, this.copyOut, ino, kept === 0 ? into : into.subarray(kept), position + kept)
       if (this.cold < 0) return kept + n
       if (this.cold <= furthest) kept += n
       furthest = Math.max(furthest, this.cold)
@@ -925,19 +930,20 @@ export class SharedStore implements Store {
   }
 
   private writeWithRoom(handle: number, from: Uint8Array, position: number): number {
-    return this.withRoom(this.handleInode(handle), () => this.writeStep(handle, from, position))
+    return this.withRoom(this.handleInode(handle), this.writeStep, handle, from, position)
   }
 
   /**
    * Try a change again once what it needs is there. A page, inode or name that waits for the disk is not free yet,
    * and a page that was saved can leave memory: with none left, ask the disk Worker, which does both. A page that is
-   * only on disk is brought in first. Every try starts from the beginning, since the file may have changed.
+   * only on disk is brought in first. Every try starts from the beginning, since the file may have changed. What the
+   * change works on comes as `a` to `d`, as in `consistent`.
    */
-  withRoom(ino: number, change: () => number): number {
+  withRoom<A, B, C, Z>(ino: number, change: (a: A, b: B, c: C, d: Z) => number, a: A, b?: B, c?: C, d?: Z): number {
     let tries = 0
     let fetched = 0
     for (;;) {
-      const result = change()
+      const result = change.call(this, a, b as B, c as C, d as Z)
       if (result === COLD && fetched < COLD_TRIES) {
         fetched++
         const errno = this.fetch(ino, 1)
@@ -1092,19 +1098,14 @@ export class SharedStore implements Store {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
     const r = this.inode(ino)
-    let size = 0
-    this.consistent(r + I.SEQ, () => {
-      size = this.readFloat(r + I.SIZE)
-      return 0
-    })
-    return size
+    return this.consistent(r + I.SEQ, this.readFloat, r + I.SIZE)
   }
 
   truncate(handle: number, size: number): number {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
     if (size > SIZE_MOST) return -Errno.FBIG
-    return this.withRoom(ino, () => this.truncateStep(ino, size))
+    return this.withRoom(ino, this.truncateStep, ino, size)
   }
 
   private truncateStep(ino: number, size: number): number {
@@ -1173,7 +1174,7 @@ export class SharedStore implements Store {
       const ino = this.find(dir, path, follow)
       if (ino < 0) return ino
       const moved = this.paths.who[Who.MOVED]!
-      const result = this.consistent(this.inode(ino) + I.SEQ, () => this.fill(ino, out))
+      const result = this.consistent(this.inode(ino) + I.SEQ, this.fill, ino, out)
       // Its number may be another file's by now.
       if (result !== TORN && load(this.w, Head.MOVED) === moved) return result
     }
@@ -1182,7 +1183,7 @@ export class SharedStore implements Store {
   fstat(handle: number, out: Stat): number {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
-    return this.consistent(this.inode(ino) + I.SEQ, () => this.fill(ino, out))
+    return this.consistent(this.inode(ino) + I.SEQ, this.fill, ino, out)
   }
 
   inoOf(handle: number): number {
@@ -1201,18 +1202,8 @@ export class SharedStore implements Store {
     let after = Math.max(cookie, 2)
     const hint = this.at.handle + handle * H.WORDS + H.DIR_AT
     for (;;) {
-      const batch: { name: string; ino: number; type: number; cookie: number; d: number }[] = []
-      this.consistent(r + I.SEQ, () => {
-        batch.length = 0
-        let d = this.entryAfter(r, ino, after, w[hint]!)
-        while (d > 0 && batch.length < 64) {
-          const e = this.at.dentry + d * D.WORDS
-          const child = w[e + D.CHILD]!
-          batch.push({ name: this.nameOf(d), ino: child, type: w[this.inode(child) + I.MODE]! >>> 16, cookie: w[e + D.COOKIE]!, d })
-          d = w[e + D.NEXT]!
-        }
-        return d === TORN ? TORN : 0
-      })
+      const batch: Listed[] = []
+      this.consistent(r + I.SEQ, this.list, handle, after, batch)
       if (batch.length === 0) return 0
       for (const e of batch) {
         if (!sink(e.name, e.ino, e.type, e.cookie)) return 0
@@ -1220,6 +1211,21 @@ export class SharedStore implements Store {
         store(w, hint, e.d)
       }
     }
+  }
+
+  /** Fills `batch` with the entries past `after`. */
+  private list(handle: number, after: number, batch: Listed[]): number {
+    const { w, at } = this
+    const ino = this.handleInode(handle)
+    batch.length = 0
+    let d = this.entryAfter(this.inode(ino), ino, after, w[at.handle + handle * H.WORDS + H.DIR_AT]!)
+    while (d > 0 && batch.length < LISTED_AT_ONCE) {
+      const e = at.dentry + d * D.WORDS
+      const child = w[e + D.CHILD]!
+      batch.push({ name: this.nameOf(d), ino: child, type: w[this.inode(child) + I.MODE]! >>> 16, cookie: w[e + D.COOKIE]!, d })
+      d = w[e + D.NEXT]!
+    }
+    return d === TORN ? TORN : 0
   }
 
   /** First entry past `cookie`: from the hint when it still is in this directory, else from the start. */
@@ -1242,7 +1248,7 @@ export class SharedStore implements Store {
   mkdir(dir: number, path: string, mode: number): number {
     const result = this.mkdirStep(dir, path, mode)
     if (result !== -Errno.NOSPC || !this.durable) return result
-    return this.withRoom(0, () => this.mkdirStep(dir, path, mode))
+    return this.withRoom(0, this.mkdirStep, dir, path, mode)
   }
   private mkdirStep(dir: number, path: string, mode: number): number {
     this.begin()
@@ -1302,7 +1308,7 @@ export class SharedStore implements Store {
   rename(fromDir: number, from: string, toDir: number, to: string): number {
     const result = this.renameStep(fromDir, from, toDir, to)
     if (result !== -Errno.NOSPC || !this.durable) return result
-    return this.withRoom(0, () => this.renameStep(fromDir, from, toDir, to))
+    return this.withRoom(0, this.renameStep, fromDir, from, toDir, to)
   }
   private renameStep(fromDir: number, from: string, toDir: number, to: string): number {
     const w = this.w
@@ -1356,7 +1362,7 @@ export class SharedStore implements Store {
   link(fromDir: number, from: string, toDir: number, to: string): number {
     const result = this.linkStep(fromDir, from, toDir, to)
     if (result !== -Errno.NOSPC || !this.durable) return result
-    return this.withRoom(0, () => this.linkStep(fromDir, from, toDir, to))
+    return this.withRoom(0, this.linkStep, fromDir, from, toDir, to)
   }
   private linkStep(fromDir: number, from: string, toDir: number, to: string): number {
     this.begin()
@@ -1382,7 +1388,7 @@ export class SharedStore implements Store {
 
   symlink(target: string, dir: number, path: string): number {
     if (target.length > PAGE) return -Errno.INVAL
-    return this.withRoom(0, () => this.symlinkStep(target, dir, path))
+    return this.withRoom(0, this.symlinkStep, target, dir, path)
   }
 
   private symlinkStep(target: string, dir: number, path: string): number {
@@ -1403,18 +1409,20 @@ export class SharedStore implements Store {
   }
 
   readlink(dir: number, path: string): string | number {
-    let text = ""
-    const result = this.consistent(Head.NAMES, () => {
-      const ino = this.find(dir, path, false)
-      if (ino < 0) return ino
-      if (this.typeAt(ino) !== FileType.LINK) return -Errno.INVAL
-      const { paths } = this
-      const length = paths.readLink(ino)
-      text = ""
-      for (let i = 0; i < length; i++) text += String.fromCharCode(paths.text.getUint8(i))
-      return 0
-    })
-    return result < 0 ? result : text
+    const result = this.consistent(Head.NAMES, this.linkText, dir, path)
+    return result < 0 ? result : this.said
+  }
+  /** What the last look that answers a text found. */
+  protected said = ""
+  private linkText(dir: number, path: string): number {
+    const ino = this.find(dir, path, false)
+    if (ino < 0) return ino
+    if (this.typeAt(ino) !== FileType.LINK) return -Errno.INVAL
+    const { paths } = this
+    const length = paths.readLink(ino)
+    this.said = ""
+    for (let i = 0; i < length; i++) this.said += String.fromCharCode(paths.text.getUint8(i))
+    return 0
   }
 
   utimes(handle: number, atime: number, mtime: number): number {

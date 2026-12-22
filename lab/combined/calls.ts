@@ -167,16 +167,20 @@ export class CombinedCalls implements Calls<Task>, Beside {
     return dir < 0 ? dir : this.openIn(p, dir, path, follow, oflags, access, fdflags, mode)
   }
   openIn({ slot }: { readonly slot: number }, dir: number, path: string, follow: boolean, oflags: number, access: number, fdflags: number, mode: number, fdBits = 0): number {
-    const { paths } = this.files
-    const once = (): number => {
-      const length = paths.put(path)
-      return length < 0 ? length : this.fast.openPath(slot, paths.text, TEXT_LIMIT, dir, 0, length, follow ? 1 : 0, oflags, access, fdflags, mode, fdBits)
-    }
-    return this.withRoom(once(), once)
+    const result = this.openOnce(slot, dir, path, follow, oflags, access, fdflags, mode, fdBits)
+    return result === -ENOSPC ? this.openWithRoom(slot, dir, path, follow, oflags, access, fdflags, mode, fdBits) : result
   }
-  /** When a change found no room, others are saved to make some, and it is tried again. */
-  withRoom(result: number, change: () => number): number {
-    return result === -ENOSPC && this.files.isDurable ? this.files.withRoom(0, change) : result
+  private openOnce(slot: number, dir: number, path: string, follow: boolean, oflags: number, access: number, fdflags: number, mode: number, fdBits: number): number {
+    const { paths } = this.files
+    const length = paths.put(path)
+    return length < 0 ? length : this.fast.openPath(slot, paths.text, TEXT_LIMIT, dir, 0, length, follow ? 1 : 0, oflags, access, fdflags, mode, fdBits)
+  }
+  private openWithRoom(slot: number, dir: number, path: string, follow: boolean, oflags: number, access: number, fdflags: number, mode: number, fdBits: number): number {
+    return this.withRoom(() => this.openOnce(slot, dir, path, follow, oflags, access, fdflags, mode, fdBits))
+  }
+  /** For a change that found no room: others are saved to make some, and it is tried again. */
+  withRoom(change: () => number): number {
+    return this.files.withRoom(0, change, undefined)
   }
   /** A file of the system image that was opened for writing gets bytes of its own. */
   ownBytes(slot: number, fd: number): number {
