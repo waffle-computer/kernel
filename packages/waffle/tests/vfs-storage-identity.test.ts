@@ -15,7 +15,7 @@ import { KernelRequestType, type KernelWorkerRequest } from "../vfs/worker/proto
 import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
 import { breakOrigin, holdFile, volumeDir as makeVolumeDir } from "./fixtures/cleared-origin.js"
 import type { FakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
-import type { FakeOpfsDirectory } from "./fixtures/fake-opfs.js"
+import type { FakeOpfsDirectory } from "../../../tools/waffle-sim/origin/opfs.ts"
 import {
   failedState,
   lockReleased,

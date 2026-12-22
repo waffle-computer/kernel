@@ -3269,3 +3269,16 @@ test("test:libc runs the pinned libc oracle fixtures under Node after the browse
     NODE_HOST_LIBC_FIXTURES.flatMap((name) => ["--fixture", name]),
   )
 })
+
+test("the browser models that tests share with the simulator are checked and used on every change", () => {
+  // Core has no path filter, so an edit to the models alone still runs every unit test.
+  expect(filters).not.toHaveProperty("core")
+  const tests = coreSteps.find((step) => step.name === packageTestsStepName)
+  expect(tests?.if).toBeUndefined()
+  const quality = coreSteps.find((step) => stringField(step.run).endsWith("waffle quality"))
+  expect(quality?.run).toBe("bun run --cwd packages/waffle quality")
+  expect(quality?.if).toBeUndefined()
+  expect(importClosure(["packages/waffle/tests/origin-locks.test.ts"])).toContain(
+    "tools/waffle-sim/origin/locks.ts",
+  )
+})

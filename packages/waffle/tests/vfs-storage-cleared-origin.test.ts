@@ -34,7 +34,7 @@ import {
   volumeDir,
 } from "./fixtures/cleared-origin.js"
 import type { FakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
-import type { FakeOpfsDirectory } from "./fixtures/fake-opfs.js"
+import type { FakeOpfsDirectory } from "../../../tools/waffle-sim/origin/opfs.ts"
 import { failedState, lockReleased, openOpfsVolume } from "./fixtures/opfs-volume.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
