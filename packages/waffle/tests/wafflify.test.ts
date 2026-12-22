@@ -89,7 +89,7 @@ test("a standalone package verifies its assets without a Rust workspace", () => 
   const scratch = mkdtempSync(join(tmpdir(), "wafflify-prebuilt-"))
   try {
     mkdirSync(join(scratch, "interrupt"))
-    for (const file of modules.concat(WAFFLIFY_ASSETS.checksums))
+    for (const file of [...modules, WAFFLIFY_ASSETS.checksums])
       copyFileSync(join(root, "interrupt", file), join(scratch, "interrupt", file))
     prepareWafflify(scratch)
     for (const module of modules) {
