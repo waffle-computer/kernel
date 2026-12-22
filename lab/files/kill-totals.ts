@@ -33,3 +33,5 @@ for (const path of process.argv.slice(2)) {
   total.retries.push(retries)
 }
 for (const [engine, total] of totals) console.log(engine, JSON.stringify(total))
+
+export {}

@@ -12,3 +12,5 @@ for (const path of Bun.argv.slice(2)) {
     console.log(`| ${call} | ${cells.join(" | ")} |`)
   }
 }
+
+export {}

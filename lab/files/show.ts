@@ -9,3 +9,5 @@ for (const path of Bun.argv.slice(2)) {
     console.log(`  ${k}: ${JSON.stringify(v)}`)
   }
 }
+
+export {}

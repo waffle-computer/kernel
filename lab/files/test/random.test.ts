@@ -78,11 +78,13 @@ test.each([[1, false], [2, false], [3, true], [4, true], [5, false], [6, true], 
   let lastCommit = picture(store)
   let crashes = 0
   let room = 0
-  // A write that finds no free page commits by itself, with the state from before that write.
+  // A write that finds no free page commits by itself, with the state from before that write. The picture comes after
+  // the commit: taking it reads files, and before the commit there may be no room to bring their pages in.
   const commitForRoom = (): number => {
-    lastCommit = picture(store)
     room++
-    return disk!.commit()
+    const errno = disk!.commit()
+    lastCommit = picture(store)
+    return errno
   }
   if (disk) {
     store.onSync = commitForRoom
