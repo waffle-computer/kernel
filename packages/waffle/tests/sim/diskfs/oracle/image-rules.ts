@@ -4,7 +4,7 @@ import { BLOCKS_PER_EXTENT } from "../../../../vfs/diskfs/format.js"
 import { BLOCK_SIZE } from "../../../../vfs/types.js"
 import { linkKey, type BlockRecord, type FreeRun, type ImageRecords } from "./image-records.js"
 import type { Finding, RootWalk, TreeName } from "./image-walk.js"
-import { joinPath, type LogicalTree, type NodeFacts } from "./logical-tree.js"
+import { joinPath, type InodeStamp, type LogicalTree, type NodeFacts } from "./logical-tree.js"
 import { DiskProperty } from "./properties.js"
 import { SparseBytes } from "./sparse-bytes.js"
 
@@ -155,7 +155,12 @@ export function readTree(walk: RootWalk, records: ImageRecords): LogicalTree | u
   const known = new Map<bigint, NodeFacts>()
   const factsOf = (ino: bigint): NodeFacts | undefined => {
     const inode = inodes.get(ino)
-    const facts = known.get(ino) ?? (inode && describe(inode, blocks.get(ino) ?? [], walk.data))
+    const facts =
+      known.get(ino) ??
+      (inode && {
+        ...describe(inode, blocks.get(ino) ?? [], walk.data),
+        nameVersions: versionsOf(children.get(ino) ?? []),
+      })
     if (facts) known.set(ino, facts)
     return facts
   }
@@ -171,6 +176,29 @@ export function readTree(walk: RootWalk, records: ImageRecords): LogicalTree | u
     }
   }
   return tree
+}
+
+/** Version numbers as `versionIn` answers them for the tokens of a volume. */
+const hex = (value: bigint): string => value.toString(16)
+
+function versionsOf(names: ImageRecords["names"]): ReadonlyMap<string, string> {
+  return new Map(
+    names.map(({ parent, name, entryVersion }) => [name, `${hex(parent)}:${hex(entryVersion)}`]),
+  )
+}
+
+function stampOf(inode: DiskInode): InodeStamp {
+  const { ctimeNs, blocks, dirRevision, inodeSealed, treeSealed } = inode
+  return {
+    ctimeNs,
+    blocks,
+    dirRevision,
+    inodeSealed,
+    treeSealed,
+    fileIdentity: `${hex(inode.ino)}:${hex(inode.generation)}`,
+    contentVersion: `c:${hex(inode.contentVersion)}`,
+    metadataVersion: `m:${hex(inode.metadataVersion)}`,
+  }
 }
 
 function describe(
@@ -200,5 +228,6 @@ function describe(
     sealed: inode.inodeSealed || inode.treeSealed,
     pending: inode.pending && inode.verifiedDigest && digestToHex(inode.verifiedDigest),
     content: hasContent ? paged : undefined,
+    stamp: stampOf(inode),
   }
 }

@@ -76,7 +76,9 @@ async function readContent(
   expected: SparseBytes | undefined,
 ): Promise<SparseBytes | undefined> {
   if (kind === NodeKinds.SYMLINK) {
-    return SparseBytes.of((await driver.readlink(ROOT_CALLER, ino)).target)
+    const { target, magicLink } = await driver.readlink(ROOT_CALLER, ino)
+    if (magicLink !== false) throw new Error("A link of a volume leads to where its target says")
+    return SparseBytes.of(target)
   }
   if (kind !== NodeKinds.FILE) return undefined
   const end = Number(size)

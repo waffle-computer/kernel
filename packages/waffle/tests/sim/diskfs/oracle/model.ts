@@ -1,10 +1,16 @@
 import { NodeKinds } from "../../../../core/node-kinds.js"
 import { bytesToKey } from "../../../../vfs/bytes.js"
 import { Errno } from "../../../../vfs/errno.js"
-import { MutationKind, type NodeKind, type PreparedMutation } from "../../../../vfs/types.js"
-import { joinPath, type LogicalTree, type NodeFacts } from "./logical-tree.js"
+import {
+  MutationKind,
+  type EntryVersion,
+  type NodeKind,
+  type PreparedMutation,
+} from "../../../../vfs/types.js"
+import { joinPath, type InodeStamp, type LogicalTree, type NodeFacts } from "./logical-tree.js"
 import {
   OperationKind,
+  type AnswerDetails,
   type DiskOperation,
   type OperationReply,
   type PublicOperation,
@@ -38,7 +44,11 @@ interface ModelNode {
   pending?: string
   atimeNs?: bigint
   mtimeNs?: bigint
+  /** What an answer said of it. Its next change makes it unknown again. */
+  stamp?: InodeStamp
   readonly entries: Map<string, ModelNode>
+  /** The versions of its names, as far as an answer told them. */
+  readonly nameVersions: Map<string, string>
 }
 
 const ReceiptEffect = { PUBLISHED: "published", DETACHED: "detached-tree" } as const
@@ -49,6 +59,7 @@ export interface ExpectedReceipt {
   readonly effect: ReceiptEffect
   readonly fingerprint: Uint8Array
   readonly targetIno?: bigint
+  readonly version?: EntryVersion
 }
 
 interface ModelReceipt {
@@ -57,6 +68,7 @@ interface ModelReceipt {
   readonly fingerprint: Uint8Array
   readonly target: ModelNode
   readonly request: PublicOperation
+  readonly version?: EntryVersion
 }
 
 /** What a caller may know of an inode. The same object stands for the same inode. */
@@ -69,6 +81,12 @@ interface Name {
 
 type Mutation<K extends PreparedMutation["kind"]> = Extract<PreparedMutation, { kind: K }>
 
+/** The one name that `operation` is about. A rename has two, and other changes none. */
+function placeOf(operation: DiskOperation): Name | undefined {
+  const place = operation.kind === OperationKind.MUTATION ? operation.tx : operation
+  return "parent" in place ? place : undefined
+}
+
 function newNode(
   kind: NodeKind,
   owner: Pick<SealedNode, "mode" | "uid" | "gid">,
@@ -76,7 +94,16 @@ function newNode(
 ): ModelNode {
   const { uid, gid } = owner
   const mode = owner.mode & MODE_BITS
-  return { kind, mode, uid, gid, sealed: false, content, entries: new Map() }
+  return {
+    kind,
+    mode,
+    uid,
+    gid,
+    sealed: false,
+    content,
+    entries: new Map(),
+    nameVersions: new Map(),
+  }
 }
 
 /**
@@ -102,7 +129,8 @@ export class VolumeModel {
     const copyOf = (node: ModelNode): ModelNode => {
       const known = copies.get(node)
       if (known) return known
-      const copy: ModelNode = { ...node, entries: new Map() }
+      const nameVersions = new Map(node.nameVersions)
+      const copy: ModelNode = { ...node, entries: new Map(), nameVersions }
       copies.set(node, copy)
       for (const [name, child] of node.entries) copy.entries.set(name, copyOf(child))
       return copy
@@ -128,12 +156,14 @@ export class VolumeModel {
   apply(
     operation: DiskOperation,
     mutationSeq: bigint,
-    { ino, treeInos }: Pick<OperationReply, "ino" | "treeInos"> = {},
+    { ino, treeInos, details = {} }: Partial<OperationReply> = {},
   ): void {
     const target = this.change(operation)
+    delete target.stamp
     if (ino !== undefined) this.number(target, ino)
     else if (target.ino === undefined) this.unnumbered.push(target)
     if (treeInos) this.numberBelow(target, "", treeInos)
+    this.learnFrom(operation, details)
     if (operation.kind === OperationKind.MUTATION || operation.opId === undefined) return
     if (this.receipts.has(operation.opId)) {
       const message = `operation ${operation.opId} already has a receipt`
@@ -143,6 +173,7 @@ export class VolumeModel {
       mutationSeq,
       target,
       request: operation,
+      version: details.version,
       effect:
         operation.kind === OperationKind.UNPUBLISH_TREE
           ? ReceiptEffect.DETACHED
@@ -151,9 +182,39 @@ export class VolumeModel {
     })
   }
 
+  /** Take over what an answer to `operation` says that no request can tell. */
+  private learnFrom(operation: DiskOperation, details: AnswerDetails): void {
+    for (const facts of [details.inode, details.replaced, details.exchanged]) {
+      if (facts) this.learn(facts)
+    }
+    const place = placeOf(operation)
+    if (details.name === undefined || !place) return
+    this.byIno.get(place.parent)?.nameVersions.set(bytesToKey(place.name), details.name)
+  }
+
+  /** The volume says this of an inode that nothing has changed since. */
+  learn({ ino, atimeNs, mtimeNs, stamp, nameVersions = new Map() }: NodeFacts): void {
+    const node = ino === undefined ? undefined : this.byIno.get(ino)
+    if (!node) return
+    Object.assign(node, { atimeNs, mtimeNs, stamp })
+    for (const [name, version] of nameVersions) node.nameVersions.set(name, version)
+  }
+
+  /** The version of the name that `operation` is about, if an answer told it. */
+  nameVersion(operation: DiskOperation): string | undefined {
+    const place = placeOf(operation)
+    return place && this.byIno.get(place.parent)?.nameVersions.get(bytesToKey(place.name))
+  }
+
   /** What has `name` in the directory `parent`, if both exist. */
   lookUp(parent: bigint, name: Uint8Array): InodeView | undefined {
     return this.byIno.get(parent)?.entries.get(bytesToKey(name))
+  }
+
+  /** What the directory holds, by name. */
+  entriesOf(ino: bigint): ReadonlyMap<string, InodeView> | undefined {
+    const node = this.byIno.get(ino)
+    return node?.kind === NodeKinds.DIRECTORY ? node.entries : undefined
   }
 
   /** The inode, unless its last name is gone: then only an open file still keeps it. */
@@ -190,6 +251,7 @@ export class VolumeModel {
         request: receipt.request,
         mutationSeq: receipt.mutationSeq,
         targetIno: receipt.target.ino,
+        version: receipt.version,
       }
     )
   }
@@ -383,7 +445,11 @@ export class VolumeModel {
   private build(source: SealedNode, built: Map<SealedNode, ModelNode>): ModelNode {
     const known = built.get(source)
     if (known) return known
-    if (source.linkTo !== undefined) return this.node(source.linkTo)
+    if (source.linkTo !== undefined) {
+      const linked = this.node(source.linkTo)
+      delete linked.stamp
+      return linked
+    }
     const content = source.bytes ? SparseBytes.of(source.bytes) : undefined
     const mode = source.kind === NodeKinds.SYMLINK ? SYMLINK_MODE : source.mode
     const node = newNode(source.kind, { ...source, mode }, content)
@@ -438,9 +504,12 @@ export class VolumeModel {
   /** The one place a directory changes, which also ends a time a program had set on it. */
   private setEntry(parent: bigint, name: Uint8Array, node: ModelNode | undefined): void {
     const directory = this.directory(parent)
+    const key = bytesToKey(name)
     delete directory.mtimeNs
-    if (node) directory.entries.set(bytesToKey(name), node)
-    else directory.entries.delete(bytesToKey(name))
+    directory.nameVersions.delete(key)
+    for (const changed of [directory, node, directory.entries.get(key)]) delete changed?.stamp
+    if (node) directory.entries.set(key, node)
+    else directory.entries.delete(key)
   }
 
   private entry(parent: bigint, name: Uint8Array): ModelNode {
@@ -540,6 +609,7 @@ function newSymlink(target: Uint8Array, uid: number, gid: number): ModelNode {
 
 function describe(node: ModelNode, nlink: number): NodeFacts {
   const { kind, ino, mode, uid, gid, sealed, pending, atimeNs, mtimeNs, content } = node
+  const { stamp, nameVersions } = node
   const hasContent = kind === NodeKinds.FILE || kind === NodeKinds.SYMLINK
   return {
     kind,
@@ -552,6 +622,8 @@ function describe(node: ModelNode, nlink: number): NodeFacts {
     pending,
     atimeNs,
     mtimeNs,
+    stamp,
+    nameVersions,
     size: content.size,
     content: hasContent && pending === undefined ? content : undefined,
   }

@@ -6,6 +6,7 @@ import { isVfsErrnoError } from "../../../../vfs/errno.js"
 import { BusyPublication, type PublicationTurn } from "../../../../vfs/shared/publication.js"
 import type { TmpfsDriver } from "../../../../vfs/tmpfs.js"
 import {
+  MutationKind,
   ROOT_CALLER,
   type AppliedMutation,
   type CommitReceipt,
@@ -17,8 +18,8 @@ import {
   type InodeVersion,
   type PreparedMutation,
 } from "../../../../vfs/types.js"
-import type { DiskHistory } from "./history.js"
-import { factsOf, joinPath } from "./logical-tree.js"
+import type { DiskHistory, RequestedOperation } from "./history.js"
+import { factsOf, joinPath, versionIn } from "./logical-tree.js"
 import {
   OperationKind,
   type AnswerDetails,
@@ -41,7 +42,13 @@ type PublishConditions = Pick<
   "exclusive" | "expectEntry" | "ifSize" | "ifSingleLink"
 >
 
-/** What every durable publication answers, as far as the history needs it. */
+/** What decides how a publication is judged. Whatever else it was given is only compared. */
+interface PublishOptions extends DiskfsPublishOptions {
+  /** Ends the version of the name that is answered, when links led to it. */
+  readonly linkChainTag?: string
+}
+
+/** What every publication answers, as far as the history needs it. */
 interface PublicationResult {
   readonly mutationSeq: bigint
   readonly targetIno: InodeId
@@ -50,7 +57,9 @@ interface PublicationResult {
   readonly entryVersion?: EntryVersion
   readonly replayed?: boolean
   readonly replayedDurable?: boolean
+  readonly replayedCommit?: bigint
   readonly receipt: CommitReceipt
+  readonly writeWatermark?: Promise<CommitReceipt>
 }
 
 /** What a stage was opened with and given since. */
@@ -90,8 +99,11 @@ export class RecordedVolume {
         bytesWritten: applied.bytesWritten,
         details: this.detailsOf(applied),
       })
+      const isWaiting = tx.kind === MutationKind.WRITE && !applied.noMutation
+      this.awaitCommit(applied, isWaiting, requested.faultsBefore)
       return applied
     } catch (error) {
+      this.assertUntouched(operation.tx, tx)
       this.history.refuse(requested, error)
       throw error
     }
@@ -231,7 +243,8 @@ export class RecordedVolume {
       parent,
       name,
       opId: options.opId,
-      isConditional: true,
+      isConditional: isConditional(options),
+      exclusive: options.exclusive,
       tree: await readSource(source, source.rootInode, links, new Map()),
     }
     return this.publish(operation, options, () =>
@@ -249,7 +262,7 @@ export class RecordedVolume {
       expects: this.versions.get(options.expectEntry.entry),
     }
     const { expectEntry } = ownCopy(options)
-    const result = await this.publish(operation, { turn: options.turn }, () =>
+    const result = await this.publish(operation, options, () =>
       this.driver.unpublishSealedTree(parent, name, options),
     )
     if (!agrees(expectEntry, result.removed)) {
@@ -260,18 +273,22 @@ export class RecordedVolume {
 
   private async publish<T extends PublicationResult>(
     given: DiskOperation,
-    { turn, ...options }: DiskfsPublishOptions,
+    options: PublishOptions,
     call: () => Promise<T>,
   ): Promise<T> {
     const { history } = this
-    const { durable } = options
+    const { durable, turn, linkChainTag } = options
     const asked = history.now()
-    const { operation, ...passed } = ownCopy({ operation: given, options })
+    // The volume may write to the turn, but to nothing else.
+    const passed = () => ({ operation: given, options: { ...options, turn: undefined } })
+    const copy = ownCopy(passed())
+    const { operation } = copy
     const requested = history.request(operation, durable !== false)
     let result: T
     try {
       result = await call()
     } catch (error) {
+      this.assertUntouched(copy, passed())
       // The root of a durable publication may have landed although the disk said that it failed.
       const mayHaveLanded = durable !== false && history.hasLostRoot
       if (error instanceof BusyPublication) history.withdraw(requested)
@@ -279,17 +296,58 @@ export class RecordedVolume {
       if (mayHaveLanded) history.failedToSave(asked)
       throw error
     }
-    this.assertUntouched({ operation, ...passed }, { operation: given, options })
-    const { mutationSeq, targetIno: ino, inode, replayed: unchanged } = result
+    this.assertUntouched(copy, passed())
+    const { mutationSeq, targetIno: ino, inode, replayed: unchanged, entryVersion } = result
     const isTree = operation.kind === OperationKind.PUBLISH_TREE
-    const treeInos = isTree ? await this.readInos(ino) : undefined
-    const details = this.detailsOf({ inode })
+    const treeInos = isTree ? await this.readInos(ino, operation.tree) : undefined
+    const details = {
+      ...this.detailsOf({ inode }),
+      version: entryVersion,
+      name: entryVersion && versionIn(withoutTag(entryVersion.entry, linkChainTag)),
+    }
     history.answer(requested, { mutationSeq, ino, unchanged, treeInos, details })
     if (operation.kind !== OperationKind.UNPUBLISH_TREE) this.noteVersion(result)
+    if (unchanged) this.checkReplay(result, requested)
     if (durable !== false || result.replayedDurable) {
       this.acknowledge(result, turn, requested.faultsBefore)
+      return result
     }
+    this.awaitCommit(result, !unchanged, requested.faultsBefore)
+    if (!unchanged) history.checkVisibleReceipt(result.receipt, mutationSeq, requested)
     return result
+  }
+
+  /** What the volume keeps in memory comes with the outcome of the commit that will save it. */
+  private awaitCommit(
+    { mutationSeq, writeWatermark }: Pick<AppliedMutation, "mutationSeq" | "writeWatermark">,
+    isWaiting: boolean,
+    faultsBefore: number,
+  ): void {
+    const { history } = this
+    if (isWaiting !== (writeWatermark !== undefined)) {
+      const what = isWaiting ? "waits for no commit" : "waits for a commit without cause"
+      history.report(DiskProperty.SYNC_COVERAGE, `change ${mutationSeq} ${what}`)
+    }
+    void writeWatermark?.then(
+      (receipt) => {
+        history.checkReceipt(receipt, true)
+        history.acknowledge(receipt, mutationSeq)
+      },
+      (error: unknown) => history.blameDisk(error, "a commit", faultsBefore),
+    )
+  }
+
+  /** An answer that is given again says where the change was saved, if it was. */
+  private checkReplay(
+    { mutationSeq, receipt, replayedDurable, replayedCommit }: PublicationResult,
+    { saved }: RequestedOperation,
+  ): void {
+    const { history } = this
+    const isSaved = replayedDurable ? mutationSeq <= history.savedChange : mutationSeq > saved
+    if (isSaved && receipt.commit === replayedCommit) return
+    const where = `${replayedDurable ? "saved" : "not saved"} in commit ${replayedCommit}`
+    const detail = `change ${mutationSeq} was answered again as ${where}, with ${receipt.commit}`
+    history.report(DiskProperty.REPLIES, detail)
   }
 
   /** Inside a namespace turn the volume answers before its root lands, and the turn waits for it. */
@@ -318,6 +376,7 @@ export class RecordedVolume {
     exchangedInode,
     removed,
     newOffset,
+    entryVersion,
   }: Omit<AppliedMutation, "mutationSeq">): AnswerDetails {
     const facts = (record?: InodeRecord) => record && factsOf(record, this.driver.devId)
     return {
@@ -326,6 +385,7 @@ export class RecordedVolume {
       exchanged: facts(exchangedInode),
       removed,
       newOffset,
+      name: entryVersion && versionIn(entryVersion),
     }
   }
 
@@ -370,8 +430,18 @@ export class RecordedVolume {
   }
 
   /** Every entry of a directory. */
-  list(ino: InodeId): Promise<readonly DirectoryEntry[]> {
-    return this.reading(ino, () => readEntries(this.driver, ino))
+  async list(ino: InodeId): Promise<readonly DirectoryEntry[]> {
+    const asked = this.history.now()
+    const entries = await this.reading(ino, () => readEntries(this.driver, ino))
+    this.history.checkListing(ino, entries, asked)
+    return entries
+  }
+
+  async getattr(ino: InodeId): Promise<InodeRecord> {
+    const asked = this.history.now()
+    const record = await this.reading(ino, () => this.driver.getattr(ROOT_CALLER, ino))
+    this.history.checkRead(ino, factsOf(record, this.driver.devId), asked)
+    return record
   }
 
   /** Pass on what `read` gives of inode `ino`. An error has to have a cause. */
@@ -394,18 +464,31 @@ export class RecordedVolume {
    * A sealed directory cannot change, so what it holds now is what was published. A disk that fails
    * meanwhile leaves the numbers unknown, as for a request without an answer.
    */
-  private async readInos(top: InodeId): Promise<ReadonlyMap<string, bigint>> {
+  private async readInos(top: InodeId, tree: SealedNode): Promise<ReadonlyMap<string, bigint>> {
     const inos = new Map<string, bigint>()
-    const queue = [{ path: "", ino: top }]
-    for (const { path, ino } of queue) {
-      const entries = await this.list(ino).catch(unlessRefused)
-      for (const entry of entries) {
-        const childPath = joinPath(path, bytesToKey(entry.name))
-        inos.set(childPath, entry.ino)
-        if (entry.kind === NodeKinds.DIRECTORY) queue.push({ path: childPath, ino: entry.ino })
+    const queue = [{ path: "", ino: top, node: tree }]
+    for (const { path, ino, node } of queue) {
+      const entries = await this.reading(ino, () => readEntries(this.driver, ino)).catch(
+        unlessRefused,
+      )
+      const wanted = new Map(node.entries?.map((entry) => [bytesToKey(entry.name), entry.node]))
+      const isWhole = entries === undefined || entries.length === wanted.size
+      if (!isWhole) this.reportListing(path, entries.length)
+      for (const { name, kind, ino: child } of entries ?? []) {
+        const childPath = joinPath(path, bytesToKey(name))
+        const published = wanted.get(bytesToKey(name))
+        const isEntry = published?.kind === kind && typeof child === "bigint"
+        if (!isEntry) this.reportListing(childPath, `a ${kind} with inode ${child}`)
+        inos.set(childPath, child)
+        if (published?.entries) queue.push({ path: childPath, ino: child, node: published })
       }
     }
     return inos
+  }
+
+  private reportListing(path: string, what: string | number): void {
+    const detail = `a published tree does not have ${JSON.stringify(path)} as it was: ${what}`
+    this.history.report(DiskProperty.REPLIES, detail)
   }
 }
 
@@ -415,8 +498,12 @@ function versionOf(inode: InodeRecord): InodeVersion {
   return { file, content, metadata }
 }
 
-function unlessRefused(error: unknown): readonly DirectoryEntry[] {
-  if (isVfsErrnoError(error)) return []
+function withoutTag(entry: string, tag = ""): string {
+  return entry.endsWith(tag) ? entry.slice(0, entry.length - tag.length) : entry
+}
+
+function unlessRefused(error: unknown): undefined {
+  if (isVfsErrnoError(error)) return undefined
   throw error
 }
 
@@ -425,9 +512,9 @@ function ownerOf({ mode = 0o644, uid = 0, gid = 0 }: StageOptions): Owner {
   return { mode, uid, gid }
 }
 
-function isConditional(options: PublishConditions): boolean {
-  const { exclusive = false, expectEntry, ifSize, ifSingleLink = false } = options
-  return exclusive || ifSingleLink || expectEntry !== undefined || ifSize !== undefined
+/** Whether it only applies to a certain version. A name that has to be free is no version. */
+function isConditional({ expectEntry, ifSize, ifSingleLink }: PublishConditions): boolean {
+  return Boolean(ifSingleLink) || expectEntry !== undefined || ifSize !== undefined
 }
 
 function installFile(
@@ -487,7 +574,10 @@ export async function readEntries(
   for (;;) {
     const page = await driver.readDirectory(ROOT_CALLER, inode, cursor, PAGE_ENTRIES)
     entries.push(...page.entries)
-    if (page.done || !page.nextCursor) return entries
+    if (page.done !== (page.nextCursor === undefined)) {
+      throw new Error("A page of a directory says that it is the last, and names the next")
+    }
+    if (!page.nextCursor) return entries
     cursor = page.nextCursor
   }
 }

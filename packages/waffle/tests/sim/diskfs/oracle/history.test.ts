@@ -260,6 +260,17 @@ describe("what the history found while the volume ran", () => {
     expect(sizes).toEqual([3, 2])
   })
 
+  test("history.replies: a caller hears of a lost root before the volume says it went back", () => {
+    for (const isTold of [true, false]) {
+      const history = withFile()
+      const asked = history.now()
+      history.diskEvents.onRootFailed!()
+      if (isTold) history.wentBack()
+      history.failedToSave(asked)
+      expect(brokenBy(history)).toEqual(isTold ? [] : [DiskProperty.REPLIES])
+    }
+  })
+
   test("sync.coverage: a receipt names a commit of an earlier mount that ends before it", () => {
     const history = withFile()
     const landed = history.diskEvents.onLanded!

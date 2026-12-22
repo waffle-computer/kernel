@@ -1,4 +1,4 @@
-import type { NodeKind, PreparedMutation } from "../../../../vfs/types.js"
+import type { EntryVersion, NodeKind, PreparedMutation } from "../../../../vfs/types.js"
 import type { NodeFacts } from "./logical-tree.js"
 
 /** Everything a volume can be asked that changes what a program sees. */
@@ -93,6 +93,10 @@ export interface AnswerDetails {
   readonly exchanged?: NodeFacts
   readonly removed?: boolean
   readonly newOffset?: bigint
+  /** The version of the name that was asked for. */
+  readonly name?: string
+  /** What a publication says of its name, which its receipt keeps. */
+  readonly version?: EntryVersion
 }
 
 /** What the volume answered. */

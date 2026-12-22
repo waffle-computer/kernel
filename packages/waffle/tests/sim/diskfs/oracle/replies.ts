@@ -11,6 +11,7 @@ import {
   type OperationReply,
   type PublicOperation,
 } from "./operations.js"
+import { agrees } from "./plain-data.js"
 
 /**
  * Whether the answers of a volume can be true. The model decides from the request alone, since an
@@ -20,15 +21,43 @@ import {
 /** What is wrong with `reply` whatever the volume holds. */
 export function malformedReply(
   operation: DiskOperation,
-  { ino, bytesWritten }: OperationReply,
+  { mutationSeq, ino, unchanged, bytesWritten }: OperationReply,
 ): string | undefined {
+  const name = nameOfOperation(operation)
+  if (typeof mutationSeq !== "bigint") return `a ${name} was answered without a change number`
+  // Only an unlink of a name that was not there has nothing to answer about.
+  if (ino === undefined && !(unchanged && name === MutationKind.UNLINK)) {
+    return `a ${name} named no inode`
+  }
   if (operation.kind !== OperationKind.MUTATION) return undefined
   const { tx } = operation
   const asked = tx.kind === MutationKind.WRITE ? tx.bytes.byteLength : undefined
   if (bytesWritten !== asked) return `a write of ${asked} bytes stored ${bytesWritten}`
-  // Only an unlink of a name that was not there has nothing to answer about.
-  if (ino === undefined && tx.kind !== MutationKind.UNLINK) return `a ${tx.kind} named no inode`
   return undefined
+}
+
+/** Changes that answer the version of the name they were given. */
+const NAMING: ReadonlySet<PreparedMutation["kind"]> = new Set([
+  MutationKind.CREATE,
+  MutationKind.SYMLINK,
+  MutationKind.REPLACE_SYMLINK,
+  MutationKind.LINK,
+])
+
+/** What is wrong with the version of a name in an answer. `known` is the one it had until then. */
+function wrongName(
+  operation: DiskOperation,
+  { name }: AnswerDetails,
+  known: string | undefined,
+): string | undefined {
+  const isNaming =
+    operation.kind === OperationKind.MUTATION
+      ? NAMING.has(operation.tx.kind)
+      : operation.kind !== OperationKind.UNPUBLISH_TREE
+  const what = `a ${nameOfOperation(operation)}`
+  if (isNaming !== (name !== undefined)) return `${what} answered the version ${name} of its name`
+  const isKept = known === undefined || known === name
+  return isKept ? undefined : `${what} answered the version ${name} of its name, not ${known}`
 }
 
 /** What is wrong with the answer to a change that met the state `before`. */
@@ -38,19 +67,22 @@ export function wrongChange(
   before: VolumeModel,
 ): string | undefined {
   const after = before.clone()
+  const { details, ...rest } = reply
   try {
-    after.apply(operation, reply.mutationSeq, reply)
+    after.apply(operation, reply.mutationSeq, rest)
   } catch (error) {
     if (error instanceof ImpossibleOperation) return error.message
     throw error
   }
-  const { details } = reply
   if (!details) return undefined
   const expected =
     operation.kind === OperationKind.MUTATION
       ? detailsOfMutation(operation.tx, details, { ino: reply.ino, before, after })
       : detailsOfPublication(operation, reply, after)
-  return wrongDetails(nameOfOperation(operation), expected, details)
+  return (
+    wrongDetails(nameOfOperation(operation), expected, details) ??
+    wrongName(operation, details, after.nameVersion(operation))
+  )
 }
 
 /** Why `operation` must have changed something, or undefined when `state` could stay as it was. */
@@ -73,7 +105,10 @@ export function lostChange(
   }
   // Nothing is known of an inode whose own creation was never answered.
   if (ino === undefined) return undefined
-  return wrongDetails(tx.kind, { inode: state.facts(ino) }, reply.details)
+  return (
+    wrongDetails(tx.kind, { inode: state.facts(ino) }, reply.details) ??
+    wrongName(operation, reply.details, state.nameVersion(operation))
+  )
 }
 
 /** The inode a change that does nothing is about. Undefined for a change that does something. */
@@ -127,10 +162,13 @@ function lostPublication(
   if (!isSameRequest(receipt.request, operation)) {
     return `a ${kind} got the answer of another request with the ID ${opId}`
   }
-  const { mutationSeq, targetIno = reply.ino } = receipt
+  const { mutationSeq, targetIno = reply.ino, version } = receipt
   if (mutationSeq !== reply.mutationSeq || targetIno !== reply.ino) {
     const answer = `change ${reply.mutationSeq} of inode ${reply.ino}`
     return `${opId} was answered again as ${answer}, not ${mutationSeq} of ${targetIno}`
+  }
+  if (version && reply.details && !agrees(version, reply.details.version)) {
+    return `${opId} was answered again with another version of its name`
   }
   const inode = reply.details?.inode
   // The file may have changed since, and is then left out of the answer.

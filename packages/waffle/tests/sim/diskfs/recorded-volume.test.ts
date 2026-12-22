@@ -77,6 +77,17 @@ describe("a driver that breaks its word", () => {
     expect(found.map(({ property }) => property)).toContain(DiskProperty.REPLIES)
   })
 
+  test("it writes to a request and then refuses it", async () => {
+    const volume = await TestVolume.format()
+    const { driver } = volume
+    driver.apply = async (_, tx) => {
+      Object.assign(tx, { mode: 0o777 })
+      throw new VfsErrnoError(Errno.EEXIST, "taken")
+    }
+    await expect(volume.create("a")).rejects.toThrow("taken")
+    expect(brokenBy(volume)).toContain(DiskProperty.REPLIES)
+  })
+
   test("it refuses a sync that no fault stands in the way of", async () => {
     const volume = await TestVolume.format()
     volume.driver.sync = () => Promise.reject(new VfsErrnoError(Errno.EINVAL, "refused"))
@@ -85,7 +96,8 @@ describe("a driver that breaks its word", () => {
   })
 
   test("it says another thing of the inode than the change left", async () => {
-    const wrong = [{ ino: 9n }, { size: 7n }, { nlink: 2n }, { mode: 0o600 }]
+    const missing = undefined as unknown as bigint
+    const wrong = [{ ino: 9n }, { size: 7n }, { nlink: 2n }, { mode: 0o600 }, { mtimeNs: missing }]
     for (const fields of wrong) {
       const volume = await TestVolume.format()
       const { driver } = volume
@@ -98,6 +110,118 @@ describe("a driver that breaks its word", () => {
       const found = await checkLiveVolume(driver, volume.history)
       expect(found).not.toEqual([])
     }
+  })
+
+  test("it says another time or version than it saves", async () => {
+    const wrong = [{ ctimeNs: 0n }, { contentVersion: "v:c:99" }, { blocks: 9n }]
+    for (const fields of wrong) {
+      const volume = await TestVolume.format()
+      const { driver } = volume
+      const apply = driver.apply.bind(driver)
+      driver.apply = async (caller, tx) => {
+        const applied = await apply(caller, tx)
+        return { ...applied, inode: { ...applied.inode!, ...fields } }
+      }
+      await volume.create("a")
+      await volume.volume.sync()
+      expect(await volume.brokenByCrash()).toEqual([DiskProperty.METADATA])
+    }
+  })
+
+  test("it gives a name another version than it saves", async () => {
+    const volume = await TestVolume.format()
+    const { driver } = volume
+    const apply = driver.apply.bind(driver)
+    driver.apply = async (caller, tx) => ({
+      ...(await apply(caller, tx)),
+      entryVersion: "v:e:1:99",
+    })
+    await volume.create("a")
+    await volume.volume.sync()
+    expect(await volume.brokenByCrash()).toEqual([DiskProperty.METADATA])
+  })
+
+  test("it removes a file and does not say which", async () => {
+    const volume = await TestVolume.format()
+    await volume.create("a")
+    const { driver } = volume
+    const apply = driver.apply.bind(driver)
+    driver.apply = async (caller, tx) => ({ ...(await apply(caller, tx)), inode: undefined })
+    await volume.unlink("a")
+    expect(brokenBy(volume)).toContain(DiskProperty.REPLIES)
+  })
+
+  test("it writes without naming the commit that will save it", async () => {
+    const volume = await TestVolume.format()
+    const file = await volume.create("a")
+    const { driver } = volume
+    const apply = driver.apply.bind(driver)
+    driver.apply = async (caller, tx) => {
+      const { writeWatermark: _, ...applied } = await apply(caller, tx)
+      return applied
+    }
+    await volume.write(file, BYTES)
+    expect(brokenBy(volume)).toEqual([DiskProperty.SYNC_COVERAGE])
+  })
+
+  test("it changes the options of a publication", async () => {
+    const volume = await TestVolume.format()
+    const { driver, volume: recorded } = volume
+    const commit = driver.commitCompleteFile.bind(driver)
+    driver.commitCompleteFile = async (bytes, parent, name, options) => {
+      const result = await commit(bytes, parent, name, options)
+      Object.assign(options!, { opId: "another" })
+      return result
+    }
+    await recorded.commitCompleteFile(BYTES, ROOT, nameOf("a"), { opId: "one" })
+    expect(brokenBy(volume)).toEqual([DiskProperty.REPLIES])
+  })
+
+  test("it gives a publication that nobody waits for the receipt of another", async () => {
+    const volume = await TestVolume.format()
+    const { driver, volume: recorded } = volume
+    const commit = driver.commitCompleteFile.bind(driver)
+    driver.commitCompleteFile = async (...asked) => {
+      const { receipt, ...result } = await commit(...asked)
+      const throughMutation = receipt.throughMutation + 1n
+      return { ...result, receipt: { ...receipt, throughMutation } }
+    }
+    await recorded.commitCompleteFile(BYTES, ROOT, nameOf("a"), { durable: false })
+    expect(brokenBy(volume)).toEqual([DiskProperty.SYNC_COVERAGE])
+  })
+
+  test("it says that an answer given again was never saved", async () => {
+    const volume = await TestVolume.format()
+    const { driver, volume: recorded } = volume
+    const options = { opId: "one" }
+    await recorded.commitCompleteFile(BYTES, ROOT, nameOf("a"), options)
+    const commit = driver.commitCompleteFile.bind(driver)
+    driver.commitCompleteFile = async (...asked) => ({
+      ...(await commit(...asked)),
+      replayedDurable: false,
+    })
+    await recorded.commitCompleteFile(BYTES, ROOT, nameOf("a"), options)
+    expect(brokenBy(volume)).toEqual([DiskProperty.REPLIES])
+  })
+
+  test("it reads another inode than it has", async () => {
+    const volume = await TestVolume.format()
+    const { driver, volume: recorded } = volume
+    const file = await volume.create("a")
+    const getattr = driver.getattr.bind(driver)
+    driver.getattr = async (...asked) => ({ ...(await getattr(...asked)), mode: 0o600 })
+    await recorded.getattr(file)
+    expect(brokenBy(volume)).toEqual([DiskProperty.REPLIES])
+  })
+
+  test("it leaves a name out of a directory", async () => {
+    const volume = await TestVolume.format()
+    const { driver, volume: recorded } = volume
+    await volume.create("a")
+    const read = driver.readDirectory.bind(driver)
+    driver.readDirectory = async (...asked) => ({ ...(await read(...asked)), entries: [] })
+    await recorded.list(ROOT)
+    expect(brokenBy(volume)).toEqual([DiskProperty.REPLIES])
   })
 
   test("it loses a file that a program still has open", async () => {
@@ -146,23 +270,26 @@ test("a page cannot read what the volume dropped when a sync failed", async () =
     const request = { path: "a", bytes, operation, isDurable: false }
     const asked = ledger.ask({ kind: PageRequestKind.REPLACE_FILE, ...request })
     const options = { durable: false, opId: operation }
-    const { mutationSeq } = await volume.volume.commitCompleteFile(
+    const { mutationSeq, entryVersion } = await volume.volume.commitCompleteFile(
       bytes,
       ROOT,
       nameOf("a"),
       options,
     )
-    asked.done({ mutation: mutationSeq, durability: Durability.VISIBLE })
+    const answer = { mutation: mutationSeq, durability: Durability.VISIBLE }
+    asked.done({ ...answer, version: entryVersion })
+    return entryVersion
   }
-  await saveAs(BYTES, "first")
+  const first = await saveAs(BYTES, "first")
   await volume.volume.sync()
   const dropped = new Uint8Array(BYTES.byteLength).fill(2)
-  await saveAs(dropped, "second")
+  const second = await saveAs(dropped, "second")
   lose()
   await expect(volume.volume.sync()).rejects.toThrow("Injected")
   const read = () => ledger.ask({ kind: PageRequestKind.READ_FILE, path: "a" })
-  read().done({ value: BYTES })
+  read().done({ value: BYTES, version: first })
   expect(broken).toEqual([])
-  read().done({ value: dropped })
-  expect(broken).toEqual([PageProperty.ANSWERS])
+  read().done({ value: dropped, version: second })
+  read().done({ value: BYTES, version: second })
+  expect(broken).toEqual([PageProperty.ANSWERS, PageProperty.ANSWERS])
 })

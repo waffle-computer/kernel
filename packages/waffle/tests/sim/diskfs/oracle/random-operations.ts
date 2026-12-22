@@ -287,9 +287,14 @@ export class RandomOperations {
   }
 
   private async replaceSymlink(): Promise<void> {
+    const target = nameOf("elsewhere")
+    if (this.choose(4) === 1) {
+      const place = { parent: this.one(this.directories), name: this.name(), exclusive: false }
+      await this.apply({ kind: MutationKind.REPLACE_SYMLINK, ...place, target, uid: 0, gid: 0 })
+      return
+    }
     const options = { durable: this.durable(), ...this.opId() }
     const parent = this.one(this.directories)
-    const target = nameOf("elsewhere")
     await this.target.volume.replaceSymlinkWithReceipt(parent, this.name(), target, options)
   }
 
@@ -352,8 +357,7 @@ export class RandomOperations {
 
   private async exists(inode: InodeId): Promise<boolean> {
     try {
-      const { driver, volume } = this.target
-      await volume.reading(inode, () => driver.getattr(ROOT_CALLER, inode))
+      await this.target.volume.getattr(inode)
       return true
     } catch (error) {
       if (isVfsErrnoError(error) && error.errno === Errno.ENOENT) return false

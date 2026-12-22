@@ -89,6 +89,19 @@ describe("a faulty recovery is found under its own name", () => {
         return driver
       },
     ],
+    [
+      DiskProperty.RECONCILE,
+      "the volume answers with another version than its receipt has",
+      async (disk, maxBlocks) => {
+        const driver = await mount(disk, maxBlocks)
+        const reconcile = driver.reconcile.bind(driver)
+        driver.reconcile = async (...asked) => {
+          const receipt = await reconcile(...asked)
+          return receipt && { ...receipt, bindingDigest: new Uint8Array(32) }
+        }
+        return driver
+      },
+    ],
   ]
 
   test.each(faulty)("%s: %s", async (property, _defect, mountVolume) => {

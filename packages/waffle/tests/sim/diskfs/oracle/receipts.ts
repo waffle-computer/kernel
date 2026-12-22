@@ -2,6 +2,7 @@ import { bytesEqual } from "../../../../vfs/bytes.js"
 import type { ReceiptRecord } from "../../../../vfs/diskfs/codec.js"
 import type { ImageReport } from "./image.js"
 import type { ExpectedReceipt, VolumeModel } from "./model.js"
+import { agrees } from "./plain-data.js"
 import { DiskProperty, type CheckPhase, type Violation } from "./properties.js"
 
 /** The receipts of an image must be those of the operations its prefix contains. */
@@ -37,6 +38,7 @@ export function isReceiptFor(want: ExpectedReceipt, have: ReceiptRecord): boolea
   if (have.mutationSeq !== want.mutationSeq) return false
   if ((have.effect ?? "published") !== want.effect) return false
   if (want.targetIno !== undefined && have.targetIno !== want.targetIno) return false
+  if (want.version && !agrees(want.version, have.entryVersion)) return false
   return bytesEqual(have.fingerprint, want.fingerprint)
 }
 

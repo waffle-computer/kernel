@@ -62,8 +62,11 @@ export async function checkCrashImage(
     }
     return { violations }
   }
-  const { state, differences } = bestMatch(candidates, report, phase)
+  const { state: matching, differences } = bestMatch(candidates, report, phase)
   violations.push(...differences)
+  // Whoever reads the image from now on has to find what no request could tell.
+  const state = matching.clone()
+  for (const facts of report.tree?.values() ?? []) state.learn(facts)
   const next = history.recovered(state, report.root)
   // Mounting a damaged image would only find the same damage again under another ID.
   if (violations.length > 0 || options.depth === CheckDepth.INSPECT) return { violations, next }

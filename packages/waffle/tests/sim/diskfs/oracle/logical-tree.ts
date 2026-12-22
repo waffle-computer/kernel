@@ -2,6 +2,21 @@ import type { InodeRecord, NodeKind } from "../../../../vfs/types.js"
 import { CheckPhase, DiskProperty, type Violation } from "./properties.js"
 import type { SparseBytes } from "./sparse-bytes.js"
 
+/**
+ * What only the volume can say of an inode: its clock, its versions and its counts. The versions are
+ * without what is the same for the whole volume.
+ */
+export interface InodeStamp {
+  readonly ctimeNs: bigint
+  readonly blocks: bigint
+  readonly dirRevision: bigint
+  readonly inodeSealed: boolean
+  readonly treeSealed: boolean
+  readonly fileIdentity: string
+  readonly contentVersion: string
+  readonly metadataVersion: string
+}
+
 /** What a program can see of one name, however it was found: model, image or mounted volume. */
 export interface NodeFacts {
   readonly kind: NodeKind
@@ -17,9 +32,18 @@ export interface NodeFacts {
   readonly pending?: string
   /** File bytes, or the target of a symbolic link. Directories and pending files have none. */
   readonly content?: SparseBytes
-  /** Times the model knows because a program set them. Always present on a real volume. */
+  /** The model knows a time once a program set it or was told it. A real volume always does. */
   readonly atimeNs?: bigint
   readonly mtimeNs?: bigint
+  /** The model knows it from an answer, until the next change of the inode. */
+  readonly stamp?: InodeStamp
+  /** The versions of the names in a directory, as far as they are known. A listing has none. */
+  readonly nameVersions?: ReadonlyMap<string, string>
+}
+
+/** A version token without the name of its volume: what it counts, and the number. */
+export function versionIn(token: string): string {
+  return token.split(":").slice(-2).join(":")
 }
 
 /** What an inode record says that the model knows too. One of another device names no inode. */
@@ -28,7 +52,18 @@ export function factsOf(record: InodeRecord, device: bigint): NodeFacts {
   const ino = record.dev === device ? record.ino : undefined
   const sealed = record.inodeSealed || record.treeSealed
   const [nlink, size] = [Number(record.nlink), Number(record.size)]
-  return { kind, ino, mode, uid, gid, atimeNs, mtimeNs, pending, nlink, size, sealed }
+  const { ctimeNs, blocks, dirRevision, inodeSealed, treeSealed } = record
+  const stamp = {
+    ctimeNs,
+    blocks,
+    dirRevision,
+    inodeSealed,
+    treeSealed,
+    fileIdentity: versionIn(record.fileIdentity),
+    contentVersion: versionIn(record.contentVersion),
+    metadataVersion: versionIn(record.metadataVersion),
+  }
+  return { kind, ino, mode, uid, gid, atimeNs, mtimeNs, pending, nlink, size, sealed, stamp }
 }
 
 /** How the facts of one inode differ from what they must be. Undefined when they agree. */
@@ -83,9 +118,11 @@ function compareNode(path: string, want: NodeFacts, have: NodeFacts, report: Rep
     report(DiskProperty.METADATA, `${show(path)}: ${field} is ${have[field]}, not ${want[field]}`)
   }
   for (const field of ["atimeNs", "mtimeNs"] as const) {
-    if (want[field] === undefined || want[field] === have[field]) continue
+    const isRight = want[field] === undefined || want[field] === have[field]
+    if (isRight && have[field] !== undefined) continue
     report(DiskProperty.METADATA, `${show(path)}: ${field} is ${have[field]}, not ${want[field]}`)
   }
+  compareStamps(path, want, have, report)
   if (!want.content || !have.content || want.size !== have.size) return
   if (have.content.size !== want.size) {
     report(
@@ -96,6 +133,24 @@ function compareNode(path: string, want: NodeFacts, have: NodeFacts, report: Rep
   }
   const page = want.content.firstDifference(have.content)
   if (page !== undefined) report(DiskProperty.BYTES, `${show(path)}: page ${page} differs`)
+}
+
+/** What an answer said of an inode has to be what the volume keeps and reads. */
+function compareStamps(path: string, want: NodeFacts, have: NodeFacts, report: Report): void {
+  for (const [field, value] of Object.entries(want.stamp ?? {})) {
+    const there = have.stamp?.[field as keyof InodeStamp]
+    if (!have.stamp || there === value) continue
+    report(DiskProperty.METADATA, `${show(path)}: ${field} is ${there}, not ${value}`)
+  }
+  for (const [name, version] of want.nameVersions ?? []) {
+    const there = have.nameVersions?.get(name)
+    // A name that is not there at all is missing from the tree.
+    if (there === undefined || there === version) continue
+    report(
+      DiskProperty.METADATA,
+      `${show(joinPath(path, name))}: its name is ${there}, not ${version}`,
+    )
+  }
 }
 
 /** Names of one file must stay names of one file, also when the model knows no inode number. */

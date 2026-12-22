@@ -1,12 +1,15 @@
+import { bytesToKey } from "../../../../vfs/bytes.js"
 import { Errno } from "../../../../vfs/errno.js"
 import {
   MutationKind,
   type CommitReceipt,
+  type DirectoryEntry,
   type PreparedMutation,
   type VolumeId,
 } from "../../../../vfs/types.js"
 import { DiskFaultKind } from "./disk-steps.js"
 import { ImpossibleOperation, VolumeModel } from "./model.js"
+import { compareFacts, type NodeFacts } from "./logical-tree.js"
 import { OpenInodes } from "./open-inodes.js"
 import {
   OperationKind,
@@ -34,8 +37,9 @@ export interface Moment {
 /** An operation the volume was asked for. */
 export interface RequestedOperation extends Moment {
   readonly operation: DiskOperation
-  /** The last change that was on the disk. */
+  /** The last change that was on the disk, and the last commit. */
   readonly saved: bigint
+  readonly savedCommit: bigint
   reply?: OperationReply
 }
 
@@ -119,8 +123,9 @@ export class DiskHistory {
   private readonly found: Violation[] = []
   private highest: bigint
   private claimed: DurabilityClaim
-  /** The last change that a durable root covers. */
+  /** The last change that a durable root covers, and the commit of that root. */
   private landed: bigint
+  private landedCommit: bigint
   /** The change each durable root ends at, from the one this mount began with. */
   private readonly landedRoots = new Map<bigint, bigint>()
   /** What each fault of the disk told the volume. */
@@ -145,6 +150,7 @@ export class DiskHistory {
     onPublish: (root) => this.published.set(root.commitSequence, root),
     onLanded: ({ commitSequence, mutationSeq }) => {
       this.landed = mutationSeq
+      this.landedCommit = commitSequence
       this.landedRoots.set(commitSequence, mutationSeq)
       this.faultsAtSave = this.faults.length
     },
@@ -166,6 +172,7 @@ export class DiskHistory {
   ) {
     this.highest = floor
     this.landed = floor
+    this.landedCommit = durable.commit
     this.claimed = durable
     for (const [commit, change] of earlierRoots) this.landedRoots.set(commit, change)
     this.landedRoots.set(durable.commit, durable.throughMutation)
@@ -192,6 +199,11 @@ export class DiskHistory {
   /** Whether a root failed to reach the disk. The volume then saves nothing more. */
   get hasLostRoot(): boolean {
     return this.isBroken
+  }
+
+  /** The last change that is on the disk. */
+  get savedChange(): bigint {
+    return this.landed
   }
 
   now(): Moment {
@@ -230,10 +242,12 @@ export class DiskHistory {
 
   /**
    * A caller that waited for a root since `asked` got an error. If the root was lost meanwhile, the
-   * caller only hears of it once the volume has gone back.
+   * caller may only hear of it once the volume has gone back and said so.
    */
   failedToSave({ hadLostRoot }: Moment): void {
-    if (!hadLostRoot) this.wentBack()
+    if (hadLostRoot || !this.isBroken || this.isBack) return
+    this.report(DiskProperty.REPLIES, "the volume lost a root and did not say that it went back")
+    this.isBack = true
   }
 
   /** What went wrong while the volume ran, apart from any crash. */
@@ -252,6 +266,7 @@ export class DiskHistory {
       operation,
       faultsBefore: triesItself ? now.faultsBefore : this.faultsAtSave,
       saved: this.landed,
+      savedCommit: this.landedCommit,
     }
     this.unanswered.add(requested)
     this.underWay.add(requested)
@@ -430,6 +445,41 @@ export class DiskHistory {
     this.check(undefined, find, DiskProperty.REFUSALS)
   }
 
+  /** What a read says of inode `ino` has to be true at some moment since it was `asked`. */
+  checkRead(ino: bigint, facts: NodeFacts, asked: Moment): void {
+    this.checkSeen(ino, asked, (state) => {
+      const known = state.facts(ino)
+      return known ? compareFacts(known, facts) : "it is gone"
+    })
+  }
+
+  /** The same for the names in a directory. */
+  checkListing(ino: bigint, entries: readonly DirectoryEntry[], asked: Moment): void {
+    this.checkSeen(ino, asked, (state) => {
+      const known = state.entriesOf(ino)
+      if (known?.size !== entries.length) return `${entries.length} names, not ${known?.size}`
+      const wrong = entries.find(({ name, ino: inode, kind }) => {
+        const entry = known.get(bytesToKey(name))
+        const isIt = entry?.kind === kind && typeof inode === "bigint"
+        return !isIt || (entry.ino ?? inode) !== inode
+      })
+      return wrong && `${bytesToKey(wrong.name)} is no ${wrong.kind} with inode ${wrong.ino}`
+    })
+  }
+
+  private checkSeen(
+    ino: bigint,
+    { after, wasBack }: Moment,
+    problemIn: (state: VolumeModel) => string | undefined,
+  ): void {
+    this.check(undefined, (last) => {
+      const states = Array.from(this.statesSince(after, wasBack, last))
+      const problems = states.map(problemIn)
+      if (problems.includes(undefined)) return undefined
+      return `what was read of inode ${ino} is wrong: ${problems[0]}`
+    })
+  }
+
   /**
    * A caller got `error` for `what`, which only the disk can stand in the way of. It must have
    * given cause by a fault after `faultsBefore` others.
@@ -465,15 +515,34 @@ export class DiskHistory {
    * and reaches as far as the receipt says. `isWhole` when it stands for everything in the commit.
    */
   checkReceipt(receipt: GivenReceipt, isWhole = false): void {
-    const { kind, volume, commit, throughMutation } = receipt
-    const isOurs = this.volume === undefined || volume === this.volume
-    if (kind !== DURABLE || !isOurs) {
-      this.report(DiskProperty.SYNC_COVERAGE, `the receipt is ${kind} and about volume ${volume}`)
-    }
+    const { commit, throughMutation } = receipt
+    this.checkVolume(receipt)
     const landed = this.landedRoots.get(commit)
     if (isWhole ? throughMutation === landed : this.reaches(commit, throughMutation)) return
     const detail = `the receipt says that commit ${commit} covers ${throughMutation}, not ${landed}`
     this.report(DiskProperty.SYNC_COVERAGE, detail)
+  }
+
+  /**
+   * The same for a publication that nobody waits for. Its receipt names its own change, and the
+   * commit that the disk held then.
+   */
+  checkVisibleReceipt(
+    receipt: GivenReceipt,
+    mutationSeq: bigint,
+    { savedCommit }: RequestedOperation,
+  ): void {
+    const { commit, throughMutation } = receipt
+    this.checkVolume(receipt)
+    const isHeld = commit >= savedCommit && this.landedRoots.has(commit)
+    if (throughMutation === mutationSeq && isHeld) return
+    const detail = `the receipt of change ${mutationSeq} names commit ${commit} and ${throughMutation}`
+    this.report(DiskProperty.SYNC_COVERAGE, detail)
+  }
+
+  private checkVolume({ kind, volume }: GivenReceipt): void {
+    if (kind === DURABLE && (this.volume === undefined || volume === this.volume)) return
+    this.report(DiskProperty.SYNC_COVERAGE, `the receipt is ${kind} and about volume ${volume}`)
   }
 
   /** Whether `commit` is on the disk, and holds change `mutationSeq`. */

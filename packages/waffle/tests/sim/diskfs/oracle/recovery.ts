@@ -10,7 +10,8 @@ import { reasonOf } from "./image-walk.js"
 import { compareTrees, type LogicalTree } from "./logical-tree.js"
 import type { VolumeModel } from "./model.js"
 import { CheckPhase, DiskProperty, type Violation } from "./properties.js"
-import { compareReceipts, describeReceipt, isReceiptFor } from "./receipts.js"
+import { agrees } from "./plain-data.js"
+import { compareReceipts, describeReceipt } from "./receipts.js"
 import { RecordedVolume } from "./recorded-volume.js"
 import { StepDisk } from "./step-disk.js"
 import { readVolume } from "./volume-reader.js"
@@ -79,7 +80,7 @@ class RecoveredVolume {
     const violations = seen.concat(
       this.compare(cleaned, this.state, phase),
       cleaned.leftovers.map((what) => violation(DiskProperty.LEFTOVERS, phase, `${what} remains`)),
-      await this.reconcile(),
+      await this.reconcile(cleaned),
     )
     if (violations.length > 0) return violations
     const refused = await this.use(before)
@@ -100,8 +101,11 @@ class RecoveredVolume {
     )
   }
 
-  /** A program that never got its answer asks the volume, so the answer must match the receipt. */
-  private async reconcile(): Promise<readonly Violation[]> {
+  /**
+   * A program that never got its answer asks the volume, which has to answer with the receipt on
+   * the disk.
+   */
+  private async reconcile({ receipts }: ImageReport): Promise<readonly Violation[]> {
     const violations: Violation[] = []
     const report = (detail: string) =>
       violations.push(violation(DiskProperty.RECONCILE, CheckPhase.RECOVERED, detail))
@@ -111,7 +115,10 @@ class RecoveredVolume {
         report(`${opId} is ${have ?? "unknown"}`)
         continue
       }
-      if (!isReceiptFor(want, have)) report(`${opId} is answered as ${describeReceipt(have)}`)
+      const kept = receipts.get(opId)
+      if (!agrees(kept, have) || !agrees(have, kept)) {
+        report(`${opId} is answered as ${describeReceipt(have)}, unlike on the disk`)
+      }
       if (!this.history.reaches(have.commitSequence, have.mutationSeq)) {
         report(`${opId} is answered as part of commit ${have.commitSequence}`)
       }
