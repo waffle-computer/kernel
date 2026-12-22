@@ -6,6 +6,7 @@
 //           has to sleep or runs long first, the captured shell moves to another Worker instead.
 //   "stay": like "home", but the new program starts here too. A short one ends before the shell is
 //           needed, so nothing leaves this Worker. The shell moves out if it sleeps or runs long.
+//   "auto": "stay" for a command on its own, "home" for a stage of a pipeline.
 //   "alone": like "stay", but nothing ever moves out: one Worker runs every process to its end, one
 //           after the other. Only for comparison. A program that has to sleep hangs.
 //   "away": the child's memory goes to another Worker through shared memory.
@@ -15,7 +16,7 @@ import { clearSeat, NO_DEADLINE, type Placement, parkPlacement, type Seat } from
 import { LEAVE } from "../../abi/trap.ts"
 import { Guest } from "../../abi/wire.ts"
 import { type Kernel } from "../kernel/kernel.ts"
-import { exited, Job, NONE, P, Signal, signaled } from "../kernel/layout.ts"
+import { exited, F, FileKind, Job, NONE, P, Signal, signaled } from "../kernel/layout.ts"
 import { packStrings, unpackStrings } from "./args.ts"
 import { type Host, PoolCalls } from "./calls.ts"
 import type { Tree } from "./files.ts"
@@ -28,6 +29,7 @@ export enum ForkPlacement {
   Away = "away",
   Stay = "stay",
   Alone = "alone",
+  Auto = "auto",
 }
 export interface Program {
   readonly name: string
@@ -101,7 +103,7 @@ export class WorkerHost implements Host {
     readonly programs: readonly (Program | undefined)[],
     private readonly options: HostOptions,
   ) {
-    this.startsHere = options.fork === ForkPlacement.Stay || options.fork === ForkPlacement.Alone
+    this.startsHere = options.fork !== ForkPlacement.Home && options.fork !== ForkPlacement.Away
     this.movesOut = options.fork !== ForkPlacement.Alone
     if (options.pipeBlocks) kernel.pipeBlocks = options.pipeBlocks
     this.calls = options.trace ? traced(new PoolCalls(this), kernel.worker) : new PoolCalls(this)
@@ -282,7 +284,7 @@ export class WorkerHost implements Host {
     } else this.keepMemory(image)
     if (!next) return shell
     this.counts.execs++
-    if (shell && this.startsHere) {
+    if (shell && this.startsHere && !this.isStage(image.slot, shell.slot)) {
       this.captured.push(shell)
       this.mark(Mark.Sent)
       this.mark(Mark.Taken)
@@ -296,6 +298,20 @@ export class WorkerHost implements Host {
     }
     const { args, env } = unpackStrings(next.record)
     return this.program(image.slot, next.module, args, env)
+  }
+
+  /** Its input or output is a pipe that the shell itself does not have there. Such a program will wait. */
+  private isStage(slot: number, shell: number): boolean {
+    if (this.options.fork !== ForkPlacement.Auto) return false
+    return this.pipedApart(slot, shell, 0) || this.pipedApart(slot, shell, 1)
+  }
+
+  private pipedApart(slot: number, shell: number, fd: number): boolean {
+    const { kernel } = this
+    const file = kernel.file(slot, fd)
+    if (file < 0 || file === kernel.file(shell, fd)) return false
+    const kind: FileKind = kernel.fileWord(file, F.Kind)
+    return kind === FileKind.PipeRead || kind === FileKind.PipeWrite
   }
 
   private send(slot: number, module: number, record: Uint8Array): void {

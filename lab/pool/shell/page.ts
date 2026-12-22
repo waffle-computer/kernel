@@ -239,6 +239,7 @@ export const VARIANTS: Record<string, SystemOptions> = {
   "home, idle timed": { fork: ForkPlacement.Home, idle: Idle.Timed },
   "home, given memory": { fork: ForkPlacement.Home, givenMemory: true },
   "stay, given memory": { fork: ForkPlacement.Stay, givenMemory: true },
+  "auto, given memory": { fork: ForkPlacement.Auto, givenMemory: true },
   "away, given memory": { fork: ForkPlacement.Away, givenMemory: true },
   "home, no spin": { fork: ForkPlacement.Home, spins: 0 },
 }

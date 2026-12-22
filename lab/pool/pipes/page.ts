@@ -15,6 +15,7 @@ const CASES = [
 const VARIANTS: Record<string, SystemOptions> = {
   "pool, home": { fork: ForkPlacement.Home, workers: 20, givenMemory: true },
   "pool, stay": { fork: ForkPlacement.Stay, workers: 20, givenMemory: true },
+  "pool, auto": { fork: ForkPlacement.Auto, workers: 20, givenMemory: true },
   "one Worker": { ...ALONE, givenMemory: true },
 }
 
