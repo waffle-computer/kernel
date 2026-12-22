@@ -276,7 +276,7 @@ export function openInode(
   oflags: number,
   fdflags: number,
   grant: WasiOpenRequest,
-  stat: FileStat = fs.stat(handle),
+  stat: Pick<FileStat, "kind"> = fs.stat(handle),
   fifoWait?: LockWaitControl,
 ): number {
   const { base } = grant
