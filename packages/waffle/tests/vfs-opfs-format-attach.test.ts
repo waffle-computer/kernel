@@ -177,6 +177,20 @@ test("fresh OPFS volume format uses exactly 4 flushes: its marker, e0, the super
   })
 })
 
+test("opening a finished volume reads meta once: its size and its bytes", async () => {
+  const storage = withBrowserStorage()
+  const dir = "read-once"
+  await withOpfsDisk(dir, true, async (disk) => {
+    const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, autoGc: false })
+    await driver.release()
+  })
+  const reads: string[] = []
+  storage.hooks.read = (name) => reads.push(name)
+  const engine = new OpfsIoWorkerEngine()
+  expect((await engine.handle(makeOpenRequest(dir))).response).toMatchObject({ ok: true })
+  expect(reads).toEqual([DISKFS_OPFS_META, DISKFS_OPFS_META])
+})
+
 test("full OPFS filesystem mount formats with 4 flushes and persists writes across reopen", async () => {
   const storage = withBrowserStorage()
   const flushes: string[] = []

@@ -12,6 +12,7 @@ import { createBrowserWorkspacesApi } from "../workspaces.js"
 import type { FakeOpfsDirectory } from "../../../tools/waffle-sim/origin/opfs.ts"
 import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
 import { volumeDir } from "./fixtures/cleared-origin.js"
+import { FORMAT_WRITES, FormatWrite, metaAfter, watchMeta } from "./fixtures/first-format.js"
 import { openOpfsVolume } from "./fixtures/opfs-volume.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
@@ -29,54 +30,9 @@ const FILE = "/kept.txt"
 const EXTENT = opfsExtentFileName(0)
 const CORRUPT = { code: VfsErrorCode.CorruptDisk }
 
-/** The writes to `meta` of a first format, in order: each is flushed before the next one. */
-const FormatWrite = { MARKER: 0, SUPERBLOCK: 1, TOKEN: 2 } as const
-const FORMAT_WRITES = 3
-
 /** Bytes a browser or a crash keeps of a superblock: around its header, its CRC and its ends. */
 const KEPT_OF_SLOT = [0, 1, 8, 95, 96, 100, 512, 2048, 4091, 4092, 4093, 4095, 4096]
-const KEPT_OF_RECORD = [0, 1, 8, 15, 16]
-
-interface MetaWrite {
-  readonly at: number
-  readonly bytes: Uint8Array
-}
-
-/** How much of the write number `index` to `meta` the browser keeps; all of it if undefined. */
-type Keep = (index: number) => number | undefined
-
-/** Watch the writes to `meta`, and shorten those that `keep` picks. */
-function watchMeta(volume: FakeOpfsDirectory, keep: Keep = () => undefined): MetaWrite[] {
-  const writes: MetaWrite[] = []
-  const find = volume.getFileHandle.bind(volume)
-  volume.getFileHandle = async (name, options) => {
-    const file = await find(name, options)
-    if (name !== DISKFS_OPFS_META) return file
-    const open = file.createSyncAccessHandle.bind(file)
-    file.createSyncAccessHandle = async () => {
-      const handle = await open()
-      const write = handle.write.bind(handle)
-      handle.write = (bytes, at) => {
-        const kept = keep(writes.length) ?? bytes.byteLength
-        writes.push({ at: at?.at ?? 0, bytes: bytes.slice() })
-        return write(bytes.subarray(0, kept), at)
-      }
-      return handle
-    }
-    return file
-  }
-  return writes
-}
-
-/** `meta` after the first `count` of `writes`, and `kept` bytes of the one after them. */
-function metaAfter(writes: readonly MetaWrite[], count: number, kept: number): Uint8Array {
-  const landed = writes.slice(0, count)
-  if (kept > 0) landed.push({ at: writes[count]!.at, bytes: writes[count]!.bytes.slice(0, kept) })
-  const ends = landed.map(({ at, bytes }) => at + bytes.byteLength)
-  const meta = new Uint8Array(Math.max(0, ...ends))
-  for (const { at, bytes } of landed) meta.set(bytes, at)
-  return meta
-}
+const KEPT_OF_RECORD = [0, 1, 7, 8, 15, 16]
 
 /** Start the site, run `use`, and leave it in good order. */
 async function visit<T>(

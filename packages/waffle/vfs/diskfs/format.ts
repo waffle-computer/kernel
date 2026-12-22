@@ -21,15 +21,28 @@ export const OPEN_INTENT_OFFSET = 2 * BLOCK_SIZE
 export const OPEN_INTENT_BYTES = 16
 
 /**
- * What `meta` holds in place of a token until the first format has finished. It is flushed before
- * anything else is written, and a token replaces it once the first superblock is flushed, before
- * the volume takes any other change. So a volume that finished its format never holds it.
+ * What `meta` holds in place of the first half of a token until the first format has finished. It
+ * is flushed before anything else is written, and a token replaces it once the first superblock is
+ * flushed, before the volume takes any other change. No token begins like it, see
+ * `openIntentToken`, so a volume that finished its format never holds it.
  */
-const UNFINISHED_FORMAT = new TextEncoder().encode("WAFFLEFORMATTING")
+const UNFINISHED_FORMAT = new TextEncoder().encode("WAFFMKFS")
 
-/** The record the first format of a volume starts with. */
-export function unfinishedFormatRecord(): Uint8Array {
-  return new Uint8Array(UNFINISHED_FORMAT)
+/** A token from random bytes. Its first byte is never ASCII, unlike the marker's. */
+export function openIntentToken(random: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
+  random[0] = random[0]! | 0x80
+  return random
+}
+
+/**
+ * The record the first format of a volume starts with: the marker, then the second half of the
+ * opener's token. That half stays when only a part of the token replaces the marker, so no two
+ * volumes ever hold the same record.
+ */
+export function unfinishedFormatRecord(token: Uint8Array): Uint8Array {
+  const record = token.slice()
+  record.set(UNFINISHED_FORMAT)
+  return record
 }
 
 /** What `meta` says about a volume's first format. */
@@ -46,8 +59,8 @@ export type FirstFormat = (typeof FirstFormat)[keyof typeof FirstFormat]
 /**
  * Judge `meta` from its slots and the record after them, with zeros past the end of the file. A
  * format never touches the second slot, and flushes its whole record before anything else. So a
- * torn first slot needs that whole record, and only with both slots empty may the record itself
- * have been cut short. A random token never looks like that.
+ * torn first slot needs the whole marker, and only with both slots empty may the marker itself
+ * have been cut short.
  */
 export function firstFormatOf(
   slot0: Uint8Array,
@@ -55,7 +68,8 @@ export function firstFormatOf(
   record: Uint8Array,
 ): FirstFormat {
   if (!isAllZeroBytes(slot1) || decodeSuperblockSlot(slot0)) return FirstFormat.FINISHED
-  if (bytesEqual(record, UNFINISHED_FORMAT)) return FirstFormat.UNFINISHED
+  if (bytesEqual(record.subarray(0, UNFINISHED_FORMAT.byteLength), UNFINISHED_FORMAT))
+    return FirstFormat.UNFINISHED
   const cutShort = record.every((byte, at) => byte === 0 || byte === UNFINISHED_FORMAT[at])
   return cutShort && isAllZeroBytes(slot0) ? FirstFormat.NOT_STARTED : FirstFormat.FINISHED
 }

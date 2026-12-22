@@ -360,7 +360,7 @@ leader first serves, publishes or hears `ready`, or when a follower first attach
   milliseconds for every open handle. Stopping the I/O Worker instead does not save that time: the
   next owner waits for the same work.
 - `meta` gains a 16-byte record after its superblocks; older volumes gain it on their first change.
-  Until a volume's first format has finished, it holds a fixed marker instead of a token.
+  Until a volume's first format has finished, a marker takes the place of the token's first half.
 - After the site's data is cleared, every page open then needs a reload to use a workspace again,
   and a page opened later waits until they have closed the workspace's files, then 5 seconds more.
 - The first start of a workspace in a browser waits 1 second, as does the first after a clear.
