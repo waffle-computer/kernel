@@ -171,6 +171,8 @@ export class CombinedCalls implements Calls<Task> {
   // Turns
 
   gone(p: Task): boolean {
+    // A program's start function runs before its instance has a process.
+    if (host.calling) return false
     if (p.alarm !== Infinity) this.ring(p)
     return p.over !== undefined || this.kernel.isEnding(p.slot)
   }
