@@ -161,6 +161,8 @@ export enum P {
   /** How long its program has run, in units of 0.01 ms, and for a process the same of its threads that have left. */
   Cpu = 49,
   CpuPast = 50,
+  /** The open file that a call of this thread uses, as a row number plus one. Another thread may close it meanwhile. */
+  Uses = 51,
   Session = 52,
   /** The signal that stopped it, or 0. */
   Stopped = 53,
@@ -175,6 +177,8 @@ export enum P {
   FdHigh = 58,
   /** It is no program but the page's own agent, which may take the last rows, see `Kept`. */
   IsPage = 59,
+  /** Who takes its connections to other computers: the number of a gateway, or 0. Its children get the same. */
+  Gateway = 60,
   /** Last, so that a process that has few open files needs no more than the start of its row. */
   Fds = 64,
   WORDS = Fds + MAX_FDS,

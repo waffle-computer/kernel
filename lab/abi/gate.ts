@@ -55,15 +55,15 @@ const argumentsOf = (signature: string): number[] =>
   Array.from(signature).flatMap((letter, i) => (ARGUMENTS[letter]!.inner.length === 0 ? [] : [LOCAL_GET, i].concat(ARGUMENTS[letter]!.change)))
 
 function gateModule(signature: string): WebAssembly.Module {
-  const arity = signature.length
   const params = typesOf(signature)
   const inner = innerOf(signature)
+  const result = params.length
   const args = argumentsOf(signature)
   const code = [1, 1, I32].concat(
-    args, [CALL, PLAIN, LOCAL_TEE, arity, 0x41], signed(SLOW), [0x47, 0x04, 0x40, LOCAL_GET, arity, 0x0f, 0x0b], args, [CALL, SUSPENDING, 0x0b],
+    args, [CALL, PLAIN, LOCAL_TEE, result, 0x41], signed(SLOW), [0x47, 0x04, 0x40, LOCAL_GET, result, 0x0f, 0x0b], args, [CALL, SUSPENDING, 0x0b],
   )
   return new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
-    section(1, [2, 0x60, arity].concat(params, [1, I32, 0x60, inner.length], inner, [1, I32])),
+    section(1, [2, 0x60, params.length].concat(params, [1, I32, 0x60, inner.length], inner, [1, I32])),
     section(2, [2, 1, 0x67, 1, 0x70, 0, 1, 1, 0x67, 1, 0x73, 0, 1]),
     section(3, [1, 0]),
     section(7, [1, 1, 0x66, 0, 2]),
@@ -79,14 +79,17 @@ export function gate(signature: string, plain: WebAssembly.ImportValue, suspendi
 }
 
 const REST = 1
+const IS_OVER = 2
 const MOST_BYTES = 0x7f
 
 /**
  * A Wasm function around an import that is usually done at once. It counts calls down in a shared global. When they are
- * used up, or when the answer is `BLOCK`, it hands the answer to `rest`, the only import here that may suspend. What
- * `rest` returns is the result, or `BLOCK` to make the call again: only this function still has all the arguments.
+ * used up it asks `isOver`. If that is not 0, or the import answered `BLOCK`, it hands the answer to `rest`, the only
+ * import here that may suspend. What `rest` returns is the result, or `BLOCK` to make the call again: only this function
+ * still has all the arguments.
  *
- * Without the count, a loop of cheap calls would run until the next loop check, 4096 turns later.
+ * Without the count, a loop of cheap calls would run until the next loop check, 4096 turns later. A call that costs as
+ * much as many takes more from the global itself.
  */
 function meterModule(signature: string): WebAssembly.Module {
   const params = typesOf(signature)
@@ -96,24 +99,27 @@ function meterModule(signature: string): WebAssembly.Module {
   const code = [1, 1, I32, 0x03, 0x40].concat(
     argumentsOf(signature), [CALL, PLAIN, 0x21, result],
     [0x23, 0, 0x41, 1, 0x6b, 0x24, 0],
-    [0x23, 0, 0x41, 0, 0x4c, LOCAL_GET, result], isBlock, [0x72, 0x04, 0x40],
+    [LOCAL_GET, result], isBlock, [0x04, I32, 0x41, 1, 0x05],
+    [0x23, 0, 0x41, 0, 0x4c, 0x04, I32, CALL, IS_OVER, 0x05, 0x41, 0, 0x0b, 0x0b, 0x04, 0x40],
     [LOCAL_GET, result, CALL, REST, LOCAL_TEE, result], isBlock, [0x0d, 1, 0x0b, 0x0b, LOCAL_GET, result, 0x0b],
   )
   if (code.length > MOST_BYTES) throw new Error(`too many arguments for a length of one byte: ${signature}`)
   return new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
-    section(1, [3, 0x60, params.length].concat(params, [1, I32, 0x60, 1, I32, 1, I32, 0x60, inner.length], inner, [1, I32])),
-    section(2, [3, 1, 0x67, 1, 0x70, 0, 2, 1, 0x67, 1, 0x73, 0, 1, 1, 0x67, 1, 0x62, 3, I32, 1]),
+    section(1, [4, 0x60, params.length].concat(params, [1, I32, 0x60, 1, I32, 1, I32, 0x60, inner.length], inner, [1, I32, 0x60, 0, 1, I32])),
+    section(2, [4, 1, 0x67, 1, 0x70, 0, 2, 1, 0x67, 1, 0x73, 0, 1, 1, 0x67, 1, 0x6f, 0, 3, 1, 0x67, 1, 0x62, 3, I32, 1]),
     section(3, [1, 0]),
-    section(7, [1, 1, 0x66, 0, 2]),
+    section(7, [1, 1, 0x66, 0, 3]),
     section(10, [1, code.length].concat(code)),
   )))
 }
 const meters = new Map<string, WebAssembly.Module>()
 
-export function meter(signature: string, plain: WebAssembly.ImportValue, rest: WebAssembly.ImportValue, budget: WebAssembly.Global): WebAssembly.ImportValue {
+export function meter(
+  signature: string, plain: WebAssembly.ImportValue, isOver: () => number, rest: WebAssembly.ImportValue, budget: WebAssembly.Global,
+): WebAssembly.ImportValue {
   let module = meters.get(signature)
   if (!module) meters.set(signature, (module = meterModule(signature)))
-  return new WebAssembly.Instance(module, { g: { p: plain, s: rest, b: budget } }).exports.f as WebAssembly.ImportValue
+  return new WebAssembly.Instance(module, { g: { p: plain, o: isOver, s: rest, b: budget } }).exports.f as WebAssembly.ImportValue
 }
 
 const narrowers = new Map<string, WebAssembly.Module>()
@@ -131,7 +137,10 @@ function narrowModule(signature: string): WebAssembly.Module {
 }
 /** The import as it is, or behind a Wasm function when `signature` has 64-bit values that JavaScript need not see as BigInts. */
 export function narrow(signature: string, plain: WebAssembly.ImportValue): WebAssembly.ImportValue {
-  if (!isNarrowed(signature)) return plain
+  return isNarrowed(signature) ? wrapped(signature, plain) : plain
+}
+/** Always behind a Wasm function, because only one of those can be in a table. */
+export function wrapped(signature: string, plain: WebAssembly.ImportValue): WebAssembly.ImportValue {
   let module = narrowers.get(signature)
   if (!module) narrowers.set(signature, (module = narrowModule(signature)))
   return new WebAssembly.Instance(module, { g: { p: plain } }).exports.f as WebAssembly.ImportValue

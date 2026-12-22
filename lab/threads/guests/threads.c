@@ -4,11 +4,18 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <pty.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/file.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/timerfd.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -538,13 +545,176 @@ static int seeks(void) {
   return 0;
 }
 
+#define BLOCK 64
+#define AT_WORK_MS 500
+static atomic_int open_now;
+static void *writes_on(void *argument) {
+  atomic_fetch_add(&ready, 1);
+  while (!atomic_load(&stop)) write(atomic_load(&open_now), "X", 1);
+  return NULL;
+}
+// Writes files, and counts those with a byte in them that it did not write.
+static int counts_foreign(void) {
+  int foreign = 0;
+  double end = now(CLOCK_MONOTONIC) + AT_WORK_MS;
+  while (now(CLOCK_MONOTONIC) < end) {
+    char bytes[BLOCK], back[BLOCK + 1];
+    int fd = open("/tmp/closes-other", O_CREAT | O_TRUNC | O_RDWR, 0600);
+    memset(bytes, 'v', BLOCK);
+    write(fd, bytes, BLOCK);
+    foreign += pread(fd, back, sizeof back, 0) != BLOCK || memcmp(bytes, back, BLOCK);
+    close(fd);
+  }
+  return foreign > 255 ? 255 : foreign;
+}
+// A thread closes a file while another one writes to it. Nothing of that may reach a file of another process.
+static int closes(void) {
+  int status;
+  pid_t child = fork();
+  if (child == 0) _exit(counts_foreign());
+  atomic_store(&open_now, -1);
+  pthread_t writer = begin(writes_on, NULL);
+  await(1);
+  while (waitpid(child, &status, WNOHANG) == 0) {
+    int fd = open("/tmp/closes-own", O_CREAT | O_RDWR, 0600);
+    atomic_store(&open_now, fd);
+    for (volatile int i = 0; i < 200; i++) {}
+    close(fd);
+  }
+  atomic_store(&stop, 1);
+  pthread_join(writer, NULL);
+  printf("%d files with foreign bytes\n", WEXITSTATUS(status));
+  return 0;
+}
+// The same for sockets, whose calls have a way of their own to the open file.
+static void *sends_on(void *argument) {
+  atomic_fetch_add(&ready, 1);
+  while (!atomic_load(&stop)) send(atomic_load(&open_now), "X", 1, MSG_DONTWAIT | MSG_NOSIGNAL);
+  return NULL;
+}
+static int counts_foreign_messages(void) {
+  int foreign = 0;
+  double end = now(CLOCK_MONOTONIC) + AT_WORK_MS;
+  while (now(CLOCK_MONOTONIC) < end) {
+    char bytes[BLOCK];
+    int ends[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, ends)) continue;
+    send(ends[0], "v", 1, 0);
+    foreign += recv(ends[1], bytes, sizeof bytes, MSG_DONTWAIT) != 1 || bytes[0] != 'v';
+    foreign += recv(ends[1], bytes, sizeof bytes, MSG_DONTWAIT) > 0;
+    foreign += recv(ends[0], bytes, sizeof bytes, MSG_DONTWAIT) > 0;
+    close(ends[0]);
+    close(ends[1]);
+  }
+  return foreign > 255 ? 255 : foreign;
+}
+static int closes_socket(void) {
+  int status;
+  pid_t child = fork();
+  if (child == 0) _exit(counts_foreign_messages());
+  atomic_store(&open_now, -1);
+  pthread_t sender = begin(sends_on, NULL);
+  await(1);
+  while (waitpid(child, &status, WNOHANG) == 0) {
+    int ends[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, ends)) continue;
+    atomic_store(&open_now, ends[0]);
+    for (volatile int i = 0; i < 200; i++) {}
+    close(ends[0]);
+    close(ends[1]);
+  }
+  atomic_store(&stop, 1);
+  pthread_join(sender, NULL);
+  printf("%d sockets with foreign bytes\n", WEXITSTATUS(status));
+  return 0;
+}
+// Every call that looks a descriptor up, from a thread that is not the first. The descriptors are the process's.
+static void *uses_all(void *argument) {
+  int fd = open("/tmp/uses-all", O_CREAT | O_RDWR, 0600), master, slave, ends[2], timer, event, group;
+  struct flock whole = {.l_type = F_WRLCK, .l_whence = SEEK_SET};
+  struct itimerspec soon = {.it_value = {0, 1000000}};
+  struct epoll_event news = {.events = EPOLLIN};
+  uint64_t times = 0, sum = 5;
+  char byte = 0;
+  printf("flock %d, ", flock(fd, LOCK_EX));
+  printf("record %d, ", fcntl(fd, F_SETLK, &whole));
+  printf("once more %d, ", fcntl(fd, F_SETLKW, &whole));
+  printf("terminal %d, ", openpty(&master, &slave, NULL, NULL, NULL));
+  printf("rows %d, ", ioctl(slave, TIOCSWINSZ, &(struct winsize){.ws_row = 24}));
+  timer = timerfd_create(CLOCK_MONOTONIC, 0);
+  timerfd_settime(timer, 0, &soon, NULL);
+  read(timer, &times, sizeof times);
+  printf("timer %d, ", (int)times);
+  event = eventfd(0, 0);
+  write(event, &sum, sizeof sum);
+  sum = 0;
+  read(event, &sum, sizeof sum);
+  printf("event %d, ", (int)sum);
+  group = epoll_create1(0);
+  epoll_ctl(group, EPOLL_CTL_ADD, event, &news);
+  sum = 1;
+  write(event, &sum, sizeof sum);
+  printf("epoll %d, ", epoll_wait(group, &news, 1, 1000));
+  socketpair(AF_UNIX, SOCK_STREAM, 0, ends);
+  send(ends[0], "s", 1, 0);
+  recv(ends[1], &byte, 1, 0);
+  printf("socket %c, ", byte);
+  // Nothing is still in use by a call that is over, so the reader sees the end.
+  shutdown(ends[0], SHUT_WR);
+  int pair[2];
+  pipe(pair);
+  fsync(pair[1]);
+  ioctl(pair[1], FIONREAD, &group);
+  isatty(pair[1]);
+  close(pair[1]);
+  printf("end of the pipe %zd\n", read(pair[0], &byte, 1));
+  return NULL;
+}
+static int others(void) {
+  pthread_join(begin(uses_all, NULL), NULL);
+  return 0;
+}
+
+static int calls_each;
+// The microseconds of one call that reads 4 KiB, and of one that only asks for the position.
+static void *times_reads(void *argument) {
+  double *times = argument;
+  char bytes[4096];
+  int fd = open("/tmp/reads", O_RDONLY);
+  double from = now(CLOCK_MONOTONIC);
+  for (int i = 0; i < calls_each; i++) pread(fd, bytes, sizeof bytes, 0);
+  times[0] = (now(CLOCK_MONOTONIC) - from) * 1e3 / calls_each;
+  from = now(CLOCK_MONOTONIC);
+  for (int i = 0; i < calls_each; i++) lseek(fd, 0, SEEK_CUR);
+  times[1] = (now(CLOCK_MONOTONIC) - from) * 1e3 / calls_each;
+  close(fd);
+  return NULL;
+}
+// What a call costs in a process with one thread, beside one that only waits, and in four at once.
+static int time_reads(int count) {
+  char bytes[4096] = {0};
+  int fd = open("/tmp/reads", O_CREAT | O_TRUNC | O_WRONLY, 0600);
+  write(fd, bytes, sizeof bytes);
+  close(fd);
+  calls_each = count;
+  double alone[2], beside[2], four[4][2];
+  times_reads(alone);
+  begin(waits, NULL);
+  times_reads(beside);
+  pthread_t threads[4];
+  for (int i = 0; i < 4; i++) threads[i] = begin(times_reads, four[i]);
+  for (int i = 0; i < 4; i++) pthread_join(threads[i], NULL);
+  for (int i = 0; i < 2; i++) printf("%.2f %.2f %.2f\n", alone[i], beside[i], (four[0][i] + four[1][i] + four[2][i] + four[3][i]) / 4);
+  exit(0);
+}
+
 static const struct {
   const char *name;
   int (*run)(void);
 } cases[] = {
   {"join", join}, {"mutex", mutex}, {"late", late}, {"leave", leave}, {"leave-first", leave_first}, {"replace", replace},
   {"first-leaves", first_leaves}, {"wait-for-kill", wait_for_kill}, {"process-signal", process_signal}, {"pending-signal", pending_signal},
-  {"thread-signal", thread_signal}, {"signal-in-wait", signal_in_wait}, {"fork-exec", fork_exec}, {"fork-twice", fork_twice}, {"fork-together", fork_together}, {"masked-poll", masked_poll}, {"cpu", cpu}, {"limit", limit}, {"grow", grow}, {"stopped", stopped}, {"seeks", seeks},
+  {"thread-signal", thread_signal}, {"signal-in-wait", signal_in_wait}, {"fork-exec", fork_exec}, {"fork-twice", fork_twice}, {"fork-together", fork_together}, {"masked-poll", masked_poll}, {"cpu", cpu}, {"limit", limit}, {"grow", grow}, {"stopped", stopped}, {"seeks", seeks}, {"closes", closes}, {"closes-socket", closes_socket}, {"others", others},
 };
 int main(int argc, char **argv) {
   const char *name = argc > 1 ? argv[1] : "";
@@ -552,6 +722,7 @@ int main(int argc, char **argv) {
   if (!strcmp(name, "turns")) return turns(number, 0);
   if (!strcmp(name, "time-turns")) return turns(number, 1);
   if (!strcmp(name, "time-starts")) return starts(number);
+  if (!strcmp(name, "time-reads")) return time_reads(number);
   if (!strcmp(name, "fork")) return fork_from(0);
   if (!strcmp(name, "fork-first")) return fork_from(1);
   for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) if (!strcmp(name, cases[i].name)) return cases[i].run();

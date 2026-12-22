@@ -1,13 +1,13 @@
 import type { GuestImport } from "../abi/imports.ts"
 import { type Entrance, newSeat, type Placement, type Seat } from "../abi/placement.ts"
-import { forTable } from "../abi/gate.ts"
+import { forTable, wrapped } from "../abi/gate.ts"
 import { Guest, type SharedSize } from "../abi/wire.ts"
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
 import type { CombinedCalls } from "./calls.ts"
 import type { Caller, FiveCalls } from "./core/five.ts"
 import { makeGuestImports } from "./imports.ts"
 import { Doing, NONE } from "./kernel/layout.ts"
-import { type FirstMemory, RESET, SIZE_CALLS, SizeCall } from "./first-memory.ts"
+import { Ask, type FirstMemory, RESET, SIZE_CALLS, SizeCall } from "./first-memory.ts"
 import type { Task, ThreadEntry } from "./task.ts"
 
 const abi = ContinuationAbi.exports
@@ -28,7 +28,11 @@ export interface Exports {
   readonly __waffle_size_calls?: WebAssembly.Table
   readonly _start: () => void
   readonly wasi_thread_start?: (number: number, argument: number) => void
+  /** Instead of `_start`, when the program has a start function. */
+  readonly __waffle_main?: () => void
   readonly __waffle_signal_dispatch?: () => number
+  /** Where a program with a memory of its own finds the functions of `Ask`. */
+  readonly __waffle_ask?: WebAssembly.Table
   readonly __wafflify_state?: () => number
   readonly __wafflify_arena?: () => number
   readonly __wafflify_rewind?: (arena: number) => void
@@ -54,6 +58,8 @@ export interface Place {
   readonly imports: WebAssembly.Imports
   /** Wake threads of the program that wait for `address + offset`. */
   readonly wake: (address: number, count: number, offset: number) => number
+  /** Makes the function that asks whether this program's turn is over, see `long-work.ts`. */
+  readonly pause: () => WebAssembly.ImportValue
 }
 
 /** A compiled program. */
@@ -63,8 +69,6 @@ export class Program {
   fork: ForkParts | undefined
   /** The copies of its functions that a forked process goes on in. Made when it first forks. */
   companion: WebAssembly.Module | undefined
-  /** The file it was compiled from, when no system image has it and it can fork. */
-  source: Uint8Array<ArrayBuffer> | undefined
   makingCompanion = false
   /** The last try to make the companion failed, and nobody was told yet. */
   companionFailed = false
@@ -73,10 +77,14 @@ export class Program {
   again = false
   /** Whether it has threads, and so a shared memory. */
   shared = false
+  /** Whether it has instructions that can take long, and so the table for `Place.pause`. A program could have an export of that name itself. */
+  long = false
   failed = false
   loading = false
   /** The stack pointer of an instance that has not run. */
   stackTop = 0
+  /** The program of the system image that this file is a copy of. */
+  same: Program | undefined
   /** Processes that wait until it is compiled. */
   readonly waiting: number[] = []
   /** It asks which descriptors it began with. */
@@ -147,6 +155,7 @@ export interface Compiled {
   readonly first: FirstMemory
   readonly again: boolean
   readonly shared: boolean
+  readonly long: boolean
   readonly fork: ForkParts | undefined
   /** Only once a process of it has forked. */
   readonly companion?: WebAssembly.Module
@@ -154,12 +163,13 @@ export interface Compiled {
 export const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
   WebAssembly.Module.imports(module).map(({ module: space, name }) => ({ module: space, name }))
 
-export function adopt(program: Program, { module, first, again, shared, fork }: Compiled): void {
+export function adopt(program: Program, { module, first, again, shared, long, fork }: Compiled): void {
   program.wanted = wantedBy(module)
   program.asksInherited = program.wanted.some(({ name }) => name === "inherited_fd")
   program.first = first
   program.again = again
   program.shared = shared
+  program.long = long
   program.fork = fork
   program.module = module
 }
@@ -169,11 +179,15 @@ export function makePlace(program: Pick<Program, "wanted">, calls: CombinedCalls
   const guest = new Guest()
   // The start function wakes the threads that wait for it. When the kernel calls it there are none, and no process yet.
   const wake = (address: number, count: number, offset: number): number => (host.calling ? 0 : calls.wakeAt(seat.proc, (address >>> 0) + (offset >>> 0), count >>> 0))
-  return { seat, guest, wake, imports: makeGuestImports(program.wanted, seat, guest, calls, five({ seat, guest }), placement) }
+  return { seat, guest, wake, imports: makeGuestImports(program.wanted, seat, guest, calls, five({ seat, guest }), placement), pause: () => placement.pause(seat) }
 }
 
 /** Throws a `RangeError` when the engine has no room for its memory. */
-export function instantiate(program: Program, place: Place, entrance: Entrance | undefined, shared?: SharedMemory): Image {
+/** Makes the memory of an instance so many pages larger, or answers false. */
+export type Grow = (image: Image, missing: number) => boolean
+/** `given` is a shared memory, or `Grow` for a program with a memory of its own. */
+export function instantiate(program: Program, place: Place, entrance: Entrance | undefined, given: SharedMemory | Grow): Image {
+  const shared = typeof given === "function" ? undefined : given
   engine.doing(Doing.NewInstance)
   const imports = shared ? { ...place.imports, env: { ...place.imports.env, memory: shared.memory } } : place.imports
   const instance = new WebAssembly.Instance(program.module!, imports)
@@ -183,11 +197,16 @@ export function instantiate(program: Program, place: Place, entrance: Entrance |
   place.guest.bind(memory, shared?.sizeAt)
   if (shared) connect(exports, place, shared)
   if (program.fork) program.stackTop ||= exports.__wafflify_get_i32!(program.fork.stackPointer) >>> 0
-  const main = entrance ? entrance.start(exports._start) : exports._start
-  return {
+  const entry = exports.__waffle_main ?? exports._start
+  const main = entrance ? entrance.start(entry) : entry
+  const image: Image = {
     program, place, exports, memory, size: shared?.size ?? exports.__waffle_pages!, number: shared?.number ?? NONE,
     start: main, main, lenders: [], forkable: false, resetCopies: undefined, spoiled: false, used: false,
   }
+  if (typeof given !== "function") return image
+  if (program.long) exports.__waffle_ask!.set(Ask.PAUSE, place.pause())
+  exports.__waffle_ask!.set(Ask.GROW, wrapped("i", ((missing: number) => Number(given(image, missing))) as WebAssembly.ImportValue))
+  return image
 }
 /** Gives a program with a shared memory the functions that it calls through its table. */
 function connect(exports: Exports, place: Place, { size, grow }: SharedMemory): void {
@@ -221,16 +240,20 @@ export function makeForkable(image: Image): void {
   image.forkable = true
 }
 
+/** The size of its memory, in pages. */
+export const sizeOf = ({ place }: Image): number => place.guest.bytes.length / PAGE
 /** The size of the program that runs in it, in pages. Its memory may be larger. */
 export const pagesOf = ({ size }: Image): number => size.value
 
 const spareBytes: Uint8Array[] = []
+/** A larger one goes. Nobody would count it. */
+const MOST_SPARE = 1 << 23
 function room(length: number): Uint8Array {
   const spare = spareBytes.pop()
   return spare && spare.length >= length ? spare : new Uint8Array(Math.ceil(length / PAGE) * PAGE + PAGE)
 }
-export function forget(snapshot: Snapshot): void {
-  if (spareBytes.length < 4) spareBytes.push(snapshot.bytes)
+export function forget({ bytes }: Snapshot): void {
+  if (spareBytes.length < 4 && bytes.length <= MOST_SPARE) spareBytes.push(bytes)
 }
 /** What a saved program takes, in pages. */
 export const heldBy = ({ ranges }: Snapshot): number => Math.ceil(ranges.reduce((sum, { from, end }) => sum + end - from, 0) / PAGE)
@@ -307,12 +330,6 @@ export function whole(image: Image, snapshot: Snapshot): Snapshot {
   const bytes = room(end - from)
   bytes.set(memory.subarray(from, end))
   return { ...snapshot, bytes, ranges: [{ from, end }], pages, shared: false }
-}
-
-/** Room in a private memory. Throws a `RangeError` when the engine has none. */
-export function makeRoom({ memory, place }: Image, pages: number): void {
-  const missing = pages - place.guest.bytes.length / PAGE
-  if (missing > 0) memory.grow(missing)
 }
 /** Give the program in `image` another size. What a larger one before it had beyond that is cleared. */
 function resize({ size, place }: Image, pages: number): void {

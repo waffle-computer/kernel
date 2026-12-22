@@ -7,7 +7,6 @@ import type { CombinedCalls } from "./calls.ts"
 import { chmodOpen, fchdir, pendingSignals, renumber, setPathTimes, truncatePath } from "./more-calls.ts"
 import type { Task } from "./task.ts"
 
-const IOVEC_BYTES = 8
 const ITIMER_BYTES = 32
 const FOLLOW = 1
 const RELEASE = "6.12.0-waffle"

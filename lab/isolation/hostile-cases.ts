@@ -3,6 +3,7 @@ import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-ab
 import { build, call, constant, DROP, type Func, global, type Import, type Shape } from "./module.ts"
 import { I32, Kind, Misc, Op, VOID } from "../combined/wasm-code.ts"
 import { EINVAL, SignalMode } from "../abi/wire.ts"
+import { nsOf } from "../files/src/time.ts"
 import type { Neighbourhood } from "./neighbour.ts"
 import type { Case } from "./apart.ts"
 
@@ -130,7 +131,7 @@ function times({ host: { files } }: Neighbourhood, ms: number): void {
   files.actFor(0, 0)
   for (const i of [0, 1]) {
     const handle = files.open(1, `/work/h${i}`, 1024, 0)
-    files.utimes(handle, ms, ms)
+    files.utimes(handle, nsOf(ms), nsOf(ms))
     files.close(handle)
   }
 }

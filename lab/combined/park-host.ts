@@ -9,10 +9,10 @@ import { EAGAIN } from "../abi/wire.ts"
 import { grow } from "../threads/shared-images.ts"
 import type { Files } from "./files.ts"
 import { Host, type HostOptions } from "./host.ts"
-import type { Kernel } from "./kernel/kernel.ts"
+import { Condemned, type Kernel } from "./kernel/kernel.ts"
 import { exited, Job, P, Signal, signaled } from "./kernel/layout.ts"
 import { companionOf, forkInside, isPacked, type Synthesize } from "./compile.ts"
-import { arenaOf, host, type Image, PAGE, pagesOf, type Program, rewind, type Snapshot, whole } from "./program.ts"
+import { arenaOf, host, type Image, PAGE, pagesOf, type Program, rewind, type Snapshot } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import type { Task } from "./task.ts"
 import { Turns } from "./turns.ts"
@@ -138,7 +138,7 @@ export class ParkHost extends Host {
     this.sliceEnd = performance.now() + this.sliceMs
     image.lenders = this.stay(image)
     for (const { image: home, lender } of this.behind.splice(0)) {
-      home.lenders.push(lender.shared ? whole(home, lender) : lender)
+      home.lenders.push(lender.shared ? this.detached(home, lender) : lender)
       home.lenders = this.stay(home)
       const last = home.lenders.pop()
       if (last) this.behind.push({ image: home, lender: last })
@@ -195,7 +195,8 @@ export class ParkHost extends Host {
     let image: Image | undefined = first
     while (image) {
       this.sliceEnd = performance.now() + this.sliceMs
-      image = this.left(image, this.runOne(image))
+      const error = this.runOne(image)
+      image = error === undefined ? this.leave(image) : this.left(image, error)
     }
   }
   private runOne(image: Image): unknown {
@@ -206,6 +207,15 @@ export class ParkHost extends Host {
       return undefined
     } catch (error) {
       return error
+    }
+  }
+  /** It returned. What goes wrong in its own functions, which are asked now, ends only this program. */
+  private leave(image: Image): Image | undefined {
+    try {
+      return this.left(image, undefined)
+    } catch (error) {
+      if (error instanceof Condemned) throw error
+      return this.left(image, error)
     }
   }
   private left(image: Image, error: unknown): Image | undefined {
@@ -260,8 +270,11 @@ export class ParkHost extends Host {
     }
   }
   private goOn(): Image | undefined {
-    const last = this.behind.pop()
-    return last && this.resume(last.image, last.lender)
+    for (let last = this.behind.pop(); last; last = this.behind.pop()) {
+      const back = this.giveBack(last.image, last.lender)
+      if (back) return back
+    }
+    return undefined
   }
   /** Its parent is in the middle of a call, so the child needs another Worker. */
   protected started(child: Task): void {

@@ -20,6 +20,8 @@ const WORK: readonly Script[] = [
   ["threads mutex | cat", "counted 80000\n"],
   ["threads first-leaves; threads turns 200", "the last thread, joined with 0\n200 rounds\n"],
   ["threads fork", "0 wrong children\nthe others went on\n"],
+  /** Its calls hold a file most of the time, which has to be given back when their Worker is ended. */
+  ["threads closes", "0 files with foreign bytes\n"],
   ["threads wait-for-kill > /dev/null & threads signal-in-wait; kill $!; wait $!; echo $?", "handled 3\ngot the lock\n143\n"],
   [`${GIT}; d=g$$; git init -q $d && cd $d && echo a > a && git add a && git commit -qm one && echo b >> a && git status --short; cd ..; rm -r $d`, " M a\n"],
   ["rg -c file /tree/d1/f1", "207\n"],
@@ -29,7 +31,7 @@ interface Storm { readonly failures: readonly string[]; readonly right: number }
 let bad = 0
 for (const [way, options] of Object.entries(WAYS)) {
   if (wanted.length > 0 && !wanted.includes(way)) continue
-  const lab = await openLab(engine, { guests: ["threads"] })
+  const lab = await openLab(engine, { guests: ["threads"], entries: `${import.meta.dir}/../terminals` })
   const limit = Bun.sleep(Number(seconds) * 1000 + 40_000).then(async () => {
     throw new Error(`HANG ${await Promise.race([lab.call("whereabouts"), Bun.sleep(1000)]).catch(String)} ${await Promise.race([lab.call("describe"), Bun.sleep(1000)]).catch(String)}`)
   })

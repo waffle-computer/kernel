@@ -2,11 +2,15 @@
  * What a program needs before it can run: prepared, and compiled. A second module, which its forked processes go on in,
  * follows when it first forks. The first and the third step always give the same result, so `pack.ts` does them once, when
  * the programs are built. Only a program that somebody brings along is prepared here.
+ *
+ * Nobody vouches for such a program, which has the number `NONE`, whatever it says about itself.
  */
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
 import { extractRewindMap, lazyOrdinalsOf } from "../../packages/waffle/interrupt/rewind-map.ts"
-import type { FirstMemory } from "./first-memory.ts"
-import { prepare, prepareCompanion } from "./prepare.ts"
+import { type Admit, admitted } from "./admission.ts"
+import { type FirstMemory, MAIN } from "./first-memory.ts"
+import { NONE } from "./kernel/layout.ts"
+import { prepare, prepareCompanion, type Prepared } from "./prepare.ts"
 import { type Compiled, type ForkParts, wantedBy } from "./program.ts"
 
 export type Synthesize = (source: Uint8Array) => Uint8Array
@@ -17,6 +21,7 @@ export interface Packed {
   readonly first: Omit<FirstMemory, "bytes">
   readonly again: boolean
   readonly shared: boolean
+  readonly long: boolean
   readonly fork: ForkParts | undefined
 }
 const SECTION = "waffle.start"
@@ -29,25 +34,45 @@ export const sectionOf = (packed: Packed): readonly [string, string] => [SECTION
 export const FORK_SECTION = "waffle.fork"
 export const forkInside = (module: WebAssembly.Module): ArrayBuffer | undefined => WebAssembly.Module.customSections(module, FORK_SECTION)[0]
 
-export async function compile(id: number, source: Uint8Array<ArrayBuffer>, checked = false): Promise<Compiled> {
-  if (isPacked(source)) return unpack(id, await WebAssembly.compile(source))
-  const { bytes, first, again, shared } = prepare(source, checked)
-  const module = await WebAssembly.compile(bytes)
-  return { id, module, first, again, shared, fork: forkPartsOf(module, source) }
+/** For programs from outside. Each tool is loaded with the first program that needs it. */
+export interface Admission {
+  readonly admitter: () => Promise<Admit>
+  /** The same in another Worker, which gets the bytes. */
+  readonly away?: ((source: Uint8Array<ArrayBuffer>, checked: boolean) => Promise<Prepared>) | undefined
 }
-/** The same without a turn of the event loop, for a Worker whose programs do not suspend. */
-export function compileNow(id: number, source: Uint8Array<ArrayBuffer>, checked = false): Compiled {
-  if (isPacked(source)) return unpack(id, new WebAssembly.Module(source))
-  const { bytes, first, again, shared } = prepare(source, checked)
-  const module = new WebAssembly.Module(bytes)
-  return { id, module, first, again, shared, fork: forkPartsOf(module, source) }
+/** Preparing so many bytes of code takes an engine about as long as a program's turn. */
+const MOST_ADMITTED_HERE = 1 << 17
+async function letIn(source: Uint8Array<ArrayBuffer>, { admitter, away }: Admission, checked: boolean): Promise<Prepared> {
+  return away && source.length > MOST_ADMITTED_HERE ? away(source, checked) : admitted(source, await admitter(), checked)
+}
+
+export async function compile(id: number, source: Uint8Array<ArrayBuffer>, admission: Admission, checked = false): Promise<Compiled> {
+  if (id !== NONE && isPacked(source)) return unpack(id, await WebAssembly.compile(source))
+  const prepared = id === NONE ? await letIn(source, admission, checked) : prepare(source, checked)
+  return compiledFrom(id, await WebAssembly.compile(prepared.bytes), prepared, source)
+}
+/** The same without a turn of the event loop. */
+export function compileNow(id: number, source: Uint8Array<ArrayBuffer>, admit: Admit | undefined, checked = false): Compiled {
+  if (id !== NONE && isPacked(source)) return unpack(id, new WebAssembly.Module(source))
+  if (id === NONE && !admit) throw new Error("nothing here can check a program from outside")
+  const prepared = id === NONE ? admitted(source, admit!, checked) : prepare(source, checked)
+  return compiledFrom(id, new WebAssembly.Module(prepared.bytes), prepared, source)
+}
+function compiledFrom(id: number, module: WebAssembly.Module, { first, again, shared, long }: Prepared, source: Uint8Array<ArrayBuffer>): Compiled {
+  const fork = forkPartsOf(module, source, id !== NONE)
+  return { id, module, first, again, shared, long, fork }
 }
 function unpack(id: number, module: WebAssembly.Module): Compiled {
-  const { first, again, shared, fork } = packedOf(module)
-  return { id, module, first: { ...first, bytes: new Uint8Array(0) }, again, shared, fork }
+  const { first, again, shared, long, fork } = packedOf(module)
+  return { id, module, first: { ...first, bytes: new Uint8Array(0) }, again, shared, long, fork }
 }
-export function forkPartsOf(module: WebAssembly.Module, source: Uint8Array<ArrayBuffer>): ForkParts | undefined {
+/** Undefined for a program that never forks. */
+export function forkPartsOf(module: WebAssembly.Module, source: Uint8Array<ArrayBuffer>, isTrusted = true): ForkParts | undefined {
   if (!wantedBy(module).some(({ name }) => name === ContinuationAbi.imports.fork_reserve)) return undefined
+  // The kernel calls functions of a program that forks, and believes what they answer.
+  if (!isTrusted) throw new WebAssembly.CompileError("a program that is not from the system image cannot fork")
+  // To go on, a copy runs from the beginning and skips what is done. It would not skip this.
+  if (WebAssembly.Module.exports(module).some(({ name }) => name === MAIN)) throw new WebAssembly.CompileError("a program with a start function cannot fork")
   const map = extractRewindMap(source)
   const { getGlobals, setGlobals } = map.accessors[0]!
   return {

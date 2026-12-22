@@ -7,7 +7,7 @@ import {
   WorkerState,
 } from "../combined/kernel/layout.ts"
 
-const QUARANTINE_TAG = MAX_PROCS + 1 + MAX_PIPES
+export const QUARANTINE_TAG = MAX_PROCS + 1 + MAX_PIPES
 const { Free, Ready, Running, Zombie } = ProcState
 /** From, to. Every other step is wrong, whoever makes it. */
 const STATE_STEPS: ReadonlySet<string> = new Set([
@@ -71,7 +71,9 @@ function fileSteps({ before, after, say }: Step, file: number): void {
 function pipeSteps({ before, after, say }: Step, pipe: number): void {
   const row = PIPE_BASE + pipe * I.WORDS
   if (before[row + I.State] === 0 || after[row + I.State] === 0) return
-  for (const field of [I.Block, I.Bytes]) if (before[row + field] !== after[row + field]) say("C6", `${I[field]} of pipe ${pipe} changed while it was open`)
+  // It gets a block when it has more to hold, and an empty one gives it back. Never one for another.
+  const [from, to] = [before[row + I.Block]!, after[row + I.Block]!]
+  if (from !== to && from !== NONE && to !== NONE) say("C6", `pipe ${pipe} went from block ${from} to ${to} while it was open`)
   for (const field of [I.Head, I.Tail]) if (((after[row + field]! - before[row + field]!) | 0) < 0) say("C6", `${I[field]} of pipe ${pipe} went back`)
 }
 

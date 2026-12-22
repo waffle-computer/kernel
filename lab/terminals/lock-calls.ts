@@ -38,7 +38,7 @@ export function lockImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls
     return EINTR
   }
   function flock(fd: number, operation: number): number {
-    const file = kernel.file(seat.proc.home, fd)
+    const file = calls.fileOf(seat.proc, fd)
     if (file < 0) return EBADF
     const mode = MODES[operation & ~Flock.NONBLOCK]
     if (mode === undefined || !isStored(kernel.fileWord(file, F.Kind))) return EINVAL
@@ -56,7 +56,7 @@ export function lockImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls
   }
   function lock(fd: number, command: number, mode: number, whence: number): number {
     const { slot } = seat.proc
-    const file = kernel.file(slot, fd)
+    const file = calls.fileOf(seat.proc, fd)
     if (file < 0) return EBADF
     if (command < 0 || command > LAST_COMMAND || whence < (Whence.SET as number) || whence > (Whence.END as number)) return EINVAL
     const step: Command = command % Command.FILE

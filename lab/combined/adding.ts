@@ -2,6 +2,7 @@
  * Workers that are added when programs compute side by side. All of them share one thread here, so this checks who runs
  * what, and not how fast. Usage: bun adding.ts
  */
+import { rewriteInterruptsOwned } from "../../packages/waffle/interrupt/rewriter-internal.ts"
 import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.ts"
 import { pathToFileURL } from "node:url"
 import { auditFiles } from "./audit.ts"
@@ -40,7 +41,8 @@ async function start({ limit, warm = 1, comes = true }: { limit: number; warm?: 
     const other = new Kernel(memory, at, hosts.length)
     const host = new SuspendHost(other, new Files(bufferOf(memory), at, hosts.length + 1), home.image, {
       spread, share, askTurn: (turn) => void setImmediate(turn), diagnostic: (text) => process.stderr.write(text),
-      compile, companion: async (source) => WebAssembly.compile(companionOf(source, (from) => synthesize(from).bytes)),
+      compile: (id, source, checked) => compile(id, source, { admitter: async () => rewriteInterruptsOwned }, checked),
+      companion: async (source) => WebAssembly.compile(companionOf(source, (from) => synthesize(from).bytes)),
     })
     for (const compiled of known) host.learn(compiled)
     hosts.push(host)

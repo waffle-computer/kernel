@@ -73,7 +73,7 @@ export function eventImports(seat: Seat<Task>, guest: Guest, calls: CombinedCall
   const setting: TimerSetting = { left: 0, period: 0 }
   /** The open file behind a descriptor, if it is of this kind. */
   const fileOf = (fd: number, kind: Kind): number => {
-    const file = kernel.file(seat.proc.home, fd)
+    const file = calls.fileOf(seat.proc, fd)
     if (file < 0) return -EBADF
     return kernel.fileWord(file, F.Kind) === (kind as number) ? file : -EINVAL
   }

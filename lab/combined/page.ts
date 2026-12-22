@@ -13,6 +13,7 @@ import type { PartAnswer, PartRequest } from "./core/contract-worker.ts"
 import type { DiskSetup, FromDisk } from "./disk-worker.ts"
 import { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
+import { pageKey } from "../isolation/page-key.ts"
 import { type BellOf, Kernel } from "./kernel/kernel.ts"
 import { DISK_OWNER, G, HOME, NONE, PAGE_OWNER } from "./kernel/layout.ts"
 import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
@@ -513,6 +514,13 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   /** How long each Worker took that was started because one was missing. */
   async added() {
     return system!.added
+  },
+  async pageKey() {
+    return pageKey(system!.kernel)
+  },
+  /** An operation of another Worker than the first. */
+  async on(number: number, op: string, ...args: unknown[]) {
+    return system!.call(op, args, undefined, number)
   },
   async kill(number: number, mark: boolean) {
     return system!.kill(number, mark)

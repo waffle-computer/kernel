@@ -1,7 +1,9 @@
 /// <reference lib="webworker" />
 /** A Worker that runs programs. */
 import { CASES } from "../home/cases.ts"
+import { delayOps } from "../isolation/delay-ops.ts"
 import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
+import { admission } from "./admission-office.ts"
 import { auditFiles } from "./audit.ts"
 import { versionOf } from "./core/version.ts"
 import { DASH, ENV, type ExitStatus, type Launch, type Result, run, sh } from "./driver.ts"
@@ -57,7 +59,9 @@ async function start(setup: WorkerSetup): Promise<boolean> {
   ;({ kernel, files } = joined)
   const all: HostOptions = {
     ...options,
-    compile, companion,
+    compile: (id, source, checked) => compile(id, source, admission, checked),
+    companion,
+    ...(wait === Wait.PARK && { admit: await admission.admitter() }),
     share: (compiled) => post({ compiled }),
     want: (asked) => post({ asked }),
     shareMemory: (shared) => post({ shared }),
@@ -153,6 +157,7 @@ export const ops = {
   },
   resetCost: (name: string, batches: number) => resetCost(host, name, batches),
   memories: async () => host.slots.counts,
+  ...delayOps(() => host),
 }
 export type WorkerOps = typeof ops
 

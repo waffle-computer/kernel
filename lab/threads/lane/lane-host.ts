@@ -125,6 +125,9 @@ export class LaneHost extends Host {
       plain: (seat, call, signature, seldom) => adapted(signature, seldom ? patient(seat, call as LaneImport, seldom) : (call as LaneImport)) as WebAssembly.ImportValue,
       blocking: (seat: Seat<Task>, spec: BlockingImport) =>
         adapted(spec.signature ?? "", ((a: number, b: number, c: number, d: number, e: number) => whole(seat, spec, a, b, c, d, e)) as LaneImport) as WebAssembly.ImportValue,
+      // Its program has a Worker of its own, so nobody else waits for it.
+      charge() {},
+      pause: () => { throw new Error("the Worker of a program does this") },
     }
     kernel.onWake = (slot) => {
       if (this.waiting.has(slot)) this.woken(slot)

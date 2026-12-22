@@ -359,6 +359,8 @@ export class Kernel {
     if (at < PROC_BASE || at >= FILE_BASE) return void Atomics.notify(words, at)
     const slot = Math.floor((at - PROC_BASE) / P.WORDS)
     const worker = Atomics.load(words, PROC_BASE + slot * P.WORDS + P.Worker)
+    // The page has no row among the Workers. It waits for the word itself.
+    if (worker >= MAX_WORKERS) return void Atomics.notify(words, at)
     if (worker === this.worker) return this.onWake?.(slot)
     // Nobody needs a process that the page has ended. Until its row is used again, that has the page's number.
     if (worker === NONE || worker >= MAX_WORKERS) return
@@ -466,22 +468,21 @@ export class Kernel {
    * This Worker has `pages` more, or fewer. Only the Worker itself writes the word, so it needs no lock. It outlives
    * terminate(): the browser may take seconds to stop a Worker, and its memory is in use until then.
    */
-  setMemory(memories: number, pages: number, dropped: number): void {
-    const row = WORKER_BASE + this.worker * W.WORDS
-    Atomics.store(this.words, row + W.Memories, memories)
-    Atomics.store(this.words, row + W.Pages, pages)
-    Atomics.store(this.words, row + W.Dropped, dropped)
+  countMemory(pages: number): void {
+    Atomics.add(this.words, WORKER_BASE + this.worker * W.WORDS + W.Pages, pages)
   }
-
-  /** What all Workers can reach together, ended ones included until `recover`. */
-  memoryHeld(): { memories: number; pages: number } {
-    const held = { memories: 0, pages: 0 }
-    for (let worker = 0; worker < MAX_WORKERS; worker++) {
-      const row = WORKER_BASE + worker * W.WORDS
-      held.memories += Atomics.load(this.words, row + W.Memories)
-      held.pages += Atomics.load(this.words, row + W.Pages)
-    }
-    return held
+  /** What the programs of all Workers have together, in pages. An ended Worker's count until `recover`. */
+  memoryHeld(): number {
+    let pages = 0
+    for (let worker = 0; worker < MAX_WORKERS; worker++) pages += Atomics.load(this.words, WORKER_BASE + worker * W.WORDS + W.Pages)
+    return pages
+  }
+  /** Count `pages` more, unless all Workers together would then have more than `most`. Two that ask at once may both hear no. */
+  reserveMemory(pages: number, most: number): boolean {
+    this.countMemory(pages)
+    if (this.memoryHeld() <= most) return true
+    this.countMemory(-pages)
+    return false
   }
 
   /** Asks all Workers that sleep to give up dead memories, and waits a moment for them. */
@@ -646,7 +647,9 @@ export class Kernel {
     return this.change(this, this.reserveLocked, slot, bytes)
   }
   private reserveLocked(slot: number, bytes: number): number {
-    return this.allocate(Math.ceil(bytes / BLOCK_BYTES), slot + 1)
+    // Of what is kept for the page, the first program that it starts may have some.
+    const isForPage = this.isPage(slot) || this.isPage(this.words[rowOf(slot) + P.Parent]!)
+    return this.allocate(Math.ceil(bytes / BLOCK_BYTES), slot + 1, isForPage)
   }
 
   releaseBlocks(first: number, bytes: number): void {
@@ -756,6 +759,7 @@ export class Kernel {
     words[row + P.FileLimitHard] = words[from + P.FileLimitHard]!
     words[row + P.Uid] = words[from + P.Uid]!
     words[row + P.Gid] = words[from + P.Gid]!
+    words[row + P.Gateway] = words[from + P.Gateway]!
     words[row + P.Cwd] = words[from + P.Cwd]!
     if (words[row + P.Cwd]) this.addRef(words[row + P.Cwd]! - 1)
     const high = words[from + P.FdHigh]!
@@ -1600,6 +1604,7 @@ export class Kernel {
     const row = rowOf(slot)
     const home = words[row + P.Home]!
     const process = rowOf(home)
+    this.releaseLocked(row)
     if (slot === home && words[row + P.Threads] === 0) return this.finishLocked(home, words[row + P.Exit] ? words[row + P.Exit]! - 1 : status)
     if (status !== THREAD_OVER) this.dismiss(home, status, LEAVING)
     this.stopWaiting(slot)
@@ -2186,6 +2191,30 @@ export class Kernel {
     return 0
   }
 
+  /** Keeps the open file behind `fd` for a call of the thread `slot`, whoever closes the descriptor meanwhile. Answers its row, or `NONE`. */
+  useFile(slot: number, fd: number): number {
+    return this.change(this, this.useFileLocked, slot, fd)
+  }
+  private useFileLocked(slot: number, fd: number): number {
+    const row = rowOf(slot)
+    const file = this.file(this.words[row + P.Home]!, fd)
+    if (file === NONE) return NONE
+    this.releaseLocked(row)
+    this.addRef(file)
+    this.set(row + P.Uses, file + 1)
+    return file
+  }
+  /** The call is over. If nobody has the file any more, it closes now. */
+  releaseFile(slot: number): void {
+    this.change(this, this.releaseLocked, rowOf(slot))
+  }
+  private releaseLocked(row: number): void {
+    const file = this.words[row + P.Uses]! - 1
+    if (file === NONE) return
+    this.set(row + P.Uses, 0)
+    this.dropFile(file)
+  }
+
   close(slot: number, fd: number): number {
     return this.change(this, this.closeOpen, slot, fd)
   }
@@ -2578,6 +2607,7 @@ export class Kernel {
         if (fd >= words[PROC_BASE + slot * P.WORDS + P.FdHigh]! && this.fdWord(slot, fd) !== 0) wrong.push(`process ${slot} has descriptor ${fd} above all`)
       }
       if (words[PROC_BASE + slot * P.WORDS + P.Cwd]) refs[words[PROC_BASE + slot * P.WORDS + P.Cwd]! - 1]!++
+      if (words[rowOf(slot) + P.Uses]) refs[words[rowOf(slot) + P.Uses]! - 1]!++
     }
     this.auditThreads(wrong)
     const readers = new Int32Array(MAX_PIPES)

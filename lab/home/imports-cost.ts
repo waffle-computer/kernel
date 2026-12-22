@@ -54,14 +54,12 @@ export async function importCosts(): Promise<ImportCost[]> {
     const arity = plain.length
     const suspending = new Jspi.Suspending(plain)
     const budget = new WebAssembly.Global({ value: "i32", mutable: true }, 256)
-    const refill = new Jspi.Suspending((result) => {
-      budget.value = 256
-      return result!
-    })
+    const rest = new Jspi.Suspending((result) => result!)
+    const isOver = (): number => (budget.value = 256) - 256
     rows.push(await time("plain import", arity, plain))
     rows.push(await time("suspending import that does not wait", arity, suspending))
     rows.push(await time("gate in front of a suspending import", arity, gate("i".repeat(arity), plain, suspending)))
-    rows.push(await time("plain import with a call counter", arity, meter("i".repeat(arity), plain, refill, budget)))
+    rows.push(await time("plain import with a call counter", arity, meter("i".repeat(arity), plain, isOver, rest, budget)))
     rows.push(await time("suspending import that waits for a resolved promise", arity, new Jspi.Suspending((...args) => Promise.resolve(plain(...args)))))
   }
   return rows

@@ -14,7 +14,7 @@ import { DentryField as D, HandleField as H, Head, InodeField as N, PageField as
 import { ROOT_INO } from "../files/src/store.ts"
 import { CASES } from "../home/cases.ts"
 import { brokenRules, LARGEST_FILE, newRules } from "./rules.ts"
-import { wrongSteps } from "./steps.ts"
+import { QUARANTINE_TAG, wrongSteps } from "./steps.ts"
 
 const WORKER = 0
 const OTHER = 5
@@ -84,6 +84,7 @@ const FAULTS: readonly Fault[] = [
   ["P6", "an ended process that nobody asks for", ({ kernel }) => (kernel[proc(at.ended, P.Parent)] = NONE)],
   ["P7", "a job in somebody else's block", ({ kernel }) => (kernel[BLOCK_BASE + kernel[proc(at.queued, P.JobBlock)]!] = at.child + 1)],
   ["P8", "a descriptor with unknown bits", ({ kernel }) => (kernel[proc(at.child, P.Fds)]! |= 1 << 20)],
+  ["P8", "a descriptor above the highest one", ({ kernel }) => (kernel[proc(at.child, P.Fds) + kernel[proc(at.child, P.FdHigh)]!] = 1)],
   ["P9", "SIGKILL is blocked", ({ kernel }) => (kernel[proc(at.child, P.Blocked)] = 1 << 9)],
   ["F1", "an unknown kind of file", ({ kernel }) => (kernel[file(at.pipeFile, F.Kind)] = 3)],
   ["F2", "an open file without a reference", ({ kernel }) => (kernel[file(at.pipeFile, F.Refs)] = 0)],
@@ -143,9 +144,9 @@ const WRONG_STEPS: readonly Edit[] = [
   ["C4", "another Worker takes a descriptor away", OTHER, nothing, (w) => (w[proc(at.child, P.Fds)] = 0)],
   ["C4", "another Worker changes who a process is", OTHER, nothing, (w) => (w[proc(at.child, P.Uid)] = 7)],
   ["C5", "an open pipe becomes a file", WORKER, nothing, (w) => (w[file(at.pipeFile, F.Kind)] = FileKind.Regular)],
-  ["C6", "an open pipe gets other blocks", WORKER, nothing, (w) => w[pipe(at.pipe, I.Block)]!++],
+  ["C6", "an open pipe gets another block", WORKER, (w) => (w[pipe(at.pipe, I.Block)] = 3), (w) => (w[pipe(at.pipe, I.Block)] = 4)],
   ["C6", "a pipe goes back", WORKER, (w) => (w[pipe(at.pipe, I.Tail)] = 9), nothing],
-  ["C7", "a Worker frees a block that is kept for one that ends", WORKER, (w) => (w[BLOCK_BASE + 90] = 193), nothing],
+  ["C7", "a Worker frees a block that is kept for one that ends", WORKER, (w) => (w[BLOCK_BASE + 90] = QUARANTINE_TAG), nothing],
   ["C8", "a Worker ends another one", WORKER, nothing, (w) => (w[worker(OTHER, W.State)] = WorkerState.Dead)],
 ]
 const RIGHT_STEPS: readonly Edit[] = [
@@ -206,13 +207,15 @@ test("process numbers begin again after the last one, and none is given twice", 
 test("programs leave the page some processes, and after those it gets an error that changes nothing", () => {
   const { kernel } = host
   const first = kernel.createHost(WORKER)
+  // It stands for a program, which gets no more than one.
+  kernel.setProc(first, P.IsPage, 0)
   const programs = until(() => kernel.fork(first))
   expect(kernel.isFull).toBe(true)
   const own = until(() => kernel.createHost(WORKER))
   expect(own.length).toBe(Kept.Procs)
   const next = kernel.words[G.NextPid]
   expect(kernel.createHost(WORKER)).toBe(-Errno.AGAIN)
-  expect(kernel.fork(first, true)).toBe(-Errno.AGAIN)
+  expect(kernel.fork(first)).toBe(-Errno.AGAIN)
   expect(kernel.words[G.NextPid]).toBe(next)
   for (const slot of programs.concat(own, first)) kernel.end(slot, 0)
 })
@@ -221,13 +224,13 @@ test("programs that open all pipes leave the page some, with room for their byte
   const { kernel } = host
   const page = kernel.createHost(WORKER)
   const slots = Array.from({ length: 4 }, () => kernel.fork(page))
-  const open = (slot: number, isForPage = false): number => {
-    const made = kernel.pipe(slot, true, isForPage)
+  const open = (slot: number): number => {
+    const made = kernel.pipe(slot, true)
     return typeof made === "number" ? made : made[0]
   }
   for (const slot of slots) until(() => open(slot))
   expect(open(kernel.fork(page))).toBe(-Errno.NFILE)
-  expect(until(() => open(page, true)).length).toBe(Kept.Pipes)
+  expect(until(() => open(page)).length).toBe(Kept.Pipes)
   for (let slot = 0; slot < MAX_PROCS; slot++) if (kernel.proc(slot, P.State) !== ProcState.Free) kernel.end(slot, 0)
   expect(kernel.counts().pipes).toBe(0)
 })

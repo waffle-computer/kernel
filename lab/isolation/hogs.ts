@@ -9,7 +9,7 @@ import type { SuspendHost } from "../combined/suspend-host.ts"
 import { I32, Op, VOID } from "../combined/wasm-code.ts"
 import { Head } from "../files/src/shared/layout.ts"
 import { build, call, constant, DROP, I64, type Import, wide } from "./module.ts"
-import { liveIn, makeStranger, NOT_DONE, pause, within } from "./neighbour.ts"
+import { liveIn, makeStranger, NOT_DONE, OWNER, pause, within } from "./neighbour.ts"
 import { brokenRules } from "./rules.ts"
 
 const WASI = "wasi_snapshot_preview1"
@@ -79,7 +79,7 @@ const PROBE_MS = 3000
 process.env.LAB_PAGES ??= "16384"
 
 async function probe(host: SuspendHost, [script, right]: readonly [string, string], hogPid = 0): Promise<string> {
-  const ran = sh(host, script.replace("$HOG", String(hogPid))).catch((error: unknown) => ({ out: "", err: String(error), status: -1, ms: 0 }))
+  const ran = sh(host, script.replace("$HOG", String(hogPid)), OWNER).catch((error: unknown) => ({ out: "", err: String(error), status: -1, ms: 0 }))
   const got = await within(ran, PROBE_MS)
   if (got === NOT_DONE) return `nothing after ${PROBE_MS} ms`
   return got.out === right ? `yes, ${got.ms.toFixed(1)} ms` : `NO: ${(got.err || got.out).trim().split("\n")[0]!.slice(0, 90)}`

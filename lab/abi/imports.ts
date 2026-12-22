@@ -5,7 +5,7 @@ import { type BlockingImport, blockingImport, NO_DEADLINE, type Placement, Resta
 import { releasedImports } from "./released.ts"
 import { LEAVE } from "./trap.ts"
 import {
-  Access, accessOfRights, byteString, EFAULT, EINTR, EINVAL, ENOSYS, ENOTSUP, ERANGE, FdFlag, type Guest, msOfNs, Open,
+  Access, accessOfRights, byteString, EFAULT, EINTR, EINVAL, ENOSYS, ENOTSUP, ERANGE, FdFlag, type Guest, MOST_PIECES, msOfNs, Open,
   pickTime, rightsOfAccess, SetTime, SignalMode, Signal, WaitOption, WANT_END, writeByteString, writeNs, writeTimes, writeU64,
 } from "./wire.ts"
 
@@ -60,6 +60,12 @@ const WANTED: readonly number[] = [0, Access.READ, Access.WRITE, 0, WANT_END]
 const marksOf = (revents: number): number =>
   REVENTS_MARK | ((revents & MOVED) << REVENTS_SHIFT) | (revents & PollBit.HUP ? HANGUP : 0) | (revents & PollBit.RDHUP ? RDHUP_MARK : 0)
 const RANDOM_CHUNK = 65536
+const RANDOM = new Uint8Array(RANDOM_CHUNK)
+/** After so many bytes a call asks whether the turn is over. */
+export const MOST_AT_ONCE = 1 << 20
+/** What a piece of a read can answer besides an errno: the file or the pipe had no more, or others have their turn now. */
+const ENDED = 1
+const AWAY = 2
 
 export interface GuestImport {
   readonly module: string
@@ -148,56 +154,100 @@ export function makeImports<P>(
     return result
   }
 
+  /** What a call has done so far stays on the seat while it waits, or while others have their turn. */
   function read(fd: number, iovs: number, count: number, out: number): number {
-    let total = 0
-    for (let i = 0; i < count; i++) {
-      const at = (iovs >>> 0) + i * IOVEC_BYTES
-      if (!guest.holds(at, IOVEC_BYTES)) return EFAULT
-      const ptr = guest.view.getUint32(at, true)
-      const len = guest.view.getUint32(at + 4, true)
-      if (len === 0) continue
-      if (!guest.holds(ptr, len)) return EFAULT
-      const n = calls.read(seat.proc, fd, guest.bytes.subarray(ptr, ptr + len))
-      if (n < 0) {
-        if (total > 0) break
-        return n === BLOCK || n === GONE ? n : -n
-      }
-      total += n
-      if (n < len) break
-    }
-    return store(out, total)
-  }
-  /** A blocking write moves everything, so what it has moved stays on the seat while it waits. */
-  function write(fd: number, iovs: number, count: number, out: number): number {
+    if (count >>> 0 > MOST_PIECES) return EINVAL
     let skip = seat.progress
     for (let i = 0; i < count; i++) {
       const at = (iovs >>> 0) + i * IOVEC_BYTES
-      if (!guest.holds(at, IOVEC_BYTES)) return seat.progress > 0 ? endWrite(out) : EFAULT
-      let ptr = guest.view.getUint32(at, true)
-      let len = guest.view.getUint32(at + 4, true)
+      if (!guest.holds(at, IOVEC_BYTES)) return endMove(out, EFAULT)
+      const ptr = guest.view.getUint32(at, true)
+      const len = guest.view.getUint32(at + 4, true)
       if (skip >= len) {
         skip -= len
-        if (len > 0 || count > 1) continue
+        continue
       }
-      ptr += skip
-      len -= skip
+      if (!guest.holds(ptr, len)) return endMove(out, EFAULT)
+      const n = readPiece(fd, ptr + skip, len - skip)
       skip = 0
-      if (!guest.holds(ptr, len)) return seat.progress > 0 ? endWrite(out) : EFAULT
-      do {
-        const n = calls.write(seat.proc, fd, guest.bytes.subarray(ptr, ptr + len))
-        if (n === BLOCK || n === GONE) return n
-        if (n < 0) return seat.progress > 0 ? endWrite(out) : -n
-        seat.progress += n
-        ptr += n
-        len -= n
-      } while (len > 0)
+      if (n === GONE || n === AWAY) return n === AWAY ? BLOCK : GONE
+      if (n === BLOCK && seat.progress === 0) return BLOCK
+      if (n < 0) return endMove(out, -n)
+      if (n === ENDED) break
     }
-    return endWrite(out)
+    return endMove(out, 0)
   }
-  function endWrite(out: number): number {
+  /** Answers 0 when all came, and otherwise `ENDED`, `AWAY` when the turn is over, or what the kernel said. */
+  function readPiece(fd: number, ptr: number, len: number): number {
+    for (;;) {
+      const step = Math.min(len, MOST_AT_ONCE)
+      const n = calls.read(seat.proc, fd, guest.bytes.subarray(ptr, ptr + step))
+      if (n < 0) return n
+      seat.progress += n
+      if (n < step) return ENDED
+      if (n === len) return 0
+      ptr += n
+      len -= n
+      const turn = calls.tick(seat.proc)
+      if (turn !== 0) return turn === BLOCK ? AWAY : turn
+    }
+  }
+  /** A blocking write moves everything. */
+  function write(fd: number, iovs: number, count: number, out: number): number {
+    if (count >>> 0 > MOST_PIECES) return EINVAL
+    let skip = seat.progress
+    for (let i = 0; i < count; i++) {
+      const at = (iovs >>> 0) + i * IOVEC_BYTES
+      if (!guest.holds(at, IOVEC_BYTES)) return endMove(out, EFAULT)
+      const ptr = guest.view.getUint32(at, true)
+      const len = guest.view.getUint32(at + 4, true)
+      if (skip >= len && (len > 0 || count > 1)) {
+        skip -= len
+        continue
+      }
+      if (!guest.holds(ptr, len)) return endMove(out, EFAULT)
+      const n = writePiece(fd, ptr + skip, len - skip)
+      skip = 0
+      if (n === BLOCK || n === GONE) return n
+      if (n < 0) return endMove(out, -n)
+    }
+    return endMove(out, 0)
+  }
+  function writePiece(fd: number, ptr: number, len: number): number {
+    for (let since = 0; ; ) {
+      const n = calls.write(seat.proc, fd, guest.bytes.subarray(ptr, ptr + Math.min(len, MOST_AT_ONCE)))
+      if (n < 0) return n
+      seat.progress += n
+      if (n === len) return 0
+      ptr += n
+      len -= n
+      since += n
+      if (since < MOST_AT_ONCE) continue
+      since = 0
+      const turn = calls.tick(seat.proc)
+      if (turn !== 0) return turn
+    }
+  }
+  /** Say how much was moved, or `errno` if nothing was. */
+  function endMove(out: number, errno: number): number {
     const total = seat.progress
     seat.progress = 0
-    return store(out, total)
+    return errno === 0 || total > 0 ? store(out, total) : errno
+  }
+  function random(ptr: number, len: number): number {
+    ptr >>>= 0
+    len >>>= 0
+    if (!guest.holds(ptr, len)) return EFAULT
+    while (seat.progress < len) {
+      const chunk = RANDOM.subarray(0, len - seat.progress)
+      guest.bytes.set(crypto.getRandomValues(chunk), ptr + seat.progress)
+      seat.progress += chunk.length
+      // Making one chunk takes an engine about as long as moving a megabyte.
+      const turn = chunk.length === RANDOM_CHUNK ? calls.tick(seat.proc) : 0
+      if (turn !== 0) return turn
+    }
+    seat.progress = 0
+    return 0
   }
 
   function open(
@@ -300,7 +350,7 @@ export function makeImports<P>(
   function pollUnder(isMasked: boolean, inPtr: number, outPtr: number, count: number, eventsPtr: number): number {
     inPtr >>>= 0
     outPtr >>>= 0
-    if (count === 0) return EINVAL
+    if (count === 0 || count >>> 0 > MOST_PIECES) return EINVAL
     if (!guest.holds(inPtr, count * Sub.BYTES) || !guest.holds(outPtr, count * Sub.EVENT_BYTES)) return EFAULT
     const { entries, timeout } = pollEntries(inPtr, count)
     if (seat.deadline === NO_DEADLINE) seat.deadline = timeout
@@ -406,14 +456,15 @@ export function makeImports<P>(
     calls.interrupted?.(seat.proc)
     return EINTR
   }
+  const movedIntr = (_fd: number, _iovs: number, _count: number, out: number): number => endMove(out, seat.progress > 0 ? 0 : positiveIntr())
   const negativeIntr = (): number => -EINTR
   const waits = (arity: number, call: SystemCall, restart: Restart, interrupted: SystemCall = negativeIntr): BlockingImport => ({ arity, call, restart, interrupted })
   const pid = (): number => calls.pid(seat.proc)
 
   const blocking: Record<string, BlockingImport> = {
-    "wasi_snapshot_preview1.fd_read": waits(4, read, Restart.SYS, positiveIntr),
-    "wasi_snapshot_preview1.fd_write": waits(4, write, Restart.SYS, (_fd, _iovs, _count, out) =>
-      seat.progress > 0 ? endWrite(out) : EINTR),
+    "wasi_snapshot_preview1.fd_read": waits(4, read, Restart.SYS, movedIntr),
+    "wasi_snapshot_preview1.fd_write": waits(4, write, Restart.SYS, movedIntr),
+    "wasi_snapshot_preview1.random_get": waits(2, random, Restart.NOINTR),
     "wasi_snapshot_preview1.poll_oneoff": waits(4, poll, Restart.NOHAND, () => {
       seat.deadline = NO_DEADLINE
       return EINTR
@@ -446,14 +497,6 @@ export function makeImports<P>(
     "wasi_snapshot_preview1.environ_get": (pointers: number, at: number) => writeStrings(guest, calls.environ(seat.proc), pointers >>> 0, at >>> 0),
     "wasi_snapshot_preview1.clock_time_get": (_clock: number, _precision: bigint, out: number) => {
       writeNs(guest.view, out >>> 0, performance.timeOrigin + performance.now())
-      return 0
-    },
-    "wasi_snapshot_preview1.random_get": (ptr: number, len: number) => {
-      if (!guest.holds(ptr >>> 0, len >>> 0)) return EFAULT
-      for (let at = 0; at < len >>> 0; at += RANDOM_CHUNK) {
-        const chunk = new Uint8Array(Math.min(RANDOM_CHUNK, (len >>> 0) - at))
-        guest.bytes.set(crypto.getRandomValues(chunk), (ptr >>> 0) + at)
-      }
       return 0
     },
     "wasi_snapshot_preview1.proc_exit": (status: number) => {

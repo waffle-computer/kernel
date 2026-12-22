@@ -1,5 +1,5 @@
 import { BLOCK, type Calls, type ExecRequest, GONE } from "./calls.ts"
-import { entrance, gate, meter, narrow, SLOW, wide } from "./gate.ts"
+import { entrance, gate, meter, narrow, SLOW, wide, wrapped } from "./gate.ts"
 import { LEAVE } from "./trap.ts"
 
 /** What to do with a call that a handled signal interrupted, as docs/host-abi.md names them. */
@@ -15,6 +15,7 @@ export enum Restart {
 const RAN = 1
 const SA_RESTART = 2
 const NO_RESTART = 4
+const signatureOf = ({ arity, signature }: BlockingImport): string => signature ?? "i".repeat(arity)
 
 /** One running image. The kernel changes `proc` when another process borrows the image. */
 export interface Seat<P> {
@@ -57,7 +58,7 @@ export interface BlockingImport {
   readonly settled?: (result: number, restarts: boolean, a: number, b: number) => number
   /** How many i32 arguments the import has. */
   readonly arity: number
-  /** Its arguments when they are not all i32, see `gate`. */
+  /** Its arguments when they are not all i32, see `gate.ts`. */
   readonly signature?: string
   /** The kernel reaches it too, through exports that it calls itself. Nothing can be suspended there. */
   readonly fromHost?: boolean
@@ -82,7 +83,13 @@ export interface Placement<P> {
    * `waits` it may answer `BLOCK`, when it has changed nothing, and is made again with the same arguments after the wait.
    */
   plain(seat: Seat<P>, call: WebAssembly.ImportValue, signature: string, waits?: SeldomWaits): WebAssembly.ImportValue
+  /** Count what an import has just done as so many calls. */
+  charge(units: number): void
+  /** A Wasm function for a program that is in the middle of a long instruction. It gets the bytes that were moved since the last time. */
+  pause(seat: Seat<P>): WebAssembly.ImportValue
 }
+/** Moving this many bytes counts as one call. */
+export const BYTES_PER_CALL = 16384
 
 interface JspiNamespace {
   readonly Suspending: new (fn: (...args: number[]) => number | Promise<number>) => WebAssembly.ImportValue
@@ -146,7 +153,10 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     await wait(p)
     if (calls.gone(p)) throw LEAVE
   }
-  /** A handler makes calls of its own on this seat, so the waiting call's progress is put aside. */
+  /**
+   * A handler makes calls of its own on this seat, so the waiting call's progress is put aside. A program can say that it
+   * ran one and leave the signal where it is, so it is asked after each whether its turn is over.
+   */
   async function handlers(seat: Seat<P>): Promise<number> {
     const { progress, deadline, request } = seat
     const restores = seat.asides.map((aside) => aside())
@@ -156,6 +166,9 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
       const flags = await seat.dispatch()
       if (!(flags & RAN)) break
       first = join(first, flags)
+      const turn = calls.tick(seat.proc)
+      if (turn === GONE) throw LEAVE
+      if (turn === BLOCK) await rest(seat.proc)
     }
     seat.progress = progress
     seat.deadline = deadline
@@ -219,29 +232,42 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
     if (!made) known.set(waits, (made = new Jspi.Suspending((result) => leave(seat, waits, result!))))
     return made
   }
-  function leave(seat: Seat<P>, waits: SeldomWaits | undefined, result: number): number | Promise<number> {
+  function leave(seat: Seat<P>, waits: SeldomWaits | undefined, result: number): Promise<number> {
     if (waits && result === BLOCK) return again(seat, waits)
-    budget.value = meteredCalls || ENDLESS
-    return calls.tick(seat.proc) === BLOCK ? rest(seat.proc).then(() => result) : result
+    return rest(seat.proc).then(() => result)
   }
+  function metered(seat: Seat<P>, call: WebAssembly.ImportValue, signature: string, waits?: SeldomWaits): WebAssembly.ImportValue {
+    const isOver = (): number => {
+      budget.value = meteredCalls || ENDLESS
+      const turn = calls.tick(seat.proc)
+      if (turn === GONE) throw LEAVE
+      return turn
+    }
+    return meter(signature, call, isOver, restOf(seat, waits), budget)
+  }
+  const charge = (units: number): void => void (budget.value -= units)
+  const isMetered = meteredCalls > 0
   return {
-    plain(seat, call, signature, waits) {
-      if (meteredCalls === 0 && !waits) return narrow(signature, call)
-      return meter(signature, call, restOf(seat, waits), budget)
-    },
+    plain: (seat, call, signature, waits) => (isMetered || waits ? metered(seat, call, signature, waits) : narrow(signature, call)),
+    charge: isMetered ? charge : () => {},
+    pause: (seat) => metered(seat, ((bytes: number) => {
+      charge((bytes >>> 0) / BYTES_PER_CALL)
+      return 0
+    }) as WebAssembly.ImportValue, "i"),
     blocking(seat, spec) {
       const { call, quick } = spec
       const suspending = (): WebAssembly.ImportValue => new Jspi.Suspending((a, b, c, d, e) => whole(seat, spec, a!, b!, c!, d!, e!))
-      if (gated && quick) return gate(spec.signature ?? "i".repeat(spec.arity), quick, suspending())
-      if (gated || spec.fromHost) {
-        const plain = (a: number, b: number, c: number, d: number, e: number): number => {
+      const signature = signatureOf(spec)
+      if (gated && quick) return gate(signature, quick, suspending())
+      if (gated || spec.fromHost || spec.signature) {
+        const once = (a: number, b: number, c: number, d: number, e: number): number => {
           const result = call(a, b, c, d, e)
           if (result === GONE) throw LEAVE
           if (result !== BLOCK && !calls.deliverable(seat.proc) && !calls.spent(seat.proc)) return result
           seat.first = result
           return SLOW
         }
-        return gate(spec.signature ?? "i".repeat(spec.arity), plain, new Jspi.Suspending((a, b, c, d, e) => finish(seat, spec, seat.first, a!, b!, c!, d!, e!)))
+        return gate(signature, once, new Jspi.Suspending((a, b, c, d, e) => finish(seat, spec, seat.first, a!, b!, c!, d!, e!)))
       }
       return suspending()
     },
@@ -267,6 +293,9 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
       const flags = seat.dispatch() as number
       if (!(flags & RAN)) break
       first = join(first, flags)
+      const turn = calls.tick(seat.proc)
+      if (turn === GONE) throw LEAVE
+      if (turn === BLOCK) park(seat.proc)
     }
     seat.progress = progress
     seat.deadline = deadline
@@ -313,11 +342,18 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
         budget.value = ENDLESS
         return result
       }
-      return meter(signature, call, rest, budget)
+      return meter(signature, call, () => 0, rest, budget)
     },
+    charge() {},
+    pause: (seat) => wrapped("i", (() => {
+      const turn = calls.tick(seat.proc)
+      if (turn === GONE) throw LEAVE
+      if (turn === BLOCK) park(seat.proc)
+      return 0
+    }) as WebAssembly.ImportValue),
     blocking(seat, spec) {
       const { call, quick } = spec
-      return narrow(spec.signature ?? "", (a: number, b: number, c: number, d: number, e: number) => {
+      return narrow(signatureOf(spec), (a: number, b: number, c: number, d: number, e: number) => {
         const first = quick ? quick(a, b, c, d, e) : SLOW
         if (first !== SLOW) return first
         const result = call(a, b, c, d, e)
