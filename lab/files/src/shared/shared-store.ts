@@ -998,7 +998,8 @@ export class SharedStore implements Store {
     if (type === FileType.DIR && (flags & (OpenFlag.WRITE | OpenFlag.TRUNC)) !== 0) return -Errno.ISDIR
     // Whoever makes a file has it open as asked, whatever its mode says. `O_PATH` opens only the name.
     if (!this.created && (flags & OpenFlag.PATH) === 0 && !this.may(ino, wanted(flags))) return -Errno.ACCES
-    if ((flags & OpenFlag.TRUNC) !== 0 && this.f[(r + I.SIZE) >> 1]! > 0) {
+    // One without a byte can still say that its contents are somewhere else.
+    if ((flags & OpenFlag.TRUNC) !== 0 && (this.f[(r + I.SIZE) >> 1]! > 0 || (type === FileType.FILE && this.w[r + I.AUX] !== 0))) {
       const errno = this.cut(ino, 0)
       if (errno !== 0) return errno
     }

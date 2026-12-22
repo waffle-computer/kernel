@@ -11,6 +11,8 @@ import { SharedStore, SIZE_MOST } from "../files/src/shared/shared-store.ts"
 import { KeptLock, type Locks } from "../files/src/shared/web-locks.ts"
 import { Errno, newStat, OpenFlag, ROOT_INO, SOURCE_WORDS } from "../files/src/store.ts"
 import { TIME_NOW } from "../files/src/time.ts"
+import { auditFiles } from "./audit.ts"
+import { Device } from "./calls.ts"
 import { boot } from "./check.ts"
 import { sh } from "./driver.ts"
 import { Files } from "./files.ts"
@@ -275,7 +277,11 @@ const { calls, kernel } = host
   results["what the page does not know cannot be read, added to or run"] = read.out === "/tmp/elsewhere\n1\n2\n126\n" && read.err.includes("I/O error")
   const emptied = await sh(host, "echo own >/tmp/elsewhere; cat /tmp/elsewhere")
   results["but it can be replaced"] = emptied.out === "own\n" && programAt("/tmp/elsewhere") === "its own"
-  if (!results["what the page does not know cannot be read, added to or run"]) console.log(before, after, JSON.stringify(read), JSON.stringify(emptied))
+  files.device("/dev/null", Device.NULL)
+  files.unlink(ROOT_INO, "/tmp/elsewhere")
+  const wrong = auditFiles(kernel, files).concat(kernel.audit())
+  results["nothing is lost or used twice after all this"] = wrong.length === 0
+  if (!Object.values(results).every(Boolean)) console.log(before, after, JSON.stringify([read, emptied, wrong]))
 }
 {
   // The signal that ends a process comes after its call has decided to wait, and before that notes the wake count.

@@ -56,6 +56,8 @@ const changes: Record<string, (s: Store) => void> = {
   "say what the contents are": (s) => void change(s, "/d/elsewhere", 2, 77),
   "say it for the first time": (s) => void change(s, "/d/empty", 2, 77),
   "say that the contents are there": (s) => void change(s, "/d/elsewhere", undefined, 0),
+  "empty a file whose contents are elsewhere": (s) => void s.truncate(s.open(ROOT_INO, "/d/elsewhere", OpenFlag.WRITE, 0), 0),
+  "open it to write it anew": (s) => void s.open(ROOT_INO, "/d/elsewhere", OpenFlag.WRITE | OpenFlag.TRUNC, 0),
   "unlink a file whose contents are elsewhere": (s) => void s.unlink(ROOT_INO, "/d/elsewhere"),
   truncate: (s) => void s.truncate(s.open(ROOT_INO, "/d/a", OpenFlag.WRITE, 0), 5000),
 }
