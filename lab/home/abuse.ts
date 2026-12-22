@@ -123,6 +123,16 @@ export interface Crowd {
 }
 /** Start programs that wait for input until one cannot start, then end them all. */
 export async function crowd(kernel: Kernel, asked: number): Promise<Crowd> {
+  const probe = async (): Promise<string> => {
+    try {
+      const { out, err, status } = await sh(kernel, "echo hello | cat | wc -c")
+      return `${out}${err}`.trim() || `status ${status}`
+    } catch (error) {
+      return String(error)
+    }
+  }
+  // The first run loads the shell, and preparing its fork takes a memory too.
+  await probe()
   const tty = new Tty(() => {})
   const pids: number[] = []
   const started = performance.now()
@@ -133,10 +143,6 @@ export async function crowd(kernel: Kernel, asked: number): Promise<Crowd> {
     pids.push(p.pid)
   }
   const startMs = performance.now() - started
-  const probe = async (): Promise<string> => {
-    const { out, err, status } = await sh(kernel, "echo hello | cat | wc -c")
-    return `${out}${err}`.trim() || `status ${status}`
-  }
   const beside = await probe()
   for (const pid of pids) kernel.killFromHost(pid, Signal.KILL)
   await sleep(50)
