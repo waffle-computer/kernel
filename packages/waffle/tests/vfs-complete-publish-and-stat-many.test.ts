@@ -392,22 +392,23 @@ describe("RootedFilesystem complete-file Uint8Array overloads and statMany", () 
       expect(replayLarge.version).toEqual(p3.version)
       expect(replayLarge.receipt).toEqual(p3.receipt)
 
-      // 4. Visible replaceFile emits write pressure; duplicate working opId rejects EINVAL.
+      // 4. Visible replaceFile emits write pressure; repeating it while unsaved emits nothing.
       const pressureBeforeVis = pressures.length
-      await root.replaceFile("vis-only.txt", enc.encode("visible-1"), {
+      const vis = await root.replaceFile("vis-only.txt", enc.encode("visible-1"), {
         operation: "op-vis-dup",
         durability: Durability.VISIBLE,
       })
       expect(pressures.length).toBe(pressureBeforeVis + 1)
       expect(pressures[pressures.length - 1]?.unfrozenBlocks).toBeGreaterThan(0)
 
-      await expectErrno(
-        root.replaceFile("vis-only.txt", enc.encode("visible-1"), {
-          operation: "op-vis-dup",
-          durability: Durability.VISIBLE,
-        }),
-        Errno.EINVAL,
-      )
+      const watchBeforeVisReplay = changes.length
+      const visReplay = await root.replaceFile("vis-only.txt", enc.encode("visible-1"), {
+        operation: "op-vis-dup",
+        durability: Durability.VISIBLE,
+      })
+      expect(visReplay).toEqual(vis)
+      expect(changes.length).toBe(watchBeforeVisReplay)
+      expect(pressures.length).toBe(pressureBeforeVis + 1)
 
       // 5. replaceContent working & committed replay parity between Uint8Array and FileStage.
       const rcBody = enc.encode("rc-body-v2")

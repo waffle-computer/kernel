@@ -93,7 +93,6 @@ export interface DiskfsStageHost extends DiskDirEntryOps {
   onStageCreated(): void
   onStageRemoved(): void
   onOrphanRemoved(): void
-  tryGetInodeRecord(ino: InodeId): Promise<InodeRecord | undefined>
   requireInode(ino: InodeId): Promise<DiskInode>
   requireDirectory(ino: InodeId): Promise<DiskInode>
   putInode(node: DiskInode): Promise<void>
@@ -378,25 +377,44 @@ export async function writeCompleteFileBlocks(
   return BigInt(pages.length * (BLOCK_SIZE / 512))
 }
 
+interface ReplayedOperation {
+  readonly mutationSeq: bigint
+  readonly targetIno: InodeId
+  readonly entryVersion: EntryVersion
+  readonly replayed: true
+  /** False while the first change is unsaved: a durable repeat still has to commit it. */
+  readonly replayedDurable: boolean
+  readonly replayedCommit: bigint
+}
+
 /**
- * Reconcile against the COMMITTED receipt root before mutating.
- * Validates both caller fingerprint AND canonical destination/precondition/content bindingDigest.
- * Returns the original stored EntryVersion and targetIno even if the file was later changed/unlinked.
+ * Answer a repeated operation from the receipt its first request left, saved or not, without
+ * touching live inodes: the file may have changed since. The caller fingerprint and the binding
+ * digest (destination, preconditions, content) must both match. Undefined for a new operation.
  */
-async function checkIdempotentPublishReceipt(
+export async function replayOperation(
   host: DiskfsStageHost,
+  opId: string | undefined,
   binding: Uint8Array | undefined,
-  options: StageCommitOptions,
-): Promise<ReceiptRecord | undefined> {
-  if (options.opId === undefined || binding === undefined) return undefined
-  const existingRaw = await host.btree.get(host.committedReceiptsRoot, encodeOpIdKey(options.opId))
-  if (!existingRaw) return undefined
-  const rec = decodeReceipt(existingRaw)
-  const callerFp = options.fingerprint ?? new Uint8Array(0)
-  if (!bytesEqual(rec.fingerprint, callerFp) || !bytesEqual(rec.bindingDigest, binding)) {
+  fingerprint: Uint8Array = new Uint8Array(0),
+): Promise<ReplayedOperation | undefined> {
+  if (opId === undefined || binding === undefined) return undefined
+  const key = encodeOpIdKey(opId)
+  const raw = await host.btree.get(host.roots.receipts, key)
+  if (!raw) return undefined
+  const rec = decodeReceipt(raw)
+  if (!bytesEqual(rec.fingerprint, fingerprint) || !bytesEqual(rec.bindingDigest, binding)) {
     throw new VfsErrnoError(Errno.EINVAL, "RECEIPT_CONFLICT: opId arguments or content mismatch")
   }
-  return rec
+  const saved = await host.btree.get(host.committedReceiptsRoot, key)
+  return {
+    mutationSeq: rec.mutationSeq,
+    targetIno: rec.targetIno,
+    entryVersion: rec.entryVersion,
+    replayed: true,
+    replayedDurable: saved !== undefined,
+    replayedCommit: rec.commitSequence,
+  }
 }
 
 /** Apply or replay a staged file in the same savepoint as its optional freeze. */
@@ -423,10 +441,10 @@ export async function applyDiskFileStage(
           options,
         )
       : undefined
-  const saved = await checkIdempotentPublishReceipt(host, binding, options)
-  if (saved) {
+  const replayed = await replayOperation(host, options.opId, binding, options.fingerprint)
+  if (replayed) {
     await deleteStageRecord(host, stage)
-    return replayStage(host, saved)
+    return replayed
   }
   host.markDirty()
   const { parent, existingRaw } = await validateFileCommitDestination(
@@ -467,8 +485,8 @@ export async function applyDiskCompleteFile(
     options.opId !== undefined
       ? computeFileBindingDigest({ mode, uid, gid, size, contentDigest }, parentIno, name, options)
       : undefined
-  const saved = await checkIdempotentPublishReceipt(host, binding, options)
-  if (saved) return replayStage(host, saved)
+  const replayed = await replayOperation(host, options.opId, binding, options.fingerprint)
+  if (replayed) return replayed
   const { parent, existingRaw } = await validateFileCommitDestination(
     host,
     parentIno,
@@ -513,24 +531,6 @@ export async function applyDiskCompleteFile(
     options,
     binding,
   )
-}
-
-async function replayStage(host: DiskfsStageHost, saved: ReceiptRecord) {
-  const current = await host.tryGetInodeRecord(saved.targetIno)
-  const matches =
-    current &&
-    current.fileIdentity === saved.entryVersion.file &&
-    current.contentVersion === saved.entryVersion.content &&
-    current.metadataVersion === saved.entryVersion.metadata
-  return {
-    targetIno: saved.targetIno,
-    ...(matches ? { inode: current } : {}),
-    entryVersion: saved.entryVersion,
-    mutationSeq: saved.mutationSeq,
-    replayed: true,
-    replayedDurable: true,
-    replayedCommit: saved.commitSequence,
-  }
 }
 
 async function validateFileCommitDestination(

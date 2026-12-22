@@ -1,6 +1,6 @@
 import { verifyFill } from "../shared/pending.js"
 import type { ArchiveMetadata } from "../archive/format.js"
-import { bytesEqual, validateEntryName } from "../bytes.js"
+import { validateEntryName } from "../bytes.js"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
 import {
   assertUnsealedDirectory,
@@ -24,7 +24,6 @@ import {
   decodeDirEntry,
   decodeFileBlock,
   decodeInode,
-  decodeReceipt,
   encodeFileBlock,
   type DiskInode,
   digestToHex,
@@ -59,9 +58,9 @@ import {
 } from "./root-record.js"
 import {
   deleteStageRecord,
-  encodeOpIdKey,
   hashBytesSha256,
   recordOperationReceipt,
+  replayOperation,
   writeCompleteFileBlocks,
   type DiskfsStageHost,
   type FileStageHandle,
@@ -332,34 +331,6 @@ export interface DiskfsPublicOpResult {
   readonly replayedCommit?: bigint
 }
 
-async function checkReplaceContentReceipt(
-  host: DiskfsStageHost,
-  binding: Uint8Array,
-  opId: string | undefined,
-  stage?: FileStageHandle,
-): Promise<DiskfsPublicOpResult | undefined> {
-  if (opId === undefined) return undefined
-  const key = encodeOpIdKey(opId)
-  const existingRec = await host.btree.get(host.roots.receipts, key)
-  if (!existingRec) return undefined
-  const rec = decodeReceipt(existingRec)
-  if (!bytesEqual(rec.bindingDigest, binding)) {
-    throw new VfsErrnoError(Errno.EINVAL, "RECEIPT_CONFLICT: opId content or target mismatch")
-  }
-  const committedRec = await host.btree.get(host.committedReceiptsRoot, key)
-  // Idempotent retry: delete any unused stage and replay the stored receipt without touching
-  // live inodes. The caller closes the stage once the operation is visible.
-  if (stage) await deleteStageRecord(host, stage)
-  return {
-    mutationSeq: rec.mutationSeq,
-    targetIno: rec.targetIno,
-    entryVersion: rec.entryVersion,
-    replayed: true,
-    replayedDurable: committedRec !== undefined,
-    replayedCommit: rec.commitSequence,
-  }
-}
-
 async function validateReplaceContentTarget(
   host: DiskfsStageHost,
   parentIno: InodeId,
@@ -483,8 +454,12 @@ export async function applyDiskfsReplaceContent(
     contentDigest,
     options.linkChainTag,
   )
-  const replayed = await checkReplaceContentReceipt(host, binding, options.opId, stage)
-  if (replayed) return replayed
+  const replayed = await replayOperation(host, options.opId, binding)
+  if (replayed) {
+    // The caller closes the stage once the operation is visible.
+    await deleteStageRecord(host, stage)
+    return replayed
+  }
 
   const { dirEntry, target, filling, inline } = await validateReplaceContentTarget(
     host,
@@ -557,7 +532,7 @@ export async function applyDiskfsReplaceContentComplete(
     contentDigest,
     options.linkChainTag,
   )
-  const replayed = await checkReplaceContentReceipt(host, binding, options.opId)
+  const replayed = await replayOperation(host, options.opId, binding)
   if (replayed) return replayed
 
   const { dirEntry, target, filling, inline } = await validateReplaceContentTarget(
@@ -660,25 +635,8 @@ export async function applyDiskfsReplaceSymlinkWithReceipt(
     encodeReplaceSymlinkExtra(targetBytes, options),
     options.linkChainTag,
   )
-  if (options.opId !== undefined) {
-    const key = encodeOpIdKey(options.opId)
-    const existingRec = await host.btree.get(host.roots.receipts, key)
-    if (existingRec) {
-      const rec = decodeReceipt(existingRec)
-      if (!bytesEqual(rec.bindingDigest, binding)) {
-        throw new VfsErrnoError(Errno.EINVAL, "RECEIPT_CONFLICT: opId symlink target mismatch")
-      }
-      const committedRec = await host.btree.get(host.committedReceiptsRoot, key)
-      return {
-        mutationSeq: rec.mutationSeq,
-        targetIno: rec.targetIno,
-        entryVersion: rec.entryVersion,
-        replayed: true,
-        replayedDurable: committedRec !== undefined,
-        replayedCommit: rec.commitSequence,
-      }
-    }
-  }
+  const replayed = await replayOperation(host, options.opId, binding)
+  if (replayed) return replayed
   const parent = await host.requireDirectory(parentIno)
   assertUnsealedDirectory(host.toRecord(parent))
   const existingRaw = await host.btree.get(
