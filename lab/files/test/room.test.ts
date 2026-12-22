@@ -77,12 +77,12 @@ test("a read ends when unsaved pages leave too little room for all of it", () =>
 test("a write across two pages on disk ends when there is room for only one of them", () => {
   const { store, commits, write } = crowded()
   const two = write("/two", 2, 1)
-  const filler = write("/filler", 58, 2)
+  const filler = write("/filler", 60, 2)
   store.sync()
   // The first pages have left memory. Change the rest in place, then fill what is free, without a commit.
   const before = commits()
   const page = new Uint8Array(PAGE).fill(3)
-  for (let i = 57; i >= 0 && store.w[Head.PAGES_LEFT]! > 1; i--) expect(store.write(filler, page, i * PAGE)).toBe(PAGE)
+  for (let i = 59; i >= 0 && store.w[Head.PAGES_LEFT]! > 1; i--) expect(store.write(filler, page, i * PAGE)).toBe(PAGE)
   expect(store.w[Head.PAGES_LEFT]).toBe(1)
   expect(commits()).toBe(before)
   expect(store.write(two, new Uint8Array(200).fill(4), PAGE - 100)).toBe(200)
