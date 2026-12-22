@@ -162,9 +162,19 @@ export class VolumeFile implements DiskFile {
     return false
   }
 
-  /** A lookup that fails says nothing. */
+  /**
+   * A lookup that fails says nothing. But when WebKit's network process has restarted, the old root fails for good, and so
+   * does the handle.
+   */
   private hasSameRoot(): Promise<boolean> {
-    return insist(() => isSameRoot(this.storage, this.root))
+    return insist(async () => {
+      try {
+        return await isSameRoot(this.storage, this.root)
+      } catch (error) {
+        if (nameOf(error) === ENDED && !this.answers()) return false
+        throw error
+      }
+    })
   }
 
   /** Open the same file again. False when it is not there any more. Never makes one. */

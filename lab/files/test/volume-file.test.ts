@@ -39,8 +39,12 @@ class FakeStorage implements SiteStorage {
   }
 }
 class FakeDirectory implements Directory {
-  constructor(private readonly storage: FakeStorage, readonly site: number) {}
+  private readonly run: number
+  constructor(private readonly storage: FakeStorage, readonly site: number) {
+    this.run = storage.run
+  }
   async isSameEntry(other: Directory): Promise<boolean> {
+    if (this.run !== this.storage.run) throw new DOMException("the root has ended", "InvalidStateError")
     if (this.storage.wrong > 0) {
       this.storage.wrong--
       return false
@@ -120,9 +124,10 @@ test("a restart that only the comparison shows is found by asking the handle", a
   const storage = new FakeStorage()
   const file = await open(storage)
   storage.run++
-  storage.site++
   expect(await file.isCurrent()).toBe(false)
   expect(file.isLost).toBe(true)
+  expect(await file.reopen()).toBe(true)
+  expect(await file.isCurrent()).toBe(true)
 })
 
 test("a file that is gone after the handle has ended is not made again", async () => {
