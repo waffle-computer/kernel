@@ -399,7 +399,10 @@ Some limits follow from running in a browser:
   where it stops.
 - When the runtime ends a Worker from outside (including `SIGKILL`), its last stretch is
   preserved in microseconds in its directory CPU slot until the process owner folds it into the
-  process and machine totals, and is never lost or counted twice.
+  process and machine totals. It is never counted twice, and never ends below what `/proc` has
+  shown. In the first moments of a runtime, the owner may still be comparing its clock with the
+  filesystem kernel's. The last stretch can then come out short, or include time the image spent
+  waiting since the owner registered it.
 - A borrowed fork child runs in its parent's image until `exec`. Until then its time counts for
   the parent, and it reads the parent's clocks.
 

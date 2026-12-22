@@ -119,29 +119,36 @@ export function alignBootClock(ask: () => bigint): void {
     const reference = ask()
     offset.add(before, reference, reading())
   }
-  finishAlignment(offset)
-}
-
-/**
- * `alignBootClock` for the process owner, which must not block. Returns how far the clock moved.
- */
-export async function alignBootClockAsync(ask: () => Promise<bigint>): Promise<bigint> {
-  if (compared) return 0n
-  const offset = new ClockOffset(OWNER_BUDGET_NS)
-  while (offset.open) {
-    const before = reading()
-    const reference = await ask()
-    offset.add(before, reference, reading())
-  }
-  return finishAlignment(offset)
-}
-
-function finishAlignment(offset: ClockOffset): bigint {
   compared = true
   errorNs = offset.error
   const { correction } = offset
   if (correction !== 0n) setOffset(offsetNs + correction)
-  return correction
+}
+
+/**
+ * `alignBootClock` for the process owner, which must not block and serves its processes meanwhile.
+ * Each answer moves the clock as far as is known by then, and `moved` hears by how much. A kernel
+ * lost on the way leaves the clock where its last answer put it.
+ */
+export async function alignBootClockAsync(
+  ask: () => Promise<bigint>,
+  moved: (byNs: bigint) => void,
+): Promise<void> {
+  if (compared) return
+  const offset = new ClockOffset(OWNER_BUDGET_NS)
+  const uncorrected = offsetNs
+  const read = () => uncorrected + sinceOriginNs(perfNow())
+  while (offset.open) {
+    const before = read()
+    const reference = await ask()
+    offset.add(before, reference, read())
+    const byNs = uncorrected + offset.correction - offsetNs
+    if (byNs === 0n) continue
+    setOffset(offsetNs + byNs)
+    moved(byNs)
+  }
+  compared = true
+  errorNs = offset.error
 }
 
 /** How far off the kernel's clock this realm can be, or undefined until it has compared them. */
