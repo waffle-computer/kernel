@@ -1,12 +1,14 @@
 /**
- * Two mistakes that the scripts did not show, each with what must hold instead. Usage: bun mistakes.ts
- * A program defers its signals while it forks, and a writer that waits for one byte of room goes on when there is one.
+ * Mistakes that the scripts did not show, each with what must hold instead. Usage: bun mistakes.ts
+ * A program defers its signals while it forks, a writer that waits for one byte of room goes on when there is one, and
+ * a Worker that is being ended always gives the lock back.
  */
 import { SignalMode } from "../abi/wire.ts"
+import { Head, LOCK_OWNER, LOCK_WAITERS } from "../files/src/shared/layout.ts"
 import { boot } from "./check.ts"
 import { sh } from "./driver.ts"
 import { Kernel } from "./kernel/kernel.ts"
-import { F, P, PIPE_BUF, PIPE_BYTES, WOULD_BLOCK } from "./kernel/layout.ts"
+import { F, P, PAGE_OWNER, PIPE_BUF, PIPE_BYTES, WOULD_BLOCK } from "./kernel/layout.ts"
 import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
 
 const results: Record<string, boolean> = {}
@@ -53,6 +55,34 @@ results["one byte of room wakes a writer of one byte"] = writers(1, 1, 1)[0]
 results["it does not wake writers that need more"] = !writers(100, 2 * PIPE_BUF, 1).includes(true)
 results["a writer of 100 bytes goes on after 100"] = writers(100, 2 * PIPE_BUF, 100)[0]
 results["a large writer goes on after PIPE_BUF"] = writers(2 * PIPE_BUF, 2 * PIPE_BUF, PIPE_BUF)[0]
+
+/** A Worker that was marked wins the lock once more, and somebody notes that they wait just as it gives the lock back. */
+function endedWithLock(): number {
+  const layout = storeLayout()
+  const memory = newMemory(layout)
+  const ended = 3
+  new Kernel(memory, layout, PAGE_OWNER).condemn(ended)
+  const { load } = Atomics
+  let noted = false
+  const noting = (words: Int32Array, at: number): number => {
+    const seen = load(words, at)
+    if (noted || at !== (Head.LOCK as number) || (seen & LOCK_OWNER) !== ended + 1) return seen
+    noted = true
+    Atomics.or(words, at, LOCK_WAITERS)
+    return seen
+  }
+  Object.assign(Atomics, { load: noting })
+  try {
+    new Kernel(memory, layout, ended).lock()
+  } catch {
+    // It is told to stop.
+  } finally {
+    Object.assign(Atomics, { load })
+  }
+  if (!noted) throw new Error("nobody noted anything")
+  return Atomics.load(new Int32Array(bufferOf(memory), layout.base * Int32Array.BYTES_PER_ELEMENT), Head.LOCK)
+}
+results["a Worker that is being ended gives the lock back, whoever begins to wait for it"] = endedWithLock() === 0
 
 // A signal that comes while libc puts itself together after a fork is handled when it is done, and once.
 const lines: string[] = []

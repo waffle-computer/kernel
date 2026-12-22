@@ -9,11 +9,11 @@ import { type Engine, type Lab, openLab } from "./browsers.ts"
 
 const [out, minutes, ...engines] = process.argv.slice(2) as [string, string, ...Engine[]]
 /** Prompts without a rest, right after the start. */
-const WARMING = [0, 300, 1500]
+const WARMING = [0, 50, 300]
 const REST_MS = 150
 const PROMPTS = 6
-const TURNS = 4
-interface Side { readonly engine: Engine; readonly lab: Lab; readonly rounds: number; readonly warmMs: number; readonly phases: Record<string, number[]> }
+const TURNS = 7
+interface Side { readonly engine: Engine; readonly lab: Lab; readonly rounds: number; readonly warmMs: number; readonly busyMs: number; readonly phases: Record<string, number[]> }
 const quantile = (list: readonly number[], share: number): number => list.toSorted((a, b) => a - b)[Math.min(list.length - 1, Math.floor(list.length * share))]!
 
 async function open(engine: Engine, rounds: number): Promise<Side> {
@@ -21,8 +21,9 @@ async function open(engine: Engine, rounds: number): Promise<Side> {
   await lab.call("boot", { host: { spread: "none" } })
   await lab.call("preload", ["dash", "clear"])
   const started = performance.now()
-  if (rounds > 0) await lab.call("prompts", "clear", rounds, -1)
-  return { engine, lab, rounds, warmMs: performance.now() - started, phases: {} }
+  // Between two prompts there is a timer, which browsers hold back for 4 ms.
+  const times = rounds > 0 ? await lab.call<number[]>("prompts", "clear", rounds, -1) : []
+  return { engine, lab, rounds, warmMs: performance.now() - started, busyMs: times.reduce((sum, ms) => sum + ms, 0), phases: {} }
 }
 async function phase(name: string, sides: readonly Side[]): Promise<void> {
   for (const engine of engines) {
@@ -40,9 +41,9 @@ try {
   await phase(`after ${minutes} minutes`, sides)
   await Promise.all(sides.map(({ lab }) => lab.call("churn", 400)))
   await phase("after garbage collections", sides)
-  for (const { engine, lab, rounds, warmMs, phases } of sides) {
-    appendFileSync(out, `${JSON.stringify({ at: new Date().toISOString(), engine, version: lab.version, commit: process.env.LAB_COMMIT, rounds, warmMs, load: loadavg()[0], phases })}\n`)
-    console.log(engine, `${rounds} rounds in ${warmMs.toFixed(0)} ms:`, Object.entries(phases).map(([name, ms]) => `${name} ${quantile(ms, 0.5).toFixed(3)} (p95 ${quantile(ms, 0.95).toFixed(3)}, n ${ms.length})`).join(" | "))
+  for (const { engine, lab, rounds, warmMs, busyMs, phases } of sides) {
+    appendFileSync(out, `${JSON.stringify({ at: new Date().toISOString(), engine, version: lab.version, commit: process.env.LAB_COMMIT, rounds, warmMs, busyMs, load: loadavg()[0], phases })}\n`)
+    console.log(engine, `${rounds} rounds in ${warmMs.toFixed(0)} ms, ${busyMs.toFixed(0)} of them busy:`, Object.entries(phases).map(([name, ms]) => `${name} ${quantile(ms, 0.5).toFixed(3)} (p95 ${quantile(ms, 0.95).toFixed(3)}, n ${ms.length})`).join(" | "))
   }
 } catch (error) {
   console.log("FAILED", String(error).slice(0, 2000))

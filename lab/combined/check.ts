@@ -6,6 +6,7 @@ import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { CASES } from "../home/cases.ts"
 import { auditFiles } from "./audit.ts"
 import { sh } from "./driver.ts"
+import { EXEC_CASES } from "./exec-cases.ts"
 import { FILE_CASES } from "./file-cases.ts"
 import { Files } from "./files.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
@@ -16,6 +17,7 @@ import { GUESTS, PROGRAMS, WAFFLIFY } from "./places.ts"
 import { PROC_CASES } from "./proc-cases.ts"
 import { SuspendHost } from "./suspend-host.ts"
 import { installImage, loadImage, type ProgramRow, SystemImage } from "./system-image.ts"
+import { VFORK_CASES } from "./vfork-cases.ts"
 
 const HANG_MS = 8000
 
@@ -46,7 +48,7 @@ if (import.meta.main) {
   const lines: string[] = []
   const host = await boot(process.env.TRACE ? (line) => void lines.push(line) : undefined)
   const scripts = process.argv.slice(2)
-  const cases = scripts.length > 0 ? scripts.map((script) => [script, undefined, 0] as const) : CASES.concat(FILE_CASES, PROC_CASES)
+  const cases = scripts.length > 0 ? scripts.map((script) => [script, undefined, 0] as const) : CASES.concat(FILE_CASES, PROC_CASES, EXEC_CASES, VFORK_CASES)
   let bad = 0
   for (const [script, out, status = 0] of cases) {
     const hang = setTimeout(() => {

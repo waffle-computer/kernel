@@ -12,6 +12,9 @@ const WAYS: Readonly<Record<string, object>> = {
   checked: { workers: 5, warm: 5, volume: "kills2", host: { spread: "stages", checked: true } },
   park: { workers: 24, warm: 8, wait: "park", volume: "kills3", host: { spread: "stages" } },
 }
+/** What the shell prints once the disk is lost, and how long it may take on a busy machine. */
+const REFUSED = "refused\nopen: I/O error\nmore\nstatus 0"
+const LATE_MS = 10_000
 let bad = 0
 interface Storm { readonly failures: readonly string[] }
 for (const way of wanted.length > 0 ? wanted : ["stages"]) {
@@ -35,11 +38,12 @@ for (const way of wanted.length > 0 ? wanted : ["stages"]) {
     await lab.call("begin", "i=0; while files record r$i 1 >/dev/null; do i=$((i+1)); done; echo refused; files record later 1; echo more | cat")
     await Bun.sleep(300)
     const lost = await Promise.race([lab.call("killDisk").then(() => "told"), Bun.sleep(5000)])
-    await Bun.sleep(500)
-    const text = await lab.call<string>("printed")
-    const right = lost === "told" && text.includes("refused\nopen: I/O error\nmore\nstatus 0")
+    const told = performance.now()
+    let text = ""
+    for (; !text.includes(REFUSED) && performance.now() - told < LATE_MS; await Bun.sleep(20)) text = await lab.call<string>("printed")
+    const right = lost === "told" && text.includes(REFUSED)
     if (!right) bad++
-    console.log(engine, way, "disk Worker ended:", right ? "right" : `WRONG ${lost} ${JSON.stringify(text)} ${await lab.call("whereabouts")}`)
+    console.log(engine, way, "disk Worker ended:", right ? `right after ${(performance.now() - told).toFixed(0)} ms` : `WRONG ${lost} ${JSON.stringify(text)} ${await lab.call("whereabouts")}`)
   } catch (error) {
     bad++
     console.log(engine, way, "FAILED", String(error).slice(0, 2000))

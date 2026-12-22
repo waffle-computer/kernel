@@ -1,4 +1,5 @@
-import { BLOCK, type Calls, ChildEvent, DirEntry, FdStat, GONE, type PollEntry, SignalInfo, type SpawnRequest, Stat, type StringBlock } from "./calls.ts"
+import { BLOCK, type Calls, ChildEvent, DirEntry, type ExecRequest, FdStat, GONE, type PollEntry, SignalInfo, Stat, type StringBlock } from "./calls.ts"
+import { readExec, readSpawn } from "./exec-request.ts"
 import { type BlockingImport, NO_DEADLINE, type Placement, Restart, type Seat, type SystemCall } from "./placement.ts"
 import { LEAVE } from "./trap.ts"
 import {
@@ -54,7 +55,6 @@ export enum PollBit {
   NVAL = 0x20,
 }
 const RANDOM_CHUNK = 65536
-const utf8 = new TextDecoder("utf-8", { fatal: true })
 
 export interface GuestImport {
   readonly module: string
@@ -325,23 +325,15 @@ export function makeImports<P>(
     if (extended) writeU64(view, out + 24, 0)
     return 0
   }
-  function request(ptr: number, len: number): SpawnRequest | number {
-    ptr >>>= 0
-    len >>>= 0
-    if (!guest.holds(ptr, len)) return -EFAULT
-    try {
-      return JSON.parse(utf8.decode(guest.bytes.slice(ptr, ptr + len))) as SpawnRequest
-    } catch {
-      return -EINVAL
+  /** Read the request when the call is first made. Later calls find it on the seat. */
+  function starting<R extends ExecRequest>(read: (guest: Guest, ptr: number, len: number) => R | number, call: (proc: P, request: R) => number): SystemCall {
+    return (ptr, len) => {
+      const request = (seat.request as R | undefined) ?? read(guest, ptr >>> 0, len >>> 0)
+      if (typeof request === "number") return request
+      const result = call(seat.proc, request)
+      seat.request = result === BLOCK ? request : undefined
+      return result
     }
-  }
-  function exec(ptr: number, len: number): number {
-    const wanted = request(ptr, len)
-    return typeof wanted === "number" ? wanted : calls.exec(seat.proc, wanted)
-  }
-  function spawn(ptr: number, len: number): number {
-    const wanted = request(ptr, len)
-    return typeof wanted === "number" ? wanted : calls.spawn(seat.proc, wanted)
   }
   function signalMask(how: number, set: number, old: number): number {
     const { proc } = seat
@@ -397,8 +389,8 @@ export function makeImports<P>(
     "wasi_snapshot_preview1.sched_yield": waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
     "runtime_proc.__waffle_fatal": { ...waits(0, () => calls.tick(seat.proc), Restart.NOINTR), fromHost: true },
     "runtime_proc.waitid": waits(4, waitid, Restart.SYS),
-    "runtime_proc.exec": waits(2, exec, Restart.NOINTR),
-    "runtime_proc.spawn": waits(2, spawn, Restart.NOINTR),
+    "runtime_proc.exec": waits(2, starting(readExec, (proc, request) => calls.exec(proc, request)), Restart.NOINTR),
+    "runtime_proc.spawn": waits(2, starting(readSpawn, (proc, request) => calls.spawn(proc, request)), Restart.NOINTR),
     "runtime_proc.clock_nanosleep": waits(4, sleep, Restart.NOHAND, sleepInterrupted),
     "runtime_proc.kill": waits(2, (target, signal) => calls.kill(seat.proc, target, signal), Restart.NOINTR),
     "runtime_proc.kill_group": waits(2, (target, signal) => calls.killGroup(seat.proc, target, signal), Restart.NOINTR),
