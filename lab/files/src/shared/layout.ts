@@ -80,6 +80,8 @@ export enum Head {
   QUESTIONS = 2376,
   /** As `NEXT_FILE`, for the files of all volumes in memory. */
   NEXT_MEMORY_FILE = 2377,
+  /** Places of pages in the disk Worker's own memory that no file names any more, about. It looks for them now and then. */
+  PLACES_LOST = 2378,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
   MOUNTS = 2384,
   WORDS = 2512,
@@ -98,8 +100,10 @@ export enum AskField {
 }
 
 export const MAX_VOLUMES = 16
-/** The part of all pages that volumes in memory may have together. The disk cannot take theirs, so nothing can ever make room. */
+/** The part of all pages that volumes in memory may have together, beside what the disk Worker keeps for them. Nothing else can make room for theirs. */
 export const MEMORY_SHARE = 0.5
+/** So many pages the disk Worker usually keeps for them: 512 MB, as today. */
+export const MEMORY_PLACES = 131_072
 /** The volume that a disk can save. Every inode is in it that says nothing else. */
 export const FIRST_VOLUME = 0
 export enum MountField {
@@ -110,7 +114,9 @@ export enum MountField {
   /** The name that leads to `ROOT` instead of `COVERED`. */
   NAME = 3,
   /** Pages in use, and how many there may be. */
-  PAGES = 4, LIMIT = 5, WORDS = 8,
+  PAGES = 4, LIMIT = 5,
+  /** Only in the first row: how many of the pages are maps. They cannot leave the cache. */
+  MAPS = 6, WORDS = 8,
 }
 export enum MountState {
   FREE = 0,
@@ -120,6 +126,11 @@ export enum MountState {
 }
 /** In place of the first page: what is needed are the names of this directory. */
 export const LOAD_NAMES = -1
+/** In place of the first page: what is needed are that many free pages, as `COUNT`, for a file in memory. */
+export const LOAD_ROOM = -2
+/** So many lost places are worth a look through all of them, when they are also this part of those in use. */
+export const PLACES_LOST_LEAST = 256
+export const PLACES_LOST_SHARE = 1 / 8
 
 /** What a disk Worker is asked to do with the volume's file. */
 export enum DiskHold { KEEP = 0, LET_GO = 1 }
@@ -255,7 +266,7 @@ export enum PageField {
   NEXT = 0, STATE = 1, INODE = 2, INDEX = 3,
   /**
    * The block of the volume's file that has these bytes, or 0. Such a page can leave memory: its block, negated,
-   * then stands in the file's page map.
+   * then stands in the file's page map. A page of a volume in memory has 0 here, and can go to the disk Worker's own memory.
    */
   PLACE = 4,
   /** Above 0 when it was used again after it came: then it stays once when others leave memory. Only a hint, set without the lock. */

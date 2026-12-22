@@ -6,7 +6,7 @@ import { BLOCK } from "../abi/calls.ts"
 import { Whence } from "../abi/wire.ts"
 import { Errno, FileType, newStat, OpenFlag, ROOT_INO, SOURCE_WORDS, type Stat } from "../files/src/store.ts"
 import { Change } from "../files/src/shared/witness.ts"
-import { COMPUTED, DentryField as D, DentryFlag, fileAt, FIRST_VOLUME, HandleField as H, Head, InodeField as I, type Layout, LOAD_NAMES, LoadField, LoadState, ModeFlag, MountField, PAGE } from "../files/src/shared/layout.ts"
+import { COMPUTED, DentryField as D, DentryFlag, fileAt, FIRST_VOLUME, HandleField as H, Head, InodeField as I, type Layout, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, ModeFlag, MountField, PAGE } from "../files/src/shared/layout.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
 import { LockTaken } from "../files/src/shared/lock.ts"
 import { cutToFit, MORE, SharedStore, SIZE_MOST, stepPages, UNKNOWN } from "../files/src/shared/shared-store.ts"
@@ -125,6 +125,7 @@ export class Files extends SharedStore implements Handles {
     this.loader = {
       load: (ino, first, count) => this.askPages(ino, first, count),
       names: (directory) => this.askPages(directory, LOAD_NAMES, 0),
+      room: (pages) => this.askPages(0, LOAD_ROOM, pages),
     }
     this.onSync = () => this.askRoom()
     // The store would put a Worker that is being stopped to sleep, where Chromium needs two seconds to end it.
@@ -161,6 +162,7 @@ export class Files extends SharedStore implements Handles {
       if (ours && w[at + LoadField.ERRNO] !== 0) return w[at + LoadField.ERRNO]!
     }
     if (first === LOAD_NAMES && ++this.asking.names[this.who]! > NAME_TRIES) return -Errno.NOMEM
+    if (first === LOAD_ROOM && ++this.asking.room[this.who]! > ROOM_TRIES) return -Errno.NOSPC
     w[at + LoadField.INODE] = ino
     w[at + LoadField.FIRST] = first
     w[at + LoadField.COUNT] = count

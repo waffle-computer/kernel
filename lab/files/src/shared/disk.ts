@@ -6,8 +6,10 @@ import { Damaged } from "./damage.ts"
 import { HandleLost } from "./disk-file.ts"
 import { failForGood, isDirty } from "./disk-state.ts"
 import type { Index } from "./index.ts"
-import { Head, type Layout, LOAD_NAMES, LoadField, LoadState, PAGE, PAGE_WORDS } from "./layout.ts"
+import { Head, type Layout, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, PAGE, PAGE_WORDS } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
+import { MemoryPages } from "./memory-pages.ts"
+import { MemoryPlaces } from "./memory-places.ts"
 import { NameCache } from "./names.ts"
 import { PageCache } from "./page-cache.ts"
 import { PlacedRun, Words } from "./records.ts"
@@ -57,6 +59,8 @@ export class SharedDisk {
   private readonly bytes: Uint8Array
   readonly lock: SharedLock
   private readonly cache: PageCache
+  /** The pages of volumes in memory that are not in the cache. */
+  readonly memory: MemoryPages
   readonly names: NameCache
   private readonly changes: Changes
   readonly space: Space
@@ -73,7 +77,7 @@ export class SharedDisk {
   checkpoints = 0
   checkpointAt = CHECKPOINT_BYTES
 
-  constructor(memory: SharedArrayBuffer, readonly at: Layout, owner: number, private readonly volume: Volume) {
+  constructor(memory: SharedArrayBuffer, readonly at: Layout, owner: number, private readonly volume: Volume, places = 0) {
     this.w = new Int32Array(memory, at.base * 4)
     this.bytes = new Uint8Array(memory, at.base * 4)
     this.lock = new SharedLock(this.w, owner)
@@ -86,7 +90,8 @@ export class SharedDisk {
     this.leftovers = volume.leftovers
     this.names = new NameCache(this.w, at, this.locked, this.index, () => this.applied === this.unlogged.length)
     this.changes = new Changes(this.w, at, this.locked, this.names)
-    this.cache = new PageCache(this.w, at, this.locked, this.space.file, this.index)
+    this.memory = new MemoryPages(this.w, at, this.locked, new MemoryPlaces(places))
+    this.cache = new PageCache(this.w, at, this.locked, this.space.file, this.index, this.memory)
     this.refuse(this.makeSure())
     this.tellClean()
   }
@@ -389,8 +394,10 @@ export class SharedDisk {
   readonly loader: PageLoader = {
     load: (ino, first, count) => this.load(ino, first, count),
     names: (directory) => this.withRoom(LOAD_NAMES, () => this.bring(directory, LOAD_NAMES, 0)),
+    room: (pages) => this.withRoom(LOAD_ROOM, () => this.bring(0, LOAD_ROOM, pages)),
   }
   private bring(ino: number, first: number, count: number): number {
+    if (first === LOAD_ROOM) return this.cache.hasRoom(count) ? 0 : -Errno.NOSPC
     const errno = first === LOAD_NAMES ? this.names.bring(ino) : this.load(ino, first, count)
     // Looking around in a large volume leads through most of the tree.
     this.index.tree.trim(NODES_KEPT)
@@ -469,6 +476,8 @@ export class SharedDisk {
   /** One short piece of work that nobody waits for, if any is due. False when there is nothing to do. */
   step(): boolean {
     const w = this.w
+    this.cache.makeRoom()
+    if (this.memory.step()) return true
     if (w[Head.FAILED] !== 0 || w[Head.SYNC_ERRNO] !== 0 || performance.now() < this.pausedUntil) return false
     if (this.isProven) return this.advance()
     this.guarded(() => void this.prove())

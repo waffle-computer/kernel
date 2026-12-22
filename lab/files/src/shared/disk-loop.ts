@@ -3,7 +3,7 @@ import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import { setFileState } from "./disk-hold.ts"
 import { isDirty, loseDisk } from "./disk-state.ts"
-import { DiskHold, DiskState, FileState, Head, type Layout, LOAD_NAMES, LoadField, LoadState } from "./layout.ts"
+import { DiskHold, DiskState, FileState, Head, type Layout, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState } from "./layout.ts"
 import { readRoot } from "./root.ts"
 import type { PageLoader } from "./shared-store.ts"
 import { sleep } from "./sleep.ts"
@@ -230,6 +230,7 @@ class Calm {
 export const loaderFor = (w: Int32Array, owner: number): PageLoader => ({
   load: (ino, first, count) => askLoad(w, owner, ino, first, count),
   names: (directory) => askLoad(w, owner, directory, LOAD_NAMES, 0),
+  room: (pages) => askLoad(w, owner, 0, LOAD_ROOM, pages),
 })
 
 /** Worker `owner`'s side of `serveLoads`: note what is needed and stop this Worker until it is there. */

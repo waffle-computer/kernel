@@ -142,7 +142,11 @@ function inspect(store: SharedStore): string[] {
   // What is mounted counts as open.
   for (const volume of volumesOf(w)) if (w[mountRow(volume) + MountField.STATE] === MountState.MOUNTED) opens.set(w[mountRow(volume) + MountField.ROOT]!, (opens.get(w[mountRow(volume) + MountField.ROOT]!) ?? 0) + 1)
   const pagesSeen = new Map<number, number>()
+  const used = new Map<number, number>()
+  let maps = 0
   const own = (page: number, ino: number): void => {
+    // Of a volume in memory, those that the disk Worker keeps count too.
+    if (page !== 0) used.set(volumeIn(w, at, ino), (used.get(volumeIn(w, at, ino)) ?? 0) + 1)
     if (page <= 0) return
     if (pagesSeen.has(page)) say(`page ${page} in ${pagesSeen.get(page)} and ${ino}`)
     pagesSeen.set(page, ino)
@@ -181,13 +185,13 @@ function inspect(store: SharedStore): string[] {
     }
     const map = (page: number, use: (entry: number) => void): void => {
       own(page, ino)
+      if (page > 0 && volumeIn(w, at, ino) !== FIRST_VOLUME) maps++
       if (page > 0) for (let i = 0; i < PAGE_WORDS; i++) use(w[at.page + page * PAGE_WORDS + i]!)
     }
     map(w[r + I.INDIRECT]!, (page) => own(page, ino))
     map(w[r + I.DOUBLE]!, (middle) => map(middle, (page) => own(page, ino)))
   }
-  const used = new Map<number, number>()
-  for (const ino of pagesSeen.values()) used.set(volumeIn(w, at, ino), (used.get(volumeIn(w, at, ino)) ?? 0) + 1)
+  if (w[mountRow(FIRST_VOLUME) + MountField.MAPS] !== maps) say(`${w[mountRow(FIRST_VOLUME) + MountField.MAPS]} maps of files in memory counted, there are ${maps}`)
   used.set(FIRST_VOLUME, volumesOf(w).reduce((sum, volume) => sum + (used.get(volume) ?? 0), 0))
   for (const volume of volumesOf(w).concat(FIRST_VOLUME)) {
     const counted = w[mountRow(volume) + MountField.PAGES]!
@@ -241,5 +245,28 @@ export function checkDisk(store: SharedStore, disk: SharedDisk, others = 0): str
   for (const block of owners.keys()) if (logs.has(Math.floor(block / SEGMENT_BLOCKS))) say(`block ${block} lies in a log`)
   if (disk.space.logs !== logs.size) say(`${disk.space.logs} segments with logs, want ${logs.size}`)
   for (const problem of disk.index.problems()) say(problem)
-  return bad
+  return bad.concat(checkPlaces(store, disk))
+}
+
+/** Every page of a file in memory that is not in the cache has a place of its own in the disk Worker, and no place is forgotten. */
+function checkPlaces(store: SharedStore, { memory: { places } }: SharedDisk): string[] {
+  const { w, at } = store
+  const bad: string[] = []
+  let named = 0
+  const look = (place: number, row: number, index: number): void => {
+    if (place >= 0) return
+    named++
+    if (places.rowOf(-place) !== row || places.indexOf(-place) !== index) bad.push(`page ${index} of ${row} is not at place ${-place}`)
+  }
+  for (let row = 1; row < w[Head.INODE_HIGH]!; row++) {
+    const r = at.inode + row * I.WORDS
+    if (w[r + I.MODE]! >>> 16 !== FileType.FILE || volumeIn(w, at, row) === FIRST_VOLUME) continue
+    const last = Math.ceil(new Float64Array(store.memory, at.base * 4)[(r + I.SIZE) >> 1]! / PAGE)
+    for (let index = 0; index < last; index++) {
+      const slot = slotOf(w, at, r, index)
+      if (slot > 0) look(w[slot]!, row, index)
+    }
+  }
+  if (named + w[Head.PLACES_LOST]! < places.used) bad.push(`${places.used} places in use, ${named} named and ${w[Head.PLACES_LOST]} lost`)
+  return bad.slice(0, 20)
 }

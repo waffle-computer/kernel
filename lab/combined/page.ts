@@ -18,6 +18,7 @@ import { type BellOf, Kernel } from "./kernel/kernel.ts"
 import { DISK_OWNER, G, HOME, NONE, PAGE_OWNER } from "./kernel/layout.ts"
 import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
+import { MEMORY_PLACES } from "../files/src/shared/layout.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import type { Compiled } from "./program.ts"
 import type { SlotCounts } from "./slots.ts"
@@ -46,6 +47,8 @@ export interface SystemOptions {
   readonly pages?: number
   /** Files in memory at the same time. Others leave it and come back. */
   readonly rows?: number
+  /** Pages of files in memory, as in `/tmp`, that the disk Worker keeps when the cache has no room for them. */
+  readonly memoryPlaces?: number
   readonly host?: Partial<HostOptions>
   /** Shared memories for programs with threads that are made before one asks. */
   readonly memories?: number
@@ -454,12 +457,12 @@ export class System {
 
 /** Mounts the volume, or makes an empty file system in memory. Before that nobody may use the store. */
 async function openFiles(memory: WebAssembly.Memory, at: Layout, options: SystemOptions, pageLock: KeptLock, bell: BellOf | undefined): Promise<Worker | undefined> {
-  const { volume, checkpointAt } = options
+  const { volume, checkpointAt, memoryPlaces: places = MEMORY_PLACES } = options
   if (!volume) {
     SharedStore.format(bufferOf(memory), at, false)
     return undefined
   }
-  const setup: DiskSetup = { memory, at, name: volume, life: pageLock.name, pageLock: pageLock.name, checkpointAt, bell }
+  const setup: DiskSetup = { memory, at, name: volume, life: pageLock.name, pageLock: pageLock.name, checkpointAt, places, bell }
   if (options.startDisk) return options.startDisk(setup)
   let disk: Worker | undefined
   while (!disk) disk = await startDisk(setup, pageLock)

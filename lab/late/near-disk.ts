@@ -10,7 +10,7 @@ import { bufferOf } from "../combined/kernel/memory.ts"
 import type { SharedDisk } from "../files/src/shared/disk.ts"
 import type { DiskFile } from "../files/src/shared/disk-file.ts"
 import { isDirty } from "../files/src/shared/disk-state.ts"
-import { Head, type Layout } from "../files/src/shared/layout.ts"
+import { Head, type Layout, MEMORY_PLACES } from "../files/src/shared/layout.ts"
 import { openVolume } from "../files/src/shared/volume.ts"
 
 /** It forgets after this many answers, or a number between the two, so that every call gets on. */
@@ -68,7 +68,7 @@ export class NearDisk {
   constructor(whole: WebAssembly.Memory, private readonly at: Layout, private readonly forgets = true) {
     const shared = bufferOf(whole)
     this.w = new Int32Array(shared, at.base * Int32Array.BYTES_PER_ELEMENT)
-    this.disk = openVolume(shared, at, DISK_OWNER + 1, new RealFile(process.env.LAB_VOLUME))
+    this.disk = openVolume(shared, at, DISK_OWNER + 1, new RealFile(process.env.LAB_VOLUME), MEMORY_PLACES)
     const kernel = new Kernel(whole, at, DISK_OWNER)
     this.disk.onAnswered = () => kernel.wakeDiskWaiters()
     this.disk.lock.onDropped = kernel.mutex.onDropped

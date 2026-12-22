@@ -63,6 +63,8 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     return each(chosen.map((one) => [one[0], () => runCase(shelf.machine, shelf, one)]))
   },
   volumes: async (word = "") => each(VOLUME_CASES.filter(([name]) => name.includes(word)).map((one) => [one[0], () => runVolumeCase(shelf.machine, one)])),
+  numbers: async () => system!.diskNumbers(),
+  audit: async () => (await system!.audit()).concat(await tree(system!)),
   storm: async (seconds: number) => lateStorm(system!, shelf, seconds),
 }
 Object.assign(globalThis, {

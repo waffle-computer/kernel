@@ -4,7 +4,8 @@ import { Damaged } from "./damage.ts"
 import { SharedDisk, type Volume } from "./disk.ts"
 import type { DiskFile } from "./disk-file.ts"
 import { contentsLeft, Index, Item, type Run } from "./index.ts"
-import { Head, type Layout, NO_CUT, PAGE, PAGE_WORDS } from "./layout.ts"
+import { FIRST_VOLUME, Head, type Layout, MountField, NO_CUT, PAGE, PAGE_WORDS } from "./layout.ts"
+import { mountRow } from "./mounts.ts"
 import { NameCache } from "./names.ts"
 import { TreeNode } from "./node.ts"
 import { nodeReader } from "./node-reader.ts"
@@ -20,9 +21,10 @@ import { Tree } from "./tree.ts"
  * The disk Worker's part of opening a volume, which is one file: get `memory` ready for it, or make it new. Reads the log
  * and what that changes in the tree, and of the contents only those that came with the last commit. Names come when a
  * program needs them. May make the file longer, but writes nothing. Throws a `VolumeError` for a
- * file that is something else, or damaged, or of a version it does not know.
+ * file that is something else, or damaged, or of a version it does not know. For volumes in memory it keeps `places`
+ * pages that the cache has no room for.
  */
-export function openVolume(memory: SharedArrayBuffer, at: Layout, owner: number, file: DiskFile): SharedDisk {
+export function openVolume(memory: SharedArrayBuffer, at: Layout, owner: number, file: DiskFile, places = 0): SharedDisk {
   SharedStore.format(memory, at, false)
   const w = new Int32Array(memory, at.base * 4)
   const words = readRoot(file)
@@ -32,7 +34,8 @@ export function openVolume(memory: SharedArrayBuffer, at: Layout, owner: number,
   else putInode(leftovers, w, new Float64Array(memory, at.base * 4), at, ROOT_INO, NO_CUT)
   for (const file of found.index.orphans()) leftovers.push(Record.DROP, file)
   w[Head.DURABLE] = 1
-  return new SharedDisk(memory, at, owner, { ...found, leftovers: leftovers.taken() })
+  w[mountRow(FIRST_VOLUME) + MountField.LIMIT]! += places
+  return new SharedDisk(memory, at, owner, { ...found, leftovers: leftovers.taken() }, places)
 }
 
 type Found = Omit<Volume, "leftovers">

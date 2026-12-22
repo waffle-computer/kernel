@@ -3,10 +3,13 @@ import { freePage, type Locked } from "./changes.ts"
 import { checksum } from "./checksum.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import type { Index } from "./index.ts"
-import { COLD_MAP, DIRECT_PAGES, fileAt, FIRST_VOLUME, Head, InodeField as I, type Layout, MapPage, NO_CUT, PAGE, PAGE_WORDS, PageField as P } from "./layout.ts"
+import type { MemoryPages } from "./memory-pages.ts"
+import { COLD_MAP, DIRECT_PAGES, fileAt, Head, InodeField as I, type Layout, MapPage, NO_CUT, PAGE, PAGE_WORDS, PageField as P } from "./layout.ts"
 
 /** Consecutive pages that one load brings in, at most. */
 const LOAD_AHEAD = 64
+/** Pages that are copied before others get the lock. */
+const STEP_COPIES = 64
 
 /** Pages that are saved can leave memory, and come back when a program needs them. So can the maps that name them. */
 export class PageCache {
@@ -19,63 +22,77 @@ export class PageCache {
     private readonly locked: Locked,
     private readonly file: DiskFile,
     private readonly index: Index,
+    private readonly memory: MemoryPages,
   ) {
     this.bytes = new Uint8Array(w.buffer, w.byteOffset)
   }
 
   private hand = 1
-  /** With less than a quarter of the pages free, let saved ones go until half are. One in use gets a second chance. */
+  /** With less than a quarter of the pages free, let saved ones and those of files in memory go until half are. One in use gets a second chance. */
   makeRoom(): void {
-    const w = this.w
-    if (Atomics.load(w, Head.PAGES_LEFT) >= this.at.pages >> 2) return
-    this.locked(() => {
-      for (let seen = 0; seen < 2 * this.at.pages && w[Head.PAGES_LEFT]! < this.at.pages >> 1; seen++) {
-        this.hand = this.hand + 1 >= w[Head.PAGE_HIGH]! ? 1 : this.hand + 1
-        this.evict(this.hand)
-      }
-    })
+    const { w, at } = this
+    if (Atomics.load(w, Head.PAGES_LEFT) >= at.pages >> 2) return
+    this.memory.makeRoom()
+    for (let seen = 0; seen < 2 * at.pages && Atomics.load(w, Head.PAGES_LEFT) < at.pages >> 1; ) seen += this.locked(() => this.evictSome(2 * at.pages - seen))
+  }
+  /** Look at no more than `most` pages, and answer how many it were. */
+  private evictSome(most: number): number {
+    const { w, at } = this
+    let seen = 0
+    for (let copied = 0; seen < most && copied < STEP_COPIES && w[Head.PAGES_LEFT]! < at.pages >> 1; seen++) {
+      this.hand = this.hand + 1 >= w[Head.PAGE_HIGH]! ? 1 : this.hand + 1
+      if (this.evict(this.hand)) copied++
+    }
+    return seen
+  }
+  /** Whether that many pages are free, after some have left. */
+  hasRoom(pages: number): boolean {
+    this.makeRoom()
+    return Atomics.load(this.w, Head.PAGES_LEFT) >= pages
   }
 
-  private evict(page: number): void {
-    const w = this.w
-    const r = this.at.pageTable + page * P.WORDS
+  /** True when it was copied. */
+  private evict(page: number): boolean {
+    const { w, at } = this
+    const r = at.pageTable + page * P.WORDS
     if (w[r + P.INDEX]! < 0) return this.evictMap(page, r)
+    const row = w[r + P.INODE]!
+    const isInMemory = this.memory.has(row)
     const place = w[r + P.PLACE]!
-    if (place === 0 || w[r + P.STATE] !== 0) return
+    if (w[r + P.STATE] !== 0 || (place === 0 && !isInMemory)) return false
     if (w[r + P.USED]! > 0) {
       w[r + P.USED] = 0
-      return
+      return false
     }
-    const inode = this.at.inode + w[r + P.INODE]! * I.WORDS
-    const slot = slotOf(w, this.at, inode, w[r + P.INDEX]!)
+    if (isInMemory) {
+      const isAside = this.memory.putAside(page, r)
+      if (isAside) this.evicted++
+      return isAside
+    }
+    const slot = slotOf(w, at, at.inode + row * I.WORDS, w[r + P.INDEX]!)
     if (slot <= 0 || w[slot] !== page) throw new Error(`page ${page} is not where its file has it`)
-    this.repoint(inode, slot, -place)
+    repoint(w, at, row, slot, -place)
     freePage(w, r, page)
     this.evicted++
+    return false
   }
 
   /** A map can go when no page it names is in memory, and the tree has all it says: nothing was cut off since the last commit. */
-  private evictMap(page: number, r: number): void {
+  private evictMap(page: number, r: number): false {
     const { w, at } = this
-    const inode = at.inode + w[r + P.INODE]! * I.WORDS
+    const row = w[r + P.INODE]!
+    const inode = at.inode + row * I.WORDS
     // The tree knows other files by the numbers that those in memory have.
-    if (w[inode + I.VOLUME] !== FIRST_VOLUME) return
-    if (w[inode + I.DIRTY] !== 0 || w[inode + I.CUT] !== NO_CUT) return
+    if (this.memory.has(row)) return false
+    if (w[inode + I.DIRTY] !== 0 || w[inode + I.CUT] !== NO_CUT) return false
     const pointer = pointerOf(w, at, inode, w[r + P.INDEX]!)
     // One on the free list still has the index it had.
-    if (pointer <= 0 || w[pointer] !== page) return
+    if (pointer <= 0 || w[pointer] !== page) return false
     const first = at.page + page * PAGE_WORDS
-    for (let i = first; i < first + PAGE_WORDS; i++) if (w[i]! > 0) return
-    this.repoint(inode, pointer, COLD_MAP)
+    for (let i = first; i < first + PAGE_WORDS; i++) if (w[i]! > 0) return false
+    repoint(w, at, row, pointer, COLD_MAP)
     freePage(w, r, page)
-  }
-
-  /** Change one page of a file's map so that a reader at work reads again. */
-  private repoint(inode: number, slot: number, to: number): void {
-    const w = this.w
-    Atomics.store(w, inode + I.SEQ, w[inode + I.SEQ]! + 1)
-    Atomics.store(w, slot, to)
-    Atomics.store(w, inode + I.SEQ, w[inode + I.SEQ]! + 1)
+    return false
   }
 
   private readonly incoming = new Uint8Array(LOAD_AHEAD * PAGE)
@@ -86,6 +103,7 @@ export class PageCache {
     const most = Math.min(Math.max(wanted, 1), LOAD_AHEAD, Math.max(1, this.at.pages >> 3))
     // Not later: a map that was just brought in names nothing in memory yet, so it would go again.
     this.makeRoom()
+    if (this.memory.has(ino)) return this.memory.bring(ino, first, most)
     const errno = this.bringMaps(ino, first)
     if (errno !== 0) return errno
     const { block, found } = this.locked(() => this.placedAt(ino, first, most))
@@ -103,10 +121,13 @@ export class PageCache {
     })
   }
 
+  /** Where the map of a saved file names a page. 0 also when the row has a file in memory by now, whose map names other places. */
+  private savedSlot(ino: number, index: number): number {
+    return this.memory.has(ino) ? 0 : slotOf(this.w, this.at, this.at.inode + ino * I.WORDS, index)
+  }
   private placedAt(ino: number, first: number, most: number): { block: number; found: number } {
-    const inode = this.at.inode + ino * I.WORDS
     const place = (i: number): number => {
-      const slot = slotOf(this.w, this.at, inode, first + i)
+      const slot = this.savedSlot(ino, first + i)
       return slot <= 0 ? 0 : -this.w[slot]!
     }
     const block = place(0)
@@ -151,15 +172,15 @@ export class PageCache {
     const pointer = pointerOf(w, at, inode, map)
     // Cut off meanwhile.
     if (pointer <= 0 || w[pointer] !== COLD_MAP) return true
-    const page = this.takePage()
+    const page = takePage(w, at)
     if (page === 0) return false
-    this.fillPage(page, ino, map, 0)
+    fillPage(w, at, page, ino, map, 0)
     const to = at.page + page * PAGE_WORDS
     w.set(this.entries, to)
     // The tree still has what was cut off since the last commit.
     const cut = w[inode + I.CUT]!
     for (let i = 0; i < PAGE_WORDS; i++) if (firstOf(map, i) >= cut) w[to + i] = 0
-    this.repoint(inode, pointer, page)
+    repoint(w, at, ino, pointer, page)
     return true
   }
 
@@ -176,40 +197,45 @@ export class PageCache {
     return true
   }
 
-  private takePage(): number {
-    const { w } = this
-    let page = w[Head.PAGE_FREE]!
-    if (page !== 0) w[Head.PAGE_FREE] = w[this.at.pageTable + page * P.WORDS + P.NEXT]!
-    else if (w[Head.PAGE_HIGH]! < this.at.pages) page = w[Head.PAGE_HIGH]!++
-    if (page !== 0) w[Head.PAGES_LEFT]!--
-    return page
-  }
-  private fillPage(page: number, ino: number, index: number, block: number): void {
-    const { w } = this
-    const r = this.at.pageTable + page * P.WORDS
-    w[r + P.STATE] = 0
-    w[r + P.INODE] = ino
-    w[r + P.INDEX] = index
-    w[r + P.PLACE] = block
-    w[r + P.USED] = 0
-  }
-
   private arrive(ino: number, index: number, block: number, i: number): number {
-    const w = this.w
-    const inode = this.at.inode + ino * I.WORDS
-    const slot = slotOf(w, this.at, inode, index)
+    const { w, at } = this
+    const slot = this.savedSlot(ino, index)
     // Cut, replaced or loaded meanwhile: nothing to do, the caller looks again.
     if (slot <= 0 || w[slot] !== -block) return 0
-    const page = this.takePage()
+    const page = takePage(w, at)
     if (page === 0) return i === 0 ? -Errno.NOSPC : 0
-    this.fillPage(page, ino, index, block)
+    fillPage(w, at, page, ino, index, block)
     // The read that asked for it does not count as another use.
     w[this.at.pageTable + page * P.WORDS + P.USED] = -1
     this.bytes.set(this.incoming.subarray(i * PAGE, (i + 1) * PAGE), (this.at.page + page * PAGE_WORDS) * 4)
-    this.repoint(inode, slot, page)
+    repoint(w, at, ino, slot, page)
     this.loaded++
     return 0
   }
+}
+
+/** A free page, or 0. With the lock held, as the next two. */
+export function takePage(w: Int32Array, at: Layout): number {
+  let page = w[Head.PAGE_FREE]!
+  if (page !== 0) w[Head.PAGE_FREE] = w[at.pageTable + page * P.WORDS + P.NEXT]!
+  else if (w[Head.PAGE_HIGH]! < at.pages) page = w[Head.PAGE_HIGH]!++
+  if (page !== 0) w[Head.PAGES_LEFT]!--
+  return page
+}
+export function fillPage(w: Int32Array, at: Layout, page: number, row: number, index: number, block: number): void {
+  const r = at.pageTable + page * P.WORDS
+  w[r + P.STATE] = 0
+  w[r + P.INODE] = row
+  w[r + P.INDEX] = index
+  w[r + P.PLACE] = block
+  w[r + P.USED] = 0
+}
+/** Change one page of a file's map so that a reader at work reads again. */
+export function repoint(w: Int32Array, at: Layout, row: number, slot: number, to: number): void {
+  const sequence = at.inode + row * I.WORDS + I.SEQ
+  Atomics.store(w, sequence, w[sequence]! + 1)
+  Atomics.store(w, slot, to)
+  Atomics.store(w, sequence, w[sequence]! + 1)
 }
 
 /** Word `within` of the map page that `pointer` names, or 0 for a missing one, or `COLD_MAP`. `pointer` may be such an answer itself. */

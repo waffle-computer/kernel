@@ -170,10 +170,10 @@ test("two Workers empty the same volume, and a third one has made a new one mean
 })
 
 const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
-function saved(file = new MemoryFile()): { store: SharedStore; disk: SharedDisk; file: MemoryFile } {
+function saved(file = new MemoryFile(), places = 0): { store: SharedStore; disk: SharedDisk; file: MemoryFile } {
   const at = layoutOf(SIZES)
   const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, DISK, file)
+  const disk = openVolume(memory, at, DISK, file, places)
   const store = new SharedStore(memory, at, 1)
   store.onSync = () => disk.commit()
   store.loader = disk.loader
