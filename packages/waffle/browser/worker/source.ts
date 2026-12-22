@@ -19,14 +19,14 @@ export function createModuleWorker(source: WorkerSource): Worker {
 }
 
 /** The runtime's service Workers, by their `workers` option key. */
-export const RuntimeService = {
+export const RuntimeService = Object.freeze({
   Filesystem: "fs",
   ProcessOwner: "processOwner",
   Preview1: "preview1",
   Notification: "notification",
   Display: "display",
   Media: "media",
-} as const
+} as const)
 export type RuntimeService = (typeof RuntimeService)[keyof typeof RuntimeService]
 
 /**

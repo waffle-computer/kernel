@@ -21,11 +21,11 @@ export const PRESSURE_WAIT_BLOCKS = 2_048
 /** Discarded stage pages (1 MiB) that trigger pin-aware in-memory unreachable-block reclamation. */
 export const STAGE_RECLAIM_THRESHOLD_BLOCKS = 256
 
-const AcceptedStepKind = {
+const AcceptedStepKind = Object.freeze({
   SKIP: "skip",
   JOIN: "join",
   WAIT: "wait",
-} as const
+} as const)
 
 type AcceptedStep =
   | { readonly kind: typeof AcceptedStepKind.SKIP }

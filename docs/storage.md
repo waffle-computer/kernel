@@ -453,10 +453,17 @@ running processes are gone. A leader that parks lets a visible follower take ove
 and if nobody did, it resumes in place when shown. A leader whose runtime is `superseded` disposes
 that runtime and joins again, following whoever replaced it.
 
-When the site's data is cleared while pages are open, presence ends on all of them with an
-`OWNER_LOST` error that asks for a reload, and calling `joinWorkspace` again in such a page ends the
-same way. Show a reload button when `presence.state.error` has that code. A page opened after the clear
-is not affected: it starts once the old pages have let go. In Chromium, a page opened
+When the site's data is cleared while pages are open, presence ends with an `OWNER_LOST` error that
+asks for a reload on every page that finds its storage gone or knows that it was open before the
+clear. That includes a page whose runtime was still waiting for the storage, if the clear also gave
+the site a new OPFS root, as in Chromium and, if the site had files, in WebKit. In Chromium it
+includes one that was just opening the storage too. The
+same holds for a runtime without presence: a disk it mounts after such a clear fails with
+`OWNER_LOST`. Calling `joinWorkspace` again in such a page ends the same way. Show a reload button
+when `presence.state.error` has that code. An old page that never ran the workspace may not know. It
+can start on the new storage, or its start fails with that error. A page opened after the clear starts
+once the old pages have let go. In rare cases it asks for a reload it does not need, when an old page
+was busy during the clear. In Chromium, a page opened
 after the clear waits in `"joining"` with `wait: "old-page"` while a page from before it still holds
 the workspace's files, since the browser deletes every file written since the clear when that page
 closes them. Ask the user to close the site's other tabs. The new page starts on empty storage once

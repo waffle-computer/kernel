@@ -1,13 +1,13 @@
 import type { WasmPages } from "./platform.js"
 
 /** Where a charge stands: `AwaitingCollection` and `Debt` are the two states of a stopped holder. */
-export const ChargeState = {
+export const ChargeState = Object.freeze({
   Live: "live",
   Draining: "draining",
   Idle: "idle",
   AwaitingCollection: "awaiting-collection",
   Debt: "debt",
-} as const
+} as const)
 export type ChargeState = (typeof ChargeState)[keyof typeof ChargeState]
 /** A backing's phase is its holder's charge state; a backing is never idle. */
 export type BackingPhase = Exclude<ChargeState, typeof ChargeState.Idle>

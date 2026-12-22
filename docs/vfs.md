@@ -157,8 +157,9 @@ For a directory whose entries you don't yet know, use
 lookup of a missing name under that prefix waits for `materialize(path, signal)`. A lookup
 through links counts too, by any of the names it goes by, such as the one a link leads to. The
 [symbolic link rules](host-abi.md#symbolic-links) list them in the order `materialize` is asked. If
-it has nothing for a name, let it return: the next name is tried, and in the end the guest gets
-`ENOENT`. After an error the next name is tried too, but the guest gets that error if none helps.
+it has nothing for a name, let it return, or throw a `VfsErrnoError` with `ENOENT`: the next name is
+tried, and in the end the guest gets `ENOENT`. Any other error ends the lookup and is what the guest
+gets, so a download that fails is not tried again by another name.
 When all its entries exist, call `registration.markMaterialized({ prefixes: ["/lib"] })`
 on the returned registration. Use pending files for names you already know.
 
