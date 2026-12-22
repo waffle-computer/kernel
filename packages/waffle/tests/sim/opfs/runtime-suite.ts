@@ -126,7 +126,7 @@ export const runtimeSuite: Suite<Input> = {
       find: "if (verdict === ReattachVerdict.SUPERSEDED) return supersededLoss(volume)",
       replace: "if (verdict === ReattachVerdict.SUPERSEDED) return undefined",
       caughtBy: RuntimeCheck.TOLD,
-      shownBy: [6n, 7n],
+      shownBy: [6n, 16n],
     },
     {
       name: "kernel-unlocks-before-exit",

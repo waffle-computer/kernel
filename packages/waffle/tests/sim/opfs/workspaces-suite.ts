@@ -108,7 +108,7 @@ export const workspacesSuite: Suite<Input> = {
       find: 'if (domErrorName(error) !== "NoModificationAllowedError") throw failed(error)',
       replace: "throw failed(error)",
       caughtBy: EXPLAINED_FAILURES,
-      shownBy: [2n, 10n, 51n],
+      shownBy: [2n, 23n, 51n],
     },
     {
       name: "remove-directory-once",
@@ -179,7 +179,7 @@ export const workspacesSuite: Suite<Input> = {
       find: SAVE_DURABLY,
       replace: SAVE_DURABLY.replace("=== Durability.DURABLE", "!== Durability.DURABLE"),
       caughtBy: WorkspaceCheck.CONTENT,
-      shownBy: [6n, 18n],
+      shownBy: [11n, 18n],
     },
     {
       name: "forget-draft-files",
@@ -187,7 +187,7 @@ export const workspacesSuite: Suite<Input> = {
       find: "await ops.removeVolumeDirectory(id)\n  await ops.deleteDraftRow(id)",
       replace: "await ops.deleteDraftRow(id)",
       caughtBy: WorkspaceCheck.SWEPT,
-      shownBy: [1n, 11n],
+      shownBy: [1n, 7n],
     },
     {
       name: "short-read-is-no-corruption",
