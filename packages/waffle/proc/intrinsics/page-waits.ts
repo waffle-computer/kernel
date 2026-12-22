@@ -16,24 +16,28 @@ interface PendingWait {
   readonly buffer: WeakRef<ArrayBufferLike>
   readonly byteOffset: number
 }
-/** Calls its argument once, when the page goes away and cannot come back. */
+/** Calls its argument when the page goes away and cannot come back. */
 type PageEnd = (ended: () => void) => void
 
 const PAGEHIDE_EVENT = "pagehide"
 const PromiseConstructor = Promise
 const promiseThen = Promise.prototype.then
 
+/** The part of a window used here. Consumers may compile this file without the DOM's types. */
+interface PageRealm {
+  readonly document?: object
+  addEventListener?(type: string, listener: (event: { readonly persisted: boolean }) => void): void
+}
+
 /** The end of this realm's page, or undefined in a Worker and outside a browser. */
 function ownPageEnd(): PageEnd | undefined {
-  if (!globalThis.document || typeof addEventListener !== "function") return undefined
+  const page = globalThis as unknown as PageRealm
+  if (!page.document || typeof page.addEventListener !== "function") return undefined
   return (ended) => {
-    const hidden = (event: PageTransitionEvent) => {
+    page.addEventListener!(PAGEHIDE_EVENT, ({ persisted }) => {
       // A page kept for the back button goes on waiting where it was.
-      if (event.persisted) return
-      removeEventListener(PAGEHIDE_EVENT, hidden)
-      ended()
-    }
-    addEventListener(PAGEHIDE_EVENT, hidden)
+      if (!persisted) ended()
+    })
   }
 }
 
