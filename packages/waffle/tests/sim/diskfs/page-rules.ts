@@ -5,6 +5,7 @@ import {
   DEFAULT_GUEST_GID,
   DEFAULT_GUEST_UID,
   MutationKind,
+  type EntryVersion,
   type PreparedMutation,
 } from "../../../vfs/types.js"
 import { joinPath, type LogicalTree, type NodeFacts } from "./oracle/logical-tree.js"
@@ -60,9 +61,14 @@ export interface Outcome {
   /** The request can also succeed without the change. */
   readonly isOptional?: boolean
   readonly value?: boolean | number | SparseBytes
+  /** The version of the file that was read, as far as it is known. */
+  readonly version?: KnownVersion
   /** The file that an open found. */
   readonly ino?: bigint
 }
+
+/** The parts of a version, without what is the same for the whole volume. */
+export type KnownVersion = Partial<EntryVersion>
 
 /** A name on the volume. */
 interface Place {
@@ -151,7 +157,9 @@ export function expectedOutcome(
       })
     case PageRequestKind.READ_FILE:
       return at(tree, followed(tree, request.path), ({ entry }) =>
-        entry?.kind === NodeKinds.FILE ? { value: entry.content } : MISSING,
+        entry?.kind === NodeKinds.FILE
+          ? { value: entry.content, version: versionAt(tree, request.path) }
+          : MISSING,
       )
     case PageRequestKind.SYNC:
     case PageRequestKind.HANDLE:
@@ -165,6 +173,22 @@ function followed(tree: LogicalTree, path: string): string {
   if (entry?.kind !== NodeKinds.SYMLINK) return path
   const directory = path.slice(0, path.lastIndexOf("/") + 1)
   return directory + bytesToKey(entry.content!.toBytes())
+}
+
+/** The version of what `path` leads to, as far as an answer of the volume told it. */
+export function versionAt(tree: LogicalTree, path: string): KnownVersion {
+  const end = joinPath("", followed(tree, path))
+  const split = end.lastIndexOf("/")
+  const { stamp } = tree.get(end) ?? {}
+  const entry = tree.get(end.slice(0, split))?.nameVersions?.get(end.slice(split + 1))
+  return {
+    ...(entry !== undefined && { entry }),
+    ...(stamp && {
+      file: stamp.fileIdentity,
+      content: stamp.contentVersion,
+      metadata: stamp.metadataVersion,
+    }),
+  }
 }
 
 /** Every path needs the directory it is in. */

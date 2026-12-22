@@ -1,6 +1,8 @@
 import { Errno } from "../../../vfs/errno.js"
 import { Durability, type DurableReceipt } from "../../../vfs/public/types.js"
+import type { EntryVersion } from "../../../vfs/types.js"
 import type { DiskHistory, Moment } from "./oracle/history.js"
+import { versionIn } from "./oracle/logical-tree.js"
 import type { VolumeModel } from "./oracle/model.js"
 import { nameOfOperation, type DiskOperation, type OperationReply } from "./oracle/operations.js"
 import { agrees, ownCopy } from "./oracle/plain-data.js"
@@ -13,7 +15,7 @@ import {
   type PageRequest,
   type PageValue,
 } from "./page-requests.js"
-import { expectedOutcome, type Outcome, type VolumeState } from "./page-rules.js"
+import { expectedOutcome, versionAt, type Outcome, type VolumeState } from "./page-rules.js"
 
 /** What a page can rely on, one stable ID each. */
 export const PageProperty = {
@@ -39,6 +41,8 @@ interface PageChange {
   readonly mutationSeq: bigint
   readonly ino: bigint | undefined
   readonly name: string
+  /** What the volume says of the file it published. */
+  readonly version: EntryVersion | undefined
   /** Undefined for a request that may have needed more changes than this one. */
   readonly outcomes: ReadonlyMap<Asked, Outcome>
   /** The volume made it earlier, and only answered it again. */
@@ -49,6 +53,9 @@ interface PageChange {
 
 /** What the receipt of a file that was saved says of it. */
 const PUBLISHED: DurableReceipt["effect"] = "published"
+
+/** What stands between the version of a name and those of the links that led to it. */
+const LINK_MARK = ">"
 
 /** What the volume never refuses only because its last save failed. */
 const TRIES_ITSELF: ReadonlySet<PageRequest["kind"]> = new Set([
@@ -113,7 +120,8 @@ export class PageLedger {
   }
 
   /** The volume changed. Somebody must have asked for just that, given what was there before. */
-  private changed(operation: DiskOperation, { mutationSeq, ino, unchanged }: OperationReply): void {
+  private changed(operation: DiskOperation, reply: OperationReply): void {
+    const { mutationSeq, ino, unchanged, details } = reply
     const before = unchanged ? this.history.highestAnswered : mutationSeq - 1n
     const states = this.history.expectedAt(before).candidates.map(stateOf)
     // The history itself reports an answer that no state explains.
@@ -127,7 +135,8 @@ export class PageLedger {
     }
     const name = `change ${mutationSeq}, a ${nameOfOperation(operation)}`
     const isRepeated = unchanged === true
-    this.changes.push({ mutationSeq, ino, name, outcomes, isRepeated, isSettled: false })
+    const change = { mutationSeq, ino, name, version: details?.version, outcomes, isRepeated }
+    this.changes.push({ ...change, isSettled: false })
     const cause = "the volume was changed in a way no page asked for"
     this.check(PageProperty.CHANGES, outcomes.size > 0, cause, name)
   }
@@ -145,9 +154,11 @@ export class PageLedger {
     const needsState = changes.length === 0 || request.kind === PageRequestKind.OPEN
     const isExplained =
       needsState &&
-      this.isExplained(asked, ({ errno, changes: wanted, isOptional, value }) => {
+      this.isExplained(asked, ({ errno, changes: wanted, isOptional, value, version }) => {
         const isDone = errno === undefined && (!wanted || isOptional === true)
-        return isDone && isValue(value, answer.value)
+        // The bytes and the version have to be of the same moment.
+        const isVersion = agrees(version ?? {}, partsOf(answer.version))
+        return isDone && isVersion && isValue(value, answer.value)
       })
     const cause = `nothing explains the answer to a ${request.kind}`
     const detail = `the page got ${show(answer.value)}`
@@ -155,6 +166,7 @@ export class PageLedger {
     this.check(PageProperty.ANSWERS, holds, cause, detail)
     if (holds) this.owners.push({ request, changes, isExplained })
     this.checkReceipt(asked, answer, changes)
+    if (changes[0]) this.checkVersion(request, answer, changes[0])
     if (request.kind === PageRequestKind.OPEN) this.remember(asked, request, mine)
     this.leave(asked)
   }
@@ -219,6 +231,22 @@ export class PageLedger {
     this.check(PageProperty.SYNC_COVERAGE, isMine, "a receipt is about something else")
   }
 
+  /** A page may ask with this version again, so it has to be the one that the change left. */
+  private checkVersion(
+    request: PageRequest,
+    { version }: PageAnswer,
+    { version: told, mutationSeq }: PageChange,
+  ): void {
+    const cause = `a ${request.kind} was answered with another version`
+    if (isPublication(request) && told) {
+      this.check(PageProperty.ANSWERS, agrees(told, version), cause)
+    }
+    if (request.kind !== PageRequestKind.CHMOD) return
+    const states = Array.from(this.history.statesSince(mutationSeq), stateOf)
+    const holds = states.some(({ tree }) => agrees(versionAt(tree, request.path), partsOf(version)))
+    this.check(PageProperty.ANSWERS, holds, cause)
+  }
+
   private remember(asked: Asked, request: OpenRequest, mine: readonly PageChange[]): void {
     const found = Array.from(this.statesOf(asked), (state) => this.outcomeOf(asked, state).ino)
     const inos = found.concat(mine.map(({ ino }) => ino)).filter((ino) => ino !== undefined)
@@ -275,6 +303,15 @@ type PublishRequest = Extract<PageRequest, { readonly isDurable: boolean }>
 
 function isPublication(request: PageRequest): request is PublishRequest {
   return "isDurable" in request
+}
+
+/** Every part of a version, without the links that led to the name and without the volume. */
+function partsOf(version: EntryVersion | undefined): Readonly<Record<string, string>> {
+  const parts = Object.entries(version ?? {}).map(([part, token]: [string, string]) => {
+    const links = token.indexOf(LINK_MARK)
+    return [part, versionIn(links < 0 ? token : token.slice(0, links))] as const
+  })
+  return Object.fromEntries(parts)
 }
 
 function isValue(expected: Outcome["value"], given: PageValue | undefined): boolean {
