@@ -65,15 +65,12 @@ export const volumeSuite: Suite<VolumeInput> = {
       caughtBy: DiskProperty.SYNC_LOST,
     },
     {
-      // A refused commit takes every change since the last one back, though all were answered.
-      name: "refused-commit-drops-changes",
+      // Changes that nobody can save any more stay visible.
+      name: "lost-disk-keeps-changes",
       file: join(DISKFS, "engine.ts"),
-      find: `return barrier
-    } catch (error) {
-      this.rollbackIfFaulted()`,
-      replace: `return barrier
-    } catch (error) {
-      this.rollbackToCommitted()`,
+      find: `    void this.runSerializedCommit(() => this.settleFault())
+  }`,
+      replace: "  }",
       caughtBy: DiskProperty.LIVE_READS,
     },
     {

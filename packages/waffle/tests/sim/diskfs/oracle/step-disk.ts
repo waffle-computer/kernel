@@ -113,6 +113,14 @@ export class StepDisk extends FaultingMemoryDisk {
   /** Changes with every write, flushed or not. */
   version = 0
 
+  /** How many blocks a crash without surviving writes would leave. */
+  get durableBlocks(): number {
+    const counts = this.listDurableExtentIds().map((extent) =>
+      this.durableBlockCountInExtent(extent),
+    )
+    return counts.reduce((sum, count) => sum + count, 0)
+  }
+
   get unflushedCount(): number {
     return this.unflushed.size
   }

@@ -4,6 +4,8 @@ import type { StepDisk, SurvivingWrites } from "./step-disk.js"
 
 /** The more writes no flush covered, the less one more of them changes: of n, look at 8 / n. */
 const FULLY_CHECKED_WRITES = 8
+/** A check reads every block, and one request changes few of them: of n blocks, look at 256 / n. */
+const FULLY_CHECKED_BLOCKS = 256
 
 const NONE_SURVIVE: SurvivingWrites = () => false
 
@@ -38,30 +40,36 @@ export class CrashSampler {
     private readonly options: CrashSamplerOptions,
   ) {
     // The next request to the disk may already hide that a promise was given too early.
-    history.onPromise = () => void this.sampleDurable("at a promise", options.later)
+    history.onPromise = () => void this.sampleDurable("at a promise", 1, options.later)
   }
 
   /** Check the image without the unflushed writes, and one that kept some of them. */
   sample(at: string): Promise<void> {
-    void this.sampleDurable(at)
     const { unflushedCount, version } = this.disk
+    const oneInBlocks = Math.ceil(this.disk.durableBlocks / FULLY_CHECKED_BLOCKS)
+    void this.sampleDurable(at, oneInBlocks)
     const state = `${this.lastState}/${version}`
     if (unflushedCount === 0 || state === this.lastUnflushed) return this.underWay
     this.lastUnflushed = state
-    const oneIn = Math.ceil(unflushedCount / FULLY_CHECKED_WRITES)
-    if (this.options.sampled?.(oneIn) === false) return this.underWay
+    const oneIn = Math.max(oneInBlocks, Math.ceil(unflushedCount / FULLY_CHECKED_WRITES))
+    if (this.skips(oneIn)) return this.underWay
     return this.take(at, this.options.survives, CheckDepth.INSPECT)
   }
 
   /** An image that cannot differ from the last one, under the same promises, needs no new mount. */
-  private sampleDurable(at: string, run = AT_ONCE): Promise<void> {
+  private sampleDurable(at: string, oneIn: number, run = AT_ONCE): Promise<void> {
     const { commit, throughMutation, formatted } = this.history.durabilityClaim()
     const known = this.history.violations.length
     const promised = `${formatted}/${commit}/${throughMutation}/${known}`
     const state = `${this.disk.durableVersion}/${promised}`
     if (state === this.lastState) return this.underWay
     this.lastState = state
+    if (this.skips(oneIn)) return this.underWay
     return this.take(at, NONE_SURVIVE, CheckDepth.RECOVER, run)
+  }
+
+  private skips(oneIn: number): boolean {
+    return oneIn > 1 && this.options.sampled?.(oneIn) === false
   }
 
   private take(
