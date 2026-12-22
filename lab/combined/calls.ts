@@ -338,7 +338,10 @@ export class CombinedCalls implements Calls<Task> {
     const { kernel, files } = this
     const file = kernel.file(p.slot, fd)
     if (file < 0) return -EBADF
-    if (!isStored(kernel.fileWord(file, F.Kind))) return -ESPIPE
+    const kind = kernel.fileWord(file, F.Kind)
+    if (!isStored(kind)) return -ESPIPE
+    // As on Linux, `/dev/null` and its like are always at their beginning.
+    if (kind === FileKind.Device) return 0
     const handle = kernel.fileWord(file, F.Object)
     const base = this.seekBase(handle, whence)
     if (base + offset < 0) return -EINVAL
@@ -685,6 +688,8 @@ export class CombinedCalls implements Calls<Task> {
   }
   private openAt(p: Task, { fd, path, oflags, mode }: FileAction & { kind: FileActionKind.OPEN }): number {
     const access = (oflags & LibcOpen.READ ? Access.READ : 0) | (oflags & LibcOpen.WRITE ? Access.WRITE : 0)
+    // First, because `path` may be `/dev/fd/9`, and the room for descriptors may be just enough.
+    this.close(p, fd)
     const opened = this.open(p, AT_CWD, path, true, (oflags >> LibcOpen.OFLAGS_SHIFT) & 0xf, access, oflags & FdFlag.APPEND, mode)
     if (opened < 0 || opened === fd) return opened
     const moved = this.dup(p, opened, fd, true, false)
