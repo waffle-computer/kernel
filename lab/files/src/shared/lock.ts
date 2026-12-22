@@ -90,7 +90,10 @@ export class SharedLock {
       if (Atomics.load(w, Head.LOCK) === 0 && Atomics.compareExchange(w, Head.LOCK, 0, this.owner) === 0) return
     }
     this.spins++
-    if (!this.mayPark) throw new LockTaken(`the lock is with ${this.holder}`)
+    if (!this.mayPark) {
+      this.noteWaiter()
+      throw new LockTaken(`the lock is with ${this.holder}`)
+    }
     while (!this.tryAsWaiter()) this.park()
   }
 
@@ -128,6 +131,7 @@ export class SharedLock {
     const end = performance.now() + limitMs
     while (!this.tryAsWaiter()) {
       if (performance.now() > end) return false
+      this.noteWaiter()
       await new Promise((resolve) => setTimeout(resolve))
     }
     return true
