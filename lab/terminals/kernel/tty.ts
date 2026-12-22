@@ -6,7 +6,7 @@
 import { signalGroup, isGroupIn, isOrphaned } from "../../combined/kernel/jobs.ts"
 import { type FileType, type Kernel, MODULE_TAG, Ready } from "../../combined/kernel/kernel.ts"
 import {
-  Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, FILE_BASE, G, LIST_WORDS, MAX_TERMINALS, NONE, P, PROC_BASE, ProcState, Signal, T, TERMINAL_BASE,
+  Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, FILE_BASE, G, Kept, LIST_WORDS, MAX_TERMINALS, NONE, P, PROC_BASE, ProcState, Signal, T, TERMINAL_BASE,
 } from "../../combined/kernel/layout.ts"
 import { Kind } from "./kinds.ts"
 import { L, Line, NOTHING, RINGS } from "./line.ts"
@@ -116,7 +116,8 @@ export class Terminals implements FileType {
   create(master: Master, rows: number, columns: number, owner = 0): number {
     const { kernel } = this
     const { words } = kernel
-    for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) {
+    const end = master === Master.PAGE ? MAX_TERMINALS : MAX_TERMINALS - Kept.Terminals
+    for (let terminal = 0; terminal < end; terminal++) {
       const row = rowOf(terminal)
       if (words[row + T.State]) continue
       const block = kernel.allocate(1, MODULE_TAG + terminal, master === Master.PAGE)

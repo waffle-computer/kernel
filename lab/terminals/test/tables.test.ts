@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test"
 import { setpgid, setsid } from "../../combined/kernel/jobs.ts"
 import { Kernel, WaitFor } from "../../combined/kernel/kernel.ts"
-import { Access, FILE_ACCESS, G, P, PAGE_OWNER, ProcState, T } from "../../combined/kernel/layout.ts"
+import { Access, Errno, FILE_ACCESS, G, Kept, MAX_PROCS, MAX_TERMINALS, P, PAGE_OWNER, ProcState, T } from "../../combined/kernel/layout.ts"
 import { bufferOf, newMemory, storeLayout } from "../../combined/kernel/memory.ts"
 import { SharedStore } from "../../files/src/shared/shared-store.ts"
 import { Master, Terminals } from "../kernel/tty.ts"
@@ -67,4 +67,17 @@ test("nor the number of the group that a terminal has in its foreground, or had 
   kernel.update(() => terminals.hangUp(terminal))
   expect(kernel.proc(leader, P.Terminal)).toBe(-group)
   expect(numberAfter(kernel, page, group)).not.toBe(group)
+})
+
+test("programs that open all terminals leave the page some", () => {
+  const made = world()
+  const { kernel, terminals } = made
+  const program = kernel.fork(kernel.createHost(0))
+  const open = Array.from({ length: MAX_TERMINALS + 1 }, () => terminals.openMaster(program, (Access.Read | Access.Write) << FILE_ACCESS, 0))
+  expect(open.filter((fd) => fd >= 0)).toHaveLength(MAX_TERMINALS - Kept.Terminals)
+  expect(open.at(-1)).toBe(-Errno.NOSPC)
+  const own = Array.from({ length: Kept.Terminals + 1 }, () => newTerminal(made))
+  expect(own.filter((terminal) => terminal >= 0)).toHaveLength(Kept.Terminals)
+  for (let slot = 0; slot < MAX_PROCS; slot++) if (kernel.proc(slot, P.State) !== ProcState.Free) kernel.end(slot, 0)
+  expect(terminals.audit()).toEqual([])
 })

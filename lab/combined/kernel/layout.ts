@@ -39,6 +39,8 @@ export enum Kept {
   Files = 32,
   Pipes = 8,
   Blocks = 8,
+  /** Linux keeps the last ones back in the same way (`kernel.pty.reserve`). */
+  Terminals = 4,
 }
 export const NONE = -1
 export const ROOT_UID = 0
