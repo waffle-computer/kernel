@@ -18,6 +18,11 @@ const LOOP_MAX = 40
 /** Permission bits of one of owner, group and others. */
 const May = { READ: 4, WRITE: 2, SEARCH: 1 } as const
 const SEARCH_BITS = 0o111
+/** Bytes of a file. Its page map has no place for more. */
+export const SIZE_MOST = (DIRECT_PAGES + PAGE_WORDS + PAGE_WORDS * PAGE_WORDS) * PAGE
+/** What of `from` still fits into a file at `start`. */
+export const cutToFit = (from: Uint8Array, start: number): Uint8Array =>
+  start + from.length <= SIZE_MOST ? from : from.subarray(0, Math.max(0, SIZE_MOST - start))
 const TRIES_BEFORE_LOCK = 64
 const load = Atomics.load
 const store = Atomics.store
@@ -101,6 +106,8 @@ export class SharedStore implements Store {
     this.f = new Float64Array(memory, at.base * 4)
     this.bytes = new Uint8Array(memory, at.base * 4)
     this.lock = new SharedLock(this.w, lockAs)
+    // It looks only once whether changes are saved, so this must be known by now.
+    if (this.w[Head.INODE_HIGH] === 0) throw new Error("this memory has no file system yet")
     this.durable = this.w[Head.DURABLE] === 1
   }
 
@@ -1037,17 +1044,19 @@ export class SharedStore implements Store {
     return this.loader ? this.loader.load(ino, this.cold, count) : -Errno.IO
   }
 
-  private writeStep(handle: number, from: Uint8Array, position: number): number {
+  private writeStep(handle: number, all: Uint8Array, position: number): number {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
-    if (from.length === 0) return 0
+    if (all.length === 0) return 0
     this.begin()
     if (this.isDiskFull()) return this.abort(-Errno.NOSPC)
-    this.plan(Math.ceil(from.length / PAGE))
+    this.plan(Math.ceil(all.length / PAGE))
     const r = this.inode(ino)
     const flags = this.w[this.at.handle + handle * H.WORDS + H.FLAGS]!
     const size = this.f[(r + I.SIZE) >> 1]!
     const start = position < 0 || (flags & OpenFlag.APPEND) !== 0 ? size : position
+    const from = cutToFit(all, start)
+    if (from.length === 0) return this.abort(-Errno.FBIG)
     this.openInode(r)
     const errno = (start > size ? this.clearPastEnd(ino, size, start) : 0) || this.copyIn(ino, from, start, size)
     if (errno !== 0) return this.abort(errno)
@@ -1167,6 +1176,7 @@ export class SharedStore implements Store {
   truncate(handle: number, size: number): number {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
+    if (size > SIZE_MOST) return -Errno.FBIG
     return this.withRoom(ino, () => this.truncateStep(ino, size))
   }
 

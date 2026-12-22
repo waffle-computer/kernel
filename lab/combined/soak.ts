@@ -21,6 +21,7 @@ interface Disk { readonly commits: number; readonly flushUs: number; readonly pa
 interface Way { readonly options: object; readonly job: { before?: string; script: string; right: string } }
 const WAYS: Readonly<Record<string, Way>> = {
   one: { options: { host: { spread: "none" } }, job: MIXED },
+  usual: { options: { restMs: 50 }, job: MIXED },
   busy: { options: { workers: 5, warm: 5, host: { spread: "busy" } }, job: MIXED },
   stages: { options: { workers: 5, warm: 5, host: { spread: "stages" } }, job: MIXED },
   park: { options: { workers: 24, warm: 8, wait: "park", host: { spread: "stages" } }, job: MIXED },

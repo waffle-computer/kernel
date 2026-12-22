@@ -356,6 +356,21 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.equal("emptied", h.open("/open/a", { flags: Open.TRUNC, write: true }), 5)
     h.equal("size", h.look("/open/a").size, 0)
   },
+  "names that stand for a descriptor"(h) {
+    h.equal("open", h.open("/etc/passwd"), 0)
+    for (const path of ["/dev/fd/0", "/dev/stdin", "/proc/self/fd/0"]) {
+      h.equal(`stat ${path}`, h.look(path).size, 100)
+      const fd = h.open(path, { flags: Open.CREAT })
+      h.equal(`open ${path}`, fd, 1)
+      h.equal("the same open file", h.row(1, F.Refs), 2)
+      h.equal("to write", h.open(path, { write: true, flags: Open.CREAT }), -EACCES)
+      h.equal("close", h.world.five.close(1), 0)
+    }
+    for (const path of ["/dev/fd/9", "/dev/stderr", "/proc/self/fd/9", "/dev/fd/x", "/dev/none"]) {
+      h.equal(`stat ${path}`, h.stat(path), -ENOENT)
+      h.equal(`open ${path}`, h.open(path), -ENOENT)
+    }
+  },
   "O_CLOEXEC and FD_CLOEXEC"(h) {
     const { five, kernel } = h.world
     const isSet = (fd: number): boolean => (kernel.fdWord(h.task.slot, fd) & FD_CLOEXEC) !== 0

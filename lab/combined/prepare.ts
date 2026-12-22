@@ -13,27 +13,9 @@
 import {
   Cursor, fail, FUNCREF, HEADER_BYTES, I32, i32, Kind, Misc, name, Op, type Part, Section, sections, Simd, skipType, u32, VOID, walk,
 } from "./wasm-code.ts"
+import { CLEAR, CLEAR_BLOCK, type FirstMemory, GLOBAL_PREFIX, GROW, PAGES, RESET, SIZE, SIZE_CALLS, SizeCall } from "./first-memory.ts"
 
-/** The global that holds the size of this run, in pages. */
-export const PAGES = "__waffle_pages"
-/** `memory.size` and `memory.grow` as functions, for the copies that a fork continues in. */
-export const SIZE = "__waffle_size"
-export const GROW = "__waffle_grow"
-/** The table in which those copies find the two. */
-export const SIZE_CALLS = "__waffle_size_calls"
-export enum SizeCall {
-  SIZE = 0,
-  GROW = 1,
-}
 const SIZE_CALL_COUNT = 2
-/** Gives the globals their first values, and answers how many pages the program had. */
-export const RESET = "__waffle_reset"
-/** Clears memory from one address to another. Both are multiples of `CLEAR_BLOCK`. */
-export const CLEAR = "__waffle_clear"
-export const CLEAR_BLOCK = 128
-/** With a number after it, a function that answers one global. Only for checks. */
-export const GLOBAL_PREFIX = "__waffle_global_"
-
 const HAS_MAXIMUM = 1
 const SHARED = 2
 const MUTABLE = 1
@@ -43,18 +25,6 @@ const PAGE_LIMIT = 65536
 /** `memory.size` and `memory.grow` with the number of the memory. */
 const OLD_BYTES = 2
 
-/** Where a program finds its memory. The code beside it sees the same one, so it exists before the instance. */
-export const MEMORY = { MODULE: "waffle", NAME: "memory" } as const
-
-/** The memory of an instance that has not run. */
-export interface FirstMemory {
-  readonly pages: number
-  /** Most pages the program declared, or 0. */
-  readonly limit: number
-  /** What is not zero in it: `bytes`, at the address `from`. */
-  readonly from: number
-  readonly bytes: Uint8Array
-}
 export interface Prepared {
   readonly bytes: Uint8Array<ArrayBuffer>
   readonly first: FirstMemory
@@ -135,11 +105,11 @@ function skipImport(cursor: Cursor, kind: Kind): void {
   else if (kind === Kind.MEMORY || kind === Kind.TABLE) limits(cursor)
   else cursor.skip()
 }
-function limits(cursor: Cursor): { readonly flags: number; readonly initial: number; readonly maximum: number } {
+function limits(cursor: Cursor): { readonly flags: number; readonly initial: number } {
   const flags = cursor.byte()
   const initial = cursor.u32()
-  const maximum = flags & HAS_MAXIMUM ? cursor.u32() : 0
-  return { flags, initial, maximum }
+  if (flags & HAS_MAXIMUM) cursor.u32()
+  return { flags, initial }
 }
 function join(chunks: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0))
@@ -268,7 +238,7 @@ function rewriteCode({ source }: Module, part: Part, size: readonly number[], gr
 const PASSIVE = 1
 const WITH_NUMBER = 2
 /** What the data segments put into the memory. Undefined when a segment's address is known only once the program is there. */
-function firstMemory(module: Module, pages: number, limit: number): FirstMemory | undefined {
+function firstMemory(module: Module, pages: number): FirstMemory | undefined {
   const part = module.part(Section.DATA)
   const segments: { readonly at: number; readonly bytes: Uint8Array }[] = []
   const cursor = new Cursor(module.source, part?.from)
@@ -282,12 +252,12 @@ function firstMemory(module: Module, pages: number, limit: number): FirstMemory 
     if (flags !== PASSIVE) segments.push({ at, bytes: module.source.subarray(cursor.at, cursor.at + length) })
     cursor.at += length
   }
-  if (segments.length === 0) return { pages, limit, from: 0, bytes: new Uint8Array(0) }
+  if (segments.length === 0) return { pages, from: 0, bytes: new Uint8Array(0), length: 0 }
   const from = Math.floor(Math.min(...segments.map(({ at }) => at)) / CLEAR_BLOCK) * CLEAR_BLOCK
   const end = Math.ceil(Math.max(...segments.map(({ at, bytes }) => at + bytes.length)) / CLEAR_BLOCK) * CLEAR_BLOCK
   const all = new Uint8Array(end - from)
   for (const { at, bytes } of segments) all.set(bytes, at - from)
-  return { pages, limit, from, bytes: all }
+  return { pages, from, bytes: all, length: all.length }
 }
 
 const functionType = (from: readonly number[], to: readonly number[]): number[] => [FUNCTION_TYPE].concat(u32(from.length), from, u32(to.length), to)
@@ -314,7 +284,7 @@ export function prepare(source: Uint8Array, checked = false): Prepared {
   const memory = module.part(Section.MEMORY)
   const code = module.part(Section.CODE)
   if (!memory || !code || module.count(Section.MEMORY, Kind.MEMORY) !== 1) fail("it needs one memory of its own")
-  const { flags, initial, maximum } = limits(new Cursor(source, memory.from + 1))
+  const { flags, initial } = limits(new Cursor(source, memory.from + 1))
   if (flags & ~HAS_MAXIMUM) fail(flags & SHARED ? "a shared memory" : "a memory of another kind")
   const pages = module.count(Section.GLOBAL, Kind.GLOBAL)
   const type = module.count(Section.TYPE)
@@ -322,8 +292,6 @@ export function prepare(source: Uint8Array, checked = false): Prepared {
   const [grow, reset, clear, next] = [size + 1, size + 2, size + 3, size + 4]
   const globals = changeable(module).concat({ at: pages, type: [I32], first: [Op.I32_CONST].concat(i32(initial)) })
   const getters = gettersOf(checked ? globals : [], type + 3, next)
-  module.append(Section.IMPORT, name(MEMORY.MODULE).concat(name(MEMORY.NAME), Kind.MEMORY, Array.from(source.subarray(memory.from + 1, memory.end))))
-  module.replace(Section.MEMORY, [])
   module.append(Section.TYPE, ...[SIZE_TYPE, GROW_TYPE, CLEAR_TYPE].concat(getters.types))
   module.append(Section.FUNCTION, ...[u32(type), u32(type + 1), u32(type), u32(type + 2)].concat(getters.functions))
   module.append(Section.GLOBAL, [I32, MUTABLE, Op.I32_CONST].concat(i32(initial), Op.END))
@@ -337,9 +305,9 @@ export function prepare(source: Uint8Array, checked = false): Prepared {
   const count = [Op.GLOBAL_GET].concat(u32(pages))
   const { pieces, lasting } = rewriteCode(module, code, count, [Op.CALL].concat(u32(grow)), [sizeBody(pages), growBody(pages, initial), resetBody(globals, count), clearBody()].concat(getters.bodies))
   module.replace(Section.CODE, pieces)
-  const first = firstMemory(module, initial, maximum)
+  const first = firstMemory(module, initial)
   const again = !lasting && !module.part(Section.START) && first !== undefined
-  return { bytes: module.bytes, first: first ?? { pages: initial, limit: maximum, from: 0, bytes: new Uint8Array(0) }, again }
+  return { bytes: module.bytes, first: first ?? { pages: initial, from: 0, bytes: new Uint8Array(0), length: 0 }, again }
 }
 
 /**

@@ -1,21 +1,22 @@
 /** The page: makes the shared memory, starts Workers when they are wanted, and ends them. */
-import { buildOf, type Core, type CoreModules } from "../core-rust/core.ts"
 import { diskLock } from "../files/src/shared/disk-watch.ts"
 import { Head, type Layout } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { auditFiles } from "./audit.ts"
-import { type Burial, takeForGood, Undertaker, whenReleased } from "./burial.ts"
+import { KeptLock, type Locks, whenReleased } from "../files/src/shared/web-locks.ts"
+import { type Burial, Undertaker } from "./burial.ts"
 import type { PartAnswer, PartRequest } from "./core/contract-worker.ts"
-import type { DiskSetup } from "./disk-worker.ts"
+import type { DiskSetup, FromDisk } from "./disk-worker.ts"
 import { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
 import { Kernel } from "./kernel/kernel.ts"
-import { DISK_OWNER, G, PAGE_OWNER } from "./kernel/layout.ts"
-import { bufferOf, newMemory, plainMemory, storeLayout } from "./kernel/memory.ts"
+import { DISK_OWNER, G, HOME, NONE, PAGE_OWNER } from "./kernel/layout.ts"
+import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import type { Compiled } from "./program.ts"
 import type { SlotCounts } from "./slots.ts"
 import { type StormPlan, storm } from "./storm.ts"
+import { SuspendableLocks } from "./suspendable-locks.ts"
 import { type ImageData, installImage, loadImage, type ProgramRow, SystemImage } from "./system-image.ts"
 import type { FromWorker, ToWorker } from "./worker.ts"
 
@@ -23,31 +24,59 @@ export interface SystemOptions {
   /** The name of an OPFS volume. Without one, files are only in memory. */
   readonly volume?: string
   readonly checkpointAt?: number
+  /**
+   * Gives a disk Worker that has mounted the volume, and that touched the tables only after it saw `setup.pageLock` taken.
+   * Without it, one is started that waits for the volume by itself.
+   */
+  readonly startDisk?: (setup: DiskSetup) => Promise<Worker>
   /** Longest sleep of the disk Worker without a break, 0 for no breaks. */
   readonly diskNapMs?: number
-  /** How many Workers may run programs, and how many start at once. */
+  /**
+   * How many Workers may run programs, and how many start at once. Without the first it is `mostWorkers`. One is enough
+   * to begin with: another is added when programs compute side by side, and ends when it has rested for `restMs`.
+   */
   readonly workers?: number
   readonly warm?: number
+  readonly restMs?: number
   readonly pages?: number
   readonly host?: Partial<HostOptions>
   /** Test programs to add to the released ones. */
   readonly guests?: readonly string[]
-  /** Who answers the five calls. TypeScript, unless this says otherwise. */
-  readonly core?: Core
-  /** For a measurement: the tables are in no Wasm memory. */
-  readonly plain?: boolean
   /** How a waiting program waits. With JSPI it suspends, unless this says otherwise. */
   readonly wait?: Wait
+  /** The page's Web Locks. A test takes them away as a browser may. */
+  readonly locks?: Locks
+  /** No Worker can be started any more, see `NeedsReload`. Programs go on in those that there are. */
+  readonly onNeedsReload?: (error: NeedsReload) => void
+}
+/**
+ * In Chromium, Workers that a page starts after the site's data was cleared have other Web Locks than the page. It
+ * could not tell whether they live, and take the number and the memory of a running one.
+ */
+export class NeedsReload extends Error {
+  constructor() {
+    super("The site's data was cleared, so this page needs a reload before it can start anything.")
+  }
+}
+/** A Worker did not find the page's lock. Throws, unless the page had lost it for a moment and has it again. */
+async function excuse(lock: KeptLock, lossesBefore: number): Promise<void> {
+  if (!(await lock.wasLost(lossesBefore))) throw new NeedsReload()
+  await lock.held
 }
 interface Remote {
   readonly worker: Worker
   /** Its number in the kernel. */
   readonly number: number
   readonly lockName: string
-  /** Settled when it can take programs, or was ended before that. */
-  readonly ready: Promise<void>
-  settle(): void
+  /** Settled when it can take programs, or was ended before that. False when it has other Web Locks than the page. */
+  readonly ready: Promise<boolean>
+  settle(seesPage: boolean): void
+  /** It can take programs. */
+  works: boolean
+  /** The stamp of its last rest, and when the page first saw that one. */
+  rest: { readonly stamp: number; readonly since: number }
 }
+const NEVER_RESTED = { stamp: NONE, since: 0 }
 interface Waiting {
   readonly number: number
   readonly resolve: (value: never) => void
@@ -55,9 +84,15 @@ interface Waiting {
   readonly onText?: (text: string) => void
 }
 const LOOK_MS = 250
+/** A command that follows soon still finds the Workers that the last one needed. */
+const REST_MS = 10_000
+/** More have not made anything faster: programs then share the caches and the memory of the computer. */
+const MOST_WORKERS = 8
+export const mostWorkers = (): number => Math.min(MOST_WORKERS, navigator.hardwareConcurrency || 1)
 /** Other sleeping Workers take their breaks as often. */
 const DISK_NAP_MS = 100
-const HOME = 0
+/** No start of a Worker, see `W.Birth`. */
+const NO_BIRTH = 0
 
 async function bytesOf(url: string): Promise<Uint8Array> {
   const response = await fetch(url)
@@ -65,21 +100,19 @@ async function bytesOf(url: string): Promise<Uint8Array> {
   return new Uint8Array(await response.arrayBuffer())
 }
 
-const compiled = (name: string): Promise<WebAssembly.Module> => WebAssembly.compileStreaming(fetch(`/${name}.wasm`))
-async function loadCore(core: Core): Promise<Omit<CoreModules, "tables">> {
-  const [kernel, bridge] = await Promise.all([compiled(`core/${buildOf(core)}/kernel`), compiled(`core/${buildOf(core)}/bridge`)])
-  return { kernel, bridge }
-}
-
 export class System {
   readonly kernel: Kernel
   readonly files: Files
   readonly remotes = new Map<number, Remote>()
-  disk: Worker | undefined
   /** Settled when the disk Worker is gone and everybody has been told. */
   diskLost: Promise<void> | undefined
   readonly undertaker: Undertaker
   readonly wait: Wait
+  readonly locks: Locks
+  /** Workers that the queue asked for and that are starting. */
+  private starting = 0
+  /** No Worker can be started any more. */
+  private isFull = false
   /** Numbers of ended Workers that cannot be used again yet. */
   private readonly burying = new Set<number>()
   private readonly compiled: Compiled[] = []
@@ -87,20 +120,21 @@ export class System {
   private nextId = 0
   private generation = 0
   private stopped = false
-  private readonly run = `lab-${Math.random()}`
 
   private constructor(
     readonly memory: WebAssembly.Memory,
     readonly at: Layout,
     readonly image: ImageData,
     readonly options: SystemOptions,
-    readonly core: CoreModules | undefined,
+    private readonly pageLock: KeptLock,
+    readonly disk: Worker | undefined,
   ) {
     this.kernel = new Kernel(memory, at, PAGE_OWNER)
     this.files = new Files(bufferOf(memory), at, PAGE_OWNER + 1)
     this.files.lock.mayPark = this.kernel.mutex.mayPark = false
     this.undertaker = new Undertaker(this.kernel, this.files)
     this.wait = options.wait ?? ("Suspending" in WebAssembly ? Wait.SUSPEND : Wait.PARK)
+    this.locks = options.locks ?? navigator.locks
     // Programs that park need a Worker each, and one Worker only starts them.
     if (this.wait === Wait.PARK) this.kernel.words[G.ProcessLimit] = this.limit - 1
   }
@@ -110,56 +144,107 @@ export class System {
     const guests = (options.guests ?? []).map((id): ProgramRow => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
     const image = await loadImage(programs.concat(guests), (id) => bytesOf(options.guests?.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`))
     const at = storeLayout(options.pages)
-    const memory = options.plain ? plainMemory(at) : newMemory(at)
-    const core = options.core ? { ...(await loadCore(options.core)), tables: memory } : undefined
-    let disk: Worker | undefined
-    if (options.volume) disk = await startDisk({ memory, at, name: options.volume, checkpointAt: options.checkpointAt, napMs: options.diskNapMs ?? DISK_NAP_MS })
-    else SharedStore.format(bufferOf(memory), at, false)
-    const system = new System(memory, at, image, options, core)
-    system.disk = disk
-    if (options.volume) system.diskLost = system.watchDisk(diskLock(options.volume))
-    installImage(system.files, new SystemImage(image))
-    await system.start(HOME)
-    for (let number = 1; number < (options.warm ?? 1); number++) await system.start(number)
+    const memory = newMemory(at)
+    const pageLock = new KeptLock(options.locks ?? navigator.locks, `lab-${Math.random()}`)
+    let system: System | undefined
+    try {
+      await pageLock.held
+      const disk = await openFiles(memory, at, options, pageLock)
+      system = new System(memory, at, image, options, pageLock, disk)
+      await system.open()
+    } catch (error) {
+      await system?.stop()
+      pageLock.release()
+      throw error
+    }
     void system.watch()
     return system
+  }
+  private async open(): Promise<void> {
+    const { volume, warm = 1 } = this.options
+    if (volume) this.diskLost = this.watchDisk(diskLock(volume))
+    installImage(this.files, new SystemImage(this.image))
+    await this.start(HOME)
+    for (let number = 1; number < warm; number++) await this.start(number)
+    this.sayRoom()
   }
 
   // Workers
 
   private get limit(): number {
-    return this.options.workers ?? 1
+    return this.options.workers ?? mostWorkers()
+  }
+  /** Tell the Workers whether it makes sense to wait for another one. */
+  private sayRoom(): void {
+    const working = Array.from(this.remotes.values()).filter(({ works }) => works).length
+    this.kernel.room = this.isFull ? 0 : Math.max(0, this.limit - working)
   }
   private async watchDisk(lockName: string): Promise<void> {
-    await whenReleased(lockName)
+    await whenReleased(this.locks, lockName)
     if (!this.stopped) await this.undertaker.loseDisk(DISK_OWNER)
   }
 
+  /** Resolves when the Worker takes programs, or was ended before. */
   async start(number: number): Promise<void> {
     if (this.remotes.has(number) || this.burying.has(number)) throw new Error(`number ${number} is taken`)
+    while (!(await this.tryStart(number)));
+  }
+  /** False when it has to be tried again, because this page had just lost its lock. */
+  private async tryStart(number: number): Promise<boolean> {
+    const { pageLock } = this
+    const { losses } = pageLock
     const worker = new Worker("/worker.js", { type: "module" })
-    const lockName = `${this.run}-${number}-${++this.generation}`
-    let settle = (): void => {}
-    const ready = new Promise<void>((resolve) => (settle = resolve))
-    const remote: Remote = { worker, number, lockName, ready, settle }
+    const birth = ++this.generation
+    const lockName = `${pageLock.name}-${number}-${birth}`
+    let settle = (_: boolean): void => {}
+    let giveUp = (_: Error): void => {}
+    const ready = new Promise<boolean>((resolve, reject) => {
+      settle = resolve
+      giveUp = reject
+    })
+    const remote: Remote = { worker, number, lockName, ready, settle, works: false, rest: NEVER_RESTED }
     this.remotes.set(number, remote)
     worker.onerror = (event) => {
-      if (this.remotes.get(number) === remote) this.fail(new Error(`Worker ${number}: ${event.message}`), number)
+      const error = new Error(`Worker ${number}: ${event.message}`)
+      // That changes nothing once it was ready.
+      giveUp(error)
+      if (this.remotes.get(number) === remote) this.fail(error, number)
     }
     worker.onmessage = ({ data }: MessageEvent<FromWorker>) => {
-      if ("ready" in data) settle()
+      if ("ready" in data) settle(true)
+      else if ("otherLocks" in data) settle(false)
       else if ("compiled" in data) this.share(data.compiled, number)
       else this.receive(data)
     }
-    this.send(remote, { setup: { memory: this.memory, at: this.at, image: this.image, number, lockName, options: { ...this.options.host, core: this.core }, known: this.compiled, wait: this.wait } })
-    await remote.ready
+    this.kernel.allow(number, birth)
+    this.send(remote, { setup: { memory: this.memory, at: this.at, image: this.image, number, lockName, birth, pageLock: pageLock.name, options: this.options.host ?? {}, known: this.compiled, wait: this.wait } })
+    let isReady = false
+    try {
+      isReady = await ready
+      if (isReady) {
+        remote.works = this.remotes.get(number) === remote
+        this.sayRoom()
+        return true
+      }
+      await excuse(pageLock, losses)
+      return this.remotes.get(number) !== remote
+    } finally {
+      if (!isReady) this.drop(remote)
+    }
+  }
+  /** It runs nothing and never will. */
+  private drop(remote: Remote): void {
+    remote.worker.terminate()
+    if (this.remotes.get(remote.number) === remote) this.remotes.delete(remote.number)
   }
   private send({ worker }: Remote, message: ToWorker): void {
     worker.postMessage(message)
   }
   private share(compiled: Compiled, from: number): void {
-    if (this.compiled.some(({ id }) => id === compiled.id)) return
-    this.compiled.push(compiled)
+    const at = this.compiled.findIndex(({ id }) => id === compiled.id)
+    // It comes a second time when it has forked, with what others need to go on with a child.
+    if (at >= 0 && (this.compiled[at]!.companion || !compiled.companion)) return
+    this.compiled.splice(at < 0 ? this.compiled.length : at, 1, compiled)
     for (const remote of this.remotes.values()) {
       if (remote.number === from) continue
       this.send(remote, { compiled })
@@ -175,38 +260,83 @@ export class System {
     const remote = this.remotes.get(number)!
     const { worker, lockName } = remote
     this.remotes.delete(number)
+    this.sayRoom()
     this.fail(new Error(`Worker ${number} was ended`), number)
     this.burying.add(number)
-    remote.settle()
-    try {
-      if (mark) return await this.undertaker.condemn({ worker, number, gone: takeForGood(lockName) })
-      worker.terminate()
-      return await this.undertaker.find({ number, gone: takeForGood(lockName) })
-    } finally {
-      this.burying.delete(number)
-    }
+    remote.settle(true)
+    // A Worker looks at this once it has its lock. So whoever finds the lock free from here on has the proof: the Worker
+    // is gone, or it never began and won't.
+    this.kernel.allow(number, NO_BIRTH)
+    if (!mark) worker.terminate()
+    const target = { worker, number, gone: whenReleased(this.locks, lockName) }
+    const burial = await (mark ? this.undertaker.condemn(target) : this.undertaker.find(target))
+    // Not when something failed: then nobody knows what the Worker still does, and its number stays out of use.
+    this.burying.delete(number)
+    this.startMissing()
+    return burial
   }
   private freeNumber(): number {
     let number = 1
     while (this.remotes.has(number) || this.burying.has(number)) number++
     return number
   }
-  /** Start another Worker whenever one was missing. */
+  /** Start Workers when processes wait for one, and end those that have had nothing to do for long. */
   private async watch(): Promise<void> {
     const { words } = this.kernel
-    let seen = 0
     while (!this.stopped) {
       const now = Atomics.load(words, G.Demand)
-      if (now !== seen && this.remotes.size + this.burying.size < this.limit) {
-        const number = this.freeNumber()
-        await this.start(number)
-        // It was ended before it could take anything, so somebody still needs one.
-        if (!this.remotes.has(number)) continue
-      }
-      seen = now
-      const waiting = Atomics.waitAsync(words, G.Demand, now)
+      // Also when nobody has asked: there may have been no room when somebody did.
+      this.startMissing()
+      this.endResting()
+      const waiting = Atomics.waitAsync(words, G.Demand, now, LOOK_MS)
+      // WebKit loses some wake-ups.
       if (waiting.async) await Promise.race([waiting.value, new Promise((resolve) => setTimeout(resolve, LOOK_MS))])
     }
+  }
+  /** One for each process in the queue. All start at the same time. */
+  private startMissing(): void {
+    if (this.isFull || this.stopped) return
+    const free = this.limit - this.remotes.size - this.burying.size
+    const missing = Math.min(free, this.kernel.queued - this.starting)
+    for (let i = 0; i < missing; i++) void this.startOne()
+  }
+  private async startOne(): Promise<void> {
+    const number = this.freeNumber()
+    this.starting++
+    try {
+      await this.start(number)
+    } catch (error) {
+      // The programs share the Workers that there are.
+      this.isFull = true
+      this.sayRoom()
+      if (!(error instanceof NeedsReload)) throw error
+      this.options.onNeedsReload?.(error)
+    } finally {
+      this.starting--
+    }
+    // It was ended before it could take anything, so somebody still needs one.
+    if (!this.remotes.has(number)) this.startMissing()
+  }
+  private endResting(): void {
+    if (this.wait === Wait.PARK) return
+    const now = performance.now()
+    for (const remote of this.remotes.values()) {
+      if (remote.number === HOME || !remote.works || this.isAsked(remote.number)) continue
+      const stamp = this.kernel.restingSince(remote.number)
+      if (stamp !== remote.rest.stamp) remote.rest = { stamp, since: now }
+      else if (stamp !== NONE && now - remote.rest.since >= (this.options.restMs ?? REST_MS)) void this.endIfResting(remote)
+    }
+  }
+  /** The page waits for an answer from it. */
+  private isAsked(number: number): boolean {
+    return Array.from(this.waiting.values()).some((waiting) => waiting.number === number)
+  }
+  private async endIfResting(remote: Remote): Promise<void> {
+    const { number, rest } = remote
+    remote.rest = NEVER_RESTED
+    if (!(await this.kernel.mutex.takeAsync(LOOK_MS))) return
+    if (this.remotes.get(number) !== remote) return this.kernel.mutex.drop()
+    if (this.kernel.retire(number, rest.stamp)) await this.kill(number)
   }
 
   // Calls to a Worker
@@ -249,6 +379,7 @@ export class System {
     this.kernel.dismissAll()
     for (const { worker } of this.remotes.values()) worker.terminate()
     this.disk?.terminate()
+    this.pageLock.release()
   }
   diskNumbers(): Record<string, number> {
     const w = this.files.w
@@ -256,30 +387,53 @@ export class System {
   }
 }
 
-async function startDisk(setup: DiskSetup): Promise<Worker> {
+/** Mounts the volume, or makes an empty file system in memory. Before that nobody may use the store. */
+async function openFiles(memory: WebAssembly.Memory, at: Layout, options: SystemOptions, pageLock: KeptLock): Promise<Worker | undefined> {
+  const { volume, checkpointAt, diskNapMs = DISK_NAP_MS } = options
+  if (!volume) {
+    SharedStore.format(bufferOf(memory), at, false)
+    return undefined
+  }
+  const setup: DiskSetup = { memory, at, name: volume, pageLock: pageLock.name, checkpointAt, napMs: diskNapMs }
+  if (options.startDisk) return options.startDisk(setup)
+  let disk: Worker | undefined
+  while (!disk) disk = await startDisk(setup, pageLock)
+  return disk
+}
+/** Undefined when it has to be tried again, because this page had just lost its lock. */
+async function startDisk(setup: DiskSetup, pageLock: KeptLock): Promise<Worker | undefined> {
+  const { losses } = pageLock
   const worker = new Worker("/disk-worker.js", { type: "module" })
-  await new Promise<void>((resolve, reject) => {
-    worker.onmessage = ({ data: { error } }: MessageEvent<{ error?: string }>) => {
-      if (error === undefined) return resolve()
-      // Its Web Lock is free only when it is gone, and that is what everybody is told by.
-      worker.terminate()
-      console.error("disk Worker:", error)
-      reject(new Error(error))
-    }
+  const answer = await new Promise<FromDisk>((resolve, reject) => {
+    worker.onmessage = ({ data }: MessageEvent<FromDisk>) => resolve(data)
     worker.onerror = (event) => reject(new Error(event.message))
     worker.postMessage(setup)
   })
-  return worker
+  if ("ready" in answer) {
+    // Its Web Lock is free only when it is gone, and that is what everybody is told by.
+    worker.onmessage = ({ data }: MessageEvent<FromDisk>) => {
+      if (!("error" in data)) return
+      worker.terminate()
+      console.error("disk Worker:", data.error)
+    }
+    return worker
+  }
+  worker.terminate()
+  if ("error" in answer) throw new Error(answer.error)
+  await excuse(pageLock, losses)
+  return undefined
 }
 
 let system: System | undefined
+let locks: SuspendableLocks | undefined
 let printed = ""
 const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async boot(options: SystemOptions = {}) {
     await system?.stop()
     system = undefined
     const started = performance.now()
-    system = await System.boot({ guests: GUEST_NAMES, ...options })
+    locks = new SuspendableLocks()
+    system = await System.boot({ guests: GUEST_NAMES, locks, onNeedsReload: ({ message }) => console.error(message), ...options })
     return performance.now() - started
   },
   async disk() {
@@ -293,6 +447,19 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   async start(number: number) {
     return system!.start(number)
+  },
+  /** Whether the page would notice that this Worker lives: its lock must be refused to the page. */
+  async seesAlive(number: number) {
+    return navigator.locks.request(system!.remotes.get(number)!.lockName, { ifAvailable: true }, (lock) => lock === null)
+  },
+  /** End a Worker, and suspend the page while it waits for proof. */
+  async killSuspended(number: number, mark: boolean) {
+    const kill = system!.kill(number, mark)
+    locks!.suspend()
+    return kill
+  },
+  async suspend() {
+    locks!.suspend()
   },
   /** What the Workers found in kept instances, with the option `checked`, and how many they kept. */
   async leftovers() {

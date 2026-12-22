@@ -12,7 +12,7 @@ function setup() {
   const at = storeLayout()
   const memory = newMemory(at)
   const [busy, idle] = [BUSY, IDLE].map((worker) => new Kernel(memory, at, worker)) as [Kernel, Kernel]
-  for (const kernel of [busy, idle]) kernel.addModule(MODULE)
+  for (const kernel of [busy, idle]) kernel.addModule(MODULE, Job.Exec)
   const shell = busy.createHost(BUSY)
   const send = (): number => {
     const slot = busy.fork(shell)

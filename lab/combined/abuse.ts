@@ -4,6 +4,7 @@ import { type Engine, openLab } from "./browsers.ts"
 const [engine = "chromium", ...wanted] = process.argv.slice(2) as [Engine, ...string[]]
 const WAYS = {
   one: { host: { spread: "none" } },
+  usual: {},
   busy: { workers: 4, warm: 4, host: { spread: "busy" } },
   /** As `busy`, but a busy program goes on to the end of its slice. */
   "busy-whole": { workers: 4, warm: 4, host: { spread: "busy", wakeSliceMs: 4 } },
@@ -15,7 +16,7 @@ interface Abused {
   readonly interrupts: Readonly<Record<string, { exit: { code: number; signal: number }; out: string; ms: number }>>
 }
 interface Neighbour { readonly guest: string; readonly runsMs: readonly number[]; readonly timerLateMs: number }
-const lab = await openLab(engine, true)
+const lab = await openLab(engine, { whole: true })
 let bad = 0
 const at = (sorted: readonly number[], share: number): string => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * share))]!.toFixed(2)
 

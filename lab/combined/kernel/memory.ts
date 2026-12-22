@@ -3,28 +3,22 @@
  * of fixed size, so that a Wasm module can work on it as well. TypeScript uses its buffer like any other.
  */
 import { LAB_SIZES, type Layout, layoutOf } from "../../files/src/shared/layout.ts"
-import { AREAS_BYTES } from "../../core-rust/area.ts"
 import { KERNEL_BYTES, WORD_BYTES } from "./layout.ts"
 
 const WASM_PAGE = 65536
-/** Where each Worker's Rust module has room for itself. */
-export const AREAS_START = KERNEL_BYTES
-const STORE_START = AREAS_START + AREAS_BYTES
 /** Where the store's words begin. A constant, so that code for both tables can use fixed addresses. */
-export const STORE_BASE = STORE_START / WORD_BYTES
+export const STORE_BASE = KERNEL_BYTES / WORD_BYTES
 
 /** Only the number of cached pages may differ, and it moves nothing but `page`. */
 export function storeLayout(pages = LAB_SIZES.pages): Layout {
   return layoutOf({ ...LAB_SIZES, pages }, STORE_BASE)
 }
+const pagesOf = (at: Layout): number => Math.ceil((KERNEL_BYTES + at.bytes) / WASM_PAGE)
 export function newMemory(at: Layout): WebAssembly.Memory {
-  const pages = Math.ceil((STORE_START + at.bytes) / WASM_PAGE)
+  const pages = pagesOf(at)
   return new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
 }
-/** The same tables without a Wasm memory around them, to compare. Only TypeScript can use it. */
-export function plainMemory(at: Layout): WebAssembly.Memory {
-  const bytes = Math.ceil((STORE_START + at.bytes) / WASM_PAGE) * WASM_PAGE
-  return { buffer: new SharedArrayBuffer(bytes) } as unknown as WebAssembly.Memory
-}
+/** The same without a Wasm memory, of which an engine has only few fast ones. */
+export const plainMemory = (at: Layout): { readonly buffer: SharedArrayBuffer } => ({ buffer: new SharedArrayBuffer(pagesOf(at) * WASM_PAGE) })
 /** The type that `lib.dom` gives a memory's buffer does not say that it is shared. */
 export const bufferOf = (memory: WebAssembly.Memory): SharedArrayBuffer => memory.buffer as unknown as SharedArrayBuffer

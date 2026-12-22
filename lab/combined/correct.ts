@@ -3,6 +3,7 @@ import { type Engine, openLab } from "./browsers.ts"
 import { EXEC_CASES } from "./exec-cases.ts"
 import { FILE_CASES } from "./file-cases.ts"
 import { PROC_CASES } from "./proc-cases.ts"
+import { STARTER_CASES } from "./starter-cases.ts"
 import { VFORK_CASES } from "./vfork-cases.ts"
 import type { SlotCounts } from "./slots.ts"
 
@@ -16,6 +17,9 @@ const WAYS = {
   "busy-checked": { ...FOUR, host: { spread: "busy", checked: true } },
   "one-opfs": { volume: "check1", host: { spread: "none" } },
   busy: { ...FOUR, host: { spread: "busy" } },
+  /** What a page gets when it asks for nothing: one Worker, and others when programs compute side by side. */
+  usual: {},
+  "usual-opfs": { volume: "check4", host: { checked: true } },
   "stages-opfs": { ...FOUR, volume: "check2", host: { spread: "stages" } },
   park: { workers: 24, warm: 6, wait: "park", host: { spread: "none" } },
   "park-opfs": { workers: 24, warm: 6, wait: "park", volume: "check3", host: { spread: "stages" } },
@@ -28,7 +32,7 @@ async function check(way: string, options: object): Promise<void> {
   await lab.reload()
   const bootMs = await lab.call<number>("boot", options)
   const scripts = await lab.call<Checked>("check")
-  const files = await lab.call<Checked>("check", FILE_CASES.concat(PROC_CASES, EXEC_CASES, VFORK_CASES))
+  const files = await lab.call<Checked>("check", FILE_CASES.concat(PROC_CASES, EXEC_CASES, VFORK_CASES, STARTER_CASES))
   const audit = await lab.call<string[]>("pageAudit")
   const { batches } = await lab.call<{ batches: number[] }>("loop", "clear", 100, 5)
   const left = way.startsWith("park") ? undefined : await lab.call<SlotCounts>("leftovers")

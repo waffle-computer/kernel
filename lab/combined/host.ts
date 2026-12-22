@@ -8,18 +8,14 @@ import { clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { EACCES, EAGAIN, ELOOP, ENOEXEC, FT_FILE, SignalMode } from "../abi/wire.ts"
 import { FileType, newStat, ROOT_INO } from "../files/src/store.ts"
-import { checkedOf, coreOf, type Mishap } from "../core-rust/checked.ts"
-import type { CoreModules } from "../core-rust/core.ts"
 import { CombinedCalls, type Lifecycle } from "./calls.ts"
-import { arm, disarm } from "./core/checked.ts"
 import type { Caller, FiveCalls } from "./core/five.ts"
-import { Repeater } from "./core/repeat.ts"
 import { versionOf } from "./core/version.ts"
 import type { Files } from "./files.ts"
 import { type JobRequest, Kernel, MaskChange } from "./kernel/kernel.ts"
-import { exited, F, FileKind, Job, MAX_SIGNAL, NONE, P, Signal, signaled, wasSignaled } from "./kernel/layout.ts"
+import { exited, F, FD_PREOPEN, FileKind, Job, MAX_FDS, MAX_SIGNAL, NONE, P, Signal, signaled, wasSignaled } from "./kernel/layout.ts"
 import {
-  adopt, type Compiled, compile, compileNow, engine, forget, type Image, instantiate, isCaptured, makeForkable, makePlace, makeRoom, PAGE, Program, restore, rewind, save, type Snapshot, type Synthesize,
+  adopt, type Compiled, engine, forget, type Image, instantiate, isCaptured, makeForkable, makePlace, makeRoom, PAGE, Program, restore, rewind, save, type Snapshot,
 } from "./program.ts"
 import { type SlotLimits, Slots } from "./slots.ts"
 import type { SystemImage } from "./system-image.ts"
@@ -47,9 +43,9 @@ export enum Wait {
 export enum Spread {
   /** Never. */
   NONE = "none",
-  /** When something else here has used up its turn and wants to go on. */
+  /** When something else here has used up its turn and wants to go on. If no Worker is free, it waits for one that the page adds. */
   CROWDED = "crowded",
-  /** Also when it is part of a background job. */
+  /** Also when it is part of a background job and a Worker is free. */
   BUSY = "busy",
   /** And for every stage of a pipeline. */
   STAGES = "stages",
@@ -69,18 +65,16 @@ export interface HostOptions {
   readonly checked?: boolean
   /** Which version of the calls in `core/`. */
   readonly five?: string
-  /** The five calls as a Wasm module. Without it all calls are TypeScript. */
-  readonly core?: CoreModules
-  /** The bytes of `core/repeat.wat`, as base64: a measurement makes the calls of programs several times over. */
-  readonly repeat?: string
   readonly trace?: (line: string) => void
   readonly diagnostic?: (text: string) => void
   /** Tell the other Workers about a program that this one compiled. */
   readonly share?: (compiled: Compiled) => void
   /** Ask for a call after a turn of the event loop. Bun handles many port messages in one turn, so it needs another way. */
   readonly askTurn?: (turn: () => void) => void
-  /** The tool that makes what a program needs to fork. Loaded with the first program that is compiled here. */
-  readonly synthesizer: () => Promise<Synthesize>
+  /** Make a program ready to run. `checked` adds what the comparison of kept instances needs. */
+  readonly compile: (id: number, source: Uint8Array<ArrayBuffer>, checked: boolean | undefined) => Promise<Compiled>
+  /** Make the module that its forked processes go on in. Asked for when it first forks. */
+  readonly companion: (source: Uint8Array<ArrayBuffer>, module: WebAssembly.Module) => Promise<WebAssembly.Module>
 }
 export interface Counters {
   forks: number
@@ -92,6 +86,9 @@ export interface Counters {
   sent: number
   moved: number
   taken: number
+  /** From when those were sent until they began here: all together, and the longest, in milliseconds. */
+  takenMs: number
+  takenMostMs: number
   /** How often the engine had no room for a memory. */
   starved: number
 }
@@ -106,10 +103,9 @@ export function environment(env: Readonly<Record<string, string>>): readonly str
 }
 
 export abstract class Host implements Lifecycle {
-  readonly counters: Counters = { forks: 0, splits: 0, execs: 0, suspends: 0, turns: 0, sent: 0, moved: 0, taken: 0, starved: 0 }
+  readonly counters: Counters = { forks: 0, splits: 0, execs: 0, suspends: 0, turns: 0, sent: 0, moved: 0, taken: 0, takenMs: 0, takenMostMs: 0, starved: 0 }
   readonly calls: CombinedCalls
   private readonly five: (caller: Caller) => FiveCalls
-  readonly repeater: Repeater | undefined
   readonly slots: Slots
   readonly meteredCalls: number
   protected readonly tasks = new Map<number, Task>()
@@ -126,27 +122,17 @@ export abstract class Host implements Lifecycle {
     kernel.onStarving = () => this.slots.makeRoom()
     engine.doing = (what) => kernel.doing(what)
     const calls = new CombinedCalls(kernel, files, image, this)
-    if (options.core) calls.core = coreOf(options.core, kernel.worker)
     this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls
     this.five = versionOf(options.five).start(this.calls)
-    this.repeater = options.repeat ? new Repeater(Uint8Array.from(atob(options.repeat), (char) => char.charCodeAt(0))) : undefined
-  }
-
-  /** Let this Worker meet a mishap at a later step of one of the five calls, in a version for tests. */
-  arm(steps: number, mishap: Mishap): void {
-    if (this.calls.core) checkedOf(this.calls.core)?.arm(steps, mishap)
-    else arm(this.kernel.words, this.kernel.worker, steps, mishap)
-  }
-  disarm(): void {
-    checkedOf(this.calls.core)?.disarm()
-    disarm()
   }
 
   abstract tick(p: Task): number
   /** Run `image` until it ends, forks, execs or waits, and whatever comes after it. */
   protected abstract enter(image: Image): void
-  /** Whether another program here could go on now. */
-  protected abstract get crowded(): boolean
+  /** Whether another program than `p` computes here and wants to go on. */
+  protected abstract isCrowded(p: Task): boolean
+  /** No Worker was free for a process that was to go to another one. */
+  protected abstract missed(): void
 
   // Programs
 
@@ -154,6 +140,7 @@ export abstract class Host implements Lifecycle {
   learn(compiled: Compiled): void {
     const program = this.programOf(compiled.id, 0)
     if (!program.module) this.ready(program, compiled)
+    else if (compiled.companion) this.canFork(program, compiled.companion)
   }
   private programOf(id: number, version: number, name = ""): Program {
     const key = version ? `${name}:${version}` : String(id)
@@ -163,7 +150,8 @@ export abstract class Host implements Lifecycle {
   }
   private ready(program: Program, compiled: Compiled): void {
     adopt(program, compiled)
-    if (program.id !== NONE) this.kernel.addModule(program.id)
+    if (program.id !== NONE) this.kernel.addModule(program.id, Job.Exec)
+    if (compiled.companion) this.canFork(program, compiled.companion)
     this.wakeWaiting(program)
   }
   private wakeWaiting(program: Program): void {
@@ -193,24 +181,17 @@ export abstract class Host implements Lifecycle {
     if (program.loading) return
     program.loading = true
     const source = bytes.slice()
-    this.options.synthesizer().then((synthesize) => compile(program.id, source, synthesize, this.options.checked)).then((compiled) => this.compiled(program, compiled)).catch((error: unknown) => {
+    this.options.compile(program.id, source, this.options.checked).then((compiled) => this.compiled(program, compiled, source)).catch((error: unknown) => {
       this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
       program.failed = true
       this.wakeWaiting(program)
     })
   }
-  private compiled(program: Program, compiled: Compiled): void {
+  protected compiled(program: Program, compiled: Compiled, source: Uint8Array<ArrayBuffer>): void {
     if (program.module) return
     this.ready(program, compiled)
     if (program.id !== NONE) this.options.share?.(compiled)
-  }
-  protected loadNow(program: Program, bytes: Uint8Array, synthesize: Synthesize): void {
-    try {
-      this.compiled(program, compileNow(program.id, bytes.slice(), synthesize, this.options.checked))
-    } catch (error) {
-      this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
-      program.failed = true
-    }
+    else if (compiled.fork) program.source = source
   }
   /** Compile a program of the system image before anybody asks for it. */
   preload(name: string): Promise<void> {
@@ -242,15 +223,12 @@ export abstract class Host implements Lifecycle {
     return this.make(program)
   }
   private make(program: Program): Image {
-    const place = makePlace(program, this.calls, this.five, this.placement)
-    this.repeater?.between(place.imports, place.guest)
-    return instantiate(program, place, this.entrance)
+    return instantiate(program, makePlace(program, this.calls, this.five, this.placement), this.entrance)
   }
   /** Bind an image to a process and make its signal handlers callable. */
   protected occupy(image: Image, p: Task): void {
-    const { seat, beside } = image.place
+    const { seat } = image.place
     seat.proc = p
-    beside?.enter(p.slot)
     p.image = image
     if (seat.dispatch) return
     const dispatch = image.exports.__waffle_signal_dispatch
@@ -260,7 +238,11 @@ export abstract class Host implements Lifecycle {
 
   private made(program: Program): Image {
     this.slots.counts.made++
-    return this.make(program)
+    const image = this.make(program)
+    const { first } = program
+    // It has not run yet, so its memory is what every later run must find.
+    if (first.bytes.length < first.length) program.first = { ...first, bytes: image.place.guest.bytes.slice(first.from, first.from + first.length) }
+    return image
   }
   /** An instance for `program` with room for `pages`, or undefined when the engine has none. */
   protected instance(program: Program, pages = 0): Image | undefined {
@@ -291,7 +273,12 @@ export abstract class Host implements Lifecycle {
       return undefined
     }
     this.occupy(image, p)
+    if (program.asksInherited) p.inherited = this.openIn(p.slot)
     return image
+  }
+  private openIn(slot: number): number[] {
+    const words = Array.from({ length: MAX_FDS }, (_, fd) => this.kernel.fdWord(slot, fd))
+    return words.flatMap((word, fd) => (word && !(word & FD_PREOPEN) ? [fd] : []))
   }
 
   // What a program did when it left its instance
@@ -359,10 +346,53 @@ export abstract class Host implements Lifecycle {
 
   forkReserve(p: Task): number {
     if (this.kernel.isFull) return -EAGAIN
-    makeForkable(p.image!)
+    const image = p.image!
+    const { program } = image
+    const waits = program.companion || program.companionFailed ? 0 : this.awaitCompanion(p, program)
+    if (waits !== 0) return waits
+    if (!program.companion) {
+      // The next fork tries again.
+      program.companionFailed = false
+      return -EAGAIN
+    }
+    makeForkable(image)
     return 0
   }
-  /** The program unwound for `fork`. The child goes on in this instance, and the parent waits for it. */
+  /** `BLOCK` while the program's companion is made, for a host whose programs can suspend. */
+  protected abstract awaitCompanion(p: Task, program: Program): number
+  protected loadCompanion(program: Program): void {
+    if (program.makingCompanion) return
+    program.makingCompanion = true
+    this.options.companion(this.sourceOf(program), program.module!).then(
+      (companion) => this.madeCompanion(program, companion),
+      (error: unknown) => this.noCompanion(program, error),
+    ).finally(() => {
+      program.makingCompanion = false
+      this.wakeWaiting(program)
+    })
+  }
+  protected sourceOf({ id, source }: Program): Uint8Array<ArrayBuffer> {
+    return source ?? this.image.bytesOf(id).slice()
+  }
+  protected madeCompanion(program: Program, companion: WebAssembly.Module): void {
+    if (program.companion) return
+    this.canFork(program, companion)
+    const { id, module, first, again, fork } = program
+    if (id !== NONE) this.options.share?.({ id, module: module!, first, again, fork, companion })
+  }
+  protected noCompanion(program: Program, error: unknown): void {
+    this.options.diagnostic?.(`${program.name} cannot fork: ${String(error)}\n`)
+    program.companionFailed = !program.companion
+  }
+  private canFork(program: Program, companion: WebAssembly.Module): void {
+    program.companion = companion
+    program.source = undefined
+    if (program.id !== NONE) this.kernel.addModule(program.id, Job.Resume)
+  }
+  /**
+   * The program unwound for `fork`. The child goes on in this instance, and the parent waits for it. In a crowded Worker
+   * the child leaves instead, and the parent goes on.
+   */
   protected lend(image: Image): void {
     this.counters.forks++
     const parent = image.place.seat.proc
@@ -375,8 +405,10 @@ export abstract class Host implements Lifecycle {
       forget(saved)
       return
     }
+    const { program } = image
     const child = this.child(parent, slot)
     parent.forkResult = child.pid
+    if (!saved.shared && this.mayQueue(parent, program, Job.Resume) && this.sendCaptured(program, { ...saved, proc: child }, true)) return rewind(image, saved.arena)
     parent.image = undefined
     image.lenders.push(saved)
     this.occupy(image, child)
@@ -460,7 +492,11 @@ export abstract class Host implements Lifecycle {
   /** Whether a program that is about to start should do so in another Worker. */
   private goesAway(p: Task): boolean {
     if (this.spread === Spread.NONE) return false
-    return this.crowded || (this.spread !== Spread.CROWDED && this.kernel.isBackground(p.slot)) || (this.spread === Spread.STAGES && this.isStage(p))
+    return this.isCrowded(p) || (this.spread !== Spread.CROWDED && this.kernel.isBackground(p.slot)) || (this.spread === Spread.STAGES && this.isStage(p))
+  }
+  /** Whether a process that is about to start or was just forked should wait for another Worker instead of sharing this one. */
+  private mayQueue(p: Task, program: Program, kind: Job): boolean {
+    return this.spread !== Spread.NONE && this.isCrowded(p) && this.kernel.isWorthLeaving(program.id, kind)
   }
   /** Its input or output is a pipe that its parent does not have there. */
   private isStage(p: Task): boolean {
@@ -474,48 +510,45 @@ export abstract class Host implements Lifecycle {
     const kind: FileKind = kernel.fileWord(file, F.Kind)
     return kind === FileKind.PipeRead || kind === FileKind.PipeWrite
   }
-  /** Let an idle Worker start the program of `p`. False when there is none. */
-  protected send(p: Task, program: Program, queue = false): boolean {
-    const { kernel } = this
-    if (!queue && !kernel.hasIdleWorker(program.id)) {
-      kernel.demandWorker()
-      return false
-    }
-    const record = pack(p.argv, p.environ)
-    const at = kernel.reserve(p.slot, record.length)
-    if (at === NONE) return false
-    kernel.data(at, record.length).set(record)
-    p.moved = kernel.dispatchJob(p.slot, { kind: Job.Exec, module: program.id, block: at, value: 0, bytes: record.length, arena: 0, from: 0 }, queue)
+  /** Let another Worker start the program of `p`. False when it stays here, which it may not if it `must` go. */
+  protected send(p: Task, program: Program, must = false): boolean {
+    p.moved = this.handOver(p, program, must || this.mayQueue(p, program, Job.Exec), { kind: Job.Exec, value: 0, arena: 0, from: 0 }, pack(p.argv, p.environ))
     if (p.moved) this.counters.sent++
-    else kernel.releaseBlocks(at, record.length)
     return p.moved
   }
-  /** Let an idle Worker go on with a captured process. */
+  /** Let another Worker go on with a captured process. False when none is idle and it may not `queue`. */
   protected sendCaptured(program: Program, snapshot: Snapshot, queue: boolean): boolean {
-    const { kernel } = this
     const { proc: p, bytes, ranges, arena } = snapshot
-    if (!queue && !kernel.hasIdleWorker(program.id)) {
-      kernel.demandWorker()
-      return false
-    }
     const { from, end } = ranges[0]!
-    const length = end - from
-    const at = kernel.reserve(p.slot, length)
-    if (at === NONE) return false
-    kernel.data(at, length).set(bytes.subarray(0, length))
-    const moved = kernel.dispatchJob(p.slot, { kind: Job.Resume, module: program.id, block: at, value: p.forkResult, bytes: length, arena, from }, queue)
-    if (!moved) {
-      kernel.releaseBlocks(at, length)
-      return false
-    }
+    if (!this.handOver(p, program, queue, { kind: Job.Resume, value: p.forkResult, arena, from }, bytes.subarray(0, end - from))) return false
     this.counters.moved++
     this.forgetTask(p)
     forget(snapshot)
     return true
   }
-  /** Take the next process that was sent here. Answers its instance, ready to run. */
-  protected takeJob(): Image | undefined {
-    for (let slot = this.kernel.nextJob(); slot !== NONE; slot = this.kernel.nextJob()) {
+  private handOver(p: Task, { id: module }: Program, queue: boolean, job: Pick<JobRequest, "kind" | "value" | "arena" | "from">, payload: Uint8Array): boolean {
+    const { kernel } = this
+    // Only this Worker has a program from a file.
+    if (module === NONE) return false
+    if (!queue && !kernel.hasIdleWorker(module, job.kind)) {
+      this.missed()
+      return false
+    }
+    const state = packState(p)
+    const bytes = state.length + payload.length
+    const block = kernel.reserve(p.slot, bytes)
+    if (block === NONE) return false
+    const data = kernel.data(block, bytes)
+    data.set(state)
+    data.set(payload, state.length)
+    const moved = kernel.dispatchJob(p.slot, { ...job, module, block, bytes }, queue)
+    if (!moved) kernel.releaseBlocks(block, bytes)
+    if (!moved || kernel.queued > 0) this.missed()
+    return moved
+  }
+  /** Take the next process that was sent here, or one from the queue. Answers its instance, ready to run. */
+  protected takeJob(mayQueue = true): Image | undefined {
+    for (let slot = this.kernel.nextJob(mayQueue); slot !== NONE; slot = this.kernel.nextJob(mayQueue)) {
       const image = this.start(slot, this.kernel.takeJob(slot))
       if (image) return image
       // It could not start. The job had made this Worker busy.
@@ -528,10 +561,14 @@ export abstract class Host implements Lifecycle {
   private start(slot: number, job: JobRequest): Image | undefined {
     const { kernel } = this
     if (job.kind === Job.None) throw new Error(`process ${slot} has no job, so another Worker acts under number ${kernel.worker}`)
-    this.counters.taken++
+    const { counters } = this
+    const waited = kernel.queueTime(slot)
+    counters.taken++
+    counters.takenMs += waited
+    counters.takenMostMs = Math.max(counters.takenMostMs, waited)
     const task = this.adoptTask(slot)
     const program = this.programs.get(String(job.module))!
-    const data = kernel.data(job.block, job.bytes)
+    const data = unpackState(kernel.data(job.block, job.bytes), task)
     if (job.kind === Job.Exec) {
       const [argv, environ] = unpack(data)
       kernel.finishJob(slot)
@@ -540,7 +577,7 @@ export abstract class Host implements Lifecycle {
       task.next = program
       return this.launch(task)
     }
-    const end = job.from + job.bytes
+    const end = job.from + data.length
     const pages = end / PAGE
     const image = this.second(program, pages)
     if (!image) {
@@ -624,6 +661,22 @@ export abstract class Host implements Lifecycle {
   }
 }
 
+/** What a process has in its Worker beside its memory: its alarm, its limits, and before them how many bytes that is. */
+function packState({ alarm, alarmEvery, limits }: Task): Uint8Array {
+  const rows = Array.from(limits, ([which, [soft, hard]]) => [which, soft, hard]).flat()
+  const numbers = new Float64Array([0, alarm + performance.timeOrigin, alarmEvery].concat(rows))
+  numbers[0] = numbers.byteLength
+  return new Uint8Array(numbers.buffer)
+}
+/** Gives it to the process here, and answers the bytes after it. */
+function unpackState(data: Uint8Array, p: Task): Uint8Array {
+  const length = new Float64Array(data.slice(0, Float64Array.BYTES_PER_ELEMENT).buffer)[0]!
+  const [, alarm, every, ...rows] = new Float64Array(data.slice(0, length).buffer) as unknown as [number, number, number, ...number[]]
+  p.alarm = alarm - performance.timeOrigin
+  p.alarmEvery = every
+  for (let at = 0; at < rows.length; at += 3) p.limits.set(rows[at]!, [rows[at + 1]!, rows[at + 2]!])
+  return data.subarray(length)
+}
 /** Argument and environment strings for another Worker: two counts, two lengths, then the bytes. */
 function pack(argv: StringBlock, environ: StringBlock): Uint8Array {
   const head = new Int32Array([argv.count, argv.bytes.length, environ.count, environ.bytes.length])

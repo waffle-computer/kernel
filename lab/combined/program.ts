@@ -1,14 +1,12 @@
 import type { GuestImport } from "../abi/imports.ts"
 import { type Entrance, NO_DEADLINE, type Placement, type Seat } from "../abi/placement.ts"
 import { Guest } from "../abi/wire.ts"
-import type { Beside } from "../core-rust/core.ts"
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
-import { extractRewindMap, lazyOrdinalsOf } from "../../packages/waffle/interrupt/rewind-map.ts"
 import type { CombinedCalls } from "./calls.ts"
 import type { Caller, FiveCalls } from "./core/five.ts"
 import { makeGuestImports } from "./imports.ts"
 import { Doing } from "./kernel/layout.ts"
-import { type FirstMemory, MEMORY, prepare, prepareCompanion, RESET, SIZE_CALLS, SizeCall } from "./prepare.ts"
+import { type FirstMemory, RESET, SIZE_CALLS, SizeCall } from "./first-memory.ts"
 import type { Task } from "./task.ts"
 
 const abi = ContinuationAbi.exports
@@ -35,9 +33,8 @@ export interface Exports {
   readonly __wafflify_copies?: WebAssembly.Table
 }
 
-/** What a fork needs beside the program itself. */
-interface ForkParts {
-  readonly companion: WebAssembly.Module
+/** Where a program keeps what a fork needs to know. The copies of its functions come later, as `Program.companion`. */
+export interface ForkParts {
   readonly ordinals: readonly number[]
   /** Slots of the `__wafflify_get_i32` and `__wafflify_set_i32` accessors. */
   readonly stackPointer: number
@@ -50,8 +47,6 @@ export interface Place {
   readonly seat: Seat<Task>
   readonly guest: Guest
   readonly imports: WebAssembly.Imports
-  /** The kernel's Wasm calls for this instance. */
-  readonly beside: Beside | undefined
 }
 
 /** A compiled program. */
@@ -59,7 +54,14 @@ export class Program {
   module: WebAssembly.Module | undefined
   wanted: readonly GuestImport[] = []
   fork: ForkParts | undefined
-  first: FirstMemory = { pages: 0, limit: 0, from: 0, bytes: new Uint8Array(0) }
+  /** The copies of its functions that a forked process goes on in. Made when it first forks. */
+  companion: WebAssembly.Module | undefined
+  /** The file it was compiled from, when no system image has it and it can fork. */
+  source: Uint8Array<ArrayBuffer> | undefined
+  makingCompanion = false
+  /** The last try to make the companion failed, and nobody was told yet. */
+  companionFailed = false
+  first: FirstMemory = { pages: 0, from: 0, bytes: new Uint8Array(0), length: 0 }
   /** Whether an instance can run it more than once. */
   again = false
   failed = false
@@ -68,6 +70,8 @@ export class Program {
   stackTop = 0
   /** Processes that wait until it is compiled. */
   readonly waiting: number[] = []
+  /** It asks which descriptors it began with. */
+  asksInherited = false
   /** `id` is its number in the system image, or `NONE` for a file that a user made. */
   constructor(readonly name: string, readonly id: number) {}
 }
@@ -109,8 +113,6 @@ export interface Image {
 /** Notes which engine call this Worker is in, because WebKit does not always come back from them. */
 export const engine: { doing: (what: Doing) => Doing } = { doing: () => Doing.Other }
 
-export type Synthesize = (source: Uint8Array) => Uint8Array
-
 /** A compiled program as one Worker sends it to the others. */
 export interface Compiled {
   readonly id: number
@@ -118,64 +120,34 @@ export interface Compiled {
   readonly first: FirstMemory
   readonly again: boolean
   readonly fork: ForkParts | undefined
+  /** Only once a process of it has forked. */
+  readonly companion?: WebAssembly.Module
 }
-const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
-  WebAssembly.Module.imports(module).filter(({ kind }) => kind === "function").map(({ module: space, name }) => ({ module: space, name }))
+export const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
+  WebAssembly.Module.imports(module).map(({ module: space, name }) => ({ module: space, name }))
 
 export function adopt(program: Program, { module, first, again, fork }: Compiled): void {
   program.wanted = wantedBy(module)
+  program.asksInherited = program.wanted.some(({ name }) => name === "inherited_fd")
   program.first = first
   program.again = again
   program.fork = fork
   program.module = module
 }
 
-export async function compile(id: number, source: Uint8Array<ArrayBuffer>, synthesize: Synthesize, checked = false): Promise<Compiled> {
-  const { bytes, first, again } = prepare(source, checked)
-  const module = await WebAssembly.compile(bytes)
-  const parts = forkPartsOf(module, source, synthesize)
-  const fork = parts && { ...parts.known, companion: await WebAssembly.compile(parts.companion) }
-  return { id, module, first, again, fork }
-}
-/** The same without a turn of the event loop, for a Worker whose programs do not suspend. */
-export function compileNow(id: number, source: Uint8Array<ArrayBuffer>, synthesize: Synthesize, checked = false): Compiled {
-  const { bytes, first, again } = prepare(source, checked)
-  const module = new WebAssembly.Module(bytes)
-  const parts = forkPartsOf(module, source, synthesize)
-  return { id, module, first, again, fork: parts && { ...parts.known, companion: new WebAssembly.Module(parts.companion) } }
-}
-function forkPartsOf(module: WebAssembly.Module, source: Uint8Array<ArrayBuffer>, synthesize: Synthesize): { companion: Uint8Array<ArrayBuffer>; known: Omit<ForkParts, "companion"> } | undefined {
-  if (!wantedBy(module).some(({ name }) => name === ContinuationAbi.imports.fork_reserve)) return undefined
-  const map = extractRewindMap(source)
-  const ordinals = lazyOrdinalsOf(map)
-  const companion = prepareCompanion(synthesize(source))
-  const { getGlobals, setGlobals } = map.accessors[0]!
-  return { companion, known: {
-    ordinals,
-    stackPointer: getGlobals.indexOf(map.savedGlobals[0]!.index),
-    started: getGlobals.indexOf(map.startedGlobal!),
-    setMode: setGlobals.indexOf(map.modeGlobal!),
-  } }
-}
-
-/** Throws a `RangeError` when the engine has no room for its memory. */
 export function makePlace(program: Program, calls: CombinedCalls, five: (caller: Caller) => FiveCalls, placement: Placement<Task>): Place {
   const seat: Seat<Task> = { proc: undefined as unknown as Task, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0 }
   const guest = new Guest()
-  const { pages, limit } = program.first
-  const memory = new WebAssembly.Memory(limit > 0 ? { initial: pages, maximum: limit } : { initial: pages })
-  guest.bind(memory)
-  const imports = makeGuestImports(program.wanted, seat, guest, calls, five({ seat, guest }), placement)
-  const beside = calls.core?.beside(memory, imports, placement.turns?.(seat))
-  imports[MEMORY.MODULE] = { [MEMORY.NAME]: memory }
-  return { seat, guest, imports, beside }
+  return { seat, guest, imports: makeGuestImports(program.wanted, seat, guest, calls, five({ seat, guest }), placement) }
 }
 
+/** Throws a `RangeError` when the engine has no room for its memory. */
 export function instantiate(program: Program, place: Place, entrance: Entrance | undefined): Image {
   engine.doing(Doing.NewInstance)
   const instance = new WebAssembly.Instance(program.module!, place.imports)
   engine.doing(Doing.Other)
   const exports = instance.exports as unknown as Exports
+  place.guest.bind(exports.memory)
   if (program.fork) program.stackTop ||= exports.__wafflify_get_i32!(program.fork.stackPointer) >>> 0
   return { program, place, exports, start: entrance ? entrance.start(exports._start) : exports._start, lenders: [], forkable: false, resetCopies: undefined, spoiled: false, used: false }
 }
@@ -183,12 +155,12 @@ export function instantiate(program: Program, place: Place, entrance: Entrance |
 /** Fork copies of a program's functions live in a second module, made only when it first forks. */
 export function makeForkable(image: Image): void {
   if (image.forkable) return
-  const { companion, ordinals } = image.program.fork!
+  const { companion, fork } = image.program
   const main = image.exports as unknown as Record<string, WebAssembly.ImportValue>
   const own: Record<string, WebAssembly.ImportValue> = {}
   for (const name in main) if (name.startsWith(COMPANION.reserved_export_prefix)) own[name] = main[name]!
   engine.doing(Doing.NewCompanion)
-  const copies = new WebAssembly.Instance(companion, {
+  const copies = new WebAssembly.Instance(companion!, {
     env: { memory: image.exports.memory },
     runtime_proc: { __waffle_fatal: (image.place.imports.runtime_proc as Record<string, WebAssembly.ImportValue>).__waffle_fatal! },
     [COMPANION.main_module]: own,
@@ -198,7 +170,7 @@ export function makeForkable(image: Image): void {
   calls.set(SizeCall.SIZE, image.exports.__waffle_size)
   calls.set(SizeCall.GROW, image.exports.__waffle_grow)
   const table = image.exports.__wafflify_copies!
-  for (const ordinal of ordinals) table.set(ordinal, copies[`${COMPANION.copy_export_prefix}${ordinal}`])
+  for (const ordinal of fork!.ordinals) table.set(ordinal, copies[`${COMPANION.copy_export_prefix}${ordinal}`])
   image.resetCopies = copies[RESET] as () => void
   image.forkable = true
 }

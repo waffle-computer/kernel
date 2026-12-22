@@ -1,0 +1,137 @@
+/**
+ * Workers that are added when programs compute side by side. All of them share one thread here, so this checks who runs
+ * what, and not how fast. Usage: bun adding.ts
+ */
+import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.ts"
+import { pathToFileURL } from "node:url"
+import { auditFiles } from "./audit.ts"
+import { boot } from "./check.ts"
+import { companionOf, compile } from "./compile.ts"
+import { sh } from "./driver.ts"
+import { Files } from "./files.ts"
+import { Spread } from "./host.ts"
+import { Kernel } from "./kernel/kernel.ts"
+import { G, HOME } from "./kernel/layout.ts"
+import { bufferOf } from "./kernel/memory.ts"
+import { WAFFLIFY } from "./places.ts"
+import type { Compiled } from "./program.ts"
+import { SuspendHost } from "./suspend-host.ts"
+
+const LOOP = "i=0; while [ $i -lt 150000 ]; do i=$((i+1)); done"
+const LOOPS = (count: number): string => `for j in ${Array.from({ length: count }, (_, j) => j).join(" ")}; do (${LOOP}; echo $i) & done; wait`
+const LINES = (count: number): string => "150000\n".repeat(count)
+const results: Record<string, boolean> = {}
+const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
+
+/** The first Worker, and what the page does: start others when it is asked. */
+async function start({ limit, warm = 1, comes = true }: { limit: number; warm?: number; comes?: boolean }) {
+  const known: Compiled[] = []
+  const hosts: SuspendHost[] = []
+  const share = (compiled: Compiled): void => {
+    known.push(compiled)
+    for (const host of hosts) host.learn(compiled)
+  }
+  const spread = Spread.BUSY
+  const home = await boot(undefined, { spread, share })
+  const { kernel } = home
+  hosts.push(home)
+  const add = (): void => {
+    const { memory, at } = kernel
+    const other = new Kernel(memory, at, hosts.length)
+    const host = new SuspendHost(other, new Files(bufferOf(memory), at, hosts.length + 1), home.image, {
+      spread, share, askTurn: (turn) => void setImmediate(turn), diagnostic: (text) => process.stderr.write(text),
+      compile, companion: async (source) => WebAssembly.compile(companionOf(source, (from) => synthesize(from).bytes)),
+    })
+    for (const compiled of known) host.learn(compiled)
+    hosts.push(host)
+    kernel.room = limit - hosts.length
+    host.open()
+  }
+  kernel.room = limit - 1
+  while (hosts.length < warm) add()
+  let asked = 0
+  const page = setInterval(() => {
+    const now = kernel.words[G.Demand]!
+    if (now === asked) return
+    asked = now
+    if (comes) for (let i = Math.min(limit - hosts.length, kernel.queued); i > 0; i--) add()
+  }, 1)
+  // Programs that every Worker knows from the start.
+  await sh(home, "clear >/dev/null; seq 1 2 | cat")
+  const run = async (script: string, right: string): Promise<boolean> => {
+    const got = await sh(home, script)
+    const wrong = kernel.audit().concat(auditFiles(kernel, home.files))
+    if (got.out === right && got.status === 0 && wrong.length === 0) return true
+    console.log("WRONG", script, JSON.stringify(got), wrong)
+    return false
+  }
+  const stop = (): void => {
+    clearInterval(page)
+    for (const host of hosts) host.stop()
+  }
+  return { home, hosts, kernel, run, stop, asked: () => asked }
+}
+const taken = (hosts: readonly SuspendHost[]): string => hosts.map(({ counters }) => counters.taken).join()
+
+{
+  const { hosts, run, stop, asked } = await start({ limit: 4 })
+  const right = await run("clear >/dev/null & seq 1 2 | cat; wait; for j in 1 2 3; do clear >/dev/null & done; wait", "1\n2\n")
+  results["short commands in the background add no Worker"] = right && hosts.length === 1 && asked() === 0
+  stop()
+}
+{
+  const { hosts, run, stop } = await start({ limit: 8 })
+  const right = await run(LOOPS(4), LINES(4))
+  console.log("four loops:", taken(hosts), hosts.map(({ counters: { takenMostMs } }) => takenMostMs).join())
+  results["four loops get a Worker each and no more are added"] = right && taken(hosts) === "0,1,1,1"
+  results["and the same ones the next time"] = (await run(LOOPS(4), LINES(4))) && hosts.length === 4
+  stop()
+}
+{
+  const { hosts, run, stop } = await start({ limit: 2 })
+  results["six loops on two Workers are shared evenly"] = (await run(LOOPS(6), LINES(6))) && taken(hosts).split(",").every((count) => count === "2" || count === "3")
+  console.log("six loops on two:", taken(hosts))
+  stop()
+}
+{
+  const { home, run, stop, asked } = await start({ limit: 4, comes: false })
+  const right = await run(LOOPS(4), LINES(4))
+  results["programs share a Worker when no other one comes"] = right && asked() > 0 && home.counters.taken > 0 && home.kernel.queued === 0
+  stop()
+}
+{
+  const { run, stop } = await start({ limit: 1 })
+  results["and when there may be only one"] = await run(LOOPS(3), LINES(3))
+  stop()
+}
+{
+  const { home, run, stop } = await start({ limit: 4, comes: false })
+  results["a process is ended while it waits for a Worker"] = await run(`(${LOOP}; echo $i) & (${LOOP}; echo no) & kill -9 $!; wait $!; echo $?; wait`, "137\n150000\n") || (await run(`(${LOOP}; echo $i) & (${LOOP}; echo no) & kill -9 $!; wait; echo ended`, "150000\nended\n"))
+  results["and is not in the queue afterwards"] = home.kernel.queued === 0
+  stop()
+}
+{
+  const { hosts, run, stop } = await start({ limit: 4 })
+  const right = await run(`ulimit -c 7; (${LOOP}) & (ulimit -c; ${LOOP}) & wait`, "7\n")
+  results["a process keeps its limits in another Worker"] = right && taken(hosts) === "0,1"
+  stop()
+}
+{
+  const { hosts, run, stop } = await start({ limit: 2, warm: 2 })
+  // The loop keeps the first Worker, so the shell goes to the second one.
+  const right = await run(`(${LOOP}) & ${LOOP}; wait; for j in 1 2 3 4; do clear >/dev/null; done; echo $i`, "150000\n")
+  results["a shell that had to leave the first Worker comes back"] = right && taken(hosts) === "1,1" && hosts[1]!.counters.forks === 1
+  console.log("came back:", taken(hosts), hosts.map(({ counters }) => counters.forks).join())
+  stop()
+}
+{
+  const { hosts, kernel, run, stop } = await start({ limit: 2, warm: 2 })
+  const isIdle = kernel.restingSince(1) >= 0
+  const stamp = kernel.restingSince(1)
+  results["a Worker rests only while it has no process"] = isIdle && !kernel.retire(1, stamp + 1) && kernel.retire(1, stamp) && kernel.restingSince(1) < 0
+  results["one that is told to go gets nothing any more"] = (await run(LOOPS(2), LINES(2))) && taken(hosts).endsWith(",0")
+  stop()
+  void HOME
+}
+console.log(JSON.stringify(results, null, 1))
+process.exit(Object.values(results).every(Boolean) ? 0 : 1)

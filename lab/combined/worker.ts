@@ -1,20 +1,24 @@
 /// <reference lib="webworker" />
 /** A Worker that runs programs. */
 import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.ts"
-import { checkedOf, type Mishap } from "../core-rust/checked.ts"
 import type { Layout } from "../files/src/shared/layout.ts"
+import { holdLock, isTaken } from "../files/src/shared/web-locks.ts"
 import { CASES } from "../home/cases.ts"
 import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
 import { auditFiles } from "./audit.ts"
-import type { Again } from "./core/repeat.ts"
+import { arm, disarm } from "./core/checked.ts"
+import type { Mishap } from "./core/mishap.ts"
 import { versionOf } from "./core/version.ts"
-import { DASH, ENV, type ExitStatus, type Result, run, sh } from "./driver.ts"
+import { DASH, ENV, type ExitStatus, type Launch, type Result, run, sh } from "./driver.ts"
 import { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
 import { Condemned, Kernel } from "./kernel/kernel.ts"
+import { HOME } from "./kernel/layout.ts"
 import { bufferOf } from "./kernel/memory.ts"
 import { DriverHost, ParkHost } from "./park-host.ts"
-import type { Compiled, Synthesize } from "./program.ts"
+import { companionOf, compile, isPacked, packedOf, type Synthesize } from "./compile.ts"
+import type { Compiled } from "./program.ts"
+import { type Ahead, firstLine } from "./first-line.ts"
 import { idleShells, prompts } from "./prompt.ts"
 import { resetCost } from "./reset-cost.ts"
 import { SuspendHost } from "./suspend-host.ts"
@@ -26,6 +30,10 @@ export interface WorkerSetup {
   readonly image: ImageData
   readonly number: number
   readonly lockName: string
+  /** Which start of this number it is. The page takes it back when it ends the Worker. */
+  readonly birth: number
+  /** A Web Lock that the page has. */
+  readonly pageLock: string
   readonly options: Partial<HostOptions>
   readonly known: readonly Compiled[]
   readonly wait: Wait
@@ -35,11 +43,11 @@ export type ToWorker = { readonly setup: WorkerSetup } | { readonly compiled: Co
 /** To the page. */
 export type FromWorker =
   | { readonly ready: true }
+  /** It has other Web Locks than the page, so the page could not see that it lives. It does nothing. */
+  | { readonly otherLocks: true }
   | { readonly compiled: Compiled }
   | { readonly id: number; readonly value?: unknown; readonly error?: string; readonly text?: string }
 
-/** The Worker that the page starts programs through. Without JSPI it runs none itself. */
-const HOME = 0
 let host: SuspendHost | DriverHost
 let kernel: Kernel
 let files: Files
@@ -53,35 +61,52 @@ async function loadSynthesizer(): Promise<Synthesize> {
   const synthesize = await loadWafflifyCompanion(new URL("/wafflify.wasm", location.origin))
   return (source) => synthesize(source).bytes
 }
+const synthesized = (): Promise<Synthesize> => (synthesizer ??= loadSynthesizer().catch((error: unknown) => {
+  // The next fork asks for it again.
+  synthesizer = undefined
+  throw error
+}))
+/** The module for a program's forked processes comes with it, or is made here. */
+async function companion(source: Uint8Array<ArrayBuffer>, module: WebAssembly.Module): Promise<WebAssembly.Module> {
+  if (isPacked(source)) return WebAssembly.compileStreaming(fetch(`/programs/${packedOf(module).id}.fork.wasm`))
+  return WebAssembly.compile(companionOf(source, await synthesized()))
+}
 
 /** Programs that other Workers compiled while this one was starting. */
 const early: Compiled[] = []
-async function start({ memory, at, image, number, lockName, options, known, wait }: WorkerSetup): Promise<void> {
+/** False when this Worker must not touch the tables. */
+async function start({ memory, at, image, number, lockName, birth, pageLock, options, known, wait }: WorkerSetup): Promise<boolean> {
   // Held for as long as this Worker lives, so that whoever ends it can tell when it is gone.
-  await new Promise<void>((held) => {
-    void navigator.locks.request(lockName, () => new Promise(() => held()))
-  })
+  const [seesPage] = await Promise.all([isTaken(navigator.locks, pageLock), holdLock(navigator.locks, lockName)])
+  if (!seesPage) {
+    post({ otherLocks: true })
+    return false
+  }
   kernel = new Kernel(memory, at, number)
+  // It was ended while it started, and its number may belong to another one.
+  if (!kernel.isAllowed(birth)) return false
   files = new Files(bufferOf(memory), at, number + 1)
   const all: HostOptions = {
     ...options,
-    synthesizer: () => (synthesizer ??= loadSynthesizer()),
+    compile, companion,
     share: (compiled) => post({ compiled }),
     diagnostic: (text) => void (diagnostics += text),
   }
   const programs = new SystemImage(image)
   await versionOf(options.five).load?.()
+  // The first one starts the programs and runs none itself.
   const Parked = number === HOME ? DriverHost : ParkHost
-  host = (wait === Wait.PARK ? new Parked(kernel, files, programs, all, await all.synthesizer()) : new SuspendHost(kernel, files, programs, all)) as typeof host
+  host = (wait === Wait.PARK ? new Parked(kernel, files, programs, all, await synthesized()) : new SuspendHost(kernel, files, programs, all)) as typeof host
   for (const compiled of known.concat(early.splice(0))) host.learn(compiled)
+  return true
 }
 
 /** Run `dash` with these arguments, and show what it prints as it comes. */
-async function stream(id: number, args: readonly string[], cwd: string): Promise<{ status: number; err: string }> {
+async function stream(id: number, args: readonly string[], cwd: string, env: Readonly<Record<string, string>> = {}): Promise<{ status: number; err: string }> {
   const text = new TextDecoder()
   let err = ""
   const exit = await run(host, {
-    argv: [DASH].concat(args), env: ENV, cwd,
+    argv: [DASH].concat(args), env: { ...ENV, ...env }, cwd, atOnce: true,
     stdout: (bytes) => post({ id, text: text.decode(bytes, { stream: true }) }),
     stderr: (bytes) => void (err += new TextDecoder().decode(bytes)),
   })
@@ -94,7 +119,8 @@ export interface LoopTime {
   readonly batches: readonly number[]
 }
 const ops = {
-  sh: (script: string) => sh(host, script),
+  /** `more` can be another shell, directory or environment. */
+  sh: (script: string, more?: Partial<Launch>) => sh(host, script, more),
   preload: (names: readonly string[]) => Promise.all(names.map((name) => host.preload(name))),
   /** Run scripts and compare what they print. Without any, the usual ones. */
   async check(scripts: typeof CASES = CASES) {
@@ -121,18 +147,14 @@ const ops = {
   },
   idleShells: (count: number) => idleShells(host, count),
   prompts: (line: string, count: number, restMs: number) => prompts(host, line, count, restMs),
+  firstLine: (line: string, ahead: Ahead) => firstLine(host, line, ahead),
   abuse: () => abuse(host),
   interrupt: (argv: readonly string[], restMs: number) => interrupt(host, argv, restMs),
   neighbour: (guest: string, runs: number) => neighbour(host, guest, runs),
   grow: (mib: number) => grow(host, mib),
-  put: async (path: string, bytes: Uint8Array) => files.put(path, bytes),
+  put: async (path: string, bytes: Uint8Array, mode?: number) => files.put(path, bytes, mode),
   counters: async () => ({ ...host.counters }),
   counts: async () => kernel.counts(),
-  again: async (again: Again) => host.repeater!.set(again),
-  seen: async () => host.repeater!.take(),
-  taken: async () => checkedOf(host.calls.core)?.taken.value,
-  arm: async (steps: number, mishap: Mishap) => host.arm(steps, mishap),
-  disarm: async () => host.disarm(),
   audit: async () => kernel.auditNow().concat(auditFiles(kernel, files)),
   describe: async () => `${now}\n${host.describe()}${diagnostics}`,
   diagnostics: async () => diagnostics,
@@ -147,12 +169,15 @@ const ops = {
   },
   resetCost: (name: string, batches: number) => resetCost(host, name, batches),
   memories: async () => host.slots.counts,
+  /** A mishap within the next `steps` stores of the calls in `core/`, with the version for that. */
+  arm: async (steps: number, mishap: Mishap) => arm(kernel.words, kernel.worker, steps, mishap),
+  disarm: async () => disarm(),
 }
 export type WorkerOps = typeof ops
 
 async function serve(id: number, op: string, args: readonly unknown[]): Promise<void> {
   try {
-    const value = op === "stream" ? await stream(id, args[0] as string[], args[1] as string) : await (ops[op as keyof WorkerOps] as (...args: unknown[]) => Promise<unknown>)(...args)
+    const value = op === "stream" ? await stream(id, ...(args as [string[], string, Record<string, string>?])) : await (ops[op as keyof WorkerOps] as (...args: unknown[]) => Promise<unknown>)(...args)
     post({ id, value })
   } catch (error) {
     post({ id, error: `${String(error)}\n${(error as Error).stack ?? ""}\n${diagnostics}` })
@@ -160,7 +185,7 @@ async function serve(id: number, op: string, args: readonly unknown[]): Promise<
 }
 onmessage = async ({ data }: MessageEvent<ToWorker>) => {
   if ("setup" in data) {
-    await start(data.setup)
+    if (!(await start(data.setup))) return
     post({ ready: true })
     // A host whose programs park gives the event loop a turn only when it is idle.
     void host.open()
@@ -168,9 +193,12 @@ onmessage = async ({ data }: MessageEvent<ToWorker>) => {
   else if (host) host.learn(data.compiled)
   else early.push(data.compiled)
 }
-/** The page marked this Worker, so it touches nothing any more. Its end follows. */
-const quiet = (event: Event, reason: unknown): void => {
-  if (reason instanceof Condemned) event.preventDefault()
-}
-addEventListener("error", (event) => quiet(event, (event as ErrorEvent).error))
-addEventListener("unhandledrejection", (event) => quiet(event, (event as PromiseRejectionEvent).reason))
+addEventListener("error", (event) => {
+  // The page marked this Worker, so it touches nothing any more. Its end follows.
+  if ((event as ErrorEvent).error instanceof Condemned) event.preventDefault()
+})
+// The page hears of errors but not of these, and would wait for ever for a Worker that failed while it started.
+addEventListener("unhandledrejection", (event) => {
+  event.preventDefault()
+  reportError((event as PromiseRejectionEvent).reason)
+})

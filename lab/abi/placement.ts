@@ -53,20 +53,11 @@ export interface BlockingImport {
   /** The kernel reaches it too, through exports that it calls itself. Nothing can be suspended there. */
   readonly fromHost?: boolean
 }
-/** What code beside a program needs to be metered like its other calls, when it answers calls without JavaScript. */
-export interface Turns {
-  /** Calls that are left. Whoever answers one takes one off, and calls `giveWay` when none is left. */
-  readonly budget: WebAssembly.Global
-  /** Fills the budget again. It may suspend the program. */
-  readonly giveWay: WebAssembly.ImportValue
-}
 /** How a program waits. */
 export interface Placement<P> {
   blocking(seat: Seat<P>, spec: BlockingImport): WebAssembly.ImportValue
   /** Wrap an import that never waits. `signature` has one letter per argument, see `gate.ts`. */
   plain?(seat: Seat<P>, call: WebAssembly.ImportValue, signature: string): WebAssembly.ImportValue
-  /** Where calls are metered, `plain` is made of this. */
-  turns?(seat: Seat<P>): Turns
 }
 
 interface JspiNamespace {
@@ -130,6 +121,8 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
   ): Promise<number> {
     let result = first
     while (result === BLOCK) {
+      // The signal that ended it may have come before the call could note that it waits.
+      if (calls.gone(seat.proc)) throw LEAVE
       if (!calls.deliverable(seat.proc)) await wait(seat.proc)
       if (calls.gone(seat.proc)) throw LEAVE
       if (calls.deliverable(seat.proc) && !repeats(spec.restart, await handlers(seat)))
@@ -141,15 +134,15 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
     if (calls.spent(seat.proc)) await rest(seat.proc)
     return result
   }
-  const giveWay = (seat: Seat<P>): WebAssembly.ImportValue =>
-    new Jspi.Suspending((() => {
-      budget.value = meteredCalls
-      if (calls.tick(seat.proc) === BLOCK) return rest(seat.proc)
-    }) as () => never)
   return {
     ...(meteredCalls > 0 && {
-      plain: (seat: Seat<P>, call: WebAssembly.ImportValue, signature: string) => meter(signature, call, giveWay(seat), budget),
-      turns: (seat: Seat<P>) => ({ budget, giveWay: giveWay(seat) }),
+      plain(seat: Seat<P>, call: WebAssembly.ImportValue, signature: string) {
+        const giveWay = new Jspi.Suspending((() => {
+          budget.value = meteredCalls
+          if (calls.tick(seat.proc) === BLOCK) return rest(seat.proc)
+        }) as () => never)
+        return meter(signature, call, giveWay, budget)
+      },
     }),
     blocking(seat, spec) {
       const { call, quick } = spec
@@ -197,6 +190,8 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
   function finish(seat: Seat<P>, spec: BlockingImport, first: number, a: number, b: number, c: number, d: number): number {
     let result = first
     while (result === BLOCK) {
+      // The signal that ended it may have come before the call could note that it waits.
+      if (calls.gone(seat.proc)) throw LEAVE
       if (!calls.deliverable(seat.proc)) park(seat.proc)
       if (calls.gone(seat.proc)) throw LEAVE
       if (calls.deliverable(seat.proc) && !repeats(spec.restart, handlers(seat)))

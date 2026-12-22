@@ -41,7 +41,7 @@ function measure() {
   }
   return { copies, grown, alive: alive.length }
 }
-const lab = await openLab(engine, whole === "whole")
+const lab = await openLab(engine, { whole: whole === "whole" })
 console.log(engine, lab.version, JSON.stringify(await lab.run(measure), null, 1))
 await lab.close()
 process.exit(0)

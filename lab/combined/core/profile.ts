@@ -18,11 +18,10 @@ const seen = new Set<string>()
 const home = await mkdtemp(`${SCRATCH}/prof-`)
 /** Firefox tells `perf` about its code when it was built for that. Playwright's was not, and its WebKit ends at once with `JSC_useJITDump`. */
 Object.assign(process.env, { IONPERF: "func", PERF_SPEW_DIR: home, MOZ_DISABLE_CONTENT_SANDBOX: "1" })
-// As in `measure.ts`: NVIDIA's driver may crash here.
+// NVIDIA's driver may crash here.
 if (engine === "webkit") Object.assign(process.env, { __EGL_VENDOR_LIBRARY_FILENAMES: "/usr/share/glvnd/egl_vendor.d/50_mesa.json", LIBGL_ALWAYS_SOFTWARE: "1" })
-const lab = await openLab(engine, false, engine === "chromium" ? ["--no-sandbox", "--js-flags=--perf-basic-prof --interpreted-frames-native-stack"] : [])
-const boot = version === "rust" ? { core: version, guests: ["core"], host: { spread: "none" } } : { guests: ["core"], host: { spread: "none", five: version } }
-await lab.call("boot", boot)
+const lab = await openLab(engine, engine === "chromium" ? { args: ["--no-sandbox", "--js-flags=--perf-basic-prof --interpreted-frames-native-stack"] } : {})
+await lab.call("boot", { host: { spread: "none", five: version } })
 async function text(command: readonly string[]): Promise<string> {
   return new Response(Bun.spawn(command as string[], { stderr: "ignore" }).stdout).text()
 }

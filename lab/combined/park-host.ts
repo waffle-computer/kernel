@@ -8,8 +8,9 @@ import { parkPlacement, type Placement } from "../abi/placement.ts"
 import type { Files } from "./files.ts"
 import { Host, type HostOptions } from "./host.ts"
 import type { Kernel } from "./kernel/kernel.ts"
-import { exited, P } from "./kernel/layout.ts"
-import { host, type Image, type Program, type Snapshot, type Synthesize, whole } from "./program.ts"
+import { exited, Job, P } from "./kernel/layout.ts"
+import { companionOf, compileNow, isPacked, type Synthesize } from "./compile.ts"
+import { host, type Image, type Program, type Snapshot, whole } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import type { Task } from "./task.ts"
 import { WakeListener } from "./wake-listener.ts"
@@ -68,8 +69,11 @@ export class ParkHost extends Host {
 
   // Waiting
 
-  protected get crowded(): boolean {
+  protected isCrowded(): boolean {
     return false
+  }
+  protected missed(): void {
+    this.kernel.demandWorker()
   }
   /** It takes a job only when it has nothing else. */
   protected get hasRunning(): boolean {
@@ -92,7 +96,7 @@ export class ParkHost extends Host {
     for (;;) {
       const wake = kernel.workerWake
       if (this.hasOthers(p.image!)) this.moveOut(p.image!)
-      const left = p.deadline - performance.now()
+      const left = p.until - performance.now()
       if (left <= 0 || kernel.proc(p.slot, P.Wake) !== seen) break
       kernel.sleep(wake, Math.min(left, NAP_MS))
       kernel.breathe()
@@ -122,10 +126,29 @@ export class ParkHost extends Host {
   // Programs
 
   protected startsElsewhere(program: Program): boolean {
-    return program.id >= 0 && this.kernel.hasIdleWorker(program.id)
+    return program.id >= 0 && this.kernel.hasIdleWorker(program.id, Job.Exec)
   }
   protected await(_p: Task, program: Program, bytes: () => Uint8Array): number {
-    this.loadNow(program, bytes(), this.synthesize)
+    this.loadNow(program, bytes())
+    return 0
+  }
+  private loadNow(program: Program, bytes: Uint8Array): void {
+    const source = bytes.slice()
+    try {
+      this.compiled(program, compileNow(program.id, source, this.options.checked), source)
+    } catch (error) {
+      this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
+      program.failed = true
+    }
+  }
+  protected awaitCompanion(_p: Task, program: Program): number {
+    const source = this.sourceOf(program)
+    try {
+      if (isPacked(source)) throw new Error("a Worker whose programs park cannot fetch what a packed program needs")
+      this.madeCompanion(program, new WebAssembly.Module(companionOf(source, this.synthesize)))
+    } catch (error) {
+      this.noCompanion(program, error)
+    }
     return 0
   }
   protected dispatcher({ place: { seat } }: Image, dispatch: () => number): () => number {

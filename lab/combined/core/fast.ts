@@ -19,6 +19,10 @@ import { makePaths, NOT_HERE, Who } from "./paths.ts"
 
 const AT_CWD = -2
 const SLASH = 47
+/** `/dev` and `/pro`. Names such as `/dev/fd/3`, `/dev/stdin` and `/proc/self/fd/3` stand for a descriptor. */
+const DEV = 0x7665642f
+const PROC = 0x6f72702f
+const SHORTEST_NAMED = "/dev/fd/3".length
 /** Bits of the call that a handle remembers. They are the same ones there. */
 const HANDLE_FLAGS = Open.CREAT | Open.DIRECTORY | Open.EXCL | Open.TRUNC | Open.PATH
 const PERMISSIONS = 0o777
@@ -104,6 +108,13 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
     return w[At.HANDLES + w[at + F.Object]! * H.WORDS + H.INODE]!
   }
 
+  /** Whether a path that leads nowhere may stand for a descriptor, which the general code knows. */
+  function mayBeNamed(view: DataView, at: number, length: number): boolean {
+    if (length < SHORTEST_NAMED) return false
+    const start = view.getInt32(at, true)
+    return start === DEV || start === PROC
+  }
+
   function open(slot: number, view: DataView, limit: number, dirfd: number, dirflags: number, at: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number {
     if (at + length > limit || out + 4 > limit || length === 0 || length > LONGEST_PATH) return NOT_HERE
     const row = At.PROCS + slot * P.WORDS
@@ -117,6 +128,7 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
 
     const ino = find(view, limit, dir, at, length, dirflags & FOLLOW)
     let fd = NOT_HERE
+    if (ino === -Errno.NOENT && mayBeNamed(view, at, length)) return NOT_HERE
     if (ino > 0) fd = openKnown(row, ino, access, flags, fileFlags, fdBits)
     else if (ino === -Errno.NOENT && (oflags & Open.CREAT) !== 0) {
       if ((oflags & (Open.DIRECTORY | Open.PATH)) !== 0) return NOT_HERE
@@ -438,7 +450,7 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
     const dir = base(At.PROCS + slot * P.WORDS, dirfd, view.getUint8(at))
     if (dir < 0) return -dir
     const ino = find(view, limit, dir, at, length, flags & FOLLOW)
-    if (ino < 0) return ino === NOT_HERE ? NOT_HERE : -ino
+    if (ino < 0) return ino === NOT_HERE || (ino === -Errno.NOENT && mayBeNamed(view, at, length)) ? NOT_HERE : -ino
     const record = (ino % RECORDS) * Record.WORDS
     // An inode that was freed and used again has another version too.
     const isKnown = records[record + Record.INO] === ino && records[record + Record.SEQ] === w[At.INODES + ino * I.WORDS + I.SEQ]

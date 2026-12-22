@@ -1,6 +1,7 @@
+import type { DiskFile } from "./disk-file.ts"
 import { PAGE } from "./layout.ts"
 import { checksum } from "./log-file.ts"
-import { type DiskFile, SEGMENT, type Space, writeAll } from "./space.ts"
+import { SEGMENT, type Space, writeAll } from "./space.ts"
 
 /**
  * A log is a chain of 1 MiB segments anywhere in the volume's file. It holds groups of chunks. One group is one

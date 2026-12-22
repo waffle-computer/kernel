@@ -1,9 +1,10 @@
 /** Kills Workers at random moments while shells run commands and change files, and checks everything afterwards. */
 import { check } from "../files/src/shared/check.ts"
-import { Mishap, stuckAt } from "../core-rust/checked.ts"
 import type { Burial } from "./burial.ts"
+import { Mishap, stuckAt } from "./core/mishap.ts"
 import type { Result } from "./driver.ts"
 import type { Script } from "./file-cases.ts"
+import { Doing, HOME } from "./kernel/layout.ts"
 import type { System } from "./page.ts"
 
 export interface StormPlan {
@@ -13,23 +14,20 @@ export interface StormPlan {
   /** Longest rest between two kills. */
   readonly restMs: number
   readonly side: number
-  /** Wait until the Worker stands still inside a call of the Rust module, at most this many steps from now, and end it there. */
+  /** Stores of the calls in `core/` within which a Worker stands still before it is ended. 0: end it wherever it is. */
   readonly inside?: number
 }
 const ARRIVE_MS = 400
 /** Whether Worker `number` came to a stop inside a call. An idle one does not. */
 async function isStuck(system: System, number: number, steps: number): Promise<boolean> {
   const { words } = system.kernel
-  const at = stuckAt(number)
-  Atomics.store(words, at, 0)
   void system.call("arm", [Math.floor(Math.random() * steps), Mishap.STUCK], undefined, number).catch(() => undefined)
   for (const end = performance.now() + ARRIVE_MS; performance.now() < end; ) {
-    if (Atomics.load(words, at) !== 0) return true
+    if (Atomics.load(words, stuckAt(number)) === Doing.Stuck) return true
     await sleep(1)
   }
   return false
 }
-const HOME = 0
 const COPIES = 40
 const HANG_MS = 15_000
 const WORK: readonly Script[] = [

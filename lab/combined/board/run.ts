@@ -10,6 +10,7 @@ import { buildInputs, CaseId } from "../../home/scoreboard/board/lib/cases.ts"
 import { buildExpected } from "../../home/scoreboard/board/lib/expected.ts"
 import { type PageMessage, startBoardServer } from "../../home/scoreboard/board/lib/server.ts"
 import { Session } from "../../home/scoreboard/board/lib/session.ts"
+import { PROGRAMS } from "../places.ts"
 import { EXTENDED_SCRIPT, extraResults } from "./cases.ts"
 
 /** The page and its query for each system. */
@@ -20,9 +21,10 @@ const TARGETS: Readonly<Record<string, string>> = {
   "combined-memory-busy8": "combined/?fs=memory&workers=8&spread=busy",
   "combined-memory-stages4": "combined/?fs=memory&workers=4&spread=stages",
   "combined-opfs-busy4": "combined/?fs=opfs&workers=4&spread=busy",
-  "home": "home/?",
   "main-memory": "waffle/?fs=memory",
   "main-opfs": "waffle/?fs=opfs",
+  "unkernel": "unkernel/?",
+  "v86": "v86/?",
 }
 const PAGE_LIMIT_MS = 240_000
 const HERE = import.meta.dir
@@ -34,8 +36,10 @@ const targets = targetList.split(",")
 const missing = targets.filter((target) => !TARGETS[target])
 if (missing.length > 0) throw new Error(`unknown targets ${missing}`)
 
+/** What the code asks of `process.env`, which a page does not have. */
+const DEFINED = { "process.env.LAB_FIVE": JSON.stringify(process.env.LAB_FIVE ?? "") }
 async function bundle(entry: string): Promise<Blob> {
-  const built = await Bun.build({ entrypoints: [resolve(HERE, entry)], target: "browser", format: "esm", minify: true })
+  const built = await Bun.build({ entrypoints: [resolve(HERE, entry)], define: DEFINED, target: "browser", format: "esm", minify: true })
   if (!built.success) throw new AggregateError(built.logs, `bundle ${entry}`)
   return built.outputs[0]!
 }
@@ -49,8 +53,10 @@ const served = new Map<string, Blob>([
 ])
 const ISOLATED = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp", "Cross-Origin-Resource-Policy": "same-origin", "Cache-Control": "no-cache" }
 const typeOf = (path: string): string => (path.endsWith(".wasm") ? "application/wasm" : "text/javascript")
+/** The prototype's own programs. Main has its released ones under another path. */
+const programOf = (path: string): Blob | undefined => (path.startsWith("/programs/") ? Bun.file(`${PROGRAMS}/${path.slice("/programs/".length)}`) : undefined)
 const server = await startBoardServer({ checkout: MAIN, commit: MAIN_COMMIT }, 0, async ({ pathname }) => {
-  const body = served.get(pathname)
+  const body = served.get(pathname) ?? programOf(pathname)
   return body && new Response(body, { headers: { ...ISOLATED, "Content-Type": typeOf(pathname) } })
 })
 const expected: Record<string, string | undefined> = { ...buildExpected(buildInputs()) }

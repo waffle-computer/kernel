@@ -6,10 +6,9 @@ import {
   BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, FileActionKind, GONE, type PollEntry, type SignalInfo, type SpawnRequest, type Stat, type StringBlock,
 } from "../abi/calls.ts"
 import {
-  Access, ChildCode, EACCES, EAGAIN, EBADF, EINTR, EINVAL, EISDIR, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, ENXIO, EPERM, EPIPE, ESPIPE, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
+  Access, ChildCode, EACCES, EAGAIN, EBADF, EINTR, EINVAL, EISDIR, ENOENT, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, ENXIO, EPERM, EPIPE, ESPIPE, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
 } from "../abi/wire.ts"
 import { type DirSink, Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
-import type { RustCore } from "../core-rust/core.ts"
 import type { Files } from "./files.ts"
 import { Disposition, type Kernel, MaskChange, WaitFor } from "./kernel/kernel.ts"
 import { exited, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_PROCS, MAX_SIGNAL, P, Signal as Sig, T } from "./kernel/layout.ts"
@@ -87,10 +86,10 @@ export class CombinedCalls implements Calls<Task> {
   private readonly found = newStat()
   /** Calls and data that may still pass before the next look at the clock. */
   private credit = 0
-  /** Answers some calls before they reach this class. */
-  core: RustCore | undefined
   /** Children of this Worker that have ended but not left yet. */
   leaving = 0
+  /** Told about every write to a pipe or terminal here, as soon as it is done. For measuring: see `Launch.atOnce`. */
+  onOutput: ((pipe: number) => void) | undefined
 
   constructor(
     readonly kernel: Kernel,
@@ -105,7 +104,18 @@ export class CombinedCalls implements Calls<Task> {
   // Turns
 
   gone(p: Task): boolean {
+    if (p.alarm !== Infinity) this.ring(p)
     return p.over !== undefined || this.kernel.proc(p.slot, P.Kill) !== 0
+  }
+  /** Every wait and every loop check asks `gone` first, so an alarm needs no timer of its own. */
+  private ring(p: Task): void {
+    const now = performance.now()
+    if (now < p.alarm) return
+    p.alarm = p.alarmEvery > 0 ? now + p.alarmEvery : Infinity
+    this.kernel.kill(p.pid, Signal.ALRM)
+  }
+  inherited(p: Task): readonly number[] {
+    return p.inherited
   }
   /** Never while the kernel calls a program's helpers: no handler may run there, and nothing can suspend. */
   deliverable(p: Task): boolean {
@@ -128,7 +138,7 @@ export class CombinedCalls implements Calls<Task> {
     return this.files.inoOf(this.kernel.fileWord(this.kernel.proc(p.slot, P.Cwd) - 1, F.Object))
   }
   /** The directory where a path starts. What follows is done for this process. */
-  private base(p: Task, dirfd: number, path: string): number {
+  base(p: Task, dirfd: number, path: string): number {
     this.actFor(p.slot)
     if (path.charCodeAt(0) === 47) return ROOT_INO
     if (dirfd === AT_CWD) return this.cwd(p)
@@ -160,9 +170,18 @@ export class CombinedCalls implements Calls<Task> {
   }
 
   open(p: Task, dirfd: number, path: string, follow: boolean, oflags: number, access: number, fdflags: number, mode: number): number {
+    const named = openName(path)
+    if (named !== NO_NAME && follow) return this.reopen(p, named, access, (oflags & Open.CLOEXEC) !== 0)
     const dir = this.base(p, dirfd, path)
     if (dir < 0) return dir
     return this.openIn(p, dir, path, follow, oflags, access, fdflags, mode)
+  }
+  /** Another descriptor for the same open file, as on FreeBSD and macOS: they share the position. */
+  private reopen(p: Task, fd: number, access: number, cloexec: boolean): number {
+    const file = this.kernel.file(p.slot, fd)
+    if (file < 0) return -ENOENT
+    const allowed = this.kernel.fileWord(file, F.Flags) >> FILE_ACCESS
+    return (allowed & access) === access ? this.dup(p, fd, 0, false, cloexec) : -EACCES
   }
   /** The descriptor, the row and the handle come to be in one change, together with a new file. */
   openIn({ slot }: { readonly slot: number }, dir: number, path: string, follow: boolean, oflags: number, access: number, fdflags: number, mode: number, fdBits = 0): number {
@@ -271,6 +290,7 @@ export class CombinedCalls implements Calls<Task> {
   private writePipe(p: Task, pipe: number, file: number, from: Uint8Array): number {
     const { kernel } = this
     const n = kernel.writePipe(p.slot, pipe, (kernel.fileWord(file, F.Flags) & FdFlag.NONBLOCK) !== 0, from)
+    this.onOutput?.(pipe)
     if (n !== -EPIPE) return n
     kernel.kill(p.pid, Signal.PIPE)
     return this.gone(p) ? GONE : -EPIPE
@@ -465,11 +485,15 @@ export class CombinedCalls implements Calls<Task> {
   // Paths
 
   stat(p: Task, dirfd: number, path: string, follow: boolean, out: Stat): number {
+    const named = openName(path)
+    if (named !== NO_NAME && follow) return this.kernel.file(p.slot, named) < 0 ? -ENOENT : this.fstat(p, named, out)
     const dir = this.base(p, dirfd, path)
     if (dir < 0) return dir
     return this.files.stat(dir, path, follow, this.found) || this.fill(out)
   }
   access(p: Task, dirfd: number, path: string, mode: number, follow: boolean): number {
+    const named = openName(path)
+    if (named !== NO_NAME && follow) return this.kernel.file(p.slot, named) < 0 ? -ENOENT : 0
     const dir = this.base(p, dirfd, path)
     if (dir < 0) return dir
     const errno = this.files.stat(dir, path, follow, this.found)
@@ -596,7 +620,9 @@ export class CombinedCalls implements Calls<Task> {
       case FileActionKind.OPEN:
         return this.openAt(p, action)
       case FileActionKind.CLOSE:
-        return this.close(p, action.fd)
+        // As on Linux, one that is not open is no error.
+        this.close(p, action.fd)
+        return 0
       case FileActionKind.CLOSEFROM:
         for (let fd = action.fd; fd < MAX_FDS; fd++) this.close(p, fd)
         return 0
@@ -711,6 +737,16 @@ export class CombinedCalls implements Calls<Task> {
     out.status = valueOf(status)
     return signal
   }
+}
+
+const NO_NAME = -1
+const STDIO: Readonly<Record<string, number>> = { stdin: 0, stdout: 1, stderr: 2 }
+/** The descriptor that a name such as `/dev/fd/3` or `/dev/stdin` stands for, or `NO_NAME`. */
+function openName(path: string): number {
+  if (!path.startsWith("/dev/") && !path.startsWith("/proc/self/fd/")) return NO_NAME
+  const [, number, name] = /^(?:\/(?:dev|proc\/self)\/fd\/(\d{1,4})|\/dev\/(std(?:in|out|err)))$/.exec(path) ?? []
+  if (number !== undefined) return Number(number)
+  return name === undefined ? NO_NAME : STDIO[name]!
 }
 
 /** The low 7 bits of a status word are the signal that ended the process. */

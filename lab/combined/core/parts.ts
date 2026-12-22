@@ -1,5 +1,4 @@
 /** The parts of the contract test, see `contract.ts`. */
-import { Core } from "../../core-rust/core.ts"
 import { fixedCases } from "./cases.ts"
 import { general } from "./five.ts"
 import { randomRun } from "./random.ts"
@@ -14,15 +13,12 @@ const SHARES = 5
 const count = (length: number, name: string): string[] => Array.from({ length }, (_, i) => `${name} ${i + 1}`)
 export const PARTS: readonly string[] = ["cases 1"].concat(count(SHARES, "stops"), count(SEEDS, "random"))
 
-/** Rust only calls `step` in its build for tests. The other versions always do. */
-const stoppable = (name: string): string => (name === Core.RUST ? Core.CHECKED : name)
-
 /** Its report, and what is wrong. */
 export interface PartResult { readonly text: string; readonly bad: readonly string[] }
 export async function runPart(name: string, part: string): Promise<PartResult> {
   stopClock()
   const [kind, number] = part.split(" ") as [string, string]
-  const version = versionOf(kind === "stops" ? stoppable(name) : name)
+  const version = versionOf(name)
   await version.load?.()
   if (kind === "cases") {
     const bad = fixedCases(version)
