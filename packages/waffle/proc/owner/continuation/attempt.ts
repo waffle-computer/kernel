@@ -129,7 +129,7 @@ interface ContinuationHost {
   fault(error: unknown): void
 }
 
-const Phase = {
+const Phase = Object.freeze({
   STAGING: "staging",
   CAPTURE: "capture",
   RESTORING: "restoring",
@@ -137,7 +137,7 @@ const Phase = {
   RELEASING: "releasing",
   RELEASED: "released",
   CLOSED: "closed",
-} as const
+} as const)
 type Phase = (typeof Phase)[keyof typeof Phase]
 
 function liveParent(parent: OwnerImage): boolean {

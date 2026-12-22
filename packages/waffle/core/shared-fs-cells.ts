@@ -1,12 +1,6 @@
 import { objectFreeze } from "../proc/intrinsics/core.js"
-/** Words of the shared cells every `VfsIdentity` carries: the runtime-wide owner-state table, one
- * revocation cell per identity, and the section count. Core and vfs code share one definition. */
-
-/** One owner slot's word in the shared `ownerStates` table. */
-export const OwnerState = objectFreeze({
-  LIVE: 1,
-  REVOKED: 2,
-} as const)
+/** Words of the shared cells every `VfsIdentity` carries: one revocation cell per identity and the
+ * section count. Core and vfs code share one definition. */
 
 /** The single word of each identity's revocation cell; 0 means the identity is live. */
 export const RevocationState = objectFreeze({

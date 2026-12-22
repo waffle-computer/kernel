@@ -154,11 +154,11 @@ interface FileBindingMeta {
   readonly contentDigest: Uint8Array
 }
 
-const OptionalBoolTag = {
+const OptionalBoolTag = Object.freeze({
   OMITTED: 0,
   FALSE: 1,
   TRUE: 2,
-} as const
+} as const)
 
 function encodeOptionalBool(value: boolean | undefined): number {
   if (value === undefined) return OptionalBoolTag.OMITTED

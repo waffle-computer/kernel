@@ -45,14 +45,14 @@ const round = Math.round
  * the sample cell holds `-(epochMicroseconds << 4 | step)`; the page's initial -1 is step 1 at
  * time 0. Readers that want bytes treat every negative value as no sample.
  */
-const startProgress = {
+const startProgress = Object.freeze({
   "runtime-loaded": 2,
   "group-joined": 3,
   "modules-loaded": 4,
   "installing-bindings": 5,
   "bindings-installed": 6,
   instantiating: 7,
-} as const
+} as const)
 export type StartProgressStep = keyof typeof startProgress
 
 /** The page's initial sample cell value: step 1 at time 0, before any bootstrap step. */

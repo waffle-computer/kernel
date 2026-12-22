@@ -6,7 +6,7 @@ import { BLOCK_SIZE, NAME_MAX, type MountFlags } from "../types.js"
  * define them: Waffle's own filesystems report the Linux type they stand in for, and a host mount
  * reports the host's. `hostfs-fs-types.test.ts` pins every value.
  */
-export const FsMagic = {
+export const FsMagic = Object.freeze({
   PROC: 0x9fa0n,
   DEVPTS: 0x1cd1n,
   PIPEFS: 0x50495045n,
@@ -31,7 +31,7 @@ export const FsMagic = {
   SMB2: 0xfe534d42n,
   V9FS: 0x01021997n,
   FUSE: 0x65735546n,
-} as const
+} as const)
 
 /**
  * What a filesystem driver reports about the filesystem an inode lives on: Linux's `kstatfs`
@@ -58,13 +58,13 @@ export interface FilesystemStatus {
 }
 
 /** Linux's `ST_*` bits (`sys/statvfs.h`) that `statfs` reports in `f_flags`. */
-export const StatfsFlag = {
+export const StatfsFlag = Object.freeze({
   RDONLY: 1,
   NODEV: 4,
   NOEXEC: 8,
   /** `f_flags` is filled in, which Linux sets on every answer. */
   VALID: 0x20,
-} as const
+} as const)
 
 /** A filesystem that stores nothing, as Linux's `simple_statfs` reports it: page-sized blocks. */
 export function pseudoFilesystem(type: bigint): FilesystemUsage {
@@ -91,7 +91,7 @@ export function statfsFlags(flags: MountFlags): number {
 }
 
 /** Byte offsets in musl's wasm32 `struct statfs`. */
-const StatfsField = {
+const StatfsField = Object.freeze({
   TYPE: 0,
   BLOCK_SIZE: 4,
   BLOCKS: 8,
@@ -104,7 +104,7 @@ const StatfsField = {
   NAME_MAX: 56,
   FRAGMENT_SIZE: 60,
   FLAGS: 64,
-} as const
+} as const)
 
 const U32_MASK = 0xffff_ffffn
 const U32_BITS = 32n
