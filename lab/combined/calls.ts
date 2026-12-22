@@ -23,6 +23,7 @@ const BYTES_PER_CALL = 16384
 const RANDOM_CHUNK = 65536
 const EXEC_BITS = 0o111
 const KEPT_ROWS = 16
+const SIGALRM = 14
 const RLIMIT_NPROC = 6
 const RLIMIT_NOFILE = 7
 const UNLIMITED: readonly [number, number] = [Infinity, Infinity]
@@ -103,7 +104,18 @@ export class CombinedCalls implements Calls<Task> {
   // Turns
 
   gone(p: Task): boolean {
+    if (p.alarm !== Infinity) this.ring(p)
     return p.over !== undefined || this.kernel.proc(p.slot, P.Kill) !== 0
+  }
+  /** Every wait and every loop check asks `gone` first, so an alarm needs no timer of its own. */
+  private ring(p: Task): void {
+    const now = performance.now()
+    if (now < p.alarm) return
+    p.alarm = p.alarmEvery > 0 ? now + p.alarmEvery : Infinity
+    this.kernel.kill(p.pid, SIGALRM)
+  }
+  inherited(p: Task): readonly number[] {
+    return p.inherited
   }
   /** Never while the kernel calls a program's helpers: no handler may run there, and nothing can suspend. */
   deliverable(p: Task): boolean {
@@ -143,7 +155,7 @@ export class CombinedCalls implements Calls<Task> {
   private cwd(p: Task): number {
     return this.files.inoOf(this.kernel.fileWord(this.kernel.proc(p.slot, P.Cwd) - 1, F.Object))
   }
-  private base(p: Task, dirfd: number, path: string): number {
+  base(p: Task, dirfd: number, path: string): number {
     if (path.charCodeAt(0) === 47) return ROOT_INO
     if (dirfd === AT_CWD) return this.cwd(p)
     const word = this.kernel.fdWord(p.slot, dirfd)

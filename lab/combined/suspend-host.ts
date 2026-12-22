@@ -127,7 +127,7 @@ export class SuspendHost extends Host {
       p.seen = seen
       if (!p.outside) this.suspended()
       this.waiting.set(p.slot, p)
-      if (p.deadline !== Infinity) p.timer = setTimeout(() => this.wake(p), Math.max(0, p.deadline - performance.now()))
+      if (p.until !== Infinity) p.timer = setTimeout(() => this.wake(p), Math.max(0, p.until - performance.now()))
       p.deadline = Infinity
       if (this.kernel.proc(p.slot, P.Wake) !== seen) this.wake(p)
       this.look()

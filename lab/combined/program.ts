@@ -64,6 +64,8 @@ export class Program {
   stackTop = 0
   /** Processes that wait until it is compiled. */
   readonly waiting: number[] = []
+  /** It asks which descriptors it began with. */
+  asksInherited = false
   /** `id` is its number in the system image, or `NONE` for a file that a user made. */
   constructor(readonly name: string, readonly id: number) {}
 }
@@ -120,6 +122,7 @@ const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
 
 export function adopt(program: Program, { module, first, again, fork }: Compiled): void {
   program.wanted = wantedBy(module)
+  program.asksInherited = program.wanted.some(({ name }) => name === "inherited_fd")
   program.first = first
   program.again = again
   program.fork = fork
