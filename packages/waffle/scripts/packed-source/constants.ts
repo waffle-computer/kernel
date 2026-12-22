@@ -1,13 +1,13 @@
 import ts from "typescript-api"
 import type { ModuleGraph } from "./modules.ts"
+import type { Names } from "./names.ts"
 import type { PackageProgram, TextEdit } from "./program.ts"
-import type { References } from "./references.ts"
 import { isModuleConst, isWritten, unwrap, wrapped } from "./syntax.ts"
 import { type Table, TableDoubt } from "./tables.ts"
 
 /** Why a use of a table member keeps reading the table. */
 export const UseDoubt = {
-  table: "the table can still change, or is not only constants",
+  table: "the table is not frozen, or holds more than constants",
   member: "the table has no such member",
   effectful: "loading the table's module has an effect",
   type: "the member's type is not the value's own type",
@@ -44,7 +44,7 @@ export interface Constants {
   evaluate(node: ts.Expression): Constant | undefined
   /** The table member a property access reads, if its object is a table by binding. */
   member(node: ts.PropertyAccessExpression): { table: Table; name: string } | undefined
-  /** Why a table's values are not written in, if they are not. */
+  /** Why a table that is frozen or holds only constants is still read, if it is. */
   doubt(table: Table): TableDoubt | undefined
 }
 
@@ -64,7 +64,7 @@ function plainName(property: ts.ObjectLiteralElementLike): string | undefined {
  * in place; writing the value in turns that crash into the value the source meant, which is fine.
  */
 export function createConstants(
-  references: References,
+  names: Names,
   tables: ReadonlyMap<ts.Declaration, Table>,
 ): Constants {
   const known = new Map<ts.Node, Constant | undefined>()
@@ -74,7 +74,7 @@ export function createConstants(
     const object = unwrap(node)
     // A table reached through a field or parameter depends on what that holds, whatever its type.
     if (!ts.isIdentifier(object)) return undefined
-    const declaration = references.symbol(object)?.valueDeclaration
+    const declaration = names.declaration(object)
     return declaration && tables.get(declaration)
   }
 
@@ -108,9 +108,8 @@ export function createConstants(
     return found
   }
 
-  /** Every member's value, if the table cannot change and its literal is only constants. */
-  function values(table: Table): ReadonlyMap<string, Constant> | undefined {
-    if (table.doubt) return undefined
+  /** Every member's value when the table is created, if its literal holds only constants. */
+  function initialValues(table: Table): ReadonlyMap<string, Constant> | undefined {
     if (settled.has(table)) return settled.get(table)
     // A table that is built from itself has no values.
     settled.set(table, undefined)
@@ -119,13 +118,22 @@ export function createConstants(
     return found
   }
 
+  /** Every member's value for good. Only a frozen table keeps the values it was created with. */
+  const values = (table: Table) => (table.frozen ? initialValues(table) : undefined)
+
+  function doubt(table: Table): TableDoubt | undefined {
+    const initial = initialValues(table)
+    if (table.frozen) return initial ? undefined : TableDoubt.shape
+    return initial && initial.size > 0 ? TableDoubt.open : undefined
+  }
+
   function memberValue(node: ts.PropertyAccessExpression): Constant | undefined {
     const read = member(node)
     return read && values(read.table)?.get(read.name)
   }
 
   function boundValue(node: ts.Identifier): Constant | undefined {
-    const declaration = references.symbol(node)?.valueDeclaration
+    const declaration = names.declaration(node)
     return declaration && isModuleConst(declaration)
       ? evaluate(declaration.initializer!)
       : undefined
@@ -163,11 +171,7 @@ export function createConstants(
     return value
   }
 
-  return {
-    evaluate,
-    member,
-    doubt: (table) => table.doubt ?? (values(table) ? undefined : TableDoubt.shape),
-  }
+  return { evaluate, member, doubt }
 }
 
 /** TypeScript that has the value and exactly the type the member had. */
@@ -231,21 +235,13 @@ export function constantEdits(
   const replaced = new Set<ts.Node>()
   const left: LeftUse[] = []
 
-  function importedFrom(node: ts.PropertyAccessExpression, table: Table): ts.SourceFile {
-    const object = unwrap(node.expression)
-    const importing = checker
-      .getSymbolAtLocation(object)
-      ?.declarations?.find((declaration) => ts.isImportSpecifier(declaration))
-    const statement = importing?.parent.parent.parent as ts.ImportDeclaration | undefined
-    return (statement && graph.imported(statement)) ?? table.declaration.getSourceFile()
-  }
-
   function replacement(node: ts.PropertyAccessExpression, table: Table): string | UseDoubt {
-    if (constants.doubt(table)) return UseDoubt.table
+    if (!table.frozen || constants.doubt(table)) return UseDoubt.table
     const value = constants.evaluate(node)
     if (value === undefined) return UseDoubt.member
-    // Compilers drop an import nothing reads, and the module's effects would go with it.
-    if (graph.hasEffects(importedFrom(node, table))) return UseDoubt.effectful
+    // Compilers drop an import nothing reads, and the effects of every module it loads go too.
+    const module = graph.importedBy(unwrap(node.expression))
+    if (module && graph.hasEffects(module)) return UseDoubt.effectful
     if (needsName(node)) return UseDoubt.position
     if (isNegative(value) && refusesSign(node)) return UseDoubt.sign
     if (startsStatement(node)) return UseDoubt.statement

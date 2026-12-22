@@ -14,10 +14,7 @@ import {
 } from "./package-inputs.js"
 import { verifyWafflify, WAFFLIFY_ASSETS } from "./program-tools-package.ts"
 import { assertSamePackagePayload } from "../../../scripts/npm-release-archive.ts"
-import {
-  assertNoNameTable,
-  stackNamesConsumer,
-} from "../scripts/packed-source/stack-names-consumer.ts"
+import { assertPackedStackTrace } from "./packed-stack-trace.ts"
 import { CommandCleanupError, confirmsRetirement, startOwned } from "../scripts/owned-command.ts"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -377,13 +374,12 @@ async function packedConsumerSuite(
       'try { await runtime.filesystem.writeFile("/hello", "world"); } finally { await runtime.dispose(); }',
     ].join("\n"),
   )
-  const viteOutput = join(scratch, "vite-dist")
-  await runCommand("bun", ["run", "vite", "build", "--outDir", viteOutput], {
+  await runCommand("bun", ["run", "vite", "build", "--outDir", join(scratch, "vite-dist")], {
     cwd: consumerDirectory,
     signal,
   })
-  assertNoNameTable(viteOutput)
-  await stackNamesConsumer(consumerDirectory, packageRoot, (command, args) =>
+  const installed = join(consumerDirectory, "node_modules/@waffle-os/runtime")
+  await assertPackedStackTrace(consumerDirectory, installed, packageRoot, (command, args) =>
     runCommand(command, args, { cwd: consumerDirectory, signal }),
   )
 }

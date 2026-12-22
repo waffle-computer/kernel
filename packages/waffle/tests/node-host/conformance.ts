@@ -1,14 +1,16 @@
 // Node host conformance: packs the package, installs the archive into a scratch consumer, bundles
 // `runner.ts` with the shared fixtures (every runtime import left to the installed package), and
 // runs it with Node. Usage: `bun tests/node-host/conformance.ts [--archive <package.tgz>]`.
+// Without the option it takes the archive `RUNTIME_ARCHIVE` names, or packs one.
 // The libc leg, `--libc <built fixture directory> --fixture <name>…`, runs the libc oracle
 // fixtures instead; `bun run test:libc` starts it with the fixtures it built.
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { onlineCpuCount } from "../../core/control/thread-limits.ts"
 import { availableParallelism, tmpdir } from "node:os"
 import { join, relative, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { confirmsRetirement, startOwned } from "../../scripts/owned-command.ts"
+import { runtimeArchive } from "../../scripts/runtime-archive.ts"
 import { compileBootClockGuests } from "../fixtures/boot-clock-guests.ts"
 import { compileCommandGuests } from "../fixtures/command-guests.ts"
 import { compileProcessGroupGuests } from "../fixtures/process-groups-guests.ts"
@@ -38,16 +40,6 @@ async function run(command: readonly string[], cwd: string, timeoutMs = COMMAND_
   if (result.exitCode === 0 && !result.stopped) return result.stdout
   const status = result.stopped ? `${result.exitCode}, interrupted or timed out` : result.exitCode
   throw new Error(`${command.join(" ")} failed (${status}):\n${result.stderr}\n${result.stdout}`)
-}
-
-async function pack(scratch: string): Promise<string> {
-  const directory = join(scratch, "archive")
-  await mkdir(directory)
-  await run(["bun", "scripts/pack-runtime.ts", "--destination", directory], packageRoot)
-  const archives = (await readdir(directory)).filter((entry) => entry.endsWith(".tgz"))
-  if (archives.length !== 1)
-    throw new Error(`expected one package archive, found ${archives.length}`)
-  return join(directory, archives[0]!)
 }
 
 async function installConsumer(consumer: string, archive: string): Promise<void> {
@@ -203,7 +195,7 @@ async function conform(
   retained: string | undefined,
   libc: LibcLeg | undefined,
 ): Promise<void> {
-  const archive = retained ? resolve(retained) : await pack(scratch)
+  const archive = retained ? resolve(retained) : await runtimeArchive(join(scratch, "archive"))
   const consumer = join(scratch, "consumer")
   const guests = join(consumer, "guests")
   await installConsumer(consumer, archive)

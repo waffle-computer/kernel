@@ -97,7 +97,6 @@ const EXPLICIT_FILES = [
   "testing/interrupt.ts",
   "testing/filesystem.ts",
   "testing/memory-disks.ts",
-  "scripts/stack-names.ts",
 ] as const
 
 function buildAsciiClassTable(): Uint8Array {
@@ -492,36 +491,14 @@ export function rewriteNodeImports(
   return code
 }
 
-/**
- * This entry owns a fresh realm. Avoid resolving its module graph again in each Worker. Its map
- * leads a stack trace back to the published source, so it does not repeat that source.
- */
-async function buildPreview1Worker(root: string, outdir: string): Promise<void> {
-  const result = await Bun.build({
-    entrypoints: [join(root, PREVIEW1_WORKER_REL)],
-    target: "node",
-    minify: true,
-    sourcemap: "external",
-  })
-  const entry = result.outputs.find(({ kind }) => kind === "entry-point")
-  const map = result.outputs.find(({ kind }) => kind === "sourcemap")
-  if (!result.success || !entry || !map || result.outputs.length !== 2)
+/** This entry owns a fresh realm. Avoid resolving its module graph again in each Worker. */
+async function buildPreview1Worker(source: string, output: string): Promise<void> {
+  const result = await Bun.build({ entrypoints: [source], target: "node", minify: true })
+  const [entry] = result.outputs
+  if (!result.success || !entry || result.outputs.length !== 1)
     throw new AggregateError(result.logs, "Expected one self-contained Preview 1 Worker")
-  const output = join(outdir, PREVIEW1_WORKER_REL.replace(/\.ts$/, ".js"))
   mkdirSync(dirname(output), { recursive: true })
   await Bun.write(output, entry)
-  await Bun.write(`${output}.map`, portableMap(await map.json(), root, output))
-}
-
-/** Names sources relative to the map, so the same source gives the same map in any directory. */
-function portableMap(map: { sources: string[]; mappings: string }, root: string, output: string) {
-  const sources = map.sources.map((source) => {
-    const path = resolve(root, source)
-    if (!inside(root, path))
-      throw new Error(`Preview 1 Worker maps a file outside the package: ${source}`)
-    return relative(dirname(output), path).replaceAll("\\", "/")
-  })
-  return JSON.stringify({ version: 3, sources, names: [], mappings: map.mappings })
 }
 
 function isEmittableSource(path: string): boolean {
@@ -683,7 +660,14 @@ export async function buildNodeModules(
   const collected = await collectNodeModules(root, transpiler)
   ensureOutputDirectories(outdir, collected.files)
   const tasks: Promise<void>[] = []
-  if (collected.hasPreview1) tasks.push(buildPreview1Worker(root, outdir))
+  if (collected.hasPreview1) {
+    tasks.push(
+      buildPreview1Worker(
+        join(root, PREVIEW1_WORKER_REL),
+        join(outdir, PREVIEW1_WORKER_REL.replace(/\.ts$/, ".js")),
+      ),
+    )
+  }
   if (collected.hasFramework) tasks.push(buildFrameworkBootstrap(root, outdir))
   tasks.push(emitAllModules(root, outdir, collected, transpiler))
   const failure = firstRejection(await Promise.allSettled(tasks))

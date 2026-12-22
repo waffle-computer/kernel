@@ -1,12 +1,10 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import ts from "typescript-api"
-import { type CheckedOperands, ClassDoubt } from "../scripts/packed-source/classes.ts"
 import { InitializerDoubt } from "../scripts/packed-source/removable.ts"
 import { UseDoubt } from "../scripts/packed-source/constants.ts"
-import { NameDoubt } from "../scripts/packed-source/private-names.ts"
 import { rewritePackage } from "../scripts/packed-source/rewrite.ts"
 import { TableDoubt } from "../scripts/packed-source/tables.ts"
 
@@ -22,28 +20,37 @@ afterEach(() => {
   for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true })
 })
 
-/** Rewrites a package whose only public entry is `index.ts`. */
-function rewrite(
-  files: Record<string, string>,
-  { sideEffects = [], checked = {} }: { sideEffects?: string[]; checked?: CheckedOperands } = {},
-) {
+function writePackage(files: Record<string, string>, sideEffects: readonly string[]): string {
   const root = mkdtempSync(join(tmpdir(), "waffle-packed-source-"))
   scratch.push(root)
-  const manifest = { exports: { ".": { types: "./index.ts" } }, sideEffects }
-  const all = { "index.ts": "export {}\n", ...files, "package.json": JSON.stringify(manifest) }
+  const all = { ...files, "package.json": JSON.stringify({ sideEffects }) }
   for (const [path, text] of Object.entries(all)) {
     mkdirSync(dirname(join(root, path)), { recursive: true })
     writeFileSync(join(root, path), text)
   }
-  const report = rewritePackage(root, options, checked)
-  return { report, read: (path: string) => readFileSync(join(root, path), "utf8") }
+  return root
 }
 
-const table = "export const Op = { STOP: 1, RETIRE: 7, NAME: 'op' } as const\n"
+/** Rewrites a package. Its manifest lists the modules that do work when they load. */
+function rewrite(files: Record<string, string>, sideEffects: readonly string[] = []) {
+  const root = writePackage(files, sideEffects)
+  const report = rewritePackage(root, options)
+  return { root, report, read: (path: string) => readFileSync(join(root, path), "utf8") }
+}
+
+/** The `result` that `core/main.ts` exports, before and after the package is rewritten. */
+async function results(files: Record<string, string>, sideEffects: readonly string[] = []) {
+  const { root, read } = rewrite(files, sideEffects)
+  const before = await import(join(writePackage(files, sideEffects), "core/main.ts"))
+  const after = await import(join(root, "core/main.ts"))
+  return { before: before.result, after: after.result, read }
+}
+
+const table = "export const Op = Object.freeze({ STOP: 1, RETIRE: 7, NAME: 'op' } as const)\n"
 const leftReasons = (report: ReturnType<typeof rewrite>["report"]) =>
   report.constants.left.map(({ reason }) => reason)
 
-test("writes the values of tables nothing can change", () => {
+test("writes the values of frozen tables", () => {
   const { read, report } = rewrite({
     "core/op.ts": `${table}export const Mask = Object.freeze({ LOW: 0xff, HIGH: 1 << 8, SUM: 2 + 1 })\n`,
     "core/use.ts": `import { Op as Wire, Mask } from "./op.js"
@@ -57,41 +64,8 @@ export const send = (post: (...values: unknown[]) => void) =>
   expect(report.constants).toEqual({ written: 5, left: [] })
 })
 
-test.each([
-  ["an assignment through a cast", ";(Op as { RETIRE: number }).RETIRE = 9", TableDoubt.used],
-  ["a deletion", "delete (Op as { RETIRE?: number }).RETIRE", TableDoubt.used],
-  ["a destructuring target", ";[(Op as { RETIRE: number }).RETIRE] = [9]", TableDoubt.used],
-  ["Object.assign", "Object.assign(Op, { RETIRE: 9 })", TableDoubt.used],
-  ["an alias", "const other: { RETIRE: number } = Op\nother.RETIRE = 9", TableDoubt.used],
-  ["a default export", "export default Op", TableDoubt.used],
-  ["another module", 'const m = await import("./op.js")\nconsole.log(m)', TableDoubt.opaque],
-  ["a renamed import()", 'const { Op: o } = await import("./op.js")\nvoid o', TableDoubt.opaque],
-])("an `as const` table changed by %s keeps being read", (_name, change, reason) => {
-  const use = 'import { Op } from "./op.js"\nexport const read = () => Op.RETIRE\n'
-  const { read, report } = rewrite({
-    "core/op.ts": table,
-    "core/use.ts": use,
-    "core/change.ts": `import { Op } from "./op.js"\nvoid Op.STOP\n${change}\nexport {}\n`,
-  })
-  expect(read("core/use.ts")).toBe(use)
-  expect(report.tables.left).toEqual({ [reason]: ["core/op.ts: Op"] })
-})
-
-test("an application can change an exported table unless it is frozen", () => {
-  const { read, report } = rewrite({
-    "index.ts": 'export { Kind, Frozen } from "./core/kind.js"\n',
-    "core/kind.ts": `export const Kind = { Head: 1 } as const
-export const Frozen = Object.freeze({ Head: 2 } as const)
-export const both = () => [Kind.Head, Frozen.Head]
-`,
-  })
-  expect(read("core/kind.ts")).toContain("[Kind.Head, (2 as const)]")
-  expect(report.tables.left).toEqual({ [TableDoubt.exported]: ["core/kind.ts: Kind"] })
-})
-
 test("only the real Object.freeze proves a table frozen", () => {
   const { read } = rewrite({
-    "index.ts": 'export * from "./core/named.js"\n',
     "core/freeze.ts": `export const freeze = <T>(value: T): T => value
 export const objectFreeze = Object.freeze
 `,
@@ -99,13 +73,60 @@ export const objectFreeze = Object.freeze
 export const Loose = freeze({ A: 1 } as const)
 export const Fixed = objectFreeze({ A: 2 } as const)
 export const values = () => [Loose.A, Fixed.A]
-{
-  const Object = { freeze }
-  Object.freeze({})
-}
 `,
   })
   expect(read("core/named.ts")).toContain("[Loose.A, (2 as const)]")
+})
+
+test("a table that is not frozen where it is declared stays as it is in Git", () => {
+  const source = `const Open = { A: 1 } as const
+const Late = { A: 1 }
+Object.freeze(Late)
+const Counts = new Map([["A", 1]])
+export const read = () => [Open.A, Late.A, Counts.get("A")]
+`
+  const { read, report } = rewrite({ "core/open.ts": source })
+  expect(read("core/open.ts")).toBe(source)
+  expect(report.files).toBe(0)
+  expect(report.tables).toEqual({
+    written: 0,
+    left: {
+      [TableDoubt.open]: ["core/open.ts: Open", "core/open.ts: Late"],
+      [TableDoubt.shape]: [],
+    },
+  })
+})
+
+test.each([
+  ["left alone when it is not frozen", "{ a: 1 }", 9, "T.a"],
+  ["written in when it is frozen", "Object.freeze({ a: 1 })", 1, "(1 as const)"],
+])("a table reached through its own method is %s", async (_name, literal, result, text) => {
+  const { before, after, read } = await results({
+    "core/main.ts": `const T = ${literal}
+Reflect.set(T.valueOf(), "a", 9)
+export const result = T.a
+`,
+  })
+  expect([before, after]).toEqual([result, result])
+  expect(read("core/main.ts")).toContain(`export const result = ${text}`)
+})
+
+test.each([
+  ["left alone when it is not frozen", "{ A: 1 }", 9, "Op.A"],
+  ["written in when it is frozen", "Object.freeze({ A: 1 })", 1, "(1 as const)"],
+])("a table reached through a typed module is %s", async (_name, literal, result, text) => {
+  const { before, after, read } = await results({
+    "core/op.ts": `export const Op = ${literal}\nexport const read = () => Op.A\n`,
+    "core/main.ts": `import { read } from "./op.js"
+const ns: { Op: { A: number } } = await import("./op.js")
+Reflect.set(ns.Op, "A", 9)
+const { Op }: { Op: { A: number } } = await import("./op.js")
+Reflect.set(Op, "A", 9)
+export const result = read()
+`,
+  })
+  expect([before, after]).toEqual([result, result])
+  expect(read("core/op.ts")).toContain(`() => ${text}`)
 })
 
 test("a parameter or field that shadows a table keeps its own value", () => {
@@ -130,17 +151,22 @@ test("a table may spread another table, and nothing else", () => {
   const { read, report } = rewrite({
     "core/spread.ts": `const extra: { A: number } = { A: Date.now() }
 const key: string = "A"
-const Base = { A: 1, B: 2 } as const
+const Base = Object.freeze({ A: 1, B: 2 } as const)
+const Open = { A: 1 }
+const FromOpen = Object.freeze({ ...Open })
 const Copy = Object.freeze({ ...Base, B: 3 })
 const Spread = Object.freeze({ A: 1, ...extra, B: 2 })
 const Computed = Object.freeze({ A: 1, [key]: 3, B: 2 })
-export const read = () => [Copy.A, Copy.B, Spread.A, Spread.B, Computed.A, Computed.B]
+export const read = () => [Copy.A, Copy.B, Spread.A, Spread.B, Computed.A, Computed.B, FromOpen.A]
 `,
   })
   const values = read("core/spread.ts").replaceAll(/ as (const|number)\)/g, ")")
-  expect(values).toContain("[(1), (3), Spread.A, Spread.B, Computed.A, Computed.B]")
-  const left = ["extra", "Spread", "Computed"].map((name) => `core/spread.ts: ${name}`)
-  expect(report.tables.left).toEqual({ [TableDoubt.shape]: left })
+  expect(values).toContain("[(1), (3), Spread.A, Spread.B, Computed.A, Computed.B, FromOpen.A]")
+  const left = ["FromOpen", "Spread", "Computed"].map((name) => `core/spread.ts: ${name}`)
+  expect(report.tables.left).toEqual({
+    [TableDoubt.open]: ["core/spread.ts: Open"],
+    [TableDoubt.shape]: left,
+  })
 })
 
 test.each([
@@ -150,83 +176,29 @@ test.each([
   ["a setter", "{ A: 1, set to(value: number) { (this as { A: number }).A = value } }"],
   ["a prototype", "{ A: 1, __proto__: { B: 2 } }"],
   ["a value worked out when it runs", "{ A: 1, B: Date.now() }"],
-])("a table with %s keeps being read, frozen or not", (_name, literal) => {
-  const source = `const Open = ${literal}
-const Frozen = Object.freeze(${literal})
-export const read = () => [Open.A, Frozen.A]
+])("a frozen table with %s keeps being read", (_name, literal) => {
+  const source = `const Frozen = Object.freeze(${literal})
+export const read = () => Frozen.A
 `
   const { read, report } = rewrite({ "core/table.ts": source })
-  expect(read("core/table.ts")).toContain("[Open.A, Frozen.A]")
+  expect(read("core/table.ts")).toContain("() => Frozen.A")
   expect(report.constants.written).toBe(0)
-  expect(report.tables.left).toEqual({
-    [TableDoubt.shape]: ["core/table.ts: Open", "core/table.ts: Frozen"],
-  })
-})
-
-test.each([
-  ["a string key", 'import * as ns from "./op.js"\nObject.assign(ns["Op"], { A: 9 })'],
-  [
-    "a function that takes the module",
-    `import * as ns from "./op.js"
-const change = (module: { Op: { A: number } }) => (module.Op.A = 9)
-change(ns)`,
-  ],
-  ["a default import", 'import Alias from "./op.js"\n;(Alias as { A: number }).A = 9'],
-  [
-    "a name the module is exported by",
-    'import { ops } from "./all.js"\nObject.assign(ops["Op"], { A: 9 })',
-  ],
-  ["a renamed star export", 'import { Op as O } from "./all.js"\nObject.assign(O, { A: 9 })'],
-  ["a namespace member", 'import * as ns from "./op.js"\nObject.assign(ns.Op, { A: 9 })'],
-  ["the module it awaits", 'const m = await import("./op.js")\nObject.assign(m["Op"], { A: 9 })'],
-])("a table another module changes through %s keeps being read", (_name, change) => {
-  const { read } = rewrite({
-    "core/op.ts": `const Op = { A: 1 } as const
-export const read = () => Op.A
-export { Op, Op as default }
-`,
-    "core/all.ts": 'export * from "./op.js"\nexport * as ops from "./op.js"\n',
-    "core/change.ts": `${change}\nexport {}\n`,
-  })
-  expect(read("core/op.ts")).toContain("() => Op.A")
-})
-
-test("a namespace used only as `module.name` leaves its tables proven", () => {
-  const { read } = rewrite({
-    "core/op.ts": table,
-    "core/use.ts": `import * as ops from "./op.js"
-export const read = async () => [ops.Op.RETIRE, (await import("./op.js")).Op.STOP]
-`,
-    "core/named.ts": 'import { Op } from "./op.js"\nexport const read = () => Op.RETIRE\n',
-  })
-  expect(read("core/named.ts")).toContain("() => (7 as const)")
-})
-
-test.each([
-  ["replaces a member", ";(Object as { freeze: unknown }).freeze = <T>(value: T) => value"],
-  ["redefines a member", 'Object.defineProperty(Object, "freeze", { value: undefined })'],
-  ["deletes a member", "delete (Object as { freeze?: unknown }).freeze"],
-  ["names a member by key", 'Object["freeze"]({})'],
-  ["gives it another name", "const O = Object\nvoid O"],
-  ["replaces it", ";(globalThis as { Object: unknown }).Object = {}"],
-])("source that could change Object stops the rewrite when it %s", (_name, change) => {
-  const files = { "core/change.ts": `${change}\nexport {}\n` }
-  expect(() => rewrite(files)).toThrow(/core\/change\.ts:1 could change a member of Object/)
+  expect(report.tables.left[TableDoubt.shape]).toEqual(["core/table.ts: Frozen"])
 })
 
 test("a value replaces a read that would run before its table exists", () => {
   const { read } = rewrite({
     "core/early.ts": `export function read(): number { return T.a }
 read()
-const T = { a: 1 }
+const T = Object.freeze({ a: 1 })
 `,
   })
-  expect(read("core/early.ts")).toContain("{ return (1 as number) }")
+  expect(read("core/early.ts")).toContain("{ return (1 as const) }")
 })
 
 test("a negative value never follows `-` or starts a `**`", () => {
   const { read, report } = rewrite({
-    "core/power.ts": `const T = { n: -4, p: 3 }
+    "core/power.ts": `const T = Object.freeze({ n: -4, p: 3 })
 export const read = () => [T.n ** 2, (T.n) ** 2, T.p ** 2, 2 ** T.n, -T.n, 1 - T.n, T.p.toFixed()]
 `,
   })
@@ -245,7 +217,7 @@ export const read = () => [Claim.A, Claim.B]
   })
   expect(leftReasons(report)).toEqual([UseDoubt.table, UseDoubt.table])
   const typed = rewrite({
-    "core/claim.ts": `const Claim = { B: 3 as number as 4 }
+    "core/claim.ts": `const Claim = Object.freeze({ B: 3 as number as 4 })
 export const read = () => [Claim.B]
 `,
   })
@@ -258,10 +230,118 @@ test("constants from a module with load effects keep the import that runs them",
     "core/op.ts": `import "./install.js"\n${table}`,
     "core/use.ts": 'import { Op } from "./op.js"\nexport const read = () => Op.RETIRE\n',
   }
-  expect(leftReasons(rewrite(files, { sideEffects: ["./core/install.ts"] }).report)).toEqual([
-    UseDoubt.effectful,
-  ])
+  expect(leftReasons(rewrite(files, ["./core/install.ts"]).report)).toEqual([UseDoubt.effectful])
   expect(leftReasons(rewrite(files).report)).toEqual([])
+})
+
+test.each([
+  ["by name", 'export { Op } from "./op.js"', "{ Op }"],
+  ["under another name", 'export { Op as Codes } from "./op.js"', "{ Codes as Op }"],
+  ["as its default", 'export { Op as default } from "./op.js"', "Op"],
+  ["as its default import", 'import { Op } from "./op.js"\nexport default Op', "Op"],
+  ["from a module below it", 'export * from "./below.js"', "{ Op }"],
+])("a module with effects that re-exports a table %s still loads", async (_name, mid, name) => {
+  const files = {
+    "core/op.ts": table,
+    "core/below.ts": 'export { Op } from "./op.js"\n',
+    "core/log.ts": "export const log: string[] = []\n",
+    "core/mid.ts": `import { log } from "./log.js"\n${mid}\nlog.push("loaded")\n`,
+    "core/main.ts": `import ${name} from "./mid.js"
+import { log } from "./log.js"
+export const result = [Op.RETIRE, log.length]
+`,
+  }
+  const { before, after } = await results(files, ["./core/mid.ts"])
+  expect([before, after]).toEqual([
+    [7, 1],
+    [7, 1],
+  ])
+  expect(leftReasons(rewrite(files, ["./core/mid.ts"]).report)).toEqual([UseDoubt.effectful])
+  expect(rewrite(files).read("core/main.ts")).toContain("[(7 as const), log.length]")
+})
+
+test.each([
+  ["replaces a member", ";(Object as { freeze: unknown }).freeze = <T>(value: T) => value"],
+  ["replaces a member through globalThis", "globalThis.Object.freeze = <T>(value: T) => value"],
+  ["finds it by name", 'globalThis["Object"].freeze = <T>(value: T) => value'],
+  ["takes it from an inherited method", 'Reflect.set(Object.valueOf(), "freeze", undefined)'],
+  ["names freeze in a string", 'Reflect.set(({}).constructor, "freeze", undefined)'],
+  ["writes freeze on anything", "Object.prototype.constructor.freeze = undefined"],
+  ["redefines a member", 'Object.defineProperty(Object, "keys", { value: undefined })'],
+  ["deletes a member", "delete (Object as { freeze?: unknown }).freeze"],
+  ["names a member by key", "Object[`keys`]({})"],
+  ["gives it another name", "const O = Object\nvoid O"],
+  ["takes it out of globalThis", "const { Object: O } = globalThis\nvoid O"],
+  ["replaces it", ";(globalThis as { Object: unknown }).Object = {}"],
+  ["declares its own", "const Object = { freeze: <T>(value: T) => value }\nvoid Object.freeze"],
+])("a module that %s stops the rewrite", (_name, change) => {
+  const problem = "could change Object.freeze"
+  expect(() => rewrite({ "core/change.ts": `${change}\nexport {}\n` })).toThrow(
+    `core/change.ts:1 ${problem}`,
+  )
+  expect(() => rewrite({ "scripts/change.mjs": "globalThis.Object.freeze = String\n" })).toThrow(
+    `scripts/change.mjs:1 ${problem}`,
+  )
+})
+
+test("a module may read and call Object.name, and name its own things freeze", () => {
+  const files = {
+    "core/use.ts": `const objectFreeze = Object.freeze
+type Loose = Object
+export class Gate { freeze(): void {} }
+export const use = (gate: Gate, value: Loose) => {
+  gate.freeze()
+  globalThis.Object.keys(value)
+  return [Object.prototype, Object.hasOwn(value, "a"), objectFreeze({})]
+}
+`,
+  }
+  expect(() => rewrite(files)).not.toThrow()
+})
+
+test("a stack trace has the names and lines of the source in Git", async () => {
+  const files = {
+    "core/op.ts": table,
+    "core/main.ts": `import { Op } from "./op.js"
+class Client {
+  private total = Op
+    .RETIRE
+  private open(code: number): never {
+    const reason = code === Op.STOP ? Op.NAME : "other"; throw new Error(reason + this.total)
+  }
+  start() {
+    this.open(Op
+      .STOP)
+  }
+}
+const trace = () => {
+  try {
+    new Client().start()
+  } catch (error) {
+    return (error as Error).stack
+  }
+}
+export const result = trace()
+`,
+  }
+  const { root } = rewrite(files)
+  const git = writePackage(files, [])
+  const trace = async (directory: string) => {
+    const { result } = await import(join(directory, "core/main.ts"))
+    const own = String(result)
+      .split("\n")
+      .filter((line) => !line.includes("packed-source.test"))
+    // Columns move when a value is written in.
+    return own
+      .join("\n")
+      .replaceAll(realpathSync(directory), "")
+      .replaceAll(/:\d+(\)?)$/gm, "$1")
+  }
+  const packed = await trace(root)
+  expect(packed).toBe(await trace(git))
+  expect(packed).toMatch(
+    /Error: op7\n +at open \(\/core\/main\.ts:6\)\n +at start \(\/core\/main\.ts:9\)/,
+  )
 })
 
 test("marks a frozen initializer only when it cannot throw or be noticed", () => {
@@ -297,7 +377,7 @@ console.log(keep)
 export const key = "x"
 `,
     "core/b.ts": `import { key } from "./a.js"
-const Name = { A: "a" } as const
+const Name = Object.freeze({ A: "a" } as const)
 const dead = Object.freeze({ [key]: 1 })
 const plain = Object.freeze({ ["x"]: 1, [Name.A]: 2 })
 export const keep = 1
@@ -306,7 +386,7 @@ export const keep = 1
   const text = read("core/b.ts")
   expect(text).toContain("dead = Object.freeze({ [key]: 1 })")
   expect(text).toContain('plain = /* @__PURE__ */ Object.freeze({ ["x"]: 1, [("a" as const)]: 2 })')
-  expect(report.initializers).toEqual({ marked: 1, left: { [InitializerDoubt.expression]: 1 } })
+  expect(report.initializers).toEqual({ marked: 2, left: { [InitializerDoubt.expression]: 1 } })
 })
 
 test("a bundler drops a marked table and keeps one whose initializer throws", async () => {
@@ -323,236 +403,6 @@ export const answer = 1
   const text = await built.outputs[0]!.text()
   expect(text).not.toContain("dropped-value")
   expect(text).toContain("kept-value")
-})
-
-test("shortens private names used only as this.name", () => {
-  const { read, report } = rewrite({
-    "core/counter.ts": `export class Counter {
-  private total = 0
-  private readonly peers: Counter[] = []
-  private shared = 1
-  constructor(private readonly step: number, private label: string) {
-    this.total = step
-    const view = { step, label: this.label }
-    console.log(view)
-  }
-  private bump() {
-    this.total += this.step
-    this.peers.push(this)
-  }
-  add() {
-    this.bump()
-    return this.peers.map((peer) => peer.shared + this.shared + this.total)
-  }
-}
-`,
-  })
-  const text = read("core/counter.ts")
-  expect(Object.values(report.nameTable["core/counter.ts"]!).toSorted()).toEqual([
-    "bump",
-    "label",
-    "peers",
-    "step",
-    "total",
-  ])
-  expect(text).toMatch(/const view = \{ step: \$[a-z], label: this\.\$[a-z] \}/)
-  expect(text).toContain("peer.shared + this.shared")
-  expect(report.names.left).toEqual({ [NameDoubt.use]: 1 })
-})
-
-test("two classes in one file never share a short name", () => {
-  const { report } = rewrite({
-    "core/two.ts": `export class One { private a1 = 1; read() { return this.a1 } }
-export class Two { private b1 = 2; read() { return this.b1 } }
-`,
-  })
-  expect(report.nameTable["core/two.ts"]).toEqual({ $a: "a1", $b: "b1" })
-})
-
-test("a subclass and its base never end up with the same private name", async () => {
-  const { read, report } = rewrite({
-    "core/base.ts": `export class Base {
-  private value = "base"
-  base() { return this.value }
-}
-`,
-    "core/derived.ts": `import { Base } from "./base.js"
-export class Derived extends Base {
-  private own = "derived"
-  derived() { return this.own }
-}
-`,
-  })
-  expect(report.nameTable).toEqual({ "core/base.ts": { $a: "value" } })
-  expect(report.names.left).toEqual({ [NameDoubt.extends]: 1 })
-  const root = mkdtempSync(join(tmpdir(), "waffle-packed-names-"))
-  scratch.push(root)
-  for (const name of ["base", "derived"])
-    writeFileSync(join(root, `${name}.ts`), read(`core/${name}.ts`))
-  const { Derived } = await import(join(root, "derived.ts"))
-  const instance = new Derived()
-  expect([instance.base(), instance.derived()]).toEqual(["base", "derived"])
-})
-
-test("a name the short names could collide with stops the rewrite", () => {
-  const files = {
-    "core/base.ts": "export class Base { private value = 1; read() { return this.value } }\n",
-    "core/derived.ts": `import { Base } from "./base.js"
-export class Derived extends Base { $a = 2 }
-`,
-  }
-  expect(() => rewrite(files)).toThrow("core/derived.ts already uses the name $a")
-})
-
-const secret = "class Secret { private a = 1; read() { return this.a } }"
-const keeps = (body: string, reason: string, files: Record<string, string> = {}) => {
-  const { report } = rewrite({ "core/secret.ts": `${secret}\n${body}\n`, ...files })
-  expect(report.nameTable["core/secret.ts"]).toBeUndefined()
-  expect(report.names.left).toEqual({ [reason]: 1 })
-}
-
-test("a class whose instances stay out of key operations is shortened", () => {
-  const { report } = rewrite({
-    "core/secret.ts": `${secret}
-interface Named { readonly name: string }
-export const make = () => new Secret()
-export const test = (value: unknown) => value instanceof Secret
-export const copy = (named: Named) => ({ ...named, ...(named.name ? { a: 1 } : {}) })
-export const send = (port: MessagePort, named: Named) => port.postMessage({ named })
-`,
-  })
-  expect(report.names).toEqual({ shortened: 1, left: {} })
-})
-
-test.each([
-  ["by name", 'export { Secret } from "./core/secret.js"'],
-  ["by another name", 'import { Secret } from "./core/secret.js"\nexport { Secret as Client }'],
-  ["through a namespace", 'export * as secrets from "./core/secret.js"'],
-  ["through a subclass", 'export { Child } from "./core/secret.js"'],
-])("a class an application can extend %s keeps its names", (_name, index) => {
-  keeps("export { Secret }\nexport class Child extends Secret {}", ClassDoubt.exported, {
-    "index.ts": `${index}\n`,
-  })
-})
-
-test("a class an application can only name as a type is shortened", () => {
-  const { report } = rewrite({
-    "index.ts": 'export type { Secret } from "./core/secret.js"\n',
-    "core/secret.ts": `export ${secret}\n`,
-  })
-  expect(report.names).toEqual({ shortened: 1, left: {} })
-})
-
-test.each([
-  ["returned", "export const get = () => Secret"],
-  ["stored", "export const all = [Secret]"],
-  ["read through its prototype", "export const proto = () => Secret.prototype"],
-])("a class that is %s keeps its names", (_name, body) => keeps(body, ClassDoubt.value))
-
-test.each([
-  ["Object.assign to it", "Object.assign(secret, {})"],
-  ["Object.assign from it", "Object.assign({ b: 1 }, secret)"],
-  ["an object spread", "return { ...secret }"],
-  ["a spread of one branch", "return { ...(Date.now() ? secret : {}) }"],
-  ["a rest pattern", "const { read, ...rest } = secret; return rest"],
-  ["an `in` check", 'return "a" in secret'],
-  ["an `in` check on an unknown value", 'return "a" in (JSON.parse("{}") as object)'],
-  ["an open `in` check", "return key in secret"],
-  ["for…in", "for (const name in secret) return name"],
-  ["Object.keys", "return Object.keys(secret)"],
-  ["Object.keys under another name", "return keys(secret)"],
-  ["Object.keys through call", "return Object.keys.call(Object.prototype, secret)"],
-  ["Object.entries", "return Object.entries(secret)"],
-  ["Object.hasOwn", 'return Object.hasOwn(secret, "a")'],
-  ["Object.hasOwn on an unknown value", 'return Object.hasOwn(JSON.parse("{}"), "a")'],
-  ["Reflect.get with an open key", "return Reflect.get(secret, key)"],
-  ["Reflect.ownKeys", "return Reflect.ownKeys(secret)"],
-  ["a proxy", "return new Proxy(secret, {})"],
-  ["JSON.stringify", "return JSON.stringify({ list: [secret] })"],
-  ["structuredClone", "return structuredClone(new Map([[1, { secret }]]))"],
-  ["postMessage", "port.postMessage({ secret })"],
-  [
-    "postMessage under another name",
-    "const send = port.postMessage; Reflect.apply(send, port, [secret])",
-  ],
-  [
-    "our own postMessage",
-    "const own: { postMessage(value: Secret): void } = port; own.postMessage(secret)",
-  ],
-  ["a computed member access", "return (secret as Secret)[key]"],
-  ["a wider interface", "return Object.keys(secret as Reader)"],
-  ["a generic function", "return names(secret)"],
-  ["a subclass", "return Object.keys(new Child())"],
-])("a class whose instances reach %s keeps its names", (_name, statement) => {
-  keeps(
-    `class Child extends Secret { other = 1 }
-interface Reader { read(): number }
-const keys = Object.keys
-const names = <T extends Reader>(value: T) => ({ ...value })
-export const child = () => new Child()
-export function use(secret: Secret, key: keyof Secret, port: MessagePort): unknown {
-  ${statement}
-  return undefined
-}`,
-    ClassDoubt.observed,
-  )
-})
-
-test("a literal key keeps only the member it names", () => {
-  const { report } = rewrite({
-    "core/two.ts": `class Two { private kind = 1; private other = 2; read() { return this.kind + this.other } }
-export const make = () => new Two()
-export const test = (value: object) => "kind" in value
-`,
-  })
-  expect(report.names).toEqual({ shortened: 1, left: { [ClassDoubt.observed]: 1 } })
-})
-
-test("a variable that starts empty can hold anything", () => {
-  const files = {
-    "core/secret.ts": `${secret}
-export function use() {
-  const fixed = Date.now() ? { a: 1 } : {}
-  let any = {}
-  any = new Secret()
-  return { ...fixed, ...any }
-}
-`,
-  }
-  expect(() => rewrite(files)).toThrow("core/secret.ts: object spread at line 6 (itself)")
-})
-
-test("a checked type parameter is taken at its word", () => {
-  const files = {
-    "core/secret.ts": `${secret}
-export const make = () => new Secret()
-export const wrap = <T extends { read(): number }>(value: T) => ({ ...value })
-`,
-  }
-  expect(rewrite(files).report.names.left).toEqual({ [ClassDoubt.observed]: 1 })
-  const checked = { "core/secret.ts": { operations: ["object spread"], reason: "tests only" } }
-  expect(rewrite(files, { checked }).report.names.left).toEqual({})
-})
-
-test("an operand whose type says nothing stops the rewrite until it is checked", () => {
-  const files = {
-    "core/walk.ts": `export const walk = (value: object) => Object.values(value)
-export const send = (port: MessagePort, value: { body: unknown }) => port.postMessage(value)
-export const apply = (port: MessagePort) => Reflect.apply(port.postMessage, port, Array.of(port))
-`,
-  }
-  expect(() => rewrite(files)).toThrow(
-    `core/walk.ts: Object.values at line 1 (itself)
-core/walk.ts: postMessage at line 2 (.body)
-core/walk.ts: postMessage at line 3 (not followed)`,
-  )
-  const operations = ["Object.values", "postMessage"]
-  const checked = { "core/walk.ts": { operations, reason: "tests only" } }
-  expect(rewrite(files, { checked }).report.files).toBe(0)
-  const stale = { ...checked, "core/gone.ts": { operations: ["in"], reason: "no longer there" } }
-  expect(() => rewrite(files, { checked: stale })).toThrow(
-    "Nothing needs these checked operands:\ncore/gone.ts: in",
-  )
 })
 
 test("positions and bytes are the same on every run", () => {

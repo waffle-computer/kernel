@@ -1274,14 +1274,33 @@ test("both browser shards run the thread runner on one Rust sysroot bundle, cach
   }
 })
 
-/** Where Core and the Chromium job put the one archive the artifacts job packs. */
+/** Where a job puts the one archive the artifacts job packs. */
 const runtimeArchive =
   "${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}"
 const isArchiveDownload = (step: Record<string, unknown>) =>
   step.uses === "actions/download-artifact@v4" &&
   record(step.with).path === "${{ runner.temp }}/runtime-archive"
 
-test("one job packs the runtime and every other job downloads that archive", () => {
+/** What installs the packed runtime in CI. The serial browser group runs the asset recovery check. */
+const archiveCommands = [
+  "bun run pack:check",
+  "scripts/test-installed.ts",
+  "test:node-host",
+  "bun run test:libc",
+  "tooling/libc/program-sdk-smoke.ts",
+]
+const usesArchive = (step: Record<string, unknown>) =>
+  archiveCommands.some((command) => stringField(step.run).includes(command)) ||
+  (isRecord(step.env) && step.env.WAFFLE_BROWSER_GROUP === "serial")
+
+/** What decides the bytes of the packed runtime, besides the runtime's own source. */
+const packers = [
+  "packages/waffle/scripts/pack-runtime.ts",
+  "packages/waffle/scripts/runtime-archive.ts",
+  "packages/waffle/scripts/packed-source/constants.ts",
+]
+
+test("one job packs the runtime and every other job checks that archive", () => {
   const packs = Object.entries(jobs).flatMap(([name, job]) => {
     const steps = record(job).steps
     if (!Array.isArray(steps)) return []
@@ -1300,13 +1319,42 @@ test("one job packs the runtime and every other job downloads that archive", () 
   expect(record(sharedArtifacts.outputs).runtime_archive).toBe("${{ steps.pack.outputs.archive }}")
   // A rerun of one job has a new attempt number and the old archive.
   expect(String(record(upload.with).name)).not.toContain("run_attempt")
-  for (const steps of [coreSteps, browserParallelSteps]) {
-    const downloads = steps.filter(isArchiveDownload)
-    expect(downloads).toHaveLength(1)
-    expect(record(downloads[0]?.with).name).toBe(record(upload.with).name)
+  for (const [label, steps, consumers] of [
+    ["core", coreSteps, 3],
+    ["program-smoke", programSmokeSteps, 1],
+    ["browser-parallel", browserParallelSteps, 1],
+    ["browser-webkit", browserWebkitSteps, 2],
+  ] as const) {
+    const [download, ...others] = steps.filter(isArchiveDownload)
+    expect(others, label).toEqual([])
+    expect(record(download?.with).name, label).toBe(record(upload.with).name)
     // A failed pack only passes the artifacts job because these downloads then fail.
-    expect(downloads[0]?.["continue-on-error"]).toBeUndefined()
+    expect(download?.["continue-on-error"], label).toBeUndefined()
+    const users = steps.filter(usesArchive)
+    expect(users, label).toHaveLength(consumers)
+    for (const step of users) {
+      expect(record(step.env).RUNTIME_ARCHIVE, label).toBe(runtimeArchive)
+      expect(steps.indexOf(step), label).toBeGreaterThan(steps.indexOf(record(download)))
+    }
   }
+})
+
+test("every check that installs the package takes the shared archive", () => {
+  const source = (path: string) =>
+    readFileSync(join(repositoryRoot, "packages/waffle", path), "utf8")
+  for (const path of [
+    "scripts/test-installed.ts",
+    "tests/asset-load-recovery-browser-runner.ts",
+    "tests/node-host/conformance.ts",
+    "tooling/libc/program-sdk-smoke.ts",
+  ])
+    expect(source(path), path).toContain("await runtimeArchive(")
+  expect(source("tooling/test-wasi-libc.ts")).toContain('"tests/node-host/conformance.ts"')
+})
+
+test("a change to the packer runs every job that installs the package", () => {
+  for (const filter of ["browser", "libc", "node_host", "program_sdk"])
+    for (const path of packers) expect(selected(filter, path), `${filter} ${path}`).toBe(true)
 })
 
 test("the installed package runs the storage, socket, GPU and audio browser suites", () => {
@@ -1325,7 +1373,6 @@ test("the installed package runs the storage, socket, GPU and audio browser suit
     "vite-audio-media",
   ])
   for (const filter of filters) expect(runners).toContain(`/${filter}`)
-  expect(run).toContain('test-installed.ts --archive "$RUNTIME_ARCHIVE"')
   expect(record(installed?.env).RUNTIME_ARCHIVE).toBe(runtimeArchive)
   expect(record(installed?.env).GPU_FIXTURE_DIR).toBe("${{ runner.temp }}/gpu-fixture")
   expect(installed?.if).toBe("needs.artifacts.outputs.browser == 'true'")
@@ -3036,9 +3083,7 @@ test("the Core job runs the Node host conformance cases against its packed archi
   const node = coreSteps.findIndex((step) => step.uses === "./.github/actions/setup-tools")
   const packCheck = coreSteps.findIndex((step) => step.run === packCheckCommand)
   const authority = coreSteps.findIndex((step) =>
-    stringField(step.run).includes(
-      'packages/waffle/scripts/test-installed.ts --archive "$RUNTIME_ARCHIVE"',
-    ),
+    stringField(step.run).includes("packages/waffle/scripts/test-installed.ts"),
   )
   const conformance = coreSteps.findIndex((step) =>
     stringField(step.run).includes(

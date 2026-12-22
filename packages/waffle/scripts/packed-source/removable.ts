@@ -1,8 +1,8 @@
 import ts from "typescript-api"
 import type { Constants } from "./constants.ts"
 import type { ModuleGraph } from "./modules.ts"
-import type { PackageProgram, TextEdit } from "./program.ts"
-import type { References } from "./references.ts"
+import type { Names } from "./names.ts"
+import type { TextEdit } from "./program.ts"
 import { isModuleConst, unwrap } from "./syntax.ts"
 
 const MARK = "/* @__PURE__ */ "
@@ -20,8 +20,7 @@ export type InitializerDoubt = (typeof InitializerDoubt)[keyof typeof Initialize
  * only when evaluating it, arguments included, cannot throw and changes nothing.
  */
 export function removableEdits(
-  { checker }: PackageProgram,
-  references: References,
+  names: Names,
   constants: Constants,
   graph: ModuleGraph,
   file: ts.SourceFile,
@@ -34,14 +33,9 @@ export function removableEdits(
   /** Module bodies run top to bottom, so a name is ready once its own declaration has run. */
   function isReady(node: ts.Identifier): boolean {
     if (node.text === "undefined") return true
-    const importing = checker
-      .getSymbolAtLocation(node)
-      ?.declarations?.find((declaration) => ts.isImportSpecifier(declaration))
-    if (importing) {
-      const module = graph.imported(importing.parent.parent.parent as ts.ImportDeclaration)
-      return module !== undefined && graph.loadsBefore(module, file)
-    }
-    const declaration = references.symbol(node)?.valueDeclaration
+    const module = graph.importedBy(node)
+    if (module) return graph.loadsBefore(module, file)
+    const declaration = names.declaration(node)
     if (!declaration || declaration.getSourceFile() !== file) return false
     if (ts.isFunctionDeclaration(declaration)) return true
     return isModuleConst(declaration) && declaration.end <= node.getStart(file)
@@ -73,7 +67,7 @@ export function removableEdits(
   }
 
   function freezeDoubt(node: ts.CallExpression): InitializerDoubt | undefined {
-    if (references.objectFunction(node.expression) !== "freeze") return InitializerDoubt.expression
+    if (!names.isFreeze(node.expression)) return InitializerDoubt.expression
     const callee = unwrap(node.expression)
     if (ts.isIdentifier(callee) && !isReady(callee)) return InitializerDoubt.loading
     const [argument] = node.arguments
@@ -104,7 +98,7 @@ export function removableEdits(
 
   const visit = (node: ts.Node): void => {
     if (ts.isFunctionLike(node) || ts.isTypeNode(node)) return
-    if (ts.isCallExpression(node) && references.objectFunction(node.expression) === "freeze") {
+    if (ts.isCallExpression(node) && names.isFreeze(node.expression)) {
       const reason = freezeDoubt(node)
       if (reason) left.push(reason)
       else {

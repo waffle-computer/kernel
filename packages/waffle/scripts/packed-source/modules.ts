@@ -7,8 +7,8 @@ export interface ModuleGraph {
   hasEffects(file: ts.SourceFile): boolean
   /** Whether `target` has finished loading by the time code in `file`'s module body runs. */
   loadsBefore(target: ts.SourceFile, file: ts.SourceFile): boolean
-  /** The module an import statement names. */
-  imported(declaration: ts.ImportDeclaration | ts.ExportDeclaration): ts.SourceFile | undefined
+  /** The module named by the import a name comes from. It may re-export the name from another. */
+  importedBy(name: ts.Expression): ts.SourceFile | undefined
 }
 
 export function createModuleGraph({
@@ -44,8 +44,16 @@ export function createModuleGraph({
     return seen
   }
 
+  function importedBy(name: ts.Expression) {
+    const declarations = checker.getSymbolAtLocation(name)?.declarations ?? []
+    const statement = declarations
+      .map((declaration) => ts.findAncestor(declaration, ts.isImportDeclaration))
+      .find((found) => found !== undefined)
+    return statement && imported(statement)
+  }
+
   return {
-    imported,
+    importedBy,
     hasEffects: (file) => Array.from(reach(file)).some((module) => effectful.has(path(module))),
     // In an import cycle either side can run first.
     loadsBefore: (target, file) => !reach(target).has(file),

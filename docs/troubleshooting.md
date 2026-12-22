@@ -32,28 +32,6 @@ In a source checkout, run `bun run prepare:package` at the root to generate
 version and its Node exports. Pass [`nodeWorkers()`](getting-started.md#run-on-node)
 instead of browser worker URLs.
 
-## A stack trace shows names such as `$a` or a bare number
-
-The npm package shortens TypeScript `private` member names, so your app's bundle is smaller. Save the
-trace to a file and put the original names back:
-
-```sh
-node node_modules/@waffle-os/runtime/dist/scripts/stack-names.js trace.txt
-```
-
-Use the version of the package that produced the trace. If your app bundles Waffle, build it with
-source maps and pass the directory that holds them, so each position is traced to its source file
-first:
-
-```sh
-node node_modules/@waffle-os/runtime/dist/scripts/stack-names.js --maps dist trace.txt
-```
-
-Constants appear as their values: source that reads `Op.RETIRE` in the repository reads `7` in the
-package. The command does not turn numbers back into names. Line numbers in the packaged `.ts` files
-are the same as in the repository at that release's tag, so open the same line there to see which
-constant was used.
-
 ## `A live page runtime already owns this page`
 
 A page may own only one live runtime at a time. You called `createRuntime()` again before `await runtime.dispose()` settled (common during Hot Module Replacement). Await disposal before constructing the replacement runtime.

@@ -36,7 +36,7 @@ function isAssignment(node: ts.Node): node is ts.BinaryExpression {
 }
 
 /** Whether a literal is the pattern of a destructuring assignment, so its values are written. */
-export function isAssignmentPattern(node: ts.Node): boolean {
+function isAssignmentPattern(node: ts.Node): boolean {
   const { parent } = node
   if (isAssignment(parent)) return parent.left === node
   if (ts.isForInStatement(parent) || ts.isForOfStatement(parent)) return parent.initializer === node
@@ -63,7 +63,7 @@ export function isWritten(access: ts.Expression): boolean {
   return isAssignmentPattern(node)
 }
 
-export const isConstList = (node: ts.Node): boolean =>
+const isConstList = (node: ts.Node): boolean =>
   ts.isVariableDeclarationList(node) &&
   (node.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const
 
@@ -91,16 +91,3 @@ const isRunHeritage = (node: ts.TypeNode): boolean =>
   ts.isHeritageClause(node.parent) &&
   node.parent.token === ts.SyntaxKind.ExtendsKeyword &&
   ts.isClassLike(node.parent.parent)
-
-/** The values a conditional operand can have. */
-export function choices(node: ts.Expression): readonly ts.Expression[] {
-  const value = unwrap(node)
-  if (ts.isConditionalExpression(value))
-    return choices(value.whenTrue).concat(choices(value.whenFalse))
-  if (!ts.isBinaryExpression(value)) return [value]
-  const operator = value.operatorToken.kind
-  if (operator === ts.SyntaxKind.AmpersandAmpersandToken) return choices(value.right)
-  const either =
-    operator === ts.SyntaxKind.BarBarToken || operator === ts.SyntaxKind.QuestionQuestionToken
-  return either ? choices(value.left).concat(choices(value.right)) : [value]
-}

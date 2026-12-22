@@ -3,13 +3,14 @@ import { existsSync } from "node:fs"
 import { cp, lstat, mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
-import { packRuntime } from "./pack-runtime.ts"
 import { REWRITTEN } from "./packed-source/program.ts"
 import { runOwned, startOwned } from "./owned-command.ts"
+import { runtimeArchive } from "./runtime-archive.ts"
 
 const USAGE =
-  "Usage: bun scripts/test-installed.ts [--archive TGZ] COMMAND...\n" +
-  "Runs a test command from this package against the packed runtime, outside the repository."
+  "Usage: bun scripts/test-installed.ts COMMAND...\n" +
+  "Runs a test command from this package against the packed runtime, outside the repository.\n" +
+  "RUNTIME_ARCHIVE names the archive to use. Without it, one is packed."
 
 const packageRoot = resolve(import.meta.dir, "..")
 const repository = resolve(packageRoot, "../..")
@@ -40,13 +41,6 @@ async function copyTests(destination: string, signal: AbortSignal): Promise<void
   }
 }
 
-async function packedArchive(scratch: string): Promise<string> {
-  packRuntime(scratch)
-  const [archive] = Array.from(new Bun.Glob("*.tgz").scanSync({ cwd: scratch, absolute: true }))
-  assert.ok(archive, "Packing wrote no archive")
-  return archive
-}
-
 /** Lays the archive out where the tests import it, with its own install of every dependency. */
 async function installArchive(archive: string, copy: string, signal: AbortSignal): Promise<string> {
   await copyTests(copy, signal)
@@ -59,13 +53,7 @@ async function installArchive(archive: string, copy: string, signal: AbortSignal
   return installed
 }
 
-/** Everything after our own option is the command, whose options are not ours to read. */
-function readArguments(args: readonly string[]): { archive?: string; command: readonly string[] } {
-  const [option, archive, ...command] = args
-  return option === "--archive" ? { archive, command } : { command: args }
-}
-
-const { archive: given, command } = readArguments(process.argv.slice(2))
+const command = process.argv.slice(2)
 assert.ok(command.length > 0, USAGE)
 
 const stopped = new AbortController()
@@ -74,9 +62,9 @@ process.once("SIGINT", stop)
 process.once("SIGTERM", stop)
 const scratch = await mkdtemp(join(tmpdir(), "waffle-installed-"))
 try {
-  const archive = given ? resolve(given) : await packedArchive(scratch)
+  const archive = await runtimeArchive(join(scratch, "archive"), stopped.signal)
   const cwd = await installArchive(archive, join(scratch, "copy"), stopped.signal)
-  await runOwned(command.slice(), {
+  await runOwned(command, {
     cwd,
     env: { ...process.env, GPU_FIXTURE_SOURCE_ROOT: packageRoot },
     signal: stopped.signal,

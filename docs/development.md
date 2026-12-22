@@ -287,33 +287,28 @@ work and adds the commit it was built from.
 The package's TypeScript differs from the repository's. `scripts/packed-source/` rewrites a copy of
 it so an app's bundler can drop more:
 
-- **Constants.** `Op.RETIRE` becomes its value. The table must be an object literal of plain names
-  with constant values; it may spread another such table. Then either `Object.freeze` froze it, or
-  every use in the shipped files is a plain `Op.NAME` read and apps cannot import it. `as const`
-  proves nothing. A read that would run before its table exists now gives the value instead of
-  throwing.
+- **Constants.** `Op.RETIRE` becomes its value when `Op` is a module-level table frozen where it is
+  declared, `const Op = Object.freeze({ ... })`, and holds only plain names with constant values. It
+  may spread another such table. Any other table stays as it is in Git. `as const` freezes nothing.
+  A read that would run before its table exists now gives the value instead of throwing.
 - **Unused tables.** An `Object.freeze` call is marked removable when running it can have no effect
   and cannot throw.
-- **Private names.** A TypeScript `private` name is shortened when every use is `this.name` and its
-  class extends nothing. A class keeps its names if an app can import it and extend it, or if its
-  instances reach code that sees property names, such as an object spread, `Object.keys`,
-  `JSON.stringify` or `postMessage`.
 
-The rewrite knows these few shapes and leaves everything else as written. Packing prints how many it
-left and why. To make a new table eligible, freeze it or read it only as `Table.NAME`.
+A constant keeps being read when its import loads a module listed in `sideEffects`, because
+compilers drop an import that nothing reads. Packing prints what it left and why. To make a table
+eligible, freeze it.
+
+The rewrite never adds or removes a line or changes a name, so a stack trace from the packaged
+TypeScript shows the names and lines of the repository at that release's tag. Only columns move.
 
 Packing fails when:
 
 - the rewritten source does not type-check;
-- shipped code changes a member of `Object`;
-- code sees the property names of an object whose type is `any`, `unknown` or as wide. Give the
-  object a real type, or add the file and operation to `scripts/packed-source/checked-operands.ts`
-  with the reason no renamed member can matter there. An entry that nothing needs also fails.
+- a shipped module does more with the global `Object` than read or call `Object.name`, writes a
+  member called `freeze`, or spells `Object` or `freeze` in a string. A frozen table is constant
+  only while `Object.freeze` is the built-in one.
 
-The rewrite never adds or removes a line. `prepare.ts` then builds the Node output from the rewritten
-files. The original private names go to `stack-names.json`, which
-[the stack trace command](troubleshooting.md#a-stack-trace-shows-names-such-as-a-or-a-bare-number)
-reads.
+`prepare.ts` then builds the Node output from the rewritten files.
 
 Unit tests run on the repository's source. To run any test command against the packed package,
 outside the repository:
@@ -321,8 +316,10 @@ outside the repository:
 ```sh
 cd packages/waffle
 bun scripts/test-installed.ts bun scripts/test-browser.ts --engine chromium --filter network-browser
-bun scripts/test-installed.ts --archive .build/pack/waffle-os-runtime-<version>.tgz bun test tests/root-authority.test.ts
 ```
+
+Each check that installs the package packs its own copy. Set `RUNTIME_ARCHIVE` to use an archive you
+already have, as CI does with the one its shared artifacts job packs.
 
 ## Release the runtime
 

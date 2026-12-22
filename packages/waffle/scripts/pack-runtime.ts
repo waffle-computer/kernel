@@ -4,9 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import ts from "typescript-api"
-import { CHECKED_OPERANDS } from "./packed-source/checked-operands.ts"
 import { count, rewritePackage, type RewriteReport } from "./packed-source/rewrite.ts"
-import { NAME_TABLE } from "./stack-names.ts"
 
 const packageRoot = resolve(import.meta.dirname, "..")
 const buildDirectory = join(packageRoot, ".build")
@@ -61,8 +59,7 @@ export function rewriteStage(stage: string): RewriteReport {
     "The stage must be able to resolve the package's types",
   )
   rmSync(join(stage, "dist"), { recursive: true, force: true })
-  const report = rewritePackage(stage, compilerOptions(), CHECKED_OPERANDS)
-  writeFileSync(join(stage, NAME_TABLE), `${JSON.stringify(report.nameTable)}\n`)
+  const report = rewritePackage(stage, compilerOptions())
   checkTypes(stage)
   run(process.execPath, ["prepare.ts"], stage, { ...process.env, ...PREBUILT })
   return report
@@ -87,19 +84,17 @@ const tally = (totals: Readonly<Record<string, number>>): string[] =>
   Object.entries(totals).map(([reason, total]) => `    ${total}: ${reason}`)
 
 /** What the rewrite did, and how many places it left alone for each reason. */
-function describe({ tables, constants, initializers, names }: RewriteReport): string {
+function describe({ tables, constants, initializers }: RewriteReport): string {
   const leftTables = Object.entries(tables.left).map(
     ([reason, all]) => [reason, all.length] as const,
   )
-  return [`constant tables: ${tables.proven} proven unable to change`]
+  return [`constant tables: ${tables.written} frozen and written as values`]
     .concat(
       tally(Object.fromEntries(leftTables)),
       `constant uses: ${constants.written} written as values, ${constants.left.length} left`,
       tally(count(constants.left.map(({ reason }) => reason))),
       `freeze calls: ${initializers.marked} marked removable`,
       tally(initializers.left),
-      `private names: ${names.shortened} shortened`,
-      tally(names.left),
     )
     .join("\n")
 }

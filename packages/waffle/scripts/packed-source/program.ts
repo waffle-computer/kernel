@@ -35,14 +35,12 @@ export interface TextEdit {
 
 /** Every TypeScript file one package ships, bound as one program. */
 export interface PackageProgram {
-  readonly root: string
-  readonly program: ts.Program
   readonly checker: ts.TypeChecker
-  /** All shipped files. A use in any of them counts when a table is proven unable to change. */
+  /** Every shipped TypeScript file. */
   readonly files: readonly ts.SourceFile[]
   readonly rewritten: readonly ts.SourceFile[]
-  /** Files an application can import by name. */
-  readonly entries: readonly ts.SourceFile[]
+  /** Shipped scripts, parsed but not part of the program. */
+  readonly scripts: readonly ts.SourceFile[]
   /** Files the manifest says do work when they load. */
   readonly effectful: ReadonlySet<string>
   path(file: ts.SourceFile): string
@@ -58,6 +56,16 @@ function listFiles(root: string, directory = ""): string[] {
 
 const isSource = (path: string) => path.endsWith(".ts") && !path.endsWith(".d.ts")
 
+const isScript = (path: string) => /\.[mc]?js$/.test(path)
+
+const parseScript = (root: string, path: string): ts.SourceFile =>
+  ts.createSourceFile(
+    resolve(root, path),
+    readFileSync(join(root, path), "utf8"),
+    ts.ScriptTarget.Latest,
+    true,
+  )
+
 function isRewritten(path: string): boolean {
   return (
     REWRITTEN_FILES.has(path) || REWRITTEN.some((directory) => path.startsWith(`${directory}/`))
@@ -65,28 +73,11 @@ function isRewritten(path: string): boolean {
 }
 
 interface Manifest {
-  readonly exports: Readonly<Record<string, Readonly<Record<string, string>>>>
   readonly sideEffects: readonly string[]
-}
-
-function entryPaths(manifest: Manifest): string[] {
-  const targets = Object.values(manifest.exports).flatMap((conditions) => Object.values(conditions))
-  return Array.from(new Set(targets.map((target) => target.replace(/^\.\//, "")))).filter(isSource)
-}
-
-/** A script's names are invisible to the analysis, so it may not import a rewritten module. */
-function refuseScriptImports(root: string, paths: readonly string[]): void {
-  for (const path of paths.filter((path) => /\.[mc]?js$/.test(path))) {
-    const { importedFiles } = ts.preProcessFile(readFileSync(join(root, path), "utf8"), true, true)
-    const relativeImport = importedFiles.find(({ fileName }) => fileName.startsWith("."))
-    if (relativeImport)
-      throw new Error(`${path} imports ${relativeImport.fileName}, which the rewrite cannot follow`)
-  }
 }
 
 export function openPackage(root: string, options: ts.CompilerOptions): PackageProgram {
   const paths = listFiles(root).toSorted()
-  refuseScriptImports(root, paths)
   const sources = paths.filter(isSource)
   const program = ts.createProgram(
     sources.map((path) => resolve(root, path)),
@@ -99,12 +90,10 @@ export function openPackage(root: string, options: ts.CompilerOptions): PackageP
     return found
   }
   return {
-    root,
-    program,
     checker: program.getTypeChecker(),
     files: sources.map(file),
     rewritten: sources.filter(isRewritten).map(file),
-    entries: entryPaths(manifest).map(file),
+    scripts: paths.filter(isScript).map((path) => parseScript(root, path)),
     effectful: new Set(manifest.sideEffects.map((path) => path.replace(/^\.\//, ""))),
     path: (source) => relative(root, source.fileName).replaceAll("\\", "/"),
   }
