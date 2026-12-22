@@ -790,9 +790,12 @@ test("runtime.boot() with graphics starts display() concurrently without specula
     {
       const hostGate = Promise.withResolvers<void>()
       const displayGate = Promise.withResolvers<never>()
+      const hostStarted = Promise.withResolvers<void>()
+      const displayStarted = Promise.withResolvers<void>()
       const failingRuntime = createRuntime({
         filesystem: { storage: "memory" },
         processHost: async () => {
+          hostStarted.resolve()
           await hostGate.promise
           throw new Error("late process host init failed")
         },
@@ -800,11 +803,14 @@ test("runtime.boot() with graphics starts display() concurrently without specula
       let displayCalls = 0
       const displaySpy = spyOn(failingRuntime, "display").mockImplementation(() => {
         displayCalls++
+        displayStarted.resolve()
         return displayGate.promise
       })
       try {
         const fakeSession = {} as NonNullable<Parameters<Runtime["boot"]>[1]>["graphics"]
         const bootPromise = failingRuntime.boot("/sbin/init", { graphics: fakeSession })
+        // Boot itself has started both, so `processes()` below joins its activation.
+        await Promise.all([displayStarted.promise, hostStarted.promise])
         displayGate.reject(new Error("display init failed"))
         await expectReject(bootPromise, "display init failed")
         // Joins the activation boot started, so its rejection has reached boot's sibling too.
