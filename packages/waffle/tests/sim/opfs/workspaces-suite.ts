@@ -62,7 +62,15 @@ const life: fc.Arbitrary<Life> = fc.record({
 
 const input: fc.Arbitrary<Input> = fc.record({
   engine: fc.constantFrom(Engine.FIREFOX, Engine.CHROMIUM, Engine.WEBKIT),
-  pace: fc.constantFrom(Pace.PROMPT, Pace.LATE, Pace.LATE, Pace.LATE, Pace.STUCK, Pace.WITHHELD),
+  pace: fc.constantFrom(
+    Pace.PROMPT,
+    Pace.LATE,
+    Pace.LATE,
+    Pace.LATE,
+    Pace.STUCK,
+    Pace.WITHHELD,
+    Pace.WITHHELD,
+  ),
   lives: fc.array(life, { minLength: 2, maxLength: 4, size: "max" }),
   loss: fc.constantFrom(Loss.NOTHING, Loss.EXTENT, Loss.TAIL),
 })
@@ -91,6 +99,8 @@ export const workspacesSuite: Suite<Input> = {
     Object.values(LossWitness),
   ),
   delays: [0, 300, 5000],
+  // A wait for a held file looks for it a thousand times.
+  maxEvents: 200_000,
   mutants: [
     {
       name: "remove-once",
@@ -126,7 +136,7 @@ export const workspacesSuite: Suite<Input> = {
       name: "unlock-before-exit",
       file: SESSION_DISK,
       find: "await activeRaw.close().catch(fail)",
-      replace: "void activeRaw.close().catch(fail)",
+      replace: "releaseLock?.()\n      await activeRaw.close().catch(fail)",
       caughtBy: StorageRule.WORKER_GONE_FIRST,
     },
     {

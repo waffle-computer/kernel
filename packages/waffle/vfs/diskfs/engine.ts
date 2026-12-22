@@ -56,10 +56,10 @@ import {
 } from "./commit/public-commit.js"
 import { publicationFault, type ExtentDisk } from "./disk.js"
 import { BLOCKS_PER_EXTENT, bytesToUuid, type PhysicalRef } from "./format.js"
-import { runBoundedTracingGc, type DiskfsGcHost, type GcMetrics, type GcOptions } from "./gc.js"
+import { runBoundedTracingGc, type DiskfsGcHost, type GcMetrics, type GcOptions } from "./gc/gc.js"
 import { createDiskfsCommitRoomHost, createDiskfsGcScheduleHost } from "./commit/gc-hosts.js"
-import { ReadEpochs, type GcPacerOptions } from "./gc-pacer.js"
-import { DiskfsGcSchedule } from "./gc-schedule.js"
+import { ReadEpochs, type GcPacerOptions } from "./gc/gc-pacer.js"
+import { DiskfsGcSchedule } from "./commit/gc-schedule.js"
 import { KeyTag, encodeU64Key, validateDiskfsKey } from "./keys.js"
 import { DiskInodeCache } from "./inode-cache.js"
 import { DiskReadView } from "./read-view.js"
@@ -91,7 +91,7 @@ import {
   readDiskFileRange,
   readDiskParentLinks,
   readDiskRawBlock,
-  readDiskRawBlockDirect,
+  readDiskRawBlocksDirect,
   readDiskSymlink,
   warmDiskMetadataTrees,
   type CachedDataBlock,
@@ -297,7 +297,7 @@ export class DiskfsDriver implements FilesystemDriver {
     this.blocks = new EpochBlocks(this.epochBlocksHost())
     const storage: BTreeStorage = {
       readNode: (ref) => this.readRawBlock(ref.pbn),
-      readNodeDirect: (ref) => this.readRawBlockDirectFromDisk(ref.pbn),
+      readNodesDirect: (refs) => this.readRawBlocksDirectFromDisk(refs.map((ref) => ref.pbn)),
       allocateAndWriteNode: (bytes, incarnation, precomputedCrc) =>
         this.blocks.addNode(bytes, incarnation, precomputedCrc),
       canUpdateNodeInPlace: (pbn) => this.blocks.canRewriteNode(pbn),
@@ -1182,7 +1182,7 @@ export class DiskfsDriver implements FilesystemDriver {
       pinnedRevisions: { [Symbol.iterator]: () => this.revisions.pinned.values() },
       drainReads: () => this.reads.drain(),
       readRawBlock: (pbn) => this.readRawBlock(pbn),
-      readRawBlockDirect: (pbn) => this.readRawBlockDirectFromDisk(pbn),
+      readRawBlockDirect: async (pbn) => (await this.readRawBlocksDirectFromDisk([pbn]))[0]!,
       markDirty: () => {
         this.dirty = true
       },
@@ -1631,8 +1631,8 @@ export class DiskfsDriver implements FilesystemDriver {
     return this.readHost
   }
 
-  private readRawBlockDirectFromDisk(pbn: bigint): Promise<Uint8Array> {
-    return readDiskRawBlockDirect(this.disk, pbn, () => this.syncDiskFault())
+  private readRawBlocksDirectFromDisk(pbns: readonly bigint[]): Promise<readonly Uint8Array[]> {
+    return readDiskRawBlocksDirect(this.disk, pbns, () => this.syncDiskFault())
   }
 
   private cacheDataBlock(pbn: bigint, bytes: Uint8Array): void {

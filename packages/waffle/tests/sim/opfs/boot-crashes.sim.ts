@@ -23,24 +23,20 @@ const bootAndComeBack: Scenario<boolean> = async (world, options, crash) => {
 
 // A named root is formatted by its first mount, and no catalog row says that it is unfinished. So
 // one torn write leaves a volume that only `workspaces.eraseCorrupt` gets rid of.
-for (const kept of [0, 1, 4095]) {
-  const torn = kept > 0
-  test(
-    `a Worker dies at any step of the first boot, with ${kept} bytes of its write kept`,
-    { timeout: HANG_MS },
-    async () => {
-      const crashes = await crashAtEveryStep(bootAndComeBack, Victim.CLIENT, kept)
-      expect(crashes.some(({ step }) => isFirstSuperblock(step))).toBe(true)
-      for (const { step, found } of crashes)
-        expect({ step, startedOver: found }).toEqual({
-          step,
-          startedOver: torn && isFirstSuperblock(step),
-        })
-    },
-  )
-}
+test(
+  "a Worker dies at any step of the first boot, however much of its write is kept",
+  { timeout: HANG_MS },
+  async () => {
+    const torn = [1, 100, 4095]
+    const crashes = await crashAtEveryStep(bootAndComeBack, Victim.CLIENT, torn)
+    const startedOver = crashes.filter(({ found }) => found)
+    expect(startedOver.map(({ step, kept }) => [isFirstSuperblock(step), kept])).toEqual(
+      torn.map((kept) => [true, kept]),
+    )
+  },
+)
 
 test("a page dies at any step of the first boot", { timeout: HANG_MS }, async () => {
-  const crashes = await crashAtEveryStep(bootAndComeBack, Victim.PAGE, 0)
+  const crashes = await crashAtEveryStep(bootAndComeBack, Victim.PAGE)
   expect(crashes.filter(({ found }) => found)).toEqual([])
 })

@@ -1,8 +1,9 @@
 /**
  * Presence under races between storage, the liveness lock, page visibility and teardown: a leader
  * never holds the liveness lock or says `here` while its storage is parked, real startup failures
- * survive a brief hide, a thawed leader answers, refused locks retry with a bound, and `leave()`
- * settles only after every runtime and lock request is gone.
+ * survive a brief hide, a thawed leader answers, refused locks retry with a bound, a joining page
+ * acts on the last `here` it heard however its lock lookups overlap, and `leave()` settles only
+ * after every runtime and lock request is gone.
  */
 import { afterEach, expect, test } from "bun:test"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
@@ -17,6 +18,7 @@ import {
   presenceChannelName,
 } from "../vfs/ownership/presence-protocol.js"
 import { OwnerLossReason } from "../vfs/runtime-error.js"
+import { OriginTaskKind } from "../../../tools/waffle-sim/origin/tasks.ts"
 import {
   follows,
   leads,
@@ -27,6 +29,7 @@ import {
   until,
   WORKSPACE,
 } from "./fixtures/presence-pages.js"
+import { HeldTasks } from "./fixtures/held-tasks.js"
 
 const worlds: PresenceWorld[] = []
 const LIVENESS = leaderLockName(WORKSPACE)
@@ -433,4 +436,124 @@ test("a follower hears nothing new when another page probes", async () => {
   await follows(c, a)
   await Bun.sleep(20)
   expect(b.states.length).toBe(seen)
+})
+
+/** A page that joins while others lead, where nothing it is told arrives before the test says so. */
+function joiningByHand() {
+  const tasks = new HeldTasks()
+  const origin = new PresenceWorld({ tasks })
+  worlds.push(origin)
+  /** Another page that leads: it holds the liveness lock once granted, and speaks when told. */
+  const leader = (name: string) => {
+    const page = { name, suspended: false, closed: false }
+    hold(origin, name, LIVENESS)
+    tasks.run(name)
+    const channel = origin.channels.open(page, presenceChannelName(WORKSPACE), () => {})
+    const say = (phase: LeaderPhase) =>
+      channel.post({
+        kind: PresenceMessageKind.Here,
+        rev: PRESENCE_REVISION,
+        leaderId: name,
+        phase,
+      })
+    const close = () => {
+      page.closed = true
+      origin.locks.exit(name)
+    }
+    return { say, close }
+  }
+  /** Take the oldest task of `page` that is of `why`. */
+  const take = (page: TestPage, why: OriginTaskKind) => {
+    const at = tasks.waiting.findIndex((each) => each.client === page.name && each.why === why)
+    if (at < 0) throw new Error(`${page.name} has no ${why} waiting`)
+    return tasks.waiting.splice(at, 1)[0]!
+  }
+  /** `page` runs that task, and what follows from it before its next one. */
+  const run = async (page: TestPage, why: OriginTaskKind) => {
+    take(page, why).run()
+    await Bun.sleep(0)
+  }
+  /** `page` runs every task it has. */
+  const runAll = async (page: TestPage) => {
+    while (tasks.clients.includes(page.name)) {
+      tasks.run(page.name)
+      await Bun.sleep(0)
+    }
+  }
+  const join = async () => {
+    // Only what it hears ends its wait.
+    const page = origin.open("joining", { probeWindowMs: 600_000 })
+    await Bun.sleep(0)
+    return page
+  }
+  return { origin, leader, join, take, run, runAll }
+}
+
+const readyFollower = (leaderId: string): PresenceState => ({
+  role: PresenceRole.Follower,
+  leaderId,
+  wait: undefined,
+})
+
+test("a page hears that its leader is ready while it looks the leader's lock up", async () => {
+  const { leader, join, run } = joiningByHand()
+  const a = leader("a")
+  const page = await join()
+  a.say(LeaderPhase.Starting)
+  a.say(LeaderPhase.Ready)
+  await run(page, OriginTaskKind.Message)
+  await run(page, OriginTaskKind.Message)
+  await run(page, OriginTaskKind.Grant)
+  await run(page, OriginTaskKind.Grant)
+  expect(page.presence.state).toEqual(readyFollower("a"))
+  expect(page.presence.view).toBeDefined()
+})
+
+test("a lookup that ends late does not undo what its leader said since", async () => {
+  const { leader, join, take, run, runAll } = joiningByHand()
+  const a = leader("a")
+  const page = await join()
+  a.say(LeaderPhase.Starting)
+  a.say(LeaderPhase.Starting)
+  a.say(LeaderPhase.Ready)
+  await run(page, OriginTaskKind.Message)
+  await run(page, OriginTaskKind.Message)
+  // The answer for the second `starting` comes after all that `ready` led to.
+  await run(page, OriginTaskKind.Grant)
+  const late = take(page, OriginTaskKind.Grant)
+  await runAll(page)
+  expect(page.presence.state).toEqual(readyFollower("a"))
+  late.run()
+  await Bun.sleep(0)
+  expect(page.presence.state).toEqual(readyFollower("a"))
+})
+
+test("a page follows the leader that took over while it looked the old one's lock up", async () => {
+  const { leader, join, run } = joiningByHand()
+  const a = leader("a")
+  const page = await join()
+  a.say(LeaderPhase.Ready)
+  a.close()
+  leader("b").say(LeaderPhase.Ready)
+  await run(page, OriginTaskKind.Message)
+  await run(page, OriginTaskKind.Message)
+  await run(page, OriginTaskKind.Grant)
+  await run(page, OriginTaskKind.Grant)
+  expect(page.presence.state).toEqual(readyFollower("b"))
+})
+
+test("a page that leaves while it looks a leader's lock up follows nobody", async () => {
+  const { origin, leader, join, run } = joiningByHand()
+  const a = leader("a")
+  const page = await join()
+  a.say(LeaderPhase.Starting)
+  a.say(LeaderPhase.Ready)
+  await run(page, OriginTaskKind.Message)
+  await run(page, OriginTaskKind.Message)
+  await page.presence.leave()
+  await run(page, OriginTaskKind.Grant)
+  await run(page, OriginTaskKind.Grant)
+  expect(page.states).toEqual([{ role: PresenceRole.Ended }])
+  expect(origin.locks.entries(page.name)).toBe(0)
+  expect(origin.channels.openChannels(page)).toBe(0)
 })

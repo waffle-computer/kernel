@@ -16,7 +16,7 @@ import { terminalErrno } from "../gpu/payload.js"
 import { GPU_ERRNO, GPU_TERMINAL, GpuResourceError } from "../gpu/protocol.js"
 import { RecordRing, RingResultKind } from "../gpu/ring.js"
 import { LogicalAppend } from "../gpu/transport.js"
-import { ProcessError } from "../../core/control/errors.js"
+import { isProcessError, ProcessError } from "../../core/control/errors.js"
 import {
   EBADF,
   EBUSY,
@@ -257,7 +257,7 @@ function createMediaImports(context: {
       rethrowStackExhaustion(error)
       live()
       if (error instanceof GpuResourceError) return GPU_ERRNO.resource
-      return error instanceof ProcessError ? -error.errno : -EINVAL
+      return isProcessError(error) ? -error.errno : -EINVAL
     }
     // Dispatch signals strictly outside the errno try/catch after locks/cancels complete.
     if (status === -EINTR && signalDispatcher) signalDispatcher()

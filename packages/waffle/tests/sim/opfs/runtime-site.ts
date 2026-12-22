@@ -93,6 +93,8 @@ const HIDDEN_MS = 30_000
 const RETURN_MS = 80_000
 /** A disposal's own limit and its waits for the proof that its Workers are gone, and some more. */
 const DISPOSE_MS = 40_000
+/** Said by a loss for a file that another Worker did not let go of in time. */
+const STILL_HELD = "still held by another handle after the handoff budget"
 /** A pool of idle lanes gives its memory back by then. */
 const IDLE_MS = 120_000
 
@@ -111,7 +113,7 @@ interface Tab {
   /** Whether the page heard that its filesystem is gone. */
   lost: boolean
   hidden: boolean
-  /** Another page wanted the filesystem while this one was last hidden. */
+  /** Another page, or a Worker that outlived one, could take the filesystem while this one was hidden. */
   contested: boolean
   /** Another page changed the filesystem that this one had. */
   superseded: boolean
@@ -247,12 +249,16 @@ export class RuntimeSite {
   }
 
   private onLost(tab: Tab, reason: string): void {
-    this.world.note({ lost: tab.page.name, reason })
+    const holder = this.site.browser.holderOf(workspaceLockName(NAME), tab.page.name)
+    this.world.note({ lost: tab.page.name, reason, holder: holder ?? "nobody" })
     if (reason.startsWith("superseded")) this.world.sometimes(RuntimeWitness.SUPERSEDED)
     const contested = tab.hidden && tab.contested
     // A page that ends its filesystem stops waiting for a Worker that never seems to end.
     const gaveUp = tab.ending && this.site.withholdsExits
-    const explained = contested || gaveUp || this.site.isDisturbed(tab.page as Actor)
+    // A page that comes back waits for the files of the last one, but not for ever.
+    const isKeptOut = reason.includes(STILL_HELD) && this.site.outlastsWaits
+    const isDisturbed = this.site.isDisturbed(tab.page as Actor)
+    const explained = contested || gaveUp || isKeptOut || isDisturbed
     this.world.always(RuntimeCheck.LOSS, explained, "a page lost its filesystem", reason)
     tab.lost = true
   }
@@ -361,7 +367,8 @@ export class RuntimeSite {
     const { browser } = this.site
     if (!tab.page.alive) return
     tab.hidden = true
-    tab.contested = this.wanting.size > 1
+    // A Worker that waits for the lock is given it even after its page closed, until its thread ends.
+    tab.contested = this.wanting.size > 1 || browser.hasOrphans
     browser.tellPage(tab.page as Actor, (page) => page.setVisibility("hidden"))
     await this.site.pause(time)
     if (time >= HIDDEN_MS) this.checkLetGo(tab)

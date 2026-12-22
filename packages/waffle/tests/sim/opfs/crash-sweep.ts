@@ -11,6 +11,8 @@ const DELAYS: readonly Tick[] = [0, 300, 5000]
 /** What a crash hit, and what the scenario says about the run. */
 export interface Crashed<T> {
   readonly step: StorageStep
+  /** How much of the step reached the file, if it was a write. */
+  readonly kept: number
   readonly found: T
 }
 
@@ -34,20 +36,26 @@ async function crashAt<T>(scenario: Scenario<T>, crash: Crash): Promise<Crashed<
   expect({ crash, violation }).toEqual({ crash, violation: undefined })
   expect(verdict).toBe(Verdict.PASSED)
   const { step, found } = outcome!
-  return step && { step, found }
+  return step && { step, kept: crash.kept, found }
 }
 
-/** Run `scenario` with a crash at its first storage step, then at its second, and so on to its end. */
+/**
+ * Run `scenario` with a crash at its first storage step, then at its second, and so on to its end. A
+ * write is hit once with nothing of it kept, and once with each of `torn` bytes.
+ */
 export async function crashAtEveryStep<T>(
   scenario: Scenario<T>,
   victim: Victim,
-  kept: number,
+  torn: readonly number[] = [],
 ): Promise<readonly Crashed<T>[]> {
   const all: Crashed<T>[] = []
   for (let step = 1; ; step++) {
-    const crashed = await crashAt(scenario, { victim, counted: Counted.EVERY, step, kept })
+    const crash = { victim, counted: Counted.EVERY, step, kept: 0 }
+    const crashed = await crashAt(scenario, crash)
     if (!crashed) return all
     all.push(crashed)
+    if (crashed.step.call !== StorageCall.WRITE) continue
+    for (const kept of torn) all.push((await crashAt(scenario, { ...crash, kept }))!)
   }
 }
 

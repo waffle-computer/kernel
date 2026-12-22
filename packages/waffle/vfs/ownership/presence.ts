@@ -382,6 +382,8 @@ export class PagePresence implements WorkspacePresence {
   private readonly closing = new Set<Leadership>()
   /** Every leader whose storage was intact while this page was open: its `lost` outdates this page. */
   private readonly intactLeaders = new Set<string>()
+  /** The last `here` heard from a page that leads: whom to follow, and whether it is ready. */
+  private latestHere: HereMessage | undefined
   /** What this page asked since it was shown while parked. */
   private question: Question | undefined
   /** Aborts the follower's wait on the liveness lock. */
@@ -494,6 +496,7 @@ export class PagePresence implements WorkspacePresence {
 
   /** Another page says it leads, or that its runtime ended and its files may still be open. */
   private heard(message: HereMessage): void {
+    if (message.phase !== LeaderPhase.Ending) this.latestHere = message
     const { role } = this.current
     if (role === PresenceRole.Follower) {
       // Its own leader, or one that took over while this page's request for the lock was queued.
@@ -526,13 +529,18 @@ export class PagePresence implements WorkspacePresence {
    * other half of a cleared site. If a page led the workspace since the clear, this page's own
    * start decides. If none did, that page may still hold the old files, and this page waits for it
    * to go.
+   *
+   * Leaders go on talking while the lock is looked up, so lookups overlap, and an earlier one may
+   * have made this page a follower by now. Only the last `here` counts, in whatever order they end.
    */
   private async joiningHeard(message: HereMessage): Promise<void> {
-    if (!(await this.leaderHidden())) {
-      if (this.seeking && message.phase !== LeaderPhase.Ending) this.yieldTo(message)
+    if (await this.leaderHidden()) {
+      if (this.seeking && !this.host.ledBefore(this.workspace)) this.heardOldPage()
       return
     }
-    if (this.seeking && !this.host.ledBefore(this.workspace)) this.heardOldPage()
+    if (message !== this.latestHere) return
+    if (this.seeking) this.yieldTo(message)
+    else if (this.current.role === PresenceRole.Follower) this.follow(message)
   }
 
   private yieldTo(message: HereMessage): void {

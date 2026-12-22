@@ -61,6 +61,13 @@ export async function abortAfter(ms: number) {
   return { before, at: performance.now(), reason: (signal.reason as DOMException).name }
 }
 
+/** A signal that nothing in this program aborts, and `heard` for when it is aborted all the same. */
+export function listenForever(heard: () => void): AbortSignal {
+  const signal = AbortSignal.any([new AbortController().signal])
+  signal.addEventListener("abort", heard)
+  return signal
+}
+
 /** Runs what the host hands in, such as one of its own timers, then uses the simulation. */
 export function resumeFrom(hostTask: (resume: () => void) => void): void {
   hostTask(() => {

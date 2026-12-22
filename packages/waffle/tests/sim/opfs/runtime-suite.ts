@@ -95,6 +95,8 @@ export const runtimeSuite: Suite<Input> = {
   ),
   sometimes: Object.values(RuntimeWitness),
   delays: [0, 300, 5000],
+  // A wait for a held file looks for it a thousand times.
+  maxEvents: 200_000,
   mutants: [
     {
       name: "guest-sync-does-not-wait",

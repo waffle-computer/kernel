@@ -48,7 +48,8 @@ export async function runCase(subject: Subject, runCase: RunCase): Promise<RunRe
   const trace = new TraceWriter(expected)
   const build = prepared.fingerprint
   trace.begin({ suite: suite.name, seed: formatSeed(seed), mutant, input, build })
-  const world = new World({ seed, decisions, trace, delays: suite.delays })
+  const { delays, maxEvents } = suite
+  const world = new World({ seed, decisions, trace, delays, maxEvents })
   const verdict = await world.run(() => prepared.run(world, input))
   const { violation } = world.properties
   const coverage = world.properties.coverage()
