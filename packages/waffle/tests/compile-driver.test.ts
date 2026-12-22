@@ -124,9 +124,9 @@ test("an error handler that rejects is contained", async () => {
   try {
     const heard: unknown[] = []
     const failure = new Error("a file is missing")
-    const onError = async (error: unknown) => {
+    const onError = (error: unknown): unknown => {
       heard.push(error)
-      throw new Error("report failed")
+      return Promise.reject(new Error("report failed"))
     }
     reportBrokerError(onError, failure)
     await Bun.sleep(0)

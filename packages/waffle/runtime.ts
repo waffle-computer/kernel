@@ -279,7 +279,7 @@ export interface RuntimeOptions extends FilesystemRuntimeOptions {
    * `fork` cannot download its driver. Without it they go to `console.error`. Throws and rejected
    * async returns are ignored. See docs/runtime-startup.md.
    */
-  readonly onError?: (error: unknown) => void | PromiseLike<void>
+  readonly onError?: (error: unknown) => void
   /** Capture bounded post-entry operation observations for eligible Preview 1 commands. */
   readonly observeOperations?: boolean
   /** Optional filesystem startup milestones, never awaited. See docs/runtime-startup.md. */
