@@ -1,7 +1,9 @@
 /**
  * bun clear.ts ENGINE [OUT]: real tabs, one volume. The site's data is cleared while a tab has the volume open, a tab lets
- * go of it while another one writes or does not, and the browser is asked whether the file is still the site's.
+ * go of it while another one writes or does not, and the browser is asked whether the file is still the site's. In WebKit
+ * on Linux, its network process is also killed, which ends all open files.
  */
+import { readdirSync, readFileSync, readlinkSync } from "node:fs"
 import { mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
 import type { BrowserContext, Page } from "playwright"
@@ -36,7 +38,7 @@ function clearCase(options: { neverAsks?: boolean; listens?: boolean }, waitMs: 
       return { mounted, before, cleared, after, state: await call(old, "state"), newFiles: next && (await call(next, "plainRead", FILES)), names: await call(next ?? old, "names") }
     },
     isRight: ({ before, after, newFiles }) =>
-      errnosOf(before)[0] === 0 && errnosOf(after).every((errno) => errno === (options.neverAsks ? 0 : IO)) && (!hasNewTab || (newFiles as unknown) === FILES),
+      errnosOf(before)[0] === 0 && errnosOf(after).every((errno) => errno === (options.neverAsks && engine === "chromium" ? 0 : IO)) && (!hasNewTab || (newFiles as unknown) === FILES),
   }
 }
 /** Clear under a volume that nobody uses, let a new tab write, then close the old one. */
@@ -82,6 +84,58 @@ function handOver(writes: boolean): Case {
       fileOf(gone) === "CLOSED" && (seen as Answer).read === 1 && fileOf(back) === (writes ? "CHANGED" : "OPEN") && errnosOf(after)[0] === (writes ? IO : 0),
   }
 }
+/** Every process that this one started, and those they started. */
+function descendants(): number[] {
+  const parents = new Map<number, number>()
+  for (const name of readdirSync("/proc")) {
+    if (!/^\d+$/.test(name)) continue
+    try {
+      parents.set(Number(name), Number(/^PPid:\t(\d+)$/m.exec(readFileSync(`/proc/${name}/status`, "utf8"))![1]))
+    } catch {}
+  }
+  const found = new Set([process.pid])
+  for (let before = 0; before !== found.size; ) {
+    before = found.size
+    for (const [pid, parent] of parents) if (found.has(parent)) found.add(pid)
+  }
+  found.delete(process.pid)
+  return Array.from(found)
+}
+function killNetworkProcess(): number {
+  const isIt = (pid: number): boolean => {
+    try {
+      return /NetworkProcess$/.test(readlinkSync(`/proc/${pid}/exe`))
+    } catch {
+      return false
+    }
+  }
+  const pids = descendants().filter(isIt)
+  for (const pid of pids) process.kill(pid, "SIGKILL")
+  return pids.length
+}
+/** WebKit ends every open file when its network process does, although nothing was deleted. */
+function restartCase(isBusy: boolean): Case {
+  return {
+    name: `the network process is killed while the volume is ${isBusy ? "busy" : "idle"}`,
+    async run(tab) {
+      const page = await tab()
+      await call(page, "mount", "r", { listens: true })
+      await call(page, "save", 1)
+      const work = isBusy ? call(page, "save", 2, 2000) : undefined
+      await Bun.sleep(100)
+      const killed = killNetworkProcess()
+      const during = await work
+      const after = await call(page, "save", 3, 20)
+      const state = await call(page, "state")
+      await call(page, "stop")
+      const next = await tab()
+      await call(next, "mount", "r")
+      return { killed, during, after, state, read: await call(next, "read") }
+    },
+    isRight: ({ killed, during, after, read }) =>
+      (killed as unknown) === 1 && [during ?? after, after].every((saves) => errnosOf(saves).every((errno) => errno === 0)) && (read as Answer).read === 3,
+  }
+}
 const syncCost = (neverAsks: boolean, round: number): Case => ({
   name: `sync cost, ${neverAsks ? "never asks" : "asks"}, ${round}`,
   async run(tab) {
@@ -98,6 +152,7 @@ const CASES: Case[] = [
   clearCase({ neverAsks: true }, 1100, false), clearCase({}, 1100, false), clearCase({ listens: true }, 50, false), clearCase({ listens: true }, 50, true),
   closeCase(false), closeCase(true), handOver(false), handOver(true),
 ]
+  .concat(engine === "webkit" && process.platform === "linux" ? [restartCase(false), restartCase(true)] : [])
   .concat([1, 2, 3].flatMap((round) => [syncCost(true, round), syncCost(false, round)]))
 
 async function runCase({ name, run, isRight }: Case): Promise<object> {

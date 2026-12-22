@@ -12,7 +12,7 @@ export interface TreeList {
   files: [parent: number, name: string, size: number][]
   links: [parent: number, name: string, target: string][]
 }
-export const LargeTask = { FILL: "fill", WALK: "walk", STAT: "stat", READ: "read", SYNC: "sync", WRITE_BIG: "writeBig", READ_BIG: "readBig", CUT_BIG: "cutBig" } as const
+export const LargeTask = { FILL: "fill", WALK: "walk", STAT: "stat", READ: "read", SYNC: "sync", DELETE: "delete", WRITE_BIG: "writeBig", READ_BIG: "readBig", CUT_BIG: "cutBig" } as const
 export type LargeTask = (typeof LargeTask)[keyof typeof LargeTask]
 export interface LargeOrder {
   memory: SharedArrayBuffer
@@ -114,6 +114,16 @@ function sync(store: SharedStore): object {
   return { syncMs: summary(took) }
 }
 
+/** Delete two of three files, as an update of many packages does. What stays is spread over the whole volume. */
+function remove(store: SharedStore): object {
+  const started = performance.now()
+  for (const [i, path] of paths.entries()) if (i % 3 !== 0) must(store.unlink(ROOT_INO, path), path)
+  const deleteMs = performance.now() - started
+  const t = performance.now()
+  must(store.sync(), "sync")
+  return { deleteMs, syncMs: performance.now() - t }
+}
+
 function writeBig(store: SharedStore, { mib }: LargeOrder): object {
   const h = must(store.open(ROOT_INO, BIG, NEW, 0o644), BIG)
   const started = performance.now()
@@ -160,7 +170,7 @@ function cutBig(store: SharedStore, { mib }: LargeOrder): object {
 }
 
 const TASKS: Record<LargeTask, (store: SharedStore, order: LargeOrder) => object> = {
-  [LargeTask.FILL]: fill, [LargeTask.WALK]: walk, [LargeTask.STAT]: stats, [LargeTask.READ]: read, [LargeTask.SYNC]: sync,
+  [LargeTask.FILL]: fill, [LargeTask.WALK]: walk, [LargeTask.STAT]: stats, [LargeTask.READ]: read, [LargeTask.SYNC]: sync, [LargeTask.DELETE]: remove,
   [LargeTask.WRITE_BIG]: writeBig, [LargeTask.READ_BIG]: readBig, [LargeTask.CUT_BIG]: cutBig,
 }
 let store: SharedStore | undefined

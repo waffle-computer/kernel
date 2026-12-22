@@ -92,7 +92,8 @@ async function open(name: string, sizes: Sizes, arg: Arg, tree?: TreeList, lazyW
     } else {
       await visit("fill", [LargeTask.FILL, LargeTask.WALK, LargeTask.STAT], true)
       await visit("again", [LargeTask.WALK, LargeTask.WALK, LargeTask.STAT, LargeTask.READ, LargeTask.SYNC], false)
-      await visit("lazy", [LargeTask.WALK], false, true)
+      await visit("lazy", [LargeTask.WALK, LargeTask.DELETE], false, true)
+      await visit("deleted", [LargeTask.WALK], false)
     }
   } catch (error) {
     out.failed = { ok: false, error: String((error as Error).message).slice(0, 1500) }
