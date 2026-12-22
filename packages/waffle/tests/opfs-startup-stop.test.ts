@@ -5,6 +5,7 @@ import {
   WorkerLifetimeType,
   type HoldWorkerLifetime,
 } from "../core/worker-exit-lock.js"
+import { registerSendOrThrowPost } from "../core/worker-post.js"
 import { Errno } from "../vfs/errno.js"
 import { createPageOpfsIo, OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import { OpfsMessage } from "../vfs/diskfs/opfs-messages.js"
@@ -13,7 +14,7 @@ import {
   WORKSPACE_CATALOG_LOCK_NAME,
 } from "../vfs/diskfs/workspace-catalog.js"
 import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
-import type { FakeLocks } from "./fixtures/fake-locks.js"
+import type { FakeLocks } from "../../../tools/waffle-sim/origin/locks.ts"
 import { FailedStartWorker, startupPage } from "./fixtures/opfs-startup-stop.js"
 import { TestOpfsWorker } from "./fixtures/opfs-worker.js"
 import { pageReport } from "./fixtures/page-process.js"
@@ -119,6 +120,7 @@ function deferLifetime(worker: TestOpfsWorker, locks: FakeLocks) {
     if ("arm" in message) return hold.resolve(message)
     post(message)
   }
+  registerSendOrThrowPost(worker.postMessage)
   releases.push(() => locks.exit(IO_CLIENT))
   return async () => {
     const request = await hold.promise

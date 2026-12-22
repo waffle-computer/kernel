@@ -35,7 +35,7 @@ import {
   type LifetimeRecheckClock,
 } from "../core/lifetime.js"
 import { MemoryGroups, type MemberLease, type MemoryGroupOwner } from "../group/state.js"
-import { FakeLocks } from "./fixtures/fake-locks.js"
+import { FakeLocks } from "../../../tools/waffle-sim/origin/locks.ts"
 
 // Plan group-futex-retirement, gap 1. Bun has no Web Locks, so these tests install an in-memory
 // lock manager and check the owner's bookkeeping and its exit proof; the browser regression

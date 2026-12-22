@@ -162,6 +162,13 @@ export interface ResolvePolicy {
   readonly onMissing?: (stop: WalkStop) => void
   /** Told each step, to spell where the walk ends without the links on the way. */
   readonly trail?: WalkTrail
+  /** Adds up the names this walk, and any it starts to find `/etc` or `/usr/share`, had to take. */
+  readonly expanded?: ExpandedNames
+}
+
+/** The names of some paths and of every link followed on them: the most steps their walks take. */
+export interface ExpandedNames {
+  count: number
 }
 
 /** Where a walk stands: a directory and what is left to do from there. */

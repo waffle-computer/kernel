@@ -5,6 +5,7 @@ import {
   type StorageErrorDetail,
 } from "../runtime-error.js"
 import { VfsErrorCode } from "../shared/error-code.js"
+import { settled } from "./storage-calls.js"
 
 const LOCK_DENIED_DOM_ERRORS: ReadonlySet<string> = new Set(["SecurityError", "NotAllowedError"])
 const OPFS_ROOT_UNAVAILABLE_DOM_ERRORS: ReadonlySet<string> = new Set([
@@ -82,7 +83,7 @@ export class OpfsRootCheckError extends VfsError {}
  */
 export async function isCurrentOpfsRoot(root: FileSystemDirectoryHandle): Promise<boolean> {
   try {
-    return await root.isSameEntry(await requireOpfsRoot())
+    return await settled(root.isSameEntry(await requireOpfsRoot()))
   } catch (cause) {
     const code = isStorageUnavailableError(cause)
       ? VfsErrorCode.StorageUnavailable
@@ -161,7 +162,7 @@ export async function requireOpfsRoot(
     throw new StorageUnavailableError(`${context}: navigator.storage.getDirectory is missing`)
   }
   try {
-    return await navigator.storage.getDirectory()
+    return await settled(navigator.storage.getDirectory())
   } catch (error) {
     const unavailable = classifyDomError(error, OPFS_ROOT_UNAVAILABLE_DOM_ERRORS, context)
     if (unavailable) throw unavailable

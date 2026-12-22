@@ -394,7 +394,8 @@ export interface FileSystem {
   ): string | number
   /** The index of the first of `paths` that names a `kind` node, each looked up from `directory`
    * with every link followed (a stat with the follow flag), or -1 when none does. A path that
-   * fails to resolve does not match. A bad `directory` throws a FilesystemError. */
+   * fails to resolve does not match. A bad `directory`, or links that expand the paths too far for
+   * one request (ELOOP), throws a FilesystemError. */
   probe(
     directory: FileHandle,
     paths: readonly string[],

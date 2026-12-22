@@ -14,6 +14,7 @@ import {
   type OpenTruncation,
   type ResolvePolicy,
   type RetainedDirRef,
+  type ExpandedNames,
   type WalkStop,
   type WasiEngineHost,
 } from "./engine-helpers.js"
@@ -33,8 +34,8 @@ import { ProbeStatus } from "./transport/lane-layout.js"
 import {
   WatchChangeKind,
   MutationKind,
-  PATH_MAX,
   ROOT_CALLER,
+  PATH_MAX,
   SYMLOOP_MAX,
   type CallerContext,
   type DirectoryPage,
@@ -179,6 +180,7 @@ export async function statAtWithCacheability(
     readonly cwd?: RetainedDirRef
     readonly rooted?: boolean
     readonly onMissing?: (stop: WalkStop) => void
+    readonly expanded?: ExpandedNames
   } = {},
 ): Promise<StatAtResult> {
   const host = engine.wasiOpsHost()
@@ -192,6 +194,7 @@ export async function statAtWithCacheability(
     allowMissingLeaf: true,
     onMountVisit,
     onMissing: options.onMissing,
+    expanded: options.expanded,
   }
   try {
     const target = await host.resolve(rawPath, policy)
@@ -305,7 +308,20 @@ export interface ProbeAtResult {
   readonly cacheable: boolean
 }
 
-/** Batched path probe evaluating up to 64 candidate paths in one owner turn. */
+/** Most paths one probe takes. */
+export const MAX_PROBE_PATHS = 64
+
+/**
+ * Most names the walks of one probe may take, links expanded: what the paths themselves can hold.
+ * So only links can lead past it, and one request costs little more than one path can.
+ */
+const MAX_PROBE_NAMES = (MAX_PROBE_PATHS * PATH_MAX) / 2
+
+/**
+ * Batched path probe evaluating up to 64 candidate paths in one owner turn. Fails with `ELOOP`
+ * once the links on them expand to too many names, counted in `expanded` across the calls that
+ * answer one request. The path that goes over the limit is still finished, so one always is.
+ */
 export async function probeAt(
   engine: VfsEngine,
   paths: readonly Uint8Array[],
@@ -317,16 +333,21 @@ export async function probeAt(
     readonly rooted?: boolean
     /** The root has a machine ID, so it serves `/etc/machine-id` (core/synthetic-files.ts). */
     readonly hasMachineId?: boolean
+    readonly expanded?: ExpandedNames
   } = {},
 ): Promise<ProbeAtResult> {
+  const expanded = options.expanded ?? { count: 0 }
   const statuses = new Uint8Array(paths.length)
   let allCacheable = true
   let matched = -1
   for (let i = 0; i < paths.length; i++) {
+    if (expanded.count > MAX_PROBE_NAMES) {
+      throw new VfsErrnoError(Errno.ELOOP, "The links on the probed paths expand too far")
+    }
     const path = paths[i]!
     const scope =
       options.allowAbsolute && path[0] === SLASH ? { ...options, cwd: undefined } : options
-    const res = await probeSinglePath(engine, path, scope)
+    const res = await probeSinglePath(engine, path, scope, expanded)
     if (!res.cacheable) allCacheable = false
     statuses[i] = res.status
     const isHit =
@@ -350,6 +371,7 @@ async function probeSinglePath(
     readonly rooted?: boolean
     readonly hasMachineId?: boolean
   },
+  expanded: ExpandedNames,
 ): Promise<{ readonly status: number; readonly cacheable: boolean }> {
   if (
     path.byteLength === 0 ||
@@ -362,9 +384,14 @@ async function probeSinglePath(
     missing = stop
   }
   try {
-    const res = await statAtWithCacheability(engine, path, { ...options, follow: true, onMissing })
+    const res = await statAtWithCacheability(engine, path, {
+      ...options,
+      follow: true,
+      onMissing,
+      expanded,
+    })
     if (res.kind === StatAtResultKind.ENOENT) {
-      const status = await missingPathStatus(engine, missing, options)
+      const status = await missingPathStatus(engine, missing, options, expanded)
       return { status, cacheable: res.cacheable }
     }
     if (res.stat.kind === NodeKinds.FILE)
@@ -386,11 +413,13 @@ async function missingPathStatus(
   engine: VfsEngine,
   stop: WalkStop | undefined,
   options: { readonly caller?: CallerContext; readonly hasMachineId?: boolean },
+  expanded: ExpandedNames,
 ): Promise<number> {
   if (!stop) return ProbeStatus.ENOENT
   const caller = options.caller ?? ROOT_CALLER
   const hasMachineId = options.hasMachineId === true
-  const served = await namesSyntheticFile(engine.wasiOpsHost(), stop, caller, hasMachineId)
+  const host = engine.wasiOpsHost()
+  const served = await namesSyntheticFile(host, stop, caller, hasMachineId, expanded)
   return served ? ProbeStatus.FILE : ProbeStatus.ENOENT
 }
 

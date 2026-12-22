@@ -76,8 +76,8 @@ import {
   createTestVfsIdentity as createFilesystemIdentity,
 } from "./vfs-test-fs.js"
 
-const EXPECTED_CAPACITY_1_BYTES = 136_672
-const EXPECTED_CAPACITY_1024_BYTES = 1_364_272
+const EXPECTED_CAPACITY_1_BYTES = 136_680
+const EXPECTED_CAPACITY_1024_BYTES = 1_364_280
 const ERRNO_ENOENT = 2
 const ERRNO_EIO = 5
 const ERRNO_ENOEXEC = 8
