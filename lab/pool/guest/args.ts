@@ -4,15 +4,16 @@ import type { StringBlock } from "../../abi/calls.ts"
 const encoder = new TextEncoder()
 const HEADER_BYTES = 3 * Int32Array.BYTES_PER_ELEMENT
 
-export function packStrings(args: readonly string[], env: readonly string[]): Uint8Array {
-  const join = (list: readonly string[]) => encoder.encode(list.map((value) => `${value}\0`).join(""))
-  const first = join(args)
-  const second = join(env)
-  const record = new Uint8Array(HEADER_BYTES + first.length + second.length)
-  new Int32Array(record.buffer, 0, 3).set([args.length, env.length, first.length])
-  record.set(first, HEADER_BYTES)
-  record.set(second, HEADER_BYTES + first.length)
+export function packBlocks(args: StringBlock, env: StringBlock): Uint8Array {
+  const record = new Uint8Array(HEADER_BYTES + args.bytes.length + env.bytes.length)
+  new Int32Array(record.buffer, 0, 3).set([args.count, env.count, args.bytes.length])
+  record.set(args.bytes, HEADER_BYTES)
+  record.set(env.bytes, HEADER_BYTES + args.bytes.length)
   return record
+}
+export function packStrings(args: readonly string[], env: readonly string[]): Uint8Array {
+  const join = (list: readonly string[]): StringBlock => ({ bytes: encoder.encode(list.map((value) => `${value}\0`).join("")), count: list.length })
+  return packBlocks(join(args), join(env))
 }
 
 /** The record is copied first, so its block can be freed. */

@@ -3,7 +3,7 @@
  * bytes in the file store, and every Worker changes both itself.
  */
 import {
-  BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, GONE, type PollEntry, type SignalInfo, type SpawnRequest, type Stat, type StringBlock,
+  BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, FileActionKind, GONE, type PollEntry, type SignalInfo, type SpawnRequest, type Stat, type StringBlock,
 } from "../abi/calls.ts"
 import {
   Access, ChildCode, EACCES, EAGAIN, EBADF, EINTR, EINVAL, EISDIR, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, ENXIO, EPERM, EPIPE, ESPIPE, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
@@ -27,6 +27,8 @@ const RLIMIT_NPROC = 6
 const RLIMIT_NOFILE = 7
 const UNLIMITED: readonly [number, number] = [Infinity, Infinity]
 const SPACE_CHILD_WAIT = 0x200
+/** `SignalMode.CRITICAL_ENTER` of a program that is about to call `vfork`. */
+const ENTER_VFORK = SignalMode.CRITICAL_ENTER | 0x400
 
 export enum Device {
   NULL = 0x103,
@@ -612,18 +614,25 @@ export class CombinedCalls implements Calls<Task> {
   /** One `posix_spawn` file action, in the child. */
   act(p: Task, action: FileAction): number {
     switch (action.kind) {
-      case "open":
+      case FileActionKind.OPEN:
         return this.openAt(p, action)
-      case "close":
+      case FileActionKind.CLOSE:
         return this.close(p, action.fd)
-      case "dup2":
-        if (action.oldFd === action.newFd) return this.cloexec(p, action.newFd, 0)
-        return this.dup(p, action.oldFd, action.newFd, true, false)
-      case "chdir":
+      case FileActionKind.CLOSEFROM:
+        for (let fd = action.fd; fd < MAX_FDS; fd++) this.close(p, fd)
+        return 0
+      case FileActionKind.DUP2:
+        if (action.source === action.fd) return this.cloexec(p, action.fd, 0)
+        return this.dup(p, action.source, action.fd, true, false)
+      case FileActionKind.CHDIR:
         return this.chdir(p, action.path)
+      case FileActionKind.FCHDIR: {
+        const dir = this.base(p, action.fd, ".")
+        return dir < 0 ? dir : this.enter(p.slot, dir, ".")
+      }
     }
   }
-  private openAt(p: Task, { fd, path, oflags, mode }: FileAction & { kind: "open" }): number {
+  private openAt(p: Task, { fd, path, oflags, mode }: FileAction & { kind: FileActionKind.OPEN }): number {
     const access = (oflags & LibcOpen.READ ? Access.READ : 0) | (oflags & LibcOpen.WRITE ? Access.WRITE : 0)
     const opened = this.open(p, AT_CWD, path, true, (oflags >> LibcOpen.OFLAGS_SHIFT) & 0xf, access, oflags & FdFlag.APPEND, mode)
     if (opened < 0 || opened === fd) return opened
@@ -681,7 +690,8 @@ export class CombinedCalls implements Calls<Task> {
    */
   private signalZero(p: Task, mode: number): number {
     const { kernel } = this
-    switch (mode as SignalMode) {
+    p.borrowed = mode === ENTER_VFORK
+    switch ((p.borrowed ? SignalMode.CRITICAL_ENTER : mode) as SignalMode) {
       case SignalMode.CRITICAL_ENTER:
         kernel.critical(p.slot, 1)
         return 0

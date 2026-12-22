@@ -1,7 +1,9 @@
 /** The shell scripts and the shared files in one engine, in every way the prototype can run. Usage: bun correct.ts ENGINE [WAY...] */
 import { type Engine, openLab } from "./browsers.ts"
+import { EXEC_CASES } from "./exec-cases.ts"
 import { FILE_CASES } from "./file-cases.ts"
 import { PROC_CASES } from "./proc-cases.ts"
+import { VFORK_CASES } from "./vfork-cases.ts"
 import type { SlotCounts } from "./slots.ts"
 
 const [engine = "chromium", ...wanted] = process.argv.slice(2) as [Engine, ...string[]]
@@ -26,7 +28,7 @@ async function check(way: string, options: object): Promise<void> {
   await lab.reload()
   const bootMs = await lab.call<number>("boot", options)
   const scripts = await lab.call<Checked>("check")
-  const files = await lab.call<Checked>("check", FILE_CASES.concat(PROC_CASES))
+  const files = await lab.call<Checked>("check", FILE_CASES.concat(PROC_CASES, EXEC_CASES, VFORK_CASES))
   const audit = await lab.call<string[]>("pageAudit")
   const { batches } = await lab.call<{ batches: number[] }>("loop", "clear", 100, 5)
   const left = way.startsWith("park") ? undefined : await lab.call<SlotCounts>("leftovers")

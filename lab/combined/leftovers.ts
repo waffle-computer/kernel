@@ -5,10 +5,12 @@
 import { CASES } from "../home/cases.ts"
 import { boot } from "./check.ts"
 import { type Result, sh } from "./driver.ts"
+import { EXEC_CASES } from "./exec-cases.ts"
 import { FILE_CASES, type Script } from "./file-cases.ts"
-import { PROGRAMS } from "./places.ts"
+import { PYTHON_MODULES } from "./places.ts"
 import { PROC_CASES } from "./proc-cases.ts"
 import type { SuspendHost } from "./suspend-host.ts"
+import { VFORK_CASES } from "./vfork-cases.ts"
 
 const HANG_MS = 15_000
 let bad = 0
@@ -38,7 +40,7 @@ const ENDS: readonly Script[] = [
 ]
 async function usual(): Promise<void> {
   const host = await boot(undefined, { checked: true, diagnostic: () => {} })
-  const cases = CASES.concat(FILE_CASES, PROC_CASES, ENDS)
+  const cases = CASES.concat(FILE_CASES, PROC_CASES, EXEC_CASES, VFORK_CASES, ENDS)
   for (const [script, out, status = 0] of cases) {
     const got = await run(host, script)
     if (got.out !== out || got.status !== status) expect(script, false, got)
@@ -49,7 +51,7 @@ async function usual(): Promise<void> {
 
 const PYTHON_LIB = "/usr/local/lib/python3.15"
 async function installPython(host: SuspendHost): Promise<void> {
-  const files = await new Bun.Archive(await Bun.file(`${PROGRAMS}/python-stdlib.tgz`).bytes()).files()
+  const files = await new Bun.Archive(await Bun.file(PYTHON_MODULES).bytes()).files()
   for (const [path, file] of files) host.files.put(path.replace("Lib", PYTHON_LIB), await file.bytes())
   host.files.makeDirs(`${PYTHON_LIB}/lib-dynload`)
 }

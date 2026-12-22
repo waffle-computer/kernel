@@ -108,7 +108,7 @@ async function compileForkParts(program: Program, source: Uint8Array<ArrayBuffer
 }
 
 export function makePlace(program: Program, calls: Calls<Proc>, placement: Placement<Proc>): Place {
-  const seat: Seat<Proc> = { proc: undefined as unknown as Proc, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, first: 0 }
+  const seat: Seat<Proc> = { proc: undefined as unknown as Proc, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0 }
   const guest = new Guest()
   return { seat, guest, imports: makeImports(program.wanted, seat, guest, calls, placement) }
 }

@@ -4,12 +4,13 @@
  * another one.
  */
 import {
-  BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, GONE, type PollEntry, type SignalInfo, type SpawnRequest, type Stat, type StringBlock,
+  BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, FileActionKind, GONE, type PollEntry, type SignalInfo, type SpawnRequest, type Stat, type StringBlock,
 } from "../abi/calls.ts"
+import { candidates, interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
 import { PollBit } from "../abi/imports.ts"
 import { clearSeat, type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../abi/placement.ts"
 import {
-  Access, ChildCode, EACCES, EAGAIN, EBADF, ECHILD, EEXIST, EINTR, EINVAL, EISDIR, ELOOP, ENOENT, ENOEXEC, ENOSPC, ENOTDIR, ENOTTY, EPERM, EPIPE,
+  Access, ChildCode, EACCES, EAGAIN, EBADF, ECHILD, EEXIST, EINTR, EINVAL, EISDIR, ELOOP, ENOENT, ENOEXEC, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, EPERM, EPIPE,
   ESPIPE, ESRCH, FdFlag, FT_CHAR, FT_DIR, FT_FILE, FT_SYMLINK, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
 } from "../abi/wire.ts"
 import {
@@ -25,6 +26,8 @@ import { Inode, Kind, now, Tree } from "./tree.ts"
 /** `AT_FDCWD` in Waffle's libc. */
 const AT_CWD = -2
 const MAX_FILES = 4096
+/** How often one script may name another as its interpreter, as on Linux. */
+const MAX_SCRIPTS = 5
 /** How much data costs as much of a program's turn as one call. */
 const BYTES_PER_CALL = 16384
 const MAX_PROCESSES = 4096
@@ -103,9 +106,8 @@ function block(strings: readonly string[]): StringBlock {
   for (const string of strings) text += `${string}\0`
   return { bytes: encoder.encode(text), count: strings.length }
 }
-function environment(env: ExecRequest["env"]): readonly string[] {
-  if (Array.isArray(env)) return env as readonly string[]
-  return Object.entries(env as Record<string, string>).map(([name, value]) => `${name}=${value}`)
+function environment(env: Readonly<Record<string, string>>): readonly string[] {
+  return Object.entries(env).map(([name, value]) => `${name}=${value}`)
 }
 
 export class Kernel implements Calls<Proc> {
@@ -422,12 +424,12 @@ export class Kernel implements Calls<Proc> {
 
   // Exec and exit
 
-  exec(p: Proc, request: ExecRequest): number {
+  exec(p: Proc, request: ExecRequest, scripts = 0): number {
     this.phases?.mark(Phase.CHILD_WORK)
     const node = this.find(p, AT_CWD, request.executable, true)
     if (typeof node === "number") return node
     if (node.kind !== Kind.FILE || !(node.mode & EXEC_BITS)) return -EACCES
-    if (!isWasm(node)) return this.script(p, node, request)
+    if (!isWasm(node)) return this.script(p, node, request, scripts)
     const program = this.program(node)
     if (program.failed) return -ENOEXEC
     if (!program.module) {
@@ -435,8 +437,8 @@ export class Kernel implements Calls<Proc> {
       return BLOCK
     }
     this.counters.execs++
-    p.argv = block(request.argv)
-    p.environ = block(environment(request.env))
+    p.argv = request.argv
+    p.environ = request.environ
     for (let fd = 0; fd < p.files.length; fd++) if (p.closing[fd] && p.files[fd]) this.closeFd(p, fd)
     p.handled = 0n
     p.critical = 0
@@ -446,15 +448,16 @@ export class Kernel implements Calls<Proc> {
     return GONE
   }
   spawn(p: Proc, request: SpawnRequest): number {
-    const node = this.find(p, AT_CWD, request.executable, true)
+    const path = this.locate(p, request)
+    const node = this.find(p, AT_CWD, path, true)
     if (typeof node === "number") return node
     // Load the program while there is no child to undo.
     if (node.kind === Kind.FILE && isWasm(node) && !this.loaded(p, node)) return BLOCK
     const child = this.child(p)
     child.critical = 0
     let failed = 0
-    for (const action of request.fileActions ?? []) failed ||= Math.min(0, this.act(child, action))
-    failed ||= this.exec(child, request)
+    for (const action of request.fileActions) failed ||= Math.min(0, this.act(child, action))
+    failed ||= this.exec(child, { ...request, executable: path })
     if (failed !== GONE) {
       this.finish(child, { code: 127, signal: 0 })
       this.reap(child)
@@ -464,21 +467,32 @@ export class Kernel implements Calls<Proc> {
     this.launch(child)
     return child.pid
   }
+  /** The file that a request means. When none can run, the one whose error to report. */
+  private locate(p: Proc, request: SpawnRequest): string {
+    const paths = candidates(request)
+    const runs = (path: string): boolean => {
+      const node = this.find(p, AT_CWD, path, true)
+      return typeof node !== "number" && node.kind === Kind.FILE && (node.mode & EXEC_BITS) !== 0
+    }
+    return paths.length === 1 ? paths[0]! : (paths.find(runs) ?? paths[0]!)
+  }
   private act(p: Proc, action: FileAction): number {
     switch (action.kind) {
-      case "open":
+      case FileActionKind.OPEN:
         return this.openAt(p, action)
-      case "close":
+      case FileActionKind.CLOSE:
         return this.close(p, action.fd)
-      case "dup2":
-        if (action.oldFd === action.newFd) return this.cloexec(p, action.newFd, 0)
-        return this.dup(p, action.oldFd, action.newFd, true, false)
-      case "chdir":
+      case FileActionKind.DUP2:
+        if (action.source === action.fd) return this.cloexec(p, action.fd, 0)
+        return this.dup(p, action.source, action.fd, true, false)
+      case FileActionKind.CHDIR:
         return this.chdir(p, action.path)
+      default:
+        return -ENOSYS
     }
   }
   /** `oflags` are libc's: the Preview 1 ones above bit 12, the access mode above those. */
-  private openAt(p: Proc, { fd, path, oflags, mode }: FileAction & { kind: "open" }): number {
+  private openAt(p: Proc, { fd, path, oflags, mode }: FileAction & { kind: FileActionKind.OPEN }): number {
     const access = (oflags & LibcOpen.READ ? Access.READ : 0) | (oflags & LibcOpen.WRITE ? Access.WRITE : 0)
     const opened = this.open(p, AT_CWD, path, true, (oflags >> LibcOpen.OFLAGS_SHIFT) & 0xf, access, oflags & FdFlag.APPEND, mode)
     if (opened < 0 || opened === fd) return opened
@@ -493,13 +507,11 @@ export class Kernel implements Calls<Proc> {
     program.ready.add(p)
     return false
   }
-  private script(p: Proc, node: Inode, request: ExecRequest): number {
-    const first = String.fromCharCode(...node.data.subarray(0, Math.min(node.size, 256))).split("\n", 1)[0]!
-    if (!first.startsWith("#!")) return -ENOEXEC
-    const [interpreter, ...rest] = first.slice(2).trim().split(/\s+/)
-    if (!interpreter) return -ENOEXEC
-    const argv = [interpreter].concat(rest.length > 0 ? rest.join(" ") : [], request.executable, request.argv.slice(1))
-    return this.exec(p, { ...request, executable: interpreter, argv })
+  private script(p: Proc, node: Inode, { executable, argv, environ }: ExecRequest, scripts: number): number {
+    const names = interpreterOf(node.data.subarray(0, Math.min(node.size, 256)))
+    if (!names) return -ENOEXEC
+    if (scripts === MAX_SCRIPTS) return -ELOOP
+    return this.exec(p, { executable: names[0]!, argv: interpreterArguments(names.concat(executable), argv), environ }, scripts + 1)
   }
   exit(p: Proc, code: number): number {
     this.phases?.mark(Phase.RUN)

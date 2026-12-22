@@ -9,3 +9,5 @@ build lab/home/guests/guest.c guest.wasm
 build lab/combined/guests/files.c files.wasm
 build lab/combined/guests/proc.c proc.wasm
 build lab/combined/guests/memory.c memory.wasm
+build lab/combined/guests/execs.c execs.wasm
+build lab/combined/guests/vforks.c vforks.wasm
