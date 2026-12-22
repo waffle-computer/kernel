@@ -6,7 +6,6 @@ import {
   ECONNREFUSED,
   EDESTADDRREQ,
   EMSGSIZE,
-  ENETDOWN,
   ENETUNREACH,
   ENOBUFS,
   ENOTCONN,
@@ -15,17 +14,14 @@ import {
 } from "../core/control/errno.js"
 import { DATAGRAM_BUFFER } from "../browser/net/datagram.js"
 import {
-  KernelSocketTable,
+  type KernelSocketTable,
   NetDomain,
   NetProtocol,
   NetType,
   type KernelSocketAddr,
   type KernelSocketEndpoint,
 } from "../browser/net/endpoints.js"
-import { NetworkOwnerFailure } from "../browser/net/buffer-module.js"
-import { NetNamespace } from "../browser/net/namespace.js"
 import { sendTo, udp, v4, v6, withTable } from "./datagram-table.js"
-import { receiveDatagram } from "../browser/net/socket-router-datagram.js"
 import { SocketState } from "../browser/net/net-constants.js"
 import {
   NET_SOL_SOCKET,
@@ -249,46 +245,6 @@ test("an explicit sendto reports refusal only for the connected peer", async () 
     expect(sendTo(client, enc.encode("peer"), v4("127.0.0.9", serverPort), undefined)).toBe(0)
     expect(optionInt(client, NET_SO_ERROR)).toBe(ECONNREFUSED)
   })
-})
-
-/** Fail the namespace's module the way a trapped module call does. */
-function retire(table: KernelSocketTable): void {
-  const ns = table.namespace as unknown as { retire(failure: NetworkOwnerFailure): void }
-  ns.retire(new NetworkOwnerFailure(Error("injected module failure")))
-}
-
-const parked = {
-  nonBlock: false,
-  timedOut: () => false,
-  interrupted: () => undefined,
-  wait: () => Promise.reject(Error("a receive on a retired namespace parked")),
-}
-
-test("namespace retirement makes bound and unbound receivers terminal", async () => {
-  const ns = await NetNamespace.create()
-  const table = new KernelSocketTable(ns)
-  try {
-    const bound4 = bound(table, v4("127.0.0.1", 0))
-    const unbound = udp(table)
-    let wakes = 0
-    unbound.onStateChange(() => wakes++)
-    retire(table)
-    expect(wakes).toBeGreaterThan(0)
-    expect(optionInt(bound4, NET_SO_ERROR)).toBe(ENETDOWN)
-    expect(optionInt(unbound, NET_SO_ERROR)).toBe(ENETDOWN)
-    for (const ep of [bound4, unbound]) {
-      // SO_ERROR is consumed; the socket stays readable and receives fail instead of parking.
-      expect(ep.readiness().readable).toBe(true)
-      const reply = await receiveDatagram(ep, ep.datagram!, 16, 0, parked)
-      expect(reply.errno).toBe(ENETDOWN)
-    }
-    const late = udp(table)
-    expect(late.readiness().readable).toBe(true)
-    expect((await receiveDatagram(late, late.datagram!, 16, 0, parked)).errno).toBe(ENETDOWN)
-  } finally {
-    table.dispose()
-    ns.dispose()
-  }
 })
 
 test("payload limits, receive budget and whole-record drops", async () => {

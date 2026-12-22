@@ -28,7 +28,6 @@ import { digest, SYSROOT_SOURCE } from "../scripts/fixture-sysroot.ts"
 const repositoryRoot = resolve(import.meta.dir, "../../..")
 const contractInputs = [
   "rust-toolchain.toml",
-  "packages/waffle/rust-toolchain.toml",
   "packages/waffle/scripts/build-rust-sysroot-fixtures.ts",
   "packages/waffle/scripts/wasi-libc.json",
   "packages/waffle/tests/fixtures/command-cwd-rust.rs",

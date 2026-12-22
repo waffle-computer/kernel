@@ -14,6 +14,8 @@ const DOT = "."
 const COLON = 0x3a
 const DOT_CODE = 0x2e
 const DIGIT_0 = 0x30
+/** What `code` returns past the last character, where C reads the terminating NUL. */
+const END = -1
 const LOWER_A = 0x61
 const CASE_BIT = 0x20
 const DECIMAL = 10
@@ -64,7 +66,7 @@ export function inetAton(text: string): Uint8Array | undefined {
 }
 
 function code(text: string, at: number): number {
-  return at < text.length ? text.charCodeAt(at) : 0
+  return at < text.length ? text.charCodeAt(at) : END
 }
 
 function isDigit(unit: number): boolean {
@@ -78,8 +80,11 @@ function hexValue(unit: number): number {
   return -1
 }
 
-/** `inet_pton(AF_INET)`: exactly four decimal parts of up to three digits, no leading zeros. */
-function inetPton4(text: string): Uint8Array | undefined {
+/**
+ * `inet_pton(AF_INET)`: exactly four decimal parts of up to three digits, with no leading zeros
+ * unless `padded` allows them. A socket address given to the page may be `127.000.000.001`.
+ */
+export function inetPton4(text: string, padded = false): Uint8Array | undefined {
   const out = new Uint8Array(IPV4_BYTES)
   let at = 0
   for (let i = 0; i < IPV4_BYTES; i++) {
@@ -87,11 +92,11 @@ function inetPton4(text: string): Uint8Array | undefined {
     let digits = 0
     while (digits < IPV4_DIGITS_MAX && isDigit(code(text, at + digits)))
       value = DECIMAL * value + code(text, at + digits++) - DIGIT_0
-    const leadingZero = digits > 1 && code(text, at) === DIGIT_0
+    const leadingZero = !padded && digits > 1 && code(text, at) === DIGIT_0
     if (digits === 0 || leadingZero || value > BYTE_MAX) return undefined
     out[i] = value
     const next = code(text, at + digits)
-    if (next === 0 && i === IPV4_BYTES - 1) return out
+    if (next === END && i === IPV4_BYTES - 1) return out
     if (next !== DOT_CODE) return undefined
     at += digits + 1
   }
@@ -122,7 +127,7 @@ const GroupEnd = { Done: 0, Next: 1, Ipv4: 2, Fail: 3 } as const
 type GroupEnd = (typeof GroupEnd)[keyof typeof GroupEnd]
 
 function afterGroup(next: number, i: number, gap: number): GroupEnd {
-  if (next === 0 && (gap >= 0 || i === LAST_WORD)) return GroupEnd.Done
+  if (next === END && (gap >= 0 || i === LAST_WORD)) return GroupEnd.Done
   if (i === LAST_WORD) return GroupEnd.Fail
   if (next === COLON) return GroupEnd.Next
   if (next !== DOT_CODE || (i < MAPPED_WORDS && gap < 0)) return GroupEnd.Fail
@@ -138,7 +143,7 @@ function ipv6Words(text: string): Ipv6Words | undefined {
   for (let i = 0; ; i++) {
     if (code(text, at) === COLON && gap < 0) {
       gap = i
-      if (code(text, ++at) === 0) return { words, last: i, gap, ipv4At: undefined }
+      if (code(text, ++at) === END) return { words, last: i, gap, ipv4At: undefined }
       if (i === LAST_WORD) return undefined
       continue
     }
@@ -154,8 +159,8 @@ function ipv6Words(text: string): Ipv6Words | undefined {
   }
 }
 
-/** `inet_pton(AF_INET6)`, including its embedded dotted IPv4 tail. */
-export function inetPton6(text: string): Uint8Array | undefined {
+/** `inet_pton(AF_INET6)`, including its embedded dotted IPv4 tail, read as `inetPton4` does. */
+export function inetPton6(text: string, padded = false): Uint8Array | undefined {
   const read = ipv6Words(text)
   if (!read) return undefined
   const { words, last, gap } = read
@@ -171,7 +176,7 @@ export function inetPton6(text: string): Uint8Array | undefined {
     out[i * 2 + 1] = word & BYTE_MAX
   }
   if (read.ipv4At === undefined) return out
-  const ipv4 = inetPton4(text.slice(read.ipv4At))
+  const ipv4 = inetPton4(text.slice(read.ipv4At), padded)
   if (!ipv4) return undefined
   out.set(ipv4, IPV6_BYTES - IPV4_BYTES)
   return out

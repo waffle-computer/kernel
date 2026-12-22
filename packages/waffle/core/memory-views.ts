@@ -33,14 +33,14 @@ const hosts = new WeakMap<WebAssembly.Memory, MemoryViews>()
 const RESIZE_PRIVATE_MEMORY = typeof (globalThis as { Bun?: unknown }).Bun === "undefined"
 
 /** What shows that a memory has outgrown the kept views. */
-const GrowthSign = {
+const GrowthSign = Object.freeze({
   /** Growth detaches a private memory's buffer, which empties the kept view. */
   EMPTY_VIEW: 0,
   /** Growth makes the same buffer longer, in every thread at once. */
   NEW_LENGTH: 1,
   /** Growth replaces the buffer or makes it longer, and only `memory.buffer` tells which. */
   NEW_BUFFER: 2,
-} as const
+} as const)
 type GrowthSign = (typeof GrowthSign)[keyof typeof GrowthSign]
 
 type MemoryBuffer = (ArrayBuffer | SharedArrayBuffer) & {

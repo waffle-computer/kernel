@@ -113,6 +113,13 @@ mark is made, and a root is marked once, so this directory can never be marked a
 therefore leaves it alone, also while a file in it is open, and elects or uses another root. It
 stays until the next clear.
 
+The files of a workspace can stay the same way. If the site's data is cleared after `create` or
+`import` wrote its draft row and before it made the volume's directory, it fails with `ENOENT` and
+leaves that directory without a row. No list shows it and no sweep removes it. The page that made it
+cannot safely remove it either: a clear also splits the Web Locks, so a page from after the clear may
+have opened the directory as a named root and saved work there. It costs some disk space until the
+next clear.
+
 ## Consequences
 
 There is no automatic IndexedDB migration. Open old data in the original

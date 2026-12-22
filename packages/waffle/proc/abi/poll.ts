@@ -36,7 +36,7 @@ import { ProcessErrno, ProcessError } from "../types.js"
 import type { ProcessService } from "../abi.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 
-export const PollKind = {
+export const PollKind = Object.freeze({
   FD_READ: 0,
   FD_WRITE: 1,
   CHILD_EXIT: 2,
@@ -47,7 +47,7 @@ export const PollKind = {
   FUTEX: 7,
   CHILD_STOP: 8,
   CHILD_CONTINUE: 9,
-} as const
+} as const)
 
 function isDirectoryPollKind(kind: number): boolean {
   return (
