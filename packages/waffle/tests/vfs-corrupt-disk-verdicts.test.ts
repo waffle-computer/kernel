@@ -176,6 +176,7 @@ async function eraseUntilVerdict(name: string, clear: ClearSite, suffix: string)
   await volume(storage, name).removeEntry(rootExtentFile(storage, name))
   const worker = new TestOpfsWorker()
   worker.delayExit = true
+  cleanup.push(() => worker.exit())
   const erasing = rejection(
     createOpfsWorkspacesApi({ opfsSource: { opfsIo: () => worker.asWorker() } }).eraseCorrupt(name),
   )
@@ -221,7 +222,8 @@ test.each(ERASED_ACROSS_CLEARS)(
       clear,
       suffix,
     )
-    await holdFile(cleanup, volume(storage, name), DISKFS_OPFS_META)
+    // The page's Worker still has `meta` open, so another handle blocks the deletion.
+    await holdFile(cleanup, volume(storage, name), "held")
     const removalsSinceClear = clearAfterFirstRemoval(storage, clearAndRemake)
     goOn()
     await expectRefused()
