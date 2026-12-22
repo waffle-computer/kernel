@@ -101,6 +101,8 @@ class SharedRelay {
   private posted = false
   private stopping: Promise<void> | undefined
   private exitSettled = false
+  /** The Worker is proven gone. */
+  private gone = false
   private watchingClose = false
   private detachClose: (() => void) | undefined
   private watch: RelayExitWatch | undefined
@@ -114,11 +116,7 @@ class SharedRelay {
     locksOverride?: LockManager,
   ) {
     this.worker = createModuleWorker(source)
-    this.worker.onerror = () => {
-      this.removeFromRegistry()
-      this.resolveIdentified()
-      for (const dispose of Array.from(this.members.values())) void dispose().catch(() => {})
-    }
+    this.worker.onerror = () => this.lose()
     this.worker.onmessage = ({
       data,
     }: MessageEvent<NotificationRelayNotice | WorkerLifetimeReply>) => {
@@ -137,6 +135,18 @@ class SharedRelay {
     this.installExitWitness(locksOverride)
   }
 
+  /** The Worker failed or is gone. Its bridges close, and the next bridge starts another relay. */
+  private lose(): void {
+    this.removeFromRegistry()
+    this.resolveIdentified()
+    for (const dispose of Array.from(this.members.values())) void dispose().catch(() => {})
+  }
+
+  private exited(): void {
+    this.settleExit(true)
+    this.lose()
+  }
+
   /** Posts the connection; throws before the relay knows it. */
   add(port: MessagePort, state: Int32Array, dispose: () => Promise<void>): number {
     const id = this.nextId++
@@ -146,7 +156,7 @@ class SharedRelay {
     return id
   }
 
-  /** Resolves once the relay dropped the connection, or once its Worker was terminated. */
+  /** Resolves once the relay dropped the connection, or once its Worker was terminated or lost. */
   remove(id: number): Promise<void> {
     const known = this.members.delete(id)
     if (!this.members.size) return this.stop()
@@ -190,9 +200,7 @@ class SharedRelay {
     if (!bunWorkers || typeof this.worker.addEventListener !== "function") return
     const onClose = (event: Event): void => {
       if (!event.isTrusted) return
-      this.clearClose()
-      this.removeFromRegistry()
-      this.settleExit(true)
+      this.exited()
     }
     this.detachClose = () => this.worker.removeEventListener?.("close", onClose)
     this.worker.addEventListener("close", onClose)
@@ -210,10 +218,7 @@ class SharedRelay {
     watch.ready = true
     watch.lifetime.identify(client)
     watch.lifetime.awaitExit(
-      () => {
-        this.removeFromRegistry()
-        this.settleExit(true)
-      },
+      () => this.exited(),
       () => this.settleExit(false),
       false,
     )
@@ -252,6 +257,7 @@ class SharedRelay {
         ? this.awaitIdentified(RELAY_IDENTIFY_MS)
         : undefined
     const terminate = (): Promise<void> => {
+      if (this.gone) return Promise.resolve()
       let rawStopped: unknown
       let stopped: Promise<void>
       try {
@@ -316,6 +322,7 @@ class SharedRelay {
   private settleExit(proven: boolean): void {
     if (this.exitSettled) return
     this.exitSettled = true
+    this.gone = proven
     this.releaseWatch()
     this.clearClose()
     this.exit.resolve(proven)
