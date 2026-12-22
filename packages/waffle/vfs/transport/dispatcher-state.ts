@@ -110,7 +110,8 @@ export interface AttachedLaneState {
   activeIncarnation: number
   active: boolean
   detached: boolean
-  waitAsyncArmed: boolean
+  /** The doorbell wait this lane relies on; one it no longer matches was replaced. */
+  doorbellWait: Promise<string> | undefined
   frameWaiter: (() => void) | undefined
   frameExpectedState: number
   cancelController: AbortController | undefined
@@ -287,7 +288,7 @@ export function idleLane(
     activeIncarnation: 0,
     active: false,
     detached: false,
-    waitAsyncArmed: false,
+    doorbellWait: undefined,
     frameWaiter: undefined,
     frameExpectedState: LaneState.IDLE,
     cancelController: undefined,

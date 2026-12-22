@@ -449,7 +449,7 @@ describe("S1a: VFS guest & authority lanes (backstops disabled, dropped waitAsyn
     const supervisor = new LaneSupervisor()
     const dispatcher = new VfsKernelDispatcher(engine, supervisor, {
       useWaitAsyncDoorbell: true,
-      doorbellRecheckMs: null, // backstop disabled
+      doorbellRecheck: null, // backstop disabled
       // Drop armed waitAsync doorbell wakes so ONLY coalesced port kicks can wake the kernel.
       doorbellWait: droppedWake,
     })
@@ -1607,7 +1607,7 @@ describe("S1a: I13 ThreadParkHold reservation simulator", () => {
     const supervisor = new LaneSupervisor()
     const dispatcher = new VfsKernelDispatcher(engine, supervisor, {
       useWaitAsyncDoorbell: false,
-      doorbellRecheckMs: null,
+      doorbellRecheck: null,
     })
     cleanups.push(() => dispatcher.close())
 
