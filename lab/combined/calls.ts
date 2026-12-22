@@ -109,8 +109,10 @@ export class CombinedCalls implements Calls<Task> {
   }
   spent(p: Task): boolean {
     if (this.credit > 0 || host.calling) return false
+    // A call that is over asks once more before it waits, so the answer has to stay the same until then.
+    if (this.lifecycle.tick(p) === BLOCK) return true
     this.credit = this.lifecycle.meteredCalls || Infinity
-    return this.lifecycle.tick(p) === BLOCK
+    return false
   }
   tick(p: Task): number {
     return this.lifecycle.tick(p)
