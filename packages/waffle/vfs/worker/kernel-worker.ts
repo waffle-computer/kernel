@@ -285,8 +285,9 @@ export class VfsKernelWorkerHost {
   /** Unmounted volumes a detached reference still holds, each with the retirement closing it. */
   private readonly retiringDisks = new Map<MountedDiskHandle, Promise<void>>()
   /**
-   * What failed as each unmounted volume closed. An unmount that tells its caller takes the
-   * volume's whole record; `dispose` reports those left.
+   * What failed as each unmounted volume closed. A closing volume has an empty record that keeps
+   * its place, so `dispose` reports those left in order, whichever closed first. An unmount that
+   * tells its caller takes the volume's whole record.
    */
   private readonly closeFailures = new Map<MountedDiskHandle, readonly unknown[]>()
   private readonly lockDisk: typeof lockEligibleDisk
@@ -1118,6 +1119,7 @@ export class VfsKernelWorkerHost {
 
   /** The volume closes once its last reference releases the driver; what fails is recorded. */
   private startClosing(mounted: MountedDiskHandle): void {
+    this.closeFailures.set(mounted, [])
     this.retiringDisks.set(mounted, this.closeUnmounted(mounted))
   }
 
@@ -1126,7 +1128,7 @@ export class VfsKernelWorkerHost {
    * release is the volume's final commit. A parked one committed at its park and writes no more.
    */
   private async closeOwnedDisks(): Promise<void> {
-    for (const mounted of this.mountedDisks.splice(0).toReversed()) this.startClosing(mounted)
+    for (const mounted of this.mountedDisks.splice(0)) this.startClosing(mounted)
     await closeDisks(this.retiringDisks)
   }
 
@@ -1134,6 +1136,7 @@ export class VfsKernelWorkerHost {
   private async closeUnmounted(mounted: MountedDiskHandle): Promise<void> {
     const failures = await closeUnmountedDisk(mounted)
     if (failures.length > 0) this.closeFailures.set(mounted, failures)
+    else this.closeFailures.delete(mounted)
     this.retiringDisks.delete(mounted)
     this.bgSync.forgetDriver(mounted.driver)
   }

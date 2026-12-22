@@ -352,6 +352,51 @@ test("a retry already running when disposal begins gets its last one within a sh
   expect(await savedInSecond(open)).toBe("second")
 })
 
+test.each([
+  ["the root", "the other volume", FILE, 1],
+  ["another volume", "the root", SECOND_FILE, 0],
+])(
+  "a file just written to %s is saved at disposal while %s is stuck",
+  async (_saved, _stuck, file, stuck) => {
+    const { time, storage } = slowDisk()
+    const api = createBrowserWorkspacesApi()
+    const first = (await api.create({ name: "first" })).id
+    const second = (await api.create({ name: "second" })).id
+    const workspaces = [first, second] as const
+    const { filesystem, stops } = openFilesystem(time, { workspaces })
+    await filesystem.ready()
+    await filesystem.writeFile(FILE, "saved")
+    await filesystem.writeFile(SECOND_FILE, "saved")
+    const lookup = Promise.withResolvers<void>()
+    teardown.push(() => lookup.resolve())
+    const reached = Promise.withResolvers<void>()
+    storage.hooks.onGetFile = (path) => {
+      if (!path.includes(workspaces[stuck]!)) return
+      reached.resolve()
+      return lookup.promise
+    }
+
+    let settled = false
+    const failure = failureOf(filesystem).finally(() => (settled = true))
+    // The clock has not moved, so no background save ran: only the release can save either file.
+    await reached.promise
+    await messagesArrive()
+    for (let passed = 0; !settled && passed < 3 * LIMIT_MS; passed += READ_MS) {
+      time.advance(READ_MS)
+      await messagesArrive()
+    }
+    expect(await failure).toMatchObject({ code: "OWNER_LOST" })
+    expect(stops()).toBe(1)
+
+    storage.hooks.onGetFile = undefined
+    lookup.resolve()
+    const reopened = openFilesystem(time, { workspaces }).filesystem
+    await reopened.ready()
+    expect(new TextDecoder().decode(await reopened.readFile(file))).toBe("saved")
+    await reopened.dispose()
+  },
+)
+
 test("a save that failed after disposal began is made by the final sync once there is room", async () => {
   const { storage, filesystem, open, run, answer } = await firstVolumeStuck()
   const refused = refuseWrites(storage.hooks)

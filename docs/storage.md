@@ -149,8 +149,9 @@ delay a timer honors; anything else, `null` included, fails `EINVAL`.
 
 Storage calls that disposal does not wait for must not hide a stuck volume for ever. So once disposal
 begins, the filesystem of every runtime view is revoked, and a volume whose background save failed
-retries it once more. That retry does not wait for other volumes. Each volume's final sync still saves
-what is left, or `dispose()` reports it.
+retries it once more. That retry does not wait for other volumes. Then every volume's final sync
+runs at once and saves what is left, or `dispose()` reports it. So a stuck disk does not keep a file
+that was just written to another volume from being saved.
 
 After a volume's final commit, its OPFS handles go with its I/O Worker. The page stops that Worker
 and releases the workspace lock only once the Worker's exit is proven. Firefox can finish freeing

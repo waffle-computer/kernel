@@ -46,16 +46,20 @@ export async function releaseRejectedWith(driver: DiskfsDriver, error: unknown):
 }
 
 /**
- * Close disks whose close `closeUnmountedDisk` already waits for, one at a time, whatever still
- * refers to them. Each driver's release commits and drains its admitted work and closes the disk,
- * then the transport closes and the workspace lock goes. Every disk closes even when one fails;
+ * Close disks whose close `closeUnmountedDisk` already waits for, whatever still refers to them.
+ * Each driver's release commits and drains its admitted work and closes the disk, then the
+ * transport closes and the workspace lock goes. Every disk closes even when one fails;
  * `closeUnmountedDisk` has what failed.
+ *
+ * All close at once, so a stuck disk cannot keep another from its last commit. Each has its own
+ * files, I/O Worker and lock, and a release never touches the disk its volume is mounted on.
  */
 export async function closeDisks(
   closing: ReadonlyMap<MountedDiskHandle, Promise<void>>,
 ): Promise<void> {
-  for (const [disk, closed] of Array.from(closing)) {
+  const closes = Array.from(closing, async ([disk, closed]) => {
     await disk.driver.release().catch(() => {})
     await closed
-  }
+  })
+  await Promise.all(closes)
 }
