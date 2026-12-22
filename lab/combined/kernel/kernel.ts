@@ -356,6 +356,8 @@ export class Kernel {
     if (at < PROC_BASE || at >= FILE_BASE) return void Atomics.notify(words, at)
     const slot = Math.floor((at - PROC_BASE) / P.WORDS)
     const worker = Atomics.load(words, PROC_BASE + slot * P.WORDS + P.Worker)
+    // The page has no row among the Workers. It waits for the word itself.
+    if (worker >= MAX_WORKERS) return void Atomics.notify(words, at)
     if (worker === this.worker) return this.onWake?.(slot)
     if (worker === NONE) return
     Atomics.or(words, WORKER_BASE + worker * W.WORDS + W.Woken + (slot >>> 5), 1 << (slot % LOW_BITS))
@@ -641,7 +643,9 @@ export class Kernel {
     return this.change(this, this.reserveLocked, slot, bytes)
   }
   private reserveLocked(slot: number, bytes: number): number {
-    return this.allocate(Math.ceil(bytes / BLOCK_BYTES), slot + 1)
+    // Of what is kept for the page, the first program that it starts may have some.
+    const isForPage = this.isPage(slot) || this.isPage(this.words[rowOf(slot) + P.Parent]!)
+    return this.allocate(Math.ceil(bytes / BLOCK_BYTES), slot + 1, isForPage)
   }
 
   releaseBlocks(first: number, bytes: number): void {
@@ -750,6 +754,7 @@ export class Kernel {
     words[row + P.FileLimitHard] = words[from + P.FileLimitHard]!
     words[row + P.Uid] = words[from + P.Uid]!
     words[row + P.Gid] = words[from + P.Gid]!
+    words[row + P.Gateway] = words[from + P.Gateway]!
     words[row + P.Cwd] = words[from + P.Cwd]!
     if (words[row + P.Cwd]) this.addRef(words[row + P.Cwd]! - 1)
     const high = words[from + P.FdHigh]!

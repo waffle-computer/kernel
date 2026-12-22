@@ -177,6 +177,8 @@ export enum P {
   FdHigh = 58,
   /** It is no program but the page's own agent, which may take the last rows, see `Kept`. */
   IsPage = 59,
+  /** Who takes its connections to other computers: the number of a gateway, or 0. Its children get the same. */
+  Gateway = 60,
   /** Last, so that a process that has few open files needs no more than the start of its row. */
   Fds = 64,
   WORDS = Fds + MAX_FDS,
