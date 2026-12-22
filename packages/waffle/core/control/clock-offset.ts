@@ -14,8 +14,8 @@ const CLOSE_NS = 60_000n
 /** A clock that can agree but only got slow rounds, on a loaded machine, stops here. */
 const MAX_ROUNDS = 16
 /**
- * A clock that is off may take this many: half of what is left of its bound can be its error. Two
- * busy cores shared with four other threads needed up to 28.
+ * A clock that is off may take this many: half of what is left of its bound can be its error. On two
+ * cores shared with two busy threads, up to 28 were needed.
  */
 const MAX_CORRECTING_ROUNDS = 128
 
