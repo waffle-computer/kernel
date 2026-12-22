@@ -27,7 +27,7 @@ const TIMER_MS = 20
 /** The target's memory, whose size sets its charge apart from the caller's. */
 const TARGET_PAGES = 2
 const TARGET_BYTES = TARGET_PAGES * PAGE_BYTES
-const LAUNCH_REFUSED = new Error("no notification Worker")
+const LAUNCH_REFUSED = new Error("no notification connection")
 const notificationWorker = new URL("../browser/notification-worker.ts", import.meta.url).href
 
 const request = JSON.stringify({ executable: TARGET, argv: [TARGET], env: {}, cwd: "/", fds: [] })
@@ -135,8 +135,13 @@ async function waitingExec() {
     workers: {
       preview1: () => new HeldPreloadWorker(asked),
       notification: () => {
-        if (notifications.refused) throw LAUNCH_REFUSED
-        return new Worker(notificationWorker)
+        const relay = new Worker(notificationWorker)
+        const post = relay.postMessage.bind(relay)
+        relay.postMessage = (...message: unknown[]) => {
+          if (notifications.refused) throw LAUNCH_REFUSED
+          post(...(message as Parameters<typeof post>))
+        }
+        return relay
       },
     },
   })

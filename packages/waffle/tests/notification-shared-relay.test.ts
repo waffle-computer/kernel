@@ -174,7 +174,7 @@ for (const [name, message] of malformed)
 
 test("a held relay outlives its last bridge, serves the next one, and stops with the last user", async () => {
   const old = await guest()
-  const release = holdNotificationRelay(relayUrl)
+  const release = holdNotificationRelay(relayUrl)!
   await old.bridge.dispose()
   expect(terminated).toEqual([])
   const next = await guest()
@@ -189,20 +189,24 @@ test("a held relay outlives its last bridge, serves the next one, and stops with
   expect(terminated).toEqual([relayUrl])
 })
 
-test("a hold with no bridge starts a relay and stops it", () => {
-  const release = holdNotificationRelay(relayUrl)
-  expect(relays()).toHaveLength(1)
+test("holding a relay never starts one, so it takes no Worker slot", async () => {
+  expect(holdNotificationRelay(relayUrl)).toBeUndefined()
+  const only = await guest()
+  const release = holdNotificationRelay(relayUrl)!
+  await only.bridge.dispose()
   expect(terminated).toEqual([])
   release()
   release()
   expect(terminated).toEqual([relayUrl])
+  expect(holdNotificationRelay(relayUrl)).toBeUndefined()
+  expect(relays()).toHaveLength(1)
 })
 
 test("a held relay that fails stops and settles the bridges it still owes an answer", async () => {
   // This relay never acknowledges drops.
   const stalled = new URL("./fixtures/notification-stalled-worker.ts", import.meta.url).href
   const bridge = createNotificationBridge(stalled)
-  const release = holdNotificationRelay(stalled)
+  const release = holdNotificationRelay(stalled)!
   const closed = bridge.dispose()
   expect(await within(closed, 50)).toBe("pending")
   liveWorkers[0]!.onerror!(new ErrorEvent("error"))

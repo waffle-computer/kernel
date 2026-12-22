@@ -225,7 +225,8 @@ export class ProcessImages {
       options.reservations.sizing.groupShape(options.memoryGroups?.maximumPages),
     )
     this.execs = new ExecReservations(this.admissions, options, owners, host, {
-      plan: (pid, resolved, transport) => this.planInPlaceExec(pid, resolved, transport),
+      planInPlace: (pid, resolved, transport) => this.planInPlaceExec(pid, resolved, transport),
+      holdRelay: () => this.main.holdRelay(),
     })
     this.egress = new ProcessEgress(options.table)
     this.main = new MainImageLauncher(options, owners, host, this, {
@@ -855,8 +856,14 @@ export class ProcessImages {
       !hasCommandImageHardware(context, table, commands)
     )
       return
+    this.requireRunning(context)
     const room = this.owners.workers.evictAndSettleMainSpareRoom()
     if (room) throw this.refusedUntil(room, context)
+  }
+
+  private requireRunning(context: ProcessContext): void {
+    if (!readOutcome(context.outcome)) return
+    throw new ProcessError(ProcessErrno.SRCH, "process exited before worker admission")
   }
 
   /** Refuses a launch before it installed anything. Its launcher tries again once `room` settles. */
@@ -894,6 +901,7 @@ export class ProcessImages {
     if (transport?.generation !== context.generation) return
     const handoff = this.admissions.inPlaceFor(transport)
     if (!handoff || handoff.canReuse()) return
+    this.requireRunning(context)
     const leaving = handoff.evictForExposure()?.catch((stopError: unknown) => {
       // A launch reports what it failed with only while its process lives.
       if (readOutcome(context.outcome)) this.host.report(stopError)
@@ -923,8 +931,6 @@ export class ProcessImages {
       },
     }
     try {
-      if (readOutcome(context.outcome))
-        throw new ProcessError(ProcessErrno.SRCH, "process exited before worker admission")
       this.waitForExposedHandoff(context, options)
       this.preClearSpareForCommandGrants(context, options)
       const graphicsOwner =
@@ -950,6 +956,7 @@ export class ProcessImages {
           options.request.module,
           "linkPlan" in options.request ? options.request.linkPlan : undefined,
         )
+      this.requireRunning(context)
       const sharedMemory = validateSharedMemoryLaunch(options)
       return this.launchOwnedWorker(
         context,

@@ -352,9 +352,13 @@ function relayMapFor(locksOverride?: LockManager): Map<string | (() => Worker), 
   return scoped
 }
 
+function relayKey(source: WorkerSource): string | (() => Worker) {
+  return source instanceof URL ? source.href : source
+}
+
 function relayFor(source: WorkerSource, locksOverride?: LockManager): SharedRelay {
   const registry = relayMapFor(locksOverride)
-  const key = source instanceof URL ? source.href : source
+  const key = relayKey(source)
   let relay = registry.get(key)
   if (!relay) {
     relay = new SharedRelay(key, registry, locksOverride)
@@ -415,12 +419,13 @@ function createBridge(
 }
 
 /**
- * Keep the page's relay until the result is called, and start it if none runs. An exec passes the
- * relay from its old program to its new one this way. Without it the relay stops with the old
- * program and may still hold its Worker slot when the new one asks for another.
+ * Keep the page's relay, if one runs, until the result is called. An exec passes the relay from its
+ * old program to its new one this way. Without it the relay stops with the old program and may
+ * still hold its Worker slot when the new one asks for another.
  */
-export function holdNotificationRelay(source?: WorkerSource): () => void {
-  return relayFor(serviceWorkerSource(RuntimeService.Notification, source)).hold()
+export function holdNotificationRelay(source?: WorkerSource): (() => void) | undefined {
+  const key = relayKey(serviceWorkerSource(RuntimeService.Notification, source))
+  return relays.get(key)?.hold()
 }
 
 /** Page-owned. No guest closure is needed to fence or stop forwarding to the guest. */

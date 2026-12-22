@@ -34,6 +34,7 @@ import { claimBootstrapCapabilities, claimImageCapabilities } from "../bootstrap
 import { processStartRecord, type ProcessStartRecord } from "../../process-start.js"
 import {
   createNotificationBridge,
+  holdNotificationRelay,
   NOTIFICATION_STATE_BYTES,
   type NotificationBridge,
 } from "../../notification-relay.js"
@@ -400,6 +401,11 @@ export class MainImageLauncher {
       return attachments.attach(MAIN_THREAD)
     }
     return admission.attachHeadroom ? admission.attachHeadroom.consume(run) : run()
+  }
+
+  /** Keeps the relay of the running programs, if there is one, until the result is called. */
+  holdRelay(): (() => void) | undefined {
+    return holdNotificationRelay(this.options.notificationWorker)
   }
 
   private attachNotifications(child: MainImage, options: WorkerLaunchOptions): void {

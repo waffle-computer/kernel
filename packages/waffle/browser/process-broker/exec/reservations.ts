@@ -5,43 +5,42 @@ import type { PreloadedProgram } from "../../../proc/supervisor/kept-images.js"
 import { ProcessErrno, ProcessError } from "../../../proc/types.js"
 import type { WorkerProcessBroker } from "../../../proc/worker-broker.js"
 import type { WorkerProcessTransport } from "../../../proc/worker-client.js"
-import { holdNotificationRelay } from "../../notification-relay.js"
 import type { BrowserProcessBrokerOptions } from "../contracts.js"
 import { filesystemIdentity } from "../descriptor-transport.js"
 import type { InPlaceExecCandidate, WorkerAdmissions } from "../worker-plan.js"
 import type { ReadyWorkerPool } from "../worker-pool.js"
 import { PreloadedImage } from "./preloaded-image.js"
 
-export interface InPlaceExecPlanner {
-  plan(
+/** What an exec asks of the program images that already run. */
+export interface ExecImages {
+  planInPlace(
     pid: number,
     resolved: ResolvedExecutable,
     transport: WorkerProcessTransport,
   ): InPlaceExecCandidate | undefined
+  /** Keeps the running notification relay, if there is one, until the result is called. */
+  holdRelay(): (() => void) | undefined
 }
 
 /** What an `exec` holds for its new program while the old one can still carry on. */
 export class ExecReservations {
   constructor(
     private readonly admissions: WorkerAdmissions,
-    private readonly options: Pick<
-      BrowserProcessBrokerOptions,
-      "preview1Worker" | "notificationWorker"
-    >,
+    private readonly options: Pick<BrowserProcessBrokerOptions, "preview1Worker">,
     private readonly owners: {
       readonly transport: WorkerProcessBroker
       readonly workers: ReadyWorkerPool
     },
     private readonly host: { suspended(): boolean; report(error: unknown): void },
-    private readonly inPlace?: InPlaceExecPlanner,
+    private readonly images?: ExecImages,
   ) {}
 
   /**
    * The default launcher has a complete plan at resolution. Eligible single-threaded private-memory
    * execs admit plan + attach headroom for in-place Worker reuse; all other execs preload in a
    * fresh Worker. The successor transport claims this admission once, or the replacement releases
-   * it on every aborted path. The page's notification relay stays until the release, so the new
-   * program never needs a Worker slot for another one.
+   * it on every aborted path. The page's running notification relay stays until the release, so
+   * the new program needs no Worker slot for another one.
    */
   reserve(
     pid: number,
@@ -52,18 +51,18 @@ export class ExecReservations {
     if (resolved.kind !== "module" || !resolved.execution?.preview1) return
     const transport = this.owners.transport.execSuccessor(pid)
     if (!transport) throw new ProcessError(ProcessErrno.SRCH, "exec successor is gone")
-    const releaseRelay = holdNotificationRelay(this.options.notificationWorker)
+    const releaseRelay = this.images?.holdRelay()
     try {
       const { preloaded, release } = this.admit(pid, executable, resolved, kept, transport)
       return {
         preloaded,
         release: () => {
-          releaseRelay()
+          releaseRelay?.()
           return release()
         },
       }
     } catch (error) {
-      releaseRelay()
+      releaseRelay?.()
       throw error
     }
   }
@@ -79,7 +78,7 @@ export class ExecReservations {
     const laneId = filesystemIdentity(transport).laneId
     const keptImage = kept instanceof PreloadedImage ? kept : undefined
     if (!keptImage) {
-      const candidate = this.inPlace?.plan(pid, resolved, transport)
+      const candidate = this.images?.planInPlace(pid, resolved, transport)
       if (candidate)
         return this.admissions.reserveInPlace(transport, executable, laneId, module, candidate)
     }
