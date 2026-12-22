@@ -124,14 +124,21 @@ afterEach(async () => {
   if (errors.length > 1) throw new AggregateError(errors, "teardown failed")
 })
 
-/** Record every shutdown deadline armed and cleared while the test runs. */
+/** While a shutdown deadline runs, the page looks for finished storage calls this often. */
+const DEADLINE_READ_MS = DEADLINE_MS / 10
+
+/** Record every shutdown deadline timer armed, and each that was cleared or fired. */
 function watchDeadlines() {
   const armed: unknown[] = []
   const cleared = new Set<unknown>()
   const { setTimeout: set, clearTimeout: clear } = globalThis
   globalThis.setTimeout = ((handler: () => void, delay?: number, ...rest: unknown[]) => {
-    const timer = set(handler, delay, ...rest)
-    if (delay === DEADLINE_MS) armed.push(timer)
+    if (delay !== DEADLINE_READ_MS) return set(handler, delay, ...rest)
+    const timer = set(() => {
+      cleared.add(timer)
+      handler()
+    }, delay)
+    armed.push(timer)
     return timer
   }) as typeof setTimeout
   globalThis.clearTimeout = ((timer?: ReturnType<typeof setTimeout>) => {
