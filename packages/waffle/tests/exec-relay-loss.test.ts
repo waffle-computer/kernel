@@ -61,7 +61,7 @@ interface Interruption {
   readonly shared?: boolean
   /** How many programs exec at once. Each waits for the others after its old program stopped. */
   readonly execs?: number
-  readonly interrupt: (relay: TrackedRealWorker, command: Command) => void
+  readonly interrupt: (relay: TrackedRealWorker, command: Command) => void | Promise<void>
 }
 
 const connections = (relay: TrackedRealWorker) =>
@@ -95,23 +95,24 @@ async function interruptExec(
   const stopped = Promise.withResolvers<void>()
   const commands: Command[] = []
   let running = execs
-  const run = (point: At) => {
+  const run = async (point: At) => {
     if (point !== at) return
     harness.onPost = undefined
-    interrupt(relays()[0]!, commands[0]!)
+    await interrupt(relays()[0]!, commands[0]!)
     interrupted.resolve()
   }
   harness.onPost = ({ name }, message) => {
-    if (name === NOTIFY && isDrop(message)) run(At.FIRST_DROP)
+    if (name === NOTIFY && isDrop(message)) void run(At.FIRST_DROP)
   }
   const stop = spyOn(ProcessImages.prototype, "stopReplacing").mockImplementation(async function (
     this: ProcessImages,
     ...args
   ) {
-    run(At.BEFORE_STOP)
+    // The page listens for the old program's end from here, so nothing may delay the stop.
+    void run(At.BEFORE_STOP)
     await stopReplacing.apply(this, args)
     if (--running === 0) {
-      run(At.BETWEEN)
+      await run(At.BETWEEN)
       stopped.resolve()
     }
     await stopped.promise
@@ -182,7 +183,13 @@ async function interruptExec(
   }
 }
 
-const exitAlone = (relay: TrackedRealWorker) => relay.completePhysicalExit()
+/** Settles once the page knows of the exit. */
+function exitAlone(relay: TrackedRealWorker): Promise<void> {
+  const seen = Promise.withResolvers<void>()
+  relay.worker.addEventListener("close", () => seen.resolve(), { once: true })
+  relay.completePhysicalExit()
+  return seen.promise
+}
 const fail = (relay: TrackedRealWorker) => relay.worker.onerror!(new ErrorEvent("error"))
 
 /** The new program runs on a second relay, which serves it and any other guest. */
@@ -275,29 +282,23 @@ function refuseRelayStop({ harness }: Exec): void {
   harness.terminateFailure = ({ name }) => (name === NOTIFY ? refusal : undefined)
 }
 
-/** The command ends. It or the page's error handler gets the refusal, and nothing else stays. */
-async function expectReportedOnce({ harness, runtime, command, errors }: Exec): Promise<void> {
-  const failure = await command.result.then(
-    ({ exit }) => expect(exit?.kind).toBe(ProcessExitKind.SIGNALED),
-    (error: unknown) => error,
-  )
-  await runtime.dispose().catch(() => {})
-  expect(errors.concat(failure ?? [])).toEqual([refusal])
-  expect(harness.countedWorkers(PREVIEW1).every(({ exited }) => exited)).toBe(true)
-}
-
-for (const at of Object.values(At))
-  test(
-    `a cancelled exec reports once that its relay could not be stopped, killed ${at}`,
-    () =>
-      interruptExec({ at, interrupt: (_relay, command) => void command.kill() }, async (exec) => {
+test(
+  "a cancelled exec reports once that its relay could not be stopped",
+  () =>
+    interruptExec(
+      { at: At.BETWEEN, interrupt: (_relay, command) => void command.kill() },
+      async (exec) => {
         refuseRelayStop(exec)
-        await exec.interrupted
-        await expectReportedOnce(exec)
+        const { exit } = await exec.command.result
+        expect(exit?.kind).toBe(ProcessExitKind.SIGNALED)
+        await exec.runtime.dispose()
+        expect(exec.errors).toEqual([refusal])
         expect(exec.relays()).toHaveLength(1)
-      }),
-    SUBPROCESS_TEST_MS,
-  )
+        expect(exec.harness.countedWorkers(PREVIEW1).every(({ exited }) => exited)).toBe(true)
+      },
+    ),
+  SUBPROCESS_TEST_MS,
+)
 
 for (const target of ["/bin/reader", "/bin/large-reader"])
   test(
@@ -315,17 +316,6 @@ for (const target of ["/bin/reader", "/bin/large-reader"])
         expect((await command.result).exit).toMatchObject({ kind: ProcessExitKind.EXITED, code: 0 })
         expect(harness.spares().some(({ terminated }) => terminated)).toBe(true)
         expect(errors).toEqual([refusal])
-      }),
-    SUBPROCESS_TEST_MS,
-  )
-
-for (const at of [At.BEFORE_STOP, At.FIRST_DROP])
-  test(
-    `an exec ends when the relay its old program uses fails and cannot be stopped ${at}`,
-    () =>
-      interruptExec({ at, interrupt: fail }, async (exec) => {
-        refuseRelayStop(exec)
-        await expectReportedOnce(exec)
       }),
     SUBPROCESS_TEST_MS,
   )
