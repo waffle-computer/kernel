@@ -186,13 +186,18 @@ export class StorageRules {
     return all.some(({ name }) => this.browser.holderOf(lock, name) === name)
   }
 
-  private checkHandover({ client }: StorageStep, { directory }: Place): void {
+  /**
+   * After Chromium split the site, a page of the old half can have files in the new storage, and still
+   * hold its lock. Then nobody gave a lock away, and only the browser keeps the other page out.
+   */
+  private checkHandover({ client }: StorageStep, { directory, lock }: Place): void {
     const other = this.heldIn(directory).find(
       (held) =>
         held.client !== client &&
         held.alive &&
         this.mustLock(this.browser.pageOf(held.client)) &&
-        this.canBeProven(held.client),
+        this.canBeProven(held.client) &&
+        !this.holdsFor(held.client, lock),
     )
     const detail = `${client} opens ${directory}, where ${other?.client} still holds ${other?.path}`
     const cause = "a workspace is opened while the Worker of a live page has it"
