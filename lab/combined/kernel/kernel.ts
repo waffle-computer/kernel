@@ -374,6 +374,7 @@ export class Kernel {
     const heldLock = this.inheritLock(worker + 1)
     const undone = heldLock ? this.mend() : 0
     if (!heldLock) await this.lockAsync()
+    this.finishClosed()
     const row = WORKER_BASE + worker * W.WORDS
     this.set(row + W.State, WorkerState.Dead)
     this.endWorkerProcesses(worker, 0)
@@ -1224,17 +1225,31 @@ export class Kernel {
     this.dropFile(file)
   }
 
-  private dropFile(file: number): void {
+  dropFile(file: number): void {
+    const at = FILE_BASE + file * F.WORDS + F.Refs
+    const refs = this.words[at]! - 1
+    this.set(at, refs)
+    if (refs === 0) this.closeFile(file)
+  }
+  /** What has long work here may take it in steps, with a `savepoint` after each: `finishClosed` does the rest. */
+  private closeFile(file: number): void {
     const { words } = this
     const row = FILE_BASE + file * F.WORDS
-    const refs = words[row + F.Refs]! - 1
-    this.set(row + F.Refs, refs)
-    if (refs > 0) return
     const kind: FileKind = words[row + F.Kind]!
     this.set(row + F.Kind, FileKind.Free)
     words[G.FileHint] = file
     if (isStored(kind)) this.handles!.release(words[row + F.Object]!)
     if (kind === FileKind.PipeRead || kind === FileKind.PipeWrite) this.closeEnd(words[row + F.Object]!, kind)
+  }
+
+  /** Whoever ended in the middle of closing a file left its row without a descriptor. */
+  private finishClosed(): void {
+    for (let file = 0; file < MAX_FILES; file++) {
+      const row = FILE_BASE + file * F.WORDS
+      if (this.words[row + F.Kind] === FileKind.Free || this.words[row + F.Refs] !== 0) continue
+      this.closeFile(file)
+      this.savepoint()
+    }
   }
 
   // Pipes
@@ -1492,6 +1507,7 @@ export class Kernel {
     for (let file = 0; file < MAX_FILES; file++) {
       const kind = this.fileWord(file, F.Kind)
       const expected = kind === FileKind.Free ? 0 : this.fileWord(file, F.Refs)
+      if (kind !== FileKind.Free && expected === 0) wrong.push(`file ${file}: open, and nobody has it`)
       if (refs[file] !== expected) wrong.push(`file ${file}: ${expected} refs noted, ${refs[file]} held`)
       if (kind === FileKind.PipeRead) readers[this.fileWord(file, F.Object)]!++
       if (kind === FileKind.PipeWrite) writers[this.fileWord(file, F.Object)]!++
