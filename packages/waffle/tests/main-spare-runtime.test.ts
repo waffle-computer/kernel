@@ -59,7 +59,7 @@ import { createRuntimeWith } from "../runtime.js"
 import { OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import { OpfsMessage } from "../vfs/diskfs/opfs-messages.js"
 import { preparedContinuations } from "../core/wasi/preview1-abi-summary.js"
-import { FakeLocks } from "./fixtures/fake-locks.js"
+import { FakeLocks } from "../../../tools/waffle-sim/origin/locks.ts"
 import {
   recordEmptyContinuationImage,
   seedEmptyArenaBuffer,

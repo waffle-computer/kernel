@@ -4,7 +4,7 @@
  * `waffle-opfs-io` Worker interceptor. Records native BroadcastChannel subscriptions and closes
  * any left at teardown.
  */
-import { FakeLocks } from "./fake-locks.js"
+import { FakeLocks } from "../../../../tools/waffle-sim/origin/locks.ts"
 import { FakeOpfsDirectory, type FakeOpfsHooks } from "./fake-opfs.js"
 import { replaceNativeProperty } from "./native-property.ts"
 import { TestOpfsWorker } from "./opfs-worker.js"

@@ -32,7 +32,7 @@ import { bytes, declareSharedMemoryPlatform, SharedMemoryLedger } from "../memor
 import { collectGarbage } from "./collect-garbage.ts"
 import { InProcessOwnerWorker, pipeFreeOwnerHost } from "./owner-page-helpers.js"
 import { testReservations } from "./fixtures/shared-memory-platform.js"
-import { FakeLocks, PAGE_CLIENT } from "./fixtures/fake-locks.js"
+import { FakeLocks, PAGE_CLIENT } from "../../../tools/waffle-sim/origin/locks.ts"
 import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import { memoryDisks } from "../testing/memory-disks.js"
 import {
@@ -1892,7 +1892,7 @@ useKernelWorkerLocation();
 const fixtures = "file://" + fixtureModule;
 const { attachOpfsIoWorkerPort } = await import(new URL("../../vfs/diskfs/opfs-io-worker.ts", fixtures).href);
 const { FakeOpfsDirectory } = await import(new URL("./fake-opfs.ts", fixtures).href);
-const { FakeLocks } = await import(new URL("./fake-locks.ts", fixtures).href);
+const { FakeLocks } = await import(new URL("../../../../tools/waffle-sim/origin/locks.ts", fixtures).href);
 const opfsRoot = new FakeOpfsDirectory();
 const locks = new FakeLocks();
 Object.defineProperty(globalThis, "navigator", {

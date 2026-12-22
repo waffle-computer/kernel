@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { FakeLocks } from "./fixtures/fake-locks.js"
+import { FakeLocks } from "../../../tools/waffle-sim/origin/locks.ts"
 
 const NAME = "lock"
 

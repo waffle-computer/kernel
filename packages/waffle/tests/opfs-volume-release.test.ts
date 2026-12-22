@@ -37,7 +37,7 @@ import {
   installFakeBrowserStorage,
   type FakeBrowserStorage,
 } from "./fixtures/fake-browser-storage.js"
-import { FakeLocks } from "./fixtures/fake-locks.js"
+import { FakeLocks } from "../../../tools/waffle-sim/origin/locks.ts"
 import { SyncHandleOwner, syncHandleOwners } from "./fixtures/fake-opfs.js"
 import { TestOpfsWorker } from "./fixtures/opfs-worker.js"
 

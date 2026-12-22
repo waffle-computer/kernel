@@ -1,10 +1,13 @@
+import { OriginTaskKind, realmTasks, type OriginTasks } from "./tasks.ts"
+
 /**
  * An in-memory Web Locks manager for Bun, which has none. It models what the lifetime-lock proof
  * and workspace presence depend on: exclusive and shared modes over FIFO queues, `ifAvailable`,
  * `steal`, `signal`, `query()` with client ids, a client's exit, which drops its queued requests
  * and releases its holds, and WebKit's suspension of a page, which rejects every request of the
  * page with `AbortError` and releases its holds while the page lives on. Every answer, a grant or
- * the null of `ifAvailable`, runs its callback in a microtask, as a browser runs it in a later task.
+ * the null of `ifAvailable`, runs its callback in a later task of the client. A granted lock is
+ * held from the grant on, while its callback still waits for that task.
  */
 interface Entry {
   readonly name: string
@@ -13,6 +16,8 @@ interface Entry {
   readonly callback: (lock: Lock | null) => unknown
   readonly resolve: (value: unknown) => void
   readonly reject: (reason: unknown) => void
+  /** The callback started: the request's signal no longer matters. */
+  answered: boolean
 }
 
 /** What `query()` says of a hold or a queued request. */
@@ -51,6 +56,8 @@ export class FakeLocks {
   /** Client id given to requests made now; see `as`. */
   private client = PAGE_CLIENT
 
+  constructor(private readonly tasks: OriginTasks = realmTasks) {}
+
   /** Runs `run` with its lock requests made by `client`, as another Worker would. */
   as<T>(client: string, run: () => T): T {
     const previous = this.client
@@ -82,17 +89,17 @@ export class FakeLocks {
     const mode = opts.mode ?? "exclusive"
     this.requested.push(name)
     return new Promise((resolve, reject) => {
-      const entry: Entry = { name, mode, client, callback: run, resolve, reject }
+      const entry: Entry = { name, mode, client, callback: run, resolve, reject, answered: false }
       if (this.exited.has(client)) return
       if (this.refuse(name)) return reject(new DOMException("refused", "InvalidStateError"))
       if (opts.signal?.aborted) return reject(opts.signal.reason)
       if (opts.steal) return this.steal(entry)
-      if (!this.queue(name).length && this.grantable(entry)) return this.grant(entry)
-      if (opts.ifAvailable) return queueMicrotask(() => this.settle(entry, null))
-      this.queue(name).push(entry)
-      notify(this.queueWatchers, name)
       const { signal } = opts
       signal?.addEventListener("abort", () => this.withdraw(entry, signal.reason), { once: true })
+      if (!this.queue(name).length && this.grantable(entry)) return this.grant(entry)
+      if (opts.ifAvailable) return this.answer(entry, () => this.settle(entry, null))
+      this.queue(name).push(entry)
+      notify(this.queueWatchers, name)
     })
   }
 
@@ -228,26 +235,40 @@ export class FakeLocks {
     this.grant(entry)
   }
 
+  /** The request's signal aborted: it ends with `reason`, unless its callback already ran. */
   private withdraw(entry: Entry, reason: unknown): void {
+    if (entry.answered) return
     const queue = this.queue(entry.name)
     const index = queue.indexOf(entry)
-    if (index < 0) return
+    if (index < 0) return this.giveBack(entry, reason)
     queue.splice(index, 1)
     this.abandoned.push(entry.name)
     entry.reject(reason)
     this.next(entry.name)
   }
 
+  /** Let go of a lock granted to a request whose callback will not run any more. */
+  private giveBack(entry: Entry, reason: unknown): void {
+    if (!this.holders(entry.name).includes(entry)) return
+    entry.reject(reason)
+    this.release(entry)
+  }
+
   private grant(entry: Entry): void {
     this.granted.set(entry.name, this.holders(entry.name).concat(entry))
-    queueMicrotask(() => {
+    this.answer(entry, () => {
       if (!this.holders(entry.name).includes(entry)) return
       this.settle(entry, { name: entry.name, mode: entry.mode } as Lock)
     })
   }
 
+  private answer(entry: Entry, run: () => void): void {
+    this.tasks.post(entry.client, run, OriginTaskKind.Grant)
+  }
+
   /** Runs the callback and releases the lock once its result settles. */
   private settle(entry: Entry, lock: Lock | null): void {
+    entry.answered = true
     let result: unknown
     try {
       result = this.as(entry.client, () => entry.callback(lock))
