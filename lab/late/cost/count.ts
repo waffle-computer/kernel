@@ -13,10 +13,17 @@ import type { Result } from "../../combined/driver.ts"
 const [engine, out, seconds, ...named] = process.argv.slice(2) as [Engine, string, string, ...string[]]
 interface Side { readonly name: string; readonly commit: string; readonly lab: Lab; readonly pids: readonly number[] }
 
-const CASES = ["stat", "stat-many", "open-close", "open-many"] as const
-const FEW = 20_000
-const MANY = 3 * FEW
-const WARM = 100_000
+/** How often each is done for the smaller number, and the shell commands of those that are whole commands. */
+const CALLS = 20_000
+const COPIES = 40
+const CASES: Readonly<Record<string, { readonly few: number; readonly script?: string }>> = {
+  stat: { few: CALLS }, "stat-many": { few: CALLS }, "open-close": { few: CALLS }, "open-many": { few: CALLS },
+  "cp and rm of 200 files": { few: COPIES, script: "cp -r /tmp/many /tmp/copy; rm -r /tmp/copy" },
+  "cp and rm of no files": { few: 2 * COPIES, script: "cp -r /tmp/none /tmp/copy; rm -r /tmp/copy" },
+}
+const MANY = 3
+const WARM = 5
+const wanted = (process.env.LATE_CASES ?? Object.keys(CASES).join()).split(",")
 const COUNTERS = { instructions: "cpu_core/instructions/u", cycles: "cpu_core/cycles/u" } as const
 /** `perf` says nothing when it has begun. */
 const ATTACH_MS = 60
@@ -42,9 +49,12 @@ function descendants(): number[] {
   }
   return Array.from(parents.keys()).filter(isOurs)
 }
-async function core({ name, lab }: Side, which: string, count: number): Promise<void> {
-  const { out: text, status } = await lab.call<Result>("sh", `core cost ${count} 1 ${which}`)
-  if (status !== 0 || !text.endsWith("0 wrong\n")) throw new Error(`${name}: ${text}`)
+const loop = (body: string, turns: number): string => `i=0; while [ $i -lt ${turns} ]; do ${body}; i=$((i+1)); done; echo 0 wrong`
+/** `times` as many of a case as its smaller number says. */
+async function work({ name, lab }: Pick<Side, "name" | "lab">, which: string, times: number): Promise<void> {
+  const { few, script } = CASES[which]!
+  const { out: text, err, status } = await lab.call<Result>("sh", script ? loop(script, few * times) : `core cost ${few * times} 1 ${which}`)
+  if (status !== 0 || err || !text.endsWith("0 wrong\n")) throw new Error(`${name}: ${text} ${err}`)
 }
 /** What the side's processes do during `work`, by counter. */
 async function counted({ pids }: Side, work: () => Promise<void>): Promise<number[]> {
@@ -68,16 +78,17 @@ try {
     const lab = await openLab(engine, { dist: `${directory}/dist`, programs: `${directory}/programs`, own: { page: "", guests: ["core.wasm"] } })
     await lab.call("boot", { ...boot, host: { spread: "none", ...boot.host } })
     const side = { name, lab, commit: (await Bun.file(`${directory}/commit.txt`).text()).trim(), pids: descendants().filter((pid) => !before.has(pid)) }
-    for (const which of CASES) await core(side, which, WARM)
+    await lab.call("sh", `mkdir /tmp/many /tmp/none; ${loop("echo hello >/tmp/many/$i", 200)}`)
+    for (const which of wanted) await work(side, which, WARM)
     sides.push(side)
   }
   const end = performance.now() + Number(seconds) * 1000
   for (let round = 0; performance.now() < end || round < 2; round++) {
-    for (const which of CASES) {
+    for (const which of wanted) {
       for (const side of round % 2 ? sides : sides.toReversed()) {
-        const few = await counted(side, () => core(side, which, FEW))
-        const many = await counted(side, () => core(side, which, MANY))
-        for (const [i, part] of Object.keys(COUNTERS).entries()) note({ part, side: side.name, case: which, value: (many[i]! - few[i]!) / (MANY - FEW) })
+        const few = await counted(side, () => work(side, which, 1))
+        const many = await counted(side, () => work(side, which, MANY))
+        for (const [i, part] of Object.keys(COUNTERS).entries()) note({ part, side: side.name, case: which, value: (many[i]! - few[i]!) / ((MANY - 1) * CASES[which]!.few) })
       }
     }
   }

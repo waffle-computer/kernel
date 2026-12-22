@@ -122,7 +122,7 @@ const parts: Readonly<Record<string, () => Promise<readonly Side[]>>> = {
         note({ side: side.name, case: "cp -r of 200 files", value: (await copy(side)) * 1e6 })
         await removeCopy(side)
         note({ side: side.name, case: "cp of no files", value: (await sh(side, "cp -r /tmp/none /tmp/copy", "")) * 1e6 })
-        await sh(side, "rmdir /tmp/copy", "")
+        await sh(side, "rm -r /tmp/copy", "")
       }
     })
     return sides
@@ -133,7 +133,7 @@ let bad = 0
 try {
   for (; launch < LAUNCHES; launch++) {
     const sides = await parts[part]!()
-    note({ versions: sides.map(({ name, commit, lab }) => [name, commit, lab.version]), boot, at: new Date().toISOString() })
+    note({ versions: sides.toSorted((a, b) => named.findIndex((one) => one.startsWith(`${a.name}=`)) - named.findIndex((one) => one.startsWith(`${b.name}=`))).map(({ name, commit, lab }) => [name, commit, lab.version]), boot, at: new Date().toISOString() })
     await Promise.race([Promise.all(sides.map(({ lab }) => lab.close())), Bun.sleep(5000)])
   }
 } catch (error) {
