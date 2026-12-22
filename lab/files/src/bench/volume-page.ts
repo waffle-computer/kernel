@@ -5,6 +5,8 @@ const MIB = 1 << 20
 /** Volumes of one size each in a different shape. The table of the small one fits 50,000 files. */
 const SHAPES: Record<string, { shape: Shape; sizes: Sizes }> = {
   "64 MiB in files of 1 MiB": { shape: { count: 64, words: MIB / 4, perDirectory: 64 }, sizes: LAB_SIZES },
+  // WebKit gives a site 1,000 MiB on Linux.
+  "768 MiB in files of 1 MiB": { shape: { count: 768, words: MIB / 4, perDirectory: 64 }, sizes: LAB_SIZES },
   "1 GiB in files of 1 MiB": { shape: { count: 1024, words: MIB / 4, perDirectory: 64 }, sizes: LAB_SIZES },
   "50,000 files of 2 KiB": { shape: { count: 50_000, words: 512, perDirectory: 500 }, sizes: { inodes: 65_536, dentries: 65_536, handles: 1024, pages: 4096 } },
 }

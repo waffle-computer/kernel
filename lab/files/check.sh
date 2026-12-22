@@ -25,6 +25,8 @@ if [[ $1 == full ]]; then
     disk=$(mktemp -d "$TMPDIR/rfd-XXXXXX") && trap "umount \"$disk\"; rmdir \"$disk\"" EXIT
     mount -t tmpfs -o size=200m none "$disk" && head -c 40M /dev/zero > "$disk/ballast" || exit 1
     bun run.ts --page full --engines "$1" --timeout-s 100 --out out --label disk --profiles "$disk" --ballast "$disk/ballast" --arg "{\"isDiskFull\":true}"' _ "$1"; }
+  # WebKit has no way to set the quota, but on Linux it is 1,000 MiB anyway.
+  bun run.ts --page full --engines webkit --timeout-s 110 --out out --label quota > out/full-quota-webkit.txt 2>&1 & job[full-quota-webkit]=$!
   for engine in chromium firefox; do bun run.ts --page full --engines "$engine" --timeout-s 100 --out out --label quota --quota-mib 64 > "out/full-quota-$engine.txt" 2>&1 & job[full-quota-$engine]=$!; done
   for engine in chromium firefox webkit; do small_disk "$engine" > "out/full-disk-$engine.txt" 2>&1 & job[full-disk-$engine]=$!; done
 fi

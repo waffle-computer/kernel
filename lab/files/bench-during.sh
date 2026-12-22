@@ -4,6 +4,9 @@
 set -u
 cd "$(dirname "$0")"
 bun run.ts --page during --engines "$1" --label "${LABEL:-x64}" --timeout-s 60
-for size in "1 GiB" "50,000"; do
+large="1 GiB"
+# WebKit gives a site 1,000 MiB on Linux.
+[[ $1 == webkit ]] && large="768 MiB"
+for size in "$large" "50,000"; do
   bun run.ts --page volume --engines "$1" --label "causes-$(tr -dc '[:alnum:]' <<< "$size")" --timeout-s 110 --arg "{\"shapes\":[\"$size\"],\"checkpointAt\":262144}"
 done

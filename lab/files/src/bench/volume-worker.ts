@@ -146,6 +146,8 @@ addEventListener("message", (event: MessageEvent<VolumeOrder>) => {
     }
     postMessage({ ok: TASKS[task](store, event.data) })
   } catch (error) {
-    postMessage({ error: String((error as Error).stack ?? error) })
+    // WebKit's stack does not have the message.
+    const { message, stack } = error as Error
+    postMessage({ error: `${message}\n${stack}` })
   }
 })

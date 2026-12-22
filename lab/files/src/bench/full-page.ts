@@ -8,7 +8,7 @@ import { type FullOrder, FullTask } from "./full-worker.ts"
  */
 const AT = layoutOf({ inodes: 4096, dentries: 8192, handles: 32, pages: 2048 })
 const NAME = "full"
-const ANSWER_MS = 60_000
+const ANSWER_MS = 90_000
 declare function makeRoom(): Promise<void>
 
 const hear = <T>(worker: Worker, key: string, message: unknown): Promise<T> =>
