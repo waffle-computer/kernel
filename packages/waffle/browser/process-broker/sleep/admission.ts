@@ -63,6 +63,7 @@ export class MainImageAdmissionGate {
   private readonly firstWait = new Set<() => void>()
   private readonly retries = new Set<() => void>()
   private readonly unsubscribe?: () => void
+  private askingIdle = false
   private closed = false
   private epoch = 0
 
@@ -178,6 +179,22 @@ export class MainImageAdmissionGate {
         await this.makeRoom(error, deadline, request.signal)
       }
     }
+  }
+
+  /**
+   * Asks the idle Workers that a failed wake may need to leave. The wake tries again after a delay
+   * and does not wait for them, because a stopped Worker may never leave. While one request is
+   * open, no other starts. The pools report a stop that fails.
+   */
+  askIdle(error: unknown): void {
+    if (this.closed || this.askingIdle) return
+    const idle = this.idleRoom?.(error)
+    if (!idle) return
+    this.askingIdle = true
+    const settled = () => {
+      this.askingIdle = false
+    }
+    void idle.then(settled, settled)
   }
 
   private hasBootingImage(): boolean {

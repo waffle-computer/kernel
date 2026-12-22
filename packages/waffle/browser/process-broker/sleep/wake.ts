@@ -5,7 +5,7 @@ import type { WakeIdentity } from "../../../core/control/sleep.js"
 import { untilAborted } from "../../../core/control/until-aborted.js"
 import { OwnerControlType, type OwnerPageType } from "../../../proc/owner/message-types.js"
 import type { SleepControlMessage, SleepPageMessage } from "../../../proc/owner/service-messages.js"
-import { idleRoom, noRoom } from "../threads/memory-room.js"
+import { noRoom } from "../threads/memory-room.js"
 import type { WorkerProcessTransport } from "../../../proc/worker-client.js"
 import { processStartRecord } from "../../process-start.js"
 import { attachWakeLane, type DormantFilesystemIdentity } from "../../shared-fs-sleep.js"
@@ -180,8 +180,7 @@ export class HiddenWake {
       .catch((error) => {
         if (error instanceof RollbackError) this.cleanupFailure = { error: error.cleanup }
         if (this.cancel.signal.aborted) return
-        // Idle Workers may hold what this needs. The next try comes after a delay, so none waits here.
-        void idleRoom(error, deps.workers)?.catch((failure: unknown) => deps.host.report(failure))
+        deps.admissions.gate.askIdle(error)
         this.events.publicationFailed(error)
       })
   }

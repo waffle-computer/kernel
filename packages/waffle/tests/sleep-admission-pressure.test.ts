@@ -354,6 +354,31 @@ test("idle Workers go before any sleeper is asked, and one round of them is enou
   gate.dispose()
 })
 
+test("failed wakes share one request to idle Workers until it settles", async () => {
+  const reservations = new SharedMemoryLedger(platform).openRuntime(platform)
+  const requests: ReturnType<typeof Promise.withResolvers<void>>[] = []
+  const gate = new MainImageAdmissionGate(reservations, {
+    idleRoom() {
+      const request = Promise.withResolvers<void>()
+      requests.push(request)
+      return request.promise
+    },
+  })
+  const failure = new Error("no Worker slot")
+  gate.askIdle(failure)
+  gate.askIdle(failure)
+  expect(requests).toHaveLength(1)
+  requests[0]!.reject(new Error("the Worker refused to stop"))
+  await Bun.sleep(0)
+  gate.askIdle(failure)
+  expect(requests).toHaveLength(2)
+  gate.dispose()
+  requests[1]!.resolve()
+  await Bun.sleep(0)
+  gate.askIdle(failure)
+  expect(requests).toHaveLength(2)
+})
+
 test("an admission whose process ends stops waiting for an idle Worker that never leaves", async () => {
   const reservations = new SharedMemoryLedger(platform).openRuntime(platform)
   const idle = reservations.reserveBuffers([

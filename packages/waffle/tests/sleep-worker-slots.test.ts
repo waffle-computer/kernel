@@ -104,10 +104,17 @@ test(
     const refusal = new Error("relay refused to stop")
     return withSlots(
       async (shell, slots, errors) => {
-        await shell.asleep()
-        expect(errors.splice(0)).toContain(refusal)
-        slots.terminateFailure = undefined
-        expect(await shell.ask(Ask.FILE)).toBe(1)
+        const [refused] = slots.countedWorkers(NOTIFY)
+        try {
+          await shell.asleep()
+          expect(errors.splice(0)).toEqual([refusal])
+          slots.terminateFailure = undefined
+          expect(await shell.ask(Ask.FILE)).toBe(1)
+          expect(slots.countedWorkers(NOTIFY)).toHaveLength(2)
+        } finally {
+          // The page gave this one up.
+          refused!.completePhysicalExit()
+        }
       },
       {
         prepare: (slots) => {
