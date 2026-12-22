@@ -44,9 +44,7 @@ async function withSpare(
     harness.holdAllTerminated = true
     await body(harness, runtime)
   } finally {
-    harness.slotCap = Number.POSITIVE_INFINITY
-    harness.holdAllTerminated = false
-    harness.releaseAllHeldExits()
+    harness.releaseAll()
     await runtime.dispose().catch(() => {})
     restore()
   }

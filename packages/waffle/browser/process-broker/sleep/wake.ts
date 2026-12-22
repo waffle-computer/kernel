@@ -26,6 +26,7 @@ import type { WorkerAdmission, WorkerAdmissions } from "../worker-plan.js"
 import type { ReadyWorkerPool } from "../worker-pool.js"
 import type { MainLaunchPlan } from "./plan.js"
 import { stopSleepImage } from "./stop.js"
+import { untilAborted } from "./until-aborted.js"
 
 type Events = Parameters<WorkerImage["publish"]>[3]
 export type WakeRequest = Extract<SleepPageMessage, { type: typeof OwnerPageType.WAKE_REQUEST }>
@@ -215,7 +216,9 @@ export class HiddenWake {
       signal.throwIfAborted()
       const { main, admission, posted } = await this.prepare(dormant, hold)
       signal.throwIfAborted()
-      await constructRestoreImage(this.deps, main, options, () => !signal.aborted)
+      const constructing = constructRestoreImage(this.deps, main, options, () => !signal.aborted)
+      // The Worker whose slot this needs may never leave. Nothing starts once the wake is cancelled.
+      if (constructing) await untilAborted(constructing, signal)
       signal.throwIfAborted()
       this.deps.main.publish(main, options, admission, posted, this.events, undefined, restore)
     } finally {

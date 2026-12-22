@@ -21,9 +21,9 @@ export const readExit = (pages: number) =>
         (call $exit (call $read (i32.const 0) (i32.const 0) (i32.const 1) (i32.const 8)))))`,
   )
 
-/** Execs `target` in place, with no arguments of its own. It gets the caller's descriptors. */
-export function execCaller(target: string): Promise<Uint8Array> {
-  const request = JSON.stringify({
+/** Runs `target` with no arguments of its own. It gets the caller's descriptors. */
+export const execRequest = (target: string) =>
+  JSON.stringify({
     executable: target,
     argv: [target],
     env: {},
@@ -31,6 +31,10 @@ export function execCaller(target: string): Promise<Uint8Array> {
     fds: [],
     exactDescriptors: true,
   })
+
+/** Execs `target` in place. */
+export function execCaller(target: string): Promise<Uint8Array> {
+  const request = execRequest(target)
   return compileWat(
     "exec-noop-caller.wat",
     `(module (import "runtime_proc" "exec" (func $exec (param i32 i32) (result i32)))

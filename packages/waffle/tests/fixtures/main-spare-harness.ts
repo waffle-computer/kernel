@@ -62,6 +62,17 @@ export class RuntimeQuotaHarness {
     }
   }
 
+  /** Ends every interference, so that the page can close. */
+  releaseAll(): void {
+    this.onPost = undefined
+    this.terminateFailure = undefined
+    this.slotCap = Number.POSITIVE_INFINITY
+    this.holdAllTerminated = false
+    this.holdTerminatedSpares = false
+    this.holdTerminated = () => false
+    this.releaseAllHeldExits()
+  }
+
   allocateClientId(name: string): string {
     return `${name}-${this.nextClient++}`
   }

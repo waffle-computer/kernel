@@ -170,11 +170,7 @@ async function interruptExec(
   } finally {
     stop.mockRestore()
     launch.mockRestore()
-    harness.onPost = undefined
-    harness.terminateFailure = undefined
-    harness.slotCap = Number.POSITIVE_INFINITY
-    harness.holdTerminated = () => false
-    harness.releaseAllHeldExits()
+    harness.releaseAll()
     stopped.resolve()
     await finish().catch(() => {})
     await runtime.dispose().catch(() => {})

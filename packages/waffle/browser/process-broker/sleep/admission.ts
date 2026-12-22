@@ -17,6 +17,7 @@ import {
   type AdmittedLaunchReservation,
   type MainImageRequest,
 } from "./admission-reservation.js"
+import { untilAborted } from "./until-aborted.js"
 
 export type { AdmittedLaunchReservation, MainImageRequest }
 
@@ -187,7 +188,8 @@ export class MainImageAdmissionGate {
 
   private async makeRoom(error: unknown, deadline: number, signal?: AbortSignal): Promise<void> {
     const idle = this.idleRoom?.(error)
-    if (idle) return idle
+    // A stopped Worker may never leave, and the process can end meanwhile.
+    if (idle) return signal ? untilAborted(idle, signal) : idle
     const wave = this.pressure.evict(victimCount(error), signal)
     if (wave) return wave
     if (

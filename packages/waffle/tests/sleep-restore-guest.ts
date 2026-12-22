@@ -5,6 +5,7 @@ import { F_SETLK, F_WRLCK, LOCK_EX, LOCK_NB, LOCK_WHENCE_SET } from "../core/was
 import { ContinuationAbi as abi } from "../interrupt/continuation-abi.js"
 import { loadWafflify } from "../interrupt/wafflify-prepare.js"
 import { TtyIoctl, TtyOpenFlag } from "../proc/tty/table.js"
+import { execRequest } from "./fixtures/exec-noop-guests.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { SLEEP_ARENA } from "./sleep-worker-fixture.js"
 
@@ -22,6 +23,8 @@ export const Ask = {
   CLOSE_COPY: "d",
   CLOSE_LAST: "x",
   OPEN_PTY: "o",
+  /** Run another program in this process. It inherits every descriptor. */
+  EXEC: "e",
   QUIT: "q",
 } as const
 export type Ask = (typeof Ask)[keyof typeof Ask]
@@ -81,13 +84,16 @@ export interface GuestOptions {
   readonly companion?: boolean
   /** Open a pipe during setup and close both ends, which leaves its finished buffers in the grant. */
   readonly pipe?: boolean
+  /** The program that `Ask.EXEC` runs. */
+  readonly exec?: string
 }
 
 /**
  * An idle terminal program that owns an flock, a POSIX range, a duplicated file description and a
  * second PTY with a duplicated slave.
  */
-export async function restoreGuest({ sockets, companion, pipe }: GuestOptions = {}) {
+export async function restoreGuest({ sockets, companion, pipe, exec }: GuestOptions = {}) {
+  const request = exec === undefined ? undefined : execRequest(exec)
   const bytes = await compileWat(
     "restore-guest.wat",
     `(module
@@ -106,6 +112,7 @@ export async function restoreGuest({ sockets, companion, pipe }: GuestOptions = 
       (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
       (import "wasi_snapshot_preview1" "poll_oneoff" (func $poll (param i32 i32 i32 i32) (result i32)))
       ${FILE_TYPE}
+      ${request ? '(import "runtime_proc" "exec" (func $exec (param i32 i32) (result i32)))' : ""}
       ${sockets ? '(import "runtime_net" "socket" (func (param i32 i32 i32 i32) (result i32)))' : ""}
       (memory (export "memory") 3 4)
       (global $ref funcref (ref.null func))
@@ -117,6 +124,7 @@ export async function restoreGuest({ sockets, companion, pipe }: GuestOptions = 
       ;; The request iovec, its count, then the line.
       (data (i32.const 256) "\\00\\02\\00\\00\\07\\00\\00\\00")
       ${pathData}
+      ${request ? `(data ${at(1024)} "${request.replaceAll('"', "\\22")}")` : ""}
       ;; A failed step names its errno in the exit code.
       (func $must (param $rc i32)
         (if (local.get $rc) (then (call $exit (i32.add (local.get $rc) (i32.const 100))))))
@@ -204,6 +212,7 @@ export async function restoreGuest({ sockets, companion, pipe }: GuestOptions = 
         ${answer(Ask.WINDOW, "(call $window)")}
         ${answer(Ask.CLOSE_COPY, "(call $fd_close (global.get $copy))")}
         ${answer(Ask.CLOSE_LAST, "(call $fd_close (global.get $slave))")}
+        ${request ? answer(Ask.EXEC, `(call $exec ${at(1024)} (i32.const ${request.length}))`) : ""}
         ${answer(Ask.OPEN_PTY, `(call $openpt (i32.const ${TtyOpenFlag.NOCTTY}) ${at(64)})`)}
         (call $exit (i32.const 7)))
       (func (export "_start") (local $rc i32)

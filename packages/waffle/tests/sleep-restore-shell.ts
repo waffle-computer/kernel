@@ -13,6 +13,7 @@ import type { OwnerControlMessage, OwnerPageMessage } from "../proc/owner/servic
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { createRuntimeWith, type RuntimeOptions } from "../runtime.js"
 import { bounded } from "../testing/page-runner/driver.js"
+import { readExit } from "./fixtures/exec-noop-guests.js"
 import { withIsolatedLedger } from "./fixtures/fake-finalizer.js"
 import { RuntimeQuotaHarness } from "./fixtures/main-spare-harness.js"
 import { manualClock } from "./fixtures/manual-clock.js"
@@ -29,6 +30,7 @@ import {
 const HANG_MS = 30_000
 const GUEST = "/bin/restore-guest"
 const PEER = "/bin/lock-peer"
+const EXEC_TARGET = "/bin/exec-target"
 
 const platform = declareSharedMemoryPlatform({
   kind: "bounded",
@@ -147,20 +149,27 @@ export interface ShellOptions extends GuestOptions {
   readonly runtime?: Pick<RuntimeOptions, "workers">
   /** Keep a preloaded Worker standing, which needs the Web Locks that Bun lacks. */
   readonly preload?: boolean
+  /** Counts the page's Workers and decides when each may start and leave. */
+  readonly quota?: RuntimeQuotaHarness
+  readonly onError?: (error: unknown) => void
 }
 
 async function openShell(
   wire: Wire,
   ledger: SharedMemoryLedger,
   options: ShellOptions,
-  preloads?: RuntimeQuotaHarness,
+  quota?: RuntimeQuotaHarness,
 ) {
-  const [guest, peer] = await Promise.all([restoreGuest(options), lockPeer()])
+  const [guest, peer] = await Promise.all([restoreGuest({ ...options, exec: EXEC_TARGET }), lockPeer()])
+  const { clock, advance } = manualClock()
   const runtime = createRuntimeWith(
     { ...options.runtime, sharedMemory: platform, filesystem: { storage: "memory" } },
-    preloads && {
-      mainSpareClock: manualClock().clock,
-      mainSpareLocks: () => preloads.locks as unknown as LockManager,
+    {
+      ...(options.onError ? { onError: options.onError } : {}),
+      ...(options.preload && {
+        mainSpareClock: clock,
+        mainSpareLocks: () => quota!.locks as unknown as LockManager,
+      }),
     },
   )
   const start = async () => {
@@ -170,6 +179,7 @@ async function openShell(
         programs: [
           { path: GUEST, source: async () => guest.bytes, prepared: guest.receipt },
           { path: PEER, source: async () => peer },
+          { path: EXEC_TARGET, source: async () => readExit(1) },
         ],
       }),
     ])
@@ -208,6 +218,8 @@ async function openShell(
       command,
       send,
       reply,
+      /** Moves the clock that ends an idle spare. */
+      advance,
       /** Resolves once this sleep's image is physically gone and its lane is back on the page. */
       async asleep(): Promise<void> {
         const target = ++slept
@@ -247,10 +259,10 @@ export function withRestoreShell(
 ): Promise<void> {
   return withIsolatedLedger(platform, async ({ ledger, fireAllReceipts }) => {
     const wire = new Wire()
-    const preloads = options.preload ? new RuntimeQuotaHarness() : undefined
-    const uninstall = preloads?.install()
+    const quota = options.quota ?? (options.preload ? new RuntimeQuotaHarness() : undefined)
+    const uninstall = quota?.install()
     const restore = swapGlobalWorker(watchedWorker(wire))
-    const { runtime, start } = await openShell(wire, ledger, options, preloads)
+    const { runtime, start } = await openShell(wire, ledger, options, quota)
     try {
       await run(await start(), fireAllReceipts)
     } finally {

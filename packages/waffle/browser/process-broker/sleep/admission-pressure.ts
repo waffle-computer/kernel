@@ -1,5 +1,6 @@
 import type { SleepControl } from "../../../core/control/sleep.js"
 import type { ThreadImageClock } from "../threads/clock.js"
+import { untilAborted } from "./until-aborted.js"
 
 interface Candidate {
   readonly control: SleepControl
@@ -91,20 +92,8 @@ export class AdmissionPressure {
   evict(count: number, signal?: AbortSignal): Promise<void> | undefined {
     const wave = this.begin(count)
     if (!wave || !signal) return wave
-    return this.join(wave, signal)
-  }
-
-  /** Death cancels one admission without withdrawing another caller's eviction request. */
-  private async join(wave: Promise<void>, signal: AbortSignal): Promise<void> {
-    signal.throwIfAborted()
-    const stopped = Promise.withResolvers<void>()
-    const cancel = () => stopped.reject(signal.reason)
-    signal.addEventListener("abort", cancel, { once: true })
-    try {
-      await Promise.race([wave, stopped.promise])
-    } finally {
-      signal.removeEventListener("abort", cancel)
-    }
+    // Death cancels one admission without withdrawing another caller's eviction request.
+    return untilAborted(wave, signal)
   }
 
   private begin(count: number): Promise<void> | undefined {
