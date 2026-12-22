@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
-import { graphicsSessionOwner } from "../browser/display/eligibility.js"
+import { installCommandGraphics } from "../browser/process-broker/graphics-launch.js"
+import type { WorkerProcessTransport } from "../proc/worker-client.js"
 import { createDisplayOwner } from "../browser/display/owner.js"
 import {
   GPU_CONNECTION_LIMIT,
@@ -65,12 +66,12 @@ function primary({ display, enroll }: ReturnType<typeof setup>) {
     endedBefore.push(clients.every((previous) => previous.signal.aborted))
     clients.push(client)
   })
-  const policy = graphicsSessionOwner(session, display)
-  const launch = policy.launch({
+  const command = installCommandGraphics({} as WorkerProcessTransport, session, display)
+  const launch = command.session.launch({
     pid: 7,
     generation: 1,
-    signal: policy.signal,
-    active: () => !policy.signal.aborted,
+    signal: command.signal,
+    active: () => !command.signal.aborted,
   })
   cleanups.push(() => session.revoke())
   return { clients, endedBefore, session, guest: enroll(launch) }

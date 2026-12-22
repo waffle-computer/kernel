@@ -7,7 +7,13 @@ import { VfsOwnerLostError } from "../shared/owner-lost.js"
 import { StorageBackend } from "../types.js"
 import { crc32 } from "./crc32.js"
 import { CorruptDiskError } from "./format.js"
-import { findStorageRoot, workspaceCatalogSlotName, type RootAdmission } from "./opfs-layout.js"
+import { admitOnly } from "./lock-root.js"
+import {
+  findOpfsRoot,
+  findStorageRoot,
+  workspaceCatalogSlotName,
+  type RootAdmission,
+} from "./opfs-layout.js"
 import { abortError, raceAbort } from "./opfs-probe.js"
 import {
   classifySyncAccessHandleError,
@@ -107,6 +113,9 @@ export interface OpfsCatalogWriter {
   flushSlot(slot: 0 | 1, expectedBytes: Uint8Array): Promise<void>
 }
 
+/** Throws once the page has learned that it no longer holds the catalog lock. */
+export type AssertLockHeld = () => void
+
 export interface OpfsCatalogStorage {
   /** Read both physical slots without creating directories or files. */
   readSlots(): Promise<readonly [OpfsCatalogSlotRead, OpfsCatalogSlotRead] | undefined>
@@ -114,9 +123,13 @@ export interface OpfsCatalogStorage {
   retirePending?(): Promise<void>
   /**
    * Run `body` under the origin-wide exclusive `waffle-workspace-catalog-lock`. `signal` withdraws
-   * a request still waiting for the lock, and never interrupts `body`.
+   * a request still waiting for the lock, and never interrupts `body`. The browser can take the lock
+   * back while `body` runs, as WebKit does from a suspended page: `assertHeld` throws from then on.
    */
-  withCatalogLock<T>(body: () => Promise<T>, signal?: AbortSignal): Promise<T>
+  withCatalogLock<T>(
+    body: (assertHeld: AssertLockHeld) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T>
   /**
    * Open a transient OPFS catalog worker (or test backing) to verify/flush and write slots.
    * `signal` ends the wait for its handle, and never interrupts `run`.
@@ -351,9 +364,10 @@ const STORAGE_ERRNO: ReadonlyMap<string, ErrnoCode> = new Map([
 /**
  * Map a catalog storage failure to an errno while preserving typed failures intact: capability,
  * format, corruption and cancellation, a browser that must restart (`VfsError`), and storage that
- * is gone (`OWNER_LOST`).
+ * is gone (`OWNER_LOST`). The reason `signal` aborted with stays as it is too.
  */
-function catalogFailure(error: unknown): Error {
+function catalogFailure(error: unknown, signal?: AbortSignal): Error {
+  if (signal?.aborted && error === signal.reason) return error as Error
   if (error instanceof UnretiredCatalogWorkerError) {
     return catalogFailure(error.cause)
   }
@@ -424,17 +438,21 @@ export async function readOpfsCatalogSlots(
 }
 
 export async function withOriginCatalogLock<T>(
-  body: () => Promise<T>,
+  body: (assertHeld: AssertLockHeld) => Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
   const locks = requireWebLocks("Web Locks API is unavailable for workspace catalog")
   const outcome = Promise.withResolvers<T>()
+  let refused: { readonly error: unknown } | undefined
+  const assertHeld = (): void => {
+    if (refused) throw refused.error
+  }
   const lockPromise = locks.request(
     WORKSPACE_CATALOG_LOCK_NAME,
     { mode: "exclusive", ...(signal ? { signal } : {}) },
     async () => {
       try {
-        outcome.resolve(await body())
+        outcome.resolve(await body(assertHeld))
       } catch (error) {
         if (error instanceof UnretiredCatalogWorkerError) {
           // Reject caller promptly while holding the exclusive catalog Web Lock until the
@@ -448,11 +466,50 @@ export async function withOriginCatalogLock<T>(
     },
   )
   void lockPromise.catch((error: unknown) => {
-    if (signal?.aborted) return outcome.reject(abortError(signal, "Catalog lock wait cancelled"))
-    const unavailable = classifyWebLockError(error, "Workspace catalog Web Lock is unavailable")
-    outcome.reject(unavailable ?? error)
+    const reason = signal?.aborted
+      ? abortError(signal, "Catalog lock wait cancelled")
+      : (classifyWebLockError(error, "Workspace catalog Web Lock is unavailable") ?? error)
+    refused = { error: reason }
+    outcome.reject(reason)
   })
   return outcome.promise
+}
+
+/**
+ * Read the catalog without its lock. Another page can write between the reads of this one and make
+ * a healthy catalog look damaged, most easily while it makes the first one. So damage counts only
+ * once a second read, which holds the lock, finds it too. `signal` ends the wait for that lock.
+ *
+ * Two kinds of write can still overlap the second read. One was sent before its page knew that it had
+ * lost the lock. The other comes after a clear of the site's data in Chromium: a page from before the
+ * clear has other Web Locks than the new page that writes. A start that compares its storage root
+ * notices that.
+ */
+async function readCatalogSnapshot(
+  storage: Pick<OpfsCatalogStorage, "readSlots" | "withCatalogLock">,
+  signal: AbortSignal | undefined,
+): Promise<CatalogSnapshot> {
+  const read = async () => selectCatalogSlots(await storage.readSlots())
+  try {
+    return await read()
+  } catch (error) {
+    if (!(error instanceof CorruptDiskError)) throw error
+  }
+  return storage.withCatalogLock(read, signal)
+}
+
+/**
+ * `writer` for as long as the page knows that it holds the lock. A write it sent before it learned of
+ * the loss still lands. It replaces a whole slot, so it can undo a change another page was told is saved.
+ */
+function whileHeld(writer: OpfsCatalogWriter, assertHeld: AssertLockHeld): OpfsCatalogWriter {
+  return {
+    flushSlot: (slot, expectedBytes) => writer.flushSlot(slot, expectedBytes),
+    async writeSlot(slot, bytes) {
+      assertHeld()
+      await writer.writeSlot(slot, bytes)
+    },
+  }
 }
 
 /**
@@ -466,12 +523,15 @@ export async function withOriginCatalogLock<T>(
 export class OpfsWorkspaceCatalog {
   constructor(private readonly storage: OpfsCatalogStorage) {}
 
-  /** Lock-free read of the current catalog snapshot (never creates or writes files). */
-  async readSnapshot(): Promise<CatalogSnapshot> {
+  /**
+   * Read the current catalog snapshot (never creates or writes files). Takes the catalog lock only
+   * to confirm apparent damage.
+   */
+  async readSnapshot(signal?: AbortSignal): Promise<CatalogSnapshot> {
     try {
-      return selectCatalogSlots(await this.storage.readSlots())
+      return await readCatalogSnapshot(this.storage, signal)
     } catch (error) {
-      throw catalogFailure(error)
+      throw catalogFailure(error, signal)
     }
   }
 
@@ -492,13 +552,15 @@ export class OpfsWorkspaceCatalog {
   }
 
   /** Run `body` under the catalog lock, once no earlier catalog Worker waits to be retired. */
-  private async locked<T>(body: () => Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  private async locked<T>(
+    body: (assertHeld: AssertLockHeld) => Promise<T>,
+    signal: AbortSignal | undefined,
+  ): Promise<T> {
     try {
       await raceAbort(Promise.resolve(this.storage.retirePending?.()), signal)
       return await this.storage.withCatalogLock(body, signal)
     } catch (error) {
-      if (signal?.aborted && error === signal.reason) throw error
-      throw catalogFailure(error)
+      throw catalogFailure(error, signal)
     }
   }
 
@@ -513,7 +575,10 @@ export class OpfsWorkspaceCatalog {
     ) => CatalogMutation<T>,
     signal?: AbortSignal,
   ): Promise<T> {
-    return this.locked(() => this.runLockedTransaction(mutate, signal), signal)
+    return this.locked(
+      (assertHeld) => this.runLockedTransaction(mutate, assertHeld, signal),
+      signal,
+    )
   }
 
   /**
@@ -531,7 +596,7 @@ export class OpfsWorkspaceCatalog {
     id: WorkspaceId,
     signal?: AbortSignal,
   ): Promise<WorkspaceInfo | undefined> {
-    return this.locked(async () => {
+    return this.locked(async (assertHeld) => {
       const snapshot = selectCatalogSlots(await this.storage.readSlots())
       if (snapshot.kind !== "ready") return undefined
       const existing = snapshot.rows.get(id)
@@ -540,7 +605,8 @@ export class OpfsWorkspaceCatalog {
       const siblingIsActive =
         snapshot.otherRaw !== undefined &&
         snapshot.otherRows?.get(id)?.state === CatalogRowState.ACTIVE
-      await this.storage.withWriter(async (writer) => {
+      await this.storage.withWriter(async (unguarded) => {
+        const writer = whileHeld(unguarded, assertHeld)
         await writer.flushSlot(snapshot.activeSlot, snapshot.activeRaw)
         if (siblingIsActive && snapshot.otherRaw) {
           await writer.flushSlot(siblingSlot, snapshot.otherRaw)
@@ -559,6 +625,7 @@ export class OpfsWorkspaceCatalog {
       rows: ReadonlyMap<WorkspaceId, CatalogRow>,
       snapshot: CatalogSnapshot,
     ) => CatalogMutation<T>,
+    assertHeld: AssertLockHeld,
     signal: AbortSignal | undefined,
   ): Promise<T> {
     const snapshot = selectCatalogSlots(await this.storage.readSlots())
@@ -569,7 +636,8 @@ export class OpfsWorkspaceCatalog {
     if (change.kind === "set") nextRows.set(change.id, change.row)
     else nextRows.delete(change.id)
 
-    await this.storage.withWriter(async (writer) => {
+    await this.storage.withWriter(async (unguarded) => {
+      const writer = whileHeld(unguarded, assertHeld)
       if (snapshot.kind === "uninitialized") {
         await this.bootstrapAndWrite(writer, nextRows)
         return
@@ -600,20 +668,38 @@ export interface CatalogRowEntry {
 }
 
 /**
+ * Notes the present OPFS root, and refuses any other from then on. Call it before the first Web Lock.
+ * The lookup fails as a catalog read does.
+ */
+export async function admitPresentRoot(): Promise<RootAdmission> {
+  try {
+    return admitOnly(await findOpfsRoot("OPFS workspace catalog is unavailable"))
+  } catch (error) {
+    throw catalogFailure(error)
+  }
+}
+
+/**
  * `id`'s catalog row and dual-slot publication state from OPFS, or undefined where absent.
  * Never creates or writes files. Storage capability, corruption, and newer-format errors propagate.
+ * `admit` sees the root of every read, so damage in storage made since a clear is never reported.
+ * `signal` ends a wait for the catalog lock.
  */
 export async function readCatalogEntry(
   id: WorkspaceId,
   admit?: RootAdmission,
+  signal?: AbortSignal,
 ): Promise<CatalogRowEntry | undefined> {
   try {
-    const snapshot = selectCatalogSlots(await readOpfsCatalogSlots(admit))
+    const snapshot = await readCatalogSnapshot(
+      { readSlots: () => readOpfsCatalogSlots(admit), withCatalogLock: withOriginCatalogLock },
+      signal,
+    )
     const row = snapshot.rows.get(id)
     if (!row) return undefined
     return { row, incompletePublication: isIncompletePublication(id, snapshot) }
   } catch (error) {
-    throw catalogFailure(error)
+    throw catalogFailure(error, signal)
   }
 }
 

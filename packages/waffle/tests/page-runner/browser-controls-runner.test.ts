@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { testCap } from "../subprocess-caps.ts"
 import { type StallSession, stalledTest } from "./browser-controls-stall.js"
 import { scratchTemplate, SUPERVISED_TMPDIR_LAYOUT } from "../../testing/browser-tmpdir.js"
+import { SUPERVISOR_RETIRE_MS } from "../../testing/process-exit.js"
 
 const runner = join(import.meta.dir, "browser-controls-runner.ts")
 
@@ -20,13 +21,11 @@ setDefaultTimeout(testCap(1, childCapMs))
 /** The outer browser supervisor's shutdown grace for the CI suite, and for the orphan control. */
 const ciSupervisorGraceMs = 65_000
 const orphanSupervisorGraceMs = 500
-/** How long the supervisor waits for detached descendants after its suite exits. */
-const supervisorReapMs = 5_000
 /**
  * The cap for a test whose child is the outer supervisor: Bun sends it SIGTERM at the child cap,
  * the supervisor gives its suite `graceMs` to write results and exit, then reaps descendants.
  */
-const supervisedCap = (graceMs: number) => testCap(1, childCapMs + graceMs + supervisorReapMs)
+const supervisedCap = (graceMs: number) => testCap(1, childCapMs + graceMs + SUPERVISOR_RETIRE_MS)
 
 /**
  * Every child's environment. The stall checkpoint and the supervisor's suite deadline are set

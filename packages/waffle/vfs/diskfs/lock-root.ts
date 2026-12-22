@@ -39,12 +39,17 @@ export class LockRoot {
     })
     return lookup
   }
+
+  /** Refuses any root but the noted one, as `admitOnly` does. */
+  readonly admit: RootAdmission = async (root) => admitOnly(await this.noted())(root)
 }
 
 /** Refuses a root known not to be `noted` with `VfsOwnerLostError`, before a lookup in it. */
 export function admitOnly(noted: FileSystemDirectoryHandle): RootAdmission {
   return async (root) => {
     if (!(await isAnotherOpfsRoot(noted, root))) return
-    throw new VfsOwnerLostError("The site's data was cleared before the workspace could open")
+    throw new VfsOwnerLostError(
+      "The site's data was cleared since this page first used its storage",
+    )
   }
 }

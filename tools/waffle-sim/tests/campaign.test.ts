@@ -1,0 +1,162 @@
+import { afterAll, expect, test } from "bun:test"
+import fc from "fast-check"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { repeatProblems, runCampaign, type CampaignOptions } from "../campaign.ts"
+import { prepareSubject, runSeed } from "../run.ts"
+import { JobKind } from "../shard.ts"
+import { shrinkFailure } from "../shrink.ts"
+import type { Suite } from "../suite.ts"
+import { parseTrace } from "../trace.ts"
+import { runInWorker } from "../worker-process.ts"
+import type { World } from "../world.ts"
+import { tally } from "./suites/tally.ts"
+
+const MAIN = join(import.meta.dir, "suites", "main.ts")
+const SPLIT_ADD = "split-add"
+/** What these two seeds do with the `stuck-add` mutant. */
+const STUCK_SEED = 1n
+const CAUGHT_SEED = 2n
+const out = await mkdtemp(join(tmpdir(), "waffle-sim-"))
+afterAll(() => rm(out, { recursive: true, force: true }))
+
+function campaign(options: Partial<CampaignOptions> = {}) {
+  const seeds = Array.from({ length: 20 }, (_, seed) => BigInt(seed))
+  const defaults = { main: MAIN, suite: tally as Suite, seeds, jobs: 1, out, requireCoverage: true }
+  return runCampaign({ ...defaults, ...options })
+}
+
+test("three fresh processes and any number of shares give the same bytes", async () => {
+  const [once, again, shared] = await Promise.all([campaign(), campaign(), campaign({ jobs: 3 })])
+  expect(once.problems).toEqual([])
+  expect(again.runs).toEqual(once.runs)
+  expect(shared.runs).toEqual(once.runs)
+  expect(new Set([once.hash, again.hash, shared.hash]).size).toBe(1)
+})
+
+test("a seed's trace does not depend on the seeds before it", async () => {
+  const [alone, last] = await Promise.all([
+    campaign({ seeds: [19n], requireCoverage: false }),
+    campaign({ seeds: [3n, 7n, 19n] }),
+  ])
+  expect(last.runs.at(-1)).toEqual(alone.runs[0]!)
+})
+
+test("a planted defect is found by name and shrunk to its smallest case", async () => {
+  const report = await campaign({ mutant: SPLIT_ADD, jobs: 2 })
+  expect(report.problems).toEqual([])
+  expect(report.failures.map(({ violation }) => violation.property)).toEqual(["tally.sum"])
+  const [failure] = report.failures
+  const smallest = parseTrace(await Bun.file(failure!.minimized).text())
+  expect(smallest.subject.input).toEqual({ amounts: [1, 0] })
+  expect(smallest.picks.filter(([, , choice]) => choice > 0)).toEqual([])
+})
+
+test("every smaller case that is tried is reported, so a long search is no hang", async () => {
+  const subject = await prepareSubject(tally as Suite, SPLIT_ADD)
+  const failure = await runSeed(subject, 1n)
+  let reported = 0
+  const { runs } = await shrinkFailure(subject, 1n, failure, () => (reported += 1))
+  expect(runs).toBeGreaterThan(1)
+  expect(reported).toBe(runs)
+})
+
+/** Fails only while the schedule is as uneven as a seed makes it, and picks very often. */
+const restless: Suite<null> = {
+  name: "restless",
+  input: fc.constant(null),
+  always: ["restless.even"],
+  sometimes: [],
+  delays: [0],
+  mutants: [],
+  prepare: () =>
+    Promise.resolve({
+      fingerprint: "restless",
+      async run(world: World) {
+        const picks = Array.from({ length: 6_000 }, () => world.pick("restless", 2))
+        const isEven = picks.reduce((sum, pick) => sum + pick, 0) < 2_000
+        world.always("restless.even", isEven, "too many picks were uneven")
+      },
+    }),
+}
+
+test("a search ends with its last try, however many smaller cases are left", async () => {
+  const subject = await prepareSubject(restless as Suite)
+  const failure = await runSeed(subject, 1n)
+  expect(failure.violation?.property).toBe("restless.even")
+  const { runs } = await shrinkFailure(subject, 1n, failure, () => {}, 3)
+  expect(runs).toBeLessThanOrEqual(3)
+})
+
+test("a trace of another run or another build does not replay in a fresh process", async () => {
+  const report = await campaign({ mutant: SPLIT_ADD, seeds: [1n], requireCoverage: false })
+  const { minimized } = report.failures[0]!
+  const text = await Bun.file(minimized).text()
+  const traces = {
+    [minimized]: text,
+    [join(out, "changed-event.jsonl")]: text.replace('"at":0', '"at":1'),
+    [join(out, "changed-build.jsonl")]: text.replace(/"build":"[^"]*/, '"build":"another'),
+  }
+  const replays = Object.entries(traces).map(async ([path, lines]) => {
+    await Bun.write(path, lines)
+    return (await runInWorker(MAIN, { kind: JobKind.REPLAY, path })).problem
+  })
+  expect(await Promise.all(replays)).toEqual([
+    undefined,
+    expect.stringMatching(/^ReplayDivergence: Line 2 was/),
+    expect.stringMatching(/^ReplayDivergence: Line 1 was .*"build":"another"/),
+  ])
+})
+
+test("a campaign fails when nothing catches the mutant", async () => {
+  const report = await campaign({ mutant: SPLIT_ADD, seeds: [0n] })
+  expect(report.problems).toEqual(["tally.sum did not catch the mutant"])
+})
+
+test("a campaign fails for a check that never ran and a state it never reached", async () => {
+  const always = tally.always.concat("tally.unchecked")
+  const sometimes = tally.sometimes.concat("tally.unreached")
+  const report = await campaign({ suite: { ...tally, always, sometimes } as Suite, jobs: 2 })
+  expect(report.problems).toEqual([
+    "tally.unchecked was never checked",
+    "tally.unreached was never reached",
+  ])
+})
+
+test("a seed without a verdict fails a campaign whose other seeds catch the mutant", async () => {
+  const report = await campaign({ mutant: "stuck-add", seeds: [CAUGHT_SEED, STUCK_SEED] })
+  expect(report.failures.map(({ violation }) => violation.property)).toEqual(["tally.sum"])
+  expect(report.problems).toEqual(["seed 0x0000000000000001 was still going after 50000 events"])
+})
+
+test("a campaign fails when a share does not finish, and names the seed", async () => {
+  const report = await campaign({ mutant: "endless-add", seeds: [1n], stallMs: 1_500 })
+  expect(report.problems[0]).toContain("during seed 0x0000000000000001, so the process was stopped")
+  expect(report.failures).toEqual([])
+})
+
+test("a campaign fails when a process ends badly after its last report", async () => {
+  const main = join(import.meta.dir, "suites", "bad-exit.ts")
+  const report = await campaign({ main, seeds: [1n, 2n], requireCoverage: false })
+  expect(report.runs).toHaveLength(2)
+  expect(report.problems).toEqual(["share 1 of 1: the process ended with 3 after its last report"])
+})
+
+test("a repeat confirms nothing when its traces differ or its process ends badly", async () => {
+  const seeds = [1n, 2n]
+  const main = join(import.meta.dir, "suites", "bad-exit.ts")
+  const [all, repeated] = await Promise.all([
+    campaign({ seeds, requireCoverage: false }),
+    campaign({ main, seeds: seeds.slice(1), requireCoverage: false }),
+  ])
+  const badExit = "share 1 of 1: the process ended with 3 after its last report"
+  expect(repeated.runs).toEqual(all.runs.slice(1))
+  expect(repeatProblems(all, all)).toEqual([])
+  expect(repeatProblems(all, repeated)).toEqual([badExit])
+  const [first, last] = all.runs
+  const changed = { ...all, runs: [first!, { ...last!, hash: "another" }] }
+  expect(repeatProblems(all, changed)).toEqual([
+    "seed 0x0000000000000002 gave another trace the second time",
+  ])
+})

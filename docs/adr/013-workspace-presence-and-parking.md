@@ -224,9 +224,15 @@ has to close its files before a new page writes anything.
   root anyway. A kernel without a disk does not wait, since the first lookup can take Firefox a second,
   but it looks too, because a disk can be mounted later. Until the root is found, each mount asks again.
   Once found it is never replaced, and the Worker opens a workspace in no other root:
-  - Holding the workspace lock, the kernel reads the workspace catalog through the present root and
+  - Before it asks for the workspace lock, the kernel reads the workspace catalog, and compares the root
+    it reads through. If it is another one, the start ends with `storage-lost`. Otherwise it could take a
+    catalog that a new page is just making for a damaged one, since they may not share the catalog lock.
+  - Holding the workspace lock, the kernel reads the catalog again through the present root and
     compares that root first. If it is another one, the kernel opens nothing, lets the lock go and
     reports `storage-lost`, before its page leads. The next start in that queue does the same.
+  - One catalog read has no root to compare. For a workspace from the catalog, the page makes sure that
+    the workspace is fully published while the kernel holds the lock. A clear right then ends the start
+    with `ENOENT` or `EIO`, not with a request to reload. Nothing is opened, and a reload helps.
   - `OPEN` carries the noted root to the I/O Worker, which compares it with the root it is about to use.
     Every handle the volume ever holds is found through that one root, so a clear can fall before or
     after the comparison, but not between the root that was compared and the root that is used. A clear
