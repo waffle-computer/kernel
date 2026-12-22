@@ -286,7 +286,7 @@ test("64 KiB companionTransfer handles multi-chunk reassembly, immediate FAILED+
       import { prepareParentCompanion, copiesTableOf, emptyInstalledLazySlots } from ${JSON.stringify(new URL("../browser/worker/companion.ts", import.meta.url).href)};
       import { SignalDispatchKind } from ${JSON.stringify(new URL("../core/control/signal-restart.ts", import.meta.url).href)};
       self.onmessage = (event) => {
-        const { mainBytes, ordinals, transferSab, parkLane, deadlineMs, threaded, interruptCount, scenario } = event.data;
+        const { mainBytes, ordinals, transferSab, parkLane, firstDeadlineMs, deadlineMs, threaded, interruptCount, scenario } = event.data;
         const noop = () => 0;
         const mainInst = new WebAssembly.Instance(new WebAssembly.Module(mainBytes), {
           runtime_proc: { __waffle_fatal: noop, fork_reserve: noop, fork_resume: noop, signal: noop, waitid: noop },
@@ -313,7 +313,7 @@ test("64 KiB companionTransfer handles multi-chunk reassembly, immediate FAILED+
           },
           dispatchAfterEffect() {},
         };
-        const runOnce = (overrideOrdinals) =>
+        const runOnce = (overrideOrdinals, attemptMs = deadlineMs) =>
           prepareParentCompanion({
             mainInstance: mainInst,
             table,
@@ -324,7 +324,7 @@ test("64 KiB companionTransfer handles multi-chunk reassembly, immediate FAILED+
             parkLane,
             post: (msg) => self.postMessage(msg),
             nextRequestId: () => ++reqSeq,
-            deadlineMs,
+            deadlineMs: attemptMs,
             checkActive: () => {
               checkActiveCalls++;
               if (scenario === "fatal-stop" && checkActiveCalls >= 2) throw new Error("fatal-sigkill");
@@ -340,7 +340,7 @@ test("64 KiB companionTransfer handles multi-chunk reassembly, immediate FAILED+
         const summarize = (o) => (o.ok ? { ok: true } : { ok: false, errno: o.errno });
         try {
           if (scenario === "timeout-then-retry") {
-            const first = summarize(runOnce());
+            const first = summarize(runOnce(ordinals, firstDeadlineMs));
             const second = summarize(runOnce());
             const populated = ordinals.every((o) => table.get(o) !== null);
             self.postMessage({ type: "TEST_RESULT", first, second, populated, handlersRun });
@@ -367,7 +367,8 @@ test("64 KiB companionTransfer handles multi-chunk reassembly, immediate FAILED+
     )
     const runWorkerScenario = async (opts: {
       scenario?: string
-      deadlineMs?: number
+      /** Only for the attempt that is meant to time out. */
+      firstDeadlineMs?: number
       threaded?: boolean
       interruptCount?: number
       prepareCompanion: (
@@ -404,7 +405,8 @@ test("64 KiB companionTransfer handles multi-chunk reassembly, immediate FAILED+
         ordinals,
         transferSab: localResponder.sab,
         parkLane: localPark.sab,
-        deadlineMs: opts.deadlineMs ?? 15_000,
+        firstDeadlineMs: opts.firstDeadlineMs,
+        deadlineMs: 15_000,
         threaded: opts.threaded ?? false,
         interruptCount: opts.interruptCount ?? 0,
         scenario: opts.scenario,
@@ -472,7 +474,7 @@ test("64 KiB companionTransfer handles multi-chunk reassembly, immediate FAILED+
       }>()
       const retry = await runWorkerScenario({
         scenario: "timeout-then-retry",
-        deadlineMs: 60,
+        firstDeadlineMs: 60,
         prepareCompanion: async (attempt) => {
           if (attempt === 1) return stalledFirst.promise
           // Resolve the stale first attempt right as the second attempt runs to verify zero clobber.
