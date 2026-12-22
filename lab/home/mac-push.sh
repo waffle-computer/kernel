@@ -1,7 +1,7 @@
 #!/bin/bash
-# Copy a frozen build, the programs and Playwright's driver to the Mac. Usage: mac-push.sh FROZEN_DIR
+# Copy a frozen build, the programs and Playwright's driver to the Mac. Usage: mac-push.sh FROZEN_DIR [NAME]
 set -euo pipefail
-dir=/Users/shaul/bench.noindex/redesign-home
+dir=/Users/shaul/bench.noindex/${2:-redesign-home}
 tar=$(mktemp /work/tmp/wh/push-XXXXXX.tar)
 trap 'rm -f "$tar"' EXIT
 stage=$(mktemp -d /work/tmp/wh/push-XXXXXX)
