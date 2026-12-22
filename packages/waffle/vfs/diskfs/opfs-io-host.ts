@@ -7,7 +7,7 @@ import { OpfsIoKind } from "./opfs-layout.js"
 import { abortError } from "./opfs-probe.js"
 import { OpfsIoErrorCode, opfsIoError, type OpfsIoFailure } from "./opfs-io-errors.js"
 import type { OpfsIoRequest, OpfsIoResponse } from "./opfs-io-worker.js"
-import type { StorageCallCount, StorageCallCounts } from "./storage-call-counts.js"
+import type { StorageCallCount, StorageCallCounts } from "./storage-calls.js"
 import {
   DEFAULT_HANDOFF_TIMEOUT_MS,
   DEFAULT_RUNTIME_OPFS_HANDLES,

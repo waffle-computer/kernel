@@ -6,7 +6,7 @@ import {
   SharedMemoryLedger,
   type RuntimeReservations,
 } from "../memory/reservations.js"
-import { StorageCallCounts } from "../vfs/diskfs/storage-call-counts.js"
+import { StorageCallCounts } from "../vfs/diskfs/storage-calls.js"
 import { ShutdownDeadlineTracker } from "../vfs/worker/park-registry.js"
 import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import { manualClock } from "./fixtures/manual-clock.js"
