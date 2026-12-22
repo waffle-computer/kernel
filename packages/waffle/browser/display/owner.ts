@@ -135,13 +135,13 @@ export interface RuntimeDisplay {
 type GrantId = number & { readonly __brand: "GraphicsGrantId" }
 type ServiceIncarnation = number & { readonly __brand: "DisplayServiceIncarnation" }
 
-const SurfaceState = {
+const SurfaceState = Object.freeze({
   local: "local",
   transferring: "transferring",
   transferred: "transferred",
   lost: "lost",
   disposed: "disposed",
-} as const
+} as const)
 type SurfaceState = (typeof SurfaceState)[keyof typeof SurfaceState]
 
 interface SurfaceOwner {

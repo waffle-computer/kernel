@@ -8,7 +8,7 @@ imports resolve to generated files. See [architecture](architecture.md).
 
 ## Set up
 
-You need [Bun](https://bun.sh) and the Rust toolchain pinned in `rust-toolchain.toml`. Building the network module or wafflify for WebAssembly also needs `rustup target add wasm32-unknown-unknown`. CI uses Bun 1.4.4. From the repository root:
+You need [Bun](https://bun.sh) and the Rust toolchain pinned in `rust-toolchain.toml`. Building wafflify for WebAssembly also needs `rustup target add wasm32-unknown-unknown`. CI uses Bun 1.4.4. From the repository root:
 
 ```sh
 bun install --frozen-lockfile
@@ -16,15 +16,7 @@ bun install --cwd site --frozen-lockfile
 bun run prepare:package
 ```
 
-`bun run build:network` builds the Rust Wasm and its translated ArrayBuffer factory with pinned npm Binaryen 132 invoked by Bun. `bun run size:network` measures its Wasm and JavaScript artifacts. Native and compiled-module tests run with `WAFFLE_TCP_MODULE=$PWD/packages/waffle/browser/net/network.wasm bun run test:network:rust`.
-
-`bun run --cwd packages/waffle tooling/build-network.ts --verify` checks the artifact against all producer inputs, both SHA-256 checksums and the 136-slab allocator trace without running Cargo or the translator. CI restores this artifact outside `packages/waffle/dist/` and sets `WAFFLE_NETWORK_PREBUILT=1`, so missing, stale or corrupt assets fail before dist changes rather than building again.
-
 `bun run prepare:package` writes the Node entry points under `packages/waffle/dist/`. `packages/waffle/dist/` is ignored, and CI fails if `git ls-files packages/waffle/dist` lists anything.
-
-The compiler pin lives in `packages/waffle/tooling/network-translator/{package.json,bun.lock}`, outside consumer dependencies. Raw source preparation provisions it into `WAFFLE_TOOL_CACHE` or the platform user cache; prepared archives carry both forms and require no compiler/download. The install drops a registry download that sends nothing for about ten seconds and lets Bun retry it, instead of waiting out its five-minute default. Set `BUN_CONFIG_HTTP_IDLE_TIMEOUT` to keep a different limit, for example behind a slow mirror or proxy. Published tool directories are immutable: corrupt ones fail and must be removed manually when unused. Concurrent cold producers validate and reuse the winner. The separate native Binaryen 133 optimizer is unchanged. The network producer runs `bun tooling/network-source-smoke.ts` to test truly raw source without ancestor dependencies; set `WAFFLE_RAW_SOURCE_SCRATCH_ROOT` to an isolated data-drive directory if needed.
-
-[Virtual network allocation contract](network-module.md#virtual-network-allocation) explains the conditional allocator bound, complete current-artifact trace and source identity.
 
 ## Check your change
 
@@ -284,7 +276,6 @@ The libc suite builds guest binaries with a pinned wasi-sdk and runs them under 
 | `packages/waffle/testing/`                            | The published `./testing/*` helpers and the files they need. `tests/` is never published.                |
 | `packages/waffle/tooling/`                            | Size gate, quality probes, benchmark and storage tooling.                                                |
 | `crates/wafflify/`                                    | [Wafflify](contributor/wafflify.md) shares the Rust transform between the native CLI and the Wasm build. |
-| `packages/waffle/network/`                            | Rust virtual sockets and native socket adapter.                                                          |
 | `packages/waffle-relay/`                              | Relay client and native server.                                                                          |
 | `packages/waffle/browser/display/` and `browser/gpu/` | Display service, shared pixels and WebGPU bridge.                                                        |
 | `tools/rust-sdk/` and `tools/wayland-sdk/`            | Guest toolchains and conformance tests.                                                                  |
@@ -393,7 +384,7 @@ and Release waits up to 90 minutes for its exact push run.
 On a versioned push to `main`, `.github/workflows/release.yml` runs six least-privilege jobs:
 
 1. `qualify` verifies the release plan and CI evidence (skipping CI polling when the merge parent already proved full CI, or waiting for exact-SHA push CI otherwise).
-2. `pack` restores the verified `wafflify.wasm`, `wafflify-prepare.wasm` and `network.wasm` artifacts, builds and checks both archives once (the runtime's from [rewritten source](#pack-the-runtime)), runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
+2. `pack` restores the verified `wafflify.wasm` and `wafflify-prepare.wasm` artifacts, builds and checks both archives once (the runtime's from [rewritten source](#pack-the-runtime)), runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
 3. `publish` downloads the artifact by ID in an isolated job (`id-token: write`), validates every tarball without executing repository code, and submits missing versions to npm with provenance.
 4. `tag` verifies npm registry metadata, archive digests, and SLSA v1 provenance before creating the Git tags and GitHub releases (keeping `@waffle-os/relay@<version>` as a draft until binaries attach).
 5. `build-binaries` runs in parallel with `publish` and `tag`, building the static musl relay binaries and `wafflify` CLI and smoke-testing them against the retained runtime tarball.
@@ -411,4 +402,4 @@ bun scripts/publish-runtime.ts --verify-dir "$OUTPUT"
 The output contains `runtime/runtime-<version>.tgz`, `relay/relay-<version>.tgz`, and
 `runtime-release.json`. The receipt records the archive digests and the digest of each packed
 `package.json`, including its `gitHead` stamp. The runtime archive includes prepared Node
-modules, source and browser worker entries, network assets, and licenses.
+modules, source and browser worker entries, and licenses.

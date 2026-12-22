@@ -253,7 +253,7 @@ export class SharedFilesystem {
   onOwnershipLost?: (loss: OwnerLoss) => void
   onStateChange?: SharedFilesystemStateObserver
 
-  /** The identity counter, owner-state table, runtime revocation, and event-notify slots. */
+  /** The identity counter, runtime revocation, and event-notify slots. */
   private readonly allocator: SharedArrayBuffer
   private readonly coreBackings: SharedFilesystemCoreBackings
   /** Their ledger charges. Every Worker given an identity maps all three. */
@@ -816,7 +816,6 @@ export class SharedFilesystem {
       allocator: this.allocator,
       ownerEpoch: this.ownerEpoch,
       rootRevocation: this.coreBackings.rootRevocation,
-      ownerStates: this.coreBackings.ownerStates,
       eventNotify: this.coreBackings.eventNotify,
       caller: { uid: 1000, gid: 1000, umask: 0o022 },
       ...(backings ? { backings } : {}),
@@ -914,6 +913,7 @@ export class SharedFilesystem {
       charged.kernelReleased = true
       for (const lane of charged.lanes.values()) lane.pinned = undefined
       if (charged.currentAttachment) charged.currentAttachment.slotTable.pinned = undefined
+      charged.releasing?.resolve()
     })
     charged.kernel.catch(() => {})
     return pending
@@ -923,8 +923,12 @@ export class SharedFilesystem {
     if (!charged) return
     if (this.kernelStopped || charged.kernelReleased) return refund()
     const exited = () => this.kernelRetirement.promise.then(refund)
-    if (charged.kernel) void charged.kernel.then(refund, exited)
-    else void exited()
+    if (charged.kernel) {
+      void charged.kernel.then(refund, exited)
+      return
+    }
+    charged.releasing ??= Promise.withResolvers<void>()
+    void Promise.race([charged.releasing.promise, this.kernelRetirement.promise]).then(refund)
   }
 
   [retainOwnerSlots](context: ContextKey) {

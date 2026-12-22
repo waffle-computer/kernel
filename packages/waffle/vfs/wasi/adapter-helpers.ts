@@ -192,7 +192,7 @@ export function splitParentAndLeaf(path: string): {
   return { parent, leaf, trailingSlash, terminalDot }
 }
 
-export function joinRel(parent: string, name: string): string {
+function joinRel(parent: string, name: string): string {
   if (!parent || parent === ".") return name
   if (parent === "/") return `/${name}`
   return `${parent}/${name}`

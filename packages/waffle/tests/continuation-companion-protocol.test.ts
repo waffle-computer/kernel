@@ -996,10 +996,10 @@ test("timed-out cold preparation detaches stalled per-image compile and stalled 
     driverCache = new CompanionModuleCache({
       reservations,
       pendingLifetimeMs: 15_000,
-      loadCompanion: (url, signal) => {
+      loadCompanion: (url, request) => {
         driverLoads++
         if (driverLoads === 1) return stalledDriver.promise
-        return loadWafflifyCompanion(url, signal)
+        return loadWafflifyCompanion(url, request)
       },
     })
     const d1 = driverCache.prepareWhole(admitted, { deadlineMs: 50 })
@@ -1041,7 +1041,8 @@ test("timed-out cold preparation detaches stalled per-image compile and stalled 
   }>()
   let runtimeSynthCalls = 0
   const uninstall = await installContinuationHooks(runtime, {
-    companionDeadlineMs: 600,
+    // One launch has one deadline, so the second fork's real synthesis needs room in it too.
+    companionDeadlineMs: 5_000,
     companionSynthesize: async (_record, run) => {
       runtimeSynthCalls++
       if (runtimeSynthCalls === 1) return stalledRun.promise
@@ -1062,7 +1063,7 @@ test("timed-out cold preparation detaches stalled per-image compile and stalled 
   } finally {
     uninstall()
   }
-})
+}, 60_000)
 
 test("InterruptModuleCache accounts for retained continuation output bytes on raw and persisted loads while preserving live pins", async () => {
   const { host_module: proc, intrinsic_module: intrinsic, ...forkImport } = abi.imports

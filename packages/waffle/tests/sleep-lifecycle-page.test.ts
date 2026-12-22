@@ -7,7 +7,7 @@ import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
 import { ProcessErrno, ProcessExitKind, Signal } from "../proc/types.js"
 import { eventually } from "./fixtures/relay-lanes.js"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
-import { capture, sleepHarness } from "./sleep-broker-fixture.js"
+import { activeData, capture, sleepHarness } from "./sleep-broker-fixture.js"
 
 useGlobalWorkerRestore(afterEach)
 
@@ -132,6 +132,7 @@ test("a snapshot copy that runs out of memory once is retried without any other 
       expect(bootstrap.continuation!.restore!.snapshot.memory!.data.byteLength).toBe(
         data.byteLength,
       )
+      expect(bootstrap.continuation!.restore!.activeData).toEqual(activeData)
       worker.deliverMessage({ type: WorkerMessageType.WAKE_READY, wake: second.wake })
       h.images.sleep.receive({ type: OwnerPageType.WAKE_COMMITTED, wake: second.wake })
       expect(h.images.ownerImageKey(joinKey.pid)).toBeDefined()

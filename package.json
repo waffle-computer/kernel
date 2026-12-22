@@ -20,9 +20,6 @@
     "bench:vfs": "bun run --cwd packages/waffle bench:vfs",
     "bench:large-module": "bun run --cwd packages/waffle bench:large-module",
     "bench:watch": "bun run --cwd packages/waffle bench:watch",
-    "build:network": "bun run --cwd packages/waffle build:network",
-    "size:network": "bun run --cwd packages/waffle size:network",
-    "test:network:rust": "bun run --cwd packages/waffle test:network:rust",
     "pack": "bun run --cwd packages/waffle pack",
     "test:rust-sdk": "bun tools/rust-sdk/install.ts",
     "test:wayland-sdk": "bun test tools/wayland-sdk/weston-simple-shm.test.ts",
@@ -51,7 +48,8 @@
     "prepare:package": "bun run --cwd packages/waffle prepare",
     "release:version": "standards release prepare",
     "relay:check": "bun run --cwd packages/waffle-relay build && bun run --cwd packages/waffle-relay typecheck && bun run --cwd packages/waffle-relay test && bun run --cwd packages/waffle-relay test:install",
-    "size:gpu": "bun run --cwd packages/waffle size:gpu"
+    "size:gpu": "bun run --cwd packages/waffle size:gpu",
+    "size:network": "bun run --cwd packages/waffle size:network"
   },
   "devDependencies": {
     "@changesets/cli": "^3.2.0",

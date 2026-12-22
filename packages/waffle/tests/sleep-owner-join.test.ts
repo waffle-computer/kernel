@@ -30,11 +30,12 @@ test("sleep frames use distinct lane operations and bound endpoint counts and sc
   expect(() => decodeOwnerRequestFrame(bytes, bytes.length - 1)).toThrow()
   expect(() => decodeOwnerRequestFrame(encodeSleepReserve({ ...wait, endpoints: [] }))).toThrow()
   const scratch = new Uint8Array(24)
-  const length = writeSleepFinish(scratch, new DataView(scratch.buffer), 3, EAGAIN)
+  const length = writeSleepFinish(scratch, new DataView(scratch.buffer), 3, EAGAIN, 7)
   expect(decodeOwnerRequestFrame(scratch, length)).toEqual({
     kind: OwnerRequestKind.SLEEP_FINISH,
     attemptId: 3,
     errno: EAGAIN,
+    threadCpuMicros: 7,
   })
   expect(() => decodeOwnerRequestFrame(scratch)).toThrow()
 })

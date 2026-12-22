@@ -17,10 +17,8 @@ const productionPatterns = productionGlobs.map(globPattern)
 
 const generatedRootDirs = new Set(["node_modules", "dist"])
 
-function isSkippedDir(relPath: string, name: string): boolean {
-  if (name.startsWith(".")) return true
-  if (generatedRootDirs.has(name)) return true
-  return relPath === "network/target"
+function isSkippedDir(name: string): boolean {
+  return name.startsWith(".") || generatedRootDirs.has(name)
 }
 
 function walk(directory: string, root: string, files: string[]): string[] {
@@ -28,7 +26,7 @@ function walk(directory: string, root: string, files: string[]): string[] {
     const path = join(directory, entry.name)
     const relPath = relative(root, path).replaceAll("\\", "/")
     if (entry.isDirectory()) {
-      if (isSkippedDir(relPath, entry.name)) continue
+      if (isSkippedDir(entry.name)) continue
       walk(path, root, files)
       continue
     }

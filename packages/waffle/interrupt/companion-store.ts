@@ -8,6 +8,7 @@ import {
   pageCompanionSynthesizer,
   type CompanionDriverLoader,
   type PageCompanionSynthesizer,
+  type WafflifyPage,
 } from "./wafflify.js"
 
 /** Validated continuation metadata retained with an admitted `WebAssembly.Module`. */
@@ -110,6 +111,7 @@ export interface CompanionCacheOptions {
   readonly pendingLifetimeMs?: number
   readonly driverUrl?: URL
   readonly loadCompanion?: CompanionDriverLoader
+  readonly report?: WafflifyPage["report"]
   readonly synthesizeHook?: (
     record: ContinuationImageRecord,
     run: () => Promise<PreparedCompanion>,
@@ -150,6 +152,7 @@ export class CompanionModuleCache {
       url: options.driverUrl,
       driverTimeoutMs: this.pendingLifetimeMs,
       loadCompanion: options.loadCompanion,
+      report: options.report,
     })
   }
 

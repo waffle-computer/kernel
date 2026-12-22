@@ -32,7 +32,6 @@ export type RuntimeBufferLabel =
   | "filesystem-root"
   | "filesystem-slot-table"
   | "filesystem-cell"
-  | "owner-states"
   | "workspace-publication"
   | "pipe-registry"
   | "control"

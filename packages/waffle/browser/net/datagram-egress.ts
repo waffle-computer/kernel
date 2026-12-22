@@ -1,8 +1,8 @@
 // The outbound UDP association of one datagram socket. It opens through the egress record of the
 // socket's first external send and stays bound to that record. It holds the datagrams the socket
 // committed until the page's carrier takes them, and hands received datagrams back synchronously.
-// The socket's open file description owns it: last close, namespace retirement and runtime
-// disposal release it.
+// The socket's open file description owns it: last close and runtime disposal
+// release it.
 import {
   netErrorErrno,
   type NetDatagramAssociation,
