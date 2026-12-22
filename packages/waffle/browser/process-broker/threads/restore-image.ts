@@ -14,7 +14,7 @@ import type { PipeReturns } from "../pipes/returns.js"
 import type { HeldLifetimes } from "../retirement/held-lifetimes.js"
 import { DetachWitness } from "./attachments.js"
 import { isMainSpareEligible, type MainImage, type MainImageLauncher } from "./main-launch.js"
-import { revokeMainAttachments, revokeMainAttachmentsNow } from "./main-revocation.js"
+import { revokeMainAttachments } from "./main-revocation.js"
 import { abandonSharedGuest, bindSharedGuest, type SharedMemoryHost } from "./shared-memory.js"
 import { ThreadWorkerState } from "./worker-record.js"
 import type { ReadyWorkerPool } from "../worker-pool.js"
@@ -39,13 +39,13 @@ export interface RestoreImageHost {
     context: ProcessContext,
     launch: ImageLaunch,
     egress?: RestoreLaunch["egress"],
-  ) => RuntimeChild
+  ) => { child: RuntimeChild; handle: ProcessHandle }
   readonly acceptAdapter: (
     pid: number,
     generation: number,
     handle: ProcessHandle,
   ) => ProcessHandle | undefined
-  readonly stopWorker: (child: RuntimeChild) => Promise<void>
+  readonly track: (child: RuntimeChild) => void
   readonly childMessage: (
     child: RuntimeChild,
     options: WorkerLaunchOptions,
@@ -89,8 +89,8 @@ export function findRestoreParent(
   return parent
 }
 
-function constructRestoreImage(
-  deps: RestoreImageHost,
+export function constructRestoreImage(
+  deps: Pick<RestoreImageHost, "main" | "workers" | "host">,
   main: MainImage,
   options: WorkerLaunchOptions,
   isAlive?: () => boolean,
@@ -180,14 +180,11 @@ export function prepareRestoreImage(
       deps.main.publish(main, options, admission, posted, events, undefined, source),
     abort: () => abortRestoreImage(deps, main),
     adopt: (context, events) => {
-      const child = deps.installImage(main, context, {}, egress)
-      const handle = deps.acceptAdapter(context.pid, context.generation, {
-        terminate: () => deps.stopWorker(child),
-      })!
+      const { child, handle: worker } = deps.installImage(main, context, {}, egress)
+      const handle = deps.acceptAdapter(context.pid, context.generation, worker)!
       if (child.sharedGuest) bindSharedGuest(context, child.sharedGuest, options)
       child.workerImage!.adopt(context.outcome)
-      context.registerRevocation(() => child.output!.close())
-      context.registerRevocation(() => revokeMainAttachmentsNow(child))
+      deps.track(child)
       deps.egress.acceptImage(child.ownerImage!, context.pid)
       deps.host.watch()
       events(

@@ -73,6 +73,7 @@ export interface ProcessOwnerHostOptions {
   retainAlias?(original: SharedArrayBuffer, alias: SharedArrayBuffer): boolean
   reportStopFailure?(error: unknown): void
   launch(payload: OwnerLaunchPayload): void
+  sleep?(message: import("../../../proc/owner/service-messages.js").SleepPageMessage): void
   restore?(event: import("../../../proc/owner/service-messages.js").RestorePageMessage): void
   /**
    * Build the image of a reserved thread. It binds the reservation with `ADMIT_THREAD` carrying
@@ -139,6 +140,7 @@ export interface OwnerImageRegistration {
   readonly exitClaimant?: Int32Array | null | undefined
   readonly claim?: Int32Array
   readonly continuation?: true
+  readonly sleepWake?: import("../../../core/control/sleep.js").WakeIdentity
   readonly restore?: import("../../../proc/owner/service-messages.js").RestoreRegistration
   readonly parkLane?: SharedArrayBuffer
   readonly copyControl?: SharedArrayBuffer

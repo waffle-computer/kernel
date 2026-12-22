@@ -210,11 +210,15 @@ export class AudioPcmRing {
     return this.terminalErrnoLocked(state)
   }
 
+  /**
+   * The recorded errno is read last. The page records a mixer fault's errno before it closes the
+   * context, so a guest that sees the closed context also sees why.
+   */
   private terminalErrnoLocked(state: number): number {
-    const recorded = atomicsLoad(this.header, AudioHeaderWord.TERMINAL_ERRNO)
-    if (recorded < 0) return recorded
     const revoked = atomicsLoad(this.header, AudioHeaderWord.SLOT_REVOKED)
     const contextState = atomicsLoad(this.header, AudioHeaderWord.CONTEXT_STATE)
+    const recorded = atomicsLoad(this.header, AudioHeaderWord.TERMINAL_ERRNO)
+    if (recorded < 0) return recorded
     if (
       state === AudioSlotState.CLOSING ||
       state === AudioSlotState.RETIRED ||
@@ -349,7 +353,11 @@ export class AudioPcmRing {
     atomicsStore(this.header, AudioHeaderWord.PREFILL_FRAMES, AudioAtomicValue.ZERO)
   }
 
-  /** Reset O(1) header counters during page-side slot reuse (caller holds `guestLock`). */
+  /**
+   * Reset O(1) header counters during page-side slot reuse (caller holds `guestLock`). The
+   * generation advances before the terminal words are cleared, so a guest reading without the lock
+   * can tell whose words it read.
+   */
   resetHeaderForReuse(nextGeneration: number, contextState: AudioContextStateCode): void {
     this.resetRingCounters()
     atomicsStore(this.header, AudioHeaderWord.GENERATION, nextGeneration)

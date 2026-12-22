@@ -72,6 +72,7 @@ function pageWithCaller(options: Partial<Parameters<typeof ownedSupervisor>[0]> 
     expect(search.name).toBe(executable)
     return {
       search,
+      answer: answer.promise,
       /** A signal comes while the page still looks for the program. */
       withdraw: async () => {
         withdrawn = true
@@ -179,6 +180,32 @@ test("a withdrawal during eviction prevents a second admission, even if the call
   await eviction.promise
   await next.withdraw()
   expect(attempts).toBe(1)
+})
+
+test.each([
+  { waits: 2, attempts: 3, admitted: true },
+  { waits: 3, attempts: 3, admitted: false },
+])("an exec tries again after each of at most two waits: %p", async (expected) => {
+  const refusal = new Error("not yet")
+  let attempts = 0
+  const committed = Promise.withResolvers<boolean>()
+  const page = pageWithCaller({
+    reserveReplacement: () => {
+      if (attempts++ < expected.waits) throw refusal
+      return { release() {} }
+    },
+    replacementRoom: () => Promise.resolve(),
+    commitReplacement: () => {
+      committed.resolve(true)
+      throw new Error("stop here")
+    },
+  })
+  const call = page.attempt(FIRST)
+  call.search.finish()
+  const answered = call.answer.then(() => false)
+  expect(await Promise.race([committed.promise, answered])).toBe(expected.admitted)
+  expect(attempts).toBe(expected.attempts)
+  expect(page.supervisor.get(page.root)?.revoked).toBe(false)
 })
 
 test.each([true, false])(
