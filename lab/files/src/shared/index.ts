@@ -1,7 +1,7 @@
 import { NO_CUT } from "./layout.ts"
 import { VALUE_WORDS } from "./node.ts"
 import { type Changes, eachRecord, Saved, SavedName } from "./records.ts"
-import type { Tree } from "./tree.ts"
+import { Tree } from "./tree.ts"
 
 /** What the tree holds of a file, in the order it stands there. The argument follows the file's number and this. */
 export const Item = {
@@ -200,9 +200,9 @@ export class Index implements Changes {
   }
 
   /** Every page that has a block, by file and page. */
-  eachBlock(use: (file: number, index: number, block: number) => void): void {
+  eachBlock(use: (file: number, index: number, block: number, sum: number) => void): void {
     this.tree.scan(0, 0, 0, (file, kind, arg, words, at, length) => {
-      if (kind === Item.BLOCKS) eachPlace(words, at, length, (i, block) => use(file, arg * STRETCH + i, block))
+      if (kind === Item.BLOCKS) eachPlace(words, at, length, (i, block, sum) => use(file, arg * STRETCH + i, block, sum))
       return true
     })
   }
@@ -244,11 +244,33 @@ export class Index implements Changes {
 }
 
 /** The pages that an item of kind `BLOCKS` places, counted from the first it can have. */
-export function eachPlace(words: Int32Array, at: number, length: number, use: (index: number, block: number) => void): void {
+export function eachPlace(words: Int32Array, at: number, length: number, use: (index: number, block: number, sum: number) => void): void {
   if (words[at]! < 0) {
-    for (let i = 0; i < length - 1; i++) use(i, i - words[at]!)
+    for (let i = 0; i < length - 1; i++) use(i, i - words[at]!, words[at + 1 + i]!)
     return
   }
-  for (let i = 0; i < length; i += 2) if (words[at + i] !== 0) use(i / 2, words[at + i]!)
+  for (let i = 0; i < length; i += 2) if (words[at + i] !== 0) use(i / 2, words[at + i]!, words[at + i + 1]!)
 }
 export const firstPageOf = (stretch: number): number => stretch * STRETCH
+
+/** Contents in blocks that follow each other, with the checksum of each. */
+export interface Run { readonly block: number; readonly sums: readonly number[] }
+const RUN_MOST = 256
+/**
+ * The contents that records leave in use, when all of them are applied in their order. A commit that the disk refused
+ * goes into the next group with later changes, so a group can name a block and give it up itself: the file is gone, or
+ * shorter, or has the page elsewhere. Such a block is free as soon as the group is saved, and holds anything after that.
+ */
+export function contentsLeft(groups: readonly Int32Array[]): Run[] {
+  const index = new Index(Tree.inMemory())
+  const nobody = { placed: () => {}, freed: () => {} }
+  for (const words of groups) index.apply(words, nobody)
+  const runs: { block: number; sums: number[] }[] = []
+  index.eachBlock((_file, _index, block, sum) => {
+    const last = runs.at(-1)
+    const follows = last !== undefined && last.block + last.sums.length === block && last.sums.length < RUN_MOST
+    if (follows) last.sums.push(sum)
+    else runs.push({ block, sums: [sum] })
+  })
+  return runs
+}

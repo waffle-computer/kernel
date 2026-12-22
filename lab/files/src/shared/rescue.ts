@@ -53,7 +53,7 @@ export function rescueVolume(memory: SharedArrayBuffer, at: Layout, owner: numbe
   SharedStore.format(memory, at, false)
   const missing: Missing = { nodes: 0, isLogCut: false, namesWithoutFile: 0, filesWithoutName: 0 }
   // Into a new tree in memory, which can take changes wherever the one on disk has holes.
-  const index = new Index(new Tree(() => { throw new Damaged("this tree is only in memory") }, TreeNode.empty(0), 1))
+  const index = new Index(Tree.inMemory())
   const holes: Hole[] = []
   if (words[R.TREE] !== 0) copyNode(fixed, index.tree, [words[R.TREE]!, words[R.TREE_SUM]!], { from: START, to: END }, holes)
   missing.nodes = holes.length

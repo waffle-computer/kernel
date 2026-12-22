@@ -9,7 +9,7 @@ import type { Index } from "./index.ts"
 import { Head, type Layout, LoadField, LoadState, PAGE, PAGE_WORDS } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
 import { PageCache } from "./page-cache.ts"
-import { everyPlaced, PlacedRun, Words } from "./records.ts"
+import { PlacedRun, Words } from "./records.ts"
 import { R, type Root } from "./root.ts"
 import type { LogPlace, SegmentLog } from "./segment-log.ts"
 import { NotWritten, SEGMENT, SEGMENT_BLOCKS, type Space } from "./space.ts"
@@ -23,17 +23,6 @@ const NODES_KEPT = 1024
 /** Wait this long before a disk that had no room is asked again, then twice as long, up to the most. */
 const RETRY_MS = 1000
 const RETRY_MOST_MS = 30_000
-
-const NONE: ReadonlySet<number> = new Set()
-function blocksPlacedIn(groups: readonly Int32Array[]): ReadonlySet<number> {
-  if (groups.length === 0) return NONE
-  const blocks = new Set<number>()
-  for (const words of groups) everyPlaced(words, (block, count) => {
-    for (let i = 0; i < count; i++) blocks.add(block + i)
-    return true
-  })
-  return blocks
-}
 
 /** What a mount found, or made. */
 export interface Volume {
@@ -108,16 +97,8 @@ export class SharedDisk {
   /** Records that are not in the log yet, oldest first. The first `applied` of them are in the tree. */
   private unlogged: Int32Array[] = []
   private applied = 0
-  /** Blocks that nothing names any more once the next flush has returned. */
+  /** Blocks that nothing has in use any more once the next flush has returned. The last group may still name them. */
   private freed: number[] = []
-  /**
-   * When the log did not take a commit, it goes into the next group together with later changes. Blocks that it wrote and
-   * that those changes gave up are still in that group. As long as that is the last one in the log, a mount reads them
-   * to see whether it is whole. So they are free only when the group after it is saved.
-   */
-  private tried: ReadonlySet<number> = NONE
-  private passing: number[] = []
-  private held: { group: number; blocks: number[] }[] = []
   /** The disk did not take a commit, or has no room for more. It is asked again at `retryAt`. */
   get isRefusing(): boolean {
     return this.w[Head.FULL] !== 0 && this.w[Head.FAILED] === 0
@@ -173,7 +154,6 @@ export class SharedDisk {
 
   private saveAll(): void {
     if (!this.prove() || !this.hurryTree()) return
-    this.tried = blocksPlacedIn(this.unlogged)
     const { records, copies } = this.changes.take()
     this.unlogged = this.unlogged.concat(records)
     if (copies.length > 0 || this.unlogged.length > 0) this.saveChanges(copies)
@@ -204,7 +184,7 @@ export class SharedDisk {
   }
 
   private apply(): void {
-    const blocks = { placed: () => {}, freed: (block: number) => void (this.tried.has(block) ? this.passing : this.freed).push(block) }
+    const blocks = { placed: () => {}, freed: (block: number) => void this.freed.push(block) }
     for (; this.applied < this.unlogged.length; this.applied++) this.index.apply(this.unlogged[this.applied]!, blocks)
     this.index.tree.trim(NODES_KEPT)
   }
@@ -216,7 +196,6 @@ export class SharedDisk {
     this.log.append(this.unlogged)
     this.unlogged = []
     this.applied = 0
-    if (this.passing.length > 0) this.held.push({ group: this.log.group, blocks: this.passing.splice(0) })
     this.written += this.log.length - length
     this.writeMs += performance.now() - started
   }
@@ -318,8 +297,7 @@ export class SharedDisk {
     this.savedGroup = this.log.group
     this.root.flushed()
     if (this.next?.mapPlace) this.nameTree(this.next)
-    while (this.held.length > 0 && this.held[0]!.group < this.savedGroup) for (const block of this.held.shift()!.blocks) this.space.release(block)
-    // Only now does nothing on disk name these any more. With records that are not in the log yet, it still does.
+    // Only now would no mount look for contents in these. With records that are not in the log yet, it still would.
     if (this.unlogged.length === 0 && this.freed.length > 0) {
       for (const block of this.freed.splice(0)) this.space.release(block)
       this.space.shrink(this.at.pages)
@@ -526,8 +504,7 @@ export class SharedDisk {
     const limit = this.isRefusing ? Math.min(this.checkpointAt, CHECKPOINT_BYTES_WHEN_FULL) : this.checkpointAt
     // The tree must be as some commit left it, and nothing goes to the file before our mark.
     if (!this.isOurs || this.unlogged.length > 0 || this.log.length - this.base <= limit) return false
-    const unnamed = this.held.flatMap(({ blocks }) => blocks).concat(this.outdated?.blocks ?? [])
-    this.next = new Checkpoint(this.space, this.index.tree, this.log, this.mapBlocks, unnamed)
+    this.next = new Checkpoint(this.space, this.index.tree, this.log, this.mapBlocks, this.outdated?.blocks ?? [])
     this.baseBefore = this.base
     this.base = this.log.length
     return true
@@ -564,6 +541,6 @@ export class SharedDisk {
     const { tree } = this.index
     const nodes: number[] = []
     tree.each(({ block }) => void (block !== 0 && nodes.push(block)))
-    return nodes.concat(tree.dead, this.freed, this.passing, this.held.flatMap(({ blocks }) => blocks), this.mapBlocks, this.outdated?.blocks ?? [], this.next?.dead.slice(0, this.next.dead.length - this.mapBlocks.length) ?? [], this.next?.mapBlocks ?? [])
+    return nodes.concat(tree.dead, this.freed, this.mapBlocks, this.outdated?.blocks ?? [], this.next?.dead.slice(0, this.next.dead.length - this.mapBlocks.length) ?? [], this.next?.mapBlocks ?? [])
   }
 }

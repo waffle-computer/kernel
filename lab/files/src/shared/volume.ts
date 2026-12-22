@@ -3,10 +3,10 @@ import { checksum } from "./checksum.ts"
 import { Damaged } from "./damage.ts"
 import { SharedDisk, type Volume } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
-import { Index, Item } from "./index.ts"
+import { contentsLeft, Index, Item, type Run } from "./index.ts"
 import { Head, type Layout, NO_CUT, PAGE, PAGE_WORDS } from "./layout.ts"
 import { NODE_WORDS, TreeNode } from "./node.ts"
-import { everyPlaced, putInode, Record, Words } from "./records.ts"
+import { putInode, Record, Words } from "./records.ts"
 import { restore } from "./restore.ts"
 import { firstRoot, R, readRoot, Root } from "./root.ts"
 import { type LogId, type LogPlace, SegmentLog } from "./segment-log.ts"
@@ -60,7 +60,7 @@ function mount(file: DiskFile, words: Int32Array): Found {
   const index = new Index(new Tree(read, top, Math.max(1, words[R.TREE_NODES]!)))
   const place = logPlace(words)
   const blocks = { placed: (block: number, count: number) => space.markRun(block, count), freed: (block: number) => space.release(block) }
-  const found = SegmentLog.read(file, idOf(words), place, (group) => index.apply(group, blocks), (group) => everyPlaced(group, (block, count, sums) => contentsAt(file, block, count, sums) !== undefined))
+  const found = SegmentLog.read(file, idOf(words), place, (group) => index.apply(group, blocks), (group) => contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined))
   if (found.here.group < words[R.LOG_SAVED]!) throw new Damaged(`the log ends at commit ${found.here.group}, and ${words[R.LOG_SAVED]} was saved`)
   const log = new SegmentLog(space, idOf(words), place, found)
   space.fit()
@@ -71,19 +71,21 @@ function mount(file: DiskFile, words: Int32Array): Found {
 function repeat(file: DiskFile, root: Root, log: SegmentLog, unlogged: readonly Int32Array[]): void {
   root.repeat()
   log.clearNext()
-  for (const words of unlogged.concat(log.repeat() ?? [])) everyPlaced(words, (block, count, sums) => writeAgain(file, block, count, sums))
+  const last = log.repeat()
+  // Each on its own: what the last group has in use is untouched, even when records that are not in the log yet give it up.
+  const runs = contentsLeft(unlogged).concat(last ? contentsLeft([last]) : [])
+  for (const run of runs) writeAgain(file, run)
 }
 
-function writeAgain(file: DiskFile, block: number, count: number, sums: Int32Array): boolean {
-  const bytes = contentsAt(file, block, count, sums)
+function writeAgain(file: DiskFile, run: Run): void {
+  const bytes = contentsAt(file, run)
   if (!bytes) throw new Damaged("contents of the last commit")
-  writeAll(file, bytes, block * PAGE)
-  return true
+  writeAll(file, bytes, run.block * PAGE)
 }
 
 /** What blocks hold, if it is what their commit wrote. */
-function contentsAt(file: DiskFile, block: number, count: number, sums: Int32Array): Uint8Array | undefined {
-  const bytes = new Uint8Array(count * PAGE)
+function contentsAt(file: DiskFile, { block, sums }: Run): Uint8Array | undefined {
+  const bytes = new Uint8Array(sums.length * PAGE)
   const words = new Int32Array(bytes.buffer)
   if (file.read(bytes, { at: block * PAGE }) !== bytes.length) return undefined
   return sums.every((sum, i) => checksum(words, i * PAGE_WORDS, (i + 1) * PAGE_WORDS, block + i) === sum) ? bytes : undefined
