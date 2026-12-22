@@ -81,6 +81,13 @@ const ops = {
   async exists({ name }) {
     return settle(async () => (await (await navigator.storage.getDirectory()).getFileHandle(name), "there"), 5000)
   },
+  /** Open a file in a mode that is meant for several handles, and keep it. */
+  async share({ name, mode }) {
+    return settle(async () => {
+      const h = await (await (await navigator.storage.getDirectory()).getFileHandle(name, { create: true })).createSyncAccessHandle({ mode })
+      return `opened, mode ${h.mode}`
+    })
+  },
   async peek({ name }) {
     return settle(async () => {
       const h = await (await (await navigator.storage.getDirectory()).getFileHandle(name)).createSyncAccessHandle()

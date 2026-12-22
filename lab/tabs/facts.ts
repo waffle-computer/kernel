@@ -51,6 +51,16 @@ const all: Record<string, () => Promise<void>> = {
     await page.close()
     await other.close()
   },
+  /** Whether two tabs can have one file open at once, if both ask for it. */
+  async modes() {
+    const [page, other] = [await tabs.tab(), await tabs.tab()]
+    for (const mode of ["readwrite", "readwrite-unsafe", "read-only"]) {
+      const args = `{ name: "shared-${mode}", mode: "${mode}" }`
+      say(`two tabs open one file as ${mode}`, [await js(page, `run("share", ${args})`), await js(other, `run("share", ${args})`)])
+    }
+    await page.close()
+    await other.close()
+  },
   /** The price of asking another tab, which would be the price of a file call there. */
   async trips() {
     const [asks, answers] = [await tabs.tab(), await tabs.tab()]
