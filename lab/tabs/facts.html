@@ -34,6 +34,16 @@ async function order(what) {
   for (let i = 0; i < 200 && words[1] === 0; i++) await later(5)
   return ["no answer", "ok", "InvalidStateError", "another error"][words[1]]
 }
+/** What the Worker can do while this page never comes back to its event loop, as in a `pagehide` handler that waits. */
+async function beside(what, ms) {
+  const w = new Int32Array(new SharedArrayBuffer(4))
+  const took = run("beside", { memory: w.buffer, what })
+  await later(100)
+  Atomics.store(w, 0, 1)
+  Atomics.notify(w, 0)
+  for (const end = performance.now() + ms; performance.now() < end; );
+  return took
+}
 async function hold(name) { globalThis.kept = await navigator.storage.getDirectory(); await run("hold", { name }) }
 /** The other tab answers whatever comes on this channel. */
 const channel = new BroadcastChannel("facts")

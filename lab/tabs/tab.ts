@@ -226,15 +226,18 @@ export class Tab {
    * The page is left, for good or into the browser's history. The disk Worker has to come back from its sleep: Chromium gives a
    * Worker that does not two seconds before it ends it, and until then no tab gets the volume. It also saves what is not saved
    * yet. WebKit ends the Worker together with the page, so the page stays until that is done. It must not sleep, so it looks.
+   * Returns false if the disk took too long.
    */
-  leave(): void {
+  leave(): boolean {
     const w = this.state === TabState.LEADING ? this.system?.files.w : undefined
     const want = w ? Atomics.add(w, Head.SYNC_WANT, 1) + 1 : 0
     this.isHidden = true
     this.isSeen = false
     this.adjust()
     const end = performance.now() + LAST_COMMIT_MS
-    while (w && Atomics.load(w, Head.SYNC_DONE) - want < 0 && performance.now() < end);
+    const isSaved = (): boolean => !w || Atomics.load(w, Head.SYNC_DONE) - want >= 0
+    while (!isSaved() && performance.now() < end);
+    return isSaved()
   }
   /** One step towards what the page's visibility asks for. The disk Worker's answer to it calls this again. */
   private adjust(): void {

@@ -70,6 +70,32 @@ const all: Record<string, () => Promise<void>> = {
     await asks.close()
     await answers.close()
   },
+  /** What a Worker hears from the browser's storage while WebKit's network process ends and starts again. */
+  async question() {
+    if (engine !== "webkit") return
+    for (let i = 0; i < 3; i++) {
+      const page = await tabs.tab()
+      await js(page, `hold("question-${i}")`)
+      const said = js<{ what: string }[]>(page, `run("question", { ms: 4000, limit: 1000 })`)
+      await Bun.sleep(500)
+      const at = Date.now()
+      for (const pid of await tabs.processes(NETWORK_PROCESS)) process.kill(pid, "SIGKILL")
+      say(`the network process ended ${Date.now() - at} ms ago, about 500 ms after the start`, "")
+      for (const row of await said) say(`round ${i}, ${row.what}`, { ...row, what: undefined })
+      await page.close()
+    }
+  },
+  /** The disk Worker of a page that is left has to finish while that page waits without returning to its event loop. */
+  async beside() {
+    const page = await tabs.tab()
+    await js(page, `hold("beside")`)
+    for (const what of ["flush", "ask for the root", "ask for the root and compare it", "take a lock", "close and open the file"]) {
+      const ms: number[] = []
+      for (let i = 0; i < 5; i++) ms.push(await js(page, `beside("${what}", 300)`))
+      say(`the page is busy for 300 ms, its Worker: ${what}, ms`, ms.join(" "))
+    }
+    await page.close()
+  },
   /** A file that another tab has open, and how soon it is free once that tab is closed or killed. */
   async contention() {
     const next = await tabs.tab()

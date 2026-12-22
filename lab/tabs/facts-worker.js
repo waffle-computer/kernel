@@ -70,6 +70,52 @@ const ops = {
       Atomics.store(w, 1, said)
     }
   },
+  /**
+   * Ask the browser's storage the same few things again and again, for `ms`. A list of what it said, with the time of the first
+   * and last answer of each kind. A question without an answer for `limit` ms is left alone.
+   */
+  async question({ ms, limit }) {
+    const old = await navigator.storage.getDirectory()
+    const said = []
+    const from = performance.now()
+    const now = () => Math.round(performance.now() - from)
+    const ask = async (what, work) => {
+      const at = now()
+      const answer = await settle(work, limit)
+      const last = said.findLast((row) => row.what === what)
+      if (last?.answer === answer) return Object.assign(last, { until: now(), times: last.times + 1 })
+      said.push({ what, answer, asked: at, first: now(), until: now(), times: 1 })
+    }
+    const asks = {
+      root: () => navigator.storage.getDirectory().then(() => "a root"),
+      "old root against a new one": async () => old.isSameEntry(await navigator.storage.getDirectory()),
+      "two new roots": async () => (await navigator.storage.getDirectory()).isSameEntry(await navigator.storage.getDirectory()),
+      "find the file": async () => (await (await navigator.storage.getDirectory()).getFileHandle(file.name)).name,
+      "size of the open file": () => handle.getSize(),
+    }
+    await Promise.all(Object.entries(asks).map(async ([what, work]) => {
+      while (now() < ms) {
+        await ask(what, work)
+        await later(1)
+      }
+    }))
+    return said
+  },
+  /** Do one thing as soon as the page has written word 0, and say how many milliseconds it took. The page is busy meanwhile. */
+  async beside({ memory, what }) {
+    const root = await navigator.storage.getDirectory()
+    const steps = {
+      flush: () => { handle.write(new Uint8Array(4096), { at: 0 }); handle.flush() },
+      "ask for the root": () => navigator.storage.getDirectory(),
+      "ask for the root and compare it": async () => root.isSameEntry(await navigator.storage.getDirectory()),
+      "take a lock": () => navigator.locks.request("beside", () => {}),
+      "close and open the file": async () => { handle.close(); handle = await file.createSyncAccessHandle() },
+    }
+    Atomics.wait(new Int32Array(memory), 0, 0)
+    const from = performance.now()
+    await steps[what]()
+    return Math.round((performance.now() - from) * 10) / 10
+  },
   /** A new tab's first files: make one, write, and keep it open. */
   async found({ name }) {
     const root = await navigator.storage.getDirectory()

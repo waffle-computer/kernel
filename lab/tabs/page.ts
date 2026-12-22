@@ -29,6 +29,9 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async begin(script: string) {
     began.push(tab!.sh(script).then((result) => `${script}: ${JSON.stringify(result)}`, (error: unknown) => `${script}: ${String(error)}`))
   },
+  async left() {
+    return JSON.parse(localStorage.getItem(LEFT) ?? "null")
+  },
   async diagnose() {
     const ended = await Promise.all(began.map((script) => Promise.race([script, Promise.resolve("still running")])))
     return JSON.stringify({ state: tab!.state, ended, where: tab!.system?.whereabouts().split("\n"), worker: await tab!.system?.call("describe", []) })
@@ -47,7 +50,13 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     return tab!.system!.diskNumbers()
   },
 }
-addEventListener("pagehide", () => tab?.leave())
+/** How long the last tab stayed for its last commit, for the next one to read. */
+const LEFT = "left"
+addEventListener("pagehide", () => {
+  const from = performance.now()
+  const isSaved = tab?.leave()
+  if (isSaved !== undefined) localStorage.setItem(LEFT, JSON.stringify({ ms: Math.round(performance.now() - from), isSaved }))
+})
 addEventListener("pageshow", (event) => {
   if ((event as PageTransitionEvent).persisted) tab?.setHidden(false)
 })

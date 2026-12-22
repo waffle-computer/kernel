@@ -8,6 +8,8 @@ import { type LabTab, openTabsLab } from "./lab.ts"
 
 const [engine = "chromium", ...only] = process.argv.slice(2) as [Engine?, ...string[]]
 const HANG_MS = 20_000
+/** A program that goes on saves many records in this time. */
+const MORE_MS = 10_000
 const lab = await openTabsLab(engine)
 let bad = 0
 let volumes = 0
@@ -37,7 +39,7 @@ async function open(volume: string, { opener, ...options }: { opener?: Page; che
 }
 /** Wait until the program has saved more than `before` records, and say how many. */
 async function more(tab: LabTab, before: number): Promise<number> {
-  for (const end = Date.now() + HANG_MS; Date.now() < end; await Bun.sleep(20)) {
+  for (const end = Date.now() + MORE_MS; Date.now() < end; await Bun.sleep(20)) {
     const now = await said(tab)
     if (now > before) return now
   }
@@ -322,12 +324,14 @@ const CASES: Readonly<Record<string, (volume: string) => Promise<void>>> = {
     const [first, second] = [await open(volume), await open(volume)]
     await record(first)
     for (let i = 0; i < 3; i++) {
-      const before = await said(first)
       const pids = await lab.processes(NETWORK_PROCESS)
       if (pids.length !== 1) throw new Error(`one network process expected, not ${pids}`)
       process.kill(pids[0]!, "SIGKILL")
       await Bun.sleep(600)
-      const after = await said(first)
+      // What was saved just before the restart doesn't count.
+      const before = await said(first)
+      const after = await more(first, before)
+      if (after === before) console.log(await first.call<string>("diagnose"))
       const { story } = await state(first)
       const follower = await state(second)
       check("programs live on after a restart of the network process", after > before && story.length === 0 && follower.state === "following", { before, after, kept: await verify(first), story, follower: follower.state })
