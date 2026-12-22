@@ -65,6 +65,11 @@ export class OpfsClient {
     return this.handles.size > 0
   }
 
+  /** The files it holds. */
+  get paths(): readonly string[] {
+    return Array.from(this.handles, (handle) => handle.path)
+  }
+
   /**
    * The client's thread ended without closing its handles. Each file stays held until the browser
    * frees it, which each result stands for: Firefox does so after it reports the Worker gone.
@@ -97,6 +102,13 @@ interface OpenedFile {
   requireOpen(): void
 }
 
+/** A copy of `bytes` that is `size` long: cut off, or filled up with zeros. */
+function resized(bytes: Uint8Array, size: number): Uint8Array {
+  const next = new Uint8Array(size)
+  next.set(bytes.subarray(0, size))
+  return next
+}
+
 /** An exclusive `FileSystemSyncAccessHandle`. */
 export class SyncHandle {
   private closed = false
@@ -106,6 +118,10 @@ export class SyncHandle {
     this.name = opened.path.slice(opened.path.lastIndexOf("/") + 1)
     opened.file.holder = this
     opened.client?.adopt(this)
+  }
+
+  get path(): string {
+    return this.opened.path
   }
 
   getSize(): number {
@@ -130,11 +146,9 @@ export class SyncHandle {
     hooks.write?.(this.name)
     if (hooks.writesNothing?.(this.name)) return 0
     const at = options?.at ?? 0
-    const end = Math.max(file.bytes.byteLength, at + bytes.byteLength)
-    const next = new Uint8Array(end)
-    next.set(file.bytes)
-    next.set(bytes, at)
-    file.bytes = next
+    const end = at + bytes.byteLength
+    if (end > file.bytes.byteLength) file.bytes = resized(file.bytes, end)
+    file.bytes.set(bytes, at)
     return bytes.byteLength
   }
 
@@ -142,9 +156,7 @@ export class SyncHandle {
     const { file, hooks } = this.opened
     this.opened.requireOpen()
     hooks.truncate?.(this.name, size)
-    const next = new Uint8Array(size)
-    next.set(file.bytes.subarray(0, Math.min(size, file.bytes.byteLength)))
-    file.bytes = next
+    file.bytes = resized(file.bytes, size)
   }
 
   flush(): void {

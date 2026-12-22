@@ -7,7 +7,9 @@ import { OriginTaskKind, realmTasks, type OriginTasks } from "./tasks.ts"
  * and releases its holds, and WebKit's suspension of a page, which rejects every request of the
  * page with `AbortError` and releases its holds while the page lives on. Every answer, a grant or
  * the null of `ifAvailable`, runs its callback in a later task of the client. A granted lock is
- * held from the grant on, while its callback still waits for that task.
+ * held from the grant on, while its callback still waits for that task. What a client asks for
+ * and lets go of takes effect when `OriginTasks.relay` brings it here, and the client hears of a
+ * snapshot, a theft or its suspension when `relay` brings that back.
  */
 const Answer = {
   /** Its callback has not run. */
@@ -42,7 +44,18 @@ interface Options {
 /** The client id requests carry unless made inside `as`. */
 export const PAGE_CLIENT = "page"
 
+type Snapshot = { readonly held: LockState[]; readonly pending: LockState[] }
+
 const abortError = (message: string) => new DOMException(message, "AbortError")
+
+/** Why no browser takes a request with these options, whatever the state of the lock. */
+function unsupported({ mode, ifAvailable, steal, signal }: Options): string | undefined {
+  if (steal && ifAvailable) return "`steal` and `ifAvailable` cannot be used together"
+  if (steal && (mode ?? "exclusive") !== "exclusive") return "`steal` needs an exclusive lock"
+  if (signal && (steal || ifAvailable))
+    return "`signal` cannot be used with `steal` or `ifAvailable`"
+  return undefined
+}
 
 export class FakeLocks {
   private readonly granted = new Map<string, Entry[]>()
@@ -56,6 +69,8 @@ export class FakeLocks {
   private readonly queueWatchers = new Map<string, (() => void)[]>()
   /** Requests the manager rejects, as a browser may refuse one. */
   refuse: (name: string) => boolean = () => false
+  /** Hears of each `ifAvailable` request that got no lock, and whom it found holding or waiting for it. */
+  onUnavailable: ((name: string, client: string, other: string) => void) | undefined
   /** Runs once, at the next `query()`, before its snapshot is taken. */
   beforeSnapshot: (() => Promise<void>) | undefined
   /** `query()` calls so far. */
@@ -81,7 +96,7 @@ export class FakeLocks {
   /** A `LockManager` whose requests all come from `client`, as one page's would. */
   manager(client: string): Pick<LockManager, "request" | "query"> {
     return {
-      query: () => this.query(),
+      query: () => this.as(client, () => this.query()),
       request: ((name: string, options: Options, callback: (lock: Lock | null) => unknown) =>
         this.as(client, () => this.request(name, options, callback))) as LockManager["request"],
     }
@@ -108,34 +123,33 @@ export class FakeLocks {
         answer: Answer.Waiting,
       }
       if (this.exited.has(client)) return
+      const problem = unsupported(opts)
+      if (problem) return reject(new DOMException(problem, "NotSupportedError"))
       if (this.refuse(name)) return reject(new DOMException("refused", "InvalidStateError"))
-      if (opts.signal?.aborted) return reject(opts.signal.reason)
-      if (opts.steal) return this.steal(entry)
       const { signal } = opts
+      if (signal?.aborted) return reject(signal.reason)
       signal?.addEventListener("abort", () => this.withdraw(entry, signal.reason), { once: true })
-      if (!this.queue(name).length && this.grantable(entry)) return this.grant(entry)
-      if (opts.ifAvailable) return this.post(entry, () => this.settle(entry, null))
-      this.queue(name).push(entry)
-      notify(this.queueWatchers, name)
+      this.call(client, () => this.admit(entry, opts))
     })
   }
 
-  async query(): Promise<{ readonly held: LockState[]; readonly pending: LockState[] }> {
+  query(): Promise<Snapshot> {
     this.queries++
     if (this.queryFailures > 0) {
       this.queryFailures--
-      throw new DOMException("query refused", "InvalidStateError")
+      return Promise.reject(new DOMException("query refused", "InvalidStateError"))
     }
+    const { client } = this
     const before = this.beforeSnapshot
     this.beforeSnapshot = undefined
-    await before?.()
-    const info = (entry: Entry): LockState => ({
-      name: entry.name,
-      mode: entry.mode,
-      clientId: entry.client,
-    })
-    const pending = Array.from(this.queues.values()).flat().map(info)
-    return { held: Array.from(this.granted.values()).flat().map(info), pending }
+    const { promise, resolve, reject } = Promise.withResolvers<Snapshot>()
+    const ask = () =>
+      this.call(client, () => {
+        const snapshot = this.snapshot()
+        this.tell(client, () => resolve(snapshot))
+      })
+    Promise.resolve(before?.()).then(ask, reject)
+    return promise
   }
 
   /** The client's thread ended: its queued requests vanish and its holds are released. */
@@ -149,7 +163,7 @@ export class FakeLocks {
   /**
    * WebKit suspends the client's page: its holds are released and its queued requests vanish at
    * once. The page sees every one of those requests reject with `AbortError` only when it runs
-   * again, which the returned function stands for.
+   * again: call the returned function then, or at once if `relay` holds the news back until then.
    */
   suspend(client: string): () => void {
     const gone = abortError("Promise was rejected because the browsing context is going away")
@@ -157,7 +171,7 @@ export class FakeLocks {
     for (const entry of dropped) this.release(entry)
     this.advance()
     return () => {
-      for (const entry of dropped) entry.reject(gone)
+      for (const entry of dropped) this.tell(client, () => entry.reject(gone))
     }
   }
 
@@ -240,6 +254,42 @@ export class FakeLocks {
     return dropped
   }
 
+  /** Something `client` did reaches the lock manager. */
+  private call(client: string, effect: () => void): void {
+    this.tasks.relay(client, effect, OriginTaskKind.LockCall)
+  }
+
+  /** `client` hears of something the lock manager did. */
+  private tell(client: string, hear: () => void): void {
+    this.tasks.relay(client, hear, OriginTaskKind.LockReply)
+  }
+
+  private snapshot(): Snapshot {
+    const info = (entry: Entry): LockState => ({
+      name: entry.name,
+      mode: entry.mode,
+      clientId: entry.client,
+    })
+    return {
+      held: Array.from(this.granted.values()).flat().map(info),
+      pending: Array.from(this.queues.values()).flat().map(info),
+    }
+  }
+
+  private admit(entry: Entry, { steal, ifAvailable }: Options): void {
+    if (steal) return this.steal(entry)
+    if (!this.queue(entry.name).length && this.grantable(entry)) return this.grant(entry)
+    if (ifAvailable) return this.turnAway(entry)
+    this.queue(entry.name).push(entry)
+    notify(this.queueWatchers, entry.name)
+  }
+
+  private turnAway(entry: Entry): void {
+    const [other] = this.holders(entry.name).concat(this.queue(entry.name))
+    this.onUnavailable?.(entry.name, entry.client, other!.client)
+    this.post(entry, () => this.settle(entry, null))
+  }
+
   /** Exclusive needs the lock free; shared needs no exclusive holder. */
   private grantable(entry: Entry): boolean {
     const holders = this.holders(entry.name)
@@ -250,7 +300,8 @@ export class FakeLocks {
   private steal(entry: Entry): void {
     const holders = this.holders(entry.name)
     this.granted.delete(entry.name)
-    for (const holder of holders) holder.reject(abortError("lock stolen"))
+    for (const holder of holders)
+      this.tell(holder.client, () => holder.reject(abortError("lock stolen")))
     this.grant(entry)
   }
 
@@ -262,6 +313,10 @@ export class FakeLocks {
     if (entry.answer !== Answer.Waiting || this.exited.has(entry.client)) return
     entry.answer = Answer.Cancelled
     entry.reject(reason)
+    this.call(entry.client, () => this.dequeue(entry))
+  }
+
+  private dequeue(entry: Entry): void {
     const queue = this.queue(entry.name)
     const index = queue.indexOf(entry)
     if (index < 0) return
@@ -274,7 +329,7 @@ export class FakeLocks {
     this.granted.set(entry.name, this.holders(entry.name).concat(entry))
     this.post(entry, () => {
       if (!this.holders(entry.name).includes(entry)) return
-      if (entry.answer === Answer.Cancelled) return this.release(entry)
+      if (entry.answer === Answer.Cancelled) return this.letGo(entry)
       this.settle(entry, { name: entry.name, mode: entry.mode } as Lock)
     })
   }
@@ -291,20 +346,25 @@ export class FakeLocks {
     try {
       result = this.as(entry.client, () => entry.callback(lock))
     } catch (error) {
-      if (lock) this.release(entry)
+      if (lock) this.letGo(entry)
       entry.reject(error)
       return
     }
     Promise.resolve(result).then(
       (value) => {
-        if (lock) this.release(entry)
+        if (lock) this.letGo(entry)
         entry.resolve(value)
       },
       (error: unknown) => {
-        if (lock) this.release(entry)
+        if (lock) this.letGo(entry)
         entry.reject(error)
       },
     )
+  }
+
+  /** The client is done with a lock it held. */
+  private letGo(entry: Entry): void {
+    this.call(entry.client, () => this.release(entry))
   }
 
   private release(entry: Entry): void {

@@ -144,6 +144,11 @@ export class FakeOpfsDirectory {
     return this.root.broken
   }
 
+  /** The browser was restarted, which mends a broken origin. No handle from before is left. */
+  restart(): void {
+    this.root.broken = false
+  }
+
   /** What `getDirectory()` answers `client` now: a handle on the root that a clear makes stale. */
   handle(client?: OpfsClient): FakeOpfsDirectory {
     const handle = this.root.view(client)
@@ -227,6 +232,10 @@ export class FakeOpfsDirectory {
 
   hasDirectory(name: string): boolean {
     return this.directories.has(name)
+  }
+
+  get directoryNames(): readonly string[] {
+    return Array.from(this.directories.keys())
   }
 
   hasFile(name: string): boolean {
