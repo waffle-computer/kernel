@@ -16,6 +16,8 @@ for (const wait of ["suspend", "park"]) {
   await lab.call("boot", { volume: `placed-${wait}`, pages: PAGES, wait, host: { spread: "none" }, ...(wait === "park" && { workers: 8, warm: 2 }) })
   const [counters, disk] = [await lab.call<Numbers>("counters"), await lab.call<Numbers>("disk")]
   const got = await lab.call<{ out: string; err: string }>("sh", `files placed big ${MIB}`)
+  // The disk Worker tells its numbers with each commit.
+  await lab.call("sh", "echo done >done; sync")
   const [after, diskAfter] = [await lab.call<Numbers>("counters"), await lab.call<Numbers>("disk")]
   const [waits, pagesIn] = [after.suspends! - counters.suspends!, diskAfter.pagesIn! - disk.pagesIn!]
   const isRight = got.out === "right\n" && pagesIn > 0 && (wait === "park" || waits >= MIB)
