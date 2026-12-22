@@ -30,10 +30,11 @@ export function loseDisk(w: Int32Array, at: Layout, disk: number): void {
 }
 
 /**
- * It died holding the lock. For files it keeps no undo log, because it only ever makes one word of a file's map
- * visible at a time. So nothing needs to be put back, but readers must not wait for the end of that change.
+ * It died holding the lock. It keeps no undo log for files and names, because every step it makes there leaves something
+ * that can be read. So nothing needs to be put back, but readers must not wait for the end of that change.
  */
 function openToReaders(w: Int32Array, at: Layout): void {
+  for (const seq of [Head.NAMES, Head.MOVED]) if ((w[seq]! & 1) !== 0) Atomics.store(w, seq, w[seq]! + 1)
   for (let ino = ROOT_INO; ino < w[Head.INODE_HIGH]!; ino++) {
     const seq = at.inode + ino * I.WORDS + I.SEQ
     if ((w[seq]! & 1) !== 0) Atomics.store(w, seq, w[seq]! + 1)

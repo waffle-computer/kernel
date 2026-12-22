@@ -3,7 +3,7 @@ import { freePage, type Locked } from "./changes.ts"
 import { checksum } from "./checksum.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import type { Index } from "./index.ts"
-import { COLD_MAP, DIRECT_PAGES, Head, InodeField as I, type Layout, MapPage, NO_CUT, PAGE, PAGE_WORDS, PageField as P } from "./layout.ts"
+import { COLD_MAP, DIRECT_PAGES, fileAt, Head, InodeField as I, type Layout, MapPage, NO_CUT, PAGE, PAGE_WORDS, PageField as P } from "./layout.ts"
 
 /** Consecutive pages that one load brings in, at most. */
 const LOAD_AHEAD = 64
@@ -129,8 +129,9 @@ export class PageCache {
   private readMap(ino: number, map: number): boolean {
     try {
       this.entries.fill(0)
-      if (map === MapPage.MAPS) this.index.stretches(ino, (first, last) => this.markMaps(first, last))
-      else this.index.places(ino, firstOf(map), this.entries)
+      const file = fileAt(this.w, this.at, ino)
+      if (map === MapPage.MAPS) this.index.stretches(file, (first, last) => this.markMaps(first, last))
+      else this.index.places(file, firstOf(map), this.entries)
       return true
     } catch (error) {
       if (error instanceof HandleLost) throw error
@@ -163,7 +164,7 @@ export class PageCache {
   /** False when the disk does not have what was written there. */
   private readBlocks(ino: number, first: number, block: number, count: number): boolean {
     try {
-      this.index.sums(ino, first, count, this.sums)
+      this.index.sums(fileAt(this.w, this.at, ino), first, count, this.sums)
       this.file.read(this.incoming.subarray(0, count * PAGE), { at: block * PAGE })
     } catch (error) {
       if (error instanceof HandleLost) throw error
@@ -240,7 +241,7 @@ function coldMapFor(w: Int32Array, at: Layout, r: number, index: number): number
   const map = mapFor(index)
   return map !== MapPage.FIRST && w[r + I.DOUBLE] === COLD_MAP ? MapPage.MAPS : map
 }
-/** For a mount: note in a file's inode that there are maps for its pages up to `last`, without making them. */
+/** Note in a file's inode that there can be maps for its pages up to `last`, without making them. */
 export function markCold(w: Int32Array, r: number, last: number): void {
   if (last >= DIRECT_PAGES) w[r + I.INDIRECT] = COLD_MAP
   if (last >= DIRECT_PAGES + PAGE_WORDS) w[r + I.DOUBLE] = COLD_MAP

@@ -55,6 +55,8 @@ export enum Head {
   PAGE_AT = 47,
   /** How many pages there are. */
   PAGES = 25,
+  /** The number that the next new file gets, unless it takes the row of one that was deleted, with its number. */
+  NEXT_FILE = 26,
   /**
    * Odd while a name goes away or moves, or who may search a directory changes. As long as it stays the same, a path
    * that led somewhere still leads there for the same user. New names leave it alone. In a cache line of its own.
@@ -73,6 +75,8 @@ export enum Head {
 
 export enum LoadField { STATE = 0, INODE = 1, FIRST = 2, COUNT = 3, ERRNO = 4, WORDS = 8 }
 export enum LoadState { NONE = 0, ASKED = 1, DONE = 2 }
+/** In place of the first page: what is needed are the names of this directory. */
+export const LOAD_NAMES = -1
 
 /** What a disk Worker is asked to do with the volume's file. */
 export enum DiskHold { KEEP = 0, LET_GO = 1 }
@@ -102,17 +106,31 @@ export enum InodeField {
   SEQ = 12, OPENS = 13, FIRST = 14, LAST = 15, COOKIE = 16, PARENT = 17, COUNT = 18,
   /** `PARENT` is only for directories. For anything else the word is a device number, or a system image's program plus one. */
   AUX = 17,
+  /** Of a directory, how many names it has. Of anything else, how many of its names are in memory. */
+  NAMED = 18,
   /** Next dirty inode, `END`, or 0 when clean. */
   DIRTY = 19,
   /** Shared holders, or -1 for one exclusive holder. */
   FLOCK = 20,
-  /** The disk has a record of it. */
-  SAVED = 21,
+  /**
+   * Its number on disk, which is also the one that programs see, and `ON_DISK`. Which row a file has can change while
+   * nobody uses it. A free row keeps the number of a file that was deleted, for the next one.
+   */
+  FILE = 21,
   /** Pages, and map pages. A symbolic link has its first slot in `DIRECT` instead, and nothing else. */
   DIRECT = 22, INDIRECT = 29, DOUBLE = 30,
+  /** Of a directory: 1 when it has names and none of them is in memory. Then nobody can say that a name does not exist. */
+  ABSENT = 22,
+  /** Of a directory that was removed: the number of the one it was in. */
+  ABOVE = 23,
   /** Fewest pages the file had since the last commit: older pages past it must not come back. */
   CUT = 31, WORDS = 32,
 }
+/** In `InodeField.FILE`: the disk has a record of it. */
+export const ON_DISK = 1 << 31
+export const LAST_FILE = 0x7ffffffe
+/** The number of the file that has this row. */
+export const fileAt = (w: Int32Array, at: Layout, row: number): number => w[at.inode + row * InodeField.WORDS + InodeField.FILE]! & ~ON_DISK
 export const DIRECT_PAGES = 7
 /** In place of a map page's number: it is not in memory, and the disk Worker can make it again. */
 export const COLD_MAP = -1

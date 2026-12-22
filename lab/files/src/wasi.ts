@@ -89,7 +89,7 @@ export class Host {
     this.cwd = toBinary(options.cwd)
     const errno = this.store.stat(ROOT_INO, this.cwd, true, this.stat)
     if (errno !== 0) throw new Error(`cwd ${options.cwd}: errno ${errno}`)
-    this.cwdIno = this.stat.ino
+    this.cwdIno = this.stat.row
     this.cwdFd = { kind: "dir", handle: -1, ino: this.cwdIno, position: 0, append: false, out: undefined }
     this.args = options.args.map((a) => encoder.encode(`${a}\0`))
     this.env = (options.env ?? ["PATH=/usr/bin:/bin", "HOME=/home/user", "LC_ALL=C"]).map((a) => encoder.encode(`${a}\0`))
@@ -174,7 +174,7 @@ export class Host {
     if (handle < 0) return -handle
     this.store.fstat(handle, this.stat)
     return this.give(out, {
-      kind: this.stat.type === FileType.DIR ? "dir" : "file", handle, ino: this.stat.ino,
+      kind: this.stat.type === FileType.DIR ? "dir" : "file", handle, ino: this.stat.row,
       position: 0, append: (flags & OpenFlag.APPEND) !== 0, out: undefined,
     })
   }

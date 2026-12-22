@@ -1,5 +1,5 @@
 import { FileType } from "../store.ts"
-import { DentryField as D, INLINE_NAME_WORDS, InodeField as I, type Layout, NAME_LENGTH, OVERFLOW_WORDS, OverflowField as O } from "./layout.ts"
+import { DentryField as D, fileAt, INLINE_NAME_WORDS, InodeField as I, type Layout, NAME_LENGTH, NO_CUT, ON_DISK, OVERFLOW_WORDS, OverflowField as O } from "./layout.ts"
 
 /**
  * What the log says. Every record is a final state, not a step. Words follow the kind. The names of files are numbers,
@@ -108,14 +108,39 @@ export function putInode(out: Words, w: Int32Array, f: Float64Array, at: Layout,
   // The same word in memory.
   const isDirectory = w[r + I.MODE]! >>> TYPE_SHIFT === FileType.DIR
   inode[Saved.DEVICE] = isDirectory ? 0 : w[r + I.AUX]!
-  inode[Saved.PARENT] = isDirectory ? w[r + I.PARENT]! : 0
+  // One that was removed has none any more.
+  inode[Saved.PARENT] = isDirectory && w[r + I.NLINK] !== 0 ? fileAt(w, at, w[r + I.PARENT]!) : 0
   inode[Saved.COOKIE] = w[r + I.COOKIE]!
-  inode[Saved.COUNT] = w[r + I.COUNT]!
+  inode[Saved.COUNT] = isDirectory ? w[r + I.COUNT]! : 0
   let count: number = Saved.WORDS
   while (inode[count - 1] === 0) count--
   const to = out.room(INODE_HEAD + count)
-  out.words.set([Record.INODE, ino, cut, count], to)
+  out.words.set([Record.INODE, fileAt(w, at, ino), cut, count], to)
   out.words.set(inode.subarray(0, count), to + INODE_HEAD)
+}
+
+/**
+ * The way back: a row at `r` of `m`, which `f` shows as doubles, for a file whose inode the tree has. What depends on
+ * other rows is still missing: where a directory is, and how many names of a file are in memory.
+ */
+export function takeInode(words: Int32Array, from: number, length: number, m: Int32Array, f: Float64Array, r: number, file: number): void {
+  inode.fill(0)
+  for (let i = 0; i < length; i++) inode[i] = words[from + i]!
+  const isDirectory = inode[Saved.MODE]! >>> TYPE_SHIFT === FileType.DIR
+  m[r + I.MODE] = inode[Saved.MODE]!
+  m[r + I.UID] = inode[Saved.UID]!
+  m[r + I.GID] = inode[Saved.GID]!
+  m[r + I.NLINK] = inode[Saved.NLINK]!
+  f[(r + I.SIZE) >> 1] = inode[Saved.SIZE_HIGH]! * HIGH + (inode[Saved.SIZE]! >>> 0)
+  f[(r + I.ATIME) >> 1] = timeAt(inode, Saved.ATIME)
+  f[(r + I.MTIME) >> 1] = timeAt(inode, Saved.MTIME)
+  f[(r + I.CTIME) >> 1] = timeAt(inode, Saved.CTIME)
+  m[r + I.COOKIE] = inode[Saved.COOKIE]!
+  m[r + I.AUX] = inode[Saved.DEVICE]!
+  m[r + I.COUNT] = inode[Saved.COUNT]!
+  m[r + I.ABSENT] = isDirectory && inode[Saved.COUNT]! > 0 ? 1 : 0
+  m[r + I.FILE] = file | ON_DISK
+  m[r + I.CUT] = NO_CUT
 }
 
 export function putEntry(out: Words, w: Int32Array, at: Layout, d: number): void {
@@ -126,7 +151,7 @@ export function putEntry(out: Words, w: Int32Array, at: Layout, d: number): void
   const type = w[at.inode + child * I.WORDS + I.MODE]! >>> 16
   const to = out.room(ENTRY_HEAD + SavedName.NAME + count)
   const m = out.words
-  m.set([Record.ENTRY, w[r + D.PARENT]!, w[r + D.COOKIE]!, SavedName.NAME + count, child, (type << TYPE_SHIFT) | length], to)
+  m.set([Record.ENTRY, fileAt(w, at, w[r + D.PARENT]!), w[r + D.COOKIE]!, SavedName.NAME + count, fileAt(w, at, child), (type << TYPE_SHIFT) | length], to)
   const name = to + ENTRY_HEAD + SavedName.NAME
   if (count <= INLINE_NAME_WORDS) {
     for (let i = 0; i < count; i++) m[name + i] = w[r + D.NAME + i]!
@@ -140,7 +165,7 @@ export function putText(out: Words, w: Int32Array, f: Float64Array, at: Layout, 
   const r = at.inode + ino * I.WORDS
   const count = Math.ceil(f[(r + I.SIZE) >> 1]! / 4)
   const to = out.room(TEXT_HEAD + count)
-  out.words.set([Record.TEXT, ino, count], to)
+  out.words.set([Record.TEXT, fileAt(w, at, ino), count], to)
   copySlots(w, at, w[r + I.DIRECT]!, out.words, to + TEXT_HEAD, count)
 }
 function copySlots(w: Int32Array, at: Layout, first: number, out: Int32Array, to: number, count: number): void {
@@ -155,17 +180,17 @@ function copySlots(w: Int32Array, at: Layout, first: number, out: Int32Array, to
 /** Pages of one file that lie next to each other on disk too, as one record. */
 export class PlacedRun {
   private at = -1
-  private ino = 0
+  private file = 0
   private index = 0
   private block = 0
   private count = 0
   constructor(private readonly out: Words) {}
-  add(ino: number, index: number, block: number, sum: number): void {
-    const follows = this.at >= 0 && ino === this.ino && index === this.index + this.count && block === this.block + this.count
+  add(file: number, index: number, block: number, sum: number): void {
+    const follows = this.at >= 0 && file === this.file && index === this.index + this.count && block === this.block + this.count
     if (!follows) {
       this.at = this.out.room(PLACED_HEAD)
-      this.out.words.set([Record.PLACED, ino, index, 0, block], this.at)
-      Object.assign(this, { ino, index, block, count: 0 })
+      this.out.words.set([Record.PLACED, file, index, 0, block], this.at)
+      Object.assign(this, { file, index, block, count: 0 })
     }
     const at = this.out.room(1)
     this.out.words[at] = sum

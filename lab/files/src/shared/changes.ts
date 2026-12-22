@@ -1,9 +1,14 @@
 import { FileType } from "../store.ts"
-import { DentryField as D, DentryFlag, END, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, NAME_LENGTH, NO_CUT, OverflowField as O, PageField as P, PageState } from "./layout.ts"
+import { DentryField as D, DentryFlag, END, fileAt, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, NAME_LENGTH, NO_CUT, ON_DISK, OverflowField as O, PageField as P, PageState } from "./layout.ts"
 import { putEntry, putInode, putText, Record, Words } from "./records.ts"
 
 /** A changed page that has to be copied to disk. */
-export interface Copy { readonly page: number; readonly ino: number; readonly index: number }
+export interface Copy { readonly page: number; readonly file: number; readonly index: number }
+/** Whoever has to know which inodes are saved. Called with the lock held. */
+export interface Witness {
+  saved(row: number): void
+  dropped(file: number): void
+}
 export type Locked = <T>(work: () => T) => T
 
 /** Put a page back on the free list. With the lock held. */
@@ -13,6 +18,14 @@ export function freePage(w: Int32Array, r: number, page: number): void {
   w[r + P.NEXT] = w[Head.PAGE_FREE]!
   w[Head.PAGE_FREE] = page
   w[Head.PAGES_LEFT]!++
+}
+
+/** Put a slot of the names' table back on its free list. With the lock held. */
+export function freeSlot(w: Int32Array, at: Layout, slot: number): void {
+  const r = at.dentry + slot * D.WORDS
+  Atomics.store(w, r + D.PARENT, 0)
+  Atomics.store(w, r + D.NEXT, w[Head.DENTRY_FREE]!)
+  w[Head.DENTRY_FREE] = slot
 }
 
 /**
@@ -26,6 +39,7 @@ export class Changes {
     private readonly w: Int32Array,
     private readonly at: Layout,
     private readonly locked: Locked,
+    private readonly witness: Witness,
   ) {
     this.f = new Float64Array(w.buffer, w.byteOffset)
   }
@@ -67,12 +81,15 @@ export class Changes {
   private keepInode(ino: number, r: number): void {
     putInode(this.made, this.w, this.f, this.at, ino, this.w[r + I.CUT]!)
     if (this.w[r + I.MODE]! >>> 16 === FileType.LINK) putText(this.named, this.w, this.f, this.at, ino)
-    this.w[r + I.SAVED] = 1
+    this.w[r + I.FILE]! |= ON_DISK
+    this.witness.saved(ino)
   }
   private dropInode(ino: number, r: number): void {
     const w = this.w
-    if (w[r + I.SAVED] === 1) this.removed.push(Record.DROP, ino)
-    w[r + I.SAVED] = 0
+    const file = fileAt(w, this.at, ino)
+    if ((w[r + I.FILE]! & ON_DISK) !== 0) this.removed.push(Record.DROP, file)
+    w[r + I.FILE] = file
+    this.witness.dropped(file)
     w[r + I.DIRTY] = w[Head.INODE_FREE]!
     w[Head.INODE_FREE] = ino
   }
@@ -89,7 +106,7 @@ export class Changes {
         putEntry(this.named, w, this.at, d)
         w[r + D.LENGTH] = flags | DentryFlag.SAVED
       } else {
-        if ((flags & DentryFlag.SAVED) !== 0) this.removed.push(Record.UNENTRY, w[r + D.PARENT]!, w[r + D.COOKIE]!)
+        if ((flags & DentryFlag.SAVED) !== 0) this.removed.push(Record.UNENTRY, fileAt(w, this.at, w[r + D.PARENT]!), w[r + D.COOKIE]!)
         this.freeDentry(d, r)
       }
       d = next
@@ -102,17 +119,10 @@ export class Changes {
     const long = (w[r + D.LENGTH]! & NAME_LENGTH) > INLINE_NAME_WORDS * 4
     for (let slot = long ? w[r + D.NAME]! : 0; slot !== 0; ) {
       const next = w[this.at.dentry + slot * D.WORDS + O.NEXT]!
-      this.freeSlot(slot)
+      freeSlot(w, this.at, slot)
       slot = next
     }
-    this.freeSlot(d)
-  }
-
-  private freeSlot(d: number): void {
-    const w = this.w
-    Atomics.store(w, this.at.dentry + d * D.WORDS + D.PARENT, 0)
-    Atomics.store(w, this.at.dentry + d * D.WORDS + D.NEXT, w[Head.DENTRY_FREE]!)
-    w[Head.DENTRY_FREE] = d
+    freeSlot(w, this.at, d)
   }
 
   private takePages(): Copy[] {
@@ -125,7 +135,7 @@ export class Changes {
       if ((w[r + P.STATE]! & PageState.DROPPED) !== 0) freePage(w, r, page)
       else {
         w[r + P.STATE] = PageState.FROZEN
-        copies.push({ page, ino: w[r + P.INODE]!, index: w[r + P.INDEX]! })
+        copies.push({ page, file: fileAt(w, this.at, w[r + P.INODE]!), index: w[r + P.INDEX]! })
       }
       page = next
     }

@@ -130,7 +130,7 @@ test("a handle that ends at any call is opened again, and every answered sync is
 })
 
 test("a handle that ends again and again does not stop the volume", async () => {
-  for (const every of [23, 31, 47]) {
+  for (const every of [23, 29, 31]) {
     const file = new EndingFile(new MemoryFile(), (call) => call % every === 0)
     expect(await run(file, busy(file.memory), 1 << 14)).toBe(FINISHED)
     expect(file.reopened).toBeGreaterThan(1)

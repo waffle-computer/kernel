@@ -4,7 +4,7 @@
  */
 export const Errno = {
   ACCES: 2, AGAIN: 6, BADF: 8, BUSY: 10, EXIST: 20, FBIG: 22, INVAL: 28, IO: 29, ISDIR: 31, LOOP: 32, NAMETOOLONG: 37, NFILE: 41, NOENT: 44,
-  NOSPC: 51, NOSYS: 52, NOTDIR: 54, NOTEMPTY: 55, NOTSUP: 58, PERM: 63,
+  NOMEM: 48, NOSPC: 51, NOSYS: 52, NOTDIR: 54, NOTEMPTY: 55, NOTSUP: 58, PERM: 63,
 } as const
 
 /** WASI preview 1 file types. */
@@ -17,7 +17,10 @@ export const OpenFlag = {
 export const LockKind = { SHARED: 1, EXCLUSIVE: 2, UNLOCK: 8 } as const
 
 export interface Stat {
+  /** The file's number, for programs. */
   ino: number
+  /** Where the store has it now. Calls take this for a directory to start at, as long as it is open or known to stay. */
+  row: number
   type: number
   mode: number
   uid: number
@@ -32,7 +35,7 @@ export interface Stat {
   ctime: number
 }
 
-export const newStat = (): Stat => ({ ino: 0, type: 0, mode: 0, uid: 0, gid: 0, aux: 0, nlink: 0, size: 0, atime: 0, mtime: 0, ctime: 0 })
+export const newStat = (): Stat => ({ ino: 0, row: 0, type: 0, mode: 0, uid: 0, gid: 0, aux: 0, nlink: 0, size: 0, atime: 0, mtime: 0, ctime: 0 })
 
 /** Receives directory entries. Returns false when it is full: that entry is offered again. */
 export type DirSink = (name: string, ino: number, type: number, cookie: number) => boolean
@@ -50,6 +53,7 @@ export interface Store {
   truncate(handle: number, size: number): number
   stat(dir: number, path: string, follow: boolean, out: Stat): number
   fstat(handle: number, out: Stat): number
+  /** `Stat.row` of an open file, or -errno. */
   inoOf(handle: number): number
   readdir(handle: number, cookie: number, sink: DirSink): number
   mkdir(dir: number, path: string, mode: number): number

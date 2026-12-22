@@ -448,7 +448,7 @@ export class TreeStore implements Store {
 }
 
 function fill(node: Node, out: Stat): number {
-  out.ino = node.ino
+  out.ino = out.row = node.ino
   out.type = node.type
   out.mode = node.mode
   out.uid = node.uid
