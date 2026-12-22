@@ -1,3 +1,4 @@
+import { connectServedIdentity } from "./fixtures/served-test-identity.js"
 import {
   observationModule,
   awaitObservationBarrier,
@@ -6,10 +7,7 @@ import { afterEach, expect, test } from "bun:test"
 import { BrowserProcessBroker } from "../browser/process-broker.ts"
 import type { RuntimeWorkerRequest } from "../browser/worker.ts"
 import { DescriptorTable } from "../core/descriptors.ts"
-import {
-  connectTestVfsPair as connectFilesystemIdentity,
-  createTestVfsIdentity as createFilesystemIdentity,
-} from "./vfs-test-fs.js"
+import { createTestVfsIdentity as createFilesystemIdentity } from "./vfs-test-fs.js"
 import {
   revokeVfsIdentity as revokeFilesystem,
   reapVfsIdentity as reapFilesystem,
@@ -127,10 +125,8 @@ for (const mode of [
         errors.push(String(error))
       },
       filesystem: spawnableFilesystem({
-        connect(identity) {
-          const connection = connectFilesystemIdentity(identity)
-          ports.push(connection.client.port, connection.server.port)
-          return connection.client
+        connect(identity, park) {
+          return connectServedIdentity(identity, park, ports)
         },
         revoke: revokeFilesystem,
         reap: reapFilesystem,

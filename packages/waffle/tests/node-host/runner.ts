@@ -9,7 +9,7 @@ import { parseArgs } from "node:util"
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads"
 import { createRuntime, type Runtime, type RuntimeOptions } from "@waffle-os/runtime"
 import { NodeWorker, nodeWorkers, type NodeWorkers } from "@waffle-os/runtime/adapter/node"
-import { runBootClockCases } from "../fixtures/boot-clock-e2e.js"
+import { BOOT_CLOCK_START, runBootClockCases } from "../fixtures/boot-clock-e2e.js"
 import { processGroupFailures, runProcessGroupScenarios } from "../fixtures/process-groups-e2e.js"
 import { runTtyScenarios, ttyFailures } from "../fixtures/tty-e2e.js"
 import { hostMount, runHostFixture, hostFixtureName } from "./host-directory.js"
@@ -289,10 +289,14 @@ async function tty(guests: Guests): Promise<string[]> {
 
 /** Guests on separate Node threads read one boot clock, as `/proc` does. */
 async function bootClock(guests: Guests): Promise<string[]> {
-  const runtime = await guestRuntime(workers(), guests)
+  const host = workers()
+  const runtime = await guestRuntime(host, guests)
   const bootedAt = performance.now()
   try {
-    const report = await runBootClockCases(runtime, bootedAt)
+    const report = await runBootClockCases(runtime, bootedAt, {
+      bytes: guests[BOOT_CLOCK_START]!,
+      preview1: host.preview1,
+    })
     if (report.violations.length === 0) return []
     return report.violations.concat(JSON.stringify({ probe: report.probe, relay: report.relay }))
   } finally {

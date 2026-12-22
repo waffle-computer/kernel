@@ -44,7 +44,7 @@ import {
 } from "../browser/process-broker/process-owner.js"
 import { createSpawnedVfsIdentity, type VfsIdentity } from "../vfs/runtime-bridge.js"
 import type { CallerContext } from "../vfs/types.js"
-import { connectTestIdentity } from "./fixtures/vfs-test-identity.js"
+import { connectServedIdentity } from "./fixtures/served-test-identity.js"
 import { noRootRecord } from "./fixtures/unused-process-filesystem.js"
 import { publishHostSpawn } from "../proc/owner/host-spawn.js"
 
@@ -76,10 +76,8 @@ export const noDescriptors: WorkerDescriptorCodec = {
  */
 export function portedFilesystem(ports: MessagePort[]) {
   return spawnableFilesystem({
-    connect(identity: VfsIdentity) {
-      const pair = connectTestIdentity(identity)
-      ports.push(pair.client.port, pair.server.port)
-      return pair.client
+    connect(identity: VfsIdentity, park?: { readonly sab: SharedArrayBuffer }) {
+      return connectServedIdentity(identity, park, ports)
     },
     revoke() {},
     reap() {},
