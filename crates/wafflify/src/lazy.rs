@@ -994,7 +994,7 @@ fn strip_normal_body(
     reader.finish()?;
 
     // Pass 1: interrupt checkpoint stripping.
-    let no_interrupt = strip_interrupt_checkpoints(&raw_ops, map)?;
+    let no_interrupt = strip_interrupt_checkpoints(raw_ops, map)?;
 
     // Pass 2: capture stripping + authoritative site / saved-local decoding.
     let (after_capture, decoded_saved) = if entry.compact {
@@ -1009,7 +1009,7 @@ fn strip_normal_body(
     };
 
     // Pass 3: spill-temp palindrome stripping + zero synthetic local verification.
-    let clean_ops = strip_spill_palindromes(&after_capture, entry.orig_local_count)?;
+    let clean_ops = strip_spill_palindromes(after_capture, entry.orig_local_count)?;
 
     let mut site_op_indices = Vec::with_capacity(entry.site_count as usize);
     let mut func = Function::new(truncated_locals);
@@ -1064,11 +1064,11 @@ fn truncate_declared_locals(
 
 /// Pass 1: strips entry and loop interrupt checkpoints using exact structural operator matching.
 fn strip_interrupt_checkpoints<'a>(
-    ops: &[Operator<'a>],
+    mut ops: Vec<Operator<'a>>,
     map: &RewindMap,
 ) -> Result<Vec<Operator<'a>>, LazyError> {
     if map.profile == MapProfile::Uninstrumented {
-        return Ok(ops.to_vec());
+        return Ok(ops);
     }
     let countdown = map
         .countdown_global
@@ -1079,13 +1079,14 @@ fn strip_interrupt_checkpoints<'a>(
     let interval = map.interval as i32;
 
     let mut pos = match map.policy {
-        MapPolicy::Entry => consume_host_check(ops, 0, fatal)?,
-        MapPolicy::Countdown => consume_countdown_checkpoint(ops, 0, countdown, fatal, interval)?,
+        MapPolicy::Entry => consume_host_check(&ops, 0, fatal)?,
+        MapPolicy::Countdown => consume_countdown_checkpoint(&ops, 0, countdown, fatal, interval)?,
     };
 
     let mut out = Vec::with_capacity(ops.len());
     while pos < ops.len() {
-        let op = ops[pos].clone();
+        // Every later read is past `pos`.
+        let op = core::mem::replace(&mut ops[pos], Operator::Nop);
         pos += 1;
         let is_loop = matches!(op, Operator::Loop { .. });
         if is_forbidden_interrupt_op(&op, countdown, fatal) {
@@ -1095,7 +1096,7 @@ fn strip_interrupt_checkpoints<'a>(
         }
         out.push(op);
         if is_loop {
-            pos = consume_countdown_checkpoint(ops, pos, countdown, fatal, interval)?;
+            pos = consume_countdown_checkpoint(&ops, pos, countdown, fatal, interval)?;
         }
     }
     Ok(out)
@@ -1502,7 +1503,7 @@ fn unwrap_catch(catch: Catch, inner_depth: u32) -> Result<EncCatch, LazyError> {
 /// `LocalSet(t_1)..LocalSet(t_m), LocalTee(t_0), LocalGet(t_m)..LocalGet(t_1)` where every
 /// `t_i >= orig_local_count`, and verifies no synthetic local references remain.
 fn strip_spill_palindromes<'a>(
-    ops: &[(Instruction<'a>, bool)],
+    ops: Vec<(Instruction<'a>, bool)>,
     orig_local_count: u32,
 ) -> Result<Vec<(Instruction<'a>, bool)>, LazyError> {
     let mut remove = vec![false; ops.len()];
@@ -1558,8 +1559,8 @@ fn strip_spill_palindromes<'a>(
     }
 
     let mut clean = Vec::with_capacity(ops.len());
-    for (index, item) in ops.iter().enumerate() {
-        if remove[index] {
+    for (item, removed) in ops.into_iter().zip(remove) {
+        if removed {
             continue;
         }
         if let Instruction::LocalGet(l) | Instruction::LocalSet(l) | Instruction::LocalTee(l) =
@@ -1570,7 +1571,7 @@ fn strip_spill_palindromes<'a>(
                 "synthetic local {l} (>= {orig_local_count}) survived stripping"
             )));
         }
-        clean.push(item.clone());
+        clean.push(item);
     }
     Ok(clean)
 }
