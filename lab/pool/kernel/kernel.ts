@@ -49,6 +49,9 @@ const LOCK_SPINS = 200
 const LOW_BITS = 32
 const FIRST_PID = 2
 const ALL_FDS = MAX_FDS
+/** Block tags: 0 is free, then one per process, one per pipe, one per Worker that may still write. */
+const PIPE_TAG = MAX_PROCS + 1
+const QUARANTINE_TAG = PIPE_TAG + MAX_PIPES
 const NONBLOCK = 4
 const lowest = (mask: number) => 31 - Math.clz32(mask & -mask)
 
@@ -315,7 +318,8 @@ export class Kernel {
     }
     const row = WORKER_BASE + worker * W.WORDS
     this.set(row + W.State, WorkerState.Dead)
-    this.endWorkerProcesses(worker)
+    this.endWorkerProcesses(worker, 0)
+    this.retag(QUARANTINE_TAG + worker, 0)
     words[G.Deaths]!++
     if (heldLock) words[G.LocksRecovered]!++
     if (undone) words[G.UpdatesUndone]!++
@@ -328,7 +332,8 @@ export class Kernel {
   /**
    * Stops `worker` from ever changing the tables again, before anyone calls terminate(). The caller
    * holds the lock, so the Worker is not inside an update now, and it checks the mark after every
-   * lock it takes. Nobody has to wait for the browser to stop it.
+   * lock it takes. Nobody has to wait for the browser to stop it. It may still be filling blocks it
+   * reserved, which happens without the lock, so those stay out of use until `recover`.
    */
   condemn(worker: number): void {
     this.take()
@@ -343,16 +348,18 @@ export class Kernel {
   private condemnLocked(worker: number): void {
     this.set(WORKER_BASE + worker * W.WORDS + W.Condemned, 1)
     this.set(WORKER_BASE + worker * W.WORDS + W.State, WorkerState.Dead)
-    this.endWorkerProcesses(worker)
+    this.endWorkerProcesses(worker, QUARANTINE_TAG + worker)
     this.commit()
     this.wakeEveryone()
   }
 
-  private endWorkerProcesses(worker: number): void {
+  private endWorkerProcesses(worker: number, blockTag: number): void {
     const { words } = this
     for (let slot = 0; slot < MAX_PROCS; slot++) {
       const row = PROC_BASE + slot * P.WORDS
       if (words[row + P.State] !== ProcState.Running || words[row + P.Worker] !== worker) continue
+      this.retag(slot + 1, blockTag)
+      this.savepoint()
       this.endLocked(slot, signaled(Signal.KILL))
       this.savepoint()
     }
@@ -624,11 +631,9 @@ export class Kernel {
       this.closeLocked(slot, fd)
       this.savepoint()
     }
-    if (words[row + P.Job] !== Job.None) {
-      this.free(words[row + P.JobBlock]!, Math.ceil(words[row + P.JobBytes]! / BLOCK_BYTES))
-      this.set(row + P.Job, Job.None)
-    }
-    this.freeStray(slot)
+    this.set(row + P.Job, Job.None)
+    // Blocks for a job, or reserved for one that was never handed over.
+    this.retag(slot + 1, 0)
     this.savepoint()
     this.set(row + P.Status, status)
     for (let other = 0; other < MAX_PROCS; other++) {
@@ -652,11 +657,9 @@ export class Kernel {
     this.wakes.push(parentRow + P.Wake)
   }
 
-  /** Blocks a process reserved but never handed over, because its Worker died in between. */
-  private freeStray(slot: number): void {
+  private retag(from: number, to: number): void {
     const { words } = this
-    for (let block = 0; block < MAX_BLOCKS; block++)
-      if (words[BLOCK_BASE + block] === slot + 1) this.set(BLOCK_BASE + block, 0)
+    for (let block = 0; block < MAX_BLOCKS; block++) if (words[BLOCK_BASE + block] === from) this.set(BLOCK_BASE + block, to)
   }
 
   /** Collects a child: writes [pid, status] into `out`, or zeros when there is none yet. */
@@ -989,7 +992,7 @@ export class Kernel {
       for (let pipe = 0; pipe < MAX_PIPES; pipe++) {
         const row = PIPE_BASE + pipe * I.WORDS
         if (words[row + I.State]) continue
-        const block = this.allocate(this.pipeBlocks, MAX_PROCS + 1 + pipe)
+        const block = this.allocate(this.pipeBlocks, PIPE_TAG + pipe)
         if (block === NONE) return -Errno.MFILE
         words.fill(0, row + 1, row + I.WORDS)
         words[row + I.Block] = block
@@ -1170,12 +1173,16 @@ export class Kernel {
         continue
       }
       const block = words[row + I.Block]!
-      owned.fill(MAX_PROCS + 1 + pipe, block, block + words[row + I.Bytes]! / BLOCK_BYTES)
+      owned.fill(PIPE_TAG + pipe, block, block + words[row + I.Bytes]! / BLOCK_BYTES)
       if (words[row + I.Readers] !== readers[pipe] || words[row + I.Writers] !== writers[pipe])
         wrong.push(`pipe ${pipe}: ${words[row + I.Readers]}/${words[row + I.Writers]} noted, ${readers[pipe]}/${writers[pipe]} held`)
     }
     for (let block = 0; block < MAX_BLOCKS; block++) {
       const tag = words[BLOCK_BASE + block]!
+      if (tag >= QUARANTINE_TAG) {
+        if (words[WORKER_BASE + (tag - QUARANTINE_TAG) * W.WORDS + W.State] !== WorkerState.Dead) wrong.push(`block ${block} kept for a live Worker`)
+        continue
+      }
       if (tag > 0 && tag <= MAX_PROCS) {
         if (!live(tag - 1)) wrong.push(`block ${block} belongs to a process that is gone`)
         continue

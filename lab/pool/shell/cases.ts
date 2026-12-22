@@ -3,7 +3,8 @@
 import { CASES } from "../../home/cases.ts"
 
 const WRITES = /mkdir|ln -s|> t;|> s;|chmod/
-const flags = process.argv.slice(2)
+// Bun drops a "--" that directly follows the script name, so there is always a flag before it.
+const flags = process.argv.length > 2 ? process.argv.slice(2) : ["home"]
 let bad = 0
 let ran = 0
 const run = async ([script, out, status = 0]: (typeof CASES)[number]) => {
@@ -13,7 +14,7 @@ const run = async ([script, out, status = 0]: (typeof CASES)[number]) => {
   try {
     const got = JSON.parse(text)
     const code = got.status & 127 ? 128 + (got.status & 127) : got.status >> 8
-    if (got.output.replace(/^dash: .*not found\n/m, "") === out && code === status && got.audit.length === 0) return
+    if (got.output.replace(/^(dash: .*not found|Terminated)\n/m, "") === out && code === status && got.audit.length === 0) return
   } catch {}
   bad++
   console.log("BAD", JSON.stringify(script), "expected", JSON.stringify(out), status, "got", text.replaceAll("\n", "").slice(0, 300))

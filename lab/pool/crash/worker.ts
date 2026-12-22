@@ -25,6 +25,20 @@ function random(seed: number): (below: number) => number {
   }
 }
 
+const COPY_BYTES = 70_000
+/** Fills blocks without the lock, as a fork does with its memory, and checks that nobody else wrote there. */
+function copyOut(kernel: Kernel, slot: number, slowly: boolean): void {
+  const block = kernel.reserve(slot, COPY_BYTES)
+  if (block < 0) return
+  const data = kernel.data(block, COPY_BYTES)
+  const until = performance.now() + (slowly ? 4 : 0)
+  do data.fill(kernel.worker)
+  while (performance.now() < until)
+  const wrong = data.findIndex((byte) => byte !== kernel.worker)
+  if (wrong >= 0) throw new Error(`Worker ${data[wrong]} wrote into a block of Worker ${kernel.worker}`)
+  kernel.releaseBlocks(block, COPY_BYTES)
+}
+
 function churn({ shared, worker, progress, seed, linger }: CrashSetup): never {
   const kernel = new Kernel(shared, worker)
   const next = random(seed)
@@ -60,10 +74,7 @@ function churn({ shared, worker, progress, seed, linger }: CrashSetup): never {
     }
     if (action === 6 && file >= 0 && kernel.fileWord(file, 0) === 2) kernel.writePipe(slot, file, DATA, 0, next(5000) + 1)
     if (action === 7 && file >= 0 && kernel.fileWord(file, 0) === 1) kernel.readPipe(slot, file, target, 0, next(8192) + 1)
-    if (action === 8) {
-      const block = kernel.reserve(self, 70_000)
-      if (block >= 0) kernel.releaseBlocks(block, 70_000)
-    }
+    if (action === 8) copyOut(kernel, self, next(3) === 0)
     if (action === 9) kernel.prepareExec(slot)
     if (MAX_FDS < FEW_FDS) throw new Error("table too small")
     Atomics.add(done, worker, 1)
