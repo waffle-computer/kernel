@@ -3,8 +3,8 @@
 //! Recovers each requested lazy closure function's authoritative capture plan directly from
 //! `main.wasm`'s normal body + `wafflify.rewind_map` (never re-running `liveness::solve`), emits
 //! its rewind copy (preserving `SPLIT_COPIES_ABOVE` / `OUTLINE_ABOVE`), runs
-//! `interrupt::instrument_transformed` with `main`'s exact profile/policy/interval, and
-//! validates both uninstrumented and instrumented companion modules.
+//! `interrupt::instrument_companion` with `main`'s exact profile/policy/interval, and
+//! validates the finished companion in builds that check what they write.
 
 mod tracking;
 
@@ -588,20 +588,14 @@ pub fn synthesize_companion(
 
     let uninstrumented = module.finish();
     let mut final_bytes = match interrupt_opts {
-        // Builds that check what they write do so before and after instrumentation.
         Some(opts) => {
-            interrupt::instrument_transformed(&uninstrumented, &opts, &[], None)
+            interrupt::instrument_companion(&uninstrumented, &opts)
                 .map_err(|error| {
                     LazyError::new(format!("companion instrumentation failed: {error}"))
                 })?
                 .bytes
         }
-        None => {
-            check::written(&uninstrumented).map_err(|error| {
-                LazyError::new(format!("uninstrumented companion invalid: {error}"))
-            })?;
-            uninstrumented
-        }
+        None => uninstrumented,
     };
     if !scanned.func_names.0.is_empty() {
         let added_imports = match map.profile {
@@ -622,6 +616,8 @@ pub fn synthesize_companion(
             &outlined_sources,
         );
     }
+    check::written(&final_bytes)
+        .map_err(|error| LazyError::new(format!("companion invalid: {error}")))?;
 
     let (largest_body_bytes, cutoff_breaches) = measure_bodies(&final_bytes);
     Ok(SynthesizedCompanion {

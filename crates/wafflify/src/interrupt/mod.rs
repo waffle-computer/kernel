@@ -206,7 +206,7 @@ pub fn instrument(
             bytes.len()
         )));
     }
-    instrument_checked(bytes, options, hints, None, check::module)
+    checked(rewrite(bytes, options, hints, None, check::module)?)
 }
 
 /// [`instrument`] on a module this crate wrote, which is not held to the input limit: the
@@ -219,10 +219,28 @@ pub(crate) fn instrument_transformed(
     hints: &[FunctionHints],
     finalize: Option<&FinalizeMap<'_>>,
 ) -> Result<Instrumented, InterruptError> {
-    instrument_checked(bytes, options, hints, finalize, check::written)
+    checked(rewrite(bytes, options, hints, finalize, check::written)?)
 }
 
-fn instrument_checked(
+/// [`instrument`] on a companion, whose function names come last. The caller checks it once those
+/// are in.
+pub(crate) fn instrument_companion(
+    bytes: &[u8],
+    options: &InterruptOptions,
+) -> Result<Instrumented, InterruptError> {
+    rewrite(bytes, options, &[], None, check::written)
+}
+
+fn checked(instrumented: Instrumented) -> Result<Instrumented, InterruptError> {
+    check::written(&instrumented.bytes).map_err(|reason| {
+        InterruptError::new(alloc::format!(
+            "rewritten module failed validation: {reason}"
+        ))
+    })?;
+    Ok(instrumented)
+}
+
+fn rewrite(
     bytes: &[u8],
     options: &InterruptOptions,
     hints: &[FunctionHints],
@@ -238,11 +256,6 @@ fn instrument_checked(
         ))
     })?;
     let (output, mut stats, functions) = sections::rewrite(bytes, options, hints, finalize)?;
-    check::written(&output).map_err(|reason| {
-        InterruptError::new(alloc::format!(
-            "rewritten module failed validation: {reason}"
-        ))
-    })?;
     stats.input_bytes = bytes.len();
     stats.output_bytes = output.len();
     Ok(Instrumented {
