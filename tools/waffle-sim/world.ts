@@ -67,6 +67,13 @@ function errorCause(error: unknown): string {
   return error instanceof Error ? `${error.name}: ${error.message}` : String(error)
 }
 
+/** The functions the error came through. Their places in the bundle would only be noise. */
+function stackOf(error: unknown): string {
+  const stack = error instanceof Error ? (error.stack ?? "") : ""
+  const names = Array.from(stack.matchAll(/^\s*at (?:new )?([\w$.]+) \(/gm), ([, name]) => name!)
+  return names.length > 0 ? `, in ${names.join(" < ")}` : ""
+}
+
 /**
  * One simulated browser: its clock, its actors and everything that crosses between them. Every effect
  * is an event that this class runs to completion before it picks the next, so a run is a function
@@ -294,7 +301,7 @@ export class World implements ActorWorld {
       WorldProperty.NO_UNHANDLED_ERROR,
       false,
       `${actor.id}: ${errorCause(error)}`,
-      `during event ${this.turn?.event.id ?? "none"}`,
+      `during event ${this.turn?.event.id ?? "none"}${stackOf(error)}`,
     )
   }
 
