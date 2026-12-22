@@ -1,0 +1,93 @@
+import { expect, test } from "bun:test"
+import { check } from "../src/shared/check.ts"
+import { Head, layoutOf, PAGE } from "../src/shared/layout.ts"
+import { SharedStore } from "../src/shared/shared-store.ts"
+import { openVolume } from "../src/shared/volume.ts"
+import { OpenFlag, ROOT_INO } from "../src/store.ts"
+import { MemoryFile } from "./memory-file.ts"
+
+test("creating and replacing files goes on when freed inodes and names wait for a commit", () => {
+  const at = layoutOf({ inodes: 32, dentries: 64, handles: 16, pages: 64 })
+  const memory = new SharedArrayBuffer(at.bytes)
+  const disk = openVolume(memory, at, 9, [new MemoryFile(), new MemoryFile()])
+  const store = new SharedStore(memory, at, 1)
+  store.onSync = () => disk.commit()
+  for (let i = 0; i < 2000; i++) {
+    const h = store.open(ROOT_INO, "/new", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+    expect(h).toBeGreaterThan(0)
+    expect(store.write(h, new Uint8Array(100).fill(i), 0)).toBe(100)
+    expect(store.close(h)).toBe(0)
+    expect(store.rename(ROOT_INO, "/new", ROOT_INO, `/kept-${i % 3}`)).toBe(0)
+  }
+  expect(check(store)).toEqual([])
+  // Without a commit the table really is too small for this.
+  expect(disk.commits).toBeGreaterThan(10)
+})
+
+test("a full inode table is still an error when nothing waits for a commit", () => {
+  const at = layoutOf({ inodes: 32, dentries: 64, handles: 16, pages: 64 })
+  const memory = new SharedArrayBuffer(at.bytes)
+  SharedStore.format(memory, at, false)
+  const store = new SharedStore(memory, at, 1)
+  let made = 0
+  while (store.mkdir(ROOT_INO, `/d${made}`, 0o755) === 0) made++
+  expect(made).toBe(30)
+  expect(check(store)).toEqual([])
+})
+
+const PAGES = 64
+/** A volume with so few pages that files push each other out. A call that fetches without end fails. */
+function crowded(): { store: SharedStore; commits: () => number; write: (path: string, pages: number, value: number) => number } {
+  const at = layoutOf({ inodes: 32, dentries: 64, handles: 16, pages: PAGES })
+  const memory = new SharedArrayBuffer(at.bytes)
+  const disk = openVolume(memory, at, 9, [new MemoryFile(), new MemoryFile()])
+  const store = new SharedStore(memory, at, 1)
+  store.onSync = () => disk.commit()
+  let loads = 0
+  store.loader = {
+    load: (ino, first, count) => {
+      if (++loads > 1000) throw new Error(`still fetching page ${first}`)
+      return disk.load(ino, first, count)
+    },
+  }
+  const write = (path: string, pages: number, value: number): number => {
+    const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ, 0o644)
+    expect(store.write(h, new Uint8Array(pages * PAGE).fill(value), 0)).toBe(pages * PAGE)
+    return h
+  }
+  return { store, commits: () => disk.commits, write }
+}
+
+test("a read ends when unsaved pages leave too little room for all of it", () => {
+  const { store, commits, write } = crowded()
+  const big = write("/big", 40, 1)
+  store.sync()
+  write("/other", 20, 2)
+  store.sync()
+  write("/unsaved", 28, 3)
+  const before = commits()
+  const into = new Uint8Array(40 * PAGE + 1)
+  expect(store.read(big, into, 0)).toBe(40 * PAGE)
+  expect(into.subarray(0, 40 * PAGE).every((b) => b === 1)).toBe(true)
+  // It did not need a commit: the pages came one after another.
+  expect(commits()).toBe(before)
+  expect(check(store)).toEqual([])
+})
+
+test("a write across two pages on disk ends when there is room for only one of them", () => {
+  const { store, commits, write } = crowded()
+  const two = write("/two", 2, 1)
+  const filler = write("/filler", 60, 2)
+  store.sync()
+  // The first pages have left memory. Change the rest in place, then fill what is free, without a commit.
+  const before = commits()
+  const page = new Uint8Array(PAGE).fill(3)
+  for (let i = 59; i >= 0 && store.w[Head.PAGES_LEFT]! > 1; i--) expect(store.write(filler, page, i * PAGE)).toBe(PAGE)
+  expect(store.w[Head.PAGES_LEFT]).toBe(1)
+  expect(commits()).toBe(before)
+  expect(store.write(two, new Uint8Array(200).fill(4), PAGE - 100)).toBe(200)
+  const into = new Uint8Array(2 * PAGE)
+  expect(store.read(two, into, 0)).toBe(2 * PAGE)
+  expect(into.every((b, i) => b === (i >= PAGE - 100 && i < PAGE + 100 ? 4 : 1))).toBe(true)
+  expect(check(store)).toEqual([])
+})

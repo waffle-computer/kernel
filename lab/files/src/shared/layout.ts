@@ -1,0 +1,147 @@
+/**
+ * All file state in one fixed `SharedArrayBuffer`, addressed as 32-bit words:
+ * header | undo log | hash buckets | inodes | dentries | handles | page table | 4 KiB pages.
+ * Index 0 of every table is unused, so 0 means "none" in every link.
+ */
+export const PAGE = 4096
+export const PAGE_WORDS = PAGE / 4
+
+export const Head = {
+  LOCK: 1, WAITERS: 2,
+  /** Odd while names change. */
+  NAMES: 3,
+  /**
+   * Entries in the undo log. Above zero with the lock's owner gone, a change was cut short and is undone.
+   * Below zero, it was finished and readers may have seen it: only its sequence words are still to be closed.
+   */
+  UNDO: 4,
+  INODE_FREE: 5, INODE_HIGH: 6, DENTRY_FREE: 7, DENTRY_HIGH: 8, PAGE_FREE: 9, PAGE_HIGH: 10, PAGES_LEFT: 11,
+  HANDLE_FREE: 12, HANDLE_HIGH: 13,
+  DIRTY_INODES: 14, DIRTY_DENTRIES: 15, DIRTY_PAGES: 16, DIRTY_PAGE_COUNT: 17,
+  /** An unlinked file whose pages are being freed in steps. */
+  DYING: 18,
+  /** One when changes are tracked for the disk. */
+  DURABLE: 19,
+  /** A `DiskState`. */
+  DISK_IDLE: 20, DISK_WAKE: 21, SYNC_WANT: 22, SYNC_DONE: 23, SYNC_ERRNO: 24,
+  RECOVERIES: 27,
+  /** 1 from the start of a commit until its flush has returned. */
+  COMMITTING: 28, COMMITS: 29,
+  /** Finished changes, so that the disk Worker can tell when programs have gone quiet. */
+  CHANGES: 30,
+  /** Sums over all commits, for the report: microseconds the disk Worker held the lock, wrote and flushed, and bytes. */
+  LOCK_US: 31, WRITE_US: 32, FLUSH_US: 33, LOG_BYTES: 34, PAGES_OUT: 35, PAGES_IN: 36,
+  /** Checkpoints, and microseconds and bytes of all of them together. Each holds the lock from start to end. */
+  CHECKPOINTS: 37, CHECKPOINT_US: 38, CHECKPOINT_BYTES: 39,
+  /** One word per Worker number: 1 once that Worker may change nothing more. */
+  RETIRED: 64,
+  /** One request per Worker number for pages that are only on disk. A Worker waits for its answer, so one is enough. */
+  LOADS: 320,
+  WORDS: 2368,
+} as const
+
+export const LoadField = { STATE: 0, INODE: 1, FIRST: 2, COUNT: 3, ERRNO: 4, WORDS: 8 } as const
+export const LoadState = { NONE: 0, ASKED: 1, DONE: 2 } as const
+
+export const DiskState = {
+  /** At work, or already told that there is some. */
+  AWAKE: 0,
+  /** Nothing to do. The next change wakes it. */
+  IDLE: 1,
+  /** Changes wait for a quiet moment. Only a sync or too many changed pages wake it earlier. */
+  GATHERING: 2,
+} as const
+
+export const InodeField = {
+  /** Type in the high half, permission bits in the low one. 0 is a free inode. */
+  MODE: 0, UID: 1, GID: 2, NLINK: 3, SIZE: 4, ATIME: 6, MTIME: 8, CTIME: 10,
+  /** Odd while this inode's fields or contents change. */
+  SEQ: 12, OPENS: 13, FIRST: 14, LAST: 15, COOKIE: 16, PARENT: 17, COUNT: 18,
+  /** Next dirty inode, `END`, or 0 when clean. */
+  DIRTY: 19,
+  /** Shared holders, or -1 for one exclusive holder. */
+  FLOCK: 20,
+  /** The disk has a record of it. */
+  SAVED: 21,
+  DIRECT: 22, INDIRECT: 29, DOUBLE: 30,
+  /** Fewest pages the file had since the last commit: older pages past it must not come back. */
+  CUT: 31, WORDS: 32,
+} as const
+export const DIRECT_PAGES = 7
+
+export const DentryField = {
+  PARENT: 0, CHILD: 1, HASH: 2,
+  /** Name length, and `DentryFlag` above it. */
+  LENGTH: 3, BUCKET_NEXT: 4, NEXT: 5, PREVIOUS: 6, COOKIE: 7, DIRTY: 8,
+  /** 28 bytes of name, or the first overflow slot for a longer one. */
+  NAME: 9, WORDS: 16,
+} as const
+export const DentryFlag = { SAVED: 0x10000, GONE: 0x20000 } as const
+export const INLINE_NAME_WORDS = DentryField.WORDS - DentryField.NAME
+/**
+ * A slot that holds more of a long name: no parent, its next slot, then 56 bytes. The parent word stays 0 so
+ * that a stale directory position can never take one for a live entry.
+ */
+export const OverflowField = { NEXT: 1, NAME: 2 } as const
+export const OVERFLOW_WORDS = DentryField.WORDS - OverflowField.NAME
+
+export const HandleField = { INODE: 0, FLAGS: 1, OWNER: 2, FLOCK: 3, DIR_AT: 4, NEXT: 5, WORDS: 8 } as const
+
+export const PageField = {
+  /** Next free or next dirty page. */
+  NEXT: 0, STATE: 1, INODE: 2, INDEX: 3,
+  /**
+   * Where the log has these bytes, in 4-byte words, or 0. Such a page can leave memory: its place, negated,
+   * then stands in the file's page map.
+   */
+  PLACE: 4, WORDS: 8,
+} as const
+export const PageState = {
+  /** On the dirty list. */
+  DIRTY: 1,
+  /** The disk Worker is reading it for a commit: a change takes a new page. */
+  FROZEN: 2,
+  /** No longer in use, but still on the dirty list or frozen. */
+  DROPPED: 4,
+} as const
+
+export const MAX_WORKERS = Head.LOADS - Head.RETIRED
+export const END = -1
+export const NO_CUT = 0x7fffffff
+/** Pairs of address and old value. An operation changes fewer words than this. */
+export const UNDO_PAIRS = 8192
+/** Pages one operation may take or free, which bounds its undo log. */
+export const STEP_PAGES = 256
+
+export interface Sizes {
+  readonly inodes: number
+  readonly dentries: number
+  readonly handles: number
+  readonly pages: number
+}
+export interface Layout extends Sizes {
+  readonly undo: number
+  readonly buckets: number
+  readonly bucketMask: number
+  readonly inode: number
+  readonly dentry: number
+  readonly handle: number
+  readonly pageTable: number
+  /** Word index of page 0. Page 0 is never handed out. */
+  readonly page: number
+  readonly bytes: number
+}
+export function layoutOf(sizes: Sizes): Layout {
+  const buckets = 2 ** Math.ceil(Math.log2(sizes.dentries))
+  const undo = Head.WORDS
+  const hash = undo + UNDO_PAIRS * 2
+  const inode = hash + buckets
+  const dentry = inode + sizes.inodes * InodeField.WORDS
+  const handle = dentry + sizes.dentries * DentryField.WORDS
+  const pageTable = handle + sizes.handles * HandleField.WORDS
+  const end = pageTable + sizes.pages * PageField.WORDS
+  const page = Math.ceil(end / PAGE_WORDS) * PAGE_WORDS
+  return { ...sizes, undo, buckets: hash, bucketMask: buckets - 1, inode, dentry, handle, pageTable, page, bytes: (page + sizes.pages * PAGE_WORDS) * 4 }
+}
+/** Room for the board's tree and one copy, with a 16 MiB page cache. */
+export const LAB_SIZES: Sizes = { inodes: 4096, dentries: 8192, handles: 1024, pages: 4096 }
