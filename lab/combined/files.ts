@@ -3,11 +3,11 @@
  * devices, directories to work in, and waits that stop one program instead of a whole Worker.
  */
 import { BLOCK } from "../abi/calls.ts"
-import { Errno, FileType, OpenFlag, ROOT_INO, type Stat } from "../files/src/store.ts"
+import { Errno, FileType, newStat, OpenFlag, ROOT_INO, type Stat } from "../files/src/store.ts"
 import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
 import { cutToFit, SharedStore, stepPages } from "../files/src/shared/shared-store.ts"
 import { Condemned, type Handles } from "./kernel/kernel.ts"
-import { MAX_FILES, MAX_PROCS } from "./kernel/layout.ts"
+import { MAX_FILES, MAX_PROCS, USER } from "./kernel/layout.ts"
 
 /** Write at the handle's position, and move it. */
 const AT_POSITION = -2
@@ -89,6 +89,7 @@ export class Files extends SharedStore implements Handles {
     }
   }
 
+  private readonly found = newStat()
   /** For whom the next path is looked up. */
   actFor(uid: number, gid: number): void {
     this.uid = uid
@@ -360,10 +361,23 @@ export class Files extends SharedStore implements Handles {
     this.setAux(this.inoOf(handle), 0)
     return 0
   }
+  /** A new directory belongs to the owner of the one that it is in, for whom the caller acts from then on. */
   makeDirs(path: string): void {
     this.actForSystem()
-    for (let end = path.indexOf("/", 1); end >= 0; end = path.indexOf("/", end + 1)) this.mkdir(ROOT_INO, path.slice(0, end), 0o755)
+    for (let end = path.indexOf("/", 1); end >= 0; end = path.indexOf("/", end + 1)) this.makeDir(path.slice(0, end))
+    this.makeDir(path)
+  }
+  private makeDir(path: string): void {
+    const { found } = this
     this.mkdir(ROOT_INO, path, 0o755)
+    if (this.stat(ROOT_INO, path, true, found) === 0) this.actFor(found.uid, found.gid)
+  }
+  /** A directory in which programs can write. */
+  giveDir(path: string): void {
+    this.makeDirs(path)
+    if (this.uid === USER) return
+    this.actForSystem()
+    this.chown(ROOT_INO, path, USER, USER)
   }
   /** Create or replace a whole file. */
   put(path: string, bytes: Uint8Array, mode = 0o644): void {

@@ -1,4 +1,4 @@
-/** Build a test guest against Waffle's libc and add the loop checks. Usage: bun build.ts SOURCE.c SYSROOT PREPARE.wasm OUT.wasm */
+/** Build a test guest against Waffle's libc and add the loop checks. Usage: bun build.ts SOURCE.c SYSROOT PREPARE.wasm OUT.wasm. With `-` as the third it adds none. */
 import { InterruptProfile } from "../../../packages/waffle/core/interrupt-profile.ts"
 import { loadWafflify } from "../../../packages/waffle/interrupt/wafflify-prepare.ts"
 
@@ -10,8 +10,8 @@ const done = Bun.spawnSync([
   `${sysroot}/lib/wasm32-wasip1/waffle-process.o`, `${sysroot}/lib/wasm32-wasip1/waffle-continuation-fork.o`, "-lwasi-emulated-signal", "-Wl,--max-memory=2147483648", "-Wl,-z,stack-size=1048576", "-Wl,--stack-first", "-o", raw,
 ])
 if (done.exitCode !== 0) throw new Error(done.stderr.toString())
-const prepare = await loadWafflify(new URL(`file://${tool}`))
-const { bytes } = await prepare(new Uint8Array(await Bun.file(raw).arrayBuffer()), InterruptProfile.Ordinary)
+const made = new Uint8Array(await Bun.file(raw).arrayBuffer())
+const { bytes } = tool === "-" ? { bytes: made } : await (await loadWafflify(new URL(`file://${tool}`)))(made, InterruptProfile.Ordinary)
 await Bun.write(out, bytes)
 await Bun.file(raw).delete()
 console.log(out, bytes.length)

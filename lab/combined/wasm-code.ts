@@ -48,8 +48,10 @@ export enum Op {
   I32_SUB = 0x6b,
   I32_SHR_U = 0x76,
   RETURN = 0x0f,
+  NOP = 0x01,
   MISC = 0xfc,
   SIMD = 0xfd,
+  ATOMIC = 0xfe,
 }
 export enum Misc {
   MEMORY_INIT = 8,
@@ -60,6 +62,10 @@ export enum Misc {
   TABLE_COPY = 14,
   TABLE_GROW = 15,
   TABLE_FILL = 17,
+}
+export enum Atomic {
+  NOTIFY = 0x00,
+  FENCE = 0x03,
 }
 export enum Simd {
   LOAD = 0x00,
@@ -197,7 +203,6 @@ function simd(cursor: Cursor): void {
 }
 /** Immediates of the bulk and table instructions. The conversions before them have none. */
 const MISC_IMMEDIATES: Readonly<Record<number, number>> = { 8: 2, 9: 1, 10: 2, 11: 1, 12: 2, 13: 1, 14: 2, 15: 1, 16: 1, 17: 1 }
-const FENCE = 3
 
 /** How many LEB numbers follow, for the plain instructions that have any. */
 const IMMEDIATES = new Uint8Array(256)
@@ -210,7 +215,8 @@ for (let op = 0x45; op <= 0xc4; op++) BARE[op] = 1
 
 /**
  * Walk one expression up to its last `end`, and tell `see` about each instruction that may matter: memory sizes, tables
- * and everything with a prefix. `at` is where the instruction begins, and `sub` the number after a prefix.
+ * and everything with a prefix. `at` is where the instruction begins, and `sub` the number after a prefix. The cursor is
+ * at its end.
  */
 export function walk(cursor: Cursor, see: (op: number, at: number, sub: number) => void): void {
   let depth = 0
@@ -266,10 +272,13 @@ export function walk(cursor: Cursor, see: (op: number, at: number, sub: number) 
       case Op.SIMD:
         simd(cursor)
         break
-      case 0xfe:
-        if (cursor.u32() === FENCE) cursor.at++
+      case Op.ATOMIC: {
+        const sub = cursor.u32()
+        if (sub === Atomic.FENCE) cursor.at++
         else memoryArgument(cursor)
+        if (sub === Atomic.NOTIFY) see(op, at, sub)
         break
+      }
       default:
         fail(`instruction 0x${op.toString(16)}`)
     }

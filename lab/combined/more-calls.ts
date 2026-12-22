@@ -8,7 +8,7 @@ import type { Task } from "./task.ts"
 /** The row of an open file of the store that can be used with `access`, or a negative errno. */
 function stored(calls: CombinedCalls, p: Task, fd: number, access: number): number {
   const { kernel } = calls
-  const file = kernel.file(p.slot, fd)
+  const file = kernel.file(p.home, fd)
   if (file < 0) return -EBADF
   const flags = kernel.fileWord(file, F.Flags)
   if (flags & FILE_PATH_ONLY || ((flags >> FILE_ACCESS) & access) !== access) return -EBADF
@@ -38,14 +38,14 @@ export function pwrite(calls: CombinedCalls, p: Task, fd: number, from: Uint8Arr
 }
 /** `dup2`, and the old number is closed. */
 export function renumber(calls: CombinedCalls, p: Task, from: number, to: number): number {
-  if (calls.kernel.file(p.slot, from) < 0 || calls.kernel.file(p.slot, to) < 0) return -EBADF
+  if (calls.kernel.file(p.home, from) < 0 || calls.kernel.file(p.home, to) < 0) return -EBADF
   if (from === to) return 0
   const moved = calls.dup(p, from, to, true, calls.cloexec(p, from, 2) === 1)
   return moved < 0 ? moved : calls.close(p, from)
 }
 export function fchdir(calls: CombinedCalls, p: Task, fd: number): number {
   const dir = calls.base(p, fd, ".")
-  return dir < 0 ? dir : calls.enter(p.slot, dir, ".")
+  return dir < 0 ? dir : calls.enter(p.home, dir, ".")
 }
 /** Do `work` with a handle of the file that a name means. */
 function through(calls: CombinedCalls, p: Task, dirfd: number, path: string, flags: number, work: (handle: number) => number): number {
@@ -80,5 +80,8 @@ export function chmodOpen(calls: CombinedCalls, p: Task, fd: number, mode: numbe
   const path = files.pathOf(files.inoOf(kernel.fileWord(file, F.Object)))
   return typeof path === "number" ? path : calls.chmod(p, 0, path, true, mode)
 }
-/** The signals that wait, in the guest's numbering of bits. */
-export const pendingSignals = (calls: CombinedCalls, p: Task): number => (calls.kernel.proc(p.slot, P.Pending) & calls.kernel.proc(p.slot, P.Blocked)) >>> 1
+/** The signals that wait for this thread or for any of its process, in the guest's numbering of bits. */
+export function pendingSignals({ kernel }: CombinedCalls, p: Task): number {
+  const waiting = kernel.proc(p.slot, P.Pending) | kernel.proc(p.home, P.Shared)
+  return (waiting & kernel.proc(p.slot, P.Blocked)) >>> 1
+}

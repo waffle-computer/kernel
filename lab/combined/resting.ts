@@ -38,10 +38,12 @@ for (const volume of [undefined, "resting"]) {
   await lab.reload()
   await lab.call("boot", { ...BOOT, volume })
   expect(`short commands add no Worker, ${where}`, (await sh("for j in 1 2 3; do clear >/dev/null & done; wait; echo ok | cat")) === "ok\n" && (await workers()) === 1, await workers())
+  const added = async (): Promise<number> => (await lab.call<number[]>("added")).length
   for (const round of [1, 2]) {
+    const before = await added()
     const got = await sh(FOUR)
-    const most = await workers()
-    expect(`four loops add Workers, round ${round}`, got === FOUR_LINES && most > 1, { got, most })
+    const more = (await added()) - before
+    expect(`four loops add Workers, round ${round}`, got === FOUR_LINES && more > 0, { got, more })
     expect("they end when they have rested", await until(async () => (await workers()) === 1), await workers())
     expect("and leave the tables right", await isWhole(), await lab.call("pageAudit"))
   }
@@ -51,14 +53,14 @@ for (const volume of [undefined, "resting"]) {
   expect("a Worker with a program that waits does not end", got === "x\ngot\n", got)
   if (ms < 2 * REST_MS) console.log(engine, `the loop took only ${ms.toFixed(0)} ms, so that says little`)
   await until(async () => (await workers()) === 1)
-  const before = (await lab.call<number[]>("added")).length
+  const before = await added()
   // The shell leaves after the second line, so the first loop has had that long with a shell at its prompt beside it.
   const shell = lab.call("firstLine", IN_BACKGROUND, AT_PROMPT)
   await Bun.sleep(4 * REST_MS)
   const live = await workers()
-  const added = (await lab.call<number[]>("added")).length - before
+  const more = (await added()) - before
   await shell
-  expect("a spare Worker stays while a loop runs in the background of a prompt", live === 2 && added === 1, { live, added })
+  expect("a spare Worker stays while a loop runs in the background of a prompt", live === 2 && more === 1, { live, more })
 }
 
 await lab.reload()

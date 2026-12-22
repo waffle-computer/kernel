@@ -3,12 +3,13 @@
  * another one, so any number of them can wait here.
  */
 import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
+import { EAGAIN } from "../abi/wire.ts"
 import { type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../abi/placement.ts"
 import type { Files } from "./files.ts"
 import { Host, type HostOptions, Spread } from "./host.ts"
 import type { Kernel } from "./kernel/kernel.ts"
-import { HOME, Job, P, Signal, signaled } from "./kernel/layout.ts"
-import { type Compiled, host, type Image, type Program, type Snapshot, whole } from "./program.ts"
+import { HOME, Job, NONE, P, Signal, signaled } from "./kernel/layout.ts"
+import { arenaOf, type Compiled, host, type Image, type Program, rewind, type Snapshot, whole } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import type { Task } from "./task.ts"
 import { WakeListener } from "./wake-listener.ts"
@@ -69,10 +70,6 @@ export class SuspendHost extends Host {
     this.listener.open()
     // Whoever this Worker was started for waits in the queue.
     this.look()
-  }
-  learn(compiled: Compiled): void {
-    super.learn(compiled)
-    if (this.active === 0) this.look()
   }
   stop(): void {
     this.listener.close()
@@ -144,7 +141,11 @@ export class SuspendHost extends Host {
       this.wakeEnd = Math.min(this.sliceEnd, time + this.wakeSliceMs)
       return 0
     }
+    if (p.threaded && this.kernel.mustHold(p.home)) return this.giveTurn(p)
     if (time < (this.listener.called ? this.wakeEnd : this.sliceEnd)) return 0
+    return this.giveTurn(p)
+  }
+  private giveTurn(p: Task): number {
     p.yielding = true
     return BLOCK
   }
@@ -152,6 +153,16 @@ export class SuspendHost extends Host {
   // Waiting
 
   wait(p: Task): Promise<void> {
+    this.stopClock(p)
+    return p.threaded ? this.stand(p) : this.pause(p)
+  }
+  /** The same for one of several threads. It goes on only when no other one copies their memory. */
+  private async stand(p: Task): Promise<void> {
+    this.standStill(p)
+    await this.pause(p)
+    while (!this.mayRun(p)) await this.pause(p)
+  }
+  private pause(p: Task): Promise<void> {
     this.counters.suspends++
     this.current = undefined
     const seen = this.kernel.parkedAt
@@ -174,7 +185,10 @@ export class SuspendHost extends Host {
   private giveWay(p: Task, resolve: () => void): void {
     p.yielding = false
     this.computing.add(p)
-    this.later(resolve)
+    this.later(() => {
+      this.startClock(p)
+      resolve()
+    })
   }
   private suspended(): void {
     this.kernel.setActive(--this.active)
@@ -187,6 +201,9 @@ export class SuspendHost extends Host {
       this.tidying = false
       if (this.active === 0) this.slots.tidy()
     }, 0)
+  }
+  protected askJobs(): void {
+    if (this.active === 0 && this.kernel.queued > 0) this.later(() => this.look())
   }
   private resumed(): void {
     this.kernel.setActive(++this.active)
@@ -205,6 +222,7 @@ export class SuspendHost extends Host {
     clearTimeout(p.timer)
     p.timer = undefined
     if (!p.outside) this.resumed()
+    this.startClock(p)
     // Wake-ups run as microtasks, which would keep the page's messages out for as long as they last.
     if (performance.now() - this.turnStart > this.sliceMs) this.later(resume)
     else resume()
@@ -291,8 +309,13 @@ export class SuspendHost extends Host {
   }
   /** Run one instance until it leaves or suspends. Answers what to run next here. */
   private run(image: Image): Image | undefined {
-    const done = image.start() as Promise<unknown>
     const p = image.place.seat.proc
+    if (p.threaded && !this.mayRun(p)) {
+      void this.stand(p).then(() => this.enter(image))
+      return undefined
+    }
+    this.startClock(p)
+    const done = image.start() as Promise<unknown>
     // It ended, called `exec` or forked without ever waiting, so its stack is gone already.
     if (p.handlers === 0 && (p.over !== undefined || p.next || p.moved || this.captured(image))) {
       done.catch(() => {})
@@ -310,6 +333,10 @@ export class SuspendHost extends Host {
   private left(image: Image, error: unknown): Image | undefined {
     this.stopsComputing(image.place.seat.proc)
     if (error === undefined && this.captured(image)) {
+      if (this.kernel.hasThreads(image.place.seat.proc.slot)) {
+        void this.forkApart(image)
+        return undefined
+      }
       this.lend(image)
       return image
     }
@@ -324,14 +351,30 @@ export class SuspendHost extends Host {
   }
   /** The child of `lender` has left `image`. A shell that had to leave the first Worker returns there when that is idle. */
   private goOn(image: Image, lender: Snapshot): Image | undefined {
-    const { program, lenders } = image
-    const isAway = this.kernel.worker !== HOME && lenders.length === 0 && this.kernel.isIdle(HOME, program.id, Job.Resume)
+    const { program, lenders, number } = image
+    const isAway = this.kernel.worker !== HOME && number === NONE && lenders.length === 0 && this.kernel.isIdle(HOME, program.id, Job.Resume)
     if (!isAway) return this.resume(image, lender)
     const moving = lender.shared ? whole(image, lender) : lender
     if (!this.sendCaptured(program, moving, false)) return this.resume(image, moving)
     this.slots.give(image)
     this.suspended()
     return undefined
+  }
+  /** One of several threads forks. The others stand still while their memory is copied. */
+  private async forkApart(image: Image): Promise<void> {
+    const p = image.place.seat.proc
+    const arena = arenaOf(image)
+    const holding = this.holdOthers(p)
+    while (!holding.next().done) await this.pause(p)
+    p.forkResult = -EAGAIN
+    const child = this.calls.gone(p) ? undefined : this.copyApart(image, p)
+    this.kernel.releaseThreads(p.slot)
+    rewind(image, arena, p.entry, this.entrance)
+    if (child) {
+      this.resumed()
+      this.enter(child)
+    }
+    this.enter(image)
   }
   protected started(child: Task): void {
     const image = this.launch(child)
@@ -341,6 +384,10 @@ export class SuspendHost extends Host {
   }
 
   /** The borrowing child has to wait, or has run long, so its parent moves to an instance of its own. */
+  protected alone(image: Image): boolean {
+    if (image.lenders.length > 0) this.split(image, false)
+    return image.lenders.length === 0
+  }
   private split(image: Image, childGoesOn: boolean): void {
     const lenders = this.free(image)
     const lender = this.nextLender(lenders)
@@ -354,7 +401,7 @@ export class SuspendHost extends Host {
         for (const each of lenders) this.bury(each)
         return
       }
-      const home = this.second(image.program, lender.pages)
+      const home = this.second(image.program, lender.proc, lender.pages)
       if (!home) {
         lender.proc.over = signaled(Signal.KILL)
         this.bury(lender)

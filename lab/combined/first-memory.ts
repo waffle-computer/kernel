@@ -4,12 +4,16 @@ export const PAGES = "__waffle_pages"
 /** `memory.size` and `memory.grow` as functions, for the copies that a fork continues in. */
 export const SIZE = "__waffle_size"
 export const GROW = "__waffle_grow"
-/** The table in which those copies find the two. */
+/** The table in which those copies find the two. A program with a shared memory finds them there itself. */
 export const SIZE_CALLS = "__waffle_size_calls"
 export enum SizeCall {
   SIZE = 0,
   GROW = 1,
+  /** Wake threads that wait for an address: the address, how many, and the offset of the instruction. */
+  WAKE = 2,
 }
+/** Fills the memory of a program with a shared one, if it is all zero. The engine does not call it, the kernel does. */
+export const START = "__waffle_start"
 /** Gives the globals their first values, and answers how many pages the program had. */
 export const RESET = "__waffle_reset"
 /** Clears memory from one address to another. Both are multiples of `CLEAR_BLOCK`. */

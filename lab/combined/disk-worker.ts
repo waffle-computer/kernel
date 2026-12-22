@@ -6,7 +6,7 @@ import { holdDisk } from "../files/src/shared/disk-watch.ts"
 import { Head, type Layout } from "../files/src/shared/layout.ts"
 import { openVolume } from "../files/src/shared/volume.ts"
 import { isTaken } from "../files/src/shared/web-locks.ts"
-import { Kernel } from "./kernel/kernel.ts"
+import { type BellOf, Kernel } from "./kernel/kernel.ts"
 import { DISK_OWNER, Doing } from "./kernel/layout.ts"
 import { bufferOf } from "./kernel/memory.ts"
 
@@ -23,6 +23,7 @@ export interface DiskSetup {
   readonly checkpointAt?: number
   /** Longest sleep without a break, or 0 for sleeping until woken. */
   readonly napMs?: number
+  readonly bell?: BellOf | undefined
 }
 
 /** To the page. */
@@ -48,7 +49,7 @@ addEventListener("message", async ({ data }: MessageEvent<DiskSetup>) => {
   try {
     if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
     const shared = bufferOf(data.memory)
-    const tables = new Kernel(data.memory, at, DISK_OWNER)
+    const tables = new Kernel(data.memory, at, DISK_OWNER, data.bell)
     kernel = tables
     // Before it opens the file: this keeps a second owner out, and tells the page when this one is gone.
     await holdDisk(name)

@@ -2,6 +2,10 @@
 import { diskLock } from "../files/src/shared/disk-watch.ts"
 import { Head, type Layout } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
+import { makeBell } from "../threads/lane/layout.ts"
+import { LANES, Runners } from "../threads/lane/runners.ts"
+import type { FromLaneWorker } from "../threads/lane/worker.ts"
+import { type KnownMemory, makeMemory, MOST_PAGES } from "../threads/shared-images.ts"
 import { auditFiles } from "./audit.ts"
 import { KeptLock, type Locks, whenReleased } from "../files/src/shared/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
@@ -9,7 +13,7 @@ import type { PartAnswer, PartRequest } from "./core/contract-worker.ts"
 import type { DiskSetup, FromDisk } from "./disk-worker.ts"
 import { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
-import { Kernel } from "./kernel/kernel.ts"
+import { type BellOf, Kernel } from "./kernel/kernel.ts"
 import { DISK_OWNER, G, HOME, NONE, PAGE_OWNER } from "./kernel/layout.ts"
 import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
@@ -18,7 +22,7 @@ import type { SlotCounts } from "./slots.ts"
 import { type StormPlan, storm } from "./storm.ts"
 import { SuspendableLocks } from "./suspendable-locks.ts"
 import { type ImageData, installImage, loadImage, type ProgramRow, SystemImage } from "./system-image.ts"
-import type { FromWorker, ToWorker } from "./worker.ts"
+import type { ToWorker } from "./worker.ts"
 
 export interface SystemOptions {
   /** The name of an OPFS volume. Without one, files are only in memory. */
@@ -40,6 +44,12 @@ export interface SystemOptions {
   readonly restMs?: number
   readonly pages?: number
   readonly host?: Partial<HostOptions>
+  /** Shared memories for programs with threads that are made before one asks. */
+  readonly memories?: number
+  /** Workers for programs in `host.lanes` that are started before one is wanted. */
+  readonly runners?: number
+  /** Tries before an end of a lane goes to sleep. */
+  readonly laneSpins?: number
   /** Test programs to add to the released ones. */
   readonly guests?: readonly string[]
   /** How a waiting program waits. With JSPI it suspends, unless this says otherwise. */
@@ -91,6 +101,7 @@ const MOST_WORKERS = 8
 export const mostWorkers = (): number => Math.min(MOST_WORKERS, navigator.hardwareConcurrency || 1)
 /** Other sleeping Workers take their breaks as often. */
 const DISK_NAP_MS = 100
+const FIRST_PAGES = 33
 /** No start of a Worker, see `W.Birth`. */
 const NO_BIRTH = 0
 
@@ -118,6 +129,8 @@ export class System {
   /** Numbers of ended Workers that cannot be used again yet. */
   private readonly burying = new Set<number>()
   private readonly compiled: Compiled[] = []
+  private readonly memories: KnownMemory[] = []
+  readonly runners: Runners | undefined
   private readonly waiting = new Map<number, Waiting>()
   private nextId = 0
   private generation = 0
@@ -130,8 +143,10 @@ export class System {
     readonly options: SystemOptions,
     private readonly pageLock: KeptLock,
     readonly disk: Worker | undefined,
+    readonly bell: BellOf | undefined,
   ) {
-    this.kernel = new Kernel(memory, at, PAGE_OWNER)
+    this.kernel = new Kernel(memory, at, PAGE_OWNER, bell)
+    if (bell) this.runners = new Runners(bell, options.runners ?? 1, options.laneSpins)
     this.files = new Files(bufferOf(memory), at, PAGE_OWNER + 1)
     this.files.lock.mayPark = this.kernel.mutex.mayPark = false
     this.undertaker = new Undertaker(this.kernel, this.files)
@@ -139,6 +154,8 @@ export class System {
     this.locks = options.locks ?? navigator.locks
     // Programs that park need a Worker each, and one Worker only starts them.
     if (this.wait === Wait.PARK) this.kernel.words[G.ProcessLimit] = this.limit - 1
+    const most = options.host?.mostPages ?? MOST_PAGES
+    for (let count = options.memories ?? 1; count > 0; count--) this.memories.push({ number: this.kernel.addMemory(NONE, most), memory: makeMemory(FIRST_PAGES, most) })
   }
 
   static async boot(options: SystemOptions): Promise<System> {
@@ -151,8 +168,9 @@ export class System {
     let system: System | undefined
     try {
       await pageLock.held
-      const disk = await openFiles(memory, at, options, pageLock)
-      system = new System(memory, at, image, options, pageLock, disk)
+      const bell = options.host?.lanes?.length ? { worker: LANES, words: new Int32Array(makeBell()) } : undefined
+      const disk = await openFiles(memory, at, options, pageLock, bell)
+      system = new System(memory, at, image, options, pageLock, disk, bell)
       await system.open()
     } catch (error) {
       await system?.stop()
@@ -167,6 +185,7 @@ export class System {
     if (volume) this.diskLost = this.watchDisk(diskLock(volume))
     installImage(this.files, new SystemImage(this.image))
     await this.start(HOME)
+    if (this.runners) await this.start(LANES)
     for (let number = 1; number < warm; number++) await this.start(number)
     this.sayRoom()
   }
@@ -178,8 +197,12 @@ export class System {
   }
   /** Tell the Workers whether it makes sense to wait for another one. */
   private sayRoom(): void {
-    const working = Array.from(this.remotes.values()).filter(({ works }) => works).length
+    const working = Array.from(this.remotes.values()).filter(({ works, number }) => works && number !== LANES).length
     this.kernel.room = this.isFull ? 0 : Math.max(0, this.limit - working)
+  }
+  /** How many Workers for programs there are, or were a moment ago. */
+  private get count(): number {
+    return this.remotes.size + this.burying.size - (this.remotes.has(LANES) ? 1 : 0)
   }
   private async watchDisk(lockName: string): Promise<void> {
     await whenReleased(this.locks, lockName)
@@ -195,7 +218,7 @@ export class System {
   private async tryStart(number: number): Promise<boolean> {
     const { pageLock } = this
     const { losses } = pageLock
-    const worker = new Worker("/worker.js", { type: "module" })
+    const worker = new Worker(number === LANES ? "/lane-worker.js" : "/worker.js", { type: "module" })
     const birth = ++this.generation
     const lockName = `${pageLock.name}-${number}-${birth}`
     let settle = (_: boolean): void => {}
@@ -212,14 +235,18 @@ export class System {
       giveUp(error)
       if (this.remotes.get(number) === remote) this.fail(error, number)
     }
-    worker.onmessage = ({ data }: MessageEvent<FromWorker>) => {
+    worker.onmessage = ({ data }: MessageEvent<FromLaneWorker>) => {
       if ("ready" in data) settle(true)
+      else if ("spent" in data) this.replaceRunner(data.spent)
       else if ("otherLocks" in data) settle(false)
       else if ("compiled" in data) this.share(data.compiled, number)
+      else if ("shared" in data) this.shareMemory(data.shared, number)
       else this.receive(data)
     }
     this.kernel.allow(number, birth)
-    this.send(remote, { setup: { memory: this.memory, at: this.at, image: this.image, number, lockName, birth, pageLock: pageLock.name, options: this.options.host ?? {}, known: this.compiled, wait: this.wait } })
+    const setup = { memory: this.memory, at: this.at, image: this.image, number, lockName, birth, pageLock: pageLock.name, options: this.options.host ?? {}, known: this.compiled, memories: this.memories, wait: this.wait, bell: this.bell }
+    if (number === LANES) this.runners!.begin(worker, setup)
+    else this.send(remote, { setup })
     let isReady = false
     try {
       isReady = await ready
@@ -242,6 +269,10 @@ export class System {
   private send({ worker }: Remote, message: ToWorker): void {
     worker.postMessage(message)
   }
+  private replaceRunner(spent: number): void {
+    this.runners!.replace(spent, this.remotes.get(LANES)?.worker)
+    this.kernel.wakeWorker(LANES)
+  }
   private share(compiled: Compiled, from: number): void {
     const at = this.compiled.findIndex(({ id }) => id === compiled.id)
     // It comes a second time when it has forked, with what others need to go on with a child.
@@ -251,6 +282,14 @@ export class System {
       if (remote.number === from) continue
       this.send(remote, { compiled })
       // An idle Worker whose programs park sleeps, and reads its messages when it is woken.
+      if (this.wait === Wait.PARK || remote.number === LANES) this.kernel.wakeWorker(remote.number)
+    }
+  }
+  private shareMemory(shared: KnownMemory, from: number): void {
+    this.memories.push(shared)
+    for (const remote of this.remotes.values()) {
+      if (remote.number === from) continue
+      this.send(remote, { shared })
       if (this.wait === Wait.PARK) this.kernel.wakeWorker(remote.number)
     }
   }
@@ -298,7 +337,7 @@ export class System {
   /** One for each process in the queue, or a spare one. All start at the same time. */
   private startMissing(): void {
     if (this.isFull || this.stopped) return
-    const free = this.limit - this.remotes.size - this.burying.size
+    const free = this.limit - this.count
     const missing = Math.min(free, this.kernel.missingWorkers(this.starting))
     for (let i = 0; i < missing; i++) void this.startOne()
   }
@@ -326,7 +365,7 @@ export class System {
     const now = performance.now()
     let spare = this.kernel.spareWorkers
     for (const remote of this.remotes.values()) {
-      if (remote.number === HOME || !remote.works || this.isAsked(remote.number)) continue
+      if (remote.number === HOME || remote.number === LANES || !remote.works || this.isAsked(remote.number)) continue
       const stamp = this.kernel.restingSince(remote.number)
       if (stamp !== remote.rest.stamp) remote.rest = { stamp, since: now }
       else if (stamp !== NONE && now - remote.rest.since >= (this.options.restMs ?? REST_MS) && spare-- > 0) void this.endIfResting(remote)
@@ -373,6 +412,13 @@ export class System {
   async audit(): Promise<string[]> {
     return (await this.kernel.auditLive()).concat(auditFiles(this.kernel, this.files))
   }
+  /** How large each shared memory of programs is, in MiB. They never get smaller. */
+  sharedMemories(): number[] {
+    return this.memories.map(({ memory }) => {
+      memory.grow(0)
+      return memory.buffer.byteLength / 2 ** 20
+    })
+  }
   whereabouts(): string {
     const { w } = this.files
     const heads = ["LOCK", "DISK_WAKE", "DISK_IDLE", "SYNC_WANT", "SYNC_DONE", "COMMITS"] as const
@@ -383,6 +429,7 @@ export class System {
     this.stopped = true
     this.kernel.dismissAll()
     for (const { worker } of this.remotes.values()) worker.terminate()
+    this.runners?.stop()
     this.disk?.terminate()
     this.pageLock.release()
   }
@@ -393,13 +440,13 @@ export class System {
 }
 
 /** Mounts the volume, or makes an empty file system in memory. Before that nobody may use the store. */
-async function openFiles(memory: WebAssembly.Memory, at: Layout, options: SystemOptions, pageLock: KeptLock): Promise<Worker | undefined> {
+async function openFiles(memory: WebAssembly.Memory, at: Layout, options: SystemOptions, pageLock: KeptLock, bell: BellOf | undefined): Promise<Worker | undefined> {
   const { volume, checkpointAt, diskNapMs = DISK_NAP_MS } = options
   if (!volume) {
     SharedStore.format(bufferOf(memory), at, false)
     return undefined
   }
-  const setup: DiskSetup = { memory, at, name: volume, pageLock: pageLock.name, checkpointAt, napMs: diskNapMs }
+  const setup: DiskSetup = { memory, at, name: volume, pageLock: pageLock.name, checkpointAt, napMs: diskNapMs, bell }
   if (options.startDisk) return options.startDisk(setup)
   let disk: Worker | undefined
   while (!disk) disk = await startDisk(setup, pageLock)
@@ -472,13 +519,16 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   /** What the Workers found in kept instances, with the option `checked`, and how many they kept. */
   async leftovers() {
-    const all = await Promise.all(Array.from(system!.remotes.keys(), (number) => system!.call<SlotCounts>("memories", [], undefined, number)))
+    const all = await Promise.all(Array.from(system!.remotes.keys()).filter((number) => number !== LANES).map((number) => system!.call<SlotCounts>("memories", [], undefined, number)))
     const sum = (what: "made" | "reused" | "dropped" | "checked"): number => all.reduce((total, counts) => total + counts[what], 0)
     return { made: sum("made"), reused: sum("reused"), dropped: sum("dropped"), checked: sum("checked"), wrong: all.flatMap(({ wrong }) => wrong) }
   },
   /** Where every Worker is, for one that does not answer. */
   async whereabouts() {
     return system!.whereabouts()
+  },
+  async sharedMemories() {
+    return system!.sharedMemories()
   },
   async pageAudit() {
     return system!.audit()

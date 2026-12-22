@@ -40,9 +40,9 @@ for (const { id } of programs) {
     await Bun.write(`${out}/${id}.wasm`, source)
     continue
   }
-  const { bytes, first: { pages, from, length }, again } = ready
+  const { bytes, first: { pages, from, length }, again, shared } = ready
   const fork = forkPartsOf(new WebAssembly.Module(bytes), source)
-  const packed = withSection(bytes, sectionOf({ id, first: { pages, from, length }, again, fork }))
+  const packed = withSection(bytes, sectionOf({ id, first: { pages, from, length }, again, shared, fork }))
   await Bun.write(`${out}/${id}.wasm`, packed)
   const companion = fork && companionOf(source, (whole) => synthesize(whole).bytes)
   if (companion) await Bun.write(`${out}/${id}.fork.wasm`, companion)
