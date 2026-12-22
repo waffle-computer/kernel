@@ -8,7 +8,6 @@ import {
 } from "./worker/preload.js"
 import { identifyWithoutCode } from "./worker/codeless-lifetime.js"
 import type { LifetimeArm } from "../core/lifetime.js"
-import type { WorkerLifetimeReply } from "../core/worker-exit-lock.js"
 import type { RuntimeWorkerRequest } from "./worker.js"
 import type { ObservedPreview1Bootstrap } from "./operations/protocol.js"
 
@@ -24,8 +23,6 @@ let identified: Promise<void> | undefined
 let preload: Promise<void> | undefined
 let bootstrapStarted = false
 
-const reply = (message: WorkerLifetimeReply): void => globalThis.postMessage(message)
-
 function isPreloadType(type: string): type is PreloadRequest["type"] {
   return type === MAIN_PRELOAD || type === THREAD_PRELOAD || type === IMAGE_PRELOAD
 }
@@ -37,10 +34,10 @@ function isPreloadType(type: string): type is PreloadRequest["type"] {
 async function loadWorker(lifetime: LifetimeArm | undefined) {
   try {
     const worker = await import("./worker.js")
-    identified = worker.armLifetime(lifetime) ?? identified
+    if (lifetime) identified = worker.armLifetime(lifetime)
     return worker
   } catch (error) {
-    if (lifetime) await identifyWithoutCode(lifetime, navigator.locks, reply).catch(() => {})
+    if (lifetime) await identifyWithoutCode(lifetime).catch(() => {})
     throw error
   }
 }

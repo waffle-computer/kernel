@@ -198,8 +198,8 @@ test(
       await writeFile(
         join(directory, "worker.ts"),
         [
-          `import { armLifetime, bootstrapObservedPreview1, bootstrapPreview1 as realBootstrap, preloadThread as realPreload } from ${JSON.stringify(realWorkerHref)}`,
-          `export { armLifetime, bootstrapObservedPreview1 }`,
+          `import { bootstrapObservedPreview1, bootstrapPreview1 as realBootstrap, preloadThread as realPreload } from ${JSON.stringify(realWorkerHref)}`,
+          `export { bootstrapObservedPreview1 }`,
           `let failFetch`,
           `export function preloadThread() {`,
           `  return realPreload(() => {`,
@@ -268,7 +268,6 @@ test(
           `}`,
           `const real = await import(${JSON.stringify(realWorkerHref)})`,
           `appendFileSync(${JSON.stringify(loadedLog)}, "x")`,
-          `export const armLifetime = real.armLifetime`,
           `export const bootstrapObservedPreview1 = real.bootstrapObservedPreview1`,
           `export const bootstrapPreview1 = real.bootstrapPreview1`,
           `export const preloadThread = real.preloadThread`,

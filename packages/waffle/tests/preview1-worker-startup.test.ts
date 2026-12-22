@@ -37,9 +37,12 @@ async function observeFailure(stage: Stage): Promise<unknown> {
     const transpile = async (file: string) =>
       transpiler.transformSync(await Bun.file(join(import.meta.dir, "../browser", file)).text())
     const entry = await transpile("preview1-worker.ts")
-    // Keep the real protocol next to the entry. Only the dynamic bootstrap is a fixture.
+    // Keep what the entry imports next to it. Only the dynamic bootstrap is a fixture.
     await mkdir(join(directory, "worker"))
-    await writeFile(join(directory, "worker/preload.js"), await transpile("worker/preload.ts"))
+    for (const module of ["preload", "codeless-lifetime"]) {
+      const source = await transpile(`worker/${module}.ts`)
+      await writeFile(join(directory, `worker/${module}.js`), source)
+    }
     // Node otherwise escalates unhandled rejections into host errors, unlike browser Workers.
     const dispatch = `
       import { parentPort } from "node:worker_threads";

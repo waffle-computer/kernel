@@ -10,12 +10,16 @@ test("the backpressure scenario's input capacity is the slave's two input queues
 /** Each wait in the scenarios has its own hang cap. This one only outlasts a starved machine. */
 const SCENARIOS_CAP_MS = 120_000
 
-test("TTY owner scenarios through real process-owner and preview1 Workers", async () => {
-  const reports = await runTtyScenarios({
-    guests: await compileTtyGuests(),
-    fsWorker: new URL("../browser/fs-worker.ts", import.meta.url),
-    processOwnerWorker: new URL("../browser/process-owner-worker.ts", import.meta.url),
-    preview1Worker: new URL("../browser/preview1-worker.ts", import.meta.url).href,
-  })
-  expect(ttyFailures(reports)).toEqual([])
-}, SCENARIOS_CAP_MS)
+test(
+  "TTY owner scenarios through real process-owner and preview1 Workers",
+  async () => {
+    const reports = await runTtyScenarios({
+      guests: await compileTtyGuests(),
+      fsWorker: new URL("../browser/fs-worker.ts", import.meta.url),
+      processOwnerWorker: new URL("../browser/process-owner-worker.ts", import.meta.url),
+      preview1Worker: new URL("../browser/preview1-worker.ts", import.meta.url).href,
+    })
+    expect(ttyFailures(reports)).toEqual([])
+  },
+  SCENARIOS_CAP_MS,
+)

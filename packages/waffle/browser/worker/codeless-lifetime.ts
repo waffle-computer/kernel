@@ -1,12 +1,15 @@
 import type { LifetimeArm } from "../../core/lifetime.js"
 import type { WorkerLifetimeReply } from "../../core/worker-exit-lock.js"
 
+/** The browser's own function, taken before a guest could replace the global. */
+const postMessage: (reply: WorkerLifetimeReply) => void = globalThis.postMessage
+
 const ignoreWithdrawn = (): void => {}
 
 /**
  * Names a Worker to the page when its code never arrived, so the page can still prove that it
- * ended. These are the steps of `holdLifetimeArm` for a Worker that will never run a guest: take
- * the exit lock, queue on every anchor, and report the lock client once the manager has them all.
+ * ended. These are the steps of `holdLifetimeArm` for a Worker that has run no guest yet: take the
+ * exit lock, queue on every anchor, and report the lock client once the manager has them all.
  *
  * Only the Worker's entry imports this, and this imports no code. The entry cannot ask for the
  * ordinary handshake again, because Chromium keeps a failed module failed for the Worker's life,
@@ -15,8 +18,8 @@ const ignoreWithdrawn = (): void => {}
  */
 export async function identifyWithoutCode(
   arm: LifetimeArm,
-  locks: LockManager,
-  send: (reply: WorkerLifetimeReply) => void,
+  locks: LockManager = navigator.locks,
+  send: (reply: WorkerLifetimeReply) => void = postMessage,
 ): Promise<void> {
   const forever = new Promise<never>(() => {})
   const taken = Promise.withResolvers<boolean>()
