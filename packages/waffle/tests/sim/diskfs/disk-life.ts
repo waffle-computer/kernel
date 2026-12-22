@@ -1,7 +1,7 @@
 import { ActorKilledError, fc, TICKS_PER_MS, type Actor, type World } from "../simulator.ts"
 import { DiskWitness, type CrashReport } from "./checked-steps.ts"
 import { CheckDepth } from "./oracle/checker.ts"
-import { FAULTS_OF_STEP, type DiskStep, type DiskSteps } from "./oracle/disk-steps.ts"
+import { DiskStepKind, FAULTS_OF_STEP, type DiskStep, type DiskSteps } from "./oracle/disk-steps.ts"
 import type { Violation } from "./oracle/properties.ts"
 import type { SurvivingWrites } from "./oracle/step-disk.ts"
 import type { CrashedDisk, DiskSetup } from "./simulated-disk.ts"
@@ -13,13 +13,19 @@ export const DiskCheck = {
   LIVE_VOLUME: "disk.live-volume",
 } as const
 
-export const DISK_WITNESSES: readonly string[] = Object.values(DiskWitness)
+/** Rare states that every suite with a disk reaches. */
+export const DISK_WITNESSES: readonly string[] = [
+  DiskWitness.CHANGED_DURING_COMMIT,
+  DiskWitness.FLUSHED_UNDER_OLD_ROOT,
+]
 
 /** How long a message, a request to the disk or its reply may take. */
 export const DELAYS = [0, 1, 30].map((ms) => ms * TICKS_PER_MS)
 
 /** One in this many requests of a kind that a seed lets fail does. */
 const FAULT_ODDS = 15
+/** A volume publishes far fewer roots than it writes blocks. */
+const PUBLISH_FAULT_ODDS = 4
 
 const MAX_COMMANDS = 24
 const MAX_NUMBERS = 8
@@ -70,7 +76,8 @@ interface DiskLifeOptions {
 }
 
 function chooseFault(world: World, { kind }: DiskStep) {
-  if (!world.buggify(`disk ${kind}`, FAULT_ODDS)) return undefined
+  const odds = kind === DiskStepKind.PUBLISH ? PUBLISH_FAULT_ODDS : FAULT_ODDS
+  if (!world.buggify(`disk ${kind}`, odds)) return undefined
   const kinds = FAULTS_OF_STEP[kind]
   return kinds[world.pick(`fault ${kind}`, kinds.length)]
 }

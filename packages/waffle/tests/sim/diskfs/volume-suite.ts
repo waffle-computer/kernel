@@ -10,6 +10,7 @@ import {
   runCommands,
   type Life,
 } from "./disk-life.ts"
+import { DiskWitness } from "./checked-steps.ts"
 import { DiskProperty } from "./oracle/properties.ts"
 import type { CrashedDisk } from "./simulated-disk.ts"
 import type * as volumeProgram from "./volume-program.ts"
@@ -17,7 +18,7 @@ import type * as volumeProgram from "./volume-program.ts"
 type Volume = Actor<typeof volumeProgram>
 
 const PROGRAM = join(import.meta.dir, "volume-program.ts")
-const ENGINE = join(import.meta.dir, "..", "..", "..", "vfs", "diskfs", "engine.ts")
+const COMMIT = join(import.meta.dir, "..", "..", "..", "vfs", "diskfs", "commit", "commit-root.ts")
 
 /** A volume on a disk without faults is saved and closed well within this. */
 const SETTLE_MS = 60_000
@@ -33,15 +34,14 @@ export const volumeSuite: Suite<VolumeInput> = {
   name: "diskfs",
   input: fc.record({ maxBlocks: fc.constantFrom(0, 130, 200), lives }),
   always: Object.values(DiskCheck),
-  sometimes: DISK_WITNESSES,
+  sometimes: DISK_WITNESSES.concat(DiskWitness.EXTENT_RECLAIMED),
   delays: DELAYS,
   mutants: [
     {
       name: "early-sync",
-      file: ENGINE,
-      find: "void this.landBarrier(root, barrier, snapshot, options)",
-      replace: `barrier.epoch.resolve(barrier.receipt)
-    void this.landBarrier(root, barrier, snapshot, options)`,
+      file: COMMIT,
+      find: "return { kind: SyncStepKind.JOIN, epoch: (await host.startCommit()).epoch }",
+      replace: "return { kind: SyncStepKind.DONE, receipt: (await host.startCommit()).receipt }",
       caughtBy: DiskProperty.SYNC_LOST,
     },
   ],

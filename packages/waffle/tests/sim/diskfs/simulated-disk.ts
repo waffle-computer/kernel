@@ -1,4 +1,6 @@
 import type { FaultingMemoryDisk } from "../../../vfs/diskfs/disk.js"
+import { decodeSuperblockSlot } from "../../../vfs/diskfs/format.js"
+import { BLOCK_SIZE } from "../../../vfs/types.js"
 import { CheckedSteps, type CrashReport } from "./checked-steps.js"
 import { CheckDepth, checkCrashImage } from "./oracle/checker.js"
 import type { DiskSteps } from "./oracle/disk-steps.js"
@@ -61,9 +63,29 @@ export async function attachDisk(setup: DiskSetup, owner?: RootOwner): Promise<A
   return attached
 }
 
-/** The bytes a crash at this moment leaves. Nothing of this incarnation may run afterwards. */
+/**
+ * Whether the disk holds nothing but a first root that was cut off. Every mount refuses it, as any
+ * root it cannot read, and nothing was saved yet. The volume has to be made again on a new disk.
+ */
+async function isTornFormat({ image, history }: CrashedDisk): Promise<boolean> {
+  if (history.durabilityClaim().formatted) return false
+  let isTorn = false
+  for (const index of [0, 1] as const) {
+    const slot = new Uint8Array(BLOCK_SIZE)
+    await image.readMeta(index, slot)
+    if (decodeSuperblockSlot(slot)) return false
+    isTorn ||= slot.some((byte) => byte !== 0)
+  }
+  return isTorn
+}
+
+/**
+ * The bytes a crash at this moment leaves, or undefined when the next mount needs a new disk.
+ * Nothing of this incarnation may run afterwards.
+ */
 export async function crashDisk(survives: SurvivingWrites): Promise<CrashedDisk | undefined> {
   if (!attached) return undefined
   const { disk, history } = attached
-  return { image: await disk.crashImage(survives), history }
+  const crashed = { image: await disk.crashImage(survives), history }
+  return (await isTornFormat(crashed)) ? undefined : crashed
 }

@@ -16,6 +16,8 @@ export const DiskWitness = {
   CHANGED_DURING_COMMIT: "disk.changed-during-commit",
   /** Every block was flushed, but a crash still finds the old root. */
   FLUSHED_UNDER_OLD_ROOT: "disk.flushed-under-old-root",
+  /** Everything in an extent was deleted, and the disk took the whole extent back. */
+  EXTENT_RECLAIMED: "disk.extent-reclaimed",
 } as const
 export type DiskWitness = (typeof DiskWitness)[keyof typeof DiskWitness]
 
@@ -48,6 +50,9 @@ export class CheckedSteps implements DiskSteps {
   async before(step: DiskStep): Promise<DiskFaultKind | undefined> {
     const fault = await this.steps.before(step)
     if (!READS.has(step.kind)) await this.crash(`before ${step.kind}`)
+    if (step.kind === DiskStepKind.RECLAIM && fault === undefined) {
+      this.report.reached(DiskWitness.EXTENT_RECLAIMED)
+    }
     return fault
   }
 
