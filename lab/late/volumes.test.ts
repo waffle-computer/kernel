@@ -135,6 +135,40 @@ test.each(Object.keys(CHANGES))("a Worker stopped at any step of %s", (name) => 
   if (name !== "write into it") expect(done).toBeGreaterThan(0)
 })
 
+test("two Workers empty the same volume, and a third one has made a new one meanwhile", () => {
+  let steps = Infinity
+  for (let at = 0; at < steps; at++) {
+    const { dead, next, free } = fresh()
+    const atFirst = free()
+    fillVolume(next)
+    // Stopped after the mount point has its old name back, so that everything is still to be freed.
+    dead.stopAt = Infinity
+    const first = new Volumes(dead)
+    const second = new Volumes(next)
+    let begun = 0
+    const inside = dead as unknown as { begin(): void }
+    const begin = inside.begin.bind(dead)
+    inside.begin = () => {
+      if (begun++ === at + 2) {
+        expect(second.mount("/m")).toBe(1)
+        put(next, "/m/new", 5000)
+        next.mkdir(ROOT_INO, "/m/d", 0o755)
+        put(next, "/m/d/other", 5000)
+      }
+      begin()
+    }
+    expect(first.unmount("/m")).toBe(0)
+    steps = begun
+    expect(check(next)).toEqual([])
+    if (begun <= at + 2) break
+    expect(listed(next, "/m")).toEqual(["d", "new"])
+    expect(second.unmount("/m")).toBe(0)
+    expect(check(next)).toEqual([])
+    expect(free()).toEqual(atFirst)
+  }
+  expect(steps).toBeGreaterThan(5)
+})
+
 const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
 function saved(file = new MemoryFile()): { store: SharedStore; disk: SharedDisk; file: MemoryFile } {
   const at = layoutOf(SIZES)

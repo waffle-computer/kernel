@@ -218,6 +218,7 @@ export class Proc implements ComputedFiles {
     if (entry === Entry.SELF) return this.own()
     const slot = this.slotOf(node)
     if (slot === NONE) return ENOENT
+    if (!this.mayLook(slot)) return -Errno.ACCES
     if (entry === Entry.ROOT) return ROOT_INO
     if (entry === Entry.CWD) return this.cwdOf(slot)
     return entry === Entry.EXE ? this.kernel.commands.of(slot).path : this.behind(slot, entry - Entry.FD)
@@ -227,15 +228,26 @@ export class Proc implements ComputedFiles {
     return self < 0 ? ENOENT : nodeOf(this.kernel.proc(self, P.Pid), Entry.PROCESS)
   }
   private cwdOf(slot: number): number {
-    const row = this.kernel.proc(slot, P.Cwd) - 1
-    return row < 0 ? ENOENT : this.files.inoOf(this.kernel.fileWord(row, F.Object))
+    const { kernel } = this
+    const row = kernel.proc(slot, P.Cwd) - 1
+    const ino = row < 0 ? 0 : this.files.inoOf(kernel.fileWord(row, F.Object))
+    // Without the lock the row can be somebody else's by now.
+    return ino > 0 && kernel.proc(slot, P.Cwd) - 1 === row ? ino : ENOENT
+  }
+  /** Where the links of a process lead is only for its owner. */
+  private mayLook(slot: number): boolean {
+    const { files, kernel } = this
+    return files.uid === 0 || kernel.proc(slot, P.Uid) === files.uid
   }
   /** The file itself, also when no name leads there any more. */
   private behind(slot: number, fd: number): number {
     const { kernel } = this
     const row = kernel.file(slot, fd)
     if (row < 0) return ENOENT
-    if (isStored(kernel.fileWord(row, F.Kind))) return this.files.inoOf(kernel.fileWord(row, F.Object))
+    if (isStored(kernel.fileWord(row, F.Kind))) {
+      const ino = this.files.inoOf(kernel.fileWord(row, F.Object))
+      return ino > 0 && kernel.file(slot, fd) === row ? ino : ENOENT
+    }
     Object.assign(this.opened, { file: row, slot, fd })
     return OPEN_FILE
   }
@@ -244,7 +256,7 @@ export class Proc implements ComputedFiles {
     if (entry === Entry.SELF) return this.files.self < 0 ? ENOENT : String(this.kernel.proc(this.files.self, P.Pid))
     const slot = this.slotOf(node)
     // As Linux has it: who may look at the links of a process that is gone cannot be told.
-    if (slot === NONE) return -Errno.ACCES
+    if (slot === NONE || !this.mayLook(slot)) return -Errno.ACCES
     if (this.present(node) !== 0) return ENOENT
     if (entry === Entry.ROOT) return "/"
     if (entry === Entry.CWD) return this.nameOf(this.cwdOf(slot))
@@ -335,9 +347,12 @@ export class Proc implements ComputedFiles {
   }
   readAt(handle: number, into: Uint8Array, from: number): number {
     const node = this.files.inoOf(handle)
-    if (this.pidOf(node) !== 0 && this.slotOf(node) === NONE) return ESRCH
     const { kept } = this
-    if (from === 0 || kept.handle !== handle || kept.node !== node) Object.assign(kept, { handle, node, text: Uint8Array.from(this.contents(node), (char) => char.charCodeAt(0)) })
+    const isNew = from === 0 || kept.handle !== handle || kept.node !== node
+    const contents = isNew ? this.contents(node) : ""
+    // Asked afterwards: while the text was made, the row may have become another process's.
+    if (this.pidOf(node) !== 0 && this.slotOf(node) === NONE) return ESRCH
+    if (isNew) Object.assign(kept, { handle, node, text: Uint8Array.from(contents, (char) => char.charCodeAt(0)) })
     const bytes = kept.text.subarray(from, from + into.length)
     into.set(bytes)
     return bytes.length

@@ -297,6 +297,7 @@ export class CombinedCalls implements Calls<Task> {
       case FileKind.Device:
         return readDevice(kernel.fileWord(file, F.Aux), into)
       case FileKind.Computed:
+        this.actFor(p.slot)
         return this.proc.read(object, into)
     }
     return -EBADF
@@ -369,7 +370,9 @@ export class CombinedCalls implements Calls<Task> {
   }
   fstat(p: Task, fd: number, out: Stat): number {
     const file = this.kernel.file(p.slot, fd)
-    return file < 0 ? -EBADF : this.statRow(file, out)
+    if (file < 0) return -EBADF
+    if ((this.kernel.fileWord(file, F.Kind) as FileKind) === FileKind.Computed) this.actFor(p.slot)
+    return this.statRow(file, out)
   }
   private statRow(file: number, out: Stat): number {
     const { kernel, files } = this

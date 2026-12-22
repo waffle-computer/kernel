@@ -452,7 +452,7 @@ export abstract class Host implements Lifecycle {
 
   // Exec
 
-  exec(p: Task, request: ExecRequest, scripts = 0): number {
+  exec(p: Task, request: ExecRequest, scripts = 0, name = request.executable): number {
     const { stat } = this
     const errno = this.lookUp(p, request.executable)
     if (errno < 0) return errno
@@ -462,7 +462,7 @@ export abstract class Host implements Lifecycle {
     const image = stat.aux > 0 ? this.image.bytesOf(stat.aux - 1) : undefined
     const head = image ?? this.contents(p, request.executable, SCRIPT_LINE)
     if (typeof head === "number") return head
-    if (!isWasm(head)) return this.script(p, head, request, scripts)
+    if (!isWasm(head)) return this.script(p, head, request, scripts, name)
     const program = this.find()
     if (!program.module && !this.startsElsewhere(program)) {
       if (program.failed) return -ENOEXEC
@@ -475,7 +475,7 @@ export abstract class Host implements Lifecycle {
     p.argv = request.argv
     p.environ = request.environ
     this.kernel.prepareExec(p.slot)
-    this.kernel.commands.runs(p.slot, this.absolute(p, request.executable), request.argv.bytes)
+    this.kernel.commands.runs(p.slot, this.absolute(p, request.executable), request.argv.bytes, name)
     const away = !program.module || (program.id !== NONE && this.goesAway(p))
     if (away && this.send(p, program, !program.module)) return GONE
     p.next = program
@@ -511,11 +511,11 @@ export abstract class Host implements Lifecycle {
     this.files.close(handle)
     return n < 0 ? n : bytes.subarray(0, n)
   }
-  private script(p: Task, head: Uint8Array, { executable, argv, environ }: ExecRequest, scripts: number): number {
+  private script(p: Task, head: Uint8Array, { executable, argv, environ }: ExecRequest, scripts: number, name: string): number {
     const names = interpreterOf(head.subarray(0, SCRIPT_LINE))
     if (!names) return -ENOEXEC
     if (scripts === MAX_SCRIPTS) return -ELOOP
-    return this.exec(p, { executable: names[0]!, argv: interpreterArguments(names.concat(executable), argv), environ }, scripts + 1)
+    return this.exec(p, { executable: names[0]!, argv: interpreterArguments(names.concat(executable), argv), environ }, scripts + 1, name)
   }
   /** Whether a program that is about to start should do so in another Worker. */
   private goesAway(p: Task): boolean {

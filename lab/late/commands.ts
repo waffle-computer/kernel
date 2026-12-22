@@ -55,8 +55,8 @@ export class Commands {
       words.copyWithin(row + C.Name, from + C.Name, from + used)
     })
   }
-  /** `exec`: another file, and its name. */
-  runs(slot: number, path: string, args: Uint8Array): void {
+  /** `exec`: another file, and the name of what was asked for, which can be a script. */
+  runs(slot: number, path: string, args: Uint8Array, name = path): void {
     this.change(slot, (row) => {
       const { words, bytes } = this
       const text = (row + C.Text) * 4
@@ -66,7 +66,7 @@ export class Commands {
       for (let i = 0; i < argumentBytes; i++) bytes[text + pathBytes + i] = args[i]!
       words[row + C.PathBytes] = pathBytes
       words[row + C.ArgumentBytes] = argumentBytes
-      this.putName(row, path.slice(path.lastIndexOf("/") + 1))
+      this.putName(row, name.slice(name.lastIndexOf("/") + 1))
     })
   }
   rename(slot: number, name: string): void {

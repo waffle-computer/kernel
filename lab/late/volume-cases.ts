@@ -131,6 +131,9 @@ export const VOLUME_CASES: readonly VolumeCase[] = [
     await t.sh("echo one >a; cat /proc/self/cwd/a /proc/self/root/work/a; cat /proc/self/fd/3 3<a; read x </proc/self/fd/3 3<a; echo two | cat /proc/self/fd/0", "one\none\none\ntwo\n")
     await t.sh("exec 3<a; rm a; cat /proc/self/fd/3; late target /proc/self/fd/3; [ -e /proc/self/task/$$/comm ] && ls /proc/$$/task/$$", "one\n/ (deleted)\ncomm\nstat\nstatus\n")
   }],
+  ["the name of a script", async (t) => {
+    await t.sh("printf '#!/bin/sh\\ncat /proc/$$/comm\\nlate target /proc/$$/exe\\n' >run; late chmod run 755; ./run", "run\n/bin/sh\n")
+  }],
   ["nothing can be made in /proc", async (t) => {
     await t.sh("late mkdir /proc/x -- mkdir /proc/self -- rm /proc/self/comm -- rmdir /proc/self/fd -- mv /proc/self/comm /work/x -- mv /proc/self/comm /proc/x -- link /proc/self/comm /work/x -- symlink a /proc/x -- link /work /proc/x -- chmod /proc/self/comm 777 -- rmdir /proc",
       `${MISSING}File exists\n${FORBIDDEN}${FORBIDDEN}${APART}${MISSING}${APART}${MISSING}${MISSING}${FORBIDDEN}${BUSY}`)

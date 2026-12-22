@@ -141,45 +141,66 @@ export class Volumes {
 
   /** Free what nobody can reach any more, one name per change. One that was cut short goes on with the next mount. */
   private sweep(): void {
-    const { w } = this.store
-    for (const volume of volumesOf(w)) if (w[mountRow(volume) + M.STATE] === MountState.ENDING) this.empty(volume)
+    for (const volume of volumesOf(this.store.w)) if (this.isEnding(volume)) this.empty(volume)
+  }
+  /** Several Workers may be at it, so everybody asks again inside each change. */
+  private isEnding(volume: number): boolean {
+    return this.store.w[mountRow(volume) + M.STATE] === MountState.ENDING
   }
   private empty(volume: number): void {
-    const { inside, store } = this
     while (this.dropNames(volume) > 0);
-    const row = mountRow(volume)
-    const root = store.w[row + M.ROOT]!
-    if (store.volumeOf(root) === volume) {
-      inside.begin()
-      inside.openInode(inside.inode(root))
-      inside.set(inside.inode(root) + I.NLINK, 0)
-      inside.endAndDrop(root)
-    }
+    this.dropRoot(volume)
+    const { inside } = this
     inside.begin()
-    inside.set(row + M.LIMIT, 0)
-    inside.set(row + M.STATE, MountState.FREE)
+    if (!this.isEnding(volume)) return void inside.abort(0)
+    inside.set(mountRow(volume) + M.LIMIT, 0)
+    inside.set(mountRow(volume) + M.STATE, MountState.FREE)
     inside.end()
+  }
+  private dropRoot(volume: number): void {
+    const { inside, store } = this
+    inside.begin()
+    const root = store.w[mountRow(volume) + M.ROOT]!
+    if (!this.isEnding(volume) || store.volumeOf(root) !== volume) return void inside.abort(0)
+    inside.openInode(inside.inode(root))
+    inside.set(inside.inode(root) + I.NLINK, 0)
+    inside.endAndDrop(root)
   }
   /** The names of files and of empty directories. Answers how many those were. */
   private dropNames(volume: number): number {
-    const { inside, store } = this
-    const { w, at } = store
+    const { inside } = this
     let dropped = 0
-    for (let name = 1; name < w[Head.DENTRY_HIGH]!; name++) {
-      const r = at.dentry + name * D.WORDS
-      const parent = w[r + D.PARENT]!
-      if (parent === 0 || store.volumeOf(parent) !== volume) continue
-      const child = w[r + D.CHILD]!
-      const isDirectory = w[inside.inode(child) + I.MODE]! >>> 16 === FileType.DIR
-      if (isDirectory && w[inside.inode(child) + I.COUNT]! > 0) continue
+    for (let name = 1; name < this.store.w[Head.DENTRY_HIGH]!; name++) {
+      if (!this.canDrop(name, volume)) continue
       inside.begin()
-      inside.openNames()
-      inside.openMoved()
-      inside.detach(name)
-      inside.unlinked(parent, child, Date.now())
-      inside.endAndDrop(child)
+      if (!this.isEnding(volume) || !this.canDrop(name, volume)) {
+        inside.abort(0)
+        continue
+      }
+      this.dropName(name)
       dropped++
     }
     return dropped
+  }
+  private canDrop(name: number, volume: number): boolean {
+    const { inside, store } = this
+    const { w, at } = store
+    const r = at.dentry + name * D.WORDS
+    const parent = w[r + D.PARENT]!
+    if (parent === 0 || store.volumeOf(parent) !== volume) return false
+    const child = inside.inode(w[r + D.CHILD]!)
+    return w[child + I.MODE]! >>> 16 !== FileType.DIR || w[child + I.COUNT] === 0
+  }
+  /** Ends the change. */
+  private dropName(name: number): void {
+    const { inside, store } = this
+    const r = store.at.dentry + name * D.WORDS
+    const parent = store.w[r + D.PARENT]!
+    const child = store.w[r + D.CHILD]!
+    inside.openNames()
+    inside.openMoved()
+    inside.detach(name)
+    inside.unlinked(parent, child, Date.now())
+    inside.endAndDrop(child)
   }
 }
