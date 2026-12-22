@@ -347,16 +347,23 @@ images and their threads, the process owner and the filesystem kernel. The kerne
 reference. Browsers do not promise that two Workers' `performance.timeOrigin` values agree:
 Chromium and WebKit work each one out from separate wall-clock and monotonic readings, so a Worker
 paused between them stays off by the pause, and a wall clock that was set moves every later
-Worker. Before a guest Worker runs guest code, it therefore asks the kernel for the time over its
-filesystem lane, and corrects its clock when the answer falls outside its own readings before and
-after the request. One quick answer is normally enough. The process owner does the same when it
-connects to the kernel. Every later read is local to the Worker.
+Worker. Once a guest Worker may start, and before it instantiates the module, whose start section is
+guest code too, it therefore asks the kernel for the time over its filesystem lane. Its own readings
+before and after the request bound how far off it can be. It corrects its clock when the answer
+falls outside them, or when the bounds are tight enough to say where between them the kernel's clock
+is. One quick answer is normally enough. The process owner does the same when it connects to the
+kernel, and serves no timer request until it has finished. Every later read is local to the Worker.
 
 A reading is never negative and never decreases within a Worker. A guest started four seconds
-after boot reads at least four seconds, as `/proc/uptime` does. The check leaves each Worker within
-100 microseconds of the kernel, so a reading taken after another process's pipe write is below the
-writer's by 200 microseconds at most. On a machine too busy to answer any request quickly, the bound
-is the quickest answer's round trip instead. wasi-libc maps `CLOCK_BOOTTIME` to MONOTONIC. An
+after boot reads at least four seconds, as `/proc/uptime` does. A Worker stops asking once it is
+within 100 microseconds of the kernel, coarse browser timers included, so a reading taken after
+another process's pipe write is below the writer's by 200 microseconds at most. A kernel too busy to
+answer quickly does not hold up a launch for long: 5 ms after its first answer, the Worker waits
+for the answer under way and keeps the best bounds it has. A corrected clock is then off by at most
+half the width of those bounds plus 40 microseconds. A clock the bounds allow to agree is left
+alone, and is off by at most the quickest answer's round trip plus 80 microseconds. The
+Worker keeps the result for every program it runs later, because `exec` continues the same process.
+The process owner goes on for 100 ms. wasi-libc maps `CLOCK_BOOTTIME` to MONOTONIC. An
 absolute MONOTONIC deadline in `poll_oneoff`, `clock_nanosleep`, `timer_settime` or
 `timerfd_settime` names the same instant in every process. Without a runtime, a realm counts from
 its own time origin.

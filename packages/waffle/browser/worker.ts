@@ -1141,7 +1141,6 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       const enter = () => {
         checkFatal()
         if (!started) {
-          alignGuestClock(fs, checkFatal)
           let committed = true
           if (runtimeProcess) committed = runtimeProcess.started()
           else if (outcome) committed = markStarted(outcome)
@@ -1442,6 +1441,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         checkControl()
         if (!permit.await(state.runtimeState, checkFatal)) return command.activationFailed()
         checkActivation()
+        alignGuestClock(fs, checkFatal)
         const binding = bind(state)
         if (!binding) return command.activationFailed()
         if (wasi!.needsFilesystemExtension(req.module))
@@ -1487,6 +1487,10 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         // Exit sealed entry after bootstrap. Report this image's cleanup without replacing the winner.
         if (!permit.await(runtimeState, checkActive, binding.secondaryTask))
           return finish(req.threadEntry ? { threadReturned: true } : { code: 0 })
+        // From its grant a thread image's failure is its process's outcome, as any image's is.
+        started = req.threadEntry !== undefined
+        // Instantiation can run guest code: a module's start section.
+        alignGuestClock(fs, checkFatal)
         if (executor.kind === "host") {
           // No realm error listeners: finish() reaps the identity, which only run() may allow
           // after it has stopped its helpers. Errors outside run() stay worker failures.
@@ -1495,10 +1499,6 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
           })
           return
         }
-        // From its grant a thread image's failure is its process's outcome, as any image's is.
-        started = req.threadEntry !== undefined
-        // It never calls `enter`, and its creator may hand it a reading at once.
-        if (started) alignGuestClock(fs, checkFatal)
         const instantiating = perfNow()
         const instanceImports = prepareGuestImports(executor, bindingsContext, bindMemory)
         if (instanceImports === undefined) return

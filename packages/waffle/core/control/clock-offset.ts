@@ -4,50 +4,64 @@
  * read in between, so every round bounds the offset, and all rounds bound it together.
  */
 
-/** One `performance.now()` reading's coarsening in a cross-origin isolated realm: at most 20 us. */
-const COARSENING_NS = 20_000n
 /**
- * Clocks that can agree, bounded this closely, are left alone: normally after one round. With the
- * coarsening of both readings this keeps a Worker within 100 us of the kernel, so two within 200 us.
+ * What coarsening can hide in one bound: a cross-origin isolated realm's `performance.now()` is up
+ * to 20 us off, and a bound subtracts two readings.
  */
-const CLOSE_NS = 60_000n
-/** A clock that can agree but only got slow rounds, on a loaded machine, stops here. */
-const MAX_ROUNDS = 16
-/**
- * A clock that is off may take this many: half of what is left of its bound can be its error. On two
- * cores shared with two busy threads, up to 28 were needed.
- */
-const MAX_CORRECTING_ROUNDS = 128
+const COARSENING_NS = 40_000n
+/** Close enough: two realms this near the reference are within 200 us of each other. */
+const CLOSE_NS = 100_000n
 
 export class ClockOffset {
-  /** The offset is at least this, once a round has been taken. */
+  /** The offset read at least this, once a round has been taken. */
   #low = 0n
-  /** The offset is at most this, once a round has been taken. */
+  /** The offset read at most this, once a round has been taken. */
   #high = 0n
-  #rounds = 0
+  /** When the first answer arrived. */
+  #began?: bigint
+  #spentNs = 0n
+
+  /**
+   * `budgetNs` is how long to go on asking after the first answer, which may have waited for the
+   * reference to start. The round that passes it is the last.
+   */
+  constructor(private readonly budgetNs: bigint) {}
 
   /** True while another round is worth taking. */
   get open(): boolean {
-    if (this.#rounds === 0) return true
-    if (this.#high - this.#low <= CLOSE_NS) return false
-    return this.#rounds < (this.correction === 0n ? MAX_ROUNDS : MAX_CORRECTING_ROUNDS)
+    if (this.#began === undefined) return true
+    return this.error > CLOSE_NS && this.#spentNs < this.budgetNs
   }
 
   add(before: bigint, reference: bigint, after: bigint): void {
     const low = reference - after
     const high = reference - before
-    if (this.#rounds === 0 || low > this.#low) this.#low = low
-    if (this.#rounds === 0 || high < this.#high) this.#high = high
-    this.#rounds++
+    const first = this.#began === undefined
+    this.#began ??= after
+    this.#spentNs = after - this.#began
+    if (first || low > this.#low) this.#low = low
+    if (first || high < this.#high) this.#high = high
   }
 
   /**
-   * What to add to this realm's clock: nothing while the rounds allow the clocks to agree, else the
-   * middle of the bounds. Both ends of a round are coarsened, so each bound is that much uncertain.
+   * What to add to this realm's clock: nothing when it is close as it is, or when the bounds are
+   * wide and allow the clocks to agree, as most do. Else the middle of the bounds.
    */
   get correction(): bigint {
-    const slack = 2n * COARSENING_NS
-    if (this.#low <= slack && this.#high >= -slack) return 0n
-    return (this.#low + this.#high) / 2n
+    const middle = (this.#low + this.#high) / 2n
+    const agree = this.#low <= COARSENING_NS && this.#high >= -COARSENING_NS
+    if (agree && (this.#errorAt(0n) <= CLOSE_NS || this.#errorAt(middle) > CLOSE_NS)) return 0n
+    return middle
+  }
+
+  /** The most this realm can be off once corrected. */
+  get error(): bigint {
+    return this.#errorAt(this.correction)
+  }
+
+  #errorAt(correction: bigint): bigint {
+    const ahead = correction - this.#low
+    const behind = this.#high - correction
+    return (ahead > behind ? ahead : behind) + COARSENING_NS
   }
 }

@@ -1,5 +1,6 @@
 import {
   NOT_RUNNING_MICROS,
+  NS_PER_MICRO,
   startMarkMicros,
   wholeMicrosBigInt,
 } from "../../core/control/clock-ticks.js"
@@ -243,6 +244,28 @@ export function bindSecondaryCpuSlot(
   )
   atomicsStore(pool, base + CpuSlotWord.CTRL, packCpuCtrl(gen, CPU_SLOT_ZERO, CpuSlotPhase.LIVE))
   return { words: pool, base, gen, secondary: true, poolIndex }
+}
+
+/**
+ * Move the registration marks of `directory`'s bound slots by `correctionNs`, for an owner whose
+ * clock was corrected after it bound them. A mark ahead of the kernel's clock would hide the
+ * image's running time until the clock caught up.
+ */
+export function moveCpuRegistrations(directory: SharedArrayBuffer, correctionNs: bigint): void {
+  const micros = correctionNs / NS_PER_MICRO
+  const table = slotTable(directory, false)
+  for (let slot = 0; slot < table.used; slot++)
+    moveRegistration(directoryRow(directory, slot), PROCESS_CPU_MAIN, micros)
+  const pool = directorySecondaryCpuPool(directory)
+  const used = clampedSecondaryPoolUsed(directory)
+  for (let index = 0; index < used; index++)
+    moveRegistration(pool, index * CPU_SECONDARY_SLOT_WORDS, micros)
+}
+
+function moveRegistration(words: BigInt64Array, base: number, micros: bigint): void {
+  if (extractCpuPhase(atomicsLoad(words, base + CpuSlotWord.CTRL)) !== CpuSlotPhase.LIVE) return
+  const moved = atomicsLoad(words, base + CpuSlotWord.REGISTERED) + micros
+  atomicsStore(words, base + CpuSlotWord.REGISTERED, moved > 0n ? moved : 1n)
 }
 
 function raiseSecondaryPoolUsed(directory: SharedArrayBuffer, needed: number): void {

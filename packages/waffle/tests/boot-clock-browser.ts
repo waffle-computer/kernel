@@ -1,6 +1,10 @@
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { createRuntime } from "../runtime.js"
-import { runBootClockCases, type BootClockReport } from "./fixtures/boot-clock-e2e.js"
+import {
+  BOOT_CLOCK_START,
+  runBootClockCases,
+  type BootClockReport,
+} from "./fixtures/boot-clock-e2e.js"
 import { SKEW_PARAMETER } from "./fixtures/skewed-origin.js"
 
 /** How late each kind of Worker's `performance.timeOrigin` is, in milliseconds. */
@@ -17,7 +21,7 @@ interface WorkerSkews {
  */
 const SKEWS: Readonly<Record<string, WorkerSkews | undefined>> = {
   none: undefined,
-  "paused guests and owner": { fs: 0, owner: 5, guest: -5 },
+  "paused guests and owner": { fs: 0, owner: 5, guest: 5 },
   "wall clock set forward, then back": { fs: 0, owner: 5_000, guest: -5_000 },
   "wall clock set back before boot": { fs: -5_000, owner: 0, guest: 0 },
 }
@@ -56,8 +60,9 @@ async function bootOnce(
   guests: Readonly<Record<string, Uint8Array<ArrayBuffer>>>,
   skews: WorkerSkews | undefined,
 ): Promise<BootClockReport> {
+  const workers = workerSources(skews)
   const runtime = createRuntime({
-    workers: workerSources(skews),
+    workers,
     filesystem: { storage: "memory" },
   })
   let bootedAt = performance.now()
@@ -73,7 +78,10 @@ async function bootOnce(
     ])
     // A kernel whose wall clock was set back counts from its own start, which this is past.
     if (skews) bootedAt = performance.now()
-    return await runBootClockCases(runtime, bootedAt)
+    return await runBootClockCases(runtime, bootedAt, {
+      bytes: guests[BOOT_CLOCK_START]!,
+      preview1: workers.preview1,
+    })
   } finally {
     await runtime.dispose()
   }

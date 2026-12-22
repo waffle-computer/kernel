@@ -23,6 +23,7 @@ import {
   isSyntheticRootRow,
   wakeDirectory,
 } from "../directory.js"
+import { moveCpuRegistrations } from "../directory/cpu-time.js"
 import { epochAdmits } from "../directory/arbiter.js"
 import { ProcessIdentityAllocator } from "../identity.js"
 import { admitsMainImage, execHoldsMember, execSeal, execCommit } from "./exec.js"
@@ -210,6 +211,8 @@ export class ProcessOwnerService {
   private nextTtyTransferId = 1
   private readonly fence: NamedPipeFence
   private kernel?: LaneKernel
+  /** The owner's clock is final once this settles. Timer requests wait for it. */
+  private clockComparison?: Promise<void>
   private doorbell?: OwnerDoorbell
   /** One backstop tick for the owner's doorbell and kernel reply waits (`null` disables it for tests). */
   private readonly tick: WakeTick | null
@@ -305,7 +308,7 @@ export class ProcessOwnerService {
           message.port,
         )
         if (this.kernelStopped) this.releaseKernel(this.kernel)
-        else this.alignClock(this.kernel)
+        else this.clockComparison = this.alignClock(this.kernel)
         return
       case OwnerControlType.VFS_OWNER_LOST:
         this.kernel?.notifyOwnerLost()
@@ -1028,6 +1031,11 @@ export class ProcessOwnerService {
     })
   }
 
+  private checkServes(image: OwnerImage): void {
+    if (this.faulted || !this.live(image.root))
+      throw new ProcessError(ProcessErrno.SRCH, "process owner no longer serves this image")
+  }
+
   private async imageRequest(image: OwnerImage, copy: OwnerRequestCopy): Promise<void> {
     const lane = image.lane
     const id = copy.id
@@ -1036,8 +1044,7 @@ export class ProcessOwnerService {
     let isTtyOp = false
     let emitRefused = true
     try {
-      if (this.faulted || !this.live(image.root))
-        throw new ProcessError(ProcessErrno.SRCH, "process owner no longer serves this image")
+      this.checkServes(image)
       if ("errno" in copy) throw new ProcessError(copy.errno, "request body is invalid")
       const frame = decodeOwnerRequestFrame(copy.body, copy.length)
       switch (frame.kind) {
@@ -1101,6 +1108,9 @@ export class ProcessOwnerService {
         case OwnerRequestKind.TIMER_DELETE:
         case OwnerRequestKind.CLAIM_QUEUED_SIGNAL:
           emitRefused = false
+          // A timer armed before the owner's clock is final would keep the wrong deadline.
+          await this.clockComparison
+          this.checkServes(image)
           checkSignalCaller(image)
           ;({ result, replyPayload } = serveTimerOwnerRequest(image, frame))
           break
@@ -1558,11 +1568,16 @@ export class ProcessOwnerService {
     }
   }
 
-  /** First on the lane, so a guest the owner stages starts after the owner's timers agree with it. */
-  private alignClock(kernel: LaneKernel): void {
-    alignBootClockAsync(() => kernel.bootClock()).catch((error: unknown) => {
+  /** Settles once the comparison is over, also when the kernel is lost: its processes end with it. */
+  private async alignClock(kernel: LaneKernel): Promise<void> {
+    try {
+      const correction = await alignBootClockAsync(() => kernel.bootClock())
+      if (correction === 0n) return
+      // The first images register before the comparison can finish.
+      for (const { directory } of this.roots.values()) moveCpuRegistrations(directory, correction)
+    } catch (error) {
       if (!(error instanceof KernelLaneLost)) this.faultOwner(error)
-    })
+    }
   }
 
   private faultOwner(error: unknown): void {

@@ -28,6 +28,16 @@ const MAX_EXACT_MS = Number.MAX_SAFE_INTEGER / NS_PER_MS_NUMBER
  * reads; by more, the wall clock itself was changed since boot and the realm's origin is the newer.
  */
 const WALL_CHANGE_NS = 100_000_000n
+/**
+ * How long a launch goes on asking a kernel too busy to answer quickly. The clock is then as close
+ * as the best answers allow.
+ */
+const LAUNCH_BUDGET_NS = 5_000_000n
+/**
+ * The same for the process owner. Only timer requests wait for it, and its clock serves every
+ * process until the runtime ends.
+ */
+const OWNER_BUDGET_NS = 100_000_000n
 const floor = Math.floor
 const round = Math.round
 
@@ -100,7 +110,7 @@ export function installBootEpoch(epoch: bigint): void {
  */
 export function alignBootClock(ask: () => bigint): void {
   if (compared) return
-  const offset = new ClockOffset()
+  const offset = new ClockOffset(LAUNCH_BUDGET_NS)
   while (offset.open) {
     const before = reading()
     const reference = ask()
@@ -109,22 +119,25 @@ export function alignBootClock(ask: () => bigint): void {
   finishAlignment(offset)
 }
 
-/** `alignBootClock` for a Worker that must not block. */
-export async function alignBootClockAsync(ask: () => Promise<bigint>): Promise<void> {
-  if (compared) return
-  const offset = new ClockOffset()
+/**
+ * `alignBootClock` for the process owner, which must not block. Returns how far the clock moved.
+ */
+export async function alignBootClockAsync(ask: () => Promise<bigint>): Promise<bigint> {
+  if (compared) return 0n
+  const offset = new ClockOffset(OWNER_BUDGET_NS)
   while (offset.open) {
     const before = reading()
     const reference = await ask()
     offset.add(before, reference, reading())
   }
-  finishAlignment(offset)
+  return finishAlignment(offset)
 }
 
-function finishAlignment(offset: ClockOffset): void {
+function finishAlignment(offset: ClockOffset): bigint {
   compared = true
   const { correction } = offset
   if (correction !== 0n) setOffset(offsetNs + correction)
+  return correction
 }
 
 /** Boot, in nanoseconds since the Unix epoch. */

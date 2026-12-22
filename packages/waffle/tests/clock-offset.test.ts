@@ -2,10 +2,13 @@ import { expect, test } from "bun:test"
 import { ClockOffset } from "../core/control/clock-offset.js"
 
 const US = 1_000n
+const BUDGET_NS = 5_000n * US
+const CLOSE_NS = 100n * US
+type Trip = readonly [out: bigint, back: bigint]
 
 /** Exchange rounds with a reference `ahead` of this clock; `trips` are each way's delays. */
-function exchange(ahead: bigint, trips: readonly (readonly [out: bigint, back: bigint])[]) {
-  const offset = new ClockOffset()
+function exchange(ahead: bigint, trips: readonly Trip[]) {
+  const offset = new ClockOffset(BUDGET_NS)
   let now = 5_000_000n
   let rounds = 0
   for (const [out, back] of trips) {
@@ -16,35 +19,83 @@ function exchange(ahead: bigint, trips: readonly (readonly [out: bigint, back: b
     offset.add(before, reference, now)
     rounds++
   }
-  return { correction: offset.correction, open: offset.open, rounds }
+  return { correction: offset.correction, open: offset.open, rounds, error: offset.error }
 }
 
-test("one quick round is enough, and clocks that can agree are left alone", () => {
-  const trips = Array.from({ length: 4 }, () => [20n * US, 30n * US] as const)
-  expect(exchange(0n, trips)).toEqual({ correction: 0n, open: false, rounds: 1 })
+function distance(a: bigint, b: bigint): bigint {
+  return a > b ? a - b : b - a
+}
+
+test("one quick round is enough, and clocks that are close are left alone", () => {
+  const trips = Array.from({ length: 4 }, (): Trip => [20n * US, 30n * US])
+  expect(exchange(0n, trips)).toMatchObject({ correction: 0n, open: false, rounds: 1 })
 })
 
 const SKEWS = [1_230n * US, -1_230n * US, 3_600_000_000n * US, -5_000_000n * US]
 
 test("a clock that is off is corrected to within half the closest bounds", () => {
-  const trips = [[900n * US, 10n * US] as const, [10n * US, 700n * US] as const]
+  const trips: Trip[] = [
+    [900n * US, 10n * US],
+    [10n * US, 700n * US],
+  ]
   for (const ahead of SKEWS)
-    expect(exchange(ahead, trips)).toEqual({ correction: ahead, open: false, rounds: 2 })
+    expect(exchange(ahead, trips)).toEqual({
+      correction: ahead,
+      open: false,
+      rounds: 2,
+      error: 50n * US,
+    })
 })
 
-test("a clock that is off keeps asking past slow rounds until one bounds it closely", () => {
-  const slow = Array.from({ length: 40 }, () => [100n * US, 900n * US] as const)
-  const trips = slow.concat([[20n * US, 30n * US]])
+test("slow rounds are asked past until one bounds the clock closely", () => {
+  const trips = Array.from({ length: 4 }, (): Trip => [100n * US, 900n * US]).concat([
+    [20n * US, 30n * US],
+  ])
   for (const ahead of SKEWS) {
     const { correction, open, rounds } = exchange(ahead, trips)
-    expect({ open, rounds }).toEqual({ open: false, rounds: 41 })
-    const error = correction - ahead
-    expect(error < 0n ? -error : error).toBeLessThanOrEqual(30n * US)
+    expect({ open, rounds }).toEqual({ open: false, rounds: 5 })
+    expect(distance(correction, ahead)).toBeLessThanOrEqual(CLOSE_NS)
   }
 })
 
-test("a Worker that never gets a quick round stops asking", () => {
-  const slow = Array.from({ length: 40 }, () => [2_000n * US, 3_000n * US] as const)
-  const { rounds, open, correction } = exchange(0n, slow)
-  expect({ rounds, open, correction }).toEqual({ rounds: 16, open: false, correction: 0n })
+test("once the budget is spent the best bounds so far count, and the first answer is free", () => {
+  const start: Trip = [400_000n * US, 100n * US]
+  const slow = Array.from({ length: 40 }, (): Trip => [2_000n * US, 3_000n * US])
+  expect(exchange(0n, [start].concat(slow))).toMatchObject({
+    correction: 0n,
+    open: false,
+    rounds: 2,
+  })
+  const ahead = 20_000n * US
+  const off = exchange(ahead, [start].concat(slow))
+  expect(off).toMatchObject({ open: false, rounds: 2 })
+  expect(distance(off.correction, ahead)).toBeLessThanOrEqual(off.error)
+})
+
+test("an offset near the coarsening still closes", () => {
+  const trips = Array.from({ length: 4 }, (): Trip => [50n * US, 50n * US])
+  for (const ahead of [30n * US, 40n * US, 60n * US, -45n * US])
+    expect(exchange(ahead, trips)).toMatchObject({ open: false, rounds: 1 })
+})
+
+/** A coarse timer's reading, rounded down to 20 us. */
+function coarse(ns: bigint): bigint {
+  return (ns / (20n * US)) * 20n * US
+}
+
+test("two Workers whose timers are coarsened agree within 200 us once both have closed", () => {
+  const readings = [
+    { ahead: -115n * US, at: [115n, 115n, 180n] },
+    { ahead: 115n * US, at: [285n, 360n, 363n] },
+  ].map(({ ahead, at }) => {
+    const local = (actual: bigint) => coarse(actual * US + ahead)
+    const offset = new ClockOffset(BUDGET_NS)
+    const [before, answered, after] = at as [bigint, bigint, bigint]
+    offset.add(local(before), coarse(answered * US), local(after))
+    for (let actual = after; offset.open; actual += 40n)
+      offset.add(local(actual), coarse((actual + 20n) * US), local(actual + 40n))
+    expect(offset.error).toBeLessThanOrEqual(CLOSE_NS)
+    return local(400n) + offset.correction
+  })
+  expect(distance(readings[0]!, readings[1]!)).toBeLessThanOrEqual(2n * CLOSE_NS)
 })

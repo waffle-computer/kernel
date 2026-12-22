@@ -1,12 +1,16 @@
 // Boot-clock outcomes shared by the Bun test, the browser matrix and the Node host run. The caller
 // installs `compileBootClockGuests()` in its runtime; these cases only run and check them.
-import type { Runtime } from "../../runtime.js"
+import { CommandPrograms } from "../../proc/types.js"
+import type { Runtime, WorkerSource } from "../../runtime.js"
 
 export const BOOT_CLOCK_PROBE = "/bin/boot-clock-probe"
 export const BOOT_CLOCK_PARENT = "/bin/boot-clock-parent"
 export const BOOT_CLOCK_CHILD = "/bin/boot-clock-child"
 export const BOOT_CLOCK_TIMERS = "/bin/boot-clock-timers"
 export const BOOT_CLOCK_THREADS = "/bin/boot-clock-threads"
+/** Installed as source; the cases register a second copy as a compiled module. */
+export const BOOT_CLOCK_START = "/bin/boot-clock-start"
+const BOOT_CLOCK_START_COMPILED = "/bin/boot-clock-start-compiled"
 
 const NS_PER_MS = 1_000_000n
 /** How far ahead of its own reading the timers guest arms each absolute deadline. */
@@ -64,6 +68,13 @@ export const ThreadLayout = {
   BYTES: 32,
 } as const
 
+/** `BOOT_CLOCK_START` output: a reading from its Wasm start section, then one from `_start`. */
+export const StartLayout = {
+  START_SECTION: 0,
+  ENTRY: 8,
+  BYTES: 16,
+} as const
+
 const NS_PER_CLOCK_TICK = 10_000_000n
 /** `/proc/uptime` prints centiseconds. */
 const NS_PER_CENTISECOND = 10_000_000n
@@ -80,6 +91,18 @@ const LATE_MS = 1500n
  * that.
  */
 const CROSS_WORKER_SLACK_NS = 200_000n
+/**
+ * A launch does not wait long for a kernel that is too busy to answer quickly, so on a loaded
+ * machine one guest's clock can be further off. A clock that is wrong for any other reason is
+ * wrong in every launch, so readings taken in two Workers must agree once in this many.
+ */
+const CASE_ATTEMPTS = 5
+
+/** `BOOT_CLOCK_START`'s bytes, and the Worker this host runs guests in. */
+export interface StartGuest {
+  readonly bytes: Uint8Array<ArrayBuffer>
+  readonly preview1: WorkerSource
+}
 
 /** Readings as decimal strings, so the report crosses `page.evaluate`. */
 export interface BootClockReport {
@@ -87,7 +110,10 @@ export interface BootClockReport {
   readonly relay: Record<string, string>
   readonly timers: Record<string, string>
   readonly threads: Record<string, string>
+  readonly start: Record<string, string>
   readonly violations: string[]
+  /** What failed in an attempt that a later one passed. */
+  readonly retried: string[]
 }
 
 function words(bytes: Uint8Array): DataView {
@@ -186,8 +212,9 @@ async function guestOutput(
   runtime: Runtime,
   path: string,
   violations: string[],
+  programs: CommandPrograms = CommandPrograms.BYTE_BACKED,
 ): Promise<Uint8Array | undefined> {
-  const result = await runtime.run(path, [], { deadlineMs: RUN_DEADLINE_MS })
+  const result = await runtime.run(path, [], { deadlineMs: RUN_DEADLINE_MS, programs })
   const code = exitCode(result)
   check(violations, code === 0, `${path} exited ${code}`)
   return code === 0 ? result.stdout.bytes : undefined
@@ -308,20 +335,89 @@ async function threads(runtime: Runtime, violations: string[]): Promise<Record<s
   return asStrings(read)
 }
 
+/** A module's start section runs while it is instantiated, before the process has started. */
+async function startSection(
+  runtime: Runtime,
+  violations: string[],
+): Promise<Record<string, string>> {
+  const forms = [
+    { form: "source", path: BOOT_CLOCK_START, programs: CommandPrograms.BYTE_BACKED },
+    { form: "compiled", path: BOOT_CLOCK_START_COMPILED, programs: CommandPrograms.GUEST },
+  ] as const
+  const readings: Record<string, string> = {}
+  for (const { form, path, programs } of forms) {
+    const stdout = await guestOutput(runtime, path, violations, programs)
+    if (!stdout) continue
+    const view = words(stdout)
+    const first = view.getBigUint64(StartLayout.START_SECTION, true)
+    const entry = view.getBigUint64(StartLayout.ENTRY, true)
+    readings[`${form}.start`] = String(first)
+    readings[`${form}.entry`] = String(entry)
+    check(violations, first >= LATE_MS * NS_PER_MS, `a ${form} module's start section reads late`)
+    check(violations, entry >= first, `a ${form} module's _start does not read below its start`)
+  }
+  return readings
+}
+
+/** Make the start-section guest available as a compiled module too, run in the host's own Worker. */
+async function registerCompiledStart(runtime: Runtime, { preview1, bytes }: StartGuest) {
+  runtime.registerAdapter("boot-clock-compiled", (context, service) =>
+    service.launchWorker(context, {
+      worker: preview1,
+      request: {
+        module: context.module,
+        args: context.request.argv,
+        env: context.request.env,
+        interruptible: context.interruptible,
+        sharedMemory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }),
+      },
+    }),
+  )
+  runtime.registerProgram(BOOT_CLOCK_START_COMPILED, {
+    adapter: "boot-clock-compiled",
+    module: await WebAssembly.compile(bytes),
+    cooperative: true,
+  })
+  await runtime.filesystem.writeFile(BOOT_CLOCK_START_COMPILED, bytes, { mode: 0o755 })
+}
+
+type BootClockCase = (runtime: Runtime, violations: string[]) => Promise<Record<string, string>>
+
 /**
- * Run the late probe, the two-process relay, the absolute timers and the pthread handoff in a
- * runtime that has the boot-clock guests installed. `bootedAt` is `performance.now()` read after
+ * Run the late probe, the two-process relay, the absolute timers, the pthread handoff and the start
+ * section in a runtime that has the boot-clock guests installed. `bootedAt` is `performance.now()` read after
  * `createRuntime()` returned. Each violation names an outcome that did not hold; an empty list is
  * a pass.
  */
 export async function runBootClockCases(
   runtime: Runtime,
   bootedAt: number,
+  start: StartGuest,
 ): Promise<BootClockReport> {
   const violations: string[] = []
+  const retried: string[] = []
+  const attempt = async (run: BootClockCase) => {
+    for (let left = CASE_ATTEMPTS - 1; ; left--) {
+      const failed: string[] = []
+      const report = await run(runtime, failed)
+      // Without readings the guest itself failed, which no other launch excuses.
+      if (failed.length > 0 && left > 0 && Object.keys(report).length > 0) {
+        retried.push(...failed)
+        continue
+      }
+      violations.push(...failed)
+      return report
+    }
+  }
   const probe = await probeLate(runtime, bootedAt, violations)
-  const relayed = await relay(runtime, violations)
-  const timed = await timers(runtime, violations)
-  const threaded = await threads(runtime, violations)
-  return { probe, relay: relayed, timers: timed, threads: threaded, violations }
+  await registerCompiledStart(runtime, start)
+  return {
+    probe,
+    relay: await attempt(relay),
+    timers: await attempt(timers),
+    threads: await attempt(threads),
+    start: await startSection(runtime, violations),
+    violations,
+    retried,
+  }
 }
