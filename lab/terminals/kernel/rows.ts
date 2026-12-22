@@ -5,7 +5,7 @@ export const MAX_EVENTS = 128
 export const MAX_TIMERS = 64
 export const MAX_SIGNAL_FILES = 64
 export const MAX_EPOLLS = 64
-export const MAX_WATCHES = 1024
+export const MAX_WATCHES = 2048
 
 /** The first word of every row is 0 when it is free. */
 export enum Event {
@@ -115,7 +115,7 @@ export enum Socket {
   Name = Wait + LIST_WORDS,
   WORDS = Name + 27,
 }
-export const MAX_SOCKETS = 128
+export const MAX_SOCKETS = 1024
 export enum Lock {
   /** Its `LockKind`, or 0. */
   Kind = 0,

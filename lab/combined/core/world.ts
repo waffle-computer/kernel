@@ -190,7 +190,7 @@ function isVersion(at: Layout, word: number): boolean {
 export function differences(a: Tables, b: Tables, undone = false): string[] {
   const { at } = a
   const tables: readonly Table[] = [
-    { name: "globals", of: "kernel", from: 0, rows: 1, words: G.WORDS, idle: [G.FileHint], isFree: () => true },
+    { name: "globals", of: "kernel", from: 0, rows: 1, words: G.WORDS, idle: [G.FileHint, G.PipeHint], isFree: () => true },
     { name: "process", of: "kernel", from: PROC_BASE, rows: MAX_PROCS, words: P.WORDS },
     { name: "file", of: "kernel", from: FILE_BASE, rows: MAX_FILES, words: F.WORDS, idle: [F.Flags, F.Object, F.Aux], isFree: (table, row) => table[row + F.Kind] === FileKind.Free },
     { name: "rest of the kernel", of: "kernel", from: PIPE_BASE, rows: 1, words: DATA_BASE / WORD_BYTES - PIPE_BASE },

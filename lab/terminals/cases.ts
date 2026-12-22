@@ -287,6 +287,9 @@ export const CASES: Record<string, Case> = {
     has(await talk.see(PROMPT), "^C")
     has(await talk.command("echo $?"), "130\r\n")
   },
+  "many connections, pipes and descriptors": async (place) => {
+    same(await place.sh("/usr/bin/many"), "many: right\n")
+  },
   "locks on files, and FIFOs": async (place) => {
     same(await place.sh("file"), "file: right\n")
   },
