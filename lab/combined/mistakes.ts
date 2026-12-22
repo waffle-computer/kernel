@@ -2,6 +2,8 @@
  * Mistakes that the scripts did not show, each with what must hold instead. Usage: bun mistakes.ts
  */
 import { readAnyExec } from "../abi/exec-json.ts"
+import { type BlockingImport, jspiPlacement, NO_DEADLINE, parkPlacement, Restart, type Seat } from "../abi/placement.ts"
+import { LEAVE } from "../abi/trap.ts"
 import { Guest, SignalMode, writeByteString } from "../abi/wire.ts"
 import { Head, LOCK_OWNER, LOCK_WAITERS } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
@@ -134,6 +136,39 @@ const { calls, kernel } = host
   files.chown(ROOT_INO, "/tmp/of-group-3", 0, 3)
   results["a file that is cut by its name keeps its own bytes"] = cut("/tmp/of-group-3", 3) === "own"
   results["and a program of the system image keeps the program's"] = cut("/usr/bin/clear", 4) === "\0asm"
+}
+{
+  // The signal that ends a process comes after its call has decided to wait, and before that notes the wake count.
+  const ended = (): { seat: Seat<Task>; spec: BlockingImport; sleeps: (p: Task) => boolean } => {
+    const task = new Task(kernel.createHost(0), 0)
+    const call = (): number => {
+      kernel.kill(kernel.proc(task.slot, P.Pid), TERM)
+      return kernel.blockUntil(task.slot)
+    }
+    return {
+      seat: { proc: task, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0 },
+      spec: { call, interrupted: call, restart: Restart.SYS, arity: 1 },
+      sleeps: ({ slot }) => kernel.proc(slot, P.Wake) === kernel.parkedAt,
+    }
+  }
+  /** Stands for a sleep that nothing ends. */
+  const ASLEEP = new Error("it sleeps on")
+  const fall = (sleeps: boolean): void => {
+    if (sleeps) throw ASLEEP
+  }
+  const suspended = ended()
+  const waiting = jspiPlacement<Task>(calls, async (p) => fall(suspended.sleeps(p))).blocking(suspended.seat, suspended.spec)
+  const why = await WebAssembly.promising(waiting as () => number)().catch((error: unknown) => error)
+  results["a program that is ended just before it waits leaves"] = why === LEAVE
+  const parked = ended()
+  const parking = parkPlacement<Task>(calls, (p) => fall(parked.sleeps(p))).blocking(parked.seat, parked.spec) as () => number
+  let whyParked: unknown
+  try {
+    parking()
+  } catch (error) {
+    whyParked = error
+  }
+  results["also where waiting stops its Worker"] = whyParked === LEAVE
 }
 const resume = calls.forkResume.bind(calls)
 let injected = 0
