@@ -234,6 +234,36 @@ test("a full disk does not stop a volume in memory, and a full volume does not s
   expect(volumes.unmount("/m")).toBe(0)
 })
 
+/** Numbers of files in memory and on the disk are the same ones, so the tree has something for the number of such a file. */
+test("a file with holes in a volume in memory stays empty when pages leave memory", () => {
+  const { store } = saved()
+  expect(new Volumes(store).mount((store.mkdir(ROOT_INO, "/m", 0o755), "/m"))).toBe(1)
+  const names = Array.from({ length: 6 }, (_, i) => `${i}`)
+  for (const name of names) put(store, `/secret${name}`, 20 * PAGE, 0xee)
+  // Rows that files of the disk had before.
+  for (const name of names) put(store, `/${name}`, PAGE)
+  expect(store.sync()).toBe(0)
+  for (const name of names) expect(store.unlink(ROOT_INO, `/${name}`)).toBe(0)
+  expect(store.sync()).toBe(0)
+  for (const name of names) {
+    expect(put(store, `/m/${name}`, 20 * PAGE)).toBe(20 * PAGE)
+    const handle = store.open(ROOT_INO, `/m/${name}`, NEW, 0o644)
+    expect(store.truncate(handle, 0)).toBe(0)
+    expect(store.write(handle, new Uint8Array(1), 20 * PAGE)).toBe(1)
+    expect(store.truncate(handle, 12 * PAGE)).toBe(0)
+    store.close(handle)
+  }
+  for (let i = 0; i < 40; i++) expect(put(store, `/f${i}`, 20 * PAGE, 0xee)).toBe(20 * PAGE)
+  const into = new Uint8Array(12 * PAGE)
+  for (const name of names) {
+    const handle = store.open(ROOT_INO, `/m/${name}`, OpenFlag.READ, 0)
+    expect(store.read(handle, into.fill(1), 0)).toBe(into.length)
+    expect(into.findIndex((byte) => byte !== 0)).toBe(-1)
+    store.close(handle)
+  }
+  expect(check(store)).toEqual([])
+})
+
 /** The same calls as for a store of its own, so what differs is a mistake of the mount. */
 test.each([1, 2, 3, 4, 5, 6])("random calls in two volumes, seed %d", (seed) => {
   let state = seed * 7919

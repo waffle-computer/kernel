@@ -3,7 +3,7 @@ import { freePage, type Locked } from "./changes.ts"
 import { checksum } from "./checksum.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import type { Index } from "./index.ts"
-import { COLD_MAP, DIRECT_PAGES, fileAt, Head, InodeField as I, type Layout, MapPage, NO_CUT, PAGE, PAGE_WORDS, PageField as P } from "./layout.ts"
+import { COLD_MAP, DIRECT_PAGES, fileAt, FIRST_VOLUME, Head, InodeField as I, type Layout, MapPage, NO_CUT, PAGE, PAGE_WORDS, PageField as P } from "./layout.ts"
 
 /** Consecutive pages that one load brings in, at most. */
 const LOAD_AHEAD = 64
@@ -58,6 +58,8 @@ export class PageCache {
   private evictMap(page: number, r: number): void {
     const { w, at } = this
     const inode = at.inode + w[r + P.INODE]! * I.WORDS
+    // The tree knows other files by the numbers that those in memory have.
+    if (w[inode + I.VOLUME] !== FIRST_VOLUME) return
     if (w[inode + I.DIRTY] !== 0 || w[inode + I.CUT] !== NO_CUT) return
     const pointer = pointerOf(w, at, inode, w[r + P.INDEX]!)
     // One on the free list still has the index it had.
