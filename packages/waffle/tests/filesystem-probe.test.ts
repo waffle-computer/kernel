@@ -224,6 +224,17 @@ describe("runtime_fs.path_probe", () => {
     expect(g.probe(atLimit, 2)).toEqual({ errno: 0, found: PROBE_PATH_LIMIT - 1 })
   })
 
+  test("a list whose links expand too far is ELOOP, not a miss, and leaves the output alone", () => {
+    const g = guest()
+    for (let hop = 0; hop < 38; hop++) {
+      link(g.fs, `/hop${hop}`, "app/../".repeat(500) + (hop < 37 ? `hop${hop + 1}` : "missing"))
+    }
+    const list = Array.from({ length: PROBE_PATH_LIMIT - 1 }, () => "hop0").concat("app")
+    expect(g.probe(list, 2)).toEqual({ errno: 32, found: 7 })
+    expect(g.probe(["hop0", "app"], 2)).toEqual({ errno: 0, found: 1 })
+    expect(g.probe(["hop0"], 2)).toEqual({ errno: 0, found: NONE })
+  })
+
   test("a malformed list or kind is EINVAL before any lookup, with the output untouched", () => {
     const g = guest()
     const memory = new Uint8Array(g.memory.buffer)
