@@ -14,7 +14,7 @@ import { Files } from "./files.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import { type HostOptions, Spread } from "./host.ts"
 import { Kernel } from "./kernel/kernel.ts"
-import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
+import { newMemory, storeLayout } from "./kernel/memory.ts"
 import { GUESTS, PROGRAMS, WAFFLIFY } from "./places.ts"
 import { PROC_CASES } from "./proc-cases.ts"
 import { STARTER_CASES } from "./starter-cases.ts"
@@ -32,20 +32,19 @@ export async function releasedPrograms(): Promise<ProgramRow[]> {
   return (JSON.parse(await readFile(`${PROGRAMS}/manifest.json`, "utf8")) as { programs: ProgramRow[] }).programs
 }
 /** A file system without a disk: it holds what fits into the shared memory. */
-async function openInMemory(whole: WebAssembly.Memory, at: Layout): Promise<void> {
-  SharedStore.format(bufferOf(whole), at, false)
+async function openInMemory(memory: SharedArrayBuffer, at: Layout): Promise<void> {
+  SharedStore.format(memory, at, false)
 }
 /** The same with these programs only. `fileOf` names the file of each. */
 export async function bootWith(rows: readonly ProgramRow[], fileOf: (id: string) => string, trace?: (line: string) => void, more: Partial<HostOptions> = {}, openStore = openInMemory): Promise<SuspendHost> {
   const image = new SystemImage(await loadImage(rows, async (id) => new Uint8Array(await readFile(fileOf(id)))))
   const at = storeLayout(process.env.LAB_PAGES ? Number(process.env.LAB_PAGES) : undefined)
-  const whole = newMemory(at)
-  const memory = bufferOf(whole)
-  await openStore(whole, at)
+  const memory = newMemory(at)
+  await openStore(memory, at)
   const files = new Files(memory, at, 1)
   installImage(files, image)
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
-  const host = new SuspendHost(new Kernel(whole, at, 0), files, image, {
+  const host = new SuspendHost(new Kernel(memory, at, 0), files, image, {
     spread: Spread.NONE,
     trace,
     askTurn: (turn) => void setImmediate(turn),

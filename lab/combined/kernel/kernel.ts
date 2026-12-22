@@ -52,7 +52,6 @@ import {
   WorkerState,
   WOULD_BLOCK,
 } from "./layout.ts"
-import { bufferOf } from "./memory.ts"
 
 const LOW_BITS = 32
 const FIRST_PID = 2
@@ -129,7 +128,6 @@ export interface JobRequest {
 }
 
 export class Kernel {
-  readonly shared: SharedArrayBuffer
   readonly words: Int32Array
   readonly bytes: Uint8Array
   /** The caller's wake word as it was when an operation answered WOULD_BLOCK. */
@@ -154,16 +152,14 @@ export class Kernel {
   private readonly wakes: number[] = []
 
   constructor(
-    readonly memory: WebAssembly.Memory,
+    readonly memory: SharedArrayBuffer,
     /** Of the store, which has the lock and the undo log. */
     readonly at: Layout,
     readonly worker: number,
   ) {
-    const shared = bufferOf(memory)
-    this.shared = shared
-    this.words = new Int32Array(shared)
-    this.bytes = new Uint8Array(shared)
-    this.mutex = new SharedLock(new Int32Array(shared, at.base * Int32Array.BYTES_PER_ELEMENT), worker + 1)
+    this.words = new Int32Array(memory)
+    this.bytes = new Uint8Array(memory)
+    this.mutex = new SharedLock(new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT), worker + 1)
     this.mutex.onRetired = () => {
       throw new Condemned("this Worker was told to stop")
     }
@@ -464,7 +460,7 @@ export class Kernel {
   }
 
   data(block: number, bytes: number): Uint8Array {
-    return new Uint8Array(this.shared, DATA_BASE + block * BLOCK_BYTES, bytes)
+    return new Uint8Array(this.memory, DATA_BASE + block * BLOCK_BYTES, bytes)
   }
 
   // Processes
@@ -1413,7 +1409,7 @@ export class Kernel {
   }
   /** The bytes of `struct termios`. */
   termios(terminal: number): Uint8Array {
-    return new Uint8Array(this.shared, (TERMINAL_BASE + terminal * T.WORDS + T.Termios) * Int32Array.BYTES_PER_ELEMENT, TERMIOS_WORDS * Int32Array.BYTES_PER_ELEMENT)
+    return new Uint8Array(this.memory, (TERMINAL_BASE + terminal * T.WORDS + T.Termios) * Int32Array.BYTES_PER_ELEMENT, TERMIOS_WORDS * Int32Array.BYTES_PER_ELEMENT)
   }
   openTerminal(slot: number, terminal: number, fdFlags: number, flags: number): number {
     return this.update(() => {

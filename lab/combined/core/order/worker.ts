@@ -6,7 +6,7 @@ import { Hand, SCENES, type Scene, TORN } from "./scenes.ts"
 
 /** What the changing Worker made, for those that look. */
 export interface Stage {
-  readonly memory: WebAssembly.Memory
+  readonly memory: SharedArrayBuffer
   readonly at: World["at"]
   readonly slot: number
   readonly pid: number

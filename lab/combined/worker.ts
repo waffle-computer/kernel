@@ -13,7 +13,6 @@ import { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
 import { Condemned, Kernel } from "./kernel/kernel.ts"
 import { HOME } from "./kernel/layout.ts"
-import { bufferOf } from "./kernel/memory.ts"
 import { DriverHost, ParkHost } from "./park-host.ts"
 import { companionOf, compile, isPacked, packedOf, type Synthesize } from "./compile.ts"
 import type { Compiled } from "./program.ts"
@@ -24,7 +23,7 @@ import { SuspendHost } from "./suspend-host.ts"
 import { type ImageData, SystemImage } from "./system-image.ts"
 
 export interface WorkerSetup {
-  readonly memory: WebAssembly.Memory
+  readonly memory: SharedArrayBuffer
   readonly at: Layout
   readonly image: ImageData
   readonly number: number
@@ -85,7 +84,7 @@ async function start({ memory, at, image, number, lockName, birth, pageLock, opt
   kernel = new Kernel(memory, at, number)
   // It was ended while it started, and its number may belong to another one.
   if (!kernel.isAllowed(birth)) return false
-  files = new Files(bufferOf(memory), at, number + 1)
+  files = new Files(memory, at, number + 1)
   const all: HostOptions = {
     ...options,
     compile, companion,

@@ -13,7 +13,7 @@ import { Device } from "../devices.ts"
 import { Files } from "../files.ts"
 import { Kernel } from "../kernel/kernel.ts"
 import { DATA_BASE, F, FILE_BASE, FileKind, G, MAX_FILES, MAX_PROCS, P, PIPE_BASE, PROC_BASE, WORD_BYTES } from "../kernel/layout.ts"
-import { bufferOf, newMemory, storeLayout } from "../kernel/memory.ts"
+import { newMemory, storeLayout } from "../kernel/memory.ts"
 import { SystemImage } from "../system-image.ts"
 import { Task } from "../task.ts"
 import { fiveCalls, type FiveCalls } from "./five.ts"
@@ -85,10 +85,9 @@ export class SteppedFiles extends Files {
   }
 }
 /** What a Worker has: its own objects on the shared tables, and a program that calls. `step` runs around every change. */
-export function newWorker(memory: WebAssembly.Memory, at: Layout, worker: number, tasks: Task[], step?: () => void): World {
-  const shared = bufferOf(memory)
+export function newWorker(memory: SharedArrayBuffer, at: Layout, worker: number, tasks: Task[], step?: () => void): World {
   const kernel = new Kernel(memory, at, worker)
-  const files = new SteppedFiles(shared, at, worker + 1)
+  const files = new SteppedFiles(memory, at, worker + 1)
   if (step) {
     files.step = step
     kernel.chaos = step
@@ -103,7 +102,7 @@ export function newWorker(memory: WebAssembly.Memory, at: Layout, worker: number
 export function makeWorld(durable = false, pages = CACHE_PAGES): World {
   const at = storeLayout(pages)
   const memory = newMemory(at)
-  SharedStore.format(bufferOf(memory), at, durable)
+  SharedStore.format(memory, at, durable)
   const tasks: Task[] = []
   const world = newWorker(memory, at, WORKER, tasks)
   furnish(world.files)

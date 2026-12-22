@@ -6,16 +6,15 @@
  */
 import { readdir, readFile } from "node:fs/promises"
 import { ENGINES, PLAYWRIGHT } from "../../home/browsers.ts"
-import { newMemory, plainMemory, storeLayout } from "../kernel/memory.ts"
+import { newMemory, storeLayout } from "../kernel/memory.ts"
 
 const GIB = 2 ** 30
 /** The forbidden piece behind a fast memory: 4 GiB, some more at its end, and without the pages in use. */
 const FORBIDDEN = { least: 3.9 * GIB, most: 4.2 * GIB }
 const PROGRAMS = 12
 const headers = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp", "content-type": "text/html" }
-const layout = storeLayout()
-const bytes = newMemory(layout).buffer.byteLength
-if (plainMemory(layout).buffer.byteLength !== bytes) throw new Error("the plain memory has another size")
+const WASM_PAGE = 65536
+const bytes = Math.ceil(newMemory(storeLayout()).byteLength / WASM_PAGE) * WASM_PAGE
 
 async function processes(): Promise<number[]> {
   const found: number[] = []
@@ -47,7 +46,7 @@ for (const kernel of ["none", "Wasm memory", "SharedArrayBuffer"]) {
     await page.evaluate(script)
     return await count() - before
   }
-  const pages = bytes / 65536
+  const pages = bytes / WASM_PAGE
   const make = { none: "0", "Wasm memory": `kept.push(new WebAssembly.Memory({ initial: ${pages}, maximum: ${pages}, shared: true })), 0`, SharedArrayBuffer: `kept.push(new SharedArrayBuffer(${bytes})), 0` }[kernel]!
   const forKernel = await added(make)
   const forPrograms: number[] = []

@@ -12,7 +12,6 @@ import { Files } from "./files.ts"
 import { Spread } from "./host.ts"
 import { Kernel } from "./kernel/kernel.ts"
 import { G, HOME } from "./kernel/layout.ts"
-import { bufferOf } from "./kernel/memory.ts"
 import { WAFFLIFY } from "./places.ts"
 import type { Compiled } from "./program.ts"
 import { SuspendHost } from "./suspend-host.ts"
@@ -38,7 +37,7 @@ async function start({ limit, warm = 1, comes = true }: { limit: number; warm?: 
   const add = (): void => {
     const { memory, at } = kernel
     const other = new Kernel(memory, at, hosts.length)
-    const host = new SuspendHost(other, new Files(bufferOf(memory), at, hosts.length + 1), home.image, {
+    const host = new SuspendHost(other, new Files(memory, at, hosts.length + 1), home.image, {
       spread, share, askTurn: (turn) => void setImmediate(turn), diagnostic: (text) => process.stderr.write(text),
       compile, companion: async (source) => WebAssembly.compile(companionOf(source, (from) => synthesize(from).bytes)),
     })

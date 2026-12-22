@@ -1,7 +1,7 @@
 /** Processes that are given to a Worker at the moment it takes another one from the queue. Usage: bun handover.ts */
 import { Kernel } from "./kernel/kernel.ts"
 import { Job, NONE, P, ProcState } from "./kernel/layout.ts"
-import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
+import { newMemory, storeLayout } from "./kernel/memory.ts"
 
 const BUSY = 1
 const IDLE = 2

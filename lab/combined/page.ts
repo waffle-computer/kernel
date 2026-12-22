@@ -11,7 +11,7 @@ import { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
 import { Kernel } from "./kernel/kernel.ts"
 import { DISK_OWNER, G, HOME, NONE, PAGE_OWNER } from "./kernel/layout.ts"
-import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
+import { newMemory, storeLayout } from "./kernel/memory.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import type { Compiled } from "./program.ts"
 import type { SlotCounts } from "./slots.ts"
@@ -122,7 +122,7 @@ export class System {
   private stopped = false
 
   private constructor(
-    readonly memory: WebAssembly.Memory,
+    readonly memory: SharedArrayBuffer,
     readonly at: Layout,
     readonly image: ImageData,
     readonly options: SystemOptions,
@@ -130,7 +130,7 @@ export class System {
     readonly disk: Worker | undefined,
   ) {
     this.kernel = new Kernel(memory, at, PAGE_OWNER)
-    this.files = new Files(bufferOf(memory), at, PAGE_OWNER + 1)
+    this.files = new Files(memory, at, PAGE_OWNER + 1)
     this.files.lock.mayPark = this.kernel.mutex.mayPark = false
     this.undertaker = new Undertaker(this.kernel, this.files)
     this.wait = options.wait ?? ("Suspending" in WebAssembly ? Wait.SUSPEND : Wait.PARK)
@@ -388,10 +388,10 @@ export class System {
 }
 
 /** Mounts the volume, or makes an empty file system in memory. Before that nobody may use the store. */
-async function openFiles(memory: WebAssembly.Memory, at: Layout, options: SystemOptions, pageLock: KeptLock): Promise<Worker | undefined> {
+async function openFiles(memory: SharedArrayBuffer, at: Layout, options: SystemOptions, pageLock: KeptLock): Promise<Worker | undefined> {
   const { volume, checkpointAt, diskNapMs = DISK_NAP_MS } = options
   if (!volume) {
-    SharedStore.format(bufferOf(memory), at, false)
+    SharedStore.format(memory, at, false)
     return undefined
   }
   const setup: DiskSetup = { memory, at, name: volume, pageLock: pageLock.name, checkpointAt, napMs: diskNapMs }

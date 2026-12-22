@@ -14,7 +14,7 @@ import { sh } from "./driver.ts"
 import { Files } from "./files.ts"
 import { Kernel } from "./kernel/kernel.ts"
 import { F, P, PAGE_OWNER, PIPE_BUF, PIPE_BYTES, WOULD_BLOCK } from "./kernel/layout.ts"
-import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
+import { newMemory, storeLayout } from "./kernel/memory.ts"
 import { truncatePath } from "./more-calls.ts"
 import { Task } from "./task.ts"
 
@@ -38,9 +38,9 @@ const refused = (work: () => unknown): boolean => {
 {
   const at = storeLayout()
   const memory = newMemory(at)
-  results["nobody can use a store before it knows whether its files are saved"] = refused(() => new Files(bufferOf(memory), at, PAGE_OWNER + 1))
-  SharedStore.format(bufferOf(memory), at, true)
-  results["and everybody can afterwards"] = new Files(bufferOf(memory), at, PAGE_OWNER + 1).isDurable
+  results["nobody can use a store before it knows whether its files are saved"] = refused(() => new Files(memory, at, PAGE_OWNER + 1))
+  SharedStore.format(memory, at, true)
+  results["and everybody can afterwards"] = new Files(memory, at, PAGE_OWNER + 1).isDurable
 }
 const readAll = (n: number): Uint8Array => new Uint8Array(n)
 
@@ -102,7 +102,7 @@ function endedWithLock(): number {
     Object.assign(Atomics, { load })
   }
   if (!noted) throw new Error("nobody noted anything")
-  return Atomics.load(new Int32Array(bufferOf(memory), layout.base * Int32Array.BYTES_PER_ELEMENT), Head.LOCK)
+  return Atomics.load(new Int32Array(memory, layout.base * Int32Array.BYTES_PER_ELEMENT), Head.LOCK)
 }
 results["a Worker that is being ended gives the lock back, whoever begins to wait for it"] = endedWithLock() === 0
 
