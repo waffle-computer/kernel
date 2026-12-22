@@ -4,6 +4,8 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { InterruptProfile } from "../core/interrupt-profile.ts"
+import { loadWafflify } from "../interrupt/wafflify-prepare.ts"
 import { wasiGrep } from "./fixtures/wasi-grep.ts"
 
 function tsBlocks(docs: string): string[] {
@@ -48,6 +50,17 @@ globalThis.documentedStartup = (async () => {
 })();
 `
 
+/** The part of a program release that the documented page reads: a prepared `grep` and its receipt. */
+async function writeGrepRelease(directory: string): Promise<void> {
+  const prepare = await loadWafflify()
+  const { bytes, receipt } = prepare(await wasiGrep(), InterruptProfile.Ordinary)
+  const grep = { path: "/usr/bin/grep", wasm: "grep.wasm", prepared: receipt }
+  const catalog = { families: [{ name: "grep", programs: [grep] }] }
+  await mkdir(directory)
+  await writeFile(join(directory, "catalog.json"), JSON.stringify(catalog))
+  await writeFile(join(directory, "grep.wasm"), bytes)
+}
+
 async function runViteDocumentedBuild(options: {
   viteConfig: string
   appSource: string
@@ -67,9 +80,8 @@ async function runViteDocumentedBuild(options: {
       writeFile(join(scratch, "vite.config.ts"), options.viteConfig),
       writeFile(join(scratch, "app.ts"), options.appSource),
     ]
-    if (options.mode === "quickstart") {
-      writes.push(writeFile(join(scratch, "grep.wasm"), await wasiGrep()))
-    }
+    const release = join(scratch, "release")
+    if (options.mode === "quickstart") writes.push(writeGrepRelease(release))
     await Promise.all(writes)
     execFileSync(process.execPath, [join(vite, "bin/vite.js"), "build", "--base", "./"], {
       cwd: scratch,
@@ -83,12 +95,7 @@ async function runViteDocumentedBuild(options: {
     )
     const output = execFileSync(
       process.execPath,
-      [
-        control,
-        pathToFileURL(join(scratch, "dist", entry)).href,
-        options.mode,
-        join(scratch, "grep.wasm"),
-      ],
+      [control, pathToFileURL(join(scratch, "dist", entry)).href, options.mode, release],
       { encoding: "utf8", timeout: 20_000 },
     )
     expect(output).toBe("")

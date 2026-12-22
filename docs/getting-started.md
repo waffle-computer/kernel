@@ -52,9 +52,13 @@ try {
 This logs `hello from waffle` and `{ kind: "exited", code: 0, status: 0 }`.
 
 Pass the catalog's `prepared` receipt with each program. Without it, Waffle rejects the released
-file with `ENOEXEC`. In production, also pin the SHA-256 of `catalog.json`, as
-[program releases](program-release.md) describes. Don't add `@waffle-os/base` from npm: its
+file with `ENOEXEC`. Don't add `@waffle-os/base` from npm: its
 latest version, 0.0.25, was built for an older runtime.
+
+This example trusts the release server. In production, pin the SHA-256 of `catalog.json` and check
+it before you parse the file, then check the host interface and each file's size and hash. See
+[the release format](program-release.md#release-format-waffle-program-release5). A receipt from an
+unchecked catalog doesn't prove where the catalog came from.
 
 In an app, keep the runtime while users work. Dispose it when the page no longer
 needs it. This example ends the session as soon as the command finishes.

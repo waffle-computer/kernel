@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { existsSync } from "node:fs"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const mode = process.argv[3] ?? "filesystem"
@@ -23,17 +24,8 @@ Object.assign(globalThis, {
   },
 })
 
-// Stands in for the published program release, so the documented page runs without a network.
-const releasePath = /^https:\/\/packages\.waffleos\.dev\/v1\/program-releases\/[^/]+\/(.+)$/
-const releaseCatalog = {
-  families: [{ name: "grep", programs: [{ path: "/usr/bin/grep", wasm: "grep.wasm" }] }],
-}
-
-async function releaseFile(name: string | undefined): Promise<Response> {
-  if (name === "catalog.json") return Response.json(releaseCatalog)
-  assert.equal(name, "grep.wasm")
-  return new Response(await Bun.file(process.argv[4]!).arrayBuffer())
-}
+// The test's own files stand in for the published program release, so the page needs no network.
+const releasePath = /^https:\/\/packages\.waffleos\.dev\/v1\/program-releases\/[^/]+\/([\w.-]+)$/
 
 function requestUrl(input: RequestInfo | URL): string {
   if (typeof input === "string") return input
@@ -52,7 +44,8 @@ if (mode === "quickstart") {
       return new Response(bytes, { status: 200 })
     }
     const release = releasePath.exec(target)
-    if (release) return releaseFile(release[1])
+    if (release)
+      return new Response(await Bun.file(join(process.argv[4]!, release[1]!)).arrayBuffer())
     return nativeFetch(input, init)
   }) as typeof fetch
 }
