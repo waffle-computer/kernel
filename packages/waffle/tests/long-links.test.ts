@@ -13,6 +13,7 @@ const FD_READ = 1n << 1n
 const O_CREAT = 1
 const O_DIRECTORY = 2
 const ENOENT = 44
+const ENOTDIR = 54
 const ENAMETOOLONG = 37
 const ELOOP = 32
 const EPERM = 63
@@ -167,6 +168,16 @@ test("a landing is reached from a directory below one the caller may not search"
   expect(made).toBeGreaterThan(0)
   expect(fs.setMode(shut, 0o755)).toBe(0)
   expect(guest.stat("shut/open/made", true)).toBe(FILE)
+})
+
+test("a link that asks for a directory does not get a served file through another link", () => {
+  const { fs, link, ask } = setup()
+  link("/a", "b/")
+  link("/b", "etc/hosts")
+  const refused = { probe: false, stat: -ENOTDIR, open: -ENOTDIR }
+  expect(ask("a")).toEqual(refused)
+  fs.mkdirp("/etc")
+  expect(ask("a")).toEqual(refused)
 })
 
 test("the limits on one pathname and on the number of links stay", () => {
