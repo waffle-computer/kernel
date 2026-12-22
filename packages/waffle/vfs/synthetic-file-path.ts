@@ -1,6 +1,6 @@
 import { bytesEqual, encodeBytePath, isDot } from "./bytes.js"
 import { decodePathBytes } from "../core/path-bytes.js"
-import type { WalkStop, WasiEngineHost } from "./engine-helpers.js"
+import type { ExpandedNames, WalkStop, WasiEngineHost } from "./engine-helpers.js"
 import type { CallerContext } from "./types.js"
 import { servedSyntheticFile, SyntheticDirectory } from "../core/synthetic-files.js"
 
@@ -18,12 +18,13 @@ export async function namesSyntheticFile(
   stop: WalkStop,
   caller: CallerContext,
   hasMachineId: boolean,
+  expanded: ExpandedNames,
 ): Promise<boolean> {
   if (stop.trailingSlash) return false
   if (stop.rest.length > 0) return entersMissingEtc(host, stop, caller, hasMachineId)
   // The leaf decides first, so a missing path outside the table costs no `/etc` lookup.
   if (servedSyntheticFile(decodePathBytes(stop.name), hasMachineId) === undefined) return false
-  return isPhysicalEtc(host, stop, caller)
+  return isPhysicalEtc(host, stop, caller, expanded)
 }
 
 /** Whether the walk needed the root's missing `etc` and then only a served entry's name. */
@@ -47,9 +48,10 @@ async function isPhysicalEtc(
   host: WasiEngineHost,
   stop: WalkStop,
   caller: CallerContext,
+  expanded: ExpandedNames,
 ): Promise<boolean> {
   try {
-    const etc = await host.resolve(ETC_PATH, host.policyFor(caller, true))
+    const etc = await host.resolve(ETC_PATH, { ...host.policyFor(caller, true), expanded })
     return etc.kind === "existing" && etc.mount.id === stop.mount.id && etc.inode.ino === stop.dir
   } catch {
     return false

@@ -80,6 +80,12 @@ export const defaultSteps: readonly QualityStep[] = [
     // Its own report would overwrite the one the gate above writes.
     isolateReportDir: true,
   },
+  {
+    gate: "check:sim",
+    command: ["bun", "run", "--cwd", "../..", "check:sim"],
+    standardsNative: false,
+    isolateReportDir: true,
+  },
   { gate: "check:owners", command: ["bun", "run", "check:owners"], standardsNative: false },
   { gate: "structure", command: ["bun", "run", "lint:structure"], standardsNative: true },
   { gate: "oxfmt", command: ["bun", "run", "format:check"], standardsNative: true },

@@ -224,7 +224,7 @@
     "astro": true
   },
   "dupes": {
-    "path": ["packages/waffle"],
+    "path": ["packages/waffle", "tools/waffle-sim"],
     "pattern": "**/*.{ts,js,astro,sh,c}",
     "minTokens": 100,
     "minLines": 10,
@@ -273,6 +273,14 @@
     // mount namespace test runs the system's `unshare` and skips where it cannot.
     "ignoreBinaries": ["mount", "standards", "umount", "unshare"],
     "workspaces": {
+      // The browser models that unit tests share with the simulator. The root's other tools are not
+      // checked for unused code, so what only they use is listed here.
+      ".": {
+        "entry": [],
+        "project": ["tools/waffle-sim/origin/**/*.ts"],
+        "ignoreDependencies": ["ajv", "oxc-parser"],
+        "ignoreBinaries": ["cmake", "flock", "readelf", "sha256sum"]
+      },
       "packages/waffle": {
         "entry": [
           "**/*.test.ts",

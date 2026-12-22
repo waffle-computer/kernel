@@ -33,7 +33,7 @@ import {
   installFakeBrowserStorage,
   type FakeBrowserStorage,
 } from "./fixtures/fake-browser-storage.js"
-import type { FakeLocks } from "./fixtures/fake-locks.js"
+import type { FakeLocks } from "../../../tools/waffle-sim/origin/locks.ts"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 const encoder = new TextEncoder()

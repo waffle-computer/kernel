@@ -1,5 +1,6 @@
 import { bytesEqual } from "../bytes.js"
 import { OPEN_INTENT_BYTES, OPEN_INTENT_OFFSET } from "./format.js"
+import { settled } from "./storage-calls.js"
 import { domErrorName, requireOpfsRoot } from "./storage-availability.js"
 
 /** The DOM errors reading a file through its handle raises once nothing is at its path. */
@@ -19,7 +20,7 @@ export async function fileGone(
   path: string,
 ): Promise<boolean> {
   try {
-    await file.getFile()
+    await settled(file.getFile())
     return false
   } catch (error) {
     return isMissing(error) || pathGone(path)
@@ -31,8 +32,9 @@ async function pathGone(path: string): Promise<boolean> {
     const names = path.split("/")
     const name = names.pop()!
     let dir = await requireOpfsRoot()
-    for (const parent of names) dir = await dir.getDirectoryHandle(parent, { create: false })
-    await dir.getFileHandle(name, { create: false })
+    for (const parent of names)
+      dir = await settled(dir.getDirectoryHandle(parent, { create: false }))
+    await settled(dir.getFileHandle(name, { create: false }))
     return false
   } catch (error) {
     return isMissing(error)
@@ -108,11 +110,11 @@ export class MetaImage {
    */
   async movedFrom(file: Pick<FileSystemFileHandle, "getFile">): Promise<boolean> {
     try {
-      const found = await file.getFile()
+      const found = await settled(file.getFile())
       if (found.size !== this.size) return true
       const blob =
         found.size <= this.bytes.byteLength ? found : found.slice(0, this.bytes.byteLength)
-      const bytes = await blob.arrayBuffer()
+      const bytes = await settled(blob.arrayBuffer())
       return !bytesEqual(new Uint8Array(bytes), this.bytes)
     } catch (error) {
       if (isMissing(error)) return true

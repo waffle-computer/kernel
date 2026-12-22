@@ -13,7 +13,7 @@ import {
 } from "../../index.js"
 import { workspaceLockName } from "../../vfs/diskfs/workspace-lock.js"
 import { KernelRequestType, type KernelWorkerRequest } from "../../vfs/worker/protocol.js"
-import { FakeLocks, PAGE_CLIENT } from "./fake-locks.js"
+import { FakeLocks, PAGE_CLIENT } from "../../../../tools/waffle-sim/origin/locks.ts"
 import { TestOpfsWorker } from "./opfs-worker.js"
 
 const KERNEL = "kernel"

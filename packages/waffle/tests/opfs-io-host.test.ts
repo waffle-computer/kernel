@@ -1,4 +1,5 @@
 import { afterEach, expect, jest, test } from "bun:test"
+import type { FakeOpfsHooks } from "../../../tools/waffle-sim/origin/opfs-handles.ts"
 import { DiskfsDriver } from "../vfs/diskfs/engine.js"
 import { attachOpfsIoWorkerPort } from "../vfs/diskfs/opfs-io-worker.js"
 import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
@@ -16,8 +17,7 @@ import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
 import { WorkerLifetimeType, type HoldWorkerLifetime } from "../core/worker-exit-lock.js"
 import { volumeDir } from "./fixtures/cleared-origin.js"
 import { opfsExtentFileName } from "../vfs/diskfs/opfs-layout.js"
-import { FakeOpfsDirectory } from "./fixtures/fake-opfs.js"
-import { TestOpfsWorker, testOpfsWorker } from "./fixtures/opfs-worker.js"
+import { sharedOpfsRoot, TestOpfsWorker, testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
 
 afterEach(() => {
@@ -31,12 +31,9 @@ function borrower(host: OpfsIoHost, opfsIo = testOpfsWorker) {
   return owner
 }
 
-async function volume(
-  limit: number,
-  hooks: ConstructorParameters<typeof FakeOpfsDirectory>[0] = {},
-) {
+async function volume(limit: number, hooks: FakeOpfsHooks = {}) {
   withBrowserStorage()
-  const root = new FakeOpfsDirectory(hooks)
+  const root = sharedOpfsRoot(hooks)
   Object.defineProperty(navigator, "storage", {
     value: { getDirectory: async () => root },
     configurable: true,

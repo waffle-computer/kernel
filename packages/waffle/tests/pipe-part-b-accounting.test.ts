@@ -57,7 +57,7 @@ import type { KernelEndpointServer } from "../vfs/worker/host-client.js"
 
 import { FakeFinalizer, withIsolatedLedger } from "./fixtures/fake-finalizer.js"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
-import { FakeLocks } from "./fixtures/fake-locks.js"
+import { FakeLocks } from "../../../tools/waffle-sim/origin/locks.ts"
 import { ControlledSpareWorker, flushMicrotasks } from "./fixtures/main-spare-harness.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import {
