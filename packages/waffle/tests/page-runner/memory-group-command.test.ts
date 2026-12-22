@@ -9,6 +9,7 @@ import { runPageSuite } from "../../testing/page-runner/suite-host.js"
 import { retireCommandGroup } from "../../scripts/owned-command.js"
 import { CHILD_LIMIT_MS, testCap } from "../subprocess-caps.ts"
 import { RUNNER_TMPDIR_LAYOUT, scratchTemplate } from "../../testing/browser-tmpdir.js"
+import { hangCaps } from "./suite-limits.js"
 
 /**
  * A hang cap, not a speed check: the fake compiler is a shell process a loaded host can take
@@ -69,7 +70,7 @@ async function host(command: Partial<FakeCommand>) {
       assets: {},
       resultPath,
       scratchRoot: root,
-      budgets: { hello: 500, heartbeat: 500, case: 600, group: 800, run: 6000 },
+      budgets: hangCaps,
     })
     expect(await Bun.file(resultPath).json()).toEqual(result)
     expect(result.selected).toEqual(ids)
