@@ -69,14 +69,14 @@ class SteppedFiles extends Files {
     this.step()
   }
 }
-/** What a Worker has: its own objects on the shared tables, and a program that calls. */
-export function newWorker(version: Version, memory: WebAssembly.Memory, at: Layout, worker: number, tasks: Task[], step?: () => void): World {
+/** What a Worker has: its own objects on the shared tables, and a program that calls. `step` runs around every change, `inGeneral` instead where the general code makes it. */
+export function newWorker(version: Version, memory: WebAssembly.Memory, at: Layout, worker: number, tasks: Task[], step?: () => void, inGeneral = step): World {
   const shared = bufferOf(memory)
   const kernel = new Kernel(memory, at, worker)
   const files = new SteppedFiles(shared, at, worker + 1)
-  if (step) {
-    files.step = step
-    kernel.chaos = step
+  if (inGeneral) {
+    files.step = inGeneral
+    kernel.chaos = inGeneral
   }
   const calls = new CombinedCalls(kernel, files, image, idle)
   const guest = new Guest()
