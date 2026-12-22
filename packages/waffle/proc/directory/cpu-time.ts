@@ -21,6 +21,7 @@ import {
 import {
   CPU_SECONDARY_SLOT_WORDS,
   CpuFoldWord,
+  directoryCpuRead,
   directoryLiveTypedThreads,
   directoryRow,
   directoryRowCpuFold,
@@ -97,9 +98,6 @@ export interface CpuRowSlot {
   readonly slot: number
   readonly pid: number
 }
-
-/** Charges an image's last running stretch, given what the owner's clock was then corrected by. */
-export type HeldCharge = (correctionNs: bigint) => void
 
 /** Optional typed test seams for deterministic pause-point testing in `foldImageCpuSlot`. */
 export interface FoldImageCpuSlotHooks {
@@ -191,11 +189,7 @@ export function chargeCpuTime(account: CpuAccount, machine: BigInt64Array, micro
  * Bind a row's main CPU ping-pong slot (`ProcessOwner` `installMain` and unit tests).
  * If the slot is still `LIVE` (an unretired `exec` predecessor), folds it first using its gen.
  */
-export function bindMainCpuSlot(
-  handle: DirectoryHandle,
-  sinceBootMs: number,
-  hold?: (charge: HeldCharge) => void,
-): BoundCpuSlot {
+export function bindMainCpuSlot(handle: DirectoryHandle, sinceBootMs: number): BoundCpuSlot {
   const raw = directoryRow(handle.directory, handle.slot)
   const ctrlIdx = PROCESS_CPU_MAIN + CpuSlotWord.CTRL
   const existingCtrl = atomicsLoad(raw, ctrlIdx)
@@ -207,7 +201,7 @@ export function bindMainCpuSlot(
       secondary: false,
       poolIndex: -1,
     }
-    foldImageCpuSlot(handle, predecessor, sinceBootMs, undefined, hold)
+    foldImageCpuSlot(handle, predecessor, sinceBootMs)
   }
   const afterCtrl = atomicsLoad(raw, ctrlIdx)
   const gen = nextCpuGen(extractCpuGen(afterCtrl))
@@ -349,71 +343,55 @@ function finishSlotControl(
 }
 
 /**
- * Owner-only finalizer: seals `slotRef` (`LIVE -> SEALING`) gated on `slotRef.gen`, computes exact
+ * A sealed slot's microseconds once its image stopped at `stopped` on the owner's clock. That clock
+ * may not have been compared with the kernel's yet, while the image marked its start on the
+ * kernel's: so never less than `/proc` has shown, and otherwise never more than the time since the
+ * slot was registered, which the owner's clock measures alone.
+ */
+function stoppedSlotMicros(
+  directory: SharedArrayBuffer,
+  slotRef: BoundCpuSlot,
+  sealedCtrl: bigint,
+  stopped: bigint,
+): bigint {
+  const { words, base } = slotRef
+  const half = cpuHalfWords(extractCpuSeq(sealedCtrl) & 1n)
+  const settled = atomicsLoad(words, base + half.settled)
+  const start = atomicsLoad(words, base + half.start)
+  const registered = atomicsLoad(words, base + CpuSlotWord.REGISTERED)
+  const upTo = (now: bigint) =>
+    computeSlotMicros(settled, start, registered, now, true, CPU_SLOT_ZERO, MAX_TIME)
+  const shown = upTo(atomicsLoad(directoryCpuRead(directory), 0))
+  const sinceRegistered = stopped + 1n - registered
+  const used = upTo(stopped)
+  const measured = used < sinceRegistered ? used : sinceRegistered
+  return measured > shown ? measured : shown
+}
+
+/**
+ * Before `/proc` adds up running time as of `nowMicros`: a fold that seals a slot after this read
+ * finds the instant and charges at least as much.
+ */
+function noteCpuRead(directory: SharedArrayBuffer, nowMicros: bigint): void {
+  const last = directoryCpuRead(directory)
+  if (nowMicros > atomicsLoad(last, 0)) atomicsStore(last, 0, nowMicros)
+}
+
+/**
+ * Owner-only finalizer: seals `slotRef` (`LIVE -> SEALING`) gated on `slotRef.gen`, computes its
  * microseconds once, and folds into `PROCESS_CPU`, `SLOT_CPU`, and slot state inside synchronous
  * per-row `PROCESS_CPU_FOLD_SEQ` brackets. Returns folded microseconds (`0` if already folded or
  * superseded by another `gen`).
- *
- * `hold` is given while the owner's clock may still be corrected. An image stopped while it ran
- * marked its start on the kernel's clock, which the owner cannot measure from yet: the slot is
- * folded without that stretch, and `hold` receives its charge.
  */
 export function foldImageCpuSlot(
   handle: DirectoryHandle,
   slotRef: BoundCpuSlot,
   sinceBootMs: number,
   hooks?: FoldImageCpuSlotHooks,
-  hold?: (charge: HeldCharge) => void,
 ): number {
   const sealedCtrl = sealSlotForFold(slotRef)
   if (sealedCtrl === undefined) return 0
-  const half = cpuHalfWords(extractCpuSeq(sealedCtrl) & 1n)
-  const settled = atomicsLoad(slotRef.words, slotRef.base + half.settled)
-  const start = atomicsLoad(slotRef.words, slotRef.base + half.start)
-  const registered = atomicsLoad(slotRef.words, slotRef.base + CpuSlotWord.REGISTERED)
   const stopped = wholeMicrosBigInt(sinceBootMs)
-  const held = hold !== undefined && start !== NOT_RUNNING_MICROS
-  const finalMicros = computeSlotMicros(
-    settled,
-    held ? NOT_RUNNING_MICROS : start,
-    registered,
-    stopped,
-    true,
-    CPU_SLOT_ZERO,
-    MAX_TIME,
-  )
-  if (held)
-    hold((correctionNs) => {
-      const correction = correctionNs / NS_PER_MICRO
-      const micros = computeSlotMicros(
-        CPU_SLOT_ZERO,
-        start,
-        registered + correction,
-        stopped + correction,
-        true,
-        CPU_SLOT_ZERO,
-        MAX_TIME,
-      )
-      chargeRow(handle, micros, () => {}, hooks)
-    })
-  return chargeRow(
-    handle,
-    finalMicros,
-    (execFold) => finishSlotControl(slotRef, sealedCtrl, execFold),
-    hooks,
-  )
-}
-
-/**
- * Add `micros` to the row's process and to its slot inside the fold brackets that `finish` ends the
- * slot in. A row another process owns by now takes nothing. Returns the microseconds charged.
- */
-function chargeRow(
-  handle: DirectoryHandle,
-  micros: bigint,
-  finish: (execFold: Int32Array | undefined) => void,
-  hooks: FoldImageCpuSlotHooks | undefined,
-): number {
   const execRaw = directoryRow(handle.directory, handle.slot)
   const execToken = atomicsLoad(execRaw, 0)
   const execPhase = execToken & 0xffff_ffffn
@@ -421,7 +399,7 @@ function chargeRow(
     NumberConstructor(execToken >> 32n) === handle.pid &&
     (execPhase === RowPhase.LIVE || execPhase === RowPhase.RETIRING)
   if (!execOwnsRow) {
-    finish(undefined)
+    finishSlotControl(slotRef, sealedCtrl, undefined)
     return 0
   }
   const leader = resolveFoldLeader(handle.directory, handle.slot, handle.pid, execRaw)
@@ -431,17 +409,19 @@ function chargeRow(
   atomicsAdd(execFold, CpuFoldWord.SEQ, CPU_FOLD_SEQ_STEP)
   if (leaderFold) atomicsAdd(leaderFold, CpuFoldWord.SEQ, CPU_FOLD_SEQ_STEP)
   try {
-    if (micros > CPU_SLOT_ZERO && leader !== undefined) {
-      add(cpuAccount(leader.raw, leader.pid), PROCESS_CPU, micros)
+    // Inside the brackets: a `/proc` read that ends before them is seen, and a later one starts over.
+    const finalMicros = stoppedSlotMicros(handle.directory, slotRef, sealedCtrl, stopped)
+    if (finalMicros > CPU_SLOT_ZERO && leader !== undefined) {
+      add(cpuAccount(leader.raw, leader.pid), PROCESS_CPU, finalMicros)
       hooks?.afterProcessCpuAdd?.()
     }
-    if (micros > CPU_SLOT_ZERO) atomicsAdd(execRaw, SLOT_CPU, micros)
-    finish(execFold)
+    if (finalMicros > CPU_SLOT_ZERO) atomicsAdd(execRaw, SLOT_CPU, finalMicros)
+    finishSlotControl(slotRef, sealedCtrl, execFold)
+    return NumberConstructor(finalMicros)
   } finally {
     if (leaderFold) atomicsAdd(leaderFold, CpuFoldWord.SEQ, CPU_FOLD_SEQ_STEP)
     atomicsAdd(execFold, CpuFoldWord.SEQ, CPU_FOLD_SEQ_STEP)
   }
-  return NumberConstructor(micros)
 }
 
 function sumTypedThreadMainSlots(table: SlotTable, leaderSlot: number, leaderPid: number): bigint {
@@ -621,7 +601,7 @@ function sumGroupRowSlots(
 }
 
 /**
- * Read-only `/proc/<pid>/stat` CPU total in microseconds (`includeLive = true`) inside one
+ * `/proc/<pid>/stat` CPU total in microseconds (`includeLive = true`) inside one
  * `leaderRow.rowFoldSeq` bracket. Preserves open stretches across `SIGKILL` and lane detach.
  */
 export function readGroupCpuMicros(
@@ -632,6 +612,7 @@ export function readGroupCpuMicros(
   nowMicros: bigint,
   fallbackStartMicros: bigint,
 ): number {
+  noteCpuRead(directory, nowMicros)
   const table = slotTable(directory, false)
   const int32s = new Int32ArrayConstructor(directory)
   const foldBase = rowCpuFoldInt32Index(leaderSlot)
@@ -746,6 +727,7 @@ export function addSlotCpu(
   cpus?: number,
   nowMicros = 0n,
 ): void {
+  noteCpuRead(directory, nowMicros)
   accumulateSlotCpu(directory, totals, cpus, nowMicros, true)
 }
 
