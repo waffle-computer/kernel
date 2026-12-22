@@ -35,7 +35,7 @@ export interface Volume {
   /** Records that go with the first commit: what a crash left behind. */
   readonly leftovers: Int32Array
   readonly isNew: boolean
-  /** Write the root record and the last commit again, as they are in the file. */
+  /** Write the root record and the last commit again, as they are in the file, and wipe the place of the next one. */
   repeat(): void
 }
 
@@ -304,7 +304,8 @@ export class SharedDisk {
 
   /**
    * Whoever had this volume before may have written its last commit without flushing it, or its flush may have failed.
-   * Everything from now on builds on that commit, so it is written again and flushed first.
+   * Everything from now on builds on that commit, so it is written again and flushed first. A commit that the mount left
+   * out is wiped with the same flush.
    */
   private prove(): boolean {
     if (this.isProven) return true

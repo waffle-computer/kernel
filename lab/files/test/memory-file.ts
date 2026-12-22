@@ -43,13 +43,15 @@ export class MemoryFile implements DiskFile {
     this.data = other
   }
   close(): void {}
-  /** What a new page could find. `keep` says which unflushed sectors made it. */
-  crashed(keep: (sector: number) => boolean): MemoryFile {
+  /** What a new page could find. `keep` says which unflushed sectors made it, `keepsSize` whether the calls of `truncate` did. */
+  crashed(keep: (sector: number) => boolean, keepsSize = true): MemoryFile {
     const after = new MemoryFile()
-    after.data = new Uint8Array(this.data.length)
-    after.data.set(this.safe.subarray(0, this.data.length))
+    const kept = Array.from(this.pending).filter((s) => s * SECTOR < this.data.length && keep(s))
+    const end = kept.reduce((most, s) => Math.max(most, (s + 1) * SECTOR), this.safe.length)
+    after.data = new Uint8Array(keepsSize ? this.data.length : end)
+    after.data.set(this.safe.subarray(0, after.data.length))
     after.limit = this.limit
-    for (const s of this.pending) if (s * SECTOR < this.data.length && keep(s)) after.data.set(this.data.subarray(s * SECTOR, (s + 1) * SECTOR), s * SECTOR)
+    for (const s of kept) after.data.set(this.data.subarray(s * SECTOR, (s + 1) * SECTOR), s * SECTOR)
     after.safe = after.data.slice()
     return after
   }

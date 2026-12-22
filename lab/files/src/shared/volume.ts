@@ -68,6 +68,7 @@ function mount(file: DiskFile, words: Int32Array): Found {
 
 function repeat(file: DiskFile, root: Root, log: SegmentLog): void {
   root.repeat()
+  log.clearNext()
   const last = log.repeat()
   if (last) everyPlaced(last, (block, count, sums) => writeAgain(file, block, count, sums))
 }

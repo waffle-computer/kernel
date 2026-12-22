@@ -102,7 +102,7 @@ test.each(SEEDS)("the shared store answers as the tree does, seed %p, %p", (seed
   }
   const crash = (file: MemoryFile, now: string): void => {
     for (const odds of [0, 3, 7, 10]) {
-      const after = volume(file.crashed(() => r(10) < odds), SIZES)
+      const after = volume(file.crashed(() => r(10) < odds, r(2) === 0), SIZES)
       expect(check(after.store)).toEqual([])
       expect(checkDisk(after.store, after.disk)).toEqual([])
       const seen = picture(after.store)

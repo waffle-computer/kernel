@@ -8,7 +8,8 @@
  * - `truncate` to a larger size fills with zeros. It may throw, and then the size is as before.
  * - After `flush` has returned, everything written or truncated before it survives a crash. After it has thrown, nothing
  *   is known about what was written since the last one that returned.
- * - A crash keeps, loses or tears each 512-byte sector written since that flush, in any order.
+ * - A crash keeps, loses or tears each 512-byte sector written since that flush, in any order. It can lose a `truncate`
+ *   and keep a `write` that came after it. The file then ends where the last write that was kept ends.
  * - Any call may throw `HandleLost`. Then the file has to be opened again, and everything above still holds.
  */
 export interface DiskFile {

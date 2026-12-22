@@ -147,6 +147,17 @@ export class SegmentLog {
   }
 
   /**
+   * Leave nothing where the next group goes. The owner before may have written one there whose contents did not all
+   * arrive, so that the mount left it out. The next one gets the same number and follows the same group. Should a crash
+   * then keep its contents and lose its chunk, the old chunk would fit them and count again. No other place can hold
+   * such a group, because only one is ever on its way to the disk.
+   */
+  clearNext(): void {
+    const { segment, at } = this.here
+    writeAll(this.space.file, new Uint8Array(PAGE), segment * SEGMENT + at)
+  }
+
+  /**
    * Read the log from a place on and hand every whole group to `apply`, as one run of words. A group that has another
    * after it was flushed before that one was begun. Nobody can say that of the last, so `isWhole` decides whether the
    * contents it names have arrived; if not, the log ends before it.

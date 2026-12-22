@@ -61,12 +61,44 @@ test("a commit that a killed Worker had written but not flushed is safe before t
     expect(valueOf(second.store, "/a")).toBe(2)
     put(second.store, "/b", 3)
     let after: MemoryFile | undefined
-    file.flush = () => { after ??= file.crashed(() => r(2) === 0) }
+    file.flush = () => { after ??= file.crashed(() => r(2) === 0, seed % 2 === 0) }
     second.store.sync()
     const { store } = volume(after!)
     seen.add(`${valueOf(store, "/a")} ${valueOf(store, "/b")}`)
   }
   for (const state of seen) expect(["1 none", "2 none", "2 3"]).toContain(state)
+})
+
+/** The simulator found this one and calls it `rejected-commit-comes-back`. */
+test("a commit that a mount left out does not come back when the same contents are written again", () => {
+  const file = new MemoryFile()
+  const first = volume(file)
+  put(first.store, "/b", 1)
+  expect(first.store.sync()).toBe(0)
+  const start = first.disk.log.place.segment * SEGMENT + first.disk.log.place.at
+  const isLog = (sector: number): boolean => sector * 512 >= start && sector * 512 < start + PAGE
+  /** The power goes at each flush of one sync in turn. What each leaves behind. */
+  const cut = (from: MemoryFile, store: SharedStore, keep: (sector: number) => boolean): MemoryFile[] => {
+    const left: MemoryFile[] = []
+    from.flush = () => {
+      left.push(from.crashed(keep))
+      MemoryFile.prototype.flush.call(from)
+    }
+    store.sync()
+    return left
+  }
+  expect(first.store.unlink(ROOT_INO, "/b")).toBe(0)
+  put(first.store, "/a", 2)
+  const [chunkOnly] = cut(file, first.store, isLog)
+  const second = volume(chunkOnly!)
+  expect([valueOf(second.store, "/a"), valueOf(second.store, "/b")]).toEqual(["none", 1])
+  put(second.store, "/a", 2)
+  const left = cut(chunkOnly!, second.store, (sector) => !isLog(sector))
+  expect(left.length).toBeGreaterThan(0)
+  for (const after of left) {
+    const { store } = volume(after)
+    expect([valueOf(store, "/a"), valueOf(store, "/b")]).toEqual(["none", 1])
+  }
 })
 
 test("a damaged piece in the middle of the log is reported, not taken for its end", () => {
