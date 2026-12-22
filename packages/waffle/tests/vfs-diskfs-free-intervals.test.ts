@@ -1,7 +1,30 @@
 import { describe, expect, test } from "bun:test"
-import { insertFreeInterval } from "../vfs/diskfs/allocator.js"
-import type { FreeIntervalRecord } from "../vfs/diskfs/codec.js"
-import { BLOCKS_PER_EXTENT, unpackPbn } from "../vfs/diskfs/format.js"
+import { NodeKinds } from "../core/node-kinds.js"
+import { DiskfsAllocator, insertFreeInterval } from "../vfs/diskfs/allocator.js"
+import type { BTreeEntry } from "../vfs/diskfs/btree.js"
+import {
+  EXTENT_GROUP_DATA,
+  EXTENT_GROUP_METADATA,
+  EXTENT_STATE_ACTIVE,
+  encodeExtentState,
+  encodeFreeIntervalCount,
+  type ExtentLocalityGroup,
+  type FreeIntervalRecord,
+} from "../vfs/diskfs/codec.js"
+import { FaultingMemoryDisk } from "../vfs/diskfs/disk.js"
+import { DiskfsDriver } from "../vfs/diskfs/engine.js"
+import {
+  BLOCKS_PER_EXTENT,
+  CorruptDiskError,
+  MAX_EXTENT_ID,
+  NULL_PHYSICAL_REF,
+  packPbn,
+  unpackPbn,
+} from "../vfs/diskfs/format.js"
+import { KeyTag, encodeU64Key } from "../vfs/diskfs/keys.js"
+import { ROOT_CALLER } from "../vfs/index.js"
+import { MutationKind } from "../vfs/types.js"
+import { makeMemoryBTree } from "./fixtures/memory-btree.js"
 
 const EXTENT_BLOCKS = BigInt(BLOCKS_PER_EXTENT)
 
@@ -81,5 +104,111 @@ describe("free intervals", () => {
       expect(insertFreeInterval(runs, BigInt(place * 4 + 2), 1n)).toBe(1n)
       expect(reads()).toBeLessThanOrEqual(mostReads)
     }
+  })
+})
+
+const LAST_PBN = packPbn({ extent: MAX_EXTENT_ID, block: BLOCKS_PER_EXTENT - 1 })
+const MAX_BLOCKS = 1n << 43n
+
+function run(startPbn: bigint, blockCount: bigint): FreeIntervalRecord {
+  return { startPbn, blockCount }
+}
+
+function extentEntry(extentId: number, localityGroup: ExtentLocalityGroup): BTreeEntry {
+  const value = encodeExtentState({
+    extentId,
+    allocatedBlocks: BLOCKS_PER_EXTENT,
+    liveBlocks: 0,
+    state: EXTENT_STATE_ACTIVE,
+    localityGroup,
+  })
+  return { key: encodeU64Key(KeyTag.EXTENT, BigInt(extentId)), value }
+}
+
+/** Loads an allocator from saved trees that hold these runs, each with a valid checksum. */
+async function load(saved: {
+  readonly free?: readonly FreeIntervalRecord[]
+  readonly reserved?: readonly FreeIntervalRecord[]
+}): Promise<DiskfsAllocator> {
+  const btree = makeMemoryBTree()
+  const save = async (entries: readonly BTreeEntry[]) => {
+    let root = NULL_PHYSICAL_REF
+    for (const { key, value } of entries) root = await btree.put(root, key, value)
+    return root
+  }
+  const runsUnder = (tag: number, runs: readonly FreeIntervalRecord[] = []) =>
+    save(
+      runs.map(({ startPbn, blockCount }) => ({
+        key: encodeU64Key(tag, startPbn),
+        value: encodeFreeIntervalCount(blockCount),
+      })),
+    )
+  const allocator = new DiskfsAllocator()
+  await allocator.loadFromTrees(
+    btree,
+    await save([
+      extentEntry(0, EXTENT_GROUP_METADATA),
+      extentEntry(MAX_EXTENT_ID, EXTENT_GROUP_DATA),
+    ]),
+    await runsUnder(KeyTag.FREE_INTERVAL, saved.free),
+    await runsUnder(KeyTag.RESERVED_INTERVAL, saved.reserved),
+    0n,
+    0n,
+  )
+  return allocator
+}
+
+describe("loading saved runs", () => {
+  const CORRUPT: Record<string, readonly FreeIntervalRecord[]> = {
+    "leaves the address space": [run(8n, 1n), run(LAST_PBN, 2n)],
+    "crosses into the next extent": [run(EXTENT_BLOCKS - 1n, 2n)],
+    "starts outside the address space": [run(LAST_PBN + 1n, 1n)],
+    "holds more blocks than a volume can": [run(8n, (1n << 64n) - 1n)],
+    "shares a block with the one before": [run(8n, 3n), run(10n, 1n)],
+  }
+
+  test.each(Object.keys(CORRUPT))("a tree with a run that %s is corrupt", async (how) => {
+    const runs = CORRUPT[how]!
+    await expect(load({ free: runs })).rejects.toBeInstanceOf(CorruptDiskError)
+    await expect(load({ reserved: runs })).rejects.toBeInstanceOf(CorruptDiskError)
+  })
+
+  test("a run may end at the last block there is, or where its extent does", async () => {
+    const free = [run(8n, 1n), run(EXTENT_BLOCKS - 2n, 2n), run(EXTENT_BLOCKS, 1n)]
+    const allocator = await load({ free: free.concat(run(LAST_PBN, 1n)) })
+    const loaded = allocator.captureSnapshot()
+    expect(loaded.freeIntervals).toEqual(free.concat(run(LAST_PBN, 1n)))
+
+    allocator.beginSavepoint()
+    const take = (group: ExtentLocalityGroup) =>
+      allocator.allocatePbn({ group }, MAX_BLOCKS, MAX_BLOCKS)
+    expect(take(EXTENT_GROUP_DATA)).toBe(LAST_PBN)
+    expect(take(EXTENT_GROUP_METADATA)).toBe(8n)
+    allocator.rollbackSavepoint()
+    expect(allocator.captureSnapshot()).toEqual(loaded)
+    expect((await load({ reserved: [run(LAST_PBN, 1n)] })).listReservedBlocks()).toEqual([LAST_PBN])
+  })
+
+  test("a volume that saved a run past the last block does not mount", async () => {
+    const disk = new FaultingMemoryDisk()
+    const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, autoGc: false })
+    const { allocator } = driver as unknown as { readonly allocator: DiskfsAllocator }
+    // An extent for file data, so that creating a file leaves the run as it is.
+    allocator.registerExtent(MAX_EXTENT_ID, EXTENT_GROUP_DATA)
+    allocator.applyCommittedGcFree([run(LAST_PBN, 2n)])
+    await driver.apply(ROOT_CALLER, {
+      kind: MutationKind.CREATE,
+      parent: 1n,
+      name: new TextEncoder().encode("file"),
+      nodeKind: NodeKinds.FILE,
+      mode: 0o644,
+      uid: 0,
+      gid: 0,
+      exclusive: true,
+    })
+    await driver.sync(0n)
+    await expect(
+      DiskfsDriver.open(disk.cloneAfterCrash(), { formatIfEmpty: false, autoGc: false }),
+    ).rejects.toBeInstanceOf(CorruptDiskError)
   })
 })

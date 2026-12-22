@@ -16,6 +16,7 @@ import {
 import type { ExtentDisk } from "./disk.js"
 import {
   BLOCKS_PER_EXTENT,
+  CorruptDiskError,
   NULL_PHYSICAL_REF,
   packPbn,
   unpackPbn,
@@ -23,6 +24,7 @@ import {
   type PhysicalRef,
 } from "./format.js"
 import { KeyTag, decodeU64Key, encodeU64Key } from "./keys.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 
 const BLOCKS_PER_EXTENT_BIG = BigInt(BLOCKS_PER_EXTENT)
 
@@ -224,18 +226,11 @@ export class DiskfsAllocator {
       this.recomputeHighWaterMark()
     }
 
-    for (const entry of await btree.scanAll(freeRoot)) {
-      const startPbn = decodeU64Key(entry.key, KeyTag.FREE_INTERVAL)
-      const blockCount = decodeFreeIntervalCount(entry.value)
-      this.addFree(startPbn, blockCount)
+    for (const run of await loadRuns(btree, freeRoot, KeyTag.FREE_INTERVAL)) {
+      this.addFree(run.startPbn, run.blockCount)
     }
-
-    for (const entry of await btree.scanAll(reservedRoot)) {
-      const startPbn = decodeU64Key(entry.key, KeyTag.RESERVED_INTERVAL)
-      const blockCount = decodeFreeIntervalCount(entry.value)
-      for (let i = 0n; i < blockCount; i++) {
-        this.reservedBlocks.push(startPbn + i)
-      }
+    for (const run of await loadRuns(btree, reservedRoot, KeyTag.RESERVED_INTERVAL)) {
+      for (let i = 0n; i < run.blockCount; i++) this.reservedBlocks.push(run.startPbn + i)
     }
     this.findWrittenEnds()
     this.needsMeasurement = true
@@ -1089,6 +1084,32 @@ function mergeSavedExtentsIntoParent(
 function mergeSavepointIntoParent(parent: AllocatorSavepoint, child: AllocatorSavepoint): void {
   mergePoppedFreeIntoParent(parent, child.poppedFreePbns)
   mergeSavedExtentsIntoParent(parent, child.prevExtents)
+}
+
+/**
+ * Read a saved tree of runs. Commits only ever save runs that lie inside one extent and share no
+ * block, and allocating relies on both, so a tree with any other run is corrupt.
+ */
+async function loadRuns(
+  btree: CowBTree,
+  root: PhysicalRef,
+  tag: typeof KeyTag.FREE_INTERVAL | typeof KeyTag.RESERVED_INTERVAL,
+): Promise<FreeIntervalRecord[]> {
+  const runs: FreeIntervalRecord[] = []
+  let previousEnd = 0n
+  for (const entry of await btree.scanAll(root)) {
+    const startPbn = decodeU64Key(entry.key, tag)
+    const blockCount = decodeFreeIntervalCount(entry.value)
+    if (BigInt(unpackPbn(startPbn).block) + blockCount > BLOCKS_PER_EXTENT_BIG) {
+      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Free interval runs past its extent")
+    }
+    if (startPbn < previousEnd) {
+      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Free intervals overlap")
+    }
+    previousEnd = startPbn + blockCount
+    runs.push({ startPbn, blockCount })
+  }
+  return runs
 }
 
 /**
