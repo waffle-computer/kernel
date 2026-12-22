@@ -382,6 +382,10 @@ export class RecordedVolume {
       const landed = await this.blaming("a publication", land(), faultsBefore)
       history.acknowledge(landed, mutationSeq)
       history.checkReceipt(landed, true)
+      if (!replayed && !agrees(receipt, landed)) {
+        const detail = `change ${mutationSeq} was answered with another receipt than it landed with`
+        history.report(DiskProperty.SYNC_COVERAGE, detail)
+      }
       return landed
     }
   }

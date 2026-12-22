@@ -14,7 +14,7 @@ import { DiskFaultKind, DiskStepKind, IMMEDIATE_STEPS, type DiskSteps } from "./
 import { TestVolume, brokenIn, nameOf } from "./harness.js"
 import { DiskHistory } from "./history.js"
 import { isWalk, readSlots, walkRoot } from "./image-walk.js"
-import { DiskProperty } from "./properties.js"
+import { CheckPhase, DiskProperty } from "./properties.js"
 import { StepDisk } from "./step-disk.js"
 import { ImageEditor, newestSlot } from "./tamper.js"
 
@@ -126,9 +126,10 @@ describe("durability", () => {
     await volume.write(file, new Uint8Array(10).fill(9))
     expect(await volume.brokenByCrash()).toEqual([])
     await volume.volume.sync()
-    // The receipt names a commit that never landed, which shows before the crash does.
-    const broken = [DiskProperty.SYNC_LOST, DiskProperty.SYNC_LOST]
-    expect(await volume.brokenByCrash()).toEqual(broken)
+    // The write and the sync both name a commit that never landed, which shows before the crash.
+    const early = { property: DiskProperty.SYNC_LOST, phase: CheckPhase.LIVE }
+    expect(volume.history.violations).toMatchObject([early, early])
+    expect(await volume.brokenByCrash()).toEqual([DiskProperty.SYNC_LOST])
   })
 
   test("crash.sync-lost: the disk holds no root at all", async () => {

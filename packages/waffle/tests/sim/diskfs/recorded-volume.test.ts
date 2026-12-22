@@ -177,16 +177,30 @@ describe("a driver that breaks its word", () => {
     expect(brokenBy(volume)).toEqual([DiskProperty.REPLIES])
   })
 
-  test("it gives a publication that nobody waits for the receipt of another", async () => {
-    const volume = await TestVolume.format()
-    const { driver, volume: recorded } = volume
+  /** Every publication is answered with a receipt for one change more. */
+  function givingWrongReceipts({ driver }: TestVolume): void {
     const commit = driver.commitCompleteFile.bind(driver)
     driver.commitCompleteFile = async (...asked) => {
       const { receipt, ...result } = await commit(...asked)
       const throughMutation = receipt.throughMutation + 1n
       return { ...result, receipt: { ...receipt, throughMutation } }
     }
-    await recorded.commitCompleteFile(BYTES, ROOT, nameOf("a"), { durable: false })
+  }
+
+  test("it gives a publication that nobody waits for the receipt of another", async () => {
+    const volume = await TestVolume.format()
+    givingWrongReceipts(volume)
+    await volume.volume.commitCompleteFile(BYTES, ROOT, nameOf("a"), { durable: false })
+    expect(brokenBy(volume)).toEqual([DiskProperty.SYNC_COVERAGE])
+  })
+
+  test("it gives a publication another receipt than the one that lands", async () => {
+    const volume = await TestVolume.format()
+    givingWrongReceipts(volume)
+    const turn: PublicationTurn = { mayYield: false }
+    await volume.volume.commitCompleteFile(BYTES, ROOT, nameOf("a"), { turn })
+    expect(brokenBy(volume)).toEqual([])
+    await turn.complete!()
     expect(brokenBy(volume)).toEqual([DiskProperty.SYNC_COVERAGE])
   })
 
