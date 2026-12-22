@@ -424,6 +424,160 @@ for (const [how, clear] of Object.entries(CLEARS))
     expect(origin.wiped()).toEqual([])
   })
 
+/**
+ * A leader, and a page that heard it say `intact` but not the `here` before that check, which was
+ * said before the page opened. The leader has not read the page's question.
+ */
+async function lateIntact(origin: PresenceWorld, options: PageOptions = {}) {
+  const old = origin.open("old", { park: StorageParkPolicy.Hidden })
+  await leads(old)
+  await delivered()
+  const busy = Promise.withResolvers<void>()
+  old.beforeCheckAnswer = busy.promise
+  old.page.emit(PageSignal.Visible)
+  const confirmed = old.said(PresenceMessageKind.Intact)
+  await delivered()
+  origin.channels.hold(old)
+  const page = origin.open("page", options)
+  busy.resolve()
+  await until(() => old.said(PresenceMessageKind.Intact) > confirmed, "the old check answers")
+  await delivered()
+  expect(page.inbox.answers).toBe(0)
+  return { old, page }
+}
+
+const queues = (page: TestPage) =>
+  until(
+    () => page.presence.state.wait === PresenceWait.SuspendedLeader,
+    `${page.name} waits for the old leader's storage`,
+  )
+
+/** How the old leader comes to look at its storage after the clear. */
+const LOOKS = {
+  "once it thaws": {
+    before: (old: TestPage) => old.suspend(),
+    look: (old: TestPage) => {
+      old.resume()
+      old.page.emit(PageSignal.Visible)
+    },
+  },
+  "when it gets the focus": {
+    before: () => {},
+    look: (old: TestPage) => old.page.emit(PageSignal.Focused),
+  },
+}
+
+for (const [how, { before, look }] of Object.entries(LOOKS))
+  test(`a start queued on the old locks ends if the old leader finds the loss ${how}`, async () => {
+    const origin = world()
+    const { old, page } = await lateIntact(origin)
+    before(old)
+    const check = Promise.withResolvers<void>()
+    page.beforeCheck = check.promise
+    await queues(page)
+    origin.clearSiteData()
+    look(old)
+    await outdated(old)
+    await outdated(page)
+    const next = origin.open("next")
+    await leads(next)
+    check.resolve()
+    await delivered()
+    expect(leaders(origin)).toEqual([next])
+    expect(origin.wiped()).toEqual([])
+  })
+
+const leaders = (origin: PresenceWorld): TestPage[] =>
+  origin.pages.filter(({ role }) => role === PresenceRole.Leader)
+
+type Pages = { readonly old: TestPage; readonly page: TestPage }
+
+/** The old leader parks, and `page` takes the workspace over. */
+async function takesOver({ old, page }: Pages): Promise<void> {
+  old.page.emit(PageSignal.Hidden)
+  await until(() => page.role === PresenceRole.Leader, `${page.name} leads`)
+}
+
+async function parks({ old, page }: Pages): Promise<void> {
+  await takesOver({ old, page })
+  await leads(page)
+  page.page.emit(PageSignal.Hidden)
+  await until(() => page.role === PresenceRole.Parked, `${page.name} parks`)
+}
+
+/** What a page that launched a runtime can be doing when it hears `lost`. */
+const LAUNCHED: Readonly<Record<string, (pages: Pages) => Promise<void>>> = {
+  "waits for storage": ({ page }) => queues(page),
+  "opens the storage it holds": async (pages) => {
+    pages.page.afterReady = new Promise(() => {})
+    await takesOver(pages)
+  },
+  leads: async (pages) => {
+    await takesOver(pages)
+    await leads(pages.page)
+  },
+  "is parked": parks,
+  "comes back from the back/forward cache": async (pages) => {
+    await parks(pages)
+    const { page } = pages
+    page.suspend()
+    await delivered()
+    page.beforeReattach = new Promise(() => {})
+    page.resume()
+    page.page.emit(PageSignal.Visible)
+  },
+  "follows after it led": async (pages) => {
+    await parks(pages)
+    const { page } = pages
+    const other = page.world.open("other")
+    await leads(other)
+    page.page.emit(PageSignal.Visible)
+    await follows(page, other)
+  },
+}
+
+/** The storage of `old`'s runtime went, as any of its checks may find. */
+const loses = (old: TestPage) =>
+  old.live!.lose({ reason: OwnerLossReason.StorageLost, message: "The volume is gone" })
+
+for (const [how, clear] of Object.entries(CLEARS))
+  for (const [what, reach] of Object.entries(LAUNCHED))
+    test(`a page that ${what} ends with a loss after a clear ${how}, though it cannot place the check`, async () => {
+      const origin = world()
+      const pages = await lateIntact(origin, { park: StorageParkPolicy.Hidden })
+      await reach(pages)
+      clear(origin)
+      loses(pages.old)
+      await until(() => pages.page.role === PresenceRole.Ended, "the page ends")
+      expect(pages.page.lifecycle.outdated).toBe(true)
+    })
+
+test("a page that launched nothing ignores a loss it cannot place, and never leads old storage", async () => {
+  for (const clear of Object.values(CLEARS)) {
+    const origin = world()
+    const { old, page } = await lateIntact(origin, { visible: false })
+    clear(origin)
+    loses(old)
+    await outdated(old)
+    await delivered()
+    expect(page.role).toBe(PresenceRole.Joining)
+    const next = origin.open("next")
+    await leads(next)
+    page.page.emit(PageSignal.Visible)
+    await delivered()
+    expect(leaders(origin)).toEqual([next])
+    next.close()
+    await until(() => page.role !== PresenceRole.Follower && starts(page) > 0, "the page starts")
+    await until(
+      () => page.role === PresenceRole.Ended || Boolean(page.live?.holdsStorage),
+      "its start is decided",
+    )
+    // Its Workers cannot be seen in split locks, and otherwise open the new storage.
+    expect(page.role === PresenceRole.Ended).toBe(clear === CLEARS["that split the locks"])
+    expect(origin.wiped()).toEqual([])
+  }
+})
+
 test("an old page that hears its leader's whole life only after the clear still ends", async () => {
   const origin = world()
   const busy = origin.open("busy", { visible: false })

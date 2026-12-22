@@ -213,9 +213,16 @@ has to close its files before a new page writes anything.
   that leader, since it was open before that check began. A page that counted one and now hears that
   leader say `lost` is from before the clear as well, whether the message or the grant of that
   leader's liveness lock comes first. Its presence ends without a start.
+- A page that launched a start, whatever became of it, counts every `intact` it heard, with or
+  without a number it can place. Workers launched before a clear that split the locks share the old
+  storage lock. If their page ignored `lost`, a start queued on that lock would get it as the old
+  leader let go, and lead beside a new page that sees neither lock. A page that launched nothing yet
+  cannot get there. Its Workers will start after the clear: with split locks their page cannot see
+  their lifetime locks, and gives them up before they ask for storage, and with shared locks the
+  storage lock admits one page.
 - Where old and new pages share their locks, as in Firefox and WebKit, a page opened after the clear
   can follow the old leader for a moment. It counted no `intact`, so it waits for that leader's locks
-  and starts. An old page that counted none starts too: the clear came before a check it had heard of
+  and starts. An old page that launched nothing and counted none starts too: the clear came before a check it had heard of
   ended, or it heard only an `intact` whose `here` was said before it listened. After a clear that
   split the locks its runtime cannot see its own Workers, so that start fails and asks for a reload.
 - A parked leader holds no handles, so a new page leads after the quiet second, and the old page's
@@ -249,8 +256,10 @@ Followers can mix an old and a new leader up while the old one is frozen or just
 shows that a leader holds it and not which one: an old follower may view the new leader, and a new
 follower may hear the old leader last. They hold no files, and end with a request to reload.
 
-A page opened right after a clear still ends with a needless request to reload if both a `here` and
-its `intact` were on their way to the browser while the data was cleared and the page opened.
+A page opened right after a clear still ends with a needless request to reload in two cases. Both a
+`here` and its `intact` were on their way while the data was cleared and the page opened. Or it
+heard an `intact` from before the clear, then launched a start since the old leader did not answer
+in time, and hears `lost` after that. It cannot be told from an old page with such a start.
 
 A leader that answers and then closes before any page has left the mark looks like a page from
 before a clear. Another page that joins the workspace just then waits 5 seconds for it with
@@ -315,6 +324,8 @@ leader first serves, publishes or hears `ready`, or when a follower first attach
 - **Count every `intact` a page hears** as proof that it was open before a later clear. This was the
   first version. A page opened right after a clear could hear one from before it, and then asked for
   a reload it did not need.
+- **Ignore an `intact` without a matching `here` in every page.** An old page whose start was queued
+  on the old storage lock went on to lead beside a new page.
 - **Have each `intact` name the pages the leader had heard ask.** No message on its way can mislead
   that, but it protects old pages less. A leader that opened later has not heard a page that was
   frozen since, or that never had to ask again. In simulated runs about 3 in 100 old pages no longer

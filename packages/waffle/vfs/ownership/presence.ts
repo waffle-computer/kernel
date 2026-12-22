@@ -352,7 +352,8 @@ interface Question {
  * while its runtime holds storage, and goes on saying it, as `ending`, until the Workers of a
  * runtime that ended are proven stopped. A leader asked by a probe checks its storage, and one
  * whose storage is gone says `lost`: every page that was open when a check began that found the
- * storage intact is from before the clear.
+ * storage intact is from before the clear. A page that launched a runtime ends if it heard any
+ * `intact` of that leader, since that runtime may hold or get the locks from before the clear.
  *
  * A starting page leads from the moment its runtime holds the workspace lock. Parking lets the
  * liveness lock go after storage, and a reattach in place takes it back before announcing. A
@@ -386,8 +387,12 @@ export class PagePresence implements WorkspacePresence {
   private checks = 0
   /** The first check each leader announced to this page, which was open before that one began. */
   private readonly firstChecks = new Map<string, number>()
-  /** Every leader whose storage was intact while this page was open: its `lost` outdates this page. */
+  /** Every leader this page heard say `intact`, in a check from any time. */
   private readonly intactLeaders = new Set<string>()
+  /** The leaders among them whose storage was intact while this page was open. */
+  private readonly witnessedLeaders = new Set<string>()
+  /** This page launched a start, whatever became of it. */
+  private hasLaunched = false
   /** What this page asked since it was shown while parked. */
   private question: Question | undefined
   /** Aborts the follower's wait on the liveness lock. */
@@ -478,22 +483,28 @@ export class PagePresence implements WorkspacePresence {
   }
 
   /**
-   * A leader's storage was intact when it looked. That was while this page was open only if the
+   * A leader's storage was intact when it looked. That was surely while this page was open if the
    * page had heard of that check, or of an earlier one, before. The answer to an older one may have
    * waited in a busy leader while the site's data was cleared and this page was opened.
    */
   private intact({ leaderId, check }: IntactMessage): void {
+    this.intactLeaders.add(leaderId)
     const first = this.firstChecks.get(leaderId)
-    if (first !== undefined && first <= check) this.intactLeaders.add(leaderId)
+    if (first !== undefined && first <= check) this.witnessedLeaders.add(leaderId)
   }
 
   /**
    * A page's storage is gone. If this page was open while that storage was intact, it is from before
    * the clear too, even if its presence already ended, so that nothing in this document joins
    * again. A page opened since the clear waits for that page's locks to go and starts.
+   *
+   * A page that launched a start takes no chance on an `intact` it cannot place. Workers it started
+   * before a clear that split the locks would get the freed storage lock and lead beside a new page.
+   * One that launched nothing yet gets Workers from after the clear, which cannot do that.
    */
   private lost(leaderId: string): void {
-    if (this.intactLeaders.has(leaderId)) this.endOutdated()
+    const outdating = this.hasLaunched ? this.intactLeaders : this.witnessedLeaders
+    if (outdating.has(leaderId)) this.endOutdated()
   }
 
   private endOutdated(): void {
@@ -839,6 +850,7 @@ export class PagePresence implements WorkspacePresence {
 
   private async launch(attempt: StartAttempt): Promise<void> {
     attempt.launched = true
+    this.hasLaunched = true
     let runtime: LeaderRuntime
     try {
       runtime = await this.options.start({
