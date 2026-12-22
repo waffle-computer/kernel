@@ -2699,3 +2699,42 @@ for (const [engine, refusal] of [
     SUBPROCESS_TEST_MS,
   )
 }
+
+test(
+  "a threaded launch starts although ordinary launches keep refilling the spare it waits for",
+  async () => {
+    const h = createInPlaceBrokerHarness({ unbounded: true })
+    const ordinary: Promise<unknown>[] = []
+    const evict = h.workers.evictAndSettleMainSpareRoom.bind(h.workers)
+    const evicted = spyOn(h.workers, "evictAndSettleMainSpareRoom")
+    try {
+      await h.launchGen1()
+      expect(h.workers.hasMainSpare()).toBe(true)
+      // Behind each stop the threaded launch waits for, an ordinary launch runs first.
+      evicted.mockImplementation(() => {
+        const room = evict()
+        if (ordinary.length < 2) {
+          ordinary.push(h.workers.settleMainSpare().then(() => h.launchGen1()))
+        }
+        return room
+      })
+      const { context } = h.admitGen1({ module: SHARED_MODULE })
+      let settled = false
+      const launching = Promise.resolve(h.retryingLaunch(context)).finally(() => (settled = true))
+      while (!settled) {
+        completeTerminatedWorkers(h.createdWorkers)
+        await Bun.sleep(0)
+      }
+      await launching
+      await Promise.all(ordinary)
+      // It waited once, and the refill it held back has started since.
+      expect(evicted).toHaveBeenCalledTimes(1)
+      expect(h.workers.hasMainSpare()).toBe(true)
+    } finally {
+      evicted.mockRestore()
+      onLaterMacrotask(() => completeTerminatedWorkers(h.createdWorkers))
+      await h.dispose()
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)

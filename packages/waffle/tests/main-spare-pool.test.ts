@@ -99,6 +99,26 @@ test("isBuiltinPreview1Source requires strict identity against the built-in Prev
   )
 })
 
+test("no spare starts until every waiting launch has tried again", () => {
+  const { pool, created, installWorkers } = createPoolFixture()
+  const restore = installWorkers()
+  try {
+    const first = pool.holdFills()
+    const second = pool.holdFills()
+    pool.fillMain(builtinPreview1())
+    first()
+    // A second release of the same hold does not count for the other launch.
+    first()
+    expect(created).toHaveLength(0)
+    second()
+    expect(created).toHaveLength(1)
+    expect(pool.holdsFills).toBe(false)
+  } finally {
+    pool.dispose()
+    restore()
+  }
+})
+
 test("preloadMain arms lifetime only without selecting process modules, and preloadImage preserves it", async () => {
   const locks = new FakeLocks()
   const exit = new WorkerExitObserver()

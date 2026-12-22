@@ -4,8 +4,16 @@ import type { GuestLauncher, Runtime } from "../runtime.js"
 /** Identifies the broker's built-in Preview 1 request protocol. */
 export const preview1Launch = Symbol("Preview 1 package launch")
 
-/** What makes room for a launch refused for memory, by its error. Settles when a retry may fit. */
-export const launchRoom = new WeakMap<object, Promise<void>>()
+/** What a refused launch waits for. */
+export interface LaunchRoom {
+  /** Settles when a retry may fit. */
+  readonly settled: Promise<void>
+  /** Lets spare Workers start again. Call it once the launch has retried or given up. */
+  release(): void
+}
+
+/** The room a refused launch waits for, by its error. */
+export const launchRoom = new WeakMap<object, LaunchRoom>()
 
 export const preview1Workers = new WeakMap<Runtime, WorkerSource>()
 
@@ -31,9 +39,13 @@ export function programLauncher(runtime: Runtime): GuestLauncher {
       try {
         return launch()
       } catch (error) {
-        const room = retriesLeft > 0 ? launchRoom.get(error as object) : undefined
+        const room = launchRoom.get(error as object)
         if (!room) throw error
-        return room.then(() => attempt(retriesLeft - 1))
+        if (!retriesLeft) {
+          room.release()
+          throw error
+        }
+        return room.settled.then(() => attempt(retriesLeft - 1)).finally(room.release)
       }
     }
     return attempt(MAX_PREVIEW1_LAUNCH_RETRIES)

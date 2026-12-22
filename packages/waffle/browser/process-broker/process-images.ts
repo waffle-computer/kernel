@@ -158,13 +158,6 @@ import { ExecutionKind, type ResolvedExecutable } from "../../proc/registry.js"
 import { ImagePhase } from "../../proc/table.js"
 import { GroupIntent } from "./group-membership.js"
 
-/** Refuses a launch before it installed anything. Its launcher tries again once `room` settles. */
-function refusedUntil(room: Promise<void>): DOMException {
-  const refusal = new DOMException("Waiting for spare Worker slot", QUOTA_EXCEEDED_ERROR)
-  launchRoom.set(refusal, room)
-  return refusal
-}
-
 /** Owns each incarnation from local acquisition through its exact physical stop. */
 export class ProcessImages {
   private readonly children = new Map<number, RuntimeChild>()
@@ -864,7 +857,25 @@ export class ProcessImages {
     )
       return
     const room = this.owners.workers.evictAndSettleMainSpareRoom()
-    if (room) throw refusedUntil(room)
+    if (room) throw this.refusedUntil(room, context.pid)
+  }
+
+  /** Refuses a launch before it installed anything. Its launcher tries again once `room` settles. */
+  private refusedUntil(room: Promise<void>, pid: number): DOMException {
+    const refusal = new DOMException("Waiting for spare Worker slot", QUOTA_EXCEEDED_ERROR)
+    this.waitFor(room, refusal, pid)
+    return refusal
+  }
+
+  /** Lets the launcher of a launch refused with `error` try again. No new spare takes the room. */
+  private waitFor(room: Promise<void>, error: object, pid: number): void {
+    const settled = room.catch((stopError: unknown) => {
+      if (typeof stopError === "object" && stopError !== null) {
+        this.host.neverConstructed(stopError, pid)
+      }
+      throw stopError
+    })
+    launchRoom.set(error, { settled, release: this.owners.workers.holdFills() })
   }
 
   /**
@@ -880,7 +891,10 @@ export class ProcessImages {
     this.admissions.clearInPlace(transport)
     const stopped = handoff.evictForExposure().catch(() => {})
     const spare = this.evictUnusableSpare(transport, options, undefined)
-    throw refusedUntil(Promise.all([stopped, spare]).then(() => {}))
+    throw this.refusedUntil(
+      Promise.all([stopped, spare]).then(() => {}),
+      context.pid,
+    )
   }
 
   launchWorker<T extends RuntimeWorkerRequest>(
@@ -948,20 +962,9 @@ export class ProcessImages {
         error !== null
       ) {
         // The first try gave up the grant of an image with graphics, so there is no second one.
-        const room =
-          launchRoom.get(error) ??
-          (options[preview1Launch] && !graphics && idleRoom(error, this.owners.workers))
-        if (room) {
-          launchRoom.set(
-            error,
-            room.catch((stopError: unknown) => {
-              if (typeof stopError === "object" && stopError !== null) {
-                this.host.neverConstructed(stopError, context.pid)
-              }
-              throw stopError
-            }),
-          )
-        }
+        const mayRetry = options[preview1Launch] && !graphics && !launchRoom.has(error)
+        const room = mayRetry && idleRoom(error, this.owners.workers)
+        if (room) this.waitFor(room, error, context.pid)
         this.host.neverConstructed(error, context.pid)
       }
       try {
@@ -1029,7 +1032,7 @@ export class ProcessImages {
       )
     }
     const room = this.evictUnusableSpare(transport, options, sharedMemory)
-    if (room) throw refusedUntil(room)
+    if (room) throw this.refusedUntil(room, context.pid)
     const state = workerProcessState(transport)
     const filesystem = filesystemIdentity(transport)
     const admission = this.admissions.forLaunch(
