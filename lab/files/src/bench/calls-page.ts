@@ -1,0 +1,54 @@
+import { DiskState, Head, LAB_SIZES, layoutOf } from "../shared/layout.ts"
+import { ReadMode, SharedStore } from "../shared/shared-store.ts"
+import type { CallsOrder } from "./calls-worker.ts"
+
+const talk = <T>(worker: Worker, message: unknown, key: string): Promise<T> =>
+  new Promise((resolve, reject) => {
+    worker.onerror = (e) => reject(new Error(e.message))
+    worker.onmessage = (e: MessageEvent<Record<string, unknown>>) => {
+      if (e.data.error) reject(new Error(String(e.data.error)))
+      else if (key in e.data) resolve(e.data[key] as T)
+    }
+    worker.postMessage(message)
+  })
+
+async function shared(durable: boolean, readMode: ReadMode, budget: number): Promise<unknown> {
+  const at = layoutOf(LAB_SIZES)
+  const memory = new SharedArrayBuffer(at.bytes)
+  const program = new Worker("/calls-worker.js", { type: "module" })
+  let disk: Worker | undefined
+  try {
+    if (durable) {
+      disk = new Worker("/lab-disk-worker.js", { type: "module" })
+      await talk(disk, { memory, at, name: "shared-log" }, "ready")
+    } else SharedStore.format(memory, at, false)
+    const result = await talk<object>(program, { kind: "shared", readMode, durable, memory, at, owner: 2, budget } satisfies CallsOrder, "ok")
+    const w = new Int32Array(memory)
+    return { ...result, commits: w[Head.COMMITS], pagesLeft: w[Head.PAGES_LEFT], sharedBytes: at.bytes, diskState: Object.keys(DiskState)[w[Head.DISK_IDLE]!] }
+  } finally {
+    program.terminate()
+    disk?.terminate()
+  }
+}
+async function tree(durable: boolean, budget: number): Promise<unknown> {
+  const program = new Worker("/calls-worker.js", { type: "module" })
+  try {
+    return await talk(program, { kind: "tree", durable, owner: 2, budget } satisfies CallsOrder, "ok")
+  } finally {
+    program.terminate()
+  }
+}
+
+;(globalThis as unknown as { lab: unknown }).lab = async (arg: { budget?: number; only?: string[] }) => {
+  const budget = arg.budget ?? 6000
+  const cases: Record<string, () => Promise<unknown>> = {
+    "4 tree, RAM": () => tree(false, budget),
+    "3 shared, RAM": () => shared(false, ReadMode.SEQUENCE, budget),
+    "3 shared, lock for reads, RAM": () => shared(false, ReadMode.LOCK, budget),
+    "4 tree, OPFS": () => tree(true, budget),
+    "3 shared, OPFS": () => shared(true, ReadMode.SEQUENCE, budget),
+  }
+  const out: Record<string, unknown> = { isolated: crossOriginIsolated }
+  for (const name of arg.only ?? Object.keys(cases)) out[name] = await cases[name]!().catch((error: Error) => ({ error: error.message.slice(0, 800) }))
+  return out
+}

@@ -19,15 +19,26 @@ export const Head = {
   DYING: 18,
   /** One when changes are tracked for the disk. */
   DURABLE: 19,
-  /** 1 while the disk Worker has nothing to do. The first change afterwards wakes it. */
+  /** A `DiskState`. */
   DISK_IDLE: 20, DISK_WAKE: 21, SYNC_WANT: 22, SYNC_DONE: 23, SYNC_ERRNO: 24,
   LOADS_WANT: 25, LOADS_DONE: 26,
   RECOVERIES: 27,
   /** 1 from the start of a commit until its flush has returned. */
   COMMITTING: 28, COMMITS: 29,
+  /** Finished changes, so that the disk Worker can tell when programs have gone quiet. */
+  CHANGES: 30,
   /** One word per Worker number: 1 once that Worker may change nothing more. */
   RETIRED: 64,
   WORDS: 320,
+} as const
+
+export const DiskState = {
+  /** At work, or already told that there is some. */
+  AWAKE: 0,
+  /** Nothing to do. The next change wakes it. */
+  IDLE: 1,
+  /** Changes wait for a quiet moment. Only a sync or too many changed pages wake it earlier. */
+  GATHERING: 2,
 } as const
 
 export const InodeField = {

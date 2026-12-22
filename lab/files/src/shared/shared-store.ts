@@ -1,6 +1,6 @@
 import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, Stat, Store } from "../store.ts"
 import {
-  DentryField as D, DentryFlag, DIRECT_PAGES, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout,
+  DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout,
   OVERFLOW_WORDS, PAGE, PAGE_WORDS, PageField as P, PageState, STEP_PAGES,
 } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
@@ -75,7 +75,7 @@ export class SharedStore implements Store {
     w[Head.PAGES_LEFT] = at.pages - 1
     w[Head.DIRTY_INODES] = w[Head.DIRTY_DENTRIES] = w[Head.DIRTY_PAGES] = END
     w[Head.DURABLE] = durable ? 1 : 0
-    w[Head.DISK_IDLE] = 1
+    w[Head.DISK_IDLE] = DiskState.AWAKE
     const root = at.inode + ROOT_INO * I.WORDS
     w[root + I.MODE] = (FileType.DIR << 16) | 0o755
     w[root + I.NLINK] = 2
@@ -97,8 +97,16 @@ export class SharedStore implements Store {
   private end(): number {
     this.closeSequences()
     store(this.w, Head.UNDO, 0)
+    if (!this.durable) {
+      this.lock.drop()
+      return 0
+    }
+    const w = this.w
+    w[Head.CHANGES] = w[Head.CHANGES]! + 1
+    const full = w[Head.DIRTY_PAGE_COUNT]! > this.at.pages >> 2
     this.lock.drop()
-    if (this.durable && load(this.w, Head.DISK_IDLE) === 1) this.wakeDisk()
+    const disk = load(w, Head.DISK_IDLE)
+    if (disk === DiskState.IDLE || (disk === DiskState.GATHERING && full)) this.wakeDisk(disk)
     return 0
   }
 
@@ -124,8 +132,8 @@ export class SharedStore implements Store {
     return isSequenceWord(this.at, address)
   }
 
-  private wakeDisk(): void {
-    if (Atomics.compareExchange(this.w, Head.DISK_IDLE, 1, 0) !== 1) return
+  private wakeDisk(from: number): void {
+    if (Atomics.compareExchange(this.w, Head.DISK_IDLE, from, DiskState.AWAKE) !== from) return
     Atomics.add(this.w, Head.DISK_WAKE, 1)
     Atomics.notify(this.w, Head.DISK_WAKE)
   }
@@ -1221,6 +1229,28 @@ export class SharedStore implements Store {
 
   sync(): number {
     return this.durable && !this.isClean() ? this.onSync() : 0
+  }
+
+  /**
+   * Ask for a commit of everything finished so far. `BLOCK` in the lab's terms: the call is done once
+   * `Head.SYNC_DONE` has reached the ticket. Every caller that waits is served by one flush.
+   */
+  askSync(): number {
+    const w = this.w
+    const ticket = Atomics.add(w, Head.SYNC_WANT, 1) + 1
+    Atomics.store(w, Head.DISK_IDLE, DiskState.AWAKE)
+    Atomics.add(w, Head.DISK_WAKE, 1)
+    Atomics.notify(w, Head.DISK_WAKE)
+    return ticket
+  }
+  /** Stop this Worker until the disk has answered. */
+  waitSync(ticket: number): number {
+    const w = this.w
+    for (;;) {
+      const done = load(w, Head.SYNC_DONE)
+      if (done - ticket >= 0) return load(w, Head.SYNC_ERRNO) === 0 ? 0 : -Errno.IO
+      Atomics.wait(w, Head.SYNC_DONE, done)
+    }
   }
 
   /** True when every finished change is on the disk already. */

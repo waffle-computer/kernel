@@ -33,7 +33,7 @@ const ENGINES = {
 } as const
 
 const bench = join(import.meta.dir, "src/bench")
-const sources = (await readdir(bench)).filter((f) => f === `${page}-page.ts` || (f.endsWith("-worker.ts") && (f.startsWith(page) || f.startsWith("lab-"))))
+const sources = (await readdir(bench)).filter((f) => f === `${page}-page.ts` || (f.endsWith("-worker.ts") && (f.startsWith(`${page}-`) || f.startsWith("lab-"))))
 const built = await Bun.build({ entrypoints: sources.map((f) => join(bench, f)), target: "browser", format: "esm", minify: true })
 if (!built.success) throw new AggregateError(built.logs, "bundle")
 const scripts = new Map(await Promise.all(built.outputs.map(async (o) => [`/${basename(o.path)}`, new Uint8Array(await o.arrayBuffer())] as const)))
