@@ -4,7 +4,7 @@ import { basename, join } from "node:path"
 import type { BrowserContext, Page } from "playwright"
 
 const BROWSERS = process.env.PLAYWRIGHT_BROWSERS_PATH ?? "/work/cache/ms-playwright"
-const PROGRAMS = "/work/reports/waffle-speed/harness-scoreboard/.cache/programs/programs-v0.0.43"
+const PROGRAMS = process.env.LAB_PROGRAMS ?? "/work/reports/waffle-speed/harness-scoreboard/.cache/programs/programs-v0.0.43"
 const pw = await import("playwright")
 const ENGINES = {
   chromium: { type: pw.chromium, path: `${BROWSERS}/${process.env.LAB_CHROMIUM ?? "chromium_headless_shell-1260"}/chrome-headless-shell-linux64/chrome-headless-shell` },
