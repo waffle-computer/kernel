@@ -1,5 +1,4 @@
-import { GrantHandoff } from "../grant-handoff.js"
-import { MessageChannelConstructor } from "../../proc/intrinsics.js"
+import { GrantHandoff, mediaSessions } from "../grant-handoff.js"
 import { allocateSharedControl, installSharedControlAllocator } from "../../memory/control.js"
 import {
   SharedMemoryAdmissionError,
@@ -35,11 +34,11 @@ import {
 } from "../worker/source.js"
 import { MediaArena } from "./arena.js"
 import {
+  FIRST_MEDIA_CLAIM,
   MEDIA_ARENA_LAYOUT,
   MEDIA_ERRNO,
   MEDIA_LIMITS,
   MediaArenaRole,
-  MediaMessageType,
   MediaServiceMessageType,
   SHARED_MEDIA_CONNECTION_ID,
   type MediaConnection,
@@ -47,6 +46,7 @@ import {
   type SharedMediaBacking,
 } from "./protocol.js"
 import type { MediaServiceReply, MediaServiceRequest } from "./service.js"
+import { MediaThreadPorts, type MediaThreadPort } from "./thread-ports.js"
 
 export type { MediaGrant } from "./protocol.js"
 
@@ -83,6 +83,10 @@ export interface MediaGuestStopOutcome {
 export interface OwnedMediaGrant extends MediaGrant {
   readonly connection: MediaConnection
   readonly charges: readonly BufferCharge[]
+  /** The first attachment uses connection.port. Siblings transfer their own ports with the same backing. */
+  attachThread(): MediaThreadPort
+  /** Mark every backing exposed before handing a connection to an external Worker. */
+  exposeCharges(): void
   serviceProven(): boolean
   /** Applies the broker attachment-epoch refund/debt policy once guest Workers settle. */
   settleGuestStop(outcome: Omit<MediaGuestStopOutcome, "serviceProven">): void
@@ -139,9 +143,9 @@ interface GrantRecord {
   readonly revocation: Int32Array
   readonly control: Int32Array
   readonly shared: SharedMediaBacking
-  readonly port: MessagePort
+  readonly ports: MediaThreadPorts
   readonly charges: BufferCharge[]
-  readonly exposed: boolean
+  exposed: boolean
   state: "live" | "revoking" | "retired"
   workerHost: ServiceHostState | undefined
   cancelPending: boolean
@@ -228,6 +232,17 @@ function allocateTracked(
   return sab
 }
 
+function exposeGrant(grant: GrantRecord): void {
+  if (grant.exposed) return
+  grant.exposed = true
+  for (const charge of grant.charges) charge.expose()
+}
+
+function publicGrantOptions(options: MediaGrantOptions = {}): MediaGrantOptions {
+  const { commandBytes, replyBytes, uploadArenaBytes, downloadArenaBytes } = options
+  return { commandBytes, replyBytes, uploadArenaBytes, downloadArenaBytes }
+}
+
 function rollbackAllocated(allocated: readonly AllocatedBuffer[]): void {
   for (const item of allocated) {
     item.charge?.release()
@@ -242,6 +257,13 @@ const handoff = new GrantHandoff<MediaGrant, OwnedMediaGrant>((grant) => {
 /** Private handoff. The claimant must settle charges after guest and service retirement. */
 export function claimMediaGrant(grant: MediaGrant): OwnedMediaGrant {
   return handoff.claim(grant)
+}
+
+function clearOpeningClaim(control: Int32Array): void {
+  const claim = Atomics.load(control, OpenControl.claim)
+  if (claim > FIRST_MEDIA_CLAIM) return
+  Atomics.compareExchange(control, OpenControl.claim, claim, OpenClaim.unopened)
+  Atomics.notify(control, OpenControl.claim)
 }
 
 function publishGrantTerminal(grant: GrantRecord, reason: number): void {
@@ -308,6 +330,7 @@ export function createMediaOwner(
   checkLive: () => void = () => {},
   options: MediaOwnerOptions = {},
 ): MediaOwner {
+  const serviceWorker = options.worker
   const retireTimeoutMs = options.retireTimeoutMs ?? MEDIA_LIMITS.defaultRetireTimeoutMs
   const joinTimeoutMs = options.joinTimeoutMs ?? MEDIA_LIMITS.defaultJoinTimeoutMs
   const bounded = options.bounded ?? options.reservations?.snapshot().platform.kind === "bounded"
@@ -333,8 +356,7 @@ export function createMediaOwner(
     }
     Atomics.store(grant.revocation, GrantRevocation.flag, GrantRevocation.revoked)
     Atomics.notify(grant.revocation, GrantRevocation.flag)
-    grant.port.onmessage = null
-    grant.port.close()
+    grant.ports.revokeAll()
     grant.workerHost?.grantsOnWorker.delete(grant)
     grant.workerHost = undefined
     grants.delete(grant.id)
@@ -430,7 +452,7 @@ export function createMediaOwner(
     }
     let worker: MediaWorkerLike | undefined
     try {
-      worker = options.workerFactory ? options.workerFactory() : createMediaWorker(options.worker)
+      worker = options.workerFactory ? options.workerFactory() : createMediaWorker(serviceWorker)
       const incarnation = nextIncarnation++
       const state: ServiceHostState = {
         incarnation,
@@ -449,6 +471,7 @@ export function createMediaOwner(
       }
       host = state
       try {
+        if (serviceWorker !== undefined) fenceCharge?.expose()
         worker.postMessage({
           type: MediaServiceMessageType.BOOTSTRAP,
           readers: fence.bootstrap,
@@ -511,12 +534,8 @@ export function createMediaOwner(
           return
         target.grantsOnWorker.delete(grant)
         grant.workerHost = undefined
-        Atomics.compareExchange(
-          grant.control,
-          OpenControl.claim,
-          OpenClaim.opening,
-          OpenClaim.unopened,
-        )
+        grant.ports.releaseOpener()
+        clearOpeningClaim(grant.control)
         return
       }
       case MediaServiceMessageType.OPENED:
@@ -527,6 +546,7 @@ export function createMediaOwner(
   const revokeGrant = (grant: GrantRecord): void => {
     if (grant.state !== "live") return
     grant.state = "revoking"
+    grant.ports.revokeAll()
     Atomics.store(grant.revocation, GrantRevocation.flag, GrantRevocation.revoked)
     Atomics.notify(grant.revocation, GrantRevocation.flag)
     const target = grant.workerHost
@@ -535,6 +555,13 @@ export function createMediaOwner(
       finalizeGrant(grant, true)
       return
     }
+    // Revocation is visible now. A forwarding Worker can call dispose() inside its
+    // OPEN post. Let that post return or fail before the service can see REVOKE.
+    queueMicrotask(() => retirePostedGrant(grant, target))
+  }
+
+  const retirePostedGrant = (grant: GrantRecord, target: ServiceHostState): void => {
+    if (grant.state === "retired") return
     if (target.phase !== "live") {
       // Bound to a closing/failed Worker: wait for forced retirement to settle it as failed,
       // or mark unproven immediately if that Worker already finished failing.
@@ -555,82 +582,71 @@ export function createMediaOwner(
     })
   }
 
-  const handleGuestMessage = (grant: GrantRecord, data: unknown): void => {
-    if (!data || typeof data !== "object" || !("type" in data)) return
-    const msg = data as { readonly type: unknown; readonly id?: unknown }
-    if (msg.type === MediaMessageType.OPEN) {
-      if (grant.state !== "live" || msg.id !== SHARED_MEDIA_CONNECTION_ID) {
-        publishGrantTerminal(grant, GPU_TERMINAL.protocol)
-        return
-      }
-      const started = ensureWorker()
-      if (!started.ok) {
-        publishGrantTerminal(grant, started.reason)
-        return
-      }
-      const target = started.host
-      if (target.phase !== "live") {
-        publishGrantTerminal(grant, GPU_TERMINAL.service)
-        return
-      }
-      grant.cancelPending = false
-      grant.workerHost = target
-      target.grantsOnWorker.add(grant)
-      try {
-        target.worker.postMessage({
-          type: MediaServiceMessageType.OPEN,
-          grant: grant.id,
-          shared: grant.shared,
-        })
-      } catch {
-        void forceFailService(target, "Failed to post media open to service worker")
+  const openConnection = (grant: GrantRecord): void => {
+    const started = ensureWorker()
+    // A supplied factory or bootstrap post can revoke the session synchronously.
+    if (disposed || grant.state !== "live") return
+    if (!started.ok) {
+      publishGrantTerminal(grant, started.reason)
+      return
+    }
+    const target = started.host
+    if (target.phase !== "live") {
+      publishGrantTerminal(grant, GPU_TERMINAL.service)
+      return
+    }
+    grant.cancelPending = false
+    grant.workerHost = target
+    target.grantsOnWorker.add(grant)
+    try {
+      if (serviceWorker !== undefined) exposeGrant(grant)
+      target.worker.postMessage({
+        type: MediaServiceMessageType.OPEN,
+        grant: grant.id,
+        shared: grant.shared,
+      })
+    } catch {
+      void forceFailService(target, "Failed to post media open to service worker")
+    }
+  }
+
+  const cancelOpen = (grant: GrantRecord): void => {
+    const claim = Atomics.load(grant.control, OpenControl.claim)
+    if (grant.cancelPending || claim === OpenClaim.open || claim === OpenClaim.closed) return
+    const target = grant.workerHost
+    if (!target) {
+      if (grant.state === "live") {
+        clearOpeningClaim(grant.control)
       }
       return
     }
-    if (msg.type === MediaMessageType.CANCEL_OPEN) {
-      const target = grant.workerHost
-      if (!target) {
-        if (grant.state === "live") {
-          Atomics.compareExchange(
-            grant.control,
-            OpenControl.claim,
-            OpenClaim.opening,
-            OpenClaim.unopened,
-          )
-        }
-        return
-      }
-      grant.cancelPending = true
-      if (target.phase !== "live") {
-        publishGrantTerminal(grant, GPU_TERMINAL.service)
-        return
-      }
-      try {
-        target.worker.postMessage({
-          type: MediaServiceMessageType.CANCEL_OPEN,
-          grant: grant.id,
-          id: SHARED_MEDIA_CONNECTION_ID,
-        })
-      } catch {
-        void forceFailService(target, "Failed to post media cancel-open")
-      }
+    grant.cancelPending = true
+    if (target.phase !== "live") {
+      publishGrantTerminal(grant, GPU_TERMINAL.service)
       return
     }
-    if (
-      msg.type === MediaMessageType.CLOSE &&
-      grant.workerHost &&
-      grant.workerHost.phase === "live"
-    ) {
-      const target = grant.workerHost
-      try {
-        target.worker.postMessage({
-          type: MediaServiceMessageType.CLOSE,
-          grant: grant.id,
-          id: SHARED_MEDIA_CONNECTION_ID,
-        })
-      } catch {
-        void forceFailService(target, "Failed to post media close")
-      }
+    try {
+      target.worker.postMessage({
+        type: MediaServiceMessageType.CANCEL_OPEN,
+        grant: grant.id,
+        id: SHARED_MEDIA_CONNECTION_ID,
+      })
+    } catch {
+      void forceFailService(target, "Failed to post media cancel-open")
+    }
+  }
+
+  const closeConnection = (grant: GrantRecord): void => {
+    if (grant.workerHost?.phase !== "live") return
+    const target = grant.workerHost
+    try {
+      target.worker.postMessage({
+        type: MediaServiceMessageType.CLOSE,
+        grant: grant.id,
+        id: SHARED_MEDIA_CONNECTION_ID,
+      })
+    } catch {
+      void forceFailService(target, "Failed to post media close")
     }
   }
 
@@ -664,7 +680,16 @@ export function createMediaOwner(
       "media downloadArenaBytes",
     )
 
+    const exposed = grantOptions.exposed
     const allocated: AllocatedBuffer[] = []
+    const ports = new MediaThreadPorts({
+      claim: () => Atomics.load(record.control, OpenControl.claim),
+      closed: () => Atomics.load(record.control, OpenControl.claim) === OpenClaim.closed,
+      open: () => openConnection(record),
+      cancel: () => cancelOpen(record),
+      close: () => closeConnection(record),
+      invalidOpen: () => publishGrantTerminal(record, GPU_TERMINAL.protocol),
+    })
     let revocationSab: SharedArrayBuffer
     let controlSab: SharedArrayBuffer
     let readerControlSab: SharedArrayBuffer
@@ -692,20 +717,19 @@ export function createMediaOwner(
       new MediaArena(uploadSab, MediaArenaRole.UPLOAD, true)
       new MediaArena(downloadSab, MediaArenaRole.DOWNLOAD, true)
     } catch (error) {
+      ports.revokeAll()
+      ports.initialPort.close()
       rollbackAllocated(allocated)
       throw error
     }
 
     const charges: BufferCharge[] = []
-    const exposed = Boolean(grantOptions.exposed)
     for (const item of allocated) {
       if (!item.charge) continue
       item.charge.defer()
-      if (exposed) item.charge.expose()
       charges.push(item.charge)
     }
 
-    const channel = new MessageChannelConstructor()
     let resolveRetired!: () => void
     const retiredPromise = new Promise<void>((resolve) => {
       resolveRetired = resolve
@@ -728,9 +752,9 @@ export function createMediaOwner(
       ),
       control: new Int32Array(controlSab, 0, OPEN_CONTROL_BYTES / Int32Array.BYTES_PER_ELEMENT),
       shared,
-      port: channel.port1,
+      ports,
       charges,
-      exposed,
+      exposed: false,
       state: "live",
       workerHost: undefined,
       cancelPending: false,
@@ -739,11 +763,12 @@ export function createMediaOwner(
       retiredPromise,
       resolveRetired,
     }
+    if (exposed) exposeGrant(record)
     grants.set(record.id, record)
-    channel.port1.onmessage = (event) => handleGuestMessage(record, event.data)
 
     const connection: MediaConnection = Object.freeze({
-      port: channel.port2,
+      port: ports.initialPort,
+      claimToken: FIRST_MEDIA_CLAIM,
       revocation: revocationSab,
       shared,
     })
@@ -752,6 +777,8 @@ export function createMediaOwner(
       id: record.id,
       connection,
       charges,
+      attachThread: () => ports.attach(),
+      exposeCharges: () => exposeGrant(record),
       dispose: () => revokeGrant(record),
       retired: () => record.retiredPromise,
       serviceProven: () => record.serviceProven,
@@ -769,13 +796,7 @@ export function createMediaOwner(
   }
 
   const createPublicGrant = (options: MediaGrantOptions = {}): MediaGrant => {
-    const { commandBytes, replyBytes, uploadArenaBytes, downloadArenaBytes } = options
-    const owned = createOwnedGrant({
-      commandBytes,
-      replyBytes,
-      uploadArenaBytes,
-      downloadArenaBytes,
-    })
+    const owned = createOwnedGrant(publicGrantOptions(options))
     return handoff.publish(owned, { id: owned.id })
   }
 
@@ -807,8 +828,10 @@ export function createMediaOwner(
   const createOwnedSession = (sessionOptions?: OwnedMediaGrantOptions): OwnedMediaSession =>
     createSessionWith(createOwnedGrant, sessionOptions)
 
-  const createPublicSession = (sessionOptions?: MediaGrantOptions): MediaSession =>
-    createSessionWith(createPublicGrant, sessionOptions)
+  const createPublicSession = (sessionOptions?: MediaGrantOptions): MediaSession => {
+    const session = createSessionWith(createPublicGrant, publicGrantOptions(sessionOptions))
+    return mediaSessions.publish(session, publicMedia, () => claimMediaGrant(session.grant()))
+  }
 
   const requestHealthyCleanup = (target: ServiceHostState): Promise<void> => {
     const cleanupPromise = new Promise<void>((resolve, reject) => {
@@ -890,11 +913,12 @@ export function createMediaOwner(
     dispose(): Promise<void> {
       if (disposal) return disposal
       const activeGrants = Array.from(grants.values())
-      const target = host
       suspend()
       disposal = (async () => {
         const grantsRetiring = Promise.all(activeGrants.map((g) => g.retiredPromise))
         const grantsWait = await waitWithTimeout(grantsRetiring, retireTimeoutMs)
+        // A factory can call dispose() before it returns the Worker to ensureWorker.
+        const target = host
         if (grantsWait === JOIN_TIMEOUT_SENTINEL && target) {
           await forceFailService(target, "Timed out waiting for media grants to retire")
           throw new Error("Timed out waiting for media grants to retire")

@@ -226,6 +226,8 @@ Everything else keeps its charge until its own receipt. A launched member releas
 
 Each audio grant charges its 64-byte revocation cell and fixed stream-slot rings (256-byte header plus 128 KiB default PCM data per slot) through the page `RuntimeReservations` ledger under the `"control"` kind. Each media grant charges its 64-byte revocation cell, handshake and reader controls, fixed command and reply rings (256 KiB and 64 KiB defaults), and fixed upload and download arenas (2 MiB and 4 MiB defaults) through the same ledger; the media service Worker also reserves a 64-byte reader fence when it first starts.
 
+When an embedder supplies `workers.media`, the runtime marks the reader fence and each posted grant as exposed before handing them to the Worker. A successful stop ends the mapping hold. The ledger still waits for collection of the exposed buffers. A grant that never reaches that Worker needs no such hold.
+
 Public grants let the page revoke access with `dispose()` and wait for the service to stop with `retired()`. The runtime keeps the ports and shared buffers private. When an unclaimed grant retires, the runtime closes its unused port and returns its charges. This also applies to grants created through sessions.
 
 Once an internal caller claims a connection, it owns settlement. A Worker can keep a clone of a shared buffer after the page wrapper is collected. Charges therefore stay deferred until the caller proves that the service and all guest Workers have released the mapping. A missing exit proof leaves permanent debt.

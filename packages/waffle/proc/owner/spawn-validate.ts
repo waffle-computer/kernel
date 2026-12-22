@@ -11,7 +11,7 @@ import {
   type DescriptorBinding,
 } from "../types.js"
 import { UntransferableReason, type WirePipe, type WireResource } from "./attachment.js"
-import type { OwnerWireBinding } from "./request-codec.js"
+import { checkedHostId, type OwnerWireBinding } from "./request-codec.js"
 import type { OwnerSpawnRequest } from "./spawn.js"
 import { NodeKinds, isFilesystemResource } from "../../core/node-kinds.js"
 import { OpenAccess } from "../../core/open-access.js"
@@ -341,12 +341,6 @@ function checkedStagePreopen(value: unknown): StagePreopenSpec {
   }
 }
 
-function checkedHostTerminalMaster(value: unknown): number {
-  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0 || value > 0xffff_ffff)
-    throw malformed()
-  return value
-}
-
 function checkedHostPrograms(value: unknown): CommandPrograms {
   if (value !== CommandPrograms.BYTE_BACKED && value !== CommandPrograms.GUEST) throw malformed()
   return value
@@ -384,16 +378,10 @@ export function checkedRequest(raw: unknown): OwnerSpawnRequest {
     pgroup: request.pgroup,
     setsid: request.setsid,
   })
-  const hostTerminalMaster =
-    request.hostTerminalMaster === undefined
-      ? undefined
-      : checkedHostTerminalMaster(request.hostTerminalMaster)
-  const hostGraphics = request.hostGraphics
-  if (
-    hostGraphics !== undefined &&
-    (!Number.isInteger(hostGraphics) || hostGraphics <= 0 || hostGraphics > 0xffffffff)
-  )
-    throw malformed()
+  const hostTerminalMaster = checkedHostId(request.hostTerminalMaster)
+  const hostGraphics = checkedHostId(request.hostGraphics)
+  const hostAudio = checkedHostId(request.hostAudio)
+  const hostMedia = checkedHostId(request.hostMedia)
   const hostPrograms =
     request.hostPrograms === undefined ? undefined : checkedHostPrograms(request.hostPrograms)
   return {
@@ -420,6 +408,8 @@ export function checkedRequest(raw: unknown): OwnerSpawnRequest {
     ...(searchPath === undefined ? {} : { searchPath }),
     ...(hostTerminalMaster === undefined ? {} : { hostTerminalMaster }),
     ...(hostGraphics === undefined ? {} : { hostGraphics }),
+    ...(hostAudio === undefined ? {} : { hostAudio }),
+    ...(hostMedia === undefined ? {} : { hostMedia }),
     ...(hostPrograms === undefined ? {} : { hostPrograms }),
     ...attributes,
   }

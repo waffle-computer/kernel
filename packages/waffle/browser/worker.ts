@@ -41,6 +41,7 @@ import {
   bindingTargets,
   captureNetworkPort,
   captureOperations,
+  captureWorkerLaunch,
   createRaiseSigpipe,
   createWorkerTtyDevices,
   createWorkerWasi,
@@ -55,6 +56,7 @@ import {
   processPollWait,
   requestProcessObserver,
   socketImporter,
+  type WorkerDevices,
   workerSignalProbe,
 } from "./worker/process-bindings.js"
 import { createWorkerMemorySampler, startStep } from "./worker/memory.js"
@@ -62,6 +64,7 @@ import {
   WorkerForkController,
   createWorkerSignalView,
   hasNonEmptyRecord,
+  workerImportProfile,
 } from "./worker/fork-controller.js"
 import {
   createFatalCheckpoint,
@@ -228,6 +231,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   allocateShared: SharedControlAllocator,
   operations: GuestOperationBinding | undefined,
   loads: WorkerBootstrapLoads,
+  devices: WorkerDevices,
   wake: HiddenWake | undefined,
 ): Promise<number | undefined> {
   const restore = req.continuation?.restore
@@ -573,6 +577,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         ? graphics.dispose(settled?.kind === ProcessExitKind.SIGNALED)
         : releaseGraphicsPort(),
     )
+    devices.dispose(settled?.kind === ProcessExitKind.SIGNALED, attempt)
     attempt(releaseNetworkPort)
     attempt(() => closeOptionalPort(req.processOwner?.kick))
     const filesystemReleased = attempt(() => {
@@ -703,6 +708,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         () => wasi?.descriptors.forget(),
         () => disposeKernelSockets(kernelSockets, releaseSocketLanePort),
         () => (graphics ? graphics.detach() : releaseGraphicsPort()),
+        () => devices.detach(),
         () => closeOptionalPort(req.processOwner?.kick),
         () => fs.dispose(),
       ],
@@ -880,7 +886,10 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     }
     return { runtimeState, interrupt }
   }
-  const executorStartupOptions = (context: WorkerSetupContext<R>) => {
+  const executorStartupOptions = (initial: { context: WorkerSetupContext<R> } | undefined) => {
+    // A hidden restore binds its live context only after the owner's grant.
+    if (!initial) return { env: req.env, namespaces: undefined }
+    const { context } = initial
     if (req.threadEntry) {
       // A granted sibling owes a stop acknowledgement even while waiting for its lane.
       // Keep a lost attachment local to this image until guest code can actually run.
@@ -1028,6 +1037,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         signalClaim,
         signalView,
         workerInterrupted,
+        signalDispatcher,
         stdio,
         identity,
         output,
@@ -1036,10 +1046,12 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       }
     }
     const initial = restore ? undefined : setup()
+    const imports = workerImportProfile(req.module)
+    if (devices.needed(imports)) {
+      await devices.prepare(imports, () => boundMemory, checkActive, initial)
+    }
     await awaitWorkerLifetime(lifetimeReady, startupCancelled)
-    const settings = initial
-      ? executorStartupOptions(initial.context)
-      : { env: req.env, namespaces: undefined }
+    const settings = executorStartupOptions(initial)
     if (!settings) return
     const { env, namespaces } = settings
     groupMember = await attachGroupMember(
@@ -1079,11 +1091,13 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     }: ReturnType<typeof setup>) => {
       startStep(memorySampler, "group-joined")
       forkController = new WorkerForkController({
-        module: req.module,
+        imports,
         hasProcessOwner: req.processOwner !== undefined,
         hasMemoryGroup: req.memoryGroup !== undefined,
         hasLinkPlan: "linkPlan" in req,
         hasGraphics: req.graphics !== undefined,
+        hasAudio: devices.hasAudio,
+        hasMedia: devices.hasMedia,
         hasCustomInstantiate: executor.instantiate !== undefined,
         hasExecutorNamespaces: hasNonEmptyRecord(namespaces),
         isThreadMember: () => isThreadMember,
@@ -1209,6 +1223,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         ),
         groupMember,
         graphics,
+        devices,
         netImports,
         processImports,
         signalDispatcher,

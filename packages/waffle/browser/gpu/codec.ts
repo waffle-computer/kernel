@@ -7,7 +7,7 @@ import {
   GPU_RECORD_FLAGS_OFFSET,
   GPU_RECORD_LENGTH_OFFSET,
 } from "../display/generated/graphics-layout.js"
-import type { CallLayout, Field, WireTables } from "../../tooling/gpu-stream-model.js"
+import type { ReplayCall, Field, ReplayTables } from "../../tooling/gpu-stream-model.js"
 import { GpuOptionalBool, GpuWireType } from "./wire-names.js"
 import {
   checkedSpan,
@@ -31,7 +31,7 @@ export interface WireObject {
   [key: string]: WireValue
 }
 export interface DecodedCall {
-  readonly layout: CallLayout
+  readonly layout: ReplayCall
   readonly fields: WireObject
 }
 
@@ -205,7 +205,7 @@ export class WireReader {
   }
   #enum(type: string): number {
     const value = this.u32()
-    if (!Object.values(tables.enums[type] ?? {}).includes(value))
+    if (tables.browserEnums[type]?.[value] === undefined)
       throw new GpuProtocolError(`Unknown ${type} value`)
     return value
   }
@@ -326,8 +326,8 @@ class CompletionWriter {
   }
 }
 
-const tables: WireTables = gpuStream
-const callsByOpcode = new Map<number, CallLayout>()
+const tables: ReplayTables = gpuStream
+const callsByOpcode = new Map<number, ReplayCall>()
 for (const call of tables.calls) callsByOpcode.set(call.opcode, call)
 
 /** Runs the same checked traversal for sizing and bounded in-arena encoding. */

@@ -57,6 +57,7 @@ export function snapshotCommand(executable: string, options: CommandOptions): Co
     throw new TypeError('Commands require filesystem: "runtime-root"')
   if (!path(executable)) throw new TypeError("Command executable must be an absolute path")
   const { args, cwd = "/", env, stdin, stdout, stderr, deadlineMs } = options
+  const { graphics, audio, media } = options
   const { programs, onLeaderExit } = policies(options)
   const terminal = validateTerminalOption(options.terminal, stdout, stderr)
   if (!path(cwd)) throw new TypeError("Command cwd must be an absolute path")
@@ -86,7 +87,9 @@ export function snapshotCommand(executable: string, options: CommandOptions): Co
     filesystem: "runtime-root",
     programs,
     onLeaderExit,
-    ...(options.graphics === undefined ? {} : { graphics: options.graphics }),
+    ...(graphics === undefined ? {} : { graphics }),
+    ...(audio === undefined ? {} : { audio }),
+    ...(media === undefined ? {} : { media }),
     terminal,
     args: argv,
     cwd,

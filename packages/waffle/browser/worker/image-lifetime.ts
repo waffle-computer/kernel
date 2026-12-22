@@ -1,10 +1,5 @@
-import { installBootEpoch } from "../../core/control/boot-clock.js"
 import { claimBootstrap } from "../../core/control/bootstrap-claim.js"
-import {
-  createSharedControlAllocator,
-  installSharedControlAllocator,
-  type SharedControlAllocator,
-} from "../../memory/control.js"
+import type { SharedControlAllocator } from "../../memory/control.js"
 import { observeWorkerWrites, rethrowStackExhaustion } from "../../proc/intrinsics.js"
 import type { GuestOperationBinding, ObservedPreview1Bootstrap } from "../operations/protocol.js"
 import {
@@ -17,9 +12,9 @@ import {
   type WorkerExecutor,
 } from "./contracts.js"
 import { captureWorkerHost } from "./host-hooks.js"
-import { WorkerMessageType } from "./message-types.js"
 import { preview1BootstrapExecutor } from "./preview1.js"
-import { endIdleWatch, leaveExecWorkerIdle, leaveWorkerIdle } from "./thread-end.js"
+import { captureWorkerLaunch, type WorkerDevices } from "./process-bindings.js"
+import { leaveExecWorkerIdle, leaveWorkerIdle } from "./thread-end.js"
 import type { HiddenWake } from "./wake.js"
 
 type ImageBootstrap = <R extends RuntimeWorkerRequest>(
@@ -30,6 +25,7 @@ type ImageBootstrap = <R extends RuntimeWorkerRequest>(
   allocateShared: SharedControlAllocator,
   operations: GuestOperationBinding | undefined,
   loads: WorkerBootstrapLoads,
+  devices: WorkerDevices,
   wake: HiddenWake | undefined,
 ) => Promise<number | undefined>
 
@@ -51,45 +47,36 @@ async function runImage<R extends RuntimeWorkerRequest>(
 ): Promise<void> {
   // A Worker the broker already retired is being terminated: it must not report or enter.
   if (!claimBootstrap(req.runtimeProcess)) return
-  endIdleWatch()
-  const hooks = captureWorkerHost(host)
   const source = req.continuation?.restore
   const wake = source?.kind === RestoreKind.SLEEP ? await hiddenWake(source) : undefined
-  let restoreAllocator: (() => void) | undefined
+  let launch: ReturnType<typeof captureWorkerLaunch<R>> | undefined
   let unwoundExecGeneration: number | undefined
   try {
-    if (req.bootEpochNs !== undefined) installBootEpoch(req.bootEpochNs)
-    if (!req.controlGrant) throw new TypeError("Worker bootstrap requires a shared control grant")
-    const allocateShared = createSharedControlAllocator(req.controlGrant, (buffer, meta) =>
-      hooks.postToHost({
-        type: WorkerMessageType.SHARED_CONTROL_ALLOCATION,
-        buffer,
-        ...(meta ? { meta } : {}),
-      }),
-    )
-    restoreAllocator = installSharedControlAllocator(allocateShared)
+    launch = captureWorkerLaunch(req, host)
     unwoundExecGeneration = await bootstrapAllocated(
-      req,
+      launch.request,
       executor,
       host,
-      hooks,
-      allocateShared,
+      launch.hooks,
+      launch.allocateShared,
       operations,
       loads,
+      launch.devices,
       wake,
     )
   } catch (error) {
     if (!wake?.hidden) throw error
-    wake.failed(error, hooks.postToHost)
+    wake.failed(error, (launch?.hooks ?? captureWorkerHost(host)).postToHost)
     rethrowStackExhaustion(error)
     return
   } finally {
     if (req.copyControl) observeWorkerWrites(undefined)
-    restoreAllocator?.()
+    launch?.restoreAllocator()
+    launch?.devices.closeUnbound()
   }
-  if (req.threadEntry) await leaveWorkerIdle(req.threadEntry.launch, host, hooks)
+  if (req.threadEntry) await leaveWorkerIdle(req.threadEntry.launch, host, launch.hooks)
   else if (unwoundExecGeneration !== undefined) {
-    await leaveExecWorkerIdle(unwoundExecGeneration, host, hooks)
+    await leaveExecWorkerIdle(unwoundExecGeneration, host, launch.hooks)
   }
 }
 

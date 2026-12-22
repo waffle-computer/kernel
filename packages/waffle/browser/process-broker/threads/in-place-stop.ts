@@ -1,10 +1,11 @@
 import { participates } from "./sleep-control.js"
 import { SLEEP_CONTROL_BYTES } from "../../../core/control/sleep.js"
 import { bytes } from "../../../memory/reservations.js"
+import { WasmImportModule } from "../../../memory/wasm-format.js"
 import type { RuntimeReservations } from "../../../memory/reservations.js"
 import { sharedArrayBufferMaxByteLength } from "../../../proc/intrinsics/host.js"
 import type { ResolvedExecutable } from "../../../proc/registry.js"
-import { ImagePhase, type ProcessTable } from "../../../proc/table.js"
+import { ImagePhase, type ProcessRecord, type ProcessTable } from "../../../proc/table.js"
 import type { WorkerProcessBroker } from "../../../proc/worker-broker.js"
 import {
   workerProcessDirectoryId,
@@ -37,6 +38,7 @@ import type { HeldLifetimes } from "../retirement/held-lifetimes.js"
 import type { SocketLaneManager } from "../socket-lanes.js"
 import type { TerminalOutputs } from "../terminal-outputs.js"
 import { mappedBytesLimit } from "../workers/stop-drain.js"
+import { hasHardware } from "./hardware-attachment.js"
 import { inPlaceAttachShapes, type MainImageLauncher } from "./main-launch.js"
 import { MAIN_THREAD, mainAttachmentDrain, revokeMainAttachments } from "./main-revocation.js"
 
@@ -69,13 +71,28 @@ function hasThreadSibling(table: ProcessTable, pid: number, logicalPid: number):
   return false
 }
 
-function isInPlaceSourceEligible(
+// No successor grant exists before exec commit. Reserve a fresh Worker when
+// the target imports a selected service outside the in-place attach plan.
+function targetMayUseHardware(
+  { commandAudio, commandMedia }: ProcessRecord,
+  target: WebAssembly.Module,
+): boolean {
+  if (commandAudio === undefined && commandMedia === undefined) return false
+  for (const { module } of WebAssembly.Module.imports(target)) {
+    if (module === WasmImportModule.RuntimeAudio && commandAudio !== undefined) return true
+    if (module === WasmImportModule.RuntimeMedia && commandMedia !== undefined) return true
+  }
+  return false
+}
+
+function canHandOffInPlace(
   host: InPlacePlanHost,
   pid: number,
   child: RuntimeChild | undefined,
+  target: WebAssembly.Module,
 ): child is RuntimeChild {
   if (!child || !child.builtinPreview1) return false
-  if (child.sharedGuest || child.group || child.graphics) return false
+  if (child.sharedGuest || child.group || child.graphics || hasHardware(child)) return false
   if (!hasEligibleInPlacePrivateMemory(child.launchMemories)) return false
   if (child.stopped || child.stopping || child.failed || child.replacing) return false
   if (
@@ -98,7 +115,7 @@ function isInPlaceSourceEligible(
   if (record.image.phase !== ImagePhase.CURRENT || record.image.generation !== child.generation) {
     return false
   }
-  if (record.image.request?.worker) return false
+  if (record.image.request?.worker || targetMayUseHardware(record, target)) return false
   return !hasThreadSibling(host.table, pid, record.processIdentity.pid)
 }
 
@@ -116,7 +133,7 @@ export function planInPlaceExec(
   const execSource = host.preview1Worker?.()
   if (!execSource || !isBuiltinPreview1Source(execSource)) return undefined
   const child = host.children.get(pid)
-  if (!isInPlaceSourceEligible(host, pid, child)) return undefined
+  if (!canHandOffInPlace(host, pid, child, resolved.module)) return undefined
   const sourceTransport = child.transport
   if (!host.canReuseInPlace(sourceTransport, transport)) return undefined
   const filesystem = filesystemIdentity(transport)

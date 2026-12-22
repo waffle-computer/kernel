@@ -1,4 +1,4 @@
-import type { CallLayout, WireTables } from "../../tooling/gpu-stream-model.js"
+import type { ReplayCall, ReplayTables } from "../../tooling/gpu-stream-model.js"
 import { gpuDictionaryMembers, gpuStream } from "./generated/tables.js"
 import {
   outputStruct,
@@ -15,7 +15,7 @@ import { GpuLoweringKind, GpuQueryAdapter, GpuWireType } from "./wire-names.js"
 import { type ServiceCredit, GpuCallError, GpuProtocolError, GpuResourceError } from "./protocol.js"
 import { EINVAL } from "../../core/control/errno.js"
 
-const tables: WireTables = gpuStream
+const tables: ReplayTables = gpuStream
 const dictionaries: Readonly<Record<string, Readonly<Record<string, string | null>>>> =
   gpuDictionaryMembers
 const uintMax = 0xffffffff
@@ -26,7 +26,7 @@ export class NativeMetadata {
   device(device: object, adapter: object): void {
     this.#adapters.set(device, adapter)
   }
-  query(call: CallLayout, receiver: object, fields: WireObject, owner: CompletionOwner): void {
+  query(call: ReplayCall, receiver: object, fields: WireObject, owner: CompletionOwner): void {
     if (!call.output || call.lowering.kind !== GpuLoweringKind.query)
       throw new GpuCallError("Missing checked query output")
     const token = wireNumber(fields.token)
@@ -96,11 +96,12 @@ export class NativeMetadata {
 /** The C value lowered to `native`. An alias (`auto` -> `opaque`) yields to the same-named value. */
 function browserValue(type: string, native: string): number {
   const names = tables.browserEnums[type] ?? {}
-  const candidates = Object.keys(names).filter((name) => names[name] === native)
-  const name =
-    candidates.length === 1 ? candidates[0] : candidates.find((candidate) => candidate === native)
-  if (name === undefined) throw new GpuCallError("Missing generated C enum lowering")
-  return cValue(type, name)
+  const values = tables.enums[type] ?? {}
+  const candidates = Object.values(values).filter((value) => names[value] === native)
+  const value = candidates.length === 1 ? candidates[0] : values[native]
+  if (value === undefined || names[value] !== native)
+    throw new GpuCallError("Missing generated C enum lowering")
+  return value
 }
 function features(receiver: object, type: string, property: string): number[] {
   const collection = nativeObject(Reflect.get(receiver, property))
@@ -108,11 +109,10 @@ function features(receiver: object, type: string, property: string): number[] {
   const values = tables.enums[type]
   if (!names || !values) throw new GpuCallError("Missing generated feature conversion")
   const output: number[] = []
-  for (const [name, native] of Object.entries(names)) {
-    if (typeof native === "string" && nativeCall(collection, "has", [native]) === true) {
-      const value = values[name]
-      if (value !== undefined) output.push(value)
-    }
+  for (const value of Object.values(values)) {
+    const native = names[value]
+    if (typeof native === "string" && nativeCall(collection, "has", [native]) === true)
+      output.push(value)
   }
   return output
 }

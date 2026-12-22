@@ -256,6 +256,8 @@ export interface ProcessController {
   /** Release adapter ancestry after this root and its descendants no longer need it. */
   retired?(): void
 }
+/** The supervisor module itself: a namespace of the `proc` barrel keeps all of it in the page. */
+export type SupervisorModule = Pick<typeof import("../../proc/supervisor.js"), "ProcessSupervisor">
 export interface BrowserProcessBrokerOptions {
   readonly reservations: RuntimeReservations
   readonly idleSleepTimeoutMs?: number
@@ -277,7 +279,7 @@ export interface BrowserProcessBrokerOptions {
   readonly bootEpochNs?: bigint
   filesystem: ProcessFilesystem
   /** Injectable lazy supervisor module loader; pipe-only roots never invoke it. */
-  activate?: () => Promise<typeof import("../../proc/index.js")>
+  activate?: () => Promise<SupervisorModule>
   identities: ProcessIdentityAllocator
   registry: ExecutableRegistry
   table: ProcessTable
@@ -387,6 +389,8 @@ export interface WorkerLaunchOptions<T extends RuntimeWorkerRequest = RuntimeWor
     | "parkLane"
     | "exitClaimant"
     | "graphics"
+    | "audio"
+    | "media"
   >
   /** Join a memory group. Admission is reserved before the Worker is constructed. */
   memoryGroup?: MemoryGroupLaunch

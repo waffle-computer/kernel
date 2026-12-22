@@ -132,6 +132,24 @@ function signalWord(source?: ControlCells | SharedArrayBuffer): ControlCells {
   return word
 }
 
+/** Only a spawn from the command root can introduce a session selector. Exec keeps the record. */
+export function resolveSpawnCommandSessions(
+  parent: ProcessRecord | undefined,
+  parentPid: number,
+  rootPid: number,
+  spec: SpawnRequest,
+  options: SupervisorOptions,
+): Pick<ProcessRecord, "commandGraphics" | "commandAudio" | "commandMedia"> {
+  const selected = parentPid === rootPid ? spec : undefined
+  const graphicsId = selected?.hostGraphics ?? parent?.commandGraphics?.id
+  return {
+    commandGraphics:
+      graphicsId === undefined ? undefined : options.commandGraphics(rootPid, graphicsId),
+    commandAudio: selected?.hostAudio ?? parent?.commandAudio,
+    commandMedia: selected?.hostMedia ?? parent?.commandMedia,
+  }
+}
+
 export function resolveSpawnCommandPrograms(
   parent: ProcessRecord | undefined,
   parentPid: number,

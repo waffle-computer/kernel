@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util"
 import { resolve } from "node:path"
 import { gpuStream } from "../browser/gpu/generated/tables.ts"
 import selection from "../browser/gpu/stream.json" with { type: "json" }
-import { compileSchema, sha256 } from "./gpu-stream.ts"
+import { compileSchema, replayTables, sha256 } from "./gpu-stream.ts"
 import { list, record, text, uint, type CallLayout } from "./gpu-stream-model.ts"
 
 type Slice = "G1" | "G2"
@@ -149,7 +149,7 @@ export async function checkCoverage(): Promise<Entry[]> {
   if (sha256(yaml) !== selection.upstream.sha256) throw new Error("Pinned YAML hash mismatch")
   const input: unknown = await Bun.file(resolve(root, "browser/gpu/method-coverage.json")).json()
   const parsed: unknown = Bun.YAML.parse(new TextDecoder().decode(yaml))
-  if (!isDeepStrictEqual(compileSchema(parsed, selection), gpuStream))
+  if (!isDeepStrictEqual(replayTables(compileSchema(parsed, selection)), gpuStream))
     throw new Error("Generated selected stream differs from pinned source/lowering metadata")
   return validateCoverage(parsed, input, selection)
 }

@@ -216,8 +216,10 @@ export const WasmAtomic = Object.freeze({
 /** Import module namespaces a guest links against. */
 export const WasmImportModule = Object.freeze({
   Env: "env",
+  RuntimeAudio: "runtime_audio",
   RuntimeFs: "runtime_fs",
   RuntimeGpu: "runtime_gpu",
+  RuntimeMedia: "runtime_media",
   RuntimeNet: "runtime_net",
   RuntimeProc: "runtime_proc",
   WasiPreview1: "wasi_snapshot_preview1",

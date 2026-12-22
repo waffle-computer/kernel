@@ -16,6 +16,7 @@ import {
   checkedSearchPath,
   checkedSpawnAttributes,
   ownCgroup,
+  rejectGuestSessionSelectors,
   ProcessErrno,
   ProcessError,
   type DescriptorBinding,
@@ -316,6 +317,7 @@ export function parseSpawnRequestJson(
     rethrowStackExhaustion(error)
     throw new ProcessError(ProcessErrno.INVAL, "invalid spawn JSON")
   }
+  if (request && typeof request === "object") rejectGuestSessionSelectors(request)
   if (replacing && request && typeof request === "object") {
     rejectExecOnlyFields(request)
     request = { ...request, job: 0 }

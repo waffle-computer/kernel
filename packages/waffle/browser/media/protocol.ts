@@ -23,9 +23,6 @@ import {
   GPU_RECORD_LENGTH_OFFSET,
 } from "../display/generated/graphics-layout.js"
 
-/** Guest import module name for the WebCodecs media kernel ABI. */
-export const MEDIA_IMPORT_MODULE = "runtime_media"
-
 /** Fixed-length ring, arena, credit, and concurrency limits for `browser/media`. */
 export const MEDIA_LIMITS = objectFreeze({
   serviceBytes: 32 * 1024 * 1024,
@@ -277,8 +274,13 @@ export interface SharedMediaBacking {
   readonly downloadArena: SharedArrayBuffer
 }
 
+/** A pending media claim identifies the opening port. Settled OpenClaim values are nonnegative. */
+export const FIRST_MEDIA_CLAIM = -1
+export const LAST_MEDIA_CLAIM = -0x80000000
+
 /** Cloneable launch authority passed into a guest Worker. */
 export interface MediaConnection {
+  readonly claimToken: number
   readonly port: MessagePort
   readonly revocation: SharedArrayBuffer
   readonly shared: SharedMediaBacking
