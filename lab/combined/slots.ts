@@ -115,8 +115,8 @@ export class Slots {
   }
 }
 
-/** More than any computer has. */
-const TOO_MUCH = 2 ** 42
+/** More than a browser gives to one buffer, but not so much that V8, whose limit is 32 GiB, says no without trying. */
+const TOO_MUCH = 2 ** 34
 /**
  * A V8 with nothing to do keeps its garbage. Asked for a buffer that it cannot make, it collects everything first. The
  * others collect by themselves some seconds after a Worker has gone quiet.
