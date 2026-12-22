@@ -426,10 +426,14 @@ Some limits follow from running in a browser:
   where it stops.
 - When the runtime ends a Worker from outside (including `SIGKILL`), its last stretch is
   preserved in microseconds in its directory CPU slot until the process owner folds it into the
-  process and machine totals. It is never counted twice, and never ends below what `/proc` has
-  shown. In the first moments of a runtime, the owner may still be comparing its clock with the
-  filesystem kernel's. The last stretch can then come out short, or include time the image spent
-  waiting since the owner registered it.
+  process and machine totals. It is never counted twice, and is charged at least as much as
+  `/proc` showed for that same stretch while it was open. A `/proc` read between the stop and the
+  fold can extend the stretch up to that read.
+- In the first moments of a runtime, the owner may still be comparing its clock with the
+  filesystem kernel's. The last stretch of a Worker it ends then can come out short, or include
+  time the image spent waiting since the owner registered it.
+- A `/proc` read that races the stop of a thread can run out of retries. It then leaves out time
+  not folded yet, so it can briefly show less than the read before it.
 - A borrowed fork child runs in its parent's image until `exec`. Until then its time counts for
   the parent, and it reads the parent's clocks.
 

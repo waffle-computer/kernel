@@ -201,6 +201,8 @@ export class OrderedReporter<B extends object> {
     const deadline = this.clock.now() + this.retryMs
     if (bytes <= resultByteLimit) return this.deliver(encoded, seq, deadline)
     for (let offset = 0; offset < encoded.length; offset += reportChunkLength) {
+      if (offset > 0 && this.clock.now() >= deadline)
+        throw new Error(`Report acknowledgement lost: budget ended after ${offset} characters`)
       const part = reportChunk(encoded, identity, bytes, offset)
       this.checkEnvelope(part)
       const end = Math.min(encoded.length, offset + reportChunkLength)
@@ -208,14 +210,15 @@ export class OrderedReporter<B extends object> {
     }
     this.observation.ackedThrough = seq
   }
+  /** Sends once however late it is, so a report never fails unsent, then retries until `deadline`. */
   private async deliver(
     encoded: string,
     seq: number,
     deadline: number,
     offset?: number,
   ): Promise<void> {
-    let last: unknown
-    while (this.clock.now() < deadline) {
+    for (;;) {
+      let last: unknown
       try {
         this.delivery.signal.throwIfAborted()
         await this.attempt(encoded, seq, offset)
@@ -225,8 +228,9 @@ export class OrderedReporter<B extends object> {
         last = error
       }
       await new Promise((resolve) => this.clock.timeout(resolve, 100))
+      if (this.clock.now() >= deadline)
+        throw new Error(`Report acknowledgement lost: ${String(last)}`)
     }
-    throw new Error(`Report acknowledgement lost: ${String(last)}`)
   }
   private async attempt(encoded: string, seq: number, offset?: number): Promise<void> {
     const response = await this.post("/report", {
