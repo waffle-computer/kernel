@@ -13,7 +13,7 @@ import { Kernel } from "../kernel/kernel.ts"
 import { COMMAND_BASE, COMMAND_WORDS, DATA_BASE, F, FILE_BASE, FileKind, G, MAX_FILES, MAX_PROCS, MODULE_BASE, P, PIPE_BASE, PROC_BASE, WORD_BYTES } from "../kernel/layout.ts"
 import { STARTED_FIELDS } from "../../late/commands.ts"
 import { bufferOf, newMemory, storeLayout } from "../kernel/memory.ts"
-import { SystemImage } from "../system-image.ts"
+import { markOf, SystemImage } from "../system-image.ts"
 import { Task } from "../task.ts"
 import type { Caller, FiveCalls, Version } from "./five.ts"
 
@@ -26,6 +26,7 @@ export interface User { readonly uid: number; readonly gid: number }
 export const USERS: readonly User[] = [{ uid: 0, gid: 0 }, { uid: 1000, gid: 100 }, { uid: 1001, gid: 100 }, { uid: 1002, gid: 200 }]
 export const LONG = "a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----"
 export const TOOL = new Uint8Array(5000).fill(7)
+const TOOL_ENTRY = { name: "tool", version: "1", paths: ["/bin/tool"], at: 0, size: TOOL.length }
 const CHAIN = 45
 const GUEST_PAGES = 1
 const CACHE_PAGES = 256
@@ -50,7 +51,7 @@ export const idle: Lifecycle = { exec: () => 0, spawn: () => 0, forkReserve: () 
 function toolImage(): SystemImage {
   const bytes = new SharedArrayBuffer(TOOL.length)
   new Uint8Array(bytes).set(TOOL)
-  return new SystemImage({ entries: [{ name: "tool", paths: ["/bin/tool"], at: 0, size: TOOL.length }], bytes })
+  return new SystemImage({ entries: [TOOL_ENTRY], bytes })
 }
 
 const image = toolImage()
@@ -119,8 +120,8 @@ function furnish(files: Files): void {
   for (const path of ["/bin", "/dev", "/etc", "/home/u/pub/deep/er", "/home/v", "/open/d", "/open/e", "/search", "/list"]) files.makeDirs(path)
   files.device("/dev/null", Device.NULL)
   files.device("/dev/tty", Device.TTY)
-  files.imageFile("/bin/tool", 0, TOOL.length)
-  const put = (path: string, mode: number, size: number): void => files.put(path, new Uint8Array(size).fill(size), mode)
+  files.imageFile("/bin/tool", markOf(TOOL_ENTRY), TOOL.length)
+  const put = (path: string, mode: number, size: number): void => files.putNow(path, new Uint8Array(size).fill(size), mode)
   put("/etc/passwd", 0o644, 100)
   put("/etc/shadow", 0o600, 10)
   put("/home/u/file", 0o644, 9000)

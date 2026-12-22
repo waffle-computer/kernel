@@ -534,14 +534,14 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.equal("and one that leads to it", h.look("/l2").size, 10)
     h.unlink("/etc/shadow")
     h.equal("to nothing", h.stat("/l2"), -ENOENT)
-    h.root("write", (calls) => { calls.files.put("/etc/passwd", new Uint8Array(7)); return 0 })
+    h.root("write", (calls) => { calls.files.putNow("/etc/passwd", new Uint8Array(7)); return 0 })
     h.equal("a new size", h.look("/etc/passwd").size, 7)
     // The number of a file that is gone is used again.
     h.unlink("/open/b")
     h.root("mkdir", (calls) => calls.mkdir(h.task, AT_CWD, "/open/b", 0o700))
     h.equal("another kind", h.look("/open/b").type, FileType.DIR)
     h.equal("made and gone", h.stat("/open/b/x"), -ENOENT)
-    h.root("make", (calls) => { calls.files.put("/open/b/x", new Uint8Array(1)); return 0 })
+    h.root("make", (calls) => { calls.files.putNow("/open/b/x", new Uint8Array(1)); return 0 })
     h.equal("now there", h.stat("/open/b/x"), 0)
     h.equal("not for others", h.as(OWNER).stat("/open/b/x"), -EACCES)
   },

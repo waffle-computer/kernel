@@ -12,9 +12,9 @@ const NO_NAME = 0
 export interface Question {
   readonly slot: number
   readonly number: number
-  /** The file, or the directory in which `name` is missing. */
+  /** The row of the file, or of the directory in which `name` is missing. Another file can have it by the time the page looks. */
   readonly ino: number
-  /** The file's mark, below 0, or `ino` again for a name. */
+  /** The file's mark, below 0. For a name, the number of the directory, which no other file ever has. */
   readonly what: number
   readonly name?: string
 }

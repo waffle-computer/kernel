@@ -131,12 +131,12 @@ export const ops = {
   grow: (mib: number) => grow(host, mib),
   put: async (path: string, bytes: ArrayLike<number>, mode?: number) => files.put(path, Uint8Array.from(bytes), mode),
   /** A file whose contents the page brings when somebody wants them, and then these contents. */
-  pend: async (path: string, id: number, size: number, mode?: number) => files.pend(path, id, size, mode),
-  fillPending: async (ino: number, mark: number, bytes: Uint8Array) => files.fillPending(ino, mark, bytes),
-  awaitNames: async (path: string) => files.awaitNames(path),
+  pend: (path: string, id: number, size: number, mode?: number) => files.patient(() => files.pend(path, id, size, mode)),
+  fillPending: (ino: number, mark: number, bytes: Uint8Array) => files.patient(() => files.fillMarked(ino, mark, bytes)),
+  awaitNames: (path: string) => files.patient(() => files.awaitNames(path)),
   /** Put an empty volume in memory on a directory, and take it away with all that is in it. */
-  mount: async (path: string, options?: MountOptions) => new Volumes(files).mount(path, options),
-  unmount: async (path: string) => new Volumes(files).unmount(path),
+  mount: (path: string, options?: MountOptions) => files.patient(() => new Volumes(files).mount(path, options)),
+  unmount: (path: string) => files.patient(() => new Volumes(files).unmount(path)),
   counters: async () => ({ ...host.counters }),
   counts: async () => kernel.counts(),
   audit: async () => kernel.auditNow().concat(auditFiles(kernel, files)),

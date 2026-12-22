@@ -102,8 +102,9 @@ const WIDE: Readonly<Record<string, string>> = {
   clock_time_get: "iIi", fd_filestat_set_size: "iI", fd_filestat_set_times: "iIIi", fd_readdir: "iiiIi", fd_seek: "iIii",
   path_open: "iiiiiIIii", path_open_mode: "iiiiiIIiii",
 }
-/** Imports with a path, which wait when a name or the disk's room has to come first. */
-const WITH_PATHS = new Set([
+/** Imports that wait when a name, a page or the disk's room has to come first. */
+const SELDOM_WAIT = new Set([
+  "fd_readdir", "fd_filestat_set_size",
   "path_create_directory", "path_create_directory_mode", "path_filestat_get", "path_filestat_ext", "path_filestat_set_mode", "path_link", "path_open", "path_open_mode",
   "path_readlink", "path_remove_directory", "path_rename", "path_symlink", "path_unlink_file", "path_access", "chdir",
 ])
@@ -207,7 +208,7 @@ export function makeImports<P>(
   function pathStat(dirfd: number, flags: number, ptr: number, len: number, out: number, extended: boolean): number {
     if (!guest.holds(out >>> 0, extended ? FILESTAT_EXT_BYTES : FILESTAT_BYTES)) return EFAULT
     const result = calls.stat(seat.proc, dirfd, path(ptr, len), (flags & FOLLOW) !== 0, stat)
-    if (result < 0) return -result
+    if (result < 0) return resultOf(result)
     writeStat(guest, out >>> 0, stat, extended)
     return 0
   }
@@ -229,7 +230,7 @@ export function makeImports<P>(
     let next = Number(cookie)
     while (at < len) {
       const found = calls.readdir(seat.proc, fd, next, entry)
-      if (found < 0) return -found
+      if (found < 0) return resultOf(found)
       if (found === 0) break
       next = entry.next
       const target = at + DIRENT_BYTES + entry.name.length <= len ? view : fields
@@ -582,7 +583,7 @@ export function makeImports<P>(
   const metered = (name: string, call: WebAssembly.ImportValue): WebAssembly.ImportValue => {
     if (UNMETERED.has(name)) return call
     const signature = WIDE[name] ?? "i".repeat((call as (...args: never[]) => unknown).length)
-    return placement.plain(seat, call, signature, WITH_PATHS.has(name) ? GOES_ON : undefined)
+    return placement.plain(seat, call, signature, SELDOM_WAIT.has(name) ? GOES_ON : undefined)
   }
   /** Made only for a program that still has them. */
   let old: ReturnType<typeof releasedImports> | undefined

@@ -19,13 +19,13 @@ function machineOf(host: SuspendHost, pending: Pending): Machine {
   const volumes = new Volumes(files)
   return {
     sh: (script) => sh(host, script),
-    pend: async (path, id, size, mode) => files.pend(path, id, size, mode),
-    put: async (path, bytes) => files.put(path, bytes),
+    pend: (path, id, size, mode) => files.patient(() => files.pend(path, id, size, mode)),
+    put: (path, bytes) => files.put(path, bytes),
     program: async (name) => image.bytesOf(image.entries.findIndex((entry) => entry.name === name)).slice(),
     look: () => pending.look(),
     running: () => pending.running,
-    mount: async (path, options) => volumes.mount(path, options),
-    unmount: async (path) => volumes.unmount(path),
+    mount: (path, options) => files.patient(() => volumes.mount(path, options)),
+    unmount: (path) => files.patient(() => volumes.unmount(path)),
     audit: async () => auditFiles(kernel, files).concat(kernel.audit(), check(files)),
   }
 }
@@ -36,10 +36,9 @@ let pending: Pending | undefined
 const options: Partial<HostOptions> = { want: (question) => void setImmediate(() => pending!.ask(question)) }
 const rows = (await releasedPrograms()).concat({ id: "late", path: "/usr/bin/late", aliases: [] })
 const host = await bootWith(rows, (id) => `${id === "late" ? LATE_GUESTS : PROGRAMS}/${id}.wasm`, process.env.TRACE ? (line) => void lines.push(line) : undefined, options)
-pending = new Pending(host.kernel, host.files, shelf, async (ino, mark, bytes) => host.files.fillPending(ino, mark, bytes))
+pending = new Pending(host.kernel, host.files, shelf, (ino, mark, bytes) => host.files.patient(() => host.files.fillMarked(ino, mark, bytes)))
 const machine = (shelf.machine = machineOf(host, pending))
-host.files.giveDir("/later")
-host.files.awaitNames("/later")
+await host.files.patient(() => host.files.giveDir("/later") || host.files.awaitNames("/later"))
 
 const word = process.argv[2] ?? ""
 type Named = readonly [name: string, run: () => Promise<string[]>]

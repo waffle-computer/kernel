@@ -32,9 +32,7 @@ export function pread(calls: CombinedCalls, p: Task, fd: number, into: Uint8Arra
     return bytes.length
   }
   files.waiter = p.slot
-  const n = files.readAt(kernel.fileWord(file, F.Object), into, position)
-  files.waiter = -1
-  return n
+  return files.waited(files.readAt(kernel.fileWord(file, F.Object), into, position))
 }
 export function pwrite(calls: CombinedCalls, p: Task, fd: number, from: Uint8Array, position: number): number {
   const { kernel, files } = calls
@@ -71,13 +69,11 @@ export function setPathTimes(calls: CombinedCalls, p: Task, dirfd: number, path:
   return through(calls, p, dirfd, path, flags, (handle) => calls.files.utimes(handle, atime, mtime))
 }
 export function truncatePath(calls: CombinedCalls, p: Task, dirfd: number, path: string, size: number): number {
-  const { files, image } = calls
+  const { files } = calls
   return through(calls, p, dirfd, path, OpenFlag.WRITE, (handle) => {
     const ino = files.inoOf(handle)
     if (files.typeOf(ino) !== FileType.FILE) return -EINVAL
-    const program = files.auxOf(ino)
-    if (program < 0 && size > 0) return calls.askContents(ino)
-    const errno = program > 0 ? files.materialize(handle, image.bytesOf(program - 1)) : 0
+    const errno = files.auxOf(ino) !== 0 && size > 0 ? calls.bringContents(ino) : 0
     return errno < 0 ? errno : files.truncate(handle, size)
   })
 }

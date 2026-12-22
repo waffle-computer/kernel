@@ -14,7 +14,7 @@ import { OPEN_FILE, Proc } from "../late/proc.ts"
 import type { Files } from "./files.ts"
 import { codeOf, valueOf } from "./kernel/child-status.ts"
 import { Disposition, type Kernel, MaskChange, WaitEvent, WaitFor } from "./kernel/kernel.ts"
-import { Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_PROCS, MAX_SIGNAL, P, Signal as Sig, T } from "./kernel/layout.ts"
+import { Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_PROCS, MAX_SIGNAL, NONE, P, Signal as Sig, T } from "./kernel/layout.ts"
 import { ofShared } from "./kernel/clock.ts"
 import { modules } from "./modules.ts"
 import { fchdir } from "./more-calls.ts"
@@ -37,8 +37,8 @@ const SPACE_CHILD_STOP = 0x100
 const SPACE_CHILD_WAIT = 0x200
 /** A device was opened that makes its own row, such as `/dev/tty`. Never an errno. */
 const OPENED_BY_KIND = -0x20000
-/** The file's contents have to come first. Never an errno. */
-const PENDING = -0x20001
+/** The file's contents have to come first, from the page or from the system image. Never an errno. */
+const NOT_THERE = -0x20001
 /** `SignalMode.CRITICAL_ENTER` of a program that is about to call `vfork`. */
 const ENTER_VFORK = SignalMode.CRITICAL_ENTER | 0x400
 
@@ -290,7 +290,7 @@ export class CombinedCalls implements Calls<Task> {
       | (fdflags & FdFlag.APPEND ? OpenFlag.APPEND : 0) | (follow ? 0 : OpenFlag.NOFOLLOW)
     const descriptor = fdBits | (oflags & Open.CLOEXEC ? FD_CLOEXEC : 0)
     const bits = (fdflags & FILE_FLAGS) | (access << FILE_ACCESS)
-    let pending = 0
+    let wanted = 0
     let device: OpenDevice | undefined
     let node: NodeCalls | undefined
     const attach = (ino: number, handle: number): number => {
@@ -298,18 +298,22 @@ export class CombinedCalls implements Calls<Task> {
       node = oflags & Open.PATH ? undefined : this.nodes[type]
       if (node) return node.attach(home, ino, handle, bits, descriptor)
       const aux = type === FileType.DIR ? 0 : files.auxOf(ino)
-      if (aux < 0 && !(oflags & Open.PATH)) {
-        pending = ino
-        return PENDING
+      // A file of the system image gets bytes of its own when somebody wants to write.
+      if (!(oflags & Open.PATH) && (aux < 0 || (aux > 0 && type === FileType.FILE && access & Access.WRITE))) {
+        wanted = ino
+        return NOT_THERE
       }
       if (type === FileType.CHAR && !(oflags & Open.PATH)) {
         device = this.devices.get(aux)
         if (device || aux === Device.TTY) return OPENED_BY_KIND
       }
-      return kernel.attach(home, kindOf(ino, type, aux), handle, aux, bits | (oflags & Open.PATH ? FILE_PATH_ONLY : 0), descriptor)
+      const kind = kindOf(ino, type, aux)
+      const program = kind === FileKind.Image ? this.image.programOf(aux) + 1 : aux
+      if (kind === FileKind.Image && program === 0 && !(oflags & Open.PATH)) return -Errno.IO
+      return kernel.attach(home, kind, handle, program, bits | (oflags & Open.PATH ? FILE_PATH_ONLY : 0), descriptor)
     }
     const fd = files.openFor(dir, path, flags, mode & ~kernel.proc(home, P.Umask), { room: () => kernel.roomToOpen(home), attach, get row() { return kernel.openingRow } })
-    if (fd === PENDING) return this.askContents(pending)
+    if (fd === NOT_THERE) return this.bringContents(wanted) || this.openIn({ home }, dir, path, follow, oflags, access, fdflags, mode, fdBits)
     if (fd === OPEN_FILE) return this.reopen(home, access, (oflags & Open.CLOEXEC) !== 0)
     if (fd === OPENED_BY_KIND) {
       if (device) return device({ home }, bits, descriptor)
@@ -317,24 +321,19 @@ export class CombinedCalls implements Calls<Task> {
       return terminal < 0 ? -ENXIO : kernel.openTerminal(home, terminal, descriptor, bits)
     }
     if (node) this.halfOpen = Math.max(0, fd + 1)
-    return fd >= 0 && access & Access.WRITE ? this.ownBytes(home, fd) : fd
+    return fd
   }
-  /** `BLOCK` while the page brings the contents of a file, for the process that may wait. Otherwise why there are none. */
-  askContents(ino: number): number {
-    const { files } = this
-    return files.waiter < 0 ? -Errno.IO : files.askContents(files.waiter, ino, files.auxOf(ino))
-  }
-  /** A file of the system image that was opened for writing gets bytes of its own. */
-  private ownBytes(slot: number, fd: number): number {
-    const { files, kernel } = this
-    const file = kernel.file(slot, fd)
-    if ((kernel.fileWord(file, F.Kind) as FileKind) !== FileKind.Image) return fd
-    // The descriptor is there already, so this call cannot be made again. The Worker waits.
-    files.waiter = -1
-    const errno = files.materialize(kernel.fileWord(file, F.Object), this.image.bytesOf(kernel.fileWord(file, F.Aux) - 1))
-    if (errno === 0) kernel.becomeRegular(file)
-    else kernel.close(slot, fd)
-    return errno || fd
+  /** 0 when a file with a mark has its contents. `BLOCK` while they come from the page, or while the disk makes room for them. */
+  bringContents(ino: number): number {
+    const { files, image } = this
+    const mark = files.auxOf(ino)
+    // Somebody else was faster.
+    if (mark === 0) return 0
+    const program = image.programOf(mark)
+    if (program !== NONE) return files.fillMarked(ino, mark, image.bytesOf(program))
+    // A program that the image no longer has.
+    if (mark > 0) return -Errno.IO
+    return files.waiter < 0 ? -Errno.IO : files.askContents(files.waiter, ino, mark)
   }
   close(p: Task, fd: number): number {
     return this.kernel.close(p.home, fd)
@@ -369,9 +368,7 @@ export class CombinedCalls implements Calls<Task> {
     switch (kernel.fileWord(file, F.Kind) as FileKind) {
       case FileKind.Regular: {
         files.waiter = p.slot
-        const n = files.readNext(object, into, this.isShared(p, file))
-        files.waiter = -1
-        return n
+        return files.waited(files.readNext(object, into, this.isShared(p, file)))
       }
       case FileKind.PipeRead:
         return kernel.readPipe(p.slot, object, nonblocking, into)
@@ -403,9 +400,7 @@ export class CombinedCalls implements Calls<Task> {
     switch (kernel.fileWord(file, F.Kind) as FileKind) {
       case FileKind.Regular: {
         files.waiter = p.slot
-        const n = files.writeNext(object, from)
-        files.waiter = -1
-        return n
+        return files.waited(files.writeNext(object, from))
       }
       case FileKind.PipeWrite:
         return this.writePipe(p, object, file, from)
@@ -519,7 +514,8 @@ export class CombinedCalls implements Calls<Task> {
     const file = this.row(p, fd, Access.WRITE)
     const kind: FileKind = file < 0 ? FileKind.Free : this.kernel.fileWord(file, F.Kind)
     if (kind !== FileKind.Regular && kind !== FileKind.Computed) return -EINVAL
-    return this.files.truncate(this.kernel.fileWord(file, F.Object), size)
+    this.mayWait(p)
+    return this.files.waited(this.files.truncate(this.kernel.fileWord(file, F.Object), size))
   }
   setTimes(p: Task, fd: number, atime: bigint | undefined, mtime: bigint | undefined): number {
     const file = this.kernel.file(p.home, fd)
@@ -531,7 +527,8 @@ export class CombinedCalls implements Calls<Task> {
     const file = this.kernel.file(p.home, fd)
     if (file < 0) return -EBADF
     if ((this.kernel.fileWord(file, F.Kind) as FileKind) !== FileKind.Directory) return -ENOTDIR
-    return this.files.readdir(this.kernel.fileWord(file, F.Object), cookie, (name, ino, type, next) => sink(name, ino, shownType(type), next))
+    this.mayWait(p)
+    return this.files.waited(this.files.readdir(this.kernel.fileWord(file, F.Object), cookie, (name, ino, type, next) => sink(name, ino, shownType(type), next)))
   }
   readdir(p: Task, fd: number, cookie: number, out: DirEntry): number {
     let count = 0

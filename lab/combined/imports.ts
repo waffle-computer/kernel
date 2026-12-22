@@ -18,8 +18,9 @@ import { type AddedImport, FINISH_OPEN, modules } from "./modules.ts"
 import type { Task } from "./task.ts"
 
 function bound(seat: Seat<Task>, call: AddedImport, placement: Placement<Task>): WebAssembly.ImportValue {
-  if (typeof call !== "function") return blockingImport(placement, seat, call)
-  return placement.plain ? placement.plain(seat, call as WebAssembly.ImportValue, "i".repeat(call.length)) : (call as WebAssembly.ImportValue)
+  if (typeof call === "function") return placement.plain(seat, call as WebAssembly.ImportValue, "i".repeat(call.length))
+  if ("seldom" in call) return placement.plain(seat, call.seldom as WebAssembly.ImportValue, "i".repeat(call.seldom.length), GOES_ON)
+  return blockingImport(placement, seat, call)
 }
 
 const IOVEC_BYTES = 8
@@ -149,7 +150,7 @@ export function makeGuestImports(
       at += name.length
       return at < len
     })
-    if (found < 0) return -found
+    if (found < 0) return code(found)
     view.setUint32(used >>> 0, Math.min(at, len), true)
     return 0
   }
@@ -197,7 +198,7 @@ export function makeGuestImports(
     "wasi_snapshot_preview1.fd_datasync": () => placement.blocking(seat, waits(1, (fd) => code(calls.fsync(seat.proc, fd)), Restart.NOINTR, never)),
     "runtime_fs.sync": () => placement.blocking(seat, waits(0, () => calls.sync(seat.proc), Restart.NOINTR, never)),
     "wasi_snapshot_preview1.fd_tell": () => tell as WebAssembly.ImportValue,
-    "wasi_snapshot_preview1.fd_readdir": () => plain("iiiIi", readdir as WebAssembly.ImportValue),
+    "wasi_snapshot_preview1.fd_readdir": () => plain("iiiIi", readdir as WebAssembly.ImportValue, GOES_ON),
     "runtime_fs.path_open_mode": () => opening(SIGNATURES.open, five.open),
     "wasi_snapshot_preview1.path_open": () =>
       opening("iiiiinxii", (fd, dirflags, path, length, oflags, rights, fdflags, out) => five.open(fd!, dirflags!, path!, length!, oflags!, rights!, fdflags!, FILE_MODE, out!)),

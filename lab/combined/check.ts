@@ -8,6 +8,7 @@ import { CASES } from "../home/cases.ts"
 import { auditFiles } from "./audit.ts"
 import { companionOf, compile, forkInside, isPacked, packedOf } from "./compile.ts"
 import { sh } from "./driver.ts"
+import { nearDisk, openNear } from "../late/near-disk.ts"
 import { EXEC_CASES } from "./exec-cases.ts"
 import { FILE_CASES } from "./file-cases.ts"
 import { Files } from "./files.ts"
@@ -36,15 +37,16 @@ export async function releasedPrograms(): Promise<ProgramRow[]> {
 async function openInMemory(whole: WebAssembly.Memory, at: Layout): Promise<void> {
   SharedStore.format(bufferOf(whole), at, false)
 }
-/** The same with these programs only. `fileOf` names the file of each. */
-export async function bootWith(rows: readonly ProgramRow[], fileOf: (id: string) => string, trace?: (line: string) => void, more: Partial<HostOptions> = {}, openStore = openInMemory): Promise<SuspendHost> {
+/** The same with these programs only. `fileOf` names the file of each. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */
+export async function bootWith(rows: readonly ProgramRow[], fileOf: (id: string) => string, trace?: (line: string) => void, more: Partial<HostOptions> = {}): Promise<SuspendHost> {
+  const openStore = process.env.LAB_DISK ? openNear : openInMemory
   const image = new SystemImage(await loadImage(rows, async (id) => new Uint8Array(await readFile(fileOf(id)))))
   const at = storeLayout(process.env.LAB_PAGES ? Number(process.env.LAB_PAGES) : undefined)
   const whole = newMemory(at)
   const memory = bufferOf(whole)
   await openStore(whole, at)
   const files = new Files(memory, at, 1)
-  installImage(files, image)
+  await installImage(files, image)
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
   const host = new SuspendHost(new Kernel(whole, at, 0), files, image, {
     spread: Spread.NONE,
@@ -77,6 +79,7 @@ export async function runCases(host: SuspendHost, cases: Cases, lines: string[] 
     bad++
     console.log(lines.slice(-120).join(""), "BAD", JSON.stringify(script), JSON.stringify(got), "expected", JSON.stringify(out), wrong)
   }
+  if (nearDisk) console.log(`forgot ${nearDisk.forgot} times, ${nearDisk.disk.names.brought} directories and ${nearDisk.disk.loaded} pages came back`)
   console.log(`${cases.length - bad} of ${cases.length} right`, JSON.stringify(host.counters), JSON.stringify(host.kernel.counts()))
   return bad
 }

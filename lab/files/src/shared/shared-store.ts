@@ -1256,9 +1256,12 @@ export class SharedStore implements Store {
       if (this.cold <= furthest) kept = all
       furthest = Math.max(furthest, this.cold)
       const errno = this.fetch(ino, Math.ceil((position + into.length) / PAGE) - this.cold)
-      // What comes before the page that cannot be read is right. The next read gets the error.
-      if (errno < 0) return all > 0 ? all : errno
+      if (errno < 0) return this.cutShort(all, errno)
     }
+  }
+  /** What comes before the page that cannot be read is right. The next read gets the error. */
+  protected cutShort(done: number, errno: number): number {
+    return done > 0 ? done : errno
   }
   /** First page a read or a change found on disk only, or -1. */
   private cold = -1
@@ -1358,9 +1361,11 @@ export class SharedStore implements Store {
   private isDiskFull(): boolean {
     return load(this.w, Head.FULL) !== 0
   }
+  /** What is done now needs no pages, and has to be possible on a full disk. */
+  protected needsNoRoom = false
   /** The disk has no room, and that is where this inode is. */
   private lacksRoom(ino: number): boolean {
-    return this.isDiskFull() && this.volumeOf(ino) === FIRST_VOLUME
+    return !this.needsNoRoom && this.isDiskFull() && this.volumeOf(ino) === FIRST_VOLUME
   }
   /** Nothing has changed since the disk Worker found it full, so it need not look again. It does so by itself now and then. */
   private isStillFull(): boolean {
@@ -1557,8 +1562,8 @@ export class SharedStore implements Store {
     if (errno !== 0) return errno
     this.freeReplaced()
     this.setFloat(r + I.SIZE, size)
-    // Nobody needs contents any more that are still to come.
-    if (size === 0 && this.w[r + I.AUX]! < 0) this.set(r + I.AUX, 0)
+    // Nobody needs contents any more that are still to come, or that are somewhere else.
+    if (size === 0 && this.w[r + I.AUX] !== 0) this.set(r + I.AUX, 0)
     this.takeTime()
     this.touch(ino)
     return 0

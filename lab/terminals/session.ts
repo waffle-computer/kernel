@@ -22,14 +22,14 @@ export interface Session {
 
 export async function openSession(runner: Runner, terminals: Terminals, { argv, env, cwd = "/work", rows, columns }: SessionPlan): Promise<Session> {
   const { calls } = runner
-  const { kernel } = calls
+  const { kernel, files } = calls
   const terminal = kernel.update(() => terminals.create(Master.PAGE, rows, columns))
   if (terminal < 0) throw new Error(`no terminal: ${terminal}`)
   // It only waits for the first program, as `init` does for a login shell.
   const slot = kernel.createHost(kernel.worker)
   const me = new Task(slot, kernel.proc(slot, P.Pid))
   me.outside = true
-  const failed = calls.enter(slot, ROOT_INO, cwd)
+  const failed = await files.patient(() => calls.enter(slot, ROOT_INO, cwd))
   const child = failed < 0 ? failed : kernel.fork(slot)
   if (child < 0) throw new Error(`no process: ${child}`)
   kernel.setsid(child)

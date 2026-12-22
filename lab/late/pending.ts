@@ -1,5 +1,5 @@
 /** The page's side of files and names that come when a program first wants them. */
-import { Errno, newStat } from "../files/src/store.ts"
+import { Errno, newStat, ROOT_INO } from "../files/src/store.ts"
 import type { Files } from "../combined/files.ts"
 import type { Kernel } from "../combined/kernel/kernel.ts"
 import { P, ProcState } from "../combined/kernel/layout.ts"
@@ -29,11 +29,15 @@ interface Download {
   readonly stop: AbortController
   waiting: Waiter[]
 }
+/** It fails when nobody wants the file any more, also when the supplier does not listen. */
+const aborted = (signal: AbortSignal): Promise<never> => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason as Error)))
 const FILL_TRIES = 20
 const NEXT_TRY_MS = 50
 
 export class Pending {
   private readonly downloads = new Map<string, Download>()
+  /** Downloads, and those that were stopped but still hold their file. */
+  running = 0
 
   constructor(
     private readonly kernel: Kernel,
@@ -44,7 +48,7 @@ export class Pending {
 
   /** A process waits for something. All that want the same share one download. */
   ask(question: Question): void {
-    const key = `${question.ino}:${question.name ?? question.what}`
+    const key = `${question.what}:${question.name ?? ""}`
     const waiter = { question, pid: this.kernel.proc(question.slot, P.Pid) }
     const known = this.downloads.get(key)
     if (known) return void known.waiting.push(waiter)
@@ -53,7 +57,9 @@ export class Pending {
     void this.run(download, question)
   }
   private async run(download: Download, question: Question): Promise<void> {
+    this.running++
     const errno = await this.bring(question, download.stop.signal).catch((error: unknown) => (error instanceof CannotBring ? -error.errno : -Errno.IO))
+    this.running--
     this.forget(download)
     for (const waiter of download.waiting) if (this.files.questions.answer(waiter.question, errno)) this.kernel.wakeProcess(waiter.question.slot)
   }
@@ -61,16 +67,20 @@ export class Pending {
     if (this.downloads.get(download.key) === download) this.downloads.delete(download.key)
   }
   private bring({ ino, what, name }: Question, signal: AbortSignal): Promise<number> {
-    return name === undefined ? this.bringContents(ino, what, signal) : this.bringName(ino, name, signal)
+    return name === undefined ? this.bringContents(ino, what, signal) : this.bringName(ino, what, name, signal)
   }
   private async bringContents(ino: number, mark: number, signal: AbortSignal): Promise<number> {
     const { files, supplier } = this
-    // They came between the program's look and its question. It looks again.
-    if (files.auxOf(ino) !== mark) return 0
     if (!supplier.contents) return -Errno.IO
-    const bytes = await supplier.contents(-mark, signal)
-    signal.throwIfAborted()
-    return this.fillAgain(ino, mark, bytes)
+    const handle = await files.patient(() => files.hold(ino, mark))
+    // They came between the program's look and its question, or the file has another row now. It looks again.
+    if (handle <= 0) return handle
+    try {
+      const bytes = await Promise.race([supplier.contents(-mark, signal), aborted(signal)])
+      return await this.fillAgain(ino, mark, bytes)
+    } finally {
+      await files.patient(() => files.close(handle))
+    }
   }
   /** The Worker that fills the file may end half way. The file is still pending then, so another one can begin anew. */
   private async fillAgain(ino: number, mark: number, bytes: Uint8Array): Promise<number> {
@@ -83,12 +93,18 @@ export class Pending {
       }
     }
   }
-  private async bringName(dir: number, name: string, signal: AbortSignal): Promise<number> {
+  private async bringName(dir: number, number: number, name: string, signal: AbortSignal): Promise<number> {
     const { files, supplier } = this
+    // The directory has left memory, and its row belongs to another one. The program looks again, and asks with the new row.
+    if (files.identityOf(dir) !== number) return 0
     const above = files.pathOf(dir)
     if (typeof above === "number" || !supplier.name) return -Errno.NOENT
-    await supplier.name(`${above === "/" ? "" : above}/${name}`, signal)
-    return files.stat(dir, name, false, newStat())
+    const path = `${above === "/" ? "" : above}/${name}`
+    await supplier.name(path, signal)
+    return files.patient(() => {
+      files.actFor(0, 0)
+      return files.stat(ROOT_INO, path, false, newStat())
+    })
   }
 
   /** Stop downloads that nobody waits for any more. The page calls it now and then. */
@@ -106,9 +122,6 @@ export class Pending {
     const state: ProcState = kernel.proc(slot, P.State)
     const lives = (state === ProcState.Running || state === ProcState.Ready) && kernel.proc(slot, P.Pid) === pid && kernel.proc(slot, P.Kill) === 0
     return lives && files.questions.isOpen(question)
-  }
-  get running(): number {
-    return this.downloads.size
   }
   stop(): void {
     for (const { stop } of this.downloads.values()) stop.abort()

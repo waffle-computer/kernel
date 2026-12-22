@@ -2105,14 +2105,6 @@ export class Kernel {
     return 0
   }
   /** An image file that was opened for writing has bytes of its own now. */
-  becomeRegular(file: number): void {
-    this.change(this, this.becomeRegularLocked, file)
-  }
-  private becomeRegularLocked(file: number): void {
-    this.set(FILE_BASE + file * F.WORDS + F.Kind, FileKind.Regular)
-    this.set(FILE_BASE + file * F.WORDS + F.Aux, 0)
-  }
-
   dup(slot: number, fd: number, target: number, exact: boolean, cloexec: boolean): number {
     return this.change(this, this.dupLocked, slot, fd, target, exact, cloexec)
   }

@@ -7,7 +7,7 @@ import { candidates, interpreterArguments, interpreterOf } from "../abi/exec-req
 import { clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { EACCES, EAGAIN, ELOOP, ENOEXEC, FT_FILE, SignalMode } from "../abi/wire.ts"
-import { FileType, newStat, ROOT_INO, Time } from "../files/src/store.ts"
+import { FileType, newStat, OpenFlag, ROOT_INO, Time } from "../files/src/store.ts"
 import { nsAt } from "../files/src/time.ts"
 import { grow, type KnownMemory, MOST_PAGES, SharedImages } from "../threads/shared-images.ts"
 import { CombinedCalls, type Lifecycle } from "./calls.ts"
@@ -24,12 +24,14 @@ import {
 import { type SlotLimits, Slots } from "./slots.ts"
 import type { Question } from "../late/questions.ts"
 import type { SystemImage } from "./system-image.ts"
-import { type Preparing, Task, type ThreadEntry } from "./task.ts"
+import { type Preparing, type Reading, Task, type ThreadEntry } from "./task.ts"
 
 const EXEC_BITS = 0o111
 const FAULT_STATUS = 1
 const CANNOT_START = 126
 const SCRIPT_LINE = 256
+/** Of a program's file at a time. Its pages have to be in memory together. */
+const READ_BYTES = 1 << 18
 /** How often one script may name another as its interpreter, as on Linux. */
 const MAX_SCRIPTS = 5
 /** How often and how long to wait for other Workers to give up memories when the engine has no room. */
@@ -195,16 +197,29 @@ export abstract class Host implements Lifecycle {
    * with the same date: `cp -p` and `tar` set that.
    */
   private find(): Program {
-    const { ino, aux, times } = this.stat
-    return aux > 0 ? this.programOf(aux - 1) : this.programOf(NONE, `${ino}:${nsAt(times, Time.CONTENTS)}`)
+    const program = this.inImage()
+    return program === NONE ? this.programOf(NONE, this.contentsKey()) : this.programOf(program)
+  }
+  /** The program of the system image that is the file in `this.stat`, or `NONE`. */
+  private inImage(): number {
+    const { type, aux } = this.stat
+    return type === FileType.FILE ? this.image.programOf(aux) : NONE
+  }
+  private contentsKey(): string {
+    const { row, times } = this.stat
+    return `${this.files.identityOf(row)}:${nsAt(times, Time.CONTENTS)}`
   }
   /** A program of the system image, compiled. */
   protected async programAt(path: string): Promise<Program> {
-    this.files.actFor(0, 0)
-    const errno = this.files.stat(ROOT_INO, path, true, this.stat)
-    if (errno < 0 || this.stat.aux === 0) throw new Error(`no program ${path}: ${errno}`)
-    // `stat` belongs to whoever looks a program up next, and that can happen while this one is compiled.
-    return this.programFor(this.image.entries[this.stat.aux - 1]!.name)
+    const { files } = this
+    const stat = newStat()
+    const errno = await files.patient(() => {
+      files.actFor(0, 0)
+      return files.stat(ROOT_INO, path, true, stat)
+    })
+    const program = this.image.programOf(stat.aux)
+    if (errno < 0 || program === NONE) throw new Error(`no program ${path}: ${errno}`)
+    return this.programFor(this.image.entries[program]!.name)
   }
   /** The same by its name in the image. */
   async programFor(name: string): Promise<Program> {
@@ -664,7 +679,8 @@ export abstract class Host implements Lifecycle {
     if (stat.type !== FileType.FILE || !(stat.mode & EXEC_BITS)) return -EACCES
     const comes = this.whole(p)
     if (comes < 0) return comes
-    const image = stat.aux > 0 ? this.image.bytesOf(stat.aux - 1) : undefined
+    const known = this.inImage()
+    const image = known === NONE ? undefined : this.image.bytesOf(known)
     const head = image ?? this.contents(p, request.executable, SCRIPT_LINE)
     if (typeof head === "number") return head
     if (!isWasm(head)) return this.script(p, head, request, scripts, name)
@@ -706,7 +722,7 @@ export abstract class Host implements Lifecycle {
     const { calls, files, stat } = this
     if (stat.type !== FileType.FILE || stat.aux >= 0) return 0
     calls.mayWait(p)
-    return files.waited(calls.askContents(stat.row))
+    return files.waited(calls.bringContents(stat.row))
   }
   /** Whether a program runs in a Worker without the tables and asks over a lane, because it runs JavaScript there. */
   private hasLane({ id }: Program): boolean {
@@ -717,13 +733,31 @@ export abstract class Host implements Lifecycle {
     if (path.charCodeAt(0) === 47) return ROOT_INO
     return this.files.inoOf(this.kernel.fileWord(this.kernel.proc(p.home, P.Cwd) - 1, F.Object))
   }
+  /** The first `length` bytes of the file in `this.stat`, or all when there are fewer. `BLOCK` while the disk brings them. What is there already is kept. */
   private contents(p: Task, path: string, length: number): Uint8Array | number {
-    const handle = this.files.open(this.dirOf(p, path), path, 1024, 0)
+    const { calls, files } = this
+    const asker = calls.caller ?? p
+    const key = this.contentsKey()
+    const known = asker.reading?.key === key ? asker.reading : undefined
+    if (known && known.at >= length) return known.bytes.subarray(0, length)
+    calls.mayWait(p)
+    const handle = files.waited(files.open(this.dirOf(p, path), path, OpenFlag.READ, 0))
     if (handle < 0) return handle
-    const bytes = new Uint8Array(length)
-    const n = this.files.read(handle, bytes, 0)
-    this.files.close(handle)
-    return n < 0 ? n : bytes.subarray(0, n)
+    const reading = known?.bytes.length === length ? known : { key, bytes: new Uint8Array(length), at: 0 }
+    const n = this.readOn(p, handle, reading)
+    files.close(handle)
+    asker.reading = n === BLOCK ? reading : undefined
+    return n < 0 ? n : reading.bytes.subarray(0, reading.at)
+  }
+  /** 0 at the end, or why it did not get there. */
+  private readOn(p: Task, handle: number, reading: Reading): number {
+    const { calls, files } = this
+    for (let n = 1; n > 0 && reading.at < reading.bytes.length; reading.at += n) {
+      calls.mayWait(p)
+      n = files.waited(files.readAt(handle, reading.bytes.subarray(reading.at, reading.at + READ_BYTES), reading.at))
+      if (n < 0) return n
+    }
+    return 0
   }
   private script(p: Task, head: Uint8Array, { executable, argv, environ }: ExecRequest, scripts: number, name: string): number {
     const names = interpreterOf(head.subarray(0, SCRIPT_LINE))
@@ -950,17 +984,18 @@ export abstract class Host implements Lifecycle {
     const errno = this.lookUp(p, path) || this.whole(p)
     if (errno === BLOCK) return BLOCK
     if (errno < 0 || stat.type !== FileType.FILE) return 0
-    const { aux, size } = stat
-    const head = aux > 0 ? this.image.bytesOf(aux - 1) : this.contents(p, path, SCRIPT_LINE)
-    if (typeof head === "number") return 0
+    const known = this.inImage()
+    const head = known === NONE ? this.contents(p, path, SCRIPT_LINE) : this.image.bytesOf(known)
+    if (typeof head === "number") return head === BLOCK ? BLOCK : 0
     if (!isWasm(head)) {
       const names = scripts === MAX_SCRIPTS ? undefined : interpreterOf(head.subarray(0, SCRIPT_LINE))
       return names ? this.loaded(p, names[0]!, scripts + 1) : 0
     }
     const program = this.find()
     if (program.module || program.failed) return 0
-    const whole = aux > 0 ? head : this.contents(p, path, size)
-    return typeof whole === "number" ? 0 : this.await(p, program, () => whole)
+    const whole = known === NONE ? this.contents(p, path, stat.size) : head
+    if (typeof whole === "number") return whole === BLOCK ? BLOCK : 0
+    return this.await(p, program, () => whole)
   }
 
   /** Whether an image stands captured in a fork. */

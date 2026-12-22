@@ -195,7 +195,9 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     const end = address.name.indexOf(0)
     return text.decode(end < 0 ? address.name : address.name.subarray(0, end))
   }
+  /** Where the path of an address starts. What follows may have to wait. */
   const cwd = (): number => {
+    calls.mayWait(seat.proc)
     calls.actFor(seat.proc.home)
     if (address.name[0] === SLASH) return ROOT_INO
     return files.inoOf(kernel.fileWord(kernel.proc(seat.proc.home, P.Cwd) - 1, F.Object))
@@ -203,10 +205,10 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
   /** Finds the socket behind a path. */
   function lookUp(): number {
     if (!isPath()) return 0
-    const errno = files.stat(cwd(), pathOf(), true, found)
-    if (errno < 0) return -errno
+    const errno = files.waited(files.stat(cwd(), pathOf(), true, found))
+    if (errno < 0) return code(errno)
     if (found.type !== (SOCKET_NODE as number)) return ECONNREFUSED
-    address.inode = found.ino
+    address.inode = files.identityOf(found.row)
     address.named = found.aux
     return 0
   }
@@ -267,10 +269,10 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     // The file and the name of the socket are one change, so no program finds one without the other.
     const socket = sockets.socketOf(file)
     const mode = 0o777 & ~kernel.proc(seat.proc.home, P.Umask)
-    const errno = files.node(cwd(), pathOf(), SOCKET_NODE, mode, (ino) => {
-      address.inode = ino
+    const errno = files.waited(files.node(cwd(), pathOf(), SOCKET_NODE, mode, (ino) => {
+      address.inode = files.identityOf(ino)
       return sockets.bindWithin(socket, address) || socket + 1
-    })
+    }))
     return errno === -EEXIST ? EADDRINUSE : code(errno)
   }
 
@@ -451,7 +453,7 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
   return {
     "runtime_net.socket": open,
     "runtime_net.socketpair": pair,
-    "runtime_net.bind": bind,
+    "runtime_net.bind": { seldom: bind },
     "runtime_net.listen": (fd: number, backlog: number) => {
       const file = fileOf(fd)
       return file < 0 ? -file : code(sockets.listen(file, backlog))

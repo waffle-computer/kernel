@@ -44,7 +44,7 @@ function contents(files: Files): Uint8Array {
 test("contents that arrived in part never show, and another Worker can bring them again", () => {
   const whole = fresh()
   const free = whole.next.w[Head.PAGES_LEFT]!
-  expect(whole.dead.fillPending(whole.ino, -ID, BYTES)).toBe(0)
+  expect(whole.dead.fillMarked(whole.ino, -ID, BYTES)).toBe(0)
   const used = free - whole.next.w[Head.PAGES_LEFT]!
   const all = whole.dead.steps
   let pending = 0
@@ -52,13 +52,13 @@ test("contents that arrived in part never show, and another Worker can bring the
   for (let stop = 0; stop < all; stop += stop % 1000 < 40 || all - stop < 60 ? 1 : 37) {
     const { dead, next, ino } = fresh()
     dead.stopAt = stop
-    expect(() => dead.fillPending(ino, -ID, BYTES)).toThrow(Stopped)
+    expect(() => dead.fillMarked(ino, -ID, BYTES)).toThrow(Stopped)
     next.recover(DEAD)
     expect(check(next)).toEqual([])
     // A program that opens it now asks for it.
     expect(next.auxOf(ino)).toBe(-ID)
     pending++
-    expect(next.fillPending(ino, -ID, BYTES)).toBe(0)
+    expect(next.fillMarked(ino, -ID, BYTES)).toBe(0)
     expect(next.auxOf(ino)).toBe(0)
     expect(free - next.w[Head.PAGES_LEFT]!).toBe(used)
     if (stop % 5 === 0) expect(Buffer.compare(contents(next), BYTES)).toBe(0)

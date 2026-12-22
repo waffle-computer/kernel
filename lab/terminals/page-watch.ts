@@ -47,11 +47,11 @@ export class PageWatches {
   /** From when this is answered, `onBatch` hears of every change. The answer ends it. */
   async watch(path: string, options: WatchOptions): Promise<() => Promise<void>> {
     const add = (): number => {
+      this.files.actFor(0, 0)
       this.inotify ??= this.watches.open(InotifyState.PAGE)
       return watchPath(this.files, this.watches, this.inotify, ROOT_INO, path, WANTED | Bit.MASK_ADD | (options.recursive ? Bit.RECURSIVE : 0))
     }
-    const first = await this.change(add)
-    const number = this.files.wantsNames(first) ? this.files.withNames(() => this.kernel.update(add)) : first
+    const number = await this.files.patient(() => this.files.withNames(() => this.kernel.update(add)))
     if (number < 0) throw new Error(`cannot watch ${path}: ${number}`)
     this.lookout ??= new Lookout(this.kernel.words, INOTIFY_BASE + this.inotify! * Inotify.WORDS + Inotify.PageWake, () => this.look())
     const all = this.watchers.get(number) ?? new Set()
@@ -64,13 +64,7 @@ export class PageWatches {
     const all = this.watchers.get(number)
     if (!all?.delete(watcher) || all.size > 0) return
     this.watchers.delete(number)
-    await this.change(() => this.watches.remove(this.inotify!, number))
-  }
-  private async change<T>(work: () => T): Promise<T> {
-    await this.kernel.lockAsync()
-    const result = work()
-    this.kernel.commit()
-    return result
+    await this.files.patient(() => this.kernel.update(() => this.watches.remove(this.inotify!, number)))
   }
 
   /** Hands over what has happened. The page never waits here: with the lock taken, it comes again. */

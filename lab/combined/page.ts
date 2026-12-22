@@ -161,8 +161,6 @@ export class System {
     this.locks = options.locks ?? navigator.locks
     // Programs that park need a Worker each, and one Worker only starts them.
     if (this.wait === Wait.PARK) this.kernel.words[G.ProcessLimit] = this.limit - 1
-    const most = options.host?.mostPages ?? MOST_PAGES
-    for (let count = options.memories ?? 1; count > 0; count--) this.memories.push({ number: this.kernel.addMemory(NONE, most), memory: makeMemory(FIRST_PAGES, most) })
   }
 
   static async boot(options: SystemOptions): Promise<System> {
@@ -193,7 +191,12 @@ export class System {
       this.diskLost = this.watchDisk(lifeLock(this.pageLock.name))
       if (!this.options.startDisk) void watchSite(this.files.w, this.ended.signal).catch((error: unknown) => console.error("no sign when the site is cleared:", error))
     }
-    installImage(this.files, new SystemImage(this.image))
+    const most = this.options.host?.mostPages ?? MOST_PAGES
+    for (let count = this.options.memories ?? 1; count > 0; count--) {
+      await this.kernel.lockAsync()
+      this.memories.push({ number: this.kernel.addMemory(NONE, most), memory: makeMemory(FIRST_PAGES, most) })
+    }
+    await installImage(this.files, new SystemImage(this.image))
     await this.start(HOME)
     if (this.runners) await this.start(LANES)
     for (let number = 1; number < warm; number++) await this.start(number)

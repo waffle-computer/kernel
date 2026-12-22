@@ -13,6 +13,15 @@ export interface Preparing {
   done: number
 }
 
+/** A program's file that is being read, a part at a time. */
+export interface Reading {
+  /** Which file, and which contents of it. */
+  readonly key: string
+  readonly bytes: Uint8Array
+  /** How much of it is there. */
+  at: number
+}
+
 export interface ThreadEntry {
   readonly number: number
   readonly argument: number
@@ -58,6 +67,8 @@ export class Task {
   outside = false
   /** The child of the `posix_spawn` that it waits in. */
   preparing: Preparing | undefined
+  /** What its `exec` or `posix_spawn` has read of a program while it waits for the rest. */
+  reading: Reading | undefined
   /** It has an event loop, so it also hears of the descriptors that it only looked at. */
   hears = false
   /** The `sync` it waits for, or 0. */

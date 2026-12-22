@@ -66,6 +66,9 @@ export class Volumes {
     const above = w[inside.inode(covered) + I.PARENT]!
     const name = this.nameOf(above, covered)
     inside.takeTime()
+    // Whoever has the directory has what hides it.
+    store.uid = w[inside.inode(covered) + I.UID]!
+    store.gid = w[inside.inode(covered) + I.GID]!
     const root = inside.newInode(FileType.DIR, mode | (computed ? ModeFlag.NAMES_COMPUTED : 0), volume)
     if (root === 0) return inside.abort(-Errno.NOSPC)
     inside.set(inside.inode(root) + I.PARENT, above)

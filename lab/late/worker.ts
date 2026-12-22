@@ -2,5 +2,8 @@
 import { ops, running } from "../combined/worker.ts"
 
 Object.assign(ops, {
-  giveDir: async (path: string): Promise<void> => running().files.giveDir(path),
+  giveDir(path: string): Promise<number> {
+    const { files } = running()
+    return files.patient(() => files.giveDir(path))
+  },
 })

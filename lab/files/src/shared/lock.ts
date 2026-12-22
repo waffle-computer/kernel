@@ -3,9 +3,10 @@ import { Head, LOCK_OWNER, LOCK_WAITERS } from "./layout.ts"
 const SPINS = 200
 /** A sleeper looks again this often, in case the holder was ended before it could wake anyone. */
 const PARK_MS = 50
-/** A page that has looked this long gives up: only a Worker that died in a change holds the lock that long. */
-const PAGE_LIMIT_MS = 3000
 const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?? (() => {})
+
+/** A page found the lock taken, and may not wait for it. It has changed nothing yet, so it can do all of it again later. */
+export class LockTaken extends Error {}
 
 /**
  * One lock for every change to the shared memory, held for about a microsecond. Its word is the holder's number, so
@@ -15,7 +16,7 @@ const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?
 export class SharedLock {
   spins = 0
   parks = 0
-  /** A page may not stop in `Atomics.wait`, so it keeps looking. */
+  /** A page never waits here, neither in `Atomics.wait` nor in a loop. What it does without the lock in hand can throw `LockTaken`. */
   mayPark = true
   constructor(
     /** The store's words, so that `Head` counts from their start. */
@@ -87,11 +88,8 @@ export class SharedLock {
       if (Atomics.load(w, Head.LOCK) === 0 && Atomics.compareExchange(w, Head.LOCK, 0, this.owner) === 0) return
     }
     this.spins++
-    const limit = this.mayPark ? Infinity : performance.now() + PAGE_LIMIT_MS
-    while (!this.tryAsWaiter()) {
-      if (this.mayPark) this.park()
-      else if (performance.now() > limit) throw new Error(`the lock is still with ${this.holder}`)
-    }
+    if (!this.mayPark) throw new LockTaken(`the lock is with ${this.holder}`)
+    while (!this.tryAsWaiter()) this.park()
   }
 
   /** Others may be asleep too, and only one of them was woken: the bit says so to whoever gives the lock back next. */
