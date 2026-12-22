@@ -13,6 +13,8 @@ export interface DeadRequest {
   readonly count: number
   /** Return to the event loop after this many. Zero never does. */
   readonly turnEvery: number
+  /** Ask for an impossible buffer before the sleep, which makes V8 collect. */
+  readonly collect?: boolean
   /** Then sleep on this word and never come back. */
   readonly sleep?: SharedArrayBuffer
 }
@@ -31,7 +33,15 @@ const program = (shared: boolean) =>
 if (typeof document === "undefined")
   self.onmessage = ({ data }: MessageEvent<DeadRequest>) => void runAll(data).catch((error) => self.postMessage({ done: 0, broken: String(error) }))
 
-async function runAll({ kind, count, turnEvery, sleep }: DeadRequest): Promise<void> {
+function collected(): number {
+  const start = performance.now()
+  try {
+    new ArrayBuffer(2 ** 40)
+  } catch {}
+  return performance.now() - start
+}
+
+async function runAll({ kind, count, turnEvery, collect, sleep }: DeadRequest): Promise<void> {
   const shared = kind === Dead.Shared || kind === Dead.GivenShared
   const module = program(shared)
   const make = () => new WebAssembly.Memory({ initial: PAGES, maximum: MAXIMUM, shared })
@@ -56,6 +66,7 @@ async function runAll({ kind, count, turnEvery, sleep }: DeadRequest): Promise<v
     if (turnEvery > 0 && done % turnEvery === 0) await new Promise((resolve) => setTimeout(resolve))
   }
   times.sort((a, b) => a - b)
-  self.postMessage({ done, failed, p50: times[times.length >> 1], p95: times[Math.floor(times.length * 0.95)], worst: times.at(-1) })
+  const collectMs = collect ? collected() : undefined
+  self.postMessage({ done, failed, collectMs, p50: times[times.length >> 1], p95: times[Math.floor(times.length * 0.95)], worst: times.at(-1) })
   if (sleep) Atomics.wait(new Int32Array(sleep), 0, 0)
 }

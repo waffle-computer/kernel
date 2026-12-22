@@ -10,7 +10,7 @@ const run = (request: DeadRequest) => {
 }
 const pss = async () => Math.round((await (globalThis as any).contentMemory()).pssKiB / 1024)
 
-;(globalThis as any).runBench = async ({ kind, turnEvery = 0, count = 1500 }: { kind: Dead; turnEvery?: number; count?: number }) => {
+;(globalThis as any).runBench = async ({ kind, turnEvery = 0, count = 1500, collect }: { kind: Dead; turnEvery?: number; count?: number; collect?: boolean }) => {
   const before = await pss()
   const alone = await run({ kind, count, turnEvery })
   const after = await pss()
@@ -19,10 +19,11 @@ const pss = async () => Math.round((await (globalThis as any).contentMemory()).p
   // Workers that ran some programs and then went to sleep. How many more can one new Worker run?
   const word = new SharedArrayBuffer(4)
   const sleepers = []
-  for (let i = 0; i < 8; i++) sleepers.push(await run({ kind, count: 20, turnEvery, sleep: turnEvery ? undefined : word }))
+  for (let i = 0; i < 8; i++) sleepers.push(await run({ kind, count: 20, turnEvery, collect, sleep: turnEvery ? undefined : word }))
   const beside = await run({ kind, count: 500, turnEvery })
   const late = await pss()
   for (const { worker } of sleepers.concat(beside)) worker.terminate()
   const failedSleeper = sleepers.map(({ data }) => data.failed).find((failed) => failed)
-  return { kind, turnEvery, alone: alone.data, pssMiB: [before, after, late], sleepers: 8, programsPerSleeper: 20, failedSleeper, besideSleepers: beside.data }
+  const collectMs = sleepers.map(({ data }) => data.collectMs)
+  return { kind, turnEvery, collect, collectMs, alone: alone.data, pssMiB: [before, after, late], sleepers: 8, programsPerSleeper: 20, failedSleeper, besideSleepers: beside.data }
 }

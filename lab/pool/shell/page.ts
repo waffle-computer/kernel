@@ -87,6 +87,7 @@ export class System {
           spins: options.spins ?? 2000,
           trace: false,
           napMs: options.napMs,
+          keepMemories: options.keepMemories,
           pipeBlocks: options.pipeBlocks,
           marks: options.marks ? system.marks : undefined,
         },
@@ -212,12 +213,23 @@ async function time(system: System, count: number, rounds: number) {
   const cat = await per("cat /dev/null", count)
   const catSteps = steps(system.takeMarks())
   const pipeline = await per(PIPELINE, Math.ceil(count / 4))
-  const afterPause = await typed(system, 60, 50)
-  return { empty, clear, clearSteps, cat, catSteps, pipeline, afterPause }
+  const atPrompt = await typed(system, 60, 50)
+  const firstOfShell = await newShell(system, 30, 50)
+  return { empty, clear, clearSteps, cat, catSteps, pipeline, atPrompt, firstOfShell }
 }
 
-/** One command after a pause, as when somebody types: Workers sleep and the CPU has slowed down. */
+const CLEARED = "\u001b[H\u001b[2J\u001b[3J"
+
+/** One shell that gets a command after every pause, as at a prompt: Workers sleep and the CPU has slowed down. */
 async function typed(system: System, count: number, gapMs: number) {
+  system.takeMarks()
+  const { ms, output } = await system.run({ argv: ["dash"], typed: { line: "clear\n", answer: CLEARED.length, gapMs }, times: count })
+  if (output !== CLEARED.repeat(count)) throw new Error(`typed: ${JSON.stringify(output.slice(0, 200))}`)
+  return { gapMs, ...steps(system.takeMarks()), lineToOutput: summary(ms.slice(1)) }
+}
+
+/** The first command of a new shell after a pause. */
+async function newShell(system: System, count: number, gapMs: number) {
   const shellMs: number[] = []
   system.takeMarks()
   for (let i = 0; i < count; i++) {
@@ -240,6 +252,8 @@ export const VARIANTS: Record<string, SystemOptions> = {
   "home, new instance, naps": { fork: ForkPlacement.Home, reuse: false, napMs: 100 },
   "home, naps": { fork: ForkPlacement.Home, napMs: 100 },
   "auto, given memory, naps": { fork: ForkPlacement.Auto, givenMemory: true, napMs: 100 },
+  "home, given memory, naps": { fork: ForkPlacement.Home, givenMemory: true, napMs: 100 },
+  "stay, given memory, naps": { fork: ForkPlacement.Stay, givenMemory: true, napMs: 100 },
   "home, given memory": { fork: ForkPlacement.Home, givenMemory: true },
   "stay, given memory": { fork: ForkPlacement.Stay, givenMemory: true },
   "auto, given memory": { fork: ForkPlacement.Auto, givenMemory: true },

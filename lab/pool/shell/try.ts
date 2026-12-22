@@ -28,7 +28,8 @@ await Promise.all(Array.from({ length: size }, (_, i) => start("pool", i + 1)))
 if (flags.includes("grow")) growOnDemand(shared, size, (worker) => start("pool", worker))
 const driver = await start("driver", 0)
 const outcome = new Promise<any>((resolve) => (driver.onmessage = (event) => resolve(event.data)))
-driver.postMessage({ argv, times })
+// --typed writes `clear` to one shell again and again, as at a prompt.
+driver.postMessage(flags.includes("--typed") ? { argv: ["dash"], times, typed: { line: "clear\n", answer: 11, gapMs: 50 } } : { argv, times })
 /** Resolves once no process has started for some seconds. */
 async function stall(): Promise<string> {
   const words = new Int32Array(shared, 0, G.WORDS)

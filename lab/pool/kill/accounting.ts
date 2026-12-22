@@ -62,17 +62,17 @@ async function round(fork: ForkPlacement, keepPages?: number) {
   for (const { worker, written, alive: pages } of rows) if (written !== pages) fail(`${fork}: worker ${worker} wrote ${written}, alive ${pages}`)
 
   // A marked Worker stays charged until it is gone.
-  const total = kernel.pagesHeld()
+  const total = kernel.memoryHeld().pages
   const victim = rows.toSorted((a, b) => b.written - a.written)[0]!.worker
   const share = word(victim, W.Pages)
   await kernel.condemnAsync(victim)
-  if (kernel.pagesHeld() !== total) fail(`${fork}: marking changed the total`)
+  if (kernel.memoryHeld().pages !== total) fail(`${fork}: marking changed the total`)
   const gone = new Promise((resolve) => pool[victim - 1]!.addEventListener("close", resolve))
   pool[victim - 1]!.terminate()
   await gone
-  if (kernel.pagesHeld() !== total) fail(`${fork}: terminate() changed the total`)
+  if (kernel.memoryHeld().pages !== total) fail(`${fork}: terminate() changed the total`)
   await kernel.recover(victim)
-  if (kernel.pagesHeld() !== total - share) fail(`${fork}: ${kernel.pagesHeld()} pages after recovery, expected ${total - share}`)
+  if (kernel.memoryHeld().pages !== total - share) fail(`${fork}: ${kernel.memoryHeld().pages} pages after recovery, expected ${total - share}`)
   clearTimeout(watchdog)
   channel.close()
   for (const worker of pool.concat(driver)) worker.terminate()

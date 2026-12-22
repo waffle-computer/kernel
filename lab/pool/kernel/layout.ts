@@ -118,6 +118,8 @@ export enum W {
   /** Wasm pages the Worker can still reach, and pages it has let go since it started. */
   Pages = 6,
   Dropped = 7,
+  /** How many memories those are. Chromium allows 125 per page. */
+  Memories = 8,
   WORDS = 16,
 }
 export enum WorkerState {

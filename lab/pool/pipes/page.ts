@@ -12,10 +12,12 @@ const CASES = [
   // sha256sum writes its line in five pieces, which parallel jobs would mix. echo writes once.
   { name: "four sorts in the background", script: `for j in 1 2 3 4; do echo $(${HEAVY}) & done; wait`, times: 1 },
 ]
+/** Three pools share one page here, and Chromium's 125 memories. */
+const POOL = { workers: 20, givenMemory: true, keepMemories: 25, napMs: 100 }
 const VARIANTS: Record<string, SystemOptions> = {
-  "pool, home": { fork: ForkPlacement.Home, workers: 20, givenMemory: true },
-  "pool, stay": { fork: ForkPlacement.Stay, workers: 20, givenMemory: true },
-  "pool, auto": { fork: ForkPlacement.Auto, workers: 20, givenMemory: true },
+  "pool, home": { ...POOL, fork: ForkPlacement.Home },
+  "pool, stay": { ...POOL, fork: ForkPlacement.Stay },
+  "pool, auto": { ...POOL, fork: ForkPlacement.Auto },
   "one Worker": { ...ALONE, givenMemory: true },
 }
 

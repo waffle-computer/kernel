@@ -88,5 +88,5 @@ async function stopRounds({ count, idle, givenMemory, rounds = 6 }: Request) {
     pssKiB: Math.round((value.pssKiB - before.pssKiB) / Math.max(1, count)),
     privateKiB: Math.round((value.privateKiB - before.privateKiB) / Math.max(1, count)),
   })
-  return { count, stage, idle, givenMemory, before: before.pssKiB, perWorkerAtOnce: per(right), perWorkerSettled: per(after), threads: after.threads - before.threads, writtenPages: system && new Kernel(system.shared, PAGE_OWNER).pagesHeld() }
+  return { count, stage, idle, givenMemory, before: before.pssKiB, perWorkerAtOnce: per(right), perWorkerSettled: per(after), threads: after.threads - before.threads, written: system && new Kernel(system.shared, PAGE_OWNER).memoryHeld() }
 }

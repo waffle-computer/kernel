@@ -115,6 +115,8 @@ export class Kernel {
   journaled = true
   /** Longest sleep without a break, or 0 for sleeping until woken. */
   napMs = 0
+  /** Runs after a nap, when nothing happened for a while. */
+  onNap: (() => void) | undefined
   protected afterNap: ArrayBuffer | undefined
   /** Blocks a new pipe gets, a power of two. */
   pipeBlocks = PIPE_BYTES / BLOCK_BYTES
@@ -306,20 +308,25 @@ export class Kernel {
   // Memory that belongs to a Worker, not to a process
 
   /**
-   * Only the Worker itself writes these two words, so they need no lock. They outlive terminate():
+   * Only the Worker itself writes these words, so they need no lock. They outlive terminate():
    * the browser may take seconds to stop a Worker, and its memory is in use until then.
    */
-  setPages(pages: number, dropped: number): void {
+  setMemory(memories: number, pages: number, dropped: number): void {
     const row = WORKER_BASE + this.worker * W.WORDS
+    Atomics.store(this.words, row + W.Memories, memories)
     Atomics.store(this.words, row + W.Pages, pages)
     Atomics.store(this.words, row + W.Dropped, dropped)
   }
 
-  /** Wasm pages that all Workers can reach, ended ones included until `recover`. */
-  pagesHeld(): number {
-    let pages = 0
-    for (let worker = 0; worker < MAX_WORKERS; worker++) pages += Atomics.load(this.words, WORKER_BASE + worker * W.WORDS + W.Pages)
-    return pages
+  /** What all Workers can reach together, ended ones included until `recover`. */
+  memoryHeld(): { memories: number; pages: number } {
+    const held = { memories: 0, pages: 0 }
+    for (let worker = 0; worker < MAX_WORKERS; worker++) {
+      const row = WORKER_BASE + worker * W.WORDS
+      held.memories += Atomics.load(this.words, row + W.Memories)
+      held.pages += Atomics.load(this.words, row + W.Pages)
+    }
+    return held
   }
 
   // Death of a Worker
@@ -343,6 +350,7 @@ export class Kernel {
     this.set(row + W.State, WorkerState.Dead)
     this.endWorkerProcesses(worker, 0)
     this.retag(QUARANTINE_TAG + worker, 0)
+    this.set(row + W.Memories, 0)
     this.set(row + W.Pages, 0)
     this.set(row + W.Dropped, 0)
     words[G.Deaths]!++
@@ -885,6 +893,7 @@ export class Kernel {
     for (let left = limitMs; left > 0; left = end - performance.now()) {
       if (Atomics.wait(words, at, parkedAt, Math.min(napMs, left)) !== "timed-out") return
       this.afterNap = new ArrayBuffer(NAP_BYTES)
+      this.onNap?.()
     }
   }
 

@@ -61,6 +61,8 @@ export interface HostOptions {
   readonly napMs?: number
   /** Wasm pages a Worker may keep for later programs, its kept fork child included. */
   readonly keepPages?: number
+  /** While all Workers together hold this many memories, none is kept for later. */
+  readonly keepMemories?: number
   /** Blocks of 64 KiB per pipe. */
   readonly pipeBlocks?: number
   /** Pairs of (mark, time), with the next free pair counted in the first value. */
@@ -78,6 +80,19 @@ const KEPT_GROWTH_PAGES = 16
 const KEPT_MEMORIES = 4
 /** Room for one shell, whose stack alone takes 128 pages, and a few small programs. */
 const KEPT_PAGES = 200
+/** Half of the 125 that Chromium allows per page. The rest is for programs that run at the same time. */
+const KEPT_IN_ALL = 60
+/**
+ * Chromium counts a dead memory against its 125 until the Worker that had it collects. A Worker that
+ * is active does so by itself in time; one that sleeps never does. So a Worker collects after a nap,
+ * and at once when it has let go of this many.
+ */
+const DEAD_MEMORIES = 16
+/** More than any engine gives. V8 collects everything it can before it refuses. */
+const IMPOSSIBLE_BYTES = 2 ** 40
+/** How often to ask again for a memory, so that sleeping Workers have had their nap. */
+const ROOM_TRIES = 20
+const ROOM_WAIT_MS = 50
 /** Not a real one, because Chromium allows only 125 of them per page. */
 const NO_MEMORY = { buffer: new ArrayBuffer(0) } as WebAssembly.Memory
 
@@ -102,6 +117,9 @@ export class WorkerHost implements Host {
   /** The memories counted in this Worker's row, and the pages of those it let go. */
   private held = new Set<WebAssembly.Memory>()
   private dropped = 0
+  /** Memories let go since the last collection that this Worker asked for. */
+  private dead = 0
+  private readonly never = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
   private checkpoints = 0
   private readonly startsHere: boolean
   private readonly movesOut: boolean
@@ -114,6 +132,7 @@ export class WorkerHost implements Host {
     readonly programs: readonly (Program | undefined)[],
     private readonly options: HostOptions,
   ) {
+    kernel.onNap = () => this.collect()
     this.startsHere = options.fork !== ForkPlacement.Home && options.fork !== ForkPlacement.Away
     this.movesOut = options.fork !== ForkPlacement.Alone
     if (options.pipeBlocks) kernel.pipeBlocks = options.pipeBlocks
@@ -179,9 +198,32 @@ export class WorkerHost implements Host {
     const held = new Set(images.map(({ exports }) => exports.memory).concat(this.memories))
     let pages = 0
     for (const { buffer } of held) pages += buffer.byteLength / WASM_PAGE
-    for (const memory of this.held) if (!held.has(memory)) this.dropped += memory.buffer.byteLength / WASM_PAGE
+    for (const memory of this.held) {
+      if (held.has(memory)) continue
+      this.dead++
+      this.dropped += memory.buffer.byteLength / WASM_PAGE
+    }
     this.held = held
-    this.kernel.setPages(pages, this.dropped)
+    this.kernel.setMemory(held.size, pages, this.dropped)
+    if (this.dead >= DEAD_MEMORIES) this.collect()
+  }
+
+  private collect(): void {
+    if (this.dead === 0) return
+    this.dead = 0
+    collectGarbage()
+  }
+
+  /** Other Workers may have dead memories that count. They collect them when they nap. */
+  private withRoom<T>(make: () => T): T {
+    for (let tries = 0; ; tries++) {
+      try {
+        return make()
+      } catch (error) {
+        if (!(error instanceof RangeError) || tries === ROOM_TRIES) throw error
+        Atomics.wait(this.never, 0, 0, ROOM_WAIT_MS)
+      }
+    }
   }
 
   private instantiate(slot: number, module: number): Image {
@@ -189,7 +231,8 @@ export class WorkerHost implements Host {
     const { module: code, memory: limits } = this.programs[module]!
     const imports = this.importsOf(module)
     const all = limits ? { ...imports, env: { ...imports.env, memory: this.takeMemory(limits) } } : imports
-    return new Image(slot, module, new WebAssembly.Instance(code, all).exports as unknown as GuestExports)
+    const instance = this.withRoom(() => new WebAssembly.Instance(code, all))
+    return new Image(slot, module, instance.exports as unknown as GuestExports)
   }
 
   /** A zeroed memory. It may be larger than the program asks for, as if the program had grown it. */
@@ -198,7 +241,7 @@ export class WorkerHost implements Host {
       const extra = buffer.byteLength / WASM_PAGE - initial
       return extra >= 0 && extra <= KEPT_GROWTH_PAGES
     })
-    if (best < 0) return new WebAssembly.Memory({ initial, maximum })
+    if (best < 0) return this.withRoom(() => new WebAssembly.Memory({ initial, maximum }))
     const memory = this.memories.splice(best, 1)[0]!
     new Uint8Array(memory.buffer).fill(0)
     return memory
@@ -210,18 +253,22 @@ export class WorkerHost implements Host {
     if (!memory) return
     const pages = image.exports.memory.buffer.byteLength / WASM_PAGE
     if (pages - memory.initial > KEPT_GROWTH_PAGES) return
+    if (this.kernel.memoryHeld().memories > (this.options.keepMemories ?? KEPT_IN_ALL)) return
     this.memories.unshift(image.exports.memory)
     if (this.memories.length > KEPT_MEMORIES) this.memories.pop()
     this.trim()
   }
 
-  /** Gives up the memories that waited longest until the rest is within the limit. */
+  /** Gives up the largest memories until the rest is within the limit. Small programs are started most. */
   private trim(): void {
     const { keepPages = KEPT_PAGES } = this.options
     const size = ({ buffer }: WebAssembly.Memory) => buffer.byteLength / WASM_PAGE
     let pages = this.spare ? size(this.spare.exports.memory) : 0
     for (const memory of this.memories) pages += size(memory)
-    while (pages > keepPages && this.memories.length > 0) pages -= size(this.memories.pop()!)
+    while (pages > keepPages && this.memories.length > 0) {
+      const largest = this.memories.reduce((best, memory, i, all) => (size(memory) > size(all[best]!) ? i : best), 0)
+      pages -= size(this.memories.splice(largest, 1)[0]!)
+    }
   }
 
   /** Points the shared imports at `image`. */
@@ -457,6 +504,14 @@ export class WorkerHost implements Host {
       this.counts.moved++
       this.sendMemory(shell, shell.slot, shell.forkResult)
     }
+  }
+}
+
+function collectGarbage(): void {
+  try {
+    new ArrayBuffer(IMPOSSIBLE_BYTES)
+  } catch {
+    // Always, after the collection.
   }
 }
 
