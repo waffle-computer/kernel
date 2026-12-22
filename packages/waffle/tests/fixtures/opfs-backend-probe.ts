@@ -10,11 +10,11 @@ import {
   configureRuntimeOpfsHandleBudget,
   runtimeOpfsIoHost,
 } from "../../vfs/diskfs/opfs-io-host.js"
-import { attachOpfsIoWorkerPort } from "../../vfs/diskfs/opfs-io-worker.js"
 import { Errno, VfsErrnoError } from "../../vfs/errno.js"
 import { VfsWorkerHostClient } from "../../vfs/worker/host-client.js"
 import { createBrowserWorkspacesApi } from "../../workspaces.js"
 import { installFakeBrowserStorage } from "./fake-browser-storage.js"
+import { attachTestOpfsPort } from "./opfs-worker.js"
 import { OpfsClient } from "../../../../tools/waffle-sim/origin/opfs-handles.ts"
 import { FakeOpfsDirectory } from "../../../../tools/waffle-sim/origin/opfs.ts"
 import { kernelWorkerClass, useKernelWorkerLocation } from "./runtime-kernel-worker.js"
@@ -75,7 +75,7 @@ class PageWorker {
     readonly trims?: MessagePort
   }): void {
     if (message.type !== "attach-port" || !message.port) return
-    attachOpfsIoWorkerPort(message.port, message.trims)
+    attachTestOpfsPort(message.port, message.trims)
   }
   terminate(): void {
     this.terminateCalls++
