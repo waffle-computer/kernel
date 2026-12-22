@@ -3,7 +3,6 @@ import type { PreparationContext } from "@waffle-os/runtime/testing/page-runner"
 import { preview1ListenerModule } from "./preview1-listener-module.js"
 import { relaySocketModules } from "./network-relay-modules.js"
 import { sentinelAssets } from "./network-sentinel-assets.js"
-import { verifyNetwork } from "../tooling/build-network.js"
 
 type Assets = Record<string, Blob | string>
 const networkSources = {
@@ -37,26 +36,14 @@ async function sources(entries: Record<string, string>, signal: AbortSignal): Pr
 }
 /** One normal input graph per command, prepared only inside the host's tracked assets operation. */
 export function networkInputs() {
-  let wasm: Promise<Blob> | undefined
   let network: Promise<Assets> | undefined
   let relay: Promise<Assets> | undefined
-  async function networkWasm(signal: AbortSignal): Promise<Blob> {
-    signal.throwIfAborted()
-    await verifyNetwork(resolve(import.meta.dir, ".."))
-    signal.throwIfAborted()
-    const bytes = await Bun.file(
-      new URL("../browser/net/network.wasm", import.meta.url),
-    ).arrayBuffer()
-    signal.throwIfAborted()
-    return new Blob([bytes], { type: "application/wasm" })
-  }
   async function prepareNetwork({ signal }: PreparationContext): Promise<Assets> {
     signal.throwIfAborted()
     const listener = await preview1ListenerModule()
     signal.throwIfAborted()
     const assets = await sources(networkSources, signal)
     assets["/preview1-listener.wasm"] = new Blob([listener], { type: "application/wasm" })
-    assets["/network.wasm"] = await (wasm ??= networkWasm(signal))
     signal.throwIfAborted()
     return assets
   }
@@ -67,7 +54,6 @@ export function networkInputs() {
     const assets = await sources(relaySources, signal)
     for (const [path, module] of modules)
       assets[path] = new Blob([module], { type: "application/wasm" })
-    assets["/network.wasm"] = await (wasm ??= networkWasm(signal))
     signal.throwIfAborted()
     return assets
   }

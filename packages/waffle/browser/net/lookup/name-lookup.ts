@@ -49,6 +49,7 @@ const ANSWER_BUFFER = 4800
 const HOSTS_LINE_BUFFER = 512
 const NEWLINE = 0x0a
 const DOT = "."
+const NUL = "\0"
 /** `lookup_ipliteral.c` copies the text before `%` only when it is shorter than this. */
 const SCOPED_TEXT_MAX = 64
 /** `UINT_MAX`, the largest scope ID. */
@@ -100,7 +101,8 @@ export async function lookupName(
   // Bound the value first: `&` reads only its low 32 bits.
   if (hints > HINT_MASK || (hints & ~HINT_MASK) !== 0)
     throw lookupFailure(LookupErrorCode.BadFlags, hostname)
-  if (encoder.encode(hostname).byteLength > NAME_BYTES_MAX)
+  // A C caller's name ends at its first NUL, so none can hold one and no answer fits this name.
+  if (hostname.includes(NUL) || encoder.encode(hostname).byteLength > NAME_BYTES_MAX)
     throw lookupFailure(LookupErrorCode.NoName, hostname)
   // Like musl, a v4-mapped request for IPv6 asks for both families, then maps.
   const mapped = (hints & LookupHint.V4Mapped) !== 0 && request.family === LookupFamily.V6

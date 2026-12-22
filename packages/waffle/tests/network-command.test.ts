@@ -200,7 +200,6 @@ test("normal producers build one shared graph with every original worker and WAT
     "/network-fs.js",
     "/network-sw.js",
     "/network-worker.js",
-    "/network.wasm",
     "/page.js",
     "/preview1-listener.wasm",
   ])
@@ -212,7 +211,6 @@ test("normal producers build one shared graph with every original worker and WAT
       .filter((path) => !path.includes("foreign") && !path.includes("sentinel"))
       .toSorted(),
   ).toEqual([
-    "/network.wasm",
     "/page.js",
     "/relay-echo.wasm",
     "/relay-fs.js",
@@ -220,7 +218,6 @@ test("normal producers build one shared graph with every original worker and WAT
     "/relay-preview1-worker.js",
     "/relay-reset.wasm",
   ])
-  expect(relay["/network.wasm"]).toBe(network["/network.wasm"])
   for (const value of [
     network["/preview1-listener.wasm"],
     relay["/relay-echo.wasm"],

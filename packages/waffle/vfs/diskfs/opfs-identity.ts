@@ -1,4 +1,5 @@
 import { bytesEqual } from "../bytes.js"
+import { BLOCK_SIZE } from "../types.js"
 import { OPEN_INTENT_BYTES, OPEN_INTENT_OFFSET } from "./format.js"
 import { settled } from "./storage-calls.js"
 import { domErrorName, requireOpfsRoot } from "./storage-availability.js"
@@ -87,6 +88,32 @@ export class MetaImage {
     const read = handle.read(bytes, { at: 0 })
     if (read !== bytes.byteLength) throw new Error(`Short meta read (${read}/${bytes.byteLength})`)
     return new MetaImage(bytes, size)
+  }
+
+  /**
+   * Superblock slot `slot`, all zeros when `meta` ends before it. One `meta` ends within was torn:
+   * it reads as invalid bytes that are never all zero, even if those it lacks were zeros.
+   */
+  slot(slot: 0 | 1): Uint8Array<ArrayBuffer> {
+    const at = slot * BLOCK_SIZE
+    const found = this.bytes.subarray(at, at + BLOCK_SIZE)
+    const bytes = new Uint8Array(BLOCK_SIZE)
+    if (found.byteLength === 0) return bytes
+    if (found.byteLength < BLOCK_SIZE) return bytes.fill(0xff)
+    bytes.set(found)
+    return bytes
+  }
+
+  /** The record after the slots, with zeros past the end of `meta`. */
+  openRecord(): Uint8Array<ArrayBuffer> {
+    const record = new Uint8Array(OPEN_INTENT_BYTES)
+    record.set(this.bytes.subarray(OPEN_INTENT_OFFSET))
+    return record
+  }
+
+  /** The record a parked owner compares, or undefined when `meta` ends before a whole one. */
+  openToken(): ArrayBuffer | undefined {
+    return this.bytes.byteLength < META_BYTES ? undefined : this.openRecord().buffer
   }
 
   /** Record `written` bytes of `data` that a write at `at` put in `meta`. */
