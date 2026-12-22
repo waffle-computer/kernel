@@ -50,6 +50,7 @@ function arrived(file: DiskFile, block: number, count: number, sums: Int32Array)
 }
 
 function restore({ w, at, places, names, texts }: Replay, space: Space, memory: SharedArrayBuffer, owner: number): void {
+  const f = new Float64Array(memory, at.base * 4)
   let high = ROOT_INO + 1
   for (let ino = ROOT_INO; ino < at.inodes; ino++) if (w[at.inode + ino * I.WORDS + I.MODE] !== 0) high = ino + 1
   w[Head.INODE_HIGH] = high
@@ -60,6 +61,8 @@ function restore({ w, at, places, names, texts }: Replay, space: Space, memory: 
       w[Head.INODE_FREE] = ino
       continue
     }
+    // The version is never below the birth.
+    f[Head.NUMBER >> 1] = Math.max(f[Head.NUMBER >> 1]!, f[(r + I.VERSION) >> 1]!)
     w[r + I.CUT] = NO_CUT
     w[r + I.SAVED] = 1
     // Files stay on disk until somebody reads them. Only links, and the maps of large files, are brought in.

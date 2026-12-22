@@ -3,8 +3,10 @@
  * in one of them cannot hide behind the same mistake in another.
  */
 import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, PAGE_WORDS, PageField, PageState } from "../../files/src/shared/layout.ts"
+import { nanosAt, secondsAt } from "../../files/src/shared/times.ts"
 import { FileType, ROOT_INO } from "../../files/src/store.ts"
 import { F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, isStored, MAX_FDS, P } from "../kernel/layout.ts"
+import { msOf } from "../../abi/time.ts"
 import { FdFlag } from "../../abi/wire.ts"
 import type { Description, Model, Node, Process } from "./model.ts"
 import type { World } from "./world.ts"
@@ -16,6 +18,10 @@ const bitsOf = (signals: ReadonlySet<number>): number => Array.from(signals).red
 export class Match {
   /** Which inode is which file of the model. */
   private numbers: Map<Node, number>
+  /** What the tables said of each file at the last look. */
+  private readonly known = new Map<Node, { readonly born: number; readonly version: number; readonly changes: number }>()
+  /** Every number that was a file's `BORN`. */
+  private readonly births = new Set<number>()
   constructor(private readonly model: Model) {
     this.numbers = new Map([[model.root, ROOT_INO]])
   }
@@ -110,9 +116,16 @@ export class Match {
       equal(file("links"), w[r + I.NLINK], node.nlink)
       equal(file("handles"), w[r + I.OPENS], opens.get(node) ?? 0)
       equal(file("size"), f[(r + I.SIZE) >> 1], node.size)
-      equal(file("read"), f[(r + I.ATIME) >> 1], node.atime)
-      equal(file("written"), f[(r + I.MTIME) >> 1], node.mtime)
-      equal(file("changed"), f[(r + I.CTIME) >> 1], node.ctime)
+      equal(file("read"), timeAt(w, r + I.ATIME), node.atime)
+      equal(file("written"), timeAt(w, r + I.MTIME), node.mtime)
+      equal(file("changed"), timeAt(w, r + I.CTIME), node.ctime)
+      const [born, version] = [f[(r + I.BORN) >> 1]!, f[(r + I.VERSION) >> 1]!]
+      const known = this.known.get(node)
+      if (!known) equal(file("has another file's birth"), this.births.has(born), false)
+      if (known) equal(file("birth"), born, known.born)
+      if (known) equal(file("is a later version"), version > known.version, node.changes !== known.changes)
+      this.births.add(born)
+      this.known.set(node, { born, version, changes: node.changes })
       if (node.type === FileType.CHAR) equal(file("device"), w[r + I.AUX], node.rdev)
       if (node.type === FileType.FILE) equal(file("is a program of the image"), w[r + I.AUX] !== 0, node.isImage)
       if (node.type === FileType.LINK) equal(file("says"), textAt(files.bytes, (at.page + w[r + I.DIRECT]! * PAGE_WORDS) * Int32Array.BYTES_PER_ELEMENT, node.size), node.text)
@@ -121,6 +134,8 @@ export class Match {
     return bad.concat(w[Head.DURABLE] === 1 ? unnoted(w, at) : [])
   }
 }
+/** In milliseconds. */
+const timeAt = (w: Int32Array, at: number): number => msOf({ seconds: secondsAt(w, at), nanos: nanosAt(w, at) })
 /** Nothing was ever saved here, so everything has to be on the lists of what the disk lacks. */
 function unnoted(w: Int32Array, at: Layout): string[] {
   const missing = (what: string, table: number, words: number, high: number, isMissing: (row: number) => boolean): string[] =>

@@ -6,6 +6,7 @@ import {
   BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, FileActionKind, GONE, type PollEntry, type SignalInfo, type SpawnRequest, Stat, type StringBlock,
 } from "../abi/calls.ts"
 import { writeStat } from "../abi/imports.ts"
+import { copyTime, EPOCH, type Time } from "../abi/time.ts"
 import {
   Access, ChildCode, EACCES, EAGAIN, EBADF, EINTR, EINVAL, EISDIR, ENFILE, ENOENT, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, EPERM, EPIPE, ESPIPE, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
 } from "../abi/wire.ts"
@@ -293,9 +294,9 @@ export class CombinedCalls implements Calls<Task>, Beside {
     out.size = found.size
     out.blocks = Math.ceil(found.size / 512)
     out.rdev = device ? found.aux : 0
-    out.atimeMs = found.atime
-    out.mtimeMs = found.mtime
-    out.ctimeMs = found.ctime
+    copyTime(out.atime, found.atime)
+    copyTime(out.mtime, found.mtime)
+    copyTime(out.ctime, found.ctime)
     return 0
   }
   fstatTo(slot: number, fd: number, view: DataView, out: number): number {
@@ -322,7 +323,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     out.size = pipe ? kernel.held(object) : 0
     out.blocks = 0
     out.rdev = pipe ? 0 : TERMINAL_RDEV + object
-    out.atimeMs = out.mtimeMs = out.ctimeMs = 0
+    for (const time of [out.atime, out.mtime, out.ctime]) copyTime(time, EPOCH)
     return 0
   }
   fdstat(p: Task, fd: number, out: FdStat): number {
@@ -357,10 +358,11 @@ export class CombinedCalls implements Calls<Task>, Beside {
     if (file < 0 || (this.kernel.fileWord(file, F.Kind) as FileKind) !== FileKind.Regular) return -EINVAL
     return this.files.truncate(this.kernel.fileWord(file, F.Object), size)
   }
-  setTimes(p: Task, fd: number, atimeMs: number | undefined, mtimeMs: number | undefined): number {
+  setTimes(p: Task, fd: number, atime: Time | undefined, mtime: Time | undefined): number {
     const file = this.kernel.file(p.slot, fd)
     if (file < 0 || !isStored(this.kernel.fileWord(file, F.Kind))) return -EBADF
-    return this.files.utimes(this.kernel.fileWord(file, F.Object), atimeMs ?? NaN, mtimeMs ?? NaN)
+    this.actFor(p.slot)
+    return this.files.utimes(this.kernel.fileWord(file, F.Object), atime, mtime)
   }
   /** Directory entries after `cookie`, until `sink` is full. */
   list(p: Task, fd: number, cookie: number, sink: DirSink): number {

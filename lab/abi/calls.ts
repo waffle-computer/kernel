@@ -1,3 +1,5 @@
+import { newTime, type Time } from "./time.ts"
+
 /**
  * The system call core. A kernel implements `Calls`, and `imports.ts` turns it into guest imports.
  *
@@ -25,9 +27,9 @@ export class Stat {
   size = 0
   blocks = 0
   rdev = 0
-  atimeMs = 0
-  mtimeMs = 0
-  ctimeMs = 0
+  readonly atime = newTime()
+  readonly mtime = newTime()
+  readonly ctime = newTime()
 }
 /** Filled in by `readdir`. */
 export class DirEntry {
@@ -123,8 +125,8 @@ export interface Calls<P> {
   fdstat(p: P, fd: number, out: FdStat): number
   setFlags(p: P, fd: number, flags: number): number
   truncate(p: P, fd: number, size: number): number
-  /** `undefined` leaves a time alone. */
-  setTimes(p: P, fd: number, atimeMs: number | undefined, mtimeMs: number | undefined): number
+  /** `undefined` leaves a time alone, and `NOW` is the time of the change. */
+  setTimes(p: P, fd: number, atime: Time | undefined, mtime: Time | undefined): number
   /** 1 when `out` holds an entry, 0 at the end. */
   readdir(p: P, fd: number, cookie: number, out: DirEntry): number
   /** The name of a preopened directory, or undefined. */

@@ -31,6 +31,8 @@ export interface Node {
   atime: number
   mtime: number
   ctime: number
+  /** How often its contents changed. */
+  changes: number
   /** Of a directory. */
   readonly names: Map<string, Node>
   parent: Node | undefined
@@ -72,10 +74,11 @@ export class Model {
   }
   private node(type: number, mode: number, { uid, gid }: Person, more: Partial<Node> = {}): Node {
     const now = this.now()
-    return { type, mode, uid, gid, nlink: type === FileType.DIR ? 2 : 1, size: 0, atime: now, mtime: now, ctime: now, names: new Map(), parent: undefined, text: "", rdev: 0, isImage: false, ...more }
+    return { type, mode, uid, gid, nlink: type === FileType.DIR ? 2 : 1, size: 0, atime: now, mtime: now, ctime: now, changes: 0, names: new Map(), parent: undefined, text: "", rdev: 0, isImage: false, ...more }
   }
   private touch(node: Node): void {
     node.mtime = node.ctime = this.now()
+    node.changes++
   }
 
   // ---- Paths ----

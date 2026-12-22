@@ -1,4 +1,5 @@
 /** Calls that few programs make: bytes at a place, times and sizes by name, and the alarm clock. */
+import type { Time } from "../abi/time.ts"
 import { Access, EBADF, EINVAL, EISDIR, ESPIPE } from "../abi/wire.ts"
 import { FileType, OpenFlag } from "../files/src/store.ts"
 import type { CombinedCalls } from "./calls.ts"
@@ -58,9 +59,9 @@ function through(calls: CombinedCalls, p: Task, dirfd: number, path: string, fla
   files.close(handle)
   return result
 }
-export function setPathTimes(calls: CombinedCalls, p: Task, dirfd: number, path: string, follow: boolean, atimeMs: number, mtimeMs: number): number {
+export function setPathTimes(calls: CombinedCalls, p: Task, dirfd: number, path: string, follow: boolean, atime: Time | undefined, mtime: Time | undefined): number {
   const flags = OpenFlag.PATH | (follow ? 0 : OpenFlag.NOFOLLOW)
-  return through(calls, p, dirfd, path, flags, (handle) => calls.files.utimes(handle, atimeMs, mtimeMs))
+  return through(calls, p, dirfd, path, flags, (handle) => calls.files.utimes(handle, atime, mtime))
 }
 export function truncatePath(calls: CombinedCalls, p: Task, dirfd: number, path: string, size: number): number {
   const { files, image } = calls

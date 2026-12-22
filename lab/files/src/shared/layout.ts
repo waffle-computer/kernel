@@ -11,6 +11,8 @@ export const PAGE_WORDS = PAGE / 4
 export enum Head {
   /** The holder's number, and `LOCK_WAITERS`. In the joined kernel it guards the kernel's tables too. */
   LOCK = 1,
+  /** How often a change was cut short and undone. */
+  RECOVERIES = 2,
   /** Odd while names change. */
   NAMES = 3,
   /**
@@ -28,7 +30,8 @@ export enum Head {
   DURABLE = 19,
   /** `DISK_IDLE` is a `DiskState`. `SYNC_ERRNO` is how the last commit went. Unless `FAILED` is set, it is tried again. */
   DISK_IDLE = 20, DISK_WAKE = 21, SYNC_WANT = 22, SYNC_DONE = 23, SYNC_ERRNO = 24,
-  RECOVERIES = 27,
+  /** The last number that was given to a file or to a version, see `InodeField.BORN`. A double. */
+  NUMBER = 26,
   /** 1 from the start of a commit until its flush has returned. */
   COMMITTING = 28, COMMITS = 29,
   /** Finished changes that the disk has to hear of, so that the disk Worker can tell when programs have gone quiet. */
@@ -80,23 +83,38 @@ export enum DiskState {
 }
 
 export enum InodeField {
-  /** Type in the high half, permission bits in the low one. 0 is a free inode. */
-  MODE = 0, UID = 1, GID = 2, NLINK = 3, SIZE = 4, ATIME = 6, MTIME = 8, CTIME = 10,
+  /** Type in the high half, and `PERMISSIONS` in the low one. 0 is a free inode. */
+  MODE = 0, UID = 1, GID = 2, NLINK = 3,
+  /** A double. */
+  SIZE = 4,
+  /** Two words each, see `times.ts`. */
+  ATIME = 6, MTIME = 8, CTIME = 10,
   /** Odd while this inode's fields or contents change. */
-  SEQ = 12, OPENS = 13, FIRST = 14, LAST = 15, COOKIE = 16, PARENT = 17, COUNT = 18,
-  /** `PARENT` is only for directories. For anything else the word is a device number, or a system image's program plus one. */
-  AUX = 17,
+  SEQ = 12, OPENS = 13,
+  /**
+   * Doubles from one counter, `Head.NUMBER`. `BORN` is given to a file once, and to no other file ever, while its row and
+   * so its `st_ino` may be another file's later. `VERSION` is a new one after every change of the contents, which for a
+   * directory are its names.
+   */
+  BORN = 14, VERSION = 16,
+  /** For anything but a directory the word is a device number, or a system image's program plus one. */
+  PARENT = 18, AUX = 18,
   /** Next dirty inode, `END`, or 0 when clean. */
   DIRTY = 19,
   /** Shared holders, or -1 for one exclusive holder. */
   FLOCK = 20,
   /** The disk has a record of it. */
   SAVED = 21,
+  /** Pages, and map pages. */
   DIRECT = 22, INDIRECT = 29, DOUBLE = 30,
+  /** A directory has no pages. In their place: its first and last name, the cookie of the next one, and how many there are. */
+  FIRST = 22, LAST = 23, COOKIE = 24, COUNT = 25,
   /** Fewest pages the file had since the last commit: older pages past it must not come back. */
   CUT = 31, WORDS = 32,
 }
 export const DIRECT_PAGES = 7
+/** The part of `InodeField.MODE` that `chmod` sets. The bits between it and the type are the kernel's own. */
+export const PERMISSIONS = 0xfff
 
 export enum DentryField {
   PARENT = 0, CHILD = 1, HASH = 2,

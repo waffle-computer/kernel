@@ -156,8 +156,8 @@ export abstract class Host implements Lifecycle {
   }
   /** The program in the file that `this.stat` describes. */
   private find(): Program {
-    const { ino, aux, mtime } = this.stat
-    return aux > 0 ? this.programOf(aux - 1, 0) : this.programOf(NONE, mtime, String(ino))
+    const { aux, born, version } = this.stat
+    return aux > 0 ? this.programOf(aux - 1, 0) : this.programOf(NONE, version, String(born))
   }
   /** A program of the system image, compiled. */
   protected async programAt(path: string): Promise<Program> {

@@ -7,9 +7,11 @@
  * unlinked or locked, and whatever `dup` and `close` find while another Worker has the lock.
  */
 import { SLOW } from "../../abi/gate.ts"
-import { Access, accessOf, byteString, EFAULT, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, Open, writeNs } from "../../abi/wire.ts"
-import { HandleField as H, Head, InodeField as I, LOCK_WAITERS } from "../../files/src/shared/layout.ts"
+import { writeTime } from "../../abi/time.ts"
+import { Access, accessOf, byteString, EFAULT, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, Open } from "../../abi/wire.ts"
+import { HandleField as H, Head, InodeField as I, LOCK_WAITERS, PERMISSIONS } from "../../files/src/shared/layout.ts"
 import { Who } from "../../files/src/shared/lookup.ts"
+import { nanosAt, secondsAt } from "../../files/src/shared/times.ts"
 import { FileType, OpenFlag, ROOT_INO } from "../../files/src/store.ts"
 import { type Kernel, MaskChange } from "../kernel/kernel.ts"
 import { Errno, F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, G, MAX_FDS, MAX_FILES, P, PROC_BASE, Signal } from "../kernel/layout.ts"
@@ -432,11 +434,11 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     records[record + 7] = 0
     records[record + 8] = size % TWO_32
     records[record + 9] = Math.floor(size / TWO_32)
-    writeNs(recordView, at + 40, f[(r + I.ATIME) >> 1]!)
-    writeNs(recordView, at + 48, f[(r + I.MTIME) >> 1]!)
-    writeNs(recordView, at + 56, f[(r + I.CTIME) >> 1]!)
+    writeTime(recordView, at + 40, secondsAt(w, r + I.ATIME), nanosAt(w, r + I.ATIME))
+    writeTime(recordView, at + 48, secondsAt(w, r + I.MTIME), nanosAt(w, r + I.MTIME))
+    writeTime(recordView, at + 56, secondsAt(w, r + I.CTIME), nanosAt(w, r + I.CTIME))
     records[record + 16] = StatHas.MODE | StatHas.OWNER | StatHas.BLOCKS | (rdev !== 0 ? StatHas.RDEV : 0)
-    records[record + 17] = mode & 0xffff
+    records[record + 17] = mode & PERMISSIONS
     records[record + 18] = w[r + I.UID]!
     records[record + 19] = w[r + I.GID]!
     records[record + 20] = blocks % TWO_32
