@@ -1,4 +1,5 @@
 import { BLOCK, type Calls, ChildEvent, DirEntry, type ExecRequest, FdStat, GONE, type PollEntry, SignalInfo, Stat, type StringBlock } from "./calls.ts"
+import { PATH_MAX } from "./exec-request.ts"
 import { readAnyExec, readAnySpawn } from "./exec-json.ts"
 import { type BlockingImport, blockingImport, NO_DEADLINE, type Placement, Restart, type Seat, type SystemCall } from "./placement.ts"
 import { releasedImports } from "./released.ts"
@@ -121,7 +122,8 @@ export function makeImports<P>(
   const info = new SignalInfo()
   /** A Preview 1 result: zero or a positive errno. */
   const code = (result: number): number => (result < 0 ? -result : 0)
-  const path = (ptr: number, len: number): string => byteString(guest.bytes, ptr >>> 0, len >>> 0)
+  /** The store refuses what fills `PATH_MAX`, so there is no need to read more than that. */
+  const path = (ptr: number, len: number): string => byteString(guest.bytes, ptr >>> 0, Math.min(len >>> 0, PATH_MAX))
   const store = (ptr: number, result: number): number => {
     if (result < 0) return -result
     guest.view.setUint32(ptr >>> 0, result, true)
@@ -573,10 +575,11 @@ export function makeImports<P>(
   }
   /** Made only for a program that still has them. */
   let old: ReturnType<typeof releasedImports> | undefined
-  const imports: Record<string, Record<string, WebAssembly.ImportValue>> = {}
+  // The names are the program's own. In a plain object, `__proto__` would lead to what all objects of this Worker share.
+  const imports = Object.create(null) as Record<string, Record<string, WebAssembly.ImportValue>>
   for (const { module, name } of wanted) {
     const key = `${module}.${name}`
-    const space = (imports[module] ??= {})
+    const space = (imports[module] ??= Object.create(null) as Record<string, WebAssembly.ImportValue>)
     const known = blocking[key] ?? plain[key]
     if (!known) old ??= releasedImports(seat, guest, calls)
     const spec = blocking[key] ?? old?.blocking[key]

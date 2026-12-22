@@ -29,6 +29,8 @@ const EXEC_BITS = 0o111
 const PATH_FLAGS = Open.PATH | Open.DIRECTORY | Open.CLOEXEC
 const RLIMIT_NPROC = 6
 const RLIMIT_NOFILE = 7
+/** Linux's limits have the numbers from 0 to 15. */
+const LAST_LIMIT = 15
 const UNLIMITED: readonly [number, number] = [Infinity, Infinity]
 const SPACE_CHILD_STOP = 0x100
 const SPACE_CHILD_WAIT = 0x200
@@ -69,6 +71,8 @@ enum Ioctl {
   TIOCGWINSZ = 0x5413,
   FIONREAD = 0x541b,
 }
+/** Bytes behind the pointer, where it is not a `termios`. */
+const SHORT_ARGUMENT: Readonly<Record<number, number>> = { [Ioctl.TIOCSCTTY]: 0, [Ioctl.TIOCGPGRP]: 4, [Ioctl.TIOCSPGRP]: 4, [Ioctl.TIOCGWINSZ]: 8 }
 /** libc's `posix_spawn` flags: the Preview 1 ones above bit 12, the access mode above those. */
 enum LibcOpen {
   OFLAGS_SHIFT = 12,
@@ -533,6 +537,7 @@ export class CombinedCalls implements Calls<Task> {
     if (kind !== FileKind.Terminal) return -ENOTTY
     const terminal = kernel.fileWord(file, F.Object)
     const termios = kernel.termios(terminal)
+    if (arg + (SHORT_ARGUMENT[request] ?? termios.length) > view.byteLength) return -EFAULT
     switch (request) {
       case Ioctl.TCGETS:
         new Uint8Array(view.buffer, arg, termios.length).set(termios)
@@ -749,6 +754,7 @@ export class CombinedCalls implements Calls<Task> {
         this.close(p, action.fd)
         return 0
       case FileActionKind.CLOSEFROM:
+        if (action.fd < 0) return -EBADF
         for (let fd = action.fd; fd < this.kernel.fdHigh(p.home); fd++) this.close(p, fd)
         return 0
       case FileActionKind.DUP2:
@@ -777,7 +783,7 @@ export class CombinedCalls implements Calls<Task> {
     return p.limits.get(which) ?? UNLIMITED
   }
   setLimit(p: Task, which: number, soft: number, hard: number): number {
-    if (soft > hard) return -EINVAL
+    if (soft > hard || which > LAST_LIMIT) return -EINVAL
     if (hard > this.getLimit(p, which)[1]) return -EPERM
     if (which !== RLIMIT_NOFILE) {
       p.limits.set(which, [soft, hard])

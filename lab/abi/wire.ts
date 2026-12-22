@@ -105,6 +105,8 @@ export enum ChildCode {
   CONTINUED = 6,
 }
 
+/** Linux's limit for `readv` and `writev`. A longer list is an error, and so is one of things to poll: the kernel goes through both in one go. */
+export const MOST_PIECES = 1024
 /** Guest linear memory. Growing detaches the buffer, which shows as a zero-length view. */
 /** Where the size of a shared memory is written, in pages. It changes after the memory itself has grown. */
 export interface SharedSize {
