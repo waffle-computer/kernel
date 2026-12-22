@@ -804,7 +804,8 @@ export class SharedStore implements Store {
     const ino = w[h + H.INODE]!
     if (w[h + H.FLOCK] !== 0) this.unlockFile(h, ino)
     this.set(h + H.INODE, 0)
-    this.set(h + H.NEXT, w[Head.HANDLE_FREE]!)
+    // It means nothing in a handle that is in use, so an undo need not know it.
+    w[h + H.NEXT] = w[Head.HANDLE_FREE]!
     this.set(Head.HANDLE_FREE, handle)
     const r = this.inode(ino)
     this.set(r + I.OPENS, w[r + I.OPENS]! - 1)

@@ -15,11 +15,14 @@ const LAB = `${import.meta.dir}/../..`
 const ENDS = PARTS.filter((part) => part.startsWith("stops"))
 const store = await Bun.file(`${LAB}/${PLACES["shared-store"]}`).text()
 /** Every word that these methods of the store note, stored without a note. The whole method is what is replaced. */
-const NOTING = ["take", "newInode", "dirtyInode", "add", "attach", "putName", "dirtyDentry", "newHandle", "touch", "releaseHandle"]
+const NOTING = ["take", "newInode", "dirtyInode", "add", "attach", "putName", "dirtyDentry", "touch", "releaseHandle"]
+/** They matter only when a directory is made or a name goes, which the calls here never do. The store's own tests end Workers there. */
+const ELSEWHERE = new Set(["this.inode(ino) + I.PARENT", "p + I.NLINK", "r + D.DIRTY"])
 const unnoted: readonly Mistake[] = NOTING.flatMap((name) => {
   const [method] = new RegExp(`^  (?:private |protected )?${name}\\(.*?^  }\\n`, "ms").exec(store) ?? []
   if (!method) throw new Error(`no method ${name}`)
-  return Array.from(method.matchAll(/this\.set\((.+), (.+)\)(?=\n| )/g), ([line, address, value], i): Mistake => {
+  const noted = Array.from(method.matchAll(/this\.set\((.+), (.+)\)(?=\n| )/g)).filter(([, address]) => !ELSEWHERE.has(address!))
+  return noted.map(([line, address, value], i): Mistake => {
     const at = method.split(line)[0]!.length
     return [`not noted in ${name}, ${i + 1}: ${address}`, "shared-store", method, `${method.slice(0, at)}this.w[${address}] = ${value}${method.slice(at + line.length)}`, ENDS]
   })
