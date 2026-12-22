@@ -18,8 +18,6 @@ import type { Task } from "./task.ts"
 import { Turns } from "./turns.ts"
 import { WakeListener } from "./wake-listener.ts"
 
-/** Longest sleep without a break. WebKit can hang for good when Workers sleep on and another makes an instance. */
-const NAP_MS = 50
 const BREATH_CHECKPOINTS = 64
 const NOT_FOUND = 127
 
@@ -59,8 +57,7 @@ export class ParkHost extends Host {
         kernel.setIdle(true)
         continue
       }
-      kernel.sleep(seen, NAP_MS)
-      kernel.breathe()
+      kernel.sleep(seen)
       if (kernel.nextJob() < 0) await this.turn()
     }
   }
@@ -127,8 +124,8 @@ export class ParkHost extends Host {
       if (this.hasOthers(p.image!)) this.moveOut(p.image!)
       const left = p.until - performance.now()
       if (!kernel.isStopped(p.slot) && (left <= 0 || kernel.proc(p.slot, P.Wake) !== seen)) break
-      kernel.sleep(wake, left > 0 ? Math.min(left, NAP_MS) : NAP_MS)
-      kernel.breathe()
+      // One that is stopped sleeps on when its own wait is over.
+      kernel.sleep(wake, left > 0 ? left : Infinity)
     }
     this.startClock(p)
     p.deadline = Infinity

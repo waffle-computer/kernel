@@ -17,9 +17,11 @@ const ISOLATED = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Em
 export interface MainLab {
   readonly version: string
   call<T>(op: string, ...args: unknown[]): Promise<T>
+  origin(): Promise<string>
   reload(): Promise<void>
   close(): Promise<void>
 }
+let built: Promise<Map<string, Blob>> | undefined
 async function build(): Promise<Map<string, Blob>> {
   const root = resolveWafflePackageRoot(CHECKOUT)
   const files = new Map<string, Blob>()
@@ -46,7 +48,7 @@ async function build(): Promise<Map<string, Blob>> {
 export async function openMain(engine: Engine): Promise<MainLab> {
   await mkdir(SCRATCH, { recursive: true })
   const profile = await mkdtemp(`${SCRATCH}/wm-`)
-  const files = await build()
+  const files = await (built ??= build())
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -70,6 +72,7 @@ export async function openMain(engine: Engine): Promise<MainLab> {
   return {
     version: context.browser()?.version() ?? "",
     call: (op, ...args) => page.evaluate(([name, rest]: [string, unknown[]]) => (globalThis as unknown as { lab(op: string, ...args: unknown[]): unknown }).lab(name, ...rest), [op, args] as [string, unknown[]]) as Promise<never>,
+    origin: () => page.evaluate(() => location.origin),
     reload,
     async close() {
       await context.close()

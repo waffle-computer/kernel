@@ -6,6 +6,7 @@ import { isDirty, loseDisk } from "./disk-state.ts"
 import { DiskHold, DiskState, FileState, Head, type Layout, LOAD_NAMES, LoadField, LoadState } from "./layout.ts"
 import { readRoot } from "./root.ts"
 import type { PageLoader } from "./shared-store.ts"
+import { sleep } from "./sleep.ts"
 
 /** Commit once programs have been quiet this long, as today. */
 const QUIET_MS = 40
@@ -68,9 +69,9 @@ class DiskLoop {
   private doubts = 0
   private losses = 0
   constructor(private readonly job: DiskJob) {
-    const { w, disk, sleep } = job
+    const { w, disk } = job
     this.calm = new Calm(w, disk)
-    this.sleep = sleep ?? ((wake, limitMs) => void Atomics.wait(w, Head.DISK_WAKE, wake, limitMs))
+    this.sleep = job.sleep ?? ((wake, limitMs) => sleep(w, Head.DISK_WAKE, wake, limitMs))
   }
 
   async turn(): Promise<void> {
@@ -209,8 +210,8 @@ export const loaderFor = (w: Int32Array, owner: number): PageLoader => ({
 })
 
 /** Worker `owner`'s side of `serveLoads`: note what is needed and stop this Worker until it is there. */
-export function askLoad(w: Int32Array, owner: number, ino: number, first: number, count: number): number {
-  return ask(w, owner, ino, first, count, (at) => void Atomics.wait(w, at, LoadState.ASKED))
+export function askLoad(w: Int32Array, owner: number, ino: number, first: number, count: number, wait = (at: number) => sleep(w, at, LoadState.ASKED)): number {
+  return ask(w, owner, ino, first, count, wait)
 }
 /** For the tests' main thread, which engines do not let wait. */
 export function askLoadSpinning(w: Int32Array, owner: number, ino: number, first: number, count: number): number {

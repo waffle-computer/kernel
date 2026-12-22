@@ -196,7 +196,13 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     if (result === GONE) throw LEAVE
     // One that is stopped runs its handlers when it goes on.
     if (calls.spent(seat.proc)) await rest(seat.proc)
-    const ran = await handlers(seat)
+    let ran = 0
+    // Others run between the end of `handlers` and here, and may have sent more. A thread that leaves would take that with it.
+    while (calls.deliverable(seat.proc)) {
+      const flags = await handlers(seat)
+      if (flags === 0) break
+      ran = join(ran, flags)
+    }
     return spec.settled ? spec.settled(result, repeats(Restart.SYS, ran), a, b) : result
   }
   function whole(seat: Seat<P>, spec: BlockingImport, a: number, b: number, c: number, d: number, e: number): number | Promise<number> {

@@ -3,6 +3,7 @@
 // undo log, so a Worker that dies or throws halfway leaves enough behind to undo its update.
 import { Head, type Layout, UNDO_PAIRS } from "../../files/src/shared/layout.ts"
 import { SharedLock } from "../../files/src/shared/lock.ts"
+import { sleep } from "../../files/src/shared/sleep.ts"
 import { settle } from "../../files/src/shared/undo.ts"
 import { Commands } from "../../late/commands.ts"
 import { modules } from "../modules.ts"
@@ -78,7 +79,7 @@ import { bufferOf } from "./memory.ts"
 import { ring } from "../../threads/lane/layout.ts"
 
 const LOW_BITS = 32
-const NAP_BYTES = 1024
+const BREATH_BYTES = 1024
 /** Block tags: 0 is free, then one per process, one per pipe, one per Worker that may still write. */
 const PIPE_TAG = MAX_PROCS + 1
 const QUARANTINE_TAG = PIPE_TAG + MAX_PIPES
@@ -236,11 +237,9 @@ export class Kernel {
   onLeaderEnd: ((slot: number) => void) | undefined
   /** Test hook, called after each noted store and at the lock's edges. */
   chaos: (() => void) | undefined
-  /** Longest sleep without a break, or 0 for sleeping until woken. */
-  napMs = 0
   /** Runs before a sleep while another Worker cannot get a Wasm memory. */
   onStarving: (() => void) | undefined
-  protected afterNap: ArrayBuffer | undefined
+  protected breath: ArrayBuffer | undefined
   /** Blocks a new pipe gets, a power of two. */
   readonly mutex: SharedLock
   /** What each process runs, for `/proc`. */
@@ -490,7 +489,7 @@ export class Kernel {
     const { words } = this
     Atomics.add(words, G.Starving, 1)
     this.wakeEveryone()
-    Atomics.wait(this.never, 0, 0, ms)
+    sleep(this.never, 0, 0, ms)
     Atomics.sub(words, G.Starving, 1)
   }
 
@@ -1975,13 +1974,9 @@ export class Kernel {
     return WOULD_BLOCK
   }
 
-  /**
-   * With `napMs` a long sleep is cut into naps with a small allocation after each, which gives the
-   * engine a moment to stop this Worker for a collection that others wait for.
-   */
-  /** A small allocation, where JavaScriptCore stops for a collection that waits for this Worker. */
+  /** For programs that compute. A small allocation, where JavaScriptCore stops for a collection that waits for this Worker. */
   breathe(): void {
-    this.afterNap = new ArrayBuffer(NAP_BYTES)
+    this.breath = new ArrayBuffer(BREATH_BYTES)
   }
 
   /** Counts every wake-up for this Worker. */
@@ -1996,20 +1991,11 @@ export class Kernel {
   helpStarving(): void {
     if (Atomics.load(this.words, G.Starving) > 0) this.onStarving?.()
   }
-  /** Stops this Worker until its wake word is no longer `seen`. */
-  sleep(seen: number, limitMs: number): void {
-    const { words, workerWakeAt, napMs } = this
+  /** Stops this Worker while its wake word is `seen`. It can end early, so look again. */
+  sleep(seen: number, limitMs = Infinity): void {
     this.helpStarving()
     const before = this.doing(Doing.Sleep)
-    if (napMs === 0) {
-      Atomics.wait(words, workerWakeAt, seen, limitMs)
-      return void this.doing(before)
-    }
-    const end = performance.now() + limitMs
-    for (let left = limitMs; left > 0; left = end - performance.now()) {
-      if (Atomics.wait(words, workerWakeAt, seen, Math.min(napMs, left)) !== "timed-out") break
-      this.breathe()
-    }
+    sleep(this.words, this.workerWakeAt, seen, limitMs)
     this.doing(before)
   }
 

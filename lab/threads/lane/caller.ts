@@ -3,6 +3,7 @@ import type { StringBlock } from "../../abi/calls.ts"
 import type { GuestImport } from "../../abi/imports.ts"
 import { LEAVE } from "../../abi/trap.ts"
 import { E2BIG, EFAULT, ENOSYS, type Guest, writeNs } from "../../abi/wire.ts"
+import { sleep } from "../../files/src/shared/sleep.ts"
 import { moveRequest } from "./exec-move.ts"
 import { L, type LaneBuffers, Reply, ring, Special, Turn, WINDOW_START } from "./layout.ts"
 import { fillRandom, now, wallTime } from "./realm.ts"
@@ -28,8 +29,6 @@ export interface CallerOptions {
   readonly spins?: number
 }
 const SPINS = 2000
-/** Longest sleep without a break. WebKit can hang for good when Workers sleep on and another makes an instance. */
-const NAP_MS = 50
 const IOVEC_BYTES = 8
 const SUBSCRIPTION_BYTES = 48
 const EVENT_BYTES = 32
@@ -119,7 +118,7 @@ export class Caller implements LaneCalls {
       pause()
     }
     Atomics.store(words, L.Asleep, 1)
-    while (Atomics.load(words, L.Turn) === Turn.Kernel) Atomics.wait(words, L.Turn, Turn.Kernel, NAP_MS)
+    while (Atomics.load(words, L.Turn) === Turn.Kernel) sleep(words, L.Turn, Turn.Kernel)
     Atomics.store(words, L.Asleep, 0)
   }
   /** Signal handlers make calls of their own, so what the waiting call had in the window is put aside. */

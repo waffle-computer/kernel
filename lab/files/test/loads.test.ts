@@ -5,17 +5,10 @@ import { Head, LoadField, LoadState } from "../src/shared/layout.ts"
 /** Answers what is asked, at the moment the asking Worker looks: there is no second Worker in this test. */
 function served(w: Int32Array, owner: number, ino: number): number {
   const state = Head.LOADS + owner * LoadField.WORDS + LoadField.STATE
-  const wait = Atomics.wait
-  Atomics.wait = ((...args: Parameters<typeof wait>) => {
+  return askLoad(w, owner, ino, 0, 1, () => {
     w[state + LoadField.ERRNO] = -w[state + LoadField.INODE]!
     Atomics.store(w, state, LoadState.DONE)
-    return args.length > 0 ? "ok" : "not-equal"
-  }) as typeof wait
-  try {
-    return askLoad(w, owner, ino, 0, 1)
-  } finally {
-    Atomics.wait = wait
-  }
+  })
 }
 
 test("a Worker that dies while it waits for pages leaves its number usable", () => {

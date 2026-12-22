@@ -1,5 +1,6 @@
 /** What a person would notice, timed in the page. The same code measures the prototype and main. */
 import type { Place } from "./cases.ts"
+import { ENV } from "./env.ts"
 import { PROMPT } from "./talk.ts"
 
 export interface KeyPlan {
@@ -94,4 +95,19 @@ export async function commands(place: Place, argv: readonly string[], line: stri
   }
   close()
   return times
+}
+
+const holding: Awaited<ReturnType<Place["open"]>>[] = []
+/** Opens so many connections, both ends in here, says `bytes` on each in both directions, and leaves them open. */
+export async function hold(place: Place, count: number, bytes: number): Promise<string> {
+  const program = await place.open(["/usr/bin/many", "hold", String(count), String(bytes)], ENV)
+  holding.push(program)
+  await program.talk.see(" connections: ", 60_000)
+  return (await program.talk.see("\r\n")).trim()
+}
+export async function release(): Promise<void> {
+  for (const { talk, ended } of holding.splice(0)) {
+    talk.type("\x04")
+    await ended
+  }
 }

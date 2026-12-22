@@ -1,6 +1,7 @@
 import { DirSink, Errno, Stat, Store } from "../store.ts"
 import { Head, Layout, MAX_WORKERS, PAGE } from "./layout.ts"
 import { SharedStore } from "./shared-store.ts"
+import { sleep } from "./sleep.ts"
 
 /** A program's lane: control words, then a ring of messages it posts and the owner applies in order. */
 const Lane = { POSTED: 0, APPLIED: 1, RESULT: 2, WAITING: 3, WORDS: 16 } as const
@@ -77,7 +78,7 @@ export class OwnerStore implements Store {
       const applied = Atomics.load(c, Lane.APPLIED)
       if (applied >= target) return
       Atomics.store(c, Lane.WAITING, 1)
-      if (Atomics.load(c, Lane.APPLIED) === applied) Atomics.wait(c, Lane.APPLIED, applied, 50)
+      if (Atomics.load(c, Lane.APPLIED) === applied) sleep(c, Lane.APPLIED, applied, 50)
       Atomics.store(c, Lane.WAITING, 0)
     }
   }
@@ -138,7 +139,7 @@ export function runOwner(memory: SharedArrayBuffer, at: Layout, lanes: readonly 
     if (spinMs > 0 && performance.now() < busyUntil) continue
     Atomics.store(b, Bell.ASLEEP, 1)
     // A post that came before ASLEEP was set rang no bell: look once more.
-    if (rings.every(({ control }) => Atomics.load(control, Lane.POSTED) === control[Lane.APPLIED])) Atomics.wait(b, Bell.RINGS, rung, 100)
+    if (rings.every(({ control }) => Atomics.load(control, Lane.POSTED) === control[Lane.APPLIED])) sleep(b, Bell.RINGS, rung, 100)
     Atomics.store(b, Bell.ASLEEP, 0)
   }
 }

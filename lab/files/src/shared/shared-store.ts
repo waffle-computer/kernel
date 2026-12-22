@@ -9,6 +9,7 @@ import {
 } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
 import { mountRow } from "./mounts.ts"
+import { sleep } from "./sleep.ts"
 import { closeSequences, settle, undoAll } from "./undo.ts"
 
 /** A reader met a half-made change: read again. Never an errno. */
@@ -2133,7 +2134,7 @@ export class SharedStore implements Store {
     for (;;) {
       const done = load(w, Head.SYNC_DONE)
       if (load(w, Head.DISK_GONE) !== 0 || done - ticket >= 0) return 0 - load(w, Head.SYNC_ERRNO)
-      Atomics.wait(w, Head.SYNC_DONE, done)
+      sleep(w, Head.SYNC_DONE, done)
     }
   }
 
