@@ -119,7 +119,7 @@ export class Terminals implements FileType {
     for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) {
       const row = rowOf(terminal)
       if (words[row + T.State]) continue
-      const block = kernel.allocate(1, MODULE_TAG + terminal)
+      const block = kernel.allocate(1, MODULE_TAG + terminal, master === Master.PAGE)
       if (block === NONE) return -Errno.NOSPC
       words.fill(0, row + 1, row + T.WORDS)
       words.set(defaultTermios(), row + T.Termios)
@@ -147,7 +147,7 @@ export class Terminals implements FileType {
   open(slot: number, terminal: number, flags: number, fdFlags: number, takes: boolean): number {
     const { kernel } = this
     if (!this.isOpen(terminal) || this.get(terminal, Y.Master) === Master.NOBODY || this.get(terminal, Y.Locked)) return -Errno.IO
-    const file = kernel.newFile(Kind.TERMINAL as number, terminal, flags)
+    const file = kernel.newFile(Kind.TERMINAL as number, terminal, flags, slot)
     const fd = file === NONE ? -Errno.MFILE : kernel.bind(slot, 0, file, fdFlags)
     if (fd < 0) {
       kernel.undoAll()
@@ -163,7 +163,7 @@ export class Terminals implements FileType {
     return this.kernel.update(() => {
       const terminal = this.create(Master.PROGRAM, 0, 0, this.kernel.proc(slot, P.Uid))
       if (terminal < 0) return terminal
-      const file = this.kernel.newFile(Kind.MASTER as number, terminal, flags)
+      const file = this.kernel.newFile(Kind.MASTER as number, terminal, flags, slot)
       const fd = file === NONE ? -Errno.MFILE : this.kernel.bind(slot, 0, file, fdFlags)
       if (fd < 0) this.kernel.undoAll()
       return fd

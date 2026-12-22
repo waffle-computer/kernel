@@ -237,7 +237,7 @@ export class CombinedCalls implements Calls<Task> {
     this.actFor(slot)
     // Working in a directory takes the right to search it, not to list it.
     return files.openFor(ino, path, OpenFlag.DIRECTORY | OpenFlag.PATH, 0, {
-      room: () => kernel.roomToWork(),
+      room: () => kernel.roomToWork(slot),
       attach: (found, handle) => (files.maySearch(found) ? kernel.attachCwd(slot, handle) : -EACCES),
       get row() { return kernel.openingRow },
     })

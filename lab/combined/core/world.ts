@@ -102,6 +102,8 @@ export function newTask(calls: CombinedCalls, { uid, gid }: User): Task {
   // The steps before may have moved or removed it.
   if (calls.enter(slot, ROOT_INO, "/open") !== 0 && calls.enter(slot, ROOT_INO, "/") !== 0) throw new Error("no directory to work in")
   kernel.setProc(slot, P.Uid, uid)
+  // It stands for a program, which gets no more than one.
+  kernel.setProc(slot, P.IsPage, 0)
   kernel.setProc(slot, P.Gid, gid)
   return new Task(slot, kernel.proc(slot, P.Pid))
 }
