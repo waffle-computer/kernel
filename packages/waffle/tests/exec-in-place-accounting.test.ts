@@ -2760,6 +2760,50 @@ const SHARED_MODULE = new WebAssembly.Module(SHARED_BYTES)
 declareModuleMemory(SHARED_MODULE, SHARED_BYTES)
 declareSharedMemoryModule(SHARED_MODULE, inspectSharedMemorySource(SHARED_BYTES)!)
 
+for (const [engine, refusal] of [
+  ["a RangeError", () => new RangeError("could not allocate memory")],
+  ["Firefox's plain string", () => "out of memory"],
+] as const) {
+  test(
+    `a threaded launch refused memory with ${engine} starts once the idle thread Workers are gone`,
+    async () => {
+      let memoryHeld = false
+      let evictions = 0
+      const h = createInPlaceBrokerHarness({
+        unbounded: true,
+        allocateGuestMemory: () => {
+          if (memoryHeld) throw refusal()
+          return new WebAssembly.Memory({ initial: 2, maximum: 512, shared: true })
+        },
+      })
+      const threads = {
+        evictAll: () => {
+          if (!memoryHeld) return undefined
+          evictions++
+          return Bun.sleep(1).then(() => {
+            memoryHeld = false
+          })
+        },
+        evictAndSettleSpare: () => undefined,
+        dispose() {},
+        settled: async () => {},
+      }
+      try {
+        await h.launchGen1()
+        h.workers.threads = threads as unknown as ThreadWorkerPool
+        memoryHeld = true
+        onLaterMacrotask(() => completeTerminatedWorkers(h.createdWorkers))
+        const { context } = h.admitGen1({ module: SHARED_MODULE })
+        await Promise.resolve().then(() => h.retryingLaunch(context))
+        expect(evictions).toBe(1)
+      } finally {
+        await h.dispose()
+      }
+    },
+    SUBPROCESS_TEST_MS,
+  )
+}
+
 test(
   "a threaded launch starts although ordinary launches keep refilling the spare it waits for",
   async () => {
