@@ -178,7 +178,8 @@ export const PIPELINE = "echo hello | cat | cat | wc -c"
 function steps(marks: { kind: Mark; at: number }[]) {
   const commands: number[][] = []
   let open: number[] | undefined
-  for (const { kind, at: time } of marks.toSorted((a, b) => a.at - b.at || a.kind - b.kind)) {
+  // In the order the shared counter gave them. Browser clocks are too coarse to sort by.
+  for (const { kind, at: time } of marks) {
     if (kind === Mark.ForkCalled) open = []
     if (!open) continue
     open[kind] = time
