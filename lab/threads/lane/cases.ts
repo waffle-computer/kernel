@@ -37,6 +37,11 @@ export const LANE_CASES: Cases = [
   // It waits for its child when the signal comes. The child is not told.
   [`${js(`os.run("echo $$ > /work/pid; while :; do :; done")`)} & while ! [ -s /work/pid ]; do :; done; kill $!; wait $!; echo $?; kill -9 $(cat /work/pid)`, "143\n"],
   [`for i in 1 2 3 4; do ${js(`os.write(os.run("echo same").out)`)} & done; wait`, "same\nsame\nsame\nsame\n"],
+  // Each ends only when it has seen all three.
+  [
+    `cd /work; rm -f here*; for i in 1 2 3; do ${js(`os.write("here\\n"); while (os.run("cat /work/here? | wc -c").out.trim() !== "15");`)} > here$i & done; wait; cat here?`,
+    "here\nhere\nhere\n",
+  ],
   // While it waits for a child, its timers go on.
   [
     js(`let ticks = 0; setInterval(() => ticks++, 1); const { pid, fd } = os.start("i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; echo late"); return (async () => {

@@ -235,7 +235,8 @@ export class System {
     }
     worker.onmessage = ({ data }: MessageEvent<FromLaneWorker>) => {
       if ("ready" in data) settle(true)
-      else if ("spent" in data) this.replaceRunner(data.spent)
+      else if ("wanted" in data) this.runners!.start(data.wanted, data.init)
+      else if ("spent" in data) this.runners!.end(data.spent)
       else if ("otherLocks" in data) settle(false)
       else if ("compiled" in data) this.share(data.compiled, number)
       else if ("shared" in data) this.shareMemory(data.shared, number)
@@ -266,10 +267,6 @@ export class System {
   }
   private send({ worker }: Remote, message: ToWorker): void {
     worker.postMessage(message)
-  }
-  private replaceRunner(spent: number): void {
-    this.runners!.replace(spent, this.remotes.get(LANES)?.worker)
-    this.kernel.wakeWorker(LANES)
   }
   private share(compiled: Compiled, from: number): void {
     if (this.compiled.some(({ id }) => id === compiled.id)) return
@@ -415,7 +412,7 @@ export class System {
   whereabouts(): string {
     const { w } = this.files
     const heads = ["LOCK", "DISK_WAKE", "DISK_IDLE", "SYNC_WANT", "SYNC_DONE", "COMMITS"] as const
-    return this.kernel.describe().concat(heads.map((name) => `${name} ${w[Head[name]]}`)).join("\n")
+    return this.kernel.describe().concat(heads.map((name) => `${name} ${w[Head[name]]}`), this.runners?.describe() ?? []).join("\n")
   }
   /** Give everything up. */
   async stop(): Promise<void> {

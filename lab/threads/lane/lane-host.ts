@@ -12,7 +12,8 @@ import { Doing, exited, NONE, P, signaled } from "../../combined/kernel/layout.t
 import { makePlace, type Program } from "../../combined/program.ts"
 import type { SystemImage } from "../../combined/system-image.ts"
 import type { Task } from "../../combined/task.ts"
-import { Bell, L, type LaneBuffers, Reply, Special, Turn } from "./layout.ts"
+import { Bell, L, type LaneBuffers, makeLane, Reply, Special, Turn } from "./layout.ts"
+import type { RunnerInit } from "./runner.ts"
 import { ALWAYS, Kind, type Part, SHAPES } from "./shapes.ts"
 
 /** Longest sleep without a break, and the one while a program is being compiled here. */
@@ -24,13 +25,7 @@ const SPINS = 2000
 const NOT_FOUND = 127
 const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?? (() => {})
 
-/** From the page: a Worker that waits for a program. */
-export interface RunnerSetup {
-  readonly number: number
-  readonly lane: LaneBuffers
-  readonly port: MessagePort
-}
-/** To that Worker, once. */
+/** To the Worker of a program, once. */
 export interface RunnerStart {
   readonly name: string
   readonly module: WebAssembly.Module
@@ -38,8 +33,12 @@ export interface RunnerStart {
   readonly environ: StringBlock
 }
 export interface LaneOptions extends HostOptions {
+  /** The page is to start a Worker for a program that comes later. */
+  readonly onWanted: (runner: number, init: RunnerInit) => void
   /** This runner is used up, and its Worker may be ended at once: it never had anything of others. */
   readonly onSpent: (runner: number) => void
+  /** How many Workers wait for a program. */
+  readonly spare: number
   /** How long to look for the next call before going to sleep, in tries. */
   readonly spins?: number
 }
@@ -56,6 +55,8 @@ class Runner {
   readonly wide: BigInt64Array
   /** A call is being answered, so it is not the program's turn whatever the lane says. */
   busy = false
+  /** Its program has made a call, so the message that starts it has arrived. */
+  began = false
   /** Its wait is over, and its call has neither been answered nor begun to wait again. */
   moving = false
   /** Who waits for the program's signal handlers, the innermost last. */
@@ -64,9 +65,16 @@ class Runner {
   /** The wake word of its process, as the program last heard of it. */
   heard = 0
   served: readonly (Served | undefined)[] = []
-  constructor(readonly setup: RunnerSetup) {
-    this.words = new Int32Array(setup.lane.control)
-    this.wide = new BigInt64Array(setup.lane.control)
+  constructor(readonly number: number, readonly lane: LaneBuffers, private readonly port: MessagePort) {
+    this.words = new Int32Array(lane.control)
+    this.wide = new BigInt64Array(lane.control)
+  }
+  /** Its message is on the way, for which this Worker has to take turns of its event loop. */
+  get isStarting(): boolean {
+    return this.task !== undefined && !this.began
+  }
+  start(start: RunnerStart): void {
+    this.port.postMessage(start)
   }
   get asks(): boolean {
     return !this.busy && this.task !== undefined && Atomics.load(this.words, L.Turn) === Turn.Kernel
@@ -82,6 +90,7 @@ export class LaneHost extends Host {
   protected readonly entrance = undefined
   private readonly bell: Int32Array
   private readonly runners: Runner[] = []
+  private nextRunner = 0
   /** Processes that wait for a runner or for their program. */
   private readonly starting: Task[] = []
   private readonly waiting = new Map<number, Waiter>()
@@ -108,14 +117,25 @@ export class LaneHost extends Host {
       else this.isOwnWake = true
     }
   }
-  /** The page has started another Worker for a program. */
-  add(setup: RunnerSetup): void {
-    this.runners.push(new Runner(setup))
+  /**
+   * Has Workers ready for the next programs. The channel to each is made here, and this end never moves: Firefox loses
+   * messages of a port that came from elsewhere, when the object it had there is cleaned up.
+   */
+  private keepSpare(): void {
+    const { spins, spare, onWanted } = this.own
+    for (let missing = spare - this.runners.filter(({ task }) => !task).length; missing > 0; missing--) {
+      const { port1, port2 } = new MessageChannel()
+      const lane = makeLane(this.bell.buffer as SharedArrayBuffer)
+      const number = this.nextRunner++
+      this.runners.push(new Runner(number, lane, port1))
+      onWanted(number, { lane, port: port2, spins })
+    }
   }
 
   // The loop
 
   async open(): Promise<never> {
+    this.keepSpare()
     for (;;) {
       const rings = Atomics.load(this.bell, Bell.Rings)
       if (await this.work()) {
@@ -158,7 +178,7 @@ export class LaneHost extends Host {
   private sleep(rings: number): void {
     const { bell, kernel } = this
     const loading = this.waiting.size + this.starting.length > 0 && Array.from(this.programs.values()).some(({ loading, module, failed }) => loading && !module && !failed)
-    let limit = loading ? LOADING_NAP_MS : NAP_MS
+    let limit = loading || this.runners.some(({ isStarting }) => isStarting) ? LOADING_NAP_MS : NAP_MS
     for (const { p } of this.waiting.values()) limit = Math.min(limit, p.deadline - performance.now())
     kernel.helpStarving()
     const before = kernel.doing(Doing.Sleep)
@@ -209,6 +229,7 @@ export class LaneHost extends Host {
     const { words, wide } = runner
     const index = words[L.Import]!
     runner.busy = true
+    runner.began = true
     if (index === Special.Handled) return this.handled(runner, words[L.Args]!)
     if (index === Special.Ended) return this.ended(runner)
     const served = runner.served[index]
@@ -223,8 +244,8 @@ export class LaneHost extends Host {
       this.leave(runner, error)
     }
   }
-  private trace({ setup, task }: Runner, name: string, args: readonly (number | bigint)[], result: Answer): void {
-    const texts = args.flatMap((at) => (typeof at === "number" && at >= 8 && at < 4096 ? [new TextDecoder().decode(new Uint8Array(setup.lane.window).slice(at, at + 24)).replace(/[^ -~]+/g, ".")] : []))
+  private trace({ lane, task }: Runner, name: string, args: readonly (number | bigint)[], result: Answer): void {
+    const texts = args.flatMap((at) => (typeof at === "number" && at >= 8 && at < 4096 ? [new TextDecoder().decode(new Uint8Array(lane.window).slice(at, at + 24)).replace(/[^ -~]+/g, ".")] : []))
     console.log(`${task?.pid} ${name}(${args.join(", ")}) = ${typeof result === "number" ? result : "waits"} ${texts.join(" ")}`)
   }
   private reply(runner: Runner, reply: Reply, result: number): void {
@@ -258,7 +279,7 @@ export class LaneHost extends Host {
     this.waiting.delete(p.slot)
     this.reply(runner, Reply.Gone, 0)
     this.runners.splice(this.runners.indexOf(runner), 1)
-    this.own.onSpent(runner.setup.number)
+    this.own.onSpent(runner.number)
     if (p.over !== undefined) this.finish(p)
     else this.goOn(p)
   }
@@ -349,9 +370,8 @@ export class LaneHost extends Host {
   private assign(runner: Runner, p: Task, program: Program): void {
     const wanted = program.wanted.concat(ALWAYS)
     const { seat, guest, imports } = makePlace({ wanted }, this.calls, this.five, this.placement)
-    const { port, lane } = runner.setup
     p.next = undefined
-    guest.bind({ buffer: lane.window } as unknown as WebAssembly.Memory)
+    guest.bind({ buffer: runner.lane.window } as unknown as WebAssembly.Memory)
     seat.proc = p
     p.hears = true
     seat.dispatch = () => this.dispatch(runner, p)
@@ -362,7 +382,8 @@ export class LaneHost extends Host {
     })
     this.attend(runner)
     const start: RunnerStart = { name: program.name, module: program.module!, argv: p.argv, environ: p.environ }
-    port.postMessage(start)
+    runner.start(start)
+    this.keepSpare()
   }
   protected await(p: Task, program: Program, bytes: () => Uint8Array): number {
     program.waiting.push(p.slot)
