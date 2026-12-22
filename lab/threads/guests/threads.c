@@ -430,6 +430,48 @@ static int fork_exec(void) {
   return 0;
 }
 
+// Signals find the threads of a program, also of one that another program's second thread has started.
+static atomic_int in_first, in_second;
+static pthread_t first_thread;
+static void notes_thread(int signal) { atomic_fetch_add(pthread_equal(pthread_self(), first_thread) ? &in_first : &in_second, 1); }
+static void *rests(void *argument) {
+  atomic_fetch_add(&ready, 1);
+  while (!atomic_load(&stop)) rest(1);
+  for (;;) pause();
+}
+static int numbers(void) {
+  void *result;
+  first_thread = pthread_self();
+  atomic_store(&ready, 0);
+  sigaction(SIGUSR1, &(struct sigaction){.sa_handler = notes_thread}, NULL);
+  pthread_t second = begin(rests, NULL);
+  await(1);
+  int errors = pthread_kill(first_thread, SIGUSR1) + pthread_kill(second, SIGUSR1);
+  while (atomic_load(&in_first) + atomic_load(&in_second) < 2 && !errors) rest(1);
+  printf("errors %d, first %d, second %d, ", errors, atomic_load(&in_first), atomic_load(&in_second));
+  atomic_store(&stop, 1);
+  pthread_cancel(second);
+  pthread_join(second, &result);
+  puts(result == PTHREAD_CANCELED ? "cancelled" : "not cancelled");
+  fflush(stdout);
+  return 0;
+}
+static void *starts_numbers(void *argument) {
+  for (int is_other = 0; is_other < 2; is_other++) {
+    pid_t child = fork();
+    if (child == 0) {
+      if (is_other) execlp("threads", "threads", "numbers", NULL);
+      _exit(numbers());
+    }
+    waitpid(child, NULL, 0);
+  }
+  return NULL;
+}
+static int numbers_of_child(void) {
+  pthread_join(begin(starts_numbers, NULL), NULL);
+  return 0;
+}
+
 static void *spins(void *argument) {
   double from = cpu_time(__WASI_CLOCKID_THREAD_CPUTIME_ID);
   while (cpu_time(__WASI_CLOCKID_THREAD_CPUTIME_ID) - from < SPIN_MS) {}
@@ -1123,7 +1165,7 @@ static const struct {
   {"join", join}, {"mutex", mutex}, {"late", late}, {"leave", leave}, {"leave-first", leave_first}, {"replace", replace},
   {"first-leaves", first_leaves}, {"wait-for-kill", wait_for_kill}, {"process-signal", process_signal}, {"pending-signal", pending_signal},
   {"thread-signal", thread_signal}, {"signal-in-wait", signal_in_wait}, {"fork-exec", fork_exec}, {"fork-twice", fork_twice}, {"fork-together", fork_together}, {"masked-poll", masked_poll}, {"cpu", cpu}, {"limit", limit}, {"grow", grow}, {"stopped", stopped}, {"seeks", seeks}, {"closes", closes}, {"closes-socket", closes_socket}, {"others", others},
-  {"waits-closed", waits_closed}, {"writes-closed", writes_closed}, {"waits-handled", waits_handled}, {"moves-cut", moves_cut}, {"notes", notes},
+  {"waits-closed", waits_closed}, {"writes-closed", writes_closed}, {"waits-handled", waits_handled}, {"moves-cut", moves_cut}, {"notes", notes}, {"numbers", numbers}, {"numbers-of-child", numbers_of_child},
 };
 int main(int argc, char **argv) {
   const char *name = argc > 1 ? argv[1] : "";
