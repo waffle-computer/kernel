@@ -7,6 +7,7 @@ import { build } from "vite"
 import { gpuPayloadLayout } from "../browser/display/generated/graphics-layout.js"
 import { ENODEV, ENOTSUP } from "../core/control/errno.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
+import { waitForPageCondition } from "../testing/page-wait.js"
 import { waffle } from "../vite.js"
 import type { DeviceFilesConsumer } from "./fixtures/device-files-page.js"
 import { hardwareGuest, playbackGuest } from "./fixtures/hardware-guest.js"
@@ -230,15 +231,16 @@ async function loadsItsOwn(page: Page, server: DeviceFileServer, engine: string)
 async function openGpu(page: Page): Promise<{ errno: number; charged: number }> {
   const before = await call(page, "charges", gpuPayloadLayout.byteLength)
   await call(page, "start", "gpu", "gpu")
-  const opened = await page.waitForFunction(
+  await waitForPageCondition(
+    page,
     ([length, before]) => {
       const { deviceFiles } = globalThis as unknown as { deviceFiles: DeviceFilesConsumer }
-      return deviceFiles.charges(length) - before
+      return deviceFiles.charges(length) > before
     },
     [gpuPayloadLayout.byteLength, before] as const,
     { timeout: HANG_CAP_MS },
   )
-  const charged = (await opened.jsonValue()) as number
+  const charged = (await call(page, "charges", gpuPayloadLayout.byteLength)) - before
   const { exit, stdout } = await call(page, "finish", false)
   assert.deepEqual(exit, EXITED)
   assert.equal(charged, 1, "the GPU arena must be charged to the page")
