@@ -3,10 +3,12 @@ import {
   BOOT_CLOCK_CHILD,
   BOOT_CLOCK_PARENT,
   BOOT_CLOCK_PROBE,
+  BOOT_CLOCK_START,
   BOOT_CLOCK_THREADS,
   BOOT_CLOCK_TIMERS,
   ProbeLayout,
   RelayLayout,
+  StartLayout,
   ThreadLayout,
   TIMER_OFFSET_NS,
   TimerLayout,
@@ -287,6 +289,17 @@ const THREADS_WAT = `(module ${IMPORTS}
     (call $now (i32.const ${THREADS_OUT + ThreadLayout.THREAD_AFTER_MAIN}))
     (call $set (i32.const ${THREAD_DONE}))))`
 
+const START_OUT = 512
+// The memory is imported because WASI has no memory to write to while an exporter instantiates.
+const START_WAT = `(module ${IMPORTS}
+  (import "env" "memory" (memory 1 1 shared))
+  ${HELPERS}
+  (func $start (call $now (i32.const ${START_OUT + StartLayout.START_SECTION})))
+  (start $start)
+  (func (export "_start")
+    (call $now (i32.const ${START_OUT + StartLayout.ENTRY}))
+    (call $writeAll (i32.const 1) (i32.const ${START_OUT}) (i32.const ${StartLayout.BYTES}))))`
+
 /** The guests by install path, compiled once. */
 export async function compileBootClockGuests(): Promise<Map<string, Uint8Array<ArrayBuffer>>> {
   const compiler = await wabt()
@@ -296,6 +309,7 @@ export async function compileBootClockGuests(): Promise<Map<string, Uint8Array<A
     [BOOT_CLOCK_CHILD, CHILD_WAT],
     [BOOT_CLOCK_TIMERS, TIMERS_WAT],
     [BOOT_CLOCK_THREADS, THREADS_WAT],
+    [BOOT_CLOCK_START, START_WAT],
   ]
   return new Map(
     sources.map(([path, wat]) => {

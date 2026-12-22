@@ -32,7 +32,7 @@ import { bytes, declareSharedMemoryPlatform, SharedMemoryLedger } from "../memor
 import { collectGarbage } from "./collect-garbage.ts"
 import { InProcessOwnerWorker, pipeFreeOwnerHost } from "./owner-page-helpers.js"
 import { testReservations } from "./fixtures/shared-memory-platform.js"
-import { FakeLocks, PAGE_CLIENT } from "./fixtures/fake-locks.js"
+import { FakeLocks, PAGE_CLIENT } from "../../../tools/waffle-sim/origin/locks.ts"
 import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import { memoryDisks } from "../testing/memory-disks.js"
 import {
@@ -149,9 +149,7 @@ test("a host write that runs out of space keeps the previous bytes", async () =>
   expect(failed).toBeInstanceOf(VfsErrnoError)
   expect(await fs.readFile("/file")).toEqual(previous)
   // The failed write left no private staging file behind.
-  const leftovers = (await fs.listFiles("/")).filter(
-    (path) => !/^\/(dev|proc|usr\/share\/zoneinfo)\//u.test(path),
-  )
+  const leftovers = (await fs.listFiles("/")).filter((path) => !/^\/(dev|proc)\//u.test(path))
   expect(leftovers).toEqual(["/file"])
   expect(await fs.writeFile("/empty", new Uint8Array())).toBeUndefined()
   expect(await fs.readFile("/empty")).toEqual(new Uint8Array())
@@ -1893,8 +1891,8 @@ const { kernelWorkerClass, useKernelWorkerLocation } = await import(fixtureModul
 useKernelWorkerLocation();
 const fixtures = "file://" + fixtureModule;
 const { attachOpfsIoWorkerPort } = await import(new URL("../../vfs/diskfs/opfs-io-worker.ts", fixtures).href);
-const { FakeOpfsDirectory } = await import(new URL("./fake-opfs.ts", fixtures).href);
-const { FakeLocks } = await import(new URL("./fake-locks.ts", fixtures).href);
+const { FakeOpfsDirectory } = await import(new URL("../../../../tools/waffle-sim/origin/opfs.ts", fixtures).href);
+const { FakeLocks } = await import(new URL("../../../../tools/waffle-sim/origin/locks.ts", fixtures).href);
 const opfsRoot = new FakeOpfsDirectory();
 const locks = new FakeLocks();
 Object.defineProperty(globalThis, "navigator", {

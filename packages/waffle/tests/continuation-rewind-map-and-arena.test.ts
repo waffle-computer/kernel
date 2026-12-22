@@ -19,7 +19,7 @@ import {
   MapProfile,
   type RewindMap,
 } from "../interrupt/rewind-map.js"
-import { loadWafflify } from "../interrupt/wafflify.js"
+import { loadWafflify } from "../interrupt/wafflify-prepare.js"
 import { WasmImportKind, WasmSection, WasmValType } from "../memory/wasm-format.js"
 import { PAGE_BYTES, WASM32_MAX_PAGES } from "../memory/wasm-pages.js"
 import { ExecutableFormatError } from "../proc/start-failure.js"

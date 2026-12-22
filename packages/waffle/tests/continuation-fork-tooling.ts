@@ -23,7 +23,7 @@ import { PAGE_BYTES } from "../memory/wasm-pages.ts"
 import { transcriptGuests } from "./continuation-transcripts.js"
 import { buildRawProbes, ordinaryStart } from "./continuation-fork-probes.ts"
 import { buildRunnerProbes } from "./continuation-fork-runners.ts"
-import { loadWafflify, type WafflifyResult } from "../interrupt/wafflify.ts"
+import { loadWafflify, type WafflifyResult } from "../interrupt/wafflify-prepare.ts"
 import {
   assetName,
   CONTINUATION_GUEST,

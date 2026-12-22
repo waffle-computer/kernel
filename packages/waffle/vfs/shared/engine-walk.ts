@@ -21,6 +21,8 @@ import {
   type MountNode,
   type ResolvePolicy,
   type UnifiedResolveResult,
+  type WalkPosition,
+  type WalkStop,
 } from "../engine-helpers.js"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
 import { ACCESS_EXEC, checkInodeAccess } from "../permissions.js"
@@ -35,13 +37,18 @@ import {
 import { useWalkedInode } from "../walk-retry.js"
 import type { MutationWatchEvent } from "../watch.js"
 import {
+  serveMissingZoneinfo,
+  servedZoneinfoParent,
+  type ZoneinfoFallbackBridge,
+} from "./zoneinfo-fallback.js"
+import {
   VIRTUAL_ETC_NAME_BYTES,
   VIRTUAL_ETC_PATH,
   isEtcComponent,
   isLocaltimeComponent,
   isVirtualEtcParentRecord,
   isVirtualLocaltimeRecord,
-  matchMissingEtcLocaltimeQueue,
+  matchMissingEtcLocaltime,
   virtualEtcParentRecord,
   type VirtualLocaltimeView,
 } from "./virtual-localtime.js"
@@ -51,7 +58,8 @@ export interface VirtualLocaltimeEngineBridge {
   readonly rootMount: MountNode | undefined
   readonly view: VirtualLocaltimeView
   resolveExisting(rawPath: Uint8Array, policy: ResolvePolicy): Promise<ExistingTarget>
-  unconfinedRootPolicy(root: MountNode, followFinal: boolean): ResolvePolicy
+  /** Resolves an absolute path without either virtual lookup, so it is safe inside a walk. */
+  resolvePhysical(rawPath: Uint8Array): Promise<ExistingTarget>
 }
 
 /** True iff `(mount, ino)` is the active root's live physical `/etc` directory. */
@@ -76,10 +84,7 @@ export async function isPhysicalEtcDirectory(
   }
   if (etcEntry.inode.kind !== NodeKinds.SYMLINK) return false
   try {
-    const resolved = await bridge.resolveExisting(encodeBytePath(VIRTUAL_ETC_PATH), {
-      ...bridge.unconfinedRootPolicy(root, true),
-      disableVirtualLocaltime: true,
-    })
+    const resolved = await bridge.resolvePhysical(encodeBytePath(VIRTUAL_ETC_PATH))
     return (
       resolved.inode.kind === NodeKinds.DIRECTORY &&
       resolved.mount.id === mount.id &&
@@ -111,7 +116,7 @@ async function tryResolveMissingVirtualLocaltime(
   curMount: MountNode,
   curRecord: InodeRecord,
   comp: Uint8Array,
-  queue: Uint8Array[],
+  rest: Uint8Array[],
   policy: ResolvePolicy,
 ): Promise<LookupResult | undefined> {
   if (policy.disableVirtualLocaltime) return undefined
@@ -136,10 +141,10 @@ async function tryResolveMissingVirtualLocaltime(
   ) {
     return undefined
   }
-  const localtimeIdx = matchMissingEtcLocaltimeQueue(queue)
+  const localtimeIdx = matchMissingEtcLocaltime(rest)
   if (localtimeIdx < 0) return undefined
   const result = virtualLocaltimeLookupResult(bridge, curMount, creatingDirs)
-  queue.splice(0, localtimeIdx + 1)
+  rest.length = localtimeIdx
   return result
 }
 
@@ -200,10 +205,11 @@ const MissingOutcomeKind = {
 /** Engine hooks required by the canonical pathname walker. */
 export interface EngineWalkHost {
   readonly virtualLocaltimeBridge: VirtualLocaltimeEngineBridge
+  readonly zoneinfoBridge: ZoneinfoFallbackBridge
   emitMutationAndInvalidate(event: MutationWatchEvent): Promise<void>
 }
 
-/** Single-attempt canonical pathname walk across mounts and virtual `/etc/localtime`. */
+/** Single-attempt canonical pathname walk across mounts and the virtual time zone entries. */
 export async function resolveUnifiedOnceOp(
   host: EngineWalkHost,
   rawPath: Uint8Array,
@@ -223,40 +229,54 @@ export async function resolveUnifiedOnceOp(
   const curEntryVersion = startVirtualEtc
     ? "virtual:etc:parent"
     : await computeEntryVersionForDir(curMount, curInode, policy.caller)
-  return walkComponents(
-    host,
-    curMount,
-    curInode,
-    curRecord,
-    curEntryVersion,
-    Array.from(parsed.components),
-    parsed.trailingSlash,
-    policy,
-  )
+  const start: WalkPosition = {
+    mount: curMount,
+    dir: curInode,
+    rest: parsed.components.toReversed(),
+    trailingSlash: parsed.trailingSlash,
+    symlinksFollowed: 0,
+    viaVirtualLocaltime: false,
+  }
+  return walkComponents(host, start, curRecord, curEntryVersion, policy)
+}
+
+/**
+ * Goes on from where a walk ended, with the missing name first. It uses `stop` up, so a walk that
+ * has to start over starts from its path. A `dir` that has gone since is a reason to.
+ */
+export async function continueUnifiedOnceOp(
+  host: EngineWalkHost,
+  stop: WalkStop,
+  policy: ResolvePolicy,
+): Promise<UnifiedResolveResult> {
+  const { mount, dir, name, rest } = stop
+  rest.push(name)
+  const record = await useWalkedInode(mount.driver.getattr(policy.caller, dir))
+  const entryVersion = await computeEntryVersionForDir(mount, dir, policy.caller)
+  return walkComponents(host, stop, record, entryVersion, policy)
 }
 
 async function walkComponents(
   host: EngineWalkHost,
-  startMount: MountNode,
-  startInode: InodeId,
+  start: WalkPosition,
   startRecord: InodeRecord,
   startEntryVersion: string,
-  queue: Uint8Array[],
-  trailingSlash: boolean,
   policy: ResolvePolicy,
 ): Promise<UnifiedResolveResult> {
-  let curMount = startMount
-  let curInode = startInode
+  const { rest } = start
+  let curMount = start.mount
+  let curInode = start.dir
   let curRecord = startRecord
   let curEntryVersion = startEntryVersion
-  let requireFinalDir = trailingSlash
-  let symlinksFollowed = 0
+  let requireFinalDir = start.trailingSlash
+  let symlinksFollowed = start.symlinksFollowed
+  let viaVirtualLocaltime = start.viaVirtualLocaltime
   let linkChainTag = ""
   let virtualDepth = 0
   let missing: Extract<UnifiedResolveResult, { kind: "missing" }> | undefined
 
-  while (queue.length > 0) {
-    const comp = queue.shift()!
+  while (rest.length > 0) {
+    const comp = rest.pop()!
     if (virtualDepth > 0) {
       virtualDepth = walkVirtualDirectory(comp, virtualDepth)
       continue
@@ -267,7 +287,7 @@ async function walkComponents(
     checkInodeAccess(policy.caller, curRecord, ACCESS_EXEC, curMount.flags)
     if (isDot(comp)) continue
     if (isDotDot(comp)) {
-      const climbed = await stepWalkDotDot(curMount, curRecord, policy)
+      const climbed = await stepWalkDotDot(host, curMount, curRecord, policy)
       curMount = climbed.mount
       curInode = climbed.inode
       curRecord = climbed.record
@@ -285,19 +305,34 @@ async function walkComponents(
         curMount,
         curRecord,
         comp,
-        queue,
+        rest,
         policy,
       ))
-    const isFinalStep = queue.length === 0
+    const served = found
+      ? undefined
+      : await serveMissingZoneinfo(host.zoneinfoBridge, curMount, curInode, comp, rest, policy)
+    if (served) {
+      curMount = served.mount
+      curInode = served.inode.ino
+      curRecord = served.inode
+      curEntryVersion = served.entryVersion
+      continue
+    }
+    const isFinalStep = rest.length === 0
     if (!found) {
       const outcome = await handleMissingWalkComponent(
         host,
-        curMount,
+        {
+          mount: curMount,
+          dir: curInode,
+          name: comp,
+          rest,
+          trailingSlash: requireFinalDir,
+          symlinksFollowed,
+          viaVirtualLocaltime,
+        },
         curRecord,
-        comp,
-        isFinalStep,
         linkChainTag,
-        requireFinalDir,
         policy,
       )
       if (outcome.kind === MissingOutcomeKind.RESULT) return outcome.result
@@ -320,6 +355,7 @@ async function walkComponents(
       if (symlinksFollowed > SYMLOOP_MAX) {
         throw new VfsErrnoError(Errno.ELOOP, "Too many levels of symbolic links")
       }
+      if (isVirtualLocaltimeRecord(found.inode)) viaVirtualLocaltime = true
       linkChainTag += `>${found.entryVersion}`
       const stepped = await followSymlinkStep(
         host,
@@ -327,7 +363,7 @@ async function walkComponents(
         curInode,
         found.inode,
         isFinalStep,
-        queue,
+        rest,
         policy,
       )
       curMount = stepped.mount
@@ -373,12 +409,9 @@ async function walkComponents(
 
 async function handleMissingWalkComponent(
   host: EngineWalkHost,
-  curMount: MountNode,
+  stop: WalkStop,
   curRecord: InodeRecord,
-  comp: Uint8Array,
-  isFinalStep: boolean,
   linkChainTag: string,
-  requireFinalDir: boolean,
   policy: ResolvePolicy,
 ): Promise<
   | { readonly kind: typeof MissingOutcomeKind.RESULT; readonly result: UnifiedResolveResult }
@@ -392,6 +425,7 @@ async function handleMissingWalkComponent(
       readonly entryVersion: string
     }
 > {
+  const { mount: curMount, name: comp, trailingSlash } = stop
   if (policy.dryRunCreateDirs) {
     assertDirectoryCreatable(policy.caller, curRecord, comp, curMount.flags)
     return {
@@ -402,7 +436,7 @@ async function handleMissingWalkComponent(
         parent: curRecord,
         leaf: comp,
         linkChainTag,
-        trailingSlash: requireFinalDir,
+        trailingSlash,
       },
     }
   }
@@ -423,7 +457,8 @@ async function handleMissingWalkComponent(
       entryVersion: created.entryVersion,
     }
   }
-  if (isFinalStep && policy.allowMissingLeaf) {
+  policy.onMissing?.(stop)
+  if (stop.rest.length === 0 && policy.allowMissingLeaf) {
     validateEntryName(comp)
     return {
       kind: MissingOutcomeKind.RESULT,
@@ -433,7 +468,7 @@ async function handleMissingWalkComponent(
         parent: curRecord,
         leaf: comp,
         linkChainTag,
-        trailingSlash: requireFinalDir,
+        trailingSlash,
       },
     }
   }
@@ -446,7 +481,7 @@ async function followSymlinkStep(
   curDir: InodeId,
   symlinkInode: InodeRecord,
   isLast: boolean,
-  queue: Uint8Array[],
+  rest: Uint8Array[],
   policy: ResolvePolicy,
 ): Promise<{
   readonly mount: MountNode
@@ -466,7 +501,7 @@ async function followSymlinkStep(
     policy.rootMount,
     policy.rootDir,
     policy.absoluteSymlinks,
-    queue,
+    rest,
   )
   const record = await nextMount.driver.getattr(policy.caller, nextInode)
   const entryVersion = await computeEntryVersionForDir(nextMount, nextInode, policy.caller)
@@ -479,9 +514,24 @@ async function followSymlinkStep(
   }
 }
 
-async function stepWalkDotDot(curMount: MountNode, curRecord: InodeRecord, policy: ResolvePolicy) {
+async function stepWalkDotDot(
+  host: EngineWalkHost,
+  curMount: MountNode,
+  curRecord: InodeRecord,
+  policy: ResolvePolicy,
+) {
   if (isVirtualEtcParentRecord(curRecord)) {
     throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
+  }
+  const share = await servedZoneinfoParent(host.zoneinfoBridge, curMount, curRecord.ino, policy)
+  if (share) {
+    policy.onMountVisit?.(share.mount.driver.kind)
+    return {
+      mount: share.mount,
+      inode: share.inode.ino,
+      record: share.inode,
+      entryVersion: share.entryVersion,
+    }
   }
   const climbed = await stepMountDotDot(
     curMount,

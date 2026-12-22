@@ -8,6 +8,7 @@ import {
   type StagePreopenSpec,
   type StageVfsEntry,
 } from "../kernel/process-table.js"
+import { sinceBootNs } from "../../core/control/boot-clock.js"
 import { forkExitModeFromWire, ForkExitMode } from "../kernel/fork-exit-mode.js"
 import { unpackTaskBinding, type TaskBinding } from "../kernel/task-binding.js"
 import {
@@ -811,6 +812,8 @@ async function serveAuthorityFrame(
     }
     case AuthorityOpcode.STAGE_CONTEXT:
       return serveStageContextFrame(serve, frame, replyPayload, stages)
+    case AuthorityOpcode.READ_BOOT_CLOCK:
+      return { res: sinceBootNs(), replyBytes: 0 }
     case AuthorityOpcode.STAGED_READY:
       return () => writeReadyStages(stages, replyPayload)
     case AuthorityOpcode.COLLECT_STAGED: {

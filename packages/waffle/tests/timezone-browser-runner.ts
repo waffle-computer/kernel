@@ -62,6 +62,7 @@ await runIsolatedPages({
     "/preview1-worker.js": "../browser/preview1-worker.ts",
     "/notification-worker.js": "../browser/notification-worker.ts",
     "/process-owner-worker.js": "../browser/process-owner-worker.ts",
+    "/opfs-io-worker.js": "../browser/opfs-io-worker.ts",
   },
   route(path, headers) {
     const match = /^\/split\/([^/]+)\/(.+)$/.exec(path)
@@ -106,6 +107,8 @@ await runIsolatedPages({
   },
   names: process.argv.length > 2 ? process.argv.slice(2) : Object.keys(engines),
   parallelEngines: true,
+  // An ephemeral WebKit context has no OPFS.
+  persistentEngines: ["webkit"],
   async evaluate(page, context) {
     const engine = context.engine
     const report = await page.evaluate(async (engineName) => {

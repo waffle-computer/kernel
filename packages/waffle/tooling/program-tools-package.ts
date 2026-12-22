@@ -149,21 +149,32 @@ async function bundleWasiCommand(root: string, source: string): Promise<void> {
   await Bun.write(output, entry)
 }
 
-/** The source tree retains the producer stamp. Node also needs its own relative module URL. */
+/** Both builds of `crates/wafflify-wasm` and what covers them. The source tree retains the producer
+ * stamp. Node also needs its own relative module URLs. */
 export const WAFFLIFY_ASSETS = {
-  module: "wafflify.wasm",
-  checksum: "wafflify.sha256",
+  /** Synthesizes rewind companions. The only build the runtime names, so the only one in a page. */
+  companion: "wafflify.wasm",
+  /** Also prepares programs, for `loadWafflifyPreparation` and this repository's tests. */
+  prepare: "wafflify-prepare.wasm",
+  checksums: "wafflify.sha256",
   inputHash: "wafflify.input-hash",
 } as const
 
+const WAFFLIFY_MODULES = [WAFFLIFY_ASSETS.companion, WAFFLIFY_ASSETS.prepare] as const
+
+/** One `sha256sum` line per build, so neither can be replaced or left out alone. */
+export function wafflifyChecksums(root: string): string {
+  return WAFFLIFY_MODULES.map((module) => {
+    const bytes = readFileSync(join(root, "interrupt", module))
+    return `${createHash("sha256").update(bytes).digest("hex")}  ${module}\n`
+  }).join("")
+}
+
 /** A prepared archive has no Rust workspace and never launches a compiler. */
 export function verifyWafflify(root: string): void {
-  const digest = createHash("sha256")
-    .update(readFileSync(join(root, "interrupt", WAFFLIFY_ASSETS.module)))
-    .digest("hex")
   assert.equal(
-    readFileSync(join(root, "interrupt", WAFFLIFY_ASSETS.checksum), "utf8"),
-    digest,
+    readFileSync(join(root, "interrupt", WAFFLIFY_ASSETS.checksums), "utf8"),
+    wafflifyChecksums(root),
     "Wafflify artifact checksum mismatch",
   )
 }

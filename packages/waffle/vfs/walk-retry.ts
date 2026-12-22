@@ -38,6 +38,16 @@ export async function retryVanishedInode<T>(attempt: () => Promise<T>): Promise<
   }
 }
 
+/** For one path resolution: the first call makes `retryVanishedInode` walk again, later ones do nothing. */
+export function restartWalkOnce(): () => void {
+  let restarted = false
+  return () => {
+    if (restarted) return
+    restarted = true
+    throw new VanishedInodeError("A directory was replaced during the path lookup")
+  }
+}
+
 /**
  * Run `attempt` once more if it failed with `ESTALE`: a revision it read changed under it, as a
  * host directory mount reports. The second failure is the caller's.

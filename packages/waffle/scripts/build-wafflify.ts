@@ -5,10 +5,18 @@ import { copyFileSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { WAFFLIFY_INITIAL_BYTES, WAFFLIFY_MAXIMUM_BYTES } from "../memory/wafflify-limits.ts"
-import { verifyWafflify, WAFFLIFY_ASSETS } from "../tooling/program-tools-package.ts"
+import {
+  verifyWafflify,
+  WAFFLIFY_ASSETS,
+  wafflifyChecksums,
+} from "../tooling/program-tools-package.ts"
 
 const target = "wasm32-unknown-unknown"
 const stamp = join("interrupt", WAFFLIFY_ASSETS.inputHash)
+const builds: readonly { readonly module: string; readonly features: readonly string[] }[] = [
+  { module: WAFFLIFY_ASSETS.companion, features: [] },
+  { module: WAFFLIFY_ASSETS.prepare, features: ["--features", "prepare"] },
+]
 
 function inputHash(root: string): string {
   const hash = createHash("sha256")
@@ -39,7 +47,8 @@ function inputHash(root: string): string {
   return hash.digest("hex")
 }
 
-function compile(repository: string): string {
+/** Builds share dependencies and one output path, so copy each module out before the next build. */
+function compile(repository: string, features: readonly string[]): string {
   const cwd = join(repository, "crates")
   const output = resolve(cwd, process.env.CARGO_TARGET_DIR ?? "target")
   try {
@@ -55,6 +64,7 @@ function compile(repository: string): string {
         target,
         "--target-dir",
         output,
+        ...features,
         "--",
         "-C",
         "link-arg=--import-memory",
@@ -88,10 +98,9 @@ export function buildWafflify(root: string, prebuilt: boolean): void {
   } catch (error) {
     if (prebuilt) throw error
   }
-  const output = compile(repository)
-  const checksum = createHash("sha256").update(readFileSync(output)).digest("hex")
-  copyFileSync(output, join(root, "interrupt", WAFFLIFY_ASSETS.module))
-  writeFileSync(join(root, "interrupt", WAFFLIFY_ASSETS.checksum), checksum)
+  for (const { module, features } of builds)
+    copyFileSync(compile(repository, features), join(root, "interrupt", module))
+  writeFileSync(join(root, "interrupt", WAFFLIFY_ASSETS.checksums), wafflifyChecksums(root))
   verifyWafflify(root)
   writeFileSync(input, digest)
 }

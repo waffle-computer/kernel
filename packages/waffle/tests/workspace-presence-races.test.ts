@@ -61,7 +61,7 @@ test("a leader that parks while its liveness request is queued never takes it no
     CAP_MS,
   )
   await Bun.sleep(10)
-  const posted = origin.channels.posted.length
+  const posted = origin.posted.length
   a.page.emit(PageSignal.Hidden)
   await until(() => a.role === PresenceRole.Parked, "a parks", CAP_MS)
   ghost.release()
@@ -82,7 +82,7 @@ test("a leader that parks after its runtime is ready but before its start return
   const a = origin.open("a", { park: StorageParkPolicy.Hidden })
   a.afterReady = afterReady.promise
   await until(() => a.role === PresenceRole.Leader, "a leads", CAP_MS)
-  const posted = origin.channels.posted.length
+  const posted = origin.posted.length
   a.page.emit(PageSignal.Hidden)
   await until(() => a.role === PresenceRole.Parked, "a parks", CAP_MS)
   expect(origin.locks.holder(LIVENESS)).toBeUndefined()

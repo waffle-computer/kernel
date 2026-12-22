@@ -1219,6 +1219,7 @@ export class VfsKernelWorkerHost {
     }
     if (config.bootEpochNs !== undefined) installBootEpoch(config.bootEpochNs)
     if (config.timezone !== undefined) this.engine.setTimezone(config.timezone)
+    this.engine.serveZoneinfo(() => new ZoneinfoDriver({ bootTimeNs: bootEpochNs() }))
     if (config.tmpfsBytes !== undefined) this.tmpfsBudget = new TmpfsBudget(config.tmpfsBytes)
     validateKernelMemory(config)
     const mounts = config.mounts

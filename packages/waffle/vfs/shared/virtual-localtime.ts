@@ -63,13 +63,13 @@ export function isLocaltimeComponent(entryName: Uint8Array): boolean {
 }
 
 /**
- * When physical `/etc` is absent at `/`, checks whether the remaining path queue selects
- * `"localtime"` after zero or more `"."` segments (rejecting missing intermediates and `".."`).
- * Returns the index of `"localtime"` in `queue`, or `-1` if it does not match.
+ * When physical `/etc` is absent at `/`, checks whether `rest`, the names left with the next one
+ * last, selects `"localtime"` after zero or more `"."` segments (rejecting missing intermediates
+ * and `".."`). Returns the index of `"localtime"` in `rest`, or `-1` if it does not match.
  */
-export function matchMissingEtcLocaltimeQueue(queue: readonly Uint8Array[]): number {
-  for (let index = 0; index < queue.length; index += 1) {
-    const component = queue[index]!
+export function matchMissingEtcLocaltime(rest: readonly Uint8Array[]): number {
+  for (let index = rest.length - 1; index >= 0; index -= 1) {
+    const component = rest[index]!
     if (isDot(component)) continue
     return isLocaltimeComponent(component) ? index : -1
   }

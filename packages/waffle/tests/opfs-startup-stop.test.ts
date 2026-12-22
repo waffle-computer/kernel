@@ -13,7 +13,7 @@ import {
   WORKSPACE_CATALOG_LOCK_NAME,
 } from "../vfs/diskfs/workspace-catalog.js"
 import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
-import type { FakeLocks } from "./fixtures/fake-locks.js"
+import type { FakeLocks } from "../../../tools/waffle-sim/origin/locks.ts"
 import { FailedStartWorker, startupPage } from "./fixtures/opfs-startup-stop.js"
 import { TestOpfsWorker } from "./fixtures/opfs-worker.js"
 import { pageReport } from "./fixtures/page-process.js"

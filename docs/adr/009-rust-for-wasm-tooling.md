@@ -37,10 +37,18 @@ them regardless.
   directly, with no rewrite. A record that doesn't match fails to load and names the rebuild.
   Processed bytes can't be processed a second time, so packages are rebuilt for each transform
   revision. A binary with no record takes the runtime path.
-- **Wasm build.** A `wasm32-unknown-unknown` build of the same core. No generated `.wasm` is
-  checked in. The runtime loads it lazily, and only for a binary that was not
-  prepared, so pay-for-use loading holds: a page that runs only prepared programs never fetches it.
-- **Memory.** Unlike the network module (ADR 005), the Wasm build needs a real
+- **Wasm builds.** Two `wasm32-unknown-unknown` builds of the same core, from one crate and one
+  build script. No generated `.wasm` is checked in.
+  - `wafflify.wasm` only synthesizes rewind companions. The runtime loads it lazily, the first time a
+    prepared program forks, so a page that never forks one never fetches it.
+  - `wafflify-prepare.wasm` adds admission, the fork transform, instrumentation and the receipt.
+    `loadWafflifyPreparation()` in the published tooling entry and this repository's tests load it. The
+    runtime's module graph never names it, so no page downloads it.
+  - The crate's `prepare` feature adds the second set of entry points. The companion entry point is
+    always built, so no feature selection leaves a driver that does nothing.
+  - Both use the default release profile. Fat LTO takes another 33 KB off the companion build's gzip
+    size, but the first cold fork of dash in Chromium then took about 20 ms longer.
+- **Memory.** Unlike the network module (ADR 005), each Wasm build needs a real
   `WebAssembly.Memory` large enough for an input binary and its output. That memory is not shared,
   has a fixed declared maximum, and the page ledger records it at that maximum
   ([shared memory](../shared-memory.md)). The benchmark gate measures it on WebKit.
@@ -50,9 +58,10 @@ them regardless.
     verifies it before installing and never runs Cargo.
   - The native binary is built only in this repository's program build and CI. No consumer install
     builds or runs it.
-  - Shared CI artifacts builds the Wasm driver once on an exact cache miss. Each package
-    preparation job verifies the same three files before installation. The path-filtered Rust
-    job checks both targets and compares that module with the native CLI built by its tests.
+  - Shared CI artifacts builds both Wasm drivers once on an exact cache miss. One input hash and one
+    checksum file cover the pair. Each package preparation job verifies the same four files before
+    installation. The path-filtered Rust job checks both targets and compares the prepare build with
+    the native CLI built by its tests.
     Release restores and verifies the exact cache entry before packaging.
 - **TypeScript stays at the edges.** The loader for the Wasm build, the prepared-hash check, the
   host imports and the process runner stay TypeScript.
@@ -69,6 +78,7 @@ them regardless.
 - The page caches stay. These are the in-page compiled-module cache and the Cache Storage store in
   `admitted-store.ts`. The store holds the Rust tool's output, keyed by input SHA-256, tool revision
   and profile, so repeat launches and reloads of an unprepared binary skip the tool.
-- Until cutover, the runtime uses TypeScript for unprepared binaries by default. The
-  `testing/interrupt` cache can opt in to the Wasm driver for comparison. Prepared programs
-  skip both rewriters.
+- Until cutover, the runtime rewrites unprepared binaries in TypeScript. This repository's tests pass
+  the prepare build to the module cache for comparison. Prepared programs skip both rewriters.
+- At cutover the runtime has to load a build that prepares programs, which the download size row of
+  the gate measures. A page that only runs prepared programs keeps loading just the companion build.

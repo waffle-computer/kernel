@@ -61,6 +61,7 @@ import { TtyDeviceKind } from "../core/filesystem.js"
 export interface WalkableMountNode {
   readonly driver: FilesystemDriver
   readonly rootInode: InodeId
+  readonly mountPath: Uint8Array
   readonly parentMount: WalkableMountNode | undefined
   readonly coveredInode: InodeId | undefined
   readonly detached?: boolean
@@ -141,6 +142,8 @@ export interface ResolvePolicy {
   readonly rootVirtualEtcParent?: boolean
   /** Disables virtual `/etc/localtime` fallback matching (used for physical `/etc` checks). */
   readonly disableVirtualLocaltime?: boolean
+  /** Sees only what attached mounts hold, never the served `/usr/share/zoneinfo`. */
+  readonly attachedOnly?: boolean
   readonly followFinal: boolean
   readonly allowMissingLeaf: boolean
   readonly createMissingDirsMode?: number
@@ -154,6 +157,30 @@ export interface ResolvePolicy {
   readonly onMountVisit?: (driverKind: FilesystemDriver["kind"]) => void
   /** Optional observer receiving the final named leaf's parent mount, inode, and name. */
   readonly onFinalParent?: (mount: MountNode, ino: InodeId, leaf: Uint8Array) => void
+  /** Optional observer receiving the place where the walk ends because a name does not exist. */
+  readonly onMissing?: (stop: WalkStop) => void
+}
+
+/** Where a walk stands: a directory and what is left to do from there. */
+export interface WalkPosition {
+  readonly mount: MountNode
+  readonly dir: InodeId
+  /**
+   * The names left to walk with every link so far expanded, the next one last, so that a step
+   * costs the same however many follow. The walk that starts here takes the array over.
+   */
+  readonly rest: Uint8Array[]
+  /** The path or its final link ends in `/`. */
+  readonly trailingSlash: boolean
+  readonly symlinksFollowed: number
+  /** One of those links was the virtual `/etc/localtime`. */
+  readonly viaVirtualLocaltime: boolean
+}
+
+/** Where a walk ended at a missing name: enough to judge the rest of the path, or to go on. */
+export interface WalkStop extends WalkPosition {
+  /** The name `dir` does not hold, already taken off `rest`. */
+  readonly name: Uint8Array
 }
 
 /** Retained mount + directory inode handle backing process `cwd` across renames and unlinks. */
@@ -208,6 +235,15 @@ export interface WasiEngineHost {
   }>
 }
 
+/** The length of "/", the only path a mount without a parent normally has. */
+const ROOT_PATH_BYTES = 1
+
+/** True iff `mount` is the unattached fallback, not a zoneinfofs an embedder mounted itself. */
+export function isServedZoneinfoMount(mount: MountNode): boolean {
+  if (mount.driver.kind !== DriverKind.ZONEINFOFS) return false
+  return mount.parentMount === undefined && mount.mountPath.length > ROOT_PATH_BYTES
+}
+
 /**
  * Reconstruct the canonical absolute byte path for `(mount, dirIno)` across mount boundaries.
  * Throws `ENOENT` if the directory or an ancestor is unlinked/detached, or `ENAMETOOLONG` if
@@ -227,8 +263,9 @@ export async function reconstructCanonicalDirPath(
     }
     if (curIno === curMount.rootInode) {
       if (!curMount.parentMount || curMount.coveredInode === undefined) {
-        reversed.reverse()
-        return joinPathComponents(reversed, true)
+        // The root's own path adds nothing; the served zoneinfo directory's path is its name.
+        const base = parseBytePath(curMount.mountPath).components
+        return joinPathComponents(base.concat(reversed.toReversed()), true)
       }
       curIno = curMount.coveredInode
       curMount = curMount.parentMount
@@ -724,7 +761,7 @@ export function applySymlinkTarget<M extends WalkableMountNode>(
   rootMount: M,
   rootDir: InodeId,
   absoluteSymlinks: RootSymlinkPolicy | "reject-eperm",
-  queue: Uint8Array[],
+  rest: Uint8Array[],
 ): { readonly nextMount: M; readonly nextInode: InodeId; readonly trailingSlash: boolean } {
   if (absoluteSymlinks === "reject-all") {
     throw new VfsErrnoError(Errno.ELOOP, "Symlinks are refused by root policy")
@@ -743,7 +780,7 @@ export function applySymlinkTarget<M extends WalkableMountNode>(
     nextInode = rootDir
   }
   for (let i = linkParsed.components.length - 1; i >= 0; i--) {
-    queue.unshift(linkParsed.components[i]!)
+    rest.push(linkParsed.components[i]!)
   }
   return { nextMount, nextInode, trailingSlash: linkParsed.trailingSlash }
 }

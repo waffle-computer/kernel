@@ -97,7 +97,7 @@ import { ResourceKind } from "../proc/owner/resource-kind.js"
 import { WorkerPipeBroker } from "../proc/worker-pipes.js"
 import { preview1Launch, programLauncher } from "../programs/preview1.js"
 import { lazyExecTarget } from "./fixtures/exec-lazy-target.js"
-import { FakeLocks } from "./fixtures/fake-locks.js"
+import { FakeLocks } from "../../../tools/waffle-sim/origin/locks.ts"
 import {
   ControlledSpareWorker,
   flushMicrotasks,

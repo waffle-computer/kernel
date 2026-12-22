@@ -9,10 +9,10 @@ await runIsolatedPages({
   port: 0,
   sources: {
     "/tests.js": "boot-clock-browser.ts",
-    "/preview1-worker.js": "../browser/preview1-worker.ts",
-    "/fs-worker.js": "../browser/fs-worker.ts",
     "/notification-worker.js": "../browser/notification-worker.ts",
-    "/process-owner-worker.js": "../browser/process-owner-worker.ts",
+    "/skewed-fs-worker.js": "fixtures/skewed-fs-worker.ts",
+    "/skewed-preview1-worker.js": "fixtures/skewed-preview1-worker.ts",
+    "/skewed-process-owner-worker.js": "fixtures/skewed-process-owner-worker.ts",
   },
   route(path, headers) {
     if (path === "/boot-clock-guests.json")
@@ -25,7 +25,7 @@ await runIsolatedPages({
   parallelEngines: true,
   async evaluate(page) {
     const engine = page.context().browser()?.browserType().name()
-    const report = await page.evaluate(async (bin) => {
+    const reports = await page.evaluate(async (bin) => {
       const path = "/tests.js"
       const fixture: typeof import("./boot-clock-browser.js") = await import(path)
       const paths = (await (await fetch("/boot-clock-guests.json")).json()) as string[]
@@ -34,9 +34,10 @@ await runIsolatedPages({
         guests[guest] = new Uint8Array(await (await fetch(bin + guest)).arrayBuffer())
       return fixture.runBootClockBrowser(guests)
     }, BIN)
-    console.log(JSON.stringify({ engine, ...report }))
-    if (report.violations.length > 0)
-      throw new Error(`${engine}: boot clock violations: ${JSON.stringify(report)}`)
-    return { engine, ...report }
+    console.log(JSON.stringify({ engine, reports }))
+    const violated = Object.entries(reports).filter(([, report]) => report.violations.length > 0)
+    if (violated.length > 0)
+      throw new Error(`${engine}: boot clock violations: ${JSON.stringify(violated)}`)
+    return { boots: Object.keys(reports) }
   },
 })
