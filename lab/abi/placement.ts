@@ -43,6 +43,8 @@ export type SystemCall = (a: number, b: number, c: number, d: number) => number
 export interface BlockingImport {
   /** Never blocks. It answers `BLOCK`, and is made again with the same arguments after the wait. */
   readonly call: SystemCall
+  /** Answers like `call` where that is all there is to it: no handler is due and the program goes on. Otherwise it does nothing and answers `SLOW`. */
+  readonly quick?: SystemCall
   /** The result when a handler ended the wait. */
   readonly interrupted: SystemCall
   readonly restart: Restart
@@ -56,7 +58,7 @@ export interface BlockingImport {
 /** How a program waits. */
 export interface Placement<P> {
   blocking(seat: Seat<P>, spec: BlockingImport): WebAssembly.ImportValue
-  /** Wrap an import that never waits. `signature` has one letter per argument, `i` or `I` for i64. */
+  /** Wrap an import that never waits. `signature` has one letter per argument, see `gate.ts`. */
   plain?(seat: Seat<P>, call: WebAssembly.ImportValue, signature: string): WebAssembly.ImportValue
 }
 
@@ -154,7 +156,14 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
       },
     }),
     blocking(seat, spec) {
-      const { call } = spec
+      const { call, quick } = spec
+      const whole = (a: number, b: number, c: number, d: number): number | Promise<number> => {
+        const result = call(a, b, c, d)
+        if (result === GONE) throw LEAVE
+        if (result !== BLOCK && !calls.deliverable(seat.proc)) return result
+        return finish(seat, spec, result, a, b, c, d)
+      }
+      if (gated && quick) return gate(spec.arity, quick, new Jspi.Suspending((a, b, c, d) => whole(a!, b!, c!, d!)))
       if (gated || spec.fromHost) {
         const plain = (a: number, b: number, c: number, d: number): number => {
           const result = call(a, b, c, d)
@@ -165,12 +174,7 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
         }
         return gate(spec.signature ?? "i".repeat(spec.arity), plain, new Jspi.Suspending((a, b, c, d) => finish(seat, spec, seat.first, a!, b!, c!, d!)))
       }
-      return new Jspi.Suspending((a, b, c, d) => {
-        const result = call(a!, b!, c!, d!)
-        if (result === GONE) throw LEAVE
-        if (result !== BLOCK && !calls.deliverable(seat.proc)) return result
-        return finish(seat, spec, result, a!, b!, c!, d!)
-      })
+      return new Jspi.Suspending((a, b, c, d) => whole(a!, b!, c!, d!))
     },
   }
 }
@@ -209,8 +213,10 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
   }
   return {
     blocking(seat, spec) {
-      const { call } = spec
+      const { call, quick } = spec
       return (a: number, b: number, c: number, d: number) => {
+        const first = quick ? quick(a, b, c, d) : SLOW
+        if (first !== SLOW) return first
         const result = call(a, b, c, d)
         if (result === GONE) throw LEAVE
         if (result !== BLOCK && !calls.deliverable(seat.proc)) return result

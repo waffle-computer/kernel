@@ -5,17 +5,20 @@ import { holdDisk } from "../files/src/shared/disk-watch.ts"
 import { Head, type Layout } from "../files/src/shared/layout.ts"
 import type { DiskFile } from "../files/src/shared/space.ts"
 import { openVolume } from "../files/src/shared/volume.ts"
+import { isTaken } from "../files/src/shared/web-locks.ts"
 import { Kernel } from "./kernel/kernel.ts"
 import { DISK_OWNER, Doing } from "./kernel/layout.ts"
+import { bufferOf } from "./kernel/memory.ts"
 
 const OPEN_LIMIT_MS = 8000
-/** Its number in the store. */
+/** Its number in the lock. */
 const STORE_OWNER = DISK_OWNER + 1
 
 export interface DiskSetup {
-  readonly tables: SharedArrayBuffer
-  readonly memory: SharedArrayBuffer
+  readonly memory: WebAssembly.Memory
   readonly at: Layout
+  /** A Web Lock that the page has. */
+  readonly pageLock: string
   /** The volume, which is one file. */
   readonly name: string
   readonly checkpointAt?: number
@@ -23,6 +26,10 @@ export interface DiskSetup {
   readonly napMs?: number
 }
 interface Openable { createSyncAccessHandle(): Promise<DiskFile> }
+
+/** To the page. */
+export type FromDisk = { readonly ready: number } | { readonly error: string } | { readonly otherLocks: true }
+const post = (message: FromDisk): void => postMessage(message)
 
 /** A Worker that was just stopped may hold the file a moment longer. */
 async function openFile(file: FileSystemFileHandle): Promise<DiskFile> {
@@ -51,22 +58,24 @@ function sleeper(w: Int32Array, kernel: Kernel, napMs: number): DiskSleep {
 }
 
 addEventListener("message", async ({ data }: MessageEvent<DiskSetup>) => {
-  const { tables, memory, at, name, checkpointAt, napMs = 0 } = data
-  const kernel = new Kernel(tables, DISK_OWNER)
+  const { at, name, pageLock, checkpointAt, napMs = 0 } = data
+  if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
+  const shared = bufferOf(data.memory)
+  const kernel = new Kernel(data.memory, at, DISK_OWNER)
   try {
     // Before it opens the file: this keeps a second owner out, and tells the page when this one is gone.
     await holdDisk(name)
     const root = await navigator.storage.getDirectory()
     const file = await openFile(await root.getFileHandle(name, { create: true }))
     const started = performance.now()
-    const disk = openVolume(memory, at, STORE_OWNER, file)
+    const disk = openVolume(shared, at, STORE_OWNER, file)
     if (checkpointAt) disk.checkpointAt = checkpointAt
     disk.onAnswered = () => kernel.wakeDiskWaiters()
-    postMessage({ ready: performance.now() - started })
-    const w = new Int32Array(memory)
+    post({ ready: performance.now() - started })
+    const w = new Int32Array(shared, at.base * Int32Array.BYTES_PER_ELEMENT)
     runDisk(w, at, STORE_OWNER, disk, sleeper(w, kernel, napMs))
   } catch (error) {
     kernel.wakeDiskWaiters()
-    postMessage({ error: String((error as Error).stack ?? error) })
+    post({ error: String((error as Error).stack ?? error) })
   }
 })

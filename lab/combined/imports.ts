@@ -1,13 +1,16 @@
 /**
  * The imports of `lab/abi` with the few that the joined kernel answers in another way: a short write to a
  * pipe in several pieces is one write, directories are listed straight into the guest, and files can be synced.
+ * Five calls come from `core/`, where there is more than one version of them.
  */
 import { BLOCK, GONE } from "../abi/calls.ts"
+import { narrow } from "../abi/gate.ts"
 import { type GuestImport, makeImports } from "../abi/imports.ts"
 import { type BlockingImport, type Placement, Restart, type Seat } from "../abi/placement.ts"
 import { EFAULT, EINTR, type Guest, Whence, writeByteString, writeU64 } from "../abi/wire.ts"
 import { threadImports } from "../threads/imports.ts"
 import type { CombinedCalls } from "./calls.ts"
+import { type FiveCalls, SIGNATURES } from "./core/five.ts"
 import { PIPE_BUF } from "./kernel/layout.ts"
 import type { Task } from "./task.ts"
 
@@ -17,7 +20,7 @@ const DIRENT_BYTES = 24
 const joined = new Uint8Array(PIPE_BUF)
 
 export function makeGuestImports(
-  wanted: readonly GuestImport[], seat: Seat<Task>, guest: Guest, calls: CombinedCalls, placement: Placement<Task>,
+  wanted: readonly GuestImport[], seat: Seat<Task>, guest: Guest, calls: CombinedCalls, five: FiveCalls, placement: Placement<Task>,
 ): WebAssembly.Imports {
   const imports = makeImports(wanted, seat, guest, calls, placement) as Record<string, Record<string, WebAssembly.ImportValue>>
   const code = (result: number): number => (result < 0 && result !== BLOCK && result !== GONE ? -result : result)
@@ -127,6 +130,9 @@ export function makeGuestImports(
 
   const waits = (arity: number, call: BlockingImport["call"], restart: Restart, interrupted: BlockingImport["call"]): BlockingImport => ({ arity, call, restart, interrupted })
   const never = (): number => EINTR
+  /** A call that never waits, with the place where a long run of them gives way. */
+  const plain = (signature: string, call: WebAssembly.ImportValue): WebAssembly.ImportValue => (placement.plain ? placement.plain(seat, call, signature) : narrow(signature, call))
+  const FILE_MODE = 0o600
   const own: Readonly<Record<string, () => WebAssembly.ImportValue>> = {
     ...threadImports(seat, guest, calls, placement),
     "wasi_snapshot_preview1.fd_write": () => placement.blocking(seat, waits(4, write, Restart.SYS, (_fd, _iovs, _count, out) => (seat.progress > 0 ? endWrite(out) : EINTR))),
@@ -134,11 +140,16 @@ export function makeGuestImports(
     "wasi_snapshot_preview1.fd_datasync": () => placement.blocking(seat, waits(1, (fd) => code(calls.fsync(seat.proc, fd)), Restart.NOINTR, never)),
     "runtime_fs.sync": () => placement.blocking(seat, waits(0, () => calls.sync(seat.proc), Restart.NOINTR, never)),
     "wasi_snapshot_preview1.fd_tell": () => tell as WebAssembly.ImportValue,
-    "runtime_proc.dup": () => ((fd: number) => calls.dup(seat.proc, fd, 0, false, false)) as WebAssembly.ImportValue,
-    "wasi_snapshot_preview1.fd_readdir": () => {
-      const call = readdir as WebAssembly.ImportValue
-      return placement.plain ? placement.plain(seat, call, "iiiIi") : call
-    },
+    "wasi_snapshot_preview1.fd_readdir": () => plain("iiiIi", readdir as WebAssembly.ImportValue),
+    "runtime_fs.path_open_mode": () => plain(SIGNATURES.open, five.open as WebAssembly.ImportValue),
+    "wasi_snapshot_preview1.path_open": () =>
+      plain("iiiiinxii", ((fd: number, dirflags: number, path: number, length: number, oflags: number, rights: number, fdflags: number, out: number) =>
+        five.open(fd, dirflags, path, length, oflags, rights, fdflags, FILE_MODE, out)) as WebAssembly.ImportValue),
+    "wasi_snapshot_preview1.fd_close": () => plain(SIGNATURES.close, five.close as WebAssembly.ImportValue),
+    "runtime_fs.path_filestat_ext": () => plain(SIGNATURES.stat, five.stat as WebAssembly.ImportValue),
+    "runtime_proc.fd_dup": () => plain(SIGNATURES.dup, five.dup as WebAssembly.ImportValue),
+    "runtime_proc.dup": () => ((fd: number) => five.dup(fd, 0, 0)) as WebAssembly.ImportValue,
+    "runtime_proc.signal_mask": () => placement.blocking(seat, { ...waits(3, five.mask, Restart.NOINTR, never), ...(five.quickMask && { quick: five.quickMask }) }),
   }
   for (const { module, name } of wanted) {
     const make = own[`${module}.${name}`]

@@ -10,7 +10,7 @@ export function auditFiles(kernel: Kernel, files: Files): string[] {
   for (const { handle, row, ino } of files.handles()) {
     if (handleOf.has(row)) wrong.push(`row ${row} has handles ${handleOf.get(row)} and ${handle}`)
     handleOf.set(row, handle)
-    const kind: FileKind = row >= 0 ? kernel.fileWord(row, F.Kind) : FileKind.Free
+    const kind: FileKind = row < MAX_FILES ? kernel.fileWord(row, F.Kind) : FileKind.Free
     if (!isStored(kind)) wrong.push(`handle ${handle} of file ${ino} names row ${row}, which is ${FileKind[kind]}`)
   }
   for (let row = 0; row < MAX_FILES; row++) {

@@ -1,11 +1,12 @@
 /**
  * Several versions of the prototype in one engine, taking turns, so that they meet the same load. Every output is checked.
- * Usage: bun ab.ts ENGINE OUT.jsonl SECONDS NAME=LAB_DIRECTORY... (AB_CASES names some of the cases, AB_BOOT gives boot options)
- * A version that was built beforehand, for a machine without the packages, has `dist` and `programs` beside its lab.
+ * Usage: bun ab.ts ENGINE OUT.jsonl SECONDS NAME=DIRECTORY... where `freeze.ts` has built each directory. All versions run
+ * in the same browser with the same settings. AB_CASES names some of the cases, AB_BOOT gives boot options, and a version
+ * that AB_PLAYWRIGHT names keeps the settings of Playwright's Firefox.
  */
-import { appendFileSync, existsSync } from "node:fs"
+import { appendFileSync } from "node:fs"
 import { loadavg } from "node:os"
-import type { Engine, Lab } from "./browsers.ts"
+import { type Engine, type Lab, openLab } from "./browsers.ts"
 
 const [engine, out, seconds, ...named] = process.argv.slice(2) as [Engine, string, string, ...string[]]
 interface Result { readonly out: string; readonly err: string; readonly ms: number }
@@ -14,9 +15,10 @@ interface Side { readonly name: string; readonly lab: Lab; readonly commit: stri
 /** Prompts without a rest, before anything counts. */
 const WARMING = 150
 const LOOP_SAMPLES = 3
-const REST_MS = 300
+const REST_MS = 150
 const HANG_MS = 20_000
 const COPIED = 200
+const COPIES = 4
 /** Name, the body of a shell loop, what one turn prints and how many turns make a sample. The empty loop is taken off. */
 const LOOPS = [
   ["clear", "clear >/dev/null", "", 150],
@@ -38,9 +40,12 @@ const cases: Readonly<Record<string, (side: Side) => Promise<readonly number[]>>
   "clear at a prompt": async ({ lab }) => (await lab.call<number[]>("prompts", "clear", 4, REST_MS)).slice(1),
   "four stages at a prompt": async ({ lab }) => (await lab.call<number[]>("prompts", "echo hello | cat | cat | wc -c", 3, REST_MS)).slice(1),
   "cp -r of 200 files": async (side) => {
-    const ms = await script(side, "cp -r /tmp/many /tmp/copy", "")
-    await script(side, "ls /tmp/copy | wc -l; cat /tmp/copy/* | wc -c; rm -r /tmp/copy", `${COPIED}\n${COPIED * 6}\n`)
-    return [ms]
+    const samples: number[] = []
+    for (let i = 0; i < COPIES; i++) {
+      samples.push(await script(side, "cp -r /tmp/many /tmp/copy", ""))
+      await script(side, "ls /tmp/copy | wc -l; cat /tmp/copy/* | wc -c; rm -r /tmp/copy", `${COPIED}\n${COPIED * 6}\n`)
+    }
+    return samples
   },
 }
 const loop = (body: string, turns: number): string => `i=0; while [ $i -lt ${turns} ]; do ${body}; i=$((i+1)); done; echo $i`
@@ -56,13 +61,12 @@ async function script({ name, lab }: Side, text: string, printed: string): Promi
 }
 async function open(argument: string): Promise<Side> {
   const [name, directory] = argument.split("=") as [string, string]
-  // Each version's module reads these once, as it loads.
-  if (existsSync(`${directory}/../dist`)) Object.assign(process.env, { LAB_DIST: `${directory}/../dist`, LAB_PROGRAMS: `${directory}/../programs` })
-  const { openLab } = (await import(`${directory}/combined/browsers.ts`)) as typeof import("./browsers.ts")
-  const lab = await openLab(engine)
+  // The launcher reads it for each browser.
+  process.env.LAB_FIREFOX = process.env.AB_PLAYWRIGHT === name ? "playwright" : ""
+  const lab = await openLab(engine, { dist: `${directory}/dist`, programs: `${directory}/programs` })
   await lab.call("boot", JSON.parse(process.env.AB_BOOT ?? `{"host":{"spread":"none"}}`))
   await lab.call("preload", ["dash", "clear", "cat", "wc", "echo", "cp", "rm", "ls"])
-  const side = { name, lab, commit: (await Bun.file(`${directory}/../commit.txt`).text()).trim(), samples: new Map<string, number[]>() }
+  const side = { name, lab, commit: (await Bun.file(`${directory}/commit.txt`).text()).trim(), samples: new Map<string, number[]>() }
   await script(side, `mkdir /tmp/many; i=0; while [ $i -lt ${COPIED} ]; do echo hello >/tmp/many/$i; i=$((i+1)); done; echo $i`, `${COPIED}\n`)
   for (const name of wanted) if (!name.endsWith("prompt")) await cases[name]!(side)
   await lab.call("prompts", "clear", WARMING, -1)

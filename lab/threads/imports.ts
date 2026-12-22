@@ -133,8 +133,8 @@ export function threadImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
 
   return {
     "wasi.thread-spawn": plain((argument: number) => calls.spawnThread(seat.proc, argument)),
-    "runtime_proc.__waffle_wait32": waits(4, "iiNi", isStill32),
-    "runtime_proc.__waffle_wait64": waits(8, "iINi", isStill64),
+    "runtime_proc.__waffle_wait32": waits(4, "iifi", isStill32),
+    "runtime_proc.__waffle_wait64": waits(8, "iIfi", isStill64),
     "runtime_proc.thread_exit": plain(() => calls.retire(seat.proc)),
     "runtime_proc.thread_id": plain(() => calls.threadId(seat.proc)),
     "runtime_proc.thread_id_of": plain((thread: number) => (thread < 1 ? -EINVAL : calls.threadId(seat.proc, thread))),

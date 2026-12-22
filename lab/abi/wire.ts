@@ -37,8 +37,9 @@ const RIGHT_WRITE = 0x40
 const RIGHT_READDIR = 0x4000
 const RIGHTS_REST = 0x3fffffff & ~(RIGHT_READ | RIGHT_WRITE | RIGHT_READDIR)
 
-export function accessOfRights(rights: bigint): number {
-  const low = Number(rights & 0xffffffffn)
+export const accessOfRights = (rights: bigint): number => accessOf(Number(rights & 0xffffffffn))
+/** The low half of the rights says it all. */
+export function accessOf(low: number): number {
   return (low & RIGHT_READ ? Access.READ : 0) | (low & RIGHT_WRITE ? Access.WRITE : 0)
 }
 export function rightsOfAccess(access: number): number {
