@@ -424,7 +424,23 @@ for (const [how, clear] of Object.entries(CLEARS))
     expect(origin.wiped()).toEqual([])
   })
 
-test("a page that opened before its leader, which never heard it ask, ends after a clear", async () => {
+test("an old page that hears its leader's whole life only after the clear still ends", async () => {
+  const origin = world()
+  const busy = origin.open("busy", { visible: false })
+  await delivered()
+  origin.channels.hold(busy)
+  const old = origin.open("old")
+  await leads(old)
+  await until(() => old.said(PresenceMessageKind.Intact) > 0, "the leader confirms its storage")
+  origin.clearKeepingLocks()
+  old.page.emit(PageSignal.Focused)
+  await outdated(old)
+  origin.channels.release(busy)
+  await outdated(busy)
+  expect(starts(busy)).toBe(0)
+})
+
+test("a page that opened before its leader and never asked it ends after a clear", async () => {
   const origin = world()
   const follower = origin.open("follower", { visible: false })
   await delivered()
@@ -432,8 +448,7 @@ test("a page that opened before its leader, which never heard it ask, ends after
   const old = origin.open("old")
   await leads(old)
   await followsIntact(follower, old)
-  // The leader's first `intact` did not name it, so it spoke up.
-  expect(follower.probes).toBeGreaterThan(asked)
+  expect(follower.probes).toBe(asked)
   origin.clearKeepingLocks()
   old.page.emit(PageSignal.Focused)
   await outdated(old)
@@ -680,11 +695,10 @@ test("a parked page shown while another page's runtime ends is not outdated", as
   failing.reject(new Error("the I/O Worker did not stop"))
   await leader.presence.leave()
   const answers = leader.said(PresenceMessageKind.Here)
-  const asked = parked.probes
   parked.page.emit(PageSignal.Visible)
   await until(() => leader.said(PresenceMessageKind.Here) > answers, "leader answers")
   await hearsAll(origin, parked)
-  expect(parked.probes).toBe(asked + 1)
+  expect(parked.probes).toBe(2)
   expect(parked.lifecycle.outdated).toBe(false)
   leader.close()
   reattach.resolve()

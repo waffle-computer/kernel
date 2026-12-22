@@ -205,18 +205,19 @@ has to close its files before a new page writes anything.
   the mark, such a `here` is ignored: waiting would not save files already written since the clear.
 - A leader answers a `probe` at once and then checks its storage. It says `intact` only once it has
   read every volume and each is still its own. A check that could not read, as while the leader
-  parks, says nothing. Hearing `intact` does not prove that a page was open by then: the answer to a
-  check can wait in a busy leader, or the message on its way, while the site is cleared and a new
-  page opens. So each `probe` says which page asks, and an `intact` names the pages the leader had
-  heard before it began to look. A named page was open before the clear that a later `lost` tells
-  of, so on that `lost` its presence ends without a start, whether the message or the grant of that
-  leader's liveness lock comes first. A leader that opened after a page may never have heard it. A
-  page that an `intact` does not name therefore sends a `probe`, and the leader looks again. Where
-  old and new pages share their locks, as in Firefox and WebKit, a page opened after the clear can
-  follow the old leader for a moment. No `intact` named it, so it waits for that leader's locks and
-  starts. An old page whose leader lost its storage before a check that names it starts too, but
-  after a clear that split the locks its runtime cannot see its own Workers, so that start fails and
-  asks for a reload.
+  parks, says nothing.
+- Hearing `intact` alone does not prove that a page was open while the storage was intact: the
+  answer to a check can wait in a busy leader while the data is cleared and a new page opens. So
+  each `here` carries the number of the check that follows it, and `intact` the number of the check
+  it reports. A page counts an `intact` only if that number is not below the first one it heard from
+  that leader, since it was open before that check began. A page that counted one and now hears that
+  leader say `lost` is from before the clear as well, whether the message or the grant of that
+  leader's liveness lock comes first. Its presence ends without a start.
+- Where old and new pages share their locks, as in Firefox and WebKit, a page opened after the clear
+  can follow the old leader for a moment. It counted no `intact`, so it waits for that leader's locks
+  and starts. An old page that followed a leader which lost its storage before its first check
+  starts too, but after a clear that split the locks its runtime cannot see its own Workers, so that
+  start fails and asks for a reload.
 - A parked leader holds no handles, so a new page leads after the quiet second, and the old page's
   return leaves the new files alone. Its reattach would wait for files the new leader keeps open, so
   a page shown while parked sends `probe` with an id, and a leader's `here` names the probe it
@@ -247,6 +248,9 @@ closes.
 Followers can mix an old and a new leader up while the old one is frozen or just back, because the liveness lock
 shows that a leader holds it and not which one: an old follower may view the new leader, and a new
 follower may hear the old leader last. They hold no files, and end with a request to reload.
+
+A page opened right after a clear still ends with a needless request to reload if both a `here` and
+its `intact` were on their way to the browser while the data was cleared and the page opened.
 
 A leader that answers and then closes before any page has left the mark looks like a page from
 before a clear. Another page that joins the workspace just then waits 5 seconds for it with
@@ -311,9 +315,10 @@ leader first serves, publishes or hears `ready`, or when a follower first attach
 - **Count every `intact` a page hears** as proof that it was open before a later clear. This was the
   first version. A page opened right after a clear could hear one from before it, and then asked for
   a reload it did not need.
-- **Number each `here`, and count an `intact` only if its number is not below the first one heard
-  from that leader.** It needs no question from a page the leader never heard. But a `here` and its
-  `intact` can both be on their way during the clear, and a page opened then hears both.
+- **Have each `intact` name the pages the leader had heard ask.** No message on its way can mislead
+  that, but it protects old pages less. A leader that opened later has not heard a page that was
+  frozen since, or that never had to ask again. In simulated runs about 3 in 100 old pages no longer
+  ended with the loss they had heard of. Outdated pages matter more than a needless reload.
 - **Listen the quiet second on every start.** Only the first start after a clear can meet a page
   from before it.
 - **Look the workspace up in OPFS** to learn whether it is new. After a clear, the new page's lookup

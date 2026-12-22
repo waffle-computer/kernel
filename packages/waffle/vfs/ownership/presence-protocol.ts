@@ -17,15 +17,11 @@ export const PresenceMessageKind = Object.freeze({
    * liveness lock, so the leader it names may serve it.
    */
   Ready: "ready",
-  /**
-   * The leader has read that its storage is still its own, and names the pages it had heard before
-   * it looked. Only those are sure to have been open by then: others may have opened since, even
-   * after a clear.
-   */
+  /** The leader has read that its storage is still its own, in the check that followed a `here`. */
   Intact: "intact",
   /**
-   * A leader's storage is gone, so the site's data was cleared under it. Every page that this
-   * leader named in an `intact` is from before that clear.
+   * A leader's storage is gone, so the site's data was cleared under it. Every page that was open
+   * when a check began that found the storage intact is from before that clear.
    */
   Lost: "lost",
 } as const)
@@ -48,8 +44,6 @@ export type LeaderPhase = (typeof LeaderPhase)[keyof typeof LeaderPhase]
 interface ProbeMessage {
   readonly kind: typeof PresenceMessageKind.Probe
   readonly rev: number
-  /** The page that asks. Absent when it runs another revision. */
-  readonly from?: string | undefined
   /** Set by a page that has to tell an answer to this probe from any other `here`. */
   readonly probeId?: string | undefined
 }
@@ -62,6 +56,11 @@ export interface HereMessage {
   readonly phase?: LeaderPhase
   /** The `probeId` of the probe this answers, if it had one. */
   readonly answers?: string | undefined
+  /**
+   * The storage check the leader begins once it has said this. Each has a higher number than the one
+   * before. Absent when none follows: the page is ending, or runs another revision.
+   */
+  readonly check?: number | undefined
 }
 
 interface ReadyMessage {
@@ -75,8 +74,8 @@ export interface IntactMessage {
   readonly kind: typeof PresenceMessageKind.Intact
   readonly rev: number
   readonly leaderId: string
-  /** The pages whose `probe` the leader heard before it began to read its storage. */
-  readonly pages: readonly string[]
+  /** The check that found it, as the `here` before that check named it. */
+  readonly check: number
 }
 
 interface LostMessage {
@@ -113,26 +112,31 @@ export function decodePresenceMessage(
   revision: number,
 ): PresenceMessage | undefined {
   if (typeof data !== "object" || data === null) return undefined
-  const { kind, rev, from, leaderId, phase, viewerId, probeId, answers, pages } = data as Record<
+  const { kind, rev, leaderId, phase, viewerId, probeId, answers, check } = data as Record<
     string,
     unknown
   >
   if (typeof rev !== "number" || !Number.isInteger(rev)) return undefined
-  if (kind === PresenceMessageKind.Probe)
-    return { kind, rev, from: optionalId(from), probeId: optionalId(probeId) }
+  if (kind === PresenceMessageKind.Probe) return { kind, rev, probeId: optionalId(probeId) }
   if (typeof leaderId !== "string" || leaderId === "") return undefined
   if (rev !== revision)
     return kind === PresenceMessageKind.Here ? { kind, rev, leaderId } : undefined
   switch (kind) {
     case PresenceMessageKind.Here:
       if (!phases.has(phase)) return undefined
-      return { kind, rev, leaderId, phase: phase as LeaderPhase, answers: optionalId(answers) }
+      return {
+        kind,
+        rev,
+        leaderId,
+        phase: phase as LeaderPhase,
+        answers: optionalId(answers),
+        check: isCheck(check) ? check : undefined,
+      }
     case PresenceMessageKind.Ready:
       if (typeof viewerId !== "string" || viewerId === "") return undefined
       return { kind, rev, leaderId, viewerId }
     case PresenceMessageKind.Intact:
-      if (!isIdList(pages)) return undefined
-      return { kind, rev, leaderId, pages }
+      return isCheck(check) ? { kind, rev, leaderId, check } : undefined
     case PresenceMessageKind.Lost:
       return { kind, rev, leaderId }
     default:
@@ -142,5 +146,4 @@ export function decodePresenceMessage(
 
 const optionalId = (id: unknown): string | undefined => (typeof id === "string" ? id : undefined)
 
-const isIdList = (ids: unknown): ids is readonly string[] =>
-  Array.isArray(ids) && ids.every((id) => typeof id === "string")
+const isCheck = (check: unknown): check is number => Number.isInteger(check)
