@@ -193,7 +193,8 @@ const { calls, kernel } = host
   files.image = host.image
   results["a file of a program stays that program when the page has others, and is none that the page does not have"] = before === "cat,cat,execs" && after === `cat,cat,${NO_PROGRAM}`
 
-  files.imageFile("/tmp/elsewhere", new Int32Array(SOURCE_WORDS).fill(7), 100)
+  // As long as another program, but not that one.
+  files.imageFile("/tmp/elsewhere", new Int32Array(SOURCE_WORDS).fill(7), entries[0]!.size)
   const read = await sh(host, "ls /tmp/elsewhere; cat /tmp/elsewhere; echo $?; echo more >>/tmp/elsewhere; echo $?; /tmp/elsewhere; echo $?")
   results["what the page does not know cannot be read, added to or run"] = read.out === "/tmp/elsewhere\n1\n2\n126\n" && read.err.includes("I/O error")
   const emptied = await sh(host, "echo own >/tmp/elsewhere; cat /tmp/elsewhere")

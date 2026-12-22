@@ -3,6 +3,7 @@ import { check, checkDisk } from "../src/shared/check.ts"
 import type { SharedDisk } from "../src/shared/disk.ts"
 import { Item } from "../src/shared/index.ts"
 import { HAS_SOURCE, Head, layoutOf, type Sizes } from "../src/shared/layout.ts"
+import { rescueVolume } from "../src/shared/rescue.ts"
 import { SharedStore } from "../src/shared/shared-store.ts"
 import { openVolume } from "../src/shared/volume.ts"
 import { Errno, newStat, OpenFlag, ROOT_INO, SOURCE_WORDS, type Stat } from "../src/store.ts"
@@ -166,6 +167,7 @@ test("a file that does not say what its contents are is damage, and one that say
     expect(store.mkdir(ROOT_INO, directory, 0o755)).toBe(0)
     expect(change(store, `${directory}/tool`, hashOf(9), 50)).toBe(0)
   }
+  put(store, "/bad/other", 3, 100)
   expect(store.sync()).toBe(0)
   const { ino } = statOf(store, "/bad/tool")
   expect(disk.index.tree.remove(ino, Item.TEXT, 0)).toBe(true)
@@ -176,7 +178,18 @@ test("a file that does not say what its contents are is damage, and one that say
   expect(store.sync()).toBe(0)
   const { store: after } = volume(first.file.crashed(() => false))
   expect(after.stat(ROOT_INO, "/bad/tool", true, newStat())).toBe(-Errno.IO)
+  expect(after.stat(ROOT_INO, "/bad/other", true, newStat())).toBe(-Errno.IO)
   expectSource(after, "/good/tool", hashOf(9), 50)
   expect(after.rename(ROOT_INO, "/good/tool", ROOT_INO, "/tool")).toBe(0)
   expect(after.sync()).toBe(0)
+
+  // A rescue gives up that file only, and not the others beside it.
+  const at = layoutOf(FEW)
+  const memory = new SharedArrayBuffer(at.bytes)
+  const rescued = rescueVolume(memory, at, 9, first.file.crashed(() => false))
+  const left = new SharedStore(memory, at, 1)
+  left.loader = rescued.disk.loader
+  expect(left.stat(ROOT_INO, "/bad/tool", true, newStat())).toBe(-Errno.NOENT)
+  expect(look(left, "/bad/other")).toBe(3)
+  expectSource(left, "/good/tool", hashOf(9), 50)
 })

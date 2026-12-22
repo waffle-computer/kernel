@@ -59,7 +59,7 @@ export function rescueVolume(memory: SharedArrayBuffer, at: Layout, owner: numbe
   if (words[R.TREE] !== 0) copyNode(fixed, index.tree, [words[R.TREE]!, words[R.TREE_SUM]!], { from: START, to: END }, holes)
   missing.nodes = holes.length
   readLog(fixed, words, index, missing)
-  if (holes.length > 0) markLost(index.tree, holes, words[R.NEXT_FILE]!)
+  markLost(index.tree, holes, words[R.NEXT_FILE]!)
   mend(index, missing)
   NameCache.mount(index, memory, at)
   const space = new Space(fixed)
