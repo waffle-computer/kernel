@@ -128,8 +128,15 @@ export interface ResumingRead {
   readonly maxBytes: number
   readonly timing: ReadTiming
   readonly withdrawn?: true
+  /** The woken program has asked once, so its next attempt can be behind a signal handler. */
+  probed?: true
   hungUp?: TtyReadOutcome
   settled: boolean
+}
+
+/** The program has not run since the wake, so no signal handler can have ended the read. */
+export function isWaking(waiter: TtyWaiter): waiter is ResumingRead {
+  return waiter.kind === TtyWaiterKind.RESUMING_READ && !waiter.withdrawn && !waiter.probed
 }
 
 export function trackRead(read: ResumingRead, now: () => bigint): void {

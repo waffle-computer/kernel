@@ -15,6 +15,7 @@ import {
 } from "../../core/control/errno.ts"
 import {
   isParked,
+  isWaking,
   trackRead,
   ReadTiming,
   TtySleeps,
@@ -882,7 +883,10 @@ export class TtyController {
     timing.update(d, this.now)
     const expired = timing.deadlineNs !== undefined && this.now() >= timing.deadlineNs
     if (!nonblocking && !d.parkedSlaveReady(maxBytes, expired)) {
-      if (!park) return { kind: "done", result: -EAGAIN }
+      if (!park) {
+        read.probed = true
+        return { kind: "done", result: -EAGAIN }
+      }
       this.sleeps.release(caller.holder)
       return this.parkRead(caller, entry, maxBytes, park, false, timing, sleepId)
     }
@@ -1582,9 +1586,10 @@ export class TtyController {
     this.publish(pair)
   }
 
-  /** A resuming read may belong to a program that a signal took out of the call and that never
-   * asks again. The readers that still wait take the last bytes before it does. */
+  /** The readers that still wait take the last bytes first. The other resuming reads can be in a
+   * signal handler, and only a handler with SA_RESTART lets the program ask again. */
   private shareLeftovers(pair: TtyPair): void {
+    for (const waiter of pair.waiters) if (isWaking(waiter)) trackRead(waiter, this.now)
     for (const waiter of pair.waiters)
       if (waiter.kind === TtyWaiterKind.RESUMING_READ) trackRead(waiter, this.now)
   }

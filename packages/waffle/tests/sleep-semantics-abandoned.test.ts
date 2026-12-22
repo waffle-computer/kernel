@@ -84,3 +84,17 @@ test("a read that SA_RESTART starts again keeps its claim on the last line", () 
   expect(first.text).toBe(LINE)
   expect(pty.tty.parkedWaiterCount).toBe(0)
 })
+
+for (const [from, interrupt] of Object.entries(interrupts))
+  test(`a reader ${from} whose handler still runs leaves the last line to a waking reader`, () => {
+    const { pty, first } = interrupted(interrupt)
+    const child = new SleepShell(pty, CHILD, first.pid)
+    first.onHandler = () => {
+      pty.foreground(child.pgid)
+      seconds.waking!(pty, child)
+      expect(child.read()).toBe(SUCCESS)
+      expect(child.text).toBe(LINE)
+      return DispatchFlags.RAN
+    }
+    expect(first.read()).toBe(-EINTR)
+  })
