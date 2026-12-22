@@ -4,6 +4,7 @@ import { bytesEqual, encodeBytePath } from "./bytes.js"
 import {
   reconstructCanonicalDirPath,
   type ExistingTarget,
+  type FollowedLink,
   type MountNode,
   type ResolvePolicy,
   type RetainedDirRef,
@@ -74,6 +75,8 @@ export const DEFAULT_EXEC_CALLER: CallerContext = Object.freeze({
 export interface AcquireExecutableOptions {
   readonly cwd?: RetainedDirRef
   readonly allowRelative?: boolean
+  /** Receives every link followed on the way. */
+  readonly followed?: FollowedLink[]
 }
 
 export interface EngineHostOpsBridge {
@@ -228,7 +231,7 @@ async function resolveAndPinExecutable(
   }
   return bridge.runSerializedMutation(async () => {
     for (let attempt = 0; attempt < MAX_ROLLBACK_RETRIES; attempt++) {
-      const outcome = await attemptPinExecutable(bridge, raw, caller, options?.cwd)
+      const outcome = await attemptPinExecutable(bridge, raw, caller, options)
       if (outcome.kind === "retry") continue
       return outcome.target
     }
@@ -240,7 +243,7 @@ async function attemptPinExecutable(
   bridge: EngineHostOpsBridge,
   raw: Uint8Array,
   caller: CallerContext,
-  cwd: RetainedDirRef | undefined,
+  options: AcquireExecutableOptions | undefined,
 ): Promise<
   | {
       readonly kind: "done"
@@ -256,7 +259,8 @@ async function attemptPinExecutable(
   let target: ExistingTarget
   try {
     target = await bridge.resolveExisting(raw, {
-      ...bridge.unconfinedPolicy(root, caller, true, cwd),
+      ...bridge.unconfinedPolicy(root, caller, true, options?.cwd),
+      followed: options?.followed,
       onFinalParent: (mount, ino, leaf) => {
         finalParent = { mount, ino, leaf }
       },

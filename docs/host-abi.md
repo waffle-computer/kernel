@@ -1119,9 +1119,10 @@ if the guest later closes or renumbers the `/` preopen.
 - `ENAMETOOLONG` (37) is for one pathname or link target of more than 4,096 bytes, or one name of
   more than 255. Links may be longer than that together, and may lead deeper than one pathname can.
 - A file that is loaded when it is first looked up (`filesystem.registerLazyPaths`) is looked up by
-  every name its pathname goes by. When `path_open`, `path_filestat_get` or `runtime_fs.path_probe`
-  finds a name missing, it asks the loader for these, in this order, until the lookup finds
-  something. Only then does it report the file missing or create it.
+  every name its pathname goes by. When `path_open` (with `O_PATH` too), `path_filestat_get`,
+  `runtime_fs.path_probe`, `runtime_fs.path_access`, `runtime_fs.path_statfs`, `exec`, `exec_access`
+  or a spawn finds a name missing, it asks the loader for these, in this order, until the lookup
+  finds something. Only then does it report the file missing or create it.
   1. The pathname the guest passed. With `/lib -> usr/lib` and `/lib/libz.so -> libz.so.1`, say
      that is `/lib/libz.so`.
   2. The name the last final link gives, with links to directories left as they are written:
@@ -1131,8 +1132,8 @@ if the guest later closes or renumbers the `/` preopen.
      then the names that were left. Here that adds `/usr/lib/libz.so`.
 
   The loader is asked only for names below a registered prefix, and for each once per lookup. If it
-  fails for one, the others are still tried, and the error is reported if none brings the file. A
-  loaded link adds the names it leads to. `.` and `..` are taken out of a name as text. A guest
+  fails for one, the lookup ends there with that error. `ENOENT` is not a failure: the loader has
+  nothing for that name, and the next one is tried. A loaded link adds the names it leads to. `.` and `..` are taken out of a name as text. A guest
   confined to a directory never makes the loader run for a name outside it.
 - `path_readlink` returns the target exactly as written.
 - Calls that do not follow the last component leave a final link alone: `path_filestat_get` and
