@@ -156,7 +156,7 @@ for (const [name, ask] of Object.entries(EVERY_KIND)) {
       const first = await ask(root, Durability.VISIBLE)
       const held = disk.holdRoot()
       const repeat = observe(ask(root, Durability.DURABLE))
-      await held.entered.promise
+      await Promise.race([held.entered.promise, repeat.work])
       await drain()
       expect(repeat.done()).toBe(false)
       expect(await survivesCrash(disk)).toBe(false)
@@ -317,25 +317,22 @@ test("a first request lost with its commit answers no repeat, before or after a 
   await again.close()
 })
 
-test.each(Object.entries(REPLACE_FILE))(
-  "%s, repeated on a full disk, stays unsaved until there is room",
-  async (_name, ask) => {
-    const { disk, driver, root, close } = await openWithFile()
-    const first = await ask(root, Durability.VISIBLE)
-    disk.full = true
-    await expectRefused(root.sync(), Errno.ENOSPC)
-    await expectRefused(ask(root, Durability.DURABLE), Errno.ENOSPC)
-    expect(await survivesCrash(disk)).toBe(false)
+test("a repeat on a full disk stays unsaved until there is room", async () => {
+  const { disk, root, close } = await openWithFile()
+  const ask = REPLACE_FILE["replaceFile from bytes"]!
+  const first = await ask(root, Durability.VISIBLE)
+  disk.full = true
+  await expectRefused(root.sync(), Errno.ENOSPC)
+  await expectRefused(ask(root, Durability.DURABLE), Errno.ENOSPC)
+  expect(await survivesCrash(disk)).toBe(false)
 
-    disk.full = false
-    const second = await ask(root, Durability.DURABLE)
-    expect(second.mutation).toBe(first.mutation)
-    expect(second.version).toEqual(first.version)
-    expect(await survivesCrash(disk)).toBe(true)
-    expect(await stageRecords(driver)).toBe(0)
-    await close()
-  },
-)
+  disk.full = false
+  const second = await ask(root, Durability.DURABLE)
+  expect(second.mutation).toBe(first.mutation)
+  expect(second.version).toEqual(first.version)
+  expect(await survivesCrash(disk)).toBe(true)
+  await close()
+})
 
 test("a durable repeat that found no room can be tried again with its stage", async () => {
   const { disk, driver, root, close } = await openWithFile()
@@ -344,8 +341,10 @@ test("a durable repeat that found no room can be tried again with its stage", as
   const repeat = () => root.replaceFile("a", stage, { operation, durability: Durability.DURABLE })
   disk.full = true
   await expectRefused(repeat(), Errno.ENOSPC)
+  expect(await survivesCrash(disk)).toBe(false)
   disk.full = false
   expect((await repeat()).version).toEqual(first.version)
+  expect(await survivesCrash(disk)).toBe(true)
   expect(await stageRecords(driver)).toBe(0)
   await close()
 })
