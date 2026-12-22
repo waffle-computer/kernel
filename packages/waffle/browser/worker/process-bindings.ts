@@ -512,21 +512,30 @@ export function captureWorkerLaunch<R extends RuntimeWorkerRequest>(
 }
 
 /**
- * A fork child that fails before its restore begins, such as on code it could not load. The page
- * then undoes the child and the parent's fork returns at once, not at the restore deadline.
+ * Reports a fork child that fails before its restore begins, such as on code it could not load.
+ * The page then undoes the child and the parent's fork returns at once, not at the restore
+ * deadline. A restore that has begun reports its own failure.
  */
-export function refuseRestore(
-  { snapshot }: RestoreSource,
-  error: unknown,
+export function restoreRefusal(
+  source: RestoreSource | undefined,
   postToHost: (message: RuntimeWorkerMessage) => void,
-): void {
-  postToHost({
-    type: WorkerMessageType.RESTORE_FAILED,
-    id: snapshot.id,
-    errno: EAGAIN,
-    message: describeFailures([error]),
-    marked: false,
-  })
+) {
+  let begun = false
+  return {
+    begin(): void {
+      begun = true
+    },
+    refuse(error: unknown): void {
+      if (!source || begun) return
+      postToHost({
+        type: WorkerMessageType.RESTORE_FAILED,
+        id: source.snapshot.id,
+        errno: EAGAIN,
+        message: describeFailures([error]),
+        marked: false,
+      })
+    },
+  }
 }
 
 const deviceFiles = {

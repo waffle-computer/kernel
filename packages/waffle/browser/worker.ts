@@ -54,8 +54,8 @@ import {
   prepareKernelSockets,
   processBindingOptions,
   processPollWait,
-  refuseRestore,
   requestProcessObserver,
+  restoreRefusal,
   socketImporter,
   type WorkerDevices,
   workerSignalProbe,
@@ -981,8 +981,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       isDone: () => done,
     })
   let continuation: import("./worker/continuation.js").CommandContinuation | undefined
-  // From here on the restore itself reports its failure.
-  let restoring = false
+  const refusal = restoreRefusal(restore, postToHost)
   try {
     if (!restore) initializeObservation()
     graphics = await prepareGraphics(
@@ -1436,7 +1435,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         modules.libcProfile,
       ])
       const command = continuation
-      restoring = true
+      refusal.begin()
       const code = await restoreCommand(command, restore, (instance, checkControl) => {
         const checkActivation = () => {
           checkControl()
@@ -1555,7 +1554,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     }
   } catch (error) {
     const failure = continuation?.failure(error) ?? error
-    if (restore && !restoring) refuseRestore(restore, failure, postToHost)
+    refusal.refuse(failure)
     finishError(failure)
   } finally {
     try {
