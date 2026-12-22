@@ -294,11 +294,21 @@ it so an app's bundler can drop more:
 - **Unused tables.** An `Object.freeze` call that is the whole initializer of a module-level `const`
   is marked removable when running it can have no effect and cannot throw.
 
-A constant keeps being read when its import might do more than define exports, because compilers drop
-an import that nothing reads. That is so when the import loads a module that is listed in
-`sideEffects`, that has an `import()` anywhere, or that is not in the package. It also keeps being
-read in syntax the rewrite does not know. Packing prints what it left and why. To make a table
-eligible, freeze it.
+Compilers drop an import that nothing reads, so a constant is written in only when its import is safe
+to skip. The packer reads only this repository's source to decide that. An import is safe to skip
+when everything it loads comes from static imports of shipped files or of modules built into Node
+and Bun, and none of it:
+
+- is listed in `sideEffects`;
+- awaits while it loads;
+- has an `import()` anywhere;
+- uses `node:module`.
+
+Anything else stays as it is in Git, and so does a read in syntax the rewrite does not know. A module
+that changes state while it loads must be listed in `sideEffects`. If it is not, any bundler may
+drop it.
+
+Packing prints what it left and why. To make a table eligible, freeze it.
 
 The rewrite never adds or removes a line or changes a name, so a stack trace from the packaged
 TypeScript shows the names and lines of the repository at that release's tag. Only columns move.

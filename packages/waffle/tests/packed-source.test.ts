@@ -381,6 +381,7 @@ test.each([
 test.each([
   ["calls it", 'require("./install.ts")'],
   ["takes it from import.meta", 'import.meta.require("./install.ts")'],
+  ["takes it from import.meta by key", 'import.meta["require"]("./install.ts")'],
   ["takes it from globalThis", 'globalThis.require("./install.ts")'],
   ["gives it another name", "const load = require\nvoid load"],
   ["passes it on", "void { require }"],
@@ -397,6 +398,57 @@ export const result = [T.a, log.length]
   }
   expect(() => rewrite(files, ["./core/install.ts"])).toThrow("core/op.ts:2 uses require()")
   expect(() => rewrite({ "scripts/load.cjs": `${load}\n` })).toThrow("scripts/load.cjs:1 uses")
+})
+
+test.each([
+  ["awaits", "await Promise.resolve()"],
+  ["loops over promises", "for await (const _ of [Promise.resolve()]);"],
+  ["waits to dispose", "await using _ = { async [Symbol.asyncDispose]() {} }"],
+  ["awaits a member's name", "class Named { [await Promise.resolve('a')]() {} }\nvoid Named"],
+])("modules keep their order when one %s while it loads", async (_name, wait) => {
+  const files = {
+    "core/log.ts": "export const log: number[] = []\n",
+    "core/op.ts": `// @ts-nocheck\n${wait}\nexport const T = Object.freeze({ a: 1 })\n`,
+    "core/first.ts": 'import { T } from "./op.js"\nimport { log } from "./log.js"\nlog.push(T.a)\n',
+    "core/second.ts": 'import { log } from "./log.js"\nlog.push(2)\n',
+    "core/main.ts": `import "./first.js"
+import "./second.js"
+import { log } from "./log.js"
+export const result = log.join(",")
+`,
+  }
+  const listed = ["./core/first.ts", "./core/second.ts", "./core/main.ts"]
+  const { before, after } = await results(files, listed)
+  expect([before, after]).toEqual(["2,1", "2,1"])
+  expect(leftReasons(rewrite(files, listed).report)).toEqual([UseDoubt.effectful])
+})
+
+test("an await that runs later does not keep an import", () => {
+  const { report } = rewrite({
+    "core/op.ts": `export const wait = async () => { await Promise.resolve() }\n${table}`,
+    "core/use.ts": 'import { Op } from "./op.js"\nexport const read = () => Op.RETIRE\n',
+  })
+  expect(report.constants.left).toEqual([])
+})
+
+test.each(["node:module", "module"])("a module that uses %s keeps its import", async (loader) => {
+  const files = {
+    "core/log.ts": LOG,
+    "core/install.ts": INSTALL,
+    "core/op.ts": `// @ts-ignore Its types are not installed here.
+import { createRequire } from "${loader}"
+createRequire(import.meta.url)("./install.ts")
+export const T = Object.freeze({ A: 1 })
+`,
+    "core/main.ts": `import { T } from "./op.js"\n${READ_AND_COUNT}`,
+  }
+  const listed = ["./core/install.ts"]
+  const { before, after } = await results(files, listed)
+  expect([before, after]).toEqual([
+    [1, 1],
+    [1, 1],
+  ])
+  expect(leftReasons(rewrite(files, listed).report)).toEqual([UseDoubt.effectful])
 })
 
 test("a member called require is not the loader", () => {
