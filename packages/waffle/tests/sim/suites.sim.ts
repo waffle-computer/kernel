@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -13,12 +13,15 @@ const MAIN = join(import.meta.dir, "main.ts")
 const SEEDS = Array.from({ length: 24 }, (_, seed) => BigInt(seed))
 /** Only for a run that hangs. A busy machine may take far longer than usual. */
 const HANG_MS = 180_000
-const out = await mkdtemp(join(tmpdir(), "waffle-sim-"))
-afterAll(() => rm(out, { recursive: true, force: true }))
 
-function campaign(suite: Suite, options: Partial<CampaignOptions> = {}) {
+async function campaign(suite: Suite, options: Partial<CampaignOptions> = {}) {
+  const out = await mkdtemp(join(tmpdir(), "waffle-sim-"))
   const defaults = { main: MAIN, suite, seeds: SEEDS, jobs: 1, out, requireCoverage: true }
-  return runCampaign({ ...defaults, ...options })
+  try {
+    return await runCampaign({ ...defaults, ...options })
+  } finally {
+    await rm(out, { recursive: true, force: true })
+  }
 }
 
 for (const suite of suites) {
