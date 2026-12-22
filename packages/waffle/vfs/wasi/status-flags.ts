@@ -7,10 +7,7 @@ import type { VfsGuestClient } from "../transport/guest-client.js"
 import { FcntlFdCmd } from "../transport/lane-layout.js"
 import { unpackGenerationStep } from "../transport/slot-description.js"
 import { mapErrno } from "./adapter-helpers.js"
-import type { HandleRecord } from "./handle-records.js"
-
-/** A handle's open record, when it has one. */
-type OpenRecord = Extract<HandleRecord, { kind: "open" }>
+import type { OpenRecord } from "./handle-records.js"
 
 /**
  * A descriptor's Preview 1 fdflags, as `F_GETFL` reports them for kernel descriptor `fd`. A pipe or

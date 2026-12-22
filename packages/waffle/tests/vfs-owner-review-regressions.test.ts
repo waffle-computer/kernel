@@ -2417,7 +2417,7 @@ test("disposal rejects when a disk fails to close, and closes the others", async
     diskMount(second.id, "/b"),
   ])
   await fs.writeFile("/kept.txt", "kept")
-  // Disposal closes the last-mounted disk first.
+  // Disposal closes both disks at once; only the second fails.
   const disk = mounted[1]!
   mounted[1] = {
     ...disk,

@@ -165,6 +165,22 @@ test("a Phase 1 fork child that closes fd 3 reopens its own root in the band", a
   })
 })
 
+test("what a Phase 1 fork child learns about a replaced directory does not reach the parent", async () => {
+  await withForkRig(async ({ lane, inForkChild }) => {
+    const root = lane.fs.kernelFd(lane.fs.preopen("/"))
+    const fd = lane.fs.client.openSync(encodePathBytes("/a"), {
+      access: OpenAccess.READ,
+      directory: true,
+    })
+    const directory = lane.fs.adoptKernelFd(fd, "directory")
+    await inForkChild(() => {
+      lane.fs.client.dup2Sync(root, fd)
+      expect(lane.fs.isRootDirectory(directory)).toBe(true)
+    })
+    expect(lane.fs.isRootDirectory(directory)).toBe(false)
+  })
+})
+
 test("a directory a Phase 1 fork child opens at fd 3 never becomes the runtime's root", async () => {
   await withForkRig(async ({ lane, inForkChild }) => {
     lane.fs.preopen("/")

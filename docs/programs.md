@@ -34,8 +34,8 @@ loads the command. [Choose individual programs or preload](guides/configure-prog
 when the page needs only part of a family.
 
 The base command set in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes)
-contains 36 commands: `coreutils` contributes 31 (including threaded `dd`), and the
-other base families provide `find`, `xargs`, `grep`, `rg` and `sed`. The
+contains 38 commands: `coreutils` contributes 32 (including threaded `dd`), and the
+other base families provide `find`, `xargs`, `grep`, `rg`, `rg-threads` and `sed`. The
 [npm snapshot](status.md) has a different count.
 
 | Optional family    | Execution and dependencies                                                   |

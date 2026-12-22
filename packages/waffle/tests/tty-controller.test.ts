@@ -23,12 +23,7 @@ import { describeResource, DescriptorTable } from "../core/descriptors.js"
 import { FDFLAG_NONBLOCK } from "../core/fd-flags.js"
 import { PollEvent } from "../core/wasi/poll-event.js"
 import { ProcessABI } from "../proc/abi.js"
-import {
-  allocateOwnerRequestArea,
-  OWNER_DOORBELL_BYTES,
-  OwnerLaneView,
-  OwnerRequestLane,
-} from "../proc/owner/lane.js"
+import { allocateOwnerRequestArea, OwnerLaneView, OwnerRequestLane } from "../proc/owner/lane.js"
 import {
   encodeOwnerTtyClose,
   encodeOwnerTtyIoctl,
@@ -121,7 +116,10 @@ function makeCaller(overrides: Partial<TtyCaller> = {}): TtyCaller {
 }
 
 type ControllerHooks = Partial<
-  Pick<TtyControllerHost, "isCallerStopped" | "signalSessionLeader" | "onSlotNotify">
+  Pick<
+    TtyControllerHost,
+    "isCallerStopped" | "resolveCaller" | "signalSessionLeader" | "onSlotNotify"
+  >
 >
 
 function makeController(hooks: ControllerHooks = {}) {
@@ -335,10 +333,10 @@ function flowPair(hooks?: ControllerHooks) {
   const t = createDefaultTermios()
   t.iflag |= TermiosIFlag.IXON
   t.oflag |= TermiosOFlag.ONOCR
-  function apply(request: number, park?: TtyParkContext) {
+  function apply(request: number, end = s, park?: TtyParkContext) {
     const buf = new Uint8Array(TERMIOS_BYTES)
     encodeTermios(t, buf)
-    return controller.ioctl(c, s.endpointId, request, 0, buf, park)
+    return controller.ioctl(c, end.endpointId, request, 0, buf, park)
   }
   expect(apply(TtyIoctl.TCSETS)).toEqual({ kind: "done", result: 0 })
   const input = (bytes: string) => controller.write(c, m.endpointId, enc.encode(bytes), true)
@@ -352,16 +350,16 @@ function flowPair(hooks?: ControllerHooks) {
   return { controller, table, c, m, s, t, apply, input, parkWrite }
 }
 
-test("a delayed setter publishes a newly readable line before returning", async () => {
+test("a setter publishes a newly readable line before returning", async () => {
   await checkFirstPoll(false)
 })
 
-test("a delayed setter repeats an already collected input edge before returning", async () => {
+test("a setter repeats an already collected input edge before returning", async () => {
   await checkFirstPoll(true)
 })
 
 async function checkFirstPoll(alreadyReadable: boolean): Promise<void> {
-  const { controller, table, c, m, s, t, input } = flowPair()
+  const { controller, table, c, s, t, input } = flowPair()
   const caller = { contextKey: 1, pid: c.pid, isMainClaim: true }
   const registry = new EpollRegistry({ ttyTables: new Map([[caller.contextKey, table]]) })
   const state = createEpollState(0)
@@ -391,28 +389,12 @@ async function checkFirstPoll(alreadyReadable: boolean): Promise<void> {
     t.lflag &= ~TermiosLFlag.ICANON
     const payload = new Uint8Array(TERMIOS_BYTES)
     encodeTermios(t, payload)
-    const area = allocateOwnerRequestArea()
-    const guest = new OwnerRequestLane(area, new SharedArrayBuffer(OWNER_DOORBELL_BYTES))
-    const owner = new OwnerLaneView(area)
-    const id = guest.publish(encodeOwnerTtyIoctl(s.endpointId, TtyIoctl.TCSETSW, 0, payload))
-    expect(owner.claim()).toBeDefined()
-    let events: number | undefined
-    const park: TtyParkContext = {
-      onPark: () => owner.park(id),
-      tryClaim: () => owner.claimParked(id),
-      complete(result) {
-        owner.complete(id, result)
-        // Run the guest and filesystem before the owner gets another instruction.
-        expect(guest.result(id)).toBe(0)
-        events = poll()
-      },
-    }
-    expect(controller.ioctl(c, s.endpointId, TtyIoctl.TCSETSW, 0, payload, park)).toEqual({
-      kind: "parked",
+    // The echo is still unread.
+    expect(controller.ioctl(c, s.endpointId, TtyIoctl.TCSETSW, 0, payload)).toEqual({
+      kind: "done",
+      result: 0,
     })
-    const echo = alreadyReadable ? "x\r\n" : "x"
-    expect(controller.read(c, m.endpointId, 8, true)).toMatchObject({ payload: enc.encode(echo) })
-    expect([events, poll()]).toEqual([1, 0])
+    expect([poll(), poll()]).toEqual([1, 0])
   } finally {
     registry.releaseOfd(targetOfd)
     registry.releaseOfd(epOfd)
@@ -420,27 +402,11 @@ async function checkFirstPoll(alreadyReadable: boolean): Promise<void> {
   }
 }
 
-test("a setter resumed after master close still gets its reply", () => {
-  let stopped = false
-  const { controller, c, m, input, apply } = flowPair({ isCallerStopped: () => stopped })
-  input("x")
-  const setter = makeParkHarness()
-  expect(apply(TtyIoctl.TCSETSW, setter.park)).toEqual({ kind: "parked" })
-  stopped = true
-  controller.closeHold(c.holder, m.endpointId)
-  expect(setter.completed).toBeUndefined()
-  stopped = false
-  controller.onProcessContinued(c.logicalPid, new Set())
-  expect(setter.completed?.result).toBe(0)
-  expect(controller.parkedWaiterCount).toBe(0)
-  controller.dispose()
-})
-
-test("freeing the terminal during a waiter pass answers each claimed setter once", () => {
-  const { controller, c, m, input, apply } = flowPair()
-  input("x")
+test("freeing the terminal during a waiter pass answers each claimed writer once", () => {
+  const { controller, c, m, s, parkWrite } = flowPair()
+  controller.write(c, s.endpointId, new Uint8Array(TTY_OUTPUT_CAP).fill(0x78), true)
+  const first = parkWrite("a")
   const replies: number[] = []
-  const first = makeParkHarness()
   const second = makeParkHarness()
   const park: TtyParkContext = {
     ...second.park,
@@ -453,11 +419,10 @@ test("freeing the terminal during a waiter pass answers each claimed setter once
       replies.push(result)
     },
   }
-  expect(apply(TtyIoctl.TCSETSW, first.park).kind).toBe("parked")
-  expect(apply(TtyIoctl.TCSETSW, park).kind).toBe("parked")
-  expect(controller.read(c, m.endpointId, 1, true)).toMatchObject({ result: 1 })
-  expect(first.completed?.result).toBe(0)
-  expect(replies).toEqual([0])
+  expect(controller.write(c, s.endpointId, enc.encode("b"), false, park).kind).toBe("parked")
+  expect(controller.read(c, m.endpointId, 2, true)).toMatchObject({ result: 2 })
+  expect(first.completed?.result).toBe(1)
+  expect(replies).toHaveLength(1)
   expect(controller.liveCount).toBe(0)
 })
 
@@ -534,13 +499,11 @@ describe("IXON writer admission and master visibility", () => {
     (via) => {
       const { controller, table, c, m, s, t, apply, input, parkWrite } = flowPair()
       const setter = via === "setter"
-      if (setter) controller.write(c, s.endpointId, enc.encode("p"), true)
       input("\x13")
       // Quoted data would hit the line limit. Raw NUL echoes one byte with ECHOCTL off.
       t.lflag &= ~(TermiosLFlag.ICANON | TermiosLFlag.ECHOCTL)
       apply(TtyIoctl.TCSETS)
-      const held = TTY_OUTPUT_CAP - Number(setter)
-      controller.write(c, m.endpointId, new Uint8Array(held - 2), true)
+      controller.write(c, m.endpointId, new Uint8Array(TTY_OUTPUT_CAP - 2), true)
       input("\n")
       const cr = parkWrite("\r")
       const lf = parkWrite("\n")
@@ -549,16 +512,11 @@ describe("IXON writer admission and master visibility", () => {
       const { slaveInSeq, slaveOutSeq } = table.readSlot(s.slot)
       if (setter) {
         t.iflag &= ~TermiosIFlag.IXON
-        const w = makeParkHarness()
-        expect(apply(TtyIoctl.TCSETSW, w.park)).toEqual({ kind: "parked" })
-        expect(controller.read(c, m.endpointId, 8, true)).toMatchObject({
-          payload: enc.encode("p"),
-        })
-        expect(w.completed?.result).toBe(0)
+        expect(apply(TtyIoctl.TCSETS)).toEqual({ kind: "done", result: 0 })
       } else {
         input("\x11")
       }
-      // Applying the parked setter wakes the unread input, not the output watch.
+      // The setter wakes the unread input, not the output watch.
       expect(Atomics.load(notify, 0)).toBe(before + Number(setter))
       expect(table.readSlot(s.slot)).toMatchObject({
         slaveInSeq: slaveInSeq + Number(setter),
@@ -573,31 +531,18 @@ describe("IXON writer admission and master visibility", () => {
     },
   )
 
-  test.each(["applied", "cancelled", "interrupted"])(
-    "a delayed TCSAFLUSH leaves no extra input edge when %s",
-    (outcome) => {
-      const { controller, table, c, m, s, apply, input } = flowPair()
-      input("x\n")
-      const before = table.readSlot(s.slot)
-      expect(before.slave.readable).toBe(true)
-      const setter = makeParkHarness()
-      expect(apply(TtyIoctl.TCSETSF, setter.park)).toEqual({ kind: "parked" })
-      expect(table.readSlot(s.slot).slaveInSeq).toBe(before.slaveInSeq)
-      if (outcome === "cancelled") setter.cancel()
-      if (outcome === "interrupted") {
-        controller.onProcessContinued(c.logicalPid, new Set([c.imageKey]))
-        expect(setter.completed?.result).toBe(-EINTR)
-      }
-      expect(controller.read(c, m.endpointId, 8, true)).toMatchObject({ result: 3 })
-      if (outcome === "applied") expect(setter.completed?.result).toBe(0)
-      if (outcome === "cancelled") expect(setter.completed).toBeUndefined()
-      const after = table.readSlot(s.slot)
-      expect(after.slaveInSeq).toBe(before.slaveInSeq)
-      expect(after.slave.readable).toBe(outcome !== "applied")
-      expect(after.slave.nbytes).toBe(outcome === "applied" ? 0 : 2)
-      controller.dispose()
-    },
-  )
+  test("TCSAFLUSH with unread output drops the input and leaves no extra input edge", () => {
+    const { controller, table, c, m, s, apply, input } = flowPair()
+    input("x\n")
+    const before = table.readSlot(s.slot)
+    expect(before.slave.readable).toBe(true)
+    expect(apply(TtyIoctl.TCSETSF)).toEqual({ kind: "done", result: 0 })
+    const after = table.readSlot(s.slot)
+    expect(after.slaveInSeq).toBe(before.slaveInSeq)
+    expect(after.slave).toMatchObject({ readable: false, nbytes: 0 })
+    expect(controller.read(c, m.endpointId, 8, true)).toMatchObject({ result: 3 })
+    controller.dispose()
+  })
 
   test("hidden feedback survives a drain, last slave close and reopen", () => {
     const { controller, table, c, m, s, input, apply } = flowPair()
@@ -1245,37 +1190,182 @@ describe("TtyController — controlling terminals, sessions, background groups, 
     controller.dispose()
   })
 
-  test("TCSADRAIN & TCSAFLUSH park until master drains pending output, then apply atomically", () => {
-    const { controller } = makeController()
-    const c = makeCaller()
-    const m = controller.openPtmx(c, 0)
-    controller.ioctl(c, m.endpointId, TtyIoctl.TIOCSPTLCK, 0, new Uint8Array(0))
-    const s = controller.openPeerByMaster(c, m.endpointId, 0)
-
-    // Queue pending output and input
+  test.each(["unread", "stopped"])("a drain does not wait for %s output", (output) => {
+    const { controller, c, m, s, t, apply, input } = flowPair()
+    const empty = new Uint8Array(0)
     controller.write(c, s.endpointId, enc.encode("out"), true)
-    controller.write(c, m.endpointId, enc.encode("stale\n"), true)
-
-    const raw = createDefaultTermios()
-    raw.lflag &= ~TermiosLFlag.ICANON
-    const tb = new Uint8Array(TERMIOS_BYTES)
-    encodeTermios(raw, tb)
-
-    // TCSAFLUSH parks because output queue is non-empty!
-    const p = makeParkHarness()
-    expect(controller.ioctl(c, s.endpointId, TtyIoctl.TCSETSF, 0, tb, p.park)).toEqual({
-      kind: "parked",
+    if (output === "stopped") input("\x13")
+    for (const end of [m, s]) {
+      expect(controller.ioctl(c, end.endpointId, TtyIoctl.TCSBRK, 1, empty)).toEqual({
+        kind: "done",
+        result: 0,
+      })
+    }
+    for (const end of [m, s]) {
+      for (const request of [TtyIoctl.TCSETSW, TtyIoctl.TCSETSF]) {
+        t.lflag ^= TermiosLFlag.ICANON
+        expect(apply(request, end)).toEqual({ kind: "done", result: 0 })
+        const now = controller.ioctl(c, s.endpointId, TtyIoctl.TCGETS, 0, empty)
+        expect(now.kind === "done" && decodeTermios(now.payload!).lflag).toBe(t.lflag)
+      }
+    }
+    if (output === "stopped") input("\x11")
+    expect(controller.read(c, m.endpointId, 8, true)).toMatchObject({
+      payload: enc.encode("out"),
     })
+    controller.dispose()
+  })
 
-    // Master drains output -> drain waiter commits termios + flushes input!
-    const mr = controller.read(c, m.endpointId, 64, true)
-    expect(mr.kind).toBe("done")
-    expect(p.completed).toEqual({ result: 0, payload: undefined })
+  const waitingSetters = [
+    { name: "TCSETSW", request: TtyIoctl.TCSETSW, left: 6 },
+    { name: "TCSETSF", request: TtyIoctl.TCSETSF, left: 0 },
+  ]
+  const ends = [{ end: "master" }, { end: "slave" }] as const
+  const setterCases = waitingSetters.flatMap((setter) =>
+    ends.map(({ end }) => ({ ...setter, end })),
+  )
 
-    // Stale input was flushed and termios is now raw
-    expect(controller.read(c, s.endpointId, 16, true)).toEqual({ kind: "done", result: -EAGAIN })
-    const cur = controller.ioctl(c, s.endpointId, TtyIoctl.TCGETS, 0, new Uint8Array(0))
-    expect(cur.kind === "done" && decodeTermios(cur.payload!).lflag & TermiosLFlag.ICANON).toBe(0)
+  /** The output is full, a newline waits for room, and ONLCR is about to go. */
+  function blockedNewline(hooks?: ControllerHooks) {
+    const pair = flowPair(hooks)
+    const { controller, c, s, t, apply, parkWrite } = pair
+    t.oflag |= TermiosOFlag.OPOST | TermiosOFlag.ONLCR
+    t.lflag &= ~(TermiosLFlag.ICANON | TermiosLFlag.ECHO)
+    apply(TtyIoctl.TCSETS)
+    controller.write(c, s.endpointId, new Uint8Array(TTY_OUTPUT_CAP).fill(0x78), true)
+    const newline = parkWrite("\n")
+    t.oflag &= ~TermiosOFlag.ONLCR
+    return { ...pair, newline }
+  }
+
+  test.each(setterCases)(
+    "$name on the $end waits for a blocked write, which keeps its settings",
+    ({ request, end, left }) => {
+      const { controller, c, m, s, t, apply, input, newline } = blockedNewline()
+      const ioctl = (what: number) =>
+        controller.ioctl(c, s.endpointId, what, 0, new Uint8Array(0)) as { payload: Uint8Array }
+      const setter = makeParkHarness()
+      input("old")
+      expect(apply(request, end === "master" ? m : s, setter.park)).toEqual({ kind: "parked" })
+      input("new")
+      expect(setter.completed).toBeUndefined()
+      expect(u32(ioctl(TtyIoctl.FIONREAD).payload)).toBe(6)
+      controller.read(c, m.endpointId, TTY_OUTPUT_CAP, true)
+      expect(newline.completed?.result).toBe(1)
+      expect(setter.completed?.result).toBe(0)
+      expect(decodeTermios(ioctl(TtyIoctl.TCGETS).payload).oflag).toBe(t.oflag)
+      expect(controller.read(c, m.endpointId, 8, true)).toMatchObject({
+        payload: enc.encode("\r\n"),
+      })
+      expect(u32(ioctl(TtyIoctl.FIONREAD).payload)).toBe(left)
+      controller.dispose()
+    },
+  )
+
+  test("TCSETS does not wait for a blocked write", () => {
+    const { controller, c, m, apply, newline } = blockedNewline()
+    expect(apply(TtyIoctl.TCSETS)).toEqual({ kind: "done", result: 0 })
+    controller.read(c, m.endpointId, TTY_OUTPUT_CAP, true)
+    expect(newline.completed?.result).toBe(1)
+    expect(controller.read(c, m.endpointId, 8, true)).toMatchObject({ payload: enc.encode("\n") })
+    controller.dispose()
+  })
+
+  test.each(["interrupted", "killed"])("a setter goes on once the writer is %s", (how) => {
+    const { controller, c, s, t, apply } = flowPair()
+    const child = makeCaller({ imageKey: 2, pid: 101, logicalPid: 101 })
+    controller.openSlaveBySlot(child, s.slot, s.generation, TtyOpenFlag.NOCTTY)
+    controller.write(c, s.endpointId, new Uint8Array(TTY_OUTPUT_CAP).fill(0x78), true)
+    const writer = makeParkHarness()
+    let cancelled = false
+    const park = { ...writer.park, isCancelled: () => cancelled }
+    expect(controller.write(child, s.endpointId, enc.encode("w"), false, park).kind).toBe("parked")
+    const setter = makeParkHarness()
+    t.lflag &= ~TermiosLFlag.ICANON
+    expect(apply(TtyIoctl.TCSETSW, s, setter.park)).toEqual({ kind: "parked" })
+    if (how === "killed") controller.cancelImageWaiters(child.imageKey)
+    if (how === "interrupted") {
+      cancelled = true
+      controller.pruneCancelledWaiters()
+    }
+    expect(setter.completed?.result).toBe(0)
+    expect(writer.completed).toBeUndefined()
+    expect(controller.parkedWaiterCount).toBe(0)
+    controller.dispose()
+  })
+
+  test.each(["during a pass", "before the second setter"])(
+    "setters keep their order when the writer is cancelled %s",
+    (when) => {
+      const { controller, c, s, t, apply, input } = flowPair()
+      const child = makeCaller({ imageKey: 2, pid: 101, logicalPid: 101 })
+      controller.openSlaveBySlot(child, s.slot, s.generation, TtyOpenFlag.NOCTTY)
+      input("\x13")
+      let cancelled = false
+      // During a pass, each setter asks once whether the writer is still there.
+      let asked = Number.POSITIVE_INFINITY
+      const park: TtyParkContext = {
+        ...makeParkHarness().park,
+        isCancelled: () => cancelled || --asked < 0,
+      }
+      expect(controller.write(child, s.endpointId, enc.encode("w"), false, park).kind).toBe(
+        "parked",
+      )
+      const order: string[] = []
+      const set = (name: string) => {
+        const setter = makeParkHarness()
+        const complete = () => order.push(name)
+        expect(apply(TtyIoctl.TCSETSW, s, { ...setter.park, complete })).toEqual({ kind: "parked" })
+      }
+      t.oflag &= ~TermiosOFlag.ONLCR
+      set("off")
+      if (when === "before the second setter") cancelled = true
+      t.oflag |= TermiosOFlag.ONLCR
+      set("on")
+      if (when === "during a pass") {
+        // The writer's own turn and the first setter still see it. The second one does not.
+        asked = 2
+        controller.closeHold(child.holder, s.endpointId)
+        expect(asked).toBeLessThan(0)
+        cancelled = true
+      }
+      controller.pruneCancelledWaiters()
+      expect(order).toEqual(["off", "on"])
+      const now = controller.ioctl(c, s.endpointId, TtyIoctl.TCGETS, 0, new Uint8Array(0))
+      expect(now.kind === "done" && decodeTermios(now.payload!).oflag).toBe(t.oflag)
+      controller.dispose()
+    },
+  )
+
+  test("a stopped setter that continues after the master closed still gets its reply", () => {
+    let stopped = false
+    const { controller, c, m, apply, newline } = blockedNewline({ isCallerStopped: () => stopped })
+    const setter = makeParkHarness()
+    expect(apply(TtyIoctl.TCSETSW, undefined, setter.park)).toEqual({ kind: "parked" })
+    stopped = true
+    controller.closeHold(c.holder, m.endpointId)
+    expect(setter.completed).toBeUndefined()
+    stopped = false
+    controller.onProcessContinued(c.logicalPid, new Set())
+    expect(newline.completed?.result).toBe(-EIO)
+    expect(setter.completed?.result).toBe(0)
+    expect(controller.parkedWaiterCount).toBe(0)
+    controller.dispose()
+  })
+
+  test("a waiting setter that moved to another session changes nothing", () => {
+    let sid = 100
+    const { controller, c, m, s, t, apply, newline } = blockedNewline({
+      resolveCaller: () => makeCaller({ sid }),
+    })
+    const setter = makeParkHarness()
+    expect(apply(TtyIoctl.TCSETSW, m, setter.park)).toEqual({ kind: "parked" })
+    sid = 200
+    controller.read(c, m.endpointId, TTY_OUTPUT_CAP, true)
+    expect(newline.completed).toBeDefined()
+    expect(setter.completed?.result).toBe(-EPERM)
+    const now = controller.ioctl(c, s.endpointId, TtyIoctl.TCGETS, 0, new Uint8Array(0))
+    expect(now.kind === "done" && decodeTermios(now.payload!).oflag).not.toBe(t.oflag)
     controller.dispose()
   })
 })
@@ -1567,7 +1657,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
     }
   })
 
-  test("non-reentrant wakeWaiters: completing parked TCSETSW never drops a second image's parked canonical read", () => {
+  test("non-reentrant wakeWaiters: completing a parked write never drops a second image's parked canonical read", () => {
     const { controller } = makeController()
     const c1 = makeCaller({ imageKey: 1, pid: 100, logicalPid: 100, pgid: 100, sid: 100 })
     const c2 = makeCaller({ imageKey: 2, pid: 101, logicalPid: 101, pgid: 100, sid: 100 })
@@ -1577,30 +1667,28 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
     const s1 = controller.openPeerByMaster(c1, m.endpointId, 0)
     const s2 = controller.openSlaveBySlot(c2, m.slot, m.generation, TtyOpenFlag.NOCTTY)
 
-    // Queue 1 output byte so TCSETSW parks
-    expect(controller.write(c1, s1.endpointId, enc.encode("x"), true)).toEqual({
-      kind: "done",
-      result: 1,
-    })
     const next = createDefaultTermios()
     next.lflag &= ~TermiosLFlag.ECHO
     const tb = new Uint8Array(TERMIOS_BYTES)
     encodeTermios(next, tb)
+    controller.ioctl(c1, s1.endpointId, TtyIoctl.TCSETS, 0, tb)
 
-    const drainPark = makeParkHarness()
-    expect(controller.ioctl(c1, s1.endpointId, TtyIoctl.TCSETSW, 0, tb, drainPark.park)).toEqual({
+    // Fill the output so that the next write parks
+    controller.write(c1, s1.endpointId, new Uint8Array(TTY_OUTPUT_CAP).fill(0x78), true)
+    const writePark = makeParkHarness()
+    expect(controller.write(c1, s1.endpointId, enc.encode("y"), false, writePark.park)).toEqual({
       kind: "parked",
     })
 
-    // Park a canonical read from image 2 RIGHT AFTER the parked TCSETSW
+    // Park a canonical read from image 2 RIGHT AFTER the parked write
     const readPark = makeParkHarness()
     expect(controller.read(c2, s2.endpointId, 32, false, readPark.park)).toEqual({
       kind: "parked",
     })
 
-    // Drain output -> TCSETSW completes, and image 2's reader stays parked (not dropped!)
-    expect(controller.read(c1, m.endpointId, 16, true)).toMatchObject({ kind: "done", result: 1 })
-    expect(drainPark.completed).toEqual({ result: 0, payload: undefined })
+    // Make room -> the write completes, and image 2's reader stays parked (not dropped!)
+    expect(controller.read(c1, m.endpointId, 16, true)).toMatchObject({ kind: "done", result: 16 })
+    expect(writePark.completed?.result).toBe(1)
     expect(readPark.completed).toBeUndefined()
 
     // Now write a full line -> image 2's parked read completes with "hello\n"!
@@ -1613,7 +1701,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
     controller.dispose()
   })
 
-  test("session authorization separates foreign-session mutations, rechecks parked waiters on resume, and rejects hung-up TIOCSCTTY", () => {
+  test("session authorization separates foreign-session mutations and rejects hung-up TIOCSCTTY", () => {
     const liveCallers = new Map<number, TtyCaller>()
     const tableBuf = allocateTtyTable()
     const signals: { kind: string; sid: number; pgid?: number; signal: number }[] = []
@@ -2215,7 +2303,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
     controller.dispose()
   })
 
-  test("a resumed signal precedes a parked slave writer and the drain waits for both", () => {
+  test("a resumed signal precedes a parked slave writer", () => {
     const { controller, signals } = makeController()
     const c = makeCaller()
     const m = controller.openPtmx(c, 0)
@@ -2228,10 +2316,6 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
     expect(controller.write(c, s.endpointId, enc.encode("!"), false, writer.park)).toEqual({
       kind: "parked",
     })
-    const drain = makeParkHarness()
-    expect(controller.ioctl(c, s.endpointId, TtyIoctl.TCSBRK, 1, empty, drain.park)).toEqual({
-      kind: "parked",
-    })
     controller.write(c, m.endpointId, enc.encode("xx\x03"), true)
     expect(signals).toHaveLength(0)
     expect(controller.read(c, m.endpointId, TTY_OUTPUT_CAP, true)).toMatchObject({
@@ -2240,16 +2324,14 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
     })
     expect(signals.map((event) => event.signal)).toEqual([Signal.SIGINT])
     expect(writer.completed?.result).toBe(1)
-    expect(drain.completed).toBeUndefined()
     expect(controller.read(c, m.endpointId, 32, true)).toMatchObject({
       result: 3,
       payload: enc.encode("^C!"),
     })
-    expect(drain.completed?.result).toBe(0)
     controller.dispose()
   })
 
-  test("immediate TCSETS, parked TCSETSW, and parked TCSETSF commit cleanly without duplicate SIGINT delivery", () => {
+  test("TCSETS, TCSETSW and TCSETSF commit cleanly with unread output, without duplicate SIGINT delivery", () => {
     const { controller, signals } = makeController()
     const c = makeCaller({ imageKey: 1, pid: 100, logicalPid: 100, pgid: 100, sid: 100 })
     const m = controller.openPtmx(c, 0)
@@ -2278,7 +2360,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
     })
     expect(signals).toEqual([{ kind: "group", sid: 100, pgid: 100, signal: Signal.SIGINT }])
 
-    // Parked TCSETSW drains pending output and delivers SIGINT once total across drain + commit
+    // TCSETSW delivers SIGINT once too
     signals.length = 0
     const withEcho = createDefaultTermios()
     encodeTermios(withEcho, tb)
@@ -2290,18 +2372,16 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
       kind: "done",
       result: 1,
     })
-    const drainPark = makeParkHarness()
     encodeTermios(noEcho, tb)
-    expect(controller.ioctl(c, s.endpointId, TtyIoctl.TCSETSW, 0, tb, drainPark.park)).toEqual({
-      kind: "parked",
+    expect(controller.ioctl(c, s.endpointId, TtyIoctl.TCSETSW, 0, tb)).toEqual({
+      kind: "done",
+      result: 0,
     })
-    controller.read(c, m.endpointId, 65_536, true)
-    controller.read(c, m.endpointId, 16, true)
-    expect(drainPark.completed).toEqual({ result: 0, payload: undefined })
     expect(signals).toEqual([{ kind: "group", sid: 100, pgid: 100, signal: Signal.SIGINT }])
 
-    // Parked TCSETSF drains pending output and discards unread canonical input on commit
+    // TCSETSF discards unread canonical input
     signals.length = 0
+    controller.read(c, m.endpointId, 65_536, true)
     expect(controller.write(c, m.endpointId, enc.encode("stale-line\n"), true)).toEqual({
       kind: "done",
       result: 11,
@@ -2310,13 +2390,11 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
       kind: "done",
       result: 11,
     })
-    const flushPark = makeParkHarness()
     encodeTermios(withEcho, tb)
-    expect(controller.ioctl(c, s.endpointId, TtyIoctl.TCSETSF, 0, tb, flushPark.park)).toEqual({
-      kind: "parked",
+    expect(controller.ioctl(c, s.endpointId, TtyIoctl.TCSETSF, 0, tb)).toEqual({
+      kind: "done",
+      result: 0,
     })
-    controller.read(c, m.endpointId, 64, true)
-    expect(flushPark.completed).toEqual({ result: 0, payload: undefined })
     expect(signals).toEqual([])
     // Unread canonical line was discarded by TCSETSF
     expect(controller.read(c, s.endpointId, 32, true)).toEqual({ kind: "done", result: -EAGAIN })
@@ -2410,33 +2488,6 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
         expect((e as ProcessError).errno).toBe(EPERM)
       }
     }
-    // Parked master TCSETSW drain rechecks session on resume: if caller moves to a foreign session, it fails EPERM!
-    let dynamicSid = 100
-    const dynCtrl = new TtyController(allocateTtyTable(), {
-      signalGroup() {},
-      signalSessionLeader() {},
-      hasLiveGroupInSession: () => true,
-      isSigttouIgnoredOrBlocked: () => false,
-      resolveCaller: (imageKey) =>
-        imageKey === 1
-          ? makeCaller({ imageKey: 1, pid: 100, logicalPid: 100, pgid: 100, sid: dynamicSid })
-          : undefined,
-    })
-    const dm = dynCtrl.openPtmx(leader, 0)
-    dynCtrl.ioctl(leader, dm.endpointId, TtyIoctl.TIOCSPTLCK, 0, new Uint8Array(0))
-    const ds = dynCtrl.openPeerByMaster(leader, dm.endpointId, 0)
-    expect(dynCtrl.write(leader, ds.endpointId, enc.encode("pending"), true)).toEqual({
-      kind: "done",
-      result: 7,
-    })
-    const drainPark = makeParkHarness()
-    expect(dynCtrl.ioctl(leader, dm.endpointId, TtyIoctl.TCSETSW, 0, tb, drainPark.park)).toEqual({
-      kind: "parked",
-    })
-    dynamicSid = 200 // moved to foreign session before drain completes!
-    dynCtrl.read(leader, dm.endpointId, 64, true)
-    expect(drainPark.completed).toEqual({ result: -EPERM, payload: undefined })
-    dynCtrl.dispose()
     controller.dispose()
   })
 

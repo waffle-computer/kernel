@@ -10,6 +10,8 @@ export type HandleRecord =
       fd: number
       /** Opened the literal root, even when the runtime caches another handle for it. */
       openedRoot?: true
+      /** Whether it was the root while the mount with key `mount` was at `/`. */
+      rootAnswer?: { readonly mount: number; readonly isRoot: boolean }
       slotIncarnation?: number
       /** The slot's description as the open that created it reported. */
       description?: SlotDescription
@@ -42,6 +44,9 @@ export type HandleRecord =
       rooted: boolean
       readonly forRead?: true
     }
+
+/** The record of a handle that holds a kernel descriptor. */
+export type OpenRecord = Extract<HandleRecord, { kind: "open" }>
 
 export const CachedStatKind = objectFreeze({
   STAT: "stat",
