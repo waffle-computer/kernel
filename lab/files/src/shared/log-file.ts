@@ -1,4 +1,4 @@
-import type { DiskFile } from "./space.ts"
+import type { DiskFile } from "./disk-file.ts"
 
 /**
  * The log of option 2, which was only ever measured, not mounted. Option 3 has `segment-log.ts`.

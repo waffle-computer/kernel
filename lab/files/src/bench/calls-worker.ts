@@ -2,7 +2,7 @@
 import { askLoad } from "../shared/disk-loop.ts"
 import { Layout } from "../shared/layout.ts"
 import { LogWriter } from "../shared/log-file.ts"
-import type { DiskFile } from "../shared/space.ts"
+import type { DiskFile } from "../shared/disk-file.ts"
 import { OwnerStore } from "../shared/owner-store.ts"
 import { ReadMode, SharedStore } from "../shared/shared-store.ts"
 import { newStat, OpenFlag, ROOT_INO, Store } from "../store.ts"
