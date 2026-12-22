@@ -6,6 +6,7 @@ import {
   type MainPreload,
   type ThreadPreload,
 } from "./worker/preload.js"
+import { nameWorker } from "./worker/lifetime.js"
 import type { RuntimeWorkerRequest } from "./worker.js"
 import type { ObservedPreview1Bootstrap } from "./operations/protocol.js"
 
@@ -16,6 +17,11 @@ const context = globalThis as unknown as {
     event: MessageEvent<RuntimeWorkerRequest | ObservedPreview1Bootstrap | PreloadRequest>,
   ) => Promise<void>
 }
+/**
+ * Whether this Worker could name itself to the page, which proves by that name that it ended. It
+ * starts with the first message, beside the code: a Worker can be stopped before its code arrives.
+ */
+let named: Promise<boolean> | undefined
 let preload: Promise<void> | undefined
 let bootstrapStarted = false
 
@@ -25,12 +31,15 @@ function isPreloadType(type: string): type is PreloadRequest["type"] {
 
 async function preloadWorker(request: PreloadRequest): Promise<void> {
   const worker = await import("./worker.js")
-  if (request.type === MAIN_PRELOAD) return worker.preloadMain(request.lifetime)
+  if (request.type === MAIN_PRELOAD) return
   if (request.type === IMAGE_PRELOAD) return worker.preloadImage(request)
-  return worker.preloadThread(request.lifetime)
+  return worker.preloadThread()
 }
 
 context.onmessage = async ({ data }) => {
+  const { lifetime } = Array.isArray(data) ? data[0] : data
+  if (lifetime) named ??= nameWorker(lifetime)
+  const naming = named
   try {
     if ("type" in data) {
       if (!isPreloadType(data.type)) throw new Error("Unknown Preview 1 request")
@@ -43,13 +52,17 @@ context.onmessage = async ({ data }) => {
     }
     bootstrapStarted = true
     if (preload) await preload.catch(() => {})
-    const implementation = await import("./worker.js")
+    const { bootstrapObservedPreview1, bootstrapPreview1 } = await import("./worker.js")
+    // The first image takes the name. A later one in this Worker has nothing to wait for.
+    named = undefined
     if (Array.isArray(data)) {
-      await implementation.bootstrapObservedPreview1(data)
+      await bootstrapObservedPreview1(data, naming)
       return
     }
-    await implementation.bootstrapPreview1(data)
+    await bootstrapPreview1(data, naming)
   } catch (error) {
+    // The page stops this Worker when it sees the error.
+    await naming
     queueMicrotask(() => {
       throw error
     })

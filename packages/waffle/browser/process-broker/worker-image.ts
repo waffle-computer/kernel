@@ -191,6 +191,16 @@ export class WorkerExitObserver {
     watch.lifetime.expectExit(stopped)
   }
 
+  /**
+   * The page took the Worker's claim first, so the Worker can never use what it was sent. Whatever
+   * it queued before it was stopped is still waited out. One that queued nothing, or was refused a
+   * name, has nothing left to do.
+   */
+  expectClosedExit(stopped: unknown): void {
+    if (!this.watch && !this.watchingClose) return this.settle(true)
+    this.expectIdleExit(stopped)
+  }
+
   /** `stopped` is what the Worker's `terminate()` returned; see `LifetimeAnchors.expectExit`. */
   expectExit(posted: boolean, grouped: boolean, stopped?: unknown): void {
     if (this.outcome !== undefined) return
@@ -356,6 +366,8 @@ export class WorkerImage {
   /** Error observed between construct() and publish(), even if exit was already provable. */
   #interim?: InterimWorkerState
   #retiredUnstarted = false
+  /** A cancelled wake that lost its claim: see `retireWake`. */
+  #closed = false
   /** Its thread's end was proven: only the Worker is left to stop. */
   #threadEnded = false
   #grouped = false
@@ -592,6 +604,16 @@ export class WorkerImage {
   }
 
   /**
+   * Cancels a hidden wake. A waking Worker names itself before it claims, so there are two cases.
+   * Unclaimed, it can never run, and that settles its exit once it is stopped. Claimed, its name is
+   * already on the way, and its own locks prove the exit.
+   */
+  retireWake(): void {
+    this.#closed = this.retireUnstarted()
+    if (!this.#closed) void this.#exit.awaitIdentified(SIBLING_BOOTSTRAP_MS)
+  }
+
+  /**
    * A sibling's bootstrap carries the process backing. Wait for its lifetime report on the
    * startup deadline before detaching any peer. If the ports are still unclaimed, retire the
    * image synchronously. An unidentified exit still earns no unmapping proof.
@@ -664,7 +686,8 @@ export class WorkerImage {
     worker.onerror = null
     this.#worker = undefined
     if (running) this.releaseSections(claim, pipes)
-    if (!this.#posted && this.#preloaded) this.#exit.expectIdleExit(this.#stopped)
+    if (this.#closed) this.#exit.expectClosedExit(this.#stopped)
+    else if (!this.#posted && this.#preloaded) this.#exit.expectIdleExit(this.#stopped)
     else this.#exit.expectExit(this.#posted, this.#grouped, this.#stopped)
     if (running && this.#posted && this.#reservationOwner > 0)
       this.#exit.whenExited(pipeExitHandler(new WeakRef(pipes), this.#reservationOwner))
@@ -775,6 +798,8 @@ function guestFinished(type: RuntimeWorkerMessage["type"] | undefined): boolean 
     type === WorkerMessageType.ERROR ||
     type === WorkerMessageType.CLEANUP_ERROR ||
     type === WorkerMessageType.OBSERVATION_ERROR ||
+    type === WorkerMessageType.SLEEP_EXITED ||
+    type === WorkerMessageType.WAKE_FAILED ||
     type === WorkerMessageType.THREAD_RETURNED
   )
 }

@@ -1,12 +1,12 @@
 import { withPendingContent } from "./pending-wait.js"
 import type { ContextKey } from "../types.js"
-import { isDot, isDotDot, parseBytePath } from "../bytes.js"
 import {
   refuseSlashedNewName,
   validateRenameTrailingSlash,
   type ResolvePolicy,
   type ExpandedNames,
   type RetainedDirRef,
+  type FollowedLink,
   type WasiEngineHost,
 } from "../engine-helpers.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
@@ -19,15 +19,16 @@ import { ACCESS_EXEC } from "../permissions.js"
 import {
   accessAt,
   accessOpenFile,
-  chmodDirAt,
+  chmodAt,
   fchmodOpenFile,
   fsetTimesOpenFile,
   MAX_PROBE_PATHS,
   probeAt,
+  landingAt,
   readlinkAt,
   readlinkOpenFile,
   realpathAt,
-  setTimesDirAt,
+  setTimesAt,
   StatAtResultKind,
   statAtWithCacheability,
   statfsAt,
@@ -39,6 +40,7 @@ import {
 } from "../engine-wasi-ops.js"
 import { decodeTwoPaths, encodePathStat } from "./codec.js"
 import {
+  lookUpLoading,
   resolveLogicalPathForDir,
   tryMaterializeOrShouldRetry,
   type LazyPathLookup,
@@ -71,7 +73,8 @@ export async function dispatchWasiOp(
       await handleProbe(host, contextKey, req, signal)
       return true
     case VfsOpcode.REALPATH:
-      await handleRealpath(host, contextKey, req)
+      if ((req.flags & ProbeFlagBit.LANDING) !== 0) await handleLanding(host, contextKey, req)
+      else await handleRealpath(host, contextKey, req)
       return true
     case VfsOpcode.FCHMOD:
       await handleFchmod(host, contextKey, req)
@@ -188,18 +191,6 @@ function withParentAt<T>(
   )
 }
 
-/**
- * The leaf to mutate, keeping a trailing slash so the mutation's own resolution, under the same
- * serialized lock as the update, demands that it reach a directory through any final link.
- */
-function mutationLeaf(parent: ParentAt): Uint8Array {
-  if (!parent.trailingSlash) return parent.leaf
-  const out = new Uint8Array(parent.leaf.byteLength + 1)
-  out.set(parent.leaf, 0)
-  out[parent.leaf.byteLength] = 0x2f
-  return out
-}
-
 /** The two-path form: source beneath `req.arg0`, destination beneath `req.arg1`. */
 function withParentPair<T>(
   host: Phase2DispatchHost,
@@ -314,18 +305,13 @@ interface ProbeCandidateOutcome {
   readonly mayHaveMutated: boolean
 }
 
-function isProbeAbortError(host: Phase2DispatchHost, signal: AbortSignal, err: unknown): boolean {
-  if (signal.aborted || !host.canAdmit()) return true
-  if (!isVfsErrnoError(err)) return false
-  return err.errno === Errno.EINTR || err.errno === Errno.ECANCELED || err.errno === Errno.ESRCH
-}
-
 async function probeSingleCandidate(
   host: Phase2DispatchHost,
   req: Phase2OpRequest,
   cwd: RetainedDirRef | undefined,
   path: Uint8Array,
   opts: ProbeQueryOptions,
+  followed?: FollowedLink[],
 ): Promise<{ readonly status: number; readonly cacheable: boolean }> {
   const res = await probeAt(host.engine, [path], opts.wanted, {
     caller: req.caller,
@@ -334,19 +320,9 @@ async function probeSingleCandidate(
     hasMachineId: opts.hasMachineId,
     allowAbsolute: opts.allowAbsolute,
     expanded: opts.expanded,
+    followed,
   })
   return { status: res.statuses[0] ?? ProbeStatus.ERROR, cacheable: res.cacheable }
-}
-
-function resolveProbeLogicalPath(
-  host: Phase2DispatchHost,
-  req: Phase2OpRequest,
-  cwd: RetainedDirRef | undefined,
-  path: Uint8Array,
-  opts: ProbeQueryOptions,
-): Promise<string | undefined> {
-  const scopedCwd = opts.allowAbsolute && path[0] === SLASH ? undefined : cwd
-  return resolveLogicalPathForDir(host.engine, path, scopedCwd, req.caller)
 }
 
 async function probeCandidateWithLazy(
@@ -358,40 +334,36 @@ async function probeCandidateWithLazy(
   lazyPaths: LazyPathLookup,
   signal: AbortSignal,
 ): Promise<ProbeCandidateOutcome | undefined> {
-  const lazyEpochBefore = lazyPaths.epoch
-  let cand = await probeSingleCandidate(host, req, cwd, path, opts)
-  let logicalPath: string | undefined
-  let mayHaveMutated = false
-  if (cand.status === ProbeStatus.ENOENT) {
-    if (!lazyPaths.isEmpty) {
-      logicalPath = await resolveProbeLogicalPath(host, req, cwd, path, opts)
-    }
-    let shouldRetry = false
-    try {
-      shouldRetry = await tryMaterializeOrShouldRetry(
-        lazyPaths,
-        logicalPath,
-        lazyEpochBefore,
-        signal,
-        Errno.EINTR,
-      )
-    } catch (err) {
-      if (isProbeAbortError(host, signal, err)) throw err
-      return { status: ProbeStatus.ERROR, cacheable: false, mayHaveMutated: true }
-    }
-    if (shouldRetry) {
-      if (!host.canAdmit()) return undefined
-      mayHaveMutated = true
-      cand = await probeSingleCandidate(host, req, cwd, path, opts)
-    }
+  // The limit is for the next path. This one gets its answer, however often it is walked again.
+  const repeats = { count: 0 }
+  let walk = opts
+  const outcome = await lookUpLoading({
+    engine: host.engine,
+    lazyPaths,
+    caller: req.caller,
+    path,
+    cwd: opts.allowAbsolute && path[0] === SLASH ? undefined : cwd,
+    confined: !opts.rooted,
+    signal,
+    cancelErrno: Errno.EINTR,
+    canAdmit: () => host.canAdmit(),
+    async attempt() {
+      const followed: FollowedLink[] = []
+      repeats.count = 0
+      const result = await probeSingleCandidate(host, req, cwd, path, walk, followed)
+      opts.expanded.count += repeats.count
+      walk = { ...opts, expanded: repeats }
+      return { result, missing: result.status === ProbeStatus.ENOENT, followed }
+    },
+  })
+  if (!outcome) return undefined
+  const { result, retried, loadable, failure } = outcome
+  if (failure) return { status: ProbeStatus.ERROR, cacheable: false, mayHaveMutated: true }
+  return {
+    status: result.status,
+    cacheable: result.cacheable && !loadable,
+    mayHaveMutated: retried,
   }
-  const unresolvedWhileLazy =
-    cand.status === ProbeStatus.ENOENT && !lazyPaths.isEmpty && logicalPath === undefined
-  const stillLazy =
-    cand.status === ProbeStatus.ENOENT &&
-    (unresolvedWhileLazy ||
-      (logicalPath !== undefined && lazyPaths.match(logicalPath) !== undefined))
-  return { status: cand.status, cacheable: cand.cacheable && !stillLazy, mayHaveMutated }
 }
 
 async function recheckProbePrefix(
@@ -536,6 +508,30 @@ async function handleRealpath(
   host.finishOk(BigInt(canonical.byteLength), canonical.byteLength)
 }
 
+/** `REALPATH` with `LANDING`: valid, like a stat reply, until the namespace epoch moves. */
+async function handleLanding(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  req: Phase2OpRequest,
+): Promise<void> {
+  const rooted = (req.flags & ProbeFlagBit.ROOTED) !== 0
+  const epochBefore = host.currentNamespaceEpoch()
+  const res = await withDirFd(host, contextKey, Number(req.arg0), (cwd) =>
+    landingAt(host.engine, req.payload, { caller: req.caller, cwd, rooted }),
+  )
+  const epochAfter = host.currentNamespaceEpoch()
+  const cacheable =
+    res.cacheable && epochBefore === epochAfter && epochAfter !== NAMESPACE_EPOCH_DISABLED
+  const { byteLength } = res.landing
+  host.getPayloadView().set(res.landing, 0)
+  host.finishOk(
+    BigInt(byteLength),
+    byteLength,
+    cacheable ? ReplyFlagBit.CACHEABLE : 0,
+    cacheable ? epochAfter : 0,
+  )
+}
+
 async function handleFchmod(
   host: Phase2DispatchHost,
   contextKey: ContextKey,
@@ -596,14 +592,14 @@ function runStatAtAttempt(
   host: Phase2DispatchHost,
   cwd: RetainedDirRef | undefined,
   req: Phase2OpRequest,
-  follow: boolean,
-  rooted: boolean,
+  followed?: FollowedLink[],
 ): Promise<StatAtResult> {
   return statAtWithCacheability(host.engine, req.payload, {
-    follow,
+    follow: (req.flags & StatFlagBit.FOLLOW) !== 0,
     caller: req.caller,
     cwd,
-    rooted,
+    rooted: (req.flags & StatFlagBit.ROOTED) !== 0,
+    followed,
   })
 }
 
@@ -613,52 +609,40 @@ async function handleStatAt(
   req: Phase2OpRequest,
   signal: AbortSignal,
 ): Promise<void> {
-  const dirFd = Number(req.arg0)
-  const follow = (req.flags & StatFlagBit.FOLLOW) !== 0
-  const rooted = (req.flags & StatFlagBit.ROOTED) !== 0
   const lazyPaths = host.lazyPaths
-  const lazyEpochBefore = lazyPaths?.epoch ?? 0
-  let lazyEpochAtLookup = lazyEpochBefore
+  let lazyEpochAtLookup = 0
   let epochBefore = host.currentNamespaceEpoch()
-  const outcome = await withDirFd(host, contextKey, dirFd, async (cwd) => {
-    let res = await runStatAtAttempt(host, cwd, req, follow, rooted)
-    let logicalPath: string | undefined
-    if (res.kind === StatAtResultKind.ENOENT && lazyPaths) {
-      if (!lazyPaths.isEmpty) {
-        logicalPath = await resolveLogicalPathForDir(host.engine, req.payload, cwd, req.caller)
-      }
-      const retry = await tryMaterializeOrShouldRetry(
-        lazyPaths,
-        logicalPath,
-        lazyEpochBefore,
-        signal,
-        Errno.EINTR,
-      )
-      if (retry) {
-        if (!host.canAdmit()) return undefined
+  const outcome = await withDirFd(host, contextKey, Number(req.arg0), async (cwd) => {
+    if (!lazyPaths) {
+      const result = await runStatAtAttempt(host, cwd, req)
+      return { result, loadable: false, failure: undefined }
+    }
+    return lookUpLoading({
+      engine: host.engine,
+      lazyPaths,
+      caller: req.caller,
+      path: req.payload,
+      cwd,
+      confined: (req.flags & StatFlagBit.ROOTED) === 0,
+      signal,
+      cancelErrno: Errno.EINTR,
+      canAdmit: () => host.canAdmit(),
+      async attempt() {
         epochBefore = host.currentNamespaceEpoch()
         lazyEpochAtLookup = lazyPaths.epoch
-        res = await runStatAtAttempt(host, cwd, req, follow, rooted)
-      }
-    }
-    return { res, logicalPath }
+        const followed: FollowedLink[] = []
+        const result = await runStatAtAttempt(host, cwd, req, followed)
+        return { result, missing: result.kind === StatAtResultKind.ENOENT, followed }
+      },
+    })
   })
   if (!outcome) return
-  const { res, logicalPath } = outcome
+  const { result: res, loadable, failure } = outcome
+  if (failure) throw failure.error
   const epochAfter = host.currentNamespaceEpoch()
   const lazyChanged = lazyPaths !== undefined && lazyPaths.epoch !== lazyEpochAtLookup
-  const unresolvedWhileLazy =
-    res.kind === StatAtResultKind.ENOENT &&
-    lazyPaths !== undefined &&
-    !lazyPaths.isEmpty &&
-    logicalPath === undefined
-  const stillLazy =
-    res.kind === StatAtResultKind.ENOENT &&
-    lazyPaths !== undefined &&
-    (unresolvedWhileLazy ||
-      (logicalPath !== undefined && lazyPaths.match(logicalPath) !== undefined))
   const cacheable =
-    !stillLazy &&
+    !loadable &&
     !lazyChanged &&
     res.cacheable &&
     epochBefore === epochAfter &&
@@ -821,12 +805,10 @@ async function handleReadlinkAt(
   const cacheable =
     res.cacheable && epochBefore === epochAfter && epochAfter !== NAMESPACE_EPOCH_DISABLED
   host.getPayloadView().set(res.target, 0)
-  const flags =
-    (cacheable ? ReplyFlagBit.CACHEABLE : 0) | (res.magicLink ? ReplyFlagBit.MAGIC_LINK : 0)
   host.finishOk(
     BigInt(res.target.byteLength),
     res.target.byteLength,
-    flags,
+    cacheable ? ReplyFlagBit.CACHEABLE : 0,
     cacheable ? epochAfter : 0,
   )
 }
@@ -861,31 +843,16 @@ function rootOnly(path: Uint8Array): boolean {
   return path[0] === SLASH && path.every((byte) => byte === SLASH)
 }
 
-function isSelfOrRootPath(rawPath: Uint8Array): boolean {
-  if (rawPath.byteLength === 0) return false
-  const parsed = parseBytePath(rawPath)
-  if (parsed.components.length === 0) return true
-  const last = parsed.components[parsed.components.length - 1]!
-  return isDot(last) || isDotDot(last)
-}
-
 async function handleChmodAt(
   host: Phase2DispatchHost,
   contextKey: ContextKey,
   req: Phase2OpRequest,
 ): Promise<void> {
   const mode = Number(req.arg1) & 0o7777
-  if (isSelfOrRootPath(req.payload)) {
-    const rooted = (req.flags & StatFlagBit.ROOTED) !== 0
-    await withDirFd(host, contextKey, Number(req.arg0), (cwd) =>
-      chmodDirAt(host.engine, req.payload, mode, req.caller, cwd, rooted),
-    )
-    host.finishOk(0n, 0)
-    return
-  }
-  await withParentAt(host, contextKey, req, req.payload, async (parent) => {
-    await parent.parentRoot.chmod(mutationLeaf(parent), mode)
-  })
+  const rooted = (req.flags & StatFlagBit.ROOTED) !== 0
+  await withDirFd(host, contextKey, Number(req.arg0), (cwd) =>
+    chmodAt(host.engine, req.payload, mode, req.caller, cwd, rooted),
+  )
   host.finishOk(0n, 0)
 }
 
@@ -904,18 +871,10 @@ async function handleSetTimesAt(
     ...(hasAtime ? { atimeNs: decodeTime(req.arg1) } : {}),
     ...(hasMtime ? { mtimeNs: decodeTime(req.arg2) } : {}),
   }
-  if (isSelfOrRootPath(req.payload)) {
-    const rooted = (req.flags & StatFlagBit.ROOTED) !== 0
-    await withDirFd(host, contextKey, Number(req.arg0), (cwd) =>
-      setTimesDirAt(host.engine, req.payload, times, req.caller, cwd, rooted),
-    )
-    host.finishOk(0n, 0)
-    return
-  }
-  await withParentAt(host, contextKey, req, req.payload, async (parent) => {
-    // A trailing slash names the directory the final link reaches, as path resolution does.
-    await parent.parentRoot.setTimes(mutationLeaf(parent), times, { follow })
-  })
+  const rooted = (req.flags & StatFlagBit.ROOTED) !== 0
+  await withDirFd(host, contextKey, Number(req.arg0), (cwd) =>
+    setTimesAt(host.engine, req.payload, times, req.caller, cwd, rooted, follow),
+  )
   host.finishOk(0n, 0)
 }
 

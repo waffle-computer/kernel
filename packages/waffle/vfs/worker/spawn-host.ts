@@ -6,7 +6,7 @@ import { ForkExitMode } from "../kernel/fork-exit-mode.js"
 import type { ImageRecord } from "../kernel/image-record.js"
 import { admitTask, type TaskBinding } from "../kernel/task-binding.js"
 import type { FsContextTable } from "../kernel/process-table.js"
-import type { AuthorityRequest } from "../transport/authority-lane.js"
+import { CHECK_SLEEP_ELIGIBLE, type AuthorityRequest } from "../transport/authority-lane.js"
 import type { VfsKernelDispatcher } from "../transport/kernel-dispatcher.js"
 import type { LaneSupervisor } from "../transport/supervisor.js"
 import { type ContextKey, ROOT_CALLER, type CallerContext } from "../types.js"
@@ -87,6 +87,9 @@ export class SpawnHost {
     }
     const table = this.kernel.processTable
     switch (req.type) {
+      case CHECK_SLEEP_ELIGIBLE:
+        this.kernel.dispatcher.requireSleepLane(req.contextKey)
+        return
       case KernelRequestType.RESERVE_EXEC:
         return table.reserveExec(req.sourceContextKey, req.childContextKey, req, tag, req.image)
       case KernelRequestType.POPULATE_EXEC: {

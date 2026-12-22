@@ -6,7 +6,6 @@ import {
   bindSecondaryCpuSlot,
   foldImageCpuSlot,
   type FoldImageCpuSlotHooks,
-  type HeldCharge,
 } from "../directory/cpu-time.js"
 import {
   directoryState,
@@ -18,35 +17,6 @@ import { readOutcome } from "../outcome.js"
 import type { OwnerImage, OwnerRoot } from "./spawn.js"
 
 /**
- * The last running stretches of images stopped before the owner's clock was final, each with the
- * instant of its stop. A process's usage is final once its stretches are charged.
- */
-export class HeldCharges {
-  #charges?: HeldCharge[]
-
-  /** The owner's clock may be corrected from now until `settle`. */
-  begin(): void {
-    this.#charges = []
-  }
-
-  /** Takes a charge, or undefined while the owner's clock is final. */
-  get hold(): ((charge: HeldCharge) => void) | undefined {
-    const charges = this.#charges
-    return charges && ((charge) => void charges.push(charge))
-  }
-
-  get pending(): boolean {
-    return this.#charges !== undefined && this.#charges.length > 0
-  }
-
-  settle(correctionNs: bigint): void {
-    const charges = this.#charges ?? []
-    this.#charges = undefined
-    for (const charge of charges) charge(correctionNs)
-  }
-}
-
-/**
  * Bind `handle`'s main CPU ping-pong slot and return the owner's one-shot finalizer.
  * Folding is gated on the bound `gen`, so a late `RETIRE_IMAGE` from a superseded `exec`
  * predecessor is a guaranteed no-op.
@@ -55,14 +25,13 @@ export function imageCharge(
   handle: DirectoryHandle,
   clock: BootClock = bootClock,
   hooks?: FoldImageCpuSlotHooks,
-  held?: HeldCharges,
 ): () => void {
-  const bound = bindMainCpuSlot(handle, clock.sinceBoot(), held?.hold)
+  const bound = bindMainCpuSlot(handle, clock.sinceBoot())
   let charged = false
   return () => {
     if (charged) return
     charged = true
-    foldImageCpuSlot(handle, bound, clock.sinceBoot(), hooks, held?.hold)
+    foldImageCpuSlot(handle, bound, clock.sinceBoot(), hooks)
   }
 }
 
@@ -77,14 +46,13 @@ export function secondaryImageCharge(
   poolIndex: number,
   clock: BootClock = bootClock,
   hooks?: FoldImageCpuSlotHooks,
-  held?: HeldCharges,
 ): () => void {
   const bound = bindSecondaryCpuSlot(handle, logicalPid, publicTid, poolIndex, clock.sinceBoot())
   let charged = false
   return () => {
     if (charged) return
     charged = true
-    foldImageCpuSlot(handle, bound, clock.sinceBoot(), hooks, held?.hold)
+    foldImageCpuSlot(handle, bound, clock.sinceBoot(), hooks)
   }
 }
 

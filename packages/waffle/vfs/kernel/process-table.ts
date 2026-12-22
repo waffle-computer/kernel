@@ -111,6 +111,8 @@ export interface FsContext {
   /** The owner task this context runs for (process identity and lock owner only), or `NO_TASK`. */
   taskPid: number
   readonly incarnation: bigint
+  /** Retired wake attempts, including earlier sleeps of this incarnation. */
+  cancelledWakeEpoch: number
   /** The program the context runs, for `/proc`; absent for a context that runs none. */
   image: ImageRecord | undefined
   /**
@@ -365,6 +367,7 @@ export class FsContextTable {
       contextKey,
       taskPid: task.taskPid,
       incarnation: this.nextIncarnation++,
+      cancelledWakeEpoch: 0,
       image: options.image,
       started: options.started ?? this.clock.sinceBoot(),
       caller,

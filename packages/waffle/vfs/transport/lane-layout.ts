@@ -521,6 +521,8 @@ export const AuthorityOpcode = {
   COLLECT_FORK: 0x108,
   /** `VfsOpcode.BOOT_CLOCK` for the process owner. */
   READ_BOOT_CLOCK: 0x109,
+  /** Check whether context arg0 can drop its sole lane and rebind every descriptor. */
+  CHECK_SLEEP_ELIGIBLE: 0x10a,
 } as const
 // Frozen in place for the same reason as VfsOpcode.
 objectFreeze(AuthorityOpcode)
@@ -836,8 +838,6 @@ export const ReplyFlagBit = objectFreeze({
   PIPE_NONBLOCK: 1 << 4,
   /** STAGE_CONTEXT reply carries authoritative fork snapshot slots. */
   FORK_SNAPSHOT: 1 << 5,
-  /** READLINK_AT's link is a descriptor magic link: its text names an open file, never a path. */
-  MAGIC_LINK: 1 << 6,
   /** EINTR left a download under replyEpoch. Resume in OPENAT/TRUNCATE_AT arg2's high word. */
   DOWNLOAD: 1 << 7,
   FORK_MORE: 1 << 8,
@@ -853,6 +853,8 @@ export const ProbeFlagBit = objectFreeze({
   DIRECTORY: 1 << 1,
   /** The caller's root has a machine ID, so it serves `/etc/machine-id` (core/synthetic-files.ts). */
   HAS_MACHINE_ID: 1 << 2,
+  /** Spell where a followed path lands as the caller can reach it, a missing last name included. */
+  LANDING: 1 << 4,
 } as const)
 
 export const ProbeStatus = objectFreeze({

@@ -119,6 +119,7 @@ export async function serveMissingZoneinfo(
   const served = bridge.servedZoneinfo()
   if (!served) return undefined
   rest.length = match.left
+  for (const name of ZONEINFO_COMPONENTS.slice(match.depth)) policy.trail?.enter(name)
   policy.onMountVisit?.(served.driver.kind)
   return {
     kind: "existing",

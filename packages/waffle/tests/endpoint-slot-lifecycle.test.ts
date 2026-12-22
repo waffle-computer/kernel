@@ -344,6 +344,7 @@ test("a terminal endpoint binds a TTY slot bounded by the stream ceiling, releas
       read: () => ({ result: 0, payload: new Uint8Array(0) }),
       write: () => 0,
       ioctl: () => ({ result: 0, payload: new Uint8Array(0) }),
+      abandonRead: () => {},
       close: () => {},
       wrapEndpoint: () => {
         throw new Error("no terminal is reopened")
@@ -373,6 +374,7 @@ test("a relayed terminal view installs as a new slot without handing the kernel 
       read: () => ({ result: 0, payload: new Uint8Array(0) }),
       write: () => 0,
       ioctl: () => ({ result: 0, payload: new Uint8Array(0) }),
+      abandonRead: () => {},
       close: (endpointId) => closed.push(endpointId),
       wrapEndpoint: () => {
         throw new Error("no terminal is reopened")

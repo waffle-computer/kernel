@@ -1,6 +1,6 @@
 import { bootstrapLookupScript } from "./bootstrap-lookup-script.ts"
 import { existsSync } from "node:fs"
-import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { NETWORK_ASSETS } from "./build-network.js"
@@ -12,7 +12,11 @@ import {
   wasiLibcBuildInputs,
   waylandSdkBuildInputs,
 } from "./package-inputs.js"
+import { verifyWafflify, WAFFLIFY_ASSETS } from "./program-tools-package.ts"
+import { assertSamePackagePayload } from "../../../scripts/npm-release-archive.ts"
+import { assertPackedStackTrace } from "../scripts/packed-source/stack-trace.ts"
 import { CommandCleanupError, confirmsRetirement, startOwned } from "../scripts/owned-command.ts"
+import { runtimeArchive } from "../scripts/runtime-archive.ts"
 
 const packageRoot = resolve(import.meta.dir, "..")
 
@@ -23,6 +27,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function record(value: unknown): Record<string, unknown> {
   if (!isRecord(value)) throw new Error("expected package mapping")
   return value
+}
+
+/** Both Wafflify builds and their checksums ship as built, for the source and the Node output. */
+async function assertWafflifyAssets(packedRoot: string): Promise<void> {
+  const { companion, prepare, checksums } = WAFFLIFY_ASSETS
+  for (const asset of [companion, prepare, checksums]) {
+    const source = await readFile(join(packageRoot, "interrupt", asset))
+    for (const directory of ["interrupt", "dist/interrupt"]) {
+      const packed = await readFile(join(packedRoot, directory, asset))
+      if (!source.equals(packed)) throw new Error(`archive changed ${directory}/${asset} bytes`)
+    }
+  }
+  verifyWafflify(packedRoot)
 }
 
 function verifyExportTargets(root: string, entry: Record<string, unknown>): void {
@@ -159,18 +176,6 @@ export async function runTarballPhases(
   return { removed: safeToRemove }
 }
 
-async function packRuntime(archiveDirectory: string, signal: AbortSignal): Promise<string> {
-  await mkdir(archiveDirectory)
-  await runCommand("bun", ["pm", "pack", "--destination", archiveDirectory], {
-    cwd: packageRoot,
-    signal,
-  })
-  const archives = (await readdir(archiveDirectory)).filter((entry) => entry.endsWith(".tgz"))
-  if (archives.length !== 1)
-    throw new Error(`expected one package archive, found ${archives.length}`)
-  return join(archiveDirectory, archives[0]!)
-}
-
 async function prepareArchive(
   archiveDirectory: string,
   extractDirectory: string,
@@ -179,7 +184,7 @@ async function prepareArchive(
   signal: AbortSignal,
 ): Promise<{ archive: string; packedRoot: string; nodeSpecifiers: string[] }> {
   await Promise.all([mkdir(extractDirectory), mkdir(consumerDirectory)])
-  const archive = retained ? resolve(retained) : await packRuntime(archiveDirectory, signal)
+  const archive = retained ? resolve(retained) : await runtimeArchive(archiveDirectory, signal)
   await runCommand("tar", ["-xzf", archive, "-C", extractDirectory], { signal })
   const packedRoot = join(extractDirectory, "package")
   // Test files, the tests/ directory and generator-only GPU inputs are never loaded by a consumer.
@@ -253,6 +258,7 @@ async function prepareArchive(
     const packedInput = await readFile(join(packedRoot, input))
     if (!sourceInput.equals(packedInput)) throw new Error(`archive changed ${input} bytes`)
   }
+  await assertWafflifyAssets(packedRoot)
   const metadata = record(JSON.parse(await readFile(join(packedRoot, "package.json"), "utf8")))
   const peers = record(metadata.peerDependencies)
   const peerMeta = record(record(metadata.peerDependenciesMeta).playwright)
@@ -361,6 +367,10 @@ async function packedConsumerSuite(
     cwd: consumerDirectory,
     signal,
   })
+  const installed = join(consumerDirectory, "node_modules/@waffle-os/runtime")
+  await assertPackedStackTrace(consumerDirectory, installed, packageRoot, (command, args) =>
+    runCommand(command, args, { cwd: consumerDirectory, signal }),
+  )
 }
 
 function consumerCommand(
@@ -868,6 +878,8 @@ async function networkInstallParity(
     },
   })
   if (existsSync(noTools)) throw Error("prepared archive provisioned compiler tools")
+  // Installing from a prepared archive runs prepare again, which must not change what was packed.
+  assertSamePackagePayload(packedRoot, prepared, "Preparing the archive again")
   console.log("network install: prepared archive verified offline without compiler tools")
 }
 

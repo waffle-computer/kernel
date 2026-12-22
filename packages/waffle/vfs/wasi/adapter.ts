@@ -55,7 +55,15 @@ import {
 import { validateMachineId } from "../../core/synthetic-files.js"
 import { decodePathBytes, encodePathBytes } from "../../core/path-bytes.js"
 import { Errno, VfsErrnoError } from "../errno.js"
-import { EACCES, EBADF, EINVAL, ENOENT, EPERM, EROFS } from "../../core/control/errno.js"
+import {
+  EACCES,
+  EBADF,
+  EINVAL,
+  ENAMETOOLONG,
+  ENOENT,
+  EPERM,
+  EROFS,
+} from "../../core/control/errno.js"
 import { decodePathStat } from "../transport/codec.js"
 import type { VfsGuestClient } from "../transport/guest-client.js"
 import type { GuestOpenOptions } from "../transport/guest-client-encoding.js"
@@ -65,8 +73,6 @@ import {
   LANE_PAYLOAD_BYTES,
   NAMESPACE_EPOCH_DISABLED,
   OpenFlagBit,
-  ProbeFlagBit,
-  ReplyFlagBit,
   StatFlagBit,
   VfsOpcode,
 } from "../transport/lane-layout.js"
@@ -93,7 +99,6 @@ import {
   encodeIntentOpenFlags,
   isLaneCloseError,
   resolveTargetLocation,
-  joinRel,
   mapErrno,
   preopenPath,
   querySystemInfo,
@@ -111,6 +116,7 @@ import { createVfsDescriptorControl } from "./descriptor-control.js"
 import { resolveCooperativePath } from "./cooperative.js"
 import { bindSocketAt, connectSocketAt, unlinkSocketAt } from "./socket-paths.js"
 import { linkAt, readlinkAt, readlinkReply, removeAt, renameAt, symlinkAt } from "./name-paths.js"
+import { landingAt, realpathAt, type PathStart } from "./real-paths.js"
 import { evictQueued, parentQueued, restoreMap, type ForkFrame } from "./fork-frames.js"
 import { DirectoryReader } from "./directory-reader.js"
 import { LookupCaches } from "./lookup-caches.js"
@@ -733,14 +739,25 @@ export class VfsWasiFileSystem implements FileSystem {
 
   /** The entry a final link chain lands on, or the missing name it would create. */
   private resolveFinalLink(dirFd: number, path: string, rooted: boolean): ResolvedPath | number {
-    // The kernel's one walk decides errors and the 40-link budget for the whole path.
+    const epoch = this.lookups.sync()
+    // The kernel's one walk decides errors and the 40-link budget for the whole path, and has a file
+    // that is still to be loaded fetched by the name the links lead to. So its miss is final here.
     const followed = this.statAtCached(dirFd, path, true, rooted)
     if (typeof followed === "number") return followed
-    const final = this.followFinalSymlinks(dirFd, path, rooted)
-    if (typeof final === "number") return final
-    const end = this.statAtCached(dirFd, final, false, rooted)
+    if (followed.kind === CachedStatKind.ENOENT && !followed.parentExists) return ENOENT
+    const landing = landingAt(this.client, this.lookups, this.startAt(dirFd), path, rooted)
+    // No single pathname reaches a place this deep, so its handles name the link and follow it.
+    if (landing === ENAMETOOLONG) return this.resolvedAt(dirFd, path, true, rooted, followed)
+    if (typeof landing === "number") return landing
+    // A device's entry version names it, and one reached through links names those too.
+    const isDevice =
+      followed.kind === CachedStatKind.STAT && followed.stat.kind === NodeKinds.DEVICE
+    if (!isDevice && this.lookups.current(epoch)) {
+      return this.resolvedAt(dirFd, landing, false, rooted, followed)
+    }
+    const end = this.statAtCached(dirFd, landing, false, rooted)
     if (typeof end === "number") return end
-    return this.resolvedAt(dirFd, final, false, rooted, end)
+    return this.resolvedAt(dirFd, landing, false, rooted, end)
   }
 
   private resolvedAt(
@@ -797,23 +814,8 @@ export class VfsWasiFileSystem implements FileSystem {
     if (!canonical(path)) return 28
     const dirFd = this.requireDirFd(directory)
     if (dirFd === null) return 8
-    const epoch = this.lookups.sync()
-    const scope = this.incarnations.get(dirFd)
-    const cacheKey = `${rooted ? 1 : 0}:${path}`
-    const hit = this.lookups.hit(this.lookups.realpath, scope, cacheKey, epoch)
-    if (hit !== undefined) return hit
-    const reply = this.client.invokeSync(
-      VfsOpcode.REALPATH,
-      (rooted ? ProbeFlagBit.ROOTED : 0) | (allowAbsolute ? ProbeFlagBit.ALLOW_ABSOLUTE : 0),
-      BigInt(dirFd),
-      0n,
-      0n,
-      encodePathBytes(path),
-    )
-    if (reply.errno !== 0) return posixToWasiErrno(reply.errno)
-    const resolved = decodePathBytes(reply.payload)
-    this.lookups.keep(this.lookups.realpath, scope, cacheKey, resolved, epoch)
-    return resolved
+    const start = this.startAt(dirFd)
+    return realpathAt(this.client, this.lookups, start, path, rooted, allowAbsolute)
   }
 
   probe(
@@ -1410,27 +1412,6 @@ export class VfsWasiFileSystem implements FileSystem {
     return linkAt(this.client, this.handles, from, to)
   }
 
-  /** The path a final symlink chain names, relative to `dirFd`, or ELOOP after 40 links. */
-  private followFinalSymlinks(dirFd: number, path: string, rooted: boolean): string | number {
-    let current = path
-    for (let depth = 0; depth <= 40; depth++) {
-      const lstat = this.statAtCached(dirFd, current, false, rooted)
-      if (typeof lstat === "number") return lstat
-      if (lstat.kind === CachedStatKind.ENOENT || lstat.stat.kind !== NodeKinds.SYMLINK)
-        return current
-      const reply = readlinkReply(this.client, dirFd, current, rooted)
-      if (reply.errno !== 0) return posixToWasiErrno(reply.errno)
-      // A magic link's text names an open file, not a path: the chase cannot land anywhere.
-      if ((reply.replyFlags & ReplyFlagBit.MAGIC_LINK) !== 0) return ENOENT
-      const target = decodePathBytes(reply.payload)
-      if (target.startsWith("/") && !rooted) return 63
-      const { parent } = splitParentAndLeaf(current)
-      // A rooted absolute target restarts at the root, whatever directory `dirFd` names.
-      current = target.startsWith("/") ? target : joinRel(parent, target)
-    }
-    return 32
-  }
-
   removePath(path: ResolvedPath, directory: boolean): number {
     return removeAt(this.client, this.handles, path, directory)
   }
@@ -1704,6 +1685,10 @@ export class VfsWasiFileSystem implements FileSystem {
       // Best-effort cleanup on close (EBADF if already closed/replaced, or lane revoked).
       if (!isLaneCloseError(err)) throw err
     }
+  }
+
+  private startAt(dirFd: number): PathStart {
+    return { dirFd, scope: this.incarnations.get(dirFd) }
   }
 
   private statAtCached(

@@ -116,7 +116,7 @@ test("directory backing includes tagged diagnostics, logical identity, image adm
     DIAGNOSTIC_POOL_BYTES
   expect(createWorkerProcessTransport({ capacity: 1 }).directory.byteLength).toBe(expected(1))
   expect(createWorkerProcessTransport().directory.byteLength).toBe(expected(1024))
-  expect(createWorkerProcessTransport().directory.byteLength).toBe(1_364_272)
+  expect(createWorkerProcessTransport().directory.byteLength).toBe(1_364_280)
   expect(createWorkerProcessTransport({ capacity: 65536 }).directory.byteLength).toBe(
     expected(65536),
   )

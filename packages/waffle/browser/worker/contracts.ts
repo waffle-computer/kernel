@@ -1,3 +1,4 @@
+import type { SleepJoinKey, SleepWait, WakeIdentity } from "../../core/control/sleep.js"
 import type { GraphicsConnection } from "../display/protocol.js"
 import type { AudioConnection } from "../audio/protocol.js"
 import type { MediaConnection } from "../media/protocol.js"
@@ -12,6 +13,7 @@ import type { ProcessOwnerChannel } from "../process-broker/process-owner.js"
 import type { RuntimeHostIdentity, RuntimeProcessIdentity } from "../process-context.js"
 import { ExecutionUnwind } from "../../core/unwind.js"
 import type { Wasi, Stream } from "../../core/index.js"
+import type { KeptDescription } from "../../core/descriptor-adopt.js"
 import type { LifetimeArm } from "../../core/lifetime.js"
 import type { WorkerLifetimeReply } from "../../core/worker-exit-lock.js"
 import type { MemoryGroupMemberRequest } from "../../group/protocol.js"
@@ -100,14 +102,13 @@ export interface CapturedImage {
   readonly top: number
   readonly topChunk: number
   memory?: CapturedMemory
+  /** A sleeping image's terminals and devices, for the image that wakes. */
+  descriptions?: readonly KeptDescription[]
 }
 
-export interface RestoreSource {
-  readonly shared?: {
-    readonly guard: { readonly address: number; readonly complete: number }
-    readonly entry?: { readonly tid: number; readonly startArg: number }
-  }
-  readonly control: SharedArrayBuffer
+export const RestoreKind = { SLEEP: "sleep" } as const
+
+interface RestoreImage {
   readonly snapshot: CapturedImage
   readonly companionModule?: WebAssembly.Module
   /** Where instantiation may leave data the snapshot omits. Absent means anywhere. */
@@ -115,7 +116,28 @@ export interface RestoreSource {
   readonly lazyOrdinals?: readonly number[]
 }
 
+export interface SleepRestoreSource extends RestoreImage {
+  readonly kind: typeof RestoreKind.SLEEP
+  readonly wake: WakeIdentity
+  readonly wait: SleepWait
+  readonly shared?: never
+}
+
+interface ForkRestoreSource extends RestoreImage {
+  readonly kind?: never
+  readonly shared?: {
+    readonly guard: { readonly address: number; readonly complete: number }
+    readonly entry?: { readonly tid: number; readonly startArg: number }
+  }
+  readonly control: SharedArrayBuffer
+}
+
+export type RestoreSource = ForkRestoreSource | SleepRestoreSource
+
 export interface RuntimeWorkerRequest {
+  /** Page-owned pressure token and wait advertisement for a private continuation image. */
+  readonly sleepControl?: SharedArrayBuffer
+  readonly idleSleepTimeoutMs?: number
   /** A checked command delivered by the built-in launcher, including its restored descendants. */
   readonly continuation?: {
     readonly executable: string
@@ -192,6 +214,17 @@ interface WorkerCompletion {
   cleanupErrors?: string[]
 }
 export type RuntimeWorkerMessage =
+  | { type: typeof WorkerMessageType.SLEEP_ELIGIBLE }
+  | { type: typeof WorkerMessageType.SLEEP_REFUSED; token: number }
+  | { type: typeof WorkerMessageType.SLEEP_CAPTURE; joinKey: SleepJoinKey; snapshot: CapturedImage }
+  | { type: typeof WorkerMessageType.SLEEP_EXITED }
+  | { type: typeof WorkerMessageType.WAKE_READY; wake: WakeIdentity }
+  | {
+      type: typeof WorkerMessageType.WAKE_FAILED
+      wake: WakeIdentity
+      errno: number
+      message: string
+    }
   | {
       type: typeof WorkerMessageType.PAUSE_FORK
       point: ForkPausePoint
@@ -410,4 +443,6 @@ export interface WorkerBootstrapLoads {
   readonly loadRelay?: RelayedEndpointsLoader
   /** The synthetic-file relay's chunk, which a process Worker never loads by default. */
   readonly loadSyntheticRelay?: RelayedSyntheticFilesLoader
+  /** Whether this Worker could name itself to the page, where its entry already began that. */
+  readonly named?: Promise<boolean>
 }
