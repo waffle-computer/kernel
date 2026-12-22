@@ -1,4 +1,4 @@
-import { BLOCK, type Calls, ChildEvent, DirEntry, type ExecRequest, FdStat, GONE, type PollEntry, SignalInfo, Stat, type StringBlock } from "./calls.ts"
+import { BLOCK, type Calls, ChildEvent, DirEntry, FdStat, GONE, type PollEntry, SignalInfo, type SpawnRequest, Stat, type StringBlock } from "./calls.ts"
 import { type BlockingImport, NO_DEADLINE, type Placement, Restart, type Seat, type SystemCall } from "./placement.ts"
 import { LEAVE } from "./trap.ts"
 import {
@@ -95,6 +95,13 @@ function writeStrings(guest: Guest, block: StringBlock, pointers: number, at: nu
   return 0
 }
 
+/** Argument types of the imports that take an i64. All others take i32 only. */
+const WIDE: Readonly<Record<string, string>> = {
+  clock_time_get: "iIi", fd_filestat_set_size: "iI", fd_filestat_set_times: "iIIi", fd_readdir: "iiiIi", fd_seek: "iIii",
+  path_open: "iiiiiIIii", path_open_mode: "iiiiiIIiii",
+}
+/** Imports that have no result or that are stubs with fewer arguments than the guest passes. */
+const UNMETERED = new Set(["proc_exit", "fd_get_seals", "fd_add_seals", "start_status", "release_start_status"])
 /** Both `path_open` and `path_open_mode` carry more arguments than a waiting call may have. */
 type AnyImport = (...args: never[]) => unknown
 
@@ -318,17 +325,23 @@ export function makeImports<P>(
     if (extended) writeU64(view, out + 24, 0)
     return 0
   }
-  function exec(ptr: number, len: number): number {
+  function request(ptr: number, len: number): SpawnRequest | number {
     ptr >>>= 0
     len >>>= 0
     if (!guest.holds(ptr, len)) return -EFAULT
-    let request: ExecRequest
     try {
-      request = JSON.parse(utf8.decode(guest.bytes.subarray(ptr, ptr + len))) as ExecRequest
+      return JSON.parse(utf8.decode(guest.bytes.slice(ptr, ptr + len))) as SpawnRequest
     } catch {
       return -EINVAL
     }
-    return calls.exec(seat.proc, request)
+  }
+  function exec(ptr: number, len: number): number {
+    const wanted = request(ptr, len)
+    return typeof wanted === "number" ? wanted : calls.exec(seat.proc, wanted)
+  }
+  function spawn(ptr: number, len: number): number {
+    const wanted = request(ptr, len)
+    return typeof wanted === "number" ? wanted : calls.spawn(seat.proc, wanted)
   }
   function signalMask(how: number, set: number, old: number): number {
     const { proc } = seat
@@ -385,6 +398,7 @@ export function makeImports<P>(
     "runtime_proc.__waffle_fatal": waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
     "runtime_proc.waitid": waits(4, waitid, Restart.SYS),
     "runtime_proc.exec": waits(2, exec, Restart.NOINTR),
+    "runtime_proc.spawn": waits(2, spawn, Restart.NOINTR),
     "runtime_proc.clock_nanosleep": waits(4, sleep, Restart.NOHAND, sleepInterrupted),
     "runtime_proc.kill": waits(2, (target, signal) => calls.kill(seat.proc, target, signal), Restart.NOINTR),
     "runtime_proc.kill_group": waits(2, (target, signal) => calls.killGroup(seat.proc, target, signal), Restart.NOINTR),
@@ -515,6 +529,8 @@ export function makeImports<P>(
     "runtime_proc.fork_reserve": () => calls.forkReserve(seat.proc),
     "runtime_proc.fork_resume": () => calls.forkResume(seat.proc),
     "runtime_proc.claim_signal": claim,
+    "runtime_proc.start_status": () => 0,
+    "runtime_proc.release_start_status": () => 0,
     "runtime_proc.fd_cloexec": (fd: number, mode: number) => calls.cloexec(seat.proc, fd, mode),
     "runtime_proc.fd_dup": (fd: number, target: number, flags: number) => calls.dup(seat.proc, fd, target, (flags & 2) !== 0, (flags & 1) !== 0),
     "runtime_proc.pipe2": (out: number, flags: number) => {
@@ -534,13 +550,17 @@ export function makeImports<P>(
     return 0
   }
 
+  const metered = (name: string, call: WebAssembly.ImportValue): WebAssembly.ImportValue => {
+    if (!placement.plain || UNMETERED.has(name)) return call
+    return placement.plain(seat, call, WIDE[name] ?? "i".repeat((call as (...args: never[]) => unknown).length))
+  }
   const imports: Record<string, Record<string, WebAssembly.ImportValue>> = {}
   for (const { module, name } of wanted) {
     const key = `${module}.${name}`
     const space = (imports[module] ??= {})
     const spec = blocking[key]
     if (spec) space[name] = placement.blocking(seat, spec)
-    else if (plain[key]) space[name] = plain[key] as WebAssembly.ImportValue
+    else if (plain[key]) space[name] = metered(name, plain[key] as WebAssembly.ImportValue)
     else if (module === "runtime_proc") space[name] = () => -ENOSYS
     else space[name] = () => ENOSYS
   }

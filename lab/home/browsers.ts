@@ -35,11 +35,12 @@ export async function buildInto(out: string): Promise<void> {
   const built = await Bun.build({ entrypoints: [`${HERE}/page.ts`, `${HERE}/worker.ts`], outdir: out, target: "browser", format: "esm" })
   if (!built.success) throw new Error(built.logs.join("\n"))
   await Bun.write(`${out}/wafflify.wasm`, Bun.file(`${HERE}/../../packages/waffle/dist/interrupt/wafflify.wasm`))
+  await Bun.write(`${out}/guest.wasm`, Bun.file(process.env.GUEST ?? "/work/tmp/wh/guests/guest.wasm"))
 }
 
 export async function openLab(engine: Engine): Promise<Lab> {
   const dist = await build()
-  const files: Record<string, string> = { "/page.js": `${dist}/page.js`, "/worker.js": `${dist}/worker.js`, "/wafflify.wasm": `${dist}/wafflify.wasm` }
+  const files: Record<string, string> = { "/page.js": `${dist}/page.js`, "/worker.js": `${dist}/worker.js`, "/wafflify.wasm": `${dist}/wafflify.wasm`, "/guest.wasm": `${dist}/guest.wasm` }
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",

@@ -1,9 +1,11 @@
 /** The Worker that holds the kernel and every program. */
 import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.ts"
+import { abuse, grow } from "./abuse.ts"
 import { CASES } from "./cases.ts"
 import { Kernel, type Options } from "./kernel.ts"
 import { ENV, loadPrograms, type ProgramRow } from "./load.ts"
-import { loop, sh } from "./shell.ts"
+import { importCosts } from "./imports-cost.ts"
+import { loop, sh, spawnLoop, storm } from "./shell.ts"
 
 let kernel: Kernel
 let diagnostics = ""
@@ -24,6 +26,7 @@ const ops = {
     kernel = new Kernel({ ...options, synthesizer, diagnostic: (text) => void (diagnostics += text) })
     const rows = (await (await fetch("/programs/manifest.json")).json()) as { programs: ProgramRow[] }
     await loadPrograms(kernel, rows.programs, (id) => bytesOf(`/programs/${id}.wasm`))
+    kernel.tree.install("/usr/bin/guest", await bytesOf("/guest.wasm"), 0o755)
     return rows.programs.length
   },
   async install(files: readonly { path: string; bytes: Uint8Array }[]) {
@@ -39,6 +42,12 @@ const ops = {
     }
     return { total: CASES.length, bad, diagnostics }
   },
+  spawnLoop: (program: string, count: number, batches: number) => spawnLoop(kernel, program, count, batches),
+  storm: (command: string, commands: number, limitMs: number) => storm(kernel, command, commands, limitMs),
+  importCosts,
+  diagnostics: async () => diagnostics,
+  abuse: () => abuse(kernel),
+  grow: (mib: number) => grow(kernel, mib),
   counters: async () => ({ ...kernel.counters }),
   describe: async () => kernel.describe() + diagnostics,
 }

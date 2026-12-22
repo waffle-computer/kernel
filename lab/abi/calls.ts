@@ -71,6 +71,15 @@ export interface ExecRequest {
   readonly cwd: string
   readonly exactDescriptors?: boolean
 }
+/** One `posix_spawn` file action, as libc writes it. */
+export type FileAction =
+  | { readonly kind: "open"; readonly fd: number; readonly path: string; readonly oflags: number; readonly mode: number }
+  | { readonly kind: "close"; readonly fd: number }
+  | { readonly kind: "dup2"; readonly oldFd: number; readonly newFd: number }
+  | { readonly kind: "chdir"; readonly path: string }
+export interface SpawnRequest extends ExecRequest {
+  readonly fileActions?: readonly FileAction[]
+}
 /** Argument or environment strings: each one NUL-terminated, back to back. */
 export interface StringBlock {
   readonly bytes: Uint8Array
@@ -84,6 +93,8 @@ export interface Calls<P> {
   deliverable(p: P): boolean
   /** The loop checkpoint. `BLOCK` asks the program to give way. */
   tick(p: P): number
+  /** The calls it made have used up its turn, and it gives way after this one. */
+  spent(p: P): boolean
 
   argv(p: P): StringBlock
   environ(p: P): StringBlock
@@ -136,6 +147,8 @@ export interface Calls<P> {
   /** Absolute time on the `performance.now()` clock. */
   sleep(p: P, deadlineMs: number): number
   exec(p: P, request: ExecRequest): number
+  /** Start a program as a child without a fork. Returns its pid. */
+  spawn(p: P, request: SpawnRequest): number
   /** 0 when the program may unwind for `fork`, which the kernel then finds as it returns. */
   forkReserve(p: P): number
   forkResume(p: P): number

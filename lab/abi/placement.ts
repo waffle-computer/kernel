@@ -1,5 +1,5 @@
 import { BLOCK, type Calls, GONE } from "./calls.ts"
-import { gate, SLOW } from "./gate.ts"
+import { gate, meter, SLOW } from "./gate.ts"
 import { LEAVE } from "./trap.ts"
 
 /** What to do with a call that a handled signal interrupted, as docs/host-abi.md names them. */
@@ -49,6 +49,8 @@ export interface BlockingImport {
 /** How a program waits. */
 export interface Placement<P> {
   blocking(seat: Seat<P>, spec: BlockingImport): WebAssembly.ImportValue
+  /** Wrap an import that never waits. `signature` has one letter per argument, `i` or `I` for i64. */
+  plain?(seat: Seat<P>, call: WebAssembly.ImportValue, signature: string): WebAssembly.ImportValue
 }
 
 interface JspiNamespace {
@@ -71,7 +73,12 @@ function join(first: number, flags: number): number {
  * Suspend the guest's stack with JSPI. A call that is done at once returns a number and creates no
  * promise. `gated` puts a plain import in front of the suspending one.
  */
-export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>, gated = true): Placement<P> {
+export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>, gated = true, meteredCalls = 0): Placement<P> {
+  const budget = new WebAssembly.Global({ value: "i32", mutable: true }, meteredCalls)
+  async function rest(p: P): Promise<void> {
+    await wait(p)
+    if (calls.gone(p)) throw LEAVE
+  }
   /** A handler makes calls of its own on this seat, so the waiting call's progress is put aside. */
   async function handlers(seat: Seat<P>): Promise<number> {
     const { progress, deadline } = seat
@@ -100,16 +107,26 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
     }
     if (result === GONE) throw LEAVE
     await handlers(seat)
+    if (calls.spent(seat.proc)) await rest(seat.proc)
     return result
   }
   return {
+    ...(meteredCalls > 0 && {
+      plain(seat: Seat<P>, call: WebAssembly.ImportValue, signature: string) {
+        const giveWay = new Jspi.Suspending((() => {
+          budget.value = meteredCalls
+          if (calls.tick(seat.proc) === BLOCK) return rest(seat.proc)
+        }) as () => never)
+        return meter(signature, call, giveWay, budget)
+      },
+    }),
     blocking(seat, spec) {
       const { call } = spec
       if (gated) {
         const plain = (a: number, b: number, c: number, d: number): number => {
           const result = call(a, b, c, d)
           if (result === GONE) throw LEAVE
-          if (result !== BLOCK && !calls.deliverable(seat.proc)) return result
+          if (result !== BLOCK && !calls.deliverable(seat.proc) && !calls.spent(seat.proc)) return result
           seat.first = result
           return SLOW
         }

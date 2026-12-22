@@ -1,6 +1,7 @@
 /** Run shell commands on the one-Worker kernel under Bun or Node and compare their output. */
 import { readFile } from "node:fs/promises"
 import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.ts"
+import { abuse, grow } from "./abuse.ts"
 import { CASES } from "./cases.ts"
 import { Kernel } from "./kernel.ts"
 import { loadPrograms, type ProgramRow } from "./load.ts"
@@ -14,6 +15,8 @@ const lines: string[] = []
 export async function boot(borrow = true): Promise<Kernel> {
   const kernel = new Kernel({
     borrow,
+    meteredCalls: Number(process.env.METERED ?? 0),
+    askTurn: (turn) => void setImmediate(turn),
     gated: process.env.GATED !== "0",
     pooled: process.env.POOLED === "1",
     shared: process.env.SHARED === "1",
@@ -26,6 +29,8 @@ export async function boot(borrow = true): Promise<Kernel> {
   })
   const manifest = JSON.parse(await readFile(`${DIR}/manifest.json`, "utf8")) as { programs: ProgramRow[] }
   await loadPrograms(kernel, manifest.programs, async (id) => new Uint8Array(await readFile(`${DIR}/${id}.wasm`)))
+  const guest = process.env.GUEST ?? "/work/tmp/wh/guests/guest.wasm"
+  kernel.tree.install("/usr/bin/guest", new Uint8Array(await readFile(guest)), 0o755)
   return kernel
 }
 async function checkAll(kernel: Kernel): Promise<number> {
@@ -49,6 +54,11 @@ async function checkAll(kernel: Kernel): Promise<number> {
 
 if (import.meta.main) {
   const kernel = await boot(process.env.BORROW !== "0")
+  if (process.env.ABUSE) {
+    console.log(JSON.stringify(await abuse(kernel), (key, value) => (key === "runsMs" ? undefined : value), 1))
+    for (const mib of [64, 512, 1024]) console.log(JSON.stringify(await grow(kernel, mib)))
+    process.exit(0)
+  }
   const scripts = process.argv.slice(2)
   if (scripts.length === 0 && !process.env.LOOP) process.exit(await checkAll(kernel))
   for (const script of scripts) {

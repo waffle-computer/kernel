@@ -1,0 +1,103 @@
+/** Programs that fault, overflow, grow and never stop, and what their neighbours notice. */
+import { Signal } from "../abi/wire.ts"
+import type { Kernel } from "./kernel.ts"
+import { ENV } from "./load.ts"
+import { Life, Tty } from "./proc.ts"
+import { sh } from "./shell.ts"
+
+const NEIGHBOUR_RUNS = 100
+const CTRL_C = new Uint8Array([3])
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** Each script, what it must print, and what it did print. */
+const FAULTS: readonly (readonly [script: string, out: string])[] = [
+  ["guest fault; echo $?; clear >/dev/null; echo $?", "1\n0\n"],
+  ["guest wild; echo $?; clear >/dev/null; echo $?", "1\n0\n"],
+  ["guest deep 1000; guest deep 100000000; echo $?; clear >/dev/null; echo $?", "0\n139\n0\n"],
+  ["guest framed 500 >/dev/null; echo $?; guest framed 100000; echo $?; clear >/dev/null; echo $?", "0\n1\n0\n"],
+  ["guest spin & p=$!; clear >/dev/null; kill -9 $p; wait $p; echo $?", "137\n"],
+  ["guest spin & p=$!; clear >/dev/null; kill $p; wait $p; echo $?", "143\n"],
+  ["guest calls & p=$!; clear >/dev/null; kill -9 $p; wait $p; echo $?", "137\n"],
+  ["guest spawn 20 /usr/bin/clear; echo $?", "20\n0\n"],
+]
+
+export interface Growth {
+  readonly mib: number
+  readonly out: string
+  readonly status: number
+  readonly ms: number
+}
+export interface Neighbour {
+  readonly guest: string
+  readonly runsMs: readonly number[]
+  readonly longestMs: number
+  /** The longest time that a message from the page would have waited. */
+  readonly turnMs: number
+}
+
+async function launch(kernel: Kernel, argv: readonly string[], tty: Tty): Promise<number> {
+  return (await kernel.begin({ argv, env: ENV, cwd: "/work", stdin: tty, stdout: tty, stderr: tty })).pid
+}
+
+/** Run short programs beside one that never stops. */
+async function neighbour(kernel: Kernel, guest: string): Promise<Neighbour> {
+  const tty = new Tty(() => {})
+  const pid = guest === "none" ? undefined : await launch(kernel, ["/usr/bin/guest", guest], tty)
+  const runsMs: number[] = []
+  let turnMs = 0
+  for (let i = 0; i < NEIGHBOUR_RUNS; i++) {
+    const asked = performance.now()
+    await new Promise((resolve) => {
+      const { port1, port2 } = new MessageChannel()
+      port1.onmessage = () => {
+        port1.close()
+        resolve(undefined)
+      }
+      port2.postMessage(0)
+    })
+    turnMs = Math.max(turnMs, performance.now() - asked)
+    const { ms, out } = await sh(kernel, "clear >/dev/null; echo $?")
+    if (out !== "0\n") throw new Error(`neighbour printed ${out}`)
+    runsMs.push(ms)
+  }
+  if (pid !== undefined) kernel.killFromHost(pid, Signal.KILL)
+  await sleep(20)
+  if (kernel.processCount !== 0) throw new Error(`not dead: ${kernel.describe()}`)
+  return { guest, runsMs, longestMs: Math.max(...runsMs), turnMs }
+}
+
+/** Type Ctrl-C at a terminal whose foreground program loops forever. */
+async function interrupt(kernel: Kernel, argv: readonly string[]): Promise<{ status: string; ms: number }> {
+  const tty = new Tty(() => {})
+  const p = await kernel.begin({ argv, env: ENV, cwd: "/work", stdin: tty, stdout: tty, stderr: tty })
+  await sleep(30)
+  const typed = performance.now()
+  const ended = new Promise((resolve) => (p.onExit = resolve))
+  kernel.type(tty, CTRL_C)
+  await ended
+  const ms = performance.now() - typed
+  await sleep(10)
+  return { status: `${Life[p.life]} signal ${p.exit.signal}`, ms }
+}
+
+export async function abuse(kernel: Kernel): Promise<Record<string, unknown>> {
+  const faults: unknown[] = []
+  for (const [script, want] of FAULTS) {
+    const { out, err, ms } = await sh(kernel, script)
+    faults.push({ script, right: out === want, out, err, ms })
+  }
+  const interrupts = {
+    "guest spin": await interrupt(kernel, ["/usr/bin/guest", "spin"]),
+    "guest calls": await interrupt(kernel, ["/usr/bin/guest", "calls"]),
+    "dash loop": await interrupt(kernel, ["/usr/bin/dash", "-c", "while :; do :; done"]),
+    "dash loop of commands": await interrupt(kernel, ["/usr/bin/dash", "-c", "while :; do clear >/dev/null; done"]),
+  }
+  const neighbours: Neighbour[] = []
+  for (const guest of ["none", "spin", "calls", "stats", "reads"]) neighbours.push(await neighbour(kernel, guest))
+  return { faults, interrupts, neighbours, left: kernel.processCount }
+}
+
+export async function grow(kernel: Kernel, mib: number): Promise<Growth> {
+  const { out, err, status, ms } = await sh(kernel, `guest grow ${mib}`)
+  return { mib, out: out + err, status, ms }
+}

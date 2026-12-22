@@ -4,7 +4,7 @@
  * another one.
  */
 import {
-  BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, GONE, type PollEntry, type SignalInfo, type Stat, type StringBlock,
+  BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, GONE, type PollEntry, type SignalInfo, type SpawnRequest, type Stat, type StringBlock,
 } from "../abi/calls.ts"
 import { PollBit } from "../abi/imports.ts"
 import { clearSeat, Jspi, jspiPlacement, type Placement } from "../abi/placement.ts"
@@ -25,6 +25,8 @@ import { Inode, Kind, now, Tree } from "./tree.ts"
 /** `AT_FDCWD` in Waffle's libc. */
 const AT_CWD = -2
 const MAX_FILES = 4096
+/** How much data costs as much of a program's turn as one call. */
+const BYTES_PER_CALL = 16384
 const MAX_PROCESSES = 4096
 const EXEC_BITS = 0o111
 const UNCATCHABLE = SIGNAL_BIT[Signal.KILL]! | SIGNAL_BIT[Signal.STOP]!
@@ -59,8 +61,10 @@ export interface Options {
   readonly pooled?: boolean
   /** Treat a fork as `vfork`: the child works in the parent's memory and nothing is copied. */
   readonly shared?: boolean
-  /** What each system call costs of the slice, in milliseconds. Zero leaves calls out. */
-  readonly callCostMs?: number
+  /** Look at the clock after this many system calls, or this much data. Zero looks only at loop checks. */
+  readonly meteredCalls?: number
+  /** Ask for a call after a turn of the event loop. Node handles many port messages in one turn, so it needs another way. */
+  readonly askTurn?: (turn: () => void) => void
   readonly synthesizer: () => Promise<Synthesize>
   readonly diagnostic?: (text: string) => void
   /** Told about every call, for debugging. */
@@ -111,6 +115,8 @@ export class Kernel implements Calls<Proc> {
   /** Set while a benchmark wants to know where the time goes. */
   phases: Phases | undefined
   private sliceEnd = 0
+  /** Calls and data that may still pass before the next look at the clock. */
+  private credit = 0
   /** Programs that go on after a turn of the event loop. */
   private readonly nextTurn: (() => void)[] = []
   private turnStart = performance.now()
@@ -123,7 +129,7 @@ export class Kernel implements Calls<Proc> {
     this.init = new Proc(1, undefined, 1, this.tree.root)
     this.processes.set(1, this.init)
     this.calls = options.trace ? traced(this, options.trace) : this
-    this.placement = jspiPlacement<Proc>(this, (p) => this.wait(p), options.gated)
+    this.placement = jspiPlacement<Proc>(this, (p) => this.wait(p), options.gated, options.meteredCalls)
     this.turns.port1.onmessage = () => this.turn()
   }
   stop(): void {
@@ -139,7 +145,9 @@ export class Kernel implements Calls<Proc> {
     for (const resume of due) resume()
   }
   private later(resume: () => void): void {
-    if (this.nextTurn.push(resume) === 1) this.turns.port2.postMessage(0)
+    if (this.nextTurn.push(resume) > 1) return
+    if (this.options.askTurn) this.options.askTurn(() => this.turn())
+    else this.turns.port2.postMessage(0)
   }
   private wait(p: Proc): Promise<void> {
     this.counters.suspends++
@@ -172,6 +180,11 @@ export class Kernel implements Calls<Proc> {
   private alarm(p: Proc, deadlineMs: number): void {
     if (deadlineMs === Infinity) return
     p.timer = setTimeout(() => this.wake(p), Math.max(0, deadlineMs - performance.now()))
+  }
+  spent(p: Proc): boolean {
+    if (this.credit > 0) return false
+    this.credit = this.options.meteredCalls ?? Infinity
+    return this.tick(p) === BLOCK
   }
   tick(p: Proc): number {
     if (host.calling) return 0
@@ -403,6 +416,54 @@ export class Kernel implements Calls<Proc> {
     this.phases?.mark(Phase.EXEC)
     return GONE
   }
+  spawn(p: Proc, request: SpawnRequest): number {
+    const node = this.find(p, AT_CWD, request.executable, true)
+    if (typeof node === "number") return node
+    // Load the program while there is no child to undo.
+    if (node.kind === Kind.FILE && isWasm(node) && !this.loaded(p, node)) return BLOCK
+    const child = this.child(p)
+    child.critical = 0
+    let failed = 0
+    for (const action of request.fileActions ?? []) failed ||= Math.min(0, this.act(child, action))
+    failed ||= this.exec(child, request)
+    if (failed !== GONE) {
+      this.finish(child, { code: 127, signal: 0 })
+      this.reap(child)
+      return failed
+    }
+    // It runs on a stack of its own above this call, until it waits or ends.
+    this.launch(child)
+    return child.pid
+  }
+  private act(p: Proc, action: FileAction): number {
+    switch (action.kind) {
+      case "open":
+        return this.openAt(p, action)
+      case "close":
+        return this.close(p, action.fd)
+      case "dup2":
+        if (action.oldFd === action.newFd) return this.cloexec(p, action.newFd, 0)
+        return this.dup(p, action.oldFd, action.newFd, true, false)
+      case "chdir":
+        return this.chdir(p, action.path)
+    }
+  }
+  /** `oflags` are libc's: the Preview 1 ones above bit 12, the access mode above those. */
+  private openAt(p: Proc, { fd, path, oflags, mode }: FileAction & { kind: "open" }): number {
+    const access = (oflags & LibcOpen.READ ? Access.READ : 0) | (oflags & LibcOpen.WRITE ? Access.WRITE : 0)
+    const opened = this.open(p, AT_CWD, path, true, (oflags >> LibcOpen.OFLAGS_SHIFT) & 0xf, access, oflags & FdFlag.APPEND, mode)
+    if (opened < 0 || opened === fd) return opened
+    const moved = this.dup(p, opened, fd, true, false)
+    this.closeFd(p, opened)
+    return moved
+  }
+  /** Whether the program at `node` can start now. If not, `p` waits for it. */
+  private loaded(p: Proc, node: Inode): boolean {
+    const program = this.program(node)
+    if (program.module || program.failed) return true
+    program.ready.add(p)
+    return false
+  }
   private script(p: Proc, node: Inode, request: ExecRequest): number {
     const first = String.fromCharCode(...node.data.subarray(0, Math.min(node.size, 256))).split("\n", 1)[0]!
     if (!first.startsWith("#!")) return -ENOEXEC
@@ -625,6 +686,7 @@ export class Kernel implements Calls<Proc> {
     return 0
   }
   read(p: Proc, fd: number, into: Uint8Array): number {
+    this.credit -= 1 + into.length / BYTES_PER_CALL
     const file = p.files[fd]
     if (!file || !canRead(file) || file.pathOnly) return -EBADF
     if (file.pipe) return this.readPipe(p, file, file.pipe, into)
@@ -674,6 +736,7 @@ export class Kernel implements Calls<Proc> {
     return BLOCK
   }
   write(p: Proc, fd: number, from: Uint8Array): number {
+    this.credit -= 1 + from.length / BYTES_PER_CALL
     const file = p.files[fd]
     if (!file || !canWrite(file) || file.pathOnly) return -EBADF
     if (file.pipe) return this.writePipe(p, file, file.pipe, from)
@@ -1037,13 +1100,13 @@ export class Kernel implements Calls<Proc> {
 
   /** Start a program. Resolves with its exit status. */
   async run(launch: Launch): Promise<ExitStatus> {
-    const p = await this.spawn(launch)
+    const p = await this.begin(launch)
     return new Promise((resolve) => {
       if (p.life !== Life.RUNNING) resolve(p.exit)
       p.onExit = resolve
     })
   }
-  async spawn({ argv, env, cwd, stdin, stdout, stderr }: Launch): Promise<Proc> {
+  async begin({ argv, env, cwd, stdin, stdout, stderr }: Launch): Promise<Proc> {
     const dir = this.tree.walk(this.tree.root, cwd ?? "/", true)
     if (typeof dir === "number") throw new Error(`no directory ${cwd}`)
     const node = this.tree.walk(dir, argv[0]!, true)
@@ -1113,6 +1176,11 @@ export class Kernel implements Calls<Proc> {
   }
 }
 const CTRL_C = 3
+enum LibcOpen {
+  OFLAGS_SHIFT = 12,
+  READ = 0x04000000,
+  WRITE = 0x10000000,
+}
 
 function traced(kernel: Kernel, trace: (line: string) => void): Calls<Proc> {
   return new Proxy(kernel, {

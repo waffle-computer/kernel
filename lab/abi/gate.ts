@@ -44,3 +44,36 @@ export function gate(arity: number, plain: WebAssembly.ImportValue, suspending: 
   const module = (modules[arity] ??= gateModule(arity))
   return new WebAssembly.Instance(module, { g: { p: plain, s: suspending } }).exports.f as WebAssembly.ImportValue
 }
+
+const I64 = 0x7e
+const VALUE: Readonly<Record<string, number>> = { i: I32, I: I64 }
+const GIVE_WAY = 1
+
+/**
+ * A Wasm function around an import that never waits. It counts calls down in a shared global, and when
+ * they are used up it calls `giveWay`, which may suspend. Without that, a loop of cheap calls runs until
+ * the next loop check, 4096 turns later.
+ */
+function meterModule(signature: string): WebAssembly.Module {
+  const params = Array.from(signature, (type) => VALUE[type]!)
+  const args = params.flatMap((_, i) => [LOCAL_GET, i])
+  const result = params.length
+  const code = [1, 1, I32].concat(
+    args, [CALL, PLAIN, 0x21, result],
+    [0x23, 0, 0x41, 1, 0x6b, 0x24, 0, 0x23, 0, 0x41, 0, 0x4c, 0x04, 0x40, CALL, GIVE_WAY, 0x0b, LOCAL_GET, result, 0x0b],
+  )
+  return new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
+    section(1, [2, 0x60, params.length].concat(params, [1, I32, 0x60, 0, 0])),
+    section(2, [3, 1, 0x67, 1, 0x70, 0, 0, 1, 0x67, 1, 0x73, 0, 1, 1, 0x67, 1, 0x62, 3, I32, 1]),
+    section(3, [1, 0]),
+    section(7, [1, 1, 0x66, 0, 2]),
+    section(10, [1, code.length].concat(code)),
+  )))
+}
+const meters = new Map<string, WebAssembly.Module>()
+
+export function meter(signature: string, plain: WebAssembly.ImportValue, giveWay: WebAssembly.ImportValue, budget: WebAssembly.Global): WebAssembly.ImportValue {
+  let module = meters.get(signature)
+  if (!module) meters.set(signature, (module = meterModule(signature)))
+  return new WebAssembly.Instance(module, { g: { p: plain, s: giveWay, b: budget } }).exports.f as WebAssembly.ImportValue
+}
