@@ -3,7 +3,7 @@ import { readExec, readSpawn } from "./exec-request.ts"
 import { type BlockingImport, NO_DEADLINE, type Placement, Restart, type Seat, type SystemCall } from "./placement.ts"
 import { LEAVE } from "./trap.ts"
 import {
-  Access, accessOfRights, byteString, EFAULT, EINTR, EINVAL, ENOSYS, ENOTSUP, FdFlag, type Guest, msOfNs, Open,
+  Access, accessOfRights, byteString, EFAULT, EINTR, EINVAL, ENOSYS, ENOTSUP, ERANGE, FdFlag, type Guest, msOfNs, Open,
   rightsOfAccess, SignalMode, Signal, WaitOption, writeByteString, writeNs, writeU64,
 } from "./wire.ts"
 
@@ -490,10 +490,12 @@ export function makeImports<P>(
     "runtime_fs.getcwd": (buf: number, capacity: number, used: number) => {
       const cwd = calls.getcwd(seat.proc)
       if (typeof cwd === "number") return -cwd
-      if (capacity >>> 0 < cwd.length + 1) return 68
+      if (!guest.holds(buf >>> 0, capacity >>> 0) || !guest.holds(used >>> 0, 4)) return EFAULT
+      // The length without a NUL, also when there is no room: that tells libc how much to allocate.
+      guest.view.setUint32(used >>> 0, cwd.length, true)
+      if (capacity >>> 0 < cwd.length) return ERANGE
       writeByteString(cwd, guest.bytes, buf >>> 0)
-      guest.bytes[(buf >>> 0) + cwd.length] = 0
-      return store(used, cwd.length + 1)
+      return 0
     },
     "runtime_fs.umask": (mask: number, out: number) => store(out, calls.umask(seat.proc, mask & 0o777)),
     "runtime_fs.nprocessors": (out: number) => store(out, Math.min(16, navigator.hardwareConcurrency || 1)),
