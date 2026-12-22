@@ -2,6 +2,7 @@
 import type { Result } from "../combined/driver.ts"
 import { Errno } from "../files/src/store.ts"
 import { CannotBring, type Supplier } from "./pending.ts"
+import { hexOf, sourceOf } from "./source.ts"
 import type { MountOptions } from "./volumes.ts"
 
 const encoder = new TextEncoder()
@@ -12,7 +13,7 @@ const SLOW_MS = 400
 /** A running system, under Bun or in a page. */
 export interface Machine {
   sh(script: string): Promise<Result>
-  pend(path: string, id: number, size: number, mode: number): Promise<number>
+  pend(path: string, source: Int32Array, size: number, mode: number): Promise<number>
   put(path: string, bytes: Uint8Array): Promise<void>
   program(name: string): Promise<Uint8Array>
   /** Stop the downloads that nobody waits for. */
@@ -26,6 +27,8 @@ export interface Machine {
 /** A page's source of files. The tests say how long it takes and what fails. */
 export class Shelf implements Supplier {
   readonly bytes = new Map<number, Uint8Array | number>()
+  /** Which file a source stands for. */
+  private readonly ids = new Map<string, number>()
   readonly names = new Map<string, string | number>()
   asked: string[] = []
   aborted: string[] = []
@@ -42,7 +45,8 @@ export class Shelf implements Supplier {
     this.delayMs = 10
     this.nextId = 1
   }
-  async contents(id: number, signal: AbortSignal): Promise<Uint8Array> {
+  async contents(source: Int32Array, signal: AbortSignal): Promise<Uint8Array> {
+    const id = this.ids.get(hexOf(source)) ?? 0
     await this.deliver(String(id), signal)
     const found = this.bytes.get(id)
     if (found instanceof Uint8Array) return found
@@ -63,7 +67,10 @@ export class Shelf implements Supplier {
   async file(path: string, text: string | Uint8Array, mode = 0o644, fails?: number): Promise<number> {
     const bytes = typeof text === "string" ? encoder.encode(text) : text
     const id = this.nextId++
-    const errno = await this.machine.pend(path, id, bytes.length, mode)
+    // Any eight words do that never stand for something else. A copy of a program would not be asked for with its own hash.
+    const source = await sourceOf(encoder.encode(`file ${id}`))
+    this.ids.set(hexOf(source), id)
+    const errno = await this.machine.pend(path, source, bytes.length, mode)
     if (errno < 0) throw new Error(`${path}: ${errno}`)
     this.bytes.set(id, fails ?? bytes)
     return id
@@ -115,6 +122,13 @@ export const CASES: readonly Case[] = [
   ["a handler runs, and open goes on", slowly, "late ring a 100 again", { out: "1 hello\n", asked: ["1"] }],
   ["a handler ends open", slowly, "late ring a 100; late nap 400", { out: "1 Interrupted system call\n", asked: ["1"], aborted: ["1"] }, lookSoon],
   ["a program", async (s) => s.file("/work/a", await s.machine.program("echo"), 0o755), "./a hi; ./a you", { out: "hi\nyou\n", asked: ["1"] }],
+  ["a program that the page has already", async (s) => {
+    const bytes = await s.machine.program("echo")
+    await s.machine.pend("/work/a", await sourceOf(bytes), bytes.length, 0o755)
+  }, "./a hi; cp a b; ./b you; echo more >>a; late same a b -- same a a", { out: "hi\nyou\none system other\none system same\n", asked: [] }],
+  ["contents that nobody knows", async (s) => s.machine.pend("/work/a", await sourceOf(encoder.encode("lost")), 9, 0o755), "cat a; ./a; echo $?; echo more >>a; late stat a; echo new >a; cat a", {
+    out: "126\n9 100755 1\nnew\n", err: "cat: a: I/O error\n/usr/bin/dash: 1: ./a: I/O error\n/usr/bin/dash: 1: cannot create a: I/O error\n", asked: ["0", "0", "0"],
+  }],
   ["a script and what runs it", async (s) => {
     await s.file("/work/a", "#!/work/b\necho script $1\n", 0o755)
     await s.file("/work/b", await s.machine.program("dash"), 0o755)

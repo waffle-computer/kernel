@@ -155,7 +155,7 @@ export class System {
     this.files = new Files(bufferOf(memory), at, PAGE_OWNER + 1)
     this.files.lock.mayPark = this.kernel.mutex.mayPark = false
     this.undertaker = new Undertaker(this.kernel, this.files)
-    this.pending = new Pending(this.kernel, this.files, options.supplier ?? {}, (ino, mark, bytes) => this.call("fillPending", [ino, mark, bytes]))
+    this.pending = new Pending(this.kernel, this.files, options.supplier ?? {}, (ino, source, bytes) => this.call("fillPending", [ino, source, bytes]))
     this.wait = options.wait ?? ("Suspending" in WebAssembly ? Wait.SUSPEND : Wait.PARK)
     this.locks = options.locks ?? navigator.locks
     // Programs that park need a Worker each, and one Worker only starts them.

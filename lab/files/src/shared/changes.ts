@@ -1,6 +1,6 @@
 import { FileType } from "../store.ts"
 import { DentryField as D, DentryFlag, END, fileAt, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, NAME_LENGTH, NO_CUT, ON_DISK, OverflowField as O, PageField as P, PageState } from "./layout.ts"
-import { putEntry, putInode, putText, Record, Words } from "./records.ts"
+import { putEntry, putInode, putSource, putText, Record, Words } from "./records.ts"
 
 /** A changed page that has to be copied to disk. */
 export interface Copy { readonly page: number; readonly file: number; readonly index: number }
@@ -79,7 +79,9 @@ export class Changes {
   /** A file that is open without a name stays on disk until it is closed. */
   private keepInode(ino: number, r: number): void {
     putInode(this.made, this.w, this.f, this.at, ino, this.w[r + I.CUT]!)
-    if (this.w[r + I.MODE]! >>> 16 === FileType.LINK) putText(this.named, this.w, this.f, this.at, ino)
+    const type = this.w[r + I.MODE]! >>> 16
+    if (type === FileType.LINK) putText(this.named, this.w, this.f, this.at, ino)
+    if (type === FileType.FILE && this.w[r + I.AUX] !== 0) putSource(this.named, this.w, this.at, ino)
     this.w[r + I.FILE]! |= ON_DISK
     this.witness.saved(ino)
   }

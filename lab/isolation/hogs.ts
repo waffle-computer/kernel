@@ -100,7 +100,7 @@ for (const [name, { script, program, restMs = 700 }] of Object.entries(HOGS)) {
   if (wanted.length > 0 && !wanted.includes(name)) continue
   const host = await boot(undefined, { diagnostic: () => {} })
   const { kernel, files } = host
-  if (program) files.put("/work/h", program, 0o755)
+  if (program) files.putNow("/work/h", program, 0o755)
   for (const path of ["/work", "/tmp", "/home/user"]) {
     files.makeDirs(path)
     files.chown(1, path, 1000, 1000)

@@ -9,7 +9,7 @@ import { Access, Guest, SignalMode, Whence, writeByteString } from "../abi/wire.
 import { Head, LOCK_OWNER, LOCK_WAITERS, PAGE } from "../files/src/shared/layout.ts"
 import { SharedStore, SIZE_MOST } from "../files/src/shared/shared-store.ts"
 import { KeptLock, type Locks } from "../files/src/shared/web-locks.ts"
-import { Errno, OpenFlag, ROOT_INO } from "../files/src/store.ts"
+import { Errno, newStat, OpenFlag, ROOT_INO, SOURCE_WORDS } from "../files/src/store.ts"
 import { TIME_NOW } from "../files/src/time.ts"
 import { boot } from "./check.ts"
 import { sh } from "./driver.ts"
@@ -18,6 +18,7 @@ import { Kernel } from "./kernel/kernel.ts"
 import { F, P, PAGE_OWNER, PIPE_BUF, PIPE_BYTES, WOULD_BLOCK } from "./kernel/layout.ts"
 import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
 import { chmodOpen, truncatePath } from "./more-calls.ts"
+import { installNow, SystemImage } from "./system-image.ts"
 import { Task } from "./task.ts"
 
 const results: Record<string, boolean> = {}
@@ -207,8 +208,8 @@ const { calls, kernel } = host
     return [mode, calls.setTimes(task, fd, 5n, 5n), calls.setTimes(task, fd, TIME_NOW, TIME_NOW)]
   }
   files.actFor(0, 0)
-  files.put("/tmp/of-user-0", new Uint8Array(1))
-  files.put("/tmp/of-user-7", new Uint8Array(1))
+  files.putNow("/tmp/of-user-0", new Uint8Array(1))
+  files.putNow("/tmp/of-user-7", new Uint8Array(1))
   files.actFor(0, 0)
   files.chown(ROOT_INO, "/tmp/of-user-0", 0, 0)
   files.chown(ROOT_INO, "/tmp/of-user-7", 7, 7)
@@ -246,6 +247,35 @@ const { calls, kernel } = host
   dated()
   const after = await sh(host, "/tmp/program show new")
   results["a program that was replaced is not run again, although it has the same date"] = before.out === "old\n" && after.out.startsWith("3 [/tmp/program] [show] [new]")
+}
+{
+  // A file of the volume names its program by what the bytes are. The next page may have others, in another order.
+  const { files } = calls
+  const { entries } = host.image
+  const next = new SystemImage({ entries: entries.filter(({ name }) => name !== "execs").toReversed(), bytes: new SharedArrayBuffer(0) })
+  for (const name of ["cat", "execs"]) files.link(ROOT_INO, `/usr/bin/${name}`, ROOT_INO, `/tmp/my-${name}`)
+  const programAt = (path: string): string | number => {
+    const stat = newStat()
+    const errno = files.stat(ROOT_INO, path, true, stat)
+    return errno || (stat.aux === 0 ? "its own" : (page.entries[page.find(stat.source)]?.name ?? "nobody's"))
+  }
+  let page = host.image
+  const names = (): string => ["/tmp/my-cat", "/usr/bin/cat", "/tmp/my-execs", "/usr/bin/execs"].map(programAt).join()
+  const before = names()
+  page = next
+  installNow(files, next)
+  const after = names()
+  page = host.image
+  installNow(files, page)
+  results["a file of a program stays that program when the page has others, and is none that the page does not have"] = before === "cat,cat,execs,execs" && after === `cat,cat,nobody's,${-Errno.NOENT}`
+  results["and a program that comes back is there again"] = names() === before
+
+  files.imageFile("/tmp/elsewhere", new Int32Array(SOURCE_WORDS).fill(7), 100)
+  const read = await sh(host, "ls /tmp/elsewhere; cat /tmp/elsewhere; echo $?; echo more >>/tmp/elsewhere; echo $?; /tmp/elsewhere; echo $?")
+  results["what the page does not know cannot be read, added to or run"] = read.out === "/tmp/elsewhere\n1\n2\n126\n" && read.err.includes("I/O error")
+  const emptied = await sh(host, "echo own >/tmp/elsewhere; cat /tmp/elsewhere")
+  results["but it can be replaced"] = emptied.out === "own\n" && programAt("/tmp/elsewhere") === "its own"
+  if (!results["what the page does not know cannot be read, added to or run"]) console.log(before, after, JSON.stringify(read), JSON.stringify(emptied))
 }
 {
   // The signal that ends a process comes after its call has decided to wait, and before that notes the wake count.

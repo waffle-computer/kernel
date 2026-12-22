@@ -4,11 +4,12 @@ import type { Files } from "../combined/files.ts"
 import type { Kernel } from "../combined/kernel/kernel.ts"
 import { P, ProcState } from "../combined/kernel/layout.ts"
 import type { Question } from "./questions.ts"
+import { hexOf } from "./source.ts"
 
 /** Who knows where files come from. What it throws, a program sees as `EIO`, or as the errno of a `CannotBring`. */
 export interface Supplier {
-  /** The contents of the pending file with this number. */
-  contents?(id: number, signal: AbortSignal): Promise<Uint8Array>
+  /** The contents that `source` stands for. Whether they are the right ones is the supplier's business. */
+  contents?(source: Int32Array, signal: AbortSignal): Promise<Uint8Array>
   /** Puts `path` into the file system. When it returns without that, there is no such file. */
   name?(path: string, signal: AbortSignal): Promise<void>
 }
@@ -18,7 +19,7 @@ export class CannotBring extends Error {
   }
 }
 /** Writes contents into a pending file, in some Worker. 0 or -errno. It throws when that Worker ended meanwhile. */
-export type Fill = (ino: number, mark: number, bytes: Uint8Array) => Promise<number>
+export type Fill = (ino: number, source: Int32Array, bytes: Uint8Array) => Promise<number>
 
 interface Waiter {
   readonly question: Question
@@ -48,7 +49,7 @@ export class Pending {
 
   /** A process waits for something. All that want the same share one download. */
   ask(question: Question): void {
-    const key = `${question.what}:${question.name ?? ""}`
+    const key = `${question.what}:${question.source ? hexOf(question.source) : question.name}`
     const waiter = { question, pid: this.kernel.proc(question.slot, P.Pid) }
     const known = this.downloads.get(key)
     if (known) return void known.waiting.push(waiter)
@@ -66,27 +67,28 @@ export class Pending {
   private forget(download: Download): void {
     if (this.downloads.get(download.key) === download) this.downloads.delete(download.key)
   }
-  private bring({ ino, what, name }: Question, signal: AbortSignal): Promise<number> {
-    return name === undefined ? this.bringContents(ino, what, signal) : this.bringName(ino, what, name, signal)
+  private async bring({ ino, what, name, source }: Question, signal: AbortSignal): Promise<number> {
+    if (source) return this.bringContents(ino, source, signal)
+    return name === undefined ? -Errno.IO : this.bringName(ino, what, name, signal)
   }
-  private async bringContents(ino: number, mark: number, signal: AbortSignal): Promise<number> {
+  private async bringContents(ino: number, source: Int32Array, signal: AbortSignal): Promise<number> {
     const { files, supplier } = this
     if (!supplier.contents) return -Errno.IO
-    const handle = await files.patient(() => files.hold(ino, mark))
+    const handle = await files.patient(() => files.hold(ino, source))
     // They came between the program's look and its question, or the file has another row now. It looks again.
     if (handle <= 0) return handle
     try {
-      const bytes = await Promise.race([supplier.contents(-mark, signal), aborted(signal)])
-      return await this.fillAgain(ino, mark, bytes)
+      const bytes = await Promise.race([supplier.contents(source, signal), aborted(signal)])
+      return await this.fillAgain(ino, source, bytes)
     } finally {
       await files.patient(() => files.close(handle))
     }
   }
   /** The Worker that fills the file may end half way. The file is still pending then, so another one can begin anew. */
-  private async fillAgain(ino: number, mark: number, bytes: Uint8Array): Promise<number> {
+  private async fillAgain(ino: number, source: Int32Array, bytes: Uint8Array): Promise<number> {
     for (let tries = 1; ; tries++) {
       try {
-        return await this.fill(ino, mark, bytes)
+        return await this.fill(ino, source, bytes)
       } catch (error) {
         if (tries === FILL_TRIES) throw error
         await new Promise((resolve) => setTimeout(resolve, NEXT_TRY_MS))

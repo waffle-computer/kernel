@@ -16,7 +16,7 @@ const shelf = new Shelf()
 function machineOf(running: System): Machine {
   return {
     sh: (script) => running.call<Result>("sh", [script]),
-    pend: (path, id, size, mode) => running.call("pend", [path, id, size, mode]),
+    pend: (path, source, size, mode) => running.call("pend", [path, source, size, mode]),
     put: (path, bytes) => running.call("put", [path, bytes]),
     program: async (name) => new Uint8Array(await (await fetch(`/programs/${name}.wasm`)).arrayBuffer()),
     look: () => running.pending.look(),

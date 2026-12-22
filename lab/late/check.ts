@@ -19,7 +19,7 @@ function machineOf(host: SuspendHost, pending: Pending): Machine {
   const volumes = new Volumes(files)
   return {
     sh: (script) => sh(host, script),
-    pend: (path, id, size, mode) => files.patient(() => files.pend(path, id, size, mode)),
+    pend: (path, source, size, mode) => files.patient(() => files.pend(path, source, size, mode)),
     put: (path, bytes) => files.put(path, bytes),
     program: async (name) => image.bytesOf(image.entries.findIndex((entry) => entry.name === name)).slice(),
     look: () => pending.look(),
@@ -36,7 +36,7 @@ let pending: Pending | undefined
 const options: Partial<HostOptions> = { want: (question) => void setImmediate(() => pending!.ask(question)) }
 const rows = (await releasedPrograms()).concat({ id: "late", path: "/usr/bin/late", aliases: [] })
 const host = await bootWith(rows, (id) => `${id === "late" ? LATE_GUESTS : PROGRAMS}/${id}.wasm`, process.env.TRACE ? (line) => void lines.push(line) : undefined, options)
-pending = new Pending(host.kernel, host.files, shelf, (ino, mark, bytes) => host.files.patient(() => host.files.fillMarked(ino, mark, bytes)))
+pending = new Pending(host.kernel, host.files, shelf, (ino, source, bytes) => host.files.patient(() => host.files.fillContents(ino, source, bytes)))
 const machine = (shelf.machine = machineOf(host, pending))
 await host.files.patient(() => host.files.giveDir("/later") || host.files.awaitNames("/later"))
 

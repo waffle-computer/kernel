@@ -123,7 +123,11 @@ function inspect(store: SharedStore): string[] {
   }
   for (let ino = 1; ino < w[Head.INODE_HIGH]!; ino++) {
     const r = at.inode + ino * I.WORDS
-    if (w[r + I.MODE]! >>> 16 !== FileType.LINK) continue
+    const type = w[r + I.MODE]! >>> 16
+    const source = type === FileType.FILE ? w[r + I.AUX]! : 0
+    if (source !== 0) slots.add(source)
+    if (source !== 0 && w[at.dentry + source * D.WORDS + OverflowField.NEXT] !== 0) say(`file ${ino} has more than one slot for its source`)
+    if (type !== FileType.LINK) continue
     let room = 0
     for (let s = w[r + I.DIRECT]!; s !== 0; s = w[at.dentry + s * D.WORDS + OverflowField.NEXT]!, room += OVERFLOW_WORDS * 4) slots.add(s)
     if (Math.ceil(f[(r + I.SIZE) >> 1]! / (OVERFLOW_WORDS * 4)) * OVERFLOW_WORDS * 4 !== room) say(`link ${ino} has room for ${room} bytes`)

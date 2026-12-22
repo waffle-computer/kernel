@@ -6,7 +6,7 @@ import { rescueVolume } from "../src/shared/rescue.ts"
 import { SharedStore } from "../src/shared/shared-store.ts"
 import { SEGMENT } from "../src/shared/space.ts"
 import { openVolume } from "../src/shared/volume.ts"
-import { Errno, newStat, OpenFlag, ROOT_INO } from "../src/store.ts"
+import { Errno, newStat, OpenFlag, ROOT_INO, SOURCE_WORDS } from "../src/store.ts"
 import { MemoryFile } from "./memory-file.ts"
 
 /** What programs see when the disk goes wrong while they run. */
@@ -64,10 +64,15 @@ test("after a flush that failed nothing more is said to be saved, and the next o
   }
 })
 
+const ELSEWHERE = new Int32Array(SOURCE_WORDS).fill(4711)
 /** A volume with 500 files and one large file, whose tree is on disk and not in memory. `pieces` pages of that one lie far apart. */
 function withTree(pieces = 4): { file: MemoryFile; nodes: TreeNode[] } {
   const file = new MemoryFile()
   const { store, disk } = volume(file)
+  expect(store.symlink("file-1", ROOT_INO, "/link")).toBe(0)
+  const h = store.open(ROOT_INO, "/elsewhere", NEW, 0o644)
+  expect(store.setSource(h, ELSEWHERE, 12_345)).toBe(0)
+  store.close(h)
   for (let i = 0; i < 500; i++) {
     expect(put(store, `/file-${i}`, i & 0xff)).toBe(PAGE)
     if (i % 50 === 49) expect(store.sync()).toBe(0)
@@ -116,7 +121,13 @@ test("a damaged node of the tree is noticed by the mount or by whoever needs it,
 
 test("what a damaged volume still has can be read, and nothing wrong is", () => {
   const { file, nodes } = withTree()
-  const { store: whole } = volume(file.crashed(() => true))
+  const { store: whole } = volume(file)
+  // These get their inode back from the log, which does not say where their contents are.
+  for (const path of ["/file-7", "/file-250", "/file-499", "/large", "/elsewhere"]) expect(whole.chmod(ROOT_INO, path, 0o600)).toBe(0)
+  expect(whole.rename(ROOT_INO, "/link", ROOT_INO, "/renamed")).toBe(0)
+  // One page is new, and the others are not.
+  expect(put(whole, "/large", 9, DIRECT_PAGES + PAGE_WORDS + 1)).toBe(PAGE)
+  expect(whole.sync()).toBe(0)
   const size = newStat()
   const large = DIRECT_PAGES + 3 * PAGE_WORDS
   for (const { block, level } of nodes) {
@@ -137,11 +148,14 @@ test("what a damaged volume still has can be read, and nothing wrong is", () => 
       if (seen !== -Errno.NOENT && seen !== -Errno.IO) expect(seen).toBe(i & 0xff)
       if (seen === (i & 0xff)) found++
     }
+    expect(["file-1", -Errno.NOENT]).toContain(store.readlink(ROOT_INO, "/renamed"))
+    if (store.stat(ROOT_INO, "/elsewhere", true, size) === 0) expect(size.source).toEqual(ELSEWHERE)
     // Names are in the root directory's nodes, all others in one place or another.
     if (level === 0) expect(found).toBeGreaterThan(200)
     if (store.stat(ROOT_INO, "/large", true, size) === 0) {
       for (let i = 0; i < 4; i++) expect([i, -Errno.IO]).toContain(look(store, "/large", DIRECT_PAGES + i * PAGE_WORDS))
       expect([0, -Errno.IO]).toContain(look(store, "/large", large - 1))
+      expect(look(store, "/large", DIRECT_PAGES + PAGE_WORDS + 1)).toBe(9)
     }
     expect(put(store, "/new", 1)).toBe(-Errno.IO)
     expect(store.sync()).toBe(-Errno.IO)

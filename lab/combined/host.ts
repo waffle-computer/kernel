@@ -230,8 +230,8 @@ export abstract class Host implements Lifecycle {
   }
   /** The program of the system image that is the file in `this.stat`, or `NONE`. */
   private inImage(): number {
-    const { type, aux } = this.stat
-    return type === FileType.FILE ? this.image.programOf(aux) : NONE
+    const { type, aux, source } = this.stat
+    return type === FileType.FILE && aux !== 0 ? this.image.find(source) : NONE
   }
   private contentsKey(): string {
     const { row, times } = this.stat
@@ -245,8 +245,8 @@ export abstract class Host implements Lifecycle {
       files.actFor(0, 0)
       return files.stat(ROOT_INO, path, true, stat)
     })
-    const program = this.image.programOf(stat.aux)
-    if (errno < 0 || program === NONE) throw new Error(`no program ${path}: ${errno}`)
+    const program = errno === 0 && stat.aux !== 0 ? this.image.find(stat.source) : NONE
+    if (program === NONE) throw new Error(`no program ${path}: ${errno}`)
     return this.programFor(this.image.entries[program]!.name)
   }
   /** The same by its name in the image. */
@@ -786,7 +786,7 @@ export abstract class Host implements Lifecycle {
   /** `BLOCK` while the contents of the file in `this.stat` are still to come. 0 when they are there. */
   private whole(p: Task): number {
     const { calls, files, stat } = this
-    if (stat.type !== FileType.FILE || stat.aux >= 0) return 0
+    if (stat.type !== FileType.FILE || stat.aux === 0 || this.inImage() !== NONE) return 0
     calls.mayWait(p)
     return files.waited(calls.bringContents(stat.row))
   }

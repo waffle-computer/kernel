@@ -5,7 +5,7 @@ import { Guest } from "../../abi/wire.ts"
 import { check } from "../../files/src/shared/check.ts"
 import { DentryField as D, HandleField as H, Head, InodeField, type Layout, PAGE_WORDS, PageField } from "../../files/src/shared/layout.ts"
 import { SharedStore } from "../../files/src/shared/shared-store.ts"
-import { ROOT_INO } from "../../files/src/store.ts"
+import { ROOT_INO, SOURCE_WORDS } from "../../files/src/store.ts"
 import { auditFiles } from "../audit.ts"
 import { CombinedCalls, Device, type Lifecycle } from "../calls.ts"
 import { Files } from "../files.ts"
@@ -13,7 +13,7 @@ import { Kernel } from "../kernel/kernel.ts"
 import { COMMAND_BASE, COMMAND_WORDS, DATA_BASE, F, FILE_BASE, FileKind, G, I, MAX_FILES, MAX_PIPES, MAX_PROCS, MAX_TERMINALS, MODULE_BASE, P, PIPE_BASE, PROC_BASE, ProcState, RING_BASE, T, TERMINAL_BASE, WORD_BYTES, WORKER_BASE } from "../kernel/layout.ts"
 import { STARTED_FIELDS } from "../../late/commands.ts"
 import { bufferOf, newMemory, storeLayout } from "../kernel/memory.ts"
-import { markOf, SystemImage } from "../system-image.ts"
+import { SystemImage } from "../system-image.ts"
 import { Task } from "../task.ts"
 import type { Caller, FiveCalls, Version } from "./five.ts"
 
@@ -26,7 +26,7 @@ export interface User { readonly uid: number; readonly gid: number }
 export const USERS: readonly User[] = [{ uid: 0, gid: 0 }, { uid: 1000, gid: 100 }, { uid: 1001, gid: 100 }, { uid: 1002, gid: 200 }]
 export const LONG = "a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----"
 export const TOOL = new Uint8Array(5000).fill(7)
-const TOOL_ENTRY = { name: "tool", version: "1", paths: ["/bin/tool"], at: 0, size: TOOL.length }
+const TOOL_ENTRY = { name: "tool", source: new Int32Array(SOURCE_WORDS).fill(1), paths: ["/bin/tool"], at: 0, size: TOOL.length }
 const CHAIN = 45
 const GUEST_PAGES = 1
 const CACHE_PAGES = 256
@@ -122,7 +122,7 @@ function furnish(files: Files): void {
   for (const path of ["/bin", "/dev", "/etc", "/home/u/pub/deep/er", "/home/v", "/open/d", "/open/e", "/search", "/list"]) files.makeDirs(path)
   files.device("/dev/null", Device.NULL)
   files.device("/dev/tty", Device.TTY)
-  files.imageFile("/bin/tool", markOf(TOOL_ENTRY), TOOL.length)
+  files.imageFile("/bin/tool", TOOL_ENTRY.source, TOOL.length)
   const put = (path: string, mode: number, size: number): void => files.putNow(path, new Uint8Array(size).fill(size), mode)
   put("/etc/passwd", 0o644, 100)
   put("/etc/shadow", 0o600, 10)

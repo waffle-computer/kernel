@@ -10,5 +10,6 @@ let hasDevices = false
 modules.calls.push(({ files }) => {
   if (hasDevices) return
   hasDevices = true
-  addDevices(files)
+  // Without a disk nothing waits, so they are there before the first program is.
+  void addDevices(files)
 })

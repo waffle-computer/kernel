@@ -147,9 +147,10 @@ export class VolumeFile implements DiskFile {
   }
 
   /**
-   * True when what is written here is still the site's, as of some moment after the call. After a clear in Chromium,
-   * writes and flushes go on without an error, into a file that is deleted. The root has to be compared, not the file
-   * looked up by its name: that would delete the next tab's files. Firefox and WebKit end the handle instead.
+   * True when what is written here is still the site's, as of some moment after the call. After a clear in Chromium
+   * and WebKit, writes and flushes go on without an error, into a file that is deleted. The root has to be compared, not
+   * the file looked up by its name: in Chromium that would delete the next tab's files. Firefox waits for this file to be
+   * closed before it finishes the clear.
    */
   async isCurrent(): Promise<boolean> {
     try {

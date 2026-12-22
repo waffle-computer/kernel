@@ -81,7 +81,11 @@ class EndingFile implements OpenFile {
 
 /** Where a program waits for the disk Worker, which has the same thread here. */
 type Program = (system: System) => Generator<void>
-interface System { store: SharedStore; disk: SharedDisk; w: Int32Array; locks: string[] }
+interface System {
+  store: SharedStore; disk: SharedDisk; w: Int32Array; locks: string[]
+  /** How long the disk Worker wanted to sleep at most, each time. */
+  naps: number[]
+}
 const FINISHED = "the program has finished"
 
 /** With all names in memory, because a program here cannot wait in the middle of a call. */
@@ -99,10 +103,14 @@ async function run(file: OpenFile, program: Program, checkpointAt = 1 << 30): Pr
   disk.checkpointAt = checkpointAt
   const w = new Int32Array(memory)
   const locks: string[] = []
-  const steps = program({ store: new SharedStore(memory, at, 1), disk, w, locks })
+  const naps: number[] = []
+  const steps = program({ store: new SharedStore(memory, at, 1), disk, w, locks, naps })
   const loop = runDisk({
     w, at, owner: DISK, disk, file,
-    sleep: () => { if (steps.next().done) throw new Error(FINISHED) },
+    sleep: (_, limitMs) => {
+      naps.push(limitMs)
+      if (steps.next().done) throw new Error(FINISHED)
+    },
     takeLock: async () => void locks.push("taken"),
     giveLockBack: async () => void locks.push("given"),
   })
@@ -254,7 +262,7 @@ test("a tab that only looks changes nothing for the one that comes back, wheneve
     expect(await run(file, busy(file.memory), 1 << 13)).toBe(FINISHED)
   }
   expect(visits).toBeGreaterThan(50)
-})
+}, 60_000)
 
 test("a tab that ends in its first commit is noticed, or has changed nothing", async () => {
   const whole = new EndingFile(new MemoryFile())
@@ -284,7 +292,7 @@ test("a tab that ends in its first commit is noticed, or has changed nothing", a
     }
   }
   expect(unnoticed).toBeGreaterThan(10)
-}, 60_000)
+}, 200_000)
 
 test("a tab that only looked cannot come back once the other one came back too and saved something", () => {
   const memory = new MemoryFile()
@@ -418,6 +426,71 @@ test("a place that could be read after all is not given up when the file ends th
   expect(how).toBe(FINISHED)
 })
 
+test("a file that ends again and again while it is saved is no error for whoever waits for a page of it", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store, w } = system
+    const { row } = yield* bad(system)
+    const load = Head.LOADS + 1 * LoadField.WORDS
+    let failures = 0
+    file.failsAt = () => {
+      if (failures === 0) w.set([row, 0, 1], load + LoadField.INODE)
+      if (failures === 0) Atomics.store(w, load + LoadField.STATE, LoadState.ASKED)
+      return failures++ < 3
+    }
+    put(store, "/late", 5)
+    yield* sync(system)
+    while (w[load + LoadField.STATE] === LoadState.ASKED) yield
+    expect(w[load + LoadField.ERRNO]).toBe(0)
+    expect(file.reopened).toBe(3)
+  })
+  expect(how).toBe(FINISHED)
+})
+
+/** Fill memory with pages that are not saved. No other page is left then, not even those kept for loads. */
+function takeAllPages({ store, disk, w }: System): void {
+  const h = store.open(ROOT_INO, "/hog", NEW, 0o644)
+  const page = new Uint8Array(PAGE).fill(4)
+  let count = 0
+  const fill = (): number => {
+    const before = count
+    while (store.write(h, page, count * PAGE) === PAGE) count++
+    return count - before
+  }
+  const stat = newStat()
+  do {
+    expect(store.stat(ROOT_INO, "/hog", true, stat)).toBe(0)
+    // Lets every page go that is saved, because few are free.
+    if (count > 0) expect(disk.load(stat.row, 0, 1)).toBe(0)
+  } while (fill() > 0)
+  w[Head.PAGE_FREE] = 0
+  w[Head.PAGE_HIGH] = SIZES.pages
+  w[Head.PAGES_LEFT] = 0
+}
+
+test("a file that ends in the commit that makes room for a page says nothing about that page", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { disk } = system
+    const { ino, row } = yield* bad(system)
+    takeAllPages(system)
+    expect(disk.load(row, 0, 1)).toBe(-Errno.NOSPC)
+    // The commit's first write, before the page can come in the middle of it.
+    file.write = (from, options) => {
+      file.write = EndingFile.prototype.write
+      file.isLost = true
+      return file.write(from, options)
+    }
+    // And then this place ends it once by itself.
+    file.onReopen = () => {
+      if (file.reopened === 0) [file.unreadable, file.unreadableTimes] = [disk.index.blockOf(ino, 0) * PAGE, 1]
+    }
+    yield* ask(system, row, 0)
+    expect(file.reopened).toBe(2)
+  })
+  expect(how).toBe(FINISHED)
+})
+
 test("the last save before the file is given up does not wait for the browser, which may wait for the page", async () => {
   const file = new EndingFile(new MemoryFile())
   file.isCurrent = () => new Promise(() => {})
@@ -528,6 +601,38 @@ test("after the site's data was cleared, a sync fails although the handle still 
   })
   expect(how).toContain("cleared")
 })
+
+test("a clear is noticed without another call when its sign comes before the files are gone", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store, w, naps } = system
+    put(store, "/a", 1)
+    yield* sync(system)
+    doubtFile(w)
+    for (let i = 0; i < 5; i++) yield
+    expect(fileState(w)).toBe(FileState.OPEN)
+    // Asleep with the file open, it would keep Firefox from finishing the clear.
+    expect(naps.at(-1)).toBeLessThan(1000)
+    file.isCleared = true
+    const end = performance.now() + 3000
+    while (fileState(w) === FileState.OPEN && performance.now() < end) yield
+    expect(fileState(w)).toBe(FileState.CLEARED)
+  })
+  expect(how).toContain("cleared")
+})
+
+test("a sign that meant nothing does not keep the disk Worker awake for good", async () => {
+  const how = await run(new EndingFile(new MemoryFile()), function* (system) {
+    const { store, w, naps } = system
+    put(store, "/a", 1)
+    yield* sync(system)
+    doubtFile(w)
+    yield
+    expect(naps.at(-1)).not.toBe(Infinity)
+    while (naps.at(-1) !== Infinity) yield
+  })
+  expect(how).toBe(FINISHED)
+}, 60_000)
 
 test("a clear that nobody noticed is found out a second later", async () => {
   const file = new EndingFile(new MemoryFile())

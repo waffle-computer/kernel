@@ -29,9 +29,9 @@ export function watchDisk(life: string, w: Int32Array, at: Layout, disk: number,
 /** An empty database. Only its connection is of use. */
 const SIGN = "volume-sign"
 /**
- * For the page: Chromium says nothing to the holder of an open file when the site's data is cleared, but it ends the
- * connections to databases, and tells their holders within milliseconds. Without this, the disk Worker finds out too,
- * but later. Ends with the signal.
+ * For the page: no browser wakes the holder of an open file when the site's data is cleared, but all of them end the
+ * connections to databases, and tell their holders within milliseconds. Without this, the disk Worker finds out with its
+ * next commit, and Firefox does not finish the clear before that. Ends with the signal.
  */
 export function watchSite(w: Int32Array, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {

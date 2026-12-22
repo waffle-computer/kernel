@@ -39,7 +39,7 @@ beforeAll(async () => {
   const [read, write] = kernel.pipe(slot, true) as readonly [number, number]
   const terminal = kernel.createTerminal(kernel.fileWord(kernel.file(slot, read), F.Object), kernel.fileWord(kernel.file(slot, write), F.Object), 24, 80)
   kernel.openTerminal(slot, terminal, 0, (Access.Read | Access.Write) << FILE_ACCESS)
-  files.put("/planted", new Uint8Array(40_000).fill(1))
+  files.putNow("/planted", new Uint8Array(40_000).fill(1))
   const fd = calls.openIn(me, ROOT_INO, "/planted", true, 0, Access.Read | Access.Write, 0, 0)
   const child = kernel.fork(slot)
   const ended = kernel.fork(slot)

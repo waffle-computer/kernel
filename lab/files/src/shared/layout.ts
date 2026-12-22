@@ -158,8 +158,8 @@ export enum InodeField {
   /** Of anything but a directory: when its contents changed last, two words. Programs can set `MTIME`, but not this. */
   CONTENTS = 14,
   /**
-   * Of anything but a directory: a device number, or a system image's program plus one. Below 0 on a file its contents
-   * are still to come, and the page knows from where. Its size is right already.
+   * Of a device: its number. Of a file: 0, or the slot with the hash of its contents, which are not in the volume. As long
+   * as it has that, pages that it has already do not count.
    */
   AUX = 17,
   /** Of anything but a directory: how many of its names are in memory. */
@@ -192,6 +192,8 @@ export const LAST_FILE = 0x7ffffffe
 /** A directory gives each of its names a cookie, and none twice. */
 export const LAST_COOKIE = 0x7ffffffe
 export const FIRST_COOKIE = 3
+/** In `Stat.aux` and on disk: the contents of this file are not in the volume, and there is a hash of them. */
+export const HAS_SOURCE = 1
 /** The number of the file that has this row. */
 export const fileAt = (w: Int32Array, at: Layout, row: number): number => w[at.inode + row * InodeField.WORDS + InodeField.FILE]! & ~ON_DISK
 export const DIRECT_PAGES = 7
@@ -202,6 +204,8 @@ export enum ModeFlag {
   NAMES_COME = 0x8000,
   /** On a directory: what is not here may be computed. Only the root of such a volume is an inode. */
   NAMES_COMPUTED = 0x4000,
+  /** On a file: the page made it for a program of its own. As long as the contents are not here, the page may change it or take it away. */
+  OF_IMAGE = 0x2000,
 }
 /** From this number on a file is computed and has no inode. */
 export const COMPUTED = 2 ** 30

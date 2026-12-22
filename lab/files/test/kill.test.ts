@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { check } from "../src/shared/check.ts"
 import { Head, layoutOf } from "../src/shared/layout.ts"
 import { SharedStore } from "../src/shared/shared-store.ts"
-import { newStat, OpenFlag, ROOT_INO, Store } from "../src/store.ts"
+import { newStat, OpenFlag, ROOT_INO, SOURCE_WORDS, Store } from "../src/store.ts"
 
 class Stopped extends Error {}
 const DEAD = 2
@@ -39,6 +39,10 @@ function stopAt(store: DoomedStore, at: number, change: (store: Store) => void):
 }
 
 const LONG = "a-long-name-".repeat(9)
+function change(s: Store, path: string, hash: number | undefined, size: number): void {
+  const h = s.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+  ;(s as SharedStore).setSource(h, hash === undefined ? undefined : new Int32Array(SOURCE_WORDS).fill(hash), size)
+}
 const changes: Record<string, (s: Store) => void> = {
   create: (s) => void s.open(ROOT_INO, "/d/new", OpenFlag.CREAT | OpenFlag.WRITE, 0o644),
   "create with a long name": (s) => void s.open(ROOT_INO, `/d/${LONG}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644),
@@ -49,12 +53,16 @@ const changes: Record<string, (s: Store) => void> = {
   link: (s) => void s.link(ROOT_INO, "/d/a", ROOT_INO, "/d/linked"),
   "write over many pages": (s) => void s.write(s.open(ROOT_INO, "/d/a", OpenFlag.WRITE, 0), new Uint8Array(30_000).fill(9), 100),
   "append within the last page": (s) => void s.write(s.open(ROOT_INO, "/d/b", OpenFlag.WRITE | OpenFlag.APPEND, 0), new Uint8Array(50).fill(77), -1),
+  "say what the contents are": (s) => void change(s, "/d/elsewhere", 2, 77),
+  "say it for the first time": (s) => void change(s, "/d/empty", 2, 77),
+  "say that the contents are there": (s) => void change(s, "/d/elsewhere", undefined, 0),
+  "unlink a file whose contents are elsewhere": (s) => void s.unlink(ROOT_INO, "/d/elsewhere"),
   truncate: (s) => void s.truncate(s.open(ROOT_INO, "/d/a", OpenFlag.WRITE, 0), 5000),
 }
 
 function look(store: Store): string {
   const s = newStat()
-  const seen = ["/d/a", "/d/b", "/d/new", `/d/${LONG}`, "/d/sub", "/d/e/x", "/moved/x", "/d/linked"].map((path) => {
+  const seen = ["/d/a", "/d/b", "/d/new", `/d/${LONG}`, "/d/sub", "/d/e/x", "/moved/x", "/d/linked", "/d/elsewhere", "/d/empty"].map((path) => {
     const errno = store.stat(ROOT_INO, path, false, s)
     if (errno < 0) return `${path.slice(0, 12)} ${errno}`
     if (s.type === 3) return `${path} dir ${s.nlink}`
@@ -62,7 +70,7 @@ function look(store: Store): string {
     const bytes = new Uint8Array(s.size)
     store.read(h, bytes, 0)
     store.close(h)
-    return `${path.slice(0, 12)} ${s.ino} ${s.nlink} ${s.size} ${Bun.hash(bytes)}`
+    return `${path.slice(0, 12)} ${s.ino} ${s.nlink} ${s.size} ${Bun.hash(bytes)} ${s.aux === 0 ? "" : s.source}`
   })
   return seen.join("\n")
 }
@@ -78,6 +86,10 @@ function fresh(pages = 256): { dead: DoomedStore; next: SharedStore } {
     next.write(h, new Uint8Array(size).fill(size & 255), 0)
     next.close(h)
   }
+  for (const path of ["/d/elsewhere", "/d/empty"]) next.close(next.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644))
+  const h = next.open(ROOT_INO, "/d/elsewhere", OpenFlag.WRITE, 0)
+  next.setSource(h, new Int32Array(SOURCE_WORDS).fill(1), 33)
+  next.close(h)
   return { dead: new DoomedStore(memory, at, DEAD), next }
 }
 

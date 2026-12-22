@@ -88,11 +88,11 @@ enum LibcOpen {
   WRITE = 0x10000000,
 }
 
-function kindOf(ino: number, type: number, aux: number): FileKind {
+function kindOf(ino: number, type: number, isElsewhere: boolean): FileKind {
   if (type === FileType.DIR) return FileKind.Directory
   if (ino >= COMPUTED) return FileKind.Computed
   if (type === FileType.CHAR) return FileKind.Device
-  return aux > 0 ? FileKind.Image : FileKind.Regular
+  return isElsewhere ? FileKind.Image : FileKind.Regular
 }
 /** Preview 1 has no number for a FIFO. */
 const shownType = (type: number): number => (type === FileType.FIFO ? FileType.UNKNOWN : type)
@@ -310,20 +310,20 @@ export class CombinedCalls implements Calls<Task> {
       const type = files.typeOf(ino)
       node = oflags & Open.PATH ? undefined : this.nodes[type]
       if (node) return node.attach(home, ino, handle, bits, descriptor)
-      const aux = type === FileType.DIR ? 0 : files.auxOf(ino)
-      // A file of the system image gets bytes of its own when somebody wants to write.
-      if (!(oflags & Open.PATH) && (aux < 0 || (aux > 0 && type === FileType.FILE && access & Access.WRITE))) {
+      const source = files.sourceAt(ino)
+      const program = source ? this.image.find(source) : NONE
+      // A program of the system image is read where it is. It gets bytes of its own when somebody wants to write.
+      if (source && !(oflags & Open.PATH) && (program === NONE || access & Access.WRITE)) {
         wanted = ino
         return NOT_THERE
       }
+      const rdev = type === FileType.CHAR ? files.deviceOf(ino) : 0
       if (type === FileType.CHAR && !(oflags & Open.PATH)) {
-        device = this.devices.get(aux)
-        if (device || aux === Device.TTY) return OPENED_BY_KIND
+        device = this.devices.get(rdev)
+        if (device || rdev === Device.TTY) return OPENED_BY_KIND
       }
-      const kind = kindOf(ino, type, aux)
-      const program = kind === FileKind.Image ? this.image.programOf(aux) + 1 : aux
-      if (kind === FileKind.Image && program === 0 && !(oflags & Open.PATH)) return -Errno.IO
-      return kernel.attach(home, kind, handle, program, bits | (oflags & Open.PATH ? FILE_PATH_ONLY : 0), descriptor)
+      const kind = kindOf(ino, type, source !== undefined)
+      return kernel.attach(home, kind, handle, kind === FileKind.Image ? program + 1 : rdev, bits | (oflags & Open.PATH ? FILE_PATH_ONLY : 0), descriptor)
     }
     const fd = files.openFor(dir, path, flags, mode & ~kernel.proc(home, P.Umask), { room: () => kernel.roomToOpen(home), attach, get row() { return kernel.openingRow } })
     if (fd === NOT_THERE) return this.bringContents(wanted) || this.openIn({ home }, dir, path, follow, oflags, access, fdflags, mode, fdBits)
@@ -336,17 +336,15 @@ export class CombinedCalls implements Calls<Task> {
     if (node) this.halfOpen = Math.max(0, fd + 1)
     return fd
   }
-  /** 0 when a file with a mark has its contents. `BLOCK` while they come from the page, or while the disk makes room for them. */
+  /** 0 when a file has its contents. `BLOCK` while they come from the page, or while the disk makes room for them. `EIO` when nobody knows them. */
   bringContents(ino: number): number {
     const { files, image } = this
-    const mark = files.auxOf(ino)
+    const source = files.sourceOf(ino)
     // Somebody else was faster.
-    if (mark === 0) return 0
-    const program = image.programOf(mark)
-    if (program !== NONE) return files.fillMarked(ino, mark, image.bytesOf(program))
-    // A program that the image no longer has.
-    if (mark > 0) return -Errno.IO
-    return files.waiter < 0 ? -Errno.IO : files.askContents(files.waiter, ino, mark)
+    if (!source) return 0
+    const program = image.find(source)
+    if (program !== NONE) return files.fillContents(ino, source, image.bytesOf(program))
+    return files.waiter < 0 ? -Errno.IO : files.askContents(files.waiter, ino, source)
   }
   close(p: Task, fd: number): number {
     return this.kernel.close(p.home, fd)
