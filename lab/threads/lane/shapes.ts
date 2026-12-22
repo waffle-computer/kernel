@@ -1,3 +1,5 @@
+import type { GuestImport } from "../../abi/imports.ts"
+
 /**
  * What each import does with the program's memory, one letter or mark per argument, so that the lane can copy just that:
  * `i` an i32, `I` an i64, `*24` a pointer to 24 bytes or null, `s` a pointer that is followed by the length to read
@@ -13,8 +15,9 @@ const WASI: Readonly<Record<string, string>> = {
   fd_filestat_set_times: "i I I i",
   fd_prestat_dir_name: "i b",
   fd_prestat_get: "i *8",
-  // These four have code of their own at the program's end.
+  // These five have code of their own at the program's end.
   fd_pread: "i i i I i",
+  fd_pwrite: "i i i I i",
   fd_read: "i i i i",
   fd_write: "i i i i",
   poll_oneoff: "i i i i",
@@ -85,6 +88,12 @@ const PROC: Readonly<Record<string, string>> = {
   tty_ioctl: "i i *60",
   waitid: "i i i *32",
 }
+
+/** Calls that every lane has, also when the program does not import them, for the code that it brings along. */
+export const ALWAYS: readonly GuestImport[] = ["fd_fdstat_get", "fd_fdstat_set_flags", "fd_read", "fd_write", "path_filestat_get", "path_readlink", "poll_oneoff"].map((name) => ({ module: "wasi_snapshot_preview1", name })).concat(
+  ["claim_signal", "getpgid", "kill_group", "pipe2", "signal", "sigsuspend", "spawn", "tty_ioctl", "waitid", "__waffle_fatal"].map((name) => ({ module: "runtime_proc", name })),
+  { module: "runtime_fs", name: "path_access" },
+)
 
 export enum Kind {
   I32,

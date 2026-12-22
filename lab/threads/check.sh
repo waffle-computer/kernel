@@ -13,5 +13,5 @@ bun lab/threads/check.ts threads > "$out/threads" 2>&1 &
 wait
 for part in tsc cases git threads; do
   echo "== $part"
-  tail -c "${SHOW:-9000}" "$out/$part"
+  cut -c "1-${WIDTH:-500}" "$out/$part" | tail -c "${SHOW:-20000}"
 done

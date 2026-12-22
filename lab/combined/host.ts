@@ -387,7 +387,7 @@ export abstract class Host implements Lifecycle {
     if (p.over !== undefined || p.next || p.moved) return
     const signal = this.kernel.proc(p.slot, P.Kill)
     if (signal !== 0) p.over = signal === LEAVING ? this.kernel.exitOf(p.slot) : signaled(signal)
-    else if (error === undefined) p.over = this.kernel.hasThreads(p.slot) ? THREAD_OVER : exited(0)
+    else if (error === undefined) p.over = p.slot === p.home ? exited(0) : THREAD_OVER
     else p.over = this.fault(p, error)
   }
   private fault(p: Task, error: unknown): number {

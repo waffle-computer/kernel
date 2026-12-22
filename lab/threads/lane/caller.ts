@@ -7,6 +7,19 @@ import { moveRequest } from "./exec-move.ts"
 import { L, type LaneBuffers, Reply, ring, Special, Turn, WINDOW_START } from "./layout.ts"
 import { Kind, type Part, SHAPES } from "./shapes.ts"
 
+/** What code that a program brings along can do with the lane: put something into the window, and call. */
+export interface LaneCalls {
+  readonly window: Uint8Array
+  readonly view: DataView
+  /** Free bytes of the window. */
+  readonly left: number
+  /** Forget what is in the window. */
+  begin(): void
+  /** Room for so many bytes, or 0. */
+  room(bytes: number): number
+  /** An import by its full name. Pointers are places in the window, where results stay. */
+  call(name: string, ...args: readonly number[]): number
+}
 export interface CallerOptions {
   /** How long to look for the answer before going to sleep, in tries. */
   readonly spins?: number
@@ -19,6 +32,7 @@ const SUBSCRIPTION_BYTES = 48
 const EVENT_BYTES = 32
 const FDSTAT_BYTES = 24
 const REGULAR_FILE = 4
+const FDSTAT = "wasi_snapshot_preview1.fd_fdstat_get"
 const RANDOM_CHUNK = 65536
 /** Clocks with this number and the next one count CPU time. */
 const CPU_CLOCKS = 2
@@ -26,6 +40,8 @@ const WORDS_PER_ARGUMENT = 2
 const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?? (() => {})
 type Args = readonly (number | bigint)[]
 type Import = (...args: never[]) => number
+/** Adds the offset to the arguments of a read or write that has one. */
+type Place = (moved: number, done: number) => void
 
 interface Result {
   readonly ptr: number
@@ -33,12 +49,14 @@ interface Result {
   readonly bytes: number
 }
 
-export class Caller {
+export class Caller implements LaneCalls {
   private readonly words: Int32Array
   private readonly wide: BigInt64Array
   private readonly bell: Int32Array
-  private readonly window: Uint8Array
-  private readonly view: DataView
+  readonly window: Uint8Array
+  readonly view: DataView
+  /** The place of each import in the module's list. */
+  private readonly places = new Map<string, number>()
   /** The next free byte of the window. */
   private top = WINDOW_START
   private readonly results: Result[] = []
@@ -61,6 +79,7 @@ export class Caller {
     const all: Record<string, Record<string, Import>> = {}
     for (const [index, { module, name }] of wanted.entries()) {
       const key = `${module}.${name}`
+      this.places.set(key, index)
       const fail = module === "runtime_proc" ? (errno: number): number => -errno : (errno: number): number => errno
       const make = own[key]
       const parts = SHAPES.get(key)
@@ -119,11 +138,13 @@ export class Caller {
 
   // The window
 
-  private begin(): void {
+  begin(): void {
     this.top = WINDOW_START
     this.results.length = 0
   }
-  /** Room for so many bytes, or 0. */
+  get left(): number {
+    return this.window.length - this.top
+  }
   room(bytes: number): number {
     const at = this.top
     if (bytes > this.window.length - at) return 0
@@ -151,8 +172,12 @@ export class Caller {
   private finish(): void {
     for (const { ptr, at, bytes } of this.results) this.guest.bytes.set(this.window.subarray(at, at + bytes), ptr)
   }
+  call(name: string, ...args: readonly number[]): number {
+    for (const [i, value] of args.entries()) this.put(i, value)
+    return this.ask(this.places.get(name)!)
+  }
   /** Asks, and copies back what the kernel wrote. */
-  private call(index: number): number {
+  private pull(index: number): number {
     const result = this.ask(index)
     this.finish()
     return result
@@ -162,7 +187,7 @@ export class Caller {
 
   private shaped(index: number, parts: readonly Part[], fail: (errno: number) => number): Import {
     const arity = parts.length
-    if (arity === 0) return () => this.call(index)
+    if (arity === 0) return () => this.pull(index)
     return ((...args: Args) => {
       this.begin()
       for (let i = 0, from = 0; i < arity; i++) {
@@ -178,7 +203,7 @@ export class Caller {
         this.put(from - 1, at)
         if (kind !== Kind.Fixed) this.put(from++, length)
       }
-      return this.call(index)
+      return this.pull(index)
     }) as Import
   }
 
@@ -198,6 +223,8 @@ export class Caller {
       "wasi_snapshot_preview1.fd_read": (index) => this.reader(index, false),
       "wasi_snapshot_preview1.fd_pread": (index) => this.reader(index, true),
       "wasi_snapshot_preview1.fd_write": (index) => (fd: number, iovs: number, count: number, out: number) => this.write(index, fd, iovs >>> 0, count, out >>> 0),
+      "wasi_snapshot_preview1.fd_pwrite": (index) => (fd: number, iovs: number, count: number, offset: bigint, out: number) =>
+        this.write(index, fd, iovs >>> 0, count, out >>> 0, (moved, done) => this.offset(offset, moved, done)),
       "wasi_snapshot_preview1.poll_oneoff": (index) => (from: number, to: number, count: number, events: number) => this.poll(index, from >>> 0, to >>> 0, count, events >>> 0),
       "runtime_proc.exec": (index) => (ptr: number, length: number) => this.start(index, ptr >>> 0, length >>> 0),
       "runtime_proc.spawn": (index) => (ptr: number, length: number) => this.start(index, ptr >>> 0, length >>> 0),
@@ -223,7 +250,7 @@ export class Caller {
     this.put(1, output)
     this.put(2, count)
     this.put(3, found)
-    return this.call(index)
+    return this.pull(index)
   }
 
   /** The bytes that a list of buffers has room for, or -1 when the list or a buffer is not in memory. */
@@ -274,27 +301,23 @@ export class Caller {
     return this.window.length - WINDOW_START - 8 - IOVEC_BYTES
   }
   private isRegular(fd: number): boolean {
-    if (this.fdstat < 0) return false
     this.begin()
     const at = this.room(FDSTAT_BYTES)
-    this.put(0, fd)
-    this.put(1, at)
-    return this.ask(this.fdstat) === 0 && this.window[at] === REGULAR_FILE
+    return this.call(FDSTAT, fd, at) === 0 && this.window[at] === REGULAR_FILE
   }
-  /** The place of `fd_fdstat_get` in the module's list. */
-  fdstat = -1
 
+  private offset(offset: bigint, moved: number, done: number): void {
+    this.put(3, offset + BigInt(done))
+    this.put(4, moved)
+  }
   private reader(index: number, positioned: boolean): unknown {
     if (positioned)
       return (fd: number, iovs: number, count: number, offset: bigint, out: number) =>
-        this.read(index, fd, iovs >>> 0, count, out >>> 0, (moved, done) => {
-          this.put(3, offset + BigInt(done))
-          this.put(4, moved)
-        })
+        this.read(index, fd, iovs >>> 0, count, out >>> 0, (moved, done) => this.offset(offset, moved, done))
     return (fd: number, iovs: number, count: number, out: number) => this.read(index, fd, iovs >>> 0, count, out >>> 0)
   }
   /** A read that is larger than the window goes on only for a regular file, because another read may wait. */
-  private read(index: number, fd: number, iovs: number, count: number, out: number, place?: (moved: number, done: number) => void): number {
+  private read(index: number, fd: number, iovs: number, count: number, out: number, place?: Place): number {
     const total = this.total(iovs, count)
     if (total < 0) return EFAULT
     let done = 0
@@ -312,13 +335,14 @@ export class Caller {
     this.guest.view.setUint32(out, done, true)
     return 0
   }
-  private write(index: number, fd: number, iovs: number, count: number, out: number): number {
+  private write(index: number, fd: number, iovs: number, count: number, out: number, place?: Place): number {
     const total = this.total(iovs, count)
     if (total < 0) return EFAULT
     let done = 0
     do {
       const bytes = Math.min(total - done, this.largest)
       const at = this.piece(fd, bytes)
+      place?.(WINDOW_START, done)
       this.spread(iovs, done, bytes, at, false)
       const errno = this.ask(index)
       if (errno !== 0 && done === 0) return errno

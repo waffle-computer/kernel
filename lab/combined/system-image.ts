@@ -50,7 +50,8 @@ const DEVICES = { null: Device.NULL, zero: Device.ZERO, full: Device.FULL, rando
 
 /** Put the programs, the devices and the usual directories into the tree. What a saved volume has stays. */
 export function installImage(files: Files, image: SystemImage): void {
-  for (const dir of ["/bin", "/dev", "/usr/bin", "/tmp", "/home/user", "/work"]) files.makeDirs(dir)
+  for (const dir of ["/bin", "/dev", "/usr/bin"]) files.makeDirs(dir)
+  for (const dir of ["/tmp", "/home/user", "/work"]) files.giveDir(dir)
   for (const [name, rdev] of Object.entries(DEVICES)) files.device(`/dev/${name}`, rdev)
   for (const [index, { paths, size }] of image.entries.entries()) {
     for (const path of paths) {

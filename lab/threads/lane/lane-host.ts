@@ -13,7 +13,7 @@ import { makePlace, type Program } from "../../combined/program.ts"
 import type { SystemImage } from "../../combined/system-image.ts"
 import type { Task } from "../../combined/task.ts"
 import { Bell, L, type LaneBuffers, Reply, Special, Turn } from "./layout.ts"
-import { Kind, type Part, SHAPES } from "./shapes.ts"
+import { ALWAYS, Kind, type Part, SHAPES } from "./shapes.ts"
 
 /** Longest sleep without a break, and the one while a program is being compiled here. */
 const NAP_MS = 50
@@ -324,14 +324,15 @@ export class LaneHost extends Host {
     return found
   }
   private assign(runner: Runner, p: Task, program: Program): void {
-    const { seat, guest, imports } = makePlace(program, this.calls, this.five, this.placement)
+    const wanted = program.wanted.concat(ALWAYS)
+    const { seat, guest, imports } = makePlace({ wanted }, this.calls, this.five, this.placement)
     const { port, lane } = runner.setup
     p.next = undefined
     guest.bind({ buffer: lane.window } as unknown as WebAssembly.Memory)
     seat.proc = p
     seat.dispatch = () => this.dispatch(runner, p)
     runner.task = p
-    runner.served = program.wanted.map(({ module, name }) => {
+    runner.served = wanted.map(({ module, name }) => {
       const parts = SHAPES.get(`${module}.${name}`)
       return parts && { parts, call: (imports[module] as Record<string, unknown>)[name] as LaneImport }
     })

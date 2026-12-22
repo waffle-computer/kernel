@@ -74,22 +74,24 @@ export function threadImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     writeNs(guest.view, out >>> 0, cpu ? calls.cpuTime(seat.proc, which === Clock.PROCESS_CPU) : performance.timeOrigin + performance.now())
     return 0
   }
-  function pread(fd: number, iovs: number, count: number, offset: bigint, out: number): number {
-    let total = 0
-    for (let i = 0; i < count; i++) {
-      const at = (iovs >>> 0) + i * IOVEC_BYTES
-      if (!guest.holds(at, IOVEC_BYTES)) return EFAULT
-      const from = guest.view.getUint32(at, true)
-      const length = guest.view.getUint32(at + 4, true)
-      if (!guest.holds(from, length)) return EFAULT
-      const n = calls.readAt(seat.proc, fd, guest.bytes.subarray(from, from + length), Number(offset) + total)
-      if (n < 0) return -n
-      total += n
-      if (n < length) break
+  /** `fd_pread` and `fd_pwrite`: `move` moves some or all bytes of one buffer. */
+  const positioned = (move: (fd: number, bytes: Uint8Array, at: number) => number) =>
+    (fd: number, iovs: number, count: number, offset: bigint, out: number): number => {
+      let total = 0
+      for (let i = 0; i < count; i++) {
+        const at = (iovs >>> 0) + i * IOVEC_BYTES
+        if (!guest.holds(at, IOVEC_BYTES)) return EFAULT
+        const from = guest.view.getUint32(at, true)
+        const length = guest.view.getUint32(at + 4, true)
+        if (!guest.holds(from, length)) return EFAULT
+        const n = move(fd, guest.bytes.subarray(from, from + length), Number(offset) + total)
+        if (n < 0 && total === 0) return -n
+        total += Math.max(n, 0)
+        if (n < length) break
+      }
+      guest.view.setUint32(out >>> 0, total, true)
+      return 0
     }
-    guest.view.setUint32(out >>> 0, total, true)
-    return 0
-  }
   function setTimes(dir: number, flags: number, ptr: number, len: number, atime: bigint, mtime: bigint, which: number): number {
     const now = performance.timeOrigin + performance.now()
     const pick = (value: bigint, set: number, setNow: number): number | undefined => {
@@ -141,7 +143,8 @@ export function threadImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     "runtime_proc.thread_kill": () => placement.blocking(seat, signalling),
     "runtime_proc.setsid": plain(() => calls.setsid(seat.proc)),
     "wasi_snapshot_preview1.clock_time_get": plain(clock, "iIi"),
-    "wasi_snapshot_preview1.fd_pread": plain(pread, "iiiIi"),
+    "wasi_snapshot_preview1.fd_pread": plain(positioned((fd, bytes, at) => calls.readAt(seat.proc, fd, bytes, at)), "iiiIi"),
+    "wasi_snapshot_preview1.fd_pwrite": plain(positioned((fd, bytes, at) => calls.writeAt(seat.proc, fd, bytes, at)), "iiiIi"),
     "wasi_snapshot_preview1.path_filestat_set_times": plain(setTimes, "iiiiIIi"),
     "wasi_snapshot_preview1.fd_renumber": plain(renumber),
     "runtime_fs.path_statfs": plain(statfs),

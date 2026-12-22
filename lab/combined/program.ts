@@ -184,7 +184,7 @@ function forkPartsOf(module: WebAssembly.Module, source: Uint8Array<ArrayBuffer>
   } }
 }
 
-export function makePlace(program: Program, calls: CombinedCalls, five: (caller: Caller) => FiveCalls, placement: Placement<Task>): Place {
+export function makePlace(program: Pick<Program, "wanted">, calls: CombinedCalls, five: (caller: Caller) => FiveCalls, placement: Placement<Task>): Place {
   const seat: Seat<Task> = { proc: undefined as unknown as Task, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0 }
   const guest = new Guest()
   // The start function wakes the threads that wait for it. When the kernel calls it there are none, and no process yet.
@@ -227,7 +227,7 @@ export function makeForkable(image: Image): void {
   engine.doing(Doing.NewCompanion)
   const copies = new WebAssembly.Instance(companion, {
     env: { memory: image.memory },
-    runtime_proc: { __waffle_fatal: (image.place.imports.runtime_proc as Record<string, WebAssembly.ImportValue>).__waffle_fatal! },
+    runtime_proc: image.place.imports.runtime_proc!,
     [COMPANION.main_module]: own,
   }).exports
   engine.doing(Doing.Other)

@@ -4,7 +4,7 @@ import { ROOT_INO } from "../files/src/store.ts"
 import type { CombinedCalls } from "./calls.ts"
 import { block, environment } from "./host.ts"
 import { WaitFor } from "./kernel/kernel.ts"
-import { Access, FD_PREOPEN, F, FD_CLOEXEC, FILE_ACCESS, P, T } from "./kernel/layout.ts"
+import { Access, FD_PREOPEN, F, FD_CLOEXEC, FILE_ACCESS, P, T, USER } from "./kernel/layout.ts"
 import { Task } from "./task.ts"
 
 export type Sink = (bytes: Uint8Array) => void
@@ -72,6 +72,8 @@ export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
   if (slot < 0) throw new Error("no room for another process")
   const me = new Task(slot, kernel.proc(slot, P.Pid))
   me.outside = true
+  kernel.setProc(slot, P.Uid, USER)
+  kernel.setProc(slot, P.Gid, USER)
   try {
     const failed = calls.enter(slot, ROOT_INO, cwd)
     if (failed < 0) throw new Error(`${cwd}: ${failed}`)

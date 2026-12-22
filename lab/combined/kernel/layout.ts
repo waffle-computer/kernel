@@ -19,6 +19,8 @@ export const MAX_MEMORIES = 32
 /** Threads of one process beside its first. */
 export const MAX_THREADS = 32
 export const NONE = -1
+/** The user and the group that Waffle's libc gives every program. */
+export const USER = 1000
 
 /** Global words. */
 export enum G {

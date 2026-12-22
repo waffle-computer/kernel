@@ -1,11 +1,13 @@
 /// <reference lib="webworker" />
 /** A Worker for one program that runs JavaScript in its realm. It has a lane and nothing else of the kernel. */
+import type { GuestImport } from "../../abi/imports.ts"
 import { LEAVE } from "../../abi/trap.ts"
 import { Guest } from "../../abi/wire.ts"
-import { ADAPTERS } from "./adapters.ts"
+import { type Adapter, adapterOf } from "./adapters.ts"
 import { Caller, type CallerOptions } from "./caller.ts"
 import type { RunnerStart } from "./lane-host.ts"
 import type { LaneBuffers } from "./layout.ts"
+import { ALWAYS } from "./shapes.ts"
 
 const SIGSEGV = 11
 const FAULT = 1
@@ -20,24 +22,27 @@ interface Exports {
   readonly __waffle_signal_dispatch?: () => number
 }
 
-function run(caller: Caller, guest: Guest, { name, module, argv, environ }: RunnerStart): void {
+async function run(caller: Caller, guest: Guest, { name, module, argv, environ }: RunnerStart): Promise<void> {
   try {
-    const wanted = WebAssembly.Module.imports(module)
-    caller.fdstat = wanted.findIndex(({ name }) => name === "fd_fdstat_get")
-    const adapter = ADAPTERS[name]?.(guest)
-    const { exports } = new WebAssembly.Instance(module, { ...caller.imports(wanted, argv, environ), ...adapter?.imports })
-    const { memory, _start, __waffle_signal_dispatch } = exports as unknown as Exports
+    const adapter = (await adapterOf(name))?.(guest, caller)
+    const imports = joined(caller.imports((WebAssembly.Module.imports(module) as readonly GuestImport[]).concat(ALWAYS), argv, environ), adapter?.imports)
+    const instance = new WebAssembly.Instance(module, imports)
+    const { memory, _start, __waffle_signal_dispatch } = instance.exports as unknown as Exports
     guest.bind(memory)
-    caller.dispatch = __waffle_signal_dispatch
-    adapter?.start(exports)
+    caller.dispatch = adapter?.dispatch ?? __waffle_signal_dispatch
+    adapter?.start?.(instance.exports)
     _start()
-    caller.end(0, 0)
+    caller.end(0, (await adapter?.after?.(instance)) ?? 0)
   } catch (error) {
     if (error === LEAVE) return
     console.error(`${name}: ${String(error)}`)
     const overflow = error instanceof RangeError || (error as Error)?.name === "InternalError"
     leave(() => caller.end(overflow ? SIGSEGV : 0, FAULT))
   }
+}
+function joined(lane: WebAssembly.Imports, own: Adapter["imports"] = {}): WebAssembly.Imports {
+  for (const [module, imports] of Object.entries(own)) lane[module] = { ...lane[module], ...imports }
+  return lane
 }
 function leave(end: () => never): void {
   try {
@@ -49,5 +54,5 @@ function leave(end: () => never): void {
 onmessage = ({ data: { lane, port, spins } }: MessageEvent<RunnerInit>) => {
   const guest = new Guest()
   const caller = new Caller(lane, guest, { spins })
-  port.onmessage = ({ data }: MessageEvent<RunnerStart>) => run(caller, guest, data)
+  port.onmessage = ({ data }: MessageEvent<RunnerStart>) => void run(caller, guest, data)
 }

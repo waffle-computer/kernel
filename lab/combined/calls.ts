@@ -294,6 +294,21 @@ export class CombinedCalls implements Calls<Task> {
     files.waiter = -1
     return n
   }
+  /** Write at a place of its own. All of it, or as much as fits. */
+  writeAt(p: Task, fd: number, from: Uint8Array, at: number): number {
+    this.credit -= 1 + from.length / BYTES_PER_CALL
+    const { kernel, files } = this
+    const file = this.row(p, fd, Access.WRITE)
+    if (file < 0) return file
+    if ((kernel.fileWord(file, F.Kind) as FileKind) !== FileKind.Regular) return -ESPIPE
+    let done = 0
+    while (done < from.length) {
+      const n = files.writeAt(kernel.fileWord(file, F.Object), from.subarray(done), at + done)
+      if (n < 0) return done || n
+      done += n
+    }
+    return done
+  }
   seek(p: Task, fd: number, offset: number, whence: number): number {
     const { kernel, files } = this
     const file = kernel.file(p.home, fd)

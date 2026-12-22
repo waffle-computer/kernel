@@ -1,10 +1,18 @@
 /** What a program brings along to run JavaScript beside its Wasm module. Bun has such an adapter too, only larger. */
 import type { Guest } from "../../abi/wire.ts"
+import type { LaneCalls } from "./caller.ts"
 
 export interface Adapter {
+  /** They come before the lane's own. */
   readonly imports: Readonly<Record<string, Readonly<Record<string, WebAssembly.ImportValue>>>>
-  start(exports: WebAssembly.Exports): void
+  /** Runs the program's handlers for one signal that waits, in place of a dispatcher in its module. */
+  readonly dispatch?: () => number
+  /** Before `_start`. */
+  start?(exports: WebAssembly.Exports): void
+  /** After `_start` has returned. Answers the exit status, when the program is really over. */
+  after?(instance: WebAssembly.Instance): Promise<number>
 }
+export type MakeAdapter = (guest: Guest, lane: LaneCalls) => Adapter
 /** What the C part of `jsguest` offers to scripts. Paths are texts with a NUL. */
 interface Offered {
   readonly memory: WebAssembly.Memory
@@ -71,4 +79,13 @@ function scriptAdapter(guest: Guest): Adapter {
     start: (exports) => void (c = exports as unknown as Offered),
   }
 }
-export const ADAPTERS: Readonly<Record<string, (guest: Guest) => Adapter>> = { jsguest: scriptAdapter }
+const ADAPTERS: Readonly<Record<string, MakeAdapter>> = { jsguest: scriptAdapter }
+/** Adapters that are too large to load for others. Each module has one as its default export. */
+const FILES: Readonly<Record<string, string>> = { bun: "/bun-adapter.js" }
+
+export async function adapterOf(name: string): Promise<MakeAdapter | undefined> {
+  const file = FILES[name]
+  if (!file) return ADAPTERS[name]
+  const { default: make } = (await import(file)) as { default: MakeAdapter }
+  return make
+}

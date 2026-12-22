@@ -17,6 +17,8 @@ const HANG_MS = Number(process.env.HANG_MS ?? 60_000)
 /** Programs that never fork, so all of them can run behind a lane. */
 const PLAIN = ["cat", "clear", "cp", "echo", "env", "find", "grep", "head", "ls", "mkdir", "rm", "seq", "sha256sum", "sort", "wc", "which", "rg"]
 const OWN = ["jsguest", "costs"]
+/** Cases between two lines of output, which show how far it came when the page is lost. */
+const AT_ONCE = 10
 interface Checked { total: number; bad: unknown[]; diagnostics: string }
 
 const lab = await openLab(engine, { guests: OWN })
@@ -24,7 +26,10 @@ const boot = (lanes: readonly string[]): Promise<number> => lab.call("boot", { g
 const PARTS: Readonly<Record<string, () => Promise<string[]>>> = {
   async cases() {
     await boot(PLAIN)
-    return right(await lab.call<Checked>("check", CASES.concat(FILE_CASES, PROC_CASES, EXEC_CASES, VFORK_CASES)))
+    const all = CASES.concat(FILE_CASES, PROC_CASES, EXEC_CASES, VFORK_CASES)
+    const wrong: string[] = []
+    for (let from = 0; from < all.length; from += AT_ONCE) wrong.push(...right(await lab.call<Checked>("check", all.slice(from, from + AT_ONCE))))
+    return wrong
   },
   async scripts() {
     await boot(["jsguest"])
