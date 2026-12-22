@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import type { FakeOpfsDirectory } from "../../../tools/waffle-sim/origin/opfs.ts"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import { WorkerLifetimeType } from "../core/worker-exit-lock.js"
-import { DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
+import { DISKFS_OPFS_ROOT, WORKSPACE_CATALOG_DIR } from "../vfs/diskfs/opfs-layout.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
 import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
@@ -125,6 +125,63 @@ test.each([
   expectUntouched(storage)
   await lockReleased(storage, LOCK)
 })
+
+/** Call `at` before every call a start makes on the site's storage, and after each opened file. */
+function onEveryStorageCall(storage: FakeBrowserStorage, at: (call: string) => void): void {
+  storage.setGetDirectory(() => {
+    at("root")
+    return Promise.resolve(storage.opfs.handle())
+  })
+  storage.hooks.onGetDirectory = (path) => at(`directory ${path}`)
+  storage.hooks.onGetFile = (path) => at(`file ${path}`)
+  storage.hooks.onList = (path) => at(`list ${path}`)
+  storage.hooks.onOpenSyncAccessHandle = (path) => at(`open ${path}`)
+  storage.hooks.onSyncHandleOpened = (path) => at(`opened ${path}`)
+}
+
+/** Start a workspace and save, clearing the site's data at its storage call `step`. */
+async function startClearedAt(step: number, clear: (storage: FakeBrowserStorage) => void) {
+  const storage = withBrowserStorage()
+  let calls = 0
+  let clearedAt: string | undefined
+  onEveryStorageCall(storage, (call) => {
+    if (calls++ !== step) return
+    clearedAt = call
+    clear(storage)
+  })
+  const { fs, losses } = openFilesystem(kernelWorker(), "opfs")
+  const failure = await fs
+    .ready()
+    .then(() => fs.writeFile("/kept.txt", "kept"))
+    .then(() => fs.sync())
+    .then(ignore, (error: unknown) => error)
+  const wroteNewStorage = storage.opfs.hasDirectory(DISKFS_OPFS_ROOT)
+  await fs.dispose().catch(ignore)
+  return { clearedAt, failure, losses: reasons(losses), wroteNewStorage }
+}
+
+test.each([
+  ["Chromium", ({ opfs }: FakeBrowserStorage) => opfs.clearBucket()],
+  ["WebKit", ({ opfs }: FakeBrowserStorage) => opfs.clearAndSever()],
+])(
+  "a clear in %s at any storage call of a start never reaches the new storage",
+  async (_, clear) => {
+    // Before the first lookup the start knows no older storage, so it runs on the new one.
+    expect(await startClearedAt(0, clear)).toMatchObject({ clearedAt: "root", failure: undefined })
+    const seen: string[] = []
+    for (let step = 1; ; step++) {
+      const { clearedAt, failure, losses, wroteNewStorage } = await startClearedAt(step, clear)
+      if (!clearedAt) break
+      seen.push(clearedAt)
+      expect({ clearedAt, wroteNewStorage }).toEqual({ clearedAt, wroteNewStorage: false })
+      expect({ clearedAt, failed: failure instanceof Error }).toEqual({ clearedAt, failed: true })
+      // WebKit fails a catalog read through an old handle, before the start holds any lock.
+      if (clearedAt === `directory ${WORKSPACE_CATALOG_DIR}`) continue
+      expect({ clearedAt, losses }).toEqual({ clearedAt, losses: [OwnerLossReason.StorageLost] })
+    }
+    expect(seen).toContain(`opened ${DISKFS_OPFS_ROOT}/${WORKSPACE}/meta`)
+  },
+)
 
 test("a lock that outlives a clear of the files alone opens the workspace", async () => {
   const { stages, losses, failure } = await openedAcross(

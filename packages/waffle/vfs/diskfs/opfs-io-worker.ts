@@ -290,6 +290,13 @@ async function requireFilePresent(
   throw new OpfsStorageLostError(path, "the file vanished before it could be opened")
 }
 
+/** What an open of `path` that failed reports: its storage's loss, once the site has a root other than `root`. */
+async function rootLostInstead(root: StorageRoot, path: string, error: unknown): Promise<unknown> {
+  if (error instanceof OpfsStorageLostError || error instanceof OpfsRootCheckError) return error
+  if (await isCurrentOpfsRoot(root.opfs).catch(() => true)) return error
+  return new OpfsStorageLostError(path, "the site's data was cleared while it opened")
+}
+
 /** One `createSyncAccessHandle()` attempt: the handle, or the browser's error. */
 async function attemptSyncHandle(
   file: OpfsSyncFileHandle,
@@ -667,7 +674,7 @@ export class OpfsIoWorkerEngine {
   private async openVolume(
     req: Extract<OpfsIoRequest, { readonly kind: typeof OpfsIoKind.OPEN }>,
   ): Promise<readonly [ArrayBuffer, ArrayBuffer]> {
-    const { dirName, lockRoot, create, readOnly, maxHandles, handoffMs } = req
+    const { lockRoot, create, readOnly, maxHandles } = req
     const minHandles = readOnly ? META_ONLY_OPFS_HANDLES : MIN_RUNTIME_OPFS_HANDLES
     if (
       !Number.isInteger(maxHandles) ||
@@ -676,7 +683,7 @@ export class OpfsIoWorkerEngine {
     ) {
       throw new Error("OPFS maxHandles out of bounds")
     }
-    checkHandoffBudget(handoffMs)
+    checkHandoffBudget(req.handoffMs)
     if (req.openToken.byteLength !== OPEN_INTENT_BYTES) {
       throw new Error("OPFS open-intent token out of bounds")
     }
@@ -690,7 +697,20 @@ export class OpfsIoWorkerEngine {
       "OPFS storage is unavailable",
       lockRoot && admitOnly(lockRoot),
     )
-    const volumePath = `${root.disks}/${dirName}`
+    const volumePath = `${root.disks}/${req.dirName}`
+    try {
+      return await this.openVolumeIn(root, volumePath, req)
+    } catch (error) {
+      throw await rootLostInstead(root, volumePath, error)
+    }
+  }
+
+  private async openVolumeIn(
+    root: StorageRoot,
+    volumePath: string,
+    req: Extract<OpfsIoRequest, { readonly kind: typeof OpfsIoKind.OPEN }>,
+  ): Promise<readonly [ArrayBuffer, ArrayBuffer]> {
+    const { dirName, create, readOnly, maxHandles, handoffMs } = req
     const disksDir = await resolveForOpen(root.disks, root.openDisks(create))
     const dir = await resolveForOpen(
       volumePath,
