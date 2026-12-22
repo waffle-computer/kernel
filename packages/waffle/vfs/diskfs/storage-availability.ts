@@ -82,8 +82,23 @@ export class OpfsRootCheckError extends VfsError {}
  * a diagnosis of broken storage.
  */
 export async function isCurrentOpfsRoot(root: FileSystemDirectoryHandle): Promise<boolean> {
+  return comparedRoots(root, requireOpfsRoot())
+}
+
+/** Whether two roots are one, neither cleared nor replaced between them. Fails as above. */
+export function isSameOpfsRoot(
+  root: FileSystemDirectoryHandle,
+  other: FileSystemDirectoryHandle,
+): Promise<boolean> {
+  return comparedRoots(root, Promise.resolve(other))
+}
+
+async function comparedRoots(
+  root: FileSystemDirectoryHandle,
+  other: Promise<FileSystemDirectoryHandle>,
+): Promise<boolean> {
   try {
-    return await settled(root.isSameEntry(await requireOpfsRoot()))
+    return await settled(root.isSameEntry(await other))
   } catch (cause) {
     const code = isStorageUnavailableError(cause)
       ? VfsErrorCode.StorageUnavailable

@@ -10,11 +10,11 @@ import {
   configureRuntimeOpfsHandleBudget,
   runtimeOpfsIoHost,
 } from "../../vfs/diskfs/opfs-io-host.js"
-import { attachOpfsIoWorkerPort } from "../../vfs/diskfs/opfs-io-worker.js"
 import { Errno, VfsErrnoError } from "../../vfs/errno.js"
 import { VfsWorkerHostClient } from "../../vfs/worker/host-client.js"
 import { createBrowserWorkspacesApi } from "../../workspaces.js"
 import { installFakeBrowserStorage } from "./fake-browser-storage.js"
+import { attachTestOpfsPort } from "./opfs-worker.js"
 import { OpfsClient } from "../../../../tools/waffle-sim/origin/opfs-handles.ts"
 import { FakeOpfsDirectory } from "../../../../tools/waffle-sim/origin/opfs.ts"
 import { kernelWorkerClass, useKernelWorkerLocation } from "./runtime-kernel-worker.js"
@@ -24,8 +24,6 @@ useKernelWorkerLocation()
 /** Every I/O Worker below opens its files through this one client's root handle. */
 const ioFiles = new OpfsClient("opfs-io")
 const opfsRoot = new FakeOpfsDirectory().handle(ioFiles)
-/** The lock's root check and the catalog recheck ask for the root under the lock before `openVolume`. */
-const LOCKED_CALLS_BEFORE_OPEN = 2
 /** While set, `getDirectory()` records its caller's entry and hangs once `openVolume` starts. */
 let directoryHang: { readonly lock: string; callsWhileLocked: number; entered: boolean } | undefined
 Object.defineProperty(globalThis, "navigator", {
@@ -35,8 +33,9 @@ Object.defineProperty(globalThis, "navigator", {
     storage: {
       getDirectory: async () => {
         if (!directoryHang || !locks.held(directoryHang.lock)) return opfsRoot
+        // Skip the locked catalog recheck (1st locked call); hang inside the OPFS I/O worker OPEN.
         directoryHang.callsWhileLocked++
-        if (directoryHang.callsWhileLocked <= LOCKED_CALLS_BEFORE_OPEN) return opfsRoot
+        if (directoryHang.callsWhileLocked < 2) return opfsRoot
         directoryHang.entered = true
         return new Promise<never>(() => {})
       },
@@ -76,7 +75,7 @@ class PageWorker {
     readonly trims?: MessagePort
   }): void {
     if (message.type !== "attach-port" || !message.port) return
-    attachOpfsIoWorkerPort(message.port, message.trims)
+    attachTestOpfsPort(message.port, message.trims)
   }
   terminate(): void {
     this.terminateCalls++

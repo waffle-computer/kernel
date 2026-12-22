@@ -217,16 +217,34 @@ has to close its files before a new page writes anything.
   not show them.
 - A start launched before the clear may still wait for the workspace lock. If the clear split the locks,
   it gets the old lock when the old leader goes, while a new page holds the new one. That lock would
-  keep nobody out, although the start would open the new files. So a kernel Worker asks for the site's
-  OPFS root before its first Web Lock, and compares it with the present one once it holds the workspace
-  lock. If the site has another root by then, the kernel opens nothing, lets the lock go and reports
-  `storage-lost`, before its page leads. The next start in that queue does the same. This needs no
-  message, so it holds too when the old leader found the loss before it ever said `intact`, closed
-  without a word, or runs another version. Where the clear kept the locks, the roots compare equal and
-  the start goes on.
+  keep nobody out, although the start would open the new files. So every kernel Worker asks for the
+  site's OPFS root before its first Web Lock, whether it mounts a disk or not, since one can be mounted
+  later. Until that root is found, each mount asks again. Once found it is never replaced, and the
+  Worker opens a workspace in no other root:
+  - Holding the workspace lock, the kernel reads the workspace catalog through the present root and
+    compares that root first. If it is another one, the kernel opens nothing, lets the lock go and
+    reports `storage-lost`, before its page leads. The next start in that queue does the same.
+  - `OPEN` carries the noted root to the I/O Worker, which compares it with the root it is about to use.
+    Every handle the volume ever holds is found through that one root, so a clear can fall before or
+    after the comparison, but not between the root that was compared and the root that is used. A clear
+    before it ends the start with `storage-lost`. The page leads for a moment then, since it leads from
+    the grant of the workspace lock, and ends like any leader whose storage is gone. A clear after it
+    leaves the volume with handles from before the clear, which the storage checks find. A volume that
+    comes back from a park sends the same root again.
+
+  This needs no message, so it holds too when the old leader found the loss before it ever said
+  `intact`, closed without a word, or runs another version. Two results are weaker or stricter than
+  the rule needs. If the lookup before the first lock failed, a clear between that lock and the first
+  lookup that works goes unnoticed. The new files are then opened under the old locks. `meta` still has
+  one writer, so nobody writes beside another owner, but a new page can wait for `meta` until its start
+  fails. And WebKit keeps the locks when the site's data is cleared, but gives the site another root if
+  it had any files. The kernel cannot tell that from a split, so there too such a start ends with
+  a request to reload, although it could have led. Firefox and a Chromium clear of the files alone keep
+  both, and the start goes on.
 - A parked leader holds no handles, so a new page leads after the quiet second, and the old page's
-  return leaves the new files alone. Its reattach would wait for files the new leader keeps open, so
-  a page shown while parked sends `probe` with an id, and a leader's `here` names the probe it
+  return leaves the new files alone. Its reattach finds the other root and ends the page. If the page
+  never learned its root, the reattach would wait for files the new leader keeps open, so a page shown
+  while parked also sends `probe` with an id, and a leader's `here` names the probe it
   answers. If the leader's lock does not show once its answer is there, the page asks again with a
   new id, and if that is answered too and the lock still does not show, the parked page's presence
   ends. One answer is not enough: the leader may have closed, parked or been
@@ -322,6 +340,10 @@ leader first serves, publishes or hears `ready`, or when a follower first attach
 - **End a queued start by what its page hears.** A leader that closes says nothing, a frozen page hears
   too late, and a leader of another version is not understood. Programs that lock a file others may
   replace have the same problem, and compare the file they locked with the one at that path now.
+- **Open the volume through the noted root itself**, without a comparison. After a Chromium clear, a
+  lookup through the old root can delete the new files.
+- **Compare in the kernel once the volume is open.** That is as safe, but the new files are opened
+  first, and if a new page holds `meta` the old start waits its whole handoff time before it ends.
 - **Number the checks, so that a new page can tell an old `intact`.** It spares the needless reload
   above, but changes the messages. While old and new versions are open together, neither would
   understand the other's `intact` and `lost`, and an old page could go on.

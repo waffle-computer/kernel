@@ -2,10 +2,10 @@ import {
   holdWorkerExitLock,
   reportWorkerLifetime,
   WorkerLifetimeType,
+  type HoldWorkerLifetime,
 } from "../../core/worker-exit-lock.js"
 import {
   KERNEL_EXITED,
-  type HoldKernelLifetime,
   type KernelExitLockMessage,
   type KernelWorkerNotification,
   type KernelWorkerRequest,
@@ -25,17 +25,19 @@ import {
  * an earlier one never acts on the earlier lock. A page without Web Locks never sends
  * `holdExitLock`, and nothing waits.
  *
- * `noteStorage` runs for a kernel that will mount a disk, before the Worker's first lock request.
- * Noted later, the storage could be newer than the locks, and hide a clear from the kernel.
+ * The Worker requests no lock until `noteStorage` settles, whatever the kernel mounts: a disk may be
+ * mounted later. Noted after the lock, the storage could be the newer one, and hide a clear.
  */
 export function admitAfterExitLock(
   page: { postMessage(message: unknown): void },
   serve: (request: KernelWorkerRequest) => void,
-  noteStorage: () => void,
+  noteStorage: () => Promise<void>,
 ): (event: MessageEvent) => void {
   const send = (message: KernelWorkerNotification) => page.postMessage(message)
   let waiting: KernelWorkerRequest[] | undefined
   const releases = new Map<string, () => void>()
+  /** Exit locks the page asked for that wait for the storage to be noted. */
+  const noting = new Set<string>()
 
   const admit = () => {
     const queued = waiting ?? []
@@ -43,8 +45,12 @@ export function admitAfterExitLock(
     for (const request of queued) serve(request)
   }
 
-  const hold = (name: string) => {
-    waiting = []
+  const hold = async (name: string) => {
+    waiting ??= []
+    noting.add(name)
+    await noteStorage()
+    // The page released the lock meanwhile, and waits for no answer.
+    if (!noting.delete(name)) return admit()
     const release = holdWorkerExitLock(
       name,
       (held) => {
@@ -61,18 +67,18 @@ export function admitAfterExitLock(
   }
 
   return (event: MessageEvent) => {
-    const message = event.data as KernelWorkerRequest | KernelExitLockMessage | HoldKernelLifetime
+    const message = event.data as KernelWorkerRequest | KernelExitLockMessage | HoldWorkerLifetime
     if (message.type === WorkerLifetimeType.HOLD) {
-      if (message.mountsDisk) noteStorage()
       // The reply is plain strings posted to this worker's own scope, which cannot throw.
-      void reportWorkerLifetime(message, send)
+      void noteStorage().then(() => reportWorkerLifetime(message, send))
       return
     }
     if (message.type === "holdExitLock") {
-      hold(message.name)
+      void hold(message.name)
       return
     }
     if (message.type === "releaseExitLock") {
+      if (noting.delete(message.name)) return
       releases.get(message.name)?.()
       releases.delete(message.name)
       return

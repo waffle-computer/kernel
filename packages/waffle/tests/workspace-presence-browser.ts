@@ -17,6 +17,7 @@ import {
 } from "../workspaces.js"
 import { RESERVE_BYTES } from "../vfs/diskfs/commit/space-reserve.js"
 import { DISKFS_OPFS_RESERVE, findStorageRoot } from "../vfs/diskfs/opfs-layout.js"
+import { OpfsMessage } from "../vfs/diskfs/opfs-messages.js"
 import { nobodyRuns } from "../vfs/ownership/leader-liveness.js"
 import { StorageParkPolicy } from "../vfs/ownership/page-lifecycle.js"
 import { PagePresence, pagePresenceHost } from "../vfs/ownership/presence.js"
@@ -64,6 +65,9 @@ export interface PresencePageApi {
   joinUnaware(name: string): void
   /** Park this page's runtime whenever the page is hidden, whatever the engine does by itself. */
   parkWhenHidden(): void
+  /** Keep the next runtime's I/O Worker from opening any file until `letFilesOpen()`. */
+  holdFiles(): void
+  letFilesOpen(): void
   /** Hide or show the page as a tab switch does, which a headless browser never reports. */
   show(visible: boolean): void
   /**
@@ -122,6 +126,8 @@ let joined = ""
 /** Whether `joined` names a persistent root instead of a catalog workspace. */
 let named = false
 let park: StorageParkPolicy | undefined
+/** While set, a runtime's I/O Worker gets its port, and with it `OPEN`, once this settles. */
+let filesHeld: PromiseWithResolvers<void> | undefined
 let presence: WorkspacePresence | undefined
 const started: SharedFilesystem[] = []
 let changes = 0
@@ -191,6 +197,18 @@ function readMirror(remote: RemoteTerminal | undefined): void {
   })()
 }
 
+/** An I/O Worker whose port arrives late, as when the page or the Worker is slow to run. */
+class LateIoWorker extends Worker {
+  constructor(private readonly held: Promise<void>) {
+    super("/browser/opfs-io-worker.ts", { type: "module", name: "waffle-opfs-io" })
+  }
+
+  override postMessage(message: { readonly type?: string }, transfer: Transferable[] = []): void {
+    if (message.type !== OpfsMessage.ATTACH) return super.postMessage(message, transfer)
+    void this.held.then(() => super.postMessage(message, transfer))
+  }
+}
+
 async function start({ signal, onStartupStage }: PresenceStartup): Promise<SharedFilesystem> {
   const root: Pick<SharedFilesystemOptions, "mounts" | "storage" | "name"> = named
     ? { storage: "opfs", name: joined }
@@ -199,6 +217,7 @@ async function start({ signal, onStartupStage }: PresenceStartup): Promise<Share
     {
       ...root,
       worker: "/fs-worker.js",
+      ...(filesHeld ? { opfsIo: () => new LateIoWorker(filesHeld!.promise) } : {}),
       workspaceOwnership: { onBusy: "wait", signal, park },
     },
     onStartupStage,
@@ -283,6 +302,14 @@ const pageApi: PresencePageApi = {
 
   parkWhenHidden() {
     park = StorageParkPolicy.Hidden
+  },
+
+  holdFiles() {
+    filesHeld = Promise.withResolvers()
+  },
+
+  letFilesOpen() {
+    filesHeld?.resolve()
   },
 
   show(visible) {

@@ -264,7 +264,7 @@ export class VfsKernelWorkerHost {
    * volume's storage was lost, which the page also hears as a loss, and not when its I/O Worker was.
    */
   private startupLoss: { readonly error: Error; readonly reason?: OwnerLossReason } | undefined
-  /** Noted before the Worker's first Web Lock if the page says a disk will mount, else by the mount. */
+  /** Noted before the Worker's first Web Lock. A mount asks again if that lookup failed. */
   readonly lockRoot = new LockRoot()
   /** Join every admitted host request and every admitted guest lane request. */
   private readonly joinAdmitted: () => Promise<void>
@@ -1309,7 +1309,6 @@ export class VfsKernelWorkerHost {
     const parsed = await this.engine.prepareMount(spec.at, createMountPoint)
     const openSignal = this.lifetime.signal
     const report = this.startupStageReport()
-    this.lockRoot.note()
     const { target, unlockDisk } = await this.lockDisk(
       workspace,
       spec,
@@ -1407,6 +1406,7 @@ export class VfsKernelWorkerHost {
       spec,
       openSignal,
       unlockDisk,
+      lockRoot: this.lockRoot,
       onHandoffWait,
     })
   }
@@ -1653,7 +1653,7 @@ export function installVfsKernelWorker(
         .handleRequest(req, (handled) => postPageReply(post, req, handled))
         .catch(reportPageReplyFailure)
     },
-    () => host.lockRoot.note(),
+    () => host.lockRoot.beforeLocks(),
   )
   return host
 }

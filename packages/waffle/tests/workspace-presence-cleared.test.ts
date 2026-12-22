@@ -618,6 +618,49 @@ for (const [how, go] of Object.entries(GOES)) {
   })
 }
 
+/**
+ * An old page that got the workspace lock and leads, but has not opened a file yet, and then a
+ * clear that split the locks. `open` lets it go on.
+ */
+async function clearedBeforeFiles() {
+  const origin = world()
+  const old = origin.open("old", { park: StorageParkPolicy.Hidden })
+  await leads(old)
+  const page = origin.open("page")
+  await follows(page, old)
+  const files = Promise.withResolvers<void>()
+  page.beforeFiles = files.promise
+  old.close()
+  await until(() => page.role === PresenceRole.Leader, "the page leads")
+  origin.clearSiteData()
+  return { origin, page, open: files.resolve }
+}
+
+test("a clear before an old leader opens its files ends it beside the new leader", async () => {
+  const { origin, page, open } = await clearedBeforeFiles()
+  const next = origin.open("next")
+  await until(
+    () => next.role !== PresenceRole.Joining || starts(next) > 0 || next.probes > 0,
+    "the new page asks",
+  )
+  open()
+  await outdated(page)
+  await leads(next)
+  expect(leaders(origin)).toEqual([next])
+  expect(origin.wiped()).toEqual([])
+  expect(page.runtimes.every((runtime) => runtime.disposed)).toBe(true)
+})
+
+test("a clear before an old leader opens its files leaves the storage to a later page", async () => {
+  const { origin, page, open } = await clearedBeforeFiles()
+  open()
+  await outdated(page)
+  const next = origin.open("next")
+  await leads(next)
+  expect(starts(next)).toBe(1)
+  expect(leaders(origin)).toEqual([next])
+})
+
 test("every old start in the queue ends, one after the other", async () => {
   const origin = world()
   const old = origin.open("old")
@@ -903,8 +946,8 @@ test("a leader parked before the clear comes back to a new leader, and ends", as
 
 test("a leader parked before the clear asks again once a new leader announces itself", async () => {
   const origin = world()
+  // Its volume has not answered yet that the files are other ones.
   const { parked: old } = await parkedPage(origin)
-  old.beforeReattach = undefined
   origin.clearSiteData()
   const leading = Promise.withResolvers<void>()
   const next = origin.open("next", {

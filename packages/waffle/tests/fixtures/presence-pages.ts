@@ -140,6 +140,8 @@ export class TestPage implements ChannelPeer {
   failOpen: Error | undefined
   /** Work a start does before its runtime asks for storage, as booting its kernel Worker is. */
   beforeStorage: Promise<void> | undefined
+  /** A runtime that has the workspace lock opens its files only once this settles. */
+  beforeFiles: Promise<void> | undefined
   /** Work the app's start still does after the runtime is ready. */
   afterReady: Promise<void> | undefined
   /** A parked runtime's reattach waits until this settles. */
@@ -344,9 +346,12 @@ export class FakeRuntime implements LeaderRuntime {
     }
     if (abort.aborted) throw abort.reason
     this.assertLockCurrent()
+    onStartupStage(RuntimeStartupStage.LockAcquired)
+    await this.page.beforeFiles
+    if (abort.aborted) throw abort.reason
+    this.assertLockCurrent()
     this.files = new ClientFiles(this.page.world)
     this.files.hold()
-    onStartupStage(RuntimeStartupStage.LockAcquired)
     const failure = this.page.failOpen
     this.page.failOpen = undefined
     if (failure) throw failure
@@ -354,7 +359,10 @@ export class FakeRuntime implements LeaderRuntime {
     onStartupStage(RuntimeStartupStage.Ready)
   }
 
-  /** A kernel refuses a lock from before a clear that split the locks. */
+  /**
+   * A kernel refuses a lock from before a clear that split the locks: once when it gets the lock,
+   * before its page leads, and once more in the I/O Worker that opens the files.
+   */
   private assertLockCurrent(): void {
     if (this.locks === this.page.world.locks) return
     const message = "The site's data was cleared before the workspace could open"
@@ -405,16 +413,13 @@ export class FakeRuntime implements LeaderRuntime {
     await this.page.beforeReattach
     if (this.release || this.disposed) return
     const { world } = this.page
+    // After a clear that split the locks, its I/O Worker refuses the new files at once.
     const cleared = this.locks !== world.locks
     if (!cleared && (await this.lock({ ifAvailable: true }))) {
       this.files.hold()
       return
     }
-    // After a clear it finds no volume, or waits for the one a newer page holds open there.
-    const gone = cleared && world.storageHolder() === undefined
-    while (cleared && world.storageHolder() !== undefined && !this.disposed) await Bun.sleep(5)
-    if (this.disposed) throw new Error("The runtime was disposed while it waited for its volume")
-    const reason = gone ? OwnerLossReason.StorageLost : OwnerLossReason.Superseded
+    const reason = cleared ? OwnerLossReason.StorageLost : OwnerLossReason.Superseded
     this.leave({ reason, message: "The storage is not the one this page left" })
     throw new Error(reason)
   }

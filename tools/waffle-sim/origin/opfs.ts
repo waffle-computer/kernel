@@ -44,6 +44,19 @@ function isSameEntry(handle: object, other: unknown): boolean {
   return handlePaths.get(other) === handlePaths.get(handle)
 }
 
+/** Each root handle that was cloned into a message, by the number its clone carries. */
+const cloned: FakeOpfsDirectory[] = []
+
+/**
+ * The handle `clone` was made from, as the browser's structured clone of a handle is. A clone made
+ * by this realm's message ports has only the handle's own data, so its receiver asks here.
+ */
+export function receivedHandle(clone: unknown): FakeOpfsDirectory {
+  const handle = cloned[(clone as { readonly cloneId?: number }).cloneId ?? -1]
+  if (!handle) throw new Error("Not a clone of a fake directory handle")
+  return handle
+}
+
 /** What WebKit raises for every call through a handle from before site data was cleared. */
 function severedError(): DOMException {
   return new DOMException(
@@ -154,7 +167,9 @@ export class FakeOpfsDirectory {
   /** `client`'s own handle on this directory. It inherits all else, a method a test replaced too. */
   private view(client: OpfsClient | undefined): FakeOpfsDirectory {
     const view = Object.create(this.node) as FakeOpfsDirectory
-    view.client = client
+    Object.defineProperty(view, "client", { value: client, writable: true })
+    // Only a structured clone reads it, and copies nothing else that matters.
+    Object.defineProperty(view, "cloneId", { enumerable: true, get: () => cloned.push(view) - 1 })
     handlePaths.set(view, this.prefix)
     return view
   }

@@ -22,11 +22,7 @@ import { OwnerLossReason, VfsError } from "../vfs/runtime-error.js"
 import { VfsErrorCode } from "../vfs/shared/error-code.js"
 import { removeOpfsVolumeDirectory } from "../vfs/public/browser-workspace-disk.js"
 import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
-import { RuntimeStartupStage } from "../vfs/shared/startup-stage.js"
-import { BLOCK_SIZE, DriverKind } from "../vfs/types.js"
-import { installVfsKernelWorker } from "../vfs/worker/kernel-worker.js"
-import { KernelRequestType, type HoldKernelLifetime } from "../vfs/worker/protocol.js"
-import { WorkerLifetimeType } from "../core/worker-exit-lock.js"
+import { BLOCK_SIZE } from "../vfs/types.js"
 import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
 import {
   breakOrigin,
@@ -56,8 +52,6 @@ const BROKEN_ORIGIN = "the state had changed since it was read from disk"
 function invalidState(): DOMException {
   return new DOMException(BROKEN_ORIGIN, "InvalidStateError")
 }
-
-const ignore = (): void => {}
 
 const open = (name: string) => openOpfsVolume(cleanup, name)
 
@@ -598,92 +592,6 @@ test("a storage check ends a volume at once while a clear that waits for it bloc
   send(3, { kind: OpfsIoKind.CHECK })
   expect(await answered(3)).toMatchObject(LOST)
   expect(answers.has(2)).toBe(false)
-})
-
-/** Start a volume behind another owner's lock, change the site's data, then free that lock. */
-async function openedAcross(change: (storage: FakeBrowserStorage) => void) {
-  const storage = withBrowserStorage()
-  const name = "queued"
-  const lock = workspaceLockName(name)
-  const holder = Promise.withResolvers<void>()
-  void storage.locks.request(lock, {}, () => holder.promise)
-  const stages: RuntimeStartupStage[] = []
-  const waiting = Promise.withResolvers<void>()
-  const { fs, losses } = openOpfsVolume(cleanup, name, { onBusy: "wait" }, (stage) => {
-    stages.push(stage)
-    if (stage === RuntimeStartupStage.LockWaiting) waiting.resolve()
-  })
-  const ready = fs.ready().then(ignore, (error: unknown) => error)
-  await waiting.promise
-  change(storage)
-  storage.openedSyncHandles.length = 0
-  holder.resolve()
-  return { storage, lock, stages, losses, failure: await ready }
-}
-
-test("a lock from before a clear that split the site opens no file", async () => {
-  const { storage, lock, stages, losses, failure } = await openedAcross(({ opfs }) =>
-    opfs.clearBucket(),
-  )
-  expect(failure).toBeInstanceOf(VfsOwnerLostError)
-  expect(losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.StorageLost])
-  expect(stages).not.toContain(RuntimeStartupStage.LockAcquired)
-  expect(storage.openedSyncHandles).toEqual([])
-  await lockReleased(storage, lock)
-})
-
-/** A kernel Worker whose page asked it to hold its lifetime locks and has not sent `init`. */
-function heldKernel(mountsDisk: boolean) {
-  const posts: unknown[] = []
-  const answered = Promise.withResolvers<void>()
-  const scope: Parameters<typeof installVfsKernelWorker>[0] = {
-    onmessage: null,
-    postMessage(message) {
-      posts.push(message)
-      if ((message as { id?: number }).id === 1) answered.resolve()
-    },
-  }
-  const kernel = installVfsKernelWorker(scope)
-  cleanup.push(() => kernel.dispose())
-  const send = (data: unknown) => scope.onmessage?.(new MessageEvent("message", { data }))
-  const arm = { exit: "kernel-exit", anchors: [] }
-  send({ type: WorkerLifetimeType.HOLD, arm, mountsDisk } satisfies HoldKernelLifetime)
-  return { posts, answered: answered.promise, send }
-}
-
-test("a clear between a kernel's lifetime locks and its init is found", async () => {
-  const { opfs, locks, openedSyncHandles } = withBrowserStorage()
-  const { posts, answered, send } = heldKernel(true)
-  opfs.clearBucket()
-  const mounts = [{ type: DriverKind.DISKFS, at: "/", workspace: "early", backend: "opfs" }]
-  send({ type: KernelRequestType.INIT, id: 1, config: { mounts } })
-  await answered
-  expect(posts).toContainEqual(
-    expect.objectContaining({ type: "owner-lost", reason: OwnerLossReason.StorageLost }),
-  )
-  expect(posts).toContainEqual(expect.objectContaining({ id: 1, ok: false }))
-  expect(openedSyncHandles).toEqual([])
-  expect(locks.held(workspaceLockName("early"))).toBe(false)
-})
-
-test("a kernel without a disk never asks for the site's storage", () => {
-  const storage = withBrowserStorage()
-  let lookups = 0
-  storage.setGetDirectory(() => {
-    lookups += 1
-    return Promise.resolve(storage.opfs.handle())
-  })
-  heldKernel(false)
-  expect(lookups).toBe(0)
-  heldKernel(true)
-  expect(lookups).toBe(1)
-})
-
-test("a lock that outlives a clear of the files alone opens the workspace", async () => {
-  const { stages, losses, failure } = await openedAcross(({ opfs }) => opfs.clearFiles())
-  expect(failure).toBeUndefined()
-  expect(losses).toEqual([])
-  expect(stages).toContain(RuntimeStartupStage.StorageReady)
 })
 
 test("opening a volume in an origin a stale handle broke is STORAGE_RESTART_REQUIRED at the disks root", async () => {

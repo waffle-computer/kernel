@@ -25,6 +25,7 @@ import { checkDisks } from "../vfs/worker/mounted-disks.js"
 import { KernelRequestType, type KernelWorkerRequest } from "../vfs/worker/protocol.js"
 import { Errno } from "../vfs/errno.js"
 import { catalogMountHarness, diskMount, rejection } from "./fixtures/catalog-mount-harness.js"
+import { holdFile } from "./fixtures/cleared-origin.js"
 import type { FakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import { TestOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
@@ -345,6 +346,24 @@ test("a park that finds the storage cleared loses it", async () => {
   await failed(fs)
   expect(losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.StorageLost])
   expect(storage.opfs.originBroken).toBe(false)
+})
+
+test("a page whose site was cleared while it was parked never waits for the new files", async () => {
+  const storage = withBrowserStorage()
+  const { fs, page, losses } = open(storage, "park-replaced")
+  await fs.ready()
+  page.emit(PageSignal.Hidden)
+  await parked(fs)
+  const [dir] = await volumeDirectories(storage)
+  storage.opfs.clearBucket()
+  const disks = await storage.opfs.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: true })
+  await holdFile(cleanup, await disks.getDirectoryHandle(dir!, { create: true }), DISKFS_OPFS_META)
+  storage.openedSyncHandles.length = 0
+
+  page.emit(PageSignal.Visible)
+  await failed(fs)
+  expect(losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.StorageLost])
+  expect(storage.openedSyncHandles).toEqual([])
 })
 
 test("a removed workspace directory is storage-lost and nothing is created again", async () => {

@@ -1,5 +1,6 @@
 import type { ExtentDisk } from "../diskfs/disk.js"
-import type { LockRoot } from "../diskfs/lock-root.js"
+import { admitOnly, type LockRoot } from "../diskfs/lock-root.js"
+import type { RootAdmission } from "../diskfs/opfs-layout.js"
 import { pageOpfsControl, type OpfsExtentDisk } from "../diskfs/opfs-disk.js"
 import { abortError, raceAbort } from "../diskfs/opfs-probe.js"
 import { CatalogRowState, readCatalogEntry } from "../diskfs/workspace-catalog.js"
@@ -58,8 +59,9 @@ interface CheckedDiskTarget extends DiskTarget {
 async function diskTarget(
   workspace: string,
   spec: KernelWorkerMountConfig,
+  admit?: RootAdmission,
 ): Promise<CheckedDiskTarget> {
-  const entry = await readCatalogEntry(workspace)
+  const entry = await readCatalogEntry(workspace, admit)
   const row = entry?.row
   if (row?.state === CatalogRowState.DELETING || row?.state === CatalogRowState.DELETED) {
     throw new VfsErrnoError(Errno.ENOENT, `Workspace ${workspace} was removed`)
@@ -95,8 +97,8 @@ async function diskTarget(
  * recheck or failed publication recovery releases the lock. `onLockWait` runs once if the mount
  * has to wait for another owner to release the lock.
  *
- * With `lockRoot`, a lock from before a clear of the site's data is refused. A volume that takes its
- * lock again needs none: it compares its own storage.
+ * The reads under the lock also refuse one from before a clear of the site's data, by the root in
+ * `lockRoot`. Without it, as for a volume that takes its lock again, only the volume's `OPEN` does.
  */
 export async function lockEligibleDisk(
   workspace: string,
@@ -108,10 +110,15 @@ export async function lockEligibleDisk(
   lockRoot?: LockRoot,
 ): Promise<{ readonly target: DiskTarget; readonly unlockDisk: (() => void) | undefined }> {
   await raceAbort(diskTarget(workspace, spec), cancelled, "Diskfs open cancelled")
+  const noted = lockRoot && (await raceAbort(lockRoot.noted(), cancelled, "Diskfs open cancelled"))
+  const admit = noted && admitOnly(noted)
   const unlockDisk = await lockWorkspaceDisk(workspace, config, cancelled, onLockWait)
   try {
-    if (lockRoot) await raceAbort(lockRoot.assertCurrent(), cancelled, "Diskfs open cancelled")
-    let target = await raceAbort(diskTarget(workspace, spec), cancelled, "Diskfs open cancelled")
+    let target = await raceAbort(
+      diskTarget(workspace, spec, admit),
+      cancelled,
+      "Diskfs open cancelled",
+    )
     const needsDurableProof = (target.inCatalog && !spec.readOnly) || target.incompletePublication
     if (needsDurableProof) {
       if (!completePublication) {
@@ -121,7 +128,11 @@ export async function lockEligibleDisk(
         )
       }
       await raceAbort(completePublication(workspace), cancelled, "Diskfs open cancelled")
-      target = await raceAbort(diskTarget(workspace, spec), cancelled, "Diskfs open cancelled")
+      target = await raceAbort(
+        diskTarget(workspace, spec, admit),
+        cancelled,
+        "Diskfs open cancelled",
+      )
       if (target.incompletePublication) {
         throw new VfsErrnoError(Errno.EIO, `Workspace ${workspace} publication remained incomplete`)
       }
@@ -242,6 +253,8 @@ export interface OpfsVolumeOpen {
   readonly spec: KernelWorkerMountConfig
   readonly openSignal: AbortSignal
   readonly unlockDisk: (() => void) | undefined
+  /** What the kernel noted before its first Web Lock: the volume opens in no other root. */
+  readonly lockRoot: LockRoot
   readonly onHandoffWait: ((detail: StorageErrorDetail) => void) | undefined
 }
 
@@ -253,7 +266,7 @@ export async function openOpfsVolume(
   host: OpfsVolumeHost,
   request: OpfsVolumeOpen,
 ): Promise<OpenedDisk> {
-  const { workspace, create, spec, openSignal, unlockDisk, onHandoffWait } = request
+  const { workspace, create, spec, openSignal, unlockDisk, lockRoot, onHandoffWait } = request
   if (openSignal.aborted) throw abortError(openSignal, "OPFS open cancelled")
   const io = await host.page.volume(spec.opfs, openSignal)
   if (io.ownerRuntimeId !== host.ownerRuntimeId) {
@@ -313,10 +326,12 @@ export async function openOpfsVolume(
     if (signal.aborted) throw abortError(signal, "OPFS open cancelled")
     const { OpfsExtentDisk } = await import("../diskfs/opfs-disk.js")
     if (signal.aborted) throw abortError(signal, "OPFS open cancelled")
+    const noted = await raceAbort(lockRoot.noted(), signal, "OPFS open cancelled")
     disk = await OpfsExtentDisk.open({
       port: io.opfsPort,
       maxHandles: io.maxHandles,
       dirName: workspace,
+      lockRoot: noted,
       incarnation: 1,
       create,
       ...(spec.readOnly !== undefined ? { readOnly: spec.readOnly } : {}),

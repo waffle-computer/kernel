@@ -9,7 +9,7 @@ import type { PipeRing } from "../../core/filesystem.js"
 import type { PipeDirection } from "../../core/slot-kind.js"
 import type { PipeReservation, PipeSharedHandle } from "../../proc/pipes.js"
 import type { ExecSelection, ExecSnapshot } from "../kernel/exec-successor.js"
-import type { HoldWorkerLifetime, WorkerLifetimeReply } from "../../core/worker-exit-lock.js"
+import type { WorkerLifetimeReply } from "../../core/worker-exit-lock.js"
 import type { LastRefDrop } from "../kernel/ofd.js"
 import type {
   ContextKey,
@@ -266,12 +266,6 @@ export type ViewPortReply =
 
 export interface ViewPortRevoke {
   readonly kind: typeof ViewPortMessageKind.Revoke
-}
-
-/** The page asks its kernel Worker to hold its lifetime locks, before `init`. */
-export interface HoldKernelLifetime extends HoldWorkerLifetime {
-  /** The kernel will mount a disk, so it notes the site's OPFS root before its first Web Lock. */
-  readonly mountsDisk: boolean
 }
 
 /**
