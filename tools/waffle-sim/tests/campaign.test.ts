@@ -1,0 +1,80 @@
+import { afterAll, expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { runCampaign, type CampaignOptions } from "../campaign.ts"
+import type { Suite } from "../suite.ts"
+import { JobKind } from "../shard.ts"
+import { parseTrace } from "../trace.ts"
+import { runInWorker } from "../worker-process.ts"
+import { tally } from "./suites/tally.ts"
+
+const MAIN = join(import.meta.dir, "suites", "main.ts")
+const SPLIT_ADD = "split-add"
+const out = await mkdtemp(join(tmpdir(), "waffle-sim-"))
+afterAll(() => rm(out, { recursive: true, force: true }))
+
+function campaign(options: Partial<CampaignOptions> = {}) {
+  const seeds = Array.from({ length: 20 }, (_, seed) => BigInt(seed))
+  const defaults = { main: MAIN, suite: tally as Suite, seeds, jobs: 1, out, requireCoverage: true }
+  return runCampaign({ ...defaults, ...options })
+}
+
+test("three fresh processes and any number of shares give the same bytes", async () => {
+  const [once, again, shared] = await Promise.all([campaign(), campaign(), campaign({ jobs: 3 })])
+  expect(once.problems).toEqual([])
+  expect(again.runs).toEqual(once.runs)
+  expect(shared.runs).toEqual(once.runs)
+  expect(new Set([once.hash, again.hash, shared.hash]).size).toBe(1)
+})
+
+test("a seed's trace does not depend on the seeds before it", async () => {
+  const [alone, last] = await Promise.all([
+    campaign({ seeds: [19n], requireCoverage: false }),
+    campaign({ seeds: [3n, 7n, 19n] }),
+  ])
+  expect(last.runs.at(-1)).toEqual(alone.runs[0]!)
+})
+
+test("a planted defect is found by name and shrunk to its smallest case", async () => {
+  const report = await campaign({ mutant: SPLIT_ADD, jobs: 2 })
+  expect(report.problems).toEqual([])
+  expect(report.failures.map(({ violation }) => violation.property)).toEqual(["tally.sum"])
+  const [failure] = report.failures
+  const smallest = parseTrace(await Bun.file(failure!.minimized).text())
+  expect(smallest.subject.input).toEqual({ amounts: [1, 0] })
+  expect(smallest.picks.filter(([, , choice]) => choice > 0)).toEqual([])
+})
+
+test("a trace with a changed line does not replay in a fresh process", async () => {
+  const report = await campaign({ mutant: SPLIT_ADD, seeds: [1n], requireCoverage: false })
+  const { minimized } = report.failures[0]!
+  const changed = join(out, "changed.jsonl")
+  await Bun.write(changed, (await Bun.file(minimized).text()).replace('"at":0', '"at":1'))
+  const [same, other] = await Promise.all(
+    [minimized, changed].map((path) => runInWorker(MAIN, { kind: JobKind.REPLAY, path })),
+  )
+  expect(same!.problem).toBeUndefined()
+  expect(other!.problem).toStartWith("ReplayDivergence: Line 2 was")
+})
+
+test("a campaign fails when nothing catches the mutant", async () => {
+  const report = await campaign({ mutant: SPLIT_ADD, seeds: [0n] })
+  expect(report.problems).toEqual(["tally.sum did not catch the mutant"])
+})
+
+test("a campaign fails for a check that never ran and a state it never reached", async () => {
+  const always = tally.always.concat("tally.unchecked")
+  const sometimes = tally.sometimes.concat("tally.unreached")
+  const report = await campaign({ suite: { ...tally, always, sometimes } as Suite, jobs: 2 })
+  expect(report.problems).toEqual([
+    "tally.unchecked was never checked",
+    "tally.unreached was never reached",
+  ])
+})
+
+test("a campaign fails when a share does not finish", async () => {
+  const report = await campaign({ mutant: "endless-add", seeds: [1n], stallMs: 1_500 })
+  expect(report.problems[0]).toContain("so the process was stopped")
+  expect(report.failures).toEqual([])
+})

@@ -92,6 +92,11 @@ export class World implements ActorWorld {
     return this.queue.now
   }
 
+  /** How many events have run. */
+  get eventCount(): number {
+    return this.events
+  }
+
   /** Start `program` as the next incarnation of `id`. Calls made meanwhile wait for it. */
   spawn<Exports>(id: string, program: Program<Exports>): Actor<Exports> {
     const actor = this.createActor<Exports>(id)
