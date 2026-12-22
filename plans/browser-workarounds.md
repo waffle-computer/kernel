@@ -331,12 +331,10 @@ without awaiting them. Restore awaits only after the isolated and loaded link ru
 
 ## A joined abort signal keeps its page
 
-- **Site.** `registerSession` in
-  [display eligibility](../packages/waffle/browser/display/eligibility.ts) ends a graphics session
-  with its own controller, which listens to the display, instead of `AbortSignal.any`. A running
-  command listens to that signal for as long as it runs.
-- **Evidence.** Reproduced on Linux with Playwright 1.65.2, WebKit 2388 (27.2), and with WebKit
-  2413. WebKit keeps a signal from `AbortSignal.any` alive while it has an abort listener and a
+- **Site.** A graphics session ends with its display or when it is revoked. `registerSession` in
+  [display eligibility](../packages/waffle/browser/display/eligibility.ts) keeps those two signals
+  apart instead of joining them, and a running command listens to both for as long as it runs.
+- **Evidence.** Reproduced on Linux with Playwright 1.65.2, WebKit 2388 (27.2), and with WebKit 2413. WebKit keeps a signal from `AbortSignal.any` alive while it has an abort listener and a
   source that still exists, also after its page is gone. The listener reaches the page, the page
   reaches the source, and neither is ever freed. A page with no Waffle code keeps every reload that
   way: one 20 MB array, one joined signal and one listener grow by 20 MB each time, and a plain
@@ -345,8 +343,8 @@ without awaiting them. Restore awaits only after the isolated and loaded link ru
   Safari scope is unknown.
 - **Rule.** Page code can join signals for a short operation that removes its listener at the end.
   A listener that waits for as long as the page lives belongs on an ordinary signal.
-- **Cost.** One listener on the display per graphics session, removed when the session is revoked.
-- **Removal check.** Restore `AbortSignal.any` in a console build and reload it 12 times in one tab
+- **Cost.** Two listeners per running command instead of one, removed when it ends.
+- **Removal check.** Join the two signals again in a console build and reload it 12 times in one tab
   of a supported WebKit. A heap snapshot after a collection must show no window of an earlier page.
   Bun has the same rule, so `graphics-session-release.test.ts` must pass as well.
 
