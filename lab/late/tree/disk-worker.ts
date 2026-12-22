@@ -13,7 +13,8 @@ async function copy(url: string, name: string): Promise<number> {
   const root = await navigator.storage.getDirectory()
   const entry = await root.getFileHandle(name, { create: true })
   const handle = (await (entry as unknown as { createSyncAccessHandle(): Promise<Handle> }).createSyncAccessHandle())
-  const reader = (await fetch(url)).body!.getReader()
+  const response = await fetch(url)
+  const reader = response.body!.getReader()
   const chunk = new Uint8Array(CHUNK)
   let filled = 0
   let at = 0
@@ -36,13 +37,17 @@ async function copy(url: string, name: string): Promise<number> {
     }
   }
   if (filled > 0) put()
+  if (at !== Number(response.headers.get("content-length"))) throw new Error(`${at} bytes of ${response.headers.get("content-length")} came`)
   handle.truncate(at)
   handle.flush()
   handle.close()
   return at
 }
 
-addEventListener("message", ({ data }: MessageEvent<Partial<Copy>>) => {
+// Before the listener of the disk Worker itself, which would take this for a volume to open.
+addEventListener("message", (event: MessageEvent<Partial<Copy>>) => {
+  const { data } = event
   if (!data.copy) return
+  event.stopImmediatePropagation()
   copy(data.copy, data.name!).then((copied) => postMessage({ copied }), (error: unknown) => postMessage({ failed: String(error) }))
-})
+}, { capture: true })

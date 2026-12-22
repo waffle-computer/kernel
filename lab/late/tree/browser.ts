@@ -33,10 +33,10 @@ async function contents(): Promise<void> {
 }
 try {
   const started = performance.now()
-  await lab.call("copy", "/volume", VOLUME)
+  const bytes = await lab.call<number>("copy", "/volume", VOLUME)
   const copied = performance.now()
   await lab.call("boot", options)
-  console.log(engine, lab.version, `copied in ${(copied - started).toFixed(0)} ms, open in ${(performance.now() - copied).toFixed(0)} ms`)
+  console.log(engine, lab.version, `${bytes} bytes copied in ${(copied - started).toFixed(0)} ms, open in ${(performance.now() - copied).toFixed(0)} ms`)
   for (const step of STEPS.filter(({ name }) => wanted.length === 0 || wanted.includes(name))) {
     const before = await figures()
     const { name, ms, wrong, second } = await runStep(shell, plan, step, !isAlone)
