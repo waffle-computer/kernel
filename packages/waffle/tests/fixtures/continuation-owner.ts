@@ -1,9 +1,10 @@
 import type { KernelLaneStep } from "../../proc/owner/kernel-lane.js"
 import { expect } from "bun:test"
 import { InterruptProfile } from "../../core/interrupt-profile.js"
+import type { ActiveDataRange } from "../../memory/active-data.js"
 import { recordContinuationImage } from "../../interrupt/companion-store.js"
 import { ContinuationAbi } from "../../interrupt/continuation-abi.js"
-import { MapPolicy, MapProfile } from "../../interrupt/rewind-map.js"
+import { MapPolicy, MapProfile, type RewindMap } from "../../interrupt/rewind-map.js"
 import {
   COPY_CONTROL_BYTES,
   PARK_LANE_BYTES,
@@ -310,7 +311,11 @@ export async function continuationOwner(
 }
 
 /** Register minimal empty ABI 2 continuation metadata for synthetic RestoreLauncher unit tests. */
-export function recordEmptyContinuationImage(module: WebAssembly.Module, sha256: string): void {
+export function recordEmptyContinuationImage(
+  module: WebAssembly.Module,
+  sha256: string,
+  activeData?: ActiveDataRange,
+): void {
   const emptyAccessor = {
     getFidx: undefined,
     getHiFidx: undefined,
@@ -318,7 +323,7 @@ export function recordEmptyContinuationImage(module: WebAssembly.Module, sha256:
     setFidx: undefined,
     setGlobals: [],
   }
-  recordContinuationImage(module, sha256, InterruptProfile.Ordinary, new Uint8Array(0), {
+  const rewindMap: RewindMap = {
     abiRevision: ContinuationAbi.abi_revision,
     profile: MapProfile.Ordinary,
     policy: MapPolicy.Countdown,
@@ -354,7 +359,9 @@ export function recordEmptyContinuationImage(module: WebAssembly.Module, sha256:
     tagCount: 0,
     layouts: [],
     closures: [],
-  })
+  }
+  const profile = InterruptProfile.Ordinary
+  recordContinuationImage(module, sha256, profile, new Uint8Array(0), rewindMap, activeData)
 }
 
 /** Seed a minimal valid ABI 2 arena header + empty globals image trailer into `buffer`. */

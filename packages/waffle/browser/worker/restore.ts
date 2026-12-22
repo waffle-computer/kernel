@@ -2,6 +2,7 @@ import { describeFailures } from "../../core/control/error-causes.js"
 import { EAGAIN, ENOMEM, SUCCESS } from "../../core/control/errno.js"
 import { GuestFault, guestOutcome } from "../../core/control/guest-exit.js"
 import { awaitStartPermit, ParkLaneWord, PermitState } from "../../core/control/park-lane.js"
+import type { ActiveDataRange } from "../../memory/active-data.js"
 import { PAGE_BYTES } from "../../memory/wasm-pages.js"
 import {
   ArrayBufferConstructor,
@@ -15,6 +16,7 @@ import {
   isFailedAllocation,
   isInstance,
   isUint32Array,
+  mathMax,
   mathMin,
   numberIsSafeInteger,
   rethrowStackExhaustion,
@@ -90,23 +92,34 @@ function validateCapturedMemory(captured: CapturedMemory, initialBytes: number):
   throw new ContinuationFailure(ForkError.Protocol)
 }
 
+/** Omitted bytes are zero in the parent, and in the child unless instantiation wrote them. */
+function clearOmitted(
+  target: Uint8Array,
+  start: number,
+  end: number,
+  written: ActiveDataRange,
+): void {
+  const from = mathMax(start, written.start)
+  const to = mathMin(end, written.end)
+  if (from < to) typedArrayFill(target, 0, from, to)
+}
+
 function installSparse(
   target: Uint8Array,
   captured: SparseCapturedMemory,
-  initialBytes: number,
+  written: ActiveDataRange,
 ): void {
   const { data, indices, pageBytes } = captured
   const count = typedArrayLength(indices)
   let cursor = 0
   for (let i = 0; i < count; i++) {
     const offset = indices[i]! * pageBytes
-    const clearEnd = mathMin(offset, initialBytes)
-    if (cursor < clearEnd) typedArrayFill(target, 0, cursor, clearEnd)
+    clearOmitted(target, cursor, offset, written)
     const chunk = new Uint8ArrayConstructor(data, i * pageBytes, pageBytes)
     typedArraySet(target, chunk, offset)
     cursor = offset + pageBytes
   }
-  if (cursor < initialBytes) typedArrayFill(target, 0, cursor, initialBytes)
+  clearOmitted(target, cursor, captured.totalBytes, written)
 }
 
 function install(memory: WebAssembly.Memory, source: RestoreSource, poison: Poison): void {
@@ -125,7 +138,8 @@ function install(memory: WebAssembly.Memory, source: RestoreSource, poison: Pois
   }
   const target = wasmMemoryBytes(memory)
   if (captured.kind === CapturedMemoryKind.SPARSE) {
-    installSparse(target, captured, initialBytes)
+    // Pages past the initial size came from memory.grow, which only adds zeros.
+    installSparse(target, captured, source.activeData ?? { start: 0, end: initialBytes })
     // The bootstrap request lives for the whole command. Only the installed bytes remain.
     captured.data = new ArrayBufferConstructor(0)
     captured.indices = new Uint32ArrayConstructor(0)

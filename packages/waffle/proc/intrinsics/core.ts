@@ -153,7 +153,6 @@ export const atomicsWait: Wait = (view, index, expected, timeout, interrupted) =
 }
 
 export const BigInt64ArrayConstructor = BigInt64Array
-export const BigUint64ArrayConstructor = BigUint64Array
 export const BigIntConstructor = BigInt
 export const bigIntAsIntN = BigInt.asIntN
 export const bigIntAsUintN = BigInt.asUintN
