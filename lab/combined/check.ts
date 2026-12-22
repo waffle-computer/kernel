@@ -57,7 +57,7 @@ export async function bootWith(rows: readonly ProgramRow[], fileOf: (id: string)
     spread: Spread.NONE,
     trace,
     askTurn: (turn) => void setImmediate(turn),
-    compile: (id, source, checked) => compile(id, source, { admitter, away }, checked),
+    compile: (id, source, checked, signal) => compile(id, source, { admitter, away }, checked, signal),
     companion: async (source, module, file) => WebAssembly.compile(forkInside(module) ?? (isPacked(source) ? await readFile(`${PROGRAMS}/${forkFile(packedOf(module).id, file)}`) : companionOf(source, (from) => synthesize(from).bytes))),
     diagnostic: (text) => process.stderr.write(text),
     ...more,

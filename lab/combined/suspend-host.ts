@@ -325,18 +325,16 @@ export class SuspendHost extends Host {
   protected await(p: Task, program: Program, bytes: () => Uint8Array): number {
     const source = bytes()
     // A promise comes back only after a turn of the event loop, which takes longer than a small program does. Those from files wait for the tool that checks them.
-    if (program.id !== NONE && source.length <= AT_ONCE_BYTES && !program.loading) {
+    if (program.id !== NONE && source.length <= AT_ONCE_BYTES && !program.work) {
       this.loadNow(program, source)
       return 0
     }
-    program.waiting.push(p.slot)
     this.load(program, source)
-    return this.kernel.blockUntil(p.slot)
+    return this.waitFor(p, program)
   }
   protected awaitCompanion(p: Task, program: Program): number {
-    program.waiting.push(p.slot)
     this.loadCompanion(program)
-    return this.kernel.blockUntil(p.slot)
+    return this.waitFor(p, program)
   }
 
   // Programs

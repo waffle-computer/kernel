@@ -95,12 +95,15 @@ export interface HostOptions {
   readonly mostPages?: number
   /** Ask for a call after a turn of the event loop. Bun handles many port messages in one turn, so it needs another way. */
   readonly askTurn?: (turn: () => void) => void
-  /** Make a program ready to run. `checked` adds what the comparison of kept instances needs. */
-  readonly compile: (id: number, source: Uint8Array<ArrayBuffer>, checked: boolean | undefined) => Promise<Compiled>
+  /**
+   * Make a program ready to run. `checked` adds what the comparison of kept instances needs. The signal comes when nobody
+   * waits for it any more. A `CompileError` says that the program is wrong, and any other error that it could not be done now.
+   */
+  readonly compile: (id: number, source: Uint8Array<ArrayBuffer>, checked: boolean | undefined, signal: AbortSignal) => Promise<Compiled>
   /** Makes programs from files ready in a Worker that cannot wait for it. */
   readonly admit?: Admit
   /** Get the module that its forked processes go on in. Asked for when it first forks, and again for the second `file`. */
-  readonly companion: (source: Uint8Array<ArrayBuffer>, module: WebAssembly.Module, file: number) => Promise<WebAssembly.Module>
+  readonly companion: (source: Uint8Array<ArrayBuffer>, module: WebAssembly.Module, file: number, signal: AbortSignal) => Promise<WebAssembly.Module>
   /** False: don't look at the stack before a fork, so that a missing copy is found after it. For tests. */
   readonly foresees?: boolean
 }
@@ -261,31 +264,73 @@ export abstract class Host implements Lifecycle {
     await this.preload(name)
     return this.programOf(this.image.entries.findIndex((entry) => entry.name === name))
   }
-  /** Compile without waiting for it. The program's `waiting` processes are woken when it is done. */
-  protected load(program: Program, bytes: Uint8Array): void {
-    if (program.loading) return
-    program.loading = true
-    const source = bytes.slice()
-    this.options.compile(program.id, source, this.options.checked).then((compiled) => this.compiled(program, compiled)).catch((error: unknown) => {
-      this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
-      program.failed = true
-      this.wakeWaiting(program)
-    })
+  /** `p` goes on when what is under way for `program` is done. */
+  protected waitFor(p: Task, program: Program): number {
+    program.waiting.push(p.slot)
+    p.awaited = program
+    return this.kernel.blockUntil(p.slot)
   }
-  protected compiled(program: Program, compiled: Compiled): void {
+  /** It has ended. When nobody else waits for the program, what is under way for it may never come to an end, so the next one begins anew. */
+  private waitNoMore({ slot, awaited }: Task): void {
+    if (!awaited?.work || !awaited.waiting.includes(slot)) return
+    awaited.waiting = awaited.waiting.filter((other) => other !== slot)
+    if (awaited.waiting.length > 0) return
+    awaited.work.abort()
+    awaited.work = undefined
+  }
+  /** Does something for a program without waiting for it, one thing at a time, and wakes its `waiting` processes afterwards. */
+  private async workOn<Made>(program: Program, make: (signal: AbortSignal) => Promise<Made>, use: (made: Made) => void, fail: (error: unknown) => void): Promise<void> {
+    if (program.work) return
+    const work = new AbortController()
+    program.work = work
+    try {
+      const made = await make(work.signal)
+      if (program.work === work) use(made)
+    } catch (error) {
+      if (program.work === work) fail(error)
+    }
+    if (program.work !== work) return
+    program.work = undefined
+    this.wakeWaiting(program)
+  }
+  /** Compile without waiting for it. */
+  protected load(program: Program, bytes: Uint8Array): void {
+    const source = bytes.slice()
+    void this.workOn(
+      program,
+      (signal) => this.options.compile(program.id, source, this.options.checked, signal),
+      (compiled) => this.compiled(program, compiled),
+      (error) => this.refuse(program, error),
+    ).then(() => this.prepareFork(program))
+  }
+  /** Not when the program is wrong but when there was no memory or no Worker for it, it may work the next time. */
+  private refuse(program: Program, error: unknown): void {
+    this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
+    program.failure = error instanceof WebAssembly.CompileError ? ENOEXEC : ENOMEM
+  }
+  /** Tells why a program cannot run. */
+  private failureOf(program: Program): number {
+    const { failure } = program
+    if (failure !== ENOEXEC) program.failure = 0
+    return failure
+  }
+  private compiled(program: Program, compiled: Compiled): void {
     if (program.module) return
     this.ready(program, compiled)
     if (program.id !== NONE) this.options.share?.(compiled)
-    if (forkInside(compiled.module)) this.loadCompanion(program)
   }
   /** Compile while this Worker waits for it. */
   protected loadNow(program: Program, bytes: Uint8Array): void {
     try {
       this.compiled(program, compileNow(program.id, bytes.slice(), this.options.admit, this.options.checked))
+      this.prepareFork(program)
     } catch (error) {
-      this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
-      program.failed = true
+      this.refuse(program, error)
     }
+  }
+  /** What its forks need is there already when it is small. */
+  private prepareFork(program: Program): void {
+    if (program.module && program.companions.length === 0 && forkInside(program.module)) this.loadCompanion(program)
   }
   /** Compile a program of the system image before anybody asks for it. */
   preload(name: string): Promise<void> {
@@ -294,7 +339,7 @@ export abstract class Host implements Lifecycle {
     if (program.module) return Promise.resolve()
     this.load(program, this.image.bytesOf(id))
     return new Promise((resolve) => {
-      const look = (): void => void (program.module || program.failed ? resolve() : setTimeout(look, 1))
+      const look = (): void => void (program.module || !program.work ? resolve() : setTimeout(look, 1))
       look()
     })
   }
@@ -514,6 +559,7 @@ export abstract class Host implements Lifecycle {
   /** The process is over and its instance is free. Now its parent may learn it, and start the next one. */
   protected finish(p: Task): void {
     if (p.preparing) this.giveUp(p, p.preparing)
+    if (p.awaited) this.waitNoMore(p)
     this.tasks.delete(p.slot)
     this.kernel.setLoad(this.tasks.size)
     this.kernel.end(p.slot, p.over!)
@@ -610,15 +656,13 @@ export abstract class Host implements Lifecycle {
   /** `BLOCK` while the program's companion is made, for a host whose programs can suspend. */
   protected abstract awaitCompanion(p: Task, program: Program): number
   protected loadCompanion(program: Program): void {
-    if (program.makingCompanion) return
-    program.makingCompanion = true
     const file = program.companions.length
-    this.options.companion(this.sourceOf(program), program.module!, file).then(
+    void this.workOn(
+      program,
+      (signal) => this.options.companion(this.sourceOf(program), program.module!, file, signal),
       (companion) => this.madeCompanion(program, companion, file),
-    ).catch((error: unknown) => this.noCompanion(program, error)).finally(() => {
-      program.makingCompanion = false
-      this.wakeWaiting(program)
-    })
+      (error) => this.noCompanion(program, error),
+    )
   }
   /** Only programs of the system image can fork. */
   protected sourceOf({ id }: Program): Uint8Array<ArrayBuffer> {
@@ -787,13 +831,13 @@ export abstract class Host implements Lifecycle {
     if (!isWasm(head)) return this.script(p, head, request, scripts, name)
     let program = this.find()
     if (!program.module && !this.startsElsewhere(program)) {
-      if (program.failed) return -ENOEXEC
+      if (program.failure) return -this.failureOf(program)
       const whole = image ?? this.contents(p, request.executable, stat.size)
       if (typeof whole === "number") return whole
       program = this.known(program, whole)
       const waits = program.module ? 0 : this.await(this.calls.caller ?? p, program, () => whole)
       if (waits !== 0) return waits
-      if (program.failed) return -ENOEXEC
+      if (program.failure) return -this.failureOf(program)
     }
     this.counters.execs++
     p.argv = request.argv
@@ -1094,7 +1138,7 @@ export abstract class Host implements Lifecycle {
       return names ? this.loaded(p, names[0]!, scripts + 1) : 0
     }
     const program = this.find()
-    if (program.module || program.failed) return 0
+    if (program.module || program.failure) return 0
     const whole = known === NONE ? this.contents(p, path, stat.size) : head
     if (typeof whole === "number") return whole === BLOCK ? BLOCK : 0
     const same = this.known(program, whole)
@@ -1114,8 +1158,8 @@ export abstract class Host implements Lifecycle {
   }
 }
 
-/** Nobody waits for it to be compiled. */
-const isSettled = ({ module, failed, same }: Program): boolean => module !== undefined || failed || same !== undefined
+/** Nothing is under way for it. */
+const isSettled = ({ work }: Program): boolean => work === undefined
 
 /** What a process has in its Worker beside its memory: its alarm, how its thread began, its limits, and before them how many bytes that is. */
 export function packState({ alarm, alarmEvery, entry, limits }: Task): Uint8Array {

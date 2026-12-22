@@ -200,8 +200,8 @@ export class LaneHost extends Host {
    * the ring that announces it, and only a turn of the event loop lets it in.
    */
   private get isLoading(): boolean {
-    if (this.starting.some(({ next }) => !next!.module && !next!.failed)) return true
-    return this.waiting.size > 0 && Array.from(this.programs.values()).some(({ loading, module, failed }) => loading && !module && !failed)
+    if (this.starting.some(({ next }) => !next!.module && !next!.failure)) return true
+    return this.waiting.size > 0 && Array.from(this.programs.values()).some(({ work }) => work !== undefined)
   }
   private sleep(rings: number): void {
     const { bell, kernel } = this
@@ -412,14 +412,12 @@ export class LaneHost extends Host {
     this.keepSpare()
   }
   protected await(p: Task, program: Program, bytes: () => Uint8Array): number {
-    program.waiting.push(p.slot)
     this.load(program, bytes())
-    return this.kernel.blockUntil(p.slot)
+    return this.waitFor(p, program)
   }
   protected awaitCompanion(p: Task, program: Program): number {
-    program.waiting.push(p.slot)
     this.loadCompanion(program)
-    return this.kernel.blockUntil(p.slot)
+    return this.waitFor(p, program)
   }
   /** No program runs in this Worker. */
   protected goesAway(): boolean {

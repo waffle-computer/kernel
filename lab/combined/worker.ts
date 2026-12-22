@@ -61,7 +61,7 @@ async function start(setup: WorkerSetup): Promise<boolean> {
   ;({ kernel, files } = joined)
   const all: HostOptions = {
     ...options,
-    compile: (id, source, checked) => compile(id, source, admission, checked),
+    compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
     companion,
     ...(wait === Wait.PARK && { admit: await admission.admitter() }),
     share: (compiled) => post({ compiled }),

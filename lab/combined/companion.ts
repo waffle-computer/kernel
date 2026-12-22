@@ -17,9 +17,9 @@ export const synthesized = (): Promise<Synthesize> => (synthesizer ??= loadSynth
   throw error
 }))
 /** It comes with a program that the build has prepared, and is made here for any other one. */
-export async function companion(source: Uint8Array<ArrayBuffer>, module: WebAssembly.Module, file: number): Promise<WebAssembly.Module> {
+export async function companion(source: Uint8Array<ArrayBuffer>, module: WebAssembly.Module, file: number, signal: AbortSignal): Promise<WebAssembly.Module> {
   const inside = forkInside(module)
   if (inside) return WebAssembly.compile(inside)
-  if (isPacked(source)) return WebAssembly.compileStreaming(fetch(`/programs/${forkFile(packedOf(module).id, file)}`, { signal: AbortSignal.timeout(FETCH_MS) }))
+  if (isPacked(source)) return WebAssembly.compileStreaming(fetch(`/programs/${forkFile(packedOf(module).id, file)}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(FETCH_MS)]) }))
   return WebAssembly.compile(companionOf(source, await synthesized()))
 }
