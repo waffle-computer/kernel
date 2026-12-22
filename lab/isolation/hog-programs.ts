@@ -1,4 +1,5 @@
 /** Programs that keep a Worker or the kernel's lock busy, each in one way. */
+import { MOST_LOCALS } from "../combined/long-code.ts"
 import { I32, Misc, Op, VOID } from "../combined/wasm-code.ts"
 import { build, call, constant, DROP, type Func, I64, type Import, type Shape, wide } from "./module.ts"
 
@@ -64,7 +65,7 @@ export const HOG_PROGRAMS: Readonly<Record<string, HogProgram>> = {
   nothing: { script: "sleep 1000; :" },
   "a loop": { program: forever([]) },
   "a loop of 100,000 divisions": { program: divisions(100_000) },
-  "calls with 50,000 locals": { program: build({ functions: [{ code: [Op.LOOP, VOID].concat(call(1), Op.BR, 0, Op.END), export: "_start" }, { locals: Array.from({ length: 49_000 }, () => I64), code: [] }] }) },
+  "calls with 10,000 locals": { program: build({ functions: [{ code: [Op.LOOP, VOID].concat(call(1), Op.BR, 0, Op.END), export: "_start" }, { locals: Array.from({ length: MOST_LOCALS }, () => I64), code: [] }] }) },
   "fills of 4 KiB": { program: fill(4096) },
   "fills of 1 MiB": { program: fill(MIB) },
   "fills of 1 GiB": { program: fill(1024 * MIB) },

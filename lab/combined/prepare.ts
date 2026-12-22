@@ -16,7 +16,7 @@
  *
  * What one instruction can move is limited, see `long-work.ts`.
  */
-import { BYTES_PER_INSTRUCTION, LongWays, MANY_LOCALS, MOST } from "./long-code.ts"
+import { BYTES_PER_INSTRUCTION, LongWays, MANY_LOCALS, MOST, MOST_LOCALS } from "./long-code.ts"
 import { COUNTED, ENTRY_SHIFT, INSTEAD, MOST_ENTRIES, MOST_UNCOUNTED, type Places, STEP, Work, workBodies } from "./long-work.ts"
 import {
   Atomic, body, Cursor, fail, FUNCREF, get, HEADER_BYTES, I32, i32, Kind, Misc, name, NOT_CONSTANT, Op, type Part, Section, sections, Simd,
@@ -303,6 +303,7 @@ function rewriteCode({ source }: Module, part: Part, { replace, work, strict = f
       locals += cursor.u32()
       skipType(cursor)
     }
+    if (strict && locals > MOST_LOCALS) fail("a function with too many locals")
     if (strict && locals >= MANY_LOCALS) add(cursor.at, locals)
     const ways = strict ? new LongWays(source, (at) => add(at, MOST)) : undefined
     walk(cursor, (op, at, sub, constant) => {

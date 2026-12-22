@@ -5,6 +5,7 @@ import { rewriteInterruptsOwned } from "../../packages/waffle/interrupt/rewriter
 import { boot } from "../combined/check.ts"
 import { sh } from "../combined/driver.ts"
 import { Ask } from "../combined/first-memory.ts"
+import { MOST_LOCALS } from "../combined/long-code.ts"
 import { MOST_ENTRIES, MOST_UNCOUNTED, STEP } from "../combined/long-work.ts"
 import { PROGRAMS } from "../combined/places.ts"
 import { prepare } from "../combined/prepare.ts"
@@ -198,6 +199,7 @@ const [REM, OR, SET_WIDE] = [0x82, 0x84, 0x42]
 /** One division that needs the result of the one before. */
 const DIVISION = [Op.LOCAL_GET, 1, Op.LOCAL_GET, 2, REM, Op.LOCAL_GET, 2, OR, Op.LOCAL_SET, 1]
 const times = (count: number, code: readonly number[]): number[] => Array.from({ length: count * code.length }, (_, i) => code[i % code.length]!)
+const withLocals = (count: number): Func => ({ locals: Array.from({ length: count }, () => I64), code: [] })
 /** `turns` turns of a loop. The second local is not 0. */
 const loops = (turns: number, code: readonly number[], more: readonly Func[] = []): Shape => ({
   functions: [{
@@ -212,7 +214,7 @@ const JUMP = [Op.BLOCK, 0x40].concat(times(48, DIVISION), Op.BR, 0, times(10, DI
 const LONG: readonly Long[] = [
   { name: "a loop of 100,000 divisions", shape: loops(100, times(100_000, DIVISION)) },
   { name: "the same with jumps over a part of them", shape: loops(100, times(2000, JUMP)) },
-  { name: "4,000 calls with 49,000 locals", shape: loops(4000, call(1), [{ locals: Array.from({ length: 49_000 }, () => I64), code: [] }]) },
+  { name: "20,000 calls with 10,000 locals", shape: loops(20_000, call(1), [withLocals(MOST_LOCALS)]) },
   { name: "a fill of 1 GiB", shape: run({ name: "sched_yield", params: [], results: [I32] }, constant(DATA).concat(constant(1), constant(HUGE), FILL), HUGE) },
   { name: "a copy of 512 MiB", shape: run({ name: "sched_yield", params: [], results: [I32] }, constant(DATA).concat(constant(DATA + HUGE / 2), constant(HUGE / 2), COPY), HUGE) },
   { name: "256 MiB of random bytes", shape: run({ name: "random_get", params: [I32, I32], results: [I32] }, constant(DATA).concat(constant(BIG), call(0), DROP_ERRNO), BIG) },
@@ -220,6 +222,13 @@ const LONG: readonly Long[] = [
   { name: "a read of 1 GiB from a file with holes", shape: run({ name: "fd_read", ...list }, constant(0).concat(LISTED, constant(COUNT), call(0), expected(HUGE)), HUGE), script: "/work/h </work/holes" },
   { name: "the same with a place", shape: run({ name: "fd_pread", ...placed }, constant(0).concat(LISTED, wide(0n), constant(COUNT), call(0), expected(HUGE)), HUGE), script: "/work/h </work/holes" },
 ]
+test("a function with too many locals is refused, unless it is in a program of the system image", () => {
+  const most = build({ functions: [withLocals(MOST_LOCALS)] })
+  const more = build({ functions: [withLocals(MOST_LOCALS + 1)] })
+  expect(() => prepare(most, false, true)).not.toThrow()
+  expect(() => prepare(more, false, true)).toThrow("too many locals")
+  expect(() => prepare(more)).not.toThrow()
+})
 /** How often the event loop turned while `work` was not done. Everything else in this Worker runs in such turns. */
 async function turnsDuring<T>(work: Promise<T>): Promise<{ readonly turns: number; readonly result: T }> {
   let isDone = false
