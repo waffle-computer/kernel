@@ -41,7 +41,6 @@ import {
   bindingTargets,
   captureNetworkPort,
   captureOperations,
-  captureWorkerLaunch,
   createRaiseSigpipe,
   createWorkerTtyDevices,
   createWorkerWasi,

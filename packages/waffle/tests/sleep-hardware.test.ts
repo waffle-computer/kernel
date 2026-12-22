@@ -18,10 +18,14 @@ function recordStarts() {
   const starts: RuntimeWorkerRequest[] = []
   swapGlobalWorker(
     class extends Worker {
-      override postMessage(message: unknown, transfer?: Transferable[]): void {
+      override postMessage(
+        message: unknown,
+        options?: Transferable[] | StructuredSerializeOptions,
+      ) {
         const request = Array.isArray(message) ? message[0] : message
         if (request?.runtimeProcess) starts.push(request)
-        super.postMessage(message, transfer!)
+        if (Array.isArray(options)) super.postMessage(message, options)
+        else super.postMessage(message, options)
       }
     },
   )
@@ -60,5 +64,9 @@ async function readLine(selected: boolean) {
   })
 }
 
-test("a program that holds a media grant never gets the means to sleep", () => readLine(true), 90_000)
+test(
+  "a program that holds a media grant never gets the means to sleep",
+  () => readLine(true),
+  90_000,
+)
 test("a program that only imports media sleeps and wakes", () => readLine(false), 90_000)
