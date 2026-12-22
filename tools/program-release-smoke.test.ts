@@ -58,3 +58,17 @@ test("SMOKE_RELEASE pins an exact 64-hex catalog digest on packages.waffleos.dev
     SMOKE_RELEASE.catalogUrl.startsWith("https://packages.waffleos.dev/v1/program-releases/"),
   )
 })
+
+test("fetchPinnedCatalog rejects a correctly hashed catalog with the old payload schema", async () => {
+  const bytes = new TextEncoder().encode(
+    JSON.stringify({
+      schema: "waffle-program-release/4",
+      tag: SMOKE_RELEASE.tag,
+      assetBase: SMOKE_RELEASE.assetBase,
+      runtime: { waffleHostInterface: SMOKE_RELEASE.hostInterface },
+      families: [],
+    }),
+  )
+  const fetchImpl = (async () => new Response(bytes)) as unknown as typeof fetch
+  await assert.rejects(fetchPinnedCatalog({ fetchImpl, sha256: sha256Hex(bytes) }), /catalog schema/)
+})

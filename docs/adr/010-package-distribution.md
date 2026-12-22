@@ -19,7 +19,7 @@ archive. Bun and browser exports resolve to TypeScript sources. The
 
 Release programs independently. The program release pipeline in
 [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) publishes
-versioned `waffle-program-release/4` catalogs and family payloads under
+versioned `waffle-program-release/5` catalogs and family payloads under
 `https://packages.waffleos.dev/v1/program-releases/<tag>/`.
 The runtime supplies the kernel and guest interfaces. Installing the
 runtime alone selects no command set.

@@ -1,17 +1,29 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { bounded } from "../../testing/page-runner/driver.js"
 import { runPageSuite, type SuiteAdapter } from "../../testing/page-runner/suite-host.js"
-import type { HostCase } from "../../testing/page-runner/protocol.js"
+import type { Budgets, HostCase } from "../../testing/page-runner/protocol.js"
 import { PeerDriverFixture, type PeerFault } from "./peer-driver-fixture.js"
 import { RUNNER_TMPDIR_LAYOUT, scratchTemplate } from "../../testing/browser-tmpdir.js"
+import { restoreHeldClocks } from "./held-clock.js"
+import {
+  expectPassed,
+  expireOperation,
+  FAILED_TEARDOWN_MS,
+  hangCaps,
+  limitOperation,
+} from "./suite-limits.js"
+
+restoreHeldClocks(afterEach)
+
+type FixtureOptions = { cleanupTimeoutMs?: number; budgets?: Budgets }
 
 async function fixture(
   driver: PeerDriverFixture,
   callback: (host: HostCase) => Promise<unknown>,
   inspect?: (result: Awaited<ReturnType<typeof runPageSuite>>) => void,
-  cleanupTimeoutMs = 2000,
+  { cleanupTimeoutMs = 2000, budgets = hangCaps }: FixtureOptions = {},
 ): Promise<void> {
   const root = await mkdtemp(scratchTemplate("peer-unit-", { layout: RUNNER_TMPDIR_LAYOUT }))
   const adapter: SuiteAdapter<null> = {
@@ -19,14 +31,7 @@ async function fixture(
     inventory: () => [{ id: "peer", label: "peer", request: () => null, drive: callback }],
     assets: async () => ({}),
     policy: { listIds: () => ["peer"], check() {} },
-    budgets: () => ({
-      hello: 300,
-      heartbeat: 1000,
-      case: 1000,
-      operation: 250,
-      group: 2000,
-      run: 4000,
-    }),
+    budgets: () => budgets,
   }
   try {
     const result = await runPageSuite(adapter, () => driver, {
@@ -57,14 +62,14 @@ for (const action of ["create", "close", "reload"] as const) {
           driver.holdAcknowledgement = true
           waiting = action === "close" ? peer.close() : peer.reload()
         }
-        await bounded(driver.prepared.promise, 300, "prepared source")
+        await bounded(driver.prepared.promise, hangCaps.operation, "prepared source")
         await Bun.sleep(15)
         expect(driver.actions.filter((item) => item === action)).toHaveLength(0)
         driver.release.resolve()
         await waiting
         return true
       },
-      (result) => expect(result.exit).toBe(0),
+      expectPassed,
     )
   })
 }
@@ -96,7 +101,7 @@ test("every guarded peer command carries its owning deadline through create, rel
       await successor.close()
       return true
     },
-    (result) => expect(result.exit).toBe(0),
+    expectPassed,
   )
   expect(unbounded).toEqual([])
   expect(probeDeadlines).toBe(0)
@@ -114,8 +119,18 @@ for (const fault of [
       driver,
       async (host) => {
         const peer = await host.openPeer()
-        if (fault.startsWith("reload")) await peer.reload()
-        else await peer.close()
+        if (!fault.startsWith("reload")) {
+          await peer.close()
+          return true
+        }
+        const reloading = peer.reload()
+        if (fault === "reload-old") {
+          await driver.reloadDispatched.promise
+          // One turn later the host waits for a successor that only the deadline can end.
+          await Bun.sleep(0)
+          expireOperation()
+        }
+        await reloading
         return true
       },
       (result) => {
@@ -143,7 +158,7 @@ test("close completion is memoized and old reload capability cannot repeat the a
       return true
     },
     (result) => {
-      expect(result.exit).toBe(0)
+      expectPassed(result)
       expect(driver.actions).toEqual(["create", "reload", "close"])
     },
   )
@@ -169,37 +184,38 @@ test("concurrent root and peer script calls remain bound through one writer", as
       ).toEqual(["second", "root", "first"])
       return true
     },
-    (result) => expect(result.exit).toBe(0),
+    expectPassed,
   )
 })
 
 test("an ACK held beyond the operation deadline dispatches no action or successor", async () => {
   const driver = new PeerDriverFixture()
   driver.holdAcknowledgement = true
-  let timer: ReturnType<typeof setTimeout> | undefined
-  void driver.prepared.promise.then(() => {
-    timer = setTimeout(driver.release.resolve, 350)
-  })
+  void driver.prepared.promise.then(expireOperation)
   await fixture(
     driver,
     async (host) => {
-      await host.openPeer()
+      // The late acknowledgement arrives while the case is still being torn down.
+      await host.openPeer().finally(driver.release.resolve)
       return true
     },
     (result) => {
       expect(result.exit).toBe(2)
+      expect(JSON.stringify(result.results)).toContain("Host operation timed out")
       expect(driver.actions).toEqual([])
       expect(result.documents.some((state) => state.peer !== null)).toBe(false)
       expect(result.runComplete).toBe(false)
     },
+    { budgets: { ...hangCaps, teardown: FAILED_TEARDOWN_MS } },
   )
-  clearTimeout(timer)
 })
 test("uncertain create remains owned after its waiter aborts and cannot navigate a late answer", async () => {
   const driver = new PeerDriverFixture("create-hang")
+  const budgets: Budgets = { ...hangCaps, teardown: FAILED_TEARDOWN_MS }
   await fixture(
     driver,
     async (host) => {
+      limitOperation(budgets)
       await host.openPeer()
       return true
     },
@@ -213,7 +229,7 @@ test("uncertain create remains owned after its waiter aborts and cannot navigate
       expect(driver.navigations).toBe(2)
     },
     // The hung create holds cleanup open, so this short bound is what ends the join.
-    40,
+    { cleanupTimeoutMs: 40, budgets },
   )
   await Bun.sleep(0)
   expect(driver.navigations).toBe(2)
@@ -234,7 +250,7 @@ test("peer admission observes receipt before ACK without granting user commands 
         .catch(() => {})
       const observed = await bounded(
         driver.peerAdmissionObserved.promise,
-        300,
+        hangCaps.operation,
         "peer admission observation",
       )
       expect(observed).toEqual({ phase: "admitting", pending: 1 })
@@ -247,8 +263,7 @@ test("peer admission observes receipt before ACK without granting user commands 
       return true
     },
     (result) => {
-      expect(result.failures).toEqual([])
-      expect(result.exit).toBe(0)
+      expectPassed(result)
       expect(result.runComplete).toBe(true)
       expect(driver.effects).toEqual([1])
     },
@@ -258,6 +273,8 @@ test("peer admission observes receipt before ACK without granting user commands 
 test("an unacknowledged peer readiness keeps the original operation bound and no capability", async () => {
   const driver = new PeerDriverFixture()
   driver.holdPeerReadyAcknowledgement = true
+  // The first probe has to return in time: a later one must still be bound by the same deadline.
+  void driver.peerAdmissionObserved.promise.then(() => Bun.sleep(0)).then(expireOperation)
   await fixture(
     driver,
     async (host) => {
@@ -280,5 +297,6 @@ test("an unacknowledged peer readiness keeps the original operation bound and no
         true,
       )
     },
+    { budgets: { ...hangCaps, teardown: FAILED_TEARDOWN_MS } },
   )
 })
