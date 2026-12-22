@@ -1,4 +1,10 @@
+import { installContinuationHooks } from "../../browser/process-broker/continuation/hooks.js"
 import { createRuntime, type Runtime } from "../../index.js"
+import {
+  defineProgramPackage,
+  installPrograms,
+  type PreparedReceipt,
+} from "../../programs/index.js"
 
 type Session = "gpu" | "audio" | "media"
 
@@ -28,6 +34,23 @@ async function install(names: readonly string[]): Promise<void> {
     const bytes = new Uint8Array(await response.arrayBuffer())
     await runtime.filesystem.writeFile(`/${program}`, bytes, { mode: 0o755 })
   }
+}
+
+/** Why each hidden fork child was undone. */
+const refusedForks: string[] = []
+
+/** Install a program that forks, and record every fork that fails. */
+async function installForking(name: string, prepared: PreparedReceipt): Promise<void> {
+  const source = async () => {
+    const response = await fetch(new URL(`${name}.wasm`, location.href))
+    return new Uint8Array(await response.arrayBuffer())
+  }
+  await installPrograms(runtime, [
+    defineProgramPackage({ name, programs: [{ path: `/${name}`, source, prepared }] }),
+  ])
+  await installContinuationHooks(runtime, {
+    rollback: (_attempt, reason) => void refusedForks.push(String(reason)),
+  })
 }
 
 async function run(program: string, session?: Session): Promise<Outcome> {
@@ -63,6 +86,15 @@ function charges(length: number): number {
     .holders.filter(({ declaredBytes }) => declaredBytes === length).length
 }
 
-const consumer = { install, run, start, finish, charges, dispose: () => runtime.dispose() }
+const consumer = {
+  install,
+  installForking,
+  refusedForks: () => refusedForks,
+  run,
+  start,
+  finish,
+  charges,
+  dispose: () => runtime.dispose(),
+}
 export type DeviceFilesConsumer = typeof consumer
 Object.assign(globalThis, { deviceFiles: consumer })

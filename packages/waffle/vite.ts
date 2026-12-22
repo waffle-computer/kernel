@@ -102,13 +102,17 @@ function loadDeviceFiles(code: string): string | undefined {
   return urls.length > 0 ? [loading].concat(urls).join("\n") : undefined
 }
 
-const INLINE_WORKER_QUERY = /[?&]worker&inline\b|[?&]inline&worker\b/
+/** Vite reads these two flags wherever they stand in the query. */
+function inlinesWorker(source: string): boolean {
+  const query = new URLSearchParams(source.split("?", 2)[1])
+  return query.has("worker") && query.has("inline")
+}
 
 /** An inlined Worker cannot load files beside it, so an app inlines the entry that needs none. */
 const inlineProgramWorker: Plugin["resolveId"] = {
   order: "pre",
   async handler(source, importer, options) {
-    if (!INLINE_WORKER_QUERY.test(source)) return null
+    if (!inlinesWorker(source)) return null
     const resolved = await this.resolve(source, importer, { ...options, skipSelf: true })
     if (!resolved) return null
     const [file = "", query = ""] = resolved.id.split("?", 2)

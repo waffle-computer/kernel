@@ -2,7 +2,8 @@ import { Wasi, type Stream } from "../../core/index.js"
 import { isThreadedWorkerRequest, type LibcProfileModule } from "./dependencies.js"
 import type { TtyDevices } from "../../core/wasi/constants.js"
 import type { CpuClock } from "../../core/control/cpu-clock.js"
-import { SUCCESS } from "../../core/control/errno.ts"
+import { EAGAIN, SUCCESS } from "../../core/control/errno.ts"
+import { describeFailures } from "../../core/control/error-causes.js"
 import type { ProcessABI } from "../../proc/abi.js"
 import type { VfsRuntimeClient as FilesystemClient } from "../../vfs/runtime-bridge.js"
 import { VfsOwnerLostError } from "../../vfs/shared/owner-lost.js"
@@ -77,6 +78,7 @@ import type {
 } from "../worker.js"
 import type { RuntimeProcessIdentity } from "../process-context.js"
 import type { AudioGuest } from "../audio/guest.js"
+import type { RestoreSource, RuntimeWorkerMessage } from "./contracts.js"
 import { shareRealmState, type RealmState } from "./realm-state.js"
 import type { MediaGuest } from "../media/guest.js"
 import type { WorkerForkController, workerImportProfile } from "./fork-controller.js"
@@ -507,6 +509,24 @@ export function captureWorkerLaunch<R extends RuntimeWorkerRequest>(
     devices.closeUnbound()
     throw error
   }
+}
+
+/**
+ * A fork child that fails before its restore begins, such as on code it could not load. The page
+ * then undoes the child and the parent's fork returns at once, not at the restore deadline.
+ */
+export function refuseRestore(
+  { snapshot }: RestoreSource,
+  error: unknown,
+  postToHost: (message: RuntimeWorkerMessage) => void,
+): void {
+  postToHost({
+    type: WorkerMessageType.RESTORE_FAILED,
+    id: snapshot.id,
+    errno: EAGAIN,
+    message: describeFailures([error]),
+    marked: false,
+  })
 }
 
 const deviceFiles = {

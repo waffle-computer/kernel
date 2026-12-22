@@ -5,11 +5,12 @@ import { join, resolve } from "node:path"
 import type { Page } from "playwright"
 import { build } from "vite"
 import { gpuPayloadLayout } from "../browser/display/generated/graphics-layout.js"
-import { ENODEV, ENOTSUP } from "../core/control/errno.js"
+import { EAGAIN, ENODEV, ENOTSUP } from "../core/control/errno.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
 import { waitForPageCondition } from "../testing/page-wait.js"
 import { waffle } from "../vite.js"
 import type { DeviceFilesConsumer } from "./fixtures/device-files-page.js"
+import { CHILD_CODE, deviceForkGuest } from "./fixtures/device-fork-guest.js"
 import { hardwareGuest, playbackGuest } from "./fixtures/hardware-guest.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { GpuQualificationLifecycle, qualificationEngine } from "./gpu-browser-qualification.js"
@@ -64,6 +65,7 @@ const programs = {
   threaded: await hardwareGuest("", "", true),
 }
 type Program = keyof typeof programs
+const forking = await deviceForkGuest()
 /** The program that links each device and runs without a session for it. */
 const absent: Record<Device, Program> = { gpu: "gpu", audio: "noaudio", media: "media" }
 
@@ -87,7 +89,7 @@ async function buildConsumer(root: string): Promise<Map<string, Blob>> {
     const part = typeof contents === "string" ? contents : Uint8Array.from(contents)
     files.set(`/${output.fileName}`, new Blob([part], { type }))
   }
-  for (const [program, bytes] of Object.entries(programs))
+  for (const [program, bytes] of Object.entries({ ...programs, forking: forking.bytes }))
     files.set(`/${program}.wasm`, new Blob([bytes], { type: "application/wasm" }))
   return files
 }
@@ -95,6 +97,8 @@ async function buildConsumer(root: string): Promise<Map<string, Blob>> {
 /** Serves the build, counts the requests for device files, and fails or holds them on demand. */
 class DeviceFileServer {
   failure: Failure | undefined
+  /** How many device files to serve before `failure` hits one. Only that one then fails. */
+  failAfter: number | undefined
   private requests: Device[] = []
   private hold:
     | { requested: PromiseWithResolvers<void>; released: PromiseWithResolvers<void> }
@@ -143,12 +147,21 @@ class DeviceFileServer {
       this.hold = undefined
       hold?.requested.resolve()
       await hold?.released.promise
-      if (this.failure === Failure.NotFound)
+      const failure = this.nextFailure()
+      if (failure === Failure.NotFound)
         return new Response("Not found", { status: 404, headers: ISOLATION })
-      if (this.failure === Failure.Dropped) return this.dropped()
+      if (failure === Failure.Dropped) return this.dropped()
     }
     const body = this.files.get(path === "/" ? "/index.html" : path)
     return new Response(body ?? "Not found", { status: body ? 200 : 404, headers: ISOLATION })
+  }
+
+  private nextFailure(): Failure | undefined {
+    const { failure } = this
+    if (this.failAfter === undefined) return failure
+    if (this.failAfter-- > 0) return undefined
+    this.failure = this.failAfter = undefined
+    return failure
   }
 
   /** A script whose connection ends in the middle. Bun prints the error that ends it. */
@@ -253,8 +266,10 @@ async function failsCleanly(page: Page, server: DeviceFileServer): Promise<unkno
     for (const device of DEVICES) {
       server.failure = failure
       const { exit } = await call(page, "run", absent[device])
-      assert.equal((exit as { kind: string }).kind, "start-failed", `${device}, ${failure}`)
-      assert.ok(server.taken().every((requested) => requested === device))
+      const { kind, error } = exit as { kind: string; error?: string }
+      assert.deepEqual([kind, error], ["start-failed", "EIO"], `${device}, ${failure}`)
+      const requested = server.taken()
+      assert.ok(requested.length > 0 && requested.every((name) => name === device))
       exits.push({ failure, device, exit })
       await plainRuns(page, server)
       server.failure = undefined
@@ -262,6 +277,25 @@ async function failsCleanly(page: Page, server: DeviceFileServer): Promise<unkno
       assert.deepEqual(server.taken(), [device])
     }
   return exits
+}
+
+/**
+ * A fork child loads the file again. When that fails, its parent's fork must fail too, for the
+ * reason the child had, and the next fork must work.
+ */
+async function failsOneFork(page: Page, server: DeviceFileServer): Promise<void> {
+  await call(page, "installForking", "forking", forking.receipt)
+  for (const [index, failure] of Object.values(Failure).entries()) {
+    server.failure = failure
+    server.failAfter = 1
+    const { exit, stdout } = await call(page, "run", "forking")
+    assert.deepEqual({ exit, stdout }, { exit: EXITED, stdout: [EAGAIN, CHILD_CODE] }, failure)
+    assert.deepEqual(server.taken(), ["audio", "audio", "audio"])
+    const refused = await call(page, "refusedForks")
+    assert.equal(refused.length, index + 1, refused.join("\n"))
+    assert.match(refused[index]!, /audio-guest/, "the parent must learn what its child failed on")
+    await plainRuns(page, server)
+  }
 }
 
 async function killedWhileLoading(page: Page, server: DeviceFileServer): Promise<void> {
@@ -305,6 +339,7 @@ async function main(): Promise<void> {
       await plainRuns(page, server)
       const gpu = await loadsItsOwn(page, server, engine)
       const failures = await failsCleanly(page, server)
+      await failsOneFork(page, server)
       await killedWhileLoading(page, server)
       await disposedWhileLoading(page, server)
       server.taken()

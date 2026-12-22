@@ -328,7 +328,7 @@ test(
     try {
       const entry = join(root, "app.js")
       const runtime = JSON.stringify(join(packageRoot, "index.ts"))
-      const program = JSON.stringify(`${join(packageRoot, PUBLIC_PROGRAM_ENTRY)}?worker&inline`)
+      const program = JSON.stringify(`${join(packageRoot, PUBLIC_PROGRAM_ENTRY)}?worker&v=1&inline`)
       await writeFile(
         entry,
         `export * from ${runtime}\nexport { default as Program } from ${program}\n`,
