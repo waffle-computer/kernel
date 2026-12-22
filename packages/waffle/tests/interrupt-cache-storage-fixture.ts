@@ -48,11 +48,29 @@ export class MemoryCacheStorage implements CacheStorage {
   async has(name: string): Promise<boolean> {
     return this.caches.has(name)
   }
-  async match(request: RequestInfo | URL): Promise<Response | undefined> {
+  async match(
+    request: RequestInfo | URL,
+    options?: MultiCacheQueryOptions,
+  ): Promise<Response | undefined> {
+    if (options?.cacheName) return this.caches.get(options.cacheName)?.match(request)
     for (const cache of this.caches.values()) {
       const response = await cache.match(request)
       if (response) return response
     }
     return undefined
   }
+}
+
+/** A browser whose storage never answers, as on a disk that has stopped. */
+export class StuckCacheStorage implements CacheStorage {
+  readonly calls: string[] = []
+  private stuck(call: string): Promise<never> {
+    this.calls.push(call)
+    return new Promise(() => {})
+  }
+  open = () => this.stuck("open")
+  keys = () => this.stuck("keys")
+  match = () => this.stuck("match")
+  has = () => this.stuck("has")
+  delete = () => this.stuck("delete")
 }

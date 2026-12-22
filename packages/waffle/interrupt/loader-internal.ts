@@ -29,9 +29,10 @@ import {
   storeError,
   storedReceipt,
   type AdmittedSource,
-  type AdmittedEntry,
   type AdmittedModuleStore,
 } from "./admitted-store.js"
+import type { StartTimer } from "./deadline.js"
+import { StoreLookup, type StoredProgram } from "./store-lookup.js"
 
 export { admittedModuleDiagnostics }
 
@@ -55,6 +56,8 @@ export interface WafflifyPreparer extends Pick<WafflifyPage, "reservations" | "u
 export interface InterruptModuleCacheOptions extends InterruptCompileOptions {
   /** Opt into Wafflify. Only the packaged driver can share persistent storage. */
   readonly wafflify?: WafflifyPreparer
+  /** Times how long a start waits for the store. */
+  readonly startTimer?: StartTimer
 }
 
 /** A VFS revision's compile options. */
@@ -153,6 +156,7 @@ export class InterruptModuleCache {
   private readonly limits: CacheLimits
   private readonly symbolDiagnostics: boolean
   private readonly wafflify?: WafflifyPreparer
+  private readonly lookup?: StoreLookup
   private processWasm?: ReturnType<typeof pageWafflify>
   constructor(
     private readonly capacity = DEFAULT_MODULE_CACHE_CAPACITY,
@@ -180,6 +184,7 @@ export class InterruptModuleCache {
       }
     // A custom driver can emit different bytes at the same tool revision.
     if (this.wafflify?.url !== undefined) this.store = null
+    if (this.store) this.lookup = new StoreLookup(this.store, options.startTimer)
   }
 
   get revisionIndexSize(): number {
@@ -565,7 +570,7 @@ export class InterruptModuleCache {
           receipt,
           CompileSource.Wafflify,
         )
-        void this.persist(source, result.bytes, receipt)
+        void this.persist(source, bytes.length, result.bytes, receipt)
         return loaded
       }
       const admitted = rewriteInterruptsOwned(bytes, {
@@ -585,7 +590,7 @@ export class InterruptModuleCache {
         const admittedSha256 = await sha256Hex(admitted)
         recordRewriteDiagnostics(module, hash, admittedSha256, admitted, profile, nonce)
       }
-      void this.persist(source, admitted)
+      void this.persist(source, bytes.length, admitted)
       return { module, retainedBytes: bytes.byteLength }
     } catch (error) {
       if (error instanceof WebAssembly.CompileError)
@@ -594,21 +599,13 @@ export class InterruptModuleCache {
     }
   }
 
-  private async evict(source: AdmittedSource): Promise<void> {
-    const start = programTime()
-    try {
-      await this.store?.evict(source)
-    } catch (error) {
-      storeError("evict", start, error)
-    }
-  }
-
   private async persist(
     source: AdmittedSource,
+    length: number,
     admitted: Uint8Array<ArrayBuffer>,
     receipt?: PreparedReceipt,
   ): Promise<void> {
-    if (!this.store) return
+    if (!this.store || this.store.waitMs(length) === 0) return
     const start = programTime()
     try {
       await this.store.put(source, admitted, receipt)
@@ -622,19 +619,8 @@ export class InterruptModuleCache {
     length: number,
     diagnostics: boolean,
   ): Promise<LoadedModule | undefined> {
-    if (!this.store) return undefined
-    const start = programTime()
-    try {
-      const entry = await this.store.open(source)
-      programStage("store-open", start, { bytes: 0, result: entry ? "hit" : "miss" })
-      if (!entry) return undefined
-      const loaded = await reuseEntry(entry, source, length, diagnostics)
-      if (!loaded) void this.evict(source)
-      return loaded
-    } catch (error) {
-      storeError("reuse", start, error)
-      return undefined
-    }
+    const stored = await this.lookup?.read(source, length)
+    return stored && reuseStored(stored, source, length, diagnostics)
   }
 }
 
@@ -870,23 +856,21 @@ async function finishPrepared(
   return { module, retainedBytes: forked ? bytes.byteLength : 0 }
 }
 
-/** Validate the unnamed bytes on the clone while the engine streams the original. */
-async function readStored(
-  entry: AdmittedEntry,
+/** Checks a stored program before anything compiles it. */
+async function verifyStored(
+  { entry, bytes }: StoredProgram,
   source: AdmittedSource,
   length: number,
-  response: Response,
-) {
-  const bytes = new Uint8Array(await response.arrayBuffer())
+): Promise<PreparedReceipt | undefined> {
   const digest = await sha256Hex(bytes)
   if (digest !== entry.admittedSha256) throw new Error("Corrupt admitted bytes")
-  if (!source.wafflify) return { bytes }
-  if (bytes.length !== Number(response.headers.get("content-length")))
+  if (!source.wafflify) return undefined
+  if (bytes.length !== Number(entry.response.headers.get("content-length")))
     throw new Error("Incorrect stored Wafflify output length")
-  const receipt = await storedReceipt(response)
+  const receipt = await storedReceipt(entry.response)
   checkSource(receipt, source, length)
   checkPrepared(receipt, digest, bytes, source.profile)
-  return { bytes, receipt }
+  return receipt
 }
 
 function finishRewritten(
@@ -904,21 +888,20 @@ function finishRewritten(
   return module
 }
 
-async function reuseEntry(
-  entry: AdmittedEntry,
+async function reuseStored(
+  stored: StoredProgram,
   source: AdmittedSource,
   length: number,
   diagnostics: boolean,
 ): Promise<LoadedModule | undefined> {
   const start = programTime()
+  const { entry, bytes } = stored
   let accepted: LoadedModule | undefined
-  let size = 0
   try {
     const nonce = diagnostics ? randomModuleNonce() : undefined
-    const compiled = await compileEntry(entry, source, length, nonce)
-    if (!compiled) return undefined
-    const { module, bytes, receipt } = compiled
-    size = bytes.length
+    const receipt = await verifyStored(stored, source, length)
+    const module = await compileStored(nonce ? appendModuleNameSection(bytes, nonce) : bytes)
+    if (!module) return undefined
     if (receipt) {
       accepted = await finishPrepared(module, bytes, receipt, CompileSource.Store, nonce)
     } else {
@@ -931,58 +914,30 @@ async function reuseEntry(
     return undefined
   } finally {
     programStage("store-verify", start, {
-      bytes: size,
+      bytes: bytes.length,
       result: accepted ? "hit" : "rejected",
     })
   }
 }
 
 async function compileStored(
-  response: Response,
-  start: number | undefined,
-): Promise<WebAssembly.Module> {
-  try {
-    return await WebAssembly.compileStreaming(response)
-  } finally {
-    programStage("compile", start, {
-      bytes: Number(response.headers.get("content-length")),
-      source: CompileSource.Store,
-    })
-  }
-}
-
-async function compileEntry(
-  entry: AdmittedEntry,
-  source: AdmittedSource,
-  length: number,
-  nonce?: string,
-) {
-  if (nonce) {
-    const stored = await readStored(entry, source, length, entry.response)
-    const named = appendModuleNameSection(stored.bytes, nonce)
-    const start = programTime()
-    const module = await WebAssembly.compile(named)
-    programStage("compile", start, { bytes: named.byteLength, source: CompileSource.Store })
-    return { ...stored, module }
-  }
-  const copy = entry.response.clone()
+  bytes: Uint8Array<ArrayBuffer>,
+): Promise<WebAssembly.Module | undefined> {
   const start = programTime()
-  const [compiled, verified] = await Promise.allSettled([
-    compileStored(entry.response, start),
-    readStored(entry, source, length, copy),
-  ])
-  if (compiled.status === "rejected") {
-    storeError("compile-stored", start, compiled.reason)
+  try {
+    return await WebAssembly.compile(bytes)
+  } catch (error) {
+    storeError("compile-stored", start, error)
     return undefined
+  } finally {
+    programStage("compile", start, { bytes: bytes.length, source: CompileSource.Store })
   }
-  if (verified.status === "rejected") throw verified.reason
-  return { ...verified.value, module: compiled.value }
 }
 
 let store: AdmittedModuleStore | null | undefined
 let modules: InterruptModuleCache | undefined
 
-/** Cache even an unavailable result. Every backend in this realm shares one mutation queue. */
+/** Cache even an unavailable result. Every backend in this realm shares one store. */
 export function realmAdmittedStore(create = cacheStorageAdmittedStore): AdmittedModuleStore | null {
   if (store === undefined) store = create()
   return store
