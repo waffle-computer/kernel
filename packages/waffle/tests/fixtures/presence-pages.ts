@@ -39,6 +39,7 @@ import { RuntimeStartupStage } from "../../vfs/shared/startup-stage.js"
 import type { ChannelPeer } from "../../../../tools/waffle-sim/origin/channels.ts"
 import type { FakeLocks } from "../../../../tools/waffle-sim/origin/locks.ts"
 import { ClientFiles, Origin } from "../../../../tools/waffle-sim/origin/origin.ts"
+import type { OriginTasks } from "../../../../tools/waffle-sim/origin/tasks.ts"
 import { DrivenPage } from "./driven-page.js"
 import { PresenceInbox } from "./presence-inbox.js"
 
@@ -63,13 +64,21 @@ export interface PageOptions {
 /** Where a page remembers that it led the workspace, until the site's data is cleared. */
 const LED_MARKER = `led:${WORKSPACE}`
 
+export interface WorldOptions {
+  readonly led?: boolean
+  readonly tasks?: OriginTasks
+}
+
 /** The origin, and the pages open on it. */
 export class PresenceWorld extends Origin {
   readonly pages: TestPage[] = []
 
-  /** An origin where a page led the workspace before, unless `led` says none did. */
-  constructor({ led = true }: { readonly led?: boolean } = {}) {
-    super()
+  /**
+   * An origin where a page led the workspace before, unless `led` says none did. Its messages and
+   * lock grants run on `tasks`, or on this realm's own queues.
+   */
+  constructor({ led = true, tasks }: WorldOptions = {}) {
+    super(tasks)
     this.led = led
   }
 

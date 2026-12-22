@@ -389,6 +389,8 @@ export class PagePresence implements WorkspacePresence {
   private readonly firstChecks = new Map<string, number>()
   /** Every leader this page heard say `intact`, in a check from any time. */
   private readonly intactLeaders = new Set<string>()
+  /** The last non-ending `here` heard: whom to follow, and whether that leader is ready. */
+  private latestHere: HereMessage | undefined
   /** The leaders among them whose storage was intact while this page was open. */
   private readonly witnessedLeaders = new Set<string>()
   /** This page launched a start, whatever became of it. */
@@ -521,6 +523,7 @@ export class PagePresence implements WorkspacePresence {
 
   /** Another page says it leads, or that its runtime ended and its files may still be open. */
   private heard(message: HereMessage): void {
+    if (message.phase !== LeaderPhase.Ending) this.latestHere = message
     if (message.check !== undefined && !this.firstChecks.has(message.leaderId))
       this.firstChecks.set(message.leaderId, message.check)
     const { role } = this.current
@@ -555,13 +558,17 @@ export class PagePresence implements WorkspacePresence {
    * other half of a cleared site. If a page led the workspace since the clear, this page's own
    * start decides. If none did, that page may still hold the old files, and this page waits for it
    * to go.
+   *
+   * Leaders go on talking while the lock is looked up, so lookups overlap. Only the last non-ending
+   * announcement counts, in whatever order they end. It cannot find this page a follower already:
+   * no earlier announcement may do that, and a follower hears later ones without a lookup.
    */
   private async joiningHeard(message: HereMessage): Promise<void> {
-    if (!(await this.leaderHidden())) {
-      if (this.seeking && message.phase !== LeaderPhase.Ending) this.yieldTo(message)
+    if (await this.leaderHidden()) {
+      if (this.seeking && !this.host.ledBefore(this.workspace)) this.heardOldPage()
       return
     }
-    if (this.seeking && !this.host.ledBefore(this.workspace)) this.heardOldPage()
+    if (this.seeking && message === this.latestHere) this.yieldTo(message)
   }
 
   private yieldTo(message: HereMessage): void {
