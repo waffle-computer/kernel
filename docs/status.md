@@ -6,7 +6,7 @@ interfaces. Use the [version matrix](reference/compatibility.md) to match a prog
 | Component     | Published on npm                                                                           | This checkout                                                                  |
 | ------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
 | Runtime       | [0.0.179](https://www.npmjs.com/package/@waffle-os/runtime/v/0.0.179), host interface 6    | Host interface 10                                                              |
-| Base commands | [0.0.25](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25), interface 4, 35 commands | Interface 10, 36 commands including threaded `dd`                              |
+| Base commands | [0.0.25](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25), interface 4, 35 commands | Interface 10, 38 commands including threaded `dd`                              |
 | C library     | Waffle libc 0.4.10                                                                         | [0.4.34](wasi-libc.md) with WASI SDK 35.0                                      |
 | Storage       | Includes IndexedDB and automatic selection                                                 | Memory or OPFS only. [Export before upgrading](storage.md#before-you-upgrade). |
 

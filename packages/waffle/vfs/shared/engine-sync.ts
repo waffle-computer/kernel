@@ -106,8 +106,9 @@ export async function syncSingleAttachedDriver(
 }
 
 /**
- * Save one accepted working epoch on the original attached driver and publish its durable watch
- * watermark. Returns `undefined` if the driver detached/released or the epoch already retired.
+ * Save one accepted working epoch on the original attached driver and queue its durable watch
+ * watermark, as a background sync does. Returns `undefined` if the driver detached/released or the
+ * epoch already retired.
  */
 export async function syncAttachedDriverEpoch(
   host: EngineSyncHost,
@@ -118,8 +119,25 @@ export async function syncAttachedDriverEpoch(
   if (!attachment || !host.attachedDrivers.has(attachment) || attachment.release) return undefined
   const receipt = await driver.syncAcceptedEpoch?.(targetEpoch)
   if (!receipt) return undefined
-  await host.emitWatchDurable(driver, receipt)
+  queueWatchDurable(host, driver, receipt)
   return receipt
+}
+
+/**
+ * Tell the volume's watches that a background commit landed, in order after the changes already
+ * queued, without waiting for them. A directory operation stuck on another volume can hold that
+ * queue, and the volume's next background save must not wait for it. A caller who asked for a sync
+ * does wait: the event has been sent when its sync resolves. Nobody hears of a background save
+ * here, so a failed event is logged.
+ */
+function queueWatchDurable(
+  host: EngineSyncHost,
+  driver: FilesystemDriver,
+  receipt: CommitReceipt,
+): void {
+  host.emitWatchDurable(driver, receipt).catch((error: unknown) => {
+    console.error("Durable watch event failed", error)
+  })
 }
 
 async function syncAttachedDriver(
@@ -133,7 +151,9 @@ async function syncAttachedDriver(
     caller === SyncCaller.KERNEL && driver.syncBackground
       ? await driver.syncBackground()
       : await driver.sync(BigInt(Number.MAX_SAFE_INTEGER))
-  if (result?.kind === "durable") await host.emitWatchDurable(driver, result)
+  if (result?.kind !== "durable") return result
+  if (caller === SyncCaller.KERNEL) queueWatchDurable(host, driver, result)
+  else await host.emitWatchDurable(driver, result)
   return result
 }
 

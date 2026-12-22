@@ -73,6 +73,7 @@ import {
   LANE_PAYLOAD_BYTES,
   NAMESPACE_EPOCH_DISABLED,
   OpenFlagBit,
+  ROOT_MOUNT_NONE,
   StatFlagBit,
   VfsOpcode,
 } from "../transport/lane-layout.js"
@@ -121,7 +122,12 @@ import { evictQueued, parentQueued, restoreMap, type ForkFrame } from "./fork-fr
 import { DirectoryReader } from "./directory-reader.js"
 import { LookupCaches } from "./lookup-caches.js"
 import { pathStatToFileStat, posixToWasiErrno, vfsEntriesToWasi } from "./errno-map.js"
-import { CachedStatKind, type CachedStatAt, type HandleRecord } from "./handle-records.js"
+import {
+  CachedStatKind,
+  type CachedStatAt,
+  type HandleRecord,
+  type OpenRecord,
+} from "./handle-records.js"
 import { readFdflags, writeFdflags } from "./status-flags.js"
 import { NodeKinds, type PathTargetValue } from "../../core/node-kinds.js"
 import { OpenAccess } from "../../core/open-access.js"
@@ -374,28 +380,42 @@ export class VfsWasiFileSystem implements FileSystem {
 
   /**
    * True iff `handle` names the filesystem root (`/`), checked via cached preopen or stateless
-   * `STAT("/")` so worker bootstrap never opens a second root kernel descriptor.
+   * `STAT("/")` so worker bootstrap never opens a second root kernel descriptor. A program that
+   * inherited its root asks this for every path, so the record keeps the answer for as long as the
+   * same mount is at `/`.
    */
   isRootDirectory(handle: FileHandle): boolean {
     if (handle === ROOT_HANDLE) return true
     const record = this.handles.get(handle)
-    if (record?.kind === "open" && record.openedRoot) return true
+    const open = record?.kind === "open" ? record : undefined
+    if (open?.openedRoot) return true
     const cachedRoot = this.preopens.get("/")
     if (cachedRoot !== undefined && this.handles.has(cachedRoot) && handle === cachedRoot) {
       return true
     }
+    // Read before the stats, so an answer is never kept for a later root than the one they saw.
+    const mount = this.client.currentRootMount
+    const answer = open?.rootAnswer
+    if (answer && mount !== ROOT_MOUNT_NONE && answer.mount === mount) return answer.isRoot
     try {
       const st = this.stat(handle)
       if (st.kind !== NodeKinds.DIRECTORY) return false
-      const rootSt =
-        cachedRoot !== undefined && this.handles.has(cachedRoot)
-          ? this.stat(cachedRoot)
-          : pathStatToFileStat(this.client.statSync(encodePathBytes("/")))
-      return st.ino === rootSt.ino && st.dev === rootSt.dev
+      const rootSt = pathStatToFileStat(this.client.statSync(encodePathBytes("/")))
+      const isRoot = st.ino === rootSt.ino && st.dev === rootSt.dev
+      if (open && !this.isParentRecord(handle)) open.rootAnswer = { mount, isRoot }
+      return isRoot
     } catch (error) {
       if (error instanceof FilesystemError || error instanceof VfsErrnoError) return false
       throw error
     }
+  }
+
+  openedKind(handle: FileHandle): FileStat["kind"] | undefined {
+    const record = this.handles.get(handle)
+    const slot = record?.kind === "open" ? record.description : undefined
+    if (slot?.kind !== SlotKind.VFS) return undefined
+    // A device is a file here, as `stat` reports it.
+    return slot.directory ? NodeKinds.DIRECTORY : NodeKinds.FILE
   }
 
   writeFile(path: string, bytes: Uint8Array): void {
@@ -572,7 +592,7 @@ export class VfsWasiFileSystem implements FileSystem {
    */
   private retainOpen(
     handle: FileHandle,
-    rec: Extract<HandleRecord, { kind: "open" }>,
+    rec: OpenRecord,
     intent: RetainIntent | undefined,
   ): FileHandle {
     const grant = intent?.grant
@@ -1058,7 +1078,7 @@ export class VfsWasiFileSystem implements FileSystem {
   }
 
   private tryCachedPositionedRead(
-    rec: Extract<HandleRecord, { kind: "open" }>,
+    rec: OpenRecord,
     fd: number,
     chunks: readonly Uint8Array[],
     offset: number,
@@ -1638,7 +1658,7 @@ export class VfsWasiFileSystem implements FileSystem {
     restoreMap(this.preopens, frame.preopens)
   }
 
-  private setOpenHandle(handle: FileHandle, rec: Extract<HandleRecord, { kind: "open" }>): void {
+  private setOpenHandle(handle: FileHandle, rec: OpenRecord): void {
     this.handles.set(handle, rec)
     this.incarnations.set(rec.fd, handle)
   }

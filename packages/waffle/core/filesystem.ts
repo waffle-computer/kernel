@@ -329,6 +329,8 @@ export interface FileSystem {
   preopen(path: string, fd?: number): FileHandle
   /** True iff `handle` opens the active filesystem root (`/`), without opening a new kernel fd. */
   isRootDirectory?(handle: FileHandle): boolean
+  /** The kind of what `handle` opened, if the open itself reported it; otherwise `stat` tells. */
+  openedKind?(handle: FileHandle): FileStat["kind"] | undefined
   /**
    * One retain/release pair per open description; duplicates share that lifetime. Returns the
    * handle the new reference owns: `handle`, or a new one when the open needs its own description.

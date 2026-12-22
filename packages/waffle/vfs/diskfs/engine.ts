@@ -787,10 +787,6 @@ export class DiskfsDriver implements FilesystemDriver {
       markDirty: () => {
         this.dirty = true
       },
-      tryGetInodeRecord: async (ino) => {
-        const node = await this.inodeCache.loadWorking(this.btree, this.roots.inodes, ino)
-        return node && this.versions.record(node)
-      },
       onStageCreated: () => {
         this.persistedStageCount++
       },
@@ -1210,7 +1206,7 @@ export class DiskfsDriver implements FilesystemDriver {
       siteIsFull: () => this.room?.siteIsFull === true,
       nextIncarnation: () => this.allocIncarnation(),
       isPrivatePage: (pbn) =>
-        !this.inCommit && !this.revisions.blockBacked && this.view.canRewrite(pbn),
+        !this.inCommit && this.view.canRewrite(pbn) && !this.revisions.reachesWaiting(pbn),
       noteOpPage: (pbn) => this.view.noteOpPage(pbn),
       noteRewrite: (pbn) => this.view.rewriting(pbn),
       dropCached: (pbn) => void this.dataCache.delete(pbn),
