@@ -5,9 +5,10 @@ import { readAnyExec } from "../abi/exec-json.ts"
 import { type BlockingImport, Jspi, jspiPlacement, NO_DEADLINE, parkPlacement, Restart, type Seat } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { Guest, SignalMode, writeByteString } from "../abi/wire.ts"
-import { Head, LOCK_OWNER, LOCK_WAITERS } from "../files/src/shared/layout.ts"
-import { SharedStore } from "../files/src/shared/shared-store.ts"
-import { OpenFlag, ROOT_INO } from "../files/src/store.ts"
+import { Head, LOCK_OWNER, LOCK_WAITERS, PAGE } from "../files/src/shared/layout.ts"
+import { SharedStore, SIZE_MOST } from "../files/src/shared/shared-store.ts"
+import { KeptLock, type Locks } from "../files/src/shared/web-locks.ts"
+import { Errno, OpenFlag, ROOT_INO } from "../files/src/store.ts"
 import { boot } from "./check.ts"
 import { sh } from "./driver.ts"
 import { Files } from "./files.ts"
@@ -105,6 +106,40 @@ function endedWithLock(): number {
 }
 results["a Worker that is being ended gives the lock back, whoever begins to wait for it"] = endedWithLock() === 0
 
+/** One lock of a browser. It is free as soon as the page is suspended, and the page is told later. All it is told comes in order. */
+class LateLocks implements Locks {
+  private told = Promise.resolve()
+  private isFree = true
+  private lose = (): void => {}
+  private tell<T>(work: () => T): Promise<Awaited<T>> {
+    const next = this.told.then(() => Bun.sleep(1)).then(work)
+    this.told = next.then(() => {}, () => {})
+    return next as Promise<Awaited<T>>
+  }
+  request<T>(_: string, { ifAvailable = false }: LockOptions, use: (lock: Lock | null) => T): Promise<Awaited<T>> {
+    const isMine = this.isFree
+    if (ifAvailable) return this.tell(() => use(isMine ? ({} as Lock) : null))
+    this.isFree = false
+    return new Promise((resolve, reject) => {
+      this.lose = () => void this.tell(() => reject(new DOMException("the page was suspended", "AbortError")))
+      void this.tell(() => void Promise.resolve(use({} as Lock)).then(resolve as (value: Awaited<T>) => void, reject))
+    })
+  }
+  suspend(): void {
+    this.isFree = true
+    this.lose()
+  }
+}
+{
+  const locks = new LateLocks()
+  const kept = new KeptLock(locks, "page")
+  await kept.held
+  results["a page that has its lock did not lose it"] = !(await kept.wasLost(0))
+  locks.suspend()
+  const isToldYet = kept.losses > 0
+  results["a page that lost its lock knows that before it is told"] = (await kept.wasLost(0)) && !isToldYet
+}
+
 /** What `exec` reads when the program's path lies at `path`. The record begins with that address. */
 function execWithPathAt(path: number): string | number {
   const guest = new Guest()
@@ -136,6 +171,19 @@ const { calls, kernel } = host
   files.chown(ROOT_INO, "/tmp/of-group-3", 0, 3)
   results["a file that is cut by its name keeps its own bytes"] = cut("/tmp/of-group-3", 3) === "own"
   results["and a program of the system image keeps the program's"] = cut("/usr/bin/clear", 4) === "\0asm"
+  const pages = 40
+  const other = files.open(ROOT_INO, "/tmp/other", OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ, 0o644)
+  files.write(other, new Uint8Array(pages * PAGE).fill(5), 0)
+  const large = files.open(ROOT_INO, "/tmp/large", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+  const one = new Uint8Array(PAGE).fill(1)
+  const wrote = [SIZE_MOST, 6 * 2 ** 30, SIZE_MOST - 4].map((position) => {
+    files.setPosition(large, position)
+    return files.writeNext(large, one)
+  })
+  results["a program cannot write past what a file can hold"] = JSON.stringify(wrote) === JSON.stringify([-Errno.FBIG, -Errno.FBIG, 4])
+  const kept = new Uint8Array(pages * PAGE)
+  results["and hurts no other file when it tries"] = files.read(other, kept, 0) === kept.length && kept.every((byte) => byte === 5)
+  for (const handle of [other, large]) files.close(handle)
 }
 {
   // The signal that ends a process comes after its call has decided to wait, and before that notes the wake count.

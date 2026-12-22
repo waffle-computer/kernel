@@ -175,9 +175,12 @@ onmessage = async ({ data }: MessageEvent<ToWorker>) => {
   else if (host) host.learn(data.compiled)
   else early.push(data.compiled)
 }
-/** The page marked this Worker, so it touches nothing any more. Its end follows. */
-const quiet = (event: Event, reason: unknown): void => {
-  if (reason instanceof Condemned) event.preventDefault()
-}
-addEventListener("error", (event) => quiet(event, (event as ErrorEvent).error))
-addEventListener("unhandledrejection", (event) => quiet(event, (event as PromiseRejectionEvent).reason))
+addEventListener("error", (event) => {
+  // The page marked this Worker, so it touches nothing any more. Its end follows.
+  if ((event as ErrorEvent).error instanceof Condemned) event.preventDefault()
+})
+// The page hears of errors but not of these, and would wait for ever for a Worker that failed while it started.
+addEventListener("unhandledrejection", (event) => {
+  event.preventDefault()
+  reportError((event as PromiseRejectionEvent).reason)
+})

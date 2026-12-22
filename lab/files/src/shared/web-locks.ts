@@ -70,6 +70,14 @@ export class KeptLock {
       })
     }))
   }
+  /**
+   * Whether it was lost since `losses` was `before`. The browser's word about a loss may come after a message of a
+   * Worker that saw the lock free. Its answers to one page keep their order, so it is asked once more first.
+   */
+  async wasLost(before: number): Promise<boolean> {
+    const isStillTaken = await isTaken(this.locks, this.name)
+    return !isStillTaken || this.losses !== before
+  }
   release(): void {
     this.letGo()
   }
