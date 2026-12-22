@@ -3,14 +3,15 @@
  * give it back. How a program waits is the business of `suspend-host.ts` and `park-host.ts`.
  */
 import { BLOCK, type ExecRequest, GONE, type SpawnRequest, type StringBlock } from "../abi/calls.ts"
+import { candidates, interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
 import { clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { EACCES, EAGAIN, ENOEXEC, FT_FILE } from "../abi/wire.ts"
+import { EACCES, EAGAIN, ELOOP, ENOEXEC, FT_FILE, SignalMode } from "../abi/wire.ts"
 import { FileType, newStat, ROOT_INO } from "../files/src/store.ts"
 import { CombinedCalls, type Lifecycle } from "./calls.ts"
 import type { Files } from "./files.ts"
-import { type JobRequest, Kernel } from "./kernel/kernel.ts"
-import { exited, F, FileKind, Job, NONE, P, Signal, signaled } from "./kernel/layout.ts"
+import { type JobRequest, Kernel, MaskChange } from "./kernel/kernel.ts"
+import { exited, F, FileKind, Job, MAX_SIGNAL, NONE, P, Signal, signaled } from "./kernel/layout.ts"
 import { MemoryPool } from "./memories.ts"
 import {
   adopt, type Compiled, compile, compileNow, engine, forget, type Image, instantiate, isCaptured, makeForkable, makePlace, PAGE, type Place, Program, restore, rewind, save, type Snapshot, type Synthesize,
@@ -22,6 +23,8 @@ const EXEC_BITS = 0o111
 const FAULT_STATUS = 1
 const CANNOT_START = 126
 const SCRIPT_LINE = 256
+/** How often one script may name another as its interpreter, as on Linux. */
+const MAX_SCRIPTS = 5
 /** How often and how long to wait for other Workers to give up memories when the engine has no room. */
 const ROOM_TRIES = 8
 const ROOM_WAIT_MS = 25
@@ -84,9 +87,8 @@ export function block(strings: readonly string[]): StringBlock {
   for (const string of strings) text += `${string}\0`
   return { bytes: encoder.encode(text), count: strings.length }
 }
-export function environment(env: ExecRequest["env"]): readonly string[] {
-  if (Array.isArray(env)) return env as readonly string[]
-  return Object.entries(env as Record<string, string>).map(([name, value]) => `${name}=${value}`)
+export function environment(env: Readonly<Record<string, string>>): readonly string[] {
+  return Object.entries(env).map(([name, value]) => `${name}=${value}`)
 }
 
 export abstract class Host implements Lifecycle {
@@ -367,7 +369,7 @@ export abstract class Host implements Lifecycle {
 
   // Exec
 
-  exec(p: Task, request: ExecRequest): number {
+  exec(p: Task, request: ExecRequest, scripts = 0): number {
     const { stat, files } = this
     const errno = files.stat(this.dirOf(p, request.executable), request.executable, true, stat)
     if (errno < 0) return errno
@@ -375,7 +377,7 @@ export abstract class Host implements Lifecycle {
     const image = stat.gid > 0 ? this.image.bytesOf(stat.gid - 1) : undefined
     const head = image ?? this.contents(p, request.executable, SCRIPT_LINE)
     if (typeof head === "number") return head
-    if (!isWasm(head)) return this.script(p, head, request)
+    if (!isWasm(head)) return this.script(p, head, request, scripts)
     const program = this.find()
     if (!program.module && !this.startsElsewhere(program)) {
       if (program.failed) return -ENOEXEC
@@ -385,8 +387,8 @@ export abstract class Host implements Lifecycle {
       if (waits !== 0) return waits
     }
     this.counters.execs++
-    p.argv = block(request.argv)
-    p.environ = block(environment(request.env))
+    p.argv = request.argv
+    p.environ = request.environ
     this.kernel.prepareExec(p.slot)
     const away = !program.module || (program.id !== NONE && this.goesAway(p))
     if (away && this.send(p, program, !program.module)) return GONE
@@ -405,13 +407,11 @@ export abstract class Host implements Lifecycle {
     this.files.close(handle)
     return n < 0 ? n : bytes.subarray(0, n)
   }
-  private script(p: Task, head: Uint8Array, request: ExecRequest): number {
-    const first = String.fromCharCode(...head.subarray(0, SCRIPT_LINE)).split("\n", 1)[0]!
-    if (!first.startsWith("#!")) return -ENOEXEC
-    const [interpreter, ...rest] = first.slice(2).trim().split(/\s+/)
-    if (!interpreter) return -ENOEXEC
-    const argv = [interpreter].concat(rest.length > 0 ? rest.join(" ") : [], request.executable, request.argv.slice(1))
-    return this.exec(p, { ...request, executable: interpreter, argv })
+  private script(p: Task, head: Uint8Array, { executable, argv, environ }: ExecRequest, scripts: number): number {
+    const names = interpreterOf(head.subarray(0, SCRIPT_LINE))
+    if (!names) return -ENOEXEC
+    if (scripts === MAX_SCRIPTS) return -ELOOP
+    return this.exec(p, { executable: names[0]!, argv: interpreterArguments(names.concat(executable), argv), environ }, scripts + 1)
   }
   /** Whether a program that is about to start should do so in another Worker. */
   private goesAway(p: Task): boolean {
@@ -514,15 +514,18 @@ export abstract class Host implements Lifecycle {
   spawn(p: Task, request: SpawnRequest): number {
     const { kernel, calls } = this
     // Load the program while there is no child to undo.
-    const waits = this.loaded(p, request)
+    const waits = this.loaded(p, this.locate(p, request))
     if (waits !== 0) return waits
     const slot = kernel.fork(p.slot)
     if (slot < 0) return slot
     const child = this.child(p, slot)
     kernel.setProc(slot, P.Critical, 0)
+    for (let signal = 1; signal <= MAX_SIGNAL; signal++)
+      if (request.signalDefault & (1n << BigInt(signal - 1))) calls.signal(child, signal, SignalMode.DEFAULT)
+    if (request.signalMask !== undefined) calls.setSignalMask(child, MaskChange.Set, request.signalMask)
     let failed = 0
-    for (const action of request.fileActions ?? []) failed ||= Math.min(0, calls.act(child, action))
-    failed ||= this.exec(child, request)
+    for (const action of request.fileActions) failed ||= Math.min(0, calls.act(child, action))
+    failed ||= this.exec(child, { ...request, executable: this.locate(child, request) })
     if (failed !== GONE) {
       child.over = exited(CANNOT_START + 1)
       kernel.forgetChild(slot)
@@ -535,15 +538,33 @@ export abstract class Host implements Lifecycle {
   }
   /** Start the program of a spawned child while its parent's call is still running. */
   protected abstract started(child: Task): void
-  private loaded(p: Task, request: SpawnRequest): number {
+  /** The file that a request means. When none can run, the one whose error `exec` is to report. */
+  private locate(p: Task, request: SpawnRequest): string {
+    const paths = candidates(request)
+    let found = paths[0]!
+    if (paths.length === 1) return found
+    for (const path of paths) {
+      if (this.files.stat(this.dirOf(p, path), path, true, this.stat) < 0) continue
+      found = path
+      if (this.stat.type === FileType.FILE && this.stat.mode & EXEC_BITS) break
+    }
+    return found
+  }
+  /** `BLOCK` while the program in `path`, or the interpreter that it names, is compiled. Zero also when `exec` will fail. */
+  private loaded(p: Task, path: string, scripts = 0): number {
     const { stat } = this
-    const errno = this.files.stat(this.dirOf(p, request.executable), request.executable, true, stat)
-    if (errno < 0) return errno
-    if (stat.type !== FileType.FILE || stat.gid === 0) return 0
+    if (this.files.stat(this.dirOf(p, path), path, true, stat) < 0 || stat.type !== FileType.FILE) return 0
+    const { gid, size } = stat
+    const head = gid > 0 ? this.image.bytesOf(gid - 1) : this.contents(p, path, SCRIPT_LINE)
+    if (typeof head === "number") return 0
+    if (!isWasm(head)) {
+      const names = scripts === MAX_SCRIPTS ? undefined : interpreterOf(head.subarray(0, SCRIPT_LINE))
+      return names ? this.loaded(p, names[0]!, scripts + 1) : 0
+    }
     const program = this.find()
     if (program.module || program.failed) return 0
-    const id = stat.gid - 1
-    return this.await(p, program, () => this.image.bytesOf(id))
+    const whole = gid > 0 ? head : this.contents(p, path, size)
+    return typeof whole === "number" ? 0 : this.await(p, program, () => whole)
   }
 
   /** Whether an image stands captured in a fork. */

@@ -30,7 +30,7 @@ export async function buildInto(out: string): Promise<void> {
   const built = await Bun.build({ entrypoints: ["page.ts", "worker.ts", "disk-worker.ts"].map((name) => `${HERE}/${name}`), outdir: out, target: "browser", format: "esm" })
   if (!built.success) throw new Error(built.logs.join("\n"))
   await Bun.write(`${out}/wafflify.wasm`, Bun.file(WAFFLIFY))
-  for (const name of ["guest.wasm", "files.wasm"]) await Bun.write(`${out}/${name}`, Bun.file(`${GUESTS}/${name}`))
+  for (const name of ["guest.wasm", "files.wasm", "execs.wasm"]) await Bun.write(`${out}/${name}`, Bun.file(`${GUESTS}/${name}`))
 }
 
 export async function openLab(engine: Engine, whole = false): Promise<Lab> {
@@ -38,7 +38,7 @@ export async function openLab(engine: Engine, whole = false): Promise<Lab> {
   const scratch = await mkdtemp(`${SCRATCH}/wc-`)
   const dist = FROZEN ?? `${scratch}/dist`
   if (!FROZEN) await buildInto(dist)
-  const files = new Set(["page.js", "worker.js", "disk-worker.js", "wafflify.wasm", "guest.wasm", "files.wasm"])
+  const files = new Set(["page.js", "worker.js", "disk-worker.js", "wafflify.wasm", "guest.wasm", "files.wasm", "execs.wasm"])
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",

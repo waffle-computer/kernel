@@ -17,7 +17,7 @@ import { LEAVE } from "../../abi/trap.ts"
 import { Guest } from "../../abi/wire.ts"
 import { type Kernel } from "../kernel/kernel.ts"
 import { Errno, exited, F, FileKind, Job, NONE, P, Signal, signaled } from "../kernel/layout.ts"
-import { packStrings, unpackStrings } from "./args.ts"
+import { packBlocks, unpackStrings } from "./args.ts"
 import { type Host, PoolCalls } from "./calls.ts"
 import type { Tree } from "./files.ts"
 import { Companion, type ForkParts, Mode } from "./fork.ts"
@@ -140,7 +140,7 @@ export class WorkerHost implements Host {
     if (options.pipeBlocks) kernel.pipeBlocks = options.pipeBlocks
     this.calls = options.trace ? traced(new PoolCalls(this), kernel.worker) : new PoolCalls(this)
     this.placement = parkPlacement(this.calls, (image) => this.park(image))
-    this.seat = { proc: undefined as unknown as Image, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, first: 0 }
+    this.seat = { proc: undefined as unknown as Image, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0 }
     if (!options.marks) return
     this.marks = new Float64Array(options.marks)
     this.markCount = new Int32Array(options.marks, 0, 1)
@@ -443,9 +443,7 @@ export class WorkerHost implements Host {
 
   exec(request: ExecRequest, module: number): void {
     this.mark(Mark.ExecCalled)
-    const { env } = request
-    const list = Array.isArray(env) ? (env as string[]) : Object.entries(env).map(([name, value]) => `${name}=${value}`)
-    this.next = { module, record: packStrings(request.argv, list) }
+    this.next = { module, record: packBlocks(request.argv, request.environ) }
     this.kernel.prepareExec(this.seat.proc.slot)
   }
 

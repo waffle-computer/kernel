@@ -139,7 +139,7 @@ function forkPartsOf(module: WebAssembly.Module, source: Uint8Array<ArrayBuffer>
 }
 
 export function makePlace(program: Program, calls: CombinedCalls, placement: Placement<Task>): Place {
-  const seat: Seat<Task> = { proc: undefined as unknown as Task, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, first: 0 }
+  const seat: Seat<Task> = { proc: undefined as unknown as Task, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0 }
   const guest = new Guest()
   return { seat, guest, imports: makeGuestImports(program.wanted, seat, guest, calls, placement) }
 }

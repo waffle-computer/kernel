@@ -1,4 +1,4 @@
-import { BLOCK, type Calls, GONE } from "./calls.ts"
+import { BLOCK, type Calls, type ExecRequest, GONE } from "./calls.ts"
 import { entrance, gate, meter, SLOW } from "./gate.ts"
 import { LEAVE } from "./trap.ts"
 
@@ -24,6 +24,8 @@ export interface Seat<P> {
   /** What the call that is waiting has done so far. A new call finds the initial values. */
   progress: number
   deadline: number
+  /** What `exec` or `spawn` copied out of the program when it was first made. */
+  request: ExecRequest | undefined
   /** What the plain half of a gated call answered, for the half that waits. */
   first: number
 }
@@ -33,6 +35,7 @@ export const NO_DEADLINE = -1
 export function clearSeat<P>(seat: Seat<P>): void {
   seat.progress = 0
   seat.deadline = NO_DEADLINE
+  seat.request = undefined
 }
 
 export type SystemCall = (a: number, b: number, c: number, d: number) => number
@@ -98,17 +101,17 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
   }
   /** A handler makes calls of its own on this seat, so the waiting call's progress is put aside. */
   async function handlers(seat: Seat<P>): Promise<number> {
-    const { progress, deadline } = seat
+    const { progress, deadline, request } = seat
     let first = 0
     while (seat.dispatch && calls.deliverable(seat.proc)) {
-      seat.progress = 0
-      seat.deadline = NO_DEADLINE
+      clearSeat(seat)
       const flags = await seat.dispatch()
       if (!(flags & RAN)) break
       first = join(first, flags)
     }
     seat.progress = progress
     seat.deadline = deadline
+    seat.request = request
     return first
   }
   async function finish(
@@ -165,17 +168,17 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
  */
 export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placement<P> {
   function handlers(seat: Seat<P>): number {
-    const { progress, deadline } = seat
+    const { progress, deadline, request } = seat
     let first = 0
     while (seat.dispatch && calls.deliverable(seat.proc)) {
-      seat.progress = 0
-      seat.deadline = NO_DEADLINE
+      clearSeat(seat)
       const flags = seat.dispatch() as number
       if (!(flags & RAN)) break
       first = join(first, flags)
     }
     seat.progress = progress
     seat.deadline = deadline
+    seat.request = request
     return first
   }
   function finish(seat: Seat<P>, spec: BlockingImport, first: number, a: number, b: number, c: number, d: number): number {

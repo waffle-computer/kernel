@@ -264,7 +264,7 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     await system?.stop()
     system = undefined
     const started = performance.now()
-    system = await System.boot({ guests: ["guest", "files"], ...options })
+    system = await System.boot({ guests: ["guest", "files", "execs"], ...options })
     return performance.now() - started
   },
   async disk() {
