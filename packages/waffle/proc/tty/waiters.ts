@@ -4,13 +4,12 @@ import type { DirectoryHandle } from "../directory.js"
 import type { TtyCaller } from "./caller.js"
 import type { TtyDiscipline, TtyReadOutcome } from "./discipline.js"
 import type { TtyParkContext } from "./controller.js"
-import type { Termios, TtyRole } from "./table.js"
+import type { TtyRole } from "./table.js"
 
 /** Live requests own a parked lane. Logical waits are tied to the retained epoch. */
 export const TtyWaiterKind = objectFreeze({
   READ: "read",
   WRITE: "write",
-  DRAIN: "drain",
   DORMANT_READ: "dormant-read",
   DORMANT_POLL: "dormant-poll",
   RESUMING_READ: "resuming-read",
@@ -43,27 +42,11 @@ export interface WriteWaiter {
   settled: boolean
 }
 
-export interface DrainWaiter {
-  readonly kind: typeof TtyWaiterKind.DRAIN
-  readonly imageKey: number
-  readonly caller: TtyCaller
-  readonly role: TtyRole
-  readonly termios?: Termios
-  readonly flushInput: boolean
-  readonly park: TtyParkContext
-  interrupted: boolean
-  settled: boolean
-}
-
-export type ParkedWaiter = ReadWaiter | WriteWaiter | DrainWaiter
+export type ParkedWaiter = ReadWaiter | WriteWaiter
 export type TtyWaiter = ParkedWaiter | DormantWaiter | ResumingRead
 
 export function isParked(waiter: TtyWaiter): waiter is ParkedWaiter {
-  return (
-    waiter.kind === TtyWaiterKind.READ ||
-    waiter.kind === TtyWaiterKind.WRITE ||
-    waiter.kind === TtyWaiterKind.DRAIN
-  )
+  return waiter.kind === TtyWaiterKind.READ || waiter.kind === TtyWaiterKind.WRITE
 }
 
 const VTIME_UNIT_NS = 100_000_000n

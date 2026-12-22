@@ -807,6 +807,8 @@ terminal subsystem (`proc/tty/`):
   integer pointer),
   `TIOCSCTTY`, `TIOCNOTTY`, `TCFLSH`, `TCSBRK`, `TCXONC` (direct integer argument), and
   `TIOCGPTPEER` (direct `flags` integer; installs and returns the new slave fd `>= 0`).
+  `TCSETSW`, `TCSETSF` and a `TCSBRK` drain never wait for the other end to read, as on Linux: a PTY
+  has no device to drain to. Unread and stopped output stays queued.
   `FIONREAD` also works on a pipe or FIFO. As on Linux, both ends give the pipe's unread bytes,
   also while the pipe is full or its other end is closed. Any other request on a descriptor that is
   not a terminal returns `-ENOTTY`.
@@ -1143,6 +1145,7 @@ if the guest later closes or renumbers the `/` preopen.
   nothing for that name, and the next one is tried. A loaded link adds the names it leads to. `.`
   and `..` are taken out of a name as text. A guest confined to a directory never makes the loader
   run for a name outside it.
+
 - `path_readlink` returns the target exactly as written.
 - Calls that do not follow the last component leave a final link alone: `path_filestat_get` and
   `path_open` without the follow flag (`path_open` then returns `ENOTDIR`, 54, with

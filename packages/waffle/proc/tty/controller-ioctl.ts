@@ -1,7 +1,7 @@
-import { EAGAIN, EINVAL, EIO, ENOTTY, EPERM } from "../../core/control/errno.ts"
+import { EINVAL, EIO, ENOTTY, EPERM } from "../../core/control/errno.ts"
 import { ProcessError, Signal } from "../types.js"
 import type { TtyCaller } from "./caller.js"
-import type { TtyControllerHost, TtyOpResult, TtyParkContext } from "./controller.js"
+import type { TtyControllerHost, TtyOpResult } from "./controller.js"
 import type { TtyDiscipline } from "./discipline.js"
 import { encodeTtyDescriptorReply, type DecodedTtyEndpoint } from "./endpoint.js"
 import {
@@ -18,7 +18,7 @@ import {
   type TtyTableWriter,
   WINSIZE_BYTES,
 } from "./table.js"
-import { TtyWaiterKind, type TtyWaiter } from "./waiters.js"
+import type { TtyWaiter } from "./waiters.js"
 
 function fail(errno: number, message: string): ProcessError {
   return new ProcessError(errno, message)
@@ -81,7 +81,6 @@ export function dispatchTtyIoctl(
   request: number,
   argInt: number,
   payload: Uint8Array,
-  park?: TtyParkContext,
 ): TtyOpResult {
   const entry = access.requireHeldEndpoint(caller.holder, endpointId)
   const req = request >>> 0
@@ -90,7 +89,7 @@ export function dispatchTtyIoctl(
     throw fail(req === TtyIoctl.TIOCSPGRP ? ENOTTY : EIO, "TTY slave is hung up")
   const stopped = access.checkFirstPassStopped(caller)
   if (stopped) return stopped
-  const termiosResult = tryIoctlTermios(access, caller, entry, req, argInt, payload, park)
+  const termiosResult = tryIoctlTermios(access, caller, entry, req, argInt, payload)
   if (termiosResult) return termiosResult
   const sessionResult = tryIoctlSession(access, caller, entry, req, argInt)
   if (sessionResult) return sessionResult
@@ -104,7 +103,6 @@ function tryIoctlTermios(
   req: number,
   argInt: number,
   payload: Uint8Array,
-  park?: TtyParkContext,
 ): TtyOpResult | undefined {
   const pair = entry.pair
   switch (req) {
@@ -113,16 +111,16 @@ function tryIoctlTermios(
       encodeTermios(pair.discipline.getTermios(), out)
       return { kind: "done", result: 0, payload: out }
     }
+    // On a PTY, Linux applies TCSETSW at once too, also with unread or stopped output.
     case TtyIoctl.TCSETS:
-      return handleTcsets(access, caller, entry, payload, false, false)
     case TtyIoctl.TCSETSW:
-      return handleTcsets(access, caller, entry, payload, true, false, park)
+      return handleTcsets(access, caller, entry, payload, false)
     case TtyIoctl.TCSETSF:
-      return handleTcsets(access, caller, entry, payload, true, true, park)
+      return handleTcsets(access, caller, entry, payload, true)
     case TtyIoctl.TCFLSH:
       return handleTcflsh(access, caller, entry, argInt)
     case TtyIoctl.TCSBRK:
-      return handleTcsbrk(access, caller, entry, argInt, park)
+      return handleTcsbrk(access, caller, entry)
     case TtyIoctl.TCXONC:
       return handleTcxonc(access, caller, entry, argInt)
     default:
@@ -245,30 +243,9 @@ function handleTcflsh(
   return { kind: "done", result: 0 }
 }
 
-function handleTcsbrk(
-  access: TtyIoctlAccess,
-  caller: TtyCaller,
-  entry: IoctlEntry,
-  argInt: number,
-  park?: TtyParkContext,
-): TtyOpResult {
-  const pair = entry.pair
+/** A drain is done at once: a PTY has no device behind it, and Linux waits only for that. */
+function handleTcsbrk(access: TtyIoctlAccess, caller: TtyCaller, entry: IoctlEntry): TtyOpResult {
   access.checkMutateAuthorization(caller, entry)
-  if (argInt !== 0 && pair.discipline.pendingOutputBytes > 0 && pair.discipline.masterOpen) {
-    if (!park) return { kind: "done", result: -EAGAIN }
-    park.onPark()
-    pair.waiters.push({
-      kind: TtyWaiterKind.DRAIN,
-      imageKey: caller.imageKey,
-      caller,
-      role: entry.role,
-      flushInput: false,
-      park,
-      interrupted: false,
-      settled: false,
-    })
-    return { kind: "parked" }
-  }
   return { kind: "done", result: 0 }
 }
 
@@ -295,31 +272,12 @@ function handleTcsets(
   caller: TtyCaller,
   entry: IoctlEntry,
   payload: Uint8Array,
-  drain: boolean,
   flushInput: boolean,
-  park?: TtyParkContext,
 ): TtyOpResult {
   const pair = entry.pair
   access.checkMutateAuthorization(caller, entry)
   if (payload.byteLength < TERMIOS_BYTES) throw fail(EINVAL, "truncated termios payload")
-  const next = decodeTermios(payload)
-  if (drain && pair.discipline.pendingOutputBytes > 0 && pair.discipline.masterOpen) {
-    if (!park) return { kind: "done", result: -EAGAIN }
-    park.onPark()
-    pair.waiters.push({
-      kind: TtyWaiterKind.DRAIN,
-      imageKey: caller.imageKey,
-      caller,
-      role: entry.role,
-      termios: next,
-      flushInput,
-      park,
-      interrupted: false,
-      settled: false,
-    })
-    return { kind: "parked" }
-  }
-  const signals = access.applyTermiosDirect(pair, next, flushInput)
+  const signals = access.applyTermiosDirect(pair, decodeTermios(payload), flushInput)
   access.afterIoProgress(pair, signals)
   return { kind: "done", result: 0 }
 }

@@ -25,7 +25,6 @@ import {
   type ParkedWaiter,
   TtyReplies,
   TtyWaiterKind,
-  type DrainWaiter,
   type ReadWaiter,
   type TtyWaiter,
   type WriteWaiter,
@@ -1028,9 +1027,8 @@ export class TtyController {
     request: number,
     argInt: number,
     payload: Uint8Array,
-    park?: TtyParkContext,
   ): TtyOpResult {
-    return dispatchTtyIoctl(this.ioctlAccess(), caller, endpointId, request, argInt, payload, park)
+    return dispatchTtyIoctl(this.ioctlAccess(), caller, endpointId, request, argInt, payload)
   }
 
   /** Clean up every timer, wake all parked waiters with EIO, and clear all slots. */
@@ -1320,7 +1318,6 @@ export class TtyController {
       this.recordStoppedIfCancelled(waiter)
       return this.withdrawWaiter(pair, waiter)
     }
-    if (waiter.kind === TtyWaiterKind.DRAIN) return this.tryAdvanceDrain(pair, waiter)
     if (waiter.kind === TtyWaiterKind.WRITE) return this.tryAdvanceWrite(pair, waiter)
     return this.tryAdvanceRead(pair, waiter)
   }
@@ -1370,27 +1367,6 @@ export class TtyController {
       return this.dropOrFailWaiter(waiter, EINTR)
     }
     return undefined
-  }
-
-  private tryAdvanceDrain(pair: TtyPair, waiter: DrainWaiter): "removed" | "waiting" {
-    const current = this.resolveWaiterCaller(waiter)
-    if (!current) return this.dropOrFailWaiter(waiter)
-    const guard = this.checkParkedWaiterStopOrInterrupt(pair, waiter, current)
-    if (guard) return guard
-    const accessErr = this.checkWaiterAccess(() => {
-      this.checkSessionForMutate(current, pair)
-      if (waiter.role === TtyRole.SLAVE) this.checkBackgroundMutate(current, pair)
-    })
-    if (accessErr !== 0) return this.dropOrFailWaiter(waiter, accessErr)
-    if (pair.discipline.pendingOutputBytes > 0 && pair.discipline.masterOpen) return "waiting"
-    if (!waiter.park.tryClaim()) return this.dropOrFailWaiter(waiter)
-    waiter.settled = true
-    if (waiter.termios) {
-      const signals = this.applyTermiosDirect(pair, waiter.termios, waiter.flushInput)
-      this.deliverDisciplineSignals(pair, signals)
-    }
-    pair.replies.add(waiter.park, 0)
-    return "removed"
   }
 
   private tryAdvanceWrite(pair: TtyPair, waiter: WriteWaiter): "removed" | "waiting" {
