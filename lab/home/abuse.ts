@@ -15,7 +15,8 @@ export const FAULTS: readonly (readonly [script: string, out: string])[] = [
   ["guest fault; echo $?; clear >/dev/null; echo $?", "1\n0\n"],
   ["guest wild; echo $?; clear >/dev/null; echo $?", "1\n0\n"],
   ["guest deep 1000; guest deep 100000000; echo $?; clear >/dev/null; echo $?", "0\n139\n0\n"],
-  ["guest framed 500 >/dev/null; echo $?; guest framed 100000; echo $?; clear >/dev/null; echo $?", "0\n1\n0\n"],
+  // Big frames. An engine with little stack of its own ends the program with 139, the others with 1.
+  ["guest framed 500 >/dev/null; echo $?; guest framed 100000; [ $? -ne 0 ]; echo $?; clear >/dev/null; echo $?", "0\n0\n0\n"],
   ["guest spin & p=$!; clear >/dev/null; kill -9 $p; wait $p; echo $?", "137\n"],
   ["guest spin & p=$!; clear >/dev/null; kill $p; wait $p; echo $?", "143\n"],
   ["guest calls & p=$!; clear >/dev/null; kill -9 $p; wait $p; echo $?", "137\n"],
