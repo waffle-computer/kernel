@@ -97,11 +97,12 @@ impl Question {
 fn version(moved: i32, names: i32, ino: i32) -> i32 {
     if ino > 0 { moved } else { moved.wrapping_add(names) }
 }
+/// Plain loads are enough for a yes: what is remembered held together once, and each half held until its own look. So both held
+/// until the first of the two looks, whichever that was. WebKit made atomic loads as cheap as these only in October 2026.
 #[inline(always)]
 pub fn is_current(entry: At, ino: i32) -> bool {
-    let moved = load(head(header::MOVED));
-    let names = if ino > 0 { 0 } else { load(head(header::NAMES)) };
-    version(moved, names, ino) == get(entry + kept::VERSION)
+    let names = if ino > 0 { 0 } else { get(head(header::NAMES)) };
+    version(get(head(header::MOVED)), names, ino) == get(entry + kept::VERSION)
 }
 
 /// What `stat` tells, in the area. Answers where, or a negative answer.
@@ -132,23 +133,25 @@ pub fn stat(question: Question) -> i32 {
 }
 #[inline(always)]
 fn recalled(area: Area, entry: At, ino: i32) -> i32 {
-    if ino < 0 {
-        return if is_current(entry, ino) { ino } else { TORN };
-    }
-    // The inode's sequence first: while it stays the same, the name and what it leads to are from one moment.
-    let row = inode_row(ino);
-    let before = load(row + inode::SEQ);
     if !is_current(entry, ino) {
         return TORN;
     }
-    if before != get(entry + kept::SEQ) {
-        return read_again(area.fence(), entry, ino, before);
+    if ino < 0 {
+        return ino;
+    }
+    if get(inode_row(ino) + inode::SEQ) != get(entry + kept::SEQ) {
+        return read_again(area.fence(), entry, ino);
     }
     (entry + kept::FOUND) as i32
 }
 /// The path still leads there, but the inode has changed.
 #[inline(never)]
-fn read_again(fence: At, entry: At, ino: i32, before: i32) -> i32 {
+fn read_again(fence: At, entry: At, ino: i32) -> i32 {
+    // Here the order counts. The path must still lead there after the first look at the sequence of what is read now.
+    let before = load(inode_row(ino) + inode::SEQ);
+    if load(head(header::MOVED)) != get(entry + kept::VERSION) {
+        return TORN;
+    }
     // Odd, so that nobody takes half of it for an answer.
     put(entry + kept::SEQ, -1);
     if !read_row(fence, entry + kept::FOUND, ino, before) {
