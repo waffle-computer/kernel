@@ -11,9 +11,8 @@ import {
   NET_SOCK_FLAGS_MASK,
   NET_SOCK_NONBLOCK,
   NET_TYPE_MASK,
-  decodeWireSockAddr,
-  encodeWireSockAddr,
 } from "./socket-lane-layout.js"
+import { decodeWireSockAddr, encodeWireSockAddr } from "./wire-sock-addr.js"
 import {
   INITIAL_SOCKET_RIGHTS,
   defaultUnboundAddr,

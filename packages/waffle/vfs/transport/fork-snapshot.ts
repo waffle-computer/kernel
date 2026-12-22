@@ -12,7 +12,7 @@ import type { ContextKey } from "../types.js"
 import { BinaryCursor } from "./authority-cursor.js"
 import { encodeContextKey, ReplyFlagBit } from "./lane-layout.js"
 
-const StageForkResourceTag = {
+const StageForkResourceTag = Object.freeze({
   FILE: 0,
   DIRECTORY: 1,
   SOCKET: 2,
@@ -23,15 +23,15 @@ const StageForkResourceTag = {
   SYNTHETIC_FILE: 7,
   HOST_STREAM: 8,
   PATH: 9,
-} as const
+} as const)
 
-const ForkSlotFlag = {
+const ForkSlotFlag = Object.freeze({
   CLOEXEC: 1 << 0,
   HAS_PREOPEN: 1 << 1,
   SECONDARY_OR_CURSOR: 1 << 2,
   TTY_VIA_CTTY: 1 << 3,
   TTY_HAS_FLAGS: 1 << 4,
-} as const
+} as const)
 
 const FORK_SLOT_FLAGS_ALL =
   ForkSlotFlag.CLOEXEC |

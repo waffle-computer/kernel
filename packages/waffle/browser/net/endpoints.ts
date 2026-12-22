@@ -55,6 +55,7 @@ import {
   BacklogWaitQueue,
   TCP_INVALID,
   TCP_IN_USE,
+  TCP_NO_BUFFERS,
   TCP_PIPE,
   TCP_REFUSED,
   TCP_RESET,
@@ -65,6 +66,7 @@ import {
 import { netErrorErrno, type NetworkEgress } from "./outbound.js"
 import { OutboundSocket, type OutboundSink } from "./outbound-socket.js"
 import { AGAIN, type NetError, type PeerAddr } from "./protocol.js"
+import { runAll } from "./run-all.js"
 import { abstractNameError } from "./unix-paths.js"
 import {
   BacklogOutcome,
@@ -110,7 +112,7 @@ export const NetShutdownHow = {
   RDWR: 3,
 } as const
 
-/** Shared receive window (matches `VirtualNet` and `OutboundSocket` 1 MiB credit bound). */
+/** Shared receive window (matches `LoopbackSocket` and `OutboundSocket` 1 MiB credit bound). */
 export const SOCKET_RECEIVE_WINDOW = 1 << 20
 const MIN_SOCKBUF = 4096
 const MAX_TCP_BACKLOG = 128
@@ -195,10 +197,10 @@ class ReceiveQueue {
     return this.consumedTotal + this.queued
   }
 
+  /** Takes ownership of `bytes`. */
   push(bytes: Uint8Array): void {
     if (bytes.byteLength === 0) return
-    // Copy incoming transport bytes so shared or Wasm views are never aliased across turns.
-    this.chunks.push(bytes.slice())
+    this.chunks.push(bytes)
     this.queued += bytes.byteLength
   }
 
@@ -772,10 +774,8 @@ export class KernelSocketEndpoint {
     if ((bump & SocketEpollBump.IN) !== 0) this.epollInSeq = (this.epollInSeq + 1) | 0
     if ((bump & SocketEpollBump.OUT) !== 0) this.epollOutSeq = (this.epollOutSeq + 1) | 0
     if ((bump & SocketEpollBump.ERR_HUP) !== 0) this.epollErrHupSeq = (this.epollErrHupSeq + 1) | 0
-    this.publishEpollSlot(bump !== SocketEpollBump.NONE)
-    for (const listener of Array.from(this.observers)) {
-      listener()
-    }
+    const publish = () => this.publishEpollSlot(bump !== SocketEpollBump.NONE)
+    runAll("Reporting a socket change failed", [publish, ...this.observers])
   }
 
   readiness(): KernelSocketReadiness {
@@ -881,11 +881,6 @@ export class KernelSocketEndpoint {
       writable: () => {
         this.notifyChange(SocketEpollBump.OUT)
       },
-      reset: () => {
-        this.peerReset = true
-        this.setSoError(ECONNRESET)
-        this.notifyChange(SocketEpollBump.ALL)
-      },
       peerClosed: (reset) => {
         if (this.domain === NetDomain.UNIX) this.unixPeerClosed = true
         if (reset) this.resetByPeer()
@@ -951,7 +946,8 @@ export class KernelSocketEndpoint {
           this.transport?.socket.consumed(bytes.byteLength)
           return
         }
-        this.recvQueue.push(bytes)
+        // The policy's stream may reuse its buffer.
+        this.recvQueue.push(bytes.slice())
         this.notifyChange(SocketEpollBump.IN)
       },
       end: () => {
@@ -1193,6 +1189,7 @@ export class KernelSocketEndpoint {
       this.refreshEpollSlot()
       return { kind: SocketCallResult.Again }
     }
+    if (written === TCP_NO_BUFFERS) return { kind: SocketCallResult.Error, errno: ENOBUFS }
     if (written === TCP_PIPE) return { kind: SocketCallResult.Error, errno: EPIPE }
     if (written === TCP_RESET) {
       this.peerReset = true
@@ -1247,19 +1244,30 @@ export class KernelSocketEndpoint {
       this.activeConnectAttempt.outcome = { kind: ConnectOutcome.Retired }
     }
     this.activeConnectAttempt = undefined
-    this.cancelWaitingOnListener(true)
-    this.unregisterListener(namespace)
-    this.backlogQueue.close()
-    this.closeUnclaimedAccepts()
-    const transport = this.transport
+    // A peer's code can throw as its connection closes; the rest still closes and wakes.
+    runAll("Closing a socket failed", [
+      () => this.cancelWaitingOnListener(true),
+      () => this.unregisterListener(namespace),
+      () => this.backlogQueue.close(),
+      () => this.closeUnclaimedAccepts(),
+      () => this.closeTransport(),
+      () => this.datagram?.close(),
+      () => this.discardInput(),
+      () => this.unpairUnix(),
+      () => this.notifyChange(),
+    ])
+  }
+
+  private closeTransport(): void {
+    const { transport } = this
     this.transport = undefined
     if (transport?.kind === "loopback") transport.socket.close(this.closeResets())
     else transport?.socket.close()
-    this.datagram?.close()
-    this.discardInput()
+  }
+
+  private unpairUnix(): void {
     if (this.unixPeer) this.unixPeer.unixPeer = undefined
     this.unixPeer = undefined
-    this.notifyChange()
   }
 
   /**
@@ -1292,14 +1300,19 @@ export class KernelSocketEndpoint {
   destroy(namespace: NetNamespace): void {
     if (this.destroyed) return
     this.sendsInParts = 0
-    this.markLastFdClosed(namespace)
-    this.destroyed = true
-    // Any still-claimed accept entries belong to a dead owner, which never accepted them.
-    const remaining = this.pendingAccepts.splice(0)
-    for (let i = 0; i < remaining.length; i++) this.abandonAccept(remaining[i]!.endpointId)
-    this.discardInput()
-    this.observers.clear()
-    this.epollSlot = undefined
+    runAll("Destroying a socket failed", [
+      () => this.markLastFdClosed(namespace),
+      () => {
+        this.destroyed = true
+      },
+      // Any still-claimed accept entries belong to a dead owner, which never accepted them.
+      () => this.abandonAccepts(this.pendingAccepts.splice(0)),
+      () => this.discardInput(),
+      () => {
+        this.observers.clear()
+        this.epollSlot = undefined
+      },
+    ])
   }
 
   private unregisterListener(namespace: NetNamespace): void {
@@ -1327,18 +1340,16 @@ export class KernelSocketEndpoint {
     this.table.onLastRef(endpointId)
   }
 
+  private abandonAccepts(entries: readonly PendingAcceptEntry[]): void {
+    const abandons = entries.map((entry) => () => this.abandonAccept(entry.endpointId))
+    runAll("Closing unaccepted connections failed", abandons)
+  }
+
+  /** Accepts already claimed stay queued until their claim commits or releases. */
   private closeUnclaimedAccepts(): void {
-    const kept: PendingAcceptEntry[] = []
-    for (let i = 0; i < this.pendingAccepts.length; i++) {
-      const entry = this.pendingAccepts[i]!
-      if (entry.claimedBy !== undefined) {
-        kept.push(entry)
-        continue
-      }
-      this.abandonAccept(entry.endpointId)
-    }
-    this.pendingAccepts.length = 0
-    for (let i = 0; i < kept.length; i++) this.pendingAccepts.push(kept[i]!)
+    const all = this.pendingAccepts.splice(0)
+    for (const entry of all) if (entry.claimedBy !== undefined) this.pendingAccepts.push(entry)
+    this.abandonAccepts(all.filter((entry) => entry.claimedBy === undefined))
   }
 }
 
@@ -1712,9 +1723,8 @@ export class KernelSocketTable {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
-    for (const id of Array.from(this.endpoints.keys())) {
-      this.onLastRef(id)
-    }
+    const destroys = Array.from(this.endpoints.keys(), (id) => () => this.onLastRef(id))
+    runAll("Disposing the socket table failed", destroys)
   }
 
   private createPathListener(

@@ -733,13 +733,11 @@ describe("production reachability discovery reports", () => {
     await withTempFixture(
       {
         "group/target/transport.ts": "export const transport = 1;\n",
-        "network/target/debug/generated.ts": "export const generated = 1;\n",
         "dist/index.ts": "export const built = 1;\n",
       },
       (root) => {
         const files = productionFiles(root)
         expect(files).toContain("group/target/transport.ts")
-        expect(files).not.toContain("network/target/debug/generated.ts")
         expect(files).not.toContain("dist/index.ts")
       },
     )

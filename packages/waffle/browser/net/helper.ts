@@ -48,8 +48,9 @@ import {
 } from "./unix-paths.js"
 import { EBADF, ECANCELED, ECONNREFUSED, EINVAL, ENOBUFS, ENOTCAPABLE } from "./unix-status.js"
 import { RingWriter } from "./ring.js"
-import { TCP_INVALID, TCP_REFUSED } from "./tcp-status.js"
+import { TCP_INVALID, TCP_NO_BUFFERS, TCP_REFUSED } from "./tcp-status.js"
 import type { NetConnect } from "./outbound.js"
+import { runAll, undoAfter } from "./run-all.js"
 import { OutboundSocket, ringOutboundSink } from "./outbound-socket.js"
 import {
   acceptedAddress,
@@ -72,7 +73,7 @@ export { NetNamespace } from "./namespace.js"
 
 const encoder = new TextEncoder()
 const json = (value: unknown) => encoder.encode(JSON.stringify(value))
-/** What a guest reads from a loopback socket whose network module failed. */
+/** What a guest reads from a loopback socket its peer reset. */
 const SOCKET_RESET: NetError = {
   name: "Error",
   message: "socket ECONNRESET",
@@ -147,12 +148,6 @@ interface DeliverySink {
 
 /** External network policy. Honor manual redirects and return already-decoded Fetch bodies. */
 export type NetFetch = (url: string, options: RequestInit) => Promise<Response>
-export type {
-  NetConnect,
-  NetConnectErrorCode,
-  NetOutboundStream,
-  NetOutboundTarget,
-} from "./outbound.js"
 
 /**
  * The helper invokes the runtime's name lookup on its responsive I/O thread. `signal` aborts when
@@ -295,28 +290,22 @@ export class NetHelper {
     this.connections.clear()
     this.listeners.clear()
     this.sharedListeners.clear()
-    const failures: unknown[] = []
-    const attempt = (operation: () => void) => {
-      try {
-        operation()
-      } catch (error) {
-        failures.push(error)
-      }
-    }
-    for (const { socket, reset } of sockets) attempt(() => socket.close(reset))
-    for (const socket of outbound) attempt(() => socket.reset())
-    for (const job of fetches) {
-      attempt(() => job.controller.abort())
-      job.wake?.()
-    }
-    for (const conn of connections) attempt(() => conn.error("the server stopped"))
-    for (const port of ports) attempt(() => this.hooks.stopped?.(port))
-    for (const queue of backlogs) attempt(() => queue.close())
+    const steps: (() => void)[] = []
+    for (const { socket, reset } of sockets) steps.push(() => socket.close(reset))
+    for (const socket of outbound) steps.push(() => socket.reset())
+    for (const job of fetches)
+      steps.push(
+        () => job.controller.abort(),
+        () => job.wake?.(),
+      )
+    for (const conn of connections) steps.push(() => conn.error("the server stopped"))
+    for (const port of ports) steps.push(() => this.hooks.stopped?.(port))
+    for (const queue of backlogs) steps.push(() => queue.close())
     // The runtime owner retains and joins these; helper disposal itself stays synchronous.
     for (const { scope, lease, unlink } of bindings)
-      attempt(() => void this.paths?.cleanup.unbind(scope, lease, unlink))
-    attempt(() => this.paths?.retire())
-    if (failures.length) throw new AggregateError(failures, "Network helper disposal failed")
+      steps.push(() => void this.paths?.cleanup.unbind(scope, lease, unlink))
+    steps.push(() => this.paths?.retire())
+    runAll("Network helper disposal failed", steps)
   }
 
   /** The listener handle for `port`, if this worker is serving it. */
@@ -609,7 +598,6 @@ export class NetHelper {
             )
         },
         end,
-        reset: () => fail("the network stopped"),
         // A server that resets sends no end: the request fails in its place.
         peerClosed: (reset) => {
           if (reset) fail("the server reset the connection")
@@ -668,7 +656,7 @@ export class NetHelper {
         continue
       }
       if (count < 0) {
-        fail("the server stopped")
+        fail(count === TCP_NO_BUFFERS ? "the page is out of memory" : "the server stopped")
         return
       }
       at += count
@@ -701,8 +689,8 @@ export class NetHelper {
       listening?.call(this.hooks, local.port, host)
       if (this.live() && this.namespace.commitListener(local)) return local.port
     } catch (error) {
-      if (this.listeners.get(id) === local) this.close(id)
-      throw error
+      if (this.listeners.get(id) !== local) throw error
+      undoAfter(error, "Listening failed", [() => this.close(id)])
     }
     if (this.listeners.get(id) === local) this.close(id)
     return ERROR
@@ -720,10 +708,6 @@ export class NetHelper {
       },
       writable: () => {
         void this.ring.write(id, Kind.Writable)
-      },
-      // After any bytes already handed over, as an outbound stream failure is reported.
-      reset: () => {
-        sending = sending.then(() => this.ring.write(id, Kind.Error, json(SOCKET_RESET)))
       },
       // A peer that reset its end sent no end: the guest reads the reset in its place.
       peerClosed: (reset: boolean) => {
@@ -943,9 +927,7 @@ export class NetHelper {
         ? this.namespace.connectAbstract(target, sink)
         : this.namespace.connectPath(target, sink)
     if (typeof socket === "number") return socket === BACKLOG_FULL ? ECONNREFUSED : socket
-    this.sockets.set(req.id, socket)
-    this.reads.set(req.id, account)
-    return 0
+    return this.adopt(req.id, socket, account) ? 0 : ECANCELED
   }
 
   /** The name is free for a new bind as soon as this returns. */
@@ -963,10 +945,24 @@ export class NetHelper {
     const backlog = this.pending.get(listener)
     if (!backlog) return
     this.pending.delete(listener)
-    for (const conn of backlog) this.close(conn, backlog)
+    const closes = Array.from(backlog, (conn) => () => this.close(conn, backlog))
+    runAll("Closing unaccepted connections failed", closes)
+  }
+
+  /** Own a connected socket, unless the listener's code disposed this helper as it accepted. */
+  private adopt(id: number, socket: LoopbackSocket, account: ReadAccount): boolean {
+    if (this.disposed) {
+      socket.close(true)
+      return false
+    }
+    this.sockets.set(id, socket)
+    this.reads.set(id, account)
+    return true
   }
 
   private writeStream(id: number, data: Uint8Array): number {
+    // Credit counts bytes, so an array of wider numbers from the guest's Worker is refused.
+    if (!(data instanceof Uint8Array)) return TCP_INVALID
     const socket = this.sockets.get(id)
     // A Unix write fails immediately with EPIPE even after a clean close.
     if (socket)
@@ -1013,9 +1009,7 @@ export class NetHelper {
       const connected = this.namespace.connect(req.port, this.socketSink(req.id, account), req.host)
       if (typeof connected === "number")
         return [connected === BACKLOG_FULL ? TCP_REFUSED : connected, 0]
-      this.sockets.set(req.id, connected.socket)
-      this.reads.set(req.id, account)
-      return [0, connected.port]
+      return this.adopt(req.id, connected.socket, account) ? [0, connected.port] : [ERROR, 0]
     }
     if (!this.connectRequest) return [UNSUPPORTED, 0]
     if (!Number.isInteger(req.port) || req.port < 1 || req.port > 65535) return [TCP_INVALID, 0]

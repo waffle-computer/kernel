@@ -249,9 +249,8 @@ function withRootTtyTables(expected: string[]) {
  * The VFS kernel Worker owns all filesystem state. Each page identity (the startup root, two
  * connections, a fork, a group and a guest) now allocates one fixed 68 KiB kernel lane and one
  * more revocation word. They replace the legacy connection buffer, request control, transport
- * signal and growable request arena (a 64 MiB arena after a fallback refusal). Startup adds the
- * 4096-slot owner-state table and drops the shared tree, lock table, 95 segment placeholders and
- * the 64 MiB storage root.
+ * signal and growable request arena (a 64 MiB arena after a fallback refusal). Startup drops the
+ * shared tree, lock table, 95 segment placeholders and the 64 MiB storage root.
  */
 function withKernelLanes(expected: string[], fallback: boolean) {
   const identities = ["startup", "connection", "connection", "fork", "group", "guest"]
@@ -269,7 +268,6 @@ function withKernelLanes(expected: string[], fallback: boolean) {
   const remaining = events.filter((event) => !arena(event))
   give(remaining, identities, fixed(69632))
   give(remaining, identities.slice(1), fixed(4))
-  give(remaining, ["startup"], fixed(16384))
   remaining.sort()
   return remaining
 }

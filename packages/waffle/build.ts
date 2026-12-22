@@ -1,7 +1,6 @@
 // Keep shared Node modules separate so imports in the same realm see the same state.
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
-import { buildNetwork, NETWORK_ASSETS } from "./tooling/build-network"
 import { packageProgramTools, programToolSources } from "./tooling/program-tools-package"
 
 const ASCII_LIMIT = 128
@@ -649,10 +648,8 @@ async function emitAllModules(
 
 export async function buildNodeModules(
   root = import.meta.dir,
-  prepareNetwork = buildNetwork,
   prepareProgramTools: (root: string) => void | Promise<void> = packageProgramTools,
 ): Promise<void> {
-  await prepareNetwork(root)
   await prepareProgramTools(root)
   const outdir = join(root, "dist")
   rmSync(outdir, { recursive: true, force: true })
@@ -682,9 +679,6 @@ export async function buildNodeModules(
       join(outdir, "tooling/program/program-transformer.json"),
     )
   }
-  mkdirSync(join(outdir, "browser/net"), { recursive: true })
-  for (const asset of NETWORK_ASSETS)
-    copyFileSync(join(root, "browser/net", asset), join(outdir, "browser/net", asset))
 }
 
 export async function buildFrameworkBootstrap(
