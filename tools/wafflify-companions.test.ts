@@ -20,6 +20,9 @@ const fork = prepare(threadedFork, InterruptProfile.Supervised).bytes
 /** A module with one struct type, which browsers accept and Wafflify does not admit. */
 const UNADMITTED = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 3, 1, 0x5f, 0])
 
+/** Enough that a random byte would now and then equal the one it replaces. */
+const COPIES = 1500
+
 /** Both builds with the same fault in what they return, so that they still agree. */
 function checkWithFault(fault: (companion: Uint8Array) => Uint8Array): CompanionCheck {
   const faulty: Synthesize = (program) => {
@@ -63,14 +66,15 @@ test("recorded programs that are all refused fail", () => {
   expect(() => compareRecorded(check, programs, 1)).toThrow("only 0 of 1 recorded programs")
 })
 
-test("each changed byte starts from the program as it was given", () => {
+test("each changed copy differs from the program as it was given in one byte", () => {
   const seen: number[] = []
   const refuse: Synthesize = (program) => {
     seen.push(program.reduce((count, byte, at) => count + Number(byte !== fork[at]), 0))
     throw new WebAssembly.CompileError("refused")
   }
   const program = Buffer.from(fork)
-  new CompanionCheck(refuse, refuse, executable).compareChanged("a fork", program, 20)
-  expect(Math.max(...seen)).toBe(1)
+  new CompanionCheck(refuse, refuse, executable).compareChanged("a fork", program, COPIES)
+  // Both builds see each copy.
+  expect(seen).toEqual(Array(2 * COPIES).fill(1))
   expect(new Uint8Array(program)).toEqual(new Uint8Array(fork))
 })
