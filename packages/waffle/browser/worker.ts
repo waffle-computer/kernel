@@ -316,6 +316,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     if (isRetired()) unwindRetired()
   }
   let cpuClock: WorkerCpuClock | undefined
+  const threadTime = () => cpuClock?.threadTime() ?? 0
   const jobStop = createJobStopController(
     req.processOwner?.doorbell,
     () => started || granted,
@@ -1463,6 +1464,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
             checkActive,
             canSleep,
             startWakeClock: binding.startClock,
+            threadTime,
           }
           return { live, enter: binding.enter }
         },
@@ -1531,6 +1533,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
           imports: instanceImports,
           checkActive,
           canSleep,
+          threadTime,
         })
         await runWorkerGuest({
           req,

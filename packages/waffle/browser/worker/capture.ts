@@ -182,7 +182,7 @@ export function capture(
   } catch (error) {
     // There is no trustworthy stack to replay. Close the reserved owner turn before failing.
     if (typeof reservation !== "number")
-      live.client.sleepFinish(id, isFailedAllocation(error) ? ENOMEM : EAGAIN)
+      live.client.sleepFinish(id, isFailedAllocation(error) ? ENOMEM : EAGAIN, 0)
     throw error
   }
   let errno = 0
@@ -206,7 +206,7 @@ export function capture(
   const result =
     typeof reservation === "number"
       ? live.client.continuationFinish(id, errno)
-      : live.client.sleepFinish(id, errno)
+      : live.client.sleepFinish(id, errno, live.threadTime())
   // Once acknowledged, this Worker no longer owns a live process or its descriptors.
   if (typeof reservation !== "number" && result === 0) return { arena: address, result }
   live.checkActive()

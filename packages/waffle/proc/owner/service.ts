@@ -1037,7 +1037,7 @@ export class ProcessOwnerService {
           return
         case OwnerRequestKind.SLEEP_FINISH:
           emitRefused = false
-          this.sleep.finish(image, id, frame.attemptId, frame.errno)
+          this.sleep.finish(image, id, frame)
           return
         case OwnerRequestKind.SPAWN:
           result = await this.claimedSpawn(image, lane, id, frame.body)

@@ -132,10 +132,10 @@ export async function sleepOwner(cleanup: (() => Promise<void>)[], eligible = tr
     expect(joinKey.attemptId).toBe(attemptId)
     const ack = (ok = true) => send({ type: Control.SLEEP_BEGIN_ACK, joinKey, ok })
     const stored = () => send({ type: Control.SLEEP_CAPTURE_STORED, joinKey })
-    const finish = (errno = 0) =>
+    const finish = (errno = 0, threadCpuMicros = 0) =>
       lane.publishFinish(
         attemptId,
-        writeSleepFinish(lane.scratch, lane.scratchView, attemptId, errno),
+        writeSleepFinish(lane.scratch, lane.scratchView, attemptId, errno, threadCpuMicros),
       )
     return { ack, stored, finish, joinKey, attemptId, lane }
   }

@@ -740,8 +740,9 @@ export function addSlotCpuSettled(directory: SharedArrayBuffer, totals: number[]
 }
 
 /**
- * The thread whose exec won leaves its time for the new program's main thread. The time comes from
- * the caller's Worker, so anything but a whole count of microseconds leaves nothing.
+ * The thread whose exec won leaves its time for the new program's main thread, and a program that
+ * goes to sleep leaves it for the Worker that wakes it. The time comes from the caller's Worker, so
+ * anything but a whole count of microseconds leaves nothing.
  */
 export function handOverThreadCpuTime(account: CpuAccount, micros: number): void {
   if (!numberIsSafeInteger(micros) || micros < 0) return
