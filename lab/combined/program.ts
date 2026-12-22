@@ -3,12 +3,11 @@ import { type Entrance, NO_DEADLINE, type Placement, type Seat } from "../abi/pl
 import { forTable } from "../abi/gate.ts"
 import { Guest, type SharedSize } from "../abi/wire.ts"
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
-import { extractRewindMap, lazyOrdinalsOf } from "../../packages/waffle/interrupt/rewind-map.ts"
 import type { CombinedCalls } from "./calls.ts"
 import type { Caller, FiveCalls } from "./core/five.ts"
 import { makeGuestImports } from "./imports.ts"
 import { Doing, NONE } from "./kernel/layout.ts"
-import { type FirstMemory, prepare, prepareCompanion, RESET, SIZE_CALLS, SizeCall } from "./prepare.ts"
+import { type FirstMemory, RESET, SIZE_CALLS, SizeCall } from "./first-memory.ts"
 import type { Task, ThreadEntry } from "./task.ts"
 
 const abi = ContinuationAbi.exports
@@ -40,7 +39,7 @@ export interface Exports {
 }
 
 /** What a fork needs beside the program itself. */
-interface ForkParts {
+export interface ForkParts {
   readonly companion: WebAssembly.Module
   readonly ordinals: readonly number[]
   /** Slots of the `__wafflify_get_i32` and `__wafflify_set_i32` accessors. */
@@ -135,8 +134,6 @@ export interface Image {
 /** Notes which engine call this Worker is in, because WebKit does not always come back from them. */
 export const engine: { doing: (what: Doing) => Doing } = { doing: () => Doing.Other }
 
-export type Synthesize = (source: Uint8Array) => Uint8Array
-
 /** A compiled program as one Worker sends it to the others. */
 export interface Compiled {
   readonly id: number
@@ -146,7 +143,7 @@ export interface Compiled {
   readonly shared: boolean
   readonly fork: ForkParts | undefined
 }
-const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
+export const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
   WebAssembly.Module.imports(module).map(({ module: space, name }) => ({ module: space, name }))
 
 export function adopt(program: Program, { module, first, again, shared, fork }: Compiled): void {
@@ -157,34 +154,6 @@ export function adopt(program: Program, { module, first, again, shared, fork }: 
   program.shared = shared
   program.fork = fork
   program.module = module
-}
-
-export async function compile(id: number, source: Uint8Array<ArrayBuffer>, synthesize: Synthesize, checked = false): Promise<Compiled> {
-  const { bytes, first, again, shared } = prepare(source, checked)
-  const module = await WebAssembly.compile(bytes)
-  const parts = forkPartsOf(module, source, synthesize)
-  const fork = parts && { ...parts.known, companion: await WebAssembly.compile(parts.companion) }
-  return { id, module, first, again, shared, fork }
-}
-/** The same without a turn of the event loop, for a Worker whose programs do not suspend. */
-export function compileNow(id: number, source: Uint8Array<ArrayBuffer>, synthesize: Synthesize, checked = false): Compiled {
-  const { bytes, first, again, shared } = prepare(source, checked)
-  const module = new WebAssembly.Module(bytes)
-  const parts = forkPartsOf(module, source, synthesize)
-  return { id, module, first, again, shared, fork: parts && { ...parts.known, companion: new WebAssembly.Module(parts.companion) } }
-}
-function forkPartsOf(module: WebAssembly.Module, source: Uint8Array<ArrayBuffer>, synthesize: Synthesize): { companion: Uint8Array<ArrayBuffer>; known: Omit<ForkParts, "companion"> } | undefined {
-  if (!wantedBy(module).some(({ name }) => name === ContinuationAbi.imports.fork_reserve)) return undefined
-  const map = extractRewindMap(source)
-  const ordinals = lazyOrdinalsOf(map)
-  const companion = prepareCompanion(synthesize(source))
-  const { getGlobals, setGlobals } = map.accessors[0]!
-  return { companion, known: {
-    ordinals,
-    stackPointer: getGlobals.indexOf(map.savedGlobals[0]!.index),
-    started: getGlobals.indexOf(map.startedGlobal!),
-    setMode: setGlobals.indexOf(map.modeGlobal!),
-  } }
 }
 
 export function makePlace(program: Pick<Program, "wanted">, calls: CombinedCalls, five: (caller: Caller) => FiveCalls, placement: Placement<Task>): Place {

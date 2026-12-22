@@ -5,7 +5,7 @@
 import { BLOCK } from "../abi/calls.ts"
 import { Errno, FileType, newStat, OpenFlag, ROOT_INO, type Stat } from "../files/src/store.ts"
 import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
-import { SharedStore, stepPages } from "../files/src/shared/shared-store.ts"
+import { cutToFit, SharedStore, stepPages } from "../files/src/shared/shared-store.ts"
 import { Condemned, type Handles } from "./kernel/kernel.ts"
 import { MAX_FILES, MAX_PROCS, USER } from "./kernel/layout.ts"
 
@@ -283,19 +283,21 @@ export class Files extends SharedStore implements Handles {
     return this.settledRoom(this.inside.withRoom(this.inside.handleInode(handle), () => this.writeOne(handle, part, AT_POSITION)))
   }
   /** The store's `writeStep`, with a position that is read and moved under the lock. */
-  private writeOne(handle: number, from: Uint8Array, position: number): number {
+  private writeOne(handle: number, all: Uint8Array, position: number): number {
     const { inside } = this
     const ino = inside.handleInode(handle)
     if (ino === 0) return -Errno.BADF
-    if (from.length === 0) return 0
+    if (all.length === 0) return 0
     inside.begin()
     if (inside.isDiskFull()) return inside.abort(-Errno.NOSPC)
-    inside.plan(Math.ceil(from.length / PAGE))
+    inside.plan(Math.ceil(all.length / PAGE))
     const r = inside.inode(ino)
     const h = this.at.handle + handle * H.WORDS
     const size = inside.f[(r + I.SIZE) >> 1]!
     const place = position === AT_POSITION ? inside.f[(h + H.POSITION) >> 1]! : position
     const start = (this.w[h + H.FLAGS]! & OpenFlag.APPEND) !== 0 ? size : place
+    const from = cutToFit(all, start)
+    if (from.length === 0) return inside.abort(-Errno.FBIG)
     inside.openInode(r)
     const errno = (start > size ? inside.clearPastEnd(ino, size, start) : 0) || inside.copyIn(ino, from, start, size)
     if (errno !== 0) return inside.abort(errno)

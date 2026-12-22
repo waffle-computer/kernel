@@ -2,8 +2,9 @@
 /** The Worker that answers all lanes. */
 import { loadWafflifyCompanion } from "../../../packages/waffle/interrupt/wafflify.ts"
 import { versionOf } from "../../combined/core/version.ts"
+import { compile, type Synthesize } from "../../combined/compile.ts"
 import { join, Refusal, type WorkerSetup } from "../../combined/join.ts"
-import type { Compiled, Synthesize } from "../../combined/program.ts"
+import type { Compiled } from "../../combined/program.ts"
 import { SystemImage } from "../../combined/system-image.ts"
 import type { FromWorker } from "../../combined/worker.ts"
 import { LaneHost, type RunnerSetup } from "./lane-host.ts"
@@ -33,7 +34,7 @@ async function start(setup: WorkerSetup, { runners, spins }: LaneSetup): Promise
   host = new LaneHost(joined.kernel, joined.files, new SystemImage(setup.image), {
     ...setup.options,
     spins,
-    synthesizer: () => (synthesizer ??= loadSynthesizer()),
+    compile: async (id, source, checked) => compile(id, source, await (synthesizer ??= loadSynthesizer()), checked),
     share: (compiled) => post({ compiled }),
     diagnostic: (text) => console.error(text),
     onSpent: (spent) => post({ spent }),
@@ -53,3 +54,8 @@ onmessage = ({ data }: MessageEvent<ToLaneWorker>) => {
   if (host) take(data)
   else early.push(data)
 }
+// The page hears of errors but not of these, and would wait for ever if this Worker failed while it started.
+addEventListener("unhandledrejection", (event) => {
+  event.preventDefault()
+  reportError((event as PromiseRejectionEvent).reason)
+})

@@ -66,7 +66,7 @@ export class NeedsReload extends Error {
 }
 /** A Worker did not find the page's lock. Throws, unless the page had lost it for a moment and has it again. */
 async function excuse(lock: KeptLock, lossesBefore: number): Promise<void> {
-  if (lock.losses === lossesBefore) throw new NeedsReload()
+  if (!(await lock.wasLost(lossesBefore))) throw new NeedsReload()
   await lock.held
 }
 interface Remote {
@@ -197,11 +197,18 @@ export class System {
     const birth = ++this.generation
     const lockName = `${pageLock.name}-${number}-${birth}`
     let settle = (_: boolean): void => {}
-    const ready = new Promise<boolean>((resolve) => (settle = resolve))
+    let giveUp = (_: Error): void => {}
+    const ready = new Promise<boolean>((resolve, reject) => {
+      settle = resolve
+      giveUp = reject
+    })
     const remote: Remote = { worker, number, lockName, ready, settle }
     this.remotes.set(number, remote)
     worker.onerror = (event) => {
-      if (this.remotes.get(number) === remote) this.fail(new Error(`Worker ${number}: ${event.message}`), number)
+      const error = new Error(`Worker ${number}: ${event.message}`)
+      // That changes nothing once it was ready.
+      giveUp(error)
+      if (this.remotes.get(number) === remote) this.fail(error, number)
     }
     worker.onmessage = ({ data }: MessageEvent<FromLaneWorker>) => {
       if ("ready" in data) settle(true)
@@ -215,15 +222,20 @@ export class System {
     const setup = { memory: this.memory, at: this.at, image: this.image, number, lockName, birth, pageLock: pageLock.name, options: this.options.host ?? {}, known: this.compiled, memories: this.memories, wait: this.wait, bell: this.bell }
     if (number === LANES) this.runners!.begin(worker, setup)
     else this.send(remote, { setup })
-    if (await ready) return true
-    // It touched nothing and never will.
-    worker.terminate()
+    let isReady = false
     try {
+      isReady = await ready
+      if (isReady) return true
       await excuse(pageLock, losses)
       return this.remotes.get(number) !== remote
     } finally {
-      if (this.remotes.get(number) === remote) this.remotes.delete(number)
+      if (!isReady) this.drop(remote)
     }
+  }
+  /** It runs nothing and never will. */
+  private drop(remote: Remote): void {
+    remote.worker.terminate()
+    if (this.remotes.get(remote.number) === remote) this.remotes.delete(remote.number)
   }
   private send({ worker }: Remote, message: ToWorker): void {
     worker.postMessage(message)
@@ -244,7 +256,11 @@ export class System {
   }
   private shareMemory(shared: KnownMemory, from: number): void {
     this.memories.push(shared)
-    for (const remote of this.remotes.values()) if (remote.number !== from) this.send(remote, { shared })
+    for (const remote of this.remotes.values()) {
+      if (remote.number === from) continue
+      this.send(remote, { shared })
+      if (this.wait === Wait.PARK) this.kernel.wakeWorker(remote.number)
+    }
   }
   /**
    * End a Worker and its programs, also one that is still starting. `mark` it first, or let it stop anywhere. Its

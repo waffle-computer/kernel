@@ -16,8 +16,8 @@ import type { Files } from "./files.ts"
 import { type JobRequest, Kernel, MaskChange } from "./kernel/kernel.ts"
 import { exited, F, FD_PREOPEN, FileKind, Job, LEAVING, MAX_FDS, MAX_SIGNAL, NONE, P, Signal, signaled, THREAD_OVER, wasSignaled } from "./kernel/layout.ts"
 import {
-  adopt, arenaOf, type Compiled, compile, compileNow, copyMemory, engine, fillMemory, forget, type Image, instantiate, isCaptured, makeForkable, makePlace, makeRoom, PAGE, pagesOf, Program, restore, rewind, save,
-  type SharedMemory, type Snapshot, type Synthesize,
+  adopt, arenaOf, type Compiled, copyMemory, engine, fillMemory, forget, type Image, instantiate, isCaptured, makeForkable, makePlace, makeRoom, PAGE, pagesOf, Program, restore, rewind, save,
+  type SharedMemory, type Snapshot,
 } from "./program.ts"
 import { type SlotLimits, Slots } from "./slots.ts"
 import type { SystemImage } from "./system-image.ts"
@@ -84,8 +84,8 @@ export interface HostOptions {
   readonly mostPages?: number
   /** Ask for a call after a turn of the event loop. Bun handles many port messages in one turn, so it needs another way. */
   readonly askTurn?: (turn: () => void) => void
-  /** The tool that makes what a program needs to fork. Loaded with the first program that is compiled here. */
-  readonly synthesizer: () => Promise<Synthesize>
+  /** Make a program ready to run. `checked` adds what the comparison of kept instances needs. */
+  readonly compile: (id: number, source: Uint8Array<ArrayBuffer>, checked: boolean | undefined) => Promise<Compiled>
 }
 export interface Counters {
   forks: number
@@ -200,24 +200,16 @@ export abstract class Host implements Lifecycle {
     if (program.loading) return
     program.loading = true
     const source = bytes.slice()
-    this.options.synthesizer().then((synthesize) => compile(program.id, source, synthesize, this.options.checked)).then((compiled) => this.compiled(program, compiled)).catch((error: unknown) => {
+    this.options.compile(program.id, source, this.options.checked).then((compiled) => this.compiled(program, compiled)).catch((error: unknown) => {
       this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
       program.failed = true
       this.wakeWaiting(program)
     })
   }
-  private compiled(program: Program, compiled: Compiled): void {
+  protected compiled(program: Program, compiled: Compiled): void {
     if (program.module) return
     this.ready(program, compiled)
     if (program.id !== NONE) this.options.share?.(compiled)
-  }
-  protected loadNow(program: Program, bytes: Uint8Array, synthesize: Synthesize): void {
-    try {
-      this.compiled(program, compileNow(program.id, bytes.slice(), synthesize, this.options.checked))
-    } catch (error) {
-      this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
-      program.failed = true
-    }
   }
   /** Compile a program of the system image before anybody asks for it. */
   preload(name: string): Promise<void> {

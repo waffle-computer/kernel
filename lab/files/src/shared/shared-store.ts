@@ -20,6 +20,9 @@ const May = { READ: 4, WRITE: 2, SEARCH: 1 } as const
 const SEARCH_BITS = 0o111
 /** Bytes of a file. Its page map has no place for more. */
 export const SIZE_MOST = (DIRECT_PAGES + PAGE_WORDS + PAGE_WORDS * PAGE_WORDS) * PAGE
+/** What of `from` still fits into a file at `start`. */
+export const cutToFit = (from: Uint8Array, start: number): Uint8Array =>
+  start + from.length <= SIZE_MOST ? from : from.subarray(0, Math.max(0, SIZE_MOST - start))
 const TRIES_BEFORE_LOCK = 64
 const load = Atomics.load
 const store = Atomics.store
@@ -1041,27 +1044,27 @@ export class SharedStore implements Store {
     return this.loader ? this.loader.load(ino, this.cold, count) : -Errno.IO
   }
 
-  private writeStep(handle: number, from: Uint8Array, position: number): number {
+  private writeStep(handle: number, all: Uint8Array, position: number): number {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
-    if (from.length === 0) return 0
+    if (all.length === 0) return 0
     this.begin()
     if (this.isDiskFull()) return this.abort(-Errno.NOSPC)
-    this.plan(Math.ceil(from.length / PAGE))
+    this.plan(Math.ceil(all.length / PAGE))
     const r = this.inode(ino)
     const flags = this.w[this.at.handle + handle * H.WORDS + H.FLAGS]!
     const size = this.f[(r + I.SIZE) >> 1]!
     const start = position < 0 || (flags & OpenFlag.APPEND) !== 0 ? size : position
-    if (start >= SIZE_MOST) return this.abort(-Errno.FBIG)
-    const taken = start + from.length > SIZE_MOST ? from.subarray(0, SIZE_MOST - start) : from
+    const from = cutToFit(all, start)
+    if (from.length === 0) return this.abort(-Errno.FBIG)
     this.openInode(r)
-    const errno = (start > size ? this.clearPastEnd(ino, size, start) : 0) || this.copyIn(ino, taken, start, size)
+    const errno = (start > size ? this.clearPastEnd(ino, size, start) : 0) || this.copyIn(ino, from, start, size)
     if (errno !== 0) return this.abort(errno)
     this.freeReplaced()
-    if (start + taken.length > size) this.setFloat(r + I.SIZE, start + taken.length)
+    if (start + from.length > size) this.setFloat(r + I.SIZE, start + from.length)
     this.touch(ino, Date.now())
     this.end()
-    return taken.length
+    return from.length
   }
 
   /**

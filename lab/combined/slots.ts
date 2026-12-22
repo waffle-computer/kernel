@@ -3,7 +3,7 @@
  * program at a time, and only the same program gets it again. Before that it is put back to how a new instance is, when
  * its Worker has nothing else to do or at the latest when it is taken.
  */
-import { GLOBAL_PREFIX } from "./prepare.ts"
+import { GLOBAL_PREFIX } from "./first-memory.ts"
 import { type Image, PAGE, type Program } from "./program.ts"
 
 export interface SlotLimits {

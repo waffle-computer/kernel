@@ -12,7 +12,8 @@ import { type HostOptions, Wait } from "./host.ts"
 import { join, Refusal, type WorkerSetup } from "./join.ts"
 import { Condemned, type Kernel } from "./kernel/kernel.ts"
 import { DriverHost, ParkHost } from "./park-host.ts"
-import type { Compiled, Synthesize } from "./program.ts"
+import { compile, type Synthesize } from "./compile.ts"
+import type { Compiled } from "./program.ts"
 import { idleShells, prompts } from "./prompt.ts"
 import { resetCost } from "./reset-cost.ts"
 import { SuspendHost } from "./suspend-host.ts"
@@ -44,6 +45,7 @@ async function loadSynthesizer(): Promise<Synthesize> {
   const synthesize = await loadWafflifyCompanion(new URL("/wafflify.wasm", location.origin))
   return (source) => synthesize(source).bytes
 }
+const synthesized = (): Promise<Synthesize> => (synthesizer ??= loadSynthesizer())
 
 /** Programs that other Workers compiled while this one was starting. */
 const early: Compiled[] = []
@@ -57,7 +59,7 @@ async function start(setup: WorkerSetup): Promise<boolean> {
   ;({ kernel, files } = joined)
   const all: HostOptions = {
     ...options,
-    synthesizer: () => (synthesizer ??= loadSynthesizer()),
+    compile: async (id, source, checked) => compile(id, source, await synthesized(), checked),
     share: (compiled) => post({ compiled }),
     shareMemory: (shared) => post({ shared }),
     diagnostic: (text) => {
@@ -68,7 +70,7 @@ async function start(setup: WorkerSetup): Promise<boolean> {
   const programs = new SystemImage(image)
   await versionOf(options.five).load?.()
   const Parked = number === HOME ? DriverHost : ParkHost
-  host = (wait === Wait.PARK ? new Parked(kernel, files, programs, all, await all.synthesizer()) : new SuspendHost(kernel, files, programs, all)) as typeof host
+  host = (wait === Wait.PARK ? new Parked(kernel, files, programs, all, await synthesized()) : new SuspendHost(kernel, files, programs, all)) as typeof host
   for (const compiled of known.concat(early.splice(0))) host.learn(compiled)
   for (const shared of memories.concat(earlyMemories.splice(0))) host.learnMemory(shared)
   return true
@@ -165,9 +167,12 @@ onmessage = async ({ data }: MessageEvent<ToWorker>) => {
   if (host) host.learn(data.compiled)
   else early.push(data.compiled)
 }
-/** The page marked this Worker, so it touches nothing any more. Its end follows. */
-const quiet = (event: Event, reason: unknown): void => {
-  if (reason instanceof Condemned) event.preventDefault()
-}
-addEventListener("error", (event) => quiet(event, (event as ErrorEvent).error))
-addEventListener("unhandledrejection", (event) => quiet(event, (event as PromiseRejectionEvent).reason))
+addEventListener("error", (event) => {
+  // The page marked this Worker, so it touches nothing any more. Its end follows.
+  if ((event as ErrorEvent).error instanceof Condemned) event.preventDefault()
+})
+// The page hears of errors but not of these, and would wait for ever for a Worker that failed while it started.
+addEventListener("unhandledrejection", (event) => {
+  event.preventDefault()
+  reportError((event as PromiseRejectionEvent).reason)
+})

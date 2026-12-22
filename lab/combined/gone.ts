@@ -2,6 +2,7 @@
  * Whether the page is right about which Workers live. Usage: bun gone.ts ENGINE
  * 1. WebKit suspends the page and ends all its lock requests, while the page waits for a Worker's end.
  * 2. The site's data is cleared. In Chromium, new Workers of this page then have other Web Locks than the page.
+ * 3. A Worker fails while it starts.
  */
 import { type Engine, openLab } from "./browsers.ts"
 
@@ -54,5 +55,9 @@ expect("a new system on this page starts or asks for a reload", isStarted ? Numb
 await lab.reload()
 const reloaded = await said(lab.call("boot", { workers: 2, volume: "gone" }))
 expect("it starts after a reload", Number(reloaded) > 0 && (await echo("reloaded")), reloaded)
+const failed = await said(lab.call("boot", { workers: 1, host: { five: "none" } }))
+expect("a system whose first Worker fails says why", failed.includes("no version none"), failed)
+const after = await said(lab.call("boot", { workers: 2 }))
+expect("another one starts on the same page", Number(after) > 0 && (await echo("after")), after)
 await Promise.race([lab.close(), Bun.sleep(5000)])
 process.exit(bad)
