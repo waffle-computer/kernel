@@ -5,7 +5,7 @@ script=$1; shift
 engines=()
 while [[ $# -gt 0 && $1 != -- ]]; do engines+=($1); shift; done
 [[ $# -gt 0 ]] && shift
-export TMPDIR=$here/t LAB_DIST=$here/dist LAB_PROGRAMS=$here/programs LAB_PLAYWRIGHT=$here/playwright-core/index.mjs LAB_COMMIT=$(cat $here/dist/commit.txt)
+export TMPDIR=$here/t LAB_DIST=$here/dist LAB_PROGRAMS=$here/programs LAB_PLAYWRIGHT=$here/playwright-core/index.mjs
 mkdir -p $TMPDIR $here/raw
 code=0
 for engine in $engines; do

@@ -32,6 +32,8 @@ export interface Lab {
 
 /** A job that waits in a queue runs a build made beforehand, whose directory `LAB_DIST` names. */
 const FROZEN = process.env.LAB_DIST
+/** The commit of the build that runs, which a queued job may have got after it was queued. */
+export const commit = async (): Promise<string | undefined> => (FROZEN ? (await Bun.file(`${FROZEN}/commit.txt`).text()).trim() : undefined)
 async function build(): Promise<string> {
   if (FROZEN) return FROZEN
   const out = await mkdtemp("/work/tmp/waffle-home-")

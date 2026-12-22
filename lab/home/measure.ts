@@ -2,7 +2,7 @@
  * Timings in one engine. Usage: bun measure.ts ENGINE PART OUT.json
  * PART is commands, imports, storm, abuse or live.
  */
-import { type Engine, type Lab, load, median, openLab, percentile } from "./browsers.ts"
+import { commit, type Engine, type Lab, load, median, openLab, percentile } from "./browsers.ts"
 import type { ImportCost } from "./imports-cost.ts"
 import type { LoopTime, Storm } from "./shell.ts"
 
@@ -95,7 +95,7 @@ const limit = setTimeout(async () => {
 }, LIMIT_MS)
 async function finish(code: number): Promise<never> {
   clearTimeout(limit)
-  await Bun.write(out, JSON.stringify({ date: new Date().toISOString(), engine, version: lab.version, part, commit: process.env.LAB_COMMIT, rows }, null, 1))
+  await Bun.write(out, JSON.stringify({ date: new Date().toISOString(), engine, version: lab.version, part, commit: await commit(), rows }, null, 1))
   await lab.close()
   process.exit(code)
 }
