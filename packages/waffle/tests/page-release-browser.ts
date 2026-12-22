@@ -12,7 +12,9 @@ const PROGRAM = "/bin/done"
 export async function startIdlePage(): Promise<readonly string[]> {
   const errors: string[] = []
   const runtime = createThreadRuntime(false, errors)
-  const programs = [{ path: PROGRAM, source: () => Promise.resolve(guestModule({ imports: [spawnImport] })) }]
+  const programs = [
+    { path: PROGRAM, source: () => Promise.resolve(guestModule({ imports: [spawnImport] })) },
+  ]
   await installPrograms(runtime, [defineProgramPackage({ name: "done", programs })])
   await runtime.spawn(PROGRAM, []).result
   const word = new Int32Array(new SharedArrayBuffer(4))
