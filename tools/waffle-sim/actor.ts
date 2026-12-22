@@ -25,7 +25,7 @@ export class Actor<Exports = unknown> implements ActorHost {
   bornAt: Tick = 0
   private stopped = false
   private exports: Exports | undefined
-  private readonly graph: Bun.ModuleGraph
+  private graph: Bun.ModuleGraph | undefined
 
   constructor(
     private readonly world: ActorWorld,
@@ -34,7 +34,6 @@ export class Actor<Exports = unknown> implements ActorHost {
     readonly entropy: RandomStream,
   ) {
     this.name = `${id}#${incarnation}`
-    this.graph = new Bun.ModuleGraph({ onError: (error) => world.failed(this, error) })
   }
 
   get now(): Tick {
@@ -76,8 +75,12 @@ export class Actor<Exports = unknown> implements ActorHost {
     return `calls:${this.name}`
   }
 
-  /** Run `task` as this actor. A throw is the actor's own uncaught error. */
+  /**
+   * Run `task` as this actor. A throw is the actor's own uncaught error. Its module graph is made
+   * here, between events: one made inside the code of another actor goes when that actor does.
+   */
   runTask(task: () => void): void {
+    this.graph ??= new Bun.ModuleGraph({ onError: (error) => this.world.failed(this, error) })
     try {
       this.graph.run(task)
     } catch (error) {
@@ -108,6 +111,6 @@ export class Actor<Exports = unknown> implements ActorHost {
   /** Only between events: the engine still runs microtasks this actor has queued. */
   end(): void {
     this.alive = false
-    this.graph.dispose()
+    this.graph?.dispose()
   }
 }
