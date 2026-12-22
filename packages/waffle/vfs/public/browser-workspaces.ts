@@ -22,9 +22,10 @@ import {
 } from "../diskfs/workspace-lock.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import {
-  cleanupDraftLocked,
   createWorkspaceRemover,
+  discardDraftLocked,
   type DurableCatalogEntry,
+  type OwnDraft,
   type WorkspaceRemovalOps,
 } from "../ownership/removal.js"
 import { StorageBackend, type FilesystemDriver } from "../types.js"
@@ -193,12 +194,17 @@ function createCatalogStore(
     }, signal)
 
   /** `signal` can end only the wait for the first write: a row written `active` is published. */
-  const publishDraftRow = async (info: WorkspaceInfo, signal?: AbortSignal): Promise<void> => {
+  const publishDraftRow = async (
+    info: WorkspaceInfo,
+    draft: OwnDraft,
+    signal?: AbortSignal,
+  ): Promise<void> => {
     await catalog.transact((rows) => {
       const existing = rows.get(info.id)
       if (!existing || existing.state !== CatalogRowState.DRAFT) {
         throw new VfsErrnoError(Errno.ENOENT, `Workspace draft ${info.id} is no longer valid`)
       }
+      draft.offered = true
       return {
         kind: "set",
         id: info.id,
@@ -260,11 +266,13 @@ function createCatalogStore(
       // Acquire exclusive workspace Web Lock BEFORE inserting the draft row and hold it
       // continuously through formatting and publication (or into locked cleanupDraft on failure).
       const releaseLock = await lockWorkspace(info.id, { wait: false })
+      const draft: OwnDraft = { id: info.id, madeFiles: false, offered: false }
       let opened: { close(): Promise<void> } | undefined
       try {
         await insertDraftRow(info)
         await onDraftStage?.("after-draft-row", info.id)
         const { openWorkspaceDisk } = await import("./browser-workspace-disk.js")
+        draft.madeFiles = true
         opened = await openWorkspaceDisk(info.id, {
           create: true,
           readOnly: false,
@@ -276,11 +284,11 @@ function createCatalogStore(
         await opened.close()
         opened = undefined
         await onDraftStage?.("after-format", info.id)
-        await publishDraftRow(info)
+        await publishDraftRow(info, draft)
         return info
       } catch (error) {
         if (opened) await opened.close().catch(() => undefined)
-        await cleanupDraftLocked(info.id, removalOps).catch(() => undefined)
+        await discardDraftLocked(draft, removalOps).catch(() => undefined)
         throw error
       } finally {
         await releaseLock()
@@ -290,6 +298,7 @@ function createCatalogStore(
     async createDraftSession(workspaceName, { signal } = {}): Promise<DraftWorkspaceSession> {
       const info = await newWorkspaceInfo(workspaceName, {})
       const releaseLock = await lockWorkspace(info.id, { wait: false })
+      const draft: OwnDraft = { id: info.id, madeFiles: false, offered: false }
       let inserted = false
       let opening: Promise<OpenedWorkspaceDisk> | undefined
       let closing: Promise<void> | undefined
@@ -306,7 +315,7 @@ function createCatalogStore(
       }
       const discard = async (): Promise<void> => {
         await closeDisk().catch(() => undefined)
-        await cleanupDraftLocked(info.id, removalOps).catch(() => undefined)
+        await discardDraftLocked(draft, removalOps).catch(() => undefined)
         await releaseOnce()
       }
       let driver: FilesystemDriver
@@ -315,6 +324,7 @@ function createCatalogStore(
         inserted = true
         await onDraftStage?.("after-draft-row", info.id)
         const { openWorkspaceDisk } = await import("./browser-workspace-disk.js")
+        draft.madeFiles = true
         opening = openWorkspaceDisk(info.id, {
           create: true,
           readOnly: false,
@@ -345,7 +355,7 @@ function createCatalogStore(
         },
         async publish() {
           await raceAbort(closeDisk(), signal)
-          await publishDraftRow(info, signal)
+          await publishDraftRow(info, draft, signal)
           await releaseOnce()
           return info
         },

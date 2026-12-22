@@ -113,6 +113,19 @@ mark is made, and a root is marked once, so this directory can never be marked a
 therefore leaves it alone, also while a file in it is open, and elects or uses another root. It
 stays until the next clear.
 
+### A workspace that a clear overtakes while it is made
+
+`create` and `import` write a draft row, make the volume's directory and then publish the row. A
+clear between the first two takes the row away, and the directory is made after it. Publishing then
+fails with `ENOENT`, and no sweep would find the directory, since sweeps start from catalog rows.
+So the `create` or `import` that made it removes it. It may, because the id is random, it still
+holds the workspace's lock, and it has not begun to write the row that publishes the workspace. A
+missing row is never a reason to delete anything else: a sweep that meets a directory without a row
+leaves it alone, since a damaged or replaced catalog looks the same.
+
+A directory still stays until the next clear if the page closes between the clear and that removal,
+or if the removal fails.
+
 ## Consequences
 
 There is no automatic IndexedDB migration. Open old data in the original

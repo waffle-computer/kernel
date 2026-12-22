@@ -145,21 +145,49 @@ export async function removeWorkspace(
  * 4. Strictly if `"draft"` -> acquire `meta` SAH (`allowUnformatted: true`, still refusing a held
  *    `meta` handle with `STORAGE_HANDOFF_TIMEOUT` and newer `UNSUPPORTED_FORMAT`), release `meta`,
  *    remove volume directory, and remove draft row.
+ *
+ * Answers whether the catalog has a row for `id` at all. A missing one says nothing about the files:
+ * a sweep leaves them alone.
  */
-export async function cleanupDraftLocked(id: WorkspaceId, ops: WorkspaceRemovalOps): Promise<void> {
+export async function cleanupDraftLocked(
+  id: WorkspaceId,
+  ops: WorkspaceRemovalOps,
+): Promise<boolean> {
   const entry = await ops.readDurableEntry(id)
-  if (!entry) return
+  if (!entry) return false
   if (entry.row.state === CatalogRowState.ACTIVE || entry.row.state === CatalogRowState.DELETED) {
-    return
+    return true
   }
   if (entry.row.state === CatalogRowState.DELETING) {
     await removeWorkspaceLocked(id, ops)
-    return
+    return true
   }
   const releaseMeta = await ops.authorizePhysicalMeta(id, { allowUnformatted: true })
   await releaseMeta()
   await ops.removeVolumeDirectory(id)
   await ops.deleteDraftRow(id)
+  return true
+}
+
+/** The workspace a running `create` or `import` makes, under a random id nobody else has seen. */
+export interface OwnDraft {
+  readonly id: WorkspaceId
+  /** It began to make the volume's directory. */
+  madeFiles: boolean
+  /** It began to write the row that publishes the workspace. */
+  offered: boolean
+}
+
+/**
+ * Clean up after the `create` or `import` that made `draft` failed, under the exclusive lock it
+ * still holds. Clearing the site's data can take the row away before the directory is made, and
+ * then no sweep ever finds that directory. Only its maker knows that it holds nothing of anybody's,
+ * and only until the workspace may have been published.
+ */
+export async function discardDraftLocked(draft: OwnDraft, ops: WorkspaceRemovalOps): Promise<void> {
+  const hasRow = await cleanupDraftLocked(draft.id, ops)
+  if (hasRow || !draft.madeFiles || draft.offered) return
+  await ops.removeVolumeDirectory(draft.id)
 }
 
 /** Backend-agnostic removal contract exposed on `WorkspacesBackendDeps`. */
