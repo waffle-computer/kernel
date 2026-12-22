@@ -53,6 +53,8 @@ function step(both: Both, next: (below: number) => number): string {
   if (kind < 89) return same("flush", ((what) => (d: TtyDiscipline) => d.flush(what))(next(3)))
   const [name, flags] = GROUPS[next(3)]!
   const flag = flags[next(flags.length)]!
+  // What was not read yet is one line when line mode comes back. Main gives the old lines instead, unlike Linux, so nothing may be left here.
+  if (flag === TermiosLFlag.ICANON && name === "lflag" && !both[0].isCanonical) both.forEach((d) => (d as TtyDiscipline).flush(0))
   const [key, value] = next(3) ? [-1, 0] : [next(17), VALUES[next(VALUES.length)]!]
   return same(`set ${name} ${flag.toString(8)} key ${key}=${value}`, (d) => {
     const settings = d.getTermios()
@@ -66,6 +68,25 @@ const show = (value: unknown): string => JSON.stringify(value, (_, each) => (eac
 function state(d: TtyDiscipline): unknown {
   return [d.slaveReadiness(), d.masterReadiness(), d.masterIngress.size, d.pendingOutputBytes, d.fionreadBytes, d.slaveWriteRoom]
 }
+
+/** The answers are those of Linux 7.2 for the same keys. */
+test("what was not read yet is one line when line mode comes back", () => {
+  const typed = (keys: string, isLineMode: boolean, ...after: readonly boolean[]): string => {
+    const d = new SharedDiscipline() as unknown as TtyDiscipline
+    const turn = (isOn: boolean): void => {
+      const settings = d.getTermios()
+      settings.lflag = isOn ? settings.lflag | TermiosLFlag.ICANON : settings.lflag & ~TermiosLFlag.ICANON
+      d.setTermiosNow(settings)
+    }
+    turn(isLineMode)
+    d.writeMaster(new TextEncoder().encode(keys))
+    after.forEach(turn)
+    const got = d.readSlave(58)
+    return got.kind === "data" ? new TextDecoder().decode(got.bytes) : got.kind
+  }
+  expect(typed("A\nBC\nD", true, false, true)).toBe("A\nBC\nD")
+  expect(typed("E\nFG\nH", false, true)).toBe("E\nFG\nH")
+})
 
 test("the shared rules answer like main's", () => {
   for (let run = 0; run < RUNS; run++) {

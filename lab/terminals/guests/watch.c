@@ -158,6 +158,22 @@ static void uses(void) {
   IS(write(second, "x", 1), 1);
   IS(close(second), 0);
   HEARD(fd, "OPEN a|MODIFY a|CLOSE_WRITE a");
+  file = open("in/a", O_RDONLY);
+  second = dup(file);
+  IS(read(second, &byte, 1), 1);
+  IS(close(file), 0);
+  IS(close(second), 0);
+  HEARD(fd, "OPEN a|ACCESS a|CLOSE a");
+  /* Each alone, because equal events in a row are one. */
+  file = open("in/a", O_RDONLY);
+  IS(fchmod(file, 0644), 0);
+  HEARD(fd, "OPEN a|ATTRIB a");
+  IS(futimens(file, both), 0);
+  HEARD(fd, "ATTRIB a");
+  IS(close(file), 0);
+  HEARD(fd, "CLOSE a");
+  IS(utimensat(AT_FDCWD, "in/a", both, 0), 0);
+  HEARD(fd, "ATTRIB a");
   IS(unlink("in/a"), 0);
   IS(rmdir("in"), 0);
   close(fd);
