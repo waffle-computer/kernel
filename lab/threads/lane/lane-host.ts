@@ -12,6 +12,7 @@ import { Doing, exited, NONE, P, signaled } from "../../combined/kernel/layout.t
 import { makePlace, type Program } from "../../combined/program.ts"
 import type { SystemImage } from "../../combined/system-image.ts"
 import type { Task } from "../../combined/task.ts"
+import { Turns } from "../../combined/turns.ts"
 import { Bell, L, type LaneBuffers, Reply, Special, Turn } from "./layout.ts"
 import { ALWAYS, Kind, type Part, SHAPES } from "./shapes.ts"
 
@@ -85,7 +86,8 @@ export class LaneHost extends Host {
   /** Processes that wait for a runner or for their program. */
   private readonly starting: Task[] = []
   private readonly waiting = new Map<number, Waiter>()
-  private readonly turns = new MessageChannel()
+  private turned = (): void => {}
+  private readonly turns = new Turns(() => this.turned())
   private turnAt = 0
   private seenWake: number
   /** This Worker itself gave one of its processes a signal or a program. Only others change its wake word. */
@@ -170,11 +172,11 @@ export class LaneHost extends Host {
   }
   private turn(): Promise<void> {
     return new Promise((resolve) => {
-      this.turns.port1.onmessage = () => {
+      this.turned = () => {
         this.turnAt = performance.now()
         resolve()
       }
-      this.turns.port2.postMessage(0)
+      this.turns.ask()
     })
   }
   /** Something woke processes of this Worker, or gave it one. */
