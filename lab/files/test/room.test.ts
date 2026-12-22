@@ -130,3 +130,59 @@ test.each([["long", 200], ["short", 1]])("a program that streams with %s writes 
   expect(waits).toBeGreaterThan(2)
   expect(check(store)).toEqual([])
 })
+
+const NEEDS_DISK = "needs the disk"
+/** Do `work` until this store would have to wait for a commit. False when it had to. */
+function untilStuck(store: SharedStore, work: () => void): boolean {
+  store.onSync = () => {
+    throw new Error(NEEDS_DISK)
+  }
+  try {
+    work()
+    return true
+  } catch (error) {
+    if ((error as Error).message !== NEEDS_DISK) throw error
+    return false
+  }
+}
+
+test("small changes go on during a long flush while another program writes thousands of small files", () => {
+  const at = layoutOf({ inodes: 65_536, dentries: 65_536, handles: 64, pages: 4096 })
+  const memory = new SharedArrayBuffer(at.bytes)
+  const file = new MemoryFile()
+  const disk = openVolume(memory, at, 9, file)
+  const [busy, small] = [new SharedStore(memory, at, 1), new SharedStore(memory, at, 2)]
+  const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
+  const pulse = small.open(ROOT_INO, "/pulse", NEW, 0o644)
+  let [made, changes] = [0, 0]
+  const writeFiles = (): void => {
+    for (let i = 0; i < 6000; i++) {
+      if (made % 500 === 0) busy.mkdir(ROOT_INO, `/d${made / 500}`, 0o755)
+      const h = busy.open(ROOT_INO, `/d${Math.floor(made / 500)}/f${made}`, NEW, 0o644)
+      if (busy.write(h, new Uint8Array(2048).fill(made), 0) !== 2048) throw new Error("short write")
+      busy.close(h)
+      made++
+    }
+  }
+  const changeLittle = (): void => {
+    for (let i = 0; i < 2000; i++, changes++) {
+      small.write(pulse, new Uint8Array(100), (changes * 400) % 40_000)
+      small.close(small.open(ROOT_INO, "/pulse-new", NEW, 0o644))
+      small.unlink(ROOT_INO, "/pulse-new")
+    }
+  }
+  const stuck: object[] = []
+  const { flush } = MemoryFile.prototype
+  file.flush = () => {
+    untilStuck(busy, writeFiles)
+    if (!untilStuck(small, changeLittle)) stuck.push({ commit: disk.commits, changes, made, left: small.w[Head.PAGES_LEFT], full: small.w[Head.FULL], inodes: small.w[Head.INODE_HIGH], names: small.w[Head.DENTRY_HIGH] })
+    flush.call(file)
+  }
+  for (let i = 0; i < 12; i++) {
+    untilStuck(small, changeLittle)
+    disk.commit()
+  }
+  expect(stuck).toEqual([])
+  expect(made).toBeGreaterThan(20_000)
+  expect(check(busy)).toEqual([])
+})
