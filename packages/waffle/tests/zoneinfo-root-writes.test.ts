@@ -9,6 +9,7 @@ import type { RetainedDirRef } from "../vfs/engine-helpers.js"
 import { Errno } from "../vfs/errno.js"
 import { OfdResourceKind, ProcessFdTable } from "../vfs/kernel/ofd.js"
 import { openInStagedNamespace } from "../vfs/kernel/staged-open.js"
+import { ZoneinfoDriver } from "../vfs/shared/zoneinfofs.js"
 import { TmpfsDriver } from "../vfs/tmpfs.js"
 import { DEFAULT_GUEST_GID, DEFAULT_GUEST_UID, DriverKind, ROOT_CALLER } from "../vfs/types.js"
 import { mkdirPath } from "../vfs/worker/host-file-io.js"
@@ -159,6 +160,19 @@ describe("a persistent root volume", () => {
   })
 })
 
+test("a stored workspace opened on its own shows only what it holds", async () => {
+  withBrowserStorage()
+  const workspaces = createBrowserWorkspacesApi()
+  const { id } = await workspaces.create({ name: "stored" })
+  const { filesystem, close } = await workspaces.open(id)
+  expect(await errnoOf(filesystem.stat(TOKYO.slice(1)))).toBe(Errno.ENOENT)
+  await close()
+
+  const engine = new VfsEngine()
+  await engine.mount({ at: "/", driver: new TmpfsDriver({ volumeId: "root" }) })
+  expect(await errnoOf(engine.statPath(TOKYO))).toBe(Errno.ENOENT)
+})
+
 async function engineWithRoot(): Promise<VfsEngine> {
   const engine = new VfsEngine({ timezone: "Asia/Tokyo" })
   const driver = new TmpfsDriver({
@@ -167,6 +181,7 @@ async function engineWithRoot(): Promise<VfsEngine> {
     gid: DEFAULT_GUEST_GID,
   })
   await engine.mount({ at: "/", driver })
+  engine.serveZoneinfo(() => new ZoneinfoDriver())
   return engine
 }
 

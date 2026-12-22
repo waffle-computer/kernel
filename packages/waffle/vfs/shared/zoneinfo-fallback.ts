@@ -10,7 +10,7 @@ import {
 } from "../engine-helpers.js"
 import { isVfsErrnoError } from "../errno.js"
 import { DriverKind, type FilesystemDriver, type InodeId } from "../types.js"
-import { ZONEINFOFS_MOUNT_FLAGS, ZoneinfoDriver } from "./zoneinfofs.js"
+import { ZONEINFOFS_MOUNT_FLAGS } from "./zoneinfofs.js"
 
 const ZONEINFO_COMPONENTS: readonly Uint8Array[] = ["usr", "share", "zoneinfo"].map((name) =>
   encodeBytePath(name),
@@ -21,8 +21,8 @@ const ZONEINFO_PARENT_PATH = joinPathComponents(ZONEINFO_COMPONENTS.slice(0, -1)
 /** Engine hooks needed to serve time zone data where the volume has none. */
 export interface ZoneinfoFallbackBridge {
   readonly rootMount: MountNode | undefined
-  /** The engine's own zone data, attached to no directory. Created on first use. */
-  servedZoneinfo(): MountNode
+  /** The engine's own zone data, attached to no directory. Undefined if it serves none. */
+  servedZoneinfo(): MountNode | undefined
   resolveExisting(rawPath: Uint8Array, policy: ResolvePolicy): Promise<ExistingTarget>
   unconfinedRootPolicy(root: MountNode, followFinal: boolean): ResolvePolicy
 }
@@ -33,9 +33,9 @@ export interface ZoneinfoFallbackBridge {
  */
 export function createServedZoneinfoMount(
   mountKey: number,
+  driver: FilesystemDriver,
   retainDriver: (driver: FilesystemDriver) => DriverAttachment,
 ): MountNode {
-  const driver = new ZoneinfoDriver()
   return createMountNode({
     id: `mnt-${mountKey}`,
     mountKey,
@@ -110,8 +110,9 @@ export async function serveMissingZoneinfo(
   const root = bridge.rootMount
   if (!match || !root) return undefined
   if (!(await isZoneinfoAncestor(bridge, root, match.depth, mount, dir))) return undefined
-  queue.splice(0, match.consumed)
   const served = bridge.servedZoneinfo()
+  if (!served) return undefined
+  queue.splice(0, match.consumed)
   policy.onMountVisit?.(served.driver.kind)
   return {
     kind: "existing",

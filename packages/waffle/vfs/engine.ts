@@ -7,7 +7,6 @@ import {
   type ParsedBytePath,
 } from "./bytes.js"
 import {
-  isServedZoneinfoMount,
   addTmpfsFileSeals,
   buildMemfdOfdState,
   buildSharedOfdState,
@@ -41,6 +40,7 @@ import {
   type SyncCaller,
   type UnifiedResolveResult,
   type WasiEngineHost,
+  isServedZoneinfoMount,
 } from "./engine-helpers.js"
 export type { RetainedDirRef, WasiEngineHost } from "./engine-helpers.js"
 import {
@@ -200,6 +200,7 @@ export class VfsEngine {
   private rootMount: MountNode | undefined
   private memfdMount: MountNode | undefined
   private zoneinfoMount: MountNode | undefined
+  private createZoneinfo: (() => FilesystemDriver) | undefined
   private nextMountSeq = 1
   private nextFsSeq = 1
   private nextOfdId = 1n
@@ -234,6 +235,15 @@ export class VfsEngine {
   /** Configure this engine's per-instance timezone during kernel startup. */
   setTimezone(timezone: string): void {
     this.virtualLocaltime = new VirtualLocaltimeView(timezone)
+    this.notifyNamespaceChange()
+  }
+
+  /**
+   * Serve time zone data at `/usr/share/zoneinfo` when the root volume has none there. Without
+   * this, as in a stored workspace opened on its own, a path finds only what the volumes hold.
+   */
+  serveZoneinfo(createDriver: () => FilesystemDriver): void {
+    this.createZoneinfo = createDriver
     this.notifyNamespaceChange()
   }
 
@@ -1469,9 +1479,9 @@ export class VfsEngine {
   }
 
   /** Created by the first walk that needs it and released with every other zoneinfofs mount. */
-  private servedZoneinfo(): MountNode {
-    if (this.zoneinfoMount) return this.zoneinfoMount
-    const node = createServedZoneinfoMount(this.nextMountSeq++, (driver) =>
+  private servedZoneinfo(): MountNode | undefined {
+    if (this.zoneinfoMount || !this.createZoneinfo) return this.zoneinfoMount
+    const node = createServedZoneinfoMount(this.nextMountSeq++, this.createZoneinfo(), (driver) =>
       this.retainDriverAttachment(driver),
     )
     this.zoneinfoMount = node

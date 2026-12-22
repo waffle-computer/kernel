@@ -36,6 +36,7 @@ import { renamePath, symlinkPath, unlinkPath, writeWholeFile } from "../vfs/work
 import { VfsKernelWorkerHost } from "../vfs/worker/kernel-worker.js"
 import { readlinkPath, resolvePath } from "../vfs/worker/path-metadata.js"
 import { KernelRequestType } from "../vfs/worker/protocol.js"
+import { ZoneinfoDriver } from "../vfs/shared/zoneinfofs.js"
 
 const decoder = new TextDecoder()
 const encoder = new TextEncoder()
@@ -73,6 +74,7 @@ async function createEngine(
     gid: DEFAULT_GUEST_GID,
   })
   await engine.mount({ at: "/", driver: rootDriver })
+  engine.serveZoneinfo(() => new ZoneinfoDriver())
   return { engine, rootDriver }
 }
 
@@ -184,6 +186,7 @@ async function createDiskEngine(timezone = "Asia/Tokyo"): Promise<{
   const engine = new VfsEngine({ timezone })
   const diskDriver = await DiskfsDriver.open(new FaultingMemoryDisk(), { formatIfEmpty: true })
   const mounted = await engine.mount({ at: "/", driver: diskDriver })
+  engine.serveZoneinfo(() => new ZoneinfoDriver())
   return {
     engine,
     diskDriver,

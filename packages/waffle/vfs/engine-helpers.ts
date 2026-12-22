@@ -211,9 +211,13 @@ export interface WasiEngineHost {
   }>
 }
 
+/** The length of "/", the only path a mount without a parent normally has. */
+const ROOT_PATH_BYTES = 1
+
 /** True iff `mount` is the unattached fallback, not a zoneinfofs an embedder mounted itself. */
 export function isServedZoneinfoMount(mount: MountNode): boolean {
-  return mount.driver.kind === DriverKind.ZONEINFOFS && mount.parentMount === undefined
+  if (mount.driver.kind !== DriverKind.ZONEINFOFS) return false
+  return mount.parentMount === undefined && mount.mountPath.length > ROOT_PATH_BYTES
 }
 
 /**
