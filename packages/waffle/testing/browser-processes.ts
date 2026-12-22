@@ -124,6 +124,12 @@ async function exiting(pid: number): Promise<boolean> {
   return inExit(status, stats)
 }
 
+/** Those of `pids` already in exit (see `inExit`), which end without a signal. */
+export async function exitingAmong(pids: readonly number[]): Promise<number[]> {
+  const leaving = await Promise.all(pids.map(exiting))
+  return pids.filter((_, index) => leaving[index])
+}
+
 function readNow(path: string): string | undefined {
   try {
     return readFileSync(path, "latin1")
@@ -480,9 +486,8 @@ export class LaunchedBrowserProcesses implements BrowserProcessTree {
   describe(pids: readonly number[]): Promise<string> {
     return describeProcesses(pids)
   }
-  async exiting(pids: readonly number[]): Promise<number[]> {
-    const leaving = await Promise.all(pids.map(exiting))
-    return pids.filter((_, index) => leaving[index])
+  exiting(pids: readonly number[]): Promise<number[]> {
+    return exitingAmong(pids)
   }
   exitWatch(): GroupExit {
     return new GroupExitWatch(

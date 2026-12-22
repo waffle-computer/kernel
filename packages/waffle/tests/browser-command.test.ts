@@ -102,10 +102,11 @@ const SUITE_BUDGET_MS = 5000
 const FIRST_DEADLINE_MS = 100
 const LAST_DEADLINE_MS = 6400
 /**
- * How long past its budget a supervisor may take to stop the suite and retire its children. Each
- * run's hang cap is its budget plus this, so a longer last deadline never fails a correct one.
+ * How long past its budget a supervisor may take to stop the suite and retire its children, which
+ * covers its wait for children already in exit. Each run's hang cap is its budget plus this, so a
+ * longer last deadline never fails a correct one.
  */
-const RETIRE_MARGIN_MS = 5000
+const RETIRE_MARGIN_MS = 45_000
 /** Bounds a hang of a test that repeats its run; no outcome depends on it. */
 const HANG_CAP_MS = 60_000
 /**
