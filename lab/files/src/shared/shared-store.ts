@@ -7,6 +7,10 @@ import { SharedLock } from "./lock.ts"
 
 /** A reader met a half-made change: read again. Never an errno. */
 const TORN = -100_000
+/** A change needs the page in `cold`, which is only on disk. Never an errno. */
+const COLD = -100_001
+/** How often a write that finds no free page asks the disk for some. */
+const ROOM_TRIES = 6
 const LOOP_MAX = 40
 const MAX_STEPS = 1_000_000
 const TRIES_BEFORE_LOCK = 64
@@ -422,6 +426,7 @@ export class SharedStore implements Store {
     const state = this.w[r + P.STATE]!
     if ((state & PageState.DIRTY) !== 0) return
     this.set(r + P.STATE, state | PageState.DIRTY)
+    this.set(r + P.PLACE, 0)
     this.set(r + P.NEXT, this.w[Head.DIRTY_PAGES]!)
     this.set(Head.DIRTY_PAGES, page)
     this.set(Head.DIRTY_PAGE_COUNT, this.w[Head.DIRTY_PAGE_COUNT]! + 1)
@@ -435,6 +440,7 @@ export class SharedStore implements Store {
       this.set(r + P.STATE, state | PageState.DROPPED)
       return
     }
+    this.set(r + P.PLACE, 0)
     this.set(r + P.NEXT, w[Head.PAGE_FREE]!)
     this.set(Head.PAGE_FREE, page)
     this.set(Head.PAGES_LEFT, w[Head.PAGES_LEFT]! + 1)
@@ -713,7 +719,7 @@ export class SharedStore implements Store {
       this.cold = -1
       const n = this.consistent(r + I.SEQ, () => this.copyOut(ino, into, position))
       if (this.cold < 0) return n
-      const errno = this.loader ? this.loader.load(ino, this.cold, Math.ceil((position + into.length) / PAGE) - this.cold) : -Errno.IO
+      const errno = this.fetch(ino, Math.ceil((position + into.length) / PAGE) - this.cold)
       if (errno < 0) return errno
     }
   }
@@ -766,15 +772,28 @@ export class SharedStore implements Store {
     return done
   }
 
-  /** Pages that wait for the disk are not free yet, but a commit frees them: ask for one and try again. */
+  /**
+   * A page that waits for the disk is not free yet, and one that was saved can leave memory: with no page
+   * left, ask the disk Worker, which does both. A page that is only on disk is brought in first.
+   */
   private writeWithRoom(handle: number, from: Uint8Array, position: number): number {
+    let tries = 0
     for (;;) {
-      const waiting = this.durable && (load(this.w, Head.DIRTY_PAGE_COUNT) > 0 || load(this.w, Head.COMMITTING) === 1)
       const n = this.writeStep(handle, from, position)
-      if (n !== -Errno.NOSPC || !waiting) return n
+      if (n === COLD) {
+        const errno = this.fetch(this.handleInode(handle), 1)
+        if (errno < 0) return errno
+        continue
+      }
+      if (n !== -Errno.NOSPC || !this.durable || ++tries > ROOM_TRIES) return n
       const errno = this.onSync()
       if (errno < 0) return errno
     }
+  }
+
+  /** Bring `count` pages from `cold` on into memory. */
+  private fetch(ino: number, count: number): number {
+    return this.loader ? this.loader.load(ino, this.cold, count) : -Errno.IO
   }
 
   private writeStep(handle: number, from: Uint8Array, position: number): number {
@@ -814,9 +833,8 @@ export class SharedStore implements Store {
       const at = index * PAGE + offset - start
       const n = Math.min(PAGE - offset, from.length - at)
       if (old < 0 && (offset > 0 || n < PAGE)) {
-        const errno = this.needPage(ino, index)
-        if (errno !== 0) return errno
-        return this.copyIn(ino, from, start, size)
+        this.cold = index
+        return COLD
       }
       const whole = offset === 0 && (n === PAGE || index * PAGE + n >= size)
       const page = this.pageFor(ino, index, slot, old, first === last, whole)
@@ -847,7 +865,10 @@ export class SharedStore implements Store {
     const slot = within === 0 ? 0 : this.slotOf(ino, index, false)
     const old = slot === 0 ? 0 : this.w[slot]!
     if (old === 0) return 0
-    if (old < 0) return -Errno.IO
+    if (old < 0) {
+      this.cold = index
+      return COLD
+    }
     const page = this.pageFor(ino, index, slot, old, true, false)
     if (page === 0) return -Errno.NOSPC
     const at = (this.at.page + page * PAGE_WORDS) * 4
@@ -872,19 +893,6 @@ export class SharedStore implements Store {
     return page
   }
 
-  /** A change needs a page that is only on disk. The caller holds the lock, which the disk Worker needs. */
-  private needPage(ino: number, index: number): number {
-    if (!this.loader) return -Errno.IO
-    undoAll(this.w, this.at, this.undoCount)
-    store(this.w, Head.UNDO, 0)
-    this.undoCount = 0
-    this.lock.drop()
-    const errno = this.loader.load(ino, index, 1)
-    this.lock.take()
-    this.openInode(this.inode(ino))
-    return errno
-  }
-
   size(handle: number): number {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
@@ -900,6 +908,15 @@ export class SharedStore implements Store {
   truncate(handle: number, size: number): number {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
+    for (;;) {
+      const errno = this.truncateStep(ino, size)
+      if (errno !== COLD) return errno
+      const failed = this.fetch(ino, 1)
+      if (failed < 0) return failed
+    }
+  }
+
+  private truncateStep(ino: number, size: number): number {
     const r = this.inode(ino)
     this.begin()
     // Freeing many pages takes several steps; each leaves a shorter, whole file.

@@ -9,22 +9,25 @@ import { LockKind, newStat, OpenFlag, ROOT_INO, Store } from "../src/store.ts"
 import { TreeStore } from "../src/tree-store.ts"
 
 const SIZES: Sizes = { inodes: 512, dentries: 1024, handles: 64, pages: 4096 }
+/** Far less than the test's files hold, so that pages leave memory and come back all the time. */
+const FEW_PAGES: Sizes = { ...SIZES, pages: 192 }
 interface Volume { store: SharedStore; disk?: SharedDisk; files?: [MemoryFile, MemoryFile] }
 function shared(durable: boolean): Volume {
   const at = layoutOf(SIZES)
   const memory = new SharedArrayBuffer(at.bytes)
-  if (durable) return volume([new MemoryFile(), new MemoryFile()])
+  if (durable) return volume([new MemoryFile(), new MemoryFile()], FEW_PAGES)
   SharedStore.format(memory, at, false)
   return { store: new SharedStore(memory, at, 1) }
 }
 /** The disk "Worker" runs inside `sync`, so one thread can test both. */
-function volume(files: [MemoryFile, MemoryFile]): Volume {
-  const at = layoutOf(SIZES)
+function volume(files: [MemoryFile, MemoryFile], sizes: Sizes): Volume {
+  const at = layoutOf(sizes)
   const memory = new SharedArrayBuffer(at.bytes)
   const disk = openVolume(memory, at, 9, files)
   disk.checkpointAt = 1 << 20
   const store = new SharedStore(memory, at, 1)
   store.onSync = () => disk.commit()
+  store.loader = { load: (ino, first, count) => disk.load(ino, first, count) }
   return { store, disk, files }
 }
 function random(seed: number): (below: number) => number {
@@ -76,7 +79,7 @@ test.each([[1, false], [2, false], [3, true], [4, true], [5, false], [6, true], 
   let crashes = 0
   const crash = (now: string): void => {
     for (const odds of [0, 3, 7, 10]) {
-      const after = volume(files!.map((file) => file.crashed(() => r(10) < odds)) as [MemoryFile, MemoryFile])
+      const after = volume(files!.map((file) => file.crashed(() => r(10) < odds)) as [MemoryFile, MemoryFile], SIZES)
       expect(check(after.store)).toEqual([])
       const seen = picture(after.store)
       if (seen !== lastCommit && seen !== now) throw new Error(`crash at ${crashes} shows a state that never was`)
@@ -136,5 +139,5 @@ test.each([[1, false], [2, false], [3, true], [4, true], [5, false], [6, true], 
   }
   for (const h of open) both("close", (s, k) => s.close(h[k]!))
   expect(check(stores[1] as SharedStore)).toEqual([])
-  if (disk) console.log(`seed ${seed}: ${disk.commits} commits, ${disk.checkpoints} checkpoints, ${crashes} crashes checked, log ${disk.log.written} bytes`)
+  if (disk) console.log(`seed ${seed}: ${disk.commits} commits, ${disk.checkpoints} checkpoints, ${crashes} crashes checked, ${disk.evicted} pages out, ${disk.loaded} in, log ${disk.log.written} bytes`)
 })

@@ -24,7 +24,6 @@ export const Head = {
   DURABLE: 19,
   /** A `DiskState`. */
   DISK_IDLE: 20, DISK_WAKE: 21, SYNC_WANT: 22, SYNC_DONE: 23, SYNC_ERRNO: 24,
-  LOADS_WANT: 25, LOADS_DONE: 26,
   RECOVERIES: 27,
   /** 1 from the start of a commit until its flush has returned. */
   COMMITTING: 28, COMMITS: 29,
@@ -32,8 +31,14 @@ export const Head = {
   CHANGES: 30,
   /** One word per Worker number: 1 once that Worker may change nothing more. */
   RETIRED: 64,
-  WORDS: 320,
+  /** `MAX_LOADS` requests for pages that are only on disk. */
+  LOADS: 320,
+  WORDS: 448,
 } as const
+
+export const LoadField = { STATE: 0, INODE: 1, FIRST: 2, COUNT: 3, ERRNO: 4, WORDS: 8 } as const
+export const LoadState = { FREE: 0, CLAIMED: 1, ASKED: 2, DONE: 3 } as const
+export const MAX_LOADS = (Head.WORDS - Head.LOADS) / LoadField.WORDS
 
 export const DiskState = {
   /** At work, or already told that there is some. */
@@ -82,7 +87,10 @@ export const HandleField = { INODE: 0, FLAGS: 1, OWNER: 2, FLOCK: 3, DIR_AT: 4, 
 export const PageField = {
   /** Next free or next dirty page. */
   NEXT: 0, STATE: 1, INODE: 2, INDEX: 3,
-  /** Where the log has these bytes, in 4-byte words, or 0. */
+  /**
+   * Where the log has these bytes, in 4-byte words, or 0. Such a page can leave memory: its place, negated,
+   * then stands in the file's page map.
+   */
   PLACE: 4, WORDS: 8,
 } as const
 export const PageState = {
@@ -94,7 +102,7 @@ export const PageState = {
   DROPPED: 4,
 } as const
 
-export const MAX_WORKERS = Head.WORDS - Head.RETIRED
+export const MAX_WORKERS = Head.LOADS - Head.RETIRED
 export const END = -1
 export const NO_CUT = 0x7fffffff
 /** Pairs of address and old value. An operation changes fewer words than this. */

@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import { askLoad } from "../shared/disk-loop.ts"
 import { Layout } from "../shared/layout.ts"
 import { LogFile, LogWriter } from "../shared/log-file.ts"
 import { OwnerStore } from "../shared/owner-store.ts"
@@ -28,6 +29,7 @@ async function makeStore(order: CallsOrder): Promise<Store> {
     const store = new SharedStore(order.memory!, order.at!, order.owner)
     store.readMode = order.readMode ?? ReadMode.SEQUENCE
     store.onSync = () => store.waitSync(store.askSync())
+    store.loader = { load: (ino, first, count) => askLoad(store.w, ino, first, count) }
     return store
   }
   if (order.kind === "owner") return new OwnerStore(order.memory!, order.at!, order.owner, order.lane!, order.bell!)

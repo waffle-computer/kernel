@@ -1,3 +1,4 @@
+import { askLoadSpinning } from "../shared/disk-loop.ts"
 import { check } from "../shared/check.ts"
 import { Head, layoutOf } from "../shared/layout.ts"
 import { SharedStore } from "../shared/shared-store.ts"
@@ -25,7 +26,9 @@ async function mount(name: string): Promise<Mounted> {
 
 /** The change number the volume shows. A throw when it is not exactly what one moment looked like. */
 function verify(memory: SharedArrayBuffer): number {
+  // The disk Worker answers this page's loads. A page may not stop in Atomics.wait, so it asks and looks.
   const store = new SharedStore(memory, AT, 3)
+  store.loader = { load: (ino, first, count) => askLoadSpinning(store.w, ino, first, count) }
   const bad = check(store)
   if (bad.length > 0) throw new Error(`mounted state is broken: ${bad.join("; ")}`)
   const read = (path: string): Int32Array | undefined => {
