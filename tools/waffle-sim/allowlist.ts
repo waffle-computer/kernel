@@ -65,6 +65,7 @@ export const GLOBALS = {
   AbortSignal: SIMULATED,
   Atomics: SIMULATED,
   Date: SIMULATED,
+  FinalizationRegistry: SIMULATED,
   Function: SIMULATED,
   Math: SIMULATED,
   MessageChannel: SIMULATED,

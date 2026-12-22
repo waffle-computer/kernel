@@ -92,6 +92,15 @@ class StrongRef<T extends object> {
   }
 }
 
+/** Never says that a target is gone, for the same reason. */
+class SilentRegistry {
+  register(): void {}
+
+  unregister(): boolean {
+    return false
+  }
+}
+
 /** `globalThis` as a program sees it: the same names, and an error for any other. */
 function globalObject(bindings: Bindings): object {
   const lookUp = (name: PropertyKey): unknown => {
@@ -119,6 +128,7 @@ export function globalsFor(
     AbortSignal: timers.abortSignal(),
     Atomics: shared.waiters.atomicsFor(actor),
     Date: dateFor(actor),
+    FinalizationRegistry: SilentRegistry,
     Function: functionConstructor(),
     Math: withOverrides(Math, {
       random: () => {
