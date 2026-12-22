@@ -12,11 +12,13 @@ class Stopped extends Error {}
 const [ROOT, OWNER, GROUP, STRANGER] = [0, 1, 2, 3] as const
 const create = { flags: Open.CREAT, write: true } as const
 
-interface Stop {
+export interface Stop {
   prepare?(h: Hand): void
   call(h: Hand): unknown
   /** It is several changes, each whole in itself. Then the tables only have to be right. */
   readonly several?: boolean
+  /** Within one page a write changes the bytes in place, so of a write that was cut short some bytes may be there. */
+  readonly inPlace?: boolean
 }
 const stops: Readonly<Record<string, Stop>> = {
   "open a file": { call: (h) => h.as(OWNER).open("/home/u/file") },
@@ -73,8 +75,8 @@ function view({ five, guest, seat, tasks }: World): string {
 
 interface Tried { readonly steps: number; readonly old: number; readonly done: number; readonly bad: readonly string[] }
 
-function tryAll(version: Version, name: string, durable: boolean): Tried {
-  const { prepare, call, several = false } = stops[name]!
+/** `look` answers what else is wrong with the tables. */
+export function tryAll(version: Version, name: string, { prepare, call, several = false, inPlace = false }: Stop, durable: boolean, look: (world: World) => readonly string[] = () => []): Tried {
   const hand = new Hand(general, durable)
   const { kernel: { memory }, at, tasks } = hand.world
   prepare?.(hand)
@@ -124,12 +126,14 @@ function tryAll(version: Version, name: string, durable: boolean): Tried {
       lock.drop()
     }
     const say = (text: string): void => void bad.push(`${version.name}, ${name}${durable ? " (on disk)" : ""}, stopped at step ${steps}: ${text}`)
-    for (const text of broken(judge)) say(text)
-    const isOld = differences(live, before, true).length === 0
-    const isDone = differences(live, after, true).length === 0
+    for (const text of broken(judge).concat(look(judge))) say(text)
+    const notOld = differences(live, before, true).filter((text) => !inPlace || !isPage(text))
+    const notDone = differences(live, after, true)
+    const isOld = notOld.length === 0
+    const isDone = notDone.length === 0
     if (isOld) count.old++
     if (isDone) count.done++
-    if (!isOld && !isDone && !several) for (const text of differences(live, before, true).concat("or", differences(live, after, true))) say(text)
+    if (!isOld && !isDone && !several) for (const text of notOld.concat("or", notDone)) say(text)
     if (view(witness) !== view(judge)) say("another Worker remembers something that is not so")
   }
   return { steps, ...count, bad }
@@ -142,7 +146,7 @@ export function stopEverywhere(version: Version, names: readonly string[]): Stop
   const bad: string[] = []
   let steps = 0
   for (const name of names) for (const durable of [false, true]) {
-    const tried = tryAll(version, name, durable)
+    const tried = tryAll(version, name, stops[name]!, durable)
     steps += tried.steps
     each[durable ? `${name} (on disk)` : name] = `${tried.steps} steps, ${tried.old} old, ${tried.done} done`
     bad.push(...tried.bad)

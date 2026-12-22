@@ -11,7 +11,7 @@ import { auditFiles } from "../audit.ts"
 import { CombinedCalls, Device, type Lifecycle } from "../calls.ts"
 import { Files } from "../files.ts"
 import { Kernel } from "../kernel/kernel.ts"
-import { DATA_BASE, F, FILE_BASE, FileKind, G, MAX_FILES, MAX_PROCS, P, PIPE_BASE, PROC_BASE, WORD_BYTES } from "../kernel/layout.ts"
+import { DATA_BASE, F, FILE_BASE, FileKind, G, I, MAX_FILES, MAX_PIPES, MAX_PROCS, MAX_TERMINALS, P, PIPE_BASE, PROC_BASE, ProcState, T, TERMINAL_BASE, WORD_BYTES, WORKER_BASE } from "../kernel/layout.ts"
 import { bufferOf, newMemory, storeLayout } from "../kernel/memory.ts"
 import { SystemImage } from "../system-image.ts"
 import { Task } from "../task.ts"
@@ -147,6 +147,8 @@ function furnish(files: Files): void {
 // ---- Comparing ----
 
 const MOST = 12
+const AFTER_TERMINALS = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
+const upTo = (count: number): number[] => Array.from({ length: count }, (_, i) => i)
 /** All tables, without the data blocks of the kernel. */
 export interface Tables { readonly at: Layout; readonly kernel: Int32Array; readonly store: Int32Array }
 export function tablesOf({ words, at }: World): Tables {
@@ -192,15 +194,18 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
   const { at } = a
   const tables: readonly Table[] = [
     { name: "globals", of: "kernel", from: 0, rows: 1, words: G.WORDS, idle: [G.FileHint], isFree: () => true },
-    { name: "process", of: "kernel", from: PROC_BASE, rows: MAX_PROCS, words: P.WORDS },
+    { name: "process", of: "kernel", from: PROC_BASE, rows: MAX_PROCS, words: P.WORDS, idle: upTo(P.WORDS), isFree: (table, row) => table[row + P.State] === ProcState.Free },
     { name: "file", of: "kernel", from: FILE_BASE, rows: MAX_FILES, words: F.WORDS, idle: [F.Flags, F.Object, F.Aux], isFree: (table, row) => table[row + F.Kind] === FileKind.Free },
-    { name: "rest of the kernel", of: "kernel", from: PIPE_BASE, rows: 1, words: DATA_BASE / WORD_BYTES - PIPE_BASE },
+    { name: "pipe", of: "kernel", from: PIPE_BASE, rows: MAX_PIPES, words: I.WORDS, idle: upTo(I.WORDS), isFree: (table, row) => table[row + I.State] === 0 },
+    { name: "workers and blocks", of: "kernel", from: WORKER_BASE, rows: 1, words: TERMINAL_BASE - WORKER_BASE },
+    { name: "terminal", of: "kernel", from: TERMINAL_BASE, rows: MAX_TERMINALS, words: T.WORDS, idle: upTo(T.WORDS), isFree: (table, row) => table[row + T.State] === 0 },
+    { name: "rest of the kernel", of: "kernel", from: AFTER_TERMINALS, rows: 1, words: DATA_BASE / WORD_BYTES - AFTER_TERMINALS },
     { name: "store head", of: "store", from: 0, rows: 1, words: Head.WORDS, idle: [Head.CHANGES, Head.DISK_WAKE], isFree: () => true },
     { name: "bucket", of: "store", from: at.buckets, rows: at.bucketMask + 1, words: 1 },
     { name: "inode", of: "store", from: at.inode, rows: at.inodes, words: InodeField.WORDS },
     { name: "dentry", of: "store", from: at.dentry, rows: at.dentries, words: D.WORDS },
     { name: "handle", of: "store", from: at.handle, rows: at.handles, words: H.WORDS, idle: [H.FLAGS, H.OWNER, H.FLOCK, H.DIR_AT, H.POSITION, H.POSITION + 1], isFree: (table, row) => table[row + H.INODE] === 0 },
-    { name: "page entry", of: "store", from: at.pageTable, rows: at.pages, words: PageField.WORDS },
+    { name: "page entry", of: "store", from: at.pageTable, rows: at.pages, words: PageField.WORDS, idle: [PageField.USED], isFree: () => true },
     { name: "page", of: "store", from: at.page, rows: Math.max(a.store[Head.PAGE_HIGH]!, b.store[Head.PAGE_HIGH]!), words: PAGE_WORDS },
   ]
   const bad: string[] = []
