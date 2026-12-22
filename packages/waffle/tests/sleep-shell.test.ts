@@ -5,7 +5,7 @@ import { NetConnectError, type NetworkEgress } from "../browser/net/outbound.js"
 import { RuntimeService, serviceWorkerSource } from "../browser/worker/source.js"
 import { ProcessExitKind } from "../proc/types.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
-import { preview1Launch } from "../programs/preview1.js"
+import { launchRoom, preview1Launch } from "../programs/preview1.js"
 import {
   createRuntime,
   type GuestLauncher,
@@ -83,18 +83,28 @@ async function installWithEgress(
   networkEgress: NetworkEgress,
 ): Promise<void> {
   const { source, prepared } = await shellProgram(path)
-  const launcher: GuestLauncher = (context, service) =>
-    service.launchWorker(context, {
-      [preview1Launch]: true,
-      worker: serviceWorkerSource(RuntimeService.Preview1, undefined),
-      networkEgress,
-      request: {
-        module: context.module,
-        args: context.request.argv,
-        env: context.request.env,
-        interruptible: context.interruptible,
-      },
-    })
+  const launcher: GuestLauncher = (context, service) => {
+    const launch = () =>
+      service.launchWorker(context, {
+        [preview1Launch]: true,
+        worker: serviceWorkerSource(RuntimeService.Preview1, undefined),
+        networkEgress,
+        request: {
+          module: context.module,
+          args: context.request.argv,
+          env: context.request.env,
+          interruptible: context.interruptible,
+        },
+      })
+    try {
+      return launch()
+    } catch (error) {
+      // As the built-in launcher does: a program that can sleep first waits for its reservation.
+      const room = launchRoom.get(error as object)
+      if (!room) throw error
+      return room.then(launch)
+    }
+  }
   trustedLaunchers.add(launcher)
   runtime.registerAdapter(path, launcher)
   runtime.registerProgram(path, { adapter: path, source, prepared })
