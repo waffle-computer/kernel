@@ -45,8 +45,13 @@ export function registerSession(
   launch: SessionOwner["launch"],
 ): GraphicsSession {
   const controller = new AbortController()
+  const { signal } = controller
   const session = Object.freeze({ revoke: () => controller.abort() })
-  const signal = AbortSignal.any([lifetime, controller.signal])
+  // Not `AbortSignal.any`: a running command listens to this signal, and WebKit would keep the page.
+  // See "A joined abort signal keeps its page" in plans/browser-workarounds.md.
+  const end = () => controller.abort(lifetime.reason)
+  if (lifetime.aborted) end()
+  else lifetime.addEventListener("abort", end, { once: true, signal })
   sessions.set(session, { display, signal, launch })
   return session
 }

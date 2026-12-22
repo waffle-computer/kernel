@@ -329,6 +329,27 @@ without awaiting them. Restore awaits only after the isolated and loaded link ru
   4 CPUs. Require no lost page and no Worker segfault in the kernel log, then drop the limitation
   from the guides for the engines that carry the fix.
 
+## A joined abort signal keeps its page
+
+- **Site.** `registerSession` in
+  [display eligibility](../packages/waffle/browser/display/eligibility.ts) ends a graphics session
+  with its own controller, which listens to the display, instead of `AbortSignal.any`. A running
+  command listens to that signal for as long as it runs.
+- **Evidence.** Reproduced on Linux with Playwright 1.65.2, WebKit 2388 (27.2), and with WebKit
+  2413. WebKit keeps a signal from `AbortSignal.any` alive while it has an abort listener and a
+  source that still exists, also after its page is gone. The listener reaches the page, the page
+  reaches the source, and neither is ever freed. A page with no Waffle code keeps every reload that
+  way: one 20 MB array, one joined signal and one listener grow by 20 MB each time, and a plain
+  signal does not. Chromium and Firefox free the page. The Waffle OS console kept one whole page
+  per reload, about 45 MB. With this one call changed it kept none. Shipped macOS Safari and iOS
+  Safari scope is unknown.
+- **Rule.** Page code can join signals for a short operation that removes its listener at the end.
+  A listener that waits for as long as the page lives belongs on an ordinary signal.
+- **Cost.** One listener on the display per graphics session, removed when the session is revoked.
+- **Removal check.** Restore `AbortSignal.any` in a console build and reload it 12 times in one tab
+  of a supported WebKit. A heap snapshot after a collection must show no window of an earlier page.
+  Bun has the same rule, so `graphics-session-release.test.ts` must pass as well.
+
 ## Reservation and thread qualification
 
 [Named workload qualification (#284)](https://github.com/waffle-computer/kernel/issues/284) owns broader
