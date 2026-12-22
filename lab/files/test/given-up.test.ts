@@ -77,7 +77,7 @@ type Trouble = (typeof Trouble)[keyof typeof Trouble]
 const PLACES = 2 * PAGE
 
 /** `/a` is saved. The contents of `/b` were written, but not what would have saved them. Then one group saved both that and what gave them up. */
-function gaveUp(trouble: Trouble, giveUp: (store: SharedStore) => void): Volume & { blocks: number[] } {
+function gaveUp(trouble: Trouble, giveUp: (store: SharedStore) => void): Volume & { before: number[]; blocks: number[] } {
   const file = new MemoryFile()
   const first = volume(file)
   put(first.store, "/a", 1, A)
@@ -106,34 +106,39 @@ function gaveUp(trouble: Trouble, giveUp: (store: SharedStore) => void): Volume 
   giveUp(store)
   expect(store.sync()).toBe(0)
   expect(disk.log.group).toBe(group + 1)
-  const blocks = before.filter((block, i) => disk.index.blockOf(ino, i) !== block)
-  expect(blocks.length).toBeGreaterThan(0)
-  return { ...it, blocks }
+  return { ...it, before, blocks: before.filter((block, i) => disk.index.blockOf(ino, i) !== block) }
 }
 /** Which of the blocks hold only this value. */
 const holding = (file: MemoryFile, blocks: number[], value: number): number[] =>
   blocks.filter((block) => file.data.subarray(block * PAGE, (block + 1) * PAGE).every((b) => b === value))
 
+/** The next owner writes `/c`, and the power goes before that is saved. */
+function crashesOf({ store, disk, file }: Volume): MemoryFile[] {
+  const chunkAt = logAt(disk)
+  const isChunk = (sector: number): boolean => sector * SECTOR >= chunkAt && sector * SECTOR < chunkAt + PAGE
+  put(store, "/c", 4, C)
+  const crashes: MemoryFile[] = []
+  file.flush = () => {
+    // Everything arrived but the commit, then only its contents, then nothing.
+    crashes.push(file.crashed((sector) => !isChunk(sector)))
+    crashes.push(file.crashed((sector) => sector * SECTOR >= PLACES && !isChunk(sector)))
+    crashes.push(file.crashed(() => false))
+    MemoryFile.prototype.flush.call(file)
+  }
+  expect(store.sync()).toBe(0)
+  file.flush = MemoryFile.prototype.flush
+  return crashes
+}
+
 const CASES = Object.values(Trouble).flatMap((trouble) => Object.entries(WAYS).map(([way, { giveUp, left }]) => ({ trouble, way, giveUp, left })))
-  // On a disk that refuses, a write that needs a page first asks for another try, so it never gets into the same group.
+  // On a disk that refuses, a write that needs a page first asks for another try. Here that one goes through and saves the old page.
   .filter(({ trouble, way }) => trouble === Trouble.ENDED || way !== AGAIN)
 
 for (const { trouble, way, giveUp, left } of CASES) {
   test(`the next owner may use a block that the last group gives up itself: ${trouble}, then ${way}`, () => {
     const { file, blocks } = gaveUp(trouble, giveUp)
-    const next = volume(file)
-    const chunkAt = logAt(next.disk)
-    const isChunk = (sector: number): boolean => sector * SECTOR >= chunkAt && sector * SECTOR < chunkAt + PAGE
-    put(next.store, "/c", 4, C)
-    const crashes: MemoryFile[] = []
-    file.flush = () => {
-      // Everything arrived but the commit, then only its contents, then nothing.
-      crashes.push(file.crashed((sector) => !isChunk(sector)))
-      crashes.push(file.crashed((sector) => sector * SECTOR >= PLACES && !isChunk(sector)))
-      crashes.push(file.crashed(() => false))
-      MemoryFile.prototype.flush.call(file)
-    }
-    expect(next.store.sync()).toBe(0)
+    expect(blocks.length).toBeGreaterThan(0)
+    const crashes = crashesOf(volume(file))
     expect(crashes.some((after) => holding(after, blocks, 4).length === blocks.length)).toBe(true)
     for (const after of crashes) {
       const { store, disk } = volume(after)
@@ -144,6 +149,7 @@ for (const { trouble, way, giveUp, left } of CASES) {
 
   test(`the same owner too, and it writes nothing old there when its file ends: ${trouble}, then ${way}`, () => {
     const { store, disk, file, blocks } = gaveUp(trouble, giveUp)
+    expect(blocks.length).toBeGreaterThan(0)
     const chunkAt = logAt(disk)
     put(store, "/c", 4, C)
     file.write = (from, options) => {
@@ -160,3 +166,25 @@ for (const { trouble, way, giveUp, left } of CASES) {
     expect(checkDisk(after.store, after.disk)).toEqual([])
   })
 }
+
+test.each(Object.values(Trouble))("a file that was deleted while a program has it open is not given up yet: %s", (trouble) => {
+  const { file, before, blocks } = gaveUp(trouble, (store) => {
+    expect(store.open(ROOT_INO, "/b", OpenFlag.READ, 0)).toBeGreaterThan(0)
+    expect(store.unlink(ROOT_INO, "/b")).toBe(0)
+  })
+  expect(blocks).toEqual([])
+  // The next owner lets it go, and may use the blocks once that is saved.
+  const next = volume(file)
+  for (const after of crashesOf(next)) {
+    expect(holding(after, before, 4)).toEqual([])
+    const { store, disk } = volume(after)
+    expect([pagesOf(store, "/a"), pagesOf(store, "/b"), pagesOf(store, "/c")]).toEqual([pages(A, 1), [-Errno.NOENT], [-Errno.NOENT]])
+    expect(checkDisk(store, disk)).toEqual([])
+  }
+  expect(next.store.unlink(ROOT_INO, "/fill")).toBe(0)
+  put(next.store, "/d", 6, C)
+  expect(next.store.sync()).toBe(0)
+  put(next.store, "/e", 7, C)
+  expect(next.store.sync()).toBe(0)
+  expect(holding(file, before, 6).length + holding(file, before, 7).length).toBeGreaterThan(0)
+})
