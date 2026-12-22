@@ -10,7 +10,7 @@ export TMPDIR=${TMPDIR:-/work/tmp}
 declare -A job
 if [[ $1 == unit ]]; then
   timeout -k 5 120 ../../node_modules/.bin/tsc -p . > out/types.txt 2>&1 & job[types]=$!
-  for name in kill room loads owner disk records faults trouble tree checksum handle volume-file limits maps; do timeout -k 5 90 bun test --timeout 60000 "test/$name.test.ts" > "out/$name.txt" 2>&1 & job[$name]=$!; done
+  for name in kill room loads owner disk records faults trouble tree checksum handle tree-room volume-file limits maps; do timeout -k 5 90 bun test --timeout 60000 "test/$name.test.ts" > "out/$name.txt" 2>&1 & job[$name]=$!; done
   for seed in 1 2 3 4 5 6 7 8; do timeout -k 5 110 bun test --timeout 100000 -t "seed $seed," test/random.test.ts > "out/random-$seed.txt" 2>&1 & job[random-$seed]=$!; done
 fi
 if [[ $1 == flushes ]]; then

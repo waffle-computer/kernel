@@ -21,7 +21,7 @@ export const R = {
   VOLUME: 4,
   /** The higher of two whole records counts. */
   GENERATION: 8,
-  /** A random number, two words, that each new owner changes before its first commit. */
+  /** A random number, two words. Whoever opens the file writes a new one before anything else of its first commit. */
   OWNER: 9,
   /** Where a mount goes on in the log: the block of the next group, and number and checksum of the one before. */
   LOG_BLOCK: 11, LOG_GROUP: 12, LOG_SUM: 13,
@@ -99,18 +99,22 @@ export class Root {
   private left = 0
   private isWritten = false
   private settled: (() => void)[] = []
-  /** `words` belongs to this from now on. `isNew` when no place has it yet. */
+  /** The newest record in the file, or undefined when nothing has been written to this volume yet. */
+  private record: Int32Array | undefined
+  /** One that did not get there for sure: writing it threw. */
+  private attempt: Int32Array | undefined
+  /** `words` is what the next record will say, and belongs to this from now on. `isNew` when no place has it yet. */
   constructor(
     private readonly file: DiskFile,
     readonly words: Int32Array,
     isNew: boolean,
   ) {
     if (isNew) this.left = 2
+    else this.record = words.slice()
   }
 
-  /** Nothing has been written to this volume yet. */
   get isBlank(): boolean {
-    return this.words[R.GENERATION] === 0
+    return this.record === undefined
   }
 
   /** Change words of the record. `then` runs when both places have them. */
@@ -129,14 +133,23 @@ export class Root {
     next[R.GENERATION]!++
     next[R.LOG_SAVED] = savedGroup
     next[R.SUM] = checksum(next, 0, R.SUM, SUM_SEED)
-    writeAll(this.file, new Uint8Array(next.buffer), placeOf(next[R.GENERATION]!))
-    this.words.set(next)
+    this.attempt = next
+    this.put(next)
+    this.landed(next)
+  }
+  private landed(record: Int32Array): void {
+    this.attempt = undefined
+    this.record = record
+    this.words.set(record)
     this.isWritten = true
   }
+  private put(record: Int32Array): void {
+    writeAll(this.file, new Uint8Array(record.buffer), placeOf(record[R.GENERATION]!))
+  }
 
-  /** Write the record that counts once more, in its place. */
+  /** Write the newest record once more, in its place and as it was: changes since then may lead to what is not saved yet. */
   repeat(): void {
-    writeAll(this.file, new Uint8Array(this.words.buffer), placeOf(this.words[R.GENERATION]!))
+    if (this.record) this.put(this.record)
   }
 
   /** After a flush. */
@@ -147,15 +160,32 @@ export class Root {
     for (const then of this.settled.splice(0)) then()
   }
 
-  /** From now on this Worker is the one that writes. Whoever had the volume before can see that. */
-  claim(): void {
-    this.change((words) => random(words, R.OWNER, OWNER_WORDS))
+  /**
+   * From now on this Worker is the one that writes. Whoever had the volume before can see that, without a flush: they
+   * read the file through the same system. The mark stays the same until it is written, as a write that throws may have
+   * got there.
+   */
+  claim(savedGroup: number): void {
+    if (!this.attempt) this.change((words) => random(words, R.OWNER, OWNER_WORDS))
+    this.write(savedGroup)
   }
 
-  /** The same volume, and nobody else has written to it. */
-  isSame(other: Int32Array): boolean {
-    for (let i = R.VOLUME; i < R.VOLUME + VOLUME_WORDS; i++) if (other[i] !== this.words[i]) return false
-    for (let i = R.OWNER; i < R.OWNER + OWNER_WORDS; i++) if (other[i] !== this.words[i]) return false
-    return true
+  /**
+   * The file is open again and has this record. False when somebody else has written to it, or when it is not the same
+   * volume. Only a mark whose writing threw may be there or not. Whichever is found is the only one that counts from now on.
+   */
+  isStill(found: Int32Array | undefined): boolean {
+    const { attempt } = this
+    this.attempt = undefined
+    if (!found) return this.isBlank
+    if (attempt && hasSameMark(found, attempt) && found[R.GENERATION] === attempt[R.GENERATION]) this.landed(attempt)
+    return this.record !== undefined && hasSameMark(found, this.record)
   }
+}
+
+/** The same volume, and the same owner. */
+function hasSameMark(a: Int32Array, b: Int32Array): boolean {
+  for (let i = R.VOLUME; i < R.VOLUME + VOLUME_WORDS; i++) if (a[i] !== b[i]) return false
+  for (let i = R.OWNER; i < R.OWNER + OWNER_WORDS; i++) if (a[i] !== b[i]) return false
+  return true
 }

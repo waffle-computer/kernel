@@ -12,6 +12,8 @@ const QUIET_MS = 40
 const LATEST_MS = 5000
 /** Ask the browser this often, while something is saved, whether the file is still the site's. An answer takes about half a millisecond. */
 const ASK_EVERY_MS = 1000
+/** Work that ends the open file this many times in a row is not the browser's restart but a device that fails. */
+const LOSSES_MOST = 3
 /** A page must not hang when the disk Worker is gone. */
 const PAGE_LIMIT_MS = 10_000
 
@@ -63,6 +65,7 @@ class DiskLoop {
   /** When the browser was last asked about the file, and how many doubts there had been. */
   private askedAt = performance.now()
   private doubts = 0
+  private losses = 0
   constructor(private readonly job: DiskJob) {
     const { w, disk, sleep } = job
     this.calm = new Calm(w, disk)
@@ -85,6 +88,8 @@ class DiskLoop {
       // The next turn opens the file again. Whoever waits goes on waiting.
       if (!(error instanceof HandleLost)) throw error
     }
+    this.losses = file.isLost ? this.losses + 1 : 0
+    if (this.losses > LOSSES_MOST) throw new MountOver(FileState.BROKEN, "the volume's file ends again and again")
   }
 
   /** Do what is due, or sleep. */
@@ -142,13 +147,14 @@ class DiskLoop {
     }
     await takeLock()
     await this.openAgain()
-    setFileState(w, FileState.OPEN)
   }
 
   private async openAgain(): Promise<void> {
-    const { disk, file } = this.job
+    const { w, disk, file } = this.job
     if (!(await file.reopen())) throw new MountOver(FileState.CLEARED, "the volume is not there any more")
     if (!disk.isStillMine(readRoot(file))) throw new MountOver(FileState.CHANGED, "somebody else has written to this volume")
+    // Here, because the file may have ended while it was taken back, and then the next turn opens it.
+    setFileState(w, FileState.OPEN)
   }
 }
 

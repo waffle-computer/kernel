@@ -57,6 +57,9 @@ export class Space {
   private hand = ROOT_BLOCKS
   /** Blocks in use for anything but logs. */
   contents = 0
+  /** A bit for each block that was freed since the tree that is being written began. Not for that tree, see `Checkpoint`. */
+  private late = new Int32Array(0)
+  private isTreeOnItsWay = false
 
   constructor(readonly file: DiskFile) {
     this.resize(Math.floor(file.getSize() / SEGMENT))
@@ -70,6 +73,9 @@ export class Space {
       const [used, usedIn, uses] = [this.used, this.usedIn, this.uses]
       this.used = new Int32Array(room * BIT_WORDS)
       this.used.set(used)
+      const { late } = this
+      this.late = new Int32Array(room * BIT_WORDS)
+      this.late.set(late)
       this.usedIn = new Uint16Array(room)
       this.usedIn.set(usedIn)
       this.uses = new Uint8Array(room)
@@ -93,9 +99,11 @@ export class Space {
     this.setSize(this.segments)
   }
 
-  private grow(): void {
+  /** The number of the new segment. */
+  private grow(): number {
     this.setSize(this.segments + 1)
     this.resize(this.segments + 1)
+    return this.segments - 1
   }
   private setSize(segments: number): void {
     try {
@@ -111,10 +119,10 @@ export class Space {
     return (inUse + Math.max(0, this.empty - this.reserve)) * SEGMENT_BLOCKS - this.contents
   }
 
-  /** Have `blocks` free ones, if the file may grow. 0, or the errno that kept it from growing. */
+  /** Have `blocks` free ones and the whole reserve, if the file may grow. 0, or the errno that kept it from growing. */
   ensure(blocks: number): number {
     try {
-      while (this.free < blocks) this.grow()
+      while (this.free < blocks || this.empty < this.reserve) this.grow()
       return 0
     } catch (error) {
       if (error instanceof NotWritten) return error.errno
@@ -178,57 +186,89 @@ export class Space {
     const segment = Math.floor(block / SEGMENT_BLOCKS)
     if (block < ROOT_BLOCKS || !this.isUsed(block)) throw new Error(`block ${block} was not in use`)
     this.used[block >> 5]! &= ~(1 << (block & 31))
+    if (this.isTreeOnItsWay) this.late[block >> 5]! |= 1 << (block & 31)
     this.contents--
     if (--this.usedIn[segment]! > 0) return
     this.uses[segment] = SegmentUse.EMPTY
     this.empty++
   }
 
-  /** Up to `wanted` blocks next to each other. `reserve` is how many empty segments to leave. */
-  take(wanted: number, reserve = this.reserve): Run {
-    const run = this.find(Math.min(wanted, SEGMENT_BLOCKS), reserve)
+  /** From now on, note which blocks are freed. */
+  beginTree(): void {
+    this.late.fill(0)
+    this.isTreeOnItsWay = true
+  }
+  /** The tree has all its blocks, or will not be written. */
+  endTree(): void {
+    this.isTreeOnItsWay = false
+  }
+
+  /** Up to `wanted` blocks next to each other, for contents. */
+  take(wanted: number): Run {
+    return this.taken(this.find(Math.min(wanted, SEGMENT_BLOCKS), this.reserve, false))
+  }
+  /** The same for the tree that is being written, also from the reserve. */
+  takeForTree(wanted: number): Run {
+    return this.taken(this.find(Math.min(wanted, SEGMENT_BLOCKS), 0, true))
+  }
+  private taken(run: Run): Run {
     this.mark(run.block, run.count)
     this.hand = run.block + run.count
     return run
   }
 
-  private find(wanted: number, reserve: number): Run {
+  private find(wanted: number, reserve: number, isForTree: boolean): Run {
     const least = Math.min(wanted, SHORT_RUN)
     const here = this.hand < this.segments * SEGMENT_BLOCKS ? Math.floor(this.hand / SEGMENT_BLOCKS) : 0
     if (this.uses[here] === SegmentUse.CONTENTS) {
-      const next = this.runIn(here, this.hand % SEGMENT_BLOCKS, wanted, least)
+      const next = this.runIn(here, this.hand % SEGMENT_BLOCKS, wanted, least, isForTree)
       if (next) return next
     }
-    const found = this.search(here, wanted, least, SEGMENT_BLOCKS - WORTH_FILLING)
+    const found = this.search(here, wanted, least, SEGMENT_BLOCKS - WORTH_FILLING, isForTree)
     if (found) return found
-    if (this.empty <= reserve) {
-      try {
-        while (this.empty <= reserve) this.grow()
-      } catch (error) {
-        const last = this.search(here, wanted, 1, SEGMENT_BLOCKS - 1)
-        if (last) return last
-        throw error
-      }
+    try {
+      while (this.empty <= reserve) this.grow()
+      return { block: (this.pickEmpty(isForTree) ?? this.grow()) * SEGMENT_BLOCKS, count: wanted }
+    } catch (error) {
+      const last = this.search(here, wanted, 1, SEGMENT_BLOCKS - 1, isForTree)
+      if (last) return last
+      throw error
     }
-    return { block: this.uses.indexOf(SegmentUse.EMPTY) * SEGMENT_BLOCKS, count: wanted }
   }
 
-  private search(from: number, wanted: number, least: number, fullest: number): Run | undefined {
+  private search(from: number, wanted: number, least: number, fullest: number, isForTree: boolean): Run | undefined {
     for (let i = 0; i < this.segments; i++) {
       const segment = (from + i) % this.segments
       if (this.uses[segment] !== SegmentUse.CONTENTS || this.usedIn[segment]! > fullest) continue
-      const run = this.runIn(segment, 0, wanted, least)
+      const run = this.runIn(segment, 0, wanted, least, isForTree)
       if (run) return run
     }
     return undefined
   }
 
+  /** Others take the segments first that the tree may not have, so that what was kept for it is still there. */
+  private pickEmpty(isForTree: boolean): number | undefined {
+    let other: number | undefined
+    for (let segment = 0; segment < this.segments; segment++) {
+      if (this.uses[segment] !== SegmentUse.EMPTY) continue
+      if (this.isLate(segment) !== isForTree) return segment
+      other ??= segment
+    }
+    return isForTree ? undefined : other
+  }
+  private isLate(segment: number): boolean {
+    if (!this.isTreeOnItsWay) return false
+    for (let i = segment * BIT_WORDS; i < (segment + 1) * BIT_WORDS; i++) if (this.late[i] !== 0) return true
+    return false
+  }
+
   /** The first free run of at least `least` blocks in a segment, and at most `wanted` of it. */
-  private runIn(segment: number, from: number, wanted: number, least: number): Run | undefined {
+  private runIn(segment: number, from: number, wanted: number, least: number, isForTree: boolean): Run | undefined {
     const base = segment * SEGMENT_BLOCKS
     let count = 0
     for (let i = from; i < SEGMENT_BLOCKS; i++) {
-      if (this.isUsed(base + i)) {
+      const isLate = isForTree && (this.late[(base + i) >> 5]! & (1 << (i & 31))) !== 0
+      if (isLate || this.isUsed(base + i)) {
         if (count >= least) return { block: base + i - count, count }
         count = 0
         continue
@@ -240,8 +280,7 @@ export class Space {
 
   /** An empty segment for a log, from the reserve if need be. */
   takeSegment(): number {
-    if (this.empty === 0) this.grow()
-    const segment = this.uses.subarray(0, this.segments).indexOf(SegmentUse.EMPTY)
+    const segment = this.pickEmpty(false) ?? this.grow()
     this.markLog(segment)
     return segment
   }

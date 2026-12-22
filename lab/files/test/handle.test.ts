@@ -4,7 +4,8 @@ import type { SharedDisk } from "../src/shared/disk.ts"
 import { HandleLost } from "../src/shared/disk-file.ts"
 import { doubtFile, fileState, letGo, takeBack } from "../src/shared/disk-hold.ts"
 import { type OpenFile, runDisk } from "../src/shared/disk-loop.ts"
-import { FileState, Head, LoadField, LoadState, layoutOf, PAGE, type Sizes } from "../src/shared/layout.ts"
+import { FileState, Head, InodeField, LoadField, LoadState, layoutOf, PAGE, type Sizes } from "../src/shared/layout.ts"
+import { readRoot } from "../src/shared/root.ts"
 import { SharedStore } from "../src/shared/shared-store.ts"
 import { openVolume } from "../src/shared/volume.ts"
 import { Errno, newStat, OpenFlag, ROOT_INO } from "../src/store.ts"
@@ -21,21 +22,38 @@ class EndingFile implements OpenFile {
   reopened = 0
   /** The site's data was cleared, and the handle does not notice. */
   isCleared = false
+  flushes = 0
+  /** Flushes that end the handle, and after which the system takes what was not flushed for saved, as Linux does. */
+  failsAt: (flush: number) => boolean = () => false
+  /** A place that the disk cannot read. */
+  unreadable = -1
+  /** What happens while the file is closed. */
+  onReopen: () => void = () => {}
   constructor(readonly memory: MemoryFile, private readonly endsAt: (call: number) => boolean = () => false) {}
   private call<T>(work: () => T): T {
     if (!this.isLost && this.endsAt(++this.calls)) this.isLost = true
     if (this.isLost) throw new HandleLost("ended")
     return work()
   }
-  read(into: Uint8Array, options: { at: number }): number { return this.call(() => this.memory.read(into, options)) }
+  read(into: Uint8Array, options: { at: number }): number {
+    if (options.at <= this.unreadable && this.unreadable < options.at + into.length) this.isLost = true
+    return this.call(() => this.memory.read(into, options))
+  }
   write(from: Uint8Array, options: { at: number }): number { return this.call(() => this.memory.write(from, options)) }
-  flush(): void { this.call(() => this.memory.flush()) }
+  flush(): void {
+    if (!this.isLost && this.failsAt(++this.flushes)) {
+      this.memory.forget()
+      this.isLost = true
+    }
+    this.call(() => this.memory.flush())
+  }
   getSize(): number { return this.call(() => this.memory.getSize()) }
   truncate(size: number): void { this.call(() => this.memory.truncate(size)) }
   close(): void { this.isLost = true }
   async isCurrent(): Promise<boolean> { return !this.isCleared }
   async reopen(): Promise<boolean> {
     if (this.isCleared) return false
+    this.onReopen()
     this.isLost = false
     this.reopened++
     return true
@@ -97,6 +115,7 @@ function afterCrash(memory: MemoryFile): SharedStore {
   const shared = new SharedArrayBuffer(at.bytes)
   const disk = openVolume(shared, at, DISK, memory.crashed(() => false))
   const store = new SharedStore(shared, at, 1)
+  expect(checkDisk(store, disk)).toEqual([])
   store.loader = { load: (ino, first, count) => disk.load(ino, first, count) }
   return store
 }
@@ -130,11 +149,175 @@ test("a handle that ends at any call is opened again, and every answered sync is
 })
 
 test("a handle that ends again and again does not stop the volume", async () => {
-  for (const every of [23, 31, 47]) {
+  for (const every of [23, 29, 31]) {
     const file = new EndingFile(new MemoryFile(), (call) => call % every === 0)
     expect(await run(file, busy(file.memory), 1 << 14)).toBe(FINISHED)
     expect(file.reopened).toBeGreaterThan(1)
   }
+})
+
+test("whatever a failed flush forgot is written again, or not used", async () => {
+  const whole = new EndingFile(new MemoryFile())
+  expect(await run(whole, busy(whole.memory), 1 << 13)).toBe(FINISHED)
+  expect(whole.flushes).toBeGreaterThan(12)
+  for (let fails = 1; fails <= whole.flushes; fails++) {
+    const file = new EndingFile(new MemoryFile())
+    file.failsAt = (flush) => flush === fails
+    expect(await run(file, busy(file.memory), 1 << 13)).toBe(FINISHED)
+    expect(file.reopened).toBe(1)
+  }
+})
+
+/** Another tab has the file while its owner does not, and may end at one of its calls. */
+function visit(memory: MemoryFile, value: number, endsAt = Infinity): EndingFile {
+  const file = new EndingFile(memory, (call) => call === endsAt)
+  const at = layoutOf(SIZES)
+  const shared = new SharedArrayBuffer(at.bytes)
+  try {
+    const disk = openVolume(shared, at, DISK, file)
+    disk.checkpointAt = 1
+    if (value > 0) put(new SharedStore(shared, at, 1), "/theirs", value, 9)
+    disk.commit()
+    for (let i = 0; i < 9; i++) disk.step()
+  } catch (error) {
+    if (!(error instanceof HandleLost)) throw error
+  }
+  return file
+}
+
+test("a tab that only looks changes nothing for the one that comes back, whenever its file ended", async () => {
+  const whole = new EndingFile(new MemoryFile())
+  await run(whole, busy(whole.memory), 1 << 13)
+  let visits = 0
+  for (let end = 12; end <= whole.calls; end++) {
+    const file = new EndingFile(new MemoryFile(), (call) => call === end)
+    file.onReopen = () => {
+      // While it says nothing yet, it is nobody's volume, and whoever comes makes it theirs.
+      if (!readRoot(file.memory)) return
+      visit(file.memory, 0)
+      visits++
+    }
+    expect(await run(file, busy(file.memory), 1 << 13)).toBe(FINISHED)
+  }
+  expect(visits).toBeGreaterThan(50)
+})
+
+test("a tab that ends in its first commit is noticed, or has changed nothing", async () => {
+  const whole = new EndingFile(new MemoryFile())
+  await run(whole, busy(whole.memory), 1 << 13)
+  const all = visit(whole.memory, 7).calls
+  let unnoticed = 0
+  for (let end = 12; end <= whole.calls; end += 3) {
+    for (let theirs = 1; theirs <= all; theirs++) {
+      const file = new EndingFile(new MemoryFile(), (call) => call === end)
+      let mark = ""
+      const markOf = (): string => String(readRoot(file.memory)?.subarray(4, 11).with(4, 0))
+      file.onReopen = () => {
+        const before = markOf()
+        visit(file.memory, 7, theirs)
+        mark = markOf() === before ? "same" : "new"
+      }
+      const how = await run(file, function* (system) {
+        try {
+          yield* busy(file.memory)(system)
+        } catch (error) {
+          // Its syncs fail once somebody else has the volume.
+          if (fileState(system.w) !== FileState.CHANGED) throw error
+        }
+      }, 1 << 13)
+      if (mark === "same") unnoticed++
+      expect(how).toContain(mark === "same" ? FINISHED : "somebody else has written")
+    }
+  }
+  expect(unnoticed).toBeGreaterThan(10)
+}, 60_000)
+
+test("a tab that only looked cannot come back once the other one came back too and saved something", () => {
+  const memory = new MemoryFile()
+  const open = (): { disk: SharedDisk; store: SharedStore } => {
+    const at = layoutOf(SIZES)
+    const shared = new SharedArrayBuffer(at.bytes)
+    return { disk: openVolume(shared, at, DISK, memory), store: new SharedStore(shared, at, 1) }
+  }
+  const first = open()
+  put(first.store, "/a", 1)
+  expect(first.disk.commit()).toBe(0)
+  const second = open()
+  expect(second.disk.commit()).toBe(0)
+  expect(first.disk.isStillMine(readRoot(memory))).toBe(true)
+  put(first.store, "/b", 2)
+  expect(first.disk.commit()).toBe(0)
+  expect(second.disk.isStillMine(readRoot(memory))).toBe(false)
+  expect(valueOf(afterCrash(memory), "/b")).toBe(2)
+})
+
+test("a file that ends while it is taken back is open for programs afterwards", async () => {
+  let ends = false
+  const file: EndingFile = new EndingFile(new MemoryFile(), () => {
+    const isNow = ends
+    ends = false
+    return isNow
+  })
+  const how = await run(file, function* (system) {
+    const { store, w } = system
+    put(store, "/a", 1)
+    letGo(w)
+    while (fileState(w) !== FileState.CLOSED) yield
+    file.onReopen = () => {
+      ends = file.reopened === 0
+    }
+    takeBack(w)
+    put(store, "/a", 2)
+    yield* sync(system)
+    expect(file.reopened).toBe(2)
+    expect(fileState(w)).toBe(FileState.OPEN)
+  })
+  expect(how).toBe(FINISHED)
+})
+
+test("a device that fails every flush ends the mount, also when it looks like a file that has ended", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store, w } = system
+    put(store, "/a", 1)
+    yield* sync(system)
+    file.failsAt = () => true
+    put(store, "/a", 2)
+    yield* sync(system, -Errno.IO)
+    expect(fileState(w)).toBe(FileState.BROKEN)
+  })
+  expect(how).toContain("again and again")
+  expect(file.reopened).toBeLessThan(5)
+  expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+})
+
+test("one place that cannot be read is an error for whoever reads it, and for nobody else", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store, disk, w } = system
+    put(store, "/bad", 1)
+    yield* sync(system)
+    const stat = newStat()
+    expect(store.stat(ROOT_INO, "/bad", true, stat)).toBe(0)
+    const block = disk.index.blockOf(stat.ino, 0)
+    // Others push its page out of memory, and are what is written again when the file is opened.
+    const isInMemory = (): boolean => w[layoutOf(SIZES).inode + stat.ino * InodeField.WORDS + InodeField.DIRECT]! > 0
+    for (let i = 0; isInMemory() && i < 100; i++) {
+      put(store, `/good${i % 15}`, 2, 20)
+      yield* sync(system)
+    }
+    expect(isInMemory()).toBe(false)
+    file.unreadable = block * PAGE
+    const load = Head.LOADS + 1 * LoadField.WORDS
+    w.set([stat.ino, 0, 1], load + LoadField.INODE)
+    Atomics.store(w, load + LoadField.STATE, LoadState.ASKED)
+    while (w[load + LoadField.STATE] === LoadState.ASKED) yield
+    expect(w[load + LoadField.ERRNO]).toBe(-Errno.IO)
+    put(store, "/good", 3)
+    yield* sync(system)
+    expect(fileState(w)).toBe(FileState.OPEN)
+  })
+  expect(how).toBe(FINISHED)
 })
 
 test("a volume that was let go is taken back, with what programs did meanwhile", async () => {

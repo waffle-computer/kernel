@@ -10,7 +10,8 @@
  *   is known about what was written since the last one that returned.
  * - A crash keeps, loses or tears each 512-byte sector written since that flush, in any order. It can lose a `truncate`
  *   and keep a `write` that came after it. The file then ends where the last write that was kept ends.
- * - Any call may throw `HandleLost`. Then the file has to be opened again, and everything above still holds.
+ * - Any call may throw `HandleLost`. Then the file has to be opened again, and everything above still holds, but for one
+ *   thing: a flush covers only what was written through the same open file.
  */
 export interface DiskFile {
   read(into: Uint8Array, options: { at: number }): number
@@ -106,9 +107,18 @@ export class VolumeFile implements DiskFile {
     try {
       return work()
     } catch (error) {
-      if (nameOf(error) !== ENDED) throw error
+      if (nameOf(error) !== ENDED || this.answers()) throw error
       this.isLost = true
       throw new HandleLost(error)
+    }
+  }
+  /** Chromium and WebKit have the same error for a device that fails and for a handle that has ended. Only the first still has a size. */
+  private answers(): boolean {
+    try {
+      this.handle.getSize()
+      return true
+    } catch {
+      return false
     }
   }
   read(into: Uint8Array, options: { at: number }): number {

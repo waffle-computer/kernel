@@ -77,8 +77,8 @@ function withTree(): { file: MemoryFile; nodes: TreeNode[] } {
   disk.checkpointAt = 0
   while (disk.checkpoints === 0) disk.step()
   disk.checkpointAt = 1 << 30
-  // The other place of the root record.
-  put(store, "/last", 1)
+  // The other place of the root record. Not a new file, whose inode would go into the last node.
+  put(store, "/file-0", 0)
   expect(store.sync()).toBe(0)
   const nodes: TreeNode[] = []
   disk.index.tree.each((node) => void (node.block !== 0 && nodes.push(node)))

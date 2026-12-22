@@ -81,6 +81,14 @@ test("a clear that the handle does not notice is noticed, without a step that co
   expect(storage.calls).toEqual([])
 })
 
+test("a device that fails is not taken for a handle that has ended, though browsers name both errors alike", async () => {
+  const storage = new FakeStorage()
+  const file = await open(storage)
+  for (const kept of storage.files.values()) kept.flush = () => { throw new DOMException("flush failed", "InvalidStateError") }
+  expect(() => file.flush()).toThrow("flush failed")
+  expect(file.isLost).toBe(false)
+})
+
 test("a restart of the browser's storage is no clear", async () => {
   const storage = new FakeStorage()
   const file = await open(storage)

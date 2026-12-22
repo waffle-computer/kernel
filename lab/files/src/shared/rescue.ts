@@ -5,7 +5,7 @@ import { SharedDisk } from "./disk.ts"
 import type { DiskFile } from "./disk-file.ts"
 import { failForGood } from "./disk-state.ts"
 import { firstPageOf, Index, Item } from "./index.ts"
-import { type Layout, PAGE } from "./layout.ts"
+import { Head, type Layout, PAGE } from "./layout.ts"
 import { N, NODE_WORDS, TreeNode } from "./node.ts"
 import { Saved, SavedName, TYPE_SHIFT } from "./records.ts"
 import { restore } from "./restore.ts"
@@ -66,7 +66,9 @@ export function rescueVolume(memory: SharedArrayBuffer, at: Layout, owner: numbe
   const disk = new SharedDisk(memory, at, owner, {
     space, index, log: new SegmentLog(space, idOf(words), place), root: new Root(fixed, words, false), mapBlocks: [], leftovers: new Int32Array(0), isNew: false, repeat: readOnly,
   })
-  failForGood(new Int32Array(memory))
+  const w = new Int32Array(memory)
+  w[Head.DURABLE] = 1
+  failForGood(w)
   return { disk, missing }
 }
 
