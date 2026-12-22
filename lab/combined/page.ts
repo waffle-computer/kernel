@@ -9,6 +9,7 @@ import { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
 import { Kernel } from "./kernel/kernel.ts"
 import { DISK_OWNER, G, KERNEL_BYTES, PAGE_OWNER } from "./kernel/layout.ts"
+import { GUEST_NAMES } from "./guest-names.ts"
 import type { Compiled } from "./program.ts"
 import { type StormPlan, storm } from "./storm.ts"
 import { type ImageData, installImage, loadImage, type ProgramRow, SystemImage } from "./system-image.ts"
@@ -264,7 +265,7 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     await system?.stop()
     system = undefined
     const started = performance.now()
-    system = await System.boot({ guests: ["guest", "files"], ...options })
+    system = await System.boot({ guests: GUEST_NAMES, ...options })
     return performance.now() - started
   },
   async disk() {

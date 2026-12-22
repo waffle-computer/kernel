@@ -128,8 +128,16 @@ export class ParkHost extends Host {
     this.loadNow(program, bytes(), this.synthesize)
     return 0
   }
-  protected dispatcher(_image: Image, dispatch: () => number): () => number {
-    return dispatch
+  protected dispatcher({ place: { seat } }: Image, dispatch: () => number): () => number {
+    return () => {
+      const { slot } = seat.proc
+      this.kernel.critical(slot, 1)
+      try {
+        return dispatch()
+      } finally {
+        this.kernel.endDispatch(slot)
+      }
+    }
   }
   /** Never called: `runAll` runs everything. */
   protected enter(image: Image): void {

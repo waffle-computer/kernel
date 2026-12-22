@@ -194,9 +194,11 @@ export class SuspendHost extends Host {
     return async () => {
       const { proc } = seat
       proc.handlers++
+      this.kernel.critical(proc.slot, 1)
       try {
         return await enter()
       } finally {
+        this.kernel.endDispatch(proc.slot)
         proc.handlers--
       }
     }

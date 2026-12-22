@@ -1,0 +1,73 @@
+/**
+ * Two mistakes that the scripts did not show, each with what must hold instead. Usage: bun mistakes.ts
+ * A program defers its signals while it forks, and a writer that waits for one byte of room goes on when there is one.
+ */
+import { SignalMode } from "../abi/wire.ts"
+import { boot } from "./check.ts"
+import { sh } from "./driver.ts"
+import { Kernel } from "./kernel/kernel.ts"
+import { F, KERNEL_BYTES, P, PIPE_BUF, PIPE_BYTES, WOULD_BLOCK } from "./kernel/layout.ts"
+
+const results: Record<string, boolean> = {}
+const USR1 = 10
+const TERM = 15
+const FULL = new Uint8Array(PIPE_BYTES)
+const readAll = (n: number): Uint8Array => new Uint8Array(n)
+
+{
+  const kernel = new Kernel(new SharedArrayBuffer(KERNEL_BYTES), 0)
+  const slot = kernel.createHost(0)
+  const pid = kernel.proc(slot, P.Pid)
+  kernel.dispose(slot, USR1, SignalMode.HANDLE as number, false)
+  kernel.critical(slot, 1)
+  kernel.kill(pid, USR1)
+  kernel.kill(pid, TERM)
+  results["nothing is delivered and nothing kills while signals are deferred"] = !kernel.deliverable(slot) && kernel.proc(slot, P.Kill) === 0
+  kernel.critical(slot, -1)
+  results["a fatal signal that came meanwhile ends the process afterwards"] = kernel.proc(slot, P.Kill) === TERM
+  results["a handled one is due once"] = kernel.deliverable(slot) && kernel.claimSignal(slot) === USR1 && kernel.claimSignal(slot) === 0
+}
+
+/** Who is awake after `taken` bytes left a full pipe that two writers wait for. */
+function writers(first: number, second: number, taken: number): readonly [boolean, boolean] {
+  const kernel = new Kernel(new SharedArrayBuffer(KERNEL_BYTES), 0)
+  const slot = kernel.createHost(0)
+  const pair = kernel.pipe(slot, false) as readonly [number, number]
+  const pipe = kernel.fileWord(kernel.file(slot, pair[0]), F.Object)
+  kernel.writePipe(slot, pipe, false, FULL)
+  const waiting = [first, second].map((size) => {
+    const child = kernel.fork(slot)
+    if (kernel.writePipe(child, pipe, false, readAll(size)) !== WOULD_BLOCK) throw new Error("there was room")
+    return { child, seen: kernel.proc(child, P.Wake) }
+  })
+  kernel.readPipe(slot, pipe, false, readAll(taken))
+  return waiting.map(({ child, seen }) => kernel.proc(child, P.Wake) !== seen) as unknown as readonly [boolean, boolean]
+}
+results["one byte of room wakes a writer of one byte"] = writers(1, 1, 1)[0]
+results["it does not wake writers that need more"] = !writers(100, 2 * PIPE_BUF, 1).includes(true)
+results["a writer of 100 bytes goes on after 100"] = writers(100, 2 * PIPE_BUF, 100)[0]
+results["a large writer goes on after PIPE_BUF"] = writers(2 * PIPE_BUF, 2 * PIPE_BUF, PIPE_BUF)[0]
+
+// A signal that comes while libc puts itself together after a fork is handled when it is done, and once.
+const lines: string[] = []
+const host = await boot((line) => void lines.push(line))
+const { calls, kernel } = host
+const resume = calls.forkResume.bind(calls)
+let injected = 0
+Object.assign(calls, {
+  forkResume: (p: Parameters<typeof resume>[0]) => {
+    if (p.forkResult > 0 && injected++ === 0) kernel.kill(p.pid, USR1)
+    return resume(p)
+  },
+})
+lines.length = 0
+const { out } = await sh(host, `trap 'echo caught' USR1; ( : ); echo after`)
+const at = (what: RegExp): number[] => lines.flatMap((line, i) => (what.test(line) ? [i] : []))
+const claimed = at(/ claim\(.*\) = 10\n/)
+const unlocked = at(new RegExp(` signal\\(0, ${SignalMode.CRITICAL_EXIT_DISPATCH}\\) = 0\\n`))
+results["the shell's trap ran once"] = out === "caught\nafter\n"
+results["and its handler only after libc had unlocked"] = claimed.length === 1 && unlocked.some((line) => line < claimed[0]!)
+if (!Object.values(results).every(Boolean)) console.log(JSON.stringify({ out, claimed, unlocked }), lines.filter((line) => /signal|claim|fork/.test(line)).join("").slice(0, 3000))
+
+console.log(JSON.stringify(results, null, 1))
+process.exit(Object.values(results).every(Boolean) ? 0 : 1)

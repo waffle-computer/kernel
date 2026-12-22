@@ -133,6 +133,8 @@ export enum I {
   Block = 5,
   /** Capacity, a power of two. */
   Bytes = 6,
+  /** The least room that a waiting writer needs, or 0 when none waits. */
+  Need = 7,
   /** Processes that wait, one bit each. */
   ReadWait = 8,
   WriteWait = 12,
