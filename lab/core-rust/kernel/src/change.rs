@@ -1,6 +1,7 @@
 //! One change to the tables: the lock, and the list of what it overwrote. Lock and list are the ones that TypeScript uses, so
 //! whoever finds a dead Worker's change half done undoes it, whichever language began it.
 use crate::layout::{disk_state, head, inode, store};
+use crate::path::inode_row;
 use crate::table::*;
 
 const SPINS: u32 = 200;
@@ -12,10 +13,13 @@ pub const fn head(field: u32) -> At {
     store::START + field
 }
 
+/// A call looks at everything first. Then it notes every word that others rely on, marks the notes, and writes. Nothing fails
+/// after the first mark, so only a call that was cut short is ever undone, and TypeScript does that.
 pub struct Change {
-    count: u32,
-    /// Whether readers have to be let in again at the end.
-    opened: bool,
+    noted: u32,
+    /// The new inode and its directory, while readers wait for them.
+    made: i32,
+    parent: i32,
     /// Whether the disk Worker has something to save.
     pub is_for_disk: bool,
 }
@@ -32,7 +36,7 @@ impl Change {
             unlock();
             return None;
         }
-        Some(Change { count: 0, opened: false, is_for_disk: false })
+        Some(Change { noted: 0, made: 0, parent: 0, is_for_disk: false })
     }
     #[inline(never)]
     fn spin(owner: i32) -> bool {
@@ -47,45 +51,50 @@ impl Change {
         false
     }
 
-    /// Change a word that others rely on. What it was goes to the list first.
+    /// Write down what a word is now.
     #[inline(always)]
-    pub fn set(&mut self, at: At, value: i32) {
-        let entry = store::UNDO + self.count * ENTRY_BYTES;
+    pub fn note(&mut self, at: At) {
+        let entry = store::UNDO + self.noted * ENTRY_BYTES;
         put(entry, (at >> 2) as i32);
         put(entry + 4, get(at));
-        self.count += 1;
-        put(head(head::UNDO), self.count as i32);
-        put(at, value);
+        self.noted += 1;
     }
     #[inline(always)]
-    pub fn set_float(&mut self, at: At, value: f64) {
-        let bits = value.to_bits();
-        self.set(at, bits as i32);
-        self.set(at + 4, (bits >> 32) as i32);
+    pub fn note_float(&mut self, at: At) {
+        self.note(at);
+        self.note(at + 4);
     }
+    /// From here on, whoever finds this change cut short puts all noted words back.
     #[inline(always)]
-    pub fn add(&mut self, at: At, by: i32) {
-        self.set(at, get(at) + by);
+    pub fn mark(&self) {
+        put(head(head::UNDO), self.noted as i32);
+        // No engine moves a plain store over this, or leaves out the one above because the next mark writes over it.
+        load(head(head::UNDO));
     }
-    /// Let readers wait from here on: the sequence word at `at` becomes odd.
+    /// Let readers of names, of a new inode and of its directory wait from here on. This marks all notes.
     #[inline(always)]
-    pub fn open(&mut self, at: At) {
-        let before = get(at);
-        if before & 1 != 0 {
-            return;
-        }
-        self.opened = true;
-        self.set(at, before + 1);
+    pub fn open(&mut self, made: i32, parent: i32) {
+        self.made = made;
+        self.parent = parent;
+        let (names, own, directory) = sequences(made, parent);
+        self.note(names);
+        self.note(own);
+        self.note(directory);
+        self.mark();
+        put(own, get(own) + 1);
+        put(directory, get(directory) + 1);
         // On ARM a plain store may move above an atomic one, but not above the atomic load behind it.
-        crate::table::store(at, before + 1);
-        load(at);
+        crate::table::store(names, get(names) + 1);
+        load(names);
     }
 
     /// The change is done, and readers may see it.
     #[inline(always)]
     pub fn finish(self) {
-        if self.opened {
-            Change::close_sequences(self.count);
+        if self.made != 0 {
+            self.let_readers_in();
+        } else {
+            load(head(head::UNDO));
         }
         put(head(head::UNDO), 0);
         if self.is_for_disk {
@@ -93,35 +102,25 @@ impl Change {
         }
         unlock();
     }
-    #[inline(never)]
-    fn close_sequences(count: u32) {
-        // The mark comes before the first reader can see the change: whoever finds it from here on finishes it.
-        crate::table::store(head(head::UNDO), -(count as i32));
-        for index in 0..count {
-            let at = (get(store::UNDO + index * ENTRY_BYTES) as u32) << 2;
-            if is_sequence(at) && get(at) & 1 != 0 {
-                crate::table::store(at, get(at) + 1);
-            }
-        }
-    }
-    /// Put everything back, newest first. Sequence words move on instead, so that no reader takes what it saw for whole.
     #[inline(always)]
-    pub fn abandon(self) {
-        if self.count > 0 {
-            Change::undo(self.count);
-        }
+    fn let_readers_in(&self) {
+        let (names, own, directory) = sequences(self.made, self.parent);
+        // The mark comes before the first reader can see the change: whoever finds it from here on finishes it.
+        crate::table::store(head(head::UNDO), -(self.noted as i32));
+        load(head(head::UNDO));
+        put(own, get(own) + 1);
+        put(directory, get(directory) + 1);
+        crate::table::store(names, get(names) + 1);
+    }
+    /// Nothing was changed.
+    #[inline(always)]
+    pub fn give_up(self) {
         unlock();
     }
-    #[inline(never)]
-    fn undo(count: u32) {
-        for index in (0..count).rev() {
-            let entry = store::UNDO + index * ENTRY_BYTES;
-            let at = (get(entry) as u32) << 2;
-            let old = get(entry + 4);
-            crate::table::store(at, if is_sequence(at) { old + 2 } else { old });
-        }
-        crate::table::store(head(head::UNDO), 0);
-    }
+}
+#[inline(always)]
+fn sequences(made: i32, parent: i32) -> (At, At, At) {
+    (head(head::NAMES), inode_row(made) + inode::SEQ, inode_row(parent) + inode::SEQ)
 }
 
 #[inline(always)]
@@ -129,12 +128,6 @@ fn unlock() {
     if swap(head(head::LOCK), 0) & WAITERS != 0 {
         notify(head(head::LOCK), 1);
     }
-}
-fn is_sequence(at: At) -> bool {
-    if at == head(head::NAMES) || at == head(head::MOVED) {
-        return true;
-    }
-    at >= store::INODES && at < store::DENTRIES && (at - store::INODES) % inode::WORDS == inode::SEQ
 }
 /// The disk Worker saves changes. Wake it if it sleeps, or if it waits for a quiet moment and too much has piled up.
 #[inline(never)]

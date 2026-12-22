@@ -40,7 +40,12 @@ impl Area {
     /// writes does that, and costs less than a fence on x86.
     #[inline(always)]
     pub fn settle_loads(self) {
-        crate::table::store(self.0 + area::FENCE, 0);
+        crate::table::store(self.fence(), 0);
+    }
+    /// The word that is written for that.
+    #[inline(always)]
+    pub fn fence(self) -> At {
+        self.0 + area::FENCE
     }
 }
 const _: () = assert!(area::COUNT.is_power_of_two());

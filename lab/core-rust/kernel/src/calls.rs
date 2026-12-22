@@ -1,7 +1,6 @@
 //! What the part beside each program calls. `caller` is the process's slot, and its Worker's number above that. Every answer that
 //! is negative is an errno, and `NOT_HERE` sends the call through TypeScript, with nothing changed.
 use crate::area::{Area, LONGEST_PATH};
-use crate::change::Change;
 use crate::layout::{file, file_kind, handle, kernel, kernel_errno as errno, proc, signal, store, store_errno};
 use crate::files::{self, Wanted};
 use crate::path::{NOT_HERE, SLASH, Who};
@@ -90,7 +89,7 @@ fn question(me: Caller, directory: i32, follow: bool, bytes: u32, path: Head64) 
     Question { area: Area::of(me.worker), who: Who::of(me.process), start, bytes, follow, path: path.cut(bytes) }
 }
 
-/// 0 with the fields in the area, or a negative answer.
+/// Where the fields are, or a negative answer.
 #[unsafe(no_mangle)]
 pub extern "C" fn stat_into(caller: u32, directory: i32, follow: i32, bytes: u32, a: v128, b: v128, c: v128, d: v128) -> i32 {
     let asked = question(Caller::of(caller), directory, follow != 0, bytes, Head64(a, b, c, d));
@@ -139,17 +138,18 @@ pub extern "C" fn mask(caller: u32, change: i32, bits: i32) -> i64 {
     if next == old {
         return old as u32 as i64;
     }
-    let Some(change) = Change::begin(me.worker) else {
-        return NOT_HERE_WIDE;
-    };
-    // Whoever sends a signal holds the lock, so what is pending now stays as it is.
+    if old & !next == 0 {
+        // Nothing is let through that was not before.
+        put(at, next);
+        return old as u32 as i64;
+    }
+    // Only this Worker changes the mask of this process, so it needs no lock. Whoever sends a signal notes it first and looks at
+    // the mask then. This is the other way round, so one of the two sees the other.
+    store(at, next);
     if uncovers(me.process, next) {
-        change.abandon();
+        store(at, old);
         return NOT_HERE_WIDE;
     }
-    // One word is changed or it is not, so there is nothing to undo.
-    put(at, next);
-    change.abandon();
     old as u32 as i64
 }
 const NOT_HERE_WIDE: i64 = (NOT_HERE as i64) << 32;
