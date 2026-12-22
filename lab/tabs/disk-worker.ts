@@ -1,0 +1,154 @@
+/// <reference lib="webworker" />
+/**
+ * The disk Worker of one tab. It gets in line for the volume, and leads once it has both the lock and the open file. It
+ * gives the file up and takes it back when the page says so, while programs live on.
+ */
+import type { DiskSetup } from "../combined/disk-worker.ts"
+import { Kernel } from "../combined/kernel/kernel.ts"
+import { DISK_OWNER, Doing } from "../combined/kernel/layout.ts"
+import type { SharedDisk } from "../files/src/shared/disk.ts"
+import { type DiskSleep, runDisk } from "../files/src/shared/disk-loop.ts"
+import { loseDisk } from "../files/src/shared/disk-state.ts"
+import { diskLock, holdDisk } from "../files/src/shared/disk-watch.ts"
+import { Head } from "../files/src/shared/layout.ts"
+import { openVolume } from "../files/src/shared/volume.ts"
+import { DiskNews, type FromDisk, type LineUp, Order } from "./orders.ts"
+import { type Handle, OwnedFile } from "./owned-file.ts"
+
+const STORE_OWNER = DISK_OWNER + 1
+/** A tab that just ended may hold the file a moment longer than its lock. Longer than any engine was seen to need. */
+const OPEN_LIMIT_MS = 8000
+const OPEN_POLL_MS = 2
+
+export type ToDisk = { readonly lineUp: LineUp } | { readonly mount: DiskSetup } | { readonly back: true }
+interface Openable { createSyncAccessHandle(): Promise<Handle> }
+interface Mounted {
+  readonly setup: DiskSetup
+  readonly disk: SharedDisk
+  readonly kernel: Kernel
+}
+
+let line: LineUp
+let letGo = (): void => {}
+let handle: Handle
+let file: OwnedFile
+let mounted: Mounted | undefined
+
+const tell = (news: DiskNews, more: Omit<FromDisk, "news"> = {}): void => postMessage({ news, ...more } satisfies FromDisk)
+
+/** Wait in line behind the leading tab. The browser takes the lock back however this Worker ends. */
+function takeLock(volume: string): Promise<void> {
+  return new Promise((taken, failed) => {
+    navigator.locks.request(diskLock(volume), () => {
+      taken()
+      return new Promise<void>((resolve) => (letGo = resolve))
+    }).catch(failed)
+  })
+}
+
+/** Always from a new look at the storage root: every older handle may be from before a clear or a restart. */
+async function openFile(create: boolean): Promise<Handle> {
+  const root = await navigator.storage.getDirectory()
+  const entry = (await root.getFileHandle(line.file, { create })) as unknown as Openable
+  const end = performance.now() + OPEN_LIMIT_MS
+  for (;;) {
+    try {
+      return await entry.createSyncAccessHandle()
+    } catch (error) {
+      if (performance.now() > end) throw error
+      await new Promise((r) => setTimeout(r, OPEN_POLL_MS))
+    }
+  }
+}
+
+async function lineUp(): Promise<void> {
+  await takeLock(line.volume)
+  const lockAt = Date.now()
+  handle = await openFile(line.mayMake)
+  file = new OwnedFile(handle)
+  tell(DiskNews.MINE, { lockAt, openAt: Date.now() })
+}
+
+async function mount(setup: DiskSetup): Promise<void> {
+  // The page learns by this one, which no other tab wants, that this Worker is gone.
+  await holdDisk(setup.name)
+  const kernel = new Kernel(setup.tables, DISK_OWNER)
+  const disk = openVolume(setup.memory, setup.at, STORE_OWNER, file)
+  if (setup.checkpointAt) disk.checkpointAt = setup.checkpointAt
+  disk.onAnswered = () => kernel.wakeDiskWaiters()
+  mounted = { setup, disk, kernel }
+  tell(DiskNews.MOUNTED)
+  await work(mounted)
+}
+
+/** Save and answer until the page wants something else. */
+async function work({ setup, disk, kernel }: Mounted): Promise<void> {
+  const w = new Int32Array(setup.memory)
+  const orders = new Int32Array(line.orders)
+  for (;;) {
+    runDisk(w, setup.at, STORE_OWNER, disk, sleeper(w, kernel, setup.napMs || Infinity), () => Atomics.load(orders, 0) !== Order.NONE)
+    const order = Atomics.exchange(orders, 0, Order.NONE)
+    if (order === Order.REOPEN && (await reopen())) continue
+    if (order === Order.AWAY || order === Order.END) giveUp(disk, order === Order.END ? DiskNews.ENDED : DiskNews.AWAY)
+    return
+  }
+}
+
+/** Closed before the lock goes, so that whoever gets the lock finds the file free. It may be stopped between any two steps. */
+function giveUp(disk: SharedDisk, news: DiskNews): void {
+  disk.commit()
+  handle.close()
+  letGo()
+  tell(news)
+}
+
+/** The lock is still ours, so usually nobody else has written. */
+async function reopen(): Promise<boolean> {
+  try {
+    handle.close()
+  } catch {
+    // It was dead already.
+  }
+  return goOn()
+}
+
+async function back(): Promise<void> {
+  await takeLock(line.volume)
+  if (await goOn()) await work(mounted!)
+}
+
+/** Open the file again and go on, unless another tab has written: then what this one has in memory is worth nothing. */
+async function goOn(): Promise<boolean> {
+  handle = await openFile(false)
+  if (file.goOnWith(handle)) {
+    tell(DiskNews.BACK)
+    return true
+  }
+  const { setup, kernel } = mounted!
+  loseDisk(new Int32Array(setup.memory), setup.at, STORE_OWNER)
+  kernel.wakeDiskWaiters()
+  file = new OwnedFile(handle)
+  tell(DiskNews.SUPERSEDED, { lockAt: Date.now(), openAt: Date.now() })
+  return false
+}
+
+/** WebKit may wait for this Worker before it lets another one go on, and gets it only between two sleeps. */
+function sleeper(w: Int32Array, kernel: Kernel, step: number): DiskSleep {
+  return (wake, limitMs) => {
+    kernel.doing(Doing.Sleep)
+    for (let left = limitMs; left > 0; left -= step) {
+      if (Atomics.wait(w, Head.DISK_WAKE, wake, Math.min(step, left)) !== "timed-out") break
+      kernel.breathe()
+    }
+    kernel.doing(Doing.Commit)
+  }
+}
+
+addEventListener("message", ({ data }: MessageEvent<ToDisk>) => {
+  const fail = (error: unknown): void => tell(DiskNews.FAILED, { error: String((error as Error).stack ?? error) })
+  if ("lineUp" in data) {
+    line = data.lineUp
+    lineUp().catch(fail)
+  } else if ("mount" in data) mount(data.mount).catch(fail)
+  else back().catch(fail)
+})

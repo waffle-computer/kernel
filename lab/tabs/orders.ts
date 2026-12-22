@@ -1,0 +1,44 @@
+/** What the page wants of its disk Worker: one word of shared memory, because that Worker sleeps and reads no messages. */
+export const Order = {
+  NONE: 0,
+  /** Save, close the file, let the lock go, and wait for the message `back`. */
+  AWAY: 1,
+  /** The handle may be dead: open the same file again under the lock it still has. */
+  REOPEN: 2,
+  /** Save, close, let go, for good. */
+  END: 3,
+  /** The site's data is gone: come back at once and touch nothing. */
+  CLEARED: 4,
+} as const
+export type Order = (typeof Order)[keyof typeof Order]
+
+/** Get in line for the volume. */
+export interface LineUp {
+  readonly volume: string
+  /** The volume's file, which has a random name. */
+  readonly file: string
+  /** The file may be missing, because nobody has ever finished making it. */
+  readonly mayMake: boolean
+  readonly orders: SharedArrayBuffer
+}
+export const DiskNews = {
+  /** It has the lock and the file. No other tab leads. */
+  MINE: "mine",
+  MOUNTED: "mounted",
+  AWAY: "away",
+  /** The file is open again and nobody else has written. */
+  BACK: "back",
+  /** Another tab has written. This tab has the file now, but its programs must end. */
+  SUPERSEDED: "superseded",
+  ENDED: "ended",
+  /** Nobody has the volume any more, for the reason given. */
+  FAILED: "failed",
+} as const
+export type DiskNews = (typeof DiskNews)[keyof typeof DiskNews]
+export interface FromDisk {
+  readonly news: DiskNews
+  readonly error?: string
+  /** `Date.now()` when the lock came, and when the file was open. */
+  readonly lockAt?: number
+  readonly openAt?: number
+}

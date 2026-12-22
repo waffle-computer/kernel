@@ -1,0 +1,100 @@
+// A Worker of the facts page: holds a file, a lock and an IndexedDB connection, and says when any of them ends.
+const later = (ms) => new Promise((r) => setTimeout(r, ms))
+const settle = (work, ms = 2000) => Promise.race([Promise.resolve().then(work).then((v) => (v === undefined ? "ok" : `ok ${v}`), (e) => `${e.name}: ${e.message}`), later(ms).then(() => "never settles")])
+let handle, file
+const events = []
+const ops = {
+  async hold({ name }) {
+    const root = await navigator.storage.getDirectory()
+    file = await root.getFileHandle(name, { create: true })
+    handle = await file.createSyncAccessHandle()
+    handle.write(new Uint8Array(4096), { at: 0 })
+    handle.flush()
+    await new Promise((held, failed) => navigator.locks.request(`file:${name}`, () => (held(), new Promise(() => {}))).catch(failed))
+  },
+  async watch({ name }) {
+    const db = await new Promise((r, j) => { const q = indexedDB.open(name); q.onupgradeneeded = () => q.result.createObjectStore("s"); q.onsuccess = () => r(q.result); q.onerror = () => j(q.error) })
+    db.onclose = () => events.push(["worker close event", Date.now()])
+  },
+  events: () => events,
+  /** Try to open a file that another tab holds, `count` times, and once it is free say when. */
+  async contend({ name, count }) {
+    const f = await (await navigator.storage.getDirectory()).getFileHandle(name, { create: true })
+    const times = []
+    let error = ""
+    for (let i = 0; i < count; i++) {
+      const from = performance.now()
+      try { (await f.createSyncAccessHandle()).close(); error = "opened" } catch (e) { error = e.name }
+      times.push(performance.now() - from)
+    }
+    times.sort((a, b) => a - b)
+    return { error, medianMs: times[times.length >> 1], maxMs: times.at(-1) }
+  },
+  async take({ name }) {
+    const f = await (await navigator.storage.getDirectory()).getFileHandle(name, { create: true })
+    let lockAt = 0
+    const lock = new Promise((r) => navigator.locks.request(`file:${name}`, () => { lockAt = Date.now(); r(); return new Promise(() => {}) }))
+    self.ready = true
+    let tries = 0
+    let openAt = 0
+    const spin = (async () => { for (;;) { try { tries++; await f.createSyncAccessHandle(); openAt = Date.now(); return } catch { await later(1) } } })()
+    await lock
+    await spin
+    return { lockAt, openAt, tries }
+  },
+  /** After WebKit's network process went away: the old handle, and the way back. */
+  async back({ name }) {
+    const old = await settle(() => { handle.write(new Uint8Array(1), { at: 0 }) })
+    const closed = await settle(() => handle.close())
+    const from = performance.now()
+    const again = await settle(async () => {
+      const f = await (await navigator.storage.getDirectory()).getFileHandle(name)
+      const h = await f.createSyncAccessHandle()
+      const size = h.getSize()
+      h.close()
+      return `size ${size}`
+    })
+    return { old, closed, again, ms: performance.now() - from }
+  },
+  /** Sleep as the disk Worker does, and do what the page writes into word 0: 1 is "write and flush", 2 is "come back". */
+  async sleep({ memory, napMs }) {
+    const w = new Int32Array(memory)
+    for (;;) {
+      Atomics.wait(w, 0, 0, napMs || Infinity)
+      const order = Atomics.exchange(w, 0, 0)
+      if (order === 2) return "back"
+      if (order !== 1) continue
+      let said = 1
+      try { handle.write(new Uint8Array([7]), { at: 1 }); handle.flush() } catch (e) { said = e.name === "InvalidStateError" ? 2 : 3 }
+      Atomics.store(w, 1, said)
+    }
+  },
+  /** A new tab's first files: make one, write, and keep it open. */
+  async found({ name }) {
+    const root = await navigator.storage.getDirectory()
+    const f = await root.getFileHandle(name, { create: true })
+    handle = await f.createSyncAccessHandle()
+    handle.write(new Uint8Array(8192).fill(9), { at: 0 })
+    handle.flush()
+  },
+  async exists({ name }) {
+    return settle(async () => (await (await navigator.storage.getDirectory()).getFileHandle(name), "there"), 5000)
+  },
+  async peek({ name }) {
+    return settle(async () => {
+      const h = await (await (await navigator.storage.getDirectory()).getFileHandle(name)).createSyncAccessHandle()
+      const b = new Uint8Array(2)
+      h.read(b, { at: 0 })
+      handle = h
+      return `opened, byte 1 is ${b[1]}`
+    })
+  },
+  shut: () => settle(() => handle.close(), 1000),
+  async read() { return settle(() => { const b = new Uint8Array(2); handle.read(b, { at: 0 }); return `byte 1 is ${b[1]}` }) },
+  async write() { return settle(() => { handle.write(new Uint8Array(1), { at: 0 }); handle.flush() }) },
+}
+onmessage = async ({ data: { id, op, args } }) => {
+  let value
+  try { value = await ops[op](args ?? {}) } catch (error) { value = `threw ${error}` }
+  postMessage({ id, value })
+}

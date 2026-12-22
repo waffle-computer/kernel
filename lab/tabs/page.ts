@@ -1,0 +1,46 @@
+/** What the test script can do in a tab. */
+import { GUEST_NAMES } from "../combined/guest-names.ts"
+import type { SystemOptions } from "../combined/page.ts"
+import { Tab, TabState } from "./tab.ts"
+
+let tab: Tab | undefined
+const openedAt = Date.now()
+const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
+  /** Returns once this tab leads and has started, or sees another one that does. */
+  async open(volume: string, options: SystemOptions = {}) {
+    const opened = await Tab.open(volume, { guests: GUEST_NAMES, ...options })
+    tab = opened
+    await Promise.race([opened.until(TabState.LEADING), opened.view.seen()])
+    return { state: opened.state, ms: Date.now() - openedAt }
+  },
+  async until(...states: TabState[]) {
+    return tab!.until(...states)
+  },
+  async times() {
+    return tab!.times
+  },
+  async state() {
+    return { state: tab!.state, story: tab!.story, leader: tab!.view.leader, id: tab!.id }
+  },
+  async sh(script: string) {
+    return tab!.sh(script)
+  },
+  /** Start a script here and do not wait. */
+  async begin(script: string) {
+    void tab!.sh(script).catch(() => undefined)
+  },
+  async hidden(isHidden: boolean) {
+    tab!.setHidden(isHidden)
+  },
+  async close() {
+    await tab!.close()
+  },
+  /** End the disk Worker in the middle of whatever it does. */
+  async killDisk() {
+    tab!.system!.disk!.terminate()
+  },
+  async numbers() {
+    return tab!.system!.diskNumbers()
+  },
+}
+Object.assign(globalThis, { tabs: (op: string, ...args: unknown[]): Promise<unknown> => ops[op]!(...(args as never[])) })
