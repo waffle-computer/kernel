@@ -129,6 +129,21 @@ test("an unlisted global read through globalThis fails when it is read", async (
   expect(failure).toEqual(new UnlistedGlobalError(["fetch"]))
 })
 
+test("what a program keeps on globalThis under a symbol is its own", async () => {
+  const marked: boolean[] = []
+  await simulate(async (world) => {
+    const [first, second] = [world.spawn("page", counter), world.spawn("page", counter)]
+    const mark = async (page: typeof first) =>
+      marked.push(await world.call(page, "markGlobal", (program) => program.markGlobal()))
+    await mark(first)
+    await mark(first)
+    await mark(second)
+    await world.call(first, "unmarkGlobal", (program) => program.unmarkGlobal())
+    await mark(first)
+  })
+  expect(marked).toEqual([false, true, false, false])
+})
+
 test("a mutant whose source text is gone or repeated fails the build", async () => {
   const file = join(import.meta.dir, "programs", "counter.ts")
   const build = (find: string) =>
