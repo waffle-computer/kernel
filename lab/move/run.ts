@@ -32,9 +32,14 @@ export interface Row {
   readonly outcome?: Outcome
 }
 
+/** Where the lab's kernel has its imports. Those of `terminals` are there with `lab/terminals/main-c.ts` loaded first. */
+const SOURCES = [
+  "abi/imports.ts", "combined/imports.ts", "combined/more-imports.ts", "threads/imports.ts",
+  "terminals/event-calls.ts", "terminals/fifo-calls.ts", "terminals/lock-calls.ts", "terminals/socket-calls.ts", "terminals/terminal-calls.ts",
+]
 /** Every import that the lab's kernel has. The sources name each one once, as a key. */
 const known = new Set(
-  ["abi/imports.ts", "combined/imports.ts", "combined/more-imports.ts", "threads/imports.ts"].flatMap((file) =>
+  SOURCES.flatMap((file) =>
     Array.from(readFileSync(`${import.meta.dir}/../${file}`, "utf8").matchAll(/"((?:runtime_\w+|wasi_snapshot_preview1|wasi)\.[\w-]+)"/g), (match) => match[1]!),
   ),
 )
