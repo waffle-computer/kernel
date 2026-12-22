@@ -127,6 +127,9 @@ class DiskLoop {
     asking?.catch(() => undefined)
     disk.save()
     await asking
+    // When WebKit's network process has restarted, a Worker that slept meanwhile hears that the quota is used up. It has to
+    // go back to its event loop to hear the truth. So nobody is told of a full disk before that.
+    if (disk.isRefusing && !file.isLost) await this.ask()
     if (file.isLost) return
     disk.answer(want)
     this.calm.reset()

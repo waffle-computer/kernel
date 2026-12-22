@@ -27,11 +27,18 @@ class EndingFile implements OpenFile {
   failsAt: (flush: number) => boolean = () => false
   /** A place that the disk cannot read. */
   unreadable = -1
+  /** The browser's storage has restarted, and until this thread has been back in its event loop, that looks like a full disk. */
+  saysFull = false
   /** What happens while the file is closed. */
   onReopen: () => void = () => {}
+  /** The call at which it ends still reaches the file. */
+  endsLate = false
   constructor(readonly memory: MemoryFile, private readonly endsAt: (call: number) => boolean = () => false) {}
   private call<T>(work: () => T): T {
-    if (!this.isLost && this.endsAt(++this.calls)) this.isLost = true
+    if (!this.isLost && this.endsAt(++this.calls)) {
+      if (this.endsLate) work()
+      this.isLost = true
+    }
     if (this.isLost) throw new HandleLost("ended")
     return work()
   }
@@ -48,9 +55,16 @@ class EndingFile implements OpenFile {
     this.call(() => this.memory.flush())
   }
   getSize(): number { return this.call(() => this.memory.getSize()) }
-  truncate(size: number): void { this.call(() => this.memory.truncate(size)) }
+  truncate(size: number): void {
+    if (this.saysFull) throw new DOMException("no more room", "QuotaExceededError")
+    this.call(() => this.memory.truncate(size))
+  }
   close(): void { this.isLost = true }
-  async isCurrent(): Promise<boolean> { return !this.isCleared }
+  async isCurrent(): Promise<boolean> {
+    if (this.saysFull) this.isLost = true
+    this.saysFull = false
+    return !this.isCleared && !this.isLost
+  }
   async reopen(): Promise<boolean> {
     if (this.isCleared) return false
     this.onReopen()
@@ -141,12 +155,26 @@ test("a handle that ends at any call is opened again, and every answered sync is
   // Mounting comes first. A mount whose handle ends just fails, and the page tries again.
   const mounted = new EndingFile(new MemoryFile())
   openVolume(new SharedArrayBuffer(layoutOf(SIZES).bytes), layoutOf(SIZES), DISK, mounted)
-  for (let end = mounted.calls + 1; end <= whole.calls; end++) {
+  for (let i = 2 * (mounted.calls + 1); i <= 2 * whole.calls + 1; i++) {
+    const end = i >> 1
     const file = new EndingFile(new MemoryFile(), (call) => call === end)
+    file.endsLate = i % 2 === 1
     expect(await run(file, busy(file.memory), 1 << 14)).toBe(FINISHED)
     expect(file.reopened).toBe(1)
   }
 })
+
+test("a handle that ends twice, soon after another, is no matter either", async () => {
+  const whole = new EndingFile(new MemoryFile())
+  await run(whole, busy(whole.memory), 1 << 13)
+  for (let end = 12; end <= whole.calls; end++) {
+    for (const later of [3, 6, 9, 14]) {
+      const file = new EndingFile(new MemoryFile(), (call) => call === end || call === end + later)
+      file.endsLate = end % 2 === 0
+      expect(await run(file, busy(file.memory), 1 << 13)).toBe(FINISHED)
+    }
+  }
+}, 60_000)
 
 test("a handle that ends again and again does not stop the volume", async () => {
   for (const every of [23, 29, 31]) {
@@ -289,6 +317,22 @@ test("a device that fails every flush ends the mount, also when it looks like a 
   expect(how).toContain("again and again")
   expect(file.reopened).toBeLessThan(5)
   expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+})
+
+test("a full disk that is only a restart of the browser's storage is no error for anybody", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    put(system.store, "/a", 1)
+    yield* sync(system)
+    file.saysFull = true
+    for (let i = 0; i < 12; i++) {
+      put(system.store, `/f${i}`, i + 1, 60)
+      yield* sync(system)
+    }
+    expect(file.reopened).toBe(1)
+    expect(valueOf(afterCrash(file.memory), "/f11", 60)).toBe(12)
+  })
+  expect(how).toBe(FINISHED)
 })
 
 test("one place that cannot be read is an error for whoever reads it, and for nobody else", async () => {

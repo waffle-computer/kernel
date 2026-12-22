@@ -4,7 +4,7 @@
  * What the store relies on, and nothing more:
  * - `write` may take fewer bytes than asked without an error, and may throw after it has written some. What it wrote can
  *   be read back at once, also through a file that is opened later.
- * - `read` past the end gives fewer bytes.
+ * - `read` past the end gives fewer bytes. It throws when the device fails, and never gives fewer for that.
  * - `truncate` to a larger size fills with zeros. It may throw, and then the size is as before.
  * - After `flush` has returned, everything written or truncated before it survives a crash. After it has thrown, nothing
  *   is known about what was written since the last one that returned.
@@ -60,6 +60,7 @@ async function insist<T>(work: () => Promise<T>): Promise<T> {
     }
   }
 }
+const bytesLeft = (file: DiskFile, at: number): number => Math.max(0, file.getSize() - at)
 const openHandle = (entry: unknown): Promise<DiskFile> => insist(() => (entry as Openable).createSyncAccessHandle())
 
 /** Only a `false` that comes twice counts: WebKit also gives one for a root from before its network process restarted. */
@@ -122,7 +123,12 @@ export class VolumeFile implements DiskFile {
     }
   }
   read(into: Uint8Array, options: { at: number }): number {
-    return this.call(() => this.handle.read(into, options))
+    return this.call(() => {
+      const count = this.handle.read(into, options)
+      // Firefox has no error for a device that fails. It returns a number that means nothing, and `into` is as it was.
+      if (count !== into.length && count !== bytesLeft(this.handle, options.at)) throw new Error(`the device cannot read byte ${options.at}`)
+      return count
+    })
   }
   write(from: Uint8Array, options: { at: number }): number {
     return this.call(() => this.handle.write(from, options))

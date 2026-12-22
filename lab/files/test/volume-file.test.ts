@@ -89,6 +89,17 @@ test("a device that fails is not taken for a handle that has ended, though brows
   expect(file.isLost).toBe(false)
 })
 
+test("a read that fails without an error, as in Firefox, is not taken for a file that ends there", async () => {
+  const storage = new FakeStorage()
+  const file = await open(storage)
+  file.write(new Uint8Array(5000).fill(1), { at: 0 })
+  expect(file.read(new Uint8Array(4096), { at: 4096 })).toBe(904)
+  expect(file.read(new Uint8Array(4096), { at: 8192 })).toBe(0)
+  for (const kept of storage.files.values()) kept.read = () => 32631
+  expect(() => file.read(new Uint8Array(4096), { at: 0 })).toThrow("the device cannot read")
+  expect(file.isLost).toBe(false)
+})
+
 test("a restart of the browser's storage is no clear", async () => {
   const storage = new FakeStorage()
   const file = await open(storage)
