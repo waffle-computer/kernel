@@ -260,6 +260,21 @@ describe("what the history found while the volume ran", () => {
     expect(sizes).toEqual([3, 2])
   })
 
+  test("sync.coverage: a receipt names a commit of an earlier mount that ends before it", () => {
+    const history = withFile()
+    const landed = history.diskEvents.onLanded!
+    landed({ commitSequence: 1n, mutationSeq: 1n })
+    history.answer(history.request(create("b")), { mutationSeq: 2n, ino: 3n })
+    const root = { commitSequence: 2n, mutationSeq: 2n }
+    landed(root)
+    const next = history.recovered(history.expectedAt(2n).candidates[0]!, root)
+    const receipt = { kind: "durable", volume: "any", throughMutation: 2n }
+    next.checkReceipt({ ...receipt, commit: 2n })
+    expect(brokenBy(next)).toEqual([])
+    next.checkReceipt({ ...receipt, commit: 1n })
+    expect(brokenBy(next)).toEqual([DiskProperty.SYNC_COVERAGE])
+  })
+
   test("sync.coverage: a stale receipt also fails the crash after it", async () => {
     const volume = await TestVolume.format()
     await volume.create("a")

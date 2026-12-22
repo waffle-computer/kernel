@@ -38,6 +38,8 @@ interface NamedOperation {
   readonly opId?: string
   /** It only applies to a certain version of what has the name. */
   readonly isConditional: boolean
+  /** The inode it expects there, if the volume told that very version of the name. */
+  readonly expects?: bigint
   /** The name has to be free. */
   readonly exclusive?: boolean
 }

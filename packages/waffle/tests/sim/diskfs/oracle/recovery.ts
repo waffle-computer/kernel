@@ -1,5 +1,4 @@
 import { NodeKinds } from "../../../../core/node-kinds.js"
-import { bytesEqual } from "../../../../vfs/bytes.js"
 import type { FaultingMemoryDisk } from "../../../../vfs/diskfs/disk.js"
 import { DiskfsDriver } from "../../../../vfs/diskfs/engine.js"
 import { Errno, isVfsErrnoError } from "../../../../vfs/errno.js"
@@ -11,7 +10,7 @@ import { reasonOf } from "./image-walk.js"
 import { compareTrees, type LogicalTree } from "./logical-tree.js"
 import type { VolumeModel } from "./model.js"
 import { CheckPhase, DiskProperty, type Violation } from "./properties.js"
-import { compareReceipts } from "./receipts.js"
+import { compareReceipts, describeReceipt, isReceiptFor } from "./receipts.js"
 import { RecordedVolume } from "./recorded-volume.js"
 import { StepDisk } from "./step-disk.js"
 import { readVolume } from "./volume-reader.js"
@@ -108,12 +107,13 @@ class RecoveredVolume {
       violations.push(violation(DiskProperty.RECONCILE, CheckPhase.RECOVERED, detail))
     for (const [opId, want] of this.state.expectedReceipts()) {
       const have = await this.driver.reconcile(opId, want.fingerprint).catch(reasonOf)
-      if (typeof have !== "object") report(`${opId} is ${have ?? "unknown"}`)
-      else if (
-        have.mutationSeq !== want.mutationSeq ||
-        !bytesEqual(have.fingerprint, want.fingerprint)
-      ) {
-        report(`${opId} is answered as change ${have.mutationSeq}, not ${want.mutationSeq}`)
+      if (typeof have !== "object") {
+        report(`${opId} is ${have ?? "unknown"}`)
+        continue
+      }
+      if (!isReceiptFor(want, have)) report(`${opId} is answered as ${describeReceipt(have)}`)
+      if (!this.history.reaches(have.commitSequence, have.mutationSeq)) {
+        report(`${opId} is answered as part of commit ${have.commitSequence}`)
       }
     }
     if (await this.driver.reconcile("oracle-never-asked", new Uint8Array())) {

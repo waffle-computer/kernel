@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { NodeKinds } from "../../../core/node-kinds.js"
 import { Errno } from "../../../vfs/errno.js"
-import type { DurableReceipt } from "../../../vfs/public/types.js"
+import { Durability, type DurableReceipt } from "../../../vfs/public/types.js"
 import { MutationKind } from "../../../vfs/types.js"
 import { DiskFaultKind } from "./oracle/disk-steps.js"
 import { nameOf } from "./oracle/harness.js"
@@ -36,6 +36,14 @@ const save = (path: string, isDurable = false): PageRequest => ({
   bytes: BYTES,
   operation: `save ${path}`,
   isDurable,
+})
+/** What the kernel answers to a save. */
+const visible = (mutation: bigint): PageAnswer => ({ mutation, durability: Durability.VISIBLE })
+const durable = (mutation: bigint, proof: PageAnswer["receipt"]): PageAnswer => ({
+  mutation,
+  durability: Durability.DURABLE,
+  version: VERSION,
+  receipt: proof,
 })
 const install = (name: string, bytes = BYTES, mode = 0o644): DiskOperation => ({
   kind: OperationKind.INSTALL_FILE,
@@ -114,7 +122,7 @@ class TestLedger {
   static withFile(): TestLedger {
     const ledger = new TestLedger()
     const asked = ledger.ask(save("a"))
-    asked.done({ mutation: ledger.change(install("a"), FILE) })
+    asked.done(visible(ledger.change(install("a"), FILE)))
     return ledger
   }
 }
@@ -144,6 +152,16 @@ describe("page.changes", () => {
     bytes.fill(2)
     ledger.change(install("a"))
     expect(ledger.broken).toEqual([])
+  })
+
+  test("the kernel writes to the page's bytes", () => {
+    const ledger = new TestLedger()
+    const bytes = new Uint8Array(BYTES)
+    const asked = ledger.ask({ ...save("a"), bytes } as PageRequest)
+    const mutation = ledger.change(install("a"))
+    bytes.fill(2)
+    asked.done(visible(mutation))
+    expect(ledger.broken).toEqual([PageProperty.ANSWERS])
   })
 
   test("one request that is carried out twice", () => {
@@ -199,7 +217,7 @@ describe("page.answers", () => {
 
   test("a success without its change", () => {
     const ledger = new TestLedger()
-    ledger.ask(save("a")).done({})
+    ledger.ask(save("a")).done({ durability: Durability.VISIBLE })
     expect(ledger.broken).toEqual([PageProperty.ANSWERS])
   })
 
@@ -219,7 +237,7 @@ describe("page.answers", () => {
       isDurable: false,
     } as const
     const first = ledger.ask(replacing)
-    first.done({ mutation: ledger.change(replace("a", "again"), FILE) })
+    first.done(visible(ledger.change(replace("a", "again"), FILE)))
     const removal = ledger.ask({ kind: PageRequestKind.UNLINK, path: "a" })
     ledger.change(unlink("a"), FILE)
     removal.done({ value: true })
@@ -296,7 +314,7 @@ describe("page.answers", () => {
     const ledger = new TestLedger()
     const asked = ledger.ask(save("a"))
     const mutation = ledger.change(install("a"))
-    asked.done({ mutation: mutation + 1n })
+    asked.done(visible(mutation + 1n))
     expect(ledger.broken).toContain(PageProperty.ANSWERS)
   })
 })
@@ -323,6 +341,19 @@ describe("page.sync-coverage", () => {
     expect(broken).toEqual([DiskProperty.SYNC_COVERAGE, DiskProperty.SYNC_COVERAGE])
   })
 
+  test("a save says that it is as safe as another was asked to be", () => {
+    for (const isDurable of [true, false]) {
+      const ledger = new TestLedger()
+      const asked = ledger.ask(save("a", isDurable))
+      const mutation = ledger.change(install("a"))
+      ledger.land(mutation)
+      const proof = isDurable ? receipt(1n, 1n, "a") : undefined
+      const durability = isDurable ? Durability.VISIBLE : Durability.DURABLE
+      asked.done({ ...durable(mutation, proof), durability })
+      expect(ledger.broken).toEqual([PageProperty.SYNC_COVERAGE])
+    }
+  })
+
   test("a sync without a receipt", () => {
     const ledger = TestLedger.withFile()
     ledger.ask(sync).done({})
@@ -337,13 +368,13 @@ describe("page.sync-coverage", () => {
       ledger.land(mutation)
       return { asked, mutation }
     })
-    first!.asked.done({ mutation: 1n, receipt: receipt(1n, 1n, "a") })
+    first!.asked.done(durable(1n, receipt(1n, 1n, "a")))
     expect(ledger.broken).toEqual([])
-    second!.asked.done({ mutation: 2n, receipt: receipt(1n, 1n, "b") })
+    second!.asked.done(durable(2n, receipt(1n, 1n, "b")))
     expect(ledger.broken).toEqual([PageProperty.SYNC_COVERAGE])
-    third!.asked.done({ mutation: 3n })
+    third!.asked.done(durable(3n, undefined))
     expect(ledger.broken).toHaveLength(2)
-    last!.asked.done({ mutation: 4n, receipt: receipt(4n, 4n, "a") })
+    last!.asked.done(durable(4n, receipt(4n, 4n, "a")))
     expect(ledger.broken).toHaveLength(3)
     expect(new Set(ledger.broken)).toEqual(new Set([PageProperty.SYNC_COVERAGE]))
     expect(ledger.history.violations).toEqual([])

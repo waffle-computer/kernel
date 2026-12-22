@@ -22,9 +22,10 @@ export interface NodeFacts {
   readonly mtimeNs?: bigint
 }
 
-/** What an inode record says that the model knows too. */
-export function factsOf(record: InodeRecord): NodeFacts {
-  const { ino, kind, mode, uid, gid, atimeNs, mtimeNs, pendingDigest: pending } = record
+/** What an inode record says that the model knows too. One of another device names no inode. */
+export function factsOf(record: InodeRecord, device: bigint): NodeFacts {
+  const { kind, mode, uid, gid, atimeNs, mtimeNs, pendingDigest: pending } = record
+  const ino = record.dev === device ? record.ino : undefined
   const sealed = record.inodeSealed || record.treeSealed
   const [nlink, size] = [Number(record.nlink), Number(record.size)]
   return { kind, ino, mode, uid, gid, atimeNs, mtimeNs, pending, nlink, size, sealed }

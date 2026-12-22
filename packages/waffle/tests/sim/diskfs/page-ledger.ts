@@ -1,5 +1,5 @@
 import { Errno } from "../../../vfs/errno.js"
-import type { DurableReceipt } from "../../../vfs/public/types.js"
+import { Durability, type DurableReceipt } from "../../../vfs/public/types.js"
 import type { DiskHistory, Moment } from "./oracle/history.js"
 import type { VolumeModel } from "./oracle/model.js"
 import { nameOfOperation, type DiskOperation, type OperationReply } from "./oracle/operations.js"
@@ -96,9 +96,19 @@ export class PageLedger {
     const faultsBefore = TRIES_ITSELF.has(request.kind) ? now.faultsBefore : faultCountAtSave
     const asked: Asked = { ...now, faultsBefore, request: ownCopy(request, this.copies) }
     this.underWay.add(asked)
+    const assertUntouched = (): void => {
+      const cause = `the bytes of a ${request.kind} were written to`
+      this.check(PageProperty.ANSWERS, agrees(asked.request, request), cause)
+    }
     return {
-      done: (answer) => this.done(asked, answer),
-      refused: (errno, message) => this.refused(asked, errno, message),
+      done: (answer) => {
+        assertUntouched()
+        this.done(asked, answer)
+      },
+      refused: (errno, message) => {
+        assertUntouched()
+        this.refused(asked, errno, message)
+      },
     }
   }
 
@@ -176,7 +186,7 @@ export class PageLedger {
   /** A page that waits for its data has to get a receipt, and one that covers the data. */
   private checkReceipt(
     { request, after, wasBack }: Asked,
-    { receipt }: PageAnswer,
+    { receipt, durability, version }: PageAnswer,
     changes: readonly PageChange[],
   ): void {
     const isSync = request.kind === PageRequestKind.SYNC
@@ -185,6 +195,11 @@ export class PageLedger {
       this.history.acknowledge(receipt)
     }
     const isWanted = isSync || (isPublication(request) && request.isDurable)
+    if (isPublication(request)) {
+      const wanted = isWanted ? Durability.DURABLE : Durability.VISIBLE
+      const cause = "a publication is as safe as another was asked to be"
+      this.check(PageProperty.SYNC_COVERAGE, durability === wanted, cause, `it says ${durability}`)
+    }
     if (!isWanted) {
       const cause = `a ${request.kind} that nobody waited for got a receipt`
       return this.check(PageProperty.SYNC_COVERAGE, receipt === undefined, cause)
@@ -199,7 +214,7 @@ export class PageLedger {
       return
     }
     if (!receipt) return
-    const wanted = { operation: request.operation, effect: PUBLISHED }
+    const wanted = { operation: request.operation, effect: PUBLISHED, version }
     const isMine = agrees(wanted, receipt)
     this.check(PageProperty.SYNC_COVERAGE, isMine, "a receipt is about something else")
   }

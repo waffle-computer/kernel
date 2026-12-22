@@ -1,7 +1,7 @@
 import { bytesEqual } from "../../../../vfs/bytes.js"
 import type { ReceiptRecord } from "../../../../vfs/diskfs/codec.js"
 import type { ImageReport } from "./image.js"
-import type { VolumeModel } from "./model.js"
+import type { ExpectedReceipt, VolumeModel } from "./model.js"
 import { DiskProperty, type CheckPhase, type Violation } from "./properties.js"
 
 /** The receipts of an image must be those of the operations its prefix contains. */
@@ -19,12 +19,7 @@ export function compareReceipts(
       problems.push(`the receipt of ${opId} is missing`)
       continue
     }
-    if (
-      have.mutationSeq !== want.mutationSeq ||
-      (have.effect ?? "published") !== want.effect ||
-      !bytesEqual(have.fingerprint, want.fingerprint) ||
-      (want.targetIno !== undefined && have.targetIno !== want.targetIno)
-    ) {
+    if (!isReceiptFor(want, have)) {
       problems.push(`the receipt of ${opId} is about ${describeReceipt(have)}`)
     }
     if (have.commitSequence > root.commitSequence) {
@@ -37,6 +32,14 @@ export function compareReceipts(
   return problems.map((detail) => ({ property: DiskProperty.RECEIPTS, phase, detail }))
 }
 
-function describeReceipt({ mutationSeq, targetIno, effect }: ReceiptRecord): string {
+/** Whether `have` stands for the operation that `want` describes. */
+export function isReceiptFor(want: ExpectedReceipt, have: ReceiptRecord): boolean {
+  if (have.mutationSeq !== want.mutationSeq) return false
+  if ((have.effect ?? "published") !== want.effect) return false
+  if (want.targetIno !== undefined && have.targetIno !== want.targetIno) return false
+  return bytesEqual(have.fingerprint, want.fingerprint)
+}
+
+export function describeReceipt({ mutationSeq, targetIno, effect }: ReceiptRecord): string {
   return `change ${mutationSeq} of inode ${targetIno}, ${effect}`
 }

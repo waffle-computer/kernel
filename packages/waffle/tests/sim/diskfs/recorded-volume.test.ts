@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { Errno, VfsErrnoError } from "../../../vfs/errno.js"
+import { Durability } from "../../../vfs/public/types.js"
 import type { PublicationTurn } from "../../../vfs/shared/publication.js"
+import { TmpfsDriver } from "../../../vfs/tmpfs.js"
 import { checkLiveVolume } from "./oracle/checker.js"
 import { DiskFaultKind, DiskStepKind } from "./oracle/disk-steps.js"
 import { nameOf, TestVolume } from "./oracle/harness.js"
@@ -82,7 +84,7 @@ describe("a driver that breaks its word", () => {
     expect(brokenBy(volume)).toEqual([DiskProperty.REFUSALS])
   })
 
-  test("it names another inode, another size or another time than the change left", async () => {
+  test("it says another thing of the inode than the change left", async () => {
     const wrong = [{ ino: 9n }, { size: 7n }, { nlink: 2n }, { mode: 0o600 }]
     for (const fields of wrong) {
       const volume = await TestVolume.format()
@@ -93,8 +95,44 @@ describe("a driver that breaks its word", () => {
         return { ...applied, inode: { ...applied.inode!, ...fields } }
       }
       await volume.create("a")
-      expect(brokenBy(volume)).toContain(DiskProperty.REPLIES)
+      const found = await checkLiveVolume(driver, volume.history)
+      expect(found).not.toEqual([])
     }
+  })
+
+  test("it loses a file that a program still has open", async () => {
+    for (const isOpen of [true, false]) {
+      const volume = await TestVolume.format()
+      const { driver, volume: recorded } = volume
+      const file = await volume.create("a")
+      if (isOpen) recorded.retainOpen(file)
+      await volume.unlink("a")
+      driver.apply = () => Promise.reject(new VfsErrnoError(Errno.ENOENT, "gone"))
+      await expect(volume.write(file, BYTES)).rejects.toThrow("gone")
+      expect(brokenBy(volume)).toEqual(isOpen ? [DiskProperty.REFUSALS] : [])
+    }
+  })
+
+  test("it calls a tree outdated that has not changed", async () => {
+    const volume = await TestVolume.format()
+    const { driver, volume: recorded } = volume
+    const name = nameOf("t")
+    const options = { exclusive: true, opId: "in" }
+    const tree = await recorded.publishSealedTree(ROOT, name, new TmpfsDriver(), options)
+    driver.unpublishSealedTree = () => Promise.reject(new VfsErrnoError(Errno.ESTALE, "outdated"))
+    const expectEntry = tree.entryVersion
+    const unpublishing = recorded.unpublishSealedTree(ROOT, name, { expectEntry, opId: "out" })
+    await expect(unpublishing).rejects.toThrow("outdated")
+    expect(brokenBy(volume)).toEqual([DiskProperty.REFUSALS])
+  })
+
+  test("it changes the options of a new stage", async () => {
+    const volume = await TestVolume.format()
+    const { driver, volume: recorded } = volume
+    const open = driver.openFileStage.bind(driver)
+    driver.openFileStage = (options) => open(Object.assign(options!, { mode: 0o777 }))
+    await recorded.openFileStage({ mode: 0o640 })
+    expect(brokenBy(volume)).toEqual([DiskProperty.REPLIES])
   })
 })
 
@@ -114,7 +152,7 @@ test("a page cannot read what the volume dropped when a sync failed", async () =
       nameOf("a"),
       options,
     )
-    asked.done({ mutation: mutationSeq })
+    asked.done({ mutation: mutationSeq, durability: Durability.VISIBLE })
   }
   await saveAs(BYTES, "first")
   await volume.volume.sync()

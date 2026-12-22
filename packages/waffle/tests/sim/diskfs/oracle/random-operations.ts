@@ -93,11 +93,11 @@ export class RandomOperations {
    */
   empty(): Promise<boolean> {
     return this.attempt(async () => {
-      const { driver, volume } = this.target
+      const { volume } = this.target
       const large = new Uint8Array(LARGE_BYTES).fill(3)
       // A small volume may have no room for it, but can still be emptied.
       await this.attempt(() => volume.commitCompleteFile(large, ROOT_INODE, nameOf("a")))
-      for (const inode of this.open.splice(0)) driver.releaseOpen(inode)
+      for (const inode of this.open.splice(0)) volume.releaseOpen(inode)
       for (const stage of this.stages.splice(0)) await volume.abortFileStage(stage)
       for (const [name, expectEntry] of this.trees) {
         const opId = `tree-${this.opCount++}`
@@ -341,12 +341,12 @@ export class RandomOperations {
   /** An open file outlives its last name, as an orphan the volume keeps on a list. */
   private async holdOpen(): Promise<void> {
     if (this.open.length > 0 && this.choose(2) === 0) {
-      this.target.driver.releaseOpen(this.open.pop()!)
+      this.target.volume.releaseOpen(this.open.pop()!)
       return
     }
     const inode = await this.file()
     if (!(await this.exists(inode))) return
-    this.target.driver.retainOpen(inode)
+    this.target.volume.retainOpen(inode)
     this.open.push(inode)
   }
 

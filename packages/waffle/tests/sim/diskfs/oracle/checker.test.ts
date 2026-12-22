@@ -126,7 +126,9 @@ describe("durability", () => {
     await volume.write(file, new Uint8Array(10).fill(9))
     expect(await volume.brokenByCrash()).toEqual([])
     await volume.volume.sync()
-    expect(await volume.brokenByCrash()).toEqual([DiskProperty.SYNC_LOST])
+    // The receipt names a commit that never landed, which shows before the crash does.
+    const broken = [DiskProperty.SYNC_COVERAGE, DiskProperty.SYNC_LOST]
+    expect(await volume.brokenByCrash()).toEqual(broken)
   })
 
   test("crash.sync-lost: the disk holds no root at all", async () => {
@@ -144,9 +146,10 @@ describe("durability", () => {
     disk.unordered = true
     await volume.write(file, new Uint8Array(10).fill(9))
     await volume.volume.sync()
-    expect(await volume.brokenByCrash()).toEqual([DiskProperty.ROOT_RECORD])
-    // The same run is sound if the unflushed blocks happen to survive.
-    expect(await volume.brokenByCrash(() => true)).toEqual([])
+    const claimed: DiskProperty[] = [DiskProperty.SYNC_COVERAGE]
+    expect(await volume.brokenByCrash()).toEqual(claimed.concat(DiskProperty.ROOT_RECORD))
+    // The same image is sound if the unflushed blocks happen to survive.
+    expect(await volume.brokenByCrash(() => true)).toEqual(claimed)
   })
 
   test("sync.coverage: the receipt leaves out an operation that was answered before", async () => {

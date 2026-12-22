@@ -7,6 +7,7 @@ import {
 } from "../../../../vfs/types.js"
 import { DiskFaultKind } from "./disk-steps.js"
 import { ImpossibleOperation, VolumeModel } from "./model.js"
+import { OpenInodes } from "./open-inodes.js"
 import {
   OperationKind,
   nameOfOperation,
@@ -14,26 +15,28 @@ import {
   type OperationReply,
 } from "./operations.js"
 import { CheckPhase, DiskProperty, type Violation } from "./properties.js"
-import { lostChange, malformedReply, mayRefuse, wrongChange } from "./replies.js"
+import { isGone, lostChange, malformedReply, mayRefuse, wrongChange } from "./replies.js"
 import type { PublishedRoot, StepDiskOptions } from "./step-disk.js"
 
-/** An operation the volume was asked for. */
-export interface RequestedOperation {
-  readonly operation: DiskOperation
+/** What a caller of the volume can know when it asks. What it is told is judged by this. */
+export interface Moment {
   /** The highest change number a caller knew when it asked. */
   readonly after: bigint
   /** Only a later fault of the disk is a reason to refuse it. */
   readonly faultsBefore: number
+  readonly hadLostRoot: boolean
   /** The volume had already gone back to the last root that landed, and takes no more changes. */
   readonly wasBack: boolean
+  /** The inodes that some program had open. They are there without a name too. */
+  readonly held: ReadonlySet<bigint>
+}
+
+/** An operation the volume was asked for. */
+export interface RequestedOperation extends Moment {
+  readonly operation: DiskOperation
   /** The last change that was on the disk. */
   readonly saved: bigint
   reply?: OperationReply
-}
-
-/** What a caller of the volume can know when it asks. What it is told is judged by this. */
-export interface Moment extends Pick<RequestedOperation, "after" | "faultsBefore" | "wasBack"> {
-  readonly hadLostRoot: boolean
 }
 
 /** What a request gets that only applies to a certain version of what it changes. */
@@ -110,6 +113,7 @@ export class DiskHistory {
   private readonly unanswered = new Set<RequestedOperation>()
   /** Those of them whose caller still waits. */
   private readonly underWay = new Set<RequestedOperation>()
+  private readonly open = new OpenInodes()
   private waiting: readonly WaitingCheck[] = []
   private readonly published = new Map<bigint, PublishedRoot>()
   private readonly found: Violation[] = []
@@ -157,10 +161,13 @@ export class DiskHistory {
     private base = new VolumeModel(),
     private floor = 0n,
     durable: DurabilityClaim = { commit: 0n, throughMutation: 0n, formatted: false },
+    /** Of the mounts before. A receipt that is answered again may name one of them. */
+    earlierRoots: Iterable<readonly [bigint, bigint]> = [],
   ) {
     this.highest = floor
     this.landed = floor
     this.claimed = durable
+    for (const [commit, change] of earlierRoots) this.landedRoots.set(commit, change)
     this.landedRoots.set(durable.commit, durable.throughMutation)
   }
 
@@ -189,7 +196,23 @@ export class DiskHistory {
 
   now(): Moment {
     const { highest: after, isBack: wasBack, isBroken: hadLostRoot } = this
-    return { after, wasBack, hadLostRoot, faultsBefore: this.faults.length }
+    const held = this.open.kept()
+    return { after, wasBack, hadLostRoot, held, faultsBefore: this.faults.length }
+  }
+
+  /** A program opened inode `ino`, so it has to stay until `letGo`. */
+  hold(ino: bigint): void {
+    this.open.hold(ino, () => this.isThere(ino))
+  }
+
+  letGo(ino: bigint): void {
+    this.open.letGo(ino)
+  }
+
+  /** Whether the inode has a name, and no request under way can have removed it. */
+  private isThere(ino: bigint): boolean {
+    if (this.underWay.size > 0 || this.isBroken) return false
+    return this.expectedAt(this.highest).candidates.every((state) => state.named(ino))
   }
 
   /**
@@ -223,11 +246,11 @@ export class DiskHistory {
    * when an earlier save that failed is no reason to refuse it.
    */
   request(operation: DiskOperation, triesItself = isFreeing(operation)): RequestedOperation {
+    const now = this.now()
     const requested: RequestedOperation = {
+      ...now,
       operation,
-      after: this.highest,
-      faultsBefore: triesItself ? this.faults.length : this.faultsAtSave,
-      wasBack: this.isBack,
+      faultsBefore: triesItself ? now.faultsBefore : this.faultsAtSave,
       saved: this.landed,
     }
     this.unanswered.add(requested)
@@ -360,9 +383,10 @@ export class DiskHistory {
     const problem = `${name} got "${String(error)}" for no reason`
     if (wasBack) return this.report(DiskProperty.REFUSALS, problem)
     if (UNMET_EXPECTATIONS.has(errno) && hasExpectation(operation)) return
+    const met = { saved, held: this.open.stillKept(requested.held) }
     const find = (last: bigint): string | undefined => {
       for (const state of this.statesSince(after, false, last)) {
-        if (mayRefuse(operation, errno, state, saved)) return undefined
+        if (mayRefuse(operation, errno, state, met)) return undefined
       }
       return problem
     }
@@ -392,12 +416,14 @@ export class DiskHistory {
   }
 
   /** Reading inode `ino` failed. It can only be missing once its last name is gone. */
-  blameRead(error: unknown, ino: bigint, { after, faultsBefore, wasBack }: Moment): void {
+  blameRead(error: unknown, ino: bigint, asked: Moment): void {
+    const { after, faultsBefore, wasBack } = asked
     const errno = errnoOf(error)
     if (errno !== undefined && this.mayFailRead(errno, faultsBefore)) return
+    const held = this.open.stillKept(asked.held)
     const find = (last: bigint): string | undefined => {
       for (const state of this.statesSince(after, wasBack, last)) {
-        if (errno === Errno.ENOENT && !state.named(ino)) return undefined
+        if (errno === Errno.ENOENT && isGone(state, ino, held)) return undefined
       }
       return `reading inode ${ino} got "${String(error)}" for no reason`
     }
@@ -450,12 +476,10 @@ export class DiskHistory {
     this.report(DiskProperty.SYNC_COVERAGE, detail)
   }
 
-  private reaches(commit: bigint, mutationSeq: bigint): boolean {
+  /** Whether `commit` is on the disk, and holds change `mutationSeq`. */
+  reaches(commit: bigint, mutationSeq: bigint): boolean {
     const landed = this.landedRoots.get(commit)
-    if (landed !== undefined) return mutationSeq <= landed
-    // A receipt that is answered again may name a commit of an earlier mount.
-    const [atMount] = this.landedRoots
-    return atMount !== undefined && commit < atMount[0] && mutationSeq <= atMount[1]
+    return landed !== undefined && mutationSeq <= landed
   }
 
   /** The history as it is now, for a check that takes its time while the volume goes on. */
@@ -465,6 +489,7 @@ export class DiskHistory {
     copy.found.push(...this.found)
     for (const [seq, requested] of this.answered) copy.answered.set(seq, requested)
     for (const [commit, root] of this.published) copy.published.set(commit, root)
+    for (const [commit, change] of this.landedRoots) copy.landedRoots.set(commit, change)
     for (const requested of this.unanswered) copy.unanswered.add(requested)
     copy.known = this.known
     return copy
@@ -568,11 +593,10 @@ export class DiskHistory {
   recovered(state: VolumeModel, root: PublishedRoot): DiskHistory {
     const base = state.clone()
     base.dropUnlinked()
-    return new DiskHistory(base, root.mutationSeq, {
-      commit: root.commitSequence,
-      throughMutation: root.mutationSeq,
-      formatted: true,
-    })
+    const { commitSequence: commit, mutationSeq: throughMutation } = root
+    const durable = { commit, throughMutation, formatted: true }
+    const earlierRoots = Array.from(this.landedRoots).filter(([earlier]) => earlier < commit)
+    return new DiskHistory(base, throughMutation, durable, earlierRoots)
   }
 
   /** No later crash may show less than what was promised, so a long run can forget those steps. */
@@ -634,7 +658,9 @@ function errnoOf(error: unknown): number | undefined {
 
 /** The caller asked for a certain version of what it changes, which the model does not know. */
 function hasExpectation(operation: DiskOperation): boolean {
-  if (operation.kind !== OperationKind.MUTATION) return operation.isConditional
+  if (operation.kind !== OperationKind.MUTATION) {
+    return operation.isConditional && operation.expects === undefined
+  }
   return Object.entries(operation.tx).some(
     ([field, value]) => field.startsWith("expect") && value !== undefined,
   )

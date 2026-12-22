@@ -28,7 +28,7 @@ export async function mount(setup: DiskSetup): Promise<boolean> {
   try {
     const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, maxBlocks })
     volume = new RecordedVolume(driver, history, maxBlocks)
-    const existing = history.expectedAt(driver.currentMutationSeq()).candidates[0]?.tree()
+    const existing = history.expectedAt(history.highestAnswered).candidates[0]?.tree()
     operations = new RandomOperations({ driver, volume }, draw, existing)
     return true
   } catch (error) {

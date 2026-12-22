@@ -11,8 +11,10 @@ import {
   type CommitReceipt,
   type DirectoryEntry,
   type DirectoryPage,
+  type EntryVersion,
   type InodeId,
   type InodeRecord,
+  type InodeVersion,
   type PreparedMutation,
 } from "../../../../vfs/types.js"
 import type { DiskHistory } from "./history.js"
@@ -44,6 +46,8 @@ interface PublicationResult {
   readonly mutationSeq: bigint
   readonly targetIno: InodeId
   readonly inode?: InodeRecord
+  /** Only a removal has none. */
+  readonly entryVersion?: EntryVersion
   readonly replayed?: boolean
   readonly replayedDurable?: boolean
   readonly receipt: CommitReceipt
@@ -60,6 +64,8 @@ type Owner = Pick<SealedNode, "mode" | "uid" | "gid">
 /** The calls of `DiskfsDriver` that change or save the volume, each written into a history. */
 export class RecordedVolume {
   private readonly stages = new Map<FileStageHandle, RecordedStage>()
+  /** The inode that had the name, for each version of a name that a publication answered. */
+  private readonly versions = new Map<string, InodeId>()
 
   /** `maxBlocks` when the volume was mounted with less room than the shipped limit. */
   constructor(
@@ -122,8 +128,10 @@ export class RecordedVolume {
   }
 
   async openFileStage(options: StageOptions = {}): Promise<FileStageHandle> {
+    const given = ownCopy(options)
     const stage = await this.blaming("a new stage", this.driver.openFileStage(options))
-    this.stages.set(stage, { owner: ownerOf(options), chunks: [] })
+    this.assertUntouched(given, options)
+    this.stages.set(stage, { owner: ownerOf(given), chunks: [] })
     return stage
   }
 
@@ -238,6 +246,7 @@ export class RecordedVolume {
       name,
       opId: options.opId,
       isConditional: true,
+      expects: this.versions.get(options.expectEntry.entry),
     }
     const { expectEntry } = ownCopy(options)
     const result = await this.publish(operation, { turn: options.turn }, () =>
@@ -263,8 +272,8 @@ export class RecordedVolume {
     try {
       result = await call()
     } catch (error) {
-      // The root of a durable publication may have landed although the disk failed after it.
-      const mayHaveLanded = durable !== false && this.driver.isFaulted
+      // The root of a durable publication may have landed although the disk said that it failed.
+      const mayHaveLanded = durable !== false && history.hasLostRoot
       if (error instanceof BusyPublication) history.withdraw(requested)
       else history.refuse(requested, error, mayHaveLanded)
       if (mayHaveLanded) history.failedToSave(asked)
@@ -276,6 +285,7 @@ export class RecordedVolume {
     const treeInos = isTree ? await this.readInos(ino) : undefined
     const details = this.detailsOf({ inode })
     history.answer(requested, { mutationSeq, ino, unchanged, treeInos, details })
+    if (operation.kind !== OperationKind.UNPUBLISH_TREE) this.noteVersion(result)
     if (durable !== false || result.replayedDurable) {
       this.acknowledge(result, turn, requested.faultsBefore)
     }
@@ -309,17 +319,23 @@ export class RecordedVolume {
     removed,
     newOffset,
   }: Omit<AppliedMutation, "mutationSeq">): AnswerDetails {
-    for (const record of [inode, replacedInode, exchangedInode]) {
-      if (!record || record.dev === this.driver.devId) continue
-      this.history.report(DiskProperty.REPLIES, `inode ${record.ino} is on device ${record.dev}`)
-    }
+    const facts = (record?: InodeRecord) => record && factsOf(record, this.driver.devId)
     return {
-      inode: inode && factsOf(inode),
-      replaced: replacedInode && factsOf(replacedInode),
-      exchanged: exchangedInode && factsOf(exchangedInode),
+      inode: facts(inode),
+      replaced: facts(replacedInode),
+      exchanged: facts(exchangedInode),
       removed,
       newOffset,
     }
+  }
+
+  /** What a publication says of the name has to say the same of the inode. */
+  private noteVersion({ targetIno: ino, inode, entryVersion }: PublicationResult): void {
+    const { history } = this
+    if (!entryVersion) return history.report(DiskProperty.REPLIES, `inode ${ino} has no version`)
+    this.versions.set(entryVersion.entry, ino)
+    if (!inode || agrees(versionOf(inode), entryVersion)) return
+    history.report(DiskProperty.REPLIES, `inode ${ino} has another version than its name`)
   }
 
   /** The caller still owns what it passed, and may ask with it again. */
@@ -340,6 +356,17 @@ export class RecordedVolume {
       this.history.blameDisk(error, what, faultsBefore)
       throw error
     }
+  }
+
+  /** Keep inode `ino` when its last name goes. */
+  retainOpen(ino: InodeId): void {
+    this.driver.retainOpen(ino)
+    this.history.hold(ino)
+  }
+
+  releaseOpen(ino: InodeId): void {
+    this.history.letGo(ino)
+    this.driver.releaseOpen(ino)
   }
 
   /** Every entry of a directory. */
@@ -380,6 +407,12 @@ export class RecordedVolume {
     }
     return inos
   }
+}
+
+/** The inode's part of the version of a name. */
+function versionOf(inode: InodeRecord): InodeVersion {
+  const { fileIdentity: file, contentVersion: content, metadataVersion: metadata } = inode
+  return { file, content, metadata }
 }
 
 function unlessRefused(error: unknown): readonly DirectoryEntry[] {

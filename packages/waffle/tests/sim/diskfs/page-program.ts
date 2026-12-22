@@ -90,8 +90,8 @@ async function asking<T>(
 }
 
 /** A call that no name on the volume can stand in the way of. */
-function handling<T>(what: string, call: () => Promise<T>): Promise<T> {
-  return asking({ kind: PageRequestKind.HANDLE, what }, call)
+function handling<T>(what: string, call: () => Promise<T>, bytes?: Uint8Array): Promise<T> {
+  return asking({ kind: PageRequestKind.HANDLE, what, bytes }, call)
 }
 
 function publish(
@@ -103,8 +103,10 @@ function publish(
   return asking(
     request,
     () => call({ operation, durability }),
-    ({ mutation, ...rest }) => ({
+    ({ mutation, version, durability: promised, ...rest }) => ({
       mutation,
+      version,
+      durability: promised,
       receipt: "receipt" in rest ? rest.receipt : undefined,
     }),
   )
@@ -167,7 +169,7 @@ async function publishStage(draw: Draw): Promise<unknown> {
   for (let more = draw.below(3); more >= 0; more -= 1) {
     const chunk = draw.bytes()
     chunks.push(chunk.slice())
-    await handling("append", () => stage.write(chunk))
+    await handling("append", () => stage.write(chunk), chunk)
   }
   if (draw.below(5) === 1) return handling("abort", () => stage.abort())
   await handling("finish", () => stage.finish())

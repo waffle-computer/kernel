@@ -1,5 +1,5 @@
-import type { OperationReceipt } from "../../../vfs/public/types.js"
-import type { CommitReceipt } from "../../../vfs/types.js"
+import type { Durability, OperationReceipt } from "../../../vfs/public/types.js"
+import type { CommitReceipt, EntryVersion } from "../../../vfs/types.js"
 
 /** Everything the page program asks of the kernel. */
 export const PageRequestKind = {
@@ -77,7 +77,11 @@ export type PageRequest =
   | { readonly kind: typeof PageRequestKind.CHMOD; readonly path: string; readonly mode: number }
   | { readonly kind: typeof PageRequestKind.READ_FILE; readonly path: string }
   | { readonly kind: typeof PageRequestKind.SYNC }
-  | { readonly kind: typeof PageRequestKind.HANDLE; readonly what: string }
+  | {
+      readonly kind: typeof PageRequestKind.HANDLE
+      readonly what: string
+      readonly bytes?: Uint8Array
+    }
 
 /** Whether something was removed, how many bytes were written, or the bytes that were read. */
 export type PageValue = boolean | number | Uint8Array
@@ -85,8 +89,10 @@ export type PageValue = boolean | number | Uint8Array
 /** What the kernel told the page. */
 export interface PageAnswer {
   readonly value?: PageValue
-  /** The change that a publication says it made. */
+  /** What a publication says of itself: the change it made, and what a crash can do to it. */
   readonly mutation?: bigint
+  readonly durability?: Durability
+  readonly version?: EntryVersion
   /** The proof that came with it, if the kernel says the change is safe on the disk. */
   readonly receipt?: CommitReceipt | OperationReceipt
 }

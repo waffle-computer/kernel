@@ -156,19 +156,33 @@ export function isSameRequest(a: PublicOperation, b: PublicOperation): boolean {
   return a.kind === b.kind
 }
 
+/** What else decides whether a volume may refuse an operation. */
+interface Met {
+  /** The last change that was on the disk when it was asked. */
+  readonly saved: bigint
+  /** The inodes that some program had open from then on. */
+  readonly held: ReadonlySet<bigint>
+}
+
 /**
- * Whether a volume in `state` may refuse `operation` with `errno`. `saved` is the last change
- * that was on the disk when it was asked.
+ * Whether inode `ino` has no name left and nobody keeps it. The model still has such a file, since
+ * a program may hold it open.
  */
+export function isGone(state: VolumeModel, ino: bigint, held: ReadonlySet<bigint>): boolean {
+  if (state.named(ino)) return false
+  return !held.has(ino) || state.facts(ino) === undefined
+}
+
+/** Whether a volume in `state` may refuse `operation` with `errno`. */
 export function mayRefuse(
   operation: DiskOperation,
   errno: number,
   state: VolumeModel,
-  saved: bigint,
+  { saved, held }: Met,
 ): boolean {
   if (errno === Errno.EINVAL && isConflict(operation, state, saved)) return true
-  // The model still has a file that lost its last name, since a program may hold it open.
-  if (errno === Errno.ENOENT && inodesOf(operation).some((ino) => !state.named(ino))) return true
+  if (errno === Errno.ESTALE && isOutdated(operation, state)) return true
+  if (errno === Errno.ENOENT && isMissing(operation, state, held)) return true
   if (operation.kind === OperationKind.MUTATION && subjectOfNoOp(operation.tx, state)) return false
   return state.errnoOf(operation) === errno
 }
@@ -192,13 +206,25 @@ function isConflict(operation: DiskOperation, state: VolumeModel, saved: bigint)
   }
 }
 
-/** The inodes that have to exist. */
-function inodesOf(operation: DiskOperation): readonly bigint[] {
-  if (operation.kind !== OperationKind.MUTATION) return [operation.parent]
+/** Whether something else has the name than the version that the operation expects there. */
+function isOutdated(operation: DiskOperation, state: VolumeModel): boolean {
+  if (operation.kind === OperationKind.MUTATION || operation.expects === undefined) return false
+  return state.lookUp(operation.parent, operation.name)?.ino !== operation.expects
+}
+
+/** Whether an inode that has to exist does not. A file without a name can still be written. */
+function isMissing(
+  operation: DiskOperation,
+  state: VolumeModel,
+  held: ReadonlySet<bigint>,
+): boolean {
+  if (operation.kind !== OperationKind.MUTATION) return !state.named(operation.parent)
   const { tx } = operation
-  if (tx.kind === MutationKind.RENAME) return [tx.fromParent, tx.toParent]
-  if (tx.kind === MutationKind.LINK) return [tx.parent, tx.targetIno]
-  return "parent" in tx ? [tx.parent] : [tx.inode]
+  if ("inode" in tx) return isGone(state, tx.inode, held)
+  if (tx.kind === MutationKind.RENAME)
+    return !state.named(tx.fromParent) || !state.named(tx.toParent)
+  if (tx.kind === MutationKind.LINK && !state.named(tx.targetIno)) return true
+  return !state.named(tx.parent)
 }
 
 /** One change of an inode, and the volume on both sides of it. */

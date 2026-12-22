@@ -64,7 +64,7 @@ async function readNode(
   expected: SparseBytes | undefined,
 ): Promise<NodeFacts> {
   const record = await driver.getattr(ROOT_CALLER, ino)
-  const facts = factsOf(record)
+  const facts = factsOf(record, driver.devId)
   // A file that waits for its bytes has none to read.
   if (facts.pending !== undefined) return facts
   return { ...facts, content: await readContent(driver, record, expected) }
