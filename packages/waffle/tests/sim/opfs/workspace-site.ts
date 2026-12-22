@@ -1,7 +1,7 @@
 import { opfsExtentFileName } from "../../../vfs/diskfs/opfs-layout.ts"
 import { BLOCK_SIZE } from "../../../vfs/types.ts"
 import type { Actor, Program, World } from "../simulator.ts"
-import type { Content } from "./content.ts"
+import { LARGE, TINY, type Content } from "./content.ts"
 import { ExpectedWorkspaces, Presence, type ExpectedWorkspace } from "./expected-workspaces.ts"
 import type * as ioProgram from "./io-program.ts"
 import { done, type Outcome } from "./outcome.ts"
@@ -65,9 +65,8 @@ export interface Life {
 const FILES = ["a", "b", "c"]
 /** Around the inline limit, a block edge, and a few blocks. */
 const SIZES = [1, 300, 5000, 20_000]
-/** Small enough to need no storage of its own. */
-const TINY: Content = { byte: 9, size: 1 }
 const TABS = 2
+const TIDY_ROUNDS = 2
 
 export interface Programs {
   readonly page: Program<typeof workspacesPage>
@@ -110,8 +109,8 @@ export class WorkspaceSite {
     this.site.closeAll()
   }
 
-  /** The user comes back once more, and nothing goes wrong until the bytes of `loss` do. */
-  async finish(loss: Loss): Promise<void> {
+  /** The user comes back, nothing goes wrong any more, and nothing is lost or left behind. */
+  async comeBack(): Promise<{ readonly page: Page; readonly last: ExpectedWorkspace }> {
     await this.site.calmDown()
     const page = await this.openPage("tab0")
     const listed = await this.list(page)
@@ -123,7 +122,22 @@ export class WorkspaceSite {
     const last = await this.useNewOne(page)
     await this.site.quiet()
     this.checkSwept((await this.list(page)) ?? new Set())
+    return { page, last }
+  }
+
+  /** The same, and then storage is given back and the bytes of `loss` go missing. */
+  async finish(loss: Loss): Promise<void> {
+    const { page, last } = await this.comeBack()
+    // The Worker that wrote the large file is gone, but may still hold it when its storage goes.
+    for (let round = 0; round < TIDY_ROUNDS; round++) {
+      await this.write(page, last, FILES[1]!, LARGE)
+      await this.tidy(page, last)
+    }
+    await this.useAgain(page, last)
     if (loss !== Loss.NOTHING) await this.checkLoss(page, last, loss)
+    await this.site.quiet()
+    await this.remove(page, last)
+    await this.list(page)
   }
 
   private async openPage(id: string): Promise<Page> {
@@ -196,16 +210,17 @@ export class WorkspaceSite {
   }
 
   private async tidy(page: Page, workspace: ExpectedWorkspace): Promise<void> {
-    const changes = FILES.map((file, index) =>
-      workspace.write(file, index === 0 ? TINY : undefined),
-    )
-    const tidied = await this.about(workspace, page, Task.TIDY, async (program) =>
-      done(await program.tidy(workspace.id, FILES, TINY)),
-    )
-    for (const change of changes) {
-      if (tidied && !this.site.isOutdated(page as Actor)) change.promised()
-      change.ended()
+    const [kept, ...others] = FILES
+    const changes = others.map((file) => workspace.write(file, undefined))
+    changes.push(workspace.write(kept!, TINY))
+    const saved = () => {
+      if (!this.site.isOutdated(page as Actor)) for (const change of changes) change.promised()
+      this.site.promised()
     }
+    await this.about(workspace, page, Task.TIDY, async (program) =>
+      done(await program.tidy(workspace.id, FILES, saved)),
+    )
+    for (const change of changes) change.ended()
   }
 
   private async read(page: Page, workspace: ExpectedWorkspace): Promise<void> {
@@ -248,12 +263,13 @@ export class WorkspaceSite {
     const workspace = await this.create(page)
     // A create that failed has ended the run.
     if (!workspace) throw new Error("The site makes no workspace")
-    await this.write(page, workspace, FILES[1]!, { byte: 7, size: 9000 })
-    await this.tidy(page, workspace)
-    await this.read(page, workspace)
+    await this.useAgain(page, workspace)
+    return workspace
+  }
+
+  private async useAgain(page: Page, workspace: ExpectedWorkspace): Promise<void> {
     await this.write(page, workspace, FILES[0]!, { byte: 7, size: 9000 })
     await this.read(page, workspace)
-    return workspace
   }
 
   /** A read may fail with `CORRUPT_DISK` or give the right bytes, and nothing else. */
@@ -277,8 +293,6 @@ export class WorkspaceSite {
     )
     const mismatch = found && workspace.mismatch(found)
     this.world.always(WorkspaceCheck.LOSS, !mismatch, "missing bytes read as others", mismatch)
-    await this.site.quiet()
-    await this.remove(page, workspace)
   }
 
   private lose({ id }: ExpectedWorkspace, loss: Loss): void {

@@ -1,26 +1,53 @@
 import { fc } from "../simulator.ts"
-import { Counted, type Crash, type Victim } from "./site.ts"
+import { Counted, Victim, type Crash } from "./site.ts"
 
-/** A write of a block is torn, and one of a few words may be. */
+/** A torn write keeps less than a block. */
 const MAX_KEPT = 4096
 
-/** About how many steps of each kind a page takes in a life. */
+/** About how many steps of each kind a page takes in a life, and what is worth hitting of them. */
 const STEPS: Readonly<Record<Counted, number>> = {
   [Counted.EVERY]: 200,
   [Counted.CHANGES]: 60,
   [Counted.NAMES]: 12,
-  [Counted.REFUSED]: 4,
-  [Counted.PROMISED]: 12,
+  [Counted.REFUSED]: 2,
+  [Counted.CATALOG]: 6,
+  [Counted.PROMISED]: 5,
 }
 
-/** A crash at any step of any kind, so that the rare kinds are hit as often as the others. */
+const DEATHS: readonly Counted[] = [
+  Counted.EVERY,
+  Counted.CHANGES,
+  Counted.NAMES,
+  Counted.PROMISED,
+  Counted.PROMISED,
+]
+
+/** Which steps a crash of each kind may tell something new at. */
+const MOMENTS: Readonly<Record<Victim, readonly Counted[]>> = {
+  [Victim.CLIENT]: DEATHS.concat(Counted.CATALOG, Counted.CATALOG),
+  [Victim.PAGE]: DEATHS,
+  [Victim.KERNEL]: DEATHS,
+  [Victim.DATA]: [Counted.EVERY, Counted.REFUSED, Counted.REFUSED],
+  [Victim.PROOF]: [Counted.EVERY],
+}
+
+/** Mostly less than any write has, so that the write is torn. */
+const kept = fc.oneof(
+  { weight: 3, arbitrary: fc.constantFrom(0, 1, 100, 100) },
+  { weight: 1, arbitrary: fc.nat({ max: MAX_KEPT }) },
+)
+
+/** One of `victims` crashes, at a rare kind of step as often as at any. */
 export function crashInput(victims: readonly Victim[]): fc.Arbitrary<Crash> {
-  return fc.constantFrom(...Object.values(Counted)).chain((counted) =>
+  const moment = fc
+    .constantFrom(...victims)
+    .chain((victim) => fc.constantFrom(...MOMENTS[victim]).map((counted) => ({ victim, counted })))
+  return moment.chain(({ victim, counted }) =>
     fc.record({
-      victim: fc.constantFrom(...victims),
+      victim: fc.constant(victim),
       counted: fc.constant(counted),
       step: fc.integer({ min: 1, max: STEPS[counted] }),
-      kept: fc.oneof(fc.constantFrom(0, 1, 100), fc.nat({ max: MAX_KEPT })),
+      kept,
     }),
   )
 }

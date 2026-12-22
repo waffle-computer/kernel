@@ -4,6 +4,9 @@ export interface Content {
   readonly size: number
 }
 
+/** Small enough to be kept with the file's name. */
+export const TINY: Content = { byte: 9, size: 1 }
+
 export function bytesOf({ byte, size }: Content): Uint8Array {
   return new Uint8Array(size).fill(byte)
 }
@@ -19,3 +22,6 @@ export function describe(bytes: Uint8Array): string {
   const name = nameOf({ byte, size: bytes.length })
   return odd < 0 ? name : `${name}, but ${bytes[odd]} at ${odd}`
 }
+
+/** Enough for a workspace to collect what is left of it soon after it is gone. */
+export const LARGE: Content = { byte: 3, size: 1_200_000 }

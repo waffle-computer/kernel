@@ -1,4 +1,4 @@
-import { DISKFS_OPFS_ROOT } from "../../../vfs/diskfs/opfs-layout.ts"
+import { DISKFS_OPFS_ROOT, WORKSPACE_CATALOG_DIR } from "../../../vfs/diskfs/opfs-layout.ts"
 import { workspaceLockName } from "../../../vfs/diskfs/workspace-lock.ts"
 import {
   ActorKilledError,
@@ -16,7 +16,7 @@ import {
 } from "../simulator.ts"
 import type * as ioProgram from "./io-program.ts"
 import type * as kernelProgram from "./kernel-worker-program.ts"
-import type { Outcome } from "./outcome.ts"
+import type { Failure, Outcome } from "./outcome.ts"
 import { StorageRules } from "./storage-rules.ts"
 
 /** An operation only fails when something went wrong that explains it, and never once all is calm. */
@@ -36,7 +36,7 @@ export const Pace = {
   LATE: "late",
   /** A file stays held for longer than anyone waits for it. */
   STUCK: "stuck",
-  /** A terminated Worker goes on for longer than anyone waits for its end. */
+  /** Some terminated Workers go on for longer than anyone waits for their end. */
   WITHHELD: "withheld",
 } as const
 export type Pace = (typeof Pace)[keyof typeof Pace]
@@ -45,7 +45,7 @@ const ms = (times: readonly number[]) => times.map((time) => time * TICKS_PER_MS
 
 const UNLOCKS: Readonly<Record<Pace, readonly Tick[]>> = {
   [Pace.PROMPT]: ms([0]),
-  [Pace.LATE]: ms([0, 5, 900, 2500, 4000]),
+  [Pace.LATE]: ms([0, 5, 900, 4000, 15_000]),
   [Pace.STUCK]: ms([0, 25_000]),
   [Pace.WITHHELD]: ms([0]),
 }
@@ -53,7 +53,7 @@ const STOPS: Readonly<Record<Pace, readonly Tick[]>> = {
   [Pace.PROMPT]: ms([0]),
   [Pace.LATE]: ms([0, 5, 90, 900, 4000]),
   [Pace.STUCK]: ms([0]),
-  [Pace.WITHHELD]: ms([60_000]),
+  [Pace.WITHHELD]: ms([0, 60_000]),
 }
 
 /** Longer than any file stays held and any Worker goes on. */
@@ -92,7 +92,9 @@ export const Counted = {
   NAMES: "names",
   /** Only those that find the file with another client, and are tried again. */
   REFUSED: "refused",
-  /** Only those after a save was promised, a few of which decide whether it was really kept. */
+  /** Only changes to the list of all workspaces, which is written in place. */
+  CATALOG: "catalog",
+  /** Only changes since a save was last promised: a few decide whether it was really kept. */
   PROMISED: "promised",
 } as const
 export type Counted = (typeof Counted)[keyof typeof Counted]
@@ -115,6 +117,10 @@ function isNaming({ call, creates }: StorageStep): boolean {
   return call === StorageCall.REMOVE || creates === true
 }
 
+function isChange(step: StorageStep): boolean {
+  return isNaming(step) || GROWS.has(step.call)
+}
+
 /** What happened so far that can make a page's operations fail. */
 interface Trouble {
   /** Workers killed and storage calls failed under the page. */
@@ -123,6 +129,9 @@ interface Trouble {
   lockedOut: number
 }
 
+/** Said by an error that a page has instead of the proof that its Worker is gone. */
+const UNPROVEN = "is unproven"
+
 /** Codes that name one trouble, and tell the user about it. */
 export const FailureCode = {
   BUSY: "EBUSY",
@@ -130,6 +139,7 @@ export const FailureCode = {
   IO: "EIO",
   MISSING: "ENOENT",
   CORRUPT: "CORRUPT_DISK",
+  CANCELED: "ECANCELED",
   OWNER_LOST: "OWNER_LOST",
 } as const
 
@@ -145,6 +155,8 @@ export interface SiteEvents {
   cleared(): void
   /** A Worker of `page` changed the content of a file. */
   changed?(page: Actor): void
+  /** An operation of `page` failed, and nothing explains it yet. Whether something soon does. */
+  unexplained?(page: Actor): Promise<boolean>
 }
 
 /** One site in a simulated browser: its pages' Workers, what goes wrong with them, and the rules. */
@@ -235,7 +247,9 @@ export class Site implements StorageWatch {
 
   /** A page heard that its save is kept. */
   promised(): void {
+    if (this.crash?.counted !== Counted.PROMISED || this.crashedAt) return
     this.hasPromised = true
+    this.steps = 0
   }
 
   /** The user closes every page, and nothing new goes wrong until the next crash is planned. */
@@ -249,7 +263,7 @@ export class Site implements StorageWatch {
   /** Nothing goes wrong any more, and nothing from before may make an operation fail. */
   async calmDown(): Promise<void> {
     this.closeAll()
-    const isSlow = this.pace === Pace.STUCK || this.pace === Pace.WITHHELD
+    const isSlow = this.pace === Pace.STUCK || this.withholdsExits
     if (isSlow || this.outdated.size > 0) await this.quiet()
     if (isSlow) this.pace = Pace.LATE
     // All a user can do about it, and what the error asks for.
@@ -272,7 +286,7 @@ export class Site implements StorageWatch {
     return this.outdated.has(page)
   }
 
-  /** Whether a Worker that was told to stop goes on for longer than anyone waits. */
+  /** Whether a Worker that was told to stop may go on for longer than anyone waits. */
   get withholdsExits(): boolean {
     return this.pace === Pace.WITHHELD
   }
@@ -280,6 +294,11 @@ export class Site implements StorageWatch {
   /** Whether anything ever happened to `page` that may still make it fail. */
   isDisturbed(page: Actor): boolean {
     return this.isOutdated(page) || this.robbed.has(page) || this.troubleOf(page).disturbed > 0
+  }
+
+  /** Whether a Worker of another page still holds a file that `page` may want. */
+  isKeptWaiting(page: Actor): boolean {
+    return this.browser.heldFiles().some(({ client }) => this.browser.pageOf(client) !== page)
   }
 
   /** The names of the volumes the site has files for. */
@@ -328,8 +347,12 @@ export class Site implements StorageWatch {
     if ("value" in outcome) return outcome.value
     this.world.note({ failed: label, ...outcome.failure })
     const { code, message } = outcome.failure
-    this.witness(code, message)
-    const explained = expected(code) || this.explains(page, code, before)
+    if (code === FailureCode.HANDOFF) this.world.sometimes(SiteWitness.GAVE_UP)
+    if (message.includes(UNPROVEN)) this.world.sometimes(SiteWitness.UNPROVEN)
+    const explained =
+      expected(code) ||
+      this.explains(page, outcome.failure, before) ||
+      (await this.events.unexplained?.(page)) === true
     this.world.always(EXPLAINED_FAILURES, explained, `${label} failed with ${code}`, message)
     return undefined
   }
@@ -338,15 +361,17 @@ export class Site implements StorageWatch {
     this.rules.asked(step)
     this.watchLateVolumes(step)
     const { crash } = this
-    if (!crash || !this.isCounted(step, crash.counted)) return
+    if (!crash || this.crashedAt || !this.isCounted(step, crash.counted)) return
     this.steps += 1
     if (this.steps === crash.step) this.strike(step, crash)
   }
 
   private isCounted(step: StorageStep, counted: Counted): boolean {
-    if (counted === Counted.CHANGES) return isNaming(step) || GROWS.has(step.call)
+    if (counted === Counted.CHANGES) return isChange(step)
     if (counted === Counted.NAMES) return isNaming(step)
-    if (counted === Counted.PROMISED) return this.hasPromised
+    if (counted === Counted.CATALOG)
+      return isChange(step) && step.path.startsWith(WORKSPACE_CATALOG_DIR)
+    if (counted === Counted.PROMISED) return this.hasPromised && isChange(step)
     return counted === Counted.EVERY || this.isRefused(step)
   }
 
@@ -449,19 +474,15 @@ export class Site implements StorageWatch {
     return this.troubles.get(page)!
   }
 
-  private witness(code: string, message: string): void {
-    if (code === FailureCode.HANDOFF) this.world.sometimes(SiteWitness.GAVE_UP)
-    if (message.includes("stop is unproven")) this.world.sometimes(SiteWitness.UNPROVEN)
-  }
-
-  private explains(page: Actor, code: string, before: Trouble): boolean {
+  private explains(page: Actor, { code, message }: Failure, before: Trouble): boolean {
     if (this.calm) return false
     const now = this.troubleOf(page)
     if (this.isOutdated(page) || now.disturbed > before.disturbed) return true
     if (this.robbed.has(page)) return true
     if (this.browser.origin.opfs.originBroken) return true
     if (code === FailureCode.BUSY) return now.lockedOut > before.lockedOut
-    const isSlow = this.pace === Pace.STUCK || this.pace === Pace.WITHHELD
+    if (this.withholdsExits && message.includes(UNPROVEN)) return true
+    const isSlow = this.pace === Pace.STUCK || this.withholdsExits
     return isSlow && (code === FailureCode.HANDOFF || code === FailureCode.IO)
   }
 

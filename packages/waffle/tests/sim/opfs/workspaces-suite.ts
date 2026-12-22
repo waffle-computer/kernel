@@ -51,6 +51,7 @@ const crash = crashInput([
   Victim.CLIENT,
   Victim.PAGE,
   Victim.DATA,
+  Victim.DATA,
   Victim.PROOF,
 ])
 
@@ -62,7 +63,7 @@ const life: fc.Arbitrary<Life> = fc.record({
 const input: fc.Arbitrary<Input> = fc.record({
   engine: fc.constantFrom(Engine.FIREFOX, Engine.CHROMIUM, Engine.WEBKIT),
   pace: fc.constantFrom(Pace.PROMPT, Pace.LATE, Pace.LATE, Pace.LATE, Pace.STUCK, Pace.WITHHELD),
-  lives: fc.array(life, { minLength: 1, maxLength: 3 }),
+  lives: fc.array(life, { minLength: 2, maxLength: 4, size: "max" }),
   loss: fc.constantFrom(Loss.NOTHING, Loss.EXTENT, Loss.TAIL),
 })
 

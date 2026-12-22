@@ -1,7 +1,7 @@
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.js"
 import { createOpfsWorkspacesApi } from "../../../vfs/public/browser-workspaces.js"
 import type { WorkspacesApi, WorkspaceSession } from "../../../vfs/public/types.js"
-import { bytesOf, describe, type Content } from "./content.js"
+import { bytesOf, describe, TINY, type Content } from "./content.js"
 import { outcomeOf, type Outcome } from "./outcome.js"
 
 /** A page of an app that keeps its files in workspaces, and opens each only to use it. */
@@ -75,19 +75,20 @@ export function deleteFile(id: string, file: string): Promise<Outcome<void>> {
 const COLLECTED_MS = 1_500
 
 /**
- * Delete all of `files` but the first, which gets `content`, and stay until the workspace has given
- * back the storage of the others.
+ * Leave a tiny file of all `files`, the first, call `saved` once the workspace promised to keep
+ * that, and stay until it has given back the storage it needs no more.
  */
 export function tidy(
   id: string,
   [kept, ...others]: readonly string[],
-  content: Content,
+  saved: () => void,
 ): Promise<Outcome<void>> {
   return outcomeOf(() =>
     inSession(id, true, async ({ filesystem }) => {
       for (const file of others) await ifThere(filesystem.unlink(file))
       const operation = crypto.randomUUID()
-      await filesystem.replaceFile(kept!, bytesOf(content), { operation, durability: "durable" })
+      await filesystem.replaceFile(kept!, bytesOf(TINY), { operation, durability: "durable" })
+      saved()
       await new Promise((resolve) => setTimeout(resolve, COLLECTED_MS))
     }),
   )

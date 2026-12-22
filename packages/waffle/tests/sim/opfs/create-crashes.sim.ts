@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { crashAtEveryStep, isFirstSuperblock, type Scenario } from "./crash-sweep.ts"
 import { Victim } from "./site.ts"
-import { Loss, Task, WorkspaceSite } from "./workspace-site.ts"
+import { Task, WorkspaceSite } from "./workspace-site.ts"
 import { buildPrograms } from "./workspaces-suite.ts"
 
 // Not named `.test.ts`: it needs the simulator's packages, which `bun run test` does not install.
@@ -21,7 +21,7 @@ const createAndComeBack: Scenario<readonly string[]> = async (world, options, cr
   const app = new WorkspaceSite(world, programs, options)
   await app.live({ commands: CREATE, crash })
   const step = app.site.crashedAt
-  await app.finish(Loss.NOTHING)
+  await app.comeBack()
   return { step, found: app.leftByClear }
 }
 

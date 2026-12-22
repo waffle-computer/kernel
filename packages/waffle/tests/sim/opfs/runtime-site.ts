@@ -89,8 +89,8 @@ const TABS = 2
 const AWAY_MS = [5, 400, 30_000, 30_000]
 /** A page without trouble has let go by then. */
 const HIDDEN_MS = 30_000
-/** A page that comes back knows by then whether its filesystem is still its own. */
-const RETURN_MS = 40_000
+/** A page that comes back knows by then whether its filesystem is still its own, and its Workers ended. */
+const RETURN_MS = 80_000
 /** A disposal's own limit and its waits for the proof that its Workers are gone, and some more. */
 const DISPOSE_MS = 40_000
 /** A pool of idle lanes gives its memory back by then. */
@@ -142,7 +142,17 @@ export class RuntimeSite {
         for (const file of this.expected.files.values()) file.cleared()
       },
       changed: (page) => this.changed(page),
+      unexplained: (page) => this.losesFilesystem(page),
     })
+  }
+
+  /**
+   * An operation may fail a moment before its page hears that the filesystem is gone. Then the loss
+   * has to be explained instead.
+   */
+  private async losesFilesystem(page: Actor): Promise<boolean> {
+    await this.site.pause(RETURN_MS)
+    return Array.from(this.tabs).some((tab) => tab.page === page && tab.lost)
   }
 
   private changed(page: Actor): void {
@@ -475,7 +485,15 @@ export class RuntimeSite {
   private async dispose(tab: Tab): Promise<void> {
     if (!tab.page.alive) return
     tab.ending = true
-    const disposing = this.attempt(tab, tab.page, "dispose", (program) => program.dispose())
+    // A disposal waits for no other Worker, and tells what it could not save without that.
+    const isKeptWaiting = this.site.isKeptWaiting(tab.page as Actor)
+    const disposing = this.attempt(
+      tab,
+      tab.page,
+      "dispose",
+      (program) => program.dispose(),
+      (code) => isKeptWaiting && code === FailureCode.CANCELED,
+    )
     await this.world.within("dispose", DISPOSE_MS, disposing)
   }
 
