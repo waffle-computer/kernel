@@ -37,7 +37,10 @@ expect("the end of the disk Worker is still noticed", told === "done", told)
 
 await lab.reload()
 await lab.call("boot", { workers: 4, warm: 2, host: { spread: "stages" } })
+// A page keeps the set of locks that it used first. One with a disk has used them long before a clear.
+expect("the page sees that a Worker lives", await lab.call<boolean>("seesAlive", 1), false)
 await lab.run(async () => (await fetch("/clear")).text())
+expect("it still does after a clear", await lab.call<boolean>("seesAlive", 1), false)
 const afterClear = await said(lab.call("start", 2))
 const isStarted = afterClear === "done"
 expect("a Worker started after a clear runs only if the page can see that it lives", isStarted ? await lab.call<boolean>("seesAlive", 2) : afterClear.includes(RELOAD), afterClear)
