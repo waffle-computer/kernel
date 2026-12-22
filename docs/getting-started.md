@@ -17,9 +17,9 @@ bun add @waffle-os/runtime
 Add `waffle()` to `vite.config.ts`. In dev and preview it sends the `COOP`, `COEP`, and `CORP` headers that `SharedArrayBuffer` needs, excludes Waffle packages from `optimizeDeps`, and bundles workers into single files for WebKit.
 
 ```ts
-import { defineConfig } from "vite"
-import { waffle } from "@waffle-os/runtime/vite"
-export default defineConfig({ plugins: [waffle()] })
+import { defineConfig } from "vite";
+import { waffle } from "@waffle-os/runtime/vite";
+export default defineConfig({ plugins: [waffle()] });
 ```
 
 ## 3. Boot a runtime and run a command
@@ -27,25 +27,25 @@ export default defineConfig({ plugins: [waffle()] })
 Create one runtime per page with `createRuntime()`. This one takes `grep` from a [program release](program-release.md). The program installs as a marker, and Waffle downloads and compiles it on first run.
 
 ```ts
-import { createRuntime } from "@waffle-os/runtime"
-import { defineProgramPackage } from "@waffle-os/runtime/programs"
+import { createRuntime } from "@waffle-os/runtime";
+import { defineProgramPackage } from "@waffle-os/runtime/programs";
 
-const release = "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/"
-const catalog = await (await fetch(new URL("catalog.json", release))).json()
-const [grep] = catalog.families.find((family: { name: string }) => family.name === "grep").programs
+const release = "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/";
+const catalog = await (await fetch(new URL("catalog.json", release))).json();
+const [grep] = catalog.families.find((family: { name: string }) => family.name === "grep").programs;
 const tools = defineProgramPackage({
   name: "grep",
   programs: [{ path: grep.path, wasm: new URL(grep.wasm, release), prepared: grep.prepared }],
-})
+});
 
-const runtime = createRuntime({ programs: { onDemand: [tools] } })
+const runtime = createRuntime({ programs: { onDemand: [tools] } });
 
 try {
-  await runtime.filesystem.writeFile("/hello.txt", "alpha\nhello from waffle\n")
-  const { stdout, exit } = await runtime.run("/usr/bin/grep", ["waffle", "/hello.txt"])
-  console.log(new TextDecoder().decode(stdout.bytes).trim(), exit)
+  await runtime.filesystem.writeFile("/hello.txt", "alpha\nhello from waffle\n");
+  const { stdout, exit } = await runtime.run("/usr/bin/grep", ["waffle", "/hello.txt"]);
+  console.log(new TextDecoder().decode(stdout.bytes).trim(), exit);
 } finally {
-  await runtime.dispose()
+  await runtime.dispose();
 }
 ```
 

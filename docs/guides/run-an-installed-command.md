@@ -7,30 +7,30 @@ The example uses `cat` from `@waffle-os/coreutils`. The version on npm [doesn't 
 It configures the worker build and sends the isolation headers in dev and preview.
 
 ```ts
-import { defineConfig } from "vite"
-import { waffle } from "@waffle-os/runtime/vite"
+import { defineConfig } from "vite";
+import { waffle } from "@waffle-os/runtime/vite";
 
-export default defineConfig({ plugins: [waffle()] })
+export default defineConfig({ plugins: [waffle()] });
 ```
 
 ```ts
-import { createRuntime, type Runtime } from "@waffle-os/runtime"
-import { coreutils } from "@waffle-os/coreutils"
+import { createRuntime, type Runtime } from "@waffle-os/runtime";
+import { coreutils } from "@waffle-os/coreutils";
 
-const runtime = createRuntime()
+const runtime = createRuntime();
 
 async function copyLine(runtime: Runtime): Promise<string> {
-  await runtime.programs.onDemand(coreutils.pick("cat"))
+  await runtime.programs.onDemand(coreutils.pick("cat"));
   const { exit, stdout } = await runtime.run("/usr/bin/cat", [], {
     stdin: new TextEncoder().encode("hello from cat\n"),
     deadlineMs: 10_000,
-  })
+  });
   if (exit?.kind !== "exited" || exit.code !== 0 || stdout.truncated)
-    throw new Error("cat did not copy the full line")
-  return new TextDecoder().decode(stdout.bytes)
+    throw new Error("cat did not copy the full line");
+  return new TextDecoder().decode(stdout.bytes);
 }
 
-const line = await copyLine(runtime)
+const line = await copyLine(runtime);
 ```
 
 `line` contains `"hello from cat\n"`. Use the same runtime for later commands. Its owner calls
@@ -61,7 +61,7 @@ const command = runtime.spawn("/bin/interpreter", ["/srv/main.js"], {
   programs: "guest",
   stdin: input.readable,
   stdout: { limitBytes: 0, onChunk: (bytes) => void received.push(bytes) },
-})
+});
 ```
 
 Waffle did not instrument a compiled module, so it cannot interrupt one. `kill()`, signal 9 and
