@@ -162,13 +162,13 @@ const { calls, kernel } = host
     files.utimes(handle, 1n, 1n)
     files.close(handle)
   }
-  await sh(host, "cp /usr/bin/clear /tmp/program")
+  await sh(host, "cp /usr/bin/cat /tmp/program")
   dated()
-  await sh(host, "/tmp/program")
+  const before = await sh(host, "echo old | /tmp/program")
   await sh(host, "cat /usr/bin/execs >/tmp/program")
   dated()
-  const { out } = await sh(host, "/tmp/program show new")
-  results["a program that was replaced is not run again, although it has the same date"] = out.startsWith("3 [/tmp/program] [show] [new]")
+  const after = await sh(host, "/tmp/program show new")
+  results["a program that was replaced is not run again, although it has the same date"] = before.out === "old\n" && after.out.startsWith("3 [/tmp/program] [show] [new]")
 }
 {
   // The signal that ends a process comes after its call has decided to wait, and before that notes the wake count.
