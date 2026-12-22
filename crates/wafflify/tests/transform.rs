@@ -5,8 +5,8 @@ mod common;
 mod oracle;
 
 use common::{SUSPEND, module, operators, program};
-use oracle::{End, assert_bodies_fit, round_trip};
-use wafflify::lazy::{SynthesisOptions, TargetOrdinals, synthesize_companion};
+use oracle::{End, assert_bodies_fit, round_trip, synthesize_companion};
+use wafflify::lazy::{SynthesisOptions, TargetOrdinals};
 use wafflify::{
     OPTIMIZING_TIER_MAX_BODY_BYTES, OUTLINE_ABOVE, SPLIT_COPIES_ABOVE, TransformError,
     TransformOptions, transform,

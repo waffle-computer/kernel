@@ -5,11 +5,11 @@ mod common;
 mod oracle;
 
 use common::{PASS_ROOT, SUSPEND, module, program};
-use oracle::{Comparison, End, round_trip};
+use oracle::{Comparison, End, round_trip, synthesize_companion};
 use wafflify::abi::{self, chunk, header, record};
 use wafflify::arena;
 use wafflify::interrupt::{InterruptOptions, Policy, Profile};
-use wafflify::lazy::{SynthesisOptions, TargetOrdinals, synthesize_companion};
+use wafflify::lazy::{SynthesisOptions, TargetOrdinals};
 use wafflify::rewind_map::{ClosureKind, MapProfile, RewindMap};
 use wafflify::{ProcessOptions, TransformOptions, process, transform};
 use wasmparser::{Parser, Payload, TypeRef};

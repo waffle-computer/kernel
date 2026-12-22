@@ -158,7 +158,7 @@ interface VerifiedProgramPayload {
   readonly wasmBytes: Uint8Array
 }
 
-function findRequiredProgram(
+export function findRequiredProgram(
   catalog: SmokeCatalog,
   familyName: string,
   programId: string,

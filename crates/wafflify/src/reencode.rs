@@ -96,12 +96,12 @@ impl Remap {
         wasmparser::for_each_operator!(encode)
     }
 
-    #[cfg(feature = "every-proposal")]
+    #[cfg(feature = "full-checks")]
     fn unadmitted<'a>(mut self, operator: &Operator<'a>) -> Option<Instruction<'a>> {
         self.instruction(operator.clone()).ok()
     }
 
-    #[cfg(not(feature = "every-proposal"))]
+    #[cfg(not(feature = "full-checks"))]
     fn unadmitted<'a>(self, _: &Operator<'a>) -> Option<Instruction<'a>> {
         None
     }

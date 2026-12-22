@@ -55,12 +55,16 @@
 
 #![allow(dead_code)]
 
+mod recorded;
+
+pub use recorded::synthesize_companion;
+
 use core::ops::Range;
 use std::collections::BTreeSet;
 use wafflify::abi::{self, Mode, chunk, header};
 use wafflify::arena;
 use wafflify::interrupt;
-use wafflify::lazy::{SynthesisOptions, TargetOrdinals, synthesize_companion};
+use wafflify::lazy::{SynthesisOptions, TargetOrdinals};
 use wafflify::rewind_map::{ClosureKind, RewindMap};
 use wafflify::runtime::{self, PAGE_BYTES, PAGE_SHIFT};
 use wasmtime::{

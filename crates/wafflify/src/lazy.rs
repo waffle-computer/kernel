@@ -588,8 +588,7 @@ pub fn synthesize_companion(
 
     let uninstrumented = module.finish();
     let mut final_bytes = match interrupt_opts {
-        // Instrumentation starts by checking these same bytes, and admits fewer proposals than
-        // the check below, so it refuses everything that check would.
+        // Builds that check what they write do so before and after instrumentation.
         Some(opts) => {
             interrupt::instrument_transformed(&uninstrumented, &opts, &[], None)
                 .map_err(|error| {
@@ -598,7 +597,7 @@ pub fn synthesize_companion(
                 .bytes
         }
         None => {
-            check::module(&uninstrumented, WasmFeatures::all()).map_err(|error| {
+            check::written(&uninstrumented).map_err(|error| {
                 LazyError::new(format!("uninstrumented companion invalid: {error}"))
             })?;
             uninstrumented
