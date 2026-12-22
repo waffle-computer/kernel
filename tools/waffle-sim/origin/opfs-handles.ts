@@ -14,6 +14,12 @@ export interface FakeOpfsHooks {
   client?(): OpfsClient | undefined
   /** Runs before a sync handle reads `name` or its size; a throw fails the read. */
   read?(name: string): void
+  /**
+   * Whether the device fails this read of `name`. The read then throws nothing: it answers a count
+   * that no read can have and leaves the buffer as it was, as Firefox's does. A throw fails it as
+   * other browsers do, and unlike one from `read`, leaves the size to be asked for.
+   */
+  failsRead?(name: string): boolean
   /** Runs before a sync handle writes to `name`; a throw fails the write. */
   write?(name: string): void
   /** Whether a write to `name` stores nothing and answers 0, as Firefox's does over its quota. */
@@ -97,6 +103,9 @@ interface OpenedFile {
   requireOpen(): void
 }
 
+/** What Firefox 159 answered for 4,096 bytes when the device failed the read. Not documented. */
+const FAILED_COUNT = 32_631
+
 /** An exclusive `FileSystemSyncAccessHandle`. */
 export class SyncHandle {
   private closed = false
@@ -118,6 +127,7 @@ export class SyncHandle {
     const { file, hooks } = this.opened
     this.opened.requireOpen()
     hooks.read?.(this.name)
+    if (hooks.failsRead?.(this.name)) return FAILED_COUNT
     const at = options?.at ?? 0
     const count = Math.max(0, Math.min(into.byteLength, file.bytes.byteLength - at))
     into.set(file.bytes.subarray(at, at + count))

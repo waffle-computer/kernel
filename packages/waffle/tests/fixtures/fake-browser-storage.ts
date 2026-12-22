@@ -100,6 +100,7 @@ export function installFakeBrowserStorage({ empty = false } = {}): FakeBrowserSt
   const hooks: FakeOpfsHooks = {}
   const opfs = sharedOpfsRoot({
     read: (name) => hooks.read?.(name),
+    failsRead: (name) => hooks.failsRead?.(name) ?? false,
     write: (name) => hooks.write?.(name),
     writesNothing: (name) => hooks.writesNothing?.(name) ?? false,
     truncate: (name, size) => hooks.truncate?.(name, size),

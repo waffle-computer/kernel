@@ -376,6 +376,28 @@ function shortBlockRead(bytes: number, extent: number, block: number): CorruptDi
   )
 }
 
+/**
+ * Fill `into`, whole blocks, from `startBlock` on. Firefox throws nothing when the device fails a
+ * read: it answers a count that no read can have and leaves the buffer as it was. So only a count
+ * that ends where the file ends shows a file that is too short. Any other is a failed read, which
+ * says nothing about the volume.
+ */
+function readBlocks(
+  { extent, handle }: Pick<ExtentHandleSlot, "extent" | "handle">,
+  startBlock: number,
+  into: Uint8Array,
+): void {
+  const at = startBlock * BLOCK_SIZE
+  const read = handle.read(into, { at })
+  if (read === into.byteLength) return
+  const held = Math.max(0, handle.getSize() - at)
+  if (read === Math.min(held, into.byteLength)) throw shortBlockRead(read, extent, startBlock)
+  throw new VfsErrnoError(
+    Errno.EIO,
+    `Failed block read at e${extent}:${startBlock}: the browser answered ${read} for ${into.byteLength} bytes`,
+  )
+}
+
 function maxMetaSequence(slot0: ArrayBuffer, slot1: ArrayBuffer): bigint {
   const s0 = decodeSuperblockSlot(new Uint8Array(slot0))
   const s1 = decodeSuperblockSlot(new Uint8Array(slot1))
@@ -960,8 +982,7 @@ export class OpfsIoWorkerEngine {
     if (block < 0 || block >= BLOCKS_PER_EXTENT) throw new Error("Block out of range")
     const slot = await this.readableExtent(extent)
     const buf = new Uint8Array(BLOCK_SIZE)
-    const n = slot.handle.read(buf, { at: block * BLOCK_SIZE })
-    if (n !== BLOCK_SIZE) throw shortBlockRead(n, extent, block)
+    readBlocks(slot, block, buf)
     return buf.buffer
   }
 
@@ -973,9 +994,7 @@ export class OpfsIoWorkerEngine {
       const addr = addresses[i]!
       if (addr.block < 0 || addr.block >= BLOCKS_PER_EXTENT) throw new Error("Block out of range")
       const slot = await this.readableExtent(addr.extent)
-      const slice = out.subarray(i * BLOCK_SIZE, (i + 1) * BLOCK_SIZE)
-      const n = slot.handle.read(slice, { at: addr.block * BLOCK_SIZE })
-      if (n !== BLOCK_SIZE) throw shortBlockRead(n, addr.extent, addr.block)
+      readBlocks(slot, addr.block, out.subarray(i * BLOCK_SIZE, (i + 1) * BLOCK_SIZE))
     }
     return out.buffer
   }
@@ -992,10 +1011,8 @@ export class OpfsIoWorkerEngine {
     if (avail <= 0) throw shortBlockRead(0, extent, startBlock)
     const count = Math.min(Math.max(1, maxBlocks), BLOCKS_PER_EXTENT - startBlock, avail)
     const out = new Uint8Array(count * BLOCK_SIZE)
-    const n = slot.handle.read(out, { at: startBlock * BLOCK_SIZE })
-    if (n < BLOCK_SIZE) throw shortBlockRead(n, extent, startBlock)
-    const wholeBytes = Math.floor(n / BLOCK_SIZE) * BLOCK_SIZE
-    return wholeBytes === out.byteLength ? out.buffer : out.slice(0, wholeBytes).buffer
+    readBlocks(slot, startBlock, out)
+    return out.buffer
   }
 
   private async writeRuns(
