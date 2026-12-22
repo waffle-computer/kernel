@@ -976,18 +976,17 @@ export class ProcessImages {
     this.requireRunning(context)
     const leaving = handoff.evictForExposure()
     if (!leaving) return
-    // Another process may have the outcome cell by the time the host refuses the stop.
+    // Another process may have the outcome cell by the time the host refuses the stop. The old Worker
+    // may never leave, so its promise holds this flag and not the process.
     let ended = false
-    const forget = context.registerRevocation(() => {
+    context.registerRevocation(() => {
       ended = true
     })
-    const worker = leaving
-      .catch((stopError: unknown) => {
-        // A launch reports what it failed with only while its process lives.
-        if (ended) this.host.report(stopError)
-        throw stopError
-      })
-      .finally(forget)
+    const worker = leaving.catch((stopError: unknown) => {
+      // A launch reports what it failed with only while its process lives.
+      if (ended) this.host.report(stopError)
+      throw stopError
+    })
     const spare = this.evictUnusableSpare(transport, options, undefined)
     throw this.refusedUntil(Promise.all([worker, spare]).then(() => {}))
   }
