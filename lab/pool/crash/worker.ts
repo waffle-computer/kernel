@@ -1,5 +1,6 @@
 // Changes the shared tables as fast as it can, in random order, until somebody kills it.
 import { Kernel, WaitFor } from "../kernel/kernel.ts"
+import { holdForLife } from "../shell/lifetime.ts"
 import { MAX_FDS, P, signaled, WOULD_BLOCK } from "../kernel/layout.ts"
 
 export interface CrashSetup {
@@ -83,15 +84,7 @@ function churn({ shared, worker, progress, seed, linger }: CrashSetup): never {
 
 if (typeof document === "undefined")
   self.onmessage = async ({ data }: MessageEvent<CrashSetup>) => {
-    if (data.lockName) {
-      // Held for the Worker's whole life. The browser gives it up once the Worker is really gone.
-      await new Promise<void>((held) => {
-        void navigator.locks.request(data.lockName!, () => {
-          held()
-          return new Promise(() => {})
-        })
-      })
-    }
+    if (data.lockName) await holdForLife(data.lockName)
     self.postMessage("up")
     churn(data)
   }

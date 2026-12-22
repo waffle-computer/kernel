@@ -1,11 +1,9 @@
 // Quick check of the guest path under Bun: bun lab/pool/shell/try.ts [home|away|stay|alone] [fresh] [given] [grow] [N] [--script] [--trace] -- argv...
 import { ForkPlacement } from "../guest/worker-host.ts"
-import { forkParts } from "../guest/fork.ts"
-import { giveMemory } from "../guest/given-memory.ts"
-import { buildCompanion, programBytes } from "../harness/companions.ts"
-import { FORKING, NAMES } from "../harness/names.ts"
 import { growOnDemand } from "./grow.ts"
+import { localPrograms, startLocal } from "./local.ts"
 import { EXPECTED, SCRIPT } from "./script.ts"
+import { Idle, type Setup } from "./worker.ts"
 import { Kernel } from "../kernel/kernel.ts"
 import { G, KERNEL_BYTES, PAGE_OWNER } from "../kernel/layout.ts"
 
@@ -13,15 +11,7 @@ const split = process.argv.includes("--") ? process.argv.indexOf("--") : process
 const flags = process.argv.slice(2, split)
 const argv = flags.includes("--script") ? ["dash", "-c", SCRIPT] : process.argv.slice(split + 1)
 const times = Number(flags.find((flag) => /^\d+$/.test(flag)) ?? 1)
-const programs = await Promise.all(
-  NAMES.map(async (name) => {
-    const bytes = await programBytes(name)
-    const changed = flags.includes("given") ? giveMemory(bytes) : undefined
-    const program = { name, module: await WebAssembly.compile(changed?.bytes ?? bytes), memory: changed?.limits }
-    if (!(FORKING as readonly string[]).includes(name)) return program
-    return { ...program, fork: forkParts(bytes, await WebAssembly.compile(await buildCompanion(name))) }
-  }),
-)
+const programs = await localPrograms(flags.includes("given"))
 const shared = new SharedArrayBuffer(KERNEL_BYTES)
 const options = {
   fork: Object.values(ForkPlacement).find((placement) => flags.includes(placement)) ?? ForkPlacement.Home,
@@ -30,16 +20,8 @@ const options = {
   spins: 2000,
   trace: flags.includes("--trace"),
 }
-const start = async (role: "pool" | "driver", worker: number) => {
-  const made = new Worker(new URL("./worker.ts", import.meta.url).href)
-  const up = new Promise((resolve, reject) => {
-    made.onmessage = resolve
-    made.onerror = (event) => reject(new Error(event.message))
-  })
-  made.postMessage({ role, shared, worker, programs, files: {}, options, idle: flags.find((flag) => flag.startsWith("--idle="))?.slice(7) ?? "block" })
-  await up
-  return made
-}
+const idle = (flags.find((flag) => flag.startsWith("--idle="))?.slice(7) ?? Idle.Block) as Idle
+const start = (role: Setup["role"], worker: number) => startLocal({ role, shared, worker, programs, files: {}, options, idle })
 const size = flags.includes("alone") ? 1 : Number(flags.find((flag) => flag.startsWith("--workers="))?.slice(10) ?? 8)
 await Promise.all(Array.from({ length: size }, (_, i) => start("pool", i + 1)))
 if (flags.includes("grow")) growOnDemand(shared, size, (worker) => start("pool", worker))

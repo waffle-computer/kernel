@@ -6,6 +6,8 @@ import { FORKING, NAMES } from "../harness/names.ts"
 import { KERNEL_BYTES } from "../kernel/layout.ts"
 import type { Command, Outcome } from "./driver.ts"
 import { growOnDemand } from "./grow.ts"
+import type { Target } from "./killer.ts"
+import { holderGone } from "./lifetime.ts"
 import { EXPECTED, SCRIPT } from "./script.ts"
 import { Idle, type Setup } from "./worker.ts"
 
@@ -40,12 +42,18 @@ export interface SystemOptions extends Partial<HostOptions> {
   readonly givenMemory?: boolean
   /** Start more Workers when all are taken. Not for `Idle.Message`, whose ports are fixed. */
   readonly grow?: boolean
+  /** Each Worker holds a Web Lock for life, so that its end can be proven. */
+  readonly provable?: boolean
 }
 
 export class System {
   readonly shared = new SharedArrayBuffer(KERNEL_BYTES)
   readonly marks = new SharedArrayBuffer(16 + 16 * 40_000)
-  readonly workers: Worker[] = []
+  readonly workers = new Set<Worker>()
+  /** The pool Workers by number, for a test that kills them. */
+  readonly targets = new Map<number, Target>()
+  /** Starts the pool Worker with the given number. */
+  add!: (worker: number) => Promise<Target>
   private driver!: Worker
   private stopGrowing: (() => number) | undefined
 
@@ -57,7 +65,8 @@ export class System {
     const list = await programs(options.givenMemory)
     const start = async (worker: number) => {
       const made = new Worker("/worker.js", { type: "module" })
-      system.workers.push(made)
+      system.workers.add(made)
+      const lockName = options.provable ? `worker-${Math.random()}` : undefined
       const mine = ports?.[worker]
       const setup: Setup = {
         role: worker === 0 ? "driver" : "pool",
@@ -66,6 +75,7 @@ export class System {
         programs: list,
         files: {},
         idle,
+        lockName,
         ports: mine,
         options: {
           fork: options.fork ?? ForkPlacement.Home,
@@ -81,10 +91,19 @@ export class System {
         made.onerror = (event) => reject(new Error(`worker ${worker}: ${event.message}`))
         made.postMessage(setup, (mine ?? []).filter((port) => port !== undefined))
       })
-      return made
+      const target: Target = {
+        terminate: () => {
+          system.workers.delete(made)
+          made.terminate()
+        },
+        gone: () => holderGone(lockName!),
+      }
+      return { made, target }
     }
+    system.add = async (worker) => (await start(worker)).target
     const started = await Promise.all(Array.from({ length: count }, (_, worker) => start(worker)))
-    system.driver = started[0]!
+    system.driver = started[0]!.made
+    for (const [worker, { target }] of started.entries()) if (worker > 0) system.targets.set(worker, target)
     if (options.grow) system.stopGrowing = growOnDemand(system.shared, count - 1, start)
     return system
   }
@@ -107,7 +126,7 @@ export class System {
 
   /** Answers how many Workers there were in the end. */
   stop(): number {
-    const size = this.stopGrowing?.() ?? this.workers.length - 1
+    const size = this.stopGrowing?.() ?? this.workers.size - 1
     for (const worker of this.workers) worker.terminate()
     return size
   }

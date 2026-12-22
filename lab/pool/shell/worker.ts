@@ -1,8 +1,9 @@
 // Entry of every lab Worker: pool Workers run programs, the driver starts commands and times them.
 import { Tree } from "../guest/files.ts"
 import { type HostOptions, type Program, WorkerHost } from "../guest/worker-host.ts"
-import { Kernel } from "../kernel/kernel.ts"
+import { Condemned, Kernel } from "../kernel/kernel.ts"
 import { Driver, type Command } from "./driver.ts"
+import { holdForLife } from "./lifetime.ts"
 
 /** How a Worker without work waits. */
 export enum Idle {
@@ -20,6 +21,7 @@ export interface Setup {
   readonly files: Readonly<Record<string, Uint8Array>>
   readonly options: HostOptions
   readonly idle: Idle
+  readonly lockName?: string
   /** One port to each Worker, by its number. Only for `Idle.Message`. */
   readonly ports?: readonly (MessagePort | undefined)[]
 }
@@ -48,6 +50,7 @@ function connect(kernel: Kernel, ports: Setup["ports"]): (() => Promise<void>) |
 let kept: ArrayBuffer | undefined
 async function pool(setup: Setup): Promise<never> {
   const { idle, options } = setup
+  if (setup.lockName) await holdForLife(setup.lockName)
   const kernel = new Kernel(setup.shared, setup.worker)
   const tree = new Tree(setup.programs.map(({ name }) => name), setup.files)
   const host = new WorkerHost(kernel, tree, setup.programs, options)
@@ -82,4 +85,10 @@ function drive(setup: Setup): void {
 
 export const scratch = () => kept
 if (typeof document === "undefined")
-  self.onmessage = (event: MessageEvent<Setup>) => void (event.data.role === "pool" ? pool(event.data) : drive(event.data))
+  self.onmessage = async (event: MessageEvent<Setup>) => {
+    if (event.data.role === "driver") return drive(event.data)
+    await pool(event.data).catch((error) => {
+      // Told to stop. Whoever did that also calls terminate().
+      if (!(error instanceof Condemned)) throw error
+    })
+  }
