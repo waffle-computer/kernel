@@ -303,8 +303,10 @@ function checkTimer(findings: Findings, timer: string, owner: string, reading: T
     TIMER_OFFSET_NS,
     `a late guest's absolute ${timer} has at most its armed offset left`,
   )
+  // With nothing left, the owner read its clock at the deadline or any time after it.
   const read = reading.deadline - reading.remaining
-  findings.inOrder(reading.before, read, `${owner}'s clock is not behind the guest's`)
+  if (reading.remaining > 0n)
+    findings.inOrder(reading.before, read, `${owner}'s clock is not behind the guest's`)
   findings.inOrder(read, reading.after, `${owner}'s clock is not ahead of the guest's`)
   findings.inOrder(
     reading.deadline,
