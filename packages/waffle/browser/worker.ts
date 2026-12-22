@@ -208,6 +208,7 @@ function closeOptionalPort(port: MessagePort | undefined): void {
   if (port) closePort(port)
 }
 
+export { armLifetime } from "./worker/lifetime.js"
 export { preloadImage, preloadThread } from "./worker/dependencies.js"
 
 export const { bootstrap, bootstrapPreview1, bootstrapObservedPreview1 } =

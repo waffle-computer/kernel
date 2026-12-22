@@ -6,8 +6,9 @@ import {
   type MainPreload,
   type ThreadPreload,
 } from "./worker/preload.js"
+import { identifyWithoutCode } from "./worker/codeless-lifetime.js"
 import type { LifetimeArm } from "../core/lifetime.js"
-import { armLifetime } from "./worker/lifetime.js"
+import type { WorkerLifetimeReply } from "../core/worker-exit-lock.js"
 import type { RuntimeWorkerRequest } from "./worker.js"
 import type { ObservedPreview1Bootstrap } from "./operations/protocol.js"
 
@@ -23,21 +24,25 @@ let identified: Promise<void> | undefined
 let preload: Promise<void> | undefined
 let bootstrapStarted = false
 
+const reply = (message: WorkerLifetimeReply): void => globalThis.postMessage(message)
+
 function isPreloadType(type: string): type is PreloadRequest["type"] {
   return type === MAIN_PRELOAD || type === THREAD_PRELOAD || type === IMAGE_PRELOAD
 }
 
 /**
- * Starts the lifetime handshake beside loading the rest of the Worker's code, and from the entry's
- * own code: a script that fails to arrive must not leave the page with a Worker whose end it cannot
- * prove.
+ * Loads the Worker's code and starts its lifetime handshake. The page needs that handshake from a
+ * Worker whose code never arrived too, or it could never prove that the Worker ended.
  */
-function loadWorker(lifetime: LifetimeArm | undefined) {
-  const loading = import("./worker.js")
-  if (!lifetime) return loading
-  loading.catch(() => {})
-  identified = armLifetime(lifetime)
-  return loading
+async function loadWorker(lifetime: LifetimeArm | undefined) {
+  try {
+    const worker = await import("./worker.js")
+    identified = worker.armLifetime(lifetime) ?? identified
+    return worker
+  } catch (error) {
+    if (lifetime) await identifyWithoutCode(lifetime, navigator.locks, reply).catch(() => {})
+    throw error
+  }
 }
 
 async function preloadWorker(request: PreloadRequest): Promise<void> {
