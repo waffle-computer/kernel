@@ -193,10 +193,17 @@ export class LaneHost extends Host {
     }
     return false
   }
+  /**
+   * Somebody waits for a program that this Worker compiles, or that the page sends. The message can come a little after
+   * the ring that announces it, and only a turn of the event loop lets it in.
+   */
+  private get isLoading(): boolean {
+    if (this.starting.some(({ next }) => !next!.module && !next!.failed)) return true
+    return this.waiting.size > 0 && Array.from(this.programs.values()).some(({ loading, module, failed }) => loading && !module && !failed)
+  }
   private sleep(rings: number): void {
     const { bell, kernel } = this
-    const loading = this.waiting.size + this.starting.length > 0 && Array.from(this.programs.values()).some(({ loading, module, failed }) => loading && !module && !failed)
-    let limit = loading || this.runners.some(({ isStarting }) => isStarting) ? LOADING_NAP_MS : Infinity
+    let limit = this.isLoading || this.runners.some(({ isStarting }) => isStarting) ? LOADING_NAP_MS : Infinity
     for (const { p } of this.waiting.values()) limit = Math.min(limit, p.deadline - performance.now())
     kernel.helpStarving()
     const before = kernel.doing(Doing.Sleep)
