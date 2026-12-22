@@ -1,6 +1,6 @@
 /** Advisory locks on files, as on Linux: `flock` for an open file, and ranges of bytes for a process or an open file. */
 import type { DescriptorLocks, Kernel } from "../../combined/kernel/kernel.ts"
-import { F, G, LIST_WORDS, MASK_WORDS, MAX_PROCS, P, PROC_BASE } from "../../combined/kernel/layout.ts"
+import { F, G, LIST_WORDS, MOST_PROCS, P, PROC_BASE } from "../../combined/kernel/layout.ts"
 import { claim } from "./events.ts"
 import { Lock as L, LOCK_BASE, LOCK_LISTS, LOCK_WAIT_BASE, LockWait as Q, MAX_LOCKS } from "./rows.ts"
 
@@ -125,7 +125,7 @@ export class Locks implements DescriptorLocks {
   /** Whether `pid` waits, by way of any number of others, for `owner`. */
   private waitsFor(pid: number, owner: number): boolean {
     const { words } = this.kernel
-    for (let steps = 0; steps < MAX_PROCS; steps++) {
+    for (let steps = 0; steps < this.kernel.at.processes; steps++) {
       if (pid === owner) return true
       const slot = this.kernel.find(pid)
       if (slot < 0 || words[waitOf(slot) + Q.Pid] !== pid) return false
@@ -200,7 +200,7 @@ export class Locks implements DescriptorLocks {
   private wake(inode: number): void {
     const { kernel } = this
     const list = listOf(inode)
-    for (let part = 0; part < MASK_WORDS; part++)
+    for (let part = 0; part < kernel.at.maskWords; part++)
       for (let mask = kernel.words[list + part]!; mask !== 0; mask &= mask - 1) this.stopWaiting(part * 32 + 31 - Math.clz32(mask & -mask))
     kernel.wakeWaiters(list)
   }
@@ -226,4 +226,4 @@ export class Locks implements DescriptorLocks {
   }
 }
 const waitOf = (slot: number): number => LOCK_WAIT_BASE + slot * Q.WORDS
-const listOf = (inode: number): number => LOCK_WAIT_BASE + MAX_PROCS * Q.WORDS + (inode % LOCK_LISTS) * LIST_WORDS
+const listOf = (inode: number): number => LOCK_WAIT_BASE + MOST_PROCS * Q.WORDS + (inode % LOCK_LISTS) * LIST_WORDS

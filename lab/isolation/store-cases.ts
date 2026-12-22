@@ -3,7 +3,8 @@
  * what the imports let through: any bytes as a path, and any signed 64-bit number as a size or a position.
  */
 import { check } from "../files/src/shared/check.ts"
-import { LAB_SIZES, layoutOf, PAGE } from "../files/src/shared/layout.ts"
+import { PAGE } from "../files/src/shared/layout.ts"
+import { kernelLayout, newMemory } from "../combined/kernel/memory.ts"
 import { SharedStore, SIZE_MOST } from "../files/src/shared/shared-store.ts"
 import { newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
 import { Files } from "../combined/files.ts"
@@ -30,8 +31,8 @@ const contentsOf = (file: number): Uint8Array => new Uint8Array(NEIGHBOUR_BYTES)
 const pathOf = (file: number): string => `/neighbour/f${file}`
 
 export function bench(): Bench {
-  const at = layoutOf(LAB_SIZES)
-  const memory = new SharedArrayBuffer(at.bytes)
+  const at = kernelLayout()
+  const memory = newMemory(at)
   SharedStore.format(memory, at, false)
   const files = new Files(memory, at, ATTACKER)
   const neighbour = new Files(memory, at, NEIGHBOUR)
@@ -211,7 +212,7 @@ function flood({ files }: Bench): string | undefined {
 }
 function oddTimes({ files, open }: Bench): string | undefined {
   const handle = open("/work/t")
-  for (const time of [Infinity, -Infinity, 1e300, -1]) files.utimes(handle, time, time)
+  for (const time of [1n << 63n, -(1n << 63n), 1n << 200n, -1n]) files.utimes(handle, time, time)
   return undefined
 }
 /** The next directory gets the number of the one that was removed. */

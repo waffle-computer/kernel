@@ -6,7 +6,7 @@
 import { signalGroup, isGroupIn, isOrphaned } from "../../combined/kernel/jobs.ts"
 import { type FileType, type Kernel, MODULE_TAG, Ready } from "../../combined/kernel/kernel.ts"
 import {
-  Access, BLOCK_BYTES, DATA_BASE, Errno, F, FD_CLOEXEC, FILE_ACCESS, FILE_BASE, G, LIST_WORDS, MAX_PROCS, MAX_TERMINALS, NONE, P, PROC_BASE, ProcState, Signal, T, TERMINAL_BASE,
+  Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, FILE_BASE, G, LIST_WORDS, MAX_TERMINALS, NONE, P, PROC_BASE, ProcState, Signal, T, TERMINAL_BASE,
 } from "../../combined/kernel/layout.ts"
 import { Kind } from "./kinds.ts"
 import { L, Line, NOTHING, RINGS } from "./line.ts"
@@ -103,7 +103,7 @@ export class Terminals implements FileType {
     const block = this.get(terminal, Y.Block)
     const known = this.lines[terminal]
     if (known && this.blocks[terminal] === block) return known
-    const line = new Line(this.kernel, rowOf(terminal) + T.Rules, rowOf(terminal) + T.Termios, DATA_BASE + block * BLOCK_BYTES)
+    const line = new Line(this.kernel, rowOf(terminal) + T.Rules, rowOf(terminal) + T.Termios, this.kernel.blockAt(block))
     line.onSignal = (signal) => void signalGroup(this.kernel, this.get(terminal, T.Foreground), signal)
     this.lines[terminal] = line
     this.blocks[terminal] = block
@@ -200,7 +200,7 @@ export class Terminals implements FileType {
     this.put(terminal, Y.Session, 0)
     this.put(terminal, T.Foreground, 0)
     if (session === 0) return
-    for (let slot = 0; slot < MAX_PROCS; slot++) {
+    for (let slot = 0, end = kernel.procHigh; slot < end; slot++) {
       const row = procRow(slot)
       if (kernel.words[row + P.State] === ProcState.Free || kernel.words[row + P.Terminal] !== terminal + 1) continue
       kernel.set(row + P.Terminal, 0)

@@ -6,7 +6,7 @@ import { boot } from "../combined/check.ts"
 import { type Result, sh } from "../combined/driver.ts"
 import type { HostOptions } from "../combined/host.ts"
 import type { Kernel } from "../combined/kernel/kernel.ts"
-import { MAX_PROCS, P, ProcState } from "../combined/kernel/layout.ts"
+import { P, ProcState } from "../combined/kernel/layout.ts"
 import type { SuspendHost } from "../combined/suspend-host.ts"
 import { brokenRulesLocked } from "./rules.ts"
 
@@ -91,7 +91,7 @@ export class Neighbourhood {
 }
 
 export const liveIn = (kernel: Kernel): number[] =>
-  Array.from({ length: MAX_PROCS }, (_, slot) => slot).filter((slot) => [ProcState.Running, ProcState.Ready].includes(kernel.proc(slot, P.State)))
+  Array.from({ length: kernel.procHigh }, (_, slot) => slot).filter((slot) => [ProcState.Running, ProcState.Ready].includes(kernel.proc(slot, P.State)))
 /** What has just been started is another user, who may only change `/work`, `/tmp` and its home. It does not run yet. */
 export function makeStranger(kernel: Kernel, others: readonly number[]): void {
   for (const slot of liveIn(kernel)) {

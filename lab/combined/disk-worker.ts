@@ -3,7 +3,8 @@
 import { VolumeFile } from "../files/src/shared/disk-file.ts"
 import { type DiskSleep, runDisk } from "../files/src/shared/disk-loop.ts"
 import { holdLife, holdVolume } from "../files/src/shared/disk-watch.ts"
-import { Head, type Layout } from "../files/src/shared/layout.ts"
+import { Head } from "../files/src/shared/layout.ts"
+import type { KernelLayout } from "./kernel/memory.ts"
 import { openVolume } from "../files/src/shared/volume.ts"
 import { isTaken } from "../files/src/shared/web-locks.ts"
 import { type BellOf, Kernel } from "./kernel/kernel.ts"
@@ -14,7 +15,7 @@ const STORE_OWNER = DISK_OWNER + 1
 
 export interface DiskSetup {
   readonly memory: SharedArrayBuffer
-  readonly at: Layout
+  readonly at: KernelLayout
   /** A Web Lock that the page has. */
   readonly pageLock: string
   /** The volume, which is one file. */

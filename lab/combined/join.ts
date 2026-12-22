@@ -1,5 +1,5 @@
 /** How a Worker that has the tables begins: it proves that it lives, and learns whether it may touch them. */
-import type { Layout } from "../files/src/shared/layout.ts"
+import type { KernelLayout } from "./kernel/memory.ts"
 import { holdLock, isTaken } from "../files/src/shared/web-locks.ts"
 import type { KnownMemory } from "../threads/shared-images.ts"
 import { Files } from "./files.ts"
@@ -10,7 +10,7 @@ import type { ImageData } from "./system-image.ts"
 
 export interface WorkerSetup {
   readonly memory: SharedArrayBuffer
-  readonly at: Layout
+  readonly at: KernelLayout
   readonly image: ImageData
   readonly number: number
   readonly lockName: string

@@ -10,7 +10,7 @@ import { AT_CWD, idle } from "../combined/core/world.ts"
 import { Files } from "../combined/files.ts"
 import { Kernel, Ready } from "../combined/kernel/kernel.ts"
 import { Access, F, FILE_ACCESS, G, P, PAGE_OWNER, PROC_BASE, T, WOULD_BLOCK } from "../combined/kernel/layout.ts"
-import { newMemory, storeLayout } from "../combined/kernel/memory.ts"
+import { kernelLayout, newMemory } from "../combined/kernel/memory.ts"
 import { SystemImage } from "../combined/system-image.ts"
 import { Task } from "../combined/task.ts"
 import { Change } from "../files/src/shared/witness.ts"
@@ -32,7 +32,7 @@ const PORT = 700
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
-const at = storeLayout(64)
+const at = kernelLayout({ pages: 64 })
 /** Every world starts on the same memory, emptied. */
 const memory = newMemory(at)
 const nothing = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })

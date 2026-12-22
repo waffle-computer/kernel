@@ -2,7 +2,6 @@
 import { readFile } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.ts"
-import type { Layout } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { CASES } from "../home/cases.ts"
 import { auditFiles } from "./audit.ts"
@@ -14,7 +13,7 @@ import { Files } from "./files.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import { type HostOptions, Spread } from "./host.ts"
 import { Kernel } from "./kernel/kernel.ts"
-import { newMemory, storeLayout } from "./kernel/memory.ts"
+import { type KernelLayout, kernelLayout, newMemory } from "./kernel/memory.ts"
 import { ADDED_GUESTS, GUESTS, PROGRAMS, WAFFLIFY } from "./places.ts"
 import { PROC_CASES } from "./proc-cases.ts"
 import { STARTER_CASES } from "./starter-cases.ts"
@@ -32,14 +31,16 @@ export async function boot(trace?: (line: string) => void, more: Partial<HostOpt
 export async function releasedPrograms(): Promise<ProgramRow[]> {
   return (JSON.parse(await readFile(`${PROGRAMS}/manifest.json`, "utf8")) as { programs: ProgramRow[] }).programs
 }
+/** A number from outside, for runs with other sizes. */
+const chosen = (name: string): number | undefined => (process.env[name] ? Number(process.env[name]) : undefined)
 /** A file system without a disk: it holds what fits into the shared memory. */
-async function openInMemory(memory: SharedArrayBuffer, at: Layout): Promise<void> {
+async function openInMemory(memory: SharedArrayBuffer, at: KernelLayout): Promise<void> {
   SharedStore.format(memory, at, false)
 }
 /** The same with these programs only. `fileOf` names the file of each. */
 export async function bootWith(rows: readonly ProgramRow[], fileOf: (id: string) => string, trace?: (line: string) => void, more: Partial<HostOptions> = {}, openStore = openInMemory): Promise<SuspendHost> {
   const image = new SystemImage(await loadImage(rows, async (id) => new Uint8Array(await readFile(fileOf(id)))))
-  const at = storeLayout(process.env.LAB_PAGES ? Number(process.env.LAB_PAGES) : undefined)
+  const at = kernelLayout({ pages: chosen("LAB_PAGES"), processes: chosen("LAB_PROCESSES") })
   const memory = newMemory(at)
   await openStore(memory, at)
   const files = new Files(memory, at, 1)

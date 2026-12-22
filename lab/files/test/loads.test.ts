@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { askLoad } from "../src/shared/disk-loop.ts"
-import { Head, LoadField, LoadState } from "../src/shared/layout.ts"
+import { Head, LoadField, LoadState, MAX_WORKERS } from "../src/shared/layout.ts"
 
 /** Answers what is asked, at the moment the asking Worker looks: there is no second Worker in this test. */
 function served(w: Int32Array, owner: number, ino: number): number {
@@ -19,7 +19,7 @@ function served(w: Int32Array, owner: number, ino: number): number {
 }
 
 test("a Worker that dies while it waits for pages leaves its number usable", () => {
-  const w = new Int32Array(new SharedArrayBuffer(Head.WORDS * 4))
+  const w = new Int32Array(new SharedArrayBuffer((Head.LOADS + MAX_WORKERS * LoadField.WORDS) * 4))
   for (let death = 1; death <= 40; death++) {
     // Died right after asking.
     const at = Head.LOADS + 7 * LoadField.WORDS

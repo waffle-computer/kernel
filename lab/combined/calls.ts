@@ -17,7 +17,7 @@ import { Device, deviceName, FileSystem, NO_NAME, openName, readDevice } from ".
 import type { Files } from "./files.ts"
 import { codeOf, valueOf } from "./kernel/child-status.ts"
 import { Disposition, type Kernel, MaskChange, WaitEvent, WaitFor } from "./kernel/kernel.ts"
-import { Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_PROCS, MAX_SIGNAL, P, Signal as Sig, T } from "./kernel/layout.ts"
+import { Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_SIGNAL, P, Signal as Sig, T } from "./kernel/layout.ts"
 import { ofShared } from "./kernel/clock.ts"
 import { modules } from "./modules.ts"
 import { host } from "./program.ts"
@@ -741,7 +741,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
   getLimit(p: Task, which: number): readonly [number, number] {
     const { kernel } = this
     if (which === RLIMIT_NOFILE) return [kernel.proc(p.home, P.FileLimit) || MAX_FDS, kernel.proc(p.home, P.FileLimitHard) || MAX_FDS]
-    if (which === RLIMIT_NPROC) return [MAX_PROCS, MAX_PROCS]
+    if (which === RLIMIT_NPROC) return [this.kernel.at.processes, this.kernel.at.processes]
     return p.limits.get(which) ?? UNLIMITED
   }
   setLimit(p: Task, which: number, soft: number, hard: number): number {

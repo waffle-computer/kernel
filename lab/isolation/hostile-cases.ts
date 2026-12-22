@@ -130,7 +130,7 @@ function times({ host: { files } }: Neighbourhood, ms: number): void {
   files.actFor(0, 0)
   for (const i of [0, 1]) {
     const handle = files.open(1, `/work/h${i}`, 1024, 0)
-    files.utimes(handle, ms, ms)
+    files.utimes(handle, BigInt(ms) * 1_000_000n, BigInt(ms) * 1_000_000n)
     files.close(handle)
   }
 }

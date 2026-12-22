@@ -410,7 +410,7 @@ export class SharedDisk {
   serveLoads(mayCommit = true): boolean {
     const { answered } = this
     try {
-      for (let at = Head.LOADS; at < Head.LOADS_END; at += LoadField.WORDS) {
+      for (let at = Head.LOADS; at < this.at.undo; at += LoadField.WORDS) {
         if (Atomics.load(this.w, at + LoadField.STATE) !== LoadState.ASKED) continue
         const errno = this.loadFor(at, mayCommit)
         if (errno !== -Errno.NOSPC || mayCommit) this.answerLoad(at, errno)

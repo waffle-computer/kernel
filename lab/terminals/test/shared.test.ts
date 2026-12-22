@@ -4,9 +4,9 @@ import { SharedStore } from "../../files/src/shared/shared-store.ts"
 import { Errno, newStat, OpenFlag, ROOT_INO } from "../../files/src/store.ts"
 import { Disposition, Kernel } from "../../combined/kernel/kernel.ts"
 import { F, P, PAGE_OWNER, Signal, WOULD_BLOCK } from "../../combined/kernel/layout.ts"
-import { newMemory, storeLayout } from "../../combined/kernel/memory.ts"
+import { kernelLayout, newMemory } from "../../combined/kernel/memory.ts"
 
-const at = storeLayout(64)
+const at = kernelLayout({ pages: 64 })
 const EPIPE = 64
 const USR1 = 10
 const TERM = 15

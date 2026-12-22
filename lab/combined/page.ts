@@ -1,6 +1,6 @@
 /** The page: makes the shared memory, starts Workers when they are wanted, and ends them. */
 import { lifeLock, watchSite } from "../files/src/shared/disk-watch.ts"
-import { Head, type Layout } from "../files/src/shared/layout.ts"
+import { Head } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { makeBell } from "../threads/lane/layout.ts"
 import { LANES, Runners } from "../threads/lane/runners.ts"
@@ -15,7 +15,7 @@ import { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
 import { type BellOf, Kernel } from "./kernel/kernel.ts"
 import { DISK_OWNER, G, HOME, NONE, PAGE_OWNER } from "./kernel/layout.ts"
-import { newMemory, storeLayout } from "./kernel/memory.ts"
+import { type KernelLayout, kernelLayout, newMemory, type Sizes } from "./kernel/memory.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import type { Compiled } from "./program.ts"
 import type { SlotCounts } from "./slots.ts"
@@ -24,7 +24,7 @@ import { SuspendableLocks } from "./suspendable-locks.ts"
 import { type ImageData, installImage, loadImage, type ProgramRow, SystemImage } from "./system-image.ts"
 import type { ToWorker } from "./worker.ts"
 
-export interface SystemOptions {
+export interface SystemOptions extends Sizes {
   /** The name of an OPFS volume. Without one, files are only in memory. */
   readonly volume?: string
   readonly checkpointAt?: number
@@ -43,7 +43,6 @@ export interface SystemOptions {
   readonly workers?: number
   readonly warm?: number
   readonly restMs?: number
-  readonly pages?: number
   readonly host?: Partial<HostOptions>
   /** Shared memories for programs with threads that are made before one asks. */
   readonly memories?: number
@@ -140,7 +139,7 @@ export class System {
 
   private constructor(
     readonly memory: SharedArrayBuffer,
-    readonly at: Layout,
+    readonly at: KernelLayout,
     readonly image: ImageData,
     readonly options: SystemOptions,
     private readonly pageLock: KeptLock,
@@ -164,7 +163,7 @@ export class System {
     const { programs } = (await (await fetch("/programs/manifest.json")).json()) as { programs: ProgramRow[] }
     const guests = (options.guests ?? []).map((id): ProgramRow => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
     const image = await loadImage(programs.concat(guests), (id) => bytesOf(options.guests?.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`))
-    const at = storeLayout(options.pages)
+    const at = kernelLayout(options)
     const memory = newMemory(at)
     const pageLock = new KeptLock(options.locks ?? navigator.locks, `lab-${Math.random()}`)
     let system: System | undefined
@@ -443,7 +442,7 @@ export class System {
 }
 
 /** Mounts the volume, or makes an empty file system in memory. Before that nobody may use the store. */
-async function openFiles(memory: SharedArrayBuffer, at: Layout, options: SystemOptions, pageLock: KeptLock, bell: BellOf | undefined): Promise<Worker | undefined> {
+async function openFiles(memory: SharedArrayBuffer, at: KernelLayout, options: SystemOptions, pageLock: KeptLock, bell: BellOf | undefined): Promise<Worker | undefined> {
   const { volume, checkpointAt, diskNapMs = DISK_NAP_MS } = options
   if (!volume) {
     SharedStore.format(memory, at, false)

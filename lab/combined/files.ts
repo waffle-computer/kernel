@@ -6,16 +6,15 @@ import { BLOCK } from "../abi/calls.ts"
 import { Whence } from "../abi/wire.ts"
 import { Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
 import { Change } from "../files/src/shared/witness.ts"
-import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LOAD_NAMES, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
+import { DentryField as D, HandleField as H, Head, InodeField as I, LOAD_NAMES, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
 import { Who } from "../files/src/shared/lookup.ts"
 import { cutToFit, isUnfinished, SharedStore, SIZE_MOST, stepPages } from "../files/src/shared/shared-store.ts"
 import { Condemned, type Handles } from "./kernel/kernel.ts"
-import { MAX_FILES, MAX_PROCS, USER } from "./kernel/layout.ts"
+import { MAX_FILES, USER } from "./kernel/layout.ts"
+import { FIRST_PROCESS_LOAD, type KernelLayout } from "./kernel/memory.ts"
 
 /** Write at the handle's position, and move it. */
 const AT_POSITION = -2
-/** Load requests of processes follow those of Workers. */
-const FIRST_PROCESS_LOAD = 128
 /** One write asks the disk for room this often. */
 const ROOM_TRIES = 6
 /** One read shows one state of the file. With more than this, its pages might not fit in the cache together. */
@@ -30,8 +29,9 @@ export class Files extends SharedStore implements Handles {
   /** Notes that this process waits for the disk Worker. */
   onWait: (slot: number) => void = () => {}
 
-  constructor(memory: SharedArrayBuffer, at: Layout, lockAs: number) {
+  constructor(memory: SharedArrayBuffer, at: KernelLayout, lockAs: number) {
     super(memory, at, rowless(lockAs - 1) + 1, lockAs)
+    this.roomTries = new Uint8Array(at.processes)
     this.loader = {
       load: (ino, first, count) => this.askPages(ino, first, count),
       names: (directory) => this.askPages(directory, LOAD_NAMES, 0),
@@ -94,7 +94,7 @@ export class Files extends SharedStore implements Handles {
     Atomics.add(this.w, Head.DISK_WAKE, 1)
     Atomics.notify(this.w, Head.DISK_WAKE)
   }
-  private readonly roomTries = new Uint8Array(MAX_PROCS)
+  private readonly roomTries: Uint8Array
   /** Changes that wait for the disk hold all pages. After a commit there is room again, or a reason why not. */
   private askRoom(): number {
     const { waiter } = this

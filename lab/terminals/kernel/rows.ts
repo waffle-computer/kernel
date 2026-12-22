@@ -1,5 +1,5 @@
 /** Where the tables of this folder are, in the words that the kernel leaves to modules. */
-import { LIST_WORDS, MAX_PROCS, MODULE_BASE, MODULE_WORDS } from "../../combined/kernel/layout.ts"
+import { LIST_WORDS, MODULE_BASE, MODULE_WORDS, MOST_PROCS } from "../../combined/kernel/layout.ts"
 
 export const MAX_EVENTS = 128
 export const MAX_TIMERS = 64
@@ -216,7 +216,7 @@ export const SOCKET_BASE = WATCH_BASE + MAX_WATCHES * Watch.WORDS
 export const LOCK_BASE = SOCKET_BASE + MAX_SOCKETS * Socket.WORDS
 /** Behind these are the lists. */
 export const LOCK_WAIT_BASE = LOCK_BASE + MAX_LOCKS * Lock.WORDS
-export const FIFO_BASE = LOCK_WAIT_BASE + MAX_PROCS * LockWait.WORDS + LOCK_LISTS * LIST_WORDS
+export const FIFO_BASE = LOCK_WAIT_BASE + MOST_PROCS * LockWait.WORDS + LOCK_LISTS * LIST_WORDS
 export const INOTIFY_BASE = FIFO_BASE + MAX_FIFOS * Fifo.WORDS
 export const WATCHING_BASE = INOTIFY_BASE + MAX_INOTIFY * Inotify.WORDS
 export const WATCH_LIST_BASE = WATCHING_BASE + Watching.WORDS

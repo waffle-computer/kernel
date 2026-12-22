@@ -1,7 +1,7 @@
 /** Sessions, process groups, and stopping and continuing them. Everything here runs with the kernel's lock held. */
 import { CONTINUED, stoppedBy } from "./child-status.ts"
 import type { Kernel } from "./kernel.ts"
-import { ChildNews, Errno, G, Job, MAX_PROCS, NONE, P, PROC_BASE, ProcState, Signal } from "./layout.ts"
+import { ChildNews, Errno, G, Job, NONE, P, PROC_BASE, ProcState, Signal } from "./layout.ts"
 
 const bitOf = (signal: number): number => 1 << signal
 export const STOPS = bitOf(Signal.STOP) | bitOf(Signal.TSTP) | bitOf(Signal.TTIN) | bitOf(Signal.TTOU)
@@ -60,7 +60,7 @@ export function release(kernel: Kernel, row: number): boolean {
 /** Whether no member's parent is in the same session but another group: then no shell there looks after the group. */
 export function isOrphaned(kernel: Kernel, group: number, session: number, without: number): boolean {
   const { words } = kernel
-  for (let slot = 0; slot < MAX_PROCS; slot++) {
+  for (let slot = 0, end = kernel.procHigh; slot < end; slot++) {
     const row = rowOf(slot)
     if (slot === without || !isAlive(kernel, row) || words[row + P.Group] !== group) continue
     const parent = words[row + P.Parent]!
@@ -70,7 +70,7 @@ export function isOrphaned(kernel: Kernel, group: number, session: number, witho
   return true
 }
 function hasStopped(kernel: Kernel, group: number): boolean {
-  for (let slot = 0; slot < MAX_PROCS; slot++) if (kernel.words[rowOf(slot) + P.Group] === group && kernel.words[rowOf(slot) + P.Stopped]) return true
+  for (let slot = 0, end = kernel.procHigh; slot < end; slot++) if (kernel.words[rowOf(slot) + P.Group] === group && kernel.words[rowOf(slot) + P.Stopped]) return true
   return false
 }
 /** `slot` ends. Groups that it looked after, or that it was the last link of, may hold stopped processes that nobody would continue. */
@@ -83,7 +83,7 @@ export function leaveGroups(kernel: Kernel, slot: number): void {
   const orphans = new Set<number>()
   const parent = words[row + P.Parent]!
   if (parent !== NONE && words[rowOf(parent) + P.Session] === session && words[rowOf(parent) + P.Group] !== own) orphans.add(own)
-  for (let child = 0; child < MAX_PROCS; child++) {
+  for (let child = 0, end = kernel.procHigh; child < end; child++) {
     const at = rowOf(child)
     if (isAlive(kernel, at) && words[at + P.Parent] === slot && words[at + P.Session] === session && words[at + P.Group] !== own) orphans.add(words[at + P.Group]!)
   }
@@ -97,7 +97,7 @@ function hangUp(kernel: Kernel, group: number, without: number): void {
 export function signalGroup(kernel: Kernel, group: number, signal: number, from = NONE, without = NONE): number {
   const { words } = kernel
   let errno: number = -Errno.SRCH
-  for (let slot = 0; slot < MAX_PROCS; slot++) {
+  for (let slot = 0, end = kernel.procHigh; slot < end; slot++) {
     const row = rowOf(slot)
     if (slot === without || !isProcess(kernel, slot) || words[row + P.Group] !== group) continue
     if (!kernel.maySignal(from, row, signal)) {
@@ -110,7 +110,7 @@ export function signalGroup(kernel: Kernel, group: number, signal: number, from 
   return errno
 }
 export function isGroupIn(kernel: Kernel, group: number, session: number): boolean {
-  for (let slot = 0; slot < MAX_PROCS; slot++) {
+  for (let slot = 0, end = kernel.procHigh; slot < end; slot++) {
     const row = rowOf(slot)
     if (isProcess(kernel, slot) && kernel.words[row + P.Group] === group && kernel.words[row + P.Session] === session) return true
   }
@@ -121,7 +121,7 @@ export function setsid(kernel: Kernel, slot: number): number {
   const { words } = kernel
   const row = rowOf(slot)
   const pid = words[row + P.Pid]!
-  for (let other = 0; other < MAX_PROCS; other++)
+  for (let other = 0, end = kernel.procHigh; other < end; other++)
     if (isProcess(kernel, other) && words[rowOf(other) + P.Group] === pid) return -Errno.PERM
   kernel.set(row + P.Session, pid)
   kernel.set(row + P.Group, pid)

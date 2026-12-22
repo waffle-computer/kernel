@@ -3,11 +3,12 @@
  * change, or after some changes of the same owner. Words that a Worker changes without the lock are left out.
  */
 import {
-  BLOCK_BASE, F, FILE_BASE, FileKind, I, MAX_BLOCKS, MAX_FDS, MAX_FILES, MAX_PIPES, MAX_PROCS, MAX_WORKERS, NONE, P, PAGE_OWNER, PIPE_BASE, PROC_BASE, ProcState, W, WORKER_BASE,
+  BLOCK_BASE, F, FILE_BASE, FileKind, I, MAX_FDS, MAX_FILES, MAX_WORKERS, MOST_PIPES, MOST_PROCS, NONE, P, PAGE_OWNER, PIPE_BASE, PROC_BASE, ProcState, W, WORKER_BASE,
   WorkerState,
 } from "../combined/kernel/layout.ts"
+import type { KernelLayout } from "../combined/kernel/memory.ts"
 
-const QUARANTINE_TAG = MAX_PROCS + 1 + MAX_PIPES
+const QUARANTINE_TAG = MOST_PROCS + 1 + MOST_PIPES
 const { Free, Ready, Running, Zombie } = ProcState
 /** From, to. Every other step is wrong, whoever makes it. */
 const STATE_STEPS: ReadonlySet<string> = new Set([
@@ -92,13 +93,13 @@ function workerSteps({ before, after, actor, say }: Step, worker: number): void 
 }
 
 /** What was wrong about this step. Each line begins with the rule's number in TABLES.md. */
-export function wrongSteps(before: Int32Array, after: Int32Array, actor: number): string[] {
+export function wrongSteps(sizes: KernelLayout, before: Int32Array, after: Int32Array, actor: number): string[] {
   const wrong: string[] = []
   const step: Step = { before, after, actor, say: (rule, text) => void wrong.push(`${rule}: ${text}`) }
-  for (let slot = 0; slot < MAX_PROCS; slot++) processSteps(step, slot)
+  for (let slot = 0; slot < sizes.processes; slot++) processSteps(step, slot)
   for (let file = 0; file < MAX_FILES; file++) fileSteps(step, file)
-  for (let pipe = 0; pipe < MAX_PIPES; pipe++) pipeSteps(step, pipe)
-  for (let block = 0; block < MAX_BLOCKS; block++) blockSteps(step, block)
+  for (let pipe = 0; pipe < sizes.pipes; pipe++) pipeSteps(step, pipe)
+  for (let block = 0; block < sizes.blocks; block++) blockSteps(step, block)
   for (let worker = 0; worker < MAX_WORKERS; worker++) workerSteps(step, worker)
   return wrong
 }

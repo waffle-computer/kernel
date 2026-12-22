@@ -12,9 +12,9 @@ import { Device } from "../devices.ts"
 import { Files } from "../files.ts"
 import { Kernel } from "../kernel/kernel.ts"
 import {
-  F, FILE_BASE, FileKind, G, I as Pipe, MAX_FILES, MAX_PIPES, MAX_PROCS, MAX_TERMINALS, P, PIPE_BASE, PROC_BASE, ProcState, RING_BASE, T, TERMINAL_BASE, WORD_BYTES, WORKER_BASE,
+  F, FILE_BASE, FileKind, G, I as Pipe, MAX_FILES, MAX_TERMINALS, P, PIPE_BASE, PROC_BASE, ProcState, T, TERMINAL_BASE, WORD_BYTES, WORKER_BASE,
 } from "../kernel/layout.ts"
-import { newMemory, storeLayout } from "../kernel/memory.ts"
+import { type KernelLayout, kernelLayout, newMemory } from "../kernel/memory.ts"
 import { SystemImage } from "../system-image.ts"
 import { Task } from "../task.ts"
 import { fiveCalls, type FiveCalls } from "./five.ts"
@@ -31,13 +31,15 @@ export const TOOL = new Uint8Array(5000).fill(7)
 const CHAIN = 45
 const GUEST_PAGES = 1
 const CACHE_PAGES = 256
+/** So that comparing all tables takes less time. */
+const FEW_PROCESSES = 64
 
 export interface World {
   readonly seat: Seat<Task>
   readonly guest: Guest
   readonly calls: CombinedCalls
   readonly words: Int32Array
-  readonly at: Layout
+  readonly at: KernelLayout
   readonly kernel: Kernel
   readonly files: SteppedFiles
   readonly tasks: Task[]
@@ -86,7 +88,7 @@ export class SteppedFiles extends Files {
   }
 }
 /** What a Worker has: its own objects on the shared tables, and a program that calls. `step` runs around every change. */
-export function newWorker(memory: SharedArrayBuffer, at: Layout, worker: number, tasks: Task[], step?: () => void): World {
+export function newWorker(memory: SharedArrayBuffer, at: KernelLayout, worker: number, tasks: Task[], step?: () => void): World {
   const kernel = new Kernel(memory, at, worker)
   const files = new SteppedFiles(memory, at, worker + 1)
   if (step) {
@@ -100,8 +102,8 @@ export function newWorker(memory: SharedArrayBuffer, at: Layout, worker: number,
   return { seat, guest, calls, at, words: kernel.words, kernel, files, tasks, five: fiveCalls(calls, seat, guest) }
 }
 /** `durable`: changes are noted for a disk Worker, though there is none. */
-export function makeWorld(durable = false, pages = CACHE_PAGES): World {
-  const at = storeLayout(pages)
+export function makeWorld(durable = false, pages = CACHE_PAGES, processes = FEW_PROCESSES): World {
+  const at = kernelLayout({ pages, processes })
   const memory = newMemory(at)
   SharedStore.format(memory, at, durable)
   const tasks: Task[] = []
@@ -169,9 +171,9 @@ const MOST = 12
 const AFTER_TERMINALS = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
 const upTo = (count: number): number[] => Array.from({ length: count }, (_, i) => i)
 /** All tables, without the data blocks of the kernel. */
-export interface Tables { readonly at: Layout; readonly kernel: Int32Array; readonly store: Int32Array }
+export interface Tables { readonly at: KernelLayout; readonly kernel: Int32Array; readonly store: Int32Array }
 export function tablesOf({ words, at }: World): Tables {
-  return { at, kernel: words.subarray(0, RING_BASE / WORD_BYTES), store: words.subarray(at.base, at.base + at.page + at.pages * PAGE_WORDS) }
+  return { at, kernel: words.subarray(0, at.ringBytes / WORD_BYTES), store: words.subarray(at.base, at.base + at.page + at.pages * PAGE_WORDS) }
 }
 export function copyOf({ at, kernel, store }: Tables): Tables {
   return { at, kernel: kernel.slice(), store: store.slice() }
@@ -230,13 +232,13 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
   const tables: readonly Table[] = [
     { name: "globals", of: "kernel", from: 0, rows: 1, words: G.WORDS, idle: [G.FileHint, G.PipeHint], isFree: () => true },
     // The words of descriptors are 0 in a row that nobody has.
-    { name: "process", of: "kernel", from: PROC_BASE, rows: MAX_PROCS, words: P.WORDS, idle: upTo(P.Fds), isFree: (table, row) => table[row + P.State] === ProcState.Free },
+    { name: "process", of: "kernel", from: PROC_BASE, rows: at.processes, words: P.WORDS, idle: upTo(P.Fds), isFree: (table, row) => table[row + P.State] === ProcState.Free },
     { name: "file", of: "kernel", from: FILE_BASE, rows: MAX_FILES, words: F.WORDS, idle: [F.Refs, F.Flags, F.Object, F.Aux], isFree: (table, row) => table[row + F.Kind] === FileKind.Free },
-    { name: "pipe", of: "kernel", from: PIPE_BASE, rows: MAX_PIPES, words: Pipe.WORDS, idle: upTo(Pipe.WORDS), isFree: (table, row) => table[row + Pipe.State] === 0 },
+    { name: "pipe", of: "kernel", from: PIPE_BASE, rows: at.pipes, words: Pipe.WORDS, idle: upTo(Pipe.WORDS), isFree: (table, row) => table[row + Pipe.State] === 0 },
     { name: "workers and blocks", of: "kernel", from: WORKER_BASE, rows: 1, words: TERMINAL_BASE - WORKER_BASE },
     { name: "terminal", of: "kernel", from: TERMINAL_BASE, rows: MAX_TERMINALS, words: T.WORDS, idle: upTo(T.WORDS), isFree: (table, row) => table[row + T.State] === 0 },
-    { name: "rest of the kernel", of: "kernel", from: AFTER_TERMINALS, rows: 1, words: RING_BASE / WORD_BYTES - AFTER_TERMINALS },
-    { name: "store head", of: "store", from: 0, rows: 1, words: Head.WORDS, idle: [Head.CHANGES, Head.DISK_WAKE, Head.LATEST, Head.LATEST + 1], isFree: () => true },
+    { name: "memories and modules", of: "kernel", from: AFTER_TERMINALS, rows: 1, words: PROC_BASE - AFTER_TERMINALS },
+    { name: "store head", of: "store", from: 0, rows: 1, words: at.undo, idle: [Head.CHANGES, Head.DISK_WAKE, Head.LATEST, Head.LATEST + 1], isFree: () => true },
     { name: "bucket", of: "store", from: at.buckets, rows: at.bucketMask + 1, words: 1 },
     { name: "inode", of: "store", from: at.inode, rows: at.inodes, words: I.WORDS, idle: IDLE_INODE, isFree: (table, row) => table[row + I.MODE] === 0 },
     { name: "dentry", of: "store", from: at.dentry, rows: at.dentries, words: D.WORDS, idle: IDLE_NAME, isFree: (table, row) => (table === a.store ? freeA : freeB).has(row) },

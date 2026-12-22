@@ -66,17 +66,16 @@ export enum Head {
   WATCHED = 62,
   /** One word per Worker number: 1 once that Worker may change nothing more. */
   RETIRED = 64,
-  /** One request per Worker number for pages that are only on disk. A Worker waits for its answer, so one is enough. */
-  LOADS = 320, LOADS_END = 2368,
-  /** Directories whose names have come from disk, and have left memory. */
-  NAMES_IN = 2371, NAMES_OUT = 2372,
   /** What a `DiskHold` asks for, and the `FileState` that came of it. */
-  DISK_HOLD = 2368, FILE_STATE = 2369,
+  DISK_HOLD = 320, FILE_STATE = 321,
   /** Counts how often the disk Worker was told to make sure that its file is still the site's. */
-  FILE_DOUBTS = 2370,
+  FILE_DOUBTS = 322,
+  /** Directories whose names have come from disk, and have left memory. */
+  NAMES_IN = 323, NAMES_OUT = 324,
   /** The time of the last change, two words. The next one is later, even when the clock was put back. Under the lock. */
-  LATEST = 2374,
-  WORDS = 2384,
+  LATEST = 326,
+  /** Last, because `Sizes.loads` says how many there are: one request for pages or names that are only on disk for each who can wait for them. */
+  LOADS = 336,
 }
 
 export enum LoadField { STATE = 0, INODE = 1, FIRST = 2, COUNT = 3, ERRNO = 4, WORDS = 8 }
@@ -224,7 +223,7 @@ export enum PageState {
 /** The lock word: the holder's number, and this bit when somebody may be asleep on it. */
 export const LOCK_WAITERS = 1 << 30
 export const LOCK_OWNER = LOCK_WAITERS - 1
-export const MAX_WORKERS = Head.LOADS - Head.RETIRED
+export const MAX_WORKERS = Head.DISK_HOLD - Head.RETIRED
 export const END = -1
 export const NO_CUT = 0x7fffffff
 /** Pairs of address in the whole memory and old value. An operation changes fewer words than this. */
@@ -248,10 +247,13 @@ export interface Sizes {
   readonly dentries: number
   readonly handles: number
   readonly pages: number
+  /** How many can ask the disk for something at the same time. One for each Worker number is enough where a Worker waits for its answer. */
+  readonly loads?: number
 }
 export interface Layout extends Sizes {
   /** Where the store begins in the shared memory. All other offsets count from here. */
   readonly base: number
+  /** The log, right behind the last of `Head.LOADS`. */
   readonly undo: number
   readonly buckets: number
   readonly bucketMask: number
@@ -275,7 +277,7 @@ export const stayBit = (row: number): number => 1 << (row & (BITS - 1))
 export const isStaying = (w: Int32Array, at: Layout, row: number): boolean => (w[stayWord(at, row)]! & stayBit(row)) !== 0
 export function layoutOf(sizes: Sizes, base = 0): Layout {
   const buckets = 2 ** Math.ceil(Math.log2(sizes.dentries))
-  const undo = Head.WORDS
+  const undo = Head.LOADS + (sizes.loads ?? MAX_WORKERS) * LoadField.WORDS
   const hash = undo + UNDO_PAIRS * 2
   const inode = hash + buckets
   const dentry = inode + sizes.inodes * InodeField.WORDS
