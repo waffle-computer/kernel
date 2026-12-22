@@ -2,7 +2,7 @@
 // throws or disposes in the middle of a connect, an accept or a close.
 import { expect, test } from "bun:test"
 import { runInNewContext } from "node:vm"
-import { EADDRINUSE, EALREADY, EBADF, EINVAL } from "../core/control/errno.js"
+import { EADDRINUSE, EALREADY, EBADF, EINVAL, EPIPE } from "../core/control/errno.js"
 import { socketPollState } from "../core/wasi/poll-state.js"
 import { DatagramDelivery } from "../browser/net/datagram-port.js"
 import {
@@ -15,7 +15,7 @@ import {
 } from "../browser/net/endpoints.js"
 import { NetHelper, type NetHelperHooks } from "../browser/net/helper.js"
 import type { LoopbackSocket, SocketSink } from "../browser/net/loopback-socket.js"
-import { NetNamespace, TCP_INVALID, TCP_PIPE } from "../browser/net/namespace.js"
+import { NetNamespace, TCP_INVALID, TCP_PIPE, TCP_RESET } from "../browser/net/namespace.js"
 import {
   BacklogOutcome,
   IpFamily,
@@ -738,6 +738,183 @@ test.each(farewells)(
         expect(events).toEqual(Array.from(expected))
         expect(thrown.map((error) => (error as Error).message)).toEqual(throws ? events : [])
         connected.socket.close()
+      }
+    }),
+)
+
+const rawConnects = [
+  [
+    "TCP",
+    (namespace: NetNamespace, sink?: SocketSink) => {
+      const connected = namespace.connect(PORT, sink)
+      return typeof connected === "number" ? connected : connected.socket
+    },
+    (from: LoopbackSocket, bytes: Uint8Array) => from.writeTcp(bytes),
+  ],
+  [
+    "abstract",
+    (namespace: NetNamespace, sink?: SocketSink) => namespace.connectAbstract(NAME, sink),
+    (from: LoopbackSocket, bytes: Uint8Array) => from.write(bytes),
+  ],
+  [
+    "pathname",
+    (namespace: NetNamespace, sink?: SocketSink) => namespace.connectPath(KEY, sink),
+    (from: LoopbackSocket, bytes: Uint8Array) => from.write(bytes),
+  ],
+] as const
+
+/** Records what a reader is told, and runs `got` as each event arrives. */
+function recorder(got: (event: string) => void = () => {}) {
+  const events: string[] = []
+  const tell = (event: string) => {
+    events.push(event)
+    got(event)
+  }
+  const sink: SocketSink = {
+    data: (bytes) => tell(bytes.length > 8 ? `${bytes.length} bytes` : bytes.join()),
+    end: () => tell("end"),
+    peerClosed: (reset) => tell(reset ? "reset" : "closed"),
+  }
+  return { events, sink }
+}
+
+/** Three writes that a reader attached later gets as three chunks. */
+function writeThree(server: LoopbackSocket): void {
+  server.write(new Uint8Array([1]))
+  server.write(new Uint8Array([2]))
+  server.write(new Uint8Array(1 << 16))
+}
+
+test("a reply to early bytes draws its reset after the bytes behind them and the end", () =>
+  scope(async (own) => {
+    const namespace = await NetNamespace.create()
+    own(() => namespace.dispose())
+    const table = new KernelSocketTable(namespace)
+    own(() => table.dispose())
+    listenRaw(namespace, (server) => {
+      server.write(new Uint8Array([1]))
+      server.write(new Uint8Array([2]))
+      server.close()
+    })
+    const client = socket(table, NetDomain.INET4)
+    const seen: unknown[] = []
+    client.onStateChange(() => {
+      const bytes = client.consumeBytes(8)
+      if (bytes.length > 0) seen.push(bytes.join())
+      const error = client.takeSoError()
+      if (error !== 0) seen.push(client.readiness().rdhup, error)
+      if (bytes[0] === 1) seen.push(client.writeBytes(new Uint8Array([9])))
+    })
+    expect(table.connectTcp(client, TCP_ADDRESS)).toEqual({ kind: SocketState.Connected })
+    expect(seen).toEqual(["1", { kind: SocketCallResult.Sent, count: 1 }, "2", true, EPIPE])
+    const late = client.writeBytes(new Uint8Array([9]))
+    expect(late).toEqual({ kind: SocketCallResult.Error, errno: EPIPE })
+  }))
+
+test("a write to a socket that reset is refused only once its reader has heard of the reset", () =>
+  scope(async (own) => {
+    const namespace = await NetNamespace.create()
+    own(() => namespace.dispose())
+    listenRaw(namespace, (server) => {
+      writeThree(server)
+      server.close(true)
+    })
+    const connected = namespace.connect(PORT, undefined)
+    if (typeof connected === "number") throw new Error(`connect: ${connected}`)
+    const { socket: client } = connected
+    const writes: number[] = []
+    const reader = recorder(() => writes.push(client.writeTcp(new Uint8Array([9]))))
+    client.receive(reader.sink)
+    expect(reader.events).toEqual(["1", "2", "65536 bytes", "reset"])
+    expect(writes).toEqual([1, 1, 1, TCP_RESET])
+  }))
+
+test.each(rawConnects)(
+  "a %s reader hears of a close made while it reads after every byte, also when it throws",
+  (_name, connect) =>
+    scope(async (own) => {
+      const namespace = await NetNamespace.create()
+      own(() => namespace.dispose())
+      let server: LoopbackSocket
+      listenRaw(namespace, (end) => {
+        server = end
+        writeThree(end)
+      })
+      for (const reset of [false, true]) {
+        const reader = recorder((event) => {
+          if (event === "1") server.close(reset)
+          if (event === "2") throw new Error("reader")
+        })
+        expect(() => connect(namespace, reader.sink)).toThrow("reader")
+        const ending = reset ? ["reset"] : ["end", "closed"]
+        expect(reader.events).toEqual(["1", "2", "65536 bytes"].concat(ending))
+      }
+    }),
+)
+
+test.each(rawConnects)(
+  "a %s reader that closes its own socket while it reads hears no more",
+  (_name, connect) =>
+    scope(async (own) => {
+      const namespace = await NetNamespace.create()
+      own(() => namespace.dispose())
+      const far = recorder()
+      listenRaw(namespace, (server) => {
+        server.receive(far.sink)
+        writeThree(server)
+      })
+      const client = connect(namespace)
+      if (typeof client === "number") throw new Error(`connect: ${client}`)
+      const reader = recorder(() => client.close())
+      client.receive(reader.sink)
+      expect(reader.events).toEqual(["1"])
+      // It closed with bytes that it was never given.
+      expect(far.events).toEqual(["reset"])
+    }),
+)
+
+test.each(rawConnects)(
+  "%s readers that answer from inside their callbacks get every byte in order, one call at a time",
+  (_name, connect, write) =>
+    scope(async (own) => {
+      const namespace = await NetNamespace.create()
+      own(() => namespace.dispose())
+      let server: LoopbackSocket
+      listenRaw(namespace, (end) => {
+        server = end
+      })
+      for (const serverStarts of [false, true]) {
+        const client = connect(namespace)
+        if (typeof client === "number") throw new Error(`connect: ${client}`)
+        const ends = [client, server!]
+        const sent: number[][] = [[], []]
+        const heard: number[][] = [[], []]
+        const running = [false, false]
+        const send = (from: number, byte: number) => {
+          sent[from]!.push(byte)
+          expect(write(ends[from]!, new Uint8Array([byte]))).toBe(1)
+        }
+        ends.forEach((end, at) =>
+          end.receive({
+            ...silent,
+            data: (bytes) => {
+              expect(running[at]).toBe(false)
+              running[at] = true
+              heard[at]!.push(...bytes)
+              // Two answers to each byte below 16, so the bytes are 1 to 31.
+              const asked = bytes.filter((byte) => byte < 16)
+              for (const byte of asked) send(at, 2 * byte)
+              for (const byte of asked) send(at, 2 * byte + 1)
+              running[at] = false
+            },
+          }),
+        )
+        send(serverStarts ? 1 : 0, 1)
+        expect(heard).toEqual(sent.toReversed())
+        expect(heard.flat().toSorted((x, y) => x - y)).toEqual(
+          Array.from({ length: 31 }, (_, at) => at + 1),
+        )
+        client.close()
       }
     }),
 )
