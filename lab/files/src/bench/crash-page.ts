@@ -6,8 +6,8 @@ import { OpenFlag, ROOT_INO } from "../store.ts"
 import { FILES } from "./crash-worker.ts"
 
 const AT = layoutOf({ inodes: 256, dentries: 512, handles: 32, pages: 2048 })
-/** Small, so that new logs are started all the time. */
-const CHECKPOINT = 1 << 16
+/** About two commits. So a new log is being made most of the time, and many kills hit one. */
+const CHECKPOINT = 1 << 11
 
 const ANSWER_MS = 20_000
 const started = (worker: Worker, message: unknown, key: string): Promise<number> =>
