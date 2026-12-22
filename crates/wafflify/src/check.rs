@@ -150,3 +150,48 @@ mod admitted {
         Ok(operators.finish()?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{admitted, every};
+    use crate::generated;
+    use crate::interrupt::FEATURES;
+    use alloc::vec::Vec;
+    use wasmparser::WasmFeatures;
+
+    #[test]
+    fn the_admitted_proposals_are_the_feature_set() {
+        macro_rules! proposals {
+            ($(@$proposal:ident $op:ident $({ $($arg:ident: $argty:ty),* })? => $visit:ident ($($ann:tt)*))*) => {
+                [$((stringify!($proposal), if_admitted!($proposal, true, false))),*]
+            };
+        }
+        for (proposal, admitted) in wasmparser::for_each_operator!(proposals) {
+            let feature = WasmFeatures::from_name(&proposal.to_uppercase());
+            let expected = feature.map_or(proposal == "mvp", |feature| FEATURES.contains(feature));
+            assert_eq!(admitted, expected, "{proposal}");
+        }
+    }
+
+    /// Whole modules and modules with one changed byte are valid under both checks or neither.
+    /// Only operators of other proposals change the message, never where the check stops.
+    #[test]
+    fn both_checks_agree() {
+        let (modules, mut random) = generated::modules(400);
+        let mut outcomes = [0usize; 2];
+        for module in &modules {
+            for changed in [false, true, true, true] {
+                let mut bytes: Vec<u8> = module.clone();
+                if changed {
+                    let at = random.next() % bytes.len();
+                    bytes[at] = random.next() as u8;
+                }
+                let want = every::module(&bytes, FEATURES).map_err(|error| error.offset);
+                let got = admitted::module(&bytes, FEATURES).map_err(|error| error.offset);
+                assert_eq!(got, want);
+                outcomes[usize::from(want.is_ok())] += 1;
+            }
+        }
+        assert!(outcomes.iter().all(|&count| count > 100), "{outcomes:?}");
+    }
+}

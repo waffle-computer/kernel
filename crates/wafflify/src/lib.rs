@@ -28,6 +28,8 @@ mod check;
 pub mod closure;
 mod emit;
 pub mod functions;
+#[cfg(test)]
+mod generated;
 pub mod hints;
 pub mod interrupt;
 mod ir;

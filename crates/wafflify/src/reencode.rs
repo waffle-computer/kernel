@@ -104,3 +104,40 @@ impl Remap {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Remap;
+    use crate::generated;
+    use alloc::vec::Vec;
+    use wasm_encoder::Encode;
+    use wasm_encoder::reencode::Reencode;
+    use wasmparser::{Parser, Payload};
+
+    #[test]
+    fn encodes_what_the_library_encodes() {
+        let mut remap = Remap {
+            suspend: 2,
+            leaf: 900,
+        };
+        let mut operators = 0;
+        for module in &generated::modules(400).0 {
+            for payload in Parser::new(0).parse_all(module) {
+                let Payload::CodeSectionEntry(body) = payload.expect("valid module") else {
+                    continue;
+                };
+                for operator in body.get_operators_reader().expect("operators") {
+                    let operator = operator.expect("operator");
+                    let (mut got, mut want) = (Vec::new(), Vec::new());
+                    let ours = remap.operator(&operator).expect("an encoding");
+                    ours.encode(&mut got);
+                    let library = remap.instruction(operator).expect("an encoding");
+                    library.encode(&mut want);
+                    assert_eq!(got, want, "{library:?}");
+                    operators += 1;
+                }
+            }
+        }
+        assert!(operators > 10_000, "{operators}");
+    }
+}
