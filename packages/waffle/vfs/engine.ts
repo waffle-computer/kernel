@@ -140,7 +140,12 @@ import {
 } from "./shared/zoneinfo-fallback.js"
 import { ZONEINFOFS_MOUNT_FLAGS } from "./shared/zoneinfofs.js"
 import { VfsWatchManager } from "./watch.js"
-import { retainWalkedInode, retryVanishedInode, useWalkedInode } from "./walk-retry.js"
+import {
+  restartWalkOnce,
+  retainWalkedInode,
+  retryVanishedInode,
+  useWalkedInode,
+} from "./walk-retry.js"
 import { NodeKinds } from "../core/node-kinds.js"
 import { OpenAccess } from "../core/open-access.js"
 import { openPathOnly, openTarget } from "./engine-wasi-ops.js"
@@ -450,7 +455,9 @@ export class VfsEngine {
   private detachMount(id: MountId, options?: UnmountOptions): Promise<MountNode | undefined> {
     return this.runSerializedMutation(async () => {
       const node = this.mounts.get(id)
-      if (!node) throw new VfsErrnoError(Errno.ENOENT, "Unknown mount id")
+      if (!node || isServedZoneinfoMount(node)) {
+        throw new VfsErrnoError(Errno.ENOENT, "Unknown mount id")
+      }
       const commit = fenceUnmount(node, options)
       if (commit) await commit
       if (node.refCount > 0 && !options?.detach) {
@@ -1427,11 +1434,12 @@ export class VfsEngine {
     policy: ResolvePolicy,
     parsed?: ParsedBytePath,
   ): Promise<UnifiedResolveResult> {
+    const recheckAncestor = restartWalkOnce()
     return retryVanishedInode(() =>
       resolveUnifiedOnceOp(
         {
           virtualLocaltimeBridge: this.virtualLocaltimeBridge(),
-          zoneinfoBridge: this.zoneinfoBridge(),
+          zoneinfoBridge: this.zoneinfoBridge(recheckAncestor),
           emitMutationAndInvalidate: (ev) => this.emitMutationAndInvalidate(ev),
         },
         rawPath,
@@ -1463,19 +1471,29 @@ export class VfsEngine {
       rootMount: this.rootMount,
       view: this.virtualLocaltime,
       resolveExisting: (rawPath, policy) => this.resolveExisting(rawPath, policy),
-      unconfinedRootPolicy: (root, followFinal) =>
-        this.unconfinedPolicy(root, ROOT_CALLER, followFinal),
+      resolvePhysical: (rawPath) => this.resolvePhysical(rawPath),
     }
   }
 
-  private zoneinfoBridge(): ZoneinfoFallbackBridge {
+  private zoneinfoBridge(recheckAncestor: () => void): ZoneinfoFallbackBridge {
     return {
       rootMount: this.rootMount,
       servedZoneinfo: () => this.servedZoneinfo(),
-      resolveExisting: (rawPath, policy) => this.resolveExisting(rawPath, policy),
-      unconfinedRootPolicy: (root, followFinal) =>
-        this.unconfinedPolicy(root, ROOT_CALLER, followFinal),
+      resolvePhysical: (rawPath, caller) => this.resolvePhysical(rawPath, caller),
+      recheckAncestor,
     }
+  }
+
+  /**
+   * The walk a virtual lookup starts from inside another walk. Each walk counts its own symlinks,
+   * so a nested one that could start the other lookup would never end: both are always off here.
+   */
+  private resolvePhysical(rawPath: Uint8Array, caller = ROOT_CALLER): Promise<ExistingTarget> {
+    return this.resolveExisting(rawPath, {
+      ...this.unconfinedPolicy(this.requireRootMount(), caller, true),
+      attachedOnly: true,
+      disableVirtualLocaltime: true,
+    })
   }
 
   /** Created by the first walk that needs it and released with every other zoneinfofs mount. */

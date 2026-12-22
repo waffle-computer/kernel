@@ -197,10 +197,11 @@ async function resolvePhysicalReserved(
   path: string,
 ): Promise<DirId | undefined> {
   try {
-    const resolved = await host.resolve(
-      encodePathBytes(path),
-      host.policyFor(caller, true, undefined, true),
-    )
+    const resolved = await host.resolve(encodePathBytes(path), {
+      ...host.policyFor(caller, true, undefined, true),
+      attachedOnly: true,
+      disableVirtualLocaltime: true,
+    })
     if (resolved.kind !== "existing" || resolved.inode.kind !== NodeKinds.DIRECTORY)
       return undefined
     return { mount: resolved.mount, ino: resolved.inode.ino }

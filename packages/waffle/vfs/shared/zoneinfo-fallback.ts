@@ -9,7 +9,7 @@ import {
   type ResolvePolicy,
 } from "../engine-helpers.js"
 import { isVfsErrnoError } from "../errno.js"
-import { DriverKind, type FilesystemDriver, type InodeId } from "../types.js"
+import { DriverKind, type CallerContext, type FilesystemDriver, type InodeId } from "../types.js"
 import { ZONEINFOFS_MOUNT_FLAGS } from "./zoneinfofs.js"
 
 const ZONEINFO_COMPONENTS: readonly Uint8Array[] = ["usr", "share", "zoneinfo"].map((name) =>
@@ -23,8 +23,13 @@ export interface ZoneinfoFallbackBridge {
   readonly rootMount: MountNode | undefined
   /** The engine's own zone data, attached to no directory. Undefined if it serves none. */
   servedZoneinfo(): MountNode | undefined
-  resolveExisting(rawPath: Uint8Array, policy: ResolvePolicy): Promise<ExistingTarget>
-  unconfinedRootPolicy(root: MountNode, followFinal: boolean): ResolvePolicy
+  /** Resolves an absolute path without either virtual lookup, so it is safe inside a walk. */
+  resolvePhysical(rawPath: Uint8Array, caller?: CallerContext): Promise<ExistingTarget>
+  /**
+   * The walk reached a directory that is not the canonical one. A link repointed since then looks
+   * the same, so the first report restarts the walk by throwing, and a later one returns.
+   */
+  recheckAncestor(): void
 }
 
 /**
@@ -80,10 +85,8 @@ async function isZoneinfoAncestor(
 ): Promise<boolean> {
   if (depth === 0) return mount.id === root.id && ino === root.rootInode
   try {
-    const ancestor = await bridge.resolveExisting(
-      joinPathComponents(ZONEINFO_COMPONENTS.slice(0, depth), true),
-      { ...bridge.unconfinedRootPolicy(root, true), attachedOnly: true },
-    )
+    const path = joinPathComponents(ZONEINFO_COMPONENTS.slice(0, depth), true)
+    const ancestor = await bridge.resolvePhysical(path)
     return ancestor.mount.id === mount.id && ancestor.inode.ino === ino
   } catch (err) {
     if (isVfsErrnoError(err)) return false
@@ -109,7 +112,10 @@ export async function serveMissingZoneinfo(
   const match = matchZoneinfoPath(component, queue)
   const root = bridge.rootMount
   if (!match || !root) return undefined
-  if (!(await isZoneinfoAncestor(bridge, root, match.depth, mount, dir))) return undefined
+  if (!(await isZoneinfoAncestor(bridge, root, match.depth, mount, dir))) {
+    if (match.depth > 0) bridge.recheckAncestor()
+    return undefined
+  }
   const served = bridge.servedZoneinfo()
   if (!served) return undefined
   queue.splice(0, match.consumed)
@@ -136,10 +142,6 @@ export async function servedZoneinfoParent(
 ): Promise<ExistingTarget | undefined> {
   if (dir !== mount.rootInode || !isServedZoneinfoMount(mount)) return undefined
   if (policy.confineToMount || policy.rejectDotDotEscape || !bridge.rootMount) return undefined
-  const parent = await bridge.resolveExisting(ZONEINFO_PARENT_PATH, {
-    ...bridge.unconfinedRootPolicy(bridge.rootMount, true),
-    caller: policy.caller,
-    attachedOnly: true,
-  })
+  const parent = await bridge.resolvePhysical(ZONEINFO_PARENT_PATH, policy.caller)
   return parent.inode.kind === NodeKinds.DIRECTORY ? parent : undefined
 }

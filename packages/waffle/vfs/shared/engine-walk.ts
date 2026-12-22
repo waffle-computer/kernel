@@ -56,7 +56,8 @@ export interface VirtualLocaltimeEngineBridge {
   readonly rootMount: MountNode | undefined
   readonly view: VirtualLocaltimeView
   resolveExisting(rawPath: Uint8Array, policy: ResolvePolicy): Promise<ExistingTarget>
-  unconfinedRootPolicy(root: MountNode, followFinal: boolean): ResolvePolicy
+  /** Resolves an absolute path without either virtual lookup, so it is safe inside a walk. */
+  resolvePhysical(rawPath: Uint8Array): Promise<ExistingTarget>
 }
 
 /** True iff `(mount, ino)` is the active root's live physical `/etc` directory. */
@@ -81,10 +82,7 @@ export async function isPhysicalEtcDirectory(
   }
   if (etcEntry.inode.kind !== NodeKinds.SYMLINK) return false
   try {
-    const resolved = await bridge.resolveExisting(encodeBytePath(VIRTUAL_ETC_PATH), {
-      ...bridge.unconfinedRootPolicy(root, true),
-      disableVirtualLocaltime: true,
-    })
+    const resolved = await bridge.resolvePhysical(encodeBytePath(VIRTUAL_ETC_PATH))
     return (
       resolved.inode.kind === NodeKinds.DIRECTORY &&
       resolved.mount.id === mount.id &&

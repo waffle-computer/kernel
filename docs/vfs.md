@@ -40,7 +40,8 @@ Time zone data needs no mount. When the filesystem has no `/usr/share/zoneinfo`,
 path serves read-only zone files, and `/etc/localtime` links to the runtime's zone unless
 the file exists. Neither writes to the root volume or appears in a directory listing. A
 real `/usr/share/zoneinfo` replaces the served one as a whole, and `/usr` can be a
-directory, a symlink or missing.
+directory, a symlink or missing. A watch keeps the directory it was opened on, so one on the
+served files reports nothing, even after a real directory replaces them: open a new watch then.
 
 See the [process and device file reference](reference/procfs-devfs.md) for
 `/proc/self`, task statistics, byte devices and terminal paths.
