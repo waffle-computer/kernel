@@ -206,6 +206,11 @@ export class ThreadWorkerPool {
     return this.#spare.discard()
   }
 
+  /** Tries again to stop a spare that could not be stopped. */
+  retrySpareStop(): void {
+    this.#spare.retryFailed()
+  }
+
   hasStoppingSpare(): boolean {
     return this.#spare.hasPendingStop || this.#spare.hasRetryableStop
   }

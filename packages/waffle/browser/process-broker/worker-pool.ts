@@ -165,8 +165,13 @@ export class ReadyWorkerPool {
     return this.threads?.evictAll()
   }
 
-  /** Stops the next idle Worker in the order of `reclaimWorkerSlot`, and does not wait for it. */
+  /**
+   * Stops the next idle Worker in the order of `reclaimWorkerSlot`, and does not wait for it. A
+   * spare that could not be stopped before is tried again, because it still has its slot.
+   */
   stopOneIdle(): void {
+    this.mainSpare.retryFailed()
+    this.threads?.retrySpareStop()
     if (this.mainSpare.discard() || this.threads?.discard()) return
     this.threads?.evict()
   }

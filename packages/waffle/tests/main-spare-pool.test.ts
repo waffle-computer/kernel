@@ -550,6 +550,41 @@ test("a request for a Worker slot stops the main spare, then the thread spare, a
   }
 })
 
+test("a request for a Worker slot tries again to stop spares that could not be stopped", async () => {
+  const { locks, created, pool, installWorkers } = createPoolFixture()
+  const threads = new ThreadWorkerPool(() => {}, { running: 0, workerLeaving() {} })
+  const leaveThreads = threads.join(() => true)
+  pool.threads = threads
+  let refuses = true
+  const restore = installWorkers(
+    (id) =>
+      new ControlledSpareWorker({
+        locks,
+        clientId: id,
+        onTerminate: () => {
+          if (refuses) throw new Error("terminate refused")
+        },
+      }),
+  )
+  try {
+    pool.fillMain(builtinPreview1())
+    threads.fill("https://example.test/thread.js", {} as SharedGuestImages)
+    await flushMicrotasks()
+    pool.stopOneIdle()
+    pool.stopOneIdle()
+    await flushMicrotasks()
+    expect(created.map((worker) => worker.terminated)).toEqual([false, false])
+    refuses = false
+    pool.stopOneIdle()
+    expect(created.map((worker) => worker.terminated)).toEqual([true, true])
+  } finally {
+    for (const worker of created) worker.completePhysicalExit()
+    void leaveThreads()
+    pool.dispose()
+    restore()
+  }
+})
+
 test("last-slot QuotaExceededError evicts main spare before thread spare, awaits macrotask release, and respects liveness", async () => {
   const { locks, created, pool, installWorkers } = createPoolFixture()
   const threadOwner = {} as SharedGuestImages
