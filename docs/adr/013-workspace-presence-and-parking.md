@@ -131,7 +131,9 @@ separate election lock. Pages talk on the `BroadcastChannel` `waffle-presence:<i
   aborted start, and nothing is queued that could hand leadership back and forth. Before it follows,
   the page asks whether the liveness lock is held right now, with a shared `ifAvailable` request: a
   leader that says `here` holds it, so a free lock means the speaker's locks are not this page's, and
-  that page is not followed.
+  that page is not followed. Leaders go on talking during that request, as when a runtime becomes
+  ready or another page takes over. Only the last `here` the page heard decides whom it follows and
+  whether that leader is ready, in whatever order the requests are answered.
 - A follower requests the liveness lock in shared mode. The grant means the leader page closed,
   crashed or was suspended. The follower releases it at once and joins again, and the first
   visible page that finds no leader starts and boots from disk. The old leader's processes are
