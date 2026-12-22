@@ -24,7 +24,7 @@ export interface Lab {
 /** A job that waits in a queue runs a build made beforehand, whose directory `LAB_DIST` names. */
 const FROZEN = process.env.LAB_DIST
 export async function buildInto(out: string): Promise<void> {
-  const built = await Bun.build({ entrypoints: ["page.ts", "worker.ts", "disk-worker.ts"].map((name) => `${HERE}/${name}`), outdir: out, target: "browser", format: "esm" })
+  const built = await Bun.build({ entrypoints: ["page.ts", "worker.ts", "disk-worker.ts", "core/contract-worker.ts"].map((name) => `${HERE}/${name}`), outdir: out, naming: "[name].[ext]", define: { "process.env.LAB_FIVE": JSON.stringify(process.env.LAB_FIVE ?? "") }, target: "browser", format: "esm" })
   if (!built.success) throw new Error(built.logs.join("\n"))
   await Bun.write(`${out}/wafflify.wasm`, Bun.file(WAFFLIFY))
   for (const name of GUEST_NAMES) await Bun.write(`${out}/${name}.wasm`, Bun.file(`${GUESTS}/${name}.wasm`))
@@ -35,7 +35,7 @@ export async function openLab(engine: Engine, whole = false): Promise<Lab> {
   const scratch = await mkdtemp(`${SCRATCH}/wc-`)
   const dist = FROZEN ?? `${scratch}/dist`
   if (!FROZEN) await buildInto(dist)
-  const files = new Set(["page.js", "worker.js", "disk-worker.js", "wafflify.wasm"].concat(GUEST_NAMES.map((name) => `${name}.wasm`)))
+  const files = new Set(["page.js", "worker.js", "disk-worker.js", "contract-worker.js", "wafflify.wasm"].concat(GUEST_NAMES.map((name) => `${name}.wasm`)))
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",

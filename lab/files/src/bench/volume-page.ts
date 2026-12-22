@@ -49,7 +49,7 @@ async function open(name: string, shape: Shape, sizes: Sizes, checkpointAt?: num
 const Programs = { MAIN: 2, PULSE: 4 } as const
 /** What the disk Worker counted. Words that older code does not have come out as 0. */
 function counted(w: Int32Array): object {
-  const h = Head as Record<string, number>
+  const h = Head as unknown as Record<string, number | undefined>
   const at = (name: string): number => (name in h ? w[h[name]!]! : 0)
   return { commits: at("COMMITS"), newLogs: at("CHECKPOINTS"), newLogMs: at("CHECKPOINT_US") / 1000, newLogMiB: at("CHECKPOINT_BYTES") / MIB, lockHeldMs: at("LOCK_US") / 1000, lockHeldMostMs: at("LOCK_MAX_US") / 1000, writeMs: at("WRITE_US") / 1000, flushMs: at("FLUSH_US") / 1000, longestFlushMs: at("FLUSH_MAX_US") / 1000, pagesIn: at("PAGES_IN"), pagesOut: at("PAGES_OUT") }
 }

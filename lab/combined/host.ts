@@ -8,6 +8,8 @@ import { LEAVE } from "../abi/trap.ts"
 import { EACCES, EAGAIN, ENOEXEC, FT_FILE } from "../abi/wire.ts"
 import { FileType, newStat, ROOT_INO } from "../files/src/store.ts"
 import { CombinedCalls, type Lifecycle } from "./calls.ts"
+import type { Caller, FiveCalls } from "./core/five.ts"
+import { versionOf } from "./core/version.ts"
 import type { Files } from "./files.ts"
 import { type JobRequest, Kernel } from "./kernel/kernel.ts"
 import { exited, F, FileKind, Job, NONE, P, Signal, signaled, wasSignaled } from "./kernel/layout.ts"
@@ -58,6 +60,8 @@ export interface HostOptions {
   readonly kept?: SlotLimits
   /** Compare every kept instance with one that never ran. For tests. */
   readonly checked?: boolean
+  /** Which version of the calls in `core/`. */
+  readonly five?: string
   readonly trace?: (line: string) => void
   readonly diagnostic?: (text: string) => void
   /** Tell the other Workers about a program that this one compiled. */
@@ -94,6 +98,7 @@ export function environment(env: ExecRequest["env"]): readonly string[] {
 export abstract class Host implements Lifecycle {
   readonly counters: Counters = { forks: 0, splits: 0, execs: 0, suspends: 0, turns: 0, sent: 0, moved: 0, taken: 0, starved: 0 }
   readonly calls: CombinedCalls
+  private readonly five: (caller: Caller) => FiveCalls
   readonly slots: Slots
   readonly meteredCalls: number
   protected readonly tasks = new Map<number, Task>()
@@ -111,6 +116,7 @@ export abstract class Host implements Lifecycle {
     engine.doing = (what) => kernel.doing(what)
     const calls = new CombinedCalls(kernel, files, image, this)
     this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls
+    this.five = versionOf(options.five).start(this.calls)
   }
 
   abstract tick(p: Task): number
@@ -142,14 +148,15 @@ export abstract class Host implements Lifecycle {
   }
   /** The program in the file that `this.stat` describes. */
   private find(): Program {
-    const { ino, gid, mtime } = this.stat
-    return gid > 0 ? this.programOf(gid - 1, 0) : this.programOf(NONE, mtime, String(ino))
+    const { ino, aux, mtime } = this.stat
+    return aux > 0 ? this.programOf(aux - 1, 0) : this.programOf(NONE, mtime, String(ino))
   }
   /** A program of the system image, compiled. */
   protected async programAt(path: string): Promise<Program> {
+    this.files.actFor(0, 0)
     const errno = this.files.stat(ROOT_INO, path, true, this.stat)
-    if (errno < 0 || this.stat.gid === 0) throw new Error(`no program ${path}: ${errno}`)
-    const { name } = this.image.entries[this.stat.gid - 1]!
+    if (errno < 0 || this.stat.aux === 0) throw new Error(`no program ${path}: ${errno}`)
+    const { name } = this.image.entries[this.stat.aux - 1]!
     await this.preload(name)
     return this.find()
   }
@@ -212,7 +219,7 @@ export abstract class Host implements Lifecycle {
     return this.make(program)
   }
   private make(program: Program): Image {
-    return instantiate(program, makePlace(program, this.calls, this.placement), this.entrance)
+    return instantiate(program, makePlace(program, this.calls, this.five, this.placement), this.entrance)
   }
   /** Bind an image to a process and make its signal handlers callable. */
   protected occupy(image: Image, p: Task): void {
@@ -379,7 +386,7 @@ export abstract class Host implements Lifecycle {
     const errno = files.stat(this.dirOf(p, request.executable), request.executable, true, stat)
     if (errno < 0) return errno
     if (stat.type !== FileType.FILE || !(stat.mode & EXEC_BITS)) return -EACCES
-    const image = stat.gid > 0 ? this.image.bytesOf(stat.gid - 1) : undefined
+    const image = stat.aux > 0 ? this.image.bytesOf(stat.aux - 1) : undefined
     const head = image ?? this.contents(p, request.executable, SCRIPT_LINE)
     if (typeof head === "number") return head
     if (!isWasm(head)) return this.script(p, head, request)
@@ -401,6 +408,7 @@ export abstract class Host implements Lifecycle {
     return GONE
   }
   private dirOf(p: Task, path: string): number {
+    this.calls.actFor(p.slot)
     if (path.charCodeAt(0) === 47) return ROOT_INO
     return this.files.inoOf(this.kernel.fileWord(this.kernel.proc(p.slot, P.Cwd) - 1, F.Object))
   }
@@ -547,10 +555,10 @@ export abstract class Host implements Lifecycle {
     const { stat } = this
     const errno = this.files.stat(this.dirOf(p, request.executable), request.executable, true, stat)
     if (errno < 0) return errno
-    if (stat.type !== FileType.FILE || stat.gid === 0) return 0
+    if (stat.type !== FileType.FILE || stat.aux === 0) return 0
     const program = this.find()
     if (program.module || program.failed) return 0
-    const id = stat.gid - 1
+    const id = stat.aux - 1
     return this.await(p, program, () => this.image.bytesOf(id))
   }
 

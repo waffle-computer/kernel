@@ -6,16 +6,22 @@ import { SignalMode } from "../abi/wire.ts"
 import { boot } from "./check.ts"
 import { sh } from "./driver.ts"
 import { Kernel } from "./kernel/kernel.ts"
-import { F, KERNEL_BYTES, P, PIPE_BUF, PIPE_BYTES, WOULD_BLOCK } from "./kernel/layout.ts"
+import { F, P, PIPE_BUF, PIPE_BYTES, WOULD_BLOCK } from "./kernel/layout.ts"
+import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
 
 const results: Record<string, boolean> = {}
 const USR1 = 10
 const TERM = 15
 const FULL = new Uint8Array(PIPE_BYTES)
+/** A kernel without a file store. */
+function bare(): Kernel {
+  const at = storeLayout()
+  return new Kernel(newMemory(at), at, 0)
+}
 const readAll = (n: number): Uint8Array => new Uint8Array(n)
 
 {
-  const kernel = new Kernel(new SharedArrayBuffer(KERNEL_BYTES), 0)
+  const kernel = bare()
   const slot = kernel.createHost(0)
   const pid = kernel.proc(slot, P.Pid)
   kernel.dispose(slot, USR1, SignalMode.HANDLE as number, false)
@@ -30,7 +36,7 @@ const readAll = (n: number): Uint8Array => new Uint8Array(n)
 
 /** Who is awake after `taken` bytes left a full pipe that two writers wait for. */
 function writers(first: number, second: number, taken: number): readonly [boolean, boolean] {
-  const kernel = new Kernel(new SharedArrayBuffer(KERNEL_BYTES), 0)
+  const kernel = bare()
   const slot = kernel.createHost(0)
   const pair = kernel.pipe(slot, false) as readonly [number, number]
   const pipe = kernel.fileWord(kernel.file(slot, pair[0]), F.Object)
