@@ -1,11 +1,13 @@
-/** One case for each thing the five calls must get right, with the answer written down. Both versions must give it. */
-import { EACCES, EBADF, EFAULT, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FT_CHAR, FT_DIR, Open, Signal } from "../../abi/wire.ts"
+/** One case for each thing the five calls must get right, with the answer written down. */
+import { EACCES, EBADF, EFAULT, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_CHAR, FT_DIR, Open, Signal } from "../../abi/wire.ts"
 import { Head } from "../../files/src/shared/layout.ts"
 import { Errno as StoreErrno, FileType, ROOT_INO } from "../../files/src/store.ts"
-import { type CombinedCalls, Device } from "../calls.ts"
+import { GONE } from "../../abi/calls.ts"
+import type { CombinedCalls } from "../calls.ts"
+import { Device } from "../devices.ts"
 import { Disposition } from "../kernel/kernel.ts"
 import { Errno, F, FD_CLOEXEC, FileKind, MAX_FDS, MAX_FILES, P } from "../kernel/layout.ts"
-import { DupFlag, FOLLOW, general, GONE, NO_DISPATCH, STAT_BYTES, StatHas, type Version } from "./five.ts"
+import { DupFlag, FOLLOW, NO_DISPATCH, STAT_BYTES, StatHas } from "./five.ts"
 import { AT_CWD, broken, LONG, makeWorld, maskIn, newTask, newWorker, OTHER, TOOL, USERS, type World } from "./world.ts"
 
 const PATH_AT = 4096
@@ -26,6 +28,7 @@ interface How {
   readonly nofollow?: boolean
   readonly flags?: number
   readonly write?: boolean
+  readonly appends?: boolean
   readonly mode?: number
 }
 interface Seen { readonly type: number; readonly ino: number; readonly mode: number; readonly uid: number; readonly gid: number; readonly nlink: number; readonly size: number; readonly rdev: number; readonly has: number }
@@ -34,12 +37,12 @@ interface Seen { readonly type: number; readonly ino: number; readonly mode: num
 export class Hand {
   readonly wrong: string[] = []
   world: World
-  /** The general code in another Worker. What it changes, the version under test can only learn from the tables. */
+  /** Another Worker. What it changes, the one under test can only learn from the tables. */
   readonly other: CombinedCalls
-  constructor(version: Version, readonly durable: boolean) {
-    this.world = makeWorld(version, durable)
+  constructor(readonly durable: boolean) {
+    this.world = makeWorld(durable)
     const { kernel: { memory }, at, tasks } = this.world
-    this.other = newWorker(general, memory, at, OTHER, tasks).calls
+    this.other = newWorker(memory, at, OTHER, tasks).calls
   }
   /** Go on in another Worker with the same tables. */
   with(world: World): this {
@@ -61,11 +64,11 @@ export class Hand {
     for (let i = 0; i < path.length; i++) bytes[PATH_AT + i] = path.charCodeAt(i)
   }
   /** The descriptor, or -errno. */
-  open(path: string, { dir = AT_CWD, nofollow = false, flags = 0, write = false, mode = 0o666 }: How = {}): number {
+  open(path: string, { dir = AT_CWD, nofollow = false, flags = 0, write = false, appends = false, mode = 0o666 }: How = {}): number {
     const { five, guest } = this.world
     this.put(path)
     guest.view.setInt32(OUT_AT, NOTHING, true)
-    const errno = five.open(dir, nofollow ? 0 : FOLLOW, PATH_AT, path.length, flags, write ? 0x42 : 0x2, 0, mode, OUT_AT)
+    const errno = five.open(dir, nofollow ? 0 : FOLLOW, PATH_AT, path.length, flags, write ? 0x42 : 0x2, appends ? FdFlag.APPEND : 0, mode, OUT_AT)
     const fd = guest.view.getInt32(OUT_AT, true)
     if (errno !== 0) this.equal(`descriptor after a failed open of ${path}`, fd, NOTHING)
     return errno === 0 ? fd : -errno
@@ -356,6 +359,24 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.equal("emptied", h.open("/open/a", { flags: Open.TRUNC, write: true }), 5)
     h.equal("size", h.look("/open/a").size, 0)
   },
+  "O_PATH, which only names a file"(h) {
+    h.as(STRANGER)
+    h.equal("to empty it", h.open("/etc/passwd", { flags: Open.PATH | Open.TRUNC, write: true }), 0)
+    h.equal("it is still full", h.look("/etc/passwd").size, 100)
+    h.equal("to empty a link", h.open("/l1", { flags: Open.PATH | Open.TRUNC, nofollow: true }), 1)
+    h.equal("it still leads on", h.look("/l1").size, 100)
+    h.equal("to make one", h.open("/open/late", { flags: Open.PATH | Open.CREAT, write: true }), -ENOENT)
+    h.equal("a directory to write", h.open("/etc", { flags: Open.PATH, write: true }), 2)
+    h.equal("a program of the image to write", h.open("/bin/tool", { flags: Open.PATH, write: true }), 3)
+    h.equal("it is still one", h.row(3, F.Kind), FileKind.Image)
+    h.equal("write", h.world.calls.write(h.task, 0, new Uint8Array(1)), -EBADF)
+  },
+  "a program of the image that is opened to append"(h) {
+    h.equal("open", h.open("/bin/tool", { write: true, appends: true }), 0)
+    h.equal("its size", h.look("/bin/tool").size, TOOL.length)
+    h.equal("write", h.world.calls.write(h.task, 0, new Uint8Array(3)), 3)
+    h.equal("its new size", h.look("/bin/tool").size, TOOL.length + 3)
+  },
   "names that stand for a descriptor"(h) {
     h.equal("open", h.open("/etc/passwd"), 0)
     for (const path of ["/dev/fd/0", "/dev/stdin", "/proc/self/fd/0"]) {
@@ -557,6 +578,25 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.equal("now there", h.stat("/open/b/x"), 0)
     h.equal("not for others", h.as(OWNER).stat("/open/b/x"), -EACCES)
   },
+  // A path is looked up without the lock, and what it leads to is opened with it.
+  "what changes before the lock is there"(h) {
+    const { files } = h.world
+    const { ino } = h.look("/open/a")
+    files.meanwhile = () => h.rename("/open/a", "/open/away")
+    h.equal("renamed", h.open("/open/a"), -ENOENT)
+    files.meanwhile = () => h.rename("/open/b", "/open/away")
+    h.equal("another file under its name", h.open("/open/away"), 0)
+    h.equal("not the first one", h.look("/dev/fd/0").ino !== ino, true)
+    h.as(OWNER)
+    h.look("/home/u/pub/deep/er")
+    files.meanwhile = () => h.chmod("/home/u/pub", 0)
+    h.equal("closed", h.open("/home/u/pub/deep/er"), -EACCES)
+    files.meanwhile = () => h.chmod("/home/u/file", 0)
+    h.equal("the file closed", h.open("/home/u/file"), -EACCES)
+    files.meanwhile = () => h.root("make", (calls) => { calls.files.put("/open/born", new Uint8Array(3), 0o666); return 0 })
+    h.equal("made by somebody else first", h.open("/open/born", { flags: Open.CREAT, write: true }), 0)
+    h.equal("the same file", h.look("/open/born").size, 3)
+  },
   "a directory that was removed"(h) {
     h.root("mkdir", (calls) => calls.mkdir(h.task, AT_CWD, "/open/d/gone", 0o777))
     h.root("chdir", (calls) => calls.chdir(h.world.tasks[OWNER]!, "/open/d/gone"))
@@ -605,11 +645,11 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
   },
 }
 
-/** What is wrong with `version`, one line each. */
-export function fixedCases(version: Version): string[] {
+/** What is wrong, one line each. */
+export function fixedCases(): string[] {
   return Object.entries(cases).flatMap(([name, run]) => [false, true].flatMap((durable) => {
-    const hand = new Hand(version, durable)
+    const hand = new Hand(durable)
     run(hand)
-    return hand.wrong.concat(broken(hand.world)).map((text) => `${version.name}, ${name}${durable ? " (on disk)" : ""}: ${text}`)
+    return hand.wrong.concat(broken(hand.world)).map((text) => `${name}${durable ? " (on disk)" : ""}: ${text}`)
   }))
 }

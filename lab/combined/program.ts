@@ -3,7 +3,6 @@ import { type Entrance, NO_DEADLINE, type Placement, type Seat } from "../abi/pl
 import { Guest } from "../abi/wire.ts"
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
 import type { CombinedCalls } from "./calls.ts"
-import type { Caller, FiveCalls } from "./core/five.ts"
 import { makeGuestImports } from "./imports.ts"
 import { Doing } from "./kernel/layout.ts"
 import { type FirstMemory, RESET, SIZE_CALLS, SizeCall } from "./first-memory.ts"
@@ -135,10 +134,10 @@ export function adopt(program: Program, { module, first, again, fork }: Compiled
   program.module = module
 }
 
-export function makePlace(program: Program, calls: CombinedCalls, five: (caller: Caller) => FiveCalls, placement: Placement<Task>): Place {
+export function makePlace(program: Program, calls: CombinedCalls, placement: Placement<Task>): Place {
   const seat: Seat<Task> = { proc: undefined as unknown as Task, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0 }
   const guest = new Guest()
-  return { seat, guest, imports: makeGuestImports(program.wanted, seat, guest, calls, five({ seat, guest }), placement) }
+  return { seat, guest, imports: makeGuestImports(program.wanted, seat, guest, calls, placement) }
 }
 
 /** Throws a `RangeError` when the engine has no room for its memory. */

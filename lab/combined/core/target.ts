@@ -11,13 +11,14 @@ export interface Target {
   call<T>(op: string, ...args: unknown[]): Promise<T>
   close(): Promise<void>
 }
-export async function openTarget(engine: string): Promise<Target> {
+/** `stepped`: `arm` can stop a call at any store. */
+export async function openTarget(engine: string, stepped: boolean): Promise<Target> {
   if (engine !== "bun") {
     const lab = await openLab(engine as Engine)
-    await lab.call("boot", { host: { spread: "none" } })
+    await lab.call("boot", { host: { spread: "none", stepped } })
     return lab
   }
-  const host = await boot()
+  const host = await boot(undefined, { stepped })
   const ops: Record<string, (...args: never[]) => unknown> = {
     sh: (script: string) => sh(host, script),
     arm: (steps: number, mishap: Mishap) => arm(host.kernel.words, host.kernel.worker, steps, mishap),

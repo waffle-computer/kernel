@@ -9,8 +9,7 @@ import { LEAVE } from "../abi/trap.ts"
 import { EACCES, EAGAIN, ELOOP, ENOEXEC, FT_FILE, SignalMode } from "../abi/wire.ts"
 import { FileType, newStat, ROOT_INO } from "../files/src/store.ts"
 import { CombinedCalls, type Lifecycle } from "./calls.ts"
-import type { Caller, FiveCalls } from "./core/five.ts"
-import { versionOf } from "./core/version.ts"
+import { stepped } from "./core/checked.ts"
 import type { Files } from "./files.ts"
 import { type JobRequest, Kernel, MaskChange } from "./kernel/kernel.ts"
 import { exited, F, FD_PREOPEN, FileKind, Job, MAX_FDS, MAX_SIGNAL, NONE, P, Signal, signaled, wasSignaled } from "./kernel/layout.ts"
@@ -63,8 +62,8 @@ export interface HostOptions {
   readonly kept?: SlotLimits
   /** Compare every kept instance with one that never ran. For tests. */
   readonly checked?: boolean
-  /** Which version of the calls in `core/`. */
-  readonly five?: string
+  /** Let a test stop this Worker at any store of the calls in `core/`. */
+  readonly stepped?: boolean
   readonly trace?: (line: string) => void
   readonly diagnostic?: (text: string) => void
   /** Tell the other Workers about a program that this one compiled. */
@@ -105,7 +104,6 @@ export function environment(env: Readonly<Record<string, string>>): readonly str
 export abstract class Host implements Lifecycle {
   readonly counters: Counters = { forks: 0, splits: 0, execs: 0, suspends: 0, turns: 0, sent: 0, moved: 0, taken: 0, takenMs: 0, takenMostMs: 0, starved: 0 }
   readonly calls: CombinedCalls
-  private readonly five: (caller: Caller) => FiveCalls
   readonly slots: Slots
   readonly meteredCalls: number
   protected readonly tasks = new Map<number, Task>()
@@ -121,9 +119,8 @@ export abstract class Host implements Lifecycle {
     this.slots = new Slots(options.kept, options.checked ? (program) => this.untouched(program) : undefined)
     kernel.onStarving = () => this.slots.makeRoom()
     engine.doing = (what) => kernel.doing(what)
-    const calls = new CombinedCalls(kernel, files, image, this)
+    const calls = new CombinedCalls(kernel, files, image, this, options.stepped ? stepped : undefined)
     this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls
-    this.five = versionOf(options.five).start(this.calls)
   }
 
   abstract tick(p: Task): number
@@ -223,7 +220,7 @@ export abstract class Host implements Lifecycle {
     return this.make(program)
   }
   private make(program: Program): Image {
-    return instantiate(program, makePlace(program, this.calls, this.five, this.placement), this.entrance)
+    return instantiate(program, makePlace(program, this.calls, this.placement), this.entrance)
   }
   /** Bind an image to a process and make its signal handlers callable. */
   protected occupy(image: Image, p: Task): void {

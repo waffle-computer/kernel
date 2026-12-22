@@ -79,7 +79,6 @@ function seen(hand: Hand, path: string, read: () => number | undefined): number 
   return errno === 0 ? (read() ?? TORN) : -errno
 }
 const [IT, NEXT, AWAY] = ["/open/it", "/open/next", "/open/away"]
-/** Only some of these need the version under test in the changing Worker. The other calls are always the general ones. */
 export const SCENES: Readonly<Record<string, Scene>> = {
   /** The inode changes, and its name stays. */
   times: {

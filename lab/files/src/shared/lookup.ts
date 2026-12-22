@@ -1,0 +1,414 @@
+/**
+ * The only path lookup. It reads a path straight from a program's memory, four bytes at a time and without a string, and
+ * a Worker remembers whole paths with their answers. What it has not seen goes name by name through the shared tables.
+ * It takes no lock, and it can run inside a change as long as that has not begun with the names.
+ */
+import { Errno, FileType, OpenFlag, ROOT_INO } from "../store.ts"
+import { DentryField as D, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, LONGEST_NAME, NAME_LENGTH, OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS } from "./layout.ts"
+
+const SLASH = 47
+const SLASHES = 0x2f2f2f2f
+const LOWEST_BITS = 0x01010101
+const HIGHEST_BITS = 0x80808080
+const DOT = 0x2e
+const DOT_DOT = 0x2e2e
+const PRIME = 0x9e3779b1
+const PRIME_2 = 0x85ebca77
+/** Bytes of a path that is not in a program's memory, or of what a link says. */
+const LONGEST = 4096
+/** So many links in one path are followed, whether one leads to the next or they lie side by side. */
+const LINKS_MAX = 40
+/** Four bytes are read at once, so a path needs this much memory behind it. */
+const SLACK = 8
+/** Where the memory of `Lookup.text` ends. */
+export const TEXT_LIMIT = LONGEST + SLACK
+const SEARCH_BY_ALL = 0o111
+/** Without an answer so often, a lookup takes the lock. */
+const TRIES = 64
+/** Permission bits of one of owner, group and others. */
+export enum May {
+  SEARCH = 1,
+  WRITE = 2,
+  READ = 4,
+}
+/** What the last name of a path is. */
+export enum Last {
+  /** There is none, as in `/`. */
+  NONE = 0,
+  DOT = 1,
+  DOT_DOT = 2,
+  NAME = 3,
+}
+
+/** One remembered path. */
+enum Entry {
+  HASH = 0,
+  FROM = 1,
+  UID = 2,
+  GID = 3,
+  INO = 4,
+  /** What `Head.NAMES` and `Head.MOVED` were before the lookup. */
+  NAMES = 5,
+  MOVED = 6,
+  /** The length, and above it for which `follow` this is right. Only a link at the end makes a difference. */
+  SHAPE = 7,
+  PATH = 8,
+  WORDS = 32,
+}
+const HOLDS = 256
+const HOLDS_FOR_BOTH = 3 * HOLDS
+const ENTRY_BITS = 10
+const LONGEST_KEPT = (Entry.WORDS - Entry.PATH) * 4
+
+const low = (bytes: number): number => (1 << (bytes << 3)) - 1
+
+/** What a lookup needs besides the path, and what it leaves. In a typed array, because a number above 30 bits in a variable costs an allocation in V8. */
+export enum Who {
+  /** For whom. */
+  UID = 0,
+  GID = 1,
+  /** The last answer is right for as long as `Head.MOVED` is this. */
+  MOVED = 2,
+  ENDS_IN_LINK = 3,
+  LINKS = 4,
+  /** Of the last name of a path, whose bytes are in `name`. */
+  NAME_WORDS = 5,
+  NAME_LENGTH = 6,
+  NAME_HASH = 7,
+  /** A `Last`. */
+  LAST = 8,
+  /** 1 when a slash follows the last name, which asks for a directory. */
+  SLASH_BEHIND = 9,
+  WORDS = 10,
+}
+
+/** Where a path is: `length` bytes from `path` on in `view`, whose memory ends at `limit`. It is not empty. */
+export interface Lookup {
+  readonly who: Int32Array
+  /** The last name of a path, as words. What is left of the last one is zero. */
+  readonly name: Int32Array
+  /** For paths that are strings: where `put` leaves them, at 0, until the next one or the next `readLink` into it. */
+  readonly text: DataView
+  /** Its length, or -errno. */
+  put(path: string): number
+  /** The inode, or -errno. `follow` is 1 or 0. */
+  find(view: DataView, limit: number, dir: number, path: number, length: number, follow: number): number
+  /** The directory of the last name, or -errno. The name goes to `name` and what it is to `who`. */
+  parent(view: DataView, limit: number, dir: number, path: number, length: number): number
+  /** Take these bytes for the last name. */
+  nameIt(bytes: Uint8Array): void
+  /** The slot of `name` in this directory, or 0. */
+  entry(directory: number): number
+  /** From the start of the store on. */
+  bucketOf(directory: number, hash: number): number
+  /** What a link says goes to `text`. Its length, or 0. */
+  readLink(ino: number): number
+  /** `want` are bits of `May`. */
+  may(ino: number, mode: number, want: number): boolean
+  /** 0, or why this user cannot open `ino` with these flags. */
+  refusal(ino: number, flags: number): number
+}
+
+/**
+ * Once in each Worker. An engine then takes the tables for what they are, constants, and puts their address into the code.
+ * `lock` and `unlock` are for a lookup that others disturb again and again.
+ */
+export function makeLookup(w: Int32Array, layout: Layout, lock: () => void, unlock: () => void): Lookup {
+  const HEAD = layout.base
+  const BUCKETS = layout.buckets
+  const INODES = HEAD + layout.inode
+  const DENTRIES = HEAD + layout.dentry
+  const PAGES = HEAD + layout.page
+  const BUCKET_MASK = layout.bucketMask
+  const DENTRIES_END = layout.dentries
+  const who = new Int32Array(Who.WORDS)
+  const name = new Int32Array(LONGEST_NAME)
+  const kept = new Int32Array(Entry.WORDS << ENTRY_BITS)
+  const text = new DataView(new ArrayBuffer(TEXT_LIMIT))
+  /** One for each link that leads to the next. */
+  const targets = [text]
+  const fence = new Int32Array(new SharedArrayBuffer(4))
+  const pair = new Int32Array(2)
+  const pairFloat = new Float64Array(pair.buffer)
+  return { who, name, text, put, find, parent, nameIt, entry, bucketOf, readLink: (ino) => readLink(ino, text), may, refusal }
+
+  function put(path: string): number {
+    const { length } = path
+    if (length > LONGEST) return -Errno.NAMETOOLONG
+    for (let i = 0; i < length; i++) text.setUint8(i, path.charCodeAt(i))
+    return length || -Errno.NOENT
+  }
+
+  function find(view: DataView, limit: number, dir: number, path: number, length: number, follow: number): number {
+    if (length > LONGEST_KEPT || path + 4 > limit) return lookup(view, limit, dir, path, length, follow)
+    // The last four bytes, which may overlap with those before. A shorter path fits in one word.
+    const last = length < 4 ? path : path + length - 4
+    const tail = length < 4 ? view.getInt32(path, true) & low(length) : view.getInt32(last, true)
+    let hash = tail ^ length
+    let other = dir
+    let next = path
+    for (const pairs = last - 4; next < pairs; next += 8) {
+      hash = Math.imul(hash ^ view.getInt32(next, true), PRIME) ^ (hash >>> 15)
+      other = Math.imul(other ^ view.getInt32(next + 4, true), PRIME_2) ^ (other >>> 13)
+    }
+    if (next < last) hash = Math.imul(hash ^ view.getInt32(next, true), PRIME) ^ (hash >>> 15)
+    hash = Math.imul(hash ^ other ^ (other >>> 15), PRIME_2)
+    const slot = (hash >>> (32 - ENTRY_BITS)) * Entry.WORDS
+    const shape = length | (HOLDS << follow)
+    if (kept[slot + Entry.HASH] === hash && (kept[slot + Entry.SHAPE]! & shape) === shape && kept[slot + Entry.FROM] === dir && kept[slot + Entry.UID] === who[Who.UID] && kept[slot + Entry.GID] === who[Who.GID] && (kept[slot + Entry.SHAPE]! & (HOLDS - 1)) === length) {
+      const ino = kept[slot + Entry.INO]!
+      const moved = kept[slot + Entry.MOVED]!
+      // Plain loads are enough: whoever has learned of a change also sees its version. A new name can only make an error wrong.
+      if (w[HEAD + Head.MOVED] === moved && (ino > 0 || w[HEAD + Head.NAMES] === kept[slot + Entry.NAMES])) {
+        let word = slot + Entry.PATH
+        let from = path
+        while (from < last && view.getInt32(from, true) === kept[word]) {
+          from += 4
+          word++
+        }
+        if (from >= last && kept[word] === tail) {
+          who[Who.MOVED] = moved
+          return ino
+        }
+      }
+    }
+    return learn(view, limit, dir, path, length, follow, slot, hash, last, tail)
+  }
+
+  function learn(view: DataView, limit: number, dir: number, path: number, length: number, follow: number, slot: number, hash: number, last: number, tail: number): number {
+    // Read before the walk: a change after this makes the entry worthless, never wrong.
+    const names = Atomics.load(w, HEAD + Head.NAMES)
+    const ino = lookup(view, limit, dir, path, length, follow)
+    if (((names | who[Who.MOVED]!) & 1) !== 0) return ino
+    kept[slot + Entry.HASH] = hash
+    kept[slot + Entry.FROM] = dir
+    kept[slot + Entry.UID] = who[Who.UID]!
+    kept[slot + Entry.GID] = who[Who.GID]!
+    kept[slot + Entry.INO] = ino
+    kept[slot + Entry.NAMES] = names
+    kept[slot + Entry.MOVED] = who[Who.MOVED]!
+    kept[slot + Entry.SHAPE] = length | (who[Who.ENDS_IN_LINK] !== 0 ? HOLDS << follow : HOLDS_FOR_BOTH)
+    let word = slot + Entry.PATH
+    for (let from = path; from < last; from += 4) kept[word++] = view.getInt32(from, true)
+    kept[word] = tail
+    return ino
+  }
+
+  /** One step per name. */
+  function lookup(view: DataView, limit: number, dir: number, path: number, length: number, follow: number): number {
+    if (path + length + SLACK <= limit) return settled(view, dir, path, path + length, follow !== 0)
+    copy(view, path, length)
+    return settled(text, dir, 0, length, follow !== 0)
+  }
+  /** A path at the very end of memory. */
+  function copy(view: DataView, path: number, length: number): void {
+    for (let i = 0; i < length; i++) text.setUint8(i, view.getUint8(path + i))
+  }
+  function settled(view: DataView, dir: number, at: number, end: number, follow: boolean): number {
+    for (let tries = 0; tries < TRIES; tries++) {
+      const before = Atomics.load(w, HEAD + Head.NAMES)
+      if ((before & 1) !== 0) continue
+      const ino = begin(view, dir, at, end, follow)
+      // The plain loads above must not move below the next one.
+      Atomics.store(fence, 0, 0)
+      if (Atomics.load(w, HEAD + Head.NAMES) === before) return ino
+    }
+    lock()
+    const ino = begin(view, dir, at, end, follow)
+    unlock()
+    return ino
+  }
+  function begin(view: DataView, dir: number, at: number, end: number, follow: boolean): number {
+    who[Who.MOVED] = Atomics.load(w, HEAD + Head.MOVED)
+    who[Who.ENDS_IN_LINK] = 0
+    who[Who.LINKS] = 0
+    return walk(view, dir, at, end, follow, 1)
+  }
+
+  function walk(view: DataView, dir: number, at: number, end: number, follow: boolean, depth: number): number {
+    let word = view.getInt32(at, true)
+    let ino = (word & 0xff) === SLASH ? ROOT_INO : dir
+    let mode = w[INODES + ino * I.WORDS + I.MODE]!
+    for (;;) {
+      if (at >= end) return ino
+      word = view.getInt32(at, true)
+      while ((word & 0xff) === SLASH) {
+        if (++at === end) return mode >>> 16 === FileType.DIR ? ino : -Errno.NOTDIR
+        word = view.getInt32(at, true)
+      }
+      if (mode >>> 16 !== FileType.DIR) return -Errno.NOTDIR
+      if ((mode & SEARCH_BY_ALL) !== SEARCH_BY_ALL && !may(ino, mode, May.SEARCH)) return -Errno.ACCES
+
+      // The name, four bytes a step, with its hash.
+      const from = at
+      let hash = 0
+      let count = 0
+      let stop = 0
+      for (; ; word = view.getInt32(at, true)) {
+        const left = end - at
+        if (left < 4) word = (word & low(left)) | (SLASH << (left << 3))
+        const other = word ^ SLASHES
+        stop = (other - LOWEST_BITS) & ~other & HIGHEST_BITS
+        if (stop !== 0) break
+        const mixed = Math.imul(hash ^ word, PRIME)
+        hash = mixed ^ (mixed >>> 15)
+        if (count < LONGEST_NAME) name[count++] = word
+        at += 4
+      }
+      const rest = (31 - Math.clz32(stop & -stop)) >> 3
+      if (rest !== 0) {
+        word &= low(rest)
+        const mixed = Math.imul(hash ^ word, PRIME)
+        hash = mixed ^ (mixed >>> 15)
+        if (count < LONGEST_NAME) name[count++] = word
+        at += rest
+      }
+      const length = at - from
+      if (length <= 2 && (word === DOT || word === DOT_DOT)) {
+        if (word === DOT) continue
+        ino = w[INODES + ino * I.WORDS + I.PARENT]!
+        mode = w[INODES + ino * I.WORDS + I.MODE]!
+        continue
+      }
+      if (length > LONGEST_NAME) return -Errno.NAMETOOLONG
+      who[Who.NAME_HASH] = hash ^ length
+      who[Who.NAME_LENGTH] = length
+      who[Who.NAME_WORDS] = count
+      const d = entry(ino)
+      if (d === 0) return -Errno.NOENT
+      const child = w[DENTRIES + d * D.WORDS + D.CHILD]!
+      const childMode = w[INODES + child * I.WORDS + I.MODE]!
+      if (childMode >>> 16 !== FileType.LINK) {
+        ino = child
+        mode = childMode
+        continue
+      }
+      if (at === end && depth === 1) who[Who.ENDS_IN_LINK] = 1
+      if (!follow && at === end) return child
+      ino = throughLink(ino, child, depth)
+      if (ino < 0) return ino
+      mode = w[INODES + ino * I.WORDS + I.MODE]!
+    }
+  }
+
+  function parent(view: DataView, limit: number, dir: number, path: number, length: number): number {
+    if (path + length + SLACK > limit) {
+      copy(view, path, length)
+      return parentIn(text, TEXT_LIMIT, dir, 0, length)
+    }
+    return parentIn(view, limit, dir, path, length)
+  }
+  function parentIn(view: DataView, limit: number, dir: number, path: number, length: number): number {
+    let end = path + length
+    while (end > path + 1 && view.getUint8(end - 1) === SLASH) end--
+    let from = end
+    while (from > path && view.getUint8(from - 1) !== SLASH) from--
+    const ino = from === path ? dir : find(view, limit, dir, path, Math.max(1, from - path - 1), 1)
+    if (ino < 0) return ino
+    const mode = w[INODES + ino * I.WORDS + I.MODE]!
+    if (mode >>> 16 !== FileType.DIR) return -Errno.NOTDIR
+    if (!may(ino, mode, May.SEARCH)) return -Errno.ACCES
+    const own = end - from
+    if (own > LONGEST_NAME) return -Errno.NAMETOOLONG
+    who[Who.SLASH_BEHIND] = end < path + length ? 1 : 0
+    readName(view, from, own)
+    return ino
+  }
+  function nameIt(bytes: Uint8Array): void {
+    for (const [i, byte] of bytes.entries()) text.setUint8(i, byte)
+    readName(text, 0, bytes.length)
+  }
+  function readName(view: DataView, from: number, length: number): void {
+    const count = (length + 3) >> 2
+    let hash = 0
+    let word = 0
+    for (let i = 0; i < count; i++) {
+      word = view.getInt32(from + i * 4, true)
+      if (i === count - 1 && (length & 3) !== 0) word &= low(length & 3)
+      name[i] = word
+      const mixed = Math.imul(hash ^ word, PRIME)
+      hash = mixed ^ (mixed >>> 15)
+    }
+    who[Who.NAME_WORDS] = count
+    who[Who.NAME_LENGTH] = length
+    who[Who.NAME_HASH] = hash ^ length
+    who[Who.LAST] = Last.NAME
+    if (length <= 2 && (length === 0 || word === DOT || word === DOT_DOT)) who[Who.LAST] = length
+  }
+  /** Where the chain begins that a name belongs to, from the start of the store on. */
+  function bucketOf(directory: number, hash: number): number {
+    const spread = Math.imul(hash ^ Math.imul(directory, PRIME), PRIME_2)
+    return BUCKETS + ((spread ^ (spread >>> 15)) & BUCKET_MASK)
+  }
+
+  function entry(directory: number): number {
+    const hash = who[Who.NAME_HASH]!
+    const length = who[Who.NAME_LENGTH]!
+    const count = who[Who.NAME_WORDS]!
+    let d = w[HEAD + bucketOf(directory, hash)]!
+    // During a change a chain can lead anywhere, also in a circle.
+    for (let steps = 0; d > 0 && d < DENTRIES_END && steps < DENTRIES_END; steps++) {
+      const r = DENTRIES + d * D.WORDS
+      if (w[r + D.HASH] === hash && w[r + D.PARENT] === directory && (w[r + D.LENGTH]! & NAME_LENGTH) === length && isName(r, count)) return d
+      d = w[r + D.BUCKET_NEXT]!
+    }
+    return 0
+  }
+  function isName(r: number, count: number): boolean {
+    if (count > INLINE_NAME_WORDS) return isLongName(r, count)
+    for (let i = 0; i < count; i++) if (w[r + D.NAME + i] !== name[i]) return false
+    return true
+  }
+  function isLongName(r: number, count: number): boolean {
+    let slot = w[r + D.NAME]!
+    for (let i = 0; i < count; i++) {
+      const within = i % OVERFLOW_WORDS
+      if (i > 0 && within === 0) slot = w[DENTRIES + slot * D.WORDS + O.NEXT]!
+      if (w[DENTRIES + slot * D.WORDS + O.NAME + within] !== name[i]) return false
+    }
+    return true
+  }
+
+  function may(ino: number, mode: number, want: number): boolean {
+    const uid = who[Who.UID]!
+    if (uid === 0) return true
+    const r = INODES + ino * I.WORDS
+    const shift = w[r + I.UID] === uid ? 6 : w[r + I.GID] === who[Who.GID] ? 3 : 0
+    return ((mode >> shift) & want) === want
+  }
+  function refusal(ino: number, flags: number): number {
+    const mode = w[INODES + ino * I.WORDS + I.MODE]!
+    const type = mode >>> 16
+    const isPathOnly = (flags & OpenFlag.PATH) !== 0
+    // `O_PATH` opens only the name.
+    const isChange = !isPathOnly && (flags & (OpenFlag.WRITE | OpenFlag.TRUNC)) !== 0
+    if (type === FileType.LINK && !isPathOnly) return -Errno.LOOP
+    if (type !== FileType.DIR && (flags & OpenFlag.DIRECTORY) !== 0) return -Errno.NOTDIR
+    if (type === FileType.DIR && isChange) return -Errno.ISDIR
+    if (isPathOnly || may(ino, mode, ((flags & OpenFlag.READ) !== 0 ? May.READ : 0) | (isChange ? May.WRITE : 0))) return 0
+    return -Errno.ACCES
+  }
+
+  function throughLink(dir: number, link: number, depth: number): number {
+    if (++who[Who.LINKS]! > LINKS_MAX) return -Errno.LOOP
+    const target = (targets[depth] ??= new DataView(new ArrayBuffer(TEXT_LIMIT)))
+    const size = readLink(link, target)
+    return size === 0 ? -Errno.NOENT : walk(target, dir, 0, size, true, depth + 1)
+  }
+  function readLink(link: number, to: DataView): number {
+    const r = INODES + link * I.WORDS
+    const page = w[r + I.DIRECT]!
+    const size = sizeOf(r)
+    // It may be on the disk only. Then nobody may remember that it led nowhere.
+    if (page < 0) who[Who.MOVED]! |= 1
+    if (page <= 0 || !(size > 0 && size <= PAGE)) return 0
+    const from = PAGES + page * PAGE_WORDS
+    for (let i = 0; i < size; i += 4) to.setInt32(i, w[from + (i >> 2)]!, true)
+    return size
+  }
+  function sizeOf(r: number): number {
+    pair[0] = w[r + I.SIZE]!
+    pair[1] = w[r + I.SIZE + 1]!
+    return pairFloat[0]!
+  }
+}

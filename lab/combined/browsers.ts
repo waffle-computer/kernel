@@ -1,6 +1,6 @@
 /** Build the joined prototype, serve it with cross-origin isolation, and open it in one engine. */
 import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises"
-import type { BrowserContext, Page } from "playwright"
+import type { BrowserContext, CDPSession, Page } from "playwright"
 import { ENGINES, type Engine, type LaunchOptions, PLAYWRIGHT, settingsOf, WHOLE_CHROMIUM } from "../home/browsers.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import { GUESTS, PROGRAMS, SCRATCH, WAFFLIFY } from "./places.ts"
@@ -19,6 +19,8 @@ export interface Lab {
   close(): Promise<void>
   /** Kill every process of this browser at once, and start it again on the same profile. */
   crash(): Promise<number>
+  /** Chromium's own tools for the page. */
+  tools(): Promise<CDPSession>
   /** What this browser's processes have in memory, shared pages divided among those that share them, in MiB. */
   memory(): Promise<number>
 }
@@ -33,7 +35,7 @@ export interface OpenOptions {
   readonly args?: readonly string[]
 }
 export async function buildInto(out: string): Promise<void> {
-  const built = await Bun.build({ entrypoints: ["page.ts", "worker.ts", "disk-worker.ts", "core/contract-worker.ts"].map((name) => `${HERE}/${name}`), outdir: out, naming: "[name].[ext]", define: { "process.env.LAB_FIVE": JSON.stringify(process.env.LAB_FIVE ?? "") }, target: "browser", format: "esm" })
+  const built = await Bun.build({ entrypoints: ["page.ts", "worker.ts", "disk-worker.ts", "core/contract-worker.ts"].map((name) => `${HERE}/${name}`), outdir: out, naming: "[name].[ext]", target: "browser", format: "esm" })
   if (!built.success) throw new Error(built.logs.join("\n"))
   await Bun.write(`${out}/wafflify.wasm`, Bun.file(WAFFLIFY))
   for (const name of GUEST_NAMES) await Bun.write(`${out}/${name}.wasm`, Bun.file(`${GUESTS}/${name}.wasm`))
@@ -96,6 +98,7 @@ export async function openLab(engine: Engine, { whole = false, dist: made = proc
       await reload()
       return killed
     },
+    tools: () => context.newCDPSession(page),
     memory: async () => (await Promise.all(Array.from(await processesOf(profile), shareOf))).reduce((sum, kib) => sum + kib, 0) / 1024,
   }
 }

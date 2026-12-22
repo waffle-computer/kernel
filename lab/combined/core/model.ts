@@ -1,0 +1,475 @@
+/**
+ * What the calls must do, said once more with ordinary objects: no tables, no lock, no numbers for rows. The random test
+ * compares every answer of the kernel with this. It knows nothing of how the kernel keeps its data, so it can judge any
+ * other version of it too.
+ */
+import {
+  Access, accessOf, EACCES, EBADF, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, EPERM, FdFlag, Open,
+} from "../../abi/wire.ts"
+import { Errno as StoreErrno, FileType } from "../../files/src/store.ts"
+import { Device } from "../devices.ts"
+import { Disposition, MaskChange } from "../kernel/kernel.ts"
+import { Errno, MAX_FDS, MAX_SIGNAL, Signal } from "../kernel/layout.ts"
+import { DupFlag, FOLLOW, LONGEST_PATH, NO_DISPATCH, STAT_BYTES } from "./five.ts"
+import { GONE } from "../../abi/calls.ts"
+
+const { BUSY, EXIST, LOOP, NOTEMPTY } = StoreErrno
+const { MFILE } = Errno
+const AT_CWD = -2
+const LONGEST_NAME = 255
+const LINKS_MOST = 40
+const May = { READ: 4, WRITE: 2, SEARCH: 1 } as const
+const DISCARDED = [Signal.CHLD, Signal.CONT, Signal.STOP, Signal.TSTP, Signal.TTIN, Signal.TTOU, Signal.URG, Signal.WINCH]
+
+export interface Node {
+  readonly type: number
+  mode: number
+  uid: number
+  gid: number
+  nlink: number
+  size: number
+  atime: number
+  mtime: number
+  ctime: number
+  /** Of a directory. */
+  readonly names: Map<string, Node>
+  parent: Node | undefined
+  /** What a link says, a device's number, or whether a file is a program of the system image. */
+  readonly text: string
+  readonly rdev: number
+  isImage: boolean
+}
+export interface Description { readonly node: Node; readonly access: number; readonly isPathOnly: boolean; readonly appends: boolean; position: number }
+export interface Person { readonly uid: number; readonly gid: number }
+export interface Process extends Person {
+  cwd: Node
+  umask: number
+  limit: number
+  readonly fds: ({ readonly file: Description; readonly cloexec: boolean } | undefined)[]
+  readonly caught: Set<number>
+  readonly ignored: Set<number>
+  blocked: Set<number>
+  readonly pending: Set<number>
+  /** The signal that ends it. */
+  end: number
+}
+const SYSTEM: Person = { uid: 0, gid: 0 }
+/** The last name of a path, in its directory. */
+interface Leaf { readonly directory: Node; readonly name: string; readonly hasSlash: boolean }
+type Failed = number
+const failed = (result: unknown): result is Failed => typeof result === "number"
+
+export class Model {
+  readonly root: Node
+  constructor(private readonly now: () => number) {
+    this.root = this.node(FileType.DIR, 0o755, SYSTEM)
+    this.root.parent = this.root
+  }
+  newProcess({ uid, gid }: Person): Process {
+    const open = this.walk(this.root, "/open", true, { person: SYSTEM, links: 0 })
+    const cwd = failed(open) || open.type !== FileType.DIR ? this.root : open
+    return { uid, gid, cwd, umask: 0o22, limit: 0, fds: [], caught: new Set(), ignored: new Set(), blocked: new Set(), pending: new Set(), end: 0 }
+  }
+  private node(type: number, mode: number, { uid, gid }: Person, more: Partial<Node> = {}): Node {
+    const now = this.now()
+    return { type, mode, uid, gid, nlink: type === FileType.DIR ? 2 : 1, size: 0, atime: now, mtime: now, ctime: now, names: new Map(), parent: undefined, text: "", rdev: 0, isImage: false, ...more }
+  }
+  private touch(node: Node): void {
+    node.mtime = node.ctime = this.now()
+  }
+
+  // ---- Paths ----
+
+  private may({ uid, gid }: Person, node: Node, want: number): boolean {
+    if (uid === 0) return true
+    let shift = 0
+    if (node.gid === gid) shift = 3
+    if (node.uid === uid) shift = 6
+    return ((node.mode >> shift) & want) === want
+  }
+  private walk(from: Node, path: string, follow: boolean, way: { readonly person: Person; links: number }): Node | Failed {
+    if (path === "") return -ENOENT
+    let at = path.startsWith("/") ? this.root : from
+    const names = path.split("/")
+    const last = names.length - 1
+    for (const [i, name] of names.entries()) {
+      // Nothing between two slashes, or before the first one. After the last one it says that a directory is meant.
+      if (name === "" && i === last && at.type !== FileType.DIR) return -ENOTDIR
+      if (name === "") continue
+      if (at.type !== FileType.DIR) return -ENOTDIR
+      if (!this.may(way.person, at, May.SEARCH)) return -EACCES
+      if (name === ".") continue
+      if (name === "..") {
+        at = at.parent!
+        continue
+      }
+      if (name.length > LONGEST_NAME) return -ENAMETOOLONG
+      const child = at.names.get(name)
+      if (!child) return -ENOENT
+      if (child.type !== FileType.LINK || (!follow && i === last)) {
+        at = child
+        continue
+      }
+      if (++way.links > LINKS_MOST) return -LOOP
+      const target = this.walk(at, child.text, true, way)
+      if (failed(target)) return target
+      at = target
+    }
+    return at
+  }
+  private leaf(from: Node, path: string, way: { readonly person: Person; links: number }): Leaf | Failed {
+    if (path === "") return -ENOENT
+    const bare = path.replace(/(?<=.)\/+$/, "")
+    const cut = bare.lastIndexOf("/") + 1
+    const directory = cut === 0 ? from : this.walk(from, bare.slice(0, cut), true, way)
+    if (failed(directory)) return directory
+    if (directory.type !== FileType.DIR) return -ENOTDIR
+    if (!this.may(way.person, directory, May.SEARCH)) return -EACCES
+    const name = bare.slice(cut)
+    return name.length > LONGEST_NAME ? -ENAMETOOLONG : { directory, name, hasSlash: bare.length < path.length }
+  }
+  private add(person: Person, { directory, name }: Leaf, node: Node): Node | Failed {
+    if (directory.nlink === 0) return -ENOENT
+    if (!this.may(person, directory, May.WRITE | May.SEARCH)) return -EACCES
+    directory.names.set(name, node)
+    if (node.type === FileType.DIR) {
+      node.parent = directory
+      directory.nlink++
+    }
+    this.touch(directory)
+    return node
+  }
+  private base(p: Process, dirfd: number, path: string): Node | Failed {
+    if (path.startsWith("/")) return this.root
+    if (dirfd === AT_CWD) return p.cwd
+    return p.fds[dirfd]?.file.node ?? -EBADF
+  }
+
+  /** The file that `open` leads to, made or emptied as asked. */
+  private opened(person: Person, from: Node, path: string, flags: number, access: number, follow: boolean, mode: number): Node | Failed {
+    const [found, isNew] = (flags & Open.CREAT) !== 0 ? this.made(from, path, flags, follow, mode, { person, links: 0 }) : [this.walk(from, path, follow, { person, links: 0 }), false]
+    if (failed(found)) return found
+    const isPathOnly = (flags & Open.PATH) !== 0
+    if (found.type === FileType.LINK && !isPathOnly) return -LOOP
+    if (found.type !== FileType.DIR && (flags & Open.DIRECTORY) !== 0) return -ENOTDIR
+    const changes = !isPathOnly && ((access & Access.WRITE) !== 0 || (flags & Open.TRUNC) !== 0)
+    if (found.type === FileType.DIR && changes) return -EISDIR
+    const want = ((access & Access.READ) !== 0 ? May.READ : 0) | (changes ? May.WRITE : 0)
+    if (!isNew && !isPathOnly && !this.may(person, found, want)) return -EACCES
+    if ((flags & Open.TRUNC) !== 0 && found.size > 0) {
+      found.size = 0
+      this.touch(found)
+    }
+    return found
+  }
+  /** The links that lead from one last name to the next are counted here, and those among the directories of each path by themselves. */
+  private made(from: Node, path: string, flags: number, follow: boolean, mode: number, way: { readonly person: Person; links: number }): [Node | Failed, boolean] {
+    if ((flags & Open.DIRECTORY) !== 0) return [-EINVAL, false]
+    const leaf = this.leaf(from, path, { person: way.person, links: 0 })
+    if (failed(leaf)) return [leaf, false]
+    if (["", ".", ".."].includes(leaf.name) || leaf.hasSlash) return [-EISDIR, false]
+    const there = leaf.directory.names.get(leaf.name)
+    if (!there) return [this.add(way.person, leaf, this.node(FileType.FILE, mode & 0o777, way.person)), true]
+    if ((flags & Open.EXCL) !== 0) return [-EXIST, false]
+    if (there.type === FileType.DIR) return [-EISDIR, false]
+    if (there.type !== FileType.LINK || !follow) return [there, false]
+    return ++way.links > LINKS_MOST ? [-LOOP, false] : this.made(leaf.directory, there.text, flags, follow, mode, way)
+  }
+
+  // ---- What a program calls ----
+
+  private readonly ends = (p: Process): number => Math.min(MAX_FDS, p.limit || MAX_FDS)
+  private free(p: Process, from: number): number {
+    for (let fd = from; fd < this.ends(p); fd++) if (!p.fds[fd]) return fd
+    return -MFILE
+  }
+  open(p: Process, dirfd: number, path: string, dirflags: number, oflags: number, rights: number, fdflags: number, mode: number): number {
+    if (path === "") return -ENOENT
+    if (path.length > LONGEST_PATH) return -ENAMETOOLONG
+    const access = accessOf(rights) | (oflags & Open.WRITE_INTENT ? Access.WRITE : 0)
+    const cloexec = (oflags & Open.CLOEXEC) !== 0
+    const isPathOnly = (oflags & Open.PATH) !== 0
+    if (isPathOnly) oflags &= ~(Open.CREAT | Open.EXCL | Open.TRUNC)
+    const follow = (dirflags & FOLLOW) !== 0
+    const from = this.base(p, dirfd, path)
+    if (failed(from)) return from
+    const named = follow && this.walk(from, path, true, { person: p, links: 0 }) === -ENOENT ? descriptorOf(path) : undefined
+    if (named !== undefined) return this.reopen(p, named, access, cloexec)
+    const fd = this.free(p, 0)
+    if (fd < 0) return fd
+    const node = this.opened(p, from, path, oflags, access, follow, mode & ~p.umask)
+    if (failed(node)) return node
+    // Nobody here has a terminal.
+    if (node.type === FileType.CHAR && node.rdev === Device.TTY && !isPathOnly) return -ENXIO
+    if (node.isImage && (access & Access.WRITE) !== 0 && !isPathOnly) {
+      node.isImage = false
+      if (node.size > 0) this.touch(node)
+    }
+    p.fds[fd] = { cloexec, file: { node, access, isPathOnly, appends: (fdflags & FdFlag.APPEND) !== 0, position: 0 } }
+    return fd
+  }
+  private reopen(p: Process, fd: number, access: number, cloexec: boolean): number {
+    const there = p.fds[fd]
+    if (!there) return -ENOENT
+    if ((there.file.access & access) !== access) return -EACCES
+    return this.dup(p, fd, 0, cloexec ? DupFlag.CLOEXEC : 0)
+  }
+  /** The file, or -errno. */
+  stat(p: Process, dirfd: number, path: string, flags: number, size: number): Node | Failed {
+    if (size !== STAT_BYTES) return -EINVAL
+    if (path === "") return -ENOENT
+    if (path.length > LONGEST_PATH) return -ENAMETOOLONG
+    const follow = (flags & FOLLOW) !== 0
+    const from = this.base(p, dirfd, path)
+    if (failed(from)) return from
+    const node = this.walk(from, path, follow, { person: p, links: 0 })
+    const named = follow && node === -ENOENT ? descriptorOf(path) : undefined
+    return named === undefined ? node : (p.fds[named]?.file.node ?? -ENOENT)
+  }
+  dup(p: Process, fd: number, target: number, flags: number): number {
+    const there = p.fds[fd]
+    const exact = (flags & DupFlag.EXACT) !== 0
+    if (!there) return -EBADF
+    if (target < 0 || target >= this.ends(p)) return exact ? -EBADF : -EINVAL
+    if (exact && target === fd) return -EINVAL
+    const to = exact ? target : this.free(p, target)
+    if (to >= 0) p.fds[to] = { file: there.file, cloexec: (flags & DupFlag.CLOEXEC) !== 0 }
+    return to
+  }
+  close(p: Process, fd: number): number {
+    if (!p.fds[fd]) return EBADF
+    p.fds[fd] = undefined
+    return 0
+  }
+  /** The mask as the program has it, and the result. `set` is undefined when the program gives none. */
+  mask(p: Process, how: number, set: bigint | undefined): number {
+    const change = how & ~NO_DISPATCH
+    if (set === undefined) return 0
+    if (change < MaskChange.Block || change > MaskChange.Set) return -EINVAL
+    const wanted = signalsIn(set)
+    if (change === MaskChange.Set) p.blocked = wanted
+    for (const signal of wanted) {
+      if (change === MaskChange.Block) p.blocked.add(signal)
+      if (change === MaskChange.Unblock) p.blocked.delete(signal)
+    }
+    p.blocked.delete(Signal.KILL)
+    p.blocked.delete(Signal.STOP)
+    this.settle(p)
+    return p.end === 0 ? 0 : GONE
+  }
+  maskOf(p: Process): bigint {
+    return Array.from(p.blocked).reduce((bits, signal) => bits | (1n << BigInt(signal - 1)), 0n)
+  }
+
+  write(p: Process, fd: number, size: number): number {
+    const file = p.fds[fd]?.file
+    if (!file || file.isPathOnly || (file.access & Access.WRITE) === 0) return -EBADF
+    const { node } = file
+    if (node.type === FileType.CHAR) return size
+    if (size === 0) return 0
+    file.position = (file.appends ? node.size : file.position) + size
+    node.size = Math.max(node.size, file.position)
+    this.touch(node)
+    return size
+  }
+  mkdir(p: Process, dirfd: number, path: string, mode: number): number {
+    return this.adding(p, dirfd, path, () => this.node(FileType.DIR, mode & ~p.umask & 0o1777, p))
+  }
+  symlinkAt(p: Process, text: string, path: string): number {
+    return this.adding(p, AT_CWD, path, () => this.node(FileType.LINK, 0o777, p, { text, size: text.length }))
+  }
+  private adding(p: Process, dirfd: number, path: string, make: () => Node): number {
+    const from = this.base(p, dirfd, path)
+    return failed(from) ? from : this.addAt(p, from, path, make)
+  }
+  private addAt(person: Person, from: Node, path: string, make: () => Node): number {
+    const leaf = this.leaf(from, path, { person, links: 0 })
+    if (failed(leaf)) return leaf
+    if (["", ".", ".."].includes(leaf.name) || leaf.directory.names.has(leaf.name)) return -EXIST
+    const made = this.add(person, leaf, make())
+    return failed(made) ? made : 0
+  }
+  link(p: Process, dirfd: number, path: string, to: string): number {
+    const from = this.base(p, dirfd, path)
+    if (failed(from)) return from
+    const node = this.walk(from, path, false, { person: p, links: 0 })
+    if (failed(node)) return node
+    if (node.type === FileType.DIR) return -EPERM
+    const done = this.adding(p, AT_CWD, to, () => node)
+    if (done !== 0) return done
+    node.nlink++
+    node.ctime = this.now()
+    return 0
+  }
+  remove(p: Process, dirfd: number, path: string, directory: boolean): number {
+    const from = this.base(p, dirfd, path)
+    if (failed(from)) return from
+    const leaf = this.leaf(from, path, { person: p, links: 0 })
+    if (failed(leaf)) return leaf
+    const kept: Readonly<Record<string, number>> = { "": -BUSY, ".": -EINVAL, "..": -NOTEMPTY }
+    if (leaf.name in kept) return directory ? kept[leaf.name]! : -EISDIR
+    const node = leaf.directory.names.get(leaf.name)
+    if (!node) return -ENOENT
+    if (!this.may(p, leaf.directory, May.WRITE | May.SEARCH)) return -EACCES
+    const isDirectory = node.type === FileType.DIR
+    if (isDirectory !== directory) return isDirectory ? -EISDIR : -ENOTDIR
+    if (node.names.size > 0) return -NOTEMPTY
+    leaf.directory.names.delete(leaf.name)
+    this.lost(leaf.directory, node)
+    this.touch(leaf.directory)
+    return 0
+  }
+  /** `directory` lost a name of `node`. */
+  private lost(directory: Node, node: Node): void {
+    if (node.type === FileType.DIR) {
+      node.nlink = 0
+      directory.nlink--
+    } else node.nlink--
+    node.ctime = this.now()
+  }
+  rename(p: Process, dirfd: number, path: string, to: string): number {
+    const [from, target] = [this.base(p, dirfd, path), this.base(p, AT_CWD, to)]
+    if (failed(from)) return from
+    if (failed(target)) return target
+    const old = this.leaf(from, path, { person: p, links: 0 })
+    if (failed(old)) return old
+    if (["", ".", ".."].includes(old.name)) return -BUSY
+    const node = old.directory.names.get(old.name)
+    if (!node) return -ENOENT
+    const next = this.leaf(target, to, { person: p, links: 0 })
+    if (failed(next)) return next
+    if (["", ".", ".."].includes(next.name)) return -BUSY
+    const isDirectory = node.type === FileType.DIR
+    if (isDirectory && this.isWithin(next.directory, node)) return -EINVAL
+    const over = next.directory.names.get(next.name)
+    if (over === node) return 0
+    const overIsDirectory = over?.type === FileType.DIR
+    if (over && overIsDirectory !== isDirectory) return overIsDirectory ? -EISDIR : -ENOTDIR
+    if (over && over.names.size > 0) return -NOTEMPTY
+    if (!this.may(p, old.directory, May.WRITE | May.SEARCH)) return -EACCES
+    if (next.directory.nlink === 0) return -ENOENT
+    if (!this.may(p, next.directory, May.WRITE | May.SEARCH)) return -EACCES
+    old.directory.names.delete(old.name)
+    next.directory.names.delete(next.name)
+    next.directory.names.set(next.name, node)
+    node.ctime = this.now()
+    if (isDirectory && old.directory !== next.directory) {
+      node.parent = next.directory
+      old.directory.nlink--
+      next.directory.nlink++
+    }
+    this.touch(old.directory)
+    this.touch(next.directory)
+    if (over) this.lost(next.directory, over)
+    return 0
+  }
+  private isWithin(place: Node, directory: Node): boolean {
+    for (let at = place; at !== this.root; at = at.parent!) if (at === directory) return true
+    return false
+  }
+  chmodAt(p: Process, dirfd: number, path: string, mode: number): number {
+    const from = this.base(p, dirfd, path)
+    return failed(from) ? from : this.setMode(p, from, path, mode)
+  }
+  private setMode(person: Person, from: Node, path: string, mode: number): number {
+    const node = this.walk(from, path, true, { person, links: 0 })
+    if (failed(node)) return node
+    if (person.uid !== 0 && person.uid !== node.uid) return -EPERM
+    node.mode = mode
+    node.ctime = this.now()
+    return 0
+  }
+  umask(p: Process, mask: number): number {
+    const old = p.umask
+    p.umask = mask
+    return old
+  }
+  chdir(p: Process, path: string): number {
+    if (path === "") return -ENOENT
+    const node = this.walk(p.cwd, path, true, { person: p, links: 0 })
+    if (failed(node)) return node
+    if (node.type !== FileType.DIR) return -ENOTDIR
+    if (!this.may(p, node, May.SEARCH)) return -EACCES
+    p.cwd = node
+    return 0
+  }
+
+  // ---- Signals ----
+
+  /** `p` sends itself a signal. */
+  raise(p: Process, signal: number): number {
+    const isCaught = p.caught.has(signal)
+    const isBlocked = p.blocked.has(signal) && signal !== Signal.KILL
+    const isDropped = p.ignored.has(signal) || (!isCaught && DISCARDED.includes(signal))
+    if (isDropped && !isBlocked) return 0
+    if (isCaught || isBlocked) p.pending.add(signal)
+    else p.end = signal
+    this.settle(p)
+    return 0
+  }
+  /** Pending signals that nothing holds back any more end the process, or go. */
+  private settle(p: Process): void {
+    for (const signal of Array.from(p.pending).toSorted((a, b) => b - a)) {
+      if (p.blocked.has(signal) || p.caught.has(signal)) continue
+      p.pending.delete(signal)
+      if (!p.ignored.has(signal) && !DISCARDED.includes(signal)) p.end = signal
+    }
+  }
+  dispose(p: Process, signal: number, how: Disposition): number {
+    if (signal < 1 || signal > MAX_SIGNAL || signal === Signal.KILL || signal === Signal.STOP) return -EINVAL
+    p.caught.delete(signal)
+    p.ignored.delete(signal)
+    if (how === Disposition.Handle) p.caught.add(signal)
+    if (how === Disposition.Ignore) p.ignored.add(signal)
+    this.settle(p)
+    return 0
+  }
+
+  // ---- What the system does as root. Named as in `Files`, so that both can be furnished by the same code. ----
+
+  private system(path: string, act: (node: Node) => void): number {
+    const node = this.walk(this.root, path, true, { person: SYSTEM, links: 0 })
+    if (failed(node)) return node
+    act(node)
+    node.ctime = this.now()
+    return 0
+  }
+  chmod(_root: number, path: string, mode: number): number {
+    return this.system(path, (node) => void (node.mode = mode))
+  }
+  chown(_root: number, path: string, uid: number, gid: number): number {
+    return this.system(path, (node) => void Object.assign(node, { uid, gid }))
+  }
+  symlink(text: string, _root: number, path: string): number {
+    return this.addAt(SYSTEM, this.root, path, () => this.node(FileType.LINK, 0o777, SYSTEM, { text, size: text.length }))
+  }
+  device(path: string, rdev: number): void {
+    this.addAt(SYSTEM, this.root, path, () => this.node(FileType.CHAR, 0o666, SYSTEM, { rdev }))
+  }
+  imageFile(path: string, _image: number, size: number): void {
+    this.addAt(SYSTEM, this.root, path, () => this.node(FileType.FILE, 0o755, SYSTEM, { size, isImage: true }))
+  }
+  makeDirs(path: string): void {
+    const parts = path.split("/").slice(1)
+    for (const [i] of parts.entries()) this.addAt(SYSTEM, this.root, `/${parts.slice(0, i + 1).join("/")}`, () => this.node(FileType.DIR, 0o755, SYSTEM))
+  }
+  put(path: string, bytes: Uint8Array, mode = 0o644): void {
+    this.makeDirs(path.slice(0, path.lastIndexOf("/")) || "/")
+    const node = this.opened(SYSTEM, this.root, path, Open.CREAT | Open.TRUNC, Access.WRITE, true, mode)
+    if (failed(node)) throw new Error(`${path}: ${node}`)
+    if (bytes.length === 0) return
+    node.size = bytes.length
+    this.touch(node)
+  }
+}
+
+function signalsIn(set: bigint): Set<number> {
+  return new Set(Array.from({ length: MAX_SIGNAL }, (_, i) => i + 1).filter((signal) => ((set >> BigInt(signal - 1)) & 1n) !== 0n))
+}
+/** `/dev/fd/3`, `/proc/self/fd/3`, `/dev/stdin` and the like stand for a descriptor. */
+function descriptorOf(path: string): number | undefined {
+  const names = ["/dev/stdin", "/dev/stdout", "/dev/stderr"]
+  if (names.includes(path)) return names.indexOf(path)
+  const number = /^\/(?:dev|proc\/self)\/fd\/(\d{1,4})$/.exec(path)?.[1]
+  return number === undefined ? undefined : Number(number)
+}

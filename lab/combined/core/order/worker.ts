@@ -2,7 +2,6 @@
 /** One Worker of a scene: the one that changes, or one that looks. Runs in browsers and in Bun. */
 import { makeWorld, newWorker, stopClock, type World } from "../world.ts"
 import { Task } from "../../task.ts"
-import { versionOf } from "../version.ts"
 import { Hand, SCENES, type Scene, TORN } from "./scenes.ts"
 
 /** What the changing Worker made, for those that look. */
@@ -46,8 +45,7 @@ function rest(): void {
 function change(scene: Scene, ms: number): void {
   stopClock()
   const now = performance.now.bind(performance)
-  // It makes files with the version that is tried. Everything else that it does is the general code.
-  const world = makeWorld(versionOf())
+  const world = makeWorld()
   const hand = new Hand(world)
   // The mode says the state, so all of its bits have to get through.
   world.calls.umask(world.tasks[0]!, 0)
@@ -71,7 +69,7 @@ function change(scene: Scene, ms: number): void {
 }
 
 function look(scene: Scene, number: number, { memory, at, slot, pid, turn }: Stage): void {
-  const hand = new Hand(newWorker(versionOf(), memory, at, number, [new Task(slot, pid)]))
+  const hand = new Hand(newWorker(memory, at, number, [new Task(slot, pid)]))
   const word = new Int32Array(turn)
   const seen: Seen = { looks: 0, still: 0, torn: 0, stale: 0, bad: [] }
   for (;;) {

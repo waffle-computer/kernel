@@ -152,9 +152,6 @@ export class Kernel {
   private readonly count: number
   private readonly never = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
   private readonly wakes: number[] = []
-  /** The descriptor and the row for the file that is being opened. */
-  private nextFd = NONE
-  private nextFile = NONE
 
   constructor(
     readonly memory: WebAssembly.Memory,
@@ -1138,7 +1135,7 @@ export class Kernel {
   }
 
   /** A free row, or NONE. Looking starts at a hint, which every successful change of these rows moves. */
-  private freeFile(): number {
+  freeFile(): number {
     const { words } = this
     const hint = words[G.FileHint]!
     for (let i = 0; i < MAX_FILES; i++) {
@@ -1201,39 +1198,14 @@ export class Kernel {
     this.update(() => this.set(FILE_BASE + file * F.WORDS + field, value))
   }
 
-  /** Inside a change of the store that opens a file: 0 when there is a descriptor and a row for it, or -errno. */
-  roomToOpen(slot: number): number {
-    this.nextFd = this.freeFd(slot, 0)
-    if (this.nextFd === NONE) return -Errno.MFILE
-    this.nextFile = this.freeFile()
-    return this.nextFile === NONE ? -Errno.NFILE : 0
-  }
-  /** The row that `roomToOpen` found. */
-  get openingRow(): number {
-    return this.nextFile
-  }
-  /** The same change: the file is open, with one descriptor. */
-  attach(slot: number, kind: FileKind, handle: number, aux: number, flags: number, fdFlags: number): number {
-    const { nextFd, nextFile } = this
-    this.fillFile(nextFile, kind, handle, aux, flags)
-    this.addRef(nextFile)
-    this.set(PROC_BASE + slot * P.WORDS + P.Fds + nextFd, (nextFile + 1) | fdFlags)
-    return nextFd
-  }
-  /** The same for a directory that `slot` works in from now on, which needs no descriptor. */
-  roomToWork(): number {
-    this.nextFile = this.freeFile()
-    return this.nextFile === NONE ? -Errno.NFILE : 0
-  }
-  attachCwd(slot: number, handle: number): number {
-    const { nextFile } = this
-    this.fillFile(nextFile, FileKind.Directory, handle, 0, Access.Read << FILE_ACCESS)
-    this.addRef(nextFile)
+  /** Inside a change of the store that has opened a directory: `slot` works there from now on. `file` is a free row. */
+  workIn(slot: number, file: number, handle: number): void {
+    this.fillFile(file, FileKind.Directory, handle, 0, Access.Read << FILE_ACCESS)
+    this.addRef(file)
     const at = PROC_BASE + slot * P.WORDS + P.Cwd
     const old = this.words[at]!
-    this.set(at, nextFile + 1)
+    this.set(at, file + 1)
     if (old) this.dropFile(old - 1)
-    return 0
   }
   /** An image file that was opened for writing has bytes of its own now. */
   becomeRegular(file: number): void {

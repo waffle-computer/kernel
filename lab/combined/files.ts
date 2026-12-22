@@ -18,69 +18,17 @@ const ROOM_TRIES = 6
 /** One read shows one state of the file. With more than this, its pages might not fit in the cache together. */
 const LONGEST_READ = 1 << 20
 
-/** Members of the store that are private to it. The joined kernel works below its interface in these places. */
-interface Inside {
-  cold: number
-  begin(): void
-  enter(): void
-  end(): number
-  abort(errno: number): number
-  repair(): number
-  finish(): void
-  finishDying(): void
-  endAndFree(): number
-  tellIfChanged(): void
-  opened(dir: number, path: string, flags: number, mode: number): number
-  newHandle(ino: number, flags: number, owner: number): number
-  releaseHandle(handle: number): void
-  set(address: number, value: number): void
-  setFloat(address: number, value: number): void
-  inode(ino: number): number
-  handleInode(handle: number): number
-  openInode(record: number): void
-  dirtyInode(ino: number): void
-  touch(ino: number, now: number): void
-  parentOf(dir: number, path: string): number
-  pack(path: string, from: number, to: number): void
-  find(parent: number): number
-  add(parent: number, type: number, mode: number): number
-  leafFrom: number
-  leafTo: number
-  clearPastEnd(ino: number, size: number, until: number): number
-  isDiskFull(): boolean
-  plan(pages: number): void
-  copyIn(ino: number, from: Uint8Array, start: number, size: number): number
-  copyOut(ino: number, into: Uint8Array, position: number): number
-  freeReplaced(): void
-  withRoom(ino: number, change: () => number): number
-  fetch(ino: number, count: number): number
-  consistent(sequence: number, attempt: () => number): number
-  readonly f: Float64Array
-}
-
 /** The owner of a handle is a row plus one. Those that a Worker has for itself name rows that do not exist. */
 const rowless = (worker: number): number => MAX_FILES + worker
-
-/** The rows of a file that is being opened. Both run inside the change. */
-export interface Opening {
-  /** 0 when there is room in the kernel's tables, or -errno. */
-  room(): number
-  /** The row that `room` found. */
-  readonly row: number
-  /** Fill them. What it returns is the result, and below zero undoes everything. */
-  attach(ino: number, handle: number): number
-}
 
 export class Files extends SharedStore implements Handles {
   /** The process whose call may wait for the disk. Without one, the whole Worker waits. */
   waiter = -1
   /** Notes that this process waits for the disk Worker. */
   onWait: (slot: number) => void = () => {}
-  private readonly inside: Inside
 
   constructor(memory: SharedArrayBuffer, at: Layout, lockAs: number) {
     super(memory, at, rowless(lockAs - 1) + 1, lockAs)
-    this.inside = this as unknown as Inside
     this.loader = { load: (ino, first, count) => this.askPages(ino, first, count) }
     this.onSync = () => this.askRoom()
     // The store would put a Worker that is being stopped to sleep, where Chromium needs two seconds to end it.
@@ -89,11 +37,6 @@ export class Files extends SharedStore implements Handles {
     }
   }
 
-  /** For whom the next path is looked up. */
-  actFor(uid: number, gid: number): void {
-    this.uid = uid
-    this.gid = gid
-  }
   private actForSystem(): void {
     this.actFor(0, 0)
   }
@@ -181,64 +124,43 @@ export class Files extends SharedStore implements Handles {
 
   // ---- Handles ----
 
-  /** Open a path for a process. Its row in the kernel's tables comes to be in the same change as the handle. */
-  openFor(dir: number, path: string, flags: number, mode: number, rows: Opening): number {
-    const once = (): number => this.openOnce(dir, path, flags, mode, rows)
-    const result = once()
-    return result === -Errno.NOSPC && this.isDurable ? this.inside.withRoom(0, once) : result
-  }
-  private openOnce(dir: number, path: string, flags: number, mode: number, rows: Opening): number {
-    const { inside, w } = this
-    inside.begin()
-    // First what does not depend on the path: a full table must not leave a new file behind.
-    const room = rows.room()
-    if (room < 0) return inside.abort(room)
-    if (w[Head.HANDLE_FREE] === 0 && w[Head.HANDLE_HIGH] === this.at.handles) return inside.abort(-Errno.NFILE)
-    const ino = inside.opened(dir, path, flags, mode)
-    if (ino < 0) return inside.abort(ino)
-    const result = rows.attach(ino, inside.newHandle(ino, flags, rows.row + 1))
-    // Working somewhere else may have closed the directory before.
-    this.isReleasing = false
-    if (result < 0) return inside.abort(result)
-    inside.endAndFree()
-    return result
-  }
-
   // Inside changes of the kernel, see `Handles`.
   private isReleasing = false
   release(handle: number): void {
     this.isReleasing = true
-    this.inside.releaseHandle(handle)
+    this.releaseHandle(handle)
   }
   settle(): void {
     if (!this.isReleasing) return
     this.isReleasing = false
-    this.inside.finish()
-    this.inside.finishDying()
-    this.inside.tellIfChanged()
+    this.finish()
+    this.finishDying()
+    this.tellIfChanged()
+  }
+  /** A change that did both, as when a process goes to work in another directory. */
+  override endAndFree(): number {
+    this.isReleasing = false
+    return super.endAndFree()
   }
   /** What the holder of the lock left half done is undone or finished, and a file that was being freed is freed. */
   mend(): number {
     this.isReleasing = false
-    const undone = this.inside.repair()
-    this.inside.tellIfChanged()
+    const undone = this.repair()
+    this.tellIfChanged()
     return undone
   }
   /** Handles without a row that this Worker had, as for a script that it was about to start. */
   orphansOf(worker: number): number[] {
     return this.handles().flatMap(({ handle, row }) => (row === rowless(worker) ? [handle] : []))
   }
-  private get f64(): Float64Array {
-    return this.inside.f
-  }
   private positionAt(handle: number): number {
     return (this.at.handle + handle * H.WORDS + H.POSITION) >> 1
   }
   position(handle: number): number {
-    return this.f64[this.positionAt(handle)]!
+    return this.f[this.positionAt(handle)]!
   }
   setPosition(handle: number, to: number): void {
-    this.f64[this.positionAt(handle)] = to
+    this.f[this.positionAt(handle)] = to
   }
   /** `O_APPEND` can be switched on and off. */
   setAppend(handle: number, on: boolean): void {
@@ -252,25 +174,24 @@ export class Files extends SharedStore implements Handles {
     const target = into.length > LONGEST_READ ? into.subarray(0, LONGEST_READ) : into
     if (shared) return this.readShared(handle, target)
     const at = this.positionAt(handle)
-    const from = this.f64[at]!
+    const from = this.f[at]!
     const n = this.read(handle, target, from)
-    if (n > 0) this.f64[at] = from + n
+    if (n > 0) this.f[at] = from + n
     return n
   }
   private readShared(handle: number, into: Uint8Array): number {
-    const { inside } = this
-    const ino = inside.handleInode(handle)
+    const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
     const at = this.positionAt(handle)
     for (;;) {
-      inside.enter()
-      const from = this.f64[at]!
-      const n = inside.copyOut(ino, into, from)
-      const { cold } = inside
-      if (cold < 0) this.f64[at] = from + n
+      this.enter()
+      const from = this.f[at]!
+      const n = this.copyOut(ino, into, from)
+      const { cold } = this
+      if (cold < 0) this.f[at] = from + n
       this.lock.drop()
       if (cold < 0) return n
-      const errno = inside.fetch(ino, Math.ceil((from + into.length) / PAGE) - cold)
+      const errno = this.fetch(ino, Math.ceil((from + into.length) / PAGE) - cold)
       if (errno < 0) return errno
     }
   }
@@ -279,32 +200,31 @@ export class Files extends SharedStore implements Handles {
   writeNext(handle: number, from: Uint8Array): number {
     const most = stepPages(this.at) * PAGE
     const part = from.length > most ? from.subarray(0, most) : from
-    return this.settledRoom(this.inside.withRoom(this.inside.handleInode(handle), () => this.writeOne(handle, part, AT_POSITION)))
+    return this.settledRoom(this.withRoom(this.handleInode(handle), () => this.writeOne(handle, part, AT_POSITION)))
   }
   /** The store's `writeStep`, with a position that is read and moved under the lock. */
   private writeOne(handle: number, all: Uint8Array, position: number): number {
-    const { inside } = this
-    const ino = inside.handleInode(handle)
+    const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
     if (all.length === 0) return 0
-    inside.begin()
-    if (inside.isDiskFull()) return inside.abort(-Errno.NOSPC)
-    inside.plan(Math.ceil(all.length / PAGE))
-    const r = inside.inode(ino)
+    this.begin()
+    if (this.isDiskFull()) return this.abort(-Errno.NOSPC)
+    this.plan(Math.ceil(all.length / PAGE))
+    const r = this.inode(ino)
     const h = this.at.handle + handle * H.WORDS
-    const size = inside.f[(r + I.SIZE) >> 1]!
-    const place = position === AT_POSITION ? inside.f[(h + H.POSITION) >> 1]! : position
+    const size = this.f[(r + I.SIZE) >> 1]!
+    const place = position === AT_POSITION ? this.f[(h + H.POSITION) >> 1]! : position
     const start = (this.w[h + H.FLAGS]! & OpenFlag.APPEND) !== 0 ? size : place
     const from = cutToFit(all, start)
-    if (from.length === 0) return inside.abort(-Errno.FBIG)
-    inside.openInode(r)
-    const errno = (start > size ? inside.clearPastEnd(ino, size, start) : 0) || inside.copyIn(ino, from, start, size)
-    if (errno !== 0) return inside.abort(errno)
-    inside.freeReplaced()
-    if (start + from.length > size) inside.setFloat(r + I.SIZE, start + from.length)
-    if (position === AT_POSITION) inside.setFloat(h + H.POSITION, start + from.length)
-    inside.touch(ino, Date.now())
-    inside.end()
+    if (from.length === 0) return this.abort(-Errno.FBIG)
+    this.openInode(r)
+    const errno = (start > size ? this.clearPastEnd(ino, size, start) : 0) || this.copyIn(ino, from, start, size)
+    if (errno !== 0) return this.abort(errno)
+    this.freeReplaced()
+    if (start + from.length > size) this.setFloat(r + I.SIZE, start + from.length)
+    if (position === AT_POSITION) this.setFloat(h + H.POSITION, start + from.length)
+    this.touch(ino, Date.now())
+    this.end()
     return from.length
   }
 
@@ -312,33 +232,30 @@ export class Files extends SharedStore implements Handles {
 
   /** A device number, or a program of the system image plus one. */
   private setAux(ino: number, aux: number): void {
-    const { inside } = this
-    inside.begin()
-    const r = inside.inode(ino)
-    inside.openInode(r)
-    inside.set(r + I.AUX, aux)
-    inside.dirtyInode(ino)
-    inside.end()
+    this.begin()
+    const r = this.inode(ino)
+    this.openInode(r)
+    this.set(r + I.AUX, aux)
+    this.dirtyInode(ino)
+    this.end()
   }
   /** Not for a directory. */
   auxOf(ino: number): number {
-    return this.w[this.inside.inode(ino) + I.AUX]!
+    return this.w[this.inode(ino) + I.AUX]!
   }
   typeOf(ino: number): number {
-    return this.w[this.inside.inode(ino) + I.MODE]! >>> 16
+    return this.typeAt(ino)
   }
   device(path: string, rdev: number): void {
     this.actForSystem()
     const out = { ino: 0 } as Stat
     if (this.stat(ROOT_INO, path, false, out) === 0) return
-    const { inside } = this
-    inside.begin()
-    const parent = inside.parentOf(ROOT_INO, path)
-    if (parent < 0) return void inside.abort(parent)
-    inside.pack(path, inside.leafFrom, inside.leafTo)
-    const ino = inside.add(parent, FileType.CHAR, 0o666)
-    if (ino < 0) throw new Error(`${path}: ${inside.abort(ino)}`)
-    inside.end()
+    this.begin()
+    const parent = this.placeFor(ROOT_INO, path)
+    if (parent < 0) return void this.abort(parent)
+    const ino = this.add(parent, FileType.CHAR, 0o666)
+    if (ino < 0) throw new Error(`${path}: ${this.abort(ino)}`)
+    this.end()
     this.setAux(ino, rdev)
   }
   /** A file whose bytes are program `image` of the system image. Only its size and mode are in the store. */
@@ -354,7 +271,11 @@ export class Files extends SharedStore implements Handles {
   /** Somebody opened an image file for writing: it gets bytes of its own. */
   materialize(handle: number, bytes: Uint8Array): number {
     if (this.size(handle) > 0) {
+      // With `O_APPEND` they would go behind the size that the file has already.
+      const appends = (this.w[this.at.handle + handle * H.WORDS + H.FLAGS]! & OpenFlag.APPEND) !== 0
+      this.setAppend(handle, false)
       const errno = this.writeAll(handle, bytes)
+      this.setAppend(handle, appends)
       if (errno < 0) return errno
     }
     this.setAux(this.inoOf(handle), 0)
@@ -387,10 +308,10 @@ export class Files extends SharedStore implements Handles {
   /** The absolute name of a directory. */
   pathOf(ino: number): string | number {
     let path = ""
-    const result = this.inside.consistent(Head.NAMES, () => {
+    const result = this.consistent(Head.NAMES, () => {
       path = ""
       for (let at = ino; at !== ROOT_INO; ) {
-        const parent = this.w[this.inside.inode(at) + I.PARENT]!
+        const parent = this.w[this.inode(at) + I.PARENT]!
         const d = this.entryOf(parent, at)
         if (d === 0) return -Errno.NOENT
         path = `/${this.nameOf(d)}${path}`
@@ -403,7 +324,7 @@ export class Files extends SharedStore implements Handles {
   private entryOf(parent: number, child: number): number {
     const { w, at } = this
     let steps = 0
-    for (let d = w[this.inside.inode(parent) + I.FIRST]!; d > 0 && steps < at.dentries; steps++) {
+    for (let d = w[this.inode(parent) + I.FIRST]!; d > 0 && steps < at.dentries; steps++) {
       if (w[at.dentry + d * D.WORDS + D.CHILD] === child) return d
       d = w[at.dentry + d * D.WORDS + D.NEXT]!
     }

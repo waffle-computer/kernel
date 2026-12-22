@@ -1,14 +1,14 @@
 /**
  * Where the time of the five calls goes, with `perf`. Function by function in Chromium. In Firefox and WebKit only how
  * much is code that the engine made from ours, and how much is the engine itself.
- * Usage: bun profile.ts ENGINE VERSION [CASE...]. The cases are those of `core cost`.
+ * Usage: bun profile.ts ENGINE [CASE...]. The cases are those of `core cost`.
  */
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import type { Result } from "../driver.ts"
 import { type Engine, openLab } from "../browsers.ts"
 import { SCRATCH } from "../places.ts"
 
-const [engine, version, ...cases] = process.argv.slice(2) as [Engine, string, ...string[]]
+const [engine, ...cases] = process.argv.slice(2) as [Engine, ...string[]]
 const RECORD_S = 2
 /** The program has to be at it before the recording begins, and until after its end. */
 const RUN_S = 6
@@ -21,7 +21,7 @@ Object.assign(process.env, { IONPERF: "func", PERF_SPEW_DIR: home, MOZ_DISABLE_C
 // NVIDIA's driver may crash here.
 if (engine === "webkit") Object.assign(process.env, { __EGL_VENDOR_LIBRARY_FILENAMES: "/usr/share/glvnd/egl_vendor.d/50_mesa.json", LIBGL_ALWAYS_SOFTWARE: "1" })
 const lab = await openLab(engine, engine === "chromium" ? { args: ["--no-sandbox", "--js-flags=--perf-basic-prof --interpreted-frames-native-stack"] } : {})
-await lab.call("boot", { host: { spread: "none", five: version } })
+await lab.call("boot", { host: { spread: "none" } })
 async function text(command: readonly string[]): Promise<string> {
   return new Response(Bun.spawn(command as string[], { stderr: "ignore" }).stdout).text()
 }
@@ -80,7 +80,7 @@ for (const name of cases.length > 0 ? cases : ["stat", "stat-many", "open-close"
   if (engine !== "chromium") await Bun.spawn(["perf", "inject", "--jit", "-i", `${home}/data`, "-o", `${home}/named`], { cwd: home, stdout: "ignore", stderr: "inherit" }).exited
   const lines = (await text(["perf", "script", "-i", engine === "chromium" ? `${home}/data` : `${home}/named`, "-F", "tid,comm,ip,sym,dso"])).trim().split("\n")
   const { out } = await running
-  console.log(`\n${engine} ${version} ${out.trim().split("\n")[0]!.split(" ").slice(0, 8).join(" ")}`)
+  console.log(`\n${engine} ${out.trim().split("\n")[0]!.split(" ").slice(0, 8).join(" ")}`)
   show(lines, engine === "chromium" ? await namesOf(pid) : [])
 }
 await lab.close()

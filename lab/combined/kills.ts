@@ -6,13 +6,13 @@ import { type Engine, openLab } from "./browsers.ts"
 import type { SlotCounts } from "./slots.ts"
 
 const [engine = "chromium", seconds = "20", ...wanted] = process.argv.slice(2) as [Engine, string?, ...string[]]
-/** Stores of the calls in `core/` within which a Worker stops before it is ended, with `LAB_FIVE=ts-checked`. */
+/** Stores of the calls in `core/` within which a Worker stops before it is ended. */
 const INSIDE = Number(process.env.LAB_INSIDE ?? 0)
 const WAYS: Readonly<Record<string, object>> = {
   busy: { workers: 5, warm: 5, volume: "kills1", host: { spread: "busy" } },
   /** The page adds Workers while others are ended. */
   usual: { workers: 5, restMs: 100, volume: "kills4" },
-  stages: { workers: 5, warm: 5, volume: "kills2", host: { spread: "stages" } },
+  stages: { workers: 5, warm: 5, volume: "kills2", host: { spread: "stages", stepped: INSIDE > 0 } },
   checked: { workers: 5, warm: 5, volume: "kills2", host: { spread: "stages", checked: true } },
   park: { workers: 24, warm: 8, wait: "park", volume: "kills3", host: { spread: "stages" } },
 }

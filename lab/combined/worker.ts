@@ -8,7 +8,6 @@ import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
 import { auditFiles } from "./audit.ts"
 import { arm, disarm } from "./core/checked.ts"
 import type { Mishap } from "./core/mishap.ts"
-import { versionOf } from "./core/version.ts"
 import { DASH, ENV, type ExitStatus, type Launch, type Result, run, sh } from "./driver.ts"
 import { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
@@ -82,6 +81,7 @@ async function start({ memory, at, image, number, lockName, birth, pageLock, opt
     post({ otherLocks: true })
     return false
   }
+  if (!Object.values(Wait).includes(wait)) throw new Error(`no way to wait: ${wait}`)
   kernel = new Kernel(memory, at, number)
   // It was ended while it started, and its number may belong to another one.
   if (!kernel.isAllowed(birth)) return false
@@ -93,7 +93,6 @@ async function start({ memory, at, image, number, lockName, birth, pageLock, opt
     diagnostic: (text) => void (diagnostics += text),
   }
   const programs = new SystemImage(image)
-  await versionOf(options.five).load?.()
   // The first one starts the programs and runs none itself.
   const Parked = number === HOME ? DriverHost : ParkHost
   host = (wait === Wait.PARK ? new Parked(kernel, files, programs, all, await synthesized()) : new SuspendHost(kernel, files, programs, all)) as typeof host
@@ -169,7 +168,7 @@ const ops = {
   },
   resetCost: (name: string, batches: number) => resetCost(host, name, batches),
   memories: async () => host.slots.counts,
-  /** A mishap within the next `steps` stores of the calls in `core/`, with the version for that. */
+  /** A mishap within the next `steps` stores of the calls in `core/`, with the option `stepped`. */
   arm: async (steps: number, mishap: Mishap) => arm(kernel.words, kernel.worker, steps, mishap),
   disarm: async () => disarm(),
 }

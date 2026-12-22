@@ -1,4 +1,4 @@
-/** A small kernel without programs, on which a version of the five calls can be tried and compared with another. */
+/** A small kernel without programs, on which the five calls can be tried. */
 import { SLOW } from "../../abi/gate.ts"
 import type { Seat } from "../../abi/placement.ts"
 import { NO_DEADLINE } from "../../abi/placement.ts"
@@ -8,14 +8,15 @@ import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout,
 import { SharedStore } from "../../files/src/shared/shared-store.ts"
 import { ROOT_INO } from "../../files/src/store.ts"
 import { auditFiles } from "../audit.ts"
-import { CombinedCalls, Device, type Lifecycle } from "../calls.ts"
+import { CombinedCalls, type Lifecycle } from "../calls.ts"
+import { Device } from "../devices.ts"
 import { Files } from "../files.ts"
 import { Kernel } from "../kernel/kernel.ts"
 import { DATA_BASE, F, FILE_BASE, FileKind, G, MAX_FILES, MAX_PROCS, P, PIPE_BASE, PROC_BASE, WORD_BYTES } from "../kernel/layout.ts"
 import { bufferOf, newMemory, storeLayout } from "../kernel/memory.ts"
 import { SystemImage } from "../system-image.ts"
 import { Task } from "../task.ts"
-import type { Caller, FiveCalls, Version } from "./five.ts"
+import { fiveCalls, type FiveCalls } from "./five.ts"
 
 export const AT_CWD = -2
 /** The Worker whose calls are tried, and one that recovers what it leaves. */
@@ -30,12 +31,14 @@ const CHAIN = 45
 const GUEST_PAGES = 1
 const CACHE_PAGES = 256
 
-export interface World extends Caller {
+export interface World {
+  readonly seat: Seat<Task>
+  readonly guest: Guest
   readonly calls: CombinedCalls
   readonly words: Int32Array
   readonly at: Layout
   readonly kernel: Kernel
-  readonly files: Files
+  readonly files: SteppedFiles
   readonly tasks: Task[]
   readonly five: FiveCalls
 }
@@ -55,9 +58,16 @@ function toolImage(): SystemImage {
 
 const image = toolImage()
 
-/** Its store runs `step` around every change of a word. */
-class SteppedFiles extends Files {
+/** Its store runs `step` around every change of a word, and `meanwhile` once before it takes the lock. */
+export class SteppedFiles extends Files {
   step: () => void = () => {}
+  meanwhile: (() => void) | undefined
+  override begin(): void {
+    const { meanwhile } = this
+    this.meanwhile = undefined
+    meanwhile?.()
+    super.begin()
+  }
   protected override set(address: number, value: number): void {
     this.step()
     super.set(address, value)
@@ -68,29 +78,34 @@ class SteppedFiles extends Files {
     super.mark(count)
     this.step()
   }
+  protected override letReadersInto(version: number): void {
+    this.step()
+    super.letReadersInto(version)
+    this.step()
+  }
 }
-/** What a Worker has: its own objects on the shared tables, and a program that calls. `step` runs around every change, `inGeneral` instead where the general code makes it. */
-export function newWorker(version: Version, memory: WebAssembly.Memory, at: Layout, worker: number, tasks: Task[], step?: () => void, inGeneral = step): World {
+/** What a Worker has: its own objects on the shared tables, and a program that calls. `step` runs around every change. */
+export function newWorker(memory: WebAssembly.Memory, at: Layout, worker: number, tasks: Task[], step?: () => void): World {
   const shared = bufferOf(memory)
   const kernel = new Kernel(memory, at, worker)
   const files = new SteppedFiles(shared, at, worker + 1)
-  if (inGeneral) {
-    files.step = inGeneral
-    kernel.chaos = inGeneral
+  if (step) {
+    files.step = step
+    kernel.chaos = step
   }
-  const calls = new CombinedCalls(kernel, files, image, idle)
+  const calls = new CombinedCalls(kernel, files, image, idle, step)
   const guest = new Guest()
   guest.bind(new WebAssembly.Memory({ initial: GUEST_PAGES }))
   const seat: Seat<Task> = { proc: tasks[0]!, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0 }
-  return { seat, guest, calls, at, words: kernel.words, kernel, files, tasks, five: version.start(calls, step)({ seat, guest }) }
+  return { seat, guest, calls, at, words: kernel.words, kernel, files, tasks, five: fiveCalls(calls, seat, guest) }
 }
 /** `durable`: changes are noted for a disk Worker, though there is none. */
-export function makeWorld(version: Version, durable = false): World {
-  const at = storeLayout(CACHE_PAGES)
+export function makeWorld(durable = false, pages = CACHE_PAGES): World {
+  const at = storeLayout(pages)
   const memory = newMemory(at)
   SharedStore.format(bufferOf(memory), at, durable)
   const tasks: Task[] = []
-  const world = newWorker(version, memory, at, WORKER, tasks)
+  const world = newWorker(memory, at, WORKER, tasks)
   furnish(world.files)
   for (const user of USERS) tasks.push(newTask(world.calls, user))
   world.seat.proc = tasks[0]!
@@ -109,13 +124,15 @@ export function newTask(calls: CombinedCalls, { uid, gid }: User): Task {
 
 /** The mask as a program gets it: the quick way first. */
 export function maskIn({ five, calls, seat, kernel }: World, how: number, set: number, old: number): number {
-  const first = five.quickMask ? five.quickMask(how, set, old) : SLOW
+  const first = five.quickMask(how, set, old)
   if (first === SLOW) return five.mask(how, set, old)
   if (calls.gone(seat.proc) || kernel.deliverable(seat.proc.slot)) throw new Error("the quick answer was not all there was to do")
   return first
 }
 
-function furnish(files: Files): void {
+/** What furnishes a store, and also the model of one. */
+export type Furnished = Pick<Files, "makeDirs" | "device" | "imageFile" | "put" | "symlink" | "chown" | "chmod">
+export function furnish(files: Furnished): void {
   for (const path of ["/bin", "/dev", "/etc", "/home/u/pub/deep/er", "/home/v", "/open/d", "/open/e", "/search", "/list"]) files.makeDirs(path)
   files.device("/dev/null", Device.NULL)
   files.device("/dev/tty", Device.TTY)

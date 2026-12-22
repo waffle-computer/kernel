@@ -1,11 +1,9 @@
-/** The fast TypeScript version with a hook at every store, so that a test can end it there in a real Worker. */
-import { fast } from "./fast.ts"
-import type { Version } from "./five.ts"
+/** A hook at every store of the calls in `core/`, so that a test can end a real Worker there. */
 import { after, type Mishap } from "./mishap.ts"
 
-/** There is one version in each Worker. */
+/** There is one kernel in each Worker. */
 let onStep: (() => void) | undefined
-export const fastChecked: Version = { name: "ts-checked", start: (calls) => fast.start(calls, () => onStep?.()) }
+export const stepped = (): void => onStep?.()
 
 /** Let this Worker meet a mishap at a later step of a call. */
 export function arm(words: Int32Array, worker: number, steps: number, mishap: Mishap): void {

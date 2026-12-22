@@ -1,21 +1,21 @@
 /**
- * The five calls in the fastest TypeScript that I know. They work on the shared words directly: no string, no object
- * and no closure per call, the lock only for changes, and in the undo log only words that others rely on.
+ * The calls that programs make most: open, dup, close, stat and the signal mask. They work on the shared words directly,
+ * without a string, an object or a closure per call, and take the lock only for changes. The rest of the kernel opens
+ * its files here too.
  *
- * What is rare stays with the general code: long names for new files, emptying a file that has something in it, a file
- * that has to be freed, pipes that close, the own terminal, errors of `open` that depend on the file, and whatever
- * happens while another Worker has the lock.
+ * What ends more than a descriptor goes on to the kernel: the last end of a pipe, the last descriptor of a file that was
+ * unlinked or locked, and whatever `dup` and `close` find while another Worker has the lock.
  */
 import { SLOW } from "../../abi/gate.ts"
-import { Access, accessOf, ENAMETOOLONG, ENOENT, ENOTDIR, FdFlag, Open, writeNs } from "../../abi/wire.ts"
-import { DentryField as D, DiskState, HandleField as H, Head, InodeField as I } from "../../files/src/shared/layout.ts"
-import { FileType, OpenFlag } from "../../files/src/store.ts"
-import { type CombinedCalls, Device } from "../calls.ts"
-import { MaskChange } from "../kernel/kernel.ts"
-import { Errno, F, FileKind, G, P, Signal } from "../kernel/layout.ts"
-import { Of, placesOf, sameAsLayout } from "./at.ts"
-import { type Caller, DupFlag, FOLLOW, type FiveCalls, general, LONGEST_PATH, MASK_BYTES, NO_DISPATCH, STAT_BYTES, StatHas, type Version } from "./five.ts"
-import { makePaths, NOT_HERE, Who } from "./paths.ts"
+import { Access, accessOf, byteString, EFAULT, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, Open, writeNs } from "../../abi/wire.ts"
+import { HandleField as H, Head, InodeField as I, LOCK_WAITERS } from "../../files/src/shared/layout.ts"
+import { Who } from "../../files/src/shared/lookup.ts"
+import { FileType, OpenFlag, ROOT_INO } from "../../files/src/store.ts"
+import { type Kernel, MaskChange } from "../kernel/kernel.ts"
+import { Errno, F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, G, MAX_FDS, MAX_FILES, P, PROC_BASE, Signal } from "../kernel/layout.ts"
+import { Device, NO_NAME, openName } from "../devices.ts"
+import type { Files } from "../files.ts"
+import { DupFlag, FOLLOW, LONGEST_PATH, MASK_BYTES, NO_DISPATCH, STAT_BYTES, StatHas } from "./five.ts"
 
 const AT_CWD = -2
 const SLASH = 47
@@ -25,23 +25,16 @@ const PROC = 0x6f72702f
 const SHORTEST_NAMED = "/dev/fd/3".length
 /** Bits of the call that a handle remembers. They are the same ones there. */
 const HANDLE_FLAGS = Open.CREAT | Open.DIRECTORY | Open.EXCL | Open.TRUNC | Open.PATH
-const PERMISSIONS = 0o777
 /** Entries of the log for a new description. */
 const OPENING = 5
-/** The first two places in a directory are `.` and `..`. */
-const FIRST_COOKIE = 3
-/** As in the last digit of a mode. */
-enum May {
-  SEARCH = 1,
-  WRITE = 2,
-  READ = 4,
-}
 const FILE_BLOCK = 512
 const TWO_32 = 0x1_0000_0000
 /** Signals 9 and 19 cannot be blocked. The tables have each signal at the bit of its number. */
 const NEVER_BLOCKED = (1 << Signal.KILL) | (1 << Signal.STOP)
 /** So many changes of the mask may pass before the program has to give way once. */
 const MASKS_A_TURN = 256
+/** So often a file may change while `stat` reads it. Then it takes the lock. */
+const TRIES = 64
 
 /** What `stat` answers for one inode, as the program wants it, and for which version of the inode. */
 enum Record {
@@ -51,33 +44,47 @@ enum Record {
 }
 const RECORDS = 512
 
-/** Once in each Worker, see `makePaths`. For tests, `step` runs around every store to the tables. */
-function makeCore({ kernel }: CombinedCalls, step?: () => void) {
-  const { PROCS, FILES, HEAD, LOG, INODES, DENTRIES, HANDLES, INODES_END, DENTRIES_END, HANDLES_END } = placesOf()
-  const words = kernel.words
+/** What a descriptor for a file of this type is. */
+function kindOf(type: number, aux: number): FileKind {
+  if (type === FileType.DIR) return FileKind.Directory
+  if (type === FileType.CHAR) return FileKind.Device
+  return aux > 0 ? FileKind.Image : FileKind.Regular
+}
+
+/** What the calls here leave to somebody who has more than the tables. */
+export interface Beside {
+  /** A file of the system image was opened for writing: `fd`, or -errno. */
+  ownBytes(slot: number, fd: number): number
+  /** `stat` for a descriptor of any kind. 0, or -errno. */
+  fstatTo(slot: number, fd: number, view: DataView, out: number): number
+}
+export type Fast = ReturnType<typeof makeFast>
+/** Once in each Worker, see `makeLookup`. For tests, `step` runs around every store to the tables. */
+export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: () => void) {
+  const { words } = kernel
+  const { at, paths } = files
+  const HEAD = at.base
+  const LOG = HEAD + at.undo
+  const INODES = HEAD + at.inode
+  const HANDLES = HEAD + at.handle
+  const HANDLES_END = at.handles
+  const PROCS = PROC_BASE
+  const FILES = FILE_BASE
   const w = step ? stepped(words, step) : words
   const f = step ? stepped(new Float64Array(words.buffer), step) : new Float64Array(words.buffer)
   /** Its number in the lock. */
   const owner = kernel.worker + 1
-  const { who, name, find, parent: parentOf, namedIn, bucketOf, may } = makePaths(words)
+  const { who, find } = paths
   const records = new Int32Array(RECORDS * Record.WORDS)
   const recordView = new DataView(records.buffer)
   const nothing = new Int32Array(new SharedArrayBuffer(4))
   let masks = MASKS_A_TURN
-  return { open, dup, close, stat, quickMask }
+  return { base, open, openPath, dup, close, stat, mask, quickMask }
 
   /** From here on the first `count` entries of the log are undone if this Worker ends. */
   function mark(count: number): void {
     w[HEAD + Head.UNDO] = count
   }
-  /** A store that others see after all before it and before all after it, on ARM too. */
-  function fence(address: number, value: number): void {
-    step?.()
-    Atomics.store(words, address, value)
-    Atomics.load(words, address)
-    step?.()
-  }
-
   /** The lock, if nobody has it. */
   function take(): boolean {
     if (Atomics.compareExchange(words, HEAD + Head.LOCK, 0, owner) !== 0) return false
@@ -86,7 +93,7 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
     return false
   }
   function drop(): void {
-    if ((Atomics.exchange(words, HEAD + Head.LOCK, 0) & Of.LOCK_WAITERS) !== 0) Atomics.notify(words, HEAD + Head.LOCK, 1)
+    if ((Atomics.exchange(words, HEAD + Head.LOCK, 0) & LOCK_WAITERS) !== 0) Atomics.notify(words, HEAD + Head.LOCK, 1)
   }
   /**
    * The change is done. The load looks useless, but without one between `mark` and here a compiler may leave out what
@@ -98,68 +105,99 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
   }
 
   /** The directory where a path starts, or -errno. What follows is done for this process. */
-  function base(row: number, dirfd: number, first: number): number {
+  function base(slot: number, dirfd: number, first: number): number {
+    const row = PROCS + slot * P.WORDS
     who[Who.UID] = w[row + P.Uid]!
     who[Who.GID] = w[row + P.Gid]!
-    if (first === SLASH) return Of.ROOT
-    const file = dirfd === AT_CWD ? w[row + P.Cwd]! : dirfd >= 0 && dirfd < Of.FDS ? w[row + P.Fds + dirfd]! & Of.FD_FILE : 0
+    if (first === SLASH) return ROOT_INO
+    const file = dirfd === AT_CWD ? w[row + P.Cwd]! : dirfd >= 0 && dirfd < MAX_FDS ? w[row + P.Fds + dirfd]! & FD_FILE : 0
     if (file === 0) return -Errno.BADF
     const at = FILES + (file - 1) * F.WORDS
     if (w[at + F.Kind]! < FileKind.Regular) return -ENOTDIR
     return w[HANDLES + w[at + F.Object]! * H.WORDS + H.INODE]!
   }
-
-  /** Whether a path that leads nowhere may stand for a descriptor, which the general code knows. */
-  function mayBeNamed(view: DataView, at: number, length: number): boolean {
-    if (length < SHORTEST_NAMED) return false
+  /** The descriptor for which a path that leads nowhere may stand, or `NO_NAME`. */
+  function named(view: DataView, at: number, length: number): number {
+    if (length < SHORTEST_NAMED) return NO_NAME
     const start = view.getInt32(at, true)
-    return start === DEV || start === PROC
+    return start === DEV || start === PROC ? openName(byteString(new Uint8Array(view.buffer), at, length)) : NO_NAME
   }
 
   function open(slot: number, view: DataView, limit: number, dirfd: number, dirflags: number, at: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number {
-    if (at + length > limit || out + 4 > limit || length === 0 || length > LONGEST_PATH) return NOT_HERE
-    const row = PROCS + slot * P.WORDS
-    const dir = base(row, dirfd, view.getUint8(at))
+    if (at + length > limit || out + 4 > limit) return EFAULT
+    if (length === 0) return ENOENT
+    if (length > LONGEST_PATH) return ENAMETOOLONG
+    const dir = base(slot, dirfd, view.getUint8(at))
     if (dir < 0) return -dir
     const access = accessOf(rights) | (oflags & Open.WRITE_INTENT ? Access.WRITE : 0)
-    const flags = (oflags & HANDLE_FLAGS) | (access & Access.READ ? OpenFlag.READ : 0) | (access & Access.WRITE ? OpenFlag.WRITE : 0)
-      | (fdflags & FdFlag.APPEND ? OpenFlag.APPEND : 0) | (dirflags & FOLLOW ? 0 : OpenFlag.NOFOLLOW)
-    const fileFlags = (fdflags & Of.FILE_FLAGS) | (access << Of.FILE_ACCESS) | (oflags & Open.PATH ? Of.FILE_PATH_ONLY : 0)
-    const fdBits = oflags & Open.CLOEXEC ? Of.FD_CLOEXEC : 0
-
-    const ino = find(view, limit, dir, at, length, dirflags & FOLLOW)
-    let fd = NOT_HERE
-    if (ino === -Errno.NOENT && mayBeNamed(view, at, length)) return NOT_HERE
-    if (ino > 0) fd = openKnown(row, ino, access, flags, fileFlags, fdBits)
-    else if (ino === -Errno.NOENT && (oflags & Open.CREAT) !== 0) {
-      if ((oflags & (Open.DIRECTORY | Open.PATH)) !== 0) return NOT_HERE
-      const parent = parentOf(view, limit, dir, at, length)
-      if (parent > 0) fd = openNew(row, parent, mode & ~w[row + P.Umask]! & PERMISSIONS, flags, fileFlags, fdBits)
-    } else if (ino !== NOT_HERE && (oflags & Open.CREAT) === 0 && hasRoom(row)) return -ino
-    if (fd === NOT_HERE) return NOT_HERE
+    const fd = openPath(slot, view, limit, dir, at, length, dirflags & FOLLOW, oflags, access, fdflags, mode, 0)
+    if (fd < 0) return -fd
     view.setInt32(out, fd, true)
     return 0
   }
-  /** A file that is there. `O_CREAT` changes nothing then, and `O_TRUNC` nothing when it is empty. */
-  function openKnown(row: number, ino: number, access: number, flags: number, fileFlags: number, fdBits: number): number {
+  /**
+   * The new descriptor, or -errno. `base` was asked for `dir`. The row, the handle and the descriptor come to be in one
+   * change, together with a new file.
+   */
+  function openPath(slot: number, view: DataView, limit: number, dir: number, at: number, length: number, follow: number, oflags: number, access: number, fdflags: number, mode: number, fdBits: number): number {
+    const row = PROCS + slot * P.WORDS
+    // It opens only the name, and neither makes nor empties a file, as on Linux.
+    if ((oflags & Open.PATH) !== 0) oflags &= ~(Open.CREAT | Open.EXCL | Open.TRUNC)
+    const flags = (oflags & HANDLE_FLAGS) | (access & Access.READ ? OpenFlag.READ : 0) | (access & Access.WRITE ? OpenFlag.WRITE : 0)
+      | (fdflags & FdFlag.APPEND ? OpenFlag.APPEND : 0) | (follow !== 0 ? 0 : OpenFlag.NOFOLLOW)
+    const fileFlags = (fdflags & FILE_FLAGS) | (access << FILE_ACCESS) | (oflags & Open.PATH ? FILE_PATH_ONLY : 0)
+    if ((oflags & Open.CLOEXEC) !== 0) fdBits |= FD_CLOEXEC
+
+    let ino = find(view, limit, dir, at, length, follow)
+    if (ino === -ENOENT && follow !== 0) {
+      const fd = named(view, at, length)
+      if (fd !== NO_NAME) return reopen(slot, fd, access, fdBits)
+    }
+    // What is missing takes no lock. But a full table is told before a wrong path.
+    if (ino < 0 && (flags & OpenFlag.CREAT) === 0 && hasRoom(row)) return ino
+    files.begin()
     const fd = freeFd(row)
-    if (fd < 0 || (flags & OpenFlag.EXCL) !== 0 || !take()) return NOT_HERE
-    const r = INODES + ino * I.WORDS
-    const mode = w[r + I.MODE]!
-    const aux = mode >>> 16 === FileType.DIR ? 0 : w[r + I.AUX]!
-    const kind = kindToOpen(ino, mode, aux, access, flags)
     const file = freeFile()
     const handle = w[HEAD + Head.HANDLE_FREE] || w[HEAD + Head.HANDLE_HIGH]!
+    if (fd < 0) return files.abort(-Errno.MFILE)
+    if (file < 0 || handle === HANDLES_END) return files.abort(-Errno.NFILE)
     // The path was looked up without the lock.
-    if (kind === FileKind.Free || w[HEAD + Head.MOVED] !== who[Who.MOVED] || file < 0 || handle === HANDLES_END) {
-      drop()
-      return NOT_HERE
+    if (ino > 0 && w[HEAD + Head.MOVED] === who[Who.MOVED] && !changesFile(ino, flags)) {
+      const refused = paths.refusal(ino, flags)
+      if (refused !== 0) return files.abort(refused)
+    } else {
+      ino = files.opened(view, limit, dir, at, length, flags, mode & ~w[row + P.Umask]!)
+      if (ino < 0) return files.abort(ino)
     }
-    noteOpening(0, row + P.Fds + fd, file, handle, r + I.OPENS)
-    mark(OPENING)
+    const r = INODES + ino * I.WORDS
+    const type = w[r + I.MODE]! >>> 16
+    const aux = type === FileType.DIR ? 0 : w[r + I.AUX]!
+    if (type === FileType.CHAR && aux === Device.TTY && (oflags & Open.PATH) === 0) {
+      files.abort(0)
+      const terminal = w[row + P.Terminal]! - 1
+      return terminal < 0 ? -ENXIO : kernel.openTerminal(slot, terminal, fdBits, fileFlags)
+    }
+    const kind = kindOf(type, aux)
+    const noted = w[HEAD + Head.UNDO]!
+    noteOpening(noted, row + P.Fds + fd, file, handle, r + I.OPENS)
+    mark(noted + OPENING)
     fillOpening(row + P.Fds + fd, fdBits, file, kind, fileFlags, aux, handle, flags, ino, r + I.OPENS)
-    end()
-    return fd
+    if (noted === 0) end()
+    else files.end()
+    return kind === FileKind.Image && (access & Access.WRITE) !== 0 && (oflags & Open.PATH) === 0 ? beside.ownBytes(slot, fd) : fd
+  }
+  /** Whether opening this file as asked may do something to files too, or fail in a way of its own. */
+  function changesFile(ino: number, flags: number): boolean {
+    if ((flags & (OpenFlag.CREAT | OpenFlag.TRUNC)) === 0) return false
+    if ((flags & (OpenFlag.EXCL | OpenFlag.DIRECTORY)) !== 0 || w[INODES + ino * I.WORDS + I.MODE]! >>> 16 === FileType.DIR) return true
+    return (flags & OpenFlag.TRUNC) !== 0 && f[(INODES + ino * I.WORDS + I.SIZE) >> 1] !== 0
+  }
+  /** Another descriptor for the same open file, as on FreeBSD and macOS: they share the position. */
+  function reopen(slot: number, fd: number, access: number, fdBits: number): number {
+    const file = kernel.file(slot, fd)
+    if (file < 0) return -ENOENT
+    if (((w[FILES + file * F.WORDS + F.Flags]! >> FILE_ACCESS) & access) !== access) return -Errno.ACCES
+    return dup(slot, fd, 0, fdBits !== 0 ? DupFlag.CLOEXEC : 0)
   }
   /** Note what a new description changes, from entry `n` of the log on. The other words of a free row mean nothing. */
   function noteOpening(n: number, fdAt: number, file: number, handle: number, opensAt: number): void {
@@ -194,194 +232,56 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
     w[f + F.Aux] = aux
     w[f + F.Kind] = kind
     w[fdAt] = (file + 1) | fdBits
-    w[G.FileHint] = (file + 1) % Of.FILES
-  }
-  /** A new file with the name that `parent` read, in that directory. */
-  function openNew(row: number, parent: number, permissions: number, flags: number, fileFlags: number, fdBits: number): number {
-    const fd = freeFd(row)
-    // Reading the clock takes longer than many of the lines below, so not under the lock.
-    const now = Date.now()
-    if (fd < 0 || !take()) return NOT_HERE
-    const p = INODES + parent * I.WORDS
-    const file = freeFile()
-    const handle = w[HEAD + Head.HANDLE_FREE] || w[HEAD + Head.HANDLE_HIGH]!
-    const inodeList = HEAD + (w[HEAD + Head.INODE_FREE] !== 0 ? Head.INODE_FREE : Head.INODE_HIGH)
-    const ino = w[inodeList]!
-    const nameList = HEAD + (w[HEAD + Head.DENTRY_FREE] !== 0 ? Head.DENTRY_FREE : Head.DENTRY_HIGH)
-    const d = w[nameList]!
-    const isPlace = w[HEAD + Head.MOVED] === who[Who.MOVED] && w[p + I.NLINK] !== 0 && may(parent, w[p + I.MODE]!, May.WRITE | May.SEARCH)
-    const isRoom = file >= 0 && handle !== HANDLES_END && ino !== INODES_END && d !== DENTRIES_END && w[HEAD + Head.FULL] === 0
-    if (!isPlace || !isRoom || namedIn(parent) !== 0) {
-      drop()
-      return NOT_HERE
-    }
-
-    const isDurable = w[HEAD + Head.DURABLE] !== 0
-    const r = INODES + ino * I.WORDS
-    const n = DENTRIES + d * D.WORDS
-    const bucket = bucketOf(parent)
-    const last = w[p + I.LAST]!
-    const link = last === 0 ? p + I.FIRST : DENTRIES + last * D.WORDS + D.NEXT
-    const names = w[HEAD + Head.NAMES]!
-    const seq = w[r + I.SEQ]!
-    const parentSeq = w[p + I.SEQ]!
-    let count = note(OPENING, HEAD + Head.NAMES)
-    count = note(count, r + I.SEQ)
-    count = note(count, p + I.SEQ)
-    count = note(count, inodeList)
-    count = note(count, r + I.MODE)
-    count = note(count, r + I.DIRTY)
-    count = note(count, nameList)
-    count = note(count, n + D.PARENT)
-    count = note(count, n + D.NEXT)
-    count = note(count, bucket)
-    count = note(count, link)
-    count = note(count, p + I.LAST)
-    count = note(count, p + I.COOKIE)
-    count = note(count, p + I.COUNT)
-    count = note(count, p + I.MTIME)
-    count = note(count, p + I.MTIME + 1)
-    count = note(count, p + I.CTIME)
-    count = note(count, p + I.CTIME + 1)
-    if (isDurable) {
-      count = note(count, p + I.DIRTY)
-      count = note(count, HEAD + Head.DIRTY_INODES)
-      count = note(count, HEAD + Head.DIRTY_DENTRIES)
-    }
-    noteOpening(0, row + P.Fds + fd, file, handle, r + I.OPENS)
-    mark(count)
-    // Readers wait from here on.
-    w[r + I.SEQ] = seq + 1
-    w[p + I.SEQ] = parentSeq + 1
-    fence(HEAD + Head.NAMES, names + 1)
-
-    w[inodeList] = inodeList === HEAD + Head.INODE_FREE ? w[r + I.DIRTY]! : ino + 1
-    w[r + I.MODE] = (FileType.FILE << 16) | permissions
-    w[r + I.UID] = who[Who.UID]!
-    w[r + I.GID] = who[Who.GID]!
-    w[r + I.NLINK] = 1
-    f[(r + I.SIZE) >> 1] = 0
-    f[(r + I.ATIME) >> 1] = now
-    f[(r + I.MTIME) >> 1] = now
-    f[(r + I.CTIME) >> 1] = now
-    w[r + I.DIRTY] = 0
-    w[r + I.COOKIE] = FIRST_COOKIE
-    w[r + I.AUX] = 0
-
-    w[nameList] = nameList === HEAD + Head.DENTRY_FREE ? w[n + D.NEXT]! : d + 1
-    for (let i = 0; i < Of.INLINE_NAME_WORDS && i < who[Who.NAME_WORDS]!; i++) w[n + D.NAME + i] = name[i]!
-    w[n + D.PARENT] = parent
-    w[n + D.CHILD] = ino
-    w[n + D.HASH] = who[Who.NAME_HASH]!
-    w[n + D.LENGTH] = who[Who.NAME_LENGTH]!
-    w[n + D.COOKIE] = w[p + I.COOKIE]!
-    w[n + D.NEXT] = 0
-    w[n + D.PREVIOUS] = last
-    w[n + D.DIRTY] = 0
-    w[n + D.BUCKET_NEXT] = w[bucket]!
-    w[bucket] = d
-    w[link] = d
-    w[p + I.LAST] = d
-    w[p + I.COOKIE] = w[p + I.COOKIE]! + 1
-    w[p + I.COUNT] = w[p + I.COUNT]! + 1
-    f[(p + I.MTIME) >> 1] = now
-    f[(p + I.CTIME) >> 1] = now
-    if (isDurable) listForDisk(r, ino, n, d, p, parent)
-    fillOpening(row + P.Fds + fd, fdBits, file, FileKind.Regular, fileFlags, 0, handle, flags, ino, r + I.OPENS)
-
-    // From here on it is finished rather than undone.
-    fence(HEAD + Head.UNDO, -count)
-    w[r + I.SEQ] = seq + 2
-    w[p + I.SEQ] = parentSeq + 2
-    w[HEAD + Head.NAMES] = names + 2
-    w[HEAD + Head.UNDO] = 0
-    if (isDurable) tellDisk()
-    drop()
-    return fd
-  }
-  /** Entry `n` of the log: what is in `address` now. */
-  function note(n: number, address: number): number {
-    w[LOG + n * 2] = address
-    w[LOG + n * 2 + 1] = w[address]!
-    return n + 1
-  }
-  /** The order is that of the general code. */
-  function listForDisk(r: number, ino: number, n: number, d: number, p: number, parent: number): void {
-    w[r + I.DIRTY] = w[HEAD + Head.DIRTY_INODES]!
-    w[HEAD + Head.DIRTY_INODES] = ino
-    w[n + D.DIRTY] = w[HEAD + Head.DIRTY_DENTRIES]!
-    w[HEAD + Head.DIRTY_DENTRIES] = d
-    if (w[p + I.DIRTY] === 0) {
-      w[p + I.DIRTY] = w[HEAD + Head.DIRTY_INODES]!
-      w[HEAD + Head.DIRTY_INODES] = parent
-    }
-    // Before the change is done: one too many does no harm.
-    w[HEAD + Head.CHANGES] = w[HEAD + Head.CHANGES]! + 1
-  }
-  function tellDisk(): void {
-    const disk = Atomics.load(words, HEAD + Head.DISK_IDLE)
-    const isFull = w[HEAD + Head.DIRTY_PAGE_COUNT]! > w[HEAD + Head.PAGES]! >> 2
-    if (disk !== DiskState.IDLE && !(disk === DiskState.GATHERING && isFull)) return
-    if (Atomics.compareExchange(words, HEAD + Head.DISK_IDLE, disk, DiskState.AWAKE) !== disk) return
-    Atomics.add(words, HEAD + Head.DISK_WAKE, 1)
-    Atomics.notify(words, HEAD + Head.DISK_WAKE)
+    w[G.FileHint] = (file + 1) % MAX_FILES
   }
   function freeFd(row: number): number {
-    const limit = Math.min(Of.FDS, w[row + P.FileLimit]! || Of.FDS)
+    const limit = Math.min(MAX_FDS, w[row + P.FileLimit]! || MAX_FDS)
     for (let fd = 0; fd < limit; fd++) if (w[row + P.Fds + fd] === 0) return fd
     return -1
   }
-  /** The free row that the general code would take, or -1 when that one is before the hint. */
+  /** Looking starts at a hint, which every change of these rows moves. */
   function freeFile(): number {
-    for (let file = w[G.FileHint]!; file < Of.FILES; file++) if (w[FILES + file * F.WORDS + F.Kind] === FileKind.Free) return file
+    const hint = w[G.FileHint]!
+    for (let file = hint; file < MAX_FILES; file++) if (w[FILES + file * F.WORDS + F.Kind] === FileKind.Free) return file
+    for (let file = 0; file < hint; file++) if (w[FILES + file * F.WORDS + F.Kind] === FileKind.Free) return file
     return -1
   }
-  /** A full table is told before a wrong path. */
   function hasRoom(row: number): boolean {
     return freeFd(row) >= 0 && freeFile() >= 0 && (w[HEAD + Head.HANDLE_FREE] !== 0 || w[HEAD + Head.HANDLE_HIGH] !== HANDLES_END)
   }
-  /** What a descriptor for this inode is, or `Free` when the general code has to look. */
-  function kindToOpen(ino: number, mode: number, aux: number, access: number, flags: number): FileKind {
-    const type = mode >>> 16
-    const isPathOnly = (flags & OpenFlag.PATH) !== 0
-    const isWriting = (access & Access.WRITE) !== 0
-    if (!isPathOnly && !may(ino, mode, (access & Access.READ ? May.READ : 0) | (isWriting ? May.WRITE : 0))) return FileKind.Free
-    if ((flags & OpenFlag.TRUNC) !== 0 && (!isWriting || f[(INODES + ino * I.WORDS + I.SIZE) >> 1] !== 0)) return FileKind.Free
-    if (type === FileType.DIR) return isWriting || (flags & OpenFlag.CREAT) !== 0 ? FileKind.Free : FileKind.Directory
-    if ((flags & OpenFlag.DIRECTORY) !== 0) return FileKind.Free
-    if (type === FileType.CHAR) return aux === Device.TTY && !isPathOnly ? FileKind.Free : FileKind.Device
-    if (type !== FileType.FILE) return FileKind.Free
-    if (aux === 0) return FileKind.Regular
-    return isWriting ? FileKind.Free : FileKind.Image
-  }
 
+  /** The kernel's way: it knows every error, waits for the lock, and ends what loses its last descriptor. */
+  function dupThere(slot: number, fd: number, target: number, flags: number): number {
+    return kernel.dup(slot, fd, target, (flags & DupFlag.EXACT) !== 0, (flags & DupFlag.CLOEXEC) !== 0)
+  }
   function dup(slot: number, fd: number, target: number, flags: number): number {
     const fds = PROCS + slot * P.WORDS + P.Fds
-    const file = fd >= 0 && fd < Of.FDS ? w[fds + fd]! & Of.FD_FILE : 0
-    const limit = Math.min(Of.FDS, w[fds - P.Fds + P.FileLimit]! || Of.FDS)
-    if (file === 0 || target < 0 || target >= limit) return NOT_HERE
+    const file = fd >= 0 && fd < MAX_FDS ? w[fds + fd]! & FD_FILE : 0
+    const limit = Math.min(MAX_FDS, w[fds - P.Fds + P.FileLimit]! || MAX_FDS)
+    if (file === 0 || target < 0 || target >= limit) return dupThere(slot, fd, target, flags)
     const exact = (flags & DupFlag.EXACT) !== 0
-    if (!exact) while (target < limit && w[fds + target] !== 0) target++
-    if (target === limit || (exact && target === fd)) return NOT_HERE
-    const old = w[fds + target]!
-    if (!take()) return NOT_HERE
-    const word = file | (flags & DupFlag.CLOEXEC ? Of.FD_CLOEXEC : 0)
+    let to = target
+    if (!exact) while (to < limit && w[fds + to] !== 0) to++
+    if (to === limit || (exact && to === fd)) return dupThere(slot, fd, target, flags)
+    const old = w[fds + to]!
+    if (!take()) return dupThere(slot, fd, target, flags)
+    const word = file | (flags & DupFlag.CLOEXEC ? FD_CLOEXEC : 0)
     const refs = FILES + (file - 1) * F.WORDS + F.Refs
-    const oldRefs = FILES + ((old & Of.FD_FILE) - 1) * F.WORDS + F.Refs
+    const oldRefs = FILES + ((old & FD_FILE) - 1) * F.WORDS + F.Refs
     if (old !== 0 && w[oldRefs] === 1) {
       drop()
-      return NOT_HERE
+      return dupThere(slot, fd, target, flags)
     }
-    w[LOG] = fds + target
+    w[LOG] = fds + to
     w[LOG + 1] = old
     w[LOG + 2] = refs
     w[LOG + 3] = w[refs]!
     if (old === 0) {
       mark(2)
       w[refs] = w[refs]! + 1
-      w[fds + target] = word
+      w[fds + to] = word
       end()
-      return target
+      return to
     }
     w[LOG + 4] = oldRefs
     w[LOG + 5] = w[oldRefs]!
@@ -389,17 +289,18 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
     // Both may be the same file.
     w[refs] = w[refs]! + 1
     w[oldRefs] = w[oldRefs]! - 1
-    w[fds + target] = word
+    w[fds + to] = word
     end()
-    return target
+    return to
   }
 
+  /** An errno. */
   function close(slot: number, fd: number): number {
     const at = PROCS + slot * P.WORDS + P.Fds + fd
-    const word = fd >= 0 && fd < Of.FDS ? w[at]! : 0
+    const word = fd >= 0 && fd < MAX_FDS ? w[at]! : 0
     if (word === 0) return Errno.BADF
-    if (!take()) return NOT_HERE
-    const file = (word & Of.FD_FILE) - 1
+    if (!take()) return 0 - kernel.close(slot, fd)
+    const file = (word & FD_FILE) - 1
     const f = FILES + file * F.WORDS
     const refs = w[f + F.Refs]!
     w[LOG] = at
@@ -420,7 +321,7 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
     const opens = w[r + I.OPENS]!
     if (kind < FileKind.Regular || w[h + H.FLOCK] !== 0 || (opens === 1 && w[r + I.NLINK] === 0)) {
       drop()
-      return NOT_HERE
+      return 0 - kernel.close(slot, fd)
     }
     const free = w[HEAD + Head.HANDLE_FREE]!
     w[LOG + 4] = f + F.Kind
@@ -445,17 +346,15 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
   }
 
   function stat(slot: number, view: DataView, limit: number, dirfd: number, flags: number, at: number, length: number, out: number, size: number): number {
-    if (size !== STAT_BYTES || at + length > limit || out + STAT_BYTES > limit) return NOT_HERE
+    if (size !== STAT_BYTES) return EINVAL
+    if (at + length > limit || out + STAT_BYTES > limit) return EFAULT
     if (length === 0) return ENOENT
     if (length > LONGEST_PATH) return ENAMETOOLONG
-    const dir = base(PROCS + slot * P.WORDS, dirfd, view.getUint8(at))
+    const dir = base(slot, dirfd, view.getUint8(at))
     if (dir < 0) return -dir
-    const ino = find(view, limit, dir, at, length, flags & FOLLOW)
-    if (ino < 0) return ino === NOT_HERE || (ino === -Errno.NOENT && mayBeNamed(view, at, length)) ? NOT_HERE : -ino
+    const ino = known(view, limit, dir, at, length, flags & FOLLOW)
+    if (ino < 0) return ino === -ENOENT && (flags & FOLLOW) !== 0 ? statNamed(slot, view, at, length, out) : -ino
     const record = (ino % RECORDS) * Record.WORDS
-    // An inode that was freed and used again has another version too.
-    const isKnown = records[record + Record.INO] === ino && records[record + Record.SEQ] === w[INODES + ino * I.WORDS + I.SEQ]
-    if (!isKnown && !read(ino, record)) return NOT_HERE
     // Without a loop this takes a third of the time in Firefox and WebKit, and the same in Chromium.
     view.setInt32(out, records[record]!, true)
     view.setInt32(out + 4, records[record + 1]!, true)
@@ -483,8 +382,31 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
     view.setInt32(out + 92, records[record + 23]!, true)
     return 0
   }
+  /** A path that leads nowhere may still stand for a descriptor. */
+  function statNamed(slot: number, view: DataView, at: number, length: number, out: number): number {
+    const fd = named(view, at, length)
+    return fd === NO_NAME || kernel.file(slot, fd) < 0 ? ENOENT : 0 - beside.fstatTo(slot, fd, view, out)
+  }
+  /** The inode of a path, and the record for it is right. Or -errno. */
+  function known(view: DataView, limit: number, dir: number, at: number, length: number, follow: number): number {
+    for (let tries = 0; tries < TRIES; tries++) {
+      const ino = find(view, limit, dir, at, length, follow)
+      if (ino < 0 || isKnown(ino) || read(ino)) return ino
+    }
+    files.begin()
+    const ino = find(view, limit, dir, at, length, follow)
+    if (ino > 0) read(ino)
+    files.abort(0)
+    return ino
+  }
+  /** An inode that was freed and used again has another version too. */
+  function isKnown(ino: number): boolean {
+    const record = (ino % RECORDS) * Record.WORDS
+    return records[record + Record.INO] === ino && records[record + Record.SEQ] === w[INODES + ino * I.WORDS + I.SEQ]
+  }
   /** Fill a record from the tables. False when the inode or its name changed meanwhile. */
-  function read(ino: number, record: number): boolean {
+  function read(ino: number): boolean {
+    const record = (ino % RECORDS) * Record.WORDS
     const r = INODES + ino * I.WORDS
     const before = Atomics.load(words, r + I.SEQ)
     const mode = w[r + I.MODE]!
@@ -558,6 +480,21 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
     }
     return 0
   }
+  /** The mask of a process that may have to end, or to run a handler, after it. 0, or -errno. */
+  function mask(slot: number, view: DataView, limit: number, how: number, set: number, old: number): number {
+    if (set + MASK_BYTES > limit || old + MASK_BYTES > limit) return -EFAULT
+    const change = how & ~NO_DISPATCH
+    if (set !== 0 && (change < MaskChange.Block || change > MaskChange.Set)) return -EINVAL
+    // Both may be the same place.
+    const wanted = set === 0 ? 0 : view.getInt32(set, true) << 1
+    const blocked = w[PROCS + slot * P.WORDS + P.Blocked]!
+    if (old !== 0) {
+      view.setInt32(old, blocked >>> 1, true)
+      view.setInt32(old + 4, 0, true)
+    }
+    if (set !== 0) kernel.changeMask(slot, change, wanted)
+    return 0
+  }
 }
 
 /** The same array, but `step` runs around every store. */
@@ -573,34 +510,3 @@ function stepped<Numbers extends Int32Array | Float64Array>(numbers: Numbers, st
   })
 }
 
-export const fast: Version = {
-  name: "ts",
-  start(calls, step) {
-    sameAsLayout()
-    const core = makeCore(calls, step)
-    const rest = general.start(calls, step)
-    return (caller) => callsOf(core, caller, rest(caller))
-  },
-}
-function callsOf(core: ReturnType<typeof makeCore>, { seat, guest }: Caller, rest: FiveCalls): FiveCalls {
-  return {
-    open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) {
-      const result = core.open(seat.proc.slot, guest.view, guest.bytes.length, dirfd, dirflags, path >>> 0, length >>> 0, oflags, rights, fdflags, mode, out >>> 0)
-      return result === NOT_HERE ? rest.open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) : result
-    },
-    dup(fd, target, flags) {
-      const result = core.dup(seat.proc.slot, fd, target, flags)
-      return result === NOT_HERE ? rest.dup(fd, target, flags) : result
-    },
-    close(fd) {
-      const result = core.close(seat.proc.slot, fd)
-      return result === NOT_HERE ? rest.close(fd) : result
-    },
-    stat(dirfd, flags, path, length, out, size) {
-      const result = core.stat(seat.proc.slot, guest.view, guest.bytes.length, dirfd, flags, path >>> 0, length >>> 0, out >>> 0, size)
-      return result === NOT_HERE ? rest.stat(dirfd, flags, path, length, out, size) : result
-    },
-    mask: rest.mask,
-    quickMask: (how, set, old) => core.quickMask(seat.proc.slot, guest.view, guest.bytes.length, how, set >>> 0, old >>> 0),
-  }
-}

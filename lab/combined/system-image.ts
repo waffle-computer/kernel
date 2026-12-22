@@ -1,6 +1,6 @@
 /** The released programs: one read-only buffer that every Worker maps. The file store has only their names and sizes. */
 import { ROOT_INO } from "../files/src/store.ts"
-import { Device } from "./calls.ts"
+import { Device } from "./devices.ts"
 import type { Files } from "./files.ts"
 
 export interface ProgramRow {

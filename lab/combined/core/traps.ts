@@ -1,15 +1,16 @@
 /**
  * A call traps in the middle, as with a bug of its own, or the stack of the engine runs out somewhere in a
- * call. Only the process that called may end. Usage: bun traps.ts ENGINE|bun [SECONDS] [PART]
- * PART: `traps` or `stacks` for one half only, with all of the time.
+ * call. Only the process that called may end. Usage: bun traps.ts ENGINE|bun traps|stacks [SECONDS]
  */
 import type { Result } from "../driver.ts"
 import { Mishap } from "./mishap.ts"
 import { openTarget } from "./target.ts"
 
-const [engine = "bun", seconds = "15", part = ""] = process.argv.slice(2)
+const [engine = "bun", part = "traps", seconds = "15"] = process.argv.slice(2)
+const isTraps = part === "traps"
 const HANG_MS = 30_000
-const target = await openTarget(engine)
+// Stacks run out in the code as programs get it.
+const target = await openTarget(engine, isTraps)
 /** What the test does right now. */
 let doing = ""
 const lab = {
@@ -48,14 +49,8 @@ async function afterwards(what: string): Promise<void> {
 await lab.call("sh", AFTER)
 const before = await lab.call("counts")
 const seen = { traps: 0, survived: 0, overflows: 0, untouched: 0 }
-/** Each half has half of the time, or all of it when it runs alone. */
-function until(name: string): number {
-  const all = Number(seconds) * 1000
-  if (part === "") return performance.now() + all / 2
-  return performance.now() + (part === name ? all : 0)
-}
-const end = until("traps")
-while (performance.now() < end && bad === 0) {
+const end = performance.now() + Number(seconds) * 1000
+while (isTraps && performance.now() < end && bad === 0) {
   const step = Math.floor(Math.random() * STEPS)
   doing = `after a trap at step ${step}`
   await lab.call("arm", step, Mishap.TRAP)
@@ -65,8 +60,7 @@ while (performance.now() < end && bad === 0) {
   seen.traps++
   await afterwards(`a trap at step ${step}`)
 }
-const over = until("stacks")
-for (let skew = 0; performance.now() < over && bad === 0; skew++) {
+for (let skew = 0; !isTraps && performance.now() < end && bad === 0; skew++) {
   doing = `with a full stack, skewed by ${skew}`
   const { status } = await lab.call<Result>("sh", `core deep ${skew}`)
   // SIGSEGV, as for a full stack anywhere else.
@@ -74,6 +68,6 @@ for (let skew = 0; performance.now() < over && bad === 0; skew++) {
   seen.overflows++
   await afterwards(`a full stack, skewed by ${skew}`)
 }
-console.log(engine, lab.version, bad === 0 ? "right" : "WRONG", JSON.stringify(seen), JSON.stringify(before))
+console.log(engine, lab.version, part, bad === 0 ? "right" : "WRONG", JSON.stringify(seen), JSON.stringify(before))
 await lab.close()
 process.exit(Math.min(bad, 1))
