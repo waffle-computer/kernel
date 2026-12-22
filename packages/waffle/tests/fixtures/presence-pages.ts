@@ -1,7 +1,6 @@
 /**
- * Several pages of one origin taking part in a workspace's presence, in one realm: shared fake Web
- * Locks, a broadcast hub standing in for `BroadcastChannel`, a driven lifecycle per page, and a
- * fake runtime whose "kernel" takes the workspace lock as a Worker would. A page can close, which
+ * Several pages of one origin taking part in a workspace's presence, in one realm: the shared model
+ * of an origin with its Web Locks and channels, a driven lifecycle per page, and a fake runtime whose "kernel" takes the workspace lock as a Worker would. A page can close, which
  * ends its page and Worker locks, or be suspended as WebKit suspends one: its page locks go, its
  * Worker keeps the workspace lock, and it hears nothing until it resumes.
  *
@@ -23,7 +22,6 @@ import {
   PresenceRole,
   PagePresence,
   type LeaderRuntime,
-  type PresenceChannel,
   type PresenceHost,
   type PresenceStartup,
   type PresenceState,
@@ -38,94 +36,13 @@ import {
 import { OwnerLossReason, type OwnerLoss } from "../../vfs/runtime-error.js"
 import { VfsOwnerLostError } from "../../vfs/shared/owner-lost.js"
 import { RuntimeStartupStage } from "../../vfs/shared/startup-stage.js"
+import type { ChannelPeer } from "../../../../tools/waffle-sim/origin/channels.ts"
+import type { FakeLocks } from "../../../../tools/waffle-sim/origin/locks.ts"
+import { ClientFiles, Origin } from "../../../../tools/waffle-sim/origin/origin.ts"
 import { DrivenPage } from "./driven-page.js"
-import { FakeLocks } from "./fake-locks.js"
 import { PresenceInbox } from "./presence-inbox.js"
 
 export const WORKSPACE = "presence-ws"
-
-/** A page as the channels see it: one that is suspended or closed neither posts nor hears. */
-export interface ChannelPeer {
-  readonly name: string
-  readonly suspended: boolean
-  readonly closed: boolean
-}
-
-/**
- * Every channel of the origin: a post reaches every other open subscriber, a task later, or once
- * the test lets messages to a held page through.
- */
-export class ChannelHub {
-  private readonly subscribers = new Set<Subscriber>()
-  /** Deliveries to held pages, by page, in order. */
-  private readonly held = new Map<string, (() => void)[]>()
-  /** Every presence message posted, by page, in order. */
-  readonly posted: { readonly page: string; readonly message: PresenceMessage }[] = []
-  /** Every message posted on any channel, presence and views alike, in order. */
-  readonly traffic: {
-    readonly page: string
-    readonly channel: string
-    readonly message: unknown
-  }[] = []
-
-  open<Message = PresenceMessage>(
-    page: ChannelPeer,
-    name: string,
-    receive: (data: unknown) => void,
-  ): PresenceChannel<Message> {
-    const subscriber: Subscriber = { page, name, receive }
-    this.subscribers.add(subscriber)
-    return {
-      post: (message) => {
-        if (page.suspended || page.closed) return
-        if (!this.subscribers.has(subscriber))
-          throw new DOMException("The channel is closed", "InvalidStateError")
-        this.traffic.push({ page: page.name, channel: name, message })
-        if (name === presenceChannelName(WORKSPACE))
-          this.posted.push({ page: page.name, message: message as PresenceMessage })
-        for (const peer of Array.from(this.subscribers)) {
-          if (peer === subscriber || peer.name !== name) continue
-          const data = structuredClone(message)
-          const deliver = () => {
-            if (this.subscribers.has(peer) && !peer.page.suspended) peer.receive(data)
-          }
-          const queue = this.held.get(peer.page.name)
-          if (queue) queue.push(deliver)
-          else setTimeout(deliver)
-        }
-      },
-      close: () => this.subscribers.delete(subscriber),
-    }
-  }
-
-  /** How many channels `page` has open. */
-  openChannels(page: ChannelPeer): number {
-    return Array.from(this.subscribers).filter((subscriber) => subscriber.page === page).length
-  }
-
-  /** Keep every message to `page` until `release`, as a page busy with a long task does. */
-  hold(page: ChannelPeer): void {
-    if (!this.held.has(page.name)) this.held.set(page.name, [])
-  }
-
-  /** Deliver what `page` was held from, in order, and stop holding it. */
-  release(page: ChannelPeer): void {
-    const queue = this.held.get(page.name) ?? []
-    this.held.delete(page.name)
-    for (const deliver of queue) setTimeout(deliver)
-  }
-
-  drop(page: ChannelPeer): void {
-    for (const subscriber of Array.from(this.subscribers))
-      if (subscriber.page === page) this.subscribers.delete(subscriber)
-  }
-}
-
-interface Subscriber {
-  readonly page: ChannelPeer
-  readonly name: string
-  readonly receive: (data: unknown) => void
-}
 
 export type PageLocks = Pick<LockManager, "request" | "query">
 
@@ -143,41 +60,40 @@ export interface PageOptions {
   readonly suspendedLeaderMs?: number
 }
 
-/** The origin: its locks, its channels, and the pages open on it. */
-export class PresenceWorld {
-  /** The lock manager pages and Workers get now. */
-  locks = new FakeLocks()
-  /** Stands for the site's files: another object once they were cleared. */
-  storage: object = {}
-  /** Whether a page led the workspace since the site's data was last cleared. */
-  led: boolean
-  readonly channels = new ChannelHub()
+/** Where a page remembers that it led the workspace, until the site's data is cleared. */
+const LED_MARKER = `led:${WORKSPACE}`
+
+/** The origin, and the pages open on it. */
+export class PresenceWorld extends Origin {
   readonly pages: TestPage[] = []
 
   /** An origin where a page led the workspace before, unless `led` says none did. */
   constructor({ led = true }: { readonly led?: boolean } = {}) {
+    super()
     this.led = led
+  }
+
+  /** Whether a page led the workspace since the site's data was last cleared. */
+  get led(): boolean {
+    return this.localStorage.getItem(LED_MARKER) !== null
+  }
+
+  set led(led: boolean) {
+    if (led) this.localStorage.setItem(LED_MARKER, "")
+    else this.localStorage.removeItem(LED_MARKER)
+  }
+
+  /** Every presence message posted, by page, in order. */
+  get posted(): { readonly page: string; readonly message: PresenceMessage }[] {
+    return this.channels.traffic
+      .filter(({ channel }) => channel === presenceChannelName(WORKSPACE))
+      .map(({ page, message }) => ({ page, message: message as PresenceMessage }))
   }
 
   open(name: string, options: PageOptions = {}): TestPage {
     const page = new TestPage(this, name, options)
     this.pages.push(page)
     return page
-  }
-
-  /** Clear the site's data under the open pages. */
-  clearSiteData(): void {
-    this.locks = new FakeLocks()
-    this.clearKeepingLocks()
-    this.led = false
-  }
-
-  /**
-   * Clear the site's data as Firefox and WebKit do, and as Chromium clears a site's files alone: old
-   * and new pages still share their locks, and closing an old handle deletes nothing.
-   */
-  clearKeepingLocks(): void {
-    this.storage = {}
   }
 
   /** Runtimes whose files Chromium deleted because an older runtime closed its handles. */
@@ -197,7 +113,7 @@ export class PresenceWorld {
 }
 
 /** One page: its lifecycle, its presence, and every runtime it started. */
-export class TestPage {
+export class TestPage implements ChannelPeer {
   readonly inbox = new PresenceInbox()
   readonly page: DrivenPage
   readonly lifecycle: PageLifecycle
@@ -321,14 +237,14 @@ export class TestPage {
 
   /** The messages of `kind` this page posted. */
   said(kind: PresenceMessageKind): number {
-    return this.world.channels.posted.filter(
+    return this.world.posted.filter(
       ({ page, message }) => page === this.name && message.kind === kind,
     ).length
   }
 
   /** Whether this page said `here` after the first `skip` messages the origin posted. */
   announcedSince(skip: number): boolean {
-    return this.world.channels.posted
+    return this.world.posted
       .slice(skip)
       .some(({ page, message }) => page === this.name && message.kind === PresenceMessageKind.Here)
   }
@@ -361,14 +277,10 @@ export class TestPage {
  */
 export class FakeRuntime implements LeaderRuntime {
   disposed = false
-  /** An older runtime closed its handles after a clear: this one's files are gone. */
-  wiped = false
-  /** The origin's lock manager when this runtime's Workers started; its storage is as old. */
+  /** The origin's lock manager when this runtime's Workers started. */
   private readonly locks: FakeLocks
-  /** The site's files when this runtime started. */
-  private readonly storage: object
-  /** Its I/O Worker holds handles on the workspace's files. */
-  private handles = false
+  /** The site's files when this runtime started, which its I/O Worker holds open. */
+  private readonly files: ClientFiles
   /** Settles once this runtime's Workers are gone, and with them its handles. */
   private readonly stop = Promise.withResolvers<void>()
   private release: (() => void) | undefined
@@ -391,8 +303,13 @@ export class FakeRuntime implements LeaderRuntime {
       stopped: this.stop.promise,
     }
     this.locks = page.world.locks
-    this.storage = page.world.storage
+    this.files = new ClientFiles(page.world)
     this.leave = page.lifecycle.watch(participant)
+  }
+
+  /** An older runtime closed its handles after a clear: this one's files are gone. */
+  get wiped(): boolean {
+    return this.files.deleted
   }
 
   /** The runtime's kernel holds the workspace lock. */
@@ -415,7 +332,7 @@ export class FakeRuntime implements LeaderRuntime {
       })
     }
     if (abort.aborted) throw abort.reason
-    this.handles = true
+    this.files.hold()
     onStartupStage(RuntimeStartupStage.LockAcquired)
     const failure = this.page.failOpen
     this.page.failOpen = undefined
@@ -431,7 +348,7 @@ export class FakeRuntime implements LeaderRuntime {
     this.opening = false
     this.leave()
     await this.page.slowDispose
-    this.closeHandles()
+    this.files.close()
     this.unlock()
     this.stop.resolve()
   }
@@ -439,27 +356,16 @@ export class FakeRuntime implements LeaderRuntime {
   /** The page is gone, and this runtime's Workers with it. */
   exit(): void {
     this.locks.exit(this.page.kernel)
-    this.closeHandles()
+    this.files.close()
     this.stop.resolve()
   }
 
   /** Read whether the storage is still this runtime's own; gone, the runtime loses it. */
   private async check(): Promise<void> {
     if (this.page.beforeCheck) await this.page.beforeCheck
-    if (!this.handles) return
-    if (this.storage === this.page.world.storage && !this.wiped) return
+    if (!this.files.open || this.files.current) return
     this.lose({ reason: OwnerLossReason.StorageLost, message: "The volume is gone" })
     throw new VfsOwnerLostError("The volume is gone")
-  }
-
-  /** The Workers stop: a runtime from before a clear deletes every file written since. */
-  private closeHandles(): void {
-    if (!this.handles) return
-    this.handles = false
-    const { world } = this.page
-    if (this.locks === world.locks) return
-    for (const runtime of world.pages.flatMap((page) => page.runtimes))
-      if (runtime.handles && runtime.locks === world.locks) runtime.wiped = true
   }
 
   /** The runtime loses its storage, as a reattach that finds another owner does. */
@@ -469,7 +375,7 @@ export class FakeRuntime implements LeaderRuntime {
   }
 
   private park(): boolean {
-    this.closeHandles()
+    this.files.close()
     this.unlock()
     return true
   }
@@ -480,7 +386,7 @@ export class FakeRuntime implements LeaderRuntime {
     const { world } = this.page
     const cleared = this.locks !== world.locks
     if (!cleared && (await this.lock({ ifAvailable: true }))) {
-      this.handles = true
+      this.files.hold()
       return
     }
     // After a clear it finds no volume, or waits for the one a newer page holds open there.
@@ -534,7 +440,7 @@ export async function leads(page: TestPage): Promise<void> {
 }
 
 function announcedReady(page: TestPage): boolean {
-  return page.world.channels.posted.some(
+  return page.world.posted.some(
     ({ page: from, message }) =>
       from === page.name &&
       message.kind === PresenceMessageKind.Here &&

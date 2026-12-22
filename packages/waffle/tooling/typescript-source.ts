@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs"
 import ts from "typescript-api"
 import { createReadOnlyProgram } from "./private-authority-program.ts"
 import { loadTimeTestHooks } from "../scripts/load-time-test-hooks.ts"
+import { LOCK_MODEL, lockModels } from "../scripts/single-lock-model.ts"
 import { createNativeReferences } from "./private-authority-references.ts"
 
 export interface JavaScriptExceptions {
@@ -201,12 +202,14 @@ if (import.meta.main) {
     .filter(Boolean)
   const transports = new Map<string, string>()
   const modules = new Map<string, string>()
+  const everySource = new Map<string, string>()
   const deletedTransport: string[] = []
   const urlPaths = paths
     .filter((path) => /\.tsx?$/.test(path))
     .flatMap((path) => {
       const source = readExisting(resolve(repository, path))
       if (source === undefined) return []
+      everySource.set(path, source)
       if (checkTransportSource(source, path)) transports.set(resolve(repository, path), source)
       if (!/\.d\.ts$|[._](?:test|spec)\.tsx?$/.test(path)) modules.set(path, source)
       deletedTransport.push(...deletedOwnerTransportLines(source, path))
@@ -216,6 +219,15 @@ if (import.meta.main) {
   if (hookPaths.length) {
     console.error(
       `Import bun:test lifecycle hooks only in test files or the test preload; pass the hook into shared helpers instead:\n${hookPaths.join("\n")}`,
+    )
+    process.exitCode = 1
+  }
+  const secondLockModels = lockModels(everySource).filter(
+    (finding) => !finding.startsWith(`${LOCK_MODEL}:`),
+  )
+  if (secondLockModels.length) {
+    console.error(
+      `Tests share one Web Locks model, ${LOCK_MODEL}. Use it instead of:\n${secondLockModels.join("\n")}`,
     )
     process.exitCode = 1
   }

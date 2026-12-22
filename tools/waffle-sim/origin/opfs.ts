@@ -1,30 +1,13 @@
-import { AsyncLocalStorage } from "node:async_hooks"
-import type { OpfsEntry } from "../../vfs/diskfs/storage-availability.js"
+import {
+  type FakeFile,
+  type FakeOpfsHooks,
+  type FakeSyncAccessHandle,
+  type OpfsClient,
+  SyncHandle,
+} from "./opfs-handles.ts"
 
-/**
- * An in-memory OPFS root for `navigator.storage.getDirectory()`: nested directories, files,
- * `getFile()`, `values()`, recursive `removeEntry()`, and exclusive synchronous access handles
- * that throw `NoModificationAllowedError` (or `hooks.contentionError`) while another handle is
- * open on the same file. Handles locate their entry by path, as Chromium, Firefox and WebKit do:
- * `isSameEntry` compares paths within a bucket, and a file handle's `getFile()` reads whatever file its path
- * reaches now, or fails `NotFoundError` when nothing does. `clearBucket()` clears site data the way
- * Chromium 159 does, stale handles and all, and `clearAndSever()` the way WebKit 27.2 does.
- */
-interface FakeFile {
-  bytes: Uint8Array
-  locked: boolean
-  /** Lock checks a released handle still fails, as Firefox frees a stopped Worker's late. */
-  lingering?: number
-}
-
-/** Whether `file` is held now. A lingering release holds through that many checks, then lets go. */
-function held(file: FakeFile): boolean {
-  if (!file.locked || file.lingering === undefined) return file.locked
-  if (file.lingering-- > 0) return true
-  file.locked = false
-  file.lingering = undefined
-  return false
-}
+/** An entry of an OPFS directory. */
+type OpfsEntry = Pick<FileSystemHandle, "kind" | "name">
 
 interface CreateOption {
   readonly create?: boolean
@@ -53,61 +36,6 @@ function lockedError(name: string): DOMException {
   )
 }
 
-export interface FakeOpfsHooks {
-  /** Runs before a sync handle reads `name` or its size; a throw fails the read. */
-  read?(name: string): void
-  /** Runs before a sync handle writes to `name`; a throw fails the write. */
-  write?(name: string): void
-  /** Whether a write to `name` stores nothing and answers 0, as Firefox's does over its quota. */
-  writesNothing?(name: string): boolean
-  /** Runs before a sync handle sets the length of `name`; a throw fails the change. */
-  truncate?(name: string, size: number): void
-  flush?(name: string): void
-  close?(name: string): void
-  onGetDirectory?(path: string, create: boolean): void
-  onGetFile?(path: string, create: boolean): void
-  onReadFile?(path: string): void
-  onOpenSyncAccessHandle?(path: string): void
-  /** A sync handle opened on `path`; `close` reports each one closed. */
-  onSyncHandleOpened?(path: string): void
-  /** The error a second handle on a held file meets, as an engine other than Chromium raises it. */
-  contentionError?(name: string): DOMException | undefined
-  onRemoveEntry?(path: string): void
-  /** A listing of the directory at `path` starts. */
-  onList?(path: string): void
-}
-
-/**
- * The sync handles one agent, such as a fake I/O Worker, opened. A browser releases them all when
- * the agent's Worker stops, without a `close()` call: `release()` does the same.
- */
-export class SyncHandleOwner {
-  private readonly releases = new Set<(lingering?: number) => void>()
-
-  adopt(release: (lingering?: number) => void): void {
-    this.releases.add(release)
-  }
-
-  /** A handle closed itself: the agent no longer holds it. */
-  forget(release: (lingering?: number) => void): void {
-    this.releases.delete(release)
-  }
-
-  /** Whether the agent still holds a handle it never closed. */
-  get holding(): boolean {
-    return this.releases.size > 0
-  }
-
-  /** Each handle still fails `lingering` lock checks after the stop, then lets go. */
-  release(lingering = 0): void {
-    for (const release of this.releases) release(lingering)
-    this.releases.clear()
-  }
-}
-
-/** The agent whose code is running: a sync handle opened now belongs to it. */
-export const syncHandleOwners = new AsyncLocalStorage<SyncHandleOwner>()
-
 /** Each handle's path from the root, which `isSameEntry` compares. */
 const handlePaths = new WeakMap<object, string>()
 
@@ -124,74 +52,28 @@ function severedError(): DOMException {
   )
 }
 
-/** `requireOpen` throws when the browser closed the handle itself. */
-function syncAccessHandle(
-  file: FakeFile,
-  name: string,
-  hooks: FakeOpfsHooks,
-  requireOpen: () => void,
-) {
-  let closed = false
-  const release = (lingering = 0) => {
-    if (closed) return false
-    closed = true
-    if (lingering > 0) file.lingering = lingering
-    else file.locked = false
-    return true
-  }
-  const owner = syncHandleOwners.getStore()
-  owner?.adopt(release)
-  return {
-    getSize(): number {
-      requireOpen()
-      hooks.read?.(name)
-      return file.bytes.byteLength
-    },
-    read(into: Uint8Array, options?: { readonly at?: number }): number {
-      requireOpen()
-      hooks.read?.(name)
-      const at = options?.at ?? 0
-      const count = Math.max(0, Math.min(into.byteLength, file.bytes.byteLength - at))
-      into.set(file.bytes.subarray(at, at + count))
-      return count
-    },
-    write(bytes: Uint8Array, options?: { readonly at?: number }): number {
-      requireOpen()
-      hooks.write?.(name)
-      if (hooks.writesNothing?.(name)) return 0
-      const at = options?.at ?? 0
-      const end = Math.max(file.bytes.byteLength, at + bytes.byteLength)
-      const next = new Uint8Array(end)
-      next.set(file.bytes)
-      next.set(bytes, at)
-      file.bytes = next
-      return bytes.byteLength
-    },
-    truncate(size: number): void {
-      requireOpen()
-      hooks.truncate?.(name, size)
-      const next = new Uint8Array(size)
-      next.set(file.bytes.subarray(0, Math.min(size, file.bytes.byteLength)))
-      file.bytes = next
-    },
-    flush: () => {
-      requireOpen()
-      hooks.flush?.(name)
-    },
-    close: () => {
-      if (!release()) return
-      owner?.forget(release)
-      hooks.close?.(name)
-    },
-  }
-}
-
+/**
+ * An in-memory OPFS root for `navigator.storage.getDirectory()`: nested directories, files,
+ * `getFile()`, `values()`, recursive `removeEntry()`, and exclusive synchronous access handles
+ * that throw `NoModificationAllowedError` (or `hooks.contentionError`) while another handle is
+ * open on the same file. Handles locate their entry by path, as Chromium, Firefox and WebKit do:
+ * `isSameEntry` compares paths within a bucket, and a file handle's `getFile()` reads whatever file its path
+ * reaches now, or fails `NotFoundError` when nothing does. `clearBucket()` clears site data the way
+ * Chromium 159 does, stale handles and all, and `clearAndSever()` the way WebKit 27.2 does.
+ *
+ * A directory reached through a client's own root handle, `handle(client)`, is a view of the
+ * directory that carries the client, so every sync handle opened below it belongs to that client.
+ */
 export class FakeOpfsDirectory {
   readonly kind = "directory" as const
   private readonly directories = new Map<string, FakeOpfsDirectory>()
   private readonly files = new Map<string, FakeFile>()
 
   private readonly root: FakeOpfsDirectory
+  /** The directory itself, which a view of it inherits. */
+  private readonly node: FakeOpfsDirectory = this
+  /** On a view: the client whose handle this is. */
+  private client: OpfsClient | undefined
   /** The root's current bucket; any other directory's, the bucket it was made in. */
   private bucket: number
   /** On the root: a stale handle broke the origin, and every directory create fails. */
@@ -262,12 +144,19 @@ export class FakeOpfsDirectory {
     return this.root.broken
   }
 
-  /** What `getDirectory()` answers now: a handle on the root that a clear makes stale. */
-  handle(): FakeOpfsDirectory {
-    const handle = Object.create(this.root) as FakeOpfsDirectory
+  /** What `getDirectory()` answers `client` now: a handle on the root that a clear makes stale. */
+  handle(client?: OpfsClient): FakeOpfsDirectory {
+    const handle = this.root.view(client)
     handle.bucket = this.root.bucket
-    handlePaths.set(handle, this.prefix)
     return handle
+  }
+
+  /** `client`'s own handle on this directory. It inherits all else, a method a test replaced too. */
+  private view(client: OpfsClient | undefined): FakeOpfsDirectory {
+    const view = Object.create(this.node) as FakeOpfsDirectory
+    view.client = client
+    handlePaths.set(view, this.prefix)
+    return view
   }
 
   /** A call through this handle on `name`; `writes` when it creates, opens or removes. */
@@ -285,7 +174,7 @@ export class FakeOpfsDirectory {
     const names = this.prefix.split("/")
     let dir: FakeOpfsDirectory | undefined = this.root
     for (const name of names) dir = dir?.directories.get(name)
-    if (dir !== this) throw notFound(this.prefix)
+    if (dir !== this.node) throw notFound(this.prefix)
   }
 
   /** The file `path` reaches from the root now. */
@@ -320,23 +209,20 @@ export class FakeOpfsDirectory {
     return this.prefix ? `${this.prefix}/${name}` : name
   }
 
-  private hasLockedDescendant(): boolean {
-    for (const file of this.files.values()) {
-      if (held(file)) return true
-    }
+  /** The path of a file at or below this directory that a handle holds. */
+  private heldBelow(): string | undefined {
+    for (const [name, file] of this.files) if (file.holder) return this.childPath(name)
     for (const dir of this.directories.values()) {
-      if (dir.hasLockedDescendant()) return true
+      const held = dir.heldBelow()
+      if (held !== undefined) return held
     }
-    return false
+    return undefined
   }
 
-  /** Simulate OS/browser release of all SyncAccessHandles owned by a terminated worker. */
-  releaseAllLocks(): void {
-    for (const file of this.files.values()) {
-      file.locked = false
-      file.lingering = undefined
-    }
-    for (const dir of this.directories.values()) dir.releaseAllLocks()
+  /** Report that a handle holds the file at `path`, and answer the error a removal of it meets. */
+  private refusal(name: string, path: string): DOMException {
+    this.hooks.onHeld?.(path)
+    return lockedError(name)
   }
 
   hasDirectory(name: string): boolean {
@@ -367,7 +253,7 @@ export class FakeOpfsDirectory {
       existing.bytes = bytes.slice()
       return
     }
-    this.files.set(name, { bytes: bytes.slice(), locked: false })
+    this.files.set(name, { bytes: bytes.slice() })
   }
 
   async getDirectoryHandle(name: string, options?: CreateOption): Promise<FakeOpfsDirectory> {
@@ -378,11 +264,15 @@ export class FakeOpfsDirectory {
     if (options?.create && this.root.broken) throw brokenOriginError()
     this.root.reopened ||= options?.create === true
     const found = this.directories.get(name)
-    if (found) return found
+    if (found) return this.sameClient(found)
     if (!options?.create) throw notFound(name)
     const created = new FakeOpfsDirectory(this.hooks, path, this.root)
     this.directories.set(name, created)
-    return created
+    return this.sameClient(created)
+  }
+
+  private sameClient(directory: FakeOpfsDirectory): FakeOpfsDirectory {
+    return this.client ? directory.view(this.client) : directory
   }
 
   async getFileHandle(name: string, options?: CreateOption) {
@@ -394,7 +284,7 @@ export class FakeOpfsDirectory {
     let file = this.files.get(name)
     if (!file && !options?.create) throw notFound(name)
     if (!file) {
-      file = { bytes: new Uint8Array(), locked: false }
+      file = { bytes: new Uint8Array() }
       this.files.set(name, file)
     }
     const opened = file
@@ -411,13 +301,23 @@ export class FakeOpfsDirectory {
         if (this.severed(bucket)) throw severedError()
         return new Blob([this.fileAt(path).bytes.slice()])
       },
-      createSyncAccessHandle: async () => {
+      createSyncAccessHandle: async (): Promise<FakeSyncAccessHandle> => {
         this.hooks.onOpenSyncAccessHandle?.(path)
         this.reach(name, true)
-        if (held(opened)) throw this.hooks.contentionError?.(name) ?? lockedError(name)
-        opened.locked = true
+        if (opened.holder) {
+          const refused = this.refusal(name, path)
+          throw this.hooks.contentionError?.(name) ?? refused
+        }
+        const client = this.client ?? this.hooks.client?.()
+        const handle = new SyncHandle({
+          file: opened,
+          path,
+          hooks: this.hooks,
+          client,
+          requireOpen,
+        })
         this.hooks.onSyncHandleOpened?.(path)
-        return syncAccessHandle(opened, name, this.hooks, requireOpen)
+        return handle
       },
     }
     handlePaths.set(handle, path)
@@ -430,14 +330,15 @@ export class FakeOpfsDirectory {
     this.reach(name, true)
     const file = this.files.get(name)
     if (file) {
-      if (held(file)) throw lockedError(name)
+      if (file.holder) throw this.refusal(name, path)
       this.files.delete(name)
       return
     }
     const dir = this.directories.get(name)
     if (!dir) throw notFound(name)
     // An open file below comes first in every engine, also when the directory is not empty.
-    if (dir.hasLockedDescendant()) throw lockedError(name)
+    const held = dir.heldBelow()
+    if (held !== undefined) throw this.refusal(name, held)
     if (!options?.recursive && (dir.files.size > 0 || dir.directories.size > 0)) {
       throw new DOMException(`${name} is not empty`, "InvalidModificationError")
     }
