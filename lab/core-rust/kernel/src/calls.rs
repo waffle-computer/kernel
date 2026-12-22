@@ -1,7 +1,8 @@
 //! What the part beside each program calls. `caller` is the process's slot, and its Worker's number above that. Every answer that
 //! is negative is an errno, and `NOT_HERE` sends the call through TypeScript, with nothing changed.
 use crate::area::{Area, LONGEST_PATH};
-use crate::layout::{file, file_kind, handle, kernel, kernel_errno as errno, proc, signal, store, store_errno};
+use crate::change::head;
+use crate::layout::{file, file_kind, handle, head, kernel, kernel_errno as errno, proc, signal, store, store_errno};
 use crate::files::{self, Wanted};
 use crate::path::{NOT_HERE, SLASH, Who};
 use crate::stat::{Head64, Question, stat};
@@ -138,15 +139,13 @@ pub extern "C" fn mask(caller: u32, change: i32, bits: i32) -> i64 {
     if next == old {
         return old as u32 as i64;
     }
-    if old & !next == 0 {
-        // Nothing is let through that was not before.
-        put(at, next);
-        return old as u32 as i64;
-    }
-    // Only this Worker changes the mask of this process, so it needs no lock. Whoever sends a signal notes it first and looks at
-    // the mask then. This is the other way round, so one of the two sees the other.
+    // Only this Worker changes the mask of this process, so it needs no lock. Whoever sends a signal has the lock from its look
+    // at the mask until it has written down what follows, in `PENDING` or in `KILL`. This stores the mask first and looks then,
+    // so one of the two sees the other.
     store(at, next);
-    if uncovers(me.process, next) {
+    let lets_in = old & !next != 0;
+    let holds_back = next & !old != 0;
+    if lets_in && uncovers(me.process, next) || holds_back && is_sending(me.process) {
         store(at, old);
         return NOT_HERE_WIDE;
     }
@@ -156,4 +155,10 @@ const NOT_HERE_WIDE: i64 = (NOT_HERE as i64) << 32;
 #[inline(always)]
 fn uncovers(process: At, mask: i32) -> bool {
     get(process + proc::KILL) != 0 || load(process + proc::PENDING) & !mask != 0
+}
+/// Whether somebody may have looked at the mask before it changed, and end the process for it. The lock comes first: who has
+/// given it back has written `KILL` before.
+#[inline(always)]
+fn is_sending(process: At) -> bool {
+    load(head(head::LOCK)) != 0 || load(process + proc::KILL) != 0
 }

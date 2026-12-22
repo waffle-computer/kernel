@@ -510,8 +510,16 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
     return true
   }
   /**
-   * Only this Worker changes the mask of this process, so it needs no lock. Whoever sends a signal notes it first and
-   * looks at the mask after that, and this does it the other way round, so that one of them sees the other.
+   * Whether somebody may have looked at the mask before it changed, and end the process for it. The lock comes first: who
+   * has given it back has written `Kill` before.
+   */
+  function isSending(row: number): boolean {
+    return Atomics.load(words, At.HEAD + Head.LOCK) !== 0 || Atomics.load(words, row + P.Kill) !== 0
+  }
+  /**
+   * Only this Worker changes the mask of this process, so it needs no lock. Whoever sends a signal has the lock from its
+   * look at the mask until it has written down what follows, in `Pending` or in `Kill`. This stores the mask first and
+   * looks then, so that one of them sees the other.
    */
   function quickMask(slot: number, view: DataView, limit: number, how: number, set: number, old: number): number {
     const row = At.PROCS + slot * P.WORDS
@@ -532,13 +540,15 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
       next &= ~NEVER_BLOCKED
     }
     if ((w[row + P.Pending]! & ~next) !== 0) return SLOW
-    if ((blocked & ~next) !== 0) {
+    if (next !== blocked) {
       Atomics.store(words, row + P.Blocked, next)
-      if ((Atomics.load(words, row + P.Pending) & ~next) !== 0) {
+      const letsIn = (blocked & ~next) !== 0
+      const holdsBack = (next & ~blocked) !== 0
+      if ((letsIn && (Atomics.load(words, row + P.Pending) & ~next) !== 0) || (holdsBack && isSending(row))) {
         Atomics.store(words, row + P.Blocked, blocked)
         return SLOW
       }
-    } else if (next !== blocked) w[row + P.Blocked] = next
+    }
     if (old !== 0) {
       view.setInt32(old, blocked >>> 1, true)
       view.setInt32(old + 4, 0, true)
