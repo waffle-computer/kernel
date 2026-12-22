@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # check.sh unit | browsers [ENGINES]: types and unit tests, or the race and crash tests of each engine, side by side.
+# check.sh repeat: the runs that once hung, again and again, four at a time.
 # check.sh flushes: which system calls each engine's flush() makes on Linux.
 set -u
 cd "$(dirname "$0")"
@@ -14,6 +15,17 @@ if [[ $1 == flushes ]]; then
   cc -shared -fPIC -O2 -o out/sync-count.so src/bench/sync-count.c -ldl || exit 1
   for engine in chromium firefox webkit; do
     bun run.ts --page opfs --engines "$engine" --out out --label syncs --preload "$PWD/out/sync-count.so" --arg '{"share":"commits","budget":3000}' > "out/flushes-$engine.txt" 2>&1 & job[flushes-$engine]=$!
+  done
+fi
+if [[ $1 == repeat ]]; then
+  for turn in 1 2 3; do
+    for slot in 1 2 3; do
+      name=again-crash-firefox-$turn-$slot
+      bun run.ts --page crash --engines firefox --timeout-s 100 --out out --label "again-$turn-$slot" > "out/$name.txt" 2>&1 & job[$name]=$!
+    done
+    name=again-race-webkit-$turn
+    bun run.ts --page race --engines webkit --timeout-s 100 --out out --label "again-$turn" > "out/$name.txt" 2>&1 & job[$name]=$!
+    wait
   done
 fi
 engines=
