@@ -68,7 +68,7 @@ test("two ports move in one message, and each keeps its own messages in order", 
 })
 
 test("a send that fails moves nothing", async () => {
-  for (const kind of ["function", "duplicate", "unlisted"] as const) {
+  for (const kind of ["function", "duplicate", "unlisted", "memory"] as const) {
     let failed: unknown
     let messages: readonly unknown[] = []
     let own: readonly unknown[] = []

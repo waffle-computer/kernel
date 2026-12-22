@@ -125,11 +125,21 @@ export function cloneMessage(
     .map((port) => ({ port, successor: port.successor() }))
   for (const { port, successor } of moves) cloner.replace(port, successor)
   const cloned = cloner.clone(value)
+  detachAll(transfer.filter((item) => item instanceof ArrayBuffer))
   // Nothing can fail from here on.
   for (const { port, successor } of moves) port.moveTo(successor)
-  for (const item of transfer) {
-    // The message holds a copy, so the move only has to take the sender's bytes away.
-    if (item instanceof ArrayBuffer) structuredClone(item, { transfer: [item] })
-  }
   return { value: cloned, ports: moves.map(({ successor }) => successor) }
+}
+
+/**
+ * Take the sender's bytes away, since the message holds a copy. The engine checks the whole list
+ * before it detaches any, and refuses the memory of a WebAssembly instance.
+ */
+function detachAll(buffers: readonly ArrayBuffer[]): void {
+  if (buffers.length === 0) return
+  try {
+    structuredClone(undefined, { transfer: buffers.slice() })
+  } catch {
+    throw cloneError("An ArrayBuffer cannot be detached")
+  }
 }
