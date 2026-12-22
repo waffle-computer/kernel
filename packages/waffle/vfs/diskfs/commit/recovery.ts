@@ -1,7 +1,7 @@
 import type { InodeId } from "../../types.js"
 import type { DiskfsAllocator } from "../allocator.js"
 import type { CowBTree } from "../btree.js"
-import { resumeReclaimingExtents, type DiskfsGcHost } from "../gc.js"
+import { resumeReclaimingExtents, type DiskfsGcHost } from "../gc/gc.js"
 import type { DiskfsRoots, RootRecord } from "../root-record.js"
 import { sweepRecoveryTrees, type FileStageHandle } from "../stages.js"
 import type { EpochBlocks } from "./epoch-blocks.js"

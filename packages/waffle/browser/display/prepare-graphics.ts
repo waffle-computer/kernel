@@ -2,6 +2,7 @@ import { ExecutableFormatError } from "../../proc/start-failure.js"
 import { importsGpu } from "./gpu-imports.js"
 import type { GraphicsGuest } from "../gpu/guest.js"
 import type { GraphicsConnection } from "./protocol.js"
+import type { RealmState } from "../worker/realm-state.js"
 
 interface PreparedImage {
   readonly module: WebAssembly.Module
@@ -16,15 +17,17 @@ export async function prepareGraphics(
   { graphics: connection, module }: PreparedImage,
   memory: () => WebAssembly.Memory | undefined,
   live: () => void,
+  share: (copy: RealmState) => void,
 ): Promise<GraphicsGuest | undefined> {
   if (!connection && !importsGpu(module)) return undefined
-  const { createAbsentGraphicsGuest, createGraphicsGuest } = await import("../gpu/guest.js")
+  const file = await import("../gpu/gpu-guest.js")
   live()
+  share(file.realmState)
   const bound = () => {
     const value = memory()
     if (!value) throw new ExecutableFormatError("Graphics memory is not bound")
     return value
   }
-  if (!connection) return createAbsentGraphicsGuest(bound, live)
-  return createGraphicsGuest(connection, bound, live)
+  if (!connection) return file.createAbsentGraphicsGuest(bound, live)
+  return file.createGraphicsGuest(connection, bound, live)
 }

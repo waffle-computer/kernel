@@ -10,6 +10,7 @@ import {
   type AdmittedModuleStore,
 } from "../interrupt/admitted-store.js"
 import { rewriteInterrupts } from "../interrupt/rewriter.js"
+import { TEST_STORE_WAIT_MS } from "./interrupt-admitted-fixture.js"
 import { MemoryCacheStorage } from "./interrupt-cache-storage-fixture.js"
 import { interruptLoopFixture } from "./fixtures/interrupt-browser-loops.js"
 import { interruptWaitFixture } from "./fixtures/interrupt-wait-wasm.js"
@@ -29,7 +30,7 @@ function persistent() {
   const writes: Promise<void>[] = []
   const store: AdmittedModuleStore = {
     open: (source) => backing.open(source),
-    evict: (source) => backing.evict(source),
+    waitMs: () => TEST_STORE_WAIT_MS,
     put(source, bytes, receipt) {
       const pending = backing.put(source, bytes, receipt)
       writes.push(pending)
@@ -120,14 +121,15 @@ for (const profile of ["ordinary", "supervised-thread"] as const) {
     const first = await new InterruptModuleCache(16, data.store).compile(source, profile)
     expect(moduleMemoryDeclarations(first)).toEqual(expected)
     await data.flush()
-    const compile = spyOn(WebAssembly, "compile")
+    // Only the rewrite validates.
+    const validate = spyOn(WebAssembly, "validate")
     try {
       const stored = await new InterruptModuleCache(16, data.store).compile(source, profile)
       expect(moduleMemoryDeclarations(stored)).toEqual(expected)
       expect(names(stored)).toEqual(profile === "ordinary" ? ordinary : supervised)
-      expect(compile).toHaveBeenCalledTimes(0)
+      expect(validate).toHaveBeenCalledTimes(0)
     } finally {
-      compile.mockRestore()
+      validate.mockRestore()
     }
   })
 }

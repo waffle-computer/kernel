@@ -34,17 +34,18 @@ test("one non-zero byte anywhere in a chunk captures that chunk alone", () => {
 
 test("captures exactly the chunks in use, for every short pattern of chunks", () => {
   const free = 8
+  // One memory for all patterns: every new one makes the engine reserve gigabytes and collect.
+  const memory = new WebAssembly.Memory({ initial: 1 })
+  seedArena(memory)
+  const bytes = new Uint8Array(memory.buffer)
   for (let pattern = 0; pattern < 1 << free; pattern++) {
-    const memory = new WebAssembly.Memory({ initial: 1 })
-    seedArena(memory)
-    const bytes = new Uint8Array(memory.buffer)
     const expected = [0]
     for (let bit = 0; bit < free; bit++) {
-      if (!(pattern & (1 << bit))) continue
+      const used = (pattern >> bit) & 1
       // The low chunks and the last one, so runs touch both ends of the memory.
       const chunk = bit === free - 1 ? CHUNKS_PER_PAGE - 1 : bit + 1
-      bytes[chunk * CHUNK + CHUNK - 1] = 1
-      expected.push(chunk)
+      bytes[chunk * CHUNK + CHUNK - 1] = used
+      if (used) expected.push(chunk)
     }
     expect(sparseIndices(memory)).toEqual(expected)
   }
