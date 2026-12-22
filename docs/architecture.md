@@ -7,17 +7,17 @@ implementation. The [host ABI](host-abi.md#import-index) lists guest calls.
 
 ## From the page to the kernel
 
-| Owner | State and work | Entry in `packages/waffle/` |
-| --- | --- | --- |
-| Page | Startup, runtime views, service loading and disposal | `runtime.ts`, `index.ts` |
-| Filesystem kernel | Mounts, inodes, descriptor bindings, locks, watches and guest requests | `browser/fs-worker.ts`, `vfs/kernel/` |
-| OPFS I/O | Synchronous access handles and workspace I/O | `vfs/diskfs/opfs-io-host.ts` |
-| Process owner | PID reservations, groups, sessions, signals, waits and terminal state | `browser/process-owner-worker.ts`, `proc/owner/` |
-| Page broker | Launch, teardown and worker observations | `browser/process-broker.ts` |
-| Preview 1 guest | Wasm execution, ABI adapters and interrupt checks | `browser/preview1-worker.ts`, `core/` |
-| Notification worker | Readiness wakeups for blocked guests | `browser/notification-worker.ts` |
-| Network namespace | Virtual sockets, DNS and optional egress | `browser/net/namespace.ts` |
-| Display service | Shared-memory presentation and WebGPU replay | `browser/display/service-worker.ts`, `browser/gpu/` |
+| Owner               | State and work                                                         | Entry in `packages/waffle/`                         |
+| ------------------- | ---------------------------------------------------------------------- | --------------------------------------------------- |
+| Page                | Startup, runtime views, service loading and disposal                   | `runtime.ts`, `index.ts`                            |
+| Filesystem kernel   | Mounts, inodes, descriptor bindings, locks, watches and guest requests | `browser/fs-worker.ts`, `vfs/kernel/`               |
+| OPFS I/O            | Synchronous access handles and workspace I/O                           | `vfs/diskfs/opfs-io-host.ts`                        |
+| Process owner       | PID reservations, groups, sessions, signals, waits and terminal state  | `browser/process-owner-worker.ts`, `proc/owner/`    |
+| Page broker         | Launch, teardown and worker observations                               | `browser/process-broker.ts`                         |
+| Preview 1 guest     | Wasm execution, ABI adapters and interrupt checks                      | `browser/preview1-worker.ts`, `core/`               |
+| Notification worker | Readiness wakeups for blocked guests                                   | `browser/notification-worker.ts`                    |
+| Network namespace   | Virtual sockets, DNS and optional egress                               | `browser/net/namespace.ts`                          |
+| Display service     | Shared-memory presentation and WebGPU replay                           | `browser/display/service-worker.ts`, `browser/gpu/` |
 
 [Manual builds](guides/bundlers.md) must emit the worker entries used by the app.
 [Node](getting-started.md#run-on-node) supplies factories through `nodeWorkers()`.
@@ -51,9 +51,7 @@ Keep the page's service objects out of guest callbacks. See
 
 ## Load optional services
 
-- `runtime.network()` starts a runtime-local namespace. Its translated Rust
-  implementation uses a private ArrayBuffer. The separate
-  `@waffle-os/runtime/network` loader instantiates [Wasm](network-module.md).
+- `runtime.network()` starts a runtime-local namespace.
   [Unix sockets](unix-sockets.md) stay local. [Preview](preview.md) routes
   browser requests to a virtual listener.
 - `runtime.display()` starts the display service. A surface can present shared

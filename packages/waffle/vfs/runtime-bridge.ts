@@ -1,12 +1,7 @@
 import { FilesystemError, type WatchBatch } from "../core/filesystem.js"
 import { ECANCELED } from "../core/control/errno.js"
 import { isRevoked } from "../core/filesystem-section.js"
-import {
-  OwnerState,
-  RevocationState,
-  REVOCATION_WORD,
-  SECTION_COUNT_WORD,
-} from "../core/shared-fs-cells.js"
+import { RevocationState, REVOCATION_WORD, SECTION_COUNT_WORD } from "../core/shared-fs-cells.js"
 import { claimBootstrap } from "../core/control/bootstrap-claim.ts"
 import {
   Int32ArrayConstructor,
@@ -146,6 +141,7 @@ export interface VfsDescriptor {
  * Replaces legacy `FilesystemIdentity` with a single 68 KiB fixed SAB lane + revocation cell.
  */
 export interface VfsIdentity {
+  /** The lane id this identity was minted with, which its siblings share. Never reused. */
   readonly owner: number
   readonly laneId: number
   /**
@@ -156,7 +152,6 @@ export interface VfsIdentity {
   readonly ownerEpoch: number
   readonly sab: SharedArrayBuffer
   readonly slotTable: SharedArrayBuffer
-  readonly ownerStates: SharedArrayBuffer
   readonly sections: SharedArrayBuffer
   readonly revocations: readonly SharedArrayBuffer[]
   readonly allocator: SharedArrayBuffer
@@ -180,9 +175,6 @@ export interface VfsConnection extends VfsIdentity {
   readonly eventNotifySlot?: number | undefined
 }
 
-const VFS_OWNER_STATE_SLOTS = 4096
-/** One `SharedFilesystem`'s owner-state table: one word per owner slot. */
-export const VFS_OWNER_STATES_BYTES = VFS_OWNER_STATE_SLOTS * 4
 /** One `SharedFilesystem`'s lane id and context key counter. */
 export const VFS_IDENTITY_COUNTER_BYTES = 8
 /** One identity's section count or revocation word. */
@@ -317,19 +309,11 @@ export function createIdentityAllocator(
   return sab
 }
 
-/** Allocate the shared owner-state table (1 word per owner slot) for one `SharedFilesystem`. */
-export function createOwnerStatesBuffer(
-  allocate: SharedBufferAllocator = standaloneBuffer,
-): SharedArrayBuffer {
-  return sized(allocate(VFS_OWNER_STATES_BYTES), VFS_OWNER_STATES_BYTES, "VFS owner states")
-}
-
 /** Synchronously allocate a new `VfsIdentity` (safe from both page and guest workers). */
 export function allocateVfsIdentity(options: {
   readonly allocator: SharedArrayBuffer
   readonly ownerEpoch: number
   readonly rootRevocation: SharedArrayBuffer
-  readonly ownerStates?: SharedArrayBuffer
   readonly eventNotify?: SharedArrayBuffer
   readonly machineId?: string
   readonly caller?: Partial<CallerContext>
@@ -345,9 +329,6 @@ export function allocateVfsIdentity(options: {
   const counter = new Int32ArrayConstructor(options.allocator)
   const laneId = atomicsAdd(counter, IdentityCounter.NEXT_LANE_ID, 1)
   const contextKey = options.contextKey ?? atomicsAdd(counter, IdentityCounter.NEXT_CONTEXT, 1)
-  const owner = ((laneId - 1) % (VFS_OWNER_STATE_SLOTS - 1)) + 1
-  const ownerStates = options.ownerStates ?? createOwnerStatesBuffer()
-  atomicsStore(new Int32ArrayConstructor(ownerStates), owner, OwnerState.LIVE)
   const caller: CallerContext = {
     uid: options.caller?.uid ?? ROOT_CALLER.uid,
     gid: options.caller?.gid ?? ROOT_CALLER.gid,
@@ -356,13 +337,12 @@ export function allocateVfsIdentity(options: {
     umask: options.caller?.umask ?? ROOT_CALLER.umask,
   }
   return {
-    owner,
+    owner: laneId,
     laneId,
     contextKey,
     ownerEpoch: options.ownerEpoch,
     sab,
     slotTable,
-    ownerStates,
     sections,
     revocations: [options.rootRevocation, ownRevocation],
     allocator: options.allocator,
@@ -385,7 +365,6 @@ export function createProcessVfsIdentity(
     allocator: parent.allocator,
     ownerEpoch: parent.ownerEpoch,
     rootRevocation: parent.revocations[0]!,
-    ownerStates: parent.ownerStates,
     ...(parent.eventNotify !== undefined ? { eventNotify: parent.eventNotify } : {}),
     ...(parent.machineId !== undefined ? { machineId: parent.machineId } : {}),
     caller: parent.caller,
@@ -407,7 +386,6 @@ export function createSpawnedVfsIdentity(
     allocator: template.allocator,
     ownerEpoch: template.ownerEpoch,
     rootRevocation: template.revocations[0]!,
-    ownerStates: template.ownerStates,
     ...(template.eventNotify !== undefined ? { eventNotify: template.eventNotify } : {}),
     ...(template.machineId !== undefined ? { machineId: template.machineId } : {}),
     caller,
@@ -430,7 +408,6 @@ export function createSiblingVfsIdentity(
     ownerEpoch: parent.ownerEpoch,
     sab,
     slotTable: parent.slotTable,
-    ownerStates: parent.ownerStates,
     sections: parent.sections,
     revocations: parent.revocations,
     allocator: parent.allocator,
@@ -482,10 +459,6 @@ export function revokeVfsIdentity(identity: VfsIdentity): void {
       RevocationState.LIVE,
       RevocationState.REVOKED,
     )
-  }
-  const states = new Int32Array(identity.ownerStates)
-  if (identity.owner < states.length) {
-    Atomics.store(states, identity.owner, OwnerState.REVOKED)
   }
   wakeVfsLaneLost(identity)
 }

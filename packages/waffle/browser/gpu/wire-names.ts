@@ -1,7 +1,7 @@
 /** Finite string domains of the GPU wire schema, shared by the generator and the replay engine. */
 
 /** Selected `lowering.kind` values in `stream.json`; each names one native replay adapter. */
-export const GpuLoweringKind = {
+export const GpuLoweringKind = Object.freeze({
   label: "label",
   method: "method",
   query: "query",
@@ -20,18 +20,18 @@ export const GpuLoweringKind = {
   shaderModule: "shader-module",
   renderPipeline: "render-pipeline",
   errorScope: "error-scope",
-} as const
+} as const)
 export type GpuLoweringKind = (typeof GpuLoweringKind)[keyof typeof GpuLoweringKind]
 
 /** Receiver a `label` lowering assigns to. */
-export const GpuLabelTarget = {
+export const GpuLabelTarget = Object.freeze({
   native: "native",
   surfaceReference: "surface-reference",
-} as const
+} as const)
 export type GpuLabelTarget = (typeof GpuLabelTarget)[keyof typeof GpuLabelTarget]
 
 /** Metadata source a `query` lowering reads. */
-export const GpuQueryAdapter = {
+export const GpuQueryAdapter = Object.freeze({
   info: "info",
   features: "features",
   limits: "limits",
@@ -39,43 +39,43 @@ export const GpuQueryAdapter = {
   wgslFeatures: "wgsl-features",
   hasWgslFeature: "has-wgsl-feature",
   surfaceCapabilities: "surface-capabilities",
-} as const
+} as const)
 export type GpuQueryAdapter = (typeof GpuQueryAdapter)[keyof typeof GpuQueryAdapter]
 
 /** Promise-returning native members an `async` lowering may drive. */
-export const GpuAsyncMember = {
+export const GpuAsyncMember = Object.freeze({
   mapAsync: "mapAsync",
   getCompilationInfo: "getCompilationInfo",
   onSubmittedWorkDone: "onSubmittedWorkDone",
-} as const
+} as const)
 export type GpuAsyncMember = (typeof GpuAsyncMember)[keyof typeof GpuAsyncMember]
 
 /** Native members an `error-scope` lowering may drive. */
-export const GpuErrorScopeMember = {
+export const GpuErrorScopeMember = Object.freeze({
   push: "pushErrorScope",
   pop: "popErrorScope",
-} as const
+} as const)
 export type GpuErrorScopeMember = (typeof GpuErrorScopeMember)[keyof typeof GpuErrorScopeMember]
 
 /** Encoding context a call is legal in. */
-export const GpuCallContext = {
+export const GpuCallContext = Object.freeze({
   top: "top",
   encoder: "encoder",
   pass: "pass",
   bundle: "bundle",
-} as const
+} as const)
 export type GpuCallContext = (typeof GpuCallContext)[keyof typeof GpuCallContext]
 
 /** Where a handle-returning call delivers its new object. */
-export const GpuResultSource = {
+export const GpuResultSource = Object.freeze({
   return: "return",
   callback: "callback",
   output: "output",
-} as const
+} as const)
 export type GpuResultSource = (typeof GpuResultSource)[keyof typeof GpuResultSource]
 
 /** Scalar field types of the wire layout; prefixed types (`enum.`, `struct.`, ...) stay structural. */
-export const GpuWireType = {
+export const GpuWireType = Object.freeze({
   uint16: "uint16",
   uint32: "uint32",
   int32: "int32",
@@ -95,18 +95,18 @@ export const GpuWireType = {
   token: "token",
   bytes: "bytes",
   rawBytes: "raw-bytes",
-} as const
+} as const)
 export type GpuWireType = (typeof GpuWireType)[keyof typeof GpuWireType]
 
 /** Wire values of `bool` and `nullable_bool`, matching WGPUOptionalBool. */
-export const GpuOptionalBool = {
+export const GpuOptionalBool = Object.freeze({
   false: 0,
   true: 1,
   undefined: 2,
-} as const
+} as const)
 
 /** Generated struct names the lowering gives special value policies. */
-export const GpuStructName = {
+export const GpuStructName = Object.freeze({
   limits: "limits",
   passTimestampWrites: "pass_timestamp_writes",
-} as const
+} as const)

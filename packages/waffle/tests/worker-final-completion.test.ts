@@ -10,6 +10,7 @@ import { standaloneRuntimeProcess } from "./fixtures/standalone-runtime-process.
 import { expect, spyOn, test } from "bun:test"
 import { BrowserProcessBroker } from "../browser/process-broker.js"
 import { DescriptorTable } from "../core/descriptors.js"
+import { REVOCATION_WORD, RevocationState } from "../core/shared-fs-cells.js"
 import { connectTestIdentity, createTestIdentity } from "./fixtures/vfs-test-identity.js"
 import {
   reapVfsIdentity,
@@ -402,8 +403,8 @@ async function bootstrapCollection(
     expect(descriptors?.rootPreopen()).toBeUndefined()
     expect(descriptors?.inheritable()).toEqual([])
     expect(
-      Atomics.load(new Int32Array(connection.client.ownerStates), connection.client.owner),
-    ).toBe(2)
+      Atomics.load(new Int32Array(connection.client.revocations.at(-1)!), REVOCATION_WORD),
+    ).toBe(RevocationState.REVOKED)
     expect(f.stops).toEqual([child.pid])
     expect(observer.read()).toMatchObject({ kind: "selected", result: selected })
     const successor = await f.spawn(f.shell, 0)

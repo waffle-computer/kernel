@@ -996,10 +996,10 @@ test("timed-out cold preparation detaches stalled per-image compile and stalled 
     driverCache = new CompanionModuleCache({
       reservations,
       pendingLifetimeMs: 15_000,
-      loadCompanion: (url, signal) => {
+      loadCompanion: (url, request) => {
         driverLoads++
         if (driverLoads === 1) return stalledDriver.promise
-        return loadWafflifyCompanion(url, signal)
+        return loadWafflifyCompanion(url, request)
       },
     })
     const d1 = driverCache.prepareWhole(admitted, { deadlineMs: 50 })

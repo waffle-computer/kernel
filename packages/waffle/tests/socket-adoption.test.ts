@@ -8,9 +8,8 @@ import {
   NET_SOL_SOCKET,
   NET_SO_TYPE,
   NET_TYPE_STREAM,
-  decodeWireSockAddr,
-  encodeWireSockAddr,
 } from "../browser/net/socket-lane-layout.js"
+import { decodeWireSockAddr, encodeWireSockAddr } from "../browser/net/wire-sock-addr.js"
 import { createNetHarness, type SocketWorkerRig } from "./fixtures/n1-socket-harness.js"
 
 const enc = new TextEncoder()

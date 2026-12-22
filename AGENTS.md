@@ -38,8 +38,6 @@ primitives programs need.
   owns teardown of its processes and scratch. The owner's machine paths are in
   `.internal/owner-machine.md`.
 - New code is TypeScript, with these explicitly authorized Rust exceptions:
-  - the network module in `packages/waffle/network/` with its native socket2 adapter (ADR 005);
-    compile the portable module only to wasm32-unknown-unknown, loaded at runtime.network();
   - the native relay server binary in `packages/waffle-relay/server/` (ADR 007), which never
     enters browser bundles, the npm package or a consumer's install;
   - the WebAssembly tool in `crates/wafflify` (ADR 009) for admission, interrupt instrumentation
@@ -52,7 +50,7 @@ primitives programs need.
     per-link Clang verification, excluded from runtime builds and package installation;
   - in every case, native OS code never enters browser bundles. Keep Bun APIs, JSON errors, public
     handles and engine policy in Bun. The Rust exceptions and source-install toolchain are recorded
-    in ADR 005, ADR 009 and ADR 012. Do not check in compiled JavaScript, `dist/`, binaries,
+    in ADR 007, ADR 009 and ADR 012. Do not check in compiled JavaScript, `dist/`, binaries,
     screenshots or test evidence: consumers clone this repository.
 - Preserve pay-for-use loading: do not load the process implementation before the
   first spawn. Review the runtime artifact size deltas in the CI job summary

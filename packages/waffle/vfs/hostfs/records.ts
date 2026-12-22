@@ -5,7 +5,7 @@ import type { DataHandle, DataMode, HostStat, PathHandle } from "./host-calls.js
 
 /** `st_mode`'s file type field and its values. */
 const S_IFMT = 0o170000
-const FileType = {
+const FileType = Object.freeze({
   FIFO: 0o010000,
   CHARACTER: 0o020000,
   DIRECTORY: 0o040000,
@@ -13,7 +13,7 @@ const FileType = {
   REGULAR: 0o100000,
   SYMLINK: 0o120000,
   SOCKET: 0o140000,
-} as const
+} as const)
 const PERMISSION_BITS = 0o7777
 /** Setuid and setgid, stripped from files: a guest never gains a host id. */
 const SETID_BITS = 0o6000

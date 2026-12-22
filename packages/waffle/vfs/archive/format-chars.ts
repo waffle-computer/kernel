@@ -1,5 +1,5 @@
 /** UTF-16 code units the archive control-JSON parser and the entry-name rules branch on. */
-export const Ascii = {
+export const Ascii = Object.freeze({
   NUL: 0x00,
   TAB: 0x09,
   LINE_FEED: 0x0a,
@@ -25,15 +25,15 @@ export const Ascii = {
   LOWER_U: 0x75,
   OPEN_BRACE: 0x7b,
   CLOSE_BRACE: 0x7d,
-} as const
+} as const)
 
 /** The UTF-16 surrogate halves a JSON string may only carry as a pair. */
-export const Utf16Surrogate = {
+export const Utf16Surrogate = Object.freeze({
   HIGH_MIN: 0xd800,
   HIGH_MAX: 0xdbff,
   LOW_MIN: 0xdc00,
   LOW_MAX: 0xdfff,
-} as const
+} as const)
 
 /** Deepest object nesting the control JSON allows. */
 export const CONTROL_JSON_MAX_DEPTH = 3
