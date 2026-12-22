@@ -200,7 +200,8 @@ for (const [name, work] of Object.entries(CASES)) {
     bad++
     console.log(engine, "FAILED", name, String((error as Error).stack ?? error).slice(0, 900))
   }
-  for (const page of lab.context.pages()) await page.close().catch(() => undefined)
+  // The browser's first, empty page stays: WebKit's ends with its last one.
+  for (const page of lab.context.pages()) if (page.url() !== "about:blank") await page.close().catch(() => undefined)
 }
 console.log(engine, lab.version, bad ? `${bad} WRONG` : "ok")
 await lab.close()

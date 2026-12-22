@@ -43,7 +43,7 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
 }
 addEventListener("pagehide", () => tab?.leave())
-addEventListener("pageshow", ({ persisted }) => {
-  if (persisted) tab?.setHidden(false)
+addEventListener("pageshow", (event) => {
+  if ((event as PageTransitionEvent).persisted) tab?.setHidden(false)
 })
 Object.assign(globalThis, { tabs: (op: string, ...args: unknown[]): Promise<unknown> => ops[op]!(...(args as never[])) })

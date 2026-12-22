@@ -36,17 +36,22 @@ async function openTab(): Promise<LabTab> {
   return tab
 }
 
+/** False if it was gone already. WebKit starts a page in one process and may go on in another. */
+function endProcess(pid: number): boolean {
+  try {
+    return process.kill(pid, "SIGKILL")
+  } catch {
+    return false
+  }
+}
+
 /** Ways for the leading tab to end. Each returns whether it did what its name says. */
 const WAYS: Readonly<Record<string, (tab: LabTab) => boolean>> = {
   close(tab) {
     void tab.page.close()
     return true
   },
-  kill(tab) {
-    const pids = own.get(tab)!
-    for (const pid of pids) process.kill(pid, "SIGKILL")
-    return pids.length > 0
-  },
+  kill: (tab) => own.get(tab)!.filter(endProcess).length > 0,
   reload(tab) {
     void tab.page.reload().catch(() => undefined)
     return true

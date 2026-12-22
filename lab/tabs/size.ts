@@ -12,7 +12,7 @@ const kernel = `${main}/packages/waffle`
 async function minified(path: string): Promise<string> {
   const built = await Bun.build({
     entrypoints: [path], target: "browser", format: "esm", minify: true,
-    plugins: [{ name: "alone", setup: (build) => build.onResolve({ filter: /.*/ }, ({ path: wanted, importer }) => (importer ? { path: wanted, external: true } : undefined)) }],
+    plugins: [{ name: "alone", setup: (build) => void build.onResolve({ filter: /.*/ }, ({ path: wanted, importer }) => (importer ? { path: wanted, external: true } : undefined)) }],
   })
   if (!built.success) throw new AggregateError(built.logs, path)
   return built.outputs[0]!.text()
