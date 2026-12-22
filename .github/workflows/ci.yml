@@ -156,6 +156,7 @@ jobs:
       need_browser_wasi_sdk: ${{ steps.select.outputs.need_browser_wasi_sdk }}
       program_sdk: ${{ steps.select.outputs.program_sdk }}
       site: ${{ steps.select.outputs.site }}
+      runtime_archive: ${{ steps.pack.outputs.archive }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -220,6 +221,10 @@ jobs:
               - "tools/program-symbols.ts"
               - "packages/waffle/scripts/build-memory-group-fixture.ts"
               - "packages/waffle/tooling/build-gpu-fixture.ts"
+              - "packages/waffle/scripts/pack-runtime.ts"
+              - "packages/waffle/scripts/runtime-archive.ts"
+              - "packages/waffle/scripts/packed-source/**"
+              - "packages/waffle/scripts/test-installed.ts"
               - "packages/waffle/scripts/test-browser.ts"
               - "packages/waffle/scripts/browser-command.ts"
               - "packages/waffle/scripts/browser-supervisor.ts"
@@ -312,7 +317,8 @@ jobs:
               - "packages/waffle/{build,index,prepare,runtime,support}.ts"
               - "packages/waffle/package.json"
               - "packages/waffle/{adapter,browser,cmake,core,group,interrupt,link,memory,proc,programs,runtime,vfs}/**"
-              - "packages/waffle/scripts/{wasi-libc.json,build-wasi-libc.sh,owned-command.ts,build-wafflify.ts}"
+              - "packages/waffle/scripts/{wasi-libc.json,build-wasi-libc.sh,owned-command.ts,build-wafflify.ts,pack-runtime.ts,runtime-archive.ts}"
+              - "packages/waffle/scripts/packed-source/**"
               - "packages/waffle/tests/{continuation-fork-probes,fixtures/preview1-runtime,threads-guest-module}.ts"
               - "packages/waffle/tooling/{ci-paths.test,host-interface,program-tools-package,libc/program-sdk-smoke,fixtures/program-sdk-consumer}.ts"
               - "packages/waffle/tooling/program/**"
@@ -399,6 +405,10 @@ jobs:
               - "tools/program-symbols.ts"
               - "packages/waffle/scripts/build-memory-group-fixture.ts"
               - "packages/waffle/tooling/build-gpu-fixture.ts"
+              - "packages/waffle/scripts/pack-runtime.ts"
+              - "packages/waffle/scripts/runtime-archive.ts"
+              - "packages/waffle/scripts/packed-source/**"
+              - "packages/waffle/scripts/test-installed.ts"
               - "packages/waffle/scripts/test-browser.ts"
               - "packages/waffle/scripts/browser-command.ts"
               - "packages/waffle/scripts/browser-supervisor.ts"
@@ -477,6 +487,9 @@ jobs:
               - "packages/waffle/tests/fixtures/threads.rs"
               - "rust-toolchain.toml"
               - "packages/waffle/scripts/owned-command.ts"
+              - "packages/waffle/scripts/pack-runtime.ts"
+              - "packages/waffle/scripts/runtime-archive.ts"
+              - "packages/waffle/scripts/packed-source/**"
               - "packages/waffle/tooling/vfs-guest.ts"
               - "packages/waffle/core/**"
               - "packages/waffle/vfs/**"
@@ -585,6 +598,9 @@ jobs:
               - "packages/waffle/group/**"
               - "packages/waffle/programs/**"
               - "packages/waffle/scripts/owned-command.ts"
+              - "packages/waffle/scripts/pack-runtime.ts"
+              - "packages/waffle/scripts/runtime-archive.ts"
+              - "packages/waffle/scripts/packed-source/**"
               - "packages/waffle/tests/node-host/**"
               - "packages/waffle/tests/fixtures/command-guests.ts"
               - "packages/waffle/tests/fixtures/process-groups-*.ts"
@@ -700,9 +716,7 @@ jobs:
           path: ${{ runner.temp }}/relay-stage/x86_64-unknown-linux-musl
           key: relay-binary-x86_64-musl-v1-${{ hashFiles('packages/waffle-relay/server/src/**', 'packages/waffle-relay/server/vendor/**', 'packages/waffle-relay/server/Cargo.*', 'packages/waffle-relay/server/rust-toolchain.toml', 'packages/waffle-relay/server/.cargo/**', 'packages/waffle-relay/server/about.toml', 'packages/waffle-relay/server/licenses.hbs', 'packages/waffle-relay/LICENSE', 'packages/waffle-relay/scripts/build-server.ts', 'packages/waffle-relay/scripts/stage-server.ts', 'tools/ci-release-download.ts') }}
       - uses: ./.github/actions/release-downloads
-        if: steps.select.outputs.relay == 'true' && steps.binary-cache.outputs.cache-hit != 'true'
       - uses: ./.github/actions/setup-tools
-        if: steps.select.outputs.relay == 'true' && steps.binary-cache.outputs.cache-hit != 'true'
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - uses: dtolnay/rust-toolchain@stable
@@ -751,6 +765,42 @@ jobs:
           name: waffle-relay-x86_64-linux-musl
           path: ${{ runner.temp }}/relay-stage/x86_64-unknown-linux-musl
           if-no-files-found: error
+          retention-days: 7
+      - name: Restore Bun package downloads
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-bun-pm-v2-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'site/bun.lock') }}
+      - name: Install the packing dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      # The checks of the published package share this one archive. When packing fails, those jobs
+      # still run their other checks, then fail where they download it. Two Core checks pack the
+      # repository's source themselves on purpose, because they do not test the rewrite:
+      # program-build-tools.test.ts checks the build tools, and the relay's install-check.ts checks
+      # that the relay installs next to a runtime.
+      - name: Pack the runtime archive
+        id: pack
+        continue-on-error: true
+        env:
+          WAFFLE_WAFFLIFY_PREBUILT: "1"
+        run: |
+          bun run pack
+          shopt -s failglob
+          archives=("$PWD"/packages/waffle/.build/pack/*.tgz)
+          if [ "${#archives[@]}" -ne 1 ]; then
+            echo "::error::expected one runtime archive, found: ${archives[*]}"
+            exit 1
+          fi
+          echo "path=${archives[0]}" >> "$GITHUB_OUTPUT"
+          echo "archive=$(basename "${archives[0]}")" >> "$GITHUB_OUTPUT"
+      # A rerun of one failed job keeps using the archive the first attempt made.
+      - uses: actions/upload-artifact@v4
+        if: steps.pack.outcome == 'success'
+        with:
+          name: waffle-runtime-tarball-${{ github.run_id }}
+          path: ${{ steps.pack.outputs.path }}
+          if-no-files-found: error
+          overwrite: true
           retention-days: 7
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
@@ -961,33 +1011,30 @@ jobs:
           bun run check:tools
           bun run --cwd packages/waffle tsc -p ../../scripts/tsconfig.json
           bun run test:tools
-      # The archive lives outside dist/: every later pack runs prepare, which rebuilds dist/.
-      - name: Pack the runtime archive
-        id: pack
-        run: |
-          rm -rf packages/waffle/.build/pack
-          bun run pack
-          shopt -s failglob
-          archives=("$PWD"/packages/waffle/.build/pack/*.tgz)
-          if [ "${#archives[@]}" -ne 1 ]; then
-            echo "::error::expected one runtime archive, found: ${archives[*]}"
-            exit 1
-          fi
-          echo "archive=${archives[0]}" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - name: Download the packed runtime archive
+        uses: actions/download-artifact@v4
         with:
-          name: waffle-runtime-tarball-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ steps.pack.outputs.archive }}
-          if-no-files-found: error
-          retention-days: 7
-      - run: bun run pack:check
+          name: waffle-runtime-tarball-${{ github.run_id }}
+          path: ${{ runner.temp }}/runtime-archive
+      - name: Smoke test the packed archive
         env:
           TMPDIR: ${{ runner.temp }}
+          RUNTIME_ARCHIVE: ${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}
+        run: bun run pack:check "$RUNTIME_ARCHIVE"
+      - name: Check guest authority on the installed package
+        env:
+          TMPDIR: ${{ runner.temp }}
+          RUNTIME_ARCHIVE: ${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}
+        run: |
+          bun packages/waffle/scripts/test-installed.ts \
+            bun test --timeout 30000 tests/root-authority.test.ts tests/view-authority.test.ts \
+            tests/network-control-authority.test.ts tests/media-authority.test.ts \
+            tests/preview1-start-failure-intrinsics.test.ts
       - name: Node host conformance against the packed archive
         if: needs.artifacts.outputs.node_host == 'true'
         env:
           TMPDIR: ${{ runner.temp }}
-          RUNTIME_ARCHIVE: ${{ steps.pack.outputs.archive }}
+          RUNTIME_ARCHIVE: ${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}
         run: |
           test -f "$RUNTIME_ARCHIVE" || { echo "::error::runtime archive missing: '$RUNTIME_ARCHIVE'"; exit 1; }
           bun run --cwd packages/waffle test:node-host --archive "$RUNTIME_ARCHIVE"
@@ -1112,9 +1159,15 @@ jobs:
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
         run: bun run test:program-sdk
+      - name: Download the packed runtime archive
+        uses: actions/download-artifact@v4
+        with:
+          name: waffle-runtime-tarball-${{ github.run_id }}
+          path: ${{ runner.temp }}/runtime-archive
       - name: Build and run a C command with the installed program SDK
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
+          RUNTIME_ARCHIVE: ${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}
         run: bun packages/waffle/tooling/libc/program-sdk-smoke.ts --with-c-build
       - name: Run SHA-256-pinned live program release smoke
         run: bun run smoke:programs
@@ -1299,6 +1352,28 @@ jobs:
           THREAD_FIXTURE_DIR: ${{ runner.temp }}/rust-sysroot-fixtures
           STORAGE_SCRATCH_ROOT: ${{ runner.temp }}
           PROCESS_SCRATCH_ROOT: ${{ runner.temp }}
+      - name: Download the packed runtime archive
+        if: needs.artifacts.outputs.browser == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: waffle-runtime-tarball-${{ github.run_id }}
+          path: ${{ runner.temp }}/runtime-archive
+      # The matrix above runs the repository's source. Packing rewrites it, so the suites that
+      # reach the filesystem, sockets, GPU and audio run again on the package apps install.
+      - name: Check the installed package in Chromium
+        if: needs.artifacts.outputs.browser == 'true'
+        env:
+          TMPDIR: ${{ runner.temp }}
+          RUNTIME_ARCHIVE: ${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}
+          GPU_FIXTURE_DIR: ${{ runner.temp }}/gpu-fixture
+          STORAGE_SCRATCH_ROOT: ${{ runner.temp }}
+          PROCESS_SCRATCH_ROOT: ${{ runner.temp }}
+          STORAGE_TEST_FILTER: reopen
+        run: |
+          bun packages/waffle/scripts/test-installed.ts \
+            bun scripts/test-browser.ts --engine chromium \
+            --filter storage-browser --filter network-browser --filter gpu-browser \
+            --filter audio-browser --filter vite-audio-media
       - name: Retain browser parallel failure protocol
         if: failure() && needs.artifacts.outputs.browser == 'true'
         uses: actions/upload-artifact@v4
@@ -1567,6 +1642,11 @@ jobs:
             sudo apt-get install -y --no-install-recommends "${ubuntu[@]}" pkg-config libexpat1-dev
           fi
           bun run test:wayland-sdk
+      - name: Download the packed runtime archive
+        uses: actions/download-artifact@v4
+        with:
+          name: waffle-runtime-tarball-${{ github.run_id }}
+          path: ${{ runner.temp }}/runtime-archive
       # The libc gate runs its process and signal fixtures on Waffle Workers in all three engines,
       # then under Node through nodeWorkers() against the packed package.
       - run: bun run test:libc
@@ -1575,6 +1655,7 @@ jobs:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
           WASI_LIBC_SCRATCH_ROOT: ${{ runner.temp }}
           WASMTIME: wasmtime
+          RUNTIME_ARCHIVE: ${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}
           WASI_LIBC_FIXTURE_CACHE: ${{ runner.temp }}/libc-fixtures
           WASI_LIBC_SYSROOT_CACHE: ${{ runner.temp }}/libc-sysroot
       - name: Identify host C compiler for pthread fixtures
@@ -1606,6 +1687,7 @@ jobs:
         run: bun run test:browser 2>&1 | tee "$RUNNER_TEMP/waffle-browser-webkit-protocol.log"
         env:
           WAFFLE_BROWSER_GROUP: serial
+          RUNTIME_ARCHIVE: ${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}
           GPU_FIXTURE_DIR: ${{ runner.temp }}/gpu-fixture
           MEMORY_GROUP_FIXTURE_DIR: ${{ runner.temp }}/memory-group-fixture
           THREAD_FIXTURE_DIR: ${{ runner.temp }}/rust-sysroot-fixtures
@@ -1872,6 +1954,7 @@ jobs:
           NEED_BROWSER_WASI_SDK: ${{ needs.artifacts.outputs.need_browser_wasi_sdk }}
           PROGRAM_SDK: ${{ needs.artifacts.outputs.program_sdk }}
           SITE_SELECTED: ${{ needs.artifacts.outputs.site }}
+          RUNTIME_ARCHIVE: ${{ needs.artifacts.outputs.runtime_archive }}
           CORE: ${{ needs.core.result }}
           PROGRAM_SMOKE: ${{ needs.program-smoke.result }}
           BROWSER_PARALLEL: ${{ needs.browser-parallel.result }}
@@ -1906,6 +1989,10 @@ jobs:
           fi
           if [[ "$SELECTION_VALID" != true ]]; then
             echo "::error::Complete CI requires valid check selection ($SELECTION_VALID)."
+            exit 1
+          fi
+          if [[ "$RUNTIME_ARCHIVE" != *.tgz ]]; then
+            echo "::error::Complete CI requires the packed runtime archive ($RUNTIME_ARCHIVE)."
             exit 1
           fi
           if [[ "$CORE" != success ]]; then

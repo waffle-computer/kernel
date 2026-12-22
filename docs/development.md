@@ -270,6 +270,64 @@ The check reads tracked files, not build output. The relay's `scripts/build.ts` 
 published `dist/` but is not published itself, so a change to that build script alone is not
 caught; add the changeset by hand.
 
+## Pack the runtime
+
+`bun run pack` writes the npm archive to `packages/waffle/.build/pack`. The release does the same
+work and adds the commit it was built from.
+
+The package's TypeScript differs from the repository's. `scripts/packed-source/` rewrites a copy of
+it so an app's bundler can drop more:
+
+- **Constants.** `Op.RETIRE` becomes its value when `Op` is a module-level table frozen where it is
+  declared, `const Op = Object.freeze({ ... })`, and holds only plain names with constant values. It
+  may spread another such table. Any other table stays as it is in Git. `as const` freezes nothing.
+  A read that would run before its table exists now gives the value instead of throwing.
+- **Unused tables.** An `Object.freeze` call that is the whole initializer of a module-level `const`
+  is marked removable when running it can have no effect and cannot throw.
+
+Compilers drop an import that nothing reads, so a constant is written in only when its import is safe
+to skip. The packer reads only this repository's source to decide that. An import is safe to skip
+when everything it loads comes from static imports of shipped files or of modules built into Node
+and Bun, and none of it:
+
+- is listed in `sideEffects`;
+- awaits while it loads;
+- has an `import()` anywhere;
+- uses `node:module`.
+
+Anything else stays as it is in Git, and so does a read in syntax the rewrite does not know. A module
+that changes state while it loads must be listed in `sideEffects`. If it is not, any bundler may
+drop it.
+
+Packing prints what it left and why. To make a table eligible, freeze it.
+
+The rewrite never adds or removes a line or changes a name, so a stack trace from the packaged
+TypeScript shows the names and lines of the repository at that release's tag. Only columns move.
+
+Packing fails when:
+
+- the rewritten source does not type-check;
+- `sideEffects` has a pattern, such as `./core/*.ts`, that could cover a shipped file. List each file;
+- a shipped module names `require` or spells it as a string or template literal, because packing does
+  not follow what it loads. A method of that name is fine. A name put together at run time is not
+  found: the packer reads only this repository's reviewed source;
+- a shipped module does more with the global `Object` than read or call `Object.name`, writes a
+  member called `freeze`, or spells `Object` or `freeze` in a string. A frozen table is constant
+  only while `Object.freeze` is the built-in one.
+
+`prepare.ts` then builds the Node output from the rewritten files.
+
+Unit tests run on the repository's source. To run any test command against the packed package,
+outside the repository:
+
+```sh
+cd packages/waffle
+bun scripts/test-installed.ts bun scripts/test-browser.ts --engine chromium --filter network-browser
+```
+
+Each check that installs the package packs its own copy. Set `RUNTIME_ARCHIVE` to use an archive you
+already have, as CI does with the one its shared artifacts job packs.
+
 ## Release the runtime
 
 Cut a patch release from a clean checkout with `bun run release:version` (`standards release prepare`). It audits the Changesets release plan, versions `@waffle-os/runtime` and `@waffle-os/relay` together, updates the changelogs and `bun.lock`, and verifies the resulting tree against `HEAD`. Commit the result on a branch and open a pull request targeting `main`.
@@ -285,7 +343,7 @@ and Release waits up to 90 minutes for its exact push run.
 On a versioned push to `main`, `.github/workflows/release.yml` runs six least-privilege jobs:
 
 1. `qualify` verifies the release plan and CI evidence (skipping CI polling when the merge parent already proved full CI, or waiting for exact-SHA push CI otherwise).
-2. `pack` restores the verified `wafflify.wasm` and `wafflify-prepare.wasm` artifacts, builds and checks both archives once, runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
+2. `pack` restores the verified `wafflify.wasm` and `wafflify-prepare.wasm` artifacts, builds and checks both archives once (the runtime's from [rewritten source](#pack-the-runtime)), runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
 3. `publish` downloads the artifact by ID in an isolated job (`id-token: write`), validates every tarball without executing repository code, and submits missing versions to npm with provenance.
 4. `tag` verifies npm registry metadata, archive digests, and SLSA v1 provenance before creating the Git tags and GitHub releases (keeping `@waffle-os/relay@<version>` as a draft until binaries attach).
 5. `build-binaries` runs in parallel with `publish` and `tag`, building the static musl relay binaries and `wafflify` CLI and smoke-testing them against the retained runtime tarball.
