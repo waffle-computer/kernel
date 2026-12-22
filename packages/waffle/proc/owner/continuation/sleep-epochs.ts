@@ -173,8 +173,7 @@ export class SleepEpochs {
     const wake = { sleepId, wakeEpoch: this.nextEpoch++ }
     record.wake = wake
     record.pending = true
-    const timedDeadlineNs = root.ttys.sleepDeadline(sleepId)
-    this.host.post({ type: Page.WAKE_REQUEST, joinKey, wake, wait, timedDeadlineNs })
+    this.host.post({ type: Page.WAKE_REQUEST, joinKey, wake, wait })
   }
 
   private unlink(record: Sleeper) {

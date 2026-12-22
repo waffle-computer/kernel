@@ -95,7 +95,6 @@ export type SleepPageMessage =
       readonly joinKey: SleepJoinKey
       readonly wake: WakeIdentity
       readonly wait: SleepWait
-      readonly timedDeadlineNs?: bigint
     }
   | { readonly type: typeof OwnerPageType.WAKE_REJECTED; readonly wake: WakeIdentity }
   | { readonly type: typeof OwnerPageType.WAKE_COMMITTED; readonly wake: WakeIdentity }

@@ -101,7 +101,7 @@ interface SleepPair {
   readonly slaveEndpointId: number
 }
 
-export type WakeTty = (sleepId: number, timedDeadlineNs?: bigint) => void
+export type WakeTty = (sleepId: number) => void
 interface Subscription {
   readonly sleepId: number
   readonly holder: number
@@ -232,12 +232,6 @@ export class TtySleeps {
       settled: false,
     }
     this.install({ ...sub, kind: TtyWaiterKind.DORMANT_READ, read })
-  }
-
-  deadline(sleepId: number): bigint | undefined {
-    const entry = this.byId.get(sleepId)
-    if (entry?.kind === TtyWaiterKind.DORMANT_READ) return entry.read.timing.deadlineNs
-    if (entry?.kind === TtyWaiterKind.RESUMING_READ) return entry.timing.deadlineNs
   }
 
   retry(holder: number, sleepId: number): ResumingRead | undefined {

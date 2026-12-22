@@ -788,10 +788,6 @@ export class TtyController {
     this.sleeps.cancel(sleepId)
   }
 
-  sleepDeadline(sleepId: number): bigint | undefined {
-    return this.sleeps.deadline(sleepId)
-  }
-
   /** Read from a held master or slave endpoint (supports blocking park + VMIN/VTIME timers). */
   read(
     caller: TtyCaller,
@@ -1302,7 +1298,7 @@ export class TtyController {
         return "waiting"
     }
     this.wakeSleep(sleepId)
-    onWake(sleepId, this.sleepDeadline(sleepId))
+    onWake(sleepId)
     return "removed"
   }
 

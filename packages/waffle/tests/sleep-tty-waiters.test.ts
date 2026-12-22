@@ -167,14 +167,12 @@ test("the original interbyte timer spans a wake probe and a second park", () => 
     t.write("a")
   }
   expect(asleep.wakes).toEqual([SLEEP])
-  expect(asleep.tty.sleepDeadline(SLEEP)).toBe(live.due())
   for (const t of both) {
     t.at(400)
     t.write("b")
     t.at(610)
     t.write("out", t.slave.endpointId)
   }
-  expect(asleep.tty.sleepDeadline(SLEEP)).toBe(900n * MS)
   expect(asleep.read(SLEEP)).toEqual({ kind: "done", result: -EAGAIN })
   expect(asleep.view.readSlot(asleep.slave.slot).slave.nbytes).toBe(2)
   for (const t of both) {
@@ -194,6 +192,23 @@ test("the original interbyte timer spans a wake probe and a second park", () => 
   expect(asleep.wakes).toEqual([SLEEP])
 })
 
+test("only input moves the deadline of a read that wakes", () => {
+  for (const input of ["", "b"]) {
+    const { live, asleep, both } = compare()
+    for (const t of both) {
+      t.raw(SIZE, 5)
+      t.at(100)
+      t.write("a")
+      t.at(400)
+      if (input) t.write(input)
+      t.write("out", t.slave.endpointId)
+    }
+    expect(asleep.read(SLEEP, true)).toEqual({ kind: "parked" })
+    expect(asleep.due()).toBe(live.due())
+    expect(asleep.due()).toBe((input ? 900n : 600n) * MS)
+  }
+})
+
 test("changing VTIME and flushing input invalidate the old deadlines on both paths", () => {
   const { live, asleep, both } = compare()
   for (const t of both) {
@@ -205,16 +220,17 @@ test("changing VTIME and flushing input invalidate the old deadlines on both pat
     t.flush()
   }
   expect(asleep.wakes).toEqual([SLEEP])
-  expect(asleep.tty.sleepDeadline(SLEEP)).toBeUndefined()
+  for (const t of both) t.at(500)
+  // The byte typed at 100 would have ended the read by now.
+  expect(live.deliveries).toEqual([])
+  expect(asleep.read(SLEEP)).toEqual({ kind: "done", result: -EAGAIN })
   for (const t of both) {
-    t.at(500)
     t.write("b")
     t.at(899)
   }
   expect(asleep.read(SLEEP)).toEqual({ kind: "done", result: -EAGAIN })
   for (const t of both) t.at(900)
   expect(asleep.read(SLEEP)).toEqual(live.deliveries[0]!)
-  expect(asleep.tty.sleepDeadline(SLEEP)).toBeUndefined()
 })
 
 test("an empty VMIN zero timed read expires during restoration", () => {
