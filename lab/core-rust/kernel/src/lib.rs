@@ -21,13 +21,13 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 }
 
 // Rust has no way to return more than one value, so this small function loads what `stat_into` found: inode, mode, user, group,
-// links and device in three pairs, then size, access, change and status times. After an error they mean nothing.
+// links and device in three pairs, then the size and the three times in nanoseconds. After an error they mean nothing.
 core::arch::global_asm!(
     ".functype stat_into (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
     ".globl stat",
     ".type stat, @function",
     "stat:",
-    ".functype stat (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32, i64, i64, i64, f64, f64, f64, f64)",
+    ".functype stat (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32, i64, i64, i64, i64, i64, i64, i64)",
     ".local i32",
     "local.get 0",
     "local.get 1",
@@ -58,13 +58,13 @@ core::arch::global_asm!(
     "local.get 8",
     "i64.load 16",
     "local.get 8",
-    "f64.load 24",
+    "i64.load 24",
     "local.get 8",
-    "f64.load 32",
+    "i64.load 32",
     "local.get 8",
-    "f64.load 40",
+    "i64.load 40",
     "local.get 8",
-    "f64.load 48",
+    "i64.load 48",
     "end_function",
     ".export_name stat, stat",
 );

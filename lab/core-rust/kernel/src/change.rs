@@ -65,11 +65,12 @@ impl Change {
         self.note(at + 4);
     }
     /// From here on, whoever finds this change cut short puts all noted words back.
+    ///
+    /// Only the end of this Worker makes others look at the list, and then everything it stored is there. So all that counts is
+    /// that engines keep plain stores in the order they have here, and leave none out. TypeScript's version relies on it too.
     #[inline(always)]
     pub fn mark(&self) {
         put(head(head::UNDO), self.noted as i32);
-        // No engine moves a plain store over this, or leaves out the one above because the next mark writes over it.
-        load(head(head::UNDO));
     }
     /// Let readers of names, of a new inode and of its directory wait from here on. This marks all notes.
     #[inline(always)]
@@ -93,8 +94,6 @@ impl Change {
     pub fn finish(self) {
         if self.made != 0 {
             self.let_readers_in();
-        } else {
-            load(head(head::UNDO));
         }
         put(head(head::UNDO), 0);
         if self.is_for_disk {

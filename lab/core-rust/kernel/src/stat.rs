@@ -97,11 +97,12 @@ impl Question {
 fn version(moved: i32, names: i32, ino: i32) -> i32 {
     if ino > 0 { moved } else { moved.wrapping_add(names) }
 }
+/// Plain loads are enough for a yes: what is remembered held together once, and each half held until its own look. So both held
+/// until the first of the two looks, whichever that was. WebKit made atomic loads as cheap as these only in October 2026.
 #[inline(always)]
 pub fn is_current(entry: At, ino: i32) -> bool {
-    let moved = load(head(header::MOVED));
-    let names = if ino > 0 { 0 } else { load(head(header::NAMES)) };
-    version(moved, names, ino) == get(entry + kept::VERSION)
+    let names = if ino > 0 { 0 } else { get(head(header::NAMES)) };
+    version(get(head(header::MOVED)), names, ino) == get(entry + kept::VERSION)
 }
 
 /// What `stat` tells, in the area. Answers where, or a negative answer.
@@ -132,23 +133,25 @@ pub fn stat(question: Question) -> i32 {
 }
 #[inline(always)]
 fn recalled(area: Area, entry: At, ino: i32) -> i32 {
-    if ino < 0 {
-        return if is_current(entry, ino) { ino } else { TORN };
-    }
-    // The inode's sequence first: while it stays the same, the name and what it leads to are from one moment.
-    let row = inode_row(ino);
-    let before = load(row + inode::SEQ);
     if !is_current(entry, ino) {
         return TORN;
     }
-    if before != get(entry + kept::SEQ) {
-        return read_again(area.fence(), entry, ino, before);
+    if ino < 0 {
+        return ino;
+    }
+    if get(inode_row(ino) + inode::SEQ) != get(entry + kept::SEQ) {
+        return read_again(area.fence(), entry, ino);
     }
     (entry + kept::FOUND) as i32
 }
 /// The path still leads there, but the inode has changed.
 #[inline(never)]
-fn read_again(fence: At, entry: At, ino: i32, before: i32) -> i32 {
+fn read_again(fence: At, entry: At, ino: i32) -> i32 {
+    // Here the order counts. The path must still lead there after the first look at the sequence of what is read now.
+    let before = load(inode_row(ino) + inode::SEQ);
+    if load(head(header::MOVED)) != get(entry + kept::VERSION) {
+        return TORN;
+    }
     // Odd, so that nobody takes half of it for an answer.
     put(entry + kept::SEQ, -1);
     if !read_row(fence, entry + kept::FOUND, ino, before) {
@@ -195,7 +198,19 @@ fn stat_by_name(area: Area, uid: i32, gid: i32, start: i32, bytes: u32, follow: 
     }
     if ino > 0 { to as i32 } else { ino }
 }
-/// Copy what the inode at `ino` says, in the order of `area::OUT`. False if it was changing.
+/// The tables hold sizes and times as doubles that are never negative.
+#[inline(always)]
+fn whole(value: f64) -> u64 {
+    // Never a trap: torn halves may be anything, and then the answer is thrown away.
+    value as u64
+}
+/// From milliseconds with a fraction, rounded as `writeNs` in TypeScript does.
+#[inline(always)]
+fn nanoseconds(ms: f64) -> u64 {
+    let full = whole(ms);
+    full.wrapping_mul(1_000_000).wrapping_add(whole((ms - full as f64) * 1e6))
+}
+/// Copy what the inode at `ino` says, as programs want it and in the order of `area::OUT`. False if it was changing.
 #[inline(always)]
 fn read_row(fence: At, out: At, ino: i32, before: i32) -> bool {
     let row = inode_row(ino);
@@ -209,10 +224,10 @@ fn read_row(fence: At, out: At, ino: i32, before: i32) -> bool {
     put(out + 12, get(row + inode::GID));
     put(out + 16, get(row + inode::NLINK));
     put(out + 20, if type_of(mode) == file_type::CHAR { get(row + inode::AUX) } else { 0 });
-    put_float(out + 24, get_float(row + inode::SIZE));
-    put_float(out + 32, get_float(row + inode::ATIME));
-    put_float(out + 40, get_float(row + inode::MTIME));
-    put_float(out + 48, get_float(row + inode::CTIME));
+    put_long(out + 24, whole(get_float(row + inode::SIZE)));
+    put_long(out + 32, nanoseconds(get_float(row + inode::ATIME)));
+    put_long(out + 40, nanoseconds(get_float(row + inode::MTIME)));
+    put_long(out + 48, nanoseconds(get_float(row + inode::CTIME)));
     // Cheaper than atomic loads of all fields, which JavaScriptCore makes slow.
     store(fence, 0);
     load(row + inode::SEQ) == before
