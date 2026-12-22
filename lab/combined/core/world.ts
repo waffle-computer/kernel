@@ -81,7 +81,7 @@ export function newWorker(version: Version, memory: WebAssembly.Memory, at: Layo
   const calls = new CombinedCalls(kernel, files, image, idle)
   const guest = new Guest()
   guest.bind(new WebAssembly.Memory({ initial: GUEST_PAGES }))
-  const seat: Seat<Task> = { proc: tasks[0]!, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, first: 0 }
+  const seat: Seat<Task> = { proc: tasks[0]!, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0 }
   return { seat, guest, calls, at, words: kernel.words, kernel, files, tasks, five: version.start(calls, step)({ seat, guest }) }
 }
 /** `durable`: changes are noted for a disk Worker, though there is none. */

@@ -273,13 +273,12 @@ export class SuspendHost extends Host {
 
   /** The borrowing child has to wait, or has run long, so its parent moves to an instance of its own. */
   private split(image: Image, childGoesOn: boolean): void {
-    const lender = this.nextLender(image)
+    const lenders = this.free(image)
+    const lender = this.nextLender(lenders)
     if (!lender) return
     this.counters.splits++
     // The child keeps computing: the parent does not have to share a Worker with it.
-    if (childGoesOn && image.lenders.length === 0 && this.sendCaptured(image.program, lender, false)) return
-    const { lenders } = image
-    image.lenders = []
+    if (childGoesOn && lenders.length === 0 && this.sendCaptured(image.program, lender, false)) return
     queueMicrotask(() => {
       if (this.calls.gone(lender.proc)) {
         this.bury(lender)

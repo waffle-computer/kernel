@@ -15,6 +15,8 @@ export class Task {
   over: number | undefined
   /** It goes on in another Worker. */
   moved = false
+  /** Its next fork is a `vfork`: the child borrows its memory. */
+  borrowed = false
   /** What `fork` returns in this process. */
   forkResult = 0
 

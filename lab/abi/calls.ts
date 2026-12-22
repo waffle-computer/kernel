@@ -64,26 +64,40 @@ export interface PollEntry {
   bytes: number
   errno: number
 }
-export interface ExecRequest {
-  readonly executable: string
-  readonly argv: readonly string[]
-  readonly env: readonly string[] | Readonly<Record<string, string>>
-  readonly cwd: string
-  readonly exactDescriptors?: boolean
-}
-/** One `posix_spawn` file action, as libc writes it. */
-export type FileAction =
-  | { readonly kind: "open"; readonly fd: number; readonly path: string; readonly oflags: number; readonly mode: number }
-  | { readonly kind: "close"; readonly fd: number }
-  | { readonly kind: "dup2"; readonly oldFd: number; readonly newFd: number }
-  | { readonly kind: "chdir"; readonly path: string }
-export interface SpawnRequest extends ExecRequest {
-  readonly fileActions?: readonly FileAction[]
-}
 /** Argument or environment strings: each one NUL-terminated, back to back. */
 export interface StringBlock {
   readonly bytes: Uint8Array
   readonly count: number
+}
+export interface ExecRequest {
+  readonly executable: string
+  readonly argv: StringBlock
+  readonly environ: StringBlock
+}
+/** libc's numbers, `FDOP_*`. */
+export enum FileActionKind {
+  CLOSE = 1,
+  DUP2 = 2,
+  OPEN = 3,
+  CHDIR = 4,
+  FCHDIR = 5,
+  CLOSEFROM = 6,
+}
+/** One `posix_spawn` file action. `oflags` are libc's. */
+export type FileAction =
+  | { readonly kind: FileActionKind.OPEN; readonly fd: number; readonly path: string; readonly oflags: number; readonly mode: number }
+  | { readonly kind: FileActionKind.CLOSE | FileActionKind.CLOSEFROM | FileActionKind.FCHDIR; readonly fd: number }
+  | { readonly kind: FileActionKind.DUP2; readonly source: number; readonly fd: number }
+  | { readonly kind: FileActionKind.CHDIR; readonly path: string }
+/** What the child does before its program starts: the signals, then the file actions, then the search. */
+export interface SpawnRequest extends ExecRequest {
+  /** Directories to look in, separated by colons, when `executable` is a bare name. */
+  readonly search: string | undefined
+  readonly fileActions: readonly FileAction[]
+  /** Undefined leaves the mask alone. */
+  readonly signalMask: bigint | undefined
+  /** The signals to stop ignoring. */
+  readonly signalDefault: bigint
 }
 
 export interface Calls<P> {

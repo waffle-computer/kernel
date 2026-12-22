@@ -51,9 +51,13 @@ export class SharedLock {
    */
   releaseFor(number: number): boolean {
     const w = this.words
-    const seen = Atomics.load(w, Head.LOCK)
-    // Compare and swap, because somebody may have taken the lock over already.
-    if ((seen & LOCK_OWNER) !== number || Atomics.compareExchange(w, Head.LOCK, seen, 0) !== seen) return false
+    for (;;) {
+      const seen = Atomics.load(w, Head.LOCK)
+      // Somebody may have taken the lock over already.
+      if ((seen & LOCK_OWNER) !== number) return false
+      // It fails when somebody has just noted in the same word that they wait. The lock is still this Worker's then.
+      if (Atomics.compareExchange(w, Head.LOCK, seen, 0) === seen) break
+    }
     Atomics.notify(w, Head.LOCK, 1)
     return true
   }
