@@ -1,0 +1,884 @@
+// The kernel's tables and the operations on them. Every Worker runs this code on the same shared
+// words. One lock guards all of it. Every change to a live word is first noted in the caller's
+// journal, so a Worker that dies or throws halfway leaves enough behind to undo its update.
+import {
+  BLOCK_BASE,
+  BLOCK_BYTES,
+  DATA_BASE,
+  Errno,
+  exited,
+  F,
+  FD_CLOEXEC,
+  FD_FILE,
+  FD_PREOPEN,
+  FILE_BASE,
+  FileKind,
+  G,
+  I,
+  Job,
+  JOURNAL_BASE,
+  JOURNAL_WORDS,
+  LOCK_OWNER,
+  LOCK_WAITERS,
+  MAX_BLOCKS,
+  MAX_FDS,
+  MAX_FILES,
+  MAX_PIPES,
+  MAX_PROCS,
+  MAX_WORKERS,
+  NONE,
+  P,
+  PIPE_BASE,
+  PIPE_BUF,
+  PIPE_BYTES,
+  PROC_BASE,
+  ProcState,
+  Signal,
+  signaled,
+  W,
+  WORKER_BASE,
+  WorkerState,
+  WOULD_BLOCK,
+} from "./layout.ts"
+
+const LOCK_SPINS = 200
+const LOW_BITS = 32
+const FIRST_PID = 2
+const ALL_FDS = MAX_FDS
+
+export class Condemned extends Error {}
+export interface JobRequest {
+  readonly kind: Job
+  readonly module: number
+  readonly block: number
+  readonly value: number
+  readonly bytes: number
+  readonly arena: number
+  readonly from: number
+}
+
+export class Kernel {
+  readonly words: Int32Array
+  readonly bytes: Uint8Array
+  /** The caller's wake word as it was when an operation answered WOULD_BLOCK. */
+  parkedAt = 0
+  /** Set when idle Workers wait for a message instead of the shared word. */
+  wakeWorker: ((worker: number) => void) | undefined
+  /** Test hook, called after each journaled store and at the lock's edges. */
+  chaos: (() => void) | undefined
+  private readonly owner: number
+  private readonly journal: number
+  private noted = 0
+  private readonly wakes: number[] = []
+
+  constructor(
+    readonly shared: SharedArrayBuffer,
+    readonly worker: number,
+  ) {
+    this.words = new Int32Array(shared, 0, DATA_BASE / Int32Array.BYTES_PER_ELEMENT)
+    this.bytes = new Uint8Array(shared)
+    this.owner = worker + 1
+    this.journal = JOURNAL_BASE + worker * JOURNAL_WORDS
+  }
+
+  // The lock
+
+  private tryLock(): boolean {
+    return Atomics.compareExchange(this.words, G.Lock, 0, this.owner) === 0
+  }
+
+  lock(): void {
+    this.take()
+    if (this.worker < MAX_WORKERS && this.words[WORKER_BASE + this.worker * W.WORDS + W.Condemned]) {
+      this.unlock()
+      throw new Condemned("this Worker was told to stop")
+    }
+    this.chaos?.()
+  }
+
+  private take(): void {
+    for (let i = 0; i < LOCK_SPINS; i++) if (this.tryLock()) return
+    const { words } = this
+    for (;;) {
+      const seen = Atomics.load(words, G.Lock)
+      if (seen === 0) {
+        if (Atomics.compareExchange(words, G.Lock, 0, this.owner | LOCK_WAITERS) === 0) return
+        continue
+      }
+      const marked = seen | LOCK_WAITERS
+      if (marked !== seen && Atomics.compareExchange(words, G.Lock, seen, marked) !== seen) continue
+      Atomics.wait(words, G.Lock, marked)
+    }
+  }
+
+  /** For the page, which may not sleep. */
+  async lockAsync(): Promise<void> {
+    while (!this.tryLock()) await new Promise((resolve) => setTimeout(resolve))
+  }
+
+  private unlock(): void {
+    const seen = Atomics.exchange(this.words, G.Lock, 0)
+    if (seen & LOCK_WAITERS) Atomics.notify(this.words, G.Lock, 1)
+  }
+
+  /** Changes a word that others may already rely on. */
+  private set(at: number, value: number): void {
+    const { words, journal } = this
+    const noted = this.noted
+    const entry = journal + 1 + noted * 2
+    if (entry + 2 > journal + JOURNAL_WORDS) throw new RangeError("kernel update too large")
+    words[entry] = at
+    words[entry + 1] = words[at]!
+    this.noted = noted + 1
+    words[journal] = noted + 1
+    words[at] = value
+    if (this.chaos) this.chaos()
+  }
+
+  /** The update is complete once the count is zero. Wakes follow the unlock. */
+  commit(): void {
+    this.noted = 0
+    Atomics.store(this.words, this.journal, 0)
+    this.chaos?.()
+    this.unlock()
+    this.chaos?.()
+    this.flush()
+  }
+
+  private flush(): void {
+    const { wakes, words } = this
+    for (let i = 0; i < wakes.length; i++) {
+      const at = wakes[i]!
+      Atomics.add(words, at, 1)
+      Atomics.notify(words, at)
+      if (this.wakeWorker && at >= WORKER_BASE && at < BLOCK_BASE)
+        this.wakeWorker(Math.floor((at - WORKER_BASE) / W.WORDS))
+    }
+    wakes.length = 0
+  }
+
+  private undo(worker: number): number {
+    const { words } = this
+    const journal = JOURNAL_BASE + worker * JOURNAL_WORDS
+    const count = words[journal]!
+    for (let left = count; left > 0; left--) {
+      const entry = journal + 1 + (left - 1) * 2
+      words[words[entry]!] = words[entry + 1]!
+      words[journal] = left - 1
+    }
+    return count
+  }
+
+  /** Runs one update. A throw inside, such as a guest's exhausted stack, changes nothing. */
+  private update<T>(change: () => T): T {
+    this.lock()
+    try {
+      const result = change()
+      this.commit()
+      return result
+    } catch (error) {
+      this.undo(this.worker)
+      this.noted = 0
+      this.wakes.length = 0
+      this.unlock()
+      throw error
+    }
+  }
+
+  // Death of a Worker
+
+  /**
+   * Called by another agent once `worker` has provably stopped. If it held the lock, its half-done
+   * update is undone and the lock passes to the caller. Then its processes end and everybody
+   * looks again, because the dead Worker may have committed a change and not told anyone.
+   */
+  recover(worker: number): { heldLock: boolean; undone: number } {
+    const { words } = this
+    const heldLock = (Atomics.load(words, G.Lock) & LOCK_OWNER) === worker + 1
+    let undone = 0
+    if (heldLock) {
+      undone = this.undo(worker)
+      Atomics.store(words, G.Lock, this.owner | LOCK_WAITERS)
+    } else {
+      this.take()
+    }
+    const row = WORKER_BASE + worker * W.WORDS
+    this.set(row + W.State, WorkerState.Dead)
+    this.endWorkerProcesses(worker)
+    words[G.Deaths]!++
+    if (heldLock) words[G.LocksRecovered]!++
+    if (undone) words[G.UpdatesUndone]!++
+    words[G.WordsUndone]! += undone
+    this.commit()
+    this.wakeEveryone()
+    return { heldLock, undone }
+  }
+
+  /**
+   * Stops `worker` from ever changing the tables again, before anyone calls terminate(). The caller
+   * holds the lock, so the Worker is not inside an update now, and it checks the mark after every
+   * lock it takes. Nobody has to wait for the browser to stop it.
+   */
+  condemn(worker: number): void {
+    this.take()
+    this.condemnLocked(worker)
+  }
+
+  async condemnAsync(worker: number): Promise<void> {
+    await this.lockAsync()
+    this.condemnLocked(worker)
+  }
+
+  private condemnLocked(worker: number): void {
+    this.set(WORKER_BASE + worker * W.WORDS + W.Condemned, 1)
+    this.set(WORKER_BASE + worker * W.WORDS + W.State, WorkerState.Dead)
+    this.endWorkerProcesses(worker)
+    this.commit()
+    this.wakeEveryone()
+  }
+
+  private endWorkerProcesses(worker: number): void {
+    const { words } = this
+    for (let slot = 0; slot < MAX_PROCS; slot++) {
+      const row = PROC_BASE + slot * P.WORDS
+      if (words[row + P.State] !== ProcState.Running || words[row + P.Worker] !== worker) continue
+      this.endLocked(slot, signaled(Signal.KILL))
+    }
+  }
+
+  private wakeEveryone(): void {
+    const { words } = this
+    Atomics.notify(words, G.Lock)
+    for (let slot = 0; slot < MAX_PROCS; slot++) {
+      const at = PROC_BASE + slot * P.WORDS + P.Wake
+      Atomics.add(words, at, 1)
+      Atomics.notify(words, at)
+    }
+    for (let worker = 0; worker < MAX_WORKERS; worker++) {
+      const at = WORKER_BASE + worker * W.WORDS + W.Wake
+      Atomics.add(words, at, 1)
+      Atomics.notify(words, at)
+    }
+  }
+
+  // Blocks of shared data: pipe buffers, arguments and fork memory
+
+  private allocate(count: number, tag: number): number {
+    const { words } = this
+    let run = 0
+    for (let block = 0; block < MAX_BLOCKS; block++) {
+      run = words[BLOCK_BASE + block] === 0 ? run + 1 : 0
+      if (run < count) continue
+      const first = block - count + 1
+      for (let i = 0; i < count; i++) this.set(BLOCK_BASE + first + i, tag)
+      return first
+    }
+    return NONE
+  }
+
+  private free(first: number, count: number): void {
+    for (let i = 0; i < count; i++) this.set(BLOCK_BASE + first + i, 0)
+  }
+
+  /** Reserves blocks for a job of `slot`. They return with the job, or with the process. */
+  reserve(slot: number, bytes: number): number {
+    return this.update(() => this.allocate(Math.ceil(bytes / BLOCK_BYTES), slot + 1))
+  }
+
+  releaseBlocks(first: number, bytes: number): void {
+    this.update(() => this.free(first, Math.ceil(bytes / BLOCK_BYTES)))
+  }
+
+  data(block: number, bytes: number): Uint8Array {
+    return new Uint8Array(this.shared, DATA_BASE + block * BLOCK_BYTES, bytes)
+  }
+
+  // Processes
+
+  private freeSlot(): number {
+    const { words } = this
+    for (let slot = 0; slot < MAX_PROCS; slot++)
+      if (words[PROC_BASE + slot * P.WORDS + P.State] === ProcState.Free) return slot
+    return NONE
+  }
+
+  /** Fills a free slot. Nobody reads it until its state changes, so only the state is journaled. */
+  private claim(slot: number, parent: number, group: number, state: ProcState): number {
+    const { words } = this
+    const row = PROC_BASE + slot * P.WORDS
+    const pid = words[G.NextPid]! || FIRST_PID
+    this.set(G.NextPid, pid + 1)
+    const wake = words[row + P.Wake]!
+    words.fill(0, row + 1, row + P.WORDS)
+    words[row + P.Wake] = wake
+    words[row + P.Pid] = pid
+    words[row + P.Parent] = parent
+    words[row + P.Group] = group || pid
+    words[row + P.Worker] = NONE
+    words[row + P.Umask] = 0o22
+    this.set(row + P.State, state)
+    return pid
+  }
+
+  /** The agent that starts the first program and reads its output. */
+  createHost(worker: number): number {
+    return this.update(() => {
+      const slot = this.freeSlot()
+      this.claim(slot, NONE, 0, ProcState.Running)
+      this.set(PROC_BASE + slot * P.WORDS + P.Worker, worker)
+      return slot
+    })
+  }
+
+  /** A child of `parent` that gets the listed descriptors of `parent` as 0, 1, 2 and so on. */
+  spawn(parent: number, fds: readonly number[], job: JobRequest): number {
+    return this.update(() => {
+      const slot = this.freeSlot()
+      if (slot === NONE) return -Errno.AGAIN
+      const pid = this.claim(slot, parent, 0, ProcState.Ready)
+      const row = PROC_BASE + slot * P.WORDS
+      for (let i = 0; i < fds.length; i++) {
+        const word = this.words[PROC_BASE + parent * P.WORDS + P.Fds + fds[i]!]!
+        this.words[row + P.Fds + i] = word & ~FD_CLOEXEC
+        this.addRef((word & FD_FILE) - 1)
+      }
+      this.setJob(row, job)
+      this.dispatch(slot)
+      return pid
+    })
+  }
+
+  /** The child's table row. It runs in the caller's own Worker until `dispatchJob` moves it. */
+  fork(parent: number): number {
+    return this.update(() => {
+      const { words } = this
+      const slot = this.freeSlot()
+      if (slot === NONE) return -Errno.AGAIN
+      const from = PROC_BASE + parent * P.WORDS
+      this.claim(slot, parent, words[from + P.Group]!, ProcState.Running)
+      const row = PROC_BASE + slot * P.WORDS
+      words[row + P.Worker] = words[from + P.Worker]!
+      words[row + P.Umask] = words[from + P.Umask]!
+      words[row + P.Blocked] = words[from + P.Blocked]!
+      words[row + P.Caught] = words[from + P.Caught]!
+      words[row + P.Ignored] = words[from + P.Ignored]!
+      for (let fd = 0; fd < ALL_FDS; fd++) {
+        const word = words[from + P.Fds + fd]!
+        if (word === 0) continue
+        words[row + P.Fds + fd] = word
+        this.addRef((word & FD_FILE) - 1)
+      }
+      return slot
+    })
+  }
+
+  private setJob(row: number, job: JobRequest): void {
+    this.set(row + P.Job, job.kind)
+    this.set(row + P.JobModule, job.module)
+    this.set(row + P.JobBlock, job.block)
+    this.set(row + P.JobValue, job.value)
+    this.set(row + P.JobBytes, job.bytes)
+    this.set(row + P.JobArena, job.arena)
+    this.set(row + P.JobFrom, job.from)
+  }
+
+  /** Gives `slot` to the most recently used idle Worker that has the module, or leaves it ready. */
+  private dispatch(slot: number): boolean {
+    const { words } = this
+    const row = PROC_BASE + slot * P.WORDS
+    const module = words[row + P.JobModule]!
+    const mask = module < LOW_BITS ? W.ModulesLow : W.ModulesHigh
+    let best = NONE
+    let bestUse = -1
+    for (let worker = 0; worker < MAX_WORKERS; worker++) {
+      const at = WORKER_BASE + worker * W.WORDS
+      if (words[at + W.State] !== WorkerState.Idle) continue
+      if (!(words[at + mask]! & (1 << (module % LOW_BITS)))) continue
+      if (words[at + W.Used]! <= bestUse) continue
+      best = worker
+      bestUse = words[at + W.Used]!
+    }
+    if (best === NONE) {
+      this.set(row + P.State, ProcState.Ready)
+      this.set(row + P.Worker, NONE)
+      this.wakes.push(G.Demand)
+      return false
+    }
+    this.set(WORKER_BASE + best * W.WORDS + W.State, WorkerState.Busy)
+    this.set(row + P.Worker, best)
+    this.set(row + P.State, ProcState.Running)
+    this.wakes.push(WORKER_BASE + best * W.WORDS + W.Wake)
+    return true
+  }
+
+  /** Moves a process of this Worker to another one. */
+  dispatchJob(slot: number, job: JobRequest): boolean {
+    return this.update(() => {
+      this.setJob(PROC_BASE + slot * P.WORDS, job)
+      return this.dispatch(slot)
+    })
+  }
+
+  /** What this Worker has to run next, or NONE after marking it idle. */
+  nextJob(): number {
+    return this.update(() => {
+      const { words } = this
+      const mine = WORKER_BASE + this.worker * W.WORDS
+      let ready = NONE
+      for (let slot = 0; slot < MAX_PROCS; slot++) {
+        const row = PROC_BASE + slot * P.WORDS
+        const state = words[row + P.State]!
+        if (state === ProcState.Running && words[row + P.Worker] === this.worker && words[row + P.Job]) return slot
+        if (state === ProcState.Ready && ready === NONE && this.knows(words[row + P.JobModule]!)) ready = slot
+      }
+      if (ready === NONE) {
+        if (words[mine + W.State] !== WorkerState.Idle) {
+          this.set(mine + W.State, WorkerState.Idle)
+          this.set(mine + W.Used, words[G.Uses]! + 1)
+          this.set(G.Uses, words[G.Uses]! + 1)
+        }
+        this.parkedAt = Atomics.load(words, mine + W.Wake)
+        return NONE
+      }
+      this.set(PROC_BASE + ready * P.WORDS + P.State, ProcState.Running)
+      this.set(PROC_BASE + ready * P.WORDS + P.Worker, this.worker)
+      this.set(mine + W.State, WorkerState.Busy)
+      return ready
+    })
+  }
+
+  private knows(module: number): boolean {
+    const mask = module < LOW_BITS ? W.ModulesLow : W.ModulesHigh
+    return (this.words[WORKER_BASE + this.worker * W.WORDS + mask]! & (1 << (module % LOW_BITS))) !== 0
+  }
+
+  addModule(module: number): void {
+    const at = WORKER_BASE + this.worker * W.WORDS + (module < LOW_BITS ? W.ModulesLow : W.ModulesHigh)
+    this.update(() => this.set(at, this.words[at]! | (1 << (module % LOW_BITS))))
+  }
+
+  takeJob(slot: number): JobRequest {
+    const { words } = this
+    const row = PROC_BASE + slot * P.WORDS
+    const job = {
+      kind: words[row + P.Job]!,
+      module: words[row + P.JobModule]!,
+      block: words[row + P.JobBlock]!,
+      value: words[row + P.JobValue]!,
+      bytes: words[row + P.JobBytes]!,
+      arena: words[row + P.JobArena]!,
+      from: words[row + P.JobFrom]!,
+    }
+    return job
+  }
+
+  /** The job's data has been copied out. */
+  finishJob(slot: number): void {
+    const { words } = this
+    const row = PROC_BASE + slot * P.WORDS
+    this.update(() => {
+      this.free(words[row + P.JobBlock]!, Math.ceil(words[row + P.JobBytes]! / BLOCK_BYTES))
+      this.set(row + P.Job, Job.None)
+    })
+  }
+
+  /** Drops close-on-exec descriptors and caught signals, as a successful exec does. */
+  prepareExec(slot: number): void {
+    this.update(() => {
+      const row = PROC_BASE + slot * P.WORDS
+      for (let fd = 0; fd < ALL_FDS; fd++)
+        if (this.words[row + P.Fds + fd]! & FD_CLOEXEC) this.closeLocked(slot, fd)
+      this.set(row + P.Caught, 0)
+    })
+  }
+
+  end(slot: number, status: number): void {
+    this.update(() => this.endLocked(slot, status))
+  }
+
+  private endLocked(slot: number, status: number): void {
+    const { words } = this
+    const row = PROC_BASE + slot * P.WORDS
+    for (let fd = 0; fd < ALL_FDS; fd++) if (words[row + P.Fds + fd]) this.closeLocked(slot, fd)
+    if (words[row + P.Job] !== Job.None) {
+      this.free(words[row + P.JobBlock]!, Math.ceil(words[row + P.JobBytes]! / BLOCK_BYTES))
+      this.set(row + P.Job, Job.None)
+    }
+    this.freeStray(slot)
+    this.set(row + P.Status, status)
+    for (let other = 0; other < MAX_PROCS; other++) {
+      const at = PROC_BASE + other * P.WORDS
+      if (words[at + P.State] === ProcState.Free || words[at + P.Parent] !== slot) continue
+      this.set(at + P.Parent, NONE)
+      if (words[at + P.State] === ProcState.Zombie) this.set(at + P.State, ProcState.Free)
+    }
+    const parent = words[row + P.Parent]!
+    if (parent === NONE) {
+      this.set(row + P.State, ProcState.Free)
+      return
+    }
+    this.set(row + P.State, ProcState.Zombie)
+    this.set(row + P.Worker, NONE)
+    const parentRow = PROC_BASE + parent * P.WORDS
+    if (words[parentRow + P.Caught]! & (1 << Signal.CHLD))
+      this.set(parentRow + P.Pending, words[parentRow + P.Pending]! | (1 << Signal.CHLD))
+    this.wakes.push(parentRow + P.Wake)
+  }
+
+  /** Blocks a process reserved but never handed over, because its Worker died in between. */
+  private freeStray(slot: number): void {
+    const { words } = this
+    for (let block = 0; block < MAX_BLOCKS; block++)
+      if (words[BLOCK_BASE + block] === slot + 1) this.set(BLOCK_BASE + block, 0)
+  }
+
+  /** Collects a child: writes [pid, status] into `out`. `pid` 0 means any child. */
+  wait(slot: number, pid: number, hang: boolean, out: Int32Array): number {
+    return this.update(() => {
+      const { words } = this
+      let children = 0
+      for (let other = 0; other < MAX_PROCS; other++) {
+        const row = PROC_BASE + other * P.WORDS
+        const state = words[row + P.State]!
+        if (state === ProcState.Free || words[row + P.Parent] !== slot) continue
+        if (pid && words[row + P.Pid] !== pid) continue
+        children++
+        if (state !== ProcState.Zombie) continue
+        out[0] = words[row + P.Pid]!
+        out[1] = words[row + P.Status]!
+        this.set(row + P.State, ProcState.Free)
+        return 0
+      }
+      if (children === 0) return -Errno.CHILD
+      out[0] = 0
+      out[1] = 0
+      if (!hang) return 0
+      return this.block(slot)
+    })
+  }
+
+  kill(pid: number, signal: number): number {
+    return this.update(() => {
+      const { words } = this
+      for (let slot = 0; slot < MAX_PROCS; slot++) {
+        const row = PROC_BASE + slot * P.WORDS
+        const state = words[row + P.State]!
+        if (state === ProcState.Free || words[row + P.Pid] !== pid) continue
+        if (signal === 0 || state === ProcState.Zombie) return 0
+        const bit = 1 << signal
+        if (words[row + P.Caught]! & bit) this.set(row + P.Pending, words[row + P.Pending]! | bit)
+        else if (!(words[row + P.Ignored]! & bit)) this.set(row + P.Kill, signal)
+        this.wakes.push(row + P.Wake)
+        return 0
+      }
+      return -Errno.SRCH
+    })
+  }
+
+  private block(slot: number): number {
+    this.parkedAt = Atomics.load(this.words, PROC_BASE + slot * P.WORDS + P.Wake)
+    return WOULD_BLOCK
+  }
+
+  /** Sleeps until something changed since the operation that answered WOULD_BLOCK. */
+  park(slot: number, spins: number): void {
+    const { words, parkedAt } = this
+    const at = PROC_BASE + slot * P.WORDS + P.Wake
+    for (let i = 0; i < spins; i++) if (Atomics.load(words, at) !== parkedAt) return
+    Atomics.wait(words, at, parkedAt)
+  }
+
+  private get workerWake(): number {
+    return WORKER_BASE + this.worker * W.WORDS + W.Wake
+  }
+
+  parkWorker(spins: number, limitMs = Infinity): void {
+    const { words, parkedAt, workerWake } = this
+    for (let i = 0; i < spins; i++) if (Atomics.load(words, workerWake) !== parkedAt) return
+    Atomics.wait(words, workerWake, parkedAt, limitMs)
+  }
+
+  /** The same wait, but the Worker's event loop stays free. */
+  async parkWorkerAsync(): Promise<void> {
+    const waiting = Atomics.waitAsync(this.words, this.workerWake, this.parkedAt)
+    if (waiting.async) await waiting.value
+  }
+
+  proc(slot: number, field: P): number {
+    return Atomics.load(this.words, PROC_BASE + slot * P.WORDS + field)
+  }
+
+  setProc(slot: number, field: P, value: number): void {
+    this.update(() => this.set(PROC_BASE + slot * P.WORDS + field, value))
+  }
+
+  // Descriptors
+
+  private addRef(file: number): void {
+    const at = FILE_BASE + file * F.WORDS + F.Refs
+    this.set(at, this.words[at]! + 1)
+  }
+
+  private newFile(kind: FileKind, object: number, flags: number): number {
+    const { words } = this
+    for (let file = 0; file < MAX_FILES; file++) {
+      const row = FILE_BASE + file * F.WORDS
+      if (words[row + F.Kind] !== FileKind.Free) continue
+      words[row + F.Refs] = 0
+      words[row + F.Flags] = flags
+      words[row + F.Object] = object
+      words[row + F.Offset] = 0
+      this.set(row + F.Kind, kind)
+      return file
+    }
+    return NONE
+  }
+
+  private bind(slot: number, from: number, file: number, flags: number): number {
+    const base = PROC_BASE + slot * P.WORDS + P.Fds
+    for (let fd = from; fd < ALL_FDS; fd++) {
+      if (this.words[base + fd]) continue
+      this.set(base + fd, (file + 1) | flags)
+      this.addRef(file)
+      return fd
+    }
+    return -Errno.MFILE
+  }
+
+  /** The description behind a descriptor, or -1. */
+  file(slot: number, fd: number): number {
+    if (fd < 0 || fd >= ALL_FDS) return NONE
+    return (this.words[PROC_BASE + slot * P.WORDS + P.Fds + fd]! & FD_FILE) - 1
+  }
+
+  fdWord(slot: number, fd: number): number {
+    if (fd < 0 || fd >= ALL_FDS) return 0
+    return this.words[PROC_BASE + slot * P.WORDS + P.Fds + fd]!
+  }
+
+  fileWord(file: number, field: F): number {
+    return this.words[FILE_BASE + file * F.WORDS + field]!
+  }
+
+  setFileWord(file: number, field: F, value: number): void {
+    this.update(() => this.set(FILE_BASE + file * F.WORDS + field, value))
+  }
+
+  open(slot: number, kind: FileKind, object: number, fdFlags = 0): number {
+    return this.update(() => {
+      const file = this.newFile(kind, object, 0)
+      if (file === NONE) return -Errno.MFILE
+      return this.bind(slot, 0, file, fdFlags)
+    })
+  }
+
+  dup(slot: number, fd: number, target: number, exact: boolean, cloexec: boolean): number {
+    return this.update(() => {
+      const file = this.file(slot, fd)
+      if (file < 0) return -Errno.BADF
+      const flags = cloexec ? FD_CLOEXEC : 0
+      if (!exact) return this.bind(slot, target, file, flags)
+      if (target >= ALL_FDS) return -Errno.BADF
+      if (target === fd) return -Errno.INVAL
+      this.addRef(file)
+      const at = PROC_BASE + slot * P.WORDS + P.Fds + target
+      if (this.words[at]) this.closeLocked(slot, target)
+      this.set(at, (file + 1) | flags)
+      return target
+    })
+  }
+
+  setCloexec(slot: number, fd: number, on: boolean): number {
+    return this.update(() => {
+      const at = PROC_BASE + slot * P.WORDS + P.Fds + fd
+      const word = this.words[at]!
+      if (!word) return -Errno.BADF
+      if (word & FD_PREOPEN) return 0
+      this.set(at, on ? word | FD_CLOEXEC : word & ~FD_CLOEXEC)
+      return 0
+    })
+  }
+
+  close(slot: number, fd: number): number {
+    return this.update(() => {
+      if (this.file(slot, fd) < 0) return -Errno.BADF
+      this.closeLocked(slot, fd)
+      return 0
+    })
+  }
+
+  private closeLocked(slot: number, fd: number): void {
+    const { words } = this
+    const at = PROC_BASE + slot * P.WORDS + P.Fds + fd
+    const row = FILE_BASE + ((words[at]! & FD_FILE) - 1) * F.WORDS
+    this.set(at, 0)
+    const refs = words[row + F.Refs]! - 1
+    this.set(row + F.Refs, refs)
+    if (refs > 0) return
+    const kind = words[row + F.Kind]!
+    this.set(row + F.Kind, FileKind.Free)
+    if (kind === FileKind.PipeRead || kind === FileKind.PipeWrite) this.closeEnd(words[row + F.Object]!, kind)
+  }
+
+  // Pipes
+
+  pipe(slot: number, cloexec: boolean): readonly [number, number] | number {
+    return this.update(() => {
+      const { words } = this
+      for (let pipe = 0; pipe < MAX_PIPES; pipe++) {
+        const row = PIPE_BASE + pipe * I.WORDS
+        if (words[row + I.State]) continue
+        const block = this.allocate(1, MAX_PROCS + 1 + pipe)
+        if (block === NONE) return -Errno.MFILE
+        words.fill(0, row + 1, row + I.WORDS)
+        words[row + I.Block] = block
+        words[row + I.Readers] = 1
+        words[row + I.Writers] = 1
+        this.set(row + I.State, 1)
+        const flags = cloexec ? FD_CLOEXEC : 0
+        const read = this.bind(slot, 0, this.newFile(FileKind.PipeRead, pipe, 0), flags)
+        const write = this.bind(slot, 0, this.newFile(FileKind.PipeWrite, pipe, 0), flags)
+        return [read, write] as const
+      }
+      return -Errno.MFILE
+    })
+  }
+
+  private closeEnd(pipe: number, kind: FileKind): void {
+    const { words } = this
+    const row = PIPE_BASE + pipe * I.WORDS
+    const at = row + (kind === FileKind.PipeRead ? I.Readers : I.Writers)
+    this.set(at, words[at]! - 1)
+    if (words[at]! > 0) return
+    this.wakeWaiters(row + (kind === FileKind.PipeRead ? I.WriteWaitLow : I.ReadWaitLow))
+    if (words[row + I.Readers]! + words[row + I.Writers]! > 0) return
+    this.free(words[row + I.Block]!, 1)
+    this.set(row + I.State, 0)
+  }
+
+  private wakeWaiters(at: number): void {
+    for (let half = 0; half < 2; half++) {
+      let mask = this.words[at + half]!
+      if (mask === 0) continue
+      this.set(at + half, 0)
+      while (mask !== 0) {
+        const bit = 31 - Math.clz32(mask)
+        mask &= ~(1 << bit)
+        this.wakes.push(PROC_BASE + (half * LOW_BITS + bit) * P.WORDS + P.Wake)
+      }
+    }
+  }
+
+  private waitOn(slot: number, at: number): number {
+    const word = at + (slot >= LOW_BITS ? 1 : 0)
+    this.set(word, this.words[word]! | (1 << (slot % LOW_BITS)))
+    return this.block(slot)
+  }
+
+  /** Copies up to `length` bytes into `target`. Zero is end of file. */
+  readPipe(slot: number, file: number, target: Uint8Array, at: number, length: number): number {
+    return this.update(() => {
+      const { words, bytes } = this
+      const row = PIPE_BASE + this.fileWord(file, F.Object) * I.WORDS
+      const tail = words[row + I.Tail]!
+      const held = (words[row + I.Head]! - tail) | 0
+      if (held === 0) {
+        if (words[row + I.Writers] === 0) return 0
+        return this.waitOn(slot, row + I.ReadWaitLow)
+      }
+      const count = Math.min(held, length)
+      const base = DATA_BASE + words[row + I.Block]! * BLOCK_BYTES
+      const from = tail & (PIPE_BYTES - 1)
+      const first = Math.min(count, PIPE_BYTES - from)
+      target.set(bytes.subarray(base + from, base + from + first), at)
+      if (first < count) target.set(bytes.subarray(base, base + count - first), at + first)
+      this.set(row + I.Tail, (tail + count) | 0)
+      if (PIPE_BYTES - held + count >= PIPE_BUF) this.wakeWaiters(row + I.WriteWaitLow)
+      return count
+    })
+  }
+
+  /** Writes what fits. A write of up to PIPE_BUF bytes goes in whole or not at all. */
+  writePipe(slot: number, file: number, source: Uint8Array, at: number, length: number): number {
+    return this.update(() => {
+      const { words, bytes } = this
+      const row = PIPE_BASE + this.fileWord(file, F.Object) * I.WORDS
+      if (words[row + I.Readers] === 0) return -Errno.PIPE
+      const head = words[row + I.Head]!
+      const room = PIPE_BYTES - ((head - words[row + I.Tail]!) | 0)
+      if (room === 0 || (length <= PIPE_BUF && room < length)) return this.waitOn(slot, row + I.WriteWaitLow)
+      const count = Math.min(room, length)
+      const base = DATA_BASE + words[row + I.Block]! * BLOCK_BYTES
+      const to = head & (PIPE_BYTES - 1)
+      const first = Math.min(count, PIPE_BYTES - to)
+      bytes.set(source.subarray(at, at + first), base + to)
+      if (first < count) bytes.set(source.subarray(at + first, at + count), base)
+      this.set(row + I.Head, (head + count) | 0)
+      this.wakeWaiters(row + I.ReadWaitLow)
+      return count
+    })
+  }
+
+  // Checks for the tests
+
+  /** Every count recomputed from what refers to it. Call it when nothing changes the tables. */
+  audit(): string[] {
+    const { words } = this
+    const wrong: string[] = []
+    const refs = new Int32Array(MAX_FILES)
+    const live = (slot: number) => words[PROC_BASE + slot * P.WORDS + P.State] !== ProcState.Free
+    for (let slot = 0; slot < MAX_PROCS; slot++) {
+      if (!live(slot)) continue
+      for (let fd = 0; fd < ALL_FDS; fd++) if (this.file(slot, fd) >= 0) refs[this.file(slot, fd)]!++
+    }
+    const readers = new Int32Array(MAX_PIPES)
+    const writers = new Int32Array(MAX_PIPES)
+    for (let file = 0; file < MAX_FILES; file++) {
+      const kind = this.fileWord(file, F.Kind)
+      const expected = kind === FileKind.Free ? 0 : this.fileWord(file, F.Refs)
+      if (refs[file] !== expected) wrong.push(`file ${file}: ${expected} refs noted, ${refs[file]} held`)
+      if (kind === FileKind.PipeRead) readers[this.fileWord(file, F.Object)]!++
+      if (kind === FileKind.PipeWrite) writers[this.fileWord(file, F.Object)]!++
+    }
+    const owned = new Int32Array(MAX_BLOCKS)
+    for (let pipe = 0; pipe < MAX_PIPES; pipe++) {
+      const row = PIPE_BASE + pipe * I.WORDS
+      if (!words[row + I.State]) {
+        if (readers[pipe]! + writers[pipe]! > 0) wrong.push(`pipe ${pipe} is free but has open ends`)
+        continue
+      }
+      owned[words[row + I.Block]!] = MAX_PROCS + 1 + pipe
+      if (words[row + I.Readers] !== readers[pipe] || words[row + I.Writers] !== writers[pipe])
+        wrong.push(`pipe ${pipe}: ${words[row + I.Readers]}/${words[row + I.Writers]} noted, ${readers[pipe]}/${writers[pipe]} held`)
+    }
+    for (let block = 0; block < MAX_BLOCKS; block++) {
+      const tag = words[BLOCK_BASE + block]!
+      if (tag > 0 && tag <= MAX_PROCS) {
+        if (!live(tag - 1)) wrong.push(`block ${block} belongs to a process that is gone`)
+        continue
+      }
+      if (tag !== owned[block]) wrong.push(`block ${block}: tag ${tag}, expected ${owned[block]}`)
+    }
+    for (let worker = 0; worker <= MAX_WORKERS; worker++)
+      if (words[JOURNAL_BASE + worker * JOURNAL_WORDS]) wrong.push(`worker ${worker} left a journal`)
+    if (words[G.Lock]) wrong.push(`lock held: ${words[G.Lock]}`)
+    return wrong
+  }
+
+  counts(): { processes: number; files: number; pipes: number; blocks: number } {
+    const { words } = this
+    const count = (base: number, stride: number, total: number) => {
+      let used = 0
+      for (let i = 0; i < total; i++) if (words[base + i * stride]) used++
+      return used
+    }
+    return {
+      processes: count(PROC_BASE + P.State, P.WORDS, MAX_PROCS),
+      files: count(FILE_BASE + F.Kind, F.WORDS, MAX_FILES),
+      pipes: count(PIPE_BASE + I.State, I.WORDS, MAX_PIPES),
+      blocks: count(BLOCK_BASE, 1, MAX_BLOCKS),
+    }
+  }
+}
+
+export { exited }

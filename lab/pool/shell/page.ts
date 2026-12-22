@@ -1,0 +1,190 @@
+// The browser side: start a system, check its output, then time commands.
+import { ForkPlacement, Mark, type HostOptions, type Program } from "../guest/worker-host.ts"
+import { NAMES } from "../harness/companions.ts"
+import { KERNEL_BYTES } from "../kernel/layout.ts"
+import type { Command, Outcome } from "./driver.ts"
+import { EXPECTED, SCRIPT } from "./script.ts"
+import { Idle, type Setup } from "./worker.ts"
+
+const HUNG_MS = 20_000
+const round = (value: number) => Number(value.toFixed(4))
+const at = (sorted: readonly number[], q: number) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))]!
+export const summary = (samples: readonly number[]) => {
+  const sorted = samples.toSorted((a, b) => a - b)
+  return { n: sorted.length, p10: round(at(sorted, 0.1)), p50: round(at(sorted, 0.5)), p95: round(at(sorted, 0.95)) }
+}
+
+let loaded: Promise<Program[]> | undefined
+const compile = async (path: string) => {
+  const response = await fetch(path)
+  return response.ok ? WebAssembly.compile(await response.arrayBuffer()) : undefined
+}
+export const programs = () =>
+  (loaded ??= Promise.all(
+    NAMES.map(async (name) => ({ name, module: (await compile(`/programs/${name}.wasm`))!, companion: await compile(`/companions/${name}.wasm`) })),
+  ))
+
+export interface SystemOptions extends Partial<HostOptions> {
+  readonly workers?: number
+  readonly idle?: Idle
+}
+
+export class System {
+  readonly shared = new SharedArrayBuffer(KERNEL_BYTES)
+  readonly marks = new SharedArrayBuffer(16 + 16 * 40_000)
+  readonly workers: Worker[] = []
+  private driver!: Worker
+
+  static async start(options: SystemOptions = {}): Promise<System> {
+    const system = new System()
+    const count = (options.workers ?? 8) + 1
+    const idle = options.idle ?? Idle.Block
+    const ports = idle === Idle.Message ? mesh(count) : undefined
+    const list = await programs()
+    const start = async (worker: number) => {
+      const made = new Worker("/worker.js", { type: "module" })
+      system.workers.push(made)
+      const mine = ports?.[worker]
+      const setup: Setup = {
+        role: worker === 0 ? "driver" : "pool",
+        shared: system.shared,
+        worker,
+        programs: list,
+        files: {},
+        idle,
+        ports: mine,
+        options: {
+          fork: options.fork ?? ForkPlacement.Home,
+          reuse: options.reuse ?? true,
+          spins: options.spins ?? 2000,
+          trace: false,
+          marks: options.marks ? system.marks : undefined,
+        },
+      }
+      await new Promise((resolve, reject) => {
+        made.onmessage = resolve
+        made.onerror = (event) => reject(new Error(`worker ${worker}: ${event.message}`))
+        made.postMessage(setup, (mine ?? []).filter((port) => port !== undefined))
+      })
+      return made
+    }
+    for (let worker = 1; worker < count; worker++) await start(worker)
+    system.driver = await start(0)
+    return system
+  }
+
+  run(command: Command): Promise<Outcome> {
+    return new Promise((resolve, reject) => {
+      const hung = setTimeout(() => reject(new Error(`hung: ${command.argv.join(" ").slice(0, 80)}`)), HUNG_MS)
+      this.driver.onmessage = ({ data }) => {
+        clearTimeout(hung)
+        if (data.failed) reject(new Error(data.failed))
+        else resolve(data)
+      }
+      this.driver.postMessage(command)
+    })
+  }
+
+  shell(script: string, times = 1): Promise<Outcome> {
+    return this.run({ argv: ["dash", "-c", script], times })
+  }
+
+  stop(): void {
+    for (const worker of this.workers) worker.terminate()
+  }
+
+  takeMarks(): { kind: Mark; at: number }[] {
+    const count = Atomics.exchange(new Int32Array(this.marks, 0, 1), 0, 0)
+    const values = new Float64Array(this.marks)
+    return Array.from({ length: count }, (_, i) => ({ kind: values[1 + i * 2]! as Mark, at: values[2 + i * 2]! }))
+  }
+}
+
+function mesh(count: number): (MessagePort | undefined)[][] {
+  const ports: (MessagePort | undefined)[][] = Array.from({ length: count }, () => [])
+  for (let a = 0; a < count; a++)
+    for (let b = a + 1; b < count; b++) {
+      const { port1, port2 } = new MessageChannel()
+      ports[a]![b] = port1
+      ports[b]![a] = port2
+    }
+  return ports
+}
+
+const loop = (count: number, body: string) => `i=0; while [ $i -lt ${count} ]; do ${body}; i=$((i+1)); done`
+const PIPELINE = "echo hello | cat | cat | wc -c"
+
+/** Each command from the shell's fork call until its wait returns, split into steps. */
+function steps(marks: { kind: Mark; at: number }[]) {
+  const commands: number[][] = []
+  let open: number[] | undefined
+  for (const { kind, at: time } of marks.toSorted((a, b) => a.at - b.at || a.kind - b.kind)) {
+    if (kind === Mark.ForkCalled) open = []
+    if (!open) continue
+    open[kind] = time
+    if (kind !== Mark.Collected) continue
+    commands.push(open)
+    open = undefined
+  }
+  const span = (from: Mark, to: Mark) => {
+    const values = commands.map((command) => command[to]! - command[from]!).filter((value) => Number.isFinite(value))
+    return values.length > 0 ? summary(values) : undefined
+  }
+  const names = Object.values(Mark).filter((value) => typeof value === "number") as Mark[]
+  return {
+    total: span(Mark.ForkCalled, Mark.Collected),
+    parts: Object.fromEntries(names.slice(1).map((mark) => [`${Mark[mark - 1]} to ${Mark[mark]}`, span(mark - 1, mark)])),
+  }
+}
+
+async function time(system: System, count: number, rounds: number) {
+  const per = async (body: string, n: number) => {
+    const { ms, output, status } = await system.shell(loop(n, body), rounds)
+    if (status !== 0) throw new Error(`${body}: status ${status} ${output.slice(0, 200)}`)
+    return { ...summary(ms.map((value) => value / n)), commands: n * rounds }
+  }
+  const empty = await per(":", count)
+  system.takeMarks()
+  const clear = await per("clear", count)
+  const clearSteps = steps(system.takeMarks())
+  const cat = await per("cat /dev/null", count)
+  const catSteps = steps(system.takeMarks())
+  const pipeline = await per(PIPELINE, Math.ceil(count / 4))
+  return { empty, clear, clearSteps, cat, catSteps, pipeline }
+}
+
+const VARIANTS: Record<string, SystemOptions> = {
+  "home, instance reused": { fork: ForkPlacement.Home, reuse: true },
+  "home, new instance": { fork: ForkPlacement.Home, reuse: false },
+  "away": { fork: ForkPlacement.Away },
+  "home, idle async": { fork: ForkPlacement.Home, idle: Idle.Async },
+  "home, idle message": { fork: ForkPlacement.Home, idle: Idle.Message },
+  "home, idle timed": { fork: ForkPlacement.Home, idle: Idle.Timed },
+  "home, no spin": { fork: ForkPlacement.Home, spins: 0 },
+}
+
+interface Request {
+  readonly mode?: "check" | "time"
+  readonly variants?: readonly string[]
+  readonly count?: number
+  readonly rounds?: number
+}
+
+;(globalThis as any).runBench = async ({ mode = "check", variants = Object.keys(VARIANTS), count = 50, rounds = 12 }: Request) => {
+  const results: Record<string, unknown> = {}
+  for (const name of variants) {
+    const system = await System.start({ ...VARIANTS[name], marks: mode === "time" ? (true as never) : undefined })
+    try {
+      const first = await system.shell(SCRIPT)
+      const second = await system.shell(SCRIPT)
+      const wrong = [first, second].find((run) => run.output !== EXPECTED || run.status !== 0 || run.audit.length > 0)
+      if (wrong) throw new Error(`wrong result: ${JSON.stringify(wrong)}`)
+      results[name] = { script: "same as native", scriptMs: [first.ms[0], second.ms[0]].map((ms) => round(ms!)), ...(mode === "time" ? await time(system, count, rounds) : {}) }
+    } catch (error) {
+      results[name] = { failed: String((error as Error).message ?? error) }
+    } finally {
+      system.stop()
+    }
+  }
+  return results
+}
