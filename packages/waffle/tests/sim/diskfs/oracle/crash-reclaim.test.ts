@@ -70,7 +70,7 @@ test("a crash at any step of a reclaim is recovered, and so is a crash of that r
   const [image] = await halfReclaimed(steps.images)
   const { next } = await checkCrashImage(history, image!, { depth: CheckDepth.INSPECT })
   const recovery = new CrashAtEveryStep()
-  const disk = await StepDisk.fromImage(image!, recovery, { onPublish: next!.publish })
+  const disk = await StepDisk.fromImage(image!, recovery, next!.diskEvents)
   recovery.watch(disk, next!)
   await TestVolume.open(disk, next!)
   expect(recovery.kinds).toContain(DiskStepKind.RECLAIM)

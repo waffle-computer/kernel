@@ -20,13 +20,7 @@ export function recordDriver(driver: DiskfsDriver, history: DiskHistory): void {
   const shipped = shippedMethods(driver)
   const volume = new RecordedVolume(shipped, history)
   driver.apply = (_caller, tx) => volume.apply(tx)
-  driver.sync = async (through, writeWatermark) => {
-    if (!writeWatermark) return volume.sync()
-    // A synchronous write waits for its own epoch, so its receipt promises no more than it says.
-    const receipt = await shipped.sync(through, writeWatermark)
-    history.acknowledge(receipt)
-    return receipt
-  }
+  driver.sync = (...args) => volume.sync(...args)
   driver.openFileStage = (options) => volume.openFileStage(options)
   driver.appendFileStage = (stage, chunk) => volume.appendFileStage(stage, chunk)
   driver.abortFileStage = (stage) => volume.abortFileStage(stage)
