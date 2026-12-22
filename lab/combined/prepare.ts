@@ -151,19 +151,26 @@ const NO_LOCALS = 0
 const get = (local: number): number[] => [Op.LOCAL_GET, local]
 /** `memory.size`, counted in `pages`. */
 const sizeBody = (pages: number): Uint8Array => body([NO_LOCALS, Op.GLOBAL_GET].concat(u32(pages), Op.END))
-/** `memory.grow`, counted in `pages`. */
-function growBody(pages: number): Uint8Array {
+/**
+ * `memory.grow`, counted in `pages`. When the real memory is too small it gets half as much again as the run has grown,
+ * because WebKit copies every memory after the eighth at each step. A program that grows by one step at a time would
+ * otherwise wait for the square of its size.
+ */
+function growBody(pages: number, initial: number): Uint8Array {
   const DELTA = 0
   const WANTED = 1
   const refuse = [Op.IF, VOID, Op.I32_CONST].concat(i32(-1), Op.RETURN, Op.END)
   const current = [Op.GLOBAL_GET].concat(u32(pages))
   const missing = get(WANTED).concat(Op.MEMORY_SIZE, 0, Op.I32_SUB)
+  const ahead = get(WANTED).concat(Op.I32_CONST, i32(initial), Op.I32_SUB, Op.I32_CONST, 1, Op.I32_SHR_U)
+  const failed = [Op.MEMORY_GROW, 0, Op.I32_CONST].concat(i32(-1), Op.I32_EQ)
   return body([1, 1, I32].concat(
     // More than there can be.
     get(DELTA), Op.I32_CONST, i32(PAGE_LIMIT), Op.I32_GT_U, refuse,
     current, get(DELTA), Op.I32_ADD, Op.LOCAL_TEE, WANTED,
-    // The real memory grows by what is missing.
-    Op.MEMORY_SIZE, 0, Op.I32_GT_U, Op.IF, VOID, missing, Op.MEMORY_GROW, 0, Op.I32_CONST, i32(-1), Op.I32_EQ, refuse, Op.END,
+    Op.MEMORY_SIZE, 0, Op.I32_GT_U, Op.IF, VOID,
+    missing, ahead, Op.I32_ADD, failed, Op.IF, VOID, missing, failed, refuse, Op.END,
+    Op.END,
     current, get(WANTED), Op.GLOBAL_SET, u32(pages), Op.END,
   ))
 }
@@ -321,7 +328,7 @@ export function prepare(source: Uint8Array, checked = false): Prepared {
     name(CLEAR).concat(Kind.FUNCTION, u32(clear)),
   ].concat(getters.exports))
   const count = [Op.GLOBAL_GET].concat(u32(pages))
-  const { pieces, lasting } = rewriteCode(module, code, count, [Op.CALL].concat(u32(grow)), [sizeBody(pages), growBody(pages), resetBody(globals, count), clearBody()].concat(getters.bodies))
+  const { pieces, lasting } = rewriteCode(module, code, count, [Op.CALL].concat(u32(grow)), [sizeBody(pages), growBody(pages, initial), resetBody(globals, count), clearBody()].concat(getters.bodies))
   module.replace(Section.CODE, pieces)
   const first = firstMemory(module, initial)
   const again = !lasting && !module.part(Section.START) && first !== undefined

@@ -46,6 +46,7 @@ export enum Op {
   I32_GE_U = 0x4f,
   I32_ADD = 0x6a,
   I32_SUB = 0x6b,
+  I32_SHR_U = 0x76,
   RETURN = 0x0f,
   MISC = 0xfc,
   SIMD = 0xfd,
