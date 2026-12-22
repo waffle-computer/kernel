@@ -191,9 +191,10 @@ async function eraseUntilVerdict(name: string, clear: ClearSite, suffix: string)
     for (const [file, bytes] of healthy) disks()!.peekDirectory(name)!.setFile(file, bytes)
   }
   const expectRefused = async () => {
-    expect(await erasing).toBeInstanceOf(VfsOwnerLostError)
+    const failure = await erasing
     const kept = disks()?.peekDirectory(name)
     for (const [file, bytes] of healthy) expect(kept?.peekFile(file)).toEqual(bytes)
+    expect(failure).toBeInstanceOf(VfsOwnerLostError)
     expect(storage.opfs.originBroken).toBe(false)
   }
   return { storage, goOn: () => worker.exit(), clearAndRemake, expectRefused }
