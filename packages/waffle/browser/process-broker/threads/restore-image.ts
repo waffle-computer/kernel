@@ -89,7 +89,7 @@ export function findRestoreParent(
   return parent
 }
 
-export function constructRestoreImage(
+function constructRestoreImage(
   deps: Pick<RestoreImageHost, "main" | "workers" | "host">,
   main: MainImage,
   options: WorkerLaunchOptions,

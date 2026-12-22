@@ -101,7 +101,7 @@ test("immediate wake, rejected attempt and retry each wait for physical stop and
   }
 }, 30000)
 
-test("registration OOM before Worker construction rolls back the attachment before retry", async () => {
+test("registration OOM gives the Worker back and rolls back the attachment before retry", async () => {
   const h = sleepHarness(true)
   try {
     await h.launch()
@@ -114,7 +114,9 @@ test("registration OOM before Worker construction rolls back the attachment befo
     expect(h.controls.at(-1)).toMatchObject({ errno: ProcessErrno.NOMEM })
     h.images.sleep.receive({ type: OwnerPageType.WAKE_REJECTED, wake: message.wake })
     await eventually(() => h.events.includes("rollback 33"), true)
-    expect(h.guests).toHaveLength(1)
+    expect(h.guests).toHaveLength(2)
+    // Nothing reached the Worker, and the retry does not wait for it to leave.
+    expect(h.guests[1]).toMatchObject({ posted: [], terminated: true, exited: false })
     expect(snapshot.memory).toBeDefined()
     expect(h.controls.at(-1)?.type).toBe(OwnerControlType.WAKE_FAILED)
     h.rollback.resolve()

@@ -29,6 +29,8 @@ interface Sleeper {
   wake?: HiddenWake
   retry?: AbortController
   retiring?: Promise<void>
+  /** Why an image of this process could not be stopped. It fails the stop, not the exit. */
+  stopFailure?: PromiseRejectedResult
   stop?: Promise<void>
 }
 
@@ -328,8 +330,7 @@ export class PageSleep {
     const results = await Promise.allSettled([record.teardown, record.wake?.reject()])
     await this.deps.filesystem.exitSpawned!(record.contextKey)
     await this.deps.joinExec(record.source.transport)
-    const failed = results.find((result) => result.status === "rejected")
-    if (failed) throw failed.reason
+    record.stopFailure = results.find((result) => result.status === "rejected")
     this.deps.host.collect(record.joinKey.pid)
   }
 
@@ -338,12 +339,19 @@ export class PageSleep {
     if (!record) return
     if (record.stop) return record.stop
     this.deps.host.closeObservation(pid)
-    const stopped = this.quiesce(pid)!.then(() => {
-      this.remove(record)
-      record.source.options.cleanup?.()
-    })
+    const stopped = this.quiesce(pid)!.then(() => this.retireStopped(pid, record))
     this.deps.stopped(pid, stopped)
     return (record.stop = stopped.then(() => this.deps.host.finalizeProcess(pid)))
+  }
+
+  private retireStopped(pid: number, record: Sleeper): void {
+    if (record.stopFailure) {
+      const { reason } = record.stopFailure
+      this.deps.host.failObservation(pid, reason)
+      throw reason
+    }
+    this.remove(record)
+    record.source.options.cleanup?.()
   }
 
   dispose(): Promise<void> | undefined {

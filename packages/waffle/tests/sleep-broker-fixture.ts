@@ -143,7 +143,10 @@ export function sleepHarness(refuseWake = false) {
   }
   bindSleepLanes(initial, {
     async detach(identity, unmapped) {
-      expect(unmapped).toBe(true)
+      if (!unmapped) {
+        events.push("abandon")
+        throw new Error("no lane survives an unproven exit")
+      }
       expect(transport.data).toEqual({ filesystem: { contextKey: initial.contextKey } })
       events.push("detach")
       releases.get(identity.laneId)?.()

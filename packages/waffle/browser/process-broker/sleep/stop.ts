@@ -29,9 +29,10 @@ export async function stopSleepImage(deps: MainStopHost, child: MainImage): Prom
   const worker = child.workerImage!
   worker.retireWake()
   if (!worker.acquired) child.ticket!.abort()
-  const settled = await Promise.allSettled([
+  const [revoked] = await Promise.allSettled([
     revokeMainAttachments(child),
-    child.notifications?.dispose(),
+    // A relay that does not stop keeps its own memory. The program no longer needs it.
+    child.notifications?.dispose().catch((error: unknown) => deps.host.report(error)),
   ])
   child.output?.retire()
   deps.terminalOutputs.service(child.identity.rootPid)
@@ -60,8 +61,7 @@ export async function stopSleepImage(deps: MainStopHost, child: MainImage): Prom
   child.output = undefined
   child.threadPark = undefined
   child.ticket = undefined
-  const failure = settled.find((result) => result.status === "rejected")
-  if (failure) throw failure.reason
+  if (revoked.status === "rejected") throw revoked.reason
   if (routerFailed) throw new Error("Socket lane detach failed during sleep")
   return proven
 }

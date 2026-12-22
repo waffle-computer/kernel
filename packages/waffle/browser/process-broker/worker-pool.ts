@@ -149,8 +149,8 @@ export class ReadyWorkerPool {
   }
 
   /** Stops an abandoned unassigned Worker (e.g., pre-post preload failure or cancelled claim). */
-  stopUnassigned(prepared: PreparedWorker): void {
-    this.mainSpare.stopUnassigned(prepared)
+  stopUnassigned(acquired: PreparedWorker | Worker): void {
+    this.mainSpare.stopUnassigned(asPrepared(acquired))
   }
 
   /**
@@ -163,6 +163,17 @@ export class ReadyWorkerPool {
     const threadSpareRoom = this.threads?.evictAndSettleSpare()
     if (threadSpareRoom) return threadSpareRoom
     return this.threads?.evictAll()
+  }
+
+  /**
+   * Stops the next idle Worker in the order of `reclaimWorkerSlot`, and does not wait for it. A
+   * spare that could not be stopped before is tried again, because it still has its slot.
+   */
+  stopOneIdle(): void {
+    this.mainSpare.retryFailed()
+    this.threads?.retrySpareStop()
+    if (this.mainSpare.discard() || this.threads?.discard()) return
+    this.threads?.evict()
   }
 
   /**
@@ -182,6 +193,16 @@ export class ReadyWorkerPool {
       if (!this.threads?.discard() && !this.threads?.evict()) throw error
       return createModuleWorker(source)
     }
+  }
+
+  /**
+   * A Worker without waiting, or the browser's refusal for a caller that tries again later. A caller
+   * that cannot use the Worker returns it to `stopUnassigned`.
+   */
+  takeNow(source: WorkerSource, tryMainSpare: boolean): PreparedWorker | Worker {
+    if (this.disposed) throw new Error("Worker pool is disposed")
+    const prepared = tryMainSpare ? this.takePrepared(source) : undefined
+    return prepared ?? createModuleWorker(source)
   }
 
   /**
@@ -256,7 +277,7 @@ export class ReadyWorkerPool {
     options: AcquireWorkerOptions<T>,
   ): { readonly value: T } | undefined {
     if (!options.isAlive() || this.disposed) {
-      this.stopUnassigned(asPrepared(acquired))
+      this.stopUnassigned(acquired)
       return undefined
     }
     return { value: options.claim(acquired) }

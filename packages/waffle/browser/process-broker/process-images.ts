@@ -135,7 +135,7 @@ import {
 import type { WorkerPipeBroker } from "../../proc/worker-pipes.js"
 import type { RuntimeWorkerRequest, RuntimeWorkerMessage } from "../worker.js"
 import { launchRoom, type LaunchRoom, preview1Launch } from "../../programs/preview1.js"
-import { idleRoom } from "./threads/memory-room.js"
+import { askIdleRoom, idleRoom } from "./threads/memory-room.js"
 import type { OperationOwner } from "../operations/owner.js"
 import type { OperationDiagnostics } from "../operations/types.js"
 import type { GuestOperationBinding } from "../operations/protocol.js"
@@ -227,7 +227,11 @@ export class ProcessImages {
       this.owners.sharedGuests,
       this.threadParks,
       () => options.reservations.sizing.groupShape(options.memoryGroups?.maximumPages),
-      (error) => idleRoom(error, owners.workers),
+      (error, wake) => {
+        if (!wake) return idleRoom(error, owners.workers)
+        askIdleRoom(error, owners.workers)
+        return undefined
+      },
     )
     this.execs = new ExecReservations(this.admissions, options, owners, host, {
       plan: (pid, resolved, transport) => this.planInPlaceExec(pid, resolved, transport),
