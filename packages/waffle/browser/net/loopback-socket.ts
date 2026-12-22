@@ -1,6 +1,7 @@
 // Connected loopback byte streams: queued bytes, receive credit, half-close and reset.
 import { rethrowStackExhaustion } from "../../proc/intrinsics/core.js"
 import { AGAIN } from "./protocol.js"
+import { runAll } from "./run-all.js"
 import { TCP_NO_BUFFERS, TCP_PIPE, TCP_RESET } from "./tcp-status.js"
 
 /** Bytes one end may have outstanding: delivered to its reader and not consumed yet. */
@@ -23,7 +24,10 @@ export interface SocketSink {
   peerClosed?(reset: boolean): void
 }
 
-/** Makes the buffers queued bytes are held in; throws when the page has no memory for one. */
+/**
+ * Makes the buffers queued bytes are held in; throws when the page has no memory for one. Part of the
+ * engine, not a callback: it must not call back into the network.
+ */
 export type AllocateBytes = (length: number) => Uint8Array<ArrayBuffer>
 
 /** A buffer of `length` bytes, or undefined when the page has no memory for it. */
@@ -224,14 +228,15 @@ export class LoopbackSocket {
     this.pending.clear()
     this.release(this)
     if (reset) this.peer.resetByPeer = true
-    try {
-      this.peer.drain()
-    } finally {
-      this.sink = null
-      this.wakeWriters()
-      this.peer.wakeWriters()
-      this.peer.closedByPeer(reset)
-    }
+    runAll("Closing a loopback socket failed", [
+      () => this.peer.drain(),
+      () => {
+        this.sink = null
+        this.wakeWriters()
+        this.peer.wakeWriters()
+      },
+      () => this.peer.closedByPeer(reset),
+    ])
   }
 
   private closedByPeer(reset: boolean): void {

@@ -34,7 +34,7 @@ Rows overlap. Adding them would count shared code more than once.
 | GPU     | Guest bridge                                       |      6,784 |
 | GPU     | Single-file service including replay               |     50,294 |
 | Network | First `runtime.network()`                          |     51,520 |
-| Network | With DNS and name lookup                           |     62,641 |
+| Network | With DNS and name lookup                           |     63,088 |
 
 The network rows were measured on 2026-12-22, after the network moved to TypeScript. They count
 code that the runtime entry has already loaded. None of these figures measures a full application,

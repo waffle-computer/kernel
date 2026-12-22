@@ -50,7 +50,7 @@ import { EBADF, ECANCELED, ECONNREFUSED, EINVAL, ENOBUFS, ENOTCAPABLE } from "./
 import { RingWriter } from "./ring.js"
 import { TCP_INVALID, TCP_NO_BUFFERS, TCP_REFUSED } from "./tcp-status.js"
 import type { NetConnect } from "./outbound.js"
-import { Teardown } from "./teardown.js"
+import { runAll, undoAfter } from "./run-all.js"
 import { OutboundSocket, ringOutboundSink } from "./outbound-socket.js"
 import {
   acceptedAddress,
@@ -290,28 +290,22 @@ export class NetHelper {
     this.connections.clear()
     this.listeners.clear()
     this.sharedListeners.clear()
-    const failures: unknown[] = []
-    const attempt = (operation: () => void) => {
-      try {
-        operation()
-      } catch (error) {
-        failures.push(error)
-      }
-    }
-    for (const { socket, reset } of sockets) attempt(() => socket.close(reset))
-    for (const socket of outbound) attempt(() => socket.reset())
-    for (const job of fetches) {
-      attempt(() => job.controller.abort())
-      job.wake?.()
-    }
-    for (const conn of connections) attempt(() => conn.error("the server stopped"))
-    for (const port of ports) attempt(() => this.hooks.stopped?.(port))
-    for (const queue of backlogs) attempt(() => queue.close())
+    const steps: (() => void)[] = []
+    for (const { socket, reset } of sockets) steps.push(() => socket.close(reset))
+    for (const socket of outbound) steps.push(() => socket.reset())
+    for (const job of fetches)
+      steps.push(
+        () => job.controller.abort(),
+        () => job.wake?.(),
+      )
+    for (const conn of connections) steps.push(() => conn.error("the server stopped"))
+    for (const port of ports) steps.push(() => this.hooks.stopped?.(port))
+    for (const queue of backlogs) steps.push(() => queue.close())
     // The runtime owner retains and joins these; helper disposal itself stays synchronous.
     for (const { scope, lease, unlink } of bindings)
-      attempt(() => void this.paths?.cleanup.unbind(scope, lease, unlink))
-    attempt(() => this.paths?.retire())
-    if (failures.length) throw new AggregateError(failures, "Network helper disposal failed")
+      steps.push(() => void this.paths?.cleanup.unbind(scope, lease, unlink))
+    steps.push(() => this.paths?.retire())
+    runAll("Network helper disposal failed", steps)
   }
 
   /** The listener handle for `port`, if this worker is serving it. */
@@ -695,8 +689,8 @@ export class NetHelper {
       listening?.call(this.hooks, local.port, host)
       if (this.live() && this.namespace.commitListener(local)) return local.port
     } catch (error) {
-      if (this.listeners.get(id) === local) this.close(id)
-      throw error
+      if (this.listeners.get(id) !== local) throw error
+      undoAfter(error, "Listening failed", [() => this.close(id)])
     }
     if (this.listeners.get(id) === local) this.close(id)
     return ERROR
@@ -951,9 +945,8 @@ export class NetHelper {
     const backlog = this.pending.get(listener)
     if (!backlog) return
     this.pending.delete(listener)
-    const closing = new Teardown()
-    for (const conn of backlog) closing.attempt(() => this.close(conn, backlog))
-    closing.finish("Closing unaccepted connections failed")
+    const closes = Array.from(backlog, (conn) => () => this.close(conn, backlog))
+    runAll("Closing unaccepted connections failed", closes)
   }
 
   /** Own a connected socket, unless the listener's code disposed this helper as it accepted. */

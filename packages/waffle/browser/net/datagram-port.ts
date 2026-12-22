@@ -3,7 +3,7 @@ import type { IpFamily } from "./net-constants.js"
 import { tryAllocate, type AllocateBytes } from "./loopback-socket.js"
 import type { NetworkEgress } from "./outbound.js"
 import type { PeerAddr } from "./protocol.js"
-import { Teardown } from "./teardown.js"
+import { runAll } from "./run-all.js"
 
 /** What became of one queued datagram. */
 export const DatagramDelivery = {
@@ -26,6 +26,10 @@ const RECEIVE_MAX = 1 << 20
 /** Largest payload of one record: an IPv6 UDP datagram without jumbograms. */
 const PAYLOAD_MAX = 65_527
 
+/** The engine's own copy of an address: later changes to the caller's object do not reach it. */
+const ownAddress = ({ address, family, port }: PeerAddr): PeerAddr =>
+  Object.freeze({ address, family, port })
+
 const charge = (length: number) => Math.max(RECORD_HEADER + length, RECORD_CHARGE)
 
 /** The bound socket's side of its port. */
@@ -46,7 +50,7 @@ export interface DatagramReceiver {
   ): void
 }
 
-/** A queued record's payload length and the source its receiver sees. */
+/** A queued record's payload length and the source its receiver sees, which nobody can change. */
 export interface DatagramHead {
   readonly length: number
   readonly source: PeerAddr
@@ -95,11 +99,15 @@ export class DatagramPort {
     egress?: NetworkEgress,
   ): DatagramDelivery | undefined {
     if (this.closed) return undefined
-    const source = this.receiver.sourceFor(family, port)
-    if (!source) return undefined
-    if (!this.receiver.serve) return this.queue(source, bytes)
+    const { receiver } = this
+    const seen = receiver.sourceFor(family, port)
+    const source = seen && ownAddress(seen)
+    const { serve } = receiver
+    // That was the receiver's own code, which may have closed this port.
+    if (!source || this.closed) return undefined
+    if (!serve) return this.enqueue(source, bytes)
     if (!from) return DatagramDelivery.Dropped
-    this.receiver.serve(source, bytes, from, egress)
+    serve.call(receiver, source, bytes, from, egress)
     return DatagramDelivery.Queued
   }
 
@@ -115,6 +123,10 @@ export class DatagramPort {
 
   /** Queue one datagram from `source` as the receiver sees it, or drop it whole. */
   queue(source: PeerAddr, bytes: Uint8Array): DatagramDelivery {
+    return this.enqueue(ownAddress(source), bytes)
+  }
+
+  private enqueue(source: PeerAddr, bytes: Uint8Array): DatagramDelivery {
     const length = bytes.byteLength
     const full =
       this.records.length === RECORDS || this.charged + charge(length) > this.receiveBuffer
@@ -152,8 +164,6 @@ export class DatagramPort {
     this.release()
     const watchers = Array.from(this.closeWatchers)
     this.closeWatchers.clear()
-    const closing = new Teardown()
-    for (const watcher of watchers) closing.attempt(watcher)
-    closing.finish("Datagram port close failed")
+    runAll("Closing a datagram port failed", watchers)
   }
 }

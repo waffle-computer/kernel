@@ -729,7 +729,7 @@ test("preview terminal callback exceptions remain visible during disposal", asyn
         },
       ),
     ).toBe(true)
-    expect(() => server.helper.dispose()).toThrow("Network helper disposal failed")
+    expect(() => server.helper.dispose()).toThrow("sink failed")
     expect(errors).toBe(1)
     expect(server.host.listen("localhost", 32129)).toBe(ERROR)
   } finally {

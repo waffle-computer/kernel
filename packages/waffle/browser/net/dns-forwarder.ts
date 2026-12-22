@@ -21,7 +21,7 @@ import type { NameHints } from "./name-hints.js"
 import type { IpFamily } from "./net-constants.js"
 import type { NetworkEgress } from "./outbound.js"
 import { AGAIN, type PeerAddr } from "./protocol.js"
-import { Teardown } from "./teardown.js"
+import { runAll } from "./run-all.js"
 
 /** How long one exchange may wait for its `resolve` before the client gets SERVFAIL. */
 export const EXCHANGE_DEADLINE_MS = 2000
@@ -127,11 +127,12 @@ export class DnsForwarder implements DnsService {
     this.disposed = true
     for (const caller of Array.from(this.callers)) caller.end(new Error(DISPOSED))
     for (const requester of Array.from(this.datagramRequesters.values())) requester.release()
-    const closing = new Teardown()
-    for (const session of Array.from(this.sessions)) closing.attempt(() => session.close())
-    for (const exchange of this.live) this.stop(exchange)
-    this.live.clear()
-    closing.finish("DNS forwarder disposal failed")
+    const sessions = Array.from(this.sessions, (session) => () => session.close())
+    const stopExchanges = () => {
+      for (const exchange of this.live) this.stop(exchange)
+      this.live.clear()
+    }
+    runAll("Disposing the DNS forwarder failed", sessions.concat(stopExchanges))
   }
 
   /** @internal Forward one query for `requester` with the egress record it carries. */
