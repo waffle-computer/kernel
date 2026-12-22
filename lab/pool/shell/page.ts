@@ -5,6 +5,7 @@ import { giveMemory } from "../guest/given-memory.ts"
 import { FORKING, NAMES } from "../harness/names.ts"
 import { KERNEL_BYTES } from "../kernel/layout.ts"
 import type { Command, Outcome } from "./driver.ts"
+import { growOnDemand } from "./grow.ts"
 import { EXPECTED, SCRIPT } from "./script.ts"
 import { Idle, type Setup } from "./worker.ts"
 
@@ -37,6 +38,8 @@ export interface SystemOptions extends Partial<HostOptions> {
   readonly idle?: Idle
   /** Programs take their memory from their Worker, which keeps it for the next one. */
   readonly givenMemory?: boolean
+  /** Start more Workers when all are taken. Not for `Idle.Message`, whose ports are fixed. */
+  readonly grow?: boolean
 }
 
 export class System {
@@ -44,6 +47,7 @@ export class System {
   readonly marks = new SharedArrayBuffer(16 + 16 * 40_000)
   readonly workers: Worker[] = []
   private driver!: Worker
+  private stopGrowing: (() => number) | undefined
 
   static async start(options: SystemOptions = {}): Promise<System> {
     const system = new System()
@@ -81,6 +85,7 @@ export class System {
     }
     const started = await Promise.all(Array.from({ length: count }, (_, worker) => start(worker)))
     system.driver = started[0]!
+    if (options.grow) system.stopGrowing = growOnDemand(system.shared, count - 1, start)
     return system
   }
 
@@ -100,8 +105,11 @@ export class System {
     return this.run({ argv: ["dash", "-c", script], times })
   }
 
-  stop(): void {
+  /** Answers how many Workers there were in the end. */
+  stop(): number {
+    const size = this.stopGrowing?.() ?? this.workers.length - 1
     for (const worker of this.workers) worker.terminate()
+    return size
   }
 
   takeMarks(): { kind: Mark; at: number }[] {

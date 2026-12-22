@@ -1,9 +1,10 @@
-// Quick check of the guest path under Bun: bun lab/pool/shell/try.ts [home|away|stay|alone] [fresh] [given] [N] [--script] [--trace] -- argv...
+// Quick check of the guest path under Bun: bun lab/pool/shell/try.ts [home|away|stay|alone] [fresh] [given] [grow] [N] [--script] [--trace] -- argv...
 import { ForkPlacement } from "../guest/worker-host.ts"
 import { forkParts } from "../guest/fork.ts"
 import { giveMemory } from "../guest/given-memory.ts"
 import { buildCompanion, programBytes } from "../harness/companions.ts"
 import { FORKING, NAMES } from "../harness/names.ts"
+import { growOnDemand } from "./grow.ts"
 import { EXPECTED, SCRIPT } from "./script.ts"
 import { Kernel } from "../kernel/kernel.ts"
 import { G, KERNEL_BYTES, PAGE_OWNER } from "../kernel/layout.ts"
@@ -41,6 +42,7 @@ const start = async (role: "pool" | "driver", worker: number) => {
 }
 const size = flags.includes("alone") ? 1 : Number(flags.find((flag) => flag.startsWith("--workers="))?.slice(10) ?? 8)
 await Promise.all(Array.from({ length: size }, (_, i) => start("pool", i + 1)))
+if (flags.includes("grow")) growOnDemand(shared, size, (worker) => start("pool", worker))
 const driver = await start("driver", 0)
 const outcome = new Promise<any>((resolve) => (driver.onmessage = (event) => resolve(event.data)))
 driver.postMessage({ argv, times })
