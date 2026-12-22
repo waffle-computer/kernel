@@ -13,6 +13,7 @@ import {
 import {
   DISKFS_OPFS_META,
   DISKFS_OPFS_ROOT,
+  ensureStorageRoot,
   opfsExtentFileName,
 } from "../vfs/diskfs/opfs-layout.js"
 import { OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
@@ -22,6 +23,7 @@ import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
 import { createWorkspacesApi } from "../vfs/public/workspaces.js"
 import { OPFS_VFS, StorageUnavailableError, VfsError } from "../vfs/runtime-error.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
+import { CLEARS } from "./fixtures/cleared-origin.js"
 import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
 import { TestOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
@@ -145,6 +147,36 @@ test("eraseCorrupt never erases a newer build's volume, even when its root exten
   expect(unsupported).toMatchObject({ code: "UNSUPPORTED_FORMAT" })
   expect(await snapshot(storage, "future-held-ws")).toEqual(before)
 })
+
+test.each(CLEARS)(
+  "eraseCorrupt keeps a volume made after %s cleared the damaged one's storage",
+  async (_engine, clear) => {
+    const storage = withBrowserStorage()
+    const name = "cleared-corrupt-ws"
+    await bootAndDispose(name)
+    const healthy = await snapshot(storage, name)
+    await volume(storage, name).removeEntry(rootExtentFile(storage, name))
+
+    const worker = new TestOpfsWorker()
+    worker.delayExit = true
+    const erasing = createOpfsWorkspacesApi({
+      opfsSource: { opfsIo: () => worker.asWorker() },
+    }).eraseCorrupt(name)
+    // The open found the damage. Before the page deletes, the site is cleared, and a page that does
+    // not see this one's lock makes a volume of the same name.
+    await worker.stopping.promise
+    clear(storage.opfs)
+    const root = await ensureStorageRoot("test")
+    await (await root.openDisks(true)).getDirectoryHandle(name, { create: true })
+    const made = storage.opfs.peekDirectory(root.disks)!.peekDirectory(name)!
+    for (const [file, bytes] of healthy) made.setFile(file, bytes)
+    worker.exit()
+
+    await erasing
+    expect(storage.opfs.peekDirectory(root.disks)!.peekDirectory(name)).toBe(made)
+    for (const [file, bytes] of healthy) expect(made.peekFile(file)).toEqual(bytes)
+  },
+)
 
 test("a missing root extent file is CORRUPT_DISK, and eraseCorrupt erases it", async () => {
   const storage = withBrowserStorage()

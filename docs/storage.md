@@ -578,6 +578,9 @@ handle can leave OPFS unusable across tabs. Later calls can fail with `InvalidSt
 after a reload. A volume checks its storage before these calls and before each retry while waiting
 for another handle. The open stops if `meta` disappears. Before retrying a removal, `workspaces.remove`
 and `eraseCorrupt` look up the directory from a fresh OPFS root. A missing volume counts as removed.
+Pages from before and after such a clear do not see each other's Web Locks, so a new page can make a
+volume while an old one erases a damaged volume of the same name. `eraseCorrupt` therefore deletes
+only from the storage it found before it opened the volume, never from storage made since.
 If a catalog slot disappears while a writer waits for it, the write fails with `OWNER_LOST`.
 
 In Chromium 159 with a profile on disk, even a listing through a pre-clear root or closing an old
