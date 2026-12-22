@@ -30,8 +30,9 @@ export async function readVolume(
   for (const { path, ino, kind } of queue) {
     const facts = known.get(ino) ?? (await readNode(driver, ino, expected?.get(path)?.content))
     known.set(ino, facts)
-    // The directory and the inode both say what it is, and both have to be right.
-    tree.set(path, facts.kind === kind ? facts : { ...facts, kind })
+    tree.set(path, facts)
+    // The directory and the inode both say what it is. No tree has the name of the second here.
+    if (facts.kind !== kind) tree.set(joinPath(path, kind), { ...facts, kind })
     if (facts.kind === NodeKinds.DIRECTORY) queue.push(...(await readNames(driver, path, ino)))
   }
   return tree
@@ -77,7 +78,7 @@ async function readContent(
 ): Promise<SparseBytes | undefined> {
   if (kind === NodeKinds.SYMLINK) {
     const { target, magicLink } = await driver.readlink(ROOT_CALLER, ino)
-    if (magicLink !== false) throw new Error("A link of a volume leads to where its target says")
+    if (magicLink) throw new Error("A link of a volume leads to where its target says")
     return SparseBytes.of(target)
   }
   if (kind !== NodeKinds.FILE) return undefined

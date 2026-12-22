@@ -156,10 +156,10 @@ describe("a driver that breaks its word", () => {
     const file = await volume.create("a")
     const { driver } = volume
     const apply = driver.apply.bind(driver)
-    driver.apply = async (caller, tx) => {
-      const { writeWatermark: _, ...applied } = await apply(caller, tx)
-      return applied
-    }
+    driver.apply = async (caller, tx) => ({
+      ...(await apply(caller, tx)),
+      writeWatermark: undefined,
+    })
     await volume.write(file, BYTES)
     expect(brokenBy(volume)).toEqual([DiskProperty.SYNC_COVERAGE])
   })
@@ -212,6 +212,23 @@ describe("a driver that breaks its word", () => {
     driver.getattr = async (...asked) => ({ ...(await getattr(...asked)), mode: 0o600 })
     await recorded.getattr(file)
     expect(brokenBy(volume)).toEqual([DiskProperty.REPLIES])
+  })
+
+  test("it finds something else than has the name", async () => {
+    const volume = await TestVolume.format()
+    const { driver, volume: recorded } = volume
+    await volume.create("a")
+    const lookup = driver.lookup.bind(driver)
+    await recorded.lookup(ROOT, nameOf("a"))
+    expect(brokenBy(volume)).toEqual([])
+    driver.lookup = async (...asked) => {
+      const { inode } = (await lookup(...asked))!
+      return { inode, entryVersion: "v:e:1:99" }
+    }
+    await recorded.lookup(ROOT, nameOf("a"))
+    driver.lookup = async () => undefined
+    await recorded.lookup(ROOT, nameOf("a"))
+    expect(brokenBy(volume)).toEqual([DiskProperty.REPLIES, DiskProperty.REPLIES])
   })
 
   test("it leaves a name out of a directory", async () => {

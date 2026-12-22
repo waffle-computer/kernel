@@ -94,7 +94,7 @@ interface WaitingCheck {
   readonly run: (last: bigint) => void
 }
 
-/** The state after change `seq`. Nobody may change it. */
+/** The state after change `seq`. Nothing changes it, but a read may tell more about it. */
 interface KnownState {
   readonly seq: bigint
   readonly state: VolumeModel
@@ -451,6 +451,14 @@ export class DiskHistory {
       const known = state.facts(ino)
       return known ? compareFacts(known, facts) : "it is gone"
     })
+    this.learn(asked, (state) => state.learn(facts))
+  }
+
+  /** What was read is so until something changes, and later answers and the disk have to fit it. */
+  private learn(asked: Moment, tell: (state: VolumeModel) => void): void {
+    if (this.underWay.size > 0 || this.isBroken || asked.after !== this.highest) return
+    const { candidates } = this.expectedAt(this.highest)
+    if (candidates.length === 1) tell(candidates[0]!)
   }
 
   /** The same for the names in a directory. */
@@ -464,6 +472,31 @@ export class DiskHistory {
         return !isIt || (entry.ino ?? inode) !== inode
       })
       return wrong && `${bytesToKey(wrong.name)} is no ${wrong.kind} with inode ${wrong.ino}`
+    })
+  }
+
+  /** The same for one name in a directory, and for the version it has. */
+  checkLookup(
+    parent: bigint,
+    name: string,
+    found: { readonly facts: NodeFacts; readonly version: string } | undefined,
+    asked: Moment,
+  ): void {
+    this.checkSeen(parent, asked, (state) => {
+      const entry = state.entriesOf(parent)?.get(name)
+      if (!entry || !found) return !entry === !found ? undefined : `${name} is not as it was found`
+      const known = entry.ino === undefined ? undefined : state.facts(entry.ino)
+      const problem = known && compareFacts(known, found.facts)
+      if (problem) return `${name}: ${problem}`
+      const version = state.facts(parent)?.nameVersions?.get(name)
+      return version === undefined || version === found.version
+        ? undefined
+        : `${name} is ${version}`
+    })
+    if (!found) return
+    this.learn(asked, (state) => {
+      state.learn(found.facts)
+      state.learnName(parent, name, found.version)
     })
   }
 
@@ -518,7 +551,11 @@ export class DiskHistory {
     const { commit, throughMutation } = receipt
     this.checkVolume(receipt)
     const landed = this.landedRoots.get(commit)
-    if (isWhole ? throughMutation === landed : this.reaches(commit, throughMutation)) return
+    if (landed === undefined) {
+      const detail = `the receipt names commit ${commit}, which is not on the disk`
+      return this.report(DiskProperty.SYNC_LOST, detail)
+    }
+    if (isWhole ? throughMutation === landed : throughMutation <= landed) return
     const detail = `the receipt says that commit ${commit} covers ${throughMutation}, not ${landed}`
     this.report(DiskProperty.SYNC_COVERAGE, detail)
   }

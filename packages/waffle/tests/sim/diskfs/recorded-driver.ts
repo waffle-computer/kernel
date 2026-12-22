@@ -4,10 +4,8 @@ import { RecordedVolume } from "./oracle/recorded-volume.js"
 import { AnswerSweep, type SweepSetup } from "./sweep/answer-sweep.js"
 import { sweepDriver } from "./sweep/sweep-driver.js"
 
-/** What the kernel asks the volume without changing it. Only the pages see what it makes of it. */
+/** Other reads of the kernel. Only the pages see what it makes of them. */
 const KERNEL_READS = [
-  "lookup",
-  "getattr",
   "readlink",
   "readRange",
   "readDirectory",
@@ -28,7 +26,7 @@ function shippedMethods(driver: DiskfsDriver): DiskfsDriver {
 }
 
 /**
- * Write every change and sync of `driver` into `history`, whoever asks for it. The kernel host
+ * Write every change, sync and lookup of `driver` into `history`, whoever asks for it. The kernel host
  * finds its volume by identity, so the driver itself has to carry the recording.
  */
 export function recordDriver(driver: DiskfsDriver, history: DiskHistory, sweep?: SweepSetup): void {
@@ -37,6 +35,8 @@ export function recordDriver(driver: DiskfsDriver, history: DiskHistory, sweep?:
   const volume = new RecordedVolume(answering, history)
   if (sweep) for (const read of KERNEL_READS) Object.assign(driver, { [read]: answering[read] })
   driver.apply = (_caller, tx) => volume.apply(tx)
+  driver.lookup = (caller, parent, name) => volume.lookup(parent, name, caller)
+  driver.getattr = (caller, inode) => volume.getattr(inode, caller)
   driver.sync = (...args) => volume.sync(...args)
   driver.retainOpen = (inode) => volume.retainOpen(inode)
   driver.releaseOpen = (inode) => volume.releaseOpen(inode)

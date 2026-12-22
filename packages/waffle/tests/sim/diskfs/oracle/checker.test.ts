@@ -127,7 +127,7 @@ describe("durability", () => {
     expect(await volume.brokenByCrash()).toEqual([])
     await volume.volume.sync()
     // The receipt names a commit that never landed, which shows before the crash does.
-    const broken = [DiskProperty.SYNC_COVERAGE, DiskProperty.SYNC_LOST]
+    const broken = [DiskProperty.SYNC_LOST, DiskProperty.SYNC_LOST]
     expect(await volume.brokenByCrash()).toEqual(broken)
   })
 
@@ -146,7 +146,7 @@ describe("durability", () => {
     disk.unordered = true
     await volume.write(file, new Uint8Array(10).fill(9))
     await volume.volume.sync()
-    const claimed: DiskProperty[] = [DiskProperty.SYNC_COVERAGE]
+    const claimed: DiskProperty[] = [DiskProperty.SYNC_LOST]
     expect(await volume.brokenByCrash()).toEqual(claimed.concat(DiskProperty.ROOT_RECORD))
     // The same image is sound if the unflushed blocks happen to survive.
     expect(await volume.brokenByCrash(() => true)).toEqual(claimed)

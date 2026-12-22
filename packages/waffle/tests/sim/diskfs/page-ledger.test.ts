@@ -338,7 +338,7 @@ describe("page.sync-coverage", () => {
     ledger.ask(sync).done({ receipt: receipt(0n, 1n) })
     ledger.ask(sync).done({ receipt: receipt(2n, 1n) })
     const broken = ledger.history.violations.map(({ property }) => property)
-    expect(broken).toEqual([DiskProperty.SYNC_COVERAGE, DiskProperty.SYNC_COVERAGE])
+    expect(broken).toEqual([DiskProperty.SYNC_COVERAGE, DiskProperty.SYNC_LOST])
   })
 
   test("a save says that it is as safe as another was asked to be", () => {

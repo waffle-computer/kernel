@@ -203,8 +203,8 @@ export class PageLedger {
   ): void {
     const isSync = request.kind === PageRequestKind.SYNC
     if (receipt) {
-      this.history.checkReceipt(receipt, isSync || changes.some(({ isRepeated }) => !isRepeated))
       this.history.acknowledge(receipt)
+      this.history.checkReceipt(receipt, isSync || changes.some(({ isRepeated }) => !isRepeated))
     }
     const isWanted = isSync || (isPublication(request) && request.isDurable)
     if (isPublication(request)) {

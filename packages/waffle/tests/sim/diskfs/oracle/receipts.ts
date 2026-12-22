@@ -34,7 +34,7 @@ export function compareReceipts(
 }
 
 /** Whether `have` stands for the operation that `want` describes. */
-export function isReceiptFor(want: ExpectedReceipt, have: ReceiptRecord): boolean {
+function isReceiptFor(want: ExpectedReceipt, have: ReceiptRecord): boolean {
   if (have.mutationSeq !== want.mutationSeq) return false
   if ((have.effect ?? "published") !== want.effect) return false
   if (want.targetIno !== undefined && have.targetIno !== want.targetIno) return false

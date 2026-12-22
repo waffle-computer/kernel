@@ -70,6 +70,18 @@ interface RecordedStage {
 
 type Owner = Pick<SealedNode, "mode" | "uid" | "gid">
 
+interface RefusedRead {
+  readonly error: unknown
+  readonly ino: InodeId
+  readonly faultsBefore: number
+}
+
+/** The inodes of a published tree by path, and the directories that could not be read. */
+interface TreeRead {
+  readonly inos: ReadonlyMap<string, bigint>
+  readonly refusals: readonly RefusedRead[]
+}
+
 /** The calls of `DiskfsDriver` that change or save the volume, each written into a history. */
 export class RecordedVolume {
   private readonly stages = new Map<FileStageHandle, RecordedStage>()
@@ -128,8 +140,8 @@ export class RecordedVolume {
     if (asked.wasBack) {
       history.report(DiskProperty.SYNC_COVERAGE, "a volume that had broken answered a sync")
     }
-    history.checkReceipt(receipt, true)
     history.acknowledge(receipt, writeWatermark ? throughMutation : asked.after)
+    history.checkReceipt(receipt, true)
     return receipt
   }
 
@@ -299,13 +311,17 @@ export class RecordedVolume {
     this.assertUntouched(copy, passed())
     const { mutationSeq, targetIno: ino, inode, replayed: unchanged, entryVersion } = result
     const isTree = operation.kind === OperationKind.PUBLISH_TREE
-    const treeInos = isTree ? await this.readInos(ino, operation.tree) : undefined
+    const treeRead = isTree ? await this.readInos(ino, operation.tree) : undefined
     const details = {
       ...this.detailsOf({ inode }),
       version: entryVersion,
       name: entryVersion && versionIn(withoutTag(entryVersion.entry, linkChainTag)),
     }
-    history.answer(requested, { mutationSeq, ino, unchanged, treeInos, details })
+    history.answer(requested, { mutationSeq, ino, unchanged, treeInos: treeRead?.inos, details })
+    // Only now does the history know that the tree is there.
+    for (const { error, ino: directory, faultsBefore } of treeRead?.refusals ?? []) {
+      history.blameRead(error, directory, { ...history.now(), faultsBefore })
+    }
     if (operation.kind !== OperationKind.UNPUBLISH_TREE) this.noteVersion(result)
     if (unchanged) this.checkReplay(result, requested)
     if (durable !== false || result.replayedDurable) {
@@ -330,8 +346,8 @@ export class RecordedVolume {
     }
     void writeWatermark?.then(
       (receipt) => {
-        history.checkReceipt(receipt, true)
         history.acknowledge(receipt, mutationSeq)
+        history.checkReceipt(receipt, true)
       },
       (error: unknown) => history.blameDisk(error, "a commit", faultsBefore),
     )
@@ -359,13 +375,13 @@ export class RecordedVolume {
     const { history } = this
     const land = turn?.complete
     if (!turn || !land) {
-      history.checkReceipt(receipt, !replayed)
-      return history.acknowledge(receipt, mutationSeq)
+      history.acknowledge(receipt, mutationSeq)
+      return history.checkReceipt(receipt, !replayed)
     }
     turn.complete = async () => {
       const landed = await this.blaming("a publication", land(), faultsBefore)
-      history.checkReceipt(landed, true)
       history.acknowledge(landed, mutationSeq)
+      history.checkReceipt(landed, true)
       return landed
     }
   }
@@ -420,13 +436,23 @@ export class RecordedVolume {
 
   /** Keep inode `ino` when its last name goes. */
   retainOpen(ino: InodeId): void {
-    this.driver.retainOpen(ino)
+    this.atOnce("an open", () => this.driver.retainOpen(ino))
     this.history.hold(ino)
   }
 
   releaseOpen(ino: InodeId): void {
     this.history.letGo(ino)
-    this.driver.releaseOpen(ino)
+    this.atOnce("a close", () => this.driver.releaseOpen(ino))
+  }
+
+  /** The disk has no part in these, so nothing can stand in their way. */
+  private atOnce(what: string, call: () => void): void {
+    try {
+      call()
+    } catch (error) {
+      this.history.blameDisk(error, what, this.history.faultCount)
+      throw error
+    }
   }
 
   /** Every entry of a directory. */
@@ -437,11 +463,39 @@ export class RecordedVolume {
     return entries
   }
 
-  async getattr(ino: InodeId): Promise<InodeRecord> {
+  async getattr(ino: InodeId, caller = ROOT_CALLER): Promise<InodeRecord> {
     const asked = this.history.now()
-    const record = await this.reading(ino, () => this.driver.getattr(ROOT_CALLER, ino))
-    this.history.checkRead(ino, factsOf(record, this.driver.devId), asked)
+    const record = await this.reading(ino, () => this.driver.getattr(caller, ino))
+    this.judging(ino, () => this.history.checkRead(ino, factsOf(record, this.driver.devId), asked))
     return record
+  }
+
+  async lookup(
+    parent: InodeId,
+    name: Uint8Array,
+    caller = ROOT_CALLER,
+  ): ReturnType<DiskfsDriver["lookup"]> {
+    const asked = this.history.now()
+    const wanted = new Uint8Array(name)
+    const found = await this.reading(parent, () => this.driver.lookup(caller, parent, name))
+    this.assertUntouched(wanted, name)
+    this.judging(parent, () => {
+      const facts = found && factsOf(found.inode, this.driver.devId)
+      const seen = facts && { facts, version: versionIn(found.entryVersion) }
+      this.history.checkLookup(parent, bytesToKey(wanted), seen, asked)
+    })
+    return found
+  }
+
+  /** An answer that nobody can make sense of is wrong, also when the kernel hides that it failed. */
+  private judging(ino: InodeId, judge: () => void): void {
+    try {
+      judge()
+    } catch (error) {
+      const detail = `what was read of inode ${ino} makes no sense: ${String(error)}`
+      this.history.report(DiskProperty.REPLIES, detail)
+      throw error
+    }
   }
 
   /** Pass on what `read` gives of inode `ino`. An error has to have a cause. */
@@ -464,17 +518,21 @@ export class RecordedVolume {
    * A sealed directory cannot change, so what it holds now is what was published. A disk that fails
    * meanwhile leaves the numbers unknown, as for a request without an answer.
    */
-  private async readInos(top: InodeId, tree: SealedNode): Promise<ReadonlyMap<string, bigint>> {
+  private async readInos(top: InodeId, tree: SealedNode): Promise<TreeRead> {
     const inos = new Map<string, bigint>()
+    const refusals: RefusedRead[] = []
     const queue = [{ path: "", ino: top, node: tree }]
     for (const { path, ino, node } of queue) {
-      const entries = await this.reading(ino, () => readEntries(this.driver, ino)).catch(
-        unlessRefused,
-      )
+      const { faultsBefore } = this.history.now()
+      const entries = await readEntries(this.driver, ino).catch((error: unknown) => {
+        if (!isVfsErrnoError(error)) throw error
+        refusals.push({ error, ino, faultsBefore })
+        return undefined
+      })
+      if (!entries) continue
       const wanted = new Map(node.entries?.map((entry) => [bytesToKey(entry.name), entry.node]))
-      const isWhole = entries === undefined || entries.length === wanted.size
-      if (!isWhole) this.reportListing(path, entries.length)
-      for (const { name, kind, ino: child } of entries ?? []) {
+      if (entries.length !== wanted.size) this.reportListing(path, entries.length)
+      for (const { name, kind, ino: child } of entries) {
         const childPath = joinPath(path, bytesToKey(name))
         const published = wanted.get(bytesToKey(name))
         const isEntry = published?.kind === kind && typeof child === "bigint"
@@ -483,7 +541,7 @@ export class RecordedVolume {
         if (published?.entries) queue.push({ path: childPath, ino: child, node: published })
       }
     }
-    return inos
+    return { inos, refusals }
   }
 
   private reportListing(path: string, what: string | number): void {
@@ -500,11 +558,6 @@ function versionOf(inode: InodeRecord): InodeVersion {
 
 function withoutTag(entry: string, tag = ""): string {
   return entry.endsWith(tag) ? entry.slice(0, entry.length - tag.length) : entry
-}
-
-function unlessRefused(error: unknown): undefined {
-  if (isVfsErrnoError(error)) return undefined
-  throw error
 }
 
 /** Who a new file belongs to, unless its creator says otherwise. */

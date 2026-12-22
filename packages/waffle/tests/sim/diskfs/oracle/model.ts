@@ -189,7 +189,12 @@ export class VolumeModel {
     }
     const place = placeOf(operation)
     if (details.name === undefined || !place) return
-    this.byIno.get(place.parent)?.nameVersions.set(bytesToKey(place.name), details.name)
+    this.learnName(place.parent, bytesToKey(place.name), details.name)
+  }
+
+  /** The same for the version of a name in the directory `parent`. */
+  learnName(parent: bigint, name: string, version: string): void {
+    this.byIno.get(parent)?.nameVersions.set(name, version)
   }
 
   /** The volume says this of an inode that nothing has changed since. */
