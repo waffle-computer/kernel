@@ -29,6 +29,8 @@ export const Head = {
   COMMITTING: 28, COMMITS: 29,
   /** Finished changes, so that the disk Worker can tell when programs have gone quiet. */
   CHANGES: 30,
+  /** Sums over all commits, for the report: microseconds the disk Worker held the lock, wrote and flushed, and bytes. */
+  LOCK_US: 31, WRITE_US: 32, FLUSH_US: 33, LOG_BYTES: 34, PAGES_OUT: 35, PAGES_IN: 36,
   /** One word per Worker number: 1 once that Worker may change nothing more. */
   RETIRED: 64,
   /** `MAX_LOADS` requests for pages that are only on disk. */

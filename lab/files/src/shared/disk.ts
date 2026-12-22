@@ -78,9 +78,20 @@ export class SharedDisk {
     }
     Atomics.store(w, Head.COMMITTING, 0)
     this.makeRoom()
+    this.note()
     this.answer(want)
     if (this.spare && this.log.end > this.checkpointAt && w[Head.SYNC_ERRNO] === 0) this.checkpoint()
     return 0
+  }
+
+  private note(): void {
+    const w = this.w
+    w[Head.LOCK_US] = this.lockMs * 1000
+    w[Head.WRITE_US] = this.log.writeMs * 1000
+    w[Head.FLUSH_US] = this.log.flushMs * 1000
+    w[Head.LOG_BYTES] = this.log.written
+    w[Head.PAGES_OUT] = this.evicted
+    w[Head.PAGES_IN] = this.loaded
   }
 
   private answer(want: number): number {
