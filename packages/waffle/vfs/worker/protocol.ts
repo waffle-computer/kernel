@@ -272,13 +272,13 @@ export interface ViewPortRevoke {
  * The kernel Worker's exit lock (exit-lock.ts): `holdExitLock` is answered with an `exit-lock`
  * notification once the Worker holds `name` for its life; `releaseExitLock` lets it go when the
  * page disposes a Worker it keeps. Both name the lock, as every reply does, so a page sharing a
- * Worker with an earlier client acts only on its own lock.
+ * Worker with an earlier client acts only on its own lock. `mountsDisk` is as in `HoldKernelLifetime`.
  */
 /** The loss the page reports when the kernel Worker's exit lock is gone: exited or taken. */
 export const KERNEL_EXITED = "VFS Kernel Worker exited"
 
 export type KernelExitLockMessage =
-  | { readonly type: "holdExitLock"; readonly name: string }
+  | { readonly type: "holdExitLock"; readonly name: string; readonly mountsDisk: boolean }
   | { readonly type: "releaseExitLock"; readonly name: string }
 
 export interface SocketInstallSpec {

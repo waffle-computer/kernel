@@ -66,12 +66,12 @@ const ROOT_GID = 0
 const PTMX_CLONE_NODE_MODE = 0o000
 
 /** The byte devices' names, which are also their device ids. */
-const ByteDevice = {
+const ByteDevice = Object.freeze({
   FULL: "full",
   RANDOM: "random",
   URANDOM: "urandom",
   ZERO: "zero",
-} as const
+} as const)
 
 /**
  * A devfs node's type. A device always carries its id and its number, so its stat (which goes by

@@ -1,15 +1,16 @@
 import { withPendingContent } from "../transport/pending-wait.js"
-import { decodePathBytes } from "../../core/path-bytes.js"
+import { encodePathBytes } from "../../core/path-bytes.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { VfsEngine } from "../engine.js"
-import type { RetainedDirRef } from "../engine-helpers.js"
+import type { AcquireExecutableOptions } from "../engine-host-ops.js"
+import type { FollowedLink, RetainedDirRef } from "../engine-helpers.js"
 import type {
   CallerContext,
   ExecutableCwdContext,
   VfsExecutableLease,
   VfsExecutableProbe,
 } from "../types.js"
-import { normalizeLazyPath } from "../transport/kernel-lazy-paths.js"
+import { lookUpLoading } from "../transport/kernel-lazy-paths.js"
 import type { LazyPathRegistry } from "./lazy-paths.js"
 import { okResponse as ok, type HandledRequest } from "./page-replies.js"
 
@@ -81,17 +82,39 @@ export class ExecutableLeaseTable {
     return this.withCwdRef(cwdContext, fn)
   }
 
-  private acquireWithDir(
+  /**
+   * Runs `find` on `path`, with lazy paths loaded on the way: a program may be a link to a file
+   * that is still to be loaded.
+   */
+  private async findLoading<T>(
     path: string,
-    allowRelative: boolean,
+    cwdContext: ExecutableCwdContext | undefined,
     cwd: RetainedDirRef | undefined,
-  ): Promise<VfsExecutableLease | undefined> {
-    if (!allowRelative) return this.engine.acquireExecutableLease(path, this.caller)
-    return this.engine.acquireExecutableLease(
-      path,
-      this.caller,
-      cwd ? { cwd, allowRelative: true } : { allowRelative: true },
-    )
+    signal: AbortSignal | undefined,
+    find: (options: AcquireExecutableOptions) => Promise<T | undefined>,
+  ): Promise<T | undefined> {
+    const { engine, caller, lazyPaths } = this
+    const options = { cwd, allowRelative: cwdContext !== undefined }
+    if (!lazyPaths) return find(options)
+    const outcome = await lookUpLoading<T | undefined>({
+      engine,
+      lazyPaths,
+      caller,
+      path: encodePathBytes(path),
+      cwd,
+      confined: false,
+      signal,
+      cancelErrno: Errno.ECANCELED,
+      canAdmit: () => true,
+      async attempt() {
+        if (signal?.aborted) throw new VfsErrnoError(Errno.ECANCELED, "Executable lookup cancelled")
+        const followed: FollowedLink[] = []
+        const result = await find({ ...options, followed })
+        return { result, missing: result === undefined, followed }
+      },
+    })
+    if (outcome?.failure) throw outcome.failure.error
+    return outcome?.result
   }
 
   private async acquireBound(
@@ -102,24 +125,12 @@ export class ExecutableLeaseTable {
     let acquired: VfsExecutableLease | undefined
     try {
       return await this.withBoundCwd(cwdContext, async (cwd) => {
-        const lazyEpochBefore = this.lazyPaths?.epoch ?? 0
-        const allowRelative = cwdContext !== undefined
-        const acquire = () =>
+        acquired = await this.findLoading(path, cwdContext, cwd, signal, (options) =>
           withPendingContent(this.engine, this.lazyPaths, signal, Errno.ECANCELED, () =>
-            this.acquireWithDir(path, allowRelative, cwd),
-          )
-        let lease = await acquire()
-        if (
-          !lease &&
-          (await this.materializeOrShouldRetry(path, allowRelative, cwd, lazyEpochBefore, signal))
-        ) {
-          if (signal?.aborted) {
-            throw new VfsErrnoError(Errno.ECANCELED, "Executable lease cancelled")
-          }
-          lease = await acquire()
-        }
-        acquired = lease
-        return lease
+            this.engine.acquireExecutableLease(path, this.caller, options),
+          ),
+        )
+        return acquired
       })
     } catch (error) {
       if (acquired) await acquired.release().catch(() => {})
@@ -150,70 +161,12 @@ export class ExecutableLeaseTable {
     signal?: AbortSignal,
   ): Promise<ReturnType<typeof serializeExecutableProbe> | undefined> {
     if (signal?.aborted) throw new VfsErrnoError(Errno.ECANCELED, "Executable probe cancelled")
-    const probe = await this.withBoundCwd(cwdContext, async (cwd) => {
-      const lazyEpochBefore = this.lazyPaths?.epoch ?? 0
-      const allowRelative = cwdContext !== undefined
-      let found = await this.probeWithDir(path, allowRelative, cwd)
-      if (
-        !found &&
-        (await this.materializeOrShouldRetry(path, allowRelative, cwd, lazyEpochBefore, signal))
-      ) {
-        if (signal?.aborted) throw new VfsErrnoError(Errno.ECANCELED, "Executable probe cancelled")
-        found = await this.probeWithDir(path, allowRelative, cwd)
-      }
-      return found
-    })
-    return probe ? serializeExecutableProbe(probe) : undefined
-  }
-
-  private probeWithDir(
-    path: string,
-    allowRelative: boolean,
-    cwd: RetainedDirRef | undefined,
-  ): Promise<VfsExecutableProbe | undefined> {
-    if (!allowRelative) return this.engine.probeExecutable(path, this.caller)
-    return this.engine.probeExecutable(
-      path,
-      this.caller,
-      cwd ? { cwd, allowRelative: true } : { allowRelative: true },
+    const probe = await this.withBoundCwd(cwdContext, (cwd) =>
+      this.findLoading(path, cwdContext, cwd, signal, (options) =>
+        this.engine.probeExecutable(path, this.caller, options),
+      ),
     )
-  }
-
-  private async materializeOrShouldRetry(
-    path: string,
-    allowRelative: boolean,
-    cwd: RetainedDirRef | undefined,
-    epochBefore: number,
-    signal: AbortSignal | undefined,
-  ): Promise<boolean> {
-    const lazyPaths = this.lazyPaths
-    if (!lazyPaths) return false
-    if (lazyPaths.isEmpty) return lazyPaths.epoch !== epochBefore
-    const logical = await this.resolveLogicalPathWithDir(path, allowRelative, cwd)
-    if (logical !== undefined) {
-      const matched = lazyPaths.match(logical)
-      if (matched !== undefined) {
-        await lazyPaths.materialize(matched, signal, Errno.ECANCELED)
-        return true
-      }
-    }
-    return lazyPaths.epoch !== epochBefore
-  }
-
-  private async resolveLogicalPathWithDir(
-    path: string,
-    allowRelative: boolean,
-    cwd: RetainedDirRef | undefined,
-  ): Promise<string | undefined> {
-    if (path.length === 0) return undefined
-    if (path.startsWith("/")) return normalizeLazyPath(path)
-    if (!allowRelative || !cwd) return normalizeLazyPath(path)
-    try {
-      const base = decodePathBytes(await this.engine.reconstructRetainedDirPath(cwd, this.caller))
-      return normalizeLazyPath(`${base}/${path}`)
-    } catch {
-      return undefined
-    }
+    return probe ? serializeExecutableProbe(probe) : undefined
   }
 
   async releaseAll(attempt: (op: () => Promise<unknown>) => Promise<void>): Promise<void> {
