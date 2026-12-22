@@ -81,9 +81,9 @@ bundle bytes with the merge base. See [measurement methods](benchmarks/).
   Deliberate JavaScript test inputs can still opt into checking with `@ts-check`.
   Generated `dist` JavaScript can be imported by Node fixtures without checking
   generated code a second time. No additional `any` or type-ignore directives were added.
-- The simulator has its own `package.json`, so `check:sim`, `oxlint-sim`, `structure-sim`,
-  `oxfmt-sim` and `knip-sim` run the same rules on `tools/waffle-sim/`. `check:sim` installs its
-  packages first and also checks `packages/waffle/tests/sim/`, which imports them.
+- `check:sim` covers `tools/waffle-sim/`, which has its own `package.json`: it installs those
+  packages, then runs types, lint, structure, formatting and unused code. Its type check also
+  takes in `packages/waffle/tests/sim/`, which imports the simulator.
 - The site's own `astro check` uses its separate TypeScript version and dependencies.
   It checks Astro templates, first-party scripts and authored site tooling. Root
   Knip treats `site` as a separate workspace, including its dependencies and Astro

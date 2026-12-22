@@ -15,7 +15,7 @@ import { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { createRuntime, createRuntimeWith, type Runtime } from "../runtime.js"
 import { splitGraph } from "../tooling/runtime-size.js"
-import { FakeLocks } from "./fixtures/fake-locks.js"
+import { FakeLocks } from "../../../tools/waffle-sim/origin/locks.ts"
 import {
   flushMicrotasks,
   holdLifetimeArm,

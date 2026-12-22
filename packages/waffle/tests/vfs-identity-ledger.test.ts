@@ -31,7 +31,7 @@ import {
 import { FilesystemBuffers } from "../browser/shared-fs-lanes.js"
 import { registerSendOrThrowPost } from "../core/worker-post.js"
 import { kernelInitSent, VfsWorkerHostClient } from "../vfs/worker/host-client.js"
-import { FakeLocks } from "./fixtures/fake-locks.js"
+import { FakeLocks } from "../../../tools/waffle-sim/origin/locks.ts"
 import { hookKernelRequests, kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 
 const cleanups: (() => void | Promise<void>)[] = []

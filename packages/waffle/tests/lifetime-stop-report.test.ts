@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { holdLifetimeArm, LifetimeAnchors, useLifetimeRecheckClock } from "../core/lifetime.js"
-import { FakeLocks } from "./fixtures/fake-locks.js"
+import { FakeLocks } from "../../../tools/waffle-sim/origin/locks.ts"
 
 // A host whose `terminate()` fulfills once the thread ended, as Node's `worker_threads` does,
 // prompts the anchors' check. A guest keeps the exit lock in each case, so no grant prompts it,

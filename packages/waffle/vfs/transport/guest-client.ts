@@ -468,6 +468,12 @@ export class VfsGuestClient {
     return Number(this.unwrapSimple(res).res)
   }
 
+  /** The kernel's nanoseconds since boot. `control` can end the wait, not interrupt it. */
+  bootClockSync(control: SyncWaitControl): bigint {
+    const res = this.runSimpleSync(VfsOpcode.BOOT_CLOCK, 0, 0n, 0n, 0n, EMPTY, control)
+    return this.unwrapSimple(res).res
+  }
+
   /** Check effective access permissions relative to `dirFd` (`VfsOpcode.ACCESS_AT`). */
   accessAtSync(
     dirFd: number,

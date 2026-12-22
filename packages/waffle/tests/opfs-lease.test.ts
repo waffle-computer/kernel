@@ -16,13 +16,12 @@ import {
   type KernelWorkerNotification,
 } from "../vfs/worker/protocol.js"
 import { catalogMountHarness, diskMount, rejection } from "./fixtures/catalog-mount-harness.js"
-import { FakeOpfsDirectory } from "./fixtures/fake-opfs.js"
-import { TestOpfsWorker, testOpfsWorker } from "./fixtures/opfs-worker.js"
+import { sharedOpfsRoot, TestOpfsWorker, testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 
 const { cleanup, releases, withBrowserStorage } = catalogMountHarness(afterEach)
 
-function setup(root = new FakeOpfsDirectory()) {
+function setup(root = sharedOpfsRoot()) {
   const { locks } = withBrowserStorage()
   Object.defineProperty(navigator, "storage", {
     value: { getDirectory: async () => root },
@@ -175,7 +174,7 @@ test.each(["cancelled", "undeliverable"])(
 
 test("a throwing close and a failed termination keep the Web Lock until retry proves exit", async () => {
   const locks = setup(
-    new FakeOpfsDirectory({
+    sharedOpfsRoot({
       close() {
         throw new Error("close")
       },
