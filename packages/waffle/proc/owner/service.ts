@@ -1,5 +1,5 @@
 import { mainImage } from "./continuation/main-image.js"
-import { installBootEpoch } from "../../core/control/boot-clock.js"
+import { alignBootClockAsync, installBootEpoch } from "../../core/control/boot-clock.js"
 import type { ContextKey } from "../../vfs/types.js"
 import { ENOSYS } from "../../core/control/errno.js"
 import type { ContinuationPage, OwnerContinuations } from "./continuation/attempt.js"
@@ -54,7 +54,7 @@ import {
   transitionBootOnReboot,
   type BootTransitionResult,
 } from "../directory/boot-state.js"
-import { LaneKernel, type KernelLaneStep } from "./kernel-lane.js"
+import { KernelLaneLost, LaneKernel, type KernelLaneStep } from "./kernel-lane.js"
 import { OwnerDoorbell } from "./doorbell.js"
 import { OwnerControlType, OwnerPageType } from "./message-types.js"
 import type {
@@ -305,6 +305,7 @@ export class ProcessOwnerService {
           message.port,
         )
         if (this.kernelStopped) this.releaseKernel(this.kernel)
+        else this.alignClock(this.kernel)
         return
       case OwnerControlType.VFS_OWNER_LOST:
         this.kernel?.notifyOwnerLost()
@@ -1555,6 +1556,13 @@ export class ProcessOwnerService {
       this.faultOwner(error)
       return false
     }
+  }
+
+  /** First on the lane, so a guest the owner stages starts after the owner's timers agree with it. */
+  private alignClock(kernel: LaneKernel): void {
+    alignBootClockAsync(() => kernel.bootClock()).catch((error: unknown) => {
+      if (!(error instanceof KernelLaneLost)) this.faultOwner(error)
+    })
   }
 
   private faultOwner(error: unknown): void {

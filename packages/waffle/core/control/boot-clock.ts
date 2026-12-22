@@ -1,11 +1,18 @@
 import { BigIntConstructor } from "../../proc/intrinsics/core.js"
+import { ClockOffset } from "./clock-offset.js"
 
 /**
- * The runtime's one boot clock. The page captures the boot epoch once, when the runtime starts,
- * on the timeline every realm's `performance.timeOrigin` shares. Each runtime Worker installs it
- * from its start message before it serves a request or runs guest code, so guest
- * `CLOCK_MONOTONIC`, `/proc` uptime, process start times and every timer count from the same
- * zero. A realm with no runtime, such as a unit test's, counts from its own origin.
+ * The runtime's one boot clock. The page captures the boot epoch once, when the runtime starts.
+ * Each runtime Worker installs it from its start message before it serves a request or runs guest
+ * code, so guest `CLOCK_MONOTONIC`, `/proc` uptime, process start times and every timer count from
+ * the same zero. A realm with no runtime, such as a unit test's, counts from its own origin.
+ *
+ * `performance.timeOrigin` places a realm's readings on the epoch's timeline only roughly. Chromium
+ * and WebKit derive it from one wall-clock and one monotonic reading taken separately for each
+ * realm, so a thread paused between the two is off by the pause for life, and a wall clock that was
+ * set, or that ran on while the machine slept, moves every later Worker. The filesystem kernel's
+ * clock is therefore the reference: the process owner and each guest Worker compare theirs with it
+ * over shared memory once (`alignBootClock`), and every read after that is local.
  */
 
 // The host's own clock, taken before anything runs: the browser engine (engine-host.js) replaces
@@ -16,6 +23,11 @@ const NS_PER_MS = 1_000_000n
 const NS_PER_MS_NUMBER = 1e6
 /** Up to here, a millisecond reading times 1e6 is still an exact integer number of nanoseconds. */
 const MAX_EXACT_MS = Number.MAX_SAFE_INTEGER / NS_PER_MS_NUMBER
+/**
+ * A realm whose origin disagrees with the boot clock by less than this was paused between two clock
+ * reads; by more, the wall clock itself was changed since boot and the realm's origin is the newer.
+ */
+const WALL_CHANGE_NS = 100_000_000n
 const floor = Math.floor
 const round = Math.round
 
@@ -40,14 +52,32 @@ const originNs = nanoseconds(timeOrigin)
 let epochNs = originNs
 /** This realm's origin minus the epoch: what a `performance.now()` reading is offset by. */
 let offsetNs = 0n
+/** What a `performance.now()` reading is offset by for the wall clock. */
+let unixOriginNs = originNs
 let lastNs = 0n
+/** An installed epoch counts from this realm's own origin until it is compared with the kernel. */
+let compared = true
 
 /**
- * Now on the timeline every realm shares, in nanoseconds since the Unix epoch: `CLOCK_REALTIME`,
- * and the page's boot epoch when it creates a runtime.
+ * Now in nanoseconds since the Unix epoch: `CLOCK_REALTIME`, and the page's boot epoch when it
+ * creates a runtime.
  */
 export function unixNowNs(): bigint {
-  return originNs + sinceOriginNs(perfNow())
+  return unixOriginNs + sinceOriginNs(perfNow())
+}
+
+/** Offset the monotonic clock, and the wall clock with it unless the wall clock was changed. */
+function setOffset(offset: bigint): void {
+  offsetNs = offset
+  lastNs = 0n
+  const origin = epochNs + offset
+  const moved = origin - originNs
+  unixOriginNs = moved < WALL_CHANGE_NS && moved > -WALL_CHANGE_NS ? origin : originNs
+}
+
+/** This realm's reading before the monotonic guard. */
+function reading(): bigint {
+  return offsetNs + sinceOriginNs(perfNow())
 }
 
 /** Count this realm's clock from the runtime's boot epoch. A new epoch is a new boot. */
@@ -57,8 +87,44 @@ export function installBootEpoch(epoch: bigint): void {
   }
   if (epoch === epochNs) return
   epochNs = epoch
-  offsetNs = originNs - epoch
-  lastNs = 0n
+  compared = false
+  const sinceOrigin = sinceOriginNs(perfNow())
+  const offset = originNs - epoch
+  // Boot is in the past even when the wall clock was set back since: count on from zero.
+  setOffset(offset + sinceOrigin < 0n ? -sinceOrigin : offset)
+}
+
+/**
+ * Bring this Worker's clock onto the filesystem kernel's, once per boot and before it hands out a
+ * reading. `ask` returns the kernel's `sinceBootNs()` and should be a quick round trip.
+ */
+export function alignBootClock(ask: () => bigint): void {
+  if (compared) return
+  const offset = new ClockOffset()
+  while (offset.open) {
+    const before = reading()
+    const reference = ask()
+    offset.add(before, reference, reading())
+  }
+  finishAlignment(offset)
+}
+
+/** `alignBootClock` for a Worker that must not block. */
+export async function alignBootClockAsync(ask: () => Promise<bigint>): Promise<void> {
+  if (compared) return
+  const offset = new ClockOffset()
+  while (offset.open) {
+    const before = reading()
+    const reference = await ask()
+    offset.add(before, reference, reading())
+  }
+  finishAlignment(offset)
+}
+
+function finishAlignment(offset: ClockOffset): void {
+  compared = true
+  const { correction } = offset
+  if (correction !== 0n) setOffset(offsetNs + correction)
 }
 
 /** Boot, in nanoseconds since the Unix epoch. */
@@ -71,7 +137,7 @@ export function bootEpochNs(): bigint {
  * this realm's previous reading.
  */
 export function sinceBootNs(): bigint {
-  const now = offsetNs + sinceOriginNs(perfNow())
+  const now = reading()
   if (now > lastNs) lastNs = now
   return lastNs
 }

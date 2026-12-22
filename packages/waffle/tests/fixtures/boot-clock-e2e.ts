@@ -75,9 +75,9 @@ const RUN_DEADLINE_MS = 60_000
 /** How long after boot the probe guest launches. */
 const LATE_MS = 1500n
 /**
- * Readings taken in different Workers can disagree by the engine's timer coarsening, tens of
- * microseconds in a cross-origin isolated browser. A Worker counting from the wrong zero is off by
- * its own start delay, milliseconds or more.
+ * Each Worker compares its clock with the filesystem kernel's at its start, which leaves it within
+ * 100 us of the kernel (`ClockOffset`), so readings taken in two Workers disagree by at most twice
+ * that.
  */
 const CROSS_WORKER_SLACK_NS = 200_000n
 

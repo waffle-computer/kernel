@@ -36,6 +36,7 @@ import type { GraphicsGuest } from "./gpu/guest.js"
 import type { SharedControlAllocator } from "../memory/control.js"
 import {
   adoptStdio,
+  alignGuestClock,
   attachWorkerSockets,
   bindingTargets,
   captureNetworkPort,
@@ -1140,6 +1141,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       const enter = () => {
         checkFatal()
         if (!started) {
+          alignGuestClock(fs, checkFatal)
           let committed = true
           if (runtimeProcess) committed = runtimeProcess.started()
           else if (outcome) committed = markStarted(outcome)
@@ -1495,6 +1497,8 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         }
         // From its grant a thread image's failure is its process's outcome, as any image's is.
         started = req.threadEntry !== undefined
+        // It never calls `enter`, and its creator may hand it a reading at once.
+        if (started) alignGuestClock(fs, checkFatal)
         const instantiating = perfNow()
         const instanceImports = prepareGuestImports(executor, bindingsContext, bindMemory)
         if (instanceImports === undefined) return

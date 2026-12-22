@@ -342,15 +342,26 @@ clock reports a resolution of one microsecond. Poll clock subscriptions accept o
 other clocks produce events with `EINVAL`.
 
 MONOTONIC counts nanoseconds since the runtime booted, from the same zero in every process.
-The page records the boot instant on the `performance.timeOrigin` timeline that all its
-Workers share, and sends it in each runtime Worker's start message: guest images and their
-threads, the process owner and the filesystem kernel. Each Worker adds the distance from boot to
-its own time origin to `performance.now()`. A reading is never negative and never decreases
-within a Worker. A guest started four seconds after boot reads at least four seconds, as
+The page records the boot instant and sends it in each runtime Worker's start message: guest
+images and their threads, the process owner and the filesystem kernel. The kernel's clock is the
+reference. Browsers do not promise that two Workers' `performance.timeOrigin` values agree:
+Chromium and WebKit work each one out from separate wall-clock and monotonic readings, so a Worker
+paused between them stays off by the pause, and a wall clock that was set moves every later
+Worker. Before a guest Worker runs guest code, it therefore asks the kernel for the time over its
+filesystem lane, and corrects its clock when the answer falls outside its own readings before and
+after the request. One quick answer is normally enough. The process owner does the same when it
+connects to the kernel. Every later read is local to the Worker.
+
+A reading is never negative and never decreases within a Worker. A guest started four seconds after boot reads at least four seconds, as
 `/proc/uptime` does, and a reading taken after another process's pipe write is not below the
 writer's reading. wasi-libc maps `CLOCK_BOOTTIME` to MONOTONIC. An absolute MONOTONIC deadline
 in `poll_oneoff`, `clock_nanosleep`, `timer_settime` or `timerfd_settime` names the same instant
 in every process. Without a runtime, a realm counts from its own time origin.
+
+REALTIME moves with that correction, so two processes agree on it too. When a new Worker finds its
+origin 100 ms or more away from the kernel's, the wall clock was set since boot, or kept running
+while the machine slept. The Worker then keeps the browser's newer wall time for REALTIME and
+corrects MONOTONIC alone.
 
 ### CPU time
 
