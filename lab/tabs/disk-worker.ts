@@ -16,9 +16,11 @@ import { DiskNews, type FromDisk, type LineUp, Order } from "./orders.ts"
 import { type Handle, OwnedFile } from "./owned-file.ts"
 
 const STORE_OWNER = DISK_OWNER + 1
-/** A tab that just ended may hold the file a moment longer than its lock. Longer than any engine was seen to need. */
-const OPEN_LIMIT_MS = 8000
+/** After this long the page is told what it waits for. */
+const SAY_SO_MS = 1000
 const OPEN_POLL_MS = 2
+/** Another handle has the file. WebKit has a name of its own for it. */
+const TAKEN = ["NoModificationAllowedError", "InvalidStateError"]
 
 export type ToDisk = { readonly lineUp: LineUp } | { readonly mount: DiskSetup } | { readonly back: true }
 interface Openable { createSyncAccessHandle(): Promise<Handle> }
@@ -46,18 +48,25 @@ function takeLock(volume: string): Promise<void> {
   })
 }
 
-/** Always from a new look at the storage root: every older handle may be from before a clear or a restart. */
+/**
+ * Always from a new look at the storage root: every older handle may be from before a clear or a restart. A tab that just ended
+ * may hold the file longer than its lock, in Firefox for seconds on a busy machine. Nobody else can take it now, so wait.
+ */
 async function openFile(create: boolean): Promise<Handle> {
   const root = await navigator.storage.getDirectory()
   const entry = (await root.getFileHandle(line.file, { create })) as unknown as Openable
-  const end = performance.now() + OPEN_LIMIT_MS
+  let sayAt = performance.now() + SAY_SO_MS
   for (;;) {
     try {
       return await entry.createSyncAccessHandle()
     } catch (error) {
-      if (performance.now() > end) throw error
-      await new Promise((r) => setTimeout(r, OPEN_POLL_MS))
+      if (!TAKEN.includes((error as Error).name)) throw error
     }
+    if (performance.now() > sayAt) {
+      tell(DiskNews.WAITING)
+      sayAt = Infinity
+    }
+    await new Promise((r) => setTimeout(r, OPEN_POLL_MS))
   }
 }
 

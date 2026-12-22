@@ -22,6 +22,8 @@ export interface LineUp {
   readonly orders: SharedArrayBuffer
 }
 export const DiskNews = {
+  /** It has the lock, but a tab that has ended still has the file. */
+  WAITING: "waiting",
   /** It has the lock and the file. No other tab leads. */
   MINE: "mine",
   MOUNTED: "mounted",

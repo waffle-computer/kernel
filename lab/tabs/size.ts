@@ -1,0 +1,35 @@
+/**
+ * How much code several tabs need, here and on main. Every file is minified by itself, with nothing it imports, and each side
+ * is then compressed as one piece. So both sides are counted in the same way. Usage: bun size.ts [CHECKOUT_OF_MAIN]
+ */
+import { readdir } from "node:fs/promises"
+import { gzipSync } from "node:zlib"
+
+const HERE = import.meta.dir
+const main = process.argv[2] ?? `${HERE}/../..`
+const kernel = `${main}/packages/waffle`
+
+async function minified(path: string): Promise<string> {
+  const built = await Bun.build({
+    entrypoints: [path], target: "browser", format: "esm", minify: true,
+    plugins: [{ name: "alone", setup: (build) => build.onResolve({ filter: /.*/ }, ({ path: wanted, importer }) => (importer ? { path: wanted, external: true } : undefined)) }],
+  })
+  if (!built.success) throw new AggregateError(built.logs, path)
+  return built.outputs[0]!.text()
+}
+async function count(name: string, paths: readonly string[]): Promise<void> {
+  const [sources, texts] = await Promise.all([Promise.all(paths.map((path) => Bun.file(path).text())), Promise.all(paths.map(minified))])
+  const lines = sources.reduce((sum, text) => sum + text.split("\n").length - 1, 0)
+  const text = texts.join("\n")
+  console.log(JSON.stringify({ name, files: paths.length, lines, minified: text.length, gzip: gzipSync(text, { level: 9 }).length }))
+}
+const own = (names: readonly string[]): string[] => names.map((name) => `${HERE}/${name}.ts`)
+const inKernel = (names: readonly string[]): string[] => names.map((name) => `${kernel}/${name}`)
+const ownership = (await readdir(`${kernel}/vfs/ownership`)).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts")).map((name) => `vfs/ownership/${name}`)
+const isView = (name: string): boolean => /view|terminal/.test(name)
+
+await count("lab: who leads, and giving the file up", own(["tab", "record", "orders", "owned-file", "disk-worker"]))
+await count("lab: the view, commands only", own(["view"]))
+await count("main: who leads, and giving the files up", inKernel(ownership.filter((name) => !isView(name))))
+await count("main: views and shared terminals", inKernel(ownership.filter(isView)))
+await count("main: the storage root's layout, the lock and what is left of a cleared site", inKernel(process.env.TABS_MORE?.split(",") ?? []))
