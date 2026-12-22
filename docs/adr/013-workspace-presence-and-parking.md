@@ -232,7 +232,8 @@ has to close its files before a new page writes anything.
     after the comparison, but not between the root that was compared and the root that is used. A clear
     before it ends the start with `storage-lost`. The page leads for a moment then, since it leads from
     the grant of the workspace lock, and ends like any leader whose storage is gone. A clear after it
-    leaves the volume with handles from before the clear, which the storage checks find. A volume that
+    leaves the volume with handles from before the clear, which the storage checks find. An open that fails
+    compares its root once more, so a clear that broke it is reported as one. A volume that
     comes back from a park sends the same root again.
 
   This needs no message, so it holds too when the old leader found the loss before it ever said
@@ -406,6 +407,7 @@ leader first serves, publishes or hears `ready`, or when a follower first attach
   milliseconds for every open handle. Stopping the I/O Worker instead does not save that time: the
   next owner waits for the same work.
 - `meta` gains a 16-byte record after its superblocks; older volumes gain it on their first change.
+  Until a volume's first format has finished, a marker takes the place of the token's first half.
 - After the site's data is cleared, a page open then usually needs a reload to use a workspace again,
   and a page opened later waits until they have closed the workspace's files, then 5 seconds more.
 - The first start of a workspace in a browser waits 1 second, as does the first after a clear.

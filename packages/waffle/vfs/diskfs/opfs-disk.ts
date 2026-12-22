@@ -5,7 +5,12 @@ import type { StorageErrorDetail } from "../runtime-error.js"
 import { VfsErrorCode } from "../shared/error-code.js"
 import { BLOCK_SIZE } from "../types.js"
 import type { ExtentDisk, ExtentWriteBatchItem } from "./disk.js"
-import { CorruptDiskError, OPEN_INTENT_BYTES, type BlockAddress } from "./format.js"
+import {
+  CorruptDiskError,
+  OPEN_INTENT_BYTES,
+  openIntentToken,
+  type BlockAddress,
+} from "./format.js"
 import { OpfsIoErrorCode, opfsIoError } from "./opfs-io-errors.js"
 import type { OpfsIoRequest, OpfsIoResponse } from "./opfs-io-worker.js"
 import { OpfsIoKind } from "./opfs-layout.js"
@@ -41,7 +46,7 @@ export const ReattachVerdict = Object.freeze({
 export type ReattachVerdict = (typeof ReattachVerdict)[keyof typeof ReattachVerdict]
 
 function freshOpenToken(): ArrayBuffer {
-  return crypto.getRandomValues(new Uint8Array(OPEN_INTENT_BYTES)).buffer
+  return openIntentToken(crypto.getRandomValues(new Uint8Array(OPEN_INTENT_BYTES))).buffer
 }
 
 export interface OpfsExtentDiskOptions {

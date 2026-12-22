@@ -12,6 +12,7 @@ import {
   installFakeBrowserStorage,
   type FakeBrowserStorage,
 } from "./fixtures/fake-browser-storage.js"
+import { FormatWrite, metaAfter, watchMeta } from "./fixtures/first-format.js"
 import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 
 const enc = new TextEncoder()
@@ -41,6 +42,12 @@ interface Volume {
 
 /** A disk opened the way `workspaces.open()` opens one: no owner hears of a loss but its caller. */
 async function mount(): Promise<Volume> {
+  const disk = await openDisk()
+  const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, autoGc: false })
+  return { disk, driver }
+}
+
+async function openDisk(): Promise<OpfsExtentDisk> {
   const owner = runtimeOpfsIoHost.owner({ opfsIo: testOpfsWorker })
   cleanup.push(() => owner.stop(false))
   const lease = await owner.open(4)
@@ -54,8 +61,7 @@ async function mount(): Promise<Volume> {
     handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
   })
   cleanup.push(() => disk.close())
-  const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, autoGc: false })
-  return { disk, driver }
+  return disk
 }
 
 async function commitFile(driver: DiskfsDriver, file: number): Promise<void> {
@@ -65,12 +71,12 @@ async function commitFile(driver: DiskfsDriver, file: number): Promise<void> {
 }
 
 /** Remove the volume directory and create it again around another owner's `meta`. */
-async function replaceVolume(): Promise<void> {
+async function replaceVolume(meta = FOREIGN_META): Promise<void> {
   const disks = storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)
   if (!disks) throw new Error("No volume was created")
   disks.evict(dirName)
   const replaced = await disks.getDirectoryHandle(dirName, { create: true })
-  replaced.setFile(DISKFS_OPFS_META, FOREIGN_META)
+  replaced.setFile(DISKFS_OPFS_META, meta)
 }
 
 function rejection(promise: Promise<unknown>): Promise<unknown> {
@@ -89,6 +95,21 @@ test("once storage is lost, every later disk and driver call fails with the loss
   expect(await rejection(commitFile(driver, 2))).toBeInstanceOf(VfsOwnerLostError)
   expect(await rejection(disk.provisionExtent(9))).toBeInstanceOf(VfsOwnerLostError)
   expect(await rejection(disk.detach(true))).toBeInstanceOf(VfsOwnerLostError)
+})
+
+test("a volume that is being formatted is not mistaken for another one at the same point", async () => {
+  const disks = await storage.opfs.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: true })
+  const writes = watchMeta(await disks.getDirectoryHandle(dirName, { create: true }))
+  const other = await mount()
+  await other.driver.release()
+  await other.disk.close()
+  const started = new Uint8Array(metaAfter(writes, FormatWrite.SUPERBLOCK, 0))
+  disks.evict(dirName)
+
+  const disk = await openDisk()
+  await disk.provisionExtent(0)
+  await replaceVolume(started)
+  expect(await rejection(disk.provisionExtent(1))).toBeInstanceOf(VfsOwnerLostError)
 })
 
 test("a volume reattached after a park checks the meta it opened again", async () => {
