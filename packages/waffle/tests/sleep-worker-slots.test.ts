@@ -126,21 +126,44 @@ test(
   TEST_MS,
 )
 
+/** Wakes a program that finds no slot for its Worker, because the spare that has one never leaves. */
+async function wakeWithoutSlot(
+  shell: RestoreShell,
+  slots: RuntimeQuotaHarness,
+): Promise<TrackedRealWorker> {
+  slots.holdTerminated = (entry) => entry.isMainSpare()
+  await shell.asleep()
+  shell.advance(SPARE_EXPIRED_MS)
+  const spare = slots.spares().at(-1)!
+  expect(spare).toMatchObject({ terminated: true, exited: false })
+  // One slot is left, and the program's relay takes it.
+  slots.slotCap = slots.liveCountedSlots + 1
+  shell.send(Ask.FILE)
+  await eventually(() => slots.quotaErrors.includes(PREVIEW1), true)
+  return spare
+}
+
 test(
-  "a kill ends a wake that waits for a Worker that never leaves",
+  "a wake takes the first free slot while an idle Worker never leaves",
   () =>
     withSlots(
       async (shell, slots) => {
-        slots.holdTerminated = (entry) => entry.isMainSpare()
-        await shell.asleep()
-        shell.advance(SPARE_EXPIRED_MS)
-        const spare = slots.spares().at(-1)!
-        expect(spare).toMatchObject({ terminated: true, exited: false })
-        // One slot is left, and the program's relay takes it.
-        slots.slotCap = slots.liveCountedSlots + 1
-        shell.send(Ask.FILE)
-        await eventually(() => slots.quotaErrors.length, 1)
-        expect(slots.quotaErrors).toEqual([PREVIEW1])
+        const spare = await wakeWithoutSlot(shell, slots)
+        slots.slotCap++
+        expect(await shell.reply(Ask.FILE)).toBe(1)
+        expect(spare.exited).toBe(false)
+      },
+      { preload: true },
+    ),
+  TEST_MS,
+)
+
+test(
+  "a kill ends a wake that finds no slot because an idle Worker never leaves",
+  () =>
+    withSlots(
+      async (shell, slots) => {
+        const spare = await wakeWithoutSlot(shell, slots)
         void shell.command.kill()
         expect((await shell.command.result).exit).toMatchObject({
           kind: ProcessExitKind.SIGNALED,

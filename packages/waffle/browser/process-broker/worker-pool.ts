@@ -190,6 +190,13 @@ export class ReadyWorkerPool {
     }
   }
 
+  /** Acquires a Worker now, or throws the browser's refusal for a caller that tries again later. */
+  acquireNow<T>(source: WorkerSource, options: AcquireWorkerOptions<T>): void {
+    if (!options.isAlive() || this.disposed) return
+    const prepared = options.tryMainSpare ? this.takePrepared(source) : undefined
+    this.claimSynchronously(prepared ?? createModuleWorker(source), options)
+  }
+
   /**
    * Acquires a Worker synchronously when possible, or awaits native slot release on
    * `QuotaExceededError`, synchronously revalidating `isAlive()` before each retry and

@@ -17,7 +17,7 @@ import { isMainSpareEligible, type MainImage, type MainImageLauncher } from "./m
 import { revokeMainAttachments } from "./main-revocation.js"
 import { abandonSharedGuest, bindSharedGuest, type SharedMemoryHost } from "./shared-memory.js"
 import { ThreadWorkerState } from "./worker-record.js"
-import type { ReadyWorkerPool } from "../worker-pool.js"
+import type { AcquireWorkerOptions, ReadyWorkerPool } from "../worker-pool.js"
 import type { WorkerAdmissions } from "../worker-plan.js"
 import type { RestoreLaunch, RestoringWorker } from "../continuation/launch.js"
 
@@ -89,24 +89,41 @@ export function findRestoreParent(
   return parent
 }
 
-export function constructRestoreImage(
-  deps: Pick<RestoreImageHost, "main" | "workers" | "host">,
+type ConstructHost = Pick<RestoreImageHost, "main" | "workers" | "host">
+
+function restoreWorker(
+  { main: launcher, workers, host }: ConstructHost,
+  main: MainImage,
+  options: WorkerLaunchOptions,
+  isAlive?: () => boolean,
+): AcquireWorkerOptions<void> {
+  return {
+    tryMainSpare: isMainSpareEligible(options, main.sharedGuest, undefined, workers.speculatesMain),
+    isAlive: () => !host.suspended() && (isAlive?.() ?? true),
+    claim: (worker) => launcher.construct(main, options, undefined, worker),
+  }
+}
+
+function constructRestoreImage(
+  deps: ConstructHost,
   main: MainImage,
   options: WorkerLaunchOptions,
   isAlive?: () => boolean,
 ): void | Promise<void> {
-  const tryMainSpare = isMainSpareEligible(
-    options,
-    main.sharedGuest,
-    undefined,
-    deps.workers.speculatesMain,
+  const acquired = deps.workers.acquireFor(
+    options.worker,
+    restoreWorker(deps, main, options, isAlive),
   )
-  const acquired = deps.workers.acquireFor(options.worker, {
-    tryMainSpare,
-    isAlive: () => !deps.host.suspended() && (isAlive?.() ?? true),
-    claim: (worker) => deps.main.construct(main, options, undefined, worker),
-  })
   if (acquired && "then" in acquired) return acquired.then(() => {})
+}
+
+/** A wake tries again after a refusal, so it does not wait for a Worker that may never leave. */
+export function constructWakeImage(
+  deps: ConstructHost,
+  main: MainImage,
+  options: WorkerLaunchOptions,
+): void {
+  deps.workers.acquireNow(options.worker, restoreWorker(deps, main, options))
 }
 
 async function abortRestoreImage(deps: RestoreImageHost, main: MainImage): Promise<void> {

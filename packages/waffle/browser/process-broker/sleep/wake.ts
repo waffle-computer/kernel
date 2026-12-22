@@ -2,7 +2,6 @@ import { continuationImageOf } from "../../../interrupt/companion-store.js"
 import { RollbackError } from "../../rollback-error.js"
 import { ProcessErrno } from "../../../proc/types.js"
 import type { WakeIdentity } from "../../../core/control/sleep.js"
-import { untilAborted } from "../../../core/control/until-aborted.js"
 import { OwnerControlType, type OwnerPageType } from "../../../proc/owner/message-types.js"
 import type { SleepControlMessage, SleepPageMessage } from "../../../proc/owner/service-messages.js"
 import { askIdleRoom, noRoom } from "../threads/memory-room.js"
@@ -22,7 +21,7 @@ import { handleControlAllocation } from "../threads/child-messages.js"
 import type { MainImage, MainImageLauncher } from "../threads/main-launch.js"
 import type { MainStopHost } from "../threads/main-stop.js"
 import type { ThreadParkHold, ThreadParkManager } from "../threads/park.js"
-import { constructRestoreImage } from "../threads/restore-image.js"
+import { constructWakeImage } from "../threads/restore-image.js"
 import type { WorkerImage } from "../worker-image.js"
 import type { WorkerAdmission, WorkerAdmissions } from "../worker-plan.js"
 import type { ReadyWorkerPool } from "../worker-pool.js"
@@ -221,10 +220,7 @@ export class HiddenWake {
       signal.throwIfAborted()
       const { main, admission, posted } = await this.prepare(dormant, hold)
       signal.throwIfAborted()
-      const constructing = constructRestoreImage(this.deps, main, options, () => !signal.aborted)
-      // The Worker whose slot this needs may never leave. Nothing starts once the wake is cancelled.
-      if (constructing) await untilAborted(constructing, signal)
-      signal.throwIfAborted()
+      constructWakeImage(this.deps, main, options)
       this.deps.main.publish(main, options, admission, posted, this.events, undefined, restore)
     } finally {
       hold.release()

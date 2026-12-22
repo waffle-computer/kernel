@@ -370,6 +370,29 @@ test("an admission whose process ends stops waiting for an idle Worker that neve
   gate.dispose()
 })
 
+test("a wake asks idle Workers to leave, and waits only for room", async () => {
+  const reservations = new SharedMemoryLedger(platform).openRuntime(platform)
+  const fill = () =>
+    reservations.reserveBuffers([
+      { kind: "fixed-buffer", length: bytes(reservations.snapshot().availableBytes!) },
+    ])
+  const idle = fill()
+  const asked: boolean[] = []
+  const gate = new MainImageAdmissionGate(reservations, {
+    idleRoom(_error, wake) {
+      asked.push(wake)
+      return undefined
+    },
+  })
+  const wake = () => gate.admitBeforeAttach(transport(), plan, { ...request, wake: true })
+  await expect(wake()).rejects.toBeInstanceOf(SharedMemoryAdmissionError)
+  expect(asked).toEqual([true])
+  expect(gate.active).toBe(false)
+  idle.release()
+  ;(await wake()).release()
+  gate.dispose()
+})
+
 test("disposal clears pressure tokens and rejects a waiter blocked on a teardown fence", async () => {
   const { gate, admit, pending, fill } = fixture()
   fill()

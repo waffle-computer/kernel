@@ -544,7 +544,7 @@ test("a request for a Worker slot stops the main spare, then the thread spare, a
     expect(terminated()).toEqual([true, true])
   } finally {
     for (const worker of created) worker.completePhysicalExit()
-    leaveThreads()
+    void leaveThreads()
     pool.dispose()
     restore()
   }
