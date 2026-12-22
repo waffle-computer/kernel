@@ -452,8 +452,9 @@ that runtime and joins again, following whoever replaced it.
 
 When the site's data is cleared while pages are open, presence ends with an `OWNER_LOST` error that
 asks for a reload on every page that finds its storage gone or knows that it was open before the
-clear. That includes a page whose runtime was still waiting for the storage or opening it, if the
-clear also gave the site a new OPFS root, as in Chromium and, if the site had files, in WebKit. The
+clear. That includes a page whose runtime was still waiting for the storage, if the clear also gave
+the site a new OPFS root, as in Chromium and, if the site had files, in WebKit. In Chromium it
+includes one that was just opening the storage too. The
 same holds for a runtime without presence: a disk it mounts after such a clear fails with
 `OWNER_LOST`. Calling `joinWorkspace` again in such a page ends the same way. Show a reload button
 when `presence.state.error` has that code. An old page that never ran the workspace may not know. It

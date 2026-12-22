@@ -1,5 +1,5 @@
 import type { RootAdmission } from "./opfs-layout.js"
-import { isSameOpfsRoot, requireOpfsRoot } from "./storage-availability.js"
+import { isAnotherOpfsRoot, requireOpfsRoot } from "./storage-availability.js"
 import { VfsOwnerLostError } from "../shared/owner-lost.js"
 
 /**
@@ -41,10 +41,10 @@ export class LockRoot {
   }
 }
 
-/** Refuses every root but `noted` with `VfsOwnerLostError`, before anything is looked up in it. */
+/** Refuses a root known not to be `noted` with `VfsOwnerLostError`, before a lookup in it. */
 export function admitOnly(noted: FileSystemDirectoryHandle): RootAdmission {
   return async (root) => {
-    if (await isSameOpfsRoot(noted, root)) return
+    if (!(await isAnotherOpfsRoot(noted, root))) return
     throw new VfsOwnerLostError("The site's data was cleared before the workspace could open")
   }
 }

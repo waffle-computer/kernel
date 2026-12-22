@@ -366,6 +366,21 @@ test("a page whose site was cleared while it was parked never waits for the new 
   expect(storage.openedSyncHandles).toEqual([])
 })
 
+test("a parked page comes back after its root handle turned invalid with nothing cleared", async () => {
+  const storage = withBrowserStorage()
+  const { fs, page, losses } = open(storage, "park-restarted")
+  await fs.ready()
+  await fs.writeFile("/kept.txt", "kept")
+  page.emit(PageSignal.Hidden)
+  await parked(fs)
+  storage.opfs.restartProcess()
+
+  page.emit(PageSignal.Visible)
+  expect(await unparked(fs)).toMatchObject({ status: "ready", parked: false })
+  expect(await text(fs, "/kept.txt")).toBe("kept")
+  expect(losses).toEqual([])
+})
+
 test("a removed workspace directory is storage-lost and nothing is created again", async () => {
   const storage = withBrowserStorage()
   const { fs, page, losses } = open(storage, "park-storage-lost")

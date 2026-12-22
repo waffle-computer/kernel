@@ -236,14 +236,23 @@ has to close its files before a new page writes anything.
     compares its root once more, so a clear that broke it is reported as one. A volume that
     comes back from a park sends the same root again.
 
+  Only a comparison that answers `false` proves another root. WebKit 27.2 answers `InvalidStateError`
+  for every handle from before its network process restarted, although nothing was cleared, and for
+  one sent to another Worker before a clear. Then the open goes on. WebKit keeps the site's Web Locks
+  through both, so the workspace lock still keeps newer pages out, and every handle the volume uses
+  comes from the present root. Chromium, whose locks a clear can split, gives this error only in a Worker
+  that is being destroyed. After a clear it answers `false`, and a comparison that fails in any other
+  way fails the open.
+
   This needs no message, so it holds too when the old leader found the loss before it ever said
   `intact`, closed without a word, or runs another version. Two results are weaker or stricter than
   the rule needs. If the lookup before the first lock failed, or the kernel started without a disk, a
   clear between that lock and the first answer goes unnoticed. The new files are then opened under the
   old locks. `meta` still has one writer, so nobody writes beside another owner, but a new page can wait
   for `meta` until its start fails. And WebKit keeps the locks when the site's data is cleared, but gives
-  the site another root if it had any files. The kernel cannot tell that from a split, so there too such
-  a start ends with a request to reload, although it could have led. Firefox and a Chromium clear of the
+  the site another root if it had any files. The kernel's own handle then answers `false`, as after a split, so
+  there too a start that waited for the lock ends with a request to reload, although it could have led.
+  One that was already checked under the lock goes on, on the new storage. Firefox and a Chromium clear of the
   files alone keep both, and the start goes on.
 
 - A parked leader holds no handles, so a new page leads after the quiet second, and the old page's

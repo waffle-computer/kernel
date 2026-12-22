@@ -86,16 +86,19 @@ export async function isCurrentOpfsRoot(root: FileSystemDirectoryHandle): Promis
 }
 
 /**
- * Whether `noted`, which may come from another Worker's message, and this Worker's `root` are one,
- * neither cleared nor replaced between them. After a clear, WebKit 27.2 calls such a clone invalid,
- * where Chromium compares it. Other failures throw as above.
+ * Whether this Worker's `root` is another one than `noted`, which may come from another Worker's
+ * message. A handle that cannot be compared any more proves nothing: WebKit 27.2 answers
+ * `InvalidStateError` for every handle from before its network process restarted, though the files
+ * are all there, and for a clone from before a clear. It keeps the site's Web Locks through both, so
+ * a lock from before still keeps newer pages out. Chromium, whose locks a clear splits, gives a
+ * running Worker no such error. Other failures throw as above.
  */
-export async function isSameOpfsRoot(
+export async function isAnotherOpfsRoot(
   noted: FileSystemDirectoryHandle,
   root: FileSystemDirectoryHandle,
 ): Promise<boolean> {
   try {
-    return await comparedRoots(noted, Promise.resolve(root))
+    return !(await comparedRoots(noted, Promise.resolve(root)))
   } catch (error) {
     if (domErrorName((error as OpfsRootCheckError).cause) === "InvalidStateError") return false
     throw error

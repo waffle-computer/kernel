@@ -60,7 +60,10 @@ export function receivedHandle(clone: unknown): FakeOpfsDirectory {
   return handle.received()
 }
 
-/** What WebKit raises for the first call through a clone of a handle from before a clear. */
+/**
+ * What WebKit raises for a call through a handle from before its network process restarted, and for
+ * a comparison through a clone of a handle from before a clear.
+ */
 function invalidHandleError(): DOMException {
   return new DOMException("Handle is invalid", "InvalidStateError")
 }
@@ -103,6 +106,8 @@ export class FakeOpfsDirectory {
   private reopened = false
   /** On the root: the last clear severed every handle from before it. */
   private severs = false
+  /** On the root: how often the browser's storage process restarted; on a root handle, until then. */
+  private restarts = 0
   /** Whether this handle came in a message. */
   private isClone = false
   /** On the root: a clear has started and cannot end. */
@@ -150,6 +155,15 @@ export class FakeOpfsDirectory {
   }
 
   /**
+   * Restart the process behind the storage as WebKit 27.2 can: nothing is cleared, but every call
+   * through a root handle from before fails with `InvalidStateError`. Handles below the root, and
+   * open sync handles, keep working here, which WebKit's do not.
+   */
+  restartProcess(): void {
+    this.restarts++
+  }
+
+  /**
    * Start to clear site data as Firefox 159 does while a file is being opened: the browser closes
    * the sync handles, the files are still there, and no file open under way or started since returns.
    */
@@ -162,6 +176,11 @@ export class FakeOpfsDirectory {
     return this.root.severs && bucket !== this.root.bucket
   }
 
+  /** Whether this is a root handle from before the storage process restarted. */
+  private get outlived(): boolean {
+    return this.prefix === "" && this.restarts !== this.root.restarts
+  }
+
   /** Whether the origin is broken: a stale handle created, opened or removed after a clear. */
   get originBroken(): boolean {
     return this.root.broken
@@ -171,6 +190,7 @@ export class FakeOpfsDirectory {
   handle(client?: OpfsClient): FakeOpfsDirectory {
     const handle = this.root.view(client)
     handle.bucket = this.root.bucket
+    handle.restarts = this.root.restarts
     handle.cloneId = roots.push(new WeakRef(handle)) - 1
     return handle
   }
@@ -190,6 +210,7 @@ export class FakeOpfsDirectory {
 
   /** A call through this handle on `name`; `writes` when it creates, opens or removes. */
   private reach(name: string, writes: boolean): void {
+    if (this.outlived) throw invalidHandleError()
     if (this !== this.root && this.severed(this.bucket)) throw severedError()
     if (this !== this.root && this.bucket !== this.root.bucket) {
       if (writes) this.root.broken = true
@@ -229,7 +250,7 @@ export class FakeOpfsDirectory {
   }
 
   async isSameEntry(other: unknown): Promise<boolean> {
-    if (this.isClone && this.severed(this.bucket)) throw invalidHandleError()
+    if (this.outlived || (this.isClone && this.severed(this.bucket))) throw invalidHandleError()
     return (
       other instanceof FakeOpfsDirectory && this.bucket === other.bucket && isSameEntry(this, other)
     )
@@ -261,6 +282,11 @@ export class FakeOpfsDirectory {
   private refusal(name: string, path: string): DOMException {
     this.hooks.onHeld?.(path)
     return lockedError(name)
+  }
+
+  /** Every name here, read past what a clear or a broken origin does to a page's listing. */
+  names(): string[] {
+    return Array.from(this.directories.keys()).concat(Array.from(this.files.keys()))
   }
 
   hasDirectory(name: string): boolean {

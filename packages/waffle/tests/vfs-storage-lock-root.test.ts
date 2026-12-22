@@ -73,7 +73,8 @@ const reasons = (losses: readonly OwnerLoss[]) => losses.map(({ reason }) => rea
 /** Nothing was opened, looked up for writing or created in the storage made since the clear. */
 function expectUntouched(storage: FakeBrowserStorage): void {
   expect(storage.openedSyncHandles).toEqual([])
-  expect(storage.opfs.hasDirectory(DISKFS_OPFS_ROOT)).toBe(false)
+  // New storage gets a name of its own, so the old one's is not enough to look for.
+  expect(storage.opfs.names()).toEqual([])
   expect(storage.opfs.originBroken).toBe(false)
 }
 
@@ -114,17 +115,40 @@ test("a lock from before a clear that split the site opens no file", async () =>
   await lockReleased(storage, LOCK)
 })
 
-test.each([
-  ["Chromium", ({ opfs }: FakeBrowserStorage) => opfs.clearBucket()],
-  ["WebKit", ({ opfs }: FakeBrowserStorage) => opfs.clearAndSever()],
-])("a clear in %s between the check under the lock and `OPEN` opens no file", async (_, clear) => {
+test("a clear that split the site between the check under the lock and `OPEN` opens no file", async () => {
   // The page hears of the lock before it hands the kernel an I/O Worker, so `OPEN` comes later.
-  const { storage, losses, failure } = await openedAcross(RuntimeStartupStage.LockAcquired, clear)
+  const { storage, losses, failure } = await openedAcross(
+    RuntimeStartupStage.LockAcquired,
+    ({ opfs }) => opfs.clearBucket(),
+  )
   expect(failure).toBeInstanceOf(VfsOwnerLostError)
   expect(reasons(losses)).toEqual([OwnerLossReason.StorageLost])
   expectUntouched(storage)
   await lockReleased(storage, LOCK)
 })
+
+test("a clear in WebKit, which keeps the locks, before `OPEN` starts on the new storage", async () => {
+  const { storage, losses, failure } = await openedAcross(
+    RuntimeStartupStage.LockAcquired,
+    ({ opfs }) => opfs.clearAndSever(),
+  )
+  expect(failure).toBeUndefined()
+  expect(losses).toEqual([])
+  expect(storage.locks.held(LOCK)).toBe(true)
+  expect(storage.opfs.originBroken).toBe(false)
+})
+
+test.each([RuntimeStartupStage.LockWaiting, RuntimeStartupStage.LockAcquired])(
+  "a start at %s goes on when its root handle turns invalid with nothing cleared",
+  async (when) => {
+    const { storage, losses, failure } = await openedAcross(when, ({ opfs }) =>
+      opfs.restartProcess(),
+    )
+    expect(failure).toBeUndefined()
+    expect(losses).toEqual([])
+    expect(storage.locks.held(LOCK)).toBe(true)
+  },
+)
 
 /** Call `at` before every call a start makes on the site's storage, and after each opened file. */
 function onEveryStorageCall(storage: FakeBrowserStorage, at: (call: string) => void): void {
@@ -155,30 +179,37 @@ async function startClearedAt(step: number, clear: (storage: FakeBrowserStorage)
     .then(() => fs.writeFile("/kept.txt", "kept"))
     .then(() => fs.sync())
     .then(ignore, (error: unknown) => error)
-  const wroteNewStorage = storage.opfs.hasDirectory(DISKFS_OPFS_ROOT)
+  const wroteNewStorage = storage.opfs.names().length > 0
   await fs.dispose().catch(ignore)
   return { clearedAt, failure, losses: reasons(losses), wroteNewStorage }
 }
 
-test.each([
-  ["Chromium", ({ opfs }: FakeBrowserStorage) => opfs.clearBucket()],
-  ["WebKit", ({ opfs }: FakeBrowserStorage) => opfs.clearAndSever()],
-])(
-  "a clear in %s at any storage call of a start never reaches the new storage",
-  async (_, clear) => {
+/** The storage calls at which a start still goes on after a clear, besides its first. */
+const GOES_ON: readonly [string, (storage: FakeBrowserStorage) => void, readonly string[]][] = [
+  ["Chromium", ({ opfs }) => opfs.clearBucket(), []],
+  // The I/O Worker's first two, before it compares its root with the clone `OPEN` carries.
+  ["WebKit", ({ opfs }) => opfs.clearAndSever(), ["root", "list "]],
+]
+
+test.each(GOES_ON)(
+  "a clear in %s at any storage call of a start reaches the new storage only if it goes on there",
+  async (_, clear, goesOn) => {
     // Before the first lookup the start knows no older storage, so it runs on the new one.
     expect(await startClearedAt(0, clear)).toMatchObject({ clearedAt: "root", failure: undefined })
     const seen: string[] = []
+    const wentOn: string[] = []
     for (let step = 1; ; step++) {
       const { clearedAt, failure, losses, wroteNewStorage } = await startClearedAt(step, clear)
       if (!clearedAt) break
       seen.push(clearedAt)
-      expect({ clearedAt, wroteNewStorage }).toEqual({ clearedAt, wroteNewStorage: false })
-      expect({ clearedAt, failed: failure instanceof Error }).toEqual({ clearedAt, failed: true })
+      const failed = failure instanceof Error
+      expect({ clearedAt, wroteNewStorage }).toEqual({ clearedAt, wroteNewStorage: !failed })
+      if (!failed) wentOn.push(clearedAt)
       // WebKit fails a catalog read through an old handle, before the start holds any lock.
-      if (clearedAt === `directory ${WORKSPACE_CATALOG_DIR}`) continue
+      if (!failed || clearedAt === `directory ${WORKSPACE_CATALOG_DIR}`) continue
       expect({ clearedAt, losses }).toEqual({ clearedAt, losses: [OwnerLossReason.StorageLost] })
     }
+    expect(wentOn).toEqual(goesOn)
     expect(seen).toContain(`opened ${DISKFS_OPFS_ROOT}/${WORKSPACE}/meta`)
   },
 )
@@ -301,6 +332,18 @@ test("a kernel that started without a disk opens none after a clear", async () =
     expect(storage.locks.held(workspaceLockName(attempt))).toBe(false)
   }
   expectUntouched(storage)
+})
+
+test("every later mount works after the kernel's root handle turned invalid", async () => {
+  const storage = withBrowserStorage()
+  const { fs, losses } = openFilesystem(diskless(), "memory")
+  await fs.ready()
+  storage.opfs.restartProcess()
+  for (const name of ["first", "second"]) {
+    await fs.mounts.mount({ ...diskMount(name), at: `/${name}` })
+    await fs.writeFile(`/${name}/kept.txt`, name)
+  }
+  expect(losses).toEqual([])
 })
 
 test("a mount works again once a lookup of the storage that failed works again", async () => {

@@ -246,12 +246,11 @@ async function clearUnderLock(site: Site, old: Page, what: string): Promise<Afte
 }
 
 /**
- * `old` had a start under way when the site was cleared. A kernel that finds another OPFS root asks
- * for a reload, since its locks may be from before the clear, even in an engine that kept them. Else
- * it leads on the new files, and a new tab must see its locks and follow.
+ * `old` had a start under way when the site was cleared. A `refused` one asks for a reload. Any
+ * other leads on the new files, and a new tab must see its locks and follow.
  */
-async function assertStartAfterClear(site: Site, old: Page, seen: Aftermath): Promise<void> {
-  if (seen.rootReplaced) {
+async function assertStartAfterClear(site: Site, old: Page, refused: boolean): Promise<void> {
+  if (refused) {
     const leader = await openLeader(site)
     await assertOutdated(old, 1, "The old tab")
     await assertUsable(site, leader, "beside an old start")
@@ -282,7 +281,8 @@ async function queuedThroughClear(site: Site): Promise<void> {
   await waitFor(queued, () => waitsForStorage(queued), Boolean, "the old tab waits for the storage")
   const seen = await clearUnderLock(site, queued, "A start that waits for the lock")
   await closeWithinLimit(holder)
-  await assertStartAfterClear(site, queued, seen)
+  // The kernel compares a handle of its own, which tells in WebKit too, though the locks are kept.
+  await assertStartAfterClear(site, queued, seen.rootReplaced)
 }
 
 /** The data is cleared once an old tab has the workspace lock, before its I/O Worker opens a file. */
@@ -305,7 +305,8 @@ async function clearedBeforeOpen(site: Site): Promise<void> {
   await old.evaluate(() =>
     (globalThis as unknown as PageHandle).__waffleWorkspacePresence.letFilesOpen(),
   )
-  await assertStartAfterClear(site, old, seen)
+  // WebKit cannot compare the I/O Worker's clone any more, and there the lock still counts.
+  await assertStartAfterClear(site, old, seen.locksSplit)
 }
 
 /** `page` holds the workspace lock until it closes, as a runtime without presence does. */
