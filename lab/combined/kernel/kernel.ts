@@ -360,7 +360,8 @@ export class Kernel {
     const slot = Math.floor((at - PROC_BASE) / P.WORDS)
     const worker = Atomics.load(words, PROC_BASE + slot * P.WORDS + P.Worker)
     if (worker === this.worker) return this.onWake?.(slot)
-    if (worker === NONE) return
+    // Nobody needs a process that the page has ended. Until its row is used again, that has the page's number.
+    if (worker === NONE || worker >= MAX_WORKERS) return
     Atomics.or(words, WORKER_BASE + worker * W.WORDS + W.Woken + (slot >>> 5), 1 << (slot % LOW_BITS))
     this.wakeWorker(worker)
   }
