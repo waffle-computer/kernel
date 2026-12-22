@@ -85,6 +85,8 @@ export class WorkerHost implements Host {
   private readonly markCount: Int32Array | undefined
   /** A finished fork child's instance, kept for the next fork of the same program. */
   private spare: Image | undefined
+  /** The process whose child ran on `spare`. */
+  private spareParent = NONE
   /** Memories of programs that are over, for the next ones. Only for modules that take a memory. */
   private readonly memories: WebAssembly.Memory[] = []
   private checkpoints = 0
@@ -274,8 +276,10 @@ export class WorkerHost implements Host {
     const next = this.next
     this.next = undefined
     const shell = this.captured.pop()
-    if (shell && this.options.reuse && image.linked) this.spare = image
-    else this.keepMemory(image)
+    if (shell && this.options.reuse && image.linked) {
+      this.spare = image
+      this.spareParent = this.kernel.proc(shell.slot, P.Pid)
+    } else this.keepMemory(image)
     if (!next) return shell
     this.counts.execs++
     if (shell && this.startsHere) {
@@ -349,13 +353,17 @@ export class WorkerHost implements Host {
     return child
   }
 
-  /** The whole live part is overwritten, and rewinding restores the globals, so reuse is safe. */
+  /**
+   * The whole live part is overwritten and rewinding restores the globals. What stays is the unused
+   * stack below. It may hold bytes of the last child, which only another shell must not see.
+   */
   private childInstance(shell: Image, slot: number): Image {
     const { spare } = this
     const size = shell.exports.memory.buffer.byteLength
     this.spare = undefined
     if (spare && spare.module === shell.module && spare.exports.memory.buffer.byteLength <= size) {
       const image = new Image(slot, shell.module, spare.exports)
+      if (this.spareParent !== this.kernel.proc(shell.slot, P.Pid)) image.bytes.fill(0)
       image.linked = spare.linked
       image.growTo(size)
       return image
