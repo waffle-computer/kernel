@@ -10,7 +10,9 @@ export type StallTask = (typeof StallTask)[keyof typeof StallTask]
 export interface StallOrder { memory: SharedArrayBuffer; at: Layout; owner: number; task: StallTask }
 
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
-const WORK_MS = 5000
+/** What is deleted keeps its row and its name until a commit has gone through. Twice this many fit in the tables. */
+const ROUNDS = 300
+const ROUND_MS = 10
 /** Together more than the page cache, so that the first of them is only on disk in the end. */
 const FILES = 12
 const FILE_PAGES = 100
@@ -32,20 +34,19 @@ function isWhole(store: SharedStore, path: string, pages: number, value: number)
 /** What a program that needs nothing from the disk can do meanwhile, and the longest that one round of it took. */
 function work(store: SharedStore): object {
   const stat = newStat()
-  const end = performance.now() + WORK_MS
-  let rounds = 0
+  const pause = new Int32Array(new SharedArrayBuffer(4))
   let longestMs = 0
-  for (let t = performance.now(); t < end; rounds++) {
+  for (let i = 0; i < ROUNDS; i++) {
+    Atomics.wait(pause, 0, 0, ROUND_MS)
+    const started = performance.now()
     put(store, "/work", 1, 5)
     must(store.stat(ROOT_INO, "/work", true, stat), "stat")
     must(store.rename(ROOT_INO, "/work", ROOT_INO, "/worked"), "rename")
     if (!isWhole(store, "/worked", 1, 5)) throw new Error("wrong bytes")
     must(store.unlink(ROOT_INO, "/worked"), "unlink")
-    const now = performance.now()
-    longestMs = Math.max(longestMs, now - t)
-    t = now
+    longestMs = Math.max(longestMs, performance.now() - started)
   }
-  return { rounds, longestMs }
+  return { rounds: ROUNDS, longestMs }
 }
 
 const TASKS: Record<StallTask, (store: SharedStore) => object> = {

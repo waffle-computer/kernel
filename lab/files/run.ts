@@ -29,6 +29,8 @@ const { values } = parseArgs({
   },
 })
 const page = values.page!
+/** Firefox flushes in a process that may not look at other files, and so would not see `SYNC_HOLD`. */
+const OPEN_FIREFOX = { MOZ_DISABLE_CONTENT_SANDBOX: "1" }
 const quotaMiB = values["quota-mib"] ? Number(values["quota-mib"]) : undefined
 const stop = Promise.withResolvers<never>()
 stop.promise.catch(() => undefined)
@@ -48,7 +50,7 @@ for (const engine of values.engines.split(",") as Engine[]) {
   let record: Record<string, unknown>
   let context: BrowserContext | undefined
   let server: Bun.Server<undefined> | undefined
-  const start = (): Promise<BrowserContext> => launch(engine, profile, values.preload ? { LD_PRELOAD: values.preload, SYNC_LOG: `${profile}/sync.log`, SYNC_HOLD: hold } : {}, quotaMiB)
+  const start = (): Promise<BrowserContext> => launch(engine, profile, values.preload ? { LD_PRELOAD: values.preload, SYNC_LOG: `${profile}/sync.log`, SYNC_HOLD: hold, ...OPEN_FIREFOX } : {}, quotaMiB)
   try {
     context = await start()
     server = await serveUnused(page, context)

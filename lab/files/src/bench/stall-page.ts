@@ -1,4 +1,4 @@
-import { layoutOf } from "../shared/layout.ts"
+import { Head, LoadField, layoutOf } from "../shared/layout.ts"
 import type { DiskOrder } from "./lab-disk-worker.ts"
 import { type StallOrder, StallTask } from "./stall-worker.ts"
 
@@ -15,9 +15,9 @@ interface Done { at: number; errno?: number; isWhole?: boolean }
 
 const now = (): number => performance.timeOrigin + performance.now()
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
-const hear = <T>(worker: Worker, key: string, message: unknown): Promise<T> =>
+const hear = <T>(worker: Worker, key: string, message: unknown, state: () => string): Promise<T> =>
   new Promise((resolve, reject) => {
-    setTimeout(() => reject(new Error(`no "${key}" after ${LIMIT_MS} ms`)), LIMIT_MS)
+    setTimeout(() => reject(new Error(`no "${key}" after ${LIMIT_MS} ms, ${state()}`)), LIMIT_MS)
     worker.addEventListener("error", (e) => reject(new Error(e.message)))
     worker.addEventListener("message", (e: MessageEvent<Record<string, unknown>>) => {
       if (e.data.error) reject(new Error(String(e.data.error)))
@@ -26,17 +26,25 @@ const hear = <T>(worker: Worker, key: string, message: unknown): Promise<T> =>
     worker.postMessage(message)
   })
 
+/** Who waits for whom, for the error of a run that hangs. */
+function describe(memory: SharedArrayBuffer): string {
+  const w = new Int32Array(memory)
+  const heads = [Head.LOCK, Head.DISK_IDLE, Head.DISK_WAKE, Head.SYNC_WANT, Head.SYNC_DONE, Head.SYNC_ERRNO, Head.COMMITTING, Head.COMMITS, Head.DIRTY_PAGE_COUNT, Head.PAGES_LEFT, Head.FULL, Head.FAILED, Head.FILE_STATE]
+  const loads = [2, 3, 4, 5, 6].map((owner) => Array.from(w.subarray(Head.LOADS + owner * LoadField.WORDS, Head.LOADS + owner * LoadField.WORDS + 5)).join(" "))
+  return `${heads.map((head) => `${Head[head]} ${w[head]}`).join(", ")}, loads ${loads.join(" | ")}`
+}
+
 interface Session { run(owner: number, task: StallTask): Promise<Done>; kill(owner: number): void; stop(): void }
 async function open(): Promise<Session> {
   const memory = new SharedArrayBuffer(AT.bytes)
   const disk = new Worker("/lab-disk-worker.js", { type: "module" })
-  await hear(disk, "ready", { memory, at: AT, name: NAME } satisfies DiskOrder)
+  await hear(disk, "ready", { memory, at: AT, name: NAME } satisfies DiskOrder, () => describe(memory))
   const programs = new Map<number, Worker>()
   return {
     run(owner, task) {
       const program = programs.get(owner) ?? new Worker("/stall-worker.js", { type: "module" })
       programs.set(owner, program)
-      return hear<Done>(program, "done", { memory, at: AT, owner, task } satisfies StallOrder)
+      return hear<Done>(program, "done", { memory, at: AT, owner, task } satisfies StallOrder, () => `${owner} ${task}: ${describe(memory)}`)
     },
     kill: (owner) => programs.get(owner)!.terminate(),
     stop() {
