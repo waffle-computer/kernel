@@ -559,6 +559,17 @@ export abstract class Host implements Lifecycle {
     if (image) makeForkable(image)
     return image
   }
+  /** An instance on a memory that already has what the process needs. */
+  private onMemory(program: Program, memory: number): Image | undefined {
+    try {
+      const image = this.threadImage(program, this.shared.get(memory))
+      makeForkable(image)
+      return image
+    } catch (error) {
+      this.options.diagnostic?.(`no instance of ${program.name}: ${String(error)}\n`)
+      return undefined
+    }
+  }
   /** Put a saved process back into an instance. */
   protected resume(image: Image, snapshot: Snapshot): Image {
     this.occupy(image, snapshot.proc)
@@ -685,6 +696,13 @@ export abstract class Host implements Lifecycle {
     forget(snapshot)
     return true
   }
+  /**
+   * Let another Worker go on with the child of a program with threads, which has `memory` already. The data area is too
+   * small for all that such a program has.
+   */
+  protected sendWithMemory(program: Program, child: Task, arena: number): boolean {
+    return this.sendCaptured(program, { proc: child, bytes: new Uint8Array(0), ranges: [{ from: 0, end: 0 }], pages: 0, arena, shared: false }, true)
+  }
   /** Take the next process that was sent here. Answers its instance, ready to run. */
   protected takeJob(): Image | undefined {
     for (let slot = this.kernel.nextJob(); slot !== NONE; slot = this.kernel.nextJob()) {
@@ -714,10 +732,11 @@ export abstract class Host implements Lifecycle {
       return this.launch(task)
     }
     const end = job.from + job.bytes - ENTRY_BYTES
-    const pages = end / PAGE
+    const memory = kernel.memoryOf(slot)
+    const pages = memory === NONE ? end / PAGE : kernel.memoryPages(memory)
     const [number = 0, argument = 0] = entryWords(data)
     if (number > 0) task.entry = { number, argument }
-    const image = this.second(program, task, pages)
+    const image = memory === NONE ? this.second(program, task, pages) : this.onMemory(program, memory)
     if (!image) {
       task.over = exited(CANNOT_START)
       this.finish(task)

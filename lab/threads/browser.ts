@@ -17,7 +17,8 @@ const WAYS: Readonly<Record<string, object>> = {
   one: { workers: 1 },
   busy: { workers: 6, warm: 4 },
   opfs: { workers: 6, warm: 4, volume: "threads" },
-  park: { workers: 24, warm: 6, wait: "park", host: { spread: "none" } },
+  /** Each thread needs a Worker here, and one case makes 32. */
+  park: { workers: 40, warm: 6, wait: "park", host: { spread: "none" } },
 }
 interface Checked { total: number; bad: unknown[]; diagnostics: string }
 

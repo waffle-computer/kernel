@@ -591,8 +591,7 @@ export class Kernel {
   private dispatch(slot: number): boolean {
     const { words } = this
     const row = PROC_BASE + slot * P.WORDS
-    const memory = words[row + P.Job] === Job.Thread ? words[row + P.JobFrom]! : NONE
-    const best = this.idleWorker(words[row + P.JobModule]!, memory)
+    const best = this.idleWorker(words[row + P.JobModule]!, this.memoryOfJob(row))
     if (best === NONE) return false
     this.set(WORKER_BASE + best * W.WORDS + W.State, WorkerState.Busy)
     this.set(row + P.Worker, best)
@@ -685,8 +684,14 @@ export class Kernel {
     return this.findJob((row) => this.words[row + P.State] === ProcState.Ready && this.canStart(row))
   }
   private canStart(row: number): boolean {
+    const memory = this.memoryOfJob(row)
+    return this.knows(this.words[row + P.JobModule]!) && (memory === NONE || this.hasMemory(this.worker, memory))
+  }
+  /** The shared memory that a Worker must have for this job: that of the other threads, or one that the parent has filled. */
+  private memoryOfJob(row: number): number {
     const { words } = this
-    return this.knows(words[row + P.JobModule]!) && (words[row + P.Job] !== Job.Thread || this.hasMemory(this.worker, words[row + P.JobFrom]!))
+    if (words[row + P.Job] === Job.Thread) return words[row + P.JobFrom]!
+    return words[row + P.Job] === Job.Resume ? words[row + P.Memory]! - 1 : NONE
   }
   private findJob(wanted: (row: number) => boolean): number {
     for (let slot = 0; slot < MAX_PROCS; slot++) {
@@ -1093,7 +1098,7 @@ export class Kernel {
       const row = rowOf(home)
       const slot = this.freeSlot()
       const threads = words[row + P.Threads]!
-      if (slot === NONE || threads === MAX_THREADS || words[own + P.Kill] !== 0) return -Errno.AGAIN
+      if (slot === NONE || threads === MAX_THREADS || words[own + P.Kill] !== 0 || this.isAtLimit) return -Errno.AGAIN
       this.claim(slot, NONE, 0, ProcState.Ready)
       const at = rowOf(slot)
       const number = (words[row + P.LastThread]! || MAIN_THREAD) + 1
@@ -1229,6 +1234,10 @@ export class Kernel {
   /** Whether somebody waits for a Worker that can start what this one can. Without the lock, so only a hint. */
   get hasQueued(): boolean {
     return this.queuedJob() !== NONE
+  }
+  /** Whether a process or thread has no Worker yet, whichever could take it. */
+  get hasUnplaced(): boolean {
+    return this.findJob((row) => this.words[row + P.State] === ProcState.Ready) !== NONE
   }
 
   /** Sends a signal to one thread of the caller's process. 0 only looks for it. */

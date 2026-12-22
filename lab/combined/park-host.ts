@@ -6,11 +6,12 @@
 import { GONE, type StringBlock } from "../abi/calls.ts"
 import { parkPlacement, type Placement } from "../abi/placement.ts"
 import { EAGAIN } from "../abi/wire.ts"
+import { grow } from "../threads/shared-images.ts"
 import type { Files } from "./files.ts"
 import { Host, type HostOptions } from "./host.ts"
 import type { Kernel } from "./kernel/kernel.ts"
 import { exited, P, Signal, signaled } from "./kernel/layout.ts"
-import { arenaOf, forget, host, type Image, type Program, rewind, save, type Snapshot, type Synthesize, whole } from "./program.ts"
+import { arenaOf, host, type Image, PAGE, pagesOf, type Program, rewind, type Snapshot, type Synthesize, whole } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import type { Task } from "./task.ts"
 import { WakeListener } from "./wake-listener.ts"
@@ -208,13 +209,29 @@ export class ParkHost extends Host {
     const slot = this.kernel.fork(parent.slot)
     if (slot < 0) return slot
     const child = this.child(parent, slot)
-    const saved = save(image, child, false)
-    if (this.sendCaptured(image.program, saved, true)) return child.pid
-    forget(saved)
+    if (this.fillMemoryOf(child, image) && this.sendWithMemory(image.program, child, arenaOf(image))) return child.pid
+    this.kernel.releaseMemory(slot)
     child.over = signaled(Signal.KILL)
     this.kernel.forgetChild(slot)
     this.finish(child)
     return -EAGAIN
+  }
+  /** Give the child a shared memory of its own with all that its parent has in `from`. False when there is no room. */
+  private fillMemoryOf(child: Task, from: Image): boolean {
+    try {
+      const { memory, size } = this.shared.memoryFor(from.program, child.home)
+      const pages = pagesOf(from)
+      grow(memory, pages)
+      const bytes = new Uint8Array(memory.buffer)
+      bytes.set(from.place.guest.bytes.subarray(0, pages * PAGE))
+      // What a larger program before it had beyond that.
+      bytes.fill(0, pages * PAGE, Math.max(pages, size.value) * PAGE)
+      size.value = pages
+      return true
+    } catch (error) {
+      if (error instanceof RangeError) return false
+      throw error
+    }
   }
   private goOn(): Image | undefined {
     const last = this.behind.pop()

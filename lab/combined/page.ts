@@ -272,13 +272,15 @@ export class System {
     while (this.remotes.has(number) || this.burying.has(number)) number++
     return number
   }
-  /** Start another Worker whenever one was missing. */
+  /** Start another Worker whenever one was missing. Several can be missing at once. */
   private async watch(): Promise<void> {
     const { words } = this.kernel
     let seen = 0
     while (!this.stopped) {
       const now = Atomics.load(words, G.Demand)
-      if (now !== seen && this.count < this.limit) {
+      // Where programs park, each one that waits for a Worker needs its own. Otherwise they can take turns.
+      const isShort = now !== seen || (this.wait === Wait.PARK && this.kernel.hasUnplaced)
+      if (isShort && this.count < this.limit) {
         const number = this.freeNumber()
         const error = await this.start(number).then(() => undefined, (error: unknown) => error)
         if (error instanceof NeedsReload) return this.options.onNeedsReload?.(error)
