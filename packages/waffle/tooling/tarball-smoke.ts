@@ -14,7 +14,7 @@ import {
 } from "./package-inputs.js"
 import { verifyWafflify, WAFFLIFY_ASSETS } from "./program-tools-package.ts"
 import { assertSamePackagePayload } from "../../../scripts/npm-release-archive.ts"
-import { assertPackedStackTrace } from "./packed-stack-trace.ts"
+import { assertPackedStackTrace } from "../scripts/packed-source/stack-trace.ts"
 import { CommandCleanupError, confirmsRetirement, startOwned } from "../scripts/owned-command.ts"
 
 const packageRoot = resolve(import.meta.dir, "..")
