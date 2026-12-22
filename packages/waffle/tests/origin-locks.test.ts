@@ -235,21 +235,83 @@ test("a grant whose signal aborts or whose client exits before its callback is g
   expect([aborted, exiting, last].map(({ grants }) => grants)).toEqual([[], [], ["last"]])
 })
 
-test("an `ifAvailable` request that aborts before its answer never runs its callback", async () => {
-  const tasks = new HeldTasks()
-  const locks = new FakeLocks(tasks)
-  holdAs(locks, "holder")
-  const abort = new AbortController()
+test.each([
+  ["ifAvailable with signal", { ifAvailable: true, signal: new AbortController().signal }],
+  ["ifAvailable with an aborted signal", { ifAvailable: true, signal: AbortSignal.abort() }],
+  ["steal with signal", { steal: true, signal: new AbortController().signal }],
+  ["steal with ifAvailable", { steal: true, ifAvailable: true }],
+  ["steal of a shared lock", { steal: true, mode: "shared" }],
+] satisfies [string, LockOptions][])("%s is refused and asks for nothing", async (_, options) => {
+  const locks = new FakeLocks()
   let calls = 0
-  const probe = locks
-    .manager("probe")
-    .request(NAME, { ifAvailable: true, signal: abort.signal }, () => calls++)
+  const request = locks.manager("a").request(NAME, options, () => calls++)
+  expect(await outcome(request)).toMatchObject({ name: "NotSupportedError" })
+  expect(calls).toBe(0)
+  expect(locks.entries("a")).toBe(0)
+})
+
+test("a request, a withdrawal and a release count from when the browser hears of them", async () => {
+  const tasks = new HeldTasks()
+  tasks.heldNews.add(OriginTaskKind.LockCall)
+  const locks = new FakeLocks(tasks)
+  const first = holdAs(locks, "first")
+  expect(locks.held(NAME)).toBe(false)
+  tasks.run("first", OriginTaskKind.LockCall)
+  expect(locks.holder(NAME)).toBe("first")
+  tasks.run("first", OriginTaskKind.Grant)
+
+  const abort = new AbortController()
+  const second = holdAs(locks, "second", { signal: abort.signal })
+  tasks.run("second", OriginTaskKind.LockCall)
   const reason = new Error("too late")
   abort.abort(reason)
-  tasks.run("probe")
-  expect(await outcome(probe)).toBe(reason)
-  expect(calls).toBe(0)
-  expect(locks.holder(NAME)).toBe("holder")
+  // The client is told at once, while its request still stands in the queue.
+  expect(await outcome(second.done)).toBe(reason)
+  expect(locks.queued(NAME)).toEqual(["second"])
+  tasks.run("second", OriginTaskKind.LockCall)
+  expect(locks.queued(NAME)).toEqual([])
+
+  first.release()
+  // So is a holder that lets go, before anyone else can have the lock.
+  expect(await outcome(first.done)).toBe("resolved")
+  expect(locks.holder(NAME)).toBe("first")
+  const probe = locks.manager("probe").request(NAME, { ifAvailable: true }, (lock) => lock)
+  tasks.run("probe", OriginTaskKind.LockCall)
+  tasks.run("probe", OriginTaskKind.Grant)
+  expect(await probe).toBeNull()
+  tasks.run("first", OriginTaskKind.LockCall)
+  expect(locks.held(NAME)).toBe(false)
+})
+
+test("a snapshot, a theft and a suspension are heard of later than they happen", async () => {
+  const tasks = new HeldTasks()
+  tasks.heldNews.add(OriginTaskKind.LockReply)
+  const locks = new FakeLocks(tasks)
+  const heard: string[] = []
+  const hear = (what: string, promise: Promise<unknown>) =>
+    void promise.catch(() => {}).finally(() => heard.push(what))
+  const robbed = holdAs(locks, "robbed")
+  tasks.run("robbed")
+  hear("theft", robbed.done)
+  const snapshot = locks.manager("reader").query()
+  hear("snapshot", snapshot)
+  await Promise.resolve()
+  void locks.manager("thief").request(NAME, { steal: true }, () => new Promise(() => {}))
+  hear("suspension", holdAs(locks, "asleep").done)
+  locks.suspend("asleep")()
+  await Bun.sleep(0)
+  expect(heard).toEqual([])
+  expect(locks.holder(NAME)).toBe("thief")
+  expect(locks.queued(NAME)).toEqual([])
+
+  tasks.run("reader")
+  // It says what was so when it was taken.
+  expect((await snapshot).held.map(({ clientId }) => clientId)).toEqual(["robbed"])
+  tasks.run("robbed")
+  expect(await outcome(robbed.done)).toMatchObject({ name: "AbortError" })
+  tasks.run("asleep")
+  await Bun.sleep(0)
+  expect(heard).toEqual(["snapshot", "theft", "suspension"])
 })
 
 test.each(["exit", "suspend"] as const)(
