@@ -25,6 +25,7 @@ export async function openTarget(engine: string): Promise<Target> {
     disarm: () => host.disarm(),
     audit: () => host.kernel.auditNow().concat(auditFiles(host.kernel, host.files)),
     counts: () => host.kernel.counts(),
+    describe: () => host.describe(),
   }
   return { version: Bun.version, call: async (op, ...args) => ops[op]!(...(args as never[])) as never, close: async () => {} }
 }
