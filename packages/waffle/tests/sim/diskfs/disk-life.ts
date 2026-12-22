@@ -45,8 +45,10 @@ const PAUSE_ODDS = 10
 /** Long enough for what a volume puts off until nobody uses it. */
 const PAUSE_MS = 2_000
 
-const MAX_COMMANDS = 24
+const MAX_COMMANDS = 40
 const MAX_NUMBERS = 10
+/** Enough bits for every kind of command a suite has. */
+const ALL_KINDS = 2 ** 30 - 1
 
 export interface Command {
   /** Decide what is asked. Each command has its own, so leaving one out never changes another. */
@@ -59,6 +61,8 @@ export interface Life {
   readonly commands: readonly Command[]
   /** The disk request at which this life ends, unless its commands end first. */
   readonly crashAt: number
+  /** Which kinds of commands are left out, one bit for each. */
+  readonly mix: number
 }
 
 const command: fc.Arbitrary<Command> = fc.record({
@@ -68,7 +72,8 @@ const command: fc.Arbitrary<Command> = fc.record({
 
 const life: fc.Arbitrary<Life> = fc.record({
   commands: fc.array(command, { maxLength: MAX_COMMANDS, size: "max" }),
-  crashAt: fc.nat({ max: 400 }),
+  crashAt: fc.nat({ max: 600 }),
+  mix: fc.oneof(fc.constant(0), fc.nat({ max: ALL_KINDS })),
 })
 
 /** A few mounts of one disk, each ended by a crash. */

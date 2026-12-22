@@ -1,4 +1,5 @@
 import { NodeKinds } from "../../../../core/node-kinds.js"
+import { CorruptDiskError } from "../../../../vfs/diskfs/format.js"
 import { Errno, isVfsErrnoError } from "../../../../vfs/errno.js"
 import {
   MutationKind,
@@ -10,6 +11,7 @@ import {
 import { nameOf, type TestVolume } from "./harness.js"
 import { LiveReads } from "./live-reads.js"
 import type { LogicalTree } from "./logical-tree.js"
+import { DiskProperty } from "./properties.js"
 import { RandomDraws, ROOT_INODE, SIZES, type Choose } from "./random-draws.js"
 import { RandomPublications } from "./random-publications.js"
 import { RandomTrees } from "./random-trees.js"
@@ -39,12 +41,19 @@ const EXPECTED: ReadonlySet<number> = new Set([
   Errno.EROFS,
 ])
 
-/** Random work on one volume, drawn from `choose` alone. It uses every way to change a volume. */
+type Action = readonly [weight: number, run: () => Promise<unknown>]
+
+/**
+ * Random work on one volume, drawn from `choose` alone. It uses every way to change a volume. Bit n
+ * of `mix` leaves out the action at place n: with fewer kinds, the rest follow each other in ways
+ * that a run with all of them hardly ever tries.
+ */
 export class RandomOperations {
   private readonly draws: RandomDraws
   private readonly publications: RandomPublications
   private readonly trees: RandomTrees
   private readonly reads: LiveReads
+  private readonly actions: readonly Action[]
   private readonly open: InodeId[] = []
   /** The commits that some earlier writes went into. */
   private readonly unsaved: Promise<CommitReceipt>[] = []
@@ -54,12 +63,16 @@ export class RandomOperations {
     private readonly choose: Choose,
     /** What the volume already holds. */
     existing: LogicalTree = new Map(),
+    mix = 0,
   ) {
     const { volume, disk } = target
     this.draws = new RandomDraws(choose)
     this.publications = new RandomPublications(volume, this.draws)
     this.trees = new RandomTrees(volume, this.draws)
     this.reads = new LiveReads(volume, disk)
+    const all = this.allActions()
+    const chosen = all.filter((_, place) => (mix & (1 << place)) === 0)
+    this.actions = chosen.length > 0 ? chosen : all
     for (const { kind, ino } of new Set(existing.values())) {
       if (ino === undefined || ino === ROOT_INODE) continue
       if (kind === NodeKinds.DIRECTORY) this.draws.directories.push(ino)
@@ -69,32 +82,7 @@ export class RandomOperations {
 
   /** One operation. False when the volume refused it. */
   step(): Promise<boolean> {
-    return this.attempt(() =>
-      this.pick([
-        [6, () => this.create()],
-        [8, () => this.write()],
-        [3, () => this.writeThrough()],
-        [2, () => this.saveEarlierWrite()],
-        [3, () => this.truncate()],
-        [3, () => this.remove()],
-        [3, () => this.rename()],
-        [2, () => this.link()],
-        [2, () => this.changeAttributes()],
-        [3, () => this.publications.useStage()],
-        [3, () => this.publications.installFile()],
-        [2, () => this.publications.replaceContent()],
-        [1, () => this.publications.replaceSymlink()],
-        [3, () => this.publications.repeat()],
-        [2, () => this.publications.usePending()],
-        [1, () => this.trees.use()],
-        [1, () => this.trees.sealFile()],
-        [2, () => this.holdOpen()],
-        [4, () => this.read()],
-        [3, () => this.usePinned()],
-        [1, () => this.target.driver.collectGarbage({ minTailTruncateBlocks: 1 })],
-        [5, () => this.target.volume.sync()],
-      ]),
-    )
+    return this.attempt(() => this.pick(this.actions))
   }
 
   /**
@@ -121,6 +109,33 @@ export class RandomOperations {
     })
   }
 
+  private allActions(): readonly Action[] {
+    return [
+      [6, () => this.create()],
+      [8, () => this.write()],
+      [3, () => this.writeThrough()],
+      [2, () => this.saveEarlierWrite()],
+      [3, () => this.truncate()],
+      [3, () => this.remove()],
+      [3, () => this.rename()],
+      [2, () => this.link()],
+      [2, () => this.changeAttributes()],
+      [3, () => this.publications.useStage()],
+      [3, () => this.publications.installFile()],
+      [2, () => this.publications.replaceContent()],
+      [1, () => this.publications.replaceSymlink()],
+      [3, () => this.publications.repeat()],
+      [2, () => this.publications.usePending()],
+      [1, () => this.trees.use()],
+      [1, () => this.trees.sealFile()],
+      [2, () => this.holdOpen()],
+      [4, () => this.read()],
+      [3, () => this.usePinned()],
+      [2, () => this.target.driver.collectGarbage({ minTailTruncateBlocks: 1 })],
+      [5, () => this.target.volume.sync()],
+    ]
+  }
+
   private async unlinkAll(): Promise<void> {
     const directories = [ROOT_INODE]
     for (const parent of directories) {
@@ -137,12 +152,17 @@ export class RandomOperations {
       await work()
       return true
     } catch (error) {
-      if (isVfsErrnoError(error) && EXPECTED.has(error.errno)) return false
-      throw error
+      if (!isVfsErrnoError(error) || !EXPECTED.has(error.errno)) throw error
+      // No fault of the disk damages a block that the volume still uses.
+      if (error instanceof CorruptDiskError) {
+        const detail = `an operation found damage: ${error.message}`
+        this.target.volume.history.report(DiskProperty.LIVE_READS, detail)
+      }
+      return false
     }
   }
 
-  private pick(actions: readonly (readonly [number, () => Promise<unknown>])[]): Promise<unknown> {
+  private pick(actions: readonly Action[]): Promise<unknown> {
     const total = actions.reduce((sum, [weight]) => sum + weight, 0)
     let rest = this.choose(total)
     for (const [weight, action] of actions) {
@@ -165,7 +185,13 @@ export class RandomOperations {
     const owner = { uid: this.choose(3), gid: this.choose(3) }
     if (this.choose(6) === 0) {
       const target = nameOf("target/".repeat(1 + this.choose(60)))
-      await this.apply({ kind: MutationKind.SYMLINK, parent, name: this.draws.name(), target, ...owner })
+      await this.apply({
+        kind: MutationKind.SYMLINK,
+        parent,
+        name: this.draws.name(),
+        target,
+        ...owner,
+      })
       return
     }
     const isDirectory = this.choose(3) === 0
@@ -192,7 +218,7 @@ export class RandomOperations {
     const written = await this.apply({ kind: MutationKind.WRITE, inode, offset, bytes, append })
     if (!written.writeWatermark) return
     this.unsaved.push(written.writeWatermark)
-    if (this.unsaved.length > MOST_UNSAVED) this.unsaved.shift()
+    if (this.unsaved.length > MOST_UNSAVED) void this.unsaved.shift()
   }
 
   private async truncate(): Promise<void> {

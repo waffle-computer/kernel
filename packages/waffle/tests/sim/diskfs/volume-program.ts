@@ -28,7 +28,7 @@ let volume: RecordedVolume
 let attached: AttachedDisk
 let operations: RandomOperations
 /** The numbers the change under way draws from. Past its end every draw is 0. */
-let tape: Iterator<number>
+let tape: Iterator<number> = [].values()
 
 function draw(below: number): number {
   const next = tape.next()
@@ -38,8 +38,15 @@ function draw(below: number): number {
 /** So little that the volume keeps only what it is about to use. */
 const SMALL_CACHES = { nodeCacheLimit: 1, dataCacheLimit: 0 }
 
+/** How one mount is used. */
+export interface MountUse {
+  readonly isForgetful: boolean
+  /** Which kinds of operations it is asked for; see `RandomOperations`. */
+  readonly mix: number
+}
+
 /** Open the volume with the shipped driver. False when the disk refused it. */
-export async function mount(setup: DiskSetup, isForgetful: boolean): Promise<boolean> {
+export async function mount(setup: DiskSetup, { isForgetful, mix }: MountUse): Promise<boolean> {
   attached = await attachDisk(setup)
   const { disk, history } = attached
   try {
@@ -48,7 +55,7 @@ export async function mount(setup: DiskSetup, isForgetful: boolean): Promise<boo
     const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, maxBlocks, ...caches })
     volume = new RecordedVolume(driver, history)
     const existing = history.expectedAt(driver.currentMutationSeq()).candidates[0]?.tree()
-    operations = new RandomOperations({ driver, volume, disk }, draw, existing)
+    operations = new RandomOperations({ driver, volume, disk }, draw, existing, mix)
     return true
   } catch (error) {
     return refused(error)

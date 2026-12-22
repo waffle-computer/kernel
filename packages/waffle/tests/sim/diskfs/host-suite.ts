@@ -79,10 +79,10 @@ async function work(
   world: World,
   tab: Tab,
   disk: DiskLife<typeof kernelProgram>,
-  commands: Life["commands"],
+  { commands, mix }: Life,
 ): Promise<void> {
   await runCommands(world, commands, {
-    change: (numbers) => world.call(tab.page, "change", (program) => program.change(numbers)),
+    change: (numbers) => world.call(tab.page, "change", (program) => program.change(numbers, mix)),
     sync: () => syncPage(world, tab),
     look: () => look(world, tab),
   })
@@ -112,6 +112,8 @@ async function end(
   const writing =
     ending === Ending.BUSY &&
     world.call(page, "write steadily", (program) => program.writeSteadily(BUSY_MS))
+  // A crash may end them before anyone waits for them.
+  if (writing) writing.catch(() => undefined)
   // The writes go on until after the check, since the first pause would save everything.
   await rest(world, writing ? SAVED_WHILE_BUSY_MS : SAVED_WITHIN_MS)
   const saved = await world.call(kernel, "saved", async (program) => program.saved(answered))
@@ -155,11 +157,14 @@ export const hostSuite: Suite<HostInput> = {
       fingerprint: `${kernel.fingerprint}+${page.fingerprint}`,
       async run(world, input) {
         let left: CrashedDisk | undefined
-        for (const { commands, crashAt } of input.lives) {
+        for (const life of input.lives) {
           const tab = spawnTab(world)
-          const disk = new DiskLife(world, tab.kernel, { crashAt, others: [tab.page as Actor] })
+          const disk = new DiskLife(world, tab.kernel, {
+            crashAt: life.crashAt,
+            others: [tab.page as Actor],
+          })
           const opened = openTab(world, tab, disk, left)
-          const lived = opened.then((isOpen) => (isOpen ? work(world, tab, disk, commands) : undefined))
+          const lived = opened.then((isOpen) => (isOpen ? work(world, tab, disk, life) : undefined))
           left = await disk.liveUntilCrash(lived)
         }
         const tab = spawnTab(world)

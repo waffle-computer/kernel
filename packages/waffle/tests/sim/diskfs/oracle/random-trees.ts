@@ -1,6 +1,11 @@
 import { NodeKinds } from "../../../../core/node-kinds.js"
 import { TmpfsDriver } from "../../../../vfs/tmpfs.js"
-import { MutationKind, ROOT_CALLER, type EntryVersion, type InodeId } from "../../../../vfs/types.js"
+import {
+  MutationKind,
+  ROOT_CALLER,
+  type EntryVersion,
+  type InodeId,
+} from "../../../../vfs/types.js"
 import { nameOf } from "./harness.js"
 import { ROOT_INODE, type RandomDraws } from "./random-draws.js"
 import type { RecordedVolume } from "./recorded-volume.js"

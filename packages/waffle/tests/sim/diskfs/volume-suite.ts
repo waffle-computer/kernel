@@ -73,10 +73,11 @@ export const volumeSuite: Suite<VolumeInput> = {
         const maxBlocks = input.maxBlocks === 0 ? undefined : BigInt(input.maxBlocks)
         const siteBlocks = input.siteBlocks === 0 ? undefined : input.siteBlocks
         let left: CrashedDisk | undefined
-        for (const { commands, crashAt } of input.lives) {
+        for (const { commands, crashAt, mix } of input.lives) {
           const volume = world.spawn("kernel", program)
           const disk = new DiskLife(world, volume, { maxBlocks, siteBlocks, crashAt })
-          left = await disk.liveUntilCrash(live(world, volume, disk, left, commands, input))
+          const use = { isForgetful: input.isForgetful, mix }
+          left = await disk.liveUntilCrash(live(world, volume, disk, left, commands, use))
         }
         const volume = world.spawn("kernel", program)
         const disk = new DiskLife(world, volume, { maxBlocks, siteBlocks, crashAt: undefined })
@@ -96,11 +97,11 @@ async function live(
   disk: DiskLife<typeof volumeProgram>,
   left: CrashedDisk | undefined,
   commands: Life["commands"],
-  { isForgetful }: VolumeInput,
+  use: volumeProgram.MountUse,
 ): Promise<void> {
   const setup = disk.setup(left)
   // An injected fault may refuse the mount. What it left is still checked.
-  if (!(await world.call(volume, "mount", (program) => program.mount(setup, isForgetful)))) return
+  if (!(await world.call(volume, "mount", (program) => program.mount(setup, use)))) return
   const look = async () =>
     reportViolations(world, await world.call(volume, "look", (program) => program.look()))
   await runCommands(world, commands, {
@@ -141,7 +142,9 @@ async function finish(
   // The rest of the site made room again.
   left?.site?.storeElsewhere(0)
   const setup = disk.setup(left)
-  const mounted = await world.call(volume, "mount", (program) => program.mount(setup, isForgetful))
+  const mounted = await world.call(volume, "mount", (program) =>
+    program.mount(setup, { isForgetful, mix: 0 }),
+  )
   world.always(DiskProperty.MOUNT, mounted, "a disk without faults refused the mount")
   reportViolations(world, await world.call(volume, "look", (program) => program.look()))
   world.always(DiskCheck.LIVE_VOLUME, true, "")
@@ -155,7 +158,9 @@ async function finish(
 /** Deleting always works, however full the volume or its site is. */
 async function emptyVolume(world: World, volume: Volume, isLimited: boolean): Promise<void> {
   await world.call(volume, "fill", (program) => program.fill(isLimited))
-  await world.call(volume, "sync", (program) => program.sync())
+  if (world.pick("save first", 2) === 1) {
+    await world.call(volume, "sync", (program) => program.sync())
+  }
   // The volume takes its reserve a while after a commit.
   await rest(world, RESERVE_MS)
   const isSiteFull = await world.call(volume, "fill site", (program) => program.fillSite())

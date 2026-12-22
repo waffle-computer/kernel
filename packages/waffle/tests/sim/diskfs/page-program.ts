@@ -68,7 +68,6 @@ const CHANGES: readonly (readonly [number, (draw: Draw) => Promise<unknown>])[] 
   [1, (draw) => root.chmod(draw.path(), 0o600 + draw.below(64))],
   [2, (draw) => root.readFile(draw.path())],
 ]
-const TOTAL_WEIGHT = CHANGES.reduce((total, [weight]) => total + weight, 0)
 
 async function published(publication: Promise<Publication>): Promise<void> {
   const result = await publication
@@ -130,11 +129,13 @@ export async function open(port: MessagePort, onReceipt: Told): Promise<boolean>
   }
 }
 
-/** One command, chosen by `numbers`. False when the kernel refused it. */
-export async function change(numbers: readonly number[]): Promise<boolean> {
+/** One command, chosen by `numbers` from the kinds that `mix` does not leave out. False when the kernel refused it. */
+export async function change(numbers: readonly number[], mix: number): Promise<boolean> {
   const draw = new Draw(numbers)
-  let rest = draw.below(TOTAL_WEIGHT)
-  const chosen = CHANGES.find(([weight]) => {
+  const some = CHANGES.filter((_, place) => (mix & (1 << place)) === 0)
+  const changes = some.length > 0 ? some : CHANGES
+  let rest = draw.below(changes.reduce((total, [weight]) => total + weight, 0))
+  const chosen = changes.find(([weight]) => {
     rest -= weight
     return rest < 0
   })

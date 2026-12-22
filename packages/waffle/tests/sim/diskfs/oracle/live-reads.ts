@@ -17,7 +17,6 @@ import { SparseBytes } from "./sparse-bytes.js"
 /** Enough for every file but the few that hold a hole or a whole stage. */
 const READ_BYTES = 8 * BLOCK_SIZE
 
-
 interface PinnedFile {
   readonly root: ContentRoot
   /** What the file may have held when it was pinned. Every read leaves fewer. */

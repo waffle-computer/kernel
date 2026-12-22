@@ -16,6 +16,7 @@ import {
   type PreparedMutation,
 } from "../../../../vfs/types.js"
 import type { DiskHistory } from "./history.js"
+import { reasonOf } from "./image-walk.js"
 import { joinPath } from "./logical-tree.js"
 import { OperationKind, type DiskOperation, type SealedNode } from "./operations.js"
 import { DiskProperty } from "./properties.js"
@@ -43,6 +44,9 @@ export class RecordedVolume {
   private readonly stagedBytes = new Map<FileStageHandle, Uint8Array[]>()
   /** The last answered write of each commit to come, by the promise that names the commit. */
   private readonly lastWrites = new WeakMap<Promise<CommitReceipt>, bigint>()
+  /** Requests under way, and all that ever started. */
+  private running = 0
+  private started = 0
 
   constructor(
     readonly driver: DiskfsDriver,
@@ -55,7 +59,7 @@ export class RecordedVolume {
     const operation: DiskOperation = { kind: OperationKind.MUTATION, tx: ownBytes(tx) }
     const requested = this.history.request(operation)
     try {
-      const applied = await this.driver.apply(ROOT_CALLER, tx)
+      const applied = await this.ask(() => this.driver.apply(ROOT_CALLER, tx))
       this.history.answer(requested, {
         mutationSeq: applied.mutationSeq,
         ino: applied.inode?.ino,
@@ -75,25 +79,25 @@ export class RecordedVolume {
     const answeredBefore = writeWatermark
       ? (this.lastWrites.get(writeWatermark) ?? 0n)
       : this.history.highestAnswered
-    const receipt = await this.driver.sync(0n, writeWatermark)
+    const receipt = await this.ask(() => this.driver.sync(0n, writeWatermark))
     this.history.acknowledge(receipt, answeredBefore)
     return receipt
   }
 
   async openFileStage(options?: StageOptions): Promise<FileStageHandle> {
-    const stage = await this.driver.openFileStage(options)
+    const stage = await this.ask(() => this.driver.openFileStage(options))
     this.stagedBytes.set(stage, [])
     return stage
   }
 
   async appendFileStage(stage: FileStageHandle, chunk: Uint8Array): Promise<void> {
-    await this.driver.appendFileStage(stage, chunk)
+    await this.ask(() => this.driver.appendFileStage(stage, chunk))
     this.stagedBytes.get(stage)?.push(new Uint8Array(chunk))
   }
 
   abortFileStage(stage: FileStageHandle): Promise<void> {
     this.stagedBytes.delete(stage)
-    return this.driver.abortFileStage(stage)
+    return this.ask(() => this.driver.abortFileStage(stage))
   }
 
   commitFileStage(
@@ -228,7 +232,7 @@ export class RecordedVolume {
     const requested = this.history.request(operation)
     let result: T
     try {
-      result = await call()
+      result = await this.ask(call)
     } catch (error) {
       // The root of a durable publication may have landed although the disk failed after it.
       this.history.refuse(requested, durable !== false && this.driver.isFaulted)
@@ -241,6 +245,29 @@ export class RecordedVolume {
     this.history.answer(requested, { mutationSeq, ino, unchanged, treeInos })
     if (durable !== false || result.replayedDurable) this.acknowledge(result.receipt, turn)
     return result
+  }
+
+  /** A request that is refused, with nothing else going on, takes no space. */
+  private async ask<T>(call: () => Promise<T>): Promise<T> {
+    const { driver } = this
+    const isAlone = this.running === 0
+    const number = ++this.started
+    const used = blocksInUse(driver)
+    const commit = driver.currentCommitSequence
+    this.running++
+    try {
+      return await call()
+    } catch (error) {
+      const taken = blocksInUse(driver) - used
+      const isQuiet = isAlone && this.started === number && driver.currentCommitSequence === commit
+      if (isQuiet && taken > 0n && !driver.isFaulted) {
+        const detail = `a refused request kept ${taken} blocks: ${reasonOf(error)}`
+        this.history.report(DiskProperty.ALLOCATION, detail)
+      }
+      throw error
+    } finally {
+      this.running--
+    }
   }
 
   /** An operation asked again changes nothing, and answers what it answered the first time. */
@@ -285,6 +312,10 @@ export class RecordedVolume {
     }
     return inos
   }
+}
+
+function blocksInUse(driver: DiskfsDriver): bigint {
+  return driver.currentAllocatedBlocks - driver.freeBlockCount
 }
 
 function replaceContent(
