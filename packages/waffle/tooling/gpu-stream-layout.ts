@@ -1,5 +1,13 @@
 import { GpuOptionalBool, GpuWireType } from "../browser/gpu/wire-names.ts"
-import { list, record, text, uint, type Field, type WireTables } from "./gpu-stream-model.ts"
+import {
+  list,
+  record,
+  text,
+  uint,
+  type Field,
+  type WireLayout,
+  type WireTables,
+} from "./gpu-stream-model.ts"
 
 /** Byte width of each fixed-size wire field; every field is also aligned to its width. */
 const WireSize = { U16: 2, U32: 4, U64: 8 } as const
@@ -152,7 +160,7 @@ function writeToken(writer: Writer, value: unknown): void {
   writer.u32(0)
 }
 
-function writeEnum(writer: Writer, tables: WireTables, type: string, value: unknown): void {
+function writeEnum(writer: Writer, tables: WireLayout, type: string, value: unknown): void {
   const number = uint(value)
   if (!Object.values(tables.enums[type] ?? {}).includes(number))
     throw new Error("Unknown numeric C enum")
@@ -230,7 +238,7 @@ function writeHandle(writer: Writer, value: unknown, optional: boolean): void {
 
 function writeFields(
   writer: Writer,
-  tables: WireTables,
+  tables: WireLayout,
   members: readonly Field[],
   value: unknown,
 ): void {
@@ -242,7 +250,7 @@ function writeFields(
   }
 }
 
-function writeChain(writer: Writer, tables: WireTables, name: string, value: unknown): void {
+function writeChain(writer: Writer, tables: WireLayout, name: string, value: unknown): void {
   const extensions = list(value)
   if (extensions.length > 1) throw new Error("At most one allowlisted chain extension")
   writer.u32(extensions.length)
@@ -258,7 +266,7 @@ function writeChain(writer: Writer, tables: WireTables, name: string, value: unk
 
 function writeType(
   writer: Writer,
-  tables: WireTables,
+  tables: WireLayout,
   type: string,
   value: unknown,
   optional: boolean,
@@ -282,7 +290,7 @@ function writeType(
   writeScalar(writer, tables, type, value)
 }
 
-function writeScalar(writer: Writer, tables: WireTables, type: string, value: unknown): void {
+function writeScalar(writer: Writer, tables: WireLayout, type: string, value: unknown): void {
   if (type.startsWith("enum.")) return writeEnum(writer, tables, type, value)
   if (type.startsWith("bitflag.")) return writer.u64(value)
   const layout = scalarLayout(type)
@@ -290,7 +298,7 @@ function writeScalar(writer: Writer, tables: WireTables, type: string, value: un
   layout.write(writer, value)
 }
 
-function writeField(writer: Writer, tables: WireTables, member: Field, value: unknown): void {
+function writeField(writer: Writer, tables: WireLayout, member: Field, value: unknown): void {
   if (member.optional && member.type.startsWith("struct.")) {
     writer.u32(value === null ? 0 : 1)
     if (value === null) return
@@ -309,7 +317,7 @@ function beginRecord(code: number): Writer {
 
 function finishRecord(
   writer: Writer,
-  tables: WireTables,
+  tables: WireLayout,
   members: readonly Field[],
   value: unknown,
 ): Uint8Array {
@@ -320,20 +328,20 @@ function finishRecord(
   return bytes
 }
 
-export function encodeGpuCommand(tables: WireTables, name: string, value: unknown): Uint8Array {
+export function encodeGpuCommand(tables: WireLayout, name: string, value: unknown): Uint8Array {
   const call = tables.calls.find((entry) => entry.name === name)
   if (!call) throw new Error("Unknown selected command")
   return finishRecord(beginRecord(call.opcode), tables, call.fields, value)
 }
 
-export function encodeGpuStruct(tables: WireTables, name: string, value: unknown): Uint8Array {
+export function encodeGpuStruct(tables: WireLayout, name: string, value: unknown): Uint8Array {
   const writer = new Writer()
   writeType(writer, tables, `struct.${name}`, value, false)
   return Uint8Array.from(writer.bytes)
 }
 
 export function encodeGpuCompletion(
-  tables: WireTables,
+  tables: WireLayout,
   name: string,
   token: number,
   status: number,
@@ -347,7 +355,7 @@ export function encodeGpuCompletion(
   return finishRecord(writer, tables, completion.fields, value)
 }
 
-export function encodeGpuPrivate(tables: WireTables, name: string, value: unknown): Uint8Array {
+export function encodeGpuPrivate(tables: WireLayout, name: string, value: unknown): Uint8Array {
   const layout = tables.records.find((entry) => entry.name === name && entry.enabled)
   if (!layout) throw new Error("Unknown private record")
   return finishRecord(beginRecord(layout.opcode), tables, layout.fields, value)

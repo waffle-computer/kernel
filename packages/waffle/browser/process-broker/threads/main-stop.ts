@@ -244,6 +244,8 @@ export function runMainPhysicalStop(
     }
     // The launch revocation backing stays strongly owned through physical guest stop.
     child.graphics = undefined
+    child.audio = undefined
+    child.media = undefined
     child.controllerNativeStop?.imageReturned()
     if (child.reaped) await child.reaped.catch(() => {})
     const ownerImage = child.ownerImage

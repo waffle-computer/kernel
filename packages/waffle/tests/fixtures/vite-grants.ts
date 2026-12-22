@@ -1,78 +1,79 @@
-// Drive the connection protocol from the test side of the private handoff.
-// The consumer itself imports only the published runtime and Worker entries.
-import type { AudioGrant, MediaGrant } from "../../index.js"
-import { claimAudioGrant } from "../../browser/audio/owner.js"
-import { claimMediaGrant } from "../../browser/media/owner.js"
-import {
-  AudioDirection,
-  AudioGuestMessageType,
-  AudioHeaderWord,
-  AudioOpenStatus,
-  AudioSlotState,
-} from "../../browser/audio/protocol.js"
-import { OpenControl, OpenStatus } from "../../browser/display/protocol.js"
-import { MediaMessageType } from "../../browser/media/protocol.js"
+import type { AudioSession, Runtime } from "../../index.js"
 
-async function expectOpen(
-  words: Int32Array,
-  index: number,
-  pending: number,
-  ready: number,
-  label: string,
-) {
-  const deadline = performance.now() + 30_000
-  while (Atomics.load(words, index) === pending) {
-    if (performance.now() >= deadline) throw new Error(`${label} open did not settle`)
-    await new Promise((resolve) => setTimeout(resolve, 10))
-  }
-  const status = Atomics.load(words, index)
-  if (status !== ready) throw new Error(`${label} open failed with status ${status}`)
-  return status
+async function install(runtime: Runtime, name: string) {
+  const response = await fetch(new URL(name + ".wasm", location.href))
+  const bytes = new Uint8Array(await response.arrayBuffer())
+  await runtime.filesystem.writeFile("/" + name, bytes, { mode: 0o755 })
 }
 
-/** @browserEntry Loaded from the Vite consumer after both services activate. */
-export async function openGrants(audio: AudioGrant, media: MediaGrant) {
-  const playback = claimAudioGrant(audio)
-  const codecs = claimMediaGrant(media)
-  const header = new Int32Array(playback.connection.slots[0]!.buffer)
-  const { shared, port } = codecs.connection
-  const control = new Int32Array(shared.control)
+async function expectSuccess(name: string, command: ReturnType<Runtime["spawn"]>) {
+  const { exit } = await command.result
+  if (exit?.kind !== "exited" || exit.code !== 0)
+    throw new Error(`${name} command failed: ${JSON.stringify(exit)}`)
+}
+
+async function holdStreams(runtime: Runtime, audio: AudioSession) {
+  let release!: () => void
+  const stdin = new ReadableStream<Uint8Array>({
+    start(controller) {
+      release = () => controller.close()
+    },
+  })
+  const holding = Promise.withResolvers<void>()
+  const command = runtime.spawn("/holder", [], {
+    audio,
+    stdin,
+    stdout: {
+      onChunk: () => {
+        holding.resolve()
+      },
+    },
+  })
+  const failed = command.result.then(({ exit }) => {
+    throw new Error(`holder ended early: ${JSON.stringify(exit)}`)
+  })
+  await Promise.race([holding.promise, failed])
+  failed.catch(() => {})
+  return { command, release }
+}
+
+/** Two processes take all 16 playback streams. A third still starts, and only its open fails. */
+async function checkStreamLimit(runtime: Runtime) {
+  for (const name of ["holder", "refused", "player"]) await install(runtime, name)
+  const audio = (await runtime.audio()).createAudioSession({
+    playback: true,
+    maxPlaybackStreams: 8,
+    slotBytes: 16 * 1024,
+  })
+  const holders = [await holdStreams(runtime, audio), await holdStreams(runtime, audio)]
+  await expectSuccess("refused", runtime.spawn("/refused", [], { audio }))
+  for (const { release } of holders) release()
+  for (const { command } of holders) await expectSuccess("holder", command)
+  await expectSuccess("player", runtime.spawn("/player", [], { audio }))
+  audio.dispose()
+}
+
+/** @browserEntry Exercise both services through the installed package's public command API. */
+export async function runHardwareCommands(runtime: Runtime) {
+  const audio = await runtime.audio()
+  const media = await runtime.media()
+  const sessions = {
+    audio: audio.createAudioSession({ playback: true }),
+    media: media.createMediaSession(),
+  }
+  const before = runtime.sharedMemory.snapshot().debtBytes
   try {
-    Atomics.store(header, AudioHeaderWord.OPEN_STATUS, AudioOpenStatus.PENDING)
-    Atomics.store(header, AudioHeaderWord.SLOT_STATE, AudioSlotState.OPENING)
-    playback.connection.port.postMessage({
-      type: AudioGuestMessageType.OPEN,
-      slotIndex: 0,
-      generation: 1,
-      direction: AudioDirection.PLAYBACK,
-      channels: 2,
-      sampleRate: 48_000,
-      ringFrames: 0,
-      flags: 0,
-    })
-    port.postMessage({ type: MediaMessageType.OPEN, id: shared.id })
-    const audioOpenStatus = await expectOpen(
-      header,
-      AudioHeaderWord.OPEN_STATUS,
-      AudioOpenStatus.PENDING,
-      AudioOpenStatus.READY,
-      "Audio",
-    )
-    const mediaOpenStatus = await expectOpen(
-      control,
-      OpenControl.status,
-      OpenStatus.pending,
-      OpenStatus.open,
-      "Media",
-    )
-    return { audioOpenStatus, mediaOpenStatus }
+    for (const name of ["private", "threaded"]) {
+      await install(runtime, name)
+      await expectSuccess(name, runtime.spawn("/" + name, [], sessions))
+    }
+    await checkStreamLimit(runtime)
+    if (!media.workerStarted) throw new Error("Media Worker never started")
+    const debt = runtime.sharedMemory.snapshot().debtBytes - before
+    if (debt !== 0) throw new Error(`Hardware commands retained ${debt} bytes of debt`)
+    return { state: audio.state, media: media.workerStarted, debt }
   } finally {
-    audio.dispose()
-    media.dispose()
-    await Promise.all([audio.retired(), media.retired()])
-    playback.connection.port.close()
-    port.close()
-    playback.settleCharges({ everPosted: true, guestProven: true })
-    codecs.settleGuestStop({ everPosted: true, guestProven: true, exposed: false })
+    sessions.audio.dispose()
+    sessions.media.dispose()
   }
 }

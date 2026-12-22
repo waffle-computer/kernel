@@ -1,3 +1,4 @@
+import { gpuSchema } from "./fixtures/gpu/schema.ts"
 import { expect, test } from "bun:test"
 import { gpuStream } from "../browser/gpu/generated/tables.ts"
 import {
@@ -40,7 +41,7 @@ for (const vector of expected.structs) {
 test("G2 keeps earlier calls, completions, enums, structs and private numbers", async () => {
   const { sha256 } = await import("../tooling/gpu-stream.ts")
   const { baseline } = expected
-  expect(sha256(JSON.stringify(gpuStream.calls.filter((call) => call.opcode <= 106)))).toBe(
+  expect(sha256(JSON.stringify(gpuSchema.calls.filter((call) => call.opcode <= 106)))).toBe(
     baseline.calls,
   )
   expect(sha256(JSON.stringify(gpuStream.completions.filter((entry) => entry.kind <= 15)))).toBe(

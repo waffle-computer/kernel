@@ -1,9 +1,10 @@
-import { TZ_ARCHIVE_RAW_BYTES } from "./index-data.js"
+import { TZ_ARCHIVE_RAW_BYTES, TZ_BLOB_LENGTHS } from "./index-data.js"
 import { lookupZoneEntry, type ZoneEntry } from "./lookup.js"
 
 const GZIP_FORMAT = "gzip" as const
 
 export interface TzBlobsModule {
+  readonly unpackTzif: typeof import("./codec.js").unpackTzif
   readonly TZ_BLOBS_RAW_BYTES: number
   readonly TZ_BLOBS_GZIP_BASE64: string
 }
@@ -15,11 +16,16 @@ export interface TzBlobStore {
   readEntry(entry: ZoneEntry): Promise<Uint8Array>
   /** Case-sensitive zone lookup + lazy TZif read. Returns `undefined` without loading blobs on miss. */
   readZone(zoneId: string): Promise<Uint8Array | undefined>
-  /** Reports whether the lazy blob payload has already been loaded and decoded. */
+  /** Reports whether the lazy blob payload has been decompressed and validated. */
   isLoaded(): boolean
 }
 
 function decodeBase64(encoded: string): Uint8Array<ArrayBuffer> {
+  // ES2023 typings predate the direct byte decoder. Older hosts still need atob.
+  const bytesType = Uint8Array as Uint8ArrayConstructor & {
+    fromBase64?(text: string): Uint8Array<ArrayBuffer>
+  }
+  if (bytesType.fromBase64) return bytesType.fromBase64(encoded)
   const binary = atob(encoded)
   const bytes = new Uint8Array(binary.length)
   for (let index = 0; index < binary.length; index += 1) {
@@ -34,7 +40,9 @@ async function decompressGzip(compressed: Uint8Array<ArrayBuffer>): Promise<Uint
   return new Uint8Array(buffer, 0, buffer.byteLength)
 }
 
-async function decodeBlobsModule(loadModule: () => Promise<TzBlobsModule>): Promise<Uint8Array> {
+type TzArchive = ReturnType<TzBlobsModule["unpackTzif"]>
+
+async function decodeBlobsModule(loadModule: () => Promise<TzBlobsModule>): Promise<TzArchive> {
   const mod = await loadModule()
   if (mod.TZ_BLOBS_RAW_BYTES !== TZ_ARCHIVE_RAW_BYTES) {
     throw new Error(
@@ -42,13 +50,8 @@ async function decodeBlobsModule(loadModule: () => Promise<TzBlobsModule>): Prom
     )
   }
   const compressed = decodeBase64(mod.TZ_BLOBS_GZIP_BASE64)
-  const decoded = await decompressGzip(compressed)
-  if (decoded.byteLength !== mod.TZ_BLOBS_RAW_BYTES) {
-    throw new Error(
-      `Decoded TZif archive size mismatch: got ${decoded.byteLength}, expected ${mod.TZ_BLOBS_RAW_BYTES}`,
-    )
-  }
-  return decoded
+  const packed = await decompressGzip(compressed)
+  return mod.unpackTzif(packed, TZ_BLOB_LENGTHS.split(",").map(Number), TZ_ARCHIVE_RAW_BYTES)
 }
 
 function defaultLoadBlobsModule(): Promise<TzBlobsModule> {
@@ -62,17 +65,17 @@ function defaultLoadBlobsModule(): Promise<TzBlobsModule> {
 export function createTzBlobStore(
   loadModule: () => Promise<TzBlobsModule> = defaultLoadBlobsModule,
 ): TzBlobStore {
-  let archiveBytes: Uint8Array | undefined
-  let inFlight: Promise<Uint8Array> | undefined
+  let archive: TzArchive | undefined
+  let inFlight: Promise<TzArchive> | undefined
 
-  const ensureArchive = (): Promise<Uint8Array> => {
-    if (archiveBytes !== undefined) return Promise.resolve(archiveBytes)
+  const ensureArchive = (): Promise<TzArchive> => {
+    if (archive !== undefined) return Promise.resolve(archive)
     if (inFlight !== undefined) return inFlight
     const pending = decodeBlobsModule(loadModule).then(
-      (bytes) => {
-        archiveBytes = bytes
+      (loaded) => {
+        archive = loaded
         inFlight = undefined
-        return bytes
+        return loaded
       },
       (error: unknown) => {
         inFlight = undefined
@@ -83,15 +86,11 @@ export function createTzBlobStore(
     return pending
   }
 
-  const readArchiveCopy = async (): Promise<Uint8Array> => (await ensureArchive()).slice()
+  const readArchiveCopy = async (): Promise<Uint8Array> => (await ensureArchive()).copy()
 
   const readEntry = async (entry: ZoneEntry): Promise<Uint8Array> => {
-    const archive = await ensureArchive()
-    const end = entry.offset + entry.byteLength
-    if (entry.offset < 0 || entry.byteLength < 0 || end > archive.byteLength) {
-      throw new RangeError(`TZif slice out of bounds for ${entry.id}`)
-    }
-    return archive.slice(entry.offset, end)
+    const loaded = await ensureArchive()
+    return loaded.entry(entry)
   }
 
   const readZone = async (zoneId: string): Promise<Uint8Array | undefined> => {
@@ -100,7 +99,7 @@ export function createTzBlobStore(
     return readEntry(entry)
   }
 
-  const isLoaded = (): boolean => archiveBytes !== undefined
+  const isLoaded = (): boolean => archive !== undefined
 
   return { readArchiveCopy, readEntry, readZone, isLoaded }
 }

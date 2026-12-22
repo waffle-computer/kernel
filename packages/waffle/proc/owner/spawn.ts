@@ -45,6 +45,7 @@ import {
   ProcessErrno,
   ProcessError,
   snapshotSpawnWorker,
+  rejectGuestSessionSelectors,
   type JobLifetime,
   type ProcessExit,
   type ProcessKind,
@@ -844,8 +845,7 @@ export function prepareSpawnResources(
   options?: { readonly deferValidation?: boolean },
 ): PreparedSpawn {
   const root = image.root
-  if (request.hostGraphics !== undefined && !image.hostCommand)
-    throw fail(ProcessErrno.PERM, "only command roots may select graphics eligibility")
+  if (!image.hostCommand) rejectGuestSessionSelectors(request)
   const hostPrograms = resolveHostPrograms(image, request)
   const snapshot = snapshotRequest(request, processKind, cwd, cgroup, hostPrograms)
   if (
@@ -1666,6 +1666,8 @@ function snapshotRequest(
     ...snapshotSpawnWorker(request.worker),
     ...(cgroup === undefined ? {} : { cgroup }),
     ...(request.hostGraphics === undefined ? {} : { hostGraphics: request.hostGraphics }),
+    ...(request.hostAudio === undefined ? {} : { hostAudio: request.hostAudio }),
+    ...(request.hostMedia === undefined ? {} : { hostMedia: request.hostMedia }),
     ...(hostPrograms === undefined ? {} : { hostPrograms }),
     ...(request.pgroup === undefined ? {} : { pgroup: request.pgroup }),
     ...(request.setsid ? { setsid: true } : {}),

@@ -1,3 +1,6 @@
+import type { AudioSession, OwnedAudioGrant, RuntimeAudio } from "./audio/protocol.js"
+import type { MediaSession, OwnedMediaGrant, RuntimeMedia } from "./media/owner.js"
+
 interface GrantLifecycle {
   dispose(): void
   retired(): Promise<void>
@@ -42,3 +45,30 @@ export class GrantHandoff<Public extends GrantLifecycle, Owned extends Public> {
     return take()
   }
 }
+
+/** A command can use only the issuer registered by its own runtime's facade. */
+class SessionHandoff<Session extends { dispose(): void }, Owner, Grant> {
+  readonly #sessions = new WeakMap<Session, { owner: Owner; mint: () => Grant }>()
+
+  publish(session: Session, owner: Owner, mint: () => Grant): Session {
+    const handle = Object.freeze({
+      ...session,
+      dispose: () => {
+        this.#sessions.delete(handle)
+        session.dispose()
+      },
+    })
+    this.#sessions.set(handle, { owner, mint })
+    return handle
+  }
+
+  resolve(session: Session, owner: Owner): () => Grant | undefined {
+    const issuer = this.#sessions.get(session)
+    if (!issuer || issuer.owner !== owner)
+      throw new TypeError("Foreign or disposed hardware session")
+    return () => this.#sessions.get(session)?.mint()
+  }
+}
+
+export const audioSessions = new SessionHandoff<AudioSession, RuntimeAudio, OwnedAudioGrant>()
+export const mediaSessions = new SessionHandoff<MediaSession, RuntimeMedia, OwnedMediaGrant>()

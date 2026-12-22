@@ -83,6 +83,20 @@ export interface WireTables {
   records: { name: string; opcode: number; enabled: boolean; fields: Field[] }[]
 }
 
+/** The C generator alone consumes callback ABI, omitted arguments and handle provenance. */
+export type ReplayCall = Omit<CallLayout, "callback" | "omitted" | "result"> & {
+  result: Exclude<Result, { kind: "handle" }> | { kind: "handle"; object: string }
+}
+
+export interface WireLayout extends Omit<WireTables, "calls" | "browserEnums"> {
+  calls: ReplayCall[]
+}
+
+export interface ReplayTables extends WireLayout {
+  /** Indexed by C value. Missing means unknown, null means known but unsupported. */
+  browserEnums: Record<string, Readonly<Record<number, string | number | null | undefined>>>
+}
+
 export function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Expected object")

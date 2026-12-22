@@ -75,11 +75,10 @@ async function rewriteWaitingPages(host: MoveHost, moves: ReadonlySet<bigint>): 
   const updateLeaf = (entries: readonly BTreeEntry[]) => moveFileBlocks(host, moves, entries)
   for (const key of CONTENT_TREE_KEYS) {
     const namesData = key === "fileBlocks"
-    const { root } = await btree.rewriteNodes(
+    roots[key] = await btree.rewriteNodes(
       roots[key],
       namesData ? { ...rewrite, updateLeaf } : rewrite,
     )
-    roots[key] = root
   }
 }
 
