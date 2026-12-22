@@ -12,6 +12,10 @@ export function openVolume(memory: SharedArrayBuffer, at: Layout, owner: number,
     restore(memory, at, saved.state, (parent, child, name, cookie) => store.restoreEntry(parent, child, name, cookie))
   }
   new Int32Array(memory)[Head.DURABLE] = 1
-  if (saved) return new SharedDisk(memory, at, owner, saved.log, saved.spare, saved.generation)
+  if (saved) {
+    const disk = new SharedDisk(memory, at, owner, saved.log, saved.spare, saved.generation)
+    disk.base = saved.base
+    return disk
+  }
   return new SharedDisk(memory, at, owner, LogWriter.create(files[0], 1), files[1], 1)
 }

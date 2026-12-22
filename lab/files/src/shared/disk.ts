@@ -39,7 +39,10 @@ export class SharedDisk {
   lockMs = 0
   commits = 0
   checkpoints = 0
+  /** A new file once the log has grown by this much, and by at least as much as the whole state takes. */
   checkpointAt = CHECKPOINT_BYTES
+  /** How long the log was when it held the whole state and nothing else. */
+  base = 0
 
   constructor(
     readonly memory: SharedArrayBuffer,
@@ -80,7 +83,7 @@ export class SharedDisk {
     this.makeRoom()
     this.note()
     this.answer(want)
-    if (this.spare && this.log.end > this.checkpointAt && w[Head.SYNC_ERRNO] === 0) this.checkpoint()
+    if (this.spare && this.log.end - this.base > Math.max(this.checkpointAt, this.base) && w[Head.SYNC_ERRNO] === 0) this.checkpoint()
     return 0
   }
 
@@ -440,6 +443,7 @@ export class SharedDisk {
       this.log.flush()
       this.clearDirty()
       this.moveTo(copies)
+      this.base = this.log.end
       this.spare = old
       this.checkpoints++
       w[Head.CHECKPOINTS] = this.checkpoints
@@ -577,7 +581,7 @@ function applyInode(state: SavedState, words: Int32Array, at: number): void {
 }
 
 /** Read what the newest whole log says. Undefined when neither file has a commit. */
-export function mount(files: readonly [LogFile, LogFile]): { state: SavedState; log: LogWriter; spare: LogFile; generation: number; groups: number } | undefined {
+export function mount(files: readonly [LogFile, LogFile]): { state: SavedState; log: LogWriter; spare: LogFile; generation: number; base: number } | undefined {
   const newestFirst = files.map((file) => ({ file, generation: generationOf(file) })).sort((a, b) => b.generation - a.generation)
   for (const { file, generation } of newestFirst) {
     if (generation < 0) continue
@@ -585,7 +589,7 @@ export function mount(files: readonly [LogFile, LogFile]): { state: SavedState; 
     const opened = openLog(file, (bodies) => applyGroup(state, bodies))
     // A new file without one whole group is a checkpoint that was cut short: the other file still counts.
     if (opened.groups === 0) continue
-    return { state, log: opened.writer, spare: file === files[0] ? files[1] : files[0], generation, groups: opened.groups }
+    return { state, log: opened.writer, spare: file === files[0] ? files[1] : files[0], generation, base: opened.base }
   }
   return undefined
 }

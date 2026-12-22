@@ -136,6 +136,8 @@ export interface OpenedLog {
   readonly writer: LogWriter
   /** Whole groups found. */
   readonly groups: number
+  /** Where the first group ends: in a file that a checkpoint began, that is the whole state at that time. */
+  readonly base: number
 }
 
 /** The generation in a file's header, or -1 when it has none. */
@@ -156,6 +158,7 @@ export function openLog(file: LogFile, apply: (bodies: readonly LogBody[]) => vo
   let at = FILE_HEADER
   let sequence = 1
   let groups = 0
+  let base = 0
   while (at + CHUNK_HEADER <= size) {
     file.read(new Uint8Array(head.buffer), { at })
     const length = head[4]!
@@ -173,10 +176,11 @@ export function openLog(file: LogFile, apply: (bodies: readonly LogBody[]) => vo
     apply(bodies)
     bodies = []
     groups++
+    if (groups === 1) base = at
     writer.end = at
     writer.sequence = sequence
   }
-  return { generation: header[3]!, writer, groups }
+  return { generation: header[3]!, writer, groups, base }
 }
 export interface LogBody {
   readonly words: Int32Array

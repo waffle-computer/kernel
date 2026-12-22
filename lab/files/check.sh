@@ -19,15 +19,9 @@ if [[ $1 == flushes ]]; then
   done
 fi
 if [[ $1 == repeat ]]; then
-  for turn in 1 2 3; do
-    for slot in 1 2 3; do
-      name=again-crash-firefox-$turn-$slot
-      bun run.ts --page crash --engines firefox --timeout-s 100 --out out --label "again-$turn-$slot" > "out/$name.txt" 2>&1 & job[$name]=$!
-    done
-    name=again-race-webkit-$turn
-    bun run.ts --page race --engines webkit --timeout-s 100 --out out --label "again-$turn" > "out/$name.txt" 2>&1 & job[$name]=$!
-    wait
-  done
+  thrice() { for turn in 1 2 3; do bun run.ts --page "$1" --engines "$2" --timeout-s 100 --out out --label "again-$turn-$3" || return 1; done; }
+  for slot in 1 2 3; do thrice crash firefox $slot > "out/again-crash-$slot.txt" 2>&1 & job[again-crash-$slot]=$!; done
+  thrice race webkit 1 > out/again-race-1.txt 2>&1 & job[again-race-1]=$!
 fi
 engines=
 [[ $1 == browsers ]] && engines=${2:-chromium firefox webkit}
