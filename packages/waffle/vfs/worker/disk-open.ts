@@ -1,7 +1,7 @@
 import type { ExtentDisk } from "../diskfs/disk.js"
+import type { LockRoot } from "../diskfs/lock-root.js"
 import { pageOpfsControl, type OpfsExtentDisk } from "../diskfs/opfs-disk.js"
 import { abortError, raceAbort } from "../diskfs/opfs-probe.js"
-import { isCurrentOpfsRoot } from "../diskfs/storage-availability.js"
 import { CatalogRowState, readCatalogEntry } from "../diskfs/workspace-catalog.js"
 import {
   acquireWorkspaceLock,
@@ -17,7 +17,6 @@ import {
   type StorageErrorDetail,
 } from "../runtime-error.js"
 import { VfsErrorCode } from "../shared/error-code.js"
-import { VfsOwnerLostError } from "../shared/owner-lost.js"
 import { StorageBackend } from "../types.js"
 import type { PageRequests } from "./page-request.js"
 import type { KernelWorkerInitConfig, KernelWorkerMountConfig } from "./protocol.js"
@@ -96,8 +95,7 @@ async function diskTarget(
  * recheck or failed publication recovery releases the lock. `onLockWait` runs once if the mount
  * has to wait for another owner to release the lock.
  *
- * With `lockRoot`, an OPFS root of the site no newer than this Worker's lock manager, a lock from
- * before a clear of the site's data is refused with `VfsOwnerLostError`. A volume that takes its
+ * With `lockRoot`, a lock from before a clear of the site's data is refused. A volume that takes its
  * lock again needs none: it compares its own storage.
  */
 export async function lockEligibleDisk(
@@ -107,12 +105,12 @@ export async function lockEligibleDisk(
   cancelled: AbortSignal,
   completePublication?: (workspace: string) => Promise<void>,
   onLockWait?: () => void,
-  lockRoot?: Promise<FileSystemDirectoryHandle>,
+  lockRoot?: LockRoot,
 ): Promise<{ readonly target: DiskTarget; readonly unlockDisk: (() => void) | undefined }> {
   await raceAbort(diskTarget(workspace, spec), cancelled, "Diskfs open cancelled")
   const unlockDisk = await lockWorkspaceDisk(workspace, config, cancelled, onLockWait)
   try {
-    if (lockRoot) await raceAbort(assertLockCurrent(lockRoot), cancelled, "Diskfs open cancelled")
+    if (lockRoot) await raceAbort(lockRoot.assertCurrent(), cancelled, "Diskfs open cancelled")
     let target = await raceAbort(diskTarget(workspace, spec), cancelled, "Diskfs open cancelled")
     const needsDurableProof = (target.inCatalog && !spec.readOnly) || target.incompletePublication
     if (needsDurableProof) {
@@ -133,16 +131,6 @@ export async function lockEligibleDisk(
     unlockDisk()
     throw error
   }
-}
-
-/**
- * Chromium gives pages opened after a clear of all the site's data new Web Locks and a new OPFS.
- * This Worker keeps the old locks but opens the new files, so the lock it was granted keeps no
- * page opened since from holding the same workspace. Other engines keep both, and the roots match.
- */
-async function assertLockCurrent(lockRoot: Promise<FileSystemDirectoryHandle>): Promise<void> {
-  if (await isCurrentOpfsRoot(await lockRoot)) return
-  throw new VfsOwnerLostError("The site's data was cleared before the workspace could open")
 }
 
 /**

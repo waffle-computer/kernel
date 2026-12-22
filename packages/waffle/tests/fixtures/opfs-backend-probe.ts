@@ -24,6 +24,8 @@ useKernelWorkerLocation()
 /** Every I/O Worker below opens its files through this one client's root handle. */
 const ioFiles = new OpfsClient("opfs-io")
 const opfsRoot = new FakeOpfsDirectory().handle(ioFiles)
+/** The lock's root check and the catalog recheck ask for the root under the lock before `openVolume`. */
+const LOCKED_CALLS_BEFORE_OPEN = 2
 /** While set, `getDirectory()` records its caller's entry and hangs once `openVolume` starts. */
 let directoryHang: { readonly lock: string; callsWhileLocked: number; entered: boolean } | undefined
 Object.defineProperty(globalThis, "navigator", {
@@ -33,9 +35,8 @@ Object.defineProperty(globalThis, "navigator", {
     storage: {
       getDirectory: async () => {
         if (!directoryHang || !locks.held(directoryHang.lock)) return opfsRoot
-        // Skip the locked catalog recheck (1st locked call); hang inside the OPFS I/O worker OPEN.
         directoryHang.callsWhileLocked++
-        if (directoryHang.callsWhileLocked < 2) return opfsRoot
+        if (directoryHang.callsWhileLocked <= LOCKED_CALLS_BEFORE_OPEN) return opfsRoot
         directoryHang.entered = true
         return new Promise<never>(() => {})
       },

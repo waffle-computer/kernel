@@ -44,7 +44,7 @@ import { VfsKernelDispatcher } from "../transport/kernel-dispatcher.js"
 import { RelayTargetKind, type EndpointRelayServer } from "../transport/kernel-ops-relay.js"
 import { LaneSupervisor } from "../transport/supervisor.js"
 import { OwnerLossReason, type StorageErrorDetail } from "../runtime-error.js"
-import { requireOpfsRoot } from "../diskfs/storage-availability.js"
+import { LockRoot } from "../diskfs/lock-root.js"
 import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../diskfs/opfs-messages.js"
 import {
   type ContextKey,
@@ -326,8 +326,8 @@ export class VfsKernelWorkerHost {
    * volume's storage was lost, which the page also hears as a loss, and not when its I/O Worker was.
    */
   private startupLoss: { readonly error: Error; readonly reason?: OwnerLossReason } | undefined
-  /** The site's OPFS root as this kernel first saw it, no newer than its Web Locks. */
-  private lockRoot: Promise<FileSystemDirectoryHandle> | undefined
+  /** Noted before the Worker's first Web Lock if the page says a disk will mount, else by the mount. */
+  readonly lockRoot = new LockRoot()
   /** Join every admitted host request and every admitted guest lane request. */
   private readonly joinAdmitted: () => Promise<void>
   private readonly parkBudgetMs: number
@@ -1256,17 +1256,6 @@ export class VfsKernelWorkerHost {
     this.initialized = true
   }
 
-  /**
-   * The site's OPFS root, asked for once: before this Worker's first Web Lock where the page says
-   * the kernel will mount a disk, else at the first disk mount. Awaited once a workspace lock is held.
-   */
-  firstOpfsRoot(): Promise<FileSystemDirectoryHandle> {
-    if (this.lockRoot) return this.lockRoot
-    this.lockRoot = requireOpfsRoot()
-    this.lockRoot.catch(() => {})
-    return this.lockRoot
-  }
-
   /** Let go of what a failed `init` mounted; returns `failure`, naming a cleanup that failed too. */
   private async retireFailedInit(failure: unknown): Promise<Error> {
     if (this.startupLoss) {
@@ -1374,6 +1363,7 @@ export class VfsKernelWorkerHost {
     const parsed = await this.engine.prepareMount(spec.at, createMountPoint)
     const openSignal = this.lifetime.signal
     const report = this.startupStageReport()
+    this.lockRoot.note()
     const { target, unlockDisk } = await this.lockDisk(
       workspace,
       spec,
@@ -1381,7 +1371,7 @@ export class VfsKernelWorkerHost {
       openSignal,
       (id) => this.page.completeCatalogPublication(id, openSignal),
       report && (() => report({ stage: RuntimeStartupStage.LockWaiting })),
-      this.firstOpfsRoot(),
+      this.lockRoot,
     )
     report?.({ stage: RuntimeStartupStage.LockAcquired })
     let opened: OpenedDisk | undefined
@@ -1717,7 +1707,7 @@ export function installVfsKernelWorker(
         .handleRequest(req, (handled) => postPageReply(post, req, handled))
         .catch(reportPageReplyFailure)
     },
-    () => void host.firstOpfsRoot(),
+    () => host.lockRoot.note(),
   )
   return host
 }

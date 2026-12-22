@@ -221,19 +221,22 @@ async function leaderAndFollower(site: Site): Promise<void> {
 }
 
 /**
- * An old tab waits for the storage of a busy leader when the data is cleared, and then that leader
+ * An old tab waits for the workspace lock when the data is cleared, and then the lock's holder
  * closes. Where the clear split the locks, the old tab asks for a reload instead of leading on the
  * new files, which would keep them from every new tab. Otherwise it leads, and a new tab follows.
  */
-async function queuedBehindOldLeader(site: Site): Promise<void> {
+async function queuedThroughClear(site: Site): Promise<void> {
   const leader = await openLeader(site)
   await write(leader, "/before.txt", "before")
+  await closeWithinLimit(leader)
+  // Not a leader kept busy: Firefox runs both tabs on one thread, so the second would stall too.
+  const holder = await openReadyPage(site.context, site.origin)
+  await holdWorkspaceLock(holder)
   const queued = await openReadyPage(site.context, site.origin)
-  await keepBusy(leader)
   await joinNamed(queued, WORKSPACE)
   await waitFor(queued, () => waitsForStorage(queued), Boolean, "the old tab waits for the storage")
   await site.clear(queued)
-  await closeWithinLimit(leader)
+  await closeWithinLimit(holder)
   const { state } = await waitFor(
     queued,
     () => snapshot(queued),
@@ -259,11 +262,18 @@ async function assertAdmitted(site: Site, queued: Page): Promise<void> {
   await assertUsable(site, queued, "led by a queued tab")
 }
 
-/** `page` answers nobody for longer than the case runs. It closes all the same. */
-function keepBusy(page: Page): Promise<unknown> {
+/** `page` holds the workspace lock until it closes, as a runtime without presence does. */
+function holdWorkspaceLock(page: Page): Promise<void> {
   return page.evaluate(
-    (ms) => (globalThis as unknown as PageHandle).__waffleWorkspacePresence.busy(ms, ms),
-    CLEAR_CAP_MS,
+    (name) =>
+      new Promise<void>((held, failed) => {
+        const untilClosed = () => {
+          held()
+          return new Promise<never>(() => {})
+        }
+        navigator.locks.request(name, untilClosed).catch(failed)
+      }),
+    workspaceLockName(WORKSPACE),
   )
 }
 
@@ -292,7 +302,7 @@ const CASES = [
   closedThenReopened,
   openedBesideOldTab,
   leaderAndFollower,
-  queuedBehindOldLeader,
+  queuedThroughClear,
   clearedTwice,
 ]
 
