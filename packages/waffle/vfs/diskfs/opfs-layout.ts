@@ -162,6 +162,11 @@ async function admittedRoot(
   return opfs
 }
 
+/** The site's OPFS root, looked up again after a passing failure as every storage lookup is. */
+export function findOpfsRoot(context: string): Promise<FileSystemDirectoryHandle> {
+  return pastRaces(async () => ({ value: await requireOpfsRoot(context) }))
+}
+
 /** The site's storage root, or undefined while it has none. Creates nothing. */
 export function findStorageRoot(
   context: string,

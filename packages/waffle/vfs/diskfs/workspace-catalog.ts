@@ -7,7 +7,13 @@ import { VfsOwnerLostError } from "../shared/owner-lost.js"
 import { StorageBackend } from "../types.js"
 import { crc32 } from "./crc32.js"
 import { CorruptDiskError } from "./format.js"
-import { findStorageRoot, workspaceCatalogSlotName, type RootAdmission } from "./opfs-layout.js"
+import { admitOnly } from "./lock-root.js"
+import {
+  findOpfsRoot,
+  findStorageRoot,
+  workspaceCatalogSlotName,
+  type RootAdmission,
+} from "./opfs-layout.js"
 import { abortError, raceAbort } from "./opfs-probe.js"
 import {
   classifySyncAccessHandleError,
@@ -659,6 +665,18 @@ export class OpfsWorkspaceCatalog {
 export interface CatalogRowEntry {
   readonly row: CatalogRow
   readonly incompletePublication: boolean
+}
+
+/**
+ * Notes the present OPFS root, and refuses any other from then on. Call it before the first Web Lock.
+ * The lookup fails as a catalog read does.
+ */
+export async function admitPresentRoot(): Promise<RootAdmission> {
+  try {
+    return admitOnly(await findOpfsRoot("OPFS workspace catalog is unavailable"))
+  } catch (error) {
+    throw catalogFailure(error)
+  }
 }
 
 /**

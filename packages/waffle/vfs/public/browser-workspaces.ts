@@ -1,14 +1,10 @@
 import { runtimeOpfsIoHost, type OpfsIoHost, type OpfsSource } from "../diskfs/opfs-io-host.js"
-import { admitOnly } from "../diskfs/lock-root.js"
 import { raceAbort } from "../diskfs/opfs-probe.js"
-import {
-  classifyWebLockError,
-  requireOpfsRoot,
-  requireWebLocks,
-} from "../diskfs/storage-availability.js"
+import { classifyWebLockError, requireWebLocks } from "../diskfs/storage-availability.js"
 import {
   CatalogRowState,
   OpfsWorkspaceCatalog,
+  admitPresentRoot,
   isIncompletePublication,
   isRowDeletedInBothSlots,
   isRowPendingRemoval,
@@ -504,7 +500,7 @@ export function createOpfsWorkspacesApi(options: OpfsWorkspacesTestOptions = {})
    * wait, it would be the new one, with volumes this page's lock does not guard.
    */
   const eraseCorrupt = async (name: string): Promise<void> => {
-    const admit = admitOnly(await requireOpfsRoot())
+    const admit = await admitPresentRoot()
     const releaseLock = await lockWorkspace(name, { wait: false })
     try {
       if (await readCatalogEntry(name, admit)) {
