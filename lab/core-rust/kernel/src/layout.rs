@@ -342,8 +342,8 @@ pub mod area {
     pub const PATHS: u32 = 384;
     pub const KEPT: u32 = 8704;
     pub const KEPT_BITS: u32 = 9;
-    pub const KEPT_BYTES: u32 = 96;
-    pub const BYTES: u32 = 57856;
+    pub const KEPT_BYTES: u32 = 160;
+    pub const BYTES: u32 = 90624;
 }
 pub mod kept {
     pub const VERSION: u32 = 0;
@@ -353,19 +353,21 @@ pub mod kept {
     pub const INO: u32 = 16;
     pub const UID: u32 = 20;
     pub const GID: u32 = 24;
+    pub const SEQ: u32 = 28;
     pub const PATH: u32 = 32;
-    pub const WORDS: u32 = 96;
+    pub const FOUND: u32 = 96;
+    pub const WORDS: u32 = 160;
 }
 pub mod store {
-    pub const START: u32 = 10125312;
+    pub const START: u32 = 12222464;
     pub const LOCK_OWNER: u32 = 1073741823;
     pub const LOCK_WAITERS: u32 = 1073741824;
-    pub const INODES: u32 = 10233088;
-    pub const DENTRIES: u32 = 10757376;
-    pub const HANDLES: u32 = 11281664;
-    pub const PAGE_TABLE: u32 = 11314432;
-    pub const BUCKETS: u32 = 10200320;
-    pub const UNDO: u32 = 10134784;
+    pub const INODES: u32 = 12330240;
+    pub const DENTRIES: u32 = 12854528;
+    pub const HANDLES: u32 = 13378816;
+    pub const PAGE_TABLE: u32 = 13411584;
+    pub const BUCKETS: u32 = 12297472;
+    pub const UNDO: u32 = 12231936;
     pub const BUCKET_MASK: u32 = 8191;
     pub const MAX_INODES: u32 = 4096;
     pub const MAX_DENTRIES: u32 = 8192;

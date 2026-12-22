@@ -27,37 +27,64 @@ const DENTRIES: Table =
 const HANDLES: Table =
     Table { free: head(header::HANDLE_FREE), high: head(header::HANDLE_HIGH), rows: store::HANDLES, row_bytes: handle::WORDS, count: store::MAX_HANDLES, link: handle::NEXT };
 
-/// Take a row. 0 when the table is full.
-#[inline(always)]
-fn take(change: &mut Change, table: Table) -> i32 {
-    let free = get(table.free);
-    if free != 0 {
-        change.set(table.free, get(table.rows + free as u32 * table.row_bytes + table.link));
-        return free;
-    }
-    let next = get(table.high);
-    if next as u32 >= table.count {
-        return 0;
-    }
-    change.set(table.high, next + 1);
-    next
+/// The next free row, and what taking it changes.
+#[derive(Clone, Copy)]
+pub struct Free {
+    pub number: i32,
+    pub row: At,
+    list: At,
+    next: i32,
 }
-#[inline(always)]
-pub fn take_handle(change: &mut Change) -> i32 {
-    take(change, HANDLES)
+impl Free {
+    #[inline(always)]
+    pub fn note(self, change: &mut Change) {
+        change.note(self.list);
+    }
+    #[inline(always)]
+    pub fn take(self) {
+        put(self.list, self.next);
+    }
+}
+impl Table {
+    /// Whether so many rows are free.
+    #[inline(always)]
+    fn has(self, count: u32) -> bool {
+        let unused = self.count - get(self.high) as u32;
+        unused >= count || self.lists(count - unused)
+    }
+    #[inline(always)]
+    fn lists(self, count: u32) -> bool {
+        let mut free = get(self.free);
+        for _ in 1..count {
+            free = get(self.rows + free as u32 * self.row_bytes + self.link);
+        }
+        free != 0
+    }
+    /// Only when it has one.
+    #[inline(always)]
+    fn next(self) -> Free {
+        let free = get(self.free);
+        let number = if free != 0 { free } else { get(self.high) };
+        let row = self.rows + number as u32 * self.row_bytes;
+        if free != 0 { Free { number, row, list: self.free, next: get(row + self.link) } } else { Free { number, row, list: self.high, next: number + 1 } }
+    }
 }
 #[inline(always)]
 pub fn has_handle() -> bool {
-    get(HANDLES.free) != 0 || (get(HANDLES.high) as u32) < HANDLES.count
+    HANDLES.has(1)
 }
-/// Give a handle back.
 #[inline(always)]
-pub fn free_handle(change: &mut Change, number: i32) {
-    let row = store::HANDLES + number as u32 * handle::WORDS;
-    change.set(row + handle::INODE, 0);
-    change.set(row + handle::NEXT, get(HANDLES.free));
-    change.set(HANDLES.free, number);
+pub fn next_handle() -> Free {
+    HANDLES.next()
 }
+/// Give a handle back. Its inode and the list are noted.
+#[inline(always)]
+pub fn free_handle(row: At, number: i32) {
+    put(row + handle::INODE, 0);
+    put(row + handle::NEXT, get(HANDLES.free));
+    put(HANDLES.free, number);
+}
+pub const FREE_HANDLES: At = HANDLES.free;
 
 /// What a new file gets from whoever makes it.
 #[derive(Clone, Copy)]
@@ -77,111 +104,115 @@ pub fn add_file(change: &mut Change, parent: i32, name: Name, maker: Maker) -> i
     if !maker.who.may(directory, get(directory + inode::MODE), May::CHANGE) {
         return -errno::ACCES;
     }
-    if load(head(header::FULL)) != 0 {
+    if load(head(header::FULL)) != 0 || !INODES.has(1) || !DENTRIES.has(1 + slots(name.bytes)) {
         return NOT_HERE;
     }
-    change.open(head(header::NAMES));
-    let ino = new_inode(change, maker);
-    if ino == 0 || !attach(change, parent, ino, name) {
-        return NOT_HERE;
-    }
-    change.set_float(directory + inode::MTIME, maker.now);
-    change.set_float(directory + inode::CTIME, maker.now);
-    dirty_inode(change, parent);
-    ino
-}
-#[inline(always)]
-fn new_inode(change: &mut Change, maker: Maker) -> i32 {
-    let ino = take(change, INODES);
-    if ino == 0 {
-        return 0;
-    }
-    let row = inode_row(ino);
-    change.open(row + inode::SEQ);
-    change.set(row + inode::MODE, file_type::FILE << 16 | maker.mode);
-    change.set(row + inode::UID, maker.who.uid);
-    change.set(row + inode::GID, maker.who.gid);
-    change.set(row + inode::NLINK, 1);
-    change.set_float(row + inode::SIZE, 0.0);
-    change.set_float(row + inode::ATIME, maker.now);
-    change.set_float(row + inode::MTIME, maker.now);
-    change.set_float(row + inode::CTIME, maker.now);
-    change.set(row + inode::DIRTY, 0);
-    change.set(row + inode::COOKIE, FIRST_COOKIE);
-    change.set(row + inode::AUX, 0);
-    dirty_inode(change, ino);
-    ino
-}
-/// Give the name in `parent` to `ino`. The names are open.
-#[inline(always)]
-fn attach(change: &mut Change, parent: i32, ino: i32, name: Name) -> bool {
-    let entry = take(change, DENTRIES);
-    if entry == 0 {
-        return false;
-    }
-    let row = dentry_row(entry);
-    if !put_name(change, row, name) {
-        return false;
-    }
-    let directory = inode_row(parent);
+    let new = INODES.next();
+    let entry = DENTRIES.next();
     let bucket = name.bucket(parent);
     let last = get(directory + inode::LAST);
-    change.open(directory + inode::SEQ);
-    change.set(row + dentry::PARENT, parent);
-    change.set(row + dentry::CHILD, ino);
-    change.set(row + dentry::HASH, name.hash as i32);
-    change.set(row + dentry::LENGTH, name.bytes as i32);
-    change.set(row + dentry::COOKIE, get(directory + inode::COOKIE));
-    change.set(row + dentry::NEXT, 0);
-    change.set(row + dentry::PREVIOUS, last);
-    change.set(row + dentry::DIRTY, 0);
-    change.set(row + dentry::BUCKET_NEXT, get(bucket));
-    change.set(bucket, entry);
-    change.set(if last == 0 { directory + inode::FIRST } else { dentry_row(last) + dentry::NEXT }, entry);
-    change.set(directory + inode::LAST, entry);
-    change.add(directory + inode::COOKIE, 1);
-    change.add(directory + inode::COUNT, 1);
-    dirty_dentry(change, entry);
-    true
+    let link = if last == 0 { directory + inode::FIRST } else { dentry_row(last) + dentry::NEXT };
+    // Of a free row, only the words that say it is free, or lead to the next one.
+    new.note(change);
+    change.note(new.row + inode::MODE);
+    change.note(new.row + inode::DIRTY);
+    entry.note(change);
+    change.note(entry.row + dentry::PARENT);
+    change.note(entry.row + dentry::NEXT);
+    change.note(bucket);
+    change.note(link);
+    change.note(directory + inode::LAST);
+    change.note(directory + inode::COOKIE);
+    change.note(directory + inode::COUNT);
+    change.note_float(directory + inode::MTIME);
+    change.note_float(directory + inode::CTIME);
+    change.open(new.number, parent);
+
+    new.take();
+    fill(new.row, maker);
+    dirty_inode(change, new.number);
+
+    entry.take();
+    put_name(change, entry.row, name);
+    let cookie = get(directory + inode::COOKIE);
+    put(entry.row + dentry::PARENT, parent);
+    put(entry.row + dentry::CHILD, new.number);
+    put(entry.row + dentry::HASH, name.hash as i32);
+    put(entry.row + dentry::LENGTH, name.bytes as i32);
+    put(entry.row + dentry::COOKIE, cookie);
+    put(entry.row + dentry::NEXT, 0);
+    put(entry.row + dentry::PREVIOUS, last);
+    put(entry.row + dentry::DIRTY, 0);
+    put(entry.row + dentry::BUCKET_NEXT, get(bucket));
+    put(bucket, entry.number);
+    put(link, entry.number);
+    dirty_dentry(change, entry.number);
+
+    put(directory + inode::LAST, entry.number);
+    put(directory + inode::COOKIE, cookie + 1);
+    put(directory + inode::COUNT, get(directory + inode::COUNT) + 1);
+    put_float(directory + inode::MTIME, maker.now);
+    put_float(directory + inode::CTIME, maker.now);
+    dirty_inode(change, parent);
+    new.number
 }
 #[inline(always)]
-fn put_name(change: &mut Change, row: At, name: Name) -> bool {
+fn fill(row: At, maker: Maker) {
+    put(row + inode::MODE, file_type::FILE << 16 | maker.mode);
+    put(row + inode::UID, maker.who.uid);
+    put(row + inode::GID, maker.who.gid);
+    put(row + inode::NLINK, 1);
+    put_float(row + inode::SIZE, 0.0);
+    put_float(row + inode::ATIME, maker.now);
+    put_float(row + inode::MTIME, maker.now);
+    put_float(row + inode::CTIME, maker.now);
+    put(row + inode::DIRTY, 0);
+    put(row + inode::COOKIE, FIRST_COOKIE);
+    put(row + inode::AUX, 0);
+}
+/// How many rows of their own the bytes of a name take.
+#[inline(always)]
+fn slots(bytes: u32) -> u32 {
+    if bytes <= INLINE_NAME_BYTES { 0 } else { bytes.div_ceil(OVERFLOW_BYTES) }
+}
+#[inline(always)]
+fn put_name(change: &mut Change, row: At, name: Name) {
     if name.bytes <= INLINE_NAME_BYTES {
-        put_bytes(change, name.at, row + dentry::NAME, name.bytes);
-        return true;
+        put_bytes(name.at, row + dentry::NAME, name.bytes);
+        return;
     }
     let mut link = row + dentry::NAME;
     let mut done = 0;
     while done < name.bytes {
-        let slot = take(change, DENTRIES);
-        if slot == 0 {
-            return false;
-        }
-        change.set(link, slot);
-        let part = dentry_row(slot);
-        link = part + overflow::NEXT;
-        change.set(link, 0);
-        put_bytes(change, name.at + done, part + overflow::NAME, (name.bytes - done).min(OVERFLOW_BYTES));
+        let part = DENTRIES.next();
+        part.note(change);
+        // A part of the name goes over this one.
+        change.note(part.row + dentry::NEXT);
+        change.mark();
+        part.take();
+        put(link, part.number);
+        link = part.row + overflow::NEXT;
+        put(link, 0);
+        put_bytes(name.at + done, part.row + overflow::NAME, (name.bytes - done).min(OVERFLOW_BYTES));
         done += OVERFLOW_BYTES;
     }
-    true
 }
 /// Whole words, with zeros after the last byte.
 #[inline(always)]
-fn put_bytes(change: &mut Change, from: At, to: At, bytes: u32) {
+fn put_bytes(from: At, to: At, bytes: u32) {
     let mut done = 0;
     while done + 4 <= bytes {
-        change.set(to + done, get_unaligned(from + done) as i32);
+        put(to + done, get_unaligned(from + done) as i32);
         done += 4;
     }
     if done < bytes {
-        change.set(to + done, last_word(from + done, bytes - done) as i32);
+        put(to + done, last_word(from + done, bytes - done) as i32);
     }
 }
 
 /// Tell the disk Worker which rows to save. Only with a volume.
 #[inline(always)]
-pub fn dirty_inode(change: &mut Change, ino: i32) {
+fn dirty_inode(change: &mut Change, ino: i32) {
     dirty(change, inode_row(ino) + inode::DIRTY, head(header::DIRTY_INODES), ino);
 }
 #[inline(always)]
@@ -189,13 +220,16 @@ fn dirty_dentry(change: &mut Change, entry: i32) {
     dirty(change, dentry_row(entry) + dentry::DIRTY, head(header::DIRTY_DENTRIES), entry);
 }
 #[inline(always)]
-fn dirty(change: &mut Change, mark: At, list: At, number: i32) {
+fn dirty(change: &mut Change, link: At, list: At, number: i32) {
     if get(head(header::DURABLE)) == 0 {
         return;
     }
     change.is_for_disk = true;
-    if get(mark) == 0 {
-        change.set(mark, get(list));
-        change.set(list, number);
+    if get(link) == 0 {
+        change.note(link);
+        change.note(list);
+        change.mark();
+        put(link, get(list));
+        put(list, number);
     }
 }

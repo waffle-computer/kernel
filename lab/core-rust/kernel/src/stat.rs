@@ -104,7 +104,7 @@ pub fn is_current(entry: At, ino: i32) -> bool {
     version(moved, names, ino) == get(entry + kept::VERSION)
 }
 
-/// Copy what `stat` tells to the area. 0, or a negative answer.
+/// What `stat` tells, in the area. Answers where, or a negative answer.
 #[inline(always)]
 pub fn stat(question: Question) -> i32 {
     let entry = question.entry();
@@ -138,7 +138,24 @@ fn recalled(area: Area, entry: At, ino: i32) -> i32 {
     // The inode's sequence first: while it stays the same, the name and what it leads to are from one moment.
     let row = inode_row(ino);
     let before = load(row + inode::SEQ);
-    if is_current(entry, ino) { read_row(area, ino, row, before) } else { TORN }
+    if !is_current(entry, ino) {
+        return TORN;
+    }
+    if before != get(entry + kept::SEQ) {
+        return read_again(area.fence(), entry, ino, before);
+    }
+    (entry + kept::FOUND) as i32
+}
+/// The path still leads there, but the inode has changed.
+#[inline(never)]
+fn read_again(fence: At, entry: At, ino: i32, before: i32) -> i32 {
+    // Odd, so that nobody takes half of it for an answer.
+    put(entry + kept::SEQ, -1);
+    if !read_row(fence, entry + kept::FOUND, ino, before) {
+        return TORN;
+    }
+    put(entry + kept::SEQ, before);
+    (entry + kept::FOUND) as i32
 }
 #[inline(never)]
 fn stat_by_name(area: Area, uid: i32, gid: i32, start: i32, bytes: u32, follow: bool, entry: At) -> i32 {
@@ -151,31 +168,40 @@ fn stat_by_name(area: Area, uid: i32, gid: i32, start: i32, bytes: u32, follow: 
     let at = area.path();
     let path = Head64::at(at);
     let Walked { ino, ends_in_link, links: _ } = walk(area, who, start, at, bytes, follow, 0);
-    let row = inode_row(ino);
-    let answer = if ino > 0 { read_row(area, ino, row, load(row + inode::SEQ)) } else { ino };
+    let is_kept = bytes <= PIECE_BYTES && moved & 1 == 0 && ino > TORN;
+    let to = if is_kept { entry + kept::FOUND } else { area.out() };
+    if is_kept {
+        // What was here is written over.
+        put(entry + kept::LENGTH, 0);
+    }
+    let before = if ino > 0 { load(inode_row(ino) + inode::SEQ) } else { 0 };
+    if ino > 0 && !read_row(area.fence(), to, ino, before) {
+        return TORN;
+    }
     area.settle_loads();
     if load(head(header::NAMES)) != names {
         return TORN;
     }
-    let is_kept = bytes <= PIECE_BYTES && moved & 1 == 0 && (answer == 0 || answer > TORN);
     if is_kept {
         put(entry + kept::VERSION, version(moved, names, ino));
         put(entry + kept::START, start);
-        put(entry + kept::LENGTH, bytes as i32);
         put(entry + kept::HOLDS, if ends_in_link { 1 << follow as i32 } else { HOLDS_EITHER });
         put(entry + kept::INO, ino);
         put(entry + kept::UID, uid);
         put(entry + kept::GID, gid);
+        put(entry + kept::SEQ, before);
         path.put(entry + kept::PATH);
+        put(entry + kept::LENGTH, bytes as i32);
     }
-    answer
+    if ino > 0 { to as i32 } else { ino }
 }
+/// Copy what the inode at `ino` says, in the order of `area::OUT`. False if it was changing.
 #[inline(always)]
-fn read_row(area: Area, ino: i32, row: At, before: i32) -> i32 {
-    let out = area.out();
+fn read_row(fence: At, out: At, ino: i32, before: i32) -> bool {
+    let row = inode_row(ino);
     let mode = get(row + inode::MODE);
     if before & 1 != 0 || mode == 0 {
-        return TORN;
+        return false;
     }
     put(out, ino);
     put(out + 4, mode);
@@ -188,6 +214,6 @@ fn read_row(area: Area, ino: i32, row: At, before: i32) -> i32 {
     put_float(out + 40, get_float(row + inode::MTIME));
     put_float(out + 48, get_float(row + inode::CTIME));
     // Cheaper than atomic loads of all fields, which JavaScriptCore makes slow.
-    area.settle_loads();
-    if load(row + inode::SEQ) == before { 0 } else { TORN }
+    store(fence, 0);
+    load(row + inode::SEQ) == before
 }

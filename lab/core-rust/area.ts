@@ -19,8 +19,8 @@ const PATHS = NAME + NAME_ROOM
 const KEPT_AT = PATHS + 2 * PATH_ROOM
 /** Paths a Worker remembers. */
 const KEPT_BITS = 9
-/** One remembered path, in words. The path itself has 64 bytes. */
-export const KEPT = { VERSION: 0, START: 1, LENGTH: 2, HOLDS: 3, INO: 4, UID: 5, GID: 6, PATH: 8, WORDS: 24 } as const
+/** One remembered path, in words. The path itself has 64 bytes, and then comes what `stat` answers for `SEQ` of its inode. */
+export const KEPT = { VERSION: 0, START: 1, LENGTH: 2, HOLDS: 3, INO: 4, UID: 5, GID: 6, SEQ: 7, PATH: 8, FOUND: 24, WORDS: 40 } as const
 const KEPT_BYTES = KEPT.WORDS * 4
 const BYTES = Math.ceil((KEPT_AT + (KEPT_BYTES << KEPT_BITS)) / ALIGNED) * ALIGNED
 

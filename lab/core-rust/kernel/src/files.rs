@@ -60,7 +60,7 @@ pub fn open(me: Caller, question: Question, wanted: Wanted) -> i32 {
     };
     let answer = open_locked(&mut change, me, question, wanted, now);
     if answer < 0 {
-        change.abandon();
+        change.give_up();
     } else {
         change.finish();
     }
@@ -111,26 +111,33 @@ fn open_locked(change: &mut Change, me: Caller, question: Question, wanted: Want
     if empties || own_terminal || changes_image {
         return NOT_HERE;
     }
-    let number = take_handle(change);
-    let to = store::HANDLES + number as u32 * handle::WORDS;
-    // Nobody reads the rest of a row that is free, so an undo only has to make it free again.
-    put(to + handle::FLAGS, wanted.for_store(question.follow));
-    put(to + handle::OWNER, description + 1);
-    put(to + handle::FLOCK, 0);
-    put(to + handle::DIR_AT, 0);
-    put_float(to + handle::POSITION, 0.0);
-    change.set(to + handle::INODE, ino);
-    change.add(row + inode::OPENS, 1);
-
+    let new = next_handle();
     let to = file_row(description);
+    let descriptor = me.process + proc::FDS + fd as u32 * FD_BYTES;
+    new.note(change);
+    change.note(new.row + handle::INODE);
+    change.note(row + inode::OPENS);
+    change.note(to + file::KIND);
+    change.note(descriptor);
+    change.mark();
+    new.take();
+    // Nobody reads the rest of a row that is free, so an undo only has to make it free again.
+    put(new.row + handle::FLAGS, wanted.for_store(question.follow));
+    put(new.row + handle::OWNER, description + 1);
+    put(new.row + handle::FLOCK, 0);
+    put(new.row + handle::DIR_AT, 0);
+    put_float(new.row + handle::POSITION, 0.0);
+    put(new.row + handle::INODE, ino);
+    put(row + inode::OPENS, get(row + inode::OPENS) + 1);
+
     let path_only = if only_name { kernel::FILE_PATH_ONLY } else { 0 };
     put(to + file::REFS, 1);
     put(to + file::FLAGS, wanted.fd_flags & kernel::FILE_FLAGS | wanted.access << kernel::FILE_ACCESS | path_only);
-    put(to + file::OBJECT, number);
+    put(to + file::OBJECT, new.number);
     put(to + file::AUX, aux);
-    change.set(to + file::KIND, kind_of(kind, aux));
+    put(to + file::KIND, kind_of(kind, aux));
     let flags = if wanted.has(CLOEXEC) { kernel::FD_CLOEXEC } else { 0 };
-    change.set(me.process + proc::FDS + fd as u32 * FD_BYTES, (description + 1) | flags);
+    put(descriptor, (description + 1) | flags);
     put(FILE_HINT, (description + 1) % kernel::MAX_FILES);
     fd
 }
@@ -309,7 +316,7 @@ pub fn dup(me: Caller, fd: i32, target: i32, exact: bool, cloexec: bool) -> i32 
     };
     let answer = dup_locked(&mut change, me, fd, target, exact, if cloexec { kernel::FD_CLOEXEC } else { 0 });
     if answer < 0 {
-        change.abandon();
+        change.give_up();
     } else {
         change.finish();
     }
@@ -325,27 +332,29 @@ fn dup_locked(change: &mut Change, me: Caller, fd: i32, target: i32, exact: bool
     if target < 0 || target >= fd_limit(me) {
         return if exact { -kernel_errno::BADF } else { -kernel_errno::INVAL };
     }
-    if !exact {
-        let free = free_descriptor(me, target);
-        if free >= 0 {
-            change.set(me.process + proc::FDS + free as u32 * FD_BYTES, (description + 1) | flags);
-            change.add(file_row(description) + file::REFS, 1);
-        }
-        return free;
+    let references = file_row(description) + file::REFS;
+    let place = if exact { target } else { free_descriptor(me, target) };
+    if place < 0 {
+        return place;
     }
-    if target == fd {
+    if place == fd {
         return -kernel_errno::INVAL;
     }
-    change.add(file_row(description) + file::REFS, 1);
-    let old = me.descriptor(target);
-    if old != 0 {
-        let answer = drop_file(change, (old & kernel::FD_FILE) - 1);
-        if answer != 0 {
-            return answer;
-        }
+    let old = me.descriptor(place);
+    let dropped = if old == 0 { Dropped::NOTHING } else { Dropped::of(old) };
+    if dropped.is_not_here {
+        return NOT_HERE;
     }
-    change.set(me.process + proc::FDS + target as u32 * FD_BYTES, (description + 1) | flags);
-    target
+    let descriptor = me.process + proc::FDS + place as u32 * FD_BYTES;
+    change.note(references);
+    change.note(descriptor);
+    dropped.note(change);
+    change.mark();
+    // Both may be the same file.
+    put(references, get(references) + 1);
+    dropped.go();
+    put(descriptor, (description + 1) | flags);
+    place
 }
 
 #[inline(always)]
@@ -354,46 +363,77 @@ pub fn close(me: Caller, fd: i32) -> i32 {
         return NOT_HERE;
     };
     let word = me.descriptor(fd);
-    if word == 0 {
-        change.abandon();
-        return -kernel_errno::BADF;
+    let dropped = if word == 0 { Dropped::NOTHING } else { Dropped::of(word) };
+    if word == 0 || dropped.is_not_here {
+        change.give_up();
+        return if word == 0 { -kernel_errno::BADF } else { NOT_HERE };
     }
-    change.set(me.process + proc::FDS + fd as u32 * FD_BYTES, 0);
-    let answer = drop_file(&mut change, (word & kernel::FD_FILE) - 1);
-    if answer < 0 {
-        change.abandon();
-    } else {
-        change.finish();
-    }
-    answer
-}
-/// One reference less. The last one of a pipe or a terminal may have to wake others, a lock on the file may let others in,
-/// and an unlinked file has pages to free: all that is for TypeScript.
-#[inline(always)]
-fn drop_file(change: &mut Change, description: i32) -> i32 {
-    let row = file_row(description);
-    let references = get(row + file::REFS) - 1;
-    if references > 0 {
-        change.set(row + file::REFS, references);
-        return 0;
-    }
-    if !is_stored(get(row + file::KIND)) {
-        return NOT_HERE;
-    }
-    let number = get(row + file::OBJECT);
-    let from = store::HANDLES + (number as u32 & (store::MAX_HANDLES - 1)) * handle::WORDS;
-    let ino = get(from + handle::INODE);
-    let opened = inode_row(ino);
-    let is_last_of_unlinked = get(opened + inode::NLINK) == 0 && get(opened + inode::OPENS) == 1;
-    if get(from + handle::FLOCK) != 0 || is_last_of_unlinked {
-        return NOT_HERE;
-    }
-    change.set(row + file::REFS, 0);
-    change.set(row + file::KIND, file_kind::FREE);
-    free_handle(change, number);
-    change.add(opened + inode::OPENS, -1);
-    put(FILE_HINT, description);
+    let descriptor = me.process + proc::FDS + fd as u32 * FD_BYTES;
+    change.note(descriptor);
+    dropped.note(&mut change);
+    change.mark();
+    put(descriptor, 0);
+    dropped.go();
+    change.finish();
     0
+}
+/// One reference less to an open file.
+#[derive(Clone, Copy)]
+struct Dropped {
+    /// The last one of a pipe or a terminal may have to wake others, a lock on the file may let others in, and an unlinked file
+    /// has pages to free: all that is for TypeScript.
+    is_not_here: bool,
+    /// Its row, or 0 for none.
+    row: At,
+    description: i32,
+    /// The handle behind it and its inode, when this is the last reference.
+    number: i32,
+    handle: At,
+    inode: At,
+}
+impl Dropped {
+    const NOTHING: Dropped = Dropped { is_not_here: false, row: 0, description: 0, number: 0, handle: 0, inode: 0 };
+    /// `word` is the descriptor's.
+    #[inline(always)]
+    fn of(word: i32) -> Dropped {
+        let description = (word & kernel::FD_FILE) - 1;
+        let row = file_row(description);
+        if get(row + file::REFS) > 1 {
+            return Dropped { row, ..Dropped::NOTHING };
+        }
+        let number = get(row + file::OBJECT);
+        let from = store::HANDLES + (number as u32 & (store::MAX_HANDLES - 1)) * handle::WORDS;
+        let opened = inode_row(get(from + handle::INODE));
+        let is_last_of_unlinked = get(opened + inode::NLINK) == 0 && get(opened + inode::OPENS) == 1;
+        let is_not_here = !is_stored(get(row + file::KIND)) || get(from + handle::FLOCK) != 0 || is_last_of_unlinked;
+        Dropped { is_not_here, row, description, number, handle: from, inode: opened }
+    }
+    #[inline(always)]
+    fn note(self, change: &mut Change) {
+        if self.row == 0 {
+            return;
+        }
+        change.note(self.row + file::REFS);
+        if self.handle != 0 {
+            change.note(self.row + file::KIND);
+            change.note(self.handle + handle::INODE);
+            change.note(FREE_HANDLES);
+            change.note(self.inode + inode::OPENS);
+        }
+    }
+    #[inline(always)]
+    fn go(self) {
+        if self.row == 0 {
+            return;
+        }
+        put(self.row + file::REFS, get(self.row + file::REFS) - 1);
+        if self.handle != 0 {
+            put(self.row + file::KIND, file_kind::FREE);
+            free_handle(self.handle, self.number);
+            put(self.inode + inode::OPENS, get(self.inode + inode::OPENS) - 1);
+            put(FILE_HINT, self.description);
+        }
+    }
 }
 
 fn clock() -> f64 {
