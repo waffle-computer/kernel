@@ -198,11 +198,9 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
   })
   const gateCommand = ["bash", "-eo", "pipefail", "-c", String(gateCheck?.run)]
   const allFalseFlags: Record<string, string> = {
-    NETWORK_BUILT: "false",
     RELAY: "false",
     RELAY_SERVER_SELECTED: "false",
     WAFFLIFY_SELECTED: "false",
-    NETWORK: "false",
     BROWSER_SELECTED: "false",
     LIBC: "false",
     NODE_HOST: "false",
@@ -299,7 +297,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
     expect(runGate({ SELECTION_VALID: bad }), `SELECTION_VALID=${bad}`).toBe(1)
   expect(runGate({ RUNTIME_ARCHIVE: "" })).toBe(1)
   // Missing or malformed leaf outputs fail closed.
-  for (const leaf of ["LIBC", "NETWORK", "RELAY", "PROGRAM_SDK", "SITE_SELECTED"])
+  for (const leaf of ["LIBC", "RELAY", "PROGRAM_SDK", "SITE_SELECTED"])
     for (const bad of ["", "maybe"]) expect(runGate({ [leaf]: bad }), `${leaf}=${bad}`).toBe(1)
   // Derived flags must match the leaf flags received across the job boundary.
   expect(
@@ -365,7 +363,6 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
   const declaredOutputs = new Set(Object.keys(artifactOutputs))
   const explicitOutputs: Record<string, string> = {
     paths_outcome: "${{ steps.paths.outcome }}",
-    network_built: "${{ steps.network-artifact.outputs.cache-hit != 'true' }}",
     runtime_archive: "${{ steps.pack.outputs.archive }}",
   }
   for (const [name, expr] of Object.entries(artifactOutputs)) {
@@ -453,7 +450,6 @@ function runCentralSelect(env: Record<string, string>): Record<string, string> {
         P_RELAY: "false",
         P_RELAY_SERVER: "false",
         P_WAFFLIFY: "false",
-        P_NETWORK: "false",
         P_BROWSER: "false",
         P_LIBC: "false",
         P_NODE_HOST: "false",
@@ -599,7 +595,6 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
       "relay",
       "relay_server",
       "wafflify",
-      "network",
       "browser",
       "libc",
       "node_host",
@@ -689,11 +684,7 @@ test("the native WASI command harness and libc profile inputs select libc qualif
   expect(selected("libc", "packages/waffle/scripts/build-rust-sysroot-fixtures.ts")).toBe(true)
   expect(selected("libc", "packages/waffle/scripts/fixture-sysroot.ts")).toBe(true)
   // The Rust bundle in the libc fixture cache is keyed on its thread source and toolchain pins.
-  for (const path of [
-    "packages/waffle/tests/fixtures/threads.rs",
-    "rust-toolchain.toml",
-    "packages/waffle/rust-toolchain.toml",
-  ])
+  for (const path of ["packages/waffle/tests/fixtures/threads.rs", "rust-toolchain.toml"])
     expect(selected("libc", path), path).toBe(true)
   expect(selected("libc", "packages/waffle/tooling/vfs-guest.ts")).toBe(true)
   expect(selected("libc", "packages/waffle/scripts/wasi-libc.json")).toBe(true)
@@ -722,9 +713,7 @@ test("the native WASI command harness and libc profile inputs select libc qualif
     expect(selected(group, "tools/wasi-libc-install.ts"), group).toBe(true)
     expect(selected(group, "tools/ci-release-download.ts"), group).toBe(true)
   }
-  for (const unrelated of ["relay_server", "network"]) {
-    expect(selected(unrelated, "packages/waffle/scripts/wasi-libc.json"), unrelated).toBe(false)
-  }
+  expect(selected("relay_server", "packages/waffle/scripts/wasi-libc.json")).toBe(false)
   const sdkToolTests = programSmokeSteps.find((step) => step.run === "bun run test:program-sdk")
   expect(record(sdkToolTests?.env).WASI_SDK_PATH).toBe(
     "${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux",
@@ -771,7 +760,6 @@ test("the native WASI command harness and libc profile inputs select libc qualif
     "packages/waffle/tests/fixtures/command-cwd-rust.rs",
     "packages/waffle/tests/fixtures/threads.rs",
     "rust-toolchain.toml",
-    "packages/waffle/rust-toolchain.toml",
   ]) {
     expect(
       keyInputs.some((pattern) => new Glob(pattern).match(input)),
@@ -877,7 +865,7 @@ test("relay consumers download one executable fixture before their gates", () =>
   }
 })
 
-const consumerFilters = ["network", "program_sdk", "browser", "libc"] as const
+const consumerFilters = ["program_sdk", "browser", "libc"] as const
 
 test("relay image inputs stay out of unrelated consumer gates", () => {
   for (const path of [
@@ -901,7 +889,7 @@ test("shared workflow inputs select the gates that consume them", () => {
       expect(selected(name, path), `${name}: ${path}`).toBe(true)
   }
   expect(selected("libc", ".github/actions/setup-wasmtime/action.yml")).toBe(true)
-  for (const name of ["network", "program_sdk", "browser"])
+  for (const name of ["program_sdk", "browser"])
     expect(selected(name, ".github/actions/setup-wasmtime/action.yml"), name).toBe(false)
   expect(selected("program_sdk", "tools/program-wasi-command.ts")).toBe(true)
   for (const runner of [
@@ -1003,21 +991,6 @@ test("release workflow isolates qualify, pack, publish, tag, build-binaries and 
       label,
     ).toBe(false)
   }
-})
-
-test("release restores the network artifact under the producer's exact key and paths", () => {
-  const producer = artifactSteps.find((step) => step.id === "network-artifact")
-  const restores = Object.values(releaseJobs).flatMap((job) => {
-    const steps = record(job).steps
-    if (!Array.isArray(steps)) throw new Error("expected release steps")
-    return steps
-      .map(record)
-      .filter((step) => String(record(step.with ?? {}).path).includes("network.wasm"))
-  })
-  expect(restores).toHaveLength(1)
-  expect(String(restores[0]?.uses)).toMatch(/^actions\/cache\/restore@[a-f0-9]{40}$/)
-  expect(record(restores[0]?.with).key).toBe(record(producer?.with).key)
-  expect(record(restores[0]?.with).path).toBe(record(producer?.with).path)
 })
 
 test("release qualify verifies the plan via integrity-pinned standards CLI and gates downstream jobs", () => {
@@ -1211,7 +1184,6 @@ test("browser selects runners, shared controls and guest fixtures", () => {
     "packages/waffle/group/state.ts",
     "packages/waffle/link/code.ts",
     "packages/waffle/tests/fixtures/memory-group-member.c",
-    "packages/waffle/rust-toolchain.toml",
     "rust-toolchain.toml",
   ])
     expect(selected("browser", path), path).toBe(true)
@@ -1230,7 +1202,6 @@ test("both browser shards share the browser-rust-cache key, paths and inputs wit
   }
   const key = String(record(producer.with).key)
   expect(key).toContain("p1-false-thr-true-v1-")
-  expect(key).toContain("'packages/waffle/Cargo.lock'")
   expect(key).toContain("'rust-toolchain.toml'")
 })
 
@@ -1255,7 +1226,6 @@ test("both browser shards run the thread runner on one Rust sysroot bundle, cach
     "packages/waffle/scripts/wasi-libc.json",
     "packages/waffle/tests/fixtures/threads.rs",
     "packages/waffle/tests/fixtures/command-cwd-rust.rs",
-    "packages/waffle/rust-toolchain.toml",
     "rust-toolchain.toml",
   ])
     expect(key, input).toContain(`'${input}'`)
@@ -1448,7 +1418,7 @@ test("browser shards partition the complete matrix into parallel and serial grou
   )
 })
 
-test("site runs independently before network preparation and blocks Complete CI gate on failure", () => {
+test("site runs independently before package preparation and blocks Complete CI gate on failure", () => {
   const site = coreSteps.filter(
     (step) => step["working-directory"] === "site" && step.id !== "site-smoke",
   )
@@ -1463,10 +1433,10 @@ test("site runs independently before network preparation and blocks Complete CI 
   expect(build?.if).toBe("steps.site-install.outcome == 'success'")
   expect(typecheck?.if).toBe("steps.site-install.outcome == 'success'")
   expect(siteTest?.if).toBe("steps.site-install.outcome == 'success'")
-  const networkCache = coreSteps.findIndex((step) => step.id === "network-artifact")
+  const prepare = coreSteps.findIndex((step) => step.run === "bun run prepare:package")
   for (const step of site) {
     expect(step["continue-on-error"]).toBe(true)
-    expect(coreSteps.indexOf(step)).toBeLessThan(networkCache)
+    expect(coreSteps.indexOf(step)).toBeLessThan(prepare)
   }
   const finalGate = coreSteps.find((step) => step.name === "Require successful site checks")
   expect(finalGate?.if).toBe(
@@ -1614,7 +1584,7 @@ test("site inputs select the Chromium smoke check against the build core already
   expect(record(sharedArtifacts.outputs).site).toBe("${{ steps.select.outputs.site }}")
 })
 
-test("Bun cache, network verification, workspace install and package checks run once in order", () => {
+test("Bun cache, workspace install and package checks run once in order", () => {
   const bunCaches = coreSteps.filter(
     (step) => step.uses === "actions/cache@v4" && record(step.with).path === "~/.bun/install/cache",
   )
@@ -1623,12 +1593,6 @@ test("Bun cache, network verification, workspace install and package checks run 
     "${{ runner.os }}-${{ runner.arch }}-bun-pm-v2-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'site/bun.lock') }}",
   )
 
-  const networkCache = coreSteps.findIndex((step) => step.id === "network-artifact")
-  const verify = coreSteps.findIndex((step) =>
-    stringField(step.run).includes(
-      "bun run --cwd packages/waffle tooling/build-network.ts --verify",
-    ),
-  )
   const install = coreSteps.findIndex(
     (step) => step.run === "bun install --frozen-lockfile --ignore-scripts",
   )
@@ -1642,9 +1606,7 @@ test("Bun cache, network verification, workspace install and package checks run 
   const tests = coreSteps.findIndex((step) => step.name === packageTestsStepName)
   const smoke = coreSteps.find((step) => step.run === packCheckCommand)
 
-  expect(networkCache).toBeGreaterThan(coreSteps.indexOf(bunCaches[0]!))
-  expect(verify).toBeGreaterThan(networkCache)
-  expect(install).toBeGreaterThan(verify)
+  expect(install).toBeGreaterThan(coreSteps.indexOf(bunCaches[0]!))
   expect(prepare).toBeGreaterThan(install)
   expect(quality).toBeGreaterThan(prepare)
   expect(allocRef).toBeGreaterThan(quality)
@@ -1658,11 +1620,6 @@ test("Bun cache, network verification, workspace install and package checks run 
     "bun packages/waffle/tooling/test-stall/reporter.ts",
   )
   expect(String(coreSteps[tests]?.run)).toContain("&& bun run test:ci")
-  expect(
-    coreSteps.filter((step) =>
-      stringField(step.run).includes("bun run --cwd packages/waffle build:network"),
-    ),
-  ).toHaveLength(0)
   // program-smoke restores the Bun cache read-only and bootstraps the workspace independently.
   const smokeBunRestore = programSmokeSteps.filter(
     (step) =>
@@ -1675,20 +1632,11 @@ test("Bun cache, network verification, workspace install and package checks run 
         step.uses === "actions/cache@v4" && record(step.with).path === "~/.bun/install/cache",
     ),
   ).toHaveLength(0)
-  const smokeNetwork = programSmokeSteps.findIndex(
-    (step) => step.name === "Install shared network artifact",
-  )
-  const smokeVerify = programSmokeSteps.findIndex((step) =>
-    stringField(step.run).includes(
-      "bun run --cwd packages/waffle tooling/build-network.ts --verify",
-    ),
-  )
   const smokeInstall = programSmokeSteps.findIndex(
     (step) => step.run === "bun install --frozen-lockfile --ignore-scripts",
   )
   const smokePrepare = programSmokeSteps.findIndex((step) => step.run === "bun run prepare:package")
-  expect(smokeVerify).toBeGreaterThan(smokeNetwork)
-  expect(smokeInstall).toBeGreaterThan(smokeVerify)
+  expect(smokeInstall).toBeGreaterThan(programSmokeSteps.indexOf(smokeBunRestore[0]!))
   expect(smokePrepare).toBeGreaterThan(smokeInstall)
 
   const manifest = record(
@@ -1705,99 +1653,6 @@ test("Bun cache, network verification, workspace install and package checks run 
   expect(allocSource).not.toMatch(/--unshallow|fetch.*--all/)
 })
 
-test("network producer publishes one exact-key artifact that every parallel consumer downloads", () => {
-  for (const path of [
-    "packages/waffle/Cargo.toml",
-    "packages/waffle/Cargo.lock",
-    "packages/waffle/rust-toolchain.toml",
-    "packages/waffle/network/src/lib.rs",
-    "packages/waffle/network/tests/module.rs",
-    "packages/waffle/tooling/build-network.ts",
-    "packages/waffle/tooling/network-translator.ts",
-    "packages/waffle/tooling/network-translator/package.json",
-    "packages/waffle/tooling/network-translator/bun.lock",
-    "packages/waffle/tooling/network-growth.ts",
-    "packages/waffle/tooling/check-network-rust.ts",
-    "packages/waffle/build.ts",
-    "packages/waffle/prepare.ts",
-    "packages/waffle/browser/net/module.ts",
-    "packages/waffle/tests/network-module.test.ts",
-    "packages/waffle/tests/network-module-host.test.ts",
-    "packages/waffle/tests/network-wire.test.ts",
-    "packages/waffle/tests/network-lazy.test.ts",
-    "packages/waffle/tests/packaging.test.ts",
-    "packages/waffle/tests/git-install.test.ts",
-    "packages/waffle/tests/node-exports.test.ts",
-    "packages/waffle/tests/runtime-size.test.ts",
-  ])
-    expect(selected("network", path), path).toBe(true)
-  for (const path of ["docs/network.md", "site/src/pages/index.astro", "site/bun.lock"])
-    expect(selected("network", path), path).toBe(false)
-
-  const artifactSteps = Array.isArray(sharedArtifacts.steps)
-    ? sharedArtifacts.steps.map(record)
-    : []
-  const producer = artifactSteps.find((step) => step.id === "network-artifact")
-  expect(producer?.uses).toBe("actions/cache@v4")
-  expect(record(producer?.with)["restore-keys"]).toBeUndefined()
-  const key = String(record(producer?.with).key)
-  expect(key).toContain("network-wasm-v2-")
-  expect(key).toContain("tooling/network-translator/**")
-  expect(key).toContain("tooling/network-growth.ts")
-  for (const artifact of [
-    "network.sha256",
-    "network.buffer.js",
-    "network.buffer.sha256",
-    "network.growth.json",
-  ])
-    expect(String(record(producer?.with).path)).toContain(artifact)
-  expect(
-    artifactSteps.filter((step) =>
-      stringField(step.run).includes("bun run --cwd packages/waffle build:network"),
-    ),
-  ).toHaveLength(1)
-  const networkUpload = artifactSteps.find(
-    (step) =>
-      step.uses === "actions/upload-artifact@v4" &&
-      record(step.with).name === "waffle-network-artifact",
-  )
-  expect(networkUpload).toBeDefined()
-  expect(record(networkUpload?.with).path).toBe(record(producer?.with).path)
-  // Parallel consumers download the shared network artifact and never compile build:network.
-  for (const [label, steps] of [
-    ["core", coreSteps],
-    ["browser-parallel", browserParallelSteps],
-    ["browser-webkit", browserWebkitSteps],
-    ["rust-sdk", rustSdkSteps],
-    ["relay-server", serverSteps],
-  ] as const) {
-    const installed = steps.find((step) => step.id === "network-artifact")
-    expect(installed?.uses, label).toBe("actions/download-artifact@v4")
-    expect(record(installed?.with), label).toEqual({
-      name: "waffle-network-artifact",
-      path: "packages/waffle/browser/net",
-    })
-    expect(
-      steps.filter((step) =>
-        stringField(step.run).includes("bun run --cwd packages/waffle build:network"),
-      ),
-      label,
-    ).toHaveLength(0)
-  }
-
-  const rustTest = coreSteps.find(
-    (step) => step.name === "Rust native, state and actual WASM tests",
-  )
-  expect(String(rustTest?.run)).toContain("bun tooling/check-network-rust.ts")
-  expect(String(rustTest?.run)).toContain(
-    "cargo test --release -p waffle-tcp --features module-tests --locked",
-  )
-  expect(record(rustTest?.env).WAFFLE_TCP_MODULE).toContain("network.wasm")
-  expect(coreSteps.some((step) => stringField(step.run).includes("network-source-smoke.ts"))).toBe(
-    true,
-  )
-})
-
 function selectChanges(...changes: string[]) {
   const env = Object.fromEntries(
     Object.keys(filters).map((key) => [
@@ -1808,7 +1663,7 @@ function selectChanges(...changes: string[]) {
   return runCentralSelect(env)
 }
 
-test("program-smoke runs for SDK, runtime, network and live smoke inputs", () => {
+test("program-smoke runs for SDK, runtime and live smoke inputs", () => {
   const smoke = "packages/waffle/tooling/libc/program-sdk-smoke.ts"
   for (const path of [
     smoke,
@@ -1825,7 +1680,7 @@ test("program-smoke runs for SDK, runtime, network and live smoke inputs", () =>
     "tools/cargo-about.ts",
     "packages/waffle/runtime.ts",
     "packages/waffle/index.ts",
-    "packages/waffle/network/src/virtual_udp.rs",
+    "packages/waffle/browser/net/namespace.ts",
     "packages/waffle/tests/threads-guest-module.ts",
     "tools/program-symbols-fixture.ts",
     "tools/fixtures/stock-process.c",
@@ -2370,10 +2225,6 @@ test("relay-server checks, builds the candidate image once and runs the rows on 
     "packages/waffle-relay/conformance/rows/wire-websocket.test.ts",
     "packages/waffle-relay/src/tcp-protocol.ts",
     "packages/waffle/browser/net/host.ts",
-    "packages/waffle/network/src/lib.rs",
-    "packages/waffle/Cargo.lock",
-    "packages/waffle/tooling/build-network.ts",
-    "packages/waffle/tooling/network-translator/package.json",
   ])
     expect(matches(path), path).toBe(true)
   for (const path of ["packages/waffle-relay/docs/reference.md", "packages/waffle/core/wasi.ts"])
@@ -2416,18 +2267,6 @@ test("relay-server checks, builds the candidate image once and runs the rows on 
   expect(serverSteps.indexOf(staged!)).toBeLessThan(serverSteps.indexOf(builds[0]!))
   const rows = serverSteps.find((step) => step.name === "Conformance rows on the candidate image")
   expect(rows?.if).toBeUndefined()
-  // All parallel consumers download the verified shared network artifact from `artifacts`.
-  const restored = serverSteps.find((step) => step.id === "network-artifact")
-  expect(restored?.uses).toBe("actions/download-artifact@v4")
-  expect(record(restored?.with)).toEqual({
-    name: "waffle-network-artifact",
-    path: "packages/waffle/browser/net",
-  })
-  const verify = serverSteps.findIndex((step) =>
-    stringField(step.run).includes("tooling/build-network.ts --verify"),
-  )
-  expect(verify).toBeGreaterThan(serverSteps.indexOf(restored!))
-  expect(verify).toBeLessThan(serverSteps.indexOf(rows!))
   expect(record(rows?.env).WAFFLE_RELAY_SERVER_IMAGE).toBe("${{ steps.image.outputs.reference }}")
   expect(String(rows?.run)).toContain("conformance/rows")
   const roundTrip = serverSteps.find(
@@ -2466,7 +2305,6 @@ test("artifacts stages one relay binary for every consumer when relay inputs cha
     program_sdk: "${{ steps.select.outputs.program_sdk }}",
     browser: "${{ steps.select.outputs.browser }}",
     libc_or_browser: "${{ steps.select.outputs.libc_or_browser }}",
-    network_built: "${{ steps.network-artifact.outputs.cache-hit != 'true' }}",
   })
   expect(binaryCache?.uses).toBe("actions/cache@v4")
   expect(binaryCache?.if).toBe("steps.select.outputs.relay == 'true'")
@@ -2561,7 +2399,7 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
   // cache is empty or evicted (binary-cache cache-hit != 'true').
   const evalCondition = (
     expr: unknown,
-    state: { relay: boolean; binaryHit: boolean; networkHit: boolean; wafflifyHit?: boolean },
+    state: { relay: boolean; binaryHit: boolean; wafflifyHit: boolean },
   ): boolean => {
     if (expr === undefined) return true
     if (typeof expr !== "string") throw new Error(`unexpected artifacts condition: ${typeof expr}`)
@@ -2569,10 +2407,7 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
     const vars: Record<string, boolean> = {
       "steps.select.outputs.relay == 'true'": state.relay,
       "steps.binary-cache.outputs.cache-hit != 'true'": !state.binaryHit,
-      "steps.network-artifact.outputs.cache-hit != 'true'": !state.networkHit,
-      "steps.wafflify-artifact.outputs.cache-hit != 'true'": state.wafflifyHit === false,
-      "steps.network-artifact.outputs.cache-hit != 'true' || steps.wafflify-artifact.outputs.cache-hit != 'true'":
-        !state.networkHit || state.wafflifyHit === false,
+      "steps.wafflify-artifact.outputs.cache-hit != 'true'": !state.wafflifyHit,
       "steps.pack.outcome == 'success'": true,
       "success() && env.CI_RELEASE_CACHE_INITIAL != ''": false,
     }
@@ -2584,62 +2419,45 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
       return state.relay && !state.binaryHit
     throw new Error(`unexpected artifacts condition: ${text}`)
   }
-  for (const networkHit of [true, false]) {
-    const active = artifactSteps.filter((step) =>
-      evalCondition(step.if, { relay: false, binaryHit: true, networkHit, wafflifyHit: false }),
-    )
-    expect(active.filter((step) => step.uses === "dtolnay/rust-toolchain@stable")).toHaveLength(1)
-    expect(
-      active.filter((step) => step.name === "Build Wafflify Wasm on a cache miss"),
-    ).toHaveLength(1)
-    // Packing the runtime needs the tools on every run.
-    expect(active.some((step) => step.uses === "./.github/actions/setup-tools")).toBe(true)
+  const coldWafflify = artifactSteps.filter((step) =>
+    evalCondition(step.if, { relay: false, binaryHit: true, wafflifyHit: false }),
+  )
+  expect(coldWafflify.filter((step) => step.uses === "dtolnay/rust-toolchain@stable")).toHaveLength(
+    1,
+  )
+  expect(
+    coldWafflify.filter((step) => step.name === "Build Wafflify Wasm on a cache miss"),
+  ).toHaveLength(1)
+  // Packing the runtime needs the tools on every run.
+  expect(coldWafflify.some((step) => step.uses === "./.github/actions/setup-tools")).toBe(true)
+  for (const binaryHit of [true, false]) {
+    const active = artifactSteps
+      .filter((step) => evalCondition(step.if, { relay: false, binaryHit, wafflifyHit: true }))
+      .map((step) => step.id ?? step.name ?? step.uses)
+    expect(active, `binaryHit=${binaryHit}`).toEqual([
+      "actions/checkout@v4",
+      "paths",
+      "select",
+      "wafflify-key",
+      "wafflify-artifact",
+      "./.github/actions/release-downloads",
+      "./.github/actions/setup-tools",
+      "Verify Wafflify Wasm before upload",
+      "Upload Wafflify Wasm",
+      "Restore Bun package downloads",
+      "Install the packing dependencies",
+      "pack",
+      "actions/upload-artifact@v4",
+    ])
   }
-  for (const networkHit of [true, false])
-    for (const binaryHit of [true, false]) {
-      const active = artifactSteps
-        .filter((step) => evalCondition(step.if, { relay: false, binaryHit, networkHit }))
-        .map((step) => step.id ?? step.name ?? step.uses)
-      expect(active, `networkHit=${networkHit}, binaryHit=${binaryHit}`).not.toContain(
-        "binary-cache",
-      )
-      expect(active, `networkHit=${networkHit}, binaryHit=${binaryHit}`).not.toContain("build")
-      expect(active, `networkHit=${networkHit}, binaryHit=${binaryHit}`).not.toContain(
-        "Upload the native relay fixture",
-      )
-      if (networkHit) {
-        expect(active, `binaryHit=${binaryHit}`).toEqual([
-          "actions/checkout@v4",
-          "paths",
-          "select",
-          "network-artifact",
-          "wafflify-key",
-          "wafflify-artifact",
-          "./.github/actions/release-downloads",
-          "./.github/actions/setup-tools",
-          "Verify Wafflify Wasm before upload",
-          "Upload Wafflify Wasm",
-          "Upload the shared network artifact",
-          "Restore Bun package downloads",
-          "Install the packing dependencies",
-          "pack",
-          "actions/upload-artifact@v4",
-        ])
-      } else {
-        expect(active, `binaryHit=${binaryHit}`).toContain(
-          "Build exact-input network artifact once",
-        )
-        expect(active, `binaryHit=${binaryHit}`).toContain("Upload the shared network artifact")
-      }
-    }
   // And when relay=true, a warm binary cache skips compiling while a cold cache builds once.
   const warmRelay = artifactSteps
-    .filter((step) => evalCondition(step.if, { relay: true, binaryHit: true, networkHit: true }))
+    .filter((step) => evalCondition(step.if, { relay: true, binaryHit: true, wafflifyHit: true }))
     .map((step) => step.id ?? step.name ?? step.uses)
   expect(warmRelay).not.toContain("build")
   expect(warmRelay).toContain("Upload the native relay fixture")
   const coldRelay = artifactSteps
-    .filter((step) => evalCondition(step.if, { relay: true, binaryHit: false, networkHit: true }))
+    .filter((step) => evalCondition(step.if, { relay: true, binaryHit: false, wafflifyHit: true }))
     .map((step) => step.id ?? step.name ?? step.uses)
   expect(coldRelay).toContain("build")
   expect(coldRelay).toContain("Upload the native relay fixture")

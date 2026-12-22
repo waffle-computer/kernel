@@ -4,7 +4,12 @@ import {
   type SleepWait,
   type SleepEndpoint,
 } from "../../../core/control/sleep.ts"
-import { dataViewSetUint32, objectFreeze, numberIsSafeInteger } from "../../intrinsics.ts"
+import {
+  dataViewSetFloat64,
+  dataViewSetUint32,
+  objectFreeze,
+  numberIsSafeInteger,
+} from "../../intrinsics.ts"
 import { ProcessErrno, ProcessError } from "../../types.ts"
 import { OWNER_MAX_REQUEST_ID } from "../lane.ts"
 import { Reader, Writer } from "../wire-io.ts"
@@ -19,6 +24,8 @@ export type DecodedSleepOwnerRequest =
       readonly kind: typeof SleepOwnerRequestKind.SLEEP_FINISH
       readonly attemptId: number
       readonly errno: number
+      /** What the image's thread has used. The image that wakes goes on from it. */
+      readonly threadCpuMicros: number
     }
 
 const VERSION = 1
@@ -26,7 +33,8 @@ const WAIT = objectFreeze({ READ: 1, POLL: 2, MASKED_POLL: 3 } as const)
 const ENDPOINT_BYTES = 8
 const ATTEMPT_OFFSET = 2
 const ERROR_OFFSET = ATTEMPT_OFFSET + 4
-const FINISH_BYTES = ERROR_OFFSET + 4
+const THREAD_CPU_OFFSET = ERROR_OFFSET + 4
+const FINISH_BYTES = THREAD_CPU_OFFSET + 8
 
 export function isSleepOwnerRequestKind(kind: number): kind is DecodedSleepOwnerRequest["kind"] {
   return kind === SleepOwnerRequestKind.SLEEP_RESERVE || kind === SleepOwnerRequestKind.SLEEP_FINISH
@@ -74,11 +82,13 @@ export function writeSleepFinish(
   view: DataView,
   attemptId: number,
   errno: number,
+  threadCpuMicros: number,
 ): number {
   scratch[0] = VERSION
   scratch[1] = SleepOwnerRequestKind.SLEEP_FINISH
   dataViewSetUint32(view, ATTEMPT_OFFSET, attempt(attemptId), true)
   dataViewSetUint32(view, ERROR_OFFSET, errno, true)
+  dataViewSetFloat64(view, THREAD_CPU_OFFSET, threadCpuMicros, true)
   return FINISH_BYTES
 }
 
@@ -108,7 +118,12 @@ export function decodeSleepOwnerRequestFrame(
   const request: DecodedSleepOwnerRequest =
     kind === SleepOwnerRequestKind.SLEEP_RESERVE
       ? { kind, wait: readWait(reader) }
-      : { kind, attemptId: attempt(reader.u32()), errno: reader.i32() }
+      : {
+          kind,
+          attemptId: attempt(reader.u32()),
+          errno: reader.i32(),
+          threadCpuMicros: reader.f64(),
+        }
   reader.end()
   return request
 }

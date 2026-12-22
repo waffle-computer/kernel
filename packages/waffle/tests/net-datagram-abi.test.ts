@@ -23,10 +23,9 @@ import {
   NET_SOL_SOCKET,
   NET_SO_ERROR,
   NET_TYPE_STREAM,
-  decodeWireSockAddr,
-  encodeWireSockAddr,
   type WireSockAddr,
 } from "../browser/net/socket-lane-layout.js"
+import { decodeWireSockAddr, encodeWireSockAddr } from "../browser/net/wire-sock-addr.js"
 import { NetProtocol, NetType } from "../browser/net/endpoints.js"
 import { requestSignal, setSignalDisposition, SignalDisposition } from "../proc/signals.js"
 import { Signal } from "../proc/types.js"

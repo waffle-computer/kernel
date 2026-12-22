@@ -18,7 +18,7 @@ export const MIRROR_INPUT_BYTES = 16 * 1024
 /** `ESC c`: a full terminal reset, sent ahead of every snapshot. */
 export const TERMINAL_RESET = Uint8Array.of(0x1b, 0x63)
 
-export const ViewMessageKind = {
+export const ViewMessageKind = Object.freeze({
   // viewer → leader
   /** The viewer listens: the leader may send. Carries the protocol revision. */
   Ready: "ready",
@@ -44,7 +44,7 @@ export const ViewMessageKind = {
   State: "state",
   /** The view ends; the leader sends nothing more. */
   Revoked: "revoked",
-} as const
+} as const)
 export type ViewMessageKind = (typeof ViewMessageKind)[keyof typeof ViewMessageKind]
 
 /**

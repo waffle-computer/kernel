@@ -6412,7 +6412,7 @@ export const gpuStreamSources = {
     "d3de2be11aaf82971f31009b0f1df75883c949e592419f39142e8b3cc16c0212",
   "browser/gpu/metadata.ts": "9a18227bbe788e6a1ec0c7ed7793df2062b92b55d74de1830fa7e0757178ee2b",
   "browser/gpu/codec.ts": "ac471796a126e609418a99afd97767cb250da21f97940dd1fffa38d88a4c347c",
-  "browser/gpu/wire-names.ts": "9a19cc311cc565ae87b6c27b70b3fdb6069fa1f85d99277669d16493c9251e2b",
+  "browser/gpu/wire-names.ts": "793e3ba64a9da4df7006f916b2aaf119fb4a7421119983987eb729e2819d6aae",
   "tests/fixtures/gpu/expected.json":
     "066b39a60c8b63517a15c023fca12ca1ebb959989861f31f7dc6870d1cd0e666",
   "tests/fixtures/gpu/enums.json":

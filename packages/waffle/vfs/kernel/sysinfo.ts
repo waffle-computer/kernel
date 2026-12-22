@@ -30,14 +30,14 @@ const ULONG_BYTES = 4
  * Byte offsets in Linux's 32-bit `struct sysinfo`. `sharedram`, `bufferram`, the swap and high
  * memory words, `pad` and the trailing reserved bytes stay zero.
  */
-const SysinfoField = {
+const SysinfoField = Object.freeze({
   UPTIME: 0,
   LOADS: 4,
   TOTAL_RAM: 16,
   FREE_RAM: 20,
   PROCS: 40,
   MEM_UNIT: 52,
-} as const
+} as const)
 
 /**
  * Write `load` as the record `runtime_fs.sysinfo` returns and return its length. As Linux's

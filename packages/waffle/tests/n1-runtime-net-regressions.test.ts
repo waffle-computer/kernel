@@ -44,11 +44,10 @@ import {
   NET_WORD_SEQ,
   NET_WORD_STATE,
   NetOp,
-  decodeWireSockAddr,
-  encodeWireSockAddr,
   type NetOpCode,
   type SocketLaneMessage,
 } from "../browser/net/socket-lane-layout.ts"
+import { decodeWireSockAddr, encodeWireSockAddr } from "../browser/net/wire-sock-addr.ts"
 import { createRuntimeNetImports } from "../browser/worker/socket-abi.ts"
 import {
   KernelSocketStream,

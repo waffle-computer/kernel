@@ -2,7 +2,7 @@ import type { OutputRequest, OutputReceipt } from "./shm-output.js"
 import type { DisplayShmErrorCode, DisplayShmFrame, GraphicsOpen } from "./protocol.js"
 
 /** `type` discriminator of every message between the page owner and the display service Worker. */
-export const ServiceMessageType = {
+export const ServiceMessageType = Object.freeze({
   output: "shm-output",
   bootstrap: "bootstrap",
   gpuBind: "gpu-bind",
@@ -35,7 +35,7 @@ export const ServiceMessageType = {
   revisionReady: "revision-ready",
   revisionFailed: "revision-failed",
   revisionLatched: "revision-latched",
-} as const
+} as const)
 type MessageType = typeof ServiceMessageType
 
 export interface ServiceSurface {

@@ -756,7 +756,7 @@ test("bound TCP sockets reserve one port on loopback connect and reject unhonora
     expect(table.listen(server, 4)).toBe(0)
 
     // 1. Loopback: bind explicit port 49001, fail connect -> still bound & reserved; connect -> both peers see 49001
-    //    AND VirtualNet does NOT allocate a second ephemeral port (49152 stays bindable!).
+    //    AND the namespace does NOT allocate a second ephemeral port (49152 stays bindable!).
     const boundPort = 49001
     const client = mustEndpoint(table.createSocket(NetDomain.INET4, NetType.STREAM, 0))
     expect(table.bindTcp(client, { domain: 1, address: "127.0.0.1", port: boundPort })).toBe(0)

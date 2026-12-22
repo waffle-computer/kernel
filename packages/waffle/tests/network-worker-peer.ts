@@ -1,10 +1,6 @@
 import type { afterEach } from "bun:test"
-import {
-  type NetNamespace,
-  NetHelper,
-  type NetConnect,
-  type NetHelperHooks,
-} from "../browser/net/helper.js"
+import { type NetNamespace, NetHelper, type NetHelperHooks } from "../browser/net/helper.js"
+import type { NetConnect } from "../browser/net/outbound.js"
 import type { RuntimeNetwork } from "../browser/net/runtime.js"
 import { createRing } from "../browser/net/ring.js"
 import type { NetworkCommand, NetworkWorkerMessage } from "./network-browser-worker.js"

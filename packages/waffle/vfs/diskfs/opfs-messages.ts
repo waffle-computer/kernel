@@ -1,7 +1,7 @@
 import type { StorageErrorDetail } from "../runtime-error.js"
 
 /** Page to I/O Worker. A trim can arrive before the kernel sends OPEN. */
-export const OpfsMessage = {
+export const OpfsMessage = Object.freeze({
   ATTACH: "attach-port",
   TRIM_HANDLES: "trim-handles",
   /** Nothing was released. A later request may retry once volume identity can be checked. */
@@ -18,7 +18,7 @@ export const OpfsMessage = {
   UNPROVEN: "unproven",
   LOST: "lost",
   UNAVAILABLE: "unavailable",
-} as const
+} as const)
 
 export type OpfsTrimReply = boolean | typeof OpfsMessage.TRIM_DEFERRED
 

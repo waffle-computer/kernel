@@ -478,7 +478,7 @@ test("standards.json knip ignoreIssues covers exactly the 27 manifest type targe
   const manifestTargets = Array.from(
     new Set(Object.values(manifest.exports).map((entry) => entry.types.replace(/^\.\//, ""))),
   ).toSorted()
-  expect(manifestTargets).toHaveLength(27)
+  expect(manifestTargets).toHaveLength(26)
 
   const repoRoot = join(packageRoot, "..", "..")
   const standards = Bun.JSONC.parse(readFileSync(join(repoRoot, "standards.json"), "utf8")) as {
@@ -491,7 +491,7 @@ test("standards.json knip ignoreIssues covers exactly the 27 manifest type targe
   const covered = new Set(
     apiPatterns.flatMap((pattern) => Array.from(new Glob(pattern).scanSync(repoRoot))),
   )
-  const nonManifestApi = ["browser/net/network.buffer.d.ts", "core/index.ts"]
+  const nonManifestApi = ["core/index.ts"]
   const expected = manifestTargets
     .concat(nonManifestApi)
     .map((target) => `packages/waffle/${target}`)

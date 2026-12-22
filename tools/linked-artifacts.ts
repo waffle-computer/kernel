@@ -309,12 +309,6 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
     admission: "stock-wasi-no-runtime-proc",
   },
   { id: "waffle-memory-group-fixture", packageName: "waffle", commands: ["memory-group-member"] },
-  {
-    id: "waffle-network-wasm",
-    packageName: "waffle",
-    commands: ["network"],
-    admission: "stock-wasi-no-runtime-proc",
-  },
 ]
 
 export const LINKED_ARTIFACTS: readonly LinkedRoute[] = KERNEL_LINKED_ARTIFACTS

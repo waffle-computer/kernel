@@ -7,13 +7,14 @@ import {
   type KernelSocketAddr,
   type KernelSocketEndpoint,
 } from "../browser/net/endpoints.js"
-import { NetNamespace } from "../browser/net/namespace.js"
+import { NetNamespace, type NetNamespaceOptions } from "../browser/net/namespace.js"
 import type { NetworkEgress } from "../browser/net/outbound.js"
 
 export async function withTable(
   run: (table: KernelSocketTable, ns: NetNamespace) => void | Promise<void>,
+  options?: NetNamespaceOptions,
 ): Promise<void> {
-  const ns = await NetNamespace.create()
+  const ns = await NetNamespace.create(undefined, options)
   const table = new KernelSocketTable(ns)
   try {
     await run(table, ns)
