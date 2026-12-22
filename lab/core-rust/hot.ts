@@ -3,7 +3,8 @@
  * compare the sides. Usage: bun build --target=node --outfile=hot.mjs hot.ts, then node hot.mjs OUT_DIR [VERSION]
  */
 import { readFileSync } from "node:fs"
-import { FOLLOW } from "../combined/core/five.ts"
+import { narrow } from "../abi/gate.ts"
+import { FOLLOW, SIGNATURES } from "../combined/core/five.ts"
 import { versionOf } from "../combined/core/version.ts"
 import { makeWorld, stopClock, type World } from "../combined/core/world.ts"
 import { RustCore } from "./core.ts"
@@ -18,7 +19,7 @@ const world: World = makeWorld(version)
 const { five, guest, kernel, tasks } = world
 const imports: Record<string, Record<string, WebAssembly.ImportValue>> = {
   program: { memory: guest.memory },
-  runtime_fs: { path_open_mode: five.open as never, path_filestat_ext: five.stat as never },
+  runtime_fs: { path_open_mode: narrow(SIGNATURES.open, five.open as never), path_filestat_ext: five.stat as never },
   runtime_proc: { fd_dup: five.dup as never, signal_mask: five.mask as never },
   wasi_snapshot_preview1: { fd_close: five.close as never },
 }
@@ -33,6 +34,8 @@ function put(path: string): [number, number] {
 }
 const DEEP = "/home/u/pub/deep/er"
 const CREAT = 1
+/** The right to read. */
+const READ = 2
 const cases: Record<string, (n: number) => number> = {
   nothing: (n) => loops.nothing(n),
   "stat deep": (n) => loops.stat(n, ...put(DEEP), 0),
@@ -44,7 +47,7 @@ const cases: Record<string, (n: number) => number> = {
   "mask changes": (n) => loops.mask(n, 1),
 }
 loops.open(1, ...put("/open/a"), CREAT)
-five.open(-2, FOLLOW, ...put("/open/a"), 0, 2n, 0n, 0, 0, 4096)
+five.open(-2, FOLLOW, ...put("/open/a"), 0, READ, 0, 0, 4096)
 const COUNT = 200_000
 const median = (list: number[]): number => list.toSorted((a, b) => a - b)[list.length >> 1]!
 for (const [what, run] of Object.entries(cases)) {
