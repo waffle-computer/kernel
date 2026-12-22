@@ -80,8 +80,8 @@ export class PageCache {
   private readonly incomingWords = new Int32Array(this.incoming.buffer)
   private readonly sums = new Int32Array(LOAD_AHEAD)
   /** Bring a page in, with those after it that lie behind it on disk. 0, or -errno. */
-  load(ino: number, first: number, count: number): number {
-    const most = Math.min(Math.max(count, 1), LOAD_AHEAD, Math.max(1, this.at.pages >> 3))
+  load(ino: number, first: number, wanted: number): number {
+    const most = Math.min(Math.max(wanted, 1), LOAD_AHEAD, Math.max(1, this.at.pages >> 3))
     // Not later: a map that was just brought in names nothing in memory yet, so it would go again.
     this.makeRoom()
     const errno = this.bringMaps(ino, first)
