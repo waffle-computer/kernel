@@ -179,24 +179,29 @@ async function runEngine(engine: Engine, params: unknown) {
 const engines = values.engine!.split(",") as Engine[]
 const cases: unknown[] = values.cases ? JSON.parse(values.cases) : [JSON.parse(values.param!)]
 const runs: Awaited<ReturnType<typeof runEngine>>[] = []
+const git = () => Bun.spawnSync(["git", "-C", import.meta.dir, "rev-parse", "HEAD"]).stdout.toString().trim()
+const record = {
+  page: positionals[0],
+  date: new Date().toISOString(),
+  commit: FROZEN ? readFileSync(join(FROZEN, "commit.txt"), "utf8").trim() : git(),
+  cases,
+}
+/** Saved after every case, so a run that is cut off keeps what it measured. */
+async function save(complete: boolean): Promise<void> {
+  if (!values.out) return
+  mkdirSync(dirname(values.out), { recursive: true })
+  await Bun.write(values.out, JSON.stringify({ ...record, complete, machine: { ...machine(), platform: process.platform }, runs }, null, 1))
+}
 async function runCases(engine: Engine): Promise<void> {
-  for (const params of cases) runs.push(await runEngine(engine, params))
+  for (const params of cases) {
+    runs.push(await runEngine(engine, params))
+    await save(false)
+  }
 }
 if (values.parallel) await Promise.all(engines.map(runCases))
 else for (const engine of engines) await runCases(engine)
 server.stop(true)
-const record = {
-  page: positionals[0],
-  date: new Date().toISOString(),
-  machine: { ...machine(), platform: process.platform },
-  commit: FROZEN ? readFileSync(join(FROZEN, "commit.txt"), "utf8").trim() : Bun.spawnSync(["git", "-C", import.meta.dir, "rev-parse", "HEAD"]).stdout.toString().trim(),
-  cases,
-  runs,
-}
-if (values.out) {
-  mkdirSync(dirname(values.out), { recursive: true })
-  await Bun.write(values.out, JSON.stringify(record, null, 1))
-}
+await save(true)
 const failed = runs.filter((run) => "failed" in run)
 for (const run of failed) console.log(run.engine, "FAILED", (run as { failed: string }).failed)
 for (const run of runs) if (!("failed" in run)) console.log(run.engine, JSON.stringify(run.result))
