@@ -11,11 +11,11 @@ import { FileType, newStat, ROOT_INO } from "../files/src/store.ts"
 import { CombinedCalls, type Lifecycle } from "./calls.ts"
 import type { Files } from "./files.ts"
 import { type JobRequest, Kernel, MaskChange } from "./kernel/kernel.ts"
-import { exited, F, FileKind, Job, MAX_SIGNAL, NONE, P, Signal, signaled } from "./kernel/layout.ts"
-import { MemoryPool } from "./memories.ts"
+import { exited, F, FileKind, Job, MAX_SIGNAL, NONE, P, Signal, signaled, wasSignaled } from "./kernel/layout.ts"
 import {
-  adopt, type Compiled, compile, compileNow, engine, forget, type Image, instantiate, isCaptured, makeForkable, makePlace, makeRoom, PAGE, type Place, Program, restore, rewind, save, type Snapshot, type Synthesize,
+  adopt, type Compiled, compile, compileNow, engine, forget, type Image, instantiate, isCaptured, makeForkable, makePlace, makeRoom, PAGE, Program, restore, rewind, save, type Snapshot, type Synthesize,
 } from "./program.ts"
+import { type SlotLimits, Slots } from "./slots.ts"
 import type { SystemImage } from "./system-image.ts"
 import { Task } from "./task.ts"
 
@@ -57,8 +57,10 @@ export interface HostOptions {
   /** Look at the clock after this many system calls, or this much data. */
   readonly meteredCalls?: number
   readonly spread?: Spread
-  /** How many pages a memory may have grown and still be lent again. */
-  readonly sparePages?: number
+  /** Which instances of ended programs a Worker keeps. */
+  readonly kept?: SlotLimits
+  /** Compare every kept instance with one that never ran. For tests. */
+  readonly checked?: boolean
   readonly trace?: (line: string) => void
   readonly diagnostic?: (text: string) => void
   /** Tell the other Workers about a program that this one compiled. */
@@ -94,7 +96,7 @@ export function environment(env: Readonly<Record<string, string>>): readonly str
 export abstract class Host implements Lifecycle {
   readonly counters: Counters = { forks: 0, splits: 0, execs: 0, suspends: 0, turns: 0, sent: 0, moved: 0, taken: 0, starved: 0 }
   readonly calls: CombinedCalls
-  readonly memories: MemoryPool
+  readonly slots: Slots
   readonly meteredCalls: number
   protected readonly tasks = new Map<number, Task>()
   protected readonly programs = new Map<string, Program>()
@@ -106,8 +108,8 @@ export abstract class Host implements Lifecycle {
   constructor(readonly kernel: Kernel, readonly files: Files, readonly image: SystemImage, protected readonly options: HostOptions) {
     this.meteredCalls = options.meteredCalls ?? 256
     this.spread = options.spread ?? Spread.BUSY
-    this.memories = new MemoryPool(options.sparePages)
-    kernel.onStarving = () => this.memories.makeRoom()
+    this.slots = new Slots(options.kept, options.checked ? (program) => this.untouched(program) : undefined)
+    kernel.onStarving = () => this.slots.makeRoom()
     engine.doing = (what) => kernel.doing(what)
     const calls = new CombinedCalls(kernel, files, image, this)
     this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls
@@ -153,12 +155,17 @@ export abstract class Host implements Lifecycle {
     await this.preload(name)
     return this.find()
   }
+  /** The same by its name in the image. */
+  async programFor(name: string): Promise<Program> {
+    await this.preload(name)
+    return this.programOf(this.image.entries.findIndex((entry) => entry.name === name), 0)
+  }
   /** Compile without waiting for it. The program's `waiting` processes are woken when it is done. */
   protected load(program: Program, bytes: Uint8Array): void {
     if (program.loading) return
     program.loading = true
     const source = bytes.slice()
-    this.options.synthesizer().then((synthesize) => compile(program.id, source, synthesize)).then((compiled) => this.compiled(program, compiled)).catch((error: unknown) => {
+    this.options.synthesizer().then((synthesize) => compile(program.id, source, synthesize, this.options.checked)).then((compiled) => this.compiled(program, compiled)).catch((error: unknown) => {
       this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
       program.failed = true
       this.wakeWaiting(program)
@@ -171,7 +178,7 @@ export abstract class Host implements Lifecycle {
   }
   protected loadNow(program: Program, bytes: Uint8Array, synthesize: Synthesize): void {
     try {
-      this.compiled(program, compileNow(program.id, bytes.slice(), synthesize))
+      this.compiled(program, compileNow(program.id, bytes.slice(), synthesize, this.options.checked))
     } catch (error) {
       this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
       program.failed = true
@@ -195,8 +202,19 @@ export abstract class Host implements Lifecycle {
   /** `BLOCK` while the program is compiled, for a host whose programs can suspend. */
   protected abstract await(p: Task, program: Program, bytes: () => Uint8Array): number
 
-  private place(program: Program): Place {
-    return program.spare.pop() ?? makePlace(program, this.calls, this.placement)
+  /** Instances that nobody runs, to compare others with. */
+  private readonly references = new Map<Program, Image>()
+  private untouched(program: Program): Image {
+    let image = this.references.get(program)
+    if (!image) this.references.set(program, (image = this.make(program)))
+    return image
+  }
+  /** An instance that no slot knows. For measurements. */
+  untracked(program: Program): Image {
+    return this.make(program)
+  }
+  private make(program: Program): Image {
+    return instantiate(program, makePlace(program, this.calls, this.placement), this.entrance)
   }
   /** Bind an image to a process and make its signal handlers callable. */
   protected occupy(image: Image, p: Task): void {
@@ -209,17 +227,21 @@ export abstract class Host implements Lifecycle {
   }
   protected abstract dispatcher(image: Image, dispatch: () => number): () => number | Promise<number>
 
+  private made(program: Program): Image {
+    this.slots.counts.made++
+    return this.make(program)
+  }
   /** An instance for `program` with room for `pages`, or undefined when the engine has none. */
   protected instance(program: Program, pages = 0): Image | undefined {
     for (let tries = 0; ; tries++) {
       try {
-        const image = instantiate(program, this.place(program), this.memories, this.entrance)
+        const image = this.slots.take(program) ?? this.made(program)
         makeRoom(image, pages)
         return image
       } catch (error) {
         if (error instanceof RangeError && tries < ROOM_TRIES) {
           this.counters.starved++
-          this.memories.makeRoom()
+          this.slots.makeRoom()
           this.kernel.starve(ROOM_WAIT_MS)
           continue
         }
@@ -246,6 +268,7 @@ export abstract class Host implements Lifecycle {
   /** The status it ended with, when it did. `error` is what it threw, or undefined when it returned. */
   protected outcome(image: Image, error: unknown): void {
     const p = image.place.seat.proc
+    if (error !== undefined && error !== LEAVE) image.spoiled = true
     if (p.over !== undefined || p.next || p.moved) return
     const signal = this.kernel.proc(p.slot, P.Kill)
     if (signal !== 0) p.over = signaled(signal)
@@ -266,7 +289,7 @@ export abstract class Host implements Lifecycle {
   }
   /**
    * The process left its instance. Tell the tables, and say which process gets the instance back.
-   * Without one the memory is cleared for the next program first.
+   * Without one the instance is free.
    */
   protected vacate(image: Image): { readonly p: Task; readonly lender: Snapshot | undefined } {
     const { seat } = image.place
@@ -274,7 +297,8 @@ export abstract class Host implements Lifecycle {
     clearSeat(seat)
     p.image = undefined
     const lender = this.nextLender(image)
-    if (!lender) this.recycle(image)
+    if (p.over !== undefined && wasSignaled(p.over)) image.spoiled = true
+    if (!lender) this.slots.give(image)
     if (p.over !== undefined) this.finish(p)
     else if (p.moved) this.forgetTask(p)
     return { p, lender }
@@ -296,13 +320,6 @@ export abstract class Host implements Lifecycle {
     lender.proc.over ??= signaled(this.kernel.proc(lender.proc.slot, P.Kill) || Signal.KILL)
     this.finish(lender.proc)
   }
-  protected recycle(image: Image): void {
-    const { place, program, exports } = image
-    this.memories.give(exports.memory, program.shape)
-    place.seat.dispatch = undefined
-    program.spare.push(place)
-  }
-
   // Fork
 
   forkReserve(p: Task): number {

@@ -12,6 +12,7 @@ import { Condemned, Kernel } from "./kernel/kernel.ts"
 import { DriverHost, ParkHost } from "./park-host.ts"
 import type { Compiled, Synthesize } from "./program.ts"
 import { idleShells, prompts } from "./prompt.ts"
+import { resetCost } from "./reset-cost.ts"
 import { SuspendHost } from "./suspend-host.ts"
 import { type ImageData, SystemImage } from "./system-image.ts"
 
@@ -126,7 +127,17 @@ const ops = {
   audit: async () => kernel.auditNow().concat(auditFiles(kernel, files)),
   describe: async () => `${now}\n${host.describe()}${diagnostics}`,
   diagnostics: async () => diagnostics,
-  memories: async () => ({ made: host.memories.made, lent: host.memories.lent }),
+  /** Make garbage, so that the engine collects it and may drop code that nobody uses. */
+  async churn(mib: number) {
+    let kept: number[][] = []
+    for (let i = 0; i < mib * 8; i++) {
+      kept.push(Array.from({ length: 16_384 }, (_, at) => at))
+      if (kept.length > 256) kept = []
+      if (i % 64 === 0) await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  },
+  resetCost: (name: string, batches: number) => resetCost(host, name, batches),
+  memories: async () => host.slots.counts,
 }
 export type WorkerOps = typeof ops
 

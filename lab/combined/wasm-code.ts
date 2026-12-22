@@ -24,10 +24,12 @@ export enum Kind {
   TAG = 4,
 }
 export enum Op {
+  BLOCK = 0x02,
   LOOP = 0x03,
   IF = 0x04,
   END = 0x0b,
   BR = 0x0c,
+  BR_IF = 0x0d,
   CALL = 0x10,
   CALL_INDIRECT = 0x11,
   LOCAL_GET = 0x20,
@@ -39,10 +41,9 @@ export enum Op {
   MEMORY_SIZE = 0x3f,
   MEMORY_GROW = 0x40,
   I32_CONST = 0x41,
-  I32_EQZ = 0x45,
   I32_EQ = 0x46,
-  I32_LT_U = 0x49,
   I32_GT_U = 0x4b,
+  I32_GE_U = 0x4f,
   I32_ADD = 0x6a,
   I32_SUB = 0x6b,
   RETURN = 0x0f,
@@ -61,6 +62,7 @@ export enum Misc {
 }
 export enum Simd {
   LOAD = 0x00,
+  STORE = 0x0b,
   OR = 0x50,
   ANY_TRUE = 0x53,
 }
@@ -86,6 +88,17 @@ export class Cursor {
       value += (byte & 0x7f) * 2 ** shift
       if (byte < 0x80) return value
       shift += 7
+    }
+  }
+  /** A signed number. */
+  i32(): number {
+    let value = 0
+    let shift = 0
+    for (;;) {
+      const byte = this.bytes[this.at++]!
+      value |= (byte & 0x7f) << shift
+      shift += 7
+      if (byte < 0x80) return shift < 32 && byte & 0x40 ? value | (-1 << shift) : value
     }
   }
   /** Skip any LEB number. */
@@ -142,8 +155,8 @@ export function sections(bytes: Uint8Array): Part[] {
 
 const BLOCK_TYPE_SIGN = 0x40
 const TYPED_REFS: ReadonlySet<number> = new Set([0x63, 0x64])
-/** A value type, or the type of a block. */
-function type(cursor: Cursor): void {
+/** Skip a value type, or the type of a block. */
+export function skipType(cursor: Cursor): void {
   const byte = cursor.bytes[cursor.at]!
   if (byte < 0x80 && byte & BLOCK_TYPE_SIGN) {
     cursor.at++
@@ -163,7 +176,7 @@ const F32_BYTES = 4
 const F64_BYTES = 8
 const V128_BYTES = 16
 function tryTable(cursor: Cursor): void {
-  type(cursor)
+  skipType(cursor)
   for (let left = cursor.u32(); left > 0; left--) {
     if (cursor.byte() < NO_CATCH_TAG) cursor.skip()
     cursor.skip()
@@ -174,7 +187,7 @@ function branchTable(cursor: Cursor): void {
 }
 function simd(cursor: Cursor): void {
   const op = cursor.u32()
-  if (op <= 0x0b || op === 0x5c || op === 0x5d) return memoryArgument(cursor)
+  if (op <= Simd.STORE || op === 0x5c || op === 0x5d) return memoryArgument(cursor)
   if (op === 0x0c || op === 0x0d) return void (cursor.at += V128_BYTES)
   if (op >= 0x15 && op <= 0x22) return void cursor.at++
   if (op < 0x54 || op > 0x5b) return
@@ -221,7 +234,7 @@ export function walk(cursor: Cursor, see: (op: number, at: number, sub: number) 
       case 0x02:
       case 0x03:
       case 0x04:
-        type(cursor)
+        skipType(cursor)
         depth++
         break
       case 0x1f:
@@ -232,7 +245,7 @@ export function walk(cursor: Cursor, see: (op: number, at: number, sub: number) 
         branchTable(cursor)
         break
       case 0x1c:
-        for (let left = cursor.u32(); left > 0; left--) type(cursor)
+        for (let left = cursor.u32(); left > 0; left--) skipType(cursor)
         break
       case 0x43:
         cursor.at += F32_BYTES
