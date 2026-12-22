@@ -1,0 +1,4 @@
+[
+  {"page": "pipes", "out": "mac-pipes", "limit": 320, "args": ["--timeout", "100"]},
+  {"page": "soak", "out": "mac-long", "limit": 200, "args": ["--timeout", "60"], "cases": [{"variant": "auto, given memory, naps", "seconds": 25}]}
+]
