@@ -1,0 +1,5 @@
+#!/bin/sh
+case ${1:--s} in
+-m) echo x86_64 ;; -r) echo 6.12.0 ;; -s) echo Linux ;; -v) echo '#1' ;; -p) echo unknown ;;
+-a) echo 'Linux lab 6.12.0 #1 x86_64' ;; *) exit 1 ;;
+esac

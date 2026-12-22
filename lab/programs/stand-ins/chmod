@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for `chmod +x` and `chmod 755`, which is what configure and make ask for.
+shift
+for f; do cp "$0" "$f.new" && cat "$f" >"$f.new" && mv "$f.new" "$f"; done
