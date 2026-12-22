@@ -17,8 +17,8 @@ export const localPrograms = (given: boolean): Promise<Program[]> =>
     }),
   )
 
-export async function startLocal(setup: Setup): Promise<Worker> {
-  const made = new Worker(new URL("./worker.ts", import.meta.url).href)
+export async function startLocal(setup: Setup, entry = new URL("./worker.ts", import.meta.url)): Promise<Worker> {
+  const made = new Worker(entry.href)
   await new Promise((resolve, reject) => {
     made.onmessage = resolve
     made.onerror = (event) => reject(new Error(event.message))

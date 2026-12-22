@@ -303,6 +303,25 @@ export class Kernel {
     return lines
   }
 
+  // Memory that belongs to a Worker, not to a process
+
+  /**
+   * Only the Worker itself writes these two words, so they need no lock. They outlive terminate():
+   * the browser may take seconds to stop a Worker, and its memory is in use until then.
+   */
+  setPages(pages: number, dropped: number): void {
+    const row = WORKER_BASE + this.worker * W.WORDS
+    Atomics.store(this.words, row + W.Pages, pages)
+    Atomics.store(this.words, row + W.Dropped, dropped)
+  }
+
+  /** Wasm pages that all Workers can reach, ended ones included until `recover`. */
+  pagesHeld(): number {
+    let pages = 0
+    for (let worker = 0; worker < MAX_WORKERS; worker++) pages += Atomics.load(this.words, WORKER_BASE + worker * W.WORDS + W.Pages)
+    return pages
+  }
+
   // Death of a Worker
 
   /**
@@ -324,6 +343,8 @@ export class Kernel {
     this.set(row + W.State, WorkerState.Dead)
     this.endWorkerProcesses(worker, 0)
     this.retag(QUARANTINE_TAG + worker, 0)
+    this.set(row + W.Pages, 0)
+    this.set(row + W.Dropped, 0)
     words[G.Deaths]!++
     if (heldLock) words[G.LocksRecovered]!++
     if (undone) words[G.UpdatesUndone]!++

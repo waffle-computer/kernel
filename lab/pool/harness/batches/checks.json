@@ -6,5 +6,6 @@
   {"page": "soak", "out": "long-stay", "limit": 180, "args": ["--engine", "webkit", "--timeout", "70"], "cases": [{"variant": "stay, given memory", "seconds": 35}, {"variant": "home, new instance", "seconds": 25}]},
   {"page": "soak", "out": "long-home", "limit": 180, "args": ["--engine", "webkit", "--timeout", "70"], "cases": [{"variant": "home, given memory", "seconds": 35}, {"variant": "home, instance reused", "seconds": 25}]},
   {"page": "soak", "out": "long-auto", "limit": 120, "args": ["--parallel", "--timeout", "70"], "cases": [{"variant": "auto, given memory", "seconds": 35}]},
-  {"page": "dead", "out": "dead", "limit": 320, "args": ["--parallel", "--timeout", "45"], "cases": [{"kind": "own"}, {"kind": "own", "turnEvery": 1}, {"kind": "given"}, {"kind": "shared"}, {"kind": "shared", "turnEvery": 1}, {"kind": "given shared"}]}
+  {"page": "dead", "out": "dead", "limit": 320, "args": ["--parallel", "--timeout", "45"], "cases": [{"kind": "own"}, {"kind": "own", "turnEvery": 1}, {"kind": "given"}, {"kind": "shared"}, {"kind": "shared", "turnEvery": 1}, {"kind": "given shared"}]},
+  {"page": "memory", "out": "memory-fixed", "limit": 240, "args": ["--timeout", "40"], "cases": [{"count": 12, "stage": "used"}, {"count": 12, "stage": "used", "givenMemory": true}, {"count": 12, "stage": "shells"}, {"count": 12, "stage": "shells", "givenMemory": true}]}
 ]

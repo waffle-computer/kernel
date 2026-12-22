@@ -59,6 +59,8 @@ export interface HostOptions {
   readonly trace: boolean
   /** Longest sleep of a Worker without a break. Off by default. */
   readonly napMs?: number
+  /** Wasm pages a Worker may keep for later programs, its kept fork child included. */
+  readonly keepPages?: number
   /** Blocks of 64 KiB per pipe. */
   readonly pipeBlocks?: number
   /** Pairs of (mark, time), with the next free pair counted in the first value. */
@@ -74,6 +76,10 @@ const CANNOT_START = 126
  */
 const KEPT_GROWTH_PAGES = 16
 const KEPT_MEMORIES = 4
+/** Room for one shell, whose stack alone takes 128 pages, and a few small programs. */
+const KEPT_PAGES = 200
+/** Not a real one, because Chromium allows only 125 of them per page. */
+const NO_MEMORY = { buffer: new ArrayBuffer(0) } as WebAssembly.Memory
 
 export class WorkerHost implements Host {
   over = false
@@ -93,6 +99,9 @@ export class WorkerHost implements Host {
   private spareParent = NONE
   /** Memories of programs that are over, for the next ones. Only for modules that take a memory. */
   private readonly memories: WebAssembly.Memory[] = []
+  /** The memories counted in this Worker's row, and the pages of those it let go. */
+  private held = new Set<WebAssembly.Memory>()
+  private dropped = 0
   private checkpoints = 0
   private readonly startsHere: boolean
   private readonly movesOut: boolean
@@ -140,13 +149,39 @@ export class WorkerHost implements Host {
     const seen = kernel.parkedAt
     calls.deadline = Infinity
     if (this.movesOut && this.captured.length > 0) this.moveCaptured()
+    this.account(image)
     kernel.parkedAt = seen
     kernel.park(image.slot, this.options.spins, limit)
   }
 
   /** Runs jobs until there are none. */
   drain(): void {
-    for (let slot = this.kernel.nextJob(); slot !== NONE; slot = this.kernel.nextJob()) this.run(slot)
+    for (let slot = this.kernel.nextJob(); slot !== NONE; slot = this.kernel.nextJob()) {
+      this.run(slot)
+      this.account()
+    }
+    this.vacate()
+  }
+
+  /** Lets go of the last program. Its memory would otherwise live as long as the Worker sleeps. */
+  private vacate(): void {
+    this.seat.proc = undefined as unknown as Image
+    this.seat.dispatch = undefined
+    this.guest.bind(NO_MEMORY)
+  }
+
+  /**
+   * Writes down which memories this Worker can reach. Called when that changes and before each sleep.
+   * A program that grows its memory between two calls is counted at the next one.
+   */
+  private account(running?: Image): void {
+    const images = this.captured.concat(running ?? [], this.spare ?? [])
+    const held = new Set(images.map(({ exports }) => exports.memory).concat(this.memories))
+    let pages = 0
+    for (const { buffer } of held) pages += buffer.byteLength / WASM_PAGE
+    for (const memory of this.held) if (!held.has(memory)) this.dropped += memory.buffer.byteLength / WASM_PAGE
+    this.held = held
+    this.kernel.setPages(pages, this.dropped)
   }
 
   private instantiate(slot: number, module: number): Image {
@@ -177,6 +212,16 @@ export class WorkerHost implements Host {
     if (pages - memory.initial > KEPT_GROWTH_PAGES) return
     this.memories.unshift(image.exports.memory)
     if (this.memories.length > KEPT_MEMORIES) this.memories.pop()
+    this.trim()
+  }
+
+  /** Gives up the memories that waited longest until the rest is within the limit. */
+  private trim(): void {
+    const { keepPages = KEPT_PAGES } = this.options
+    const size = ({ buffer }: WebAssembly.Memory) => buffer.byteLength / WASM_PAGE
+    let pages = this.spare ? size(this.spare.exports.memory) : 0
+    for (const memory of this.memories) pages += size(memory)
+    while (pages > keepPages && this.memories.length > 0) pages -= size(this.memories.pop()!)
   }
 
   /** Points the shared imports at `image`. */
@@ -256,6 +301,7 @@ export class WorkerHost implements Host {
   /** Runs `image` until it ends, forks or execs. Answers what this Worker runs next. */
   private step(image: Image): Image | undefined {
     this.occupy(image)
+    this.account(image)
     // A signal may have come while the process waited for this Worker.
     if (this.calls.gone(image)) return this.afterEnd(image)
     try {
@@ -283,6 +329,7 @@ export class WorkerHost implements Host {
     if (shell && this.options.reuse && image.linked) {
       this.spare = image
       this.spareParent = this.kernel.proc(shell.slot, P.Pid)
+      this.trim()
     } else this.keepMemory(image)
     if (!next) return shell
     this.counts.execs++

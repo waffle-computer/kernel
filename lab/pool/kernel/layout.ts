@@ -115,6 +115,9 @@ export enum W {
   ModulesHigh = 3,
   Used = 4,
   Condemned = 5,
+  /** Wasm pages the Worker can still reach, and pages it has let go since it started. */
+  Pages = 6,
+  Dropped = 7,
   WORDS = 16,
 }
 export enum WorkerState {
