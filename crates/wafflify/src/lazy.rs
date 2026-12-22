@@ -587,10 +587,9 @@ pub fn synthesize_companion(
     module.section(&code_section);
 
     let uninstrumented = module.finish();
-    check::module(&uninstrumented, WasmFeatures::all())
-        .map_err(|error| LazyError::new(format!("uninstrumented companion invalid: {error}")))?;
-
     let mut final_bytes = match interrupt_opts {
+        // Instrumentation starts by checking these same bytes, and admits fewer proposals than
+        // the check below, so it refuses everything that check would.
         Some(opts) => {
             interrupt::instrument_transformed(&uninstrumented, &opts, &[], None)
                 .map_err(|error| {
@@ -598,7 +597,12 @@ pub fn synthesize_companion(
                 })?
                 .bytes
         }
-        None => uninstrumented,
+        None => {
+            check::module(&uninstrumented, WasmFeatures::all()).map_err(|error| {
+                LazyError::new(format!("uninstrumented companion invalid: {error}"))
+            })?;
+            uninstrumented
+        }
     };
     if !scanned.func_names.0.is_empty() {
         let added_imports = match map.profile {

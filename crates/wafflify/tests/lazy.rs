@@ -683,3 +683,55 @@ fn rejects_mismatched_rewind_map_module_bindings() {
         "swapped thread_roots must fail binding validation"
     );
 }
+
+/// `ref.as_non_null` is valid under the features the input is read with, but belongs to a proposal
+/// Wafflify does not admit. The check that instrumentation starts with has to refuse a companion
+/// that copies it.
+#[test]
+fn refuses_a_companion_with_an_operator_of_an_unadmitted_proposal() {
+    const REF_NULL_FUNC: u8 = 0x70;
+    const NOP: u8 = 0x01;
+    const DROP: u8 = 0x1a;
+    const REF_AS_NON_NULL: u8 = 0xd4;
+    let input = program(
+        r#"(func $f (result i32)
+            ref.null func
+            nop
+            drop
+            (call $fork))
+          (func (export "_start") (call $log (call $f)))"#,
+    );
+    let prepared = process(&input, &ProcessOptions::default())
+        .expect("process")
+        .bytes;
+    let synthesize = |bytes: &[u8]| {
+        synthesize_companion(bytes, TargetOrdinals::All, &SynthesisOptions::default())
+    };
+    synthesize(&prepared).expect("companion of the unchanged program");
+
+    let mut changed = prepared;
+    let places: Vec<usize> = changed
+        .windows(3)
+        .enumerate()
+        .filter(|(_, bytes)| *bytes == [REF_NULL_FUNC, NOP, DROP])
+        .map(|(at, _)| at + 1)
+        .collect();
+    assert!(
+        !places.is_empty(),
+        "the prepared program keeps the operator"
+    );
+    for at in places {
+        changed[at] = REF_AS_NON_NULL;
+    }
+    wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+        .validate_all(&changed)
+        .expect("valid with every proposal");
+    let error = synthesize(&changed).err().expect("a refused companion");
+    assert!(
+        error
+            .message
+            .contains("companion instrumentation failed: original module is not valid"),
+        "{}",
+        error.message
+    );
+}
