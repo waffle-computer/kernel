@@ -1,6 +1,7 @@
 import { hostSuite } from "./diskfs/host-suite.ts"
 import { volumeSuite } from "./diskfs/volume-suite.ts"
 import { sleepSuite } from "./proc/sleep-suite.ts"
+import { treeSuite } from "./proc/tree-suite.ts"
 import type { Suite } from "./simulator.ts"
 
-export const suites: readonly Suite[] = [volumeSuite, hostSuite, sleepSuite]
+export const suites: readonly Suite[] = [volumeSuite, hostSuite, sleepSuite, treeSuite]
