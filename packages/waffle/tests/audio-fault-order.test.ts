@@ -37,6 +37,15 @@ test("a wait on a closed stream never returns the state of the next stream in it
   }
 })
 
+test("a wait on a closed stream never returns the state of its cleared slot", () => {
+  expect(report.clearedWaits.length).toBeGreaterThan(0)
+  // The slot is cleared before the wait first looks at its state, so the stream is already unknown.
+  expect(report.clearedWaits[0]).toEqual({ result: AUDIO_ERRNO.BADF, sleptOut: 0 })
+  for (const outcome of report.clearedWaits.slice(1)) {
+    expect(outcome).toEqual({ result: AUDIO_ERRNO.PIPE, sleptOut: 0 })
+  }
+})
+
 test("a write to a closed stream never returns the next stream's mixer failure", () => {
   const results = report.reusedWrites.map((outcome) => outcome.result)
   expect(results).toContain(AUDIO_ERRNO.BADF)

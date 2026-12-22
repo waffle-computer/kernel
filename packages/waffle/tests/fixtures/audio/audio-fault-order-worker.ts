@@ -76,10 +76,11 @@ async function blockedStream() {
     return true
   }
   /**
-   * Another thread closes the stream, the page gives its slot to a new one with an empty ring, and
-   * then the mixer fails. False while the guest call holds the slot, when none of this can happen.
+   * Another thread closes the stream, the page clears its slot, a new stream with an empty ring may
+   * take it, and then the mixer fails. False while the guest call holds the slot, when none of this
+   * can happen.
    */
-  const reuseThenFail = () => {
+  const closeThenFail = (reopened: boolean) => {
     if (load(header, AudioHeaderWord.GUEST_LOCK) !== AudioLockState.FREE) return false
     if (load(header, AudioHeaderWord.IN_FLIGHT_GUEST_OPS) !== 0) return false
     const geometry = [AudioHeaderWord.CAPACITY_FRAMES, AudioHeaderWord.QUANTUM_FRAMES].map(
@@ -90,13 +91,14 @@ async function blockedStream() {
       generation + 1,
       load(header, AudioHeaderWord.CONTEXT_STATE) as AudioContextStateCode,
     )
+    if (!reopened) return fail()
     for (const { word, frames } of geometry) store(header, word, frames)
     store(header, AudioHeaderWord.SLOT_STATE, AudioSlotState.OPEN)
     return fail()
   }
   return {
     fail,
-    reuseThenFail,
+    closeThenFail,
     wait: (timeoutNs: bigint) =>
       calls.wait(id, MIN_FRAMES, timeoutNs, AudioWaitFlag.WAIT_FOR_RESUME),
     write: () => calls.write(id, 0, 1),
@@ -169,6 +171,7 @@ type Outcomes = Awaited<ReturnType<typeof interruptAfterEachLoad>>
 export interface AudioFaultOrderReport {
   readonly waits: Outcomes
   readonly writes: Outcomes
+  readonly clearedWaits: Outcomes
   readonly reusedWaits: Outcomes
   readonly reusedWrites: Outcomes
   readonly stores: Awaited<ReturnType<typeof callAfterEachStore>>
@@ -178,11 +181,13 @@ const poll: GuestCall = (stream) => stream.wait(POLL)
 const block: GuestCall = (stream) => stream.wait(FOREVER)
 const write: GuestCall = (stream) => stream.write()
 const fail: Interruption = (stream) => stream.fail()
-const reuseThenFail: Interruption = (stream) => stream.reuseThenFail()
+const clearThenFail: Interruption = (stream) => stream.closeThenFail(false)
+const reuseThenFail: Interruption = (stream) => stream.closeThenFail(true)
 
 const report: AudioFaultOrderReport = {
   waits: await interruptAfterEachLoad(poll, block, fail),
   writes: await interruptAfterEachLoad(write, write, fail),
+  clearedWaits: await interruptAfterEachLoad(poll, block, clearThenFail),
   reusedWaits: await interruptAfterEachLoad(poll, block, reuseThenFail),
   reusedWrites: await interruptAfterEachLoad(write, write, reuseThenFail),
   stores: await callAfterEachStore(),
