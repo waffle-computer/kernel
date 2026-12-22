@@ -5,6 +5,11 @@ export const BLOCK_BYTES = 65536
 export const MAX_PROCS = 128
 /** Words of a bit mask with one bit per process. */
 export const MASK_WORDS = MAX_PROCS / 32
+/**
+ * A list of who waits for something: one bit per process, and then the first of the lasting watches that `epoll`
+ * keeps there, or 0.
+ */
+export const LIST_WORDS = MASK_WORDS + 1
 export const MAX_WORKERS = 64
 /** The page and the disk Worker take the lock too, as two more owners. */
 export const PAGE_OWNER = MAX_WORKERS
@@ -13,7 +18,7 @@ export const MAX_FDS = 64
 export const MAX_FILES = 1024
 export const MAX_PIPES = 64
 export const MAX_BLOCKS = 96
-export const MAX_TERMINALS = 16
+export const MAX_TERMINALS = 32
 /** Shared Wasm memories for programs with threads. An engine may never give one back, so they are used again. */
 export const MAX_MEMORIES = 32
 /** Threads of one process beside its first. */
@@ -30,6 +35,8 @@ export enum G {
   Uses = 17,
   /** Where to look first for a free row of an open file. It may be wrong. */
   FileHint = 18,
+  /** Who waits for the disk Worker. */
+  DiskWait = 20,
   Demand = 32,
   /** How many Workers cannot get a Wasm memory at the moment. */
   Starving = 33,
@@ -37,8 +44,6 @@ export enum G {
   LocksRecovered = 49,
   UpdatesUndone = 50,
   WordsUndone = 51,
-  /** Processes that wait for the disk Worker, one bit each. */
-  DiskWait = 52,
   /** How many processes may exist outside Worker 0, or 0. Without JSPI each may need a Worker of its own. */
   ProcessLimit = 56,
   /** What the disk Worker is doing, see `Doing`. */
@@ -47,7 +52,16 @@ export enum G {
   Queued = 58,
   /** How many more Workers may come: those that the page is starting, and those that it could start. */
   Room = 59,
-  WORDS = 64,
+  /** How many processes are stopped. */
+  Stopped = 60,
+  /** Things that the page left for whoever has the lock next, one bit per terminal. */
+  Notes = 61,
+  /** Terminals with output that the page has not looked for yet, and the word that wakes it. */
+  Screens = 62,
+  ScreenWake = 63,
+  /** How many locks on files there are. */
+  Locks = 64,
+  WORDS = 72,
 }
 
 /** One process. The wake word sits on its own cache line. */
@@ -126,7 +140,17 @@ export enum P {
   Cpu = 49,
   CpuPast = 50,
   Fds = 52,
-  WORDS = 52 + MAX_FDS,
+  Session = 52 + MAX_FDS,
+  /** The signal that stopped it, or 0. */
+  Stopped = 53 + MAX_FDS,
+  /** What `waitid` has not told its parent yet, and the signal that did it. */
+  News = 54 + MAX_FDS,
+  NewsSignal = 55 + MAX_FDS,
+  /** It does not want SIGCHLD when a child stops. */
+  NoChildStop = 56 + MAX_FDS,
+  /** It has called `exec`, so its parent can't move it to another group any more. */
+  Executed = 57 + MAX_FDS,
+  WORDS = 60 + MAX_FDS,
 }
 /** The number of a process's first thread. */
 export const MAIN_THREAD = 1
@@ -138,6 +162,11 @@ export enum Futex {
   None = 0,
   Waiting = 1,
   Woken = 2,
+}
+export enum ChildNews {
+  NONE = 0,
+  STOPPED = 1,
+  CONTINUED = 2,
 }
 export enum ProcState {
   Free = 0,
@@ -163,6 +192,10 @@ export enum F {
   Object = 3,
   /** A device number, or the number of a program in the system image plus one. */
   Aux = 4,
+  /** How many lasting watches there are on it. */
+  Watches = 5,
+  /** For the module that looks after this kind of file. */
+  Own = 6,
   WORDS = 8,
 }
 export enum FileKind {
@@ -177,7 +210,9 @@ export enum FileKind {
   /** A file whose bytes are in the system image. */
   Image = 8,
 }
-export const isStored = (kind: FileKind): boolean => kind >= FileKind.Regular
+/** Kinds from here on belong to modules beside the kernel, see `FileType`. */
+export const FIRST_ADDED_KIND = 16
+export const isStored = (kind: FileKind): boolean => kind >= FileKind.Regular && kind < FIRST_ADDED_KIND
 
 /** A pipe. Head and tail only grow. */
 export enum I {
@@ -191,10 +226,10 @@ export enum I {
   Bytes = 6,
   /** The least room that a waiting writer needs, or 0 when none waits. */
   Need = 7,
-  /** Processes that wait, one bit each. */
+  /** Who waits for bytes, and for room. */
   ReadWait = 8,
-  WriteWait = 12,
-  WORDS = 16,
+  WriteWait = ReadWait + LIST_WORDS,
+  WORDS = WriteWait + LIST_WORDS,
 }
 
 /** A terminal: two pipes to whoever draws it, and what `ioctl` reads and writes. */
@@ -207,7 +242,10 @@ export enum T {
   Rows = 4,
   Columns = 5,
   Termios = 8,
-  WORDS = 32,
+  /** From here on, words of the module that follows the terminal's rules. */
+  Rules = 32,
+  /** It has three lists of who waits. */
+  WORDS = 84 + 3 * MASK_WORDS,
 }
 export const TERMIOS_WORDS = 15
 
@@ -235,7 +273,9 @@ export enum W {
   Active = 13,
   /** 1 while a program computes there in the background beside one that may start others. */
   Spare = 14,
-  WORDS = 16,
+  /** Processes there that other Workers have woken since it last looked, a bit each. */
+  Woken = 15,
+  WORDS = Woken + MASK_WORDS + 1,
 }
 /** A shared memory. */
 export enum M {
@@ -281,7 +321,10 @@ export const TERMINAL_BASE = BLOCK_BASE + MAX_BLOCKS
 export const MEMORY_BASE = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
 /** When each process was last sent to other Workers, in milliseconds. Workers agree on the time only roughly. */
 export const QUEUE_BASE = MEMORY_BASE + MAX_MEMORIES * M.WORDS
-const TABLE_WORDS = QUEUE_BASE + MAX_PROCS
+/** Tables of modules beside the kernel. */
+export const MODULE_BASE = QUEUE_BASE + MAX_PROCS
+export const MODULE_WORDS = 1 << (MAX_PROCS > 128 ? 17 : 15)
+const TABLE_WORDS = MODULE_BASE + MODULE_WORDS
 export const DATA_BASE = Math.ceil((TABLE_WORDS * WORD_BYTES) / BLOCK_BYTES) * BLOCK_BYTES
 export const KERNEL_BYTES = DATA_BASE + MAX_BLOCKS * BLOCK_BYTES
 
@@ -300,6 +343,9 @@ export enum Access {
   Write = 2,
 }
 
+/** Somebody who waits wants to know, beside the two of `Access`, that the other side sends no more. */
+export const WANT_END = 4
+
 export const PIPE_BYTES = BLOCK_BYTES
 export const PIPE_BUF = 4096
 
@@ -312,25 +358,35 @@ export enum Errno {
   AGAIN = 6,
   BADF = 8,
   CHILD = 12,
+  EXIST = 20,
   FAULT = 21,
   INTR = 27,
   INVAL = 28,
+  IO = 29,
   ISDIR = 31,
+  LOOP = 32,
   MFILE = 33,
   NFILE = 41,
   NOENT = 44,
   NOMEM = 48,
+  NOSPC = 51,
   NOEXEC = 45,
   NOSYS = 52,
   NOTDIR = 54,
   NOTTY = 59,
+  PERM = 63,
   PIPE = 64,
   ROFS = 69,
   SPIPE = 70,
   SRCH = 71,
 }
 export enum Signal {
+  HUP = 1,
   INT = 2,
+  ILL = 4,
+  TRAP = 5,
+  BUS = 7,
+  FPE = 8,
   KILL = 9,
   SEGV = 11,
   PIPE = 13,
@@ -344,10 +400,13 @@ export enum Signal {
   WINCH = 28,
   /** What `pthread_cancel` sends. It has the one bit that is left, because `1 << 32` is 1. */
   CANCEL = 32,
+  SYS = 31,
 }
 /** The tables hold signals 1 to 31, each as the bit of its number, and `Signal.CANCEL`. */
 export const MAX_SIGNAL = 31
 /** Exit status word: code in bits 8 to 15, or a signal number in the low 7 bits. */
 export const exited = (code: number) => (code & 255) << 8
 export const signaled = (signal: number) => signal
+/** The signal in an exit status word, or 0. */
+export const signalIn = (status: number) => status & 127
 export const wasSignaled = (status: number) => (status & 127) !== 0

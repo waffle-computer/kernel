@@ -97,6 +97,10 @@ export class ParkHost extends Host {
   }
   tick(p: Task): number {
     if (host.calling) return 0
+    while (this.kernel.isStopped(p.slot)) {
+      this.kernel.blockWhileStopped(p.slot)
+      this.park(p)
+    }
     if (this.calls.gone(p)) return GONE
     if (++this.checkpoints % BREATH_CHECKPOINTS === 0) this.kernel.breathe()
     if (p.threaded && this.kernel.mustHold(p.home)) this.waitToRun(p)
@@ -122,8 +126,8 @@ export class ParkHost extends Host {
       const wake = kernel.workerWake
       if (this.hasOthers(p.image!)) this.moveOut(p.image!)
       const left = p.until - performance.now()
-      if (left <= 0 || kernel.proc(p.slot, P.Wake) !== seen) break
-      kernel.sleep(wake, Math.min(left, NAP_MS))
+      if (!kernel.isStopped(p.slot) && (left <= 0 || kernel.proc(p.slot, P.Wake) !== seen)) break
+      kernel.sleep(wake, left > 0 ? Math.min(left, NAP_MS) : NAP_MS)
       kernel.breathe()
     }
     this.startClock(p)
@@ -297,7 +301,10 @@ export class DriverHost extends ParkHost {
   }
   private look(): void {
     if (!this.listener.changed()) return
-    for (const { p } of Array.from(this.waiting.values())) if (this.kernel.proc(p.slot, P.Wake) !== p.seen) this.woken(p.slot)
+    this.kernel.takeWoken((slot) => {
+      const waiter = this.waiting.get(slot)
+      if (waiter && this.kernel.proc(slot, P.Wake) !== waiter.p.seen) this.woken(slot)
+    })
   }
   async startFirst(slot: number, path: string, argv: StringBlock, environ: StringBlock): Promise<void> {
     const program = await this.programAt(path)

@@ -1,6 +1,7 @@
 /**
  * Prepares the programs once, as a release would: each with what the kernel has to know about it, and with the module that
- * its forked processes go on in, inside when that is small and otherwise as a file of its own. Usage: bun pack.ts OUT_DIR
+ * its forked processes go on in, inside when that is small and otherwise as a file of its own. With `--checked` a test can
+ * also read their globals. Usage: bun pack.ts OUT_DIR [--checked]
  */
 import { mkdir } from "node:fs/promises"
 import { gzipSync } from "node:zlib"
@@ -10,7 +11,7 @@ import { PROGRAMS, WAFFLIFY } from "./places.ts"
 import { prepare } from "./prepare.ts"
 import type { ProgramRow } from "./system-image.ts"
 
-const [out] = process.argv.slice(2) as [string]
+const [out, checked] = process.argv.slice(2) as [string, string | undefined]
 const { programs } = (await Bun.file(`${PROGRAMS}/manifest.json`).json()) as { programs: ProgramRow[] }
 const synthesize = await loadWafflifyCompanion(Bun.pathToFileURL(WAFFLIFY))
 /** So that a small shell needs no second download. */
@@ -26,7 +27,7 @@ function withSection(bytes: Uint8Array, name: string, content: Uint8Array): Uint
 /** Undefined for a program that the kernel cannot run yet, which stays as it is. */
 function prepared(source: Uint8Array<ArrayBuffer>): ReturnType<typeof prepare> | undefined {
   try {
-    return prepare(source)
+    return prepare(source, checked === "--checked")
   } catch (error) {
     console.log("left as it is:", String(error))
     return undefined

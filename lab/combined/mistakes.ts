@@ -2,7 +2,7 @@
  * Mistakes that the scripts did not show, each with what must hold instead. Usage: bun mistakes.ts
  */
 import { readAnyExec } from "../abi/exec-json.ts"
-import { type BlockingImport, Jspi, jspiPlacement, NO_DEADLINE, parkPlacement, Restart, type Seat } from "../abi/placement.ts"
+import { type BlockingImport, Jspi, jspiPlacement, newSeat, parkPlacement, Restart, type Seat } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { Guest, SignalMode, writeByteString } from "../abi/wire.ts"
 import { Head, LOCK_OWNER, LOCK_WAITERS, PAGE } from "../files/src/shared/layout.ts"
@@ -201,7 +201,7 @@ const { calls, kernel } = host
       return kernel.blockUntil(task.slot)
     }
     return {
-      seat: { proc: task, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0 },
+      seat: newSeat(task),
       spec: { call, interrupted: call, restart: Restart.SYS, arity: 1 },
       sleeps: ({ slot }) => kernel.proc(slot, P.Wake) === kernel.parkedAt,
     }

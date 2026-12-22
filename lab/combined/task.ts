@@ -23,6 +23,8 @@ export class Task {
   moved = false
   /** Its next fork is a `vfork`: the child borrows its memory. */
   borrowed = false
+  /** A call of its was cut short by a signal that the C library had put off, and may be made again. */
+  restarts = false
   /** What `fork` returns in this process. */
   forkResult = 0
 

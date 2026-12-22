@@ -1,5 +1,5 @@
 import { BLOCK, type Calls, type ExecRequest, GONE } from "./calls.ts"
-import { Between, entrance, Front, Fronts, gate, meter, narrow, SLOW } from "./gate.ts"
+import { Between, entrance, Front, Fronts, gate, meter, narrow, SLOW, wide } from "./gate.ts"
 import { LEAVE } from "./trap.ts"
 
 /** What to do with a call that a handled signal interrupted, as docs/host-abi.md names them. */
@@ -28,8 +28,11 @@ export interface Seat<P> {
   request: ExecRequest | undefined
   /** What the plain half of a gated call answered, for the half that waits. */
   first: number
+  /** What else calls keep while they wait. Each puts its own aside before handlers run, and answers what brings it back. */
+  readonly asides: (() => () => void)[]
 }
 export const NO_DEADLINE = -1
+export const newSeat = <P>(proc: P): Seat<P> => ({ proc, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0, asides: [] })
 
 /** Forget a call that was cut off. Do this whenever a program has left the seat. */
 export function clearSeat<P>(seat: Seat<P>): void {
@@ -48,12 +51,20 @@ export interface BlockingImport {
   /** The result when a handler ended the wait. */
   readonly interrupted: SystemCall
   readonly restart: Restart
+  /** The result once the handlers that were due after the call have run. `restarts`: they let an interrupted call be made again. */
+  readonly settled?: (result: number, restarts: boolean, a: number, b: number) => number
   /** How many i32 arguments the import has. */
   readonly arity: number
   /** Its arguments when they are not all i32, see `gate`. */
   readonly signature?: string
   /** The kernel reaches it too, through exports that it calls itself. Nothing can be suspended there. */
   readonly fromHost?: boolean
+  /** All its arguments, one letter each as in `gate.ts`, and who gets them before the call is made, when `call` takes too few. */
+  readonly wide?: { readonly signature: string; keep(...args: never[]): void }
+}
+export function blockingImport<P>(placement: Placement<P>, seat: Seat<P>, spec: BlockingImport): WebAssembly.ImportValue {
+  const call = placement.blocking(seat, spec)
+  return spec.wide ? wide(spec.wide.signature, spec.wide.keep, call, spec.arity) : call
 }
 /** How a program waits. */
 export interface Placement<P> {
@@ -101,6 +112,10 @@ function repeats(restart: Restart, ran: number): boolean {
   if (ran === 0 || restart === Restart.NOINTR) return true
   return restart === Restart.SYS && (ran & (SA_RESTART | NO_RESTART)) === SA_RESTART
 }
+/** Whether the call ends for a signal that the C library has put off. It tells the library so, which lets the signal in and makes the call again. */
+function isCut<P>(calls: Calls<P>, { proc }: Seat<P>, { restart }: BlockingImport): boolean {
+  return restart !== Restart.NOINTR && calls.cutShort?.(proc, restart === Restart.SYS) === true
+}
 function join(first: number, flags: number): number {
   if (flags & NO_RESTART) return RAN | NO_RESTART
   return first === 0 ? flags : first
@@ -123,6 +138,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
   /** A handler makes calls of its own on this seat, so the waiting call's progress is put aside. */
   async function handlers(seat: Seat<P>): Promise<number> {
     const { progress, deadline, request } = seat
+    const restores = seat.asides.map((aside) => aside())
     let first = 0
     while (seat.dispatch && calls.deliverable(seat.proc)) {
       clearSeat(seat)
@@ -133,6 +149,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     seat.progress = progress
     seat.deadline = deadline
     seat.request = request
+    for (const restore of restores) restore()
     return first
   }
   async function finish(
@@ -142,6 +159,10 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     while (result === BLOCK) {
       // The signal that ended it may have come before the call could note that it waits.
       if (calls.gone(seat.proc)) throw LEAVE
+      if (isCut(calls, seat, spec)) {
+        result = spec.interrupted(a, b, c, d, e)
+        break
+      }
       if (!calls.deliverable(seat.proc)) await wait(seat.proc)
       if (calls.gone(seat.proc)) throw LEAVE
       if (calls.deliverable(seat.proc) && !repeats(spec.restart, await handlers(seat)))
@@ -149,9 +170,10 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
       else result = spec.call(a, b, c, d, e)
     }
     if (result === GONE) throw LEAVE
-    await handlers(seat)
+    // One that is stopped runs its handlers when it goes on.
     if (calls.spent(seat.proc)) await rest(seat.proc)
-    return result
+    const ran = await handlers(seat)
+    return spec.settled ? spec.settled(result, repeats(Restart.SYS, ran), a, b) : result
   }
   function whole(seat: Seat<P>, spec: BlockingImport, a: number, b: number, c: number, d: number, e: number): number | Promise<number> {
     const result = spec.call(a, b, c, d, e)
@@ -207,8 +229,14 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
  * returns when the wait may be over. Handlers run on the guest's own stack.
  */
 export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placement<P> {
+  /** A program that is stopped, by this call or by another program, sleeps in `spent` until it goes on. */
+  function rest(p: P): void {
+    calls.spent(p)
+    if (calls.gone(p)) throw LEAVE
+  }
   function handlers(seat: Seat<P>): number {
     const { progress, deadline, request } = seat
+    const restores = seat.asides.map((aside) => aside())
     let first = 0
     while (seat.dispatch && calls.deliverable(seat.proc)) {
       clearSeat(seat)
@@ -219,6 +247,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     seat.progress = progress
     seat.deadline = deadline
     seat.request = request
+    for (const restore of restores) restore()
     return first
   }
   function finish(seat: Seat<P>, spec: BlockingImport, first: number, a: number, b: number, c: number, d: number, e: number): number {
@@ -226,6 +255,10 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     while (result === BLOCK) {
       // As above.
       if (calls.gone(seat.proc)) throw LEAVE
+      if (isCut(calls, seat, spec)) {
+        result = spec.interrupted(a, b, c, d, e)
+        break
+      }
       if (!calls.deliverable(seat.proc)) park(seat.proc)
       if (calls.gone(seat.proc)) throw LEAVE
       if (calls.deliverable(seat.proc) && !repeats(spec.restart, handlers(seat)))
@@ -233,8 +266,9 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
       else result = spec.call(a, b, c, d, e)
     }
     if (result === GONE) throw LEAVE
-    handlers(seat)
-    return result
+    rest(seat.proc)
+    const ran = handlers(seat)
+    return spec.settled ? spec.settled(result, repeats(Restart.SYS, ran), a, b) : result
   }
   return {
     blocking(seat, spec) {
@@ -244,6 +278,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
         if (first !== SLOW) return first
         const result = call(a, b, c, d, e)
         if (result === GONE) throw LEAVE
+        if (result !== BLOCK) rest(seat.proc)
         if (result !== BLOCK && !calls.deliverable(seat.proc)) return result
         return finish(seat, spec, result, a, b, c, d, e)
       })

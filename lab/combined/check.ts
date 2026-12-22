@@ -15,7 +15,7 @@ import { GUEST_NAMES } from "./guest-names.ts"
 import { type HostOptions, Spread } from "./host.ts"
 import { Kernel } from "./kernel/kernel.ts"
 import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
-import { GUESTS, PROGRAMS, WAFFLIFY } from "./places.ts"
+import { ADDED_GUESTS, GUESTS, PROGRAMS, WAFFLIFY } from "./places.ts"
 import { PROC_CASES } from "./proc-cases.ts"
 import { STARTER_CASES } from "./starter-cases.ts"
 import { SuspendHost } from "./suspend-host.ts"
@@ -25,7 +25,7 @@ import { VFORK_CASES } from "./vfork-cases.ts"
 const HANG_MS = 8000
 
 export async function boot(trace?: (line: string) => void, more: Partial<HostOptions> = {}, added: readonly string[] = []): Promise<SuspendHost> {
-  const guests = GUEST_NAMES.concat(added)
+  const guests = GUEST_NAMES.concat(ADDED_GUESTS, added)
   const rows = (await releasedPrograms()).concat(guests.map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] })))
   return bootWith(rows, (id) => `${guests.includes(id) ? GUESTS : PROGRAMS}/${id}.wasm`, trace, more)
 }

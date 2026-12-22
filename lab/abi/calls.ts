@@ -48,6 +48,8 @@ export class FdStat {
   type = 0
   flags = 0
   access = 0
+  /** A pipe, a socket or a terminal has no position. `isatty` looks for that. */
+  hasPosition = true
 }
 /** Filled in by `claim`. */
 export class SignalInfo {
@@ -57,7 +59,7 @@ export class SignalInfo {
 }
 export interface PollEntry {
   readonly fd: number
-  /** `Access.READ`, `Access.WRITE`, or 0 to watch for errors only. */
+  /** `Access.READ`, `Access.WRITE`, `WANT_END`, or 0 to watch for errors only. */
   readonly want: number
   /** Linux `poll` bits, set by the call. Zero means not ready. */
   revents: number
@@ -109,6 +111,10 @@ export interface Calls<P> {
   tick(p: P): number
   /** The calls it made have used up its turn, and it gives way after this one. */
   spent(p: P): boolean
+  /** The C library puts signals off for now, and one has come. A call that would wait ends for it. `restarts`: the library may make that call again. */
+  cutShort?(p: P, restarts: boolean): boolean
+  /** A signal handler ended the call that it waited in, so the same arguments mean a new call. */
+  interrupted?(p: P): void
 
   argv(p: P): StringBlock
   environ(p: P): StringBlock
@@ -158,6 +164,12 @@ export interface Calls<P> {
   ppid(p: P): number
   getpgid(p: P, pid: number): number
   setpgid(p: P, pid: number, pgid: number): number
+  setsid?(p: P): number
+  /** Another signal mask for as long as a call waits. `endSuspend` puts the old one back. */
+  maskDuring?(p: P, set: bigint): void
+  /** Before a handler runs, which may wait with a mask of its own. Call the answer after it. */
+  putMaskAside?(p: P): (() => void) | undefined
+  getsid?(p: P, pid: number): number
   kill(p: P, pid: number, signal: number): number
   killGroup(p: P, pgid: number, signal: number): number
   waitid(p: P, idtype: number, id: number, options: number, out: ChildEvent): number

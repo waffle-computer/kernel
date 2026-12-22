@@ -5,7 +5,7 @@ import type { BunPlugin } from "bun"
 import type { BrowserContext, Page } from "playwright"
 import { ENGINES, type Engine, type LaunchOptions, PLAYWRIGHT, settingsOf, WHOLE_CHROMIUM } from "../home/browsers.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
-import { BUN_SOURCE, GUESTS, PROGRAMS, SCRATCH, WAFFLIFY } from "./places.ts"
+import { ADDED_GUESTS, BUN_SOURCE, GUESTS, PROGRAMS, SCRATCH, WAFFLIFY } from "./places.ts"
 
 const HERE = import.meta.dir
 const ISOLATED = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" }
@@ -33,10 +33,15 @@ export interface OpenOptions {
   readonly programs?: string
   /** Test programs beside the usual ones. */
   readonly guests?: readonly string[]
+  /** The folder of the page and the Workers, for a part of the prototype that adds to them. */
+  readonly entries?: string
 }
-const ENTRIES = { page: "page.ts", worker: "worker.ts", "disk-worker": "disk-worker.ts", "contract-worker": "core/contract-worker.ts", "lane-worker": "../threads/lane/worker.ts", runner: "../threads/lane/runner.ts" }
-export async function buildInto(out: string, guests: readonly string[] = GUEST_NAMES): Promise<void> {
-  for (const [name, path] of Object.entries(ENTRIES)) await buildOne(`${HERE}/${path}`, out, name)
+/** A part of the prototype may bring its own of these. */
+const ENTRIES = { page: "page.ts", worker: "worker.ts", "disk-worker": "disk-worker.ts" }
+const SHARED_ENTRIES = { "contract-worker": "core/contract-worker.ts", "lane-worker": "../threads/lane/worker.ts", runner: "../threads/lane/runner.ts" }
+export async function buildInto(out: string, guests: readonly string[] = GUEST_NAMES.concat(ADDED_GUESTS), entries = HERE): Promise<void> {
+  for (const [name, path] of Object.entries(ENTRIES)) await buildOne(`${entries}/${path}`, out, name)
+  for (const [name, path] of Object.entries(SHARED_ENTRIES)) await buildOne(`${HERE}/${path}`, out, name)
   if (guests.includes(BUN)) await buildOne(`${HERE}/../threads/lane/bun/adapter.ts`, out, BUN_ADAPTER)
   await Bun.write(`${out}/wafflify.wasm`, Bun.file(WAFFLIFY))
   for (const name of guests) await Bun.write(`${out}/${name}.wasm`, Bun.file(`${GUESTS}/${name}.wasm`))
@@ -56,13 +61,13 @@ async function buildOne(path: string, out: string, name: string): Promise<void> 
   if (!built.success) throw new Error(built.logs.join("\n"))
 }
 
-export async function openLab(engine: Engine, { whole = false, dist: made = process.env.LAB_DIST, programs = PROGRAMS, guests: added = [] }: OpenOptions = {}): Promise<Lab> {
+export async function openLab(engine: Engine, { whole = false, dist: made = process.env.LAB_DIST, programs = PROGRAMS, guests: added = [], entries = HERE }: OpenOptions = {}): Promise<Lab> {
   await mkdir(SCRATCH, { recursive: true })
   const scratch = await mkdtemp(`${SCRATCH}/wc-`)
   const dist = made ?? `${scratch}/dist`
-  const guests = GUEST_NAMES.concat(added)
-  if (!made) await buildInto(dist, guests)
-  const files = new Set(Object.keys(ENTRIES).map((name) => `${name}.js`).concat("wafflify.wasm", `${BUN_ADAPTER}.js`, guests.map((name) => `${name}.wasm`)))
+  const guests = GUEST_NAMES.concat(ADDED_GUESTS, added)
+  if (!made) await buildInto(dist, guests, entries)
+  const files = new Set(Object.keys(ENTRIES).concat(Object.keys(SHARED_ENTRIES)).map((name) => `${name}.js`).concat("wafflify.wasm", `${BUN_ADAPTER}.js`, guests.map((name) => `${name}.wasm`)))
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",

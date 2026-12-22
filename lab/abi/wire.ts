@@ -26,6 +26,8 @@ export enum Access {
   READ = 1,
   WRITE = 2,
 }
+/** What a `PollEntry` may want beside the two of `Access`: that the other side sends no more. */
+export const WANT_END = 4
 export enum Whence {
   SET = 0,
   CUR = 1,
@@ -35,6 +37,8 @@ export enum Whence {
 const RIGHT_READ = 0x2
 const RIGHT_WRITE = 0x40
 const RIGHT_READDIR = 0x4000
+/** `fd_seek` and `fd_tell`. */
+const RIGHTS_OF_POSITION = 0x24
 const RIGHTS_REST = 0x3fffffff & ~(RIGHT_READ | RIGHT_WRITE | RIGHT_READDIR)
 
 export const accessOfRights = (rights: bigint): number => accessOf(Number(rights & 0xffffffffn))
@@ -42,9 +46,10 @@ export const accessOfRights = (rights: bigint): number => accessOf(Number(rights
 export function accessOf(low: number): number {
   return (low & RIGHT_READ ? Access.READ : 0) | (low & RIGHT_WRITE ? Access.WRITE : 0)
 }
-export function rightsOfAccess(access: number): number {
+export function rightsOfAccess(access: number, hasPosition = true): number {
   const read = access & Access.READ ? RIGHT_READ | RIGHT_READDIR : 0
-  return RIGHTS_REST | read | (access & Access.WRITE ? RIGHT_WRITE : 0)
+  const rest = hasPosition ? RIGHTS_REST : RIGHTS_REST & ~RIGHTS_OF_POSITION
+  return rest | read | (access & Access.WRITE ? RIGHT_WRITE : 0)
 }
 
 export enum Signal {
@@ -91,8 +96,12 @@ export enum WaitId {
   PGID = 2,
 }
 export enum ChildCode {
+  /** Not from a child, but from a process that called `kill`. */
+  SENT = 0,
   EXITED = 1,
   KILLED = 2,
+  STOPPED = 5,
+  CONTINUED = 6,
 }
 
 /** Guest linear memory. Growing detaches the buffer, which shows as a zero-length view. */

@@ -130,6 +130,20 @@ export function narrow(signature: string, plain: WebAssembly.ImportValue): WebAs
 
 // ---- All of them in one instance ----
 
+function keptModule(kept: Map<string, WebAssembly.Module>, key: string, make: () => WebAssembly.Module): WebAssembly.Module {
+  const module = kept.get(key) ?? make()
+  kept.set(key, module)
+  return module
+}
+/** A note that an import is made from others, which may be notes themselves. `Fronts.fill` makes it once they are functions. */
+export class Made {
+  constructor(readonly parts: readonly WebAssembly.ImportValue[], readonly make: (...parts: WebAssembly.ImportValue[]) => WebAssembly.ImportValue) {}
+}
+/** Makes it now if it can, or else leaves a note. */
+export function madeFrom(parts: readonly WebAssembly.ImportValue[], make: (...parts: WebAssembly.ImportValue[]) => WebAssembly.ImportValue): WebAssembly.ImportValue {
+  const hasNotes = parts.some((part: unknown) => part instanceof Front || part instanceof Made)
+  return hasNotes ? (new Made(parts, make) as unknown as WebAssembly.ImportValue) : make(...parts)
+}
 /** What stands between a program and one of its imports. */
 export enum Between {
   Gate = "gate",
@@ -141,6 +155,10 @@ export class Front {
   constructor(readonly between: Between, readonly signature: string, readonly plain: WebAssembly.ImportValue, readonly suspending?: WebAssembly.ImportValue) {
     this.shape = `${between} ${signature}`
   }
+}
+function frontsIn(value: unknown): readonly Front[] {
+  if (value instanceof Front) return [value]
+  return value instanceof Made ? value.parts.flatMap(frontsIn) : []
 }
 const HIGH_BIT = 0x80
 const u32 = (value: number): number[] => (value < HIGH_BIT ? [value] : [(value & (HIGH_BIT - 1)) | HIGH_BIT].concat(u32(value >>> 7)))
@@ -213,10 +231,10 @@ export class Fronts {
 
   constructor(private readonly budget: WebAssembly.Global, private readonly nothing: { readonly plain: WebAssembly.ImportValue; readonly suspending: WebAssembly.ImportValue }) {}
 
-  /** Replace the notes among `imports` by functions. */
+  /** Replace the notes among `imports` by functions, and those that others are made from. */
   fill(imports: WebAssembly.Imports, giveWay: WebAssembly.ImportValue): void {
-    const spaces = Object.values(imports) as Record<string, WebAssembly.ImportValue | Front>[]
-    const fronts = spaces.flatMap((space) => Object.values(space).filter((value) => value instanceof Front))
+    const spaces = Object.values(imports)
+    const fronts = spaces.flatMap((space) => Object.values(space).flatMap(frontsIn))
     if (fronts.length === 0) return
     const module = this.moduleFor(fronts)
     const left = Map.groupBy(fronts, ({ shape }) => shape)
@@ -228,8 +246,12 @@ export class Fronts {
       s: Object.fromEntries(placed.map((front, i) => [i, front?.suspending ?? suspending])),
     })
     const at = new Map(placed.map((front, i) => [front, i]))
-    for (const space of spaces)
-      for (const [name, value] of Object.entries(space)) if (value instanceof Front) space[name] = exports[String(at.get(value))] as WebAssembly.ImportValue
+    const made = (value: unknown): WebAssembly.ImportValue => {
+      if (value instanceof Front) return exports[String(at.get(value))] as WebAssembly.ImportValue
+      if (value instanceof Made) return value.make(...value.parts.map(made))
+      return value as WebAssembly.ImportValue
+    }
+    for (const space of spaces) for (const [name, value] of Object.entries(space)) space[name] = made(value)
   }
   private moduleFor(fronts: readonly Front[]): WebAssembly.Module {
     const needs = new Map<string, number>()
@@ -240,6 +262,49 @@ export class Fronts {
     this.shapes = Array.from(this.room).flatMap(([shape, count]) => Array<string>(count).fill(shape))
     return (this.module = frontsModule(this.shapes))
   }
+}
+
+const wides = new Map<string, WebAssembly.Module>()
+function wideModule(signature: string, arity: number): WebAssembly.Module {
+  const params = typesOf(signature)
+  const inner = Array.from({ length: arity }, () => I32)
+  const code = [0].concat(argumentsOf(signature), [CALL, 0], inner.flatMap((_, i) => [LOCAL_GET, i]), [CALL, 1, 0x0b])
+  return new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
+    section(1, [3, 0x60, params.length].concat(params, [1, I32, 0x60, params.length], params, [0, 0x60, arity], inner, [1, I32])),
+    section(2, [2, 1, 0x67, 1, 0x6b, 0, 1, 1, 0x67, 1, 0x70, 0, 2]),
+    section(3, [1, 0]),
+    section(7, [1, 1, 0x66, 0, 2]),
+    section(10, [1, code.length].concat(code)),
+  )))
+}
+/**
+ * In front of a waiting import that has more arguments than those take, or a 64-bit one: `keep` gets all of them
+ * first, and `call` the first `arity`. A Wasm function, because no JavaScript may stand between a program and its wait.
+ */
+export function wide(signature: string, keep: (...args: never[]) => void, call: WebAssembly.ImportValue, arity: number): WebAssembly.ImportValue {
+  const module = keptModule(wides, `${signature}${arity}`, () => wideModule(signature, arity))
+  return madeFrom([call], (p) => new WebAssembly.Instance(module, { g: { k: keep as WebAssembly.ImportValue, p } }).exports.f as WebAssembly.ImportValue)
+}
+
+const followers = new Map<string, WebAssembly.Module>()
+function followModule(signature: string): WebAssembly.Module {
+  const params = typesOf(signature)
+  const result = params.length
+  const code = [1, 1, I32].concat(
+    params.flatMap((_, i) => [LOCAL_GET, i]), [CALL, PLAIN, LOCAL_TEE, result, 0x41], signed(SLOW), [0x47, 0x04, 0x40, LOCAL_GET, result, 0x0f, 0x0b, CALL, SUSPENDING, 0x0b],
+  )
+  return new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
+    section(1, [2, 0x60, params.length].concat(params, [1, I32, 0x60, 0, 1, I32])),
+    section(2, [2, 1, 0x67, 1, 0x70, 0, 0, 1, 0x67, 1, 0x73, 0, 1]),
+    section(3, [1, 0]),
+    section(7, [1, 1, 0x66, 0, 2]),
+    section(10, [1, code.length].concat(code)),
+  )))
+}
+/** In front of an import in two parts: `first` gets all the arguments, and when it answers `SLOW` the result is that of `second`, which has none and may wait. */
+export function follow(signature: string, first: WebAssembly.ImportValue, second: WebAssembly.ImportValue): WebAssembly.ImportValue {
+  const module = keptModule(followers, signature, () => followModule(signature))
+  return madeFrom([first, second], (p, s) => new WebAssembly.Instance(module, { g: { p, s } }).exports.f as WebAssembly.ImportValue)
 }
 
 const FUNCREF = 0x70

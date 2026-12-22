@@ -479,7 +479,9 @@ async function startDisk(setup: DiskSetup, pageLock: KeptLock): Promise<Worker |
 let system: System | undefined
 let locks: SuspendableLocks | undefined
 let printed = ""
-const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
+/** The system that runs now. */
+export const current = (): System => system!
+export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async boot(options: SystemOptions = {}) {
     await system?.stop()
     system = undefined

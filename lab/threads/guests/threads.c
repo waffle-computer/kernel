@@ -314,10 +314,13 @@ static int masked_poll(void) {
   return 0;
 }
 
+// Whoever wants the lock may never get it from threads that take it again at once.
+static atomic_int wanted;
 static unsigned long table[1 << 14];
 static void *changes(void *argument) {
   atomic_fetch_add(&ready, 1);
   for (unsigned long n = 1; !atomic_load(&stop); n++) {
+    while (atomic_load(&wanted)) rest(1);
     pthread_mutex_lock(&lock);
     for (int i = 0; i < 1 << 14; i++) table[i] = n;
     pthread_mutex_unlock(&lock);
@@ -328,7 +331,9 @@ static void *changes(void *argument) {
 static void *forks(void *argument) {
   int errors = 0;
   for (int round = 0; round < 5; round++) {
+    atomic_store(&wanted, 1);
     pthread_mutex_lock(&lock);
+    atomic_store(&wanted, 0);
     pid_t child = fork();
     if (child == 0) {
       for (int i = 1; i < 1 << 14; i++) if (table[i] != table[0]) _exit(1);
@@ -447,13 +452,73 @@ static int grow(void) {
   return 0;
 }
 
+static int news;
+static void *tells(void *computes) {
+  for (;;) {
+    if (computes) for (double end = now(CLOCK_MONOTONIC) + 1; now(CLOCK_MONOTONIC) < end;) {}
+    else rest(1);
+    write(news, "x", 1);
+  }
+}
+static pid_t begin_three(int *from) {
+  int ends[2];
+  pipe(ends);
+  *from = ends[0];
+  pid_t child = fork();
+  if (child) return close(ends[1]), child;
+  news = ends[1];
+  begin(tells, NULL);
+  begin(tells, &news);
+  pthread_mutex_lock(&lock);
+  for (;;) pthread_cond_wait(&changed, &lock);
+}
+// Whether anything new comes within so many milliseconds.
+static int speaks(int fd, int ms) {
+  char bytes[4096];
+  struct pollfd one = {.fd = fd, .events = POLLIN};
+  while (poll(&one, 1, 0) > 0 && read(fd, bytes, sizeof bytes) > 0) {}
+  return poll(&one, 1, ms) > 0;
+}
+static int is_silent(int fd) {
+  rest(20);
+  return !speaks(fd, 50);
+}
+// A stop holds all threads, whether they compute, sleep or wait. Then only SIGKILL ends the process at once.
+static int stopped(void) {
+  int from, status;
+  pid_t child = begin_three(&from);
+  printf("speaks %d\n", speaks(from, 5000));
+  kill(child, SIGSTOP);
+  waitpid(child, &status, WUNTRACED);
+  printf("stopped %d by %d, silent %d\n", WIFSTOPPED(status), WSTOPSIG(status), is_silent(from));
+  kill(child, SIGCONT);
+  waitpid(child, &status, WCONTINUED);
+  printf("continued %d, speaks %d\n", WIFCONTINUED(status), speaks(from, 5000));
+  kill(child, SIGSTOP);
+  waitpid(child, &status, WUNTRACED);
+  kill(child, SIGTERM);
+  printf("silent %d, ended %d\n", is_silent(from), waitpid(child, &status, WNOHANG) != 0);
+  kill(child, SIGCONT);
+  waitpid(child, &status, 0);
+  printf("ended by %d\n", WTERMSIG(status));
+  child = begin_three(&from);
+  speaks(from, 5000);
+  kill(child, SIGSTOP);
+  waitpid(child, &status, WUNTRACED);
+  kill(child, SIGTERM);
+  kill(child, SIGKILL);
+  waitpid(child, &status, 0);
+  printf("ended by %d\n", WTERMSIG(status));
+  return 0;
+}
+
 static const struct {
   const char *name;
   int (*run)(void);
 } cases[] = {
   {"join", join}, {"mutex", mutex}, {"late", late}, {"leave", leave}, {"leave-first", leave_first}, {"replace", replace},
   {"first-leaves", first_leaves}, {"wait-for-kill", wait_for_kill}, {"process-signal", process_signal}, {"pending-signal", pending_signal},
-  {"thread-signal", thread_signal}, {"signal-in-wait", signal_in_wait}, {"fork-exec", fork_exec}, {"fork-twice", fork_twice}, {"fork-together", fork_together}, {"masked-poll", masked_poll}, {"cpu", cpu}, {"limit", limit}, {"grow", grow},
+  {"thread-signal", thread_signal}, {"signal-in-wait", signal_in_wait}, {"fork-exec", fork_exec}, {"fork-twice", fork_twice}, {"fork-together", fork_together}, {"masked-poll", masked_poll}, {"cpu", cpu}, {"limit", limit}, {"grow", grow}, {"stopped", stopped},
 };
 int main(int argc, char **argv) {
   const char *name = argc > 1 ? argv[1] : "";

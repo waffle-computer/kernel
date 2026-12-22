@@ -1,5 +1,5 @@
 import type { GuestImport } from "../abi/imports.ts"
-import { type Entrance, NO_DEADLINE, type Placement, type Seat } from "../abi/placement.ts"
+import { type Entrance, newSeat, type Placement, type Seat } from "../abi/placement.ts"
 import { forTable } from "../abi/gate.ts"
 import { Guest, type SharedSize } from "../abi/wire.ts"
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
@@ -165,7 +165,7 @@ export function adopt(program: Program, { module, first, again, shared, fork }: 
 }
 
 export function makePlace(program: Pick<Program, "wanted">, calls: CombinedCalls, five: (caller: Caller) => FiveCalls, placement: Placement<Task>): Place {
-  const seat: Seat<Task> = { proc: undefined as unknown as Task, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0 }
+  const seat = newSeat(undefined as unknown as Task)
   const guest = new Guest()
   // The start function wakes the threads that wait for it. When the kernel calls it there are none, and no process yet.
   const wake = (address: number, count: number, offset: number): number => (host.calling ? 0 : calls.wakeAt(seat.proc, (address >>> 0) + (offset >>> 0), count >>> 0))
