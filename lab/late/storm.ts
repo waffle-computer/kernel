@@ -12,6 +12,7 @@ const READERS = 6
 const HANG_MS = 15_000
 const DELAY_MS = 25
 const REST_MS = 60
+const BUSY_MS = 5
 /** Of ten files, so many cannot be brought. */
 const FAILING = 2
 const PAGE = 4096
@@ -28,7 +29,7 @@ function textOf(id: number): Uint8Array {
 
 export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
   const failures: string[] = []
-  const counts = { reads: 0, whole: 0, refused: 0, ended: 0, replaced: 0, kills: 0, mounts: 0, asked: 0, aborted: 0 }
+  const counts = { reads: 0, whole: 0, refused: 0, ended: 0, replaced: 0, kills: 0, mounts: 0, busy: 0, asked: 0, aborted: 0 }
   const end = performance.now() + seconds * 1000
   const goesOn = (): boolean => performance.now() < end && failures.length === 0
   await system.call("sh", ["rm -rf /work/*; mkdir -p /work/s /work/v; late nap 1; cat /dev/null"])
@@ -80,9 +81,16 @@ export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
       }
     }
   }
+  /** Take away the last one. When its shell was ended, what that had started in other Workers may still run for a moment. */
+  const unmount = async (number: number): Promise<void> => {
+    for (const began = performance.now(); performance.now() - began < HANG_MS; await pause(BUSY_MS)) {
+      if ((await system.call<number>("unmount", [VOLUME], undefined, number)) !== -Errno.BUSY) return
+      counts.busy++
+    }
+    throw new Error("hang: the volume stays busy")
+  }
   const mountOnce = async (number: number, text: string): Promise<void> => {
-    // The last one may still be there, because the Worker that had to take it away was ended.
-    await system.call("unmount", [VOLUME], undefined, number)
+    await unmount(number)
     const errno = await system.call<number>("mount", [VOLUME, { pages: 64 }], undefined, number)
     if (errno < 0) return void failures.push(`mount: ${errno}`)
     const got = await shell(number, `mkdir -p ${VOLUME}/a/b; echo ${text} >${VOLUME}/a/b/c; cat ${VOLUME}/a/b/c; cp /usr/bin/clear ${VOLUME}/big; late mv ${VOLUME}/a /work/a; rm ${VOLUME}/big`)
