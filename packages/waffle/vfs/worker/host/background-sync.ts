@@ -168,9 +168,10 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
    * Shutdown began. A disk waiting to retry a failed save tries now, since its release may never
    * come if another disk is stuck. Each disk retries once from here on. More could go on as long as
    * saves fail, and the page would take their storage calls for progress. Release saves the rest.
+   * Disposal calls this again after the page's first request, which gives no disk another retry.
    */
   beginLastRetries(): void {
-    this.lastRetries = new Set()
+    this.lastRetries ??= new Set()
     const now = this.clock.now()
     for (const state of this.drivers.values()) {
       if (state.retryAt !== undefined) state.retryAt = now

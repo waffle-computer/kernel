@@ -590,7 +590,7 @@ export class VfsKernelWorkerHost {
     this.viewHost = new RuntimeViewHost(this.engine, this.supervisor)
     this.bgSync = new BackgroundSyncScheduler<DiskfsDriver>(
       {
-        canSync: () => !this.disposed && this.initialized && this.ownedDisks().length > 0,
+        canSync: () => this.initialized && this.ownedDisks().length > 0,
         isParked: () => this.storagePark?.parked === true,
         isOwnedDriver: (driver) => this.ownedDisks().some((disk) => disk.driver === driver),
         ownedDrivers: () => this.ownedDisks().map((disk) => disk.driver),
@@ -1647,8 +1647,7 @@ export class VfsKernelWorkerHost {
     this.disposed = true
     // The page answers until it disposes the kernel; from here on nothing waits for an answer.
     this.page.stop()
-    this.unsubAutoSync()
-    this.bgSync.dispose()
+    this.engine.stopAwaitingReleases()
     const failures: unknown[] = []
     const attempt = async (step: () => Promise<unknown>) => {
       try {
@@ -1675,9 +1674,14 @@ export class VfsKernelWorkerHost {
     await attempt(() => this.dispatcher.close())
     this.ttyTables.clear()
     this.procfs.clear()
+    // A step above may wait for one disk, such as a request or a stage's abort behind its commit.
+    // Until here the background saves went on, so the other volumes did not wait with it.
+    this.unsubAutoSync()
+    this.bgSync.dispose()
+    const disksClosed = this.closeOwnedDisks()
     await attempt(() => this.retireHostMounts())
     await attempt(() => this.engine.retireZoneinfoMounts())
-    await this.closeOwnedDisks()
+    await disksClosed
     for (const [{ workspace }, causes] of this.closeFailures)
       failures.push(workspaceFailure(workspace, causes))
     throwFailures(failures, "VFS kernel disposal failed")

@@ -1673,6 +1673,11 @@ test("shutdown makes a waiting retry at once, and no more after it fails", async
   scheduler.noteChange(driver, false)
   await clock.advanceBy(10 * MAX_COMMIT_RETRY_MS)
   expect(saves).toHaveLength(1)
+  // Disposal says so again after the page did.
+  scheduler.beginLastRetries()
+  scheduler.noteChange(driver, false)
+  await clock.advanceBy(10 * MAX_COMMIT_RETRY_MS)
+  expect(saves).toHaveLength(1)
   expect(clock.pendingCount).toBe(0)
 })
 

@@ -202,6 +202,7 @@ export class VfsEngine {
    * last commit lost writes stays until the page has heard of it from a sync.
    */
   private readonly attachedDrivers = new Set<DriverAttachment>()
+  private awaitsReleases = true
   private readonly registeredRoots = new WeakMap<VfsRootedFilesystem, RootedRegistration>()
   private readonly entryBoundRoots: EntryBoundRoots
   private readonly changes = new EngineChangeHub()
@@ -1295,12 +1296,27 @@ export class VfsEngine {
     if (attachment.refCount > 0 || attachment.release) return
     attachment.unsubRollback?.()
     attachment.release = attachment.driver.release()
+    const settled = this.settleRelease(attachment, attachment.release)
+    if (this.awaitsReleases) await settled
+    else void settled.catch(() => {})
+  }
+
+  private async settleRelease(attachment: DriverAttachment, release: Promise<void>): Promise<void> {
     try {
-      await attachment.release
+      await release
     } finally {
       const lost = await lostWrites(attachment.driver)
       if (lost.length === 0) this.attachedDrivers.delete(attachment)
     }
+  }
+
+  /**
+   * Kernel disposal: dropping a filesystem's last reference still starts its release, but no longer
+   * waits for it, so closing what one stuck disk held open cannot keep the others from their final
+   * commit. The caller joins the releases, and reports what they reject with, once all have started.
+   */
+  stopAwaitingReleases(): void {
+    this.awaitsReleases = false
   }
 
   private mountRoot(driver: FilesystemDriver, type: MountType, flags: MountFlags): MountInfo {
