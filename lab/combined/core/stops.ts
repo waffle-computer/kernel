@@ -3,6 +3,7 @@
  * lock over and undoes or finishes the change. The tables must be as before the call or as after it, and whole.
  */
 import { Open, Signal } from "../../abi/wire.ts"
+import { DentryField as D, END, Head, InodeField as I } from "../../files/src/shared/layout.ts"
 import { Disposition } from "../kernel/kernel.ts"
 import { DupFlag, FOLLOW, general, STAT_BYTES, type Version } from "./five.ts"
 import { Hand } from "./cases.ts"
@@ -25,6 +26,20 @@ interface Stop {
   /** It changes nothing in the tables. */
   readonly quiet?: boolean
 }
+/** As right after a commit: nothing is on the lists of what the disk lacks. Only where nothing was removed before. */
+function allWritten({ words, at }: World): void {
+  const w = words.subarray(at.base)
+  const empty = (head: number, table: number, size: number, next: number): void => {
+    for (let row = w[head]!; row !== END; ) {
+      const word = table + row * size + next
+      row = w[word]!
+      w[word] = 0
+    }
+    w[head] = END
+  }
+  empty(Head.DIRTY_INODES, at.inode, I.WORDS, I.DIRTY)
+  empty(Head.DIRTY_DENTRIES, at.dentry, D.WORDS, D.DIRTY)
+}
 const stops: Readonly<Record<string, Stop>> = {
   "open a file": { call: (h) => h.as(OWNER).open("/home/u/file") },
   "open a file for writing, through links": { call: (h) => h.as(OWNER).open("/homel/pub/../file", { write: true, flags: Open.CLOEXEC }) },
@@ -33,6 +48,7 @@ const stops: Readonly<Record<string, Stop>> = {
   "open a program of the image": { call: (h) => h.open("/bin/tool") },
   "open what is there with O_CREAT": { call: (h) => h.open("/open/a", create) },
   "make a file": { call: (h) => h.as(OWNER).open("fresh", create) },
+  "make a file when the disk has everything": { prepare: (h) => allWritten(h.world), call: (h) => h.as(OWNER).open("fresh", create) },
   "make a file through a link": { call: (h) => h.as(OWNER).open("new", create), rare: true },
   // Of two, so that the lists of free rows go on behind the one that is taken.
   "make the first file of a directory, where others were": {

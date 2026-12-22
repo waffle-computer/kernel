@@ -4,11 +4,23 @@
  */
 import { cp, mkdtemp, rm, symlink } from "node:fs/promises"
 import { SCRATCH } from "../places.ts"
+import { PARTS } from "./parts.ts"
 
-type Mistake = readonly [what: string, file: "fast" | "paths", from: string, to: string]
-const mistakes: readonly Mistake[] = [
+type Mistake = readonly [what: string, file: "fast" | "paths", from: string, to: string, parts?: readonly string[]]
+/** What the undo list lacks shows only when a Worker ends in the middle. */
+const ENDS = PARTS.filter((part) => part.startsWith("stops"))
+const fast = await Bun.file(`${import.meta.dir}/fast.ts`).text()
+/** Each word that a new file notes, left out, and the last word of every other change. */
+const unnoted: readonly Mistake[] = Array.from(fast.matchAll(/^ +count = note\(\w+, (.+)\)\n/gm), ([line, address]): Mistake => [`not noted for a new file: ${address}`, "fast", line, "", ENDS]).concat([
+  ["not noted for a new file: the first", "fast", "    let count = note(OPENING, At.HEAD + Head.NAMES)\n", "    let count = OPENING\n", ENDS],
+  ["the last word of an open", "fast", "mark(OPENING)", "mark(OPENING - 1)", ENDS],
+  ["the last word of a dup", "fast", "      mark(2)\n      w[refs]", "      mark(1)\n      w[refs]", ENDS],
+  ["the last word of a dup onto another", "fast", "mark(3)", "mark(2)", ENDS],
+  ["the last word of a close", "fast", "      mark(2)\n      w[at]", "      mark(1)\n      w[at]", ENDS],
+  ["the last word of the last close", "fast", "mark(6)", "mark(5)", ENDS],
+])
+const mistakes: readonly Mistake[] = unnoted.concat([
   ["a mark that comes too late", "fast", "      mark(2)\n      w[at] = 0\n", "      w[at] = 0\n      mark(2)\n"],
-  ["a word that is not in the log", "fast", "    count = note(count, p + I.COUNT)\n", ""],
   ["names that are not closed again", "fast", "    w[At.HEAD + Head.NAMES] = names + 2\n", "    w[At.HEAD + Head.NAMES] = names + 1\n"],
   ["a remembered error that a new name does not end", "paths", "(ino > 0 || w[At.HEAD + Head.NAMES] === kept[entry + Entry.NAMES])", "(ino !== 0 || w[At.HEAD + Head.NAMES] === kept[entry + Entry.NAMES])"],
   ["a remembered path that a rename does not end", "paths", "if (w[At.HEAD + Head.MOVED] === moved && (", "if (moved !== 1 && ("],
@@ -23,19 +35,21 @@ const mistakes: readonly Mistake[] = [
   ["the last name of a path cut short", "paths", "if (i === count - 1 && (own & 3) !== 0) word &= low(own & 3)", "if (i === count - 1 && (own & 3) !== 0) word &= low((own & 3) - 1)"],
   ["a new file that the disk does not hear of", "fast", "    w[At.HEAD + Head.DIRTY_INODES] = ino\n", ""],
   ["the umask left out", "fast", "mode & ~w[row + P.Umask]! & PERMISSIONS", "mode & PERMISSIONS"],
-]
+])
 const LAB = `${import.meta.dir}/../..`
 const atOnce = Number(process.argv[2] ?? 4)
+/** Far more than a whole test takes. A mistake may well make it hang, and `timeout` ends the test's processes with it. */
+const LIMIT_S = 180
 
 /** The first line in which the test complains, or `undefined` when it saw nothing. */
-async function complaint([, file, from, to]: Mistake): Promise<string | undefined> {
+async function complaint([, file, from, to, parts = []]: Mistake): Promise<string | undefined> {
   const home = await mkdtemp(`${SCRATCH}/wrong-`)
   await cp(LAB, `${home}/lab`, { recursive: true, filter: (path) => !path.endsWith("/target") })
   await Promise.all(["packages", "node_modules"].map((name) => symlink(`${LAB}/../${name}`, `${home}/${name}`)))
   const path = `${home}/lab/combined/core/${file}.ts`
   const text = await Bun.file(path).text()
   await Bun.write(path, text.replace(from, () => to))
-  const test = Bun.spawn(["bun", `${home}/lab/combined/core/contract.ts`, "ts"], { stdout: "pipe", stderr: "pipe" })
+  const test = Bun.spawn(["timeout", "-k", "5", String(LIMIT_S), "bun", `${home}/lab/combined/core/contract.ts`, "ts", ...parts], { stdout: "pipe", stderr: "pipe" })
   const [out, error, status] = await Promise.all([new Response(test.stdout).text(), new Response(test.stderr).text(), test.exited])
   await rm(home, { recursive: true, force: true })
   if (status === 0) return undefined
