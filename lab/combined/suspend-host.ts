@@ -20,6 +20,8 @@ const TIMER_TURN_MS = 50
 const BREATH_CHECKPOINTS = 64
 /** `setTimeout` fires at once for more. A longer wait looks at its deadline again after this time. */
 const LONGEST_TIMER_MS = 2 ** 31 - 1
+/** Programs up to this size are compiled while their Worker waits. */
+const AT_ONCE_BYTES = 256 * 1024
 
 export class SuspendHost extends Host {
   protected readonly placement: Placement<Task>
@@ -260,8 +262,14 @@ export class SuspendHost extends Host {
     if (image) this.begin(image)
   }
   protected await(p: Task, program: Program, bytes: () => Uint8Array): number {
+    const source = bytes()
+    // A promise comes back only after a turn of the event loop, which takes longer than a small program does.
+    if (source.length <= AT_ONCE_BYTES && !program.loading) {
+      this.loadNow(program, source)
+      return 0
+    }
     program.waiting.push(p.slot)
-    this.load(program, bytes())
+    this.load(program, source)
     return this.kernel.blockUntil(p.slot)
   }
   protected awaitCompanion(p: Task, program: Program): number {

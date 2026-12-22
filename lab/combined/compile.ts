@@ -25,6 +25,9 @@ export const isPacked = (source: Uint8Array): boolean => new TextDecoder().decod
 export const packedOf = (module: WebAssembly.Module): Packed => JSON.parse(new TextDecoder().decode(WebAssembly.Module.customSections(module, SECTION)[0])) as Packed
 /** The name and the content of that section. */
 export const sectionOf = (packed: Packed): readonly [string, string] => [SECTION, `${JSON.stringify(packed).slice(0, -1)},${LAST}`]
+/** A small second module is part of the packed program. A large one is a file of its own. */
+export const FORK_SECTION = "waffle.fork"
+export const forkInside = (module: WebAssembly.Module): ArrayBuffer | undefined => WebAssembly.Module.customSections(module, FORK_SECTION)[0]
 
 export async function compile(id: number, source: Uint8Array<ArrayBuffer>, checked = false): Promise<Compiled> {
   if (isPacked(source)) return unpack(id, await WebAssembly.compile(source))

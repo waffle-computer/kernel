@@ -46,7 +46,7 @@ export function stopClock(): void {
   Date.now = () => clock.now
 }
 
-export const idle: Lifecycle = { exec: () => 0, spawn: () => 0, forkReserve: () => 0, spawnThread: () => 0, cpuTime: () => 0, tick: () => 0, meteredCalls: 0 }
+export const idle: Lifecycle = { exec: () => 0, spawn: () => 0, forkReserve: () => 0, willFork: () => {}, spawnThread: () => 0, cpuTime: () => 0, tick: () => 0, meteredCalls: 0 }
 function toolImage(): SystemImage {
   const bytes = new SharedArrayBuffer(TOOL.length)
   new Uint8Array(bytes).set(TOOL)

@@ -20,6 +20,7 @@ import { idleShells, prompts } from "./prompt.ts"
 import { resetCost } from "./reset-cost.ts"
 import { SuspendHost } from "./suspend-host.ts"
 import { SystemImage } from "./system-image.ts"
+import { timeline } from "./timeline.ts"
 
 /** From the page. */
 export type ToWorker = { readonly setup: WorkerSetup } | { readonly compiled: Compiled } | { readonly shared: KnownMemory } | { readonly id: number; readonly op: string; readonly args: readonly unknown[] }
@@ -117,6 +118,7 @@ const ops = {
   idleShells: (count: number) => idleShells(host, count),
   prompts: (line: string, count: number, restMs: number) => prompts(host, line, count, restMs),
   firstLine: (line: string, ahead: Ahead) => firstLine(host, line, ahead),
+  timeline: (command: string) => timeline(host, command),
   abuse: () => abuse(host),
   interrupt: (argv: readonly string[], restMs: number) => interrupt(host, argv, restMs),
   neighbour: (guest: string, runs: number) => neighbour(host, guest, runs),

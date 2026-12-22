@@ -10,6 +10,7 @@ import { EACCES, EAGAIN, ELOOP, ENOEXEC, FT_FILE, SignalMode } from "../abi/wire
 import { FileType, newStat, ROOT_INO } from "../files/src/store.ts"
 import { grow, type KnownMemory, MOST_PAGES, SharedImages } from "../threads/shared-images.ts"
 import { CombinedCalls, type Lifecycle } from "./calls.ts"
+import { compileNow, forkInside } from "./compile.ts"
 import type { Caller, FiveCalls } from "./core/five.ts"
 import { versionOf } from "./core/version.ts"
 import type { Files } from "./files.ts"
@@ -219,6 +220,17 @@ export abstract class Host implements Lifecycle {
     this.ready(program, compiled)
     if (program.id !== NONE) this.options.share?.(compiled)
     else if (compiled.fork) program.source = source
+    if (forkInside(compiled.module)) this.loadCompanion(program)
+  }
+  /** Compile while this Worker waits for it. */
+  protected loadNow(program: Program, bytes: Uint8Array): void {
+    const source = bytes.slice()
+    try {
+      this.compiled(program, compileNow(program.id, source, this.options.checked), source)
+    } catch (error) {
+      this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
+      program.failed = true
+    }
   }
   /** Compile a program of the system image before anybody asks for it. */
   preload(name: string): Promise<void> {
@@ -503,6 +515,10 @@ export abstract class Host implements Lifecycle {
     makeForkable(image)
     return 0
   }
+  willFork({ image }: Task): void {
+    const { program } = image!
+    if (program.fork && !program.companion && !program.companionFailed) this.loadCompanion(program)
+  }
   /** `BLOCK` while the program's companion is made, for a host whose programs can suspend. */
   protected abstract awaitCompanion(p: Task, program: Program): number
   protected loadCompanion(program: Program): void {
@@ -647,6 +663,7 @@ export abstract class Host implements Lifecycle {
       if (typeof whole === "number") return whole
       const waits = this.await(p, program, () => whole)
       if (waits !== 0) return waits
+      if (program.failed) return -ENOEXEC
     }
     this.counters.execs++
     p.argv = request.argv

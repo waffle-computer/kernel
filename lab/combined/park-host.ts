@@ -11,7 +11,7 @@ import type { Files } from "./files.ts"
 import { Host, type HostOptions } from "./host.ts"
 import type { Kernel } from "./kernel/kernel.ts"
 import { exited, Job, P, Signal, signaled } from "./kernel/layout.ts"
-import { companionOf, compileNow, isPacked, type Synthesize } from "./compile.ts"
+import { companionOf, forkInside, isPacked, type Synthesize } from "./compile.ts"
 import { arenaOf, host, type Image, PAGE, pagesOf, type Program, rewind, type Snapshot, whole } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import type { Task } from "./task.ts"
@@ -156,24 +156,18 @@ export class ParkHost extends Host {
     this.loadNow(program, bytes())
     return 0
   }
-  private loadNow(program: Program, bytes: Uint8Array): void {
-    const source = bytes.slice()
-    try {
-      this.compiled(program, compileNow(program.id, source, this.options.checked), source)
-    } catch (error) {
-      this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
-      program.failed = true
-    }
-  }
   protected awaitCompanion(_p: Task, program: Program): number {
     const source = this.sourceOf(program)
     try {
-      if (isPacked(source)) throw new Error("a Worker whose programs park cannot fetch what a packed program needs")
-      this.madeCompanion(program, new WebAssembly.Module(companionOf(source, this.synthesize)))
+      this.madeCompanion(program, new WebAssembly.Module(forkInside(program.module!) ?? this.companionOf(source)))
     } catch (error) {
       this.noCompanion(program, error)
     }
     return 0
+  }
+  private companionOf(source: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
+    if (isPacked(source)) throw new Error("a Worker whose programs park cannot fetch the module for its forks")
+    return companionOf(source, this.synthesize)
   }
   protected dispatcher({ place: { seat } }: Image, dispatch: () => number): () => number {
     return () => {

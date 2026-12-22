@@ -72,6 +72,8 @@ export interface Lifecycle {
   exec(p: Task, request: ExecRequest): number
   spawn(p: Task, request: SpawnRequest): number
   forkReserve(p: Task): number
+  /** It controls a terminal, as a shell with a prompt does, so it will fork for the first command. */
+  willFork(p: Task): void
   spawnThread(p: Task, argument: number): number
   cpuTime(p: Task, all: boolean): number
   /** Whether the program has had its turn. */
@@ -456,6 +458,7 @@ export class CombinedCalls implements Calls<Task> {
         return 0
       case Ioctl.TIOCSPGRP:
         kernel.setTerminalWord(terminal, T.Foreground, view.getInt32(arg, true))
+        this.lifecycle.willFork(p)
         return 0
       case Ioctl.TIOCGWINSZ:
         view.setUint16(arg, kernel.terminalWord(terminal, T.Rows), true)

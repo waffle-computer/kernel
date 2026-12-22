@@ -6,7 +6,7 @@ import type { Layout } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { CASES } from "../home/cases.ts"
 import { auditFiles } from "./audit.ts"
-import { companionOf, compile, isPacked, packedOf } from "./compile.ts"
+import { companionOf, compile, forkInside, isPacked, packedOf } from "./compile.ts"
 import { sh } from "./driver.ts"
 import { EXEC_CASES } from "./exec-cases.ts"
 import { FILE_CASES } from "./file-cases.ts"
@@ -51,7 +51,7 @@ export async function bootWith(rows: readonly ProgramRow[], fileOf: (id: string)
     trace,
     askTurn: (turn) => void setImmediate(turn),
     compile,
-    companion: async (source, module) => WebAssembly.compile(isPacked(source) ? await readFile(`${PROGRAMS}/${packedOf(module).id}.fork.wasm`) : companionOf(source, (from) => synthesize(from).bytes)),
+    companion: async (source, module) => WebAssembly.compile(forkInside(module) ?? (isPacked(source) ? await readFile(`${PROGRAMS}/${packedOf(module).id}.fork.wasm`) : companionOf(source, (from) => synthesize(from).bytes))),
     diagnostic: (text) => process.stderr.write(text),
     ...more,
   })
