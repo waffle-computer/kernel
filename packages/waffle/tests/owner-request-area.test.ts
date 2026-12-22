@@ -327,6 +327,7 @@ describe("owner request codec", () => {
       "THREADED_RESERVE",
       "SLEEP_RESERVE",
       "SLEEP_FINISH",
+      "TTY_ABANDON_READ",
     ])
     // Each kind has its own wire number: the owner dispatches on the number alone.
     const kinds = Object.values(OwnerRequestKind)

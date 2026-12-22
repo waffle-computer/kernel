@@ -92,6 +92,8 @@ export const TtyOwnerRequestKind = objectFreeze({
   /** Change a slave's mode (`chmod`/`fchmod` of `/dev/pts/N`). */
   TTY_SET_MODE: 40,
   TTY_DIAGNOSTIC: 47,
+  /** The caller's interrupted read will not ask again. */
+  TTY_ABANDON_READ: 50,
 } as const)
 
 /** The flag bits after a read's or write's `TtyWait`: the job-control signal of its direction. */
@@ -301,6 +303,11 @@ function encodeOwnerTtyDescribe(endpointId: number): Uint8Array {
   return bytes
 }
 
+/** Encode the end of a read that got no bytes. A process has one such read at most. */
+export function encodeOwnerTtyAbandonRead(): Uint8Array {
+  return allocTtyFrame(TtyOwnerRequestKind.TTY_ABANDON_READ, 0).bytes
+}
+
 /** A terminal endpoint's kernel slot, without a hold. */
 function terminalSlot(endpointId: number, role: TtyRole, viaCtty: boolean): KernelEndpoint {
   return {
@@ -321,6 +328,8 @@ export interface TtyEndpointTransport {
     wakeRead?: TtyWakeRead,
     sleep?: SleepDeadline,
   ): OwnerTtyRequestReply
+  /** Give up the place that the caller's interrupted read keeps at its terminal. */
+  abandonRead(): void
   write(endpointId: number, bytes: Uint8Array, wait: TtyWait): number
   ioctl(
     endpointId: number,
@@ -576,6 +585,11 @@ export class TtyEndpoint implements Stream {
 
   readWakeBlock(chunks: readonly Uint8Array[], sleepId: number, sleep?: SleepDeadline): number {
     return this.performRead(chunks, TtyWait.BLOCK, { sleepId, nonblocking: false }, sleep)
+  }
+
+  /** The call that asked for a wake read ends without its bytes, and no retry follows. */
+  abandonRead(): void {
+    this.transport.abandonRead()
   }
 
   /** The table's answer can be late, which only costs the wait its hold. */
@@ -842,6 +856,14 @@ export function createOwnerTtyTransport(
     if (reply.result < 0) throw new ProcessError(-reply.result, "TTY operation failed")
     return reply
   }
+  /** Best effort during exit or fault: image retirement releases all holds and waits. */
+  const release = (body: Uint8Array) => {
+    try {
+      run(body, false)
+    } catch (error) {
+      rethrowStackExhaustion(error)
+    }
+  }
   const transport: OwnerTtyTransport = {
     table,
     ...(isCoveredWake ? { isCoveredWake } : {}),
@@ -949,13 +971,11 @@ export function createOwnerTtyTransport(
         true,
       )
     },
+    abandonRead() {
+      release(encodeOwnerTtyAbandonRead())
+    },
     close(endpointId) {
-      try {
-        run(encodeOwnerTtyClose(endpointId), false)
-      } catch (error) {
-        rethrowStackExhaustion(error)
-        /* Close during exit/fault is best-effort; image retirement releases all holds. */
-      }
+      release(encodeOwnerTtyClose(endpointId))
     },
   }
   return transport

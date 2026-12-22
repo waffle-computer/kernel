@@ -175,6 +175,9 @@ export function decodeTtyRequest(
       reader.end()
       return { kind, endpointId }
     }
+    case TtyOwnerRequestKind.TTY_ABANDON_READ:
+      reader.end()
+      return { kind: TtyOwnerRequestKind.TTY_ABANDON_READ }
     case TtyOwnerRequestKind.TTY_OPEN_SLAVE: {
       const slot = reader.u32()
       const generation = reader.u32()

@@ -846,6 +846,12 @@ export class TtyController {
     )
   }
 
+  /** A signal ended the caller's read. A waiter it cancelled can still await its pruning. */
+  abandonRead(caller: TtyCaller): void {
+    this.pruneCancelledWaiters(caller.imageKey)
+    this.sleeps.release(caller.holder)
+  }
+
   private resumeRead(
     caller: TtyCaller,
     entry: EndpointLookup,

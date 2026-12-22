@@ -1132,6 +1132,7 @@ export class ProcessOwnerService {
         case OwnerRequestKind.TTY_OPEN_SLAVE:
         case OwnerRequestKind.TTY_OPEN_CTTY:
         case OwnerRequestKind.TTY_READ:
+        case OwnerRequestKind.TTY_ABANDON_READ:
         case OwnerRequestKind.TTY_WRITE:
         case OwnerRequestKind.TTY_IOCTL:
         case OwnerRequestKind.TTY_CLOSE:

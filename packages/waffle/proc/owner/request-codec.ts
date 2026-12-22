@@ -175,6 +175,7 @@ export const OwnerRequestKind = objectFreeze({
   THREADED_RESERVE: 46,
   SLEEP_RESERVE: SleepOwnerRequestKind.SLEEP_RESERVE,
   SLEEP_FINISH: SleepOwnerRequestKind.SLEEP_FINISH,
+  TTY_ABANDON_READ: TtyOwnerRequestKind.TTY_ABANDON_READ,
 } as const)
 
 /** 24-byte child-mode signal snapshot carried by `FORK_EXEC`. */
@@ -281,6 +282,7 @@ export type DecodedOwnerRequest =
       readonly generation: number
       readonly mode: number
     }
+  | { readonly kind: typeof OwnerRequestKind.TTY_ABANDON_READ }
   | { readonly kind: typeof OwnerRequestKind.FORK_RESERVE }
   | {
       readonly kind: typeof OwnerRequestKind.FORK_CANCEL

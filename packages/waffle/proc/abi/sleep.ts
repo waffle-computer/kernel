@@ -31,16 +31,26 @@ type Retry = ReturnType<SleepHooks["retry"]>
 type Deadline = (wait: SleepWait) => SleepDeadline
 type WaitOperation = (wasi: Wasi, retry: Retry, deadline: Deadline | undefined) => number
 
-/** A retry gets exactly one owner decision before caught signals can cancel the request. */
-function terminalRead(
+interface TerminalCall {
+  /** One attempt. Signals can start several in one call. */
+  readonly read: TerminalRead
+  /** The call ends. It gives up the place its last attempt left at the terminal, if any. */
+  abandon(): void
+}
+
+/** A retry gets exactly one owner decision before caught signals can cancel the request.
+ * From a wake or an interruption on, the terminal keeps the read's place for the next attempt. */
+function terminalCall(
   backend: SignalHandlerBackend,
   retry: Retry,
   deadline: Deadline | undefined,
-): TerminalRead {
+): TerminalCall {
   let probe = retry !== undefined
+  let kept: TtyEndpoint | undefined
   const sleepId = retry?.sleepId ?? NO_SLEEP_ID
-  return (stream, chunks, nonblocking) => {
-    if (!isInstance(stream, TtyEndpoint)) return
+
+  function attempt(stream: TtyEndpoint, chunks: readonly Uint8Array[], nonblocking: boolean) {
+    if (retry) kept = stream
     if (probe) {
       backend.checkFatal()
       backend.parkIfStopped?.()
@@ -60,7 +70,41 @@ function terminalRead(
           })
         : undefined
     if (retry) return stream.readWakeBlock(chunks, sleepId, sleep)
-    return sleep && stream.readSleep(chunks, sleep)
+    if (!sleep) return
+    kept = stream
+    return stream.readSleep(chunks, sleep)
+  }
+
+  function abandon() {
+    const stream = kept
+    kept = undefined
+    stream?.abandonRead()
+  }
+
+  return {
+    abandon,
+    read(stream, chunks, nonblocking) {
+      if (!isInstance(stream, TtyEndpoint)) return
+      const result = attempt(stream, chunks, nonblocking)
+      // An ordinary read takes over.
+      if (result === undefined) abandon()
+      // An answer ends the place. A nonblocking retry gets one even without bytes.
+      else if (result >= 0 || result === -EAGAIN) kept = undefined
+      return result
+    },
+  }
+}
+
+/** The call ends when it returns or when a handler leaves it, such as by `longjmp`. A read that
+ * withdrew to sleep goes on after the wake. */
+function endingCall(call: TerminalCall, operation: () => number): number {
+  try {
+    const result = operation()
+    call.abandon()
+    return result
+  } catch (error) {
+    if (!isInstance(error, SleepWithdrawal)) call.abandon()
+    throw error
   }
 }
 
@@ -121,8 +165,10 @@ export function createSleepImports(
   return {
     [WasmSleepImport.READ]: (fd: number, iovs: number, count: number, out: number) =>
       invoke((wasi, retry, deadline) => {
-        const read = retry || deadline ? terminalRead(backend, retry, deadline) : undefined
-        const errno = wasi.fdRead(fd >>> 0, iovs >>> 0, count >>> 0, out >>> 0, read)
+        const read = (terminal?: TerminalRead) =>
+          wasi.fdRead(fd >>> 0, iovs >>> 0, count >>> 0, out >>> 0, terminal)
+        const call = retry || deadline ? terminalCall(backend, retry, deadline) : undefined
+        const errno = call ? endingCall(call, () => read(call.read)) : read()
         return errno === SUCCESS ? SUCCESS : -errno
       }),
     [WasmSleepImport.PPOLL]: (

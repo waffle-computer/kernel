@@ -11,7 +11,12 @@ import {
   SignalDisposition,
   SignalMaskHow,
 } from "../proc/signals.ts"
-import { encodeOwnerTtyClose, encodeOwnerTtyRead, TtyWait } from "../proc/tty/endpoint.ts"
+import {
+  encodeOwnerTtyAbandonRead,
+  encodeOwnerTtyClose,
+  encodeOwnerTtyRead,
+  TtyWait,
+} from "../proc/tty/endpoint.ts"
 import { ProcessErrno, ProcessExitKind, Signal } from "../proc/types.ts"
 import { eventually } from "./fixtures/relay-lanes.ts"
 import { sleepOwner } from "./sleep-owner-fixture.ts"
@@ -45,6 +50,28 @@ test("hidden main cannot consume input or close a held endpoint before its grant
   )
   await eventually(() => main.lane.result(read), 2)
   expect(Array.from(main.lane.reply(read))).toEqual([65, 10])
+})
+
+test("a woken program that abandons its read cannot take it up again", async () => {
+  const f = await sleepOwner(cleanup)
+  const sleepId = await f.sleep()
+  f.write()
+  const { wake } = f.last(Page.WAKE_REQUEST)
+  const { lane } = f.register(wake)
+  f.send({ type: Control.WAKE_READY, wake })
+  const abandon = lane.publish(encodeOwnerTtyAbandonRead())
+  await eventually(() => lane.result(abandon), 0)
+  lane.reply(abandon)
+  const retry = lane.publish(
+    encodeOwnerTtyRead(f.wait.endpointId, 4, TtyWait.WAKE_PROBE, false, false, {
+      sleepId,
+      nonblocking: false,
+    }),
+  )
+  await eventually(() => lane.result(retry), -ProcessErrno.BADF)
+  lane.reply(retry)
+  const fresh = lane.publish(encodeOwnerTtyRead(f.wait.endpointId, 4, TtyWait.NONBLOCK))
+  await eventually(() => lane.result(fresh), 2)
 })
 
 test("wake epochs advance across failed attempts and subsequent sleeps of one context", async () => {
