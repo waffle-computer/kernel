@@ -24,6 +24,7 @@ import { ForkError, type LiveBindings, type Runner } from "./continuation-types.
 import {
   CapturedMemoryKind,
   SPARSE_SNAPSHOT_PAGE_BYTES,
+  type CapturedImage,
   type CapturedMemory,
   type RuntimeWorkerHost,
 } from "./contracts.js"
@@ -141,6 +142,25 @@ export function readArena(memory: WebAssembly.Memory, arena: number, generation?
   return { arena, generation: current, top, topChunk }
 }
 
+/** Hands the page a private image: a fork's parent, or a whole program that goes to sleep. */
+function postPrivateSnapshot(
+  reservation: number | SleepJoinKey,
+  snapshot: CapturedImage,
+  transfer: Transferable[],
+  post: RuntimeWorkerHost["postMessage"],
+  describe: (() => readonly KeptDescription[]) | undefined,
+): void {
+  if (typeof reservation === "number") {
+    post({ type: WorkerMessageType.CAPTURE, snapshot }, transfer)
+    return
+  }
+  const sleeping = { ...snapshot, descriptions: describe?.() }
+  post(
+    { type: WorkerMessageType.SLEEP_CAPTURE, joinKey: reservation, snapshot: sleeping },
+    transfer,
+  )
+}
+
 export function capture(
   image: Runner,
   reservation: number | SleepJoinKey,
@@ -173,15 +193,7 @@ export function capture(
       const { captured, transfer } = packPrivateMemory(image.memory)
       allocated = true
       const snapshot = { ...cursor, memory: captured, id, rooted }
-      if (typeof reservation === "number")
-        post({ type: WorkerMessageType.CAPTURE, snapshot }, transfer)
-      else {
-        const sleeping = { ...snapshot, descriptions: describe?.() }
-        post(
-          { type: WorkerMessageType.SLEEP_CAPTURE, joinKey: reservation, snapshot: sleeping },
-          transfer,
-        )
-      }
+      postPrivateSnapshot(reservation, snapshot, transfer, post, describe)
     }
   } catch (error) {
     rethrowStackExhaustion(error)
