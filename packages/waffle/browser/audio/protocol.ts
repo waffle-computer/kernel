@@ -22,9 +22,6 @@ const ceil = Math.ceil
 const max = Math.max
 const min = Math.min
 
-/** Wasm import namespace for the browser audio kernel service. */
-export const RUNTIME_AUDIO_MODULE = "runtime_audio"
-
 /** Registered AudioWorkletProcessor name for the single shared Waffle mixer. */
 export const AUDIO_WORKLET_PROCESSOR_NAME = "waffle-audio-mixer"
 

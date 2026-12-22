@@ -34,12 +34,12 @@ export async function runMediaBrowserTest(serviceWorkerUrl: string, guestWorkerU
     // 1. Ungranted prepareMedia returns -ENODEV and spawns ZERO Workers!
     const module = await WebAssembly.compile(buildMediaImportingWasm())
     const memory = new WebAssembly.Memory({ initial: 1 })
-    const absent = await prepareMedia(
-      { module },
+    const absent = prepareMedia(
+      undefined,
       () => memory,
       () => {},
     )
-    if (!absent) throw new Error("Expected ABSENT_REGISTRY guest for ungranted module")
+    await WebAssembly.instantiate(module, absent.imports)
     const absentImports = absent.imports.runtime_media as Record<
       string,
       (...args: never[]) => number

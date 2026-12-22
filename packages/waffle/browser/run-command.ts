@@ -1,3 +1,4 @@
+import { installCommandHardware } from "./hardware-launch.js"
 import { installCommandGraphics } from "./process-broker/graphics-launch.js"
 import { allocateSharedControl } from "../memory/control.js"
 import { commandTransferBytes } from "../proc/command-transfer.js"
@@ -129,6 +130,7 @@ class Command {
   private readonly leader = Promise.withResolvers<Leader | undefined>()
   private readonly abortSetup = Promise.withResolvers<undefined>()
   private readonly disposeSignal: AbortSignal
+  private hardware?: Awaited<ReturnType<typeof installCommandHardware>>
   private graphics?: ReturnType<typeof installCommandGraphics>
   private root?: WorkerProcessTransport
   private owner?: BrowserProcessBroker
@@ -168,6 +170,7 @@ class Command {
 
   private readonly stop = () => {
     this.graphics?.revoke()
+    this.hardware?.revoke()
     this.abortSetup.resolve(undefined)
     if (!this.root || this.runtime.disposed) return
     this.stopInput()
@@ -221,6 +224,7 @@ class Command {
       return { exit, stdout: this.stdout.result(), stderr: this.stderr.result() }
     } finally {
       this.graphics?.revoke()
+      this.hardware?.revoke()
       this.settled = true
       this.waiter?.release()
       this.waiter = undefined
@@ -334,7 +338,9 @@ class Command {
     let leader: Leader | undefined
     try {
       const coldMainSpare =
-        this.options.graphics !== undefined
+        this.options.graphics !== undefined ||
+        this.options.audio !== undefined ||
+        this.options.media !== undefined
           ? undefined
           : { executable: this.executable, cwd: this.options.cwd ?? "/" }
       await owner.adoptCommandRoot(
@@ -427,7 +433,12 @@ class Command {
         const display = await this.runtime.display()
         this.graphics = installCommandGraphics(root, session, display)
       }
+      if (this.options.audio || this.options.media) {
+        this.hardware = await installCommandHardware(root, this.runtime, this.options, this.stopped)
+      }
       const request = {
+        ...(this.hardware?.hostAudio ? { hostAudio: this.hardware.hostAudio } : {}),
+        ...(this.hardware?.hostMedia ? { hostMedia: this.hardware.hostMedia } : {}),
         ...(this.graphics ? { hostGraphics: this.graphics.id } : {}),
         executable: this.executable,
         argv: [this.executable].concat(this.options.args ?? []),

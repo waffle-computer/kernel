@@ -18,6 +18,7 @@ import {
   type GraphicsGrant,
   type SharedGraphicsBacking,
 } from "../../display/protocol.js"
+import type { RuntimeWorkerRequest } from "../../worker/contracts.js"
 import type { GrantThreadPort } from "../../display/threaded-grant.js"
 import type { VfsConnection as FilesystemConnection } from "../../../vfs/runtime-bridge.js"
 import { attachGraphicsThreadPort, bindSharedGraphicsOpen } from "../graphics-launch.js"
@@ -28,7 +29,7 @@ import type { WorkerCharge } from "./worker-record.js"
 
 /**
  * Per-thread attachments of one process epoch: the park word, the supervised-wait registration,
- * the fs lane, the owner request area, the socket lane and optional graphics attachment.
+ * the fs lane, the owner request area, the socket lane and optional hardware connections.
  * Every attachment follows the same four steps:
  *
  * - attach: on the page, before the thread's Worker is constructed; returns what the start
@@ -101,7 +102,9 @@ interface ProviderState {
   closed: boolean
 }
 
-export type PostedAttachments = Readonly<Record<string, unknown>>
+export type PostedAttachments = Readonly<
+  Record<string, unknown> & Pick<RuntimeWorkerRequest, "audio" | "media">
+>
 
 export const AttachmentName = Object.freeze({
   PARK: "park",
@@ -110,6 +113,8 @@ export const AttachmentName = Object.freeze({
   SOCKET: "socket",
   OWNER: "owner",
   GRAPHICS: "graphics",
+  AUDIO: "audio",
+  MEDIA: "media",
 } as const)
 
 /** The attachments of one process epoch and the order of their steps. */

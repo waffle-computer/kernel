@@ -2,8 +2,11 @@ import { mkdir, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { build } from "vite"
+import { hardwareGuest, playbackGuest } from "./fixtures/hardware-guest.js"
+import { EMFILE } from "../core/control/errno.js"
 import { waffle } from "../vite.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
+import type { Browser } from "playwright"
 import { BrowserRunnerLifecycle } from "../testing/browser-runner-lifecycle.js"
 
 const cases = [
@@ -19,9 +22,8 @@ import workletUrl from "@waffle-os/runtime/workers/audio-worklet?worker&url"
 async function exercise(workers) {
   const runtime = createRuntime({ filesystem: { storage: "memory" }, workers })
   try {
-    const [audio, media] = await Promise.all([runtime.audio(), runtime.media()])
-    const { openGrants } = await import(${JSON.stringify(resolve(import.meta.dir, "fixtures/vite-grants.ts"))})
-    return await openGrants(audio.grant({ playback: true }), media.grant())
+    const { runHardwareCommands } = await import(${JSON.stringify(resolve(import.meta.dir, "fixtures/vite-grants.ts"))})
+    return await runHardwareCommands(runtime)
   } finally {
     await runtime.dispose()
   }
@@ -62,8 +64,8 @@ async function buildConsumer(root: string, base: string, path: string) {
   return routes
 }
 
-async function runCase(runner: BrowserRunnerLifecycle, url: string) {
-  const context = await runner.newContext(await runner.launch("chromium"))
+async function runCase(runner: BrowserRunnerLifecycle, browser: Browser, url: string) {
+  const context = await runner.newContext(browser)
   try {
     const page = await context.newPage()
     const errors: string[] = []
@@ -96,11 +98,32 @@ async function main() {
     await writeFile(join(root, "index.html"), '<script type="module" src="/main.ts"></script>')
     await writeFile(join(root, "main.ts"), consumer)
     const routes: Record<string, Blob> = {}
-    for (const { base, path } of cases) Object.assign(routes, await buildConsumer(root, base, path))
-    const origin = runner.serve(routes)
+    const programs = {
+      private: await hardwareGuest(),
+      threaded: await hardwareGuest(undefined, undefined, true),
+      holder: await playbackGuest({ streams: 8, hold: true }),
+      refused: await playbackGuest({ status: -EMFILE }),
+      player: await playbackGuest({ streams: 8 }),
+    }
     for (const { base, path } of cases) {
-      const report = await runCase(runner, new URL(path, origin).href)
-      console.log(JSON.stringify({ base, report }))
+      Object.assign(routes, await buildConsumer(root, base, path))
+      for (const [name, bytes] of Object.entries(programs))
+        routes[path + name + ".wasm"] = new Blob([bytes], { type: "application/wasm" })
+    }
+    const origin = runner.serve(routes)
+    const targets = process.argv.slice(2)
+    if (!targets.length) targets.push("chromium")
+    for (const engine of targets) {
+      if (engine !== "chromium" && engine !== "firefox" && engine !== "webkit")
+        throw new Error(`Unknown browser ${engine}`)
+      for (const { base, path } of cases) {
+        const report = await runCase(
+          runner,
+          await runner.launch(engine),
+          new URL(path, origin).href,
+        )
+        console.log(JSON.stringify({ engine, base, report }))
+      }
     }
   } finally {
     await runner.close()

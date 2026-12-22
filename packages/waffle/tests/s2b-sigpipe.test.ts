@@ -10,7 +10,11 @@ import {
   type KernelSocketClient,
   type KernelSocketStreamHost,
 } from "../browser/worker/socket-client.js"
-import { createWorkerSignalView, WorkerForkController } from "../browser/worker/fork-controller.js"
+import {
+  createWorkerSignalView,
+  WorkerForkController,
+  workerImportProfile,
+} from "../browser/worker/fork-controller.js"
 import { createStandaloneProcImports } from "../browser/worker/standalone-proc-imports.js"
 import { rewriteInterrupts } from "../interrupt/rewriter.js"
 import { ProcessABI } from "../proc/abi.js"
@@ -693,11 +697,13 @@ describe("S2b: unified SIGPIPE across Wasi.fd_write, sock_send, ProcessABI.write
 
     const refs: { wasi?: Wasi; abi?: ProcessABI } = {}
     const controller = new WorkerForkController({
-      module,
+      imports: workerImportProfile(module),
       hasProcessOwner: true,
       hasMemoryGroup: false,
       hasLinkPlan: false,
       hasGraphics: false,
+      hasAudio: false,
+      hasMedia: false,
       hasCustomInstantiate: false,
       hasExecutorNamespaces: false,
       isThreadMember: () => false,
