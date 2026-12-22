@@ -9,6 +9,8 @@ for (const path of process.argv.slice(2)) {
     groups.set(key, (groups.get(key) ?? []).concat({ ...(JSON.parse(found[5]!) as Row), wrong: found[4] === "WRONG" ? 1 : 0 }))
   }
 }
+/** A module, so that `await` may stand at the top. */
+export {}
 const median = (values: number[]): number => values.sort((a, b) => a - b)[values.length >> 1]!
 for (const [key, rows] of Array.from(groups).sort(([a], [b]) => a.localeCompare(b))) {
   const of = (name: string): string => {
