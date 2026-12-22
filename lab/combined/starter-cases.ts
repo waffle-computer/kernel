@@ -7,7 +7,7 @@ export const STARTER_CASES: readonly Script[] = [
   [`env -i A=1 /usr/bin/execs show ${BYTE} ''`, String.raw`4 [/usr/bin/execs] [show] [\xff] [] | A=1` + "\n"],
   ["env nothing 2>/dev/null; echo $?; env /tmp 2>/dev/null; echo $?; env dash -c 'exit 7'; echo $?; env dash -c 'kill -9 $$'; echo $?", "127\n126\n7\n137\n"],
   // It becomes its program, so the number stays.
-  [`dash -c 'echo $$; exec env dash -c "echo \\$\\$"' | uniq | wc -l`, "1\n"],
+  [`dash -c 'echo $$; exec env dash -c "echo \\$\\$"' | sort -u | wc -l`, "1\n"],
   ["env -C /tmp dash -c pwd; env -u HOME dash -c 'echo ${HOME-none}'; env -S 'dash -c \"echo split\"'; env - A=1 dash -c 'echo $A ${HOME-none}'", "/tmp\nnone\nsplit\n1 none\n"],
   ["cp /usr/bin/clear s; printf '#!/usr/bin/env dash\\necho \"$0 $1\"\\n' >s; ./s one; env ./s two; rm s", "./s one\n./s two\n"],
   ["bash -c 'echo one | cat; echo $(echo two | cat | wc -c); (exit 3); echo $?; nothing 2>/dev/null; echo $?; /tmp 2>/dev/null; echo $?'", "one\n4\n3\n127\n126\n"],
