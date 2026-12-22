@@ -3,7 +3,7 @@ import type { Result } from "../combined/driver.ts"
 import { Wait } from "../combined/host.ts"
 import { HOME } from "../combined/kernel/layout.ts"
 import type { System } from "../combined/page.ts"
-import { check } from "../files/src/shared/check.ts"
+import { auditStore } from "./audit-store.ts"
 import { Errno } from "../files/src/store.ts"
 import { pause, type Shelf } from "./cases.ts"
 
@@ -143,10 +143,6 @@ export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
   await shell(HOME, "rm -rf /work/*")
   const after = system.kernel.counts()
   if (JSON.stringify(after) !== JSON.stringify(before)) failures.push(`left behind ${JSON.stringify(after)}, before ${JSON.stringify(before)}`)
-  failures.push(...(await system.audit()))
-  if (await system.files.lock.takeAsync(1000)) {
-    system.files.lock.drop()
-    failures.push(...check(system.files))
-  } else failures.push("the lock stays taken")
+  failures.push(...(await system.audit()), ...(await auditStore(system.files)))
   return { ...counts, failures: failures.slice(0, 12) }
 }

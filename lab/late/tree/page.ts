@@ -2,7 +2,7 @@
 import { figuresOf } from "./figures.ts"
 import { GUEST_NAMES } from "../../combined/guest-names.ts"
 import { System, type SystemOptions } from "../../combined/page.ts"
-import { check } from "../../files/src/shared/check.ts"
+import { auditStore } from "../audit-store.ts"
 
 let system: System | undefined
 
@@ -27,10 +27,7 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   figures: async () => figuresOf(system!.files.w),
   /** Every name and inode in the tables, and how many Workers there are. */
   async audit() {
-    const { files } = system!
-    if (!(await files.lock.takeAsync(5000))) return ["the lock stays taken"]
-    files.lock.drop()
-    return check(files).concat(await system!.audit())
+    return (await auditStore(system!.files)).concat(await system!.audit())
   },
 }
 Object.assign(globalThis, {
