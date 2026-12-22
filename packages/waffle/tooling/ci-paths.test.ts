@@ -364,6 +364,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
   const explicitOutputs: Record<string, string> = {
     paths_outcome: "${{ steps.paths.outcome }}",
     network_built: "${{ steps.network-artifact.outputs.cache-hit != 'true' }}",
+    runtime_archive: "${{ steps.pack.outputs.archive }}",
   }
   for (const [name, expr] of Object.entries(artifactOutputs)) {
     expect(expr, name).toBe(explicitOutputs[name] ?? `\${{ steps.select.outputs.${name} }}`)
@@ -2516,6 +2517,7 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
       "steps.wafflify-artifact.outputs.cache-hit != 'true'": state.wafflifyHit === false,
       "steps.network-artifact.outputs.cache-hit != 'true' || steps.wafflify-artifact.outputs.cache-hit != 'true'":
         !state.networkHit || state.wafflifyHit === false,
+      "steps.pack.outcome == 'success'": true,
       "success() && env.CI_RELEASE_CACHE_INITIAL != ''": false,
     }
     if (text in vars) return vars[text]!
@@ -2524,11 +2526,6 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
       "steps.select.outputs.relay == 'true' && steps.binary-cache.outputs.cache-hit != 'true'"
     )
       return state.relay && !state.binaryHit
-    if (
-      text ===
-      "steps.network-artifact.outputs.cache-hit != 'true' || (steps.select.outputs.relay == 'true' && steps.binary-cache.outputs.cache-hit != 'true')"
-    )
-      return !state.networkHit || (state.relay && !state.binaryHit)
     throw new Error(`unexpected artifacts condition: ${text}`)
   }
   for (const networkHit of [true, false]) {
@@ -2539,7 +2536,8 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
     expect(
       active.filter((step) => step.name === "Build Wafflify Wasm on a cache miss"),
     ).toHaveLength(1)
-    expect(active.some((step) => step.uses === "./.github/actions/setup-tools")).toBe(!networkHit)
+    // Packing the runtime needs the tools on every run.
+    expect(active.some((step) => step.uses === "./.github/actions/setup-tools")).toBe(true)
   }
   for (const networkHit of [true, false])
     for (const binaryHit of [true, false]) {
@@ -2563,7 +2561,13 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
           "wafflify-artifact",
           "Verify Wafflify Wasm before upload",
           "Upload Wafflify Wasm",
+          "./.github/actions/release-downloads",
+          "./.github/actions/setup-tools",
           "Upload the shared network artifact",
+          "Restore Bun package downloads",
+          "Install the packing dependencies",
+          "pack",
+          "actions/upload-artifact@v4",
         ])
       } else {
         expect(active, `binaryHit=${binaryHit}`).toContain(
