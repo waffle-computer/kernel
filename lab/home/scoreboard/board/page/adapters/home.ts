@@ -52,7 +52,7 @@ export function createAdapter(query: URLSearchParams): GuestAdapter {
   const guest: GuestAdapter = {
     meta,
     async boot() {
-      await remote.call("boot", [{ borrow }])
+      await remote.call("boot", [{ borrow, pooled: true, meteredCalls: 256 }])
       const { out } = await remote.call<{ out: string }>("sh", ["echo READY"])
       if (out !== "READY\n") throw new Error(`dash printed ${JSON.stringify(out)}`)
     },
