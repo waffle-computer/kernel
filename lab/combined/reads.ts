@@ -2,7 +2,7 @@
 import { type Engine, openLab } from "./browsers.ts"
 
 const [engine = "chromium", whole] = process.argv.slice(2) as [Engine, string?]
-const lab = await openLab(engine, whole === "whole")
+const lab = await openLab(engine, { whole: whole === "whole" })
 for (const spread of ["none", "busy"]) {
   await lab.reload()
   await lab.call("boot", { workers: 4, warm: 4, host: { spread } })
