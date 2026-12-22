@@ -7,61 +7,90 @@ import {
   type CampaignOptions,
   type CampaignReport,
 } from "../../../../tools/waffle-sim/campaign.ts"
-import type { Seed } from "../../../../tools/waffle-sim/random.ts"
+import { formatSeed, type Seed } from "../../../../tools/waffle-sim/random.ts"
+import type { SuiteMutant } from "../../../../tools/waffle-sim/suite.ts"
+import { Verdict } from "../../../../tools/waffle-sim/trace.ts"
+import { isFull } from "./effort.ts"
 import type { Suite } from "./simulator.ts"
 import { suites } from "./suites.ts"
 
 // Not named `.test.ts`: these need the simulator's packages, which `bun run test` does not install.
 
 const MAIN = join(import.meta.dir, "main.ts")
-/** The rarest state shows in one of seven seeds, so a change to the kernel cannot easily lose it. */
-const SEEDS = seedsUpTo(40)
+/** Seeds run once more, in another process and behind fewer seeds. */
+const REPEATED = { from: 12, to: 16 }
+/**
+ * How many seeds to run without a defect. The first sample reaches every rare state. A change to the
+ * kernel can move the rarest, which one seed in fifteen shows, and then the larger one has to.
+ */
+const CLEAN_ROUNDS = isFull ? [400] : [REPEATED.to, 160]
+const CLEAN_JOBS = isFull ? 4 : 2
 /**
  * How many seeds to search for a planted defect, and how many if they do not show it. Most defects
- * show at once. The hardest to find shows in one of twenty seeds, and a change to the kernel moves it.
+ * show at once. The hardest to find shows in one of thirty seeds, and a change to the kernel moves it.
  */
-const MUTANT_ROUNDS = [16, 64, 160]
-/** Seeds run once more, in other processes and behind fewer seeds. */
-const REPEATED_SEEDS = SEEDS.slice(-9)
+const SEARCH_ROUNDS = [16, 64, 160]
+/** What a short run tries before it searches, for a defect that nearly every seed shows. */
+const FIRST_SEEDS = seedsBetween(0, 3)
 /** Only for a run that hangs. A busy machine may take far longer than usual. */
-const HANG_MS = 180_000
+const HANG_MS = 180_000 * (isFull ? 5 : 1)
 
-function seedsUpTo(count: number): readonly Seed[] {
-  return Array.from({ length: count }, (_, seed) => BigInt(seed))
+function seedsBetween(from: number, to: number): readonly Seed[] {
+  return Array.from({ length: to - from }, (_, index) => BigInt(from + index))
 }
 
-async function campaign(suite: Suite, options: Partial<CampaignOptions> = {}) {
+type Sample = Pick<CampaignOptions, "seeds"> & Partial<CampaignOptions>
+
+async function campaign(suite: Suite, sample: Sample): Promise<CampaignReport> {
   const out = await mkdtemp(join(tmpdir(), "waffle-sim-"))
-  const defaults = { main: MAIN, suite, seeds: SEEDS, jobs: 1, out, requireCoverage: true }
+  const defaults = { main: MAIN, suite, jobs: 1, out, requireCoverage: true }
   try {
-    return await runCampaign({ ...defaults, ...options })
+    return await runCampaign({ ...defaults, ...sample })
   } finally {
     await rm(out, { recursive: true, force: true })
   }
 }
 
-/** Run `suite` with `mutant` planted until a seed fails, or every round is over. */
-async function hunt(suite: Suite, mutant: string): Promise<CampaignReport> {
-  let from = 0
-  for (const to of MUTANT_ROUNDS) {
-    const seeds = seedsUpTo(to).slice(from)
-    // The simulator's own tests shrink. Here the name of the broken promise is enough.
-    const report = await campaign(suite, { mutant, seeds, maxShrinkRuns: 0 })
-    if (report.failures.length > 0) return report
-    from = to
+/** The first sample without a problem, or the largest. Each one repeats the seeds before it. */
+async function cleanCampaign(suite: Suite): Promise<CampaignReport> {
+  const [first, ...larger] = CLEAN_ROUNDS.map((count) => seedsBetween(0, count))
+  let report = await campaign(suite, { seeds: first!, jobs: CLEAN_JOBS })
+  for (const seeds of larger) {
+    if (report.problems.length === 0) return report
+    report = await campaign(suite, { seeds, jobs: CLEAN_JOBS })
   }
-  throw new Error(`${from} seeds do not show ${mutant}`)
+  return report
+}
+
+/** Which seeds to try for `mutant`, round by round, until one shows it. */
+function roundsFor({ shownBy = FIRST_SEEDS }: SuiteMutant): readonly (readonly Seed[])[] {
+  const search = SEARCH_ROUNDS.map((to, index) => seedsBetween(SEARCH_ROUNDS[index - 1] ?? 0, to))
+  return isFull ? search : [shownBy].concat(search)
+}
+
+/** Run `suite` with `mutant` planted. The simulator's own tests shrink what they find. */
+function plant(suite: Suite, { name }: SuiteMutant, seeds: readonly Seed[]) {
+  return campaign(suite, { mutant: name, seeds, maxShrinkRuns: 0 })
+}
+
+async function hunt(suite: Suite, mutant: SuiteMutant): Promise<CampaignReport> {
+  for (const seeds of roundsFor(mutant)) {
+    const report = await plant(suite, mutant, seeds)
+    if (report.failures.length > 0) return report
+  }
+  throw new Error(`No seed shows ${mutant.name}`)
 }
 
 for (const suite of suites) {
   const promise = "holds, and gives the same bytes in any process behind any other seeds"
   test.concurrent(`${suite.name}: ${promise}`, { timeout: HANG_MS }, async () => {
+    const seeds = seedsBetween(REPEATED.from, REPEATED.to)
     const [all, repeated] = await Promise.all([
-      campaign(suite, { jobs: 2 }),
-      campaign(suite, { jobs: 3, seeds: REPEATED_SEEDS, requireCoverage: false }),
+      cleanCampaign(suite),
+      campaign(suite, { seeds, requireCoverage: false }),
     ])
     expect(all.problems).toEqual([])
-    expect(repeated.runs).toEqual(all.runs.slice(-REPEATED_SEEDS.length))
+    expect(repeated.runs).toEqual(all.runs.slice(REPEATED.from, REPEATED.to))
   })
 
   for (const mutant of suite.mutants) {
@@ -69,9 +98,22 @@ for (const suite of suites) {
       `${suite.name}: ${mutant.caughtBy} catches ${mutant.name}`,
       { timeout: HANG_MS },
       async () => {
-        const { problems, failures } = await hunt(suite, mutant.name)
+        const { problems, failures } = await hunt(suite, mutant)
         expect(problems).toEqual([])
         expect(failures.map(({ violation }) => violation.property)).toContain(mutant.caughtBy)
+      },
+    )
+  }
+
+  for (const mutant of suite.mutants.filter(({ shownBy }) => isFull && shownBy)) {
+    test.concurrent(
+      `${suite.name}: every seed listed for ${mutant.name} still shows it`,
+      { timeout: HANG_MS },
+      async () => {
+        const { runs } = await plant(suite, mutant, mutant.shownBy!)
+        const stale = runs.filter(({ verdict }) => verdict !== Verdict.FAILED)
+        expect(stale.map(({ seed }) => seed)).toEqual([])
+        expect(runs.map(({ seed }) => seed)).toEqual(mutant.shownBy!.map(formatSeed))
       },
     )
   }

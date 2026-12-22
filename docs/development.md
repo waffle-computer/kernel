@@ -74,15 +74,23 @@ same run. The suites live in `packages/waffle/tests/sim/`:
 The first two check what a crash would leave before and after every disk request that writes. The
 OPFS suites kill Workers and pages, clear the site's data, fill the storage, and free the files of a
 stopped Worker late, as Firefox can. `opfs/create-crashes.sim.ts` and `opfs/boot-crashes.sim.ts` crash
-the first create and the first boot at every storage step in turn.
+the first create and the first boot at their storage steps.
 
 ```sh
 bun run sim --seeds 0..99 --jobs 2          # search a range of seeds
 bun run sim --suite diskfs --seed 0x40      # repeat one seed
 bun run sim --suite diskfs --mutant early-sync   # put a known defect in and expect it to be found
 bun run sim --trace failure.min.jsonl       # repeat a recorded run, event for event
-bun run test:sim                            # the simulator's own tests, as CI runs them
+bun run test:sim                            # the short sample of everything, as CI runs it
+bun run test:sim:full                       # every crash step, more seeds, and a search for each defect
 ```
+
+`test:sim` also runs the simulator's own tests. It plants every known defect, but tries only a few seeds
+for each: those in `shownBy` next to the defect, or else the first three. It crashes at one step of
+each kind. When a change to the kernel moves what a seed does, the sample searches further by itself, so it
+gets slower and still passes. `test:sim:full` crashes at every step, runs 400 seeds of each suite, searches
+for each defect from seed 0, and fails for a seed in `shownBy` that no longer shows its defect. Run it after
+a change to the simulator, its suites or the storage code.
 
 A failure names the promise that broke. The command prints two traces: the run of the seed, and
 the smallest case that fails in the same way. `--trace` stops at the first line that differs, so a
