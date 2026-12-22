@@ -10,8 +10,8 @@ const TIMER_MS = 10
 const CTRL_C = new Uint8Array([3])
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
-/** Each script, what it must print, and what it did print. */
-const FAULTS: readonly (readonly [script: string, out: string])[] = [
+/** Each script and what it must print. */
+export const FAULTS: readonly (readonly [script: string, out: string])[] = [
   ["guest fault; echo $?; clear >/dev/null; echo $?", "1\n0\n"],
   ["guest wild; echo $?; clear >/dev/null; echo $?", "1\n0\n"],
   ["guest deep 1000; guest deep 100000000; echo $?; clear >/dev/null; echo $?", "0\n139\n0\n"],
@@ -43,7 +43,7 @@ async function launch(kernel: Kernel, argv: readonly string[], tty: Tty): Promis
 }
 
 /** Run short programs beside one that never stops. */
-async function neighbour(kernel: Kernel, guest: string): Promise<Neighbour> {
+export async function neighbour(kernel: Kernel, guest: string): Promise<Neighbour> {
   const tty = new Tty(() => {})
   const pid = guest === "none" ? undefined : await launch(kernel, ["/usr/bin/guest", guest], tty)
   const runsMs: number[] = []
@@ -76,7 +76,7 @@ async function neighbour(kernel: Kernel, guest: string): Promise<Neighbour> {
 }
 
 /** Type Ctrl-C at a terminal whose foreground program loops forever. */
-async function interrupt(kernel: Kernel, argv: readonly string[]): Promise<{ status: string; ms: number }> {
+export async function interrupt(kernel: Kernel, argv: readonly string[]): Promise<{ status: string; ms: number }> {
   const tty = new Tty(() => {})
   const p = await kernel.begin({ argv, env: ENV, cwd: "/work", stdin: tty, stdout: tty, stderr: tty })
   await sleep(30)
