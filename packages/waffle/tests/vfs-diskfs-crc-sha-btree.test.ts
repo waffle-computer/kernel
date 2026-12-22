@@ -4,14 +4,16 @@ import { Sha256Hasher, crc32 } from "../vfs/diskfs/crc32.js"
 import { CorruptDiskError, NULL_PBN, type PhysicalRef } from "../vfs/diskfs/format.js"
 import { VfsErrorCode } from "../vfs/shared/error-code.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
+import {
+  KIND_INTERNAL,
+  KIND_LEAF,
+  makeRawPage,
+  NODE_CRC_OFFSET,
+  NODE_HEADER_BYTES,
+  REF_ENCODED_BYTES,
+} from "./fixtures/btree-pages.js"
 
 const encoder = new TextEncoder()
-const NODE_MAGIC = 0x54504257
-const NODE_HEADER_BYTES = 24
-const NODE_CRC_OFFSET = BLOCK_SIZE - 4
-const KIND_LEAF = 1
-const KIND_INTERNAL = 2
-const REF_ENCODED_BYTES = 20
 
 /** Bit-by-bit reference ISO-HDLC CRC-32 oracle independent of table/slice optimizations. */
 function referenceCrc32(bytes: Uint8Array, start = 0, end = bytes.byteLength): number {
@@ -49,34 +51,6 @@ async function subtleSha256Hex(bytes: Uint8Array): Promise<string> {
   const copy = new Uint8Array(bytes)
   const digest = await crypto.subtle.digest("SHA-256", copy)
   return toHex(new Uint8Array(digest))
-}
-
-function sealPageCrc(page: Uint8Array): number {
-  const checksum = crc32(page, 0, NODE_CRC_OFFSET)
-  const view = new DataView(page.buffer, page.byteOffset, page.byteLength)
-  view.setUint32(NODE_CRC_OFFSET, checksum, true)
-  return checksum
-}
-
-function makeRawPage(options: {
-  readonly magic?: number
-  readonly kind: number
-  readonly level?: number
-  readonly count: number
-  readonly incarnation: bigint
-  readonly usedEnd: number
-  readonly writeBody?: (page: Uint8Array, view: DataView) => void
-}): { readonly page: Uint8Array; readonly crc: number } {
-  const page = new Uint8Array(BLOCK_SIZE)
-  const view = new DataView(page.buffer)
-  view.setUint32(0, options.magic ?? NODE_MAGIC, true)
-  page[4] = options.kind
-  page[5] = options.level ?? 0
-  view.setUint16(6, options.count, true)
-  view.setBigUint64(8, options.incarnation, true)
-  view.setUint32(16, options.usedEnd, true)
-  options.writeBody?.(page, view)
-  return { page, crc: sealPageCrc(page) }
 }
 
 function makeSortedEntries(count: number, keyBytes: number, valueBytes: number): BTreeEntry[] {

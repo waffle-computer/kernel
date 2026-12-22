@@ -1,13 +1,13 @@
-import { BLOCK_SIZE } from "../types.js"
-import type { DiskfsAllocator } from "./allocator.js"
-import type { CowBTree } from "./btree.js"
+import { BLOCK_SIZE } from "../../types.js"
+import type { DiskfsAllocator } from "../allocator.js"
+import type { CowBTree } from "../btree.js"
 import {
   EXTENT_STATE_ACTIVE,
   decodeFileBlock,
   verifyDataBlock,
   type FreeIntervalRecord,
-} from "./codec.js"
-import type { ExtentDisk } from "./disk.js"
+} from "../codec.js"
+import type { ExtentDisk } from "../disk.js"
 import {
   BLOCKS_PER_EXTENT,
   NULL_PBN,
@@ -15,9 +15,9 @@ import {
   packPbn,
   unpackPbn,
   type PhysicalRef,
-} from "./format.js"
-import type { DiskRevisions, PendingBlockStore } from "./revision-pins.js"
-import { decodeRootRecord, type DiskfsRoots, type RootRecord } from "./root-record.js"
+} from "../format.js"
+import type { DiskRevisions, PendingBlockStore } from "../revision-pins.js"
+import { decodeRootRecord, type DiskfsRoots, type RootRecord } from "../root-record.js"
 
 const WORD_SHIFT = 5
 const WORD_BITS = 1 << WORD_SHIFT

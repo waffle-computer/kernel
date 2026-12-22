@@ -566,19 +566,26 @@ export async function writeDiskItems(
   }
 }
 
-export async function readDiskRawBlockDirect(
+/** Read blocks past every cache, in one request where the disk takes several. */
+export async function readDiskRawBlocksDirect(
   disk: ExtentDisk,
-  pbn: bigint,
+  pbns: readonly bigint[],
   syncDiskFault: () => void,
-): Promise<Uint8Array> {
-  const buf = new Uint8Array(BLOCK_SIZE)
+): Promise<readonly Uint8Array[]> {
   try {
-    await disk.read(unpackPbn(pbn), buf)
+    const addresses = pbns.map((pbn) => unpackPbn(pbn))
+    if (disk.readBatch && addresses.length > 1) return await disk.readBatch(addresses)
+    const blocks: Uint8Array[] = []
+    for (const address of addresses) {
+      const block = new Uint8Array(BLOCK_SIZE)
+      await disk.read(address, block)
+      blocks.push(block)
+    }
+    return blocks
   } catch (err) {
     syncDiskFault()
     throw err
   }
-  return buf
 }
 
 export function sortedPendingWriteItems(
