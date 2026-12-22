@@ -9,6 +9,7 @@ import {
   SUPERVISOR_TMP_PREFIX,
 } from "../testing/browser-tmpdir.ts"
 import { ProcessHandle } from "../testing/pidfd.ts"
+import { exitingAmong, EXITING_MS, KILL_CONFIRM_MS } from "../testing/process-exit.ts"
 
 const PR_SET_CHILD_SUBREAPER = 36
 const WNOHANG = 1
@@ -55,7 +56,20 @@ function killAdopted(pid: number): void {
   }
 }
 async function retireChildren(): Promise<void> {
-  const deadline = Date.now() + 5000
+  const started = Date.now()
+  let extended = false
+  const overdue = async (owned: readonly number[]): Promise<boolean> => {
+    const waited = Date.now() - started
+    if (waited < KILL_CONFIRM_MS) return false
+    if (waited >= EXITING_MS) return true
+    if ((await exitingAmong(owned)).length < owned.length) return true
+    if (extended) return false
+    extended = true
+    console.error(
+      `Browser descendants ${owned.join(", ")} are already exiting ${KILL_CONFIRM_MS} ms after SIGKILL; waiting until ${EXITING_MS} ms`,
+    )
+    return false
+  }
   while (true) {
     while (libc.symbols.waitpid(-1, null, WNOHANG) > 0) {
       /* Reap adopted children only after the suite is reaped. */
@@ -63,7 +77,7 @@ async function retireChildren(): Promise<void> {
     const owned = children()
     if (!owned.length) return
     for (const pid of owned) killAdopted(pid)
-    if (Date.now() >= deadline) throw Error(`Browser descendants remain: ${owned.join(", ")}`)
+    if (await overdue(owned)) throw Error(`Browser descendants remain: ${owned.join(", ")}`)
     await Bun.sleep(10)
   }
 }
