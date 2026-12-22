@@ -7,7 +7,7 @@ import {
   BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, GONE, type PollEntry, type SignalInfo, type SpawnRequest, type Stat, type StringBlock,
 } from "../abi/calls.ts"
 import { PollBit } from "../abi/imports.ts"
-import { clearSeat, Jspi, jspiPlacement, type Placement } from "../abi/placement.ts"
+import { clearSeat, type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../abi/placement.ts"
 import {
   Access, ChildCode, EACCES, EAGAIN, EBADF, ECHILD, EEXIST, EINTR, EINVAL, EISDIR, ELOOP, ENOENT, ENOEXEC, ENOSPC, ENOTDIR, ENOTTY, EPERM, EPIPE,
   ESPIPE, ESRCH, FdFlag, FT_CHAR, FT_DIR, FT_FILE, FT_SYMLINK, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
@@ -63,6 +63,8 @@ export interface Options {
   readonly pooled?: boolean
   /** How many pages a memory may have grown and still be lent again. */
   readonly sparePages?: number
+  /** Start every program through one function that was made `promising` once. */
+  readonly oneEntrance?: boolean
   /** Treat a fork as `vfork`: the child works in the parent's memory and nothing is copied. */
   readonly shared?: boolean
   /** Look at the clock after this many system calls, or this much data. Zero looks only at loop checks. */
@@ -114,6 +116,7 @@ export class Kernel implements Calls<Proc> {
   private readonly lentSliceMs: number
   private readonly borrow: boolean
   readonly memories: MemoryPool
+  private readonly entrance: Entrance
   /** The program whose slice is running, and when it ends. */
   private current: Proc | undefined
   /** Set while a benchmark wants to know where the time goes. */
@@ -132,6 +135,7 @@ export class Kernel implements Calls<Proc> {
     this.lentSliceMs = options.lentSliceMs ?? 1
     this.borrow = options.borrow ?? true
     this.memories = new MemoryPool(options.sparePages)
+    this.entrance = jspiEntrance(options.oneEntrance)
     this.init = new Proc(1, undefined, 1, this.tree.root)
     this.processes.set(1, this.init)
     this.calls = options.trace ? traced(this, options.trace) : this
@@ -170,7 +174,8 @@ export class Kernel implements Calls<Proc> {
     this.current = undefined
     const { image } = p
     // After `vfork` the parent sleeps until the child is done with its memory, whatever the child waits for.
-    if (image && image.lenders.length > 0 && !this.options.shared) this.split(image)
+    if (image && image.lenders.length > 0 && !this.options.shared && !p.brief) this.split(image)
+    p.brief = false
     return new Promise((resolve) => {
       p.resume = resolve
       if (!p.yielding) return
@@ -241,7 +246,7 @@ export class Kernel implements Calls<Proc> {
     if (seat.dispatch) return
     const dispatch = image.exports.__waffle_signal_dispatch
     if (!dispatch) return
-    const enter = Jspi.promising(dispatch)
+    const enter = this.entrance.dispatch(dispatch)
     seat.dispatch = async () => {
       const { proc } = seat
       const depth = proc.critical
@@ -256,7 +261,7 @@ export class Kernel implements Calls<Proc> {
     p.next = undefined
     let image: Image
     try {
-      image = instantiate(program, this.place(program), this.memories)
+      image = instantiate(program, this.place(program), this.memories, this.entrance)
     } catch (error) {
       this.options.diagnostic?.(`${String(error)}\n`)
       this.finish(p, { code: 0, signal: Signal.KILL })
@@ -300,7 +305,8 @@ export class Kernel implements Calls<Proc> {
     const p = seat.proc
     clearSeat(seat)
     p.image = undefined
-    if (p.next && p.life === Life.RUNNING) this.launch(p)
+    if (p.life !== Life.RUNNING) this.ended(p)
+    else if (p.next) this.launch(p)
     const lender = this.nextLender(image)
     if (!lender) {
       this.recycle(image)
@@ -344,6 +350,7 @@ export class Kernel implements Calls<Proc> {
     if (this.borrow) {
       this.phases?.mark(Phase.COPY)
       image.lenders.push(saved)
+      parent.image = undefined
       this.occupy(image, child)
       rewind(image, saved.arena)
       this.enter(image)
@@ -374,7 +381,7 @@ export class Kernel implements Calls<Proc> {
     return child
   }
   private second(program: Program): Image {
-    const image = instantiate(program, this.place(program), this.memories)
+    const image = instantiate(program, this.place(program), this.memories, this.entrance)
     makeForkable(image)
     return image
   }
@@ -501,15 +508,22 @@ export class Kernel implements Calls<Proc> {
     for (let fd = 0; fd < p.files.length; fd++) if (p.files[fd]) this.closeFd(p, fd)
     for (const child of p.children) this.adopt(child)
     p.children.length = 0
-    const parent = p.parent!
-    if (parent === this.init) this.reap(p)
-    else this.tellParent(parent, p)
+    if (!p.image) this.ended(p)
     p.onExit?.(exit)
     this.wake(p)
   }
+  /**
+   * The process ended and its instance is free. Its parent learns it only now. A parent that collected a
+   * child earlier could start the next one before the first one's memory came back.
+   */
+  private ended(p: Proc): void {
+    const parent = p.parent!
+    if (parent === this.init) this.reap(p)
+    else this.tellParent(parent, p)
+  }
   private adopt(child: Proc): void {
     child.parent = this.init
-    if (child.life === Life.ZOMBIE) this.reap(child)
+    if (child.life === Life.ZOMBIE && !child.image) this.reap(child)
     else this.init.children.push(child)
   }
   private tellParent(parent: Proc, child: Proc): void {
@@ -529,11 +543,13 @@ export class Kernel implements Calls<Proc> {
   waitid(p: Proc, idtype: number, id: number, options: number, out: ChildEvent): number {
     if (!(options & (WaitOption.EXITED | WaitOption.STOPPED | WaitOption.CONTINUED))) return -EINVAL
     let known = false
+    let leaving = false
     for (const child of p.children) {
       if (idtype === WaitId.PID && child.pid !== id) continue
       if (idtype === WaitId.PGID && child.pgid !== (id || p.pgid)) continue
       known = true
-      if (child.life !== Life.ZOMBIE || !(options & WaitOption.EXITED)) continue
+      if (child.life === Life.ZOMBIE && child.image) leaving = true
+      if (child.life !== Life.ZOMBIE || child.image || !(options & WaitOption.EXITED)) continue
       const { code, status } = outcome(child.exit)
       out.pid = child.pid
       out.code = code
@@ -548,6 +564,7 @@ export class Kernel implements Calls<Proc> {
       return 0
     }
     p.childEnded.add(p)
+    p.brief = leaving
     return BLOCK
   }
 

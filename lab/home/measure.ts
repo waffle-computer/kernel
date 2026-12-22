@@ -15,6 +15,7 @@ const WAYS: Readonly<Record<string, Record<string, unknown>>> = {
   "vfork, lent memory": { ...BEST, shared: true },
   "second instance, lent memory": { ...BEST, borrow: false },
   "second instance, new memory": { ...BEST, borrow: false, pooled: false },
+  "borrowed instance, lent memory, an entrance per program": { ...BEST, oneEntrance: false },
   "borrowed instance, lent memory, no gate": { ...BEST, gated: false },
   "borrowed instance, lent memory, calls not counted": { pooled: true },
 }

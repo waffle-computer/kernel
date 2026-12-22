@@ -132,6 +132,8 @@ export class Proc {
   resume: (() => void) | undefined
   timer: ReturnType<typeof setTimeout> | undefined
   /** It gave way at a loop check, and goes on after a turn of the event loop. */
+  /** It waits only until the instance of a child that has ended is free, which takes no other program. */
+  brief = false
   yielding = false
   /** Woken when a child ends. */
   readonly childEnded = new Queue()

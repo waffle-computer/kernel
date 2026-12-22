@@ -1,5 +1,5 @@
 import { BLOCK, type Calls, GONE } from "./calls.ts"
-import { gate, meter, SLOW } from "./gate.ts"
+import { entrance, gate, meter, SLOW } from "./gate.ts"
 import { LEAVE } from "./trap.ts"
 
 /** What to do with a call that a handled signal interrupted, as docs/host-abi.md names them. */
@@ -60,6 +60,21 @@ interface JspiNamespace {
   promising(fn: unknown): (...args: number[]) => Promise<number>
 }
 export const Jspi = WebAssembly as unknown as JspiNamespace
+
+/** Make functions that run a guest's exports on a stack that can be suspended. */
+export interface Entrance {
+  start(run: unknown): () => Promise<number>
+  dispatch(run: unknown): () => Promise<number>
+}
+export function jspiEntrance(once = true): Entrance {
+  if (!once) return { start: (run) => Jspi.promising(run), dispatch: (run) => Jspi.promising(run) }
+  const { slot, start, dispatch } = entrance()
+  const through = (enter: () => Promise<number>) => (run: unknown) => () => {
+    slot.set(0, run)
+    return enter()
+  }
+  return { start: through(Jspi.promising(start)), dispatch: through(Jspi.promising(dispatch)) }
+}
 
 /** Whether the interrupted call is repeated, from the first handler's flags. Zero: none ran. */
 function repeats(restart: Restart, ran: number): boolean {

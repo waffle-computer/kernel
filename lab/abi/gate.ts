@@ -77,3 +77,28 @@ export function meter(signature: string, plain: WebAssembly.ImportValue, giveWay
   if (!module) meters.set(signature, (module = meterModule(signature)))
   return new WebAssembly.Instance(module, { g: { p: plain, s: giveWay, b: budget } }).exports.f as WebAssembly.ImportValue
 }
+
+const FUNCREF = 0x70
+const CALL_INDIRECT = 0x11
+/** What an entrance calls: a program's `_start`, and its signal dispatcher. */
+export interface EntranceExports {
+  readonly slot: WebAssembly.Table
+  start(): void
+  dispatch(): number
+}
+/**
+ * Two Wasm functions that call whatever is in a table's only slot. They are made `promising` once, because
+ * Firefox takes about 0.2 ms to do that and would otherwise do it for every program.
+ */
+export function entrance(): EntranceExports {
+  const through = (type: number): number[] => [7, 0, 0x41, 0, CALL_INDIRECT, type, 0, 0x0b]
+  const module = new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
+    section(1, [2, 0x60, 0, 0, 0x60, 0, 1, I32]),
+    section(3, [2, 0, 1]),
+    section(4, [1, FUNCREF, 0, 1]),
+    section(7, [3, 1, 0x74, 1, 0, 1, 0x73, 0, 0, 1, 0x64, 0, 1]),
+    section(10, [2].concat(through(0), through(1))),
+  )))
+  const { t, s, d } = new WebAssembly.Instance(module).exports as unknown as { t: WebAssembly.Table; s(): void; d(): number }
+  return { slot: t, start: s, dispatch: d }
+}

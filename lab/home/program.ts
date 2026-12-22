@@ -1,5 +1,5 @@
 import { type GuestImport, makeImports } from "../abi/imports.ts"
-import { Jspi, NO_DEADLINE, type Placement, type Seat } from "../abi/placement.ts"
+import { type Entrance, NO_DEADLINE, type Placement, type Seat } from "../abi/placement.ts"
 import { type Calls } from "../abi/calls.ts"
 import { Guest } from "../abi/wire.ts"
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
@@ -113,14 +113,14 @@ export function makePlace(program: Program, calls: Calls<Proc>, placement: Place
   return { seat, guest, imports: makeImports(program.wanted, seat, guest, calls, placement) }
 }
 
-export function instantiate(program: Program, place: Place, pool: MemoryPool): Image {
+export function instantiate(program: Program, place: Place, pool: MemoryPool, entrance: Entrance): Image {
   const { shape } = program
   if (shape) place.imports[MEMORY_MODULE] = { [MEMORY_NAME]: pool.take(shape) }
   const instance = new WebAssembly.Instance(program.module!, place.imports)
   const exports = instance.exports as unknown as Exports
   place.guest.bind(exports.memory)
   if (program.fork) program.stackTop ||= exports.__wafflify_get_i32!(program.fork.stackPointer) >>> 0
-  return { program, place, exports, start: Jspi.promising(exports._start), lenders: [], forkable: false }
+  return { program, place, exports, start: entrance.start(exports._start), lenders: [], forkable: false }
 }
 
 /** Fork copies of a program's functions live in a second module, made only when it first forks. */

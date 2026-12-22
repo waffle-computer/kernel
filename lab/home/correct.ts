@@ -11,7 +11,7 @@ const hang = setTimeout(async () => {
 }, HANG_MS)
 let bad = 0
 try {
-  for (const options of [{ pooled: true, meteredCalls: 256 }, {}, { borrow: false }, { gated: false }]) {
+  for (const options of [{ pooled: true, meteredCalls: 256 }, {}, { borrow: false }, { gated: false }, { oneEntrance: false, pooled: true }]) {
     await lab.reload()
     await lab.call("boot", options)
     const check = await lab.call<{ total: number; bad: unknown[]; diagnostics: string }>("check")
