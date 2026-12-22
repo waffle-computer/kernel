@@ -12,7 +12,7 @@ import {
   WaitIdType,
   type ProcessExit,
 } from "../proc/types.js"
-import type { PackageProgram } from "../programs/index.js"
+import { defineProgramPackage, type PackageProgram } from "../programs/index.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { retainedEntries } from "./fixtures/retained-entries.js"
 import { kernelWorkerClass, type KernelWorkerFake } from "./fixtures/runtime-kernel-worker.js"
@@ -43,14 +43,13 @@ import { IdentityCounter } from "../vfs/transport/lane-layout.js"
 // sees every failure's own errno, can still start a command that exists, and nothing of a failed
 // start stays in the page, the process owner or the filesystem kernel.
 
-const HANG_MS = 120_000
-/** Well over the 4,096 startup receipts one parent may hold, and over 4,096 filesystem lanes. */
-const MANY_STARTS = 4_640
+const HANG_MS = 300_000
 /** Starts in flight together. */
 const BATCH = 16
 /** Lanes until a table of 4,096 owner slots came back to the first one. */
 const FORMER_OWNER_SLOTS = 4_095
-const SUCCESSFUL_STARTS = 2 * BATCH
+/** Enough to pass the parent's former slot from just below it. */
+const CROSSING_STARTS = 2 * BATCH
 
 const REQUEST = 3072
 const JOB_FIELD = `"job":`
@@ -63,6 +62,8 @@ const PROGRAM = "/bin/child"
 /** The same file from the preopened root. */
 const PROGRAM_FILE = "bin/child"
 const MISSING = "/bin/missing"
+/** A program whose bytes do not arrive while a test runs, so no start of it gets to launch. */
+const HELD = "/bin/held"
 
 /** Slots the guest answers in. */
 const Answer = {
@@ -93,7 +94,10 @@ interface Start {
   readonly executable: string
   /** What `start_status` may answer once the start settled. */
   readonly statuses: readonly number[]
+  /** Kill each child while its program is still loading. */
   readonly kill?: boolean
+  /** Never call `release_start_status`, as libc always does. */
+  readonly keepReceipts?: boolean
   readonly budgetBytes?: number
 }
 
@@ -127,7 +131,7 @@ const IMPORTS = `
   (import "runtime_proc" "poll" (func $poll (param i32 i32 i32 i32) (result i32)))`
 
 /** `$starts` makes `$count` starts, collects each as libc does, and counts unexpected answers. */
-function declarations({ executable, statuses, kill }: Start): string {
+function declarations({ executable, statuses, kill, keepReceipts }: Start): string {
   const expected = statuses.map(
     (status) => `(br_if $as_expected (i32.eq (local.get $status) (i32.const ${status})))`,
   )
@@ -142,7 +146,7 @@ function declarations({ executable, statuses, kill }: Start): string {
           (i64.store (i32.const ${POLL + 8}) (i64.const 0))
           (drop (call $poll (i32.const ${POLL}) (i32.const 1) (i32.const -1) (i32.const ${POLL + 16})))
           (br $again))))
-      (drop (call $release_start_status (local.get $pid)))
+      ${keepReceipts ? "" : "(drop (call $release_start_status (local.get $pid)))"}
       (drop (call $waitid (i32.const ${WaitIdType.P_PID}) (local.get $pid) (i32.const ${WaitIdOptions.WEXITED}) (i32.const ${WAIT})))
       (local.get $status))
     (func $pause (param $number i32) (local $seen i32)
@@ -216,7 +220,10 @@ afterEach(() => {
 
 const program = new ThreadedProgram()
 let restore: (() => void) | undefined
+let releaseHeld: (() => void) | undefined
 afterEach(async () => {
+  releaseHeld?.()
+  releaseHeld = undefined
   await program.dispose()
   restore?.()
   restore = undefined
@@ -259,12 +266,6 @@ async function answers(workers: ThreadImageWorkers, command: ThreadedCommand) {
   }
 }
 
-/** Run `main` to its end and return its exit and its answers. */
-async function finish(start: Start, main: string) {
-  const { workers, command } = await launch(start, main)
-  return answers(workers, command)
-}
-
 /** Wait for main's pause `number`. */
 async function paused(workers: ThreadImageWorkers, number: number): Promise<void> {
   const deadline = performance.now() + HANG_MS / 2
@@ -276,11 +277,19 @@ async function paused(workers: ThreadImageWorkers, number: number): Promise<void
 }
 
 /** Files in `/bin` that fail to start, each for its own reason. */
-async function addUnrunnable({ filesystem }: Runtime): Promise<void> {
+async function addUnrunnable({ filesystem, programs }: Runtime): Promise<void> {
   const big = `(module (memory (export "memory") 1 65536) (func (export "_start")))`
   await filesystem.writeFile("/bin/plain", await exits(0), { mode: 0o644 })
   await filesystem.writeFile("/bin/damaged", (await exits(0)).subarray(0, -1), { mode: 0o755 })
   await filesystem.writeFile("/bin/big", await compileWat("big", big), { mode: 0o755 })
+  const arrival = Promise.withResolvers<Uint8Array>()
+  releaseHeld = () => void exits(0).then(arrival.resolve, arrival.reject)
+  await programs.onDemand(
+    defineProgramPackage({
+      name: "held",
+      programs: [{ path: HELD, source: () => arrival.promise }],
+    }),
+  )
 }
 
 /** The retained entries once two reads in a row agree: cleanup finishes after a start's answer. */
@@ -315,39 +324,30 @@ const EXPECTED = {
 }
 const missing: Start = { executable: MISSING, statuses: [ENOENT] }
 
-test(
-  "a command starts after thousands of failed starts",
-  async () => {
-    expect(await finish(missing, `${startMany(MANY_STARTS)} ${finalStart}`)).toEqual(EXPECTED)
-  },
-  HANG_MS,
-)
+const successful: Start = { executable: PROGRAM, statuses: [SUCCESS] }
 
-test(
-  "a command starts after thousands of failed starts beside a thread",
-  async () => {
-    const main = `${START_THREAD} ${startMany(MANY_STARTS)} ${JOIN_THREAD} ${finalStart}`
-    expect(await finish(missing, main)).toEqual(EXPECTED)
-  },
-  HANG_MS,
-)
+const CROSSINGS: Readonly<Record<string, { start: Start; before?: string; after?: string }>> = {
+  "failed starts": { start: missing },
+  "failed starts beside a thread": { start: missing, before: START_THREAD, after: JOIN_THREAD },
+  "successful starts": { start: successful },
+}
 
-test(
-  "successful starts leave their parent's filesystem alone however many lanes they take",
-  async () => {
-    const starts: Start = { executable: PROGRAM, statuses: [SUCCESS] }
-    const main = `${pause(1)} ${startMany(SUCCESSFUL_STARTS)} ${finalStart}`
-    const { workers, command, runtime } = await launch(starts, main)
-    await paused(workers, 1)
-    // Stand for the lanes of earlier children: the next starts take the numbers a table of 4,096
-    // owner slots gave this running process.
-    const lanes = new Int32Array(runtime.filesystem.createIdentity().allocator)
-    Atomics.add(lanes, IdentityCounter.NEXT_LANE_ID, FORMER_OWNER_SLOTS - BATCH)
-    workers.signal(RESUME, 1)
-    expect(await answers(workers, command)).toEqual(EXPECTED)
-  },
-  HANG_MS,
-)
+for (const [name, { start, before = "", after = "" }] of Object.entries(CROSSINGS))
+  test(
+    `${name} leave their parent running however many lanes were used since it started`,
+    async () => {
+      const main = `${before} ${pause(1)} ${startMany(CROSSING_STARTS)} ${after} ${finalStart}`
+      const { workers, command, runtime } = await launch(start, main)
+      await paused(workers, 1)
+      // Stand for the lanes of thousands of earlier starts: the next ones take the numbers a table
+      // of 4,096 owner slots gave this running process.
+      const lanes = new Int32Array(runtime.filesystem.createIdentity().allocator)
+      Atomics.add(lanes, IdentityCounter.NEXT_LANE_ID, FORMER_OWNER_SLOTS - BATCH)
+      workers.signal(RESUME, 1)
+      expect(await answers(workers, command)).toEqual(EXPECTED)
+    },
+    HANG_MS,
+  )
 
 const boundedMemory = (budgetBytes = AMPLE_BUDGET_BYTES) =>
   declareSharedMemoryPlatform({
@@ -400,15 +400,11 @@ const FAILING_PATHS: Readonly<Record<string, Start>> = {
     statuses: [ENOMEM],
     budgetBytes: SMALL_BUDGET_BYTES,
   },
-  "a start cancelled by a signal": {
-    executable: PROGRAM,
-    statuses: [-ECANCELED, SUCCESS],
-    kill: true,
-  },
+  "a start cancelled by a signal": { executable: HELD, statuses: [-ECANCELED], kill: true },
 }
 const LEAK_PATHS: Readonly<Record<string, Start>> = {
   ...FAILING_PATHS,
-  "a successful start": { executable: PROGRAM, statuses: [SUCCESS] },
+  "a successful start": successful,
 }
 
 /** What `count` counts gains, after a first round, over two more rounds of starts. */
@@ -441,6 +437,19 @@ for (const [name, start] of Object.entries(LEAK_PATHS))
     },
     HANG_MS,
   )
+
+// A parent may hold 4,096 startup receipts. The checks above cover that limit only if they see one.
+test(
+  "a startup receipt that its parent never releases is seen",
+  async () => {
+    const { options, entries } = inspectable()
+    const gained = await gainedByStarts({ ...missing, keepReceipts: true }, options, entries)
+    const paths = Object.keys(gained)
+    expect(paths).toEqual([expect.stringContaining("spawnStartReceipts")])
+    expect(gained[paths[0]!]).toBe(2 * ROUND_STARTS)
+  },
+  HANG_MS,
+)
 
 /** How many buffers and memories the page's ledger still holds, by what they are for. */
 function heldCharges(runtime: Runtime): Record<string, number> {

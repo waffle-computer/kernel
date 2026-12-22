@@ -24,6 +24,7 @@ import {
   VFS_SLOT_TABLE_BYTES,
   allocateVfsIdentity,
   createIdentityAllocator,
+  createProcessVfsIdentity,
   createSiblingVfsIdentity,
   isVfsIdentityRevoked,
   revokeVfsIdentity,
@@ -528,16 +529,18 @@ test("real image registrations retain the epoch table after main retires, throug
 }, 30000)
 
 test("revoking an identity never revokes another one, however many lanes lie between them", () => {
-  const allocator = createIdentityAllocator()
-  const rootRevocation = new SharedArrayBuffer(VFS_CELL_BYTES)
-  const mint = () => allocateVfsIdentity({ allocator, ownerEpoch: 1, rootRevocation })
-  const parent = mint()
+  const parent = allocateVfsIdentity({
+    allocator: createIdentityAllocator(),
+    ownerEpoch: 1,
+    rootRevocation: new SharedArrayBuffer(VFS_CELL_BYTES),
+  })
   const thread = createSiblingVfsIdentity(parent)
-  const lanes = new Int32Array(allocator)
+  const lanes = new Int32Array(parent.allocator)
   // Around every power of two a fixed table of owners could have, up to 65,536.
   for (let slots = 1024; slots <= 65_536; slots *= 2) {
     Atomics.store(lanes, IdentityCounter.NEXT_LANE_ID, slots - 4)
-    for (let lane = 0; lane < 8; lane++) revokeVfsIdentity(mint())
+    // Children share every backing their parent shares, as the filesystem mints them.
+    for (let lane = 0; lane < 8; lane++) revokeVfsIdentity(createProcessVfsIdentity(parent))
     expect([isVfsIdentityRevoked(parent), isVfsIdentityRevoked(thread)]).toEqual([false, false])
   }
   revokeVfsIdentity(parent)
