@@ -75,8 +75,11 @@ export class Task {
   ticket = 0
   /** Its process has or had more than one thread. */
   threaded = false
-  /** The open file that its call uses, or -1. The tables know it too, as `P.Uses`. */
-  uses = -1
+  /**
+   * The descriptors that its call has looked up, and the open files that they were then. Those stay open until the call is
+   * over. The tables know them too, as `P.Uses`. Empty when the process has one thread.
+   */
+  readonly uses: { readonly fd: number; readonly file: number }[] = []
   /** What a second or later thread began with. A child that it forks has it too. */
   entry: ThreadEntry | undefined
   /** How long it has run, in milliseconds, and since when it runs now. */

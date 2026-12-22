@@ -760,8 +760,9 @@ export class Kernel {
     words[row + P.Worker] = words[own + P.Worker]!
     words[row + P.Umask] = words[from + P.Umask]!
     words[row + P.Blocked] = words[own + P.Blocked]!
-    // libc in the child still uses the number of the thread that called.
-    words[row + P.Thread] = words[own + P.Thread]!
+    // The thread that called is the first one of the child, and libc names it so. But its locks still know it by the number
+    // that it had, so no other thread of the child gets that.
+    words[row + P.LastThread] = words[from + P.LastThread]!
     words[row + P.Caught] = words[from + P.Caught]!
     words[row + P.Ignored] = words[from + P.Ignored]!
     words[row + P.Critical] = words[own + P.Critical]!
@@ -1115,6 +1116,7 @@ export class Kernel {
     this.set(row + P.Caught, 0)
     this.set(row + P.Critical, 0)
     this.set(row + P.Suspended, 0)
+    this.set(row + P.LastThread, 0)
     this.set(row + P.Executed, 1)
   }
 
@@ -1696,7 +1698,7 @@ export class Kernel {
     this.savepoint()
     this.prepareExecLocked(home)
     this.freeMemoryOf(home)
-    for (const field of [P.After, P.Exit, P.FirstLeft, P.Kill, P.LastThread, P.Pending]) this.set(row + field, 0)
+    for (const field of [P.After, P.Exit, P.FirstLeft, P.Kill, P.Pending]) this.set(row + field, 0)
     this.set(row + P.Pending, words[row + P.Shared]!)
     this.set(row + P.Shared, 0)
     this.set(row + P.Thread, MAIN_THREAD)
@@ -2086,6 +2088,7 @@ export class Kernel {
     words[row + F.Flags] = flags
     words[row + F.Object] = object
     words[row + F.Aux] = aux
+    words[row + F.Mark] = 0
     this.set(row + F.Kind, kind)
     words[G.FileHint] = (file + 1) % MAX_FILES
   }
@@ -2189,7 +2192,10 @@ export class Kernel {
     return 0
   }
 
-  /** Keeps the open file behind `fd` for a call of the thread `slot`, whoever closes the descriptor meanwhile. Answers its row, or `NONE`. */
+  /**
+   * Keeps the open file behind `fd` for a call of the thread `slot`, whoever closes the descriptor meanwhile. Answers its
+   * row, or `NONE`. A call uses two at most.
+   */
   useFile(slot: number, fd: number): number {
     return this.change(this, this.useFileLocked, slot, fd)
   }
@@ -2197,20 +2203,33 @@ export class Kernel {
     const row = rowOf(slot)
     const file = this.file(this.words[row + P.Home]!, fd)
     if (file === NONE) return NONE
-    this.releaseLocked(row)
+    const at = row + (this.words[row + P.Uses] === 0 ? P.Uses : P.UsesToo)
+    if (this.words[at] !== 0) throw new Error("a call uses three open files")
     this.addRef(file)
-    this.set(row + P.Uses, file + 1)
+    this.set(at, file + 1)
     return file
   }
-  /** The call is over. If nobody has the file any more, it closes now. */
-  releaseFile(slot: number): void {
+  /** The call is over. What nobody has any more closes now. */
+  releaseFiles(slot: number): void {
     this.change(this, this.releaseLocked, rowOf(slot))
   }
   private releaseLocked(row: number): void {
-    const file = this.words[row + P.Uses]! - 1
-    if (file === NONE) return
-    this.set(row + P.Uses, 0)
-    this.dropFile(file)
+    for (const use of [P.Uses, P.UsesToo]) {
+      const file = this.words[row + use]! - 1
+      if (file === NONE) continue
+      this.set(row + use, 0)
+      this.dropFile(file)
+    }
+  }
+  /** What tells an open file from all others, also from one that has its row later. */
+  markFile(file: number): number {
+    return this.change(this, this.markLocked, FILE_BASE + file * F.WORDS + F.Mark)
+  }
+  private markLocked(at: number): number {
+    if (this.words[at] !== 0) return this.words[at]!
+    this.set(G.Marks, this.words[G.Marks]! + 1)
+    this.set(at, this.words[G.Marks]!)
+    return this.words[at]!
   }
 
   close(slot: number, fd: number): number {
@@ -2607,7 +2626,7 @@ export class Kernel {
         if (fd >= words[PROC_BASE + slot * P.WORDS + P.FdHigh]! && this.fdWord(slot, fd) !== 0) wrong.push(`process ${slot} has descriptor ${fd} above all`)
       }
       if (words[PROC_BASE + slot * P.WORDS + P.Cwd]) refs[words[PROC_BASE + slot * P.WORDS + P.Cwd]! - 1]!++
-      if (words[rowOf(slot) + P.Uses]) refs[words[rowOf(slot) + P.Uses]! - 1]!++
+      for (const use of [P.Uses, P.UsesToo]) if (words[rowOf(slot) + use]) refs[words[rowOf(slot) + use]! - 1]!++
     }
     this.auditThreads(wrong)
     const readers = new Int32Array(this.at.pipes)

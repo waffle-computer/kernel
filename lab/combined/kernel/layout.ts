@@ -88,6 +88,8 @@ export enum G {
   PidsAgain = 65,
   /** From this row on, no process has one. */
   ProcHigh = 66,
+  /** The last `F.Mark` that was given. */
+  Marks = 67,
   /** Who waits for the disk Worker. */
   DiskWait = 72,
   WORDS = DiskWait + LIST_WORDS,
@@ -168,7 +170,7 @@ export enum P {
   /** How long its program has run, in units of 0.01 ms, and for a process the same of its threads that have left. */
   Cpu = 49,
   CpuPast = 50,
-  /** The open file that a call of this thread uses, as a row number plus one. Another thread may close it meanwhile. */
+  /** The open file that a call of this thread uses, as a row number plus one. Another thread may close it meanwhile. See also `UsesToo`. */
   Uses = 51,
   Session = 52,
   /** The signal that stopped it, or 0. */
@@ -186,6 +188,8 @@ export enum P {
   IsPage = 59,
   /** Who takes its connections to other computers: the number of a gateway, or 0. Its children get the same. */
   Gateway = 60,
+  /** The second open file of a call that uses two, as `rename` does with its directories. */
+  UsesToo = 62,
   /** Last, so that a process that has few open files needs no more than the start of its row. */
   Fds = 64,
   WORDS = Fds + MAX_FDS,
@@ -234,6 +238,8 @@ export enum F {
   Watches = 5,
   /** For the module that looks after this kind of file. */
   Own = 6,
+  /** A number that no other open file had or will have, for one that had to be told from the others, and otherwise 0. */
+  Mark = 7,
   WORDS = 8,
 }
 export enum FileKind {

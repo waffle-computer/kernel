@@ -146,31 +146,33 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     drop()
   }
 
-  /** The row plus one of the open file that a call of the thread `slot` keeps, see `useFile`, or else of the one behind its descriptor. */
-  function openFile(slot: number, row: number, fd: number): number {
-    if (fd < 0 || fd >= MAX_FDS) return 0
-    return w[PROCS + slot * P.WORDS + P.Uses]! || w[row + P.Fds + fd]! & FD_FILE
+  /** The row plus one of the open file behind a descriptor, or 0. */
+  function openFile(row: number, fd: number): number {
+    return fd < 0 || fd >= MAX_FDS ? 0 : w[row + P.Fds + fd]! & FD_FILE
   }
-  /** The directory where a path starts, or -errno. What follows is done for the process of the thread `slot`. */
-  function base(slot: number, dirfd: number, first: number): number {
+  /**
+   * The directory where a path starts, or -errno. What follows is done for the process of the thread `slot`. `held` is the
+   * row plus one of the open file that `dirfd` was when its call looked it up, see `CombinedCalls.fileOf`, or 0.
+   */
+  function base(slot: number, dirfd: number, first: number, held: number): number {
     const home = w[PROCS + slot * P.WORDS + P.Home]!
     const row = PROCS + home * P.WORDS
     who[Who.SELF] = home
     who[Who.UID] = w[row + P.Uid]!
     who[Who.GID] = w[row + P.Gid]!
     if (first === SLASH) return ROOT_INO
-    const file = dirfd === AT_CWD ? w[row + P.Cwd]! : openFile(slot, row, dirfd)
+    const file = dirfd === AT_CWD ? w[row + P.Cwd]! : held || openFile(row, dirfd)
     if (file === 0) return -Errno.BADF
     const at = FILES + (file - 1) * F.WORDS
     if (!isStored(w[at + F.Kind]!)) return -ENOTDIR
     return w[HANDLES + w[at + F.Object]! * H.WORDS + H.INODE]!
   }
 
-  function open(slot: number, view: DataView, limit: number, dirfd: number, dirflags: number, at: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number {
+  function open(slot: number, view: DataView, limit: number, dirfd: number, held: number, dirflags: number, at: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number {
     if (at + length > limit || out + 4 > limit) return EFAULT
     if (length === 0) return ENOENT
     if (length > LONGEST_PATH) return ENAMETOOLONG
-    const dir = base(slot, dirfd, view.getUint8(at))
+    const dir = base(slot, dirfd, view.getUint8(at), held)
     if (dir < 0) return -dir
     const access = accessOf(rights) | (oflags & Open.WRITE_INTENT ? Access.WRITE : 0)
     const fd = openPath(w[PROCS + slot * P.WORDS + P.Home]!, view, limit, dir, at, length, dirflags & FOLLOW, oflags, access, fdflags, mode, 0)
@@ -310,6 +312,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     w[f + F.Flags] = fileFlags
     w[f + F.Object] = handle
     w[f + F.Aux] = aux
+    w[f + F.Mark] = 0
     w[f + F.Kind] = kind
     w[row + P.Fds + fd] = (file + 1) | fdBits
     if (fd >= w[row + P.FdHigh]!) w[row + P.FdHigh] = fd + 1
@@ -440,12 +443,12 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
   }
 
   /** An errno, or something above all of them, see `isElsewhere`. */
-  function stat(slot: number, view: DataView, limit: number, dirfd: number, flags: number, at: number, length: number, out: number, size: number): number {
+  function stat(slot: number, view: DataView, limit: number, dirfd: number, held: number, flags: number, at: number, length: number, out: number, size: number): number {
     if (size !== STAT_BYTES) return EINVAL
     if (at + length > limit || out + STAT_BYTES > limit) return EFAULT
     if (length === 0) return ENOENT
     if (length > LONGEST_PATH) return ENAMETOOLONG
-    const dir = base(slot, dirfd, view.getUint8(at))
+    const dir = base(slot, dirfd, view.getUint8(at), held)
     if (dir < 0) return -dir
     const ino = known(view, limit, dir, at, length, flags & FOLLOW)
     if (ino < 0) return -ino

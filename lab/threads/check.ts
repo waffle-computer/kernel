@@ -16,7 +16,9 @@ const [set = "threads", ...scripts] = process.argv.slice(2)
 const known: Cases = set === "git" ? GIT_CASES : THREAD_CASES
 const cases: Cases = scripts.length > 0 ? scripts.map((script) => [script, undefined] as const) : known
 const lines: string[] = []
-const start = (): Promise<SuspendHost> => boot(process.env.TRACE ? (line) => void lines.push(line) : undefined, {}, ["threads"])
+/** The long writes of `moves-cut` take less than a usual turn on a quick computer, and then nobody else runs in the middle. */
+const SHORT_TURNS = { sliceMs: 0.2 }
+const start = (): Promise<SuspendHost> => boot(process.env.TRACE ? (line) => void lines.push(line) : undefined, SHORT_TURNS, ["threads"])
 
 let host = await start()
 let bad = 0

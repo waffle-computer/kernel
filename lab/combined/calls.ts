@@ -6,7 +6,7 @@ import {
   BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, FileActionKind, GONE, type PollEntry, type SignalInfo, type SpawnRequest, Stat, type StringBlock,
 } from "../abi/calls.ts"
 import { writeStat } from "../abi/imports.ts"
-import { BYTES_PER_CALL } from "../abi/placement.ts"
+import { BYTES_PER_CALL, type Note, type Seat } from "../abi/placement.ts"
 import {
   Access, EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EISDIR, ENFILE, ENOENT, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, EPERM, EPIPE, ESPIPE, ESRCH, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
 } from "../abi/wire.ts"
@@ -200,10 +200,24 @@ export class CombinedCalls implements Calls<Task>, Beside {
   tick(p: Task): number {
     return this.lifecycle.tick(p)
   }
-  /** Set by a module that keeps something about a call that waits. */
-  onInterrupted: ((p: Task) => void) | undefined
-  interrupted(p: Task): void {
-    this.onInterrupted?.(p)
+  /** What calls note on the task and under its number. */
+  noteOf(seat: Seat<Task>): Note {
+    const clear = ({ proc }: Seat<Task>): void => {
+      proc.ticket = 0
+      proc.deadline = Infinity
+    }
+    return {
+      putAside() {
+        const { proc } = seat
+        const { ticket } = proc
+        clear(seat)
+        return () => void (proc.ticket = ticket)
+      },
+      forget: () => {
+        clear(seat)
+        this.files.callOver(seat.proc.slot)
+      },
+    }
   }
 
   // Files of the store and their rows
@@ -229,8 +243,9 @@ export class CombinedCalls implements Calls<Task>, Beside {
     this.mayWait(p)
     this.followed(path.length)
     const first = path.charCodeAt(0)
-    if (first !== SLASH && dirfd !== AT_CWD && this.fileOf(p, dirfd) < 0) return -EBADF
-    return this.letGo(p, this.fast.base(p.slot, dirfd, first))
+    if (first === SLASH || dirfd === AT_CWD) return this.fast.base(p.slot, dirfd, first, 0)
+    const file = this.fileOf(p, dirfd)
+    return file < 0 ? -EBADF : this.fast.base(p.slot, dirfd, first, file + 1)
   }
   actFor(slot: number): void {
     this.files.actFor(this.kernel.proc(slot, P.Uid), this.kernel.proc(slot, P.Gid), slot)
@@ -321,20 +336,46 @@ export class CombinedCalls implements Calls<Task>, Beside {
 
   /**
    * The row of the open file behind a descriptor, or below zero. In a process with threads another one may close it at
-   * any moment, and then the row and the handle can be somebody else's. So the file stays until `letGo`, as on Linux.
-   * Other processes pay nothing for that.
+   * any moment, and then the row and the handle can be somebody else's. So the file stays until the call is over, also
+   * while it waits, and a call that is made again gets the same one. That is so on Linux too. The import lets go of it,
+   * see `holding`. Other processes pay nothing for that.
    */
   fileOf(p: Task, fd: number): number {
-    if (!p.threaded || !this.kernel.hasThreads(p.slot)) return this.kernel.file(p.home, fd)
-    p.uses = this.kernel.useFile(p.slot, fd)
-    return p.uses
+    if (!p.threaded) return this.kernel.file(p.home, fd)
+    const known = p.uses.find((use) => use.fd === fd)
+    return known ? known.file : this.madeFile(p, fd)
   }
-  /** The call that used it is over. `result` is the call's, which is easier to write this way. */
+  /** The same for a descriptor that this call has made itself. When another thread has closed the one that the call began with, it can have that number. */
+  madeFile(p: Task, fd: number): number {
+    if (!p.threaded || !this.kernel.hasThreads(p.slot)) return this.kernel.file(p.home, fd)
+    const file = this.kernel.useFile(p.slot, fd)
+    if (file >= 0) p.uses.push({ fd, file })
+    return file
+  }
+  /** What an import answers. Unless it has to wait, its open files are not used any more. */
   letGo<Result>(p: Task, result: Result): Result {
-    if (p.uses < 0) return result
-    p.uses = -1
-    this.kernel.releaseFile(p.slot)
+    if (p.uses.length === 0 || result === BLOCK) return result
+    p.uses.length = 0
+    this.kernel.releaseFiles(p.slot)
     return result
+  }
+  /**
+   * For the time of a handler, whose calls use files of their own. Answers what to do after it. A call that begins anew
+   * looks its descriptors up anew, as on Linux. One that has moved some bytes goes on only in the same open file. If its
+   * descriptor means another one by now, it gets none, and ends with what it has moved. Linux runs no handler there.
+   */
+  putDown(p: Task, hasMoved: boolean): () => void {
+    const before = hasMoved ? p.uses.map(({ fd, file }) => ({ fd, mark: file < 0 ? NONE : this.kernel.markFile(file) })) : []
+    this.letGo(p, 0)
+    return () => {
+      for (const { fd, mark } of before) this.pickUp(p, fd, mark)
+    }
+  }
+  private pickUp(p: Task, fd: number, mark: number): void {
+    const file = this.fileOf(p, fd)
+    if (file >= 0 && this.kernel.fileWord(file, F.Mark) === mark) return
+    this.letGo(p, 0)
+    p.uses.push({ fd, file: NONE })
   }
 
   /** The row behind a descriptor that can be used with `access`, or -EBADF. */
@@ -351,7 +392,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
   }
   /** Whether a short write in several pieces has to arrive as one. */
   isPipe(p: Task, fd: number): boolean {
-    const file = this.kernel.file(p.home, fd)
+    const file = this.fileOf(p, fd)
     if (file < 0) return false
     const kind: FileKind = this.kernel.fileWord(file, F.Kind)
     return kind === FileKind.PipeWrite || this.added[kind]?.isWhole === true
@@ -359,7 +400,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
   read(p: Task, fd: number, into: Uint8Array): number {
     this.moves(into.length)
     const file = this.row(p, fd, Access.READ)
-    return this.letGo(p, file < 0 ? file : this.readFile(p, file, into))
+    return file < 0 ? file : this.readFile(p, file, into)
   }
   private readFile(p: Task, file: number, into: Uint8Array): number {
     const { kernel, files } = this
@@ -394,7 +435,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
   write(p: Task, fd: number, from: Uint8Array): number {
     this.moves(from.length)
     const file = this.row(p, fd, Access.WRITE)
-    return this.letGo(p, file < 0 ? file : this.writeFile(p, file, from))
+    return file < 0 ? file : this.writeFile(p, file, from)
   }
   private writeFile(p: Task, file: number, from: Uint8Array): number {
     const { kernel, files } = this
@@ -429,7 +470,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
   }
   seek(p: Task, fd: number, offset: number, whence: number): number {
     const file = this.fileOf(p, fd)
-    return file < 0 ? -EBADF : this.letGo(p, this.seekFile(p, file, offset, whence))
+    return file < 0 ? -EBADF : this.seekFile(p, file, offset, whence)
   }
   private seekFile(p: Task, file: number, offset: number, whence: number): number {
     const { kernel, files } = this
@@ -461,7 +502,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const file = this.fileOf(p, fd)
     if (file < 0) return -EBADF
     if ((this.kernel.fileWord(file, F.Kind) as FileKind) === FileKind.Computed) this.actFor(p.home)
-    return this.letGo(p, this.statRow(file, out))
+    return this.statRow(file, out)
   }
   private statRow(file: number, out: Stat): number {
     const { kernel, files } = this
@@ -504,7 +545,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     if (isStored(kind)) out.type = shownType(files.typeOf(files.inoOf(kernel.fileWord(file, F.Object))))
     out.flags = flags & FILE_FLAGS
     out.access = (flags >> FILE_ACCESS) & (Access.READ | Access.WRITE)
-    return this.letGo(p, 0)
+    return 0
   }
   setFlags(p: Task, fd: number, flags: number): number {
     const { kernel } = this
@@ -512,28 +553,28 @@ export class CombinedCalls implements Calls<Task>, Beside {
     if (file < 0) return -EBADF
     if (isStored(kernel.fileWord(file, F.Kind))) this.files.setAppend(kernel.fileWord(file, F.Object), (flags & FdFlag.APPEND) !== 0)
     kernel.setFileWord(file, F.Flags, (kernel.fileWord(file, F.Flags) & ~FILE_FLAGS) | flags)
-    return this.letGo(p, 0)
+    return 0
   }
   truncate(p: Task, fd: number, size: number): number {
     const file = this.row(p, fd, Access.WRITE)
     const kind: FileKind = file < 0 ? FileKind.Free : this.kernel.fileWord(file, F.Kind)
-    if (kind !== FileKind.Regular && kind !== FileKind.Computed) return this.letGo(p, -EINVAL)
+    if (kind !== FileKind.Regular && kind !== FileKind.Computed) return -EINVAL
     this.mayWait(p)
-    return this.letGo(p, this.files.waited(this.files.truncate(this.kernel.fileWord(file, F.Object), size)))
+    return this.files.waited(this.files.truncate(this.kernel.fileWord(file, F.Object), size))
   }
   setTimes(p: Task, fd: number, atime: bigint | undefined, mtime: bigint | undefined): number {
     const file = this.fileOf(p, fd)
-    if (file < 0 || !isStored(this.kernel.fileWord(file, F.Kind))) return this.letGo(p, -EBADF)
+    if (file < 0 || !isStored(this.kernel.fileWord(file, F.Kind))) return -EBADF
     this.actFor(p.home)
-    return this.letGo(p, this.files.utimes(this.kernel.fileWord(file, F.Object), atime, mtime))
+    return this.files.utimes(this.kernel.fileWord(file, F.Object), atime, mtime)
   }
   /** Directory entries after `cookie`, until `sink` is full. */
   list(p: Task, fd: number, cookie: number, sink: DirSink): number {
     const file = this.fileOf(p, fd)
     if (file < 0) return -EBADF
-    if ((this.kernel.fileWord(file, F.Kind) as FileKind) !== FileKind.Directory) return this.letGo(p, -ENOTDIR)
+    if ((this.kernel.fileWord(file, F.Kind) as FileKind) !== FileKind.Directory) return -ENOTDIR
     this.mayWait(p)
-    return this.letGo(p, this.files.waited(this.files.readdir(this.kernel.fileWord(file, F.Object), cookie, (name, ino, type, next) => sink(name, ino, shownType(type), next))))
+    return this.files.waited(this.files.readdir(this.kernel.fileWord(file, F.Object), cookie, (name, ino, type, next) => sink(name, ino, shownType(type), next)))
   }
   readdir(p: Task, fd: number, cookie: number, out: DirEntry): number {
     let count = 0
@@ -565,7 +606,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
   }
   ioctl(p: Task, fd: number, request: number, arg: number, view: DataView): number {
     const file = this.fileOf(p, fd)
-    return file < 0 ? -EBADF : this.letGo(p, this.control(p, file, request, arg, view))
+    return file < 0 ? -EBADF : this.control(p, file, request, arg, view)
   }
   private control(p: Task, file: number, request: number, arg: number, view: DataView): number {
     const { kernel } = this
@@ -634,7 +675,9 @@ export class CombinedCalls implements Calls<Task>, Beside {
     return result
   }
   fsync(p: Task, fd: number): number {
-    const file = this.kernel.file(p.home, fd)
+    // The disk was asked already, and a handler may have closed the file since.
+    if (p.ticket !== 0) return this.sync(p)
+    const file = this.fileOf(p, fd)
     if (file < 0) return -EBADF
     return isStored(this.kernel.fileWord(file, F.Kind)) ? this.sync(p) : -EINVAL
   }
@@ -817,6 +860,8 @@ export class CombinedCalls implements Calls<Task>, Beside {
     // First, because `path` may be `/dev/fd/9`, and the room for descriptors may be just enough.
     this.close(p, fd)
     const opened = this.open(p, AT_CWD, path, true, (oflags >> LibcOpen.OFLAGS_SHIFT) & 0xf, access, oflags & FdFlag.APPEND, mode)
+    // The child does not wait for the other end of a FIFO, and nobody else may do it for this one.
+    this.halfOpen = 0
     if (opened < 0 || opened === fd) return opened
     const moved = this.dup(p, opened, fd, true, false)
     this.close(p, opened)

@@ -376,7 +376,7 @@ export function makeImports<P>(
     return 0
   }
 
-  seat.asides.push(() => calls.putMaskAside?.(seat.proc) ?? nothing)
+  seat.notes.push({ putAside: () => calls.putMaskAside?.(seat.proc) ?? nothing, forget: nothing })
   /** `poll` with another signal mask while it waits. Its errors are negative. */
   function maskedPoll(inPtr: number, outPtr: number, count: number, eventsPtr: number, mask: number): number {
     if (!mask) return negative(poll(inPtr, outPtr, count, eventsPtr))
@@ -452,11 +452,7 @@ export function makeImports<P>(
     return 0
   }
 
-  const positiveIntr = (): number => {
-    calls.interrupted?.(seat.proc)
-    return EINTR
-  }
-  const movedIntr = (_fd: number, _iovs: number, _count: number, out: number): number => endMove(out, seat.progress > 0 ? 0 : positiveIntr())
+  const movedIntr = (_fd: number, _iovs: number, _count: number, out: number): number => endMove(out, seat.progress > 0 ? 0 : EINTR)
   const negativeIntr = (): number => -EINTR
   const waits = (arity: number, call: SystemCall, restart: Restart, interrupted: SystemCall = negativeIntr): BlockingImport => ({ arity, call, restart, interrupted })
   const pid = (): number => calls.pid(seat.proc)

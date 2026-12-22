@@ -149,11 +149,6 @@ function readLimit(view: DataView, at: number, length: number): number {
 }
 
 export function addSocketCalls(calls: CombinedCalls, sockets: Sockets): void {
-  const others = calls.onInterrupted
-  calls.onInterrupted = (p) => {
-    ends.delete(p)
-    others?.(p)
-  }
   calls.added[Kind.SOCKET] = {
     type: SOCKET_NODE,
     isWhole: true,
@@ -229,7 +224,9 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
   }
   function nameTo(fd: number, at: number, lengthAt: number, ofPeer: boolean): number {
     const file = fileOf(fd)
-    if (file < 0) return -file
+    return file < 0 ? -file : nameOf(file, at, lengthAt, ofPeer)
+  }
+  function nameOf(file: number, at: number, lengthAt: number, ofPeer: boolean): number {
     const socket = sockets.socketOf(file)
     const domain: Domain = sockets.get(socket, K.Domain)
     const state: SocketState = sockets.get(socket, K.State)
@@ -285,14 +282,17 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
   // Bytes. What a call needs beyond four arguments is kept here.
 
   const more = { address: 0, length: 0, out: 0, outFlags: 0, fds: 0, count: 0, outCount: 0 }
-  seat.asides.push(() => {
-    const kept = { ...more }
-    const end = ends.get(seat.proc)
-    ends.delete(seat.proc)
-    return () => {
-      Object.assign(more, kept)
-      if (end !== undefined) ends.set(seat.proc, HANDLED)
-    }
+  seat.notes.push({
+    putAside() {
+      const kept = { ...more }
+      const end = ends.get(seat.proc)
+      ends.delete(seat.proc)
+      return () => {
+        Object.assign(more, kept)
+        if (end !== undefined) ends.set(seat.proc, HANDLED)
+      }
+    },
+    forget: () => void ends.delete(seat.proc),
   })
   const store = (at: number, value: number): void => {
     if (at) guest.view.setUint32(at, value, true)
@@ -386,10 +386,7 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     get restart() {
       return ends.has(seat.proc) ? Restart.NOHAND : Restart.SYS
     },
-    interrupted() {
-      ends.delete(seat.proc)
-      return seat.progress > 0 ? end() : EINTR
-    },
+    interrupted: () => (seat.progress > 0 ? end() : EINTR),
     ...(signature && keep && { wide: { signature, keep } }),
   })
   const sends = (signature: string, kept: (...args: never[]) => void): BlockingImport => waiting(4, send, endSend, signature, kept)
@@ -454,7 +451,9 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     const socket = sockets.accept(seat.proc.slot, file, waits(file, 0, K.ReceiveLimit), (flags & TypeFlag.NONBLOCK) !== 0, (flags & TypeFlag.CLOEXEC) !== 0)
     if (socket < 0) return code(socket)
     store(more.out, socket)
-    return nameTo(socket, at, lengthAt, true)
+    const accepted = calls.madeFile(seat.proc, socket)
+    // Another thread has closed it at once.
+    return accepted < 0 ? 0 : nameOf(accepted, at, lengthAt, true)
   }
   const keepOut = (_fd: number, _at: number, _length: number, _flags: number, out: number): void => keep(0, 0, out)
 

@@ -1,7 +1,8 @@
 /** The system calls of FIFOs: `path_mkfifo` in docs/host-abi.md, and the second half of an `open` that waits. */
+import { BLOCK } from "../abi/calls.ts"
 import { resultOf } from "../abi/imports.ts"
 import { Restart, type Seat } from "../abi/placement.ts"
-import { byteString, EFAULT, EINTR, ENOENT, EPIPE, FT_UNKNOWN, type Guest } from "../abi/wire.ts"
+import { byteString, EBADF, EFAULT, EINTR, ENOENT, EPIPE, FT_UNKNOWN, type Guest } from "../abi/wire.ts"
 import type { CombinedCalls } from "../combined/calls.ts"
 import { P } from "../combined/kernel/layout.ts"
 import { type AddedImport, FINISH_OPEN } from "../combined/modules.ts"
@@ -45,12 +46,14 @@ export function fifoImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls
       arity: 0,
       restart: Restart.SYS,
       call() {
-        const result = fifos.meet(seat.proc.slot, calls.fileOf(seat.proc, seat.progress - 1))
-        if (result === 0) seat.progress = 0
+        const file = calls.fileOf(seat.proc, seat.progress - 1)
+        // Another thread has closed it while a handler ran.
+        const result = file < 0 ? EBADF : fifos.meet(seat.proc.slot, file)
+        if (result !== BLOCK) seat.progress = 0
         return result
       },
       interrupted() {
-        kernel.close(seat.proc.home, seat.progress - 1)
+        if (calls.fileOf(seat.proc, seat.progress - 1) >= 0) kernel.close(seat.proc.home, seat.progress - 1)
         seat.progress = 0
         return EINTR
       },

@@ -5,7 +5,9 @@
 #include <poll.h>
 #include <pthread.h>
 #include <pty.h>
+#include <sched.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,8 +17,11 @@
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/timerfd.h>
+#include <sys/un.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 #include <wasi/api.h>
@@ -425,6 +430,48 @@ static int fork_exec(void) {
   return 0;
 }
 
+// Signals find the threads of a program, also of one that another program's second thread has started.
+static atomic_int in_first, in_second;
+static pthread_t first_thread;
+static void notes_thread(int signal) { atomic_fetch_add(pthread_equal(pthread_self(), first_thread) ? &in_first : &in_second, 1); }
+static void *rests(void *argument) {
+  atomic_fetch_add(&ready, 1);
+  while (!atomic_load(&stop)) rest(1);
+  for (;;) pause();
+}
+static int numbers(void) {
+  void *result;
+  first_thread = pthread_self();
+  atomic_store(&ready, 0);
+  sigaction(SIGUSR1, &(struct sigaction){.sa_handler = notes_thread}, NULL);
+  pthread_t second = begin(rests, NULL);
+  await(1);
+  int errors = pthread_kill(first_thread, SIGUSR1) + pthread_kill(second, SIGUSR1);
+  while (atomic_load(&in_first) + atomic_load(&in_second) < 2 && !errors) rest(1);
+  printf("errors %d, first %d, second %d, ", errors, atomic_load(&in_first), atomic_load(&in_second));
+  atomic_store(&stop, 1);
+  pthread_cancel(second);
+  pthread_join(second, &result);
+  puts(result == PTHREAD_CANCELED ? "cancelled" : "not cancelled");
+  fflush(stdout);
+  return 0;
+}
+static void *starts_numbers(void *argument) {
+  for (int is_other = 0; is_other < 2; is_other++) {
+    pid_t child = fork();
+    if (child == 0) {
+      if (is_other) execlp("threads", "threads", "numbers", NULL);
+      _exit(numbers());
+    }
+    waitpid(child, NULL, 0);
+  }
+  return NULL;
+}
+static int numbers_of_child(void) {
+  pthread_join(begin(starts_numbers, NULL), NULL);
+  return 0;
+}
+
 static void *spins(void *argument) {
   double from = cpu_time(__WASI_CLOCKID_THREAD_CPUTIME_ID);
   while (cpu_time(__WASI_CLOCKID_THREAD_CPUTIME_ID) - from < SPIN_MS) {}
@@ -675,6 +722,415 @@ static int others(void) {
   return 0;
 }
 
+// Calls that wait, while another thread closes their descriptor. As on Linux they go on with what they began with.
+#define LONG_WRITE 200001
+#define OTHERS_BYTES "of another file\n"
+struct way {
+  const char *name;
+  // Answers the descriptor that is used, and in `other` the one that ends the wait.
+  int (*make)(int *other);
+  long (*call)(int fd);
+  void (*end)(int other);
+};
+static int make_pipe(int *other) {
+  int ends[2];
+  pipe(ends);
+  *other = ends[1];
+  return ends[0];
+}
+static int make_event(int *other) {
+  int fd = eventfd(0, 0);
+  *other = dup(fd);
+  return fd;
+}
+static int make_timer(int *other) {
+  int fd = timerfd_create(CLOCK_MONOTONIC, 0);
+  *other = dup(fd);
+  return fd;
+}
+static int make_sockets(int *other) {
+  int ends[2];
+  socketpair(AF_UNIX, SOCK_STREAM, 0, ends);
+  *other = ends[1];
+  return ends[0];
+}
+static struct sockaddr_un server = {.sun_family = AF_UNIX, .sun_path = "/tmp/waits-server"};
+static int make_server(int *other) {
+  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  unlink(server.sun_path);
+  bind(fd, (struct sockaddr *)&server, sizeof server);
+  listen(fd, 1);
+  *other = socket(AF_UNIX, SOCK_STREAM, 0);
+  return fd;
+}
+static int make_lock(int *other) {
+  *other = open("/tmp/waits-lock", O_CREAT | O_RDWR, 0600);
+  flock(*other, LOCK_EX);
+  return open("/tmp/waits-lock", O_RDWR);
+}
+static int make_group(int *other) {
+  int fd = epoll_create1(0);
+  *other = eventfd(0, 0);
+  epoll_ctl(fd, EPOLL_CTL_ADD, *other, &(struct epoll_event){.events = EPOLLIN});
+  return fd;
+}
+static int make_terminal(int *other) {
+  int slave;
+  openpty(other, &slave, NULL, NULL, NULL);
+  return slave;
+}
+static long call_read(int fd) {
+  char bytes[64];
+  return read(fd, bytes, sizeof bytes);
+}
+static long call_receive(int fd) {
+  char byte;
+  return recv(fd, &byte, 1, 0);
+}
+static long call_accept(int fd) {
+  int accepted = accept(fd, NULL, NULL);
+  if (accepted >= 0) close(accepted);
+  return accepted < 0 ? -1 : 0;
+}
+static long call_lock(int fd) { return flock(fd, LOCK_EX); }
+static long call_wait(int fd) {
+  struct epoll_event news;
+  return epoll_wait(fd, &news, 1, -1);
+}
+static void end_byte(int other) { write(other, "b", 1); }
+static void end_close(int other) { close(other); }
+static void end_count(int other) { write(other, &(uint64_t){1}, sizeof(uint64_t)); }
+static void end_timer(int other) { timerfd_settime(other, 0, &(struct itimerspec){.it_value = {0, 1000000}}, NULL); }
+static void end_connect(int other) { connect(other, (struct sockaddr *)&server, sizeof server); }
+static void end_unlock(int other) { flock(other, LOCK_UN); }
+static void end_line(int other) { write(other, "ab\n", 3); }
+static const struct way ways[] = {
+  {"pipe", make_pipe, call_read, end_byte}, {"end of a pipe", make_pipe, call_read, end_close}, {"event", make_event, call_read, end_count},
+  {"timer", make_timer, call_read, end_timer}, {"socket", make_sockets, call_receive, end_byte}, {"server", make_server, call_accept, end_connect},
+  {"lock", make_lock, call_lock, end_unlock}, {"epoll", make_group, call_wait, end_count}, {"terminal", make_terminal, call_read, end_line},
+};
+struct waiter {
+  const struct way *way;
+  int fd, error;
+  long result;
+};
+static void *waits_on(void *argument) {
+  struct waiter *waiter = argument;
+  atomic_fetch_add(&ready, 1);
+  waiter->result = waiter->way->call(waiter->fd);
+  waiter->error = errno;
+  return NULL;
+}
+static int another_file(void) {
+  int fd = open("/tmp/waits-other", O_CREAT | O_TRUNC | O_RDWR, 0600);
+  write(fd, OTHERS_BYTES, sizeof OTHERS_BYTES - 1);
+  lseek(fd, 0, SEEK_SET);
+  return fd;
+}
+// `rest_ms` is for the thread to begin its wait. If that was too short, the next try takes longer.
+static struct waiter wait_once(const struct way *way, int is_reused, int rest_ms) {
+  int other, file = another_file();
+  struct waiter waiter = {way, way->make(&other)};
+  atomic_store(&ready, 0);
+  pthread_t thread = begin(waits_on, &waiter);
+  await(1);
+  rest(rest_ms);
+  if (is_reused) dup2(file, waiter.fd);
+  else close(waiter.fd);
+  way->end(other);
+  pthread_join(thread, NULL);
+  close(file);
+  if (is_reused) close(waiter.fd);
+  if (way->end != end_close) close(other);
+  return waiter;
+}
+static int waits_closed(void) {
+  for (int is_reused = 0; is_reused < 2; is_reused++) {
+    for (size_t i = 0; i < sizeof ways / sizeof *ways; i++) {
+      struct waiter as_it_should = {&ways[i]}, waiter = {&ways[i]};
+      int other, fd = ways[i].make(&other);
+      ways[i].end(other);
+      as_it_should.result = ways[i].call(fd);
+      close(fd);
+      if (ways[i].end != end_close) close(other);
+      for (int ms = 20; ms <= 2000; ms *= 10) {
+        waiter = wait_once(&ways[i], is_reused, ms);
+        if (waiter.result == as_it_should.result) break;
+      }
+      if (waiter.result == as_it_should.result) printf("%s %ld, ", ways[i].name, waiter.result);
+      else printf("%s %ld instead of %ld (%s), ", ways[i].name, waiter.result, as_it_should.result, waiter.result < 0 ? strerror(waiter.error) : "of another file");
+    }
+    puts(is_reused ? "number given out again" : "closed");
+  }
+  return 0;
+}
+static char long_text[LONG_WRITE];
+static void *writes_long(void *argument) {
+  atomic_fetch_add(&ready, 1);
+  return (void *)write((int)(long)argument, long_text, sizeof long_text);
+}
+// The first part of a long write is in the pipe when its descriptor comes to mean a file.
+static int writes_closed(void) {
+  long written = 0, got = 0, in_file = 0;
+  for (int ms = 20; ms <= 2000 && got != LONG_WRITE; ms *= 10) {
+    int ends[2], file = open("/tmp/waits-other", O_CREAT | O_TRUNC | O_RDWR, 0600);
+    static char bytes[4096];
+    pipe(ends);
+    atomic_store(&ready, 0);
+    pthread_t thread = begin(writes_long, (void *)(long)ends[1]);
+    await(1);
+    rest(ms);
+    dup2(file, ends[1]);
+    got = 0;
+    for (long n; (n = read(ends[0], bytes, sizeof bytes)) > 0;) got += n;
+    pthread_join(thread, (void **)&written);
+    in_file = lseek(file, 0, SEEK_END);
+    close(ends[0]);
+    close(ends[1]);
+    close(file);
+  }
+  printf("wrote %ld, %ld came, %ld in the other file\n", written, got, in_file);
+  return 0;
+}
+static void looks(int signal) {
+  int fd = open("/tmp/waits-other", O_RDONLY);
+  close(fd);
+  atomic_fetch_add(&handled, 1);
+}
+// Once a handler has run, the call is made again, and then the descriptor means what it means by now.
+static int waits_handled(void) {
+  for (int restarts = 1; restarts >= 0; restarts--) {
+    struct waiter waiter = {&ways[0]};
+    int other, file = another_file();
+    waiter.fd = make_pipe(&other);
+    sigaction(SIGUSR1, &(struct sigaction){.sa_handler = looks, .sa_flags = restarts ? SA_RESTART : 0}, NULL);
+    atomic_store(&ready, 0);
+    pthread_t thread = begin(waits_on, &waiter);
+    await(1);
+    rest(100);
+    dup2(file, waiter.fd);
+    pthread_kill(thread, SIGUSR1);
+    pthread_join(thread, NULL);
+    printf("%s, ", waiter.result < 0 ? strerror(waiter.error) : waiter.result == sizeof OTHERS_BYTES - 1 ? "the other file" : "the first one");
+    close(file);
+    close(waiter.fd);
+    close(other);
+  }
+  printf("handled %d\n", atomic_load(&handled));
+  return 0;
+}
+
+// Calls of several megabytes give way in the middle. If the descriptor means another file from then on, the rest still belongs to the first.
+#define LEAST_MUCH (2 << 20)
+#define MOST_MUCH (8 << 20)
+// Where one Worker runs all threads, a turn takes several milliseconds and such a write less than one. It is cut when it begins at
+// the end of a turn, so each round works a little longer before it.
+#define WORK_STEP_MS 0.125
+#define ROUNDS 60
+struct mover {
+  const char *name;
+  ssize_t (*move)(int fd, size_t size);
+  int fd;
+  size_t size;
+  double work_ms;
+  ssize_t result;
+};
+static char *much;
+static atomic_int is_over;
+static ssize_t much_written(int fd, size_t size) { return write(fd, much, size); }
+static ssize_t much_placed(int fd, size_t size) { return pwrite(fd, much, size, 0); }
+static void *moves_much(void *argument) {
+  struct mover *mover = argument;
+  for (double until = now(CLOCK_MONOTONIC) + mover->work_ms; now(CLOCK_MONOTONIC) < until;) continue;
+  mover->result = mover->move(mover->fd, mover->size);
+  atomic_store(&is_over, 1);
+  return NULL;
+}
+static size_t size_of(int fd) {
+  struct stat about = {0};
+  fstat(fd, &about);
+  return about.st_size;
+}
+static int is_all(int fd, size_t size, char byte) {
+  static char bytes[4096];
+  for (size_t at = 0; at < size; ) {
+    ssize_t n = pread(fd, bytes, sizeof bytes, at);
+    if (n <= 0) return 0;
+    for (ssize_t i = 0; i < n; i++) if (bytes[i] != byte) return 0;
+    at += n;
+  }
+  return 1;
+}
+// Answers whether the descriptor was given away in the middle of the call. `wrong` counts what the call did to the wrong file.
+static int move_once(struct mover *mover, int *wrong) {
+  int other = another_file(), own = open("/tmp/moves-much", O_CREAT | O_TRUNC | O_RDWR, 0600);
+  char bytes[64];
+  memset(much, 'a', mover->size);
+  mover->fd = dup(own);
+  atomic_store(&is_over, 0);
+  pthread_t thread = begin(moves_much, mover);
+  while (size_of(own) == 0 && !atomic_load(&is_over)) sched_yield();
+  dup2(other, mover->fd);
+  int is_cut = size_of(own) < mover->size;
+  pthread_join(thread, NULL);
+  memset(bytes, 0, sizeof bytes);
+  *wrong += mover->result != (ssize_t)mover->size || size_of(own) != mover->size;
+  *wrong += pread(other, bytes, sizeof bytes, 0) != sizeof OTHERS_BYTES - 1 || strcmp(bytes, OTHERS_BYTES);
+  *wrong += !is_all(own, mover->size, 'a');
+  close(mover->fd);
+  close(own);
+  close(other);
+  return is_cut;
+}
+static int moves_cut(void) {
+  struct mover movers[] = {{"write", much_written}, {"pwrite", much_placed}};
+  much = malloc(MOST_MUCH);
+  for (size_t i = 0; i < sizeof movers / sizeof *movers; i++) {
+    int is_cut = 0, wrong = 0;
+    movers[i].size = LEAST_MUCH;
+    for (int round = 0; round < ROUNDS && !is_cut; round++) {
+      movers[i].work_ms = round * WORK_STEP_MS;
+      is_cut = move_once(&movers[i], &wrong);
+      if (movers[i].size < MOST_MUCH) movers[i].size *= 2;
+    }
+    printf("%s %s, %d wrong\n", movers[i].name, is_cut ? "cut" : "never cut", wrong);
+  }
+  unlink("/tmp/moves-much");
+  return 0;
+}
+
+// Whatever a call notes for itself while it waits ends with that call. In these a handler gives the descriptor away, or makes calls
+// of the same kind, and what follows must not find the notes of the first call.
+static void (*meanwhile)(void);
+static int waited_on, given, locked;
+static void runs_meanwhile(int signal) {
+  if (meanwhile) meanwhile();
+  meanwhile = NULL;
+}
+static void handle_soon(void (*run)(void)) {
+  meanwhile = run;
+  sigaction(SIGALRM, &(struct sigaction){.sa_handler = runs_meanwhile, .sa_flags = SA_RESTART}, NULL);
+  setitimer(ITIMER_REAL, &(struct itimerval){.it_value = {0, 50000}}, NULL);
+}
+static void gives_away(void) { dup2(given, waited_on); }
+// `waited_on` comes to mean the end of a pipe that has a byte.
+static void read_while_given_away(void) {
+  int ends[2];
+  char byte;
+  pipe(ends);
+  write(ends[1], "x", 1);
+  given = ends[0];
+  handle_soon(gives_away);
+  read(waited_on, &byte, 1);
+  while (meanwhile) rest(1);
+  close(waited_on);
+  close(ends[0]);
+  close(ends[1]);
+}
+static struct flock range_of(int start, int length) { return (struct flock){.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = start, .l_len = length}; }
+static void locks_elsewhere(void) {
+  struct flock range = range_of(100, 1);
+  fcntl(locked, F_SETLK, &range);
+  write(given, "h", 1);
+}
+static void note_of_lock(void) {
+  int has_it[2], may_go[2];
+  char byte;
+  pipe(has_it);
+  pipe(may_go);
+  locked = open("/tmp/notes", O_CREAT | O_RDWR, 0600);
+  given = may_go[1];
+  struct flock range = range_of(0, 10);
+  if (!fork()) {
+    fcntl(locked, F_SETLK, &range);
+    write(has_it[1], "l", 1);
+    read(may_go[0], &byte, 1);
+    rest(20);
+    _exit(0);
+  }
+  read(has_it[0], &byte, 1);
+  handle_soon(locks_elsewhere);
+  fcntl(locked, F_SETLKW, &range);
+  wait(NULL);
+  fflush(stdout);
+  if (!fork()) {
+    fcntl(locked, F_GETLK, &range);
+    if (range.l_type == F_UNLCK) printf("no lock\n");
+    else printf("lock of %d from %d\n", (int)range.l_len, (int)range.l_start);
+    exit(0);
+  }
+  wait(NULL);
+  close(locked);
+  unlink("/tmp/notes");
+}
+static int slave_with(int tenths, int *master) {
+  int slave;
+  struct termios rules;
+  openpty(master, &slave, NULL, NULL, NULL);
+  tcgetattr(slave, &rules);
+  cfmakeraw(&rules);
+  rules.c_cc[VMIN] = 0;
+  rules.c_cc[VTIME] = tenths;
+  tcsetattr(slave, TCSANOW, &rules);
+  return slave;
+}
+static void note_of_terminal(void) {
+  int first, second;
+  char bytes[8];
+  waited_on = slave_with(3, &first);
+  read_while_given_away();
+  rest(400);
+  int slave = slave_with(100, &second);
+  if (!fork()) {
+    rest(100);
+    write(second, "ab", 2);
+    _exit(0);
+  }
+  printf("terminal %zd\n", read(slave, bytes, sizeof bytes));
+  wait(NULL);
+  close(first);
+  close(second);
+  close(slave);
+}
+static void note_of_socket(void) {
+  int first[2], second[2];
+  char bytes[8];
+  struct timeval limit = {10};
+  socketpair(AF_UNIX, SOCK_STREAM, 0, first);
+  socketpair(AF_UNIX, SOCK_STREAM, 0, second);
+  setsockopt(first[0], SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
+  setsockopt(second[0], SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
+  waited_on = first[0];
+  read_while_given_away();
+  write(second[1], "abc", 3);
+  printf("socket %zd\n", read(second[0], bytes, sizeof bytes));
+  close(first[1]);
+  close(second[0]);
+  close(second[1]);
+}
+extern char **environ;
+static void note_of_fifo(void) {
+  posix_spawn_file_actions_t actions;
+  pid_t child;
+  int status;
+  mkfifo("/tmp/notes", 0600);
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_addopen(&actions, 9, "/tmp/notes", O_RDWR, 0);
+  int errors = posix_spawnp(&child, "cat", &actions, NULL, (char *[]){"cat", "/dev/null", NULL}, environ);
+  int file = open("/dev/null", O_RDONLY);
+  printf("spawn %d, open %s\n", errors, file < 0 ? strerror(errno) : "ok");
+  if (!errors) waitpid(child, &status, 0);
+  close(file);
+  unlink("/tmp/notes");
+}
+static int notes(void) {
+  note_of_lock();
+  note_of_terminal();
+  note_of_socket();
+  note_of_fifo();
+  return 0;
+}
+
 static int calls_each;
 // The microseconds of one call that reads 4 KiB, and of one that only asks for the position.
 static void *times_reads(void *argument) {
@@ -715,6 +1171,7 @@ static const struct {
   {"join", join}, {"mutex", mutex}, {"late", late}, {"leave", leave}, {"leave-first", leave_first}, {"replace", replace},
   {"first-leaves", first_leaves}, {"wait-for-kill", wait_for_kill}, {"process-signal", process_signal}, {"pending-signal", pending_signal},
   {"thread-signal", thread_signal}, {"signal-in-wait", signal_in_wait}, {"fork-exec", fork_exec}, {"fork-twice", fork_twice}, {"fork-together", fork_together}, {"masked-poll", masked_poll}, {"cpu", cpu}, {"limit", limit}, {"grow", grow}, {"stopped", stopped}, {"seeks", seeks}, {"closes", closes}, {"closes-socket", closes_socket}, {"others", others},
+  {"waits-closed", waits_closed}, {"writes-closed", writes_closed}, {"waits-handled", waits_handled}, {"moves-cut", moves_cut}, {"notes", notes}, {"numbers", numbers}, {"numbers-of-child", numbers_of_child},
 };
 int main(int argc, char **argv) {
   const char *name = argc > 1 ? argv[1] : "";

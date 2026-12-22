@@ -17,7 +17,6 @@ import type { Seat } from "../../abi/placement.ts"
 import { byteString, type Guest } from "../../abi/wire.ts"
 import { isUnfinished } from "../../files/src/shared/shared-store.ts"
 import type { CombinedCalls } from "../calls.ts"
-import { NONE } from "../kernel/layout.ts"
 import type { Task } from "../task.ts"
 import { isElsewhere } from "./fast.ts"
 
@@ -60,14 +59,14 @@ export enum StatHas {
 /** The calls for the process on this seat, with this memory. A few functions for each program, and none for a call. */
 export function fiveCalls(calls: CombinedCalls, seat: Seat<Task>, guest: Guest): FiveCalls {
   const { fast } = calls
-  /** Another thread may close the directory where a path starts, so it is kept until the call is over. */
-  const kept = (dirfd: number): number => (dirfd < 0 || !seat.proc.threaded || calls.fileOf(seat.proc, dirfd) >= 0 ? dirfd : NONE)
+  /** Another thread may close the directory where a path starts, so the call holds it, see `Fast.base`. */
+  const held = (dirfd: number): number => (dirfd < 0 || !seat.proc.threaded ? 0 : calls.fileOf(seat.proc, dirfd) + 1)
   const over = (length: number, errno: number): number => {
     calls.followed(length)
-    return calls.letGo(seat.proc, errno)
+    return errno
   }
   const open = (dirfd: number, dirflags: number, path: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number =>
-    over(length >>> 0, fast.open(seat.proc.slot, guest.view, guest.bytes.length, kept(dirfd), dirflags, path >>> 0, length >>> 0, oflags, rights, fdflags, mode, out >>> 0))
+    over(length >>> 0, fast.open(seat.proc.slot, guest.view, guest.bytes.length, dirfd, held(dirfd), dirflags, path >>> 0, length >>> 0, oflags, rights, fdflags, mode, out >>> 0))
   // Apart from the quick ones, so that only a call that is made in the general way makes a function or a string.
   const openWaiting: typeof open = (dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) =>
     resultOf(calls.openWaiting(seat.proc, () => 0 - open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out)))
@@ -81,7 +80,7 @@ export function fiveCalls(calls: CombinedCalls, seat: Seat<Task>, guest: Guest):
     dup: (fd, target, flags) => fast.dup(seat.proc.home, fd, target, flags),
     close: (fd) => fast.close(seat.proc.home, fd),
     stat(dirfd, flags, path, length, out, size) {
-      const errno = over(length >>> 0, fast.stat(seat.proc.slot, guest.view, guest.bytes.length, kept(dirfd), flags, path >>> 0, length >>> 0, out >>> 0, size))
+      const errno = over(length >>> 0, fast.stat(seat.proc.slot, guest.view, guest.bytes.length, dirfd, held(dirfd), flags, path >>> 0, length >>> 0, out >>> 0, size))
       return isElsewhere(errno) ? statWaiting(dirfd, flags, path >>> 0, length >>> 0, out >>> 0) : errno
     },
     mask(how, set, old) {

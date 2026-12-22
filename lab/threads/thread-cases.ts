@@ -5,6 +5,8 @@ const own = (name: string, out: string, status = 0): Cases[number] => [`threads 
 
 /** The number of the process and the word "ready" come in either order. */
 const FIRST_TWO = "read pid; read other; [ $pid = ready ] && pid=$other;"
+/** What calls of all kinds answer whose descriptor is closed while they wait. */
+const WAITED = "pipe 1, end of a pipe 0, event 8, timer 8, socket 1, server 0, lock 0, epoll 1, terminal 3, "
 
 export const THREAD_CASES: Cases = [
   own("join", "sum 140, own variable of the first thread 0\n"),
@@ -33,5 +35,11 @@ export const THREAD_CASES: Cases = [
   own("closes", "0 files with foreign bytes\n"),
   own("closes-socket", "0 sockets with foreign bytes\n"),
   own("others", "flock 0, record 0, once more 0, terminal 0, rows 0, timer 1, event 5, epoll 1, socket s, end of the pipe 0\n"),
+  own("waits-closed", `${WAITED}closed\n${WAITED}number given out again\n`),
+  own("writes-closed", "wrote 200001, 200001 came, 0 in the other file\n"),
+  own("moves-cut", "write cut, 0 wrong\npwrite cut, 0 wrong\n"),
+  own("waits-handled", "the other file, Interrupted system call, handled 2\n"),
+  own("numbers-of-child", "errors 0, first 1, second 1, cancelled\n".repeat(2)),
+  own("notes", "lock of 10 from 0\nterminal 2\nsocket 3\nspawn 0, open ok\n"),
   own("limit", "32 threads, then Resource temporarily unavailable\n"),
 ]

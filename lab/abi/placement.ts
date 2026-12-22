@@ -29,11 +29,18 @@ export interface Seat<P> {
   request: ExecRequest | undefined
   /** What the plain half of a gated call answered, for the half that waits. */
   first: number
-  /** What else calls keep while they wait. Each puts its own aside before handlers run, and answers what brings it back. */
-  readonly asides: (() => () => void)[]
+  /** What else calls note for themselves while they wait. */
+  readonly notes: Note[]
+}
+/** Whatever a call has noted for itself ends with that call, or the next one would take it for its own. */
+export interface Note {
+  /** Before handlers run, because their calls make notes of their own. Answers what brings this one back. */
+  putAside(): () => void
+  /** A call that had to wait is over, whatever ended it. */
+  forget(): void
 }
 export const NO_DEADLINE = -1
-export const newSeat = <P>(proc: P): Seat<P> => ({ proc, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0, asides: [] })
+export const newSeat = <P>(proc: P): Seat<P> => ({ proc, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0, notes: [] })
 /** So many calls before a placement that does not count them has to count anew. */
 const ENDLESS = 0x7fffffff
 
@@ -42,6 +49,16 @@ export function clearSeat<P>(seat: Seat<P>): void {
   seat.progress = 0
   seat.deadline = NO_DEADLINE
   seat.request = undefined
+}
+/** The one end of all calls that had to wait. Of a program that has left, nothing is used again. */
+function endCall<P>(seat: Seat<P>): void {
+  clearSeat(seat)
+  for (const note of seat.notes) note.forget()
+}
+/** A call that seldom waits ends in its wait. */
+function endSeldom<P>(seat: Seat<P>, { interrupted }: SeldomWaits): number {
+  endCall(seat)
+  return interrupted()
 }
 
 export type SystemCall = (a: number, b: number, c: number, d: number, e: number) => number
@@ -159,7 +176,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
    */
   async function handlers(seat: Seat<P>): Promise<number> {
     const { progress, deadline, request } = seat
-    const restores = seat.asides.map((aside) => aside())
+    const restores = seat.notes.map((note) => note.putAside())
     let first = 0
     while (seat.dispatch && calls.deliverable(seat.proc)) {
       clearSeat(seat)
@@ -194,6 +211,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
       else result = spec.call(a, b, c, d, e)
     }
     if (result === GONE) throw LEAVE
+    endCall(seat)
     // One that is stopped runs its handlers when it goes on.
     if (calls.spent(seat.proc)) await rest(seat.proc)
     let ran = 0
@@ -214,10 +232,10 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
   async function again(seat: Seat<P>, waits: SeldomWaits): Promise<number> {
     const { proc } = seat
     if (calls.gone(proc)) throw LEAVE
-    if (isCut(calls, seat, waits)) return waits.interrupted()
+    if (isCut(calls, seat, waits)) return endSeldom(seat, waits)
     if (!calls.deliverable(proc)) await wait(proc)
     if (calls.gone(proc)) throw LEAVE
-    return calls.deliverable(proc) && !repeats(waits.restart, await handlers(seat)) ? waits.interrupted() : BLOCK
+    return calls.deliverable(proc) && !repeats(waits.restart, await handlers(seat)) ? endSeldom(seat, waits) : BLOCK
   }
   return { rest, finish, whole, again }
 }
@@ -292,7 +310,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
   }
   function handlers(seat: Seat<P>): number {
     const { progress, deadline, request } = seat
-    const restores = seat.asides.map((aside) => aside())
+    const restores = seat.notes.map((note) => note.putAside())
     let first = 0
     while (seat.dispatch && calls.deliverable(seat.proc)) {
       clearSeat(seat)
@@ -325,19 +343,20 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
       else result = spec.call(a, b, c, d, e)
     }
     if (result === GONE) throw LEAVE
+    endCall(seat)
     rest(seat.proc)
     const ran = handlers(seat)
     return spec.settled ? spec.settled(result, repeats(Restart.SYS, ran), a, b) : result
   }
   /** As with JSPI: `BLOCK` to make the call again, or its result. */
-  function again(seat: Seat<P>, { restart, interrupted }: SeldomWaits): number {
+  function again(seat: Seat<P>, waits: SeldomWaits): number {
     const { proc } = seat
     if (calls.gone(proc)) throw LEAVE
-    if (isCut(calls, seat, { restart, interrupted })) return interrupted()
+    if (isCut(calls, seat, waits)) return endSeldom(seat, waits)
     if (!calls.deliverable(proc)) park(proc)
     if (calls.gone(proc)) throw LEAVE
-    const isOver = calls.deliverable(proc) && !repeats(restart, handlers(seat))
-    return isOver ? interrupted() : BLOCK
+    const isOver = calls.deliverable(proc) && !repeats(waits.restart, handlers(seat))
+    return isOver ? endSeldom(seat, waits) : BLOCK
   }
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
   return {

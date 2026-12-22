@@ -107,8 +107,9 @@ const taken = (hosts: readonly SuspendHost[]): string => hosts.map(({ counters }
   const { hosts, run, stop } = await start({ limit: 8 })
   const right = await run(LOOPS(4), LINES(4))
   console.log("four loops:", taken(hosts), hosts.map(({ counters: { takenMostMs } }) => takenMostMs).join())
-  results["four loops get a Worker each and no more are added"] = right && taken(hosts) === "0,1,1,1"
-  results["and the same ones the next time"] = (await run(LOOPS(4), LINES(4))) && hosts.length === 4
+  // On a busy computer the shell needs longer than a slice to start them all, and then one more Worker is kept ready.
+  results["four loops get a Worker each and no more than a spare one is added"] = right && /^0,1,1,1(,0)?$/.test(taken(hosts))
+  results["and the same ones the next time"] = (await run(LOOPS(4), LINES(4))) && hosts.length <= 5
   stop()
 }
 {

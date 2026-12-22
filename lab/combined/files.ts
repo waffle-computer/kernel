@@ -86,7 +86,7 @@ export class Files extends SharedStore implements Handles {
     if (this.isLost) return -Errno.IO
     const at = this.loadRow(this.mustWait())
     const state = at + LoadField.STATE
-    if (Atomics.load(w, state) === LoadState.ASKED) return this.answered(at)
+    if (Atomics.load(w, state) === LoadState.ASKED && this.isAsked(state)) return BLOCK
     if (Atomics.load(w, state) === LoadState.DONE) {
       Atomics.store(w, state, LoadState.NONE)
       // A call that was cut short may have left the answer to a question of its own.
@@ -102,7 +102,9 @@ export class Files extends SharedStore implements Handles {
     // Either `loseDisk` sees the question, or this sees that nobody will answer it.
     if (this.isLost) return -Errno.IO
     this.wakeDisk()
-    return this.answered(at)
+    if (this.isAsked(state)) return BLOCK
+    Atomics.store(w, state, LoadState.NONE)
+    return w[at + LoadField.ERRNO]!
   }
   /** No Worker sleeps for the disk, and the page does not look for its answer in a loop. Somebody has to be there who waits. */
   private mustWait(): number {
@@ -121,15 +123,11 @@ export class Files extends SharedStore implements Handles {
     this.askings.any[this.who] = 1
     return this.askings
   }
-  /** `BLOCK` while the disk Worker has not answered the process that waits. */
-  private answered(at: number): number {
-    const { w } = this
+  /** Notes who waits, and says whether the disk Worker has not answered yet. It may have before it could see who waits, and then it wakes nobody. */
+  private isAsked(state: number): boolean {
     this.askings.any[this.who] = 1
     this.noteWait()
-    // It may have answered before it could see who waits, and then it wakes nobody.
-    if (Atomics.load(w, at + LoadField.STATE) === LoadState.ASKED) return BLOCK
-    Atomics.store(w, at + LoadField.STATE, LoadState.NONE)
-    return w[at + LoadField.ERRNO]!
+    return Atomics.load(this.w, state) === LoadState.ASKED
   }
   private wakeDisk(): void {
     Atomics.add(this.w, Head.DISK_WAKE, 1)
@@ -158,6 +156,11 @@ export class Files extends SharedStore implements Handles {
   greet(slot: number): void {
     this.askings.forget(slot)
     this.dropAnswer(slot)
+    this.questions.withdraw(slot)
+  }
+  /** A call of this process that had to wait is over, whatever ended it. */
+  callOver(slot: number): void {
+    if (this.askings.any[slot] === 1) this.settleAsking(slot)
     this.questions.withdraw(slot)
   }
   /** Programs seldom expect fewer bytes of a file than there are. So a read waits for all, unless they push each other out of memory. */
