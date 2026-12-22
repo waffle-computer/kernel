@@ -14,8 +14,8 @@ export interface FullOrder {
   made?: number
   removed?: number
 }
-const FILE_PAGES = 64
-const MOST_FILES = 2000
+const FILE_PAGES = 256
+const MOST_FILES = 1000
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
 const valueOf = (i: number): number => (i % 250) + 1
 
@@ -53,9 +53,11 @@ addEventListener("message", (event: MessageEvent<FullOrder>) => {
     return { made: files, errno, syncs, mkdir: store.mkdir(ROOT_INO, "/no", 0o755), wrong: wrong(0, files) }
   }
   const after = (): object => {
+    // Room that others made is found when the disk is asked again, and a sync does that.
+    const first = store.sync()
     let unlinks = 0
     for (let i = 0; i < removed; i++) unlinks = Math.min(unlinks, store.unlink(ROOT_INO, `/f${i}`))
-    return { unlinks, put: put("/after", 7), sync: store.sync(), wrong: wrong(removed, made) }
+    return { first, unlinks, put: put("/after", 7), sync: store.sync(), wrong: wrong(removed, made) }
   }
   const tasks = { [FullTask.FILL]: fill, [FullTask.AFTER]: after, [FullTask.VERIFY]: () => ({ wrong: wrong(removed, made) }) }
   try {

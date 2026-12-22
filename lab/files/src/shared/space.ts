@@ -31,7 +31,9 @@ export class NotWritten extends Error {
     super(`the disk took no more: ${String(cause)}`)
   }
 }
-const isFull = (error: unknown): boolean => (error as { name?: string } | undefined)?.name === "QuotaExceededError"
+/** The quota is used up, or the disk is full. For the second, Firefox throws an error of its own kind. */
+const FULL_NAMES = ["QuotaExceededError", "NS_ERROR_FILE_NO_DEVICE_SPACE"]
+const isFull = (error: unknown): boolean => FULL_NAMES.includes(String((error as { name?: string } | undefined)?.name))
 
 export interface Run { readonly block: number; readonly count: number }
 

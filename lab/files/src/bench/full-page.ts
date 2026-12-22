@@ -57,10 +57,11 @@ async function open(refusals: Set<string>): Promise<Session> {
   const second = await open(refusals)
   const again = await second.run<{ wrong: number[] }>({ task: FullTask.VERIFY, made, removed })
   second.stop()
-  const said = isDiskFull ? -Errno.NOSPC : 0
+  // Chromium and Firefox refuse to let the file grow, so all that was accepted is saved. WebKit finds out when it writes.
+  const wroteTooLate = isDiskFull && filled.syncs[0] !== 0
   const checks = {
     refusedAWrite: made > 0 && filled.errno === -Errno.NOSPC && filled.mkdir === -Errno.NOSPC,
-    syncSaidTheTruth: filled.syncs.every((errno) => errno === said),
+    syncSaidTheTruth: filled.syncs.every((errno) => errno === (wroteTooLate ? -Errno.NOSPC : 0)),
     lostNothing: [filled, after, again].every(({ wrong }) => wrong.length === 0),
     wentOn: after.unlinks === 0 && after.put === 0 && after.sync === 0,
   }

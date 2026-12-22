@@ -44,8 +44,9 @@ export async function launch(engine: Engine, profile: string, env: Record<string
   const { type, path } = ENGINES[engine]
   // On the Mac the cached engines are the ones this Playwright asks for.
   const at = process.platform === "linux" ? { executablePath: path } : {}
-  const prefs = quotaMiB && engine === "firefox" ? { firefoxUserPrefs: { "dom.quotaManager.temporaryStorage.fixedLimit": quotaMiB * FIREFOX_SHARE * 1024 } } : {}
-  return type.launchPersistentContext(profile, { headless: true, ...at, ...prefs, env: { ...process.env, ...env } as Record<string, string>, timeout: 60_000 })
+  // Playwright sets preferences after the start, and by then Firefox has chosen its limit.
+  if (quotaMiB && engine === "firefox") await Bun.write(join(profile, "user.js"), `user_pref("dom.quotaManager.temporaryStorage.fixedLimit", ${quotaMiB * FIREFOX_SHARE * 1024});\n`)
+  return type.launchPersistentContext(profile, { headless: true, ...at, env: { ...process.env, ...env } as Record<string, string>, timeout: 60_000 })
 }
 export async function limitChromium(context: BrowserContext, tab: Page, origin: string, quotaMiB: number): Promise<void> {
   const session = await context.newCDPSession(tab)
