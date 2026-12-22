@@ -11,6 +11,7 @@ import { openSite, type System } from "./site.ts"
 import { ALL, type Work } from "./works.ts"
 
 const WAYS: Readonly<Record<string, BootOptions>> = {
+  memory: { storage: Storage.MEMORY },
   opfs: { storage: Storage.OPFS },
   "busy-opfs": { storage: Storage.OPFS, workers: 4, spread: "busy" },
 }
