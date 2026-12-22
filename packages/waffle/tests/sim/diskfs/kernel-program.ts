@@ -4,19 +4,22 @@ import { VfsEngine } from "../../../vfs/engine.js"
 import { DEFAULT_GUEST_GID, DEFAULT_GUEST_UID } from "../../../vfs/types.js"
 import { VfsKernelWorkerHost } from "../../../vfs/worker/kernel-worker.js"
 import type { KernelWorkerRequest } from "../../../vfs/worker/protocol.js"
-import type { Acknowledgement, DiskHistory } from "./oracle/history.js"
+import type { DiskHistory } from "./oracle/history.js"
 import type { Violation } from "./oracle/properties.js"
 import { checkQuietVolume } from "./oracle/quiet-volume.js"
+import { PageLedger, type PageCheck } from "./page-ledger.js"
+import type { AskPage } from "./page-requests.js"
 import { recordDriver } from "./recorded-driver.js"
 import { attachDisk, type AttachedDisk, type DiskSetup } from "./simulated-disk.js"
 
-export { crashDisk } from "./simulated-disk.js"
+export { checkDisk, crashDisk } from "./simulated-disk.js"
 
 /** The host formats a new disk for the guest user. */
 const OWNER = { uid: DEFAULT_GUEST_UID, gid: DEFAULT_GUEST_GID }
 
 let attached: AttachedDisk
 let history: DiskHistory
+let ledger: PageLedger
 let driver: DiskfsDriver | undefined
 /** The last change the host made before the page could ask for any. */
 let startedAt = 0n
@@ -33,9 +36,10 @@ class ObservedEngine extends VfsEngine {
 }
 
 /** Serve the page at the other end of `port`, as the kernel Worker does. */
-export async function serve(port: MessagePort, setup: DiskSetup): Promise<void> {
+export async function serve(port: MessagePort, setup: DiskSetup, check: PageCheck): Promise<void> {
   attached = await attachDisk(setup, OWNER)
   history = attached.history
+  ledger = new PageLedger(history, check)
   const host = new VfsKernelWorkerHost((event) => port.postMessage(event), {
     ...memoryDisks(attached.disk),
     createEngine: (tmpfsBudget) => new ObservedEngine({ tmpfsBudget }),
@@ -47,9 +51,12 @@ export async function serve(port: MessagePort, setup: DiskSetup): Promise<void> 
   }
 }
 
-/** The page holds this receipt. From now on it has to be true, whatever the engine still does. */
-export function told(receipt: Acknowledgement): void {
-  history.acknowledge(receipt)
+/** The page is about to ask for this. It says so here first, past the port and the host. */
+export const ask: AskPage = (request) => ledger.ask(request)
+
+/** Call once the page has its workspace. */
+export function opened(): void {
+  startedAt = history.highestAnswered
 }
 
 /** The last change the volume answered. */
@@ -66,22 +73,8 @@ export function saved(answered: bigint): boolean {
   return history.savedThrough(driver.currentCommitSequence) >= answered
 }
 
-/** Call once the page has its workspace. */
-export function opened(): void {
-  startedAt = history.highestAnswered
-}
-
-/** The page heard that everything is safe, though without a receipt. */
-export function toldAll(): void {
-  history.acknowledge({ commit: 0n, throughMutation: history.highestAnswered })
-}
-
-/** The last change that must survive a crash now. */
-export function promised(): bigint {
-  return history.durabilityClaim().throughMutation
-}
-
 /** Compare the volume, which nobody is changing, with everything it answered. */
 export async function look(): Promise<readonly Violation[]> {
-  return driver ? checkQuietVolume({ driver, history }, attached.disk) : []
+  if (!driver) throw new Error("The host mounted no volume")
+  return checkQuietVolume({ driver, history }, attached.disk)
 }

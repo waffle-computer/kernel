@@ -12,7 +12,7 @@ const MAIN = join(import.meta.dir, "main.ts")
 /** The rarest state shows in one of seven seeds, so a change to the kernel cannot easily lose it. */
 const SEEDS = Array.from({ length: 40 }, (_, seed) => BigInt(seed))
 /** The defect that is hardest to find shows in one of five seeds. */
-const MUTANT_SEEDS = SEEDS.slice(0, 16)
+const MUTANT_SEEDS = SEEDS.slice(0, 24)
 /** Seeds run once more, in other processes and behind fewer seeds. */
 const REPEATED_SEEDS = SEEDS.slice(-9)
 /** Only for a run that hangs. A busy machine may take far longer than usual. */
@@ -27,6 +27,11 @@ async function campaign(suite: Suite, options: Partial<CampaignOptions> = {}) {
     await rm(out, { recursive: true, force: true })
   }
 }
+
+// The tests below come from the list itself, so they would not miss a suite that left it.
+test("every suite is registered", () => {
+  expect(suites.map(({ name }) => name)).toEqual(["diskfs", "diskfs-host"])
+})
 
 for (const suite of suites) {
   const promise = "holds, and gives the same bytes in any process behind any other seeds"

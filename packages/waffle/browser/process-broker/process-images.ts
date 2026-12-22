@@ -1,3 +1,5 @@
+import { SleepComponent } from "./sleep/component.js"
+import { MainLaunchPlan } from "./sleep/plan.js"
 import type { CompanionModuleCache } from "../../interrupt/companion-store.js"
 import { ThreadParkManager } from "./threads/park.js"
 import type { ContextKey } from "../../vfs/types.js"
@@ -15,7 +17,7 @@ import {
 import { UnprovenWorkers } from "./workers/worker-observation.js"
 import type { ExecCaller, ReplacementAdmission } from "../../proc/table.js"
 import { commandRootBuffers, commandRootReleased } from "../command-owner.js"
-import { checkGuestImage } from "./guest-admission.js"
+import { checkGuestImage } from "./workers/guest-admission.js"
 import { filesystemIdentity } from "./descriptor-transport.js"
 import { HeldLanes } from "./retirement/held-lanes.js"
 import { HeldLifetimes } from "./retirement/held-lifetimes.js"
@@ -106,11 +108,7 @@ import { isCollectedProcess } from "../../proc/directory.js"
 import { mayHoldPendingSignal } from "../../proc/signals.js"
 import { NO_THREAD_SIGNAL, parkLaneThreadSignal } from "../../core/control/park-lane.js"
 import { epochAdmits, MAIN_THREAD_ID } from "../../proc/directory/arbiter.js"
-import {
-  MAIN_THREAD,
-  revokeMainAttachments,
-  revokeMainAttachmentsNow,
-} from "./threads/main-revocation.js"
+import { bindMainImage, MAIN_THREAD, revokeMainAttachments } from "./threads/main-revocation.js"
 import type { ImageHost, ImageLaunch, RuntimeChild, ThreadImageRecord } from "./image-records.js"
 import { ThreadWorkerState } from "./threads/worker-record.js"
 import {
@@ -162,6 +160,8 @@ import { GroupIntent } from "./group-membership.js"
 export class ProcessImages {
   private readonly children = new Map<number, RuntimeChild>()
   private readonly admissions: WorkerAdmissions
+  readonly sleep: SleepComponent
+  readonly plan: MainLaunchPlan
   private readonly main: MainImageLauncher
   readonly execs: ExecReservations
   readonly unproven = new UnprovenWorkers()
@@ -195,6 +195,7 @@ export class ProcessImages {
       | "notificationWorker"
       | "preview1Worker"
       | "observeOperations"
+      | "idleSleepTimeoutMs"
       | "processesPrivate"
       | "canSpeculateMain"
       | "activateSocketRouter"
@@ -221,11 +222,15 @@ export class ProcessImages {
     if (!isPrivate()) options.reservations.programBuffers.exposeAll()
     this.#lifetimes = new HeldLifetimes(options.reservations, isPrivate)
     this.threadParks = new ThreadParkManager(options.reservations, isPrivate)
-    this.admissions = new WorkerAdmissions(this.owners.sharedGuests, this.threadParks, () =>
-      options.reservations.sizing.groupShape(options.memoryGroups?.maximumPages),
+    this.admissions = new WorkerAdmissions(
+      this.owners.sharedGuests,
+      this.threadParks,
+      () => options.reservations.sizing.groupShape(options.memoryGroups?.maximumPages),
+      (error) => idleRoom(error, owners.workers),
     )
     this.execs = new ExecReservations(this.admissions, options, owners, host, {
       plan: (pid, resolved, transport) => this.planInPlaceExec(pid, resolved, transport),
+      loading: (module) => this.plan.loading(module),
     })
     this.egress = new ProcessEgress(options.table)
     this.main = new MainImageLauncher(options, owners, host, this, {
@@ -267,6 +272,53 @@ export class ProcessImages {
       suspended: () => host.suspended(),
       report: (error) => host.report(error),
     })
+    if (!isPrivate()) this.socketLanes.exposeAll()
+    this.sleep = new SleepComponent(() => ({
+      ...this.mainStopHost(),
+      plan: this.plan,
+      main: this.main,
+      admissions: this.admissions,
+      workers: owners.workers,
+      prepareCompanion: (module, signal) => {
+        const hooks = host.continuationHooks?.()
+        return owners.companions.ensureWholeModule(module, {
+          hook: hooks?.companionSynthesize,
+          deadlineMs: hooks?.companionDeadlineMs,
+          signal,
+        })
+      },
+      parks: this.threadParks,
+      privateProcesses: isPrivate,
+      current: (child) => this.currentChild(child) && !this.handedOut(child.transport),
+      idle: (child) => this.socketLanes.canSleep(child.socketLane, child.ownerImage!),
+      forgetLane: (key) => this.#workerLanes.delete(key),
+      send: (message) => host.sendSleep?.(message),
+      joinExec: (transport) => owners.commands.joinExec(transport),
+      stopped: (pid, stop) => this.#imageStops.set(pid, stop),
+      adopt: (child, launch) => {
+        this.children.set(child.identity.pid, child)
+        this.egress.acceptImage(child.ownerImage!, child.identity.pid)
+        this.sleep.track(child)
+        host.watch()
+        return {
+          message: (data) => this.childMessage(child, launch, data),
+          error: (event) => this.childError(child, event),
+          publicationFailed: (error) => host.report(error),
+        }
+      },
+    }))
+    this.plan = new MainLaunchPlan(
+      options,
+      this.admissions,
+      this.children,
+      this.socketLanes,
+      this.main,
+      this.sleep,
+    )
+  }
+
+  releaseBeforeAttach(transport: WorkerProcessTransport): void {
+    this.admissions.releaseBeforeAttach(transport)
   }
 
   /** The outbound record and image identity each socket lane of image `generation` serves. */
@@ -279,8 +331,11 @@ export class ProcessImages {
 
   /** `pid`'s admitted transport, handed out: its lanes, and an exec successor's, stay charged. */
   handOut(pid: number): WorkerProcessTransport | undefined {
+    if (this.sleep.request(pid)) return
     const transport = this.owners.transport.get(pid)
-    if (!transport) return undefined
+    if (!transport) return
+    const identity = (transport.data as { filesystem?: FilesystemIdentity } | undefined)?.filesystem
+    if (identity && !identity.sab) return undefined
     this.#handedOut.add(transport)
     this.#lifetimes.expose(transport.lifetime)
     this.threadParks.exposePid(pid)
@@ -288,9 +343,7 @@ export class ProcessImages {
     child?.imageControls?.expose()
     if (child) exposeHardware(child)
     exposeTransportPipes(this.options.reservations, transport.resources)
-    const lanes = (transport.data as { filesystem?: { contextKey: ContextKey } } | undefined)
-      ?.filesystem
-    if (lanes) this.options.filesystem.exposeProcess?.(lanes.contextKey)
+    if (identity) this.options.filesystem.exposeProcess?.(identity.contextKey)
     this.evictIneligibleHandoffs()
     return transport
   }
@@ -312,6 +365,7 @@ export class ProcessImages {
     (identity, unmapped) => {
       this.#workerLanes.delete(identity.contextKey)
       this.options.filesystem.releaseLanes?.(identity, unmapped)
+      if (unmapped) this.admissions.externalRelease()
     },
   )
 
@@ -405,6 +459,7 @@ export class ProcessImages {
   /** Upgrade all live and future per-Worker park holds and deferred controls to externally exposed. */
   exposeAllThreadParks(): void {
     this.threadParks.exposeAll()
+    this.socketLanes.exposeAll()
     this.owners.terminalOutputs.exposeAll()
     this.options.reservations.programBuffers.exposeAll()
     for (const hold of Array.from(this.#notificationHolds)) hold.expose()
@@ -474,7 +529,7 @@ export class ProcessImages {
   }
 
   has(pid: number): boolean {
-    return this.children.has(pid)
+    return this.children.has(pid) || this.sleep.has(pid)
   }
   ownerImageKey(pid: number): number | undefined {
     return this.children.get(pid)?.ownerImage
@@ -490,12 +545,14 @@ export class ProcessImages {
     return this.children.size
   }
 
-  pids(): IterableIterator<number> {
-    return this.children.keys()
+  *pids(): IterableIterator<number> {
+    yield* this.children.keys()
+    yield* this.sleep.pids()
   }
 
-  rootPids(): Iterable<number> {
-    return Array.from(this.children.values(), (child) => child.identity.rootPid)
+  *rootPids(): Iterable<number> {
+    for (const child of this.children.values()) yield child.identity.rootPid
+    yield* this.sleep.roots()
   }
 
   controller(pid: number): ProcessController | undefined {
@@ -572,10 +629,11 @@ export class ProcessImages {
   }
 
   acknowledged(pid: number): boolean | undefined {
-    return this.children.get(pid)?.acknowledged
+    return this.sleep.has(pid) || this.children.get(pid)?.acknowledged
   }
 
   canConfirmExit(pid: number): boolean | undefined {
+    if (this.sleep.has(pid)) return true
     const child = this.children.get(pid)
     if (!child) return
     return canConfirmImageExit(child)
@@ -615,6 +673,7 @@ export class ProcessImages {
   }
 
   quiesceFinal(pid: number): void | Promise<void> {
+    if (this.sleep.has(pid)) return this.sleep.quiesce(pid)
     const child = this.children.get(pid)
     if (!child || child.finalQuiet) return
     return (child.finalFence ??= Promise.resolve(this.imageFence(child))
@@ -640,13 +699,14 @@ export class ProcessImages {
 
   stopFor(pid: number): Promise<void> | undefined {
     const child = this.children.get(pid)
-    return child && this.stop(child)
+    return child ? this.stop(child) : this.sleep.stop(pid)
   }
 
   async stopReplacing(pid: number, generation: number, signal: AbortSignal): Promise<void> {
     const child = this.children.get(pid)
     if (!child || child.generation !== generation)
       throw new Error("replacement lost its image owner")
+    this.sleep.retire(child)
     const handoff = this.#pendingInPlace.get(pid)
     const successor = this.owners.transport.execSuccessor(pid)
     if (
@@ -706,6 +766,10 @@ export class ProcessImages {
       threads: this.#threads,
       host: this.host,
       children: this.children,
+      onUnmapped: (child, proven) => {
+        this.sleep.retire(child)
+        if (proven) this.admissions.externalRelease()
+      },
       imageFence: (child) => this.imageFence(child),
       disposeNetwork: (child) => this.disposeNetwork(child),
       stopNotifications: (child, errors) => this.stopNotifications(child, errors),
@@ -768,7 +832,10 @@ export class ProcessImages {
     const handoffStops = Array.from(this.#activeHandoffs, (handoff) =>
       Promise.resolve().then(() => handoff.close()),
     )
-    return childStops.concat(handoffStops)
+    return childStops.concat(
+      handoffStops,
+      Array.from(this.sleep.pids(), (pid) => this.sleep.stop(pid)!),
+    )
   }
 
   wake(): void {
@@ -1012,6 +1079,7 @@ export class ProcessImages {
         !transport ? "process has no admitted worker transport" : "process already has a worker",
       )
     }
+    this.plan.beforeLaunch(transport, context, options)
     const evictedInPlaceStop = this.prepareLaunchSlot(transport, options, sharedMemory)
     const state = workerProcessState(transport)
     const filesystem = filesystemIdentity(transport)
@@ -1025,7 +1093,7 @@ export class ProcessImages {
     const launch = this.host.launchState(context)
     const start = launch.pending?.start ?? processStartRecord(context)
     const main = this.main.prepare(transport, state, start, options, admission, context)
-    const child = this.installImage(main, context, launch, egress)
+    const { child, handle } = this.installImage(main, context, launch, egress)
     const operations = this.captureOperations(child, options, diagnostics)
     try {
       if (child.sharedGuest) bindSharedGuest(context, child.sharedGuest, options)
@@ -1040,8 +1108,6 @@ export class ProcessImages {
       if (readOutcome(context.outcome))
         throw new ProcessError(ProcessErrno.SRCH, "process exited before worker construction")
       const posted = this.main.attach(child, options, admission)
-      context.registerRevocation(() => child.output!.close())
-      context.registerRevocation(() => revokeMainAttachmentsNow(child))
       this.main.construct(child, options, admission.preloaded, undefined, admission.inPlace)
       this.host.watch()
       this.main.publish(
@@ -1068,7 +1134,8 @@ export class ProcessImages {
       if (!child.failed && !child.workerImage?.posted) this.abortChildStartup(child)
       throw error
     }
-    return { terminate: () => this.stopWorker(child) }
+    this.sleep.track(child)
+    return handle
   }
 
   private installImage(
@@ -1085,8 +1152,14 @@ export class ProcessImages {
     this.captureImageState(child)
     this.children.set(context.pid, child)
     this.egress.hold(context.pid, egress)
-    context.registerRevocation(() => this.disposeNetwork(child))
-    return child
+    const handle = bindMainImage(
+      context,
+      (child.binding = { current: child }),
+      (current) => this.disposeNetwork(current),
+      (current) => this.stopWorker(current),
+      (pid) => this.sleep.stop(pid),
+    )
+    return { child, handle }
   }
 
   retireContinuationParents(): Promise<void> | undefined {
@@ -1124,7 +1197,7 @@ export class ProcessImages {
       installImage: (main, context, options, egress) =>
         this.installImage(main, context, options, egress),
       acceptAdapter: (pid, generation, handle) => this.acceptAdapter(pid, generation, handle),
-      stopWorker: (child) => this.stopWorker(child),
+      track: (child) => this.sleep.track(child),
       childMessage: (child, options, data) => this.childMessage(child, options, data),
       childError: (child, event) => this.childError(child, event),
     }
@@ -1255,6 +1328,7 @@ export class ProcessImages {
     options: WorkerLaunchOptions<T>,
     data: RuntimeWorkerMessage,
   ): void {
+    if (child.sleep && this.sleep.worker(child, data)) return
     handleMainChildMessage(this.childMessageHost(), child, options, data)
   }
   private childError(child: RuntimeChild, event: ErrorEvent): void {

@@ -71,6 +71,8 @@ interface LogicalStopRecord {
 }
 
 export interface LogicalStopStore {
+  /** A committed sleeper remains a quiescent logical member after its physical image stops. */
+  readonly sleepingEpochs: Map<number, number>
   /** Keyed by `logicalPid` -> `"${pid}:${generation}"` -> published member entry. */
   readonly logicalMembers: Map<number, Map<string, LogicalMemberEntry>>
   /** Active logical-process job stops keyed by `logicalPid`. */
@@ -104,6 +106,7 @@ export function createLogicalStopStore(
   resolveImageRow?: (imageKey: number) => DirectoryProcess | undefined,
 ): LogicalStopStore {
   return {
+    sleepingEpochs: new Map(),
     logicalMembers: new Map(),
     logicalStops: new Map(),
     pendingStops: new Set(),
@@ -276,7 +279,8 @@ function safeUpdateAnchorOutcome(
 /** The run state the owner's stop record gives `logicalPid`. */
 function runStateOf(root: OwnerRoot, logicalPid: number): RunState {
   const record = root.jobControl.logicalStops.get(logicalPid)
-  if (!record) return RunState.RUNNING
+  if (!record)
+    return root.jobControl.sleepingEpochs.has(logicalPid) ? RunState.SLEEPING : RunState.RUNNING
   // Linux reports a stop that waits on member quiescence as sleeping, and only a completed one
   // as stopped.
   return record.state === "stopped" ? RunState.STOPPED : RunState.SLEEPING
@@ -286,7 +290,7 @@ function runStateOf(root: OwnerRoot, logicalPid: number): RunState {
  * The only writer of the anchor row's run-state word, which `/proc` reads. Every owner turn that
  * changes the run state of `logicalPid` calls it once that change is recorded.
  */
-function publishRunState(root: OwnerRoot, logicalPid: number): void {
+export function publishRunState(root: OwnerRoot, logicalPid: number): void {
   const anchor = findRetainedAnchor(root.directory, logicalPid)
   if (!anchor) return
   try {
@@ -423,6 +427,7 @@ function isMemberQuiescent(
   member: LogicalMemberEntry,
   stopToken: number,
 ): boolean {
+  if (root.jobControl.sleepingEpochs.get(member.pid) === member.generation) return true
   const quorum = root.threads?.quorumAcked(member.pid, member.generation, stopToken)
   if (quorum !== undefined) return quorum
   const row = tryLoadRow(root.directory, member.slot, member.pid)

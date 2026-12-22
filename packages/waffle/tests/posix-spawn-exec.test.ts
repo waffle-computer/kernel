@@ -3631,6 +3631,7 @@ describe("S1c Round 4 & Round 5 review coverage (ordered alias export, deferred 
       read: () => ({ result: 0, payload: new Uint8Array(0) }),
       write: () => 0,
       ioctl: () => ({ result: 0, payload: new Uint8Array(0) }),
+      abandonRead: () => {},
       close: () => {},
       wrapEndpoint: (info, _flags, fdflags) =>
         new TtyEndpoint(

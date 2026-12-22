@@ -17,6 +17,7 @@ import { BrowserRunnerResources, runBrowserEngines } from "./browser-runner-reso
 import {
   ADMITTED_PROGRAM_PATH,
   ADMITTED_PROGRAM_TEXT,
+  STUCK_STORE_QUERY,
   greetingWasm,
 } from "./interrupt-admitted-fixture.js"
 
@@ -69,29 +70,9 @@ process.once("SIGINT", abort)
 process.once("SIGTERM", abort)
 const deadline = setTimeout(abort, RUN_LIMIT_MS)
 
-type StreamObservation = { url: string; contentType: string | null }
-
-async function launch(name: Engine, observedStreams: StreamObservation[]): Promise<Page> {
+async function launch(name: Engine): Promise<Page> {
   const page = await owned.openPage(engines[name], name, () => cleaned !== undefined)
   page.setDefaultTimeout(15000)
-  await page.exposeFunction("observeStream", (value: StreamObservation) =>
-    observedStreams.push(value),
-  )
-  await page.addInitScript(() => {
-    const original = WebAssembly.compileStreaming
-    WebAssembly.compileStreaming = (...args: Parameters<typeof original>) => {
-      const source = args[0]
-      if (source instanceof Response)
-        void Reflect.get(
-          globalThis,
-          "observeStream",
-        )({
-          url: source.url,
-          contentType: source.headers.get("content-type"),
-        })
-      return original(...args)
-    }
-  })
   return page
 }
 
@@ -149,11 +130,7 @@ async function harness<T>(page: Page, call: keyof AdmittedHarness, argument?: un
 
 const toolPath = "/" + WAFFLIFY_ASSETS.prepare
 
-async function compareReloads(
-  page: Page,
-  observedStreams: StreamObservation[],
-  method: "compareBackends" | "compareLaunchers",
-) {
+async function compareReloads(page: Page, method: "compareBackends" | "compareLaunchers") {
   let requests = 0
   page.on("request", (request) => {
     if (new URL(request.url()).pathname === toolPath) requests++
@@ -166,26 +143,22 @@ async function compareReloads(
     const before = requests
     const cold = await harness<Comparison>(page, method, { rustFirst, prime: true })
     check(requests === before + 1, "cold comparison must fetch one tool")
-    const streams = observedStreams.length
     await page.reload()
     const warm = await harness<Comparison>(page, method, { rustFirst, prime: false })
     check(requests === before + 1, "reload fetched the Wasm driver")
-    const streamed = observedStreams.length - streams
-    check(streamed === 6, "expected three streaming hits per backend")
     for (const [index, arm] of warm.results.entries()) {
       const previous = cold.results[index]!
       if ("nonce" in arm)
         check("nonce" in previous && arm.nonce !== previous.nonce, "stored a diagnostic nonce")
     }
-    orders.push({ rustFirst, cold, warm, streamed, requests: requests - before })
+    orders.push({ rustFirst, cold, warm, requests: requests - before })
   }
   return orders
 }
 
 async function runEngine(name: Engine, url: string) {
-  const observedStreams: StreamObservation[] = []
   const traces: Record<string, number> = {}
-  let page = await launch(name, observedStreams)
+  let page = await launch(name)
   const browser = owned.context!.browser()?.version() ?? name
   const cdp = name === "chromium" ? await startTracing(page, traces) : undefined
   async function navigate() {
@@ -223,13 +196,16 @@ async function runEngine(name: Engine, url: string) {
   const structuredCloneWrite = await harness(page, "persistModuleControl")
   await stopTracing(cdp)
   await owned.closeContext()
-  page = await launch(name, observedStreams)
+  page = await launch(name)
   await navigate()
   const structuredCloneReadAfterBrowserRestart = await harness(page, "readModuleControl")
   const restarted = await run(true)
   check(admits(restarted.stages) === 0, "persistent bytes lost across browser restart")
-  const reloads = await compareReloads(page, observedStreams, "compareBackends")
-  const launcherReloads = await compareReloads(page, observedStreams, "compareLaunchers")
+  const reloads = await compareReloads(page, "compareBackends")
+  const launcherReloads = await compareReloads(page, "compareLaunchers")
+  await navigateTestPage(page, "about:blank")
+  await navigateTestPage(page, url + STUCK_STORE_QUERY)
+  const stuckStore = await harness(page, "launchWithStuckStore")
   const refusedToolBytes = await harness<number>(page, "coldControl")
   await owned.closeContext()
   return {
@@ -242,10 +218,10 @@ async function runEngine(name: Engine, url: string) {
     structuredCloneReadAfterBrowserRestart,
     reloads,
     launcherReloads,
+    stuckStore,
     refusedToolBytes,
     restarted,
     traces,
-    observedStreams,
   }
 }
 

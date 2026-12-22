@@ -53,9 +53,9 @@ export class TraceWriter {
 
   constructor(private readonly expected?: readonly string[]) {}
 
-  /** Two builds may give the same run, so a replay compares everything but the subject. */
+  /** Another build may give the same run, but then the trace says nothing about this one. */
   begin(subject: TraceSubject): void {
-    this.append(canonical({ format: TRACE_FORMAT, ...subject }))
+    this.check(canonical({ format: TRACE_FORMAT, ...subject }))
   }
 
   event(event: TraceEvent): void {

@@ -204,10 +204,16 @@ export class DiskLife<Program extends DiskHolder> {
   }
 
   private crashReport(): CrashReport {
-    const { world, survives } = this
+    const { world, holder, survives } = this
     return {
       survives,
       sampled: (oneIn) => world.pick("sample", oneIn) === 0,
+      // The page may hear of a promise first, but only the holder can mount a copy of its disk.
+      later: (check) =>
+        new Promise((resolve) => {
+          const queue = `checks of ${holder.name}`
+          holder.post({ kind: "check", queue, run: () => resolve(check()) })
+        }),
       checked: (at, depth, { violations, next }) => {
         const claim = next?.durabilityClaim()
         world.note({ crash: at, depth, commit: claim?.commit, change: claim?.throughMutation })

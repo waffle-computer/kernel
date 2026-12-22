@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
 import { UnlistedGlobalError } from "../allowlist.ts"
+import { TICKS_PER_MS } from "../events.ts"
 import { buildProgram } from "../program.ts"
 import { Verdict } from "../trace.ts"
 import { simulate, testProgram } from "./simulate.ts"
@@ -50,6 +51,41 @@ test("a program sees a browser: no Bun, no process, and only virtual time", asyn
       elapsed: 0,
     })
   })
+})
+
+test("the clocks of an actor that starts later agree", async () => {
+  await simulate(async (world) => {
+    const first = world.spawn("page", counter)
+    await world.call(first, "clocks", (program) => program.clocks())
+    await new Promise<void>((resolve) => {
+      world.schedule("later", 5_000 * TICKS_PER_MS, resolve)
+    })
+    world.kill(first)
+    const restarted = world.spawn("page", counter)
+    const later = Date.UTC(2026, 0, 1) + 5_000
+    expect(await world.call(restarted, "clocks", (program) => program.clocks())).toEqual([
+      later,
+      later,
+    ])
+  })
+})
+
+test("a program can parse a URL, but not make one that the engine would name", async () => {
+  const refusal = async (use: (program: typeof counterProgram) => unknown): Promise<string> => {
+    let error: unknown
+    await simulate(async (world) => {
+      const page = world.spawn("page", counter)
+      expect(await world.call(page, "pathOf", ({ pathOf }) => pathOf("https://a.b/c?d"))).toBe("/c")
+      await world.call(page, "use", use).catch((cause: unknown) => (error = cause))
+    })
+    return String(error)
+  }
+  expect(await refusal(({ objectUrl }) => objectUrl())).toBe(
+    "Error: URL.createObjectURL is not simulated",
+  )
+  expect(await refusal(({ revoke }) => revoke("blob:any"))).toBe(
+    "Error: URL.revokeObjectURL is not simulated",
+  )
 })
 
 test("entropy comes from the seed, one stream per incarnation", async () => {
@@ -127,6 +163,21 @@ test("an unlisted global read through globalThis fails when it is read", async (
       .catch((error: unknown) => (failure = error))
   })
   expect(failure).toEqual(new UnlistedGlobalError(["fetch"]))
+})
+
+test("what a program keeps on globalThis under a symbol is its own", async () => {
+  const marked: boolean[] = []
+  await simulate(async (world) => {
+    const [first, second] = [world.spawn("page", counter), world.spawn("page", counter)]
+    const mark = async (page: typeof first) =>
+      marked.push(await world.call(page, "markGlobal", (program) => program.markGlobal()))
+    await mark(first)
+    await mark(first)
+    await mark(second)
+    await world.call(first, "unmarkGlobal", (program) => program.unmarkGlobal())
+    await mark(first)
+  })
+  expect(marked).toEqual([false, true, false, false])
 })
 
 test("a mutant whose source text is gone or repeated fails the build", async () => {

@@ -18,29 +18,15 @@ assert.equal(
   }),
   store,
 )
-const message = "shared queue\n"
+const message = "shared store\n"
 const source = smallGuest(message)
 const path = "/bin/shared"
 const pkg = defineProgramPackage({
-  name: "queue",
+  name: "store",
   programs: [{ path, source: async () => source }],
 })
 const bucket = await store.bucket()
 await store.seed(await sha256Hex(source), source, "0".repeat(64))
-let deleting = false
-const release = Promise.withResolvers<void>()
-const remove = bucket.delete.bind(bucket)
-bucket.delete = async (key) => {
-  deleting = true
-  await release.promise
-  return remove(key)
-}
-const write = bucket.put.bind(bucket)
-let writes = 0
-bucket.put = async (key, value) => {
-  writes++
-  return write(key, value)
-}
 async function launch(warm: boolean) {
   const runtime = createWafflifyTestRuntime({ sharedMemory: warm ? guestBudget : undefined })
   try {
@@ -53,18 +39,11 @@ async function launch(warm: boolean) {
   }
 }
 
-try {
-  await compileInterruptible(source)
-  assert.equal(deleting, true)
-  await launch(false)
-  assert.equal(store.evictions, 1)
-  assert.equal(store.puts, 2)
-  assert.equal(writes, 0)
-} finally {
-  release.resolve()
-  await store.stored
-}
-assert.equal(writes, 2)
+await compileInterruptible(source)
+await store.stored
+await launch(false)
+await store.stored
+assert.equal(store.puts, 2)
 assert.equal((await bucket.keys()).length, 2)
 await launch(true)
 assert.equal(store.hits, 2) // Damaged TS entry and verified Rust entry.

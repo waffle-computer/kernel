@@ -37,7 +37,7 @@ type FailedSend = { readonly error: string; readonly bytesLeft: number }
 /** A send that must fail, beside a buffer and a port that must stay usable. */
 export function failSend(
   port: MessagePort,
-  kind: "function" | "duplicate" | "unlisted",
+  kind: "function" | "duplicate" | "unlisted" | "memory",
 ): FailedSend {
   const bytes = new Uint8Array([1, 2, 3])
   const channel = new MessageChannel()
@@ -47,6 +47,7 @@ export function failSend(
   if (kind === "unlisted") message.extra = unlisted.port1
   const transfer: Transferable[] = [bytes.buffer, channel.port2]
   if (kind === "duplicate") transfer.push(bytes.buffer)
+  if (kind === "memory") transfer.push(new WebAssembly.Memory({ initial: 1 }).buffer)
   let error = "none"
   try {
     port.postMessage(message, transfer)

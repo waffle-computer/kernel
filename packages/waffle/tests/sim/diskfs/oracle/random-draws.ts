@@ -8,8 +8,8 @@ export const ROOT_INODE: InodeId = 1n
 /** Older files are mostly gone, and asking for them is refused. */
 const RECENT_FILES = 8
 const FILE_NAMES = ["a", "b", "c", "d", "e"]
-/** Around the inline limit, a block edge, and a few blocks. */
-export const SIZES = [0, 1, 200, 256, 257, 4095, 4096, 4097, 9000, 20_000]
+/** One byte for the plainest choice, then around the inline limit, a block edge and a few blocks. */
+export const SIZES = [1, 0, 200, 256, 257, 4095, 4096, 4097, 9000, 20_000]
 
 /** The arguments of random work, drawn from `choose` alone. */
 export class RandomDraws {
@@ -24,9 +24,9 @@ export class RandomDraws {
     return values[this.choose(values.length)]!
   }
 
-  /** One of the files the volume was given last. Undefined before the first. */
-  file(): InodeId | undefined {
-    return this.files.length > 0 ? this.one(this.files.slice(-RECENT_FILES)) : undefined
+  /** One of the files the volume was given last. */
+  file(): InodeId {
+    return this.one(this.files.slice(-RECENT_FILES))
   }
 
   parent(): InodeId {

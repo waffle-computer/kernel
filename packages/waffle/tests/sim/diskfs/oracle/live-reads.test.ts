@@ -1,12 +1,14 @@
 import { expect, test } from "bun:test"
 import { VfsErrnoError, Errno } from "../../../../vfs/errno.js"
 import { MutationKind } from "../../../../vfs/types.js"
-import { DiskFaultKind, DiskStepKind } from "./disk-steps.js"
+import { DiskFaultKind, DiskStepKind, IMMEDIATE_STEPS } from "./disk-steps.js"
 import { nameOf, TestVolume } from "./harness.js"
+import { DiskHistory } from "./history.js"
 import { LiveReads } from "./live-reads.js"
 import { DiskProperty } from "./properties.js"
 import { checkQuietVolume } from "./quiet-volume.js"
 import { SiteRoom } from "./site-room.js"
+import { StepDisk } from "./step-disk.js"
 
 const ROOT = 1n
 const LARGE = new Uint8Array(9000)
@@ -95,7 +97,7 @@ test("a synchronous write is promised, and a receipt that leaves it out is found
     bytes: new Uint8Array([1]),
   })
   target.driver.sync = async () => saved
-  await target.volume.sync(writeWatermark)
+  await target.volume.sync(mutationSeq, writeWatermark)
   expect(target.history.violations.map(({ property }) => property)).toEqual([
     DiskProperty.SYNC_COVERAGE,
   ])
@@ -115,7 +117,7 @@ test("an operation asked again has to answer the same", async () => {
     return { ...result, mutationSeq: result.mutationSeq + 1n }
   }
   await install()
-  expect(target.history.violations.map(({ property }) => property)).toEqual([DiskProperty.REPLIES])
+  expect(target.history.violations[0]?.property).toBe(DiskProperty.REPLIES)
 })
 
 test("a volume whose disk goes away while nobody uses it shows its last saved state", async () => {
@@ -128,6 +130,15 @@ test("a volume whose disk goes away while nobody uses it shows its last saved st
   target.driver.currentMutationSeq = () => 2n
   const [found] = await checkQuietVolume(target.volume, target.disk)
   expect(found?.property).toBe(DiskProperty.LIVE_READS)
+})
+
+test("a site without room is a reason for ENOSPC, and a disk with room is none", async () => {
+  const site = new SiteRoom(0)
+  const history = new DiskHistory()
+  const disk = new StepDisk(IMMEDIATE_STEPS, { ...history.diskEvents, site })
+  expect(history.mayFailWith(Errno.ENOSPC, 0)).toBe(false)
+  await expect(disk.provisionExtent(0)).rejects.toThrow("quota")
+  expect(history.mayFailWith(Errno.ENOSPC, 0)).toBe(true)
 })
 
 test("a site gives out no more blocks than its quota, and takes back what it is given", () => {

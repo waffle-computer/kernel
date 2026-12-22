@@ -34,6 +34,13 @@ export type DiskStep =
   | { readonly kind: typeof DiskStepKind.RESERVE }
   | { readonly kind: typeof DiskStepKind.CLOSE }
 
+const READS: ReadonlySet<DiskStep["kind"]> = new Set([DiskStepKind.READ, DiskStepKind.READ_META])
+
+/** A read leaves the disk as it was, so a crash after it shows nothing new. */
+export function isRead({ kind }: DiskStep): boolean {
+  return READS.has(kind)
+}
+
 /**
  * What can go wrong with one request. A crash is not listed: whoever drives the steps stops
  * settling them, takes `StepDisk.crashImage` and never uses the volume again.

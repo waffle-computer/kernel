@@ -38,6 +38,7 @@ export interface AttachedDisk {
   readonly history: DiskHistory
   /** What the volume shares its quota with. */
   readonly site: SiteRoom | undefined
+  readonly checked: CheckedSteps
 }
 
 let attached: AttachedDisk | undefined
@@ -51,8 +52,7 @@ async function historyAfter(
   if (!left) return unformatted
   const inspect = { maxBlocks, depth: CheckDepth.INSPECT }
   const check = await checkCrashImage(left.history, left.image, inspect)
-  const violations = left.history.violations.concat(check.violations)
-  crashes.checked("the crash", CheckDepth.INSPECT, { ...check, violations })
+  crashes.checked("the crash", CheckDepth.INSPECT, check)
   return check.next ?? unformatted
 }
 
@@ -68,13 +68,19 @@ export async function attachDisk(setup: DiskSetup, owner?: RootOwner): Promise<A
   const history = await historyAfter(setup, owner)
   const checked = new CheckedSteps(steps, crashes, maxBlocks)
   const site = siteOf(setup)
-  const options = { onPublish: history.publish, site }
+  const options = { ...history.diskEvents, site }
   const disk = left
     ? await StepDisk.fromImage(left.image, checked, options)
     : new StepDisk(checked, options)
   checked.watch(disk, history)
-  attached = { disk, history, site }
+  attached = { disk, history, site, checked }
   return attached
+}
+
+/** Check what a crash would leave now, when no request to the disk is left to do it. */
+export async function checkDisk(): Promise<void> {
+  if (!attached) throw new Error("No disk was attached")
+  await attached.checked.sample("the end")
 }
 
 /**

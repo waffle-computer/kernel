@@ -46,6 +46,11 @@ const EXPECTED: ReadonlySet<number> = new Set([
   Errno.EROFS,
 ])
 
+interface EarlierWrite {
+  readonly change: bigint
+  readonly commit: Promise<CommitReceipt>
+}
+
 type Action = Weighted<() => Promise<unknown>>
 
 /**
@@ -61,8 +66,8 @@ export class RandomOperations {
   private readonly open: InodeId[] = []
   /** Why the volume refused the last operation it refused. */
   lastRefusal = ""
-  /** The commits that some earlier writes went into. */
-  private readonly unsaved: Promise<CommitReceipt>[] = []
+  /** Some earlier writes, each with the commit it went into. */
+  private readonly unsaved: EarlierWrite[] = []
 
   constructor(
     private readonly target: Pick<TestVolume, "driver" | "volume" | "disk">,
@@ -186,15 +191,17 @@ export class RandomOperations {
   }
 
   private async attempt(work: () => Promise<unknown>): Promise<boolean> {
+    const { history } = this.target.volume
+    const faultsBefore = history.faultCountAtSave
     try {
       await work()
       return true
     } catch (error) {
       if (!isVfsErrnoError(error) || !EXPECTED.has(error.errno)) throw error
+      history.blameDisk(error, "a request", faultsBefore)
       // No fault of the disk damages a block that the volume still uses.
       if (error instanceof CorruptDiskError) {
-        const detail = `an operation found damage: ${error.message}`
-        this.target.volume.history.report(DiskProperty.LIVE_READS, detail)
+        history.report(DiskProperty.LIVE_READS, `an operation found damage: ${error.message}`)
       }
       this.lastRefusal = reasonOf(error)
       return false
@@ -237,22 +244,26 @@ export class RandomOperations {
     if (inode?.kind === NodeKinds.FILE) this.draws.files.push(inode.ino)
   }
 
+  /** Makes one if there never was any, so that a short run gets to use it. */
+  private async file(): Promise<InodeId> {
+    if (this.draws.files.length === 0) await this.publications.installFile()
+    return this.draws.file()
+  }
+
   /** Change some bytes of a file. The commit that will hold them can be waited for later. */
   async write(): Promise<void> {
-    const inode = this.draws.file()
-    if (inode === undefined) return
+    const inode = await this.file()
     const offset = BigInt(this.one(SIZES))
     const append = this.choose(4) === 0
     const bytes = this.draws.bytes()
     const written = await this.apply({ kind: MutationKind.WRITE, inode, offset, bytes, append })
     if (!written.writeWatermark) return
-    this.unsaved.push(written.writeWatermark)
-    if (this.unsaved.length > MOST_UNSAVED) void this.unsaved.shift()
+    this.unsaved.push({ change: written.mutationSeq, commit: written.writeWatermark })
+    if (this.unsaved.length > MOST_UNSAVED) this.unsaved.shift()
   }
 
   private async truncate(): Promise<void> {
-    const inode = this.draws.file()
-    if (inode === undefined) return
+    const inode = await this.file()
     await this.apply({ kind: MutationKind.TRUNCATE, inode, size: BigInt(this.one(SIZES)) })
   }
 
@@ -280,14 +291,13 @@ export class RandomOperations {
   }
 
   private async link(): Promise<void> {
-    const targetIno = this.draws.file()
-    if (targetIno === undefined) return
+    const targetIno = await this.file()
     const parent = this.one(this.draws.directories)
     await this.apply({ kind: MutationKind.LINK, parent, name: this.draws.name(), targetIno })
   }
 
   private async changeAttributes(): Promise<void> {
-    const inode = this.draws.file() ?? this.draws.parent()
+    const inode = this.choose(4) === 1 ? this.draws.parent() : await this.file()
     if (this.choose(2) === 0) {
       await this.apply({ kind: MutationKind.CHMOD, inode, mode: this.choose(0o7777) })
       return
@@ -299,31 +309,30 @@ export class RandomOperations {
   /** A synchronous write in one or two parts. The second may only follow the first. */
   private async writeThrough(): Promise<void> {
     const { volume } = this.target
-    const inode = this.draws.file()
-    if (inode === undefined) return
+    const inode = await this.file()
     const offset = BigInt(this.one(SIZES))
     const bytes = this.draws.bytes()
     const write = { kind: MutationKind.WRITE, inode, bytes, append: false } as const
-    let { writeWatermark } = await this.apply({ ...write, offset })
+    let { writeWatermark, mutationSeq } = await this.apply({ ...write, offset })
     if (this.choose(2) === 1) {
       const next = { ...write, offset: offset + BigInt(bytes.byteLength) }
       const second = await this.apply({ ...next, afterWrite: writeWatermark })
       writeWatermark = second.writeWatermark ?? writeWatermark
+      mutationSeq = second.mutationSeq
     }
-    if (writeWatermark) await volume.sync(writeWatermark)
+    if (writeWatermark) await volume.sync(mutationSeq, writeWatermark)
   }
 
   /** Wait for a write of some time ago, which may be on the disk by now, on its way or still waiting. */
   private async saveEarlierWrite(): Promise<void> {
-    if (this.unsaved.length > 0) await this.target.volume.sync(this.one(this.unsaved))
+    if (this.unsaved.length === 0) return
+    const { change, commit } = this.one(this.unsaved)
+    await this.target.volume.sync(change, commit)
   }
 
   private async read(): Promise<void> {
-    const inode = this.draws.file()
-    if (inode === undefined || this.choose(4) === 1) {
-      return this.reads.listDirectory(this.draws.parent())
-    }
-    await this.reads.readFile(inode)
+    if (this.choose(4) === 1) return this.reads.listDirectory(this.draws.parent())
+    await this.reads.readFile(await this.file())
   }
 
   /** Pin the content of a file, or read or let go of one that was pinned before. */
@@ -336,8 +345,7 @@ export class RandomOperations {
       if (action === 4) this.reads.unpin(index)
       return read
     }
-    const inode = this.draws.file()
-    if (inode !== undefined) await this.reads.pin(inode)
+    await this.reads.pin(await this.file())
   }
 
   /** An open file outlives its last name, as an orphan the volume keeps on a list. */
@@ -346,14 +354,19 @@ export class RandomOperations {
       this.target.driver.releaseOpen(this.open.pop()!)
       return
     }
-    const inode = this.draws.file()
-    if (inode === undefined) return
-    const exists = await this.target.driver.getattr(ROOT_CALLER, inode).then(
-      () => true,
-      () => false,
-    )
-    if (!exists) return
+    const inode = await this.file()
+    if (!(await this.exists(inode))) return
     this.target.driver.retainOpen(inode)
     this.open.push(inode)
+  }
+
+  private async exists(inode: InodeId): Promise<boolean> {
+    try {
+      await this.target.driver.getattr(ROOT_CALLER, inode)
+      return true
+    } catch (error) {
+      if (isVfsErrnoError(error) && error.errno === Errno.ENOENT) return false
+      throw error
+    }
   }
 }

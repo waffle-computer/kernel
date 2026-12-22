@@ -37,7 +37,7 @@ import {
   type BlockAddress,
   type PhysicalRef,
 } from "../vfs/diskfs/format.js"
-import type { ReadEpochs } from "../vfs/diskfs/gc-pacer.js"
+import type { ReadEpochs } from "../vfs/diskfs/gc/gc-pacer.js"
 import {
   KeyTag,
   decodeFileBlockPage,

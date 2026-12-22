@@ -1,5 +1,5 @@
 import { bytesEqual } from "../bytes.js"
-import type { ExistingTarget, WalkStop } from "../engine-helpers.js"
+import type { ExistingTarget, ExpandedNames, WalkStop } from "../engine-helpers.js"
 import type { CallerContext } from "../types.js"
 
 interface NestedWalk {
@@ -27,6 +27,9 @@ type StartWalk = (
 export class NestedWalks {
   /** One per path and caller the lookups ask about, so never more than a few. */
   private done: NestedWalk[] = []
+
+  /** `expanded` is the outer walk's count, which these walks add to. */
+  constructor(readonly expanded?: ExpandedNames) {}
 
   resolve(path: Uint8Array, caller: CallerContext, walk: StartWalk): Promise<ExistingTarget> {
     const known = this.done.find((one) => one.caller === caller && bytesEqual(one.path, path))

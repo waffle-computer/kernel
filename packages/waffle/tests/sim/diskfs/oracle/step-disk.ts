@@ -42,6 +42,14 @@ export interface StepDiskOptions {
   readonly onPublish?: (root: PublishedRoot) => void
   /** The site whose quota the volume shares. Without one there is always room. */
   readonly site?: SiteRoom
+  /** Told of a root once it is durable, before the volume hears of it. */
+  readonly onLanded?: (root: PublishedRoot) => void
+  /** Told that a root failed. It may still be on the disk. */
+  readonly onRootFailed?: () => void
+  /** Told of every request that fails, before the volume hears of it. */
+  readonly onFault?: (fault: DiskFaultKind) => void
+  /** Told that the disk is gone for good. */
+  readonly onLost?: () => void
 }
 
 type FaultOutcome = DiskFaultKind | undefined
@@ -70,7 +78,7 @@ export class StepDisk extends FaultingMemoryDisk {
     this.holdReserve = async (size) => {
       let held = 0
       await this.run({ kind: DiskStepKind.RESERVE }, async () => {
-        held = site.holdReserve(size)
+        held = this.claim(() => site.holdReserve(size))
       })
       return held
     }
@@ -79,7 +87,9 @@ export class StepDisk extends FaultingMemoryDisk {
 
   /** The disk goes away while nobody asks it for anything, as when a person clears the site's data. */
   lose(): void {
-    this.loss ??= injected("loss of the disk")
+    if (this.loss) return
+    this.loss = injected("loss of the disk")
+    this.options.onLost?.()
   }
 
   /** Whether the disk is gone, as the shipped one tells the volume. */
@@ -109,7 +119,7 @@ export class StepDisk extends FaultingMemoryDisk {
 
   override async provisionExtent(extent: number): Promise<void> {
     await this.run({ kind: DiskStepKind.PROVISION, extent }, async () => {
-      this.options.site?.reach(extent, 1)
+      this.claim(() => this.options.site?.reach(extent, 1))
       this.durableVersion++
       await super.provisionExtent(extent)
     })
@@ -141,7 +151,8 @@ export class StepDisk extends FaultingMemoryDisk {
     const commitSequence = expectedSequence + 1n
     const root = await this.describeRoot(bytes)
     if (root) this.options.onPublish?.(root)
-    await this.run({ kind: DiskStepKind.PUBLISH, slot, commitSequence }, async (fault) => {
+    const step: DiskStep = { kind: DiskStepKind.PUBLISH, slot, commitSequence }
+    const publishing = this.run(step, async (fault) => {
       this.faults.failDataFlush = fault === DiskFaultKind.DATA_FLUSH
       this.faults.failMetaWrite = fault === DiskFaultKind.META_WRITE
       this.faults.tearMetaSlotNext = fault === DiskFaultKind.TORN_SLOT
@@ -154,6 +165,13 @@ export class StepDisk extends FaultingMemoryDisk {
         if (this.flushCount !== flushes) this.unflushed.clear()
       }
     })
+    try {
+      await publishing
+    } catch (error) {
+      this.options.onRootFailed?.()
+      throw error
+    }
+    if (root) this.options.onLanded?.(root)
   }
 
   override async truncateExtent(extent: number, blockCount: number): Promise<void> {
@@ -212,15 +230,26 @@ export class StepDisk extends FaultingMemoryDisk {
       await effect(fault)
     } finally {
       await this.steps.reply(step)
+      if (fault !== undefined) this.options.onFault?.(fault)
     }
     if (fault === DiskFaultKind.REPLY_LOST) throw injected(`${step.kind} reply loss`)
   }
 
   private async store(address: BlockAddress, bytes: Uint8Array): Promise<void> {
-    this.options.site?.reach(address.extent, address.block + 1)
+    this.claim(() => this.options.site?.reach(address.extent, address.block + 1))
     this.version++
     await super.write(address, bytes)
     this.unflushed.set(packPbn(address), { address, bytes: new Uint8Array(bytes) })
+  }
+
+  /** What the site has no room for, this disk has no room for. */
+  private claim<T>(room: () => T): T {
+    try {
+      return room()
+    } catch (error) {
+      this.options.onFault?.(DiskFaultKind.QUOTA)
+      throw error
+    }
   }
 
   private forget(extent: number, fromBlock: number): void {

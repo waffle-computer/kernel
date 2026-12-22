@@ -33,9 +33,9 @@ export interface CrashCheck {
 }
 
 /**
- * Decide whether `image`, taken from the volume that `history` describes, breaks a promise. What
- * was promised is read when this is called, so a volume may go on meanwhile. `image` is not
- * changed.
+ * Decide whether `image`, taken from the volume that `history` describes, breaks a promise. Also
+ * reports what the history itself found wrong, since the next mount starts a new one. `image` is
+ * not changed, and `history` may not change meanwhile: pass a snapshot of a running volume's.
  */
 export async function checkCrashImage(
   history: DiskHistory,
@@ -45,10 +45,12 @@ export async function checkCrashImage(
   const claim = history.durabilityClaim()
   const report = await inspectImage(image, options.maxBlocks)
   const phase = CheckPhase.CRASH
-  const violations = report.findings.map((finding): Violation => ({ ...finding, phase }))
   // The first root of a volume can be torn. Every later mount then refuses the volume, as it does
   // any slot it cannot read, but nothing was saved yet that this could lose.
-  if (!claim.formatted && !report.root) return { violations: [] }
+  if (!claim.formatted && !report.root) return { violations: history.violations }
+  const violations = history.violations.concat(
+    report.findings.map((finding): Violation => ({ ...finding, phase })),
+  )
   if (!report.root) return { violations: violations.concat(missingRoot(report)) }
 
   violations.push(...checkRoot(history, claim, report.root))
@@ -75,14 +77,19 @@ export async function checkLiveVolume(
   driver: DiskfsDriver,
   history: DiskHistory,
 ): Promise<readonly Violation[]> {
-  const { candidates, problem } = history.expectedAt(driver.currentMutationSeq())
-  const [state] = candidates
   const phase = CheckPhase.LIVE
-  if (!state) return [{ property: DiskProperty.REPLIES, phase, detail: problem ?? "unknown" }]
+  const broken = (detail: string) =>
+    history.violations.concat({ property: DiskProperty.REPLIES, phase, detail })
+  const at = driver.currentMutationSeq()
+  if (!history.mayRestAt(at)) {
+    return broken(`the volume is at change ${at}, but ${history.highestAnswered} was answered`)
+  }
+  const { candidates, problem } = history.expectedAt(at)
+  const [state] = candidates
+  if (!state) return broken(problem ?? "unknown")
   const expected = state.tree()
-  return history.violations.concat(
-    compareTrees(expected, await readVolume(driver, expected), phase),
-  )
+  const differences = compareTrees(expected, await readVolume(driver, expected), phase)
+  return history.violations.concat(differences)
 }
 
 function missingRoot(report: ImageReport): readonly Violation[] {

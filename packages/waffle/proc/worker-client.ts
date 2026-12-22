@@ -1,3 +1,4 @@
+import type { SleepJoinKey, SleepWait } from "../core/control/sleep.ts"
 import {
   commandExecTransfer,
   commandTransferFailed,
@@ -94,6 +95,8 @@ import {
   readOwnerStartStatus,
   resolveSpawnSources,
   runForkCancel,
+  runSleepReserve,
+  runSleepFinish,
   runContinuationReserve,
   runContinuationFinish,
   runForkExec,
@@ -1285,6 +1288,14 @@ export class WorkerProcessClient {
       this.pid,
     )
   }
+  sleepReserve(wait: SleepWait): SleepJoinKey | number {
+    return runSleepReserve(this.continuationLane(false), wait)
+  }
+
+  sleepFinish(attemptId: number, errno: number): number {
+    return runSleepFinish(this.continuationLane(true), attemptId, errno)
+  }
+
   continuationReserve(
     request: SpawnRequest,
     dispatcher: import("../core/control/signal-restart.js").SignalDispatcherHandle,

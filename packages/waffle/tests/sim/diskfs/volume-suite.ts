@@ -84,6 +84,33 @@ export const volumeSuite: Suite<VolumeInput> = {
       replace: "      throw error\n",
       caughtBy: DiskProperty.ALLOCATION,
     },
+    {
+      name: "lost-write",
+      file: join(DISKFS, "mutations.ts"),
+      find: `if (len === 0) {
+    return {
+      mutationSeq: host.currentMutationSeq(),
+      inode: host.toRecord(node),
+      bytesWritten: 0,`,
+      replace: `if (len < 4096) {
+    return {
+      mutationSeq: host.currentMutationSeq(),
+      inode: host.toRecord(node),
+      bytesWritten: len,`,
+      caughtBy: DiskProperty.REPLIES,
+    },
+    {
+      // Only a volume that collects by itself, so the mounts that check a crash cannot show it.
+      name: "stale-receipt",
+      file: join(DISKFS, "engine.ts"),
+      find: "return runDiskfsSync(this.syncHost(), writeWatermark)",
+      replace: `return runDiskfsSync(this.syncHost(), writeWatermark).then((receipt) =>
+      this.gcSchedule && receipt.throughMutation > 0n
+        ? { ...receipt, throughMutation: receipt.throughMutation - 1n }
+        : receipt,
+    )`,
+      caughtBy: DiskProperty.SYNC_COVERAGE,
+    },
   ],
   async prepare(mutant) {
     const program = await buildProgram<typeof volumeProgram>(PROGRAM, mutant)
@@ -177,8 +204,11 @@ async function finish(
   reportViolations(world, await world.call(volume, "look", (program) => program.look()))
   const saved = await world.call(volume, "sync", (program) => program.sync())
   world.always(DiskProperty.ALLOCATION, saved, "a disk without faults refused a sync")
+  // What it was told since the last look, and what the last answers promised.
+  reportViolations(world, await world.call(volume, "look", (program) => program.look()))
   const closed = await world.call(volume, "release", (program) => program.release())
   world.always(DiskProperty.ALLOCATION, closed, "a disk without faults refused to close")
+  await world.call(volume, "check the disk", (program) => program.checkDisk())
 }
 
 /** Deleting always works, however full the volume or its site is, once nobody reads what is deleted. */

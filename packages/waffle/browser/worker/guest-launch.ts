@@ -1,3 +1,4 @@
+import type { ContinuationCompletion } from "./continuation-types.js"
 import { EBADF, EISDIR } from "../../core/control/errno.js"
 import type { Stream, Wasi } from "../../core/index.js"
 import { NodeKinds } from "../../core/node-kinds.js"
@@ -208,6 +209,7 @@ export async function runWorkerGuest<R extends RuntimeWorkerRequest>(options: {
   readonly enter: () => void
   readonly launchGuest: () => { readonly completion: number | Promise<number> } | undefined
   readonly finish: (result: WorkerResult) => void
+  readonly finishCommand: (completion: ContinuationCompletion) => void
   readonly postToHost: (message: RuntimeWorkerMessage, transfer?: Transferable[]) => void
   readonly checkActive: () => void
   readonly checkFatal: () => void
@@ -248,8 +250,7 @@ export async function runWorkerGuest<R extends RuntimeWorkerRequest>(options: {
     return
   }
   if (continuation) {
-    const code = continuation.complete(wasi.launch(instance, enter))
-    finish({ code: code ?? 0 })
+    options.finishCommand(continuation.complete(wasi.launch(instance, enter)))
     return
   }
   const launched = launchGuest()

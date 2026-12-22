@@ -23,6 +23,7 @@ pub mod abi;
 pub mod admit;
 mod analysis;
 pub mod arena;
+mod capture;
 pub mod closure;
 mod emit;
 pub mod functions;

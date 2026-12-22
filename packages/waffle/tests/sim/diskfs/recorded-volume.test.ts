@@ -52,7 +52,7 @@ test("a publication whose root fails to land is not promised", async () => {
 
 /** A volume that installs a file it is asked for, and then says that it did not. */
 async function volumeThatLeaks() {
-  const target = await TestVolume.format()
+  const target = await TestVolume.format(undefined, 10_000n)
   const { driver, volume, history } = target
   const shipped = driver.commitCompleteFile.bind(driver)
   driver.commitCompleteFile = async (bytes, parent, name) => {
