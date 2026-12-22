@@ -1,21 +1,25 @@
+import { concatBytes } from "../../../vfs/bytes.js"
 import { isVfsErrnoError } from "../../../vfs/errno.js"
 import type { Publication, RootedFilesystem } from "../../../vfs/public/types.js"
 import type { SyncResult } from "../../../vfs/types.js"
 import { VfsWorkerHostClient } from "../../../vfs/worker/host-client.js"
-import type { Acknowledgement } from "./oracle/history.js"
+import {
+  PageRequestKind,
+  type AskPage,
+  type OpenRequest,
+  type PageAnswer,
+  type PageRequest,
+} from "./page-requests.js"
 
 /** The top twice, since the others do not exist until a command makes them. */
 const DIRECTORIES = ["", "", "p/", "p/q/"]
 const NAMES = ["a", "b", "c", "d"]
-/** Around the inline limit, a block edge, and a few blocks. */
-const SIZES = [0, 1, 256, 257, 4096, 4097, 9000, 20_000]
+/** One byte for the plainest choice, then around the inline limit, a block edge and a few blocks. */
+const SIZES = [1, 0, 256, 257, 4096, 4097, 9000, 20_000]
 const TMPFS_BYTES = 1024 * 1024
 
-/** Hears of every receipt the page gets, at the moment the page has it. */
-type Told = (receipt: Acknowledgement) => void
-
 let client: VfsWorkerHostClient
-let told: Told
+let ask: AskPage
 let root: RootedFilesystem
 let operations = 0
 
@@ -46,80 +50,193 @@ class Draw {
   /** Drawn before anything else, so that a command with few numbers can be durable too. */
   publication() {
     operations += 1
-    const durability = this.one(["durable", "visible"] as const)
-    return { operation: `op-${operations}`, durability }
+    return { operation: `op-${operations}`, isDurable: this.below(2) === 0 }
   }
 }
 
-/** What a page can ask, each with how often it is asked. */
+/** What a page can do, each with how often it does it. */
 const CHANGES: readonly (readonly [number, (draw: Draw) => Promise<unknown>])[] = [
   [5, writeInPlace],
   [6, replaceFile],
   [3, replaceContent],
   [3, publishStage],
-  [3, (draw) => root.mkdir(draw.one(["p", "p/q"]), { recursive: draw.below(2) === 0 })],
-  [3, (draw) => root.rename(draw.path(), draw.path(), { exchange: draw.below(4) === 1 })],
-  [3, (draw) => root.unlink(draw.path())],
-  [1, (draw) => root.rmdir(draw.one(["p/q", "p"]))],
-  [1, (draw) => root.link(draw.path(), draw.path())],
-  [1, (draw) => root.symlink("target", draw.path())],
-  [1, (draw) => root.chmod(draw.path(), 0o600 + draw.below(64))],
-  [2, (draw) => root.readFile(draw.path())],
+  [3, mkdir],
+  [3, rename],
+  [3, (draw) => unlink(draw.path())],
+  [1, (draw) => rmdir(draw.one(["p/q", "p"]))],
+  [1, link],
+  [1, (draw) => symlink("target", draw.path())],
+  [1, (draw) => chmod(draw.path(), 0o600 + draw.below(64))],
+  [2, (draw) => readFile(draw.path())],
 ]
 const TOTAL_WEIGHT = CHANGES.reduce((total, [weight]) => total + weight, 0)
 
-async function published(publication: Promise<Publication>): Promise<void> {
-  const result = await publication
-  if (result.durability === "durable") told(result.receipt)
+/** Every call goes through here, so that no request and no answer is missed. */
+async function asking<T>(
+  request: PageRequest,
+  call: () => Promise<T>,
+  answerOf: (result: T) => PageAnswer = () => ({}),
+): Promise<T> {
+  const asked = ask(request)
+  let result: T
+  try {
+    result = await call()
+  } catch (error) {
+    if (isVfsErrnoError(error)) asked.refused(error.errno, error.message)
+    throw error
+  }
+  asked.done(answerOf(result))
+  return result
 }
 
-function saved(results: readonly SyncResult[]): void {
-  for (const result of results) if (result.kind === "durable") told(result)
+/** A call that no name on the volume can stand in the way of. */
+function handling<T>(what: string, call: () => Promise<T>): Promise<T> {
+  return asking({ kind: PageRequestKind.HANDLE, what }, call)
 }
 
-async function replaceFile(draw: Draw): Promise<void> {
+function publish(
+  request: Extract<PageRequest, { readonly isDurable: boolean }>,
+  call: (options: { operation: string; durability: "durable" | "visible" }) => Promise<Publication>,
+): Promise<Publication> {
+  const { operation, isDurable } = request
+  const durability = isDurable ? "durable" : "visible"
+  return asking(
+    request,
+    () => call({ operation, durability }),
+    (result) => (result.durability === "durable" ? { receipt: result.receipt } : {}),
+  )
+}
+
+function save(call: () => Promise<readonly SyncResult[]>): Promise<unknown> {
+  return asking({ kind: PageRequestKind.SYNC }, call, (results) => {
+    return { receipt: results.find((result) => result.kind === "durable") }
+  })
+}
+
+function replaceFile(draw: Draw): Promise<unknown> {
   const publication = draw.publication()
-  await published(root.replaceFile(draw.path(), draw.bytes(), publication))
+  const request = { path: draw.path(), bytes: draw.bytes(), ...publication }
+  return publish({ kind: PageRequestKind.REPLACE_FILE, ...request }, (options) =>
+    root.replaceFile(request.path, request.bytes, options),
+  )
 }
 
-async function replaceContent(draw: Draw): Promise<void> {
+function replaceContent(draw: Draw): Promise<unknown> {
   const publication = draw.publication()
-  await published(root.replaceContent(draw.path(), draw.bytes(), publication))
+  const request = { path: draw.path(), bytes: draw.bytes(), ...publication }
+  return publish({ kind: PageRequestKind.REPLACE_CONTENT, ...request }, (options) =>
+    root.replaceContent(request.path, request.bytes, options),
+  )
 }
 
 /** Write part of a file through a handle, and sometimes wait for that file alone. */
 async function writeInPlace(draw: Draw): Promise<void> {
-  const file = await root.open(draw.path(), { access: "readwrite", create: true })
+  const request: OpenRequest = { kind: PageRequestKind.OPEN, path: draw.path() }
+  const file = await asking(request, () =>
+    root.open(request.path, { access: "readwrite", create: true }),
+  )
   try {
-    await file.write(draw.bytes(), { offset: BigInt(draw.one(SIZES)) })
-    if (draw.below(4) === 1) await file.truncate(BigInt(draw.one(SIZES)))
-    if (draw.below(4) === 1) saved([await file.sync()])
+    const bytes = draw.bytes()
+    const offset = BigInt(draw.one(SIZES))
+    await asking(
+      { kind: PageRequestKind.WRITE, file: request, offset, bytes },
+      () => file.write(bytes, { offset }),
+      (value) => ({ value }),
+    )
+    if (draw.below(4) === 1) {
+      const size = BigInt(draw.one(SIZES))
+      await asking({ kind: PageRequestKind.TRUNCATE, file: request, size }, () =>
+        file.truncate(size),
+      )
+    }
+    if (draw.below(4) === 1) await save(async () => [await file.sync()])
   } finally {
-    await file.close()
+    await handling("close", () => file.close())
   }
 }
 
-async function publishStage(draw: Draw): Promise<void> {
+async function publishStage(draw: Draw): Promise<unknown> {
   const publication = draw.publication()
-  const stage = await root.stageFile()
-  for (let chunks = draw.below(3); chunks >= 0; chunks -= 1) await stage.write(draw.bytes())
-  if (draw.below(5) === 1) return stage.abort()
-  await stage.finish()
-  await published(root.replaceFile(draw.path(), stage, publication))
+  const stage = await handling("new stage", () => root.stageFile())
+  const chunks: Uint8Array[] = []
+  for (let more = draw.below(3); more >= 0; more -= 1) {
+    const chunk = draw.bytes()
+    chunks.push(chunk.slice())
+    await handling("append", () => stage.write(chunk))
+  }
+  if (draw.below(5) === 1) return handling("abort", () => stage.abort())
+  await handling("finish", () => stage.finish())
+  const request = { path: draw.path(), bytes: concatBytes(chunks), ...publication }
+  return publish({ kind: PageRequestKind.REPLACE_FILE, ...request }, (options) =>
+    root.replaceFile(request.path, stage, options),
+  )
+}
+
+function mkdir(draw: Draw): Promise<void> {
+  const path = draw.one(["p", "p/q"])
+  const recursive = draw.below(2) === 0
+  return asking({ kind: PageRequestKind.MKDIR, path, recursive }, () =>
+    root.mkdir(path, { recursive }),
+  )
+}
+
+function rename(draw: Draw): Promise<void> {
+  const from = draw.path()
+  const to = draw.path()
+  const exchange = draw.below(4) === 1
+  return asking({ kind: PageRequestKind.RENAME, from, to, exchange }, () =>
+    root.rename(from, to, { exchange }),
+  )
+}
+
+function unlink(path: string): Promise<boolean> {
+  return asking(
+    { kind: PageRequestKind.UNLINK, path },
+    () => root.unlink(path),
+    (value) => ({ value }),
+  )
+}
+
+function rmdir(path: string): Promise<void> {
+  return asking({ kind: PageRequestKind.RMDIR, path }, () => root.rmdir(path))
+}
+
+function link(draw: Draw): Promise<void> {
+  const from = draw.path()
+  const to = draw.path()
+  return asking({ kind: PageRequestKind.LINK, from, to }, () => root.link(from, to))
+}
+
+function symlink(target: string, path: string): Promise<void> {
+  return asking({ kind: PageRequestKind.SYMLINK, target, path }, () => root.symlink(target, path))
+}
+
+function chmod(path: string, mode: number): Promise<unknown> {
+  return asking({ kind: PageRequestKind.CHMOD, path, mode }, () => root.chmod(path, mode))
+}
+
+function readFile(path: string): Promise<unknown> {
+  return asking(
+    { kind: PageRequestKind.READ_FILE, path },
+    () => root.readFile(path),
+    ({ bytes }) => ({ value: bytes }),
+  )
 }
 
 /** Start the kernel at the other end of `port`, as a page that opens its workspace. */
-export async function open(port: MessagePort, onReceipt: Told): Promise<boolean> {
-  told = onReceipt
+export async function open(port: MessagePort, askPage: AskPage): Promise<boolean> {
+  ask = askPage
   try {
-    client = await VfsWorkerHostClient.open(
-      {
-        mounts: [{ at: "/", type: "diskfs", backend: "memory", workspace: "simulated" }],
-        tmpfsBytes: TMPFS_BYTES,
-      },
-      { worker: port as unknown as Worker },
+    client = await asking({ kind: PageRequestKind.MOUNT }, () =>
+      VfsWorkerHostClient.open(
+        {
+          mounts: [{ at: "/", type: "diskfs", backend: "memory", workspace: "simulated" }],
+          tmpfsBytes: TMPFS_BYTES,
+        },
+        { worker: port as unknown as Worker },
+      ),
     )
-    root = await client.root("/")
+    root = await handling("root", () => client.root("/"))
     return true
   } catch (error) {
     return refused(error)
@@ -145,11 +262,19 @@ export async function change(numbers: readonly number[]): Promise<boolean> {
 /** Save everything. False when the disk could not. */
 export async function sync(): Promise<boolean> {
   try {
-    saved(await client.sync())
+    await save(() => client.sync())
     return true
   } catch (error) {
     return refused(error)
   }
+}
+
+/** Read every file there is. What a missing one answers is checked as well. */
+export async function readAll(): Promise<void> {
+  const paths = Array.from(new Set(DIRECTORIES)).flatMap((directory) =>
+    NAMES.map((name) => directory + name),
+  )
+  await Promise.all(paths.map((path) => readFile(path).catch(refused)))
 }
 
 export function dispose(): Promise<void> {

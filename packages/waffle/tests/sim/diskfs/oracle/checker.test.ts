@@ -69,8 +69,7 @@ class MisdirectingDisk extends StepDisk {
 
 async function volumeWithFile(steps?: DiskSteps, disk?: (history: DiskHistory) => StepDisk) {
   const history = new DiskHistory()
-  const made =
-    disk?.(history) ?? new StepDisk(steps ?? IMMEDIATE_STEPS, { onPublish: history.publish })
+  const made = disk?.(history) ?? new StepDisk(steps ?? IMMEDIATE_STEPS, history.diskEvents)
   const volume = await TestVolume.open(made, history)
   const file = await volume.create("file")
   await volume.write(file, new Uint8Array(9000).fill(1))
@@ -93,7 +92,7 @@ test("a volume that synced its work passes every check", async () => {
   expect(await checkLiveVolume(volume.driver, volume.history)).toEqual([])
 
   // The next mount starts from the image and can crash again.
-  const disk = await StepDisk.fromImage(image, IMMEDIATE_STEPS, { onPublish: next!.publish })
+  const disk = await StepDisk.fromImage(image, IMMEDIATE_STEPS, next!.diskEvents)
   const reopened = await TestVolume.open(disk, next!)
   await reopened.unlink("file")
   await reopened.volume.sync()
@@ -109,7 +108,7 @@ test("a disk that crashes before its first root holds nothing, which is fine", a
 test("a torn first root loses nothing, since the volume was never saved", async () => {
   const steps = new NextPublish()
   const history = new DiskHistory()
-  const disk = new StepDisk(steps, { onPublish: history.publish })
+  const disk = new StepDisk(steps, history.diskEvents)
   steps.arm(DiskFaultKind.TORN_SLOT)
   await expect(TestVolume.open(disk, history)).rejects.toThrow("torn")
   expect(await brokenIn(history, await disk.crashImage())).toEqual([])
@@ -118,8 +117,8 @@ test("a torn first root loses nothing, since the volume was never saved", async 
 describe("durability", () => {
   test("crash.sync-lost: a sync was acknowledged before anything was durable", async () => {
     let disk!: LyingDisk
-    const { volume, file } = await volumeWithFile(undefined, ({ publish }) => {
-      disk = new LyingDisk(IMMEDIATE_STEPS, { onPublish: publish })
+    const { volume, file } = await volumeWithFile(undefined, ({ diskEvents }) => {
+      disk = new LyingDisk(IMMEDIATE_STEPS, diskEvents)
       return disk
     })
     expect(await volume.brokenByCrash()).toEqual([])
@@ -138,8 +137,8 @@ describe("durability", () => {
 
   test("image.root-record: the root was durable before the blocks below it", async () => {
     let disk!: UnorderedDisk
-    const { volume, file } = await volumeWithFile(undefined, ({ publish }) => {
-      disk = new UnorderedDisk(IMMEDIATE_STEPS, { onPublish: publish })
+    const { volume, file } = await volumeWithFile(undefined, ({ diskEvents }) => {
+      disk = new UnorderedDisk(IMMEDIATE_STEPS, diskEvents)
       return disk
     })
     disk.unordered = true
@@ -163,8 +162,8 @@ describe("durability", () => {
   test("image.data-blocks: a live block was written over while its root is current", async () => {
     const steps = new NextPublish()
     let disk!: MisdirectingDisk
-    const { volume, file } = await volumeWithFile(undefined, ({ publish }) => {
-      disk = new MisdirectingDisk(steps, { onPublish: publish })
+    const { volume, file } = await volumeWithFile(undefined, ({ diskEvents }) => {
+      disk = new MisdirectingDisk(steps, diskEvents)
       return disk
     })
     disk.victim = await addressOf(disk, "file data")

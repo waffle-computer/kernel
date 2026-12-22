@@ -113,7 +113,7 @@ test("prepared commands launch through the selected runtime with no tool budget"
   expect(performance.getEntriesByName("waffle:program:store-open")).toHaveLength(0)
 })
 
-test("the default repair and a selected runtime share a single store queue", () => {
+test("the default repair and a selected runtime share a single store", () => {
   const fixture = fileURLToPath(new URL("./fixtures/wafflify-realm.ts", import.meta.url))
   execFileSync(process.execPath, [fixture], { timeout: CHILD_LIMIT_MS, stdio: "pipe" })
 })

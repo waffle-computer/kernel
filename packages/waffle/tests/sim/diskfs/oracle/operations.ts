@@ -35,6 +35,8 @@ interface NamedOperation {
   readonly parent: bigint
   readonly name: Uint8Array
   readonly opId?: string
+  /** It only applies to a certain version of what has the name. */
+  readonly isConditional: boolean
 }
 
 /** The request as plain data. The model needs nothing from the volume to know its result. */
@@ -68,13 +70,25 @@ export type DiskOperation =
       readonly opId: string
     })
 
+/** Everything but a plain mutation can be given an ID, and is then answered once. */
+export type PublicOperation = Exclude<
+  DiskOperation,
+  { readonly kind: typeof OperationKind.MUTATION }
+>
+
+export function nameOfOperation(operation: DiskOperation): string {
+  return operation.kind === OperationKind.MUTATION ? operation.tx.kind : operation.kind
+}
+
 /** What the volume answered. */
 export interface OperationReply {
   readonly mutationSeq: bigint
   /** The inode the operation created or changed. */
   readonly ino?: bigint
-  /** Nothing changed: a no-op, or a receipt answered again. */
+  /** The volume says that nothing changed: a no-op, or a receipt answered again. */
   readonly unchanged?: boolean
+  /** How many bytes the volume says a write stored. */
+  readonly bytesWritten?: number
   /** The inodes below a published directory, by path from it, such as "/lib/index.js". */
   readonly treeInos?: ReadonlyMap<string, bigint>
 }

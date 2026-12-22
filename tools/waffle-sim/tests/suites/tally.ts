@@ -27,6 +27,18 @@ export const tally: Suite<TallyInput> = {
         "const before = total\n  await new Promise((resolve) => setTimeout(resolve, 1))\n  total = before + amount",
       caughtBy: SUM,
     },
+    // Loses an amount like the first, but an addition of 9 waits until the run is out of events.
+    {
+      name: "stuck-add",
+      file: PROGRAM,
+      find: "total += amount",
+      replace: `const before = total
+  do {
+    await new Promise((resolve) => setTimeout(resolve, 1))
+  } while (amount === 9)
+  total = before + amount`,
+      caughtBy: SUM,
+    },
     // Never finishes, so no check of the run itself can name it.
     {
       name: "endless-add",

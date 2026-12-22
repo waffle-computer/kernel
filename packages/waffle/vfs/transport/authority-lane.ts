@@ -123,8 +123,11 @@ export function encodeSpawnFdsFrame(
   return end
 }
 
+export const CHECK_SLEEP_ELIGIBLE = "checkSleepEligible"
+
 /** Requests an authority lane may make, as the kernel's spawn host serves them. */
 export type AuthorityRequest =
+  | { readonly type: typeof CHECK_SLEEP_ELIGIBLE; readonly contextKey: ContextKey }
   | {
       readonly type: "spawnFds"
       readonly sourceContextKey: ContextKey
@@ -793,6 +796,9 @@ async function serveAuthorityFrame(
   stages: StageCompletions,
 ): Promise<AuthorityFrameResult | (() => number)> {
   switch (frame.opcode) {
+    case AuthorityOpcode.CHECK_SLEEP_ELIGIBLE:
+      await serve({ type: CHECK_SLEEP_ELIGIBLE, contextKey: decodeContextKey(frame.arg0) })
+      return { res: 0n, replyBytes: 0 }
     case AuthorityOpcode.EXIT_PROCESS:
       await serve({ type: "exitProcess", contextKey: decodeContextKey(frame.arg0) })
       return { res: 0n, replyBytes: 0 }

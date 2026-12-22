@@ -168,6 +168,7 @@ export class AdapterLaunches {
     membership.pendingAcquisition(context.observation)
     this.pending.set(context.pid, pendingLaunch)
     const settled = () => {
+      if (transport) images.releaseBeforeAttach(transport)
       pendingLaunch.acquiring = false
       membership.acquired(context.observation)
       launch.pending = undefined

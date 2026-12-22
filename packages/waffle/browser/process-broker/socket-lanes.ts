@@ -1,5 +1,5 @@
 import { WasmImportModule } from "../../memory/wasm-format.js"
-import { bytes, type RuntimeReservations } from "../../memory/reservations.js"
+import { bytes, type BufferCharge, type RuntimeReservations } from "../../memory/reservations.js"
 import { isSocketKernelFdToken } from "../../proc/filesystem-codec.js"
 import { MessageChannelConstructor } from "../../proc/intrinsics/host.js"
 import type { WorkerProcessTransport } from "../../proc/worker-client.js"
@@ -25,6 +25,9 @@ export type LaneProcess = Pick<AttachSocketLaneOptions, "egress" | "image">
 /** Tracks a 68 KiB socket lane SAB and its guest + router I13 release witnesses. */
 export interface SocketLaneHold {
   readonly lane: SharedArrayBuffer
+  readonly charge?: BufferCharge
+  exposed: boolean
+  routerFailed?: boolean
   readonly pagePort: MessagePort
   readonly guestPort: MessagePort
   readonly connection: SocketLaneConnection
@@ -95,9 +98,19 @@ function prepareSocketLane(
     kind: "fixed-buffer",
     length: bytes(NET_LANE_BYTES),
   })
-  const channel = new MessageChannelConstructor()
+  let channel: MessageChannel
+  try {
+    channel = new MessageChannelConstructor()
+  } catch (error) {
+    host.reservations.release("control", lane)
+    throw error
+  }
+  const charge = host.reservations.charge("control", lane)
+  charge?.defer()
   return {
     lane,
+    charge,
+    exposed: false,
     pagePort: channel.port1,
     guestPort: channel.port2,
     connection: { lane, port: channel.port2 },
@@ -149,7 +162,7 @@ function attachSocketLane(
       if (hold.detached) {
         closeSocketLane(hold.lane, "canceled")
         hold.threadPark?.wake()
-        await attached.detach()
+        await releaseRouterLane(host, hold, attached)
         return undefined
       }
       return attached
@@ -161,6 +174,19 @@ function attachSocketLane(
       if (!hold.detached && !host.suspended()) host.report(error)
       return undefined
     })
+}
+
+async function releaseRouterLane(
+  host: SocketLaneBrokerHost,
+  hold: SocketLaneHold,
+  lane: AttachedSocketLaneHandle,
+) {
+  try {
+    await lane.detach()
+  } catch (error) {
+    hold.routerFailed = true
+    host.report(error)
+  }
 }
 
 function detachSocketLane(
@@ -179,20 +205,19 @@ function detachSocketLane(
     hold.pagePort.close()
     hold.routerSettled = true
     hold.threadPark?.settle(ThreadParkRecipient.SOCKET)
-    onSettled?.(hold)
     tryReleaseSocketLane(host, hold)
+    onSettled?.(hold)
     hold.detachPromise = Promise.resolve()
     return hold.detachPromise
   }
   hold.detachPromise = pending
-    .then((attached) => attached?.detach())
-    .catch(() => {})
+    .then((attached) => attached && releaseRouterLane(host, hold, attached))
     .finally(() => {
       hold.pagePort.close()
       hold.routerSettled = true
-      hold.threadPark?.settle(ThreadParkRecipient.SOCKET)
-      onSettled?.(hold)
+      hold.threadPark?.settle(ThreadParkRecipient.SOCKET, !hold.routerFailed)
       tryReleaseSocketLane(host, hold)
+      onSettled?.(hold)
     })
   return hold.detachPromise
 }
@@ -201,7 +226,33 @@ function detachSocketLane(
 export class SocketLaneManager {
   private readonly holdsByImageKey = new Map<number, Set<SocketLaneHold>>()
 
+  private readonly live = new Set<SocketLaneHold>()
+  private exposed = false
+
   constructor(private readonly host: SocketLaneBrokerHost) {}
+
+  exposeAll(): void {
+    this.exposed = true
+    for (const hold of this.live) {
+      hold.exposed = true
+      hold.charge?.expose()
+    }
+  }
+
+  async canSleep(hold: SocketLaneHold | undefined, key: number): Promise<boolean> {
+    if (!hold) return true
+    const attached = await hold.attached
+    return (
+      Boolean(attached) &&
+      !hold.detached &&
+      hold.imageKey === key &&
+      hold.router?.canSleep(key) === true
+    )
+  }
+
+  needsLane(module: WebAssembly.Module, transport: WorkerProcessTransport): boolean {
+    return Boolean(this.host.activateSocketRouter) && needsSocketLaneFor(module, transport)
+  }
 
   /** Whether launching `module` on `transport` and `filesystem` will allocate a socket lane. */
   willNeedLane(
@@ -209,8 +260,7 @@ export class SocketLaneManager {
     transport: WorkerProcessTransport,
     filesystem: FilesystemIdentity,
   ): boolean {
-    if (!this.host.activateSocketRouter || !filesystem.slotTable) return false
-    return needsSocketLaneFor(module, transport)
+    return Boolean(filesystem.slotTable) && this.needsLane(module, transport)
   }
 
   prepare(
@@ -218,7 +268,14 @@ export class SocketLaneManager {
     transport: WorkerProcessTransport,
     filesystem: FilesystemIdentity,
   ): SocketLaneHold | undefined {
-    return prepareSocketLane(this.host, options, transport, filesystem)
+    const hold = prepareSocketLane(this.host, options, transport, filesystem)
+    if (!hold) return
+    this.live.add(hold)
+    if (this.exposed) {
+      hold.exposed = true
+      hold.charge?.expose()
+    }
+    return hold
   }
 
   connectionOf(hold: SocketLaneHold | undefined): SocketLaneConnection | undefined {
@@ -255,6 +312,7 @@ export class SocketLaneManager {
 
   settleGuest(hold: SocketLaneHold | undefined, proven: boolean): void {
     settleSocketLaneGuest(this.host, hold, proven)
+    if (hold?.released) this.live.delete(hold)
   }
 
   /**
@@ -290,6 +348,7 @@ export class SocketLaneManager {
   }
 
   private untrackHold(hold: SocketLaneHold): void {
+    if (hold.released) this.live.delete(hold)
     if (hold.imageKey === undefined) return
     const set = this.holdsByImageKey.get(hold.imageKey)
     if (!set) return
@@ -329,8 +388,13 @@ function settleSocketLaneGuest(
 
 function tryReleaseSocketLane(host: SocketLaneBrokerHost, hold: SocketLaneHold): void {
   if (hold.released) return
-  if (hold.postedToGuest && (!hold.guestSettled || !hold.guestProven)) return
+  if (hold.postedToGuest && !hold.guestSettled) return
   if (!hold.routerSettled) return
   hold.released = true
-  host.reservations.release("control", hold.lane)
+  if (hold.routerFailed || (hold.postedToGuest && !hold.guestProven)) {
+    hold.charge?.unproven()
+    return
+  }
+  hold.charge?.undefer()
+  if (!hold.exposed) host.reservations.release("control", hold.lane)
 }

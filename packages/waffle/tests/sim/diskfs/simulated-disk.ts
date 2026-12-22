@@ -32,6 +32,7 @@ export interface RootOwner {
 export interface AttachedDisk {
   readonly disk: StepDisk
   readonly history: DiskHistory
+  readonly checked: CheckedSteps
 }
 
 let attached: AttachedDisk | undefined
@@ -54,13 +55,19 @@ export async function attachDisk(setup: DiskSetup, owner?: RootOwner): Promise<A
   const { steps, crashes, maxBlocks, left } = setup
   const history = await historyAfter(setup, owner)
   const checked = new CheckedSteps(steps, crashes, maxBlocks)
-  const options = { onPublish: history.publish }
+  const events = history.diskEvents
   const disk = left
-    ? await StepDisk.fromImage(left.image, checked, options)
-    : new StepDisk(checked, options)
+    ? await StepDisk.fromImage(left.image, checked, events)
+    : new StepDisk(checked, events)
   checked.watch(disk, history)
-  attached = { disk, history }
+  attached = { disk, history, checked }
   return attached
+}
+
+/** Check what a crash would leave now, when no request to the disk is left to do it. */
+export async function checkDisk(): Promise<void> {
+  if (!attached) throw new Error("No disk was attached")
+  await attached.checked.sample("the end")
 }
 
 /**

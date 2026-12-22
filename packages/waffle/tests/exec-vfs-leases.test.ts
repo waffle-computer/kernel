@@ -1113,7 +1113,6 @@ test("core/preview1-abi.ts signature tables match real Worker linker imports and
     ["wasi_snapshot_preview1.fd_filestat_set_times", 1],
     ["wasi_snapshot_preview1.fd_pread", 1],
     ["wasi_snapshot_preview1.fd_pwrite", 1],
-    ["wasi_snapshot_preview1.fd_read", 1],
     ["wasi_snapshot_preview1.fd_readdir", 1],
     ["wasi_snapshot_preview1.fd_tell", 1],
     ["wasi_snapshot_preview1.fd_write", 1],

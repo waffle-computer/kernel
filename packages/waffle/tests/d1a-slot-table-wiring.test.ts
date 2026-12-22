@@ -43,7 +43,8 @@ import { TmpfsDriver } from "../vfs/tmpfs.js"
 import { createSlotTableCells } from "../vfs/transport/guest-client-encoding.js"
 import { LaneSupervisor, VfsGuestClient, VfsKernelDispatcher } from "../vfs/transport/index.js"
 import {
-  EVENT_NOTIFY_BYTES,
+  DEFAULT_BOUNDED_ADMITTED_LANES,
+  eventNotifyBytes,
   LaneState,
   WORD_ATTACH_GENERATION,
   WORD_OWNER_EPOCH,
@@ -65,7 +66,7 @@ const UNPROVEN_CONTEXT_BYTES =
   VFS_IDENTITY_COUNTER_BYTES +
   VFS_OWNER_STATES_BYTES +
   VFS_CELL_BYTES +
-  EVENT_NOTIFY_BYTES
+  eventNotifyBytes(DEFAULT_BOUNDED_ADMITTED_LANES)
 
 const cleanups: (() => void | Promise<void>)[] = []
 

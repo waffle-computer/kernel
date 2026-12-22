@@ -285,29 +285,23 @@ function awaitOwnCancellations(context: ActiveGuestContext, direction: AudioDire
   return AUDIO_ERRNO.OK
 }
 
+/**
+ * Whether the stream has ended, without `guestLock`. Another thread can close it and the page can
+ * reuse its slot at any time. The page records why a stream ended before it reuses the slot, and
+ * advances the generation before it clears that. So this reads the generation last, and a caller
+ * calls this after it samples any other header word: `OK` means the samples are this stream's.
+ */
 function checkWaitTerminal(
   slot: GuestAudioSlot,
   expectedGeneration: number,
   revocation: Int32Array,
 ): number {
-  const header = slot.header
-  const generation = atomicsLoad(header, AudioHeaderWord.GENERATION)
+  const revoked = isRevoked(revocation)
+  const errno = slot.ring.terminalErrno()
+  const generation = atomicsLoad(slot.header, AudioHeaderWord.GENERATION)
   if (generation !== expectedGeneration) return AUDIO_ERRNO.PIPE
-  const recorded = atomicsLoad(header, AudioHeaderWord.TERMINAL_ERRNO)
-  if (recorded < 0) return recorded
-  const state = atomicsLoad(header, AudioHeaderWord.SLOT_STATE)
-  const ctxState = atomicsLoad(header, AudioHeaderWord.CONTEXT_STATE)
-  const slotRevoked = atomicsLoad(header, AudioHeaderWord.SLOT_REVOKED)
-  if (
-    isRevoked(revocation) ||
-    slotRevoked !== 0 ||
-    state === AudioSlotState.CLOSING ||
-    state === AudioSlotState.RETIRED ||
-    ctxState === AudioContextStateCode.CLOSED
-  ) {
-    return AUDIO_ERRNO.PIPE
-  }
-  return AUDIO_ERRNO.OK
+  if (errno !== AUDIO_ERRNO.OK) return errno
+  return revoked ? AUDIO_ERRNO.PIPE : AUDIO_ERRNO.OK
 }
 
 function validateWaitThreshold(slot: GuestAudioSlot, minFrames: number, flags: number): number {
@@ -564,10 +558,9 @@ function createActiveRegistry(context: ActiveGuestContext): AudioGuestRegistry {
       return AUDIO_ERRNO.BADF
     }
 
+    const thresholdError = validateWaitThreshold(slot, minFrames, flags)
     const initialTerminal = checkWaitTerminal(slot, generation, revocation)
     if (initialTerminal !== AUDIO_ERRNO.OK) return initialTerminal
-
-    const thresholdError = validateWaitThreshold(slot, minFrames, flags)
     if (thresholdError !== AUDIO_ERRNO.OK) return thresholdError
 
     const waitForResume = (flags & AudioWaitFlag.WAIT_FOR_RESUME) !== 0
@@ -579,13 +572,13 @@ function createActiveRegistry(context: ActiveGuestContext): AudioGuestRegistry {
       if (signals.interruptPending?.()) {
         return SIGNAL_DISPATCH_NEEDED
       }
+      // Before every check, so a change that lands after its check ends the sleep below at once.
+      const seenWake = atomicsLoad(slot.header, AudioHeaderWord.WAKE)
+      const satisfied = isWaitSatisfied(slot, minFrames, flags)
+      const ctxState = atomicsLoad(slot.header, AudioHeaderWord.CONTEXT_STATE)
       const terminal = checkWaitTerminal(slot, generation, revocation)
       if (terminal !== AUDIO_ERRNO.OK) return terminal
-
-      const seenWake = atomicsLoad(slot.header, AudioHeaderWord.WAKE)
-      if (isWaitSatisfied(slot, minFrames, flags)) return AUDIO_ERRNO.OK
-
-      const ctxState = atomicsLoad(slot.header, AudioHeaderWord.CONTEXT_STATE)
+      if (satisfied) return AUDIO_ERRNO.OK
       if (
         !waitForResume &&
         (ctxState === AudioContextStateCode.SUSPENDED ||

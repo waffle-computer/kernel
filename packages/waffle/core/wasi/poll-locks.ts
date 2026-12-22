@@ -1,3 +1,4 @@
+import type { SleepDeadline } from "./sleep-deadline.js"
 import {
   arrayAppend,
   MapConstructor,
@@ -693,6 +694,7 @@ function runPollOneoffAttempt(
   subscriptions: readonly PollSub[],
   ready: PollEvent[],
   readyBeforeSignal: boolean,
+  sleepDeadline?: SleepDeadline,
 ): number {
   const watched: Stream[] = []
   const watchedMap = new MapConstructor<Stream, true>()
@@ -728,6 +730,7 @@ function runPollOneoffAttempt(
     parkIfStopped: state.opts.parkIfJobStopped,
     isInterrupted: () => isInterruptPending(state.opts),
     readyBeforeSignal,
+    sleepDeadline,
     probe: () => {
       bindingsChangedDuringPass = false
       const { waitMs, expiredClocks } = scanPollOneoff(
@@ -826,6 +829,7 @@ function writePollEvents(state: WasiState, prepared: PreparedPoll, events: reado
 }
 
 export interface PreparedPollOptions extends InterruptibleImportOptions {
+  readonly sleepDeadline?: SleepDeadline | undefined
   /**
    * Ready descriptors win over a pending signal though the guest has no dispatcher, as under
    * `ppoll`'s temporary mask. With a dispatcher they always do.
@@ -858,6 +862,7 @@ export function waitPreparedPoll(
         prepared.subscriptions,
         attemptReady,
         readyBeforeSignal,
+        options?.sleepDeadline,
       )
       // The wait saw an interrupt. Restart unconditionally: the dispatch decides between running
       // a handler (EINTR) and resuming the wait, even when another thread took the signal first.

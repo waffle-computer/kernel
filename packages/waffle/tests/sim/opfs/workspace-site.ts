@@ -80,7 +80,10 @@ export class WorkspaceSite {
   readonly site: Site
   private readonly expected = new ExpectedWorkspaces()
   private created = 0
-  /** Volumes that nobody can see and no sweep removes, made after a clear by a page from before. */
+  /**
+   * Volumes that a page from before a clear made after it. ADR 011 accepts that nobody can see them and
+   * no sweep removes them: the page cannot tell whether somebody else uses the directory by now.
+   */
   leftByClear: readonly string[] = []
 
   constructor(
@@ -310,8 +313,6 @@ export class WorkspaceSite {
 
   private checkSwept(listed: ReadonlySet<string>): void {
     const unlisted = this.site.volumes().filter((id) => !listed.has(id))
-    // Known: a `create` that a clear overtakes makes files whose catalog row is gone, and no sweep
-    // knows of them.
     this.leftByClear = unlisted.filter((id) => this.site.isMadeTooLate(id))
     const orphans = unlisted.filter((id) => !this.site.isMadeTooLate(id))
     const detail = orphans.join(", ")

@@ -6,6 +6,7 @@ import {
   OperationKind,
   type DiskOperation,
   type OperationReply,
+  type PublicOperation,
   type SealedNode,
 } from "./operations.js"
 import { SparseBytes } from "./sparse-bytes.js"
@@ -46,7 +47,11 @@ interface ModelReceipt {
   readonly effect: ReceiptEffect
   readonly fingerprint: Uint8Array
   readonly target: ModelNode
+  readonly request: PublicOperation
 }
+
+/** What a caller may know of an inode. The same object stands for the same inode. */
+export type InodeView = Readonly<Pick<ModelNode, "ino" | "kind" | "sealed">>
 
 type Mutation<K extends PreparedMutation["kind"]> = Extract<PreparedMutation, { kind: K }>
 
@@ -129,12 +134,36 @@ export class VolumeModel {
     this.receipts.set(operation.opId, {
       mutationSeq,
       target,
+      request: operation,
       effect:
         operation.kind === OperationKind.UNPUBLISH_TREE
           ? ReceiptEffect.DETACHED
           : ReceiptEffect.PUBLISHED,
       fingerprint: fingerprintOf(operation) ?? new Uint8Array(),
     })
+  }
+
+  /** What has `name` in the directory `parent`, if both exist. */
+  lookUp(parent: bigint, name: Uint8Array): InodeView | undefined {
+    return this.byIno.get(parent)?.entries.get(bytesToKey(name))
+  }
+
+  /** The inode, unless its last name is gone: then only an open file still keeps it. */
+  named(ino: bigint): InodeView | undefined {
+    const node = this.byIno.get(ino)
+    return node && this.countLinks().has(node) ? node : undefined
+  }
+
+  /** The operation `opId` stands for, with what it was answered. */
+  receiptOf(opId: string) {
+    const receipt = this.receipts.get(opId)
+    return (
+      receipt && {
+        request: receipt.request,
+        mutationSeq: receipt.mutationSeq,
+        targetIno: receipt.target.ino,
+      }
+    )
   }
 
   tree(): LogicalTree {
@@ -221,6 +250,7 @@ export class VolumeModel {
       }
       case MutationKind.LINK: {
         const node = this.node(tx.targetIno)
+        if (node.kind === NodeKinds.DIRECTORY) throw new ImpossibleOperation("linked a directory")
         this.attach(tx.parent, tx.name, node)
         return node
       }
@@ -242,6 +272,10 @@ export class VolumeModel {
       }
       case MutationKind.TRUNCATE: {
         const node = this.node(tx.inode)
+        if (node.kind !== NodeKinds.FILE) throw new ImpossibleOperation("resized a non-file")
+        if (node.pending !== undefined && tx.size !== 0n) {
+          throw new ImpossibleOperation("resized a file that still waits for its bytes")
+        }
         delete node.pending
         node.content = node.content.resize(Number(tx.size))
         delete node.mtimeNs
@@ -287,19 +321,34 @@ export class VolumeModel {
 
   private rename(tx: Mutation<typeof MutationKind.RENAME>): ModelNode {
     const from = this.entry(tx.fromParent, tx.fromName)
+    this.assertOutside(from, tx.toParent)
+    const replaced = this.directory(tx.toParent).entries.get(bytesToKey(tx.toName))
+    if (replaced && tx.noReplace) throw new ImpossibleOperation("replaced a name that had to stay")
     if (tx.exchange) {
       const to = this.entry(tx.toParent, tx.toName)
+      this.assertOutside(to, tx.fromParent)
       this.setEntry(tx.fromParent, tx.fromName, to)
       this.setEntry(tx.toParent, tx.toName, from)
       return from
     }
-    const replaced = this.directory(tx.toParent).entries.get(bytesToKey(tx.toName))
-    if (replaced && (tx.noReplace || replaced.entries.size > 0)) {
-      throw new ImpossibleOperation("renamed over a name that had to stay")
+    if (replaced && replaced.entries.size > 0) {
+      throw new ImpossibleOperation("renamed over a directory with entries")
+    }
+    if (replaced && isDirectory(replaced) !== isDirectory(from)) {
+      throw new ImpossibleOperation(`renamed a ${from.kind} over a ${replaced.kind}`)
     }
     this.setEntry(tx.fromParent, tx.fromName, undefined)
     this.setEntry(tx.toParent, tx.toName, from)
     return from
+  }
+
+  /** A directory moved below itself would hang from nothing. */
+  private assertOutside(moved: ModelNode, parent: bigint): void {
+    const below = [moved]
+    for (const node of below) {
+      if (node.ino === parent) throw new ImpossibleOperation("moved a directory into itself")
+      below.push(...node.entries.values())
+    }
   }
 
   private build(source: SealedNode, built: Map<SealedNode, ModelNode>): ModelNode {
@@ -405,6 +454,10 @@ export class VolumeModel {
     this.byIno.set(ino, node)
     this.unnumbered = this.unnumbered.filter((other) => other !== node)
   }
+}
+
+function isDirectory({ kind }: ModelNode): boolean {
+  return kind === NodeKinds.DIRECTORY
 }
 
 /** Only installing a file lets its caller add one. */

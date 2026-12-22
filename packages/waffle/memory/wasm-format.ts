@@ -276,3 +276,11 @@ export const WasmForkImport = Object.freeze({
   Resume: "fork_resume",
 } as const)
 export type WasmForkImport = (typeof WasmForkImport)[keyof typeof WasmForkImport]
+
+export const WasmSleepImport = Object.freeze({
+  READ: "sleep_read",
+  PPOLL: "sleep_ppoll",
+  RESERVE: "sleep_reserve",
+  RESUME: "sleep_resume",
+} as const)
+export const PREPARE_SLEEP_EXPORT = "__wafflify_prepare_sleep"

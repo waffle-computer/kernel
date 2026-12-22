@@ -12,6 +12,7 @@ import {
 } from "./disk-life.ts"
 import type * as kernelProgram from "./kernel-program.ts"
 import { DiskProperty } from "./oracle/properties.ts"
+import { PageProperty } from "./page-ledger.ts"
 import type * as pageProgram from "./page-program.ts"
 import type { CrashedDisk } from "./simulated-disk.ts"
 
@@ -19,8 +20,6 @@ const KERNEL = join(import.meta.dir, "kernel-program.ts")
 const PAGE = join(import.meta.dir, "page-program.ts")
 const VFS = join(import.meta.dir, "..", "..", "..", "vfs")
 
-/** Whether a page's sync covered every change the volume had answered when the page asked. */
-const PAGE_SYNC = "page.sync-coverage"
 /** A tab whose disk has no faults opens, saves and closes well within this. */
 const SETTLE_MS = 60_000
 
@@ -42,29 +41,17 @@ async function openTab(
   const [near, far] = world.channels.connect(page, kernel)
   const setup = disk.setup(left)
   await world.call(kernel, "serve", (program) =>
-    program.serve(far as unknown as MessagePort, setup),
+    program.serve(far as unknown as MessagePort, setup, (...check) => world.always(...check)),
   )
   return world.call(page, "open", (program) =>
-    program.open(near as unknown as MessagePort, (receipt) => kernel.program.told(receipt)),
+    program.open(near as unknown as MessagePort, (request) => kernel.program.ask(request)),
   )
-}
-
-async function syncPage(world: World, { page, kernel }: Tab): Promise<void> {
-  let answered = 0n
-  const saved = await world.call(page, "sync", (program) => {
-    answered = kernel.program.answered()
-    return program.sync()
-  })
-  if (!saved) return
-  const promised = kernel.program.promised()
-  const detail = `change ${answered} was answered, but only ${promised} is safe`
-  world.always(PAGE_SYNC, promised >= answered, "a page's sync left a change out", detail)
 }
 
 function work(world: World, tab: Tab, commands: Life["commands"]): Promise<void> {
   return runCommands(world, commands, {
     change: (numbers) => world.call(tab.page, "change", (program) => program.change(numbers)),
-    sync: () => syncPage(world, tab),
+    sync: () => world.call(tab.page, "sync", (program) => program.sync()),
   })
 }
 
@@ -72,7 +59,7 @@ function work(world: World, tab: Tab, commands: Life["commands"]): Promise<void>
 export const hostSuite: Suite<HostInput> = {
   name: "diskfs-host",
   input: fc.record({ lives }),
-  always: [PAGE_SYNC].concat(Object.values(DiskCheck)),
+  always: Object.values<string>(PageProperty).concat(Object.values(DiskCheck)),
   sometimes: DISK_WITNESSES,
   delays: DELAYS,
   mutants: [
@@ -81,7 +68,7 @@ export const hostSuite: Suite<HostInput> = {
       file: join(VFS, "worker", "kernel-worker.ts"),
       find: "await this.engine.syncAll(SyncCaller.PAGE)",
       replace: "(void this.engine.syncAll(SyncCaller.PAGE).catch(() => {}), [])",
-      caughtBy: PAGE_SYNC,
+      caughtBy: PageProperty.SYNC_COVERAGE,
     },
     {
       name: "unwaited-publication",
@@ -90,6 +77,22 @@ export const hostSuite: Suite<HostInput> = {
     await notify?.(receipt)`,
       replace: "void turn.complete().then((receipt) => notify?.(receipt)).catch(() => {})",
       caughtBy: DiskProperty.SYNC_LOST,
+      shownBy: [11n, 18n],
+    },
+    {
+      name: "refused-page-sync",
+      file: join(VFS, "worker", "kernel-worker.ts"),
+      find: "await this.engine.syncAll(SyncCaller.PAGE)",
+      replace: 'await Promise.reject(new VfsErrnoError(Errno.EIO, "a disk that never failed"))',
+      caughtBy: PageProperty.ANSWERS,
+    },
+    {
+      name: "short-publication",
+      file: join(VFS, "shared", "staged-publish.ts"),
+      find: "return driver.commitCompleteFile(bytes, ctx.parent.ino, ctx.leaf, {",
+      replace: "return driver.commitCompleteFile(bytes.subarray(1), ctx.parent.ino, ctx.leaf, {",
+      caughtBy: PageProperty.CHANGES,
+      shownBy: [3n, 10n, 11n],
     },
   ],
   async prepare(mutant) {
@@ -125,11 +128,17 @@ async function finish(
   disk: DiskLife<typeof kernelProgram>,
   left: CrashedDisk | undefined,
 ): Promise<void> {
+  const { page, kernel } = tab
+  const checkVolume = async () => {
+    reportViolations(world, await world.call(kernel, "check", (program) => program.checkLive()))
+    world.always(DiskCheck.LIVE_VOLUME, true, "")
+  }
   const opened = await openTab(world, tab, disk, left)
   world.always(DiskProperty.MOUNT, opened, "a disk without faults refused the mount")
-  const violations = await world.call(tab.kernel, "check", (program) => program.checkLive())
-  reportViolations(world, violations)
-  world.always(DiskCheck.LIVE_VOLUME, true, "")
-  await syncPage(world, tab)
-  await world.call(tab.page, "dispose", (program) => program.dispose())
+  await checkVolume()
+  await world.call(page, "read all", (program) => program.readAll())
+  await world.call(page, "sync", (program) => program.sync())
+  await checkVolume()
+  await world.call(page, "dispose", (program) => program.dispose())
+  await world.call(kernel, "check disk", (program) => program.checkDisk())
 }

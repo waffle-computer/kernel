@@ -25,6 +25,7 @@ export const DiskProperty = {
   BYTES: "crash.bytes",
   RECEIPTS: "crash.receipts",
   REPLIES: "history.replies",
+  REFUSALS: "history.refusals",
   LIVE_READS: "live.reads",
   MOUNT: "recovery.mount",
   LEFTOVERS: "recovery.leftovers",
@@ -147,8 +148,12 @@ export const DISK_PROMISES: Readonly<Record<DiskProperty, DiskPromise>> = {
     source: 'docs/vfs.md: receipts match "byte for byte, so retries can interoperate"',
   },
   [DiskProperty.REPLIES]: {
-    holds: "Every answered change was possible, and changes are numbered without gaps.",
+    holds: "Every answered change was possible, and changes something unless its answer says not.",
     source: "engine.ts, mutationSeq; mutations.ts for what each change needs",
+  },
+  [DiskProperty.REFUSALS]: {
+    holds: "A volume refuses a request only for its arguments, its state, or a disk that failed.",
+    source: `${STORAGE}: EIO means a "storage failure"; mutations.ts for what each change needs`,
   },
   [DiskProperty.LIVE_READS]: {
     holds: "A running volume reads back what it applied, or its last saved state once it broke.",

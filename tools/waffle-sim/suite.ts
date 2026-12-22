@@ -8,8 +8,10 @@ import type { World } from "./world.ts"
 export { fc }
 
 /** A defect the suite must find, and the check that has to name it. */
-interface SuiteMutant extends Mutant {
+export interface SuiteMutant extends Mutant {
   readonly caughtBy: string
+  /** Seeds that show it, for a defect that few seeds show. A short search tries only these. */
+  readonly shownBy?: readonly Seed[]
 }
 
 /** A suite whose programs are built. */

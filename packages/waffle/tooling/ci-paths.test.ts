@@ -223,6 +223,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
         ARTIFACTS: "success",
         PATHS_OUTCOME: "success",
         SELECTION_VALID: "true",
+        RUNTIME_ARCHIVE: "waffle-os-runtime-0.0.0.tgz",
         CORE: "success",
         PROGRAM_SMOKE: "success",
         BROWSER_PARALLEL: "success",
@@ -297,6 +298,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
       expect(runGate({ [field]: bad }), `${field}=${bad}`).toBe(1)
   for (const bad of ["false", "", "maybe"])
     expect(runGate({ SELECTION_VALID: bad }), `SELECTION_VALID=${bad}`).toBe(1)
+  expect(runGate({ RUNTIME_ARCHIVE: "" })).toBe(1)
   // Missing or malformed leaf outputs fail closed.
   for (const leaf of ["LIBC", "NETWORK", "RELAY", "PROGRAM_SDK", "SITE_SELECTED"])
     for (const bad of ["", "maybe"]) expect(runGate({ [leaf]: bad }), `${leaf}=${bad}`).toBe(1)
@@ -365,6 +367,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
   const explicitOutputs: Record<string, string> = {
     paths_outcome: "${{ steps.paths.outcome }}",
     network_built: "${{ steps.network-artifact.outputs.cache-hit != 'true' }}",
+    runtime_archive: "${{ steps.pack.outputs.archive }}",
   }
   for (const [name, expr] of Object.entries(artifactOutputs)) {
     expect(expr, name).toBe(explicitOutputs[name] ?? `\${{ steps.select.outputs.${name} }}`)
@@ -385,7 +388,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
   )
   expect(
     Array.from(declaredOutputs).filter(
-      (name) => name !== "paths_outcome" && name !== "network_built" && !emittedOutputs.has(name),
+      (name) => !Object.hasOwn(explicitOutputs, name) && !emittedOutputs.has(name),
     ),
   ).toEqual([])
   for (const value of Object.values(record(select?.env))) {
@@ -1274,6 +1277,118 @@ test("both browser shards run the thread runner on one Rust sysroot bundle, cach
   }
 })
 
+/** Where a job puts the one archive the artifacts job packs. */
+const runtimeArchive =
+  "${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}"
+const isArchiveDownload = (step: Record<string, unknown>) =>
+  step.uses === "actions/download-artifact@v4" &&
+  record(step.with).path === "${{ runner.temp }}/runtime-archive"
+
+/** What installs the packed runtime in CI. The serial browser group runs the asset recovery check. */
+const archiveCommands = [
+  "bun run pack:check",
+  "scripts/test-installed.ts",
+  "test:node-host",
+  "bun run test:libc",
+  "tooling/libc/program-sdk-smoke.ts",
+]
+const usesArchive = (step: Record<string, unknown>) =>
+  archiveCommands.some((command) => stringField(step.run).includes(command)) ||
+  (isRecord(step.env) && step.env.WAFFLE_BROWSER_GROUP === "serial")
+
+/** What decides the bytes of the packed runtime, besides the runtime's own source. */
+const packers = [
+  "packages/waffle/scripts/pack-runtime.ts",
+  "packages/waffle/scripts/runtime-archive.ts",
+  "packages/waffle/scripts/packed-source/constants.ts",
+]
+
+test("one job packs the published runtime and the jobs that check it share that archive", () => {
+  const packs = Object.entries(jobs).flatMap(([name, job]) => {
+    const steps = record(job).steps
+    if (!Array.isArray(steps)) return []
+    return steps
+      .filter((step) => /bun run pack$/m.test(stringField(record(step).run)))
+      .map(() => name)
+  })
+  expect(packs).toEqual(["artifacts"])
+  const pack = artifactSteps.findIndex((step) => step.id === "pack")
+  const run = stringField(artifactSteps[pack]?.run)
+  // An unmatched glob fails the step, so a missing archive never reaches the upload.
+  expect(run).toContain("shopt -s failglob")
+  expect(run).toContain('archives=("$PWD"/packages/waffle/.build/pack/*.tgz)')
+  const upload = record(artifactSteps[pack + 1])
+  expect(record(upload.with).path).toBe("${{ steps.pack.outputs.path }}")
+  expect(record(sharedArtifacts.outputs).runtime_archive).toBe("${{ steps.pack.outputs.archive }}")
+  // A rerun of one job has a new attempt number and the old archive.
+  expect(String(record(upload.with).name)).not.toContain("run_attempt")
+  for (const [label, steps, consumers] of [
+    ["core", coreSteps, 3],
+    ["program-smoke", programSmokeSteps, 1],
+    ["browser-parallel", browserParallelSteps, 1],
+    ["browser-webkit", browserWebkitSteps, 2],
+  ] as const) {
+    const [download, ...others] = steps.filter(isArchiveDownload)
+    expect(others, label).toEqual([])
+    expect(record(download?.with).name, label).toBe(record(upload.with).name)
+    // A failed pack only passes the artifacts job because these downloads then fail.
+    expect(download?.["continue-on-error"], label).toBeUndefined()
+    const users = steps.filter(usesArchive)
+    expect(users, label).toHaveLength(consumers)
+    for (const step of users) {
+      expect(record(step.env).RUNTIME_ARCHIVE, label).toBe(runtimeArchive)
+      expect(steps.indexOf(step), label).toBeGreaterThan(steps.indexOf(record(download)))
+    }
+  }
+})
+
+test("checks of the published package take the shared archive, and two others pack the source", () => {
+  const source = (path: string) =>
+    readFileSync(join(repositoryRoot, "packages/waffle", path), "utf8")
+  for (const path of [
+    "scripts/test-installed.ts",
+    "tests/asset-load-recovery-browser-runner.ts",
+    "tests/node-host/conformance.ts",
+    "tooling/libc/program-sdk-smoke.ts",
+    "tooling/tarball-smoke.ts",
+  ])
+    expect(source(path), path).toContain("await runtimeArchive(")
+  expect(source("tooling/test-wasi-libc.ts")).toContain('"tests/node-host/conformance.ts"')
+  // These test the build tools and the relay, not the rewrite, so they pack Git source.
+  for (const path of [
+    "tests/program-build-tools.test.ts",
+    "../waffle-relay/scripts/install-check.ts",
+  ])
+    expect(source(path), path).toContain('"pm", "pack", "--ignore-scripts"')
+})
+
+test("a change to the packer runs every job that installs the package", () => {
+  for (const filter of ["browser", "libc", "node_host", "program_sdk"])
+    for (const path of packers) expect(selected(filter, path), `${filter} ${path}`).toBe(true)
+})
+
+test("the installed package runs the storage, socket, GPU and audio browser suites", () => {
+  const installed = browserParallelSteps.find((step) =>
+    stringField(step.run).includes("packages/waffle/scripts/test-installed.ts"),
+  )
+  const run = stringField(installed?.run)
+  expect(run).toContain("bun scripts/test-browser.ts --engine chromium")
+  const filters = Array.from(run.matchAll(/--filter (\S+)/g), ([, filter]) => filter)
+  const runners = readFileSync(new URL("../scripts/test-browser.ts", import.meta.url), "utf8")
+  expect(filters).toEqual([
+    "storage-browser",
+    "network-browser",
+    "gpu-browser",
+    "audio-browser",
+    "vite-audio-media",
+  ])
+  for (const filter of filters) expect(runners).toContain(`/${filter}`)
+  expect(record(installed?.env).RUNTIME_ARCHIVE).toBe(runtimeArchive)
+  expect(record(installed?.env).GPU_FIXTURE_DIR).toBe("${{ runner.temp }}/gpu-fixture")
+  expect(installed?.if).toBe("needs.artifacts.outputs.browser == 'true'")
+  expect(installed?.["continue-on-error"]).toBeUndefined()
+})
+
 const parallelProtocolPath = "${{ runner.temp }}/waffle-browser-parallel-protocol.log"
 const webkitProtocolPath = "${{ runner.temp }}/waffle-browser-webkit-protocol.log"
 
@@ -1528,7 +1643,7 @@ test("Bun cache, network verification, workspace install and package checks run 
     (step) => step.run === "bun packages/waffle/tooling/prepare-allocation-reference.ts",
   )
   const tests = coreSteps.findIndex((step) => step.name === packageTestsStepName)
-  const smoke = coreSteps.find((step) => step.run === "bun run pack:check")
+  const smoke = coreSteps.find((step) => step.run === packCheckCommand)
 
   expect(networkCache).toBeGreaterThan(coreSteps.indexOf(bunCaches[0]!))
   expect(verify).toBeGreaterThan(networkCache)
@@ -1951,6 +2066,8 @@ test("wafflify checks both targets and compares the shared module with the nativ
   ] as const)
     for (const step of steps) expect(stringField(step.run), label).not.toContain("-p wafflify")
 })
+
+const packCheckCommand = 'bun run pack:check "$RUNTIME_ARCHIVE"'
 
 /** Package scripts that start BrowserRunnerLifecycle runners, keyed by package directory. */
 const lifecycleSuites: Readonly<Record<string, readonly string[]>> = {
@@ -2485,6 +2602,7 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
       "steps.wafflify-artifact.outputs.cache-hit != 'true'": state.wafflifyHit === false,
       "steps.network-artifact.outputs.cache-hit != 'true' || steps.wafflify-artifact.outputs.cache-hit != 'true'":
         !state.networkHit || state.wafflifyHit === false,
+      "steps.pack.outcome == 'success'": true,
       "success() && env.CI_RELEASE_CACHE_INITIAL != ''": false,
     }
     if (text in vars) return vars[text]!
@@ -2493,11 +2611,6 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
       "steps.select.outputs.relay == 'true' && steps.binary-cache.outputs.cache-hit != 'true'"
     )
       return state.relay && !state.binaryHit
-    if (
-      text ===
-      "steps.network-artifact.outputs.cache-hit != 'true' || (steps.select.outputs.relay == 'true' && steps.binary-cache.outputs.cache-hit != 'true')"
-    )
-      return !state.networkHit || (state.relay && !state.binaryHit)
     throw new Error(`unexpected artifacts condition: ${text}`)
   }
   for (const networkHit of [true, false]) {
@@ -2508,7 +2621,8 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
     expect(
       active.filter((step) => step.name === "Build Wafflify Wasm on a cache miss"),
     ).toHaveLength(1)
-    expect(active.some((step) => step.uses === "./.github/actions/setup-tools")).toBe(!networkHit)
+    // Packing the runtime needs the tools on every run.
+    expect(active.some((step) => step.uses === "./.github/actions/setup-tools")).toBe(true)
   }
   for (const networkHit of [true, false])
     for (const binaryHit of [true, false]) {
@@ -2530,9 +2644,15 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
           "network-artifact",
           "wafflify-key",
           "wafflify-artifact",
+          "./.github/actions/release-downloads",
+          "./.github/actions/setup-tools",
           "Verify Wafflify Wasm before upload",
           "Upload Wafflify Wasm",
           "Upload the shared network artifact",
+          "Restore Bun package downloads",
+          "Install the packing dependencies",
+          "pack",
+          "actions/upload-artifact@v4",
         ])
       } else {
         expect(active, `binaryHit=${binaryHit}`).toContain(
@@ -2991,24 +3111,16 @@ test("the Core job runs the Node host conformance cases against its packed archi
     "boot-clock",
     "worker-release",
   ])
-  // One archive path, produced by the pack step outside dist/ (later packs rebuild dist/), and
-  // read by both the upload and the conformance run. An unmatched glob fails the pack step.
-  const pack = coreSteps.findIndex((step) => step.id === "pack")
-  const packRun = stringField(coreSteps[pack]?.run)
-  expect(pack).toBeGreaterThanOrEqual(0)
-  expect(packRun).toContain("shopt -s failglob")
-  expect(packRun).toContain('archives=("$PWD"/packages/waffle/.build/pack/*.tgz)')
   const packageScripts = record(
     record(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))).scripts,
   )
   expect(String(packageScripts.pack)).toContain("--destination .build/pack")
-  const archive = "${{ steps.pack.outputs.archive }}"
-  const upload = coreSteps.findIndex(
-    (step) => isRecord(step.with) && String(step.with.name).startsWith("waffle-runtime-tarball-"),
-  )
-  expect(record(coreSteps[upload]?.with).path).toBe(archive)
+  const download = coreSteps.findIndex(isArchiveDownload)
   const node = coreSteps.findIndex((step) => step.uses === "./.github/actions/setup-tools")
-  const packCheck = coreSteps.findIndex((step) => step.run === "bun run pack:check")
+  const packCheck = coreSteps.findIndex((step) => step.run === packCheckCommand)
+  const authority = coreSteps.findIndex((step) =>
+    stringField(step.run).includes("packages/waffle/scripts/test-installed.ts"),
+  )
   const conformance = coreSteps.findIndex((step) =>
     stringField(step.run).includes(
       'bun run --cwd packages/waffle test:node-host --archive "$RUNTIME_ARCHIVE"',
@@ -3017,10 +3129,13 @@ test("the Core job runs the Node host conformance cases against its packed archi
   expect(node).toBeGreaterThanOrEqual(0)
   expect(record(coreSteps[node]?.with)["node-version"]).toBe("${{ env.NODE_VERSION }}")
   expect(record(workflow.env).NODE_VERSION).toBe("26.14.0")
-  expect(upload).toBeGreaterThan(pack)
-  expect(packCheck).toBeGreaterThan(pack)
+  expect(download).toBeGreaterThanOrEqual(0)
+  expect(packCheck).toBeGreaterThan(download)
+  expect(authority).toBeGreaterThan(download)
   expect(conformance).toBeGreaterThan(packCheck)
-  expect(record(coreSteps[conformance]?.env).RUNTIME_ARCHIVE).toBe(archive)
+  // Every check of the installed package reads the one downloaded archive.
+  for (const step of [packCheck, authority, conformance])
+    expect(record(coreSteps[step]?.env).RUNTIME_ARCHIVE).toBe(runtimeArchive)
   expect(coreSteps[conformance]?.if).toBe("needs.artifacts.outputs.node_host == 'true'")
   for (const path of [
     "packages/waffle/adapter/node-workers.ts",

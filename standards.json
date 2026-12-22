@@ -276,8 +276,8 @@
       "tools/waffle-sim": {
         "entry": [
           "tests/*.test.ts",
-          // Started by path: the workers' program, and three programs the build has to refuse.
-          "tests/suites/main.ts",
+          // Started by path: the workers' programs, and three programs the build has to refuse.
+          "tests/suites/{main,bad-exit}.ts",
           "tests/programs/{dynamic-import,host-import,unlisted-global}.ts"
         ],
         "project": ["**/*.ts"]
@@ -327,7 +327,7 @@
           "tooling/quality-probes/run.ts",
           "tooling/{artifact-sizes,check-network-rust,network-source-smoke}.ts",
           "tooling/libc/program-sdk-smoke.ts",
-          "scripts/browser-supervisor.ts",
+          "scripts/{browser-supervisor,test-installed}.ts",
           "testing/page-runner/{framework-bootstrap-main,storage-page}.ts",
           // Launched in a separate process: Bun, Node --expose-gc, or Node with a real kernel Worker.
           "tests/child-diagnostic-worker.ts",

@@ -108,6 +108,7 @@ export const workspacesSuite: Suite<Input> = {
       find: 'if (domErrorName(error) !== "NoModificationAllowedError") throw failed(error)',
       replace: "throw failed(error)",
       caughtBy: EXPLAINED_FAILURES,
+      shownBy: [2n, 10n, 51n],
     },
     {
       name: "remove-directory-once",
@@ -124,6 +125,7 @@ export const workspacesSuite: Suite<Input> = {
     throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "torn")
   if (v0 && !v1) return readySnapshot(0, v0, undefined)`,
       caughtBy: EXPLAINED_FAILURES,
+      shownBy: [24n, 27n],
     },
     {
       name: "blind-retry",
@@ -131,6 +133,7 @@ export const workspacesSuite: Suite<Input> = {
       find: "beforeRetry: beforeAttempt,",
       replace: "beforeRetry: async () => {},",
       caughtBy: StorageRule.NO_STALE_RETRY,
+      shownBy: [3n, 54n],
     },
     {
       name: "open-without-lock",
@@ -152,6 +155,7 @@ export const workspacesSuite: Suite<Input> = {
       find: "strandWorkspaceLock(id)",
       replace: "",
       caughtBy: StorageRule.WORKER_GONE_FIRST,
+      shownBy: [19n, 23n],
     },
     {
       name: "answer-before-publishing",
@@ -173,6 +177,7 @@ export const workspacesSuite: Suite<Input> = {
       find: SAVE_DURABLY,
       replace: SAVE_DURABLY.replace("=== Durability.DURABLE", "!== Durability.DURABLE"),
       caughtBy: WorkspaceCheck.CONTENT,
+      shownBy: [6n, 18n],
     },
     {
       name: "forget-draft-files",

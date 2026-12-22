@@ -2,7 +2,8 @@ import { NodeKinds } from "../../../../core/node-kinds.js"
 import { bytesToKey, concatBytes } from "../../../../vfs/bytes.js"
 import type { DiskfsPublishOptions } from "../../../../vfs/diskfs/commit/public-commit.js"
 import type { DiskfsDriver, FileStageHandle } from "../../../../vfs/diskfs/engine.js"
-import type { PublicationTurn } from "../../../../vfs/shared/publication.js"
+import { isVfsErrnoError } from "../../../../vfs/errno.js"
+import { BusyPublication, type PublicationTurn } from "../../../../vfs/shared/publication.js"
 import type { TmpfsDriver } from "../../../../vfs/tmpfs.js"
 import {
   MutationKind,
@@ -27,6 +28,10 @@ type SymlinkOptions = Parameters<DiskfsDriver["replaceSymlinkWithReceipt"]>[3]
 type PublishTreeOptions = Parameters<DiskfsDriver["publishSealedTree"]>[3]
 type UnpublishTreeOptions = Parameters<DiskfsDriver["unpublishSealedTree"]>[2]
 type StageOptions = NonNullable<Parameters<DiskfsDriver["openFileStage"]>[0]>
+type PublishConditions = Pick<
+  InstallOptions,
+  "exclusive" | "expectEntry" | "ifSize" | "ifSingleLink"
+>
 
 /** What every durable publication answers, as far as the history needs it. */
 interface PublicationResult {
@@ -37,15 +42,25 @@ interface PublicationResult {
   readonly receipt: CommitReceipt
 }
 
+/** What a stage was opened with and given since. */
+interface RecordedStage {
+  readonly owner: Owner
+  readonly chunks: Uint8Array[]
+}
+
+type Owner = Pick<SealedNode, "mode" | "uid" | "gid">
+
 /** The calls of `DiskfsDriver` that change or save the volume, each written into a history. */
 export class RecordedVolume {
-  private readonly stagedBytes = new Map<FileStageHandle, Uint8Array[]>()
+  private readonly stages = new Map<FileStageHandle, RecordedStage>()
 
+  /** `maxBlocks` when the volume was mounted with less room than the shipped limit. */
   constructor(
     readonly driver: DiskfsDriver,
     readonly history: DiskHistory,
+    maxBlocks?: bigint,
   ) {
-    history.opened(driver.currentCommitSequence)
+    history.opened(driver.currentCommitSequence, maxBlocks !== undefined)
   }
 
   async apply(tx: PreparedMutation): Promise<AppliedMutation> {
@@ -57,35 +72,45 @@ export class RecordedVolume {
         mutationSeq: applied.mutationSeq,
         ino: applied.inode?.ino,
         unchanged: applied.noMutation,
+        bytesWritten: applied.bytesWritten,
       })
       return applied
     } catch (error) {
-      this.history.refuse(requested, false)
+      this.history.refuse(requested, error)
       throw error
     }
   }
 
-  async sync(): Promise<CommitReceipt> {
-    const answeredBefore = this.history.highestAnswered
-    const receipt = await this.driver.sync(0n)
-    this.history.acknowledge(receipt, answeredBefore)
+  /**
+   * Save everything answered so far. A synchronous write waits with its own `writeWatermark`
+   * instead, for no more than the change it made.
+   */
+  async sync(
+    throughMutation = 0n,
+    writeWatermark?: Promise<CommitReceipt>,
+  ): Promise<CommitReceipt> {
+    const mustCover = writeWatermark ? throughMutation : this.history.highestAnswered
+    const syncing = this.driver.sync(throughMutation, writeWatermark)
+    const receipt = await this.blaming("a sync", syncing, this.history.faultCount)
+    this.history.acknowledge(receipt, mustCover)
     return receipt
   }
 
-  async openFileStage(options?: StageOptions): Promise<FileStageHandle> {
-    const stage = await this.driver.openFileStage(options)
-    this.stagedBytes.set(stage, [])
+  async openFileStage(options: StageOptions = {}): Promise<FileStageHandle> {
+    const stage = await this.blaming("a new stage", this.driver.openFileStage(options))
+    this.stages.set(stage, { owner: ownerOf(options), chunks: [] })
     return stage
   }
 
   async appendFileStage(stage: FileStageHandle, chunk: Uint8Array): Promise<void> {
-    await this.driver.appendFileStage(stage, chunk)
-    this.stagedBytes.get(stage)?.push(new Uint8Array(chunk))
+    const bytes = new Uint8Array(chunk)
+    await this.blaming("an append", this.driver.appendFileStage(stage, chunk))
+    this.stages.get(stage)?.chunks.push(bytes)
   }
 
-  abortFileStage(stage: FileStageHandle): Promise<void> {
-    this.stagedBytes.delete(stage)
-    return this.driver.abortFileStage(stage)
+  async abortFileStage(stage: FileStageHandle): Promise<void> {
+    this.stages.delete(stage)
+    await this.blaming("an abort", this.driver.abortFileStage(stage))
   }
 
   commitFileStage(
@@ -94,20 +119,8 @@ export class RecordedVolume {
     name: Uint8Array,
     options: Parameters<DiskfsDriver["commitFileStage"]>[3] = {},
   ) {
-    const { mode, uid, gid } = stage
-    const { sealed = false, opId, fingerprint } = options
-    const operation: DiskOperation = {
-      kind: OperationKind.INSTALL_FILE,
-      parent,
-      name,
-      opId,
-      fingerprint,
-      mode,
-      uid,
-      gid,
-      sealed,
-      bytes: this.bytesOf(stage),
-    }
+    const { owner, bytes } = this.contentOf(stage)
+    const operation = installFile(bytes, parent, name, { ...options, ...owner })
     return this.publish(operation, options, () =>
       this.driver.commitFileStage(stage, parent, name, options),
     )
@@ -119,19 +132,7 @@ export class RecordedVolume {
     name: Uint8Array,
     options: InstallOptions = {},
   ) {
-    const { mode = 0o644, uid = 0, gid = 0, sealed = false, opId, fingerprint } = options
-    const operation: DiskOperation = {
-      kind: OperationKind.INSTALL_FILE,
-      parent,
-      name,
-      opId,
-      fingerprint,
-      mode,
-      uid,
-      gid,
-      sealed,
-      bytes: new Uint8Array(bytes),
-    }
+    const operation = installFile(new Uint8Array(bytes), parent, name, options)
     return this.publish(operation, options, () =>
       this.driver.commitCompleteFile(bytes, parent, name, options),
     )
@@ -143,7 +144,7 @@ export class RecordedVolume {
     name: Uint8Array,
     options: ReplaceOptions,
   ) {
-    const operation = replaceContent(this.bytesOf(stage), parent, name, options)
+    const operation = replaceContent(this.contentOf(stage).bytes, parent, name, options)
     return this.publish(operation, options, () =>
       this.driver.replaceContentFromStage(stage, parent, name, options),
     )
@@ -173,6 +174,7 @@ export class RecordedVolume {
       name,
       target: new Uint8Array(target),
       opId: options.opId,
+      isConditional: isConditional(options),
     }
     return this.publish(operation, options, () =>
       this.driver.replaceSymlinkWithReceipt(parent, name, target, options),
@@ -193,6 +195,7 @@ export class RecordedVolume {
       parent,
       name,
       opId: options.opId,
+      isConditional: true,
       tree: await readSource(source, source.rootInode, links, new Map()),
     }
     return this.publish(operation, options, () =>
@@ -206,6 +209,7 @@ export class RecordedVolume {
       parent,
       name,
       opId: options.opId,
+      isConditional: true,
     }
     return this.publish(operation, { turn: options.turn }, () =>
       this.driver.unpublishSealedTree(parent, name, options),
@@ -223,38 +227,66 @@ export class RecordedVolume {
       result = await call()
     } catch (error) {
       // The root of a durable publication may have landed although the disk failed after it.
-      this.history.refuse(requested, durable !== false && this.driver.isFaulted)
+      const mayHaveLanded = durable !== false && this.driver.isFaulted
+      if (error instanceof BusyPublication) this.history.withdraw(requested)
+      else this.history.refuse(requested, error, mayHaveLanded)
       throw error
     }
     const { mutationSeq, targetIno: ino, replayed: unchanged } = result
     const isTree = operation.kind === OperationKind.PUBLISH_TREE
     const treeInos = isTree ? await this.readInos(ino) : undefined
     this.history.answer(requested, { mutationSeq, ino, unchanged, treeInos })
-    if (durable !== false || result.replayedDurable) this.acknowledge(result.receipt, turn)
+    if (durable !== false || result.replayedDurable) {
+      this.acknowledge(result, turn, requested.faultsBefore)
+    }
     return result
   }
 
   /** Inside a namespace turn the volume answers before its root lands, and the turn waits for it. */
-  private acknowledge(receipt: CommitReceipt, turn: PublicationTurn | undefined): void {
+  private acknowledge(
+    { receipt, mutationSeq }: PublicationResult,
+    turn: PublicationTurn | undefined,
+    faultsBefore: number,
+  ): void {
     const land = turn?.complete
-    if (!turn || !land) return this.history.acknowledge(receipt)
+    if (!turn || !land) return this.history.acknowledge(receipt, mutationSeq)
     turn.complete = async () => {
-      const landed = await land()
-      this.history.acknowledge(landed)
+      const landed = await this.blaming("a publication", land(), faultsBefore)
+      this.history.acknowledge(landed, mutationSeq)
       return landed
     }
   }
 
-  private bytesOf(stage: FileStageHandle): Uint8Array {
-    return concatBytes(this.stagedBytes.get(stage) ?? [])
+  /** Pass on what `call` gives. An error that blames the disk is only right if the disk failed. */
+  private async blaming<T>(
+    what: string,
+    call: Promise<T>,
+    faultsBefore = this.history.faultCountAtSave,
+  ): Promise<T> {
+    try {
+      return await call
+    } catch (error) {
+      this.history.blameDisk(error, what, faultsBefore)
+      throw error
+    }
   }
 
-  /** A sealed directory cannot change, so what it holds now is what was published. */
+  private contentOf(stage: FileStageHandle): { readonly owner: Owner; readonly bytes: Uint8Array } {
+    const { owner, chunks } = this.stages.get(stage) ?? { owner: ownerOf({}), chunks: [] }
+    return { owner, bytes: concatBytes(chunks) }
+  }
+
+  /**
+   * A sealed directory cannot change, so what it holds now is what was published. A disk that fails
+   * meanwhile leaves the numbers unknown, as for a request without an answer.
+   */
   private async readInos(top: InodeId): Promise<ReadonlyMap<string, bigint>> {
     const inos = new Map<string, bigint>()
     const queue = [{ path: "", ino: top }]
     for (const { path, ino } of queue) {
-      const entries = await readEntries(this.driver, ino).catch(() => [])
+      const listing = readEntries(this.driver, ino)
+      const reading = this.blaming("a read", listing, this.history.faultCount)
+      const entries = await reading.catch(unlessRefused)
       for (const entry of entries) {
         const childPath = joinPath(path, bytesToKey(entry.name))
         inos.set(childPath, entry.ino)
@@ -265,14 +297,56 @@ export class RecordedVolume {
   }
 }
 
+function unlessRefused(error: unknown): readonly DirectoryEntry[] {
+  if (isVfsErrnoError(error)) return []
+  throw error
+}
+
+/** Who a new file belongs to, unless its creator says otherwise. */
+function ownerOf({ mode = 0o644, uid = 0, gid = 0 }: StageOptions): Owner {
+  return { mode, uid, gid }
+}
+
+function isConditional(options: PublishConditions): boolean {
+  const { exclusive = false, expectEntry, ifSize, ifSingleLink = false } = options
+  return exclusive || ifSingleLink || expectEntry !== undefined || ifSize !== undefined
+}
+
+function installFile(
+  bytes: Uint8Array,
+  parent: InodeId,
+  name: Uint8Array,
+  options: InstallOptions,
+): DiskOperation {
+  const { sealed = false, opId, fingerprint } = options
+  return {
+    kind: OperationKind.INSTALL_FILE,
+    parent,
+    name,
+    opId,
+    fingerprint,
+    sealed,
+    bytes,
+    isConditional: isConditional(options),
+    ...ownerOf(options),
+  }
+}
+
 function replaceContent(
   bytes: Uint8Array,
   parent: InodeId,
   name: Uint8Array,
   options: ReplaceOptions,
 ): DiskOperation {
-  const fill = options.fill !== undefined
-  return { kind: OperationKind.REPLACE_CONTENT, parent, name, bytes, fill, opId: options.opId }
+  return {
+    kind: OperationKind.REPLACE_CONTENT,
+    parent,
+    name,
+    bytes,
+    fill: options.fill !== undefined,
+    opId: options.opId,
+    isConditional: isConditional(options),
+  }
 }
 
 /** The caller may reuse its buffer once the volume has answered. */

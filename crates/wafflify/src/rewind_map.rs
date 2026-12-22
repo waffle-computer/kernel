@@ -3,6 +3,7 @@
 //! ordinals so companions can be synthesized on demand and arenas can be walked safely.
 
 use crate::abi;
+use crate::capture::Pair;
 use crate::interrupt::{MAX_INTERVAL, Policy, Profile};
 use crate::runtime;
 use alloc::collections::BTreeMap;
@@ -466,6 +467,24 @@ pub fn non_hole_runs(total: u32, holes: &[u32]) -> Vec<core::ops::Range<u32>> {
 }
 
 impl RewindMap {
+    /// ABI 2 already records the saved globals, in increasing order. Only an
+    /// opted-in image saves generated globals, directly after the ABI global.
+    pub fn capture_globals(&self) -> Option<[u32; 2]> {
+        let [.., (need, ValType::I32), (frames, ValType::I32)] = self.saved_globals.as_slice()
+        else {
+            return None;
+        };
+        if self.abi_global.checked_add(1) != Some(*need) || need.checked_add(1) != Some(*frames) {
+            return None;
+        }
+        Some([*need, *frames])
+    }
+
+    pub(crate) fn tracking(&self) -> Option<Pair> {
+        self.capture_globals()
+            .map(|[need, frames]| Pair { need, frames })
+    }
+
     /// Sorted, deduplicated indices intentionally left `ref.null func` in `__wafflify_funcs`.
     pub fn func_holes(&self) -> Vec<u32> {
         let mut holes = Vec::new();
@@ -777,6 +796,23 @@ impl RewindMap {
             (self.abi_global, false, "abi_global"),
         ]
         .to_vec();
+        if let Some([need, frames]) = self.capture_globals() {
+            if let Some(countdown) = self.countdown_global
+                && frames.checked_add(1) != Some(countdown)
+            {
+                return Err(RewindMapError::new(
+                    "invalid countdown after capture counters",
+                ));
+            }
+            let access = &self.accessors[NumericType::I32 as usize];
+            if !access.get_globals.ends_with(&[need, frames])
+                || !access.set_globals.ends_with(&[need, frames])
+            {
+                return Err(RewindMapError::new("missing capture counter accessors"));
+            }
+            pass_globals.push((need, true, "capture_need"));
+            pass_globals.push((frames, true, "capture_frames"));
+        }
         if let Some(countdown) = self.countdown_global {
             pass_globals.push((countdown, true, "countdown_global"));
         }
@@ -838,8 +874,34 @@ impl RewindMap {
                 "unexpected thread rewind export without thread_roots",
             ));
         }
+        self.validate_sleep_export(bindings)?;
         self.validate_accessor_exports(bindings)?;
         Ok(())
+    }
+
+    fn validate_sleep_export(&self, bindings: &ModuleBindings<'_>) -> Result<(), RewindMapError> {
+        let name = abi::PREPARE_SLEEP_EXPORT;
+        if self.capture_globals().is_none() {
+            if bindings.exports.contains_key(name) {
+                return Err(RewindMapError::new("unexpected sleep preflight"));
+            }
+            return Ok(());
+        }
+        // Instrumentation appends only the optional wait and start wrappers.
+        let wrappers = self.wait_wrappers.map_or(0, |waits| waits.len() as u32)
+            + u32::from(self.start_wrapper_fidx.is_some());
+        let index = self
+            .total_functions
+            .checked_sub(wrappers + 1)
+            .ok_or_else(|| RewindMapError::new("missing sleep preflight index"))?;
+        require_export(bindings.exports, name, ExternalKind::Func, index)?;
+        require_func_sig(
+            bindings.func_sigs,
+            index,
+            &[ValType::I32; 3],
+            &[ValType::I32],
+            name,
+        )
     }
 
     fn validate_accessor_exports(

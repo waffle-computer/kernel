@@ -66,28 +66,46 @@ decides the workload, the order of events, the delays and the faults, so one see
 same run. The suites live in `packages/waffle/tests/sim/`:
 
 - `diskfs` drives the disk driver with overlapping changes on a slow, failing disk.
-- `diskfs-host` drives the kernel host through the page client, with every message scheduled.
+- `diskfs-host` drives the kernel host through the page client, with every message scheduled. Every
+  change, answer and refusal has to fit what the page asked for.
 - `opfs-workspaces` makes, fills, reads and removes workspaces from two tabs of a simulated browser.
 - `opfs-runtime` boots the filesystem of two tabs, with its Workers and a program on a lane, hides and
   shows the pages, and disposes them.
+- `tabs` opens up to four pages that share a workspace, each with the shipped presence and a stand-in for
+  the kernel. At most one may lead, and once nothing goes wrong any more every visible page leads or
+  follows.
+- `mirrors` shares terminals of a leading page with its followers, which read slowly, resize and leave.
+- `tabs-storage` does what `tabs` does, with the whole filesystem behind each page.
 
 The first two check what a crash would leave before and after every disk request that writes. The
 OPFS suites kill Workers and pages, clear the site's data, fill the storage, and free the files of a
 stopped Worker late, as Firefox can. `opfs/create-crashes.sim.ts` and `opfs/boot-crashes.sim.ts` crash
-the first create and the first boot at every storage step in turn.
+the first create and the first boot at their storage steps.
+
+The `tabs` suites also suspend pages, put them into the back/forward cache, keep them busy, and run two
+versions of the app side by side. `tabs/known-defects.ts` lists what they allow for because the kernel
+does not handle it yet.
 
 ```sh
 bun run sim --seeds 0..99 --jobs 2          # search a range of seeds
 bun run sim --suite diskfs --seed 0x40      # repeat one seed
 bun run sim --suite diskfs --mutant early-sync   # put a known defect in and expect it to be found
 bun run sim --trace failure.min.jsonl       # repeat a recorded run, event for event
-bun run test:sim                            # the simulator's own tests, as CI runs them
+bun run test:sim                            # the short sample of everything, as CI runs it
+bun run test:sim:full                       # every crash step, more seeds, and a search for each defect
 ```
 
+`test:sim` also runs the simulator's own tests. It plants every known defect, but tries only a few seeds
+for each: those in `shownBy` next to the defect, or else the first three. It crashes at one step of
+each kind. When a change to the kernel moves what a seed does, the sample searches further by itself, so it
+gets slower and still passes. `test:sim:full` crashes at every step, runs 400 seeds of each suite, searches
+for each defect from seed 0, and fails for a seed in `shownBy` that no longer shows its defect. Run it after
+a change to the simulator, its suites or the storage code.
+
 A failure names the promise that broke. The command prints two traces: the run of the seed, and
-the smallest case that fails in the same way. `--trace` stops at the first line that differs, so a
-trace from older code can stop matching when the code changes. The seed and input at its top still
-show the case.
+the smallest case that fails in the same way. `--trace` stops at the first line that differs. The
+top line names the build, so a trace only replays on the code that made it. Its seed and input still
+show the case after the code changes.
 
 A campaign also fails when a declared check never ran or a declared rare state was never reached.
 When a program needs another browser global, add it to `allowlist.ts` together with its simulated
@@ -315,6 +333,64 @@ The check reads tracked files, not build output. The relay's `scripts/build.ts` 
 published `dist/` but is not published itself, so a change to that build script alone is not
 caught; add the changeset by hand.
 
+## Pack the runtime
+
+`bun run pack` writes the npm archive to `packages/waffle/.build/pack`. The release does the same
+work and adds the commit it was built from.
+
+The package's TypeScript differs from the repository's. `scripts/packed-source/` rewrites a copy of
+it so an app's bundler can drop more:
+
+- **Constants.** `Op.RETIRE` becomes its value when `Op` is a module-level table frozen where it is
+  declared, `const Op = Object.freeze({ ... })`, and holds only plain names with constant values. It
+  may spread another such table. Any other table stays as it is in Git. `as const` freezes nothing.
+  A read that would run before its table exists now gives the value instead of throwing.
+- **Unused tables.** An `Object.freeze` call that is the whole initializer of a module-level `const`
+  is marked removable when running it can have no effect and cannot throw.
+
+Compilers drop an import that nothing reads, so a constant is written in only when its import is safe
+to skip. The packer reads only this repository's source to decide that. An import is safe to skip
+when everything it loads comes from static imports of shipped files or of modules built into Node
+and Bun, and none of it:
+
+- is listed in `sideEffects`;
+- awaits while it loads;
+- has an `import()` anywhere;
+- uses `node:module`.
+
+Anything else stays as it is in Git, and so does a read in syntax the rewrite does not know. A module
+that changes state while it loads must be listed in `sideEffects`. If it is not, any bundler may
+drop it.
+
+Packing prints what it left and why. To make a table eligible, freeze it.
+
+The rewrite never adds or removes a line or changes a name, so a stack trace from the packaged
+TypeScript shows the names and lines of the repository at that release's tag. Only columns move.
+
+Packing fails when:
+
+- the rewritten source does not type-check;
+- `sideEffects` has a pattern, such as `./core/*.ts`, that could cover a shipped file. List each file;
+- a shipped module names `require` or spells it as a string or template literal, because packing does
+  not follow what it loads. A method of that name is fine. A name put together at run time is not
+  found: the packer reads only this repository's reviewed source;
+- a shipped module does more with the global `Object` than read or call `Object.name`, writes a
+  member called `freeze`, or spells `Object` or `freeze` in a string. A frozen table is constant
+  only while `Object.freeze` is the built-in one.
+
+`prepare.ts` then builds the Node output from the rewritten files.
+
+Unit tests run on the repository's source. To run any test command against the packed package,
+outside the repository:
+
+```sh
+cd packages/waffle
+bun scripts/test-installed.ts bun scripts/test-browser.ts --engine chromium --filter network-browser
+```
+
+Each check that installs the package packs its own copy. Set `RUNTIME_ARCHIVE` to use an archive you
+already have, as CI does with the one its shared artifacts job packs.
+
 ## Release the runtime
 
 Cut a patch release from a clean checkout with `bun run release:version` (`standards release prepare`). It audits the Changesets release plan, versions `@waffle-os/runtime` and `@waffle-os/relay` together, updates the changelogs and `bun.lock`, and verifies the resulting tree against `HEAD`. Commit the result on a branch and open a pull request targeting `main`.
@@ -330,7 +406,7 @@ and Release waits up to 90 minutes for its exact push run.
 On a versioned push to `main`, `.github/workflows/release.yml` runs six least-privilege jobs:
 
 1. `qualify` verifies the release plan and CI evidence (skipping CI polling when the merge parent already proved full CI, or waiting for exact-SHA push CI otherwise).
-2. `pack` restores the verified `wafflify.wasm`, `wafflify-prepare.wasm` and `network.wasm` artifacts, builds and checks both archives once, runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
+2. `pack` restores the verified `wafflify.wasm`, `wafflify-prepare.wasm` and `network.wasm` artifacts, builds and checks both archives once (the runtime's from [rewritten source](#pack-the-runtime)), runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
 3. `publish` downloads the artifact by ID in an isolated job (`id-token: write`), validates every tarball without executing repository code, and submits missing versions to npm with provenance.
 4. `tag` verifies npm registry metadata, archive digests, and SLSA v1 provenance before creating the Git tags and GitHub releases (keeping `@waffle-os/relay@<version>` as a draft until binaries attach).
 5. `build-binaries` runs in parallel with `publish` and `tag`, building the static musl relay binaries and `wafflify` CLI and smoke-testing them against the retained runtime tarball.

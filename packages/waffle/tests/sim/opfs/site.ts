@@ -176,12 +176,13 @@ export class Site implements StorageWatch {
   private crash: Crash | undefined
   private faulty = false
   private calm = false
-  private steps = 0
+  private counted: StorageStep[] = []
   /** Whether a save was promised since the crash was planned. */
   private hasPromised = false
   /** The step at which the last crash happened. */
   crashedAt: StorageStep | undefined
   private doomed: StorageStep | undefined
+  private pauses = 0
 
   constructor(
     private readonly world: World,
@@ -236,11 +237,16 @@ export class Site implements StorageWatch {
       ) as unknown as Worker
   }
 
+  /** The steps the planned crash has counted, up to the one it happens at. */
+  get steps(): readonly StorageStep[] {
+    return this.counted
+  }
+
   /** From now on writes may find no room, and `crash` happens at its step. */
   misbehave(crash: Crash): void {
     this.crash = crash
     this.crashedAt = undefined
-    this.steps = 0
+    this.counted = []
     this.hasPromised = false
     this.faulty = this.options.fillsUp
   }
@@ -249,12 +255,12 @@ export class Site implements StorageWatch {
   promised(): void {
     if (this.crash?.counted !== Counted.PROMISED || this.crashedAt) return
     this.hasPromised = true
-    this.steps = 0
+    this.counted = []
   }
 
   /** The user closes every page, and nothing new goes wrong until the next crash is planned. */
   closeAll(): void {
-    this.world.note({ steps: this.steps, of: this.crash?.counted })
+    this.world.note({ steps: this.counted.length, of: this.crash?.counted })
     this.crash = undefined
     this.faulty = false
     for (const page of this.troubles.keys()) this.browser.kill(page)
@@ -277,8 +283,12 @@ export class Site implements StorageWatch {
   }
 
   pause(time: number): Promise<void> {
+    this.pauses += 1
+    // Each in a queue of its own: events of one queue run in order, and a short pause of one tab would
+    // wait for a long one of another.
+    const queue = `pause:${this.pauses}`
     return new Promise((resolve) => {
-      this.world.schedule("pause", time * TICKS_PER_MS, resolve)
+      this.world.perform({ kind: "pause", queue, delay: time * TICKS_PER_MS, run: resolve })
     })
   }
 
@@ -367,8 +377,8 @@ export class Site implements StorageWatch {
     this.watchLateVolumes(step)
     const { crash } = this
     if (!crash || this.crashedAt || !this.isCounted(step, crash.counted)) return
-    this.steps += 1
-    if (this.steps === crash.step) this.strike(step, crash)
+    this.counted.push(step)
+    if (this.counted.length === crash.step) this.strike(step, crash)
   }
 
   private isCounted(step: StorageStep, counted: Counted): boolean {
