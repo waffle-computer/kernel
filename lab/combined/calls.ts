@@ -698,12 +698,12 @@ export class CombinedCalls implements Calls<Task> {
   kill(p: Task, pid: number, signal: number): number {
     if (signal < 0 || signal > MAX_SIGNAL) return -EINVAL
     if (pid === 1) return signal === 0 ? 0 : -EPERM
-    const result = this.kernel.kill(pid || p.pid, signal, p.pid)
+    const result = this.kernel.kill(pid || p.pid, signal, p.home)
     return this.gone(p) ? GONE : result
   }
   killGroup(p: Task, pgid: number, signal: number): number {
     if (signal < 0 || signal > MAX_SIGNAL) return -EINVAL
-    const result = this.kernel.killGroup(pgid || this.kernel.proc(p.home, P.Group), signal)
+    const result = this.kernel.killGroup(pgid || this.kernel.proc(p.home, P.Group), signal, p.home)
     return this.gone(p) ? GONE : result
   }
   exit(p: Task, code: number): number {

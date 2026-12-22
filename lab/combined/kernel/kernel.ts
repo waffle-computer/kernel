@@ -56,6 +56,7 @@ import {
   ProcState,
   QUEUE_BASE,
   RING_BASE,
+  ROOT_UID,
   Signal,
   signalIn,
   signaled,
@@ -1286,26 +1287,36 @@ export class Kernel {
     this.actLocked(words[row + P.Home]!, free & ~words[home + P.Ignored]! & ~DISCARDED)
   }
 
-  /** `sender` is a process number, or 0. */
-  kill(pid: number, signal: number, sender = 0): number {
-    return this.change(this, this.sendToPid, pid, signal, sender)
+  /** Whether process `from` may send `signal` to the one in `row`. As on Linux: root may, others to what is theirs, and SIGCONT goes to the whole session. */
+  maySignal(from: number, row: number, signal: number): boolean {
+    if (from === NONE) return true
+    const { words } = this
+    const uid = words[rowOf(from) + P.Uid]!
+    if (uid === ROOT_UID || uid === words[row + P.Uid]!) return true
+    return signal === Signal.CONT && words[rowOf(from) + P.Session] === words[row + P.Session]
   }
-  private sendToPid(pid: number, signal: number, sender: number): number {
+
+  /** `from` is the process that asks. Without one it is the system. */
+  kill(pid: number, signal: number, from = NONE): number {
+    return this.change(this, this.sendToPid, pid, signal, from)
+  }
+  private sendToPid(pid: number, signal: number, from: number): number {
     const slot = this.find(pid)
     if (slot === NONE) return -Errno.SRCH
+    if (!this.maySignal(from, rowOf(slot), signal)) return -Errno.PERM
     if (signal === Signal.CHLD) {
-      this.set(rowOf(slot) + P.ChildPid, sender)
+      this.set(rowOf(slot) + P.ChildPid, from === NONE ? 0 : this.proc(from, P.Pid))
       this.set(rowOf(slot) + P.ChildStatus, SENT)
     }
     if (signal > 0) this.sendLocked(slot, signal)
     return 0
   }
 
-  killGroup(group: number, signal: number): number {
-    return this.change(this, this.killGroupLocked, group, signal)
+  killGroup(group: number, signal: number, from = NONE): number {
+    return this.change(this, this.killGroupLocked, group, signal, from)
   }
-  private killGroupLocked(group: number, signal: number): number {
-    return (signalGroup(this, group, signal) ? 0 : -Errno.SRCH)
+  private killGroupLocked(group: number, signal: number, from: number): number {
+    return signalGroup(this, group, signal, from)
   }
   setsid(slot: number): number {
     return this.change(this, this.setsidLocked, slot)

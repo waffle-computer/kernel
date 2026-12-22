@@ -25,10 +25,14 @@ export const MAX_MEMORIES = 32
 /** Threads of one process beside its first. */
 export const MAX_THREADS = 32
 export const NONE = -1
+export const ROOT_UID = 0
 /** The user and the group that Waffle's libc gives every program. */
 export const USER = 1000
 /** The Worker that the page starts first and programs through. It stays as long as the page. */
 export const HOME = 0
+/** The first process number, and the last one, which is Linux's. */
+export const FIRST_PID = 2
+export const LAST_PID = 0x3fffff
 
 /** Global words. */
 export enum G {
