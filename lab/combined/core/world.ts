@@ -176,6 +176,8 @@ interface Table {
   readonly idle?: readonly number[]
   readonly isFree?: (table: Int32Array, row: number) => boolean
 }
+/** A change that is finished by another Worker takes a time of its own. */
+const TIMES = [InodeField.ATIME, InodeField.MTIME, InodeField.CTIME, InodeField.CONTENTS].flatMap((word) => [word, word + 1])
 /** Of the head: how often something changed on names, and where. It only has to be even while nothing changes. */
 function isVersion(at: Layout, word: number): boolean {
   if (word === Head.NAMES || word === Head.MOVED) return true
@@ -184,8 +186,8 @@ function isVersion(at: Layout, word: number): boolean {
 
 /**
  * Every word that differs, by table, row and place. `undone`: one of them is what an undo left. Then words that nobody
- * looks at may differ, because a change need not note those: fields of free rows, where to look for one, and how often
- * the disk was told.
+ * looks at may differ, because a change need not note those: fields and times of free rows, where to look for one, how
+ * often the disk was told, and which time was given out last.
  */
 export function differences(a: Tables, b: Tables, undone = false): string[] {
   const { at } = a
@@ -194,9 +196,9 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
     { name: "process", of: "kernel", from: PROC_BASE, rows: MAX_PROCS, words: P.WORDS },
     { name: "file", of: "kernel", from: FILE_BASE, rows: MAX_FILES, words: F.WORDS, idle: [F.Flags, F.Object, F.Aux], isFree: (table, row) => table[row + F.Kind] === FileKind.Free },
     { name: "rest of the kernel", of: "kernel", from: PIPE_BASE, rows: 1, words: DATA_BASE / WORD_BYTES - PIPE_BASE },
-    { name: "store head", of: "store", from: 0, rows: 1, words: Head.WORDS, idle: [Head.CHANGES, Head.DISK_WAKE], isFree: () => true },
+    { name: "store head", of: "store", from: 0, rows: 1, words: Head.WORDS, idle: [Head.CHANGES, Head.DISK_WAKE, Head.LATEST, Head.LATEST + 1], isFree: () => true },
     { name: "bucket", of: "store", from: at.buckets, rows: at.bucketMask + 1, words: 1 },
-    { name: "inode", of: "store", from: at.inode, rows: at.inodes, words: InodeField.WORDS },
+    { name: "inode", of: "store", from: at.inode, rows: at.inodes, words: InodeField.WORDS, idle: TIMES, isFree: (table, row) => table[row + InodeField.MODE] === 0 },
     { name: "dentry", of: "store", from: at.dentry, rows: at.dentries, words: D.WORDS },
     { name: "handle", of: "store", from: at.handle, rows: at.handles, words: H.WORDS, idle: [H.FLAGS, H.OWNER, H.FLOCK, H.DIR_AT, H.POSITION, H.POSITION + 1], isFree: (table, row) => table[row + H.INODE] === 0 },
     { name: "page entry", of: "store", from: at.pageTable, rows: at.pages, words: PageField.WORDS },

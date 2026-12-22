@@ -21,7 +21,7 @@ export interface TabsLab extends Tabs {
 }
 
 export async function buildTabs(out: string): Promise<void> {
-  const built = await Bun.build({ entrypoints: SOURCES, outdir: out, naming: "[name].[ext]", target: "browser", format: "esm" })
+  const built = await Bun.build({ entrypoints: SOURCES, outdir: out, naming: "[name].[ext]", define: { "process.env.LAB_FIVE": '""' }, target: "browser", format: "esm" })
   if (!built.success) throw new Error(built.logs.join("\n"))
 }
 

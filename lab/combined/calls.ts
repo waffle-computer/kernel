@@ -25,6 +25,8 @@ const AT_CWD = -2
 const BYTES_PER_CALL = 16384
 const RANDOM_CHUNK = 65536
 const EXEC_BITS = 0o111
+/** What `O_PATH` leaves of the other flags. */
+const PATH_FLAGS = Open.PATH | Open.DIRECTORY | Open.CLOEXEC
 const RLIMIT_NPROC = 6
 const RLIMIT_NOFILE = 7
 const UNLIMITED: readonly [number, number] = [Infinity, Infinity]
@@ -248,6 +250,8 @@ export class CombinedCalls implements Calls<Task> {
     if (named !== NO_NAME && follow) return this.reopen(p, named, access, (oflags & Open.CLOEXEC) !== 0)
     const dir = this.base(p, dirfd, path)
     if (dir < 0) return dir
+    // `O_PATH` opens a name: it makes, empties and reads nothing, whatever else is asked, as on Linux.
+    if (oflags & Open.PATH) return this.openIn(p, dir, path, follow, oflags & PATH_FLAGS, 0, 0, mode)
     return this.openIn(p, dir, path, follow, oflags, access, fdflags, mode)
   }
   /** Another descriptor for the same open file, as on FreeBSD and macOS: they share the position. */
