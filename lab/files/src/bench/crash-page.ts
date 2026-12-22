@@ -9,8 +9,10 @@ const AT = layoutOf({ inodes: 256, dentries: 512, handles: 32, pages: 2048 })
 /** Small, so that new log files are started all the time. */
 const CHECKPOINT = 3 << 20
 
+const ANSWER_MS = 20_000
 const started = (worker: Worker, message: unknown, key: string): Promise<number> =>
   new Promise((resolve, reject) => {
+    setTimeout(() => reject(new Error(`no "${key}" from a Worker after ${ANSWER_MS} ms`)), ANSWER_MS)
     worker.onerror = (e) => reject(new Error(e.message))
     worker.onmessage = (e: MessageEvent<Record<string, unknown>>) => (e.data.error ? reject(new Error(String(e.data.error))) : key in e.data && resolve(Number(e.data[key])))
     worker.postMessage(message)
@@ -59,10 +61,15 @@ function verify(memory: SharedArrayBuffer): number {
   const name = arg.name ?? "crash"
   if (arg.part === "verify") return verifyAfterKill(name)
   const rows: unknown[] = []
-  let lastSynced = 0
-  let lostMost = 0
-  const end = performance.now() + (arg.budgetMs ?? 60_000)
-  for (let i = 0; i < (arg.rounds ?? 25) && performance.now() < end; i++) {
+  const progress = { lastSynced: 0, lostMost: 0 }
+  const failed = await rounds(name, arg.rounds ?? 25, arg.budgetMs ?? 60_000, rows, progress).then(() => undefined, (error: Error) => error.message)
+  return { ok: failed === undefined, failed, rounds: rows.length, ...progress, rows }
+}
+
+async function rounds(name: string, count: number, budgetMs: number, rows: unknown[], progress: { lastSynced: number; lostMost: number }): Promise<void> {
+  let { lastSynced, lostMost } = progress
+  const end = performance.now() + budgetMs
+  for (let i = 0; i < count && performance.now() < end; i++) {
     const volume = await mount(name)
     if (volume.count < lastSynced) throw new Error(`round ${i}: count ${volume.count} is older than synced ${lastSynced}`)
     const synced = new Int32Array(new SharedArrayBuffer(8))
@@ -79,11 +86,12 @@ function verify(memory: SharedArrayBuffer): number {
     const w = new Int32Array(volume.memory)
     rows.push({ mountMs: volume.mountMs, openMs: volume.openMs, from: volume.count, reached, synced: lastSynced, commits: w[Head.COMMITS] })
     lostMost = Math.max(lostMost, reached - lastSynced)
+    Object.assign(progress, { lastSynced, lostMost })
+    console.log(`round ${i} at ${Math.round(performance.now())} ms: open ${Math.round(volume.openMs)}, count ${volume.count}`)
   }
   const last = await mount(name)
   last.disk.terminate()
   if (last.count < lastSynced) throw new Error(`at the end: ${last.count} is older than synced ${lastSynced}`)
-  return { rounds: rows.length, lastCount: last.count, unsyncedAtMost: lostMost, rows }
 }
 
 async function verifyAfterKill(name: string): Promise<unknown> {

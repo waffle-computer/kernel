@@ -6,6 +6,9 @@ const QUIET_MS = 40
 /** And at the latest this long after the first change, as today. */
 const LATEST_MS = 5000
 
+/** A page must not hang when the disk Worker is gone. */
+const PAGE_LIMIT_MS = 10_000
+
 /** The disk Worker's life. It sleeps while nothing changes. */
 export function runDisk(w: Int32Array, disk: SharedDisk): never {
   for (;;) {
@@ -51,7 +54,10 @@ export function askLoad(w: Int32Array, owner: number, ino: number, first: number
 }
 /** For the tests' main thread, which engines do not let wait. */
 export function askLoadSpinning(w: Int32Array, owner: number, ino: number, first: number, count: number): number {
-  return ask(w, owner, ino, first, count, () => {})
+  const limit = performance.now() + PAGE_LIMIT_MS
+  return ask(w, owner, ino, first, count, () => {
+    if (performance.now() > limit) throw new Error(`the disk Worker did not bring page ${first} of file ${ino}`)
+  })
 }
 function ask(w: Int32Array, owner: number, ino: number, first: number, count: number, wait: (state: number) => void): number {
   const at = Head.LOADS + owner * LoadField.WORDS

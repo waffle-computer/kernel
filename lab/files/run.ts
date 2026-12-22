@@ -43,6 +43,8 @@ for (const engine of values.engines.split(",") as Engine[]) {
       Bun.sleep(Number(values["timeout-s"]) * 1000).then(() => Promise.reject(new Error(`timed out; log: ${log.join(" | ")}`))),
     ])
     record = { result, version: context.browser()?.version(), log }
+    // A page reports a failed check as a row with `ok: false`.
+    failed ||= JSON.stringify(result).includes('"ok":false')
   } catch (error) {
     failed = true
     record = { failed: String((error as Error).message ?? error).slice(0, 2000) }

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { check } from "../src/shared/check.ts"
-import { layoutOf } from "../src/shared/layout.ts"
+import { Head, layoutOf } from "../src/shared/layout.ts"
 import { SharedStore } from "../src/shared/shared-store.ts"
 import { newStat, OpenFlag, ROOT_INO, Store } from "../src/store.ts"
 
@@ -126,6 +126,10 @@ test("a Worker that was retired can change nothing more, and what it held is fre
   next.retire(DEAD)
   expect(next.flock(mine, 2)).toBe(0)
   expect(check(next)).toEqual([])
+  // It wins the lock once more and is gone before it gives it back.
+  Atomics.store(next.w, Head.LOCK, DEAD)
+  expect(next.mkdir(ROOT_INO, "/after", 0o755)).toBe(0)
+  expect(Atomics.load(next.w, Head.LOCK)).toBe(0)
 })
 
 test.each(Object.keys(changes))("a Worker whose %s threw at any step can go on, and so can others", (name) => {

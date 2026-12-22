@@ -206,6 +206,8 @@ async function one(name: string, mode: ReadMode, scale: number): Promise<unknown
     const modes = arg.modes ?? [ReadMode.SEQUENCE, ReadMode.LOCK]
     const rows = await Promise.all(modes.map((mode) => one(name, mode, arg.scale ?? 1)))
     modes.forEach((mode, i) => (out[`${name} ${mode}`] = rows[i]))
+    // What is known so far, should the page hang later.
+    console.log(name, JSON.stringify(rows).slice(0, 300))
     for (const race of races) race.stop()
     races = []
   }
