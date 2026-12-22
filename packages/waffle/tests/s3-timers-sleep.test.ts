@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { DescriptorTable } from "../core/descriptors.js"
 import { EINTR, ENOSYS } from "../core/control/errno.js"
 import { DispatchFlags } from "../core/control/signal-restart.js"
-import { CLOCK_MONOTONIC, CLOCK_REALTIME, nowNs } from "../core/wasi/constants.js"
+import { CLOCK_MONOTONIC, CLOCK_REALTIME } from "../core/wasi/constants.js"
 import { ProcessABI, ProcessSignalExit } from "../proc/abi.js"
 import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
 import { RuntimeSignalMode } from "../proc/abi/signal-handlers.js"
@@ -1092,16 +1092,19 @@ describe("S3 ProcessABI: clock_nanosleep, SI_TIMER claim, and Phase 1 fork child
   test("clock_nanosleep: CPU clock ENOTSUP, invalid args EINVAL, pre-dispatch rmtp snapshot, SA_RESTART non-restart, TIMER_ABSTIME rem untouched, SIGSTOP/SIGCONT deadline", () => {
     let handlerMode: "none" | "slow-restart" = "none"
     let stopCount = 0
+    let now = 0n
+    const waits: number[] = []
+    const pass = (ms: bigint) => {
+      now += ms * NS_PER_MS
+    }
     const { abi, memory, row } = makeAbiFixture({
+      nowNs: () => now,
       onDispatch: () => {
-        // Consume the pending SIGUSR1 via claim_signal and burn 60ms inside the handler.
+        // Consume the pending SIGUSR1 via claim_signal and spend 60ms inside the handler.
         const claimed = abi.imports.claim_signal!(128)
         if (claimed === 0) return 0
         if (handlerMode === "slow-restart") {
-          const end = performance.now() + 60
-          while (performance.now() < end) {
-            /* simulate slow handler */
-          }
+          pass(60n)
           return DispatchFlags.RAN | DispatchFlags.SA_RESTART
         }
         return DispatchFlags.RAN
@@ -1109,21 +1112,16 @@ describe("S3 ProcessABI: clock_nanosleep, SI_TIMER claim, and Phase 1 fork child
       parkIfStopped: () => {
         if (stopCount > 0) {
           stopCount--
-          const end = performance.now() + 25
-          while (performance.now() < end) {
-            /* simulate SIGSTOP pause */
-          }
+          pass(25n)
         }
       },
-      wait: (_ms, _word, _expected) => {
+      wait: (ms) => {
         if (handlerMode === "slow-restart") {
           publishSignal(row.signals.signalState, Signal.SIGUSR1)
         } else {
-          // Simulate brief wait slice so deadline completes cleanly.
-          const end = performance.now() + 10
-          while (performance.now() < end) {
-            /* wait slice */
-          }
+          // What is left of the 35ms after the 25ms stop.
+          waits.push(ms)
+          pass(10n)
         }
       },
     })
@@ -1164,12 +1162,11 @@ describe("S3 ProcessABI: clock_nanosleep, SI_TIMER claim, and Phase 1 fork child
     expect(abi.imports.clock_nanosleep!(CLOCK_MONOTONIC, 0, reqPtr, remPtr)).toBe(-EINTR)
     const remSec = view.getBigInt64(remPtr, true)
     const remNsec = view.getInt32(remPtr + 8, true)
-    const remMs = Number(remSec * 1000n + BigInt(remNsec) / NS_PER_MS)
-    // Handler burned 60ms, yet pre-dispatch snapshot captured ~100ms remaining (must be >= 65ms!).
-    expect(remMs).toBeGreaterThanOrEqual(65)
+    // The handler spent 60ms, yet the snapshot from before it still has the whole sleep left.
+    expect(remSec * NS_PER_SEC + BigInt(remNsec)).toBe(100n * NS_PER_MS)
 
     // TIMER_ABSTIME ignores remPtr (leaves sentinel untouched even on EINTR).
-    const futureAbsNs = nowNs(CLOCK_MONOTONIC) + 200n * NS_PER_MS
+    const futureAbsNs = now + 200n * NS_PER_MS
     writeTs(reqPtr, futureAbsNs / NS_PER_SEC, Number(futureAbsNs % NS_PER_SEC))
     writeTs(remPtr, 777n, 888)
     expect(abi.imports.clock_nanosleep!(CLOCK_MONOTONIC, TIMER_ABSTIME, reqPtr, remPtr)).toBe(
@@ -1184,6 +1181,7 @@ describe("S3 ProcessABI: clock_nanosleep, SI_TIMER claim, and Phase 1 fork child
     writeTs(reqPtr, 0n, 35_000_000)
     writeTs(remPtr, 999n, 111)
     expect(abi.imports.clock_nanosleep!(CLOCK_REALTIME, 0, reqPtr, remPtr)).toBe(0)
+    expect(waits).toEqual([10])
     expect(view.getBigInt64(remPtr, true)).toBe(999n)
     expect(view.getInt32(remPtr + 8, true)).toBe(111)
   })

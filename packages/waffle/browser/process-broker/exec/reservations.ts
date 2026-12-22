@@ -5,19 +5,22 @@ import type { PreloadedProgram } from "../../../proc/supervisor/kept-images.js"
 import { ProcessErrno, ProcessError } from "../../../proc/types.js"
 import type { WorkerProcessBroker } from "../../../proc/worker-broker.js"
 import type { WorkerProcessTransport } from "../../../proc/worker-client.js"
+import { refuseUntil } from "../../../programs/preview1.js"
 import type { BrowserProcessBrokerOptions } from "../contracts.js"
 import { filesystemIdentity } from "../descriptor-transport.js"
 import type { InPlaceExecCandidate, WorkerAdmissions } from "../worker-plan.js"
 import type { ReadyWorkerPool } from "../worker-pool.js"
 import { PreloadedImage } from "./preloaded-image.js"
 
-/** What an exec asks of the program images that already run. */
-export interface ExecImages {
-  planInPlace(
+/** What the image owner decides about an exec before its program is charged. */
+export interface ExecPlanner {
+  plan(
     pid: number,
     resolved: ResolvedExecutable,
     transport: WorkerProcessTransport,
   ): InPlaceExecCandidate | undefined
+  /** The page code that an image of `module` needs, while it has not loaded. */
+  loading(module: WebAssembly.Module): Promise<void> | undefined
   /**
    * Keeps the running notification relay, if there is one, until the result is called. The result
    * rejects if the relay had to stop and the browser refused.
@@ -35,7 +38,7 @@ export class ExecReservations {
       readonly workers: ReadyWorkerPool
     },
     private readonly host: { suspended(): boolean; report(error: unknown): void },
-    private readonly images?: ExecImages,
+    private readonly planner?: ExecPlanner,
   ) {}
 
   /**
@@ -54,7 +57,7 @@ export class ExecReservations {
     if (resolved.kind !== "module" || !resolved.execution?.preview1) return
     const transport = this.owners.transport.execSuccessor(pid)
     if (!transport) throw new ProcessError(ProcessErrno.SRCH, "exec successor is gone")
-    const relay = this.images?.holdRelay()
+    const relay = this.planner?.holdRelay()
     const releaseRelay = () => relay?.().catch((error) => this.host.report(error))
     try {
       const { preloaded, release } = this.admit(pid, executable, resolved, kept, transport)
@@ -80,10 +83,12 @@ export class ExecReservations {
     transport: WorkerProcessTransport,
   ): ReplacementReservation {
     const { module } = resolved
+    const loading = this.planner?.loading(module)
+    if (loading) throw refuseUntil(loading, "Waiting for the program's page code")
     const laneId = filesystemIdentity(transport).laneId
     const keptImage = kept instanceof PreloadedImage ? kept : undefined
     if (!keptImage) {
-      const candidate = this.images?.planInPlace(pid, resolved, transport)
+      const candidate = this.planner?.plan(pid, resolved, transport)
       if (candidate)
         return this.admissions.reserveInPlace(transport, executable, laneId, module, candidate)
     }

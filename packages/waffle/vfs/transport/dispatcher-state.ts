@@ -1,6 +1,6 @@
 import { LaneDownloads } from "./pending-wait.js"
 import { PARK_LANE_BYTES } from "../../core/control/park-lane.js"
-import type { FsContextTable } from "../kernel/process-table.js"
+import type { FsContext, FsContextTable } from "../kernel/process-table.js"
 import type { StageCompletions } from "../kernel/stage-completions.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { ContextKey, CallerContext, OpenOptions } from "../types.js"
@@ -9,6 +9,10 @@ import type { AuthorityServer } from "./authority-lane.js"
 import { loadGrantRequirements, type GrantRequirement } from "./grant-requirements.js"
 import {
   AUTHORITY_INCARNATION_MAX,
+  WORD_ATTACH_GENERATION,
+  type CreatorLane,
+  maxAttachGeneration,
+  nextAttachGeneration,
   CallHold,
   WORD_CALL_HOLD,
   DoorbellState,
@@ -257,6 +261,54 @@ export function snapshotArgs(view: LaneView, caller: CallerContext): RequestSnap
     caller,
     grantRequirements: loadGrantRequirements(ctrl),
   }
+}
+
+export interface AttachLaneOptions {
+  readonly rootPid?: number | undefined
+  readonly creator?: CreatorLane | undefined
+  /** Kernel-owned authenticated caller credentials (including supplementary groups). */
+  readonly caller?: CallerContext
+  /** Monotonic attachment generation acknowledged in `WORD_ATTACH_GENERATION` once active. */
+  readonly generation?: number | undefined
+  /** Context shared descriptor slot table to attach and hydrate before acknowledging attach. */
+  readonly slotTable?: SharedArrayBuffer | undefined
+  /** The whole executing image park lane, or just a wake word for a non-guest lane. */
+  readonly park?: SharedArrayBuffer | undefined
+}
+
+/** One generation and park binding for first attach, handoff, and sleep restore. */
+export function guestLane(
+  view: LaneView,
+  port: MessagePort,
+  proc: FsContext,
+  options: AttachLaneOptions,
+  previous?: AttachedLaneState,
+  pending?: AttachedLaneState,
+): AttachedLaneState {
+  const attachGeneration =
+    options.generation !== undefined && (options.generation | 0) !== 0
+      ? options.generation | 0
+      : nextAttachGeneration(
+          maxAttachGeneration(
+            maxAttachGeneration(
+              Atomics.load(view.ctrl, WORD_ATTACH_GENERATION),
+              previous?.attachGeneration ?? 0,
+            ),
+            pending?.attachGeneration ?? 0,
+          ),
+        )
+  const park = options.park ? new Int32Array(options.park) : undefined
+  const state = idleLane(
+    view,
+    port,
+    undefined,
+    proc.contextKey,
+    proc.incarnation,
+    attachGeneration,
+    park,
+  )
+  state.rootPid = options.rootPid
+  return state
 }
 
 export function idleLane(

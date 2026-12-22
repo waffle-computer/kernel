@@ -61,7 +61,10 @@ async function createTtyRuntime(options: TtyRunOptions): Promise<Runtime> {
   )
   for (const [program, source] of Object.entries(options.guests)) {
     runtime.registerProgram(program, { adapter: "tty-test", source })
-    await runtime.filesystem.writeFile(program, source, { mode: 0o755 })
+    await withinHangCap(
+      runtime.filesystem.writeFile(program, source, { mode: 0o755 }),
+      `writing ${program}`,
+    )
   }
   return runtime
 }
@@ -72,7 +75,10 @@ async function readUntilText(
   marker: string,
 ): Promise<void> {
   while (!buffer.text.includes(marker)) {
-    const chunk = await reader.read()
+    const chunk = await withinHangCap(
+      reader.read(),
+      `terminal output before ${JSON.stringify(marker)}, after ${JSON.stringify(buffer.text)}`,
+    )
     if (chunk.done) throw new Error(`TTY output ended before seeing ${JSON.stringify(marker)}`)
     buffer.text += dec.decode(chunk.value, { stream: true })
   }
@@ -81,10 +87,13 @@ async function readUntilText(
 async function runScenario(path: string, options: TtyRunOptions): Promise<number[]> {
   const runtime = await createTtyRuntime(options)
   try {
-    const { exit, stdout, stderr } = await runtime.run(path, [], {
-      stdout: { limitBytes: 4096 },
-      stderr: { limitBytes: 4096 },
-    })
+    const { exit, stdout, stderr } = await withinHangCap(
+      runtime.run(path, [], {
+        stdout: { limitBytes: 4096 },
+        stderr: { limitBytes: 4096 },
+      }),
+      path,
+    )
     if (exit?.kind !== "exited" || exit.code !== 0) {
       throw new Error(
         `${path} ended with ${JSON.stringify(exit)} stderr=${dec.decode(stderr.bytes)}`,
@@ -96,7 +105,7 @@ async function runScenario(path: string, options: TtyRunOptions): Promise<number
       view.getInt32(index * 4, true),
     )
   } finally {
-    await runtime.dispose()
+    await withinHangCap(runtime.dispose(), "disposal")
   }
 }
 
@@ -137,23 +146,23 @@ async function runHostInteractiveScenario(options: TtyRunOptions): Promise<numbe
     await new Promise((resolve) => setTimeout(resolve, 20))
     expectPositive(tty.write(new Uint8Array([90])), "raw byte")
     await readUntilText(reader, acc, "OK\r\n")
-    const res1 = await cmd1.result
+    const res1 = await withinHangCap(cmd1.result, "the interactive program")
 
     // 2. Sequential spawn on the SAME terminal: Ctrl+C interrupts a tight CPU loop
     const cmd2 = runtime.spawn(TTY.hostCpuLoop, [], { terminal: tty })
     await readUntilText(reader, acc, "SPIN\r\n")
     expectPositive(tty.write(new Uint8Array([3])), "ctrl+c")
-    const res2 = await cmd2.result
+    const res2 = await withinHangCap(cmd2.result, "the interrupted loop")
 
     tty.close()
-    const eof = await reader.read()
+    const eof = await withinHangCap(reader.read(), "end of the interactive output")
     return [
       res1.exit?.kind === "exited" ? res1.exit.code : -1,
       res2.exit?.kind === "signaled" ? res2.exit.code : -1,
       eof.done ? 1 : 0,
     ]
   } finally {
-    await runtime.dispose()
+    await withinHangCap(runtime.dispose(), "disposal")
   }
 }
 
@@ -216,11 +225,11 @@ async function runHostBackpressureScenario(options: TtyRunOptions): Promise<numb
     const reader1 = tty1.output.getReader()
     let totalRead = 0
     while (totalRead < 100_000) {
-      const chunk = await reader1.read()
+      const chunk = await withinHangCap(reader1.read(), `flood output after ${totalRead} bytes`)
       if (chunk.done) break
       totalRead += chunk.value.byteLength
     }
-    const floodRes = await floodDone
+    const floodRes = await withinHangCap(floodDone, "the flooding program")
     tty1.close()
 
     // 2. Host -> Slave backpressure: non-reading slave makes tty.write() return 0 and blocks writable()
@@ -245,13 +254,13 @@ async function runHostBackpressureScenario(options: TtyRunOptions): Promise<numb
     await waitSettle(PENDING_WRITABLE_WINDOW_MS)
     const writableBlocked = refusedAtCapacity && !writableSettled
     // Release the guest to start draining fd 0 -> pending tty.writable() must resolve!
-    await runtime.filesystem.writeFile("/go", new Uint8Array([1]))
+    await withinHangCap(runtime.filesystem.writeFile("/go", new Uint8Array([1])), "writing /go")
     await withinHangCap(pendingWritable, "writable() after the guest read")
     const afterResume = tty2.write(new Uint8Array([SENTINEL_BYTE]))
     await readUntilText(reader2, acc, "DONE\r\n")
-    const delayedRes = await delayed.result
+    const delayedRes = await withinHangCap(delayed.result, "the delayed reader")
     tty2.close()
-    const eof2 = await reader2.read()
+    const eof2 = await withinHangCap(reader2.read(), "end of the delayed output")
 
     return [
       stalledWhileUnread ? 1 : 0,
@@ -264,7 +273,7 @@ async function runHostBackpressureScenario(options: TtyRunOptions): Promise<numb
       eof2.done ? 1 : 0,
     ]
   } finally {
-    await runtime.dispose()
+    await withinHangCap(runtime.dispose(), "disposal")
   }
 }
 

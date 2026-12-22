@@ -38,6 +38,7 @@ export type DecodedTtyOwnerRequest = Extract<
       | typeof OwnerRequestKind.TTY_OPEN_SLAVE
       | typeof OwnerRequestKind.TTY_OPEN_CTTY
       | typeof OwnerRequestKind.TTY_READ
+      | typeof OwnerRequestKind.TTY_ABANDON_READ
       | typeof OwnerRequestKind.TTY_WRITE
       | typeof OwnerRequestKind.TTY_IOCTL
       | typeof OwnerRequestKind.TTY_CLOSE
@@ -174,12 +175,17 @@ export function serveGuestTtyRequest(
         }),
         frame.endpointId,
         frame.maxBytes,
-        frame.wait === TtyWait.NONBLOCK,
+        frame.wait === TtyWait.NONBLOCK || frame.wakeRead?.nonblocking === true,
         frame.wait === TtyWait.BLOCK ? parkContext() : undefined,
+        false,
+        frame.wakeRead,
       )
       if (op.kind === "parked") return { parked: true }
       return { parked: false, result: op.result, replyPayload: op.payload }
     }
+    case OwnerRequestKind.TTY_ABANDON_READ:
+      image.root.ttys.abandonRead(buildOwnerTtyCaller(image, isCurrent))
+      return { parked: false, result: 0 }
     case OwnerRequestKind.TTY_WRITE: {
       const { endpointId, bytes, wait } = frame
       const caller = buildOwnerTtyCaller(image, isCurrent, {

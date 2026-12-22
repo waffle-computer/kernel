@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test"
+import { expect, test } from "bun:test"
 import {
   ADMITTED_CACHE_PREFIX,
   ADMITTED_DIGEST_HEADER,
@@ -50,6 +50,7 @@ test("obsolete cleanup touches only the exact admitted cache prefix", async () =
     await storage.open(name)
   const store = new CacheStorageAdmittedStore(storage, origin)
   await store.open(ordinarySource(hash))
+  await store.put(ordinarySource(hash), emptyWasm())
   expect(await storage.keys()).toEqual([
     "waffle-admitted-ish",
     "http-assets",
@@ -57,7 +58,7 @@ test("obsolete cleanup touches only the exact admitted cache prefix", async () =
   ])
 })
 
-test("malformed metadata is removed instead of becoming a hit", async () => {
+test("malformed metadata is a miss, and the next write replaces it", async () => {
   const storage = new MemoryCacheStorage()
   const store = new CacheStorageAdmittedStore(storage, origin)
   await store.open(ordinarySource(hash))
@@ -81,7 +82,8 @@ test("malformed metadata is removed instead of becoming a hit", async () => {
       new Response(emptyWasm(), { headers }),
     )
     expect(await store.open(ordinarySource(hash))).toBeUndefined()
-    expect(await cache.match(admittedKey(origin, ordinarySource(hash)))).toBeUndefined()
+    await store.put(ordinarySource(hash), emptyWasm())
+    expect(await store.open(ordinarySource(hash))).toBeDefined()
   }
 })
 
@@ -118,25 +120,27 @@ test("the thirty-third production put evicts only the oldest key", async () => {
 test("storage errors are visible and a later operation can recover", async () => {
   const storage = new MemoryCacheStorage()
   const open = storage.open.bind(storage)
-  storage.open = async () => {
+  const match = storage.match.bind(storage)
+  const fail = async () => {
     throw new DOMException("quota", "QuotaExceededError")
   }
+  storage.open = fail
+  storage.match = fail
   const store = new CacheStorageAdmittedStore(storage, origin)
   performance.clearMeasures()
   expect(await store.open(ordinarySource(hash))).toBeUndefined()
   await store.put(ordinarySource(hash), emptyWasm())
-  await store.evict(ordinarySource(hash))
-  expect(performance.getEntriesByName("waffle:program:store-error")).toHaveLength(3)
+  expect(performance.getEntriesByName("waffle:program:store-error")).toHaveLength(2)
   storage.open = open
+  storage.match = match
   await store.put(ordinarySource(hash), emptyWasm())
   expect(await store.open(ordinarySource(hash))).toBeDefined()
 })
 
-test("unavailable streaming, caches and non-http origins preserve admission-only mode", () => {
+test("unavailable caches and non-http origins preserve admission-only mode", () => {
   const descriptors = ["caches", "location"].map(
     (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
   )
-  const streaming = WebAssembly.compileStreaming
   try {
     Object.defineProperty(globalThis, "caches", {
       configurable: true,
@@ -150,53 +154,12 @@ test("unavailable streaming, caches and non-http origins preserve admission-only
     })
     expect(cacheStorageAdmittedStore()).toBeNull()
     Object.defineProperty(globalThis, "location", { configurable: true, value: { origin } })
-    Reflect.deleteProperty(WebAssembly, "compileStreaming")
-    expect(cacheStorageAdmittedStore()).toBeNull()
-    WebAssembly.compileStreaming = streaming
     Reflect.deleteProperty(globalThis, "caches")
     expect(cacheStorageAdmittedStore()).toBeNull()
   } finally {
-    WebAssembly.compileStreaming = streaming
     for (const [key, descriptor] of descriptors) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor)
       else Reflect.deleteProperty(globalThis, key)
     }
-  }
-})
-
-test("eviction reserves mutation order before a later repair", async () => {
-  const storage = new MemoryCacheStorage()
-  const store = new CacheStorageAdmittedStore(storage, origin)
-  const admitted = rewriteInterrupts(emptyWasm())
-  await store.put(ordinarySource(hash), admitted)
-  const digest = await crypto.subtle.digest("SHA-256", admitted)
-  const hashing = spyOn(crypto.subtle, "digest").mockResolvedValue(digest)
-  const cache = await storage.open(ADMITTED_CACHE_PREFIX + interruptTransformId())
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
-  const remove = cache.delete.bind(cache)
-  const deleting = spyOn(cache, "delete").mockImplementation(async (key) => {
-    entered.resolve()
-    await release.promise
-    return remove(key)
-  })
-  const writing = spyOn(cache, "put")
-  const removal = store.evict(ordinarySource(hash))
-  await entered.promise
-  const repair = store.put(ordinarySource(hash), admitted)
-  try {
-    // Drain resolved storage and digest jobs while deletion remains deliberately held.
-    await new Promise<void>((resolve) => setImmediate(resolve))
-    expect(writing).toHaveBeenCalledTimes(0)
-    release.resolve()
-    await Promise.all([removal, repair])
-    expect(writing).toHaveBeenCalledTimes(1)
-    expect(await store.open(ordinarySource(hash))).toBeDefined()
-  } finally {
-    release.resolve()
-    await Promise.all([removal, repair])
-    deleting.mockRestore()
-    writing.mockRestore()
-    hashing.mockRestore()
   }
 })

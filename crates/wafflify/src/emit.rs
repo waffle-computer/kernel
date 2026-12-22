@@ -75,6 +75,7 @@
 //!
 //! The walk keeps its own stack, so deeply nested input can't exhaust the native stack.
 
+use crate::capture::Pair;
 use crate::hints::NOT_TAKEN;
 use crate::interrupt::Growth;
 use crate::ir::{FunctionIr, Item, Kind, Node, Site};
@@ -92,8 +93,10 @@ use wasmparser::{Operator, ValType};
 
 mod region;
 mod restore;
+mod tracking;
 use region::Target;
 use restore::groups;
+use tracking::Tracking;
 
 /// Maps the input's function indices to the output's.
 #[derive(Clone, Copy)]
@@ -203,6 +206,7 @@ fn temp_key(ty: ValType) -> u8 {
 
 /// Route planning for one function.
 pub(crate) struct Plan {
+    tracking: Option<Tracking>,
     /// Per node: its body joins its parent arm's check.
     pub(crate) merged: Vec<bool>,
     /// Per node and arm: the arm hosts a routing check (the innermost arm of a chain with a site).
@@ -311,6 +315,8 @@ enum EmitEnv<'e> {
 
 /// Where the rewind copies are.
 pub struct Copies {
+    /// Counters shared by the normal bodies, eager copies and lazy companions.
+    pub capture: Option<Pair>,
     /// Ordinal of each defined closure function, by input function index.
     pub ordinal: BTreeMap<u32, u32>,
     /// The `__wafflify_copies` table, by ordinal.
@@ -582,7 +588,7 @@ fn arm_range(ir: &FunctionIr<'_>, node: usize, arm: usize) -> (u32, u32) {
 
 /// Builds the structural route plan and temporary allocations without using `ir.site_live`.
 /// Returns the plan (with empty `site_saved`/`groups`/`group_of`) and each site's `site_outer`.
-pub(crate) fn plan_structural(ir: &FunctionIr<'_>) -> (Plan, Vec<Vec<u32>>) {
+pub(crate) fn plan_structural(ir: &FunctionIr<'_>, capture: Option<Pair>) -> (Plan, Vec<Vec<u32>>) {
     let count = ir.nodes.len();
     let mut merged = vec![false; count];
     let mut spilled_params = vec![false; count];
@@ -652,6 +658,7 @@ pub(crate) fn plan_structural(ir: &FunctionIr<'_>) -> (Plan, Vec<Vec<u32>>) {
     let mut site_temps: Vec<SiteTemps> = ir.sites.iter().map(|_| SiteTemps::default()).collect();
     let mut node_temps: Vec<NodeTemps> = ir.nodes.iter().map(|_| NodeTemps::default()).collect();
     let mut site_outer: Vec<Vec<u32>> = vec![Vec::new(); ir.sites.len()];
+    let tracking = capture.map(|globals| Tracking::plan(ir, globals, &mut temps));
     allocate_temps(
         ir,
         &merged,
@@ -661,7 +668,11 @@ pub(crate) fn plan_structural(ir: &FunctionIr<'_>) -> (Plan, Vec<Vec<u32>>) {
         &mut node_temps,
         &mut site_outer,
     );
+    if let Some(tracking) = &tracking {
+        tracking.save_locals(ir, &mut site_outer);
+    }
     let plan = Plan {
+        tracking,
         merged,
         host,
         head,
@@ -679,8 +690,8 @@ pub(crate) fn plan_structural(ir: &FunctionIr<'_>) -> (Plan, Vec<Vec<u32>>) {
     (plan, site_outer)
 }
 
-fn plan(ir: &FunctionIr<'_>) -> Plan {
-    let (mut plan, site_outer) = plan_structural(ir);
+fn plan(ir: &FunctionIr<'_>, capture: Option<Pair>) -> Plan {
+    let (mut plan, site_outer) = plan_structural(ir, capture);
     let site_saved: Vec<Vec<(u32, ValType)>> = (0..ir.sites.len())
         .map(|site| {
             let mut saved: Vec<(u32, ValType)> = ir.site_live[site]
@@ -926,7 +937,7 @@ fn function_with(
     if ir.sites.is_empty() {
         return Ok(None);
     }
-    let mut plan = plan(ir);
+    let mut plan = plan(ir, copies.capture);
     let capture = match capture {
         Capture::Compact if plan.share() => Capture::Compact,
         _ => Capture::PerSite,
@@ -1668,6 +1679,7 @@ impl Emitter<'_, '_> {
             return Ok(());
         }
         self.close();
+        self.close_catches(node, stack)?;
         if self.copy {
             self.catch_guard(node)?;
         }
@@ -1689,6 +1701,7 @@ impl Emitter<'_, '_> {
                 self.copy_outer(child);
             }
         }
+        self.open_catches(child, stack)?;
         self.open_node(child, stack)?;
         stack.push((child, 0, 0, false));
         Ok(())
@@ -1903,6 +1916,14 @@ impl Emitter<'_, '_> {
     /// site's record through its layout's save helper and return typed zeros. Compact form:
     /// branch to `$capture` with the site.
     fn post_check(&mut self, site: u32) -> Result<(), RuntimeError> {
+        self.capture_if_needed(site)?;
+        if let Some(tracking) = &self.plan.tracking {
+            self.track(tracking.globals.restore(tracking.previous))?;
+        }
+        Ok(())
+    }
+
+    fn capture_if_needed(&mut self, site: u32) -> Result<(), RuntimeError> {
         if self.capture_label != NONE {
             self.ins(Instruction::I32Const(site as i32));
             self.emit_mode()?;
@@ -1977,7 +1998,16 @@ impl Emitter<'_, '_> {
 
     /// Branch depth in the output for an input label at the current point.
     fn branch_depth(&self, relative: u32, stack: &[(u32, u32, usize, bool)]) -> u32 {
-        let target = match stack.len().checked_sub(1 + relative as usize) {
+        let target = self.branch_target(relative, stack);
+        self.exit_depth(if target == 0 {
+            Exit::Root
+        } else {
+            Exit::Node(target)
+        })
+    }
+
+    fn branch_target(&self, relative: u32, stack: &[(u32, u32, usize, bool)]) -> u32 {
+        match stack.len().checked_sub(1 + relative as usize) {
             Some(position) => stack[position].0,
             // Past the bottom of a region function's stack: a label around the region.
             None => {
@@ -1989,12 +2019,7 @@ impl Emitter<'_, '_> {
                 }
                 node
             }
-        };
-        self.exit_depth(if target == 0 {
-            Exit::Root
-        } else {
-            Exit::Node(target)
-        })
+        }
     }
 
     /// The depth of a branch target: an open construct's label, the function's label, or in a
@@ -2143,6 +2168,10 @@ impl Emitter<'_, '_> {
     }
 
     fn emit_normal_call(&mut self, site: u32) -> Result<(), RuntimeError> {
+        if let Some(tracking) = &self.plan.tracking {
+            let bytes = runtime::record_bytes(&types_of(&self.plan.site_saved[site as usize]))?;
+            self.track(tracking.globals.enter(tracking.previous, bytes))?;
+        }
         let callee = self.ir.sites[site as usize].callee;
         match &self.env {
             EmitEnv::Main { remap, .. } => {
@@ -2490,10 +2519,14 @@ impl Emitter<'_, '_> {
             Operator::Loop { .. } => Instruction::Loop(ty),
             Operator::If { .. } => Instruction::If(ty),
             Operator::TryTable { try_table } => {
-                let catches: Vec<wasm_encoder::Catch> = try_table
+                let tracked = self.tracked_try(node).is_some();
+                let catches: Vec<_> = try_table
                     .catches
                     .iter()
-                    .map(|catch| self.catch(*catch, stack))
+                    .enumerate()
+                    .map(|(index, &catch)| {
+                        self.catch(catch, stack, tracked.then_some(index as u32))
+                    })
                     .collect();
                 Instruction::TryTable(ty, Cow::Owned(catches))
             }
@@ -2509,22 +2542,16 @@ impl Emitter<'_, '_> {
         &self,
         catch: wasmparser::Catch,
         stack: &[(u32, u32, usize, bool)],
+        trampoline: Option<u32>,
     ) -> wasm_encoder::Catch {
+        use wasm_encoder::Catch;
+        let label =
+            trampoline.unwrap_or_else(|| self.branch_depth(crate::ir::catch_label(catch), stack));
         match catch {
-            wasmparser::Catch::One { tag, label } => wasm_encoder::Catch::One {
-                tag,
-                label: self.branch_depth(label, stack),
-            },
-            wasmparser::Catch::OneRef { tag, label } => wasm_encoder::Catch::OneRef {
-                tag,
-                label: self.branch_depth(label, stack),
-            },
-            wasmparser::Catch::All { label } => wasm_encoder::Catch::All {
-                label: self.branch_depth(label, stack),
-            },
-            wasmparser::Catch::AllRef { label } => wasm_encoder::Catch::AllRef {
-                label: self.branch_depth(label, stack),
-            },
+            wasmparser::Catch::One { tag, .. } => Catch::One { tag, label },
+            wasmparser::Catch::OneRef { tag, .. } => Catch::OneRef { tag, label },
+            wasmparser::Catch::All { .. } => Catch::All { label },
+            wasmparser::Catch::AllRef { .. } => Catch::AllRef { label },
         }
     }
 }
