@@ -11,6 +11,7 @@ import type { ActorHost } from "./host.ts"
 import { SimMessageEvent, SimMessagePort, structuredCloneFor, type Channels } from "./ports.ts"
 import type { ProgramGlobals } from "./program.ts"
 import type { RandomStream } from "./random.ts"
+import { IMPORT_SCRIPT, importAtOnce, type ImportScript } from "./scripts.ts"
 import { dateFor, performanceFor, Timers } from "./time.ts"
 import type { WaiterTable } from "./waits.ts"
 
@@ -143,6 +144,8 @@ type Bindings = Record<GlobalName, unknown>
 export interface BrowserGlobals extends Partial<Record<BrowserName, unknown>> {
   /** Members of `navigator`, such as `locks` and `storage`. */
   readonly navigator?: object
+  /** How code that the program imports as it runs arrives. */
+  readonly importScript?: ImportScript
 }
 
 /** Holds its target for good: when the engine's own lets go is up to its collector. */
@@ -226,7 +229,7 @@ export function globalsFor(
   ) as Bindings
   bindings.globalThis = globalObject(bindings)
   bindings.self = bindings.globalThis
-  return bindings
+  return { ...bindings, [IMPORT_SCRIPT]: browser.importScript ?? importAtOnce }
 }
 
 interface Suppliers {

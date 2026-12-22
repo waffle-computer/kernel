@@ -4,6 +4,7 @@ import { parse, type Node } from "acorn"
 import { analyze } from "eslint-scope"
 import { isListed, UnlistedGlobalError } from "./allowlist.ts"
 import { sha256 } from "./canonical.ts"
+import { IMPORT_SCRIPT, requestScripts } from "./scripts.ts"
 
 /** One deliberate defect: exact text of one source file, replaced in memory as the program builds. */
 export interface Mutant {
@@ -12,6 +13,14 @@ export interface Mutant {
   readonly file: string
   readonly find: string
   readonly replace: string
+}
+
+/** One source file that a program loads another file for, such as a model of what it does. */
+export interface StandIn {
+  /** Absolute path of the file that is left out. */
+  readonly file: string
+  /** Absolute path of the file that has its exports instead. */
+  readonly by: string
 }
 
 /** The globals a program is started with, by name. */
@@ -41,20 +50,30 @@ function applyMutant(mutant: Mutant, text: string): string {
   return text.replace(mutant.find, () => mutant.replace)
 }
 
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+/** Matches one file by its absolute path. */
+function onlyFile(path: string): RegExp {
+  return new RegExp(`^${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`)
 }
 
 function mutantPlugin(mutant: Mutant, onApplied: () => void): BunPlugin {
   return {
     name: `mutant ${mutant.name}`,
     setup(build) {
-      const filter = new RegExp(`^${escapeRegExp(mutant.file)}$`)
-      build.onLoad({ filter }, async ({ path }) => {
+      build.onLoad({ filter: onlyFile(mutant.file) }, async ({ path }) => {
         const contents = applyMutant(mutant, await Bun.file(path).text())
         onApplied()
         return { contents, loader: "ts" }
       })
+    },
+  }
+}
+
+function standInPlugin({ file, by }: StandIn): BunPlugin {
+  return {
+    name: "stand-in",
+    setup(build) {
+      const contents = `export * from ${JSON.stringify(by)}`
+      build.onLoad({ filter: onlyFile(file) }, () => ({ contents, loader: "ts" }))
     },
   }
 }
@@ -72,10 +91,14 @@ function hostImportPlugin(found: Set<string>): BunPlugin {
   }
 }
 
-async function bundle(entry: string, mutant: Mutant | undefined): Promise<string> {
+async function bundle(
+  entry: string,
+  mutant: Mutant | undefined,
+  standIns: readonly StandIn[],
+): Promise<string> {
   let applied = false
   const hostImports = new Set<string>()
-  const plugins = [hostImportPlugin(hostImports)]
+  const plugins = standIns.map(standInPlugin).concat(hostImportPlugin(hostImports))
   if (mutant) plugins.push(mutantPlugin(mutant, () => (applied = true)))
   // Read before the build: a plugin's own error loses its message on the way out.
   if (mutant) applyMutant(mutant, await Bun.file(mutant.file).text())
@@ -96,13 +119,16 @@ async function bundle(entry: string, mutant: Mutant | undefined): Promise<string
   return output.text()
 }
 
+/** The program's body needs these, and declares none of its own. */
+const MODULE_NAMES = new Set(["module", "exports"])
+
 function programText(body: string): string {
   return `const module = { exports: {} }; let exports = module.exports\n${body}\nreturn module.exports`
 }
 
+/** The ranges in the tree are those of `body`. */
 function parseProgram(body: string): Node {
-  const text = `function program() {\n${programText(body)}\n}`
-  return parse(text, { ecmaVersion: "latest", sourceType: "module", ranges: true })
+  return parse(body, { ecmaVersion: "latest", sourceType: "module", ranges: true })
 }
 
 /** Whether the program would load a module as it runs. Its own functions may be named `import`. */
@@ -125,7 +151,7 @@ function freeNames(tree: Node): readonly string[] {
     sourceType: "module",
   })
   const names = new Set(scopes.globalScope?.through.map(({ identifier }) => identifier.name))
-  return Array.from(names).toSorted()
+  return Array.from(names.difference(MODULE_NAMES)).toSorted()
 }
 
 function assertClosed(tree: Node, names: readonly string[]): void {
@@ -138,12 +164,14 @@ function assertClosed(tree: Node, names: readonly string[]): void {
 export async function buildProgram<Exports>(
   entry: string,
   mutant?: Mutant,
+  standIns: readonly StandIn[] = [],
 ): Promise<Program<Exports>> {
-  const body = await bundle(entry, mutant)
-  const tree = parseProgram(body)
+  const bundled = await bundle(entry, mutant, standIns)
+  const tree = parseProgram(bundled)
   const globals = freeNames(tree)
   assertClosed(tree, globals)
-  const bound = globals.filter((name) => name !== "undefined")
+  const body = requestScripts(bundled, tree)
+  const bound = globals.filter((name) => name !== "undefined").concat(IMPORT_SCRIPT)
   // Already plain JavaScript: the marker keeps Bun from transpiling it again.
   const text = `// @bun\nexport function boot({ ${bound.join(", ")} }) {\n${programText(body)}\n}\n`
   const url = URL.createObjectURL(new Blob([text], { type: "text/javascript" }))
