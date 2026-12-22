@@ -456,7 +456,7 @@ export function makeImports<P>(
       const result = calls.fdstat(seat.proc, fd, fdstat)
       if (result < 0) return -result
       const view = guest.view
-      const rights = rightsOfAccess(fdstat.access)
+      const rights = rightsOfAccess(fdstat.access, fdstat.hasPosition)
       writeU64(view, out, fdstat.type | (fdstat.flags << 16))
       writeU64(view, out + 8, rights)
       writeU64(view, out + 16, rightsOfAccess(Access.READ | Access.WRITE))

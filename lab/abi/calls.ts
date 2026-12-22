@@ -48,6 +48,8 @@ export class FdStat {
   type = 0
   flags = 0
   access = 0
+  /** A pipe, a socket or a terminal has no position. `isatty` looks for that. */
+  hasPosition = true
 }
 /** Filled in by `claim`. */
 export class SignalInfo {

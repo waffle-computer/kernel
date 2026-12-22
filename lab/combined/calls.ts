@@ -422,6 +422,7 @@ export class CombinedCalls implements Calls<Task> {
     if (fd === AT_CWD) {
       out.type = FT_DIR
       out.flags = 0
+      out.hasPosition = true
       out.access = Access.READ | Access.WRITE
       return 0
     }
@@ -431,6 +432,7 @@ export class CombinedCalls implements Calls<Task> {
     const kind: FileKind = kernel.fileWord(file, F.Kind)
     const flags = kernel.fileWord(file, F.Flags)
     out.type = this.added[kind]?.type ?? (kind === FileKind.Terminal ? FT_CHAR : FT_UNKNOWN)
+    out.hasPosition = isStored(kind)
     if (isStored(kind)) out.type = shownType(files.typeOf(files.inoOf(kernel.fileWord(file, F.Object))))
     out.flags = flags & FILE_FLAGS
     out.access = (flags >> FILE_ACCESS) & (Access.READ | Access.WRITE)
