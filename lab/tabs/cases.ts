@@ -15,8 +15,14 @@ interface Shell { readonly out: string; readonly err: string; readonly status: n
 interface State { readonly state: string; readonly story: string[]; readonly leader?: string; readonly id: string }
 async function inTime<T>(what: string, work: Promise<T>): Promise<T> {
   const done = await Promise.race([work.then((value) => ({ value })), Bun.sleep(HANG_MS)])
-  if (!done) throw new Error(`HANG: ${what}`)
+  if (!done) throw new Error(`HANG: ${what}. ${await states()}`)
   return done.value
+}
+/** For a hang: what every tab says of itself. */
+async function states(): Promise<string> {
+  const pages = lab.context.pages().filter((page) => page.url() !== "about:blank")
+  const said = pages.map((page) => Promise.race([page.evaluate(`globalThis.tabs("state")`).catch(String), Bun.sleep(2000).then(() => "no answer")]))
+  return JSON.stringify(await Promise.all(said))
 }
 const sh = (tab: LabTab, script: string): Promise<Shell> => inTime(script, tab.call<Shell>("sh", script))
 const until = (tab: LabTab, ...states: string[]): Promise<string> => inTime(`until ${states}`, tab.call<string>("until", ...states))
@@ -71,6 +77,20 @@ const CASES: Readonly<Record<string, (volume: string) => Promise<void>>> = {
       const { out } = await sh(tab, "cat last1 last8")
       check("a reload keeps unsynced writes and does not wait", out === `${i}\n${i}\n`, { out, loadedMs, worksMs: Date.now() - from })
       await tab.page.close()
+    }
+  },
+  /** The same when the tab is closed as a person closes it. */
+  async "the only tab is closed"(volume) {
+    for (let i = 0; i < 3; i++) {
+      const tab = await open(volume)
+      await sh(tab, `cd /work; for n in 1 2 3 4 5 6 7 8; do echo ${i} >last$n; done`)
+      const gone = tab.page.waitForEvent("close")
+      await tab.page.close({ runBeforeUnload: true })
+      await inTime("closed", gone)
+      const next = await open(volume)
+      const { out } = await sh(next, "cat last1 last8")
+      check("a closed tab keeps unsynced writes", out === `${i}\n${i}\n`, { out })
+      await next.page.close()
     }
   },
   /** On a computer a hidden tab goes on. */

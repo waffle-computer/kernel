@@ -19,7 +19,7 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     return tab!.times
   },
   async state() {
-    return { state: tab!.state, story: tab!.story, leader: tab!.view.leader, id: tab!.id }
+    return { state: tab!.state, story: tab!.story, heard: tab!.heard, leader: tab!.view.leader, id: tab!.id }
   },
   async sh(script: string) {
     return tab!.sh(script)

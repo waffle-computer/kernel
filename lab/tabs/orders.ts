@@ -1,4 +1,12 @@
-/** What the page wants of its disk Worker: one word of shared memory, because that Worker sleeps and reads no messages. */
+/** The words that a page and its disk Worker share, because that Worker sleeps and reads no messages. */
+export const OrderWord = {
+  /** What the page wants, one of `Order`. */
+  ORDER: 0,
+  /** 1 once everything is saved after an order. The page waits for it when it is left. */
+  SAVED: 1,
+  WORDS: 2,
+} as const
+/** What the page wants of its disk Worker. */
 export const Order = {
   NONE: 0,
   /** Save, close the file, let the lock go, and wait for the message `back`. */

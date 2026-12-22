@@ -7,7 +7,7 @@ import type { DiskSetup } from "../combined/disk-worker.ts"
 import { System, type SystemOptions } from "../combined/page.ts"
 import { Head } from "../files/src/shared/layout.ts"
 import type { ToDisk } from "./disk-worker.ts"
-import { DiskNews, type FromDisk, Order } from "./orders.ts"
+import { DiskNews, type FromDisk, Order, OrderWord } from "./orders.ts"
 import { Records, type VolumeRecord } from "./record.ts"
 import { View } from "./view.ts"
 
@@ -43,6 +43,9 @@ export interface TabOptions extends SystemOptions {
 const MOST_FAILURES = 3
 const MOST_PAUSE_MS = 500
 const CHECK_MS = 5000
+/** A page that is left waits this long at most for its last commit, which usually takes one flush. */
+const LAST_COMMIT_MS = 200
+const newOrders = (): Int32Array => new Int32Array(new SharedArrayBuffer(OrderWord.WORDS * 4))
 
 export class Tab {
   readonly id = crypto.randomUUID()
@@ -50,10 +53,12 @@ export class Tab {
   times: Times = {}
   /** What happened to this tab's programs, for the person who comes back to it. */
   readonly story: string[] = []
+  /** For the tests: everything the disk Worker said. */
+  readonly heard: DiskNews[] = []
   system: System | undefined
   readonly view: View
   private disk: Worker | undefined
-  private orders = new Int32Array(new SharedArrayBuffer(4))
+  private orders = newOrders()
   /** The page may be stopped at any moment, so it must not have the volume. */
   private isHidden = false
   /** Somebody may be looking. A tab that nobody sees does not take over. */
@@ -98,7 +103,7 @@ export class Tab {
 
   private getInLine(): void {
     this.become(TabState.FOLLOWING)
-    this.orders = new Int32Array(new SharedArrayBuffer(4))
+    this.orders = newOrders()
     this.disk = new Worker("/disk-worker.js", { type: "module" })
     this.disk.onmessage = ({ data }: MessageEvent<FromDisk>) => this.hear(data)
     this.disk.onerror = (event) => console.error("disk Worker:", event.message)
@@ -109,7 +114,8 @@ export class Tab {
   }
   /** It sleeps on a word of the store, and looks at its orders whenever it is awake. */
   private order(order: Order): void {
-    Atomics.store(this.orders, 0, order)
+    Atomics.store(this.orders, OrderWord.SAVED, 0)
+    Atomics.store(this.orders, OrderWord.ORDER, order)
     const w = this.system?.files.w
     if (!w) return
     Atomics.add(w, Head.DISK_WAKE, 1)
@@ -126,6 +132,7 @@ export class Tab {
     })
   }
   private hear(news: FromDisk): void {
+    this.heard.push(news.news)
     for (const listener of this.listeners.slice()) listener(news)
     if (news.news === DiskNews.MINE) void this.lead(news)
     else if (news.news === DiskNews.SUPERSEDED) void this.startOver(news)
@@ -212,12 +219,16 @@ export class Tab {
   }
   /**
    * The page is left, for good or into the browser's history. The disk Worker has to come back from its sleep: Chromium gives a
-   * Worker that does not two seconds before it ends it, and until then no tab gets the volume. It also saves what is not saved yet.
+   * Worker that does not two seconds before it ends it, and until then no tab gets the volume. It also saves what is not saved
+   * yet. WebKit ends the Worker together with the page, so the page stays until that is done. It must not sleep, so it looks.
    */
   leave(): void {
+    const isLeading = this.state === TabState.LEADING
     this.isHidden = true
     this.isSeen = false
     this.adjust()
+    const end = performance.now() + LAST_COMMIT_MS
+    while (isLeading && Atomics.load(this.orders, OrderWord.SAVED) === 0 && performance.now() < end);
   }
   /** One step towards what the page's visibility asks for. The disk Worker's answer to it calls this again. */
   private adjust(): void {
@@ -312,8 +323,9 @@ export class Tab {
 
   /** Run a command wherever the programs are. */
   async sh<T>(script: string): Promise<T> {
+    if (this.state !== TabState.LEADING) await this.view.seen()
+    // It may have become the leader itself meanwhile.
     if (this.system && this.state === TabState.LEADING) return this.system.call<T>("sh", [script])
-    await this.view.seen()
     return this.view.run<T>(script)
   }
 }

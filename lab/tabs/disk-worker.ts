@@ -12,7 +12,7 @@ import { loseDisk } from "../files/src/shared/disk-state.ts"
 import { diskLock, holdDisk } from "../files/src/shared/disk-watch.ts"
 import { Head } from "../files/src/shared/layout.ts"
 import { openVolume } from "../files/src/shared/volume.ts"
-import { DiskNews, type FromDisk, type LineUp, Order } from "./orders.ts"
+import { DiskNews, type FromDisk, type LineUp, Order, OrderWord } from "./orders.ts"
 import { type Handle, OwnedFile } from "./owned-file.ts"
 import { Records, type VolumeRecord } from "./record.ts"
 
@@ -54,15 +54,16 @@ function takeLock(volume: string): Promise<void> {
 }
 
 /**
- * Always from a new look at the storage root: every older handle may be from before a clear or a restart. A tab that just ended
- * may hold the file longer than its lock, in Firefox for seconds on a busy machine. Nobody else can take it now, so wait.
+ * Always from a new look at the storage root: every older one may be from before a clear or a restart, and WebKit's error for a
+ * root that is no good any more is the one for a file that is taken. A tab that just ended may hold the file longer than its
+ * lock, in Firefox for seconds on a busy machine. Nobody else can take it now, so wait.
  */
 async function openFile(create: boolean): Promise<Handle> {
-  const root = await navigator.storage.getDirectory()
-  const entry = (await root.getFileHandle(line.file, { create })) as unknown as Openable
   let sayAt = performance.now() + SAY_SO_MS
   for (;;) {
     try {
+      const root = await navigator.storage.getDirectory()
+      const entry = (await root.getFileHandle(line.file, { create })) as unknown as Openable
       return await entry.createSyncAccessHandle()
     } catch (error) {
       if (!TAKEN.includes((error as Error).name)) throw error
@@ -131,17 +132,18 @@ async function work({ setup, disk, kernel }: Mounted): Promise<void> {
   const w = new Int32Array(setup.memory)
   const orders = new Int32Array(line.orders)
   for (;;) {
-    runDisk(w, setup.at, STORE_OWNER, disk, sleeper(w, kernel, setup.napMs || Infinity), () => Atomics.load(orders, 0) !== Order.NONE)
-    const order = Atomics.exchange(orders, 0, Order.NONE)
+    runDisk(w, setup.at, STORE_OWNER, disk, sleeper(w, kernel, setup.napMs || Infinity), () => Atomics.load(orders, OrderWord.ORDER) !== Order.NONE)
+    const order = Atomics.exchange(orders, OrderWord.ORDER, Order.NONE)
     if (order === Order.REOPEN && (await reopen())) continue
-    if (order === Order.AWAY || order === Order.END) giveUp(disk, order === Order.END ? DiskNews.ENDED : DiskNews.AWAY)
+    if (order === Order.AWAY || order === Order.END) giveUp(disk, orders, order === Order.END ? DiskNews.ENDED : DiskNews.AWAY)
     return
   }
 }
 
 /** Closed before the lock goes, so that whoever gets the lock finds the file free. It may be stopped between any two steps. */
-function giveUp(disk: SharedDisk, news: DiskNews): void {
+function giveUp(disk: SharedDisk, orders: Int32Array, news: DiskNews): void {
   disk.commit()
+  Atomics.store(orders, OrderWord.SAVED, 1)
   handle.close()
   letGo()
   tell(news)

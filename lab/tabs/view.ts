@@ -29,9 +29,8 @@ export class View {
 
   private receive(message: Message): void {
     if (message.kind === Kind.LEADING) {
-      this.leader = message.tab
-      for (const tell of this.tellLeader) tell()
-      this.tellLeader.clear()
+      if (this.leader !== message.tab) this.giveUpWaiting()
+      this.follow(message.tab)
     } else if (message.kind === Kind.RESULT) this.settle(message.id, message.value, message.error)
     else if (!this.runs) return
     else if (message.kind === Kind.WHO) this.post({ kind: Kind.LEADING, tab: this.tab })
@@ -65,11 +64,22 @@ export class View {
   /** This tab leads now, or no longer. Whatever it had asked the last leader has no answer any more. */
   lead(run: ((script: string) => Promise<unknown>) | undefined): void {
     this.runs = run
-    if (!run) return
-    this.leader = this.tab
+    if (!run) {
+      if (this.leader === this.tab) this.leader = undefined
+      return
+    }
+    this.follow(this.tab)
+    this.giveUpWaiting()
+    this.post({ kind: Kind.LEADING, tab: this.tab })
+  }
+  private follow(leader: string): void {
+    this.leader = leader
+    for (const tell of this.tellLeader) tell()
+    this.tellLeader.clear()
+  }
+  private giveUpWaiting(): void {
     for (const { reject } of this.waiting.values()) reject(new Error("the leading tab is gone"))
     this.waiting.clear()
-    this.post({ kind: Kind.LEADING, tab: this.tab })
   }
   close(): void {
     this.channel.close()
